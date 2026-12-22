@@ -5,6 +5,8 @@
 
 use std::sync::Arc;
 
+pub use crate::shell::record::Retitled;
+
 /// Un hilo de un servidor. El mismo id puede existir en dos servidores.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ThreadKey {
@@ -99,6 +101,10 @@ pub struct Row {
     /// Fijado, aunque esté pausado o cerrado y se muestre en otra sección.
     pub pinned: bool,
     pub can: Can,
+    /// El servidor está escribiendo otro título.
+    pub retitling: bool,
+    /// Cómo terminó el último pedido de otro título.
+    pub retitled: Option<Retitled>,
     pub group: Option<Arc<str>>,
     pub group_name: Option<String>,
     pub pull_requests: Vec<Link>,

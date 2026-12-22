@@ -1,4 +1,4 @@
-//! Las acciones de la lista de hilos. Ninguna borra.
+//! Las acciones de la lista de hilos. Solo [`Server::delete`] borra.
 //!
 //! Comandos de T3 Code (MIT): `packages/client-runtime/src/operations/commands.ts`. Lo que cambia cada
 //! uno en el hilo está en `apps/server/src/orchestration-v2/Orchestrator.ts`.
@@ -131,5 +131,10 @@ impl Server {
         self.on_row(thread, typed("thread.unarchive"), |t| {
             is_nil(t, "archivedAt")
         })
+    }
+
+    /// Lo borra con toda su conversación, sus chats al costado y sus subagentes. No se puede deshacer.
+    pub fn delete(&self, thread: &str) -> Result<Receipt, Failure> {
+        self.on_row(thread, typed("thread.delete"), |t| !is_nil(t, "deletedAt"))
     }
 }

@@ -231,6 +231,21 @@ pub struct Shell {
     pub group: Option<Group>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub visited: Option<i64>,
+    /// El servidor está escribiendo otro título.
+    pub retitling: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retitled: Option<Retitled>,
+}
+
+/// Cómo terminó el último pedido de otro título.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Retitled {
+    /// Qué pedido fue.
+    pub request: Arc<str>,
+    /// `renamed`, `unchanged` o `failed`.
+    pub status: String,
+    #[serde(default)]
+    pub message: Option<String>,
 }
 
 /// Un `null` guardado vuelve como `Some(None)`, no como si faltara.
@@ -459,6 +474,14 @@ impl Shell {
                 });
             }
             "lastVisitedAt" => self.visited = date(value),
+            "titleRegeneration" => self.retitling = value.is_object(),
+            "lastTitleRegeneration" => {
+                self.retitled = value["requestId"].as_str().map(|request| Retitled {
+                    request: request.into(),
+                    status: text(&value["status"]).unwrap_or_default(),
+                    message: text(&value["message"]),
+                });
+            }
             // Los demás campos no cambian la lista.
             _ => {}
         }

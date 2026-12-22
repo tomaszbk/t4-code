@@ -163,7 +163,11 @@ impl Server {
     /// `packages/contracts/src/auth.ts` (T3 Code, MIT): los permisos finos, si vienen, reemplazan a los
     /// de la sesión.
     pub fn can_operate(&self) -> Result<bool, Failure> {
-        Ok(operates(&self.get("/api/auth/session")?))
+        self.grants("orchestration:operate")
+    }
+
+    pub(crate) fn grants(&self, scope: &str) -> Result<bool, Failure> {
+        Ok(granted(&self.get("/api/auth/session")?, scope))
     }
 
     fn client(&self) -> Result<Client, Failure> {
@@ -314,11 +318,11 @@ impl Server {
     }
 }
 
-fn operates(session: &Value) -> bool {
+fn granted(session: &Value, scope: &str) -> bool {
     let granted = session["permissions"]
         .as_array()
         .or(session["scopes"].as_array());
-    granted.is_some_and(|all| all.iter().any(|one| one == "orchestration:operate"))
+    granted.is_some_and(|all| all.iter().any(|one| one == scope))
 }
 
 /// `{ "type": kind }`, para agregarle campos.
@@ -336,9 +340,10 @@ mod tests {
             json!(["orchestration:read"]),
             json!(["orchestration:read", "orchestration:operate"]),
         );
-        assert!(operates(&json!({ "scopes": both })));
-        assert!(!operates(&json!({ "scopes": read })));
-        assert!(!operates(&json!({ "scopes": both, "permissions": read })));
-        assert!(!operates(&json!({ "authenticated": false })));
+        let operates = |session: Value| granted(&session, "orchestration:operate");
+        assert!(operates(json!({ "scopes": both })));
+        assert!(!operates(json!({ "scopes": read })));
+        assert!(!operates(json!({ "scopes": both, "permissions": read })));
+        assert!(!operates(json!({ "authenticated": false })));
     }
 }
