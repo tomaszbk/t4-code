@@ -96,7 +96,10 @@ impl App {
     /// Lee la carpeta de datos y empieza a conectarse, sin esperar a la red.
     pub fn conectar(&mut self, almacen: Almacen, avisar: Waker) -> std::io::Result<()> {
         let i = almacen.interfaz();
-        self.barra = Barra::nueva(i.ancho_barra, i.plegadas);
+        self.barra = Barra::nueva(
+            i.ancho_barra,
+            i.plegadas.unwrap_or_else(barra::plegadas_de_fabrica),
+        );
         self.avisar = Some(avisar.clone());
         let mut servidores = Vec::new();
         for s in almacen.servidores()? {
@@ -345,7 +348,7 @@ impl App {
         plegadas.sort();
         let i = Interfaz {
             ancho_barra: Some(self.barra.ancho),
-            plegadas,
+            plegadas: Some(plegadas),
             hilo: self
                 .activo
                 .as_ref()

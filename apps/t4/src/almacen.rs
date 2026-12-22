@@ -38,7 +38,8 @@ impl Servidor {
 #[serde(default, rename_all = "camelCase")]
 pub struct Interfaz {
     pub ancho_barra: Option<f32>,
-    pub plegadas: Vec<String>,
+    /// Sin elegir todavía: como T3, solo se ven los fijados y los activos.
+    pub plegadas: Option<Vec<String>>,
     /// El último hilo abierto: servidor e id.
     pub hilo: Option<(String, String)>,
 }

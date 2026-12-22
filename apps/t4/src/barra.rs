@@ -94,6 +94,13 @@ fn clave_seccion(s: Section) -> &'static str {
     }
 }
 
+/// Las secciones que T3 trae cerradas.
+pub fn plegadas_de_fabrica() -> Vec<String> {
+    [Section::Working, Section::Snoozed, Section::Settled]
+        .map(|s| clave_seccion(s).to_owned())
+        .into()
+}
+
 fn clave_grupo(s: Section, nombre: &str) -> String {
     format!("grupo:{}:{nombre}", clave_seccion(s))
 }
