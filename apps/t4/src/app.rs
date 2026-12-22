@@ -696,14 +696,17 @@ pub fn ver(s: &App, cx: &mut Cx<App>) -> El {
 /// La ventana con lo que flota encima.
 fn raiz(s: &App, l: El, cx: &mut Cx<App>) -> El {
     let t = s.tema();
-    el().key("raiz")
+    let todo = el()
+        .key("raiz")
         .w_full()
         .h_full()
         .child(l)
         .children(panel::flotantes(s))
+        .children(crate::adjuntos_ver::soltar(s))
         .children(crate::compositor_ver::menus(s))
         .children(crate::nuevo_ver::paleta(s))
         .children(session_view::overlays(s, &t.pal, cx))
         .children(crate::devices_ver::flotantes(s))
-        .children(crate::avisos_ver::ver(s))
+        .children(crate::avisos_ver::ver(s));
+    crate::adjuntos_ver::recibir(todo)
 }

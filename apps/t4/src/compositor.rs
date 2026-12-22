@@ -12,10 +12,11 @@
 //! ```
 
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use rune::{Key, KeyEvent, TextEdit, Tx, WakeKey, Waker};
+use rune::{ImageCache, Key, KeyEvent, TextEdit, Tx, WakeKey, Waker};
 use serde_json::{Value, json};
 use t3_actions::config::{Choice, Model, ModelOption, OptionKind};
 use t3_actions::requests::{ChildRequests, Decision};
@@ -26,6 +27,7 @@ use t3_actions::{
 use t3_state::sidebar::ThreadKey;
 use t3_state::{Link, LinkState, Phase, Projection};
 
+use crate::adjuntos::{self, Adjunto, Salida};
 use crate::almacen::Almacen;
 use crate::app::App;
 use crate::borradores::{BORRADORES, Bandeja, Escritor, Guardado, NuevoGuardado, guardados};
@@ -61,15 +63,42 @@ pub enum Paso {
     Duda(f64),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Envio {
     /// Su `commandId`.
     pub id: String,
     mensaje: String,
     pub texto: String,
     pub paso: Paso,
-    desde: f64,
+    pub desde: f64,
     pending: Option<Pending>,
+    pub adjuntos: Vec<Adjunto>,
+    /// Con cuántos archivos salió.
+    pub con: usize,
+    /// Todavía no salió: espera a que se suban sus archivos.
+    pub salida: Option<Salida>,
+}
+
+impl Envio {
+    pub fn nuevo(
+        id: String,
+        texto: String,
+        adjuntos: Vec<Adjunto>,
+        salida: Salida,
+        desde: f64,
+    ) -> Envio {
+        Envio {
+            mensaje: id.clone(),
+            id,
+            texto,
+            paso: Paso::Enviando,
+            desde,
+            pending: None,
+            con: adjuntos.len(),
+            adjuntos,
+            salida: Some(salida),
+        }
+    }
 }
 
 /// Un mensaje de la cola que se está cambiando en el compositor.
@@ -85,6 +114,7 @@ pub struct Edicion {
 #[derive(Default)]
 pub struct Estado {
     pub texto: TextEdit,
+    pub adjuntos: Vec<Adjunto>,
     modelo: Pedido<Selection>,
     permisos: Pedido<RuntimeMode>,
     plan: Pedido<InteractionMode>,
@@ -104,6 +134,8 @@ pub struct Estado {
 impl Estado {
     fn esta_vacio(&self) -> bool {
         self.texto.text.is_empty()
+            && self.adjuntos.is_empty()
+            && !self.envios.iter().any(|e| e.salida.is_some())
             && self.modelo.is_none()
             && self.edicion.is_none()
             && self.nuevo.is_none()
@@ -111,7 +143,12 @@ impl Estado {
 
     /// Hay algo escrito, o saliendo: no se lo puede reemplazar por otro borrador.
     pub fn con_algo(&self) -> bool {
-        !self.texto.text.trim().is_empty() || !self.envios.is_empty()
+        self.para_mandar() || !self.envios.is_empty()
+    }
+
+    /// Hay un mensaje: texto o archivos.
+    pub fn para_mandar(&self) -> bool {
+        !self.texto.text.trim().is_empty() || !self.adjuntos.is_empty()
     }
 
     /// Vuelve a los valores por defecto, para otro proyecto.
@@ -135,9 +172,9 @@ enum Fuente {
 }
 
 /// Un servidor visto desde el compositor.
-struct Equipo {
+pub struct Equipo {
     enlace: Option<Link>,
-    obrero: Obrero,
+    pub obrero: Obrero,
     fuente: Fuente,
     /// `None`: todavía no se sabe. Mientras, se deja intentar.
     puede: Option<bool>,
@@ -146,13 +183,13 @@ struct Equipo {
 }
 
 impl Equipo {
-    fn en_linea(&self) -> bool {
+    pub fn en_linea(&self) -> bool {
         self.enlace
             .as_ref()
             .is_none_or(|l| matches!(l.state(), LinkState::Connected))
     }
 
-    fn config(&self) -> Option<Arc<Config>> {
+    pub fn config(&self) -> Option<Arc<Config>> {
         match &self.fuente {
             Fuente::Nada => None,
             Fuente::Viva(f) => f.get(),
@@ -247,8 +284,14 @@ pub enum Boton {
 }
 
 pub struct Compositor {
-    hilos: HashMap<ThreadKey, Estado>,
-    equipos: HashMap<Arc<str>, Equipo>,
+    pub hilos: HashMap<ThreadKey, Estado>,
+    pub equipos: HashMap<Arc<str>, Equipo>,
+    /// Las copias propias de lo que se adjunta.
+    pub carpeta: Option<PathBuf>,
+    /// Las miniaturas.
+    pub imagenes: Option<ImageCache>,
+    /// Se están arrastrando archivos sobre la ventana.
+    pub soltando: bool,
     buzon: Arc<Buzon>,
     bandeja: Option<Bandeja>,
     escritor: Option<Escritor<Vec<Guardado>>>,
@@ -257,7 +300,7 @@ pub struct Compositor {
     pub datos: Datos,
     firma: Firma,
     /// Sube con cada cambio propio, para volver a calcular.
-    version: u64,
+    pub version: u64,
     termino: f64,
     /// Lo próximo que cambia solo con el paso del tiempo.
     vence: Option<f64>,
@@ -297,6 +340,9 @@ impl Default for Compositor {
             mirando: None,
             pedidos: Vec::new(),
             hijos: Vec::new(),
+            carpeta: None,
+            imagenes: None,
+            soltando: false,
             para_nuevo: Vec::new(),
             lanzados: Vec::new(),
         }
@@ -344,7 +390,18 @@ impl Compositor {
                 texto: p.text.to_owned(),
                 paso: Paso::Duda(f64::MIN),
                 desde: f64::MIN,
+                con: p.attachments.len(),
+                adjuntos: p
+                    .attachments
+                    .into_iter()
+                    .map(Adjunto::del_servidor)
+                    .collect(),
+                salida: None,
+                pending: None,
+            };
+            let envio = Envio {
                 pending: Some(pending),
+                ..envio
             };
             saliendo.push((key, envio));
         }
@@ -360,6 +417,10 @@ impl Compositor {
             let mut e = Estado {
                 texto: TextEdit::new(if ya_sale { "" } else { &g.texto }),
                 modelo: g.modelo.as_ref().and_then(Selection::read),
+                adjuntos: match ya_sale {
+                    true => Vec::new(),
+                    false => g.adjuntos.into_iter().map(Adjunto::leer).collect(),
+                },
                 ..Estado::default()
             };
             if let Some((run, texto)) = g.edicion {
@@ -374,8 +435,12 @@ impl Compositor {
                 e.permisos = n.permisos.as_deref().and_then(RuntimeMode::parse);
                 e.plan = n.planea.then_some(InteractionMode::Plan);
                 // Se cerró antes de que lo que salía llegara a la bandeja: vuelve a lo escrito.
-                if !n.saliendo.is_empty() && !saliendo.iter().any(|(k, _)| *k == key) {
-                    e.devolver(&n.saliendo);
+                if !saliendo.iter().any(|(k, _)| *k == key) {
+                    if !n.saliendo.is_empty() {
+                        e.devolver(&n.saliendo);
+                    }
+                    let suyos = n.saliendo_con.iter().cloned().map(Adjunto::leer);
+                    e.adjuntos.splice(0..0, suyos);
                 }
                 e.nuevo = Some(Nuevo::leer(n));
             }
@@ -388,6 +453,11 @@ impl Compositor {
             .inspect_err(|e| eprintln!("t4: drafts will not be saved: {e}"))
             .ok();
         self.bandeja = Some(bandeja);
+        let carpeta = adjuntos::carpeta(a);
+        adjuntos::limpiar(&carpeta, self.hilos.values().flat_map(|e| &e.adjuntos));
+        self.carpeta = Some(carpeta);
+        self.imagenes = Some(ImageCache::new(avisar.clone()));
+        self.miniaturas();
         self.avisar = Some(avisar);
     }
 
@@ -502,7 +572,17 @@ impl Compositor {
                     ),
                     None => (e.texto.text.clone(), None),
                 };
+                // Lo que espera a sus archivos todavía no está en la bandeja: se guarda como escrito.
+                let esperan = e.envios.iter().filter(|x| x.salida.is_some());
+                let esperan = esperan.filter(|_| e.nuevo.is_none());
+                let (mut texto, mut con) = (texto, Vec::new());
+                for x in esperan.rev() {
+                    texto = juntar(&x.texto, &texto);
+                    con.splice(0..0, x.adjuntos.iter().map(Adjunto::guardado));
+                }
+                con.extend(e.adjuntos.iter().map(Adjunto::guardado));
                 Guardado {
+                    adjuntos: con,
                     entorno: k.environment.to_string(),
                     hilo: k.thread.to_string(),
                     texto,
@@ -511,6 +591,12 @@ impl Compositor {
                     nuevo: e.nuevo.as_ref().map(|n| NuevoGuardado {
                         permisos: e.permisos.map(|m| m.as_str().to_owned()),
                         planea: e.plan == Some(InteractionMode::Plan),
+                        saliendo_con: e
+                            .envios
+                            .first()
+                            .into_iter()
+                            .flat_map(|x| x.adjuntos.iter().map(Adjunto::guardado))
+                            .collect(),
                         saliendo: e.envios.first().map_or(String::new(), |x| x.texto.clone()),
                         ..n.guardado()
                     }),
@@ -549,7 +635,7 @@ impl Compositor {
 
     pub fn boton(&self, key: &ThreadKey, ahora: f64, alterno: bool) -> Boton {
         let (e, t) = (self.estado(Some(key)), &self.datos.turno);
-        let escrito = !e.texto.text.trim().is_empty();
+        let escrito = e.para_mandar();
         if let Some(ed) = &e.edicion {
             return match ed.guardando {
                 true => Boton::Guardando,
@@ -904,10 +990,14 @@ impl Compositor {
                     (Ok(_), i) if e.nuevo.is_some() => {
                         if let Some(i) = i {
                             e.envios[i].paso = Paso::Aceptado(ahora);
+                            Self::se_mandaron(&mut e.envios[i]);
                         }
                         self.ya_existe(&key);
                     }
-                    (Ok(_), Some(i)) => e.envios[i].paso = Paso::Aceptado(ahora),
+                    (Ok(_), Some(i)) => {
+                        e.envios[i].paso = Paso::Aceptado(ahora);
+                        Self::se_mandaron(&mut e.envios[i]);
+                    }
                     (Err(Failure::Uncertain(p)), Some(i)) => {
                         e.envios[i].id = p.id().to_owned();
                         e.envios[i].paso = Paso::Duda(ahora + INSISTIR);
@@ -917,8 +1007,12 @@ impl Compositor {
                         let envio = e.envios.remove(i);
                         match &mut e.edicion {
                             // El compositor está ocupado con uno de la cola: va al que se apartó.
-                            Some(ed) => ed.apartado = juntar(&envio.texto, &ed.apartado),
-                            None => e.devolver(&envio.texto),
+                            Some(ed) => {
+                                ed.apartado = juntar(&envio.texto, &ed.apartado);
+                                let texto = String::new();
+                                e.devolver_envio(Envio { texto, ..envio });
+                            }
+                            None => e.devolver_envio(envio),
                         }
                         e.error = Some(por.to_string());
                         self.guardar();
@@ -936,6 +1030,9 @@ impl Compositor {
                 if let Some(n) = e.filter(|n| Arc::ptr_eq(&n.proyecto, &proyecto)) {
                     n.averiguado(como);
                 }
+            }
+            v @ (Vuelta::Subido { .. } | Vuelta::Avance(..) | Vuelta::Convertido { .. }) => {
+                self.llego_adjunto(v, ahora);
             }
             v @ (Vuelta::Proyectos(..)
             | Vuelta::Carpeta { .. }
@@ -987,9 +1084,10 @@ impl Compositor {
 }
 
 fn juntar(antes: &str, despues: &str) -> String {
-    match despues.trim().is_empty() {
-        true => antes.to_owned(),
-        false => format!("{antes}\n\n{despues}"),
+    match (antes.trim().is_empty(), despues.trim().is_empty()) {
+        (_, true) => antes.to_owned(),
+        (true, _) => despues.to_owned(),
+        _ => format!("{antes}\n\n{despues}"),
     }
 }
 
@@ -1084,7 +1182,7 @@ impl App {
             return;
         };
         let texto = self.escrito().texto.text.trim().to_owned();
-        if texto.is_empty() {
+        if !self.escrito().para_mandar() {
             return;
         }
         if let Some(por) = self.comp.traba(&key) {
@@ -1098,7 +1196,7 @@ impl App {
         // Con una aprobación que admite un motivo, el mensaje es el motivo para rechazarla.
         let rechaza = self
             .aprobacion_abierta()
-            .filter(|a| a.takes_feedback && a.answerable)
+            .filter(|a| a.takes_feedback && a.answerable && self.escrito().adjuntos.is_empty())
             .map(|a| (key.clone(), a.id.clone()));
         if let Some(clave) = rechaza {
             let e = self.escrito_mut();
@@ -1113,33 +1211,11 @@ impl App {
             delivery: self.comp.datos.turno.delivery(Delivery::Steer, alterno),
             ..Message::new(texto.clone())
         };
-        let pending = match Pending::message(&key.thread, &mensaje) {
-            Ok(p) => p,
-            Err(por) => {
-                self.escrito_mut().error = Some(por.to_string());
-                return;
-            }
-        };
-        let desde = self.reloj;
-        let e = self.escrito_mut();
-        e.error = None;
-        e.texto.clear();
-        e.envios.push(Envio {
-            id: pending.id().to_owned(),
-            mensaje: mensaje.id,
-            texto,
-            paso: Paso::Enviando,
-            desde,
-            pending: None,
-        });
-        if let Some(eq) = self.comp.equipos.get(&key.environment) {
-            eq.obrero.encolar(Tarea::Mensaje {
-                key: key.clone(),
-                pending,
-                dudoso: false,
-            });
+        if let Some(por) = mensaje.problem().filter(|_| !texto.is_empty()) {
+            self.escrito_mut().error = Some(por);
+            return;
         }
-        self.comp.guardar();
+        self.sale(mensaje.id.clone(), texto, Salida::Mensaje(mensaje));
         self.comp.version += 1;
         // Como T3: al mandar se vuelve al final.
         self.vista.ends.set_at_end(&key.thread, true);
@@ -1168,11 +1244,10 @@ impl App {
             false => InteractionMode::Default,
         };
         let mensaje = Message::new(texto.clone());
-        if let Some(por) = mensaje.problem() {
+        if let Some(por) = mensaje.problem().filter(|_| !texto.is_empty()) {
             self.escrito_mut().error = Some(por);
             return;
         }
-        let desde = self.reloj;
         let e = self.escrito_mut();
         let Some(n) = &e.nuevo else { return };
         let nuevo = NewThread {
@@ -1185,26 +1260,14 @@ impl App {
         };
         let averiguar = n.carpeta.is_none().then(|| (config, n.proyecto.clone()));
         let id = mensaje.id.clone();
-        e.error = None;
-        e.texto.clear();
-        e.envios.push(Envio {
+        let salida = Salida::Hilo(Box::new(Lanzar {
+            key: key.clone(),
             id: id.clone(),
-            mensaje: id.clone(),
-            texto,
-            paso: Paso::Enviando,
-            desde,
-            pending: None,
-        });
-        if let Some(eq) = self.comp.equipos.get(&key.environment) {
-            eq.obrero.encolar(Tarea::Lanzar(Box::new(Lanzar {
-                key: key.clone(),
-                id,
-                nuevo,
-                averiguar,
-                mensaje,
-            })));
-        }
-        self.comp.guardar();
+            nuevo,
+            averiguar,
+            mensaje,
+        }));
+        self.sale(id, texto, salida);
         self.comp.version += 1;
         self.recordar_modelo(&seleccion);
         tx.request_poll();
@@ -1564,6 +1627,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let activo = s.activo.clone();
     let abierto = s.hilos.iter().find(|a| Some(&a.key) == activo.as_ref());
     let cambio = s.comp.poner_al_dia(abierto, s.reloj);
+    s.comp.subir_pendientes();
     // Volver cuando haya que insistir, mostrar un envío lento o soltar "parando".
     let vence = |e: &Estado| {
         let envios = e.envios.iter().map(|x| match x.paso {

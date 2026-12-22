@@ -20,7 +20,8 @@ pub fn config() -> Config {
         todos.iter().map(uno).collect()
     };
     Config::read(&json!({
-        "environment": { "environmentId": "e", "label": "Prueba", "serverVersion": "0.1.17", "capabilities": {} },
+        "environment": { "environmentId": "e", "label": "Prueba", "serverVersion": "0.1.17",
+            "capabilities": { "fileAttachments": { "maxUploadBytes": 52428800 } } },
         "settings": { "defaultRuntimeMode": "full-access", "providerInstances": {
             "claudeAgent": { "driver": "claudeAgent", "enabled": true },
             "eco": { "driver": "acpRegistry", "enabled": true } } },

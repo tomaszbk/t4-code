@@ -1,0 +1,792 @@
+//! Los archivos de un mensaje: elegirlos, subirlos y mandarlos.
+//!
+//! Cada uno se sube apenas se agrega. Si se manda antes de que terminen, el mensaje sale del compositor y
+//! espera sus subidas; si una falla, vuelve entero. Comportamiento y textos de T3 Code (MIT):
+//! `apps/web/src/components/chat/{useComposerAttachmentIntake,composerAttachmentFiles}.ts` y
+//! `apps/web/src/lib/{attachmentUploadQueue,imageCompression}.ts`. Se dibuja en `adjuntos_ver.rs`.
+//!
+//! ```text
+//!  agregar ─► Espera ─► Subiendo ─► Listo ─► va en el mensaje
+//!               ▲           │
+//!               └─ probar ──┴─► Fallo
+//! ```
+//!
+//! Lo que no es un archivo del usuario (una imagen pegada, una convertida) se guarda en `attachments/`,
+//! adentro de la carpeta de datos, hasta que se manda o se saca.
+
+use std::collections::HashSet;
+use std::io::Write;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use rune::{ClipboardContent, FileDialogOptions, Image, Tx};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use t3_actions::attachments::{
+    self, Attachment, AttachmentKind, MAX_ATTACHMENTS, MAX_IMAGE_BYTES, Upload,
+};
+use t3_actions::{Failure, Message, Pending, Server};
+use t3_state::sidebar::ThreadKey;
+
+use crate::almacen::Almacen;
+use crate::app::App;
+use crate::compositor::{Compositor, ESCRIBIR, Envio, Estado, Paso, Traba};
+use crate::obrero::{Lanzar, Tarea, Vuelta};
+
+/// Cuántos se suben a la vez a cada servidor.
+const A_LA_VEZ: usize = 3;
+/// La imagen más pesada que se intenta achicar: `MAX_COMPRESSIBLE_SOURCE_BYTES`.
+const MAX_ACHICABLE: u64 = 50 * 1024 * 1024;
+/// El lado de la miniatura.
+pub const LADO: f32 = 64.0;
+
+#[derive(Clone, Debug)]
+pub enum Subida {
+    Espera,
+    /// Cuánto va, de 0 a 1, y cómo cortarla.
+    Subiendo(f32, Arc<AtomicBool>),
+    Listo(Attachment),
+    Fallo(String),
+}
+
+#[derive(Clone, Debug)]
+pub struct Adjunto {
+    pub id: String,
+    pub nombre: String,
+    pub tam: u64,
+    /// Se muestra con miniatura.
+    pub imagen: bool,
+    pub paso: Subida,
+    pub mini: Option<Image>,
+    /// `None`: solo se sabe lo que quedó en el servidor.
+    ruta: Option<PathBuf>,
+    /// La copia es nuestra: se borra cuando deja de hacer falta.
+    propia: bool,
+    /// Ya se había subido, pero puede haber vencido: se comprueba antes de usarlo.
+    antes: Option<Attachment>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AdjuntoGuardado {
+    pub id: String,
+    pub nombre: String,
+    pub tam: u64,
+    pub imagen: bool,
+    pub ruta: Option<PathBuf>,
+    pub propia: bool,
+    pub subido: Option<Value>,
+}
+
+/// Lo que sale en cuanto estén sus archivos.
+#[derive(Debug)]
+pub enum Salida {
+    Mensaje(Message),
+    Hilo(Box<Lanzar>),
+}
+
+/// Para el hilo de trabajo.
+pub struct Subir {
+    pub id: String,
+    nombre: String,
+    ruta: Option<PathBuf>,
+    antes: Option<Attachment>,
+    max: u64,
+    /// Dónde dejar una imagen convertida.
+    carpeta: Option<PathBuf>,
+    cortar: Arc<AtomicBool>,
+}
+
+fn termina_en(nombre: &str, cuales: &[&str]) -> bool {
+    let ext = nombre.rsplit_once('.').map_or("", |(_, e)| e);
+    cuales.iter().any(|c| c.eq_ignore_ascii_case(ext))
+}
+
+/// Las que el modelo no acepta como están y se pueden convertir.
+fn es_heic(nombre: &str) -> bool {
+    termina_en(nombre, &["heic", "heif"])
+}
+
+/// Las que T3 no acepta.
+fn imagen_rara(nombre: &str) -> bool {
+    termina_en(nombre, &["bmp", "tif", "tiff", "avif", "ico", "jxl"])
+}
+
+/// `formatAttachmentSize`.
+pub fn tamano(bytes: u64) -> String {
+    let k = bytes.div_ceil(1024);
+    match (bytes, k) {
+        (0, _) => "0 bytes".into(),
+        (_, ..1024) => format!("{k} KB"),
+        _ => format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0)),
+    }
+}
+
+/// Las compara por lo que hay en el disco: soltar dos veces el mismo no lo agrega dos veces.
+fn el_mismo(a: &Adjunto, ruta: &Path, tam: u64) -> bool {
+    a.ruta.as_deref() == Some(ruta) && a.tam == tam
+}
+
+impl Adjunto {
+    /// Un archivo del disco. El error dice por qué no se puede.
+    fn de_ruta(ruta: &Path, max: Option<u64>) -> Result<Adjunto, String> {
+        let nombre = ruta
+            .file_name()
+            .map_or("file".into(), |n| n.to_string_lossy().into_owned());
+        if ruta.is_dir() {
+            return Err(format!(
+                "'{nombre}' is a folder. Attach the files inside it."
+            ));
+        }
+        let u =
+            Upload::file(ruta).map_err(|_| format!("'{nombre}' is empty or could not be read."))?;
+        if u.size == 0 {
+            return Err(format!("'{nombre}' is empty or could not be read."));
+        }
+        if imagen_rara(&nombre) {
+            return Err(format!(
+                "'{nombre}' is not a supported image type. Attach GIF, HEIC, HEIF, JPEG, PNG, or WebP images."
+            ));
+        }
+        let imagen = u.image || es_heic(&nombre) || achicable(&u);
+        if imagen && u.size > MAX_ACHICABLE {
+            return Err(format!(
+                "'{nombre}' is too large to attach, even after compression."
+            ));
+        }
+        match max {
+            Some(0) if !imagen => {
+                return Err("This server does not support file attachments.".into());
+            }
+            Some(max) if !imagen && u.size > max => {
+                return Err(format!(
+                    "'{nombre}' is too large to attach. The limit is {}.",
+                    tamano(max)
+                ));
+            }
+            _ => {}
+        }
+        Ok(Adjunto {
+            id: t3_wire::new_id(),
+            nombre: u.name,
+            tam: u.size,
+            imagen,
+            paso: Subida::Espera,
+            mini: None,
+            ruta: Some(ruta.to_owned()),
+            propia: false,
+            antes: None,
+        })
+    }
+
+    /// Uno de un mensaje que quedó a medio mandar.
+    pub fn del_servidor(a: Attachment) -> Adjunto {
+        Adjunto {
+            id: t3_wire::new_id(),
+            nombre: a.name.clone(),
+            tam: a.size,
+            imagen: a.kind == AttachmentKind::Image,
+            paso: Subida::Espera,
+            mini: None,
+            ruta: None,
+            propia: false,
+            antes: Some(a),
+        }
+    }
+
+    pub fn leer(g: AdjuntoGuardado) -> Adjunto {
+        Adjunto {
+            id: g.id,
+            nombre: g.nombre,
+            tam: g.tam,
+            imagen: g.imagen,
+            paso: Subida::Espera,
+            mini: None,
+            ruta: g.ruta,
+            propia: g.propia,
+            antes: g.subido.as_ref().and_then(Attachment::read),
+        }
+    }
+
+    pub fn guardado(&self) -> AdjuntoGuardado {
+        AdjuntoGuardado {
+            id: self.id.clone(),
+            nombre: self.nombre.clone(),
+            tam: self.tam,
+            imagen: self.imagen,
+            ruta: self.ruta.clone(),
+            propia: self.propia,
+            subido: self.en_el_servidor().map(Attachment::json),
+        }
+    }
+
+    fn en_el_servidor(&self) -> Option<&Attachment> {
+        match &self.paso {
+            Subida::Listo(a) => Some(a),
+            _ => self.antes.as_ref(),
+        }
+    }
+
+    /// Volvió al compositor: lo subido pudo haberse usado o vencido.
+    fn por_comprobar(&mut self) {
+        if let Subida::Listo(a) = std::mem::replace(&mut self.paso, Subida::Espera) {
+            self.antes = Some(a);
+        }
+    }
+
+    fn cortar(&self) {
+        if let Subida::Subiendo(_, c) = &self.paso {
+            c.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn borrar_copia(&self) {
+        if let Some(r) = self.ruta.as_ref().filter(|_| self.propia) {
+            let _ = std::fs::remove_file(r);
+        }
+    }
+}
+
+/// Una foto que pesa más de lo que entra. Un GIF perdería la animación: va como archivo.
+fn achicable(u: &Upload) -> bool {
+    u.size > MAX_IMAGE_BYTES && ["image/png", "image/jpeg", "image/webp"].contains(&&*u.mime)
+}
+
+// ---- en el hilo de trabajo ----
+
+/// Una copia JPEG que entra en el límite, hecha con la herramienta del sistema.
+fn convertir(ruta: &Path, carpeta: &Path) -> Option<PathBuf> {
+    crear_carpeta(carpeta).ok()?;
+    let salida = carpeta.join(format!("{}.jpg", t3_wire::new_id()));
+    for lado in [None, Some("2000")] {
+        let mut c = std::process::Command::new("/usr/bin/sips");
+        c.args(["-s", "format", "jpeg", "-s", "formatOptions", "85"]);
+        c.args(lado.iter().flat_map(|l| ["-Z", l]));
+        c.arg(ruta).arg("--out").arg(&salida);
+        c.stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        let bien = c.status().is_ok_and(|s| s.success());
+        let tam = std::fs::metadata(&salida).map_or(0, |m| m.len());
+        if bien && tam > 0 && tam <= MAX_IMAGE_BYTES {
+            return Some(salida);
+        }
+    }
+    let _ = std::fs::remove_file(&salida);
+    None
+}
+
+impl Subir {
+    /// Sube uno. `avisar` recibe lo que cambia en el camino.
+    pub fn hacer(self, s: &Server, avisar: &dyn Fn(Vuelta)) -> Vuelta {
+        let como = self.subir(s, avisar);
+        Vuelta::Subido { id: self.id, como }
+    }
+
+    fn subir(&self, s: &Server, avisar: &dyn Fn(Vuelta)) -> Result<Attachment, Failure> {
+        let no = |por: String| Err(Failure::NotAllowed(por));
+        if let Some(a) = &self.antes {
+            match s.attachment_url(&a.id) {
+                Ok(_) => return Ok(a.clone()),
+                Err(Failure::Wire(e)) if self.ruta.is_none() => return Err(Failure::Wire(e)),
+                Err(_) => {}
+            }
+        }
+        let Some(ruta) = &self.ruta else {
+            return no("Uploaded file expired. Remove it and attach it again.".into());
+        };
+        let leer = |ruta: &Path| {
+            Upload::file(ruta)
+                .map_err(|_| Failure::NotAllowed("Original file is no longer available".to_owned()))
+        };
+        let mut u = leer(ruta)?;
+        if es_heic(&self.nombre) || achicable(&u) {
+            let hecha = self.carpeta.as_ref().and_then(|c| convertir(ruta, c));
+            let Some(hecha) = hecha else {
+                return no(match es_heic(&self.nombre) {
+                    true => format!("'{}' could not be read as an image.", self.nombre),
+                    false => format!(
+                        "'{}' is too large to attach, even after compression.",
+                        self.nombre
+                    ),
+                });
+            };
+            u = leer(&hecha)?;
+            let tronco = self.nombre.rsplit_once('.').map_or(&*self.nombre, |x| x.0);
+            u.name = format!("{tronco}.jpg");
+            avisar(Vuelta::Convertido {
+                id: self.id.clone(),
+                ruta: hecha,
+                nombre: u.name.clone(),
+                tam: u.size,
+            });
+        } else {
+            u.name = self.nombre.clone();
+        }
+        let mut paso = 0;
+        let mut cuenta = |va: u64, total: u64| {
+            let ahora = va * 20 / total.max(1);
+            if ahora != paso {
+                paso = ahora;
+                let va = va as f32 / total.max(1) as f32;
+                avisar(Vuelta::Avance(self.id.clone(), va));
+            }
+            !self.cortar.load(Ordering::Relaxed)
+        };
+        let hecho = s.upload_file(&u, self.max, &mut cuenta)?;
+        if self.cortar.load(Ordering::Relaxed) {
+            // Se lo sacó justo al terminar.
+            let _ = s.discard_upload(&hecho.id);
+        }
+        Ok(hecho)
+    }
+}
+
+// ---- en el compositor ----
+
+fn crear_carpeta(c: &Path) -> std::io::Result<()> {
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(c)
+}
+
+/// La carpeta de las copias propias.
+pub fn carpeta(a: &Almacen) -> PathBuf {
+    a.raiz().join("attachments")
+}
+
+/// Borra las copias que ningún borrador usa.
+pub fn limpiar<'a>(carpeta: &Path, usados: impl Iterator<Item = &'a Adjunto>) {
+    let usados: HashSet<&Path> = usados.filter_map(|a| a.ruta.as_deref()).collect();
+    for f in std::fs::read_dir(carpeta).into_iter().flatten().flatten() {
+        if !usados.contains(&*f.path()) {
+            let _ = std::fs::remove_file(f.path());
+        }
+    }
+}
+
+impl Estado {
+    fn todos_los_adjuntos(&mut self) -> impl Iterator<Item = &mut Adjunto> {
+        let saliendo = self.envios.iter_mut().flat_map(|e| &mut e.adjuntos);
+        self.adjuntos.iter_mut().chain(saliendo)
+    }
+
+    /// Un mensaje que no salió vuelve a lo escrito, con sus archivos.
+    pub fn devolver_envio(&mut self, mut envio: Envio) {
+        for a in &mut envio.adjuntos {
+            a.por_comprobar();
+        }
+        self.adjuntos.splice(0..0, envio.adjuntos);
+        self.devolver(&envio.texto);
+    }
+}
+
+impl Compositor {
+    /// Empieza lo que espera, sin pasar de unos pocos por servidor.
+    pub fn subir_pendientes(&mut self) {
+        for (entorno, eq) in &self.equipos {
+            if !eq.en_linea() {
+                continue;
+            }
+            let Some(config) = eq.config() else { continue };
+            let max = attachments::max_file_bytes(&config);
+            let suyos = self
+                .hilos
+                .iter_mut()
+                .filter(|(k, _)| k.environment == *entorno);
+            let mut todos: Vec<_> = suyos.flat_map(|(_, e)| e.todos_los_adjuntos()).collect();
+            let van = todos
+                .iter()
+                .filter(|a| matches!(a.paso, Subida::Subiendo(..)));
+            let libres = A_LA_VEZ.saturating_sub(van.count());
+            let esperan = todos
+                .iter_mut()
+                .filter(|a| matches!(a.paso, Subida::Espera));
+            for a in esperan.take(libres) {
+                let cortar = Arc::new(AtomicBool::new(false));
+                a.paso = Subida::Subiendo(0.0, cortar.clone());
+                eq.obrero.ya(Tarea::Subir(Subir {
+                    id: a.id.clone(),
+                    nombre: a.nombre.clone(),
+                    ruta: a.ruta.clone(),
+                    antes: a.antes.take(),
+                    max,
+                    carpeta: self.carpeta.clone(),
+                    cortar,
+                }));
+            }
+        }
+    }
+
+    fn adjunto(&mut self, id: &str) -> Option<&mut Adjunto> {
+        let todos = self.hilos.values_mut();
+        todos
+            .flat_map(Estado::todos_los_adjuntos)
+            .find(|a| a.id == id)
+    }
+
+    /// Una miniatura si hay de dónde sacarla. Se decodifica aparte y se dibuja al estar.
+    fn miniatura(imagenes: Option<&rune::ImageCache>, a: &mut Adjunto) {
+        if a.imagen
+            && a.mini.is_none()
+            && let (Some(c), Some(r)) = (imagenes, &a.ruta)
+        {
+            a.mini = Some(c.file_scaled(r, LADO, 2.0));
+        }
+    }
+
+    pub fn miniaturas(&mut self) {
+        let imagenes = self.imagenes.as_ref();
+        for a in self.hilos.values_mut().flat_map(|e| &mut e.adjuntos) {
+            Self::miniatura(imagenes, a);
+        }
+    }
+
+    pub fn llego_adjunto(&mut self, v: Vuelta, ahora: f64) {
+        match v {
+            Vuelta::Avance(id, va) => {
+                if let Some(Subida::Subiendo(cuanto, _)) = self.adjunto(&id).map(|a| &mut a.paso) {
+                    *cuanto = va;
+                }
+            }
+            Vuelta::Convertido {
+                id,
+                ruta,
+                nombre,
+                tam,
+            } => {
+                let Some(a) = self.adjunto(&id) else {
+                    let _ = std::fs::remove_file(ruta);
+                    return;
+                };
+                a.borrar_copia();
+                (a.ruta, a.propia, a.nombre, a.tam) = (Some(ruta), true, nombre, tam);
+                a.mini = None;
+                self.miniaturas();
+                self.guardar();
+            }
+            Vuelta::Subido { id, como } => {
+                match (self.adjunto(&id), como) {
+                    (Some(a), Ok(subido)) => a.paso = Subida::Listo(subido),
+                    (Some(a), Err(por)) => a.paso = Subida::Fallo(por.to_string()),
+                    // Se lo sacó mientras subía.
+                    (None, _) => return,
+                }
+                self.soltar(ahora);
+                self.guardar();
+            }
+            _ => {}
+        }
+    }
+
+    /// Manda los mensajes que ya tienen sus archivos, en el orden en que se escribieron.
+    pub fn soltar(&mut self, ahora: f64) {
+        let claves: Vec<ThreadKey> = self
+            .hilos
+            .iter()
+            .filter(|(_, e)| e.envios.iter().any(|x| x.salida.is_some()))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for key in claves {
+            while self.soltar_uno(&key, ahora) {}
+        }
+    }
+
+    fn soltar_uno(&mut self, key: &ThreadKey, ahora: f64) -> bool {
+        let Some(e) = self.hilos.get_mut(key) else {
+            return false;
+        };
+        let Some(i) = e.envios.iter().position(|x| x.salida.is_some()) else {
+            return false;
+        };
+        let envio = &mut e.envios[i];
+        let fallo = envio.adjuntos.iter().find_map(|a| match &a.paso {
+            Subida::Fallo(por) => Some(format!("'{}' was not uploaded: {por}", a.nombre)),
+            _ => None,
+        });
+        let listos: Option<Vec<Attachment>> = envio
+            .adjuntos
+            .iter()
+            .map(|a| match &a.paso {
+                Subida::Listo(l) => Some(l.clone()),
+                _ => None,
+            })
+            .collect();
+        let por = match (fallo, listos) {
+            (Some(por), _) => por,
+            (None, None) => return false,
+            (None, Some(listos)) => {
+                let tarea = match envio.salida.take() {
+                    Some(Salida::Mensaje(mut m)) => {
+                        m.attachments = listos;
+                        Pending::message(&key.thread, &m).map(|pending| {
+                            envio.id = pending.id().to_owned();
+                            Tarea::Mensaje {
+                                key: key.clone(),
+                                pending,
+                                dudoso: false,
+                            }
+                        })
+                    }
+                    Some(Salida::Hilo(mut l)) => {
+                        l.mensaje.attachments = listos;
+                        Ok(Tarea::Lanzar(l))
+                    }
+                    None => return false,
+                };
+                match (tarea, self.equipos.get(&key.environment)) {
+                    (Ok(t), Some(eq)) => {
+                        envio.desde = ahora;
+                        eq.obrero.encolar(t);
+                        self.version += 1;
+                        return true;
+                    }
+                    (Err(por), _) => por.to_string(),
+                    (_, None) => "This server is not connected.".into(),
+                }
+            }
+        };
+        let envio = e.envios.remove(i);
+        e.devolver_envio(envio);
+        e.error = Some(por);
+        self.version += 1;
+        true
+    }
+
+    /// Ya va en un mensaje: las copias no hacen más falta.
+    pub fn se_mandaron(envio: &mut Envio) {
+        for a in envio.adjuntos.drain(..) {
+            a.borrar_copia();
+        }
+    }
+
+    fn descartar(&self, entorno: &str, a: &Adjunto) {
+        a.cortar();
+        if let (Some(s), Some(eq)) = (a.en_el_servidor(), self.equipos.get(entorno)) {
+            eq.obrero.ya(Tarea::Descartar(s.id.clone()));
+        }
+    }
+
+    /// El borrador pasa a otra PC: hay que subir todo de nuevo ahí.
+    pub fn mudar_adjuntos(&self, entorno: &str, e: &mut Estado) {
+        for a in &mut e.adjuntos {
+            self.descartar(entorno, a);
+            // Otro nombre: lo que conteste la subida anterior ya no es de este.
+            (a.id, a.paso, a.antes) = (t3_wire::new_id(), Subida::Espera, None);
+        }
+    }
+}
+
+impl App {
+    /// Si hay un mensaje a la vista que pueda llevar archivos.
+    pub fn puede_adjuntar(&self) -> bool {
+        let Some(key) = &self.activo else {
+            return false;
+        };
+        !self.sin_destino()
+            && self.nuevos.paleta.is_none()
+            && !self.devices.abierta
+            && self.pregunta().is_none()
+            && self.ped.interno.is_none()
+            && self.escrito().edicion.is_none()
+            && !matches!(
+                self.comp.traba(key),
+                Some(Traba::SoloLectura | Traba::Empezando)
+            )
+    }
+
+    /// El clip.
+    pub fn elegir_adjuntos(&mut self, tx: &mut Tx) {
+        let que = FileDialogOptions {
+            title: "Attach files".into(),
+            confirm_label: Some("Attach".into()),
+            ..Default::default()
+        };
+        // Contesta cuando se cierra: puede haberse cambiado de hilo.
+        let key = self.activo.clone();
+        tx.open_files(que, move |s: &mut App, elegidos, tx| {
+            match elegidos {
+                Ok(Some(rutas)) if s.activo == key => s.adjuntar(&rutas),
+                Ok(_) => {}
+                Err(e) => s.escrito_mut().error = Some(format!("Could not choose files: {e}")),
+            }
+            tx.focus(ESCRIBIR, false);
+        });
+    }
+
+    /// Agrega estos archivos a lo que se está escribiendo.
+    pub fn adjuntar(&mut self, rutas: &[PathBuf]) {
+        self.adjuntar_de(rutas, false);
+    }
+
+    fn adjuntar_de(&mut self, rutas: &[PathBuf], propia: bool) {
+        if !self.puede_adjuntar() {
+            return;
+        }
+        let max = self
+            .activo
+            .as_ref()
+            .and_then(|k| self.comp.config(&k.environment))
+            .map(|c| attachments::max_file_bytes(&c));
+        let e = self.escrito_mut();
+        e.error = None;
+        for ruta in rutas {
+            let nuevo = Adjunto::de_ruta(ruta, max);
+            match nuevo {
+                Ok(a) if e.adjuntos.iter().any(|x| el_mismo(x, ruta, a.tam)) => {}
+                Ok(_) if e.adjuntos.len() >= MAX_ATTACHMENTS => {
+                    e.error = Some(format!(
+                        "You can attach up to {MAX_ATTACHMENTS} files per message."
+                    ));
+                    break;
+                }
+                Ok(mut a) => {
+                    if propia {
+                        (a.propia, a.nombre) = (true, "image.png".into());
+                    }
+                    e.adjuntos.push(a);
+                }
+                Err(por) => e.error = Some(por),
+            }
+        }
+        self.comp.miniaturas();
+        self.comp.subir_pendientes();
+        self.comp.guardar();
+    }
+
+    /// Pegar archivos o una imagen. `false`: es texto, y lo pega el campo.
+    pub fn pegar(&mut self, que: &ClipboardContent) -> bool {
+        if !que.files().is_empty() {
+            self.adjuntar(que.files());
+            return true;
+        }
+        // Una planilla copiada trae el texto y además su dibujo: vale el texto.
+        let Some(imagen) = que.image().filter(|_| que.text().trim().is_empty()) else {
+            return false;
+        };
+        if !self.puede_adjuntar() {
+            return true;
+        }
+        let ruta = self.comp.carpeta.clone().and_then(|c| {
+            crear_carpeta(&c).ok()?;
+            let ruta = c.join(format!("{}.png", t3_wire::new_id()));
+            let mut f = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&ruta)
+                .ok()?;
+            f.write_all(imagen.png()).ok()?;
+            Some(ruta)
+        });
+        match ruta {
+            Some(r) => self.adjuntar_de(&[r], true),
+            None => self.escrito_mut().error = Some("Could not save the pasted image.".into()),
+        }
+        true
+    }
+
+    pub fn sacar_adjunto(&mut self, id: &str) {
+        let Some(key) = self.activo.clone() else {
+            return;
+        };
+        let e = self.escrito_mut();
+        if let Some(i) = e.adjuntos.iter().position(|a| a.id == id) {
+            let a = e.adjuntos.remove(i);
+            e.error = None;
+            self.comp.descartar(&key.environment, &a);
+            a.borrar_copia();
+            self.comp.guardar();
+        }
+    }
+
+    pub fn reintentar_adjunto(&mut self, id: &str) {
+        let todos = &mut self.escrito_mut().adjuntos;
+        if let Some(a) = todos.iter_mut().find(|a| a.id == id) {
+            a.paso = Subida::Espera;
+            self.comp.subir_pendientes();
+        }
+    }
+
+    /// Lo escrito y sus archivos salen juntos, cuando esté todo subido.
+    pub fn sale(&mut self, id: String, texto: String, salida: Salida) {
+        let desde = self.reloj;
+        let e = self.escrito_mut();
+        e.error = None;
+        e.texto.clear();
+        let mut adjuntos = std::mem::take(&mut e.adjuntos);
+        for a in &mut adjuntos {
+            // Mandar vuelve a probar lo que no se pudo subir.
+            if matches!(a.paso, Subida::Fallo(_)) {
+                a.paso = Subida::Espera;
+            }
+        }
+        e.envios
+            .push(Envio::nuevo(id, texto, adjuntos, salida, desde));
+        self.comp.subir_pendientes();
+        self.comp.soltar(desde);
+        self.comp.guardar();
+    }
+}
+
+impl Envio {
+    /// Espera que se suban sus archivos.
+    pub fn subiendo(&self) -> bool {
+        self.salida.is_some() && self.paso == Paso::Enviando
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tamanos() {
+        assert_eq!(tamano(0), "0 bytes");
+        assert_eq!(tamano(1), "1 KB");
+        assert_eq!(tamano(1024 * 1024 - 100), "1.0 MB");
+        assert_eq!(tamano(5 * 1024 * 1024 / 2), "2.5 MB");
+    }
+
+    #[test]
+    fn que_se_puede_adjuntar() {
+        let raiz = std::env::temp_dir().join(format!("t4-adjuntos-{}", t3_wire::new_id()));
+        std::fs::create_dir_all(&raiz).unwrap();
+        let probar = |nombre: &str, que: &[u8], max| {
+            let r = raiz.join(nombre);
+            std::fs::write(&r, que).unwrap();
+            Adjunto::de_ruta(&r, Some(max)).map(|a| a.imagen)
+        };
+        let png = b"\x89PNG\r\n\x1a\n0000";
+        assert_eq!(probar("a.png", png, 0), Ok(true));
+        assert_eq!(probar("a.txt", b"hola", 10), Ok(false));
+        assert!(
+            probar("a.txt", b"hola", 0)
+                .unwrap_err()
+                .contains("does not support")
+        );
+        assert!(
+            probar("a.txt", b"hola", 3)
+                .unwrap_err()
+                .contains("too large")
+        );
+        assert!(probar("vacio.txt", b"", 10).unwrap_err().contains("empty"));
+        assert!(
+            probar("a.tiff", b"II*", 10)
+                .unwrap_err()
+                .contains("supported image")
+        );
+        assert!(
+            Adjunto::de_ruta(&raiz, None)
+                .unwrap_err()
+                .contains("folder")
+        );
+        // Lo que ningún borrador usa se borra.
+        let queda = Adjunto::de_ruta(&raiz.join("a.png"), None).unwrap();
+        limpiar(&raiz, [&queda].into_iter());
+        assert_eq!(std::fs::read_dir(&raiz).unwrap().count(), 1);
+        std::fs::remove_dir_all(raiz).unwrap();
+    }
+}

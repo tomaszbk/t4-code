@@ -27,7 +27,7 @@ fn con_proyectos(todos: &[(&str, &str)]) -> Banco {
     })
 }
 
-fn cmd(rt: &mut Banco, letra: char, shift: bool) {
+pub fn cmd(rt: &mut Banco, letra: char, shift: bool) {
     let mods = Mods {
         cmd: true,
         shift,
@@ -213,7 +213,7 @@ fn sumar_una_carpeta() {
     assert!(hay(&rt, "elegir-falla"));
 }
 
-mod en_vivo {
+pub mod en_vivo {
     use std::path::{Path, PathBuf};
     use std::time::Duration;
 
@@ -228,8 +228,8 @@ mod en_vivo {
     use crate::pruebas::cuadros;
 
     /// Otra carpeta de datos con el mismo servidor, detrás de una red que se puede cortar.
-    fn detras_de(proxy: &Proxy) -> PathBuf {
-        let otra = casa().join("corte");
+    pub fn detras_de(proxy: &Proxy, nombre: &str) -> PathBuf {
+        let otra = casa().join(nombre);
         let _ = std::fs::remove_dir_all(&otra);
         Almacen::en(otra.clone()).unwrap();
         let mut todos: Value =
@@ -239,7 +239,7 @@ mod en_vivo {
         otra
     }
 
-    fn elegir_guion(rt: &mut Banco) {
+    pub fn elegir_guion(rt: &mut Banco) {
         esperar(rt, "el agente de guion", |rt| {
             let d = &rt.state().comp.datos;
             d.proveedor.is_some()
@@ -264,7 +264,7 @@ mod en_vivo {
         cuadros(rt, 2);
     }
 
-    fn dicho(rt: &Banco) -> String {
+    pub fn dicho(rt: &Banco) -> String {
         let p = rt.state().abierto().and_then(|a| a.proyeccion.as_ref());
         let suyos = p.into_iter().flat_map(|p| &p.messages);
         let suyos = suyos.filter(|m| m["role"] == "assistant");
@@ -287,7 +287,7 @@ mod en_vivo {
                 .any(|p| p.instance == "guion"),
             "este servidor no tiene el agente de guion: contestaría uno de verdad"
         );
-        let otra = detras_de(&proxy);
+        let otra = detras_de(&proxy, "corte");
         let cuantos = |id: &str| {
             let lista = directo.shell().unwrap();
             let todos = lista["threads"].as_array().unwrap();

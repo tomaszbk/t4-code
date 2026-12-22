@@ -201,6 +201,7 @@ fn saliendo(e: &Envio, empieza: bool, t: &Tema) -> El {
             "Not confirmed yet. It will be checked when the connection is back, and never sent twice.",
             c.warning_foreground,
         ),
+        _ if e.subiendo() => (&i::ADJUNTAR, "Uploading attachments", c.muted_foreground),
         _ if empieza => (&i::RELOJ, "Starting the thread", c.muted_foreground),
         _ => (&i::RELOJ, "Sending", c.muted_foreground),
     };
@@ -210,11 +211,17 @@ fn saliendo(e: &Envio, empieza: bool, t: &Tema) -> El {
         .w_full()
         .items_end()
         .gap(4.0)
-        .child(globo(
-            &e.texto,
-            c.muted_foreground.alpha(0.4),
-            c.muted_foreground,
-        ))
+        .children(
+            (!e.texto.is_empty())
+                .then(|| globo(&e.texto, c.muted_foreground.alpha(0.4), c.muted_foreground)),
+        )
+        .children((e.con > 0).then(|| {
+            let cuantos = match e.con {
+                1 => "1 attachment".to_owned(),
+                n => format!("{n} attachments"),
+            };
+            chico(cuantos, 400.0).color(c.muted_foreground).pr(4.0)
+        }))
         .child(
             row()
                 .h(24.0)

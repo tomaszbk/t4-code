@@ -733,6 +733,7 @@ impl App {
             if viejo.environment != *entorno {
                 // Otra PC tiene otros agentes.
                 e.sin_elegir();
+                self.comp.mudar_adjuntos(&viejo.environment, &mut e);
             }
             e.error = None;
             e.nuevo = Some(Nuevo::en(fila, previo));

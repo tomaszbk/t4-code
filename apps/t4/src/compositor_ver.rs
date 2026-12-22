@@ -9,6 +9,7 @@ use rune::{
 use t3_actions::config::{ModelOption, OptionKind};
 use t3_actions::{OptionValue, RuntimeMode};
 
+use crate::adjuntos_ver;
 use crate::app::App;
 use crate::cola;
 use crate::compositor::{Boton, ESCRIBIR, Menu, Traba, es_esfuerzo};
@@ -235,7 +236,7 @@ fn boton_principal(s: &App, traba: Option<&Traba>, t: &Tema) -> El {
     let c = &t.c;
     let Some(key) = &s.activo else { return el() };
     let que = s.comp.boton(key, s.reloj, false);
-    let escrito = !s.escrito().texto.text.trim().is_empty();
+    let escrito = s.escrito().para_mandar();
     let apagado = |b: El| {
         b.disabled(true)
             .fill(c.foreground.alpha(0.12))
@@ -402,6 +403,7 @@ fn caja(s: &App, traba: Option<&Traba>, t: &Tema) -> El {
                 .on_edit(|s: &mut App| &mut s.escrito_mut().texto)
                 .on_input_change(|s: &mut App, _: &mut Tx| s.escribio())
                 .on_input_key(|s: &mut App, ev, tx| s.tecla_al_escribir(ev, tx))
+                .on_input_paste(|s: &mut App, que, _: &mut Tx| s.pegar(que))
                 .on_submit(|s: &mut App, tx: &mut Tx| {
                     if !tx.key_repeat() {
                         s.accion_principal(false, true, tx);
@@ -412,14 +414,7 @@ fn caja(s: &App, traba: Option<&Traba>, t: &Tema) -> El {
         .w_full()
         .h(32.0)
         .center_y()
-        .child(
-            control("adjuntar", "Attach files (not available yet)", t)
-                .disabled(true)
-                .opacity(0.5)
-                .w(28.0)
-                .px(6.0)
-                .child(icon(&i::ADJUNTAR, 16.0).color(c.muted_foreground)),
-        )
+        .child(adjuntos_ver::clip(s, t))
         .child(spacer())
         .child(controles(s, t))
         .child(
@@ -433,6 +428,7 @@ fn caja(s: &App, traba: Option<&Traba>, t: &Tema) -> El {
         .child(el().w(8.0))
         .child(boton_principal(s, traba, t));
     marco(ESCRIBIR, t)
+        .children(adjuntos_ver::ver(s, t))
         .child(el().w_full().px(7.0).child(campo))
         .child(pie)
 }

@@ -5,6 +5,7 @@
 //! preguntar qué se permite) va en un hilo suelto. Los resultados quedan en un buzón que la interfaz
 //! recoge sin esperar.
 
+use std::path::PathBuf;
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -13,11 +14,12 @@ use rune::Waker;
 use serde_json::Value;
 use t3_actions::requests::{ChildRequests, Requests};
 use t3_actions::{
-    Branch, Config, Failure, Folder, InteractionMode, Message, NewThread, Pending, Project,
-    Receipt, RuntimeMode, Selection, Server, Workspace,
+    Attachment, Branch, Config, Failure, Folder, InteractionMode, Message, NewThread, Pending,
+    Project, Receipt, RuntimeMode, Selection, Server, Workspace,
 };
 use t3_state::sidebar::ThreadKey;
 
+use crate::adjuntos::Subir;
 use crate::borradores::Bandeja;
 
 /// Una acción sobre un hilo, para saber después qué fue lo que terminó.
@@ -64,6 +66,9 @@ pub enum Tarea {
         busca: String,
     },
     Proyectos(Arc<str>),
+    Subir(Subir),
+    /// Borra algo que se subió y no se va a mandar.
+    Descartar(String),
     /// Qué carpetas hay en una.
     Mirar {
         entorno: Arc<str>,
@@ -90,6 +95,7 @@ pub enum Tarea {
     },
 }
 
+#[derive(Debug)]
 pub struct Lanzar {
     pub key: ThreadKey,
     /// Con qué nombre lo espera el compositor.
@@ -123,6 +129,19 @@ pub enum Vuelta {
         ramas: Vec<Branch>,
     },
     Proyectos(Arc<str>, Result<Vec<Project>, Failure>),
+    Subido {
+        id: String,
+        como: Result<Attachment, Failure>,
+    },
+    /// Cuánto va de una subida, de 0 a 1.
+    Avance(String, f32),
+    /// Una imagen que se achicó, o que estaba en un formato que el modelo no lee.
+    Convertido {
+        id: String,
+        ruta: PathBuf,
+        nombre: String,
+        tam: u64,
+    },
     Carpeta {
         entorno: Arc<str>,
         ruta: String,
@@ -229,6 +248,12 @@ impl Puesto {
                 ramas: s.branches(&carpeta, &busca).unwrap_or_default(),
                 busca,
             },
+            Tarea::Subir(a) => a.hacer(s, &|v| self.dejar(v)),
+            Tarea::Descartar(id) => {
+                // Mejor esfuerzo: lo que no se borre ahora lo borra el servidor al vencer.
+                let _ = s.discard_upload(&id);
+                return;
+            }
             Tarea::Proyectos(entorno) => Vuelta::Proyectos(entorno, s.projects()),
             Tarea::Mirar { entorno, ruta } => Vuelta::Carpeta {
                 como: s.browse(&ruta),
@@ -272,7 +297,11 @@ impl Puesto {
                     .collect(),
             },
         };
-        self.buzon.dejar(vuelta);
+        self.dejar(vuelta);
+    }
+
+    fn dejar(&self, v: Vuelta) {
+        self.buzon.dejar(v);
         (self.avisar)();
     }
 

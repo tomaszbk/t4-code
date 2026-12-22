@@ -2,6 +2,7 @@
 //!
 //! - `drafts.json`: el borrador de cada hilo.
 //! - `new-thread.json`: el último proyecto elegido y los que se conocen.
+//! - `attachments/`: las imágenes pegadas que todavía no se mandaron (`adjuntos.rs`).
 //! - `outbox/<commandId>.json`: un mensaje que se está mandando. Se escribe **antes** de mandarlo y se
 //!   borra al saber qué pasó, así que cerrar la app en el medio no lo pierde ni lo repite.
 
@@ -16,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use t3_actions::Pending;
 
+use crate::adjuntos::AdjuntoGuardado;
 use crate::almacen::{Almacen, escribir, leer};
 
 /// Lo escrito en un hilo.
@@ -29,6 +31,7 @@ pub struct Guardado {
     pub modelo: Option<Value>,
     /// Un mensaje de la cola que se estaba cambiando: su turno y el texto nuevo.
     pub edicion: Option<(String, String)>,
+    pub adjuntos: Vec<AdjuntoGuardado>,
     /// El hilo todavía no existe.
     pub nuevo: Option<NuevoGuardado>,
 }
@@ -48,6 +51,7 @@ pub struct NuevoGuardado {
     pub planea: bool,
     /// Lo que se estaba mandando: hasta que está en la bandeja, solo queda acá.
     pub saliendo: String,
+    pub saliendo_con: Vec<AdjuntoGuardado>,
 }
 
 /// Un mensaje que salió, o iba a salir, y no se sabe si llegó.
