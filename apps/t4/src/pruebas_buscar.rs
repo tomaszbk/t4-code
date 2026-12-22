@@ -133,6 +133,14 @@ fn busca_cuenta_marca_y_salta() {
     assert!(!hay(&rt, "buscar"));
     assert_eq!(rt.state().version_de_busqueda(&respuesta), 0);
     assert_eq!(foco(&mut rt).as_deref(), Some(ESCRIBIR));
+
+    // También se cierra desde el compositor.
+    pan(&mut rt);
+    clic(&mut rt, ESCRIBIR);
+    assert_eq!(foco(&mut rt).as_deref(), Some(ESCRIBIR));
+    tecla(&mut rt, Key::Escape);
+    cuadros(&mut rt, 2);
+    assert!(!hay(&rt, "buscar"));
 }
 
 #[test]
@@ -224,7 +232,7 @@ fn empieza_por_la_primera_que_se_ve() {
     let desde = rt.state().buscar.pedidas[0].desde.clone().unwrap();
     assert_eq!(desde.entry, "m-1");
     assert!((20..60).contains(&desde.occurrence), "{desde:?}");
-    // No mueve la vista: ya se ve.
+    // Ya se ve: a lo sumo se corre para que la barrita no la tape.
     let lugar = |rt: &Banco| rt.runtime().scroll_offset_f64("scroll-h").unwrap().1;
     let antes = lugar(&rt);
     let n = desde.occurrence;
@@ -233,7 +241,7 @@ fn empieza_por_la_primera_que_se_ve() {
     llega(&mut rt, Ok(Found::read(&va)));
     assert_eq!(dice(&rt), format!("{}/60", n + 1));
     assert!(
-        (lugar(&rt) - antes).abs() < 40.0,
+        (lugar(&rt) - antes).abs() <= 97.0,
         "{antes} pasó a {}",
         lugar(&rt)
     );

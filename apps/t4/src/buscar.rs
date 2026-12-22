@@ -37,6 +37,47 @@ pub const ALTO: f32 = 48.0;
 const ESCRIBIENDO: f64 = 0.1;
 const LLEGANDO: f64 = 0.3;
 const DESPERTAR: WakeKey = WakeKey::new(0x7434_0014);
+/// Lo que se deja libre arriba y abajo de la elegida (`FIND_MATCH_VIEW_MARGIN`): arriba, además, la
+/// tapa la barrita.
+const AIRE: f32 = 96.0;
+
+/// Cuánto hay que correr la vista para que se vea entera, en una ventana de alto `alto`.
+fn cuanto_correr(arriba: f32, abajo: f32, alto: f32) -> f32 {
+    let aire = AIRE.min(((alto - (abajo - arriba)) / 2.0).max(0.0));
+    if arriba < aire {
+        arriba - aire
+    } else if abajo > alto - aire {
+        (abajo - (alto - aire)).min(arriba - aire)
+    } else {
+        0.0
+    }
+}
+
+/// Lleva la vista a la elegida moviéndola lo menos posible. Si su fila todavía no está dibujada, no
+/// se sabe dónde queda: primero se salta a ella.
+fn acomodar(vista: String, fila: String, turno: u64, saltar: bool, tx: &mut Tx) {
+    let claves = [ACTIVE_KEY.to_owned()];
+    tx.read_highlights_after_layout(vista.clone(), claves, move |s: &mut App, donde, tx| {
+        if s.buscar.turno != turno {
+            return;
+        }
+        let elegida = donde.highlights.first().and_then(Option::as_ref);
+        match (elegida, donde.viewport_rect) {
+            (Some(h), Some([_, _, _, alto])) => {
+                let falta = cuanto_correr(h.top(), h.bottom(), alto);
+                if falta.abs() >= 1.0 {
+                    tx.scroll_by_f64(vista, None, Some(f64::from(falta)));
+                }
+            }
+            _ if saltar => {
+                let (v, f) = (vista.clone(), fila.clone());
+                tx.scroll_center_highlight_in_instant(v, f, ACTIVE_KEY);
+                acomodar(vista, fila, turno, false, tx);
+            }
+            _ => {}
+        }
+    });
+}
 
 type Buzon = Arc<Mutex<Vec<(u64, Result<Found, Failure>)>>>;
 
@@ -546,8 +587,9 @@ impl App {
         let id = a.key.thread.clone();
         let vista = format!("scroll-{id}");
         if let Some((fila, _)) = &a.elegida {
+            let (fila, turno) = (fila.clone(), self.buscar.turno);
             tx.release_stick_bottom(vista.clone());
-            tx.scroll_center_highlight_unless_visible_in_instant(vista, fila.clone(), ACTIVE_KEY);
+            acomodar(vista, fila, turno, true, tx);
             return;
         }
         if !a.ir {
@@ -659,10 +701,26 @@ mod tests {
     }
 
     #[test]
+    fn se_corre_lo_justo() {
+        assert_eq!(cuanto_correr(300.0, 320.0, 600.0), 0.0);
+        // Debajo de la barrita, y pegada al compositor.
+        assert_eq!(cuanto_correr(30.0, 50.0, 600.0), -66.0);
+        assert_eq!(cuanto_correr(570.0, 590.0, 600.0), 86.0);
+        // En una ventana muy baja queda al medio; si no entra, se ve desde arriba.
+        assert_eq!(cuanto_correr(0.0, 20.0, 100.0), -40.0);
+        assert_eq!(cuanto_correr(50.0, 250.0, 100.0), 50.0);
+    }
+
+    #[test]
     fn un_pedido_sin_formato() {
-        assert_eq!(lisas("Ñandú y ñANDÚ", "ñandú"), [0..7, 10..17]);
-        assert_eq!(lisas("uno\ndos", "uno dos"), [0..7]);
+        assert_eq!(lisas("Ñandú y ñANDÚ", "ñandú"), vec![0..7, 10..17]);
+        assert!(lisas("uno\ndos", "uno dos").iter().eq([&(0..7)]));
         assert!(lisas("algo", "").is_empty());
-        assert_eq!(en_un_pedido("un **pan**", "PAN"), [vec![5..8]]);
+        assert!(
+            en_un_pedido("un **pan**", "PAN")
+                .iter()
+                .flatten()
+                .eq([&(5..8)])
+        );
     }
 }

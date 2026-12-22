@@ -1713,6 +1713,10 @@ impl App {
         if let Some(tomada) = self.tecla_de_menciones(ev, tx) {
             return tomada;
         }
+        // El campo se queda con Escape: no llega a los atajos de la ventana.
+        if ev.key == Key::Escape && self.atajo_de_busqueda(ev, tx) {
+            return true;
+        }
         if self.atajo_de_turno(ev, tx) {
             return true;
         }
