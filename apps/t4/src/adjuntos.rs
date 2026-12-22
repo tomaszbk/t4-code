@@ -33,6 +33,7 @@ use t3_state::sidebar::ThreadKey;
 use crate::almacen::Almacen;
 use crate::app::App;
 use crate::compositor::{Compositor, ESCRIBIR, Envio, Estado, Paso, Traba};
+use crate::fichas;
 use crate::obrero::{Lanzar, Tarea, Vuelta};
 
 /// Cuántos se suben a la vez a cada servidor.
@@ -660,6 +661,11 @@ impl App {
     pub fn pegar(&mut self, que: &ClipboardContent) -> bool {
         if !que.files().is_empty() {
             self.adjuntar(que.files());
+            return true;
+        }
+        if !t3_actions::mentions::named(que.text()).is_empty() {
+            fichas::pegar(&mut self.escrito_mut().texto, que.text());
+            self.escribio();
             return true;
         }
         // Una planilla copiada trae el texto y además su dibujo: vale el texto.

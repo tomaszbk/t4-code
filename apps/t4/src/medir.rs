@@ -98,8 +98,16 @@ pub fn foto(mut spec: AppSpec<App>) -> Result<(), Falla> {
         b.update(|_, tx| tx.focus(crate::compositor::ESCRIBIR, false));
         esperar(&mut b, 0.2)?;
         for c in texto.chars() {
+            // Un tabulador elige lo marcado en el menú abierto, que puede estar buscando.
+            let key = match c {
+                '\t' => {
+                    esperar(&mut b, 1.0)?;
+                    rune::Key::Tab
+                }
+                c => rune::Key::Text(c.to_string()),
+            };
             b.runtime_mut().key(rune::KeyEvent {
-                key: rune::Key::Text(c.to_string()),
+                key,
                 mods: rune::Mods::default(),
             });
             b.step_frame()?;

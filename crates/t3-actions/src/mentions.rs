@@ -271,6 +271,8 @@ pub fn threads(all: Vec<ThreadName>, query: &str) -> Vec<ThreadName> {
                 0 if title.len() == query.len() => 0,
                 0 => 1,
                 at if title[..at].ends_with(|c: char| !c.is_alphanumeric()) => 2,
+                // Dos letras en el medio de una palabra no dicen nada: `re` está en `thread`.
+                _ if query.chars().count() < 3 => return None,
                 _ => 3,
             };
             Some((score, one))
@@ -341,8 +343,13 @@ pub fn models<'a, P: AsRef<Provider>>(
                     provider.name
                 ));
                 if words.iter().all(|word| starts_a_word(&about, word)) {
-                    let by_name = words.iter().filter(|w| starts_a_word(&name, w)).count();
-                    found.push((words.len() - by_name, (provider, model)));
+                    // Primero los que lo tienen al empezar una palabra del nombre, y después adentro.
+                    let far = |w: &&str| match name.contains(w) {
+                        _ if starts_a_word(&name, w) => 0,
+                        true => 1,
+                        false => 2,
+                    };
+                    found.push((words.iter().map(far).sum(), (provider, model)));
                 }
             }
         }
