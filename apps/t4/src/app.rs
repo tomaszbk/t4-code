@@ -38,6 +38,7 @@ use crate::pedidos::{self, Pedidos};
 use crate::ramas::Ramas;
 use crate::tema::{Tema, tema};
 use crate::terminales::{self, Terminales};
+use crate::uso::{self, Uso};
 use t3_state::shell::family::Asking;
 use t3_state::shells::Shells;
 
@@ -76,6 +77,7 @@ pub struct App {
     pub carpeta: Carpeta,
     pub term: Terminales,
     pub devices: Devices,
+    pub uso: Uso,
     pub avisos: Avisos,
     /// Lo que se le hace a un hilo desde la barra.
     pub acciones: Acciones,
@@ -145,6 +147,7 @@ impl App {
             carpeta: Carpeta::default(),
             term: Terminales::default(),
             devices: Devices::default(),
+            uso: Uso::default(),
             avisos: Avisos::default(),
             acciones: Acciones::default(),
             historial: Historial::default(),
@@ -186,6 +189,7 @@ impl App {
         self.detalles.cerrados = i.detalles_cerrados;
         self.detalles.programa = i.programa;
         self.term.recordar(i.alto_terminal, i.con_terminal);
+        self.uso.recordar(&i.uso);
         self.avisar = Some(avisar.clone());
         opencode_code_view::register_syntax_waker(avisar.clone());
         self.guarda_interfaz = Some(Escritor::nuevo(&almacen, INTERFAZ)?);
@@ -497,6 +501,7 @@ impl App {
             proyectos_a_la_vista: self.filtro.elegidos.clone(),
             alto_terminal: Some(self.term.alto),
             con_terminal: self.term.abiertos(),
+            uso: self.uso.guardado(),
         });
     }
 
@@ -651,6 +656,7 @@ pub fn poll(s: &mut App, ahora: f64, tx: &mut Tx) -> bool {
     cambio |= s.poll_ramas(tx);
     cambio |= s.poll_terminales(tx);
     cambio |= s.poll_devices(tx);
+    cambio |= s.poll_uso(tx);
     cambio |= s.poll_avisos(tx);
     cambio |= s.poll_acciones(tx);
     cambio |= s.poll_detalles();
@@ -683,6 +689,9 @@ pub fn poll(s: &mut App, ahora: f64, tx: &mut Tx) -> bool {
 
 pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if let Some(tomada) = barra_acciones::tecla(s, ev, tx) {
+        return tomada;
+    }
+    if let Some(tomada) = uso::tecla(s, ev, tx) {
         return tomada;
     }
     if devices::tecla(s, ev, tx) {
@@ -806,6 +815,7 @@ fn raiz(s: &App, l: El, cx: &mut Cx<App>) -> El {
         .children(session_view::overlays(s, &t.pal, cx))
         .children(crate::filtro_ver::flotante(s))
         .children(crate::devices_ver::flotantes(s))
+        .children(crate::uso_ver::flotante(s))
         .children(crate::barra_acciones_ver::flotantes(s))
         .children(crate::terminales_ver::flotantes(s, cx))
         .children(crate::avisos_ver::ver(s))

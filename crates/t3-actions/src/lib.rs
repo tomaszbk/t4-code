@@ -17,6 +17,7 @@ pub mod files;
 pub mod find;
 pub mod folder;
 pub mod fork;
+pub mod limits;
 pub mod link;
 mod list;
 pub mod mentions;
@@ -33,6 +34,7 @@ pub mod snooze;
 pub mod terminal;
 pub mod threads;
 pub mod turn;
+pub mod usage;
 
 pub use attachments::{AssetUrl, Attachment, Upload};
 pub use config::{Config, ConfigFeed, InteractionMode, Provider, RuntimeMode};

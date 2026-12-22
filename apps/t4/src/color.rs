@@ -50,6 +50,18 @@ fn curva(v: f64) -> f64 {
     c.copysign(v)
 }
 
+fn a_oklab(c: Css) -> [f64; 3] {
+    let (r, g, b) = (lineal(c.r), lineal(c.g), lineal(c.b));
+    let l = (0.412_221_470_8 * r + 0.536_332_536_3 * g + 0.051_445_994_9 * b).cbrt();
+    let m = (0.211_903_498_2 * r + 0.680_699_545_1 * g + 0.107_396_956_6 * b).cbrt();
+    let s = (0.088_302_461_9 * r + 0.281_718_837_6 * g + 0.629_978_700_5 * b).cbrt();
+    [
+        0.210_454_255_3 * l + 0.793_617_785_0 * m - 0.004_072_046_8 * s,
+        1.977_998_495_1 * l - 2.428_592_205_0 * m + 0.450_593_709_9 * s,
+        0.025_904_037_1 * l + 0.782_771_766_2 * m - 0.808_675_766_0 * s,
+    ]
+}
+
 /// Curva de sRGB, al revés.
 fn lineal(v: f64) -> f64 {
     let m = v.abs();
@@ -95,10 +107,27 @@ fn de_lab([l, a, b]: [f64; 3], alfa: f64) -> Css {
 }
 
 impl Css {
+    /// Un color ya listo para pintar, que Rune guarda sin la curva.
+    pub fn de(c: rune::Color) -> Css {
+        Css {
+            r: curva(c.r.into()),
+            g: curva(c.g.into()),
+            b: curva(c.b.into()),
+            a: c.a.into(),
+        }
+    }
+
     /// `color-mix(in lab, self P%, otro)`, entre colores opacos.
     pub fn mezcla_lab(self, p: f64, otro: Css) -> Css {
         let (x, y) = (a_lab(self), a_lab(otro));
         de_lab(std::array::from_fn(|i| x[i] * p + y[i] * (1.0 - p)), 1.0)
+    }
+
+    /// `color-mix(in oklab, self P%, otro)`, entre colores opacos.
+    pub fn mezcla_oklab(self, p: f64, otro: Css) -> Css {
+        let (x, y) = (a_oklab(self), a_oklab(otro));
+        let [l, a, b] = std::array::from_fn(|i| x[i] * p + y[i] * (1.0 - p));
+        oklab(l, a, b)
     }
 
     /// `color-mix(in srgb, self P%, transparent)`.
@@ -155,6 +184,9 @@ mod tests {
         let numero = negro.mezcla_lab(0.85, negro.mezcla(0.6, verde));
         assert_eq!(numero.bytes()[..3], [0x04, 0x11, 0x0b]);
         let blanco = hex(0xffffff);
+        // Las partes de la barra de Usage, medidas en T3 sobre negro.
+        let parte = |p| hex(0xf5f5f5).mezcla_oklab(p, negro).bytes()[0];
+        assert_eq!([0.3, 0.6, 0.72, 1.0].map(parte), [0x2b, 0x7b, 0x9e, 0xf5]);
         assert_eq!(blanco.mezcla_lab(0.3, blanco).bytes(), blanco.bytes());
     }
 }

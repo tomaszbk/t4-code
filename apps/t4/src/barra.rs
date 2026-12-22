@@ -1190,6 +1190,7 @@ pub fn ver(s: &App, luces: f32) -> El {
         .h(48.0)
         .px(8.0)
         .center_y()
+        .gap(2.0)
         .child({
             let b = row()
                 .key("abrir-devices")
@@ -1207,6 +1208,23 @@ pub fn ver(s: &App, luces: f32) -> El {
                 .child(text("Devices").font(sm(400.0)).color(c.sidebar_foreground));
             if abierta { b.fill(c.row_active) } else { b }
         })
+        .child(
+            row()
+                .key("uso")
+                .role("button")
+                .label("Usage")
+                .help("Usage (⌘U)")
+                .h(32.0)
+                .px(8.0)
+                .gap(8.0)
+                .radius(8.0)
+                .center_y()
+                .cursor(Cursor::Pointer)
+                .hover_fill(c.row_hover)
+                .on_press(|s: &mut App, tx: &mut Tx| s.abrir_uso(true, tx))
+                .child(icon(&i::CONSUMO, 16.0).color(c.sidebar_icon))
+                .child(text("Usage").font(sm(400.0)).color(c.sidebar_foreground)),
+        )
         .children(crate::barra_acciones_ver::deshacer(s, t));
     let tirador = el()
         .key("ancho-barra")

@@ -54,6 +54,8 @@ pub struct Interfaz {
     /// El alto del cajón de las terminales, y los hilos que lo tienen abierto, como `servidor/hilo`.
     pub alto_terminal: Option<f32>,
     pub con_terminal: Vec<String>,
+    /// Cómo se dejó Usage.
+    pub uso: crate::uso::Guardado,
 }
 
 #[derive(Clone)]

@@ -318,7 +318,7 @@ impl Server {
     }
 }
 
-fn granted(session: &Value, scope: &str) -> bool {
+pub(crate) fn granted(session: &Value, scope: &str) -> bool {
     let granted = session["permissions"]
         .as_array()
         .or(session["scopes"].as_array());
