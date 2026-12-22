@@ -51,6 +51,10 @@ fn esperar(b: &mut Banco, segundos: f64) -> Result<(), Falla> {
 /// `--shot F.png`: guarda un cuadro después de `--wait` segundos de verdad. Antes puede hacer clic
 /// en `--click x,y;x,y`, soltar archivos con `--drop RUTA;RUTA` (con `--drag`, solo los arrastra),
 /// escribir en el mensaje con `--type TEXTO` y rodar con `--wheel x,y,puntos` (negativo baja).
+///
+/// `--pasos` usa la app como una persona, por el nombre de cada cosa: `clic:New thread|escribe:hola`.
+/// También `derecho:`, `sobre:`, `tecla:cmd+n` y `espera:MS`; `#clave` busca por clave. `--lista F`
+/// guarda todo lo que se puede tocar. `tools/compare/pantallas.mjs` hace lo mismo con T3.
 pub fn foto(mut spec: AppSpec<App>) -> Result<(), Falla> {
     let ruta = arg("--shot").ok_or("--shot needs a file")?;
     spec.size = medidas(spec.size);
@@ -114,6 +118,12 @@ pub fn foto(mut spec: AppSpec<App>) -> Result<(), Falla> {
         }
         esperar(&mut b, 1.5)?;
     }
+    for paso in arg("--pasos").iter().flat_map(|p| p.split('|')) {
+        dar(&mut b, paso)?;
+    }
+    if let Some(f) = arg("--lista") {
+        std::fs::write(f, tocables(&mut b))?;
+    }
     if let Some([x, y, dy]) = arg("--wheel").map(|w| numeros(&w)).as_deref() {
         b.runtime_mut().pointer_move(*x, *y);
         for _ in 0..20 {
@@ -123,6 +133,113 @@ pub fn foto(mut spec: AppSpec<App>) -> Result<(), Falla> {
         esperar(&mut b, 1.0)?;
     }
     guardar(&mut b, &ruta)
+}
+
+fn dar(b: &mut Banco, paso: &str) -> Result<(), Falla> {
+    let (que, dato) = paso.split_once(':').ok_or("a step is ACTION:VALUE")?;
+    match que {
+        "espera" => return esperar(b, dato.parse::<f64>()? / 1000.0),
+        "escribe" => {
+            for c in dato.chars() {
+                let mods = rune::Mods::default();
+                let key = rune::Key::Text(c.to_string());
+                b.runtime_mut().key(rune::KeyEvent { key, mods });
+                b.step_frame()?;
+            }
+        }
+        "tecla" => {
+            let (mut mods, mut key) = (rune::Mods::default(), None);
+            for p in dato.split('+') {
+                match p {
+                    "cmd" => mods.cmd = true,
+                    "shift" => mods.shift = true,
+                    "Enter" => key = Some(rune::Key::Enter),
+                    "Escape" => key = Some(rune::Key::Escape),
+                    "Down" => key = Some(rune::Key::Down),
+                    "Tab" => key = Some(rune::Key::Tab),
+                    p => {
+                        key = p.chars().next().map(|c| match mods.cmd {
+                            true => rune::Key::Command(c),
+                            false => rune::Key::Text(c.to_string()),
+                        })
+                    }
+                }
+            }
+            let key = key.ok_or("no key")?;
+            b.runtime_mut().key(rune::KeyEvent { key, mods });
+        }
+        "clic" | "derecho" | "sobre" => {
+            let e = buscar(b, dato).ok_or_else(|| format!("nothing called {dato:?}"))?;
+            let [x, y, w, h] = e;
+            let (x, y) = (x + w / 2.0, y + h / 2.0);
+            let rt = b.runtime_mut();
+            rt.pointer_move(x, y);
+            match que {
+                "clic" => {
+                    rt.pointer_down(x, y);
+                    rt.pointer_up(x, y);
+                }
+                "derecho" => {
+                    rt.secondary_down(x, y);
+                    rt.secondary_up(x, y);
+                }
+                _ => {}
+            }
+        }
+        _ => return Err(format!("unknown step {que:?}").into()),
+    }
+    esperar(b, 0.6)
+}
+
+/// Dónde está lo que se llama así: el nombre exacto antes que uno que solo empieza igual.
+fn buscar(b: &mut Banco, nombre: &str) -> Option<[f32; 4]> {
+    let todos = b.runtime().elements();
+    let se_ve = |e: &&rune::ElementInfo| e.rect[2] > 0.0 && e.rect[3] > 0.0 && !e.exiting;
+    let todos = || todos.iter().filter(se_ve);
+    if let Some(clave) = nombre.strip_prefix('#') {
+        let e = todos().find(|e| e.key.as_deref() == Some(clave));
+        return e.map(|e| e.rect);
+    }
+    let dice = |e: &rune::ElementInfo| e.accessible_name.clone().or(e.text.clone());
+    // El último es el que está encima.
+    let e = todos()
+        .rfind(|e| dice(e).is_some_and(|d| d == nombre))
+        .or_else(|| todos().rfind(|e| dice(e).is_some_and(|d| d.starts_with(nombre))));
+    e.map(|e| e.rect)
+}
+
+fn tocables(b: &mut Banco) -> String {
+    let lista: Vec<_> = b
+        .runtime()
+        .elements()
+        .iter()
+        .filter(|e| e.rect[2] > 0.0 && e.rect[3] > 0.0 && !e.exiting)
+        .filter(|e| {
+            let roles = [
+                "button",
+                "link",
+                "textbox",
+                "option",
+                "tab",
+                "switch",
+                "checkbox",
+                "radio",
+                "combobox",
+                "menuitem",
+                "menuitemradio",
+                "menuitemcheckbox",
+                "slider",
+            ];
+            roles.contains(&e.role)
+        })
+        .map(|e| {
+            serde_json::json!({
+                "rol": e.role, "nombre": e.accessible_name, "clave": e.key,
+                "caja": e.rect, "apagado": e.disabled,
+            })
+        })
+        .collect();
+    serde_json::to_string(&lista).unwrap_or_default()
 }
 
 fn guardar(b: &mut Banco, ruta: &str) -> Result<(), Falla> {
