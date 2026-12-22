@@ -20,10 +20,10 @@ use t3_state::sidebar::ThreadKey;
 
 const VENTANA: (f32, f32) = (1700.0, 900.0);
 
-struct Prueba {
-    rt: Banco,
+pub struct Prueba {
+    pub rt: Banco,
     sesion: Session,
-    hilo: ThreadKey,
+    pub hilo: ThreadKey,
 }
 
 impl Drop for Prueba {
@@ -46,12 +46,12 @@ fn servidor() -> (String, Session) {
 }
 
 impl Prueba {
-    fn nueva() -> Self {
+    pub fn nueva() -> Self {
         Self::por(|s| s)
     }
 
     /// `camino` cambia por dónde se llega al servidor.
-    fn por(camino: impl FnOnce(Session) -> Session) -> Self {
+    pub fn por(camino: impl FnOnce(Session) -> Session) -> Self {
         let (entorno, sesion) = servidor();
         let hilo = ThreadKey {
             environment: entorno.as_str().into(),
@@ -75,12 +75,12 @@ impl Prueba {
         p
     }
 
-    fn paso(&mut self) {
+    pub fn paso(&mut self) {
         self.rt.step_frame().unwrap();
         std::thread::sleep(Duration::from_millis(6));
     }
 
-    fn correr(&mut self, segundos: f64) {
+    pub fn correr(&mut self, segundos: f64) {
         let fin = Instant::now() + Duration::from_secs_f64(segundos);
         while Instant::now() < fin {
             self.paso();
@@ -88,7 +88,7 @@ impl Prueba {
     }
 
     #[track_caller]
-    fn hasta(&mut self, que: &str, listo: impl Fn(&Pestana) -> bool) {
+    pub fn hasta(&mut self, que: &str, listo: impl Fn(&Pestana) -> bool) {
         self.hasta_app(que, |rt| {
             let s = rt.state();
             s.navegador_a_la_vista()
@@ -98,7 +98,7 @@ impl Prueba {
     }
 
     #[track_caller]
-    fn hasta_app(&mut self, que: &str, listo: impl Fn(&Banco) -> bool) {
+    pub fn hasta_app(&mut self, que: &str, listo: impl Fn(&Banco) -> bool) {
         let inicio = Instant::now();
         while !listo(&self.rt) {
             if inicio.elapsed() > Duration::from_secs(15) {
@@ -116,31 +116,31 @@ impl Prueba {
         }
     }
 
-    fn pestana(&self) -> Option<&Pestana> {
+    pub fn pestana(&self) -> Option<&Pestana> {
         let s = self.rt.state();
         s.nav.pestana(s.navegador_a_la_vista()?)
     }
 
-    fn id(&self) -> u64 {
+    pub fn id(&self) -> u64 {
         self.rt.state().navegador_a_la_vista().unwrap()
     }
 
-    fn tab(&self) -> Tab {
+    pub fn tab(&self) -> Tab {
         self.pestana().unwrap().tab().unwrap().clone()
     }
 
-    fn titulo(&self) -> String {
+    pub fn titulo(&self) -> String {
         let t = self.pestana().and_then(Pestana::tab);
         t.map_or_else(String::new, |t| t.nav_status.title.clone())
     }
 
-    fn avisos(&self) -> Vec<String> {
+    pub fn avisos(&self) -> Vec<String> {
         let c = self.rt.state().nav.carteles.iter();
         c.map(|c| c.texto.clone()).collect()
     }
 
     #[track_caller]
-    fn dice(&mut self, titulo: &str) {
+    pub fn dice(&mut self, titulo: &str) {
         self.hasta(titulo, |p| {
             p.tab().is_some_and(|t| t.nav_status.title == titulo)
         });
@@ -148,25 +148,25 @@ impl Prueba {
 
     /// La parte `n` del título que arma la página de 0D.
     #[track_caller]
-    fn parte(&mut self, n: usize, dice: &str) {
+    pub fn parte(&mut self, n: usize, dice: &str) {
         self.hasta(dice, |p| {
             p.tab()
                 .is_some_and(|t| t.nav_status.title.split('|').nth(n).map(str::trim) == Some(dice))
         });
     }
 
-    fn hay(&self, key: &str) -> bool {
+    pub fn hay(&self, key: &str) -> bool {
         self.rt.runtime().find(key).is_some()
     }
 
     #[track_caller]
-    fn clic(&mut self, key: &str) {
+    pub fn clic(&mut self, key: &str) {
         assert!(self.hay(key), "no está {key}");
         self.rt.runtime_mut().click(key);
         self.paso();
     }
 
-    fn tecla(&mut self, key: Key, mods: Mods) {
+    pub fn tecla(&mut self, key: Key, mods: Mods) {
         let ev = KeyEvent { key, mods };
         self.rt.runtime_mut().key(ev.clone());
         self.paso();
@@ -174,20 +174,20 @@ impl Prueba {
         self.paso();
     }
 
-    fn escribir(&mut self, texto: &str) {
+    pub fn escribir(&mut self, texto: &str) {
         for c in texto.chars() {
             self.tecla(Key::Text(c.into()), Mods::NONE);
         }
     }
 
-    fn cmd(&mut self, c: char, shift: bool) {
+    pub fn cmd(&mut self, c: char, shift: bool) {
         let mut m = Mods::NONE;
         (m.cmd, m.logo, m.shift) = (true, true, shift);
         self.tecla(Key::Command(c), m);
     }
 
     /// Lo que manda macOS con una tecla muerta: primero la marca, después la letra armada.
-    fn componer(&mut self, marca: &str, queda: &str) {
+    pub fn componer(&mut self, marca: &str, queda: &str) {
         let rt = self.rt.runtime_mut();
         rt.ime(Ime::Preedit(
             marca.into(),
@@ -203,12 +203,12 @@ impl Prueba {
     }
 
     /// De un punto de la página a uno de la ventana.
-    fn punto(&self, x: f32, y: f32) -> (f32, f32) {
+    pub fn punto(&self, x: f32, y: f32) -> (f32, f32) {
         let sala = self.rt.state().nav.sala;
         (VENTANA.0 - sala.0 + x, VENTANA.1 - sala.1 + y)
     }
 
-    fn en_pagina(&mut self, x: f32, y: f32) {
+    pub fn en_pagina(&mut self, x: f32, y: f32) {
         let (x, y) = self.punto(x, y);
         let rt = self.rt.runtime_mut();
         rt.pointer_move(x, y);
@@ -219,7 +219,7 @@ impl Prueba {
 
     /// Abre la dirección como lo haría una persona, y espera la imagen y el control.
     #[track_caller]
-    fn abrir(&mut self, url: &str) {
+    pub fn abrir(&mut self, url: &str) {
         self.rt.update(|s, tx| s.nueva_del_navegador(tx));
         self.correr(0.05);
         self.escribir(url);
@@ -228,7 +228,7 @@ impl Prueba {
     }
 
     #[track_caller]
-    fn lista(&mut self) {
+    pub fn lista(&mut self) {
         self.hasta("la imagen y el control", |p| {
             p.en_control()
                 && p.pintor.as_ref().is_some_and(|x| x.al_dia())
@@ -246,7 +246,7 @@ impl Prueba {
         });
     }
 
-    fn link(&self) -> Client {
+    pub fn link(&self) -> Client {
         Client::connect(&self.sesion).unwrap()
     }
 }
@@ -546,7 +546,7 @@ fn el_navegador_pregunta_antes_de_salir_y_se_puede_parar() {
 }
 
 /// Otro cliente mirando la misma pestaña.
-fn otro(p: &Prueba) -> Preview {
+pub fn otro(p: &Prueba) -> Preview {
     let o = Options {
         max_width: 800,
         max_height: 600,
@@ -658,7 +658,11 @@ fn la_calidad_sigue_al_enlace() {
     assert_eq!(nivel(&p.rt), 0, "en una línea rápida no baja");
     cable.velocidad(12);
     usar(&mut p, 5.0);
-    assert!(nivel(&p.rt) > 0, "no bajó");
+    assert!(
+        nivel(&p.rt) > 0,
+        "no bajó: {:?}",
+        p.rt.state().nav.enlace(&entorno).as_deref()
+    );
     p.lista();
     let bajo = nivel(&p.rt);
     cable.velocidad(0);
@@ -727,8 +731,11 @@ fn los_servidores_locales_se_ofrecen() {
     let hay = p.rt.state().nav.servidores(&e);
     assert!(hay.iter().all(|s| s.port != propio));
     let fila = format!("local-{puerto}");
-    p.rt.update(|_, tx| tx.scroll_into_view(fila.as_str()));
-    p.correr(0.2);
+    // Mientras se desplaza pueden sumarse otros arriba.
+    for _ in 0..4 {
+        p.rt.update(|_, tx| tx.scroll_into_view(fila.as_str()));
+        p.correr(0.2);
+    }
     p.clic(&fila);
     p.lista();
 }

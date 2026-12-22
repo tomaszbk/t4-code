@@ -2,6 +2,7 @@
 //! de un servidor de prueba.
 
 mod con_servidor;
+mod mirar;
 pub mod sitio;
 
 use rune::{Key, KeyEvent, Mods};

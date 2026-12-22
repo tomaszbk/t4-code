@@ -540,6 +540,7 @@ fn sin_imagen(p: &Pestana, v: &Viva, t: &Tema) -> Option<El> {
             .child(text(titulo).font(sm(500.0)).color(t.c.foreground))
             .children((!detalle.is_empty()).then(|| {
                 text(detalle)
+                    .wrap()
                     .font(sm(400.0))
                     .color(t.c.muted_foreground)
                     .max_w(420.0)
@@ -657,6 +658,7 @@ fn dialogo(p: &Pestana, d: &Dialog, t: &Tema) -> El {
             } else {
                 d.message.clone()
             })
+            .wrap()
             .font(sm(400.0))
             .color(t.c.foreground),
         );
@@ -730,6 +732,7 @@ fn archivos(id: u64, varios: bool, t: &Tema) -> El {
             } else {
                 "The page asks for a file."
             })
+            .wrap()
             .font(sm(400.0))
             .color(t.c.foreground),
         )
@@ -978,8 +981,10 @@ fn permiso(s: &App, p: &Pestana, t: &Tema) -> El {
             )
             .child(
                 text(dice)
+                    .wrap()
                     .font(sm(400.0))
                     .color(c.foreground)
+                    .grow(1.0)
                     .shrink()
                     .min_w(0.0),
             )
@@ -1006,6 +1011,7 @@ fn permiso(s: &App, p: &Pestana, t: &Tema) -> El {
                 )
                 .child(
                     text("The page opens in a browser that runs next to the T3 server. If it is not there yet, the server downloads it once.")
+                        .wrap()
                         .font(sm(400.0))
                         .color(c.muted_foreground),
                 )
@@ -1168,12 +1174,14 @@ fn hoja_de_error(
                 .child(icon(&i::SIN_PAGINA, 48.0).color(c.muted_foreground.alpha(0.7)))
                 .child(
                     text(titulo)
+                        .wrap()
                         .font(letra(24.0, 30.0, 600.0))
                         .color(c.foreground)
                         .mt(12.0),
                 )
                 .child(
                     text(detalle)
+                        .wrap()
                         .key("navegador-motivo")
                         .font(sm(400.0))
                         .color(c.muted_foreground),

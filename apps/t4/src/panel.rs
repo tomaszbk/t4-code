@@ -467,7 +467,7 @@ pub fn ver(s: &App, cx: &mut Cx<App>, luces: f32) -> Option<El> {
         .label("Right panel")
         .h_full()
         .fill(t.c.background)
-        .border_sides([if entero { 0.0 } else { 1.0 }, 0.0, 0.0, 0.0], t.c.border)
+        .border_sides([0.0, 0.0, 0.0, if entero { 0.0 } else { 1.0 }], t.c.border)
         .child(
             col()
                 .w_full()

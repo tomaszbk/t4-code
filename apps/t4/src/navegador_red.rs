@@ -450,7 +450,7 @@ fn mantener(
         };
         let (termino, fin) = channel();
         let (pintor_, salida_, enlace_) = (pintor.clone(), salida.clone(), enlace.clone());
-        let (mut entrada, mut hubo, mut avisado) = ((0, Duration::ZERO), false, false);
+        let (mut entrada, mut hubo) = ((0, Duration::ZERO), false);
         let abierta = Preview::connect(&link.session(), tab, &opciones, move |e| match e {
             Event::Transfer { bytes, elapsed } => entrada = (bytes, elapsed),
             Event::Frame(jpeg) => {
@@ -463,7 +463,8 @@ fn mantener(
                 if !std::mem::replace(&mut hubo, true) {
                     salida_.mandar(Aviso::Vista(id, DeVista::PrimerCuadro));
                 }
-                if conviene && !std::mem::replace(&mut avisado, true) {
+                // Con cada cuadro, y no una vez: al decidir puede que ya no haga falta, y más tarde sí.
+                if conviene {
                     salida_.mandar(Aviso::Vista(id, DeVista::ConvieneCambiar));
                 }
             }
