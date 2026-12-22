@@ -10,8 +10,9 @@ use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use rune::Waker;
+use rune::{SecretString, Waker};
 use serde_json::Value;
+use t3_actions::mentions::Entry;
 use t3_actions::requests::{ChildRequests, Requests};
 use t3_actions::{
     Attachment, Branch, Config, Failure, Folder, InteractionMode, Message, NewThread, Pending,
@@ -79,6 +80,22 @@ pub enum Tarea {
         entorno: Arc<str>,
         ruta: String,
         crear: bool,
+    },
+    /// Los archivos de una carpeta que se parecen a lo escrito después de `@`.
+    Archivos {
+        carpeta: String,
+        busca: String,
+    },
+    /// Que un agente mire de nuevo sus comandos y skills. Llegan con la configuración.
+    Skills {
+        agente: String,
+        carpeta: String,
+    },
+    /// Una clave para el agente. Vuelve el archivo donde quedó.
+    GuardarClave {
+        key: ThreadKey,
+        nombre: String,
+        valor: SecretString,
     },
     /// Si la sesión puede escribir.
     Permiso(Arc<str>),
@@ -148,6 +165,20 @@ pub enum Vuelta {
         como: Result<Folder, Failure>,
     },
     Sumado(Arc<str>, Result<Project, Failure>),
+    Archivos {
+        carpeta: String,
+        busca: String,
+        como: Result<Vec<Entry>, Failure>,
+    },
+    Skills {
+        agente: String,
+        carpeta: String,
+    },
+    ClaveGuardada {
+        key: ThreadKey,
+        nombre: String,
+        como: Result<String, Failure>,
+    },
     Permiso(Arc<str>, Result<bool, Failure>),
     Vedados {
         entorno: Arc<str>,
@@ -269,6 +300,21 @@ impl Puesto {
                 key,
                 que,
                 como: hacer(s),
+            },
+            Tarea::Archivos { carpeta, busca } => Vuelta::Archivos {
+                como: s.search_files(&carpeta, &busca),
+                carpeta,
+                busca,
+            },
+            Tarea::Skills { agente, carpeta } => {
+                // Si no se pudo, quedan los que ya se conocían.
+                let _ = s.refresh_folder(&agente, &carpeta);
+                Vuelta::Skills { agente, carpeta }
+            }
+            Tarea::GuardarClave { key, nombre, valor } => Vuelta::ClaveGuardada {
+                como: valor.expose_secret(|v| s.store_pasted_secret(&key.thread, v)),
+                key,
+                nombre,
             },
             Tarea::Permiso(entorno) => Vuelta::Permiso(entorno, s.can_operate()),
             Tarea::Vedados {

@@ -12,6 +12,7 @@ mod adjuntos;
 mod adjuntos_ver;
 mod almacen;
 mod app;
+mod archivos;
 mod avisos;
 mod avisos_ver;
 mod barra;
@@ -33,6 +34,7 @@ mod devices;
 #[cfg(test)]
 mod devices_pruebas;
 mod devices_ver;
+mod fichas;
 mod formato;
 mod hilo;
 mod historial;
@@ -49,6 +51,8 @@ mod navegador_red;
 mod navegador_teclas;
 mod navegador_url;
 mod navegador_vista;
+mod nombrar;
+mod nombrar_ver;
 mod nombre_modelo;
 mod nuevo;
 mod nuevo_ver;
@@ -68,10 +72,13 @@ mod pruebas_adjuntos;
 #[cfg(test)]
 mod pruebas_compositor;
 #[cfg(test)]
+mod pruebas_nombrar;
+#[cfg(test)]
 mod pruebas_nuevo;
 #[cfg(test)]
 mod pruebas_pedidos;
 mod selector;
+mod tabla;
 mod tema;
 
 use std::process::ExitCode;

@@ -31,7 +31,9 @@ use crate::adjuntos::{self, Adjunto, Salida};
 use crate::almacen::Almacen;
 use crate::app::App;
 use crate::borradores::{BORRADORES, Bandeja, Escritor, Guardado, NuevoGuardado, guardados};
+use crate::fichas;
 use crate::hilo::Abierto;
+use crate::nombrar::Nombrar;
 use crate::nombre_modelo;
 use crate::nuevo::Nuevo;
 use crate::obrero::{Buzon, Lanzar, Obrero, Que, Tarea, Vuelta};
@@ -158,9 +160,8 @@ impl Estado {
 
     /// Devuelve un texto que no salió, sin pisar lo que se haya escrito después.
     pub fn devolver(&mut self, texto: &str) {
-        let junto = juntar(texto, self.texto.text.trim());
-        // `replace_text` no quita el foco, como haría un campo nuevo.
-        self.texto.replace_text(junto);
+        let junto = juntar(texto, fichas::entero(&self.texto).trim());
+        fichas::poner(&mut self.texto, &junto);
     }
 }
 
@@ -237,6 +238,8 @@ pub enum Menu {
     Aprobacion,
     /// Dónde trabaja un hilo nuevo.
     Carpeta,
+    /// En qué formato copiar una tabla: `Compositor::tabla`.
+    Tabla,
 }
 
 /// El selector de modelos mientras está abierto.
@@ -305,6 +308,8 @@ pub struct Compositor {
     /// Lo próximo que cambia solo con el paso del tiempo.
     vence: Option<f64>,
     pub menu: Option<Menu>,
+    /// La que se está por copiar.
+    pub tabla: Option<crate::tabla::Tabla>,
     pub selector: Selector,
     /// La cola larga, desplegada.
     pub cola_entera: bool,
@@ -315,6 +320,9 @@ pub struct Compositor {
     pub hijos: Vec<(ThreadKey, Result<Vec<ChildRequests>, Failure>)>,
     /// Lo que contestó para elegir dónde empezar un hilo, para `nuevo::poll`.
     pub para_nuevo: Vec<Vuelta>,
+    /// Los menús de `/`, `@` y `$`, y lo que contestó para ellos.
+    pub nombra: Nombrar,
+    pub para_nombrar: Vec<Vuelta>,
     /// Borradores que ya son hilos: hay que abrirlos de verdad.
     pub lanzados: Vec<ThreadKey>,
 }
@@ -335,6 +343,7 @@ impl Default for Compositor {
             termino: f64::MIN,
             vence: None,
             menu: None,
+            tabla: None,
             selector: Selector::default(),
             cola_entera: false,
             mirando: None,
@@ -344,6 +353,8 @@ impl Default for Compositor {
             imagenes: None,
             soltando: false,
             para_nuevo: Vec::new(),
+            nombra: Nombrar::default(),
+            para_nombrar: Vec::new(),
             lanzados: Vec::new(),
         }
     }
@@ -415,7 +426,6 @@ impl Compositor {
                 .iter()
                 .any(|(k, e)| *k == key && e.texto == g.texto.trim());
             let mut e = Estado {
-                texto: TextEdit::new(if ya_sale { "" } else { &g.texto }),
                 modelo: g.modelo.as_ref().and_then(Selection::read),
                 adjuntos: match ya_sale {
                     true => Vec::new(),
@@ -423,13 +433,16 @@ impl Compositor {
                 },
                 ..Estado::default()
             };
+            if !ya_sale {
+                fichas::poner(&mut e.texto, &g.texto);
+            }
             if let Some((run, texto)) = g.edicion {
                 e.edicion = Some(Edicion {
                     run,
-                    apartado: e.texto.text.clone(),
+                    apartado: fichas::entero(&e.texto),
                     guardando: false,
                 });
-                e.texto.replace_text(texto);
+                fichas::poner(&mut e.texto, &texto);
             }
             if let Some(n) = g.nuevo {
                 e.permisos = n.permisos.as_deref().and_then(RuntimeMode::parse);
@@ -580,9 +593,9 @@ impl Compositor {
                 let (texto, edicion) = match &e.edicion {
                     Some(ed) => (
                         ed.apartado.clone(),
-                        Some((ed.run.clone(), e.texto.text.clone())),
+                        Some((ed.run.clone(), fichas::entero(&e.texto))),
                     ),
-                    None => (e.texto.text.clone(), None),
+                    None => (fichas::entero(&e.texto), None),
                 };
                 // Lo que espera a sus archivos todavía no está en la bandeja: se guarda como escrito.
                 let esperan = e.envios.iter().filter(|x| x.salida.is_some());
@@ -816,8 +829,8 @@ impl Compositor {
         {
             // Salió, o lo sacaron desde otro lado, mientras se lo cambiaba.
             let ed = e.edicion.take().unwrap_or_else(|| unreachable!());
-            let nuevo = e.texto.text.clone();
-            e.texto.replace_text(ed.apartado);
+            let nuevo = fichas::entero(&e.texto);
+            fichas::poner(&mut e.texto, &ed.apartado);
             e.devolver(&nuevo);
             e.error =
                 Some("That message is no longer in the queue. Your changes are still here.".into());
@@ -1050,6 +1063,10 @@ impl Compositor {
             | Vuelta::Carpeta { .. }
             | Vuelta::Sumado(..)
             | Vuelta::Ramas { .. }) => self.para_nuevo.push(v),
+            v
+            @ (Vuelta::Archivos { .. } | Vuelta::Skills { .. } | Vuelta::ClaveGuardada { .. }) => {
+                self.para_nombrar.push(v)
+            }
             Vuelta::Hijos { padre, como } => self.hijos.push((padre, como)),
             Vuelta::Accion {
                 key,
@@ -1116,7 +1133,7 @@ impl Estado {
             Que::Edicion(run) => {
                 if let Some(ed) = self.edicion.take_if(|ed| ed.run == *run) {
                     if bien {
-                        self.texto.replace_text(ed.apartado);
+                        fichas::poner(&mut self.texto, &ed.apartado);
                     } else {
                         self.edicion = Some(Edicion {
                             guardando: false,
@@ -1193,7 +1210,7 @@ impl App {
         let Some(key) = self.clave_activa() else {
             return;
         };
-        let texto = self.escrito().texto.text.trim().to_owned();
+        let texto = fichas::entero(&self.escrito().texto).trim().to_owned();
         if !self.escrito().para_mandar() {
             return;
         }
@@ -1221,6 +1238,7 @@ impl App {
         let mensaje = Message {
             selection: self.escrito().modelo.clone(),
             delivery: self.comp.datos.turno.delivery(Delivery::Steer, alterno),
+            environment: key.environment.to_string(),
             ..Message::new(texto.clone())
         };
         if let Some(por) = mensaje.problem().filter(|_| !texto.is_empty()) {
@@ -1255,7 +1273,10 @@ impl App {
             true => InteractionMode::Plan,
             false => InteractionMode::Default,
         };
-        let mensaje = Message::new(texto.clone());
+        let mensaje = Message {
+            environment: key.environment.to_string(),
+            ..Message::new(texto.clone())
+        };
         if let Some(por) = mensaje.problem().filter(|_| !texto.is_empty()) {
             self.escrito_mut().error = Some(por);
             return;
@@ -1484,8 +1505,8 @@ impl App {
         let texto = q.text.clone();
         self.dejar_edicion();
         let e = self.escrito_mut();
-        let apartado = e.texto.text.clone();
-        e.texto.replace_text(texto);
+        let apartado = fichas::entero(&e.texto);
+        fichas::poner(&mut e.texto, &texto);
         e.edicion = Some(Edicion {
             run: run.to_owned(),
             apartado,
@@ -1499,7 +1520,7 @@ impl App {
     pub fn dejar_edicion(&mut self) {
         let e = self.escrito_mut();
         if let Some(ed) = e.edicion.take() {
-            e.texto.replace_text(ed.apartado);
+            fichas::poner(&mut e.texto, &ed.apartado);
             self.comp.guardar();
         }
     }
@@ -1507,7 +1528,7 @@ impl App {
     fn guardar_edicion(&mut self) {
         let Some(key) = self.se_puede() else { return };
         let e = self.escrito_mut();
-        let texto = e.texto.text.trim().to_owned();
+        let texto = fichas::entero(&e.texto).trim().to_owned();
         let Some(ed) = e.edicion.as_mut() else { return };
         if texto.is_empty() {
             e.error = Some("A queued message cannot be empty. Remove it instead.".into());
@@ -1517,6 +1538,7 @@ impl App {
         let (run, hilo) = (ed.run.clone(), key.thread.clone());
         let cambio = Edit {
             text: texto,
+            environment: key.environment.to_string(),
             ..Edit::default()
         };
         self.comp.pedir(&key, Que::Edicion(run.clone()), move |s| {
@@ -1528,6 +1550,9 @@ impl App {
 
     /// Teclas dentro del campo de escribir, antes que el editor.
     pub fn tecla_al_escribir(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        if let Some(tomada) = self.tecla_de_menciones(ev, tx) {
+            return tomada;
+        }
         if self.atajo_de_turno(ev, tx) {
             return true;
         }
@@ -1620,6 +1645,7 @@ impl App {
                 e.texto.set_caret(fin);
                 e.texto.insert(que);
                 self.escribio();
+                self.poner_menciones(true, tx);
                 tx.focus(ESCRIBIR, false);
             }
             _ => return false,

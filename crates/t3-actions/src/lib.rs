@@ -14,6 +14,7 @@ mod failure;
 mod feed;
 pub mod folder;
 mod list;
+pub mod mentions;
 pub mod messages;
 pub mod requests;
 pub mod reveal;

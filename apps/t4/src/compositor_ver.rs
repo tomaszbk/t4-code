@@ -14,6 +14,7 @@ use crate::app::App;
 use crate::cola;
 use crate::compositor::{Boton, ESCRIBIR, Menu, Traba, es_esfuerzo};
 use crate::iconos as i;
+use crate::nombrar_ver;
 use crate::nuevo_ver;
 use crate::pedidos_ver;
 use crate::selector;
@@ -182,14 +183,9 @@ fn boton_plan(s: &App, t: &Tema) -> Option<El> {
     let c = &t.c;
     let d = &s.comp.datos;
     let p = d.proveedor.as_ref()?;
+    // Como el resto de T3: lo que este agente no tiene no se muestra.
     if !p.plans && !d.plan {
-        let por = format!("Plan mode is not available with {}", p.name);
-        return Some(
-            control("modo-plan", por, t)
-                .disabled(true)
-                .opacity(0.4)
-                .child(icon(&i::PLAN, 16.0).color(c.muted_foreground)),
-        );
+        return None;
     }
     let dice = match d.plan {
         true => "Plan mode is on: the agent plans and does not change anything",
@@ -401,7 +397,17 @@ fn caja(s: &App, traba: Option<&Traba>, t: &Tema) -> El {
                 .w_full()
                 .min_h(ALTO_MINIMO)
                 .on_edit(|s: &mut App| &mut s.escrito_mut().texto)
-                .on_input_change(|s: &mut App, _: &mut Tx| s.escribio())
+                .pill_style(nombrar_ver::ficha(t))
+                .pill_copy_text(|id| Some(id.to_owned()))
+                .on_input_change(|s: &mut App, tx: &mut Tx| {
+                    s.escribio();
+                    s.poner_menciones(true, tx);
+                })
+                .on_input_press(|_: &mut App, _, tx: &mut Tx| {
+                    // El cursor se mueve recién después: el menú se fija entonces.
+                    tx.request_poll();
+                    false
+                })
                 .on_input_key(|s: &mut App, ev, tx| s.tecla_al_escribir(ev, tx))
                 .on_input_paste(|s: &mut App, que, _: &mut Tx| s.pegar(que))
                 .on_submit(|s: &mut App, tx: &mut Tx| {
@@ -417,20 +423,17 @@ fn caja(s: &App, traba: Option<&Traba>, t: &Tema) -> El {
         .child(adjuntos_ver::clip(s, t))
         .child(spacer())
         .child(controles(s, t))
-        .child(
-            control("dictar", "Voice input (not available yet)", t)
-                .disabled(true)
-                .opacity(0.5)
-                .w(28.0)
-                .px(6.0)
-                .child(icon(&i::MICROFONO, 16.0).color(c.muted_foreground)),
-        )
         .child(el().w(8.0))
         .child(boton_principal(s, traba, t));
-    marco(ESCRIBIR, t)
+    let caja = marco(ESCRIBIR, t)
         .children(adjuntos_ver::ver(s, t))
         .child(el().w_full().px(7.0).child(campo))
-        .child(pie)
+        .child(pie);
+    col()
+        .key("caja")
+        .w_full()
+        .children(nombrar_ver::cajon(s, t))
+        .child(caja)
 }
 
 /// La caja del compositor. Un clic en cualquier parte va al campo `foco`.
@@ -635,5 +638,6 @@ pub fn menus(s: &App) -> Option<El> {
         Menu::Permisos(ancla) => Some(menu_permisos(s, ancla, t)),
         Menu::Aprobacion => pedidos_ver::menu(s, t),
         Menu::Carpeta => nuevo_ver::menu_carpeta(s, t),
+        Menu::Tabla => crate::tabla::menu(s, t),
     }
 }

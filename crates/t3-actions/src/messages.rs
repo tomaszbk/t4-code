@@ -10,6 +10,7 @@ use t3_state::record::{flag, id, is_nil, str_of, text};
 use crate::attachments::{Attachment, limit_error};
 use crate::config::{InteractionMode, RuntimeMode};
 use crate::failure::Failure;
+use crate::mentions::context;
 use crate::selection::Selection;
 use crate::server::{DISPATCH, LAUNCH, Pending, Receipt, Server, typed};
 use crate::turn::Delivery;
@@ -28,6 +29,8 @@ pub struct Message {
     pub selection: Option<Selection>,
     /// Sale de [`Turn::delivery`](crate::turn::Turn::delivery).
     pub delivery: Delivery,
+    /// El servidor al que va. Hace falta si el texto nombra otros hilos; vacío, van como texto.
+    pub environment: String,
 }
 
 impl Message {
@@ -38,6 +41,7 @@ impl Message {
             attachments: Vec::new(),
             selection: None,
             delivery: Delivery::Auto,
+            environment: String::new(),
         }
     }
 
@@ -48,10 +52,14 @@ impl Message {
 
     /// Los campos que comparten un hilo nuevo y uno existente.
     pub(crate) fn body(&self) -> Value {
-        json!({
+        let mut out = json!({
             "messageId": self.id, "text": self.text,
             "attachments": self.attachments.iter().map(Attachment::json).collect::<Vec<_>>(),
-        })
+        });
+        if let Some(context) = context(&self.text, &self.environment) {
+            out["context"] = context;
+        }
+        out
     }
 
     fn payload(&self, thread: &str) -> Value {
@@ -115,6 +123,8 @@ pub struct Edit {
     /// `Some` reemplaza a todos.
     pub attachments: Option<Vec<Attachment>>,
     pub selection: Option<Selection>,
+    /// Como en [`Message::environment`].
+    pub environment: String,
 }
 
 impl Edit {
@@ -385,6 +395,9 @@ impl Server {
         if let Some(selection) = &edit.selection {
             payload["modelSelection"] = selection.json();
         }
+        if let Some(context) = context(&edit.text, &edit.environment) {
+            payload["context"] = context;
+        }
         let (edit, run) = (edit.clone(), run.to_string());
         self.on_thread(thread, payload, move |p| edit.is_in(p, &run))
     }
@@ -492,6 +505,7 @@ mod tests {
             text: text.into(),
             attachments,
             selection: model.map(|model| Selection::new("p", model)),
+            ..Edit::default()
         };
         assert!(edit("nuevo", None, None).is_in(&projection, "r"));
         assert!(!edit("viejo", None, None).is_in(&projection, "r"));

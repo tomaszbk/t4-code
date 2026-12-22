@@ -9,6 +9,7 @@ use t3_state::record::{id, str_of, text};
 
 use crate::config::{Config, InteractionMode, RuntimeMode};
 use crate::failure::Failure;
+use crate::mentions::plain;
 use crate::messages::Message;
 use crate::selection::Selection;
 use crate::server::{LAUNCH, Pending, Receipt, Server};
@@ -77,8 +78,7 @@ fn title(message: Option<&Message>) -> String {
     let Some(message) = message else {
         return "New thread".into();
     };
-    let line = message
-        .text
+    let line = plain(&message.text)
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");

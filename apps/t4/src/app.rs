@@ -26,6 +26,7 @@ use crate::historial::Historial;
 use crate::iconos;
 use crate::inventada;
 use crate::navegador::Navegador;
+use crate::nombrar;
 use crate::nuevo::{self, Nuevos};
 use crate::panel::{self, Panel};
 use crate::pedidos::{self, Pedidos};
@@ -596,6 +597,7 @@ pub fn poll(s: &mut App, ahora: f64, tx: &mut Tx) -> bool {
     cambio |= llego;
     cambio |= compositor::poll(s, tx);
     cambio |= nuevo::poll(s, tx);
+    cambio |= nombrar::poll(s, tx);
     cambio |= pedidos::poll(s, lista, tx);
     cambio |= s.volver_a_su_lugar(llego, tx);
     cambio |= s.poner_al_dia_navegador(tx);
@@ -735,6 +737,7 @@ fn raiz(s: &App, l: El, cx: &mut Cx<App>) -> El {
         .children(crate::detalles_ver::flotantes(s))
         .children(crate::compositor_ver::menus(s))
         .children(crate::nuevo_ver::paleta(s))
+        .children(crate::nombrar_ver::clave(s))
         .children(session_view::overlays(s, &t.pal, cx))
         .children(crate::devices_ver::flotantes(s))
         .children(crate::barra_acciones_ver::flotantes(s))

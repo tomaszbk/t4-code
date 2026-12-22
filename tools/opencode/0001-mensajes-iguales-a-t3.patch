@@ -272,10 +272,39 @@ index de568ae..3043db6 100644
  
  /// Opens or closes prompt `id`'s fold on the fold's spring (`Timeline disclosures`); what holds
 diff --git a/packages/desktop/crates/session-view/src/lib.rs b/packages/desktop/crates/session-view/src/lib.rs
-index 6b19e36..1d8476b 100644
+index 6b19e36..5e40dc9 100644
 --- a/packages/desktop/crates/session-view/src/lib.rs
 +++ b/packages/desktop/crates/session-view/src/lib.rs
-@@ -598,6 +598,11 @@ pub trait TimelineHost: Sized + 'static {
+@@ -105,6 +105,9 @@ pub enum ChangedFile {
+     Turn(String),
+ }
+ 
++/// T4: the language of the fences [`TimelineHost::host_fence`] draws.
++pub const HOST_FENCE: &str = "t4-host";
++
+ /// Host state and callbacks required by interactive timeline parts and overlays.
+ pub trait TimelineHost: Sized + 'static {
+     fn knobs(&self) -> &Knobs;
+@@ -396,6 +399,18 @@ pub trait TimelineHost: Sized + 'static {
+     fn rewrite_markdown(_src: &str) -> Option<String> {
+         None
+     }
++    /// T4: whether [`Self::rewrite_markdown`] reads each block on its own, so a reply that is
++    /// still streaming may rewrite its finished blocks and its last one apart.
++    const REWRITES_BLOCKS: bool = false;
++    /// T4: what the host draws for a fence it wrote itself, in [`HOST_FENCE`]'s language, in
++    /// [`Self::rewrite_markdown`]: the buttons under a table.
++    fn host_fence(_p: &palette::Pal, _source: &str) -> Option<El> {
++        None
++    }
++    /// T4: how a link the host made in [`Self::rewrite_markdown`] is drawn, with its icon.
++    fn link_pill(_p: &palette::Pal, _url: &str) -> Option<rune::PillStyle> {
++        None
++    }
+     /// Extra hover buttons for a finished code block in `language` holding `source`, drawn left
+     /// of its Copy button (a host's plugins' code block actions). Markdown draws code blocks
+     /// without the host's state, so these come from what the host registered up front.
+@@ -598,6 +613,11 @@ pub trait TimelineHost: Sized + 'static {
      fn timeline_detail(&self) -> detail::Detail {
          detail::Detail::default()
      }
@@ -309,6 +338,65 @@ index a6e5aa6..58ce5c5 100644
                  opencode_i18n::t!("session.timeline.status.working")
              }
          }
+diff --git a/packages/desktop/crates/session-view/src/style.rs b/packages/desktop/crates/session-view/src/style.rs
+index 9d599cf..6f47647 100644
+--- a/packages/desktop/crates/session-view/src/style.rs
++++ b/packages/desktop/crates/session-view/src/style.rs
+@@ -116,6 +116,29 @@ pub(crate) struct MarkdownExtras<H> {
+     pub link_opts: MarkdownLinkOpts,
+ }
+ 
++/// T4: the renderer of [`TimelineHost::host_fence`]. A set has its own identity in the Markdown
++/// caches, so each look keeps one.
++fn host_fences<S: TimelineHost>(p: &Pal) -> rune_kit::markdown::MarkdownRenderers {
++    type Look = (std::any::TypeId, u64);
++    thread_local! {
++        static SETS: std::cell::RefCell<Vec<(Look, rune_kit::markdown::MarkdownRenderers)>> = const { std::cell::RefCell::new(Vec::new()) };
++    }
++    let mut h = rustc_hash::FxHasher::default();
++    (p.theme, p.generation, p.dark, p.forced).hash(&mut h);
++    let look = (std::any::TypeId::of::<S>(), h.finish());
++    SETS.with_borrow_mut(|sets| {
++        if let Some((_, set)) = sets.iter().find(|(l, _)| *l == look) {
++            return set.clone();
++        }
++        let pal = *p;
++        let set = rune_kit::markdown::MarkdownRenderers::new()
++            .with_fence(crate::HOST_FENCE, move |src: &str, _: &rune_kit::markdown::FenceContext<'_>| S::host_fence(&pal, src));
++        sets.truncate(3);
++        sets.insert(0, (look, set.clone()));
++        set
++    })
++}
++
+ fn code_links_key(links: Option<&HashMap<String, Option<String>>>) -> Option<u64> {
+     let links = links?;
+     let mut sum = 0u64;
+@@ -248,7 +271,10 @@ fn configure_markdown_offset<S: TimelineHost, H: rune_kit::markdown::HighlightIt
+             )
+         }
+     })
+-    .on_link_key((check_can_open_session, instant_external, code_key));
++    .on_link_key((check_can_open_session, instant_external, code_key))
++    .link_pill(move |url| S::link_pill(&pal, url).map(|look| (look, None)))
++    .link_pill_key((pal.theme, pal.generation, pal.dark))
++    .renderers(host_fences::<S>(&pal));
+     md = if code_links.is_none() && !check_can_open_session && !instant_external {
+         md.on_link_tx(
+             |s: &mut S, url: &str, tx: &mut Tx| match session_of_link(url) {
+diff --git a/packages/desktop/crates/session-view/src/style/reasoning.rs b/packages/desktop/crates/session-view/src/style/reasoning.rs
+index 5700840..b128431 100644
+--- a/packages/desktop/crates/session-view/src/style/reasoning.rs
++++ b/packages/desktop/crates/session-view/src/style/reasoning.rs
+@@ -382,7 +382,7 @@ fn try_render_reasoning_split<S: TimelineHost>(
+     style: &rune_kit::MarkdownStyle,
+ ) -> Option<El> {
+     let link_help_ver = S::reply_link_help_version()?;
+-    if S::rewrite_markdown(src).is_some() {
++    if !S::REWRITES_BLOCKS && S::rewrite_markdown(src).is_some() {
+         return None;
+     }
+     let info = crate::timeline::stream_prefix::find_split(src, stream_key)?;
 diff --git a/packages/desktop/crates/session-view/src/style/wrap.rs b/packages/desktop/crates/session-view/src/style/wrap.rs
 index 58bfbaf..6ac7f1e 100644
 --- a/packages/desktop/crates/session-view/src/style/wrap.rs
@@ -507,8 +595,48 @@ index 453d010..c63485d 100644
                  },
                  Block::Events { at, .. } => TurnRowKind::Events {
                      group: take_locs(at),
+diff --git a/packages/desktop/crates/session-view/src/timeline/mod.rs b/packages/desktop/crates/session-view/src/timeline/mod.rs
+index 2da16d1..ffa2ba2 100644
+--- a/packages/desktop/crates/session-view/src/timeline/mod.rs
++++ b/packages/desktop/crates/session-view/src/timeline/mod.rs
+@@ -675,10 +675,11 @@ pub fn prompt_images(out: &mut Vec<RowSpec>, id: &str, older: bool, above: bool)
+ }
+ 
+ pub(super) fn prompt_images_in(out: &mut Vec<RowSpec>, id: &str, older: bool, above: bool) -> f32 {
+-    let start = out.is_empty() && !older;
++    // T4: the start of the session has the same room as in T3, so `older` changes nothing.
++    let _ = older;
+     let gallery = attachments::any(id);
+     if gallery {
+-        let pt = if start { 8.0 } else { 16.0 };
++        let pt = 16.0;
+         out.push(RowSpec {
+             key: format!("ui-{id}"),
+             content: RowContent::UserImages {
+@@ -690,7 +691,7 @@ pub(super) fn prompt_images_in(out: &mut Vec<RowSpec>, id: &str, older: bool, ab
+     }
+     if above {
+         4.0
+-    } else if start || gallery {
++    } else if gallery {
+         8.0
+     } else {
+         16.0
+diff --git a/packages/desktop/crates/session-view/src/timeline/parts.rs b/packages/desktop/crates/session-view/src/timeline/parts.rs
+index 1f854a0..3f2afb2 100644
+--- a/packages/desktop/crates/session-view/src/timeline/parts.rs
++++ b/packages/desktop/crates/session-view/src/timeline/parts.rs
+@@ -291,7 +291,7 @@ pub fn user_bubble<S: TimelineHost>(
+         fold,
+         quotes_below,
+         chrome.surface,
+-        if quotes_below { 0.0 } else { 8.0 },
++        if quotes_below { 0.0 } else { 12.0 },
+     );
+     // One presented edge for the surface, its corners and the riding footer.
+     // The final layout may be hundreds of points taller or shorter mid-fold.
 diff --git a/packages/desktop/crates/session-view/src/timeline/parts_ui.rs b/packages/desktop/crates/session-view/src/timeline/parts_ui.rs
-index 5ca993a..0a2d282 100644
+index 5ca993a..20b3596 100644
 --- a/packages/desktop/crates/session-view/src/timeline/parts_ui.rs
 +++ b/packages/desktop/crates/session-view/src/timeline/parts_ui.rs
 @@ -24,15 +24,15 @@ pub(super) fn user_bubble_shell(
@@ -524,8 +652,9 @@ index 5ca993a..0a2d282 100644
      let mut bubble = col()
          .key("bubble")
          .px(12.0)
-         .pt(8.0)
+-        .pt(8.0)
 -        .corners([10.0, top, end, 10.0])
++        .pt(12.0)
 +        .corners([16.0, top, end, 16.0])
          .fill(fill)
          .hover_group_focus()
@@ -539,11 +668,38 @@ index 5ca993a..0a2d282 100644
                  .fill(lift.alpha(0.1))
                  .opacity(glow)
                  .opacity_motion(INSTANT),
+@@ -121,7 +121,7 @@ pub(super) fn build_bubble_face(
+     }
+     match quotes {
+         Some(quotes) if f.inline => bubble
+-            .pb(8.0)
++            .pb(12.0)
+             .child(match_pending_el(quotes, f.pending, f.session, f.id, f.rtl)),
+         Some(cards) if !f.has_body => {
+             match_pending_el(cards.key("bubble"), f.pending, f.session, f.id, f.rtl)
+@@ -131,7 +131,7 @@ pub(super) fn build_bubble_face(
+         )),
+         Some(cards) => bubble.w(342.0).pb(12.0).child(words).child(cards),
+         None if f.folded => bubble.child(words),
+-        None => bubble.pb(8.0).child(words),
++        None => bubble.pb(12.0).child(words),
+     }
+ }
+ 
 diff --git a/packages/desktop/crates/session-view/src/timeline/rhythm.rs b/packages/desktop/crates/session-view/src/timeline/rhythm.rs
-index b077a0d..e9b30ee 100644
+index b077a0d..9098c74 100644
 --- a/packages/desktop/crates/session-view/src/timeline/rhythm.rs
 +++ b/packages/desktop/crates/session-view/src/timeline/rhythm.rs
-@@ -324,6 +324,8 @@ fn edges_of(t: &Transcript, tiles: bool, row: &RowContent) -> Option<Edges> {
+@@ -33,6 +33,8 @@ pub const M: f32 = 20.0;
+ /// The large gap: around each thing the user did, and wherever a block starts
+ /// (`--timeline-gap-l`).
+ pub const L: f32 = 32.0;
++/// T4: from a prompt to what answers it, as T3 spaces them.
++const ANSWER: f32 = 51.0;
+ /// The prompt owns this part of the gap whether Working or the first reply follows it
+ /// (packages/app/src/session/timeline/message-timeline.tsx, StatusLane). Keep it on
+ /// one growth track: a folding tail can shed it faster than streaming text opens.
+@@ -324,6 +326,8 @@ fn edges_of(t: &Transcript, tiles: bool, row: &RowContent) -> Option<Edges> {
      Some(match row {
          RowContent::User { .. } | RowContent::Pending { .. } | RowContent::UserImages { .. } => edges(Who::User, Item::Line, 0.0),
          RowContent::Notice { message, .. } => match &t.messages[*message as usize] {
@@ -552,6 +708,17 @@ index b077a0d..e9b30ee 100644
              Message::Notice(n) if tiles && !crate::turn_errors::is_divider(n) => TILE_EDGES,
              Message::Notice(n) if matches!(n.kind, opencode_kit::model::NoticeKind::Finished(ref f) if f.subagent) => part,
              Message::Notice(n) if matches!(n.kind, opencode_kit::model::NoticeKind::Finished(_)) => part.with_flag(FLAG_REPORTS),
+@@ -369,7 +373,9 @@ fn edges_of(t: &Transcript, tiles: bool, row: &RowContent) -> Option<Edges> {
+ /// The gap between two rows (`spacing.ts`'s `gap` + `timeline-next/row.tsx:805-816`):
+ /// blocks stand `M` apart while a script stands `S` from its own file changes.
+ fn gap(above: Edges, below: Edges) -> f32 {
+-    if below.reports() || above.who() != below.who() || below.who() == Who::User {
++    if above.who() == Who::User && below.who() != Who::User {
++        ANSWER
++    } else if below.reports() || above.who() != below.who() || below.who() == Who::User {
+         L
+     } else if above.item() == below.item() {
+         if above.tile() && below.tile() {
 diff --git a/packages/desktop/crates/session-view/src/timeline/row_build/hash.rs b/packages/desktop/crates/session-view/src/timeline/row_build/hash.rs
 index 2d3c769..1cf5b3b 100644
 --- a/packages/desktop/crates/session-view/src/timeline/row_build/hash.rs
@@ -661,6 +828,19 @@ index 6119559..081bdfa 100644
      },
      Events {
          group: std::rc::Rc<[turns::Loc]>,
+diff --git a/packages/desktop/crates/session-view/src/timeline/stream_prefix.rs b/packages/desktop/crates/session-view/src/timeline/stream_prefix.rs
+index 3ad09f8..f647a9f 100644
+--- a/packages/desktop/crates/session-view/src/timeline/stream_prefix.rs
++++ b/packages/desktop/crates/session-view/src/timeline/stream_prefix.rs
+@@ -522,7 +522,7 @@ pub(super) fn try_render_split<S: TimelineHost>(
+     // that offset and its scroll parent. Let Rune memoize the original blocks instead.
+     if scan.is_some_and(|sc| sc.has(FLAG_MATH) || sc.has(super::row_height::FLAG_MERMAID))
+         || (scan.is_none() && crate::style::may_have_mermaid_diagram(src))
+-        || S::rewrite_markdown(src).is_some()
++        || (!S::REWRITES_BLOCKS && S::rewrite_markdown(src).is_some())
+     { return None; }
+     let epoch = stream_key.filter(|k| k.len == src.len() && scan.is_some()).map(|k| k.epoch);
+     let info = super::row_height::with_reply(epoch, src.len(), |reply| {
 diff --git a/packages/desktop/crates/session-view/src/timeline/turn_cache.rs b/packages/desktop/crates/session-view/src/timeline/turn_cache.rs
 index eb31306..f77717a 100644
 --- a/packages/desktop/crates/session-view/src/timeline/turn_cache.rs
@@ -731,6 +911,53 @@ index 628395f..5ac58c0 100644
      /// The disclosure key the fold a row holds open toggles: a thought row's own row (`th-`)
      /// opens `r-{msg}-{index}`, a question row (`q-`) opens `question-{id}`, a call's row
      /// (`p-`) opens its call (`tool:{id}`), a notice's event row (`n-`) opens `ev-{id}`, a
+diff --git a/packages/desktop/crates/session-view/src/tools/console.rs b/packages/desktop/crates/session-view/src/tools/console.rs
+index 9a4e564..ffd1c57 100644
+--- a/packages/desktop/crates/session-view/src/tools/console.rs
++++ b/packages/desktop/crates/session-view/src/tools/console.rs
+@@ -158,7 +158,7 @@ impl CommandFold {
+         let end = if virtualized { cmd.floor_char_boundary(VIRTUAL_CHUNK_BYTES.min(cmd.len())) } else { cmd.len() };
+         let line = cmd[..end].split('\n').next().unwrap_or_default();
+         let head = line.get(..256).filter(|s| s.bytes().all(|b| b.is_ascii_graphic() || b == b' ')).unwrap_or(line);
+-        let first = text(head.to_owned()).font(TOOL_CODE).color(p.text).wrap_anywhere();
++        let first = text(head.to_owned()).font(crate::style::UI.lh(TOOL_CODE.line_px())).color(p.muted).wrap_anywhere();
+         // Keep the first log row's path without mounting a nested virtual list.
+         if virtualized { col().child(first.key("0").w_full()) } else { first }
+     }
+@@ -185,7 +185,7 @@ impl CommandFold {
+             } else {
+                 // The trigger mirrors but the console and its offset are physical.
+                 // Give the ink back both end insets so it wraps at the open width.
+-                let title_gap = rune::text::measure(opencode_i18n::t!("ui.tool.shell"), &[], crate::style::UI, None).0 + 6.0;
++                let title_gap = super::SHELL_MARK + 6.0;
+                 let arrow_gap = 16.0 + 6.0;
+                 let inset = PAD_X + crate::scroller::border_width(RING);
+                 let trim = (title_gap + arrow_gap - 2.0 * inset).max(0.0);
+diff --git a/packages/desktop/crates/session-view/src/tools/mod.rs b/packages/desktop/crates/session-view/src/tools/mod.rs
+index 836c273..4abbc1c 100644
+--- a/packages/desktop/crates/session-view/src/tools/mod.rs
++++ b/packages/desktop/crates/session-view/src/tools/mod.rs
+@@ -630,7 +630,20 @@ pub(super) fn action_line(line: El, button: El, actions: Vec<El>) -> El {
+     }
+ }
+ 
++/// T4: a shell's row starts with this mark and not the word, as T3's work rows do.
++pub(super) const SHELL_MARK: f32 = 22.0;
++/// Lucide's `terminal` (ISC).
++static SHELL: rune::Icon = rune::Icon {
++    name: "t4-terminal",
++    view: 24.0,
++    body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19h8"/><path d="m4 17 6-6-6-6"/></g>"#,
++};
++
+ fn title<S: TimelineHost>(s: &S, p: &Pal, t: &str, font: rune::TextStyle, d: Display) -> El {
++    if t == opencode_i18n::t!("ui.tool.shell") {
++        let mark = rune::icon(&SHELL, 14.0).color(p.muted);
++        return rune::row().key("title").w(SHELL_MARK).pl(2.0).center_y().shrink_by(0.0).child(mark);
++    }
+     if d.busy() {
+         return crate::working::shimmer(s, p, t, font).key("title");
+     }
 diff --git a/packages/desktop/crates/session-view/src/turn_errors.rs b/packages/desktop/crates/session-view/src/turn_errors.rs
 index 77bad0b..3941951 100644
 --- a/packages/desktop/crates/session-view/src/turn_errors.rs
@@ -890,7 +1117,7 @@ index b91c1ec..5d3587f 100644
  }
  
 diff --git a/packages/desktop/crates/session-view/src/turns/view.rs b/packages/desktop/crates/session-view/src/turns/view.rs
-index ecd5455..625ca3a 100644
+index ecd5455..67f4b46 100644
 --- a/packages/desktop/crates/session-view/src/turns/view.rs
 +++ b/packages/desktop/crates/session-view/src/turns/view.rs
 @@ -62,6 +62,7 @@ pub fn group<S: TimelineHost>(
@@ -947,7 +1174,7 @@ index ecd5455..625ca3a 100644
      let press_key = key.to_owned();
      let press_session = session.to_owned();
 -    let mut trigger = chrome::group_trigger_face(p, heading.text(), open, animate).on_press(
-+    let mut trigger = chrome::group_trigger_face(p, worked.map_or_else(|| heading.text(), str::to_owned), open, animate).on_press(
++    let mut trigger = chrome::group_trigger_face(p, worked.map_or_else(|| heading.text(), |w| super::worked::said(w).to_owned()), open, animate).on_press(
          move |s: &mut S, tx: &mut rune::Tx| {
              super::heights::press_group(s, tx, &press_session, &press_key);
          },
@@ -961,7 +1188,7 @@ index ecd5455..625ca3a 100644
          Heading::Used(l) => used_words(s, p, key, l, live),
      };
 -    trigger = chrome::finish_group_trigger(p, trigger, words, open);
-+    trigger = if worked.is_some() { trigger.child(words) } else { chrome::finish_group_trigger(p, trigger, words, open) };
++    trigger = if let Some(worked) = worked { trigger.child(words).child(rune::spacer()).children(super::worked::at(p, worked, s.now_ms())) } else { chrome::finish_group_trigger(p, trigger, words, open) };
      let mut c = col()
          .w_full()
          .min_w(0.0)
@@ -974,10 +1201,10 @@ index ecd5455..625ca3a 100644
          let win = chrome::compute_group_tail_window(s.expanded(), key, plan, open);
 diff --git a/packages/desktop/crates/session-view/src/turns/worked.rs b/packages/desktop/crates/session-view/src/turns/worked.rs
 new file mode 100644
-index 0000000..e6282d0
+index 0000000..7a731d5
 --- /dev/null
 +++ b/packages/desktop/crates/session-view/src/turns/worked.rs
-@@ -0,0 +1,175 @@
+@@ -0,0 +1,208 @@
 +//! T4: the row a finished turn's work folds under, "Worked for 5.1s", as T3 Code draws it
 +//! (`deriveTurnFolds` in `MessagesTimeline.logic.ts`, `TurnFoldTimelineRow`, MIT).
 +
@@ -1038,12 +1265,45 @@ index 0000000..e6282d0
 +        .zip(end)
 +        .filter(|(a, b)| b >= a)
 +        .map(|(a, b)| duration(b - a));
-+    Some(match (stopped, time) {
++    let words = match (stopped, time) {
 +        (true, Some(d)) => format!("You stopped after {d}"),
 +        (true, None) => "You stopped this response".into(),
 +        (false, Some(d)) => format!("Worked for {d}"),
 +        (false, None) => "Worked".into(),
++    };
++    // The second line is when the work began, for [`at`].
++    Some(match all.iter().find_map(step).map(|a| a.created) {
++        Some(ms) if ms > 0 => format!("{words}\n{ms}"),
++        _ => words,
 +    })
++}
++
++/// What a label reads, without the time it carries.
++pub(super) fn said(label: &str) -> &str {
++    label.split('\n').next().unwrap_or_default()
++}
++
++/// When the work began, at the row's end while the pointer is on it (`TimelineRowTimestamp`).
++pub(super) fn at(p: &Pal, label: &str, now: i64) -> Option<El> {
++    let ms = label.split_once('\n')?.1.parse().ok()?;
++    let when = text(when(ms, now))
++        .font(TextStyle::new(12.0, 400.0).lh(16.0))
++        .color(p.muted);
++    Some(crate::style::hover_reveal(row().shrink_by(0.0).pr(6.0).child(when)))
++}
++
++/// `formatDayAwareTimestamp` in T3's `apps/web/src/timestampFormat.ts`.
++fn when(ms: i64, now: i64) -> String {
++    use opencode_i18n::date::{Style, format};
++    let moment = |ms| crate::turn_errors::moment(rune::LocalTime::at(ms));
++    let (at, today) = (moment(ms), moment(now));
++    let time = format(Style::Time, at);
++    match today.days() - at.days() {
++        ..=0 => time,
++        1 => format!("yesterday at {time}"),
++        _ if at.year == today.year => format!("{}/{} {time}", at.month, at.day),
++        _ => format!("{}/{}/{} {time}", at.month, at.day, at.year),
++    }
 +}
 +
 +/// `formatDuration` in T3's `packages/shared/src/orchestrationTiming.ts`.
@@ -1088,7 +1348,7 @@ index 0000000..e6282d0
 +        .gap(4.0)
 +        .center_y()
 +        .child(
-+            text(label.to_owned())
++            text(said(label).to_owned())
 +                .font(TextStyle::new(14.0, 400.0).lh(22.75))
 +                .color(p.muted),
 +        )
