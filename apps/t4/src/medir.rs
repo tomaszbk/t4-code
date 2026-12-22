@@ -10,6 +10,7 @@ use t3_state::sidebar::ThreadKey;
 
 use crate::app::{App, arg};
 use crate::barra::Fila;
+use crate::hilo::Abierto;
 use crate::inventada;
 
 type Falla = Box<dyn std::error::Error>;
@@ -57,6 +58,18 @@ pub fn foto(mut spec: AppSpec<App>) -> Result<(), Falla> {
     b.step_frame()?;
     if let Some(id) = arg("--thread") {
         abrir_por_id(&mut b, &id, espera)?;
+    }
+    if let Some(f) = arg("--items") {
+        // Una proyección guardada, para mirar ítems que ningún agente de prueba produce.
+        let p: t3_state::Projection = serde_json::from_str(&std::fs::read_to_string(f)?)?;
+        let key = ThreadKey {
+            environment: "local".into(),
+            thread: "items".into(),
+        };
+        b.update(|s, _| {
+            s.hilos.insert(0, Abierto::quieto(key.clone(), p));
+            s.poner_activo(key);
+        });
     }
     esperar(&mut b, espera)?;
     let numeros = |s: &str| -> Vec<f32> { s.split(',').filter_map(|n| n.parse().ok()).collect() };
@@ -151,11 +164,19 @@ pub fn correr(spec: AppSpec<App>) -> Result<(), Falla> {
         .map(|r| r.key.clone())
         .take(12)
         .collect();
+    let vivos: Vec<_> = hilos
+        .iter()
+        .rev()
+        .take(2)
+        .cycle()
+        .take(12)
+        .cloned()
+        .collect();
     // Tres vueltas: sin copia o con ella, después con copia seguro, y después los que siguen vivos.
     for (vuelta, lista) in [
         ("primera vuelta", &hilos[..]),
         ("segunda (con copia)", &hilos[..]),
-        ("entre dos vivos", &hilos[..hilos.len().min(2)]),
+        ("entre dos vivos", &vivos[..]),
     ] {
         let (mut clic, mut listo, mut peor) = (Vec::new(), Vec::new(), 0.0f64);
         for k in lista {

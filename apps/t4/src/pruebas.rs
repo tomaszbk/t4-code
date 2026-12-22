@@ -288,3 +288,162 @@ fn mil_filas_solo_arman_las_que_se_ven() {
     assert!((8..60).contains(&armadas(&rt)), "{}", armadas(&rt));
     assert!(!hay(&rt, &rt.state().barra.filas[0].clave()));
 }
+
+/// Contra un servidor de prueba: `T4_HOME` con el 3904 emparejado y `T4_HILO` con un hilo largo.
+///
+///     T4_HOME=… T4_HILO=… cargo test -p t4 -- --ignored
+mod con_servidor {
+    use std::cell::RefCell;
+    use std::path::{Path, PathBuf};
+    use std::time::{Duration, Instant};
+
+    use super::*;
+    use crate::almacen::Almacen;
+
+    thread_local!(static CASA: RefCell<PathBuf> = RefCell::default());
+
+    fn abrir_en(casa: &Path) -> Banco {
+        CASA.set(casa.to_owned());
+        let mut sp = spec();
+        sp.setup = Some(|s, avisar| {
+            s.vista.setup(avisar.clone(), true);
+            s.conectar(Almacen::en(CASA.take()).unwrap(), avisar)
+                .unwrap();
+        });
+        banco(sp, 1.0, 60.0).unwrap()
+    }
+
+    fn esperar(rt: &mut Banco, que: &str, mut listo: impl FnMut(&Banco) -> bool) {
+        let inicio = Instant::now();
+        while !listo(rt) {
+            assert!(inicio.elapsed() < Duration::from_secs(8), "no llegó: {que}");
+            cuadros(rt, 1);
+            std::thread::sleep(Duration::from_millis(4));
+        }
+    }
+
+    fn casa() -> PathBuf {
+        std::env::var_os("T4_HOME").expect("falta T4_HOME").into()
+    }
+
+    fn largo() -> String {
+        std::env::var("T4_HILO").expect("falta T4_HILO")
+    }
+
+    fn hilos(rt: &Banco) -> Vec<ThreadKey> {
+        let filas = rt.state().barra.lado.shelves.iter().flat_map(|s| &s.rows);
+        filas.map(|r| r.key.clone()).collect()
+    }
+
+    fn abrir(rt: &mut Banco, key: &ThreadKey) {
+        rt.update(|s, tx| s.abrir(key, tx));
+        esperar(rt, "el hilo", |rt| {
+            rt.state()
+                .abierto()
+                .is_some_and(|a| a.hilo.is_some() && a.fase == Phase::Live)
+        });
+        cuadros(rt, 30);
+    }
+
+    fn mensajes(rt: &Banco) -> usize {
+        let a = rt.state().abierto().unwrap();
+        a.hilo.as_ref().unwrap().transcript().messages.len()
+    }
+
+    fn lugar(rt: &Banco) -> f64 {
+        let id = &rt.state().activo.as_ref().unwrap().thread;
+        rt.runtime()
+            .scroll_offset_f64(&format!("scroll-{id}"))
+            .unwrap()
+            .1
+    }
+
+    #[test]
+    #[ignore = "necesita un servidor de prueba"]
+    fn al_subir_carga_lo_viejo_y_al_volver_queda_donde_estaba() {
+        // Sin copias: que lo primero sea la ventana corta del servidor.
+        let _ = std::fs::remove_dir_all(casa().join("cache"));
+        let mut rt = abrir_en(&casa());
+        esperar(&mut rt, "la barra", |rt| !hilos(rt).is_empty());
+        let todos = hilos(&rt);
+        let key = todos
+            .iter()
+            .find(|k| *k.thread == *largo())
+            .unwrap()
+            .clone();
+        abrir(&mut rt, &key);
+        assert!(rt.state().abierto().unwrap().hay_vieja);
+        let (antes, abajo) = (mensajes(&rt), lugar(&rt));
+        rt.runtime_mut().pointer_move(760.0, 400.0);
+        for _ in 0..400 {
+            rt.runtime_mut().wheel(760.0, 400.0, 400.0);
+            cuadros(&mut rt, 1);
+            if mensajes(&rt) > antes {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(3));
+        }
+        assert!(mensajes(&rt) > antes, "no cargó historia vieja");
+        cuadros(&mut rt, 30);
+        // Lo de arriba no empuja lo que se estaba leyendo.
+        assert!(lugar(&rt) > abajo);
+
+        let lee = |rt: &Banco| rt.state().vista.ends.place(&largo()).unwrap();
+        let (fila, alto) = lee(&rt);
+        for otros in [1..2, 1..7] {
+            // Con el hilo en memoria, y después de que se cerró y vuelve de la copia.
+            for k in todos[otros].iter().filter(|k| **k != key) {
+                abrir(&mut rt, k);
+            }
+            abrir(&mut rt, &key);
+            esperar(&mut rt, "su lugar", |rt| {
+                !rt.state().vista.ends.due(&key.thread)
+            });
+            cuadros(&mut rt, 30);
+            let (f, a) = lee(&rt);
+            assert_eq!(f, fila);
+            assert!((a - alto).abs() < 1.5, "{alto} pasó a {a}");
+        }
+    }
+
+    #[test]
+    #[ignore = "necesita un servidor de prueba"]
+    fn sin_conexion_muestra_la_copia() {
+        // Una copia ya guardada, y un servidor que no contesta.
+        let casa_mala = std::env::temp_dir().join(format!("t4-sin-red-{}", std::process::id()));
+        let (buena, mala) = (
+            Almacen::en(casa()).unwrap(),
+            Almacen::en(casa_mala.clone()).unwrap(),
+        );
+        let mut servidor = buena.servidores().unwrap().remove(0);
+        let key = ThreadKey {
+            environment: servidor.id.clone().into(),
+            thread: largo().into(),
+        };
+        servidor.url = "http://127.0.0.1:9".into();
+        mala.guardar_servidor(servidor).unwrap();
+        let copia = crate::copias::load_thread(&buena.copias(), &key)
+            .expect("falta la copia: corré antes la otra prueba");
+        let t = t3_state::Thread::from_saved(largo(), Default::default(), copia);
+        crate::copias::save_thread(&mala.copias(), &key, &t).unwrap();
+
+        let mut rt = abrir_en(&casa_mala);
+        rt.update(|s, tx| s.abrir(&key, tx));
+        esperar(&mut rt, "la copia", |rt| {
+            rt.state().abierto().is_some_and(|a| a.hilo.is_some())
+        });
+        esperar(&mut rt, "el aviso", |rt| hay(rt, "aviso"));
+        assert!(mensajes(&rt) > 0 && !hay(&rt, "error-hilo"));
+
+        // Otro sin copia: lo dice, y se puede reintentar.
+        let otro = ThreadKey {
+            thread: "sin-copia".into(),
+            ..key
+        };
+        rt.update(|s, tx| s.abrir(&otro, tx));
+        esperar(&mut rt, "el error", |rt| {
+            hay(rt, "error-hilo") && hay(rt, "reintentar")
+        });
+        std::fs::remove_dir_all(casa_mala).unwrap();
+    }
+}

@@ -11,8 +11,8 @@ use rune::{Cx, El, Icon, Key, KeyEvent, TextEdit, Tx, WakeKey, Waker, el, row};
 use rune_knobs::Knobs;
 use session_view::ViewState;
 use session_view::detail::Detail;
-use t3_state::Link;
 use t3_state::sidebar::{Connection, Sidebar, ThreadKey};
+use t3_state::{Link, Phase};
 
 use crate::almacen::{Almacen, Interfaz};
 use crate::barra::{self, ANCHOS, Barra, Fila};
@@ -26,6 +26,7 @@ use crate::tema::{Tema, tema};
 const VIVOS: usize = 4;
 const RELOJ: WakeKey = WakeKey::new(0x7434_0001);
 const GUARDAR: WakeKey = WakeKey::new(0x7434_0002);
+const LUGAR: WakeKey = WakeKey::new(0x7434_0003);
 
 pub struct App {
     pub barra: Barra,
@@ -50,6 +51,8 @@ pub struct App {
     falla: Option<String>,
     /// Cuándo guardar cómo quedó la ventana.
     guardar: Option<f64>,
+    /// Traer a la vista la fila del hilo abierto en cuanto esté en la barra.
+    mostrar_fila: bool,
     /// El tema pedido a mano; si no, el del sistema.
     pub forzado: Option<bool>,
     /// El alto de la ventana, si cambió desde el último cuadro.
@@ -84,6 +87,7 @@ impl App {
             avisar: None,
             falla: None,
             guardar: None,
+            mostrar_fila: false,
             forzado: None,
             alto_ventana: Cell::new(None),
         }
@@ -172,11 +176,46 @@ impl App {
         tx.focus(barra::LISTA, false);
         if self.activo.as_ref() != Some(key) {
             self.poner_activo(key.clone());
+            self.volver_a_su_lugar(false, tx);
             self.anotar(tx);
         }
     }
 
+    /// Un hilo que se dejó a mitad de lectura vuelve ahí en cuanto está la fila que se leía. Si la
+    /// copia es más corta, se pide historia vieja hasta encontrarla o hasta que no quede.
+    fn volver_a_su_lugar(&mut self, llego: bool, tx: &mut Tx) -> bool {
+        let Some(id) = self.activo.as_ref().map(|k| k.thread.clone()) else {
+            return false;
+        };
+        let Some(fila) = self.vista.ends.due_row(&id).map(str::to_owned) else {
+            return false;
+        };
+        let Some((a, h)) = self.abierto().and_then(|a| Some((a, a.hilo.as_ref()?))) else {
+            return false;
+        };
+        if session_view::timeline::has_row(self, h.transcript(), &fila) {
+            self.vista.ends.land(&id, tx);
+            return true;
+        }
+        if a.fase == Phase::Live && !a.hay_vieja {
+            self.vista.ends.forget(&id);
+            return true;
+        }
+        if llego {
+            self.vista.ends.progress(&id);
+        }
+        if !self.vista.ends.wait(&id, self.reloj) {
+            return true;
+        }
+        if let Some(a) = self.de_sesion_mut(&id) {
+            a.cargar_vieja();
+        }
+        tx.wake_after_key(LUGAR, Duration::from_millis(100));
+        false
+    }
+
     pub fn poner_activo(&mut self, key: ThreadKey) {
+        self.mostrar_fila = true;
         let id = key.thread.clone();
         match self.hilos.iter().position(|a| a.key == key) {
             Some(i) => {
@@ -425,17 +464,27 @@ pub fn poll(s: &mut App, ahora: f64, tx: &mut Tx) -> bool {
     {
         cambio |= s.barra.poner(l.sidebar(ms));
     }
+    if s.mostrar_fila
+        && let Some(k) = &s.activo
+        && s.barra.fila_de(k).is_some()
+    {
+        s.mostrar_fila = false;
+        tx.scroll_into_view(barra::clave(k));
+    }
     let abiertas = s.vista.expanded.mutation_rev();
     let expandidas = &s.vista.expanded;
+    let mut llego = false;
     for (i, a) in s.hilos.iter_mut().enumerate() {
         let nuevo = a.poner_al_dia();
         if i == 0 {
-            cambio |= nuevo;
+            llego = nuevo;
             a.pedir_abiertas(abiertas + 1, |id| {
                 expandidas.contains(&session_view::tools::key(id))
             });
         }
     }
+    cambio |= llego;
+    cambio |= s.volver_a_su_lugar(llego, tx);
     if let Some(alto) = s.alto_ventana.take() {
         cambio |= s.barra.poner_alto(alto);
     }

@@ -448,6 +448,8 @@ pub fn ver(s: &App, luces: f32) -> El {
             None,
             t,
         ),
+        // Falta la parte donde se había quedado leyendo.
+        (Some(_), _) if s.vista.ends.due(&a.key.thread) => esperando(t),
         (Some(h), _) => session_view::read_only(s, &t.pal, &a.key.thread, Some(h.transcript())),
         (None, _) if a.error.is_some() || cortado.is_some() => {
             let detalle = match (&a.error, cortado) {
