@@ -339,10 +339,11 @@ fn para_opencode(oscuro: bool) -> Map<String, Value> {
             "icon-icon-accent",
             "icon-icon-accent-hover",
             "text-text-code-accent",
-            "text-text-code-path",
         ],
         t.primary,
     );
+    // Los enlaces de los mensajes.
+    poner(&["text-text-code-path"], t.info_foreground);
     poner(&["background-bg-button-neutral"], sobre(t.card));
     poner(
         &[

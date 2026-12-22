@@ -12,7 +12,7 @@ use rune::{
 use t3_state::sidebar::{Connection, Row, Section, Sidebar, Status, ThreadKey};
 
 use crate::app::App;
-use crate::formato;
+use crate::formato::{self, una_linea};
 use crate::iconos as i;
 use crate::tema::{Tema, chico, letra, sm};
 
@@ -545,7 +545,7 @@ impl Pinta<'_> {
         } else {
             (500.0, c.sidebar_foreground)
         };
-        text(r.title.clone())
+        text(una_linea(&r.title))
             .font(sm(peso))
             .color(color)
             .truncate()
@@ -638,7 +638,7 @@ impl Pinta<'_> {
             .center_y()
             .child(insignia(&r.project, 16.0, self.t).dim(0.4))
             .child(
-                text(r.title.clone())
+                text(una_linea(&r.title))
                     .font(sm(400.0))
                     .color(color)
                     .truncate()
@@ -722,7 +722,7 @@ impl Pinta<'_> {
             .center_y()
             .child(insignia(&r.project, 16.0, self.t))
             .child(
-                text(r.title.clone())
+                text(una_linea(&r.title))
                     .font(sm(400.0))
                     .color(c.sidebar_foreground)
                     .truncate()
