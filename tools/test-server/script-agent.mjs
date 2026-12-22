@@ -12,6 +12,7 @@
 //   busca PATRÓN | RESULTADO     lee ARCHIVO | TEXTO     web TEXTO | RESULTADO
 //   plan paso; paso; paso        plan-hecho paso; paso; paso
 //   permiso CMD         pide aprobación
+//   mcp HERRAMIENTA JSON    usa una herramienta de T3 (request_secret, delegate_task…)
 //   error TEXTO         el turno falla           muere    termina el proceso
 import { randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -30,6 +31,38 @@ const models = {
     { modelId: "guion-2", name: "Guion 2" },
   ],
 };
+
+// Una llamada al MCP que T3 le da a cada hilo: es la única forma de abrir una tarjeta de secreto o de
+// enlace, o de lanzar un subagente de T3.
+async function useMcp(session, name, args) {
+  const server = session.mcp.find((one) => one.url !== undefined);
+  if (server === undefined) throw new Error("T3 no dio ningún MCP");
+  const headers = Object.fromEntries((server.headers ?? []).map((h) => [h.name, h.value]));
+  const abort = new AbortController();
+  session.cancel = () => ((session.cancelled = true), abort.abort());
+  let id = 0;
+  const rpc = async (method, params, notify = false) => {
+    const response = await fetch(server.url, {
+      method: "POST",
+      signal: abort.signal,
+      headers: { ...headers, "content-type": "application/json", accept: "application/json, text/event-stream" },
+      body: JSON.stringify({ jsonrpc: "2.0", ...(notify ? {} : { id: ++id }), method, params }),
+    });
+    const next = response.headers.get("mcp-session-id");
+    if (next !== null) headers["mcp-session-id"] = next;
+    const body = await response.text();
+    if (notify) return undefined;
+    const events = body.startsWith("{") ? [body] : body.split("\n").filter((l) => l.startsWith("data:")).map((l) => l.slice(5));
+    const answer = events.map((event) => JSON.parse(event)).find((event) => event.id === id);
+    if (answer?.result === undefined) throw new Error(`MCP ${response.status}: ${body.slice(0, 300)}`);
+    return answer.result;
+  };
+  const clientInfo = { name: "t4-guion", version: "1" };
+  await rpc("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo });
+  await rpc("notifications/initialized", {}, true);
+  const result = await rpc("tools/call", { name, arguments: args });
+  return (result.content ?? []).map((part) => part.text ?? "").join("\n");
+}
 
 async function play(sessionId, session, prompt) {
   const text = prompt.map((block) => block.text ?? "").join("\n");
@@ -121,6 +154,15 @@ async function play(sessionId, session, prompt) {
         });
         break;
       }
+      case "mcp": {
+        const [, name, args] = /^(\S+) (.*)$/s.exec(rest);
+        const said = await useMcp(session, name, JSON.parse(args)).catch((error) => {
+          if (session.cancelled) return "cancelado";
+          throw error;
+        });
+        say("agent_message_chunk", `${name}: ${said}\n`);
+        break;
+      }
       case "error": throw new Error(all);
       case "muere": process.exit(1);
     }
@@ -133,7 +175,7 @@ async function handle({ method, params = {} }) {
     case "initialize":
       return {
         protocolVersion: 1,
-        agentCapabilities: { loadSession: true, promptCapabilities: { embeddedContext: true } },
+        agentCapabilities: { loadSession: true, mcpCapabilities: { http: true }, promptCapabilities: { embeddedContext: true } },
         authMethods: [],
         agentInfo: { name: "t4-guion", version: "1" },
       };
@@ -141,7 +183,7 @@ async function handle({ method, params = {} }) {
     case "session/load":
     case "session/resume": {
       const sessionId = method === "session/new" ? randomUUID() : params.sessionId;
-      sessions.set(sessionId, { cwd: params.cwd ?? process.cwd() });
+      sessions.set(sessionId, { cwd: params.cwd ?? process.cwd(), mcp: params.mcpServers ?? [] });
       return { ...(method === "session/new" ? { sessionId } : {}), models };
     }
     case "session/prompt":
