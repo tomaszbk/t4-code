@@ -176,6 +176,12 @@ impl Pestana {
         self.preview().is_some_and(|p| p.send(i))
     }
 
+    /// Lo que se escriba reemplaza la dirección entera.
+    pub fn elegir_direccion(&mut self) {
+        let fin = self.direccion.text.len();
+        self.direccion.set_selection(0, fin);
+    }
+
     pub fn cargando(&self) -> bool {
         match &self.estado {
             Estado::Abriendo(_) => true,
@@ -957,7 +963,9 @@ impl App {
         match c {
             'l' => {
                 tx.focus(DIRECCION, true);
-                tx.select_all_text(DIRECCION);
+                if let Some(p) = self.nav.pestana_mut(id) {
+                    p.elegir_direccion();
+                }
             }
             'r' => self.recargar(id, tx),
             '[' => self.pedir_a_la_pagina(id, Input::History { delta: -1 }),

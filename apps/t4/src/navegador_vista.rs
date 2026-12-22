@@ -131,11 +131,13 @@ fn controles(s: &App, p: &Pestana, t: &Tema) -> El {
         .shrink()
         .min_w(0.0)
         .on_edit(move |s: &mut App| s.nav.editar(id, |p| &mut p.direccion))
-        .on_focus_change(move |s: &mut App, si: bool, tx: &mut Tx| {
-            if si {
-                tx.select_all_text(DIRECCION);
-            } else if let Some(p) = s.nav.pestana_mut(id) {
-                p.direccion = TextEdit::new(p.url());
+        .on_focus_change(move |s: &mut App, si: bool, _: &mut Tx| {
+            if let Some(p) = s.nav.pestana_mut(id) {
+                if si {
+                    p.elegir_direccion();
+                } else {
+                    p.direccion = TextEdit::new(p.url());
+                }
             }
         })
         .on_submit(move |s: &mut App, tx: &mut Tx| {
@@ -869,9 +871,9 @@ fn vacia(s: &App, p: &Pestana, t: &Tema) -> El {
         v = v.child(grupo(&i::HISTORIA, "Recently used", filas.collect(), t));
     }
     if !locales.is_empty() {
-        let filas = locales.iter().enumerate().map(|(n, s)| {
+        let filas = locales.iter().map(|s| {
             renglon(
-                &format!("local-{n}"),
+                &format!("local-{}", s.port),
                 s.process_name.clone().unwrap_or_else(|| "Listening".into()),
                 format!("{}:{}", s.host, s.port),
                 id,
@@ -897,6 +899,7 @@ fn grupo(dibujo: &'static Icon, dice: &'static str, filas: Vec<El>, t: &Tema) ->
     let c = &t.c;
     let total = filas.len();
     col()
+        .key(dice)
         .w_full()
         .gap(12.0)
         .child(

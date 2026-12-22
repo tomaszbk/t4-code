@@ -18,7 +18,7 @@ use zune_jpeg::zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options:
 /// Lo que el hilo de conexión le cuenta a la ventana.
 pub enum Msg {
     Connected(Arc<Preview>),
-    Tab(Tab),
+    Tab(Box<Tab>),
     Notice(Notice),
     /// Se cortó. Con `true` ya está reintentando.
     Ended(bool),
@@ -192,7 +192,7 @@ fn keep_open(
     }
     let tab = preview::open(&client, thread, Some(url))?;
     let tab_id = tab.tab_id.clone();
-    out.send(Msg::Tab(tab.clone()));
+    out.send(Msg::Tab(Box::new(tab.clone())));
 
     let result = follow(session, &client, &tab, options, painter, out);
     let _ = preview::close(&client, thread, &tab_id);
@@ -216,7 +216,7 @@ fn follow(
                 TabEvent::Navigated { snapshot } | TabEvent::Resized { snapshot }
                     if snapshot.tab_id == id =>
                 {
-                    events_out.send(Msg::Tab(*snapshot));
+                    events_out.send(Msg::Tab(snapshot));
                 }
                 TabEvent::Failed {
                     tab_id,

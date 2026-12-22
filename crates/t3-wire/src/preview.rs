@@ -184,8 +184,13 @@ pub const ZOOM: [f32; 17] = [
     0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0,
 ];
 
+/// Pasa por el texto: directo a `Value`, 1.1 quedaría 1.10000002 y el servidor lo rechaza.
+fn adjustment(change: &Adjust) -> Result<Value> {
+    Ok(serde_json::from_str(&serde_json::to_string(change)?)?)
+}
+
 pub fn adjust(client: &Client, thread: &str, tab: &str, change: &Adjust) -> Result<()> {
-    let mut input = serde_json::to_value(change)?;
+    let mut input = adjustment(change)?;
     input["threadId"] = thread.into();
     input["tabId"] = tab.into();
     client.call("preview.adjust", &input).map(drop)
@@ -967,6 +972,20 @@ mod tests {
         ))
         .unwrap();
         assert_eq!((list.sessions.len(), list.revision), (1, 7));
+    }
+
+    #[test]
+    fn el_zoom_va_exacto() {
+        for z in ZOOM {
+            let a = Adjust {
+                zoom_factor: Some(z),
+                ..Default::default()
+            };
+            assert_eq!(adjustment(&a).unwrap()["zoomFactor"].to_string(), {
+                let n: f64 = z.to_string().parse().unwrap();
+                json!(n).to_string()
+            });
+        }
     }
 
     #[test]

@@ -104,11 +104,12 @@ impl Prueba {
             if inicio.elapsed() > Duration::from_secs(15) {
                 let p = self.pestana();
                 panic!(
-                    "no llegó: {que}. Título {:?}, dirección {:?}, control {:?}, avisos {:?}",
+                    "no llegó: {que}. Título {:?}, dirección {:?}, control {:?}, avisos {:?}, zoom {:?}",
                     self.titulo(),
                     p.map(Pestana::url),
                     p.and_then(Pestana::controla),
                     self.avisos(),
+                    p.and_then(Pestana::tab).and_then(|t| t.zoom_factor),
                 );
             }
             self.paso();
@@ -465,7 +466,7 @@ fn el_navegador_atiende_prompt_popup_medio_y_atajos() {
     p.tecla(Key::Enter, Mods::NONE);
     p.hasta("la otra página", |p| {
         p.tab()
-            .is_some_and(|t| t.nav_status.title.starts_with("nada | "))
+            .is_some_and(|t| t.nav_status.title == "Página de prueba de T4")
     });
     let url = format!("{base}/");
     assert_eq!(p.pestana().unwrap().direccion.text, *url);
@@ -475,7 +476,7 @@ fn el_navegador_atiende_prompt_popup_medio_y_atajos() {
     p.cmd(']', false);
     p.hasta("adelante", |p| {
         p.tab()
-            .is_some_and(|t| t.nav_status.title.starts_with("nada | "))
+            .is_some_and(|t| t.nav_status.title == "Página de prueba de T4")
     });
     p.lista();
     p.en_pagina(200.0, 112.0);
@@ -486,7 +487,7 @@ fn el_navegador_atiende_prompt_popup_medio_y_atajos() {
     p.cmd('r', false);
     p.hasta("recargó", |p| {
         p.tab()
-            .is_some_and(|t| t.nav_status.title.starts_with("nada | "))
+            .is_some_and(|t| t.nav_status.title == "Página de prueba de T4")
     });
 
     // El zoom, que va por otro camino.
@@ -515,9 +516,13 @@ fn el_navegador_pregunta_antes_de_salir_y_se_puede_parar() {
     assert!(p.pestana().unwrap().url().ends_with("/archivos"));
 
     // Una página que tarda: se ve que carga y Stop la corta.
-    p.rt.update(|s, tx| s.nueva_del_navegador(tx));
+    p.cmd('l', false);
     p.escribir(&format!("{base}/lenta"));
     p.tecla(Key::Enter, Mods::NONE);
+    // La página vuelve a preguntar, y esta vez se acepta.
+    p.hasta("beforeunload otra vez", |p| p.dialogo().is_some());
+    p.correr(0.1);
+    p.clic("dialogo-si");
     p.hasta("está cargando", |p| {
         p.tab().is_some() && p.cargando() && p.en_control()
     });
@@ -530,8 +535,9 @@ fn el_navegador_pregunta_antes_de_salir_y_se_puede_parar() {
     assert!(inicio.elapsed() < Duration::from_secs(3), "no la cortó");
 
     // Un puerto donde no hay nada.
-    let id = p.id();
-    p.rt.update(|s, tx| s.ir(id, "127.0.0.1:9", tx));
+    p.rt.update(|s, tx| s.nueva_del_navegador(tx));
+    p.escribir("127.0.0.1:9");
+    p.tecla(Key::Enter, Mods::NONE);
     p.hasta("la falla", |p| {
         p.tab().is_some_and(|t| t.nav_status.tag == "LoadFailed")
     });
@@ -612,7 +618,9 @@ fn el_navegador_vuelve_solo_despues_de_un_corte() {
         "tardó {:?}",
         inicio.elapsed()
     );
-    assert!(p.pestana().unwrap().pintor.as_ref().unwrap().cuadros() > cuadros);
+    p.hasta("un cuadro nuevo", |p| {
+        p.pintor.as_ref().unwrap().cuadros() > cuadros
+    });
     // Y sigue funcionando: también lo que llega por el otro canal.
     p.en_pagina(60.0, 235.0);
     p.hasta("el prompt", |p| p.dialogo().is_some());
@@ -691,12 +699,12 @@ fn las_pestanas_de_afuera_aparecen_y_se_van() {
     let c = p.link();
     p.correr(0.5);
     let t = preview::open(&c, &p.hilo.thread, Some(&base)).unwrap();
-    p.hasta_app("apareció", |rt| {
-        let t = rt.state().nav.pestanas.first().and_then(|p| p.tab());
-        t.is_some_and(|t| t.nav_status.tag == "Success")
-    });
+    // Llegan también las de los otros hilos del servidor.
+    let hilo = p.hilo.clone();
+    let hay = move |rt: &Banco| rt.state().nav.pestanas.iter().any(|p| p.hilo == hilo);
+    p.hasta_app("apareció", &hay);
     preview::close(&c, &p.hilo.thread, &t.tab_id).unwrap();
-    p.hasta_app("se fue", |rt| rt.state().nav.pestanas.is_empty());
+    p.hasta_app("se fue", |rt| !hay(rt));
 }
 
 #[test]
@@ -718,9 +726,10 @@ fn los_servidores_locales_se_ofrecen() {
     let propio: u16 = p.sesion.base().rsplit(':').next().unwrap().parse().unwrap();
     let hay = p.rt.state().nav.servidores(&e);
     assert!(hay.iter().all(|s| s.port != propio));
-    let n = hay.iter().position(|s| s.port == puerto).unwrap();
-    p.correr(0.1);
-    p.clic(&format!("local-{n}"));
+    let fila = format!("local-{puerto}");
+    p.rt.update(|_, tx| tx.scroll_into_view(fila.as_str()));
+    p.correr(0.2);
+    p.clic(&fila);
     p.lista();
 }
 
