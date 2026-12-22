@@ -4,6 +4,7 @@ use opencode_kit::model::{ModelRef, ToolStatus, Transcript};
 use rune::{Cursor, El, Tx, col, el, icon, row, spacer, text};
 use rune_knobs::Knobs;
 use session_view::detail::Detail;
+use session_view::palette::Pal;
 use session_view::subagent_card::{Run, State as Va};
 use session_view::working::Waiting;
 use session_view::{ScriptFileFallback, TimelineHost};
@@ -13,6 +14,7 @@ use t3_state::sidebar::{Connection, Row};
 use t3_transcript::Hilo;
 
 use crate::app::App;
+use crate::archivos;
 use crate::barra::{abrir_url, boton, enlaces, insignia};
 use crate::formato::una_linea;
 use crate::iconos as i;
@@ -177,6 +179,19 @@ impl TimelineHost for App {
     }
     fn open_subagent(&mut self, _: &str, hijo: &str, _: &str, _: &str, tx: &mut Tx) {
         self.abrir_subagente(hijo, tx);
+    }
+    fn rewrite_markdown(texto: &str) -> Option<String> {
+        archivos::enlazar(texto)
+    }
+    const REWRITES_BLOCKS: bool = true;
+    fn link_pill(p: &Pal, url: &str) -> Option<rune::PillStyle> {
+        archivos::ficha(p.dark, url)
+    }
+    fn host_fence(p: &Pal, tabla: &str) -> Option<El> {
+        Some(crate::tabla::boton(p, tabla))
+    }
+    fn reply_link_help(url: &str) -> Option<String> {
+        archivos::de_enlace(url).map(|(a, _)| a.to_string())
     }
     fn open_external(&mut self, url: &str, tx: &mut Tx) {
         abrir_url(url, tx);

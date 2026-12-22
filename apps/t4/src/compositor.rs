@@ -249,6 +249,8 @@ pub enum Menu {
     Aprobacion,
     /// Dónde trabaja un hilo nuevo.
     Carpeta,
+    /// En qué formato copiar una tabla: `Compositor::tabla`.
+    Tabla,
 }
 
 /// El selector de modelos mientras está abierto.
@@ -321,6 +323,8 @@ pub struct Compositor {
     /// Lo próximo que cambia solo con el paso del tiempo.
     vence: Option<f64>,
     pub menu: Option<Menu>,
+    /// La que se está por copiar.
+    pub tabla: Option<crate::tabla::Tabla>,
     pub selector: Selector,
     /// La cola larga, desplegada.
     pub cola_entera: bool,
@@ -354,6 +358,7 @@ impl Default for Compositor {
             termino: f64::MIN,
             vence: None,
             menu: None,
+            tabla: None,
             selector: Selector::default(),
             cola_entera: false,
             mirando: None,
