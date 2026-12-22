@@ -38,8 +38,6 @@ pub enum Aviso {
     Locales(Arc<str>, Vec<LocalServer>),
     Vista(u64, DeVista),
     Guardado(Result<PathBuf, String>),
-    /// Los archivos que se eligieron para contestarle a la página.
-    Elegidos(u64, Vec<PathBuf>),
     /// Algo que se pidió y no salió.
     Fallo(String),
 }
@@ -219,35 +217,6 @@ pub fn ajustar(link: &Link, salida: &Salida, tab: &Tab, cambio: Adjust) {
         preview::adjust(c, &h, &t, &cambio)
             .err()
             .map(|e| Aviso::Fallo(decir(&e)))
-    });
-}
-
-/// El diálogo de archivos de macOS. Si se cancela no contesta nada: la página sigue esperando.
-pub fn preguntar_archivos(salida: &Salida, id: u64, varios: bool) {
-    let salida = salida.clone();
-    hilo("t4-archivos", move || {
-        let guion = format!(
-            "set l to choose file{}\nif class of l is not list then set l to {{l}}\nset r to \"\"\nrepeat with f in l\nset r to r & POSIX path of f & linefeed\nend repeat\nr",
-            if varios {
-                " with multiple selections allowed"
-            } else {
-                ""
-            }
-        );
-        let r = std::process::Command::new("/usr/bin/osascript")
-            .args(["-e", &guion])
-            .output();
-        match r {
-            Ok(o) if o.status.success() => {
-                let texto = String::from_utf8_lossy(&o.stdout);
-                let rutas = texto.lines().filter(|l| !l.is_empty());
-                salida.mandar(Aviso::Elegidos(id, rutas.map(PathBuf::from).collect()));
-            }
-            Ok(_) => {}
-            Err(_) => {
-                salida.mandar(Aviso::Fallo("Could not open the file picker".into()));
-            }
-        }
     });
 }
 

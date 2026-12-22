@@ -1,3 +1,26 @@
+diff --git a/packages/desktop/crates/opencode-runtime/src/detail.rs b/packages/desktop/crates/opencode-runtime/src/detail.rs
+index be21d7a..15689b3 100644
+--- a/packages/desktop/crates/opencode-runtime/src/detail.rs
++++ b/packages/desktop/crates/opencode-runtime/src/detail.rs
+@@ -182,6 +182,10 @@ pub fn tool_category(name: &str) -> Category {
+     }
+ }
+ 
++/// T4: how the id of the notice that marks the running turn ends, right under its prompt. It draws
++/// as T3 Code's "Working for 21s" row (`session_view::TimelineHost::working_for`).
++pub const WORKING_FOR: &str = "#working-for";
++
+ /// Where a notice shows (`timeline-next/rules.ts`'s `noticePlacement`): a switched agent or
+ /// model and a move always keep their own row; the rest follow Notices. Background work that
+ /// came back follows the setting its launch follows, Subagents or Shell, as an event of its own,
+@@ -190,6 +194,7 @@ pub fn notice_placement(n: &opencode_kit::model::Notice, d: &Detail) -> Placemen
+     use opencode_kit::model::NoticeKind;
+     match (&n.kind, d.placement(Category::Notices)) {
+         (NoticeKind::Idle, _) => Placement::Hidden,
++        (NoticeKind::Text(_), _) if n.id.ends_with(WORKING_FOR) => Placement::Separate,
+         (NoticeKind::Finished(f), _) => {
+             let placement = d.placement(if f.subagent { Category::Subagents } else { Category::Shell });
+             if placement == Placement::Hidden && !f.required { Placement::Hidden } else { Placement::Separate }
 diff --git a/packages/desktop/crates/opencode-ui/src/style.rs b/packages/desktop/crates/opencode-ui/src/style.rs
 index 53a6e54..941a74a 100644
 --- a/packages/desktop/crates/opencode-ui/src/style.rs
@@ -167,6 +190,44 @@ index de568ae..3043db6 100644
  }
  
  /// Opens or closes prompt `id`'s fold on the fold's spring (`Timeline disclosures`); what holds
+diff --git a/packages/desktop/crates/session-view/src/lib.rs b/packages/desktop/crates/session-view/src/lib.rs
+index 6b19e36..1d8476b 100644
+--- a/packages/desktop/crates/session-view/src/lib.rs
++++ b/packages/desktop/crates/session-view/src/lib.rs
+@@ -598,6 +598,11 @@ pub trait TimelineHost: Sized + 'static {
+     fn timeline_detail(&self) -> detail::Detail {
+         detail::Detail::default()
+     }
++    /// T4: what the row under the running turn's prompt reads, "Working for 21s". The host sets it
++    /// each second and only that text repaints; `None` reads "Working...".
++    fn working_for(&self) -> Option<&rune::LiveText> {
++        None
++    }
+     /// Settings › Preferences › Changed files: a finished turn lists the files it changed.
+     fn turn_diffs(&self) -> bool {
+         false
+diff --git a/packages/desktop/crates/session-view/src/run_state.rs b/packages/desktop/crates/session-view/src/run_state.rs
+index a6e5aa6..58ce5c5 100644
+--- a/packages/desktop/crates/session-view/src/run_state.rs
++++ b/packages/desktop/crates/session-view/src/run_state.rs
+@@ -55,14 +55,15 @@ impl LiveActivity {
+     pub fn words(self) -> &'static str {
+         match self {
+             LiveActivity::Preparing(words) => words,
+-            LiveActivity::Thinking => opencode_i18n::t!("ui.sessionTurn.status.thinking"),
++            // T4: T3 Code says Thinking until something else shows.
++            LiveActivity::Working | LiveActivity::Thinking => opencode_i18n::t!("ui.sessionTurn.status.thinking"),
+             LiveActivity::WaitingUser(Waiting::Approval) => opencode_i18n::t!("session.timeline.status.waitingApproval"),
+             LiveActivity::WaitingUser(Waiting::Answer) => opencode_i18n::t!("session.timeline.status.waitingAnswer"),
+             LiveActivity::WaitingBackground => opencode_i18n::t!("rune.session.status.waitingBackground"),
+             LiveActivity::WaitingShell => opencode_i18n::t!("session.timeline.status.waitingShell"),
+             LiveActivity::WaitingSubagents { count: 1 } => opencode_i18n::t!("rune.session.status.waitingSubagent"),
+             LiveActivity::WaitingSubagents { count: 2.. } => opencode_i18n::t!("rune.session.status.waitingSubagents"),
+-            LiveActivity::Working | LiveActivity::WaitingScript | LiveActivity::WaitingSubagents { count: 0 } | LiveActivity::Retrying => {
++            LiveActivity::WaitingScript | LiveActivity::WaitingSubagents { count: 0 } | LiveActivity::Retrying => {
+                 opencode_i18n::t!("session.timeline.status.working")
+             }
+         }
 diff --git a/packages/desktop/crates/session-view/src/style/wrap.rs b/packages/desktop/crates/session-view/src/style/wrap.rs
 index 58bfbaf..6ac7f1e 100644
 --- a/packages/desktop/crates/session-view/src/style/wrap.rs
@@ -397,6 +458,19 @@ index 5ca993a..0a2d282 100644
                  .fill(lift.alpha(0.1))
                  .opacity(glow)
                  .opacity_motion(INSTANT),
+diff --git a/packages/desktop/crates/session-view/src/timeline/rhythm.rs b/packages/desktop/crates/session-view/src/timeline/rhythm.rs
+index b077a0d..e9b30ee 100644
+--- a/packages/desktop/crates/session-view/src/timeline/rhythm.rs
++++ b/packages/desktop/crates/session-view/src/timeline/rhythm.rs
+@@ -324,6 +324,8 @@ fn edges_of(t: &Transcript, tiles: bool, row: &RowContent) -> Option<Edges> {
+     Some(match row {
+         RowContent::User { .. } | RowContent::Pending { .. } | RowContent::UserImages { .. } => edges(Who::User, Item::Line, 0.0),
+         RowContent::Notice { message, .. } => match &t.messages[*message as usize] {
++            // T4: where the finished turn's "Worked for" row stands.
++            Message::Notice(n) if n.id.ends_with(crate::detail::WORKING_FOR) => part,
+             Message::Notice(n) if tiles && !crate::turn_errors::is_divider(n) => TILE_EDGES,
+             Message::Notice(n) if matches!(n.kind, opencode_kit::model::NoticeKind::Finished(ref f) if f.subagent) => part,
+             Message::Notice(n) if matches!(n.kind, opencode_kit::model::NoticeKind::Finished(_)) => part.with_flag(FLAG_REPORTS),
 diff --git a/packages/desktop/crates/session-view/src/timeline/row_build/hash.rs b/packages/desktop/crates/session-view/src/timeline/row_build/hash.rs
 index 2d3c769..1cf5b3b 100644
 --- a/packages/desktop/crates/session-view/src/timeline/row_build/hash.rs
@@ -576,6 +650,18 @@ index 628395f..5ac58c0 100644
      /// The disclosure key the fold a row holds open toggles: a thought row's own row (`th-`)
      /// opens `r-{msg}-{index}`, a question row (`q-`) opens `question-{id}`, a call's row
      /// (`p-`) opens its call (`tool:{id}`), a notice's event row (`n-`) opens `ev-{id}`, a
+diff --git a/packages/desktop/crates/session-view/src/turn_errors.rs b/packages/desktop/crates/session-view/src/turn_errors.rs
+index 77bad0b..3941951 100644
+--- a/packages/desktop/crates/session-view/src/turn_errors.rs
++++ b/packages/desktop/crates/session-view/src/turn_errors.rs
+@@ -589,6 +589,7 @@ pub(crate) fn notice_in_row<S: TimelineHost>(
+             )
+         }
+         NoticeKind::Idle => col(),
++        NoticeKind::Text(_) if n.id.ends_with(crate::detail::WORKING_FOR) => crate::turns::worked::working(p, s.working_for()),
+         NoticeKind::Instructions { .. } | NoticeKind::Restart | NoticeKind::Job { .. } | NoticeKind::Text(_) => {
+             if s.timeline_tiles() {
+                 crate::activity::notice_glyph::tile(s, p, session_of(s), n, row_key)
 diff --git a/packages/desktop/crates/session-view/src/turns/blocks.rs b/packages/desktop/crates/session-view/src/turns/blocks.rs
 index 881fe4d..0de618d 100644
 --- a/packages/desktop/crates/session-view/src/turns/blocks.rs
@@ -611,18 +697,19 @@ index 3416c2a..2c06f8c 100644
              let placement = super::script_output_for_blocks(&blocks, flat);
              let idx = Some(turn_row.block as usize)
 diff --git a/packages/desktop/crates/session-view/src/turns/mod.rs b/packages/desktop/crates/session-view/src/turns/mod.rs
-index b91c1ec..b29a47c 100644
+index b91c1ec..5d3587f 100644
 --- a/packages/desktop/crates/session-view/src/turns/mod.rs
 +++ b/packages/desktop/crates/session-view/src/turns/mod.rs
-@@ -22,6 +22,7 @@ mod labels;
+@@ -22,6 +22,8 @@ mod labels;
  pub mod codemode;
  mod view;
  pub(crate) mod plan;
 +pub(crate) mod worked;
++pub use worked::working_for;
  
  pub use blocks::{block_row, calls, calls_row, events as events_row, file_run_head_is_card, subagent as subagent_row, thought_row, thoughts};
  pub(crate) use blocks::thought_row_with_stream;
-@@ -418,16 +419,34 @@ pub fn fold_with_flags<'a>(
+@@ -418,16 +420,34 @@ pub fn fold_with_flags<'a>(
      script_diffs: bool,
      flatten_code_mode: bool,
  ) -> Vec<Block<'a>> {
@@ -661,7 +748,7 @@ index b91c1ec..b29a47c 100644
  }
  
  fn aborted(entries: &[Entry]) -> bool {
-@@ -443,7 +462,7 @@ pub(crate) fn fold_turn<'a>(
+@@ -443,7 +463,7 @@ pub(crate) fn fold_turn<'a>(
  ) -> Vec<Block<'a>> {
      let live = phase == Phase::Live;
      let execute_block = script_diffs && !flatten_code_mode;
@@ -670,7 +757,7 @@ index b91c1ec..b29a47c 100644
      let mut acc = GroupAccum::new(scope, detail);
      let last = entries.iter().rposition(|e| matches!(e, Entry::Step(_)));
      let (mut ends_on_thought, mut tail_floor) = (false, 0u32);
-@@ -484,7 +503,7 @@ pub(crate) fn fold_turn<'a>(
+@@ -484,7 +504,7 @@ pub(crate) fn fold_turn<'a>(
                  continue;
              }
              Entry::Skip => continue,
@@ -679,7 +766,7 @@ index b91c1ec..b29a47c 100644
              Entry::Idle => { ends_on_thought = false; tail_floor = mi as u32 + 1; continue; }
              Entry::Step(a) => *a,
          };
-@@ -606,7 +625,7 @@ pub(crate) fn fold_turn<'a>(
+@@ -606,7 +626,7 @@ pub(crate) fn fold_turn<'a>(
                  }
              }
          }
@@ -688,7 +775,7 @@ index b91c1ec..b29a47c 100644
              ends_on_thought = false;
              tail_floor = mi as u32 + 1;
          }
-@@ -651,9 +670,10 @@ pub(crate) fn last_separate_text(
+@@ -651,9 +671,10 @@ pub(crate) fn last_separate_text(
      scope: (&str, usize),
      entries: &[Entry<'_>],
      settled: bool,
@@ -700,7 +787,7 @@ index b91c1ec..b29a47c 100644
      for (mi, e) in entries.iter().enumerate().rev() {
          let Entry::Step(a) = e else { continue };
          let mut rem = a.parts.iter().filter(|p| matches!(p, Part::Text { .. })).count();
-@@ -670,7 +690,8 @@ pub(crate) fn last_separate_text(
+@@ -670,7 +691,8 @@ pub(crate) fn last_separate_text(
      None
  }
  
@@ -710,7 +797,7 @@ index b91c1ec..b29a47c 100644
      let mut out = Vec::new();
      let mut from = 0;
      for (i, e) in entries.iter().enumerate() {
-@@ -679,7 +700,9 @@ fn commentary(entries: &[Entry], settled: bool) -> Vec<(usize, usize)> {
+@@ -679,7 +701,9 @@ fn commentary(entries: &[Entry], settled: bool) -> Vec<(usize, usize)> {
              from = i + 1;
          }
      }
@@ -806,10 +893,10 @@ index ecd5455..625ca3a 100644
          let win = chrome::compute_group_tail_window(s.expanded(), key, plan, open);
 diff --git a/packages/desktop/crates/session-view/src/turns/worked.rs b/packages/desktop/crates/session-view/src/turns/worked.rs
 new file mode 100644
-index 0000000..da4bec5
+index 0000000..e6282d0
 --- /dev/null
 +++ b/packages/desktop/crates/session-view/src/turns/worked.rs
-@@ -0,0 +1,143 @@
+@@ -0,0 +1,175 @@
 +//! T4: the row a finished turn's work folds under, "Worked for 5.1s", as T3 Code draws it
 +//! (`deriveTurnFolds` in `MessagesTimeline.logic.ts`, `TurnFoldTimelineRow`, MIT).
 +
@@ -817,7 +904,7 @@ index 0000000..da4bec5
 +use std::rc::Rc;
 +
 +use opencode_kit::model::{Assistant, Message, Transcript};
-+use rune::{El, TextStyle, el, icon, row, text};
++use rune::{El, TextStyle, col, el, icon, row, text};
 +use rune_kit::glyphs;
 +
 +use crate::palette::Pal;
@@ -890,6 +977,17 @@ index 0000000..da4bec5
 +    if s < 60 {
 +        return format!("{s}s");
 +    }
++    long(s)
++}
++
++/// "Working for 21s", `ms` after the turn began (`formatWorkingTimerNow`).
++pub fn working_for(ms: i64) -> String {
++    let s = ms.max(0) / 1_000;
++    let time = if s < 60 { format!("{s}s") } else { long(s) };
++    format!("Working for {time}")
++}
++
++fn long(s: i64) -> String {
 +    let (h, m, s) = (s / 3_600, s % 3_600 / 60, s % 60);
 +    let mut out = Vec::new();
 +    if h > 0 {
@@ -926,6 +1024,24 @@ index 0000000..da4bec5
 +        )
 +}
 +
++/// The same row while the turn runs, "Working for 21s" (`WorkingTimelineRow`), without a chevron.
++pub(crate) fn working(p: &Pal, label: Option<&rune::LiveText>) -> El {
++    let words = |t: String| {
++        text(t)
++            .key("working-for")
++            .font(TextStyle::new(14.0, 400.0).lh(22.75))
++            .color(p.muted)
++    };
++    let words = match label {
++        Some(l) => words(l.get().to_string()).live_text_reflow(l),
++        None => words("Working...".into()),
++    };
++    col()
++        .w_full()
++        .child(row().w_full().h(28.0).center_y().child(words))
++        .child(line(p))
++}
++
 +pub(super) fn line(p: &Pal) -> El {
 +    el().key("worked-line")
 +        .w_full()
@@ -951,6 +1067,9 @@ index 0000000..da4bec5
 +        for (ms, text) in all {
 +            assert_eq!(super::duration(ms), text);
 +        }
++        assert_eq!(super::working_for(-5), "Working for 0s");
++        assert_eq!(super::working_for(21_999), "Working for 21s");
++        assert_eq!(super::working_for(60_000), "Working for 1m 0s");
 +    }
 +}
 diff --git a/packages/desktop/crates/session-view/src/working/handoff.rs b/packages/desktop/crates/session-view/src/working/handoff.rs

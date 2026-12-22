@@ -227,3 +227,51 @@ fn un_item_roto_no_rompe_el_hilo() {
         Hilo::nuevo(&p);
     }
 }
+
+#[test]
+fn el_turno_en_marcha_lleva_su_fila() {
+    let marcas = |h: &Hilo| -> Vec<usize> {
+        let marca = |m: &Message| m.id().ends_with(TRABAJANDO);
+        (0..h.t.messages.len())
+            .filter(|i| marca(&h.t.messages[*i]))
+            .collect()
+    };
+    let mut p = muestra();
+    let mut h = Hilo::nuevo(&p);
+    assert_eq!(marcas(&h), [0; 0]);
+    let i = p
+        .visible_turn_items
+        .iter()
+        .rposition(|v| v.item["type"] == "user_message" && v.item["runId"].is_string())
+        .unwrap();
+    let turno = p.visible_turn_items[i].item["runId"].clone();
+    let r = p.runs.iter().position(|r| r["id"] == turno).unwrap();
+    let estado = |p: &mut Projection, e: &str| {
+        let run = Arc::make_mut(&mut p.runs[r]);
+        run["status"] = e.into();
+        run["startedAt"] = "2026-01-02T03:04:05.000Z".into();
+    };
+    estado(&mut p, "running");
+    h.sync(&p);
+    igual_que_de_cero(&h, &p);
+    assert_eq!(h.trabaja_desde(), ms("2026-01-02T03:04:05.000Z"));
+    let m = marcas(&h);
+    assert_eq!(m.len(), 1);
+    assert!(matches!(h.t.messages[m[0] - 1], Message::User { .. }));
+    // Lo que llega después no la mueve ni rearma desde el principio.
+    let version = h.version();
+    let otro = VisibleItem {
+        item: Arc::new(json!({"id": "x", "type": "system_notice", "message": "Hola"})),
+        ..p.visible_turn_items[i].clone()
+    };
+    p.visible_turn_items.push(otro);
+    let fin = h.t.messages.len();
+    assert_eq!(h.sync(&p), fin);
+    assert_eq!(h.cambio_desde(version), Some(fin));
+    assert_eq!(marcas(&h), m);
+    estado(&mut p, "completed");
+    h.sync(&p);
+    igual_que_de_cero(&h, &p);
+    assert_eq!(marcas(&h), [0; 0]);
+    assert_eq!(h.trabaja_desde(), None);
+}

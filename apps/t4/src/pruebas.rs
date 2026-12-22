@@ -104,6 +104,35 @@ fn un_clic_abre_el_hilo_y_muestra_algo_en_el_primer_cuadro() {
 }
 
 #[test]
+fn la_fila_del_turno_en_marcha_cuenta_los_segundos() {
+    let key = ThreadKey {
+        environment: "e".into(),
+        thread: "h".into(),
+    };
+    let items = json!([{ "type": "user_message", "runId": "t", "messageId": "m", "text": "Hola",
+                         "status": "completed" }]);
+    let mut p = proyeccion("h", items);
+    let turno = json!({ "id": "t", "ordinal": 0, "status": "running", "userMessageId": "m",
+                        "startedAt": "2026-01-01T00:00:00.000Z" });
+    p.runs.push(turno.into());
+    let mut rt = nueva(|_| {});
+    rt.update(|s, tx| {
+        s.hilos.insert(0, Abierto::quieto(key.clone(), p));
+        s.poner_activo(key);
+        tx.request_poll();
+    });
+    cuadros(&mut rt, 3);
+    assert!(hay(&rt, "working-for"));
+    let antes = rt.state().trabajo.get();
+    assert!(
+        antes.starts_with("Working for ") && antes.ends_with('s'),
+        "{antes}"
+    );
+    cuadros(&mut rt, 75);
+    assert_ne!(rt.state().trabajo.get(), antes);
+}
+
+#[test]
 fn el_enlace_de_un_pr_va_al_navegador_y_no_abre_el_hilo() {
     let mut rt = con_lista();
     clic(&mut rt, "pr-#128");

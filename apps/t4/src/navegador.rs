@@ -778,9 +778,7 @@ impl App {
         let sirve = move |s: &mut App, r: Result<Option<Vec<PathBuf>>, _>, _: &mut Tx| match r {
             Ok(Some(rutas)) => s.subir(id, rutas),
             Ok(None) => {}
-            Err(_) if rune::is_headless() => s.nav.avisar("Could not open the file picker"),
-            // Rune está compilado sin su diálogo de archivos: se usa el del sistema.
-            Err(_) => red::preguntar_archivos(&s.nav.salida, id, varios),
+            Err(_) => s.nav.avisar("Could not open the file picker"),
         };
         if varios {
             tx.open_files(opciones, sirve);
@@ -1592,7 +1590,6 @@ impl App {
                     self.nav.avisar(texto);
                 }
                 Aviso::Guardado(Err(e)) | Aviso::Fallo(e) => self.nav.avisar(e),
-                Aviso::Elegidos(id, rutas) => self.subir(id, rutas),
             }
         }
         cambio |= self.seguir_lo_visible(tx);

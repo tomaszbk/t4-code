@@ -84,6 +84,10 @@ impl TimelineHost for App {
     fn flatten_code_mode(&self) -> bool {
         true
     }
+    fn working_for(&self) -> Option<&rune::LiveText> {
+        self.poner_trabajo();
+        Some(&self.trabajo)
+    }
     fn turn_diffs(&self) -> bool {
         true
     }
