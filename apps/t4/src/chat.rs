@@ -1,7 +1,7 @@
 //! La mitad derecha: encabezado, hilo y compositor, como `apps/web/src/components/chat/` de T3.
 
 use opencode_kit::model::{ModelRef, ToolStatus, Transcript};
-use rune::{Cursor, El, Tx, col, el, icon, row, spacer, text};
+use rune::{Cursor, El, PointerPress, Tx, col, el, icon, row, spacer, text};
 use rune_knobs::Knobs;
 use session_view::detail::Detail;
 use session_view::subagent_card::{Run, State as Va};
@@ -14,6 +14,7 @@ use t3_transcript::Hilo;
 
 use crate::app::App;
 use crate::barra::{abrir_url, boton, enlaces, insignia};
+use crate::barra_acciones_ver::campo_de_nombre;
 use crate::formato::una_linea;
 use crate::iconos as i;
 use crate::panel::boton_panel;
@@ -212,27 +213,10 @@ fn encabezado(s: &App, fila: Option<&Row>, luces: f32) -> El {
     let padre = s.ped.padre.as_ref();
     // Un subagente no tiene fila propia: el proyecto y la rama son los de quien lo lanzó.
     let r = fila.or_else(|| padre.and_then(|(k, _)| s.barra.fila_de(k)).map(|r| &**r));
-    if let Some(r) = r {
+    let proyecto = nuevo.map(|n| n.titulo()).or(r.map(|r| &*r.project));
+    if let Some(proyecto) = proyecto {
         l = l
-            .child(insignia(&r.project, 14.0, t))
-            .child(
-                text(r.project.clone())
-                    .font(sm(500.0))
-                    .color(c.muted_foreground)
-                    .truncate(),
-            )
-            .child(barra_inclinada());
-    }
-    if let Some(n) = nuevo {
-        let nombre = n.titulo();
-        l = l
-            .child(insignia(nombre, 14.0, t))
-            .child(
-                text(nombre.to_owned())
-                    .font(sm(500.0))
-                    .color(c.muted_foreground)
-                    .truncate(),
-            )
+            .child(otro_en_el_proyecto(s, proyecto, t))
             .child(barra_inclinada());
     }
     if let Some((_, titulo)) = padre {
@@ -261,18 +245,37 @@ fn encabezado(s: &App, fila: Option<&Row>, luces: f32) -> El {
         let p = s.abierto()?.proyeccion.as_ref()?;
         p.thread["title"].as_str()
     });
+    // Un subagente y un hilo sin empezar no tienen menú.
+    let con_menu = nuevo.is_none() && fila.is_some();
+    if con_menu {
+        l = l.on_secondary_press(|s: &mut App, p: PointerPress, tx: &mut Tx| {
+            s.abrir_menu_de_titulo(Some([p.x, p.y]), tx)
+        });
+    }
+    let renombra = fila.is_some_and(|r| s.acciones.renombrando_arriba(&r.key).is_some());
     l = l
         .children(titulo.map(|titulo| {
-            text(una_linea(titulo))
-                .key("titulo-hilo")
-                .role("heading")
-                .font(sm(500.0))
-                .color(c.foreground)
-                .truncate()
-                .shrink()
-                .min_w(0.0)
+            let puesto = fila.and_then(|r| s.acciones.titulo_puesto(&r.key));
+            let titulo = una_linea(puesto.unwrap_or(titulo));
+            let campo = fila.and_then(|r| s.acciones.renombrando_arriba(&r.key));
+            match campo {
+                Some(texto) => campo_de_nombre(texto, t)
+                    .px(0.0)
+                    .fill(c.background)
+                    .border(1.0, c.primary),
+                None if con_menu => titulo_con_menu(titulo, t),
+                None => text(titulo)
+                    .key("titulo-hilo")
+                    .role("heading")
+                    .font(sm(500.0))
+                    .color(c.foreground)
+                    .truncate()
+                    .shrink()
+                    .min_w(0.0),
+            }
         }))
-        .child(spacer());
+        // Renombrando, el campo se queda con todo el ancho.
+        .children((!renombra).then(spacer));
     if let Some(r) = r {
         l = l.child(row().gap(8.0).pl(6.0).children(enlaces(r, t)));
     }
@@ -281,6 +284,66 @@ fn encabezado(s: &App, fila: Option<&Row>, luces: f32) -> El {
         .map(|_| crate::detalles_ver::boton_detalles(s, t));
     let panel = (!s.panel_abierto()).then(|| boton_panel(s, t));
     l.child(row().gap(4.0).center_y().children(detalles).children(panel))
+}
+
+/// El proyecto, que empieza otro hilo ahí.
+fn otro_en_el_proyecto(s: &App, proyecto: &str, t: &Tema) -> El {
+    let c = &t.c;
+    let nombre = text(proyecto.to_owned())
+        .font(sm(500.0))
+        .color(c.muted_foreground);
+    let l = row()
+        .key("proyecto-hilo")
+        .gap(6.0)
+        .center_y()
+        .shrink()
+        .min_w(0.0)
+        .child(insignia(proyecto, 14.0, t));
+    let entorno = s.activo.as_ref().map(|k| &k.environment);
+    if entorno.is_some_and(|e| s.comp.solo_mira(e)) {
+        return l.child(nombre.truncate());
+    }
+    let dice = format!("New thread in {proyecto}");
+    l.role("button")
+        .label(dice.clone())
+        .help(dice)
+        .cursor(Cursor::Pointer)
+        .hover_group_pointer()
+        .on_press(|s: &mut App, tx: &mut Tx| s.hilo_nuevo_aca(tx))
+        .child(nombre.group_color(c.foreground).truncate())
+}
+
+/// El título abre el menú del hilo; con dos clics se cambia.
+fn titulo_con_menu(titulo: String, t: &Tema) -> El {
+    let c = &t.c;
+    row()
+        .key("titulo-hilo")
+        .role("button")
+        .label(format!("Thread actions for {titulo}"))
+        .help(titulo.clone())
+        .h(22.0)
+        .gap(4.0)
+        .center_y()
+        .shrink()
+        .min_w(0.0)
+        .cursor(Cursor::Pointer)
+        .hover_group_pointer()
+        .on_press(|s: &mut App, tx: &mut Tx| s.abrir_menu_de_titulo(None, tx))
+        .child(
+            text(titulo)
+                .role("heading")
+                .font(sm(500.0))
+                .color(c.foreground)
+                .truncate()
+                .shrink()
+                .min_w(0.0),
+        )
+        .child(
+            icon(&i::ABAJO, 14.0)
+                .color(c.muted_foreground)
+                .shrink_by(0.0)
+                .group_opacity(0.0, 1.0),
+        )
 }
 
 /// Un cartel en el medio, cuando no hay hilo para mostrar.

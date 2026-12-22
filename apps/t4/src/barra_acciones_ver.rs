@@ -16,7 +16,7 @@ use t3_state::sidebar::{Row, Section, ThreadKey};
 use crate::app::App;
 use crate::barra::{self, Fila, boton};
 use crate::barra_acciones::{
-    AMedida, Accion, CANTIDAD, Donde, HORA, Modo, RENOMBRAR, Renglon, hoy, volvio,
+    AMedida, Accion, CANTIDAD, Donde, HORA, Hace, Modo, RENOMBRAR, Renglon, hoy, volvio,
 };
 use crate::devices_ver::{DIALOGO, boton_texto, caja_de_campo, falla, tira};
 use crate::iconos as i;
@@ -70,44 +70,8 @@ impl<'a> Extra<'a> {
         if self.hallada {
             return None;
         }
-        let c = &self.t.c;
         let texto = self.s.acciones.renombrando(&self.r.key)?;
-        Some(
-            row()
-                .grow(1.0)
-                .shrink()
-                .min_w(0.0)
-                .h(20.0)
-                .px(4.0)
-                .center_y()
-                .radius(4.0)
-                .fill(c.card)
-                .border(1.0, c.foreground)
-                .on_escape(|s: &mut App, tx: &mut Tx| {
-                    s.acciones.nombre = None;
-                    tx.focus(barra::LISTA, false);
-                })
-                // Un clic acá mueve el cursor, no abre el hilo.
-                .on_press(|_: &mut App, tx: &mut Tx| tx.focus(RENOMBRAR, false))
-                .child(
-                    text_input(texto, sm(500.0))
-                        .key(RENOMBRAR)
-                        .label("Thread title")
-                        .color(c.foreground)
-                        .caret(c.foreground, c.primary.alpha(0.35))
-                        .no_focus_ring()
-                        .grow(1.0)
-                        .shrink()
-                        .min_w(0.0)
-                        .on_edit_opt(|s: &mut App| s.acciones.nombre.as_mut().map(|n| &mut n.texto))
-                        .on_submit(|s: &mut App, _: &mut Tx| s.confirmar_nombre())
-                        .on_focus_change(|s: &mut App, tiene, _: &mut Tx| {
-                            if !tiene {
-                                s.confirmar_nombre();
-                            }
-                        }),
-                ),
-        )
+        Some(campo_de_nombre(texto, self.t))
     }
 
     /// El pin de una tarjeta fijada: con el puntero encima, la suelta.
@@ -257,25 +221,71 @@ impl App {
     }
 }
 
-/// La superficie de un menú: `p-1`, borde y sombra.
+/// El campo para cambiarle el nombre a un hilo.
+pub fn campo_de_nombre(texto: &rune::TextEdit, t: &Tema) -> El {
+    let c = &t.c;
+    row()
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .h(20.0)
+        .px(4.0)
+        .center_y()
+        .radius(4.0)
+        .fill(c.card)
+        .border(1.0, c.foreground)
+        .on_escape(|s: &mut App, tx: &mut Tx| s.dejar_nombre(tx))
+        // Un clic acá mueve el cursor, no abre el hilo.
+        .on_press(|_: &mut App, tx: &mut Tx| tx.focus(RENOMBRAR, false))
+        .child(
+            text_input(texto, sm(500.0))
+                .key(RENOMBRAR)
+                .label("Thread title")
+                .color(c.foreground)
+                .caret(c.foreground, c.primary.alpha(0.35))
+                .no_focus_ring()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .on_edit_opt(|s: &mut App| s.acciones.nombre.as_mut().map(|n| &mut n.texto))
+                .on_submit(|s: &mut App, _: &mut Tx| s.confirmar_nombre())
+                .on_focus_change(|s: &mut App, tiene, _: &mut Tx| {
+                    if !tiene {
+                        s.confirmar_nombre();
+                    }
+                }),
+        )
+}
+
+/// Lo que tapa la ventana detrás de un diálogo (`DialogBackdrop`); va con desenfoque de 4.
+pub fn velo(t: &Tema) -> Color {
+    t.c.background.alpha(if t.oscuro { 0.64 } else { 0.6 })
+}
+
+/// La superficie de un menú (`dropdown-glass`): `p-1`, borde y vidrio apenas transparente.
 pub fn superficie(clave: &'static str, dice: &'static str, t: &Tema) -> El {
-    let sombra = Shadow {
+    col()
+        .key(clave)
+        .role("menu")
+        .label(dice)
+        // 4 y el borde, que en CSS ocupa lugar.
+        .padding(5.0)
+        .radius(8.0)
+        .fill(t.c.card.alpha(0.84))
+        .backdrop_blur(12.0)
+        .border(1.0, t.c.border)
+}
+
+/// La sombra de los que cuelgan de un botón; los menús de un hilo no tienen.
+pub fn sombra_de_menu(t: &Tema) -> Shadow {
+    Shadow {
         x: 0.0,
         y: if t.oscuro { 18.0 } else { 16.0 },
         blur: if t.oscuro { 44.0 } else { 40.0 },
         spread: -18.0,
         color: Color::BLACK.alpha(if t.oscuro { 0.8 } else { 0.55 }),
         inset: false,
-    };
-    col()
-        .key(clave)
-        .role("menu")
-        .label(dice)
-        .padding(4.0)
-        .radius(8.0)
-        .fill(t.c.card)
-        .border(1.0, t.c.border)
-        .box_shadow(sombra)
+    }
 }
 
 fn renglones(de: &[Renglon], mirado: Option<usize>, costado: bool, t: &Tema) -> Vec<El> {
@@ -285,7 +295,11 @@ fn renglones(de: &[Renglon], mirado: Option<usize>, costado: bool, t: &Tema) -> 
         if r.raya {
             todos.push(el().h(1.0).mx(8.0).my(4.0).fill(c.border).role("separator"));
         }
-        let con_mas = r.hace == crate::barra_acciones::Hace::Pausas;
+        let con_mas = r.hace.abre();
+        let (color, gris) = match r.borra {
+            true => (c.error_foreground, c.error_foreground),
+            false => (c.foreground, c.muted_foreground),
+        };
         let fila = row()
             .key(clave_renglon(n, costado))
             .role("menuitem")
@@ -295,7 +309,8 @@ fn renglones(de: &[Renglon], mirado: Option<usize>, costado: bool, t: &Tema) -> 
             .gap(8.0)
             .radius(4.0)
             .center_y()
-            .child(text(r.dice.clone()).font(sm(400.0)).color(c.foreground))
+            .children(r.dibujo.map(|d| icon(d, 16.0).color(gris)))
+            .child(text(r.dice.clone()).font(sm(400.0)).color(color))
             .child(spacer())
             .children((!r.detalle.is_empty()).then(|| {
                 chico(r.detalle.clone(), 400.0)
@@ -344,6 +359,9 @@ fn menu(s: &App, t: &Tema) -> Option<El> {
             hoja.min_w(176.0)
                 .anchored_rect([*x, *y, 0.0, 0.0], Side::Bottom, Align::Start, 0.0)
         }
+        Donde::Titulo => hoja
+            .min_w(176.0)
+            .anchored("titulo-hilo", Side::Bottom, Align::Start, 4.0),
         Donde::Fila => hoja
             .min_w(176.0)
             .anchored(clave, Side::Bottom, Align::Start, 0.0),
@@ -354,20 +372,24 @@ fn menu(s: &App, t: &Tema) -> Option<El> {
     };
     let hoja = hoja.children(renglones(&m.renglones, m.mirado, false, t));
     let costado = m.costado.as_ref().map(|(de, mirado)| {
-        let ancla = m
-            .renglones
-            .iter()
-            .position(|r| r.hace == crate::barra_acciones::Hace::Pausas)
-            .unwrap_or(0);
-        superficie("menu-tiempos", "Snooze", t)
-            .min_w(176.0)
-            .anchored(clave_renglon(ancla, false), Side::Right, Align::Start, 2.0)
+        let (clave, dice, ancho) = match m.renglones[m.abierto_de].hace {
+            Hace::Copias => ("menu-copias", "Copy other", 128.0),
+            _ => ("menu-tiempos", "Snooze", 176.0),
+        };
+        superficie(clave, dice, t)
+            .min_w(ancho)
+            .anchored(
+                clave_renglon(m.abierto_de, false),
+                Side::Right,
+                Align::Start,
+                4.0,
+            )
             .children(renglones(de, *mirado, true, t))
     });
     Some(
         el().key("menu-hilo-fondo")
             .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-            .on_press(|s: &mut App, tx: &mut Tx| s.cerrar_menu_de_hilo(tx))
+            .on_press(|s: &mut App, tx: &mut Tx| s.tocar_afuera(tx))
             .on_secondary_press(|s: &mut App, _, tx: &mut Tx| s.cerrar_menu_de_hilo(tx))
             .child(hoja)
             .children(costado)
@@ -671,7 +693,8 @@ fn a_medida(s: &App, m: &AMedida, t: &Tema) -> El {
     el().key("pausa-velo")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .center()
-        .fill(Color::BLACK.alpha(if t.oscuro { 0.5 } else { 0.32 }))
+        .fill(velo(t))
+        .backdrop_blur(4.0)
         .child(hoja)
         .children(m.mes.map(|mes| calendario(m, mes, hoy(s.ahora_ms()), t)))
         .on_escape(|s: &mut App, tx: &mut Tx| s.escape_de_medida(tx))
@@ -682,7 +705,8 @@ fn a_medida(s: &App, m: &AMedida, t: &Tema) -> El {
 pub fn flotantes(s: &App) -> Vec<El> {
     let t = s.tema();
     let medida = s.acciones.medida.as_ref().map(|m| a_medida(s, m, t));
-    menu(s, t).into_iter().chain(medida).collect()
+    let borrar = crate::borrar::dialogo(s, t);
+    menu(s, t).into_iter().chain(medida).chain(borrar).collect()
 }
 
 /// "Archived, Undo", al lado de Devices (`SidebarThreadUndoNotice`).
@@ -721,9 +745,13 @@ pub fn carteles(s: &App, t: &Tema) -> Vec<El> {
     todos
         .map(|x| {
             let id = x.id;
+            let (dibujo, color) = match x.informa {
+                true => (&i::INFORMA, c.info_foreground),
+                false => (&i::ALERTA, c.error_foreground),
+            };
             row()
                 .key(format!("fallo-{id}"))
-                .role("alert")
+                .role(if x.informa { "status" } else { "alert" })
                 .label(format!("{}. {}", x.titulo, x.detalle))
                 .w(356.0)
                 .pl(14.0)
@@ -738,12 +766,7 @@ pub fn carteles(s: &App, t: &Tema) -> Vec<El> {
                     24.0,
                     Color::BLACK.alpha(if t.oscuro { 0.5 } else { 0.12 }),
                 )
-                .child(
-                    icon(&i::ALERTA, 16.0)
-                        .color(c.error_foreground)
-                        .mt(2.0)
-                        .shrink_by(0.0),
-                )
+                .child(icon(dibujo, 16.0).color(color).mt(2.0).shrink_by(0.0))
                 .child(
                     col()
                         .grow(1.0)

@@ -700,6 +700,7 @@ pub fn ver(s: &App, cx: &mut Cx<App>) -> El {
     session_view::scroller::set_device_scale(cx.env().scale);
     s.oscuro.set(s.forzado.unwrap_or_else(|| cx.system_dark()));
     let t = s.tema();
+    cx.help_look(crate::tema::globo(t));
     s.alto_ventana.set(Some(cx.window_height()));
     s.alto.set(cx.window_height());
     s.ancho.set(cx.window_width());

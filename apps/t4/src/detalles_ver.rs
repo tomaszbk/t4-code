@@ -8,7 +8,7 @@ use t3_actions::Changes;
 
 use crate::app::App;
 use crate::barra::boton;
-use crate::barra_acciones_ver::superficie;
+use crate::barra_acciones_ver::{sombra_de_menu, superficie};
 use crate::detalles::{FICHA, ORILLA, Trabaja, Visto};
 use crate::formato::total;
 use crate::iconos as i;
@@ -348,7 +348,7 @@ fn menu(programas: &[(&'static str, &'static str)], t: &Tema) -> El {
     };
     let hoja = superficie("menu-programas", "Choose editor", t)
         .w(FICHA - 18.0)
-        .padding(5.0)
+        .box_shadow(sombra_de_menu(t))
         .anchored("abrir-en", Side::Bottom, Align::End, 4.0);
     if programas.is_empty() {
         let dice = "No installed editors found";

@@ -39,8 +39,9 @@ fn renglon(s: &App, n: usize, r: &Renglon, p: &Paleta, t: &Tema) -> El {
     let (dibujo, dice, abajo) = match r {
         Renglon::Proyecto(entorno, fila) => {
             let (id, titulo) = (campo(fila, "id"), campo(fila, "title"));
-            let mira = s.borrador().is_some_and(|b| b.id() == id)
-                && s.activo.as_ref().is_some_and(|k| k.environment == *entorno);
+            let mira = s
+                .proyecto_a_la_vista()
+                .is_some_and(|(e, p)| *e == **entorno && p == id);
             let mut partes = Vec::new();
             if mira {
                 partes.push("Current".to_owned());
@@ -123,20 +124,21 @@ fn renglon(s: &App, n: usize, r: &Renglon, p: &Paleta, t: &Tema) -> El {
     }
 }
 
-fn ayuda(tecla: &str, dice: &str, t: &Tema) -> El {
+fn ayuda(teclas: &[&str], dice: &str, t: &Tema) -> El {
     let c = &t.c;
+    let tecla = |tecla: &&str| {
+        el().h(20.0)
+            .min_w(20.0)
+            .px(5.0)
+            .radius(4.0)
+            .center()
+            .fill(c.muted)
+            .child(chico((*tecla).to_owned(), 500.0).color(c.foreground))
+    };
     row()
         .gap(6.0)
         .center_y()
-        .child(
-            el().h(20.0)
-                .min_w(20.0)
-                .px(5.0)
-                .radius(4.0)
-                .center()
-                .fill(c.muted)
-                .child(chico(tecla.to_owned(), 500.0).color(c.foreground)),
-        )
+        .child(row().gap(4.0).children(teclas.iter().map(tecla)))
         .child(
             text(dice.to_owned())
                 .font(sm(400.0))
@@ -326,9 +328,9 @@ pub fn paleta(s: &App) -> Option<El> {
                 .center_y()
                 .fill(capa(c.muted, 0.4))
                 .border_sides([1.0, 0.0, 0.0, 0.0], c.border)
-                .child(ayuda("↑↓", "Navigate", t))
-                .child(ayuda("↵", intro, t))
-                .child(ayuda("Esc", salir, t)),
+                .child(ayuda(&["↑", "↓"], "Navigate", t))
+                .child(ayuda(&["↵"], intro, t))
+                .child(ayuda(&["Esc"], salir, t)),
         )
         .modal_tx(true, |s: &mut App, tx: &mut Tx| s.cerrar_paleta(tx));
     Some(

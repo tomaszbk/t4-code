@@ -21,6 +21,7 @@ mod barra_acciones_pruebas;
 mod barra_acciones_ver;
 mod barra_acciones_visita;
 mod borradores;
+mod borrar;
 mod chat;
 mod cola;
 mod color;
