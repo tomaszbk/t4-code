@@ -3,22 +3,14 @@
 //! Sigue a `subscribeServerConfig`. Reglas de `packages/client-runtime/src/state/
 //! serverConfigProjection.ts` y `packages/contracts/src/{server,model}.ts` de T3 Code (MIT).
 
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
 
 use serde_json::{Map, Value, json};
-use t3_state::Link;
 use t3_state::record::{flag, str_of, text};
-use t3_wire::Canceller;
 
 use crate::Failure;
+use crate::feed::{Feed, Source};
 use crate::server::Server;
-
-const SUBSCRIBE: &str = "subscribeServerConfig";
-/// Sin pedir nada optativo, para recibir siempre estados completos.
-fn subscribe_input() -> Value {
-    json!({ "omitKeybindings": true })
-}
 
 /// Qué puede hacer el agente sin preguntar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -483,137 +475,25 @@ fn apply(raw: &mut Value, event: &Value) -> bool {
     }
 }
 
-struct State {
-    config: Option<Arc<Config>>,
-    current: Option<Canceller>,
-    stopped: bool,
-}
-
-struct Shared {
-    state: Mutex<State>,
-    changed: Condvar,
-    wake: Box<dyn Fn() + Send + Sync>,
-}
-
-impl Shared {
-    fn lock(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-}
-
-/// La configuración de un servidor, siempre al día. Al soltarla deja de escuchar.
-pub struct ConfigFeed(Arc<Shared>);
-
-impl ConfigFeed {
-    /// `wake` se llama desde otro hilo cuando cambia algo.
-    pub fn open(link: Link, wake: impl Fn() + Send + Sync + 'static) -> std::io::Result<Self> {
-        let shared = Arc::new(Shared {
-            state: Mutex::new(State {
-                config: None,
-                current: None,
-                stopped: false,
-            }),
-            changed: Condvar::new(),
-            wake: Box::new(wake),
-        });
-        let worker = shared.clone();
-        std::thread::Builder::new()
-            .name("t3-config".into())
-            .spawn(move || follow(&link, &worker))?;
-        Ok(ConfigFeed(shared))
-    }
-
-    /// La última conocida, aunque ahora no haya conexión.
-    pub fn get(&self) -> Option<Arc<Config>> {
-        self.0.lock().config.clone()
-    }
-
-    /// Espera la primera, o una que cumpla algo.
-    pub fn wait(&self, limit: Duration, ok: impl Fn(&Config) -> bool) -> Option<Arc<Config>> {
-        let until = Instant::now() + limit;
-        let mut state = self.0.lock();
-        loop {
-            if let Some(config) = state.config.as_ref().filter(|config| ok(config)) {
-                return Some(config.clone());
-            }
-            let left = until.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return None;
-            }
-            state = self
-                .0
-                .changed
-                .wait_timeout(state, left)
-                .unwrap_or_else(PoisonError::into_inner)
-                .0;
-        }
-    }
-}
-
-impl Drop for ConfigFeed {
-    fn drop(&mut self) {
-        let current = {
-            let mut state = self.0.lock();
-            state.stopped = true;
-            state.current.take()
-        };
-        if let Some(current) = current {
-            current.cancel();
-        }
-    }
-}
-
-fn follow(link: &Link, shared: &Shared) {
-    let mut raw = Value::Null;
-    let mut retries = 0;
-    loop {
-        // Con límite, para enterarse de que ya nadie mira.
-        let client = link.client_within(Duration::from_secs(5));
-        let closed = matches!(link.state(), t3_state::LinkState::Closed);
-        if shared.lock().stopped || closed {
-            return;
-        }
-        let Some(client) = client else { continue };
-        let subscription = client.subscribe(SUBSCRIBE, &subscribe_input());
-        {
-            let mut state = shared.lock();
-            if state.stopped {
-                return;
-            }
-            state.current = Some(subscription.canceller());
-        }
-        while let Some(Ok(item)) = subscription.next() {
-            let Ok(event) = t3_wire::json::parse::<Value>(item.get()) else {
-                continue;
-            };
-            retries = 0;
-            if !apply(&mut raw, &event) {
-                continue;
-            }
-            let next = Config::read(&raw);
-            {
-                let mut state = shared.lock();
-                // Cada reconexión manda todo de nuevo, casi siempre igual.
-                if state.config.as_deref() == Some(&next) {
-                    continue;
-                }
-                state.config = Some(Arc::new(next));
-            }
-            shared.changed.notify_all();
-            (shared.wake)();
-        }
-        if shared.lock().stopped {
-            return;
-        }
-        // Si se cortó la conexión, `client_within` espera la próxima. Si el servidor cerró el flujo, no.
-        if !client.is_closed() {
-            std::thread::sleep(t3_state::backoff::resubscribe_delay(retries));
-            retries += 1;
-        }
-    }
-}
+/// La configuración de un servidor, siempre al día.
+pub type ConfigFeed = Feed<Config>;
 
 impl Server {
+    /// Sigue la configuración. `wake` se llama desde otro hilo cuando cambia algo.
+    pub fn watch_config(
+        &self,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> std::io::Result<ConfigFeed> {
+        let source = Source {
+            method: "subscribeServerConfig",
+            // Sin pedir nada optativo, para recibir siempre estados completos.
+            input: json!({ "omitKeybindings": true }),
+            apply,
+            read: Config::read,
+        };
+        Feed::open(self.link().clone(), source, wake)
+    }
+
     /// La configuración leída una vez, sin quedarse escuchando.
     pub fn config(&self) -> Result<Config, Failure> {
         Ok(Config::read(&self.read("server.getConfig", &json!({}))?))

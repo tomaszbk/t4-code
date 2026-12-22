@@ -86,13 +86,13 @@ pub fn left(until: i64, now: i64) -> String {
 }
 
 /// Si se puede pausar un hilo de la lista (la fila tal como la manda el servidor): no, si espera una
-/// respuesta que no sea una pregunta, ni si está por arrancar.
-pub fn can_snooze(shell: &Value, now: i64) -> bool {
+/// respuesta que no sea una pregunta, ni si está por arrancar. `subagent_asks`: algún subagente suyo
+/// espera al usuario ([`crate::requests::asking_children`]).
+pub fn can_snooze(shell: &Value, subagent_asks: bool, now: i64) -> bool {
     let request = &shell["pendingRuntimeRequest"];
     let asking = !request.is_null() && str_of(request, "kind") != "user_input";
-    let subagent = !is_nil(shell, "pendingSubagentRequest");
     let guest = shell["pendingGuestMessageCount"].as_i64().unwrap_or(0) > 0;
-    !(asking || subagent || guest || is_starting(shell, now))
+    !(asking || subagent_asks || guest || is_starting(shell, now))
 }
 
 /// `hasQueuedTurnStart`.
@@ -412,7 +412,7 @@ mod tests {
     #[test]
     fn cuando_se_puede() {
         let now = millis(&json!({ "t": "2026-06-17T10:00:00Z" }), "t");
-        let can = |shell: Value| can_snooze(&shell, now);
+        let can = |shell: Value| can_snooze(&shell, false, now);
         assert!(can(
             json!({ "status": "running", "pendingRuntimeRequest": null })
         ));
@@ -424,6 +424,7 @@ mod tests {
         ));
         assert!(!can(json!({ "status": "starting" })));
         assert!(!can(json!({ "pendingGuestMessageCount": 1 })));
+        assert!(!can_snooze(&json!({}), true, now));
         let fresh = "2026-06-17T09:59:00Z";
         assert!(!can(json!({ "latestUserMessageAt": fresh })));
         assert!(can(

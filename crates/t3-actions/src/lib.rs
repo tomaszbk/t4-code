@@ -9,9 +9,13 @@
 
 pub mod attachments;
 pub mod config;
+pub mod devices;
 mod failure;
+mod feed;
 mod list;
 pub mod messages;
+pub mod requests;
+pub mod reveal;
 pub mod selection;
 mod server;
 pub mod slash;
@@ -21,8 +25,11 @@ pub mod turn;
 
 pub use attachments::{AssetUrl, Attachment, Upload};
 pub use config::{Config, ConfigFeed, InteractionMode, Provider, RuntimeMode};
+pub use devices::{Access, AccessFeed, Device};
 pub use failure::{Failure, Refusal};
+pub use feed::Feed;
 pub use messages::{Edit, Message};
+pub use requests::Requests;
 pub use selection::{OptionValue, Selection};
 pub use server::{Pending, Receipt, Server};
 pub use threads::{Folder, NewThread, Project, Workspace};

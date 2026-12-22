@@ -155,6 +155,11 @@ impl Server {
             .ok_or(Failure::Offline)
     }
 
+    /// Espera a que vuelva la conexión.
+    pub(crate) fn wait_online(&self) -> Result<(), Failure> {
+        self.client().map(|_| ())
+    }
+
     pub(crate) fn run(&self, pending: Pending) -> Result<Receipt, Failure> {
         self.complete(pending, false)
     }
