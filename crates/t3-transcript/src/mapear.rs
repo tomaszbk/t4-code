@@ -1,0 +1,994 @@
+//! Un ítem de T3 → los mensajes de OpenCode que lo dibujan.
+//!
+//! Regla: primero la pieza nativa que ya sabe dibujar session-view (texto, razonamiento,
+//! herramienta conocida, aviso, compactación); si no hay, una tarjeta propia ([`Tarjeta`]); la
+//! tarjeta genérica queda para los tipos que esta versión no conoce.
+//!
+//! Qué ítems se esconden sale de `packages/client-runtime/src/state/turnItemPresentation.ts` de
+//! T3 Code.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use opencode_kit::model::{
+    Assistant, Attachment, Compaction, CompactionStatus, Finished, Message, ModelRef, Notice,
+    NoticeKind, OptTimestamp, Outcome as Fin, Part, ProseText, ReasoningText, Retry, StepError,
+    TextPhase, intern_model, parse_message, set_user_created, set_user_files,
+};
+use serde_json::{Map, Value, json};
+use t3_wire::model::{self as t3, Kind, Status, TurnItem};
+
+use crate::tarjeta::{Marca, Tarjeta};
+use crate::tiempo::ms;
+
+/// Lo que un ítem necesita saber del resto del hilo.
+#[derive(Default)]
+pub struct Contexto {
+    /// El modelo de cada turno, para el pie de la respuesta.
+    pub modelos: HashMap<String, Arc<ModelRef>>,
+}
+
+/// Los archivos que cambió un turno.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Archivo {
+    pub ruta: String,
+    /// `added`, `deleted` o `modified`, como los nombra OpenCode.
+    pub estado: &'static str,
+    pub sumadas: u64,
+    pub quitadas: u64,
+}
+
+#[derive(Default)]
+pub struct Mapeado {
+    pub mensajes: Vec<Message>,
+    /// El texto todavía está llegando: el mensaje va vacío y el texto se agrega aparte.
+    pub en_vivo: Option<EnVivo>,
+    pub archivos: Vec<Archivo>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum EnVivo {
+    Texto(Option<TextPhase>),
+    Razonamiento,
+}
+
+pub fn modelo(instancia: &str, id: &str) -> Arc<ModelRef> {
+    intern_model(ModelRef {
+        id: id.into(),
+        provider: instancia.into(),
+        variant: String::new(),
+    })
+}
+
+/// El texto que crece de un ítem que se escribe en vivo.
+pub fn texto_vivo<'a>(item: &TurnItem<'a>) -> Option<&'a str> {
+    match &item.kind {
+        Kind::AssistantMessage(m) if m.streaming => Some(m.text),
+        Kind::Reasoning(r) if r.streaming => Some(r.text),
+        _ => None,
+    }
+}
+
+pub fn mapear(item: &TurnItem, cx: &Contexto) -> Mapeado {
+    let m = Mapeo {
+        item,
+        cx,
+        id: item.base.id,
+    };
+    let mut out = Mapeado::default();
+    let b = &item.base;
+    match &item.kind {
+        Kind::UserMessage(u) => out.mensajes = m.usuario(u),
+
+        Kind::AssistantMessage(a) => {
+            let retirado = b.status == Status::Cancelled && a.text.trim().is_empty();
+            if retirado && a.attachments.is_empty() {
+                return out;
+            }
+            let fase = a.phase.and_then(|f| match f {
+                t3::Phase::Commentary => Some(TextPhase::Commentary),
+                t3::Phase::FinalAnswer => Some(TextPhase::FinalAnswer),
+                _ => None,
+            });
+            let mut paso = m.paso(Vec::new());
+            if a.streaming {
+                paso.completed = OptTimestamp::NONE;
+                out.en_vivo = Some(EnVivo::Texto(fase));
+            } else {
+                paso.parts = vec![Part::Text {
+                    text: ProseText::settled(a.text),
+                }]
+                .into();
+                if let Some(fase) = fase {
+                    paso.set_text_phase(0, fase);
+                }
+            }
+            out.mensajes.push(Message::Assistant(paso));
+        }
+
+        Kind::Reasoning(r) => {
+            let mut paso = m.paso(Vec::new());
+            if r.streaming {
+                paso.completed = OptTimestamp::NONE;
+                out.en_vivo = Some(EnVivo::Razonamiento);
+            } else {
+                paso.parts = vec![Part::Reasoning {
+                    text: ReasoningText::settled(r.text),
+                    started: m.inicio(),
+                    completed: OptTimestamp::some(m.fin()),
+                }]
+                .into();
+            }
+            out.mensajes.push(Message::Assistant(paso));
+        }
+
+        Kind::ProposedPlan(p) => {
+            let estado = if p.streaming {
+                "Escribiendo el plan…"
+            } else {
+                "Plan propuesto"
+            };
+            out.mensajes
+                .push(m.texto(format!("**{estado}**\n\n{}", p.markdown)));
+        }
+
+        Kind::TodoList(t) => {
+            let hechos = t
+                .steps
+                .iter()
+                .filter(|s| s.status == t3::StepStatus::Completed)
+                .count();
+            let mut tarjeta = Tarjeta::nueva(&format!("Tareas {hechos}/{}", t.steps.len()))
+                .texto(t.explanation.unwrap_or_default());
+            for s in t.steps.iter() {
+                let marca = match s.status {
+                    t3::StepStatus::Completed => Marca::Hecho,
+                    t3::StepStatus::Running => Marca::EnCurso,
+                    _ => Marca::Pendiente,
+                };
+                let tardo = s.duration_ms.map(duracion);
+                tarjeta = tarjeta.item(marca, s.text, tardo.as_deref());
+            }
+            out.mensajes.push(m.texto(tarjeta.fin()));
+        }
+
+        Kind::UserInputRequest(q) => out.mensajes.push(m.pregunta(q)),
+        Kind::FileChange(f) => out.mensajes.push(m.archivo(f)),
+
+        Kind::CommandExecution(c) => {
+            // T3 anuncia así que preparó la carpeta del hilo; su cliente tampoco lo muestra.
+            if c.input == "Preparing workspace" && b.status == Status::Completed {
+                return out;
+            }
+            let mut meta = Map::new();
+            if let Some(exit) = c.exit_code {
+                meta.insert("exit".into(), exit.into());
+                meta.insert("status".into(), "exited".into());
+            }
+            // Una salida distinta de cero es un comando que terminó, no uno que no pudo correr.
+            let fallo = b.status == Status::Failed && c.exit_code.is_none();
+            out.mensajes.push(m.herramienta(
+                "shell",
+                json!({"command": c.input, "description": c.description.or(b.title)}),
+                Value::Object(meta),
+                c.output.map(Into::into),
+                fallo.then_some("El comando falló"),
+            ));
+        }
+
+        Kind::FileSearch(f) => {
+            let n = f.results.len();
+            let salida = f.results.iter().fold(String::new(), |mut s, r| {
+                s.push_str(r.file_name);
+                if let Some(l) = r.line {
+                    s.push_str(&format!(":{l}"));
+                }
+                if let Some(p) = r.preview {
+                    s.push_str(": ");
+                    s.push_str(p.trim());
+                }
+                s.push('\n');
+                s
+            });
+            let por_texto = f.results.iter().any(|r| r.line.is_some());
+            let (nombre, cuenta) = if por_texto {
+                ("grep", "matches")
+            } else {
+                ("glob", "count")
+            };
+            let meta = if n > 0 { json!({cuenta: n}) } else { json!({}) };
+            let patron = f.pattern.or(b.title).unwrap_or("archivos");
+            let entrada = json!({"pattern": patron});
+            out.mensajes
+                .push(m.herramienta(nombre, entrada, meta, Some(salida), None));
+        }
+
+        Kind::WebSearch(w) => {
+            let salida = w.results.iter().fold(String::new(), |mut s, r| {
+                for (rotulo, v) in [("Title", r.title), ("URL", r.url), ("Text", r.snippet)] {
+                    if let Some(v) = v {
+                        s.push_str(&format!("{rotulo}: {v}\n"));
+                    }
+                }
+                s.push('\n');
+                s
+            });
+            let consulta = w.patterns.join(" · ");
+            let consulta = if consulta.is_empty() {
+                b.title.unwrap_or_default().into()
+            } else {
+                consulta
+            };
+            let entrada = json!({"query": consulta});
+            out.mensajes
+                .push(m.herramienta("websearch", entrada, json!({}), Some(salida), None));
+        }
+
+        Kind::ApprovalRequest(a) => out.mensajes.push(m.permiso(a)),
+
+        Kind::Checkpoint(c) => {
+            if c.files.is_empty() {
+                return out;
+            }
+            out.archivos = c
+                .files
+                .iter()
+                .map(|f| Archivo {
+                    ruta: f.path.into(),
+                    estado: estado_de(f.kind),
+                    sumadas: f.additions,
+                    quitadas: f.deletions,
+                })
+                .collect();
+            let mut paso = m.paso(Vec::new());
+            paso.set_changed(out.archivos.iter().map(|a| a.ruta.clone()).collect());
+            out.mensajes.push(Message::Assistant(paso));
+            // El fin del turno: ahí cuelga OpenCode la fila «archivos cambiados».
+            out.mensajes.push(m.aviso("#fin", NoticeKind::Idle));
+        }
+
+        Kind::RunInterruptRequest(r) => {
+            // Una vez detenido, lo cuenta el resultado.
+            if b.status.settled() {
+                return out;
+            }
+            let texto = match r.unresponsive_at {
+                Some(_) => "El agente no responde al pedido de detenerse",
+                None => "Deteniendo la respuesta…",
+            };
+            out.mensajes
+                .push(m.aviso("", NoticeKind::Text(texto.into())));
+        }
+
+        Kind::RunInterruptResult(r) => {
+            let mut paso = m.paso(Vec::new());
+            paso.set_error(Some(r.message.into()));
+            // Un tipo con «interrupt» es lo que session-view dibuja como «Interrumpido».
+            paso.set_failure(Some(StepError {
+                kind: "t3.interrupted".into(),
+                message: r.message.into(),
+                ..StepError::default()
+            }));
+            out.mensajes.push(Message::Assistant(paso));
+        }
+
+        Kind::SystemNotice(n) => match n.level {
+            Some(t3::NoticeLevel::Error) => out.mensajes.push(m.error("t3.notice", n.message)),
+            _ => out
+                .mensajes
+                .push(m.aviso("", NoticeKind::Text(n.message.into()))),
+        },
+
+        Kind::Error(e) => {
+            let mut texto = e.failure.message.to_owned();
+            if let Some(url) = e.failure.verification_url {
+                texto.push_str(&format!("\n\n{url}"));
+            }
+            let clase = format!("t3.{}", e.failure.class.as_str());
+            let mut paso = m.paso(Vec::new());
+            match (&e.retry, b.status.settled()) {
+                (Some(r), false) => {
+                    paso.completed = OptTimestamp::NONE;
+                    paso.set_retry(Some(Retry {
+                        attempt: r.attempt as u32,
+                        at: m.cambio() + r.retry_delay_ms.unwrap_or(0) as i64,
+                        message: texto,
+                    }));
+                    out.mensajes.push(Message::Assistant(paso));
+                }
+                _ => out.mensajes.push(m.error(&clase, &texto)),
+            }
+        }
+
+        Kind::Compaction(c) => out.mensajes.push(Message::Compaction(Compaction {
+            id: m.id.into(),
+            status: match b.status {
+                Status::Failed | Status::Cancelled | Status::Interrupted => {
+                    CompactionStatus::Failed
+                }
+                Status::Completed => CompactionStatus::Completed,
+                _ => CompactionStatus::Running,
+            },
+            summary: c.summary.unwrap_or_default().into(),
+            created: m.inicio(),
+            ..Compaction::default()
+        })),
+
+        Kind::Handoff(h) => {
+            let destino = h.to_model.unwrap_or(h.to_provider_instance_id);
+            let antes = h.from_model_selections.last();
+            let instancia = h
+                .from_provider_instance_ids
+                .last()
+                .copied()
+                .unwrap_or_default();
+            let kind = NoticeKind::Model {
+                model: modelo(h.to_provider_instance_id, destino),
+                previous: antes
+                    .map(|s| modelo(s.instance_id.unwrap_or(instancia), s.model))
+                    .or_else(|| (!instancia.is_empty()).then(|| modelo(instancia, instancia))),
+            };
+            out.mensajes.push(m.aviso("", kind));
+        }
+
+        Kind::Fork(f) => {
+            // Con `run`, este hilo salió de otro; si no, otro salió de este.
+            let texto = if f.source.r#type == "run" {
+                "Bifurcado de otra conversación"
+            } else {
+                "Se bifurcó esta conversación"
+            };
+            out.mensajes
+                .push(m.aviso("", NoticeKind::Text(texto.into())));
+        }
+
+        Kind::ThreadCreated(t) => {
+            let titulo = b.title.unwrap_or(t.target_model);
+            let texto = format!("Hilo creado · {titulo}");
+            out.mensajes.push(m.aviso("", NoticeKind::Text(texto)));
+        }
+
+        // OpenCode tiene una tarjeta de secretos, pero es para variables de entorno: dice «solo
+        // escritura», corta el motivo y marca como hecho lo que espera.
+        Kind::SecretRequest(s) => {
+            let (marca, estado) = match s.secret_status {
+                t3::SecretStatus::Saved => (Marca::Hecho, "Entregado"),
+                t3::SecretStatus::Declined => (Marca::Riesgo, "No se entregó"),
+                t3::SecretStatus::Cancelled => (Marca::Riesgo, "Cancelado"),
+                _ => (Marca::EnCurso, "Esperando que lo escribas"),
+            };
+            let campos: Vec<_> = s.fields.iter().map(|c| c.label).collect();
+            let t = Tarjeta::nueva("Dato secreto")
+                .texto(s.label)
+                .item(marca, estado, None)
+                .dato("Motivo", Some(s.reason))
+                .dato("Campos", Some(&campos.join(", ")))
+                .dato("Dónde se consigue", s.url);
+            out.mensajes.push(m.texto(t.fin()));
+        }
+
+        Kind::LinkRequest(l) => {
+            let (marca, estado) = match l.link_status {
+                t3::LinkStatus::Linked => (Marca::Hecho, "Conectado"),
+                t3::LinkStatus::Declined => (Marca::Riesgo, "Rechazado"),
+                t3::LinkStatus::Cancelled => (Marca::Riesgo, "Cancelado"),
+                t3::LinkStatus::Failed => (Marca::Riesgo, "No se pudo conectar"),
+                _ => (Marca::EnCurso, "Esperando tu respuesta"),
+            };
+            let equipo = l.linked_label.or(l.label).or(l.hint);
+            let t = Tarjeta::nueva("Conectar otro equipo")
+                .texto(l.reason)
+                .item(marca, estado, l.failure)
+                .dato("Equipo", equipo)
+                .dato("Acceso", l.linked_access.or(l.requested_access).map(acceso));
+            out.mensajes.push(m.texto(t.fin()));
+        }
+
+        Kind::FeedbackRequest(f) => {
+            let (marca, estado) = match f.feedback_status {
+                t3::FeedbackStatus::Sent => (Marca::Hecho, "Enviado"),
+                t3::FeedbackStatus::Declined => (Marca::Riesgo, "No se envió"),
+                t3::FeedbackStatus::Cancelled => (Marca::Riesgo, "Cancelado"),
+                _ => (Marca::EnCurso, "Esperando tu permiso para enviarlo"),
+            };
+            let p = &f.preview;
+            let t = Tarjeta::nueva("Comentario para T3 Code")
+                .texto(p.subject)
+                .item(marca, estado, None)
+                .dato("Esperaba", Some(p.expected))
+                .dato("Pasó", Some(p.actual))
+                .dato("Mientras tanto", Some(p.workaround));
+            out.mensajes.push(m.texto(t.fin()));
+        }
+
+        Kind::HandoffRequest(h) => {
+            let (marca, estado) = match h.handoff_status {
+                t3::HandoffStatus::Accepted => (Marca::Hecho, "Aceptado"),
+                t3::HandoffStatus::Declined => (Marca::Riesgo, "Rechazado"),
+                t3::HandoffStatus::Cancelled => (Marca::Riesgo, "Cancelado"),
+                _ => (Marca::EnCurso, "Esperando tu respuesta"),
+            };
+            let t = Tarjeta::nueva("Seguir el hilo en otro equipo")
+                .item(marca, estado, h.failure)
+                .dato("Equipo", h.accepted_label.or(h.label))
+                .dato("Para seguir", h.continuation_prompt);
+            out.mensajes.push(m.texto(t.fin()));
+        }
+
+        Kind::Subagent(s) => {
+            let titulo = b.title.unwrap_or_else(|| primera_linea(s.prompt));
+            let hijo = s
+                .child_thread_id
+                .or(s.remote_child.as_ref().map(|r| r.thread_id));
+            let error = match b.status {
+                Status::Failed => Some(s.result.unwrap_or("El agente falló")),
+                Status::Cancelled | Status::Interrupted => Some("Detenido"),
+                _ => None,
+            };
+            out.mensajes.push(m.herramienta(
+                "subagent",
+                json!({"description": titulo, "agent": agente(s.driver), "prompt": s.prompt}),
+                json!({"sessionID": hijo, "status": b.status.as_str()}),
+                s.result.or(s.progress).map(Into::into),
+                error,
+            ));
+        }
+
+        Kind::DynamicTool(d) => out.mensajes.push(m.dinamica(d)),
+
+        Kind::Notification(n) => {
+            let fin = match n.outcome {
+                t3::Outcome::Failed => Some(Fin::Error),
+                t3::Outcome::Cancelled => Some(Fin::Cancelled),
+                t3::Outcome::Completed => Some(Fin::Completed),
+                _ => None,
+            };
+            let s = &n.source;
+            let es_agente =
+                matches!(s.kind, Some("delegated_task" | "subagent")) || s.work == Some("subagent");
+            let es_comando = matches!(s.kind, Some("background_command" | "command"));
+            let kind = match fin {
+                Some(outcome) if es_agente || es_comando => NoticeKind::Finished(Finished {
+                    agent: None,
+                    subagent: es_agente,
+                    outcome,
+                    data: Some(n.summary.into()),
+                    required: outcome == Fin::Error,
+                    shell: None,
+                    child: s.child_thread_id.map(Into::into),
+                }),
+                _ => NoticeKind::Text(n.summary.into()),
+            };
+            out.mensajes.push(m.aviso("", kind));
+        }
+
+        Kind::Desconocido { tipo } => {
+            let nombre = tipo.replace('_', " ");
+            let titulo = b.title.unwrap_or(if nombre.is_empty() {
+                "Ítem sin tipo"
+            } else {
+                &nombre
+            });
+            let (marca, estado) = estado(b.status);
+            let mut t = Tarjeta::nueva(titulo).item(marca, estado, None);
+            // Los textos cortos que traiga, para que se entienda algo sin conocer el tipo.
+            for (k, v) in item
+                .raw
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter(|(k, _)| propio(k))
+                .take(6)
+            {
+                match v {
+                    Value::String(s) if !s.is_empty() => t = t.dato(k, Some(&recorte(s, 160))),
+                    Value::Number(n) => t = t.dato(k, Some(&n.to_string())),
+                    _ => {}
+                }
+            }
+            out.mensajes.push(m.texto(t.fin()));
+        }
+    }
+    out
+}
+
+struct Mapeo<'a> {
+    item: &'a TurnItem<'a>,
+    cx: &'a Contexto,
+    id: &'a str,
+}
+
+impl Mapeo<'_> {
+    fn cambio(&self) -> i64 {
+        ms(self.item.base.updated_at).unwrap_or(0)
+    }
+
+    fn inicio(&self) -> i64 {
+        self.item
+            .base
+            .started_at
+            .and_then(ms)
+            .unwrap_or_else(|| self.cambio())
+    }
+
+    fn fin(&self) -> i64 {
+        self.item
+            .base
+            .completed_at
+            .and_then(ms)
+            .unwrap_or_else(|| self.cambio())
+    }
+
+    /// Un paso del asistente con `parts`; terminado si el ítem lo está.
+    fn paso(&self, parts: Vec<Part>) -> Assistant {
+        let b = &self.item.base;
+        Assistant {
+            id: self.id.into(),
+            created: self.inicio(),
+            completed: if b.status.settled() || b.status == Status::Idle {
+                OptTimestamp::some(self.fin())
+            } else {
+                OptTimestamp::NONE
+            },
+            parts: parts.into(),
+            model: b.run_id.and_then(|r| self.cx.modelos.get(r)).cloned(),
+            ..Assistant::default()
+        }
+    }
+
+    fn texto(&self, texto: String) -> Message {
+        // Terminado aunque el ítem siga abierto: una tarjeta no se escribe de a poco.
+        let mut paso = self.paso(vec![Part::Text {
+            text: ProseText::settled(&texto),
+        }]);
+        paso.completed = OptTimestamp::some(self.fin());
+        Message::Assistant(paso)
+    }
+
+    fn aviso(&self, sufijo: &str, kind: NoticeKind) -> Message {
+        Message::Notice(Notice {
+            id: format!("{}{sufijo}", self.id),
+            kind,
+        })
+    }
+
+    fn error(&self, clase: &str, texto: &str) -> Message {
+        let mut paso = self.paso(Vec::new());
+        paso.completed = OptTimestamp::some(self.fin());
+        paso.set_error(Some(texto.into()));
+        paso.set_failure(Some(StepError {
+            kind: clase.into(),
+            message: texto.into(),
+            ..StepError::default()
+        }));
+        Message::Assistant(paso)
+    }
+
+    fn herramienta(
+        &self,
+        nombre: &str,
+        entrada: Value,
+        metadata: Value,
+        salida: Option<String>,
+        error: Option<&str>,
+    ) -> Message {
+        self.herramienta_en(
+            self.item.base.status,
+            nombre,
+            entrada,
+            metadata,
+            salida,
+            error,
+        )
+    }
+
+    fn herramienta_en(
+        &self,
+        estado: Status,
+        nombre: &str,
+        entrada: Value,
+        metadata: Value,
+        salida: Option<String>,
+        error: Option<&str>,
+    ) -> Message {
+        let error = error.or(match estado {
+            Status::Cancelled => Some("Cancelado"),
+            Status::Interrupted => Some("Interrumpido"),
+            _ => None,
+        });
+        let estado = match estado {
+            Status::Pending => "pending",
+            Status::Running | Status::Waiting => "running",
+            _ if error.is_some() => "error",
+            _ => "completed",
+        };
+        let inicio = self.inicio();
+        let mut state = json!({"status": estado, "input": entrada, "metadata": metadata});
+        if let Some(salida) = salida {
+            state["content"] = json!([{"type": "text", "text": salida}]);
+        }
+        if let Some(error) = error {
+            state["error"] = json!({"message": error});
+        }
+        // Se arma con el lector de OpenCode: es el camino que cubre cada nombre de herramienta.
+        let parte = json!({
+            "type": "tool", "id": self.id, "name": nombre, "time": {"ran": inicio}, "state": state,
+        });
+        let leido = parse_message(&json!({"id": self.id, "type": "assistant", "content": [parte]}));
+        let mut paso = self.paso(Vec::new());
+        if let Some(Message::Assistant(a)) = leido {
+            paso.parts = a.parts;
+        }
+        if matches!(estado, "completed" | "error") {
+            paso.completed = OptTimestamp::some(self.fin());
+        }
+        Message::Assistant(paso)
+    }
+
+    fn usuario(&self, u: &t3::UserMessage) -> Vec<Message> {
+        let mut out = Vec::new();
+        if let Some(cambio) = &u.model_switch {
+            out.push(self.aviso(
+                "#modelo",
+                NoticeKind::Model {
+                    model: modelo(cambio.to.instance_id.unwrap_or_default(), cambio.to.model),
+                    previous: Some(modelo(
+                        cambio.from.instance_id.unwrap_or_default(),
+                        cambio.from.model,
+                    )),
+                },
+            ));
+        }
+        let origen = match (&u.linked_sender, u.sender_thread_id, u.scheduled_task_id) {
+            (Some(l), ..) => Some(format!("Enviado desde otro equipo · {}", l.title)),
+            (_, Some(_), _) => Some("Enviado por otro hilo".into()),
+            (_, _, Some(_)) => Some("Enviado por una tarea programada".into()),
+            _ if u.created_by == t3::CreatedBy::Agent => Some("Enviado por un agente".into()),
+            _ => None,
+        };
+        if let Some(origen) = origen {
+            out.push(self.aviso("#origen", NoticeKind::Text(origen)));
+        }
+        set_user_created(self.id, self.cambio());
+        if !u.attachments.is_empty() {
+            // Sin bytes: los pide quien tenga la sesión. Mientras tanto, nombre y tipo.
+            let archivos = u.attachments.iter().map(|a| Attachment {
+                mime: a.mime_type.into(),
+                name: a.name.into(),
+                ..Attachment::default()
+            });
+            set_user_files(self.id, archivos.collect());
+        }
+        let texto = if u.text.is_empty() && u.text_omitted {
+            "…"
+        } else {
+            u.text
+        };
+        out.push(Message::User {
+            id: self.id.into(),
+            text: ProseText::settled(texto),
+        });
+        out
+    }
+
+    fn pregunta(&self, q: &t3::UserInputRequest) -> Message {
+        let abierta = !self.item.base.status.settled();
+        let Some(respuestas) = self.item.answers().filter(|r| !r.is_empty()) else {
+            if !abierta {
+                let entrada = json!({"questions": q.questions.iter()
+                    .map(|q| json!({"question": q.question})).collect::<Vec<_>>()});
+                // El texto que session-view reconoce como «preguntas descartadas».
+                let descartada = Some("The user dismissed this question");
+                return self.herramienta("question", entrada, json!({}), None, descartada);
+            }
+            // OpenCode no dibuja una pregunta abierta en el hilo: la muestra en el compositor.
+            let mut t = Tarjeta::nueva(if q.questions.len() == 1 {
+                "Pregunta"
+            } else {
+                "Preguntas"
+            });
+            for q in q.questions.iter() {
+                t = t.texto(q.question);
+                for o in q.options.iter() {
+                    // Muchos agentes repiten el rótulo como descripción.
+                    let detalle = Some(o.description).filter(|d| *d != o.label);
+                    t = t.item(Marca::Pendiente, o.label, detalle);
+                }
+            }
+            return self.texto(t.fin());
+        };
+        let preguntas: Vec<_> = q
+            .questions
+            .iter()
+            .map(|q| json!({"question": q.question}))
+            .collect();
+        let textos = |v: &Value| match v {
+            Value::String(s) => vec![s.clone()],
+            Value::Array(l) => l
+                .iter()
+                .filter_map(|v| v.as_str().map(Into::into))
+                .collect(),
+            Value::Null => Vec::new(),
+            otro => vec![otro.to_string()],
+        };
+        let en_orden: Vec<Vec<String>> = q
+            .questions
+            .iter()
+            .map(|q| respuestas.get(q.id).map(textos).unwrap_or_default())
+            .collect();
+        self.herramienta_en(
+            Status::Completed,
+            "question",
+            json!({"questions": preguntas}),
+            json!({"answers": en_orden}),
+            None,
+            None,
+        )
+    }
+
+    fn archivo(&self, f: &t3::FileChange) -> Message {
+        let (nombre, estado) = match f.operation {
+            Some(t3::FileOperation::Create) => ("write", "added"),
+            Some(t3::FileOperation::Delete) => ("patch", "deleted"),
+            _ => ("edit", "modified"),
+        };
+        let error =
+            (self.item.base.status == Status::Failed).then_some("No se pudo cambiar el archivo");
+        let mut entrada = json!({"path": f.file_name});
+        let mut archivos = Vec::new();
+        if let Some(diff) = f.diff_str.filter(|d| es_diff(d)) {
+            let (sumadas, quitadas) = contar(diff);
+            archivos.push(json!({
+                "file": f.file_name, "status": estado, "patch": diff,
+                "additions": f.additions.unwrap_or(sumadas),
+                "deletions": f.deletions.unwrap_or(quitadas),
+            }));
+        } else if let Some(nuevo) = f.new_str {
+            match f.old_str.filter(|v| !v.is_empty()) {
+                None if nombre == "write" => entrada["content"] = nuevo.into(),
+                viejo => {
+                    entrada["oldString"] = viejo.unwrap_or_default().into();
+                    entrada["newString"] = nuevo.into();
+                }
+            }
+        } else if error.is_none() {
+            // Lo normal: el servidor saca el diff y manda solo la ruta. Las herramientas de
+            // edición de OpenCode no nombran un archivo sin diff; sus scripts sí, y piden el
+            // contenido al host recién al abrir la fila (`TimelineHost::script_file_fallback`).
+            // El host tiene que contestar `full_codemode` y `flatten_code_mode` con `true`.
+            let cambios: Vec<_> = match f.changes.is_empty() {
+                true => vec![(f.file_name, estado)],
+                false => f
+                    .changes
+                    .iter()
+                    .map(|c| (c.path, estado_de(c.operation)))
+                    .collect(),
+            };
+            let archivos: Vec<_> = cambios
+                .iter()
+                .map(|(ruta, estado)| {
+                    json!({
+                        "file": ruta, "status": estado,
+                        "additions": f.additions.unwrap_or(0),
+                        "deletions": f.deletions.unwrap_or(0),
+                    })
+                })
+                .collect();
+            // La llamada interna `edit` hace que el script no dibuje su propio título: quedan solo
+            // las filas de archivos.
+            let llamadas =
+                json!([{"tool": "edit", "status": "completed", "input": {"path": f.file_name}}]);
+            let meta = json!({"files": archivos, "toolCalls": llamadas});
+            return self.herramienta("execute", json!({}), meta, None, None);
+        }
+        let meta = if archivos.is_empty() {
+            json!({})
+        } else {
+            json!({"files": archivos})
+        };
+        self.herramienta(nombre, entrada, meta, None, error)
+    }
+
+    fn permiso(&self, a: &t3::ApprovalRequest) -> Message {
+        let titulo = match a.request_kind {
+            t3::RequestKind::Command => "Permiso para ejecutar un comando",
+            t3::RequestKind::FileRead => "Permiso para leer archivos",
+            t3::RequestKind::FileChange => "Permiso para cambiar archivos",
+            t3::RequestKind::McpElicitation => "Una herramienta pide un dato",
+            _ => "Permiso",
+        };
+        let (marca, estado) = match self.item.base.status {
+            Status::Completed => (Marca::Hecho, "Respondido"),
+            Status::Failed => (Marca::Riesgo, "Falló"),
+            Status::Cancelled | Status::Interrupted => (Marca::Riesgo, "Sin respuesta"),
+            _ => (Marca::EnCurso, "Esperando tu respuesta"),
+        };
+        let mut t = Tarjeta::nueva(titulo)
+            .texto(a.prompt.or(self.item.base.title).unwrap_or_default())
+            .item(marca, estado, None)
+            .dato("Aplicación", a.app_name)
+            .dato("Motivo", a.reason);
+        if let Some(push) = &a.push_hooks {
+            t = t.dato("Rama", Some(push.branch));
+            for c in push.commands.iter() {
+                t = t.dato(c.name, Some(c.command));
+            }
+        }
+        for aviso in a.options.iter().filter_map(|o| o.warning) {
+            t = t.item(Marca::Riesgo, aviso, None);
+        }
+        if !self.item.base.status.settled() {
+            t = t.opciones(a.options.iter().map(|o| o.label));
+        }
+        self.texto(t.fin())
+    }
+
+    fn dinamica(&self, d: &t3::DynamicTool) -> Message {
+        let cruda = self.item.input().cloned().unwrap_or(Value::Null);
+        let nombre = d.tool_name.unwrap_or("herramienta");
+        let campo = |claves: &[&str]| claves.iter().find_map(|k| cruda.get(k)?.as_str());
+        let titulo = self.item.base.title;
+        let (nombre, entrada) = match nombre {
+            "Read" | "View" | "read_file" | "read" => {
+                let ruta = campo(&["file_path", "filePath", "path"]).or(d.viewed_image_path);
+                let (desde, cuantas) = (cruda.get("offset"), cruda.get("limit"));
+                (
+                    "read".into(),
+                    json!({"path": ruta, "offset": desde, "limit": cuantas}),
+                )
+            }
+            "Skill" | "skill" => (
+                "skill".into(),
+                json!({"name": campo(&["skill", "name", "id"]).or(titulo)}),
+            ),
+            "WebFetch" | "web_fetch" | "webfetch" => {
+                ("webfetch".into(), json!({"url": campo(&["url"])}))
+            }
+            "LS" | "list" => ("list".into(), json!({"path": campo(&["path"])})),
+            "Glob" => ("glob".into(), cruda.clone()),
+            "Grep" => ("grep".into(), cruda.clone()),
+            otro => {
+                // `mcp__servidor__método` → `servidor.método`, como los nombra OpenCode.
+                let nombre = match otro.strip_prefix("mcp__").and_then(|r| r.split_once("__")) {
+                    Some((servidor, metodo)) => format!("{servidor}.{metodo}"),
+                    None => otro.to_owned(),
+                };
+                let mut entrada = match &cruda {
+                    Value::Object(m) => m.clone(),
+                    Value::Null => Map::new(),
+                    v => Map::from_iter([("input".to_owned(), v.clone())]),
+                };
+                let rotulos = ["description", "query", "url", "path", "pattern", "name"];
+                if let Some(titulo) = titulo.filter(|t| *t != otro)
+                    && !rotulos.iter().any(|r| entrada.contains_key(*r))
+                {
+                    entrada.insert("description".into(), titulo.into());
+                }
+                (nombre, Value::Object(entrada))
+            }
+        };
+        let salida = self.item.output().map(texto_de);
+        let fallo = self.item.base.status == Status::Failed;
+        let error = fallo.then(|| {
+            salida
+                .clone()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Falló".into())
+        });
+        self.herramienta(&nombre, entrada, json!({}), salida, error.as_deref())
+    }
+}
+
+/// La salida libre de una herramienta como texto: tal cual, los bloques de texto, o el JSON.
+fn texto_de(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        Value::Array(l) if l.iter().any(|b| b["text"].is_string()) => l
+            .iter()
+            .filter_map(|b| b["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        Value::Object(o)
+            if o.get("content")
+                .is_some_and(|c| c.is_array() || c.is_string()) =>
+        {
+            texto_de(&o["content"])
+        }
+        otro => serde_json::to_string_pretty(otro).unwrap_or_default(),
+    }
+}
+
+/// Una operación sobre un archivo, como la nombra OpenCode.
+fn estado_de(operacion: &str) -> &'static str {
+    match operacion {
+        "added" | "create" | "created" | "add" => "added",
+        "deleted" | "delete" | "removed" => "deleted",
+        _ => "modified",
+    }
+}
+
+/// El nombre del agente para mostrar: `claudeAgent` → `Claude`.
+fn agente(driver: &str) -> &str {
+    match driver {
+        "claudeAgent" => "Claude",
+        "acpRegistry" => "Agente",
+        otro => otro,
+    }
+}
+
+/// Claude manda en `diffStr` el texto que devolvió su herramienta, que no siempre es un diff.
+fn es_diff(s: &str) -> bool {
+    s.lines().any(|l| l.starts_with("@@ "))
+}
+
+fn contar(diff: &str) -> (u64, u64) {
+    diff.lines()
+        .fold((0, 0), |(s, q), l| match l.as_bytes().first() {
+            Some(b'+') if !l.starts_with("+++") => (s + 1, q),
+            Some(b'-') if !l.starts_with("---") => (s, q + 1),
+            _ => (s, q),
+        })
+}
+
+fn duracion(ms: u64) -> String {
+    match ms / 1000 {
+        0 => "menos de 1 s".into(),
+        s @ 1..60 => format!("{s} s"),
+        s => format!("{} min {} s", s / 60, s % 60),
+    }
+}
+
+fn acceso(a: t3::Access) -> &'static str {
+    match a {
+        t3::Access::ReadOnly => "Solo lectura",
+        t3::Access::ApprovalRequired => "Pide permiso para todo",
+        t3::Access::AutoAcceptEdits => "Edita sin preguntar",
+        t3::Access::Auto => "Automático",
+        t3::Access::FullAccess => "Acceso total",
+        t3::Access::Otro => "",
+    }
+}
+
+fn estado(s: Status) -> (Marca, &'static str) {
+    match s {
+        Status::Completed => (Marca::Hecho, "Terminado"),
+        Status::Failed => (Marca::Riesgo, "Falló"),
+        Status::Cancelled | Status::Interrupted => (Marca::Riesgo, "Detenido"),
+        Status::Running | Status::Waiting => (Marca::EnCurso, "En curso"),
+        _ => (Marca::Pendiente, "Pendiente"),
+    }
+}
+
+/// Si un campo es del tipo y no de los que tienen todos los ítems.
+fn propio(campo: &str) -> bool {
+    !matches!(
+        campo,
+        "id" | "type"
+            | "status"
+            | "ordinal"
+            | "title"
+            | "threadId"
+            | "runId"
+            | "nodeId"
+            | "providerThreadId"
+            | "providerTurnId"
+            | "parentItemId"
+            | "startedAt"
+            | "completedAt"
+            | "updatedAt"
+    )
+}
+
+fn primera_linea(s: &str) -> &str {
+    s.lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("Subagente")
+}
+
+fn recorte(s: &str, max: usize) -> String {
+    match s.char_indices().nth(max) {
+        Some((i, _)) => format!("{}…", &s[..i]),
+        None => s.into(),
+    }
+}

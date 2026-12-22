@@ -1,1 +1,355 @@
+//! Un hilo de T3 como el `Transcript` que dibuja `session-view` de OpenCode.
+//!
+//! Cada ítem visible es una **ranura** que sale en cero, uno o más mensajes de OpenCode. Al llegar
+//! una proyección nueva, [`Hilo::sync`] compara punteros: lo que no cambió no se mira. Un texto que
+//! creció agrega solo lo nuevo, por el mismo camino que usa OpenCode para sus deltas; así la
+//! vista no vuelve a interpretar el markdown entero con cada pedacito.
 
+mod mapear;
+mod tarjeta;
+mod tiempo;
+
+use std::collections::HashMap;
+use std::sync::{Arc, Weak};
+
+use opencode_kit::model::{Message, Notice, NoticeKind, Part, Transcript};
+use serde_json::Value;
+use t3_state::{Projection, VisibleItem};
+use t3_wire::model::TurnItem;
+
+pub use mapear::Archivo;
+use mapear::{Contexto, EnVivo, mapear, texto_vivo};
+
+/// Sin cambios desde la última vez.
+pub const NADA: usize = usize::MAX;
+
+/// Un ítem ya convertido.
+struct Ranura {
+    /// Sin contar como dueño: así `Arc::make_mut` en t3-state no copia el ítem por culpa nuestra.
+    /// Mientras exista, su dirección no se reutiliza y comparar punteros alcanza.
+    de: Weak<Value>,
+    item: String,
+    /// Primer mensaje en el transcript y cuántos son.
+    desde: usize,
+    cuantos: usize,
+    en_vivo: Option<EnVivo>,
+}
+
+/// El transcript de un hilo, al día con su proyección.
+pub struct Hilo {
+    t: Transcript,
+    ranuras: Vec<Ranura>,
+    cx: Contexto,
+    turnos: Vec<Weak<Value>>,
+    archivos: HashMap<String, Vec<Archivo>>,
+    version_archivos: u64,
+    trabajando: bool,
+    version: u64,
+    /// Primer mensaje tocado en cada versión reciente.
+    cambios: Vec<(u64, usize)>,
+}
+
+impl Hilo {
+    pub fn nuevo(p: &Projection) -> Self {
+        let id = p.thread["id"].as_str().unwrap_or_default();
+        let mut hilo = Self {
+            t: Transcript::new(id.into(), Vec::new()),
+            ranuras: Vec::new(),
+            cx: Contexto::default(),
+            turnos: Vec::new(),
+            archivos: HashMap::new(),
+            version_archivos: 0,
+            trabajando: false,
+            version: 1,
+            cambios: Vec::new(),
+        };
+        hilo.sync(p);
+        hilo
+    }
+
+    pub fn transcript(&self) -> &Transcript {
+        &self.t
+    }
+
+    /// Si hay un turno en marcha.
+    pub fn trabajando(&self) -> bool {
+        self.trabajando
+    }
+
+    /// Los archivos de todos los turnos, por pedido, y una versión que sube cuando cambian.
+    pub fn todos_los_archivos(&self) -> (u64, &HashMap<String, Vec<Archivo>>) {
+        (self.version_archivos, &self.archivos)
+    }
+
+    /// Los archivos que cambió el turno del pedido `pedido`.
+    pub fn archivos(&self, pedido: &str) -> &[Archivo] {
+        self.archivos.get(pedido).map_or(&[], Vec::as_slice)
+    }
+
+    /// Para `TimelineHost::transcript_version`.
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    /// Para `TimelineHost::transcript_changed_from`: el primer mensaje que cambió después de
+    /// `desde`, o `None` si ya no se sabe.
+    pub fn cambio_desde(&self, desde: u64) -> Option<usize> {
+        if desde == self.version {
+            return Some(self.t.messages.len());
+        }
+        let conocido = self.cambios.first().is_some_and(|c| c.0 <= desde + 1);
+        let nuevos = self.cambios.iter().filter(|c| c.0 > desde);
+        (conocido && desde < self.version)
+            .then(|| nuevos.map(|c| c.1).min())
+            .flatten()
+    }
+
+    /// Se pone al día con `p`. Devuelve el primer mensaje que cambió, o [`NADA`].
+    pub fn sync(&mut self, p: &Projection) -> usize {
+        self.leer_turnos(p);
+        let nuevos = &p.visible_turn_items;
+        let mut cambio = NADA;
+        for i in 0..self.ranuras.len().min(nuevos.len()) {
+            let v = &nuevos[i];
+            if std::ptr::eq(self.ranuras[i].de.as_ptr(), Arc::as_ptr(&v.item)) {
+                continue;
+            }
+            if self.ranuras[i].item != id_de(v) {
+                // Se insertó, sacó o movió una fila: de acá en adelante se arma de nuevo.
+                let desde = self.rearmar(i, nuevos);
+                return self.cerrar(cambio.min(desde));
+            }
+            match self.actualizar(i, v) {
+                Some(c) => cambio = cambio.min(c),
+                None => {
+                    let desde = self.rearmar(i, nuevos);
+                    return self.cerrar(cambio.min(desde));
+                }
+            }
+        }
+        if self.ranuras.len() != nuevos.len() {
+            cambio = cambio.min(self.rearmar(self.ranuras.len().min(nuevos.len()), nuevos));
+        }
+        self.cerrar(cambio)
+    }
+
+    fn cerrar(&mut self, cambio: usize) -> usize {
+        if cambio != NADA {
+            self.version += 1;
+            if self.cambios.len() == 64 {
+                self.cambios.remove(0);
+            }
+            self.cambios.push((self.version, cambio));
+        }
+        cambio
+    }
+
+    /// Modelos y estado de los turnos; solo si cambió alguno.
+    fn leer_turnos(&mut self, p: &Projection) {
+        let iguales = self.turnos.len() == p.runs.len()
+            && self
+                .turnos
+                .iter()
+                .zip(&p.runs)
+                .all(|(a, b)| std::ptr::eq(a.as_ptr(), Arc::as_ptr(b)));
+        if iguales {
+            return;
+        }
+        self.turnos = p.runs.iter().map(Arc::downgrade).collect();
+        self.trabajando = false;
+        for run in &p.runs {
+            let texto = |v: &Value| v.as_str().unwrap_or_default().to_owned();
+            let eleccion = &run["modelSelection"];
+            let modelo =
+                mapear::modelo(&texto(&eleccion["instanceId"]), &texto(&eleccion["model"]));
+            self.cx.modelos.insert(texto(&run["id"]), modelo);
+            let estado = run["status"].as_str().unwrap_or_default();
+            self.trabajando |= matches!(estado, "preparing" | "starting" | "running" | "waiting");
+        }
+    }
+
+    /// Un ítem que ya estaba y cambió. `None` si ahora sale en otra cantidad de mensajes.
+    fn actualizar(&mut self, i: usize, v: &VisibleItem) -> Option<usize> {
+        let item = TurnItem::parse(&v.item);
+        let r = &self.ranuras[i];
+        let desde = r.desde;
+        if let Some(vivo) = r.en_vivo
+            && let Some(cola) = texto_vivo(&item).and_then(|t| self.cola(desde, t))
+        {
+            self.ranuras[i].de = Arc::downgrade(&v.item);
+            return Some(if cola.is_empty() {
+                NADA
+            } else {
+                self.agregar(desde, vivo, cola)
+            });
+        }
+        let m = mapear(&item, &self.cx);
+        if m.mensajes.len() != r.cuantos || m.en_vivo.is_some() {
+            return None;
+        }
+        let r = &mut self.ranuras[i];
+        r.de = Arc::downgrade(&v.item);
+        if r.en_vivo.take().is_some() {
+            // Cierra la escritura: el texto final viene en el mensaje de abajo.
+            self.cerrar_texto(desde);
+        }
+        self.anotar_archivos(desde, m.archivos);
+        // En su lugar, y no con `merge_from`: ese descarta una copia más corta que lo ya escrito,
+        // que en T3 es una corrección y no un atraso.
+        for (k, mensaje) in m.mensajes.into_iter().enumerate() {
+            self.t.messages[desde + k] = mensaje;
+        }
+        self.t.bump_structural_rev();
+        Some(if self.ranuras[i].cuantos == 0 {
+            NADA
+        } else {
+            desde
+        })
+    }
+
+    /// Lo que `texto` agrega a lo ya escrito en el mensaje; `None` si no es una continuación.
+    fn cola<'a>(&self, mensaje: usize, texto: &'a str) -> Option<&'a str> {
+        let Some(Message::Assistant(a)) = self.t.messages.get(mensaje) else {
+            return None;
+        };
+        match a.parts.first()? {
+            Part::Text { text } => text.with_str(|antes| texto.strip_prefix(antes)),
+            Part::Reasoning { text, .. } => texto.strip_prefix(&*text.as_cow()),
+            Part::Tool(_) => None,
+        }
+    }
+
+    fn agregar(&mut self, mensaje: usize, vivo: EnVivo, cola: &str) -> usize {
+        let (sesion, id) = (
+            self.t.session.clone(),
+            self.t.messages[mensaje].id().to_owned(),
+        );
+        let es_texto = matches!(vivo, EnVivo::Texto(_));
+        self.t
+            .apply_delta_direct(&sesion, &id, es_texto, Some(0), cola, 0);
+        mensaje
+    }
+
+    fn cerrar_texto(&mut self, mensaje: usize) {
+        let (sesion, id) = (
+            self.t.session.clone(),
+            self.t.messages[mensaje].id().to_owned(),
+        );
+        let es_texto = matches!(
+            &self.t.messages[mensaje],
+            Message::Assistant(a) if matches!(a.parts.first(), Some(Part::Text { .. }))
+        );
+        self.t
+            .apply_part_lifecycle_direct(&sesion, &id, es_texto, true, Some(0), None, None, 0);
+    }
+
+    /// Arma de nuevo las ranuras desde `i`. Devuelve el primer mensaje tocado.
+    fn rearmar(&mut self, i: usize, nuevos: &[VisibleItem]) -> usize {
+        let desde = self
+            .ranuras
+            .get(i)
+            .map_or(self.t.messages.len(), |r| r.desde);
+        for k in i..self.ranuras.len() {
+            if self.ranuras[k].en_vivo.is_some() {
+                self.cerrar_texto(self.ranuras[k].desde);
+            }
+        }
+        let antes = self.t.messages.len();
+        self.t.messages.truncate(desde);
+        self.ranuras.truncate(i);
+        self.t.bump_structural_rev();
+        for (k, v) in nuevos.iter().enumerate().skip(i) {
+            let item = TurnItem::parse(&v.item);
+            let mut m = mapear(&item, &self.cx);
+            if k > 0 && self.falta_descanso(&nuevos[k - 1].item, &v.item) {
+                let id = format!("{}#descanso", id_de(v));
+                m.mensajes.insert(
+                    0,
+                    Message::Notice(Notice {
+                        id,
+                        kind: NoticeKind::Idle,
+                    }),
+                );
+            }
+            let r = Ranura {
+                de: Arc::downgrade(&v.item),
+                item: id_de(v).into(),
+                desde: self.t.messages.len(),
+                cuantos: m.mensajes.len(),
+                en_vivo: m.en_vivo,
+            };
+            self.anotar_archivos(r.desde, std::mem::take(&mut m.archivos));
+            self.t.messages.append(&mut m.mensajes);
+            if let Some(vivo) = r.en_vivo {
+                self.t.bump_structural_rev();
+                self.empezar_texto(r.desde, vivo, texto_vivo(&item).unwrap_or_default());
+            }
+            self.ranuras.push(r);
+        }
+        self.t.bump_structural_rev();
+        if antes == desde && self.t.messages.len() == desde {
+            NADA
+        } else {
+            desde
+        }
+    }
+
+    /// Si el pedido `este` abre un turno y nada marcó el fin del anterior. Lo normal es que lo haga
+    /// el checkpoint, pero un turno puede no tenerlo, y session-view dibujaría los dos como uno.
+    fn falta_descanso(&self, previo: &Value, este: &Value) -> bool {
+        let turno = |v: &Value| v["runId"].as_str().map(str::to_owned);
+        este["type"] == "user_message"
+            && turno(previo).zip(turno(este)).is_some_and(|(a, b)| a != b)
+            && !matches!(self.t.messages.last(), Some(Message::Notice(n)) if n.kind == NoticeKind::Idle)
+    }
+
+    fn empezar_texto(&mut self, mensaje: usize, vivo: EnVivo, texto: &str) {
+        let (sesion, id) = (
+            self.t.session.clone(),
+            self.t.messages[mensaje].id().to_owned(),
+        );
+        let (es_texto, fase, inicio) = match (vivo, &self.t.messages[mensaje]) {
+            (EnVivo::Texto(fase), Message::Assistant(a)) => (true, fase, a.created),
+            (EnVivo::Razonamiento, Message::Assistant(a)) => (false, None, a.created),
+            _ => return,
+        };
+        self.t.apply_part_lifecycle_direct(
+            &sesion,
+            &id,
+            es_texto,
+            false,
+            Some(0),
+            None,
+            fase,
+            inicio,
+        );
+        if !texto.is_empty() {
+            self.t
+                .apply_delta_direct(&sesion, &id, es_texto, Some(0), texto, inicio);
+        }
+    }
+
+    /// Guarda los archivos de un checkpoint cuyos mensajes empiezan en `desde`, bajo el pedido que
+    /// abrió su turno. Es el primero después del último descanso y no el más cercano: así lo busca
+    /// session-view cuando hubo un mensaje a mitad del turno.
+    fn anotar_archivos(&mut self, desde: usize, archivos: Vec<Archivo>) {
+        if archivos.is_empty() {
+            return;
+        }
+        let turno = self.t.messages[..desde]
+            .iter()
+            .rev()
+            .take_while(|m| !matches!(m, Message::Notice(n) if n.kind == NoticeKind::Idle));
+        if let Some(p) = turno.filter(|m| matches!(m, Message::User { .. })).last() {
+            self.archivos.insert(p.id().to_owned(), archivos);
+            self.version_archivos += 1;
+        }
+    }
+}
+
+fn id_de(v: &VisibleItem) -> &str {
+    v.item["id"].as_str().unwrap_or(&v.source_item_id)
+}
+
+#[cfg(test)]
+mod tests;
