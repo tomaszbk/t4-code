@@ -1,0 +1,422 @@
+//! Mandar mensajes y manejar la cola y el turno. Las reglas de cuándo se puede están en [`crate::turn`].
+//!
+//! Comandos de T3 Code (MIT): `packages/client-runtime/src/operations/commands.ts` y
+//! `apps/web/src/components/chat/useComposerResume.ts`.
+
+use serde_json::{Value, json};
+use t3_state::Effect;
+use t3_state::record::{flag, id, is_nil, str_of};
+
+use crate::attachments::{Attachment, limit_error};
+use crate::config::{InteractionMode, RuntimeMode};
+use crate::failure::Failure;
+use crate::selection::Selection;
+use crate::server::{DISPATCH, Pending, Receipt, Server, typed};
+use crate::turn::Delivery;
+
+/// Unidades UTF-16, como las cuenta el servidor.
+pub const MAX_TEXT: usize = 120_000;
+
+/// Un mensaje por mandar.
+#[derive(Debug, Clone)]
+pub struct Message {
+    /// Su identidad, ya puesta: sirve para dibujarlo antes de que el servidor lo confirme.
+    pub id: String,
+    pub text: String,
+    pub attachments: Vec<Attachment>,
+    /// `None`: el modelo que ya tiene el hilo.
+    pub selection: Option<Selection>,
+    /// Sale de [`Turn::delivery`](crate::turn::Turn::delivery).
+    pub delivery: Delivery,
+}
+
+impl Message {
+    pub fn new(text: impl Into<String>) -> Message {
+        Message {
+            id: t3_wire::new_id(),
+            text: text.into(),
+            attachments: Vec::new(),
+            selection: None,
+            delivery: Delivery::Auto,
+        }
+    }
+
+    /// Por qué no se puede mandar. `None`: se puede.
+    pub fn problem(&self) -> Option<String> {
+        problem(&self.text, &self.attachments)
+    }
+
+    /// Los campos que comparten un hilo nuevo y uno existente.
+    pub(crate) fn body(&self) -> Value {
+        json!({
+            "messageId": self.id, "text": self.text,
+            "attachments": self.attachments.iter().map(Attachment::json).collect::<Vec<_>>(),
+        })
+    }
+
+    fn payload(&self, thread: &str) -> Value {
+        let mut out = self.body();
+        for (key, value) in [
+            ("type", "message.dispatch"),
+            ("threadId", thread),
+            ("createdBy", "user"),
+            ("creationSource", "web"),
+        ] {
+            out[key] = value.into();
+        }
+        let (mode, intent) = match self.delivery {
+            Delivery::Auto => ("start_immediately", Some("auto")),
+            Delivery::Steer => ("start_immediately", Some("steer")),
+            Delivery::Restart => ("start_immediately", Some("restart")),
+            Delivery::Queue => ("queue_after_active", None),
+        };
+        out["dispatchMode"] = typed(mode);
+        if let Some(intent) = intent {
+            out["deliveryIntent"] = intent.into();
+        }
+        if let Some(selection) = &self.selection {
+            out["modelSelection"] = selection.json();
+        }
+        out
+    }
+}
+
+fn problem(text: &str, attachments: &[Attachment]) -> Option<String> {
+    if text.trim().is_empty() && attachments.is_empty() {
+        return Some("no hay nada para mandar".into());
+    }
+    if text.encode_utf16().count() > MAX_TEXT {
+        return Some(format!("el mensaje pasa de {MAX_TEXT} caracteres"));
+    }
+    limit_error(attachments)
+}
+
+fn find<'a>(projection: &'a Value, list: &str, wanted: &str) -> Option<&'a Value> {
+    projection[list]
+        .as_array()?
+        .iter()
+        .find(|one| id(one) == wanted)
+}
+
+fn run_status<'a>(projection: &'a Value, run: &str) -> Option<&'a str> {
+    find(projection, "runs", run).map(|run| str_of(run, "status"))
+}
+
+/// El mensaje ya no espera: salió, se redirigió o se canceló.
+fn left_queue(run: &str) -> impl Fn(&Value) -> bool + Send + Sync + use<> {
+    let run = run.to_string();
+    move |p| run_status(p, &run).is_none_or(|status| status != "queued")
+}
+
+/// Un cambio sobre un mensaje en espera. Lo que va en `None` queda como estaba.
+#[derive(Debug, Clone, Default)]
+pub struct Edit {
+    pub text: String,
+    /// `Some` reemplaza a todos.
+    pub attachments: Option<Vec<Attachment>>,
+    pub selection: Option<Selection>,
+}
+
+impl Edit {
+    /// Si el servidor ya tiene el mensaje así.
+    fn is_in(&self, projection: &Value, run: &str) -> bool {
+        let Some(run) = find(projection, "runs", run) else {
+            return false;
+        };
+        let Some(message) = find(projection, "messages", str_of(run, "userMessageId")) else {
+            return false;
+        };
+        let ids = |all: &[Attachment]| all.iter().map(|a| a.id.clone()).collect::<Vec<_>>();
+        str_of(message, "text") == self.text
+            && self
+                .attachments
+                .as_ref()
+                .is_none_or(|new| ids(new) == ids(&Attachment::all(&message["attachments"])))
+            && self.selection.as_ref().is_none_or(|new| {
+                Selection::read(&run["modelSelection"]).is_some_and(|now| now.same(new))
+            })
+    }
+}
+
+impl Server {
+    /// Manda un mensaje a un hilo. Vuelve cuando el servidor lo aceptó, no cuando el agente contesta.
+    pub fn send(&self, thread: &str, message: &Message) -> Result<Receipt, Failure> {
+        if let Some(why) = message.problem() {
+            return Err(Failure::NotAllowed(why));
+        }
+        self.dispatch_message(thread, &message.id, message.payload(thread))
+    }
+
+    fn dispatch_message(
+        &self,
+        thread: &str,
+        message: &str,
+        payload: Value,
+    ) -> Result<Receipt, Failure> {
+        let effect = Effect::Message {
+            thread: thread.into(),
+            message: message.into(),
+        };
+        self.run(Pending::new(DISPATCH, payload, effect))
+    }
+
+    /// Sigue un turno que quedó cortado (`Turn::resumable`).
+    pub fn continue_run(&self, thread: &str, run: &str) -> Result<Receipt, Failure> {
+        // El texto lo reconoce el servidor: no traducir.
+        let message = Message::new("Continue where you left off.");
+        let mut payload = message.payload(thread);
+        payload["manualContinuationOfRunId"] = run.into();
+        if let Some(fields) = payload.as_object_mut() {
+            fields.remove("deliveryIntent");
+        }
+        self.dispatch_message(thread, &message.id, payload)
+    }
+
+    /// Interrumpe el turno. La cola queda detenida hasta [`Server::resume_queue`].
+    pub fn interrupt(&self, thread: &str, run: &str) -> Result<Receipt, Failure> {
+        let mut payload = typed("run.interrupt");
+        payload["runId"] = run.into();
+        payload["holdQueue"] = true.into();
+        let run = run.to_string();
+        self.on_thread(thread, payload, move |p| {
+            let asked = p["turnItems"].as_array().is_some_and(|items| {
+                items.iter().any(|item| {
+                    str_of(item, "type") == "run_interrupt_request"
+                        && str_of(item, "runId") == run
+                        && str_of(item, "status") != "cancelled"
+                })
+            });
+            asked
+                || !matches!(
+                    run_status(p, &run),
+                    Some("preparing" | "starting" | "running" | "waiting")
+                )
+        })
+    }
+
+    /// Para lo que haya quedado corriendo sin turno: comandos y subagentes de fondo.
+    pub fn stop_background(&self, thread: &str) -> Result<Receipt, Failure> {
+        let mut payload = typed("thread.stop");
+        payload["threadId"] = thread.into();
+        self.run(Pending::new(DISPATCH, payload, Effect::Unknown))
+    }
+
+    /// Para un subagente. `thread` es el hilo que lo lanzó.
+    pub fn stop_subagent(&self, thread: &str, subagent: &str) -> Result<Receipt, Failure> {
+        let parent = self.thread(thread)?;
+        let found = parent
+            .subagents
+            .iter()
+            .find(|one| id(one) == subagent)
+            .ok_or_else(|| Failure::not_allowed("ese subagente no está en el hilo"))?;
+        let child = str_of(found, "childThreadId");
+        let own_thread = str_of(found, "origin") == "app_owned" && !child.is_empty();
+        if is_nil(found, "runId") {
+            return match own_thread {
+                true => self.stop_background(child),
+                false => Err(Failure::not_allowed("ese subagente no se puede parar")),
+            };
+        }
+        let mut payload = typed("subagent.stop");
+        payload["runId"] = found["runId"].clone();
+        payload["subagentId"] = subagent.into();
+        let wanted = subagent.to_string();
+        let stopped = self.on_thread(thread, payload, move |p| {
+            find(p, "subagents", &wanted).is_some_and(|one| {
+                !matches!(
+                    str_of(one, "status"),
+                    "pending" | "running" | "waiting" | "idle"
+                )
+            })
+        });
+        // Con hilo propio, además se para el hilo: es lo que hace T3, y su resultado es el que cuenta.
+        if own_thread {
+            return self.stop_background(child);
+        }
+        stopped
+    }
+
+    /// Suelta la cola detenida.
+    pub fn resume_queue(&self, thread: &str) -> Result<Receipt, Failure> {
+        self.on_thread(thread, typed("queue.resume"), |p| {
+            p["runs"].as_array().is_some_and(|runs| {
+                !runs
+                    .iter()
+                    .any(|run| str_of(run, "status") == "queued" && flag(run, "queueHeld"))
+            })
+        })
+    }
+
+    /// "Enviar ya" sin nadie trabajando ([`SendNow::Start`](crate::turn::SendNow)).
+    pub fn start_queued(&self, thread: &str, run: &str) -> Result<Receipt, Failure> {
+        let mut payload = typed("queued-run.start");
+        payload["runId"] = run.into();
+        self.on_thread(thread, payload, left_queue(run))
+    }
+
+    /// "Enviar ya" con el agente trabajando: entra en el turno `active`.
+    pub fn promote_queued(
+        &self,
+        thread: &str,
+        run: &str,
+        active: &str,
+    ) -> Result<Receipt, Failure> {
+        let mut payload = typed("queued-message.promote-to-steer");
+        payload["queuedRunId"] = run.into();
+        payload["targetRunId"] = active.into();
+        self.on_thread(thread, payload, left_queue(run))
+    }
+
+    /// Lo saca de la cola.
+    pub fn cancel_queued(&self, thread: &str, run: &str) -> Result<Receipt, Failure> {
+        let mut payload = typed("queued-run.cancel");
+        payload["runId"] = run.into();
+        self.on_thread(thread, payload, left_queue(run))
+    }
+
+    /// Lo pone antes de `before`, o al final con `None`. Ver
+    /// [`Turn::move_up`](crate::turn::Turn::move_up).
+    pub fn move_queued(
+        &self,
+        thread: &str,
+        run: &str,
+        before: Option<&str>,
+    ) -> Result<Receipt, Failure> {
+        let mut payload = typed("queued-run.reorder");
+        payload["runId"] = run.into();
+        payload["beforeRunId"] = before.into();
+        let (run, before) = (run.to_string(), before.map(str::to_string));
+        self.on_thread(thread, payload, move |p| {
+            let mut queue: Vec<_> = p["runs"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|one| str_of(one, "status") == "queued")
+                .collect();
+            queue.sort_by_key(|one| one["queuePosition"].as_i64().or(one["ordinal"].as_i64()));
+            let next = queue
+                .iter()
+                .position(|one| id(one) == run)
+                .map(|at| queue.get(at + 1).map(|one| id(one)));
+            next == Some(before.as_deref())
+        })
+    }
+
+    pub fn edit_queued(&self, thread: &str, run: &str, edit: &Edit) -> Result<Receipt, Failure> {
+        if let Some(why) = match &edit.attachments {
+            Some(attachments) => problem(&edit.text, attachments),
+            // Quedan los que tenía: un texto vacío lo juzga el servidor.
+            None => (edit.text.encode_utf16().count() > MAX_TEXT)
+                .then(|| format!("el mensaje pasa de {MAX_TEXT} caracteres")),
+        } {
+            return Err(Failure::NotAllowed(why));
+        }
+        let mut payload = typed("queued-run.edit");
+        payload["runId"] = run.into();
+        payload["text"] = edit.text.as_str().into();
+        if let Some(attachments) = &edit.attachments {
+            payload["attachments"] = attachments.iter().map(Attachment::json).collect();
+        }
+        if let Some(selection) = &edit.selection {
+            payload["modelSelection"] = selection.json();
+        }
+        let (edit, run) = (edit.clone(), run.to_string());
+        self.on_thread(thread, payload, move |p| edit.is_in(p, &run))
+    }
+
+    /// Qué puede hacer el agente sin preguntar. Vale desde el próximo turno.
+    pub fn set_runtime_mode(&self, thread: &str, mode: RuntimeMode) -> Result<Receipt, Failure> {
+        self.set_field(
+            thread,
+            "thread.runtime-mode.set",
+            "runtimeMode",
+            mode.as_str(),
+        )
+    }
+
+    /// Planificar o hacer.
+    pub fn set_interaction_mode(
+        &self,
+        thread: &str,
+        mode: InteractionMode,
+    ) -> Result<Receipt, Failure> {
+        self.set_field(
+            thread,
+            "thread.interaction-mode.set",
+            "interactionMode",
+            mode.as_str(),
+        )
+    }
+
+    fn set_field(
+        &self,
+        thread: &str,
+        kind: &str,
+        field: &'static str,
+        value: &'static str,
+    ) -> Result<Receipt, Failure> {
+        let mut payload = typed(kind);
+        payload[field] = value.into();
+        self.on_thread(thread, payload, move |p| {
+            str_of(&p["thread"], field) == value
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cada_forma_de_mandar() {
+        let sent = |delivery| {
+            let payload = Message {
+                delivery,
+                ..Message::new("hola")
+            }
+            .payload("t");
+            (
+                payload["dispatchMode"]["type"]
+                    .as_str()
+                    .unwrap()
+                    .to_string(),
+                payload["deliveryIntent"].as_str().map(str::to_string),
+            )
+        };
+        let now = |intent: &str| ("start_immediately".to_string(), Some(intent.to_string()));
+        assert_eq!(sent(Delivery::Auto), now("auto"));
+        assert_eq!(sent(Delivery::Steer), now("steer"));
+        assert_eq!(sent(Delivery::Restart), now("restart"));
+        assert_eq!(sent(Delivery::Queue), ("queue_after_active".into(), None));
+    }
+
+    #[test]
+    fn que_no_se_manda() {
+        assert!(Message::new(" \n").problem().is_some());
+        assert_eq!(Message::new("😀".repeat(MAX_TEXT / 2)).problem(), None);
+        assert!(
+            Message::new("😀".repeat(MAX_TEXT / 2 + 1))
+                .problem()
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn reconoce_una_edicion_ya_hecha() {
+        let projection = json!({
+            "runs": [{ "id": "r", "userMessageId": "m", "modelSelection": { "instanceId": "p", "model": "x" } }],
+            "messages": [{ "id": "m", "text": "nuevo", "attachments": [{ "type": "file", "id": "a" }] }],
+        });
+        let edit = |text: &str, attachments, model: Option<&str>| Edit {
+            text: text.into(),
+            attachments,
+            selection: model.map(|model| Selection::new("p", model)),
+        };
+        assert!(edit("nuevo", None, None).is_in(&projection, "r"));
+        assert!(!edit("viejo", None, None).is_in(&projection, "r"));
+        // El texto coincide pero falta quitar el adjunto.
+        assert!(!edit("nuevo", Some(vec![]), None).is_in(&projection, "r"));
+        assert!(edit("nuevo", None, Some("x")).is_in(&projection, "r"));
+        assert!(!edit("nuevo", None, Some("y")).is_in(&projection, "r"));
+    }
+}

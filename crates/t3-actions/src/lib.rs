@@ -7,13 +7,19 @@
 //! - Las reglas (qué se puede hacer y cuándo) son funciones puras sobre [`Config`] y
 //!   [`t3_state::Projection`], para llamarlas al dibujar.
 
+pub mod attachments;
 pub mod config;
 mod failure;
+pub mod messages;
 pub mod selection;
 mod server;
 pub mod slash;
+pub mod turn;
 
+pub use attachments::{AssetUrl, Attachment, Upload};
 pub use config::{Config, ConfigFeed, InteractionMode, Provider, RuntimeMode};
 pub use failure::{Failure, Refusal};
+pub use messages::{Edit, Message};
 pub use selection::{OptionValue, Selection};
 pub use server::{Pending, Receipt, Server};
+pub use turn::{Delivery, Queued, SendNow, Turn};
