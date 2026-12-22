@@ -206,45 +206,99 @@ pub fn bundle_of(exe: &Path) -> Option<PathBuf> {
         .then(|| app.to_owned())
 }
 
+/// Si la que se bajó sigue entera.
+pub fn is_whole(app: &Path) -> bool {
+    check(app).is_ok()
+}
+
 /// Pone `new` en el lugar de `app` y deja la que estaba en `kept`. `new` puede ser la misma `kept`:
-/// así se vuelve atrás. Si algo falla, `app` queda como estaba.
+/// así se vuelve atrás. Si algo falla, las dos quedan como estaban. Aunque se corte la luz en el
+/// medio, siempre hay una app entera en `app`: el cambio es un solo paso para el disco.
 pub fn swap(app: &Path, new: &Path, kept: &Path) -> Result<(), String> {
     check(new)?;
-    let folder = app.parent().ok_or("The app is not in a folder.")?;
-    let id = std::process::id();
-    // Al lado de la app: cambiar un nombre es instantáneo solo dentro del mismo disco.
-    let incoming = folder.join(format!(".T4-{id}-new.app"));
-    let outgoing = folder.join(format!(".T4-{id}-old.app"));
-    let keeping = kept.with_extension("new");
     let fail = |e: io::Error| format!("Could not replace {}: {e}", app.display());
+    let folder = app.parent().ok_or("The app is not in a folder.")?;
+    let data = kept
+        .parent()
+        .ok_or("The previous app is not in a folder.")?;
+    fs::create_dir_all(data).map_err(fail)?;
+    // Dos T4 abiertas no la cambian a la vez. Se suelta solo al terminar.
+    let lock = fs::File::create(data.with_extension("lock")).map_err(fail)?;
+    if lock.try_lock().is_err() {
+        return Err("Another T4 is already being updated.".into());
+    }
+    // Al lado de donde van: cambiar un nombre es de un solo paso dentro del mismo disco. Lo que haya
+    // quedado de una vez que se cortó se borra.
+    let incoming = folder.join(".T4-new.app");
+    let keeping = kept.with_extension("new");
+    let clean = || [&incoming, &keeping].map(|left| remove(left));
+    for left in clean() {
+        left.map_err(fail)?;
+    }
     let result = (|| {
-        for stale in [&incoming, &outgoing, &keeping] {
-            remove(stale).map_err(fail)?;
-        }
-        if let Some(parent) = kept.parent() {
-            fs::create_dir_all(parent).map_err(fail)?;
-        }
         copy(new, &incoming)?;
         copy(app, &keeping)?;
-        fs::rename(app, &outgoing).map_err(fail)?;
-        if let Err(e) = fs::rename(&incoming, app) {
-            fs::rename(&outgoing, app).map_err(fail)?;
+        // Poner la misma otra vez no borra la anterior.
+        let another = version_of(app).ok() != version_of(new).ok();
+        exchange(&incoming, app).map_err(fail)?;
+        if another && let Err(e) = place(&keeping, kept) {
+            exchange(&incoming, app).map_err(fail)?;
             return Err(fail(e));
-        }
-        // Ya está la nueva: lo que sigue no la deshace.
-        if remove(kept).is_ok() {
-            let _ = fs::rename(&keeping, kept);
         }
         Ok(())
     })();
-    for left in [&incoming, &outgoing, &keeping] {
-        let _ = remove(left);
-    }
+    let _ = clean();
     result
 }
 
+/// `a` pasa a estar donde estaba `b`, y al revés, sin un momento en el que falte alguna.
+fn exchange(a: &Path, b: &Path) -> io::Result<()> {
+    use rustix::fs::{CWD, RenameFlags, renameat_with};
+    Ok(renameat_with(CWD, a, CWD, b, RenameFlags::EXCHANGE)?)
+}
+
+fn place(from: &Path, to: &Path) -> io::Result<()> {
+    match to.exists() {
+        true => exchange(from, to),
+        false => fs::rename(from, to),
+    }
+}
+
 fn copy(from: &Path, to: &Path) -> Result<(), String> {
-    run("ditto", &["--clone".as_ref(), from, to]).map(drop)
+    run("ditto", &["--clone".as_ref(), from, to])?;
+    // Sin lugar en el disco, `ditto` copia lo que entra y dice que salió bien.
+    match same(from, to) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err("Could not copy the app. The disk may be full.".into()),
+        Err(e) => Err(format!("Could not copy the app: {e}")),
+    }
+}
+
+fn same(a: &Path, b: &Path) -> io::Result<bool> {
+    let (of_a, of_b) = (fs::symlink_metadata(a)?, fs::symlink_metadata(b));
+    let of_b = match of_b {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        other => other?,
+    };
+    if of_a.file_type() != of_b.file_type() || of_a.permissions() != of_b.permissions() {
+        return Ok(false);
+    }
+    if of_a.is_symlink() {
+        return Ok(fs::read_link(a)? == fs::read_link(b)?);
+    }
+    if of_a.is_file() {
+        return Ok(of_a.len() == of_b.len() && fs::read(a)? == fs::read(b)?);
+    }
+    if fs::read_dir(a)?.count() != fs::read_dir(b)?.count() {
+        return Ok(false);
+    }
+    for entry in fs::read_dir(a)? {
+        let name = entry?.file_name();
+        if !same(&a.join(&name), &b.join(&name))? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Abre `app` cuando termine el proceso `pid`. No espera.
@@ -346,6 +400,8 @@ pub fn publish(
     remove(&partial).map_err(disk)?;
     let args = ["-c", "-k", "--keepParent"].map(Path::new);
     run("ditto", &[&args[..], &[app, &partial]].concat())?;
+    // Lo mismo que al copiar: un archivo cortado no se anuncia.
+    run("unzip", &["-tqq".as_ref(), &partial])?;
     let bytes = fs::read(&partial).map_err(disk)?;
     fs::rename(&partial, &zip).map_err(disk)?;
     let release = Release {

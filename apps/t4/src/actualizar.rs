@@ -209,6 +209,12 @@ impl App {
         };
         if let Err(por) = t4_update::swap(&app, &nueva, &guardada) {
             a.falla = Some(por);
+            // Si lo dañado es lo que se bajó, hay que bajarlo de nuevo.
+            if let Paso::Lista(r, app) = &a.paso
+                && !t4_update::is_whole(app)
+            {
+                a.paso = Paso::Hay(r.clone());
+            }
             return QuitResponse::Defer;
         }
         a.omitida = (cambio == Cambio::Anterior).then(|| crate::VERSION.to_owned());

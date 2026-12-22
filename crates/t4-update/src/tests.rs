@@ -185,6 +185,91 @@ fn if_it_cannot_replace_the_app_the_app_stays() {
 }
 
 #[test]
+fn with_no_room_on_the_disk_nothing_changes() {
+    let f = Folder::new();
+    let (image, disk) = (f.at("small.dmg"), f.at("disk"));
+    let hdiutil = |args: &[&str]| {
+        let out = Command::new("/usr/bin/hdiutil")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    };
+    let (at, on) = (image.to_str().unwrap(), disk.to_str().unwrap());
+    hdiutil(&[
+        "create", "-size", "16m", "-fs", "APFS", "-volname", "t4", at,
+    ]);
+    hdiutil(&["attach", "-nobrowse", "-mountpoint", on, at]);
+    let result = std::panic::catch_unwind(|| {
+        let here = f.app("here", "0.1.1", "local.t4");
+        let there = f.app("disk", "0.1.1", "local.t4");
+        let big = f.app("big", "0.1.2", "local.t4");
+        let filler: Vec<u8> = (0..24_000_000u32)
+            .map(|n| (n.wrapping_mul(0x9e37_79b1) >> 24) as u8)
+            .collect();
+        fs::create_dir_all(big.join("Contents/Resources")).unwrap();
+        fs::write(big.join("Contents/Resources/filler"), filler).unwrap();
+        let args = ["--force", "--sign", "-"].map(Path::new);
+        run("codesign", &[&args[..], &[&big]].concat()).unwrap();
+
+        // La nueva no entra donde está la app.
+        let kept = f.at("previous/T4.app");
+        assert!(swap(&there, &big, &kept).unwrap_err().contains("full"));
+        check(&there).unwrap();
+        assert_eq!(version_of(&there).unwrap(), v("0.1.1"));
+        assert!(!kept.exists());
+        assert!(!f.at("disk/.T4-new.app").exists());
+
+        // La que está no entra donde se guarda la anterior.
+        let kept = f.at("disk/previous/T4.app");
+        assert!(swap(&big, &here, &kept).unwrap_err().contains("full"));
+        check(&big).unwrap();
+        assert_eq!(version_of(&big).unwrap(), v("0.1.2"));
+        assert!(!kept.exists());
+    });
+    hdiutil(&["detach", "-force", on]);
+    result.unwrap();
+}
+
+#[test]
+fn what_an_interruption_left_does_not_get_in_the_way() {
+    let f = Folder::new();
+    let app = f.app("installed", "0.1.1", "local.t4");
+    let new = f.app("new", "0.1.2", "local.t4");
+    let kept = f.at("data/previous/T4.app");
+    fs::create_dir_all(f.at("installed/.T4-new.app/Contents")).unwrap();
+    fs::create_dir_all(f.at("data/previous/T4.new/Contents")).unwrap();
+    swap(&app, &new, &kept).unwrap();
+    assert_eq!(version_of(&kept).unwrap(), v("0.1.1"));
+    assert_eq!(fs::read_dir(f.at("installed")).unwrap().count(), 1);
+
+    // La misma otra vez, desde otra ventana que seguía abierta: no se pierde la anterior.
+    swap(&app, &new, &kept).unwrap();
+    assert_eq!(
+        (version_of(&app).unwrap(), version_of(&kept).unwrap()),
+        (v("0.1.2"), v("0.1.1"))
+    );
+
+    // Si el sistema no deja borrar la guardada, igual se cambian.
+    let locked = kept.join("Contents/MacOS/t4");
+    let flag =
+        |how: &str, path: &Path| run("chflags", &["-R".as_ref(), how.as_ref(), path]).unwrap();
+    flag("uchg", &locked);
+    let result = swap(&app, &kept, &kept);
+    let now = (version_of(&app).unwrap(), version_of(&kept).unwrap());
+    flag("nouchg", &f.0);
+    result.unwrap();
+    assert_eq!(now, (v("0.1.1"), v("0.1.2")));
+
+    // Y mientras otra la está cambiando, espera su turno.
+    let other = fs::File::create(f.at("data/previous.lock")).unwrap();
+    other.lock().unwrap();
+    assert!(swap(&app, &kept, &kept).unwrap_err().contains("Another"));
+    drop(other);
+    swap(&app, &kept, &kept).unwrap();
+}
+
+#[test]
 fn the_key_is_private_and_stays_the_same() {
     let f = Folder::new();
     let path = f.at("key");

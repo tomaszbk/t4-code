@@ -167,9 +167,31 @@ fn si_algo_falla_lo_dice_y_la_app_queda_abierta_y_como_estaba() {
     std::fs::write(bajada, "otra cosa").unwrap();
     clic(&mut rt, "version-nueva");
     assert_eq!(cerrar(&mut rt), QuitResponse::Defer);
-    assert_eq!(dice(&rt), "Install failed for 9.0.0. Click to retry.");
-    assert_eq!(version(&casa.0.join("instalada/T4.app")), crate::VERSION);
+    let app = casa.0.join("instalada/T4.app");
+    assert_eq!(version(&app), crate::VERSION);
     assert!(rt.state().actualizar.abre.is_none());
+    // Esa no sirve más: el botón la baja de nuevo, y la segunda vez entra.
+    assert_eq!(dice(&rt), "Download failed for 9.0.0. Click to retry.");
+    clic(&mut rt, "version-nueva");
+    hasta(&mut rt, "bajarla otra vez", |p| {
+        matches!(p, Paso::Lista(..))
+    });
+
+    // Si el problema es dónde está la app, la bajada se guarda para el próximo intento.
+    let dejar = |modo: u32| {
+        use std::os::unix::fs::PermissionsExt;
+        let permisos = std::fs::Permissions::from_mode(modo);
+        std::fs::set_permissions(casa.0.join("instalada"), permisos).unwrap();
+    };
+    dejar(0o555);
+    clic(&mut rt, "version-nueva");
+    let dijo = cerrar(&mut rt);
+    dejar(0o755);
+    assert_eq!(dijo, QuitResponse::Defer);
+    assert_eq!(dice(&rt), "Install failed for 9.0.0. Click to retry.");
+    clic(&mut rt, "version-nueva");
+    assert_eq!(cerrar(&mut rt), QuitResponse::Quit);
+    assert_eq!(version(&app), "9.0.0");
 }
 
 #[test]
