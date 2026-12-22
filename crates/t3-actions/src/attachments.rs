@@ -265,6 +265,10 @@ struct Watched<'a> {
 impl Read for Watched<'_> {
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
         let count = self.inner.read(buffer)?;
+        if count == 0 && self.sent < self.total && !buffer.is_empty() {
+            // Mandar de menos dejaría al servidor esperando el resto.
+            return Err(std::io::Error::other("el archivo se achicó"));
+        }
         self.sent += count as u64;
         if !(self.tell)(self.sent, self.total) {
             return Err(std::io::Error::other("cancelado"));

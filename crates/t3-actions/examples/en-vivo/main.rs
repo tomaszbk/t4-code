@@ -60,11 +60,15 @@ fn main() -> ExitCode {
                 })
             })
             .collect();
-        running
-            .into_iter()
-            .map(|one| one.join().unwrap_or(1))
-            .sum()
+        running.into_iter().map(|one| one.join().unwrap_or(1)).sum()
     });
-    println!("{failed} fallas en {:.1} s", started.elapsed().as_secs_f64());
-    if failed == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+    println!(
+        "{failed} fallas en {:.1} s",
+        started.elapsed().as_secs_f64()
+    );
+    if failed == 0 {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
 }

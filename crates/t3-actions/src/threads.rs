@@ -14,13 +14,15 @@ use crate::selection::Selection;
 use crate::server::{Pending, Receipt, Server};
 
 /// Dónde trabaja el hilo.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Workspace {
     /// En la carpeta del proyecto.
     Project,
     /// En una copia aparte (`git worktree`), que arma el servidor.
     Worktree {
-        /// Desde la rama principal del remoto, no desde lo que haya en la carpeta.
+        /// La rama de la que sale.
+        base: String,
+        /// Desde esa rama en el remoto, no desde lo que haya en la carpeta.
         from_origin: bool,
     },
 }
@@ -139,11 +141,13 @@ impl Server {
             }
             None => self.project_file_wants_worktree(root),
         };
-        if !wants || !self.is_repository(root) {
-            return Ok(Workspace::Project);
-        }
-        Ok(Workspace::Worktree {
-            from_origin: config.worktrees_from_origin(Some(project)),
+        // Sin ninguna rama (repo recién creado) no hay de dónde sacar una copia.
+        Ok(match wants.then(|| self.base_branch(root)).flatten() {
+            Some(base) => Workspace::Worktree {
+                base,
+                from_origin: config.worktrees_from_origin(Some(project)),
+            },
+            None => Workspace::Project,
         })
     }
 
@@ -165,9 +169,17 @@ impl Server {
             .is_some_and(|file| str_of(&file, "defaultThreadEnvMode") == "worktree")
     }
 
-    fn is_repository(&self, root: &str) -> bool {
-        self.read("vcs.refreshStatus", &json!({ "cwd": root }))
-            .is_ok_and(|status| status["isRepo"] == Value::Bool(true))
+    /// `resolveDefaultWorktreeBaseBranch`: la rama principal, o la actual. Fuera de git, `None`.
+    fn base_branch(&self, root: &str) -> Option<String> {
+        let found = self
+            .read("vcs.listRefs", &json!({ "cwd": root, "limit": 2 }))
+            .ok()?;
+        let refs = found["refs"].as_array()?;
+        ["isDefault", "current"]
+            .iter()
+            .find_map(|mark| refs.iter().find(|one| one[mark] == Value::Bool(true)))
+            .and_then(|one| text(one, "name"))
+            .map(str::to_string)
     }
 
     /// Crea el hilo y, si se pasa, manda el primer mensaje con él.
@@ -184,11 +196,11 @@ impl Server {
             "modelSelection": new.selection.json(),
             "runtimeMode": new.runtime_mode.as_str(),
             "interactionMode": new.interaction_mode.as_str(),
-            "workspaceStrategy": match new.workspace {
+            "workspaceStrategy": match &new.workspace {
                 Workspace::Project => json!({ "type": "root" }),
-                Workspace::Worktree { from_origin } => {
-                    json!({ "type": "worktree", "startFromOrigin": from_origin })
-                }
+                Workspace::Worktree { base, from_origin } => json!({
+                    "type": "worktree", "baseRef": base, "startFromOrigin": from_origin,
+                }),
             },
         });
         let thread = new.id.clone();

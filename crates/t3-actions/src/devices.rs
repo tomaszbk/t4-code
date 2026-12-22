@@ -382,7 +382,8 @@ impl Server {
         self.mint(body)
     }
 
-    /// Un código para que otra PC se vincule a este servidor, con ese nivel o menos.
+    /// Un código para que otra PC se vincule a este servidor. Sirve **solo** para ese nivel: ni más ni
+    /// menos. El servidor no lo muestra en [`AccessList::codes`]: para anularlo, guardar su `id`.
     pub fn invite_computer(&self, access: Access) -> Result<Invite, Failure> {
         self.mint(json!({ "label": "T4 link", "purpose": "peer-link", "access": access.as_str() }))
     }
@@ -516,7 +517,7 @@ pub enum DeviceStatus {
     Offline,
     /// Contesta, pero algo falla: [`PeerLink::error`].
     Failing,
-    /// Hay que vincular de nuevo.
+    /// Hay que vincular de nuevo: venció, o allá le quitaron el acceso.
     Expired,
 }
 
@@ -551,6 +552,12 @@ pub struct Device {
 
 /// Con qué nombre se presenta una PC vinculada (`LINK_CLIENT_NAME_PREFIX`).
 const LINK_PREFIX: &str = "T3 Code · ";
+
+fn no_links_there(there: &Known) -> bool {
+    let all = &there.access.sessions;
+    // Con acceso a la lista, al menos está la propia.
+    there.online && !all.is_empty() && !all.iter().any(|one| one.name.starts_with(LINK_PREFIX))
+}
 
 /// Junta todo en una lista: esta PC primero, después las otras, después las apps. `others` son los
 /// demás servidores a los que está conectada la app.
@@ -618,6 +625,9 @@ pub fn devices(here: &Known, others: &[Known]) -> Vec<Device> {
         };
         let status = match outgoing {
             Some(link) if link.status == "expired" => DeviceStatus::Expired,
+            // Allá ya no hay ninguna PC vinculada: le quitaron el acceso a esta. Nuestro servidor solo
+            // prueba si la otra contesta, así que no se entera hasta que lo usa.
+            Some(_) if known.is_some_and(no_links_there) => DeviceStatus::Expired,
             Some(link) if link.status == "reachable" && link.error.is_some() => {
                 DeviceStatus::Failing
             }
@@ -869,7 +879,22 @@ mod tests {
         let rows = devices(&here, &[there, free]);
         let linux = rows[1].incoming.clone().unwrap();
         assert_eq!((linux.access, linux.exact), (Access::AutoAcceptEdits, true));
+        assert_eq!(rows[1].status, S::Online);
         let new = rows.iter().find(|row| row.id == "d").unwrap();
         assert!(new.outgoing.is_none() && new.incoming.is_none() && new.reachable_by_app);
+
+        // Allá le quitaron el acceso a esta.
+        let mut there = Known {
+            environment: "b".into(),
+            online: true,
+            ..Known::default()
+        };
+        there.access.sessions = vec![session("x", "T4", "desktop", &work)];
+        assert_eq!(devices(&here, &[there.clone()])[1].status, S::Expired);
+        there
+            .access
+            .sessions
+            .push(session("y", "T3 Code · Mac", "bot", &work));
+        assert_eq!(devices(&here, &[there])[1].status, S::Online);
     }
 }

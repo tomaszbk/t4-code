@@ -58,7 +58,12 @@ impl Failure {
     /// Para llamadas que llevaban un secreto o un código: el error del servidor puede repetir lo
     /// recibido, así que solo queda la etiqueta y el motivo.
     pub(crate) fn sealed(self) -> Failure {
+        // Estos los escribe el servidor y no repiten la entrada; los de un pedido mal formado, sí.
+        const SAFE: [&str; 2] = ["PeerLinkError", "SecretRequestError"];
         match self {
+            Failure::Refused(refusal) if SAFE.contains(&refusal.tag.as_str()) => {
+                Failure::Refused(refusal)
+            }
             Failure::Refused(refusal) => Failure::Refused(Refusal {
                 message: String::new(),
                 ..refusal

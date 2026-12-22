@@ -13,16 +13,18 @@
 //! devuelve el resultado anterior. La consulta evita depender solo de eso.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use t3_state::{Check, Command, Effect, Link, Projection, Sent};
+use t3_state::{Check, Command, Effect, Link, LinkState, Projection, Sent};
 use t3_wire::{Client, Error, Session};
 
 use crate::failure::Failure;
 
 pub(crate) const DISPATCH: &str = "orchestration.dispatchCommand";
 const PATIENCE: Duration = Duration::from_secs(20);
+/// Cada cuánto se insiste con conectar mientras algo espera.
+const RETRY: Duration = Duration::from_secs(2);
 /// Cortes seguidos que se toleran antes de devolver [`Failure::Uncertain`].
 const TRIES: u32 = 4;
 
@@ -150,14 +152,34 @@ impl Server {
     }
 
     fn client(&self) -> Result<Client, Failure> {
-        self.link
-            .client_within(self.patience)
-            .ok_or(Failure::Offline)
+        let until = Instant::now() + self.patience;
+        let mut wait = Duration::ZERO;
+        loop {
+            if let Some(client) = self.link.client_within(wait) {
+                return Ok(client);
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() || matches!(self.link.state(), LinkState::Closed) {
+                return Err(Failure::Offline);
+            }
+            // Alguien está esperando: no tiene sentido aguardar la pausa entre intentos, que crece con
+            // cada caída seguida.
+            if matches!(self.link.state(), LinkState::Waiting { .. }) {
+                self.link.retry();
+            }
+            wait = left.min(RETRY);
+        }
     }
 
     /// Espera a que vuelva la conexión.
     pub(crate) fn wait_online(&self) -> Result<(), Failure> {
         self.client().map(|_| ())
+    }
+
+    /// Para lo que no puede fallar por usar una conexión HTTP guardada que murió en el último corte.
+    fn fresh(&self) -> Session {
+        let session = self.link.session();
+        Session::new(session.base(), session.token().into())
     }
 
     pub(crate) fn run(&self, pending: Pending) -> Result<Receipt, Failure> {
@@ -177,7 +199,7 @@ impl Server {
                 Err(offline) => return Err(offline),
             };
             if doubtful {
-                match pending.check(&self.link.session()) {
+                match pending.check(&self.fresh()) {
                     Ok(Check::Done) => {
                         return Ok(Receipt {
                             value: Value::Null,
@@ -227,21 +249,31 @@ impl Server {
         }
     }
 
-    /// GET por HTTP.
+    /// GET por HTTP. Como toda lectura, si se corta se repite.
     pub(crate) fn get(&self, path: &str) -> Result<Value, Failure> {
-        let body = self.link.session().get(path).map_err(Failure::from_error)?;
-        t3_wire::json::parse(body.get()).map_err(Failure::Wire)
+        let mut tries = 1;
+        let mut session = self.link.session();
+        loop {
+            match session.get(path) {
+                Ok(body) => return t3_wire::json::parse(body.get()).map_err(Failure::Wire),
+                Err(Error::Disconnected | Error::Transport(_)) if tries < TRIES => {
+                    tries += 1;
+                    session = self.fresh();
+                    std::thread::sleep(Duration::from_millis(300));
+                    self.wait_online()?;
+                }
+                Err(Error::Disconnected | Error::Transport(_)) => return Err(Failure::Offline),
+                Err(error) => return Err(Failure::from_error(error)),
+            }
+        }
     }
 
     /// POST por HTTP que cambia algo: una sola vez.
     pub(crate) fn post(&self, path: &str, body: &Value) -> Result<Value, Failure> {
-        self.link
-            .session()
-            .post(path, body)
-            .map_err(|error| match error {
-                Error::Disconnected | Error::Transport(_) => Failure::Cut,
-                error => Failure::from_error(error),
-            })
+        self.fresh().post(path, body).map_err(|error| match error {
+            Error::Disconnected | Error::Transport(_) => Failure::Cut,
+            error => Failure::from_error(error),
+        })
     }
 
     /// El hilo entero, leído ahora. Para reglas sueltas; un hilo abierto ya lo tiene en `Live`.

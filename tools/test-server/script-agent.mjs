@@ -14,6 +14,7 @@
 //   permiso CMD         pide aprobación
 //   mcp HERRAMIENTA JSON    usa una herramienta de T3 (request_secret, delegate_task…)
 //   error TEXTO         el turno falla           muere    termina el proceso
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, normalize } from "node:path";
@@ -33,40 +34,55 @@ const models = {
 };
 
 // Una llamada al MCP que T3 le da a cada hilo: es la única forma de abrir una tarjeta de secreto o de
-// enlace, o de lanzar un subagente de T3.
+// enlace, o de lanzar un subagente de T3. Llega como un programa que habla por su entrada y salida.
 async function useMcp(session, name, args) {
-  const server = session.mcp.find((one) => one.url !== undefined);
+  const server = session.mcp.find((one) => one.command !== undefined);
   if (server === undefined) throw new Error("T3 no dio ningún MCP");
-  const headers = Object.fromEntries((server.headers ?? []).map((h) => [h.name, h.value]));
-  const abort = new AbortController();
-  session.cancel = () => ((session.cancelled = true), abort.abort());
-  let id = 0;
-  const rpc = async (method, params, notify = false) => {
-    const response = await fetch(server.url, {
-      method: "POST",
-      signal: abort.signal,
-      headers: { ...headers, "content-type": "application/json", accept: "application/json, text/event-stream" },
-      body: JSON.stringify({ jsonrpc: "2.0", ...(notify ? {} : { id: ++id }), method, params }),
-    });
-    const next = response.headers.get("mcp-session-id");
-    if (next !== null) headers["mcp-session-id"] = next;
-    const body = await response.text();
-    if (notify) return undefined;
-    const events = body.startsWith("{") ? [body] : body.split("\n").filter((l) => l.startsWith("data:")).map((l) => l.slice(5));
-    const answer = events.map((event) => JSON.parse(event)).find((event) => event.id === id);
-    if (answer?.result === undefined) throw new Error(`MCP ${response.status}: ${body.slice(0, 300)}`);
-    return answer.result;
+  const env = Object.fromEntries((server.env ?? []).map((one) => [one.name, one.value]));
+  const child = spawn(server.command, server.args ?? [], {
+    env: { ...process.env, ...env },
+    stdio: ["pipe", "pipe", "inherit"],
+  });
+  const pending = new Map();
+  const closed = new Promise((_, reject) => {
+    child.on("error", reject);
+    child.on("exit", () => reject(new Error("el MCP se cerró")));
+  });
+  closed.catch(() => {});
+  createInterface({ input: child.stdout }).on("line", (line) => {
+    const message = JSON.parse(line);
+    pending.get(message.id)?.(message);
+  });
+  const post = (message) => child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
+  const rpc = async (method, params) => {
+    const id = pending.size + 1;
+    const answer = new Promise((resolve) => pending.set(id, resolve));
+    post({ id, method, params });
+    const { result, error } = await Promise.race([answer, closed]);
+    if (result === undefined) throw new Error(`MCP: ${JSON.stringify(error).slice(0, 300)}`);
+    return result;
   };
-  const clientInfo = { name: "t4-guion", version: "1" };
-  await rpc("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo });
-  await rpc("notifications/initialized", {}, true);
-  const result = await rpc("tools/call", { name, arguments: args });
-  return (result.content ?? []).map((part) => part.text ?? "").join("\n");
+  session.cancel = () => ((session.cancelled = true), child.kill());
+  try {
+    const clientInfo = { name: "t4-guion", version: "1" };
+    await rpc("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo });
+    post({ method: "notifications/initialized" });
+    const result = await rpc("tools/call", { name, arguments: args });
+    return (result.content ?? []).map((part) => part.text ?? "").join("\n");
+  } finally {
+    child.kill();
+  }
 }
 
 async function play(sessionId, session, prompt) {
   const text = prompt.map((block) => block.text ?? "").join("\n");
   const lines = text.split("\n");
+  // T3 pide los títulos con el mensaje citado adentro: se contesta sin correr el guion.
+  if (/^Return JSON with keys title/m.test(text)) {
+    const content = { type: "text", text: '{"title":"Título del guion","needsRefinement":false}' };
+    send({ method: "session/update", params: { sessionId, update: { sessionUpdate: "agent_message_chunk", content } } });
+    return "end_turn";
+  }
   const from = lines.findIndex((line) => line.trim() === "guion");
   if (from < 0) return "end_turn";
   const until = lines.findIndex((line, i) => i > from && line.trim() === "fin");
@@ -175,7 +191,7 @@ async function handle({ method, params = {} }) {
     case "initialize":
       return {
         protocolVersion: 1,
-        agentCapabilities: { loadSession: true, mcpCapabilities: { http: true }, promptCapabilities: { embeddedContext: true } },
+        agentCapabilities: { loadSession: true, promptCapabilities: { embeddedContext: true } },
         authMethods: [],
         agentInfo: { name: "t4-guion", version: "1" },
       };

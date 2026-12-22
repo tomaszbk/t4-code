@@ -27,7 +27,10 @@ pub fn port(which: &str, fallback: &str) -> String {
 
 pub fn session(port: &str) -> Outcome<Session> {
     let token = std::fs::read_to_string(format!(".local/token-{port}"))?;
-    Ok(Session::new(&format!("http://127.0.0.1:{port}"), token.trim().into()))
+    Ok(Session::new(
+        &format!("http://127.0.0.1:{port}"),
+        token.trim().into(),
+    ))
 }
 
 pub fn connect(session: Session) -> Outcome<Server> {
@@ -118,7 +121,8 @@ impl Stage {
     pub fn thread(&self, steps: &[&str]) -> Outcome<String> {
         let mut new = self.new_thread()?;
         new.selection = Selection::new("guion", "guion");
-        self.server.launch(&new, Some(&Message::new(script(steps))))?;
+        self.server
+            .launch(&new, Some(&Message::new(script(steps))))?;
         Ok(new.id)
     }
 

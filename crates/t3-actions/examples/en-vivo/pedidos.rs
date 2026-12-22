@@ -20,18 +20,39 @@ fn supervised(t: &Stage, selection: Selection, text: &str) -> Outcome<String> {
 
 pub fn asks(t: &mut Stage) -> Outcome {
     let guion = Selection::new("guion", "guion");
-    let steps = script(&["permiso borrar-todo", "permiso otra-cosa", "permiso la-ultima"]);
+    let steps = script(&[
+        "permiso borrar-todo",
+        "permiso otra-cosa",
+        "permiso la-ultima",
+    ]);
     let thread = supervised(t, guion.clone(), &steps)?;
     let next = |t: &Stage, old: &str| -> Outcome<t3_actions::requests::Approval> {
         let p = t.wait("pedir permiso", &thread, |p| {
-            Requests::read(p).approvals.iter().any(|a| a.id != old)
+            Requests::read(p)
+                .approvals
+                .iter()
+                .any(|a| a.id != old && !a.detail.is_empty())
         })?;
-        Ok(Requests::read(&p).approvals.into_iter().find(|a| a.id != old).ok_or("no está")?)
+        Ok(Requests::read(&p)
+            .approvals
+            .into_iter()
+            .find(|a| a.id != old)
+            .ok_or("no está")?)
     };
     let first = next(t, "")?;
-    t.check("aprobación: se ve qué pide", first.detail.contains("borrar-todo"));
-    println!("dato  {}: opciones → {:?}", t.name,
-        first.options.iter().map(|o| (o.decision, o.label.as_str())).collect::<Vec<_>>());
+    t.check(
+        "aprobación: se ve qué pide",
+        first.detail.contains("borrar-todo"),
+    );
+    println!(
+        "dato  {}: opciones → {:?}",
+        t.name,
+        first
+            .options
+            .iter()
+            .map(|o| (o.decision, o.label.as_str()))
+            .collect::<Vec<_>>()
+    );
     t.server.decide(&thread, &first, Decision::Accept, None)?;
     let second = next(t, &first.id)?;
     let again = t.server.decide(&thread, &first, Decision::Decline, None);
@@ -40,9 +61,15 @@ pub fn asks(t: &mut Stage) -> Outcome {
     let third = next(t, &second.id)?;
     t.server.decide(&thread, &third, Decision::Cancel, None)?;
     let p = t.idle(&thread)?;
-    t.check("aprobar, rechazar y cancelar", Requests::read(&p).is_empty());
-    let statuses: Vec<&str> = p.runtime_requests.iter()
-        .map(|r| t3_state::record::str_of(r, "status")).collect();
+    t.check(
+        "aprobar, rechazar y cancelar",
+        Requests::read(&p).is_empty(),
+    );
+    let statuses: Vec<&str> = p
+        .runtime_requests
+        .iter()
+        .map(|r| t3_state::record::str_of(r, "status"))
+        .collect();
     println!("dato  {}: cómo quedaron → {statuses:?}", t.name);
 
     // Preguntas, con el agente de T3 que las hace.
@@ -54,8 +81,13 @@ pub fn asks(t: &mut Stage) -> Outcome {
         Ok((thread, open(&p).ok_or("no está")?))
     };
     let (thread, asked) = ask(t)?;
-    println!("dato  {}: {} preguntas, se puede descartar: {}, sigue con un mensaje: {}", t.name,
-        asked.questions.len(), asked.dismissible, asked.answered_by_message);
+    println!(
+        "dato  {}: {} preguntas, se puede descartar: {}, sigue con un mensaje: {}",
+        t.name,
+        asked.questions.len(),
+        asked.dismissible,
+        asked.answered_by_message
+    );
     let nothing = t.server.answer(&thread, &asked, &HashMap::new(), None);
     if asked.answers(&HashMap::new()).is_none() {
         t.refused("mandar sin contestar", nothing);
@@ -70,11 +102,18 @@ pub fn asks(t: &mut Stage) -> Outcome {
         }
         given.insert(question.id.clone(), answer);
     }
+    let expected = asked.answers(&given).ok_or("falta contestar")?;
     t.server.answer(&thread, &asked, &given, None)?;
-    let p = t.wait("contestar", &thread, |p| Requests::read(p).questions.iter().all(|q| q.id != asked.id))?;
-    t.check("contestar preguntas, con texto propio",
-        serde_json::to_string(&p.turn_items)?.contains("algo mío")
-            || serde_json::to_string(&p.runtime_requests)?.contains("algo mío"));
+    let p = t.wait("contestar", &thread, |p| {
+        Requests::read(p).questions.iter().all(|q| q.id != asked.id)
+    })?;
+    t.check(
+        "contestar preguntas",
+        p.turn_items
+            .iter()
+            .any(|item| item["questionAnswer"]["answers"] == json!(expected)),
+    );
+    println!("dato  {}: lo contestado → {expected:?}", t.name);
     let (thread, asked) = ask(t)?;
     let closed = t.server.dismiss(&thread, &asked);
     if asked.dismissible {
@@ -83,7 +122,9 @@ pub fn asks(t: &mut Stage) -> Outcome {
         t.check("descartar preguntas", true);
     } else {
         t.refused("descartar cuando no se puede", closed);
-        let run = t3_actions::Turn::read(&t.server.thread(&thread)?).active.ok_or("sin turno")?;
+        let run = t3_actions::Turn::read(&t.server.thread(&thread)?)
+            .active
+            .ok_or("sin turno")?;
         t.server.interrupt(&thread, &run)?;
         t.wait("cerrar al interrumpir", &thread, |p| open(p).is_none())?;
         t.check("interrumpir cierra la pregunta", true);
@@ -93,15 +134,34 @@ pub fn asks(t: &mut Stage) -> Outcome {
     let child = json!({ "task": script(&["permiso cosa-del-hijo", "di hijo-listo"]),
         "target": { "providerInstanceId": "guion", "model": "guion" }, "mode": "async",
         "runtimeMode": "approval-required", "title": "Hijo" });
-    let parent = supervised(t, guion, &script(&[&format!("mcp delegate_task {child}"), "espera 6000"]))?;
+    let parent = supervised(
+        t,
+        guion,
+        &script(&[&format!("mcp delegate_task {child}"), "espera 6000"]),
+    )?;
     let found = wait_for("que el hijo pida", || {
-        Ok(t.server.child_requests(&parent)?.into_iter().find(|c| !c.requests.approvals.is_empty()))
+        Ok(t.server
+            .child_requests(&parent)?
+            .into_iter()
+            .find(|c| !c.requests.approvals.is_empty()))
     })?;
-    t.check("pedido de un subagente", found.title == "Hijo"
-        && found.requests.approvals[0].detail.contains("cosa-del-hijo"));
-    t.server.decide(&found.thread, &found.requests.approvals[0], Decision::Accept, None)?;
-    t.wait("que el hijo siga", &found.thread, |p| heard(p).contains("hijo-listo"))?;
-    t.check("contestarle al subagente", t.server.child_requests(&parent)?.is_empty());
+    t.check(
+        "pedido de un subagente",
+        found.title == "Hijo" && found.requests.approvals[0].detail.contains("cosa-del-hijo"),
+    );
+    t.server.decide(
+        &found.thread,
+        &found.requests.approvals[0],
+        Decision::Accept,
+        None,
+    )?;
+    t.wait("que el hijo siga", &found.thread, |p| {
+        heard(p).contains("hijo-listo")
+    })?;
+    t.check(
+        "contestarle al subagente",
+        t.server.child_requests(&parent)?.is_empty(),
+    );
     Ok(())
 }
 
@@ -124,28 +184,51 @@ pub fn cards(t: &mut Stage) -> Outcome {
         let p = t.wait("pedir un secreto", &thread, |p| {
             Requests::read(p).secrets.iter().any(|s| s.item != last)
         })?;
-        let found = Requests::read(&p).secrets.into_iter().find(|s| s.item != last).ok_or("no está")?;
+        let found = Requests::read(&p)
+            .secrets
+            .into_iter()
+            .find(|s| s.item != last)
+            .ok_or("no está")?;
         last.clone_from(&found.item);
         Ok(found)
     };
     let asked = next(t)?;
-    t.check("secreto: un solo campo, con su enlace",
-        asked.fields.len() == 1 && asked.fields[0].hidden && asked.url.is_some());
+    t.check(
+        "secreto: un solo campo, con su enlace",
+        asked.fields.len() == 1 && asked.fields[0].hidden && asked.url.is_some(),
+    );
     let empty = t.server.give_secret(&thread, &asked, &[" "]);
     t.refused("secreto vacío", empty);
     t.server.give_secret(&thread, &asked, &[&value])?;
     let asked = next(t)?;
-    t.check("secreto: varios campos", asked.fields.len() == 3 && !asked.fields[0].hidden && asked.fields[2].optional);
-    t.server.give_secret(&thread, &asked, &["alguien@example.invalid", &value])?;
+    t.check(
+        "secreto: varios campos",
+        asked.fields.len() == 3 && !asked.fields[0].hidden && asked.fields[2].optional,
+    );
+    t.server
+        .give_secret(&thread, &asked, &["alguien@example.invalid", &value])?;
     let asked = next(t)?;
     t.server.decline_secret(&thread, &asked)?;
     let p = t.idle(&thread)?;
-    t.check("secreto: entregado dos veces y rechazado una", heard(&p).contains("terminé"));
+    t.check(
+        "secreto: entregado dos veces y rechazado una",
+        heard(&p).contains("terminé"),
+    );
 
     let stored = t.server.store_pasted_secret(&thread, &value)?;
-    t.check("clave pegada: queda en un archivo", std::fs::read_to_string(&stored)?.trim() == value);
-    let body = t.server.link().session().get(&t3_wire::auth::thread_path(&thread))?;
-    t.check("el valor no está en ninguna parte del hilo", !body.get().contains(&value));
+    t.check(
+        "clave pegada: queda en un archivo",
+        std::fs::read_to_string(&stored)?.trim() == value,
+    );
+    let body = t
+        .server
+        .link()
+        .session()
+        .get(&t3_wire::auth::thread_path(&thread))?;
+    t.check(
+        "el valor no está en ninguna parte del hilo",
+        !body.get().contains(&value),
+    );
     let agent = std::fs::read_to_string(&stored).is_ok();
     t.check("el agente puede leer el archivo", agent);
     let _ = std::fs::remove_file(stored);
