@@ -6,7 +6,7 @@
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use rune::{Align, ClipboardContent, Cursor, El, Side, Tx, icon, row, text};
+use rune::{Align, ClipboardContent, Cursor, El, Side, Tx, col, icon, row, text};
 use rune_markdown::{Event, Options, Parser, Tag, TagEnd};
 use session_view::palette::Pal;
 
@@ -58,8 +58,9 @@ pub fn boton(p: &Pal, tabla: &str) -> El {
             s.abrir_menu(Menu::Tabla, tx);
         })
         .child(icon(&i::COPIAR, 12.0).color(p.muted));
-    // Pegado a la tabla: el margen es de ella.
-    row().w_full().h(24.0).mt(-22.0).justify_end().child(b)
+    // Más cerca de la tabla que un párrafo. El margen de la caja de afuera lo pone Rune.
+    let cerca = row().w_full().h(24.0).mt(-8.0).justify_end().child(b);
+    col().w_full().h(16.0).child(cerca)
 }
 
 pub fn menu(s: &App, t: &Tema) -> Option<El> {
