@@ -66,7 +66,7 @@ fn read<T: serde::de::DeserializeOwned>(
         .read_to_string()
         .map_err(|e| Error::Transport(e.to_string()))?;
     match status {
-        200..=299 => Ok(serde_json::from_str(&body)?),
+        200..=299 => crate::json::parse(&body),
         426 => Err(Error::ProtocolMismatch),
         _ => Err(Error::Http { status, body }),
     }
@@ -153,7 +153,10 @@ impl Session {
 
     /// Pide un ticket de corta vida y arma la URL del WebSocket. La URL contiene el ticket: no registrarla.
     pub fn socket_url(&self) -> Result<String> {
-        let ticket = self.post(
+        // Sin reusar conexiones: si la red se congeló, las guardadas murieron junto con el socket y
+        // esperarlas cuesta el tiempo límite entero.
+        let fresh = Session::new(&self.base, self.token.clone());
+        let ticket = fresh.post(
             "/api/auth/websocket-ticket",
             &Value::Object(Default::default()),
         )?;
@@ -174,7 +177,7 @@ impl Session {
     }
 }
 
-fn percent_encode(s: &str) -> String {
+pub fn percent_encode(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {
         match b {
