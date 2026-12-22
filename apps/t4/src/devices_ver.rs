@@ -506,6 +506,7 @@ fn para(d: &Dialogo, aca: &str, t: &Tema) -> El {
     };
     let es_app = d.para == Para::App;
     col()
+        .key("devices-para")
         .w_full()
         .gap(6.0)
         .child(rotulo("Who will use it", t))
@@ -561,6 +562,7 @@ fn pegar(d: &Dialogo, aca: &str, t: &Tema) -> Vec<El> {
         v.push(
             col()
                 .w_full()
+                .key("devices-otra-direccion")
                 .gap(6.0)
                 .child(rotulo("Address of the other computer", t))
                 .child(marco(direccion, t)),
@@ -709,6 +711,13 @@ pub fn flotantes(s: &App) -> Vec<El> {
     let c = &t.c;
     let aca = una_linea(&s.nombre_de_aca());
     let cerrar = |s: &mut App| s.devices.dialogo = None;
+    // Cada contenido con su clave: al cambiar, ninguno hereda el estado del anterior.
+    let contenido = match (&d.hecho, &d.codigo, d.modo) {
+        (Some(_), ..) => "devices-cuerpo-listo",
+        (_, Some(_), _) => "devices-cuerpo-codigo",
+        (.., Modo::Pegar) => "devices-cuerpo-pegar",
+        (.., Modo::Crear) => "devices-cuerpo-crear",
+    };
     let mut cuerpo: Vec<El> = Vec::new();
     let mut botones: Vec<El> = Vec::new();
     let salir = |dice| boton_texto("devices-salir", dice, false, t, move |s, _| cerrar(s));
@@ -805,7 +814,7 @@ pub fn flotantes(s: &App) -> Vec<El> {
                         .on_press(move |s: &mut App, _: &mut Tx| cerrar(s)),
                 ),
         )
-        .children(cuerpo)
+        .child(col().key(contenido).w_full().gap(16.0).children(cuerpo))
         .child(
             row()
                 .w_full()

@@ -1057,7 +1057,7 @@ pub fn ver(s: &App, luces: f32) -> El {
             }))
     });
     let abierta = s.devices.abierta;
-    let pie = row().w_full().h(48.0).px(8.0).center_y().child({
+    let pie = row().key("pie").w_full().h(48.0).px(8.0).center_y().child({
         let b = row()
             .key("abrir-devices")
             .role("button")
