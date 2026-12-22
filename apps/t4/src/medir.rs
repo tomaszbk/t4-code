@@ -218,7 +218,11 @@ pub fn correr(spec: AppSpec<App>) -> Result<(), Falla> {
     );
 
     let n = numero("--rows", 1000.0) as usize;
-    b.update(|s, _| s.congelar(Arc::new(inventada::muchos(n, s.ahora_ms()))));
+    b.update(|s, _| {
+        // Todas abiertas: que se dibujen las mil.
+        s.barra.plegadas.clear();
+        s.congelar(Arc::new(inventada::muchos(n, s.ahora_ms())));
+    });
     let t = Instant::now();
     let c = b.step_frame()?;
     println!(
