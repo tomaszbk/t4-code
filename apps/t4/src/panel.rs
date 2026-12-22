@@ -35,6 +35,8 @@ pub enum Contenido {
     Navegador(u64),
     /// Las ramas del proyecto.
     Ramas,
+    /// Lo que cambió en la carpeta del hilo.
+    Cambios,
 }
 
 impl Contenido {
@@ -42,6 +44,7 @@ impl Contenido {
         match self {
             Self::Navegador(n) => n,
             Self::Ramas => u64::MAX,
+            Self::Cambios => u64::MAX - 1,
         }
     }
 }
@@ -161,6 +164,19 @@ impl App {
         entra_al_lado(self.ancho.get() - barra)
     }
 
+    pub fn ancho_del_panel(&self) -> f32 {
+        let ventana = self.ancho.get();
+        let barra = match self.barra.oculta {
+            true => 0.0,
+            false => self.barra.ancho,
+        };
+        match self.panel_entero() {
+            true => ventana - barra,
+            // Sin la raya que lo separa del chat.
+            false => self.panel.ancho_en(ventana, ventana - barra) - 1.0,
+        }
+    }
+
     /// Lo que se está viendo en el panel, si está abierto.
     pub fn a_la_vista(&self) -> Option<Contenido> {
         self.del_hilo().filter(|h| h.abierto)?.activa
@@ -185,7 +201,7 @@ impl App {
         }
         match c {
             Contenido::Navegador(id) => self.enfocar_navegador(id, tx),
-            Contenido::Ramas => tx.focus(crate::barra::LISTA, false),
+            Contenido::Ramas | Contenido::Cambios => tx.focus(crate::barra::LISTA, false),
         }
         tx.request_poll();
     }
@@ -202,7 +218,7 @@ impl App {
     fn cerrar_contenido(&mut self, c: Contenido) -> Option<Contenido> {
         match c {
             Contenido::Navegador(id) => self.cerrar_navegador(id).map(Contenido::Navegador),
-            Contenido::Ramas => None,
+            Contenido::Ramas | Contenido::Cambios => None,
         }
     }
 
@@ -214,6 +230,11 @@ impl App {
                 dibujo: &i::RAMA,
                 cargando: false,
             },
+            Contenido::Cambios => Cara {
+                titulo: "Diff".into(),
+                dibujo: &i::CAMBIOS,
+                cargando: false,
+            },
         }
     }
 
@@ -221,6 +242,7 @@ impl App {
         match c {
             Contenido::Navegador(id) => navegador::vista(self, id),
             Contenido::Ramas => crate::ramas_ver::vista(self),
+            Contenido::Cambios => crate::cambios_ver::vista(self),
         }
     }
 
@@ -277,6 +299,7 @@ pub fn atajo(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         ('j', false, true) => s.alternar_navegador(tx),
         // T3 no tiene esta pestaña; el atajo es de T4.
         ('g', true, false) => s.alternar_ramas(tx),
+        ('d', false, false) => s.alternar_cambios(tx),
         ('t', false, false) if abierto => s.nueva_del_navegador(tx),
         ('w', false, false) if abierto => match s.a_la_vista() {
             Some(c) => s.cerrar_pestana(c, tx),
@@ -431,12 +454,20 @@ fn lanzador(t: &Tema) -> El {
                 App::nueva_del_navegador,
                 t,
             ))
+            .child(opcion(
+                "abrir-cambios",
+                &i::CAMBIOS,
+                CAMBIOS,
+                App::abrir_cambios,
+                t,
+            ))
             .child(opcion("abrir-ramas", &i::RAMA, RAMAS, App::abrir_ramas, t)),
     )
 }
 
 /// El nombre y el atajo.
 const RAMAS: (&str, &str) = ("Branches", "⌥⌘G");
+const CAMBIOS: (&str, &str) = ("Diff", "⌘D");
 
 fn opcion(
     id: &'static str,
@@ -485,6 +516,7 @@ pub fn caja_menu(clave: &'static str, ancho: f32, t: &Tema) -> El {
 pub fn flotantes(s: &App) -> Vec<El> {
     let t = s.tema();
     let mut v = navegador::flotantes(s);
+    v.extend(crate::cambios_ver::flotantes(s));
     if s.panel.menu && s.panel_abierto() {
         v.push(
             caja_menu("menu-pestana", 200.0, t)
@@ -493,6 +525,13 @@ pub fn flotantes(s: &App) -> Vec<El> {
                     &i::MUNDO,
                     ("Browser", "⌘T"),
                     App::nueva_del_navegador,
+                    t,
+                ))
+                .child(opcion(
+                    "menu-cambios",
+                    &i::CAMBIOS,
+                    CAMBIOS,
+                    App::abrir_cambios,
                     t,
                 ))
                 .child(opcion("menu-ramas", &i::RAMA, RAMAS, App::abrir_ramas, t))

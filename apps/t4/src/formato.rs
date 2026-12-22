@@ -11,6 +11,14 @@ pub fn hace(ahora: i64, cuando: i64) -> String {
     }
 }
 
+/// `formatRelativeTimeLabel`, del mismo archivo.
+pub fn hace_tanto(ahora: i64, cuando: i64) -> String {
+    match hace(ahora, cuando).as_str() {
+        "now" => "just now".into(),
+        x => format!("{x} ago"),
+    }
+}
+
 /// `formatWorkingDurationLabel` de `state/models.ts`.
 pub fn trabajo(ahora: i64, desde: i64) -> String {
     let s = (ahora - desde).max(0) / 1000;

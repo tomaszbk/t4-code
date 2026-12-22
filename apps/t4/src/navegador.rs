@@ -456,7 +456,7 @@ impl App {
     pub fn navegador_a_la_vista(&self) -> Option<u64> {
         match self.a_la_vista()? {
             Contenido::Navegador(id) => Some(id),
-            Contenido::Ramas => None,
+            Contenido::Ramas | Contenido::Cambios => None,
         }
     }
 

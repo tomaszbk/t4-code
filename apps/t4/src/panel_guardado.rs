@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::almacen::Almacen;
 use crate::app::App;
+use crate::cambios::Ajustes;
 use crate::navegador::Reciente;
 use crate::panel::Panel;
 
@@ -24,6 +25,7 @@ struct Guardado {
     con_chromium: Vec<String>,
     /// Las últimas páginas que se abrieron ahí.
     recientes: Vec<Reciente>,
+    cambios: Ajustes,
 }
 
 fn ruta(a: &Almacen) -> PathBuf {
@@ -56,6 +58,7 @@ impl App {
         self.nav.enlaces_adentro = g.enlaces_adentro;
         self.nav.con_chromium = g.con_chromium.into_iter().collect();
         self.nav.recientes = g.recientes;
+        self.cambios.ajustes = g.cambios;
     }
 
     pub fn guardar_panel(&self, a: &Almacen) {
@@ -66,6 +69,7 @@ impl App {
             enlaces_adentro: self.nav.enlaces_adentro,
             con_chromium,
             recientes: self.nav.recientes.clone(),
+            cambios: self.cambios.ajustes.clone(),
         };
         let ruta = ruta(a);
         // Fuera del hilo de la interfaz: espera al disco.

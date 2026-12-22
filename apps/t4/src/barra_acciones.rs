@@ -172,7 +172,7 @@ fn claro(dice: &str) -> Option<String> {
 }
 
 /// Por qué no, en pocas palabras. El texto del servidor se usa si se entiende.
-fn motivo(f: &Failure) -> String {
+pub fn motivo(f: &Failure) -> String {
     match f {
         Failure::Offline => "Not connected. Nothing changed.".into(),
         Failure::Refused(r) => {

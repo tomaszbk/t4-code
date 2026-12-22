@@ -19,6 +19,7 @@ use crate::avisos::Avisos;
 use crate::barra::{self, ANCHOS, Barra, Fila};
 use crate::barra_acciones::{self, Acciones};
 use crate::buscar::Buscar;
+use crate::cambios::Cambios;
 use crate::compositor::{self, Compositor};
 use crate::detalles::Detalles;
 use crate::devices::{self, Devices};
@@ -69,6 +70,7 @@ pub struct App {
     pub buscar: Buscar,
     pub nav: Navegador,
     pub ramas: Ramas,
+    pub cambios: Cambios,
     pub term: Terminales,
     pub devices: Devices,
     pub avisos: Avisos,
@@ -132,6 +134,7 @@ impl App {
             buscar: Buscar::default(),
             nav: Navegador::nuevo(),
             ramas: Ramas::default(),
+            cambios: Cambios::default(),
             term: Terminales::default(),
             devices: Devices::default(),
             avisos: Avisos::default(),
@@ -173,6 +176,7 @@ impl App {
         self.detalles.programa = i.programa;
         self.term.recordar(i.alto_terminal, i.con_terminal);
         self.avisar = Some(avisar.clone());
+        opencode_code_view::register_syntax_waker(avisar.clone());
         self.leer_panel(&almacen, avisar.clone());
         for s in almacen.servidores()? {
             self.enlazar(&s)?;
@@ -643,6 +647,7 @@ pub fn poll(s: &mut App, ahora: f64, tx: &mut Tx) -> bool {
     cambio |= s.poll_avisos(tx);
     cambio |= s.poll_acciones(tx);
     cambio |= s.poll_detalles();
+    cambio |= s.poll_cambios(tx);
     if let Some(alto) = s.alto_ventana.take() {
         cambio |= s.barra.poner_alto(alto);
     }
@@ -676,6 +681,9 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if let Some(tomada) = terminales::tecla(s, ev, tx) {
         return tomada;
+    }
+    if crate::cambios::tecla(s, ev, tx) {
+        return true;
     }
     if !s.devices.abierta && panel::atajo(s, ev, tx) {
         return true;

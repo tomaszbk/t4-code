@@ -6,7 +6,7 @@
 //! `GitActionsControl.tsx`. Se dibuja en `detalles_ver.rs`.
 
 use std::collections::HashSet;
-use std::sync::mpsc::channel;
+use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use rune::Tx;
@@ -17,7 +17,9 @@ use t3_state::sidebar::{Row, ThreadKey};
 use crate::app::App;
 use crate::archivos::Archivo;
 use crate::barra_acciones::{Accion, NO_ABRIO};
+use crate::cambios::Movidas;
 use crate::nuevo::campo;
+use crate::panel::Contenido;
 
 /// El ancho del panel y cuánto se separa del borde.
 pub const FICHA: f32 = 280.0;
@@ -82,6 +84,7 @@ struct Mirada {
     carpeta: String,
     estado: Feed<FolderStatus>,
     contado: Contado,
+    contar: Sender<()>,
 }
 
 impl Mirada {
@@ -89,6 +92,7 @@ impl Mirada {
         server: Server,
         entorno: Arc<str>,
         carpeta: String,
+        movidas: Movidas,
         avisar: rune::Waker,
     ) -> Option<Self> {
         let contado = Contado::default();
@@ -98,7 +102,7 @@ impl Mirada {
         std::thread::Builder::new()
             .name("t4-carpeta".into())
             .spawn(move || {
-                // Termina cuando se suelta el estado, que es quien pide.
+                // Termina cuando se suelta la mirada, que es quien pide.
                 while pedidos.recv().is_ok() {
                     // Muchos cambios seguidos se cuentan una vez.
                     while pedidos.try_recv().is_ok() {}
@@ -108,8 +112,10 @@ impl Mirada {
                 }
             })
             .ok()?;
+        let otra_vez = contar.clone();
         let estado = server.watch_folder(&carpeta, move || {
-            let _ = contar.send(());
+            let _ = otra_vez.send(());
+            movidas.una();
             avisar();
         });
         Some(Self {
@@ -117,6 +123,7 @@ impl Mirada {
             carpeta,
             estado: estado.ok()?,
             contado,
+            contar,
         })
     }
 
@@ -144,11 +151,19 @@ pub struct Detalles {
     pub menu: bool,
     pub visto: Option<Visto>,
     mirada: Option<Mirada>,
+    movidas: Movidas,
+    /// Hasta dónde se vio trabajar al agente, y en qué hilo.
+    trabajo: Option<(ThreadKey, String)>,
     /// Los servidores a los que ya se les pidieron los proyectos.
     pedidos: HashSet<Arc<str>>,
 }
 
 impl Detalles {
+    /// Sube cuando cambia algo en la carpeta que se sigue.
+    pub fn movidas(&self) -> u64 {
+        self.movidas.total()
+    }
+
     pub fn olvidar(&mut self, entorno: &Arc<str>) {
         self.pedidos.remove(entorno);
         if self.mirada.as_ref().is_some_and(|m| m.entorno == *entorno) {
@@ -362,7 +377,7 @@ impl App {
         self.anotar(tx);
     }
 
-    /// Sigue la carpeta del hilo abierto mientras el panel se ve. `true` si cambió algo.
+    /// Sigue la carpeta del hilo abierto mientras se ven el panel o los cambios. `true` si cambió algo.
     pub fn poll_detalles(&mut self) -> bool {
         if self.detalles.encima && self.cabe_ficha() {
             self.detalles.encima = false;
@@ -373,7 +388,10 @@ impl App {
             self.detalles.mirada = None;
             return false;
         };
-        if self.devices.abierta || !(self.ficha_al_costado() || self.ficha_encima()) {
+        let hace_falta = self.ficha_al_costado()
+            || self.ficha_encima()
+            || self.a_la_vista() == Some(Contenido::Cambios);
+        if self.devices.abierta || !hace_falta {
             // Sin soltar lo último visto: al volver a abrirlo no parpadea.
             self.detalles.mirada = None;
             return false;
@@ -387,16 +405,44 @@ impl App {
             d.mirada = None;
             if !carpeta.is_empty() {
                 let avisar = self.avisar.clone().unwrap_or_else(|| Arc::new(|| {}));
-                d.mirada = Mirada::nueva(Server::new(enlace), entorno, carpeta, avisar);
+                d.mirada = Mirada::nueva(
+                    Server::new(enlace),
+                    entorno,
+                    carpeta,
+                    d.movidas.de_nuevo(),
+                    avisar,
+                );
             }
             return habia;
         }
+        self.mirar_trabajo();
+        let d = &mut self.detalles;
         let visto = d.mirada.as_ref().and_then(Mirada::visto);
         if visto.is_none() || visto == d.visto {
             return false;
         }
         d.visto = visto;
         true
+    }
+
+    /// El servidor avisa al terminar el turno. Mientras tanto, cada herramienta que termina pudo
+    /// haber tocado la carpeta.
+    fn mirar_trabajo(&mut self) {
+        let p = self.abierto().and_then(|a| a.proyeccion.as_ref());
+        let (Some(key), Some(p)) = (self.activo.clone(), p) else {
+            return;
+        };
+        let ahora = (key, t3_actions::review::workspace_revision(p));
+        let d = &mut self.detalles;
+        if d.trabajo.as_ref() == Some(&ahora) {
+            return;
+        }
+        let mismo = d.trabajo.as_ref().is_some_and(|t| t.0 == ahora.0);
+        d.trabajo = Some(ahora);
+        if let Some(m) = d.mirada.as_ref().filter(|_| mismo) {
+            let _ = m.contar.send(());
+            d.movidas.sumar();
+        }
     }
 
     /// Los programas de la PC y las carpetas de sus proyectos.

@@ -200,7 +200,15 @@ fn cambios(s: &App, v: &Visto, t: &Tema) -> Option<El> {
                 .min_w(0.0)
         }));
     let dibujo = icon(&i::CAMBIOS, 16.0).color(c.muted_foreground);
-    Some(dato("cambios", dibujo, titulo).child(cuenta(v.cambios.as_ref(), t)))
+    let fila = dato("cambios", dibujo, titulo)
+        .role("button")
+        .label("Changes")
+        .radius(8.0)
+        .cursor(Cursor::Pointer)
+        .hover_fill(encima(t))
+        .on_press(|s: &mut App, tx: &mut Tx| s.abrir_cambios(tx))
+        .child(cuenta(v.cambios.as_ref(), t));
+    Some(fila)
 }
 
 /// El panel.

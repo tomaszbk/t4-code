@@ -123,6 +123,7 @@ fn titulos(rt: &Banco, h: &str) -> Vec<String> {
             .map(|c| match c {
                 Contenido::Navegador(id) => s.cara_navegador(*id).titulo,
                 Contenido::Ramas => "Branches".into(),
+                Contenido::Cambios => "Diff".into(),
             })
             .collect()
     })

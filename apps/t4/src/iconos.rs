@@ -54,6 +54,16 @@ macro_rules! relleno {
 }
 
 trazo! {
+    EXPANDIR "chevrons-up-down" r#"<path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/>"#
+    JUNTAR "chevrons-down-up" r#"<path d="m7 20 5-5 5 5"/><path d="m7 4 5 5 5-5"/>"#
+    EN_FILAS "rows-3" r#"<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M21 9H3"/><path d="M21 15H3"/>"#
+    EN_COLUMNAS "columns-2" r#"<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M12 3v18"/>"#
+    AJUSTAR "text-wrap" r#"<path d="m16 16-3 3 3 3"/><path d="M3 12h14.5a1 1 0 0 1 0 7H13"/><path d="M3 19h6"/><path d="M3 5h18"/>"#
+    PARRAFO "pilcrow" r#"<path d="M13 4v16"/><path d="M17 4v16"/><path d="M19 4H9.5a4.5 4.5 0 0 0 0 9H13"/>"#
+    SIN_PRUEBAS "flask-conical-off" r#"<path d="M10 2v2.343"/><path d="M14 2v6.343"/><path d="m2 2 20 20"/><path d="M20 20a2 2 0 0 1-2 2H6a2 2 0 0 1-1.755-2.96l5.227-9.563"/><path d="M6.453 15H15"/><path d="M8.5 2h7"/>"#
+    ARBOL "folder-tree" r#"<path d="M20 10a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1h-2.5a1 1 0 0 1-.8-.4l-.9-1.2A1 1 0 0 0 15 3h-2a1 1 0 0 0-1 1v5a1 1 0 0 0 1 1Z"/><path d="M20 21a1 1 0 0 0 1-1v-3a1 1 0 0 0-1-1h-2.9a1 1 0 0 1-.88-.55l-.42-.85a1 1 0 0 0-.92-.6H13a1 1 0 0 0-1 1v5a1 1 0 0 0 1 1Z"/><path d="M3 5a2 2 0 0 0 2 2h3"/><path d="M3 3v13a2 2 0 0 0 2 2h3"/>"#
+    HACIA "arrow-right" r#"<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>"#
+    RECARGAR_TODO "refresh-cw" r#"<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>"#
     PANEL_ABAJO "panel-bottom" r#"<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 15h18"/>"#
     TERMINAL "square-terminal" r#"<path d="m7 11 2-2-2-2"/><path d="M11 13h4"/><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/>"#
     CORRER "play" r#"<path d="M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z"/>"#
@@ -231,4 +241,26 @@ pub fn proveedor(driver: &str) -> Option<&'static Icon> {
         otro => otro,
     };
     rune_theme_opencode::provider_icons::named(id)
+}
+
+macro_rules! signo {
+    ($($nombre:ident $id:literal $cuerpo:literal)*) => {$(
+        pub static $nombre: Icon = Icon {
+            name: $id,
+            view: 16.0,
+            body: concat!(
+                r#"<g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="0.75" y="0.75" width="14.5" height="14.5" rx="3.75"/>"#,
+                $cuerpo,
+                "</g>"
+            ),
+        };
+    )*};
+}
+
+// Lo que le pasó a un archivo en los cambios.
+signo! {
+    AGREGADO "diff-added" r#"<path d="M8 4.75v6.5M4.75 8h6.5"/>"#
+    BORRADO "diff-deleted" r#"<path d="M4.75 8h6.5"/>"#
+    EDITADO "diff-modified" r#"<circle cx="8" cy="8" r="2.25" fill="currentColor"/>"#
+    MOVIDO "diff-renamed" r#"<path d="M9 5.25 11.5 8 9 10.75M5 5.25 7.5 8 5 10.75"/>"#
 }

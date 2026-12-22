@@ -50,7 +50,57 @@ fn curva(v: f64) -> f64 {
     c.copysign(v)
 }
 
+/// Curva de sRGB, al revés.
+fn lineal(v: f64) -> f64 {
+    let m = v.abs();
+    let l = if m <= 0.040_45 {
+        m / 12.92
+    } else {
+        ((m + 0.055) / 1.055).powf(2.4)
+    };
+    l.copysign(v)
+}
+
+const LAB_E: f64 = 216.0 / 24_389.0;
+const LAB_K: f64 = 24_389.0 / 27.0;
+
+/// CIE Lab con el blanco D50, como lo define CSS.
+fn a_lab(c: Css) -> [f64; 3] {
+    let (r, g, b) = (lineal(c.r), lineal(c.g), lineal(c.b));
+    let f = |v: f64| match v > LAB_E {
+        true => v.cbrt(),
+        false => (LAB_K * v + 16.0) / 116.0,
+    };
+    let x = f((0.436_065_7 * r + 0.385_151_5 * g + 0.143_078_4 * b) / 0.964_295_7);
+    let y = f(0.222_493_2 * r + 0.716_887_0 * g + 0.060_616_9 * b);
+    let z = f((0.013_923_9 * r + 0.097_081_3 * g + 0.714_098_6 * b) / 0.825_104_6);
+    [116.0 * y - 16.0, 500.0 * (x - y), 200.0 * (y - z)]
+}
+
+fn de_lab([l, a, b]: [f64; 3], alfa: f64) -> Css {
+    let fy = (l + 16.0) / 116.0;
+    let f = |v: f64| match v.powi(3) > LAB_E {
+        true => v.powi(3),
+        false => (116.0 * v - 16.0) / LAB_K,
+    };
+    let x = f(fy + a / 500.0) * 0.964_295_7;
+    let y = f(fy);
+    let z = f(fy - b / 200.0) * 0.825_104_6;
+    Css {
+        r: curva(3.134_187_2 * x - 1.617_209_1 * y - 0.490_694_1 * z),
+        g: curva(-0.978_749_9 * x + 1.916_130_4 * y + 0.033_433_4 * z),
+        b: curva(0.071_963_9 * x - 0.228_993_9 * y + 1.405_754_0 * z),
+        a: alfa,
+    }
+}
+
 impl Css {
+    /// `color-mix(in lab, self P%, otro)`, entre colores opacos.
+    pub fn mezcla_lab(self, p: f64, otro: Css) -> Css {
+        let (x, y) = (a_lab(self), a_lab(otro));
+        de_lab(std::array::from_fn(|i| x[i] * p + y[i] * (1.0 - p)), 1.0)
+    }
+
     /// `color-mix(in srgb, self P%, transparent)`.
     pub fn alfa(self, a: f64) -> Css {
         Css {
@@ -89,5 +139,22 @@ impl Css {
     pub fn pintar(self) -> rune::Color {
         let [r, g, b, _] = self.bytes();
         rune::Color::srgb_u8(r, g, b).alpha(self.a as f32)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Los tres se midieron en T3, sobre negro.
+    #[test]
+    fn mezcla_en_lab_como_el_navegador() {
+        let (negro, verde) = (hex(0), oklch(0.696, 0.17, 162.48));
+        let linea = negro.mezcla_lab(0.8, negro.mezcla(0.7, verde));
+        assert_eq!(linea.bytes()[..3], [0x02, 0x11, 0x0b]);
+        let numero = negro.mezcla_lab(0.85, negro.mezcla(0.6, verde));
+        assert_eq!(numero.bytes()[..3], [0x04, 0x11, 0x0b]);
+        let blanco = hex(0xffffff);
+        assert_eq!(blanco.mezcla_lab(0.3, blanco).bytes(), blanco.bytes());
     }
 }

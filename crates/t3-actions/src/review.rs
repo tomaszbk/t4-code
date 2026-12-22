@@ -210,6 +210,30 @@ pub fn turns(p: &Projection) -> Vec<TurnDiff> {
     all
 }
 
+/// Cambia cuando el agente pudo haber tocado la carpeta: al terminar una herramienta o un turno.
+/// `deriveWorkspaceMutationId` de `packages/client-runtime` (T3 Code, MIT).
+pub fn workspace_revision(p: &Projection) -> String {
+    const TOUCH: [&str; 4] = [
+        "command_execution",
+        "file_change",
+        "dynamic_tool",
+        "subagent",
+    ];
+    let (mut last, mut running) = (None, 0);
+    for v in p.visible_turn_items.iter().rev() {
+        let item: &Value = &v.item;
+        if !TOUCH.contains(&str_of(item, "type")) {
+            continue;
+        }
+        match str_of(item, "status") {
+            "pending" | "running" | "waiting" => running += usize::from(last.is_some()),
+            _ => last = last.or_else(|| text(item, "id")),
+        }
+    }
+    let turn = turns(p).into_iter().next().map(|t| t.at);
+    format!("{last:?} {turn:?} {running}")
+}
+
 /// Una rama contra la que comparar: la de acá, la del servidor de git, o las dos.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Base {
@@ -282,7 +306,7 @@ impl Server {
     }
 
     /// Los parches de algunos archivos, en el orden en que se piden. `grouped`: el servidor sabe
-    /// contestar varios juntos.
+    /// contestar varios juntos. Si `on` devuelve `false` no se piden más.
     pub fn review_patches(
         &self,
         cwd: &str,
@@ -290,7 +314,7 @@ impl Server {
         source: &Source,
         files: &[Stat],
         (ignore_space, grouped): (bool, bool),
-        mut on: impl FnMut(&Stat, Result<Patch, Failure>),
+        mut on: impl FnMut(&Stat, Result<Patch, Failure>) -> bool,
     ) {
         let mut ask = scope.request(cwd, ignore_space);
         if let Some(base) = &source.merge_base {
@@ -310,13 +334,17 @@ impl Server {
                 // Si el grupo falla se piden de a uno, y ahí se sabe cuál no anda.
                 let found = self.read("review.getDiffPreview", &ask).unwrap_or_default();
                 let before = group.len();
+                let mut go = true;
                 group.retain(|f| match pick(&found, kind, Some(f)) {
                     Some(one) => {
-                        on(f, Ok(patch(one)));
+                        go &= on(f, Ok(patch(one)));
                         false
                     }
                     None => true,
                 });
+                if !go {
+                    return;
+                }
                 if group.len() == before {
                     break;
                 }
@@ -325,16 +353,14 @@ impl Server {
                 let mut ask = ask.clone();
                 ask["file"] = file.request(kind);
                 let found = self.read("review.getDiffPreview", &ask);
-                on(
-                    file,
-                    found.and_then(|v| {
-                        pick(&v, kind, None).map(patch).ok_or_else(|| {
-                            Failure::not_allowed(
-                                "Diff no longer available. Refresh the comparison.",
-                            )
-                        })
-                    }),
-                );
+                let found = found.and_then(|v| {
+                    pick(&v, kind, None).map(patch).ok_or_else(|| {
+                        Failure::not_allowed("Diff no longer available. Refresh the comparison.")
+                    })
+                });
+                if !on(file, found) {
+                    return;
+                }
             }
         }
     }
@@ -554,6 +580,58 @@ mod tests {
             added: lines,
             removed: 0,
         }
+    }
+
+    #[test]
+    fn la_carpeta_cambia_cuando_termina_una_herramienta() {
+        let con = |items: &[(&str, &str, &str)]| {
+            let items = items.iter().enumerate().map(|(n, (id, tipo, estado))| {
+                json!({
+                    "position": n, "visibility": "local",
+                    "sourceThreadId": "h", "sourceItemId": id,
+                    "item": {"id": id, "type": tipo, "status": estado},
+                })
+            });
+            let mut p = json!({"thread": {"id": "h"}, "updatedAt": ""});
+            for lista in [
+                "runs",
+                "attempts",
+                "nodes",
+                "subagents",
+                "providerSessions",
+                "providerThreads",
+                "providerTurns",
+                "runtimeRequests",
+                "messages",
+                "plans",
+                "turnItems",
+                "checkpointScopes",
+                "checkpoints",
+                "contextHandoffs",
+                "contextTransfers",
+            ] {
+                p[lista] = json!([]);
+            }
+            p["visibleTurnItems"] = items.collect();
+            workspace_revision(&serde_json::from_value(p).unwrap())
+        };
+        let nada = con(&[]);
+        let corre = [("a", "command_execution", "running")];
+        assert_eq!(con(&corre), nada, "todavía no terminó");
+        let una = con(&[("a", "command_execution", "completed")]);
+        assert_ne!(una, nada);
+        let habla = [
+            ("a", "command_execution", "completed"),
+            ("b", "assistant_message", "completed"),
+        ];
+        assert_eq!(con(&habla), una);
+        // Dos a la vez: la de antes termina después.
+        let (vieja, nueva) = (
+            ("a", "file_change", "running"),
+            ("b", "subagent", "completed"),
+        );
+        let antes = con(&[vieja, nueva]);
+        assert_ne!(antes, con(&[("a", "file_change", "completed"), nueva]));
     }
 
     #[test]

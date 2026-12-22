@@ -185,6 +185,78 @@ fn oscuro() -> Tokens<Css> {
     }
 }
 
+/// Los colores de una línea agregada o quitada.
+#[derive(Clone, Copy)]
+pub struct Tono {
+    pub linea: Color,
+    /// Detrás del número.
+    pub margen: Color,
+    /// La barra y el número.
+    pub barra: Color,
+    /// Lo que cambió dentro de la línea, encima de `linea`.
+    pub palabra: Color,
+}
+
+/// Los de los cambios: las cuentas que hace `@pierre/diffs` con los de T3, y los de su tema.
+#[derive(Clone, Copy)]
+pub struct Cambiado {
+    pub mas: Tono,
+    pub menos: Tono,
+    pub numero: Color,
+    pub salteado: Color,
+    pub salteado_pasar: Color,
+    pub pasar: Color,
+    /// Donde el otro lado no tiene línea.
+    pub vacio: Color,
+    /// El nombre de un archivo al pasar por encima.
+    pub titulo: Color,
+    pub agregado: Color,
+    pub editado: Color,
+    pub quitado: Color,
+    /// En el árbol: agregado, quitado, movido y editado.
+    pub arbol: [Color; 4],
+}
+
+fn cambiado(oscuro: bool, t: &Tokens<Css>) -> Cambiado {
+    let (fondo, texto) = (t.background, t.foreground);
+    let de = |o: f64, c: f64| if oscuro { o } else { c };
+    let tono = |color: Css, barra: (u32, u32)| {
+        let linea = fondo.mezcla(de(0.70, 0.50), color);
+        let margen = fondo.mezcla(de(0.60, 0.35), color);
+        let barra = hex(if oscuro { barra.0 } else { barra.1 }).pintar();
+        Tono {
+            linea: fondo.mezcla_lab(de(0.80, 0.88), linea).pintar(),
+            margen: fondo.mezcla_lab(de(0.85, 0.91), margen).pintar(),
+            barra,
+            palabra: barra.alpha(de(0.2, 0.15) as f32),
+        }
+    };
+    let gris = |p: f64| fondo.mezcla_lab(p, texto).pintar();
+    Cambiado {
+        mas: tono(t.success, (0x07c480, 0x18a46c)),
+        menos: tono(t.error, (0xff2e3f, 0xd52c36)),
+        numero: texto.mezcla_lab(0.65, fondo).pintar(),
+        salteado: gris(0.97),
+        salteado_pasar: gris(0.92),
+        pasar: gris(de(0.91, 0.97)),
+        vacio: gris(0.97),
+        titulo: texto.mezcla(0.84, t.primary).pintar(),
+        agregado: match oscuro {
+            true => t.success_foreground,
+            false => hex(0x18a46c),
+        }
+        .pintar(),
+        // Medidos en T3: los da el tema de su visor, no los tokens.
+        editado: hex(if oscuro { 0x3469a9 } else { 0x425cb1 }).pintar(),
+        quitado: hex(if oscuro { 0xff2e3f } else { 0xc10007 }).pintar(),
+        arbol: match oscuro {
+            true => [0x00cab1, 0xff6762, 0xffd452, 0x08c0ef],
+            false => [0x16a994, 0xff2e3f, 0xd5a910, 0x1ca1c7],
+        }
+        .map(|c| hex(c).pintar()),
+    }
+}
+
 /// El tema listo para pintar.
 pub struct Tema {
     pub oscuro: bool,
@@ -193,6 +265,7 @@ pub struct Tema {
     pub pal: Pal,
     /// Un PR unido o un issue cerrado.
     pub violeta: Color,
+    pub cambios: Cambiado,
     pub claude: Color,
     /// Lo que se encontró al buscar en el hilo, y la elegida: fondo y letra.
     pub halladas: (Color, Color),
@@ -258,6 +331,7 @@ pub fn tema(oscuro: bool) -> &'static Tema {
         let sobre_ambar = oklch(0.216164, 0.028283, 77.423).pintar();
         Tema {
             oscuro,
+            cambios: cambiado(oscuro, &css),
             c: css.map(Css::pintar),
             pal,
             violeta: hex(if oscuro { 0xa78bfa } else { 0x7c3aed }).pintar(),

@@ -27,6 +27,10 @@ mod borradores;
 mod borrar;
 mod buscar;
 mod buscar_ver;
+mod cambios;
+#[cfg(test)]
+mod cambios_pruebas;
+mod cambios_ver;
 mod chat;
 mod cola;
 mod color;

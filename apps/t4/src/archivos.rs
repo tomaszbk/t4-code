@@ -75,6 +75,14 @@ pub struct Archivo {
 }
 
 impl Archivo {
+    pub fn nuevo(ruta: String) -> Archivo {
+        Archivo {
+            ruta,
+            linea: None,
+            hasta: None,
+        }
+    }
+
     /// `a.rs:12`, `a.rs:12:3`, `a.rs:12-20` o `a.rs#L12`.
     fn leer(texto: &str) -> Archivo {
         let (ruta, posicion) = partir(texto);
