@@ -313,7 +313,7 @@ impl AMedida {
             modo: Modo::Fecha,
             fecha: en_una_hora.date(),
             mes: None,
-            hora: TextEdit::new(&en_una_hora.strftime("%H:%M").to_string()),
+            hora: TextEdit::new(en_una_hora.strftime("%H:%M").to_string()),
             cantidad: TextEdit::new("2"),
             unidad: Unit::Hours,
             falla: None,

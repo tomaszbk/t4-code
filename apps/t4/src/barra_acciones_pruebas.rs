@@ -572,10 +572,22 @@ mod en_vivo {
         });
     }
 
+    /// Trae la fila a la vista. Un hilo nuevo cambia de lugar apenas el servidor lo termina de
+    /// contar, así que se insiste hasta que se quede quieta.
     fn mostrar(rt: &mut Banco, k: &ThreadKey) {
         let fila = barra::clave(k);
-        rt.update(|_, tx| tx.scroll_into_view(fila));
-        cuadros(rt, 40);
+        let mut antes = None;
+        for _ in 0..40 {
+            rt.update(|_, tx| tx.scroll_into_view(fila.clone()));
+            cuadros(rt, 20);
+            let ahora = rt.runtime().find(&fila);
+            if ahora == antes && ahora.is_some_and(|(_, y)| (100.0..765.0).contains(&y)) {
+                return;
+            }
+            antes = ahora;
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        panic!("la fila no queda a la vista: {antes:?}");
     }
 
     fn del_menu(rt: &mut Banco, k: &ThreadKey, camino: &[&str]) {
