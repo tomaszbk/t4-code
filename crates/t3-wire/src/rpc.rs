@@ -281,7 +281,7 @@ fn receive(text: &str, pending: &mut HashMap<u64, Sink>) -> Result<Option<String
     }
 }
 
-fn tls_config() -> Arc<rustls::ClientConfig> {
+pub(crate) fn tls_config() -> Arc<rustls::ClientConfig> {
     let roots = rustls::RootCertStore {
         roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
     };

@@ -4,7 +4,7 @@ T4 usa o porta código de estos proyectos, todos bajo licencia MIT. Cada archivo
 
 | Proyecto | Qué se usa |
 |---|---|
-| [T3 Code](https://github.com/pingdotgg/t3code) | Reglas de estado del cliente, portadas de TypeScript a Rust |
+| [T3 Code](https://github.com/pingdotgg/t3code) | Reglas de estado del cliente y canal del navegador integrado, portados de TypeScript a Rust |
 | [OpenCode](https://github.com/anomalyco/opencode) | Crates `session-view`, `opencode-kit`, `opencode-ui` y sus dependencias, por git |
 | [Rune](https://github.com/anomalyco/rune) | Motor de interfaz, por git |
 
