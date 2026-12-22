@@ -638,5 +638,6 @@ pub fn menus(s: &App) -> Option<El> {
         Menu::Permisos(ancla) => Some(menu_permisos(s, ancla, t)),
         Menu::Aprobacion => pedidos_ver::menu(s, t),
         Menu::Carpeta => nuevo_ver::menu_carpeta(s, t),
+        Menu::Tabla => crate::tabla::menu(s, t),
     }
 }

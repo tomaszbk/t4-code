@@ -12,6 +12,7 @@ mod adjuntos;
 mod adjuntos_ver;
 mod almacen;
 mod app;
+mod archivos;
 mod avisos;
 mod avisos_ver;
 mod barra;
@@ -74,6 +75,7 @@ mod pruebas_nuevo;
 #[cfg(test)]
 mod pruebas_pedidos;
 mod selector;
+mod tabla;
 mod tema;
 
 use std::process::ExitCode;
