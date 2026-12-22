@@ -4,6 +4,7 @@
 
 pub mod backoff;
 pub mod bodies;
+pub mod cache;
 pub mod command;
 pub mod defaults;
 pub mod history;
@@ -15,6 +16,7 @@ pub mod projection;
 pub mod record;
 pub mod reducer;
 pub mod shell;
+pub mod shells;
 pub mod sidebar;
 pub mod thread;
 pub mod timeline;
@@ -24,4 +26,5 @@ pub use link::{Link, LinkState};
 pub use live::{Live, Tap};
 pub use projection::{Projection, VisibleItem};
 pub use reducer::{Applied, Partial, ReduceError, Reducer};
+pub use shells::{Server, Shells};
 pub use thread::{Options, Phase, Request, Snapshot, Step, Thread};

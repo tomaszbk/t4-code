@@ -33,6 +33,10 @@ const RUNS = ["preparing", "queued", "starting", "running", "waiting", "complete
   "cancelled", "rolled_back"];
 const ACTIVE = new Set(["preparing", "queued", "starting", "running", "waiting"]);
 
+/** Los que crean los agentes tienen ids largos, con `:` y `%`. */
+const name = (n: number, end: string) =>
+  n % 3 === 0 ? `thread:delegated-task:command%3Amcp%3A${"0f".repeat(30)}${n}${end}` : `t${n}${end}`;
+
 class Server {
   threads = new Map<string, Json>();
   /** Los que el servidor cuenta y no manda. */
@@ -43,7 +47,7 @@ class Server {
   readonly d: Dice; readonly index: number; readonly ids: string[];
   constructor(d: Dice, index: number, ids: string[]) { this.d = d; this.index = index; this.ids = ids; }
   get projects() { return ["p1", "p2"].map((id) => `${id}-${this.index}`); }
-  id = (n: number) => `t${n}${this.d.chance(0.05) ? "" : `-${this.index}`}`;
+  id = (n: number) => name(n, this.d.chance(0.05) ? "" : `-${this.index}`);
 
   ago(now: number) { return iso(now - this.d.pick(AGO)); }
 
@@ -98,26 +102,43 @@ class Server {
     return thread;
   }
 
-  any() { return `t${this.d.int(8)}-${this.d.int(this.ids.length)}`; }
+  any() { return name(this.d.int(8), `-${this.d.int(this.ids.length)}`); }
 
   private run(thread: Json, now: number, status: string) {
     const { d } = this;
     const requested = now - d.pick(AGO);
     this.runs += 1;
+    // Un turno en curso siempre tiene la fecha del pedido.
     const id = `r${this.runs}`;
     const active = ACTIVE.has(status);
     Object.assign(thread, {
-      latestRunId: id, status, latestRunRequestedAt: d.chance(0.9) ? iso(requested) : null,
+      latestRunId: id, status, latestRunRequestedAt: active || d.chance(0.9) ? iso(requested) : null,
       latestRunStartedAt: d.chance(0.85) ? iso(requested + d.pick([0, 1, 500])) : null,
       latestRunCompletedAt: active ? null : d.chance(0.95) ? this.ago(now) : null,
       activeRunId: active ? id : d.chance(0.1) ? id : null, latestRunQuiet: d.chance(0.08),
       activityRunStatus: active && d.chance(0.7) ? d.pick(["preparing", "starting", "running", "waiting"]) : null,
       activityRunStartedAt: active && d.chance(0.7) ? iso(requested) : null,
-      lastError: status === "failed" ? "falló" : null, updatedAt: iso(now),
+      lastError: status === "failed" || d.chance(0.05) ? "falló" : null, updatedAt: iso(now),
       lastErrorClass: status === "failed" && d.chance(0.4) ? "usage_limit" : null, itemCount: 3, visibleItemCount: 3,
     });
     if (d.chance(0.6)) thread.latestUserMessageAt = iso(requested);
     if (d.chance(0.6)) thread.latestUserAuthoredMessageAt = thread.latestUserMessageAt;
+  }
+
+  /** Un subagente pregunta y su padre está parado, cortado o por despertar: acá importan los empates. */
+  question(child: Json, now: number) {
+    const { d } = this;
+    const parent = this.threads.get(child.lineage.parentThreadId ?? "");
+    const asked = now - d.pick(AGO);
+    Object.assign(child, { pendingRuntimeRequest: { id: "q2", kind: "user_input", createdAt: iso(asked) },
+      status: "running", activityRunStatus: "running" });
+    if (parent === undefined) return null;
+    const after = structuredClone(parent);
+    Object.assign(after, { status: d.pick(["interrupted", "cancelled", "completed", "queued"]), latestRunId: "r0",
+      activeRunId: null, activityRunStatus: null, pendingRuntimeRequest: null, activityRunStartedAt: null,
+      latestRunRequestedAt: iso(asked + d.pick([-1_000, -1, 0, 1])),
+      latestRunCompletedAt: iso(asked + d.pick([-1, 0, 1])) });
+    return after;
   }
 
   /** Le pasa una cosa a un hilo. */
@@ -226,6 +247,9 @@ export function generator(t3: T3) {
         hiddenThreadTags: d.pick([[], ["oculto"], [" oculto ", "", "interno"]]) },
       providers: PROVIDERS.slice(0, d.pick([4, 4, 4, 2])).map((id) => ({ instanceId: id, driver: DRIVERS[id] })) } });
 
+    // En algunos casos lo que importa son las páginas de Settled, con fechas repetidas entre servidores.
+    const paged = d.chance(0.08);
+    const sent = servers.map(() => [] as unknown[]);
     const start: Op[] = [];
     const frontier: Array<{ at: number; id?: string } | null> = [];
     const live = servers.map(() => true);
@@ -234,11 +258,12 @@ export function generator(t3: T3) {
         const id = server.id(n);
         server.threads.set(id, server.shell(now, id));
       }
-      if (d.chance(0.5)) {
-        server.cut = now - d.pick([MINUTE, HOUR, DAY]);
-        for (let n = d.pick([0, 3, 24, 25, 26, 60]); n > 0; n -= 1) {
+      if (paged || d.chance(0.5)) {
+        server.cut = paged ? now - HOUR : now - d.pick([MINUTE, HOUR, DAY]);
+        for (let n = d.pick(paged ? [26, 60] : [0, 3, 24, 25, 26, 60]); n > 0; n -= 1) {
           const thread = server.shell(now, `v${n}-${i}`);
-          Object.assign(thread, { settledOverride: "settled", settledAt: iso(server.cut - 1 - d.int(30) * d.pick([0, 1000])),
+          const before = paged ? d.int(2) : d.int(30) * d.pick([0, 1000]);
+          Object.assign(thread, { settledOverride: "settled", settledAt: iso(server.cut - 1 - before),
             lineage: { rootThreadId: thread.id, parentThreadId: null, relationshipToParent: null } });
           delete thread.delegatedFrom;
           server.old.push(thread);
@@ -267,7 +292,7 @@ export function generator(t3: T3) {
       const ops: Op[] = [];
       const i = d.int(servers.length);
       const server = servers[i]!;
-      const what = d.int(20);
+      const what = paged ? 2 + d.int(6) : d.int(20);
       if (!live[i]) {
         ops.push({ do: "phase", server: i, phase: "connected" });
         if (d.chance(0.4)) {
@@ -299,6 +324,8 @@ export function generator(t3: T3) {
         known[i]!.add(thread);
       } else {
         const items: unknown[] = [];
+        // Al retomar, el servidor puede repetir algo que ya había mandado.
+        if (sent[i]!.length > 0 && d.chance(0.1)) items.push(d.pick(sent[i]!));
         for (let m = 1 + d.int(3); m > 0; m -= 1) {
           server.sequence += 1 + d.int(2);
           const sequence = server.sequence;
@@ -322,18 +349,27 @@ export function generator(t3: T3) {
           const before = d.pick(held);
           const after = structuredClone(before);
           for (let k = 1 + d.int(2); k > 0; k -= 1) server.change(after, now);
+          if (after.lineage.relationshipToParent === "subagent" && d.chance(0.5)) {
+            const parent = server.question(after, now);
+            if (parent !== null) {
+              server.threads.set(parent.id, parent);
+              items.push({ kind: "thread.updated", sequence, location: "active", thread: typed(parent), ...compactRow });
+              server.sequence += 1;
+            }
+          }
           server.threads.set(after.id, after);
           const keys = patch(before, after);
           const thread = typed(after);
           if (keys === null || d.chance(0.15)) {
-            items.push({ kind: "thread.updated", sequence, location: "active", thread, ...compactRow });
+            items.push({ kind: "thread.updated", sequence: server.sequence, location: "active", thread, ...compactRow });
           } else if (keys.length === 0) {
-            items.push({ kind: "cursor", sequence });
+            items.push({ kind: "cursor", sequence: server.sequence });
           } else {
-            items.push({ kind: "thread.patched", sequence, location: "active", threadId: after.id,
+            items.push({ kind: "thread.patched", sequence: server.sequence, location: "active", threadId: after.id,
               patch: Object.fromEntries(keys.map((key) => [key, thread[key]])) });
           }
         }
+        sent[i]!.push(...items);
         ops.push({ do: "items", server: i, items: items.map((item) => plain(wireItem(item))) });
       }
       if (ops.length > 0) steps.push({ at: now, ops });

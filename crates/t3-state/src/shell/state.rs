@@ -469,22 +469,14 @@ impl State {
     }
 
     /// Reemplaza en su lugar, o agrega al final.
-    fn put(&mut self, shell: Shell) -> bool {
+    fn put(&mut self, mut shell: Shell) -> bool {
         let Some(&at) = self.places.get(&shell.id) else {
             self.places.insert(shell.id.clone(), self.threads.len());
             self.threads.push(shell);
             return true;
         };
-        let held = &mut self.threads[at];
-        // Mientras trabaja, la fecha de modificación cambia con cada letra y no mueve nada.
-        let quiet = shell.is_active() && {
-            let updated = std::mem::replace(&mut held.updated, shell.updated);
-            let same = *held == shell;
-            held.updated = updated;
-            same
-        };
-        let changed = !quiet && *held != shell;
-        *held = shell;
+        let changed = shell.differs(&self.threads[at]);
+        self.threads[at] = shell;
         changed
     }
 

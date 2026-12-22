@@ -93,11 +93,11 @@ impl Page {
     pub fn read(value: &Value) -> Option<Page> {
         let strings = Strings::read(value.get("ids"));
         let compact = value["compactShell"] == true;
-        let threads = value["threads"].as_array()?;
+        // El formato compacto no manda las listas vacías.
+        let threads = value["threads"].as_array().into_iter().flatten();
         Some(Page {
             sequence: value["snapshotSequence"].as_u64()?,
             threads: threads
-                .iter()
                 .filter_map(|thread| Shell::read(thread, compact, &strings))
                 .collect(),
         })

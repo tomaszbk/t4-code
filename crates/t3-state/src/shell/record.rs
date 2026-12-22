@@ -346,6 +346,15 @@ impl Shell {
         Some(shell)
     }
 
+    /// Si al ocupar el lugar de `held` se ve algo distinto. Mientras trabaja, la fecha de
+    /// modificación cambia con cada letra y no mueve nada (`sameQuietThread`).
+    pub fn differs(&mut self, held: &Shell) -> bool {
+        let updated = std::mem::replace(&mut self.updated, held.updated);
+        let same = self == held;
+        self.updated = updated;
+        !same || (updated != held.updated && !self.is_active())
+    }
+
     /// Cambia los campos que vinieron, y ninguno más.
     pub fn patch(&mut self, fields: &Map<String, Value>, strings: &Strings) {
         for (name, value) in fields {
