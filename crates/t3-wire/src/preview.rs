@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, value::RawValue};
 use tokio::sync::mpsc as chan;
 use tokio::time::{Instant, sleep_until, timeout};
 use tokio_tungstenite::Connector;
@@ -24,7 +24,7 @@ use tokio_tungstenite::tungstenite::{self, Message, protocol::WebSocketConfig};
 
 use crate::auth::percent_encode;
 use crate::rpc::tls_config;
-use crate::{Client, Error, Result, Session};
+use crate::{Client, Error, Result, Session, Subscription};
 
 const OPEN_TIMEOUT: Duration = Duration::from_secs(60);
 const PING_AFTER: Duration = Duration::from_secs(5);
@@ -49,6 +49,23 @@ pub struct Tab {
     pub can_go_back: bool,
     #[serde(default)]
     pub can_go_forward: bool,
+    #[serde(default)]
+    pub viewport: ViewportSetting,
+}
+
+impl Tab {
+    /// Si la página sigue el tamaño que pide el cliente con [`Input::Resize`]. Si no, alguien le
+    /// puso un tamaño fijo.
+    pub fn follows_size(&self) -> bool {
+        self.viewport.tag == "fill"
+    }
+}
+
+/// `_tag` es `fill`, `freeform` o `preset`.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ViewportSetting {
+    #[serde(rename = "_tag")]
+    pub tag: String,
 }
 
 /// `_tag` es `Idle`, `Loading`, `Success` o `LoadFailed`.
@@ -91,6 +108,46 @@ pub fn close(client: &Client, thread: &str, tab: &str) -> Result<()> {
             &json!({ "threadId": thread, "tabId": tab }),
         )
         .map(drop)
+}
+
+/// Un cambio en alguna pestaña, de cualquier hilo. La dirección, el título y el historial llegan
+/// por acá y no por el canal de imagen.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum TabEvent {
+    Opened {
+        snapshot: Tab,
+    },
+    Navigated {
+        snapshot: Tab,
+    },
+    Resized {
+        snapshot: Tab,
+    },
+    #[serde(rename_all = "camelCase")]
+    Failed {
+        thread_id: String,
+        tab_id: String,
+        url: String,
+        description: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    Closed {
+        thread_id: String,
+        tab_id: String,
+    },
+    #[serde(other)]
+    Unknown,
+}
+
+/// Escucha los cambios de las pestañas.
+pub fn watch(client: &Client) -> Subscription {
+    client.subscribe("subscribePreviewEvents", &json!({}))
+}
+
+/// Lee un ítem de [`watch`]. Lo que no se entiende es `Unknown`.
+pub fn tab_event(item: &RawValue) -> TabEvent {
+    serde_json::from_str(item.get()).unwrap_or(TabEvent::Unknown)
 }
 
 /// Lo que se elige al conectarse a la imagen de una pestaña.
@@ -574,12 +631,6 @@ async fn run(
     };
     in_control.store(false, Ordering::Release);
     sink(Event::End(end));
-}
-
-/// Los cambios de dirección, título e historial de las pestañas llegan por `subscribePreviewEvents`.
-/// Devuelve la pestaña si el evento trae una.
-pub fn tab_of_event(event: &Value) -> Option<Tab> {
-    serde_json::from_value(event.get("snapshot")?.clone()).ok()
 }
 
 #[cfg(test)]

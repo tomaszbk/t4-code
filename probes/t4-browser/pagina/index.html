@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="es">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Página de prueba de T4</title>
+<style>
+  * { box-sizing: border-box }
+  body { margin: 0; font: 14px/1.45 -apple-system, system-ui, sans-serif; color: #1b1f24; background: #fff }
+  /* El bloque de la izquierda lo lee la medición: mirá `marca` en src/medir.rs. */
+  #marca { position: fixed; left: 0; top: 0; width: 48px; height: 48px; background: #000; z-index: 9 }
+  header { padding: 12px 24px 12px 64px; border-bottom: 1px solid #d8dee4; display: flex; gap: 16px; align-items: center; min-height: 48px }
+  h1 { font-size: 18px; margin: 0 }
+  main { display: grid; grid-template-columns: 340px 1fr; gap: 24px; padding: 16px 24px 16px 64px }
+  label { display: block; margin: 0 0 10px; font-size: 12px; color: #57606a }
+  input, textarea, select { display: block; width: 100%; font: 14px/1.4 inherit; padding: 6px 8px; margin-top: 3px; border: 1px solid #afb8c1; border-radius: 6px; color: #1b1f24; background: #fff }
+  input:focus, textarea:focus { outline: 2px solid #0969da }
+  button { font: inherit; padding: 5px 12px; border: 1px solid #afb8c1; border-radius: 6px; background: #f6f8fa }
+  button:hover { background: #dde4ea }
+  #menu { position: relative; display: inline-block }
+  #menu ul { display: none; position: absolute; z-index: 5; margin: 4px 0; padding: 4px; list-style: none; background: #fff; border: 1px solid #afb8c1; border-radius: 6px; width: 150px }
+  #menu.abierto ul { display: block }
+  #menu li { padding: 4px 8px; border-radius: 4px }
+  #menu li:hover { background: #0969da; color: #fff }
+  #lista { height: 420px; overflow: auto; border: 1px solid #d8dee4; border-radius: 6px }
+  #lista div { padding: 7px 12px; border-bottom: 1px solid #eaeef2 }
+  #lista div:nth-child(odd) { background: #f6f8fa }
+  #arrastre { width: 64px; height: 28px; background: #8250df; color: #fff; border-radius: 6px; text-align: center; line-height: 28px; position: relative; user-select: none; cursor: grab }
+  #giro { width: 26px; height: 26px; border: 3px solid #d8dee4; border-top-color: #0969da; border-radius: 50%; display: none }
+  body.animada #giro { display: block; animation: g 1s linear infinite }
+  @keyframes g { to { transform: rotate(1turn) } }
+  .chico { font-size: 11px; color: #57606a }
+  #largo { padding: 0 24px 40px 64px }
+  #largo p { max-width: 70ch }
+</style>
+<div id="marca"></div>
+<header>
+  <h1>Prueba de T4</h1>
+  <div id="menu"><button id="abrir">Menú</button><ul><li>Primera opción</li><li>Segunda opción</li><li>Última opción</li></ul></div>
+  <button id="preguntar">Confirmar</button>
+  <button id="animar">Animación</button>
+  <div id="giro"></div>
+  <a href="#largo">Enlace al texto largo</a>
+</header>
+<main>
+  <form onsubmit="return false">
+    <label>Nombre<input id="nombre" placeholder="Escribí con acentos"></label>
+    <label>Comentario<textarea id="nota" rows="4"></textarea></label>
+    <label>Ciudad<select id="ciudad"><option>Córdoba</option><option>Montevideo</option><option disabled>Sin cupo</option><option>Asunción</option></select></label>
+    <label><input type="checkbox" id="caja" style="display:inline;width:auto"> Acepto</label>
+    <div id="arrastre">mover</div>
+    <p class="chico">Eventos: <span id="eventos">ninguno</span></p>
+    <p class="chico">Texto de 11 px para ver la nitidez: áéíóú ñÑ üÜ ¿? ¡! fi fl 0O 1lI</p>
+  </form>
+  <div id="lista"></div>
+</main>
+<section id="largo"></section>
+<script>
+  const $ = id => document.getElementById(id)
+  // El título lleva el estado: llega al cliente con los cambios de la pestaña y lo revisa el guion.
+  let ultimo = 'nada'
+  const contar = () => { document.title = [ultimo, $('nombre').value, $('nota').value.replaceAll('\n', '⏎'), $('ciudad').value, Math.round(scrollY)].join(' | ') }
+  const decir = t => { ultimo = t; $('eventos').textContent = t; contar() }
+  // La marca cambia de color con cada tecla.
+  const colores = ['#f00', '#0f0', '#00f']
+  let n = 0
+  const marcar = () => { $('marca').style.background = colores[n++ % 3] }
+  addEventListener('keydown', e => { marcar(); decir('tecla ' + e.key + ' / ' + e.code) }, true)
+  addEventListener('dblclick', () => decir('doble clic'))
+  addEventListener('contextmenu', e => { e.preventDefault(); decir('clic derecho') })
+  addEventListener('paste', () => decir('pegado'))
+  $('abrir').onclick = e => { e.stopPropagation(); $('menu').classList.toggle('abierto') }
+  document.querySelectorAll('#menu li').forEach(li => li.onclick = () => { decir('menú: ' + li.textContent); $('menu').classList.remove('abierto') })
+  $('preguntar').onclick = () => decir('confirmar: ' + confirm('¿Seguro que querés seguir?'))
+  $('animar').onclick = () => document.body.classList.toggle('animada')
+  $('ciudad').onchange = e => decir('ciudad: ' + e.target.value)
+  $('lista').innerHTML = Array.from({ length: 2000 }, (_, i) => `<div>Fila ${i + 1}: el pingüino comió ñoquis y tomó café</div>`).join('')
+  $('largo').innerHTML = Array.from({ length: 400 }, (_, i) => `<p><b>Párrafo ${i + 1}.</b> Este texto existe para poder desplazar la página entera. Tiene acentos, eñes y un <a href="#">enlace</a> por línea, así el cuadro cambia mucho al moverse.</p>`).join('')
+  addEventListener('input', contar)
+  addEventListener('scrollend', contar)
+  let toma = null
+  $('arrastre').onpointerdown = e => { $('arrastre').setPointerCapture(e.pointerId); toma = e.clientX - (parseFloat($('arrastre').style.left) || 0) }
+  $('arrastre').onpointermove = e => { if (toma !== null) $('arrastre').style.left = Math.max(0, Math.min(270, e.clientX - toma)) + 'px' }
+  $('arrastre').onpointerup = () => { toma = null; decir('soltado en ' + $('arrastre').style.left) }
+  if (location.search.includes('animada')) document.body.classList.add('animada')
+</script>
+</html>
