@@ -904,15 +904,34 @@ fn thousands(digits: &str) -> String {
     out
 }
 
-/// `$1,234.50`.
+/// Redondea un número ya escrito, sin signo, a `places` decimales: la mitad va para arriba.
+fn half_up(number: &str, places: usize) -> String {
+    let (whole, rest) = number.split_once('.').unwrap_or((number, ""));
+    let mut digits: Vec<u8> = whole.bytes().collect();
+    digits.extend(rest.bytes().chain(std::iter::repeat(b'0')).take(places));
+    if rest.as_bytes().get(places).is_some_and(|d| *d >= b'5') {
+        let nines = digits.iter().rev().take_while(|d| **d == b'9').count();
+        let last = digits.len() - nines;
+        digits[last..].fill(b'0');
+        match last {
+            0 => digits.insert(0, b'1'),
+            _ => digits[last - 1] += 1,
+        }
+    }
+    let mut text = String::from_utf8_lossy(&digits).into_owned();
+    if places > 0 {
+        text.insert(text.len() - places, '.');
+    }
+    text
+}
+
+/// `$1,234.50`. Como `Intl.NumberFormat`, redondea el número tal como se escribe: 1.005 es 1.01.
 pub fn usd(value: f64) -> String {
-    let cents = (value.abs() * 100.0).round() as u64;
-    let sign = if value < 0.0 && cents > 0 { "-" } else { "" };
-    format!(
-        "{sign}${}.{:02}",
-        thousands(&(cents / 100).to_string()),
-        cents % 100
-    )
+    let text = half_up(&value.abs().to_string(), 2);
+    let (whole, cents) = text.split_once('.').unwrap_or((&text, "00"));
+    let zero = text.bytes().all(|b| matches!(b, b'0' | b'.'));
+    let sign = if value < 0.0 && !zero { "-" } else { "" };
+    format!("{sign}${}.{cents}", thousands(whole))
 }
 
 pub fn count(value: f64) -> String {
@@ -956,7 +975,8 @@ pub fn percent(share: f64) -> String {
     if percent < 100.0 && percent > 99.9 {
         return ">99.9%".into();
     }
-    format!("{:.1}%", (percent * 10.0).round() / 10.0)
+    // Como `toFixed`, que mira el número exacto: 1.45 es 1.4 y 12.25 es 12.3.
+    format!("{}%", half_up(&format!("{:.60}", percent.max(0.0)), 1))
 }
 
 /// Qué parte de una lectura llegó.
@@ -1259,6 +1279,20 @@ mod tests {
             [usd(0.0), usd(1234.5), usd(-3.0), usd(1e6)],
             ["$0.00", "$1,234.50", "-$3.00", "$1,000,000.00"]
         );
+        // Los mismos que da `Intl.NumberFormat`.
+        assert_eq!(
+            [1.005, 10.075, 0.004, 0.995, 99.999, -0.001, 999.995].map(usd),
+            [
+                "$1.01",
+                "$10.08",
+                "$0.00",
+                "$1.00",
+                "$100.00",
+                "$0.00",
+                "$1,000.00"
+            ]
+        );
+        assert_eq!([0.0145, 0.1225].map(percent), ["1.5%", "12.3%"]);
         assert_eq!(
             [
                 percent(0.0),

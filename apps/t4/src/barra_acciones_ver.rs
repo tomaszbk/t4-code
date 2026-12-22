@@ -91,7 +91,7 @@ impl<'a> Extra<'a> {
             .shrink_by(0.0)
             .cursor(Cursor::Pointer)
             .hover_group_pointer()
-            .on_press(move |s: &mut App, _: &mut Tx| s.hacer_con(&key, Accion::Desfijar))
+            .on_press(move |s: &mut App, _: &mut Tx| s.pedir_con(&key, Accion::Desfijar))
             .child(icon(&i::FIJADO, 12.0).color(color).group_opacity(1.0, 0.0))
             .child(
                 icon(&i::SIN_FIJAR, 12.0)
@@ -712,8 +712,14 @@ fn a_medida(s: &App, m: &AMedida, t: &Tema) -> El {
 pub fn flotantes(s: &App) -> Vec<El> {
     let t = s.tema();
     let medida = s.acciones.medida.as_ref().map(|m| a_medida(s, m, t));
-    let borrar = crate::borrar::dialogo(s, t);
-    menu(s, t).into_iter().chain(medida).chain(borrar).collect()
+    let preguntas = crate::borrar::dialogo(s, t)
+        .into_iter()
+        .chain(crate::borrar::al_desfijar(s, t));
+    menu(s, t)
+        .into_iter()
+        .chain(medida)
+        .chain(preguntas)
+        .collect()
 }
 
 /// "Archived, Undo", al lado de Devices (`SidebarThreadUndoNotice`).

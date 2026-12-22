@@ -25,7 +25,7 @@ use crate::panel::boton_panel;
 use crate::tema::{Tema, chico, sm};
 
 /// Un turno que falló, como en T3: qué pasó, el motivo y la hora.
-fn error_del_proveedor(paso: &Assistant, t: &Tema) -> Option<El> {
+fn error_del_proveedor(paso: &Assistant, doce: bool, t: &Tema) -> Option<El> {
     let falla = paso.failure()?;
     let titulo = falla.body.as_deref()?.to_owned();
     if !falla.kind.starts_with("t3.") {
@@ -52,7 +52,7 @@ fn error_del_proveedor(paso: &Assistant, t: &Tema) -> Option<El> {
                 .min_w(0.0),
         )
         .child(
-            chico(hora(cuando), 400.0)
+            chico(hora(cuando, doce), 400.0)
                 .color(c.muted_foreground)
                 .shrink_by(0.0),
         );
@@ -150,7 +150,7 @@ impl TimelineHost for App {
         crate::acciones_ver::sesion_nueva(self, session, id)
     }
     fn step_error(&self, _: &Pal, paso: &Assistant) -> Option<El> {
-        error_del_proveedor(paso, self.tema())
+        error_del_proveedor(paso, self.doce(), self.tema())
     }
     fn reply_actions(&self, p: &Pal, session: &str, id: &str) -> Vec<El> {
         crate::acciones_ver::de_una_respuesta(self, p, session, id)

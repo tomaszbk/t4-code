@@ -1142,3 +1142,26 @@ mod en_vivo {
         assert_eq!(claves, [k]);
     }
 }
+
+#[test]
+fn se_pregunta_antes_solo_si_se_eligio() {
+    let mut rt = con_lista();
+    let k = de(&rt, "Notes");
+    let soltar = format!("soltar-{}", barra::clave(&k));
+    rt.update(|s, tx| s.preferir(|p| p.confirm_thread_unpin = true, tx));
+    clic(&mut rt, &soltar);
+    assert!(hay(&rt, "desfijar-dialogo") && pedidas(&rt).is_empty());
+    clic(&mut rt, "desfijar-no");
+    assert!(!hay(&rt, "desfijar-dialogo") && pedidas(&rt).is_empty());
+    clic(&mut rt, &soltar);
+    clic(&mut rt, "desfijar-si");
+    assert_eq!(pedidas(&rt), [Accion::Desfijar]);
+    // Borrar sin preguntar.
+    let mut rt = con_lista();
+    let k = de(&rt, "Approve the migration");
+    rt.update(|s, tx| s.preferir(|p| p.confirm_thread_delete = false, tx));
+    clic_derecho(&mut rt, &k);
+    elegir(&mut rt, "Delete…");
+    assert!(!hay(&rt, "borrar-dialogo"));
+    assert_eq!(pedidas(&rt), [Accion::Borrar]);
+}

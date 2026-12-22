@@ -37,8 +37,6 @@ fn xs(peso: f32) -> TextStyle {
     letra(12.0, 16.0, peso)
 }
 
-/// Todavía no se elige: las horas van con AM y PM.
-const DOCE: bool = true;
 const ALTO_GRAFICO: f32 = 224.0;
 /// `PLOT_TOP` sobre `VIEW_HEIGHT`: el lugar de la línea del máximo.
 const TECHO: f32 = ALTO_GRAFICO * 8.0 / 260.0;
@@ -1007,7 +1005,7 @@ fn grafico(s: &App, suma: &Merged, ventana: &Window, cargando: &Cargando, t: &Te
                 Color::BLACK.alpha(if t.oscuro { 0.5 } else { 0.12 }),
             )
             .child(
-                text(ventana.pointed(periodo, DOCE))
+                text(ventana.pointed(periodo, s.doce()))
                     .font(xs(400.0))
                     .color(c.muted_foreground)
                     .mb(4.0),
@@ -1028,7 +1026,7 @@ fn grafico(s: &App, suma: &Merged, ventana: &Window, cargando: &Cargando, t: &Te
         }
     });
     let pie = |i: usize| {
-        let dice = periodos.get(i).map(|p| ventana.period(*p, DOCE));
+        let dice = periodos.get(i).map(|p| ventana.period(*p, s.doce()));
         chico(dice.unwrap_or_default().to_uppercase())
     };
     col()
@@ -1403,7 +1401,14 @@ fn por_modelo(suma: &Merged, metrica: Metrica, cargando: &Cargando, m: Medidas, 
         .children(modelos.is_empty().then(|| sin_actividad(t)))
 }
 
-fn por_periodo(suma: &Merged, ventana: &Window, cargando: &Cargando, m: Medidas, t: &Tema) -> El {
+fn por_periodo(
+    s: &App,
+    suma: &Merged,
+    ventana: &Window,
+    cargando: &Cargando,
+    m: Medidas,
+    t: &Tema,
+) -> El {
     let c = &t.c;
     let agentes = activos(suma, cargando);
     let mut titulos: Vec<&str> = agentes.iter().map(|a| a.label()).collect();
@@ -1461,7 +1466,7 @@ fn por_periodo(suma: &Merged, ventana: &Window, cargando: &Cargando, m: Medidas,
             .hover_fill(c.muted.alpha(c.muted.a * 0.5))
             .border_sides([0.0, 0.0, 1.0, 0.0], c.border.alpha(c.border.a * 0.5))
             .child(
-                letras(ventana.row(*cuando, DOCE), t)
+                letras(ventana.row(*cuando, s.doce()), t)
                     .w(primera)
                     .pl(8.0)
                     .shrink_by(0.0),
@@ -1554,7 +1559,7 @@ fn consumo(s: &App, m: Medidas, t: &Tema) -> Vec<El> {
                     .child(tira("Usage breakdown", opciones, elegir, t)),
             )
             .child(match u.por_tiempo {
-                true => por_periodo(suma, ventana, &cargando, m, t),
+                true => por_periodo(s, suma, ventana, &cargando, m, t),
                 false => por_modelo(suma, u.metrica, &cargando, m, t),
             }),
     );
@@ -1618,14 +1623,21 @@ fn color_de_cuenta(a: &Account, t: &Tema) -> Color {
 }
 
 /// La barra de una cuenta: lo que queda, lo que se repone y por dónde se debería ir.
-fn dibujo_de_barra(queda: f32, vuelve: f32, ritmo: Option<f32>, color: Color, t: &Tema) -> El {
+fn dibujo_de_barra(
+    lleno: f32,
+    vuelve: f32,
+    usado: bool,
+    ritmo: Option<f32>,
+    color: Color,
+    t: &Tema,
+) -> El {
     let (vacio, fondo, marca) = (t.c.muted, t.c.background, t.c.foreground);
     el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .clip_rounded(6.0)
         .child(
             canvas_with(move |[ancho, alto], _| {
                 let mut f = Shape::new().rounded_rect([0.0, 0.0, ancho, alto], 6.0, vacio);
-                let lleno = ancho * queda;
+                let lleno = ancho * lleno;
                 if lleno > 0.0 {
                     f = f.rounded_rect(
                         [0.0, 0.0, lleno, alto],
@@ -1635,15 +1647,17 @@ fn dibujo_de_barra(queda: f32, vuelve: f32, ritmo: Option<f32>, color: Color, t:
                 }
                 if vuelve > 0.0 {
                     // Rayas a 45 grados cada 7 puntos, contadas desde donde empieza lo que falta.
-                    let desde = ancho * (1.0 - vuelve);
+                    let hasta = if usado { lleno } else { ancho };
+                    let desde = (hasta - ancho * vuelve).max(0.0);
                     let mut x = desde + 2.12 - alto;
-                    while x < ancho {
-                        // La raya va de (x, alto) a (x + alto, 0), sin salirse por la izquierda.
+                    while x < hasta {
+                        // La raya va de (x, alto) a (x + alto, 0), sin salirse de lo que vuelve.
                         let corta = (desde - x).max(0.0);
-                        if corta < alto {
+                        let sobra = (x + alto - hasta).max(0.0);
+                        if corta + sobra < alto {
                             let raya = Path::new()
                                 .move_to([x + corta, alto - corta])
-                                .line_to([x + alto, 0.0]);
+                                .line_to([x + alto - sobra, sobra]);
                             f = f.stroke_path(&raya, 1.0, LineCap::Round, color.alpha(0.2));
                         }
                         x += 7.0;
@@ -1693,10 +1707,14 @@ fn senala(e: El, a: &Account, cap: &PoolCap) -> El {
         .on_press(move |s: &mut App, _: &mut Tx| s.tocar_cuenta(&cuenta2, &tope2))
 }
 
-fn se_dice(a: &Account, m: &Member, ahora: i64) -> String {
+fn se_dice(s: &App, a: &Account, m: &Member, ahora: i64) -> String {
     let correo = a.email.as_deref().map(iniciales);
     let nombre = a.name.clone().or(correo).unwrap_or(a.title().into());
-    let mut dice = format!("{nombre}: {}% left", m.cap.remaining());
+    let mut dice = format!(
+        "{nombre}: {}% {}",
+        s.como_se_ve(m.cap.remaining()),
+        s.queda_o_va()
+    );
     if let Some(cuando) = m.cap.resets_in(ahora) {
         dice += &format!(", resets {cuando}");
     }
@@ -1716,7 +1734,7 @@ struct EnBarra<'a> {
     n: usize,
 }
 
-fn cuenta(b: &EnBarra, cap: &PoolCap, ahora: i64, t: &Tema) -> El {
+fn cuenta(s: &App, b: &EnBarra, cap: &PoolCap, ahora: i64, t: &Tema) -> El {
     let c = &t.c;
     let EnBarra { a, m, .. } = *b;
     let queda = m.cap.remaining();
@@ -1724,19 +1742,21 @@ fn cuenta(b: &EnBarra, cap: &PoolCap, ahora: i64, t: &Tema) -> El {
         true => (100.0 - queda as f32).min(m.refill as f32) / 100.0,
         false => 0.0,
     };
-    let ritmo = m.cap.even(ahora).map(|p| p as f32 / 100.0);
+    let ritmo = m.cap.even(ahora).map(|p| s.como_se_ve(p) as f32 / 100.0);
     let alto = if b.ancha { 32.0 } else { 20.0 };
     let clave = clave_de_cuenta(a, cap);
     let barra = dibujo_de_barra(
-        queda as f32 / 100.0,
+        s.como_se_ve(queda) as f32 / 100.0,
+        // Lo que vuelve se saca de lo gastado, o se suma a lo que queda.
         vuelve,
+        s.ajustes.pref.usage_limits_show_used,
         ritmo,
         color_de_cuenta(a, t),
         t,
     );
     let e = el()
         .key(clave)
-        .label(se_dice(a, m, ahora))
+        .label(se_dice(s, a, m, ahora))
         .grow(1.0)
         .flex_basis(0.0)
         .min_w(0.0)
@@ -1744,8 +1764,16 @@ fn cuenta(b: &EnBarra, cap: &PoolCap, ahora: i64, t: &Tema) -> El {
         .child(barra);
     let e = senala(e, a, cap);
     if !b.ancha {
+        // La marca del ritmo no le pasa por encima al número: si está en el medio, se corre.
+        let corrido = b.m.cap.even(ahora).map(|p| s.como_se_ve(p) - 50);
+        let [izquierda, derecha] = match corrido {
+            Some(0..=12) => [0.0, 18.0],
+            Some(-12..0) => [18.0, 0.0],
+            _ => [0.0, 0.0],
+        };
+        let centro = row().w_full().h_full().pl(izquierda).pr(derecha).center();
         return e.child(
-            row().w_full().h_full().center().child(
+            centro.child(
                 text(b.n.to_string())
                     .font(letra(10.0, 10.0, 600.0))
                     .color(c.foreground.alpha(0.8)),
@@ -1780,7 +1808,7 @@ fn cuenta(b: &EnBarra, cap: &PoolCap, ahora: i64, t: &Tema) -> El {
             .min_w(0.0)
             .child(nombre_de(a, t))
             .child(
-                text(format!("{queda}%"))
+                text(format!("{}%", s.como_se_ve(queda)))
                     .font(xs(600.0))
                     .color(c.foreground)
                     .shrink_by(0.0),
@@ -1800,7 +1828,7 @@ fn cuenta(b: &EnBarra, cap: &PoolCap, ahora: i64, t: &Tema) -> El {
 }
 
 /// Con la barra angosta, los números van abajo.
-fn renglon_de_cuenta(b: &EnBarra, cap: &PoolCap, ahora: i64, t: &Tema) -> El {
+fn renglon_de_cuenta(s: &App, b: &EnBarra, cap: &PoolCap, ahora: i64, t: &Tema) -> El {
     let c = &t.c;
     let cuadro = row()
         .size(16.0, 16.0)
@@ -1815,7 +1843,7 @@ fn renglon_de_cuenta(b: &EnBarra, cap: &PoolCap, ahora: i64, t: &Tema) -> El {
         );
     let e = row()
         .key(format!("{}-renglon", clave_de_cuenta(b.a, cap)))
-        .label(se_dice(b.a, b.m, ahora))
+        .label(se_dice(s, b.a, b.m, ahora))
         .w_full()
         .h(24.0)
         .px(6.0)
@@ -1826,7 +1854,7 @@ fn renglon_de_cuenta(b: &EnBarra, cap: &PoolCap, ahora: i64, t: &Tema) -> El {
         .child(cuadro)
         .child(nombre_de(b.a, t))
         .child(
-            text(format!("{}%", b.m.cap.remaining()))
+            text(format!("{}%", s.como_se_ve(b.m.cap.remaining())))
                 .font(xs(600.0))
                 .color(c.foreground)
                 .shrink_by(0.0),
@@ -1883,7 +1911,7 @@ fn tarjeta(s: &App, pool: &Pool, cap: &PoolCap, m: Medidas, t: &Tema) -> El {
                 .gap(8.0)
                 .items_baseline()
                 .child(
-                    text(format!("{}%", cap.remaining))
+                    text(format!("{}%", s.como_se_ve(cap.remaining)))
                         .key(format!("uso-queda-{cual}"))
                         .font(letra(30.0, 36.0, 600.0))
                         .color(c.foreground),
@@ -1892,7 +1920,7 @@ fn tarjeta(s: &App, pool: &Pool, cap: &PoolCap, m: Medidas, t: &Tema) -> El {
                     row()
                         .gap(8.0)
                         .center_y()
-                        .child(gris("left", t))
+                        .child(gris(s.queda_o_va(), t))
                         .children(cap.pace.map(|p| ritmo(p, format!("uso-ritmo-{cual}"), t))),
                 ),
         )
@@ -1920,7 +1948,7 @@ fn tarjeta(s: &App, pool: &Pool, cap: &PoolCap, m: Medidas, t: &Tema) -> El {
         if vistas.peek().is_some_and(|b| b.n == n + 1)
             && let Some(b) = vistas.next()
         {
-            return cuenta(b, cap, ahora, t);
+            return cuenta(s, b, cap, ahora, t);
         }
         // Su lugar queda vacío, o dice que el gasto extra está en cero.
         let hueco = row()
@@ -1946,7 +1974,7 @@ fn tarjeta(s: &App, pool: &Pool, cap: &PoolCap, m: Medidas, t: &Tema) -> El {
         .shrink_by(0.0)
         .child(row().w_full().gap(4.0).children(barras.collect::<Vec<_>>()))
         .children((!ancha).then_some(()).into_iter().flat_map(|()| {
-            let una = |b| renglon_de_cuenta(b, cap, ahora, t);
+            let una = |b| renglon_de_cuenta(s, b, cap, ahora, t);
             con_datos.iter().map(una).collect::<Vec<_>>()
         }));
     let caja = match m.medio {
@@ -2198,20 +2226,25 @@ fn detalle(s: &App, t: &Tema) -> Option<El> {
     let quien: Vec<El> = quien.collect();
     let vuelve = cap.resets.iter().find(|r| r.account == n);
     let vuelve = vuelve.filter(|r| r.restores > 0);
+    let usado = s.ajustes.pref.usage_limits_show_used;
     let datos = bloque()
-        .child(fila("Left", format!("{}%", m.cap.remaining())))
+        .child(fila(
+            if usado { "Used" } else { "Left" },
+            format!("{}%", s.como_se_ve(m.cap.remaining())),
+        ))
         .children(m.cap.resets_at.map(|cuando| {
-            let mut dice = usage::upcoming(cuando, ahora, DOCE);
+            let mut dice = usage::upcoming(cuando, ahora, s.doce());
             if let Some(falta) = m.cap.resets_in(ahora) {
                 dice += &format!(" · {falta}");
             }
             fila("Resets", dice)
         }))
-        .children(
-            m.cap
-                .even(ahora)
-                .map(|p| fila("Even pace", format!("{p}% left by now"))),
-        )
+        .children(m.cap.even(ahora).map(|p| {
+            fila(
+                "Even pace",
+                format!("{}% {} by now", s.como_se_ve(p), s.queda_o_va()),
+            )
+        }))
         .children(vuelve.map(|r| fila("Restores", format!("+{}% of pool", r.restores))));
     let canjes = a.choices(ahora);
     let ocupado = s.uso.canjeando.contains(&a.key);

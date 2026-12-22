@@ -14,6 +14,7 @@ use session_view::detail::Detail;
 use t3_state::sidebar::{Connection, Sidebar, ThreadKey};
 use t3_state::{Link, Phase};
 
+use crate::ajustes::{self, Ajustes};
 use crate::almacen::{Almacen, INTERFAZ, Interfaz};
 use crate::avisos::Avisos;
 use crate::barra::{self, ANCHOS, Barra, Fila};
@@ -78,6 +79,7 @@ pub struct App {
     pub term: Terminales,
     pub devices: Devices,
     pub uso: Uso,
+    pub ajustes: Ajustes,
     pub avisos: Avisos,
     /// Lo que se le hace a un hilo desde la barra.
     pub acciones: Acciones,
@@ -148,6 +150,7 @@ impl App {
             term: Terminales::default(),
             devices: Devices::default(),
             uso: Uso::default(),
+            ajustes: Ajustes::default(),
             avisos: Avisos::default(),
             acciones: Acciones::default(),
             historial: Historial::default(),
@@ -190,6 +193,8 @@ impl App {
         self.detalles.programa = i.programa;
         self.term.recordar(i.alto_terminal, i.con_terminal);
         self.uso.recordar(&i.uso);
+        self.ajustes.pref = i.ajustes;
+        self.mirar_reloj_del_sistema();
         self.avisar = Some(avisar.clone());
         opencode_code_view::register_syntax_waker(avisar.clone());
         self.guarda_interfaz = Some(Escritor::nuevo(&almacen, INTERFAZ)?);
@@ -502,6 +507,7 @@ impl App {
             alto_terminal: Some(self.term.alto),
             con_terminal: self.term.abiertos(),
             uso: self.uso.guardado(),
+            ajustes: self.ajustes.pref.clone(),
         });
     }
 
@@ -691,6 +697,9 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if let Some(tomada) = barra_acciones::tecla(s, ev, tx) {
         return tomada;
     }
+    if let Some(tomada) = ajustes::tecla(s, ev, tx) {
+        return tomada;
+    }
     if let Some(tomada) = uso::tecla(s, ev, tx) {
         return tomada;
     }
@@ -772,7 +781,8 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 
 pub fn ver(s: &App, cx: &mut Cx<App>) -> El {
     session_view::scroller::set_device_scale(cx.env().scale);
-    s.oscuro.set(s.forzado.unwrap_or_else(|| cx.system_dark()));
+    s.oscuro
+        .set(s.tema_elegido().unwrap_or_else(|| cx.system_dark()));
     let t = s.tema();
     cx.help_look(crate::tema::globo(t));
     s.alto_ventana.set(Some(cx.window_height()));
@@ -816,6 +826,7 @@ fn raiz(s: &App, l: El, cx: &mut Cx<App>) -> El {
         .children(crate::filtro_ver::flotante(s))
         .children(crate::devices_ver::flotantes(s))
         .children(crate::uso_ver::flotante(s))
+        .children(crate::ajustes_ver::flotante(s))
         .children(crate::barra_acciones_ver::flotantes(s))
         .children(crate::terminales_ver::flotantes(s, cx))
         .children(crate::avisos_ver::ver(s))

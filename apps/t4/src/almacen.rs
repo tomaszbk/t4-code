@@ -56,6 +56,8 @@ pub struct Interfaz {
     pub con_terminal: Vec<String>,
     /// Cómo se dejó Usage.
     pub uso: crate::uso::Guardado,
+    /// Lo que se eligió en Settings.
+    pub ajustes: crate::ajustes::Preferencias,
 }
 
 #[derive(Clone)]

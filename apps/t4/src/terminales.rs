@@ -436,12 +436,15 @@ impl App {
     }
 
     /// Cerrarla termina lo que esté corriendo: antes se pregunta.
-    pub fn pedir_cerrar_terminal(&mut self, id: Option<String>) {
+    pub fn pedir_cerrar_terminal(&mut self, id: Option<String>, tx: &mut Tx) {
         let Some((key, c)) = self.cajon_abierto() else {
             return;
         };
         if let Some(id) = id.or_else(|| c.activa.clone()) {
             self.term.cerrar = Some((key.clone(), id));
+            if !self.ajustes.pref.confirm_terminal_close {
+                self.responder_cerrar_terminal(true, tx);
+            }
         }
     }
 
@@ -717,7 +720,7 @@ pub fn tecla_en_la_terminal(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> Terminal
         ('n', false) => {
             s.nueva_terminal(tx);
         }
-        ('w', false) => s.pedir_cerrar_terminal(None),
+        ('w', false) => s.pedir_cerrar_terminal(None, tx),
         ('[' | '{', true) => s.recorrer_terminales(-1, tx),
         (']' | '}', true) => s.recorrer_terminales(1, tx),
         // El programa vuelve a dibujar su pantalla limpia.

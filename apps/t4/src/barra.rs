@@ -16,7 +16,7 @@ use crate::barra_acciones_ver::Extra;
 use crate::filtro::{De, dejar};
 use crate::formato::{self, una_linea};
 use crate::iconos as i;
-use crate::tema::{Tema, chico, letra, sm};
+use crate::tema::{Tema, Tokens, chico, letra, sm};
 
 pub const ANCHO: f32 = 256.0;
 pub const ANCHOS: std::ops::RangeInclusive<f32> = 208.0..=480.0;
@@ -979,6 +979,29 @@ pub fn boton_de_arriba(
     boton_con(id, icon(dibujo, 16.0).color(color), dice, t)
 }
 
+/// Los del pie de la barra (`SidebarUtilityItem`).
+fn de_abajo(
+    id: &'static str,
+    dibujo: &'static Icon,
+    dice: &'static str,
+    teclas: &str,
+    c: &Tokens<Color>,
+) -> El {
+    el().key(id)
+        .role("button")
+        .label(dice)
+        .help(match teclas {
+            "" => dice.to_owned(),
+            _ => format!("{dice} ({teclas})"),
+        })
+        .size(32.0, 32.0)
+        .radius(8.0)
+        .center()
+        .cursor(Cursor::Pointer)
+        .hover_fill(c.row_hover)
+        .child(icon(dibujo, 16.0).color(c.sidebar_icon))
+}
+
 /// El mismo, con otra cosa adentro.
 pub fn boton_con(id: impl Into<String>, adentro: El, dice: impl Into<String>, t: &Tema) -> El {
     let dice = dice.into();
@@ -1191,39 +1214,18 @@ pub fn ver(s: &App, luces: f32) -> El {
         .px(8.0)
         .center_y()
         .gap(2.0)
+        .child(
+            de_abajo("ajustes", &i::ENGRANAJE, "Settings", "⌘,", c)
+                .on_press(|s: &mut App, tx: &mut Tx| s.abrir_ajustes(true, tx)),
+        )
         .child({
-            let b = row()
-                .key("abrir-devices")
-                .role("button")
-                .label("Devices")
-                .h(32.0)
-                .px(8.0)
-                .gap(8.0)
-                .radius(8.0)
-                .center_y()
-                .cursor(Cursor::Pointer)
-                .hover_fill(c.row_hover)
-                .on_press(move |s: &mut App, tx: &mut Tx| s.abrir_devices(!abierta, tx))
-                .child(icon(&i::EQUIPOS, 16.0).color(c.sidebar_icon))
-                .child(text("Devices").font(sm(400.0)).color(c.sidebar_foreground));
+            let b = de_abajo("abrir-devices", &i::EQUIPOS, "Devices", "", c)
+                .on_press(move |s: &mut App, tx: &mut Tx| s.abrir_devices(!abierta, tx));
             if abierta { b.fill(c.row_active) } else { b }
         })
         .child(
-            row()
-                .key("uso")
-                .role("button")
-                .label("Usage")
-                .help("Usage (⌘U)")
-                .h(32.0)
-                .px(8.0)
-                .gap(8.0)
-                .radius(8.0)
-                .center_y()
-                .cursor(Cursor::Pointer)
-                .hover_fill(c.row_hover)
-                .on_press(|s: &mut App, tx: &mut Tx| s.abrir_uso(true, tx))
-                .child(icon(&i::CONSUMO, 16.0).color(c.sidebar_icon))
-                .child(text("Usage").font(sm(400.0)).color(c.sidebar_foreground)),
+            de_abajo("uso", &i::CONSUMO, "Usage", "⌘U", c)
+                .on_press(|s: &mut App, tx: &mut Tx| s.abrir_uso(true, tx)),
         )
         .children(crate::barra_acciones_ver::deshacer(s, t));
     let tirador = el()

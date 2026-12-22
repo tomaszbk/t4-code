@@ -265,7 +265,13 @@ fn boton_principal(s: &App, traba: Option<&Traba>, t: &Tema) -> El {
     match que {
         Boton::Enviar => enviar("Submit message", &i::FLECHA, 14.0),
         Boton::ALaCola => enviar("Queue message", &i::A_LA_COLA, 16.0),
-        Boton::Redirigir => enviar("Steer message. ⌘-click or ⌘↵ to queue", &i::REDIRIGIR, 16.0),
+        Boton::Redirigir => {
+            let dice = match s.enter_baja() {
+                true => "Steer message. ⌘-click or ⇧⌘↵ to queue",
+                false => "Steer message. ⌘-click or ⌘↵ to queue",
+            };
+            enviar(dice, &i::REDIRIGIR, 16.0)
+        }
         Boton::GuardarEdicion => enviar("Update queued message", &i::TILDE, 16.0),
         Boton::Guardando => apagado(redondo_de(
             c.muted_foreground,
@@ -374,49 +380,49 @@ fn solo_lectura(t: &Tema) -> El {
 fn caja(s: &App, traba: Option<&Traba>, t: &Tema) -> El {
     let c = &t.c;
     let e = s.escrito();
+    let escribir = text_input(&e.texto, letra(14.0, 22.75, 400.0))
+        .key(ESCRIBIR)
+        .label("Message")
+        .placeholder(
+            match (e.edicion.is_some(), s.aprobacion_abierta()) {
+                (true, _) => "Edit the queued message",
+                (_, Some(a)) if a.takes_feedback => "Send feedback to decline this request",
+                (_, Some(_)) => "Send a message to decline and redirect the agent",
+                _ => "Ask anything. @ files, $ skills, / commands",
+            },
+            c.muted_foreground,
+        )
+        .color(c.foreground)
+        .caret(c.foreground, c.primary.alpha(0.35))
+        .no_focus_ring()
+        .w_full()
+        .min_h(ALTO_MINIMO)
+        .on_edit(|s: &mut App| &mut s.escrito_mut().texto)
+        .pill_style(nombrar_ver::ficha(t))
+        .pill_copy_text(|id| Some(id.to_owned()))
+        .on_input_change(|s: &mut App, tx: &mut Tx| {
+            s.escribio();
+            s.poner_menciones(true, tx);
+        })
+        .on_input_press(|_: &mut App, _, tx: &mut Tx| {
+            // El cursor se mueve recién después: el menú se fija entonces.
+            tx.request_poll();
+            false
+        })
+        .on_input_key(|s: &mut App, ev, tx| s.tecla_al_escribir(ev, tx))
+        .on_input_paste(|s: &mut App, que, _: &mut Tx| s.pegar(que))
+        .return_inserts_newline(s.enter_baja())
+        .on_submit(|s: &mut App, tx: &mut Tx| {
+            if !tx.key_repeat() {
+                s.accion_principal(false, true, tx);
+            }
+        });
     let campo = col()
         .key("escribir-rollo")
         .w_full()
         .max_h(ALTO_MAXIMO)
         .scroll(ScrollSpec::default())
-        .child(
-            text_input(&e.texto, letra(14.0, 22.75, 400.0))
-                .key(ESCRIBIR)
-                .label("Message")
-                .placeholder(
-                    match (e.edicion.is_some(), s.aprobacion_abierta()) {
-                        (true, _) => "Edit the queued message",
-                        (_, Some(a)) if a.takes_feedback => "Send feedback to decline this request",
-                        (_, Some(_)) => "Send a message to decline and redirect the agent",
-                        _ => "Ask anything. @ files, $ skills, / commands",
-                    },
-                    c.muted_foreground,
-                )
-                .color(c.foreground)
-                .caret(c.foreground, c.primary.alpha(0.35))
-                .no_focus_ring()
-                .w_full()
-                .min_h(ALTO_MINIMO)
-                .on_edit(|s: &mut App| &mut s.escrito_mut().texto)
-                .pill_style(nombrar_ver::ficha(t))
-                .pill_copy_text(|id| Some(id.to_owned()))
-                .on_input_change(|s: &mut App, tx: &mut Tx| {
-                    s.escribio();
-                    s.poner_menciones(true, tx);
-                })
-                .on_input_press(|_: &mut App, _, tx: &mut Tx| {
-                    // El cursor se mueve recién después: el menú se fija entonces.
-                    tx.request_poll();
-                    false
-                })
-                .on_input_key(|s: &mut App, ev, tx| s.tecla_al_escribir(ev, tx))
-                .on_input_paste(|s: &mut App, que, _: &mut Tx| s.pegar(que))
-                .on_submit(|s: &mut App, tx: &mut Tx| {
-                    if !tx.key_repeat() {
-                        s.accion_principal(false, true, tx);
-                    }
-                }),
-        );
+        .child(escribir);
     let pie = row()
         .w_full()
         .h(32.0)

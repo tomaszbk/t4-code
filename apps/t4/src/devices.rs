@@ -397,6 +397,12 @@ impl App {
     /// Arma la barra con los servidores que haya. La lista anterior guarda su copia al soltarse, y
     /// la nueva arranca de ahí: lo que ya se veía no desaparece.
     pub fn abrir_lista(&mut self) -> io::Result<()> {
+        self.leer_lista()?;
+        self.aplicar_ajustes();
+        Ok(())
+    }
+
+    fn leer_lista(&mut self) -> io::Result<()> {
         self.lista = None;
         let servidores: Vec<DeLista> = self
             .servidores

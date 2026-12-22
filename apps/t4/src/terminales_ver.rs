@@ -55,7 +55,7 @@ fn acciones() -> [(&'static str, &'static Icon, &'static str, Hace); 3] {
             "terminal-cerrar",
             &i::BORRAR,
             "Close Terminal (⌘W)",
-            |s, _| s.pedir_cerrar_terminal(None),
+            |s, tx| s.pedir_cerrar_terminal(None, tx),
         ),
         (
             "terminal-esconder",
@@ -123,7 +123,7 @@ fn fila(s: &App, key: &ThreadKey, id: &str, activa: bool, t: &Tema) -> El {
         .center()
         .fill(c.background)
         .group_opacity(0.0, 1.0)
-        .on_press(move |s: &mut App, _: &mut Tx| s.pedir_cerrar_terminal(Some(cierra.clone())))
+        .on_press(move |s: &mut App, tx: &mut Tx| s.pedir_cerrar_terminal(Some(cierra.clone()), tx))
         .child(icon(&i::CERRAR, 12.0).color(c.muted_foreground));
     row()
         .key(format!("terminal-{id}"))

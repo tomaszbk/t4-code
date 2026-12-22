@@ -1308,6 +1308,12 @@ impl App {
     }
 
     /// El botón redondo, la tecla de enviar, y ⌘ con cualquiera de los dos (`alterno`).
+    /// Con lo elegido y lo escrito, Enter solo baja de renglón.
+    pub fn enter_baja(&self) -> bool {
+        let envio = self.ajustes.pref.send_shortcut;
+        envio.pide_cmd(&self.escrito().texto.text)
+    }
+
     pub fn accion_principal(&mut self, alterno: bool, tecla: bool, tx: &mut Tx) {
         let Some(key) = self.clave_activa() else {
             return;
@@ -1728,7 +1734,8 @@ impl App {
         match ev.key {
             Key::Enter if ev.mods.cmd => {
                 if !tx.key_repeat() {
-                    self.accion_principal(true, true, tx);
+                    // Si Enter solo no manda, ⌘↵ es mandar y ⇧⌘↵ lo otro.
+                    self.accion_principal(!self.enter_baja() || ev.mods.shift, true, tx);
                 }
                 true
             }

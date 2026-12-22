@@ -596,3 +596,55 @@ fn boton_de(rt: &Banco) -> Boton {
     let s = rt.state();
     s.comp.boton(s.activo.as_ref().unwrap(), s.reloj, false)
 }
+
+#[test]
+fn enter_manda_o_baja_de_renglon_segun_lo_elegido() {
+    use crate::ajustes::Envio;
+    let cmd = Mods {
+        cmd: true,
+        ..Mods::default()
+    };
+    let mut rt = abierta(hilo(&[]));
+    rt.update(|s, tx| s.preferir(|p| p.send_shortcut = Envio::ModEnter, tx));
+    escribir(&mut rt, "hola");
+    tecla(&mut rt, Key::Enter);
+    escribir(&mut rt, "chau");
+    assert_eq!(escrito(&rt), "hola\nchau");
+    assert!(pedido(&rt).is_empty());
+    con(&mut rt, Key::Enter, cmd);
+    let (p, _) = mandado(&rt);
+    assert_eq!(p.saved().unwrap()["text"], "hola\nchau");
+    // Solo con varios renglones.
+    let mut rt = abierta(hilo(&[]));
+    rt.update(|s, tx| s.preferir(|p| p.send_shortcut = Envio::ModEnterMultiline, tx));
+    escribir(&mut rt, "uno");
+    tecla(&mut rt, Key::Enter);
+    assert_eq!(mandado(&rt).0.saved().unwrap()["text"], "uno");
+    escribir(&mut rt, "dos\ntres");
+    tecla(&mut rt, Key::Enter);
+    assert_eq!(escrito(&rt), "dos\ntres\n");
+}
+
+#[test]
+fn con_cmd_enter_para_mandar_lo_otro_lleva_shift() {
+    use crate::ajustes::Envio;
+    let mut rt = abierta(hilo(&[("r1", "running", "uno")]));
+    let normal = {
+        escribir(&mut rt, "normal");
+        tecla(&mut rt, Key::Enter);
+        mandado(&rt).0.saved().unwrap()["deliveryIntent"].clone()
+    };
+    let mut rt = abierta(hilo(&[("r1", "running", "uno")]));
+    rt.update(|s, tx| s.preferir(|p| p.send_shortcut = Envio::ModEnter, tx));
+    let mods = |shift| Mods {
+        cmd: true,
+        shift,
+        ..Mods::default()
+    };
+    escribir(&mut rt, "con cmd");
+    con(&mut rt, Key::Enter, mods(false));
+    assert_eq!(mandado(&rt).0.saved().unwrap()["deliveryIntent"], normal);
+    escribir(&mut rt, "con shift");
+    con(&mut rt, Key::Enter, mods(true));
+    assert_ne!(mandado(&rt).0.saved().unwrap()["deliveryIntent"], normal);
+}

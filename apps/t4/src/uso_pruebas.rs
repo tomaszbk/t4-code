@@ -329,3 +329,33 @@ fn uso_en_vivo_lee_actualiza_y_canjea() {
     });
     assert!(total(&rt) < antes);
 }
+
+#[test]
+fn se_puede_ver_lo_gastado_en_vez_de_lo_que_queda() {
+    let mut rt = con_uso(Some("allowed"));
+    let ve = |rt: &Banco| (rt.state().como_se_ve(38), rt.state().queda_o_va());
+    assert_eq!(ve(&rt), (38, "left"));
+    rt.update(|s, tx| s.preferir(|p| p.usage_limits_show_used = true, tx));
+    cuadros(&mut rt, 3);
+    assert_eq!(ve(&rt), (62, "used"));
+    let barra = cuenta(&rt);
+    assert!(hay(&rt, &barra));
+}
+
+#[test]
+fn si_al_actualizar_falla_se_avisa_y_queda_lo_de_antes() {
+    let mut rt = con_uso(Some("allowed"));
+    let antes = total(&rt);
+    let por = "This environment could not report usage.";
+    assert_eq!(rt.state().falla_de_uso("e"), None);
+    rt.update(|s, tx| {
+        s.uso.que_falle("e", por);
+        tx.request_poll();
+    });
+    cuadros(&mut rt, 3);
+    assert_eq!(rt.state().falla_de_uso("e"), Some(por));
+    assert_eq!(total(&rt), antes);
+    // Al llegar otra lectura el aviso se va.
+    rt.update(|s, _| leer(s, false));
+    assert_eq!(rt.state().falla_de_uso("e"), None);
+}

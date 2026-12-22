@@ -659,6 +659,8 @@ pub struct Acciones {
     pub carteles: Vec<Cartel>,
     /// Lo que se está por borrar.
     pub borrar: Option<Borrar>,
+    /// El que se está por soltar, si se eligió que se pregunte.
+    pub desfijar: Option<ThreadKey>,
     /// Los hilos a los que se les pidió otro título, y el pedido anterior.
     retitulos: HashMap<ThreadKey, Option<Arc<str>>>,
     archivado: Option<Archivado>,
@@ -811,7 +813,10 @@ impl App {
         let ajustes = self.comp.ajustes(entorno);
         let hay = ajustes.is_some();
         let ajustes = ajustes.unwrap_or_default();
-        (snooze::presets(&ajustes, self.ahora_ms(), false), !hay)
+        (
+            snooze::presets(&ajustes, self.ahora_ms(), self.doce()),
+            !hay,
+        )
     }
 
     /// Abre el menú de una fila. `desde` es dónde se hizo clic; sin eso, lo abrió el teclado.
@@ -985,9 +990,9 @@ impl App {
             Hace::Pausas | Hace::Copias => {}
             Hace::Copiar(que) => self.copiar_de(&key, que, tx),
             Hace::HiloAca => self.hilo_nuevo_aca(tx),
-            Hace::Borrar => self.preguntar_borrar(&key),
+            Hace::Borrar => self.preguntar_borrar(&key, tx),
             Hace::Renombrar if de_titulo => self.renombrar_arriba(tx),
-            Hace::Pedir(a) => self.hacer_con(&key, a),
+            Hace::Pedir(a) => self.pedir_con(&key, a),
             Hace::Renombrar => self.renombrar(&key, tx),
             Hace::Enterado => self.darse_por_enterado(&key),
             Hace::Preajuste(p) => match snooze::pick(&p, self.ahora_ms()) {
@@ -1040,7 +1045,7 @@ impl App {
             && !self.comp.solo_mira(&r.key.environment)
         {
             let [fijar, cerrar] = estado(&r);
-            self.hacer_con(&r.key, if n == 0 { fijar } else { cerrar });
+            self.pedir_con(&r.key, if n == 0 { fijar } else { cerrar });
         }
         true
     }

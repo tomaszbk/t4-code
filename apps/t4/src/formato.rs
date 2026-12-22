@@ -19,11 +19,48 @@ pub fn hace_tanto(ahora: i64, cuando: i64) -> String {
     }
 }
 
-/// La hora del reloj de esta PC: `3:45 PM`.
-pub fn hora(ms: i64) -> String {
+/// La hora del reloj de esta PC: `3:45 PM` o `15:45`.
+pub fn hora(ms: i64, doce: bool) -> String {
     let cuando = jiff::Timestamp::from_millisecond(ms).unwrap_or_default();
     let aca = cuando.to_zoned(jiff::tz::TimeZone::system());
-    aca.strftime("%-I:%M %p").to_string()
+    aca.strftime(if doce { "%-I:%M %p" } else { "%H:%M" })
+        .to_string()
+}
+
+/// macOS muestra las horas con AM y PM: lo dice el formato que arma para la región y lo que la
+/// persona haya elegido en System Settings.
+#[cfg(target_os = "macos")]
+pub fn doce_en_el_sistema() -> bool {
+    use core_foundation::base::TCFType;
+    use core_foundation::string::CFString;
+    use core_foundation_sys::{date_formatter, locale};
+
+    let plantilla = CFString::from_static_string("j");
+    // SAFETY: son llamadas de CoreFoundation sin estado. Las dos primeras devuelven objetos propios
+    // (o nada), que los envoltorios sueltan una sola vez.
+    let formato = unsafe {
+        let region = locale::CFLocaleCopyCurrent();
+        if region.is_null() {
+            return true;
+        }
+        let formato = date_formatter::CFDateFormatterCreateDateFormatFromTemplate(
+            std::ptr::null(),
+            plantilla.as_concrete_TypeRef(),
+            0,
+            region,
+        );
+        core_foundation_sys::base::CFRelease(region.cast());
+        if formato.is_null() {
+            return true;
+        }
+        CFString::wrap_under_create_rule(formato)
+    };
+    formato.to_string().contains(['a', 'b', 'B'])
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn doce_en_el_sistema() -> bool {
+    true
 }
 
 /// `formatWorkingDurationLabel` de `state/models.ts`.

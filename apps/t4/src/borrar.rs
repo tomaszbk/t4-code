@@ -35,7 +35,7 @@ pub struct Borrar {
 }
 
 impl App {
-    pub fn preguntar_borrar(&mut self, key: &ThreadKey) {
+    pub fn preguntar_borrar(&mut self, key: &ThreadKey, tx: &mut Tx) {
         let Some(r) = self.barra.fila_de(key) else {
             return;
         };
@@ -48,6 +48,9 @@ impl App {
             paso: Paso::Confirmar,
             con_copia: false,
         });
+        if !self.ajustes.pref.confirm_thread_delete {
+            self.responder_borrar(true, tx);
+        }
     }
 
     fn responder_borrar(&mut self, si: bool, tx: &mut Tx) {
@@ -142,6 +145,24 @@ pub fn dialogo(s: &App, t: &Tema) -> Option<El> {
         titulo,
         detalle,
         App::responder_borrar,
+        t,
+    ))
+}
+
+/// La pregunta antes de soltar un hilo fijado, si se la pidió en Settings.
+pub fn al_desfijar(s: &App, t: &Tema) -> Option<El> {
+    let key = s.acciones.desfijar.as_ref()?;
+    let titulo = s.barra.fila_de(key).map_or("this thread", |r| &r.title);
+    Some(confirmacion(
+        [
+            "desfijar-velo",
+            "desfijar-dialogo",
+            "desfijar-no",
+            "desfijar-si",
+        ],
+        format!("Unpin thread \"{titulo}\"?"),
+        "This will move the thread out of your pinned section.".into(),
+        App::responder_desfijar,
         t,
     ))
 }

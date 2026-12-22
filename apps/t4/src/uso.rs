@@ -214,6 +214,13 @@ impl Default for Uso {
 }
 
 impl Uso {
+    /// Como si el servidor no hubiera contestado el último pedido.
+    #[cfg(test)]
+    pub fn que_falle(&self, id: &str, por: &str) {
+        let carta = Carta::Uso(id.into(), self.turno, Vuelta::Falla(por.into()));
+        self.buzon.lock().unwrap().push(carta);
+    }
+
     pub fn recordar(&mut self, de: &Guardado) {
         let metrica = Metrica::TODAS.into_iter().find(|m| m.id() == de.metrica);
         self.metrica = metrica.unwrap_or_default();
@@ -525,8 +532,9 @@ impl App {
     /// Por qué un servidor no contó lo suyo.
     pub fn falla_de_uso(&self, id: &str) -> Option<&str> {
         let lectura = self.uso.lecturas.get(id);
-        if lectura.is_some_and(|l| l.resumen.is_some()) {
-            return None;
+        // Con algo leído se ve eso, aunque la última vez no haya contestado: se avisa y nada más.
+        if let Some(l) = lectura.filter(|l| l.resumen.is_some()) {
+            return l.falla.as_deref();
         }
         let mut e = self.barra.lado.environments.iter();
         match e.find(|e| *e.id == *id).map(|e| &e.link) {
@@ -646,9 +654,7 @@ impl App {
                     _ if !al_dia => return,
                     Vuelta::Falla(por) => {
                         // Lo que se había leído sigue sirviendo.
-                        if lectura.resumen.is_none() {
-                            lectura.falla = Some(por);
-                        }
+                        lectura.falla = Some(por);
                         lectura.esperando = false;
                         true
                     }

@@ -1304,7 +1304,7 @@ fn menu_de_alcance(s: &App, costado: Option<Costado>, t: &Tema) -> Vec<El> {
                 let o = Opcion {
                     clave: format!("alcance-turno-{}", turno.number),
                     dice: format!("Turn {}", turno.number),
-                    detalle: milis(&turno.at).map(formato::hora),
+                    detalle: milis(&turno.at).map(|ms| formato::hora(ms, s.doce())),
                     elegida,
                 };
                 renglon(o, t)

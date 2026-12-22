@@ -12,6 +12,10 @@ mod acciones;
 mod acciones_ver;
 mod adjuntos;
 mod adjuntos_ver;
+mod ajustes;
+#[cfg(test)]
+mod ajustes_pruebas;
+mod ajustes_ver;
 mod almacen;
 mod app;
 mod archivos;
@@ -115,6 +119,12 @@ mod uso;
 #[cfg(test)]
 mod uso_pruebas;
 mod uso_ver;
+
+/// La versión de la app: la del paquete, o la que se le puso al armarla.
+pub const VERSION: &str = match option_env!("T4_VERSION") {
+    Some(v) => v,
+    None => env!("CARGO_PKG_VERSION"),
+};
 
 use std::process::ExitCode;
 

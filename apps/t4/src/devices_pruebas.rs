@@ -214,6 +214,20 @@ fn el_aviso_va_a_donde_hace_falta_y_su_clic_abre_el_hilo() {
         (s.mandados.len(), s.mandados[0].titulo),
         (1, "Approval needed")
     );
+    assert!(s.sonidos.is_empty());
+    // Con sonido y nada más: suena, y no aparece nada.
+    use crate::ajustes::Avisar;
+    rt.update(|s, tx| s.preferir(|p| p.notification_mode = Avisar::Sound, tx));
+    pasa(&mut rt, false);
+    pasa(&mut rt, true);
+    let s = &rt.state().avisos;
+    assert_eq!((s.mandados.len(), &s.sonidos[..]), (1, &[Clase::Pide][..]));
+    // Apagados: nada.
+    rt.update(|s, tx| s.preferir(|p| p.notification_mode = Avisar::Off, tx));
+    pasa(&mut rt, false);
+    pasa(&mut rt, true);
+    let s = &rt.state().avisos;
+    assert_eq!((s.mandados.len(), s.sonidos.len()), (1, 1));
 }
 
 #[test]

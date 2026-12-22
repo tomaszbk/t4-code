@@ -19,6 +19,7 @@ use rune::{Tx, WakeKey, Waker};
 use t3_state::shell::alert::{Alert, Alerts};
 use t3_state::sidebar::{Status, ThreadKey};
 
+use crate::ajustes::{Avisar, Preferencias};
 use crate::app::App;
 
 /// Un turno que contesta a algo de fondo puede tener otro pegado: se espera a ver si sigue
@@ -184,13 +185,35 @@ pub enum Donde {
     Sistema,
 }
 
-/// `present`: a quien ya está mirando el hilo no se le avisa.
-fn donde(al_frente: bool, a_la_vista: bool) -> Donde {
+/// `present`: a quien ya está mirando el hilo no se le avisa, y nada sale por donde se apagó.
+fn donde(al_frente: bool, a_la_vista: bool, clase: Clase, p: &Preferencias) -> Donde {
     match (al_frente, a_la_vista) {
-        (true, true) => Donde::Nada,
-        (true, false) => Donde::EnLaApp,
-        (false, _) => Donde::Sistema,
+        (true, false) if p.in_app_notifications_enabled => Donde::EnLaApp,
+        (false, _) if modo(clase, p).avisa() => Donde::Sistema,
+        _ => Donde::Nada,
     }
+}
+
+/// "Only when a thread needs you" calla los finales, salvo adentro de la app.
+fn modo(clase: Clase, p: &Preferencias) -> Avisar {
+    match clase {
+        Clase::Termino if p.notifications_only_when_needed => Avisar::Off,
+        _ => p.notification_mode,
+    }
+}
+
+/// Un sonido del sistema, sin esperar a que termine.
+fn sonar(clase: Clase) {
+    let cual = match clase {
+        Clase::Pide => "/System/Library/Sounds/Ping.aiff",
+        Clase::Termino => "/System/Library/Sounds/Glass.aiff",
+    };
+    std::thread::spawn(move || {
+        // Si no se puede, el aviso ya se ve.
+        let _ = std::process::Command::new("/usr/bin/afplay")
+            .arg(cual)
+            .status();
+    });
 }
 
 pub struct Cartel {
@@ -217,6 +240,8 @@ pub struct Avisos {
     /// Lo que se le habría mandado al sistema, y si la app está al frente.
     #[cfg(test)]
     pub mandados: Vec<Aviso>,
+    #[cfg(test)]
+    pub sonidos: Vec<Clase>,
     #[cfg(test)]
     pub al_frente: bool,
 }
@@ -342,6 +367,14 @@ impl Avisos {
         self.cartel(aviso);
     }
 
+    fn sonar(&mut self, clase: Clase) {
+        #[cfg(test)]
+        self.sonidos.push(clase);
+        if self.ventana {
+            sonar(clase);
+        }
+    }
+
     fn retirar(&mut self, sobra: impl Fn(&str, Option<i64>) -> bool) {
         let ids: Vec<String> = self
             .pendientes
@@ -389,8 +422,16 @@ impl App {
     }
 
     fn presentar(&mut self, avisos: Vec<Aviso>) {
+        // Varios juntos suenan una sola vez, y manda el que pide algo.
+        let suenan = avisos
+            .iter()
+            .filter(|a| modo(a.clase, &self.ajustes.pref).suena());
+        if let Some(clase) = suenan.map(|a| a.clase).min_by_key(|c| *c == Clase::Termino) {
+            self.avisos.sonar(clase);
+        }
         for a in avisos {
-            match donde(self.avisos.al_frente(), self.mirando(&a.key)) {
+            let (al_frente, mirando) = (self.avisos.al_frente(), self.mirando(&a.key));
+            match donde(al_frente, mirando, a.clase, &self.ajustes.pref) {
                 Donde::Nada => {}
                 Donde::EnLaApp => self.avisos.cartel(a),
                 Donde::Sistema => self.avisos.al_sistema(a),
@@ -615,8 +656,24 @@ mod tests {
         assert_eq!(dice(Status::Limited), "Usage limit reached");
         assert_eq!(dice(Status::Input), "Input needed");
         assert_eq!(dice(Status::Action), "Input needed");
-        assert_eq!(donde(true, true), Donde::Nada);
-        assert_eq!(donde(true, false), Donde::EnLaApp);
-        assert_eq!(donde(false, true), Donde::Sistema);
+    }
+
+    #[test]
+    fn por_donde_se_avisa() {
+        let de = |p: &Preferencias, clase| {
+            [(true, true), (true, false), (false, true)].map(|(f, v)| donde(f, v, clase, p))
+        };
+        let (nada, app, sistema) = (Donde::Nada, Donde::EnLaApp, Donde::Sistema);
+        let mut p = Preferencias::default();
+        assert_eq!(de(&p, Pide), [nada, app, sistema]);
+        assert_eq!(de(&p, Termino), [nada, app, sistema]);
+        // Los finales callan afuera; adentro es otro ajuste.
+        p.notifications_only_when_needed = true;
+        assert_eq!(de(&p, Pide), [nada, app, sistema]);
+        assert_eq!(de(&p, Termino), [nada, app, nada]);
+        p.in_app_notifications_enabled = false;
+        p.notification_mode = Avisar::Sound;
+        assert_eq!(de(&p, Pide), [nada; 3]);
+        assert!(modo(Pide, &p).suena() && !modo(Termino, &p).suena());
     }
 }
