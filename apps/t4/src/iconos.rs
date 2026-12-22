@@ -1,0 +1,97 @@
+//! Los íconos de la interfaz.
+//!
+//! Los de trazo son de Lucide 0.564 (ISC). Los rellenos están portados de
+//! `apps/web/src/components/Icons.tsx` de T3 Code (MIT), que los arma sobre los de Lucide.
+
+use rune::Icon;
+
+macro_rules! trazo {
+    ($($nombre:ident $id:literal $cuerpo:literal)*) => {$(
+        pub static $nombre: Icon = Icon {
+            name: $id,
+            view: 24.0,
+            body: concat!(
+                r#"<g fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">"#,
+                $cuerpo,
+                "</g>"
+            ),
+        };
+    )*};
+}
+
+/// Una figura rellena con el dibujo recortado y, si hace falta, un trazo aparte.
+macro_rules! relleno {
+    ($($nombre:ident $id:literal $forma:literal $dibujo:literal $aparte:literal)*) => {$(
+        pub static $nombre: Icon = Icon {
+            name: $id,
+            view: 24.0,
+            body: concat!(
+                r#"<mask id="m"><rect width="24" height="24" fill="white"/><path d=""#, $dibujo,
+                r#"" fill="none" stroke="black" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></mask>"#,
+                r#"<g fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><g mask="url(#m)">"#,
+                $forma, "</g>", $aparte, "</g>"
+            ),
+        };
+    )*};
+}
+
+trazo! {
+    BUSCAR "search" r#"<path d="m21 21-4.34-4.34"/><circle cx="11" cy="11" r="8"/>"#
+    FILTRAR "list-filter" r#"<path d="M2 5h20"/><path d="M6 12h12"/><path d="M9 19h6"/>"#
+    NUEVO "square-pen" r#"<path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z"/>"#
+    PLEGAR "panel-left-close" r#"<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/><path d="m16 15-3-3 3-3"/>"#
+    DESPLEGAR "panel-left" r#"<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/>"#
+    EQUIPO "laptop" r#"<path d="M18 5a2 2 0 0 1 2 2v8.526a2 2 0 0 0 .212.897l1.068 2.127a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45l1.068-2.127A2 2 0 0 0 4 15.526V7a2 2 0 0 1 2-2z"/><path d="M20.054 15.987H3.946"/>"#
+    ABAJO "chevron-down" r#"<path d="m6 9 6 6 6-6"/>"#
+    DERECHA "chevron-right" r#"<path d="m9 18 6-6-6-6"/>"#
+    TRABAJANDO "circle-dashed" r#"<path d="M10.1 2.182a10 10 0 0 1 3.8 0"/><path d="M13.9 21.818a10 10 0 0 1-3.8 0"/><path d="M17.609 3.721a10 10 0 0 1 2.69 2.7"/><path d="M2.182 13.9a10 10 0 0 1 0-3.8"/><path d="M20.279 17.609a10 10 0 0 1-2.7 2.69"/><path d="M21.818 10.1a10 10 0 0 1 0 3.8"/><path d="M3.721 6.391a10 10 0 0 1 2.7-2.69"/><path d="M6.391 20.279a10 10 0 0 1-2.69-2.7"/>"#
+    ESPERANDO "circle-dot-dashed" r#"<path d="M10.1 2.18a9.93 9.93 0 0 1 3.8 0"/><path d="M17.6 3.71a9.95 9.95 0 0 1 2.69 2.7"/><path d="M21.82 10.1a9.93 9.93 0 0 1 0 3.8"/><path d="M20.29 17.6a9.95 9.95 0 0 1-2.7 2.69"/><path d="M13.9 21.82a9.94 9.94 0 0 1-3.8 0"/><path d="M6.4 20.29a9.95 9.95 0 0 1-2.69-2.7"/><path d="M2.18 13.9a9.93 9.93 0 0 1 0-3.8"/><path d="M3.71 6.4a9.95 9.95 0 0 1 2.7-2.69"/><circle cx="12" cy="12" r="1"/>"#
+    ISSUE "circle-dot" r#"<circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="1"/>"#
+    PAUSA "alarm-clock" r#"<circle cx="12" cy="13" r="8"/><path d="M12 9v4l2 2"/><path d="M5 3 2 6"/><path d="m22 6-3-3"/><path d="M6.38 18.7 4 21"/><path d="M17.64 18.67 20 21"/>"#
+    PR "git-pull-request" r#"<circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7"/><line x1="6" x2="6" y1="9" y2="21"/>"#
+    PR_BORRADOR "git-pull-request-draft" r#"<circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M18 6V5"/><path d="M18 11v-1"/><line x1="6" x2="6" y1="9" y2="21"/>"#
+    PR_CERRADO "git-pull-request-closed" r#"<circle cx="6" cy="6" r="3"/><path d="M6 9v12"/><path d="m21 3-6 6"/><path d="m21 9-6-6"/><path d="M18 11.5V15"/><circle cx="18" cy="18" r="3"/>"#
+    PR_UNIDO "git-merge" r#"<circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M6 21V9a9 9 0 0 0 9 9"/>"#
+    RAMA "git-branch" r#"<path d="M15 6a9 9 0 0 0-9 9V3"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/>"#
+    FIJADO "pin" r#"<path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/>"#
+    SIN_CONEXION "unplug" r#"<path d="m19 5 3-3"/><path d="m2 22 3-3"/><path d="M6.3 20.3a2.4 2.4 0 0 0 3.4 0L12 18l-6-6-2.3 2.3a2.4 2.4 0 0 0 0 3.4Z"/><path d="M7.5 13.5 10 11"/><path d="M10.5 16.5 13 14"/><path d="m12 6 6 6 2.3-2.3a2.4 2.4 0 0 0 0-3.4l-2.6-2.6a2.4 2.4 0 0 0-3.4 0Z"/>"#
+    ADJUNTAR "paperclip" r#"<path d="m16 6-8.414 8.586a2 2 0 0 0 2.829 2.829l8.414-8.586a4 4 0 1 0-5.657-5.657l-8.379 8.551a6 6 0 1 0 8.485 8.485l8.379-8.551"/>"#
+    MICROFONO "mic" r#"<path d="M12 19v3"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><rect x="9" y="2" width="6" height="13" rx="3"/>"#
+    ENVIAR "arrow-up" r#"<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>"#
+    NUBE_CORTADA "cloud-off" r#"<path d="M10.94 5.274A7 7 0 0 1 15.71 10h1.79a4.5 4.5 0 0 1 4.222 6.057"/><path d="M18.796 18.81A4.5 4.5 0 0 1 17.5 19H9A7 7 0 0 1 5.79 5.78"/><path d="m2 2 20 20"/>"#
+    REINTENTAR "refresh-cw" r#"<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>"#
+    ISSUE_CERRADO "circle-check" r#"<circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/>"#
+    AGENTE "bot" r#"<path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/>"#
+    CERRAR "x" r#"<path d="M18 6 6 18"/><path d="m6 6 12 12"/>"#
+    SERVIDOR "server" r#"<rect width="20" height="8" x="2" y="2" rx="2" ry="2"/><rect width="20" height="8" x="2" y="14" rx="2" ry="2"/><line x1="6" x2="6.01" y1="6" y2="6"/><line x1="6" x2="6.01" y1="18" y2="18"/>"#
+    MENSAJE "message-square" r#"<path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z"/>"#
+    ALERTA "triangle-alert" r#"<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>"#
+}
+
+relleno! {
+    HECHO "circle-check-filled" r#"<circle cx="12" cy="12" r="10"/>"# "m7.5 12 3 3 6-6" ""
+    FALLO "circle-alert-filled" r#"<circle cx="12" cy="12" r="10"/>"# "M12 7v5.5M12 16.5h.01" ""
+    PREGUNTA "circle-help-filled" r#"<circle cx="12" cy="12" r="10"/>"# "M9.1 9a3 3 0 0 1 5.82 1c0 2-2.91 3-2.91 3M12 17h.01" ""
+    PERMISO "shield-alert-filled" r#"<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/>"# "M12 8v4M12 16h.01" ""
+    ACCION "user-alert-filled" r#"<circle cx="10" cy="8" r="4"/><path d="M2 21a8 8 0 0 1 12-6.9V21z"/>"# "M0 0" r#"<path d="M20 13v4.5M20 21h.01" fill="none"/>"#
+    PEDIDO "user-filled" r#"<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0z"/>"# "M0 0" ""
+    DESPERTO "alarm-clock-filled" r#"<circle cx="12" cy="13" r="8"/>"# "M12 9.5V13l2.25 2" r#"<path d="M5 3 2 6m20 0-3-3" fill="none"/>"#
+}
+
+/// El ícono del proveedor de un agente. `None` si no se conoce.
+pub fn proveedor(driver: &str) -> Option<&'static Icon> {
+    let id = match driver {
+        "claudeAgent" => "claude-agent",
+        "codex" | "openai" => "openai",
+        "anthropic" => "anthropic",
+        "antigravity" | "gemini" => "google",
+        "cursor" => "cursor",
+        "opencode" => "opencode",
+        "openrouter" => "openrouter",
+        "ollama" => "ollama",
+        "copilot" => "github-copilot",
+        "grok" => "xai",
+        otro => otro,
+    };
+    rune_theme_opencode::provider_icons::named(id)
+}

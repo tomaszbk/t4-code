@@ -44,6 +44,20 @@ pub struct Mapeado {
     /// El texto todavía está llegando: el mensaje va vacío y el texto se agrega aparte.
     pub en_vivo: Option<EnVivo>,
     pub archivos: Vec<Archivo>,
+    /// El checkpoint del que salen `archivos`.
+    pub checkpoint: Option<String>,
+    pub adjuntos: Vec<Adjunto>,
+}
+
+/// Un archivo adjunto a un pedido, para bajar su contenido.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Adjunto {
+    /// El mensaje que lo lleva y su lugar en él.
+    pub mensaje: String,
+    pub lugar: usize,
+    pub id: String,
+    pub nombre: String,
+    pub mime: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -78,7 +92,21 @@ pub fn mapear(item: &TurnItem, cx: &Contexto) -> Mapeado {
     let mut out = Mapeado::default();
     let b = &item.base;
     match &item.kind {
-        Kind::UserMessage(u) => out.mensajes = m.usuario(u),
+        Kind::UserMessage(u) => {
+            out.mensajes = m.usuario(u);
+            out.adjuntos = u
+                .attachments
+                .iter()
+                .enumerate()
+                .map(|(lugar, a)| Adjunto {
+                    mensaje: m.id.into(),
+                    lugar,
+                    id: a.id.into(),
+                    nombre: a.name.into(),
+                    mime: a.mime_type.into(),
+                })
+                .collect();
+        }
 
         Kind::AssistantMessage(a) => {
             let retirado = b.status == Status::Cancelled && a.text.trim().is_empty();
@@ -124,9 +152,9 @@ pub fn mapear(item: &TurnItem, cx: &Contexto) -> Mapeado {
 
         Kind::ProposedPlan(p) => {
             let estado = if p.streaming {
-                "Escribiendo el plan…"
+                "Writing plan…"
             } else {
-                "Plan propuesto"
+                "Proposed plan"
             };
             out.mensajes
                 .push(m.texto(format!("**{estado}**\n\n{}", p.markdown)));
@@ -138,7 +166,7 @@ pub fn mapear(item: &TurnItem, cx: &Contexto) -> Mapeado {
                 .iter()
                 .filter(|s| s.status == t3::StepStatus::Completed)
                 .count();
-            let mut tarjeta = Tarjeta::nueva(&format!("Tareas {hechos}/{}", t.steps.len()))
+            let mut tarjeta = Tarjeta::nueva(&format!("Tasks {hechos}/{}", t.steps.len()))
                 .texto(t.explanation.unwrap_or_default());
             for s in t.steps.iter() {
                 let marca = match s.status {
@@ -172,7 +200,7 @@ pub fn mapear(item: &TurnItem, cx: &Contexto) -> Mapeado {
                 json!({"command": c.input, "description": c.description.or(b.title)}),
                 Value::Object(meta),
                 c.output.map(Into::into),
-                fallo.then_some("El comando falló"),
+                fallo.then_some("The command failed"),
             ));
         }
 
@@ -197,7 +225,7 @@ pub fn mapear(item: &TurnItem, cx: &Contexto) -> Mapeado {
                 ("glob", "count")
             };
             let meta = if n > 0 { json!({cuenta: n}) } else { json!({}) };
-            let patron = f.pattern.or(b.title).unwrap_or("archivos");
+            let patron = f.pattern.or(b.title).unwrap_or("files");
             let entrada = json!({"pattern": patron});
             out.mensajes
                 .push(m.herramienta(nombre, entrada, meta, Some(salida), None));
@@ -230,6 +258,7 @@ pub fn mapear(item: &TurnItem, cx: &Contexto) -> Mapeado {
             if c.files.is_empty() {
                 return out;
             }
+            out.checkpoint = Some(c.checkpoint_id.into());
             out.archivos = c
                 .files
                 .iter()
@@ -253,8 +282,8 @@ pub fn mapear(item: &TurnItem, cx: &Contexto) -> Mapeado {
                 return out;
             }
             let texto = match r.unresponsive_at {
-                Some(_) => "El agente no responde al pedido de detenerse",
-                None => "Deteniendo la respuesta…",
+                Some(_) => "The agent is not responding to the stop request",
+                None => "Stopping the response…",
             };
             out.mensajes
                 .push(m.aviso("", NoticeKind::Text(texto.into())));
@@ -334,9 +363,9 @@ pub fn mapear(item: &TurnItem, cx: &Contexto) -> Mapeado {
         Kind::Fork(f) => {
             // Con `run`, este hilo salió de otro; si no, otro salió de este.
             let texto = if f.source.r#type == "run" {
-                "Bifurcado de otra conversación"
+                "Forked from another thread"
             } else {
-                "Se bifurcó esta conversación"
+                "This thread was forked"
             };
             out.mensajes
                 .push(m.aviso("", NoticeKind::Text(texto.into())));
@@ -344,7 +373,7 @@ pub fn mapear(item: &TurnItem, cx: &Contexto) -> Mapeado {
 
         Kind::ThreadCreated(t) => {
             let titulo = b.title.unwrap_or(t.target_model);
-            let texto = format!("Hilo creado · {titulo}");
+            let texto = format!("Thread created · {titulo}");
             out.mensajes.push(m.aviso("", NoticeKind::Text(texto)));
         }
 
@@ -352,66 +381,66 @@ pub fn mapear(item: &TurnItem, cx: &Contexto) -> Mapeado {
         // escritura», corta el motivo y marca como hecho lo que espera.
         Kind::SecretRequest(s) => {
             let (marca, estado) = match s.secret_status {
-                t3::SecretStatus::Saved => (Marca::Hecho, "Entregado"),
-                t3::SecretStatus::Declined => (Marca::Riesgo, "No se entregó"),
-                t3::SecretStatus::Cancelled => (Marca::Riesgo, "Cancelado"),
-                _ => (Marca::EnCurso, "Esperando que lo escribas"),
+                t3::SecretStatus::Saved => (Marca::Hecho, "Saved"),
+                t3::SecretStatus::Declined => (Marca::Riesgo, "Declined"),
+                t3::SecretStatus::Cancelled => (Marca::Riesgo, "Cancelled"),
+                _ => (Marca::EnCurso, "Waiting for you to enter it"),
             };
             let campos: Vec<_> = s.fields.iter().map(|c| c.label).collect();
-            let t = Tarjeta::nueva("Dato secreto")
+            let t = Tarjeta::nueva("Secret")
                 .texto(s.label)
                 .item(marca, estado, None)
-                .dato("Motivo", Some(s.reason))
-                .dato("Campos", Some(&campos.join(", ")))
-                .dato("Dónde se consigue", s.url);
+                .dato("Reason", Some(s.reason))
+                .dato("Fields", Some(&campos.join(", ")))
+                .dato("Where to get it", s.url);
             out.mensajes.push(m.texto(t.fin()));
         }
 
         Kind::LinkRequest(l) => {
             let (marca, estado) = match l.link_status {
-                t3::LinkStatus::Linked => (Marca::Hecho, "Conectado"),
-                t3::LinkStatus::Declined => (Marca::Riesgo, "Rechazado"),
-                t3::LinkStatus::Cancelled => (Marca::Riesgo, "Cancelado"),
-                t3::LinkStatus::Failed => (Marca::Riesgo, "No se pudo conectar"),
-                _ => (Marca::EnCurso, "Esperando tu respuesta"),
+                t3::LinkStatus::Linked => (Marca::Hecho, "Linked"),
+                t3::LinkStatus::Declined => (Marca::Riesgo, "Declined"),
+                t3::LinkStatus::Cancelled => (Marca::Riesgo, "Cancelled"),
+                t3::LinkStatus::Failed => (Marca::Riesgo, "Could not link"),
+                _ => (Marca::EnCurso, "Waiting for your response"),
             };
             let equipo = l.linked_label.or(l.label).or(l.hint);
-            let t = Tarjeta::nueva("Conectar otro equipo")
+            let t = Tarjeta::nueva("Link another environment")
                 .texto(l.reason)
                 .item(marca, estado, l.failure)
-                .dato("Equipo", equipo)
-                .dato("Acceso", l.linked_access.or(l.requested_access).map(acceso));
+                .dato("Environment", equipo)
+                .dato("Access", l.linked_access.or(l.requested_access).map(acceso));
             out.mensajes.push(m.texto(t.fin()));
         }
 
         Kind::FeedbackRequest(f) => {
             let (marca, estado) = match f.feedback_status {
-                t3::FeedbackStatus::Sent => (Marca::Hecho, "Enviado"),
-                t3::FeedbackStatus::Declined => (Marca::Riesgo, "No se envió"),
-                t3::FeedbackStatus::Cancelled => (Marca::Riesgo, "Cancelado"),
-                _ => (Marca::EnCurso, "Esperando tu permiso para enviarlo"),
+                t3::FeedbackStatus::Sent => (Marca::Hecho, "Sent"),
+                t3::FeedbackStatus::Declined => (Marca::Riesgo, "Not sent"),
+                t3::FeedbackStatus::Cancelled => (Marca::Riesgo, "Cancelled"),
+                _ => (Marca::EnCurso, "Waiting for your permission to send it"),
             };
             let p = &f.preview;
-            let t = Tarjeta::nueva("Comentario para T3 Code")
+            let t = Tarjeta::nueva("Feedback for T3 Code")
                 .texto(p.subject)
                 .item(marca, estado, None)
-                .dato("Esperaba", Some(p.expected))
-                .dato("Pasó", Some(p.actual))
-                .dato("Mientras tanto", Some(p.workaround));
+                .dato("Expected", Some(p.expected))
+                .dato("Actual", Some(p.actual))
+                .dato("Workaround", Some(p.workaround));
             out.mensajes.push(m.texto(t.fin()));
         }
 
         Kind::HandoffRequest(h) => {
             let (marca, estado) = match h.handoff_status {
-                t3::HandoffStatus::Accepted => (Marca::Hecho, "Aceptado"),
-                t3::HandoffStatus::Declined => (Marca::Riesgo, "Rechazado"),
-                t3::HandoffStatus::Cancelled => (Marca::Riesgo, "Cancelado"),
-                _ => (Marca::EnCurso, "Esperando tu respuesta"),
+                t3::HandoffStatus::Accepted => (Marca::Hecho, "Accepted"),
+                t3::HandoffStatus::Declined => (Marca::Riesgo, "Declined"),
+                t3::HandoffStatus::Cancelled => (Marca::Riesgo, "Cancelled"),
+                _ => (Marca::EnCurso, "Waiting for your response"),
             };
-            let t = Tarjeta::nueva("Seguir el hilo en otro equipo")
+            let t = Tarjeta::nueva("Continue on another environment")
                 .item(marca, estado, h.failure)
-                .dato("Equipo", h.accepted_label.or(h.label))
-                .dato("Para seguir", h.continuation_prompt);
+                .dato("Environment", h.accepted_label.or(h.label))
+                .dato("To continue", h.continuation_prompt);
             out.mensajes.push(m.texto(t.fin()));
         }
 
@@ -421,8 +450,8 @@ pub fn mapear(item: &TurnItem, cx: &Contexto) -> Mapeado {
                 .child_thread_id
                 .or(s.remote_child.as_ref().map(|r| r.thread_id));
             let error = match b.status {
-                Status::Failed => Some(s.result.unwrap_or("El agente falló")),
-                Status::Cancelled | Status::Interrupted => Some("Detenido"),
+                Status::Failed => Some(s.result.unwrap_or("The agent failed")),
+                Status::Cancelled | Status::Interrupted => Some("Stopped"),
                 _ => None,
             };
             out.mensajes.push(m.herramienta(
@@ -465,7 +494,7 @@ pub fn mapear(item: &TurnItem, cx: &Contexto) -> Mapeado {
         Kind::Desconocido { tipo } => {
             let nombre = tipo.replace('_', " ");
             let titulo = b.title.unwrap_or(if nombre.is_empty() {
-                "Ítem sin tipo"
+                "Untyped item"
             } else {
                 &nombre
             });
@@ -592,8 +621,8 @@ impl Mapeo<'_> {
         error: Option<&str>,
     ) -> Message {
         let error = error.or(match estado {
-            Status::Cancelled => Some("Cancelado"),
-            Status::Interrupted => Some("Interrumpido"),
+            Status::Cancelled => Some("Cancelled"),
+            Status::Interrupted => Some("Interrupted"),
             _ => None,
         });
         let estado = match estado {
@@ -640,10 +669,10 @@ impl Mapeo<'_> {
             ));
         }
         let origen = match (&u.linked_sender, u.sender_thread_id, u.scheduled_task_id) {
-            (Some(l), ..) => Some(format!("Enviado desde otro equipo · {}", l.title)),
-            (_, Some(_), _) => Some("Enviado por otro hilo".into()),
-            (_, _, Some(_)) => Some("Enviado por una tarea programada".into()),
-            _ if u.created_by == t3::CreatedBy::Agent => Some("Enviado por un agente".into()),
+            (Some(l), ..) => Some(format!("Sent from another environment · {}", l.title)),
+            (_, Some(_), _) => Some("Sent by another thread".into()),
+            (_, _, Some(_)) => Some("Sent by a scheduled task".into()),
+            _ if u.created_by == t3::CreatedBy::Agent => Some("Sent by an agent".into()),
             _ => None,
         };
         if let Some(origen) = origen {
@@ -683,9 +712,9 @@ impl Mapeo<'_> {
             }
             // OpenCode no dibuja una pregunta abierta en el hilo: la muestra en el compositor.
             let mut t = Tarjeta::nueva(if q.questions.len() == 1 {
-                "Pregunta"
+                "Question"
             } else {
-                "Preguntas"
+                "Questions"
             });
             for q in q.questions.iter() {
                 t = t.texto(q.question);
@@ -733,7 +762,7 @@ impl Mapeo<'_> {
             _ => ("edit", "modified"),
         };
         let error =
-            (self.item.base.status == Status::Failed).then_some("No se pudo cambiar el archivo");
+            (self.item.base.status == Status::Failed).then_some("Could not change the file");
         let mut entrada = json!({"path": f.file_name});
         let mut archivos = Vec::new();
         if let Some(diff) = f.diff_str.filter(|d| es_diff(d)) {
@@ -791,23 +820,23 @@ impl Mapeo<'_> {
 
     fn permiso(&self, a: &t3::ApprovalRequest) -> Message {
         let titulo = match a.request_kind {
-            t3::RequestKind::Command => "Permiso para ejecutar un comando",
-            t3::RequestKind::FileRead => "Permiso para leer archivos",
-            t3::RequestKind::FileChange => "Permiso para cambiar archivos",
-            t3::RequestKind::McpElicitation => "Una herramienta pide un dato",
-            _ => "Permiso",
+            t3::RequestKind::Command => "Permission to run a command",
+            t3::RequestKind::FileRead => "Permission to read files",
+            t3::RequestKind::FileChange => "Permission to change files",
+            t3::RequestKind::McpElicitation => "A tool needs input",
+            _ => "Permission",
         };
         let (marca, estado) = match self.item.base.status {
-            Status::Completed => (Marca::Hecho, "Respondido"),
-            Status::Failed => (Marca::Riesgo, "Falló"),
-            Status::Cancelled | Status::Interrupted => (Marca::Riesgo, "Sin respuesta"),
-            _ => (Marca::EnCurso, "Esperando tu respuesta"),
+            Status::Completed => (Marca::Hecho, "Answered"),
+            Status::Failed => (Marca::Riesgo, "Failed"),
+            Status::Cancelled | Status::Interrupted => (Marca::Riesgo, "No response"),
+            _ => (Marca::EnCurso, "Waiting for your response"),
         };
         let mut t = Tarjeta::nueva(titulo)
             .texto(a.prompt.or(self.item.base.title).unwrap_or_default())
             .item(marca, estado, None)
-            .dato("Aplicación", a.app_name)
-            .dato("Motivo", a.reason);
+            .dato("App", a.app_name)
+            .dato("Reason", a.reason);
         if let Some(push) = &a.push_hooks {
             t = t.dato("Rama", Some(push.branch));
             for c in push.commands.iter() {
@@ -825,7 +854,7 @@ impl Mapeo<'_> {
 
     fn dinamica(&self, d: &t3::DynamicTool) -> Message {
         let cruda = self.item.input().cloned().unwrap_or(Value::Null);
-        let nombre = d.tool_name.unwrap_or("herramienta");
+        let nombre = d.tool_name.unwrap_or("tool");
         let campo = |claves: &[&str]| claves.iter().find_map(|k| cruda.get(k)?.as_str());
         let titulo = self.item.base.title;
         let (nombre, entrada) = match nombre {
@@ -873,7 +902,7 @@ impl Mapeo<'_> {
             salida
                 .clone()
                 .filter(|s| !s.is_empty())
-                .unwrap_or("Falló".into())
+                .unwrap_or("Failed".into())
         });
         self.herramienta(&nombre, entrada, json!({}), salida, error.as_deref())
     }
@@ -911,7 +940,7 @@ fn estado_de(operacion: &str) -> &'static str {
 fn agente(driver: &str) -> &str {
     match driver {
         "claudeAgent" => "Claude",
-        "acpRegistry" => "Agente",
+        "acpRegistry" => "Agent",
         otro => otro,
     }
 }
@@ -932,30 +961,30 @@ fn contar(diff: &str) -> (u64, u64) {
 
 fn duracion(ms: u64) -> String {
     match ms / 1000 {
-        0 => "menos de 1 s".into(),
+        0 => "less than 1s".into(),
         s @ 1..60 => format!("{s} s"),
-        s => format!("{} min {} s", s / 60, s % 60),
+        s => format!("{}m {}s", s / 60, s % 60),
     }
 }
 
 fn acceso(a: t3::Access) -> &'static str {
     match a {
-        t3::Access::ReadOnly => "Solo lectura",
-        t3::Access::ApprovalRequired => "Pide permiso para todo",
-        t3::Access::AutoAcceptEdits => "Edita sin preguntar",
-        t3::Access::Auto => "Automático",
-        t3::Access::FullAccess => "Acceso total",
+        t3::Access::ReadOnly => "Read only",
+        t3::Access::ApprovalRequired => "Asks before everything",
+        t3::Access::AutoAcceptEdits => "Accepts edits",
+        t3::Access::Auto => "Auto",
+        t3::Access::FullAccess => "Full access",
         t3::Access::Otro => "",
     }
 }
 
 fn estado(s: Status) -> (Marca, &'static str) {
     match s {
-        Status::Completed => (Marca::Hecho, "Terminado"),
-        Status::Failed => (Marca::Riesgo, "Falló"),
-        Status::Cancelled | Status::Interrupted => (Marca::Riesgo, "Detenido"),
-        Status::Running | Status::Waiting => (Marca::EnCurso, "En curso"),
-        _ => (Marca::Pendiente, "Pendiente"),
+        Status::Completed => (Marca::Hecho, "Completed"),
+        Status::Failed => (Marca::Riesgo, "Failed"),
+        Status::Cancelled | Status::Interrupted => (Marca::Riesgo, "Stopped"),
+        Status::Running | Status::Waiting => (Marca::EnCurso, "Running"),
+        _ => (Marca::Pendiente, "Pending"),
     }
 }
 
@@ -983,7 +1012,7 @@ fn primera_linea(s: &str) -> &str {
     s.lines()
         .map(str::trim)
         .find(|l| !l.is_empty())
-        .unwrap_or("Subagente")
+        .unwrap_or("Subagent")
 }
 
 fn recorte(s: &str, max: usize) -> String {
