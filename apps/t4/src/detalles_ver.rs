@@ -8,7 +8,7 @@ use t3_actions::Changes;
 
 use crate::app::App;
 use crate::barra::boton;
-use crate::barra_acciones_ver::{sombra_de_menu, superficie};
+use crate::barra_acciones_ver::{sombra_de_menu, superficie, tapa};
 use crate::detalles::{FICHA, ORILLA, Trabaja, Visto};
 use crate::formato::total;
 use crate::iconos as i;
@@ -302,11 +302,7 @@ pub fn flotantes(s: &App) -> Vec<El> {
     if s.devices.abierta {
         return v;
     }
-    let tapa = |clave: &'static str| {
-        el().key(clave)
-            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-            .modal_trap()
-    };
+    let tapa = |clave: &'static str| tapa(clave).modal_trap();
     if s.ficha_encima() {
         let barra = if s.barra.oculta { 0.0 } else { s.barra.ancho };
         let derecha = s.ancho.get() - barra - s.ancho_chat() + ORILLA;
@@ -459,6 +455,12 @@ mod tests {
             otras => panic!("{otras:?}"),
         };
         clic(&mut rt, "elegir-programa");
+        // Si lo de atrás apareciera de a poco, el vidrio del menú no desenfocaría.
+        let todos = rt.runtime().elements();
+        let fondo = todos
+            .iter()
+            .find(|e| e.key.as_deref() == Some("programas-fondo"));
+        assert_eq!(fondo.map(|e| e.opacity), Some(1.0));
         // Elegir no abre nada todavía.
         clic(&mut rt, "programa-file-manager");
         assert!(!hay(&rt, "menu-programas") && rt.state().acciones.pedidas().is_empty());

@@ -4,7 +4,7 @@ use rune::{Align, Color, Cursor, El, ScrollSpec, Side, Tx, col, el, icon, row, t
 
 use crate::app::App;
 use crate::barra::{boton_con, insignia};
-use crate::barra_acciones_ver::{sombra_de_menu, superficie};
+use crate::barra_acciones_ver::{sombra_de_menu, superficie, tapa};
 use crate::filtro::{BUSCAR, Renglon};
 use crate::iconos as i;
 use crate::tema::{Tema, letra, sm, xs};
@@ -188,8 +188,7 @@ pub fn flotante(s: &App) -> Option<El> {
         .on_press(|_: &mut App, tx: &mut Tx| tx.focus(BUSCAR, false))
         .anchored("filtrar", Side::Bottom, Align::Start, 4.0);
     Some(
-        el().key("filtro-fondo")
-            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        tapa("filtro-fondo")
             .on_press(|s: &mut App, tx: &mut Tx| s.cerrar_filtro(tx))
             .child(hoja)
             .on_escape(|s: &mut App, tx: &mut Tx| s.cerrar_filtro(tx))

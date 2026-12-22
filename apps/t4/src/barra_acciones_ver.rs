@@ -262,6 +262,14 @@ pub fn velo(t: &Tema) -> Color {
     t.c.background.alpha(if t.oscuro { 0.64 } else { 0.6 })
 }
 
+/// Lo que ocupa la ventana detrás de un menú, para cerrarlo tocando afuera. Aparece sin fundido:
+/// mientras dura, Rune lo dibuja aparte y el vidrio del menú no tiene qué desenfocar.
+pub fn tapa(clave: &'static str) -> El {
+    el().key(clave)
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .transition(rune::Transition::none())
+}
+
 /// La superficie de un menú (`dropdown-glass`): `p-1`, borde y vidrio apenas transparente.
 pub fn superficie(clave: &'static str, dice: &'static str, t: &Tema) -> El {
     col()
@@ -387,8 +395,7 @@ fn menu(s: &App, t: &Tema) -> Option<El> {
             .children(renglones(de, *mirado, true, t))
     });
     Some(
-        el().key("menu-hilo-fondo")
-            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        tapa("menu-hilo-fondo")
             .on_press(|s: &mut App, tx: &mut Tx| s.tocar_afuera(tx))
             .on_secondary_press(|s: &mut App, _, tx: &mut Tx| s.cerrar_menu_de_hilo(tx))
             .child(hoja)
