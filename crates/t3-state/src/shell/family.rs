@@ -112,6 +112,46 @@ fn is_wake_pending(parent: &Shell, asked: i64) -> bool {
         || !(after(parent.run_requested) || (stopped && after(parent.run_completed.flatten())))
 }
 
+/// Un subagente que espera a la persona.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Asking {
+    pub thread: Arc<str>,
+    pub title: String,
+    /// El hijo directo del hilo por el que se llega a él: es la tarjeta que se ve ahí.
+    pub through: Arc<str>,
+    pub at: Option<i64>,
+}
+
+/// `childThreadInputsAtom`: los subagentes de `thread`, directos o no, que esperan algo. El que
+/// pregunta por una duda puede tener quién le conteste arriba; igual se lo nombra.
+pub fn asking(threads: &[Shell], thread: &str) -> Vec<Asking> {
+    let by_id: HashMap<&str, &Shell> = threads.iter().map(|one| (&*one.id, one)).collect();
+    let through = |child: &Shell| {
+        let mut below = child;
+        // El tope corta un ciclo, que no debería existir.
+        for _ in 0..32 {
+            let parent = below.parent.as_deref().filter(|_| below.subagent)?;
+            if parent == thread {
+                return Some(below.id.clone());
+            }
+            below = by_id.get(parent)?;
+        }
+        None
+    };
+    threads
+        .iter()
+        .filter(|child| child.pending.is_some() && subagent_ask(child).is_some())
+        .filter_map(|child| {
+            Some(Asking {
+                thread: child.id.clone(),
+                title: child.title.clone(),
+                through: through(child)?,
+                at: child.pending.as_ref()?.at,
+            })
+        })
+        .collect()
+}
+
 /// `pendingSubagentRequestsByThread`. `delegated` son las tareas que corren en otros servidores.
 fn asks_of<'a>(home: &Household<'a>, delegated: &[(&'a str, Ask)]) -> Asks<'a> {
     let mut asks = Asks::new();
@@ -320,5 +360,40 @@ impl<'a> Families<'a> {
             });
         }
         listed.into_iter().map(|(place, _)| place).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::record::Strings;
+    use super::*;
+    use serde_json::{Value, json};
+
+    fn shell(id: &str, parent: Option<&str>, more: Value) -> Shell {
+        let mut one = json!({ "id": id, "title": id, "status": "running", "lineage": {
+            "relationshipToParent": parent.map(|_| "subagent"), "parentThreadId": parent } });
+        for (key, value) in more.as_object().unwrap() {
+            one[key] = value.clone();
+        }
+        Shell::read(&one, false, &Strings::default()).unwrap()
+    }
+
+    #[test]
+    fn los_subagentes_que_esperan() {
+        let asks = json!({ "pendingRuntimeRequest": { "kind": "command", "createdAt": "2026-01-01T00:00:00.000Z" } });
+        let mut dead = asks.clone();
+        dead["status"] = "completed".into();
+        let threads = [
+            shell("root", None, asks.clone()),
+            shell("child", Some("root"), json!({})),
+            shell("grandchild", Some("child"), asks.clone()),
+            shell("dead", Some("root"), dead),
+            shell("elsewhere", Some("other"), asks),
+        ];
+        let found = asking(&threads, "root");
+        let found: Vec<_> = found.iter().map(|a| (&*a.thread, &*a.through)).collect();
+        assert_eq!(found, [("grandchild", "child")]);
+        assert_eq!(asking(&threads, "child").len(), 1);
+        assert!(asking(&threads, "grandchild").is_empty());
     }
 }

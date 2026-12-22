@@ -18,6 +18,7 @@ use std::time::Duration;
 use rune::{Key, KeyEvent, TextEdit, Tx, WakeKey, Waker};
 use serde_json::json;
 use t3_actions::config::{Choice, Model, ModelOption, OptionKind};
+use t3_actions::requests::{ChildRequests, Decision};
 use t3_actions::{
     Config, ConfigFeed, Delivery, Edit, Failure, InteractionMode, Message, OptionValue, Pending,
     Provider, Queued, Receipt, RuntimeMode, Selection, SendNow, Server, Turn,
@@ -31,6 +32,7 @@ use crate::borradores::{Bandeja, Escritor, Guardado, guardados};
 use crate::hilo::Abierto;
 use crate::nombre_modelo;
 use crate::obrero::{Buzon, Obrero, Que, Tarea, Vuelta};
+use crate::pedidos::Clave;
 
 /// El campo donde se escribe.
 pub const ESCRIBIR: &str = "escribir";
@@ -102,7 +104,7 @@ impl Estado {
     }
 
     /// Devuelve un texto que no salió, sin pisar lo que se haya escrito después.
-    fn devolver(&mut self, texto: &str) {
+    pub fn devolver(&mut self, texto: &str) {
         let junto = juntar(texto, self.texto.text.trim());
         // `replace_text` no quita el foco, como haría un campo nuevo.
         self.texto.replace_text(junto);
@@ -178,6 +180,8 @@ pub enum Menu {
     Modelo,
     /// La clave del botón que lo abrió.
     Permisos(&'static str),
+    /// Las otras respuestas de una aprobación: `Pedidos::menu` dice de cuál.
+    Aprobacion,
 }
 
 /// El selector de modelos mientras está abierto.
@@ -242,6 +246,9 @@ pub struct Compositor {
     pub cola_entera: bool,
     /// Los permisos bajo el puntero, para leer qué hacen antes de elegir.
     pub mirando: Option<RuntimeMode>,
+    /// Lo que contestó el servidor sobre los pedidos de los agentes, para `pedidos::poll`.
+    pub pedidos: Vec<(Clave, Result<(), Failure>)>,
+    pub hijos: Vec<(ThreadKey, Result<Vec<ChildRequests>, Failure>)>,
 }
 
 impl Default for Compositor {
@@ -263,6 +270,8 @@ impl Default for Compositor {
             selector: Selector::default(),
             cola_entera: false,
             mirando: None,
+            pedidos: Vec::new(),
+            hijos: Vec::new(),
         }
     }
 }
@@ -411,7 +420,7 @@ impl Compositor {
         }
     }
 
-    fn guardar(&self) {
+    pub fn guardar(&self) {
         let Some(escritor) = &self.escritor else {
             return;
         };
@@ -499,7 +508,13 @@ impl Compositor {
         todos.filter(move |e| matches!(e.paso, Paso::Duda(_)) || ahora >= e.desde + ANUNCIAR)
     }
 
-    fn pedir(
+    /// Pregunta algo sin que espere en la fila. Dice si había a quién.
+    pub fn averiguar(&self, key: &ThreadKey, t: Tarea) -> bool {
+        let e = self.equipos.get(&key.environment);
+        e.inspect(|e| e.obrero.ya(t)).is_some()
+    }
+
+    pub fn pedir(
         &self,
         key: &ThreadKey,
         que: Que,
@@ -508,7 +523,8 @@ impl Compositor {
         let Some(e) = self.equipos.get(&key.environment) else {
             return;
         };
-        let urgente = que == Que::Parar;
+        // El agente está detenido esperando la respuesta: no va detrás de lo demás.
+        let urgente = matches!(que, Que::Parar | Que::Pedido(_));
         let t = Tarea::Accion {
             key: key.clone(),
             que,
@@ -767,6 +783,19 @@ impl Compositor {
                     (_, None) => {}
                 }
             }
+            Vuelta::Hijos { padre, como } => self.hijos.push((padre, como)),
+            Vuelta::Accion {
+                key,
+                que: Que::Pedido(id),
+                como,
+            } => match como {
+                // Puede ser de un subagente que nunca se abrió.
+                Err(Failure::Uncertain(p)) => {
+                    let e = self.hilos.entry(key).or_default();
+                    e.dudosas.push((Que::Pedido(id), p));
+                }
+                como => self.pedidos.push(((key, id), como.map(drop))),
+            },
             Vuelta::Accion { key, que, como } => {
                 let Some(e) = self.hilos.get_mut(&key) else {
                     return;
@@ -857,6 +886,7 @@ impl App {
 
     pub fn escribio(&mut self) {
         self.escrito_mut().error = None;
+        self.ped.tecleo(self.reloj);
         self.comp.guardar();
     }
 
@@ -885,6 +915,19 @@ impl App {
         }
         if let Some(por) = self.comp.traba(&key) {
             self.escrito_mut().error = Some(format!("{}. Your message is saved.", por.dice()));
+            return;
+        }
+        // Con una aprobación que admite un motivo, el mensaje es el motivo para rechazarla.
+        let rechaza = self
+            .aprobacion_abierta()
+            .filter(|a| a.takes_feedback && a.answerable)
+            .map(|a| (key.clone(), a.id.clone()));
+        if let Some(clave) = rechaza {
+            let e = self.escrito_mut();
+            e.error = None;
+            e.texto.clear();
+            self.decidir(&clave, Decision::Decline, Some(texto));
+            self.comp.guardar();
             return;
         }
         let mensaje = Message {
@@ -1054,8 +1097,9 @@ impl App {
     }
 
     pub fn cerrar_menu(&mut self, tx: &mut Tx) {
+        self.ped.menu = None;
         if self.comp.menu.take().is_some() {
-            tx.focus(ESCRIBIR, false);
+            self.enfocar(tx);
         }
     }
 
@@ -1231,6 +1275,9 @@ impl App {
         if self.sin_destino() || self.comp.traba(&key) == Some(Traba::SoloLectura) {
             return false;
         }
+        if let Some(tomada) = self.atajo_de_pregunta(ev, tx) {
+            return tomada;
+        }
         if self.atajo_de_turno(ev, tx) {
             return true;
         }
@@ -1244,7 +1291,8 @@ impl App {
                 if !ev.mods.cmd
                     && !ev.mods.ctrl
                     && !que.trim().is_empty()
-                    && self.comp.menu.is_none() =>
+                    && self.comp.menu.is_none()
+                    && !self.espera_un_secreto() =>
             {
                 let e = self.escrito_mut();
                 let fin = e.texto.text.len();

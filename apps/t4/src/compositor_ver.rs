@@ -13,12 +13,13 @@ use crate::app::App;
 use crate::cola;
 use crate::compositor::{Boton, ESCRIBIR, Menu, Traba, es_esfuerzo};
 use crate::iconos as i;
+use crate::pedidos_ver;
 use crate::selector;
 use crate::tema::{Tema, chico, letra, sm, xs};
 
 /// `max-h-52` del campo de T3.
-const ALTO_MAXIMO: f32 = 208.0;
-const ALTO_MINIMO: f32 = 54.0;
+pub const ALTO_MAXIMO: f32 = 208.0;
+pub const ALTO_MINIMO: f32 = 54.0;
 
 /// Un control al pie: `ComposerControl` de tamaño `sm`.
 /// Un color con menos opacidad de la que ya tiene: `border/70` en T3. `alpha` la reemplaza.
@@ -35,7 +36,7 @@ pub fn marca(driver: &str, t: &Tema) -> Color {
     }
 }
 
-fn control(clave: &'static str, dice: impl Into<String>, t: &Tema) -> El {
+pub fn control(clave: &'static str, dice: impl Into<String>, t: &Tema) -> El {
     let dice = dice.into();
     row()
         .key(clave)
@@ -195,6 +196,16 @@ fn boton_plan(s: &App, t: &Tema) -> Option<El> {
 }
 
 fn redondo(clave: &'static str, dice: &str, dibujo: &'static Icon, tam: f32) -> El {
+    redondo_de(Color::WHITE, clave, dice, dibujo, tam)
+}
+
+fn redondo_de(
+    tinta: Color,
+    clave: &'static str,
+    dice: &str,
+    dibujo: &'static Icon,
+    tam: f32,
+) -> El {
     el().key(clave)
         .role("button")
         .label(dice.to_owned())
@@ -205,7 +216,7 @@ fn redondo(clave: &'static str, dice: &str, dibujo: &'static Icon, tam: f32) -> 
         .radius(16.0)
         .center()
         .preserve_focus_on_press(true)
-        .child(icon(dibujo, tam))
+        .child(icon(dibujo, tam).color(tinta))
 }
 
 fn boton_principal(s: &App, traba: Option<&Traba>, t: &Tema) -> El {
@@ -230,8 +241,14 @@ fn boton_principal(s: &App, traba: Option<&Traba>, t: &Tema) -> El {
     };
     let rojo = |b: El| b.fill(c.error.alpha(0.9)).color(Color::WHITE);
     let enviar = |dice: &str, dibujo: &'static Icon, tam: f32| match traba {
-        Some(por) => apagado(redondo("enviar", por.dice(), dibujo, tam)),
-        None if !escrito => apagado(redondo("enviar", dice, dibujo, tam)),
+        Some(por) => apagado(redondo_de(
+            c.muted_foreground,
+            "enviar",
+            por.dice(),
+            dibujo,
+            tam,
+        )),
+        None if !escrito => apagado(redondo_de(c.muted_foreground, "enviar", dice, dibujo, tam)),
         None => prendido(redondo("enviar", dice, dibujo, tam)),
     };
     let sin_red = matches!(traba, Some(Traba::SinConexion | Traba::SoloLectura));
@@ -240,13 +257,15 @@ fn boton_principal(s: &App, traba: Option<&Traba>, t: &Tema) -> El {
         Boton::ALaCola => enviar("Queue message", &i::A_LA_COLA, 16.0),
         Boton::Redirigir => enviar("Steer message. ⌘-click or ⌘↵ to queue", &i::REDIRIGIR, 16.0),
         Boton::GuardarEdicion => enviar("Update queued message", &i::TILDE, 16.0),
-        Boton::Guardando => apagado(redondo(
+        Boton::Guardando => apagado(redondo_de(
+            c.muted_foreground,
             "enviar",
             "Updating queued message",
             &i::TILDE,
             16.0,
         )),
-        Boton::Parar if sin_red => apagado(redondo(
+        Boton::Parar if sin_red => apagado(redondo_de(
+            c.muted_foreground,
             "parar",
             "Environment disconnected",
             &i::PARAR,
@@ -258,15 +277,20 @@ fn boton_principal(s: &App, traba: Option<&Traba>, t: &Tema) -> El {
         Boton::Parando => rojo(redondo("parar", "Stopping", &i::PARAR, 12.0))
             .disabled(true)
             .opacity(0.5),
-        Boton::Seguir if sin_red => apagado(redondo(
+        Boton::Seguir if sin_red => apagado(redondo_de(
+            c.muted_foreground,
             "seguir",
             "Environment disconnected",
             &i::SEGUIR,
             14.0,
         )),
-        Boton::Seguir if s.comp.siguiendo(key) => {
-            apagado(redondo("seguir", "Resuming thread", &i::SEGUIR, 14.0))
-        }
+        Boton::Seguir if s.comp.siguiendo(key) => apagado(redondo_de(
+            c.muted_foreground,
+            "seguir",
+            "Resuming thread",
+            &i::SEGUIR,
+            14.0,
+        )),
         Boton::Seguir => prendido(redondo("seguir", "Resume thread", &i::SEGUIR, 14.0)),
     }
 }
@@ -350,9 +374,11 @@ fn caja(s: &App, traba: Option<&Traba>, t: &Tema) -> El {
                 .key(ESCRIBIR)
                 .label("Message")
                 .placeholder(
-                    match e.edicion.is_some() {
-                        true => "Edit the queued message",
-                        false => "Ask anything. @ files, $ skills, / commands",
+                    match (e.edicion.is_some(), s.aprobacion_abierta()) {
+                        (true, _) => "Edit the queued message",
+                        (_, Some(a)) if a.takes_feedback => "Send feedback to decline this request",
+                        (_, Some(_)) => "Send a message to decline and redirect the agent",
+                        _ => "Ask anything. @ files, $ skills, / commands",
                     },
                     c.muted_foreground,
                 )
@@ -383,16 +409,7 @@ fn caja(s: &App, traba: Option<&Traba>, t: &Tema) -> El {
                 .child(icon(&i::ADJUNTAR, 16.0).color(c.muted_foreground)),
         )
         .child(spacer())
-        .child(
-            row()
-                .gap(2.0)
-                .center_y()
-                .shrink()
-                .min_w(0.0)
-                .children(boton_plan(s, t))
-                .children(boton_permisos(s, t))
-                .child(boton_modelo(s, t)),
-        )
+        .child(controles(s, t))
         .child(
             control("dictar", "Voice input (not available yet)", t)
                 .disabled(true)
@@ -403,34 +420,51 @@ fn caja(s: &App, traba: Option<&Traba>, t: &Tema) -> El {
         )
         .child(el().w(8.0))
         .child(boton_principal(s, traba, t));
-    let mut caja = col()
+    marco(ESCRIBIR, t)
+        .child(el().w_full().px(7.0).child(campo))
+        .child(pie)
+}
+
+/// La caja del compositor. Un clic en cualquier parte va al campo `foco`.
+pub fn marco(foco: &'static str, t: &Tema) -> El {
+    let caja = col()
         .key("compositor")
         .w_full()
         .radius(16.0)
         .fill(t.compositor)
-        .border(1.0, c.border)
+        .border(1.0, t.c.border)
         .px(9.0)
         .pt(16.0)
         .pb(9.0)
         .cursor(Cursor::Text)
-        .on_press(|_: &mut App, tx: &mut Tx| tx.focus(ESCRIBIR, false))
-        .child(el().w_full().px(7.0).child(campo))
-        .child(pie);
-    if !t.oscuro {
-        caja = caja.box_shadow(Shadow {
+        .on_press(move |_: &mut App, tx: &mut Tx| tx.focus(foco, false));
+    match t.oscuro {
+        true => caja,
+        false => caja.box_shadow(Shadow {
             x: 0.0,
             y: 1.0,
             blur: 2.0,
             spread: 0.0,
             color: Color::BLACK.alpha(0.05),
             inset: false,
-        });
+        }),
     }
-    caja
 }
 
-/// La cola, los avisos y la caja, al pie del hilo. Entre la cola y la caja van a ir las tarjetas de
-/// aprobaciones y preguntas.
+/// Los controles que van al pie con un mensaje o con una respuesta.
+pub fn controles(s: &App, t: &Tema) -> El {
+    row()
+        .gap(2.0)
+        .center_y()
+        .shrink()
+        .min_w(0.0)
+        .children(boton_plan(s, t))
+        .child(boton_modelo(s, t))
+        .children(boton_permisos(s, t))
+}
+
+/// La cola, los avisos y la caja, al pie del hilo, y arriba
+/// lo que los agentes piden.
 pub fn ver(s: &App, ancho: f32) -> Option<El> {
     let key = s.activo.as_ref()?;
     if s.sin_destino() {
@@ -439,15 +473,19 @@ pub fn ver(s: &App, ancho: f32) -> Option<El> {
     let t = s.tema();
     let traba = s.comp.traba(key);
     let mira = traba == Some(Traba::SoloLectura);
+    let pregunta = s.pregunta().filter(|_| !mira);
     let adentro = col()
         .w_full()
         .max_w(ancho)
         .gap(8.0)
+        .children(pedidos_ver::tarjetas(s, t))
         .children(cola::ver(s, key, !mira, t))
         .children(s.escrito().error.as_deref().map(|e| falla(e, t)))
-        .child(match mira {
-            true => solo_lectura(t),
-            false => caja(s, traba.as_ref(), t),
+        .child(match (mira, pregunta) {
+            (true, _) => solo_lectura(t),
+            (_, Some((clave, q))) => pedidos_ver::pregunta(s, &clave, q, traba.as_ref(), t),
+            _ if s.ped.interno.is_some() => pedidos_ver::subagente(s, t),
+            _ => caja(s, traba.as_ref(), t),
         });
     Some(
         row()
@@ -462,7 +500,7 @@ pub fn ver(s: &App, ancho: f32) -> Option<El> {
 }
 
 /// La superficie de un menú que flota: `MenuPopup` y `PopoverPopup`.
-pub fn flotante(clave: &'static str, ancla: &'static str, t: &Tema) -> El {
+pub fn flotante(clave: &'static str, ancla: impl Into<String>, t: &Tema) -> El {
     let sombra = |y: f32, blur: f32, spread: f32, a: f32| Shadow {
         x: 0.0,
         y,
@@ -584,5 +622,6 @@ pub fn menus(s: &App) -> Option<El> {
     match s.comp.menu? {
         Menu::Modelo => Some(selector::ver(s, t)),
         Menu::Permisos(ancla) => Some(menu_permisos(s, ancla, t)),
+        Menu::Aprobacion => pedidos_ver::menu(s, t),
     }
 }

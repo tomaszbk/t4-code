@@ -26,13 +26,14 @@ use crate::backoff::resubscribe_delay;
 use crate::cache;
 use crate::link::{Link, LinkState};
 use crate::shell::alert::{Alerts, alerts};
+use crate::shell::family::{self, Asking};
 use crate::shell::list::{Memory, Preferences, Source, Wants, arrange};
 use crate::shell::record::Strings;
 use crate::shell::rules::Phase;
 use crate::shell::settled::{self, Load, Page, Pages};
 use crate::shell::state::{Config, Identity, Next, SUBSCRIBE, SYNC_TIMEOUT, State};
 use crate::shell::time;
-use crate::sidebar::{Connection, Sidebar};
+use crate::sidebar::{Connection, Sidebar, ThreadKey};
 use crate::thread::Request;
 
 const CONFIG: &str = "subscribeServerConfig";
@@ -362,6 +363,22 @@ impl Shells {
     pub fn alerts(&self, now_ms: i64) -> Vec<Alerts> {
         let inner = self.shared.lock();
         alerts(&sources(&inner.homes), now_ms)
+    }
+
+    /// Los subagentes de un hilo que esperan algo de la persona.
+    pub fn asking(&self, key: &ThreadKey) -> Vec<Asking> {
+        let inner = self.shared.lock();
+        let home = inner.homes.iter().find(|home| home.id == key.environment);
+        home.map_or_else(Vec::new, |home| {
+            family::asking(home.state.threads(), &key.thread)
+        })
+    }
+
+    /// El título de un hilo, aunque no se muestre en la barra (los subagentes no se muestran).
+    pub fn title(&self, key: &ThreadKey) -> Option<String> {
+        let inner = self.shared.lock();
+        let home = inner.homes.iter().find(|home| home.id == key.environment)?;
+        Some(home.state.thread(&key.thread)?.title.clone())
     }
 
     /// Pide la próxima página de Settled. Si la anterior falló, la vuelve a pedir.

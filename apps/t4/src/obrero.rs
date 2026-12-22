@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use rune::Waker;
+use t3_actions::requests::{ChildRequests, Requests};
 use t3_actions::{Failure, InteractionMode, Pending, Receipt, RuntimeMode, Selection, Server};
 use t3_state::sidebar::ThreadKey;
 
@@ -27,6 +28,8 @@ pub enum Que {
     Cola(String),
     /// Cambiarle el texto.
     Edicion(String),
+    /// Contestar una aprobación, unas preguntas o un secreto, por su id.
+    Pedido(String),
 }
 
 type Trabajo = Box<dyn FnOnce(&Server) -> Result<Receipt, Failure> + Send>;
@@ -51,6 +54,11 @@ pub enum Tarea {
         agente: String,
         carpeta: String,
     },
+    /// Lo que esperan los subagentes de un hilo: `(hilo, título)`.
+    Hijos {
+        padre: ThreadKey,
+        hilos: Vec<(String, String)>,
+    },
 }
 
 pub enum Vuelta {
@@ -70,6 +78,10 @@ pub enum Vuelta {
         agente: String,
         carpeta: String,
         modos: Vec<(RuntimeMode, String)>,
+    },
+    Hijos {
+        padre: ThreadKey,
+        como: Result<Vec<ChildRequests>, Failure>,
     },
 }
 
@@ -146,6 +158,20 @@ impl Puesto {
                 entorno,
                 agente,
                 carpeta,
+            },
+            Tarea::Hijos { padre, hilos } => Vuelta::Hijos {
+                padre,
+                como: hilos
+                    .into_iter()
+                    .map(|(thread, title)| {
+                        let requests = Requests::read(&s.thread(&thread)?);
+                        Ok(ChildRequests {
+                            thread,
+                            title,
+                            requests,
+                        })
+                    })
+                    .collect(),
             },
         };
         self.buzon.dejar(vuelta);

@@ -1,13 +1,15 @@
 //! La mitad derecha: encabezado, hilo y compositor, como `apps/web/src/components/chat/` de T3.
 
-use opencode_kit::model::{ModelRef, Transcript};
+use opencode_kit::model::{ModelRef, ToolStatus, Transcript};
 use rune::{Cursor, El, Tx, col, el, icon, row, spacer, text};
 use rune_knobs::Knobs;
 use session_view::detail::Detail;
+use session_view::subagent_card::{Run, State as Va};
 use session_view::turn_diff::State;
 use session_view::working::Waiting;
 use session_view::{ScriptFileFallback, TimelineHost};
 use t3_state::Phase;
+use t3_state::shell::time;
 use t3_state::sidebar::{Connection, Row};
 use t3_transcript::Hilo;
 
@@ -153,7 +155,41 @@ impl TimelineHost for App {
         m.display()
     }
     fn can_open_subagent(&self) -> bool {
-        false
+        true
+    }
+    /// La fila de un subagente con su dibujo a la izquierda y cuánto lleva a la derecha, como T3.
+    fn timeline_tiles(&self) -> bool {
+        true
+    }
+    fn subagent_run(&self, padre: &str, _: &str, hijo: Option<&str>, como: &ToolStatus) -> Run {
+        let mut va = Run::from_status(como);
+        let item = hijo.and_then(|hijo| {
+            let p = self.de_sesion(padre)?.proyeccion.as_ref()?;
+            let mut items = p.turn_items.iter().rev();
+            items.find(|i| i["type"] == "subagent" && i["childThreadId"] == hijo)
+        });
+        let Some(item) = item else { return va };
+        va.state = match item["status"].as_str().unwrap_or_default() {
+            "pending" | "running" | "waiting" => Va::Running,
+            "failed" => Va::Failed,
+            "cancelled" | "interrupted" => Va::Stopped,
+            _ => va.state,
+        };
+        let hora = |c: &str| time::parse(item[c].as_str()?);
+        let fin = match va.state {
+            Va::Running => Some(self.ahora_ms()),
+            _ => hora("completedAt"),
+        };
+        va.ms = hora("startedAt")
+            .zip(fin)
+            .map(|(desde, hasta)| (hasta - desde).max(0));
+        va
+    }
+    fn subagent_waiting(&self, hijo: &str) -> bool {
+        self.ped.espera(hijo)
+    }
+    fn open_subagent(&mut self, _: &str, hijo: &str, _: &str, _: &str, tx: &mut Tx) {
+        self.abrir_subagente(hijo, tx);
     }
     fn open_external(&mut self, url: &str, tx: &mut Tx) {
         abrir_url(url, tx);
@@ -183,40 +219,61 @@ fn encabezado(s: &App, fila: Option<&Row>, luces: f32) -> El {
                 .on_press(|s: &mut App, tx: &mut Tx| s.mostrar_barra(true, tx)),
         );
     }
-    let Some(r) = fila else {
-        // Todavía no llegó la barra, pero la copia del hilo ya dice cómo se llama.
-        let titulo = s
-            .abierto()
-            .and_then(|a| a.proyeccion.as_ref()?.thread["title"].as_str());
-        return l.children(titulo.map(|t| {
-            text(una_linea(t))
-                .font(sm(500.0))
-                .color(c.foreground)
-                .truncate()
-                .shrink()
-                .min_w(0.0)
-        }));
-    };
+    let barra_inclinada = || text("/").font(sm(400.0)).color(c.muted_foreground).px(6.0);
+    let padre = s.ped.padre.as_ref();
+    // Un subagente no tiene fila propia: el proyecto y la rama son los de quien lo lanzó.
+    let r = fila.or_else(|| padre.and_then(|(k, _)| s.barra.fila_de(k)).map(|r| &**r));
+    if let Some(r) = r {
+        l = l
+            .child(insignia(&r.project, 14.0, t))
+            .child(
+                text(r.project.clone())
+                    .font(sm(500.0))
+                    .color(c.muted_foreground)
+                    .truncate(),
+            )
+            .child(barra_inclinada());
+    }
+    if let Some((_, titulo)) = padre {
+        l = l
+            .child(
+                text(una_linea(titulo))
+                    .key("hilo-padre")
+                    .role("button")
+                    .label(format!("Open parent thread: {titulo}"))
+                    .help(titulo.clone())
+                    .font(sm(500.0))
+                    .color(c.muted_foreground)
+                    .cursor(Cursor::Pointer)
+                    .hover_brightness(1.3)
+                    .max_w(280.0)
+                    .truncate()
+                    .shrink()
+                    .min_w(0.0)
+                    .on_press(|s: &mut App, tx: &mut Tx| s.volver_al_padre(tx)),
+            )
+            .child(barra_inclinada());
+    }
+    // Sin fila en la barra, la copia del hilo ya dice cómo se llama.
+    let titulo = fila.map(|r| r.title.as_str()).or_else(|| {
+        let p = s.abierto()?.proyeccion.as_ref()?;
+        p.thread["title"].as_str()
+    });
     l = l
-        .child(insignia(&r.project, 14.0, t))
-        .child(
-            text(r.project.clone())
-                .font(sm(500.0))
-                .color(c.muted_foreground)
-                .truncate(),
-        )
-        .child(text("/").font(sm(400.0)).color(c.muted_foreground).px(6.0))
-        .child(
-            text(una_linea(&r.title))
+        .children(titulo.map(|titulo| {
+            text(una_linea(titulo))
                 .key("titulo-hilo")
                 .role("heading")
                 .font(sm(500.0))
                 .color(c.foreground)
                 .truncate()
                 .shrink()
-                .min_w(0.0),
-        )
+                .min_w(0.0)
+        }))
         .child(spacer());
+    let Some(r) = r else {
+        return l.children((!s.panel_abierto()).then(|| boton_panel(s, t)));
+    };
     if let Some(b) = &r.branch {
         l = l.child(
             row()

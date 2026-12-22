@@ -156,6 +156,9 @@ pub struct SecretRequest {
     /// La página donde se consigue. Solo `http` o `https`.
     pub url: Option<String>,
     pub fields: Vec<SecretField>,
+    /// Los comandos del agente van a poder leerlo por un día. Hay que decirlo: si es `false`, el
+    /// agente nunca lo ve.
+    pub readable: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -475,7 +478,15 @@ impl SecretRequest {
             url: some(item, "url")
                 .filter(|url| url.starts_with("https://") || url.starts_with("http://")),
             fields,
+            readable: str_of(item, "delivery") == "file",
         }
+    }
+
+    /// Si alcanza para mandar, según qué campos tienen algo escrito.
+    pub fn is_complete(&self, filled: &[bool]) -> bool {
+        let filled = |at: usize| filled.get(at).copied().unwrap_or(false);
+        let mut fields = self.fields.iter().enumerate();
+        fields.all(|(at, field)| filled(at) || field.optional) && (0..self.fields.len()).any(filled)
     }
 
     /// `values` en el orden de [`SecretRequest::fields`]. `None`: falta alguno.
