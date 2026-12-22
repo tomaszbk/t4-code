@@ -8,6 +8,8 @@
 //! Sin ventana y en cualquier compilación: `--shot F.png` espera a la red y guarda un cuadro, y
 //! `--bench` mide.
 
+mod adjuntos;
+mod adjuntos_ver;
 mod almacen;
 mod app;
 mod avisos;
@@ -30,6 +32,7 @@ mod devices_pruebas;
 mod devices_ver;
 mod formato;
 mod hilo;
+mod historial;
 mod iconos;
 mod inventada;
 mod medir;
@@ -44,15 +47,25 @@ mod navegador_teclas;
 mod navegador_url;
 mod navegador_vista;
 mod nombre_modelo;
+mod nuevo;
+mod nuevo_ver;
 mod obrero;
 mod panel;
 mod panel_guardado;
 mod pedidos;
 mod pedidos_ver;
 #[cfg(test)]
+#[allow(dead_code)]
+#[path = "../../../probes/t4-probe/src/proxy.rs"]
+mod proxy;
+#[cfg(test)]
 mod pruebas;
 #[cfg(test)]
+mod pruebas_adjuntos;
+#[cfg(test)]
 mod pruebas_compositor;
+#[cfg(test)]
+mod pruebas_nuevo;
 #[cfg(test)]
 mod pruebas_pedidos;
 mod selector;
@@ -153,7 +166,8 @@ fn main() -> ExitCode {
 fn abrir() {
     let chrome = rune::Chrome {
         full_size_content: true,
-        traffic_lights: Some((16.0, 26.0)),
+        // Miden 14: así quedan en el medio de los 52 del encabezado, como en T3.
+        traffic_lights: Some((16.0, 19.0)),
         drag_regions: true,
     };
     preparar(spec()).chrome(chrome).run();

@@ -314,7 +314,7 @@ fn renglones(de: &[Renglon], mirado: Option<usize>, costado: bool, t: &Tema) -> 
         } else {
             let fila = fila
                 .cursor(Cursor::Pointer)
-                .on_press(move |s: &mut App, tx: &mut Tx| s.elegir_renglon(n, costado, tx));
+                .on_press(move |s: &mut App, tx: &mut Tx| s.elegir_accion(n, costado, tx));
             if mirado == Some(n) {
                 fila.fill(c.accent)
             } else {

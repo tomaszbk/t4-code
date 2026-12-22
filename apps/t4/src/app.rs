@@ -21,9 +21,11 @@ use crate::barra_acciones::{self, Acciones};
 use crate::compositor::{self, Compositor};
 use crate::devices::{self, Devices};
 use crate::hilo::Abierto;
+use crate::historial::Historial;
 use crate::iconos;
 use crate::inventada;
 use crate::navegador::Navegador;
+use crate::nuevo::{self, Nuevos};
 use crate::panel::{self, Panel};
 use crate::pedidos::{self, Pedidos};
 use crate::tema::{Tema, tema};
@@ -47,6 +49,8 @@ pub struct App {
     /// Lo que dice la fila del turno en marcha: "Working for 21s".
     pub trabajo: rune::LiveText,
     pub comp: Compositor,
+    /// Elegir dónde empieza un hilo.
+    pub nuevos: Nuevos,
     /// Lo que los agentes le piden al usuario.
     pub ped: Pedidos,
     /// Bloques de código en los que se cambió el ajuste de línea.
@@ -57,6 +61,7 @@ pub struct App {
     pub avisos: Avisos,
     /// Lo que se le hace a un hilo desde la barra.
     pub acciones: Acciones,
+    pub historial: Historial,
     /// Lo decide cada dibujo, siguiendo al sistema.
     oscuro: Cell<bool>,
     /// Segundos desde que arrancó, y la hora de ese momento.
@@ -99,6 +104,7 @@ impl App {
             vista: ViewState::default(),
             knobs: Knobs::default(),
             comp: Compositor::default(),
+            nuevos: Nuevos::default(),
             ped: Pedidos::default(),
             detalle: crate::mensajes::detalle(),
             trabajo: rune::LiveText::new("Working..."),
@@ -108,6 +114,7 @@ impl App {
             devices: Devices::default(),
             avisos: Avisos::default(),
             acciones: Acciones::default(),
+            historial: Historial::default(),
             oscuro: Cell::new(true),
             reloj: 0.0,
             base_ms: SystemTime::now()
@@ -149,6 +156,7 @@ impl App {
             &almacen,
             self.avisar.clone().unwrap_or_else(|| Arc::new(|| {})),
         );
+        self.nuevos.conectar(&almacen);
         for entorno in self.comp.con_pendientes() {
             if let Some(l) = self.enlaces.get(&entorno) {
                 self.comp.reconectar(&entorno, l);
@@ -269,12 +277,19 @@ impl App {
                 self.hilos.insert(0, a);
             }
             None => {
+                // Un hilo que no existe no tiene nada que seguir.
+                let raiz = self
+                    .comp
+                    .estado(Some(&key))
+                    .nuevo
+                    .as_ref()
+                    .map(|n| n.raiz().to_owned());
                 let nuevo = match (
                     self.enlaces.get(&key.environment),
                     &self.almacen,
                     &self.avisar,
                 ) {
-                    (Some(l), Some(al), Some(av)) => {
+                    (Some(l), Some(al), Some(av)) if raiz.is_none() => {
                         Abierto::nuevo(key.clone(), l.clone(), al.copias(), av.clone())
                     }
                     _ => Ok(Abierto::vacio(key.clone())),
@@ -286,9 +301,13 @@ impl App {
                 });
                 self.hilos.insert(0, nuevo);
                 self.hilos.truncate(VIVOS);
+                if let Some(raiz) = raiz {
+                    self.hilos[0].carpeta = raiz;
+                }
             }
         }
         self.comp.abrir(&key, self.enlaces.get(&key.environment));
+        self.historial.anotar(&key);
         self.activo = Some(key);
         // Vuelve a donde se había quedado, o al final si estaba al final.
         self.vista.ends.reopen(&id);
@@ -566,6 +585,7 @@ pub fn poll(s: &mut App, ahora: f64, tx: &mut Tx) -> bool {
     }
     cambio |= llego;
     cambio |= compositor::poll(s, tx);
+    cambio |= nuevo::poll(s, tx);
     cambio |= pedidos::poll(s, lista, tx);
     cambio |= s.volver_a_su_lugar(llego, tx);
     cambio |= s.poner_al_dia_navegador(tx);
@@ -616,6 +636,19 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         Key::Command('b') => {
             s.barra.oculta = !s.barra.oculta;
+            return true;
+        }
+        Key::Command(c @ ('[' | ']')) => {
+            s.recorrer(*c == '[', tx);
+            return true;
+        }
+        Key::Command('n') => {
+            if !tx.key_repeat() && s.nuevos.paleta.is_none() {
+                match ev.mods.shift {
+                    true => s.hilo_nuevo_aca(tx),
+                    false => s.hilo_nuevo(tx),
+                }
+            }
             return true;
         }
         Key::Command('u') if ev.mods.shift => {
@@ -679,14 +712,18 @@ pub fn ver(s: &App, cx: &mut Cx<App>) -> El {
 /// La ventana con lo que flota encima.
 fn raiz(s: &App, l: El, cx: &mut Cx<App>) -> El {
     let t = s.tema();
-    el().key("raiz")
+    let todo = el()
+        .key("raiz")
         .w_full()
         .h_full()
         .child(l)
         .children(panel::flotantes(s))
+        .children(crate::adjuntos_ver::soltar(s))
         .children(crate::compositor_ver::menus(s))
+        .children(crate::nuevo_ver::paleta(s))
         .children(session_view::overlays(s, &t.pal, cx))
         .children(crate::devices_ver::flotantes(s))
         .children(crate::barra_acciones_ver::flotantes(s))
-        .children(crate::avisos_ver::ver(s))
+        .children(crate::avisos_ver::ver(s));
+    crate::adjuntos_ver::recibir(todo)
 }

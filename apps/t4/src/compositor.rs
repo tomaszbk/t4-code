@@ -12,26 +12,29 @@
 //! ```
 
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use rune::{Key, KeyEvent, TextEdit, Tx, WakeKey, Waker};
-use serde_json::json;
+use rune::{ImageCache, Key, KeyEvent, TextEdit, Tx, WakeKey, Waker};
+use serde_json::{Value, json};
 use t3_actions::config::{Choice, Model, ModelOption, OptionKind};
 use t3_actions::requests::{ChildRequests, Decision};
 use t3_actions::{
-    Config, ConfigFeed, Delivery, Edit, Failure, InteractionMode, Message, OptionValue, Pending,
-    Provider, Queued, Receipt, RuntimeMode, Selection, SendNow, Server, Turn,
+    Config, ConfigFeed, Delivery, Edit, Failure, InteractionMode, Message, NewThread, OptionValue,
+    Pending, Provider, Queued, Receipt, RuntimeMode, Selection, SendNow, Server, Turn, Workspace,
 };
 use t3_state::sidebar::ThreadKey;
 use t3_state::{Link, LinkState, Phase, Projection};
 
+use crate::adjuntos::{self, Adjunto, Salida};
 use crate::almacen::Almacen;
 use crate::app::App;
-use crate::borradores::{Bandeja, Escritor, Guardado, guardados};
+use crate::borradores::{BORRADORES, Bandeja, Escritor, Guardado, NuevoGuardado, guardados};
 use crate::hilo::Abierto;
 use crate::nombre_modelo;
-use crate::obrero::{Buzon, Obrero, Que, Tarea, Vuelta};
+use crate::nuevo::Nuevo;
+use crate::obrero::{Buzon, Lanzar, Obrero, Que, Tarea, Vuelta};
 use crate::pedidos::Clave;
 
 /// El campo donde se escribe.
@@ -60,15 +63,42 @@ pub enum Paso {
     Duda(f64),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Envio {
     /// Su `commandId`.
     pub id: String,
     mensaje: String,
     pub texto: String,
     pub paso: Paso,
-    desde: f64,
+    pub desde: f64,
     pending: Option<Pending>,
+    pub adjuntos: Vec<Adjunto>,
+    /// Con cuántos archivos salió.
+    pub con: usize,
+    /// Todavía no salió: espera a que se suban sus archivos.
+    pub salida: Option<Salida>,
+}
+
+impl Envio {
+    pub fn nuevo(
+        id: String,
+        texto: String,
+        adjuntos: Vec<Adjunto>,
+        salida: Salida,
+        desde: f64,
+    ) -> Envio {
+        Envio {
+            mensaje: id.clone(),
+            id,
+            texto,
+            paso: Paso::Enviando,
+            desde,
+            pending: None,
+            con: adjuntos.len(),
+            adjuntos,
+            salida: Some(salida),
+        }
+    }
 }
 
 /// Un mensaje de la cola que se está cambiando en el compositor.
@@ -84,6 +114,7 @@ pub struct Edicion {
 #[derive(Default)]
 pub struct Estado {
     pub texto: TextEdit,
+    pub adjuntos: Vec<Adjunto>,
     modelo: Pedido<Selection>,
     permisos: Pedido<RuntimeMode>,
     plan: Pedido<InteractionMode>,
@@ -96,11 +127,33 @@ pub struct Estado {
     pub error: Option<String>,
     /// Acciones que se cortaron en el camino. Se terminan solas al volver la red.
     dudosas: Vec<(Que, Pending)>,
+    /// El hilo todavía no existe: se crea con el primer mensaje.
+    pub nuevo: Option<Nuevo>,
 }
 
 impl Estado {
     fn esta_vacio(&self) -> bool {
-        self.texto.text.is_empty() && self.modelo.is_none() && self.edicion.is_none()
+        self.texto.text.is_empty()
+            && self.adjuntos.is_empty()
+            && !self.envios.iter().any(|e| e.salida.is_some())
+            && self.modelo.is_none()
+            && self.edicion.is_none()
+            && self.nuevo.is_none()
+    }
+
+    /// Hay algo escrito, o saliendo: no se lo puede reemplazar por otro borrador.
+    pub fn con_algo(&self) -> bool {
+        self.para_mandar() || !self.envios.is_empty()
+    }
+
+    /// Hay un mensaje: texto o archivos.
+    pub fn para_mandar(&self) -> bool {
+        !self.texto.text.trim().is_empty() || !self.adjuntos.is_empty()
+    }
+
+    /// Vuelve a los valores por defecto, para otro proyecto.
+    pub fn sin_elegir(&mut self) {
+        (self.modelo, self.permisos, self.plan) = Default::default();
     }
 
     /// Devuelve un texto que no salió, sin pisar lo que se haya escrito después.
@@ -119,9 +172,9 @@ enum Fuente {
 }
 
 /// Un servidor visto desde el compositor.
-struct Equipo {
+pub struct Equipo {
     enlace: Option<Link>,
-    obrero: Obrero,
+    pub obrero: Obrero,
     fuente: Fuente,
     /// `None`: todavía no se sabe. Mientras, se deja intentar.
     puede: Option<bool>,
@@ -130,13 +183,13 @@ struct Equipo {
 }
 
 impl Equipo {
-    fn en_linea(&self) -> bool {
+    pub fn en_linea(&self) -> bool {
         self.enlace
             .as_ref()
             .is_none_or(|l| matches!(l.state(), LinkState::Connected))
     }
 
-    fn config(&self) -> Option<Arc<Config>> {
+    pub fn config(&self) -> Option<Arc<Config>> {
         match &self.fuente {
             Fuente::Nada => None,
             Fuente::Viva(f) => f.get(),
@@ -182,6 +235,8 @@ pub enum Menu {
     Permisos(&'static str),
     /// Las otras respuestas de una aprobación: `Pedidos::menu` dice de cuál.
     Aprobacion,
+    /// Dónde trabaja un hilo nuevo.
+    Carpeta,
 }
 
 /// El selector de modelos mientras está abierto.
@@ -199,6 +254,8 @@ pub enum Traba {
     /// La sesión solo mira: no hay compositor.
     SoloLectura,
     SinConexion,
+    /// Se está creando el hilo.
+    Empezando,
     Agente(String),
 }
 
@@ -207,6 +264,7 @@ impl Traba {
         match self {
             Traba::SoloLectura => "This session is read-only",
             Traba::SinConexion => "Environment disconnected",
+            Traba::Empezando => "The thread is starting",
             Traba::Agente(por) => por,
         }
     }
@@ -226,17 +284,23 @@ pub enum Boton {
 }
 
 pub struct Compositor {
-    hilos: HashMap<ThreadKey, Estado>,
-    equipos: HashMap<Arc<str>, Equipo>,
+    pub hilos: HashMap<ThreadKey, Estado>,
+    pub equipos: HashMap<Arc<str>, Equipo>,
+    /// Las copias propias de lo que se adjunta.
+    pub carpeta: Option<PathBuf>,
+    /// Las miniaturas.
+    pub imagenes: Option<ImageCache>,
+    /// Se están arrastrando archivos sobre la ventana.
+    pub soltando: bool,
     buzon: Arc<Buzon>,
     bandeja: Option<Bandeja>,
-    escritor: Option<Escritor>,
+    escritor: Option<Escritor<Vec<Guardado>>>,
     avisar: Option<Waker>,
     nada: Estado,
     pub datos: Datos,
     firma: Firma,
     /// Sube con cada cambio propio, para volver a calcular.
-    version: u64,
+    pub version: u64,
     termino: f64,
     /// Lo próximo que cambia solo con el paso del tiempo.
     vence: Option<f64>,
@@ -249,6 +313,10 @@ pub struct Compositor {
     /// Lo que contestó el servidor sobre los pedidos de los agentes, para `pedidos::poll`.
     pub pedidos: Vec<(Clave, Result<(), Failure>)>,
     pub hijos: Vec<(ThreadKey, Result<Vec<ChildRequests>, Failure>)>,
+    /// Lo que contestó para elegir dónde empezar un hilo, para `nuevo::poll`.
+    pub para_nuevo: Vec<Vuelta>,
+    /// Borradores que ya son hilos: hay que abrirlos de verdad.
+    pub lanzados: Vec<ThreadKey>,
 }
 
 impl Default for Compositor {
@@ -272,6 +340,11 @@ impl Default for Compositor {
             mirando: None,
             pedidos: Vec::new(),
             hijos: Vec::new(),
+            carpeta: None,
+            imagenes: None,
+            soltando: false,
+            para_nuevo: Vec::new(),
+            lanzados: Vec::new(),
         }
     }
 }
@@ -304,19 +377,31 @@ impl Compositor {
         let bandeja = Bandeja::en(a);
         let mut saliendo: Vec<(ThreadKey, Envio)> = Vec::new();
         for (entorno, pending) in bandeja.pendientes() {
-            let Some(p) = pending.saved() else { continue };
-            let campo = |c: &str| p[c].as_str().unwrap_or_default().to_owned();
+            let Some(p) = pending.outgoing() else {
+                continue;
+            };
             let key = ThreadKey {
                 environment: entorno.into(),
-                thread: campo("threadId").into(),
+                thread: p.thread.into(),
             };
             let envio = Envio {
                 id: pending.id().to_owned(),
-                mensaje: campo("messageId"),
-                texto: campo("text"),
+                mensaje: p.message.to_owned(),
+                texto: p.text.to_owned(),
                 paso: Paso::Duda(f64::MIN),
                 desde: f64::MIN,
+                con: p.attachments.len(),
+                adjuntos: p
+                    .attachments
+                    .into_iter()
+                    .map(Adjunto::del_servidor)
+                    .collect(),
+                salida: None,
+                pending: None,
+            };
+            let envio = Envio {
                 pending: Some(pending),
+                ..envio
             };
             saliendo.push((key, envio));
         }
@@ -332,6 +417,10 @@ impl Compositor {
             let mut e = Estado {
                 texto: TextEdit::new(if ya_sale { "" } else { &g.texto }),
                 modelo: g.modelo.as_ref().and_then(Selection::read),
+                adjuntos: match ya_sale {
+                    true => Vec::new(),
+                    false => g.adjuntos.into_iter().map(Adjunto::leer).collect(),
+                },
                 ..Estado::default()
             };
             if let Some((run, texto)) = g.edicion {
@@ -342,15 +431,33 @@ impl Compositor {
                 });
                 e.texto.replace_text(texto);
             }
+            if let Some(n) = g.nuevo {
+                e.permisos = n.permisos.as_deref().and_then(RuntimeMode::parse);
+                e.plan = n.planea.then_some(InteractionMode::Plan);
+                // Se cerró antes de que lo que salía llegara a la bandeja: vuelve a lo escrito.
+                if !saliendo.iter().any(|(k, _)| *k == key) {
+                    if !n.saliendo.is_empty() {
+                        e.devolver(&n.saliendo);
+                    }
+                    let suyos = n.saliendo_con.iter().cloned().map(Adjunto::leer);
+                    e.adjuntos.splice(0..0, suyos);
+                }
+                e.nuevo = Some(Nuevo::leer(n));
+            }
             self.hilos.insert(key, e);
         }
         for (key, envio) in saliendo {
             self.hilos.entry(key).or_default().envios.push(envio);
         }
-        self.escritor = Escritor::nuevo(a)
+        self.escritor = Escritor::nuevo(a, BORRADORES)
             .inspect_err(|e| eprintln!("t4: drafts will not be saved: {e}"))
             .ok();
         self.bandeja = Some(bandeja);
+        let carpeta = adjuntos::carpeta(a);
+        adjuntos::limpiar(&carpeta, self.hilos.values().flat_map(|e| &e.adjuntos));
+        self.carpeta = Some(carpeta);
+        self.imagenes = Some(ImageCache::new(avisar.clone()));
+        self.miniaturas();
         self.avisar = Some(avisar);
     }
 
@@ -405,6 +512,37 @@ impl Compositor {
         con.map(|(k, _)| k.environment.clone()).collect()
     }
 
+    /// El borrador de un hilo que no existe: qué hilo sería, y su proyecto.
+    pub fn nuevos(&self) -> impl Iterator<Item = (&ThreadKey, &Nuevo)> {
+        let todos = self.hilos.iter();
+        todos.filter_map(|(k, e)| Some((k, e.nuevo.as_ref()?)))
+    }
+
+    pub fn poner_borrador(&mut self, key: ThreadKey, e: Estado) {
+        self.version += 1;
+        self.hilos.insert(key, e);
+    }
+
+    pub fn sacar_borrador(&mut self, key: &ThreadKey) -> Option<Estado> {
+        self.version += 1;
+        self.hilos.remove(key)
+    }
+
+    /// Lo elegido en un borrador cambió: hay que volver a calcular lo que se ve.
+    pub fn cambio(&mut self) {
+        self.version += 1;
+    }
+
+    pub fn config(&self, entorno: &str) -> Option<Arc<Config>> {
+        self.equipos.get(entorno)?.config()
+    }
+
+    /// Le pregunta algo a un servidor, sin que espere en la fila. Dice si había a quién.
+    pub fn preguntar_a(&self, entorno: &str, t: Tarea) -> bool {
+        let e = self.equipos.get(entorno);
+        e.inspect(|e| e.obrero.ya(t)).is_some()
+    }
+
     pub fn reconectar(&mut self, entorno: &Arc<str>, enlace: &Link) {
         self.equipo(entorno, enlace);
     }
@@ -446,12 +584,34 @@ impl Compositor {
                     ),
                     None => (e.texto.text.clone(), None),
                 };
+                // Lo que espera a sus archivos todavía no está en la bandeja: se guarda como escrito.
+                let esperan = e.envios.iter().filter(|x| x.salida.is_some());
+                let esperan = esperan.filter(|_| e.nuevo.is_none());
+                let (mut texto, mut con) = (texto, Vec::new());
+                for x in esperan.rev() {
+                    texto = juntar(&x.texto, &texto);
+                    con.splice(0..0, x.adjuntos.iter().map(Adjunto::guardado));
+                }
+                con.extend(e.adjuntos.iter().map(Adjunto::guardado));
                 Guardado {
+                    adjuntos: con,
                     entorno: k.environment.to_string(),
                     hilo: k.thread.to_string(),
                     texto,
                     modelo: e.modelo.as_ref().map(Selection::json),
                     edicion,
+                    nuevo: e.nuevo.as_ref().map(|n| NuevoGuardado {
+                        permisos: e.permisos.map(|m| m.as_str().to_owned()),
+                        planea: e.plan == Some(InteractionMode::Plan),
+                        saliendo_con: e
+                            .envios
+                            .first()
+                            .into_iter()
+                            .flat_map(|x| x.adjuntos.iter().map(Adjunto::guardado))
+                            .collect(),
+                        saliendo: e.envios.first().map_or(String::new(), |x| x.texto.clone()),
+                        ..n.guardado()
+                    }),
                 }
             })
             .collect();
@@ -470,6 +630,10 @@ impl Compositor {
         if !e.en_linea() {
             return Some(Traba::SinConexion);
         }
+        let e = self.estado(Some(key));
+        if e.nuevo.is_some() && !e.envios.is_empty() {
+            return Some(Traba::Empezando);
+        }
         let p = self.datos.proveedor.as_ref()?;
         let por = if !p.enabled {
             format!("{} is turned off on this server", p.name)
@@ -483,7 +647,7 @@ impl Compositor {
 
     pub fn boton(&self, key: &ThreadKey, ahora: f64, alterno: bool) -> Boton {
         let (e, t) = (self.estado(Some(key)), &self.datos.turno);
-        let escrito = !e.texto.text.trim().is_empty();
+        let escrito = e.para_mandar();
         if let Some(ed) = &e.edicion {
             return match ed.guardando {
                 true => Boton::Guardando,
@@ -516,8 +680,11 @@ impl Compositor {
 
     /// Los envíos que hay que mostrar: los que tardan y los que quedaron en duda.
     pub fn a_la_vista(&self, key: &ThreadKey, ahora: f64) -> impl Iterator<Item = &Envio> {
-        let todos = self.estado(Some(key)).envios.iter();
-        todos.filter(move |e| matches!(e.paso, Paso::Duda(_)) || ahora >= e.desde + ANUNCIAR)
+        let e = self.estado(Some(key));
+        // Un hilo que empieza no tiene otra cosa que mostrar.
+        let ya = e.nuevo.is_some();
+        let todos = e.envios.iter();
+        todos.filter(move |e| ya || matches!(e.paso, Paso::Duda(_)) || ahora >= e.desde + ANUNCIAR)
     }
 
     /// Pregunta algo sin que espere en la fila. Dice si había a quién.
@@ -598,6 +765,12 @@ impl Compositor {
         ahora: f64,
     ) {
         let trabajaba = mismo_hilo && self.datos.turno.active.is_some();
+        if let Some(a) = abierto
+            && let Some(n) = &self.estado(Some(&a.key)).nuevo
+        {
+            self.datos = self.datos_de_nuevo(a, config, n);
+            return;
+        }
         let (Some(a), Some(p)) = (abierto, p) else {
             self.datos = Datos::default();
             return;
@@ -660,6 +833,45 @@ impl Compositor {
             turno,
             ..Datos::default()
         };
+        self.completar(&mut d, config, elegido, proyecto, &a.key, &a.carpeta);
+        self.datos = d;
+        if perdida {
+            self.guardar();
+        }
+    }
+
+    /// Lo que se ve de un hilo que todavía no existe: los valores por defecto y lo que se haya cambiado.
+    fn datos_de_nuevo(&self, a: &Abierto, config: Option<&Config>, n: &Nuevo) -> Datos {
+        let e = self.estado(Some(&a.key));
+        let proyecto = Some(&*n.proyecto);
+        let ahora = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as i64);
+        let elegido = e
+            .modelo
+            .clone()
+            .or_else(|| config?.default_selection(proyecto, n.previo.as_ref(), ahora));
+        let mut d = Datos {
+            plan: e.plan == Some(InteractionMode::Plan),
+            permisos: e
+                .permisos
+                .or_else(|| Some(config?.default_runtime_mode(proyecto))),
+            ..Datos::default()
+        };
+        self.completar(&mut d, config, elegido, proyecto, &a.key, &a.carpeta);
+        d
+    }
+
+    /// Los proveedores, el modelo y sus opciones, según la configuración del servidor.
+    fn completar(
+        &self,
+        d: &mut Datos,
+        config: Option<&Config>,
+        elegido: Option<Selection>,
+        proyecto: Option<&Value>,
+        key: &ThreadKey,
+        carpeta: &str,
+    ) {
         if let Some(s) = &elegido {
             d.modelo = s.model.clone();
         }
@@ -696,13 +908,9 @@ impl Compositor {
         } else {
             d.eleccion = elegido;
         }
-        if let (Some(p), Some(eq)) = (&d.proveedor, self.equipos.get(&a.key.environment)) {
-            let clave = (p.instance.clone(), a.carpeta.clone());
+        if let (Some(p), Some(eq)) = (&d.proveedor, self.equipos.get(&key.environment)) {
+            let clave = (p.instance.clone(), carpeta.to_owned());
             d.vedados = eq.vedados.get(&clave).cloned().unwrap_or_default();
-        }
-        self.datos = d;
-        if perdida {
-            self.guardar();
         }
     }
 
@@ -712,6 +920,21 @@ impl Compositor {
             if e.puede.is_none() && !e.preguntado && e.en_linea() {
                 e.preguntado = true;
                 e.obrero.ya(Tarea::Permiso(entorno.clone()));
+            }
+        }
+        for (key, e) in &mut self.hilos {
+            let Some(n) = e.nuevo.as_mut().filter(|n| !n.preguntado) else {
+                continue;
+            };
+            if let Some(eq) = self.equipos.get(&key.environment).filter(|e| e.en_linea())
+                && let Some(config) = eq.config()
+            {
+                n.preguntado = true;
+                eq.obrero.ya(Tarea::Lugar {
+                    key: key.clone(),
+                    config,
+                    proyecto: n.proyecto.clone(),
+                });
             }
         }
     }
@@ -776,8 +999,19 @@ impl Compositor {
                 };
                 let i = e.envios.iter().position(|x| x.id == id);
                 match (como, i) {
-                    (Ok(_), Some(i)) => e.envios[i].paso = Paso::Aceptado(ahora),
+                    (Ok(_), i) if e.nuevo.is_some() => {
+                        if let Some(i) = i {
+                            e.envios[i].paso = Paso::Aceptado(ahora);
+                            Self::se_mandaron(&mut e.envios[i]);
+                        }
+                        self.ya_existe(&key);
+                    }
+                    (Ok(_), Some(i)) => {
+                        e.envios[i].paso = Paso::Aceptado(ahora);
+                        Self::se_mandaron(&mut e.envios[i]);
+                    }
                     (Err(Failure::Uncertain(p)), Some(i)) => {
+                        e.envios[i].id = p.id().to_owned();
                         e.envios[i].paso = Paso::Duda(ahora + INSISTIR);
                         e.envios[i].pending = Some(p);
                     }
@@ -785,8 +1019,12 @@ impl Compositor {
                         let envio = e.envios.remove(i);
                         match &mut e.edicion {
                             // El compositor está ocupado con uno de la cola: va al que se apartó.
-                            Some(ed) => ed.apartado = juntar(&envio.texto, &ed.apartado),
-                            None => e.devolver(&envio.texto),
+                            Some(ed) => {
+                                ed.apartado = juntar(&envio.texto, &ed.apartado);
+                                let texto = String::new();
+                                e.devolver_envio(Envio { texto, ..envio });
+                            }
+                            None => e.devolver_envio(envio),
                         }
                         e.error = Some(por.to_string());
                         self.guardar();
@@ -795,6 +1033,23 @@ impl Compositor {
                     (_, None) => {}
                 }
             }
+            Vuelta::Lugar {
+                key,
+                proyecto,
+                como,
+            } => {
+                let e = self.hilos.get_mut(&key).and_then(|e| e.nuevo.as_mut());
+                if let Some(n) = e.filter(|n| Arc::ptr_eq(&n.proyecto, &proyecto)) {
+                    n.averiguado(como);
+                }
+            }
+            v @ (Vuelta::Subido { .. } | Vuelta::Avance(..) | Vuelta::Convertido { .. }) => {
+                self.llego_adjunto(v, ahora);
+            }
+            v @ (Vuelta::Proyectos(..)
+            | Vuelta::Carpeta { .. }
+            | Vuelta::Sumado(..)
+            | Vuelta::Ramas { .. }) => self.para_nuevo.push(v),
             Vuelta::Hijos { padre, como } => self.hijos.push((padre, como)),
             Vuelta::Accion {
                 key,
@@ -824,10 +1079,27 @@ impl Compositor {
     }
 }
 
+impl Compositor {
+    /// El hilo de un borrador ya está en el servidor: deja de ser un borrador.
+    pub fn ya_existe(&mut self, key: &ThreadKey) {
+        let Some(e) = self.hilos.get_mut(key) else {
+            return;
+        };
+        if e.nuevo.take().is_some() {
+            // Lo elegido ya va en el hilo.
+            e.sin_elegir();
+            self.lanzados.push(key.clone());
+            self.version += 1;
+            self.guardar();
+        }
+    }
+}
+
 fn juntar(antes: &str, despues: &str) -> String {
-    match despues.trim().is_empty() {
-        true => antes.to_owned(),
-        false => format!("{antes}\n\n{despues}"),
+    match (antes.trim().is_empty(), despues.trim().is_empty()) {
+        (_, true) => antes.to_owned(),
+        (true, _) => despues.to_owned(),
+        _ => format!("{antes}\n\n{despues}"),
     }
 }
 
@@ -922,17 +1194,21 @@ impl App {
             return;
         };
         let texto = self.escrito().texto.text.trim().to_owned();
-        if texto.is_empty() {
+        if !self.escrito().para_mandar() {
             return;
         }
         if let Some(por) = self.comp.traba(&key) {
             self.escrito_mut().error = Some(format!("{}. Your message is saved.", por.dice()));
             return;
         }
+        if self.escrito().nuevo.is_some() {
+            self.lanzar(&key, texto, tx);
+            return;
+        }
         // Con una aprobación que admite un motivo, el mensaje es el motivo para rechazarla.
         let rechaza = self
             .aprobacion_abierta()
-            .filter(|a| a.takes_feedback && a.answerable)
+            .filter(|a| a.takes_feedback && a.answerable && self.escrito().adjuntos.is_empty())
             .map(|a| (key.clone(), a.id.clone()));
         if let Some(clave) = rechaza {
             let e = self.escrito_mut();
@@ -947,38 +1223,65 @@ impl App {
             delivery: self.comp.datos.turno.delivery(Delivery::Steer, alterno),
             ..Message::new(texto.clone())
         };
-        let pending = match Pending::message(&key.thread, &mensaje) {
-            Ok(p) => p,
-            Err(por) => {
-                self.escrito_mut().error = Some(por.to_string());
-                return;
-            }
-        };
-        let desde = self.reloj;
-        let e = self.escrito_mut();
-        e.error = None;
-        e.texto.clear();
-        e.envios.push(Envio {
-            id: pending.id().to_owned(),
-            mensaje: mensaje.id,
-            texto,
-            paso: Paso::Enviando,
-            desde,
-            pending: None,
-        });
-        if let Some(eq) = self.comp.equipos.get(&key.environment) {
-            eq.obrero.encolar(Tarea::Mensaje {
-                key: key.clone(),
-                pending,
-                dudoso: false,
-            });
+        if let Some(por) = mensaje.problem().filter(|_| !texto.is_empty()) {
+            self.escrito_mut().error = Some(por);
+            return;
         }
-        self.comp.guardar();
+        self.sale(mensaje.id.clone(), texto, Salida::Mensaje(mensaje));
         self.comp.version += 1;
         // Como T3: al mandar se vuelve al final.
         self.vista.ends.set_at_end(&key.thread, true);
         tx.scroll_to_y(format!("scroll-{}", key.thread), f32::MAX);
         tx.wake_after_key(DESPERTAR, Duration::from_secs_f64(ANUNCIAR + 0.02));
+        tx.request_poll();
+    }
+
+    /// El primer mensaje de un hilo nuevo: recién ahora se crea, con todo lo elegido.
+    fn lanzar(&mut self, key: &ThreadKey, texto: String, tx: &mut Tx) {
+        let d = &self.comp.datos;
+        let (Some(config), Some(seleccion), Some(permisos)) = (
+            self.comp.config(&key.environment),
+            d.eleccion.clone(),
+            d.permisos,
+        ) else {
+            let por = match self.comp.config(&key.environment) {
+                Some(_) => "No agent is available on this server.",
+                None => "Still loading this server's settings. Try again in a moment.",
+            };
+            self.escrito_mut().error = Some(por.into());
+            return;
+        };
+        let modo = match d.plan {
+            true => InteractionMode::Plan,
+            false => InteractionMode::Default,
+        };
+        let mensaje = Message::new(texto.clone());
+        if let Some(por) = mensaje.problem().filter(|_| !texto.is_empty()) {
+            self.escrito_mut().error = Some(por);
+            return;
+        }
+        let e = self.escrito_mut();
+        let Some(n) = &e.nuevo else { return };
+        let nuevo = NewThread {
+            id: key.thread.to_string(),
+            project: n.id().to_owned(),
+            selection: seleccion.clone(),
+            runtime_mode: permisos,
+            interaction_mode: modo,
+            workspace: n.carpeta.clone().unwrap_or(Workspace::Project),
+        };
+        let averiguar = n.carpeta.is_none().then(|| (config, n.proyecto.clone()));
+        let id = mensaje.id.clone();
+        let salida = Salida::Hilo(Box::new(Lanzar {
+            key: key.clone(),
+            id: id.clone(),
+            nuevo,
+            averiguar,
+            mensaje,
+        }));
+        self.sale(id, texto, salida);
+        self.comp.version += 1;
+        self.recordar_modelo(&seleccion);
         tx.request_poll();
     }
 
@@ -1048,6 +1351,9 @@ impl App {
         let Some(key) = self.se_puede() else { return };
         self.escrito_mut().permisos = Some(m);
         self.comp.version += 1;
+        if self.escrito().nuevo.is_some() {
+            return self.comp.guardar();
+        }
         let hilo = key.thread.clone();
         self.comp.pedir(&key, Que::Permisos(m), move |s| {
             s.set_runtime_mode(&hilo, m)
@@ -1062,6 +1368,9 @@ impl App {
         };
         self.escrito_mut().plan = Some(m);
         self.comp.version += 1;
+        if self.escrito().nuevo.is_some() {
+            return self.comp.guardar();
+        }
         let hilo = key.thread.clone();
         self.comp.pedir(&key, Que::Plan(m), move |s| {
             s.set_interaction_mode(&hilo, m)
@@ -1330,6 +1639,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let activo = s.activo.clone();
     let abierto = s.hilos.iter().find(|a| Some(&a.key) == activo.as_ref());
     let cambio = s.comp.poner_al_dia(abierto, s.reloj);
+    s.comp.subir_pendientes();
     // Volver cuando haya que insistir, mostrar un envío lento o soltar "parando".
     let vence = |e: &Estado| {
         let envios = e.envios.iter().map(|x| match x.paso {

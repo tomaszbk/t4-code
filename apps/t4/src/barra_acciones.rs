@@ -601,7 +601,7 @@ impl App {
         tx.request_poll();
     }
 
-    pub fn elegir_renglon(&mut self, n: usize, costado: bool, tx: &mut Tx) {
+    pub fn elegir_accion(&mut self, n: usize, costado: bool, tx: &mut Tx) {
         let Some(m) = &self.acciones.menu else { return };
         let de = match (costado, &m.costado) {
             (false, _) => &m.renglones,
@@ -994,7 +994,7 @@ impl App {
             _ => m.mirado,
         };
         if let Some(n) = mirado {
-            self.elegir_renglon(n, costado, tx);
+            self.elegir_accion(n, costado, tx);
         }
     }
 }

@@ -217,7 +217,11 @@ pub fn ver(s: &App, luces: f32) -> El {
         .key("devices-encabezado")
         .w_full()
         .h(52.0)
-        .pl(if oculta { 10.0 + luces } else { 20.0 })
+        .pl(if oculta {
+            crate::barra::orilla(luces)
+        } else {
+            20.0
+        })
         .pr(12.0)
         .gap(6.0)
         .center_y()

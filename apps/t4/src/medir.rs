@@ -49,10 +49,12 @@ fn esperar(b: &mut Banco, segundos: f64) -> Result<(), Falla> {
 }
 
 /// `--shot F.png`: guarda un cuadro después de `--wait` segundos de verdad. Antes puede hacer clic
-/// en `--click x,y;x,y` y rodar con `--wheel x,y,puntos` (negativo baja).
+/// en `--click x,y;x,y`, soltar archivos con `--drop RUTA;RUTA` (con `--drag`, solo los arrastra),
+/// escribir en el mensaje con `--type TEXTO` y rodar con `--wheel x,y,puntos` (negativo baja).
 pub fn foto(mut spec: AppSpec<App>) -> Result<(), Falla> {
     let ruta = arg("--shot").ok_or("--shot needs a file")?;
     spec.size = medidas(spec.size);
+    let ancho = spec.size.0;
     let mut b = banco(spec, numero("--scale", 2.0) as f32, 60.0)?;
     let espera = numero("--wait", 3.0);
     b.step_frame()?;
@@ -80,6 +82,29 @@ pub fn foto(mut spec: AppSpec<App>) -> Result<(), Falla> {
             b.runtime_mut().pointer_up(x, y);
             esperar(&mut b, 0.8)?;
         }
+    }
+    let en_el_medio = Some((ancho / 2.0, 200.0));
+    for (que, soltar) in [("--drop", true), ("--drag", false)] {
+        if let Some(rutas) = arg(que) {
+            let rutas = rutas.split(';').map(Into::into).collect();
+            match soltar {
+                true => b.runtime_mut().drop_files(rutas, en_el_medio),
+                false => b.runtime_mut().drag_files(rutas, en_el_medio),
+            }
+            esperar(&mut b, 1.5)?;
+        }
+    }
+    if let Some(texto) = arg("--type") {
+        b.update(|_, tx| tx.focus(crate::compositor::ESCRIBIR, false));
+        esperar(&mut b, 0.2)?;
+        for c in texto.chars() {
+            b.runtime_mut().key(rune::KeyEvent {
+                key: rune::Key::Text(c.to_string()),
+                mods: rune::Mods::default(),
+            });
+            b.step_frame()?;
+        }
+        esperar(&mut b, 1.5)?;
     }
     if let Some([x, y, dy]) = arg("--wheel").map(|w| numeros(&w)).as_deref() {
         b.runtime_mut().pointer_move(*x, *y);

@@ -11,7 +11,7 @@ use crate::config::{Config, InteractionMode, RuntimeMode};
 use crate::failure::Failure;
 use crate::messages::Message;
 use crate::selection::Selection;
-use crate::server::{Pending, Receipt, Server};
+use crate::server::{LAUNCH, Pending, Receipt, Server};
 
 /// Dónde trabaja el hilo.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,6 +48,19 @@ pub struct Project {
     pub root: String,
     /// Ya existía uno en esa carpeta.
     pub existed: bool,
+    /// La fila entera, como la piden [`Server::new_thread`] y [`Config`].
+    pub row: Value,
+}
+
+/// Una rama de la que puede salir una copia aparte.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Branch {
+    pub name: String,
+    /// La que tiene puesta la carpeta.
+    pub current: bool,
+    pub is_default: bool,
+    /// Solo está en el remoto: el nombre ya dice cuál (`origin/x`).
+    pub is_remote: bool,
 }
 
 /// Lo que hay en una carpeta del servidor. Solo subcarpetas.
@@ -99,6 +112,48 @@ fn is_fresh_folder(root: &str, projects_root: &str) -> bool {
         .is_some_and(|name| !name.is_empty() && !name.contains(['/', '\\']))
 }
 
+fn launch_command(new: &NewThread, message: Option<&Message>) -> Result<Pending, Failure> {
+    if let Some(why) = message.and_then(Message::problem) {
+        return Err(Failure::NotAllowed(why));
+    }
+    let mut payload = json!({
+        "creationSource": "web",
+        "threadId": new.id,
+        "projectId": new.project,
+        "title": title(message),
+        "generateTitle": true,
+        "modelSelection": new.selection.json(),
+        "runtimeMode": new.runtime_mode.as_str(),
+        "interactionMode": new.interaction_mode.as_str(),
+        "workspaceStrategy": match &new.workspace {
+            Workspace::Project => json!({ "type": "root" }),
+            Workspace::Worktree { base, from_origin } => json!({
+                "type": "worktree", "baseRef": base, "startFromOrigin": from_origin,
+            }),
+        },
+    });
+    let thread = new.id.clone();
+    let effect = match message {
+        Some(message) => {
+            payload["initialMessage"] = message.body();
+            Effect::Message {
+                thread,
+                message: message.id.clone(),
+            }
+        }
+        None => Effect::Thread { thread },
+    };
+    Ok(Pending::new(LAUNCH, payload, effect))
+}
+
+impl Pending {
+    /// Un hilo nuevo con su primer mensaje, sin mandar nada. Como los mensajes, se puede guardar en disco
+    /// y se manda con [`Server::deliver`].
+    pub fn launch(new: &NewThread, message: &Message) -> Result<Pending, Failure> {
+        launch_command(new, Some(message))
+    }
+}
+
 impl Server {
     /// Prepara un hilo con los valores por defecto de T3 para ese proyecto (la fila de la lista).
     /// `last` es el modelo del hilo abierto o el último usado; `now`, la hora en milisegundos.
@@ -120,11 +175,12 @@ impl Server {
             selection,
             runtime_mode: config.default_runtime_mode(Some(project)),
             interaction_mode: InteractionMode::Default,
-            workspace: self.default_workspace(config, project)?,
+            workspace: self.workspace(config, project)?,
         })
     }
 
-    fn default_workspace(&self, config: &Config, project: &Value) -> Result<Workspace, Failure> {
+    /// Dónde trabajaría un hilo nuevo de ese proyecto. Hace un par de lecturas cortas.
+    pub fn workspace(&self, config: &Config, project: &Value) -> Result<Workspace, Failure> {
         let root = str_of(project, "workspaceRoot");
         let wants = match config.default_worktree(Some(project)) {
             Some(false) => false,
@@ -182,39 +238,32 @@ impl Server {
             .map(str::to_string)
     }
 
+    /// Las ramas de esa carpeta que tienen `query`, la principal y la actual primero. Fuera de git,
+    /// ninguna.
+    pub fn branches(&self, root: &str, query: &str) -> Result<Vec<Branch>, Failure> {
+        let mut request = json!({ "cwd": root, "limit": 100 });
+        if !query.trim().is_empty() {
+            request["query"] = query.trim().into();
+        }
+        let found = self.read("vcs.listRefs", &request)?;
+        let all = found["refs"].as_array().into_iter().flatten();
+        let mut all: Vec<Branch> = all
+            .filter_map(|one| {
+                Some(Branch {
+                    name: text(one, "name")?.into(),
+                    current: one["current"] == Value::Bool(true),
+                    is_default: one["isDefault"] == Value::Bool(true),
+                    is_remote: one["isRemote"] == Value::Bool(true),
+                })
+            })
+            .collect();
+        all.sort_by_key(|one| (!one.is_default, !one.current));
+        Ok(all)
+    }
+
     /// Crea el hilo y, si se pasa, manda el primer mensaje con él.
     pub fn launch(&self, new: &NewThread, message: Option<&Message>) -> Result<Receipt, Failure> {
-        if let Some(why) = message.and_then(Message::problem) {
-            return Err(Failure::NotAllowed(why));
-        }
-        let mut payload = json!({
-            "creationSource": "web",
-            "threadId": new.id,
-            "projectId": new.project,
-            "title": title(message),
-            "generateTitle": true,
-            "modelSelection": new.selection.json(),
-            "runtimeMode": new.runtime_mode.as_str(),
-            "interactionMode": new.interaction_mode.as_str(),
-            "workspaceStrategy": match &new.workspace {
-                Workspace::Project => json!({ "type": "root" }),
-                Workspace::Worktree { base, from_origin } => json!({
-                    "type": "worktree", "baseRef": base, "startFromOrigin": from_origin,
-                }),
-            },
-        });
-        let thread = new.id.clone();
-        let effect = match message {
-            Some(message) => {
-                payload["initialMessage"] = message.body();
-                Effect::Message {
-                    thread,
-                    message: message.id.clone(),
-                }
-            }
-            None => Effect::Thread { thread },
-        };
-        self.run(Pending::new("orchestration.launchThread", payload, effect))
+        self.run(launch_command(new, message)?)
     }
 
     /// Las subcarpetas de `path`. Lo que siga a la última barra filtra por comienzo del nombre: `~/pro`
@@ -239,12 +288,13 @@ impl Server {
             .as_array()
             .into_iter()
             .flatten()
-            .filter(|one| one["deletedAt"].is_null())
+            .filter(|one| one["deletedAt"].is_null() && one["archivedAt"].is_null())
             .map(|one| Project {
                 id: id(one).into(),
                 title: str_of(one, "title").into(),
                 root: str_of(one, "workspaceRoot").into(),
                 existed: true,
+                row: one.clone(),
             })
             .collect())
     }
@@ -291,6 +341,29 @@ mod tests {
         assert_eq!(of("  arreglar \n el   login "), "arreglar el login");
         assert_eq!(of(&"ñ".repeat(50)), "ñ".repeat(50));
         assert_eq!(of(&"ñ".repeat(51)), format!("{}...", "ñ".repeat(50)));
+    }
+
+    #[test]
+    fn un_hilo_por_crear_sobrevive_a_un_cierre() {
+        let new = NewThread {
+            id: "t".into(),
+            project: "p".into(),
+            selection: Selection::new("guion", "guion"),
+            runtime_mode: RuntimeMode::FullAccess,
+            interaction_mode: InteractionMode::Default,
+            workspace: Workspace::Project,
+        };
+        let message = Message::new("hola");
+        let pending = Pending::launch(&new, &message).unwrap();
+        let saved = pending.saved().unwrap().clone();
+        let back = Pending::restore(saved.clone()).unwrap();
+        assert_eq!((back.id(), back.saved()), (pending.id(), Some(&saved)));
+        let out = back.outgoing().unwrap();
+        assert_eq!(
+            (out.thread, out.message, out.text),
+            ("t", &*message.id, "hola")
+        );
+        assert!(Pending::launch(&new, &Message::new(" ")).is_err());
     }
 
     #[test]

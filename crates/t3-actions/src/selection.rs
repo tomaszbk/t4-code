@@ -505,7 +505,8 @@ impl Config {
         Some(value == "worktree")
     }
 
-    pub(crate) fn worktrees_from_origin(&self, project: Option<&Value>) -> bool {
+    /// Si una copia aparte sale de la rama del remoto y no de la que haya en la carpeta.
+    pub fn worktrees_from_origin(&self, project: Option<&Value>) -> bool {
         setting(&self.settings, project, "newWorktreesStartFromOrigin") != &Value::Bool(false)
     }
 }

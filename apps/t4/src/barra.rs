@@ -921,6 +921,41 @@ pub fn boton(id: impl Into<String>, dibujo: &'static Icon, dice: &'static str, t
         .child(icon(dibujo, 16.0).color(t.c.sidebar_icon))
 }
 
+/// Dónde empieza el encabezado: después de los botones de la ventana, si están encima.
+pub fn orilla(luces: f32) -> f32 {
+    if luces > 0.0 { 90.0 } else { 10.0 }
+}
+
+/// `text-sm tracking-tight`.
+fn marca(peso: f32) -> rune::TextStyle {
+    sm(peso).tracking(-0.35)
+}
+
+/// Atrás o adelante entre los hilos abiertos.
+fn flecha(s: &App, atras: bool) -> El {
+    let t = s.tema();
+    let (id, dibujo, dice) = match atras {
+        true => ("hilo-atras", &i::ATRAS, "Go back"),
+        false => ("hilo-adelante", &i::ADELANTE, "Go forward"),
+    };
+    let b = el()
+        .key(id)
+        .role("button")
+        .label(dice)
+        .help(format!("{dice} ({})", if atras { "⌘[" } else { "⌘]" }))
+        .w(28.0)
+        .h(28.0)
+        .radius(8.0)
+        .center()
+        .child(icon(dibujo, 14.0).color(t.c.sidebar_icon));
+    if !s.historial.puede(atras) {
+        return b.disabled(true).dim(0.64);
+    }
+    b.cursor(Cursor::Pointer)
+        .hover_fill(t.c.accent)
+        .on_press(move |s: &mut App, tx: &mut Tx| s.recorrer(atras, tx))
+}
+
 /// El mismo botón, sin nada detrás todavía.
 pub fn boton_apagado(id: &'static str, dibujo: &'static Icon, dice: &'static str, t: &Tema) -> El {
     el().key(id)
@@ -942,13 +977,25 @@ pub fn ver(s: &App, luces: f32) -> El {
     let arriba = row()
         .w_full()
         .h(52.0)
-        .pl(10.0 + luces)
+        .pl(orilla(luces))
+        .pr(12.0)
         .center_y()
         .window_drag()
         .child(
             boton("plegar-barra", &i::PLEGAR, "Hide sidebar", t)
                 .on_press(|s: &mut App, tx: &mut Tx| s.mostrar_barra(false, tx)),
-        );
+        )
+        .child(
+            row()
+                .ml(12.0)
+                .mr(4.0)
+                .gap(4.0)
+                .center_y()
+                .child(text("T4").font(marca(800.0)).color(c.foreground))
+                .child(text("Code").font(marca(500.0)).color(c.muted_foreground)),
+        )
+        .child(flecha(s, true))
+        .child(flecha(s, false));
     let vacia = b.buscar.text.is_empty();
     let buscar = row()
         .w_full()
@@ -994,7 +1041,11 @@ pub fn ver(s: &App, luces: f32) -> El {
                 })),
         )
         .children(vacia.then(|| boton_apagado("filtrar", &i::FILTRAR, "Filter threads", t)))
-        .children(vacia.then(|| boton_apagado("nuevo", &i::NUEVO, "New thread", t)));
+        .children(vacia.then(|| {
+            boton("nuevo", &i::NUEVO, "New thread", t)
+                .help("New thread (⌘N)")
+                .on_press(|s: &mut App, tx: &mut Tx| s.hilo_nuevo(tx))
+        }));
     let lista = if b.filas.iter().all(|f| matches!(f, Fila::Hueco(_))) {
         let (titulo, detalle) = s.sin_filas();
         col()

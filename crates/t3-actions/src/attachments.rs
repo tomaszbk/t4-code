@@ -340,8 +340,9 @@ impl Server {
         };
         let sent = send_body(&url, upload, body, &mut watch);
         if cancelled || sent.is_err() {
-            // Mejor esfuerzo: si no hay red, el servidor lo borra solo al vencer.
-            let _ = self.discard_upload(id);
+            // Mejor esfuerzo, sin esperar la red: si no hay, el servidor lo borra solo al vencer.
+            let now = self.clone().with_patience(Duration::ZERO);
+            let _ = now.discard_upload(id);
         }
         if cancelled {
             return Err(Failure::not_allowed("Cancelled."));

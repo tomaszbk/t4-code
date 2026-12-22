@@ -5,7 +5,6 @@ use rune::{Cursor, El, Tx, col, el, icon, row, spacer, text};
 use rune_knobs::Knobs;
 use session_view::detail::Detail;
 use session_view::subagent_card::{Run, State as Va};
-use session_view::turn_diff::State;
 use session_view::working::Waiting;
 use session_view::{ScriptFileFallback, TimelineHost};
 use t3_state::Phase;
@@ -89,18 +88,6 @@ impl TimelineHost for App {
     fn working_for(&self) -> Option<&rune::LiveText> {
         self.poner_trabajo();
         Some(&self.trabajo)
-    }
-    fn turn_diffs(&self) -> bool {
-        true
-    }
-    fn turn_diff(&self, session: &str, from: &str) -> State<'_> {
-        self.de_sesion(session)
-            .map_or(State::Failed, |a| a.diff(from))
-    }
-    fn retry_turn_diff(&mut self, session: &str, from: &str) {
-        if let Some(a) = self.de_sesion_mut(session) {
-            a.repetir_diff(from);
-        }
     }
     fn script_file_fallback(
         &self,
@@ -208,7 +195,11 @@ fn encabezado(s: &App, fila: Option<&Row>, luces: f32) -> El {
         .key("encabezado")
         .w_full()
         .h(52.0)
-        .pl(if oculta { 10.0 + luces } else { 20.0 })
+        .pl(if oculta {
+            crate::barra::orilla(luces)
+        } else {
+            20.0
+        })
         .pr(20.0)
         .gap(6.0)
         .center_y()
@@ -219,6 +210,7 @@ fn encabezado(s: &App, fila: Option<&Row>, luces: f32) -> El {
                 .on_press(|s: &mut App, tx: &mut Tx| s.mostrar_barra(true, tx)),
         );
     }
+    let nuevo = s.borrador();
     let barra_inclinada = || text("/").font(sm(400.0)).color(c.muted_foreground).px(6.0);
     let padre = s.ped.padre.as_ref();
     // Un subagente no tiene fila propia: el proyecto y la rama son los de quien lo lanzó.
@@ -228,6 +220,18 @@ fn encabezado(s: &App, fila: Option<&Row>, luces: f32) -> El {
             .child(insignia(&r.project, 14.0, t))
             .child(
                 text(r.project.clone())
+                    .font(sm(500.0))
+                    .color(c.muted_foreground)
+                    .truncate(),
+            )
+            .child(barra_inclinada());
+    }
+    if let Some(n) = nuevo {
+        let nombre = n.titulo();
+        l = l
+            .child(insignia(nombre, 14.0, t))
+            .child(
+                text(nombre.to_owned())
                     .font(sm(500.0))
                     .color(c.muted_foreground)
                     .truncate(),
@@ -255,7 +259,8 @@ fn encabezado(s: &App, fila: Option<&Row>, luces: f32) -> El {
             .child(barra_inclinada());
     }
     // Sin fila en la barra, la copia del hilo ya dice cómo se llama.
-    let titulo = fila.map(|r| r.title.as_str()).or_else(|| {
+    let titulo = nuevo.map(|_| "New thread");
+    let titulo = titulo.or(fila.map(|r| r.title.as_str())).or_else(|| {
         let p = s.abierto()?.proyeccion.as_ref()?;
         p.thread["title"].as_str()
     });
@@ -422,6 +427,9 @@ pub fn ver(s: &App, luces: f32) -> El {
         let (dibujo, titulo, detalle) = s.sin_hilo();
         return marco.child(cartel("sin-hilo", dibujo, titulo, &detalle, None, t));
     };
+    if let Some(n) = s.borrador() {
+        return marco.child(crate::nuevo_ver::borrador(s, n, COLUMNA));
+    }
     let entorno = s
         .barra
         .lado
