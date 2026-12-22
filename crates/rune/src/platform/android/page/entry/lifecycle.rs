@@ -747,6 +747,53 @@ impl<S: 'static> TypedPage<S> {
         Ok(outcome)
     }
 
+    #[cfg(all(target_os = "android", feature = "cpu-boot"))]
+    pub(in super::super) fn draw_cpu_inner(
+        &mut self,
+        surface: &mut crate::platform::android::surface::cpu::CpuSurface,
+        env: StackEnv,
+        wake: &Waker,
+        target: Option<crate::time::Instant>,
+        refresh_hz: Option<f64>,
+    ) -> Result<EmbedFrame, String> {
+        self.ensure_runtime_inner(env, wake);
+        let Some(rt) = &mut self.rt else {
+            return Ok(EmbedFrame::default());
+        };
+        _ = self.clipboard.receive_core(rt.core_mut());
+        _ = self.frame_capture.receive_core(rt.core_mut());
+        let clock = self
+            .clock
+            .get_or_insert_with(|| FrameClock::new(crate::time::now()));
+        let transparent = self.transparent;
+        let has_compositor = self.compositor.is_some();
+        let capture_sink = self.frame_capture.sink();
+        let frame_reports = &mut self.frame_reports;
+        let observability = &self.observability;
+        let on_frame_drawn = &mut self.on_frame_drawn;
+        let outcome = rt.with_runtime_mut(|rt| {
+            surface.draw_page(
+                clock,
+                rt,
+                transparent,
+                has_compositor,
+                target,
+                refresh_hz,
+                capture_sink,
+                frame_reports,
+                observability,
+                on_frame_drawn,
+            )
+        })?;
+        self.clipboard.flush_core(rt.core_mut());
+        if outcome.drew {
+            #[cfg(any(feature = "tooling", feature = "hot", all(debug_assertions, feature = "json"), test))]
+            self.presented_frames.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+            self.notify_ready_after_draw();
+        }
+        Ok(outcome)
+    }
+
     #[cfg(target_os = "android")]
     pub(in super::super) fn receive_frame_captures_inner(&mut self) -> bool {
         self.rt
