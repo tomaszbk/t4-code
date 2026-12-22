@@ -978,7 +978,11 @@ pub fn ver(s: &App, luces: f32) -> El {
                 })),
         )
         .children(vacia.then(|| boton_apagado("filtrar", &i::FILTRAR, "Filter threads", t)))
-        .children(vacia.then(|| boton_apagado("nuevo", &i::NUEVO, "New thread", t)));
+        .children(vacia.then(|| {
+            boton("nuevo", &i::NUEVO, "New thread", t)
+                .help("New thread (⌘N)")
+                .on_press(|s: &mut App, tx: &mut Tx| s.hilo_nuevo(tx))
+        }));
     let lista = if b.filas.iter().all(|f| matches!(f, Fila::Hueco(_))) {
         let (titulo, detalle) = s.sin_filas();
         col()

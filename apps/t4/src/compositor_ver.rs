@@ -13,6 +13,7 @@ use crate::app::App;
 use crate::cola;
 use crate::compositor::{Boton, ESCRIBIR, Menu, Traba, es_esfuerzo};
 use crate::iconos as i;
+use crate::nuevo_ver;
 use crate::pedidos_ver;
 use crate::selector;
 use crate::tema::{Tema, chico, letra, sm, xs};
@@ -148,18 +149,29 @@ fn boton_modelo(s: &App, t: &Tema) -> El {
         .children(rapido.then(|| icon(&i::RAPIDO, 12.0).color(c.muted_foreground)))
 }
 
-fn boton_permisos(s: &App, t: &Tema) -> Option<El> {
+pub fn boton_permisos(s: &App, t: &Tema) -> Option<El> {
     let d = &s.comp.datos;
-    let m = d.permisos.filter(|m| Some(*m) != d.de_fabrica)?;
+    // En un hilo nuevo están siempre a la vista, debajo de la caja.
+    let m = match s.borrador() {
+        Some(_) => d.permisos,
+        None => d.permisos.filter(|m| Some(*m) != d.de_fabrica),
+    }?;
     let (dibujo, nombre, _) = nombre_permisos(m);
+    let (lado, dice) = match s.borrador() {
+        Some(_) => (
+            12.0,
+            chico(nombre.to_owned(), 400.0).color(t.c.muted_foreground),
+        ),
+        None => (16.0, rotulo(nombre, t)),
+    };
     Some(
         control("elegir-permisos", format!("Permissions: {nombre}"), t)
             .has_popup(HasPopup::Menu)
             .on_press(|s: &mut App, tx: &mut Tx| {
                 s.abrir_menu(Menu::Permisos("elegir-permisos"), tx)
             })
-            .child(icon(dibujo, 16.0).color(t.c.muted_foreground))
-            .child(rotulo(nombre, t)),
+            .child(icon(dibujo, lado).color(t.c.muted_foreground))
+            .child(dice),
     )
 }
 
@@ -460,7 +472,10 @@ pub fn controles(s: &App, t: &Tema) -> El {
         .min_w(0.0)
         .children(boton_plan(s, t))
         .child(boton_modelo(s, t))
-        .children(boton_permisos(s, t))
+        .children(match s.borrador() {
+            Some(_) => None,
+            None => boton_permisos(s, t),
+        })
 }
 
 /// La cola, los avisos y la caja, al pie del hilo, y arriba
@@ -623,5 +638,6 @@ pub fn menus(s: &App) -> Option<El> {
         Menu::Modelo => Some(selector::ver(s, t)),
         Menu::Permisos(ancla) => Some(menu_permisos(s, ancla, t)),
         Menu::Aprobacion => pedidos_ver::menu(s, t),
+        Menu::Carpeta => nuevo_ver::menu_carpeta(s, t),
     }
 }

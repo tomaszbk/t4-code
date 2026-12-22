@@ -11,7 +11,7 @@ use crate::attachments::{Attachment, limit_error};
 use crate::config::{InteractionMode, RuntimeMode};
 use crate::failure::Failure;
 use crate::selection::Selection;
-use crate::server::{DISPATCH, Pending, Receipt, Server, typed};
+use crate::server::{DISPATCH, LAUNCH, Pending, Receipt, Server, typed};
 use crate::turn::Delivery;
 
 /// Unidades UTF-16, como las cuenta el servidor.
@@ -155,16 +155,53 @@ impl Pending {
 
     /// Para guardar. Es el mensaje entero: tratarlo como privado. `None` si no es un mensaje.
     pub fn saved(&self) -> Option<&Value> {
-        Some(self.payload()).filter(|p| str_of(p, "type") == "message.dispatch")
+        self.outgoing().map(|_| self.payload())
     }
 
     /// Lo contrario de [`Pending::saved`]. `None` si está incompleto.
     pub fn restore(saved: Value) -> Option<Pending> {
         text(&saved, "commandId")?;
-        let thread = text(&saved, "threadId")?.to_string();
-        let message = text(&saved, "messageId")?.to_string();
-        (str_of(&saved, "type") == "message.dispatch")
-            .then(|| message_command(&thread, &message, saved))
+        let out = Outgoing::read(&saved)?;
+        let effect = Effect::Message {
+            thread: out.thread.into(),
+            message: out.message.into(),
+        };
+        let method = if out.starts { LAUNCH } else { DISPATCH };
+        Some(Pending::new(method, saved, effect))
+    }
+
+    /// Lo que lleva, si es un mensaje.
+    pub fn outgoing(&self) -> Option<Outgoing<'_>> {
+        Outgoing::read(self.payload())
+    }
+}
+
+/// Un mensaje que está saliendo, visto desde afuera.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Outgoing<'a> {
+    pub thread: &'a str,
+    pub message: &'a str,
+    pub text: &'a str,
+    pub attachments: Vec<Attachment>,
+    /// Crea el hilo.
+    pub starts: bool,
+}
+
+impl Outgoing<'_> {
+    fn read(payload: &Value) -> Option<Outgoing<'_>> {
+        let first = &payload["initialMessage"];
+        let starts = first.is_object();
+        if !starts && str_of(payload, "type") != "message.dispatch" {
+            return None;
+        }
+        let body = if starts { first } else { payload };
+        Some(Outgoing {
+            thread: text(payload, "threadId")?,
+            message: text(body, "messageId")?,
+            text: str_of(body, "text"),
+            attachments: Attachment::all(&body["attachments"]),
+            starts,
+        })
     }
 }
 

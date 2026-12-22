@@ -22,6 +22,7 @@ use t3_wire::{Client, Error, Session};
 use crate::failure::Failure;
 
 pub(crate) const DISPATCH: &str = "orchestration.dispatchCommand";
+pub(crate) const LAUNCH: &str = "orchestration.launchThread";
 const PATIENCE: Duration = Duration::from_secs(20);
 /// Cada cuánto se insiste con conectar mientras algo espera.
 const RETRY: Duration = Duration::from_secs(2);

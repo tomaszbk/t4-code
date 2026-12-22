@@ -10,8 +10,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use rune::Waker;
+use serde_json::Value;
 use t3_actions::requests::{ChildRequests, Requests};
-use t3_actions::{Failure, InteractionMode, Pending, Receipt, RuntimeMode, Selection, Server};
+use t3_actions::{
+    Branch, Config, Failure, Folder, InteractionMode, Message, NewThread, Pending, Project,
+    Receipt, RuntimeMode, Selection, Server, Workspace,
+};
 use t3_state::sidebar::ThreadKey;
 
 use crate::borradores::Bandeja;
@@ -46,6 +50,31 @@ pub enum Tarea {
         que: Que,
         hacer: Trabajo,
     },
+    /// Crear un hilo con su primer mensaje.
+    Lanzar(Box<Lanzar>),
+    /// Dónde trabajaría un hilo nuevo, y qué ramas hay.
+    Lugar {
+        key: ThreadKey,
+        config: Arc<Config>,
+        proyecto: Arc<Value>,
+    },
+    Ramas {
+        key: ThreadKey,
+        carpeta: String,
+        busca: String,
+    },
+    Proyectos(Arc<str>),
+    /// Qué carpetas hay en una.
+    Mirar {
+        entorno: Arc<str>,
+        ruta: String,
+    },
+    /// Un proyecto en esa carpeta. `crear`: la carpeta todavía no existe.
+    Sumar {
+        entorno: Arc<str>,
+        ruta: String,
+        crear: bool,
+    },
     /// Si la sesión puede escribir.
     Permiso(Arc<str>),
     /// Qué permisos veda la configuración del agente en una carpeta.
@@ -61,6 +90,16 @@ pub enum Tarea {
     },
 }
 
+pub struct Lanzar {
+    pub key: ThreadKey,
+    /// Con qué nombre lo espera el compositor.
+    pub id: String,
+    pub nuevo: NewThread,
+    /// Todavía no se sabía dónde trabaja: se averigua antes de crearlo.
+    pub averiguar: Option<(Arc<Config>, Arc<Value>)>,
+    pub mensaje: Message,
+}
+
 pub enum Vuelta {
     Mensaje {
         key: ThreadKey,
@@ -72,6 +111,24 @@ pub enum Vuelta {
         que: Que,
         como: Result<Receipt, Failure>,
     },
+    Lugar {
+        key: ThreadKey,
+        proyecto: Arc<Value>,
+        /// `None`: no se pudo saber.
+        como: Option<(Workspace, Vec<Branch>)>,
+    },
+    Ramas {
+        key: ThreadKey,
+        busca: String,
+        ramas: Vec<Branch>,
+    },
+    Proyectos(Arc<str>, Result<Vec<Project>, Failure>),
+    Carpeta {
+        entorno: Arc<str>,
+        ruta: String,
+        como: Result<Folder, Failure>,
+    },
+    Sumado(Arc<str>, Result<Project, Failure>),
     Permiso(Arc<str>, Result<bool, Failure>),
     Vedados {
         entorno: Arc<str>,
@@ -126,22 +183,63 @@ impl Puesto {
                 dudoso,
             } => {
                 let id = pending.id().to_owned();
-                let como = if dudoso {
-                    s.finish(pending)
-                } else {
-                    match self.bandeja.poner(&key.environment, &pending) {
-                        Ok(()) => s.deliver(pending),
-                        // Sin la copia, un corte podría hacer que se mande dos veces.
-                        Err(e) => Err(Failure::NotAllowed(format!(
-                            "Could not save the message before sending it: {e}"
-                        ))),
-                    }
-                };
-                if !matches!(como, Err(Failure::Uncertain(_))) {
-                    self.bandeja.sacar(&id);
-                }
+                let como = self.mandar(&key, pending, dudoso);
                 Vuelta::Mensaje { key, id, como }
             }
+            Tarea::Lanzar(l) => {
+                let Lanzar {
+                    key,
+                    id,
+                    mut nuevo,
+                    averiguar,
+                    mensaje,
+                } = *l;
+                let donde = averiguar.map_or(Ok(None), |(config, proyecto)| {
+                    s.workspace(&config, &proyecto).map(Some)
+                });
+                let como = donde
+                    .and_then(|donde| {
+                        nuevo.workspace = donde.unwrap_or(nuevo.workspace.clone());
+                        Pending::launch(&nuevo, &mensaje)
+                    })
+                    .and_then(|pending| self.mandar(&key, pending, false));
+                Vuelta::Mensaje { key, id, como }
+            }
+            Tarea::Lugar {
+                key,
+                config,
+                proyecto,
+            } => {
+                let raiz = proyecto["workspaceRoot"].as_str().unwrap_or_default();
+                let como = s
+                    .workspace(&config, &proyecto)
+                    .and_then(|donde| Ok((donde, s.branches(raiz, "")?)));
+                Vuelta::Lugar {
+                    key,
+                    como: como.ok(),
+                    proyecto,
+                }
+            }
+            Tarea::Ramas {
+                key,
+                carpeta,
+                busca,
+            } => Vuelta::Ramas {
+                key,
+                ramas: s.branches(&carpeta, &busca).unwrap_or_default(),
+                busca,
+            },
+            Tarea::Proyectos(entorno) => Vuelta::Proyectos(entorno, s.projects()),
+            Tarea::Mirar { entorno, ruta } => Vuelta::Carpeta {
+                como: s.browse(&ruta),
+                entorno,
+                ruta,
+            },
+            Tarea::Sumar {
+                entorno,
+                ruta,
+                crear,
+            } => Vuelta::Sumado(entorno, s.add_project(&ruta, crear)),
             Tarea::Accion { key, que, hacer } => Vuelta::Accion {
                 key,
                 que,
@@ -176,6 +274,26 @@ impl Puesto {
         };
         self.buzon.dejar(vuelta);
         (self.avisar)();
+    }
+
+    /// Manda un mensaje, o termina uno en duda, con su copia en el disco mientras tanto.
+    fn mandar(&self, key: &ThreadKey, pending: Pending, dudoso: bool) -> Result<Receipt, Failure> {
+        let id = pending.id().to_owned();
+        let como = if dudoso {
+            self.server.finish(pending)
+        } else {
+            match self.bandeja.poner(&key.environment, &pending) {
+                Ok(()) => self.server.deliver(pending),
+                // Sin la copia, un corte podría hacer que se mande dos veces.
+                Err(e) => Err(Failure::NotAllowed(format!(
+                    "Could not save the message before sending it: {e}"
+                ))),
+            }
+        };
+        if !matches!(como, Err(Failure::Uncertain(_))) {
+            self.bandeja.sacar(&id);
+        }
+        como
     }
 }
 

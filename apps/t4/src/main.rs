@@ -39,15 +39,23 @@ mod navegador_teclas;
 mod navegador_url;
 mod navegador_vista;
 mod nombre_modelo;
+mod nuevo;
+mod nuevo_ver;
 mod obrero;
 mod panel;
 mod panel_guardado;
 mod pedidos;
 mod pedidos_ver;
 #[cfg(test)]
+#[allow(dead_code)]
+#[path = "../../../probes/t4-probe/src/proxy.rs"]
+mod proxy;
+#[cfg(test)]
 mod pruebas;
 #[cfg(test)]
 mod pruebas_compositor;
+#[cfg(test)]
+mod pruebas_nuevo;
 #[cfg(test)]
 mod pruebas_pedidos;
 mod selector;

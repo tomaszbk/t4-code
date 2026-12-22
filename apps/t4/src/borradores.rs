@@ -1,6 +1,7 @@
 //! Lo que el usuario escribió y todavía no llegó al servidor, guardado en la carpeta de datos.
 //!
 //! - `drafts.json`: el borrador de cada hilo.
+//! - `new-thread.json`: el último proyecto elegido y los que se conocen.
 //! - `outbox/<commandId>.json`: un mensaje que se está mandando. Se escribe **antes** de mandarlo y se
 //!   borra al saber qué pasó, así que cerrar la app en el medio no lo pierde ni lo repite.
 
@@ -28,6 +29,25 @@ pub struct Guardado {
     pub modelo: Option<Value>,
     /// Un mensaje de la cola que se estaba cambiando: su turno y el texto nuevo.
     pub edicion: Option<(String, String)>,
+    /// El hilo todavía no existe.
+    pub nuevo: Option<NuevoGuardado>,
+}
+
+/// Lo elegido para un hilo que se crea al mandar el primer mensaje.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct NuevoGuardado {
+    /// La fila del proyecto, como la da el servidor.
+    pub proyecto: Value,
+    pub previo: Option<Value>,
+    /// Se eligió dónde trabaja: en una copia que sale de esa rama (y si es la del remoto), o en la
+    /// carpeta del proyecto.
+    pub elegida: bool,
+    pub copia: Option<(String, bool)>,
+    pub permisos: Option<String>,
+    pub planea: bool,
+    /// Lo que se estaba mandando: hasta que está en la bandeja, solo queda acá.
+    pub saliendo: String,
 }
 
 /// Un mensaje que salió, o iba a salir, y no se sabe si llegó.
@@ -37,20 +57,20 @@ struct Saliendo {
     comando: Value,
 }
 
-/// Escribe los borradores en un hilo propio: siempre el último, sin que la interfaz espere al disco.
-pub struct Escritor(Option<(Sender<Vec<Guardado>>, std::thread::JoinHandle<()>)>);
+/// Escribe un archivo en un hilo propio: siempre lo último, sin que la interfaz espere al disco.
+pub struct Escritor<T>(Option<(Sender<T>, std::thread::JoinHandle<()>)>);
 
-impl Escritor {
-    pub fn nuevo(a: &Almacen) -> io::Result<Escritor> {
-        let ruta = a.raiz().join("drafts.json");
-        let (deja, toma) = channel::<Vec<Guardado>>();
+impl<T: Serialize + Send + 'static> Escritor<T> {
+    pub fn nuevo(a: &Almacen, archivo: &str) -> io::Result<Self> {
+        let ruta = a.raiz().join(archivo);
+        let (deja, toma) = channel::<T>();
         let hilo = std::thread::Builder::new()
             .name("t4-borradores".into())
             .spawn(move || {
                 while let Ok(mut ultimo) = toma.recv() {
                     ultimo = toma.try_iter().last().unwrap_or(ultimo);
                     if let Err(e) = escribir(&ruta, &ultimo) {
-                        eprintln!("t4: could not save the drafts: {e}");
+                        eprintln!("t4: could not save {}: {e}", ruta.display());
                     }
                     // Escribiendo de corrido alcanza con guardar de a ratos.
                     std::thread::sleep(Duration::from_millis(20));
@@ -59,14 +79,14 @@ impl Escritor {
         Ok(Escritor(Some((deja, hilo))))
     }
 
-    pub fn guardar(&self, todos: Vec<Guardado>) {
+    pub fn guardar(&self, que: T) {
         if let Some((deja, _)) = &self.0 {
-            let _ = deja.send(todos);
+            let _ = deja.send(que);
         }
     }
 }
 
-impl Drop for Escritor {
+impl<T> Drop for Escritor<T> {
     /// Al salir espera a que termine de escribir.
     fn drop(&mut self) {
         if let Some((deja, hilo)) = self.0.take() {
@@ -76,8 +96,11 @@ impl Drop for Escritor {
     }
 }
 
+/// Los borradores.
+pub const BORRADORES: &str = "drafts.json";
+
 pub fn guardados(a: &Almacen) -> Vec<Guardado> {
-    leer(&a.raiz().join("drafts.json")).unwrap_or_else(|e| {
+    leer(&a.raiz().join(BORRADORES)).unwrap_or_else(|e| {
         eprintln!("t4: could not read the drafts: {e}");
         Vec::new()
     })
@@ -151,7 +174,7 @@ mod tests {
             texto: texto.into(),
             ..Default::default()
         };
-        let escritor = Escritor::nuevo(&a).unwrap();
+        let escritor = Escritor::nuevo(&a, BORRADORES).unwrap();
         for texto in ["h", "ho", "hola"] {
             escritor.guardar(vec![uno(texto)]);
         }
