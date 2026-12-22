@@ -27,6 +27,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use t3_wire::Error;
+use t3_wire::auth::{percent_encode, thread_path};
 
 use crate::backoff::resubscribe_delay;
 use crate::bodies;
@@ -280,7 +281,7 @@ impl Thread {
     }
 
     fn snapshot_path(&self) -> String {
-        let base = format!("/api/orchestration/threads/{}", self.id);
+        let base = thread_path(&self.id);
         match (self.options.window, self.options.dedupe) {
             (false, _) => base,
             (true, false) => format!("{base}/bounded?pruneOffWindowMessages=1"),
@@ -482,9 +483,9 @@ impl Thread {
             ""
         };
         let path = format!(
-            "/api/orchestration/threads/{}/history?cursor={}{dedupe}",
-            self.id,
-            t3_wire::auth::percent_encode(&cursor)
+            "{}/history?cursor={}{dedupe}",
+            thread_path(&self.id),
+            percent_encode(&cursor)
         );
         Some((cursor, path))
     }
