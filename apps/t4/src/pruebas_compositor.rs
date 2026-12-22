@@ -450,6 +450,10 @@ fn una_charla_entera() {
             0,
         )
         .unwrap();
+    assert_eq!(
+        nuevo.selection.instance, "guion",
+        "este servidor no tiene el agente de guion: contestaría uno de verdad"
+    );
     servidor.launch(&nuevo, None).unwrap();
 
     let mut rt = abrir_en(&casa());

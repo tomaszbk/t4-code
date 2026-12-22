@@ -80,8 +80,8 @@ pub struct Creado {
     /// Desde dónde se llega a esta PC. Vacío: solo desde ella misma.
     pub direcciones: Vec<String>,
     pub elegida: usize,
-    /// Los que ya tenían acceso: uno nuevo es el que usó el código.
-    antes: HashSet<String>,
+    /// Los que ya tenían acceso: uno nuevo es el que usó el código. Nada: todavía no se sabe.
+    antes: Option<HashSet<String>>,
 }
 
 impl Creado {
@@ -89,6 +89,14 @@ impl Creado {
     fn enlace(&self) -> Option<String> {
         let base = self.direcciones.get(self.elegida)?;
         Some(self.invitacion.url(base))
+    }
+
+    /// Quién usó el código, según los que tienen acceso ahora.
+    fn usado_por<'a>(&mut self, ahora: &'a [Session]) -> Option<&'a Session> {
+        // La lista puede llegar después que el código: la primera es la de los que ya estaban.
+        let ids = || ahora.iter().map(|s| s.id.clone()).collect();
+        let antes = self.antes.get_or_insert_with(ids);
+        ahora.iter().find(|s| !antes.contains(&s.id))
     }
 }
 
@@ -215,7 +223,7 @@ impl Devices {
                 "https://studio.example.ts.net".into(),
             ],
             elegida: 0,
-            antes: HashSet::new(),
+            antes: None,
         });
     }
 }
@@ -604,12 +612,10 @@ impl App {
         let Some(d) = &mut self.devices.dialogo else {
             return false;
         };
-        let Some(c) = &d.codigo else { return false };
-        let nuevo = acceso.as_ref().and_then(|a| {
-            let mut s = a.sessions.iter();
-            s.find(|s| !c.antes.contains(&s.id))
-        });
-        if let Some(s) = nuevo {
+        let Some(c) = &mut d.codigo else {
+            return false;
+        };
+        if let Some(s) = acceso.as_ref().and_then(|a| c.usado_por(&a.sessions)) {
             d.hecho = Some(match s.name.rsplit("· ").next() {
                 Some(n) if !n.trim().is_empty() => n.trim().to_owned(),
                 _ => "The new device".into(),
@@ -727,7 +733,7 @@ impl App {
                         invitacion,
                         direcciones: direcciones(server.link()),
                         elegida: 0,
-                        antes: antes.unwrap_or_default(),
+                        antes,
                     })
                     .map_err(|f| por_que_no_hay_codigo(&f).to_owned());
                 Some(Vuelta::Codigo(turno, hecho))
@@ -835,9 +841,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn la_lista_dice_estado_nivel_y_vencimiento() {
-        let session = |id: &str, name: &str, device: &str, permisos: &[&str]| Session {
+    fn session(id: &str, name: &str, device: &str, permisos: &[&str]) -> Session {
+        Session {
             id: id.into(),
             name: name.into(),
             device: device.into(),
@@ -849,7 +854,30 @@ mod tests {
             current: id == "yo",
             last_seen: Some(1),
             expires_at: 40 * DIA,
+        }
+    }
+
+    #[test]
+    fn los_que_ya_estaban_no_usaron_el_codigo() {
+        let mut c = Creado {
+            invitacion: Invite {
+                id: "i".into(),
+                code: "C".into(),
+                expires_at: 1,
+            },
+            direcciones: vec![],
+            elegida: 0,
+            // El código llegó antes que la lista.
+            antes: None,
         };
+        let mut hay = vec![session("yo", "T4", "desktop", &[])];
+        assert!(c.usado_por(&hay).is_none());
+        hay.push(session("tel", "Phone", "mobile", &[]));
+        assert_eq!(c.usado_por(&hay).unwrap().id, "tel");
+    }
+
+    #[test]
+    fn la_lista_dice_estado_nivel_y_vencimiento() {
         let mut aca = Known {
             environment: "a".into(),
             name: "Mac".into(),

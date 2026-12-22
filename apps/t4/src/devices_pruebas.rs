@@ -288,6 +288,10 @@ fn hilo_de_guion(server: &Server, pasos: &str, permisos: RuntimeMode) -> String 
             0,
         )
         .unwrap();
+    assert_eq!(
+        nuevo.selection.instance, "guion",
+        "este servidor no tiene el agente de guion: contestaría uno de verdad"
+    );
     nuevo.runtime_mode = permisos;
     let m = Message::new(format!("guion\n{pasos}\nfin"));
     server.launch(&nuevo, Some(&m)).unwrap();
