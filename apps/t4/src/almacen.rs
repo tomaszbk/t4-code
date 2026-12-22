@@ -8,8 +8,6 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use t3_wire::Session;
 
-use crate::navegador::Reciente;
-
 /// Un servidor emparejado. El token no aparece en `Debug`.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Servidor {
@@ -44,13 +42,6 @@ pub struct Interfaz {
     pub plegadas: Option<Vec<String>>,
     /// El último hilo abierto: servidor e id.
     pub hilo: Option<(String, String)>,
-    pub ancho_panel: Option<f32>,
-    /// Los enlaces del chat se abren en el navegador integrado. Como T3, de fábrica no.
-    pub enlaces_adentro: bool,
-    /// Los servidores donde ya anduvo el navegador integrado.
-    pub con_chromium: Vec<String>,
-    /// Las últimas páginas que se abrieron ahí.
-    pub recientes: Vec<Reciente>,
 }
 
 #[derive(Clone)]

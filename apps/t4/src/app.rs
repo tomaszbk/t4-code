@@ -107,11 +107,7 @@ impl App {
             i.plegadas.unwrap_or_else(barra::plegadas_de_fabrica),
         );
         self.avisar = Some(avisar.clone());
-        self.panel = Panel::nuevo(i.ancho_panel);
-        self.nav.con_avisador(avisar.clone());
-        self.nav.enlaces_adentro = i.enlaces_adentro;
-        self.nav.con_chromium = i.con_chromium.into_iter().collect();
-        self.nav.recientes = i.recientes;
+        self.leer_panel(&almacen, avisar.clone());
         let mut servidores = Vec::new();
         for s in almacen.servidores()? {
             let link = Link::open(s.sesion())?;
@@ -356,10 +352,9 @@ impl App {
     fn guardar_ya(&mut self) {
         self.guardar = None;
         let Some(a) = &self.almacen else { return };
+        self.guardar_panel(a);
         let mut plegadas: Vec<String> = self.barra.plegadas.iter().cloned().collect();
         plegadas.sort();
-        let mut con_chromium: Vec<String> = self.nav.con_chromium.iter().cloned().collect();
-        con_chromium.sort();
         let i = Interfaz {
             ancho_barra: Some(self.barra.ancho),
             plegadas: Some(plegadas),
@@ -367,10 +362,6 @@ impl App {
                 .activo
                 .as_ref()
                 .map(|k| (k.environment.to_string(), k.thread.to_string())),
-            ancho_panel: Some(self.panel.ancho),
-            enlaces_adentro: self.nav.enlaces_adentro,
-            con_chromium,
-            recientes: self.nav.recientes.clone(),
         };
         let a = a.clone();
         // Fuera del hilo de la interfaz: espera al disco.

@@ -214,18 +214,17 @@ pub fn atajo(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let Key::Command(letra) = ev.key else {
         return false;
     };
-    let m = ev.mods;
     // Con Opción la letra puede venir cambiada: vale la tecla.
     let letra = match tx.physical_key() {
-        Some(PhysicalKeyCode::KeyB) if m.alt => 'b',
-        Some(PhysicalKeyCode::KeyE) if m.alt => 'e',
+        Some(PhysicalKeyCode::KeyB) if ev.mods.alt => 'b',
+        Some(PhysicalKeyCode::KeyE) if ev.mods.alt => 'e',
         _ => letra,
     };
     if s.activo.is_none() {
         return false;
     }
     let abierto = s.panel_abierto();
-    match (letra, m.alt, m.shift) {
+    match (letra, ev.mods.alt, ev.mods.shift) {
         ('b', true, false) => s.abrir_panel(!abierto, tx),
         ('e', true, false) if abierto => s.panel.entero = !s.panel.entero,
         ('j', false, true) => s.alternar_navegador(tx),

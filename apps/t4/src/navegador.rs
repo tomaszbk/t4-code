@@ -683,7 +683,10 @@ impl App {
         })
     }
 
-    pub fn tomar_control(&mut self, id: u64, si: bool) {
+    pub fn tomar_control(&mut self, id: u64, si: bool, tx: &mut Tx) {
+        if si {
+            tx.focus(PAGINA, false);
+        }
         if let Some(p) = self.nav.pestana_mut(id) {
             if !si {
                 soltar_todo(p);
@@ -696,7 +699,7 @@ impl App {
         }
     }
 
-    pub fn contestar(&mut self, id: u64, acepta: bool) {
+    pub fn contestar(&mut self, id: u64, acepta: bool, tx: &mut Tx) {
         let Some(p) = self.nav.pestana_mut(id) else {
             return;
         };
@@ -716,10 +719,13 @@ impl App {
             if let Some(c) = p.viva.as_mut().and_then(|v| v.control.as_mut()) {
                 c.dialog = None;
             }
+            // Se sigue escribiendo en la página.
+            tx.focus(PAGINA, false);
         }
     }
 
-    pub fn elegir_opcion(&mut self, id: u64, index: usize) {
+    pub fn elegir_opcion(&mut self, id: u64, index: usize, tx: &mut Tx) {
+        tx.focus(PAGINA, false);
         if let Some(p) = self.nav.pestana_mut(id)
             && let Some(m) = p.viva.as_mut().and_then(|v| v.menu.take())
         {

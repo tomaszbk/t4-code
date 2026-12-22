@@ -21,11 +21,14 @@ mod medir;
 mod navegador;
 mod navegador_cuadros;
 mod navegador_enlace;
+#[cfg(test)]
+mod navegador_pruebas;
 mod navegador_red;
 mod navegador_teclas;
 mod navegador_url;
 mod navegador_vista;
 mod panel;
+mod panel_guardado;
 #[cfg(test)]
 mod pruebas;
 mod tema;

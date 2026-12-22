@@ -1,0 +1,28 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>archivos</title>
+<style>
+  body { margin: 0; font: 14px/1.4 -apple-system, sans-serif }
+  .b { position: absolute; left: 20px; width: 200px; height: 30px }
+</style>
+<input class="b" style="top: 20px" type="file" id="uno">
+<input class="b" style="top: 60px" type="file" id="varios" multiple>
+<a class="b" style="top: 100px" href="/bajar">bajar</a>
+<a class="b" style="top: 140px" href="/clave">clave</a>
+<a class="b" style="top: 180px" href="/" target="_blank">otra pestaña</a>
+<button class="b" style="top: 220px" id="preguntar">preguntar</button>
+<div class="b" style="top: 260px" id="medio">botón del medio</div>
+<button class="b" style="top: 300px" id="salir">salir</button>
+<script>
+  const $ = id => document.getElementById(id)
+  const decir = t => { document.title = t }
+  $('uno').onchange = $('varios').onchange = async e => {
+    const f = [...e.target.files]
+    decir('subido: ' + (await Promise.all(f.map(async x => x.name + '=' + await x.text()))).join(','))
+  }
+  $('preguntar').onclick = () => decir('respuesta: ' + prompt('¿Cómo te llamás?', 'Nadie'))
+  $('medio').onauxclick = e => decir('medio: ' + e.button)
+  $('salir').onclick = () => { addEventListener('beforeunload', e => e.preventDefault()); location.href = '/clave' }
+  // Los atajos que Chromium no se guarda llegan a la página.
+  addEventListener('keydown', e => { if (e.metaKey && e.key === 's') { e.preventDefault(); decir('Cmd+S') } })
+</script>

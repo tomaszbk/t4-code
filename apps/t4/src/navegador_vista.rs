@@ -307,7 +307,7 @@ fn control(p: &Pestana, t: &Tema) -> Option<El> {
                 } else {
                     "Release control"
                 })
-                .on_press(move |s: &mut App, _: &mut Tx| s.tomar_control(id, si))
+                .on_press(move |s: &mut App, tx: &mut Tx| s.tomar_control(id, si, tx))
             }))
             .children(ajena.then(|| {
                 b("Take control")
@@ -566,7 +566,7 @@ fn menu_select(id: u64, m: &SelectMenu, k: f32, sala: (f32, f32), t: &Tema) -> E
             })
             .hover_fill(t.c.accent)
             .disabled(o.disabled)
-            .on_press(move |s: &mut App, _: &mut Tx| s.elegir_opcion(id, n))
+            .on_press(move |s: &mut App, tx: &mut Tx| s.elegir_opcion(id, n, tx))
             .child(
                 text(o.label.clone())
                     .font(sm(400.0))
@@ -639,7 +639,7 @@ fn campo(
                 .shrink()
                 .min_w(0.0)
                 .on_edit(move |s: &mut App| s.nav.editar(id, cual))
-                .on_submit(move |s: &mut App, _: &mut Tx| s.contestar(id, true)),
+                .on_submit(move |s: &mut App, tx: &mut Tx| s.contestar(id, true, tx)),
         )
 }
 
@@ -700,8 +700,8 @@ fn dialogo(p: &Pestana, d: &Dialog, t: &Tema) -> El {
             "Dismiss",
             false,
             t,
-            move |s, _| {
-                s.contestar(id, false);
+            move |s, tx| {
+                s.contestar(id, false, tx);
             },
         ));
     }
@@ -714,7 +714,7 @@ fn dialogo(p: &Pestana, d: &Dialog, t: &Tema) -> El {
         },
         true,
         t,
-        move |s, _| s.contestar(id, true),
+        move |s, tx| s.contestar(id, true, tx),
     )))
 }
 
