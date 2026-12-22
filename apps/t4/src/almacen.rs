@@ -43,6 +43,10 @@ pub struct Interfaz {
     pub plegadas: Option<Vec<String>>,
     /// El último hilo abierto: servidor e id.
     pub hilo: Option<(String, String)>,
+    /// Los hilos con el panel de detalles cerrado, como `servidor/hilo`.
+    pub detalles_cerrados: Vec<String>,
+    /// Con qué se abre una carpeta.
+    pub programa: Option<String>,
 }
 
 #[derive(Clone)]

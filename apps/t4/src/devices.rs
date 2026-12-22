@@ -445,6 +445,7 @@ impl App {
         self.nav.olvidar(id);
         self.comp.olvidar(id);
         self.acciones.olvidar(id);
+        self.detalles.olvidar(id);
         self.hilos.retain(|a| a.key.environment != *id);
         self.devices.accesos.remove(id);
         self.devices.enlaces.remove(id);

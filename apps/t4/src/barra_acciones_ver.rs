@@ -258,7 +258,7 @@ impl App {
 }
 
 /// La superficie de un menú: `p-1`, borde y sombra.
-fn superficie(clave: &'static str, dice: &'static str, t: &Tema) -> El {
+pub fn superficie(clave: &'static str, dice: &'static str, t: &Tema) -> El {
     let sombra = Shadow {
         x: 0.0,
         y: if t.oscuro { 18.0 } else { 16.0 },

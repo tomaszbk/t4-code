@@ -19,9 +19,6 @@ use crate::iconos as i;
 use crate::panel::boton_panel;
 use crate::tema::{Tema, chico, sm};
 
-/// La columna del hilo (`max-w-3xl` con sus márgenes) y el compositor.
-const COLUMNA: f32 = 736.0;
-
 impl TimelineHost for App {
     fn knobs(&self) -> &Knobs {
         &self.knobs
@@ -124,7 +121,7 @@ impl TimelineHost for App {
     }
     /// El texto va 4 puntos más adentro que el compositor.
     fn content_width(&self) -> f32 {
-        COLUMNA - 8.0
+        self.columna().ancho - 8.0
     }
     fn wrap_code_blocks(&self) -> bool {
         true
@@ -200,7 +197,7 @@ fn encabezado(s: &App, fila: Option<&Row>, luces: f32) -> El {
         } else {
             20.0
         })
-        .pr(20.0)
+        .pr(12.0)
         .gap(6.0)
         .center_y()
         .window_drag();
@@ -276,34 +273,14 @@ fn encabezado(s: &App, fila: Option<&Row>, luces: f32) -> El {
                 .min_w(0.0)
         }))
         .child(spacer());
-    let Some(r) = r else {
-        return l.children((!s.panel_abierto()).then(|| boton_panel(s, t)));
-    };
-    if let Some(b) = &r.branch {
-        l = l.child(
-            row()
-                .key("rama")
-                .gap(4.0)
-                .center_y()
-                .shrink()
-                .min_w(0.0)
-                .help(
-                    r.worktree
-                        .clone()
-                        .unwrap_or_else(|| "Local checkout".into()),
-                )
-                .child(icon(&i::RAMA, 14.0).color(c.muted_foreground))
-                .child(
-                    chico(b.clone(), 400.0)
-                        .color(c.muted_foreground)
-                        .truncate()
-                        .shrink()
-                        .min_w(0.0),
-                ),
-        );
+    if let Some(r) = r {
+        l = l.child(row().gap(8.0).pl(6.0).children(enlaces(r, t)));
     }
-    l.child(row().gap(8.0).pl(6.0).children(enlaces(r, t)))
-        .children((!s.panel_abierto()).then(|| boton_panel(s, t)))
+    let detalles = s
+        .abierto()
+        .map(|_| crate::detalles_ver::boton_detalles(s, t));
+    let panel = (!s.panel_abierto()).then(|| boton_panel(s, t));
+    l.child(row().gap(4.0).center_y().children(detalles).children(panel))
 }
 
 /// Un cartel en el medio, cuando no hay hilo para mostrar.
@@ -359,7 +336,7 @@ fn reintentar(t: &Tema) -> El {
 }
 
 /// Renglones grises mientras llega un hilo que no tiene copia.
-fn esperando(t: &Tema) -> El {
+fn esperando(ancho: f32, t: &Tema) -> El {
     let raya = |ancho: f32| el().w(ancho).h(12.0).radius(6.0).fill(t.c.accent);
     let bloque =
         |a: f32, b: f32, c: f32| col().gap(12.0).child(raya(a)).child(raya(b)).child(raya(c));
@@ -374,7 +351,7 @@ fn esperando(t: &Tema) -> El {
         .child(
             col()
                 .w_full()
-                .max_w(COLUMNA - 40.0)
+                .max_w(ancho - 40.0)
                 .pt(40.0)
                 .gap(32.0)
                 .child(
@@ -427,8 +404,14 @@ pub fn ver(s: &App, luces: f32) -> El {
         let (dibujo, titulo, detalle) = s.sin_hilo();
         return marco.child(cartel("sin-hilo", dibujo, titulo, &detalle, None, t));
     };
+    let columna = s.columna();
+    let ancho = columna.ancho;
+    let ficha = s
+        .ficha_al_costado()
+        .then(|| crate::detalles_ver::al_costado(s, t));
     if let Some(n) = s.borrador() {
-        return marco.child(crate::nuevo_ver::borrador(s, n, COLUMNA));
+        let hoja = crate::nuevo_ver::borrador(s, n, columna.ancho);
+        return marco.child(corrida(columna).child(hoja)).children(ficha);
     }
     let entorno = s
         .barra
@@ -459,7 +442,7 @@ pub fn ver(s: &App, luces: f32) -> El {
             t,
         ),
         // Falta la parte donde se había quedado leyendo.
-        (Some(_), _) if s.vista.ends.due(&a.key.thread) => esperando(t),
+        (Some(_), _) if s.vista.ends.due(&a.key.thread) => esperando(ancho, t),
         (Some(h), _) => session_view::read_only(s, &t.pal, &a.key.thread, Some(h.transcript())),
         (None, _) if a.error.is_some() || cortado.is_some() => {
             let detalle = match (&a.error, cortado) {
@@ -477,7 +460,7 @@ pub fn ver(s: &App, luces: f32) -> El {
                 t,
             )
         }
-        _ => esperando(t),
+        _ => esperando(ancho, t),
     };
     let abajo = match (&a.hilo, cortado, &a.error) {
         (Some(_), Some(_), _) => Some(aviso(
@@ -488,7 +471,7 @@ pub fn ver(s: &App, luces: f32) -> El {
         (Some(_), None, Some(e)) => Some(aviso(&i::ALERTA, format!("Not up to date: {e}"), t)),
         _ => None,
     };
-    marco
+    let hoja = corrida(columna)
         .child(
             col()
                 .key("hilo")
@@ -499,5 +482,17 @@ pub fn ver(s: &App, luces: f32) -> El {
                 .child(cuerpo),
         )
         .children(abajo)
-        .children(crate::compositor_ver::ver(s, COLUMNA))
+        .children(crate::compositor_ver::ver(s, ancho));
+    marco.child(hoja).children(ficha)
+}
+
+/// Lo que va debajo del encabezado, dejando a la derecha el lugar del panel de detalles.
+fn corrida(columna: crate::detalles::Columna) -> El {
+    col()
+        .key("columna")
+        .grow(1.0)
+        .shrink()
+        .min_h(0.0)
+        .w_full()
+        .pr(columna.derecha)
 }

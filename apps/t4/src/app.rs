@@ -19,6 +19,7 @@ use crate::avisos::Avisos;
 use crate::barra::{self, ANCHOS, Barra, Fila};
 use crate::barra_acciones::{self, Acciones};
 use crate::compositor::{self, Compositor};
+use crate::detalles::Detalles;
 use crate::devices::{self, Devices};
 use crate::hilo::Abierto;
 use crate::historial::Historial;
@@ -56,6 +57,7 @@ pub struct App {
     /// Bloques de código en los que se cambió el ajuste de línea.
     pub envolver: std::collections::HashMap<String, bool>,
     pub panel: Panel,
+    pub detalles: Detalles,
     pub nav: Navegador,
     pub devices: Devices,
     pub avisos: Avisos,
@@ -87,6 +89,8 @@ pub struct App {
     alto_ventana: Cell<Option<f32>>,
     /// El alto de la ventana en el último cuadro.
     pub alto: Cell<f32>,
+    /// El ancho, igual.
+    pub ancho: Cell<f32>,
     /// Para las pruebas, que no tienen lista: quién espera algo.
     #[cfg(test)]
     pub familia: Vec<Asking>,
@@ -110,6 +114,7 @@ impl App {
             trabajo: rune::LiveText::new("Working..."),
             envolver: Default::default(),
             panel: Panel::nuevo(None),
+            detalles: Detalles::default(),
             nav: Navegador::nuevo(),
             devices: Devices::default(),
             avisos: Avisos::default(),
@@ -133,6 +138,7 @@ impl App {
             forzado: None,
             alto_ventana: Cell::new(None),
             alto: Cell::new(820.0),
+            ancho: Cell::new(1280.0),
             #[cfg(test)]
             familia: Vec::new(),
         }
@@ -145,6 +151,8 @@ impl App {
             i.ancho_barra,
             i.plegadas.unwrap_or_else(barra::plegadas_de_fabrica),
         );
+        self.detalles.cerrados = i.detalles_cerrados;
+        self.detalles.programa = i.programa;
         self.avisar = Some(avisar.clone());
         self.leer_panel(&almacen, avisar.clone());
         for s in almacen.servidores()? {
@@ -444,6 +452,8 @@ impl App {
                 .activo
                 .as_ref()
                 .map(|k| (k.environment.to_string(), k.thread.to_string())),
+            detalles_cerrados: self.detalles.cerrados.clone(),
+            programa: self.detalles.programa.clone(),
         };
         let a = a.clone();
         // Fuera del hilo de la interfaz: espera al disco.
@@ -592,6 +602,7 @@ pub fn poll(s: &mut App, ahora: f64, tx: &mut Tx) -> bool {
     cambio |= s.poll_devices(tx);
     cambio |= s.poll_avisos(tx);
     cambio |= s.poll_acciones(tx);
+    cambio |= s.poll_detalles();
     if let Some(alto) = s.alto_ventana.take() {
         cambio |= s.barra.poner_alto(alto);
     }
@@ -691,6 +702,7 @@ pub fn ver(s: &App, cx: &mut Cx<App>) -> El {
     let t = s.tema();
     s.alto_ventana.set(Some(cx.window_height()));
     s.alto.set(cx.window_height());
+    s.ancho.set(cx.window_width());
     let luces = cx.titlebar_inset();
     let mut l = row().key("ventana").w_full().h_full().fill(t.c.background);
     if !s.barra.oculta {
@@ -719,6 +731,7 @@ fn raiz(s: &App, l: El, cx: &mut Cx<App>) -> El {
         .child(l)
         .children(panel::flotantes(s))
         .children(crate::adjuntos_ver::soltar(s))
+        .children(crate::detalles_ver::flotantes(s))
         .children(crate::compositor_ver::menus(s))
         .children(crate::nuevo_ver::paleta(s))
         .children(session_view::overlays(s, &t.pal, cx))

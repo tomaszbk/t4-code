@@ -39,6 +39,8 @@ fn fila(entorno: &str, n: usize, titulo: &str, seccion: Section, ahora: i64) -> 
         group_name: None,
         pull_requests: Vec::new(),
         issues: Vec::new(),
+        retitling: false,
+        retitled: None,
     }
 }
 

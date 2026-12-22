@@ -52,6 +52,11 @@ pub enum Accion {
     Visitar(Envio),
     /// Descarta el aviso de que volvió de una pausa.
     Enterado(i64),
+    /// En la PC del servidor. No es del hilo, pero se pide y falla igual que lo demás.
+    AbrirCarpeta {
+        carpeta: String,
+        programa: &'static str,
+    },
 }
 
 impl Accion {
@@ -69,6 +74,7 @@ impl Accion {
             Accion::Desarchivar => s.unarchive(hilo),
             Accion::Visitar(e) => s.visit(hilo, e.at, e.abierto),
             Accion::Enterado(at) => s.visit(hilo, *at, false),
+            Accion::AbrirCarpeta { carpeta, programa } => return s.open_in(carpeta, programa),
         }
         .map(drop)
     }
@@ -86,6 +92,7 @@ impl Accion {
             Accion::Renombrar(_) => "Failed to rename thread",
             Accion::Archivar => "Failed to archive thread",
             Accion::Desarchivar => "Failed to restore thread",
+            Accion::AbrirCarpeta { .. } => "Could not open the folder",
             Accion::Visitar(_) | Accion::Enterado(_) => return None,
         })
     }

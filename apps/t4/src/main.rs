@@ -26,6 +26,8 @@ mod cola;
 mod color;
 mod compositor;
 mod compositor_ver;
+mod detalles;
+mod detalles_ver;
 mod devices;
 #[cfg(test)]
 mod devices_pruebas;

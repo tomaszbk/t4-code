@@ -37,6 +37,25 @@ pub fn despierta(ahora: i64, cuando: i64) -> String {
     }
 }
 
+/// `useDiffTotalFormat`: entero hasta 99,999 y después abreviado.
+pub fn total(n: u64) -> String {
+    if n >= 100_000 {
+        let (de, letra) = match n {
+            1_000_000.. => (1_000_000, "M"),
+            _ => (1_000, "K"),
+        };
+        let decimos = n * 10 / de;
+        return match decimos {
+            0..100 if decimos % 10 > 0 => format!("{}.{}{letra}", decimos / 10, decimos % 10),
+            _ => format!("{}{letra}", decimos / 10),
+        };
+    }
+    match n / 1000 {
+        0 => n.to_string(),
+        miles => format!("{miles},{:03}", n % 1000),
+    }
+}
+
 /// `projectMonogram` de `packages/shared/src/projectMonogram.ts`, sin las reglas para escrituras
 /// que apilan letras.
 pub fn sigla(proyecto: &str) -> String {
