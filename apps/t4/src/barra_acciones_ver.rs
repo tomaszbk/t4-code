@@ -1,0 +1,756 @@
+//! El menú de una fila, sus botones, el campo del nombre, "Custom snooze" y los avisos de lo que no
+//! se pudo hacer.
+//!
+//! Diseño de T3 Code (MIT): `apps/web/src/contextMenuFallback.ts`,
+//! `components/sidebar/{SidebarThreadRow,SidebarThreadUndoNotice}.tsx`,
+//! `components/CustomSnoozeDialog.tsx` y `components/ui/{menu,calendar,toast}.tsx`.
+
+use jiff::civil::Date;
+use rune::{
+    Align, Color, Cursor, El, Icon, PointerPress, Shadow, Side, Tx, col, el, icon, row, spacer,
+    text, text_input,
+};
+use t3_actions::snooze::Unit;
+use t3_state::sidebar::{Row, Section, ThreadKey};
+
+use crate::app::App;
+use crate::barra::{self, Fila, boton};
+use crate::barra_acciones::{
+    AMedida, Accion, CANTIDAD, Donde, HORA, Modo, RENOMBRAR, Renglon, hoy, volvio,
+};
+use crate::devices_ver::{DIALOGO, boton_texto, caja_de_campo, falla, rotulo, tira};
+use crate::iconos as i;
+use crate::tema::{Tema, chico, letra, sm};
+
+/// Lo que ancla el menú del botón de posponer.
+fn clave_pausar(key: &ThreadKey) -> String {
+    format!("pausar-{}", barra::clave(key))
+}
+
+/// Lo que las acciones le cambian a una fila mientras se la usa.
+pub struct Extra<'a> {
+    s: &'a App,
+    t: &'static Tema,
+    r: &'a Row,
+    /// Un resultado de búsqueda: solo tiene el menú.
+    hallada: bool,
+    /// Una tarjeta escribe "Settle" al lado del ícono.
+    tarjeta: bool,
+}
+
+impl<'a> Extra<'a> {
+    pub fn de(s: &'a App, f: &Fila, r: &'a Row, t: &'static Tema) -> Self {
+        Self {
+            s,
+            t,
+            r,
+            hallada: matches!(f, Fila::Hallada(_)),
+            tarjeta: matches!(f, Fila::Tarjeta(_)),
+        }
+    }
+
+    fn puede(&self) -> bool {
+        !self.hallada && !self.s.comp.solo_mira(&self.r.key.environment)
+    }
+
+    pub fn con_botones(&self) -> bool {
+        self.puede() && self.s.acciones.con_botones(&self.r.key)
+    }
+
+    /// El nombre recién escrito, hasta que lo confirme el servidor.
+    pub fn nombre<'r>(&self, r: &'r Row) -> &'r str
+    where
+        'a: 'r,
+    {
+        self.s.acciones.titulo_puesto(&r.key).unwrap_or(&r.title)
+    }
+
+    /// El campo para renombrar, en el lugar del título.
+    pub fn campo(&self) -> Option<El> {
+        if self.hallada {
+            return None;
+        }
+        let c = &self.t.c;
+        let texto = self.s.acciones.renombrando(&self.r.key)?;
+        Some(
+            row()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .h(20.0)
+                .px(4.0)
+                .center_y()
+                .radius(4.0)
+                .fill(c.card)
+                .border(1.0, c.foreground)
+                .on_escape(|s: &mut App, tx: &mut Tx| {
+                    s.acciones.nombre = None;
+                    tx.focus(barra::LISTA, false);
+                })
+                // Un clic acá mueve el cursor, no abre el hilo.
+                .on_press(|_: &mut App, tx: &mut Tx| tx.focus(RENOMBRAR, false))
+                .child(
+                    text_input(texto, sm(500.0))
+                        .key(RENOMBRAR)
+                        .label("Thread title")
+                        .color(c.foreground)
+                        .caret(c.foreground, c.primary.alpha(0.35))
+                        .no_focus_ring()
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .on_edit_opt(|s: &mut App| s.acciones.nombre.as_mut().map(|n| &mut n.texto))
+                        .on_submit(|s: &mut App, _: &mut Tx| s.confirmar_nombre())
+                        .on_focus_change(|s: &mut App, tiene, _: &mut Tx| {
+                            if !tiene {
+                                s.confirmar_nombre();
+                            }
+                        }),
+                ),
+        )
+    }
+
+    /// El pin de una tarjeta fijada: con el puntero encima, la suelta.
+    pub fn fijado(&self, r: &Row) -> El {
+        let c = &self.t.c;
+        let color = c.muted_foreground.alpha(0.65);
+        if !self.puede() {
+            return icon(&i::FIJADO, 12.0).color(color);
+        }
+        let key = r.key.clone();
+        el().key(format!("soltar-{}", barra::clave(&r.key)))
+            .role("button")
+            .label("Unpin thread")
+            .help("Unpin thread")
+            .w(12.0)
+            .h(12.0)
+            .shrink_by(0.0)
+            .cursor(Cursor::Pointer)
+            .hover_group_pointer()
+            .on_press(move |s: &mut App, _: &mut Tx| s.hacer_con(&key, Accion::Desfijar))
+            .child(icon(&i::FIJADO, 12.0).color(color).group_opacity(1.0, 0.0))
+            .child(
+                icon(&i::SIN_FIJAR, 12.0)
+                    .color(c.foreground)
+                    .group_opacity(0.0, 1.0)
+                    .pin(Some(0.0), Some(0.0), None, None),
+            )
+    }
+
+    fn boton(&self, clave: String, dice: &'static str, dibujo: &'static Icon, tam: f32) -> El {
+        let c = &self.t.c;
+        row()
+            .key(clave)
+            .role("button")
+            .label(dice)
+            .help(dice)
+            .h(20.0)
+            .px(6.0)
+            .gap(4.0)
+            .radius(6.0)
+            .center_y()
+            .shrink_by(0.0)
+            .cursor(Cursor::Pointer)
+            .hover_group_pointer()
+            .child(
+                icon(dibujo, tam)
+                    .color(c.muted_foreground)
+                    .group_color(c.foreground),
+            )
+    }
+
+    /// Los botones que toman el lugar del estado mientras el puntero está en la fila.
+    pub fn botones(&self, r: &Row) -> Option<El> {
+        if !self.con_botones() {
+            return None;
+        }
+        let c = &self.t.c;
+        let clave = barra::clave(&r.key);
+        let pedir = |a: Accion| {
+            let key = r.key.clone();
+            move |s: &mut App, _: &mut Tx| s.hacer_con(&key, a.clone())
+        };
+        let fila = row().h(20.0).center_y().shrink_by(0.0).mr(-4.0);
+        Some(match r.section {
+            Section::Snoozed => fila.child(
+                self.boton(
+                    format!("despertar-{clave}"),
+                    "Wake thread now",
+                    &i::SIN_PAUSA,
+                    12.0,
+                )
+                .on_press(pedir(Accion::Despertar)),
+            ),
+            Section::Settled => fila.child(
+                self.boton(
+                    format!("reabrir-{clave}"),
+                    "Un-settle thread",
+                    &i::DESHACER,
+                    14.0,
+                )
+                .on_press(pedir(Accion::Reabrir)),
+            ),
+            _ => {
+                let key = r.key.clone();
+                let pausar = r.can.snooze.then(|| {
+                    let b = match volvio(r) {
+                        true => row()
+                            .key(clave_pausar(&key))
+                            .role("button")
+                            .label("Woke from snooze")
+                            .help("Woke from snooze")
+                            .h(20.0)
+                            .px(6.0)
+                            .center_y()
+                            .cursor(Cursor::Pointer)
+                            .child(
+                                el().w(12.0)
+                                    .h(12.0)
+                                    .child(icon(&i::DESPERTO.forma, 12.0).color(c.info_foreground))
+                                    .children(i::DESPERTO.dibujo.as_ref().map(|d| {
+                                        icon(d, 12.0).color(self.t.barra).pin(
+                                            Some(0.0),
+                                            Some(0.0),
+                                            None,
+                                            None,
+                                        )
+                                    })),
+                            ),
+                        false => self.boton(clave_pausar(&key), "Snooze thread", &i::HORA, 12.0),
+                    };
+                    b.on_press(move |s: &mut App, tx: &mut Tx| s.abrir_menu_de_pausa(&key, tx))
+                });
+                let cerrar = self
+                    .boton(
+                        format!("cerrar-{clave}"),
+                        "Settle thread",
+                        &i::TILDE,
+                        if self.tarjeta { 14.0 } else { 12.0 },
+                    )
+                    .children(self.tarjeta.then(|| {
+                        chico("Settle", 400.0)
+                            .color(c.muted_foreground)
+                            .group_color(c.foreground)
+                    }))
+                    .on_press(pedir(Accion::Cerrar));
+                fila.children(pausar).child(cerrar)
+            }
+        })
+    }
+}
+
+impl App {
+    /// La fila con su menú, y atenta a si el puntero está encima.
+    pub fn con_acciones(&self, fila: El, r: &Row) -> El {
+        let (menu, encima) = (r.key.clone(), r.key.clone());
+        fila.on_secondary_press(move |s: &mut App, p: PointerPress, tx: &mut Tx| {
+            s.abrir_menu_de_hilo(&menu, Some([p.x, p.y]), tx)
+        })
+        .on_hover_change(move |s: &mut App, dentro, _: &mut Tx| {
+            let a = &mut s.acciones;
+            if dentro {
+                a.encima = Some(encima.clone());
+            } else if a.encima.as_ref() == Some(&encima) {
+                a.encima = None;
+            }
+        })
+    }
+}
+
+/// La superficie de un menú: `p-1`, borde y sombra.
+fn superficie(clave: &'static str, dice: &'static str, t: &Tema) -> El {
+    let sombra = Shadow {
+        x: 0.0,
+        y: if t.oscuro { 18.0 } else { 16.0 },
+        blur: if t.oscuro { 44.0 } else { 40.0 },
+        spread: -18.0,
+        color: Color::BLACK.alpha(if t.oscuro { 0.8 } else { 0.55 }),
+        inset: false,
+    };
+    col()
+        .key(clave)
+        .role("menu")
+        .label(dice)
+        .padding(4.0)
+        .radius(8.0)
+        .fill(t.c.card)
+        .border(1.0, t.c.border)
+        .box_shadow(sombra)
+}
+
+fn renglones(de: &[Renglon], mirado: Option<usize>, costado: bool, t: &Tema) -> Vec<El> {
+    let c = &t.c;
+    let mut todos = Vec::new();
+    for (n, r) in de.iter().enumerate() {
+        if r.raya {
+            todos.push(el().h(1.0).mx(8.0).my(4.0).fill(c.border).role("separator"));
+        }
+        let con_mas = r.hace == crate::barra_acciones::Hace::Pausas;
+        let fila = row()
+            .key(clave_renglon(n, costado))
+            .role("menuitem")
+            .label(r.dice.clone())
+            .h(28.0)
+            .px(8.0)
+            .gap(8.0)
+            .radius(4.0)
+            .center_y()
+            .child(text(r.dice.clone()).font(sm(400.0)).color(c.foreground))
+            .child(spacer())
+            .children((!r.detalle.is_empty()).then(|| {
+                chico(r.detalle.clone(), 400.0)
+                    .color(c.muted_foreground)
+                    .pl(16.0)
+                    .font_features([(*b"tnum", 1)])
+            }))
+            .children(con_mas.then(|| icon(&i::DERECHA, 16.0).color(c.muted_foreground).dim(0.8)))
+            .on_hover_change(move |s: &mut App, dentro, tx: &mut Tx| {
+                if dentro {
+                    s.mirar_renglon(n, costado, tx);
+                }
+            });
+        todos.push(if r.apagado {
+            fila.disabled(true).dim(0.64)
+        } else {
+            let fila = fila
+                .cursor(Cursor::Pointer)
+                .on_press(move |s: &mut App, tx: &mut Tx| s.elegir_renglon(n, costado, tx));
+            if mirado == Some(n) {
+                fila.fill(c.accent)
+            } else {
+                fila
+            }
+        });
+    }
+    todos
+}
+
+pub fn clave_renglon(n: usize, costado: bool) -> String {
+    let de = if costado { "tiempo" } else { "accion" };
+    format!("menu-{de}-{n}")
+}
+
+/// El menú abierto, sobre un fondo que lo cierra.
+fn menu(s: &App, t: &Tema) -> Option<El> {
+    let m = s.acciones.menu.as_ref()?;
+    let clave = barra::clave(&m.key);
+    let dice = match m.donde {
+        Donde::Boton => "Snooze thread",
+        _ => "Thread actions",
+    };
+    let hoja = superficie("menu-hilo", dice, t);
+    let hoja = match &m.donde {
+        Donde::Punto([x, y]) => {
+            hoja.min_w(176.0)
+                .anchored_rect([*x, *y, 0.0, 0.0], Side::Bottom, Align::Start, 0.0)
+        }
+        Donde::Fila => hoja
+            .min_w(176.0)
+            .anchored(clave, Side::Bottom, Align::Start, 0.0),
+        Donde::Boton => {
+            hoja.min_w(160.0)
+                .anchored(clave_pausar(&m.key), Side::Bottom, Align::End, 4.0)
+        }
+    };
+    let hoja = hoja.children(renglones(&m.renglones, m.mirado, false, t));
+    let costado = m.costado.as_ref().map(|(de, mirado)| {
+        let ancla = m
+            .renglones
+            .iter()
+            .position(|r| r.hace == crate::barra_acciones::Hace::Pausas)
+            .unwrap_or(0);
+        superficie("menu-tiempos", "Snooze", t)
+            .min_w(176.0)
+            .anchored(clave_renglon(ancla, false), Side::Right, Align::Start, 2.0)
+            .children(renglones(de, *mirado, true, t))
+    });
+    Some(
+        el().key("menu-hilo-fondo")
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .on_press(|s: &mut App, tx: &mut Tx| s.cerrar_menu_de_hilo(tx))
+            .on_secondary_press(|s: &mut App, _, tx: &mut Tx| s.cerrar_menu_de_hilo(tx))
+            .child(hoja)
+            .children(costado)
+            .on_escape(|s: &mut App, tx: &mut Tx| s.escape_del_menu(tx))
+            .modal_trap(),
+    )
+}
+
+/// Los días de un mes, de domingo a sábado, con los que completan las semanas.
+fn dias(mes: Date) -> Vec<Date> {
+    let primero = mes.first_of_month();
+    let antes = i64::from(primero.weekday().to_sunday_zero_offset());
+    let total = antes + i64::from(mes.days_in_month());
+    let semanas = total.div_euclid(7) + i64::from(total % 7 != 0);
+    (0..semanas * 7)
+        .filter_map(|n| primero.checked_add(jiff::Span::new().days(n - antes)).ok())
+        .collect()
+}
+
+fn calendario(m: &AMedida, mes: Date, hoy: Date, t: &Tema) -> El {
+    let c = &t.c;
+    let pasar = |clave: &'static str, dice: &'static str, dibujo, meses: i64| {
+        boton(clave, dibujo, dice, t).on_press(move |s: &mut App, _: &mut Tx| {
+            if let Some(m) = &mut s.acciones.medida
+                && let Some(mes) = m.mes
+            {
+                m.mes = mes.checked_add(jiff::Span::new().months(meses)).ok();
+            }
+        })
+    };
+    let semana = |de: Vec<El>| row().children(de);
+    let celda = || el().w(32.0).h(32.0).center().radius(8.0);
+    let nombres = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"]
+        .map(|d| celda().child(chico(d, 400.0).color(c.muted_foreground)));
+    let todos = dias(mes);
+    let filas = todos.chunks(7).map(|siete| {
+        semana(
+            siete
+                .iter()
+                .map(|d| {
+                    let d = *d;
+                    let (elegido, paso) = (d == m.fecha, d < hoy);
+                    let color = match (elegido, d.month() == mes.month()) {
+                        (true, _) => Color::WHITE,
+                        (_, true) => c.foreground,
+                        (_, false) => c.muted_foreground,
+                    };
+                    let numero = text(d.day().to_string())
+                        .font(sm(if d == hoy { 600.0 } else { 400.0 }))
+                        .color(color);
+                    let celda = celda()
+                        .key(format!("dia-{d}"))
+                        .role("button")
+                        .label(d.strftime("%A, %B %-d, %Y").to_string())
+                        .a11y_selected(elegido)
+                        .child(numero);
+                    if paso {
+                        return celda.disabled(true).dim(0.4);
+                    }
+                    let celda =
+                        celda
+                            .cursor(Cursor::Pointer)
+                            .on_press(move |s: &mut App, _: &mut Tx| {
+                                if let Some(m) = &mut s.acciones.medida {
+                                    m.fecha = d;
+                                    m.mes = None;
+                                    m.falla = None;
+                                }
+                            });
+                    match elegido {
+                        true => celda.fill(c.primary),
+                        false => celda.hover_fill(c.accent),
+                    }
+                })
+                .collect(),
+        )
+    });
+    superficie("pausa-calendario", "Choose snooze date", t)
+        .role("dialog")
+        .padding(8.0)
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .child(pasar("mes-antes", "Previous month", &i::IZQUIERDA, -1))
+                .child(spacer())
+                .child(
+                    text(mes.strftime("%B %Y").to_string())
+                        .font(sm(500.0))
+                        .color(c.foreground),
+                )
+                .child(spacer())
+                .child(pasar("mes-despues", "Next month", &i::DERECHA, 1)),
+        )
+        .child(semana(nombres.into()))
+        .children(filas)
+        .anchored("pausa-fecha", Side::Bottom, Align::Start, 4.0)
+}
+
+/// Un campo con su rótulo, a media hoja.
+fn mitad(dice: &'static str, campo: El, t: &Tema) -> El {
+    col()
+        .grow(1.0)
+        .shrink()
+        .flex_basis(0.0)
+        .min_w(0.0)
+        .gap(8.0)
+        .child(rotulo(dice, t))
+        .child(campo)
+}
+
+fn cambiar(f: fn(&mut AMedida)) -> impl Fn(&mut App, &mut Tx) {
+    move |s, _| {
+        if let Some(m) = &mut s.acciones.medida {
+            f(m);
+            m.falla = None;
+        }
+    }
+}
+
+/// "Custom snooze", con su velo.
+fn a_medida(s: &App, m: &AMedida, t: &Tema) -> El {
+    let c = &t.c;
+    let ancho = DIALOGO - 42.0;
+    let modo = |m: Modo| -> fn(&mut App, &mut Tx) {
+        match m {
+            Modo::Fecha => |s, tx| {
+                cambiar(|m| m.modo = Modo::Fecha)(s, tx);
+                tx.focus_when_shown(HORA, false);
+            },
+            Modo::Duracion => |s, tx| {
+                cambiar(|m| (m.modo, m.mes) = (Modo::Duracion, None))(s, tx);
+                tx.focus_when_shown(CANTIDAD, false);
+            },
+        }
+    };
+    let campo = |texto, clave: &'static str, dice: &'static str| {
+        text_input(texto, sm(400.0))
+            .key(clave)
+            .label(dice)
+            .on_input_change(cambiar(|_| {}))
+            .on_submit(|s: &mut App, tx: &mut Tx| s.aceptar_medida(tx))
+    };
+    let campos = match m.modo {
+        Modo::Fecha => {
+            let fecha = row()
+                .key("pausa-fecha")
+                .role("button")
+                .label("Date")
+                .expanded(m.mes.is_some())
+                .w_full()
+                .h(32.0)
+                .px(10.0)
+                .center_y()
+                .radius(8.0)
+                .border(1.0, c.input)
+                .cursor(Cursor::Pointer)
+                .hover_fill(c.accent)
+                .on_press(cambiar(|m| {
+                    m.mes = match m.mes {
+                        None => Some(m.fecha.first_of_month()),
+                        Some(_) => None,
+                    }
+                }))
+                .child(
+                    text(m.fecha.strftime("%b %-d, %Y").to_string())
+                        .font(sm(500.0))
+                        .color(c.foreground),
+                )
+                .child(spacer())
+                .child(icon(&i::CALENDARIO, 16.0).color(c.muted_foreground));
+            let hora = campo(&m.hora, HORA, "Time")
+                .placeholder("09:30", c.muted_foreground)
+                .on_edit_opt(|s: &mut App| s.acciones.medida.as_mut().map(|m| &mut m.hora));
+            row()
+                .key("pausa-por-fecha")
+                .w_full()
+                .gap(12.0)
+                .child(mitad("Date", fecha, t))
+                .child(mitad("Time", caja_de_campo(hora, t), t))
+        }
+        Modo::Duracion => {
+            let cuanto = campo(&m.cantidad, CANTIDAD, "Snooze for")
+                .on_edit_opt(|s: &mut App| s.acciones.medida.as_mut().map(|m| &mut m.cantidad));
+            let unidad = |u: Unit| m.unidad == u;
+            let unidades = tira(
+                [
+                    (
+                        "unidad-minutos",
+                        "Minutes",
+                        unidad(Unit::Minutes),
+                        |s, tx| cambiar(|m| m.unidad = Unit::Minutes)(s, tx),
+                    ),
+                    ("unidad-horas", "Hours", unidad(Unit::Hours), |s, tx| {
+                        cambiar(|m| m.unidad = Unit::Hours)(s, tx)
+                    }),
+                    ("unidad-dias", "Days", unidad(Unit::Days), |s, tx| {
+                        cambiar(|m| m.unidad = Unit::Days)(s, tx)
+                    }),
+                ],
+                (ancho - 12.0) / 2.0,
+                t,
+            );
+            row()
+                .key("pausa-por-duracion")
+                .w_full()
+                .gap(12.0)
+                .child(mitad("Snooze for", caja_de_campo(cuanto, t), t))
+                .child(mitad("Unit", unidades, t))
+        }
+    };
+    let hoja = col()
+        .key("pausa-dialogo")
+        .role("dialog")
+        .label("Custom snooze")
+        .w(DIALOGO)
+        .padding(20.0)
+        .gap(16.0)
+        .radius(14.0)
+        .fill(c.background)
+        .border(1.0, c.border)
+        .shadow(
+            16.0,
+            48.0,
+            Color::BLACK.alpha(if t.oscuro { 0.6 } else { 0.18 }),
+        )
+        .child(
+            col()
+                .w_full()
+                .gap(4.0)
+                .child(
+                    row()
+                        .w_full()
+                        .center_y()
+                        .child(
+                            text("Custom snooze")
+                                .role("heading")
+                                .font(letra(16.0, 24.0, 600.0))
+                                .color(c.foreground),
+                        )
+                        .child(spacer())
+                        .child(
+                            boton("pausa-cruz", &i::CERRAR, "Close dialog", t)
+                                .on_press(|s: &mut App, tx: &mut Tx| s.cerrar_medida(tx)),
+                        ),
+                )
+                .child(
+                    text("Choose when snoozed threads return to your inbox.")
+                        .font(sm(400.0))
+                        .color(c.muted_foreground),
+                ),
+        )
+        .child(tira(
+            [
+                (
+                    "pausa-fecha-y-hora",
+                    "Date and time",
+                    m.modo == Modo::Fecha,
+                    modo(Modo::Fecha),
+                ),
+                (
+                    "pausa-duracion",
+                    "Duration",
+                    m.modo == Modo::Duracion,
+                    modo(Modo::Duracion),
+                ),
+            ],
+            ancho,
+            t,
+        ))
+        .child(campos)
+        .children(m.falla.map(|f| falla(f, t)))
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(spacer())
+                .child(boton_texto("pausa-no", "Cancel", false, t, |s, tx| {
+                    s.cerrar_medida(tx)
+                }))
+                .child(boton_texto("pausa-si", "Snooze", true, t, |s, tx| {
+                    s.aceptar_medida(tx)
+                })),
+        );
+    el().key("pausa-velo")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .center()
+        .fill(Color::BLACK.alpha(if t.oscuro { 0.5 } else { 0.32 }))
+        .child(hoja)
+        .children(m.mes.map(|mes| calendario(m, mes, hoy(s.ahora_ms()), t)))
+        .on_escape(|s: &mut App, tx: &mut Tx| s.escape_de_medida(tx))
+        .modal_trap()
+}
+
+/// Lo que flota sobre la ventana.
+pub fn flotantes(s: &App) -> Vec<El> {
+    let t = s.tema();
+    let medida = s.acciones.medida.as_ref().map(|m| a_medida(s, m, t));
+    menu(s, t).into_iter().chain(medida).collect()
+}
+
+/// "Archived, Undo", al lado de Devices (`SidebarThreadUndoNotice`).
+pub fn deshacer(s: &App, t: &Tema) -> Option<El> {
+    let c = &t.c;
+    s.acciones.se_puede_deshacer().then(|| {
+        row()
+            .key("archivado")
+            .role("status")
+            .label("Archived 1 thread")
+            .grow(1.0)
+            .gap(4.0)
+            .pl(8.0)
+            .center_y()
+            .child(chico("Archived,", 400.0).color(c.sidebar_muted))
+            .child(
+                el().key("archivado-deshacer")
+                    .role("button")
+                    .label("Undo")
+                    .cursor(Cursor::Pointer)
+                    .hover_group_pointer()
+                    .on_press(|s: &mut App, tx: &mut Tx| s.deshacer_archivado(tx))
+                    .child(
+                        chico("Undo", 500.0)
+                            .color(c.sidebar_foreground)
+                            .group_color(c.primary),
+                    ),
+            )
+    })
+}
+
+/// Lo que no se pudo hacer, el más nuevo arriba.
+pub fn carteles(s: &App, t: &Tema) -> Vec<El> {
+    let c = &t.c;
+    let todos = s.acciones.carteles.iter().rev();
+    todos
+        .map(|x| {
+            let id = x.id;
+            row()
+                .key(format!("fallo-{id}"))
+                .role("alert")
+                .label(format!("{}. {}", x.titulo, x.detalle))
+                .w(356.0)
+                .pl(14.0)
+                .pr(8.0)
+                .py(12.0)
+                .gap(10.0)
+                .radius(10.0)
+                .fill(c.background)
+                .border(1.0, c.border)
+                .shadow(
+                    8.0,
+                    24.0,
+                    Color::BLACK.alpha(if t.oscuro { 0.5 } else { 0.12 }),
+                )
+                .child(
+                    icon(&i::ALERTA, 16.0)
+                        .color(c.error_foreground)
+                        .mt(2.0)
+                        .shrink_by(0.0),
+                )
+                .child(
+                    col()
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .gap(2.0)
+                        .child(text(x.titulo).font(sm(500.0)).color(c.foreground))
+                        .children((!x.detalle.is_empty()).then(|| {
+                            chico(x.detalle.clone(), 400.0)
+                                .color(c.muted_foreground)
+                                .wrap()
+                                .w_full()
+                        })),
+                )
+                .child(
+                    boton(format!("fallo-cerrar-{id}"), &i::CERRAR, "Dismiss", t)
+                        .w(24.0)
+                        .h(24.0)
+                        .on_press(move |s: &mut App, _: &mut Tx| {
+                            s.acciones.carteles.retain(|c| c.id != id)
+                        }),
+                )
+        })
+        .collect()
+}

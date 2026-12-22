@@ -17,6 +17,7 @@ use t3_state::{Link, Phase};
 use crate::almacen::{Almacen, Interfaz};
 use crate::avisos::Avisos;
 use crate::barra::{self, ANCHOS, Barra, Fila};
+use crate::barra_acciones::{self, Acciones};
 use crate::compositor::{self, Compositor};
 use crate::devices::{self, Devices};
 use crate::hilo::Abierto;
@@ -50,6 +51,8 @@ pub struct App {
     pub nav: Navegador,
     pub devices: Devices,
     pub avisos: Avisos,
+    /// Lo que se le hace a un hilo desde la barra.
+    pub acciones: Acciones,
     /// Lo decide cada dibujo, siguiendo al sistema.
     oscuro: Cell<bool>,
     /// Segundos desde que arrancó, y la hora de ese momento.
@@ -94,6 +97,7 @@ impl App {
             nav: Navegador::nuevo(),
             devices: Devices::default(),
             avisos: Avisos::default(),
+            acciones: Acciones::default(),
             oscuro: Cell::new(true),
             reloj: 0.0,
             base_ms: SystemTime::now()
@@ -525,6 +529,7 @@ pub fn poll(s: &mut App, ahora: f64, tx: &mut Tx) -> bool {
     cambio |= s.poner_al_dia_navegador(tx);
     cambio |= s.poll_devices(tx);
     cambio |= s.poll_avisos(tx);
+    cambio |= s.poll_acciones(tx);
     if let Some(alto) = s.alto_ventana.take() {
         cambio |= s.barra.poner_alto(alto);
     }
@@ -550,6 +555,9 @@ pub fn poll(s: &mut App, ahora: f64, tx: &mut Tx) -> bool {
 }
 
 pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if let Some(tomada) = barra_acciones::tecla(s, ev, tx) {
+        return tomada;
+    }
     if devices::tecla(s, ev, tx) {
         return true;
     }
@@ -630,5 +638,6 @@ fn raiz(s: &App, l: El, cx: &mut Cx<App>) -> El {
         .children(crate::compositor_ver::menus(s))
         .children(session_view::overlays(s, &t.pal, cx))
         .children(crate::devices_ver::flotantes(s))
+        .children(crate::barra_acciones_ver::flotantes(s))
         .children(crate::avisos_ver::ver(s))
 }

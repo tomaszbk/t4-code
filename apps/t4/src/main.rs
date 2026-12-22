@@ -13,6 +13,11 @@ mod app;
 mod avisos;
 mod avisos_ver;
 mod barra;
+mod barra_acciones;
+#[cfg(test)]
+mod barra_acciones_pruebas;
+mod barra_acciones_ver;
+mod barra_acciones_visita;
 mod borradores;
 mod chat;
 mod cola;

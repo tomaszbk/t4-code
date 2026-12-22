@@ -371,6 +371,11 @@ impl App {
         !self.devices.abierta && self.activo.as_ref() == Some(key)
     }
 
+    /// La persona tiene la app al frente y este hilo en pantalla.
+    pub fn viendo(&self, key: &ThreadKey) -> bool {
+        self.avisos.al_frente() && self.mirando(key)
+    }
+
     /// Cambió la lista de hilos.
     pub fn mirar_avisos(&mut self, todo: Vec<Alerts>) {
         let avisos = self.avisos.recibir(todo, self.ahora_ms());

@@ -137,7 +137,7 @@ fn el_dialogo_pide_lo_que_falta_y_no_guarda_el_codigo() {
     assert_eq!(d.nivel, Access::FullAccess);
 }
 
-fn guardar_foto(rt: &mut Banco, nombre: &str) {
+pub fn guardar_foto(rt: &mut Banco, nombre: &str) {
     let carpeta = PathBuf::from(std::env::var_os("T4_CAPTURAS").expect("falta T4_CAPTURAS"));
     for (tema, oscuro) in [("claro", false), ("oscuro", true)] {
         rt.update(|s, _| s.forzado = Some(oscuro));
@@ -249,7 +249,7 @@ fn capturas_de_devices() {
     guardar_foto(&mut rt, "2E-aviso");
 }
 
-fn de(carpeta: &Path) -> Servidor {
+pub fn de(carpeta: &Path) -> Servidor {
     let s = Almacen::en(carpeta.into()).unwrap().servidores().unwrap();
     assert!(!s[0].url.contains("3773"));
     s[0].clone()
@@ -262,19 +262,19 @@ fn otra() -> Servidor {
 }
 
 /// Una carpeta de datos nueva, emparejada solo con `s`.
-fn carpeta_con(s: &Servidor) -> PathBuf {
+pub fn carpeta_con(s: &Servidor) -> PathBuf {
     let raiz = casa().join(format!("prueba-{}", t3_wire::new_id()));
     let a = Almacen::en(raiz.clone()).unwrap();
     a.guardar_servidor(s.clone()).unwrap();
     raiz
 }
 
-fn accion(s: &Servidor) -> Server {
+pub fn accion(s: &Servidor) -> Server {
     Server::new(Link::open(s.sesion()).unwrap())
 }
 
 /// Un hilo del agente de guion que hace `pasos`.
-fn hilo_de_guion(server: &Server, pasos: &str, permisos: RuntimeMode) -> String {
+pub fn hilo_de_guion(server: &Server, pasos: &str, permisos: RuntimeMode) -> String {
     let carpeta = casa().join("proyecto-de-prueba");
     std::fs::create_dir_all(&carpeta).unwrap();
     let p = server
@@ -304,7 +304,7 @@ fn hecho(rt: &Banco) -> bool {
     d.hecho.is_some()
 }
 
-fn conectado(rt: &Banco, id: &str) -> bool {
+pub fn conectado(rt: &Banco, id: &str) -> bool {
     let e = &rt.state().barra.lado.environments;
     e.iter()
         .any(|e| *e.id == *id && e.link == Connection::Online)

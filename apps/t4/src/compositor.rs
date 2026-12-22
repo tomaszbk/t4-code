@@ -400,6 +400,18 @@ impl Compositor {
         self.equipo(entorno, enlace);
     }
 
+    /// Los ajustes de un servidor, si ya llegaron.
+    pub fn ajustes(&self, entorno: &Arc<str>) -> Option<Arc<serde_json::Value>> {
+        Some(self.equipos.get(entorno)?.config()?.settings.clone())
+    }
+
+    /// La sesión con ese servidor no puede escribir. Mientras no se sepa, `false`.
+    pub fn solo_mira(&self, entorno: &Arc<str>) -> bool {
+        self.equipos
+            .get(entorno)
+            .is_some_and(|e| e.puede == Some(false))
+    }
+
     pub fn estado(&self, key: Option<&ThreadKey>) -> &Estado {
         key.and_then(|k| self.hilos.get(k)).unwrap_or(&self.nada)
     }
