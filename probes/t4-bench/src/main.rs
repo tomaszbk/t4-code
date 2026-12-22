@@ -200,7 +200,7 @@ fn open(session: &Session, thread: &str) -> Outcome {
         let first = stream.next().ok_or("vacío")??;
         Ok(first.get().to_string())
     })?;
-    measure("hilo entero por WebSocket", || {
+    measure("getThreadProjection (ventana chica)", || {
         let whole = client.call(
             "orchestration.getThreadProjection",
             &json!({ "threadId": thread }),
