@@ -238,3 +238,15 @@ fn arranca_de_una_copia_guardada() {
     );
     assert!(other.projection().is_none());
 }
+
+/// Los hilos que crean los agentes tienen ids con `:` y `%`. Sin codificar, el servidor contesta 404.
+#[test]
+fn ids_con_porciento_en_la_ruta() {
+    let id = "thread:delegated-task:command%3Amcp%3Aabc";
+    let mut thread = Thread::new(id, Options::default());
+    let Request::Snapshot(path) = thread.begin() else {
+        panic!("esperaba el estado inicial");
+    };
+    let encoded = "thread%3Adelegated-task%3Acommand%253Amcp%253Aabc";
+    assert!(path.starts_with(&format!("/api/orchestration/threads/{encoded}/bounded")));
+}

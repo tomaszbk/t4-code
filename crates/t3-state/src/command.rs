@@ -86,7 +86,7 @@ impl Command {
             Effect::Unknown => return Ok(Check::Unknown),
         };
         // El hilo entero, no la ventana: un mensaje puede haber quedado atrás.
-        let path = format!("/api/orchestration/threads/{thread}");
+        let path = t3_wire::auth::thread_path(thread);
         let body = match session.get(&path) {
             Ok(body) => body,
             Err(Error::Http { status: 404, .. }) => return Ok(Check::Missing),

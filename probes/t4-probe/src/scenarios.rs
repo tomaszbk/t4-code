@@ -438,9 +438,7 @@ fn bifurcacion(s: &mut Stage) -> Outcome {
 fn wait_server(s: &Stage, thread: &str) -> Outcome {
     for _ in 0..80 {
         std::thread::sleep(std::time::Duration::from_millis(250));
-        let body = s
-            .session
-            .get(&format!("/api/orchestration/threads/{thread}"))?;
+        let body = s.session.get(&t3_wire::auth::thread_path(thread))?;
         let all: Value = t3_wire::json::parse(body.get())?;
         let runs = all["projection"]["runs"]
             .as_array()

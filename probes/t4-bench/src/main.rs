@@ -181,7 +181,7 @@ fn open(session: &Session, thread: &str) -> Outcome {
     measure("lista de hilos, HTTP", || {
         Ok(session.get("/api/orchestration/shell")?.get().to_string())
     })?;
-    let bounded = format!("/api/orchestration/threads/{thread}/bounded");
+    let bounded = format!("{}/bounded", t3_wire::auth::thread_path(thread));
     measure("hilo, ventana del cliente oficial", || {
         Ok(session
             .get(&format!("{bounded}?{COMPACT}"))?

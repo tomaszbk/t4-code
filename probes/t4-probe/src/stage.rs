@@ -297,7 +297,7 @@ impl Stage {
 
     fn server(&self) -> Outcome<Value> {
         // Sin el proxy, y el hilo entero: `getThreadProjection` devuelve solo una ventana.
-        let path = format!("/api/orchestration/threads/{}", self.thread);
+        let path = t3_wire::auth::thread_path(&self.thread);
         Ok(t3_wire::json::parse(self.session.get(&path)?.get())?)
     }
 
@@ -393,7 +393,7 @@ impl Stage {
                 continue;
             }
             let owner = record["appThreadId"].as_str().unwrap_or("");
-            let path = format!("/api/orchestration/threads/{owner}");
+            let path = t3_wire::auth::thread_path(owner);
             let child: Value = t3_wire::json::parse(self.session.get(&path)?.get())?;
             let own = child["projection"]["providerThreads"].as_array();
             if !own.is_some_and(|own| own.contains(&record)) {

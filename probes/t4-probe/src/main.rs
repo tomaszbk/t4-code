@@ -10,10 +10,12 @@
 //!   t4-probe record [hilos…]           lo mismo, y guarda lo recibido en fixtures/threads/
 //!   t4-probe open <hilo>               mide cuánto tarda en abrirse
 //!   t4-probe restart <archivo-pid>     reinicia el servidor de prueba en medio de tres turnos
+//!   t4-probe audit <cuántos>          compara los hilos más recientes sin mostrar contenido; solo lee
 //!   t4-probe call <método> <json>
 //!
 //! Variables: T4_BASE (http://127.0.0.1:3901), T4_MODEL (claudeAgent/claude-haiku-4-5).
 
+mod audit;
 mod compare;
 mod proxy;
 mod scenarios;
@@ -451,10 +453,27 @@ fn main() -> Outcome {
         ["follow", thread] => follow(&Link::open(session()?)?, thread)?,
         ["suite", names @ ..] => suite(names, false)?,
         ["open", thread] => open(thread)?,
+        ["audit", count] => {
+            let session = session()?;
+            let shell = first_shell(&Client::connect(&session)?)?;
+            let mut threads: Vec<(&str, &str)> = shell["snapshot"]["threads"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|t| Some((t["updatedAt"].as_str()?, t["id"].as_str()?)))
+                .collect();
+            threads.sort_by(|a, b| b.cmp(a));
+            let ids: Vec<String> = threads
+                .into_iter()
+                .take(count.parse()?)
+                .map(|(_, id)| id.to_string())
+                .collect();
+            audit::run(&session, &ids)?;
+        }
         ["restart", pid_file] => restart(pid_file)?,
         ["record", names @ ..] => suite(names, true)?,
         ["dump", thread, file] => {
-            let got = session()?.get(&format!("/api/orchestration/threads/{thread}"))?;
+            let got = session()?.get(&t3_wire::auth::thread_path(thread))?;
             std::fs::write(file, got.get())?;
             println!("{} bytes", got.get().len());
         }

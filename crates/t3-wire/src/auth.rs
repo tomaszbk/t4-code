@@ -177,6 +177,12 @@ impl Session {
     }
 }
 
+/// La ruta HTTP de un hilo. El id se codifica: los que crean los agentes llevan `:` y `%`, y sin
+/// codificar el servidor contesta 404, igual que si no existieran.
+pub fn thread_path(id: &str) -> String {
+    format!("/api/orchestration/threads/{}", percent_encode(id))
+}
+
 pub fn percent_encode(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {
