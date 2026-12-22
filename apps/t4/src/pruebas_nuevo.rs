@@ -308,8 +308,11 @@ pub mod en_vivo {
         });
         cmd(&mut rt, 'n', false);
         clic(&mut rt, "elegir-buscar");
-        let ultimo = rt.state().renglones().len() - 1;
-        clic(&mut rt, &format!("elegir-{ultimo}"));
+        // Cada corrida suma un proyecto: en una lista larga el último queda abajo, sin verse.
+        rt.update(|s, tx| {
+            let sumar = s.renglones().pop().unwrap().1;
+            s.elegir_renglon(sumar, tx);
+        });
         rt.update(|s, _| {
             let p = s.nuevos.paleta.as_mut().unwrap();
             p.buscar.replace_text(carpeta.to_string_lossy());
