@@ -7,6 +7,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use super::act::grace_ends;
 use super::family::{Families, Household, Place};
 use super::inbox::Inbox;
 use super::record::{Pull, Remote, Shell};
@@ -63,7 +64,7 @@ pub struct Wants {
 impl State {
     /// Los hilos del servidor, más los de las páginas que no están entre ellos
     /// (`threadFamilyRowsMissingFromShell`).
-    fn with_pages<'a>(&'a self, pages: &'a Pages) -> Vec<&'a Shell> {
+    pub(super) fn with_pages<'a>(&'a self, pages: &'a Pages) -> Vec<&'a Shell> {
         let mut threads: Vec<&Shell> = self.threads().iter().collect();
         if pages.read.is_empty() {
             return threads;
@@ -134,6 +135,8 @@ fn row(source: &Source<'_>, view: &View<'_>, section: Section, now: i64) -> Row 
         }),
         working_since: view.working_since(status),
         snoozed_until: shell.snoozed_until,
+        pinned: shell.pinned_at.is_some(),
+        can: view.can(now),
         group: view.group().cloned(),
         group_name: view
             .group()
@@ -267,6 +270,7 @@ pub fn arrange(
         .iter()
         .filter_map(|view| view.shell.snoozed_until)
         .filter(|until| *until > now)
+        .chain(views.iter().filter_map(|view| grace_ends(view.shell, now)))
         .chain(inbox.deadline())
         .min();
     let mut rows = HashMap::with_capacity(views.len());
