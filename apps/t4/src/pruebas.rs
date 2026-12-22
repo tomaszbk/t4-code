@@ -179,7 +179,7 @@ fn buscar_filtra_y_escape_vuelve() {
     let todas = rt.state().barra.filas.len();
     tecla(&mut rt, Key::Command('k'));
     for c in "dark".chars() {
-        tecla(&mut rt, Key::Text(c.to_string().into()));
+        tecla(&mut rt, Key::Text(c.to_string()));
     }
     cuadros(&mut rt, 2);
     assert_eq!(rt.state().barra.buscar.text, "dark");
@@ -404,6 +404,80 @@ mod con_servidor {
             assert_eq!(f, fila);
             assert!((a - alto).abs() < 1.5, "{alto} pasó a {a}");
         }
+    }
+
+    /// Con el agente de repetición de T3, que no cuesta nada.
+    #[test]
+    #[ignore = "necesita un servidor de prueba"]
+    fn un_hilo_nuevo_aparece_y_su_texto_crece() {
+        let sesion = Almacen::en(casa())
+            .unwrap()
+            .servidores()
+            .unwrap()
+            .remove(0)
+            .sesion();
+        assert!(!sesion.base().contains("3773"));
+        let lista: Value =
+            serde_json::from_str(sesion.get("/api/orchestration/shell").unwrap().get()).unwrap();
+        let hora = || {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        };
+        let id = |n: u32| {
+            format!(
+                "00000000-0000-4000-8000-{:012x}",
+                (hora() as u64 + u64::from(n)) & 0xffff_ffff_ffff
+            )
+        };
+        let hilo = id(1);
+        let cliente = t3_wire::Client::connect(&sesion).unwrap();
+        let mut rt = abrir_en(&casa());
+        esperar(&mut rt, "la barra", |rt| !hilos(rt).is_empty());
+        cliente
+            .call(
+                "orchestration.launchThread",
+                &json!({
+                    "commandId": id(2), "threadId": hilo, "projectId": lista["projects"][0]["id"],
+                    "title": "Prueba de texto en vivo",
+                    "modelSelection": {"instanceId": "devReplay", "model": "showcase"},
+                    "runtimeMode": "full-access", "interactionMode": "default",
+                    "workspaceStrategy": {"type": "root"},
+                    "initialMessage": {"text": "Turno 1", "attachments": []},
+                }),
+            )
+            .unwrap();
+        esperar(&mut rt, "la fila nueva", |rt| {
+            hilos(rt).iter().any(|k| *k.thread == *hilo)
+        });
+        let key = hilos(&rt).into_iter().find(|k| *k.thread == *hilo).unwrap();
+        abrir(&mut rt, &key);
+        let largo = |rt: &Banco| -> usize {
+            let a = rt.state().abierto().unwrap();
+            let mensajes = &a.hilo.as_ref().unwrap().transcript().messages;
+            let partes = mensajes.iter().filter_map(|m| match m {
+                opencode_kit::model::Message::Assistant(a) => Some(&a.parts),
+                _ => None,
+            });
+            partes
+                .flatten()
+                .map(|p| match p {
+                    opencode_kit::model::Part::Text { text } => text.as_cow().len(),
+                    _ => 0,
+                })
+                .sum()
+        };
+        let (mut antes, mut pasos, inicio) = (largo(&rt), 0, Instant::now());
+        while inicio.elapsed() < Duration::from_secs(5) && pasos < 3 {
+            cuadros(&mut rt, 1);
+            std::thread::sleep(Duration::from_millis(8));
+            let ahora = largo(&rt);
+            pasos += usize::from(ahora > antes);
+            antes = ahora;
+        }
+        // Este agente reparte el texto; el servidor lo junta cada unos 400 ms.
+        assert!(pasos >= 3, "el texto creció solo {pasos} veces");
     }
 
     #[test]

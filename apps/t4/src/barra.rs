@@ -445,7 +445,8 @@ pub fn enlaces(r: &Row, t: &Tema) -> Vec<El> {
     let issues = r.issues.iter().map(|e| {
         let (dibujo, color) = match e.state.as_str() {
             "closed" => (&i::ISSUE_CERRADO, t.violeta),
-            _ => (&i::ISSUE, t.c.success_foreground),
+            "open" => (&i::ISSUE, t.c.success_foreground),
+            _ => (&i::ISSUE, t.c.muted_foreground),
         };
         (e, dibujo, color, "issue")
     });

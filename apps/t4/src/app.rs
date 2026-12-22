@@ -264,7 +264,7 @@ impl App {
     pub fn nombre_modelo(&self, id: &str) -> String {
         let m = ModelRef {
             id: id.into(),
-            provider: String::new().into(),
+            provider: String::new(),
             variant: String::new(),
         };
         m.display()

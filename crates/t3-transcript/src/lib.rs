@@ -18,8 +18,8 @@ use t3_state::{Projection, VisibleItem};
 use t3_wire::model::TurnItem;
 
 pub use mapear::{Adjunto, Archivo};
-pub use tiempo::ms;
 use mapear::{Contexto, EnVivo, mapear, texto_vivo};
+pub use tiempo::ms;
 
 /// Sin cambios desde la última vez.
 pub const NADA: usize = usize::MAX;
@@ -311,7 +311,11 @@ impl Hilo {
                 cuantos: m.mensajes.len(),
                 en_vivo: m.en_vivo,
             };
-            self.anotar_archivos(r.desde, std::mem::take(&mut m.archivos), m.checkpoint.take());
+            self.anotar_archivos(
+                r.desde,
+                std::mem::take(&mut m.archivos),
+                m.checkpoint.take(),
+            );
             self.adjuntos.append(&mut m.adjuntos);
             self.t.messages.append(&mut m.mensajes);
             if let Some(vivo) = r.en_vivo {
