@@ -1,0 +1,115 @@
+//! Lo que la barra lateral necesita para dibujarse, ya resuelto.
+//!
+//! Las reglas salen de `packages/client-runtime/src/state/{threadList,threadStatus,threadSettled,
+//! threadSort,threadInbox,threadGroups}.ts` de T3 Code (MIT). La interfaz no decide nada: dibuja esto.
+
+use std::sync::Arc;
+
+/// Un hilo de un servidor. El mismo id puede existir en dos servidores.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ThreadKey {
+    pub environment: Arc<str>,
+    pub thread: Arc<str>,
+}
+
+/// En el orden en que se muestran.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Section {
+    Pinned,
+    Active,
+    Working,
+    Snoozed,
+    Settled,
+}
+
+/// `ThreadListStatus` de `threadStatus.ts`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Status {
+    Connecting,
+    Reconnecting,
+    Offline,
+    Approval,
+    Input,
+    Action,
+    Request,
+    Preparing,
+    Working,
+    Waiting,
+    Failed,
+    Limited,
+    Ready,
+}
+
+/// Un PR o issue enlazado. El clic abre `url` en el navegador del sistema.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Link {
+    pub number: u64,
+    pub url: String,
+    pub title: String,
+    /// `open`, `draft`, `merged`, `closed`… tal como lo manda el servidor.
+    pub state: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Row {
+    pub key: ThreadKey,
+    pub title: String,
+    pub section: Section,
+    pub status: Status,
+    /// Terminó y no se abrió desde entonces.
+    pub unread: bool,
+    /// Volvió de una pausa y no se abrió desde entonces.
+    pub woke: bool,
+    /// `shouldRecedeThreadListRow`, sin contar si está abierta o seleccionada.
+    pub recede: bool,
+    pub project_id: String,
+    pub project: String,
+    pub branch: Option<String>,
+    pub worktree: Option<String>,
+    /// Drivers de los proveedores usados, del más viejo al actual (`claudeAgent`, `codex`…).
+    pub providers: Vec<String>,
+    pub model: Option<String>,
+    /// La hora que se muestra, en milisegundos desde 1970: última actividad, o la de la sección.
+    pub at: Option<i64>,
+    /// Desde cuándo trabaja, si trabaja.
+    pub working_since: Option<i64>,
+    pub snoozed_until: Option<i64>,
+    pub group: Option<Arc<str>>,
+    pub pull_requests: Vec<Link>,
+    pub issues: Vec<Link>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Shelf {
+    pub section: Section,
+    /// Ya ordenadas. Una fila sin cambios conserva su `Arc`.
+    pub rows: Vec<Arc<Row>>,
+    /// Las que el servidor dice que existen y todavía no se pidieron. Solo pasa en `Settled`.
+    pub more: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Environment {
+    pub id: Arc<str>,
+    pub name: String,
+    pub link: Connection,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Connection {
+    /// Mostrando la copia guardada, sin confirmar con el servidor.
+    Cached,
+    Connecting,
+    Online,
+    Reconnecting,
+    Offline(String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Sidebar {
+    pub environments: Vec<Environment>,
+    /// Siempre las cinco secciones, en orden, aunque estén vacías.
+    pub shelves: Vec<Shelf>,
+    /// Cuándo hay que recalcular aunque no llegue nada: despertar de una pausa, vencer una espera.
+    pub refresh_at: Option<i64>,
+}
