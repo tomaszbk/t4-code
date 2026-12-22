@@ -4,6 +4,7 @@
 
 pub mod auth;
 mod error;
+pub mod model;
 pub mod rpc;
 
 pub use auth::{Environment, Session};
