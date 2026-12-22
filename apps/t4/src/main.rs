@@ -38,6 +38,7 @@ mod fichas;
 mod filtro;
 mod filtro_ver;
 mod formato;
+mod git;
 mod hilo;
 mod historial;
 mod iconos;
@@ -81,6 +82,10 @@ mod pruebas_nombrar;
 mod pruebas_nuevo;
 #[cfg(test)]
 mod pruebas_pedidos;
+mod ramas;
+#[cfg(test)]
+mod ramas_pruebas;
+mod ramas_ver;
 mod selector;
 mod tabla;
 mod tema;

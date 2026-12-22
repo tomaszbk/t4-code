@@ -53,7 +53,7 @@ const DURA_AVISO: f64 = 8.0;
 /// Con más, las que hace más que no se ven sueltan su último cuadro.
 const CON_CUADRO: usize = 6;
 const RECIENTES: usize = 8;
-const RELOJ: WakeKey = WakeKey::new(0x7434_0010);
+const RELOJ: WakeKey = WakeKey::new(0x7434_0013);
 
 /// Una página visitada, para volver a abrirla desde una pestaña vacía.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -456,6 +456,7 @@ impl App {
     pub fn navegador_a_la_vista(&self) -> Option<u64> {
         match self.a_la_vista()? {
             Contenido::Navegador(id) => Some(id),
+            Contenido::Ramas => None,
         }
     }
 

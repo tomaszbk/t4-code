@@ -27,7 +27,7 @@ const GRACIA: i64 = 5_000;
 /// Cuánto se ve un cartel, desde que se lo pudo ver.
 const CARTEL: f64 = 6.0;
 const CARTELES: usize = 3;
-const DESPERTAR: WakeKey = WakeKey::new(0x7434_0010);
+const DESPERTAR: WakeKey = WakeKey::new(0x7434_0012);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Clase {
@@ -248,6 +248,11 @@ impl Avisos {
     #[cfg(test)]
     pub fn tocar(&mut self, key: ThreadKey) {
         self.clics.lock().unwrap().push(key);
+    }
+
+    /// Hay una ventana y se está usando otra app.
+    pub fn detras(&self) -> bool {
+        self.ventana && !rune_notify::app_focused()
     }
 
     fn al_frente(&self) -> bool {
