@@ -274,6 +274,7 @@ impl App {
         let Some(key) = self.activo.clone().filter(|_| hay && !self.devices.abierta) else {
             return false;
         };
+        self.descubrir_chat();
         let sigue = self.buscar.abierta.as_ref().is_some_and(|a| a.key == key);
         if !sigue {
             self.buscar.abierta = Some(Abierta {

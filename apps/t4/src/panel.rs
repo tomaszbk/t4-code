@@ -138,6 +138,11 @@ impl App {
         self.panel.entero || !self.panel_al_lado()
     }
 
+    /// El panel está en el lugar del chat, que no se dibuja.
+    pub fn chat_tapado(&self) -> bool {
+        self.panel_abierto() && self.panel_entero()
+    }
+
     /// Deja ver el chat: achica el panel, o lo cierra si los dos no entran.
     pub fn descubrir_chat(&mut self) {
         self.panel.entero = false;

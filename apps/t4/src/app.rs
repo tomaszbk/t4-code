@@ -262,6 +262,7 @@ impl App {
             self.volver_a_su_lugar(false, tx);
             self.anotar(tx);
         }
+        self.volver_a_la_terminal(tx);
     }
 
     /// Un hilo que se dejó a mitad de lectura vuelve ahí en cuanto está la fila que se leía. Si la
@@ -460,7 +461,7 @@ impl App {
         tx.request_poll();
     }
 
-    fn guardar_ya(&mut self) {
+    pub fn guardar_ya(&mut self) {
         self.guardar = None;
         let Some(a) = &self.almacen else { return };
         self.guardar_panel(a);
@@ -627,6 +628,13 @@ pub fn poll(s: &mut App, ahora: f64, tx: &mut Tx) -> bool {
     cambio |= crate::acciones::poll(s, tx);
     cambio |= pedidos::poll(s, lista, tx);
     cambio |= s.volver_a_su_lugar(llego, tx);
+    if s.chat_tapado() {
+        // Un campo que se deja de dibujar con el teclado lo reclama al volver a mostrarse.
+        s.escrito_mut().texto.focused = false;
+        if tx.focused() == Some(compositor::ESCRIBIR) {
+            tx.blur();
+        }
+    }
     cambio |= s.poll_busqueda(tx);
     cambio |= s.poner_al_dia_navegador(tx);
     cambio |= s.poll_ramas(tx);
@@ -720,7 +728,9 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         _ => {}
     }
-    if !buscando && !s.devices.abierta && s.atajo_de_compositor(ev, tx) {
+    // Lo que se teclea no va a un compositor que no se ve.
+    let se_ve = !s.devices.abierta && !s.chat_tapado();
+    if !buscando && se_ve && s.atajo_de_compositor(ev, tx) {
         return true;
     }
     if buscando
@@ -754,8 +764,7 @@ pub fn ver(s: &App, cx: &mut Cx<App>) -> El {
         return raiz(s, l, cx);
     }
     let panel = panel::ver(s, cx, luces);
-    // Con el panel entero el chat no se ve: no hace falta dibujarlo.
-    if panel.is_none() || !s.panel_entero() {
+    if panel.is_none() || !s.chat_tapado() {
         l = l.child(crate::chat::ver(s, luces));
     }
     l = l.children(panel);

@@ -114,6 +114,51 @@ fn lo_que_se_abre_no_se_tapa_entre_si() {
     assert!(hay(&rt, "chat") && hay(&rt, "panel-derecho") && hay(&rt, "panel-entero"));
 }
 
+/// Con el panel en el lugar del chat no se escribe a ciegas, y buscar lo vuelve a mostrar.
+#[test]
+fn no_se_escribe_en_un_chat_tapado() {
+    let mut rt = abierta(hilo(&[]));
+    rt.resize((700.0, 600.0), 1.0).unwrap();
+    crate::pruebas_compositor::escribir(&mut rt, "a");
+    rt.update(|s, tx| s.abrir_panel(true, tx));
+    cuadros(&mut rt, 2);
+    tecla(&mut rt, Key::Text("b".into()));
+    assert_eq!(crate::pruebas_compositor::escrito(&rt), "a");
+    con(&mut rt, Key::Command('f'), CMD);
+    assert!(hay(&rt, "chat") && !hay(&rt, "panel-derecho"));
+    tecla(&mut rt, Key::Text("c".into()));
+    assert_eq!(crate::pruebas_compositor::escrito(&rt), "a");
+    assert_eq!(rt.state().buscar.abierta.as_ref().unwrap().que(), "c");
+}
+
+/// Al volver a un hilo el teclado va a donde se había escrito por última vez.
+#[test]
+fn el_teclado_vuelve_a_la_terminal_del_hilo() {
+    let mut rt = abierta(hilo(&[]));
+    let este = rt.state().activo.clone().unwrap();
+    let mut otro = este.clone();
+    otro.thread = "otro".into();
+    // Sin servidor la terminal no llega a mostrarse: se mira a cuál iría.
+    let ida_y_vuelta = |rt: &mut Banco| {
+        rt.update(|s, tx| s.abrir(&otro, tx));
+        cuadros(rt, 2);
+        let mut va = (true, false);
+        rt.update(|s, tx| {
+            va.0 = s.volver_a_la_terminal(tx);
+            s.abrir(&este, tx);
+            va.1 = s.volver_a_la_terminal(tx);
+        });
+        cuadros(rt, 2);
+        va
+    };
+    assert_eq!(ida_y_vuelta(&mut rt), (false, false));
+    con(&mut rt, Key::Command('j'), CMD);
+    assert_eq!(ida_y_vuelta(&mut rt), (false, true));
+    rt.update(|_, tx| tx.focus(ESCRIBIR, false));
+    cuadros(&mut rt, 2);
+    assert_eq!(ida_y_vuelta(&mut rt), (false, false));
+}
+
 #[test]
 fn lo_que_recien_empezo_no_recibe_otro_comando() {
     let mut rt = abierta(hilo(&[]));
@@ -193,6 +238,33 @@ fn la_terminal_vuelve_despues_de_un_corte() {
     assert_eq!(crate::pruebas_compositor::escrito(&rt), "");
     escribir(&mut rt, "exit");
     esperar(&mut rt, "que se cierre", |rt| ids(rt).len() < antes.len());
+}
+
+/// Al arrancar con el cajón abierto se sigue escribiendo en la terminal.
+#[test]
+#[ignore = "necesita un servidor de prueba"]
+fn al_arrancar_el_teclado_vuelve_a_la_terminal() {
+    use crate::pruebas::con_servidor::{abrir, abrir_en, casa, esperar, hilos};
+    let casa = casa();
+    let mut rt = abrir_en(&casa);
+    esperar(&mut rt, "los hilos", |rt| !hilos(rt).is_empty());
+    let key = hilos(&rt)[0].clone();
+    abrir(&mut rt, &key);
+    if !hay(&rt, "terminal-cajon") {
+        con(&mut rt, Key::Command('j'), CMD);
+    }
+    let lista = |rt: &Banco| pantalla(rt).is_some_and(|p| !p.trim().is_empty());
+    esperar(&mut rt, "la terminal", lista);
+    rt.update(|s, _| s.guardar_ya());
+    drop(rt);
+    let mut rt = abrir_en(&casa);
+    esperar(&mut rt, "la terminal otra vez", lista);
+    assert_eq!(foco(&mut rt).as_deref(), Some(SCREEN_KEY));
+    escribir(&mut rt, "echo al-$((40+2))");
+    esperar(&mut rt, "lo que contesta", |rt| dice(rt, "al-42"));
+    let antes = ids(&rt).len();
+    escribir(&mut rt, "exit");
+    esperar(&mut rt, "que se cierre", |rt| ids(rt).len() < antes);
 }
 
 /// Contra un servidor de prueba: escribir, cambiar de tamaño, volver a mirarla y que termine.

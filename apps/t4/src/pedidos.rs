@@ -605,7 +605,9 @@ impl App {
             self.volver_a_su_lugar(false, tx);
             self.anotar(tx);
         }
-        self.enfocar(tx);
+        if !self.volver_a_la_terminal(tx) {
+            self.enfocar(tx);
+        }
         tx.request_poll();
     }
 

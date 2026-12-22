@@ -131,6 +131,8 @@ pub struct Terminales {
     pub cerrar: Option<Quien>,
     /// El teclado está en otro campo.
     pub escribe_en_otro: bool,
+    /// Los hilos donde se escribió en el chat después que en la terminal.
+    en_el_chat: HashSet<ThreadKey>,
     /// Las que se están mirando, por su ficha.
     abiertas: HashMap<String, Terminal>,
     /// De esas, las que ya se pueden usar.
@@ -154,6 +156,7 @@ impl Default for Terminales {
             alto: ALTO,
             cerrar: None,
             escribe_en_otro: false,
+            en_el_chat: HashSet::new(),
             abiertas: HashMap::new(),
             listas: HashSet::new(),
             por_correr: Vec::new(),
@@ -268,8 +271,7 @@ impl App {
 
     /// La ficha de la que se está viendo.
     pub fn terminal_a_la_vista(&self) -> Option<String> {
-        // Con el panel derecho entero el chat no se dibuja.
-        if self.panel_abierto() && self.panel_entero() {
+        if self.chat_tapado() {
             return None;
         }
         let (key, c) = self.cajon_abierto()?;
@@ -315,13 +317,24 @@ impl App {
         tx.request_poll();
     }
 
+    /// Al entrar a un hilo, el teclado va a su terminal si está abierta y era lo último que se usó.
+    /// T3: `restoreFocusOnThreadEnter`.
+    pub fn volver_a_la_terminal(&mut self, tx: &mut Tx) -> bool {
+        let va = !self.chat_tapado()
+            && (self.cajon_abierto()).is_some_and(|(key, _)| !self.term.en_el_chat.contains(key));
+        if va {
+            self.enfocar_terminal(tx);
+        }
+        va
+    }
+
     /// ⌘J. Al abrirlo sin ninguna, muestra una que ya corra en el servidor, o abre la primera.
     pub fn alternar_terminal(&mut self, tx: &mut Tx) {
         let Some(key) = self.hilo_con_terminal().cloned() else {
             return;
         };
         let hay = self.conocidas_de(&key);
-        let tapada = self.panel_abierto() && self.panel_entero();
+        let tapada = self.chat_tapado();
         let c = self.term.cajones.entry(key).or_default();
         if c.abierto && !tapada {
             c.abierto = false;
@@ -555,8 +568,15 @@ impl App {
     pub fn poll_terminales(&mut self, tx: &mut Tx) -> bool {
         let mut cambio = false;
         let en = tx.focused();
-        let en_terminal = en == Some(SCREEN_KEY);
+        let (nadie, en_terminal) = (en.is_none(), en == Some(SCREEN_KEY));
         self.term.escribe_en_otro = en.is_some() && !en_terminal && en != Some(crate::barra::LISTA);
+        if let Some(key) = self.activo.clone() {
+            match en {
+                Some(ESCRIBIR) => drop(self.term.en_el_chat.insert(key)),
+                Some(SCREEN_KEY) => drop(self.term.en_el_chat.remove(&key)),
+                _ => {}
+            }
+        }
         while let Ok(a) = self.term.avisos.1.try_recv() {
             let (quien, termino) = match a {
                 Aviso::Lista(f) => {
@@ -584,7 +604,12 @@ impl App {
             cambio = true;
         }
         if let Some(key) = self.hilo_con_terminal().cloned() {
+            let estaba = self.cajon_abierto().is_some();
             cambio |= self.poner_al_dia_cajon(&key);
+            // Volvió a aparecer al arrancar: sigue donde estaba, si no se empezó otra cosa.
+            if !estaba && nadie {
+                self.volver_a_la_terminal(tx);
+            }
         }
         if let Some((key, c)) = self.cajon_abierto()
             && let Some(id) = c.activa.clone()
