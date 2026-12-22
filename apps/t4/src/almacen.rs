@@ -17,6 +17,9 @@ pub struct Servidor {
     pub nombre: String,
     pub url: String,
     token: String,
+    /// Se llega por Eco a la PC con esta clave: la dirección es la del túnel, y cambia.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eco: Option<String>,
 }
 
 impl std::fmt::Debug for Servidor {
@@ -30,7 +33,11 @@ impl std::fmt::Debug for Servidor {
 
 impl Servidor {
     pub fn sesion(&self) -> Session {
-        Session::new(&self.url, self.token.clone())
+        self.sesion_en(&self.url)
+    }
+
+    pub fn sesion_en(&self, url: &str) -> Session {
+        Session::new(url, self.token.clone())
     }
 }
 
@@ -148,6 +155,16 @@ pub fn escribir(ruta: &Path, valor: &impl Serialize) -> io::Result<()> {
 
 /// Canjea un código de emparejamiento y guarda la sesión.
 pub fn emparejar(a: &Almacen, url: &str, codigo: &str) -> Result<Servidor, t3_wire::Error> {
+    emparejar_por(a, url, codigo, None)
+}
+
+/// `eco`: la clave de la otra PC, si `url` es un túnel hasta ella.
+pub fn emparejar_por(
+    a: &Almacen,
+    url: &str,
+    codigo: &str,
+    eco: Option<&str>,
+) -> Result<Servidor, t3_wire::Error> {
     let url = url.trim_end_matches('/');
     let entorno = t3_wire::auth::discover(url)?;
     let sesion = Session::pair(url, codigo, "T4")?;
@@ -156,6 +173,7 @@ pub fn emparejar(a: &Almacen, url: &str, codigo: &str) -> Result<Servidor, t3_wi
         nombre: entorno.label,
         url: url.to_owned(),
         token: sesion.token().to_owned(),
+        eco: eco.map(str::to_owned),
     };
     a.guardar_servidor(servidor.clone())
         .map_err(|e| t3_wire::Error::Transport(format!("could not save the server: {e}")))?;
@@ -177,6 +195,7 @@ mod tests {
             nombre: "Uno".into(),
             url: "http://127.0.0.1:1".into(),
             token: "secreto".into(),
+            eco: None,
         };
         assert!(!format!("{s:?}").contains("secreto"));
         a.guardar_servidor(s.clone()).unwrap();

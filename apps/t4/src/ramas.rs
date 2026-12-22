@@ -12,7 +12,6 @@ use rune::{Tx, WakeKey};
 use t3_state::sidebar::{Link as Pr, Row};
 
 use crate::app::App;
-use crate::devices::es_local;
 use crate::git::{self, Cambio, Falla, Rama, Repo};
 use crate::panel::Contenido;
 
@@ -159,9 +158,7 @@ impl App {
         let Some(carpeta) = nuevo.or_else(suya).filter(|c| !c.is_empty()) else {
             return Lugar::Esperando;
         };
-        // Sin enlace es una prueba: no hay otra PC.
-        let enlace = self.enlaces.get(&key.environment);
-        match enlace.is_none_or(|l| es_local(l.session().base())) {
+        match self.es_esta_pc(&key.environment) {
             true => Lugar::Carpeta(carpeta.to_owned()),
             false => Lugar::Lejos(self.nombre_de_equipo(&key.environment).to_owned()),
         }

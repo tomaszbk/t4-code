@@ -54,6 +54,10 @@ mod devices;
 #[cfg(test)]
 mod devices_pruebas;
 mod devices_ver;
+mod eco;
+#[cfg(test)]
+mod eco_pruebas;
+mod eco_ver;
 mod fichas;
 mod filtro;
 mod filtro_ver;

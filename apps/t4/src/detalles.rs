@@ -306,15 +306,6 @@ impl App {
         Some(todos.copied().collect())
     }
 
-    fn es_esta_pc(&self, entorno: &Arc<str>) -> bool {
-        #[cfg(test)]
-        if self.enlaces.is_empty() {
-            return true;
-        }
-        let l = self.enlaces.get(entorno);
-        l.is_some_and(|l| es_local(l.session().base()))
-    }
-
     /// El elegido si está; si no, el primero.
     pub fn programa_preferido(&self) -> Option<(&'static str, &'static str)> {
         let hay = self.programas()?;
@@ -461,18 +452,6 @@ impl App {
     }
 }
 
-/// Lo que corre en esta PC se puede abrir acá.
-fn es_local(base: &str) -> bool {
-    let sin = base.split_once("://").map_or(base, |(_, r)| r);
-    let host = sin.split('/').next().unwrap_or_default();
-    let host = match host.strip_prefix('[') {
-        Some(v6) => v6.split(']').next().unwrap_or_default(),
-        None => host.split(':').next().unwrap_or_default(),
-    };
-    let ip = host.parse::<std::net::IpAddr>();
-    host == "localhost" || ip.is_ok_and(|ip| ip.is_loopback())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -490,23 +469,5 @@ mod tests {
         assert_eq!(en(2000.0, true), (632.0, 736.0));
         assert_eq!(en(500.0, false), (48.0, 404.0));
         assert!(cabe(1012.0, 700.0) && !cabe(1011.0, 700.0) && !cabe(1200.0, 159.0));
-    }
-
-    #[test]
-    fn que_es_esta_pc() {
-        for si in [
-            "http://127.0.0.1:3910",
-            "http://localhost:1/",
-            "http://[::1]:3910",
-        ] {
-            assert!(es_local(si), "{si}");
-        }
-        for no in [
-            "https://pc.example.com",
-            "http://10.0.0.1:3773",
-            "https://127x.example.com",
-        ] {
-            assert!(!es_local(no), "{no}");
-        }
     }
 }

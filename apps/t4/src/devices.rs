@@ -21,6 +21,7 @@ use t3_actions::{Failure, Server};
 use t3_state::Link;
 use t3_state::shells::{Server as DeLista, Shells};
 use t3_state::sidebar::{Connection, Sidebar};
+use t4_eco::Computer;
 
 use crate::almacen::{self, Servidor};
 use crate::app::App;
@@ -51,6 +52,8 @@ pub struct Equipo {
     pub vence: Option<i64>,
     /// La app se conecta a él: sus hilos están en la barra.
     pub de_la_app: bool,
+    /// Está vinculada por Eco.
+    pub eco: Option<Computer>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,6 +63,8 @@ pub enum Estado {
     ConProblemas,
     SinConexion,
     Vencido,
+    /// Se la conoce, pero desde acá no se va: no se sabe si está prendida.
+    Vinculado,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,6 +78,31 @@ pub enum Modo {
 pub enum Para {
     App,
     Agentes,
+    /// Otra PC, con Eco. Solo al crear un código: al pegarlo se reconoce.
+    Eco,
+}
+
+/// Vincular otra PC con Eco.
+pub enum PorEco {
+    /// El código que se creó acá.
+    Codigo(Invitacion),
+    /// Se usó el código de otra: falta que acepten allá. Los números, para comparar.
+    Esperando(Option<String>, Arc<()>),
+}
+
+/// Un código de Eco sin usar. Soltarlo lo cancela.
+pub struct Invitacion {
+    pub codigo: String,
+    pub vence: i64,
+    eco: Option<t4_eco::Eco>,
+}
+
+impl Drop for Invitacion {
+    fn drop(&mut self) {
+        if let Some(eco) = self.eco.take() {
+            std::thread::spawn(move || eco.cancel_invite());
+        }
+    }
 }
 
 pub struct Creado {
@@ -112,6 +142,7 @@ pub struct Dialogo {
     /// Cómo se llama lo que se sumó.
     pub hecho: Option<String>,
     pub codigo: Option<Creado>,
+    pub eco: Option<PorEco>,
     pub a_la_vista: bool,
     pub copiado: bool,
 }
@@ -129,6 +160,7 @@ impl Dialogo {
             falla: None,
             hecho: None,
             codigo: None,
+            eco: None,
             a_la_vista: false,
             copiado: false,
         }
@@ -141,9 +173,14 @@ impl Dialogo {
             .map(|i| i.url)
     }
 
-    /// Se pegó un código suelto: falta la dirección.
+    /// Lo que se pegó es un código de Eco.
+    pub fn es_de_eco(&self) -> bool {
+        self.invitacion.expose_secret(t4_eco::is_code)
+    }
+
+    /// Se pegó un código suelto de T3: falta la dirección.
     pub fn pide_direccion(&self) -> bool {
-        !self.invitacion.is_empty() && self.destino().is_none()
+        !self.invitacion.is_empty() && self.destino().is_none() && !self.es_de_eco()
     }
 
     fn leida(&self) -> Result<(String, String), &'static str> {
@@ -179,6 +216,9 @@ enum Vuelta {
     Sumado(u64, Result<Servidor, String>),
     Unido(u64, Result<PeerLink, String>),
     Codigo(u64, Result<Creado, String>),
+    CodigoDeEco(u64, Result<Invitacion, String>),
+    Numeros(u64, String),
+    Vinculado(u64, Result<(), String>),
 }
 
 type Buzon = Arc<Mutex<Vec<Vuelta>>>;
@@ -206,10 +246,28 @@ impl Devices {
     fn del_turno(&mut self, turno: u64) -> Option<&mut Dialogo> {
         self.dialogo.as_mut().filter(|d| d.turno == turno)
     }
+
+    /// Alguien usó el código de Eco que se estaba mostrando: el pedido ocupa su lugar.
+    pub fn usaron_el_codigo(&mut self) {
+        let eco = self.dialogo.as_mut().and_then(|d| d.eco.as_mut());
+        if let Some(PorEco::Codigo(i)) = eco {
+            // Cancelarlo ahora rechazaría a quien lo usó.
+            i.eco = None;
+            self.dialogo = None;
+        }
+    }
 }
 
 #[cfg(test)]
 impl Devices {
+    pub fn codigo_de_eco_inventado(&mut self, vence: i64) {
+        self.dialogo.as_mut().unwrap().eco = Some(PorEco::Codigo(Invitacion {
+            codigo: "LK7M-Q2XD".into(),
+            vence,
+            eco: None,
+        }));
+    }
+
     /// Para las capturas: un código que no abre nada.
     pub fn codigo_inventado(&mut self, vence: i64) {
         self.dialogo.as_mut().unwrap().codigo = Some(Creado {
@@ -252,13 +310,19 @@ fn nivel_de_app(s: &Session) -> &'static str {
     }
 }
 
-pub fn es_local(url: &str) -> bool {
-    let sin = url.split_once("://").map_or(url, |(_, r)| r);
-    sin.starts_with("127.") || sin.starts_with("localhost") || sin.starts_with("[::1]")
+fn es_local(base: &str) -> bool {
+    let sin = base.split_once("://").map_or(base, |(_, r)| r);
+    let host = sin.split('/').next().unwrap_or_default();
+    let host = match host.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or_default(),
+        None => host.split(':').next().unwrap_or_default(),
+    };
+    let ip = host.parse::<std::net::IpAddr>();
+    host == "localhost" || ip.is_ok_and(|ip| ip.is_loopback())
 }
 
 /// Por qué no se pudo entrar con un código. Nunca repite lo que contestó el servidor.
-fn por_que_no_entro(e: &t3_wire::Error) -> &'static str {
+pub fn por_que_no_entro(e: &t3_wire::Error) -> &'static str {
     use t3_wire::Error as E;
     match e {
         E::Transport(m) if m.starts_with("could not save") => "Could not save it on this computer.",
@@ -377,6 +441,7 @@ fn armar(todos: &[Known], conexion: &HashMap<&str, &Connection>, ahora: i64) -> 
             vence: (vence.into_iter().flatten().min())
                 .filter(|v| *v > ahora && v - ahora < POR_VENCER),
             de_la_app: propio.is_some(),
+            eco: None,
             id: d.id.as_str().into(),
         }
     });
@@ -386,7 +451,7 @@ fn armar(todos: &[Known], conexion: &HashMap<&str, &Connection>, ahora: i64) -> 
 impl App {
     /// Se conecta a un servidor guardado.
     pub fn enlazar(&mut self, s: &Servidor) -> io::Result<()> {
-        let link = Link::open(s.sesion())?;
+        let link = Link::open(self.sesion_de(s))?;
         let id: Arc<str> = s.id.as_str().into();
         self.enlaces.insert(id.clone(), link.clone());
         self.nav.vigilar(id.clone(), link);
@@ -437,11 +502,11 @@ impl App {
         Ok(())
     }
 
-    fn avisador(&self) -> Waker {
+    pub fn avisador(&self) -> Waker {
         self.avisar.clone().unwrap_or_else(|| Arc::new(|| {}))
     }
 
-    fn soltar(&mut self, id: &Arc<str>) {
+    pub fn soltar(&mut self, id: &Arc<str>) {
         // Antes que el enlace: así la lista alcanza a guardar lo que tenía.
         self.lista = None;
         if let Some(l) = self.enlaces.remove(id) {
@@ -452,13 +517,14 @@ impl App {
         self.comp.olvidar(id);
         self.acciones.olvidar(id);
         self.detalles.olvidar(id);
+        self.eco.olvidar(id);
         self.hilos.retain(|a| a.key.environment != *id);
         self.devices.accesos.remove(id);
         self.devices.enlaces.remove(id);
     }
 
     /// Un equipo recién emparejado, o uno que ya estaba y cambió de dirección.
-    fn sumar(&mut self, s: &Servidor) -> io::Result<()> {
+    pub fn sumar(&mut self, s: &Servidor) -> io::Result<()> {
         let id: Arc<str> = s.id.as_str().into();
         let volver = self.activo.clone().filter(|k| k.environment == id);
         if self.enlaces.contains_key(&id) {
@@ -476,6 +542,13 @@ impl App {
     /// Lo olvida en esta app. En la otra PC no cambia nada.
     pub fn sacar(&mut self, id: &Arc<str>, tx: &mut Tx) {
         self.devices.sacando = None;
+        let equipo = self.devices.equipos.iter().find(|e| e.id == *id);
+        if let Some(c) = equipo.and_then(|e| e.eco.clone()) {
+            self.olvidar_en_eco(&c);
+        }
+        if !self.enlaces.contains_key(id) {
+            return;
+        }
         let Some(a) = &self.almacen else { return };
         if a.quitar_servidor(id).is_err() {
             self.devices.falla = Some("Could not save the list of devices.".into());
@@ -493,12 +566,19 @@ impl App {
 
     /// La PC desde la que se mira a las demás: esta, si la app la usa.
     pub fn aca(&self) -> Option<Arc<str>> {
-        let local = |id: &Arc<str>| {
-            let l = self.enlaces.get(id);
-            l.is_some_and(|l| es_local(l.session().base()))
-        };
         let ids = || self.servidores.iter().map(|(id, _)| id);
-        ids().find(|id| local(id)).or_else(|| ids().next()).cloned()
+        let esta = ids().find(|id| self.es_esta_pc(id));
+        esta.or_else(|| ids().next()).cloned()
+    }
+
+    /// Un servidor que corre en esta PC: sus carpetas se pueden abrir acá.
+    pub fn es_esta_pc(&self, entorno: &Arc<str>) -> bool {
+        // Sin enlaces es una prueba: no hay otra PC.
+        if cfg!(test) && self.enlaces.is_empty() {
+            return true;
+        }
+        let l = self.enlaces.get(entorno);
+        !self.eco.es_de_otra(entorno) && l.is_some_and(|l| es_local(l.session().base()))
     }
 
     pub fn nombre_de_aca(&self) -> String {
@@ -512,11 +592,14 @@ impl App {
         self.devices.dialogo = None;
         self.devices.sacando = None;
         self.devices.falla = None;
+        self.eco.abierta = None;
+        self.eco.permitiendo = false;
         self.devices.accesos.clear();
         if si {
             for (id, _) in self.servidores.clone() {
                 self.leer_equipo(&id);
             }
+            self.mirar_eco();
         }
         tx.request_poll();
     }
@@ -595,12 +678,12 @@ impl App {
         let conocidos = self.conocidos();
         let mut equipos = armar(&conocidos, &conexion, self.ahora_ms());
         // Sin una PC local, la primera es una como las demás.
-        let local = self.aca().and_then(|id| self.enlaces.get(&id));
-        if !local.is_some_and(|l| es_local(l.session().base()))
+        if !self.aca().is_some_and(|id| self.es_esta_pc(&id))
             && let Some(e) = equipos.first_mut()
         {
             e.clase = DeviceKind::Computer;
         }
+        self.eco.sumar_a(&mut equipos);
         #[cfg(test)]
         if let Some(i) = &self.devices.inventados {
             equipos = i.clone();
@@ -620,6 +703,16 @@ impl App {
         let Some(d) = &mut self.devices.dialogo else {
             return false;
         };
+        if let Some(PorEco::Codigo(i)) = &d.eco {
+            if i.vence > ahora {
+                let falta = (i.vence - ahora) as u64 + 50;
+                tx.wake_after_key(VENCE, Duration::from_millis(falta));
+                return false;
+            }
+            d.eco = None;
+            d.falla = Some("That code expired. Create another one.".into());
+            return true;
+        }
         let Some(c) = &mut d.codigo else {
             return false;
         };
@@ -657,6 +750,11 @@ impl App {
                 }
                 self.termino(turno, r.map(|l| l.name));
             }
+            Vuelta::CodigoDeEco(turno, _)
+            | Vuelta::Numeros(turno, _)
+            | Vuelta::Vinculado(turno, _) => {
+                self.seguir_con_eco(turno, v);
+            }
             Vuelta::Codigo(turno, r) => {
                 if let Some(d) = self.devices.del_turno(turno) {
                     d.ocupado = false;
@@ -666,6 +764,32 @@ impl App {
                     }
                 }
             }
+        }
+    }
+
+    fn seguir_con_eco(&mut self, turno: u64, r: Vuelta) {
+        let Some(d) = self.devices.del_turno(turno) else {
+            return;
+        };
+        match r {
+            Vuelta::Numeros(_, n) => {
+                if let Some(PorEco::Esperando(numeros, _)) = &mut d.eco {
+                    *numeros = Some(n);
+                }
+            }
+            Vuelta::CodigoDeEco(_, r) => {
+                d.ocupado = false;
+                match r {
+                    Ok(i) => d.eco = Some(PorEco::Codigo(i)),
+                    Err(e) => d.falla = Some(e),
+                }
+            }
+            Vuelta::Vinculado(_, r) => {
+                d.eco = None;
+                self.termino(turno, r.map(|()| "The other computer".into()));
+                self.mirar_eco();
+            }
+            _ => {}
         }
     }
 
@@ -694,7 +818,11 @@ impl App {
         let Some(d) = &mut self.devices.dialogo else {
             return;
         };
-        let (para, nivel) = (d.para, d.nivel);
+        let nivel = d.nivel;
+        let para = match (modo, d.para) {
+            (Modo::Pegar, Para::Eco) => Para::App,
+            (_, p) => p,
+        };
         *d = Dialogo {
             modo,
             para,
@@ -712,6 +840,12 @@ impl App {
         let link = aca.as_ref().and_then(|id| self.enlaces.get(id)).cloned();
         let acceso = aca.and_then(|id| self.devices.accesos.get(&id)?.get());
         let almacen = self.almacen.clone();
+        let ahora = self.ahora_ms();
+        let (eco, buzon, avisar) = (
+            self.eco.programa.clone(),
+            self.devices.buzon.clone(),
+            self.avisador(),
+        );
         let Some(d) = self.devices.dialogo.as_mut().filter(|d| !d.ocupado) else {
             return;
         };
@@ -721,6 +855,46 @@ impl App {
             link.clone()
                 .map(|l| Server::new(l).with_patience(PACIENCIA))
         };
+        if let Some(eco) = eco {
+            if d.modo == Modo::Crear && para == Para::Eco {
+                d.eco = None;
+                d.ocupado = true;
+                self.pedir(move || {
+                    let r = eco.invite().map(|codigo| Invitacion {
+                        codigo,
+                        vence: ahora + 5 * 60_000,
+                        eco: Some(eco),
+                    });
+                    Some(Vuelta::CodigoDeEco(turno, r))
+                });
+                return;
+            }
+            if d.modo == Modo::Pegar && d.es_de_eco() {
+                let codigo = d.invitacion.expose_secret(|c| c.trim().to_owned());
+                let pedido = match eco.join(&codigo, "") {
+                    Ok(p) => p,
+                    Err(e) => {
+                        d.falla = Some(e);
+                        return;
+                    }
+                };
+                let vivo = Arc::new(());
+                let sigue = Arc::downgrade(&vivo);
+                d.eco = Some(PorEco::Esperando(None, vivo));
+                d.ocupado = true;
+                self.pedir(move || {
+                    let numeros = |n| {
+                        let mut b = buzon.lock().unwrap_or_else(PoisonError::into_inner);
+                        b.push(Vuelta::Numeros(turno, n));
+                        drop(b);
+                        avisar();
+                    };
+                    let r = crate::eco::esperar(pedido, &sigue, numeros)?;
+                    Some(Vuelta::Vinculado(turno, r.map(drop)))
+                });
+                return;
+            }
+        }
         if d.modo == Modo::Crear {
             let Some(server) = server() else {
                 d.falla = Some("Add a computer first.".into());
@@ -733,8 +907,8 @@ impl App {
             let antes = acceso.map(|a| a.sessions.iter().map(|s| s.id.clone()).collect());
             self.pedir(move || {
                 let hecho = match para {
-                    Para::App => server.invite_app("T4 invitation", None),
                     Para::Agentes => server.invite_computer(nivel),
+                    _ => server.invite_app("T4 invitation", None),
                 };
                 let hecho = hecho
                     .map(|invitacion| Creado {
@@ -756,7 +930,7 @@ impl App {
             }
         };
         match para {
-            Para::App => {
+            Para::App | Para::Eco => {
                 let Some(almacen) = almacen else { return };
                 d.ocupado = true;
                 self.pedir(move || {
@@ -797,7 +971,10 @@ pub fn tecla(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if !s.devices.abierta || ev.key != Key::Escape {
         return false;
     }
-    if s.devices.dialogo.take().is_none() && s.devices.sacando.take().is_none() {
+    if s.devices.dialogo.take().is_none()
+        && s.devices.sacando.take().is_none()
+        && s.eco.abierta.take().is_none()
+    {
         s.abrir_devices(false, tx);
     }
     true
@@ -826,6 +1003,24 @@ mod tests {
         assert_eq!(d.leida(), ok("https://pc.local:3773", "ABC"));
         for (pegado, direccion) in [("", ""), ("ABC", ""), ("http://pc/", ""), ("ABC", "a@b")] {
             assert!(dialogo(pegado, direccion).leida().is_err(), "{pegado}");
+        }
+    }
+
+    #[test]
+    fn que_es_esta_pc() {
+        for si in [
+            "http://127.0.0.1:3910",
+            "http://localhost:1/",
+            "http://[::1]:3910",
+        ] {
+            assert!(es_local(si), "{si}");
+        }
+        for no in [
+            "https://pc.example.com",
+            "http://10.0.0.1:3773",
+            "https://127x.example.com",
+        ] {
+            assert!(!es_local(no), "{no}");
         }
     }
 

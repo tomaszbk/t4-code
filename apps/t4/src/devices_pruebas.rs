@@ -37,6 +37,7 @@ fn inventados(ahora: i64) -> Vec<Equipo> {
         visto: None,
         vence: None,
         de_la_app: false,
+        eco: None,
     };
     use DeviceKind as C;
     use Estado as E;

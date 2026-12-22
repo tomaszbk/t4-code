@@ -223,7 +223,11 @@ pub struct Cartel {
     hasta: Option<f64>,
 }
 
-type Clics = Arc<Mutex<Vec<ThreadKey>>>;
+/// Sin hilo: es un pedido de Eco, que se ve en cualquier pantalla.
+type Clics = Arc<Mutex<Vec<Option<ThreadKey>>>>;
+
+/// El aviso de los pedidos de Eco: el nuevo reemplaza al anterior.
+const DE_ECO: &str = "eco";
 
 #[derive(Default)]
 pub struct Avisos {
@@ -256,23 +260,22 @@ impl Avisos {
         }
         let clics = self.clics.clone();
         rune_notify::on_click(move |c| {
-            if let (Some(e), Some(h)) = (c.get("server"), c.get("thread")) {
-                let key = ThreadKey {
-                    environment: e.into(),
-                    thread: h.into(),
-                };
-                let mut clics = clics.lock().unwrap_or_else(PoisonError::into_inner);
-                clics.push(key);
-                drop(clics);
-                avisar();
-            }
+            let hilo = c.get("server").zip(c.get("thread"));
+            let key = hilo.map(|(e, h)| ThreadKey {
+                environment: e.into(),
+                thread: h.into(),
+            });
+            let mut clics = clics.lock().unwrap_or_else(PoisonError::into_inner);
+            clics.push(key);
+            drop(clics);
+            avisar();
         });
     }
 
     /// Como si se tocara un aviso del sistema.
     #[cfg(test)]
     pub fn tocar(&mut self, key: ThreadKey) {
-        self.clics.lock().unwrap().push(key);
+        self.clics.lock().unwrap().push(Some(key));
     }
 
     /// Hay una ventana y se está usando otra app.
@@ -375,6 +378,22 @@ impl Avisos {
         }
     }
 
+    /// Otra PC pide algo. Con la app al frente ya se ve.
+    pub fn de_eco(&mut self, titulo: String, detalle: String, p: &Preferencias) {
+        if modo(Clase::Pide, p).suena() {
+            self.sonar(Clase::Pide);
+        }
+        if self.sistema && !self.al_frente() && modo(Clase::Pide, p).avisa() {
+            rune_notify::post(&rune_notify::Notification::new(DE_ECO, titulo).body(detalle));
+        }
+    }
+
+    pub fn sin_pedidos_de_eco(&self) {
+        if self.sistema {
+            rune_notify::remove(&[DE_ECO]);
+        }
+    }
+
     fn retirar(&mut self, sobra: impl Fn(&str, Option<i64>) -> bool) {
         let ids: Vec<String> = self
             .pendientes
@@ -457,7 +476,9 @@ impl App {
             if self.avisos.ventana {
                 rune_notify::bring_to_front();
             }
-            self.abrir(&key, tx);
+            if let Some(key) = key {
+                self.abrir(&key, tx);
+            }
         }
         if (!self.avisos.pendientes.is_empty() || !self.avisos.carteles.is_empty())
             && self.avisos.al_frente()

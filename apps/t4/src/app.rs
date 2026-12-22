@@ -27,6 +27,7 @@ use crate::carpeta::Carpeta;
 use crate::compositor::{self, Compositor};
 use crate::detalles::Detalles;
 use crate::devices::{self, Devices};
+use crate::eco::Eco;
 use crate::filtro::Filtro;
 use crate::hilo::Abierto;
 use crate::historial::Historial;
@@ -81,6 +82,7 @@ pub struct App {
     pub carpeta: Carpeta,
     pub term: Terminales,
     pub devices: Devices,
+    pub eco: Eco,
     pub uso: Uso,
     pub ajustes: Ajustes,
     pub actualizar: Actualizar,
@@ -154,6 +156,7 @@ impl App {
             carpeta: Carpeta::default(),
             term: Terminales::default(),
             devices: Devices::default(),
+            eco: Eco::default(),
             uso: Uso::default(),
             ajustes: Ajustes::default(),
             actualizar: Actualizar::default(),
@@ -210,6 +213,7 @@ impl App {
             self.enlazar(&s)?;
         }
         self.almacen = Some(almacen.clone());
+        self.encender_eco();
         self.preparar_actualizar();
         self.abrir_lista()?;
         self.comp.conectar(
@@ -619,6 +623,7 @@ pub fn setup(s: &mut App, avisar: Waker) {
         s.barra.poner(Arc::new(inventada::variada(s.ahora_ms())));
         return;
     }
+    s.eco.programa = t4_eco::Eco::find();
     if let Err(e) = Almacen::abrir().and_then(|a| s.conectar(a, avisar)) {
         s.falla = Some(e.to_string());
     }
@@ -689,6 +694,7 @@ pub fn poll(s: &mut App, ahora: f64, tx: &mut Tx) -> bool {
     cambio |= s.poner_al_dia_navegador(tx);
     cambio |= s.poll_ramas(tx);
     cambio |= s.poll_terminales(tx);
+    cambio |= s.poll_eco();
     cambio |= s.poll_devices(tx);
     cambio |= s.poll_uso(tx);
     cambio |= s.poll_avisos(tx);

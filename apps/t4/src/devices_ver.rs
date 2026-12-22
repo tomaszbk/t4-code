@@ -12,7 +12,7 @@ use crate::app::App;
 use crate::barra::boton;
 use crate::compositor_ver::nombre_permisos;
 use crate::devices::{
-    Creado, DIRECCION, Dialogo, Equipo, Estado, INVITACION, Modo, Para, nombre_nivel,
+    Creado, DIRECCION, Dialogo, Equipo, Estado, INVITACION, Modo, Para, PorEco, nombre_nivel,
 };
 use crate::formato::{despierta, hace, una_linea};
 use crate::iconos as i;
@@ -72,6 +72,7 @@ fn estado(e: Estado, t: &Tema) -> (rune::Color, &'static str) {
         Estado::ConProblemas => (c.warning_foreground, "Having trouble"),
         Estado::SinConexion => (c.muted_foreground, "Offline"),
         Estado::Vencido => (c.error_foreground, "Access expired"),
+        Estado::Vinculado => (c.muted_foreground, "Paired"),
     }
 }
 
@@ -100,14 +101,13 @@ fn fila(s: &App, e: &Equipo, primera: bool, t: &Tema) -> El {
             .shrink_by(0.0)
     });
     let id = e.id.clone();
-    let sacar = (e.de_la_app && !esta).then(|| {
-        boton(
-            format!("sacar-{}", e.id),
-            &i::CERRAR,
-            "Remove from this app",
-            t,
-        )
-        .on_press(move |s: &mut App, _: &mut Tx| s.devices.sacando = Some(id.clone()))
+    let sacar = ((e.de_la_app || e.eco.is_some()) && !esta).then(|| {
+        let dice = match e.eco {
+            Some(_) => "Remove",
+            None => "Remove from this app",
+        };
+        boton(format!("sacar-{}", e.id), &i::CERRAR, dice, t)
+            .on_press(move |s: &mut App, _: &mut Tx| s.devices.sacando = Some(id.clone()))
     });
     let principal = row()
         .w_full()
@@ -170,6 +170,19 @@ fn fila(s: &App, e: &Equipo, primera: bool, t: &Tema) -> El {
                 .shrink_by(0.0)
         }))
         .children(sacar);
+    let principal = match e.eco {
+        Some(_) => {
+            let id = e.id.clone();
+            let abierta = s.eco.abierta.as_ref() == Some(&id);
+            principal
+                .key(format!("abrir-{}", e.id))
+                .role("button")
+                .expanded(abierta)
+                .cursor(Cursor::Pointer)
+                .on_press(move |s: &mut App, tx: &mut Tx| s.tocar_equipo(&id, tx))
+        }
+        None => principal,
+    };
     let confirmar = (s.devices.sacando.as_ref() == Some(&e.id)).then(|| {
         let id = e.id.clone();
         row()
@@ -182,7 +195,13 @@ fn fila(s: &App, e: &Equipo, primera: bool, t: &Tema) -> El {
             .center_y()
             .child(
                 chico(
-                    "Its threads leave the sidebar. Nothing changes on that computer.",
+                    match e.eco {
+                        Some(_) => {
+                            "It cannot use this computer anymore, and you cannot use it from \
+                             here. To pair them again you need a new code."
+                        }
+                        None => "Its threads leave the sidebar. Nothing changes on that computer.",
+                    },
                     400.0,
                 )
                 .color(c.muted_foreground)
@@ -205,7 +224,10 @@ fn fila(s: &App, e: &Equipo, primera: bool, t: &Tema) -> El {
         .w_full()
         .border_sides([if primera { 0.0 } else { 1.0 }, 0.0, 0.0, 0.0], c.border)
         .child(principal)
-        .children(confirmar)
+        .children(match confirmar {
+            Some(c) => Some(c),
+            None => crate::eco_ver::detalle(s, e, t),
+        })
 }
 
 /// Lo que ocupa el lugar del chat.
@@ -329,7 +351,8 @@ pub fn ver(s: &App, luces: f32) -> El {
                                     .radius(12.0)
                                     .border(1.0, c.border)
                                     .child(lista),
-                            ),
+                            )
+                            .children(crate::eco_ver::apagado(s, t)),
                     ),
                 ),
         )
@@ -490,49 +513,49 @@ fn nivel(d: &Dialogo, t: &Tema) -> El {
         .child(explica(explicado, t))
 }
 
-fn para(d: &Dialogo, aca: &str, t: &Tema) -> El {
+fn para(d: &Dialogo, aca: &str, eco: bool, t: &Tema) -> El {
     let cambiar = |p: Para| -> fn(&mut App, &mut Tx) {
         match p {
             Para::App => |s, _| cambiar_para(s, Para::App),
             Para::Agentes => |s, _| cambiar_para(s, Para::Agentes),
+            Para::Eco => |s, _| cambiar_para(s, Para::Eco),
         }
     };
-    let (una, otra, dice) = match (d.modo, d.para) {
-        (Modo::Pegar, Para::App) => (
-            "This app",
-            "Agents",
-            "See its threads in the sidebar and work on them from here.".to_owned(),
-        ),
-        (Modo::Pegar, Para::Agentes) => (
-            "This app",
-            "Agents",
-            format!("Let agents on {aca} work on that computer."),
-        ),
-        (Modo::Crear, Para::App) => (
-            "An app",
-            "Another computer",
-            format!("For T4 or T3 Code on a phone or another computer, to use {aca}."),
-        ),
-        (Modo::Crear, Para::Agentes) => (
-            "An app",
-            "Another computer",
-            format!("Let agents on another computer work on {aca}."),
-        ),
+    let opcion = |clave, dice, p| (clave, dice, d.para == p, cambiar(p));
+    let ancho = DIALOGO - 40.0;
+    let creando = d.modo == Modo::Crear;
+    let app = opcion(
+        "para-app",
+        if creando { "An app" } else { "This app" },
+        Para::App,
+    );
+    let agentes = opcion("para-agentes", "Agents", Para::Agentes);
+    let opciones = match creando && eco {
+        true => {
+            let pc = opcion("para-eco", "A computer", Para::Eco);
+            tira([app, pc, agentes], ancho, t)
+        }
+        false => tira([app, agentes], ancho, t),
     };
-    let es_app = d.para == Para::App;
+    let dice = match (d.modo, d.para) {
+        (Modo::Crear, Para::Eco) => format!(
+            "Pair another computer with {aca} through Eco. Each one decides what the other can do."
+        ),
+        (Modo::Pegar, Para::Agentes) => format!("Let agents on {aca} work on that computer."),
+        (Modo::Pegar, _) => "See its threads in the sidebar and work on them from here.".into(),
+        (Modo::Crear, Para::App) => {
+            format!("For T4 or T3 Code on a phone or another computer, to use {aca}.")
+        }
+        (Modo::Crear, Para::Agentes) => {
+            format!("Let agents on another computer work on {aca}.")
+        }
+    };
     col()
         .key("devices-para")
         .w_full()
         .gap(6.0)
         .child(rotulo("Who will use it", t))
-        .child(tira(
-            [
-                ("para-app", una, es_app, cambiar(Para::App)),
-                ("para-agentes", otra, !es_app, cambiar(Para::Agentes)),
-            ],
-            DIALOGO - 40.0,
-            t,
-        ))
+        .child(opciones)
         .child(explica(dice, t))
 }
 
@@ -543,7 +566,7 @@ fn cambiar_para(s: &mut App, p: Para) {
     }
 }
 
-fn pegar(d: &Dialogo, aca: &str, t: &Tema) -> Vec<El> {
+fn pegar(d: &Dialogo, aca: &str, de_eco: bool, t: &Tema) -> Vec<El> {
     let c = &t.c;
     let invitacion = secret_input(&d.invitacion, sm(400.0))
         .key(INVITACION)
@@ -559,6 +582,12 @@ fn pegar(d: &Dialogo, aca: &str, t: &Tema) -> Vec<El> {
             .child(rotulo("Invitation or code", t))
             .child(marco(invitacion, t))
             .child(match d.destino() {
+                _ if de_eco => explica(
+                    "Pairs with the computer that shows it, through Eco. Each one decides what \
+                     the other can do.",
+                    t,
+                )
+                .key("devices-con-eco"),
                 Some(url) => explica(format!("Connects to {url}"), t).key("devices-destino"),
                 None => explica(
                     "Create it on the other computer, in Add device or in T3 Code.",
@@ -566,6 +595,9 @@ fn pegar(d: &Dialogo, aca: &str, t: &Tema) -> Vec<El> {
                 ),
             }),
     ];
+    if de_eco {
+        return v;
+    }
     if d.pide_direccion() {
         let direccion = text_input(&d.direccion, sm(400.0))
             .key(DIRECCION)
@@ -584,7 +616,7 @@ fn pegar(d: &Dialogo, aca: &str, t: &Tema) -> Vec<El> {
                 .child(marco(direccion, t)),
         );
     }
-    v.push(para(d, aca, t));
+    v.push(para(d, aca, false, t));
     if d.para == Para::Agentes {
         v.push(nivel(d, t));
     }
@@ -728,7 +760,9 @@ pub fn flotantes(s: &App) -> Vec<El> {
     let aca = una_linea(&s.nombre_de_aca());
     let cerrar = |s: &mut App| s.devices.dialogo = None;
     // Cada contenido con su clave: al cambiar, ninguno hereda el estado del anterior.
+    let hay_eco = s.eco.programa.is_some();
     let contenido = match (&d.hecho, &d.codigo, d.modo) {
+        (None, ..) if d.eco.is_some() => "devices-cuerpo-eco",
         (Some(_), ..) => "devices-cuerpo-listo",
         (_, Some(_), _) => "devices-cuerpo-codigo",
         (.., Modo::Pegar) => "devices-cuerpo-pegar",
@@ -740,6 +774,12 @@ pub fn flotantes(s: &App) -> Vec<El> {
     if let Some(nombre) = &d.hecho {
         cuerpo.push(listo(nombre, t));
         botones.push(salir("Done"));
+    } else if let Some(p) = &d.eco {
+        cuerpo.extend(crate::eco_ver::vincular(p, s.ahora_ms(), t));
+        botones.push(salir(match p {
+            PorEco::Codigo(_) => "Close",
+            PorEco::Esperando(..) => "Cancel",
+        }));
     } else {
         let pegando = d.modo == Modo::Pegar;
         cuerpo.push(tira(
@@ -773,9 +813,9 @@ pub fn flotantes(s: &App) -> Vec<El> {
             }
             (None, modo) => {
                 if modo == Modo::Pegar {
-                    cuerpo.extend(pegar(d, &aca, t));
+                    cuerpo.extend(pegar(d, &aca, hay_eco && d.es_de_eco(), t));
                 } else {
-                    cuerpo.push(para(d, &aca, t));
+                    cuerpo.push(para(d, &aca, hay_eco, t));
                     if d.para == Para::Agentes {
                         cuerpo.push(nivel(d, t));
                     }

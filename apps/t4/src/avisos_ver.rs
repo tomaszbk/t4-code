@@ -87,14 +87,15 @@ fn cartel(c: &Cartel, t: &Tema) -> El {
 pub fn ver(s: &App) -> Option<El> {
     let todos = &s.avisos.carteles;
     let t = s.tema();
-    let fallas = crate::barra_acciones_ver::carteles(s, t);
-    (!todos.is_empty() || !fallas.is_empty()).then(|| {
+    let mut fijos = crate::eco_ver::pedidos(s, t);
+    fijos.extend(crate::barra_acciones_ver::carteles(s, t));
+    (!todos.is_empty() || !fijos.is_empty()).then(|| {
         col()
             .key("carteles")
             .pin(None, Some(12.0), Some(12.0), None)
             .gap(8.0)
             .paint_order(3)
-            .children(fallas)
+            .children(fijos)
             .children(todos.iter().rev().map(|c| cartel(c, t)))
     })
 }
