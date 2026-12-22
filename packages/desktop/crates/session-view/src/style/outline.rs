@@ -12,6 +12,7 @@ use super::{
     reasoning::{THOUGHT, thought_font, thought_height_hint_streaming},
     thought_height_hint,
 };
+use crate::activity::tiles::marks;
 use crate::focus::FocusExt;
 use crate::palette::Pal;
 
@@ -154,6 +155,7 @@ pub(super) fn reasoning_heading_drum(
 
 #[inline(never)]
 pub(super) fn reasoning_trigger_base(
+    p: &Pal,
     label: String,
     streaming: bool,
     quiet: bool,
@@ -177,11 +179,20 @@ pub(super) fn reasoning_trigger_base(
             .animated_changes()
             .motion(opencode_ui::roll::SLIDE);
     }
-    trigger = trigger.child(title.key("thought")).children(heading_el);
+    trigger = trigger
+        .child(marks::mark(&marks::BRAIN, p.icon_muted, 0.0))
+        .child(title.key("thought"))
+        .children(heading_el);
     if let Some(tip) = tooltip {
         trigger = trigger.help(tip).help_above().help_anchor("thought");
     }
     trigger
+}
+
+/// T4: the start of a thought, in one line and without its Markdown.
+pub(super) fn thought_line(parts: &[ThoughtPart<'_>]) -> Option<String> {
+    let body = parts.iter().find(|part| !part.body.is_blank())?.body;
+    Some(crate::tools::plain::flat(&body.prefix(600))).filter(|line| !line.is_empty())
 }
 
 #[inline(never)]

@@ -527,7 +527,7 @@ fn subagent_tile<S: TimelineHost>(
     let name = events::agent_name(e.agent.as_deref()).unwrap_or_default();
     let title = e.title.clone().unwrap_or_default();
     let resolved = s.resolve_subagent(session, e.subagent_target()).map(str::to_owned);
-    let (stage, raw_time, run_err) = if let Some((call_id, tool_status)) = call {
+    let (stage, raw_time, run_err, detail) = if let Some((call_id, tool_status)) = call {
         let run = s.subagent_run(session, call_id, resolved.as_deref(), tool_status);
         let child_waiting = resolved.as_deref().is_some_and(|c| s.subagent_waiting(c));
         let (waiting, failed, running) = subagent_call_flags(e, run.state, child_waiting);
@@ -548,7 +548,7 @@ fn subagent_tile<S: TimelineHost>(
             _ => SubagentStage::Started,
         };
         let err = run.error.filter(|_| failed).and_then(|err| events::clean_error(Some(&err)));
-        (stage, run.ms.filter(|&ms| ms >= 0).map(|ms| (ms, running || waiting)), err)
+        (stage, run.ms.filter(|&ms| ms >= 0).map(|ms| (ms, running || waiting)), err, run.result)
     } else {
         let stage = if e.failed { SubagentStage::Failed }
             else if e.verb == Verb::Stopped { SubagentStage::Stopped }
@@ -560,21 +560,25 @@ fn subagent_tile<S: TimelineHost>(
             .and_then(|run| run.ms)
             .filter(|&ms| ms > 0)
             .map(|ms| (ms, false));
-        (stage, time, None)
+        (stage, time, None, None)
     };
     let opts = TileOpts::from_knobs(s.knobs(), stagger, s.reduced_motion() || s.software_decorative_reduced());
     let pres = tiles::present_subagent(p, stage, opts.status, events::subagent_status(e));
     let shown_title = crate::tools::plain::one_line(&title);
-    let (title_el, rhs_agent) = if !shown_title.is_empty() {
-        (subagent_title_el(shown_title, p.text), (!name.is_empty()).then_some(name.as_str()))
+    // T4: the icon says whose it is; what it is on, or what it answered, follows its title.
+    let title_el = if !shown_title.is_empty() {
+        subagent_title_el(shown_title.clone(), p.text)
     } else {
         let fallback = if !name.is_empty() { name.clone() } else { opencode_i18n::t!("ui.tool.agent.default").to_owned() };
-        (text(fallback).key("title").font(UI).color(p.muted).truncate_fade().shrink().min_w(0.0), None)
+        text(fallback).key("title").font(UI).color(p.muted).truncate_fade().shrink().min_w(0.0)
     };
+    let detail = detail.filter(|d| !d.is_empty() && *d != shown_title);
+    let detail = detail.map(|d| text(d).key("detail").dir(rune::Direction::Auto).font(UI).color(p.muted).truncate_fade().shrink_by(1000.0).min_w(0.0).ml(2.0));
     let left = row().key("left").gap(6.0).center_y().shrink().min_w(0.0)
         .children(pres.inline_verb.map(|v| text(v).key("verb").font(UI).color(p.muted)))
         .child(title_el)
-        .children(crate::tools::codemode::repeat_badge(p, e.count));
+        .children(crate::tools::codemode::repeat_badge(p, e.count))
+        .children(detail);
     let odo_key = match (call, raw_time) {
         (Some((id, _)), Some(_)) if opts.timer == SubagentTimer::Rolling && !opts.reduced_motion => {
             Some(format!("tile-time-{session}-{id}"))
@@ -582,12 +586,16 @@ fn subagent_tile<S: TimelineHost>(
         _ => None,
     };
     let time = raw_time.map(|(ms, running)| TimeSpec { key: odo_key.as_deref(), ms, running, mode: opts.timer, reduced_motion: opts.reduced_motion });
-    let right = tiles::right_meta(p, pres.right_word, rhs_agent, time);
+    let status = tiles::marks::state(p, pres.tile_state, opts.reduced_motion);
+    let right = tiles::right_meta(p, pres.right_word, None, time)
+        .map(|r| r.children(status));
     let glyph = resolved.as_deref()
         .and_then(|child| s.subagent_model_ref(child))
         .and_then(|m| crate::pickers::mark::icon_for(&m.provider, None, Some(&m.id)))
-        .unwrap_or_else(|| tiles::glyph_of(TileKind::Subagent));
-    let slot_el = tiles::slot_with_glyph(p, opts, TileKind::Subagent, pres.tile_state, glyph);
+        .map(|glyph| (glyph, p.icon))
+        .or_else(|| s.agent_icon(p, e.agent.as_deref()?))
+        .unwrap_or((&tiles::marks::BOT, p.icon_muted));
+    let slot_el = tiles::marks::mark(glyph.0, glyph.1, tiles::TILE_GAP);
     let err = e.error.clone().or(run_err);
     let said = subagent_said(pres.a11y_word, &name, &title, err.as_deref());
     let mut line = match resolved.filter(|_| s.can_open_subagent()) {

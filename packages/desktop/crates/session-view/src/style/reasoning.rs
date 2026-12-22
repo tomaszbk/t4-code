@@ -226,10 +226,18 @@ pub(crate) fn reasoning_in_row<S: TimelineHost>(
             }
         })
         .build();
-    let heading_el = meta.heading_drum.map(|(secondary, sec_label)| {
+    // T4: what it thought names a settled row, as in T3, and "Thought" one that is open.
+    let said = (!streaming && !open).then(|| outline::thought_line(parts)).flatten();
+    let title = match &said {
+        Some(line) => text(line.clone()).dir(rune::Direction::Auto).font(UI).color(p.muted).truncate_fade().shrink().min_w(0.0),
+        None => title,
+    };
+    let heading_drum = meta.heading_drum.filter(|_| said.is_none());
+    let heading_el = heading_drum.map(|(secondary, sec_label)| {
         outline::reasoning_heading_drum(p, key, secondary, sec_label, meta.has_details, quiet)
     });
     let trigger = outline::reasoning_trigger_base(
+        p,
         meta.label,
         streaming,
         quiet,

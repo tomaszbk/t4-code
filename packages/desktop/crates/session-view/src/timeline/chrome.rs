@@ -267,7 +267,8 @@ pub(super) fn row_message_in(rows: &Projection, t: &Transcript, key: &str) -> Op
         | RowContent::PendingNotice(..)
         | RowContent::CompactionQueued(_)
         | RowContent::TurnDivider(_)
-        | RowContent::ForkOrigin(_) => None,
+        | RowContent::ForkOrigin(_)
+        | RowContent::Worked { .. } => None,
     }
 }
 

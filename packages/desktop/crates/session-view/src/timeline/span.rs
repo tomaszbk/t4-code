@@ -748,6 +748,7 @@ pub(super) fn project<S: TimelineHost>(
     last: bool,
 ) -> SpanOut {
     let changed_from = |since: u64| s.transcript_changed_from(&t.session, since);
+    let opened = |key: &str| s.expanded().contains(key);
     let has_host_waiting = last
         && inp.actions.is_some()
         && inp.pending.is_empty()
@@ -766,6 +767,7 @@ pub(super) fn project<S: TimelineHost>(
             stopped: s.is_session_stopped(&t.session),
             tiles: inp.timeline_tiles(),
             changed_from: &changed_from,
+            opened: &opened,
         },
         sources_enabled: s.sources_enabled(),
         has_host_waiting,

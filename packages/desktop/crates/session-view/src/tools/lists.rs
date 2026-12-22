@@ -1,6 +1,7 @@
 //! Read, List, Glob, Grep, Webfetch, Web Search, Skill, and any other tool: their triggers and,
 //! where they have one, their results.
 
+use crate::activity::tiles::marks;
 use rune::{El, Span, Tx, col, el, icon, row, text};
 
 use super::{Call, Ctx, Display, Press, Trigger, body, busy, directory, disclosure, file_name, output, still, sub_key, trigger};
@@ -85,16 +86,17 @@ fn format_read_group_list(p: &Pal, calls: &[Call]) -> (String, Vec<Span>, f32) {
         }
     }
     let title_w = rune::text::measure(opencode_i18n::t!("ui.tool.read"), &[], UI, None).0;
-    let needed_base = title_w + 8.0 + rune::text::measure(&list, &[], UI, None).0;
+    let needed_base = marks::WORDS_X + title_w + 8.0 + rune::text::measure(&list, &[], UI, None).0;
     (list, args, needed_base)
 }
 
 #[inline(never)]
 fn read_group_row_face(p: &Pal, first_id: &str, title: El, list: String, args: Vec<Span>, flags: [bool; 2]) -> El {
     let [open, long] = flags;
-    let words = text(list).key("subtitle").font(if open { UI.lh(20.0) } else { UI }).color(p.text).spans(args);
+    let words = text(list).key("subtitle").font(if open { UI.lh(20.0) } else { UI }).color(p.muted).spans(args);
     let words = if open { words.wrap() } else { words.truncate_fade() };
     let r = row().key(format!("tool-{first_id}")).min_h(28.0).gap(8.0).hover_group_focus().hover_motion(HOVER_FADE, HOVER_FADE)
+        .child(marks::mark(&marks::EYE, p.icon_muted, 8.0))
         .child(row().h(if open { 20.0 } else { 28.0 }).center_y().child(title))
         .child(row().shrink().min_w(0.0).center_y().child(readable(p, words).shrink().min_w(0.0)));
     let r = if open { r.items_start().py(4.0) } else { r.center_y() };

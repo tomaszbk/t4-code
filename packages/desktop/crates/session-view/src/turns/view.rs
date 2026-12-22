@@ -23,8 +23,8 @@ use crate::palette::Pal;
 /// Between an open group's label and its first step, and between items inside an open group:
 /// 16 from text to text (`--tool-content-gap: var(--timeline-gap-s)`,
 /// `context-tool-group-list { gap: var(--timeline-gap-s) }`, `timeline-next.css:416,426-427,475-486`,
-/// `opencode#67760`).
-const GROUP_GAP: f32 = crate::timeline::rhythm::S;
+/// `opencode#67760`). T4: 12, so a group's lines keep the 28 pt pitch of the rows around it.
+const GROUP_GAP: f32 = 12.0;
 const STEP_INSET: f32 = 14.0;
 /// A 28 pt trigger's empty vertical overhang on each side of its 16 pt line
 /// (`timeline-next.css:402` uses `padding-block: 6px; margin-block: -6px`; Rune keeps the 28 pt
@@ -62,7 +62,6 @@ pub fn group<S: TimelineHost>(
     live: bool,
     fade: f32,
     extra_after: &std::collections::HashSet<&str>,
-    worked: Option<&str>,
 ) -> El {
     if steps.iter().all(|st| matches!(st, Step::Thought { .. })) {
         // Match the live thought row's outer padding slot, keeping the keyed header in place.
@@ -117,13 +116,13 @@ pub fn group<S: TimelineHost>(
             extra_after,
             &[],
         ));
-        return planned_group(s, p, session, key, &plan, turn, live, fade, worked);
+        return planned_group(s, p, session, key, &plan, turn, live, fade);
     }
     let heading = Heading::new(
         steps,
         activity::activity_with(steps, s.full_codemode(session)),
     );
-    draw_group(s, p, session, key, &heading, None, turn, live, fade, worked)
+    draw_group(s, p, session, key, &heading, None, turn, live, fade)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -136,7 +135,6 @@ pub(crate) fn planned_group<S: TimelineHost>(
     turn: std::ops::Range<usize>,
     live: bool,
     fade: f32,
-    worked: Option<&str>,
 ) -> El {
     draw_group(
         s,
@@ -148,7 +146,6 @@ pub(crate) fn planned_group<S: TimelineHost>(
         turn,
         live,
         fade,
-        worked,
     )
 }
 
@@ -163,8 +160,6 @@ fn draw_group<S: TimelineHost>(
     turn: std::ops::Range<usize>,
     live: bool,
     fade: f32,
-    // T4: what a finished turn's work reads, "Worked for 5.1s" (`worked`).
-    worked: Option<&str>,
 ) -> El {
     let open = s.expanded().contains(key);
     let shutting = !open && crate::disclosure::is_shutting(s, key);
@@ -173,7 +168,7 @@ fn draw_group<S: TimelineHost>(
         && !s.reduced_motion();
     let press_key = key.to_owned();
     let press_session = session.to_owned();
-    let mut trigger = chrome::group_trigger_face(p, worked.map_or_else(|| heading.text(), |w| super::worked::said(w).to_owned()), open, animate).on_press(
+    let mut trigger = chrome::group_trigger_face(p, heading.text(), open, animate).on_press(
         move |s: &mut S, tx: &mut rune::Tx| {
             super::heights::press_group(s, tx, &press_session, &press_key);
         },
@@ -198,19 +193,20 @@ fn draw_group<S: TimelineHost>(
         // Starting transparent lets them show through the heading mid-fold.
         trigger = trigger.fill(p.bg_base);
     }
+    // T4: as T3 has it, one quiet line after an icon of what it did.
+    let quiet = &Pal { text: p.muted, ..*p };
     let words = match heading {
-        _ if let Some(worked) = worked => super::worked::words(p, worked, open),
-        Heading::Activity { activity, script_failed } => activity_words(s, p, session, key, activity, live, *script_failed),
+        Heading::Activity { activity, script_failed } => activity_words(s, quiet, session, key, activity, live, *script_failed),
         Heading::Notice(n) => n.words(p),
-        Heading::Used(l) => used_words(s, p, key, l, live),
+        Heading::Used(l) => used_words(s, quiet, key, l, live),
     };
-    trigger = if let Some(worked) = worked { trigger.child(words).child(rune::spacer()).children(super::worked::at(p, worked, s.now_ms())) } else { chrome::finish_group_trigger(p, trigger, words, open) };
+    trigger = trigger.child(crate::activity::tiles::marks::mark(heading.mark(), p.icon_muted, 4.0));
+    trigger = chrome::finish_group_trigger(p, trigger, words, open);
     let mut c = col()
         .w_full()
         .min_w(0.0)
         .children(trigger_anchor)
-        .child(trigger)
-        .children(worked.map(|_| super::worked::line(p)));
+        .child(trigger);
     if let Some(plan) = plan.filter(|_| open || shutting) {
         let top = crate::style::sticky_top();
         let win = chrome::compute_group_tail_window(s.expanded(), key, plan, open);

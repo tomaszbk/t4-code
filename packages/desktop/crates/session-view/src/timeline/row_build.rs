@@ -320,6 +320,13 @@ impl RowSpec {
                         self.wrap(s, interrupted_divider(s, p, *run))
                     });
                 }
+                RowContent::Worked { label, open, pt } => {
+                    let day = s.now_ms().div_euclid(86_400_000);
+                    let ver = (cx.base, &**label, *open, pt.to_bits(), day);
+                    return self.memo_row(p, shell, stamp_cache::TAG_WORKED, ver, || {
+                        self.wrap(s, crate::turns::worked::row(s, p, &self.key, label, *open).pt(*pt))
+                    });
+                }
                 RowContent::ForkOrigin(run) => {
                     let source = s.fork_source(&t.session);
                     let ver = (cx.base, *run, s.can_open_session(), &source);
@@ -391,6 +398,7 @@ impl RowSpec {
             RowContent::PendingFooter => parts::pending_footer_row(s, p, parts::pending_tail(proj)),
             RowContent::CompactionQueued(run) => crate::compaction::queued(s, p, *run),
             RowContent::TurnDivider(run) => interrupted_divider(s, p, *run),
+            RowContent::Worked { label, open, pt } => crate::turns::worked::row(s, p, &self.key, label, *open).pt(*pt),
             RowContent::ForkOrigin(run) => {
                 let source = s.fork_source(&t.session);
                 super::fork_origin::view(s, p, source.as_ref(), *run)

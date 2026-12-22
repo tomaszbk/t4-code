@@ -175,8 +175,13 @@ const fn edges(who: Who, item: Item, inset: f32) -> Edges {
 const TILE_EDGES: Edges = edges(Who::Agent, Item::Line, crate::activity::tiles::TILE_INSET)
     .with_flag(FLAG_ASSISTANT_PART | FLAG_TILE);
 
-/// Edge-to-edge gap between two stacked `22 pt` icon tiles (`20 pt` text-to-text, `36 pt` pitch).
-const TILE_STACK: f32 = 14.0;
+/// Edge-to-edge gap between two stacked `22 pt` icon tiles.
+/// T4: [`ACTIVITY`] from text to text, `14 pt` here before.
+const TILE_STACK: f32 = 6.0;
+/// T4: between two lines of a run's activity, a 28 pt pitch, as T3 lists them (`WorkLog.tsx`).
+const ACTIVITY: f32 = 2.0 * LINE_INSET;
+/// T4: from the line that closes "Worked for" to the box of the first row under it.
+const UNDER_WORKED: f32 = 6.0;
 
 fn script_tag(id: &str) -> u32 {
     use std::hash::{Hash, Hasher};
@@ -290,7 +295,6 @@ pub fn block_edges(b: &Block, tiles: bool) -> Edges {
         }
         // A subagent's rows, its reports too, continue the reply (`spacing.ts`'s `reportsBack`
         // counts only events rows).
-        Block::Subagent { .. } if tiles => TILE_EDGES,
         Block::Subagent { .. } | Block::Group { .. } | Block::Thought { .. } => part,
         Block::Calls { kind, steps, .. } => {
             let top = if *kind == turns::Calls::Files && turns::file_run_head_is_card(steps) { 0.0 } else { LINE_INSET };
@@ -360,6 +364,7 @@ fn edges_of(t: &Transcript, tiles: bool, row: &RowContent) -> Option<Edges> {
             _ => prose(""),
         },
         RowContent::Turn { detail, .. } => detail.edges,
+        RowContent::Worked { .. } => part,
         // A group's tool-result gallery keeps its own `S` (16 pt) top gap below the group and
         // holds 8 pt bottom padding (`images::gallery`), spacing the row after it as an activity
         // block (`M` 20 pt to prose/activity, `L` 32 pt to the next prompt).
@@ -382,7 +387,14 @@ fn gap(above: Edges, below: Edges) -> f32 {
             return TILE_STACK;
         }
         let before_own_changes = above.execute_tag() != 0 && above.execute_tag() == below.changes_script_tag();
-        if above.assistant_part() && !before_own_changes { M } else { S }
+        let line = |inset: f32| inset > 0.0 && inset <= LINE_INSET;
+        if above.assistant_part() && below.assistant_part() && line(above.bottom) && line(below.top) {
+            ACTIVITY
+        } else if above.assistant_part() && !before_own_changes {
+            M
+        } else {
+            S
+        }
     } else {
         M
     }
@@ -395,7 +407,7 @@ pub(super) fn last_prompt_key(rows: &[RowSpec]) -> Option<&str> {
 
 fn starts_reply(row: &RowContent) -> bool {
     matches!(row, RowContent::TurnText { .. } | RowContent::Turn { .. } | RowContent::Error { .. }
-        | RowContent::PendingNotice(..) | RowContent::Notice { .. })
+        | RowContent::PendingNotice(..) | RowContent::Notice { .. } | RowContent::Worked { .. })
 }
 
 fn prompt_lead(key: &str) -> RowSpec {
@@ -553,12 +565,15 @@ pub(super) fn space_at(t: &Transcript, tiles: bool, out: &mut [RowSpec], at: std
         }
         if let (Some(prev), Some(h)) = (prev, here) {
             let lead = if gap_slot.is_some() && prev.who() == Who::User { PROMPT_LEAD } else { 0.0 };
-            let room = (gap(prev, h) - lead - prev.bottom - h.top).max(0.0);
+            let mut room = (gap(prev, h) - lead - prev.bottom - h.top).max(0.0);
+            if matches!(out[up].content, RowContent::Worked { .. }) && h.item() == Item::Line {
+                room = UNDER_WORKED;
+            }
             match &mut out[i].content {
                 // Consecutive joined prompts (`above == true`) keep `4 pt` on the lower bubble.
                 RowContent::User { top, .. } | RowContent::Pending { top, .. } => if prev.who() != Who::User && room > 0.0 { *top = room },
                 RowContent::UserImages { pt, .. } => if prev.who() != Who::User && room > 0.0 { *pt = room },
-                RowContent::Notice { pt, .. } | RowContent::PendingNotice(_, _, pt) => *pt = room,
+                RowContent::Notice { pt, .. } | RowContent::PendingNotice(_, _, pt) | RowContent::Worked { pt, .. } => *pt = room,
                 RowContent::Error { pt, .. } | RowContent::TurnText { pt, .. } | RowContent::Turn { pt, .. } => *pt = room,
                 _ => {}
             }
@@ -578,7 +593,7 @@ pub(super) fn space_at(t: &Transcript, tiles: bool, out: &mut [RowSpec], at: std
 pub(super) fn top_of(row: &mut RowContent) -> Option<&mut f32> {
     match row {
         RowContent::User { top, .. } | RowContent::Pending { top, .. } => Some(top),
-        RowContent::Notice { pt, .. } | RowContent::PendingNotice(_, _, pt) => Some(pt),
+        RowContent::Notice { pt, .. } | RowContent::PendingNotice(_, _, pt) | RowContent::Worked { pt, .. } => Some(pt),
         RowContent::Error { pt, .. } | RowContent::TurnText { pt, .. } | RowContent::Turn { pt, .. } => Some(pt),
         RowContent::UserImages { pt, .. } => Some(pt),
         RowContent::TurnDiff { detail, .. } => Some(&mut detail.pt),

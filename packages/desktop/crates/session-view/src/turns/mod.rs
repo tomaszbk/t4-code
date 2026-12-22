@@ -505,7 +505,8 @@ pub(crate) fn fold_turn<'a>(
             }
             Entry::Skip => continue,
             Entry::Idle if phase.halted() && last.is_some_and(|i| mi > i) => continue,
-            Entry::Idle => { ends_on_thought = false; tail_floor = mi as u32 + 1; continue; }
+            // T4: each run folds on its own, so no group reaches into the next.
+            Entry::Idle => { acc.flush(); ends_on_thought = false; tail_floor = mi as u32 + 1; continue; }
             Entry::Step(a) => *a,
         };
         let halted = step_halted(a);
@@ -657,7 +658,12 @@ fn text_placement_and_key(
     let loc = Loc { entry: mi as u32, part: pi as u32, kind: LocKind::Direct };
     let stem = if a_id.is_empty() { fallback_step_id(scope, loc) } else { a_id.to_owned() };
     let placement = if commentary.binary_search(&(mi, pi)).is_ok() {
-        detail.placement(Category::Commentary)
+        // T4: a finished run's messages keep their own rows, and fold with the rest of its work
+        // under "Worked for" (`worked::fold`).
+        match detail.placement(Category::Commentary) {
+            Placement::Hidden => Placement::Hidden,
+            _ => Placement::Separate,
+        }
     } else {
         Placement::Separate
     };

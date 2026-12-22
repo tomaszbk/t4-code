@@ -435,7 +435,7 @@ fn spec_sig_inner(
                         *start,
                         pt.to_bits(),
                         *after_changes,
-                        group.digest ^ r.worked_digest(),
+                        group.digest,
                         &disc,
                         [open, shutting],
                         (open || shutting).then_some(ctx.springing),

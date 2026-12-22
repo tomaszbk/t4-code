@@ -42,6 +42,26 @@ impl Heading {
         Self::Used(label(steps))
     }
 
+    /// T4: the icon of the row, by its first words (`toolGroupSummaryIconName`).
+    pub(super) fn mark(&self) -> &'static rune::Icon {
+        use crate::activity::tiles::marks;
+        let Self::Activity { activity, .. } = self else {
+            return if matches!(self, Self::Notice(_)) { &marks::INFO } else { &marks::WRENCH };
+        };
+        let Some(car) = activity.cars.first() else {
+            return &marks::WRENCH;
+        };
+        let clause = car.clauses.first().map_or("", |c| c.id.as_str());
+        match (car.id.as_str(), clause) {
+            ("edit", _) => &marks::PEN,
+            ("explore", "search") => &marks::SEARCH,
+            ("explore", "web-search" | "page") => &marks::GLOBE,
+            ("explore", _) => &marks::EYE,
+            ("tool", _) => &marks::WRENCH,
+            _ => &marks::TERMINAL,
+        }
+    }
+
     pub(super) fn text(&self) -> String {
         match self {
             Self::Activity { activity, script_failed: true } => format!("{} · {}", activity.text(), crate::activity::script_notice::outcome_label(Outcome::Error)),

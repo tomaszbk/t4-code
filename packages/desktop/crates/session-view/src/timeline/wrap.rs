@@ -89,6 +89,7 @@ fn wrap_row_shell(spec: &RowSpec, cx: &WrapContext<'_>, heading: Option<El>, el:
                 | RowContent::CompactionQueued(_)
                 | RowContent::TurnDivider(_)
                 | RowContent::ForkOrigin(_)
+                | RowContent::Worked { .. }
         ) || spec.folds()
             || spec.key.starts_with("a-")
             || spec.prompt_fold_in(cx.expanded).is_some()
@@ -289,26 +290,6 @@ impl RowSpec {
                     ..
                 }
             )
-    }
-
-    /// T4: [`Self::worked`] for a row's memo; `0` without one.
-    pub(super) fn worked_digest(&self) -> u64 {
-        use std::hash::{DefaultHasher, Hash, Hasher};
-        self.worked().map_or(0, |w| {
-            let mut h = DefaultHasher::new();
-            w.hash(&mut h);
-            h.finish()
-        })
-    }
-
-    pub(super) fn worked(&self) -> Option<&str> {
-        match &self.content {
-            RowContent::Turn { detail, .. } => match &detail.kind {
-                super::TurnRowKind::Group { worked, .. } => worked.as_ref().map(|w| w.as_str()),
-                _ => None,
-            },
-            _ => None,
-        }
     }
 
     /// The disclosure key the fold a row holds open toggles: a thought row's own row (`th-`)

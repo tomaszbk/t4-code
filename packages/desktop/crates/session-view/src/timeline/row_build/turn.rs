@@ -54,7 +54,6 @@ impl RowSpec {
                 after_changes,
                 group,
                 fold,
-                worked,
             } => {
                 let after = flat_exec && *after_changes;
                 let hooks = inner::GroupRowHooks {
@@ -107,7 +106,6 @@ impl RowSpec {
                             s,
                             turns::planned_group(
                                 s, p, &t.session, &self.key, plan, range, live, fade,
-                                worked.as_ref().map(|w| w.as_str()),
                             )
                             .pt(pt),
                         )
@@ -126,7 +124,6 @@ impl RowSpec {
                                 live,
                                 fade,
                                 extra_after,
-                                worked.as_ref().map(|w| w.as_str()),
                             )
                             .pt(pt),
                         )

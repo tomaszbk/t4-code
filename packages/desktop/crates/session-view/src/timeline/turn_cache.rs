@@ -92,6 +92,8 @@ pub(super) struct TurnCacheHost<'a> {
     pub(super) stopped: bool,
     pub(super) tiles: bool,
     pub(super) changed_from: &'a dyn Fn(u64) -> Option<usize>,
+    /// T4: whether the reader opened a finished run's work.
+    pub(super) opened: &'a dyn Fn(&str) -> bool,
 }
 
 /// Fast-forwards `span::project` past unchanged frozen prefix chunks starting at `start`.
@@ -180,8 +182,10 @@ pub(super) fn rows(
     let phase = turns::Phase::of(steps, live, stopped, end == visible.len());
     let can_chunk = total_len >= CHUNK
         && end - start == total_len
-        // T4: a turn whose messages stay one by one never moves an earlier one.
-        && (phase.itemized() || detail.placement(Category::Commentary) == Placement::Separate);
+        // T4: a turn whose messages stay one by one never moves an earlier one, unless a run of
+        // it already ended and folds.
+        && (detail.placement(Category::Commentary) == Placement::Separate
+            || phase.itemized() && !turns::worked::ended(steps));
     let Some(version) = can_chunk.then_some(host.version).flatten() else {
         let fallback;
         let all = if prefix_end > start {
@@ -203,8 +207,8 @@ pub(super) fn rows(
             flatten,
             tiles,
         );
-        if !phase.itemized() {
-            turns::worked::mark(t, start..end, &mut out.pending[base..]);
+        if detail.placement(Category::Commentary) == Placement::Grouped {
+            turns::worked::fold(t, start, all, phase.itemized(), host.opened, &mut out.pending, base);
         }
         return;
     };

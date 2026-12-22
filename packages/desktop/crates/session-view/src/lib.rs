@@ -478,6 +478,10 @@ pub trait TimelineHost: Sized + 'static {
     fn resolve_subagent<'a>(&'a self, _parent: &str, target: activity::events::SubagentTarget<'a>) -> Option<&'a str> {
         target.confirmed()
     }
+    /// T4: the mark and its colour of a subagent named `agent`.
+    fn agent_icon(&self, _p: &palette::Pal, _agent: &str) -> Option<(&'static rune::Icon, rune::Color)> {
+        None
+    }
     /// The resolved child's model, used for its timeline tile even after the run finishes.
     fn subagent_model_ref(&self, _child: &str) -> Option<&ModelRef> {
         None

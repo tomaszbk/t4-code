@@ -703,6 +703,13 @@ pub fn press_fold<S: TimelineHost>(s: &mut S, tx: &mut Tx, key: &str, row: &str,
     }
 }
 
+/// T4: flips `key`, whose rows come and go at once instead of folding in a row of their own.
+pub(crate) fn press_rows<S: TimelineHost>(s: &mut S, tx: &mut Tx, key: &str) {
+    tx.instant();
+    let opening = toggle_expanded(s, key);
+    anchor(s, tx, opening, key, &format!("{key}/trigger"));
+}
+
 /// Opens or shuts tool group `key` (`turns::group`) on the fold spring (p277).
 pub fn toggle_group<S: TimelineHost>(key: String) -> impl Fn(&mut S, &mut Tx) + 'static {
     toggle_group_with(key, 0.0)

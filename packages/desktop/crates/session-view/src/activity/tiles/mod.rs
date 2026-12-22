@@ -6,6 +6,7 @@
 //! monochrome; only Failed (`p.danger`) and Needs you (`p.warning`) take semantic colour.
 
 mod icons;
+pub(crate) mod marks;
 mod meta;
 mod motion;
 

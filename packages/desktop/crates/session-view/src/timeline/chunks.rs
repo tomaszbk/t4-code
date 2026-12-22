@@ -403,7 +403,6 @@ pub(super) fn phase_rows(
                     after_changes,
                     group: Rc::new(GroupLocs::new(std::mem::take(at))),
                     fold: group_fold(key, steps),
-                    worked: None,
                 },
                 Block::Events { at, .. } => TurnRowKind::Events {
                     group: take_locs(at),

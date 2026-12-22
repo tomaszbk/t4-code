@@ -340,7 +340,7 @@ pub(super) fn activity_words<S: TimelineHost>(
     // which started at `None` on every newly mounted row and forced `settle_layout_reads` to
     // discard Pass 1 and run a full second view/commit/text pass on every tab switch and scroll.
     let label = failed.then(|| crate::activity::script_notice::outcome_label(opencode_kit::model::Outcome::Error));
-    let reserved = label.as_deref().map_or(0.0, |t| crate::activity::tag_width(t) + 6.0);
+    let reserved = label.as_deref().map_or(0.0, |t| crate::activity::tag_width(t) + 6.0) + crate::activity::tiles::marks::WORDS_X;
     let fit = fit_track(s, session, a, reserved);
     let words = build_activity_words(p, key, a, &fit, animate, seen_before);
     match label {

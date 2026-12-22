@@ -102,6 +102,8 @@ pub(super) struct Global {
     /// Bit-packed `Detail` (21 bits: 7 × 3) + 6 boolean projection flags (`turn_diffs`,
     /// `full_codemode`, `flatten_code_mode`, `timeline_tiles`, `fold_user`, `sources`).
     detail_flags: u32,
+    /// T4: the finished runs whose work the reader opened (`turns::worked`).
+    worked: u64,
 }
 
 /// What only the newest span reads: whether the turn runs or was stopped, its tail, and what
@@ -128,7 +130,7 @@ impl Tail {
 
 #[cfg(target_pointer_width = "64")]
 const _: () = {
-    assert!(std::mem::size_of::<Global>() <= 40);
+    assert!(std::mem::size_of::<Global>() <= 48);
     assert!(std::mem::size_of::<Tail>() <= 40);
 };
 
@@ -226,6 +228,7 @@ pub fn rows<S: TimelineHost>(s: &S, t: &Transcript) -> Rc<Projection> {
         revert: inp.revert.map(str::to_owned),
         scale: crate::scroller::device_scale().to_bits(),
         detail_flags: pack_detail_flags(inp.detail, &inp, fold_user, sources),
+        worked: crate::turns::worked::opened(s.expanded()),
     };
     let tail = tail_of(s, t, &inp);
     // Only a reader at the end can start with the newest rows: one scrolled up needs the row it

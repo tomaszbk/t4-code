@@ -130,6 +130,39 @@ pub fn one_line(s: &str) -> String {
 
 pub use opencode_kit::model::one_line_prefix;
 
+/// T4: the start of `md` as a label reads it, in one line and without its marks.
+pub fn flat(md: &str) -> String {
+    let mut out = String::with_capacity(md.len());
+    for line in md.lines() {
+        let line = line.trim_start_matches(['#', '>', ' ', '\t']);
+        let line = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")).unwrap_or(line);
+        let mut rest = line;
+        while let Some(at) = rest.find(['*', '`', '[', '!']) {
+            out.push_str(&rest[..at]);
+            rest = &rest[at..];
+            let link = rest.trim_start_matches('!').strip_prefix('[').and_then(|r| {
+                let (words, url) = r.split_once("](")?;
+                Some((words, url.split_once(')').map_or("", |(_, after)| after)))
+            });
+            let mark = &rest[..1];
+            rest = match link {
+                Some((words, after)) => {
+                    out.push_str(words);
+                    after
+                }
+                None if mark == "`" || rest.starts_with("**") => rest.trim_start_matches(['*', '`']),
+                None => {
+                    out.push_str(mark);
+                    &rest[1..]
+                }
+            };
+        }
+        out.push_str(rest);
+        out.push(' ');
+    }
+    one_line(&out)
+}
+
 /// Like [`one_line`], reusing `s` without allocating when it is already a single normalized line.
 pub fn one_line_owned(s: String) -> String {
     rune::text::collapse_whitespace_owned(s)

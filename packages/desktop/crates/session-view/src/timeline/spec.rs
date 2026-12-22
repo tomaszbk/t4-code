@@ -91,6 +91,9 @@ pub enum RowContent {
     CompactionQueued(Run),
     /// Between a stopped step and the steps the run went on with: Interrupted.
     TurnDivider(Run),
+    /// T4: what a finished run's work folds under, "Worked for 5.1s" (`turns::worked`). Its row
+    /// key opens it, and the rows it hides aren't projected while it is shut.
+    Worked { label: Box<str>, open: bool, pt: f32 },
     /// Persistent clickable `"Forked from <title>"` breadcrumb at a forked session's divergence.
     ForkOrigin(Run),
     TurnText {
@@ -192,8 +195,6 @@ pub enum TurnRowKind {
         /// Disclosure key when different from [`RowSpec::key`] (thought-only or work-only group);
         /// `None` when the disclosure key equals `RowSpec::key`.
         fold: Option<Box<str>>,
-        /// T4: what the finished turn's work reads, on its first group (`turns::worked`).
-        worked: Option<std::rc::Rc<String>>,
     },
     Events {
         group: std::rc::Rc<[turns::Loc]>,

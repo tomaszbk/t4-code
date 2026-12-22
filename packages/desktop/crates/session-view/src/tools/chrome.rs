@@ -1,5 +1,6 @@
 //! Non-generic tool trigger layout, memo-hash assembly, and display-state helpers outlined from [`super`].
 
+use crate::activity::tiles::marks;
 use std::collections::VecDeque;
 use std::hash::{DefaultHasher, Hash};
 
@@ -156,6 +157,17 @@ pub(super) struct TriggerButtonBuilt {
     pub(super) decorated: bool,
 }
 
+fn tool_mark(tool: &str) -> Option<&'static rune::Icon> {
+    Some(match tool {
+        "shell" | "bash" => return None,
+        "read" => &marks::EYE,
+        "list" | "glob" | "grep" => &marks::SEARCH,
+        "websearch" | "webfetch" => &marks::GLOBE,
+        "edit" | "multiedit" | "write" | "patch" | "apply_patch" => &marks::PEN,
+        _ => &marks::WRENCH,
+    })
+}
+
 #[inline(never)]
 pub(super) fn trigger_button_face(
     p: &Pal,
@@ -178,6 +190,8 @@ pub(super) fn trigger_button_face(
         .shrink()
         .min_w(0.0)
         .child_exit(rune::Transition::none())
+        // T4: as in T3's work rows, an icon of what it did; a shell's row has its own.
+        .children(tool_mark(c.name).map(|glyph| marks::mark(glyph, p.icon_muted, gap)))
         .child(title_el);
     if t.console_command {
         words = words.child(
@@ -215,7 +229,7 @@ pub(super) fn trigger_button_face(
                 .key("subtitle")
                 .dir(dir)
                 .font(font)
-                .color(p.text)
+                .color(p.muted)
                 .truncate_fade(),
         )
         .shrink()
@@ -242,7 +256,7 @@ pub(super) fn trigger_button_face(
                     .key(format!("arg-{k}"))
                     .dir(rune::Direction::Auto)
                     .font(UI.features("\"tnum\""))
-                    .color(p.text)
+                    .color(p.muted)
                     .truncate_fade(),
             )
             .shrink()
