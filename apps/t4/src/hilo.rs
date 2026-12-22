@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use opencode_kit::model::{Attachment, set_user_files};
 use rune::Waker;
 use serde_json::{Value, json};
+use t3_state::projection::VisibleItem;
 use t3_state::sidebar::ThreadKey;
 use t3_state::{Link, LinkState, Live, Options, Phase, Projection, Thread};
 use t3_transcript::{Adjunto, Hilo, NADA};
@@ -83,6 +84,9 @@ pub struct Abierto {
     /// Sube con cada respuesta, para que las filas que esperaban se dibujen de nuevo.
     respuestas: u64,
     abiertas: u64,
+    /// Desde qué ítem no se muestra: se pidió volver ahí y el servidor todavía no terminó.
+    tapa: Option<String>,
+    tapados: Vec<VisibleItem>,
 }
 
 impl Drop for Abierto {
@@ -166,6 +170,8 @@ impl Abierto {
             fallidos: HashSet::new(),
             respuestas: 0,
             abiertas: 0,
+            tapa: None,
+            tapados: Vec::new(),
         }
     }
 
@@ -219,7 +225,8 @@ impl Abierto {
             self.primero.get_or_insert_with(|| self.abierto.elapsed());
             cambio = true;
         }
-        if let (Some(h), Some(p)) = (&mut self.hilo, n.proyeccion) {
+        if let (Some(h), Some(mut p)) = (&mut self.hilo, n.proyeccion) {
+            self.tapados = cortar(&mut p, self.tapa.as_deref());
             cambio |= h.sync(&p) != NADA;
             for a in h.adjuntos_nuevos() {
                 if a.mime.starts_with("image/") {
@@ -285,6 +292,20 @@ impl Abierto {
                 self.pedir_item(id);
             }
         }
+    }
+
+    /// Saca de la vista lo que hay desde ese ítem, o lo devuelve con `None`. Dice si cambió algo.
+    pub fn tapar(&mut self, desde: Option<&str>) -> bool {
+        if self.tapa.as_deref() == desde {
+            return false;
+        }
+        self.tapa = desde.map(str::to_owned);
+        let (Some(h), Some(p)) = (&mut self.hilo, &mut self.proyeccion) else {
+            return false;
+        };
+        p.visible_turn_items.append(&mut self.tapados);
+        self.tapados = cortar(p, desde);
+        h.sync(p) != NADA
     }
 
     pub fn cargar_vieja(&mut self) -> bool {
@@ -374,6 +395,12 @@ fn seguir_hilo(
             guardado = (secuencia, Instant::now());
         }
     }
+}
+
+fn cortar(p: &mut Projection, desde: Option<&str>) -> Vec<VisibleItem> {
+    let items = &mut p.visible_turn_items;
+    let i = desde.and_then(|id| items.iter().position(|v| v.item["id"] == id));
+    i.map_or_else(Vec::new, |i| items.split_off(i))
 }
 
 fn publicar(t: &Thread, buzon: &Buzon, primero: &mut Option<Arc<str>>) {

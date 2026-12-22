@@ -6,10 +6,10 @@ use t3_actions::{Failure, Receipt};
 use t3_state::Projection;
 use t3_state::projection::VisibleItem;
 
-use crate::adjuntos::Adjunto;
+use crate::adjuntos::{Adjunto, Subida};
 use crate::compositor::{Boton, FAVORITOS, Menu, Traba};
 use crate::medir::Banco;
-use crate::obrero::{Pedido, Que, Tarea, Vuelta};
+use crate::obrero::{Que, Tarea, Vuelta};
 use crate::pruebas::{clic, cuadros, hay};
 use crate::pruebas_compositor::{
     abierta, acciones, con, contestar, escribir, escrito, hilo, key, pedido, poner,
@@ -372,6 +372,7 @@ fn bifurcar_abre_el_hilo_nuevo() {
 #[test]
 fn editar_un_pedido() {
     let mut rt = abierta(charla());
+    let entero = charla().visible_turn_items.len();
     assert_eq!(rt.state().se_edita("h", "u2"), Some(true));
     assert_eq!(rt.state().se_edita("h", "s2"), None);
     escribir(&mut rt, "antes");
@@ -385,29 +386,99 @@ fn editar_un_pedido() {
     let Some(Tarea::Volver(v)) = pedido(&rt).pop() else {
         panic!("no se pidió volver");
     };
-    assert!(!v.archivos && v.pedido.texto == "pedido 2");
-    // Hasta que termine no se manda nada, ni se vuelve otra vez.
-    assert_eq!(rt.state().comp.traba(&key()), Some(Traba::Volviendo));
-    assert_eq!(rt.state().se_edita("h", "u2"), Some(false));
-    let vuelta = |como: Result<Vec<Adjunto>, Failure>| Vuelta::Volvio {
-        key: key(),
-        pedido: Pedido {
-            texto: "pedido 2".into(),
-            ..Pedido::default()
-        },
-        como,
+    assert!(!v.archivos);
+    // En el acto: lo que decía ya se puede cambiar, y lo que sigue no se ve.
+    let se_ven = |rt: &Banco| {
+        let p = rt.state().abierto().unwrap().proyeccion.as_ref().unwrap();
+        p.visible_turn_items.len()
     };
+    assert_eq!(escrito(&rt), "antes\n\npedido 2");
+    assert!(rt.state().pedido("h", "u2").is_none() && rt.state().pedido("h", "u1").is_some());
+    assert_eq!(rt.state().comp.traba(&key()), Some(Traba::Volviendo));
+    let vuelta = |como: Result<(), Failure>| Vuelta::Volvio { key: key(), como };
+
+    // Si no se pudo y no se lo tocó, todo queda como estaba.
+    let nota = json!({ "type": "file", "id": "a1", "name": "nota.txt", "mimeType": "text/plain",
+        "sizeBytes": 1 });
+    let copia = || {
+        let mut a = Adjunto::del_servidor(t3_actions::Attachment::read(&nota).unwrap());
+        a.paso = Subida::Listo(t3_actions::Attachment::read(&nota).unwrap());
+        a
+    };
+    contestar(&mut rt, Vuelta::Recuperados(key(), vec![copia()]));
+    assert_eq!(rt.state().escrito().adjuntos.len(), 1);
     contestar(&mut rt, vuelta(Err(Failure::Offline)));
     assert_eq!(escrito(&rt), "antes");
+    assert!(rt.state().escrito().adjuntos.is_empty());
     assert!(rt.state().escrito().error.is_some());
-    contestar(&mut rt, vuelta(Ok(Vec::new())));
-    assert_eq!(escrito(&rt), "antes\n\npedido 2");
+    assert_eq!(se_ven(&rt), entero);
+
+    // Lo que se manda mientras tanto espera, con el archivo que llega después.
+    clic(&mut rt, "editar-u2");
+    clic(&mut rt, "volver-si");
+    pedido(&rt);
+    rt.update(|s, _| s.escrito_mut().texto.clear());
+    escribir(&mut rt, "otro 2");
+    clic(&mut rt, "enviar");
+    contestar(&mut rt, Vuelta::Recuperados(key(), vec![copia()]));
+    assert!(escrito(&rt).is_empty() && rt.state().escrito().envios[0].adjuntos.len() == 1);
+    let mensajes = |rt: &Banco| {
+        let todos = pedido(rt).into_iter();
+        todos.filter(|t| matches!(t, Tarea::Mensaje { .. })).count()
+    };
+    assert_eq!(mensajes(&rt), 0);
+    // Sin poder volver, no sale: vuelve a lo escrito.
+    contestar(&mut rt, vuelta(Err(Failure::Offline)));
+    assert_eq!(escrito(&rt), "otro 2");
+    assert!(rt.state().escrito().envios.is_empty());
+    assert_eq!(rt.state().escrito().adjuntos.len(), 1);
+    rt.update(|s, _| s.escrito_mut().adjuntos.clear());
+
+    clic(&mut rt, "editar-u2");
+    clic(&mut rt, "volver-si");
+    rt.update(|s, _| s.escrito_mut().texto.clear());
+    escribir(&mut rt, "otra vez 2");
+    clic(&mut rt, "enviar");
+    assert_eq!(mensajes(&rt), 0);
+    contestar(&mut rt, vuelta(Ok(())));
+    assert_eq!(mensajes(&rt), 1);
     assert_eq!(rt.state().comp.traba(&key()), None);
+    // El hilo sigue sin lo de antes aunque el servidor todavía no lo haya contado.
+    assert!(se_ven(&rt) < entero);
 
     let enlace = rt.state().enlace_de("h", "u1").unwrap();
     assert_eq!(enlace, "https://app.t3.codes/new?prompt=pedido+1");
     clic(&mut rt, "enlace-u1");
     assert_eq!(rt.state().version_de_pedido("h", "u1") % 2, 1);
+}
+
+#[test]
+fn editar_pregunta_solo_si_hay_algo_que_perder() {
+    let con = |archivos: Value| {
+        let mut p = charla();
+        for c in &mut p.checkpoints {
+            let mut uno = (**c).clone();
+            uno["files"] = archivos.clone();
+            *c = uno.into();
+        }
+        abierta(p)
+    };
+    // El último, sin cambios: directo.
+    let mut rt = con(json!([]));
+    clic(&mut rt, "editar-u2");
+    assert!(!hay(&rt, "volver"));
+    assert_eq!(escrito(&rt), "pedido 2");
+    assert!(matches!(pedido(&rt).pop(), Some(Tarea::Volver(v)) if !v.archivos));
+    // Uno de más arriba se lleva lo que sigue: pregunta, pero no por los archivos.
+    let mut rt = con(json!([]));
+    clic(&mut rt, "editar-u1");
+    assert!(hay(&rt, "volver") && !hay(&rt, "volver-archivos"));
+    // Con archivos cambiados, las dos salidas.
+    let mut rt = con(json!([{ "path": "a", "kind": "modified", "additions": 1, "deletions": 0 }]));
+    clic(&mut rt, "editar-u2");
+    assert!(hay(&rt, "volver") && hay(&rt, "volver-archivos"));
+    clic(&mut rt, "volver-archivos");
+    assert!(matches!(pedido(&rt).pop(), Some(Tarea::Volver(v)) if v.archivos));
 }
 
 mod en_vivo {
@@ -529,12 +600,17 @@ mod en_vivo {
         esperar(&mut rt, "poder volver", |rt| {
             rt.state().se_edita(&key.thread, &dos) == Some(true)
         });
-        rt.update(|s, _| s.editar_desde(&dos));
+        // Es el último y no cambió archivos: no pregunta.
+        rt.update(|s, tx| s.editar_desde(&dos, tx));
         cuadros(&mut rt, 2);
-        clic(&mut rt, "volver-si");
+        // El texto está en el acto; el servidor termina después.
+        assert!(rt.state().escrito().volviendo.is_some());
+        assert!(escrito(&rt).contains("Dos."));
+        let desde = std::time::Instant::now();
         esperar(&mut rt, "lo que decía", |rt| {
-            !rt.state().escrito().volviendo
+            rt.state().escrito().volviendo.is_none()
         });
+        println!("el servidor tardó {:?} en volver", desde.elapsed());
         assert_eq!(rt.state().escrito().error, None);
         let e = rt.state().escrito();
         assert_eq!(&*e.texto.text, format!("¿Seguro?\n{}", guion("Dos.")));
@@ -553,6 +629,32 @@ mod en_vivo {
             s.dejar_de_responder();
             s.escrito_mut().texto.clear();
         });
+
+        // Editar y mandar sin esperar: sale una vez, después de volver. Se cuentan los pedidos: al volver, el
+        // agente de guion relee la historia y contesta con el primero.
+        let pedidos = |rt: &Banco, dice: &str| {
+            let todos = proyeccion(rt).visible_turn_items.iter();
+            let suyos = todos.filter(|v| v.item["type"] == "user_message");
+            let dicen = suyos.filter(|v| v.item["text"].as_str().is_some_and(|t| t.contains(dice)));
+            dicen.count()
+        };
+        mandar(&mut rt, &guion("A corregir."));
+        esperar(&mut rt, "lo que se va a corregir", |rt| {
+            pedidos(rt, "A corregir.") == 1 && quieto(rt)
+        });
+        let mal = fila(&rt, "user_message", "A corregir.");
+        esperar(&mut rt, "poder volver otra vez", |rt| {
+            rt.state().se_edita(&key.thread, &mal) == Some(true)
+        });
+        rt.update(|s, tx| s.editar_desde(&mal, tx));
+        cuadros(&mut rt, 2);
+        rt.update(|s, _| s.escrito_mut().texto.clear());
+        mandar(&mut rt, &guion("Corregido."));
+        assert!(rt.state().escrito().volviendo.is_some() && escrito(&rt).is_empty());
+        esperar(&mut rt, "lo corregido", |rt| {
+            pedidos(rt, "Corregido.") == 1 && quieto(rt)
+        });
+        assert_eq!(pedidos(&rt, "A corregir."), 0);
 
         // Empezar de cero.
         mandar(&mut rt, "/clear");

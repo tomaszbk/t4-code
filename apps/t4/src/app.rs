@@ -450,8 +450,8 @@ impl App {
         } else if self.barra.lado.environments.is_empty() && self.enlaces.is_empty() {
             (
                 &iconos::SERVIDOR,
-                "Connect a server",
-                "Create a pairing code in T3 Code and add it from Devices.".into(),
+                "Connect to T3 Code",
+                "Your threads and agents live there.".into(),
             )
         } else {
             (
@@ -667,7 +667,8 @@ pub fn poll(s: &mut App, ahora: f64, tx: &mut Tx) -> bool {
     let expandidas = &s.vista.expanded;
     let mut llego = false;
     for (i, a) in s.hilos.iter_mut().enumerate() {
-        let nuevo = a.poner_al_dia();
+        let tapo = a.tapar(s.comp.estado(Some(&a.key)).tapado.as_deref());
+        let nuevo = a.poner_al_dia() | tapo;
         if i == 0 {
             llego = nuevo;
             a.pedir_abiertas(abiertas + 1, |id| {

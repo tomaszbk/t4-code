@@ -117,6 +117,16 @@ pub struct Edicion {
     pub guardando: bool,
 }
 
+/// Un pedido que se está editando mientras el servidor vuelve el hilo hasta ahí.
+pub struct Volviendo {
+    /// Lo que había en el compositor, por si no se puede.
+    pub antes: (String, Option<Reply>),
+    /// Cómo quedó con lo del pedido: si sigue igual, se puede deshacer.
+    pub puesto: String,
+    /// Los archivos que volvieron.
+    pub adjuntos: Vec<String>,
+}
+
 /// Lo que se está haciendo en un hilo.
 #[derive(Default)]
 pub struct Estado {
@@ -131,8 +141,11 @@ pub struct Estado {
     /// El próximo mensaje empieza una sesión nueva del agente. No se guarda, como en T3.
     pub de_cero: bool,
     pub bifurcando: bool,
-    /// Está volviendo a un pedido anterior.
-    pub volviendo: bool,
+    /// Está volviendo a un pedido anterior. Lo que se mande mientras tanto sale al terminar.
+    pub volviendo: Option<Volviendo>,
+    /// Desde qué ítem se esconde el hilo. Queda puesto al terminar: el aviso del servidor puede venir
+    /// después, y ese ítem no vuelve.
+    pub tapado: Option<String>,
     pub envios: Vec<Envio>,
     /// Turnos de la cola con algo pedido.
     pub ocupados: HashSet<String>,
@@ -275,6 +288,8 @@ pub enum Menu {
 pub struct PorVolver {
     pub key: ThreadKey,
     pub a: Rewind,
+    /// El ítem que se edita.
+    pub id: String,
     pub pedido: crate::obrero::Pedido,
 }
 
@@ -719,7 +734,7 @@ impl Compositor {
         if e.nuevo.is_some() && !e.envios.is_empty() {
             return Some(Traba::Empezando);
         }
-        if e.volviendo {
+        if e.volviendo.is_some() {
             return Some(Traba::Volviendo);
         }
         let p = self.datos.proveedor.as_ref()?;
@@ -1177,7 +1192,8 @@ impl Compositor {
             @ (Vuelta::Archivos { .. } | Vuelta::Skills { .. } | Vuelta::ClaveGuardada { .. }) => {
                 self.para_nombrar.push(v)
             }
-            Vuelta::Volvio { key, pedido, como } => self.volvio(&key, pedido, como),
+            Vuelta::Recuperados(key, adjuntos) => self.recuperados(&key, adjuntos),
+            Vuelta::Volvio { key, como } => self.volvio(&key, como, ahora),
             Vuelta::Hijos { padre, como } => self.hijos.push((padre, como)),
             Vuelta::Accion {
                 key,
@@ -1336,7 +1352,8 @@ impl App {
         if !self.escrito().para_mandar() {
             return;
         }
-        if let Some(por) = self.comp.traba(&key) {
+        let traba = self.comp.traba(&key);
+        if let Some(por) = traba.filter(|t| *t != Traba::Volviendo) {
             self.escrito_mut().error = Some(format!("{}. Your message is saved.", por.dice()));
             return;
         }

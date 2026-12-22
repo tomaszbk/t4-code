@@ -19,7 +19,7 @@ use t3_state::sidebar::ThreadKey;
 
 use crate::adjuntos::Adjunto;
 use crate::app::App;
-use crate::compositor::{Compositor, ESCRIBIR, Estado, PorVolver, Traba, juntar};
+use crate::compositor::{Compositor, ESCRIBIR, Envio, Estado, PorVolver, Traba, Volviendo, juntar};
 use crate::fichas;
 use crate::formato::una_linea;
 use crate::obrero::{Pedido, Que, Tarea, Volver};
@@ -201,7 +201,7 @@ impl App {
     // ---- volver a un pedido ----
 
     /// Lo que decía: el mensaje entero está aparte de su fila.
-    fn pedido(&self, sesion: &str, id: &str) -> Option<Pedido> {
+    pub fn pedido(&self, sesion: &str, id: &str) -> Option<Pedido> {
         let item = &self.item(sesion, id)?.item;
         let p = self.de_sesion(sesion)?.proyeccion.as_ref()?;
         let suyo = |m: &&std::sync::Arc<Value>| m["id"] == item["messageId"];
@@ -271,7 +271,7 @@ impl App {
         Some(
             &*activo.thread == sesion
                 && quieto
-                && !e.volviendo
+                && e.volviendo.is_none()
                 && self.comp.traba(activo).is_none(),
         )
     }
@@ -287,8 +287,8 @@ impl App {
         prompt_link(&self.pedido(sesion, id)?.texto)
     }
 
-    /// Pregunta antes: volver borra lo que sigue.
-    pub fn editar_desde(&mut self, id: &str) {
+    /// Pregunta solo si hay algo que perder: más pedidos después de este, o archivos que el agente cambió.
+    pub fn editar_desde(&mut self, id: &str, tx: &mut Tx) {
         let Some(key) = self.se_puede() else { return };
         let (Some(a), Some(pedido)) = (
             self.comp.datos.volver.get(id).cloned(),
@@ -303,7 +303,16 @@ impl App {
             );
             return;
         }
-        self.comp.por_volver = Some(PorVolver { key, a, pedido });
+        let directo = !a.files && a.undoes <= 1;
+        self.comp.por_volver = Some(PorVolver {
+            key,
+            a,
+            id: id.to_owned(),
+            pedido,
+        });
+        if directo {
+            self.volver(false, tx);
+        }
     }
 
     pub fn cerrar_volver(&mut self, tx: &mut Tx) {
@@ -312,45 +321,101 @@ impl App {
         }
     }
 
+    /// Lo que decía el pedido vuelve al compositor en el acto, después de lo que ya haya escrito. El
+    /// servidor tarda: tiene que abrir otra vez la sesión del agente.
     pub fn volver(&mut self, archivos: bool, tx: &mut Tx) {
-        let Some(PorVolver { key, a, pedido }) = self.comp.por_volver.take() else {
+        let Some(PorVolver { key, a, id, pedido }) = self.comp.por_volver.take() else {
             return;
         };
-        let e = self.comp.estado_mut(Some(&key));
-        e.error = None;
+        tx.focus(ESCRIBIR, false);
         let tarea = Tarea::Volver(Box::new(Volver {
             key: key.clone(),
             a,
             archivos,
-            pedido,
+            adjuntos: pedido.adjuntos,
             carpeta: self.comp.carpeta.clone().unwrap_or_default(),
         }));
-        let va = self.comp.averiguar(&key, tarea);
-        self.comp.estado_mut(Some(&key)).volviendo = va;
+        if !self.comp.averiguar(&key, tarea) {
+            return;
+        }
+        let e = self.comp.estado_mut(Some(&key));
+        e.error = None;
+        let antes = (fichas::entero(&e.texto), e.responde.take());
+        let puesto = juntar(&antes.0, &pedido.texto);
+        fichas::poner(&mut e.texto, &puesto);
+        let fin = e.texto.text.len();
+        e.texto.set_caret(fin);
+        e.responde = pedido.responde.or(antes.1.clone());
+        e.tapado = Some(id);
+        e.volviendo = Some(Volviendo {
+            antes,
+            puesto,
+            adjuntos: Vec::new(),
+        });
         self.comp.cambio();
-        tx.focus(ESCRIBIR, false);
+        self.comp.guardar();
+        self.vista.ends.set_at_end(&key.thread, true);
+        tx.scroll_to_y(format!("scroll-{}", key.thread), f32::MAX);
+        tx.request_poll();
     }
 }
 
 impl Compositor {
-    /// Lo que decía el pedido vuelve al compositor, después de lo que ya haya escrito.
-    pub fn volvio(&mut self, key: &ThreadKey, pedido: Pedido, como: Result<Vec<Adjunto>, Failure>) {
+    /// Van con el pedido, que puede haberse mandado ya.
+    pub fn recuperados(&mut self, key: &ThreadKey, adjuntos: Vec<Adjunto>) {
+        let Some(e) = self.hilos.get_mut(key) else {
+            adjuntos.iter().for_each(Adjunto::borrar_copia);
+            return;
+        };
+        if let Some(v) = &mut e.volviendo {
+            v.adjuntos = adjuntos.iter().map(|a| a.id.clone()).collect();
+        }
+        match e.envios.iter_mut().find(|x| x.salida.is_some()) {
+            Some(envio) => {
+                envio.con += adjuntos.len();
+                envio.adjuntos.splice(0..0, adjuntos);
+            }
+            None => {
+                e.adjuntos.extend(adjuntos);
+                self.miniaturas();
+            }
+        }
+        self.guardar();
+    }
+
+    pub fn volvio(&mut self, key: &ThreadKey, como: Result<(), Failure>, ahora: f64) {
         let Some(e) = self.hilos.get_mut(key) else {
             return;
         };
-        e.volviendo = false;
-        match como {
-            Ok(adjuntos) => {
-                let junto = juntar(&fichas::entero(&e.texto), &pedido.texto);
-                fichas::poner(&mut e.texto, &junto);
-                let fin = e.texto.text.len();
-                e.texto.set_caret(fin);
-                e.adjuntos.extend(adjuntos);
-                e.responde = pedido.responde.or(e.responde.take());
-                self.miniaturas();
+        let v = e.volviendo.take();
+        if let Err(por) = como {
+            e.error = Some(por.to_string());
+            e.tapado = None;
+            // Lo que se mandó mientras tanto era para el hilo ya vuelto: no sale.
+            let (esperan, salieron) = std::mem::take(&mut e.envios)
+                .into_iter()
+                .partition(|x: &Envio| x.salida.is_some());
+            e.envios = salieron;
+            for envio in Vec::into_iter(esperan).rev() {
+                e.devolver_envio(envio);
             }
-            Err(por) => e.error = Some(por.to_string()),
+            // El pedido sigue en el hilo: si no se lo tocó, el compositor queda como estaba. Sin
+            // respuesta no se sabe si volvió, y entonces se deja.
+            if let Some(v) = v.filter(|_| !matches!(por, Failure::Uncertain(_)))
+                && fichas::entero(&e.texto) == v.puesto
+            {
+                fichas::poner(&mut e.texto, &v.antes.0);
+                e.responde = v.antes.1;
+                e.adjuntos.retain(|a| {
+                    let suyo = v.adjuntos.contains(&a.id);
+                    if suyo {
+                        a.borrar_copia();
+                    }
+                    !suyo
+                });
+            }
         }
+        self.soltar(ahora);
         self.guardar();
     }
 }

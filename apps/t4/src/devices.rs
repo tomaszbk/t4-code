@@ -215,6 +215,8 @@ impl Dialogo {
 enum Vuelta {
     Enlaces(Arc<str>, Vec<PeerLink>),
     Sumado(u64, Result<Servidor, String>),
+    /// El T3 de esta computadora, desde la primera pantalla.
+    Primero(Result<Servidor, String>),
     Unido(u64, Result<PeerLink, String>),
     Codigo(u64, Result<Creado, String>),
     CodigoDeEco(u64, Result<Invitacion, String>),
@@ -232,6 +234,8 @@ pub struct Devices {
     /// El que se pidió sacar, hasta que se confirme.
     pub sacando: Option<Arc<str>>,
     pub falla: Option<String>,
+    /// Se está entrando al T3 de esta computadora.
+    pub entrando: bool,
     buzon: Buzon,
     /// Quién puede entrar a cada servidor, al día mientras la pantalla está abierta.
     accesos: HashMap<Arc<str>, AccessFeed>,
@@ -735,6 +739,14 @@ impl App {
     fn recibir_de_devices(&mut self, v: Vuelta) {
         match v {
             Vuelta::Enlaces(id, l) => _ = self.devices.enlaces.insert(id, l),
+            Vuelta::Primero(r) => {
+                self.devices.entrando = false;
+                let r = r.and_then(|s| {
+                    let no = |_| "Could not connect to it.".to_owned();
+                    self.sumar(&s).map_err(no)
+                });
+                self.devices.falla = r.err();
+            }
             Vuelta::Sumado(turno, r) => {
                 // Aunque se haya cerrado el diálogo: el código ya se gastó.
                 let r = r.and_then(|s| match self.sumar(&s) {
@@ -803,6 +815,23 @@ impl App {
                 Err(e) => d.falla = Some(e),
             }
         }
+    }
+
+    /// Entra al T3 que corre acá, sin que haga falta copiar un código.
+    pub fn conectar_esta(&mut self) {
+        let Some(almacen) = self.almacen.clone().filter(|_| !self.devices.entrando) else {
+            return;
+        };
+        self.devices.entrando = true;
+        self.devices.falla = None;
+        self.pedir(move || {
+            let r = t4_eco::t3_here(None).and_then(|t3| {
+                let url = format!("http://127.0.0.1:{}", t3.port);
+                let r = almacen::emparejar(&almacen, &url, &t3.code);
+                r.map_err(|e| por_que_no_entro(&e).to_owned())
+            });
+            Some(Vuelta::Primero(r))
+        });
     }
 
     pub fn abrir_dialogo(&mut self, tx: &mut Tx) {

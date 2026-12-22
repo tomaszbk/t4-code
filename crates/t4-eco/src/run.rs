@@ -43,37 +43,41 @@ impl Eco {
     }
 
     pub(crate) fn start(&self, args: &[&str], input: Option<String>) -> Result<Asking, String> {
-        let mut child = self
-            .command()
-            .args(args)
-            .stdin(if input.is_some() {
-                Stdio::piped()
-            } else {
-                Stdio::null()
-            })
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|_| "Eco could not start.".to_owned())?;
-        if let (Some(mut to), Some(text)) = (child.stdin.take(), input) {
-            let _ = to.write_all(text.as_bytes());
-        }
-        let said = Said::default();
-        let mut readers = Vec::new();
-        if let Some(from) = child.stdout.take() {
-            let said = said.clone();
-            readers.push(thread::spawn(move || said.follow(from, true)));
-        }
-        if let Some(from) = child.stderr.take() {
-            let said = said.clone();
-            readers.push(thread::spawn(move || said.follow(from, false)));
-        }
-        Ok(Asking {
-            child,
-            said,
-            readers,
-        })
+        let mut c = self.command();
+        c.args(args);
+        launch(c, input)
     }
+}
+
+pub(crate) fn launch(mut c: Command, input: Option<String>) -> Result<Asking, String> {
+    let mut child = c
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|_| "Eco could not start.".to_owned())?;
+    if let (Some(mut to), Some(text)) = (child.stdin.take(), input) {
+        let _ = to.write_all(text.as_bytes());
+    }
+    let said = Said::default();
+    let mut readers = Vec::new();
+    if let Some(from) = child.stdout.take() {
+        let said = said.clone();
+        readers.push(thread::spawn(move || said.follow(from, true)));
+    }
+    if let Some(from) = child.stderr.take() {
+        let said = said.clone();
+        readers.push(thread::spawn(move || said.follow(from, false)));
+    }
+    Ok(Asking {
+        child,
+        said,
+        readers,
+    })
 }
 
 /// Lo que va diciendo: por un lado lo que contesta, por el otro los avisos.
@@ -140,7 +144,7 @@ impl Asking {
         self.wait_for(PERSON)
     }
 
-    fn wait_for(mut self, patience: Duration) -> Result<String, String> {
+    pub(crate) fn wait_for(mut self, patience: Duration) -> Result<String, String> {
         let from = Instant::now();
         let mut nap = Duration::from_millis(1);
         loop {

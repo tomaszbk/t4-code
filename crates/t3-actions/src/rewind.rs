@@ -25,8 +25,10 @@ pub struct Rewind {
     checkpoint: String,
     /// Cuántos turnos quedan.
     turns: i64,
-    /// También se pueden devolver los archivos a como estaban.
+    /// Se pueden devolver los archivos a como estaban, y hay algo que devolver.
     pub files: bool,
+    /// Cuántos turnos se deshacen.
+    pub undoes: usize,
 }
 
 fn by_id<'a>(all: &'a [Record], wanted: &str) -> Option<&'a Record> {
@@ -46,6 +48,23 @@ fn checkpoint(p: &Projection, turns: i64) -> Option<&Record> {
                 && (turns == 0 || flag(one, "conversationOnly"));
         !of_repository && str_of(one, "status") != "stale" && fits
     })
+}
+
+/// Los turnos que se deshacen al volver a `turns`.
+fn undone(p: &Projection, turns: i64) -> impl Iterator<Item = &Record> {
+    let later = p.runs.iter().filter(move |run| ordinal(run) > turns);
+    later.filter(|run| str_of(run, "status") != "rolled_back")
+}
+
+/// Si el turno cambió archivos. Sin un punto terminado no se sabe, y cuenta como que sí.
+fn changed_files(p: &Projection, run: &Value) -> bool {
+    let own = p.checkpoints.iter();
+    let own = own.filter(|one| str_of(one, "runId") == id(run) && str_of(one, "status") != "stale");
+    let clean = |one: &&Record| {
+        str_of(one, "status") == "ready"
+            && one["files"].as_array().is_some_and(|all| all.is_empty())
+    };
+    own.clone().count() == 0 || !own.clone().all(|one| clean(&one))
 }
 
 /// `isRevertHandoff`: el turno falló al cambiar de agente y el siguiente siguió con un resumen.
@@ -166,7 +185,9 @@ pub fn points(p: &Projection, more_above: bool) -> HashMap<String, Rewind> {
                 turns,
                 files: own_folder
                     && str_of(at, "status") == "ready"
-                    && !flag(at, "conversationOnly"),
+                    && !flag(at, "conversationOnly")
+                    && undone(p, turns).any(|run| changed_files(p, run)),
+                undoes: undone(p, turns).count(),
             },
         );
     }
@@ -360,6 +381,21 @@ mod tests {
         assert_eq!(points(&p, false)["u2"].checkpoint, "c1");
         // Con historia sin traer no se sabe si el primero que se ve es el primero.
         assert_eq!(turns(&p, true), [one(2), one(3)]);
+
+        // Si el agente no cambió nada, no hay archivos que devolver.
+        assert_eq!(points(&p, false)["u2"].undoes, 2);
+        let p = thread(|all| all["checkpoints"][5]["files"] = json!([]));
+        assert_eq!(id(&p.checkpoints[5]), "c3");
+        assert!(turns(&p, false).iter().all(|(.., files)| *files));
+        let p = thread(|all| {
+            for one in all["checkpoints"].as_array_mut().unwrap() {
+                one["files"] = json!([]);
+            }
+            all["checkpoints"][3]["files"] = json!([{ "path": "a" }]);
+        });
+        assert_eq!(id(&p.checkpoints[3]), "c2");
+        let files = |item: &str| points(&p, false)[item].files;
+        assert!(files("u1") && files("u2") && !files("u3"));
 
         // En la carpeta del proyecto no se tocan los archivos.
         let p = thread(|all| all["thread"]["worktreePath"] = Value::Null);

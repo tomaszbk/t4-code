@@ -11,6 +11,7 @@ mod tunnel;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::Duration;
 
 pub use read::asks as read_asks;
@@ -384,14 +385,7 @@ impl Eco {
             T3,
             "code",
         ];
-        let text = self.run(&args, FAR + FAR)?;
-        let odd = || "T3 Code there answered something unexpected.".to_owned();
-        let (first, rest) = text.trim_start().split_once('\n').ok_or_else(odd)?;
-        let code: serde_json::Value = serde_json::from_str(rest).map_err(|_| odd())?;
-        Ok(Remote {
-            port: read::port(first).ok_or_else(odd)?,
-            code: code["credential"].as_str().ok_or_else(odd)?.to_owned(),
-        })
+        entry(&self.run(&args, FAR + FAR)?)
     }
 
     /// Cómo se nombra acá a la que tiene esta clave. Se le puede cambiar el nombre en Eco.
@@ -424,6 +418,31 @@ impl Eco {
         ];
         read::port(self.run(&args, FAR).ok()?.trim())
     }
+}
+
+/// Lo mismo, del T3 de esta computadora. Para esto no hace falta Eco. `home`: la de la persona, si es
+/// otra.
+pub fn t3_here(home: Option<&Path>) -> Result<Remote, String> {
+    let mut sh = Command::new("/bin/sh");
+    sh.args(["-c", T3, "sh", "code"]);
+    if let Some(home) = home {
+        sh.env("HOME", home).env_remove("T3CODE_HOME");
+    }
+    let found = run::launch(sh, None).and_then(|a| a.wait_for(FAR + FAR));
+    found
+        .and_then(|text| entry(&text))
+        .map_err(|why| why.replace(" there", " on this computer"))
+}
+
+/// Lo que contesta [`T3`] cuando se le pide un código.
+fn entry(text: &str) -> Result<Remote, String> {
+    let odd = || "T3 Code there answered something unexpected.".to_owned();
+    let (first, rest) = text.trim_start().split_once('\n').ok_or_else(odd)?;
+    let code: serde_json::Value = serde_json::from_str(rest).map_err(|_| odd())?;
+    Ok(Remote {
+        port: read::port(first).ok_or_else(odd)?,
+        code: code["credential"].as_str().ok_or_else(odd)?.to_owned(),
+    })
 }
 
 /// Un código de Eco, por si se pegó uno donde también va el de T3.

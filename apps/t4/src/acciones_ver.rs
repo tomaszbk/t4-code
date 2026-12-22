@@ -120,7 +120,7 @@ pub fn editar(s: &App, p: &Pal, sesion: &str, id: &str) -> Option<El> {
         .child(icon(&i::LAPIZ, DIBUJO).color(p.icon_muted));
     let id = id.to_owned();
     Some(match puede {
-        true => b.on_press(move |s: &mut App, _: &mut Tx| s.editar_desde(&id)),
+        true => b.on_press(move |s: &mut App, tx: &mut Tx| s.editar_desde(&id, tx)),
         false => b.disabled(true).opacity(0.5),
     })
 }
@@ -219,26 +219,36 @@ pub fn volver(s: &App) -> Option<El> {
     let t = s.tema();
     let c = &t.c;
     let alto = |b: El| b.h(32.0).px(12.0);
-    let archivos = row()
-        .key("volver-archivos")
-        .role("button")
-        .label("Revert files too")
-        .h(32.0)
-        .px(12.0)
-        .radius(8.0)
-        .center()
-        .border(1.0, c.input)
-        .child(
-            text("Revert files too")
-                .font(sm(500.0))
-                .color(c.error_foreground),
-        );
-    let archivos = match v.a.files {
-        true => archivos
+    let archivos = v.a.files.then(|| {
+        row()
+            .key("volver-archivos")
+            .role("button")
+            .label("Revert files too")
+            .h(32.0)
+            .px(12.0)
+            .radius(8.0)
+            .center()
+            .border(1.0, c.input)
+            .child(
+                text("Revert files too")
+                    .font(sm(500.0))
+                    .color(c.error_foreground),
+            )
             .cursor(Cursor::Pointer)
             .hover_fill(c.error.alpha(0.08))
-            .on_press(|s: &mut App, tx: &mut Tx| s.volver(true, tx)),
-        false => archivos.disabled(true).opacity(0.64),
+            .on_press(|s: &mut App, tx: &mut Tx| s.volver(true, tx))
+    });
+    let (explica, acepta) = match v.a.files {
+        true => (
+            "Rewind chat to before this message. Your prompt and attachments return to the \
+             composer. “Revert files too” also undoes your own edits.",
+            "Revert and keep changes",
+        ),
+        false => (
+            "Rewind chat to before this message. It and the later messages leave the chat. Your \
+             prompt and attachments return to the composer.",
+            "Edit from here",
+        ),
     };
     let dice = col()
         .w_full()
@@ -251,19 +261,14 @@ pub fn volver(s: &App) -> Option<El> {
                 .color(c.foreground),
         )
         .child(
-            text(
-                "Rewind chat to before this message. Your prompt and attachments return to the \
-                 composer. “Revert files too” also undoes your own edits.",
-            )
-            .font(sm(400.0))
-            .color(c.muted_foreground)
-            .wrap()
-            .w_full(),
+            text(explica)
+                .font(sm(400.0))
+                .color(c.muted_foreground)
+                .wrap()
+                .w_full(),
         );
     let no = boton_texto("volver-no", "Cancel", false, t, |s, tx| s.cerrar_volver(tx));
-    let si = boton_texto("volver-si", "Revert and keep changes", true, t, |s, tx| {
-        s.volver(false, tx)
-    });
+    let si = boton_texto("volver-si", acepta, true, t, |s, tx| s.volver(false, tx));
     let pie = row()
         .w_full()
         .px(24.0)
@@ -272,7 +277,7 @@ pub fn volver(s: &App) -> Option<El> {
         .fill(c.foreground.alpha(0.03))
         .child(spacer())
         .child(alto(no))
-        .child(archivos)
+        .children(archivos)
         .child(alto(si));
     let hoja = col()
         .key("volver")

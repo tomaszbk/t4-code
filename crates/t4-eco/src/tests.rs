@@ -141,6 +141,10 @@ fn el_tunel_llega_se_recompone_y_no_queda_abierto() {
     let found = b.eco.t3("studio").unwrap();
     assert_eq!((found.port, &*found.code), (first, "ABC"));
     assert!(!format!("{found:?}").contains("ABC"));
+    let near = crate::t3_here(Some(&a.home)).unwrap();
+    assert_eq!((near.port, &*near.code), (first, "ABC"));
+    let why = crate::t3_here(Some(&b.home)).unwrap_err();
+    assert_eq!(why, "T3 Code is not open on this computer.");
 
     let key = only(&b).key.unwrap();
     let tunnel = Tunnel::open(&b.eco, &key).unwrap();

@@ -19,6 +19,7 @@ use crate::app::App;
 use crate::archivos;
 use crate::barra::{abrir_url, boton, enlaces, insignia};
 use crate::barra_acciones_ver::campo_de_nombre;
+use crate::devices_ver::boton_texto;
 use crate::formato::{hora, una_linea};
 use crate::iconos as i;
 use crate::panel::boton_panel;
@@ -519,6 +520,33 @@ fn cartel(
         .children(mas)
 }
 
+/// La primera vez: el T3 de esta computadora con un clic, u otro con un código.
+fn conectarse(s: &App, t: &Tema) -> El {
+    let dice = match s.devices.entrando {
+        true => "Connecting…",
+        false => "Connect this computer",
+    };
+    let esta = boton_texto("conectar-esta", dice, true, t, |s, _| s.conectar_esta());
+    let otra = boton_texto("conectar-otra", "Add another device", false, t, |s, tx| {
+        s.abrir_devices(true, tx);
+        s.abrir_dialogo(tx);
+    });
+    let falla = s.devices.falla.as_ref().map(|por| {
+        text(por.clone())
+            .key("conectar-falla")
+            .role("alert")
+            .font(sm(400.0))
+            .color(t.c.error_foreground)
+            .max_w(420.0)
+    });
+    col()
+        .mt(10.0)
+        .gap(10.0)
+        .items_center()
+        .child(row().key("conectar").gap(8.0).child(esta).child(otra))
+        .children(falla)
+}
+
 fn reintentar(t: &Tema) -> El {
     row()
         .key("reintentar")
@@ -605,7 +633,9 @@ pub fn ver(s: &App, luces: f32) -> El {
         .child(encabezado(s, fila.map(|r| &**r), luces));
     let Some(a) = s.abierto() else {
         let (dibujo, titulo, detalle) = s.sin_hilo();
-        return marco.child(cartel("sin-hilo", dibujo, titulo, &detalle, None, t));
+        let nadie = s.servidores.is_empty() && s.almacen.is_some();
+        let mas = nadie.then(|| conectarse(s, t));
+        return marco.child(cartel("sin-hilo", dibujo, titulo, &detalle, mas, t));
     };
     let columna = s.columna();
     let ancho = columna.ancho;

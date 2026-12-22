@@ -232,6 +232,7 @@ fn redondo_de(
 fn boton_principal(s: &App, traba: Option<&Traba>, t: &Tema) -> El {
     let c = &t.c;
     let Some(key) = &s.activo else { return el() };
+    let traba = traba.filter(|t| **t != Traba::Volviendo);
     let que = s.comp.boton(key, s.reloj, false);
     let escrito = s.escrito().para_mandar();
     let apagado = |b: El| {

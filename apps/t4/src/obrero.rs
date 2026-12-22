@@ -140,7 +140,7 @@ pub struct Volver {
     pub a: Rewind,
     /// También los archivos.
     pub archivos: bool,
-    pub pedido: Pedido,
+    pub adjuntos: Vec<Attachment>,
     /// Dónde dejar sus adjuntos, que el servidor borra al volver.
     pub carpeta: PathBuf,
 }
@@ -214,10 +214,11 @@ pub enum Vuelta {
         cual: (String, String),
         como: Result<(), Failure>,
     },
+    /// Los archivos del pedido que se edita. Llegan antes de que termine de volver.
+    Recuperados(ThreadKey, Vec<Adjunto>),
     Volvio {
         key: ThreadKey,
-        pedido: Pedido,
-        como: Result<Vec<Adjunto>, Failure>,
+        como: Result<(), Failure>,
     },
     Permiso(Arc<str>, Result<bool, Failure>),
     Vedados {
@@ -370,17 +371,16 @@ impl Puesto {
                     key,
                     a,
                     archivos,
-                    pedido,
+                    adjuntos,
                     carpeta,
                 } = *v;
-                let como = adjuntos::recuperar(s, &pedido.adjuntos, &carpeta).and_then(|copias| {
-                    let hecho = s.rewind(&key.thread, &a, archivos);
-                    if hecho.is_err() {
-                        copias.iter().for_each(Adjunto::borrar_copia);
+                let como = adjuntos::recuperar(s, &adjuntos, &carpeta).and_then(|copias| {
+                    if !copias.is_empty() {
+                        self.dejar(Vuelta::Recuperados(key.clone(), copias));
                     }
-                    hecho.map(|()| copias)
+                    s.rewind(&key.thread, &a, archivos)
                 });
-                Vuelta::Volvio { key, pedido, como }
+                Vuelta::Volvio { key, como }
             }
             Tarea::Permiso(entorno) => Vuelta::Permiso(entorno, s.can_operate()),
             Tarea::Vedados {

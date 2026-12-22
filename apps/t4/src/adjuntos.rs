@@ -549,6 +549,7 @@ impl Compositor {
         let claves: Vec<ThreadKey> = self
             .hilos
             .iter()
+            .filter(|(_, e)| e.volviendo.is_none())
             .filter(|(_, e)| e.envios.iter().any(|x| x.salida.is_some()))
             .map(|(k, _)| k.clone())
             .collect();

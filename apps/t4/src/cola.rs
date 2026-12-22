@@ -194,13 +194,18 @@ fn fila(s: &App, i_: usize, q: &Queued, total: usize, opera: bool, t: &Tema) -> 
 }
 
 /// Uno que salió de acá y el hilo todavía no muestra.
-fn saliendo(e: &Envio, empieza: bool, t: &Tema) -> El {
+fn saliendo(e: &Envio, empieza: bool, volviendo: bool, t: &Tema) -> El {
     let c = &t.c;
     let (dibujo, dice, tinta) = match e.paso {
         Paso::Duda(_) => (
             &i::SIN_CONEXION,
             "Not confirmed yet. It will be checked when the connection is back, and never sent twice.",
             c.warning_foreground,
+        ),
+        _ if volviendo => (
+            &i::RELOJ,
+            "Sends when the rewind finishes",
+            c.muted_foreground,
         ),
         _ if e.subiendo() => (&i::ADJUNTAR, "Uploading attachments", c.muted_foreground),
         _ if empieza => (&i::RELOJ, "Starting the thread", c.muted_foreground),
@@ -242,7 +247,10 @@ pub fn ver(s: &App, key: &ThreadKey, opera: bool, t: &Tema) -> Option<El> {
     let mut filas: Vec<El> = s
         .comp
         .a_la_vista(key, s.reloj)
-        .map(|e| saliendo(e, s.borrador().is_some(), t))
+        .map(|e| {
+            let volviendo = e.salida.is_some() && s.escrito().volviendo.is_some();
+            saliendo(e, s.borrador().is_some(), volviendo, t)
+        })
         .collect();
     let larga = cola.len() > A_LA_VISTA;
     let cuantas = match larga && !s.comp.cola_entera {
