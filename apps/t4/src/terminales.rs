@@ -9,15 +9,16 @@
 //! `terminales_ver.rs`.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use opencode_feature_terminal_surface as superficie;
 use rune::{Ime, Key, KeyEvent, PhysicalKeyCode, Tx};
 use rune_knobs::Knobs;
 use superficie::grid::SCREEN_KEY;
 use superficie::{TerminalKeyIntercept, TerminalPane, TerminalSurfaceHost};
-use t3_actions::terminal::{Input, Known, Output, Place, Terminal, label, next_id};
+use t3_actions::terminal::{Input, Known, Output, Place, Terminal, Terminals, label, next_id};
 use t3_actions::{Feed, Server};
 use t3_state::sidebar::ThreadKey;
 use terminal::{StreamOut, TerminalConfig};
@@ -34,6 +35,8 @@ pub const TAMANO: f32 = 13.0;
 const RESTO: f32 = 52.0 + 130.0;
 /// La respuesta segura al cerrar una.
 pub const NO: &str = "cerrar-terminal-no";
+/// Lo que puede tardar el servidor en darse cuenta de que en una terminal corre algo.
+const ENTERARSE: Duration = Duration::from_secs(4);
 /// Cuántos hilos se recuerdan con el cajón abierto.
 const RECORDADOS: usize = 200;
 
@@ -45,6 +48,8 @@ pub struct Cajon {
     pub activa: Option<String>,
     /// Las que el servidor ya nombró. Si deja de nombrar una, la cerraron.
     vistas: HashSet<String>,
+    /// En qué arranque del servidor se vieron.
+    arranque: String,
     /// Se está pidiendo que terminen: el servidor las nombra hasta que lo hace.
     cerrando: HashSet<String>,
 }
@@ -72,8 +77,13 @@ impl Cajon {
     }
 
     /// Lo que hay en el servidor. Las recién pedidas todavía no están ahí.
-    fn poner_al_dia(&mut self, hay: &[&Known]) -> bool {
+    fn poner_al_dia(&mut self, arranque: &str, hay: &[&Known]) -> bool {
         let antes = (self.ids.clone(), self.activa.clone(), self.abierto);
+        // Si el servidor se reinició, las que faltan no las cerró nadie: se vuelven a abrir.
+        if self.arranque != arranque {
+            arranque.clone_into(&mut self.arranque);
+            self.vistas.clear();
+        }
         let nombra = |id: &str| hay.iter().any(|k| k.id == id);
         for ida in self.ids.clone() {
             if self.vistas.contains(&ida) && !nombra(&ida) {
@@ -127,8 +137,10 @@ pub struct Terminales {
     listas: HashSet<String>,
     /// Los comandos que esperan a que la suya abra.
     por_correr: Vec<(String, String)>,
+    /// Cuándo se apretó Enter en cada una por última vez: puede estar ocupada y no saberse.
+    entro: Arc<Mutex<HashMap<String, Instant>>>,
     /// Las que hay en cada servidor.
-    conocidas: HashMap<Arc<str>, Feed<Vec<Known>>>,
+    conocidas: HashMap<Arc<str>, Feed<Terminals>>,
     /// Los hilos que quedaron con el cajón abierto la vez pasada, como `servidor/hilo`.
     recordados: Vec<String>,
     avisos: (Sender<Aviso>, Receiver<Aviso>),
@@ -145,6 +157,7 @@ impl Default for Terminales {
             abiertas: HashMap::new(),
             listas: HashSet::new(),
             por_correr: Vec::new(),
+            entro: Arc::default(),
             conocidas: HashMap::new(),
             recordados: Vec::new(),
             avisos: channel(),
@@ -221,6 +234,14 @@ pub fn letra() -> Knobs {
     k
 }
 
+impl Terminales {
+    fn anotar_enter(&self, ficha: &str) {
+        let mut entro = self.entro.lock().unwrap_or_else(PoisonError::into_inner);
+        entro.retain(|_, t| t.elapsed() < ENTERARSE);
+        entro.insert(ficha.to_owned(), Instant::now());
+    }
+}
+
 impl App {
     /// El hilo abierto, si puede tener terminales.
     pub fn hilo_con_terminal(&self) -> Option<&ThreadKey> {
@@ -237,10 +258,18 @@ impl App {
         Some((key, c))
     }
 
+    /// Lo que ocupa el cajón debajo del chat.
+    pub fn alto_del_cajon(&self) -> f32 {
+        match self.cajon_abierto() {
+            Some(_) => alto_en(self.term.alto, self.alto.get()),
+            None => 0.0,
+        }
+    }
+
     /// La ficha de la que se está viendo.
     pub fn terminal_a_la_vista(&self) -> Option<String> {
         // Con el panel derecho entero el chat no se dibuja.
-        if self.panel_abierto() && self.panel.entero {
+        if self.panel_abierto() && self.panel_entero() {
             return None;
         }
         let (key, c) = self.cajon_abierto()?;
@@ -257,13 +286,20 @@ impl App {
     fn conocidas_de(&self, key: &ThreadKey) -> Vec<Known> {
         let feed = self.term.conocidas.get(&key.environment);
         let todas = feed.and_then(Feed::get);
-        let suyas = todas.iter().flat_map(|t| t.iter());
+        let suyas = todas.iter().flat_map(|t| &t.all);
         suyas.filter(|k| k.thread == *key.thread).cloned().collect()
     }
 
-    #[cfg(test)]
+    /// Corre algo adentro, o recién se le mandó algo.
     pub fn ocupada(&self, key: &ThreadKey, id: &str) -> bool {
-        self.conocidas_de(key).iter().any(|k| k.id == id && k.busy)
+        let entro = self
+            .term
+            .entro
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let recien = entro.get(&ficha(&(key.clone(), id.to_owned())));
+        recien.is_some_and(|t| t.elapsed() < ENTERARSE)
+            || self.conocidas_de(key).iter().any(|k| k.id == id && k.busy)
     }
 
     fn cajon_mut(&mut self) -> Option<&mut Cajon> {
@@ -272,6 +308,7 @@ impl App {
     }
 
     fn enfocar_terminal(&mut self, tx: &mut Tx) {
+        self.descubrir_chat();
         self.term.escribe_en_otro = false;
         tx.focus_when_shown(SCREEN_KEY, false);
         self.anotar(tx);
@@ -284,8 +321,9 @@ impl App {
             return;
         };
         let hay = self.conocidas_de(&key);
+        let tapada = self.panel_abierto() && self.panel_entero();
         let c = self.term.cajones.entry(key).or_default();
-        if c.abierto {
+        if c.abierto && !tapada {
             c.abierto = false;
             tx.focus(ESCRIBIR, false);
             self.anotar(tx);
@@ -323,17 +361,18 @@ impl App {
         let Some(key) = self.hilo_con_terminal().cloned() else {
             return;
         };
-        let hay = self.conocidas_de(&key);
-        let c = self.term.cajones.entry(key.clone()).or_default();
+        let c = self.term.cajones.get(&key);
         // Las que no se llaman como las de la app las abrió un guion del proyecto.
         let libre = |id: &&String| {
             label(id) != **id
-                && !c.cerrando.contains(*id)
-                && !hay.iter().any(|k| k.id == **id && k.busy)
+                && c.is_some_and(|c| !c.cerrando.contains(*id))
+                && !self.ocupada(&key, id)
         };
-        let vista = c.activa.as_ref().filter(libre);
-        let id = match vista.or_else(|| c.ids.iter().find(libre)).cloned() {
+        let vista = c.and_then(|c| c.activa.as_ref()).filter(libre);
+        let otra = || c?.ids.iter().find(libre);
+        let id = match vista.or_else(otra).cloned() {
             Some(id) => {
+                let c = self.term.cajones.entry(key.clone()).or_default();
                 c.agregar(&id);
                 self.enfocar_terminal(tx);
                 id
@@ -341,6 +380,7 @@ impl App {
             None => self.nueva_terminal(tx).expect("el hilo acepta terminales"),
         };
         let f = ficha(&(key, id));
+        self.term.anotar_enter(&f);
         self.term.por_correr.push((f, format!("{comando}\r")));
         self.correr_lo_pendiente();
     }
@@ -451,7 +491,12 @@ impl App {
             cwd: trabaja.carpeta,
         };
         let (para, teclas) = channel();
+        let (entro, suya) = (self.term.entro.clone(), ficha.clone());
         let sink = Box::new(move |sale: StreamOut<'_>| {
+            if matches!(sale, StreamOut::Input(b) if b.contains(&b'\r')) {
+                let mut entro = entro.lock().unwrap_or_else(PoisonError::into_inner);
+                entro.insert(suya.clone(), Instant::now());
+            }
             let _ = para.send(match sale {
                 StreamOut::Input(b) => Input::Keys(b.to_vec()),
                 StreamOut::Reply(b) => Input::Reply(b.to_vec()),
@@ -582,9 +627,10 @@ impl App {
         let Some(todas) = feed.and_then(Feed::get) else {
             return false;
         };
-        let suyas: Vec<_> = todas.iter().filter(|k| k.thread == *key.thread).collect();
+        let suyas = todas.all.iter().filter(|k| k.thread == *key.thread);
+        let suyas: Vec<_> = suyas.collect();
         let c = self.term.cajones.entry(key.clone()).or_default();
-        let mut cambio = c.poner_al_dia(&suyas);
+        let mut cambio = c.poner_al_dia(&todas.manager, &suyas);
         // Quedó abierto la última vez, y su terminal sigue ahí.
         let k = clave(key);
         if let Some(n) = self.term.recordados.iter().position(|r| *r == k) {
@@ -683,21 +729,26 @@ mod tests {
         let mut c = Cajon::default();
         c.agregar("term-1");
         // Recién pedida: el servidor todavía no la nombra, y no por eso se va.
-        assert!(!c.poner_al_dia(&[]));
+        assert!(!c.poner_al_dia("x", &[]));
         let (a, b) = (hay("term-1"), hay("term-2"));
-        assert!(c.poner_al_dia(&[&b, &a]));
+        assert!(c.poner_al_dia("x", &[&b, &a]));
         assert_eq!(c.ids, ["term-1", "term-2"]);
         assert_eq!(c.activa.as_deref(), Some("term-1"));
         // La cerraron desde otro lado.
-        assert!(c.poner_al_dia(&[&b]));
+        assert!(c.poner_al_dia("x", &[&b]));
         assert_eq!((c.activa.as_deref(), c.abierto), (Some("term-2"), true));
+
+        // El servidor arrancó de nuevo y no tiene ninguna: la que se veía sigue, y se vuelve a abrir.
+        assert!(!c.poner_al_dia("y", &[]));
+        assert_eq!((c.activa.as_deref(), c.abierto), (Some("term-2"), true));
+        assert!(!c.poner_al_dia("y", &[&b]));
 
         // Cerrada acá: mientras el servidor la siga nombrando no vuelve.
         c.quitar("term-2");
         c.cerrando.insert("term-2".into());
         assert!(!c.abierto);
-        assert!(!c.poner_al_dia(&[&b]));
-        assert!(!c.poner_al_dia(&[]));
+        assert!(!c.poner_al_dia("y", &[&b]));
+        assert!(!c.poner_al_dia("y", &[]));
         assert!(c.cerrando.is_empty() && c.ids.is_empty());
     }
 

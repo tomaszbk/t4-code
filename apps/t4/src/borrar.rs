@@ -161,6 +161,8 @@ pub fn confirmacion(
         .focusable(true)
         .press_on_return()
         .autofocus()
+        .focus_ring(2.0, -3.0, c.primary)
+        .focus_ring_always()
         .h(32.0)
         .px(12.0)
         .fill(Color::WHITE.alpha(if t.oscuro { 0.035 } else { 1.0 }));
@@ -170,6 +172,8 @@ pub fn confirmacion(
         .label("Confirm")
         .focusable(true)
         .press_on_return()
+        .focus_ring(2.0, -3.0, c.primary)
+        .focus_ring_always()
         .h(32.0)
         .px(12.0)
         .center()

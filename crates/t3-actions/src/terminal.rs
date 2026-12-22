@@ -5,8 +5,8 @@
 //! (MIT): `packages/contracts/src/terminal.ts`, `packages/client-runtime/src/state/terminal.ts`,
 //! `packages/shared/src/terminalLabels.ts` y `apps/web/src/components/terminal/`.
 
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -72,6 +72,14 @@ pub struct Known {
     pub running: bool,
     /// Hay un programa corriendo adentro.
     pub busy: bool,
+}
+
+/// Todas las que hay.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Terminals {
+    /// Cambia si el servidor arrancó de nuevo: las que faltan se perdieron, no las cerró nadie.
+    pub manager: String,
+    pub all: Vec<Known>,
 }
 
 /// "Terminal 2", o su nombre si no lleva número.
@@ -186,9 +194,15 @@ fn writes(place: &Place, keys: &[u8]) -> Vec<Value> {
 struct Shared {
     /// Con qué cortar lo que se está escuchando. `None` adentro: ya no se escucha más.
     current: Mutex<Option<Option<Canceller>>>,
+    /// El último tamaño, para volver a abrirla igual después de un corte.
+    size: Mutex<Option<(u16, u16)>>,
 }
 
 impl Shared {
+    fn size(&self) -> MutexGuard<'_, Option<(u16, u16)>> {
+        self.size.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn set(&self, canceller: Option<Canceller>) -> bool {
         let mut current = self.current.lock().unwrap_or_else(PoisonError::into_inner);
         match &mut *current {
@@ -221,15 +235,17 @@ impl Terminal {
     ) -> std::io::Result<Terminal> {
         let shared = Arc::new(Shared {
             current: Mutex::new(Some(None)),
+            size: Mutex::new(None),
         });
         let (size_to, size) = channel();
         let (writer, listener) = (link.clone(), shared.clone());
+        let sized = shared.clone();
         let to = place.clone();
         let on = Arc::new(on);
         let failed = on.clone();
         std::thread::Builder::new()
             .name("t3-term-write".into())
-            .spawn(move || send(&writer, &to, &keys, &size_to, &*failed))?;
+            .spawn(move || send(&writer, &to, &keys, &sized, &size_to, &*failed))?;
         std::thread::Builder::new()
             .name("t3-term-read".into())
             .spawn(move || follow(&link, &place, &size, &listener, &*on))?;
@@ -254,6 +270,7 @@ fn send(
     link: &Link,
     place: &Place,
     keys: &Receiver<Input>,
+    shared: &Shared,
     first: &Sender<(u16, u16)>,
     failed: &dyn Fn(Output),
 ) {
@@ -273,6 +290,9 @@ fn send(
             }
         }
         for input in std::iter::once(input).chain(next) {
+            if let Input::Size(cols, rows) = input {
+                *shared.size() = Some((cols, rows));
+            }
             let sent = match input {
                 Input::Size(cols, rows) if !told => {
                     told = true;
@@ -332,10 +352,8 @@ fn follow(
         input["worktreePath"] = (&**copy).into();
         input["env"]["T3CODE_WORKTREE_PATH"] = (&**copy).into();
     }
-    match size.recv_timeout(SIZE) {
-        Ok((cols, rows)) => (input["cols"], input["rows"]) = (cols.into(), rows.into()),
-        Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => {}
-    }
+    // Sin tamaño también se abre, con el que elija el servidor.
+    let _ = size.recv_timeout(SIZE);
     let mut retries = 0;
     loop {
         let client = link.client_within(Duration::from_secs(5));
@@ -343,6 +361,9 @@ fn follow(
             return;
         }
         let Some(client) = client else { continue };
+        if let Some((cols, rows)) = *shared.size() {
+            (input["cols"], input["rows"]) = (cols.into(), rows.into());
+        }
         let subscription = client.subscribe("terminal.attach", &input);
         if !shared.set(Some(subscription.canceller())) {
             return;
@@ -385,10 +406,15 @@ fn apply(all: &mut Value, event: &Value) -> bool {
     let same =
         |a: &Value, b: &Value| a["threadId"] == b["threadId"] && a["terminalId"] == b["terminalId"];
     if str_of(event, "type") == "snapshot" {
-        *all = event["terminals"].clone();
+        // Sin nombre no se sabe si es el de antes: cuenta como otro.
+        let manager = match event["managerId"].as_str() {
+            Some(id) => id.to_owned(),
+            None => format!("{}+", str_of(all, "manager")),
+        };
+        *all = json!({ "manager": manager, "terminals": event["terminals"] });
         return true;
     }
-    let Some(list) = all.as_array_mut() else {
+    let Some(list) = all["terminals"].as_array_mut() else {
         return false;
     };
     match str_of(event, "type") {
@@ -409,8 +435,8 @@ fn apply(all: &mut Value, event: &Value) -> bool {
     }
 }
 
-fn known(all: &Value) -> Vec<Known> {
-    let list = all.as_array().into_iter().flatten();
+fn known(all: &Value) -> Terminals {
+    let list = all["terminals"].as_array().into_iter().flatten();
     let one = |t: &Value| Known {
         thread: str_of(t, "threadId").to_owned(),
         id: str_of(t, "terminalId").to_owned(),
@@ -419,7 +445,10 @@ fn known(all: &Value) -> Vec<Known> {
         running: matches!(str_of(t, "status"), "starting" | "running"),
         busy: flag(t, "hasRunningSubprocess"),
     };
-    list.map(one).collect()
+    Terminals {
+        manager: str_of(all, "manager").to_owned(),
+        all: list.map(one).collect(),
+    }
 }
 
 impl Server {
@@ -427,7 +456,7 @@ impl Server {
     pub fn watch_terminals(
         &self,
         wake: impl Fn() + Send + Sync + 'static,
-    ) -> std::io::Result<Feed<Vec<Known>>> {
+    ) -> std::io::Result<Feed<Terminals>> {
         let source = Source {
             method: "subscribeTerminalMetadata",
             input: json!({}),
@@ -542,12 +571,24 @@ mod tests {
             &mut all,
             &json!({ "type": "upsert", "terminal": one("a", "vim") })
         ));
-        let labels: Vec<_> = known(&all).into_iter().map(|t| t.label).collect();
+        let labels: Vec<_> = known(&all).all.into_iter().map(|t| t.label).collect();
         assert_eq!(labels, ["vim", "zsh"]);
         assert!(apply(
             &mut all,
             &json!({ "type": "remove", "threadId": "h", "terminalId": "a" })
         ));
-        assert_eq!(known(&all).len(), 1);
+        assert_eq!(known(&all).all.len(), 1);
+        // Otro arranque del servidor se distingue de una lista nueva del mismo.
+        let mut manager = |id: Value| {
+            apply(
+                &mut all,
+                &json!({ "type": "snapshot", "managerId": id, "terminals": [] }),
+            );
+            known(&all).manager
+        };
+        let first = manager("x".into());
+        assert_eq!(manager("x".into()), first);
+        assert_ne!(manager("y".into()), first);
+        assert_ne!(manager(Value::Null), manager(Value::Null));
     }
 }

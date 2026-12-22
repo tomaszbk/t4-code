@@ -244,9 +244,10 @@ impl App {
         ventana - barra - panel
     }
 
-    /// Debajo del encabezado.
+    /// Entre el encabezado y la terminal.
     fn cabe_ficha(&self) -> bool {
-        cabe(self.ancho_chat(), self.alto.get() - 52.0)
+        let alto = self.alto.get() - 52.0 - self.alto_del_cajon();
+        cabe(self.ancho_chat(), alto)
     }
 
     /// El panel se ve al costado del hilo.

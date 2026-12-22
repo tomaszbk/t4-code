@@ -25,6 +25,8 @@ pub const ANCHO: f32 = 540.0;
 const MINIMO: f32 = 360.0;
 /// Lo que se le deja siempre al chat, si entra.
 const CHAT: f32 = 360.0;
+/// Con menos que esto el chat y la terminal no se pueden usar.
+const CHAT_ANGOSTO: f32 = 300.0;
 
 /// Lo que puede haber en una pestaña del panel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -109,6 +111,11 @@ impl Panel {
     }
 }
 
+/// Al lado del panel queda lugar para usar el chat. Si no, el panel va en su lugar.
+fn entra_al_lado(resto: f32) -> bool {
+    resto >= MINIMO + CHAT_ANGOSTO
+}
+
 fn tope(ventana: f32, resto: f32) -> f32 {
     (ventana * 0.7).min(resto - CHAT).max(MINIMO)
 }
@@ -124,6 +131,29 @@ impl App {
 
     pub fn panel_abierto(&self) -> bool {
         self.del_hilo().is_some_and(|h| h.abierto)
+    }
+
+    /// El panel ocupa también el lugar del chat: porque se pidió, o porque los dos no entran.
+    pub fn panel_entero(&self) -> bool {
+        self.panel.entero || !self.panel_al_lado()
+    }
+
+    /// Deja ver el chat: achica el panel, o lo cierra si los dos no entran.
+    pub fn descubrir_chat(&mut self) {
+        self.panel.entero = false;
+        if self.panel_entero()
+            && let Some(h) = self.del_hilo_mut()
+        {
+            h.abierto = false;
+        }
+    }
+
+    fn panel_al_lado(&self) -> bool {
+        let barra = match self.barra.oculta {
+            true => 0.0,
+            false => self.barra.ancho,
+        };
+        entra_al_lado(self.ancho.get() - barra)
     }
 
     /// Lo que se está viendo en el panel, si está abierto.
@@ -238,7 +268,7 @@ pub fn atajo(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let abierto = s.panel_abierto();
     match (letra, ev.mods.alt, ev.mods.shift) {
         ('b', true, false) => s.abrir_panel(!abierto, tx),
-        ('e', true, false) if abierto => s.panel.entero = !s.panel.entero,
+        ('e', true, false) if abierto && s.panel_al_lado() => s.panel.entero = !s.panel.entero,
         ('j', false, true) => s.alternar_navegador(tx),
         // T3 no tiene esta pestaña; el atajo es de T4.
         ('g', true, false) => s.alternar_ramas(tx),
@@ -334,7 +364,7 @@ fn lengueta(s: &App, c: Contenido, activa: bool) -> El {
 
 fn tira(s: &App, h: &DelHilo, luces: f32) -> El {
     let t = s.tema();
-    let entero = s.panel.entero;
+    let entero = s.panel_entero();
     row()
         .key("tira-panel")
         .role("tablist")
@@ -359,7 +389,8 @@ fn tira(s: &App, h: &DelHilo, luces: f32) -> El {
                 .on_press(|s: &mut App, _: &mut Tx| s.panel.menu = !s.panel.menu),
         )
         .child(spacer())
-        .child(
+        // Sin lugar para los dos no hay qué achicar.
+        .children(s.panel_al_lado().then(|| {
             boton(
                 "panel-entero",
                 if entero { &i::ACHICAR } else { &i::AGRANDAR },
@@ -370,8 +401,8 @@ fn tira(s: &App, h: &DelHilo, luces: f32) -> El {
                 },
                 t,
             )
-            .on_press(|s: &mut App, _: &mut Tx| s.panel.entero = !s.panel.entero),
-        )
+            .on_press(|s: &mut App, _: &mut Tx| s.panel.entero = !s.panel.entero)
+        }))
         .children(crate::terminales_ver::boton_terminal(s, t))
         .child(boton_panel(s, t))
 }
@@ -471,7 +502,7 @@ pub fn flotantes(s: &App) -> Vec<El> {
 pub fn ver(s: &App, cx: &mut Cx<App>, luces: f32) -> Option<El> {
     let h = s.del_hilo().filter(|h| h.abierto)?;
     let t = s.tema();
-    let entero = s.panel.entero;
+    let entero = s.panel_entero();
     let barra = if s.barra.oculta { 0.0 } else { s.barra.ancho };
     let ventana = cx.window_width();
     let ancho = s.panel.ancho_en(ventana, ventana - barra);
@@ -539,6 +570,7 @@ mod tests {
         assert_eq!(p.ancho_en(1600.0, 1344.0), 540.0);
         assert_eq!(p.ancho_en(1100.0, 844.0), 484.0);
         assert_eq!(p.ancho_en(720.0, 464.0), 360.0, "nunca menos del mínimo");
+        assert!(entra_al_lado(844.0) && !entra_al_lado(464.0));
         assert_eq!(Panel::nuevo(Some(2000.0)).ancho_en(1000.0, 1000.0), 640.0);
         assert_eq!(Panel::nuevo(Some(f32::NAN)).ancho, ANCHO);
     }

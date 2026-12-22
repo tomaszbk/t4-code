@@ -76,6 +76,125 @@ fn el_cajon_se_abre_se_agrandan_y_se_cierran_preguntando() {
     assert_eq!(foco(&mut rt).as_deref(), Some(ESCRIBIR));
 }
 
+#[test]
+fn lo_que_se_abre_no_se_tapa_entre_si() {
+    let mut rt = abierta(hilo(&[]));
+    let medida = |rt: &mut Banco, ancho: f32, alto: f32| {
+        rt.resize((ancho, alto), 1.0).unwrap();
+        cuadros(rt, 4);
+    };
+    medida(&mut rt, 1280.0, 820.0);
+    con(&mut rt, Key::Command('j'), CMD);
+    cuadros(&mut rt, 2);
+    assert!(rt.state().ficha_al_costado());
+    // Los detalles no caen sobre la terminal: con poco alto se abren encima, si se piden.
+    medida(&mut rt, 1280.0, 480.0);
+    assert!(hay(&rt, "terminal-cajon") && !rt.state().ficha_al_costado());
+    con(&mut rt, Key::Command('j'), CMD);
+    cuadros(&mut rt, 2);
+    assert!(rt.state().ficha_al_costado());
+
+    // En una ventana angosta el panel va en lugar del chat, y pedir la terminal lo vuelve a mostrar.
+    medida(&mut rt, 700.0, 600.0);
+    rt.update(|s, tx| s.abrir_panel(true, tx));
+    cuadros(&mut rt, 2);
+    assert!(hay(&rt, "panel-derecho") && !hay(&rt, "chat") && !hay(&rt, "panel-entero"));
+    con(&mut rt, Key::Command('j'), CMD);
+    cuadros(&mut rt, 2);
+    assert!(hay(&rt, "chat") && hay(&rt, "terminal-cajon") && !hay(&rt, "panel-derecho"));
+    // Con la terminal ya abierta detrás del panel, la muestra en vez de cerrarla.
+    rt.update(|s, tx| s.abrir_panel(true, tx));
+    cuadros(&mut rt, 2);
+    con(&mut rt, Key::Command('j'), CMD);
+    cuadros(&mut rt, 2);
+    assert!(hay(&rt, "terminal-cajon"));
+    medida(&mut rt, 1280.0, 820.0);
+    rt.update(|s, tx| s.abrir_panel(true, tx));
+    cuadros(&mut rt, 2);
+    assert!(hay(&rt, "chat") && hay(&rt, "panel-derecho") && hay(&rt, "panel-entero"));
+}
+
+#[test]
+fn lo_que_recien_empezo_no_recibe_otro_comando() {
+    let mut rt = abierta(hilo(&[]));
+    for _ in 0..2 {
+        rt.update(|s, tx| s.correr_en_terminal("sleep 60", tx));
+        cuadros(&mut rt, 2);
+    }
+    assert_eq!(ids(&rt), ["term-1", "term-2"]);
+}
+
+fn pantalla(rt: &Banco) -> Option<String> {
+    let pane = &rt.state().term.superficie;
+    let ficha = rt.state().terminal_a_la_vista()?;
+    let mut todas = pane.workspaces.values().flat_map(|w| &w.tabs);
+    let t = todas.find(|t| t.id == ficha)?;
+    let filas = &t.session.snapshot().screen_rows;
+    let dice: Vec<_> = filas.iter().map(|f| f.text.trim_end().to_owned()).collect();
+    Some(dice.join("\n"))
+}
+
+fn dice(rt: &Banco, que: &str) -> bool {
+    pantalla(rt).is_some_and(|p| p.lines().any(|l| l == que))
+}
+
+fn escribir(rt: &mut Banco, que: &str) {
+    for c in que.chars() {
+        tecla(rt, Key::Text(c.to_string()));
+    }
+    tecla(rt, Key::Enter);
+}
+
+/// El servidor se corta y vuelve sin ninguna terminal: la que se veía sigue ahí, con otro programa,
+/// y nada de lo que se teclea va a parar al chat. `T4_CORTAR` y `T4_LEVANTAR` son los comandos.
+#[test]
+#[ignore = "corta un servidor de prueba"]
+fn la_terminal_vuelve_despues_de_un_corte() {
+    use crate::pruebas::con_servidor::{abrir, abrir_en, casa, esperar, hilos};
+    let orden = |cual: &str| {
+        let que = std::env::var(cual).unwrap_or_else(|_| panic!("falta {cual}"));
+        let sale = std::process::Command::new("sh").args(["-c", &que]).status();
+        assert!(sale.unwrap().success());
+    };
+    let mut rt = abrir_en(&casa());
+    esperar(&mut rt, "los hilos", |rt| !hilos(rt).is_empty());
+    let key = hilos(&rt)[0].clone();
+    abrir(&mut rt, &key);
+    if !hay(&rt, "terminal-cajon") {
+        con(&mut rt, Key::Command('j'), CMD);
+    }
+    esperar(&mut rt, "la terminal", |rt| {
+        pantalla(rt).is_some_and(|p| !p.trim().is_empty())
+    });
+    let antes = ids(&rt);
+    escribir(&mut rt, "marca=$((40+2)); echo hay-$marca");
+    esperar(&mut rt, "lo que contesta", |rt| dice(rt, "hay-42"));
+
+    orden("T4_CORTAR");
+    for _ in 0..60 {
+        cuadros(&mut rt, 1);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(foco(&mut rt).as_deref(), Some(SCREEN_KEY));
+    escribir(&mut rt, "echo en-el-corte");
+    orden("T4_LEVANTAR");
+    let desde = std::time::Instant::now();
+    // La variable se fue con el programa de antes.
+    while !dice(&rt, "hay-") {
+        assert!(desde.elapsed().as_secs() < 40, "{:?}", pantalla(&rt));
+        escribir(&mut rt, "echo hay-$marca");
+        for _ in 0..50 {
+            cuadros(&mut rt, 1);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(foco(&mut rt).as_deref(), Some(SCREEN_KEY));
+    }
+    assert_eq!(ids(&rt), antes);
+    assert_eq!(crate::pruebas_compositor::escrito(&rt), "");
+    escribir(&mut rt, "exit");
+    esperar(&mut rt, "que se cierre", |rt| ids(rt).len() < antes.len());
+}
+
 /// Contra un servidor de prueba: escribir, cambiar de tamaño, volver a mirarla y que termine.
 #[test]
 #[ignore = "necesita un servidor de prueba"]
@@ -86,22 +205,6 @@ fn una_terminal_en_el_servidor() {
     let key = hilos(&rt)[0].clone();
     abrir(&mut rt, &key);
 
-    let pantalla = |rt: &Banco| {
-        let pane = &rt.state().term.superficie;
-        let ficha = rt.state().terminal_a_la_vista()?;
-        let mut todas = pane.workspaces.values().flat_map(|w| &w.tabs);
-        let t = todas.find(|t| t.id == ficha)?;
-        let filas = &t.session.snapshot().screen_rows;
-        let dice: Vec<_> = filas.iter().map(|f| f.text.trim_end().to_owned()).collect();
-        Some(dice.join("\n"))
-    };
-    let dice = |rt: &Banco, que: &str| pantalla(rt).is_some_and(|p| p.lines().any(|l| l == que));
-    let escribir = |rt: &mut Banco, que: &str| {
-        for c in que.chars() {
-            tecla(rt, Key::Text(c.to_string()));
-        }
-        tecla(rt, Key::Enter);
-    };
     con(&mut rt, Key::Command('j'), CMD);
     esperar(&mut rt, "el teclado", |rt| {
         rt.state().terminal_a_la_vista().is_some()
@@ -133,16 +236,16 @@ fn una_terminal_en_el_servidor() {
     escribir(&mut rt, "echo hola-$((40+2))");
     esperar(&mut rt, "lo que contesta", |rt| dice(rt, "hola-42"));
 
-    // El botón de un bloque de código usa esta, que está libre; con algo corriendo, abre otra.
-    rt.update(|s, tx| s.correr_en_terminal("echo corri-$((1+1)); sleep 60", tx));
-    esperar(&mut rt, "lo que corre", |rt| dice(rt, "corri-2"));
-    assert_eq!(ids(&rt).len(), 1);
+    // El botón de un bloque de código usa esta cuando está libre; con algo corriendo, abre otra.
     let ocupada = |rt: &Banco| {
         let s = rt.state();
         let (key, c) = s.cajon_abierto().unwrap();
         s.ocupada(key, &c.ids[0])
     };
-    esperar(&mut rt, "que se note", &ocupada);
+    esperar(&mut rt, "que se libere", |rt| !ocupada(rt));
+    rt.update(|s, tx| s.correr_en_terminal("echo corri-$((1+1)); sleep 60", tx));
+    esperar(&mut rt, "lo que corre", |rt| dice(rt, "corri-2"));
+    assert_eq!(ids(&rt).len(), 1);
     rt.update(|s, tx| s.correr_en_terminal("echo otra-$((1+2))", tx));
     esperar(&mut rt, "la nueva", |rt| dice(rt, "otra-3"));
     assert_eq!(ids(&rt).len(), 2);

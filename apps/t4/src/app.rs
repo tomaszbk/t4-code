@@ -755,7 +755,7 @@ pub fn ver(s: &App, cx: &mut Cx<App>) -> El {
     }
     let panel = panel::ver(s, cx, luces);
     // Con el panel entero el chat no se ve: no hace falta dibujarlo.
-    if panel.is_none() || !s.panel.entero {
+    if panel.is_none() || !s.panel_entero() {
         l = l.child(crate::chat::ver(s, luces));
     }
     l = l.children(panel);
