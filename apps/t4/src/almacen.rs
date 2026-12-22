@@ -43,6 +43,7 @@ pub struct Interfaz {
     pub hilo: Option<(String, String)>,
 }
 
+#[derive(Clone)]
 pub struct Almacen(PathBuf);
 
 impl Almacen {
@@ -58,7 +59,10 @@ impl Almacen {
     }
 
     pub fn en(raiz: PathBuf) -> io::Result<Self> {
-        fs::DirBuilder::new().recursive(true).mode(0o700).create(&raiz)?;
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&raiz)?;
         Ok(Self(raiz))
     }
 
@@ -148,7 +152,11 @@ mod tests {
         };
         assert!(!format!("{s:?}").contains("secreto"));
         a.guardar_servidor(s.clone()).unwrap();
-        a.guardar_servidor(Servidor { nombre: "Otro".into(), ..s }).unwrap();
+        a.guardar_servidor(Servidor {
+            nombre: "Otro".into(),
+            ..s
+        })
+        .unwrap();
         let todos = a.servidores().unwrap();
         assert_eq!((todos.len(), todos[0].nombre.as_str()), (1, "Otro"));
         let modo = |p: PathBuf| fs::metadata(p).unwrap().permissions().mode() & 0o777;

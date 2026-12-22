@@ -19,18 +19,36 @@ macro_rules! trazo {
     )*};
 }
 
-/// Una figura rellena con el dibujo recortado y, si hace falta, un trazo aparte.
+/// Una figura rellena y, si lo lleva, el dibujo que va encima con el color del fondo. T3 lo recorta
+/// con una máscara, que los íconos de Rune no admiten.
+pub struct Relleno {
+    pub forma: Icon,
+    pub dibujo: Option<Icon>,
+}
+
 macro_rules! relleno {
-    ($($nombre:ident $id:literal $forma:literal $dibujo:literal $aparte:literal)*) => {$(
-        pub static $nombre: Icon = Icon {
-            name: $id,
-            view: 24.0,
-            body: concat!(
-                r#"<mask id="m"><rect width="24" height="24" fill="white"/><path d=""#, $dibujo,
-                r#"" fill="none" stroke="black" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></mask>"#,
-                r#"<g fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><g mask="url(#m)">"#,
-                $forma, "</g>", $aparte, "</g>"
-            ),
+    ($($nombre:ident $id:literal $forma:literal $dibujo:literal)*) => {$(
+        pub static $nombre: Relleno = Relleno {
+            forma: Icon {
+                name: $id,
+                view: 24.0,
+                body: concat!(
+                    r#"<g fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">"#,
+                    $forma, "</g>"
+                ),
+            },
+            dibujo: if $dibujo.is_empty() {
+                None
+            } else {
+                Some(Icon {
+                    name: concat!($id, "-dibujo"),
+                    view: 24.0,
+                    body: concat!(
+                        r#"<path fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" d=""#,
+                        $dibujo, r#""/>"#
+                    ),
+                })
+            },
         };
     )*};
 }
@@ -69,13 +87,13 @@ trazo! {
 }
 
 relleno! {
-    HECHO "circle-check-filled" r#"<circle cx="12" cy="12" r="10"/>"# "m7.5 12 3 3 6-6" ""
-    FALLO "circle-alert-filled" r#"<circle cx="12" cy="12" r="10"/>"# "M12 7v5.5M12 16.5h.01" ""
-    PREGUNTA "circle-help-filled" r#"<circle cx="12" cy="12" r="10"/>"# "M9.1 9a3 3 0 0 1 5.82 1c0 2-2.91 3-2.91 3M12 17h.01" ""
-    PERMISO "shield-alert-filled" r#"<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/>"# "M12 8v4M12 16h.01" ""
-    ACCION "user-alert-filled" r#"<circle cx="10" cy="8" r="4"/><path d="M2 21a8 8 0 0 1 12-6.9V21z"/>"# "M0 0" r#"<path d="M20 13v4.5M20 21h.01" fill="none"/>"#
-    PEDIDO "user-filled" r#"<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0z"/>"# "M0 0" ""
-    DESPERTO "alarm-clock-filled" r#"<circle cx="12" cy="13" r="8"/>"# "M12 9.5V13l2.25 2" r#"<path d="M5 3 2 6m20 0-3-3" fill="none"/>"#
+    HECHO "circle-check-filled" r#"<circle cx="12" cy="12" r="10"/>"# "m7.5 12 3 3 6-6"
+    FALLO "circle-alert-filled" r#"<circle cx="12" cy="12" r="10"/>"# "M12 7v5.5M12 16.5h.01"
+    PREGUNTA "circle-help-filled" r#"<circle cx="12" cy="12" r="10"/>"# "M9.1 9a3 3 0 0 1 5.82 1c0 2-2.91 3-2.91 3M12 17h.01"
+    PERMISO "shield-alert-filled" r#"<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/>"# "M12 8v4M12 16h.01"
+    ACCION "user-alert-filled" r#"<circle cx="10" cy="8" r="4"/><path d="M2 21a8 8 0 0 1 12-6.9V21z"/><path d="M20 13v4.5M20 21h.01" fill="none"/>"# ""
+    PEDIDO "user-filled" r#"<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0z"/>"# ""
+    DESPERTO "alarm-clock-filled" r#"<circle cx="12" cy="13" r="8"/><path d="M5 3 2 6m20 0-3-3" fill="none"/>"# "M12 9.5V13l2.25 2"
 }
 
 /// El ícono del proveedor de un agente. `None` si no se conoce.

@@ -32,14 +32,21 @@ struct Novedad {
 enum Tarea {
     Vieja,
     Item(String),
-    Diff { pedido: String, hasta: u64, archivos: Vec<Archivo> },
+    Diff {
+        pedido: String,
+        hasta: u64,
+        archivos: Vec<Archivo>,
+    },
     Imagen(Adjunto),
 }
 
 enum Respuesta {
     Vieja(bool),
-    Item(String),
-    Diff { pedido: String, archivos: Option<Box<[TurnDiffFile]>> },
+    Item(String, bool),
+    Diff {
+        pedido: String,
+        archivos: Option<Box<[TurnDiffFile]>>,
+    },
     Imagen(Adjunto, Arc<[u8]>),
 }
 
@@ -90,6 +97,7 @@ pub struct Abierto {
     version_cambios: u64,
     /// Lo ya pedido. `RefCell` porque se pide mientras se dibuja.
     pedidos: RefCell<HashSet<String>>,
+    fallidos: HashSet<String>,
     /// Sube con cada respuesta, para que las filas que esperaban se dibujen de nuevo.
     respuestas: u64,
     abiertas: u64,
@@ -104,15 +112,28 @@ impl Drop for Abierto {
 
 impl Abierto {
     /// Empieza a seguir un hilo. No espera nada: lo primero llega por el buzón.
-    pub fn nuevo(key: ThreadKey, link: Link, copias: PathBuf, avisar: Waker) -> std::io::Result<Self> {
+    pub fn nuevo(
+        key: ThreadKey,
+        link: Link,
+        copias: PathBuf,
+        avisar: Waker,
+    ) -> std::io::Result<Self> {
         let (seguir, aviso) = sync_channel(1);
-        let buzon = Arc::new(Buzon { dentro: Mutex::default(), avisar, seguir });
+        let buzon = Arc::new(Buzon {
+            dentro: Mutex::default(),
+            avisar,
+            seguir,
+        });
         let (tareas, cola) = channel();
         let cola = Arc::new(Mutex::new(cola));
         // Dos, para que una imagen pesada no demore el detalle de una fila.
         for _ in 0..2 {
-            let (link, buzon, cola, hilo) =
-                (link.clone(), buzon.clone(), cola.clone(), key.thread.clone());
+            let (link, buzon, cola, hilo) = (
+                link.clone(),
+                buzon.clone(),
+                cola.clone(),
+                key.thread.clone(),
+            );
             std::thread::Builder::new()
                 .name("t4-pedidos".into())
                 .spawn(move || atender(&link, &hilo, &buzon, &cola))?;
@@ -121,11 +142,10 @@ impl Abierto {
         std::thread::Builder::new()
             .name("t4-hilo".into())
             .spawn(move || seguir_hilo(link, &k, &copias, &b, &aviso))?;
-        Ok(Self {
-            buzon,
-            tareas,
-            ..Self::vacio(key)
-        })
+        let mut abierto = Self::vacio(key);
+        abierto.buzon = buzon;
+        abierto.tareas = tareas;
+        Ok(abierto)
     }
 
     /// Un hilo sin red: para pruebas y mediciones, y para mostrar un error al abrir.
@@ -163,6 +183,7 @@ impl Abierto {
             cambios: HashMap::new(),
             version_cambios: 0,
             pedidos: RefCell::default(),
+            fallidos: HashSet::new(),
             respuestas: 0,
             abiertas: 0,
         }
@@ -186,9 +207,9 @@ impl Abierto {
             self.respuestas += 1;
             match r {
                 Respuesta::Vieja(mas) => self.cargando_vieja &= mas,
-                Respuesta::Item(id) => {
-                    self.pedidos.borrow_mut().remove(&id);
-                }
+                // Lo que falló no se pide de nuevo solo: hay que reabrir el hilo.
+                Respuesta::Item(id, false) => _ = self.fallidos.insert(id),
+                Respuesta::Item(id, true) => _ = self.pedidos.get_mut().remove(&id),
                 Respuesta::Diff { pedido, archivos } => {
                     if let Some(c) = self.cambios.get_mut(&pedido) {
                         c.archivos = archivos;
@@ -204,7 +225,12 @@ impl Abierto {
     }
 
     fn recibir(&mut self, n: Novedad) -> bool {
-        let antes = (self.fase, self.error.take(), self.hay_vieja, self.trabajando());
+        let antes = (
+            self.fase,
+            self.error.take(),
+            self.hay_vieja,
+            self.trabajando(),
+        );
         self.fase = n.fase;
         self.error = n.error;
         self.hay_vieja = n.hay_vieja;
@@ -238,7 +264,14 @@ impl Abierto {
             // Que se vuelvan a revisar las filas abiertas.
             self.abiertas = 0;
         }
-        cambio || antes != (self.fase, self.error.clone(), self.hay_vieja, self.trabajando())
+        cambio
+            || antes
+                != (
+                    self.fase,
+                    self.error.clone(),
+                    self.hay_vieja,
+                    self.trabajando(),
+                )
     }
 
     /// Prepara las cuentas de cada turno que cambió archivos.
@@ -250,7 +283,11 @@ impl Abierto {
         }
         for (pedido, lista) in archivos {
             let checkpoint = h.checkpoint(pedido).unwrap_or_default();
-            if self.cambios.get(pedido).is_none_or(|c| c.checkpoint != checkpoint) {
+            if self
+                .cambios
+                .get(pedido)
+                .is_none_or(|c| c.checkpoint != checkpoint)
+            {
                 self.pedidos.get_mut().remove(&format!("diff:{pedido}"));
                 let cambio = Cambio {
                     checkpoint: checkpoint.to_owned(),
@@ -298,13 +335,17 @@ impl Abierto {
         }
     }
 
-    /// Pide un ítem entero. `false` si ya se había pedido o si no hace falta.
+    /// Pide un ítem entero, una sola vez.
     pub fn pedir_item(&self, id: &str) {
         self.pedir_una_vez(id, || Tarea::Item(id.to_owned()));
     }
 
-    pub fn pidiendo(&self, id: &str) -> bool {
-        self.pedidos.borrow().contains(id)
+    /// Si se está esperando un ítem. `None` si no se pidió o ya llegó; `Some(false)` si falló.
+    pub fn pidiendo(&self, id: &str) -> Option<bool> {
+        self.pedidos
+            .borrow()
+            .contains(id)
+            .then(|| !self.fallidos.contains(id))
     }
 
     /// Cambia cuando empieza o termina un pedido.
@@ -356,7 +397,13 @@ impl Abierto {
 }
 
 /// Sigue un hilo hasta que se cierra: la copia primero, después el servidor.
-fn seguir_hilo(link: Link, key: &ThreadKey, copias: &std::path::Path, buzon: &Buzon, aviso: &Receiver<()>) {
+fn seguir_hilo(
+    link: Link,
+    key: &ThreadKey,
+    copias: &std::path::Path,
+    buzon: &Buzon,
+    aviso: &Receiver<()>,
+) {
     let id = key.thread.to_string();
     let hilo = match load_thread(copias, key) {
         Some(copia) => Thread::from_saved(id, Options::default(), copia),
@@ -409,7 +456,11 @@ fn publicar(t: &Thread, buzon: &Buzon, primero: &mut Option<Arc<str>>) {
     let mut proyeccion = t.projection().cloned();
     if let Some(p) = &mut proyeccion {
         let d = buzon.tomar();
-        for v in p.visible_turn_items.iter_mut().filter(|v| v.item["outputOmitted"] == true) {
+        for v in p
+            .visible_turn_items
+            .iter_mut()
+            .filter(|v| v.item["outputOmitted"] == true)
+        {
             if let Some(entero) = v.item["id"].as_str().and_then(|id| d.enteros.get(id))
                 && entero["updatedAt"] == v.item["updatedAt"]
             {
@@ -460,19 +511,25 @@ fn atender(link: &Link, hilo: &str, buzon: &Buzon, cola: &Mutex<Receiver<Tarea>>
                 Respuesta::Vieja(vivo.is_some_and(|v| v.load_older().unwrap_or(false)))
             }
             Tarea::Item(id) => {
-                let r = pedir("orchestration.getTurnItem", &json!({"threadId": hilo, "itemId": id}));
-                if let Some(mut r) = r
-                    && r["item"].is_object()
-                {
+                let r = pedir(
+                    "orchestration.getTurnItem",
+                    &json!({"threadId": hilo, "itemId": id}),
+                );
+                let hay = r.as_ref().is_some_and(|r| r["item"].is_object());
+                if let Some(mut r) = r.filter(|_| hay) {
                     let mut item = r["item"].take();
                     // Aunque el servidor no lo tenga entero, no se vuelve a pedir.
                     item["outputOmitted"] = false.into();
                     buzon.tomar().enteros.insert(id.clone(), Arc::new(item));
                     let _ = buzon.seguir.try_send(());
                 }
-                Respuesta::Item(id)
+                Respuesta::Item(id, hay)
             }
-            Tarea::Diff { pedido, hasta, archivos } => {
+            Tarea::Diff {
+                pedido,
+                hasta,
+                archivos,
+            } => {
                 let r = pedir(
                     "orchestration.getTurnDiff",
                     &json!({"threadId": hilo, "fromTurnCount": hasta.saturating_sub(1), "toTurnCount": hasta}),
@@ -507,9 +564,15 @@ fn bajar(sesion: &t3_wire::Session, camino: &str) -> Option<Arc<[u8]>> {
     const TOPE: u64 = 32 * 1024 * 1024;
     // Solo del mismo servidor.
     let camino = camino.strip_prefix('/').filter(|c| !c.starts_with('/'))?;
-    let r = ureq::get(format!("{}/{camino}", sesion.base())).call().ok()?;
+    let r = ureq::get(format!("{}/{camino}", sesion.base()))
+        .call()
+        .ok()?;
     let mut bytes = Vec::new();
-    r.into_body().into_reader().take(TOPE).read_to_end(&mut bytes).ok()?;
+    r.into_body()
+        .into_reader()
+        .take(TOPE)
+        .read_to_end(&mut bytes)
+        .ok()?;
     Some(bytes.into())
 }
 
@@ -526,7 +589,8 @@ fn en_diff(archivos: &[Archivo], patch: &str) -> Box<[TurnDiffFile]> {
             })
         })
         .collect();
-    TurnDiffFile::parse_json_bytes(&serde_json::to_vec(&lista).unwrap_or_default()).unwrap_or_default()
+    TurnDiffFile::parse_json_bytes(&serde_json::to_vec(&lista).unwrap_or_default())
+        .unwrap_or_default()
 }
 
 /// Un patch de git, por archivo.
@@ -565,7 +629,12 @@ mod tests {
         assert!(p["con espacio.txt"].contains("deleted file"));
         assert!(p.contains_key("vacio"));
         assert!(partir("").is_empty());
-        let archivos = [Archivo { ruta: "uno.txt".into(), estado: "modified", sumadas: 1, quitadas: 1 }];
+        let archivos = [Archivo {
+            ruta: "uno.txt".into(),
+            estado: "modified",
+            sumadas: 1,
+            quitadas: 1,
+        }];
         assert!(en_diff(&archivos, patch)[0].patch().is_some());
         assert_eq!(en_diff(&archivos, "").len(), 1);
     }

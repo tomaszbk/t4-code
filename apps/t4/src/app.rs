@@ -1,0 +1,515 @@
+//! El estado de la app y lo que hace en cada cuadro.
+
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use opencode_kit::model::ModelRef;
+use rune::{Cx, El, Icon, Key, KeyEvent, TextEdit, Tx, WakeKey, Waker, el, row};
+use rune_knobs::Knobs;
+use session_view::ViewState;
+use session_view::detail::Detail;
+use t3_state::Link;
+use t3_state::sidebar::{Connection, Sidebar, ThreadKey};
+
+use crate::almacen::{Almacen, Interfaz};
+use crate::barra::{self, ANCHOS, Barra, Fila};
+use crate::hilo::Abierto;
+use crate::iconos;
+use crate::inventada;
+use crate::lista::{Server, Shells};
+use crate::tema::{Tema, tema};
+
+/// Los hilos que siguen al día aunque no se vean, para volver sin esperar.
+const VIVOS: usize = 4;
+const RELOJ: WakeKey = WakeKey::new(0x7434_0001);
+const GUARDAR: WakeKey = WakeKey::new(0x7434_0002);
+
+pub struct App {
+    pub barra: Barra,
+    pub activo: Option<ThreadKey>,
+    /// El primero es el último que se abrió.
+    pub hilos: Vec<Abierto>,
+    pub vista: ViewState,
+    pub knobs: Knobs,
+    pub detalle: Detail,
+    /// Lo decide cada dibujo, siguiendo al sistema.
+    oscuro: Cell<bool>,
+    /// Segundos desde que arrancó, y la hora de ese momento.
+    pub reloj: f64,
+    base_ms: i64,
+    tic: i64,
+    almacen: Option<Almacen>,
+    enlaces: HashMap<Arc<str>, Link>,
+    lista: Option<Shells>,
+    hay_lista: Arc<AtomicBool>,
+    avisar: Option<Waker>,
+    /// Por qué no se pudo leer la carpeta de datos.
+    falla: Option<String>,
+    /// Cuándo guardar cómo quedó la ventana.
+    guardar: Option<f64>,
+    /// El tema pedido a mano; si no, el del sistema.
+    pub forzado: Option<bool>,
+    /// El alto de la ventana, si cambió desde el último cuadro.
+    alto_ventana: Cell<Option<f32>>,
+}
+
+impl App {
+    /// Vacía, sin leer nada del disco ni conectarse.
+    pub fn vacia() -> Self {
+        opencode_i18n::set_locale("en");
+        // Las tablas de T3: rayas finas, sin caja.
+        opencode_ui::readability::set_default_table_look(
+            opencode_ui::readability::TableLook::Hairline,
+        );
+        Self {
+            barra: Barra::nueva(None, []),
+            activo: None,
+            hilos: Vec::new(),
+            vista: ViewState::default(),
+            knobs: Knobs::default(),
+            detalle: Detail::default(),
+            oscuro: Cell::new(true),
+            reloj: 0.0,
+            base_ms: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as i64),
+            tic: 0,
+            almacen: None,
+            enlaces: HashMap::new(),
+            lista: None,
+            hay_lista: Arc::default(),
+            avisar: None,
+            falla: None,
+            guardar: None,
+            forzado: None,
+            alto_ventana: Cell::new(None),
+        }
+    }
+
+    /// Lee la carpeta de datos y empieza a conectarse, sin esperar a la red.
+    pub fn conectar(&mut self, almacen: Almacen, avisar: Waker) -> std::io::Result<()> {
+        let i = almacen.interfaz();
+        self.barra = Barra::nueva(i.ancho_barra, i.plegadas);
+        self.avisar = Some(avisar.clone());
+        let mut servidores = Vec::new();
+        for s in almacen.servidores()? {
+            let link = Link::open(s.sesion())?;
+            let id: Arc<str> = s.id.as_str().into();
+            self.enlaces.insert(id.clone(), link.clone());
+            servidores.push(Server {
+                id,
+                name: s.nombre,
+                link,
+            });
+        }
+        if !servidores.is_empty() {
+            let hay = self.hay_lista.clone();
+            hay.store(true, Ordering::Relaxed);
+            self.lista = Some(Shells::open(
+                servidores,
+                Some(almacen.copias()),
+                move || {
+                    hay.store(true, Ordering::Relaxed);
+                    avisar();
+                },
+            )?);
+        }
+        self.almacen = Some(almacen);
+        if let Some((entorno, hilo)) = i.hilo {
+            let key = ThreadKey {
+                environment: entorno.into(),
+                thread: hilo.into(),
+            };
+            if self.enlaces.contains_key(&key.environment) {
+                self.poner_activo(key);
+            }
+        }
+        Ok(())
+    }
+
+    /// Pone una lista fija y deja de mirar la de los servidores.
+    pub fn congelar(&mut self, lado: Arc<Sidebar>) {
+        self.lista = None;
+        self.barra.poner(lado);
+    }
+
+    pub fn ahora_ms(&self) -> i64 {
+        self.base_ms + (self.reloj * 1000.0) as i64
+    }
+
+    pub fn tema(&self) -> &'static Tema {
+        tema(self.oscuro.get())
+    }
+
+    pub fn abierto(&self) -> Option<&Abierto> {
+        let k = self.activo.as_ref()?;
+        self.hilos.iter().find(|a| a.key == *k)
+    }
+
+    /// El hilo que session-view nombra solo por su id.
+    pub fn de_sesion(&self, id: &str) -> Option<&Abierto> {
+        self.abierto()
+            .filter(|a| *a.key.thread == *id)
+            .or_else(|| self.hilos.iter().find(|a| *a.key.thread == *id))
+    }
+
+    pub fn de_sesion_mut(&mut self, id: &str) -> Option<&mut Abierto> {
+        let activo = self.activo.clone().filter(|k| *k.thread == *id);
+        self.hilos.iter_mut().find(|a| {
+            activo
+                .as_ref()
+                .map_or(*a.key.thread == *id, |k| a.key == *k)
+        })
+    }
+
+    /// Abre un hilo de la barra. El primer cuadro ya muestra algo: lo que quedó en memoria, la
+    /// copia del disco o el estado de carga.
+    pub fn abrir(&mut self, key: &ThreadKey, tx: &mut Tx) {
+        self.barra.cursor = Some(barra::clave(key));
+        tx.focus(barra::LISTA, false);
+        if self.activo.as_ref() != Some(key) {
+            self.poner_activo(key.clone());
+            self.anotar(tx);
+        }
+    }
+
+    pub fn poner_activo(&mut self, key: ThreadKey) {
+        let id = key.thread.clone();
+        match self.hilos.iter().position(|a| a.key == key) {
+            Some(i) => {
+                let a = self.hilos.remove(i);
+                self.hilos.insert(0, a);
+            }
+            None => {
+                let nuevo = match (
+                    self.enlaces.get(&key.environment),
+                    &self.almacen,
+                    &self.avisar,
+                ) {
+                    (Some(l), Some(al), Some(av)) => {
+                        Abierto::nuevo(key.clone(), l.clone(), al.copias(), av.clone())
+                    }
+                    _ => Ok(Abierto::vacio(key.clone())),
+                };
+                let nuevo = nuevo.unwrap_or_else(|e| {
+                    let mut a = Abierto::vacio(key.clone());
+                    a.error = Some(e.to_string());
+                    a
+                });
+                self.hilos.insert(0, nuevo);
+                self.hilos.truncate(VIVOS);
+            }
+        }
+        self.activo = Some(key);
+        // Vuelve a donde se había quedado, o al final si estaba al final.
+        self.vista.ends.reopen(&id);
+    }
+
+    pub fn reintentar(&mut self, tx: &mut Tx) {
+        if let Some(k) = self.activo.clone() {
+            if let Some(l) = self.enlaces.get(&k.environment) {
+                l.retry();
+            }
+            self.hilos.retain(|a| a.key != k);
+            self.poner_activo(k);
+            tx.request_poll();
+        }
+    }
+
+    pub fn nombre_modelo(&self, id: &str) -> String {
+        let m = ModelRef {
+            id: id.into(),
+            provider: String::new().into(),
+            variant: String::new(),
+        };
+        m.display()
+    }
+
+    /// Qué decir en la barra cuando no hay ninguna fila.
+    pub fn sin_filas(&self) -> (&'static str, &'static str) {
+        let e = &self.barra.lado.environments;
+        if !self.barra.buscar.text.trim().is_empty() {
+            ("No results", "No thread matches your search.")
+        } else if e.is_empty() {
+            ("No servers", "Pair one to see its threads here.")
+        } else if e.iter().any(|e| e.link == Connection::Connecting) {
+            ("Loading threads", "")
+        } else if e.iter().all(|e| e.link != Connection::Online) {
+            ("Not connected", "Threads show up when the server is back.")
+        } else {
+            ("No threads yet", "")
+        }
+    }
+
+    /// Qué decir a la derecha cuando no hay un hilo elegido.
+    pub fn sin_hilo(&self) -> (&'static Icon, &'static str, String) {
+        if let Some(f) = &self.falla {
+            (&iconos::ALERTA, "Could not read the data folder", f.clone())
+        } else if self.barra.lado.environments.is_empty() && self.enlaces.is_empty() {
+            (
+                &iconos::SERVIDOR,
+                "Connect a server",
+                "Create a pairing code in T3 Code, then run: t4 pair <url> <code>".into(),
+            )
+        } else {
+            (
+                &iconos::MENSAJE,
+                "Pick a thread",
+                "Choose one from the sidebar to read it.".into(),
+            )
+        }
+    }
+
+    pub fn pedir_mas(&mut self) {
+        if let Some(l) = &self.lista {
+            l.more_settled();
+        }
+    }
+
+    pub fn busco(&mut self) {
+        self.barra.rehacer();
+        self.barra.cursor = None;
+        if !self.barra.buscar.text.trim().is_empty() {
+            self.barra.mover(1);
+        }
+    }
+
+    pub fn plegar(&mut self, clave: &str, tx: &mut Tx) {
+        self.barra.cursor = Some(clave.to_owned());
+        self.barra.plegar(clave);
+        self.anotar(tx);
+    }
+
+    pub fn ajustar_ancho(&mut self, ancho: f32) {
+        self.barra.ancho = ancho.round().clamp(*ANCHOS.start(), *ANCHOS.end());
+        self.guardar = Some(self.reloj + 0.5);
+    }
+
+    pub fn mostrar_barra(&mut self, si: bool, tx: &mut Tx) {
+        self.barra.oculta = !si;
+        tx.request_poll();
+    }
+
+    /// Deja para dentro de un rato guardar cómo quedó la ventana.
+    fn anotar(&mut self, tx: &mut Tx) {
+        self.guardar = Some(self.reloj + 0.5);
+        tx.request_poll();
+    }
+
+    fn guardar_ya(&mut self) {
+        self.guardar = None;
+        let Some(a) = &self.almacen else { return };
+        let mut plegadas: Vec<String> = self.barra.plegadas.iter().cloned().collect();
+        plegadas.sort();
+        let i = Interfaz {
+            ancho_barra: Some(self.barra.ancho),
+            plegadas,
+            hilo: self
+                .activo
+                .as_ref()
+                .map(|k| (k.environment.to_string(), k.thread.to_string())),
+        };
+        let a = a.clone();
+        // Fuera del hilo de la interfaz: espera al disco.
+        std::thread::spawn(move || {
+            if let Err(e) = a.guardar_interfaz(&i) {
+                eprintln!("t4: could not save the window state: {e}");
+            }
+        });
+    }
+
+    /// Intro sobre la fila del cursor.
+    pub fn entrar(&mut self, tx: &mut Tx) {
+        match self.barra.bajo_cursor() {
+            Some(Fila::Mas(_)) => self.pedir_mas(),
+            Some(f @ (Fila::Seccion(..) | Fila::Grupo { .. })) => {
+                let k = f.clave().into_owned();
+                self.plegar(&k, tx);
+            }
+            Some(f) => {
+                if let Some(k) = f.hilo().map(|r| r.key.clone()) {
+                    self.abrir(&k, tx);
+                }
+            }
+            None => {}
+        }
+    }
+
+    fn teclas_de_lista(&mut self, k: &Key, tx: &mut Tx) -> bool {
+        let pagina = 8;
+        match k {
+            Key::Up => self.barra.mover(-1),
+            Key::Down => self.barra.mover(1),
+            Key::PageUp => self.barra.mover(-pagina),
+            Key::PageDown => self.barra.mover(pagina),
+            Key::Home => self.barra.mover(isize::MIN / 2),
+            Key::End => self.barra.mover(isize::MAX / 2),
+            Key::Enter => self.entrar(tx),
+            Key::Left | Key::Right => {
+                let abrir = *k == Key::Right;
+                match self.barra.bajo_cursor() {
+                    Some(
+                        f @ (Fila::Seccion(_, _, abierta)
+                        | Fila::Grupo {
+                            abierto: abierta, ..
+                        }),
+                    ) if *abierta != abrir => {
+                        let k = f.clave().into_owned();
+                        self.plegar(&k, tx);
+                    }
+                    Some(_) => {}
+                    None => return false,
+                }
+            }
+            _ => return false,
+        }
+        if let Some(c) = &self.barra.cursor {
+            tx.scroll_into_view(c.clone());
+        }
+        true
+    }
+
+    /// Abre la fila número `n` de las que son hilos.
+    fn abrir_numero(&mut self, n: usize, tx: &mut Tx) -> bool {
+        let key = self
+            .barra
+            .filas
+            .iter()
+            .filter_map(Fila::hilo)
+            .nth(n)
+            .map(|r| r.key.clone());
+        if let Some(k) = &key {
+            self.abrir(k, tx);
+        }
+        key.is_some()
+    }
+}
+
+pub fn setup(s: &mut App, avisar: Waker) {
+    s.vista.setup(avisar.clone(), rune::is_headless());
+    s.forzado = match arg("--theme").as_deref() {
+        Some("dark") => Some(true),
+        Some("light") => Some(false),
+        _ => None,
+    };
+    if hay("--demo") {
+        s.barra.poner(Arc::new(inventada::variada(s.ahora_ms())));
+        return;
+    }
+    if let Err(e) = Almacen::abrir().and_then(|a| s.conectar(a, avisar)) {
+        s.falla = Some(e.to_string());
+    }
+}
+
+/// Lo que sigue a `nombre` en la línea de comandos.
+pub fn arg(nombre: &str) -> Option<String> {
+    let mut args = std::env::args();
+    args.by_ref().find(|a| a == nombre)?;
+    args.next()
+}
+
+fn hay(nombre: &str) -> bool {
+    std::env::args().any(|a| a == nombre)
+}
+
+pub fn poll(s: &mut App, ahora: f64, tx: &mut Tx) -> bool {
+    s.reloj = ahora;
+    let mut cambio = false;
+    let ms = s.ahora_ms();
+    let vencio = s.barra.lado.refresh_at.is_some_and(|r| r <= ms);
+    if let Some(l) = &s.lista
+        && (s.hay_lista.swap(false, Ordering::Relaxed) || vencio)
+    {
+        cambio |= s.barra.poner(l.sidebar(ms));
+    }
+    let abiertas = s.vista.expanded.mutation_rev();
+    let expandidas = &s.vista.expanded;
+    for (i, a) in s.hilos.iter_mut().enumerate() {
+        let nuevo = a.poner_al_dia();
+        if i == 0 {
+            cambio |= nuevo;
+            a.pedir_abiertas(abiertas + 1, |id| {
+                expandidas.contains(&session_view::tools::key(id))
+            });
+        }
+    }
+    if let Some(alto) = s.alto_ventana.take() {
+        cambio |= s.barra.poner_alto(alto);
+    }
+    if let Some(cuando) = s.guardar {
+        if ahora >= cuando {
+            s.guardar_ya();
+        } else {
+            tx.wake_after_key(GUARDAR, Duration::from_secs_f64(cuando - ahora));
+        }
+    }
+    // Las horas de la barra: cada segundo si algo está trabajando; si no, cada minuto.
+    let paso = if s.barra.con_segundos() {
+        1_000
+    } else {
+        60_000
+    };
+    let falta = paso - ms.rem_euclid(paso);
+    tx.wake_after_key(RELOJ, Duration::from_millis(falta as u64 + 5));
+    cambio |= std::mem::replace(&mut s.tic, ms / paso) != ms / paso;
+    cambio | session_view::poll(s, ahora, tx)
+}
+
+pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let en = tx.focused().map(|f| f.to_string());
+    let buscando = en.as_deref() == Some(barra::BUSCAR);
+    match &ev.key {
+        Key::Command('k' | 'f') => {
+            s.barra.oculta = false;
+            tx.focus(barra::BUSCAR, true);
+            return true;
+        }
+        Key::Command('b') => {
+            s.barra.oculta = !s.barra.oculta;
+            return true;
+        }
+        Key::Command(n @ '1'..='9') => return s.abrir_numero(*n as usize - '1' as usize, tx),
+        Key::Escape if s.vista.diagram.is_open() => {
+            session_view::diagram::close(s, tx);
+            return true;
+        }
+        Key::Escape if buscando || !s.barra.buscar.text.is_empty() => {
+            s.barra.buscar = TextEdit::new("");
+            s.barra.rehacer();
+            s.barra.cursor = s.activo.as_ref().map(barra::clave);
+            tx.focus(barra::LISTA, false);
+            return true;
+        }
+        _ => {}
+    }
+    if buscando
+        && !matches!(
+            ev.key,
+            Key::Up | Key::Down | Key::PageUp | Key::PageDown | Key::Enter
+        )
+    {
+        return false;
+    }
+    (buscando || en.as_deref() == Some(barra::LISTA)) && s.teclas_de_lista(&ev.key, tx)
+}
+
+pub fn ver(s: &App, cx: &mut Cx<App>) -> El {
+    session_view::scroller::set_device_scale(cx.env().scale);
+    s.oscuro.set(s.forzado.unwrap_or_else(|| cx.system_dark()));
+    let t = s.tema();
+    s.alto_ventana.set(Some(cx.window_height()));
+    let luces = cx.titlebar_inset();
+    let mut l = row().key("ventana").w_full().h_full().fill(t.c.background);
+    if !s.barra.oculta {
+        l = l.child(barra::ver(s, luces));
+    }
+    l = l.child(crate::chat::ver(s, luces));
+    el().key("raiz")
+        .w_full()
+        .h_full()
+        .child(l)
+        .children(session_view::overlays(s, &t.pal, cx))
+}

@@ -49,7 +49,10 @@ pub fn sigla(proyecto: &str) -> String {
     };
     let mut letras = primera.chars();
     let a = letras.next().unwrap_or('P');
-    if ('\u{3040}'..='\u{30ff}').contains(&a) || ('\u{3400}'..='\u{9fff}').contains(&a) || ('\u{ac00}'..='\u{d7a3}').contains(&a) {
+    if ('\u{3040}'..='\u{30ff}').contains(&a)
+        || ('\u{3400}'..='\u{9fff}').contains(&a)
+        || ('\u{ac00}'..='\u{d7a3}').contains(&a)
+    {
         return a.into();
     }
     let b = letras
@@ -67,7 +70,11 @@ pub fn sigla(proyecto: &str) -> String {
 /// El lugar del color de un proyecto en la lista de T3 (`apps/web/src/projectIdentity.ts`).
 pub fn color_de(proyecto: &str, cuantos: usize) -> usize {
     let nombre = proyecto.trim().to_lowercase();
-    let semilla = if nombre.is_empty() { "project" } else { &nombre };
+    let semilla = if nombre.is_empty() {
+        "project"
+    } else {
+        &nombre
+    };
     semilla
         .chars()
         .fold(0, |i, c| (i * 31 + c as usize) % cuantos)
@@ -80,20 +87,44 @@ mod tests {
     #[test]
     fn horas() {
         const MIN: i64 = 60_000;
-        for (min, texto) in [(0, "now"), (5, "5m"), (59, "59m"), (60, "1h"), (1439, "23h"), (1440, "1d"), (90_000, "62d")] {
+        for (min, texto) in [
+            (0, "now"),
+            (5, "5m"),
+            (59, "59m"),
+            (60, "1h"),
+            (1439, "23h"),
+            (1440, "1d"),
+            (90_000, "62d"),
+        ] {
             assert_eq!(hace(min * MIN + 1, 0), texto);
         }
         assert_eq!(hace(0, MIN), "now", "un reloj adelantado");
-        assert_eq!([trabajo(9_999, 0), trabajo(61_000, 0), trabajo(3_720_000, 0)], ["9s", "1m", "1h 2m"]);
-        assert_eq!([despierta(0, MIN), despierta(0, 61 * MIN), despierta(0, 1441 * MIN)], ["1m", "2h", "2d"]);
+        assert_eq!(
+            [trabajo(9_999, 0), trabajo(61_000, 0), trabajo(3_720_000, 0)],
+            ["9s", "1m", "1h 2m"]
+        );
+        assert_eq!(
+            [
+                despierta(0, MIN),
+                despierta(0, 61 * MIN),
+                despierta(0, 1441 * MIN)
+            ],
+            ["1m", "2h", "2d"]
+        );
         assert_eq!([despierta(5, 5), despierta(0, i64::MAX)], ["now", "∞"]);
     }
 
     #[test]
     fn siglas() {
         let casos = [
-            ("bench", "BH"), ("t4", "T4"), ("Mi App", "MA"), ("x", "XX"), ("", "PR"),
-            ("web-site v2", "WV"), ("漢字", "漢"), ("ßeta", "SA"),
+            ("bench", "BH"),
+            ("t4", "T4"),
+            ("Mi App", "MA"),
+            ("x", "XX"),
+            ("", "PR"),
+            ("web-site v2", "WV"),
+            ("漢字", "漢"),
+            ("ßeta", "SA"),
         ];
         for (nombre, esperada) in casos {
             assert_eq!(sigla(nombre), esperada, "{nombre}");

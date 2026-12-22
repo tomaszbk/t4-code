@@ -49,7 +49,11 @@ impl Shells {
         let dentro = Arc::new(Mutex::new(Dentro {
             lugares: servers
                 .into_iter()
-                .map(|servidor| Lugar { servidor, filas: Vec::new(), leida: false })
+                .map(|servidor| Lugar {
+                    servidor,
+                    filas: Vec::new(),
+                    leida: false,
+                })
                 .collect(),
             ultima: None,
         }));
@@ -122,8 +126,13 @@ fn leer_filas(v: &Value, entorno: &Arc<str>) -> Vec<Arc<Row>> {
         .map(|t| {
             let proyecto = proyectos.iter().find(|p| p["id"] == t["projectId"]);
             let fin = t["latestRunCompletedAt"].as_str();
-            let at = fin.or(t["latestUserMessageAt"].as_str()).or(t["createdAt"].as_str());
-            let status = match (t["status"].as_str(), t["pendingRuntimeRequest"]["kind"].as_str()) {
+            let at = fin
+                .or(t["latestUserMessageAt"].as_str())
+                .or(t["createdAt"].as_str());
+            let status = match (
+                t["status"].as_str(),
+                t["pendingRuntimeRequest"]["kind"].as_str(),
+            ) {
                 (_, Some("user_input" | "user-input" | "question")) => Status::Input,
                 (_, Some(_)) => Status::Approval,
                 (Some("running" | "starting"), _) => Status::Working,
@@ -152,13 +161,17 @@ fn leer_filas(v: &Value, entorno: &Arc<str>) -> Vec<Arc<Row>> {
                 woke: false,
                 recede: status == Status::Ready && !unread,
                 project_id: texto(&t["projectId"]).unwrap_or_default(),
-                project: proyecto.and_then(|p| texto(&p["title"])).unwrap_or_default(),
+                project: proyecto
+                    .and_then(|p| texto(&p["title"]))
+                    .unwrap_or_default(),
                 branch: texto(&t["branch"]),
                 worktree: texto(&t["worktreePath"]),
                 providers: vec![t["providerInstanceId"].as_str().unwrap_or_default().into()],
                 model: texto(&t["modelSelection"]["model"]),
                 at: at.and_then(t3_transcript::ms),
-                working_since: t["activityRunStartedAt"].as_str().and_then(t3_transcript::ms),
+                working_since: t["activityRunStartedAt"]
+                    .as_str()
+                    .and_then(t3_transcript::ms),
                 snoozed_until: t["snoozedUntil"].as_str().and_then(t3_transcript::ms),
                 group: None,
                 pull_requests: enlaces(&t["pullRequests"]),
@@ -197,7 +210,10 @@ fn armar(lugares: &[Lugar]) -> Sidebar {
             },
         })
         .collect();
-    let mut filas: Vec<_> = lugares.iter().flat_map(|l| l.filas.iter().cloned()).collect();
+    let mut filas: Vec<_> = lugares
+        .iter()
+        .flat_map(|l| l.filas.iter().cloned())
+        .collect();
     filas.sort_by_key(|r| std::cmp::Reverse(r.at));
     Sidebar {
         environments,
@@ -205,7 +221,11 @@ fn armar(lugares: &[Lugar]) -> Sidebar {
             .into_iter()
             .map(|section| Shelf {
                 section,
-                rows: filas.iter().filter(|r| r.section == section).cloned().collect(),
+                rows: filas
+                    .iter()
+                    .filter(|r| r.section == section)
+                    .cloned()
+                    .collect(),
                 more: 0,
             })
             .collect(),

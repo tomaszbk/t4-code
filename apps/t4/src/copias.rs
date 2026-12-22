@@ -11,11 +11,10 @@ use t3_state::sidebar::ThreadKey;
 use t3_state::{Snapshot, Thread};
 
 fn ruta(dir: &Path, key: &ThreadKey) -> PathBuf {
-    // Los ids vienen del servidor: que no puedan salir de la carpeta.
-    let limpio = |s: &str| -> String {
-        s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect()
-    };
-    dir.join(limpio(&key.environment)).join(limpio(&key.thread) + ".json")
+    // Hay ids con `:` y `%`, y vienen del servidor: codificados no salen de la carpeta ni chocan.
+    let nombre = |s: &str| t3_wire::auth::percent_encode(s).replace('.', "%2E");
+    dir.join(nombre(&key.environment))
+        .join(nombre(&key.thread) + ".json")
 }
 
 pub fn load_thread(dir: &Path, key: &ThreadKey) -> Option<Snapshot> {
@@ -28,11 +27,18 @@ pub fn save_thread(dir: &Path, key: &ThreadKey, thread: &Thread) -> io::Result<(
     };
     let ruta = ruta(dir, key);
     if let Some(carpeta) = ruta.parent() {
-        fs::DirBuilder::new().recursive(true).mode(0o700).create(carpeta)?;
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(carpeta)?;
     }
-    let nueva = ruta.with_extension("new");
+    let nueva = ruta.with_extension(format!("{}.new", std::process::id()));
     let _ = fs::remove_file(&nueva);
-    let mut f = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&nueva)?;
+    let mut f = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&nueva)?;
     f.write_all(&serde_json::to_vec(&copia)?)?;
     fs::rename(nueva, ruta)
 }

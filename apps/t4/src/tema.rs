@@ -191,7 +191,44 @@ pub struct Tema {
     pub c: Tokens<Color>,
     /// La paleta de session-view, con los mismos colores.
     pub pal: Pal,
+    /// Un PR unido o un issue cerrado.
+    pub violeta: Color,
+    pub claude: Color,
+    /// La barra con su grano. T3 le pone un ruido casi invisible; acá va el promedio, liso.
+    pub barra: Color,
+    pub compositor: Color,
+    proyectos: [Color; 18],
 }
+
+impl Tema {
+    pub fn proyecto(&self, nombre: &str) -> Color {
+        self.proyectos[crate::formato::color_de(nombre, self.proyectos.len())]
+    }
+}
+
+/// Los colores de proyecto, en el orden de `apps/web/src/projectIdentity.ts`: `-600` en claro y
+/// `-400` en oscuro de la paleta de Tailwind 4 (MIT).
+#[rustfmt::skip]
+const PROYECTOS: [[(f64, f64, f64); 2]; 18] = [
+    [(0.446, 0.03, 256.802), (0.707, 0.022, 261.325)], // gray
+    [(0.577, 0.245, 27.325), (0.704, 0.191, 22.216)], // red
+    [(0.646, 0.222, 41.116), (0.75, 0.183, 55.934)], // orange
+    [(0.666, 0.179, 58.318), (0.828, 0.189, 84.429)], // amber
+    [(0.681, 0.162, 75.834), (0.852, 0.199, 91.936)], // yellow
+    [(0.648, 0.2, 131.684), (0.841, 0.238, 128.85)], // lime
+    [(0.627, 0.194, 149.214), (0.792, 0.209, 151.711)], // green
+    [(0.596, 0.145, 163.225), (0.765, 0.177, 163.223)], // emerald
+    [(0.6, 0.118, 184.704), (0.777, 0.152, 181.912)], // teal
+    [(0.609, 0.126, 221.723), (0.789, 0.154, 211.53)], // cyan
+    [(0.588, 0.158, 241.966), (0.746, 0.16, 232.661)], // sky
+    [(0.546, 0.245, 262.881), (0.707, 0.165, 254.624)], // blue
+    [(0.511, 0.262, 276.966), (0.673, 0.182, 276.935)], // indigo
+    [(0.541, 0.281, 293.009), (0.702, 0.183, 293.541)], // violet
+    [(0.558, 0.288, 302.321), (0.714, 0.203, 305.504)], // purple
+    [(0.591, 0.293, 322.896), (0.74, 0.238, 322.16)], // fuchsia
+    [(0.592, 0.249, 0.584), (0.718, 0.202, 349.761)], // pink
+    [(0.586, 0.253, 17.585), (0.712, 0.194, 13.428)], // rose
+];
 
 const ID: &str = "t4";
 
@@ -213,6 +250,19 @@ pub fn tema(oscuro: bool) -> &'static Tema {
             oscuro,
             c: css.map(Css::pintar),
             pal,
+            violeta: hex(if oscuro { 0xa78bfa } else { 0x7c3aed }).pintar(),
+            claude: hex(0xd97757).pintar(),
+            barra: if oscuro { hex(0x030303) } else { hex(0xf9f9f9) }.pintar(),
+            compositor: if oscuro {
+                css.card.mezcla(0.82, css.background)
+            } else {
+                css.card
+            }
+            .pintar(),
+            proyectos: PROYECTOS.map(|p| {
+                let (l, c, h) = p[oscuro as usize];
+                oklch(l, c, h).pintar()
+            }),
         }
     })
 }
@@ -236,48 +286,112 @@ fn para_opencode(oscuro: bool) -> Map<String, Value> {
         }
     };
     poner(
-        &["background-bg-base", "background-bg-deep", "text-text-inverse", "icon-icon-inverse"],
+        &[
+            "background-bg-base",
+            "background-bg-deep",
+            "text-text-inverse",
+            "icon-icon-inverse",
+        ],
         t.background,
     );
     poner(&["background-bg-layer-01"], sobre(t.card));
     // La burbuja del pedido.
     poner(&["background-bg-layer-02"], t.message_surface);
-    poner(&["background-bg-layer-03", "background-bg-layer-04"], sobre(t.input));
+    poner(
+        &["background-bg-layer-03", "background-bg-layer-04"],
+        sobre(t.input),
+    );
     // El bloque de código: `bg-muted/…` sobre el fondo.
     poner(
         &["background-stronger"],
-        if oscuro { sobre(texto.alfa(0.035)) } else { t.muted },
+        if oscuro {
+            sobre(texto.alfa(0.035))
+        } else {
+            t.muted
+        },
     );
     poner(
-        &["text-text-base", "icon-icon-base", "text-base", "text-strong", "text-stronger"],
+        &[
+            "text-text-base",
+            "icon-icon-base",
+            "text-base",
+            "text-strong",
+            "text-stronger",
+        ],
         texto.alfa(0.9),
     );
-    poner(&["text-text-muted", "text-weak", "icon-icon-muted", "icon-base"], t.muted_foreground);
+    poner(
+        &[
+            "text-text-muted",
+            "text-weak",
+            "icon-icon-muted",
+            "icon-base",
+        ],
+        t.muted_foreground,
+    );
     poner(&["text-text-faint", "icon-icon-faint"], tenue);
     poner(
-        &["text-text-accent", "text-text-accent-hover", "background-bg-accent", "border-border-focus",
-          "icon-icon-accent", "icon-icon-accent-hover", "text-text-code-accent", "text-text-code-path"],
+        &[
+            "text-text-accent",
+            "text-text-accent-hover",
+            "background-bg-accent",
+            "border-border-focus",
+            "icon-icon-accent",
+            "icon-icon-accent-hover",
+            "text-text-code-accent",
+            "text-text-code-path",
+        ],
         t.primary,
     );
     poner(&["background-bg-button-neutral"], sobre(t.card));
-    poner(&["background-bg-icon-button-contrast", "background-bg-contrast"], texto);
-    poner(&["border-border-base", "surface-raised-base-hover"], t.border);
+    poner(
+        &[
+            "background-bg-icon-button-contrast",
+            "background-bg-contrast",
+        ],
+        texto,
+    );
+    poner(
+        &["border-border-base", "surface-raised-base-hover"],
+        t.border,
+    );
     poner(&["border-border-muted"], t.border.alfa(0.6));
     poner(&["border-border-strong"], t.input);
-    poner(&["overlay-simple-overlay-hover"], if oscuro { t.accent } else { t.accent.alfa(0.7) });
+    poner(
+        &["overlay-simple-overlay-hover"],
+        if oscuro { t.accent } else { t.accent.alfa(0.7) },
+    );
     poner(&["overlay-simple-overlay-pressed"], t.input.alfa(0.6));
     poner(&["surface-raised-stronger-non-alpha"], sobre(t.card));
     for (n, letra, fondo, base) in [
-        ("success", t.success_foreground, t.success.alfa(if oscuro { 0.16 } else { 0.08 }), t.success),
-        ("warning", t.warning_foreground, t.warning_surface, t.warning),
+        (
+            "success",
+            t.success_foreground,
+            t.success.alfa(if oscuro { 0.16 } else { 0.08 }),
+            t.success,
+        ),
+        (
+            "warning",
+            t.warning_foreground,
+            t.warning_surface,
+            t.warning,
+        ),
         ("danger", t.error_foreground, t.error_surface, t.error),
-        ("info", t.info_foreground, t.info.alfa(if oscuro { 0.16 } else { 0.08 }), t.info),
+        (
+            "info",
+            t.info_foreground,
+            t.info.alfa(if oscuro { 0.16 } else { 0.08 }),
+            t.info,
+        ),
     ] {
         poner(&[&format!("state-fg-{n}")], letra);
         poner(&[&format!("state-bg-{n}")], sobre(fondo));
         poner(&[&format!("state-border-{n}")], sobre(base.alfa(0.32)));
     }
-    poner(&["syntax-diff-add", "icon-interactive-base"], t.success_foreground);
+    poner(
+        &["syntax-diff-add", "icon-interactive-base"],
+        t.success_foreground,
+    );
     poner(&["syntax-diff-delete"], t.error_foreground);
     // `pierre-dark` y `t3-light`: el segundo es `pierre-light` oscurecido por
     // `apps/web/src/lib/readableSyntaxTheme.ts`.
@@ -319,6 +433,11 @@ pub fn xs(peso: f32) -> TextStyle {
     letra(12.0, 16.0, peso)
 }
 
+/// Un renglón `text-xs`. Chromium lo apoya medio punto más arriba que Rune.
+pub fn chico(texto: impl Into<String>, peso: f32) -> rune::El {
+    rune::text(texto.into()).font(xs(peso)).pb(1.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -339,11 +458,34 @@ mod tests {
         let c = match f {
             "oklch" => oklch(n[0], n[1], n[2]),
             "oklab" => oklab(n[0], n[1], n[2]),
-            "rgb" | "rgba" => Css { r: n[0] / 255.0, g: n[1] / 255.0, b: n[2] / 255.0, a: 1.0 },
-            "color" => Css { r: n[0], g: n[1], b: n[2], a: 1.0 },
+            "rgb" | "rgba" => Css {
+                r: n[0] / 255.0,
+                g: n[1] / 255.0,
+                b: n[2] / 255.0,
+                a: 1.0,
+            },
+            "color" => Css {
+                r: n[0],
+                g: n[1],
+                b: n[2],
+                a: 1.0,
+            },
             otro => panic!("{otro}"),
         };
-        Css { a: n.get(3).copied().unwrap_or(1.0), ..c }
+        Css {
+            a: n.get(3).copied().unwrap_or(1.0),
+            ..c
+        }
+    }
+
+    /// Lo que mide Chromium para el proyecto «bench».
+    #[test]
+    fn color_de_proyecto() {
+        let color = |i: usize| {
+            let (l, c, h) = PROYECTOS[8][i];
+            oklch(l, c, h).hex()
+        };
+        assert_eq!([color(0), color(1)], ["#009689ff", "#00d5beff"]);
     }
 
     #[test]
@@ -360,20 +502,33 @@ mod tests {
                     "base" => {
                         let t = if oscuro { "indigo-300" } else { "indigo-600" };
                         let s = v["base"][t].as_str().unwrap().replace("% ", " ");
-                        let mut c = s[6..s.len() - 1].split(' ').map(|n| n.parse::<f64>().unwrap());
+                        let mut c = s[6..s.len() - 1]
+                            .split(' ')
+                            .map(|n| n.parse::<f64>().unwrap());
                         let mut n = || c.next().unwrap();
                         oklch(n() / 100.0, n(), n())
                     }
-                    _ => leer(v[grupo][token].as_str().unwrap_or_else(|| panic!("falta {nombre}"))),
+                    _ => leer(
+                        v[grupo][token]
+                            .as_str()
+                            .unwrap_or_else(|| panic!("falta {nombre}")),
+                    ),
                 };
                 let cerca = |a: f64, b: f64| (a - b).abs() < 0.0015;
                 assert!(
-                    cerca(nuestro.r, suyo.r) && cerca(nuestro.g, suyo.g)
-                        && cerca(nuestro.b, suyo.b) && cerca(nuestro.a, suyo.a),
+                    cerca(nuestro.r, suyo.r)
+                        && cerca(nuestro.g, suyo.g)
+                        && cerca(nuestro.b, suyo.b)
+                        && cerca(nuestro.a, suyo.a),
                     "{nombre} oscuro={oscuro}: {nuestro:?} y en Chromium {suyo:?}"
                 );
                 for (a, b) in nuestro.bytes().into_iter().zip(suyo.bytes()) {
-                    assert!(a.abs_diff(b) <= 1, "{nombre}: {} y {}", nuestro.hex(), suyo.hex());
+                    assert!(
+                        a.abs_diff(b) <= 1,
+                        "{nombre}: {} y {}",
+                        nuestro.hex(),
+                        suyo.hex()
+                    );
                 }
             }
         }
