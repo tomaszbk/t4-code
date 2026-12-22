@@ -12,7 +12,7 @@ mod view;
 
 use std::path::Path;
 use std::sync::mpsc::channel;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use rune::{App, NativeSurface};
 use t3_wire::Session;
@@ -23,11 +23,12 @@ use page::{Msg, Painter, SharedWaker};
 use view::Browser;
 
 const HELP: &str = "\
-t4-browser                          abre la ventana
+t4-browser ventana                  abre la ventana
 t4-browser guion <carpeta>          usa la página sin ventana, revisa y deja capturas
 t4-browser medir <qué> [opciones]   qué: tecla, rueda, quieta
-    --ventana        con la ventana, y mide hasta que la GPU termina
+    --dibujar        además dibuja con Rune, sin ventana, y mide hasta que la GPU termina
     --demora <ms>    demora en cada sentido, con un proxy propio
+    --mbps <n>       tope de ancho de banda del proxy
     --calidad <n>    calidad JPEG (el servidor usa 70)
 ";
 
@@ -43,11 +44,11 @@ fn options(quality: Option<u8>) -> Options {
     }
 }
 
-fn session(delay: u64) -> Session {
+fn session(delay: u64, mbps: Option<u64>) -> Session {
     let mut base = std::env::var("T4_BASE").unwrap_or_else(|_| "http://127.0.0.1:3903".to_owned());
-    if delay > 0 {
+    if delay > 0 || mbps.is_some() {
         let target = base.trim_start_matches("http://").to_owned();
-        let port = proxy::start(target, Duration::from_millis(delay)).expect("proxy");
+        let port = proxy::start(target, Duration::from_millis(delay), mbps).expect("proxy");
         base = format!("http://127.0.0.1:{port}");
     }
     let file = std::env::var("T4_TOKEN_FILE").expect("falta T4_TOKEN_FILE");
@@ -64,7 +65,7 @@ fn browser() -> App<Browser> {
     let surface = NativeSurface::new();
     let waker = SharedWaker::default();
     let messages = page::open(
-        session(0),
+        session(0, None),
         THREAD.to_owned(),
         url(),
         options(None),
@@ -74,20 +75,22 @@ fn browser() -> App<Browser> {
     view::app(SIZE, move || Browser::new(&url(), surface, messages, waker))
 }
 
-fn measure(what: String, window: bool, delay: u64, quality: Option<u8>) {
+fn measure(what: String, draw: bool, delay: u64, mbps: Option<u64>, quality: Option<u8>) {
     let link = Link::default();
     let waker = SharedWaker::default();
     let (observer, seen) = measure::frames();
-    let surface = window.then(NativeSurface::new);
+    let surface = draw.then(NativeSurface::new);
     let messages = page::open(
-        session(delay),
+        session(delay, mbps),
         THREAD.to_owned(),
         url(),
         options(quality),
         Painter::new(surface.clone(), Some(Box::new(observer))),
         waker.clone(),
     );
-    println!("— {what}, demora {delay} ms por sentido, ventana: {window}, calidad: {quality:?}");
+    println!(
+        "— {what}, demora {delay} ms por sentido, tope {mbps:?} Mbit/s, dibuja: {draw}, calidad: {quality:?}"
+    );
     let Some(surface) = surface else {
         measure::tap(messages, link.clone(), None);
         return measure::run(&what, &link, &seen, None);
@@ -96,7 +99,7 @@ fn measure(what: String, window: bool, delay: u64, quality: Option<u8>) {
     let (done, drawn) = channel();
     surface.set_observer(std::sync::Arc::new(move |timing| {
         if let Some(at) = timing.completed_at {
-            let _ = done.send((timing.frame_id, Instant::from(at)));
+            let _ = done.send((timing.frame_id, at));
         }
     }));
     let (forward, to_window) = channel::<Msg>();
@@ -116,10 +119,10 @@ fn measure(what: String, window: bool, delay: u64, quality: Option<u8>) {
         measure::run(&what, &link, &seen, Some(&drawn));
         std::process::exit(0);
     });
-    view::app(SIZE, move || {
+    let app = view::app(SIZE, move || {
         Browser::new(&url(), surface, to_window, waker)
-    })
-    .run();
+    });
+    script::draw_forever(app, SIZE);
 }
 
 fn main() {
@@ -129,15 +132,16 @@ fn main() {
         args.get(at + 1)?.parse::<u64>().ok()
     };
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-        [] => browser().run(),
+        ["ventana"] => browser().run(),
         ["guion", out] => {
             let failed = script::Script::new(browser(), SIZE, Path::new(out)).play();
             std::process::exit(i32::from(failed > 0));
         }
         ["medir", what @ ("tecla" | "rueda" | "quieta"), ..] => measure(
             what.to_owned(),
-            args.iter().any(|a| a == "--ventana"),
+            args.iter().any(|a| a == "--dibujar"),
             value("--demora").unwrap_or(0),
+            value("--mbps"),
             value("--calidad").map(|q| q as u8),
         ),
         _ => print!("{HELP}"),

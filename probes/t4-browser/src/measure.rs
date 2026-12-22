@@ -1,5 +1,5 @@
 //! Mediciones. La página cambia el color de un cuadrado con cada tecla; acá se busca ese color en
-//! el cuadro ya decodificado y, con ventana, se espera a que la GPU termine de dibujarlo.
+//! el cuadro ya decodificado y, si se dibuja, se espera a que la GPU termine.
 
 use std::process::Command;
 use std::sync::mpsc::{Receiver, channel};
@@ -46,7 +46,7 @@ pub fn tap(messages: Receiver<Msg>, link: Link, next: Option<Box<dyn Fn(Msg) + S
         for message in messages {
             match &message {
                 Msg::Connected(preview) => *link.lock().unwrap() = Some(preview.clone()),
-                // Sin ventana nadie más pide el tamaño.
+                // Si no se dibuja, nadie más pide el tamaño.
                 Msg::Notice(Notice::Control(_)) if next.is_none() => {
                     if let Some(preview) = &*link.lock().unwrap() {
                         preview.send(&Input::Resize {
@@ -120,7 +120,7 @@ fn summary(name: &str, mut values: Vec<f64>) {
 
 /// De mandar la tecla a tener el cuadro que muestra su efecto.
 ///
-/// `drawn` trae (cuadro, cuándo terminó la GPU) si hay ventana.
+/// `drawn` trae (cuadro, cuándo terminó la GPU) si además se dibuja.
 pub fn keys(link: &Link, seen: &Receiver<Seen>, drawn: Option<&Receiver<(u64, Instant)>>) {
     let preview = wait_link(link);
     std::thread::sleep(Duration::from_secs(2));
@@ -220,10 +220,12 @@ pub fn scroll(link: &Link, seen: &Receiver<Seen>, drawn: Option<&Receiver<(u64, 
     );
     summary("entre cuadros", gaps);
     if let Some(drawn) = drawn {
-        let count = drawn.try_iter().count();
+        // El mismo cuadro se dibuja más de una vez: se cuentan los distintos.
+        let mut ids: Vec<u64> = drawn.try_iter().map(|(id, _)| id).collect();
+        ids.dedup();
         println!(
-            "  dibujados por la GPU: {:.1} por segundo",
-            count as f64 / seconds
+            "  dibujados por la GPU: {:.1} distintos por segundo",
+            ids.len() as f64 / seconds
         );
     }
     println!(

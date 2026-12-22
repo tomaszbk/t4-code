@@ -18,15 +18,30 @@ pub struct Script {
     failed: usize,
 }
 
+fn stepper(app: App<Browser>, size: (f32, f32)) -> HeadlessStepper<Browser> {
+    let config = HeadlessStepperConfig::default()
+        .size(size.0, size.1)
+        .scale(2.0)
+        .dark(false);
+    HeadlessStepper::new(app, config).expect("GPU sin ventana")
+}
+
+/// Dibuja fuera de pantalla a 120 pasos por segundo, como una pantalla ProMotion.
+pub fn draw_forever(app: App<Browser>, size: (f32, f32)) {
+    let mut stepper = stepper(app, size);
+    let step = Duration::from_micros(8_333);
+    loop {
+        let start = Instant::now();
+        stepper.step_frame().expect("dibujar");
+        std::thread::sleep(step.saturating_sub(start.elapsed()));
+    }
+}
+
 impl Script {
     pub fn new(app: App<Browser>, size: (f32, f32), out: &Path) -> Script {
         std::fs::create_dir_all(out).expect("carpeta de capturas");
-        let config = HeadlessStepperConfig::default()
-            .size(size.0, size.1)
-            .scale(2.0)
-            .dark(false);
         Script {
-            stepper: HeadlessStepper::new(app, config).expect("GPU sin ventana"),
+            stepper: stepper(app, size),
             out: out.to_owned(),
             failed: 0,
         }
