@@ -80,8 +80,18 @@ pub fn color_de(proyecto: &str, cuantos: usize) -> usize {
         .fold(0, |i, c| (i * 31 + c as usize) % cuantos)
 }
 
+/// Un título puede traer saltos de línea. Se muestran como un espacio, igual que en la web.
+pub fn una_linea(texto: &str) -> String {
+    texto.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn un_titulo_ocupa_un_solo_renglon() {
+        assert_eq!(super::una_linea(" uno\n\ndos  tres\t"), "uno dos tres");
+    }
+
     use super::*;
 
     #[test]

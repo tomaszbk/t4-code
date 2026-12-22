@@ -1,0 +1,1006 @@
+diff --git a/packages/desktop/crates/opencode-ui/src/style.rs b/packages/desktop/crates/opencode-ui/src/style.rs
+index 53a6e54..941a74a 100644
+--- a/packages/desktop/crates/opencode-ui/src/style.rs
++++ b/packages/desktop/crates/opencode-ui/src/style.rs
+@@ -18,7 +18,7 @@ pub const UI: TextStyle = TextStyle::new(13.0, 440.0).lh(16.0).tracking(-0.04);
+ pub const UI_MED: TextStyle = TextStyle::new(13.0, 530.0).lh(16.0).tracking(-0.04);
+ pub const UI_SMALL: TextStyle = TextStyle::new(12.0, 440.0).lh(16.0);
+ pub const MD: TextStyle = TextStyle::new(14.0, 440.0).lh(22.4);
+-pub const BUBBLE: TextStyle = TextStyle::new(14.0, 440.0).lh(21.0);
++pub const BUBBLE: TextStyle = TextStyle::new(14.0, 400.0).lh(22.75);
+ pub const H1: TextStyle = TextStyle::new(17.0, 600.0).lh(24.0);
+ pub const H2: TextStyle = TextStyle::new(15.0, 600.0).lh(24.0);
+ pub const H3: TextStyle = TextStyle::new(13.0, 600.0).lh(20.0);
+@@ -487,7 +487,6 @@ pub fn markdown_style(p: &Pal, color: Color, width: f32) -> MarkdownStyle {
+         .code_block_text(p.syntax.parameter)
+         // A fence no highlighter colours takes `.highlights`' muted text (`markdown.css:276`).
+         .plain_code_text(p.muted)
+-        .shell_code(p.code_bg, p.border_muted, p.text)
+         // `border-inline-start: 0.5px solid border-base`, `padding-inline-start: 0.5rem`, `text-muted`.
+         .quote(p.border, 0.5, 8.0, p.muted)
+         // A `---` divider: a 0.5 pt hairline in the subtlest border, 20 pt either side, so a
+@@ -499,15 +498,20 @@ pub fn markdown_style(p: &Pal, color: Color, width: f32) -> MarkdownStyle {
+         .heading_font(2, h2)
+         .heading_font(3, h3)
+         .heading_font(4, h4);
+-    let md = apply_task_checkbox(md.list(32.0, 8.0).list_markers_outside(true).list_nested_indent(16.0, 28.0), p, 12.0)
+-        // Wide tables and code scroll sideways (`overflow: auto`): code at a hard edge with
+-        // its bar hidden, a table with `scrollbar.css`'s 4 pt transparent-track overlay thumb.
+-        .text_width(width)
+-        .wide_fade(0.0)
+-        .table_scroll_bar(p.border_muted, p.q.border_strong);
+-    let md = apply_table_look(md, p, k)
++    let md = apply_task_checkbox(
++        md.list(32.0, 8.0)
++            .list_markers_outside(true)
++            .list_nested_indent(16.0, 28.0),
++        p,
++        0.0,
++    )
++    // Wide tables and code scroll sideways (`overflow: auto`): code at a hard edge with
++    // its bar hidden, a table with `scrollbar.css`'s 4 pt transparent-track overlay thumb.
++    .text_width(width)
++    .wide_fade(0.0)
++    .table_scroll_bar(p.border_muted, p.q.border_strong);
++    let md = t3_markdown(apply_table_look(md, p, k), p, color)
+         .link_icons(14.0, 4.0)
+-        .code_block_font(CODE)
+         .selection(p.timeline_selection)
+         .diagram_max_width(width)
+         // A wide diagram shrinks only as far as its text stays readable (11 pt labels to about
+@@ -524,6 +528,57 @@ pub fn markdown_style(p: &Pal, color: Color, width: f32) -> MarkdownStyle {
+     }
+ }
+ 
++/// T4: `.chat-markdown` of T3 Code (`apps/web/src/index.css`, MIT), at `text-sm leading-relaxed`.
++fn t3_markdown(md: MarkdownStyle, p: &Pal, color: Color) -> MarkdownStyle {
++    const BLOCK: f32 = 10.4;
++    let body = TextStyle::new(14.0, 400.0).lh(22.75);
++    let heading = |size: f32| TextStyle::new(size, 600.0).lh(size * 1.3);
++    let cell = p.border_muted;
++    let link = p.v2.text_code_path;
++    md.body_font(body)
++        .link(link)
++        .link_underline(Color::TRANSPARENT)
++        .link_hover(link)
++        .rule(if p.dark { p.muted } else { p.border })
++        .rule_margin(BLOCK, BLOCK)
++        .heading_font(1, heading(20.0))
++        .heading_font(2, heading(18.0))
++        .heading_font(3, heading(16.0))
++        .heading_font(4, heading(14.0))
++        .heading_color(color)
++        .heading_margin(1, 20.0, 8.0)
++        .heading_margin(2, 20.0, 8.0)
++        .heading_margin(3, 20.0, 8.0)
++        .paragraph_margin(BLOCK, BLOCK)
++        .list(20.0, 4.0)
++        .list_nested_indent(20.0, 20.0)
++        .list_margin(BLOCK, BLOCK)
++        .quote(color.alpha(0.35), 2.0, 12.8, color)
++        .quote_margin(BLOCK, BLOCK)
++        .strong_weight(700.0)
++        .inline_code_font(0.85, 400.0)
++        .inline_code_pad(4.2)
++        // The frame, its fill and its header are `session_view::style::wrap::code_card`'s.
++        .code_block(Color::TRANSPARENT, Color::TRANSPARENT)
++        .code_block_font(
++            TextStyle::new(13.0, 400.0)
++                .lh(17.875)
++                .family(rune::Family::Mono),
++        )
++        .code_block_padding(14.4, 12.8)
++        .code_block_radius(0.0)
++        .code_margin(BLOCK, BLOCK)
++        .table_full_width(true)
++        .table_font(body)
++        .table_header_text(color)
++        .table_header_weight(600.0)
++        .table_header_pad(12.0, 8.8)
++        .table_cell_padding(12.0, 7.2)
++        .table_header_rule(cell)
++        .table_rules(cell)
++        .table_margin(BLOCK, BLOCK)
++}
++
+ /// Shared spacing metrics for [`user_markdown_style`] and `session_view::user_markdown` height math.
+ pub struct UserMdLayout {
+     pub para: (f32, f32), pub headings: [(f32, f32); 4], pub list: (f32, f32), pub list_nested: (f32, f32),
+@@ -550,7 +605,7 @@ pub fn user_markdown_style(p: &Pal, color: Color, width: f32) -> MarkdownStyle {
+         .list(m.list.0, m.list.1)
+         .list_nested_indent(m.list_nested.0, m.list_nested.1)
+         .list_margin(m.list_margin.0, m.list_margin.1);
+-    apply_task_checkbox(md, p, 1.0)
++    apply_task_checkbox(md, p, 0.0)
+         .quote_margin(m.block_margin.0, m.block_margin.1)
+         .code_margin(m.block_margin.0, m.block_margin.1)
+         .code_block_padding(m.code_pad.0, m.code_pad.1)
+diff --git a/packages/desktop/crates/session-view/src/fold.rs b/packages/desktop/crates/session-view/src/fold.rs
+index de568ae..3043db6 100644
+--- a/packages/desktop/crates/session-view/src/fold.rs
++++ b/packages/desktop/crates/session-view/src/fold.rs
+@@ -10,8 +10,7 @@
+ //! timeline its toggle holds above the fade and any floating controls, on a band of the
+ //! bubble's colour, and lands back on the bubble's own bottom edge as that scrolls up to it.
+ 
+-use rune::{Color, El, Tx, col, el, icon, row, text};
+-use rune_theme_opencode::icons as ic;
++use rune::{Color, El, Tx, col, el, row, text};
+ use rustc_hash::FxHashMap;
+ 
+ use crate::TimelineHost;
+@@ -709,7 +708,8 @@ fn veil(surface: Color, height: f32, above: f32) -> El {
+ 
+ fn toggle<S: TimelineHost>(p: &Pal, id: &str, open: bool, past: bool) -> El {
+     let id = id.to_owned();
+-    let more = opencode_i18n::t!("ui.message.readMore");
++    // T4: T3's own label, at the bubble's end and without an arrow (`TimelineUserMessageRow.tsx`).
++    let more = "Show full message";
+     let less = opencode_i18n::t!("ui.message.showLess");
+     let label = if open { less } else { more };
+     // Keep the instant flip from packages/session-ui/src/components/message-part.css,
+@@ -721,9 +721,10 @@ fn toggle<S: TimelineHost>(p: &Pal, id: &str, open: bool, past: bool) -> El {
+         .role("button")
+         .label(label)
+         .expanded(open)
+-        .self_start()
++        .self_end()
+         .h(24.0)
+         .gap(2.0)
++        .px(8.0)
+         .center_y()
+         .radius(4.0)
+         .cursor(rune::Cursor::Pointer)
+@@ -734,8 +735,13 @@ fn toggle<S: TimelineHost>(p: &Pal, id: &str, open: bool, past: bool) -> El {
+         // The label and the chevron flip in the press's frame.
+         .instant_changes()
+         .on_press(move |s: &mut S, tx: &mut Tx| flip(s, &id, past, tx))
+-        .child(text(label).font(UI_MED).min_w(label_w).color(p.muted).group_color(p.text))
+-        .child(icon(&ic::CHEVRON_DOWN, 16.0).color(p.icon_muted).icon_rotation(if open { std::f32::consts::PI } else { 0.0 }).motion(rune::Spring::NONE))
++        .child(
++            text(label)
++                .font(UI_MED)
++                .min_w(label_w)
++                .color(p.muted)
++                .group_color(p.text),
++        )
+ }
+ 
+ /// Opens or closes prompt `id`'s fold on the fold's spring (`Timeline disclosures`); what holds
+diff --git a/packages/desktop/crates/session-view/src/style/wrap.rs b/packages/desktop/crates/session-view/src/style/wrap.rs
+index 58bfbaf..6ac7f1e 100644
+--- a/packages/desktop/crates/session-view/src/style/wrap.rs
++++ b/packages/desktop/crates/session-view/src/style/wrap.rs
+@@ -5,11 +5,11 @@ use std::collections::HashMap;
+ use std::hash::{DefaultHasher, Hash, Hasher};
+ use std::rc::Rc;
+ 
+-use rune::{El, Tx, col, el, icon, row};
++use rune::{El, Tx, col, icon, row};
+ use rune_kit::MarkdownStyle;
+ use rune_theme_opencode::icons as ic;
+ 
+-use super::{CODE, HOVER_FADE, INSTANT, content_w, hover_none, sides};
++use super::{CODE, INSTANT, content_w, sides};
+ use crate::TimelineHost;
+ use crate::focus::FocusExt;
+ use crate::palette::Pal;
+@@ -188,6 +188,7 @@ pub(super) fn shared_markdown_style(style: &MarkdownStyle) -> Rc<MarkdownStyle>
+ /// plugin actions, per-block Wrap button (when the block overflows), and Copy button, sitting 4 pt
+ /// in from the top right over an opaque background fade that stops 1 pt inside the block's 0.5 pt
+ /// border (`anomalyco/opencode#64545`, `#64576`).
++#[allow(dead_code)]
+ fn code_line_width_cached(source: &str) -> f32 {
+     const KEPT: usize = 512;
+     thread_local! {
+@@ -256,6 +257,7 @@ fn code_line_width_cached(source: &str) -> f32 {
+     })
+ }
+ 
++#[allow(dead_code)]
+ fn code_card_overflows(
+     c: &rune_kit::CodeFrame<'_>,
+     scale: f32,
+@@ -311,35 +313,89 @@ pub(super) fn code_card<S: TimelineHost>(
+     } else {
+         S::code_block_actions(p, c.language, c.source)
+     };
+-    let wrap = (!c.open && code_card_overflows(c, crate::scroller::device_scale(), overflow_frame))
++    // T4: T3 offers it on every block, not only on those that overflow.
++    let _ = overflow_frame;
++    let wrap = (!c.open)
+         .then(|| wrap_button::<S>(p, format!("{scope}:{abs_index}"), c.wrapped, wrap_default));
+-    // `markdown.css:421-432` (UP-065 #64576): opaque code background behind the hover buttons,
+-    // fading 24 pt left and 8 pt down so lines soften instead of cutting, stopping 1 pt inside
+-    // the block's 0.5 pt hairline border (`inset: -3px -3px -8px -24px` around the 4 pt-inset buttons).
+-    let backdrop = el()
+-        .key("code-actions-bg")
+-        .pin(Some(-24.0), Some(-3.0), Some(-3.0), Some(-8.0))
+-        .clip_fade_linear(24.0, 0.0, 0.0, 8.0)
+-        .inert()
+-        .child(el().w_full().h_full().radius(5.0).fill(p.code_bg));
+-    let buttons = row()
+-        .key("code-actions")
+-        .gap(2.0)
+-        .pin(None, Some(4.0), Some(4.0), None)
+-        .child(backdrop)
+-        .children(actions)
+-        .children(wrap)
+-        .child(copy);
+-    // It also shows while the keyboard is on it or a plugin's action beside it
+-    // (`markdown.css:379-382`'s `:focus-within`), and always where nothing hovers: its
+-    // `opacity: 0` is `@media (hover: hover)` only (`markdown.css:359`).
+-    let idle = if hover_none() { 1.0 } else { 0.0 };
++    // T4: T3 Code's `MarkdownCodeBlockFrame` (`components/chat/MarkdownCodeBlock.tsx`, MIT): one
++    // rounded surface with the language and the buttons in a header of its own.
++    let language = c
++        .language
++        .filter(|l| !l.is_empty())
++        .unwrap_or("text")
++        .to_owned();
++    let title = match language_icon(&language) {
++        Some(glyph) => row()
++            .grow(1.0)
++            .label(language)
++            .child(icon(glyph, 14.0).color(p.text)),
++        None => row().grow(1.0).shrink().min_w(0.0).child(
++            rune::text(language)
++                .font(
++                    rune::TextStyle::new(11.0, 400.0)
++                        .lh(16.0)
++                        .family(rune::Family::Mono),
++                )
++                .color(p.text.alpha(0.72))
++                .truncate()
++                .shrink()
++                .min_w(0.0),
++        ),
++    };
++    let header = row()
++        .key("code-header")
++        .w_full()
++        .pt(6.0)
++        .pr(6.0)
++        .pl(12.0)
++        .gap(8.0)
++        .center_y()
++        .child(title)
++        .child(
++            row()
++                .key("code-actions")
++                .gap(2.0)
++                .children(actions)
++                .children(wrap)
++                .child(copy),
++        );
+     col()
+         .w_full()
+-        .hover_group_focus()
+-        .hover_motion(HOVER_FADE, HOVER_FADE)
++        .radius(8.0)
++        .fill(p.code_bg)
++        .border(
++            1.0,
++            if p.dark {
++                rune::Color::TRANSPARENT
++            } else {
++                p.border
++            },
++        )
++        .child(header)
+         .child(card)
+-        .child(buttons.group_opacity(idle, 1.0))
++}
++
++/// T4: the icon a file in `language` has, or `None` when it would be the plain one, as T3's
++/// `syntheticFileNameForLanguageId` and `hasSpecificPierreIconForFileName`.
++fn language_icon(language: &str) -> Option<&'static rune::Icon> {
++    use rune_theme_opencode::file_icons::file;
++    let l = language.to_ascii_lowercase();
++    let ext = match &*l {
++        "typescript" => "ts",
++        "javascript" => "js",
++        "python" => "py",
++        "rust" => "rs",
++        "markdown" => "md",
++        "ruby" => "rb",
++        "kotlin" => "kt",
++        "csharp" => "cs",
++        "yaml" => "yml",
++        "bash" | "shell" | "zsh" | "fish" | "console" => "sh",
++        "text" | "txt" | "plain" | "plaintext" => return None,
++        other => other,
++    };
++    let glyph = file(&format!("file.{ext}"));
++    (!std::ptr::eq(glyph, file("file.unknown-kind"))).then_some(glyph)
+ }
+ 
+ /// The 24 pt ghost button that toggles soft-wrapping for one code block (`markdown.tsx:240-264`).
+@@ -361,13 +417,18 @@ fn wrap_button<S: TimelineHost>(p: &Pal, key: String, wrapped: bool, wrap_defaul
+         .focus_default(p)
+         .hover(p.hover)
+         .press(p.pressed)
++        .fill(if wrapped {
++            p.hover
++        } else {
++            rune::Color::TRANSPARENT
++        })
+         .hover_motion(INSTANT, INSTANT)
+         .on_press(move |s: &mut S, _tx: &mut Tx| {
+             let next = !wrapped;
+             // Choosing the default again follows Settings › Timeline › Wrap code blocks from then on.
+             s.set_code_wrap_override(key.clone(), (next != wrap_default).then_some(next));
+         })
+-        .child(icon(&ic::TEXT_WRAP, 16.0).color(p.icon_muted))
++        .child(icon(&ic::TEXT_WRAP, 14.0).color(p.icon_muted))
+ }
+ 
+ /// A copy button's `copied::mark_copied` mark: `prefix` and a hash of `what`.
+@@ -387,6 +448,6 @@ fn copy_button<S: TimelineHost>(
+     copied: &[String],
+ ) -> El {
+     let done = copied.contains(&key);
+-    let glyph = icon(if done { &ic::CHECK } else { &ic::OUTLINE_COPY }, 16.0).color(p.icon_muted);
++    let glyph = icon(if done { &ic::CHECK } else { &ic::OUTLINE_COPY }, 14.0).color(p.icon_muted);
+     crate::copied::icon_button::<S>(p, "copy", key, done, label, true, glyph, text.to_owned())
+ }
+diff --git a/packages/desktop/crates/session-view/src/timeline/chunks.rs b/packages/desktop/crates/session-view/src/timeline/chunks.rs
+index 453d010..c63485d 100644
+--- a/packages/desktop/crates/session-view/src/timeline/chunks.rs
++++ b/packages/desktop/crates/session-view/src/timeline/chunks.rs
+@@ -308,7 +308,7 @@ pub fn turn_rows(
+         steps,
+         start,
+         end,
+-        turns::Phase::of(steps, live, false),
++        turns::Phase::of(steps, live, false, false),
+         detail,
+         script_diffs,
+         flatten_cm,
+@@ -403,6 +403,7 @@ pub(super) fn phase_rows(
+                     after_changes,
+                     group: Rc::new(GroupLocs::new(std::mem::take(at))),
+                     fold: group_fold(key, steps),
++                    worked: None,
+                 },
+                 Block::Events { at, .. } => TurnRowKind::Events {
+                     group: take_locs(at),
+diff --git a/packages/desktop/crates/session-view/src/timeline/parts_ui.rs b/packages/desktop/crates/session-view/src/timeline/parts_ui.rs
+index 5ca993a..0a2d282 100644
+--- a/packages/desktop/crates/session-view/src/timeline/parts_ui.rs
++++ b/packages/desktop/crates/session-view/src/timeline/parts_ui.rs
+@@ -24,15 +24,15 @@ pub(super) fn user_bubble_shell(
+     glow: f32,
+ ) -> BubbleChrome {
+     let (top, end) = (
+-        if above { 4.0 } else { 10.0 },
+-        if below { 4.0 } else { 10.0 },
++        if above { 6.0 } else { 16.0 },
++        if below { 6.0 } else { 16.0 },
+     );
+     let fill = if pending { p.layer1 } else { p.layer2 };
+     let mut bubble = col()
+         .key("bubble")
+         .px(12.0)
+         .pt(8.0)
+-        .corners([10.0, top, end, 10.0])
++        .corners([16.0, top, end, 16.0])
+         .fill(fill)
+         .hover_group_focus()
+         // The bubble stays in the timeline's direction, so its tightened corners always face the
+@@ -46,7 +46,7 @@ pub(super) fn user_bubble_shell(
+                 .absolute(0.0, 0.0)
+                 .w_full()
+                 .h_full()
+-                .corners([10.0, top, end, 10.0])
++                .corners([16.0, top, end, 16.0])
+                 .fill(lift.alpha(0.1))
+                 .opacity(glow)
+                 .opacity_motion(INSTANT),
+diff --git a/packages/desktop/crates/session-view/src/timeline/row_build/hash.rs b/packages/desktop/crates/session-view/src/timeline/row_build/hash.rs
+index 2d3c769..1cf5b3b 100644
+--- a/packages/desktop/crates/session-view/src/timeline/row_build/hash.rs
++++ b/packages/desktop/crates/session-view/src/timeline/row_build/hash.rs
+@@ -228,7 +228,7 @@ pub(super) fn fold_span_inner<'a>(
+ ) -> Vec<Block<'a>> {
+     let [live, stopped, full_codemode, flatten_code_mode] = flags;
+     let entries = entries_in(visible, &t.messages[span.clone()], detail);
+-    let phase = turns::Phase::of(&entries, live, span.end == visible.len() && stopped);
++    let phase = turns::Phase::of(&entries, live, span.end == visible.len() && stopped, span.end == visible.len());
+     turns::fold_turn(
+         (&t.session, span.start),
+         &entries,
+diff --git a/packages/desktop/crates/session-view/src/timeline/row_build/turn.rs b/packages/desktop/crates/session-view/src/timeline/row_build/turn.rs
+index 4a9de84..b49bfd2 100644
+--- a/packages/desktop/crates/session-view/src/timeline/row_build/turn.rs
++++ b/packages/desktop/crates/session-view/src/timeline/row_build/turn.rs
+@@ -54,6 +54,7 @@ impl RowSpec {
+                 after_changes,
+                 group,
+                 fold,
++                worked,
+             } => {
+                 let after = flat_exec && *after_changes;
+                 let hooks = inner::GroupRowHooks {
+@@ -106,6 +107,7 @@ impl RowSpec {
+                             s,
+                             turns::planned_group(
+                                 s, p, &t.session, &self.key, plan, range, live, fade,
++                                worked.as_ref().map(|w| w.as_str()),
+                             )
+                             .pt(pt),
+                         )
+@@ -124,6 +126,7 @@ impl RowSpec {
+                                 live,
+                                 fade,
+                                 extra_after,
++                                worked.as_ref().map(|w| w.as_str()),
+                             )
+                             .pt(pt),
+                         )
+diff --git a/packages/desktop/crates/session-view/src/timeline/row_build/turn/inner.rs b/packages/desktop/crates/session-view/src/timeline/row_build/turn/inner.rs
+index f9ec64b..fb57e08 100644
+--- a/packages/desktop/crates/session-view/src/timeline/row_build/turn/inner.rs
++++ b/packages/desktop/crates/session-view/src/timeline/row_build/turn/inner.rs
+@@ -126,7 +126,7 @@ pub(super) fn memo_group_row(
+             slice_hash,
+             span_if_mounted: (open || shutting).then_some((start, range.end)),
+             empty_block: group.is_empty().then_some(block),
+-            digest: group.digest,
++            digest: group.digest ^ spec.worked_digest(),
+             hdr_stamp,
+             flags: [
+                 live,
+diff --git a/packages/desktop/crates/session-view/src/timeline/row_build/unmemo.rs b/packages/desktop/crates/session-view/src/timeline/row_build/unmemo.rs
+index c1737f7..aca11c2 100644
+--- a/packages/desktop/crates/session-view/src/timeline/row_build/unmemo.rs
++++ b/packages/desktop/crates/session-view/src/timeline/row_build/unmemo.rs
+@@ -72,6 +72,7 @@ fn build_turn_unmemoized_inner(
+             after_changes,
+             group,
+             fold,
++            ..
+         } => {
+             let expanded = (hooks.expanded)();
+             let mounted = expanded.contains(&spec.key)
+@@ -249,7 +250,7 @@ pub(super) fn build_turn_unmemoized<S: TimelineHost>(
+             build_planned: &|plan, range, live| {
+                 spec.wrap(
+                     s,
+-                    turns::planned_group(s, p, &t.session, &spec.key, plan, range, live, fade)
++                    turns::planned_group(s, p, &t.session, &spec.key, plan, range, live, fade, spec.worked())
+                         .pt(pt),
+                 )
+             },
+@@ -267,6 +268,7 @@ pub(super) fn build_turn_unmemoized<S: TimelineHost>(
+                         live,
+                         fade,
+                         extra_after,
++                        spec.worked(),
+                     )
+                     .pt(pt),
+                 )
+diff --git a/packages/desktop/crates/session-view/src/timeline/sig.rs b/packages/desktop/crates/session-view/src/timeline/sig.rs
+index 20cc33d..cb87efb 100644
+--- a/packages/desktop/crates/session-view/src/timeline/sig.rs
++++ b/packages/desktop/crates/session-view/src/timeline/sig.rs
+@@ -435,7 +435,7 @@ fn spec_sig_inner(
+                         *start,
+                         pt.to_bits(),
+                         *after_changes,
+-                        group.digest,
++                        group.digest ^ r.worked_digest(),
+                         &disc,
+                         [open, shutting],
+                         (open || shutting).then_some(ctx.springing),
+diff --git a/packages/desktop/crates/session-view/src/timeline/spec.rs b/packages/desktop/crates/session-view/src/timeline/spec.rs
+index 6119559..081bdfa 100644
+--- a/packages/desktop/crates/session-view/src/timeline/spec.rs
++++ b/packages/desktop/crates/session-view/src/timeline/spec.rs
+@@ -192,6 +192,8 @@ pub enum TurnRowKind {
+         /// Disclosure key when different from [`RowSpec::key`] (thought-only or work-only group);
+         /// `None` when the disclosure key equals `RowSpec::key`.
+         fold: Option<Box<str>>,
++        /// T4: what the finished turn's work reads, on its first group (`turns::worked`).
++        worked: Option<std::rc::Rc<String>>,
+     },
+     Events {
+         group: std::rc::Rc<[turns::Loc]>,
+diff --git a/packages/desktop/crates/session-view/src/timeline/turn_cache.rs b/packages/desktop/crates/session-view/src/timeline/turn_cache.rs
+index eb31306..f77717a 100644
+--- a/packages/desktop/crates/session-view/src/timeline/turn_cache.rs
++++ b/packages/desktop/crates/session-view/src/timeline/turn_cache.rs
+@@ -177,10 +177,11 @@ pub(super) fn rows(
+     let tiles = host.tiles;
+     let visible = &t.messages[..t.visible_len(host.revert)];
+     let stopped = end == visible.len() && host.stopped;
+-    let phase = turns::Phase::of(steps, live, stopped);
++    let phase = turns::Phase::of(steps, live, stopped, end == visible.len());
+     let can_chunk = total_len >= CHUNK
+         && end - start == total_len
+-        && detail.placement(Category::Commentary) == Placement::Separate;
++        // T4: a turn whose messages stay one by one never moves an earlier one.
++        && (phase.itemized() || detail.placement(Category::Commentary) == Placement::Separate);
+     let Some(version) = can_chunk.then_some(host.version).flatten() else {
+         let fallback;
+         let all = if prefix_end > start {
+@@ -189,7 +190,8 @@ pub(super) fn rows(
+         } else {
+             steps
+         };
+-        return chunks::phase_rows(
++        let base = out.pending.len();
++        chunks::phase_rows(
+             &t.session,
+             &mut out.pending,
+             all,
+@@ -201,6 +203,10 @@ pub(super) fn rows(
+             flatten,
+             tiles,
+         );
++        if !phase.itemized() {
++            turns::worked::mark(t, start..end, &mut out.pending[base..]);
++        }
++        return;
+     };
+     let source_id = host.source_id;
+     let msg_id = t.messages[start].id();
+diff --git a/packages/desktop/crates/session-view/src/timeline/wrap.rs b/packages/desktop/crates/session-view/src/timeline/wrap.rs
+index 628395f..5ac58c0 100644
+--- a/packages/desktop/crates/session-view/src/timeline/wrap.rs
++++ b/packages/desktop/crates/session-view/src/timeline/wrap.rs
+@@ -291,6 +291,26 @@ impl RowSpec {
+             )
+     }
+ 
++    /// T4: [`Self::worked`] for a row's memo; `0` without one.
++    pub(super) fn worked_digest(&self) -> u64 {
++        use std::hash::{DefaultHasher, Hash, Hasher};
++        self.worked().map_or(0, |w| {
++            let mut h = DefaultHasher::new();
++            w.hash(&mut h);
++            h.finish()
++        })
++    }
++
++    pub(super) fn worked(&self) -> Option<&str> {
++        match &self.content {
++            RowContent::Turn { detail, .. } => match &detail.kind {
++                super::TurnRowKind::Group { worked, .. } => worked.as_ref().map(|w| w.as_str()),
++                _ => None,
++            },
++            _ => None,
++        }
++    }
++
+     /// The disclosure key the fold a row holds open toggles: a thought row's own row (`th-`)
+     /// opens `r-{msg}-{index}`, a question row (`q-`) opens `question-{id}`, a call's row
+     /// (`p-`) opens its call (`tool:{id}`), a notice's event row (`n-`) opens `ev-{id}`, a
+diff --git a/packages/desktop/crates/session-view/src/turns/blocks.rs b/packages/desktop/crates/session-view/src/turns/blocks.rs
+index 881fe4d..0de618d 100644
+--- a/packages/desktop/crates/session-view/src/turns/blocks.rs
++++ b/packages/desktop/crates/session-view/src/turns/blocks.rs
+@@ -388,6 +388,7 @@ pub fn block_row<S: TimelineHost>(
+             live,
+             fade,
+             &placement.after_changes,
++            None,
+         )
+         .pt(pt),
+         Some(super::Block::Events { key, steps, .. }) => events(s, p, session, key, steps).pt(pt),
+diff --git a/packages/desktop/crates/session-view/src/turns/heights.rs b/packages/desktop/crates/session-view/src/turns/heights.rs
+index 3416c2a..2c06f8c 100644
+--- a/packages/desktop/crates/session-view/src/turns/heights.rs
++++ b/packages/desktop/crates/session-view/src/turns/heights.rs
+@@ -31,7 +31,7 @@ pub fn press_group<S: TimelineHost>(s: &mut S, tx: &mut rune::Tx, session: &str,
+             let (end, turn_live) = proj.turn_bounds(*start, *end, turn_row.live);
+             let live = turn_live && turn_row.live;
+             let visible = &t.messages[..t.visible_len(s.session_revert(session))];
+-            if let crate::timeline::TurnRowKind::Group { after_changes, group, fold: None } = &turn_row.kind
++            if let crate::timeline::TurnRowKind::Group { after_changes, group, fold: None, .. } = &turn_row.kind
+                 && let Some(last) = group.last()
+                 && let Some(slice) = visible.get(*start..*start + last.entry as usize + 1)
+                 && let Some(prepared) = crate::timeline::group_hash::plan::resolve(s, t, group_key, *start, group, live, flat && *after_changes, true)
+@@ -58,7 +58,7 @@ pub fn press_group<S: TimelineHost>(s: &mut S, tx: &mut rune::Tx, session: &str,
+             }
+             let slice = visible.get(*start..end.min(visible.len()))?;
+             let entries = crate::timeline::entries_in(visible, slice, &detail);
+-            let phase = super::Phase::of(&entries, turn_live, end == visible.len() && s.is_session_stopped(session));
++            let phase = super::Phase::of(&entries, turn_live, end == visible.len() && s.is_session_stopped(session), end == visible.len());
+             let blocks = super::fold_turn((session, *start), &entries, phase, &detail, script_diffs, flatten_cm);
+             let placement = super::script_output_for_blocks(&blocks, flat);
+             let idx = Some(turn_row.block as usize)
+diff --git a/packages/desktop/crates/session-view/src/turns/mod.rs b/packages/desktop/crates/session-view/src/turns/mod.rs
+index b91c1ec..b29a47c 100644
+--- a/packages/desktop/crates/session-view/src/turns/mod.rs
++++ b/packages/desktop/crates/session-view/src/turns/mod.rs
+@@ -22,6 +22,7 @@ mod labels;
+ pub mod codemode;
+ mod view;
+ pub(crate) mod plan;
++pub(crate) mod worked;
+ 
+ pub use blocks::{block_row, calls, calls_row, events as events_row, file_run_head_is_card, subagent as subagent_row, thought_row, thoughts};
+ pub(crate) use blocks::thought_row_with_stream;
+@@ -418,16 +419,34 @@ pub fn fold_with_flags<'a>(
+     script_diffs: bool,
+     flatten_code_mode: bool,
+ ) -> Vec<Block<'a>> {
+-    fold_turn(scope, entries, Phase::of(entries, live, false), detail, script_diffs, flatten_code_mode)
++    fold_turn(scope, entries, Phase::of(entries, live, false, false), detail, script_diffs, flatten_code_mode)
+ }
+ 
+ #[derive(Clone, Copy, PartialEq, Eq)]
+-pub(crate) enum Phase { Live, Interrupted, Settled }
++pub(crate) enum Phase {
++    Live,
++    Interrupted,
++    /// T4: interrupted, with no newer turn yet: its messages stay in view, as in T3.
++    Stopped,
++    Settled,
++}
+ 
+ impl Phase {
+-    pub(crate) fn of(entries: &[Entry], live: bool, stopped: bool) -> Self {
+-        if stopped || aborted(entries) { Self::Interrupted } else if live { Self::Live } else { Self::Settled }
++    /// `latest`: the turn ends the transcript.
++    pub(crate) fn of(entries: &[Entry], live: bool, stopped: bool, latest: bool) -> Self {
++        if stopped || aborted(entries) {
++            if latest { Self::Stopped } else { Self::Interrupted }
++        } else if live {
++            Self::Live
++        } else {
++            Self::Settled
++        }
+     }
++
++    fn halted(self) -> bool { matches!(self, Self::Interrupted | Self::Stopped) }
++
++    /// T4: whether its messages stay one by one instead of folding with the work.
++    pub(crate) fn itemized(self) -> bool { matches!(self, Self::Live | Self::Stopped) }
+ }
+ 
+ fn aborted(entries: &[Entry]) -> bool {
+@@ -443,7 +462,7 @@ pub(crate) fn fold_turn<'a>(
+ ) -> Vec<Block<'a>> {
+     let live = phase == Phase::Live;
+     let execute_block = script_diffs && !flatten_code_mode;
+-    let commentary = commentary(entries, phase == Phase::Settled);
++    let commentary = commentary(entries, phase == Phase::Settled, phase.itemized());
+     let mut acc = GroupAccum::new(scope, detail);
+     let last = entries.iter().rposition(|e| matches!(e, Entry::Step(_)));
+     let (mut ends_on_thought, mut tail_floor) = (false, 0u32);
+@@ -484,7 +503,7 @@ pub(crate) fn fold_turn<'a>(
+                 continue;
+             }
+             Entry::Skip => continue,
+-            Entry::Idle if phase == Phase::Interrupted && last.is_some_and(|i| mi > i) => continue,
++            Entry::Idle if phase.halted() && last.is_some_and(|i| mi > i) => continue,
+             Entry::Idle => { ends_on_thought = false; tail_floor = mi as u32 + 1; continue; }
+             Entry::Step(a) => *a,
+         };
+@@ -606,7 +625,7 @@ pub(crate) fn fold_turn<'a>(
+                 }
+             }
+         }
+-        if halted && !(phase == Phase::Interrupted && Some(mi) == last) {
++        if halted && !(phase.halted() && Some(mi) == last) {
+             ends_on_thought = false;
+             tail_floor = mi as u32 + 1;
+         }
+@@ -651,9 +670,10 @@ pub(crate) fn last_separate_text(
+     scope: (&str, usize),
+     entries: &[Entry<'_>],
+     settled: bool,
++    itemized: bool,
+     detail: &Detail,
+ ) -> Option<(usize, usize, String)> {
+-    let comm = commentary(entries, settled);
++    let comm = commentary(entries, settled, itemized);
+     for (mi, e) in entries.iter().enumerate().rev() {
+         let Entry::Step(a) = e else { continue };
+         let mut rem = a.parts.iter().filter(|p| matches!(p, Part::Text { .. })).count();
+@@ -670,7 +690,8 @@ pub(crate) fn last_separate_text(
+     None
+ }
+ 
+-fn commentary(entries: &[Entry], settled: bool) -> Vec<(usize, usize)> {
++/// T4: while a run works its messages stay in view, and fold with the rest once it ends, as T3 does.
++fn commentary(entries: &[Entry], settled: bool, itemized: bool) -> Vec<(usize, usize)> {
+     let mut out = Vec::new();
+     let mut from = 0;
+     for (i, e) in entries.iter().enumerate() {
+@@ -679,7 +700,9 @@ fn commentary(entries: &[Entry], settled: bool) -> Vec<(usize, usize)> {
+             from = i + 1;
+         }
+     }
+-    run_commentary(entries, from..entries.len(), settled, &mut out);
++    if !itemized {
++        run_commentary(entries, from..entries.len(), settled, &mut out);
++    }
+     out
+ }
+ 
+diff --git a/packages/desktop/crates/session-view/src/turns/view.rs b/packages/desktop/crates/session-view/src/turns/view.rs
+index ecd5455..625ca3a 100644
+--- a/packages/desktop/crates/session-view/src/turns/view.rs
++++ b/packages/desktop/crates/session-view/src/turns/view.rs
+@@ -62,6 +62,7 @@ pub fn group<S: TimelineHost>(
+     live: bool,
+     fade: f32,
+     extra_after: &std::collections::HashSet<&str>,
++    worked: Option<&str>,
+ ) -> El {
+     if steps.iter().all(|st| matches!(st, Step::Thought { .. })) {
+         // Match the live thought row's outer padding slot, keeping the keyed header in place.
+@@ -116,13 +117,13 @@ pub fn group<S: TimelineHost>(
+             extra_after,
+             &[],
+         ));
+-        return planned_group(s, p, session, key, &plan, turn, live, fade);
++        return planned_group(s, p, session, key, &plan, turn, live, fade, worked);
+     }
+     let heading = Heading::new(
+         steps,
+         activity::activity_with(steps, s.full_codemode(session)),
+     );
+-    draw_group(s, p, session, key, &heading, None, turn, live, fade)
++    draw_group(s, p, session, key, &heading, None, turn, live, fade, worked)
+ }
+ 
+ #[allow(clippy::too_many_arguments)]
+@@ -135,6 +136,7 @@ pub(crate) fn planned_group<S: TimelineHost>(
+     turn: std::ops::Range<usize>,
+     live: bool,
+     fade: f32,
++    worked: Option<&str>,
+ ) -> El {
+     draw_group(
+         s,
+@@ -146,6 +148,7 @@ pub(crate) fn planned_group<S: TimelineHost>(
+         turn,
+         live,
+         fade,
++        worked,
+     )
+ }
+ 
+@@ -160,6 +163,8 @@ fn draw_group<S: TimelineHost>(
+     turn: std::ops::Range<usize>,
+     live: bool,
+     fade: f32,
++    // T4: what a finished turn's work reads, "Worked for 5.1s" (`worked`).
++    worked: Option<&str>,
+ ) -> El {
+     let open = s.expanded().contains(key);
+     let shutting = !open && crate::disclosure::is_shutting(s, key);
+@@ -168,7 +173,7 @@ fn draw_group<S: TimelineHost>(
+         && !s.reduced_motion();
+     let press_key = key.to_owned();
+     let press_session = session.to_owned();
+-    let mut trigger = chrome::group_trigger_face(p, heading.text(), open, animate).on_press(
++    let mut trigger = chrome::group_trigger_face(p, worked.map_or_else(|| heading.text(), str::to_owned), open, animate).on_press(
+         move |s: &mut S, tx: &mut rune::Tx| {
+             super::heights::press_group(s, tx, &press_session, &press_key);
+         },
+@@ -194,16 +199,18 @@ fn draw_group<S: TimelineHost>(
+         trigger = trigger.fill(p.bg_base);
+     }
+     let words = match heading {
++        _ if let Some(worked) = worked => super::worked::words(p, worked, open),
+         Heading::Activity { activity, script_failed } => activity_words(s, p, session, key, activity, live, *script_failed),
+         Heading::Notice(n) => n.words(p),
+         Heading::Used(l) => used_words(s, p, key, l, live),
+     };
+-    trigger = chrome::finish_group_trigger(p, trigger, words, open);
++    trigger = if worked.is_some() { trigger.child(words) } else { chrome::finish_group_trigger(p, trigger, words, open) };
+     let mut c = col()
+         .w_full()
+         .min_w(0.0)
+         .children(trigger_anchor)
+-        .child(trigger);
++        .child(trigger)
++        .children(worked.map(|_| super::worked::line(p)));
+     if let Some(plan) = plan.filter(|_| open || shutting) {
+         let top = crate::style::sticky_top();
+         let win = chrome::compute_group_tail_window(s.expanded(), key, plan, open);
+diff --git a/packages/desktop/crates/session-view/src/turns/worked.rs b/packages/desktop/crates/session-view/src/turns/worked.rs
+new file mode 100644
+index 0000000..da4bec5
+--- /dev/null
++++ b/packages/desktop/crates/session-view/src/turns/worked.rs
+@@ -0,0 +1,143 @@
++//! T4: the row a finished turn's work folds under, "Worked for 5.1s", as T3 Code draws it
++//! (`deriveTurnFolds` in `MessagesTimeline.logic.ts`, `TurnFoldTimelineRow`, MIT).
++
++use std::ops::Range;
++use std::rc::Rc;
++
++use opencode_kit::model::{Assistant, Message, Transcript};
++use rune::{El, TextStyle, el, icon, row, text};
++use rune_kit::glyphs;
++
++use crate::palette::Pal;
++use crate::timeline::{RowContent, RowSpec, TurnRowKind};
++
++fn step(m: &Message) -> Option<&Assistant> {
++    match m {
++        Message::Assistant(a) => Some(a),
++        Message::Note { step, .. } => Some(step),
++        _ => None,
++    }
++}
++
++/// Gives the turn's first group of work its row: `rows` are the finished turn's `turn`.
++pub(crate) fn mark(t: &Transcript, turn: Range<usize>, rows: &mut [RowSpec]) {
++    let first = rows.iter_mut().find_map(|r| match &mut r.content {
++        RowContent::Turn { detail, .. } => match &mut detail.kind {
++            TurnRowKind::Group {
++                fold: None, worked, ..
++            } => Some(worked),
++            _ => None,
++        },
++        _ => None,
++    });
++    if let Some(worked) = first {
++        *worked = label(t, turn).map(Rc::new);
++    }
++}
++
++fn label(t: &Transcript, turn: Range<usize>) -> Option<String> {
++    let all = t.messages.get(turn.clone())?;
++    let start = t.messages[..turn.start]
++        .last()
++        .and_then(|m| match m {
++            Message::User { id, .. } => opencode_kit::model::user_created(id),
++            _ => None,
++        })
++        .or_else(|| all.iter().find_map(step).map(|a| a.created));
++    let end = all
++        .iter()
++        .filter_map(step)
++        .filter_map(|a| a.completed.get())
++        .max();
++    let stopped = all
++        .iter()
++        .filter_map(step)
++        .filter_map(Assistant::failure)
++        .any(|f| crate::timeline::interrupted(&f.kind));
++    let time = start
++        .zip(end)
++        .filter(|(a, b)| b >= a)
++        .map(|(a, b)| duration(b - a));
++    Some(match (stopped, time) {
++        (true, Some(d)) => format!("You stopped after {d}"),
++        (true, None) => "You stopped this response".into(),
++        (false, Some(d)) => format!("Worked for {d}"),
++        (false, None) => "Worked".into(),
++    })
++}
++
++/// `formatDuration` in T3's `packages/shared/src/orchestrationTiming.ts`.
++fn duration(ms: i64) -> String {
++    if ms < 1_000 {
++        return format!("{}ms", ms.max(1));
++    }
++    if ms < 10_000 {
++        return format!("{}s", (ms as f64 / 100.0).round() / 10.0);
++    }
++    let s = (ms + 500) / 1_000;
++    if s < 60 {
++        return format!("{s}s");
++    }
++    let (h, m, s) = (s / 3_600, s % 3_600 / 60, s % 60);
++    let mut out = Vec::new();
++    if h > 0 {
++        out.push(format!("{h}h"));
++    }
++    if m > 0 {
++        out.push(format!("{m}m"));
++    }
++    if s > 0 || m > 0 {
++        out.push(format!("{s}s"));
++    }
++    out.join(" ")
++}
++
++pub(super) fn words(p: &Pal, label: &str, open: bool) -> El {
++    row()
++        .gap(4.0)
++        .center_y()
++        .child(
++            text(label.to_owned())
++                .font(TextStyle::new(14.0, 400.0).lh(22.75))
++                .color(p.muted),
++        )
++        .child(
++            icon(
++                if open {
++                    &glyphs::CHEVRON_DOWN
++                } else {
++                    &glyphs::CHEVRON_RIGHT
++                },
++                14.0,
++            )
++            .color(p.muted),
++        )
++}
++
++pub(super) fn line(p: &Pal) -> El {
++    el().key("worked-line")
++        .w_full()
++        .h(1.0)
++        .mt(7.0)
++        .fill(p.border_muted)
++}
++
++#[cfg(test)]
++mod tests {
++    #[test]
++    fn durations_read_as_in_t3() {
++        let all = [
++            (0, "1ms"),
++            (999, "999ms"),
++            (5_049, "5s"),
++            (5_100, "5.1s"),
++            (59_500, "1m 0s"),
++            (61_000, "1m 1s"),
++            (3_600_000, "1h"),
++            (3_661_000, "1h 1m 1s"),
++        ];
++        for (ms, text) in all {
++            assert_eq!(super::duration(ms), text);
++        }
++    }
++}
+diff --git a/packages/desktop/crates/session-view/src/working/handoff.rs b/packages/desktop/crates/session-view/src/working/handoff.rs
+index 8bb684c..428e846 100644
+--- a/packages/desktop/crates/session-view/src/working/handoff.rs
++++ b/packages/desktop/crates/session-view/src/working/handoff.rs
+@@ -110,18 +110,34 @@ fn resolve_turn_reply<'a>(
+     let start = turn_start?;
+     let entries = crate::timeline::entries_in(vis, &vis[start..], detail);
+     let (base_busy, blocked, executing, stopped) = busy;
+-    let step_live = entries.iter().rev().find_map(|e| match e {
+-        crate::turns::Entry::Step(a) => Some(
+-            (!a.has_error() || a.retry().is_some())
+-                && !a.failure().is_some_and(|f| crate::timeline::interrupted(&f.kind))
+-                && (a.completed.is_none() || executing),
+-        ),
+-        crate::turns::Entry::Idle => Some(false),
+-        crate::turns::Entry::Notice(_) | crate::turns::Entry::Skip => None,
+-    }).unwrap_or(false);
+-    let trailing_live = base_busy && step_live && !(blocked && crate::turns::ends_in_thought(vis, detail, executing));
+-    let (entry_off, part, row_key) = crate::turns::last_separate_text((session, start), &entries, !trailing_live && !stopped, detail)?;
+-    let Message::Assistant(a) = vis.get(start + entry_off)? else { return None };
++    let step_live = entries
++        .iter()
++        .rev()
++        .find_map(|e| match e {
++            crate::turns::Entry::Step(a) => Some(
++                (!a.has_error() || a.retry().is_some())
++                    && !a
++                        .failure()
++                        .is_some_and(|f| crate::timeline::interrupted(&f.kind))
++                    && (a.completed.is_none() || executing),
++            ),
++            crate::turns::Entry::Idle => Some(false),
++            crate::turns::Entry::Notice(_) | crate::turns::Entry::Skip => None,
++        })
++        .unwrap_or(false);
++    let trailing_live = base_busy
++        && step_live
++        && !(blocked && crate::turns::ends_in_thought(vis, detail, executing));
++    let (entry_off, part, row_key) = crate::turns::last_separate_text(
++        (session, start),
++        &entries,
++        !trailing_live && !stopped,
++        trailing_live || stopped,
++        detail,
++    )?;
++    let Message::Assistant(a) = vis.get(start + entry_off)? else {
++        return None;
++    };
+     Some((a.id.as_str(), part, row_key))
+ }
+ 

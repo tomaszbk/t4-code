@@ -359,7 +359,7 @@ fn la_cola_se_ordena_se_edita_y_se_vacia() {
     escribir(&mut rt, "!");
     tecla(&mut rt, Key::Enter);
     let edicion = Que::Edicion("r2".into());
-    assert_eq!(acciones(&rt), [edicion.clone()]);
+    assert_eq!(acciones(&rt), std::slice::from_ref(&edicion));
     let v = Vuelta::Accion {
         key: key(),
         que: edicion,
@@ -430,8 +430,9 @@ fn modelo_esfuerzo_permisos_y_plan() {
 #[ignore = "necesita un servidor de prueba"]
 fn una_charla_entera() {
     use crate::almacen::Almacen;
+    use crate::borradores::Bandeja;
     use crate::pruebas::con_servidor::{abrir, abrir_en, casa, esperar, hilos};
-    use t3_actions::{Selection, Server};
+    use t3_actions::{Message, Selection, Server};
     use t3_state::Link;
 
     let sesion = Almacen::en(casa()).unwrap().servidores().unwrap()[0].sesion();
@@ -551,6 +552,34 @@ fn una_charla_entera() {
     });
     assert!(!dicho(&rt).contains("Salió de la cola."));
     assert_eq!(rt.state().escrito().error, None);
+
+    // Se cerró sin saber si dos mensajes salieron: uno había llegado y el otro no.
+    drop(rt);
+    let bandeja = Bandeja::en(&Almacen::en(casa()).unwrap());
+    let preparar = |dice: &str| {
+        let m = Message::new(format!("guion\ndi {dice}\nfin"));
+        let p = Pending::message(&nuevo.id, &m).unwrap();
+        bandeja.poner(&k.environment, &p).unwrap();
+        p
+    };
+    servidor.deliver(preparar("Había llegado.")).unwrap();
+    preparar("No había llegado.");
+    let mut rt = abrir_en(&casa());
+    esperar(&mut rt, "que se terminen los dos", |_| {
+        bandeja.pendientes().is_empty()
+    });
+    abrir(&mut rt, &k);
+    esperar(&mut rt, "las dos respuestas", |rt| {
+        dicho(rt).contains("No había llegado.") && turno(rt).active.is_none()
+    });
+    for dice in ["di Había llegado.", "di No había llegado."] {
+        let a = rt.state().abierto().unwrap();
+        let mensajes = &a.proyeccion.as_ref().unwrap().messages;
+        let veces = mensajes
+            .iter()
+            .filter(|m| m["role"] == "user" && m["text"].as_str().unwrap().contains(dice));
+        assert_eq!(veces.count(), 1, "{dice}");
+    }
     println!("hilo de prueba: {}", nuevo.id);
 }
 

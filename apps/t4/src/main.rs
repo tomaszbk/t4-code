@@ -22,6 +22,7 @@ mod hilo;
 mod iconos;
 mod inventada;
 mod medir;
+mod mensajes;
 mod nombre_modelo;
 mod obrero;
 #[cfg(test)]
@@ -41,10 +42,9 @@ use app::App;
 fn spec() -> AppSpec<App> {
     AppSpec {
         // La letra del sistema, como T3: `font-sans` y `font-mono` de su index.css. Chromium no
-        // conoce `ui-monospace` y T3 termina en Menlo, que no tiene pesos intermedios: session-view
-        // pide 530 para el código en línea y saldría en negrita.
+        // conoce `ui-monospace` y T3 termina en Menlo.
         fonts: &[],
-        families: ("-apple-system, system-ui", "ui-monospace, 'SF Mono', Menlo"),
+        families: ("-apple-system, system-ui", "Menlo, ui-monospace"),
         min_size: Some((720.0, 480.0)),
         setup: Some(app::setup),
         poll: Some(app::poll),

@@ -14,7 +14,7 @@ use rune::Waker;
 use serde_json::{Value, json};
 use session_view::turn_diff::{State, TurnDiffFile};
 use t3_state::sidebar::ThreadKey;
-use t3_state::{Link, Live, Options, Phase, Projection, Thread};
+use t3_state::{Link, LinkState, Live, Options, Phase, Projection, Thread};
 use t3_transcript::{Adjunto, Archivo, Hilo, NADA};
 
 use t3_state::cache::{load_thread, save_thread};
@@ -426,6 +426,7 @@ fn seguir_hilo(
     };
     buzon.tomar().vivo = Some(vivo.clone());
     let mut guardado = (vivo.read(Thread::sequence), Instant::now());
+    let mut ultimo = Instant::now();
     let guardar = || {
         if let Err(e) = vivo.read(|t| save_thread(copias, key, t)) {
             eprintln!("t4: could not save a copy of the thread: {e}");
@@ -442,10 +443,14 @@ fn seguir_hilo(
             return;
         }
         if llego.is_ok() {
+            ultimo = Instant::now();
             vivo.read(|t| publicar(t, buzon, &mut primero));
         }
         let (secuencia, al_dia) = vivo.read(|t| (t.sequence(), t.phase() == Phase::Live));
-        if al_dia && secuencia != guardado.0 && guardado.1.elapsed() >= Duration::from_secs(5) {
+        // La copia lleva todo el hilo: mientras llega texto se guarda cada tanto, y al parar, enseguida.
+        let toca = ultimo.elapsed() >= Duration::from_secs(5)
+            || guardado.1.elapsed() >= Duration::from_secs(60);
+        if al_dia && secuencia != guardado.0 && toca {
             guardar();
             guardado = (secuencia, Instant::now());
         }
@@ -493,6 +498,17 @@ fn publicar(t: &Thread, buzon: &Buzon, primero: &mut Option<Arc<str>>) {
     (buzon.avisar)();
 }
 
+/// Espera una conexión mientras el hilo siga abierto: sin eso, cada hilo cerrado con la PC apagada
+/// dejaba a quien pide esperando para siempre.
+fn conexion(link: &Link, buzon: &Buzon) -> Option<t3_wire::Client> {
+    while !buzon.tomar().cerrado && !matches!(link.state(), LinkState::Closed) {
+        if let Some(c) = link.client_within(Duration::from_secs(1)) {
+            return Some(c);
+        }
+    }
+    None
+}
+
 /// Atiende de a uno los pedidos de un hilo.
 fn atender(link: &Link, hilo: &str, buzon: &Buzon, cola: &Mutex<Receiver<Tarea>>) {
     loop {
@@ -502,7 +518,7 @@ fn atender(link: &Link, hilo: &str, buzon: &Buzon, cola: &Mutex<Receiver<Tarea>>
             return;
         }
         let pedir = |metodo: &str, cuerpo: &Value| -> Option<Value> {
-            let r = link.client()?.call(metodo, cuerpo).ok()?;
+            let r = conexion(link, buzon)?.call(metodo, cuerpo).ok()?;
             serde_json::from_str(r.get()).ok()
         };
         let respuesta = match tarea {
@@ -564,7 +580,13 @@ fn bajar(sesion: &t3_wire::Session, camino: &str) -> Option<Arc<[u8]>> {
     const TOPE: u64 = 32 * 1024 * 1024;
     // Solo del mismo servidor.
     let camino = camino.strip_prefix('/').filter(|c| !c.starts_with('/'))?;
-    let r = ureq::get(format!("{}/{camino}", sesion.base()))
+    let agente: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_connect(Some(Duration::from_secs(10)))
+        .timeout_global(Some(Duration::from_secs(120)))
+        .build()
+        .into();
+    let r = agente
+        .get(format!("{}/{camino}", sesion.base()))
         .call()
         .ok()?;
     let mut bytes = Vec::new();

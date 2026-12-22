@@ -289,6 +289,32 @@ fn mil_filas_solo_arman_las_que_se_ven() {
     assert!(!hay(&rt, &rt.state().barra.filas[0].clave()));
 }
 
+#[test]
+fn un_hilo_nuevo_se_ve_si_la_lista_esta_arriba_y_no_la_corre_si_no() {
+    let mut lado = inventada::muchos(200, 0);
+    let mut rt = nueva(|s| s.congelar(Arc::new(lado.clone())));
+    let lugar = |rt: &Banco| rt.runtime().scroll_offset_f64("barra-rollo").unwrap().1;
+    let mut entra = |rt: &mut Banco, id: &str| {
+        let estante = lado.shelves.iter_mut().find(|s| !s.rows.is_empty());
+        let filas = &mut estante.unwrap().rows;
+        let mut nueva = (*filas[0]).clone();
+        nueva.key.thread = id.into();
+        filas.insert(0, Arc::new(nueva));
+        let lado = Arc::new(lado.clone());
+        rt.update(|s, _| s.congelar(lado));
+        cuadros(rt, 3);
+    };
+    entra(&mut rt, "nuevo-1");
+    assert_eq!(lugar(&rt), 0.0);
+    rt.runtime_mut().pointer_move(120.0, 400.0);
+    rt.runtime_mut().wheel(120.0, 400.0, -900.0);
+    cuadros(&mut rt, 60);
+    let antes = lugar(&rt);
+    assert!(antes > 100.0, "{antes}");
+    entra(&mut rt, "nuevo-2");
+    assert!(lugar(&rt) > antes, "lo que se leía no se mueve");
+}
+
 /// Contra un servidor de prueba: `T4_HOME` con el 3904 emparejado y `T4_HILO` con un hilo largo.
 ///
 ///     T4_HOME=… T4_HILO=… cargo test -p t4 -- --ignored

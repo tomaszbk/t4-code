@@ -13,6 +13,7 @@ use t3_transcript::Hilo;
 
 use crate::app::App;
 use crate::barra::{abrir_url, boton, enlaces, insignia};
+use crate::formato::una_linea;
 use crate::iconos as i;
 use crate::tema::{Tema, chico, sm};
 
@@ -131,6 +132,18 @@ impl TimelineHost for App {
     fn content_width(&self) -> f32 {
         COLUMNA - 8.0
     }
+    fn wrap_code_blocks(&self) -> bool {
+        true
+    }
+    fn code_wrap_overrides(&self) -> Option<&std::collections::HashMap<String, bool>> {
+        Some(&self.envolver)
+    }
+    fn set_code_wrap_override(&mut self, bloque: String, valor: Option<bool>) {
+        match valor {
+            Some(v) => self.envolver.insert(bloque, v),
+            None => self.envolver.remove(&bloque),
+        };
+    }
     fn model_name(&self, m: &ModelRef) -> String {
         m.display()
     }
@@ -171,7 +184,7 @@ fn encabezado(s: &App, fila: Option<&Row>, luces: f32) -> El {
             .abierto()
             .and_then(|a| a.proyeccion.as_ref()?.thread["title"].as_str());
         return l.children(titulo.map(|t| {
-            text(t.to_owned())
+            text(una_linea(t))
                 .font(sm(500.0))
                 .color(c.foreground)
                 .truncate()
@@ -189,7 +202,7 @@ fn encabezado(s: &App, fila: Option<&Row>, luces: f32) -> El {
         )
         .child(text("/").font(sm(400.0)).color(c.muted_foreground).px(6.0))
         .child(
-            text(r.title.clone())
+            text(una_linea(&r.title))
                 .key("titulo-hilo")
                 .role("heading")
                 .font(sm(500.0))

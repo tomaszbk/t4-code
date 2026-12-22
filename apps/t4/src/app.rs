@@ -38,6 +38,8 @@ pub struct App {
     pub knobs: Knobs,
     pub detalle: Detail,
     pub comp: Compositor,
+    /// Bloques de código en los que se cambió el ajuste de línea.
+    pub envolver: std::collections::HashMap<String, bool>,
     /// Lo decide cada dibujo, siguiendo al sistema.
     oscuro: Cell<bool>,
     /// Segundos desde que arrancó, y la hora de ese momento.
@@ -65,18 +67,16 @@ impl App {
     /// Vacía, sin leer nada del disco ni conectarse.
     pub fn vacia() -> Self {
         opencode_i18n::set_locale("en");
-        // Las tablas de T3: rayas finas, sin caja.
-        opencode_ui::readability::set_default_table_look(
-            opencode_ui::readability::TableLook::Hairline,
-        );
+        crate::mensajes::preparar();
         Self {
             barra: Barra::nueva(None, []),
             activo: None,
             hilos: Vec::new(),
             vista: ViewState::default(),
             knobs: Knobs::default(),
-            detalle: Detail::default(),
             comp: Compositor::default(),
+            detalle: crate::mensajes::detalle(),
+            envolver: Default::default(),
             oscuro: Cell::new(true),
             reloj: 0.0,
             base_ms: SystemTime::now()

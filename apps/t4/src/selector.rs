@@ -144,10 +144,7 @@ fn riel(s: &App, t: &Tema) -> El {
             )
             .children(hermanos.then(|| {
                 // Las iniciales distinguen dos agentes con el mismo dibujo.
-                el().h(13.0)
-                    .px(3.0)
-                    .radius(4.0)
-                    .center()
+                el().radius(4.0)
                     .fill(c.background)
                     .child(
                         el().h(13.0)
@@ -161,7 +158,7 @@ fn riel(s: &App, t: &Tema) -> El {
                                     .color(c.foreground),
                             ),
                     )
-                    .pin(None, Some(2.0), Some(2.0), None)
+                    .pin(None, None, Some(3.0), Some(2.0))
             }));
         match elegido {
             true => b.child(el().w(3.0).h(20.0).radius(1.5).fill(c.primary).pin(
@@ -529,7 +526,9 @@ fn tramo(clave: String, dice: String, elegido: bool, t: &Tema) -> El {
     } else {
         b
     };
-    b.child(chico(dice, 500.0).color(tinta))
+    let rayo = dice == "Fast";
+    b.children(rayo.then(|| icon(&i::RAPIDO, 12.0).color(tinta)))
+        .child(chico(dice, 500.0).color(tinta))
 }
 
 fn tramos(t: &Tema) -> El {

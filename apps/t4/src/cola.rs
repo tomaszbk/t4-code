@@ -169,6 +169,8 @@ fn fila(s: &App, i_: usize, q: &Queued, total: usize, opera: bool, t: &Tema) -> 
             .on_press(move |s: &mut App, _: &mut Tx| s.sacar_de_cola(&quien)),
         );
     }
+    // En solo lectura no hay nada que ofrecer abajo.
+    let abajo = (opera || !libre || editando.is_some()).then_some(abajo);
     let (borde, tinta) = match editando {
         Some(_) => (c.primary.alpha(0.6), c.foreground),
         None => (c.muted_foreground.alpha(0.4), c.muted_foreground),
@@ -187,7 +189,7 @@ fn fila(s: &App, i_: usize, q: &Queued, total: usize, opera: bool, t: &Tema) -> 
         .gap(4.0)
         .hover_group()
         .child(globo(&dice, borde, tinta))
-        .child(abajo)
+        .children(abajo)
 }
 
 /// Uno que salió de acá y el hilo todavía no muestra.
