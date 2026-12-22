@@ -104,6 +104,7 @@ mod ramas;
 #[cfg(test)]
 mod ramas_pruebas;
 mod ramas_ver;
+mod salir;
 mod selector;
 mod tabla;
 mod tema;
@@ -139,7 +140,8 @@ pub fn preparar(spec: AppSpec<App>) -> rune::App<App> {
         // `-webkit-font-smoothing: antialiased`, que T3 pone en todo el texto.
         .font_smoothing(rune::FontSmoothing::Off)
         .on_ime(terminales::componer)
-        .on_quit(|s: &mut App, _| s.guardar_antes_de_salir())
+        .on_quit_request(App::pedir_salir)
+        .on_quit(|s: &mut App, _| s.antes_de_salir())
 }
 
 fn emparejar(url: &str, codigo: &str) -> Result<(), String> {

@@ -2,8 +2,7 @@
 //! guarda [`Almacen`]. Tiene direcciones visitadas, así que solo lo lee quien lo escribió.
 
 use std::fs;
-use std::io::{self, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use rune::Waker;
@@ -11,13 +10,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::almacen::Almacen;
 use crate::app::App;
+use crate::borradores::Escritor;
 use crate::cambios::Ajustes;
 use crate::navegador::Reciente;
 use crate::panel::Panel;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
-struct Guardado {
+pub struct Guardado {
     ancho: Option<f32>,
     /// Los enlaces del chat se abren en el navegador integrado. Como T3, de fábrica no.
     enlaces_adentro: bool,
@@ -29,8 +29,10 @@ struct Guardado {
     archivos: crate::carpeta::Ajustes,
 }
 
+const PANEL: &str = "panel.json";
+
 fn ruta(a: &Almacen) -> PathBuf {
-    a.copias().with_file_name("panel.json")
+    a.raiz().join(PANEL)
 }
 
 /// Lo que no se entiende vale como si no estuviera.
@@ -39,20 +41,9 @@ fn leer(ruta: &Path) -> Guardado {
     serde_json::from_slice(&b).unwrap_or_default()
 }
 
-/// Entero o nada.
-fn escribir(ruta: &Path, g: &Guardado) -> io::Result<()> {
-    let nuevo = ruta.with_extension(format!("{}.new", t3_wire::new_id()));
-    let mut f = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&nuevo)?;
-    f.write_all(&serde_json::to_vec_pretty(g)?)?;
-    fs::rename(&nuevo, ruta)
-}
-
 impl App {
-    pub fn leer_panel(&mut self, a: &Almacen, avisar: Waker) {
+    pub fn leer_panel(&mut self, a: &Almacen, avisar: Waker) -> io::Result<()> {
+        self.guarda_panel = Some(Escritor::nuevo(a, PANEL)?);
         let g = leer(&ruta(a));
         self.panel = Panel::nuevo(g.ancho);
         self.nav.con_avisador(avisar);
@@ -61,25 +52,22 @@ impl App {
         self.nav.recientes = g.recientes;
         self.cambios.ajustes = g.cambios;
         self.carpeta.ajustes = g.archivos;
+        Ok(())
     }
 
-    pub fn guardar_panel(&self, a: &Almacen) {
+    pub fn guardar_panel(&self) {
+        let Some(escritor) = &self.guarda_panel else {
+            return;
+        };
         let mut con_chromium: Vec<String> = self.nav.con_chromium.iter().cloned().collect();
         con_chromium.sort();
-        let g = Guardado {
+        escritor.guardar(Guardado {
             ancho: Some(self.panel.ancho),
             enlaces_adentro: self.nav.enlaces_adentro,
             con_chromium,
             recientes: self.nav.recientes.clone(),
             cambios: self.cambios.ajustes.clone(),
             archivos: self.carpeta.ajustes.clone(),
-        };
-        let ruta = ruta(a);
-        // Fuera del hilo de la interfaz: espera al disco.
-        std::thread::spawn(move || {
-            if let Err(e) = escribir(&ruta, &g) {
-                eprintln!("t4: could not save the panel state: {e}");
-            }
         });
     }
 }
@@ -87,6 +75,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::almacen::escribir;
     use std::os::unix::fs::PermissionsExt;
 
     #[test]

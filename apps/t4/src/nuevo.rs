@@ -206,6 +206,10 @@ impl Nuevos {
         self.escritor = Escritor::nuevo(a, ARCHIVO).ok();
     }
 
+    pub fn terminar_de_guardar(&mut self) {
+        self.escritor = None;
+    }
+
     fn guardar(&self) {
         if let Some(e) = &self.escritor {
             e.guardar(self.recuerdo.clone());

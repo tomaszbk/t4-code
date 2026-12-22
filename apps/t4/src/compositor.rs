@@ -529,6 +529,11 @@ impl Compositor {
         self.avisar = Some(avisar);
     }
 
+    /// Espera a que lo escrito esté en el disco. Después no guarda más.
+    pub fn terminar_de_guardar(&mut self) {
+        self.escritor = None;
+    }
+
     /// Un hilo que se va a mostrar: necesita su borrador y la configuración de su servidor.
     pub fn abrir(&mut self, key: &ThreadKey, enlace: Option<&Link>) {
         self.hilos.entry(key.clone()).or_default();

@@ -4,7 +4,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use rune::Key;
+use rune::{Key, QuitReason, QuitResponse};
 
 use crate::app::App;
 use crate::archivos::Archivo;
@@ -18,24 +18,21 @@ use crate::pruebas::{clic, cuadros, hay, nueva, tecla};
 
 const CARPETA: &str = "/no/existe";
 
+/// Un hilo abierto que trabaja en [`CARPETA`].
+fn en_la_carpeta(s: &mut App) {
+    let mut lado = inventada::variada(s.ahora_ms());
+    let mut filas = lado.shelves.iter_mut().flat_map(|e| &mut e.rows);
+    let fila = filas.find(|r| r.title == "Notes").unwrap();
+    let mut nueva = (**fila).clone();
+    nueva.worktree = Some(CARPETA.into());
+    let key = nueva.key.clone();
+    *fila = nueva.into();
+    s.congelar(std::sync::Arc::new(lado));
+    s.poner_activo(key);
+}
+
 fn abierta() -> Banco {
-    let mut rt = nueva(|s| {
-        let lado = inventada::variada(s.ahora_ms());
-        let mut filas = lado.shelves.iter().flat_map(|e| &e.rows);
-        let mut fila = (**filas.find(|r| r.title == "Notes").unwrap()).clone();
-        fila.worktree = Some(CARPETA.into());
-        let key = fila.key.clone();
-        let mut lado = lado.clone();
-        for e in &mut lado.shelves {
-            for r in &mut e.rows {
-                if r.key == key {
-                    *r = fila.clone().into();
-                }
-            }
-        }
-        s.congelar(std::sync::Arc::new(lado));
-        s.poner_activo(key);
-    });
+    let mut rt = nueva(en_la_carpeta);
     cuadros(&mut rt, 3);
     rt.update(|s, tx| s.abrir_archivos(tx));
     cuadros(&mut rt, 3);
@@ -209,6 +206,60 @@ fn escribir_lo_deja_por_guardar_y_un_cambio_de_otro_no_se_pierde() {
     // Sin nada escrito, lo nuevo aparece solo.
     rt.update(|s, _| s.carpeta.texto_de_prueba(id, "más nuevo\n"));
     assert_eq!(a(&rt), "más nuevo\n");
+}
+
+/// Lo que hace ⌘Q. El banco no lo conecta: eso se mira en `la_ventana_pregunta_antes_de_cerrarse`.
+fn salir(rt: &mut Banco) -> QuitResponse {
+    let mut dijo = QuitResponse::Quit;
+    rt.update(|s, tx| dijo = s.pedir_salir(tx));
+    cuadros(rt, 2);
+    dijo
+}
+
+/// Sin servidor no hay dónde guardar: no se cierra sin preguntar.
+#[test]
+fn cerrar_con_algo_sin_guardar_pregunta_antes() {
+    let mut rt = abierta();
+    let a = abre(&mut rt, "a.rs", "uno");
+    escribir(&mut rt, CODIGO, "x");
+    // Aunque la pestaña ya no esté.
+    abre(&mut rt, "b.rs", "dos");
+    rt.update(|s, _| {
+        let hilo = s.activo.clone().unwrap();
+        let h = s.panel.hilos.get_mut(&hilo).unwrap();
+        h.quitar(Contenido::Archivo(a), None);
+        s.cerrar_archivo(a);
+    });
+    assert_eq!(salir(&mut rt), QuitResponse::Defer);
+    assert!(hay(&rt, "salir-dialogo"));
+    clic(&mut rt, "salir-no");
+    assert!(!hay(&rt, "salir-dialogo"));
+    assert_eq!(rt.state().archivo_a_la_vista().unwrap().ruta, "a.rs");
+
+    assert_eq!(salir(&mut rt), QuitResponse::Defer);
+    clic(&mut rt, "salir-si");
+    assert!(!hay(&rt, "salir-dialogo"));
+
+    let mut rt = abierta();
+    abre(&mut rt, "a.rs", "uno");
+    assert_eq!(salir(&mut rt), QuitResponse::Quit);
+}
+
+#[test]
+fn la_ventana_pregunta_antes_de_cerrarse() {
+    let tam = (1280.0, 820.0);
+    let mut rt = crate::preparar(crate::spec()).headless_runtime(tam, rune::Env::default());
+    rt.frame(0.0);
+    rt.update(|s, tx| {
+        en_la_carpeta(s);
+        let id = s.abrir_en_pestana("a.rs", false, None, tx).unwrap();
+        s.carpeta.texto_de_prueba(id, "uno");
+        s.carpeta.abierto_mut(id).unwrap().texto.replace_text("dos");
+    });
+    assert_eq!(rt.request_quit(QuitReason::User), QuitResponse::Defer);
+    assert!(!rt.quitted());
+    rt.update(|s, tx| s.responder_salir(true, tx));
+    assert_eq!(rt.shell_request, Some(rune::Shell::Quit));
 }
 
 #[test]
@@ -410,6 +461,50 @@ fn editar_un_archivo_lo_guarda_en_el_disco() {
     esperar(&mut rt, "lo buscado", |rt| hay(rt, &clave("binario.dat")));
     clic(&mut rt, &clave("binario.dat"));
     esperar(&mut rt, "por qué no", |rt| hay(rt, "archivo-falla"));
+    servidor.archive(&hilo).ok();
+    fs::remove_dir_all(ruta.ancestors().nth(3).unwrap()).unwrap();
+}
+
+/// Al cerrar la app: guarda lo último aunque haya otro guardado en camino, y si no puede, pregunta.
+#[test]
+#[ignore = "necesita un servidor de prueba"]
+fn cerrar_la_app_no_pierde_lo_escrito() {
+    use std::os::unix::fs::PermissionsExt;
+    let (mut rt, ruta, servidor, hilo) = con_un_archivo("repo-al-salir");
+    let dice = || fs::read_to_string(&ruta).unwrap();
+    let permisos = |modo| fs::set_permissions(&ruta, fs::Permissions::from_mode(modo)).unwrap();
+
+    // Otro lo cambió, y no se llegó a saber.
+    escribir(&mut rt, CODIGO, "mio ");
+    fs::write(&ruta, "ajeno\n").unwrap();
+    assert_eq!(salir(&mut rt), QuitResponse::Defer);
+    assert!(hay(&rt, "salir-dialogo") && dice() == "ajeno\n");
+    clic(&mut rt, "salir-no");
+    esperar(&mut rt, "la pregunta", |rt| hay(rt, "archivo-choca"));
+    assert_eq!(a(&rt), "mio uno\n");
+    let id = rt.state().archivo_a_la_vista().unwrap().id;
+    rt.update(|s, _| s.pisar_archivo(id));
+    esperar(&mut rt, "que se guarde", limpio);
+
+    // No se puede escribir.
+    permisos(0o444);
+    escribir(&mut rt, CODIGO, "y ");
+    assert_eq!(salir(&mut rt), QuitResponse::Defer);
+    assert!(hay(&rt, "salir-dialogo") && dice() == "mio uno\n");
+    let por = rt.state().archivo_a_la_vista().unwrap().por.clone();
+    assert!(por.is_some());
+    clic(&mut rt, "salir-no");
+    permisos(0o644);
+
+    // Uno en camino, y se siguió escribiendo.
+    escribir(&mut rt, CODIGO, "a ");
+    rt.update(|s, _| s.cerrar_archivo(id));
+    assert!(rt.state().archivo_a_la_vista().unwrap().guardando);
+    escribir(&mut rt, CODIGO, "b ");
+    let queda = a(&rt);
+    assert_eq!(salir(&mut rt), QuitResponse::Quit);
+    assert_eq!(dice(), queda);
+    assert!(queda.contains("a ") && queda.contains("b ") && queda.contains("y "));
     servidor.archive(&hilo).ok();
     fs::remove_dir_all(ruta.ancestors().nth(3).unwrap()).unwrap();
 }

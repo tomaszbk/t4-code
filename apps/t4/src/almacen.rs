@@ -34,6 +34,8 @@ impl Servidor {
     }
 }
 
+pub const INTERFAZ: &str = "interface.json";
+
 /// Lo que se recuerda entre una vez y otra.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -107,11 +109,7 @@ impl Almacen {
     }
 
     pub fn interfaz(&self) -> Interfaz {
-        leer(&self.0.join("interface.json")).unwrap_or_default()
-    }
-
-    pub fn guardar_interfaz(&self, i: &Interfaz) -> io::Result<()> {
-        escribir(&self.0.join("interface.json"), i)
+        leer(&self.0.join(INTERFAZ)).unwrap_or_default()
     }
 }
 

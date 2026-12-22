@@ -14,10 +14,11 @@ use session_view::detail::Detail;
 use t3_state::sidebar::{Connection, Sidebar, ThreadKey};
 use t3_state::{Link, Phase};
 
-use crate::almacen::{Almacen, Interfaz};
+use crate::almacen::{Almacen, INTERFAZ, Interfaz};
 use crate::avisos::Avisos;
 use crate::barra::{self, ANCHOS, Barra, Fila};
 use crate::barra_acciones::{self, Acciones};
+use crate::borradores::Escritor;
 use crate::buscar::Buscar;
 use crate::cambios::Cambios;
 use crate::carpeta::Carpeta;
@@ -96,6 +97,10 @@ pub struct App {
     falla: Option<String>,
     /// Cuándo guardar cómo quedó la ventana.
     guardar: Option<f64>,
+    pub guarda_interfaz: Option<Escritor<Interfaz>>,
+    pub guarda_panel: Option<Escritor<crate::panel_guardado::Guardado>>,
+    /// Se pidió cerrar la app y hay archivos que no se pueden guardar.
+    pub pregunta_al_salir: bool,
     /// Traer a la vista la fila del hilo abierto en cuanto esté en la barra.
     mostrar_fila: bool,
     /// El tema pedido a mano; si no, el del sistema.
@@ -157,6 +162,9 @@ impl App {
             avisar: None,
             falla: None,
             guardar: None,
+            guarda_interfaz: None,
+            guarda_panel: None,
+            pregunta_al_salir: false,
             mostrar_fila: false,
             forzado: None,
             alto_ventana: Cell::new(None),
@@ -180,7 +188,8 @@ impl App {
         self.term.recordar(i.alto_terminal, i.con_terminal);
         self.avisar = Some(avisar.clone());
         opencode_code_view::register_syntax_waker(avisar.clone());
-        self.leer_panel(&almacen, avisar.clone());
+        self.guarda_interfaz = Some(Escritor::nuevo(&almacen, INTERFAZ)?);
+        self.leer_panel(&almacen, avisar.clone())?;
         for s in almacen.servidores()? {
             self.enlazar(&s)?;
         }
@@ -470,11 +479,13 @@ impl App {
 
     pub fn guardar_ya(&mut self) {
         self.guardar = None;
-        let Some(a) = &self.almacen else { return };
-        self.guardar_panel(a);
+        self.guardar_panel();
+        let Some(escritor) = &self.guarda_interfaz else {
+            return;
+        };
         let mut plegadas: Vec<String> = self.barra.plegadas.iter().cloned().collect();
         plegadas.sort();
-        let i = Interfaz {
+        escritor.guardar(Interfaz {
             ancho_barra: Some(self.barra.ancho),
             plegadas: Some(plegadas),
             hilo: self
@@ -486,13 +497,6 @@ impl App {
             proyectos_a_la_vista: self.filtro.elegidos.clone(),
             alto_terminal: Some(self.term.alto),
             con_terminal: self.term.abiertos(),
-        };
-        let a = a.clone();
-        // Fuera del hilo de la interfaz: espera al disco.
-        std::thread::spawn(move || {
-            if let Err(e) = a.guardar_interfaz(&i) {
-                eprintln!("t4: could not save the window state: {e}");
-            }
         });
     }
 
@@ -652,6 +656,7 @@ pub fn poll(s: &mut App, ahora: f64, tx: &mut Tx) -> bool {
     cambio |= s.poll_detalles();
     cambio |= s.poll_cambios(tx);
     cambio |= s.poll_carpeta(tx);
+    s.poll_salir(tx);
     if let Some(alto) = s.alto_ventana.take() {
         cambio |= s.barra.poner_alto(alto);
     }
@@ -803,6 +808,7 @@ fn raiz(s: &App, l: El, cx: &mut Cx<App>) -> El {
         .children(crate::devices_ver::flotantes(s))
         .children(crate::barra_acciones_ver::flotantes(s))
         .children(crate::terminales_ver::flotantes(s, cx))
-        .children(crate::avisos_ver::ver(s));
+        .children(crate::avisos_ver::ver(s))
+        .children(crate::salir::dialogo(s));
     crate::adjuntos_ver::recibir(todo)
 }

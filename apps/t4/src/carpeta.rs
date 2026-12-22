@@ -38,7 +38,7 @@ const REINTENTO: f64 = 2.0;
 /// Dos clics más juntos que esto son uno doble.
 const DOBLE: f64 = 0.4;
 /// Con el programa por cerrarse, cuánto se espera a que termine de guardar.
-const AL_CERRAR: Duration = Duration::from_secs(3);
+const AL_CERRAR: Duration = Duration::from_secs(2);
 /// Más que esto, dibujado como Markdown tarda demasiado.
 const MARKDOWN: usize = 256 * 1024;
 const NO_GUARDO: &str = "Could not save file";
@@ -306,6 +306,8 @@ pub struct Abierto {
     pub guardando: bool,
     /// Ya se avisó que no se puede guardar.
     avisado: bool,
+    /// Por qué no se guardó la última vez, si el servidor lo dijo.
+    pub por: Option<String>,
     leyendo: bool,
     /// La imagen llegó, pero todavía no se puede dibujar.
     revelando: bool,
@@ -335,6 +337,7 @@ impl Abierto {
             guardar_a: None,
             guardando: false,
             avisado: false,
+            por: None,
             leyendo: false,
             revelando: false,
             vencido: true,
@@ -482,6 +485,8 @@ pub struct Carpeta {
     clic: Option<(String, f64)>,
     /// La fila que hay que traer a la vista cuando esté.
     mostrar: Option<String>,
+    /// Guardando todo para cerrar la app: lo que falle lo dice esa pregunta.
+    cerrando: bool,
     buzon: (Sender<Aviso>, Receiver<Aviso>),
 }
 
@@ -507,6 +512,7 @@ impl Default for Carpeta {
             en_linea: false,
             clic: None,
             mostrar: None,
+            cerrando: false,
             buzon: channel(),
         }
     }
@@ -948,11 +954,12 @@ impl App {
     }
 
     fn guardado(&mut self, id: u64, texto: String, r: Result<(), Falla>, tx: &mut Tx) {
-        let ahora = self.reloj;
+        let (ahora, cerrando) = (self.reloj, self.carpeta.cerrando);
         let Some(a) = self.carpeta.abierto_mut(id) else {
             return;
         };
         a.guardando = false;
+        a.por = None;
         a.ediciones += 1;
         match r {
             Ok(()) => {
@@ -969,6 +976,7 @@ impl App {
                     false => f.por,
                 };
                 a.choca |= f.cambio;
+                a.por = (!f.cambio && !f.dudosa).then(|| por.clone());
                 if f.dudosa {
                     // Pudo haber llegado: que no parezca un cambio de otro.
                     let nueva = revision(&texto);
@@ -980,7 +988,7 @@ impl App {
                 let ya = std::mem::replace(&mut a.avisado, true);
                 // Con la pregunta a la vista no hace falta también un cartel.
                 let se_ve = self.archivo_a_la_vista().is_some_and(|a| a.id == id);
-                if !(f.cambio && se_ve || f.dudosa && ya) {
+                if !(cerrando || f.cambio && se_ve || f.dudosa && ya) {
                     self.acciones.cartel(NO_GUARDO, por, self.reloj);
                 }
             }
@@ -1007,25 +1015,62 @@ impl App {
         });
     }
 
-    /// La app se cierra: lo escrito en el último medio segundo todavía no se guardó.
-    pub fn guardar_antes_de_salir(&mut self) {
-        let sucios = self.carpeta.abiertos.iter().filter(|a| a.sucio());
-        let ids: Vec<u64> = sucios.map(|a| a.id).collect();
-        for id in ids {
-            self.escribir_archivo(id, false);
-        }
+    /// Guarda ya todo lo escrito y dice si quedó en el disco. Es para cerrar la app, así que espera,
+    /// pero no más que [`AL_CERRAR`].
+    pub fn guardar_todo(&mut self, tx: &mut Tx) -> bool {
         let hasta = Instant::now() + AL_CERRAR;
-        while self.carpeta.abiertos.iter().any(|a| a.guardando) {
+        let (mut no, mut otros) = (HashSet::new(), Vec::new());
+        self.carpeta.cerrando = true;
+        loop {
+            // Puede faltar otra vez el que se estaba guardando: se siguió escribiendo.
+            let faltan = self.carpeta.abiertos.iter();
+            let faltan = faltan.filter(|a| a.sucio() && !a.guardando && !no.contains(&a.id));
+            for id in faltan.map(|a| a.id).collect::<Vec<_>>() {
+                self.escribir_archivo(id, false);
+                if self.carpeta.abierto(id).is_some_and(|a| !a.guardando) {
+                    no.insert(id);
+                }
+            }
+            if !self.carpeta.abiertos.iter().any(|a| a.guardando) {
+                break;
+            }
             let queda = hasta.saturating_duration_since(Instant::now());
-            let Ok(a) = self.carpeta.buzon.1.recv_timeout(queda) else {
-                return;
-            };
-            if let Aviso::Guardado(id, ..) = a
-                && let Some(a) = self.carpeta.abierto_mut(id)
-            {
-                a.guardando = false;
+            match self.carpeta.buzon.1.recv_timeout(queda) {
+                Ok(Aviso::Guardado(id, texto, r)) => {
+                    if r.is_err() {
+                        no.insert(id);
+                    }
+                    self.guardado(id, texto, r, tx);
+                }
+                Ok(otro) => otros.push(otro),
+                Err(_) => break,
             }
         }
+        self.carpeta.cerrando = false;
+        // Si al final no se cierra, siguen haciendo falta.
+        for otro in otros {
+            let _ = self.carpeta.buzon.0.send(otro);
+        }
+        self.sin_guardar().next().is_none()
+    }
+
+    /// Los que tienen algo que todavía no está en el disco.
+    pub fn sin_guardar(&self) -> impl Iterator<Item = &Abierto> {
+        let todos = self.carpeta.abiertos.iter();
+        todos.filter(|a| a.sucio() || a.guardando)
+    }
+
+    /// Va al primero que no se pudo guardar, aunque su pestaña ya no esté.
+    pub fn ir_a_lo_sin_guardar(&mut self, tx: &mut Tx) {
+        let Some((id, hilo)) = self.sin_guardar().next().map(|a| (a.id, a.hilo.clone())) else {
+            return;
+        };
+        self.abrir(&hilo, tx);
+        let h = self.panel.hilos.entry(hilo).or_default();
+        h.abierto = true;
+        h.agregar(Contenido::Archivo(id), true);
+        tx.focus_when_shown(CODIGO, false);
+        tx.request_poll();
     }
 
     // ---- lo que se hace con un archivo ----
