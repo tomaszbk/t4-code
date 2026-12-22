@@ -8,9 +8,12 @@ mkdir -p "$base/userdata"
 agent() { # id, nombre, argumentos
   printf '"%s":{"displayName":"%s","driver":"acpRegistry","environment":[],"config":{"source":"local","commandPath":"%s","commandArgs":[%s]}}' "$1" "$2" "$node" "$3"
 }
+# Codex y Claude, apagados: un hilo creado sin elegir agente gastaría la suscripción. Para usarlos, T4_TEST_REAL=1.
+real=true; [ -n "$T4_TEST_REAL" ] || real=false
 # Los títulos también los escribe el guion: por defecto los pide a Codex, y gastarían modelo.
-printf '{"textGenerationModelSelection":{"instanceId":"guion","model":"guion"},"providerInstances":{%s,%s,%s}}\n' \
+printf '{"textGenerationModelSelection":{"instanceId":"guion","model":"guion"},"providerInstances":{%s,%s,%s,"codex":{"driver":"codex","enabled":%s},"claudeAgent":{"driver":"claudeAgent","enabled":%s}}}\n' \
   "$(agent devReplay 'Replay (dev)' "\"$t3\"")" \
   "$(agent devReplay2 'Replay v2 (dev)' "\"$t3\",\"--acp-v2\"")" \
   "$(agent guion 'Guion' "\"$root/tools/test-server/script-agent.mjs\"")" \
+  "$real" "$real" \
   > "$base/userdata/settings.json"

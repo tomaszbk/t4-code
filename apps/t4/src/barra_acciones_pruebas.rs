@@ -517,6 +517,9 @@ fn capturas_de_las_acciones() {
     abrir_medida(&mut rt, &k);
     clic(&mut rt, "pausa-fecha");
     guardar_foto(&mut rt, "acciones-otra-fecha");
+    clic(&mut rt, "pausa-fecha");
+    clic(&mut rt, "pausa-duracion");
+    guardar_foto(&mut rt, "acciones-duracion");
 }
 
 #[test]

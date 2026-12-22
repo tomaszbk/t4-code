@@ -25,7 +25,9 @@ use crate::iconos;
 use crate::inventada;
 use crate::navegador::Navegador;
 use crate::panel::{self, Panel};
+use crate::pedidos::{self, Pedidos};
 use crate::tema::{Tema, tema};
+use t3_state::shell::family::Asking;
 use t3_state::shells::Shells;
 
 /// Los hilos que siguen al día aunque no se vean, para volver sin esperar.
@@ -45,6 +47,8 @@ pub struct App {
     /// Lo que dice la fila del turno en marcha: "Working for 21s".
     pub trabajo: rune::LiveText,
     pub comp: Compositor,
+    /// Lo que los agentes le piden al usuario.
+    pub ped: Pedidos,
     /// Bloques de código en los que se cambió el ajuste de línea.
     pub envolver: std::collections::HashMap<String, bool>,
     pub panel: Panel,
@@ -76,6 +80,11 @@ pub struct App {
     pub forzado: Option<bool>,
     /// El alto de la ventana, si cambió desde el último cuadro.
     alto_ventana: Cell<Option<f32>>,
+    /// El alto de la ventana en el último cuadro.
+    pub alto: Cell<f32>,
+    /// Para las pruebas, que no tienen lista: quién espera algo.
+    #[cfg(test)]
+    pub familia: Vec<Asking>,
 }
 
 impl App {
@@ -90,6 +99,7 @@ impl App {
             vista: ViewState::default(),
             knobs: Knobs::default(),
             comp: Compositor::default(),
+            ped: Pedidos::default(),
             detalle: crate::mensajes::detalle(),
             trabajo: rune::LiveText::new("Working..."),
             envolver: Default::default(),
@@ -115,6 +125,9 @@ impl App {
             mostrar_fila: false,
             forzado: None,
             alto_ventana: Cell::new(None),
+            alto: Cell::new(820.0),
+            #[cfg(test)]
+            familia: Vec::new(),
         }
     }
 
@@ -216,7 +229,7 @@ impl App {
 
     /// Un hilo que se dejó a mitad de lectura vuelve ahí en cuanto está la fila que se leía. Si la
     /// copia es más corta, se pide historia vieja hasta encontrarla o hasta que no quede.
-    fn volver_a_su_lugar(&mut self, llego: bool, tx: &mut Tx) -> bool {
+    pub fn volver_a_su_lugar(&mut self, llego: bool, tx: &mut Tx) -> bool {
         let Some(id) = self.activo.as_ref().map(|k| k.thread.clone()) else {
             return false;
         };
@@ -279,6 +292,33 @@ impl App {
         self.activo = Some(key);
         // Vuelve a donde se había quedado, o al final si estaba al final.
         self.vista.ends.reopen(&id);
+    }
+
+    /// El título de un hilo, tenga fila en la barra o no.
+    pub fn titulo(&self, key: &ThreadKey) -> Option<String> {
+        self.lista.as_ref()?.title(key)
+    }
+
+    /// Los subagentes de un hilo que esperan algo del usuario.
+    pub fn esperan(&self, key: &ThreadKey) -> Vec<Asking> {
+        #[cfg(test)]
+        if self.lista.is_none() {
+            return self.familia.clone();
+        }
+        let lista = self.lista.as_ref();
+        lista.map_or_else(Vec::new, |l| l.asking(key))
+    }
+
+    /// Avisa que hay una lista nueva, como lo haría la red.
+    #[cfg(test)]
+    pub fn llego_lista(&self) {
+        self.hay_lista.store(true, Ordering::Relaxed);
+    }
+
+    /// Si la app está emparejada con ese servidor.
+    pub fn conoce(&self, entorno: &str) -> bool {
+        let abierto = self.activo.as_ref();
+        self.enlaces.contains_key(entorno) || abierto.is_some_and(|k| *k.environment == *entorno)
     }
 
     pub fn reintentar(&mut self, tx: &mut Tx) {
@@ -497,8 +537,9 @@ pub fn poll(s: &mut App, ahora: f64, tx: &mut Tx) -> bool {
     let mut cambio = false;
     let ms = s.ahora_ms();
     let vencio = s.barra.lado.refresh_at.is_some_and(|r| r <= ms);
+    let lista = s.hay_lista.swap(false, Ordering::Relaxed);
     if let Some(l) = &s.lista
-        && (s.hay_lista.swap(false, Ordering::Relaxed) || vencio)
+        && (lista || vencio)
     {
         let avisos = l.alerts(ms);
         cambio |= s.barra.poner(l.sidebar(ms));
@@ -525,6 +566,7 @@ pub fn poll(s: &mut App, ahora: f64, tx: &mut Tx) -> bool {
     }
     cambio |= llego;
     cambio |= compositor::poll(s, tx);
+    cambio |= pedidos::poll(s, lista, tx);
     cambio |= s.volver_a_su_lugar(llego, tx);
     cambio |= s.poner_al_dia_navegador(tx);
     cambio |= s.poll_devices(tx);
@@ -543,7 +585,7 @@ pub fn poll(s: &mut App, ahora: f64, tx: &mut Tx) -> bool {
     s.poner_trabajo();
     // Las horas de la barra: cada segundo si algo está trabajando; si no, cada minuto.
     let trabaja = s.abierto().is_some_and(Abierto::trabajando);
-    let paso = if trabaja || s.barra.con_segundos() {
+    let paso = if trabaja || s.barra.con_segundos() || !s.ped.esperan.is_empty() {
         1_000
     } else {
         60_000
@@ -574,6 +616,12 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         Key::Command('b') => {
             s.barra.oculta = !s.barra.oculta;
+            return true;
+        }
+        Key::Command('u') if ev.mods.shift => {
+            if !tx.key_repeat() {
+                s.siguiente_que_me_necesita(tx);
+            }
             return true;
         }
         Key::Command(n @ '1'..='9') => return s.abrir_numero(*n as usize - '1' as usize, tx),
@@ -609,6 +657,7 @@ pub fn ver(s: &App, cx: &mut Cx<App>) -> El {
     s.oscuro.set(s.forzado.unwrap_or_else(|| cx.system_dark()));
     let t = s.tema();
     s.alto_ventana.set(Some(cx.window_height()));
+    s.alto.set(cx.window_height());
     let luces = cx.titlebar_inset();
     let mut l = row().key("ventana").w_full().h_full().fill(t.c.background);
     if !s.barra.oculta {

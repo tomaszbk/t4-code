@@ -47,10 +47,14 @@ mod nombre_modelo;
 mod obrero;
 mod panel;
 mod panel_guardado;
+mod pedidos;
+mod pedidos_ver;
 #[cfg(test)]
 mod pruebas;
 #[cfg(test)]
 mod pruebas_compositor;
+#[cfg(test)]
+mod pruebas_pedidos;
 mod selector;
 mod tema;
 

@@ -41,7 +41,7 @@ pub fn config() -> Config {
     }))
 }
 
-fn key() -> ThreadKey {
+pub fn key() -> ThreadKey {
     ThreadKey {
         environment: "e".into(),
         thread: "h".into(),
@@ -49,7 +49,7 @@ fn key() -> ThreadKey {
 }
 
 /// Un hilo con sus turnos: `(id, estado, texto)`.
-fn hilo(turnos: &[(&str, &str, &str)]) -> Projection {
+pub fn hilo(turnos: &[(&str, &str, &str)]) -> Projection {
     let mut p = proyeccion(
         "h",
         json!([{ "type": "user_message", "status": "completed", "text": "hola" }]),
@@ -70,7 +70,7 @@ fn hilo(turnos: &[(&str, &str, &str)]) -> Projection {
     p
 }
 
-fn poner(rt: &mut Banco, p: Projection) {
+pub fn poner(rt: &mut Banco, p: Projection) {
     rt.update(|s, tx| {
         s.hilos.retain(|a| a.key != key());
         s.hilos.insert(0, Abierto::quieto(key(), p));
@@ -80,13 +80,13 @@ fn poner(rt: &mut Banco, p: Projection) {
     cuadros(rt, 3);
 }
 
-fn abierta(p: Projection) -> Banco {
+pub fn abierta(p: Projection) -> Banco {
     let mut rt = nueva(|s| s.comp.de_prueba("e", Some(config())));
     poner(&mut rt, p);
     rt
 }
 
-fn escribir(rt: &mut Banco, que: &str) {
+pub fn escribir(rt: &mut Banco, que: &str) {
     rt.update(|_, tx| tx.focus(ESCRIBIR, false));
     cuadros(rt, 1);
     for c in que.chars() {
@@ -94,16 +94,16 @@ fn escribir(rt: &mut Banco, que: &str) {
     }
 }
 
-fn con(rt: &mut Banco, key: Key, mods: Mods) {
+pub fn con(rt: &mut Banco, key: Key, mods: Mods) {
     rt.runtime_mut().key(KeyEvent { key, mods });
     cuadros(rt, 2);
 }
 
-fn escrito(rt: &Banco) -> &str {
+pub fn escrito(rt: &Banco) -> &str {
     &rt.state().escrito().texto.text
 }
 
-fn pedido(rt: &Banco) -> Vec<Tarea> {
+pub fn pedido(rt: &Banco) -> Vec<Tarea> {
     rt.state().comp.anotado("e")
 }
 
@@ -119,7 +119,7 @@ fn mandado(rt: &Banco) -> (Pending, bool) {
     }
 }
 
-fn acciones(rt: &Banco) -> Vec<Que> {
+pub fn acciones(rt: &Banco) -> Vec<Que> {
     let todo = pedido(rt).into_iter();
     todo.filter_map(|t| match t {
         Tarea::Accion { que, .. } => Some(que),
@@ -128,7 +128,7 @@ fn acciones(rt: &Banco) -> Vec<Que> {
     .collect()
 }
 
-fn contestar(rt: &mut Banco, v: Vuelta) {
+pub fn contestar(rt: &mut Banco, v: Vuelta) {
     rt.update(|s, tx| {
         let ahora = s.reloj;
         s.comp.contestar(v, ahora);
@@ -137,7 +137,7 @@ fn contestar(rt: &mut Banco, v: Vuelta) {
     cuadros(rt, 2);
 }
 
-fn listo() -> Result<Receipt, Failure> {
+pub fn listo() -> Result<Receipt, Failure> {
     Ok(Receipt {
         value: Value::Null,
         recovered: false,

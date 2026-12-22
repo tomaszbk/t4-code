@@ -370,14 +370,14 @@ pub fn tira<const N: usize>(opciones: [Opcion; N], ancho: f32, t: &Tema) -> El {
         .padding(2.0)
         .gap(2.0)
         .radius(8.0)
-        .fill(c.muted)
+        .fill(c.input.alpha(c.input.a * 0.4))
         .children(opciones.into_iter().map(|(clave, dice, elegida, f)| {
             let b = row()
                 .key(clave)
                 .role("radio")
                 .label(dice)
                 .checked(elegida)
-                .h(28.0)
+                .h(24.0)
                 // Partes iguales, sin contar el relleno ni lo que las separa.
                 .w((ancho - 4.0 - 2.0 * (n - 1.0)) / n)
                 .radius(6.0)
@@ -386,9 +386,12 @@ pub fn tira<const N: usize>(opciones: [Opcion; N], ancho: f32, t: &Tema) -> El {
                 .on_press(f);
             let letras = text(dice).font(sm(500.0));
             if elegida {
-                b.fill(c.background)
-                    .border(1.0, c.border)
-                    .child(letras.color(c.foreground))
+                b.fill(if t.oscuro {
+                    c.input.alpha(c.input.a * 0.72)
+                } else {
+                    c.background
+                })
+                .child(letras.color(c.foreground))
             } else {
                 b.child(letras.color(c.muted_foreground))
             }
@@ -523,7 +526,7 @@ fn para(d: &Dialogo, aca: &str, t: &Tema) -> El {
                 ("para-app", una, es_app, cambiar(Para::App)),
                 ("para-agentes", otra, !es_app, cambiar(Para::Agentes)),
             ],
-            DIALOGO - 42.0,
+            DIALOGO - 40.0,
             t,
         ))
         .child(explica(dice, t))
@@ -744,7 +747,7 @@ pub fn flotantes(s: &App) -> Vec<El> {
                     s.cambiar_modo(Modo::Crear, tx)
                 }),
             ],
-            DIALOGO - 42.0,
+            DIALOGO - 40.0,
             t,
         ));
         match (&d.codigo, d.modo) {

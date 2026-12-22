@@ -93,6 +93,8 @@ pub fn foto(mut spec: AppSpec<App>) -> Result<(), Falla> {
 }
 
 fn guardar(b: &mut Banco, ruta: &str) -> Result<(), Falla> {
+    // Un secreto a la vista no se guarda en una captura.
+    b.update(|s, _| s.ped.tapar());
     b.step_frame()?;
     let f = b.read_rgba_buffer()?;
     std::fs::write(

@@ -18,7 +18,7 @@ use crate::barra::{self, Fila, boton};
 use crate::barra_acciones::{
     AMedida, Accion, CANTIDAD, Donde, HORA, Modo, RENOMBRAR, Renglon, hoy, volvio,
 };
-use crate::devices_ver::{DIALOGO, boton_texto, caja_de_campo, falla, rotulo, tira};
+use crate::devices_ver::{DIALOGO, boton_texto, caja_de_campo, falla, tira};
 use crate::iconos as i;
 use crate::tema::{Tema, chico, letra, sm};
 
@@ -475,7 +475,11 @@ fn mitad(dice: &'static str, campo: El, t: &Tema) -> El {
         .flex_basis(0.0)
         .min_w(0.0)
         .gap(8.0)
-        .child(rotulo(dice, t))
+        .child(
+            text(dice)
+                .font(letra(14.0, 16.0, 500.0))
+                .color(t.c.foreground),
+        )
         .child(campo)
 }
 
@@ -491,7 +495,7 @@ fn cambiar(f: fn(&mut AMedida)) -> impl Fn(&mut App, &mut Tx) {
 /// "Custom snooze", con su velo.
 fn a_medida(s: &App, m: &AMedida, t: &Tema) -> El {
     let c = &t.c;
-    let ancho = DIALOGO - 42.0;
+    let ancho = DIALOGO - 48.0;
     let modo = |m: Modo| -> fn(&mut App, &mut Tx) {
         match m {
             Modo::Fecha => |s, tx| {
@@ -520,7 +524,7 @@ fn a_medida(s: &App, m: &AMedida, t: &Tema) -> El {
                 .expanded(m.mes.is_some())
                 .w_full()
                 .h(32.0)
-                .px(10.0)
+                .px(12.0)
                 .center_y()
                 .radius(8.0)
                 .border(1.0, c.input)
@@ -547,7 +551,7 @@ fn a_medida(s: &App, m: &AMedida, t: &Tema) -> El {
                 .w_full()
                 .gap(12.0)
                 .child(mitad("Date", fecha, t))
-                .child(mitad("Time", caja_de_campo(hora, t), t))
+                .child(mitad("Time", caja_de_campo(hora, t).px(12.0), t))
         }
         Modo::Duracion => {
             let cuanto = campo(&m.cantidad, CANTIDAD, "Snooze for")
@@ -575,18 +579,71 @@ fn a_medida(s: &App, m: &AMedida, t: &Tema) -> El {
                 .key("pausa-por-duracion")
                 .w_full()
                 .gap(12.0)
-                .child(mitad("Snooze for", caja_de_campo(cuanto, t), t))
-                .child(mitad("Unit", unidades, t))
+                .child(mitad("Snooze for", caja_de_campo(cuanto, t).px(12.0), t))
+                // La tira mide 28; el campo de al lado, 32.
+                .child(mitad(
+                    "Unit",
+                    row().w_full().h(32.0).center_y().child(unidades),
+                    t,
+                ))
         }
     };
+    let titulo = col()
+        .w_full()
+        .gap(8.0)
+        .child(
+            text("Custom snooze")
+                .role("heading")
+                .font(letra(20.0, 27.5, 600.0))
+                .color(c.foreground),
+        )
+        .child(
+            text("Choose when snoozed threads return to your inbox.")
+                .font(sm(400.0))
+                .color(c.muted_foreground),
+        );
+    let modos = tira(
+        [
+            (
+                "pausa-fecha-y-hora",
+                "Date and time",
+                m.modo == Modo::Fecha,
+                modo(Modo::Fecha),
+            ),
+            (
+                "pausa-duracion",
+                "Duration",
+                m.modo == Modo::Duracion,
+                modo(Modo::Duracion),
+            ),
+        ],
+        ancho,
+        t,
+    );
+    let boton_de_pie = |clave, dice, lleno, f: fn(&mut App, &mut Tx)| {
+        boton_texto(clave, dice, lleno, t, f).h(32.0).px(12.0)
+    };
+    let pie = row()
+        .w_full()
+        .px(24.0)
+        .py(16.0)
+        .gap(8.0)
+        .center_y()
+        .corners([0.0, 0.0, 15.0, 15.0])
+        .fill(c.muted.alpha(c.muted.a * 0.72))
+        .child(spacer())
+        .child(boton_de_pie("pausa-no", "Cancel", false, |s, tx| {
+            s.cerrar_medida(tx)
+        }))
+        .child(boton_de_pie("pausa-si", "Snooze", true, |s, tx| {
+            s.aceptar_medida(tx)
+        }));
     let hoja = col()
         .key("pausa-dialogo")
         .role("dialog")
         .label("Custom snooze")
         .w(DIALOGO)
-        .padding(20.0)
-        .gap(16.0)
-        .radius(14.0)
+        .radius(16.0)
         .fill(c.background)
         .border(1.0, c.border)
         .shadow(
@@ -597,61 +654,19 @@ fn a_medida(s: &App, m: &AMedida, t: &Tema) -> El {
         .child(
             col()
                 .w_full()
-                .gap(4.0)
-                .child(
-                    row()
-                        .w_full()
-                        .center_y()
-                        .child(
-                            text("Custom snooze")
-                                .role("heading")
-                                .font(letra(16.0, 24.0, 600.0))
-                                .color(c.foreground),
-                        )
-                        .child(spacer())
-                        .child(
-                            boton("pausa-cruz", &i::CERRAR, "Close dialog", t)
-                                .on_press(|s: &mut App, tx: &mut Tx| s.cerrar_medida(tx)),
-                        ),
-                )
-                .child(
-                    text("Choose when snoozed threads return to your inbox.")
-                        .font(sm(400.0))
-                        .color(c.muted_foreground),
-                ),
+                .padding(24.0)
+                .gap(16.0)
+                .child(titulo)
+                .child(modos)
+                .child(campos)
+                .children(m.falla.map(|f| falla(f, t))),
         )
-        .child(tira(
-            [
-                (
-                    "pausa-fecha-y-hora",
-                    "Date and time",
-                    m.modo == Modo::Fecha,
-                    modo(Modo::Fecha),
-                ),
-                (
-                    "pausa-duracion",
-                    "Duration",
-                    m.modo == Modo::Duracion,
-                    modo(Modo::Duracion),
-                ),
-            ],
-            ancho,
-            t,
-        ))
-        .child(campos)
-        .children(m.falla.map(|f| falla(f, t)))
+        .child(el().w_full().h(1.0).fill(c.border))
+        .child(pie)
         .child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .center_y()
-                .child(spacer())
-                .child(boton_texto("pausa-no", "Cancel", false, t, |s, tx| {
-                    s.cerrar_medida(tx)
-                }))
-                .child(boton_texto("pausa-si", "Snooze", true, t, |s, tx| {
-                    s.aceptar_medida(tx)
-                })),
+            boton("pausa-cruz", &i::CERRAR, "Close dialog", t)
+                .pin(None, Some(9.0), Some(9.0), None)
+                .on_press(|s: &mut App, tx: &mut Tx| s.cerrar_medida(tx)),
         );
     el().key("pausa-velo")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))

@@ -180,6 +180,11 @@ pub fn mapear(item: &TurnItem, cx: &Contexto) -> Mapeado {
             out.mensajes.push(m.texto(tarjeta.fin()));
         }
 
+        // Lo que espera respuesta se contesta al pie del hilo: acá aparece cuando se resuelve.
+        Kind::UserInputRequest(_) if !b.status.settled() && item.answers().is_none() => {}
+        Kind::ApprovalRequest(_) if !b.status.settled() => {}
+        Kind::SecretRequest(s) if s.secret_status == t3::SecretStatus::Pending => {}
+
         Kind::UserInputRequest(q) => out.mensajes.push(m.pregunta(q)),
         Kind::FileChange(f) => out.mensajes.push(m.archivo(f)),
 
@@ -626,8 +631,8 @@ impl Mapeo<'_> {
             _ => None,
         });
         let estado = match estado {
-            Status::Pending => "pending",
-            Status::Running | Status::Waiting => "running",
+            // Para OpenCode "pending" es que todavía no se sabe qué va a correr. En T3 ya se sabe.
+            Status::Pending | Status::Running | Status::Waiting => "running",
             _ if error.is_some() => "error",
             _ => "completed",
         };
@@ -701,30 +706,12 @@ impl Mapeo<'_> {
     }
 
     fn pregunta(&self, q: &t3::UserInputRequest) -> Message {
-        let abierta = !self.item.base.status.settled();
         let Some(respuestas) = self.item.answers().filter(|r| !r.is_empty()) else {
-            if !abierta {
-                let entrada = json!({"questions": q.questions.iter()
-                    .map(|q| json!({"question": q.question})).collect::<Vec<_>>()});
-                // El texto que session-view reconoce como «preguntas descartadas».
-                let descartada = Some("The user dismissed this question");
-                return self.herramienta("question", entrada, json!({}), None, descartada);
-            }
-            // OpenCode no dibuja una pregunta abierta en el hilo: la muestra en el compositor.
-            let mut t = Tarjeta::nueva(if q.questions.len() == 1 {
-                "Question"
-            } else {
-                "Questions"
-            });
-            for q in q.questions.iter() {
-                t = t.texto(q.question);
-                for o in q.options.iter() {
-                    // Muchos agentes repiten el rótulo como descripción.
-                    let detalle = Some(o.description).filter(|d| *d != o.label);
-                    t = t.item(Marca::Pendiente, o.label, detalle);
-                }
-            }
-            return self.texto(t.fin());
+            let entrada = json!({"questions": q.questions.iter()
+                .map(|q| json!({"question": q.question})).collect::<Vec<_>>()});
+            // El texto que session-view reconoce como «preguntas descartadas».
+            let descartada = Some("The user dismissed this question");
+            return self.herramienta("question", entrada, json!({}), None, descartada);
         };
         let preguntas: Vec<_> = q
             .questions
@@ -829,8 +816,7 @@ impl Mapeo<'_> {
         let (marca, estado) = match self.item.base.status {
             Status::Completed => (Marca::Hecho, "Answered"),
             Status::Failed => (Marca::Riesgo, "Failed"),
-            Status::Cancelled | Status::Interrupted => (Marca::Riesgo, "No response"),
-            _ => (Marca::EnCurso, "Waiting for your response"),
+            _ => (Marca::Riesgo, "No response"),
         };
         let mut t = Tarjeta::nueva(titulo)
             .texto(a.prompt.or(self.item.base.title).unwrap_or_default())
@@ -845,9 +831,6 @@ impl Mapeo<'_> {
         }
         for aviso in a.options.iter().filter_map(|o| o.warning) {
             t = t.item(Marca::Riesgo, aviso, None);
-        }
-        if !self.item.base.status.settled() {
-            t = t.opciones(a.options.iter().map(|o| o.label));
         }
         self.texto(t.fin())
     }

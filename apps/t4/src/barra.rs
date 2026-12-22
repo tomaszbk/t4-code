@@ -501,7 +501,7 @@ fn rama(r: &Row) -> Option<&str> {
 }
 
 /// Números que no bailan al cambiar.
-trait Cifras {
+pub trait Cifras {
     fn cifras(self) -> Self;
 }
 

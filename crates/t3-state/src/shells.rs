@@ -27,6 +27,7 @@ use crate::cache;
 use crate::link::{Link, LinkState};
 use crate::shell::act::seen;
 use crate::shell::alert::{Alerts, alerts};
+use crate::shell::family::{self, Asking};
 use crate::shell::list::{Memory, Preferences, Source, Wants, arrange};
 use crate::shell::record::Strings;
 use crate::shell::rules::Phase;
@@ -369,6 +370,22 @@ impl Shells {
     pub fn seen(&self, thread: &ThreadKey, now_ms: i64) -> Option<Seen> {
         let inner = self.shared.lock();
         seen(&sources(&inner.homes), thread, now_ms)
+    }
+
+    /// Los subagentes de un hilo que esperan algo de la persona.
+    pub fn asking(&self, key: &ThreadKey) -> Vec<Asking> {
+        let inner = self.shared.lock();
+        let home = inner.homes.iter().find(|home| home.id == key.environment);
+        home.map_or_else(Vec::new, |home| {
+            family::asking(home.state.threads(), &key.thread)
+        })
+    }
+
+    /// El título de un hilo, aunque no se muestre en la barra (los subagentes no se muestran).
+    pub fn title(&self, key: &ThreadKey) -> Option<String> {
+        let inner = self.shared.lock();
+        let home = inner.homes.iter().find(|home| home.id == key.environment)?;
+        Some(home.state.thread(&key.thread)?.title.clone())
     }
 
     /// Pide la próxima página de Settled. Si la anterior falló, la vuelve a pedir.
