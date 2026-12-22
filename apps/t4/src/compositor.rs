@@ -102,18 +102,10 @@ impl Estado {
 
     /// Devuelve un texto que no salió, sin pisar lo que se haya escrito después.
     fn devolver(&mut self, texto: &str) {
-        let despues = self.texto.text.trim();
-        self.texto = al_final(match despues.is_empty() {
-            true => texto.to_owned(),
-            false => format!("{texto}\n\n{despues}"),
-        });
+        let junto = juntar(texto, self.texto.text.trim());
+        // `replace_text` no quita el foco, como haría un campo nuevo.
+        self.texto.replace_text(junto);
     }
-}
-
-fn al_final(texto: String) -> TextEdit {
-    let mut t = TextEdit::new(&texto);
-    t.set_caret(texto.len());
-    t
 }
 
 enum Fuente {
@@ -328,17 +320,17 @@ impl Compositor {
                 .iter()
                 .any(|(k, e)| *k == key && e.texto == g.texto.trim());
             let mut e = Estado {
-                texto: al_final(if ya_sale { String::new() } else { g.texto }),
+                texto: TextEdit::new(if ya_sale { "" } else { &g.texto }),
                 modelo: g.modelo.as_ref().and_then(Selection::read),
                 ..Estado::default()
             };
             if let Some((run, texto)) = g.edicion {
                 e.edicion = Some(Edicion {
                     run,
-                    apartado: std::mem::take(&mut e.texto.text),
+                    apartado: e.texto.text.clone(),
                     guardando: false,
                 });
-                e.texto = al_final(texto);
+                e.texto.replace_text(texto);
             }
             self.hilos.insert(key, e);
         }
@@ -615,8 +607,8 @@ impl Compositor {
         {
             // Salió, o lo sacaron desde otro lado, mientras se lo cambiaba.
             let ed = e.edicion.take().unwrap_or_else(|| unreachable!());
-            let nuevo = std::mem::take(&mut e.texto.text);
-            e.texto = al_final(ed.apartado);
+            let nuevo = e.texto.text.clone();
+            e.texto.replace_text(ed.apartado);
             e.devolver(&nuevo);
             e.error =
                 Some("That message is no longer in the queue. Your changes are still here.".into());
@@ -804,7 +796,7 @@ impl Estado {
             Que::Edicion(run) => {
                 if let Some(ed) = self.edicion.take_if(|ed| ed.run == *run) {
                     if bien {
-                        self.texto = al_final(ed.apartado);
+                        self.texto.replace_text(ed.apartado);
                     } else {
                         self.edicion = Some(Edicion {
                             guardando: false,
@@ -903,7 +895,7 @@ impl App {
         let desde = self.reloj;
         let e = self.escrito_mut();
         e.error = None;
-        e.texto = TextEdit::new("");
+        e.texto.clear();
         e.envios.push(Envio {
             id: pending.id().to_owned(),
             mensaje: mensaje.id,
@@ -1120,9 +1112,8 @@ impl App {
         let texto = q.text.clone();
         self.dejar_edicion();
         let e = self.escrito_mut();
-        let apartado = std::mem::replace(&mut e.texto, al_final(texto))
-            .text
-            .clone();
+        let apartado = e.texto.text.clone();
+        e.texto.replace_text(texto);
         e.edicion = Some(Edicion {
             run: run.to_owned(),
             apartado,
@@ -1136,7 +1127,7 @@ impl App {
     pub fn dejar_edicion(&mut self) {
         let e = self.escrito_mut();
         if let Some(ed) = e.edicion.take() {
-            e.texto = al_final(ed.apartado);
+            e.texto.replace_text(ed.apartado);
             self.comp.guardar();
         }
     }

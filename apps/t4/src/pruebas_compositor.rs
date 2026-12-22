@@ -406,3 +406,139 @@ fn modelo_esfuerzo_permisos_y_plan() {
     );
     assert!(hay(&rt, "elegir-permisos"), "ya no son los de siempre");
 }
+
+/// Todo el camino contra un servidor de prueba, con el agente de guion: `T4_HOME` con él emparejado.
+///
+///     T4_HOME=… cargo test -p t4 -- --ignored una_charla_entera
+#[test]
+#[ignore = "necesita un servidor de prueba"]
+fn una_charla_entera() {
+    use crate::almacen::Almacen;
+    use crate::pruebas::con_servidor::{abrir, abrir_en, casa, esperar, hilos};
+    use t3_actions::{Selection, Server};
+    use t3_state::Link;
+
+    let sesion = Almacen::en(casa()).unwrap().servidores().unwrap()[0].sesion();
+    assert!(!sesion.base().contains("3773"));
+    let servidor = Server::new(Link::open(sesion).unwrap());
+    let carpeta = casa().join("proyecto-de-prueba");
+    let proyecto = servidor
+        .add_project(&carpeta.to_string_lossy(), true)
+        .unwrap();
+    let nuevo = servidor
+        .new_thread(
+            &servidor.config().unwrap(),
+            &json!({ "id": proyecto.id, "workspaceRoot": carpeta }),
+            Some(&Selection::new("guion", "guion")),
+            0,
+        )
+        .unwrap();
+    servidor.launch(&nuevo, None).unwrap();
+
+    let mut rt = abrir_en(&casa());
+    esperar(&mut rt, "el hilo en la barra", |rt| {
+        hilos(rt).iter().any(|k| *k.thread == *nuevo.id)
+    });
+    let k = hilos(&rt)
+        .into_iter()
+        .find(|k| *k.thread == *nuevo.id)
+        .unwrap();
+    abrir(&mut rt, &k);
+    esperar(&mut rt, "los modelos", |rt| {
+        rt.state().comp.datos.proveedor.is_some()
+    });
+    let guion = |rt: &mut Banco, pasos: &[&str]| {
+        for l in pasos {
+            escribir(rt, l);
+            let mayus = Mods {
+                shift: true,
+                ..Mods::default()
+            };
+            con(rt, Key::Enter, mayus);
+        }
+        escribir(rt, "fin");
+    };
+    // Lo que contestó el agente, según lo que se dibuja.
+    let dicho = |rt: &Banco| -> String {
+        let a = rt.state().abierto().unwrap();
+        let p = a.proyeccion.as_ref().unwrap();
+        let suyos = p.messages.iter().filter(|m| m["role"] == "assistant");
+        suyos.filter_map(|m| m["text"].as_str()).collect()
+    };
+    let turno = |rt: &Banco| rt.state().comp.datos.turno.clone();
+
+    // Escribir y mandar: el texto se va del compositor, y llega la respuesta.
+    guion(&mut rt, &["guion", "di Primera respuesta."]);
+    tecla(&mut rt, Key::Enter);
+    assert_eq!(escrito(&rt), "");
+    esperar(&mut rt, "la respuesta", |rt| {
+        dicho(rt).contains("Primera respuesta.") && turno(rt).active.is_none()
+    });
+    assert!(rt.state().escrito().envios.is_empty());
+
+    // Otro que tarda, y uno a la cola mientras tanto.
+    guion(&mut rt, &["guion", "di Trabajando.", "espera 60000"]);
+    tecla(&mut rt, Key::Enter);
+    esperar(&mut rt, "que trabaje", |rt| {
+        dicho(rt).contains("Trabajando.") && boton_de(rt) == Boton::Parar
+    });
+    guion(&mut rt, &["guion", "di Salió de la cola."]);
+    let comando = Mods {
+        cmd: true,
+        ..Mods::default()
+    };
+    con(&mut rt, Key::Enter, comando);
+    esperar(&mut rt, "la cola", |rt| turno(rt).queue.len() == 1);
+    let run = turno(&rt).queue[0].run.clone();
+    assert!(hay(&rt, &format!("cola-{run}")));
+    clic(&mut rt, &format!("editar-{run}"));
+    rt.update(|s, _| {
+        s.escrito_mut()
+            .texto
+            .replace_text("guion\ndi Editado en la cola.\nfin");
+    });
+    tecla(&mut rt, Key::Enter);
+    esperar(&mut rt, "el cambio", |rt| {
+        turno(rt).queue[0].text.contains("Editado") && rt.state().escrito().edicion.is_none()
+    });
+
+    // Parar, cambiar de modelo y seguir con la cola.
+    clic(&mut rt, "parar");
+    esperar(&mut rt, "que pare", |rt| {
+        turno(rt).active.is_none() && boton_de(rt) == Boton::Seguir
+    });
+    clic(&mut rt, "elegir-modelo");
+    clic(&mut rt, "modelo-guion-guion-2");
+    esperar(&mut rt, "el modelo", |rt| {
+        let p = rt.state().abierto().unwrap().proyeccion.as_ref().unwrap();
+        p.thread["modelSelection"]["model"] == "guion-2"
+    });
+    tecla(&mut rt, Key::Escape);
+    clic(&mut rt, "modo-plan");
+    clic(&mut rt, "elegir-modelo");
+    clic(&mut rt, "permisos-del-pie");
+    clic(&mut rt, "permisos-approval-required");
+    esperar(&mut rt, "los permisos", |rt| {
+        let p = rt.state().abierto().unwrap().proyeccion.as_ref().unwrap();
+        p.thread["runtimeMode"] == "approval-required"
+    });
+    cuadros(&mut rt, 40);
+    // Seguir retoma el turno cortado; la cola sigue detenida hasta que se la suelta.
+    clic(&mut rt, "seguir");
+    esperar(&mut rt, "que retome y termine", |rt| {
+        let t = turno(rt);
+        t.active.is_none() && t.resumable.is_none() && t.held
+    });
+    clic(&mut rt, &format!("ya-{run}"));
+    esperar(&mut rt, "lo de la cola", |rt| {
+        dicho(rt).contains("Editado en la cola.") && turno(rt).active.is_none()
+    });
+    assert!(!dicho(&rt).contains("Salió de la cola."));
+    assert_eq!(rt.state().escrito().error, None);
+    println!("hilo de prueba: {}", nuevo.id);
+}
+
+fn boton_de(rt: &Banco) -> Boton {
+    let s = rt.state();
+    s.comp.boton(s.activo.as_ref().unwrap(), s.reloj, false)
+}

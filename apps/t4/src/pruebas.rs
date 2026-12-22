@@ -292,7 +292,7 @@ fn mil_filas_solo_arman_las_que_se_ven() {
 /// Contra un servidor de prueba: `T4_HOME` con el 3904 emparejado y `T4_HILO` con un hilo largo.
 ///
 ///     T4_HOME=… T4_HILO=… cargo test -p t4 -- --ignored
-mod con_servidor {
+pub mod con_servidor {
     use std::cell::RefCell;
     use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant};
@@ -302,7 +302,7 @@ mod con_servidor {
 
     thread_local!(static CASA: RefCell<PathBuf> = RefCell::default());
 
-    fn abrir_en(casa: &Path) -> Banco {
+    pub fn abrir_en(casa: &Path) -> Banco {
         CASA.set(casa.to_owned());
         let mut sp = spec();
         sp.setup = Some(|s, avisar| {
@@ -313,7 +313,7 @@ mod con_servidor {
         banco(sp, 1.0, 60.0).unwrap()
     }
 
-    fn esperar(rt: &mut Banco, que: &str, mut listo: impl FnMut(&Banco) -> bool) {
+    pub fn esperar(rt: &mut Banco, que: &str, mut listo: impl FnMut(&Banco) -> bool) {
         let inicio = Instant::now();
         while !listo(rt) {
             assert!(inicio.elapsed() < Duration::from_secs(8), "no llegó: {que}");
@@ -322,7 +322,7 @@ mod con_servidor {
         }
     }
 
-    fn casa() -> PathBuf {
+    pub fn casa() -> PathBuf {
         std::env::var_os("T4_HOME").expect("falta T4_HOME").into()
     }
 
@@ -330,12 +330,12 @@ mod con_servidor {
         std::env::var("T4_HILO").expect("falta T4_HILO")
     }
 
-    fn hilos(rt: &Banco) -> Vec<ThreadKey> {
+    pub fn hilos(rt: &Banco) -> Vec<ThreadKey> {
         let filas = rt.state().barra.lado.shelves.iter().flat_map(|s| &s.rows);
         filas.map(|r| r.key.clone()).collect()
     }
 
-    fn abrir(rt: &mut Banco, key: &ThreadKey) {
+    pub fn abrir(rt: &mut Banco, key: &ThreadKey) {
         rt.update(|s, tx| s.abrir(key, tx));
         esperar(rt, "el hilo", |rt| {
             rt.state()
