@@ -83,10 +83,10 @@ impl Message {
 
 fn problem(text: &str, attachments: &[Attachment]) -> Option<String> {
     if text.trim().is_empty() && attachments.is_empty() {
-        return Some("no hay nada para mandar".into());
+        return Some("There is nothing to send.".into());
     }
     if text.encode_utf16().count() > MAX_TEXT {
-        return Some(format!("el mensaje pasa de {MAX_TEXT} caracteres"));
+        return Some(format!("The message is over {MAX_TEXT} characters."));
     }
     limit_error(attachments)
 }
@@ -208,13 +208,13 @@ impl Server {
             .subagents
             .iter()
             .find(|one| id(one) == subagent)
-            .ok_or_else(|| Failure::not_allowed("ese subagente no está en el hilo"))?;
+            .ok_or_else(|| Failure::not_allowed("That subagent is not in this thread."))?;
         let child = str_of(found, "childThreadId");
         let own_thread = str_of(found, "origin") == "app_owned" && !child.is_empty();
         if is_nil(found, "runId") {
             return match own_thread {
                 true => self.stop_background(child),
-                false => Err(Failure::not_allowed("ese subagente no se puede parar")),
+                false => Err(Failure::not_allowed("That subagent cannot be stopped.")),
             };
         }
         let mut payload = typed("subagent.stop");
@@ -307,7 +307,7 @@ impl Server {
             Some(attachments) => problem(&edit.text, attachments),
             // Quedan los que tenía: un texto vacío lo juzga el servidor.
             None => (edit.text.encode_utf16().count() > MAX_TEXT)
-                .then(|| format!("el mensaje pasa de {MAX_TEXT} caracteres")),
+                .then(|| format!("The message is over {MAX_TEXT} characters.")),
         } {
             return Err(Failure::NotAllowed(why));
         }

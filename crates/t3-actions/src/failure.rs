@@ -106,7 +106,7 @@ impl fmt::Display for Refusal {
         match (said.iter().find(|text| !text.is_empty()), self.status) {
             (Some(text), _) => f.write_str(text),
             (None, Some(status)) => write!(f, "HTTP {status}"),
-            (None, None) => f.write_str("sin motivo"),
+            (None, None) => f.write_str("The server refused without a reason."),
         }
     }
 }
@@ -114,12 +114,15 @@ impl fmt::Display for Refusal {
 impl fmt::Display for Failure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Failure::Offline => write!(f, "sin conexión: no se mandó"),
-            Failure::Refused(refusal) => write!(f, "el servidor no lo aceptó: {refusal}"),
+            Failure::Offline => write!(f, "Offline. Nothing was sent."),
+            Failure::Refused(refusal) => write!(f, "{refusal}"),
             Failure::Uncertain(_) => {
-                write!(f, "se cortó la conexión y no se sabe si quedó hecho")
+                write!(
+                    f,
+                    "The connection dropped and it is unknown whether this went through."
+                )
             }
-            Failure::Cut => write!(f, "se cortó la conexión: revisar antes de repetir"),
+            Failure::Cut => write!(f, "The connection dropped. Check before trying again."),
             Failure::NotAllowed(why) => f.write_str(why),
             Failure::Wire(error) => write!(f, "{error}"),
         }

@@ -156,15 +156,15 @@ impl Server {
     }
 
     pub(crate) fn run(&self, pending: Pending) -> Result<Receipt, Failure> {
-        self.settle(pending, false)
+        self.complete(pending, false)
     }
 
     /// Termina un comando que quedó en duda: consulta, y solo si no está hecho lo vuelve a mandar igual.
     pub fn finish(&self, pending: Pending) -> Result<Receipt, Failure> {
-        self.settle(pending, true)
+        self.complete(pending, true)
     }
 
-    fn settle(&self, pending: Pending, mut doubtful: bool) -> Result<Receipt, Failure> {
+    fn complete(&self, pending: Pending, mut doubtful: bool) -> Result<Receipt, Failure> {
         for _ in 0..TRIES {
             let client = match self.client() {
                 Ok(client) => client,

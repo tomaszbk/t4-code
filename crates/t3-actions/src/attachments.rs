@@ -99,11 +99,12 @@ impl Attachment {
 /// `getProviderAttachmentLimitError`: límites del conjunto. `None`: se puede mandar.
 pub fn limit_error(all: &[Attachment]) -> Option<String> {
     if all.len() > MAX_ATTACHMENTS {
-        return Some(format!("hasta {MAX_ATTACHMENTS} archivos por mensaje"));
+        return Some(format!(
+            "You can attach up to {MAX_ATTACHMENTS} files per message."
+        ));
     }
     let images: u64 = all.iter().filter(|a| a.is_image()).map(|a| a.size).sum();
-    (images > MAX_ALL_IMAGES_BYTES)
-        .then(|| "las imágenes de un mensaje no pueden pasar de 80 MB en total".into())
+    (images > MAX_ALL_IMAGES_BYTES).then(|| "Images can total up to 80 MB per message.".into())
 }
 
 /// El tope de un archivo en esta conexión. Lo anuncia el servidor según por dónde se llega.
@@ -190,7 +191,7 @@ impl Upload {
         Read::by_ref(&mut file).take(16).read_to_end(&mut head)?;
         let name = path
             .file_name()
-            .map_or("archivo".into(), |name| name.to_string_lossy().into_owned());
+            .map_or("file".into(), |name| name.to_string_lossy().into_owned());
         let mut upload = Upload::describe(&name, None, &head, meta.len());
         upload.path = Some(path.into());
         Ok(upload)
@@ -219,10 +220,10 @@ impl Upload {
     /// Por qué no se puede subir. `max` es [`max_file_bytes`].
     pub fn problem(&self, max: u64) -> Option<String> {
         if self.size == 0 {
-            return Some(format!("{} está vacío", self.name));
+            return Some(format!("{} is empty.", self.name));
         }
         (!self.image && self.size > max)
-            .then(|| format!("{} pasa el límite de {} MB", self.name, max / MIB))
+            .then(|| format!("{} is over the {} MB limit.", self.name, max / MIB))
     }
 }
 
@@ -232,7 +233,7 @@ fn short_name(name: &str) -> String {
     let name = name.trim();
     let long = |text: &str| text.encode_utf16().count();
     if name.is_empty() {
-        return "archivo".into();
+        return "file".into();
     }
     if long(name) <= MAX {
         return name.into();
@@ -299,7 +300,7 @@ impl Server {
     ) -> Result<Attachment, Failure> {
         let path = upload.path.as_ref().expect("viene de Upload::file");
         let mut file = std::fs::File::open(path)
-            .map_err(|error| Failure::not_allowed(format!("no se puede leer: {error}")))?;
+            .map_err(|error| Failure::not_allowed(format!("The file cannot be read: {error}")))?;
         self.upload(upload, &mut file, max, tell)
     }
 
@@ -339,7 +340,7 @@ impl Server {
             let _ = self.discard_upload(id);
         }
         if cancelled {
-            return Err(Failure::not_allowed("cancelado"));
+            return Err(Failure::not_allowed("Cancelled."));
         }
         sent.map(|()| Attachment::uploaded(id, upload))
     }
@@ -474,7 +475,7 @@ mod tests {
         let name = short_name(&format!("{}.pdf", "ñ".repeat(400)));
         assert_eq!(name.chars().count(), 255);
         assert!(name.ends_with(".pdf"));
-        assert_eq!(short_name("  "), "archivo");
+        assert_eq!(short_name("  "), "file");
         assert_eq!(short_name(&"😀".repeat(200)).encode_utf16().count(), 254);
     }
 }

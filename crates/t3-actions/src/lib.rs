@@ -10,10 +10,13 @@
 pub mod attachments;
 pub mod config;
 mod failure;
+mod list;
 pub mod messages;
 pub mod selection;
 mod server;
 pub mod slash;
+pub mod snooze;
+pub mod threads;
 pub mod turn;
 
 pub use attachments::{AssetUrl, Attachment, Upload};
@@ -22,4 +25,5 @@ pub use failure::{Failure, Refusal};
 pub use messages::{Edit, Message};
 pub use selection::{OptionValue, Selection};
 pub use server::{Pending, Receipt, Server};
+pub use threads::{Folder, NewThread, Project, Workspace};
 pub use turn::{Delivery, Queued, SendNow, Turn};

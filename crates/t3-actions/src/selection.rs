@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use t3_state::record::{millis, str_of, text};
 
 use crate::config::{Config, Model, ModelOption, OptionKind, Provider, RuntimeMode};
@@ -657,14 +657,6 @@ fn scope_token(name: &str) -> String {
         }
     }
     out
-}
-
-/// Para armar la parte `modelSelection` de un pedido.
-pub(crate) fn put(out: &mut Value, selection: Option<&Selection>) {
-    if let Some(selection) = selection {
-        let map: &mut Map<String, Value> = out.as_object_mut().expect("el pedido es un objeto");
-        map.insert("modelSelection".into(), selection.json());
-    }
 }
 
 #[cfg(test)]
