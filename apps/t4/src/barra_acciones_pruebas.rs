@@ -493,9 +493,12 @@ fn capturas_de_las_acciones() {
 
     let mut rt = nueva_();
     let k = de(&rt, "Remind me about the invoice");
+    rt.update(|_, tx| tx.scroll_into_view(barra::clave(&k)));
+    cuadros(&mut rt, 40);
     encima(&mut rt, &k);
-    clic(&mut rt, &format!("pausar-{}", barra::clave(&k)));
     guardar_foto(&mut rt, "acciones-botones");
+    clic(&mut rt, &format!("pausar-{}", barra::clave(&k)));
+    guardar_foto(&mut rt, "acciones-pausa");
 
     let mut rt = nueva_();
     let k = de(&rt, "Notes");
@@ -531,4 +534,156 @@ fn el_menu_dice_que_hace_cada_renglon() {
             Hace::Pedir(Accion::Archivar),
         ]
     );
+}
+
+/// Contra un servidor de prueba, con el agente de guion.
+mod en_vivo {
+    use super::*;
+    use crate::devices_pruebas::{accion, conectado, de as servidor, hilo_de_guion};
+    use crate::pruebas::con_servidor::{abrir_en, casa, esperar};
+    use t3_actions::{RuntimeMode, Server};
+
+    /// La app abierta y un hilo nuevo que ya contestó.
+    fn con_hilo() -> (Banco, Server, ThreadKey) {
+        let s = servidor(&casa());
+        let server = accion(&s);
+        let hilo = hilo_de_guion(&server, "di Hola.", RuntimeMode::FullAccess);
+        let mut rt = abrir_en(&casa());
+        rt.update(|s, _| {
+            s.barra.plegadas.clear();
+            s.barra.rehacer();
+        });
+        esperar(&mut rt, "la conexión", |rt| conectado(rt, &s.id));
+        let k = ThreadKey {
+            environment: s.id.as_str().into(),
+            thread: hilo.into(),
+        };
+        hasta(&mut rt, &k, "que conteste", |r| r.can.unread);
+        (rt, server, k)
+    }
+
+    fn hasta(rt: &mut Banco, k: &ThreadKey, que: &str, listo: impl Fn(&Row) -> bool) {
+        esperar(rt, que, |rt| {
+            assert_eq!(falla(rt), None, "{que}");
+            rt.state().barra.fila_de(k).is_some_and(|r| listo(r))
+        });
+    }
+
+    fn mostrar(rt: &mut Banco, k: &ThreadKey) {
+        let fila = barra::clave(k);
+        rt.update(|_, tx| tx.scroll_into_view(fila));
+        cuadros(rt, 40);
+    }
+
+    fn del_menu(rt: &mut Banco, k: &ThreadKey, camino: &[&str]) {
+        mostrar(rt, k);
+        clic_derecho(rt, k);
+        for dice in camino {
+            elegir(rt, dice);
+        }
+    }
+
+    fn del_boton(rt: &mut Banco, k: &ThreadKey, boton: &str) {
+        mostrar(rt, k);
+        encima(rt, k);
+        clic(rt, &format!("{boton}-{}", barra::clave(k)));
+    }
+
+    #[test]
+    #[ignore = "necesita un servidor de prueba"]
+    fn en_vivo_todas_las_acciones() {
+        let (mut rt, _server, k) = con_hilo();
+        del_menu(&mut rt, &k, &["Pin"]);
+        hasta(&mut rt, &k, "fijado", |r| r.section == Section::Pinned);
+        del_boton(&mut rt, &k, "soltar");
+        hasta(&mut rt, &k, "sin fijar", |r| !r.pinned);
+        del_menu(&mut rt, &k, &["Snooze", "In 1 hour"]);
+        hasta(&mut rt, &k, "pausado", |r| r.section == Section::Snoozed);
+        del_boton(&mut rt, &k, "despertar");
+        hasta(&mut rt, &k, "despierto", |r| r.section == Section::Active);
+        del_boton(&mut rt, &k, "cerrar");
+        hasta(&mut rt, &k, "cerrado", |r| r.section == Section::Settled);
+        del_menu(&mut rt, &k, &["Un-settle"]);
+        hasta(&mut rt, &k, "reabierto", |r| r.section == Section::Active);
+        del_menu(&mut rt, &k, &["Mark unread"]);
+        hasta(&mut rt, &k, "sin leer", |r| r.unread);
+        del_menu(&mut rt, &k, &["Rename…"]);
+        escribir_nombre(&mut rt, "Un nombre nuevo");
+        tecla(&mut rt, Key::Enter);
+        assert_eq!(titulo_visto(&rt, &k), "Un nombre nuevo");
+        hasta(&mut rt, &k, "el nombre", |r| r.title == "Un nombre nuevo");
+        cuadros(&mut rt, 2);
+        assert_eq!(rt.state().acciones.titulo_puesto(&k), None);
+        del_menu(&mut rt, &k, &["Archive"]);
+        esperar(&mut rt, "que se archive", |rt| {
+            rt.state().barra.fila_de(&k).is_none() && hay(rt, "archivado-deshacer")
+        });
+        clic(&mut rt, "archivado-deshacer");
+        hasta(&mut rt, &k, "de vuelta", |_| true);
+        assert_eq!(rt.state().activo.as_ref().filter(|a| **a == k), None);
+    }
+
+    #[test]
+    #[ignore = "necesita un servidor de prueba"]
+    fn en_vivo_un_no_se_avisa() {
+        let (mut rt, _server, k) = con_hilo();
+        // Un hilo que no existe: el servidor contesta que no.
+        let nadie = ThreadKey {
+            thread: "no-existe".into(),
+            ..k.clone()
+        };
+        rt.update(|s, _| s.hacer_con(&nadie, Accion::Archivar));
+        esperar(&mut rt, "el aviso", |rt| falla(rt).is_some());
+        let (titulo, detalle) = falla(&rt).unwrap();
+        assert_eq!(titulo, "Failed to archive thread");
+        assert_eq!(detalle, "The server did not accept the change.");
+        // Con la conexión cortada no se espera nada, y la fila queda como estaba.
+        let antes = rt.state().barra.fila_de(&k).unwrap().title.clone();
+        mostrar(&mut rt, &k);
+        rt.state().enlaces[&k.environment].close();
+        rt.update(|s, tx| s.renombrar(&k, tx));
+        cuadros(&mut rt, 3);
+        escribir_nombre(&mut rt, "Sin red");
+        tecla(&mut rt, Key::Enter);
+        cuadros(&mut rt, 3);
+        assert_eq!(
+            falla(&rt),
+            Some(("Failed to rename thread", "Not connected. Nothing changed."))
+        );
+        assert_eq!(titulo_visto(&rt, &k), antes);
+    }
+
+    #[test]
+    #[ignore = "necesita un servidor de prueba"]
+    fn en_vivo_abrir_un_hilo_lo_marca_como_visto() {
+        let (mut rt, _server, k) = con_hilo();
+        let sin_leer = |r: &Row| r.unread;
+        del_menu(&mut rt, &k, &["Mark unread"]);
+        hasta(&mut rt, &k, "sin leer", sin_leer);
+        // Abierto, pero con la app atrás de otra: no se está viendo.
+        rt.update(|s, tx| s.abrir(&k, tx));
+        for _ in 0..60 {
+            cuadros(&mut rt, 1);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(sin_leer(rt.state().barra.fila_de(&k).unwrap()));
+        rt.state_mut().avisos.al_frente = true;
+        hasta(&mut rt, &k, "visto", |r| !r.unread);
+        // Marcarlo como no leído mientras está abierto se respeta.
+        del_menu(&mut rt, &k, &["Mark unread"]);
+        hasta(&mut rt, &k, "sin leer otra vez", sin_leer);
+        for _ in 0..100 {
+            cuadros(&mut rt, 1);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(sin_leer(rt.state().barra.fila_de(&k).unwrap()));
+        // Irse y volver lo da por visto.
+        rt.update(|s, tx| {
+            s.activo = None;
+            tx.request_poll();
+        });
+        cuadros(&mut rt, 3);
+        rt.update(|s, tx| s.abrir(&k, tx));
+        hasta(&mut rt, &k, "visto al volver", |r| !r.unread);
+    }
 }

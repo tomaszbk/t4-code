@@ -93,7 +93,16 @@ impl Accion {
 
 /// Por qué no, en pocas palabras. El texto del servidor se usa si se entiende.
 fn motivo(f: &Failure) -> String {
-    let raro = ["environment", "linked", "peer", "route", "invariant", "{"];
+    let raro = [
+        "environment",
+        "linked",
+        "peer",
+        "route",
+        "invariant",
+        "orchestration",
+        "projection",
+        "{",
+    ];
     match f {
         Failure::Offline => "Not connected. Nothing changed.".into(),
         Failure::Refused(r) => {
