@@ -3,6 +3,7 @@
 //! hilo: acá quedan siempre a la vista.
 
 use rune::{Cursor, El, Icon, ScrollSpec, Tx, col, el, icon, row, text};
+use t3_actions::mentions::plain;
 use t3_actions::{Queued, SendNow};
 use t3_state::sidebar::ThreadKey;
 
@@ -178,7 +179,7 @@ fn fila(s: &App, i_: usize, q: &Queued, total: usize, opera: bool, t: &Tema) -> 
     let dice = match (q.text.is_empty(), q.attachments.len()) {
         (true, 1) => "1 attachment".to_owned(),
         (true, n) => format!("{n} attachments"),
-        (false, _) => q.text.clone(),
+        (false, _) => plain(&q.text),
     };
     col()
         .key(format!("cola-{}", q.run))
@@ -211,10 +212,13 @@ fn saliendo(e: &Envio, empieza: bool, t: &Tema) -> El {
         .w_full()
         .items_end()
         .gap(4.0)
-        .children(
-            (!e.texto.is_empty())
-                .then(|| globo(&e.texto, c.muted_foreground.alpha(0.4), c.muted_foreground)),
-        )
+        .children((!e.texto.is_empty()).then(|| {
+            globo(
+                &plain(&e.texto),
+                c.muted_foreground.alpha(0.4),
+                c.muted_foreground,
+            )
+        }))
         .children((e.con > 0).then(|| {
             let cuantos = match e.con {
                 1 => "1 attachment".to_owned(),

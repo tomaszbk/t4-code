@@ -14,6 +14,7 @@ use crate::app::App;
 use crate::cola;
 use crate::compositor::{Boton, ESCRIBIR, Menu, Traba, es_esfuerzo};
 use crate::iconos as i;
+use crate::nombrar_ver;
 use crate::nuevo_ver;
 use crate::pedidos_ver;
 use crate::selector;
@@ -396,7 +397,17 @@ fn caja(s: &App, traba: Option<&Traba>, t: &Tema) -> El {
                 .w_full()
                 .min_h(ALTO_MINIMO)
                 .on_edit(|s: &mut App| &mut s.escrito_mut().texto)
-                .on_input_change(|s: &mut App, _: &mut Tx| s.escribio())
+                .pill_style(nombrar_ver::ficha(t))
+                .pill_copy_text(|id| Some(id.to_owned()))
+                .on_input_change(|s: &mut App, tx: &mut Tx| {
+                    s.escribio();
+                    s.poner_menciones(true, tx);
+                })
+                .on_input_press(|_: &mut App, _, tx: &mut Tx| {
+                    // El cursor se mueve recién después: el menú se fija entonces.
+                    tx.request_poll();
+                    false
+                })
                 .on_input_key(|s: &mut App, ev, tx| s.tecla_al_escribir(ev, tx))
                 .on_input_paste(|s: &mut App, que, _: &mut Tx| s.pegar(que))
                 .on_submit(|s: &mut App, tx: &mut Tx| {
@@ -414,10 +425,15 @@ fn caja(s: &App, traba: Option<&Traba>, t: &Tema) -> El {
         .child(controles(s, t))
         .child(el().w(8.0))
         .child(boton_principal(s, traba, t));
-    marco(ESCRIBIR, t)
+    let caja = marco(ESCRIBIR, t)
         .children(adjuntos_ver::ver(s, t))
         .child(el().w_full().px(7.0).child(campo))
-        .child(pie)
+        .child(pie);
+    col()
+        .key("caja")
+        .w_full()
+        .children(nombrar_ver::cajon(s, t))
+        .child(caja)
 }
 
 /// La caja del compositor. Un clic en cualquier parte va al campo `foco`.

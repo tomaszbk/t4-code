@@ -788,7 +788,7 @@ impl App {
     /// Hay un secreto a la vista: lo que se escriba sin elegir dónde no va a ningún lado, porque podría
     /// ser el secreto y terminar en el borrador.
     pub fn espera_un_secreto(&self) -> bool {
-        self.secretos_a_la_vista().next().is_some()
+        self.comp.nombra.clave.is_some() || self.secretos_a_la_vista().next().is_some()
     }
 
     fn secretos_a_la_vista(&self) -> impl Iterator<Item = Clave> {

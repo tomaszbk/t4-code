@@ -117,6 +117,8 @@ pub struct Skill {
     pub title: String,
     pub description: String,
     pub path: String,
+    /// De dónde sale: `user`, `project`, `system`… Vacío si no lo dice.
+    pub scope: String,
     pub enabled: bool,
     /// `false`: solo la puede usar el agente.
     pub for_user: bool,
@@ -184,6 +186,8 @@ pub struct Config {
     /// La carpeta de los chats sin proyecto.
     pub scratch_root: Option<String>,
     pub providers: Vec<Arc<Provider>>,
+    /// Sabe guardar una clave en un archivo para que el agente la use sin verla.
+    pub stores_secrets: bool,
     /// Los ajustes tal como los manda el servidor.
     pub settings: Arc<Value>,
 }
@@ -315,6 +319,7 @@ fn skills(value: &Value) -> Vec<Skill> {
                     .or_else(|| owned(skill, "description"))
                     .unwrap_or_default(),
                 path: str_of(skill, "path").into(),
+                scope: str_of(skill, "scope").trim().to_lowercase(),
                 enabled: flag(skill, "enabled"),
                 for_user: skill["userInvocable"] != Value::Bool(false),
             })
@@ -417,6 +422,7 @@ impl Config {
                 .filter_map(Provider::read)
                 .map(Arc::new)
                 .collect(),
+            stores_secrets: value["pastedSecretFiles"] == Value::Bool(true),
             settings: Arc::new(value["settings"].clone()),
         }
     }

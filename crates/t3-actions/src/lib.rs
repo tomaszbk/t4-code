@@ -13,6 +13,7 @@ pub mod devices;
 mod failure;
 mod feed;
 mod list;
+pub mod mentions;
 pub mod messages;
 pub mod requests;
 pub mod reveal;
