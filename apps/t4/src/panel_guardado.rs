@@ -26,6 +26,7 @@ struct Guardado {
     /// Las últimas páginas que se abrieron ahí.
     recientes: Vec<Reciente>,
     cambios: Ajustes,
+    archivos: crate::carpeta::Ajustes,
 }
 
 fn ruta(a: &Almacen) -> PathBuf {
@@ -59,6 +60,7 @@ impl App {
         self.nav.con_chromium = g.con_chromium.into_iter().collect();
         self.nav.recientes = g.recientes;
         self.cambios.ajustes = g.cambios;
+        self.carpeta.ajustes = g.archivos;
     }
 
     pub fn guardar_panel(&self, a: &Almacen) {
@@ -70,6 +72,7 @@ impl App {
             con_chromium,
             recientes: self.nav.recientes.clone(),
             cambios: self.cambios.ajustes.clone(),
+            archivos: self.carpeta.ajustes.clone(),
         };
         let ruta = ruta(a);
         // Fuera del hilo de la interfaz: espera al disco.

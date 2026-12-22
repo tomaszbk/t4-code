@@ -968,6 +968,17 @@ pub fn boton(id: impl Into<String>, dibujo: &'static Icon, dice: &'static str, t
     boton_con(id, icon(dibujo, 16.0).color(t.c.sidebar_icon), dice, t)
 }
 
+/// Los de los encabezados, más marcados.
+pub fn boton_de_arriba(
+    id: &'static str,
+    dibujo: &'static Icon,
+    dice: &'static str,
+    t: &Tema,
+) -> El {
+    let color = t.c.foreground.alpha(0.8);
+    boton_con(id, icon(dibujo, 16.0).color(color), dice, t)
+}
+
 /// El mismo, con otra cosa adentro.
 pub fn boton_con(id: impl Into<String>, adentro: El, dice: impl Into<String>, t: &Tema) -> El {
     let dice = dice.into();

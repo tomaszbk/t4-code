@@ -124,6 +124,7 @@ fn titulos(rt: &Banco, h: &str) -> Vec<String> {
                 Contenido::Navegador(id) => s.cara_navegador(*id).titulo,
                 Contenido::Ramas => "Branches".into(),
                 Contenido::Cambios => "Diff".into(),
+                c => format!("{c:?}"),
             })
             .collect()
     })

@@ -195,15 +195,11 @@ fn escribir(rt: &mut Banco, que: &str) {
 #[test]
 #[ignore = "corta un servidor de prueba"]
 fn la_terminal_vuelve_despues_de_un_corte() {
-    use crate::pruebas::con_servidor::{abrir, abrir_en, casa, esperar, hilos};
-    let orden = |cual: &str| {
-        let que = std::env::var(cual).unwrap_or_else(|_| panic!("falta {cual}"));
-        let sale = std::process::Command::new("sh").args(["-c", &que]).status();
-        assert!(sale.unwrap().success());
-    };
+    use crate::pruebas::con_servidor::{abrir, abrir_en, casa, de, esperar, hilo_de_guion, orden};
+    let (servidor, hilo) = hilo_de_guion(&casa());
     let mut rt = abrir_en(&casa());
-    esperar(&mut rt, "los hilos", |rt| !hilos(rt).is_empty());
-    let key = hilos(&rt)[0].clone();
+    esperar(&mut rt, "el hilo", |rt| de(rt, &hilo.id).is_some());
+    let key = de(&rt, &hilo.id).unwrap();
     abrir(&mut rt, &key);
     if !hay(&rt, "terminal-cajon") {
         con(&mut rt, Key::Command('j'), CMD);
@@ -238,17 +234,19 @@ fn la_terminal_vuelve_despues_de_un_corte() {
     assert_eq!(crate::pruebas_compositor::escrito(&rt), "");
     escribir(&mut rt, "exit");
     esperar(&mut rt, "que se cierre", |rt| ids(rt).len() < antes.len());
+    servidor.archive(&hilo.id).ok();
 }
 
 /// Al arrancar con el cajón abierto se sigue escribiendo en la terminal.
 #[test]
 #[ignore = "necesita un servidor de prueba"]
 fn al_arrancar_el_teclado_vuelve_a_la_terminal() {
-    use crate::pruebas::con_servidor::{abrir, abrir_en, casa, esperar, hilos};
+    use crate::pruebas::con_servidor::{abrir, abrir_en, casa, de, esperar, hilo_de_guion};
     let casa = casa();
+    let (servidor, hilo) = hilo_de_guion(&casa);
     let mut rt = abrir_en(&casa);
-    esperar(&mut rt, "los hilos", |rt| !hilos(rt).is_empty());
-    let key = hilos(&rt)[0].clone();
+    esperar(&mut rt, "el hilo", |rt| de(rt, &hilo.id).is_some());
+    let key = de(&rt, &hilo.id).unwrap();
     abrir(&mut rt, &key);
     if !hay(&rt, "terminal-cajon") {
         con(&mut rt, Key::Command('j'), CMD);
@@ -265,16 +263,18 @@ fn al_arrancar_el_teclado_vuelve_a_la_terminal() {
     let antes = ids(&rt).len();
     escribir(&mut rt, "exit");
     esperar(&mut rt, "que se cierre", |rt| ids(rt).len() < antes);
+    servidor.archive(&hilo.id).ok();
 }
 
 /// Contra un servidor de prueba: escribir, cambiar de tamaño, volver a mirarla y que termine.
 #[test]
 #[ignore = "necesita un servidor de prueba"]
 fn una_terminal_en_el_servidor() {
-    use crate::pruebas::con_servidor::{abrir, abrir_en, casa, esperar, hilos};
+    use crate::pruebas::con_servidor::{abrir, abrir_en, casa, de, esperar, hilo_de_guion};
+    let (servidor, hilo) = hilo_de_guion(&casa());
     let mut rt = abrir_en(&casa());
-    esperar(&mut rt, "los hilos", |rt| !hilos(rt).is_empty());
-    let key = hilos(&rt)[0].clone();
+    esperar(&mut rt, "el hilo", |rt| de(rt, &hilo.id).is_some());
+    let key = de(&rt, &hilo.id).unwrap();
     abrir(&mut rt, &key);
 
     con(&mut rt, Key::Command('j'), CMD);
@@ -351,7 +351,7 @@ fn una_terminal_en_el_servidor() {
 
     // Otra app la ve con lo que ya decía.
     let mut otra = abrir_en(&casa());
-    esperar(&mut otra, "los hilos", |rt| hilos(rt).contains(&key));
+    esperar(&mut otra, "el hilo", |rt| de(rt, &hilo.id).is_some());
     abrir(&mut otra, &key);
     if !hay(&otra, "terminal-cajon") {
         con(&mut otra, Key::Command('j'), CMD);
@@ -365,4 +365,5 @@ fn una_terminal_en_el_servidor() {
     esperar(&mut otra, "que se cierre allá", |rt| {
         !hay(rt, "terminal-cajon")
     });
+    servidor.archive(&hilo.id).ok();
 }

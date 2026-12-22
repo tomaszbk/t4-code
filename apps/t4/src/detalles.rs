@@ -340,15 +340,19 @@ impl App {
     /// Un archivo nombrado en el chat, con el mismo programa que la carpeta. En Finder se lo señala
     /// sin abrirlo: el agente puede haber nombrado un programa, y tocarlo no tiene que ejecutarlo.
     pub fn abrir_archivo(&mut self, a: &Archivo, tx: &mut Tx) {
+        self.abrir_con(a, self.programa_preferido().map(|p| p.0), tx);
+    }
+
+    pub fn abrir_con(&mut self, a: &Archivo, programa: Option<&'static str>, tx: &mut Tx) {
         let Some(k) = self.activo.clone() else { return };
         let carpeta = self.trabaja_en().carpeta;
         let ruta = a.en(&carpeta);
-        let no = match self.programa_preferido() {
+        let no = match programa {
             None => Err("Files only open for projects on this computer.".to_owned()),
             Some(_) if !ruta.is_absolute() || !ruta.exists() => {
                 Err(format!("{} is not there.", a.ruta))
             }
-            Some((programa, _)) => Ok(programa),
+            Some(programa) => Ok(programa),
         };
         match no {
             Err(por) => self.acciones.cartel(NO_ABRIO, por, self.reloj),
@@ -390,7 +394,8 @@ impl App {
         };
         let hace_falta = self.ficha_al_costado()
             || self.ficha_encima()
-            || self.a_la_vista() == Some(Contenido::Cambios);
+            || self.a_la_vista() == Some(Contenido::Cambios)
+            || self.se_ven_archivos();
         if self.devices.abierta || !hace_falta {
             // Sin soltar lo último visto: al volver a abrirlo no parpadea.
             self.detalles.mirada = None;

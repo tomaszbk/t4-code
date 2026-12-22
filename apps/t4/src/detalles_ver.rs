@@ -7,7 +7,7 @@ use rune::{Align, Color, Cursor, El, Side, Tx, col, el, icon, row, spacer, text}
 use t3_actions::Changes;
 
 use crate::app::App;
-use crate::barra::boton;
+use crate::barra::boton_de_arriba;
 use crate::barra_acciones_ver::{sombra_de_menu, superficie, tapa};
 use crate::detalles::{FICHA, ORILLA, Trabaja, Visto};
 use crate::formato::total;
@@ -18,7 +18,7 @@ use crate::tema::{Tema, letra, sm};
 pub fn boton_detalles(s: &App, t: &Tema) -> El {
     let abierto = s.ficha_al_costado() || s.ficha_encima();
     let fondo = t.c.accent.alpha(if abierto { t.c.accent.a } else { 0.0 });
-    boton("detalles", &i::DETALLES, "Toggle thread details panel", t)
+    boton_de_arriba("detalles", &i::DETALLES, "Toggle thread details panel", t)
         .help("Toggle thread details")
         .expanded(abierto)
         .fill(fondo)
@@ -134,7 +134,7 @@ fn abrir_en(s: &App, trabaja: &Trabaja, t: &Tema) -> Option<El> {
     Some(renglon.child(abrir).child(raya).child(elegir))
 }
 
-fn dibujo_de(id: &str, t: &Tema) -> El {
+pub fn dibujo_de(id: &str, t: &Tema) -> El {
     match i::programa(id) {
         Some(d) => icon(d, 16.0).color(t.c.foreground),
         None => icon(&i::ABRIR_EN, 16.0).color(t.c.muted_foreground),
@@ -495,7 +495,8 @@ mod tests {
         let tocar = |rt: &mut Banco, programa: &str, url: &str| {
             rt.update(|s, tx| {
                 s.detalles.programa = Some(programa.into());
-                s.abrir_enlace(url, tx);
+                let (a, _) = crate::archivos::de_enlace(url).unwrap();
+                s.abrir_archivo(&a, tx);
             });
             cuadros(rt, 2);
         };

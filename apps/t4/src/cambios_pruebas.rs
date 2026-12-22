@@ -388,10 +388,8 @@ fn los_cambios_de_la_carpeta_del_hilo() {
 #[test]
 #[ignore = "necesita un servidor de prueba con el agente de guion"]
 fn lo_que_edita_el_agente_aparece_mientras_trabaja() {
-    use crate::almacen::Almacen;
-    use crate::pruebas::con_servidor::{abrir, abrir_en, casa, esperar, hilos};
-    use serde_json::json;
-    use t3_actions::{Message, Pending, RuntimeMode, Selection, Server};
+    use crate::pruebas::con_servidor::{abrir, abrir_en, casa, esperar, hilo_de_guion, hilos};
+    use t3_actions::{Message, Pending};
 
     let carpeta = casa().join("repo-de-cambios");
     std::fs::create_dir_all(&carpeta).unwrap();
@@ -411,23 +409,7 @@ fn lo_que_edita_el_agente_aparece_mientras_trabaja() {
         git(&["init", "-q"]);
         git(&["commit", "-q", "--allow-empty", "-m", "inicio"]);
     }
-    let sesion = Almacen::en(casa()).unwrap().servidores().unwrap()[0].sesion();
-    assert!(!sesion.base().contains("3773"));
-    let servidor = Server::new(t3_state::Link::open(sesion).unwrap());
-    let proyecto = servidor
-        .add_project(&carpeta.to_string_lossy(), true)
-        .unwrap();
-    let proyecto = json!({ "id": proyecto.id, "workspaceRoot": carpeta });
-    let guion = Selection::new("guion", "guion");
-    let mut hilo = servidor
-        .new_thread(&servidor.config().unwrap(), &proyecto, Some(&guion), 0)
-        .unwrap();
-    assert_eq!(
-        hilo.selection.instance, "guion",
-        "contestaría uno de verdad"
-    );
-    hilo.runtime_mode = RuntimeMode::FullAccess;
-    servidor.launch(&hilo, None).unwrap();
+    let (servidor, hilo) = hilo_de_guion(&carpeta);
 
     let mut rt = abrir_en(&casa());
     let esta = |rt: &Banco| hilos(rt).into_iter().find(|k| *k.thread == *hilo.id);

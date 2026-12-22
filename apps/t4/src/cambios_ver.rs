@@ -296,7 +296,7 @@ fn contra(s: &App, con_la_suya: bool, t: &Tema) -> El {
 }
 
 /// Un botón que queda apretado.
-fn llave(clave: &'static str, dibujo: &'static Icon, dice: String, si: bool, t: &Tema) -> El {
+pub fn llave(clave: &'static str, dibujo: &'static Icon, dice: String, si: bool, t: &Tema) -> El {
     let color = t.c.foreground.alpha(0.8);
     boton_con(clave, icon(dibujo, 14.0).color(color), dice, t)
         .a11y_selected(si)

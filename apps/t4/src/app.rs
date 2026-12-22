@@ -20,6 +20,7 @@ use crate::barra::{self, ANCHOS, Barra, Fila};
 use crate::barra_acciones::{self, Acciones};
 use crate::buscar::Buscar;
 use crate::cambios::Cambios;
+use crate::carpeta::Carpeta;
 use crate::compositor::{self, Compositor};
 use crate::detalles::Detalles;
 use crate::devices::{self, Devices};
@@ -71,6 +72,7 @@ pub struct App {
     pub nav: Navegador,
     pub ramas: Ramas,
     pub cambios: Cambios,
+    pub carpeta: Carpeta,
     pub term: Terminales,
     pub devices: Devices,
     pub avisos: Avisos,
@@ -135,6 +137,7 @@ impl App {
             nav: Navegador::nuevo(),
             ramas: Ramas::default(),
             cambios: Cambios::default(),
+            carpeta: Carpeta::default(),
             term: Terminales::default(),
             devices: Devices::default(),
             avisos: Avisos::default(),
@@ -648,6 +651,7 @@ pub fn poll(s: &mut App, ahora: f64, tx: &mut Tx) -> bool {
     cambio |= s.poll_acciones(tx);
     cambio |= s.poll_detalles();
     cambio |= s.poll_cambios(tx);
+    cambio |= s.poll_carpeta(tx);
     if let Some(alto) = s.alto_ventana.take() {
         cambio |= s.barra.poner_alto(alto);
     }
@@ -682,7 +686,7 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if let Some(tomada) = terminales::tecla(s, ev, tx) {
         return tomada;
     }
-    if crate::cambios::tecla(s, ev, tx) {
+    if crate::carpeta::tecla(s, ev, tx) || crate::cambios::tecla(s, ev, tx) {
         return true;
     }
     if !s.devices.abierta && panel::atajo(s, ev, tx) {

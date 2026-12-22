@@ -26,7 +26,7 @@ pub enum Failure {
 }
 
 /// Lo que contestó el servidor.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Refusal {
     /// `_tag` del error, o vacío.
     pub tag: String,

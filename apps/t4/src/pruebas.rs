@@ -352,6 +352,8 @@ pub mod con_servidor {
     use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant};
 
+    use t3_actions::{NewThread, RuntimeMode, Selection, Server};
+
     use super::*;
     use crate::almacen::Almacen;
 
@@ -385,9 +387,43 @@ pub mod con_servidor {
         std::env::var("T4_HILO").expect("falta T4_HILO")
     }
 
+    /// Corta o levanta el servidor con el comando de esa variable, `T4_CORTAR` o `T4_LEVANTAR`.
+    pub fn orden(cual: &str) {
+        let que = std::env::var(cual).unwrap_or_else(|_| panic!("falta {cual}"));
+        let sale = std::process::Command::new("sh").args(["-c", &que]).status();
+        assert!(sale.unwrap().success());
+    }
+
+    /// Un hilo nuevo en `carpeta`, con el agente que repite un guion.
+    pub fn hilo_de_guion(carpeta: &Path) -> (Server, NewThread) {
+        let sesion = Almacen::en(casa()).unwrap().servidores().unwrap()[0].sesion();
+        assert!(!sesion.base().contains("3773"));
+        let servidor = Server::new(t3_state::Link::open(sesion).unwrap());
+        let proyecto = servidor
+            .add_project(&carpeta.to_string_lossy(), true)
+            .unwrap();
+        let proyecto = json!({ "id": proyecto.id, "workspaceRoot": carpeta });
+        let guion = Selection::new("guion", "guion");
+        let mut hilo = servidor
+            .new_thread(&servidor.config().unwrap(), &proyecto, Some(&guion), 0)
+            .unwrap();
+        assert_eq!(
+            hilo.selection.instance, "guion",
+            "contestaría uno de verdad"
+        );
+        hilo.runtime_mode = RuntimeMode::FullAccess;
+        servidor.launch(&hilo, None).unwrap();
+        (servidor, hilo)
+    }
+
     pub fn hilos(rt: &Banco) -> Vec<ThreadKey> {
         let filas = rt.state().barra.lado.shelves.iter().flat_map(|s| &s.rows);
         filas.map(|r| r.key.clone()).collect()
+    }
+
+    /// La fila de un hilo, por su id.
+    pub fn de(rt: &Banco, id: &str) -> Option<ThreadKey> {
+        hilos(rt).into_iter().find(|k| *k.thread == *id)
     }
 
     pub fn abrir(rt: &mut Banco, key: &ThreadKey) {

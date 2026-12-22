@@ -257,6 +257,25 @@ fn cambiado(oscuro: bool, t: &Tokens<Css>) -> Cambiado {
     }
 }
 
+/// Los de un archivo que se edita. Medidos en T3: los calcula su editor.
+#[derive(Clone, Copy)]
+pub struct Codigo {
+    pub fondo: Color,
+    /// La línea del cursor, antes de que Rune la aclare, y su número.
+    pub renglon: Color,
+    pub numero: Color,
+    pub cursor: Color,
+}
+
+fn codigo(oscuro: bool, t: &Tokens<Css>) -> Codigo {
+    Codigo {
+        fondo: t.code_background.pintar(),
+        renglon: hex(if oscuro { 0x5798e6 } else { 0x155dfc }).pintar(),
+        numero: hex(if oscuro { 0x72b6ff } else { 0x155dfc }).pintar(),
+        cursor: hex(0x009fff).pintar(),
+    }
+}
+
 /// El tema listo para pintar.
 pub struct Tema {
     pub oscuro: bool,
@@ -266,6 +285,7 @@ pub struct Tema {
     /// Un PR unido o un issue cerrado.
     pub violeta: Color,
     pub cambios: Cambiado,
+    pub codigo: Codigo,
     pub claude: Color,
     /// Lo que se encontró al buscar en el hilo, y la elegida: fondo y letra.
     pub halladas: (Color, Color),
@@ -332,6 +352,7 @@ pub fn tema(oscuro: bool) -> &'static Tema {
         Tema {
             oscuro,
             cambios: cambiado(oscuro, &css),
+            codigo: codigo(oscuro, &css),
             c: css.map(Css::pintar),
             pal,
             violeta: hex(if oscuro { 0xa78bfa } else { 0x7c3aed }).pintar(),

@@ -111,6 +111,13 @@ async function dar({ pedir, evaluar }, paso) {
     for (const type of ["rawKeyDown", "keyUp"])
       await pedir("Input.dispatchKeyEvent", { type, key, code, modifiers, windowsVirtualKeyCode });
   }
+  // Lo que está en un shadow DOM no sale en la lista: se toca por su lugar.
+  if (que === "punto") {
+    const [x, y] = dato.split(",").map(Number);
+    await pedir("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+    for (const type of ["mousePressed", "mouseReleased"])
+      await pedir("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
+  }
   if (["clic", "derecho", "sobre"].includes(que)) {
     const todos = await evaluar(LISTAR);
     const e = todos.findLast((e) => e.nombre === dato) ?? todos.findLast((e) => e.nombre.startsWith(dato))
@@ -131,7 +138,7 @@ const { environmentId } = await (await fetch(`${base}/.well-known/t3/environment
 // Lo que la interfaz de T3 recuerda en el navegador: la barra plegada, el panel y los borradores. Los
 // accesos a los servidores quedan.
 const OLVIDAR = `(() => {
-  const claves = Object.keys(localStorage).filter((k) => /draft|panel|sidebar|layout|ui-state/i.test(k));
+  const claves = Object.keys(localStorage).filter((k) => /draft|panel|sidebar|layout|ui-state|explorer|expanded|render/i.test(k));
   for (const k of claves) localStorage.removeItem(k);
   for (const c of document.cookie.split(";")) {
     const k = c.split("=")[0].trim();

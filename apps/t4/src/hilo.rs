@@ -481,7 +481,7 @@ fn atender(link: &Link, hilo: &str, buzon: &Buzon, cola: &Mutex<Receiver<Tarea>>
 }
 
 /// Baja un adjunto con su dirección firmada, que ya da permiso por sí sola.
-fn bajar(sesion: &t3_wire::Session, camino: &str) -> Option<Arc<[u8]>> {
+pub(crate) fn bajar(sesion: &t3_wire::Session, camino: &str) -> Option<Arc<[u8]>> {
     const TOPE: u64 = 32 * 1024 * 1024;
     // Solo del mismo servidor.
     let camino = camino.strip_prefix('/').filter(|c| !c.starts_with('/'))?;

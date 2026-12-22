@@ -456,7 +456,7 @@ impl App {
     pub fn navegador_a_la_vista(&self) -> Option<u64> {
         match self.a_la_vista()? {
             Contenido::Navegador(id) => Some(id),
-            Contenido::Ramas | Contenido::Cambios => None,
+            _ => None,
         }
     }
 
@@ -509,9 +509,8 @@ impl App {
             },
         };
         Cara {
-            titulo,
-            dibujo: &i::MUNDO,
             cargando: p.is_some_and(Pestana::cargando),
+            ..Cara::nueva(titulo, &i::MUNDO)
         }
     }
 
@@ -662,14 +661,20 @@ impl App {
         }
     }
 
-    /// Un enlace del chat. Los PR y los issues van siempre al navegador del sistema; el resto,
+    /// Un enlace del chat o de un Markdown. Un archivo se ve en el panel. Los PR y los issues van siempre al navegador del sistema; el resto,
     /// según la preferencia. Con una tecla apretada, siempre al del sistema.
     pub fn abrir_enlace(&mut self, url: &str, tx: &mut Tx) {
-        if let Some((archivo, _)) = crate::archivos::de_enlace(url) {
-            return self.abrir_archivo(&archivo, tx);
-        }
         let m = tx.mods();
-        if m.cmd || m.ctrl || m.alt || m.shift || m.logo {
+        let con_tecla = m.cmd || m.ctrl || m.alt || m.shift || m.logo;
+        let archivo = crate::archivos::de_enlace(url).map(|(a, _)| a);
+        if let Some(archivo) = archivo.or_else(|| self.enlace_de_un_archivo(url)) {
+            // Uno de afuera de la carpeta no se puede ver acá.
+            if con_tecla || !self.ver_archivo(&archivo, tx) {
+                self.abrir_archivo(&archivo, tx);
+            }
+            return;
+        }
+        if con_tecla {
             return abrir_url(url, tx);
         }
         self.abrir_en_el_panel(url, tx);

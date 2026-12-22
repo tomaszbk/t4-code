@@ -31,6 +31,10 @@ mod cambios;
 #[cfg(test)]
 mod cambios_pruebas;
 mod cambios_ver;
+mod carpeta;
+#[cfg(test)]
+mod carpeta_pruebas;
+mod carpeta_ver;
 mod chat;
 mod cola;
 mod color;
@@ -135,6 +139,7 @@ pub fn preparar(spec: AppSpec<App>) -> rune::App<App> {
         // `-webkit-font-smoothing: antialiased`, que T3 pone en todo el texto.
         .font_smoothing(rune::FontSmoothing::Off)
         .on_ime(terminales::componer)
+        .on_quit(|s: &mut App, _| s.guardar_antes_de_salir())
 }
 
 fn emparejar(url: &str, codigo: &str) -> Result<(), String> {

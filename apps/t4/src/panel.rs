@@ -16,7 +16,7 @@ use rune::{
 use t3_state::sidebar::ThreadKey;
 
 use crate::app::App;
-use crate::barra::boton;
+use crate::barra::{boton_con, boton_de_arriba};
 use crate::iconos as i;
 use crate::navegador;
 use crate::tema::{Tema, chico, sm};
@@ -37,6 +37,10 @@ pub enum Contenido {
     Ramas,
     /// Lo que cambió en la carpeta del hilo.
     Cambios,
+    /// El árbol de archivos, solo.
+    Archivos,
+    /// Un archivo, por su número en [`crate::carpeta::Carpeta`].
+    Archivo(u64),
 }
 
 impl Contenido {
@@ -45,6 +49,8 @@ impl Contenido {
             Self::Navegador(n) => n,
             Self::Ramas => u64::MAX,
             Self::Cambios => u64::MAX - 1,
+            Self::Archivos => u64::MAX - 2,
+            Self::Archivo(n) => (1 << 62) + n,
         }
     }
 }
@@ -54,6 +60,22 @@ pub struct Cara {
     pub titulo: String,
     pub dibujo: &'static Icon,
     pub cargando: bool,
+    /// El dibujo trae sus colores.
+    pub con_color: bool,
+    /// Lo próximo que se mire va en su lugar: se escribe inclinada.
+    pub de_paso: bool,
+}
+
+impl Cara {
+    pub fn nueva(titulo: impl Into<String>, dibujo: &'static Icon) -> Self {
+        Self {
+            titulo: titulo.into(),
+            dibujo,
+            cargando: false,
+            con_color: false,
+            de_paso: false,
+        }
+    }
 }
 
 /// El panel de un hilo.
@@ -71,6 +93,18 @@ impl DelHilo {
         }
         if activar || self.activa.is_none() {
             self.activa = Some(c);
+        }
+    }
+
+    /// La muestra en el lugar de `en`; si no está, al final.
+    pub fn poner(&mut self, c: Contenido, en: Option<Contenido>) {
+        let lugar = en.and_then(|en| self.pestanas.iter().position(|p| *p == en));
+        match lugar.filter(|_| !self.pestanas.contains(&c)) {
+            Some(n) => {
+                self.pestanas[n] = c;
+                self.activa = Some(c);
+            }
+            None => self.agregar(c, true),
         }
     }
 
@@ -201,7 +235,10 @@ impl App {
         }
         match c {
             Contenido::Navegador(id) => self.enfocar_navegador(id, tx),
-            Contenido::Ramas | Contenido::Cambios => tx.focus(crate::barra::LISTA, false),
+            Contenido::Archivos => tx.focus_when_shown(crate::carpeta::BUSCAR, true),
+            Contenido::Ramas | Contenido::Cambios | Contenido::Archivo(_) => {
+                tx.focus(crate::barra::LISTA, false);
+            }
         }
         tx.request_poll();
     }
@@ -211,6 +248,9 @@ impl App {
         if let Some(h) = self.del_hilo_mut() {
             h.quitar(c, sigue);
         }
+        if let Contenido::Archivo(id) = c {
+            self.cerrar_archivo(id);
+        }
         tx.request_poll();
     }
 
@@ -218,22 +258,26 @@ impl App {
     fn cerrar_contenido(&mut self, c: Contenido) -> Option<Contenido> {
         match c {
             Contenido::Navegador(id) => self.cerrar_navegador(id).map(Contenido::Navegador),
-            Contenido::Ramas | Contenido::Cambios => None,
+            _ => None,
         }
     }
 
     fn cara(&self, c: Contenido) -> Cara {
         match c {
             Contenido::Navegador(id) => self.cara_navegador(id),
-            Contenido::Ramas => Cara {
-                titulo: "Branches".into(),
-                dibujo: &i::RAMA,
-                cargando: false,
-            },
-            Contenido::Cambios => Cara {
-                titulo: "Diff".into(),
-                dibujo: &i::CAMBIOS,
-                cargando: false,
+            Contenido::Ramas => Cara::nueva("Branches", &i::RAMA),
+            Contenido::Cambios => Cara::nueva("Diff", &i::CAMBIOS),
+            Contenido::Archivos => Cara::nueva("Files", &i::ARCHIVOS),
+            Contenido::Archivo(id) => match self.carpeta.abierto(id) {
+                Some(a) => Cara {
+                    con_color: true,
+                    de_paso: a.previa,
+                    ..Cara::nueva(
+                        a.nombre(),
+                        rune_theme_opencode::file_icons::file(a.nombre()),
+                    )
+                },
+                None => Cara::nueva("File", &i::ARCHIVOS),
             },
         }
     }
@@ -243,6 +287,8 @@ impl App {
             Contenido::Navegador(id) => navegador::vista(self, id),
             Contenido::Ramas => crate::ramas_ver::vista(self),
             Contenido::Cambios => crate::cambios_ver::vista(self),
+            Contenido::Archivos => crate::carpeta_ver::arbol(self),
+            Contenido::Archivo(id) => crate::carpeta_ver::archivo(self, id),
         }
     }
 
@@ -313,7 +359,7 @@ pub fn atajo(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 /// El botón del encabezado del chat.
 pub fn boton_panel(s: &App, t: &Tema) -> El {
     let abierto = s.panel_abierto();
-    boton("panel", &i::PANEL, "Toggle right panel", t)
+    boton_de_arriba("panel", &i::PANEL, "Toggle right panel", t)
         .help("Toggle right panel (⌥⌘B)")
         .expanded(abierto)
         .fill(if abierto {
@@ -333,7 +379,13 @@ fn lengueta(s: &App, c: Contenido, activa: bool) -> El {
     } else {
         t.c.muted_foreground
     };
-    let dibujo = icon(cara.dibujo, 12.0).color(color);
+    let dibujo = icon(cara.dibujo, 12.0);
+    let dibujo = match cara.con_color {
+        true => dibujo,
+        false => dibujo.color(color),
+    };
+    let letra = crate::tema::xs(400.0);
+    let letra = if cara.de_paso { letra.italic() } else { letra };
     // Al pasar por encima, la cruz ocupa el lugar del ícono.
     let cruz = el()
         .key(format!("cerrar-pestana-{n}"))
@@ -372,6 +424,11 @@ fn lengueta(s: &App, c: Contenido, activa: bool) -> El {
         .hover_fill(t.c.accent)
         .on_press(move |s: &mut App, tx: &mut Tx| s.elegir(c, tx))
         .on_middle_press(move |s: &mut App, tx: &mut Tx| s.cerrar_pestana(c, tx))
+        .on_double_press(move |s: &mut App| {
+            if let Contenido::Archivo(id) = c {
+                s.fijar_archivo(id);
+            }
+        })
         .child(
             el().size(12.0, 12.0)
                 .child(if cara.cargando {
@@ -382,7 +439,9 @@ fn lengueta(s: &App, c: Contenido, activa: bool) -> El {
                 .child(cruz),
         )
         .child(
-            chico(cara.titulo, 400.0)
+            text(cara.titulo)
+                .font(letra)
+                .pb(1.0)
                 .color(color)
                 .truncate()
                 .shrink()
@@ -393,6 +452,7 @@ fn lengueta(s: &App, c: Contenido, activa: bool) -> El {
 fn tira(s: &App, h: &DelHilo, luces: f32) -> El {
     let t = s.tema();
     let entero = s.panel_entero();
+    let mas = icon(&i::MAS, 16.0).color(t.c.muted_foreground);
     row()
         .key("tira-panel")
         .role("tablist")
@@ -410,7 +470,7 @@ fn tira(s: &App, h: &DelHilo, luces: f32) -> El {
                 .map(|c| lengueta(s, *c, h.activa == Some(*c))),
         )
         .child(
-            boton("nueva-pestana", &i::MAS, "Add panel surface", t)
+            boton_con("nueva-pestana", mas, "Add panel surface", t)
                 .size(24.0, 24.0)
                 .radius(6.0)
                 .expanded(s.panel.menu)
@@ -419,7 +479,7 @@ fn tira(s: &App, h: &DelHilo, luces: f32) -> El {
         .child(spacer())
         // Sin lugar para los dos no hay qué achicar.
         .children(s.panel_al_lado().then(|| {
-            boton(
+            boton_de_arriba(
                 "panel-entero",
                 if entero { &i::ACHICAR } else { &i::AGRANDAR },
                 if entero {
@@ -455,6 +515,13 @@ fn lanzador(t: &Tema) -> El {
                 t,
             ))
             .child(opcion(
+                "abrir-archivos",
+                &i::ARCHIVOS,
+                ARCHIVOS,
+                App::abrir_archivos,
+                t,
+            ))
+            .child(opcion(
                 "abrir-cambios",
                 &i::CAMBIOS,
                 CAMBIOS,
@@ -468,6 +535,7 @@ fn lanzador(t: &Tema) -> El {
 /// El nombre y el atajo.
 const RAMAS: (&str, &str) = ("Branches", "⌥⌘G");
 const CAMBIOS: (&str, &str) = ("Diff", "⌘D");
+const ARCHIVOS: (&str, &str) = ("Files", "");
 
 fn opcion(
     id: &'static str,
@@ -517,6 +585,7 @@ pub fn flotantes(s: &App) -> Vec<El> {
     let t = s.tema();
     let mut v = navegador::flotantes(s);
     v.extend(crate::cambios_ver::flotantes(s));
+    v.extend(crate::carpeta_ver::flotantes(s));
     if s.panel.menu && s.panel_abierto() {
         v.push(
             caja_menu("menu-pestana", 200.0, t)
@@ -525,6 +594,13 @@ pub fn flotantes(s: &App) -> Vec<El> {
                     &i::MUNDO,
                     ("Browser", "⌘T"),
                     App::nueva_del_navegador,
+                    t,
+                ))
+                .child(opcion(
+                    "menu-archivos",
+                    &i::ARCHIVOS,
+                    ARCHIVOS,
+                    App::abrir_archivos,
                     t,
                 ))
                 .child(opcion(

@@ -5,7 +5,7 @@ use rune::{Cursor, Cx, El, Icon, ScrollSpec, Tx, col, el, icon, row, text};
 use t3_state::sidebar::ThreadKey;
 
 use crate::app::App;
-use crate::barra::boton;
+use crate::barra::boton_de_arriba;
 use crate::iconos as i;
 use crate::tema::{Tema, letra, sm, xs};
 use crate::terminales::{Cajon, NO, alto_en, ficha};
@@ -19,7 +19,7 @@ pub fn boton_terminal(s: &App, t: &Tema) -> Option<El> {
     s.hilo_con_terminal()?;
     let abierto = s.cajon_abierto().is_some();
     Some(
-        boton("terminal", &i::PANEL_ABAJO, "Toggle terminal drawer", t)
+        boton_de_arriba("terminal", &i::PANEL_ABAJO, "Toggle terminal drawer", t)
             .help("Toggle terminal drawer (⌘J)")
             .expanded(abierto)
             .fill(t.c.accent.alpha(if abierto { t.c.accent.a } else { 0.0 }))
