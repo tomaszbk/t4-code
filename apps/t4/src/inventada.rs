@@ -30,6 +30,7 @@ fn fila(entorno: &str, n: usize, titulo: &str, seccion: Section, ahora: i64) -> 
         working_since: None,
         snoozed_until: None,
         group: None,
+        group_name: None,
         pull_requests: Vec::new(),
         issues: Vec::new(),
     }
@@ -38,6 +39,7 @@ fn fila(entorno: &str, n: usize, titulo: &str, seccion: Section, ahora: i64) -> 
 fn enlace(numero: u64, estado: &str, clase: &str) -> Link {
     Link {
         number: numero,
+        label: format!("#{numero}"),
         url: format!("https://example.com/atlas/{clase}/{numero}"),
         title: "Un cambio".into(),
         state: estado.into(),
@@ -99,15 +101,18 @@ pub fn variada(ahora: i64) -> Sidebar {
         }),
         f("Remind me about the invoice", Active, &|r| r.woke = true),
         f("Sketch the settings page", Active, &|r| {
-            r.group = Some("Settings".into());
+            r.group = Some("g1".into());
+            r.group_name = Some("Settings".into());
             r.providers = vec!["codex".into()];
         }),
         f("Write the settings page", Active, &|r| {
-            r.group = Some("Settings".into());
+            r.group = Some("g1".into());
+            r.group_name = Some("Settings".into());
             r.unread = true;
         }),
         f("Test the settings page", Active, &|r| {
-            r.group = Some("Settings".into());
+            r.group = Some("g1".into());
+            r.group_name = Some("Settings".into());
             r.recede = true;
         }),
         f("Reachable again soon", Active, &|r| {

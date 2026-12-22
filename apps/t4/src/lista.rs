@@ -174,6 +174,7 @@ fn leer_filas(v: &Value, entorno: &Arc<str>) -> Vec<Arc<Row>> {
                     .and_then(t3_transcript::ms),
                 snoozed_until: t["snoozedUntil"].as_str().and_then(t3_transcript::ms),
                 group: None,
+                group_name: None,
                 pull_requests: enlaces(&t["pullRequests"]),
                 issues: enlaces(&t["issues"]),
             })
@@ -189,6 +190,7 @@ fn enlaces(v: &Value) -> Vec<Enlace> {
         .filter_map(|e| {
             Some(Enlace {
                 number: e["number"].as_u64()?,
+                label: format!("#{}", e["number"]),
                 url: texto(&e["url"]),
                 title: texto(&e["title"]),
                 state: texto(&e["state"]),

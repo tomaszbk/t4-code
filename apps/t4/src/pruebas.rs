@@ -106,14 +106,14 @@ fn un_clic_abre_el_hilo_y_muestra_algo_en_el_primer_cuadro() {
 #[test]
 fn el_enlace_de_un_pr_va_al_navegador_y_no_abre_el_hilo() {
     let mut rt = con_lista();
-    clic(&mut rt, "pr-128");
+    clic(&mut rt, "pr-#128");
     // Sin ventana Rune anota la dirección en lugar de abrirla.
     assert_eq!(
         rt.runtime_mut().take_url_requests(),
         ["https://example.com/atlas/pull/128"]
     );
     assert!(rt.state().activo.is_none());
-    clic(&mut rt, "issue-77");
+    clic(&mut rt, "issue-#77");
     assert_eq!(
         rt.runtime_mut().take_url_requests(),
         ["https://example.com/atlas/issues/77"]

@@ -32,6 +32,7 @@ pub enum Fila {
     /// Una línea: pausados y cerrados.
     Fina(Arc<Row>),
     Grupo {
+        id: Arc<str>,
         nombre: Arc<str>,
         seccion: Section,
         filas: Vec<Arc<Row>>,
@@ -53,9 +54,7 @@ impl Fila {
             Fila::Tarjeta(r) | Fila::Fina(r) | Fila::EnGrupo(r, _) | Fila::Hallada(r) => {
                 clave(&r.key).into()
             }
-            Fila::Grupo {
-                nombre, seccion, ..
-            } => clave_grupo(*seccion, nombre).into(),
+            Fila::Grupo { id, seccion, .. } => clave_grupo(*seccion, id).into(),
             Fila::Mas(_) => "mas".into(),
             Fila::Hueco(_) => "hueco".into(),
         }
@@ -101,8 +100,8 @@ pub fn plegadas_de_fabrica() -> Vec<String> {
         .into()
 }
 
-fn clave_grupo(s: Section, nombre: &str) -> String {
-    format!("grupo:{}:{nombre}", clave_seccion(s))
+fn clave_grupo(s: Section, id: &str) -> String {
+    format!("grupo:{}:{id}", clave_seccion(s))
 }
 
 pub struct Barra {
@@ -228,7 +227,10 @@ impl Barra {
     /// Si alguna fila muestra un tiempo que corre de a segundos.
     pub fn con_segundos(&self) -> bool {
         self.filas.iter().filter_map(Fila::hilo).any(|r| {
-            matches!(r.status, Status::Working | Status::Preparing) && r.working_since.is_some()
+            matches!(
+                r.status,
+                Status::Working | Status::Preparing | Status::Waiting
+            ) && r.working_since.is_some()
         })
     }
 }
@@ -281,7 +283,8 @@ pub fn aplanar(lado: &Sidebar, plegadas: &HashSet<String>, busqueda: &str, alto:
             let abierto = !plegadas.contains(&clave_grupo(s.section, g));
             let ultimo = filas.len() - 1;
             destino.push(Fila::Grupo {
-                nombre: g.clone(),
+                id: g.clone(),
+                nombre: r.group_name.as_deref().map_or_else(|| g.clone(), Arc::from),
                 seccion: s.section,
                 filas: filas.clone(),
                 abierto,
@@ -314,12 +317,12 @@ fn coincide(r: &Row, palabras: &[String]) -> bool {
         &r.title,
         &r.project,
         r.branch.as_deref().unwrap_or_default(),
-        r.group.as_deref().unwrap_or_default(),
+        r.group_name.as_deref().unwrap_or_default(),
     ]
     .join("\n")
     .to_lowercase();
     for e in enlaces {
-        donde.push_str(&format!("\n#{} {}", e.number, e.title.to_lowercase()));
+        donde.push_str(&format!("\n{} {}", e.label, e.title).to_lowercase());
     }
     palabras.iter().all(|p| donde.contains(p.as_str()))
 }
@@ -358,14 +361,15 @@ fn estado(r: &Row, ahora: i64, t: &Tema) -> Option<(Signo, Color, String)> {
             s.to_owned(),
         ))
     };
+    let hace = r
+        .working_since
+        .map(|d| format!(" {}", formato::trabajo(ahora, d)))
+        .unwrap_or_default();
     let trabajo = |s: &str| {
-        let hace = r
-            .working_since
-            .map(|d| format!(" {}", formato::trabajo(ahora, d)));
         Some((
             Signo::Trazo(&i::TRABAJANDO),
             c.info_foreground,
-            format!("{s}{}", hace.unwrap_or_default()),
+            format!("{s}{hace}"),
         ))
     };
     let con = |forma, color, s: &str| Some((Signo::Relleno(forma), color, s.to_owned()));
@@ -378,7 +382,7 @@ fn estado(r: &Row, ahora: i64, t: &Tema) -> Option<(Signo, Color, String)> {
         Status::Waiting => Some((
             Signo::Trazo(&i::ESPERANDO),
             c.muted_foreground,
-            "Waiting".into(),
+            format!("Waiting{hace}"),
         )),
         Status::Approval => con(&i::PERMISO, c.warning_foreground, "Approval"),
         Status::Input => con(&i::PREGUNTA, c.indigo, "Input"),
@@ -449,16 +453,16 @@ pub fn enlaces(r: &Row, t: &Tema) -> Vec<El> {
         .map(|(e, dibujo, color, clase)| {
             let url = e.url.clone();
             row()
-                .key(format!("{clase}-{}", e.number))
+                .key(format!("{clase}-{}", e.label))
                 .role("link")
-                .label(format!("Open #{} in the browser", e.number))
-                .help(format!("#{} {}", e.number, e.title))
+                .label(format!("Open {} in the browser", e.label))
+                .help(format!("{} {}", e.label, e.title))
                 .center_y()
                 .gap(3.0)
                 .cursor(Cursor::Pointer)
                 .on_press(move |_: &mut App, tx: &mut Tx| abrir_url(&url, tx))
                 .child(icon(dibujo, 14.0).color(color))
-                .child(chico(format!("#{}", e.number), 400.0).color(color).cifras())
+                .child(chico(e.label.clone(), 400.0).color(color).cifras())
         })
         .collect()
 }
