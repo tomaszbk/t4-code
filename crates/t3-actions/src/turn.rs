@@ -312,6 +312,13 @@ impl Turn {
         }
     }
 
+    /// `threadRuntimeCanArchive`: con el agente trabajando, T3 no deja archivar. El servidor sí, y el
+    /// turno seguiría sin que se vea.
+    pub fn can_archive(&self) -> bool {
+        self.active.is_none()
+            || !matches!(self.status.as_str(), "preparing" | "starting" | "running")
+    }
+
     /// `resolveComposerDispatchMode`: qué hace la tecla de enviar. `usual` es la costumbre del usuario
     /// mientras el agente trabaja ([`Delivery::Steer`] o [`Delivery::Queue`]) y `other` que apretó la
     /// combinación para lo contrario.
@@ -414,7 +421,7 @@ pub(crate) mod tests {
         assert_eq!((turn.move_up(0), turn.move_up(1)), (None, Some(Some("r3"))));
         assert_eq!((turn.move_down(0), turn.move_down(1)), (Some(None), None));
         assert_eq!(turn.move_up(7), None);
-        assert!(turn.can_steer && turn.can_interrupt && !turn.can_resume);
+        assert!(turn.can_steer && turn.can_interrupt && !turn.can_resume && !turn.can_archive());
     }
 
     #[test]
@@ -496,7 +503,7 @@ pub(crate) mod tests {
         };
         let turn = cut(json!({}));
         assert_eq!(turn.resumable.as_deref(), Some("r1"));
-        assert!(turn.can_resume && turn.held && turn.active.is_none());
+        assert!(turn.can_resume && turn.held && turn.active.is_none() && turn.can_archive());
         assert_eq!(turn.queue[0].send_now, Some(SendNow::Start));
         assert!(!cut(json!({ "runtimeRequests": [{ "status": "pending" }] })).can_resume);
         let forgets = json!([{ "id": "s", "providerInstanceId": "p",
