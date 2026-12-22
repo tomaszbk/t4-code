@@ -318,6 +318,9 @@ impl App {
         if self.servidores.is_empty() {
             return self.abrir_devices(true, tx);
         }
+        if let Some((entorno, fila)) = self.proyecto_del_filtro() {
+            return self.empezar_en(&entorno, fila, false, tx);
+        }
         // Con un solo proyecto no hay nada que elegir.
         if let [(id, _)] = &self.servidores[..]
             && let Some([unico]) = self.nuevos.recuerdo.proyectos.get(&**id).map(|p| &p[..])
@@ -830,6 +833,7 @@ impl App {
                 if r.proyectos.get(&*entorno) != Some(&filas) {
                     r.proyectos.insert(entorno.to_string(), filas);
                     self.nuevos.guardar();
+                    self.rehacer_filtro();
                 }
             }
             // Se sigue ofreciendo lo que se conocía.

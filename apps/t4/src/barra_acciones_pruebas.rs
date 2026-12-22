@@ -309,7 +309,7 @@ fn el_titulo_abre_su_menu_y_con_dos_clics_se_cambia() {
     // El campo está arriba y no en la fila.
     assert!(centro(&rt, RENOMBRAR).0 > rt.state().barra.ancho);
     for c in "Otro nombre".chars() {
-        tecla(&mut rt, Key::Text(c.to_string().into()));
+        tecla(&mut rt, Key::Text(c.to_string()));
     }
     tecla(&mut rt, Key::Enter);
     let nuevo = Accion::Renombrar("Otro nombre".into());
@@ -946,5 +946,199 @@ mod en_vivo {
         cuadros(&mut rt, 3);
         rt.update(|s, tx| s.abrir(&k, tx));
         hasta(&mut rt, &k, "visto al volver", |r| !r.unread);
+    }
+
+    /// Un hilo en el proyecto de esa carpeta, con copia de trabajo propia si `rama` dice de cuál.
+    fn hilo_en(server: &Server, carpeta: &std::path::Path, rama: Option<&str>) -> String {
+        use t3_actions::{Message, Selection, Workspace};
+        let p = server
+            .add_project(&carpeta.to_string_lossy(), true)
+            .unwrap();
+        let mut nuevo = server
+            .new_thread(
+                &server.config().unwrap(),
+                &p.row,
+                Some(&Selection::new("guion", "guion")),
+                0,
+            )
+            .unwrap();
+        assert_eq!(
+            nuevo.selection.instance, "guion",
+            "contestaría uno de verdad"
+        );
+        nuevo.runtime_mode = RuntimeMode::FullAccess;
+        nuevo.workspace = match rama {
+            Some(base) => Workspace::Worktree {
+                base: base.into(),
+                from_origin: false,
+            },
+            None => Workspace::Project,
+        };
+        let m = Message::new("guion\ndi Hola.\nfin");
+        server.launch(&nuevo, Some(&m)).unwrap();
+        nuevo.id
+    }
+
+    /// Un repositorio nuevo, con un commit en `main`.
+    fn repositorio() -> std::path::PathBuf {
+        let raiz = casa().join(format!("repo-{}", t3_wire::new_id()));
+        std::fs::create_dir_all(&raiz).unwrap();
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &[
+                "-c",
+                "user.name=Ana",
+                "-c",
+                "user.email=ana@example.com",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "Uno",
+            ],
+        ] {
+            let git = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&raiz)
+                .args(args)
+                .status();
+            assert!(git.unwrap().success());
+        }
+        raiz
+    }
+
+    #[test]
+    #[ignore = "necesita un servidor de prueba"]
+    fn en_vivo_borrar_un_hilo() {
+        let (mut rt, server, k) = con_hilo();
+        rt.update(|s, tx| s.abrir(&k, tx));
+        cuadros(&mut rt, 3);
+        del_menu(&mut rt, &k, &["Delete…"]);
+        clic(&mut rt, "borrar-no");
+        assert!(!hay(&rt, "borrar-dialogo"));
+        del_menu(&mut rt, &k, &["Delete…"]);
+        clic(&mut rt, "borrar-si");
+        esperar(&mut rt, "que se borre", |rt| {
+            assert_eq!(falla(rt), None);
+            rt.state().barra.fila_de(&k).is_none()
+        });
+        assert_ne!(rt.state().activo.as_ref(), Some(&k));
+        let lista = server.shell().unwrap();
+        let mut hilos = lista["threads"].as_array().unwrap().iter();
+        assert!(!hilos.any(|t| t["id"] == *k.thread));
+    }
+
+    /// La copia de trabajo que solo usaba el hilo: se pregunta, y se queda o se va según lo elegido.
+    #[test]
+    #[ignore = "necesita un servidor de prueba"]
+    fn en_vivo_borrar_un_hilo_con_su_copia() {
+        let (mut rt, server, uno) = con_hilo();
+        let repo = repositorio();
+        for se_va in [false, true] {
+            let k = ThreadKey {
+                environment: uno.environment.clone(),
+                thread: hilo_en(&server, &repo, Some("main")).into(),
+            };
+            hasta(&mut rt, &k, "la copia", |r| {
+                r.worktree.is_some() && r.can.unread
+            });
+            let copia = rt.state().barra.fila_de(&k).unwrap().worktree.clone();
+            let copia = std::path::PathBuf::from(copia.unwrap());
+            assert!(copia.is_dir());
+            del_menu(&mut rt, &k, &["Delete…"]);
+            clic(&mut rt, "borrar-si");
+            esperar(&mut rt, "la segunda pregunta", |rt| {
+                assert_eq!(falla(rt), None);
+                hay(rt, "borrar-dialogo")
+            });
+            clic(&mut rt, if se_va { "borrar-si" } else { "borrar-no" });
+            esperar(&mut rt, "que se borre", |rt| {
+                assert_eq!(falla(rt), None);
+                rt.state().barra.fila_de(&k).is_none()
+            });
+            if se_va {
+                esperar(&mut rt, "que se vaya la copia", |rt| {
+                    assert_eq!(falla(rt), None);
+                    !copia.exists()
+                });
+            } else {
+                assert!(copia.is_dir(), "la copia se queda");
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "necesita un servidor de prueba"]
+    fn en_vivo_otro_titulo_y_atajos() {
+        let (mut rt, _server, k) = con_hilo();
+        del_menu(&mut rt, &k, &["Rename…"]);
+        escribir_nombre(&mut rt, "Lo escribí yo");
+        tecla(&mut rt, Key::Enter);
+        hasta(&mut rt, &k, "el nombre", |r| r.title == "Lo escribí yo");
+        // El título lo escribe el agente de guion: siempre el mismo.
+        del_menu(&mut rt, &k, &["Regenerate title"]);
+        hasta(&mut rt, &k, "otro título", |r| {
+            r.title == "Título del guion" && !r.retitling
+        });
+        rt.update(|s, tx| s.abrir(&k, tx));
+        cuadros(&mut rt, 3);
+        let atajo = |rt: &mut Banco, letra| {
+            let mods = Mods {
+                cmd: true,
+                shift: true,
+                ..Mods::default()
+            };
+            rt.runtime_mut().key(KeyEvent {
+                key: Key::Command(letra),
+                mods,
+            });
+            cuadros(rt, 3);
+        };
+        atajo(&mut rt, 'p');
+        hasta(&mut rt, &k, "fijado", |r| r.pinned);
+        atajo(&mut rt, 'p');
+        hasta(&mut rt, &k, "sin fijar", |r| !r.pinned);
+        atajo(&mut rt, 's');
+        hasta(&mut rt, &k, "cerrado", |r| r.section == Section::Settled);
+        // Cerrado el que se ve, se pasa a otro.
+        assert_ne!(rt.state().activo.as_ref(), Some(&k));
+        rt.update(|s, tx| s.abrir(&k, tx));
+        cuadros(&mut rt, 3);
+        atajo(&mut rt, 's');
+        hasta(&mut rt, &k, "reabierto", |r| r.section == Section::Active);
+    }
+
+    /// Rama y cambios los cuenta el servidor.
+    #[test]
+    #[ignore = "necesita un servidor de prueba"]
+    fn en_vivo_el_panel_dice_rama_y_cambios() {
+        let (mut rt, server, uno) = con_hilo();
+        let repo = repositorio();
+        let k = ThreadKey {
+            environment: uno.environment.clone(),
+            thread: hilo_en(&server, &repo, None).into(),
+        };
+        std::fs::write(repo.join("nota.txt"), "una\ndos\n").unwrap();
+        hasta(&mut rt, &k, "que conteste", |r| r.can.unread);
+        rt.update(|s, tx| s.abrir(&k, tx));
+        let dice = |rt: &Banco, que: &str| {
+            let todos = rt.runtime().elements();
+            todos.iter().any(|e| e.text.as_deref() == Some(que))
+        };
+        esperar(&mut rt, "la rama y los cambios", |rt| {
+            dice(rt, "main") && dice(rt, "+2")
+        });
+        // En el filtro está su proyecto, y elegirlo deja solo este hilo.
+        clic(&mut rt, "filtrar");
+        let nombre = repo.file_name().unwrap().to_string_lossy().into_owned();
+        esperar(&mut rt, "el proyecto", |rt| {
+            rt.state().filtro.todos.iter().any(|p| p.nombre == nombre)
+        });
+        crate::pruebas_compositor::escribir(&mut rt, &nombre);
+        tecla(&mut rt, Key::Enter);
+        cuadros(&mut rt, 3);
+        let filas = rt.state().barra.filas.iter().filter_map(barra::Fila::hilo);
+        let claves: Vec<_> = filas.map(|r| r.key.clone()).collect();
+        assert_eq!(claves, [k]);
     }
 }

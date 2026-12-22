@@ -47,6 +47,8 @@ pub struct Interfaz {
     pub detalles_cerrados: Vec<String>,
     /// Con qué se abre una carpeta.
     pub programa: Option<String>,
+    /// Los proyectos a los que se limita la lista. Ninguno: todos.
+    pub proyectos_a_la_vista: Vec<String>,
 }
 
 #[derive(Clone)]

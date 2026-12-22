@@ -224,7 +224,10 @@ fn encabezado(s: &App, fila: Option<&Row>, luces: f32) -> El {
         );
     }
     let nuevo = s.borrador();
-    let barra_inclinada = || text("/").font(sm(400.0)).color(c.muted_foreground).px(6.0);
+    let barra_inclinada = |clave| {
+        let barra = text("/").key(clave).font(sm(400.0));
+        barra.color(c.muted_foreground).px(6.0)
+    };
     let padre = s.ped.padre.as_ref();
     // Un subagente no tiene fila propia: el proyecto y la rama son los de quien lo lanzó.
     let r = fila.or_else(|| padre.and_then(|(k, _)| s.barra.fila_de(k)).map(|r| &**r));
@@ -232,7 +235,7 @@ fn encabezado(s: &App, fila: Option<&Row>, luces: f32) -> El {
     if let Some(proyecto) = proyecto {
         l = l
             .child(otro_en_el_proyecto(s, proyecto, t))
-            .child(barra_inclinada());
+            .child(barra_inclinada("barra-proyecto"));
     }
     if let Some((_, titulo)) = padre {
         l = l
@@ -252,7 +255,7 @@ fn encabezado(s: &App, fila: Option<&Row>, luces: f32) -> El {
                     .min_w(0.0)
                     .on_press(|s: &mut App, tx: &mut Tx| s.volver_al_padre(tx)),
             )
-            .child(barra_inclinada());
+            .child(barra_inclinada("barra-padre"));
     }
     // Sin fila en la barra, la copia del hilo ya dice cómo se llama.
     let titulo = nuevo.map(|_| "New thread");
@@ -290,15 +293,22 @@ fn encabezado(s: &App, fila: Option<&Row>, luces: f32) -> El {
             }
         }))
         // Renombrando, el campo se queda con todo el ancho.
-        .children((!renombra).then(spacer));
+        .children((!renombra).then(|| spacer().key("aire")));
     if let Some(r) = r {
-        l = l.child(row().gap(8.0).pl(6.0).children(enlaces(r, t)));
+        l = l.child(
+            row()
+                .key("enlaces")
+                .gap(8.0)
+                .pl(6.0)
+                .children(enlaces(r, t)),
+        );
     }
     let detalles = s
         .abierto()
         .map(|_| crate::detalles_ver::boton_detalles(s, t));
     let panel = (!s.panel_abierto()).then(|| boton_panel(s, t));
-    l.child(row().gap(4.0).center_y().children(detalles).children(panel))
+    let botones = row().key("botones").gap(4.0).center_y();
+    l.child(botones.children(detalles).children(panel))
 }
 
 /// El proyecto, que empieza otro hilo ahí.

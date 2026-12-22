@@ -46,7 +46,9 @@ pub fn total(n: u64) -> String {
         };
         let decimos = n * 10 / de;
         return match decimos {
-            0..100 if decimos % 10 > 0 => format!("{}.{}{letra}", decimos / 10, decimos % 10),
+            0..100 if !decimos.is_multiple_of(10) => {
+                format!("{}.{}{letra}", decimos / 10, decimos % 10)
+            }
             _ => format!("{}{letra}", decimos / 10),
         };
     }

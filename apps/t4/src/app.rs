@@ -21,6 +21,7 @@ use crate::barra_acciones::{self, Acciones};
 use crate::compositor::{self, Compositor};
 use crate::detalles::Detalles;
 use crate::devices::{self, Devices};
+use crate::filtro::Filtro;
 use crate::hilo::Abierto;
 use crate::historial::Historial;
 use crate::iconos;
@@ -59,6 +60,8 @@ pub struct App {
     pub envolver: std::collections::HashMap<String, bool>,
     pub panel: Panel,
     pub detalles: Detalles,
+    /// A qué proyectos se limita la lista.
+    pub filtro: Filtro,
     pub nav: Navegador,
     pub devices: Devices,
     pub avisos: Avisos,
@@ -116,6 +119,7 @@ impl App {
             envolver: Default::default(),
             panel: Panel::nuevo(None),
             detalles: Detalles::default(),
+            filtro: Filtro::default(),
             nav: Navegador::nuevo(),
             devices: Devices::default(),
             avisos: Avisos::default(),
@@ -166,6 +170,8 @@ impl App {
             self.avisar.clone().unwrap_or_else(|| Arc::new(|| {})),
         );
         self.nuevos.conectar(&almacen);
+        self.filtro.elegidos = i.proyectos_a_la_vista;
+        self.rehacer_filtro();
         for entorno in self.comp.con_pendientes() {
             if let Some(l) = self.enlaces.get(&entorno) {
                 self.comp.reconectar(&entorno, l);
@@ -455,6 +461,7 @@ impl App {
                 .map(|k| (k.environment.to_string(), k.thread.to_string())),
             detalles_cerrados: self.detalles.cerrados.clone(),
             programa: self.detalles.programa.clone(),
+            proyectos_a_la_vista: self.filtro.elegidos.clone(),
         };
         let a = a.clone();
         // Fuera del hilo de la interfaz: espera al disco.
@@ -574,12 +581,15 @@ pub fn poll(s: &mut App, ahora: f64, tx: &mut Tx) -> bool {
         let avisos = l.alerts(ms);
         cambio |= s.barra.poner(l.sidebar(ms));
         s.mirar_avisos(avisos);
+        s.completar_filtro();
     }
     if s.mostrar_fila
         && let Some(k) = &s.activo
         && s.barra.fila_de(k).is_some()
     {
         s.mostrar_fila = false;
+        s.mostrar_aunque_no_entre(tx);
+        let k = s.activo.as_ref().expect("se acaba de ver");
         tx.scroll_into_view(barra::clave(k));
     }
     let abiertas = s.vista.expanded.mutation_rev();
@@ -739,6 +749,7 @@ fn raiz(s: &App, l: El, cx: &mut Cx<App>) -> El {
         .children(crate::nuevo_ver::paleta(s))
         .children(crate::nombrar_ver::clave(s))
         .children(session_view::overlays(s, &t.pal, cx))
+        .children(crate::filtro_ver::flotante(s))
         .children(crate::devices_ver::flotantes(s))
         .children(crate::barra_acciones_ver::flotantes(s))
         .children(crate::avisos_ver::ver(s));

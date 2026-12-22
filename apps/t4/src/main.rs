@@ -35,6 +35,8 @@ mod devices;
 mod devices_pruebas;
 mod devices_ver;
 mod fichas;
+mod filtro;
+mod filtro_ver;
 mod formato;
 mod hilo;
 mod historial;
@@ -71,6 +73,8 @@ mod pruebas;
 mod pruebas_adjuntos;
 #[cfg(test)]
 mod pruebas_compositor;
+#[cfg(test)]
+mod pruebas_filtro;
 #[cfg(test)]
 mod pruebas_nombrar;
 #[cfg(test)]

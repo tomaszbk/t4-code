@@ -10,6 +10,7 @@ use t3_actions::Workspace;
 
 use crate::app::App;
 use crate::barra::{boton, insignia};
+use crate::barra_acciones_ver::velo;
 use crate::compositor::Menu;
 use crate::compositor_ver::{self, boton_permisos, capa, flotante};
 use crate::iconos as i;
@@ -129,14 +130,14 @@ fn ayuda(teclas: &[&str], dice: &str, t: &Tema) -> El {
     let tecla = |tecla: &&str| {
         el().h(20.0)
             .min_w(20.0)
-            .px(5.0)
+            .px(4.0)
             .radius(4.0)
             .center()
-            .fill(c.muted)
+            .fill(c.foreground.alpha(0.07))
             .child(chico((*tecla).to_owned(), 500.0).color(c.foreground))
     };
     row()
-        .gap(6.0)
+        .gap(4.0)
         .center_y()
         .child(row().gap(4.0).children(teclas.iter().map(tecla)))
         .child(
@@ -281,7 +282,7 @@ pub fn paleta(s: &App) -> Option<El> {
             chico(titulo.clone(), 500.0)
                 .color(c.muted_foreground)
                 .px(8.0)
-                .pt(if n == 0 { 4.0 } else { 12.0 })
+                .pt(if n == 0 { 10.0 } else { 12.0 })
                 .pb(6.0)
         }));
         lista = lista.child(renglon(s, n, r, p, t));
@@ -324,12 +325,12 @@ pub fn paleta(s: &App) -> Option<El> {
                 .w_full()
                 .h(40.0)
                 .px(16.0)
-                .gap(14.0)
+                .gap(12.0)
                 .center_y()
                 .fill(capa(c.muted, 0.4))
                 .border_sides([1.0, 0.0, 0.0, 0.0], c.border)
                 .child(ayuda(&["↑", "↓"], "Navigate", t))
-                .child(ayuda(&["↵"], intro, t))
+                .child(ayuda(&["Enter"], intro, t))
                 .child(ayuda(&["Esc"], salir, t)),
         )
         .modal_tx(true, |s: &mut App, tx: &mut Tx| s.cerrar_paleta(tx));
@@ -339,7 +340,8 @@ pub fn paleta(s: &App) -> Option<El> {
             .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
             .items_center()
             .pt((s.alto.get() * 0.25).min(205.0))
-            .fill(Color::BLACK.alpha(if t.oscuro { 0.5 } else { 0.32 }))
+            .fill(velo(t))
+            .backdrop_blur(4.0)
             .child(hoja),
     )
 }

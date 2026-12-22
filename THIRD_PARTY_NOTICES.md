@@ -4,7 +4,7 @@ T4 usa o porta código de estos proyectos, bajo licencia MIT salvo donde se indi
 
 | Proyecto | Qué se usa |
 |---|---|
-| [T3 Code](https://github.com/pingdotgg/t3code) | Reglas de estado del cliente y canal del navegador integrado, portados de TypeScript a Rust; colores, medidas, textos e íconos de estado de la interfaz, con el compositor, la cola, el selector de modelos, los adjuntos, los menús de `/`, `@` y `$` y las tarjetas de aprobaciones, preguntas y secretos |
+| [T3 Code](https://github.com/pingdotgg/t3code) | Reglas de estado del cliente y canal del navegador integrado, portados de TypeScript a Rust; colores, medidas, textos e íconos de estado de la interfaz, con el compositor, la cola, el selector de modelos, los adjuntos, los menús de `/`, `@` y `$`, el panel de detalles con los logos de Finder y de los editores, y las tarjetas de aprobaciones, preguntas y secretos |
 | [OpenCode](https://github.com/anomalyco/opencode) | Crates `session-view`, `opencode-kit`, `opencode-ui` y sus dependencias, por git, con los cambios de `tools/opencode` |
 | [Rune](https://github.com/anomalyco/rune) | Motor de interfaz, por git |
 | [Lucide](https://github.com/lucide-icons/lucide) 0.564 | Íconos de trazo de `apps/t4/src/iconos.rs` (ISC) |
