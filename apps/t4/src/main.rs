@@ -1,0 +1,115 @@
+//! T4: la interfaz de T3 Code como aplicación nativa. Por ahora solo lee.
+//!
+//!   t4 --window                    abre la ventana
+//!   t4 pair <url> <código>         empareja un servidor; con `-` el código se lee de la entrada
+//!
+//! Sin ventana (compilación debug), de Rune: `--snap F.png`, `--tree F.json`, `--size 1280x820`,
+//! `--scale 2`, `--at S`; `--theme dark|light` fija el tema y `--demo` usa una lista inventada.
+//! Sin ventana y en cualquier compilación: `--shot F.png` espera a la red y guarda un cuadro, y
+//! `--bench` mide.
+
+mod almacen;
+mod app;
+mod barra;
+mod chat;
+mod color;
+mod formato;
+mod hilo;
+mod iconos;
+mod inventada;
+mod medir;
+#[cfg(test)]
+mod pruebas;
+mod tema;
+
+use std::process::ExitCode;
+
+use rune::AppSpec;
+
+use almacen::Almacen;
+use app::App;
+
+fn spec() -> AppSpec<App> {
+    AppSpec {
+        // La letra del sistema, como T3: `font-sans` y `font-mono` de su index.css. Chromium no
+        // conoce `ui-monospace` y T3 termina en Menlo, que no tiene pesos intermedios: session-view
+        // pide 530 para el código en línea y saldría en negrita.
+        fonts: &[],
+        families: ("-apple-system, system-ui", "ui-monospace, 'SF Mono', Menlo"),
+        min_size: Some((720.0, 480.0)),
+        setup: Some(app::setup),
+        poll: Some(app::poll),
+        on_key: Some(app::on_key),
+        ..AppSpec::new("T4", (1280.0, 820.0), App::vacia, app::ver)
+    }
+}
+
+/// La app lista para correr, con o sin ventana.
+pub fn preparar(spec: AppSpec<App>) -> rune::App<App> {
+    rune::App::new(spec)
+        .gpu_backend(rune::GpuBackend::Metal)
+        // `-webkit-font-smoothing: antialiased`, que T3 pone en todo el texto.
+        .font_smoothing(rune::FontSmoothing::Off)
+}
+
+fn emparejar(url: &str, codigo: &str) -> Result<(), String> {
+    let codigo = match codigo {
+        "-" => {
+            let mut l = String::new();
+            std::io::stdin()
+                .read_line(&mut l)
+                .map_err(|e| e.to_string())?;
+            l
+        }
+        c => c.to_owned(),
+    };
+    let a = Almacen::abrir().map_err(|e| e.to_string())?;
+    let s = almacen::emparejar(&a, url, codigo.trim()).map_err(|e| e.to_string())?;
+    println!("Paired with {} ({})", s.nombre, s.url);
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let hay = |f: &str| args.iter().any(|a| a == f);
+    let resultado = match args.first().map(String::as_str) {
+        Some("pair") => match &args[1..] {
+            [url, codigo] => emparejar(url, codigo),
+            _ => Err("usage: t4 pair <url> <code>   (use - to read the code from stdin)".into()),
+        },
+        Some("--shot") => medir::foto(spec()).map_err(|e| e.to_string()),
+        Some("--bench") => medir::correr(spec()).map_err(|e| e.to_string()),
+        _ => {
+            // Nunca se abre una ventana sin pedirlo. En release Rune no trae las opciones de
+            // captura: las ignora y abriría una, así que ahí no se arranca.
+            let captura = ["--snap", "--tree", "--script"].iter().any(|f| hay(f));
+            if captura && !cfg!(debug_assertions) {
+                Err("--snap, --tree and --script need a debug build".into())
+            } else if captura == hay("--window") {
+                Err(
+                    "usage: t4 --window | t4 pair <url> <code> | t4 --snap FILE.png (debug build)"
+                        .into(),
+                )
+            } else {
+                abrir();
+                Ok(())
+            }
+        }
+    };
+    match resultado {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("t4: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn abrir() {
+    let chrome = rune::Chrome {
+        full_size_content: true,
+        traffic_lights: Some((16.0, 26.0)),
+        drag_regions: true,
+    };
+    preparar(spec()).chrome(chrome).run();
+}

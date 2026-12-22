@@ -1,0 +1,1179 @@
+//! La barra lateral, con el diseño de `apps/web/src/components/sidebar/SidebarThreadRow.tsx` de T3
+//! Code (MIT). Qué hilo va en cada sección lo decide t3-state; acá solo se aplana y se dibuja.
+
+use std::borrow::Cow;
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use rune::{
+    Color, Cursor, El, GrowthSpec, Icon, Phase, ScrollSpec, TextEdit, Tx, col, el, icon, memo, row,
+    spacer, text, text_input,
+};
+use t3_state::sidebar::{Connection, Row, Section, Sidebar, Status, ThreadKey};
+
+use crate::app::App;
+use crate::formato;
+use crate::iconos as i;
+use crate::tema::{Tema, chico, letra, sm};
+
+pub const ANCHO: f32 = 256.0;
+pub const ANCHOS: std::ops::RangeInclusive<f32> = 208.0..=480.0;
+/// La lista: lo que recibe el foco y las teclas.
+pub const LISTA: &str = "barra-lista";
+pub const BUSCAR: &str = "barra-buscar";
+/// Lo que ocupan el encabezado, la búsqueda y el pie.
+const FIJO: f32 = 102.0 + 48.0;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Fila {
+    /// Encabezado de una sección, con cuántos hilos tiene y si está abierta.
+    Seccion(Section, usize, bool),
+    Tarjeta(Arc<Row>),
+    /// Una línea: pausados y cerrados.
+    Fina(Arc<Row>),
+    Grupo {
+        id: Arc<str>,
+        nombre: Arc<str>,
+        seccion: Section,
+        filas: Vec<Arc<Row>>,
+        abierto: bool,
+    },
+    /// Un hilo de un grupo, y si es el último.
+    EnGrupo(Arc<Row>, bool),
+    Hallada(Arc<Row>),
+    /// Hay más en el servidor.
+    Mas(usize),
+    /// Empuja las secciones de abajo contra el pie.
+    Hueco(f32),
+}
+
+impl Fila {
+    pub fn clave(&self) -> Cow<'_, str> {
+        match self {
+            Fila::Seccion(s, ..) => clave_seccion(*s).into(),
+            Fila::Tarjeta(r) | Fila::Fina(r) | Fila::EnGrupo(r, _) | Fila::Hallada(r) => {
+                clave(&r.key).into()
+            }
+            Fila::Grupo { id, seccion, .. } => clave_grupo(*seccion, id).into(),
+            Fila::Mas(_) => "mas".into(),
+            Fila::Hueco(_) => "hueco".into(),
+        }
+    }
+
+    pub fn alto(&self) -> f32 {
+        match self {
+            Fila::Seccion(..) => 32.0,
+            // 78 de tarjeta y 5 hasta la siguiente.
+            Fila::Tarjeta(_) => 83.0,
+            Fila::Fina(_) | Fila::Hallada(_) | Fila::Mas(_) | Fila::Grupo { .. } => 36.0,
+            Fila::EnGrupo(..) => 52.0,
+            Fila::Hueco(h) => *h,
+        }
+    }
+
+    pub fn hilo(&self) -> Option<&Arc<Row>> {
+        match self {
+            Fila::Tarjeta(r) | Fila::Fina(r) | Fila::EnGrupo(r, _) | Fila::Hallada(r) => Some(r),
+            _ => None,
+        }
+    }
+}
+
+pub fn clave(k: &ThreadKey) -> String {
+    format!("{}|{}", k.environment, k.thread)
+}
+
+fn clave_seccion(s: Section) -> &'static str {
+    match s {
+        Section::Pinned => "seccion:pinned",
+        Section::Active => "seccion:active",
+        Section::Working => "seccion:working",
+        Section::Snoozed => "seccion:snoozed",
+        Section::Settled => "seccion:settled",
+    }
+}
+
+/// Las secciones que T3 trae cerradas.
+pub fn plegadas_de_fabrica() -> Vec<String> {
+    [Section::Working, Section::Snoozed, Section::Settled]
+        .map(|s| clave_seccion(s).to_owned())
+        .into()
+}
+
+fn clave_grupo(s: Section, id: &str) -> String {
+    format!("grupo:{}:{id}", clave_seccion(s))
+}
+
+pub struct Barra {
+    pub lado: Arc<Sidebar>,
+    pub filas: Vec<Fila>,
+    /// Secciones y grupos cerrados, por clave.
+    pub plegadas: HashSet<String>,
+    pub buscar: TextEdit,
+    /// La fila en la que está el teclado, por clave.
+    pub cursor: Option<String>,
+    pub ancho: f32,
+    pub oculta: bool,
+    /// Sube cuando cambian las filas.
+    pub version: u64,
+    alto: f32,
+}
+
+impl Barra {
+    pub fn nueva(ancho: Option<f32>, plegadas: impl IntoIterator<Item = String>) -> Self {
+        Self {
+            lado: Arc::new(Sidebar {
+                environments: Vec::new(),
+                shelves: Vec::new(),
+                refresh_at: None,
+            }),
+            filas: Vec::new(),
+            plegadas: plegadas.into_iter().collect(),
+            buscar: TextEdit::new(""),
+            cursor: None,
+            ancho: ancho.unwrap_or(ANCHO).clamp(*ANCHOS.start(), *ANCHOS.end()),
+            oculta: false,
+            version: 0,
+            alto: 0.0,
+        }
+    }
+
+    pub fn poner(&mut self, lado: Arc<Sidebar>) -> bool {
+        if Arc::ptr_eq(&lado, &self.lado) {
+            return false;
+        }
+        self.lado = lado;
+        self.rehacer();
+        true
+    }
+
+    /// El alto de la ventana, para saber cuánto sobra debajo de las filas.
+    pub fn poner_alto(&mut self, ventana: f32) -> bool {
+        let alto = (ventana - FIJO - self.alto_servidores()).max(0.0);
+        let cambio = alto != std::mem::replace(&mut self.alto, alto);
+        if cambio {
+            self.rehacer();
+        }
+        cambio
+    }
+
+    pub fn rehacer(&mut self) {
+        self.filas = aplanar(&self.lado, &self.plegadas, &self.buscar.text, self.alto);
+        self.version += 1;
+    }
+
+    pub fn plegar(&mut self, clave: &str) {
+        if !self.plegadas.remove(clave) {
+            self.plegadas.insert(clave.to_owned());
+        }
+        self.rehacer();
+    }
+
+    pub fn fila_de(&self, key: &ThreadKey) -> Option<&Arc<Row>> {
+        self.lado
+            .shelves
+            .iter()
+            .flat_map(|s| &s.rows)
+            .find(|r| r.key == *key)
+    }
+
+    pub fn entorno(&self, id: &str) -> &str {
+        self.lado
+            .environments
+            .iter()
+            .find(|e| *e.id == *id)
+            .map_or("", |e| e.name.as_str())
+    }
+
+    /// Los servidores se nombran abajo si hay varios o si alguno no está conectado.
+    fn servidores_a_la_vista(&self) -> bool {
+        let e = &self.lado.environments;
+        e.len() > 1 || e.iter().any(|e| e.link != Connection::Online)
+    }
+
+    fn alto_servidores(&self) -> f32 {
+        if self.servidores_a_la_vista() {
+            self.lado.environments.len() as f32 * 24.0 + 8.0
+        } else {
+            0.0
+        }
+    }
+
+    /// Mueve el cursor `paso` filas, salteando los huecos.
+    pub fn mover(&mut self, paso: isize) {
+        let utiles: Vec<usize> = (0..self.filas.len())
+            .filter(|i| !matches!(self.filas[*i], Fila::Hueco(_)))
+            .collect();
+        let Some(ultima) = utiles.len().checked_sub(1) else {
+            return;
+        };
+        let actual = self
+            .cursor
+            .as_deref()
+            .and_then(|c| utiles.iter().position(|i| self.filas[*i].clave() == c));
+        let nueva = match actual {
+            Some(a) => a.saturating_add_signed(paso).min(ultima),
+            None if paso < 0 => ultima,
+            None => 0,
+        };
+        self.cursor = Some(self.filas[utiles[nueva]].clave().into_owned());
+    }
+
+    pub fn bajo_cursor(&self) -> Option<&Fila> {
+        let c = self.cursor.as_deref()?;
+        self.filas.iter().find(|f| f.clave() == c)
+    }
+
+    /// Si alguna fila muestra un tiempo que corre de a segundos.
+    pub fn con_segundos(&self) -> bool {
+        self.filas.iter().filter_map(Fila::hilo).any(|r| {
+            matches!(
+                r.status,
+                Status::Working | Status::Preparing | Status::Waiting
+            ) && r.working_since.is_some()
+        })
+    }
+}
+
+/// Las filas que se ven, en orden.
+pub fn aplanar(lado: &Sidebar, plegadas: &HashSet<String>, busqueda: &str, alto: f32) -> Vec<Fila> {
+    let palabras: Vec<String> = busqueda.split_whitespace().map(str::to_lowercase).collect();
+    if !palabras.is_empty() {
+        return lado
+            .shelves
+            .iter()
+            .flat_map(|s| &s.rows)
+            .filter(|r| coincide(r, &palabras))
+            .map(|r| Fila::Hallada(r.clone()))
+            .collect();
+    }
+    let (mut arriba, mut abajo) = (Vec::new(), Vec::new());
+    for s in &lado.shelves {
+        let cuantos = s.rows.len() + s.more;
+        let con_titulo = !matches!(s.section, Section::Pinned | Section::Active);
+        let destino = if con_titulo { &mut abajo } else { &mut arriba };
+        if con_titulo && cuantos > 0 {
+            let abierta = !plegadas.contains(clave_seccion(s.section));
+            destino.push(Fila::Seccion(s.section, cuantos, abierta));
+            if !abierta {
+                continue;
+            }
+        }
+        let fina = matches!(s.section, Section::Snoozed | Section::Settled);
+        let mut vistos = HashSet::new();
+        for r in &s.rows {
+            let Some(g) = &r.group else {
+                destino.push(if fina {
+                    Fila::Fina(r.clone())
+                } else {
+                    Fila::Tarjeta(r.clone())
+                });
+                continue;
+            };
+            // El grupo va donde está el primero de sus hilos, con todos juntos.
+            if !vistos.insert(g.clone()) {
+                continue;
+            }
+            let filas: Vec<_> = s
+                .rows
+                .iter()
+                .filter(|r| r.group.as_ref() == Some(g))
+                .cloned()
+                .collect();
+            let abierto = !plegadas.contains(&clave_grupo(s.section, g));
+            let ultimo = filas.len() - 1;
+            destino.push(Fila::Grupo {
+                id: g.clone(),
+                nombre: r.group_name.as_deref().map_or_else(|| g.clone(), Arc::from),
+                seccion: s.section,
+                filas: filas.clone(),
+                abierto,
+            });
+            if abierto {
+                destino.extend(
+                    filas
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, r)| Fila::EnGrupo(r, i == ultimo)),
+                );
+            }
+        }
+        if s.more > 0 {
+            destino.push(Fila::Mas(s.more));
+        }
+    }
+    let ocupado: f32 = arriba.iter().chain(&abajo).map(Fila::alto).sum();
+    if !abajo.is_empty() && alto > ocupado {
+        arriba.push(Fila::Hueco(alto - ocupado));
+    }
+    arriba.append(&mut abajo);
+    arriba
+}
+
+/// Todas las palabras, en cualquier dato que la fila muestra.
+fn coincide(r: &Row, palabras: &[String]) -> bool {
+    let enlaces = r.pull_requests.iter().chain(&r.issues);
+    let mut donde = [
+        &r.title,
+        &r.project,
+        r.branch.as_deref().unwrap_or_default(),
+        r.group_name.as_deref().unwrap_or_default(),
+    ]
+    .join("\n")
+    .to_lowercase();
+    for e in enlaces {
+        donde.push_str(&format!("\n{} {}", e.label, e.title).to_lowercase());
+    }
+    palabras.iter().all(|p| donde.contains(p.as_str()))
+}
+
+/// El ícono de un estado.
+#[derive(Clone, Copy)]
+enum Signo {
+    Trazo(&'static Icon),
+    Relleno(&'static i::Relleno),
+}
+
+impl Signo {
+    fn ver(self, color: Color, t: &Tema) -> El {
+        match self {
+            Signo::Trazo(d) => icon(d, 14.0).color(color),
+            Signo::Relleno(r) => el()
+                .w(14.0)
+                .h(14.0)
+                .child(icon(&r.forma, 14.0).color(color))
+                .children(r.dibujo.as_ref().map(|d| {
+                    icon(d, 14.0)
+                        .color(t.barra)
+                        .pin(Some(0.0), Some(0.0), None, None)
+                })),
+        }
+    }
+}
+
+/// Lo que dice una fila arriba a la derecha: ícono, color y texto.
+fn estado(r: &Row, ahora: i64, t: &Tema) -> Option<(Signo, Color, String)> {
+    let c = &t.c;
+    let conexion = |s: &str| {
+        Some((
+            Signo::Trazo(&i::SIN_CONEXION),
+            c.muted_foreground,
+            s.to_owned(),
+        ))
+    };
+    let hace = r
+        .working_since
+        .map(|d| format!(" {}", formato::trabajo(ahora, d)))
+        .unwrap_or_default();
+    let trabajo = |s: &str| {
+        Some((
+            Signo::Trazo(&i::TRABAJANDO),
+            c.info_foreground,
+            format!("{s}{hace}"),
+        ))
+    };
+    let con = |forma, color, s: &str| Some((Signo::Relleno(forma), color, s.to_owned()));
+    match r.status {
+        Status::Connecting => conexion("Connecting"),
+        Status::Reconnecting => conexion("Reconnecting"),
+        Status::Offline => conexion("Offline"),
+        Status::Preparing => trabajo("Setting up"),
+        Status::Working => trabajo("Working"),
+        Status::Waiting => Some((
+            Signo::Trazo(&i::ESPERANDO),
+            c.muted_foreground,
+            format!("Waiting{hace}"),
+        )),
+        Status::Approval => con(&i::PERMISO, c.warning_foreground, "Approval"),
+        Status::Input => con(&i::PREGUNTA, c.indigo, "Input"),
+        Status::Action => con(&i::ACCION, c.indigo, "Needs you"),
+        Status::Request => con(&i::PEDIDO, c.guest_foreground, "Request"),
+        Status::Limited => con(&i::FALLO, c.warning_foreground, "Limited"),
+        Status::Failed => con(&i::FALLO, c.error_foreground, "Failed"),
+        Status::Ready if r.woke => con(&i::DESPERTO, c.info_foreground, "Woke"),
+        Status::Ready if r.unread => con(&i::HECHO, c.success_foreground, "Done"),
+        Status::Ready => None,
+    }
+}
+
+fn hora(r: &Row, ahora: i64) -> String {
+    r.at.map(|a| formato::hace(ahora, a)).unwrap_or_default()
+}
+
+/// La esquina derecha: el estado, o la hora.
+fn esquina(r: &Row, ahora: i64, t: &Tema) -> El {
+    match estado(r, ahora, t) {
+        Some((dibujo, color, texto)) => row()
+            .gap(4.0)
+            .center_y()
+            .child(dibujo.ver(color, t))
+            .child(chico(texto, 500.0).color(color).cifras()),
+        None => chico(hora(r, ahora), 400.0).color(t.c.secondary_label),
+    }
+}
+
+/// El cuadrito con la sigla del proyecto.
+pub fn insignia(proyecto: &str, tam: f32, t: &Tema) -> El {
+    let color = t.proyecto(proyecto);
+    el().w(tam)
+        .h(tam)
+        .radius(tam * 0.25)
+        .fill(color.alpha(0.14))
+        .center()
+        .child(
+            text(formato::sigla(proyecto))
+                .font(letra(tam * 0.515, tam, 700.0).mono())
+                .color(color),
+        )
+}
+
+pub fn color_pr(estado: &str, t: &Tema) -> (&'static Icon, Color) {
+    match estado {
+        "merged" => (&i::PR_UNIDO, t.violeta),
+        "closed" => (&i::PR_CERRADO, t.c.error_foreground),
+        "draft" => (&i::PR_BORRADOR, t.c.muted_foreground),
+        _ => (&i::PR, t.c.success_foreground),
+    }
+}
+
+/// Los PR e issues de un hilo. El clic los abre en el navegador del sistema.
+pub fn enlaces(r: &Row, t: &Tema) -> Vec<El> {
+    let prs = r.pull_requests.iter().map(|e| {
+        let (dibujo, color) = color_pr(&e.state, t);
+        (e, dibujo, color, "pr")
+    });
+    let issues = r.issues.iter().map(|e| {
+        let (dibujo, color) = match e.state.as_str() {
+            "closed" => (&i::ISSUE_CERRADO, t.violeta),
+            "open" => (&i::ISSUE, t.c.success_foreground),
+            _ => (&i::ISSUE, t.c.muted_foreground),
+        };
+        (e, dibujo, color, "issue")
+    });
+    prs.chain(issues)
+        .map(|(e, dibujo, color, clase)| {
+            let url = e.url.clone();
+            row()
+                .key(format!("{clase}-{}", e.label))
+                .role("link")
+                .label(format!("Open {} in the browser", e.label))
+                .help(format!("{} {}", e.label, e.title))
+                .center_y()
+                .gap(3.0)
+                .cursor(Cursor::Pointer)
+                .on_press(move |_: &mut App, tx: &mut Tx| abrir_url(&url, tx))
+                .child(icon(dibujo, 14.0).color(color))
+                .child(chico(e.label.clone(), 400.0).color(color).cifras())
+        })
+        .collect()
+}
+
+/// Solo direcciones web: el servidor manda el texto, y otra cosa abriría un programa.
+pub fn abrir_url(url: &str, tx: &mut Tx) {
+    if (url.starts_with("https://") || url.starts_with("http://"))
+        && let Err(e) = tx.open_url(url)
+    {
+        eprintln!("t4: could not open the link: {e}");
+    }
+}
+
+fn proveedores(r: &Row, t: &Tema) -> Vec<El> {
+    r.providers
+        .iter()
+        .map(|p| {
+            let dibujo = i::proveedor(p).unwrap_or(&i::AGENTE);
+            let color = if p == "claudeAgent" {
+                t.claude
+            } else {
+                t.c.foreground
+            };
+            icon(dibujo, 14.0).color(color).dim(0.6)
+        })
+        .collect()
+}
+
+/// La rama se nombra si no es la de siempre: T3 la muestra solo si se pide, y así no hace ruido.
+fn rama(r: &Row) -> Option<&str> {
+    r.branch
+        .as_deref()
+        .filter(|b| r.worktree.is_some() || !matches!(*b, "main" | "master"))
+}
+
+/// Números que no bailan al cambiar.
+trait Cifras {
+    fn cifras(self) -> Self;
+}
+
+impl Cifras for El {
+    fn cifras(self) -> El {
+        self.font_features([(*b"tnum", 1)])
+    }
+}
+
+struct Pinta<'a> {
+    t: &'static Tema,
+    ahora: i64,
+    activa: bool,
+    cursor: bool,
+    entorno: &'a str,
+}
+
+impl Pinta<'_> {
+    fn fondo(&self, e: El) -> El {
+        let c = &self.t.c;
+        let e = e.hover_fill(c.row_hover).cursor(Cursor::Pointer);
+        if self.activa {
+            let e = e.fill(c.row_active);
+            // En claro la fila abierta es blanca con un borde apenas visible.
+            if self.t.oscuro {
+                e
+            } else {
+                e.border(1.0, c.border.alpha(0.7))
+            }
+        } else if self.cursor {
+            e.fill(c.row_selected).border(1.0, c.input)
+        } else {
+            e
+        }
+    }
+
+    fn titulo(&self, r: &Row) -> El {
+        let c = &self.t.c;
+        let apagado = r.recede && !self.activa;
+        let (peso, color) = if apagado {
+            (400.0, c.sidebar_foreground.alpha(0.75))
+        } else {
+            (500.0, c.sidebar_foreground)
+        };
+        text(r.title.clone())
+            .font(sm(peso))
+            .color(color)
+            .truncate()
+            .shrink()
+            .min_w(0.0)
+    }
+
+    /// La línea de abajo: servidor, rama, enlaces y proveedor.
+    fn detalle(&self, r: &Row) -> El {
+        let c = &self.t.c;
+        let dato = |s: &str| {
+            chico(s.to_owned(), 400.0)
+                .color(c.secondary_label)
+                .truncate()
+                .shrink()
+                .min_w(0.0)
+        };
+        let mut l = row().w_full().h(16.0).gap(6.0).center_y();
+        if !self.entorno.is_empty() {
+            l = l
+                .child(icon(&i::EQUIPO, 14.0).color(c.muted_foreground))
+                .child(dato(self.entorno));
+        }
+        if let Some(b) = rama(r) {
+            l = l
+                .child(icon(&i::RAMA, 12.0).color(c.muted_foreground))
+                .child(dato(b));
+        }
+        l.child(spacer())
+            .children(enlaces(r, self.t))
+            .children(proveedores(r, self.t))
+    }
+
+    fn tarjeta(&self, r: &Row) -> El {
+        let c = &self.t.c;
+        let mut arriba = row()
+            .w_full()
+            .h(20.0)
+            .gap(6.0)
+            .center_y()
+            .child(insignia(&r.project, 16.0, self.t))
+            .child(
+                chico(r.project.clone(), 400.0)
+                    .color(c.secondary_label)
+                    .truncate()
+                    .shrink()
+                    .min_w(0.0),
+            );
+        if r.section == Section::Pinned {
+            arriba = arriba.child(icon(&i::FIJADO, 12.0).color(c.muted_foreground.alpha(0.65)));
+        }
+        let tarjeta = col()
+            .w_full()
+            .h(78.0)
+            .px(10.0)
+            .py(8.0)
+            .radius(6.0)
+            .child(arriba.child(spacer()).child(esquina(r, self.ahora, self.t)))
+            .child(
+                row()
+                    .w_full()
+                    .mt(4.0)
+                    .h(20.0)
+                    .center_y()
+                    .child(self.titulo(r)),
+            )
+            .child(el().w_full().mt(2.0).child(self.detalle(r)));
+        let ocupada = matches!(r.status, Status::Working | Status::Preparing);
+        let tarjeta = match r.recede && !self.activa && ocupada {
+            true => tarjeta.dim(0.7),
+            false => tarjeta,
+        };
+        self.fondo(tarjeta)
+    }
+
+    fn fina(&self, r: &Row) -> El {
+        let c = &self.t.c;
+        let color = match r {
+            _ if self.activa => c.sidebar_foreground,
+            r if r.unread => c.sidebar_muted,
+            r if r.recede => c.secondary_label,
+            _ => c.secondary_label.alpha(0.7),
+        };
+        let mut l = row()
+            .w_full()
+            .h(36.0)
+            .px(10.0)
+            .gap(10.0)
+            .radius(6.0)
+            .center_y()
+            .child(insignia(&r.project, 16.0, self.t).dim(0.4))
+            .child(
+                text(r.title.clone())
+                    .font(sm(400.0))
+                    .color(color)
+                    .truncate()
+                    .shrink()
+                    .min_w(0.0),
+            )
+            .child(spacer())
+            .children(enlaces(r, self.t));
+        l = match r.snoozed_until.filter(|_| r.section == Section::Snoozed) {
+            Some(d) => l.child(
+                row()
+                    .gap(4.0)
+                    .center_y()
+                    .child(icon(&i::PAUSA, 12.0).color(c.info_foreground))
+                    .child(
+                        chico(formato::despierta(self.ahora, d), 400.0).color(c.info_foreground),
+                    ),
+            ),
+            None => l.child(esquina(r, self.ahora, self.t)),
+        };
+        self.fondo(l)
+    }
+
+    fn en_grupo(&self, r: &Row, ultimo: bool) -> El {
+        let c = &self.t.c;
+        let riel = c
+            .sidebar_foreground
+            .alpha(if self.activa { 0.4 } else { 0.2 });
+        // El riel baja por la izquierda y se curva hacia cada hilo.
+        let guia = el()
+            .pin(Some(12.0), Some(0.0), None, Some(0.0))
+            .w(8.0)
+            .child(match ultimo {
+                true => el()
+                    .pin(Some(0.0), Some(0.0), None, None)
+                    .w(1.0)
+                    .h(12.0)
+                    .fill(riel),
+                false => el()
+                    .pin(Some(0.0), Some(0.0), None, Some(0.0))
+                    .w(1.0)
+                    .fill(riel),
+            })
+            .child(
+                el().pin(Some(0.0), Some(6.0), None, None)
+                    .w(8.0)
+                    .h(12.0)
+                    .border_sides([0.0, 0.0, 1.0, 1.0], riel)
+                    .corners([0.0, 0.0, 0.0, 6.0]),
+            );
+        let cuerpo = col()
+            .w_full()
+            .h(52.0)
+            .px(10.0)
+            .py(5.0)
+            .radius(6.0)
+            .child(
+                row()
+                    .w_full()
+                    .h(24.0)
+                    .gap(8.0)
+                    .center_y()
+                    .child(self.titulo(r))
+                    .child(spacer())
+                    .child(esquina(r, self.ahora, self.t)),
+            )
+            .child(self.detalle(r));
+        el().w_full()
+            .child(guia)
+            .child(el().w_full().pl(20.0).child(self.fondo(cuerpo)))
+    }
+
+    fn hallada(&self, r: &Row) -> El {
+        let c = &self.t.c;
+        let l = row()
+            .w_full()
+            .h(36.0)
+            .px(10.0)
+            .gap(10.0)
+            .radius(6.0)
+            .center_y()
+            .child(insignia(&r.project, 16.0, self.t))
+            .child(
+                text(r.title.clone())
+                    .font(sm(400.0))
+                    .color(c.sidebar_foreground)
+                    .truncate()
+                    .shrink()
+                    .min_w(0.0),
+            )
+            .child(spacer())
+            .child(esquina(r, self.ahora, self.t));
+        self.fondo(l)
+    }
+}
+
+fn dibujar_fila(s: &App, n: usize) -> El {
+    let Some(f) = s.barra.filas.get(n) else {
+        return el();
+    };
+    let t = s.tema();
+    let c = &t.c;
+    let clave = f.clave().into_owned();
+    let ahora = s.ahora_ms();
+    let cursor = s.barra.cursor.as_deref() == Some(&*clave);
+    let activa = f.hilo().is_some_and(|r| s.activo.as_ref() == Some(&r.key));
+    // Los relojes entran en la versión como texto: una fila se rehace solo si cambia lo que dice.
+    let reloj = f.hilo().map(|r| match r.section {
+        Section::Snoozed => formato::despierta(ahora, r.snoozed_until.unwrap_or_default()),
+        _ => estado(r, ahora, t).map_or_else(|| hora(r, ahora), |e| e.2),
+    });
+    let version = (s.barra.version, activa, cursor, reloj, t.oscuro);
+    memo(&clave, version, || {
+        let caja = |e: El| el().w_full().h(f.alto()).px(8.0).child(e);
+        match f {
+            Fila::Hueco(h) => el().h(*h),
+            Fila::Seccion(sec, cuantos, abierta) => {
+                let nombre = match sec {
+                    Section::Pinned => "Pinned",
+                    Section::Active => "Active",
+                    Section::Working => "Working",
+                    Section::Snoozed => "Snoozed",
+                    Section::Settled => "Settled",
+                };
+                let k = clave.clone();
+                let mut cabeza = row()
+                    .role("button")
+                    .label(format!("{nombre}, {cuantos}"))
+                    .expanded(*abierta)
+                    .w_full()
+                    .h(32.0)
+                    .px(10.0)
+                    .gap(6.0)
+                    .radius(6.0)
+                    .center_y()
+                    .cursor(Cursor::Pointer)
+                    .hover_group()
+                    .on_press(move |s: &mut App, tx: &mut Tx| s.plegar(&k, tx))
+                    .child(chico(nombre, 500.0).color(c.sidebar_muted))
+                    .child(
+                        icon(if *abierta { &i::ABAJO } else { &i::DERECHA }, 12.0)
+                            .color(c.sidebar_muted),
+                    )
+                    .child(spacer())
+                    .child(
+                        chico(cuantos.to_string(), 400.0)
+                            .color(c.sidebar_muted)
+                            .cifras(),
+                    );
+                if cursor {
+                    cabeza = cabeza.fill(c.row_selected);
+                }
+                caja(cabeza)
+            }
+            Fila::Grupo {
+                nombre,
+                filas,
+                abierto,
+                ..
+            } => {
+                let k = clave.clone();
+                // Cerrado, muestra el estado del primero que tenga algo que decir.
+                let aviso = (!abierto)
+                    .then(|| filas.iter().find_map(|r| estado(r, ahora, t)))
+                    .flatten();
+                let mut cabeza = row()
+                    .role("button")
+                    .label(format!("{nombre}, {} threads", filas.len()))
+                    .expanded(*abierto)
+                    .w_full()
+                    .h(32.0)
+                    .pl(6.0)
+                    .pr(10.0)
+                    .gap(6.0)
+                    .radius(6.0)
+                    .center_y()
+                    .cursor(Cursor::Pointer)
+                    .hover_fill(c.row_hover)
+                    .on_press(move |s: &mut App, tx: &mut Tx| s.plegar(&k, tx))
+                    .child(
+                        icon(if *abierto { &i::ABAJO } else { &i::DERECHA }, 12.0)
+                            .color(c.sidebar_muted),
+                    )
+                    .child(
+                        text(nombre.to_string())
+                            .font(sm(500.0))
+                            .color(c.sidebar_foreground.alpha(0.75))
+                            .truncate()
+                            .shrink()
+                            .min_w(0.0),
+                    )
+                    .child(spacer());
+                if cursor {
+                    cabeza = cabeza.fill(c.row_selected);
+                }
+                caja(
+                    el().w_full().pt(4.0).child(match aviso {
+                        Some((dibujo, color, texto)) => cabeza
+                            .child(dibujo.ver(color, t))
+                            .child(chico(texto, 500.0).color(color)),
+                        None => cabeza
+                            .child(chico(filas.len().to_string(), 400.0).color(c.secondary_label)),
+                    }),
+                )
+            }
+            Fila::Mas(n) => caja(
+                row()
+                    .role("button")
+                    .w_full()
+                    .h(36.0)
+                    .px(10.0)
+                    .radius(6.0)
+                    .center_y()
+                    .cursor(Cursor::Pointer)
+                    .fill(if cursor {
+                        c.row_selected
+                    } else {
+                        c.row_selected.alpha(0.0)
+                    })
+                    .hover_fill(c.row_hover)
+                    .on_press(|s: &mut App, _: &mut Tx| s.pedir_mas())
+                    .child(chico(format!("Show more ({n})"), 500.0).color(c.sidebar_muted)),
+            ),
+            Fila::Tarjeta(r) | Fila::Fina(r) | Fila::EnGrupo(r, _) | Fila::Hallada(r) => {
+                let pinta = Pinta {
+                    t,
+                    ahora,
+                    activa,
+                    cursor,
+                    entorno: s.barra.entorno(&r.key.environment),
+                };
+                let cuerpo = match f {
+                    Fila::Fina(_) => pinta.fina(r),
+                    Fila::EnGrupo(_, ultimo) => pinta.en_grupo(r, *ultimo),
+                    Fila::Hallada(_) => pinta.hallada(r),
+                    _ => pinta.tarjeta(r),
+                };
+                let key = r.key.clone();
+                let dice = estado(r, ahora, t).map_or_else(|| hora(r, ahora), |e| e.2);
+                caja(
+                    cuerpo
+                        .role("option")
+                        .label(format!("{}, {}, {dice}", r.title, r.project))
+                        .a11y_selected(activa)
+                        .on_press(move |s: &mut App, tx: &mut Tx| s.abrir(&key, tx)),
+                )
+            }
+        }
+    })
+}
+
+/// Un botón de ícono de 28 por 28.
+pub fn boton(id: &'static str, dibujo: &'static Icon, dice: &'static str, t: &Tema) -> El {
+    el().key(id)
+        .role("button")
+        .label(dice)
+        .help(dice)
+        .w(28.0)
+        .h(28.0)
+        .radius(8.0)
+        .center()
+        .cursor(Cursor::Pointer)
+        .hover_fill(t.c.accent)
+        .child(icon(dibujo, 16.0).color(t.c.sidebar_icon))
+}
+
+/// El mismo botón, sin nada detrás todavía.
+pub fn boton_apagado(id: &'static str, dibujo: &'static Icon, dice: &'static str, t: &Tema) -> El {
+    el().key(id)
+        .role("button")
+        .label(dice)
+        .help(format!("{dice} (not available yet)"))
+        .disabled(true)
+        .w(28.0)
+        .h(28.0)
+        .radius(8.0)
+        .center()
+        .child(icon(dibujo, 16.0).color(t.c.sidebar_icon))
+}
+
+pub fn ver(s: &App, luces: f32) -> El {
+    let t = s.tema();
+    let c = &t.c;
+    let b = &s.barra;
+    let arriba = row()
+        .w_full()
+        .h(52.0)
+        .pl(10.0 + luces)
+        .center_y()
+        .window_drag()
+        .child(
+            boton("plegar-barra", &i::PLEGAR, "Hide sidebar", t)
+                .on_press(|s: &mut App, tx: &mut Tx| s.mostrar_barra(false, tx)),
+        );
+    let vacia = b.buscar.text.is_empty();
+    let buscar = row()
+        .w_full()
+        .h(32.0)
+        .center_y()
+        .child(
+            row()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .h(32.0)
+                .px(8.0)
+                .gap(8.0)
+                .radius(6.0)
+                .center_y()
+                .cursor(Cursor::Text)
+                .on_press(|_: &mut App, tx: &mut Tx| tx.focus(BUSCAR, false))
+                .child(icon(&i::BUSCAR, 16.0).color(c.sidebar_icon))
+                .child(
+                    text_input(&b.buscar, sm(if vacia { 500.0 } else { 400.0 }))
+                        .mt(1.0)
+                        .key(BUSCAR)
+                        .label("Search threads")
+                        .placeholder("Search", c.sidebar_muted)
+                        .color(c.sidebar_foreground)
+                        .caret(c.sidebar_foreground, c.primary.alpha(0.35))
+                        .no_focus_ring()
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .on_edit(|s: &mut App| &mut s.barra.buscar)
+                        .on_input_change(|s: &mut App, _: &mut Tx| s.busco())
+                        .on_submit(|s: &mut App, tx: &mut Tx| s.entrar(tx)),
+                )
+                .children((!vacia).then(|| {
+                    boton("borrar-busqueda", &i::CERRAR, "Clear search", t)
+                        .w(20.0)
+                        .h(20.0)
+                        .on_press(|s: &mut App, _: &mut Tx| {
+                            s.barra.buscar = TextEdit::new("");
+                            s.busco();
+                        })
+                })),
+        )
+        .children(vacia.then(|| boton_apagado("filtrar", &i::FILTRAR, "Filter threads", t)))
+        .children(vacia.then(|| boton_apagado("nuevo", &i::NUEVO, "New thread", t)));
+    let lista = if b.filas.iter().all(|f| matches!(f, Fila::Hueco(_))) {
+        let (titulo, detalle) = s.sin_filas();
+        col()
+            .grow(1.0)
+            .w_full()
+            .px(18.0)
+            .pt(12.0)
+            .gap(4.0)
+            .child(
+                text(titulo)
+                    .key("barra-vacia")
+                    .font(sm(500.0))
+                    .color(c.sidebar_muted),
+            )
+            .child(chico(detalle, 400.0).color(c.secondary_label))
+    } else {
+        col()
+            .key("barra-rollo")
+            .grow(1.0)
+            .shrink()
+            .min_h(0.0)
+            .w_full()
+            .scroll(ScrollSpec {
+                stick_bottom: false,
+            })
+            .child(
+                col()
+                    .key("barra-filas")
+                    .w_full()
+                    .growth(GrowthSpec::default())
+                    .virtual_rows(
+                        b.filas.len(),
+                        60.0,
+                        |s: &App, n| s.barra.filas.get(n).map_or("".into(), Fila::clave),
+                        dibujar_fila,
+                    )
+                    .virtual_row_heights(|s: &App, n| s.barra.filas.get(n).map_or(0.0, Fila::alto))
+                    .virtual_row_heights_version(b.version),
+            )
+    };
+    let servidores = b.servidores_a_la_vista().then(|| {
+        col()
+            .w_full()
+            .px(18.0)
+            .py(4.0)
+            .children(b.lado.environments.iter().map(|e| {
+                let (color, dice) = match &e.link {
+                    Connection::Online => (c.success_foreground, "Connected"),
+                    Connection::Connecting => (c.info_foreground, "Connecting"),
+                    Connection::Reconnecting => (c.warning_foreground, "Reconnecting"),
+                    Connection::Cached => (c.muted_foreground, "Saved copy"),
+                    Connection::Offline(_) => (c.error_foreground, "Offline"),
+                };
+                let fila = row()
+                    .key(format!("servidor-{}", e.id))
+                    .w_full()
+                    .h(24.0)
+                    .gap(8.0)
+                    .center_y()
+                    .child(el().w(6.0).h(6.0).radius(3.0).fill(color))
+                    .child(
+                        chico(e.name.clone(), 400.0)
+                            .color(c.sidebar_muted)
+                            .truncate()
+                            .shrink()
+                            .min_w(0.0),
+                    )
+                    .child(spacer())
+                    .child(chico(dice, 400.0).color(c.secondary_label));
+                match &e.link {
+                    Connection::Offline(por) => fila.help(por.clone()),
+                    _ => fila,
+                }
+            }))
+    });
+    let tirador = el()
+        .key("ancho-barra")
+        .role("separator")
+        .label("Resize sidebar")
+        .pin(None, Some(0.0), Some(-4.0), Some(0.0))
+        .w(8.0)
+        .paint_order(2)
+        .cursor(Cursor::ResizeColumn)
+        .on_drag(|s: &mut App, d: &mut rune::Drag, tx: &mut Tx| {
+            if d.phase == Phase::Down {
+                d.data = s.barra.ancho;
+            }
+            tx.instant();
+            s.ajustar_ancho(d.data + d.dx);
+        });
+    el().key("barra")
+        .w(b.ancho)
+        .h_full()
+        .fill(t.barra)
+        .border_sides([0.0, 1.0, 0.0, 0.0], c.sidebar_border)
+        .child(
+            col()
+                .w_full()
+                .h_full()
+                // El borde ocupa lugar, como en CSS.
+                .pr(1.0)
+                .child(arriba)
+                .child(el().w_full().h(50.0).pt(8.0).pl(8.0).pr(8.0).child(buscar))
+                .child(
+                    col()
+                        .key(LISTA)
+                        .role("listbox")
+                        .label("Threads")
+                        .focusable(true)
+                        .no_focus_ring()
+                        .grow(1.0)
+                        .shrink()
+                        .min_h(0.0)
+                        .w_full()
+                        .child(lista),
+                )
+                .children(servidores)
+                .child(el().h(12.0)),
+        )
+        .child(tirador)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::inventada;
+
+    fn claves(f: &[Fila]) -> Vec<String> {
+        f.iter().map(|f| f.clave().into_owned()).collect()
+    }
+
+    #[test]
+    fn aplana_las_secciones() {
+        let lado = inventada::variada(1_000_000_000);
+        let nada = HashSet::new();
+        let f = aplanar(&lado, &nada, "", 5000.0);
+        // Fijados y activos no llevan título; lo demás va contra el pie.
+        assert!(matches!(f[0], Fila::Tarjeta(_)));
+        let hueco = f.iter().position(|f| matches!(f, Fila::Hueco(_))).unwrap();
+        assert!(matches!(
+            f[hueco + 1],
+            Fila::Seccion(Section::Working, 3, true)
+        ));
+        assert_eq!(f.iter().map(Fila::alto).sum::<f32>(), 5000.0);
+        assert!(matches!(f.last(), Some(Fila::Mas(30))));
+        // Un grupo junta sus hilos detrás de su título.
+        let g = f
+            .iter()
+            .position(|f| matches!(f, Fila::Grupo { .. }))
+            .unwrap();
+        assert!(matches!(
+            &f[g..g + 4],
+            [
+                _,
+                Fila::EnGrupo(_, false),
+                Fila::EnGrupo(_, false),
+                Fila::EnGrupo(_, true)
+            ]
+        ));
+        let distintas: HashSet<_> = claves(&f).into_iter().collect();
+        assert_eq!(distintas.len(), f.len(), "las claves no se repiten");
+
+        let plegadas = HashSet::from([f[g].clave().into_owned(), "seccion:settled".into()]);
+        let p = aplanar(&lado, &plegadas, "", 0.0);
+        assert_eq!(
+            p.len(),
+            f.len() - 3 - 13 - 1,
+            "sin lugar de sobra no hay hueco"
+        );
+    }
+
+    #[test]
+    fn busca_en_lo_que_se_ve() {
+        let lado = inventada::variada(1_000_000_000);
+        let buscar = |b| aplanar(&lado, &HashSet::new(), b, 900.0);
+        assert_eq!(buscar("  settings PAGE").len(), 3);
+        assert_eq!(buscar("garden").len(), 1, "por proyecto");
+        assert_eq!(buscar("feature/already").len(), 1, "por rama");
+        assert_eq!(buscar("#131").len(), 1, "por número de PR");
+        assert!(buscar("no existe").is_empty());
+    }
+
+    #[test]
+    fn el_teclado_saltea_el_hueco() {
+        let mut b = Barra::nueva(None, []);
+        b.poner(Arc::new(inventada::variada(1_000_000_000)));
+        b.poner_alto(4000.0);
+        b.mover(1);
+        assert_eq!(b.cursor.as_deref(), Some(&*b.filas[0].clave()));
+        for _ in 0..100 {
+            b.mover(1);
+            assert!(!matches!(b.bajo_cursor(), None | Some(Fila::Hueco(_))));
+        }
+        assert!(matches!(b.bajo_cursor(), Some(Fila::Mas(_))));
+        b.mover(-1000);
+        assert_eq!(b.cursor.as_deref(), Some(&*b.filas[0].clave()));
+    }
+}

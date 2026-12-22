@@ -17,8 +17,9 @@ use serde_json::Value;
 use t3_state::{Projection, VisibleItem};
 use t3_wire::model::TurnItem;
 
-pub use mapear::Archivo;
+pub use mapear::{Adjunto, Archivo};
 use mapear::{Contexto, EnVivo, mapear, texto_vivo};
+pub use tiempo::ms;
 
 /// Sin cambios desde la última vez.
 pub const NADA: usize = usize::MAX;
@@ -42,6 +43,8 @@ pub struct Hilo {
     cx: Contexto,
     turnos: Vec<Weak<Value>>,
     archivos: HashMap<String, Vec<Archivo>>,
+    checkpoints: HashMap<String, String>,
+    adjuntos: Vec<Adjunto>,
     version_archivos: u64,
     trabajando: bool,
     version: u64,
@@ -58,6 +61,8 @@ impl Hilo {
             cx: Contexto::default(),
             turnos: Vec::new(),
             archivos: HashMap::new(),
+            checkpoints: HashMap::new(),
+            adjuntos: Vec::new(),
             version_archivos: 0,
             trabajando: false,
             version: 1,
@@ -84,6 +89,33 @@ impl Hilo {
     /// Los archivos que cambió el turno del pedido `pedido`.
     pub fn archivos(&self, pedido: &str) -> &[Archivo] {
         self.archivos.get(pedido).map_or(&[], Vec::as_slice)
+    }
+
+    /// El checkpoint que cerró el turno del pedido `pedido`, si cambió archivos.
+    pub fn checkpoint(&self, pedido: &str) -> Option<&str> {
+        self.checkpoints.get(pedido).map(String::as_str)
+    }
+
+    /// Los adjuntos aparecidos desde la última vez que se preguntó.
+    pub fn adjuntos_nuevos(&mut self) -> Vec<Adjunto> {
+        std::mem::take(&mut self.adjuntos)
+    }
+
+    /// Sigue la numeración de otro `Hilo` del mismo hilo, al que reemplaza: así quien dibujaba el
+    /// anterior nota que cambió todo.
+    pub fn reemplaza_a(&mut self, otro: &Hilo) {
+        self.version = self.version.max(otro.version) + 1;
+        self.version_archivos = self.version_archivos.max(otro.version_archivos) + 1;
+        self.cambios.clear();
+    }
+
+    /// Avisa que el mensaje `id` hay que dibujarlo de nuevo aunque su ítem no haya cambiado: por
+    /// ejemplo, llegó el contenido de un adjunto.
+    pub fn tocar(&mut self, id: &str) {
+        if let Some(i) = self.t.messages.iter().position(|m| m.id() == id) {
+            self.t.bump_structural_rev();
+            self.cerrar(i);
+        }
     }
 
     /// Para `TimelineHost::transcript_version`.
@@ -193,7 +225,8 @@ impl Hilo {
             // Cierra la escritura: el texto final viene en el mensaje de abajo.
             self.cerrar_texto(desde);
         }
-        self.anotar_archivos(desde, m.archivos);
+        self.anotar_archivos(desde, m.archivos, m.checkpoint);
+        self.adjuntos.extend(m.adjuntos);
         // En su lugar, y no con `merge_from`: ese descarta una copia más corta que lo ya escrito,
         // que en T3 es una corrección y no un atraso.
         for (k, mensaje) in m.mensajes.into_iter().enumerate() {
@@ -278,7 +311,12 @@ impl Hilo {
                 cuantos: m.mensajes.len(),
                 en_vivo: m.en_vivo,
             };
-            self.anotar_archivos(r.desde, std::mem::take(&mut m.archivos));
+            self.anotar_archivos(
+                r.desde,
+                std::mem::take(&mut m.archivos),
+                m.checkpoint.take(),
+            );
+            self.adjuntos.append(&mut m.adjuntos);
             self.t.messages.append(&mut m.mensajes);
             if let Some(vivo) = r.en_vivo {
                 self.t.bump_structural_rev();
@@ -332,7 +370,12 @@ impl Hilo {
     /// Guarda los archivos de un checkpoint cuyos mensajes empiezan en `desde`, bajo el pedido que
     /// abrió su turno. Es el primero después del último descanso y no el más cercano: así lo busca
     /// session-view cuando hubo un mensaje a mitad del turno.
-    fn anotar_archivos(&mut self, desde: usize, archivos: Vec<Archivo>) {
+    fn anotar_archivos(
+        &mut self,
+        desde: usize,
+        archivos: Vec<Archivo>,
+        checkpoint: Option<String>,
+    ) {
         if archivos.is_empty() {
             return;
         }
@@ -341,6 +384,9 @@ impl Hilo {
             .rev()
             .take_while(|m| !matches!(m, Message::Notice(n) if n.kind == NoticeKind::Idle));
         if let Some(p) = turno.filter(|m| matches!(m, Message::User { .. })).last() {
+            if let Some(c) = checkpoint {
+                self.checkpoints.insert(p.id().to_owned(), c);
+            }
             self.archivos.insert(p.id().to_owned(), archivos);
             self.version_archivos += 1;
         }

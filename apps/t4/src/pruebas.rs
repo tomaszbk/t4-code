@@ -1,0 +1,523 @@
+//! La ventana entera sin ventana: clics, teclado y estados, con datos inventados.
+
+use std::sync::Arc;
+
+use rune::{Key, KeyEvent, Mods};
+use serde_json::{Value, json};
+use t3_state::sidebar::{Connection, ThreadKey};
+use t3_state::{Phase, Projection};
+
+use crate::app::App;
+use crate::barra::{self, Fila};
+use crate::hilo::Abierto;
+use crate::medir::{Banco, banco};
+use crate::{inventada, spec};
+
+fn nueva(preparada: impl FnOnce(&mut App)) -> Banco {
+    let mut sp = spec();
+    // Las pruebas no leen la carpeta de datos de nadie.
+    sp.setup = Some(|s, avisar| s.vista.setup(avisar, true));
+    let mut rt = banco(sp, 1.0, 60.0).unwrap();
+    preparada(rt.state_mut());
+    cuadros(&mut rt, 4);
+    rt
+}
+
+fn con_lista() -> Banco {
+    nueva(|s| s.congelar(Arc::new(inventada::variada(s.ahora_ms()))))
+}
+
+fn cuadros(rt: &mut Banco, n: usize) {
+    rt.step_frames(n).unwrap();
+}
+
+fn hay(rt: &Banco, key: &str) -> bool {
+    rt.runtime().find(key).is_some()
+}
+
+fn tecla(rt: &mut Banco, key: Key) {
+    rt.runtime_mut().key(KeyEvent {
+        key,
+        mods: Mods::default(),
+    });
+    cuadros(rt, 2);
+}
+
+fn clave_de(rt: &Banco, titulo: &str) -> String {
+    let r = rt
+        .state()
+        .barra
+        .lado
+        .shelves
+        .iter()
+        .flat_map(|s| &s.rows)
+        .find(|r| r.title == titulo);
+    barra::clave(&r.unwrap().key)
+}
+
+fn clic(rt: &mut Banco, key: &str) {
+    rt.runtime_mut().click(key);
+    cuadros(rt, 3);
+}
+
+/// Una proyección con lo mínimo: un pedido y una respuesta.
+fn proyeccion(id: &str, items: Value) -> Projection {
+    let visibles: Vec<Value> = items
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .map(|(i, item)| {
+            let mut item = item.clone();
+            item["id"] = format!("item-{i}").into();
+            item["threadId"] = id.into();
+            item["createdAt"] = "2026-01-01T00:00:00.000Z".into();
+            item["updatedAt"] = "2026-01-01T00:00:00.000Z".into();
+            item["ordinal"] = i.into();
+            json!({"id": format!("v-{i}"), "position": i, "threadId": id, "visibility": "local",
+                   "sourceThreadId": id, "sourceItemId": item["id"], "item": item})
+        })
+        .collect();
+    serde_json::from_value(json!({
+        "thread": {"id": id, "title": "Inventado"},
+        "runs": [], "attempts": [], "nodes": [], "subagents": [], "providerSessions": [], "providerThreads": [],
+        "providerTurns": [], "runtimeRequests": [], "messages": [], "plans": [], "turnItems": [],
+        "checkpointScopes": [], "checkpoints": [], "contextHandoffs": [], "contextTransfers": [],
+        "updatedAt": "2026-01-01T00:00:00.000Z",
+        "visibleTurnItems": visibles,
+    }))
+    .unwrap()
+}
+
+#[test]
+fn un_clic_abre_el_hilo_y_muestra_algo_en_el_primer_cuadro() {
+    let mut rt = con_lista();
+    assert!(hay(&rt, "sin-hilo"));
+    let k = clave_de(&rt, "Approve the migration");
+    rt.runtime_mut().click(&k);
+    cuadros(&mut rt, 1);
+    let activo = rt.state().activo.clone().unwrap();
+    assert_eq!(barra::clave(&activo), k);
+    // No hay red ni copia: tiene que decir que está cargando, no quedar en blanco.
+    assert!(hay(&rt, "cargando"));
+    assert!(hay(&rt, "titulo-hilo") && hay(&rt, "compositor"));
+}
+
+#[test]
+fn el_enlace_de_un_pr_va_al_navegador_y_no_abre_el_hilo() {
+    let mut rt = con_lista();
+    clic(&mut rt, "pr-#128");
+    // Sin ventana Rune anota la dirección en lugar de abrirla.
+    assert_eq!(
+        rt.runtime_mut().take_url_requests(),
+        ["https://example.com/atlas/pull/128"]
+    );
+    assert!(rt.state().activo.is_none());
+    clic(&mut rt, "issue-#77");
+    assert_eq!(
+        rt.runtime_mut().take_url_requests(),
+        ["https://example.com/atlas/issues/77"]
+    );
+}
+
+#[test]
+fn solo_se_abren_direcciones_web() {
+    let mut rt = con_lista();
+    for url in [
+        "file:///etc/passwd",
+        "javascript:alert(1)",
+        "vscode://x",
+        "",
+    ] {
+        rt.update(|_, tx| barra::abrir_url(url, tx));
+    }
+    assert!(rt.runtime_mut().take_url_requests().is_empty());
+}
+
+#[test]
+fn el_teclado_recorre_pliega_y_abre() {
+    let mut rt = con_lista();
+    rt.update(|_, tx| tx.focus(barra::LISTA, false));
+    cuadros(&mut rt, 2);
+    tecla(&mut rt, Key::Down);
+    tecla(&mut rt, Key::Down);
+    tecla(&mut rt, Key::Enter);
+    let segunda = rt.state().barra.filas[1].clave().into_owned();
+    assert_eq!(rt.state().activo.as_ref().map(barra::clave), Some(segunda));
+
+    // Hasta la última fila, que está fuera de la vista: se la trae.
+    tecla(&mut rt, Key::End);
+    cuadros(&mut rt, 60);
+    assert!(hay(&rt, "mas"));
+    rt.state_mut().barra.cursor = Some("seccion:settled".into());
+    tecla(&mut rt, Key::Left);
+    assert!(
+        !rt.state()
+            .barra
+            .filas
+            .iter()
+            .any(|f| matches!(f, Fila::Mas(_)))
+    );
+    tecla(&mut rt, Key::Left);
+    assert!(
+        rt.state().barra.plegadas.contains("seccion:settled"),
+        "ya estaba cerrada"
+    );
+    tecla(&mut rt, Key::Right);
+    assert!(
+        rt.state()
+            .barra
+            .filas
+            .iter()
+            .any(|f| matches!(f, Fila::Mas(_)))
+    );
+}
+
+#[test]
+fn buscar_filtra_y_escape_vuelve() {
+    let mut rt = con_lista();
+    let todas = rt.state().barra.filas.len();
+    tecla(&mut rt, Key::Command('k'));
+    for c in "dark".chars() {
+        tecla(&mut rt, Key::Text(c.to_string()));
+    }
+    cuadros(&mut rt, 2);
+    assert_eq!(rt.state().barra.buscar.text, "dark");
+    assert_eq!(rt.state().barra.filas.len(), 1);
+    tecla(&mut rt, Key::Enter);
+    assert_eq!(
+        rt.state()
+            .barra
+            .fila_de(rt.state().activo.as_ref().unwrap())
+            .unwrap()
+            .title,
+        "Add dark mode"
+    );
+    tecla(&mut rt, Key::Escape);
+    assert_eq!(rt.state().barra.filas.len(), todas);
+}
+
+#[test]
+fn el_ancho_se_arrastra_con_limites() {
+    let mut rt = con_lista();
+    let mover = |rt: &mut Banco, de: f32, a: f32| {
+        rt.runtime_mut().pointer_move(de, 500.0);
+        rt.runtime_mut().pointer_down(de, 500.0);
+        cuadros(rt, 1);
+        for i in 1..=5 {
+            rt.runtime_mut()
+                .pointer_move(de + (a - de) * i as f32 / 5.0, 500.0);
+            cuadros(rt, 1);
+        }
+        rt.runtime_mut().pointer_up(a, 500.0);
+        cuadros(rt, 2);
+    };
+    mover(&mut rt, 255.0, 335.0);
+    assert_eq!(rt.state().barra.ancho, 336.0);
+    mover(&mut rt, 335.0, 20.0);
+    assert_eq!(rt.state().barra.ancho, 208.0);
+    clic(&mut rt, "plegar-barra");
+    assert!(!hay(&rt, "barra") && hay(&rt, "desplegar-barra"));
+    clic(&mut rt, "desplegar-barra");
+    assert!(hay(&rt, "barra"));
+}
+
+#[test]
+fn los_estados_se_dicen() {
+    let mut rt = nueva(|_| {});
+    assert!(hay(&rt, "sin-hilo") && hay(&rt, "barra-vacia"));
+    assert_eq!(rt.state().sin_filas().0, "No servers");
+
+    // Un servidor sin hilos.
+    rt.update(|s, _| {
+        let mut lado = inventada::variada(s.ahora_ms());
+        lado.shelves
+            .iter_mut()
+            .for_each(|s| (s.rows.clear(), s.more = 0).1);
+        lado.environments
+            .iter_mut()
+            .for_each(|e| e.link = Connection::Online);
+        s.congelar(Arc::new(lado));
+    });
+    assert_eq!(rt.state().sin_filas().0, "No threads yet");
+
+    // Sin conexión: con copia se lee igual y se avisa; sin copia se dice y se puede reintentar.
+    let key = ThreadKey {
+        environment: "local".into(),
+        thread: "x".into(),
+    };
+    let k = key.clone();
+    rt.update(move |s, _| {
+        let mut lado = inventada::variada(s.ahora_ms());
+        lado.environments[0].link = Connection::Offline("connection refused".into());
+        s.congelar(Arc::new(lado));
+        s.poner_activo(k);
+    });
+    cuadros(&mut rt, 2);
+    assert!(hay(&rt, "error-hilo") && hay(&rt, "reintentar"));
+    let p = proyeccion(
+        "x",
+        json!([{"type": "user_message", "status": "completed", "text": "hola"}]),
+    );
+    rt.update(move |s, _| s.hilos = vec![Abierto::quieto(key, p)]);
+    cuadros(&mut rt, 2);
+    assert!(hay(&rt, "aviso") && !hay(&rt, "error-hilo"));
+
+    rt.update(|s, _| s.hilos[0].fase = Phase::Deleted);
+    cuadros(&mut rt, 2);
+    assert!(hay(&rt, "hilo-borrado"));
+}
+
+#[test]
+fn mil_filas_solo_arman_las_que_se_ven() {
+    let mut rt = nueva(|s| s.congelar(Arc::new(inventada::muchos(1000, s.ahora_ms()))));
+    let armadas = |rt: &Banco| {
+        rt.state()
+            .barra
+            .filas
+            .iter()
+            .filter(|f| hay(rt, &f.clave()))
+            .count()
+    };
+    assert!((8..40).contains(&armadas(&rt)), "{}", armadas(&rt));
+    rt.runtime_mut().pointer_move(120.0, 400.0);
+    for _ in 0..30 {
+        rt.runtime_mut().wheel(120.0, 400.0, -900.0);
+        cuadros(&mut rt, 1);
+    }
+    assert!((8..60).contains(&armadas(&rt)), "{}", armadas(&rt));
+    assert!(!hay(&rt, &rt.state().barra.filas[0].clave()));
+}
+
+/// Contra un servidor de prueba: `T4_HOME` con el 3904 emparejado y `T4_HILO` con un hilo largo.
+///
+///     T4_HOME=… T4_HILO=… cargo test -p t4 -- --ignored
+mod con_servidor {
+    use std::cell::RefCell;
+    use std::path::{Path, PathBuf};
+    use std::time::{Duration, Instant};
+
+    use super::*;
+    use crate::almacen::Almacen;
+
+    thread_local!(static CASA: RefCell<PathBuf> = RefCell::default());
+
+    fn abrir_en(casa: &Path) -> Banco {
+        CASA.set(casa.to_owned());
+        let mut sp = spec();
+        sp.setup = Some(|s, avisar| {
+            s.vista.setup(avisar.clone(), true);
+            s.conectar(Almacen::en(CASA.take()).unwrap(), avisar)
+                .unwrap();
+        });
+        banco(sp, 1.0, 60.0).unwrap()
+    }
+
+    fn esperar(rt: &mut Banco, que: &str, mut listo: impl FnMut(&Banco) -> bool) {
+        let inicio = Instant::now();
+        while !listo(rt) {
+            assert!(inicio.elapsed() < Duration::from_secs(8), "no llegó: {que}");
+            cuadros(rt, 1);
+            std::thread::sleep(Duration::from_millis(4));
+        }
+    }
+
+    fn casa() -> PathBuf {
+        std::env::var_os("T4_HOME").expect("falta T4_HOME").into()
+    }
+
+    fn largo() -> String {
+        std::env::var("T4_HILO").expect("falta T4_HILO")
+    }
+
+    fn hilos(rt: &Banco) -> Vec<ThreadKey> {
+        let filas = rt.state().barra.lado.shelves.iter().flat_map(|s| &s.rows);
+        filas.map(|r| r.key.clone()).collect()
+    }
+
+    fn abrir(rt: &mut Banco, key: &ThreadKey) {
+        rt.update(|s, tx| s.abrir(key, tx));
+        esperar(rt, "el hilo", |rt| {
+            rt.state()
+                .abierto()
+                .is_some_and(|a| a.hilo.is_some() && a.fase == Phase::Live)
+        });
+        cuadros(rt, 30);
+    }
+
+    fn mensajes(rt: &Banco) -> usize {
+        let a = rt.state().abierto().unwrap();
+        a.hilo.as_ref().unwrap().transcript().messages.len()
+    }
+
+    fn lugar(rt: &Banco) -> f64 {
+        let id = &rt.state().activo.as_ref().unwrap().thread;
+        rt.runtime()
+            .scroll_offset_f64(&format!("scroll-{id}"))
+            .unwrap()
+            .1
+    }
+
+    #[test]
+    #[ignore = "necesita un servidor de prueba"]
+    fn al_subir_carga_lo_viejo_y_al_volver_queda_donde_estaba() {
+        // Sin copias: que lo primero sea la ventana corta del servidor.
+        let _ = std::fs::remove_dir_all(casa().join("cache"));
+        let mut rt = abrir_en(&casa());
+        esperar(&mut rt, "la barra", |rt| !hilos(rt).is_empty());
+        let todos = hilos(&rt);
+        let key = todos
+            .iter()
+            .find(|k| *k.thread == *largo())
+            .unwrap()
+            .clone();
+        abrir(&mut rt, &key);
+        assert!(rt.state().abierto().unwrap().hay_vieja);
+        let (antes, abajo) = (mensajes(&rt), lugar(&rt));
+        rt.runtime_mut().pointer_move(760.0, 400.0);
+        for _ in 0..400 {
+            rt.runtime_mut().wheel(760.0, 400.0, 400.0);
+            cuadros(&mut rt, 1);
+            if mensajes(&rt) > antes {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(3));
+        }
+        assert!(mensajes(&rt) > antes, "no cargó historia vieja");
+        cuadros(&mut rt, 30);
+        // Lo de arriba no empuja lo que se estaba leyendo.
+        assert!(lugar(&rt) > abajo);
+
+        let lee = |rt: &Banco| rt.state().vista.ends.place(&largo()).unwrap();
+        let (fila, alto) = lee(&rt);
+        for otros in [1..2, 1..7] {
+            // Con el hilo en memoria, y después de que se cerró y vuelve de la copia.
+            for k in todos[otros].iter().filter(|k| **k != key) {
+                abrir(&mut rt, k);
+            }
+            abrir(&mut rt, &key);
+            esperar(&mut rt, "su lugar", |rt| {
+                !rt.state().vista.ends.due(&key.thread)
+            });
+            cuadros(&mut rt, 30);
+            let (f, a) = lee(&rt);
+            assert_eq!(f, fila);
+            assert!((a - alto).abs() < 1.5, "{alto} pasó a {a}");
+        }
+    }
+
+    /// Con el agente de repetición de T3, que no cuesta nada.
+    #[test]
+    #[ignore = "necesita un servidor de prueba"]
+    fn un_hilo_nuevo_aparece_y_su_texto_crece() {
+        let sesion = Almacen::en(casa())
+            .unwrap()
+            .servidores()
+            .unwrap()
+            .remove(0)
+            .sesion();
+        assert!(!sesion.base().contains("3773"));
+        let lista: Value =
+            serde_json::from_str(sesion.get("/api/orchestration/shell").unwrap().get()).unwrap();
+        let hora = || {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        };
+        let id = |n: u32| {
+            format!(
+                "00000000-0000-4000-8000-{:012x}",
+                (hora() as u64 + u64::from(n)) & 0xffff_ffff_ffff
+            )
+        };
+        let hilo = id(1);
+        let cliente = t3_wire::Client::connect(&sesion).unwrap();
+        let mut rt = abrir_en(&casa());
+        esperar(&mut rt, "la barra", |rt| !hilos(rt).is_empty());
+        cliente
+            .call(
+                "orchestration.launchThread",
+                &json!({
+                    "commandId": id(2), "threadId": hilo, "projectId": lista["projects"][0]["id"],
+                    "title": "Prueba de texto en vivo",
+                    "modelSelection": {"instanceId": "devReplay", "model": "showcase"},
+                    "runtimeMode": "full-access", "interactionMode": "default",
+                    "workspaceStrategy": {"type": "root"},
+                    "initialMessage": {"text": "Turno 1", "attachments": []},
+                }),
+            )
+            .unwrap();
+        esperar(&mut rt, "la fila nueva", |rt| {
+            hilos(rt).iter().any(|k| *k.thread == *hilo)
+        });
+        let key = hilos(&rt).into_iter().find(|k| *k.thread == *hilo).unwrap();
+        abrir(&mut rt, &key);
+        let largo = |rt: &Banco| -> usize {
+            let a = rt.state().abierto().unwrap();
+            let mensajes = &a.hilo.as_ref().unwrap().transcript().messages;
+            let partes = mensajes.iter().filter_map(|m| match m {
+                opencode_kit::model::Message::Assistant(a) => Some(&a.parts),
+                _ => None,
+            });
+            partes
+                .flatten()
+                .map(|p| match p {
+                    opencode_kit::model::Part::Text { text } => text.as_cow().len(),
+                    _ => 0,
+                })
+                .sum()
+        };
+        let (mut antes, mut pasos, inicio) = (largo(&rt), 0, Instant::now());
+        while inicio.elapsed() < Duration::from_secs(5) && pasos < 3 {
+            cuadros(&mut rt, 1);
+            std::thread::sleep(Duration::from_millis(8));
+            let ahora = largo(&rt);
+            pasos += usize::from(ahora > antes);
+            antes = ahora;
+        }
+        // Este agente reparte el texto; el servidor lo junta cada unos 400 ms.
+        assert!(pasos >= 3, "el texto creció solo {pasos} veces");
+    }
+
+    #[test]
+    #[ignore = "necesita un servidor de prueba"]
+    fn sin_conexion_muestra_la_copia() {
+        // Una copia ya guardada, y un servidor que no contesta.
+        let casa_mala = std::env::temp_dir().join(format!("t4-sin-red-{}", std::process::id()));
+        let (buena, mala) = (
+            Almacen::en(casa()).unwrap(),
+            Almacen::en(casa_mala.clone()).unwrap(),
+        );
+        let mut servidor = buena.servidores().unwrap().remove(0);
+        let key = ThreadKey {
+            environment: servidor.id.clone().into(),
+            thread: largo().into(),
+        };
+        servidor.url = "http://127.0.0.1:9".into();
+        mala.guardar_servidor(servidor).unwrap();
+        let copia = t3_state::cache::load_thread(&buena.copias(), &key)
+            .expect("falta la copia: corré antes la otra prueba");
+        let t = t3_state::Thread::from_saved(largo(), Default::default(), copia);
+        t3_state::cache::save_thread(&mala.copias(), &key, &t).unwrap();
+
+        let mut rt = abrir_en(&casa_mala);
+        rt.update(|s, tx| s.abrir(&key, tx));
+        esperar(&mut rt, "la copia", |rt| {
+            rt.state().abierto().is_some_and(|a| a.hilo.is_some())
+        });
+        esperar(&mut rt, "el aviso", |rt| hay(rt, "aviso"));
+        assert!(mensajes(&rt) > 0 && !hay(&rt, "error-hilo"));
+
+        // Otro sin copia: lo dice, y se puede reintentar.
+        let otro = ThreadKey {
+            thread: "sin-copia".into(),
+            ..key
+        };
+        rt.update(|s, tx| s.abrir(&otro, tx));
+        esperar(&mut rt, "el error", |rt| {
+            hay(rt, "error-hilo") && hay(rt, "reintentar")
+        });
+        std::fs::remove_dir_all(casa_mala).unwrap();
+    }
+}
