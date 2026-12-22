@@ -147,6 +147,9 @@ pub fn de_un_pedido(s: &App, p: &Pal, sesion: &str, id: &str) -> Option<El> {
     expect(dead_code, reason = "falta el gancho en session-view")
 )]
 pub fn de_una_respuesta(s: &App, p: &Pal, sesion: &str, id: &str) -> Vec<El> {
+    if s.respuesta(sesion, id).is_none() {
+        return Vec::new();
+    }
     let bifurcar = s.se_bifurca(sesion, id).map(|(de, puede)| {
         let b = user_action_button(p, format!("bifurcar-{id}"), "Fork from this response")
             .child(icon(&i::BIFURCAR, DIBUJO).color(p.icon_muted));
@@ -159,7 +162,8 @@ pub fn de_una_respuesta(s: &App, p: &Pal, sesion: &str, id: &str) -> Vec<El> {
     let responder = user_action_button(p, format!("responder-{id}"), "Reply to this response")
         .child(icon(&i::RESPONDER, DIBUJO).color(p.icon_muted))
         .on_press(move |s: &mut App, tx: &mut Tx| s.responder(&quien, tx));
-    bifurcar.into_iter().chain([responder]).collect()
+    let todos = bifurcar.into_iter().chain([responder]);
+    todos.map(|b| b.ml(8.0)).collect()
 }
 
 /// "Edit from here?".
@@ -167,12 +171,13 @@ pub fn volver(s: &App) -> Option<El> {
     let v = s.comp.por_volver.as_ref()?;
     let t = s.tema();
     let c = &t.c;
+    let alto = |b: El| b.h(32.0).px(12.0);
     let archivos = row()
         .key("volver-archivos")
         .role("button")
         .label("Revert files too")
-        .h(28.0)
-        .px(10.0)
+        .h(32.0)
+        .px(12.0)
         .radius(8.0)
         .center()
         .border(1.0, c.input)
@@ -188,6 +193,40 @@ pub fn volver(s: &App) -> Option<El> {
             .on_press(|s: &mut App, tx: &mut Tx| s.volver(true, tx)),
         false => archivos.disabled(true).opacity(0.64),
     };
+    let dice = col()
+        .w_full()
+        .padding(24.0)
+        .gap(7.0)
+        .child(
+            text("Edit from here?")
+                .role("heading")
+                .font(letra(20.0, 28.0, 600.0))
+                .color(c.foreground),
+        )
+        .child(
+            text(
+                "Rewind chat to before this message. Your prompt and attachments return to the \
+                 composer. “Revert files too” also undoes your own edits.",
+            )
+            .font(sm(400.0))
+            .color(c.muted_foreground)
+            .wrap()
+            .w_full(),
+        );
+    let no = boton_texto("volver-no", "Cancel", false, t, |s, tx| s.cerrar_volver(tx));
+    let si = boton_texto("volver-si", "Revert and keep changes", true, t, |s, tx| {
+        s.volver(false, tx)
+    });
+    let pie = row()
+        .w_full()
+        .px(24.0)
+        .py(16.0)
+        .gap(8.0)
+        .fill(c.foreground.alpha(0.03))
+        .child(spacer())
+        .child(alto(no))
+        .child(archivos)
+        .child(alto(si));
     let hoja = col()
         .key("volver")
         .role("alertdialog")
@@ -202,47 +241,9 @@ pub fn volver(s: &App) -> Option<El> {
             48.0,
             Color::BLACK.alpha(if t.oscuro { 0.6 } else { 0.18 }),
         )
-        .child(
-            col()
-                .w_full()
-                .padding(24.0)
-                .gap(8.0)
-                .child(
-                    text("Edit from here?")
-                        .role("heading")
-                        .font(letra(18.0, 24.0, 600.0))
-                        .color(c.foreground),
-                )
-                .child(
-                    text(
-                        "Rewind chat to before this message. Your prompt and attachments return to \
-                         the composer. “Revert files too” also undoes your own edits.",
-                    )
-                    .font(sm(400.0))
-                    .color(c.muted_foreground)
-                    .wrap()
-                    .w_full(),
-                ),
-        )
-        .child(
-            row()
-                .w_full()
-                .px(24.0)
-                .py(16.0)
-                .gap(8.0)
-                .child(spacer())
-                .child(boton_texto("volver-no", "Cancel", false, t, |s, tx| {
-                    s.cerrar_volver(tx)
-                }))
-                .child(archivos)
-                .child(boton_texto(
-                    "volver-si",
-                    "Revert and keep changes",
-                    true,
-                    t,
-                    |s, tx| s.volver(false, tx),
-                )),
-        )
+        .child(dice)
+        .child(el().w_full().h(1.0).fill(c.border))
+        .child(pie)
         .modal_tx(true, |s: &mut App, tx: &mut Tx| s.cerrar_volver(tx));
     Some(
         el().key("volver-velo")

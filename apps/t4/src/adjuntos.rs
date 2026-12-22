@@ -85,7 +85,7 @@ pub struct AdjuntoGuardado {
 /// Lo que sale en cuanto estén sus archivos.
 #[derive(Debug)]
 pub enum Salida {
-    Mensaje(Message),
+    Mensaje(Box<Message>),
     Hilo(Box<Lanzar>),
 }
 

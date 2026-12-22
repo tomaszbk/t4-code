@@ -35,6 +35,31 @@ impl App {
         todos.find(|v| v.item["id"] == id)
     }
 
+    /// La respuesta de la que son los botones al pie de un turno: la última que dio el agente, aunque el
+    /// turno termine en otra cosa (un comando, un error).
+    pub fn respuesta(&self, sesion: &str, id: &str) -> Option<&VisibleItem> {
+        let p = self.de_sesion(sesion)?.proyeccion.as_ref()?;
+        // Lo que se dibuja además del ítem lleva su id con un agregado: `…#modelo`.
+        let es = |v: &VisibleItem| {
+            v.item["id"].as_str().is_some_and(|suyo| {
+                suyo == id || id.strip_prefix(suyo).is_some_and(|r| r.starts_with('#'))
+            })
+        };
+        let mut hasta = p.visible_turn_items.iter().rev().skip_while(|v| !es(v));
+        let pie = hasta.next()?;
+        let mut antes = std::iter::once(pie).chain(hasta);
+        let suyos = antes
+            .by_ref()
+            .take_while(|v| v.item["runId"] == pie.item["runId"]);
+        suyos
+            .filter(|v| v.item["type"] == "assistant_message")
+            .find(|v| {
+                v.item["text"]
+                    .as_str()
+                    .is_some_and(|t| !t.trim().is_empty())
+            })
+    }
+
     /// No hay nada a medio contestar que ocupe el lugar del compositor.
     fn libre(&self) -> bool {
         self.pregunta().is_none() && self.aprobacion_abierta().is_none()
@@ -48,7 +73,7 @@ impl App {
             return;
         };
         let cita = self
-            .item(&key.thread, id)
+            .respuesta(&key.thread, id)
             .and_then(|v| Reply::opening(&key.environment, &v.source_thread_id, &v.item));
         let puede = self.pregunta().is_none()
             && self.escrito().edicion.is_none()
@@ -109,16 +134,12 @@ impl App {
     /// Desde dónde se bifurca una respuesta, y si ahora se puede.
     pub fn se_bifurca(&self, sesion: &str, id: &str) -> Option<(ForkPoint, bool)> {
         let p = self.de_sesion(sesion)?.proyeccion.as_ref()?;
-        let de = fork_point(p, id)?;
+        let de = fork_point(p, self.respuesta(sesion, id)?.item["id"].as_str()?)?;
         let activo = self.activo.as_ref().filter(|k| &*k.thread == sesion)?;
         Some((de, !self.comp.estado(Some(activo)).bifurcando))
     }
 
     /// Cambia cuando cambian los botones de una respuesta.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "falta el gancho en session-view")
-    )]
     pub fn version_de_respuesta(&self, sesion: &str, id: &str) -> u64 {
         self.se_bifurca(sesion, id)
             .map_or(0, |(_, si)| 1 + u64::from(si))

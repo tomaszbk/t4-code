@@ -1361,7 +1361,11 @@ impl App {
             self.escrito_mut().error = Some(por);
             return;
         }
-        self.sale(mensaje.id.clone(), texto, Salida::Mensaje(mensaje));
+        self.sale(
+            mensaje.id.clone(),
+            texto,
+            Salida::Mensaje(Box::new(mensaje)),
+        );
         self.comp.version += 1;
         // Como T3: al mandar se vuelve al final.
         self.vista.ends.set_at_end(&key.thread, true);

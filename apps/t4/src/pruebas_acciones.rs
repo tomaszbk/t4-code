@@ -273,6 +273,15 @@ fn bifurcar_abre_el_hilo_nuevo() {
     assert_ne!(rt.state().version_de_respuesta("h", "s1"), version);
     let de = rt.state().se_bifurca("h", "s1").unwrap().0;
     assert_eq!((&*de.thread, &*de.run), ("h", "r1"));
+    // Un turno que termina en otra cosa: los botones son de lo último que dijo el agente.
+    let mut p = charla();
+    let mut error = p.visible_turn_items[1].clone();
+    error.item = json!({ "id": "x1", "type": "error", "status": "failed", "runId": "r1" }).into();
+    p.visible_turn_items.insert(2, error);
+    poner(&mut rt, p);
+    let respuesta = |id: &str| rt.state().respuesta("h", id).map(|v| v.item["id"].clone());
+    assert_eq!(respuesta("x1#aviso"), Some(json!("s1")));
+    assert_eq!(respuesta("s2"), Some(json!("s2")));
     // Un pedido no se bifurca.
     assert!(rt.state().se_bifurca("h", "u1").is_none());
     let p = session_view::palette::pal(true);
