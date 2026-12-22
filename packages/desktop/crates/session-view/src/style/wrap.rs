@@ -313,6 +313,11 @@ pub(super) fn code_card<S: TimelineHost>(
     } else {
         S::code_block_actions(p, c.language, c.source)
     };
+    let (own, below) = if c.open {
+        (Vec::new(), None)
+    } else {
+        S::code_block_own(p, &format!("{scope}:{abs_index}"), c.language, c.source)
+    };
     // T4: T3 offers it on every block, not only on those that overflow.
     let _ = overflow_frame;
     let wrap = (!c.open)
@@ -357,6 +362,7 @@ pub(super) fn code_card<S: TimelineHost>(
                 .gap(2.0)
                 .children(wrap)
                 .children(actions)
+                .children(own)
                 .child(copy),
         );
     col()
@@ -373,6 +379,7 @@ pub(super) fn code_card<S: TimelineHost>(
         )
         .child(header)
         .child(card)
+        .children(below)
 }
 
 /// T4: the icon a file in `language` has, or `None` when it would be the plain one, as T3's

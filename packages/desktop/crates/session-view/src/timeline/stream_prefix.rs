@@ -560,7 +560,7 @@ pub(super) fn try_render_split<S: TimelineHost>(
         }
         if info.settled_fences > 0 {
             (crate::copied::stamp(s), s.wrap_code_blocks(), super::group_hash::code_wrap_stamp(s.code_wrap_overrides(), row_key),
-                rune_kit::syntax::web_ready_generation(), (!bool_code_ov).then_some(style)).hash(&mut h);
+                (rune_kit::syntax::web_ready_generation(), S::code_block_own_version()), (!bool_code_ov).then_some(style)).hash(&mut h);
         }
         if info.settled_hints.has_img || info.settled_hints.has_link {
             let m = s.media_store();

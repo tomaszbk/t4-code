@@ -420,6 +420,16 @@ pub trait TimelineHost: Sized + 'static {
     fn code_block_actions(_p: &palette::Pal, _language: Option<&str>, _source: &str) -> Vec<El> {
         Vec::new()
     }
+    /// T4: like [`Self::code_block_actions`] for the block named `block`, which stays the same while
+    /// its reply does, and what the block shows under its code: a command's output.
+    fn code_block_own(_p: &palette::Pal, _block: &str, _language: Option<&str>, _source: &str) -> (Vec<El>, Option<El>) {
+        (Vec::new(), None)
+    }
+    /// T4: changes whenever a [`Self::code_block_own`] answer may have. A host that changes it
+    /// changes [`Self::code_links_version`] too, so the rows with code build again.
+    fn code_block_own_version() -> u64 {
+        0
+    }
     fn send_request(&self, _req: Request) {}
     fn can_switch_model(&self) -> bool {
         false

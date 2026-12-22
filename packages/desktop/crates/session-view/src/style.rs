@@ -182,9 +182,9 @@ fn apply_markdown_core(
     copied: &[String],
     wrap_scope: &Rc<str>,
     overflow_frame: Option<&str>,
-    wrap_meta: (bool, usize),
+    wrap_meta: (bool, usize, u64),
 ) -> Markdown {
-    let (wrap_default, code_index_offset) = wrap_meta;
+    let (wrap_default, code_index_offset, own_version) = wrap_meta;
     md.autolink_code(true)
         .style(style)
         .selectable(true)
@@ -208,7 +208,7 @@ fn apply_markdown_core(
             wrap_scope,
             overflow_frame,
             crate::scroller::device_scale().to_bits(),
-            code_index_offset,
+            (code_index_offset, own_version),
         ))
 }
 
@@ -253,7 +253,7 @@ fn configure_markdown_offset<S: TimelineHost, H: rune_kit::markdown::HighlightIt
         &copied,
         &wrap_scope,
         overflow_frame.as_deref(),
-        (wrap_default, code_index_offset),
+        (wrap_default, code_index_offset, S::code_block_own_version()),
     )
     .highlights(highlights)
     .code_frame({

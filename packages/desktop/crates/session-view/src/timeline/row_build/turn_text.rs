@@ -209,7 +209,7 @@ impl RowSpec {
             dw,
             body_scan.has(FLAG_FENCE).then(|| (body.with_str(|b| s.diagrams().hidden_in(paced_slice.map_or(b, |n| &b[..n]))), body_scan.has(FLAG_MERMAID).then(rune_kit::mermaid::web_ready_generation))),
             line,
-            (copied, wrap, math_gen, pictures, chips, own, (code, videos, inline_media)),
+            (copied, wrap, math_gen, pictures, chips, own, ((code, body_scan.has(FLAG_FENCE).then(S::code_block_own_version)), videos, inline_media)),
         );
         let ver_hash = stamp_cache::hash_content_ver(stamp_cache::TAG_TURN_TEXT, ver);
         if let Some(w) = cache && !streaming && !claiming && !body_scan.has(FLAG_UI) && !body_scan.has(FLAG_MERMAID) && !body_scan.has(FLAG_SES) {
