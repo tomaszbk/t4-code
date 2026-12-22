@@ -3,8 +3,7 @@
 //! Portado de T3 Code (MIT): `canSnooze` y `hasQueuedTurnStart` de
 //! `packages/client-runtime/src/state/threadSettled.ts`, `threadRuntimeCanArchive` de
 //! `threadStatus.ts` y `canMarkLatestRunUnread` de
-//! `apps/web/src/components/threadActionMenu.logic.ts`. `t3_actions::snooze::can_snooze` es la misma
-//! regla sobre la fila del servidor, que acá no se guarda.
+//! `apps/web/src/components/threadActionMenu.logic.ts`.
 
 use super::family::{Families, Household};
 use super::list::Source;

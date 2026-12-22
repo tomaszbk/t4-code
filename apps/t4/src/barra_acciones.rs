@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use rune::{Key, KeyEvent, TextEdit, Tx, WakeKey, Waker};
 use t3_actions::snooze::{self, Preset, Unit};
-use t3_actions::{Config, Failure, Server};
+use t3_actions::{Config, Failure, Receipt, Server};
 use t3_state::LinkState;
 use t3_state::sidebar::{Row, Section, ThreadKey};
 
@@ -56,6 +56,8 @@ pub enum Accion {
     Retitular,
     Archivar,
     Desarchivar,
+    /// Deja el hilo como estaba antes de lo último que se le hizo.
+    Deshacer(Deshacer),
     Visitar(Envio),
     /// Descarta el aviso de que volvió de una pausa.
     Enterado(i64),
@@ -86,6 +88,78 @@ pub struct Copia {
     pub ruta: String,
 }
 
+/// Lo que se puede deshacer enseguida, con lo que hace falta para volver.
+///
+/// Una versión corta de `planThreadUndo`: vuelve a la sección en la que estaba. Si se lo había
+/// ordenado a mano entre los fijados, queda primero.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Deshacer {
+    Cerrar {
+        reabierto: Option<i64>,
+        fijado: bool,
+        pausa: Option<i64>,
+    },
+    Posponer {
+        pausa: Option<i64>,
+    },
+    Desfijar {
+        pausa: Option<i64>,
+    },
+    Archivar,
+}
+
+impl Deshacer {
+    /// `antes`: la fila cuando se pidió.
+    fn de(accion: &Accion, antes: Option<&Row>) -> Option<Self> {
+        let pausa = antes.and_then(|r| r.snoozed_until);
+        Some(match accion {
+            Accion::Cerrar => Self::Cerrar {
+                reabierto: antes.and_then(|r| r.unsettled_at),
+                fijado: antes.is_some_and(|r| r.pinned),
+                pausa,
+            },
+            Accion::Posponer(_) => Self::Posponer { pausa },
+            Accion::Desfijar => Self::Desfijar { pausa },
+            Accion::Archivar => Self::Archivar,
+            _ => return None,
+        })
+    }
+
+    pub fn dice(self) -> &'static str {
+        match self {
+            Self::Cerrar { .. } => "Settled",
+            Self::Posponer { .. } => "Snoozed",
+            Self::Desfijar { .. } => "Unpinned",
+            Self::Archivar => "Archived",
+        }
+    }
+
+    /// Fijar quita la pausa, así que la pausa va última. La que ya venció no se pone.
+    fn hacer(self, s: &Server, hilo: &str) -> Result<Receipt, Failure> {
+        let vigente = |p: &i64| *p > jiff::Timestamp::now().as_millisecond();
+        let (hecho, pausa) = match self {
+            Self::Cerrar {
+                reabierto,
+                fijado,
+                pausa,
+            } => {
+                let hecho = s.undo_settle(hilo, reabierto)?;
+                (if fijado { s.pin(hilo)? } else { hecho }, pausa)
+            }
+            Self::Desfijar { pausa } => (s.pin(hilo)?, pausa),
+            Self::Posponer { pausa } => match pausa.filter(vigente) {
+                Some(p) => return s.snooze(hilo, p),
+                None => return s.wake(hilo),
+            },
+            Self::Archivar => return s.unarchive(hilo),
+        };
+        match pausa.filter(vigente) {
+            Some(p) => s.snooze(hilo, p),
+            None => Ok(hecho),
+        }
+    }
+}
+
 impl Accion {
     /// `true` solo si preguntaba algo y la respuesta es que sí.
     fn hacer(&self, s: &Server, hilo: &str, config: Option<&Config>) -> Result<bool, Failure> {
@@ -100,6 +174,7 @@ impl Accion {
             Accion::Renombrar(nombre) => s.rename(hilo, nombre),
             Accion::Archivar => s.archive(hilo),
             Accion::Desarchivar => s.unarchive(hilo),
+            Accion::Deshacer(d) => d.hacer(s, hilo),
             Accion::Visitar(e) => s.visit(hilo, e.at, e.abierto),
             Accion::Enterado(at) => s.visit(hilo, *at, false),
             Accion::Retitular => s.retitle(hilo),
@@ -142,7 +217,12 @@ impl Accion {
             Accion::NoLeido => "Could not mark thread unread",
             Accion::Renombrar(_) => "Failed to rename thread",
             Accion::Archivar => "Failed to archive thread",
-            Accion::Desarchivar => "Failed to restore thread",
+            Accion::Desarchivar | Accion::Deshacer(Deshacer::Archivar) => {
+                "Failed to restore thread"
+            }
+            Accion::Deshacer(Deshacer::Cerrar { .. }) => "Failed to undo settle",
+            Accion::Deshacer(Deshacer::Posponer { .. }) => "Failed to wake thread",
+            Accion::Deshacer(Deshacer::Desfijar { .. }) => "Failed to undo unpin",
             Accion::AbrirCarpeta { .. } => "Could not open the folder",
             Accion::AbrirArchivo { .. } => NO_ABRIO,
             Accion::Retitular => TITULO_FALLO,
@@ -631,11 +711,13 @@ struct Curso {
     accion: Accion,
     /// A dónde ir si el hilo abierto deja la lista.
     siguiente: Option<ThreadKey>,
+    deshacer: Option<Deshacer>,
 }
 
-/// El hilo recién archivado, para deshacerlo, y si era el que estaba abierto.
-struct Archivado {
+/// Lo último que se hizo y se puede deshacer, y si el hilo era el que estaba abierto.
+struct Hecho {
     key: ThreadKey,
+    como: Deshacer,
     abierto: bool,
     hasta: f64,
 }
@@ -656,7 +738,7 @@ pub struct Acciones {
     pub desfijar: Option<ThreadKey>,
     /// Los hilos a los que se les pidió otro título, y el pedido anterior.
     retitulos: HashMap<ThreadKey, Option<Arc<str>>>,
-    archivado: Option<Archivado>,
+    hecho: Option<Hecho>,
     puestos: HashMap<ThreadKey, Puesto>,
     /// Uno por servidor: las acciones van de a una y en orden.
     obreros: HashMap<Arc<str>, Sender<Tarea>>,
@@ -715,8 +797,8 @@ impl Acciones {
         )
     }
 
-    pub fn se_puede_deshacer(&self) -> bool {
-        self.archivado.is_some()
+    pub fn se_puede_deshacer(&self) -> Option<Deshacer> {
+        self.hecho.as_ref().map(|h| h.como)
     }
 
     pub fn cartel(&mut self, titulo: &'static str, detalle: String, reloj: f64) {
@@ -744,7 +826,7 @@ impl Acciones {
         self.menu = self.menu.take().filter(|m| otro(&m.key));
         self.medida = self.medida.take().filter(|m| otro(&m.key));
         self.nombre = self.nombre.take().filter(|n| otro(&n.key));
-        self.archivado = self.archivado.take().filter(|a| otro(&a.key));
+        self.hecho = self.hecho.take().filter(|a| otro(&a.key));
         self.visita = self.visita.take().filter(|v| otro(&v.key));
         self.borrar = self.borrar.take().filter(|b| otro(&b.key));
         self.retitulos.retain(|k, _| otro(k));
@@ -1199,6 +1281,11 @@ impl App {
             let antes = antes.map(|r| r.request.clone());
             self.acciones.retitulos.insert(key.clone(), antes);
         }
+        // Lo que se haga después con el hilo es lo que vale.
+        if !matches!(accion, Accion::Visitar(_) | Accion::Enterado(_)) {
+            self.acciones.hecho = self.acciones.hecho.take().filter(|h| h.key != *key);
+        }
+        let deshacer = Deshacer::de(&accion, self.barra.fila_de(key).map(|r| &**r));
         self.acciones.numero += 1;
         let id = self.acciones.numero;
         self.acciones.en_curso.push(Curso {
@@ -1206,6 +1293,7 @@ impl App {
             key: key.clone(),
             accion: accion.clone(),
             siguiente,
+            deshacer,
         });
         #[cfg(test)]
         if self.acciones.a_mano {
@@ -1261,6 +1349,14 @@ impl App {
             self.acciones.cartel(titulo, por, self.reloj);
         }
         let abierto = self.activo.as_ref() == Some(&c.key);
+        if let Some(como) = c.deshacer.filter(|_| salio) {
+            self.acciones.hecho = Some(Hecho {
+                key: c.key.clone(),
+                como,
+                abierto,
+                hasta: self.reloj + DESHACER,
+            });
+        }
         match c.accion {
             Accion::Renombrar(nuevo) => {
                 let puestos = &mut self.acciones.puestos;
@@ -1276,16 +1372,7 @@ impl App {
             Accion::Cerrar | Accion::Posponer(_) if salio && abierto => {
                 self.pasar_a(c.siguiente, tx)
             }
-            Accion::Archivar if salio => {
-                self.acciones.archivado = Some(Archivado {
-                    key: c.key,
-                    abierto,
-                    hasta: self.reloj + DESHACER,
-                });
-                if abierto {
-                    self.pasar_a(None, tx);
-                }
-            }
+            Accion::Archivar if salio && abierto => self.pasar_a(None, tx),
             Accion::Retitular if !salio => {
                 self.acciones.retitulos.remove(&c.key);
             }
@@ -1303,14 +1390,14 @@ impl App {
         self.anotar(tx);
     }
 
-    /// Trae de vuelta lo recién archivado.
-    pub fn deshacer_archivado(&mut self, tx: &mut Tx) {
-        let Some(a) = self.acciones.archivado.take() else {
+    /// Deshace lo último que se le hizo a un hilo, si se está a tiempo.
+    pub fn deshacer(&mut self, tx: &mut Tx) {
+        let Some(h) = self.acciones.hecho.take() else {
             return;
         };
-        self.hacer_con(&a.key, Accion::Desarchivar);
-        if a.abierto && self.activo.is_none() {
-            self.poner_activo(a.key);
+        self.hacer_con(&h.key, Accion::Deshacer(h.como));
+        if h.abierto && self.activo.is_none() {
+            self.poner_activo(h.key);
         }
         self.anotar(tx);
     }
@@ -1365,17 +1452,17 @@ impl App {
         let reloj = self.reloj;
         let barra = &self.barra;
         let a = &mut self.acciones;
-        let antes = (a.carteles.len(), a.puestos.len(), a.archivado.is_some());
+        let antes = (a.carteles.len(), a.puestos.len(), a.hecho.is_some());
         a.carteles.retain(|c| c.hasta > reloj);
-        a.archivado = a.archivado.take().filter(|x| x.hasta > reloj);
+        a.hecho = a.hecho.take().filter(|x| x.hasta > reloj);
         a.puestos.retain(|k, p| {
             let igual = barra.fila_de(k).is_none_or(|r| r.title == p.viejo);
             igual && p.hasta.is_none_or(|h| h > reloj)
         });
-        cambio |= antes != (a.carteles.len(), a.puestos.len(), a.archivado.is_some());
+        cambio |= antes != (a.carteles.len(), a.puestos.len(), a.hecho.is_some());
         let vencen = a.carteles.iter().map(|c| c.hasta);
         let vencen = vencen
-            .chain(a.archivado.iter().map(|x| x.hasta))
+            .chain(a.hecho.iter().map(|x| x.hasta))
             .chain(a.puestos.values().filter_map(|p| p.hasta))
             .map(|h| h - reloj)
             .chain(espera);
@@ -1515,6 +1602,11 @@ pub fn tecla(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> Option<bool> {
         }
     }
     if s.atajo_de_hilo(ev, tx) {
+        return Some(true);
+    }
+    // En un campo donde se escribió, ⌘Z es del campo.
+    if ev.key == Key::Command('z') && !ev.mods.shift && s.acciones.hecho.is_some() {
+        s.deshacer(tx);
         return Some(true);
     }
     if en.as_deref() != Some(barra::LISTA) {

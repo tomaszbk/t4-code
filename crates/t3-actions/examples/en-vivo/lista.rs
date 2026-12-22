@@ -28,10 +28,6 @@ pub fn run(t: &mut Stage) -> Outcome {
             .collect::<Vec<_>>()
             .join(", ")
     );
-    t.check(
-        "se puede pausar",
-        snooze::can_snooze(&shell(t)?, false, now()),
-    );
     let until = snooze::pick(&menu[0], now()).ok_or("ya pasó")?;
     t.server.snooze(&thread, until)?;
     t.check("pausar", millis(&*row(t)?, "snoozedUntil") == until);

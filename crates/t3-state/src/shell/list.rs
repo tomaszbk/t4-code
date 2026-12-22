@@ -135,6 +135,7 @@ fn row(source: &Source<'_>, view: &View<'_>, section: Section, now: i64) -> Row 
         }),
         working_since: view.working_since(status),
         snoozed_until: shell.snoozed_until,
+        unsettled_at: shell.unsettled_at,
         pinned: shell.pinned_at.is_some(),
         can: view.can(now),
         retitling: shell.retitling,

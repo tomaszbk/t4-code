@@ -140,27 +140,34 @@ pub fn asks(t: &mut Stage) -> Outcome {
         &script(&[&format!("mcp delegate_task {child}"), "espera 6000"]),
     )?;
     let found = wait_for("que el hijo pida", || {
-        Ok(t.server
-            .child_requests(&parent)?
-            .into_iter()
-            .find(|c| !c.requests.approvals.is_empty()))
+        let shell = t.server.shell()?;
+        let rows = shell["threads"].as_array().into_iter().flatten();
+        let child = rows
+            .filter(|row| row["lineage"]["parentThreadId"] == *parent)
+            .find(|row| !row["pendingRuntimeRequest"].is_null());
+        child
+            .map(|row| {
+                let thread = row["id"].as_str().unwrap_or_default().to_owned();
+                let requests = Requests::read(&t.server.thread(&thread)?);
+                Ok((thread, row["title"] == "Hijo", requests))
+            })
+            .transpose()
     })?;
+    let (child, named, requests) = found;
     t.check(
         "pedido de un subagente",
-        found.title == "Hijo" && found.requests.approvals[0].detail.contains("cosa-del-hijo"),
+        named && requests.approvals[0].detail.contains("cosa-del-hijo"),
     );
-    t.server.decide(
-        &found.thread,
-        &found.requests.approvals[0],
-        Decision::Accept,
-        None,
-    )?;
-    t.wait("que el hijo siga", &found.thread, |p| {
+    t.server
+        .decide(&child, &requests.approvals[0], Decision::Accept, None)?;
+    t.wait("que el hijo siga", &child, |p| {
         heard(p).contains("hijo-listo")
     })?;
     t.check(
         "contestarle al subagente",
-        t.server.child_requests(&parent)?.is_empty(),
+        Requests::read(&t.server.thread(&child)?)
+            .approvals
+            .is_empty(),
     );
     Ok(())
 }

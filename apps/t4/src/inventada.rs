@@ -29,6 +29,7 @@ fn fila(entorno: &str, n: usize, titulo: &str, seccion: Section, ahora: i64) -> 
         at: Some(ahora - n as i64 * 7 * MIN),
         working_since: None,
         snoozed_until: None,
+        unsettled_at: None,
         pinned: seccion == Section::Pinned,
         can: Can {
             snooze: true,

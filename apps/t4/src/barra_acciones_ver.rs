@@ -725,26 +725,26 @@ pub fn flotantes(s: &App) -> Vec<El> {
         .collect()
 }
 
-/// "Archived, Undo", al lado de Devices (`SidebarThreadUndoNotice`).
+/// "Settled, Undo", al lado de Devices (`SidebarThreadUndoNotice`).
 pub fn deshacer(s: &App, t: &Tema) -> Option<El> {
     let c = &t.c;
-    s.acciones.se_puede_deshacer().then(|| {
+    s.acciones.se_puede_deshacer().map(|que| {
         row()
-            .key("archivado")
+            .key("hecho")
             .role("status")
-            .label("Archived 1 thread")
+            .label(format!("{} 1 thread", que.dice()))
             .grow(1.0)
             .gap(4.0)
             .pl(8.0)
             .center_y()
-            .child(chico("Archived,", 400.0).color(c.sidebar_muted))
+            .child(chico(format!("{},", que.dice()), 400.0).color(c.sidebar_muted))
             .child(
-                el().key("archivado-deshacer")
+                el().key("hecho-deshacer")
                     .role("button")
                     .label("Undo")
                     .cursor(Cursor::Pointer)
                     .hover_group_pointer()
-                    .on_press(|s: &mut App, tx: &mut Tx| s.deshacer_archivado(tx))
+                    .on_press(|s: &mut App, tx: &mut Tx| s.deshacer(tx))
                     .child(
                         chico("Undo", 500.0)
                             .color(c.sidebar_foreground)

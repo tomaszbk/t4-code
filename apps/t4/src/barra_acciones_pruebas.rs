@@ -11,8 +11,8 @@ use t3_state::sidebar::{Can, Row, Section, ThreadKey};
 use crate::app::App;
 use crate::barra::{self, LISTA};
 use crate::barra_acciones::{
-    Accion, CANTIDAD, Copia, HORA, Hace, Que, Quien, RENOMBRAR, Renglon, enlace_de, menu_de_copias,
-    menu_de_fila, menu_de_pausa, menu_de_titulo,
+    Accion, CANTIDAD, Copia, Deshacer, HORA, Hace, Que, Quien, RENOMBRAR, Renglon, enlace_de,
+    menu_de_copias, menu_de_fila, menu_de_pausa, menu_de_titulo,
 };
 use crate::barra_acciones_ver::clave_renglon;
 use crate::inventada;
@@ -696,15 +696,69 @@ fn lo_archivado_se_puede_deshacer_un_rato() {
     rt.update(|s, _| s.hacer_con(&k, Accion::Archivar));
     contestar(&mut rt, Ok(()));
     assert_eq!(rt.state().activo, None);
-    clic(&mut rt, "archivado-deshacer");
-    assert_eq!(pedidas(&rt), [Accion::Desarchivar]);
+    clic(&mut rt, "hecho-deshacer");
+    assert_eq!(pedidas(&rt), [Accion::Deshacer(Deshacer::Archivar)]);
     assert_eq!(rt.state().activo.as_ref(), Some(&k));
     contestar(&mut rt, Ok(()));
     rt.update(|s, _| s.hacer_con(&k, Accion::Archivar));
     contestar(&mut rt, Ok(()));
-    assert!(hay(&rt, "archivado-deshacer"));
+    assert!(hay(&rt, "hecho-deshacer"));
     cuadros(&mut rt, 60 * 6);
-    assert!(!hay(&rt, "archivado-deshacer"));
+    assert!(!hay(&rt, "hecho-deshacer"));
+}
+
+#[test]
+fn cerrar_posponer_y_desfijar_se_deshacen_volviendo_a_como_estaba() {
+    let mut rt = con_lista();
+    let fijado = {
+        let mut r = rt.state().barra.filas.iter().filter_map(barra::Fila::hilo);
+        r.find(|r| r.pinned).unwrap().key.clone()
+    };
+    let cmd = Mods {
+        cmd: true,
+        ..Mods::default()
+    };
+    let hecho = |rt: &mut Banco, k: &ThreadKey, a: Accion| {
+        rt.update(|s, _| s.hacer_con(k, a));
+        contestar(rt, Ok(()));
+        assert!(hay(rt, "hecho-deshacer"));
+    };
+    let cerrar = Deshacer::Cerrar {
+        reabierto: None,
+        fijado: true,
+        pausa: None,
+    };
+    let desfijar = Deshacer::Desfijar { pausa: None };
+    let posponer = Deshacer::Posponer { pausa: None };
+    for (accion, vuelta) in [
+        (Accion::Cerrar, cerrar),
+        (Accion::Desfijar, desfijar),
+        (Accion::Posponer(1), posponer),
+    ] {
+        hecho(&mut rt, &fijado, accion);
+        assert_eq!(rt.state().acciones.se_puede_deshacer(), Some(vuelta));
+        tecla_con(&mut rt, Key::Command('z'), cmd);
+        assert_eq!(pedidas(&rt), [Accion::Deshacer(vuelta)]);
+        assert!(!hay(&rt, "hecho-deshacer"));
+        contestar(&mut rt, Ok(()));
+        // Deshacer no se deshace.
+        assert!(!hay(&rt, "hecho-deshacer"));
+    }
+
+    // Lo que se haga después con ese hilo gana; con otro, no lo toca.
+    let otro = de(&rt, "Notes");
+    hecho(&mut rt, &fijado, Accion::Cerrar);
+    rt.update(|s, _| s.hacer_con(&otro, Accion::Fijar));
+    contestar(&mut rt, Ok(()));
+    assert!(hay(&rt, "hecho-deshacer"));
+    rt.update(|s, _| s.hacer_con(&fijado, Accion::Reabrir));
+    cuadros(&mut rt, 2);
+    assert!(!hay(&rt, "hecho-deshacer"));
+    // Si no salió, no hay nada que deshacer.
+    contestar(&mut rt, Ok(()));
+    rt.update(|s, _| s.hacer_con(&otro, Accion::Cerrar));
+    contestar(&mut rt, Err("no"));
+    assert!(!hay(&rt, "hecho-deshacer"));
 }
 
 fn abrir_medida(rt: &mut Banco, k: &ThreadKey) {
@@ -938,6 +992,25 @@ mod en_vivo {
         hasta(&mut rt, &k, "pausado", |r| r.section == Section::Snoozed);
         del_boton(&mut rt, &k, "despertar");
         hasta(&mut rt, &k, "despierto", |r| r.section == Section::Active);
+        // Fijado y cerrado: deshacer lo deja fijado. Y sin fijar, vuelve a estarlo.
+        del_menu(&mut rt, &k, &["Pin"]);
+        hasta(&mut rt, &k, "fijado otra vez", |r| r.pinned);
+        for (accion, dice) in [(Accion::Cerrar, "Settled"), (Accion::Desfijar, "Unpinned")] {
+            rt.update(|s, _| s.hacer_con(&k, accion));
+            esperar(&mut rt, dice, |rt| hay(rt, "hecho-deshacer"));
+            hasta(&mut rt, &k, dice, |r| !r.pinned);
+            clic(&mut rt, "hecho-deshacer");
+            hasta(&mut rt, &k, "de vuelta fijado", |r| {
+                r.section == Section::Pinned
+            });
+        }
+        del_boton(&mut rt, &k, "soltar");
+        hasta(&mut rt, &k, "sin fijar otra vez", |r| !r.pinned);
+        rt.update(|s, _| s.hacer_con(&k, Accion::Posponer(s.ahora_ms() + 3_600_000)));
+        hasta(&mut rt, &k, "pausado", |r| r.section == Section::Snoozed);
+        esperar(&mut rt, "deshacer la pausa", |rt| hay(rt, "hecho-deshacer"));
+        clic(&mut rt, "hecho-deshacer");
+        hasta(&mut rt, &k, "sin pausa", |r| r.section == Section::Active);
         del_boton(&mut rt, &k, "cerrar");
         hasta(&mut rt, &k, "cerrado", |r| r.section == Section::Settled);
         del_menu(&mut rt, &k, &["Un-settle"]);
@@ -953,9 +1026,9 @@ mod en_vivo {
         assert_eq!(rt.state().acciones.titulo_puesto(&k), None);
         del_menu(&mut rt, &k, &["Archive"]);
         esperar(&mut rt, "que se archive", |rt| {
-            rt.state().barra.fila_de(&k).is_none() && hay(rt, "archivado-deshacer")
+            rt.state().barra.fila_de(&k).is_none() && hay(rt, "hecho-deshacer")
         });
-        clic(&mut rt, "archivado-deshacer");
+        clic(&mut rt, "hecho-deshacer");
         hasta(&mut rt, &k, "de vuelta", |_| true);
         assert_eq!(rt.state().activo.as_ref().filter(|a| **a == k), None);
     }

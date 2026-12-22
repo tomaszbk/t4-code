@@ -6,7 +6,7 @@ use std::sync::mpsc::channel;
 use std::thread::{sleep, spawn};
 use std::time::{Duration, Instant};
 
-const PRUEBA: &str = include_str!("../../../../probes/t4-browser/pagina/index.html");
+const PRUEBA: &str = include_str!("pagina.html");
 const PAGINAS: &str = include_str!("paginas.html");
 
 /// Sirve las páginas de prueba en un puerto libre y devuelve su dirección.

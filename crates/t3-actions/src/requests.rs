@@ -12,9 +12,9 @@
 use std::collections::HashMap;
 
 use serde_json::{Map, Value, json};
+use t3_state::Effect;
 use t3_state::projection::{Projection, Record};
 use t3_state::record::{flag, id, str_of, text};
-use t3_state::{Effect, record};
 
 use crate::attachments::{Attachment, limit_error};
 use crate::devices::Access;
@@ -509,51 +509,7 @@ impl SecretRequest {
     }
 }
 
-/// Los subagentes de `thread`, directos o no, que esperan algo. `threads` son las filas que manda el
-/// servidor.
-pub fn asking_children<'a>(threads: &'a [Value], thread: &str) -> Vec<&'a Value> {
-    let parent = |row: &'a Value| {
-        let lineage = &row["lineage"];
-        (str_of(lineage, "relationshipToParent") == "subagent")
-            .then(|| text(lineage, "parentThreadId"))
-            .flatten()
-    };
-    let find = |wanted: &str| threads.iter().find(|row| id(row) == wanted);
-    threads
-        .iter()
-        .filter(|row| !record::is_nil(row, "pendingRuntimeRequest"))
-        .filter(|row| {
-            let mut above = parent(row);
-            // El tope corta un ciclo, que no debería existir.
-            for _ in 0..32 {
-                match above {
-                    Some(found) if found == thread => return true,
-                    Some(found) => above = find(found).and_then(parent),
-                    None => return false,
-                }
-            }
-            false
-        })
-        .collect()
-}
-
 impl Server {
-    /// Lo que esperan los subagentes de un hilo. Lee la lista y cada hilo que pide algo.
-    pub fn child_requests(&self, thread: &str) -> Result<Vec<ChildRequests>, Failure> {
-        let shell = self.shell()?;
-        let threads = shell["threads"].as_array().map_or(&[][..], Vec::as_slice);
-        asking_children(threads, thread)
-            .into_iter()
-            .map(|row| {
-                Ok(ChildRequests {
-                    thread: id(row).into(),
-                    title: owned(row, "title"),
-                    requests: Requests::read(&self.thread(id(row))?),
-                })
-            })
-            .collect()
-    }
-
     fn respond(&self, thread: &str, request: &str, mut payload: Value) -> Result<Receipt, Failure> {
         payload["threadId"] = thread.into();
         payload["requestId"] = request.into();
@@ -880,27 +836,5 @@ mod tests {
             many.answer(&["a", "b", ""]),
             Some(json!({ "type": "save", "values": { "mail": "a", "clave": "b" } }))
         );
-    }
-
-    #[test]
-    fn subagentes_que_esperan() {
-        let row = |id: &str, parent: Option<&str>, asks: bool| {
-            json!({ "id": id, "pendingRuntimeRequest": asks.then_some(json!({ "kind": "command" })),
-                "lineage": { "parentThreadId": parent,
-                    "relationshipToParent": parent.map(|_| "subagent") } })
-        };
-        let threads = [
-            row("padre", None, true),
-            row("hijo", Some("padre"), true),
-            row("nieto", Some("hijo"), true),
-            row("callado", Some("padre"), false),
-            row("ajeno", Some("otro"), true),
-            row("ciclo", Some("ciclo"), true),
-        ];
-        let found: Vec<_> = asking_children(&threads, "padre")
-            .into_iter()
-            .map(id)
-            .collect();
-        assert_eq!(found, ["hijo", "nieto"]);
     }
 }

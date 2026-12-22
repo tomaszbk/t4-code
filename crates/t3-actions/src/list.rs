@@ -5,11 +5,11 @@
 
 use serde_json::Value;
 use t3_state::record::{is_nil, millis, str_of};
+use t3_state::shell::time::iso;
 
 use crate::failure::Failure;
 use crate::selection::Selection;
 use crate::server::{Receipt, Server, typed};
-use crate::snooze::iso;
 
 impl Server {
     /// Un comando que se comprueba mirando los campos del hilo.
@@ -46,6 +46,16 @@ impl Server {
     pub fn unsettle(&self, thread: &str) -> Result<Receipt, Failure> {
         self.by_user(thread, "thread.unsettle", |t| {
             str_of(t, "settledOverride") == "active"
+        })
+    }
+
+    /// Deshace [`Server::settle`]: vuelve al lugar que tenía, no arriba de todo.
+    pub fn undo_settle(&self, thread: &str, unsettled_at: Option<i64>) -> Result<Receipt, Failure> {
+        let mut payload = typed("thread.unsettle");
+        payload["reason"] = "user".into();
+        payload["restoreUnsettledAt"] = unsettled_at.map(iso).into();
+        self.on_row(thread, payload, |t| {
+            str_of(t, "settledOverride") != "settled"
         })
     }
 

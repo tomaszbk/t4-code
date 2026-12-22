@@ -452,6 +452,7 @@ pub fn atajos(envio: Envio) -> Vec<Grupo> {
                 ("Pin or unpin thread", "⇧ ⌘ P"),
                 ("Settle or reopen thread", "⇧ ⌘ S"),
                 ("Rename thread", "F2"),
+                ("Undo settle, snooze, unpin or archive", "⌘ Z"),
             ],
         ),
         ("Chat", chat),

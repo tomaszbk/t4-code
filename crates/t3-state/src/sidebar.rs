@@ -98,6 +98,8 @@ pub struct Row {
     /// Desde cuándo trabaja, o desde cuándo espera si el estado es `Waiting`.
     pub working_since: Option<i64>,
     pub snoozed_until: Option<i64>,
+    /// Cuándo se lo reabrió la última vez: decide su lugar entre los activos.
+    pub unsettled_at: Option<i64>,
     /// Fijado, aunque esté pausado o cerrado y se muestre en otra sección.
     pub pinned: bool,
     pub can: Can,

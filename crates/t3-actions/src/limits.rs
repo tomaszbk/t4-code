@@ -1083,7 +1083,7 @@ mod tests {
     const NOW: i64 = 1_798_000_000_000;
 
     fn when(ms: i64) -> String {
-        crate::snooze::iso(NOW + ms)
+        t3_state::shell::time::iso(NOW + ms)
     }
 
     fn cap(id: &str, kind: &str, used: f64, resets: i64, length: i64) -> Value {

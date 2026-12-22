@@ -8,13 +8,11 @@ use jiff::civil::{Date, DateTime, Time, Weekday};
 use jiff::tz::{AmbiguousOffset, TimeZone};
 use jiff::{Span, Timestamp, Zoned};
 use serde_json::{Value, json};
-use t3_state::record::{is_nil, millis, str_of};
+use t3_state::record::str_of;
 
 /// `9999-12-31T23:59:59Z`: hasta que se lo despierte a mano.
 pub const INDEFINITE: i64 = 253_402_300_799_000;
 const MINUTE: i64 = 60_000;
-/// Un mensaje recién mandado puede tardar en tomar su turno.
-const START_GRACE: i64 = 2 * MINUTE;
 
 /// Una fila del menú de pausar.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,43 +81,6 @@ pub fn left(until: i64, now: i64) -> String {
         60..1440 => format!("{}h", (minutes + 59) / 60),
         _ => format!("{}d", (minutes + 1439) / 1440),
     }
-}
-
-/// Si se puede pausar un hilo de la lista (la fila tal como la manda el servidor): no, si espera una
-/// respuesta que no sea una pregunta, ni si está por arrancar. `subagent_asks`: algún subagente suyo
-/// espera al usuario ([`crate::requests::asking_children`]).
-pub fn can_snooze(shell: &Value, subagent_asks: bool, now: i64) -> bool {
-    let request = &shell["pendingRuntimeRequest"];
-    let asking = !request.is_null() && str_of(request, "kind") != "user_input";
-    let guest = shell["pendingGuestMessageCount"].as_i64().unwrap_or(0) > 0;
-    !(asking || subagent_asks || guest || is_starting(shell, now))
-}
-
-/// `hasQueuedTurnStart`.
-fn is_starting(shell: &Value, now: i64) -> bool {
-    if matches!(str_of(shell, "status"), "preparing" | "queued" | "starting") {
-        return true;
-    }
-    let message = millis(shell, "latestUserMessageAt");
-    message != 0
-        && (now - message).abs() <= START_GRACE
-        && [
-            "latestRunRequestedAt",
-            "latestRunStartedAt",
-            "latestRunCompletedAt",
-        ]
-        .iter()
-        .all(|field| is_nil(shell, field) || millis(shell, field) < message)
-}
-
-/// `2026-06-30T12:00:00.000Z`, como las escribe T3.
-pub(crate) fn iso(ms: i64) -> String {
-    if ms >= INDEFINITE {
-        // Pasa el límite de la biblioteca de fechas.
-        return "9999-12-31T23:59:59.000Z".into();
-    }
-    let at = Timestamp::from_millisecond(ms).unwrap_or(Timestamp::UNIX_EPOCH);
-    format!("{at:.3}")
 }
 
 fn zoned(ms: i64, zone: TimeZone) -> Zoned {
@@ -394,8 +355,6 @@ mod tests {
         for bad in ["", "0", "-1", "mucho", "inf", "NaN", "1e300"] {
             assert_eq!(after(bad, Unit::Minutes, ms), None, "{bad}");
         }
-        assert_eq!(iso(ms), "2026-06-17T10:00:00.000Z");
-        assert_eq!(iso(INDEFINITE), "9999-12-31T23:59:59.000Z");
     }
 
     #[test]
@@ -407,31 +366,5 @@ mod tests {
         assert_eq!(left(now + 59 * MINUTE, now), "59m");
         assert_eq!(left(now + 61 * MINUTE, now), "2h");
         assert_eq!(left(now + 1441 * MINUTE, now), "2d");
-    }
-
-    #[test]
-    fn cuando_se_puede() {
-        let now = millis(&json!({ "t": "2026-06-17T10:00:00Z" }), "t");
-        let can = |shell: Value| can_snooze(&shell, false, now);
-        assert!(can(
-            json!({ "status": "running", "pendingRuntimeRequest": null })
-        ));
-        assert!(can(
-            json!({ "pendingRuntimeRequest": { "kind": "user_input" } })
-        ));
-        assert!(!can(
-            json!({ "pendingRuntimeRequest": { "kind": "command" } })
-        ));
-        assert!(!can(json!({ "status": "starting" })));
-        assert!(!can(json!({ "pendingGuestMessageCount": 1 })));
-        assert!(!can_snooze(&json!({}), true, now));
-        let fresh = "2026-06-17T09:59:00Z";
-        assert!(!can(json!({ "latestUserMessageAt": fresh })));
-        assert!(can(
-            json!({ "latestUserMessageAt": fresh, "latestRunRequestedAt": fresh })
-        ));
-        assert!(can(
-            json!({ "latestUserMessageAt": "2026-06-17T09:00:00Z" })
-        ));
     }
 }

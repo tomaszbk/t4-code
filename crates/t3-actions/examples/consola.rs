@@ -286,12 +286,6 @@ impl Console<'_> {
                 println!("{}", str_of(&p.thread, "title"));
                 println!("{:#?}", Turn::read(&p));
                 println!("{:#?}", Requests::read(&p));
-                for child in server.child_requests(self.arg(0)?)? {
-                    println!(
-                        "subagente {} ({}): {:#?}",
-                        child.thread, child.title, child.requests
-                    );
-                }
             }
         }
         Ok(())
