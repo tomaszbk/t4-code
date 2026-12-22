@@ -10,7 +10,7 @@ use t3_state::record::{flag, str_of, text};
 
 use crate::Failure;
 use crate::feed::{Feed, Source};
-use crate::limits::{Hub, Limits};
+use crate::limits::Limits;
 use crate::server::Server;
 
 /// Qué puede hacer el agente sin preguntar.
@@ -204,8 +204,6 @@ pub struct Config {
     pub editors: Vec<String>,
     /// Sabe decir qué hilos dependen de otro y cuáles usan una copia de trabajo.
     pub knows_families: bool,
-    /// Repartidores de cuentas conectados.
-    pub hubs: Vec<Hub>,
 }
 
 fn list<'a>(value: &'a Value, field: &str) -> impl Iterator<Item = &'a Value> {
@@ -448,9 +446,6 @@ impl Config {
             settings: Arc::new(value["settings"].clone()),
             editors: strings(value, "availableEditors"),
             knows_families: flag(value, "shellThreadFamilies"),
-            hubs: list(value, "usageLimitSources")
-                .filter_map(Hub::read)
-                .collect(),
         }
     }
 
@@ -469,12 +464,7 @@ fn apply(raw: &mut Value, event: &Value) -> bool {
     let payload = &event["payload"];
     match str_of(event, "type") {
         "snapshot" => {
-            // Los límites de otros lados llegan aparte: al reconectar siguen los de antes.
-            let hubs = raw["usageLimitSources"].take();
             *raw = event["config"].clone();
-            if !hubs.is_null() && raw["usageLimitSources"].is_null() {
-                raw["usageLimitSources"] = hubs;
-            }
             true
         }
         // Los demás llegan después de un estado completo.
@@ -509,10 +499,6 @@ fn apply(raw: &mut Value, event: &Value) -> bool {
             raw["settings"] = payload["settings"].clone();
             true
         }
-        "usageLimitSourcesUpdated" => {
-            raw["usageLimitSources"] = payload["sources"].clone();
-            true
-        }
         _ => false,
     }
 }
@@ -529,7 +515,7 @@ impl Server {
         let source = Source {
             method: "subscribeServerConfig",
             // De lo optativo, solo los límites de otros lados: lo demás llega siempre completo.
-            input: json!({ "omitKeybindings": true, "usageLimitSources": true }),
+            input: json!({ "omitKeybindings": true }),
             apply,
             read: Config::read,
         };

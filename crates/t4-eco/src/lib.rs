@@ -44,6 +44,8 @@ pub struct Rights {
     pub folders: Vec<Folder>,
     /// Los agentes que puede usar: `codex`, `claude`, `agy`.
     pub agents: Vec<String>,
+    /// Algo de esto se permitió una sola vez: dura hasta que se desconecte.
+    pub once: bool,
 }
 
 impl Rights {
@@ -75,6 +77,13 @@ pub struct Look {
     /// Está prendido: las otras pueden llegar a esta.
     pub on: bool,
     pub computers: Vec<Computer>,
+}
+
+/// Los pedidos que esperan, y lo que se permitió una sola vez y sigue en uso: la clave y qué.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Now {
+    pub asks: Vec<Ask>,
+    once: Vec<(String, read::Once)>,
 }
 
 /// Cómo está otra.
@@ -213,16 +222,26 @@ impl Eco {
                 keys.insert(alias.to_owned(), key);
             }
         }
+        let now = self.now();
+        let once = now.as_ref().map_or(&[][..], |n| &n.once);
         Ok(Look {
-            on: self.asks().is_some(),
-            computers: read::computers(&hosts, &keys, &access, &known),
+            on: now.is_some(),
+            computers: read::computers(&hosts, &keys, &access, &known, once),
         })
     }
 
-    /// Los pedidos que esperan. `None`: Eco no está prendido. Es barato: no arranca ningún programa.
+    /// Lo que cambia solo. `None`: Eco no está prendido. Es barato: no arranca ningún programa.
+    pub fn now(&self) -> Option<Now> {
+        let text = run::control(&self.home.join("control"), "status").ok()?;
+        Some(Now {
+            asks: read::asks(&text),
+            once: read::once(&text),
+        })
+    }
+
+    /// Los pedidos que esperan.
     pub fn asks(&self) -> Option<Vec<Ask>> {
-        let text = run::control(&self.home.join("control"), "pending").ok()?;
-        Some(read::asks(&text))
+        Some(self.now()?.asks)
     }
 
     pub fn answer(&self, ask: &Ask, how: Answer) -> Result<(), String> {
@@ -257,26 +276,39 @@ impl Eco {
         }
     }
 
-    /// Le da el permiso entero a otra en esta, o se lo saca todo.
+    /// Le da el permiso entero a otra en esta, o se lo saca todo, también lo que se le permitió una
+    /// sola vez y los agentes.
     pub fn allow(&self, computer: &Computer, full: bool) -> Result<(), String> {
         let key = computer.key.as_deref().ok_or("Pair this computer again.")?;
         let role = if full { "trusted" } else { "guest" };
         // Cambiar el papel borra también las carpetas.
         self.run(&["access", "set", key, role], LOCAL)?;
-        if !full {
-            self.run(&["access", "view", key, "revoke"], LOCAL)?;
-            let agents = computer.here.as_ref().is_some_and(|r| !r.agents.is_empty());
-            if let Some(alias) = computer.alias.as_deref().filter(|_| agents) {
-                self.run(&["--host", alias, "agents", "revoke"], LOCAL)?;
-            }
+        if full {
+            return Ok(());
         }
-        Ok(())
+        self.run(&["access", "view", key, "revoke"], LOCAL)?;
+        if let Some(alias) = &computer.alias {
+            self.run(&["--host", alias, "agents", "revoke"], LOCAL)?;
+        }
+        // Con Eco cerrado no hay nadie conectado.
+        for end in ["end-once", "end-agents"] {
+            let _ = self.tell(&format!("{end}\t{key}"));
+        }
+        // Eco no saca los agentes de una que ya no se puede nombrar. Decir que sí sería mentir.
+        let access = self.run(&["access", "list"], LOCAL)?;
+        match rows(&access).any(|r| r[0] == "agents" && r.get(1) == Some(&key)) {
+            true => {
+                Err("It can still use your agents. Remove this computer to cut that too.".into())
+            }
+            false => Ok(()),
+        }
     }
 
     /// La olvida en los dos sentidos, de este lado: no puede entrar más, y desde acá no se va.
     pub fn forget(&self, computer: &Computer) -> Result<(), String> {
         if computer.here.is_some() {
-            self.allow(computer, false)?;
+            // Dejar de reconocerla corta todo, también lo que no se haya podido sacar.
+            let _ = self.allow(computer, false);
             let clients = self.home.join("clients");
             let key = computer.key.as_deref().unwrap_or_default();
             self.run(&["trust", "revoke", &clients.to_string_lossy(), key], LOCAL)?;
@@ -314,9 +346,13 @@ impl Eco {
         field(&status, "invite").ok_or_else(|| "Eco did not create a code.".into())
     }
 
-    /// Un código sin usar deja de servir. A quien ya lo usó y espera respuesta, lo rechaza.
-    pub fn cancel_invite(&self) {
-        let _ = self.tell("invite\tcancel");
+    /// Ese código deja de servir, si nadie creó otro después. A quien ya lo usó y espera respuesta,
+    /// lo rechaza.
+    pub fn cancel_invite(&self, code: &str) {
+        let live = self.tell("status").ok().and_then(|s| field(&s, "invite"));
+        if live.as_deref() == Some(code) {
+            let _ = self.tell("invite\tcancel");
+        }
     }
 
     /// Usa el código de otra. Espera a que allá acepten: los números a comparar salen en
@@ -373,6 +409,9 @@ impl Eco {
 
     /// Solo dónde escucha.
     fn t3_port(&self, alias: &str) -> Option<u16> {
+        // Si el Eco de allá se abrió de nuevo, preguntar el camino es lo que rehace la conexión:
+        // sin esto, lo que sigue se queda esperando en la vieja.
+        self.run(&["--host", alias, "--pc", "route"], FAR).ok()?;
         let args = [
             "--host",
             alias,

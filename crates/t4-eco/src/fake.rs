@@ -17,13 +17,12 @@ pub struct Fake {
     pub home: PathBuf,
     /// Donde escucha.
     pub port: u16,
-    server: Child,
+    server: Option<Child>,
 }
 
 impl Drop for Fake {
     fn drop(&mut self) {
-        let _ = self.server.kill();
-        let _ = self.server.wait();
+        self.stop();
         let _ = fs::remove_dir_all(&self.home);
     }
 }
@@ -40,33 +39,53 @@ impl Fake {
         fs::create_dir(&home).unwrap();
         fs::set_permissions(&home, fs::Permissions::from_mode(0o700)).unwrap();
         let h = home.to_str().unwrap();
-        let command = || {
-            let mut c = Command::new(&exe);
-            c.env("HOME", h).env("ECO_HOME", h);
-            c.stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
-            c
-        };
-        let (key, clients) = (format!("{h}/server.key"), format!("{h}/clients"));
-        assert!(command().args(["keygen", &key]).status().unwrap().success());
         let port = UdpSocket::bind("127.0.0.1:0").and_then(|s| s.local_addr());
-        let port = port.unwrap().port();
-        let at = format!("127.0.0.1:{port}");
-        let server = command()
-            .env("ECO_CONTROL_SOCKET", format!("{h}/control"))
-            .args(["serve", &at, &key, &clients, h, "run"])
-            .spawn()
-            .unwrap();
-        let eco = Eco::at(exe, home.clone()).with("HOME", h);
-        let fake = Self {
-            eco,
+        let mut fake = Self {
+            eco: Eco::at(exe, home.clone()).with("HOME", h),
+            port: port.unwrap().port(),
             home,
-            port,
-            server,
+            server: None,
         };
-        until(|| fake.eco.asks());
+        let key = fake.file("server.key");
+        assert!(fake.command(&["keygen", &key]).status().unwrap().success());
+        fake.start();
         Some(fake)
+    }
+
+    fn file(&self, name: &str) -> String {
+        self.home.join(name).to_str().unwrap().into()
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut c = Command::new(self.eco.exe());
+        c.env("HOME", &self.home).env("ECO_HOME", &self.home);
+        c.env("ECO_CONTROL_SOCKET", self.file("control")).args(args);
+        c.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        c
+    }
+
+    pub fn start(&mut self) {
+        let at = format!("127.0.0.1:{}", self.port);
+        let (key, clients) = (self.file("server.key"), self.file("clients"));
+        let args = [
+            "serve",
+            &at,
+            &key,
+            &clients,
+            self.home.to_str().unwrap(),
+            "run",
+        ];
+        self.server = Some(self.command(&args).spawn().unwrap());
+        until(|| self.eco.asks());
+    }
+
+    pub fn stop(&mut self) {
+        if let Some(mut server) = self.server.take() {
+            let _ = server.kill();
+            let _ = server.wait();
+        }
     }
 
     pub fn ask(&self) -> Ask {

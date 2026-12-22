@@ -155,6 +155,7 @@ pub fn que_puede(r: &Rights) -> String {
     }
     match v.is_empty() {
         true => "Nothing yet".into(),
+        false if r.once => v.join(" · ") + ", until it disconnects",
         false => v.join(" · "),
     }
 }
@@ -215,10 +216,10 @@ pub fn esperar(
 fn ronda(eco: &Programa, avisos: &mpsc::Receiver<()>, buzon: &Buzon, avisar: &Waker) {
     let (mut antes, mut mirar) = (None, true);
     loop {
-        let ahora = eco.asks();
+        let ahora = eco.now();
         if mirar || ahora != antes {
             buzon.poner(Llega::Mirada(eco.look()));
-            buzon.poner(Llega::Pedidos(ahora.clone().unwrap_or_default()));
+            buzon.poner(Llega::Pedidos(ahora.clone().unwrap_or_default().asks));
             avisar();
             antes = ahora;
         }
@@ -373,14 +374,16 @@ impl App {
     }
 
     pub fn abrir_app_de_eco(&mut self) {
-        let app = self.eco.programa.as_ref().and_then(|p| p.app());
-        let abierta = app.is_some_and(|a| {
-            let mut c = std::process::Command::new("/usr/bin/open");
-            c.arg(a).status().is_ok_and(|s| s.success())
+        self.con_eco(|e| {
+            let abierta = e.app().is_some_and(|a| {
+                let mut c = std::process::Command::new("/usr/bin/open");
+                c.arg(a).status().is_ok_and(|s| s.success())
+            });
+            Llega::Hecho(match abierta {
+                true => Ok(()),
+                false => Err("Could not open Eco.".into()),
+            })
         });
-        if !abierta {
-            self.fallo_eco("Could not open it.".into());
-        }
     }
 
     fn fallo_eco(&mut self, por: String) {

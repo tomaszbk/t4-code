@@ -183,7 +183,7 @@ fn aca(s: &App, c: &Computer, t: &Tema) -> Option<El> {
                 s.permitir_en_eco(&c, false);
             })
         });
-        let dar = (!puede.full).then(|| {
+        let dar = (!puede.full || puede.once).then(|| {
             boton_texto("eco-permitir", "Allow full access", false, t, |s, _| {
                 s.eco.permitiendo = true;
             })

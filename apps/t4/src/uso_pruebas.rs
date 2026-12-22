@@ -270,8 +270,10 @@ fn en_una_ventana_angosta_entra_todo() {
 
 #[test]
 #[ignore = "necesita un servidor armado con tools/test-server/uso.mjs"]
-fn uso_en_vivo_lee_actualiza_y_canjea() {
+fn uso_en_vivo_lee_y_actualiza() {
     let mut rt = abrir_en(&casa());
+    // En un servidor sin hilos, la configuración se pide recién acá.
+    rt.update(|s, tx| s.abrir_uso(true, tx));
     esperar(&mut rt, "la configuración", |rt| {
         let s = rt.state();
         s.servidores
@@ -279,33 +281,9 @@ fn uso_en_vivo_lee_actualiza_y_canjea() {
             .all(|x| s.conectado(&x.0) && s.comp.config(&x.0).is_some())
     });
     rt.update(|s, tx| {
-        s.abrir_uso(true, tx);
-        s.elegir_metrica(Metrica::Limites, tx);
         s.elegir_periodo(7, tx);
         s.elegir_periodo(30, tx);
     });
-    let cuentas = |rt: &Banco| rt.state().con_lugares(t3_actions::limits::accounts);
-    esperar(&mut rt, "los límites", |rt| cuentas(rt).len() == 3);
-    let con_vale = |rt: &Banco| {
-        let ahora = rt.state().ahora_ms();
-        let todas = cuentas(rt);
-        let mut con = todas
-            .iter()
-            .filter_map(|a| Some((a.key.clone(), a.choices(ahora).into_iter().next()?)));
-        con.next().unwrap()
-    };
-    let (clave, canje) = con_vale(&rt);
-    esperar(&mut rt, "los permisos", |rt| {
-        rt.state().puede_canjear(&canje.redeem.environment)
-    });
-    rt.update(|s, _| {
-        s.uso.canje = Some((clave.clone(), canje));
-        s.responder_canje(true);
-    });
-    esperar(&mut rt, "el canje", |rt| {
-        rt.state().uso.canjes.contains_key(&clave)
-    });
-    assert_eq!(rt.state().uso.canjes[&clave], "Nothing to reset right now.");
     rt.update(|s, tx| s.elegir_metrica(Metrica::Costo, tx));
     esperar(&mut rt, "lo gastado", |rt| {
         let s = rt.state();

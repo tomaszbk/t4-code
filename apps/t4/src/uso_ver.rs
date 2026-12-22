@@ -17,7 +17,7 @@ use crate::app::App;
 use crate::barra::{boton, boton_con};
 use crate::barra_acciones_ver::{sombra_de_menu, superficie, tapa, velo};
 use crate::borrar::confirmacion;
-use crate::color::{Css, hex, oklch};
+use crate::color::{Css, hex};
 use crate::devices_ver::boton_texto;
 use crate::iconos as i;
 use crate::navegador_vista::girando;
@@ -1576,34 +1576,13 @@ fn iniciales(correo: &str) -> String {
     if dos.is_empty() { "?".into() } else { dos }
 }
 
-fn redondel(correo: &str) -> El {
-    let suma = correo
-        .encode_utf16()
-        .fold(0i32, |h, l| h.wrapping_mul(31).wrapping_add(i32::from(l)));
-    let tono = f64::from(suma.unsigned_abs() % 360);
-    row()
-        .size(16.0, 16.0)
-        .radius(8.0)
-        .center()
-        .shrink_by(0.0)
-        .fill(oklch(0.85, 0.08, tono).pintar())
-        .child(
-            text(iniciales(correo))
-                .font(letra(10.0, 10.0, 600.0))
-                .color(oklch(0.35, 0.1, tono).pintar()),
-        )
-}
-
 fn nombre_de(a: &Account, t: &Tema) -> El {
-    match (&a.name, &a.email) {
-        (None, Some(correo)) => redondel(correo),
-        _ => text(a.title().to_owned())
-            .font(xs(500.0))
-            .color(t.c.foreground)
-            .truncate()
-            .shrink()
-            .min_w(0.0),
-    }
+    text(a.title().to_owned())
+        .font(xs(500.0))
+        .color(t.c.foreground)
+        .truncate()
+        .shrink()
+        .min_w(0.0)
 }
 
 fn clave_de_cuenta(a: &Account, cap: &PoolCap) -> String {
@@ -2208,15 +2187,8 @@ fn detalle(s: &App, t: &Tema) -> Option<El> {
                     .color(c.muted_foreground),
             )
     });
-    let dibujo = match (&a.redeem, &a.email) {
-        (None, Some(correo)) => redondel(correo),
-        _ => marca(a.agent, 16.0, t),
-    };
-    let donde = match (a.places.is_empty(), &a.via) {
-        (false, _) => Some(fila("Signed in", a.places.join(", "))),
-        (true, Some(via)) => Some(fila("Via", via.clone())),
-        _ => None,
-    };
+    let dibujo = marca(a.agent, 16.0, t);
+    let donde = Some(fila("Signed in", a.places.join(", ")));
     let quien = a
         .plan
         .clone()

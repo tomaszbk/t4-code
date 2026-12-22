@@ -16,7 +16,7 @@ exec 3<&-; wait "$p"; kill "$c" 2>/dev/null"#;
 
 const TICK: Duration = Duration::from_millis(200);
 /// Cuánto se aguanta sin respuesta antes de armarlo de nuevo: T3 pudo cambiar de puerto.
-const STUCK: Duration = Duration::from_secs(20);
+const STUCK: Duration = Duration::from_secs(8);
 
 /// Fuera de los que el sistema reparte solo (desde 49152): así nadie se queda con él mientras el
 /// túnel se rearma, que tiene que volver en el mismo.
@@ -149,7 +149,7 @@ impl State {
                 return;
             }
             now.child = c.spawn().ok();
-            now.silent = None;
+            now.silent = now.silent.map(|_| Instant::now());
         }
         loop {
             {

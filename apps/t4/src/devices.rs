@@ -100,7 +100,8 @@ pub struct Invitacion {
 impl Drop for Invitacion {
     fn drop(&mut self) {
         if let Some(eco) = self.eco.take() {
-            std::thread::spawn(move || eco.cancel_invite());
+            let codigo = std::mem::take(&mut self.codigo);
+            std::thread::spawn(move || eco.cancel_invite(&codigo));
         }
     }
 }

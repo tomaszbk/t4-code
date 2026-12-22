@@ -17,12 +17,34 @@ fn agents(list: &str) -> Vec<String> {
     all.map(str::to_owned).collect()
 }
 
+/// Lo que se permite una sola vez.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Once {
+    Full,
+    Watch,
+    Folder(String),
+    Agents(Vec<String>),
+}
+
+/// Las líneas `once` y `agents-once` de `status`.
+pub fn once(text: &str) -> Vec<(String, Once)> {
+    let one = |row: Vec<&str>| match row[..] {
+        ["once", key, FULL, ..] => Some((key.to_owned(), Once::Full)),
+        ["once", key, WATCH, ..] => Some((key.to_owned(), Once::Watch)),
+        ["once", key, name, ..] => Some((key.to_owned(), Once::Folder(name.to_owned()))),
+        ["agents-once", key, _, who, ..] => Some((key.to_owned(), Once::Agents(agents(who)))),
+        _ => None,
+    };
+    rows(text).filter_map(one).collect()
+}
+
 /// `known` son los que se vincularon con esta; `access`, lo que se le permite a cada uno.
 pub fn computers(
     hosts: &str,
     keys: &HashMap<String, String>,
     access: &str,
     known: &str,
+    once: &[(String, Once)],
 ) -> Vec<Computer> {
     let mut here: HashMap<&str, Rights> = HashMap::new();
     let mut labels: HashMap<&str, &str> = HashMap::new();
@@ -50,6 +72,22 @@ pub fn computers(
             ["grant", _, name, what, ..] => rights.folders.push(folder(name, what)),
             ["agents", _, _, _, who, ..] => rights.agents = agents(who),
             _ => {}
+        }
+    }
+    for (key, what) in once {
+        let Some(rights) = here.get_mut(&**key) else {
+            continue;
+        };
+        rights.once = true;
+        match what {
+            Once::Full => (rights.full, rights.watch) = (true, true),
+            Once::Watch => rights.watch = true,
+            // Con qué derechos no lo dice.
+            Once::Folder(name) if !rights.folders.iter().any(|f| f.name == *name) => {
+                rights.folders.push(folder(name, ""));
+            }
+            Once::Folder(_) => {}
+            Once::Agents(who) => rights.agents.clone_from(who),
         }
     }
     let mut all: Vec<Computer> = Vec::new();

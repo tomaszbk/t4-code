@@ -5,10 +5,12 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::thread;
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use super::{Eco, PERSON, read};
+
+const LAST_WORDS: Duration = Duration::from_millis(300);
 
 impl Eco {
     pub(crate) fn command(&self) -> Command {
@@ -100,7 +102,7 @@ impl Said {
 pub struct Asking {
     child: Child,
     said: Said,
-    readers: Vec<thread::JoinHandle<()>>,
+    readers: Vec<JoinHandle<()>>,
 }
 
 impl Asking {
@@ -122,8 +124,11 @@ impl Asking {
             Ok(Some(status)) => status,
             Err(_) => return Some(Err("Eco could not do it.".into())),
         };
-        for reader in self.readers.drain(..) {
-            let _ = reader.join();
+        // Lo que dijo ya está en camino. Pero Eco deja andando un programa que a veces se queda con
+        // estas salidas, y esperar a que se cierren sería esperarlo a él.
+        let from = Instant::now();
+        while from.elapsed() < LAST_WORDS && !self.readers.iter().all(JoinHandle::is_finished) {
+            thread::sleep(Duration::from_millis(1));
         }
         Some(self.said.read(|answer, notes| match status.success() {
             true => Ok(answer.to_owned()),

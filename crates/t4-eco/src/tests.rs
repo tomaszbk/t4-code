@@ -75,7 +75,13 @@ fn un_codigo_cancelado_no_sirve_y_uno_nuevo_reemplaza_al_anterior() {
     let new = a.eco.invite().unwrap();
     assert_ne!(old, new);
     assert!(joining.join(&old, "studio").unwrap().wait().is_err());
-    a.eco.cancel_invite();
+    // Cancelar el que ya se reemplazó no toca al que vale.
+    a.eco.cancel_invite(&old);
+    assert_eq!(
+        field(&a.eco.tell("status").unwrap(), "invite").as_ref(),
+        Some(&new)
+    );
+    a.eco.cancel_invite(&new);
     assert!(joining.join(&new, "studio").unwrap().wait().is_err());
     assert_eq!(a.eco.asks(), Some(vec![]));
 }
@@ -162,7 +168,7 @@ fn lo_que_contesta_eco() {
     let known = "K1\tLinux box\t1\t0\tactive\nK2\tStudio\t1\t0\tactive\nK3\t\t1\t0\tactive\nK4\tOld\t1\t0\trevoked\n";
     let access = "peer\tK1\ttrusted\npeer\tK2\tview\ngrant\tK2\tweb\trwx\t0\npeer\tK4\ttrusted\n\
                   agents\tK2\tpc-1\t/k\tcodex,claude\t\t0\tusage\n";
-    let all = read::computers(hosts, &keys, access, known);
+    let all = read::computers(hosts, &keys, access, known, &[]);
     let names: Vec<_> = all
         .iter()
         .map(|c| (&*c.name, c.alias.is_some(), c.here.is_some()))
@@ -210,6 +216,72 @@ fn lo_que_contesta_eco() {
             ("linux", &agents)
         ]
     );
+}
+
+#[test]
+fn lo_que_se_permite_una_vez_se_ve_y_se_corta() {
+    let (Some(a), Some(b)) = (Fake::new("a"), Fake::new("b")) else {
+        return;
+    };
+    a.pair(&b);
+    let first = t3(&a.home);
+    let mut asking = b.eco.ask_full("studio").unwrap();
+    a.eco.answer(&a.ask(), Answer::Once).unwrap();
+    until(|| asking.done()).unwrap();
+    let here = until(|| only(&a).here.filter(|r| r.full));
+    assert!(here.once);
+    let tunnel = Tunnel::open(&b.eco, &only(&b).key.unwrap()).unwrap();
+    let url = tunnel.url();
+    assert_eq!(until(|| says(&url)), first.to_string());
+    a.eco.allow(&only(&a), false).unwrap();
+    assert!(until(|| only(&a).here.filter(|r| !r.full)).is_empty());
+    until(|| says(&url).is_none().then_some(()));
+    assert!(b.eco.reach("studio").unwrap().rights.is_empty());
+}
+
+#[test]
+fn sacar_el_permiso_saca_tambien_los_agentes() {
+    let (Some(a), Some(b)) = (Fake::new("a"), Fake::new("b")) else {
+        return;
+    };
+    a.pair(&b);
+    // La foto es de antes de que los agentes se permitieran en Eco.
+    let old = only(&a);
+    let alias = old.alias.clone().unwrap();
+    a.eco
+        .run(&["--host", &alias, "agents", "allow", "codex"], LOCAL)
+        .unwrap();
+    assert_eq!(only(&a).here.unwrap().agents, ["codex"]);
+    a.eco.allow(&old, false).unwrap();
+    assert!(only(&a).here.unwrap().is_empty());
+    // Sin nombre, Eco no puede: se dice, y olvidarla sí lo corta.
+    a.eco
+        .run(&["--host", &alias, "agents", "allow", "codex"], LOCAL)
+        .unwrap();
+    a.eco.run(&["host", "remove", &alias], LOCAL).unwrap();
+    let left = only(&a);
+    assert!(left.alias.is_none());
+    assert!(a.eco.allow(&left, false).unwrap_err().contains("Remove"));
+    a.eco.forget(&left).unwrap();
+    assert_eq!(a.eco.look().unwrap().computers, []);
+    until(|| b.eco.reach("studio").err());
+}
+
+#[test]
+fn el_tunel_vuelve_cuando_vuelve_el_eco_de_la_otra() {
+    let (Some(mut a), Some(b)) = (Fake::new("a"), Fake::new("b")) else {
+        return;
+    };
+    a.pair(&b);
+    a.eco.allow(&only(&a), true).unwrap();
+    let port = t3(&a.home).to_string();
+    let tunnel = Tunnel::open(&b.eco, &only(&b).key.unwrap()).unwrap();
+    let url = tunnel.url();
+    assert_eq!(until(|| says(&url)), port);
+    a.stop();
+    a.start();
+    tunnel.give_up_waiting();
+    assert_eq!(until(|| says(&url)), port);
 }
 
 #[test]
