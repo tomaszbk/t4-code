@@ -45,6 +45,10 @@ use crate::uso::{self, Uso};
 use t3_state::shell::family::Asking;
 use t3_state::shells::Shells;
 
+/// Desde acá para abajo, una cosa por vez. La ventana de la Mac no baja de 720.
+const ANGOSTA: f32 = 700.0;
+/// Cuánto se agranda todo en una pantalla angosta: la letra de los mensajes queda en 16.
+const LUPA: f32 = 1.15;
 /// Los hilos que siguen al día aunque no se vean, para volver sin esperar.
 const VIVOS: usize = 4;
 const RELOJ: WakeKey = WakeKey::new(0x7434_0001);
@@ -121,6 +125,12 @@ pub struct App {
     pub alto: Cell<f32>,
     /// Píxeles por punto.
     pub escala: Cell<f32>,
+    /// Cuánto está agrandada la vista.
+    pub lupa: Cell<f32>,
+    /// Lo que tapan los bordes del celular y su teclado.
+    orillas: Cell<[f32; 4]>,
+    /// Hay con qué escribir: en un celular, el teclado está a la vista.
+    pub teclado: Cell<bool>,
     /// El ancho, igual.
     pub ancho: Cell<f32>,
     /// Para las pruebas, que no tienen lista: quién espera algo.
@@ -185,6 +195,9 @@ impl App {
             alto_ventana: Cell::new(None),
             alto: Cell::new(820.0),
             escala: Cell::new(1.0),
+            lupa: Cell::new(1.0),
+            orillas: Cell::default(),
+            teclado: Cell::default(),
             ancho: Cell::new(1280.0),
             #[cfg(test)]
             familia: Vec::new(),
@@ -293,6 +306,7 @@ impl App {
             self.abrir_devices(false, tx);
         }
         self.barra.cursor = Some(barra::clave(key));
+        self.dejar_la_barra();
         tx.focus(barra::LISTA, false);
         if self.activo.as_ref() != Some(key) {
             self.poner_activo(key.clone());
@@ -337,6 +351,7 @@ impl App {
 
     pub fn poner_activo(&mut self, key: ThreadKey) {
         self.mostrar_fila = true;
+        self.dejar_la_barra();
         let id = key.thread.clone();
         match self.hilos.iter().position(|a| a.key == key) {
             Some(i) => {
@@ -427,6 +442,11 @@ impl App {
         m.display()
     }
 
+    /// Recién instalada: todavía no se conectó a ninguna computadora.
+    pub fn sin_equipos(&self) -> bool {
+        self.servidores.is_empty() && self.almacen.is_some()
+    }
+
     /// Qué decir en la barra cuando no hay ninguna fila.
     pub fn sin_filas(&self) -> (&'static str, &'static str) {
         let e = &self.barra.lado.environments;
@@ -485,6 +505,84 @@ impl App {
     pub fn ajustar_ancho(&mut self, ancho: f32) {
         self.barra.ancho = ancho.round().clamp(*ANCHOS.start(), *ANCHOS.end());
         self.guardar = Some(self.reloj + 0.5);
+    }
+
+    /// La pantalla de un celular: entra una sola cosa, y la barra es la primera.
+    pub fn angosta(&self) -> bool {
+        self.ancho.get() < ANGOSTA
+    }
+
+    /// El ancho de algo que flota, sin salirse de la pantalla.
+    pub fn cabe(&self, ancho: f32) -> f32 {
+        ancho.min(self.ancho.get() - 16.0)
+    }
+
+    /// Deja lo que va sobre un velo lejos de los bordes del celular y del teclado.
+    pub fn a_salvo(&self, velo: El) -> El {
+        let [arriba, derecha, abajo, izquierda] = self.orillas.get();
+        velo.pt(arriba).pr(derecha).pb(abajo).pl(izquierda)
+    }
+
+    pub fn a_salvo_de_arriba(&self) -> f32 {
+        self.orillas.get()[0]
+    }
+
+    /// Hacia dónde se abre lo que sale de un renglón de un menú: al costado no hay lugar.
+    pub fn al_lado(&self) -> rune::Side {
+        match self.angosta() {
+            true => rune::Side::Bottom,
+            false => rune::Side::Right,
+        }
+    }
+
+    /// En una pantalla angosta, sin nada elegido, no hay otra cosa para mostrar.
+    pub fn barra_a_la_vista(&self) -> bool {
+        let nada = self.activo.is_none() && !self.devices.abierta;
+        !self.barra.oculta || (self.angosta() && nada)
+    }
+
+    /// Lo que la barra le saca a lo demás.
+    pub fn ancho_barra(&self) -> f32 {
+        match self.barra.oculta || self.angosta() {
+            true => 0.0,
+            false => self.barra.ancho,
+        }
+    }
+
+    /// Se eligió algo: en una pantalla angosta ocupa el lugar de la barra.
+    pub fn dejar_la_barra(&mut self) {
+        self.barra.oculta |= self.angosta();
+    }
+
+    /// El foco vuelve a donde se escribe. En una pantalla angosta no, que levantaría el teclado.
+    pub fn a_escribir(&self, tx: &mut Tx) {
+        if !self.angosta() {
+            tx.focus(compositor::ESCRIBIR, false);
+        }
+    }
+
+    /// Lo mismo con el buscador de algo que recién se abre.
+    pub fn a_buscar(&self, donde: &'static str, tx: &mut Tx) {
+        if !self.angosta() {
+            tx.focus_when_shown(donde, false);
+        }
+    }
+
+    /// Un paso para atrás en una pantalla angosta: el panel, el hilo que lanzó a este, la barra.
+    pub fn atras(&mut self, tx: &mut Tx) {
+        if self.devices.abierta {
+            self.abrir_devices(false, tx);
+            self.mostrar_barra(true, tx);
+        } else if self.panel_abierto() {
+            self.abrir_panel(false, tx);
+        } else if self.cajon_abierto().is_some() {
+            self.alternar_terminal(tx);
+            tx.blur();
+        } else if self.ped.padre.is_some() {
+            self.volver_al_padre(tx);
+        } else {
+            self.mostrar_barra(true, tx);
+        }
     }
 
     pub fn mostrar_barra(&mut self, si: bool, tx: &mut Tx) {
@@ -811,6 +909,11 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             tx.focus(barra::LISTA, false);
             return true;
         }
+        // Lo que manda el botón de atrás de Android.
+        Key::Escape if s.angosta() && !s.barra_a_la_vista() => {
+            s.atras(tx);
+            return true;
+        }
         _ => {}
     }
     // Lo que se teclea no va a un compositor que no se ve.
@@ -835,35 +938,62 @@ pub fn ver(s: &App, cx: &mut Cx<App>) -> El {
         .set(s.tema_elegido().unwrap_or_else(|| cx.system_dark()));
     let t = s.tema();
     cx.help_look(crate::tema::globo(t));
-    s.alto_ventana.set(Some(cx.window_height()));
-    s.alto.set(cx.window_height());
+    let orillas = orillas(s, cx);
+    s.orillas.set(orillas);
+    s.teclado.set(crate::TECLAS || cx.keyboard_inset() > 0.0);
+    let [arriba, derecha, abajo, izquierda] = orillas;
+    let alto = cx.window_height() - arriba - abajo;
+    s.alto_ventana.set(Some(alto));
+    s.alto.set(alto);
     s.escala.set(cx.env().scale);
     s.term.superficie.a11y_active.set(cx.a11y_active());
-    s.ancho.set(cx.window_width());
+    s.ancho.set(cx.window_width() - izquierda - derecha);
+    s.lupa.set(if s.angosta() { LUPA } else { 1.0 });
+    cx.zoom(s.lupa.get());
     let luces = cx.titlebar_inset();
     let mut l = row().key("ventana").w_full().h_full().fill(t.c.background);
-    if !s.barra.oculta {
+    if s.barra_a_la_vista() {
         l = l.child(barra::ver(s, luces));
+        if s.angosta() {
+            return raiz(s, l, orillas, cx);
+        }
     }
     if s.devices.abierta {
         l = l.child(crate::devices_ver::ver(s, luces));
-        return raiz(s, l, cx);
+        return raiz(s, l, orillas, cx);
     }
     let panel = panel::ver(s, cx, luces);
     if panel.is_none() || !s.chat_tapado() {
         l = l.child(crate::chat::ver(s, luces));
     }
     l = l.children(panel);
-    raiz(s, l, cx)
+    raiz(s, l, orillas, cx)
+}
+
+/// La cámara, la barra de gestos y el teclado de un celular. En la Mac no hay nada de eso.
+/// Vienen en puntos de la ventana, sin lo que la vista está agrandada.
+fn orillas(s: &App, cx: &Cx<App>) -> [f32; 4] {
+    let [arriba, derecha, abajo, izquierda] = cx.safe_area();
+    [arriba, derecha, abajo.max(cx.keyboard_inset()), izquierda].map(|o| o / s.lupa.get())
 }
 
 /// La ventana con lo que flota encima.
-fn raiz(s: &App, l: El, cx: &mut Cx<App>) -> El {
+fn raiz(s: &App, l: El, orillas: [f32; 4], cx: &mut Cx<App>) -> El {
     let t = s.tema();
+    let [arriba, derecha, abajo, izquierda] = orillas;
+    let fondo = match s.angosta() && s.barra_a_la_vista() {
+        true => t.barra,
+        false => t.c.background,
+    };
     let todo = el()
         .key("raiz")
         .w_full()
         .h_full()
+        .fill(fondo)
+        .pt(arriba)
+        .pr(derecha)
+        .pb(abajo)
+        .pl(izquierda)
         .child(l)
         .children(panel::flotantes(s))
         .children(crate::adjuntos_ver::soltar(s))

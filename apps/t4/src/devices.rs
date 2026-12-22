@@ -583,7 +583,9 @@ impl App {
             return true;
         }
         let l = self.enlaces.get(entorno);
-        !self.eco.es_de_otra(entorno) && l.is_some_and(|l| es_local(l.session().base()))
+        // T3 no corre en un celular.
+        let puede = !cfg!(target_os = "android") && !self.eco.es_de_otra(entorno);
+        puede && l.is_some_and(|l| es_local(l.session().base()))
     }
 
     pub fn nombre_de_aca(&self) -> String {
@@ -594,6 +596,9 @@ impl App {
 
     pub fn abrir_devices(&mut self, si: bool, tx: &mut Tx) {
         self.devices.abierta = si;
+        if si {
+            self.dejar_la_barra();
+        }
         self.devices.dialogo = None;
         self.devices.sacando = None;
         self.devices.falla = None;
@@ -1005,7 +1010,10 @@ pub fn tecla(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         && s.devices.sacando.take().is_none()
         && s.eco.abierta.take().is_none()
     {
-        s.abrir_devices(false, tx);
+        match s.angosta() {
+            true => s.atras(tx),
+            false => s.abrir_devices(false, tx),
+        }
     }
     true
 }

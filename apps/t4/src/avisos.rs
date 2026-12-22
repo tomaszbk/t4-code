@@ -21,6 +21,7 @@ use t3_state::sidebar::{Status, ThreadKey};
 
 use crate::ajustes::{Avisar, Preferencias};
 use crate::app::App;
+use crate::guardia;
 
 /// Un turno que contesta a algo de fondo puede tener otro pegado: se espera a ver si sigue
 /// (`RELEASED_COMPLETION_GRACE_MS`).
@@ -272,6 +273,44 @@ impl Avisos {
         });
     }
 
+    /// Los que cuidan mientras la app está atrás: `guardia.rs`.
+    pub fn de_guardia() -> Self {
+        Self {
+            ventana: true,
+            sistema: rune_notify::available(),
+            ..Self::default()
+        }
+    }
+
+    /// Lo que haya cambiado, siempre al sistema.
+    pub fn atras(&mut self, todo: Vec<Alerts>, ms: i64, p: &Preferencias) {
+        let mut avisos = self.recibir(todo, ms);
+        avisos.extend(self.vencidos(ms));
+        for a in avisos {
+            let modo = modo(a.clase, p);
+            if modo.avisa() {
+                self.al_sistema(a, modo.suena());
+            }
+        }
+    }
+
+    /// Sigue desde donde quedó la guardia: lo que ya se avisó no se repite.
+    pub fn heredar(&mut self, de: Avisos) {
+        self.entornos = de.entornos;
+        self.pendientes.extend(de.pendientes);
+        for c in de.carteles {
+            self.cartel(c.aviso);
+        }
+    }
+
+    /// Android no deja avisar sin preguntar antes. Se pregunta al mandar algo, que es cuando sirve
+    /// saber que terminó; si ya se contestó, no vuelve a preguntar.
+    pub fn pedir_permiso(&self) {
+        if cfg!(target_os = "android") && self.sistema {
+            rune_notify::request_permission(|_| {});
+        }
+    }
+
     /// Como si se tocara un aviso del sistema.
     #[cfg(test)]
     pub fn tocar(&mut self, key: ThreadKey) {
@@ -352,13 +391,15 @@ impl Avisos {
         self.carteles.drain(..sobran);
     }
 
-    fn al_sistema(&mut self, aviso: Aviso) {
+    fn al_sistema(&mut self, aviso: Aviso, suena: bool) {
         #[cfg(test)]
         self.mandados.push(aviso.clone());
         if self.sistema {
             let id = aviso.id();
             let n = rune_notify::Notification::new(id.as_str(), aviso.titulo)
                 .body(aviso.detalle.as_str())
+                // En la Mac el sonido va aparte; en Android es del aviso.
+                .sound(suena && cfg!(target_os = "android"))
                 .info("server", &*aviso.key.environment)
                 .info("thread", &*aviso.key.thread);
             if rune_notify::post(&n) {
@@ -373,7 +414,7 @@ impl Avisos {
     fn sonar(&mut self, clase: Clase) {
         #[cfg(test)]
         self.sonidos.push(clase);
-        if self.ventana {
+        if self.ventana && !cfg!(target_os = "android") {
             sonar(clase);
         }
     }
@@ -435,6 +476,12 @@ impl App {
 
     /// Cambió la lista de hilos.
     pub fn mirar_avisos(&mut self, todo: Vec<Alerts>) {
+        if let Some(l) = self.lista.as_ref().filter(|_| cfg!(target_os = "android")) {
+            guardia::al_dia(l.watch(), &self.ajustes.pref);
+            if let Some(de) = guardia::terminar() {
+                self.avisos.heredar(de);
+            }
+        }
         let avisos = self.avisos.recibir(todo, self.ahora_ms());
         self.avisos.retirar_vistos();
         self.presentar(avisos);
@@ -453,7 +500,10 @@ impl App {
             match donde(al_frente, mirando, a.clase, &self.ajustes.pref) {
                 Donde::Nada => {}
                 Donde::EnLaApp => self.avisos.cartel(a),
-                Donde::Sistema => self.avisos.al_sistema(a),
+                Donde::Sistema => {
+                    let suena = modo(a.clase, &self.ajustes.pref).suena();
+                    self.avisos.al_sistema(a, suena);
+                }
             }
         }
     }
@@ -562,6 +612,24 @@ mod tests {
     }
 
     use Clase::{Pide, Termino};
+
+    #[test]
+    fn lo_que_aviso_la_guardia_no_se_repite_al_volver() {
+        let ver = |a: Alert| vec![de("e", true, vec![a])];
+        let mut app = Avisos::default();
+        app.recibir(ver(quieto()), 0);
+        // Salió con el hilo trabajando, y terminó afuera.
+        let mut afuera = Avisos::default();
+        afuera.recibir(ver(quieto()), 1);
+        afuera.atras(ver(termino(2)), 2, &Preferencias::default());
+        assert_eq!(afuera.mandados.len(), 1);
+        afuera.atras(ver(termino(2)), 3, &Preferencias::default());
+        assert_eq!(afuera.mandados.len(), 1);
+        app.heredar(afuera);
+        assert!(app.recibir(ver(termino(2)), 4).is_empty());
+        // Lo que no se pudo mostrar en el sistema se ve adentro.
+        assert_eq!(app.carteles.len(), 1);
+    }
 
     // Las seis de `ThreadNotificationCoordinator.logic.test.ts`.
 

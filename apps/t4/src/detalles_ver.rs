@@ -317,7 +317,7 @@ pub fn flotantes(s: &App) -> Vec<El> {
     }
     let tapa = |clave: &'static str| tapa(clave).modal_trap();
     if s.ficha_encima() {
-        let barra = if s.barra.oculta { 0.0 } else { s.barra.ancho };
+        let barra = s.ancho_barra();
         let derecha = s.ancho.get() - barra - s.ancho_chat() + ORILLA;
         v.push(
             tapa("detalles-fondo")

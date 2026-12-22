@@ -383,7 +383,7 @@ impl App {
             p.falla = None;
             p.buscar.replace_text(if ruta { "~/" } else { "" });
             p.cursor = (!ruta).then_some(0);
-            tx.focus_when_shown(ELEGIR, false);
+            self.a_buscar(ELEGIR, tx);
         }
     }
 
@@ -397,7 +397,7 @@ impl App {
 
     pub fn cerrar_paleta(&mut self, tx: &mut Tx) {
         if self.nuevos.paleta.take().is_some() && !self.sin_destino() {
-            tx.focus(ESCRIBIR, false);
+            self.a_escribir(tx);
         }
     }
 
@@ -783,7 +783,9 @@ impl App {
         self.barra.cursor = None;
         self.poner_activo(key);
         self.anotar(tx);
-        tx.focus_when_shown(ESCRIBIR, false);
+        if !self.angosta() {
+            tx.focus_when_shown(ESCRIBIR, false);
+        }
         tx.request_poll();
     }
 

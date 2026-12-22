@@ -125,6 +125,9 @@ fn paginas(s: &App, m: &Medidas, t: &Tema) -> El {
             false => b.hover_fill(pasar),
         }
     };
+    // Los atajos no son para un celular.
+    let paginas = Pagina::TODAS.into_iter();
+    let paginas = paginas.filter(|p| crate::TECLAS || *p != Pagina::Keybindings);
     col()
         .key("ajustes-paginas")
         .role("navigation")
@@ -138,7 +141,7 @@ fn paginas(s: &App, m: &Medidas, t: &Tema) -> El {
         .gap(4.0)
         .fill(fondo)
         .border_sides([0.0, 1.0, 0.0, 0.0], c.border)
-        .children(Pagina::TODAS.map(una))
+        .children(paginas.map(una))
 }
 
 fn encabezado(s: &App, t: &Tema) -> El {
@@ -438,6 +441,8 @@ fn lista(s: &App, t: &Tema) -> Option<El> {
 }
 
 const ANCHO_AVISOS: f32 = 224.0;
+/// Lo que entra en una tarjeta en la pantalla de un celular.
+const ANCHO_ANGOSTO: f32 = 200.0;
 const ANCHO_HORA: f32 = 160.0;
 const ANCHO_ENVIO: f32 = 160.0;
 
@@ -453,7 +458,10 @@ fn general(s: &App, m: &Medidas, t: &Tema) -> Vec<El> {
                 "Thread notifications",
                 p.notification_mode.dice(),
                 Lista::Avisos,
-                ANCHO_AVISOS,
+                match s.angosta() {
+                    true => ANCHO_ANGOSTO,
+                    false => ANCHO_AVISOS,
+                },
                 s,
                 t,
             )),

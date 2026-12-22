@@ -17,13 +17,13 @@ use t3_transcript::Hilo;
 
 use crate::app::App;
 use crate::archivos;
-use crate::barra::{abrir_url, boton, enlaces, insignia};
+use crate::barra::{abrir_url, boton, boton_con, enlaces, insignia};
 use crate::barra_acciones_ver::campo_de_nombre;
 use crate::devices_ver::boton_texto;
 use crate::formato::{hora, una_linea};
 use crate::iconos as i;
 use crate::panel::boton_panel;
-use crate::tema::{Tema, chico, sm};
+use crate::tema::{Tema, chico, sm, xs};
 
 /// Un turno que falló, como en T3: qué pasó, el motivo y la hora.
 fn error_del_proveedor(paso: &Assistant, doce: bool, t: &Tema) -> Option<El> {
@@ -308,7 +308,94 @@ impl TimelineHost for App {
     session_view::delegate_view_state!(vista);
 }
 
+/// Cómo se llama lo que se ve. Sin fila en la barra, la copia del hilo ya lo dice.
+fn titulo_de<'a>(s: &'a App, fila: Option<&'a Row>) -> Option<&'a str> {
+    if s.borrador().is_some() {
+        return Some("New thread");
+    }
+    if let Some(r) = fila {
+        return Some(s.acciones.titulo_puesto(&r.key).unwrap_or(&r.title));
+    }
+    s.abierto()?.proyeccion.as_ref()?.thread["title"].as_str()
+}
+
+pub const ENCABEZADO_ANGOSTO: f32 = 54.0;
+
+/// El de una pantalla angosta, como la app de celular de T3: abajo del título, el proyecto y la
+/// computadora, y a la derecha lo que se abre en lugar del chat.
+fn encabezado_angosto(s: &App, fila: Option<&Row>) -> El {
+    let t = s.tema();
+    let c = &t.c;
+    let grande = |id, dibujo, dice| {
+        boton_con(id, icon(dibujo, 18.0).color(c.foreground), dice, t).size(36.0, 36.0)
+    };
+    let volver = grande("desplegar-barra", &i::ATRAS, "Back")
+        .on_press(|s: &mut App, tx: &mut Tx| s.atras(tx));
+    let padre = s.ped.padre.as_ref();
+    let r = fila.or_else(|| padre.and_then(|(k, _)| s.barra.fila_de(k)).map(|r| &**r));
+    let proyecto = s.borrador().map(|n| n.titulo()).or(r.map(|r| &*r.project));
+    let entornos = &s.barra.lado.environments;
+    let equipo = s.activo.as_ref().and_then(|k| {
+        let e = entornos.iter().find(|e| e.id == k.environment)?;
+        Some(e.name.as_str())
+    });
+    let debajo = [proyecto, equipo].into_iter().flatten();
+    let debajo = debajo.collect::<Vec<_>>().join(" · ");
+    let con_menu = s.borrador().is_none() && fila.is_some();
+    let nombrando = fila.and_then(|r| s.acciones.renombrando_arriba(&r.key));
+    let titulo = titulo_de(s, fila).map(|titulo| match nombrando {
+        Some(texto) => campo_de_nombre(texto, t)
+            .px(0.0)
+            .fill(c.background)
+            .border(1.0, c.primary),
+        None => titulo_con_menu(una_linea(titulo), con_menu, true, t),
+    });
+    let medio = col()
+        .key("titulo-y-lugar")
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .pl(2.0)
+        .children(titulo)
+        .child(
+            text(debajo)
+                .key("lugar-hilo")
+                .font(xs(400.0))
+                .color(c.muted_foreground)
+                .truncate(),
+        );
+    let superficies = s.abierto().filter(|_| s.borrador().is_none()).map(|_| {
+        row()
+            .key("botones")
+            .center_y()
+            .child(
+                grande("ver-archivos", &i::CARPETA, "Files")
+                    .on_press(|s: &mut App, tx: &mut Tx| s.abrir_archivos(tx)),
+            )
+            .child(
+                grande("ver-cambios", &i::RAMA, "Changes")
+                    .on_press(|s: &mut App, tx: &mut Tx| s.abrir_cambios(tx)),
+            )
+            .children(s.hilo_con_terminal().map(|_| {
+                grande("terminal", &i::TERMINAL, "Terminal")
+                    .on_press(|s: &mut App, tx: &mut Tx| s.alternar_terminal(tx))
+            }))
+    });
+    row()
+        .key("encabezado")
+        .w_full()
+        .h(ENCABEZADO_ANGOSTO)
+        .px(4.0)
+        .center_y()
+        .child(volver)
+        .child(medio)
+        .children(superficies)
+}
+
 fn encabezado(s: &App, fila: Option<&Row>, luces: f32) -> El {
+    if s.angosta() {
+        return encabezado_angosto(s, fila);
+    }
     let t = s.tema();
     let c = &t.c;
     let oculta = s.barra.oculta;
@@ -365,12 +452,6 @@ fn encabezado(s: &App, fila: Option<&Row>, luces: f32) -> El {
             )
             .child(barra_inclinada("barra-padre"));
     }
-    // Sin fila en la barra, la copia del hilo ya dice cómo se llama.
-    let titulo = nuevo.map(|_| "New thread");
-    let titulo = titulo.or(fila.map(|r| r.title.as_str())).or_else(|| {
-        let p = s.abierto()?.proyeccion.as_ref()?;
-        p.thread["title"].as_str()
-    });
     // Un subagente y un hilo sin empezar no tienen menú.
     let con_menu = nuevo.is_none() && fila.is_some();
     if con_menu {
@@ -380,24 +461,15 @@ fn encabezado(s: &App, fila: Option<&Row>, luces: f32) -> El {
     }
     let renombra = fila.is_some_and(|r| s.acciones.renombrando_arriba(&r.key).is_some());
     l = l
-        .children(titulo.map(|titulo| {
-            let puesto = fila.and_then(|r| s.acciones.titulo_puesto(&r.key));
-            let titulo = una_linea(puesto.unwrap_or(titulo));
+        .children(titulo_de(s, fila).map(|titulo| {
+            let titulo = una_linea(titulo);
             let campo = fila.and_then(|r| s.acciones.renombrando_arriba(&r.key));
             match campo {
                 Some(texto) => campo_de_nombre(texto, t)
                     .px(0.0)
                     .fill(c.background)
                     .border(1.0, c.primary),
-                None if con_menu => titulo_con_menu(titulo, t),
-                None => text(titulo)
-                    .key("titulo-hilo")
-                    .role("heading")
-                    .font(sm(500.0))
-                    .color(c.foreground)
-                    .truncate()
-                    .shrink()
-                    .min_w(0.0),
+                None => titulo_con_menu(titulo, con_menu, false, t),
             }
         }))
         // Renombrando, el campo se queda con todo el ancho.
@@ -454,9 +526,19 @@ fn otro_en_el_proyecto(s: &App, proyecto: &str, t: &Tema) -> El {
         .child(nombre.group_color(c.foreground).truncate())
 }
 
-/// El título abre el menú del hilo; con dos clics se cambia.
-fn titulo_con_menu(titulo: String, t: &Tema) -> El {
+/// El título abre el menú del hilo, si tiene; con dos clics se cambia.
+fn titulo_con_menu(titulo: String, con_menu: bool, tocando: bool, t: &Tema) -> El {
     let c = &t.c;
+    if !con_menu {
+        return text(titulo)
+            .key("titulo-hilo")
+            .role("heading")
+            .font(sm(500.0))
+            .color(c.foreground)
+            .truncate()
+            .shrink()
+            .min_w(0.0);
+    }
     row()
         .key("titulo-hilo")
         .role("button")
@@ -483,7 +565,7 @@ fn titulo_con_menu(titulo: String, t: &Tema) -> El {
             icon(&i::ABAJO, 14.0)
                 .color(c.muted_foreground)
                 .shrink_by(0.0)
-                .group_opacity(0.0, 1.0),
+                .group_opacity(if tocando { 1.0 } else { 0.0 }, 1.0),
         )
 }
 
@@ -521,13 +603,20 @@ fn cartel(
 }
 
 /// La primera vez: el T3 de esta computadora con un clic, u otro con un código.
-fn conectarse(s: &App, t: &Tema) -> El {
+pub fn conectarse(s: &App, t: &Tema) -> El {
     let dice = match s.devices.entrando {
         true => "Connecting…",
         false => "Connect this computer",
     };
-    let esta = boton_texto("conectar-esta", dice, true, t, |s, _| s.conectar_esta());
-    let otra = boton_texto("conectar-otra", "Add another device", false, t, |s, tx| {
+    // Un celular no corre T3.
+    let esta = (!cfg!(target_os = "android"))
+        .then(|| boton_texto("conectar-esta", dice, true, t, |s, _| s.conectar_esta()));
+    let sola = esta.is_none();
+    let dice = match sola {
+        true => "Connect a computer",
+        false => "Add another device",
+    };
+    let otra = boton_texto("conectar-otra", dice, sola, t, |s, tx| {
         s.abrir_devices(true, tx);
         s.abrir_dialogo(tx);
     });
@@ -543,7 +632,7 @@ fn conectarse(s: &App, t: &Tema) -> El {
         .mt(10.0)
         .gap(10.0)
         .items_center()
-        .child(row().key("conectar").gap(8.0).child(esta).child(otra))
+        .child(row().key("conectar").gap(8.0).children(esta).child(otra))
         .children(falla)
 }
 
@@ -633,8 +722,7 @@ pub fn ver(s: &App, luces: f32) -> El {
         .child(encabezado(s, fila.map(|r| &**r), luces));
     let Some(a) = s.abierto() else {
         let (dibujo, titulo, detalle) = s.sin_hilo();
-        let nadie = s.servidores.is_empty() && s.almacen.is_some();
-        let mas = nadie.then(|| conectarse(s, t));
+        let mas = s.sin_equipos().then(|| conectarse(s, t));
         return marco.child(cartel("sin-hilo", dibujo, titulo, &detalle, mas, t));
     };
     let columna = s.columna();
@@ -718,8 +806,9 @@ pub fn ver(s: &App, luces: f32) -> El {
         .children(crate::compositor_ver::ver(s, ancho));
     let buscar = crate::buscar_ver::barrita(s, t);
     let cajon = crate::terminales_ver::cajon(s, t);
+    let tapa = s.angosta() && cajon.is_some();
     marco
-        .child(hoja)
+        .children((!tapa).then_some(hoja))
         .children(cajon)
         .children(ficha)
         .children(buscar)

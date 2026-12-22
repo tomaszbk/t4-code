@@ -620,6 +620,7 @@ impl App {
         match libre {
             Some(true) => tx.focus_when_shown(RESPONDER, false),
             Some(false) => {}
+            None if self.angosta() => {}
             None => tx.focus_when_shown(ESCRIBIR, false),
         }
     }

@@ -191,19 +191,12 @@ impl App {
     }
 
     fn panel_al_lado(&self) -> bool {
-        let barra = match self.barra.oculta {
-            true => 0.0,
-            false => self.barra.ancho,
-        };
-        entra_al_lado(self.ancho.get() - barra)
+        entra_al_lado(self.ancho.get() - self.ancho_barra())
     }
 
     pub fn ancho_del_panel(&self) -> f32 {
         let ventana = self.ancho.get();
-        let barra = match self.barra.oculta {
-            true => 0.0,
-            false => self.barra.ancho,
-        };
+        let barra = self.ancho_barra();
         match self.panel_entero() {
             true => ventana - barra,
             // Sin la raya que lo separa del chat.
@@ -235,6 +228,7 @@ impl App {
         }
         match c {
             Contenido::Navegador(id) => self.enfocar_navegador(id, tx),
+            Contenido::Archivos if self.angosta() => {}
             Contenido::Archivos => tx.focus_when_shown(crate::carpeta::BUSCAR, true),
             Contenido::Ramas | Contenido::Cambios | Contenido::Archivo(_) => {
                 tx.focus(crate::barra::LISTA, false);
@@ -451,7 +445,7 @@ fn lengueta(s: &App, c: Contenido, activa: bool) -> El {
 
 fn tira(s: &App, h: &DelHilo, luces: f32) -> El {
     let t = s.tema();
-    let entero = s.panel_entero();
+    let (entero, angosta) = (s.panel_entero(), s.angosta());
     let mas = icon(&i::MAS, 16.0).color(t.c.muted_foreground);
     row()
         .key("tira-panel")
@@ -464,6 +458,10 @@ fn tira(s: &App, h: &DelHilo, luces: f32) -> El {
         .gap(2.0)
         .center_y()
         .window_drag()
+        .children(angosta.then(|| {
+            boton_de_arriba("volver-al-chat", &i::ATRAS, "Back", t)
+                .on_press(|s: &mut App, tx: &mut Tx| s.atras(tx))
+        }))
         .children(
             h.pestanas
                 .iter()
@@ -491,8 +489,11 @@ fn tira(s: &App, h: &DelHilo, luces: f32) -> El {
             )
             .on_press(|s: &mut App, _: &mut Tx| s.panel.entero = !s.panel.entero)
         }))
-        .children(crate::terminales_ver::boton_terminal(s, t))
-        .child(boton_panel(s, t))
+        .children(match angosta {
+            true => None,
+            false => crate::terminales_ver::boton_terminal(s, t),
+        })
+        .children((!angosta).then(|| boton_panel(s, t)))
 }
 
 /// Lo que se puede abrir cuando el panel está vacío.
@@ -560,7 +561,7 @@ fn opcion(
         .child(icon(dibujo, 16.0).color(t.c.muted_foreground))
         .child(text(dice).font(sm(400.0)).color(t.c.foreground))
         .child(spacer())
-        .child(chico(atajo, 400.0).color(t.c.muted_foreground))
+        .children(crate::TECLAS.then(|| chico(atajo, 400.0).color(t.c.muted_foreground)))
 }
 
 /// La caja de un menú que flota, con lo que va adentro.
@@ -623,7 +624,7 @@ pub fn ver(s: &App, cx: &mut Cx<App>, luces: f32) -> Option<El> {
     let h = s.del_hilo().filter(|h| h.abierto)?;
     let t = s.tema();
     let entero = s.panel_entero();
-    let barra = if s.barra.oculta { 0.0 } else { s.barra.ancho };
+    let barra = s.ancho_barra();
     let ventana = cx.window_width();
     let ancho = s.panel.ancho_en(ventana, ventana - barra);
     let tirador = el()

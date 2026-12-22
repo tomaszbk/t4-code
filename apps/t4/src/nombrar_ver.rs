@@ -291,7 +291,7 @@ pub fn clave(s: &App) -> Option<El> {
         .key("clave")
         .role("dialog")
         .label("Add a secret")
-        .w(448.0)
+        .w(s.cabe(448.0))
         .padding(20.0)
         .gap(14.0)
         .radius(14.0)
@@ -353,7 +353,7 @@ pub fn clave(s: &App) -> Option<El> {
         )
         .modal_tx(true, |s: &mut App, tx: &mut Tx| s.cerrar_clave(tx));
     Some(
-        el().key("clave-velo")
+        s.a_salvo(el().key("clave-velo"))
             .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
             .center()
             .fill(Color::BLACK.alpha(if t.oscuro { 0.5 } else { 0.32 }))

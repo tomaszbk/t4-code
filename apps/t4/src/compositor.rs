@@ -1171,6 +1171,7 @@ impl Compositor {
                     n.averiguado(como);
                 }
             }
+            Vuelta::Copiados(key, copias) => self.sumar(&key, copias),
             v @ (Vuelta::Subido { .. } | Vuelta::Avance(..) | Vuelta::Convertido { .. }) => {
                 self.llego_adjunto(v, ahora);
             }
@@ -1588,7 +1589,7 @@ impl App {
                 agente,
                 ..Selector::default()
             };
-            tx.focus_when_shown(BUSCAR_MODELO, false);
+            self.a_buscar(BUSCAR_MODELO, tx);
         }
         self.comp.menu = Some(m);
         self.comp.mirando = None;

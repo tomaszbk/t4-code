@@ -273,7 +273,7 @@ pub fn paleta(s: &App) -> Option<El> {
         .role("listbox")
         .label(titulo)
         .w_full()
-        .max_h(ALTO_LISTA)
+        .max_h(ALTO_LISTA.min(s.alto.get() - 116.0))
         .px(8.0)
         .pb(8.0)
         .scroll(ScrollSpec::default());
@@ -296,7 +296,7 @@ pub fn paleta(s: &App) -> Option<El> {
         .key("elegir")
         .role("dialog")
         .label(titulo)
-        .w(ANCHO)
+        .w(s.cabe(ANCHO))
         .radius(16.0)
         .fill(c.card)
         .border(1.0, c.border)
@@ -320,7 +320,7 @@ pub fn paleta(s: &App) -> Option<El> {
         }))
         .child(lista)
         .children(sin_renglones(s, p).map(|d| nota(d, t)))
-        .child(
+        .children(crate::TECLAS.then(|| {
             row()
                 .w_full()
                 .h(40.0)
@@ -331,15 +331,18 @@ pub fn paleta(s: &App) -> Option<El> {
                 .border_sides([1.0, 0.0, 0.0, 0.0], c.border)
                 .child(ayuda(&["↑", "↓"], "Navigate", t))
                 .child(ayuda(&["Enter"], intro, t))
-                .child(ayuda(&["Esc"], salir, t)),
-        )
+                .child(ayuda(&["Esc"], salir, t))
+        }))
         .modal_tx(true, |s: &mut App, tx: &mut Tx| s.cerrar_paleta(tx));
     Some(
         col()
             .key("elegir-velo")
             .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
             .items_center()
-            .pt((s.alto.get() * 0.25).min(205.0))
+            .pt(match s.angosta() {
+                true => s.a_salvo_de_arriba() + 8.0,
+                false => (s.alto.get() * 0.25).min(205.0),
+            })
             .fill(velo(t))
             .backdrop_blur(4.0)
             .child(hoja),
@@ -391,7 +394,15 @@ fn abajo(s: &App, n: &Nuevo, t: &Tema) -> El {
         true => (&i::COPIA_DE_TRABAJO, "New worktree"),
         false => (&i::CARPETA, "Current checkout"),
     };
-    let carpeta = control("elegir-carpeta", dibujo, dice.into(), t);
+    // En un celular no entra entero al lado de la rama.
+    let (corto, minimo) = match (s.angosta(), copia) {
+        (true, true) => ("Worktree", 92.0),
+        (true, false) => ("Checkout", 92.0),
+        (false, _) => (dice, 0.0),
+    };
+    let carpeta = control("elegir-carpeta", dibujo, corto.into(), t)
+        .label(dice)
+        .min_w(minimo);
     // Fuera de git no hay otra cosa que elegir.
     let carpeta = match n.ramas.as_ref().is_some_and(|r| !r.is_empty()) {
         true => apretable(carpeta, t)
@@ -429,24 +440,18 @@ fn abajo(s: &App, n: &Nuevo, t: &Tema) -> El {
 }
 
 /// "What should we build in atlas?", con el nombre para cambiar de proyecto.
-fn pregunta(n: &Nuevo, t: &Tema) -> El {
+fn pregunta(n: &Nuevo, angosta: bool, t: &Tema) -> El {
     let c = &t.c;
+    let (cuerpo, renglon) = if angosta { (24.0, 30.0) } else { (30.0, 36.0) };
     // `tracking-tight`.
     let fuente = |peso: f32| TextStyle {
-        tracking: -0.75,
-        ..letra(30.0, 36.0, peso)
+        tracking: cuerpo * -0.025,
+        ..letra(cuerpo, renglon, peso)
     };
-    row()
-        .key("nuevo-titulo")
-        .role("heading")
-        .label(format!("What should we build in {}?", n.titulo()))
-        .w_full()
-        .justify_center()
-        .child(
-            text("What should we build in ")
-                .font(fuente(400.0))
-                .color(c.foreground),
-        )
+    let titulo = if angosta { col().center() } else { row() };
+    let nombre = row()
+        .min_w(0.0)
+        .shrink()
         .child(
             text(n.titulo().to_owned())
                 .key("nuevo-proyecto")
@@ -462,7 +467,19 @@ fn pregunta(n: &Nuevo, t: &Tema) -> El {
                 .min_w(0.0)
                 .on_press(|s: &mut App, tx: &mut Tx| s.elegir_proyecto(true, tx)),
         )
-        .child(text("?").font(fuente(400.0)).color(c.foreground))
+        .child(text("?").font(fuente(400.0)).color(c.foreground));
+    titulo
+        .key("nuevo-titulo")
+        .role("heading")
+        .label(format!("What should we build in {}?", n.titulo()))
+        .w_full()
+        .justify_center()
+        .child(
+            text("What should we build in ")
+                .font(fuente(400.0))
+                .color(c.foreground),
+        )
+        .child(nombre)
 }
 
 /// La pantalla de un hilo que todavía no existe. Mientras se crea, la caja baja al pie, donde va a quedar.
@@ -489,7 +506,7 @@ pub fn borrador(s: &App, n: &Nuevo, ancho: f32) -> El {
             .px(20.0)
             .pb(12.0)
             .justify_end()
-            .child(pregunta(n, t)),
+            .child(pregunta(n, s.angosta(), t)),
     )
     .children(pie)
     .child(
@@ -542,7 +559,7 @@ pub fn menu_carpeta(s: &App, t: &Tema) -> Option<El> {
                 opcion("carpeta-actual", &i::CARPETA, "Current checkout", !copia).on_press(
                     |s: &mut App, tx: &mut Tx| {
                         s.elegir_carpeta(Workspace::Project);
-                        tx.focus(crate::compositor::ESCRIBIR, false);
+                        s.a_escribir(tx);
                     },
                 ),
             )
@@ -550,7 +567,7 @@ pub fn menu_carpeta(s: &App, t: &Tema) -> Option<El> {
                 opcion("carpeta-copia", &i::COPIA_DE_TRABAJO, "New worktree", copia).on_press(
                     |s: &mut App, tx: &mut Tx| {
                         s.elegir_copia();
-                        tx.focus(crate::compositor::ESCRIBIR, false);
+                        s.a_escribir(tx);
                     },
                 ),
             ),

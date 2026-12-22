@@ -575,6 +575,7 @@ fn gris(dice: impl Into<String>, t: &Tema) -> El {
     text(dice.into())
         .font(sm(400.0))
         .color(t.c.muted_foreground)
+        .wrap()
 }
 
 /// Lo que va mientras no hay nada que mostrar todavía.

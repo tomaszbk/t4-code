@@ -236,13 +236,82 @@ fn lista(s: &App, key: &ThreadKey, cajon: &Cajon, t: &Tema) -> El {
         .child(filas)
 }
 
+/// El de las pestañas y el de las teclas, en una pantalla angosta.
+const RENGLON: f32 = 38.0;
+
+/// Las terminales una al lado de la otra, y los botones.
+fn pestanas(s: &App, key: &ThreadKey, cajon: &Cajon, t: &Tema) -> El {
+    let filas = cajon.ids.iter().map(|id| {
+        let activa = cajon.activa.as_ref() == Some(id);
+        el().w(112.0)
+            .shrink_by(0.0)
+            .child(fila(s, key, id, activa, t))
+    });
+    row()
+        .key("terminal-pestanas")
+        .w_full()
+        .h(RENGLON)
+        .px(6.0)
+        .gap(4.0)
+        .center_y()
+        .child(
+            row()
+                .key("terminal-pestanas-rollo")
+                .role("tablist")
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .gap(4.0)
+                .scroll_x()
+                .children(filas),
+        )
+        .children(acciones().into_iter().map(|a| accion(a, t).padding(8.0)))
+}
+
+/// Las que un teclado de celular no trae.
+fn teclas(t: &Tema) -> El {
+    let c = &t.c;
+    let una = |(dice, manda): (&'static str, &'static [u8])| {
+        el().key(format!("tecla-{dice}"))
+            .role("button")
+            .label(dice)
+            .grow(1.0)
+            .h(30.0)
+            .radius(6.0)
+            .center()
+            .fill(c.accent)
+            .cursor(Cursor::Pointer)
+            .preserve_focus_on_press(true)
+            .on_press(move |s: &mut App, _: &mut Tx| s.escribir_en_la_terminal(manda))
+            .child(text(dice).font(xs(500.0)).color(c.foreground))
+    };
+    let todas: [(&'static str, &'static [u8]); 7] = [
+        ("esc", b"\x1b"),
+        ("tab", b"\t"),
+        ("^C", b"\x03"),
+        ("↑", b"\x1b[A"),
+        ("↓", b"\x1b[B"),
+        ("←", b"\x1b[D"),
+        ("→", b"\x1b[C"),
+    ];
+    row()
+        .key("terminal-teclas")
+        .w_full()
+        .h(RENGLON)
+        .px(6.0)
+        .gap(4.0)
+        .center_y()
+        .children(todas.map(una))
+}
+
 /// Debajo del chat, si está abierto.
 pub fn cajon(s: &App, t: &Tema) -> Option<El> {
     let (key, cajon) = s.cajon_abierto()?;
     let c = &t.c;
     let ventana = s.alto.get();
-    let alto = alto_en(s.term.alto, ventana);
-    let varias = cajon.ids.len() > 1;
+    let (alto, angosta) = (s.alto_del_cajon(), s.angosta());
+    let varias = cajon.ids.len() > 1 && !angosta;
+    let renglones = if angosta { 2.0 * RENGLON } else { 0.0 };
     let ancho = s.ancho_chat() - if varias { LISTA + AIRE } else { 0.0 };
     s.term.superficie.painted_dark.set(Some(t.oscuro));
     let id = cajon.activa.clone().unwrap_or_default();
@@ -261,7 +330,7 @@ pub fn cajon(s: &App, t: &Tema) -> Option<El> {
             &t.pal,
             &grupo,
             Some(&ficha),
-            (ancho, alto - 1.0),
+            (ancho, alto - 1.0 - renglones),
             s.escala.get(),
             !s.term.escribe_en_otro,
             true,
@@ -296,7 +365,7 @@ pub fn cajon(s: &App, t: &Tema) -> Option<El> {
                 .min_w(0.0)
                 .h_full()
                 .child(pantalla)
-                .children((!varias).then(|| botonera(t))),
+                .children((!varias && !angosta).then(|| botonera(t))),
         )
         .children(varias.then(|| lista(s, key, cajon, t)));
     Some(
@@ -309,8 +378,10 @@ pub fn cajon(s: &App, t: &Tema) -> Option<El> {
             .shrink_by(0.0)
             .fill(c.background)
             .child(el().w_full().h(1.0).fill(c.foreground.alpha(0.17)))
+            .children(angosta.then(|| pestanas(s, key, cajon, t)))
             .child(cuerpo)
-            .child(tirador),
+            .children(angosta.then(|| teclas(t)))
+            .children((!angosta).then_some(tirador)),
     )
 }
 

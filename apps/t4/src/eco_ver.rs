@@ -19,7 +19,7 @@ fn gris(dice: impl Into<String>, t: &Tema) -> El {
 }
 
 /// Un pedido que espera respuesta. Se queda hasta que se conteste o venza.
-fn pedido(n: usize, a: &Ask, t: &Tema) -> El {
+fn pedido(n: usize, a: &Ask, ancho: f32, t: &Tema) -> El {
     let c = &t.c;
     let (titulo, detalle) = pregunta(a);
     let respuestas: &[(&str, &str, Answer)] = match a.what {
@@ -50,7 +50,7 @@ fn pedido(n: usize, a: &Ask, t: &Tema) -> El {
         .key(format!("eco-pedido-{n}"))
         .role("alertdialog")
         .label(format!("{titulo}. {detalle}"))
-        .w(356.0)
+        .w(ancho)
         .padding(14.0)
         .gap(10.0)
         .radius(10.0)
@@ -87,7 +87,7 @@ fn pedido(n: usize, a: &Ask, t: &Tema) -> El {
 
 pub fn pedidos(s: &App, t: &Tema) -> Vec<El> {
     let todos = s.eco.pedidos.iter().enumerate();
-    todos.map(|(n, a)| pedido(n, a, t)).collect()
+    todos.map(|(n, a)| pedido(n, a, s.cabe(356.0), t)).collect()
 }
 
 fn renglon(clave: &str, que: &'static str, dice: String, boton: Vec<El>, t: &Tema) -> El {

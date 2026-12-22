@@ -12,7 +12,6 @@ use t3_state::sidebar::{Section, Sidebar};
 
 use crate::app::App;
 use crate::barra;
-use crate::compositor::ESCRIBIR;
 use crate::nuevo::{Renglon as DeNuevo, campo};
 
 pub const BUSCAR: &str = "filtro-buscar";
@@ -218,14 +217,14 @@ impl App {
             mirado: mirado.unwrap_or(1),
         });
         self.filtro.callada = true;
-        tx.focus_when_shown(BUSCAR, false);
+        self.a_buscar(BUSCAR, tx);
         tx.scroll_into_view(format!("filtro-{}", mirado.unwrap_or(1)));
     }
 
     pub fn cerrar_filtro(&mut self, tx: &mut Tx) {
         self.filtro.cerrado = self.reloj;
         if self.filtro.abierto.take().is_some() && !self.sin_destino() {
-            tx.focus(ESCRIBIR, false);
+            self.a_escribir(tx);
         }
     }
 

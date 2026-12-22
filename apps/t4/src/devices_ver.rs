@@ -249,7 +249,11 @@ pub fn ver(s: &App, luces: f32) -> El {
         .center_y()
         .window_drag()
         .children(oculta.then(|| {
-            boton("desplegar-barra", &i::DESPLEGAR, "Show sidebar", t)
+            let (dibujo, dice) = match s.angosta() {
+                true => (&i::ATRAS, "Back"),
+                false => (&i::DESPLEGAR, "Show sidebar"),
+            };
+            boton("desplegar-barra", dibujo, dice, t)
                 .on_press(|s: &mut App, tx: &mut Tx| s.mostrar_barra(true, tx))
         }))
         .child(
@@ -259,10 +263,10 @@ pub fn ver(s: &App, luces: f32) -> El {
                 .color(c.foreground),
         )
         .child(spacer())
-        .child(
+        .children((!s.angosta()).then(|| {
             boton("devices-cerrar", &i::CERRAR, "Close", t)
-                .on_press(|s: &mut App, tx: &mut Tx| s.abrir_devices(false, tx)),
-        );
+                .on_press(|s: &mut App, tx: &mut Tx| s.abrir_devices(false, tx))
+        }));
     let titulo = row()
         .w_full()
         .px(16.0)
@@ -281,7 +285,8 @@ pub fn ver(s: &App, luces: f32) -> El {
                 )
                 .child(
                     chico("Computers and phones that can work with this app.", 400.0)
-                        .color(c.muted_foreground),
+                        .color(c.muted_foreground)
+                        .wrap(),
                 ),
         )
         .child(
@@ -513,7 +518,7 @@ fn nivel(d: &Dialogo, t: &Tema) -> El {
         .child(explica(explicado, t))
 }
 
-fn para(d: &Dialogo, aca: &str, eco: bool, t: &Tema) -> El {
+fn para(d: &Dialogo, aca: &str, eco: bool, ancho: f32, t: &Tema) -> El {
     let cambiar = |p: Para| -> fn(&mut App, &mut Tx) {
         match p {
             Para::App => |s, _| cambiar_para(s, Para::App),
@@ -522,7 +527,6 @@ fn para(d: &Dialogo, aca: &str, eco: bool, t: &Tema) -> El {
         }
     };
     let opcion = |clave, dice, p| (clave, dice, d.para == p, cambiar(p));
-    let ancho = DIALOGO - 40.0;
     let creando = d.modo == Modo::Crear;
     let app = opcion(
         "para-app",
@@ -566,7 +570,7 @@ fn cambiar_para(s: &mut App, p: Para) {
     }
 }
 
-fn pegar(d: &Dialogo, aca: &str, de_eco: bool, t: &Tema) -> Vec<El> {
+fn pegar(d: &Dialogo, aca: &str, de_eco: bool, ancho: f32, t: &Tema) -> Vec<El> {
     let c = &t.c;
     let invitacion = secret_input(&d.invitacion, sm(400.0))
         .key(INVITACION)
@@ -616,7 +620,9 @@ fn pegar(d: &Dialogo, aca: &str, de_eco: bool, t: &Tema) -> Vec<El> {
                 .child(marco(direccion, t)),
         );
     }
-    v.push(para(d, aca, false, t));
+    if !cfg!(target_os = "android") {
+        v.push(para(d, aca, false, ancho, t));
+    }
     if d.para == Para::Agentes {
         v.push(nivel(d, t));
     }
@@ -732,7 +738,7 @@ fn codigo(d: &Dialogo, c: &Creado, ahora: i64, t: &Tema) -> Vec<El> {
     v
 }
 
-fn listo(nombre: &str, t: &Tema) -> El {
+fn listo(nombre: &str, ancho: f32, t: &Tema) -> El {
     col()
         .key("devices-listo")
         .role("status")
@@ -746,7 +752,7 @@ fn listo(nombre: &str, t: &Tema) -> El {
                 .font(sm(500.0))
                 .color(t.c.foreground)
                 .truncate()
-                .max_w(DIALOGO - 48.0),
+                .max_w(ancho),
         )
 }
 
@@ -758,6 +764,7 @@ pub fn flotantes(s: &App) -> Vec<El> {
     let t = s.tema();
     let c = &t.c;
     let aca = una_linea(&s.nombre_de_aca());
+    let ancho = s.cabe(DIALOGO) - 40.0;
     let cerrar = |s: &mut App| s.devices.dialogo = None;
     // Cada contenido con su clave: al cambiar, ninguno hereda el estado del anterior.
     let hay_eco = s.eco.programa.is_some();
@@ -772,8 +779,14 @@ pub fn flotantes(s: &App) -> Vec<El> {
     let mut botones: Vec<El> = Vec::new();
     let salir = |dice| boton_texto("devices-salir", dice, false, t, move |s, _| cerrar(s));
     if let Some(nombre) = &d.hecho {
-        cuerpo.push(listo(nombre, t));
-        botones.push(salir("Done"));
+        cuerpo.push(listo(nombre, ancho, t));
+        botones.push(boton_texto("devices-salir", "Done", false, t, |s, tx| {
+            s.devices.dialogo = None;
+            // Recién vinculado, lo que sigue es ver los hilos.
+            if s.angosta() {
+                s.atras(tx);
+            }
+        }));
     } else if let Some(p) = &d.eco {
         cuerpo.extend(crate::eco_ver::vincular(p, s.ahora_ms(), t));
         botones.push(salir(match p {
@@ -782,18 +795,22 @@ pub fn flotantes(s: &App) -> Vec<El> {
         }));
     } else {
         let pegando = d.modo == Modo::Pegar;
-        cuerpo.push(tira(
-            [
-                ("modo-pegar", "Use a code", pegando, |s, tx| {
-                    s.cambiar_modo(Modo::Pegar, tx)
-                }),
-                ("modo-crear", "Create a code", !pegando, |s, tx| {
-                    s.cambiar_modo(Modo::Crear, tx)
-                }),
-            ],
-            DIALOGO - 40.0,
-            t,
-        ));
+        // En un celular no corren agentes ni hay nada para invitar.
+        let elegir = !cfg!(target_os = "android");
+        cuerpo.extend(elegir.then(|| {
+            tira(
+                [
+                    ("modo-pegar", "Use a code", pegando, |s, tx| {
+                        s.cambiar_modo(Modo::Pegar, tx)
+                    }),
+                    ("modo-crear", "Create a code", !pegando, |s, tx| {
+                        s.cambiar_modo(Modo::Crear, tx)
+                    }),
+                ],
+                ancho,
+                t,
+            )
+        }));
         match (&d.codigo, d.modo) {
             (Some(creado), _) => {
                 cuerpo.extend(codigo(d, creado, s.ahora_ms(), t));
@@ -813,9 +830,9 @@ pub fn flotantes(s: &App) -> Vec<El> {
             }
             (None, modo) => {
                 if modo == Modo::Pegar {
-                    cuerpo.extend(pegar(d, &aca, hay_eco && d.es_de_eco(), t));
+                    cuerpo.extend(pegar(d, &aca, hay_eco && d.es_de_eco(), ancho, t));
                 } else {
-                    cuerpo.push(para(d, &aca, hay_eco, t));
+                    cuerpo.push(para(d, &aca, hay_eco, ancho, t));
                     if d.para == Para::Agentes {
                         cuerpo.push(nivel(d, t));
                     }
@@ -844,7 +861,7 @@ pub fn flotantes(s: &App) -> Vec<El> {
         .key("devices-dialogo")
         .role("dialog")
         .label("Add device")
-        .w(DIALOGO)
+        .w(s.cabe(DIALOGO))
         .padding(20.0)
         .gap(16.0)
         .radius(14.0)
@@ -882,7 +899,7 @@ pub fn flotantes(s: &App) -> Vec<El> {
         )
         .modal(true, cerrar);
     vec![
-        el().key("devices-velo")
+        s.a_salvo(el().key("devices-velo"))
             .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
             .center()
             .fill(rune::Color::BLACK.alpha(if t.oscuro { 0.5 } else { 0.32 }))

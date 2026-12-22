@@ -27,6 +27,8 @@ pub const ORILLA: f32 = 12.0;
 /// La columna del hilo y su margen a cada lado.
 const COLUMNA: f32 = 736.0;
 const MARGEN: f32 = 48.0;
+/// En la pantalla de un celular.
+const MARGEN_ANGOSTO: f32 = 14.0;
 /// Entre la columna y el panel.
 const AIRE: f32 = 32.0;
 /// Con menos que esto para el hilo o de alto, el panel no se queda al costado: se abre encima.
@@ -247,11 +249,7 @@ impl App {
     /// El ancho que queda para el hilo entre la barra y el panel derecho.
     pub fn ancho_chat(&self) -> f32 {
         let ventana = self.ancho.get();
-        let barra = if self.barra.oculta {
-            0.0
-        } else {
-            self.barra.ancho
-        };
+        let barra = self.ancho_barra();
         let panel = match self.panel_abierto() {
             true => self.panel.ancho_en(ventana, ventana - barra),
             false => 0.0,
@@ -276,6 +274,12 @@ impl App {
     }
 
     pub fn columna(&self) -> Columna {
+        if self.angosta() {
+            return Columna {
+                ancho: self.ancho.get() - 2.0 * MARGEN_ANGOSTO,
+                derecha: 0.0,
+            };
+        }
         columna(self.ancho_chat(), self.ficha_al_costado())
     }
 

@@ -15,14 +15,14 @@
 //! adentro de la carpeta de datos, hasta que se manda o se saca.
 
 use std::collections::HashSet;
-use std::io::Write;
+use std::io::Read;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use rune::{ClipboardContent, FileDialogOptions, Image, Tx};
+use rune::{ClipboardContent, FileDialogOptions, FileHandle, Image, Tx};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use t3_actions::attachments::{
@@ -33,7 +33,7 @@ use t3_state::sidebar::ThreadKey;
 
 use crate::almacen::Almacen;
 use crate::app::App;
-use crate::compositor::{Compositor, ESCRIBIR, Envio, Estado, Paso, Traba};
+use crate::compositor::{Compositor, Envio, Estado, Paso, Traba};
 use crate::fichas;
 use crate::obrero::{Lanzar, Tarea, Vuelta};
 
@@ -127,8 +127,8 @@ pub fn tamano(bytes: u64) -> String {
 }
 
 /// Las compara por lo que hay en el disco: soltar dos veces el mismo no lo agrega dos veces.
-fn el_mismo(a: &Adjunto, ruta: &Path, tam: u64) -> bool {
-    a.ruta.as_deref() == Some(ruta) && a.tam == tam
+fn el_mismo(a: &Adjunto, b: &Adjunto) -> bool {
+    a.ruta == b.ruta && a.tam == b.tam
 }
 
 impl Adjunto {
@@ -137,6 +137,10 @@ impl Adjunto {
         let nombre = ruta
             .file_name()
             .map_or("file".into(), |n| n.to_string_lossy().into_owned());
+        Self::llamado(nombre, ruta, max)
+    }
+
+    fn llamado(nombre: String, ruta: &Path, max: Option<u64>) -> Result<Adjunto, String> {
         if ruta.is_dir() {
             return Err(format!(
                 "'{nombre}' is a folder. Attach the files inside it."
@@ -172,7 +176,7 @@ impl Adjunto {
         }
         Ok(Adjunto {
             id: t3_wire::new_id(),
-            nombre: u.name,
+            nombre,
             tam: u.size,
             imagen,
             paso: Subida::Espera,
@@ -303,12 +307,45 @@ pub fn recuperar(
     Ok(copias)
 }
 
-fn bajar(url: &str, a: &Attachment, carpeta: &Path) -> Option<Adjunto> {
-    crear_carpeta(carpeta).ok()?;
-    let ext = a.name.rsplit_once('.').map_or("", |(_, e)| e);
+/// Dónde dejar una copia propia de un archivo con ese nombre.
+fn ruta_propia(nombre: &str, carpeta: &Path) -> PathBuf {
+    let ext = nombre.rsplit_once('.').map_or("", |(_, e)| e);
     let sirve = ext.len() <= 8 && ext.chars().all(|c| c.is_ascii_alphanumeric());
     let ext = if sirve { ext } else { "" };
-    let ruta = carpeta.join(format!("{}.{ext}", t3_wire::new_id()));
+    carpeta.join(format!("{}.{ext}", t3_wire::new_id()))
+}
+
+fn escribir_propia(ruta: &Path, de: &mut dyn Read) -> std::io::Result<u64> {
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(ruta)?;
+    std::io::copy(de, &mut f)
+}
+
+/// Lo elegido en un celular no tiene ruta: se copia para poder subirlo cuando haya red.
+pub fn copiar(f: &FileHandle, max: Option<u64>, carpeta: &Path) -> Result<Adjunto, String> {
+    let nombre = f.name().to_owned();
+    let ruta = ruta_propia(&nombre, carpeta);
+    // Uno más de lo que entra alcanza para saber que no entra.
+    let tope = max.unwrap_or_default().max(MAX_ACHICABLE) + 1;
+    let hecha = crear_carpeta(carpeta)
+        .and_then(|()| f.reader())
+        .and_then(|r| escribir_propia(&ruta, &mut r.take(tope)));
+    let a = match hecha {
+        Ok(_) => Adjunto::llamado(nombre, &ruta, max),
+        Err(_) => Err(format!("'{nombre}' could not be read.")),
+    };
+    if a.is_err() {
+        let _ = std::fs::remove_file(&ruta);
+    }
+    a.map(|a| Adjunto { propia: true, ..a })
+}
+
+fn bajar(url: &str, a: &Attachment, carpeta: &Path) -> Option<Adjunto> {
+    crear_carpeta(carpeta).ok()?;
+    let ruta = ruta_propia(&a.name, carpeta);
     let traer = || {
         let agente: ureq::Agent = ureq::Agent::config_builder()
             .timeout_connect(Some(Duration::from_secs(10)))
@@ -316,13 +353,7 @@ fn bajar(url: &str, a: &Attachment, carpeta: &Path) -> Option<Adjunto> {
             .build()
             .into();
         let mut r = agente.get(url).call().ok()?;
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&ruta)
-            .ok()?;
-        let n = std::io::copy(&mut r.body_mut().as_reader(), &mut f).ok()?;
+        let n = escribir_propia(&ruta, &mut r.body_mut().as_reader()).ok()?;
         // Una copia a medias no sirve.
         (n == a.size).then_some(())
     };
@@ -500,6 +531,28 @@ impl Compositor {
         }
     }
 
+    /// Los suma a lo que se está escribiendo en ese hilo. Los que no se pueden dicen por qué.
+    pub fn sumar(&mut self, key: &ThreadKey, nuevos: Vec<Result<Adjunto, String>>) {
+        let e = self.hilos.entry(key.clone()).or_default();
+        e.error = None;
+        for nuevo in nuevos {
+            match nuevo {
+                Ok(a) if e.adjuntos.iter().any(|x| el_mismo(x, &a)) => {}
+                Ok(a) if e.adjuntos.len() >= MAX_ATTACHMENTS => {
+                    a.borrar_copia();
+                    e.error = Some(format!(
+                        "You can attach up to {MAX_ATTACHMENTS} files per message."
+                    ));
+                }
+                Ok(a) => e.adjuntos.push(a),
+                Err(por) => e.error = Some(por),
+            }
+        }
+        self.miniaturas();
+        self.subir_pendientes();
+        self.guardar();
+    }
+
     pub fn miniaturas(&mut self) {
         let imagenes = self.imagenes.as_ref();
         for a in self.hilos.values_mut().flat_map(|e| &mut e.adjuntos) {
@@ -670,54 +723,50 @@ impl App {
         };
         // Contesta cuando se cierra: puede haberse cambiado de hilo.
         let key = self.activo.clone();
-        tx.open_files(que, move |s: &mut App, elegidos, tx| {
+        tx.pick_files(que, move |s: &mut App, elegidos, tx| {
             match elegidos {
-                Ok(Some(rutas)) if s.activo == key => s.adjuntar(&rutas),
+                Ok(Some(elegidos)) if s.activo == key => s.adjuntar_elegidos(elegidos),
                 Ok(_) => {}
                 Err(e) => s.escrito_mut().error = Some(format!("Could not choose files: {e}")),
             }
-            tx.focus(ESCRIBIR, false);
+            s.a_escribir(tx);
         });
+    }
+
+    fn adjuntar_elegidos(&mut self, elegidos: Vec<FileHandle>) {
+        let rutas = elegidos.iter().map(|f| f.path().map(Path::to_owned));
+        if let Some(rutas) = rutas.collect::<Option<Vec<_>>>() {
+            return self.adjuntar(&rutas);
+        }
+        let Some(key) = self.activo.clone().filter(|_| self.puede_adjuntar()) else {
+            return;
+        };
+        let max = self.maximo(&key);
+        let obrero = self.comp.equipos.get(&key.environment).map(|e| &e.obrero);
+        if let (Some(obrero), Some(carpeta)) = (obrero, self.comp.carpeta.clone()) {
+            obrero.ya(Tarea::Copiar {
+                key,
+                elegidos,
+                max,
+                carpeta,
+            });
+        }
+    }
+
+    /// Lo más grande que acepta el servidor de ese hilo.
+    fn maximo(&self, key: &ThreadKey) -> Option<u64> {
+        let config = self.comp.config(&key.environment)?;
+        Some(attachments::max_file_bytes(&config))
     }
 
     /// Agrega estos archivos a lo que se está escribiendo.
     pub fn adjuntar(&mut self, rutas: &[PathBuf]) {
-        self.adjuntar_de(rutas, false);
-    }
-
-    fn adjuntar_de(&mut self, rutas: &[PathBuf], propia: bool) {
-        if !self.puede_adjuntar() {
+        let Some(key) = self.activo.clone().filter(|_| self.puede_adjuntar()) else {
             return;
-        }
-        let max = self
-            .activo
-            .as_ref()
-            .and_then(|k| self.comp.config(&k.environment))
-            .map(|c| attachments::max_file_bytes(&c));
-        let e = self.escrito_mut();
-        e.error = None;
-        for ruta in rutas {
-            let nuevo = Adjunto::de_ruta(ruta, max);
-            match nuevo {
-                Ok(a) if e.adjuntos.iter().any(|x| el_mismo(x, ruta, a.tam)) => {}
-                Ok(_) if e.adjuntos.len() >= MAX_ATTACHMENTS => {
-                    e.error = Some(format!(
-                        "You can attach up to {MAX_ATTACHMENTS} files per message."
-                    ));
-                    break;
-                }
-                Ok(mut a) => {
-                    if propia {
-                        (a.propia, a.nombre) = (true, "image.png".into());
-                    }
-                    e.adjuntos.push(a);
-                }
-                Err(por) => e.error = Some(por),
-            }
-        }
-        self.comp.miniaturas();
-        self.comp.subir_pendientes();
-        self.comp.guardar();
+        };
+        let max = self.maximo(&key);
+        let nuevos = rutas.iter().map(|r| Adjunto::de_ruta(r, max)).collect();
+        self.comp.sumar(&key, nuevos);
     }
 
     /// Pegar archivos o una imagen. `false`: es texto, y lo pega el campo.
@@ -735,25 +784,15 @@ impl App {
         let Some(imagen) = que.image().filter(|_| que.text().trim().is_empty()) else {
             return false;
         };
-        if !self.puede_adjuntar() {
+        let Some(key) = self.activo.clone().filter(|_| self.puede_adjuntar()) else {
             return true;
-        }
-        let ruta = self.comp.carpeta.clone().and_then(|c| {
-            crear_carpeta(&c).ok()?;
-            let ruta = c.join(format!("{}.png", t3_wire::new_id()));
-            let mut f = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&ruta)
-                .ok()?;
-            f.write_all(imagen.png()).ok()?;
-            Some(ruta)
+        };
+        let nuevo = self.comp.carpeta.as_deref().map(|c| {
+            let imagen = FileHandle::from_bytes("image.png", imagen.png().to_vec());
+            copiar(&imagen, self.maximo(&key), c)
         });
-        match ruta {
-            Some(r) => self.adjuntar_de(&[r], true),
-            None => self.escrito_mut().error = Some("Could not save the pasted image.".into()),
-        }
+        let nuevo = nuevo.unwrap_or(Err("Could not save the pasted image.".into()));
+        self.comp.sumar(&key, vec![nuevo]);
         true
     }
 
@@ -799,6 +838,7 @@ impl App {
         self.comp.subir_pendientes();
         self.comp.soltar(desde);
         self.comp.guardar();
+        self.avisos.pedir_permiso();
     }
 }
 

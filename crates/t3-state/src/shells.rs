@@ -275,7 +275,23 @@ pub struct Shells {
     writer: Option<JoinHandle<()>>,
 }
 
+/// Mirar los hilos desde otro lado, sin mantener abierta la barra.
+pub struct Watch(Weak<Shared>);
+
+impl Watch {
+    /// Como [`Shells::alerts`]. Vacía si la barra ya se soltó.
+    pub fn alerts(&self, now_ms: i64) -> Vec<Alerts> {
+        self.0.upgrade().map_or_else(Vec::new, |shared| {
+            alerts(&sources(&shared.lock().homes), now_ms)
+        })
+    }
+}
+
 impl Shells {
+    pub fn watch(&self) -> Watch {
+        Watch(Arc::downgrade(&self.shared))
+    }
+
     /// `cache`: carpeta donde guardar y de donde arrancar. `wake` se llama desde otro hilo.
     pub fn open(
         servers: Vec<Server>,

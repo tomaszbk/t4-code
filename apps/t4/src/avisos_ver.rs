@@ -21,7 +21,7 @@ fn signo(c: &Cartel, t: &Tema) -> (&'static Icon, Color) {
     }
 }
 
-fn cartel(c: &Cartel, t: &Tema) -> El {
+fn cartel(c: &Cartel, ancho: f32, t: &Tema) -> El {
     let k = &t.c;
     let id = c.id;
     let key = c.aviso.key.clone();
@@ -30,7 +30,7 @@ fn cartel(c: &Cartel, t: &Tema) -> El {
         .key(format!("cartel-{id}"))
         .role("status")
         .label(format!("{}: {}", c.aviso.titulo, c.aviso.detalle))
-        .w(356.0)
+        .w(ancho)
         .pl(14.0)
         .pr(8.0)
         .py(12.0)
@@ -96,6 +96,6 @@ pub fn ver(s: &App) -> Option<El> {
             .gap(8.0)
             .paint_order(3)
             .children(fijos)
-            .children(todos.iter().rev().map(|c| cartel(c, t)))
+            .children(todos.iter().rev().map(|c| cartel(c, s.cabe(356.0), t)))
     })
 }

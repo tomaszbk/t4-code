@@ -323,7 +323,7 @@ impl App {
 
     pub fn cerrar_volver(&mut self, tx: &mut Tx) {
         if self.comp.por_volver.take().is_some() {
-            tx.focus(ESCRIBIR, false);
+            self.a_escribir(tx);
         }
     }
 
@@ -426,7 +426,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
         if s.activo.as_ref() == Some(&de) {
             s.poner_activo(nuevo);
             s.anotar(tx);
-            tx.focus(ESCRIBIR, false);
+            s.a_escribir(tx);
         }
     }
     hay

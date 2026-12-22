@@ -1057,6 +1057,7 @@ pub fn ver(s: &App, luces: f32) -> El {
     let t = s.tema();
     let c = &t.c;
     let b = &s.barra;
+    let angosta = s.angosta();
     let arriba = row()
         .w_full()
         .h(52.0)
@@ -1064,10 +1065,10 @@ pub fn ver(s: &App, luces: f32) -> El {
         .pr(12.0)
         .center_y()
         .window_drag()
-        .child(
+        .children((!angosta).then(|| {
             boton("plegar-barra", &i::PLEGAR, "Hide sidebar", t)
-                .on_press(|s: &mut App, tx: &mut Tx| s.mostrar_barra(false, tx)),
-        )
+                .on_press(|s: &mut App, tx: &mut Tx| s.mostrar_barra(false, tx))
+        }))
         .child(
             row()
                 .ml(12.0)
@@ -1077,8 +1078,8 @@ pub fn ver(s: &App, luces: f32) -> El {
                 .child(text("T4").font(marca(800.0)).color(c.foreground))
                 .child(text("Code").font(marca(500.0)).color(c.muted_foreground)),
         )
-        .child(flecha(s, true))
-        .child(flecha(s, false));
+        .children((!angosta).then(|| flecha(s, true)))
+        .children((!angosta).then(|| flecha(s, false)));
     let vacia = b.buscar.text.is_empty();
     let buscar = row()
         .w_full()
@@ -1144,6 +1145,7 @@ pub fn ver(s: &App, luces: f32) -> El {
                     .color(c.sidebar_muted),
             )
             .child(chico(detalle, 400.0).color(c.secondary_label))
+            .children((angosta && s.sin_equipos()).then(|| crate::chat::conectarse(s, t)))
     } else {
         col()
             .key("barra-rollo")
@@ -1245,10 +1247,16 @@ pub fn ver(s: &App, luces: f32) -> El {
             s.ajustar_ancho(d.data + d.dx);
         });
     el().key("barra")
-        .w(b.ancho)
+        .w(match angosta {
+            true => s.ancho.get(),
+            false => b.ancho,
+        })
         .h_full()
         .fill(t.barra)
-        .border_sides([0.0, 1.0, 0.0, 0.0], c.sidebar_border)
+        .border_sides(
+            [0.0, if angosta { 0.0 } else { 1.0 }, 0.0, 0.0],
+            c.sidebar_border,
+        )
         .child(
             col()
                 .w_full()
@@ -1273,7 +1281,7 @@ pub fn ver(s: &App, luces: f32) -> El {
                 .children(servidores)
                 .child(pie),
         )
-        .child(tirador)
+        .children((!angosta).then_some(tirador))
 }
 
 #[cfg(test)]

@@ -26,7 +26,6 @@ use t3_state::sidebar::ThreadKey;
 use t3_transcript::Hilo;
 
 use crate::app::App;
-use crate::compositor::ESCRIBIR;
 use crate::{archivos, tabla};
 
 /// El campo donde se escribe.
@@ -306,7 +305,7 @@ impl App {
     pub fn cerrar_busqueda(&mut self, tx: &mut Tx) {
         if self.buscar.abierta.take().is_some() {
             self.buscar.turno += 1;
-            tx.focus(ESCRIBIR, false);
+            self.a_escribir(tx);
         }
     }
 

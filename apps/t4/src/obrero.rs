@@ -70,6 +70,13 @@ pub enum Tarea {
     },
     Proyectos(Arc<str>),
     Subir(Subir),
+    /// Lo elegido en un celular, que no tiene ruta.
+    Copiar {
+        key: ThreadKey,
+        elegidos: Vec<rune::FileHandle>,
+        max: Option<u64>,
+        carpeta: PathBuf,
+    },
     /// Borra algo que se subió y no se va a mandar.
     Descartar(String),
     /// Qué carpetas hay en una.
@@ -180,6 +187,7 @@ pub enum Vuelta {
         id: String,
         como: Result<Attachment, Failure>,
     },
+    Copiados(ThreadKey, Vec<Result<Adjunto, String>>),
     /// Cuánto va de una subida, de 0 a 1.
     Avance(String, f32),
     /// Una imagen que se achicó, o que estaba en un formato que el modelo no lee.
@@ -320,6 +328,15 @@ impl Puesto {
                 ramas: s.branches(&carpeta, &busca).unwrap_or_default(),
                 busca,
             },
+            Tarea::Copiar {
+                key,
+                elegidos,
+                max,
+                carpeta,
+            } => {
+                let copias = elegidos.iter().map(|f| adjuntos::copiar(f, max, &carpeta));
+                Vuelta::Copiados(key, copias.collect())
+            }
             Tarea::Subir(a) => a.hacer(s, &|v| self.dejar(v)),
             Tarea::Descartar(id) => {
                 // Mejor esfuerzo: lo que no se borre ahora lo borra el servidor al vencer.

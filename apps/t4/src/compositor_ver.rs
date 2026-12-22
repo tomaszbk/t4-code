@@ -378,9 +378,34 @@ fn solo_lectura(t: &Tema) -> El {
         )
 }
 
+/// En una pantalla angosta, sin nada escrito, la caja es un solo renglón. Al tocarla se abre con el
+/// resto de los controles.
+fn cerrada(s: &App) -> bool {
+    let e = s.escrito();
+    let en_uso =
+        e.texto.focused && s.teclado.get() || e.edicion.is_some() || !e.adjuntos.is_empty();
+    s.angosta() && s.borrador().is_none() && !en_uso && e.texto.text.is_empty()
+}
+
+/// El agente del hilo, para cambiarlo desde la caja cerrada.
+fn agente(s: &App, t: &Tema) -> El {
+    let d = &s.comp.datos;
+    let de = d.proveedor.as_ref().map(|p| p.driver.as_str());
+    let dibujo = de.and_then(i::proveedor).unwrap_or(&i::AGENTE);
+    let tinta = de.map_or(t.c.foreground, |de| marca(de, t));
+    control("elegir-modelo", format!("Model: {}", d.modelo), t)
+        .has_popup(HasPopup::Dialog)
+        .h(32.0)
+        .gap(2.0)
+        .on_press(|s: &mut App, tx: &mut Tx| s.abrir_menu(Menu::Modelo, tx))
+        .child(icon(dibujo, 18.0).color(tinta))
+        .child(icon(&i::ABAJO, 12.0).color(t.c.muted_foreground))
+}
+
 fn caja(s: &App, traba: Option<&Traba>, t: &Tema) -> El {
     let c = &t.c;
     let e = s.escrito();
+    let (angosta, cerrada) = (s.angosta(), cerrada(s));
     let escribir = text_input(&e.texto, letra(14.0, 22.75, 400.0))
         .key(ESCRIBIR)
         .label("Message")
@@ -389,6 +414,7 @@ fn caja(s: &App, traba: Option<&Traba>, t: &Tema) -> El {
                 (true, _) => "Edit the queued message",
                 (_, Some(a)) if a.takes_feedback => "Send feedback to decline this request",
                 (_, Some(_)) => "Send a message to decline and redirect the agent",
+                _ if angosta => "Ask anything",
                 _ => "Ask anything. @ files, $ skills, / commands",
             },
             c.muted_foreground,
@@ -397,7 +423,7 @@ fn caja(s: &App, traba: Option<&Traba>, t: &Tema) -> El {
         .caret(c.foreground, c.primary.alpha(0.35))
         .no_focus_ring()
         .w_full()
-        .min_h(ALTO_MINIMO)
+        .min_h(if angosta { 22.75 } else { ALTO_MINIMO })
         .on_edit(|s: &mut App| &mut s.escrito_mut().texto)
         .pill_style(nombrar_ver::ficha(t))
         .pill_copy_text(|id| Some(id.to_owned()))
@@ -412,7 +438,7 @@ fn caja(s: &App, traba: Option<&Traba>, t: &Tema) -> El {
         })
         .on_input_key(|s: &mut App, ev, tx| s.tecla_al_escribir(ev, tx))
         .on_input_paste(|s: &mut App, que, _: &mut Tx| s.pegar(que))
-        .return_inserts_newline(s.enter_baja())
+        .return_inserts_newline(angosta || s.enter_baja())
         .on_submit(|s: &mut App, tx: &mut Tx| {
             if !tx.key_repeat() {
                 s.accion_principal(false, true, tx);
@@ -420,23 +446,41 @@ fn caja(s: &App, traba: Option<&Traba>, t: &Tema) -> El {
         });
     let campo = col()
         .key("escribir-rollo")
-        .w_full()
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
         .max_h(ALTO_MAXIMO)
         .scroll(ScrollSpec::default())
         .child(escribir);
-    let pie = row()
+    let renglon = row()
+        .key("renglon")
         .w_full()
-        .h(32.0)
         .center_y()
-        .child(adjuntos_ver::clip(s, t))
-        .child(spacer())
-        .child(controles(s, t))
-        .child(el().w(8.0))
-        .child(boton_principal(s, traba, t));
-    let caja = marco(ESCRIBIR, t)
+        .children(cerrada.then(|| adjuntos_ver::clip(s, t)))
+        .child(campo.px(7.0))
+        .children(cerrada.then(|| agente(s, t)))
+        .children(cerrada.then(|| boton_principal(s, traba, t)));
+    let pie = (!cerrada).then(|| {
+        row()
+            .w_full()
+            .h(32.0)
+            .center_y()
+            .child(adjuntos_ver::clip(s, t))
+            .child(spacer())
+            .child(controles(s, t))
+            .child(el().w(8.0))
+            .child(boton_principal(s, traba, t))
+    });
+    let marco = marco(ESCRIBIR, t);
+    let marco = match (angosta, cerrada) {
+        (_, true) => marco.radius(24.0).padding(7.0),
+        (true, _) => marco.radius(24.0).pt(12.0).gap(8.0),
+        _ => marco,
+    };
+    let caja = marco
         .children(adjuntos_ver::ver(s, t))
-        .child(el().w_full().px(7.0).child(campo))
-        .child(pie);
+        .child(renglon)
+        .children(pie);
     col()
         .key("caja")
         .w_full()
@@ -510,12 +554,13 @@ pub fn ver(s: &App, ancho: f32) -> Option<El> {
             _ if s.ped.interno.is_some() => pedidos_ver::subagente(s, t),
             _ => caja(s, traba.as_ref(), t),
         });
+    let margen = if s.angosta() { 8.0 } else { 20.0 };
     Some(
         row()
             .key("pie")
             .w_full()
-            .px(20.0)
-            .pb(20.0)
+            .px(margen)
+            .pb(margen)
             .pt(4.0)
             .justify_center()
             .child(adentro),
@@ -598,7 +643,7 @@ fn menu_permisos(s: &App, ancla: &'static str, t: &Tema) -> El {
                 .cursor(Cursor::Pointer)
                 .on_press(move |s: &mut App, tx: &mut Tx| {
                     s.elegir_permisos(m);
-                    tx.focus(ESCRIBIR, false);
+                    s.a_escribir(tx);
                 }),
         }
     });

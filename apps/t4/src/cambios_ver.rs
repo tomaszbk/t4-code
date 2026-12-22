@@ -367,7 +367,9 @@ fn botones(s: &App, t: &Tema) -> (El, f32) {
             28.0,
         );
     }
-    poner(formas(a.partido, t), 70.0);
+    if !s.angosta() {
+        poner(formas(a.partido, t), 70.0);
+    }
     let ajusta = !a.sin_ajuste;
     let dice = if ajusta { "Disable" } else { "Enable" };
     poner(
@@ -1314,14 +1316,14 @@ fn menu_de_alcance(s: &App, costado: Option<Costado>, t: &Tema) -> Vec<El> {
                 .min_w(150.0)
                 .max_h(320.0)
                 .box_shadow(sombra_de_menu(t))
-                .anchored("alcance-turnos-borde", Lado::Right, Align::Start, 0.0)
+                .anchored("alcance-turnos-borde", s.al_lado(), Align::Start, 0.0)
                 .child(lista("menu-turnos-rollo", 310.0).children(filas))
         }
         Costado::Commits => superficie("menu-commits", "Commits", t)
-            .w(384.0)
+            .w(s.cabe(384.0))
             .max_h(320.0)
             .box_shadow(sombra_de_menu(t))
-            .anchored("alcance-commits-borde", Lado::Right, Align::Start, 0.0)
+            .anchored("alcance-commits-borde", s.al_lado(), Align::Start, 0.0)
             .child(lista("menu-commits-rollo", 310.0).children(commits(s, &alcance, t))),
     });
     std::iter::once(hoja).chain(al_lado).collect()

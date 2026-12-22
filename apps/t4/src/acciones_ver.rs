@@ -283,7 +283,7 @@ pub fn volver(s: &App) -> Option<El> {
         .key("volver")
         .role("alertdialog")
         .label("Edit from here?")
-        .w(512.0)
+        .w(s.cabe(512.0))
         .radius(16.0)
         .clip_rounded(16.0)
         .fill(c.background)
@@ -298,7 +298,7 @@ pub fn volver(s: &App) -> Option<El> {
         .child(pie)
         .modal_tx(true, |s: &mut App, tx: &mut Tx| s.cerrar_volver(tx));
     Some(
-        el().key("volver-velo")
+        s.a_salvo(el().key("volver-velo"))
             .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
             .center()
             .fill(Color::BLACK.alpha(if t.oscuro { 0.5 } else { 0.32 }))

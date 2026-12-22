@@ -320,7 +320,7 @@ fn renglones(de: &[Renglon], mirado: Option<usize>, costado: bool, t: &Tema) -> 
             .children(r.dibujo.map(|d| icon(d, 16.0).color(gris)))
             .child(text(r.dice.clone()).font(sm(400.0)).color(color))
             .child(spacer())
-            .children((!r.detalle.is_empty()).then(|| {
+            .children((crate::TECLAS && !r.detalle.is_empty()).then(|| {
                 chico(r.detalle.clone(), 400.0)
                     .color(c.muted_foreground)
                     .pl(16.0)
@@ -388,7 +388,7 @@ fn menu(s: &App, t: &Tema) -> Option<El> {
             .min_w(ancho)
             .anchored(
                 clave_renglon(m.abierto_de, false),
-                Side::Right,
+                s.al_lado(),
                 Align::Start,
                 4.0,
             )
@@ -524,7 +524,7 @@ fn cambiar(f: fn(&mut AMedida)) -> impl Fn(&mut App, &mut Tx) {
 /// "Custom snooze", con su velo.
 fn a_medida(s: &App, m: &AMedida, t: &Tema) -> El {
     let c = &t.c;
-    let ancho = DIALOGO - 48.0;
+    let ancho = s.cabe(DIALOGO) - 48.0;
     let modo = |m: Modo| -> fn(&mut App, &mut Tx) {
         match m {
             Modo::Fecha => |s, tx| {
@@ -674,7 +674,7 @@ fn a_medida(s: &App, m: &AMedida, t: &Tema) -> El {
         .key("pausa-dialogo")
         .role("dialog")
         .label("Custom snooze")
-        .w(DIALOGO)
+        .w(s.cabe(DIALOGO))
         .radius(16.0)
         .fill(c.background)
         .border(1.0, c.border)
@@ -700,7 +700,7 @@ fn a_medida(s: &App, m: &AMedida, t: &Tema) -> El {
                 .pin(None, Some(9.0), Some(9.0), None)
                 .on_press(|s: &mut App, tx: &mut Tx| s.cerrar_medida(tx)),
         );
-    el().key("pausa-velo")
+    s.a_salvo(el().key("pausa-velo"))
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .center()
         .fill(velo(t))
@@ -769,7 +769,7 @@ pub fn carteles(s: &App, t: &Tema) -> Vec<El> {
                 .key(format!("fallo-{id}"))
                 .role(if x.informa { "status" } else { "alert" })
                 .label(format!("{}. {}", x.titulo, x.detalle))
-                .w(356.0)
+                .w(s.cabe(356.0))
                 .pl(14.0)
                 .pr(8.0)
                 .py(12.0)

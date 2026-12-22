@@ -275,6 +275,8 @@ pub enum Hace {
     /// Abre lo que se puede copiar además del enlace.
     Copias,
     Copiar(Que),
+    /// La ficha del hilo, que en una pantalla angosta no tiene botón propio.
+    Detalles,
     /// Otro hilo en la misma rama.
     HiloAca,
     Borrar,
@@ -937,12 +939,18 @@ impl App {
             abierto: true,
         };
         let rama = self.rama_para_otro(&r);
+        let mut renglones = menu_de_titulo(&r, quien, rama.as_deref());
+        if self.angosta() {
+            let detalles = renglon("Thread details", Hace::Detalles);
+            let dibujo = Some(&i::DETALLES);
+            renglones.insert(0, Renglon { dibujo, ..detalles });
+        }
         self.acciones.nombre = None;
         self.acciones.menu = Some(Menu {
             donde: desde.map_or(Donde::Titulo, Donde::Punto),
             de_titulo: true,
             desde: self.reloj,
-            ..Menu::nuevo(&key, menu_de_titulo(&r, quien, rama.as_deref()), quien)
+            ..Menu::nuevo(&key, renglones, quien)
         });
         tx.request_poll();
     }
@@ -991,11 +999,10 @@ impl App {
 
     /// Después de usar algo del encabezado se vuelve a escribir; de la barra, a la barra.
     fn soltar_foco(&self, de_arriba: bool, tx: &mut Tx) {
-        let donde = match de_arriba && !self.sin_destino() {
-            true => crate::compositor::ESCRIBIR,
-            false => barra::LISTA,
-        };
-        tx.focus(donde, false);
+        match de_arriba && !self.sin_destino() {
+            true => self.a_escribir(tx),
+            false => tx.focus(barra::LISTA, false),
+        }
     }
 
     /// El puntero pasó por un renglón. `costado`: del menú de tiempos.
@@ -1065,6 +1072,7 @@ impl App {
             Hace::Pausas | Hace::Copias => {}
             Hace::Copiar(que) => self.copiar_de(&key, que, tx),
             Hace::HiloAca => self.hilo_nuevo_aca(tx),
+            Hace::Detalles => self.alternar_detalles(tx),
             Hace::Borrar => self.preguntar_borrar(&key, tx),
             Hace::Renombrar if de_titulo => self.renombrar_arriba(tx),
             Hace::Pedir(a) => self.pedir_con(&key, a),

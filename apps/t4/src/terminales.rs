@@ -264,6 +264,8 @@ impl App {
     /// Lo que ocupa el cajón debajo del chat.
     pub fn alto_del_cajon(&self) -> f32 {
         match self.cajon_abierto() {
+            // En una pantalla angosta va en lugar del chat.
+            Some(_) if self.angosta() => self.alto.get() - crate::chat::ENCABEZADO_ANGOSTO,
             Some(_) => alto_en(self.term.alto, self.alto.get()),
             None => 0.0,
         }
@@ -338,7 +340,7 @@ impl App {
         let c = self.term.cajones.entry(key).or_default();
         if c.abierto && !tapada {
             c.abierto = false;
-            tx.focus(ESCRIBIR, false);
+            self.a_escribir(tx);
             self.anotar(tx);
             tx.request_poll();
             return;
@@ -457,7 +459,7 @@ impl App {
         }
         match self.cajon_abierto() {
             Some(_) => self.enfocar_terminal(tx),
-            None => tx.focus(ESCRIBIR, false),
+            None => self.a_escribir(tx),
         }
     }
 
@@ -601,7 +603,7 @@ impl App {
             if se_veia && en_terminal {
                 match self.cajon_abierto() {
                     Some(_) => self.enfocar_terminal(tx),
-                    None => tx.focus(ESCRIBIR, false),
+                    None => self.a_escribir(tx),
                 }
             }
             cambio = true;
@@ -670,7 +672,7 @@ impl App {
     }
 
     /// Escribe en la que se ve, como si se tecleara.
-    fn escribir_en_la_terminal(&mut self, bytes: &[u8]) {
+    pub fn escribir_en_la_terminal(&mut self, bytes: &[u8]) {
         let Some((key, f)) = self.activo.clone().zip(self.terminal_a_la_vista()) else {
             return;
         };
@@ -702,6 +704,11 @@ pub fn tecla(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> Option<bool> {
 pub fn tecla_en_la_terminal(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> TerminalKeyIntercept {
     use TerminalKeyIntercept::{Consumed, Pass, SkipTerminal};
     let m = ev.mods;
+    // El botón de atrás de Android. Para el programa está la tecla dibujada abajo.
+    if ev.key == Key::Escape && s.angosta() {
+        s.atras(tx);
+        return Consumed;
+    }
     let Key::Command(letra) = ev.key else {
         return Pass;
     };

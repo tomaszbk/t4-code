@@ -709,7 +709,9 @@ impl App {
             h.abierto = true;
             h.agregar(Contenido::Archivos, true);
         }
-        tx.focus_when_shown(BUSCAR, true);
+        if !self.angosta() {
+            tx.focus_when_shown(BUSCAR, true);
+        }
         tx.request_poll();
     }
 
@@ -827,7 +829,7 @@ impl App {
         let doble = antes.is_some_and(|(r, t)| r == ruta && ahora - t < DOBLE);
         self.abrir_en_pestana(ruta, !doble, None, tx);
         // Queda para escribir, si es texto.
-        tx.focus_when_shown(CODIGO, false);
+        self.a_buscar(CODIGO, tx);
     }
 
     /// La pestaña deja de estar de paso.
@@ -889,7 +891,9 @@ impl App {
     /// Con un archivo abierto y el árbol escondido, primero lo muestra.
     pub fn buscar_archivos(&mut self, tx: &mut Tx) {
         self.carpeta.ajustes.sin_arbol = false;
-        tx.focus_when_shown(BUSCAR, true);
+        if !self.angosta() {
+            tx.focus_when_shown(BUSCAR, true);
+        }
     }
 
     // ---- editar y guardar ----
@@ -1069,7 +1073,7 @@ impl App {
         let h = self.panel.hilos.entry(hilo).or_default();
         h.abierto = true;
         h.agregar(Contenido::Archivo(id), true);
-        tx.focus_when_shown(CODIGO, false);
+        self.a_buscar(CODIGO, tx);
         tx.request_poll();
     }
 

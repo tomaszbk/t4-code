@@ -75,13 +75,14 @@ pub struct Almacen(PathBuf);
 impl Almacen {
     /// `T4_HOME`, o la carpeta de soporte de la aplicación.
     pub fn abrir() -> io::Result<Self> {
-        let raiz = match std::env::var_os("T4_HOME").filter(|v| !v.is_empty()) {
-            Some(v) => PathBuf::from(v),
-            None => std::env::home_dir()
-                .ok_or_else(|| io::Error::other("no home folder"))?
-                .join("Library/Application Support/T4"),
-        };
-        Self::en(raiz)
+        if let Some(v) = std::env::var_os("T4_HOME").filter(|v| !v.is_empty()) {
+            return Self::en(PathBuf::from(v));
+        }
+        #[cfg(target_os = "android")]
+        let raiz = rune::android::files_dir().map(|d| d.join("T4"));
+        #[cfg(not(target_os = "android"))]
+        let raiz = std::env::home_dir().map(|d| d.join("Library/Application Support/T4"));
+        Self::en(raiz.ok_or_else(|| io::Error::other("no home folder"))?)
     }
 
     pub fn en(raiz: PathBuf) -> io::Result<Self> {

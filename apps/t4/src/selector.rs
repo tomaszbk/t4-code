@@ -93,7 +93,9 @@ impl App {
         sel.agente = agente.to_owned();
         sel.cursor = 0;
         sel.buscar = TextEdit::new("");
-        tx.focus(BUSCAR_MODELO, false);
+        if !self.angosta() {
+            tx.focus(BUSCAR_MODELO, false);
+        }
     }
 }
 
@@ -575,9 +577,6 @@ fn columna(s: &App, t: &Tema) -> El {
         };
     }
     col()
-        .w(192.0)
-        .h_full()
-        .border_sides([0.0, 0.0, 0.0, 1.0], capa(c.border, 0.7))
         .child(el().w_full().px(12.0).pt(4.0).child(cabeza))
         .child(cuerpo)
 }
@@ -692,17 +691,33 @@ fn pie(s: &App, t: &Tema) -> El {
 }
 
 pub fn ver(s: &App, t: &Tema) -> El {
+    let raya = capa(t.c.border, 0.7);
     flotante("menu-modelo", "elegir-modelo", t)
         .role("dialog")
         .label("Model")
-        .w(552.0)
-        .child(
-            row()
+        .w(s.cabe(552.0))
+        .child(match s.angosta() {
+            false => row()
                 .w_full()
                 .h(ALTO)
                 .child(riel(s, t))
                 .child(lista(s, t))
-                .child(columna(s, t)),
-        )
+                .child(
+                    columna(s, t)
+                        .w(192.0)
+                        .h_full()
+                        .border_sides([0.0, 0.0, 0.0, 1.0], raya),
+                ),
+            // Lo del modelo va debajo de la lista.
+            true => col()
+                .w_full()
+                .child(row().w_full().h(260.0).child(riel(s, t)).child(lista(s, t)))
+                .child(
+                    columna(s, t)
+                        .w_full()
+                        .max_h(220.0)
+                        .border_sides([1.0, 0.0, 0.0, 0.0], raya),
+                ),
+        })
         .child(pie(s, t))
 }
