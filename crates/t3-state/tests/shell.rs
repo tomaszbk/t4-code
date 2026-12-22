@@ -10,12 +10,17 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde_json::{Value, json};
+use t3_state::Request;
 use t3_state::shell::list::{Memory, Preferences, Source, arrange};
 use t3_state::shell::record::Strings;
 use t3_state::shell::rules::Phase;
 use t3_state::shell::settled::{self, Load, Page, Pages};
 use t3_state::shell::state::{Config, Identity, Next, State};
-use t3_state::sidebar::{Connection, Row, Section, Sidebar, Status};
+use t3_state::sidebar::{Connection, Section};
+
+#[path = "../../../tools/oracle/shown.rs"]
+mod shown;
+use shown::shown;
 
 struct Server {
     id: Arc<str>,
@@ -99,60 +104,13 @@ impl Server {
     }
 }
 
-fn status(status: Status) -> &'static str {
-    match status {
-        Status::Connecting => "connecting",
-        Status::Reconnecting => "reconnecting",
-        Status::Offline => "offline",
-        Status::Approval => "approval",
-        Status::Input => "input",
-        Status::Action => "action",
-        Status::Request => "request",
-        Status::Preparing => "preparing",
-        Status::Working => "working",
-        Status::Waiting => "waiting",
-        Status::Failed => "failed",
-        Status::Limited => "limited",
-        Status::Ready => "ready",
-    }
-}
-
-fn row(row: &Row, servers: &[Server]) -> Value {
-    let server = servers.iter().position(|s| s.id == row.key.environment);
-    let flags = u8::from(row.unread) + 2 * u8::from(row.woke) + 4 * u8::from(row.recede);
-    let join = |links: &[t3_state::sidebar::Link], text: fn(&t3_state::sidebar::Link) -> &str| {
-        links.iter().map(text).collect::<Vec<_>>().join(" ")
-    };
-    json!([
-        server,
-        row.key.thread,
-        status(row.status),
-        flags,
-        row.at,
-        row.working_since,
-        row.group,
-        row.providers.join(","),
-        join(&row.pull_requests, |link| &link.url),
-        join(&row.issues, |link| &link.label),
-        row.snoozed_until,
-        row.title,
-    ])
-}
-
-fn shown(sidebar: &Sidebar, servers: &[Server]) -> Vec<Value> {
-    let shelves = sidebar.shelves.iter();
-    shelves
-        .map(|shelf| shelf.rows.iter().map(|r| row(r, servers)).collect())
-        .collect()
-}
-
 /// Repite un caso. Devuelve cuántas veces comparó, o la primera diferencia.
 fn replay(scenario: &Value) -> Result<usize, String> {
-    let ids = scenario["servers"].as_array().unwrap();
+    let ids: Vec<Arc<str>> = serde_json::from_value(scenario["servers"].clone()).unwrap();
     let mut servers: Vec<Server> = ids
         .iter()
         .map(|id| Server {
-            id: id.as_str().unwrap().into(),
+            id: id.clone(),
             phase: Phase::Connecting,
             state: State::default(),
             config: Config::default(),
@@ -199,7 +157,7 @@ fn replay(scenario: &Value) -> Result<usize, String> {
             let (sidebar, wants) = run(now);
             refresh_at = sidebar.refresh_at;
             let place = format!("{}, paso {at}, momento {now}", scenario["name"]);
-            let ours = shown(&sidebar, &servers);
+            let ours = shown(&sidebar, &ids);
             let theirs = expected["shelves"].as_array().unwrap();
             for (section, (ours, theirs)) in ours.iter().zip(theirs).enumerate() {
                 if ours != theirs {
@@ -266,4 +224,86 @@ fn igual_al_cliente_oficial() {
             first.join("\n")
         );
     }
+}
+
+fn started() -> State {
+    let body = json!({
+        "snapshotSequence": 5, "projects": [{ "id": "p", "title": "Proyecto" }], "archivedThreads": [],
+        "threads": [{ "id": "a", "projectId": "p", "title": "A", "createdAt": "2026-01-01T00:00:00.000Z" }],
+        "compactShell": true,
+    });
+    let mut state = State::default();
+    assert!(matches!(state.begin(identity(), 0), Request::Snapshot(_)));
+    state.snapshot(&body, 0);
+    let Request::Subscribe(input) = state.begin(identity(), 0) else {
+        panic!("después del estado inicial va la suscripción");
+    };
+    assert_eq!(input["afterSequence"], 5);
+    assert!(input.get("httpSnapshotFallback").is_none());
+    state.receive(
+        &[json!({ "kind": "synchronized", "throughSequence": 7 })],
+        0,
+    );
+    assert!(state.is_live());
+    assert_eq!(state.sequence(), 7);
+    state
+}
+
+#[test]
+fn retoma_desde_donde_quedo() {
+    let mut state = started();
+    state.lost();
+    let hour = 60 * 60 * 1_000;
+    let Request::Subscribe(input) = state.begin(identity(), hour) else {
+        panic!("tenía de dónde retomar");
+    };
+    assert_eq!(input["afterSequence"], 7);
+    assert_eq!(input["httpSnapshotFallback"], true);
+    // El servidor no puede retomar: de cero, sin sacar las filas de la vista.
+    let next = state.receive(&[json!({ "kind": "snapshot-required" })], hour);
+    assert_eq!(next, Next::Restart(std::time::Duration::ZERO));
+    assert_eq!(state.threads().len(), 1);
+    assert!(matches!(
+        state.begin(identity(), hour),
+        Request::Snapshot(_)
+    ));
+    // El HTTP falla: el estado inicial va por el socket.
+    state.snapshot_failed();
+    let Request::Subscribe(input) = state.begin(identity(), hour) else {
+        panic!("esperaba la suscripción");
+    };
+    assert!(input.get("afterSequence").is_none());
+}
+
+#[test]
+fn una_copia_vieja_o_de_otra_version_no_se_retoma() {
+    let mut other = identity().unwrap();
+    other.server_version = "otra".into();
+    for (identity, now) in [
+        (identity(), 13 * 60 * 60 * 1_000),
+        (Some(other), 0),
+        (None, 0),
+    ] {
+        let mut state = started();
+        state.lost();
+        assert!(matches!(state.begin(identity, now), Request::Snapshot(_)));
+        assert_eq!(state.threads().len(), 1, "mientras tanto se sigue viendo");
+    }
+}
+
+#[test]
+fn lo_desconocido_no_rompe() {
+    let mut state = started();
+    let odd = [
+        json!({ "kind": "algo.nuevo", "sequence": 8 }),
+        json!({ "kind": "otra cosa" }),
+        json!({ "kind": "thread.patched", "sequence": 9, "location": "active", "threadId": "a",
+            "patch": { "status": "inventado", "campoNuevo": { "x": 1 }, "tags": null } }),
+    ];
+    assert!(matches!(state.receive(&odd, 0), Next::Continue { .. }));
+    assert_eq!((state.sequence(), state.threads().len()), (9, 1));
+    // Un cambio para un hilo que no está: se perdió algo.
+    let lost = json!({ "kind": "thread.patched", "sequence": 10, "location": "active",
+        "threadId": "z", "patch": { "title": "Z" } });
+    assert!(matches!(state.receive(&[lost], 0), Next::Restart(_)));
 }

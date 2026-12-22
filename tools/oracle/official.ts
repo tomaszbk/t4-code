@@ -63,7 +63,7 @@ export type Op =
   | { do: "lost" | "page-failed"; server: number }
   | { do: "gone"; server: number; thread: string }
   | { do: "more" };
-export interface Step { at: number; ops: Op[]; expect?: any[] }
+export interface Step { at: number; ops: Op[]; expect?: any[]; name?: string; live?: any }
 export interface Scenario { name: string; servers: string[]; working: boolean; steps: Step[] }
 
 const PAGE = 25; // OLDER_SETTLED_PAGE_SIZE, sin exportar.

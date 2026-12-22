@@ -25,6 +25,23 @@ if (mode === "random") {
     [0, 1, 2, 3, 4].map((i) => rows.reduce((sum, r) => sum + r[i], 0)));
 } else {
   const scenario = annotate(t3, JSON.parse(fs.readFileSync(args[0]!, "utf8")));
+  // Lo que mostró T4 en vivo, por su propia conexión, contra lo que muestra el oficial con la cinta.
+  let wrong = 0;
+  for (const step of scenario.steps.filter((step) => step.live !== undefined)) {
+    const { shelves, more } = step.expect![0];
+    const same = JSON.stringify([shelves, more]) === JSON.stringify([step.live.shelves, step.live.more]);
+    if (!same) {
+      wrong += 1;
+      console.log(`DISTINTO: ${step.name}, faltan ${step.live.more} y ${more}`);
+      shelves.forEach((rows: unknown[], i: number) => rows.concat(step.live.shelves[i]).forEach((_, j) => {
+        const [ours, theirs] = [JSON.stringify(step.live.shelves[i][j]), JSON.stringify(rows[j])];
+        if (ours !== theirs) console.log(`  sección ${i}, fila ${j}\n    T4 ${ours}\n    T3 ${theirs}`);
+      }));
+    }
+    delete step.live;
+  }
+  console.log(`en vivo: ${wrong} momentos distintos`);
+  if (wrong > 0) process.exitCode = 1;
   save(args[1]!, [scenario]);
   console.log(`${scenario.steps.length} pasos, ${scenario.steps.flatMap((s) => s.expect!).length} comparaciones`);
 }

@@ -166,3 +166,121 @@ pub(crate) fn save_shell(
     }
     save(dir, environment, "", &Shell { state, config })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::thread::Options;
+
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new(name: &str) -> Folder {
+            let id = std::process::id();
+            let folder = std::env::temp_dir().join(format!("t4-cache-{name}-{id}"));
+            let _ = fs::remove_dir_all(&folder);
+            Folder(folder)
+        }
+
+        fn files(&self, kind: &str) -> Vec<PathBuf> {
+            let files = fs::read_dir(self.0.join(kind)).unwrap();
+            files.map(|file| file.unwrap().path()).collect()
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn thread() -> Thread {
+        let mut thread = Thread::new("t", Options::default());
+        thread.begin();
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/threads");
+        let tape = fs::read_to_string(folder.join("pregunta.jsonl")).unwrap();
+        let entries = tape
+            .lines()
+            .map(|line| t3_wire::json::parse::<serde_json::Value>(line).unwrap());
+        let mut bodies = entries.filter_map(|entry| Some(entry.get("snapshot")?.to_string()));
+        thread.snapshot(&bodies.next().unwrap());
+        thread
+    }
+
+    fn key(thread: &str) -> ThreadKey {
+        ThreadKey {
+            environment: "servidor".into(),
+            thread: thread.into(),
+        }
+    }
+
+    #[test]
+    fn guarda_y_vuelve_a_leer() {
+        let folder = Folder::new("ida");
+        // Como los que crean los agentes, y de los más largos.
+        let long = key(&format!(
+            "thread:delegated-task:command%3A{}",
+            "mcp%3A".repeat(20)
+        ));
+        assert!(load_thread(&folder.0, &long).is_none());
+        let thread = thread();
+        save_thread(&folder.0, &long, &thread).unwrap();
+        save_thread(&folder.0, &long, &thread).unwrap();
+        let copy = load_thread(&folder.0, &long).unwrap();
+        assert_eq!(copy.snapshot_sequence, thread.sequence());
+        assert!(load_thread(&folder.0, &key("otro")).is_none());
+        let files = folder.files("threads");
+        assert_eq!(files.len(), 1, "{files:?}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |path: &Path| path.metadata().unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(&files[0]), 0o600);
+            assert_eq!(mode(&folder.0.join("threads")), 0o700);
+        }
+    }
+
+    #[test]
+    fn una_copia_rota_o_vieja_no_se_usa() {
+        let folder = Folder::new("rota");
+        let key = key("t");
+        save_thread(&folder.0, &key, &thread()).unwrap();
+        let file = folder.files("threads").remove(0);
+        let good = fs::read_to_string(&file).unwrap();
+        for bad in [
+            String::new(),
+            good[..good.len() / 2].to_string(),
+            good.replacen("\"version\":1", "\"version\":0", 1),
+            // Otro hilo con el mismo resumen.
+            good.replacen("\"thread\":\"t\"", "\"thread\":\"u\"", 1),
+        ] {
+            assert_ne!(bad, good);
+            fs::write(&file, bad).unwrap();
+            assert!(load_thread(&folder.0, &key).is_none());
+        }
+        fs::write(&file, &good).unwrap();
+        assert!(load_thread(&folder.0, &key).is_some());
+    }
+
+    #[test]
+    fn no_guarda_hilos_sin_limite() {
+        let folder = Folder::new("limite");
+        let thread = thread();
+        for n in 0..MAX_THREADS + 5 {
+            save_thread(&folder.0, &key(&n.to_string()), &thread).unwrap();
+            // La fecha del archivo decide cuál es el más viejo.
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(folder.files("threads").len(), MAX_THREADS);
+        assert!(load_thread(&folder.0, &key("4")).is_none());
+        assert!(load_thread(&folder.0, &key("5")).is_some());
+    }
+
+    #[test]
+    fn la_lista_de_un_servidor() {
+        let folder = Folder::new("lista");
+        save_shell(&folder.0, "a:b%", &State::default(), &Config::default()).unwrap();
+        assert!(load_shell(&folder.0, "a:b%").is_some());
+        assert!(load_shell(&folder.0, "otro").is_none());
+    }
+}
