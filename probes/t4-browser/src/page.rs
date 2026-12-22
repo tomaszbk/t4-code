@@ -18,7 +18,7 @@ use zune_jpeg::zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options:
 /// Lo que el hilo de conexión le cuenta a la ventana.
 pub enum Msg {
     Connected(Arc<Preview>),
-    Tab(Tab),
+    Tab(Box<Tab>),
     Notice(Notice),
     /// Se cortó. Con `true` ya está reintentando.
     Ended(bool),
@@ -187,12 +187,12 @@ fn keep_open(
 ) -> t3_wire::Result<()> {
     let client = Client::connect(session)?;
     // Las que dejó una corrida anterior: al salir, macOS corta el proceso sin avisar.
-    for old in preview::list(&client, thread)? {
+    for old in preview::list(&client, thread)?.sessions {
         preview::close(&client, thread, &old.tab_id)?;
     }
     let tab = preview::open(&client, thread, Some(url))?;
     let tab_id = tab.tab_id.clone();
-    out.send(Msg::Tab(tab.clone()));
+    out.send(Msg::Tab(Box::new(tab.clone())));
 
     let result = follow(session, &client, &tab, options, painter, out);
     let _ = preview::close(&client, thread, &tab_id);
@@ -235,6 +235,7 @@ fn follow(
         let (ended, end) = channel();
         let (sink_painter, sink_out) = (painter.clone(), out.clone());
         let opened = Preview::connect(session, tab, options, move |event| match event {
+            Event::Transfer { .. } => {}
             Event::Frame(jpeg) => sink_painter.push(jpeg),
             Event::Notice(notice) => {
                 sink_out.send(Msg::Notice(notice));

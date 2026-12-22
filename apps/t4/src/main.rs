@@ -19,6 +19,17 @@ mod iconos;
 mod inventada;
 mod medir;
 mod mensajes;
+mod navegador;
+mod navegador_cuadros;
+mod navegador_enlace;
+#[cfg(test)]
+mod navegador_pruebas;
+mod navegador_red;
+mod navegador_teclas;
+mod navegador_url;
+mod navegador_vista;
+mod panel;
+mod panel_guardado;
 #[cfg(test)]
 mod pruebas;
 mod tema;
@@ -50,6 +61,7 @@ pub fn preparar(spec: AppSpec<App>) -> rune::App<App> {
         .gpu_backend(rune::GpuBackend::Metal)
         // `-webkit-font-smoothing: antialiased`, que T3 pone en todo el texto.
         .font_smoothing(rune::FontSmoothing::Off)
+        .on_ime(navegador::componer)
 }
 
 fn emparejar(url: &str, codigo: &str) -> Result<(), String> {

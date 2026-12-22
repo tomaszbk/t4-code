@@ -15,6 +15,7 @@ use crate::app::App;
 use crate::barra::{abrir_url, boton, enlaces, insignia};
 use crate::formato::una_linea;
 use crate::iconos as i;
+use crate::panel::boton_panel;
 use crate::tema::{Tema, chico, letra, sm};
 
 /// La columna del hilo (`max-w-3xl` con sus márgenes) y el compositor.
@@ -154,7 +155,7 @@ impl TimelineHost for App {
         abrir_url(url, tx);
     }
     fn open_link(&mut self, url: &str, tx: &mut Tx) {
-        abrir_url(url, tx);
+        self.abrir_enlace(url, tx);
     }
     session_view::delegate_view_state!(vista);
 }
@@ -236,6 +237,7 @@ fn encabezado(s: &App, fila: Option<&Row>, luces: f32) -> El {
         );
     }
     l.child(row().gap(8.0).pl(6.0).children(enlaces(r, t)))
+        .children((!s.panel_abierto()).then(|| boton_panel(s, t)))
 }
 
 /// Dibujado como el de T3, sin función: escribir es la fase 2.

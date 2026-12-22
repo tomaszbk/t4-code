@@ -389,7 +389,7 @@ fn poll(s: &mut Browser, _time: f64, tx: &mut Tx) -> bool {
                     s.address = TextEdit::new(tab.nav_status.url.as_str());
                 }
                 s.status = tab.nav_status.description.clone();
-                s.tab = Some(tab);
+                s.tab = Some(*tab);
             }
             Msg::Notice(notice) => s.notice(notice, tx),
             Msg::Ended(retrying) => {
