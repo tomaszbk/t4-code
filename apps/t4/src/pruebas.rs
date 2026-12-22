@@ -390,13 +390,12 @@ pub mod con_servidor {
         // Sin copias: que lo primero sea la ventana corta del servidor.
         let _ = std::fs::remove_dir_all(casa().join("cache"));
         let mut rt = abrir_en(&casa());
-        esperar(&mut rt, "la barra", |rt| !hilos(rt).is_empty());
-        let todos = hilos(&rt);
-        let key = todos
-            .iter()
-            .find(|k| *k.thread == *largo())
-            .unwrap()
-            .clone();
+        // Puede haber más de un servidor: la barra se llena de a uno.
+        let el_largo = |rt: &Banco| hilos(rt).into_iter().find(|k| *k.thread == *largo());
+        esperar(&mut rt, "el hilo en la barra", |rt| el_largo(rt).is_some());
+        let key = el_largo(&rt).unwrap();
+        let mut todos = hilos(&rt);
+        todos.retain(|k| k.environment == key.environment);
         abrir(&mut rt, &key);
         assert!(rt.state().abierto().unwrap().hay_vieja);
         let (antes, abajo) = (mensajes(&rt), lugar(&rt));
@@ -515,15 +514,21 @@ pub mod con_servidor {
             Almacen::en(casa()).unwrap(),
             Almacen::en(casa_mala.clone()).unwrap(),
         );
-        let mut servidor = buena.servidores().unwrap().remove(0);
-        let key = ThreadKey {
-            environment: servidor.id.clone().into(),
-            thread: largo().into(),
-        };
+        let (mut servidor, key, copia) = buena
+            .servidores()
+            .unwrap()
+            .into_iter()
+            .find_map(|s| {
+                let key = ThreadKey {
+                    environment: s.id.clone().into(),
+                    thread: largo().into(),
+                };
+                let copia = t3_state::cache::load_thread(&buena.copias(), &key)?;
+                Some((s, key, copia))
+            })
+            .expect("falta la copia: corré antes la otra prueba");
         servidor.url = "http://127.0.0.1:9".into();
         mala.guardar_servidor(servidor).unwrap();
-        let copia = t3_state::cache::load_thread(&buena.copias(), &key)
-            .expect("falta la copia: corré antes la otra prueba");
         let t = t3_state::Thread::from_saved(largo(), Default::default(), copia);
         t3_state::cache::save_thread(&mala.copias(), &key, &t).unwrap();
 
