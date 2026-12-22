@@ -19,6 +19,8 @@ use crate::barra::{self, ANCHOS, Barra, Fila};
 use crate::hilo::Abierto;
 use crate::iconos;
 use crate::inventada;
+use crate::navegador::Navegador;
+use crate::panel::{self, Panel};
 use crate::tema::{Tema, tema};
 use t3_state::shells::{Server, Shells};
 
@@ -36,6 +38,8 @@ pub struct App {
     pub vista: ViewState,
     pub knobs: Knobs,
     pub detalle: Detail,
+    pub panel: Panel,
+    pub nav: Navegador,
     /// Lo decide cada dibujo, siguiendo al sistema.
     oscuro: Cell<bool>,
     /// Segundos desde que arrancó, y la hora de ese momento.
@@ -74,6 +78,8 @@ impl App {
             vista: ViewState::default(),
             knobs: Knobs::default(),
             detalle: Detail::default(),
+            panel: Panel::nuevo(None),
+            nav: Navegador::nuevo(),
             oscuro: Cell::new(true),
             reloj: 0.0,
             base_ms: SystemTime::now()
@@ -101,11 +107,17 @@ impl App {
             i.plegadas.unwrap_or_else(barra::plegadas_de_fabrica),
         );
         self.avisar = Some(avisar.clone());
+        self.panel = Panel::nuevo(i.ancho_panel);
+        self.nav.con_avisador(avisar.clone());
+        self.nav.enlaces_adentro = i.enlaces_adentro;
+        self.nav.con_chromium = i.con_chromium.into_iter().collect();
+        self.nav.recientes = i.recientes;
         let mut servidores = Vec::new();
         for s in almacen.servidores()? {
             let link = Link::open(s.sesion())?;
             let id: Arc<str> = s.id.as_str().into();
             self.enlaces.insert(id.clone(), link.clone());
+            self.nav.vigilar(id.clone(), link.clone());
             servidores.push(Server {
                 id,
                 name: s.nombre,
@@ -336,7 +348,7 @@ impl App {
     }
 
     /// Deja para dentro de un rato guardar cómo quedó la ventana.
-    fn anotar(&mut self, tx: &mut Tx) {
+    pub fn anotar(&mut self, tx: &mut Tx) {
         self.guardar = Some(self.reloj + 0.5);
         tx.request_poll();
     }
@@ -346,6 +358,8 @@ impl App {
         let Some(a) = &self.almacen else { return };
         let mut plegadas: Vec<String> = self.barra.plegadas.iter().cloned().collect();
         plegadas.sort();
+        let mut con_chromium: Vec<String> = self.nav.con_chromium.iter().cloned().collect();
+        con_chromium.sort();
         let i = Interfaz {
             ancho_barra: Some(self.barra.ancho),
             plegadas: Some(plegadas),
@@ -353,6 +367,10 @@ impl App {
                 .activo
                 .as_ref()
                 .map(|k| (k.environment.to_string(), k.thread.to_string())),
+            ancho_panel: Some(self.panel.ancho),
+            enlaces_adentro: self.nav.enlaces_adentro,
+            con_chromium,
+            recientes: self.nav.recientes.clone(),
         };
         let a = a.clone();
         // Fuera del hilo de la interfaz: espera al disco.
@@ -488,6 +506,7 @@ pub fn poll(s: &mut App, ahora: f64, tx: &mut Tx) -> bool {
     }
     cambio |= llego;
     cambio |= s.volver_a_su_lugar(llego, tx);
+    cambio |= s.poner_al_dia_navegador(tx);
     if let Some(alto) = s.alto_ventana.take() {
         cambio |= s.barra.poner_alto(alto);
     }
@@ -511,6 +530,9 @@ pub fn poll(s: &mut App, ahora: f64, tx: &mut Tx) -> bool {
 }
 
 pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if panel::atajo(s, ev, tx) {
+        return true;
+    }
     let en = tx.focused().map(|f| f.to_string());
     let buscando = en.as_deref() == Some(barra::BUSCAR);
     match &ev.key {
@@ -558,10 +580,16 @@ pub fn ver(s: &App, cx: &mut Cx<App>) -> El {
     if !s.barra.oculta {
         l = l.child(barra::ver(s, luces));
     }
-    l = l.child(crate::chat::ver(s, luces));
+    let panel = panel::ver(s, cx, luces);
+    // Con el panel entero el chat no se ve: no hace falta dibujarlo.
+    if panel.is_none() || !s.panel.entero {
+        l = l.child(crate::chat::ver(s, luces));
+    }
+    l = l.children(panel);
     el().key("raiz")
         .w_full()
         .h_full()
         .child(l)
+        .children(panel::flotantes(s))
         .children(session_view::overlays(s, &t.pal, cx))
 }
