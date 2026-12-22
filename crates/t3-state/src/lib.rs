@@ -14,6 +14,7 @@ pub mod order;
 pub mod projection;
 pub mod record;
 pub mod reducer;
+pub mod shell;
 pub mod sidebar;
 pub mod thread;
 pub mod timeline;
