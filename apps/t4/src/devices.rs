@@ -200,6 +200,26 @@ impl Devices {
     }
 }
 
+#[cfg(test)]
+impl Devices {
+    /// Para las capturas: un código que no abre nada.
+    pub fn codigo_inventado(&mut self, vence: i64) {
+        self.dialogo.as_mut().unwrap().codigo = Some(Creado {
+            invitacion: Invite {
+                id: "inventado".into(),
+                code: "INVENTADO".into(),
+                expires_at: vence,
+            },
+            direcciones: vec![
+                "http://192.168.1.20:3773".into(),
+                "https://studio.example.ts.net".into(),
+            ],
+            elegida: 0,
+            antes: HashSet::new(),
+        });
+    }
+}
+
 pub fn nombre_nivel(a: Access) -> &'static str {
     match a {
         Access::ReadOnly => "Read only",

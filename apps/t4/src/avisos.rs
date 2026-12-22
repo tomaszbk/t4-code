@@ -244,6 +244,12 @@ impl Avisos {
         });
     }
 
+    /// Como si se tocara un aviso del sistema.
+    #[cfg(test)]
+    pub fn tocar(&mut self, key: ThreadKey) {
+        self.clics.lock().unwrap().push(key);
+    }
+
     fn al_frente(&self) -> bool {
         #[cfg(test)]
         if !self.ventana {
