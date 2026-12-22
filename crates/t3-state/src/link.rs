@@ -128,6 +128,27 @@ impl Link {
         self.client_unless(|| false)
     }
 
+    /// Como `client`, con un límite. `None` si venció, o si el enlace se cerró.
+    pub fn client_within(&self, limit: Duration) -> Option<Client> {
+        let until = Instant::now() + limit;
+        let mut inner = self.0.lock();
+        loop {
+            if let Some(client) = inner.client.as_ref().filter(|c| !c.is_closed()) {
+                return Some(client.clone());
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() || matches!(inner.state, LinkState::Closed) {
+                return None;
+            }
+            inner = self
+                .0
+                .changed
+                .wait_timeout(inner, left)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+    }
+
     /// Como `client`, y también deja de esperar cuando `stop` da `true` después de un [`Link::poke`].
     pub(crate) fn client_unless(&self, stop: impl Fn() -> bool) -> Option<Client> {
         let mut inner = self.0.lock();

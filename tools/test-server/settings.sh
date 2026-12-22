@@ -8,7 +8,8 @@ mkdir -p "$base/userdata"
 agent() { # id, nombre, argumentos
   printf '"%s":{"displayName":"%s","driver":"acpRegistry","environment":[],"config":{"source":"local","commandPath":"%s","commandArgs":[%s]}}' "$1" "$2" "$node" "$3"
 }
-printf '{"providerInstances":{%s,%s,%s}}\n' \
+# Los títulos también los escribe el guion: por defecto los pide a Codex, y gastarían modelo.
+printf '{"textGenerationModelSelection":{"instanceId":"guion","model":"guion"},"providerInstances":{%s,%s,%s}}\n' \
   "$(agent devReplay 'Replay (dev)' "\"$t3\"")" \
   "$(agent devReplay2 'Replay v2 (dev)' "\"$t3\",\"--acp-v2\"")" \
   "$(agent guion 'Guion' "\"$root/tools/test-server/script-agent.mjs\"")" \

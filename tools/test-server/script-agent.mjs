@@ -12,7 +12,9 @@
 //   busca PATRÓN | RESULTADO     lee ARCHIVO | TEXTO     web TEXTO | RESULTADO
 //   plan paso; paso; paso        plan-hecho paso; paso; paso
 //   permiso CMD         pide aprobación
+//   mcp HERRAMIENTA JSON    usa una herramienta de T3 (request_secret, delegate_task…)
 //   error TEXTO         el turno falla           muere    termina el proceso
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, normalize } from "node:path";
@@ -31,9 +33,56 @@ const models = {
   ],
 };
 
+// Una llamada al MCP que T3 le da a cada hilo: es la única forma de abrir una tarjeta de secreto o de
+// enlace, o de lanzar un subagente de T3. Llega como un programa que habla por su entrada y salida.
+async function useMcp(session, name, args) {
+  const server = session.mcp.find((one) => one.command !== undefined);
+  if (server === undefined) throw new Error("T3 no dio ningún MCP");
+  const env = Object.fromEntries((server.env ?? []).map((one) => [one.name, one.value]));
+  const child = spawn(server.command, server.args ?? [], {
+    env: { ...process.env, ...env },
+    stdio: ["pipe", "pipe", "inherit"],
+  });
+  const pending = new Map();
+  const closed = new Promise((_, reject) => {
+    child.on("error", reject);
+    child.on("exit", () => reject(new Error("el MCP se cerró")));
+  });
+  closed.catch(() => {});
+  createInterface({ input: child.stdout }).on("line", (line) => {
+    const message = JSON.parse(line);
+    pending.get(message.id)?.(message);
+  });
+  const post = (message) => child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
+  const rpc = async (method, params) => {
+    const id = pending.size + 1;
+    const answer = new Promise((resolve) => pending.set(id, resolve));
+    post({ id, method, params });
+    const { result, error } = await Promise.race([answer, closed]);
+    if (result === undefined) throw new Error(`MCP: ${JSON.stringify(error).slice(0, 300)}`);
+    return result;
+  };
+  session.cancel = () => ((session.cancelled = true), child.kill());
+  try {
+    const clientInfo = { name: "t4-guion", version: "1" };
+    await rpc("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo });
+    post({ method: "notifications/initialized" });
+    const result = await rpc("tools/call", { name, arguments: args });
+    return (result.content ?? []).map((part) => part.text ?? "").join("\n");
+  } finally {
+    child.kill();
+  }
+}
+
 async function play(sessionId, session, prompt) {
   const text = prompt.map((block) => block.text ?? "").join("\n");
   const lines = text.split("\n");
+  // T3 pide los títulos con el mensaje citado adentro: se contesta sin correr el guion.
+  if (/^Return JSON with keys title/m.test(text)) {
+    const content = { type: "text", text: '{"title":"Título del guion","needsRefinement":false}' };
+    send({ method: "session/update", params: { sessionId, update: { sessionUpdate: "agent_message_chunk", content } } });
+    return "end_turn";
+  }
   const from = lines.findIndex((line) => line.trim() === "guion");
   if (from < 0) return "end_turn";
   const until = lines.findIndex((line, i) => i > from && line.trim() === "fin");
@@ -121,6 +170,15 @@ async function play(sessionId, session, prompt) {
         });
         break;
       }
+      case "mcp": {
+        const [, name, args] = /^(\S+) (.*)$/s.exec(rest);
+        const said = await useMcp(session, name, JSON.parse(args)).catch((error) => {
+          if (session.cancelled) return "cancelado";
+          throw error;
+        });
+        say("agent_message_chunk", `${name}: ${said}\n`);
+        break;
+      }
       case "error": throw new Error(all);
       case "muere": process.exit(1);
     }
@@ -141,7 +199,7 @@ async function handle({ method, params = {} }) {
     case "session/load":
     case "session/resume": {
       const sessionId = method === "session/new" ? randomUUID() : params.sessionId;
-      sessions.set(sessionId, { cwd: params.cwd ?? process.cwd() });
+      sessions.set(sessionId, { cwd: params.cwd ?? process.cwd(), mcp: params.mcpServers ?? [] });
       return { ...(method === "session/new" ? { sessionId } : {}), models };
     }
     case "session/prompt":
