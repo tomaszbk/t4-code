@@ -8,6 +8,7 @@ use t3_actions::requests::LinkAnswer;
 use t3_actions::{Access, Device, Requests, Server};
 use t3_wire::Session;
 
+use crate::proxy::Proxy;
 use crate::stage::{LIMIT, Outcome, Stage, connect, port, session};
 
 fn known(server: &Server) -> Outcome<Known> {
@@ -228,6 +229,30 @@ pub fn run(t: &mut Stage) -> Outcome {
     t.check(
         "y allá no queda la sesión",
         !b.access()?.sessions.iter().any(|s| s.is_agent),
+    );
+
+    // Con la otra PC apagada: se llega por un proxy que después se cae.
+    let proxy = Proxy::start(url(&b)[0].trim_start_matches("http://"))?;
+    a.link_with(
+        &b,
+        &[format!("http://127.0.0.1:{}", proxy.port)],
+        Access::ReadOnly,
+    )?;
+    proxy.down(true);
+    t.check("apagada: se ve", links(&a)?.status == "unreachable");
+    t.check(
+        "cortar con la otra apagada",
+        a.unlink(&idb)? == Unlinked::OnlyHere,
+    );
+    let left = b
+        .access()?
+        .sessions
+        .into_iter()
+        .find(|s| s.is_agent)
+        .ok_or("no quedó")?;
+    t.check(
+        "y allá queda el acceso, que se quita a mano",
+        b.revoke(&left.id).is_ok(),
     );
 
     // La tarjeta con la que un agente pide vincular.

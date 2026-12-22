@@ -120,7 +120,8 @@ impl Server {
         self.on_row(thread, payload, |t| !is_nil(t, "titleRegeneration"))
     }
 
-    /// Lo saca de la lista sin borrarlo.
+    /// Lo saca de la lista sin borrarlo. El servidor también acepta uno que está trabajando, y el turno
+    /// sigue sin que se vea: T3 no lo ofrece en ese caso, y la interfaz tampoco debería.
     pub fn archive(&self, thread: &str) -> Result<Receipt, Failure> {
         self.on_row(thread, typed("thread.archive"), |t| {
             !is_nil(t, "archivedAt")

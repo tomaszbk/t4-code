@@ -25,8 +25,9 @@ use stage::{Outcome, Stage};
 
 type Group = (&'static str, fn(&mut Stage) -> Outcome);
 
-const GROUPS: [Group; 9] = [
+const GROUPS: [Group; 10] = [
     ("mensajes", mensajes::turns),
+    ("fondo", mensajes::background),
     ("cola", mensajes::queue),
     ("adjuntos", mensajes::attachments),
     ("hilos", hilos::run),

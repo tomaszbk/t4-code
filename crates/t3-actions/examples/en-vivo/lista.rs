@@ -86,6 +86,12 @@ pub fn run(t: &mut Stage) -> Outcome {
     let empty = t.server.rename(&thread, " ");
     t.refused("título vacío", empty);
 
+    t.server.retitle(&thread)?;
+    t.wait("otro título", &thread, |p| {
+        str_of(&p.thread, "title") == "Título del guion"
+    })?;
+    t.check("pedir otro título", true);
+
     t.server
         .set_model(&thread, &Selection::new("guion", "guion-2"))?;
     t.server

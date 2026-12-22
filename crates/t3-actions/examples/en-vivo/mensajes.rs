@@ -1,10 +1,12 @@
 //! Turnos, cola y adjuntos.
 
+use serde_json::json;
 use t3_actions::messages::Edit;
 use t3_actions::{
-    Attachment, Delivery, Message, SendNow, Turn, Upload, attachments, config::InteractionMode,
-    config::RuntimeMode,
+    Attachment, Delivery, Message, Selection, SendNow, Turn, Upload, attachments,
+    config::InteractionMode, config::RuntimeMode,
 };
+use t3_state::Projection;
 use t3_state::record::str_of;
 
 use crate::stage::{Outcome, Stage, heard, said, script};
@@ -98,6 +100,61 @@ pub fn turns(t: &mut Stage) -> Outcome {
         t.name,
         t.server.stop_background(&thread).map(|_| "aceptado")
     );
+    Ok(())
+}
+
+/// Un subagente y un comando que siguen por su cuenta.
+pub fn background(t: &mut Stage) -> Outcome {
+    let replay = |t: &Stage, model: &str| -> Outcome<String> {
+        let mut new = t.new_thread()?;
+        new.selection = Selection::new("devReplay2", model);
+        t.server.launch(&new, Some(&Message::new("dale")))?;
+        Ok(new.id)
+    };
+    let shell = replay(t, "background-shell")?;
+    let live = |p: &Projection| {
+        p.provider_threads.iter().any(|one| {
+            one["pendingBackgroundTasks"]
+                .as_array()
+                .is_some_and(|all| !all.is_empty())
+        })
+    };
+    t.wait("algo de fondo", &shell, live)?;
+    t.server.stop_background(&shell)?;
+    t.wait("parar lo de fondo", &shell, |p| !live(p))?;
+    t.check("parar lo de fondo", true);
+
+    let child = json!({ "task": script(&["espera 30000"]),
+        "target": { "providerInstanceId": "guion", "model": "guion" }, "mode": "async", "title": "Hijo" });
+    let parent = t.thread(&[&format!("mcp delegate_task {child}"), "espera 30000"])?;
+    let p = t.wait("lanzar un subagente", &parent, |p| {
+        p.subagents
+            .iter()
+            .any(|one| str_of(one, "status") == "running")
+    })?;
+    let one = &p.subagents[0];
+    let own = str_of(one, "childThreadId").to_string();
+    t.running(&own)?;
+    t.server.stop_subagent(&parent, str_of(one, "id"))?;
+    t.wait("parar el subagente", &own, |p| {
+        Turn::read(p).active.is_none()
+    })?;
+    let p = t.server.thread(&parent)?;
+    t.check(
+        "parar un subagente no para al que lo lanzó",
+        Turn::read(&p).active.is_some(),
+    );
+    println!(
+        "dato  {}: el subagente quedó → {}",
+        t.name,
+        str_of(&p.subagents[0], "status")
+    );
+    let gone = t.server.stop_subagent(&parent, "no-existe");
+    t.refused("parar un subagente que no está", gone);
+    t.server.interrupt(
+        &parent,
+        Turn::read(&p).active.as_deref().ok_or("sin turno")?,
+    )?;
     Ok(())
 }
 
