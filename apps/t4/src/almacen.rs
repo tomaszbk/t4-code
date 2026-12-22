@@ -4,6 +4,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use serde::{Deserialize, Serialize};
 use t3_wire::Session;
@@ -107,7 +108,10 @@ fn leer<T: Default + for<'a> Deserialize<'a>>(ruta: &Path) -> io::Result<T> {
 
 /// Entero o nada, y solo para quien lo escribió.
 fn escribir(ruta: &Path, valor: &impl Serialize) -> io::Result<()> {
-    let nuevo = ruta.with_extension(format!("{}.new", std::process::id()));
+    // Dos guardados a la vez no pueden compartir el archivo intermedio.
+    static VEZ: AtomicU32 = AtomicU32::new(0);
+    let vez = VEZ.fetch_add(1, Ordering::Relaxed);
+    let nuevo = ruta.with_extension(format!("{}.{vez}.new", std::process::id()));
     let _ = fs::remove_file(&nuevo);
     let mut f = fs::OpenOptions::new()
         .write(true)
