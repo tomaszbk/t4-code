@@ -35,7 +35,7 @@ pub struct Borrar {
 }
 
 impl App {
-    pub fn preguntar_borrar(&mut self, key: &ThreadKey, tx: &mut Tx) {
+    pub fn preguntar_borrar(&mut self, key: &ThreadKey) {
         let Some(r) = self.barra.fila_de(key) else {
             return;
         };
@@ -48,7 +48,6 @@ impl App {
             paso: Paso::Confirmar,
             con_copia: false,
         });
-        tx.focus_when_shown(NO, false);
     }
 
     fn responder_borrar(&mut self, si: bool, tx: &mut Tx) {
@@ -124,7 +123,6 @@ fn corta(ruta: &str) -> &str {
 
 pub fn dialogo(s: &App, t: &Tema) -> Option<El> {
     let b = s.acciones.borrar.as_ref()?;
-    let c = &t.c;
     let (titulo, detalle) = match (&b.paso, &b.copia) {
         (Paso::Averiguar, _) => return None,
         (Paso::QueHacerConLaCopia, Some(copia)) => (
@@ -139,18 +137,39 @@ pub fn dialogo(s: &App, t: &Tema) -> Option<El> {
             "This permanently clears conversation history for this thread.".to_owned(),
         ),
     };
-    let boton = |clave, dice, si: bool| {
-        boton_texto(clave, dice, false, t, move |s, tx| {
-            s.responder_borrar(si, tx)
-        })
+    Some(confirmacion(
+        ["borrar-velo", "borrar-dialogo", NO, "borrar-si"],
+        titulo,
+        detalle,
+        App::responder_borrar,
+        t,
+    ))
+}
+
+/// Una pregunta de sí o no sobre la ventana. `claves`: el velo, la hoja, el no y el sí.
+pub fn confirmacion(
+    claves: [&'static str; 4],
+    titulo: String,
+    detalle: String,
+    responder: fn(&mut App, bool, &mut Tx),
+    t: &Tema,
+) -> El {
+    let c = &t.c;
+    let [velo_, hoja_, no, si] = claves;
+    let cancelar = boton_texto(no, "Cancel", false, t, move |s, tx| responder(s, false, tx))
+        // La respuesta segura: la que responde Enter.
+        .focusable(true)
+        .press_on_return()
+        .autofocus()
         .h(32.0)
         .px(12.0)
-        .fill(Color::WHITE.alpha(if t.oscuro { 0.035 } else { 1.0 }))
-    };
+        .fill(Color::WHITE.alpha(if t.oscuro { 0.035 } else { 1.0 }));
     let confirmar = row()
-        .key("borrar-si")
+        .key(si)
         .role("button")
         .label("Confirm")
+        .focusable(true)
+        .press_on_return()
         .h(32.0)
         .px(12.0)
         .center()
@@ -158,7 +177,7 @@ pub fn dialogo(s: &App, t: &Tema) -> Option<El> {
         .fill(c.error)
         .hover_fill(c.error.alpha(0.9))
         .cursor(rune::Cursor::Pointer)
-        .on_press(|s: &mut App, tx: &mut Tx| s.responder_borrar(true, tx))
+        .on_press(move |s: &mut App, tx: &mut Tx| responder(s, true, tx))
         .child(text("Confirm").font(sm(500.0)).color(Color::WHITE));
     let pie = row()
         .w_full()
@@ -169,10 +188,10 @@ pub fn dialogo(s: &App, t: &Tema) -> Option<El> {
         .corners([0.0, 0.0, 15.0, 15.0])
         .fill(c.muted.alpha(c.muted.a * 0.72))
         .child(spacer())
-        .child(boton(NO, "Cancel", false))
+        .child(cancelar)
         .child(confirmar);
     let hoja = col()
-        .key("borrar-dialogo")
+        .key(hoja_)
         .role("alertdialog")
         .label(titulo.clone())
         .w(512.0)
@@ -208,14 +227,12 @@ pub fn dialogo(s: &App, t: &Tema) -> Option<El> {
         )
         .child(el().w_full().h(1.0).fill(c.border))
         .child(pie);
-    Some(
-        el().key("borrar-velo")
-            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-            .center()
-            .fill(velo(t))
-            .backdrop_blur(4.0)
-            .child(hoja)
-            .on_escape(|s: &mut App, tx: &mut Tx| s.responder_borrar(false, tx))
-            .modal_trap(),
-    )
+    el().key(velo_)
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .center()
+        .fill(velo(t))
+        .backdrop_blur(4.0)
+        .child(hoja)
+        .on_escape(move |s: &mut App, tx: &mut Tx| responder(s, false, tx))
+        .modal_trap()
 }

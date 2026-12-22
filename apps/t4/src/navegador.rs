@@ -669,9 +669,16 @@ impl App {
             return self.abrir_archivo(&archivo, tx);
         }
         let m = tx.mods();
+        if m.cmd || m.ctrl || m.alt || m.shift || m.logo {
+            return abrir_url(url, tx);
+        }
+        self.abrir_en_el_panel(url, tx);
+    }
+
+    /// Una página, en el navegador de acá adentro si se prefiere; si no, en el del sistema.
+    pub fn abrir_en_el_panel(&mut self, url: &str, tx: &mut Tx) {
         let web = url_::web(url);
         let adentro = self.nav.enlaces_adentro
-            && !(m.cmd || m.ctrl || m.alt || m.shift || m.logo)
             && self.activo.is_some()
             && web.is_some_and(|u| !url_::es_pr_o_issue(&u) && !self.es_enlace_del_hilo(url));
         if !adentro {

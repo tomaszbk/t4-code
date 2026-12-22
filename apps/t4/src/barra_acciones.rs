@@ -985,7 +985,7 @@ impl App {
             Hace::Pausas | Hace::Copias => {}
             Hace::Copiar(que) => self.copiar_de(&key, que, tx),
             Hace::HiloAca => self.hilo_nuevo_aca(tx),
-            Hace::Borrar => self.preguntar_borrar(&key, tx),
+            Hace::Borrar => self.preguntar_borrar(&key),
             Hace::Renombrar if de_titulo => self.renombrar_arriba(tx),
             Hace::Pedir(a) => self.hacer_con(&key, a),
             Hace::Renombrar => self.renombrar(&key, tx),
@@ -1495,7 +1495,11 @@ pub fn tecla(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> Option<bool> {
         s.tecla_de_menu(ev, tx);
         return Some(true);
     }
-    if s.acciones.medida.is_some() || s.acciones.borrar.is_some() {
+    if s.acciones.medida.is_some()
+        || s.acciones.borrar.is_some()
+        || s.term.cerrar.is_some()
+        || s.term.superficie.pending_paste.is_some()
+    {
         // Que escriban en el campo, pero que ningún atajo de la app actúe detrás.
         return Some(false);
     }

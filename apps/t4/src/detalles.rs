@@ -211,6 +211,17 @@ impl App {
         }
     }
 
+    /// La del proyecto del hilo abierto, aunque trabaje en una copia.
+    pub fn raiz_del_hilo(&self) -> Option<String> {
+        let a = self.abierto()?;
+        let suyo = a
+            .proyeccion
+            .as_ref()
+            .and_then(|p| p.thread["projectId"].as_str());
+        let fila = self.fila_abierta().map(|r| &*r.project_id);
+        self.raiz_de(&a.key.environment, suyo.or(fila)?)
+    }
+
     /// La carpeta de un proyecto, si ya se conoce.
     pub fn raiz_de(&self, entorno: &str, proyecto: &str) -> Option<String> {
         let suyos = self.nuevos.recuerdo.proyectos.get(entorno)?;

@@ -372,6 +372,7 @@ fn tira(s: &App, h: &DelHilo, luces: f32) -> El {
             )
             .on_press(|s: &mut App, _: &mut Tx| s.panel.entero = !s.panel.entero),
         )
+        .children(crate::terminales_ver::boton_terminal(s, t))
         .child(boton_panel(s, t))
 }
 

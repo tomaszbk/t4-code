@@ -355,7 +355,15 @@ fn encabezado(s: &App, fila: Option<&Row>, luces: f32) -> El {
         .map(|_| crate::detalles_ver::boton_detalles(s, t));
     let panel = (!s.panel_abierto()).then(|| boton_panel(s, t));
     let botones = row().key("botones").gap(4.0).center_y();
-    l.child(botones.children(detalles).children(panel))
+    let terminal = panel
+        .as_ref()
+        .and_then(|_| crate::terminales_ver::boton_terminal(s, t));
+    l.child(
+        botones
+            .children(detalles)
+            .children(terminal)
+            .children(panel),
+    )
 }
 
 /// El proyecto, que empieza otro hilo ahí.
@@ -619,7 +627,12 @@ pub fn ver(s: &App, luces: f32) -> El {
         .children(abajo)
         .children(crate::compositor_ver::ver(s, ancho));
     let buscar = crate::buscar_ver::barrita(s, t);
-    marco.child(hoja).children(ficha).children(buscar)
+    let cajon = crate::terminales_ver::cajon(s, t);
+    marco
+        .child(hoja)
+        .children(cajon)
+        .children(ficha)
+        .children(buscar)
 }
 
 /// Lo que va debajo del encabezado, dejando a la derecha el lugar del panel de detalles.

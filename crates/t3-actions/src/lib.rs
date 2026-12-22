@@ -28,6 +28,7 @@ pub mod selection;
 mod server;
 pub mod slash;
 pub mod snooze;
+pub mod terminal;
 pub mod threads;
 pub mod turn;
 

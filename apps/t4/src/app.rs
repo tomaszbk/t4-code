@@ -34,6 +34,7 @@ use crate::panel::{self, Panel};
 use crate::pedidos::{self, Pedidos};
 use crate::ramas::Ramas;
 use crate::tema::{Tema, tema};
+use crate::terminales::{self, Terminales};
 use t3_state::shell::family::Asking;
 use t3_state::shells::Shells;
 
@@ -68,6 +69,7 @@ pub struct App {
     pub buscar: Buscar,
     pub nav: Navegador,
     pub ramas: Ramas,
+    pub term: Terminales,
     pub devices: Devices,
     pub avisos: Avisos,
     /// Lo que se le hace a un hilo desde la barra.
@@ -98,6 +100,8 @@ pub struct App {
     alto_ventana: Cell<Option<f32>>,
     /// El alto de la ventana en el último cuadro.
     pub alto: Cell<f32>,
+    /// Píxeles por punto.
+    pub escala: Cell<f32>,
     /// El ancho, igual.
     pub ancho: Cell<f32>,
     /// Para las pruebas, que no tienen lista: quién espera algo.
@@ -115,7 +119,7 @@ impl App {
             activo: None,
             hilos: Vec::new(),
             vista: ViewState::default(),
-            knobs: Knobs::default(),
+            knobs: terminales::letra(),
             comp: Compositor::default(),
             nuevos: Nuevos::default(),
             ped: Pedidos::default(),
@@ -128,6 +132,7 @@ impl App {
             buscar: Buscar::default(),
             nav: Navegador::nuevo(),
             ramas: Ramas::default(),
+            term: Terminales::default(),
             devices: Devices::default(),
             avisos: Avisos::default(),
             acciones: Acciones::default(),
@@ -150,6 +155,7 @@ impl App {
             forzado: None,
             alto_ventana: Cell::new(None),
             alto: Cell::new(820.0),
+            escala: Cell::new(1.0),
             ancho: Cell::new(1280.0),
             #[cfg(test)]
             familia: Vec::new(),
@@ -165,6 +171,7 @@ impl App {
         );
         self.detalles.cerrados = i.detalles_cerrados;
         self.detalles.programa = i.programa;
+        self.term.recordar(i.alto_terminal, i.con_terminal);
         self.avisar = Some(avisar.clone());
         self.leer_panel(&almacen, avisar.clone());
         for s in almacen.servidores()? {
@@ -469,6 +476,8 @@ impl App {
             detalles_cerrados: self.detalles.cerrados.clone(),
             programa: self.detalles.programa.clone(),
             proyectos_a_la_vista: self.filtro.elegidos.clone(),
+            alto_terminal: Some(self.term.alto),
+            con_terminal: self.term.abiertos(),
         };
         let a = a.clone();
         // Fuera del hilo de la interfaz: espera al disco.
@@ -621,6 +630,7 @@ pub fn poll(s: &mut App, ahora: f64, tx: &mut Tx) -> bool {
     cambio |= s.poll_busqueda(tx);
     cambio |= s.poner_al_dia_navegador(tx);
     cambio |= s.poll_ramas(tx);
+    cambio |= s.poll_terminales(tx);
     cambio |= s.poll_devices(tx);
     cambio |= s.poll_avisos(tx);
     cambio |= s.poll_acciones(tx);
@@ -655,6 +665,9 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if devices::tecla(s, ev, tx) {
         return true;
+    }
+    if let Some(tomada) = terminales::tecla(s, ev, tx) {
+        return tomada;
     }
     if !s.devices.abierta && panel::atajo(s, ev, tx) {
         return true;
@@ -728,6 +741,8 @@ pub fn ver(s: &App, cx: &mut Cx<App>) -> El {
     cx.help_look(crate::tema::globo(t));
     s.alto_ventana.set(Some(cx.window_height()));
     s.alto.set(cx.window_height());
+    s.escala.set(cx.env().scale);
+    s.term.superficie.a11y_active.set(cx.a11y_active());
     s.ancho.set(cx.window_width());
     let luces = cx.titlebar_inset();
     let mut l = row().key("ventana").w_full().h_full().fill(t.c.background);
@@ -766,6 +781,7 @@ fn raiz(s: &App, l: El, cx: &mut Cx<App>) -> El {
         .children(crate::filtro_ver::flotante(s))
         .children(crate::devices_ver::flotantes(s))
         .children(crate::barra_acciones_ver::flotantes(s))
+        .children(crate::terminales_ver::flotantes(s, cx))
         .children(crate::avisos_ver::ver(s));
     crate::adjuntos_ver::recibir(todo)
 }

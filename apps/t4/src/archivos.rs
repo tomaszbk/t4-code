@@ -94,6 +94,16 @@ impl Archivo {
         }
     }
 
+    /// Uno que nombró un programa en la terminal: ya viene con su carpeta, y a veces como `file://`.
+    pub fn de_terminal(texto: &str) -> Option<Archivo> {
+        let ruta = match texto.strip_prefix("file://") {
+            // Lo que va antes de la primera barra es la PC.
+            Some(r) => &r[r.find('/')?..],
+            None => texto,
+        };
+        Some(Archivo::leer(ruta)).filter(|a| !a.ruta.is_empty())
+    }
+
     pub fn columna(&self) -> Option<u32> {
         self.hasta.filter(|h| !h.0).map(|h| h.1)
     }

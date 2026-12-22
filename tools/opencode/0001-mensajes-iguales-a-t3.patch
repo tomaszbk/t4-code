@@ -1589,3 +1589,335 @@ index 8bb684c..428e846 100644
      Some((a.id.as_str(), part, row_key))
  }
  
+diff --git a/packages/desktop/crates/terminal/src/ghostty/mod.rs b/packages/desktop/crates/terminal/src/ghostty/mod.rs
+index 7040e9a..162fc2a 100644
+--- a/packages/desktop/crates/terminal/src/ghostty/mod.rs
++++ b/packages/desktop/crates/terminal/src/ghostty/mod.rs
+@@ -211,11 +211,11 @@ impl OwnedTerminal {
+                 (on_render_hold as GhosttyTerminalRenderHoldFn) as *const c_void,
+             );
+ 
+-            let bar_style = GHOSTTY_TERMINAL_CURSOR_STYLE_BAR;
++            let block_style = GHOSTTY_TERMINAL_CURSOR_STYLE_BLOCK;
+             let _ = ffi::ghostty_terminal_set(
+                 term,
+                 GHOSTTY_TERMINAL_OPT_DEFAULT_CURSOR_STYLE,
+-                (&raw const bar_style).cast(),
++                (&raw const block_style).cast(),
+             );
+             let blink = true;
+             let _ = ffi::ghostty_terminal_set(
+@@ -223,7 +223,7 @@ impl OwnedTerminal {
+                 GHOSTTY_TERMINAL_OPT_DEFAULT_CURSOR_BLINK,
+                 (&raw const blink).cast(),
+             );
+-            // Apply DECSCUSR 0 so the initial screen cursor picks up default Bar + blink immediately.
++            // Apply DECSCUSR 0 so the initial screen cursor picks up default Block + blink immediately.
+             let decscusr = b"\x1b[0 q";
+             ffi::ghostty_terminal_vt_write(term, decscusr.as_ptr(), decscusr.len());
+ 
+diff --git a/packages/desktop/crates/terminal/src/lib.rs b/packages/desktop/crates/terminal/src/lib.rs
+index 652dfcd..3e8d469 100644
+--- a/packages/desktop/crates/terminal/src/lib.rs
++++ b/packages/desktop/crates/terminal/src/lib.rs
+@@ -46,7 +46,7 @@ pub use grapheme::Grapheme;
+ pub use types::CommandMark;
+ pub use pty::{
+     DEFAULT_SCROLLBACK_LINES, MAX_PERSIST_SCROLLBACK, PersistedTerminal, RestoreState,
+-    SessionPersistHandle, SessionStatus, StreamHandle, TerminalConfig, TerminalSession,
++    SessionPersistHandle, SessionStatus, StreamHandle, StreamOut, StreamSink, TerminalConfig, TerminalSession,
+ };
+ pub use theme::{Rgb, TerminalTheme};
+ pub use types::{
+diff --git a/packages/desktop/crates/terminal/src/pty.rs b/packages/desktop/crates/terminal/src/pty.rs
+index ab868ff..47d8275 100644
+--- a/packages/desktop/crates/terminal/src/pty.rs
++++ b/packages/desktop/crates/terminal/src/pty.rs
+@@ -132,6 +132,8 @@ pub(crate) enum WorkerCmd {
+     ClearScrollback,
+     /// A stream's program wrote this.
+     Output(Vec<u8>),
++    /// A stream's program wrote this before: it paints the screen and answers nothing.
++    Replay(Vec<u8>),
+     /// A stream's program exited.
+     Exit(Option<u32>),
+     /// The UI read the snapshot; publish the screen if it changed since.
+@@ -212,6 +214,19 @@ impl SharedState {
+     }
+ }
+ 
++/// What a stream's emulator has for the program behind it.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum StreamOut<'a> {
++    /// What the user typed, pasted or pointed at, encoded.
++    Input(&'a [u8]),
++    /// The emulator's answer to a query in the output (DA, DSR, DECRQM).
++    Reply(&'a [u8]),
++    Resize { cols: u16, rows: u16 },
++}
++
++/// Takes a stream's [`StreamOut`]s, on its worker's thread.
++pub type StreamSink = Box<dyn FnMut(StreamOut<'_>) + Send>;
++
+ /// Handle returned by [`TerminalSession::spawn_stream`] to drive a headless/story terminal.
+ #[derive(Clone)]
+ pub struct StreamHandle {
+@@ -223,6 +238,11 @@ impl StreamHandle {
+         self.inbox.send(WorkerCmd::Output(bytes.as_ref().to_vec()));
+     }
+ 
++    /// Output from before this view: queries in it were answered back then.
++    pub fn replay(&self, bytes: impl AsRef<[u8]>) {
++        self.inbox.send(WorkerCmd::Replay(bytes.as_ref().to_vec()));
++    }
++
+     pub fn exit(&self, code: Option<u32>) {
+         self.inbox.send(WorkerCmd::Exit(code));
+     }
+@@ -258,6 +278,17 @@ impl TerminalSession {
+         config: TerminalConfig,
+         restore: Option<RestoreState>,
+         waker: Waker,
++    ) -> Result<(Self, StreamHandle), String> {
++        Self::spawn_stream_to(config, restore, waker, Box::new(|_| {}))
++    }
++
++    /// [`Self::spawn_stream`] for a program elsewhere: `sink` takes what goes to it.
++    #[cfg(not(target_arch = "wasm32"))]
++    pub fn spawn_stream_to(
++        config: TerminalConfig,
++        restore: Option<RestoreState>,
++        waker: Waker,
++        sink: StreamSink,
+     ) -> Result<(Self, StreamHandle), String> {
+         let (tx, rx) = mpsc::channel();
+         let inbox = Inbox::channel(tx);
+@@ -268,7 +299,7 @@ impl TerminalSession {
+         let worker_shared = shared.clone();
+         std::thread::Builder::new()
+             .name("terminal-stream".into())
+-            .spawn(move || run_stream_worker(config, restore, rx, worker_shared, waker))
++            .spawn(move || run_stream_worker(config, restore, rx, worker_shared, waker, sink))
+             .map_err(|e| format!("failed to spawn terminal worker: {e}"))?;
+ 
+         Ok((Self { shared, inbox: inbox.clone() }, StreamHandle { inbox }))
+diff --git a/packages/desktop/crates/terminal/src/pty_worker.rs b/packages/desktop/crates/terminal/src/pty_worker.rs
+index 862d387..dc059ce 100644
+--- a/packages/desktop/crates/terminal/src/pty_worker.rs
++++ b/packages/desktop/crates/terminal/src/pty_worker.rs
+@@ -16,7 +16,9 @@ use rune_core::time::Instant;
+ 
+ use crate::pty::{MAX_PERSIST_SCROLLBACK, PersistedTerminal, Screen, SessionStatus, SharedState, WorkerCmd};
+ #[cfg(not(target_arch = "wasm32"))]
+-use crate::pty::{COALESCE_BUDGET, COALESCE_MAX_BYTES, RestoreState, TerminalConfig, build_core};
++use crate::pty::{
++    COALESCE_BUDGET, COALESCE_MAX_BYTES, RestoreState, StreamOut, StreamSink, TerminalConfig, build_core,
++};
+ 
+ /// Kind of screen change accumulated during one worker turn.
+ #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+@@ -137,6 +139,11 @@ pub(crate) fn apply_worker_cmd(
+             dirty.mark_output();
+             return true;
+         }
++        WorkerCmd::Replay(chunk) => {
++            shared.cursor.fetch_add(chunk.len() as i64, Ordering::AcqRel);
++            screen.core.feed(&chunk);
++            drop((screen.core.take_pty_writes(), screen.core.take_events()));
++        }
+         WorkerCmd::Exit(code) => shared.set_status(SessionStatus::Exited { code }),
+         WorkerCmd::Find(needle) => screen.core.find(needle.as_deref()),
+         WorkerCmd::FindStep(older) => screen.core.find_step(older),
+@@ -153,6 +160,7 @@ pub(crate) fn run_stream_worker(
+     rx: Receiver<WorkerCmd>,
+     shared: Arc<SharedState>,
+     waker: Waker,
++    mut out: StreamSink,
+ ) {
+     let Ok(core) = build_core(&config, restore.as_ref()) else { return };
+     let mut screen = Screen::new(core, true);
+@@ -196,6 +204,7 @@ pub(crate) fn run_stream_worker(
+                     }
+                     screen.core.resize(cols, rows, cell_w_px, cell_h_px);
+                     dirty.mark_immediate();
++                    out(StreamOut::Resize { cols, rows });
+                 }
+                 WorkerCmd::Output(mut chunk) => {
+                     fed += chunk.len();
+@@ -213,13 +222,20 @@ pub(crate) fn run_stream_worker(
+                     }
+                     shared.cursor.fetch_add(chunk.len() as i64, Ordering::AcqRel);
+                     screen.feed(&chunk, &shared, &waker);
+-                    drop(screen.core.take_pty_writes());
++                    let reply = screen.core.take_pty_writes();
++                    if !reply.is_empty() {
++                        out(StreamOut::Reply(&reply));
++                    }
+                     dirty.mark_output();
+                 }
+                 cmd => {
+                     if !apply_worker_cmd(cmd, &mut screen, &shared, &mut sink, &mut dirty) {
+                         return;
+                     }
++                    if !sink.is_empty() {
++                        out(StreamOut::Input(&sink));
++                        sink.clear();
++                    }
+                 }
+             }
+             if fed >= COALESCE_MAX_BYTES || burst.elapsed() >= COALESCE_BUDGET {
+diff --git a/packages/desktop/crates/terminal/src/types.rs b/packages/desktop/crates/terminal/src/types.rs
+index 881819c..c96514d 100644
+--- a/packages/desktop/crates/terminal/src/types.rs
++++ b/packages/desktop/crates/terminal/src/types.rs
+@@ -50,7 +50,7 @@ impl Default for CursorSnapshot {
+             visible: true,
+             blinking: true,
+             password_input: false,
+-            shape: CursorShape::Bar,
++            shape: CursorShape::Block,
+         }
+     }
+ }
+diff --git a/packages/desktop/crates/terminal/src/wasm/mod.rs b/packages/desktop/crates/terminal/src/wasm/mod.rs
+index 11ce63e..33343f4 100644
+--- a/packages/desktop/crates/terminal/src/wasm/mod.rs
++++ b/packages/desktop/crates/terminal/src/wasm/mod.rs
+@@ -414,7 +414,7 @@ impl WasmVtCore {
+ 
+ fn stream_cmd_bytes(cmd: &WorkerCmd) -> usize {
+     let heap = match cmd {
+-        WorkerCmd::WriteRaw(b) | WorkerCmd::Output(b) => b.len(),
++        WorkerCmd::WriteRaw(b) | WorkerCmd::Output(b) | WorkerCmd::Replay(b) => b.len(),
+         WorkerCmd::Paste(s) => s.len(),
+         WorkerCmd::Find(Some(s)) => s.len(),
+         WorkerCmd::Key(k) => k.text.as_ref().map_or(0, String::len),
+diff --git a/packages/desktop/features/terminal-surface/src/grid/metrics.rs b/packages/desktop/features/terminal-surface/src/grid/metrics.rs
+index e351e42..37837e6 100644
+--- a/packages/desktop/features/terminal-surface/src/grid/metrics.rs
++++ b/packages/desktop/features/terminal-surface/src/grid/metrics.rs
+@@ -38,13 +38,13 @@ pub fn terminal_font_style(knobs: &Knobs) -> (u8, TextStyle) {
+     // A typed family measures apart from the knob's faces.
+     let choice = if custom.is_some() { 200 } else { knobs.get(&TERM_FONT).round() as u8 };
+     let size = knobs.get(&TERM_SIZE).clamp(10.0, 22.0);
+-    // ghostty-web's cell: the face's ascent and descent, 18 px at Desktop's 14 px.
+-    let lh = (size * 1.3).round();
++    // T3 Code's cell (`measureGhosttyCell`).
++    let lh = (size * 1.35).round();
+     let family = match choice {
+         _ if custom.is_some() => Family::Named(custom.unwrap_or_default()),
+         // By name, so the code font (the mono slot) doesn't change the terminal's.
+         1 => Family::Named("IBM Plex Mono, OpenMono, OpenMono Icons"),
+-        2 => Family::SystemMono,
++        2 => Family::Mono,
+         3 => Family::Named("OpenMono, OpenMono Icons"),
+         _ => Family::Named("CommitMono, OpenMono, OpenMono Icons"),
+     };
+diff --git a/packages/desktop/features/terminal-surface/src/grid/mod.rs b/packages/desktop/features/terminal-surface/src/grid/mod.rs
+index ad26583..c691d24 100644
+--- a/packages/desktop/features/terminal-surface/src/grid/mod.rs
++++ b/packages/desktop/features/terminal-surface/src/grid/mod.rs
+@@ -49,9 +49,9 @@ pub const SCREEN_KEY: &str = "terminal-rows";
+ 
+ /// Desktop's panel strip (`--tabs-bar-height`).
+ pub const BAR_H: f32 = 48.0;
+-/// The terminal's inset in Desktop's panel (`px-[14px] py-3`).
+-pub const PAD_X: f32 = 14.0;
+-pub const PAD_Y: f32 = 12.0;
++/// The terminal's inset in T3 Code (`CONTENT_PADDING`).
++pub const PAD_X: f32 = 4.0;
++pub const PAD_Y: f32 = 4.0;
+ pub(super) const SCROLLBAR_W: f32 = 8.0;
+ 
+ /// Desktop's `terminal` icon (`packages/ui/src/icons/catalog.ts:76-78`): 16x16 prompt in a box.
+diff --git a/packages/desktop/features/terminal-surface/src/lib.rs b/packages/desktop/features/terminal-surface/src/lib.rs
+index ff94883..0434609 100644
+--- a/packages/desktop/features/terminal-surface/src/lib.rs
++++ b/packages/desktop/features/terminal-surface/src/lib.rs
+@@ -51,7 +51,7 @@ pub use machines::{
+ pub use retained::{OuterShellStamp, outer_shell_stamp};
+ pub use ops::{
+     active_terminal_workspace_key, adopt_terminal, apply_reply, close_terminal_tab,
+-    ensure_workspace_ready, execute_job, focus_terminal_surface, insert_stream_terminal,
++    ensure_workspace_ready, execute_job, focus_terminal_surface, insert_remote_terminal, insert_stream_terminal,
+     live_terminals, new_terminal_in, open_terminal_for_session, select_adjacent_terminal_tab,
+     select_session_terminal, select_terminal_tab, server_id_str, start_terminal, terminal_dark,
+     terminal_tab_mut, terminal_waker, terminal_workspace_key_for_session,
+diff --git a/packages/desktop/features/terminal-surface/src/ops.rs b/packages/desktop/features/terminal-surface/src/ops.rs
+index 3eb8eea..ea5bb77 100644
+--- a/packages/desktop/features/terminal-surface/src/ops.rs
++++ b/packages/desktop/features/terminal-surface/src/ops.rs
+@@ -469,6 +469,25 @@ pub fn insert_stream_terminal(
+     insert_stream_with(host, ws_key, id, title, title_number, config, restore, initial_bytes, TabBackend::Stream)
+ }
+ 
++/// [`insert_stream_terminal`] for a program the host runs elsewhere: `sink` takes what goes to it,
++/// and the handle what it writes.
++#[allow(clippy::too_many_arguments)]
++#[cfg(not(target_arch = "wasm32"))]
++pub fn insert_remote_terminal(
++    host: &mut dyn TerminalSurfaceHost,
++    ws_key: &str,
++    id: &str,
++    title: &str,
++    title_number: usize,
++    config: TerminalConfig,
++    sink: terminal::StreamSink,
++) -> Result<terminal::StreamHandle, String> {
++    let waker = terminal_waker(host);
++    let (session, handle) = TerminalSession::spawn_stream_to(config, None, waker, sink)?;
++    push_stream_tab(host, ws_key, id, title, title_number, session, TabBackend::Stream(handle.clone()));
++    Ok(handle)
++}
++
+ #[allow(clippy::too_many_arguments)]
+ fn insert_stream_with(
+     host: &mut dyn TerminalSurfaceHost,
+@@ -481,14 +500,27 @@ fn insert_stream_with(
+     initial_bytes: &[u8],
+     wrap: fn(terminal::StreamHandle) -> TabBackend,
+ ) -> Option<String> {
+-    let (_, directory) = terminal_session_dir(host, ws_key);
+-    let connection = host.terminal().connections;
+     let waker = terminal_waker(host);
+-    host.terminal_mut().touch_lru(ws_key);
+     let (session, handle) = TerminalSession::spawn_stream(config, restore, waker).ok()?;
+     if !initial_bytes.is_empty() {
+         handle.feed(initial_bytes);
+     }
++    push_stream_tab(host, ws_key, id, title, title_number, session, wrap(handle));
++    Some(id.to_owned())
++}
++
++fn push_stream_tab(
++    host: &mut dyn TerminalSurfaceHost,
++    ws_key: &str,
++    id: &str,
++    title: &str,
++    title_number: usize,
++    session: TerminalSession,
++    backend: TabBackend,
++) {
++    let (_, directory) = terminal_session_dir(host, ws_key);
++    let connection = host.terminal().connections;
++    host.terminal_mut().touch_lru(ws_key);
+     let ws = host
+         .terminal_mut()
+         .workspaces
+@@ -500,7 +532,7 @@ fn insert_stream_with(
+         title_number,
+         custom_title: false,
+         session: TabSession::attached(session),
+-        backend: wrap(handle),
++        backend,
+         scroll_px_accum: Cell::new(0.0),
+         drag: Cell::new(mount::TextDrag::Idle),
+         edge_scroll: Cell::new(None),
+@@ -515,7 +547,6 @@ fn insert_stream_with(
+         retained: crate::retained::TabRetained::default(),
+     });
+     ws.active = Some(id.to_owned());
+-    Some(id.to_owned())
+ }
+ 
+ /// Runs a [`TerminalJob`] off-thread against the live OpenCode [`Server`].

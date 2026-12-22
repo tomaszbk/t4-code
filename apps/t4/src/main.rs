@@ -90,6 +90,8 @@ mod pruebas_nombrar;
 mod pruebas_nuevo;
 #[cfg(test)]
 mod pruebas_pedidos;
+#[cfg(test)]
+mod pruebas_terminal;
 mod ramas;
 #[cfg(test)]
 mod ramas_pruebas;
@@ -97,6 +99,9 @@ mod ramas_ver;
 mod selector;
 mod tabla;
 mod tema;
+mod terminales;
+mod terminales_anfitrion;
+mod terminales_ver;
 
 use std::process::ExitCode;
 
@@ -125,7 +130,7 @@ pub fn preparar(spec: AppSpec<App>) -> rune::App<App> {
         .gpu_backend(rune::GpuBackend::Metal)
         // `-webkit-font-smoothing: antialiased`, que T3 pone en todo el texto.
         .font_smoothing(rune::FontSmoothing::Off)
-        .on_ime(navegador::componer)
+        .on_ime(terminales::componer)
 }
 
 fn emparejar(url: &str, codigo: &str) -> Result<(), String> {

@@ -49,6 +49,9 @@ pub struct Interfaz {
     pub programa: Option<String>,
     /// Los proyectos a los que se limita la lista. Ninguno: todos.
     pub proyectos_a_la_vista: Vec<String>,
+    /// El alto del cajón de las terminales, y los hilos que lo tienen abierto, como `servidor/hilo`.
+    pub alto_terminal: Option<f32>,
+    pub con_terminal: Vec<String>,
 }
 
 #[derive(Clone)]
