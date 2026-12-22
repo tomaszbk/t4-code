@@ -36,6 +36,7 @@ pub fn ficha(t: &Tema) -> impl Fn(&str) -> PillStyle + 'static {
             Some(Named::File(ruta)) if ruta.ends_with('/') => (&i::CARPETA, archivo),
             Some(Named::File(_)) => (&i::ARCHIVO, archivo),
             Some(Named::Thread { .. }) => (&i::HILOS, hilo),
+            Some(Named::Response { .. }) => (&i::RESPONDER, liso),
             Some(Named::Model { .. }) => (&i::AGENTE, liso),
             Some(Named::Secret { .. }) => (&i::LLAVE, liso),
             None => (&i::PAQUETE, skill),
@@ -78,6 +79,12 @@ fn partes(o: &Opcion, tipo: Kind, t: &Tema) -> (Option<El>, String, String) {
             None,
             "/secret".into(),
             "Add a key or password, kept out of chat".into(),
+        ),
+        Opcion::Bifurcar => (None, "/fork".into(), "Fork from the last response".into()),
+        Opcion::DeCero => (
+            None,
+            "/clear".into(),
+            "Start a fresh session; earlier messages stay visible".into(),
         ),
         Opcion::Comando(c) => {
             let dice = match (c.description.is_empty(), &c.hint) {
@@ -191,7 +198,7 @@ fn renglon(n: usize, o: &Opcion, tipo: Kind, elegida: bool, t: &Tema) -> El {
     }
 }
 
-/// El cajón con las opciones, que asoma de atrás de la caja.
+/// El cajón con las opciones, que asoma de atrás de la caja. Flota: el hilo no se mueve.
 pub fn cajon(s: &App, t: &Tema) -> Option<El> {
     let c = &t.c;
     let n = &s.comp.nombra;
@@ -218,16 +225,17 @@ pub fn cajon(s: &App, t: &Tema) -> Option<El> {
             .role("listbox")
             .label(titulo)
             .w_full()
-            .h((n.opciones.len() as f32 * 28.0 + 16.0).min(288.0))
+            .h((n.opciones.len() as f32 * 28.0 + 16.0)
+                .min(288.0)
+                .min(s.alto.get() * 0.45))
             .padding(8.0)
             .scroll(ScrollSpec::default())
             .children(filas.map(|(n, o)| renglon(n, o, tipo, n == cual, t)))
     };
     Some(
-        el().key("menciones").w_full().px(22.0).child(
+        el().key("menciones").w_full().h(0.0).child(
             col()
-                .w_full()
-                .mb(-SOLAPE)
+                .pin(Some(22.0), None, Some(22.0), Some(-SOLAPE))
                 .pb(SOLAPE)
                 .radius(16.0)
                 .clip_rounded(16.0)

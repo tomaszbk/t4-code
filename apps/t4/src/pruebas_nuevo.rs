@@ -245,6 +245,8 @@ pub mod en_vivo {
             d.proveedor.is_some()
         });
         clic(rt, "elegir-modelo");
+        // Con favoritos guardados se abre en ellos.
+        clic(rt, "agente-guion");
         clic(rt, "modelo-guion-guion");
         tecla(rt, Key::Escape);
         let d = &rt.state().comp.datos;

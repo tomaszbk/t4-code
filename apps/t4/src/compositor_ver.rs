@@ -9,6 +9,7 @@ use rune::{
 use t3_actions::config::{ModelOption, OptionKind};
 use t3_actions::{OptionValue, RuntimeMode};
 
+use crate::acciones_ver;
 use crate::adjuntos_ver;
 use crate::app::App;
 use crate::cola;
@@ -433,6 +434,7 @@ fn caja(s: &App, traba: Option<&Traba>, t: &Tema) -> El {
         .key("caja")
         .w_full()
         .children(nombrar_ver::cajon(s, t))
+        .children(acciones_ver::avisos(s, t))
         .child(caja)
 }
 

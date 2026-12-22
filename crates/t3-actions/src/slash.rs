@@ -14,6 +14,10 @@ pub enum SlashItem {
     Model,
     /// Guarda un secreto sin que pase por el chat. Lo resuelve la interfaz.
     Secret,
+    /// Otro hilo que sale de la última respuesta. Lo resuelve la interfaz.
+    Fork,
+    /// El próximo mensaje empieza de cero. Lo resuelve la interfaz.
+    Clear,
     /// Se manda como texto al agente.
     Command(ProviderCommand),
     /// Se escribe con [`skill_text`].
@@ -26,6 +30,8 @@ impl SlashItem {
         match self {
             SlashItem::Model => "/model".into(),
             SlashItem::Secret => "/secret".into(),
+            SlashItem::Fork => "/fork".into(),
+            SlashItem::Clear => "/clear".into(),
             SlashItem::Command(command) => format!("/{}", command.name),
             SlashItem::Skill(skill) => format!("/skill:{}", skill.name),
         }
@@ -43,6 +49,10 @@ pub struct SlashPlace<'a> {
     pub can_compact: bool,
     /// El hilo existe: guardar un secreto necesita uno.
     pub can_store_secret: bool,
+    /// Hay una respuesta de la que bifurcar, y nada más que texto en el mensaje.
+    pub can_fork: bool,
+    /// El servidor sabe empezar de cero, y hay algo que dejar atrás.
+    pub can_clear: bool,
 }
 
 /// Lo que corresponde a `query` (lo escrito después de la barra), lo mejor primero.
@@ -64,6 +74,8 @@ pub fn menu(provider: &Provider, place: SlashPlace<'_>, query: &str) -> Vec<Slas
         items.push(SlashItem::Secret);
     }
     if place.at_start {
+        items.extend(place.can_fork.then_some(SlashItem::Fork));
+        items.extend(place.can_clear.then_some(SlashItem::Clear));
         items.extend(commands.iter().map(|c| SlashItem::Command((*c).clone())));
     }
     items.extend(
@@ -127,6 +139,8 @@ fn tie(item: &SlashItem) -> String {
     match item {
         SlashItem::Model => "0 model".into(),
         SlashItem::Secret => "0 secret".into(),
+        SlashItem::Fork => "0 fork".into(),
+        SlashItem::Clear => "0 clear".into(),
         SlashItem::Command(command) => format!("1 {}", command.name),
         SlashItem::Skill(skill) => format!("2 {}", skill.name),
     }
@@ -136,6 +150,11 @@ fn score(item: &SlashItem, query: &str) -> Option<usize> {
     let (name, description) = match item {
         SlashItem::Model => ("model", "switch model"),
         SlashItem::Secret => ("secret", "store a secret"),
+        SlashItem::Fork => ("fork", "fork from the last response"),
+        SlashItem::Clear => (
+            "clear",
+            "start a fresh session; earlier messages stay visible",
+        ),
         SlashItem::Command(command) => (command.name.as_str(), command.description.as_str()),
         SlashItem::Skill(skill) => {
             if query == "skill" {
@@ -268,6 +287,17 @@ mod tests {
             labels(&codex, all, "")[..3],
             ["/model", "/secret", "/compact"]
         );
+        let own = SlashPlace {
+            can_fork: true,
+            can_clear: true,
+            ..start
+        };
+        // Los de T3, no los del agente que se llaman igual.
+        assert_eq!(
+            menu(&codex, own, "")[1..3],
+            [SlashItem::Fork, SlashItem::Clear]
+        );
+        assert_eq!(labels(&codex, own, "fo"), ["/fork"]);
         // Adentro del mensaje un comando no se ejecuta.
         assert_eq!(
             labels(&codex, SlashPlace::default(), ""),

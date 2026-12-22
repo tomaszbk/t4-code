@@ -38,6 +38,10 @@ pub enum Opcion {
     Modelo,
     /// `/secret`.
     Clave,
+    /// `/fork`.
+    Bifurcar,
+    /// `/clear`.
+    DeCero,
     Comando(ProviderCommand),
     Skill(Skill),
     Hilo(ThreadName),
@@ -61,6 +65,8 @@ impl Opcion {
         match self {
             Opcion::Modelo => "/model".into(),
             Opcion::Clave => "/secret".into(),
+            Opcion::Bifurcar => "/fork".into(),
+            Opcion::DeCero => "/clear".into(),
             Opcion::Comando(c) => format!("/{}", c.name),
             Opcion::Skill(s) => format!("skill-{}", s.name),
             Opcion::Hilo(h) => format!("hilo-{}", h.id),
@@ -298,11 +304,15 @@ impl App {
                 && e.adjuntos.is_empty()
                 && e.texto.text[t.range.end..].trim().is_empty(),
             can_store_secret: e.nuevo.is_none() && config.is_some_and(|c| c.stores_secrets),
+            can_fork: self.puede_bifurcar() && e.solo_texto(),
+            can_clear: self.puede_de_cero(),
         };
         let todo = slash::menu(p, lugar, &t.query).into_iter();
         todo.map(|i| match i {
             SlashItem::Model => Opcion::Modelo,
             SlashItem::Secret => Opcion::Clave,
+            SlashItem::Fork => Opcion::Bifurcar,
+            SlashItem::Clear => Opcion::DeCero,
             SlashItem::Command(c) => Opcion::Comando(c),
             SlashItem::Skill(s) => Opcion::Skill(s),
         })
@@ -391,13 +401,15 @@ impl App {
         let texto = &mut self.escrito_mut().texto;
         let mut tramo = t.range;
         // Lo que se pone termina en un espacio: que no queden dos.
-        if !matches!(que, Opcion::Modelo | Opcion::Clave)
-            && texto.text[tramo.end..].starts_with(' ')
-        {
+        let hace = matches!(
+            que,
+            Opcion::Modelo | Opcion::Clave | Opcion::Bifurcar | Opcion::DeCero
+        );
+        if !hace && texto.text[tramo.end..].starts_with(' ') {
             tramo.end += 1;
         }
         let nombrado = match que {
-            Opcion::Modelo | Opcion::Clave => {
+            Opcion::Modelo | Opcion::Clave | Opcion::Bifurcar | Opcion::DeCero => {
                 texto.set_selection(tramo.start, tramo.end);
                 texto.insert("");
                 self.escribio();
@@ -406,6 +418,8 @@ impl App {
                         self.abrir_menu(Menu::Modelo, tx);
                     }
                     Opcion::Clave => self.abrir_clave(tx),
+                    Opcion::Bifurcar => self.bifurcar_la_ultima(),
+                    Opcion::DeCero => self.poner_de_cero(true),
                     _ => {}
                 }
                 return;

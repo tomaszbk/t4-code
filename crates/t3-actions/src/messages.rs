@@ -11,6 +11,7 @@ use crate::attachments::{Attachment, limit_error};
 use crate::config::{InteractionMode, RuntimeMode};
 use crate::failure::Failure;
 use crate::mentions::context;
+use crate::reply::Reply;
 use crate::selection::Selection;
 use crate::server::{DISPATCH, LAUNCH, Pending, Receipt, Server, typed};
 use crate::turn::Delivery;
@@ -31,6 +32,11 @@ pub struct Message {
     pub delivery: Delivery,
     /// El servidor al que va. Hace falta si el texto nombra otros hilos; vacío, van como texto.
     pub environment: String,
+    /// La respuesta que contesta. Va nombrada al principio del texto: ver [`Message::replying`].
+    pub reply: Option<Reply>,
+    /// Empieza de cero: el agente no lee lo anterior del hilo. Necesita `freshContext` en
+    /// [`Config::has`](crate::Config::has).
+    pub fresh: bool,
 }
 
 impl Message {
@@ -42,7 +48,18 @@ impl Message {
             selection: None,
             delivery: Delivery::Auto,
             environment: String::new(),
+            reply: None,
+            fresh: false,
         }
+    }
+
+    /// Contesta a `reply`.
+    pub fn replying(mut self, reply: Option<Reply>) -> Message {
+        if let Some(reply) = &reply {
+            self.text = reply.before(&self.text);
+        }
+        self.reply = reply;
+        self
     }
 
     /// Por qué no se puede mandar. `None`: se puede.
@@ -56,7 +73,8 @@ impl Message {
             "messageId": self.id, "text": self.text,
             "attachments": self.attachments.iter().map(Attachment::json).collect::<Vec<_>>(),
         });
-        if let Some(context) = context(&self.text, &self.environment) {
+        let known: Vec<Value> = self.reply.iter().map(|r| r.json().clone()).collect();
+        if let Some(context) = context(&self.text, &self.environment, &known) {
             out["context"] = context;
         }
         out
@@ -72,7 +90,12 @@ impl Message {
         ] {
             out[key] = value.into();
         }
+        if self.fresh {
+            out["freshContext"] = true.into();
+        }
         let (mode, intent) = match self.delivery {
+            // Empezar de cero no se puede en el medio de un turno.
+            Delivery::Steer | Delivery::Restart if self.fresh => ("queue_after_active", None),
             Delivery::Auto => ("start_immediately", Some("auto")),
             Delivery::Steer => ("start_immediately", Some("steer")),
             Delivery::Restart => ("start_immediately", Some("restart")),
@@ -125,6 +148,8 @@ pub struct Edit {
     pub selection: Option<Selection>,
     /// Como en [`Message::environment`].
     pub environment: String,
+    /// Lo que nombraba ([`Queued::records`](crate::turn::Queued)): se conserva lo que siga en el texto.
+    pub records: Vec<Value>,
 }
 
 impl Edit {
@@ -191,7 +216,9 @@ impl Pending {
 pub struct Outgoing<'a> {
     pub thread: &'a str,
     pub message: &'a str,
+    /// Sin la referencia a la respuesta que contesta.
     pub text: &'a str,
+    pub reply: Option<Reply>,
     pub attachments: Vec<Attachment>,
     /// Crea el hilo.
     pub starts: bool,
@@ -205,10 +232,12 @@ impl Outgoing<'_> {
             return None;
         }
         let body = if starts { first } else { payload };
+        let (reply, said) = Reply::split(str_of(body, "text"), &body["context"]);
         Some(Outgoing {
             thread: text(payload, "threadId")?,
             message: text(body, "messageId")?,
-            text: str_of(body, "text"),
+            text: said,
+            reply,
             attachments: Attachment::all(&body["attachments"]),
             starts,
         })
@@ -395,7 +424,7 @@ impl Server {
         if let Some(selection) = &edit.selection {
             payload["modelSelection"] = selection.json();
         }
-        if let Some(context) = context(&edit.text, &edit.environment) {
+        if let Some(context) = context(&edit.text, &edit.environment, &edit.records) {
             payload["context"] = context;
         }
         let (edit, run) = (edit.clone(), run.to_string());

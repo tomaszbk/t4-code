@@ -16,11 +16,11 @@ use t3_actions::mentions::Entry;
 use t3_actions::requests::{ChildRequests, Requests};
 use t3_actions::{
     Attachment, Branch, Config, Failure, Folder, InteractionMode, Message, NewThread, Pending,
-    Project, Receipt, RuntimeMode, Selection, Server, Workspace,
+    Project, Receipt, Reply, Rewind, RuntimeMode, Selection, Server, Workspace,
 };
 use t3_state::sidebar::ThreadKey;
 
-use crate::adjuntos::Subir;
+use crate::adjuntos::{self, Adjunto, Subir};
 use crate::borradores::Bandeja;
 
 /// Una acción sobre un hilo, para saber después qué fue lo que terminó.
@@ -35,6 +35,8 @@ pub enum Que {
     Cola(String),
     /// Cambiarle el texto.
     Edicion(String),
+    /// Crear el hilo que sale de este: el nuevo.
+    Bifurcar(ThreadKey),
     /// Contestar una aprobación, unas preguntas o un secreto, por su id.
     Pedido(String),
 }
@@ -97,6 +99,15 @@ pub enum Tarea {
         nombre: String,
         valor: SecretString,
     },
+    /// Poner o sacar un modelo de los favoritos.
+    Favorito {
+        entorno: Arc<str>,
+        /// El agente y el modelo.
+        cual: (String, String),
+        cambios: Value,
+    },
+    /// Volver un hilo a antes de un pedido.
+    Volver(Box<Volver>),
     /// Si la sesión puede escribir.
     Permiso(Arc<str>),
     /// Qué permisos veda la configuración del agente en una carpeta.
@@ -121,6 +132,25 @@ pub struct Lanzar {
     /// Todavía no se sabía dónde trabaja: se averigua antes de crearlo.
     pub averiguar: Option<(Arc<Config>, Arc<Value>)>,
     pub mensaje: Message,
+}
+
+/// Editar un pedido viejo: lo que dice vuelve al compositor.
+pub struct Volver {
+    pub key: ThreadKey,
+    pub a: Rewind,
+    /// También los archivos.
+    pub archivos: bool,
+    pub pedido: Pedido,
+    /// Dónde dejar sus adjuntos, que el servidor borra al volver.
+    pub carpeta: PathBuf,
+}
+
+/// Lo que decía un pedido.
+#[derive(Clone, Debug, Default)]
+pub struct Pedido {
+    pub texto: String,
+    pub responde: Option<Reply>,
+    pub adjuntos: Vec<Attachment>,
 }
 
 pub enum Vuelta {
@@ -178,6 +208,16 @@ pub enum Vuelta {
         key: ThreadKey,
         nombre: String,
         como: Result<String, Failure>,
+    },
+    Favorito {
+        entorno: Arc<str>,
+        cual: (String, String),
+        como: Result<(), Failure>,
+    },
+    Volvio {
+        key: ThreadKey,
+        pedido: Pedido,
+        como: Result<Vec<Adjunto>, Failure>,
     },
     Permiso(Arc<str>, Result<bool, Failure>),
     Vedados {
@@ -316,6 +356,32 @@ impl Puesto {
                 key,
                 nombre,
             },
+            Tarea::Favorito {
+                entorno,
+                cual,
+                cambios,
+            } => Vuelta::Favorito {
+                como: s.set_favorites(&cambios),
+                entorno,
+                cual,
+            },
+            Tarea::Volver(v) => {
+                let Volver {
+                    key,
+                    a,
+                    archivos,
+                    pedido,
+                    carpeta,
+                } = *v;
+                let como = adjuntos::recuperar(s, &pedido.adjuntos, &carpeta).and_then(|copias| {
+                    let hecho = s.rewind(&key.thread, &a, archivos);
+                    if hecho.is_err() {
+                        copias.iter().for_each(Adjunto::borrar_copia);
+                    }
+                    hecho.map(|()| copias)
+                });
+                Vuelta::Volvio { key, pedido, como }
+            }
             Tarea::Permiso(entorno) => Vuelta::Permiso(entorno, s.can_operate()),
             Tarea::Vedados {
                 entorno,

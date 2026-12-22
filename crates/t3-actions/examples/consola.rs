@@ -254,6 +254,8 @@ impl Console<'_> {
                     at_start: true,
                     can_compact: true,
                     can_store_secret: true,
+                    can_fork: true,
+                    can_clear: config.has("freshContext"),
                 };
                 let query = self.args.get(1).map_or("", String::as_str);
                 for item in slash::menu(provider, place, query) {

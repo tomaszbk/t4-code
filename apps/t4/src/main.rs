@@ -8,6 +8,8 @@
 //! Sin ventana y en cualquier compilación: `--shot F.png` espera a la red y guarda un cuadro, y
 //! `--bench` mide.
 
+mod acciones;
+mod acciones_ver;
 mod adjuntos;
 mod adjuntos_ver;
 mod almacen;
@@ -65,6 +67,8 @@ mod pedidos_ver;
 mod proxy;
 #[cfg(test)]
 mod pruebas;
+#[cfg(test)]
+mod pruebas_acciones;
 #[cfg(test)]
 mod pruebas_adjuntos;
 #[cfg(test)]

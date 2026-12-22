@@ -53,6 +53,8 @@ pub fn run(t: &mut Stage) -> Outcome {
         at_start: true,
         can_compact: true,
         can_store_secret: true,
+        can_fork: true,
+        can_clear: config.has("freshContext"),
     };
     t.check(
         "menú de /: siempre está elegir modelo",
