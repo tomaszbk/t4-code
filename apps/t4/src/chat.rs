@@ -14,7 +14,7 @@ use t3_transcript::Hilo;
 use crate::app::App;
 use crate::barra::{abrir_url, boton, enlaces, insignia};
 use crate::iconos as i;
-use crate::tema::{Tema, chico, letra, sm};
+use crate::tema::{Tema, chico, sm};
 
 /// La columna del hilo (`max-w-3xl` con sus márgenes) y el compositor.
 const COLUMNA: f32 = 736.0;
@@ -225,80 +225,6 @@ fn encabezado(s: &App, fila: Option<&Row>, luces: f32) -> El {
     l.child(row().gap(8.0).pl(6.0).children(enlaces(r, t)))
 }
 
-/// Dibujado como el de T3, sin función: escribir es la fase 2.
-fn compositor(modelo: Option<(&str, Option<&str>)>, t: &Tema) -> El {
-    let c = &t.c;
-    let tenue = c.muted_foreground;
-    let mut abajo = row()
-        .w_full()
-        .h(32.0)
-        .gap(12.0)
-        .center_y()
-        .child(
-            el().w(28.0)
-                .h(28.0)
-                .center()
-                .child(icon(&i::ADJUNTAR, 16.0).color(tenue)),
-        )
-        .child(spacer());
-    if let Some((nombre, proveedor)) = modelo {
-        let dibujo = proveedor.map(|p| i::proveedor(p).unwrap_or(&i::AGENTE));
-        abajo = abajo.child(
-            row()
-                .gap(6.0)
-                .center_y()
-                .children(dibujo.map(|d| icon(d, 16.0).color(c.foreground.alpha(0.8))))
-                .child(
-                    text(nombre.to_owned())
-                        .font(sm(500.0))
-                        .color(c.foreground.alpha(0.8)),
-                ),
-        );
-    }
-    let caja = col()
-        .key("compositor")
-        .role("textbox")
-        .label("Message (writing is not available yet)")
-        .help("Read-only for now: writing is not available yet")
-        .disabled(true)
-        .no_disabled_cursor()
-        .w_full()
-        .max_w(COLUMNA)
-        .h(112.0)
-        .radius(16.0)
-        .fill(t.compositor)
-        .border(1.0, c.border)
-        .px(9.0)
-        .pt(16.0)
-        .pb(9.0)
-        .child(
-            text("Ask anything. @ files, $ skills, / commands")
-                .font(letra(14.0, 22.75, 400.0))
-                .color(tenue)
-                .px(7.0),
-        )
-        .child(spacer())
-        .child(
-            abajo
-                .child(icon(&i::MICROFONO, 16.0).color(tenue).mr(2.0))
-                .child(
-                    el().w(32.0)
-                        .h(32.0)
-                        .radius(16.0)
-                        .center()
-                        .fill(c.foreground.alpha(0.12))
-                        .child(icon(&i::ENVIAR, 16.0).color(tenue)),
-                ),
-        );
-    row()
-        .w_full()
-        .px(20.0)
-        .pb(20.0)
-        .pt(4.0)
-        .justify_center()
-        .child(caja)
-}
-
 /// Un cartel en el medio, cuando no hay hilo para mostrar.
 fn cartel(
     clave: &'static str,
@@ -478,12 +404,6 @@ pub fn ver(s: &App, luces: f32) -> El {
         (Some(_), None, Some(e)) => Some(aviso(&i::ALERTA, format!("Not up to date: {e}"), t)),
         _ => None,
     };
-    let modelo = fila.and_then(|r| {
-        Some((
-            s.nombre_modelo(r.model.as_deref()?),
-            r.providers.last().map(String::as_str),
-        ))
-    });
     marco
         .child(
             col()
@@ -495,8 +415,5 @@ pub fn ver(s: &App, luces: f32) -> El {
                 .child(cuerpo),
         )
         .children(abajo)
-        .child(compositor(
-            modelo.as_ref().map(|(n, p)| (n.as_str(), *p)),
-            t,
-        ))
+        .children(crate::compositor_ver::ver(s, COLUMNA))
 }

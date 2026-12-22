@@ -1,4 +1,4 @@
-//! T4: la interfaz de T3 Code como aplicación nativa. Por ahora solo lee.
+//! T4: la interfaz de T3 Code como aplicación nativa.
 //!
 //!   t4 --window                    abre la ventana
 //!   t4 pair <url> <código>         empareja un servidor; con `-` el código se lee de la entrada
@@ -11,15 +11,23 @@
 mod almacen;
 mod app;
 mod barra;
+mod borradores;
 mod chat;
+mod cola;
 mod color;
+mod compositor;
+mod compositor_ver;
 mod formato;
 mod hilo;
 mod iconos;
 mod inventada;
 mod medir;
+mod obrero;
 #[cfg(test)]
 mod pruebas;
+#[cfg(test)]
+mod pruebas_compositor;
+mod selector;
 mod tema;
 
 use std::process::ExitCode;

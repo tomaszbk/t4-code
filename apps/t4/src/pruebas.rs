@@ -13,7 +13,7 @@ use crate::hilo::Abierto;
 use crate::medir::{Banco, banco};
 use crate::{inventada, spec};
 
-fn nueva(preparada: impl FnOnce(&mut App)) -> Banco {
+pub fn nueva(preparada: impl FnOnce(&mut App)) -> Banco {
     let mut sp = spec();
     // Las pruebas no leen la carpeta de datos de nadie.
     sp.setup = Some(|s, avisar| s.vista.setup(avisar, true));
@@ -27,15 +27,15 @@ fn con_lista() -> Banco {
     nueva(|s| s.congelar(Arc::new(inventada::variada(s.ahora_ms()))))
 }
 
-fn cuadros(rt: &mut Banco, n: usize) {
+pub fn cuadros(rt: &mut Banco, n: usize) {
     rt.step_frames(n).unwrap();
 }
 
-fn hay(rt: &Banco, key: &str) -> bool {
+pub fn hay(rt: &Banco, key: &str) -> bool {
     rt.runtime().find(key).is_some()
 }
 
-fn tecla(rt: &mut Banco, key: Key) {
+pub fn tecla(rt: &mut Banco, key: Key) {
     rt.runtime_mut().key(KeyEvent {
         key,
         mods: Mods::default(),
@@ -55,13 +55,13 @@ fn clave_de(rt: &Banco, titulo: &str) -> String {
     barra::clave(&r.unwrap().key)
 }
 
-fn clic(rt: &mut Banco, key: &str) {
+pub fn clic(rt: &mut Banco, key: &str) {
     rt.runtime_mut().click(key);
     cuadros(rt, 3);
 }
 
 /// Una proyección con lo mínimo: un pedido y una respuesta.
-fn proyeccion(id: &str, items: Value) -> Projection {
+pub fn proyeccion(id: &str, items: Value) -> Projection {
     let visibles: Vec<Value> = items
         .as_array()
         .unwrap()

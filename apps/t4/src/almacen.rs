@@ -72,6 +72,10 @@ impl Almacen {
         self.0.join("cache")
     }
 
+    pub fn raiz(&self) -> &Path {
+        &self.0
+    }
+
     pub fn servidores(&self) -> io::Result<Vec<Servidor>> {
         leer(&self.0.join("servers.json"))
     }
@@ -95,7 +99,7 @@ impl Almacen {
     }
 }
 
-fn leer<T: Default + for<'a> Deserialize<'a>>(ruta: &Path) -> io::Result<T> {
+pub fn leer<T: Default + for<'a> Deserialize<'a>>(ruta: &Path) -> io::Result<T> {
     match fs::read(ruta) {
         // Sin el detalle de serde: podría citar un pedazo del archivo, que tiene tokens.
         Ok(b) => serde_json::from_slice(&b)
@@ -106,7 +110,7 @@ fn leer<T: Default + for<'a> Deserialize<'a>>(ruta: &Path) -> io::Result<T> {
 }
 
 /// Entero o nada, y solo para quien lo escribió.
-fn escribir(ruta: &Path, valor: &impl Serialize) -> io::Result<()> {
+pub fn escribir(ruta: &Path, valor: &impl Serialize) -> io::Result<()> {
     let nuevo = ruta.with_extension(format!("{}.new", std::process::id()));
     let _ = fs::remove_file(&nuevo);
     let mut f = fs::OpenOptions::new()

@@ -65,6 +65,11 @@ impl Command {
         str_of(&self.payload, "commandId")
     }
 
+    /// Lo que se manda, con su `commandId`: guardarlo alcanza para repetirlo idéntico otro día.
+    pub fn payload(&self) -> &Value {
+        &self.payload
+    }
+
     /// Bloquea hasta la respuesta o el corte.
     pub fn send(&self, client: &Client) -> Sent {
         match client.call(&self.method, &self.payload) {

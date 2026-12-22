@@ -70,6 +70,10 @@ impl Pending {
         self.0.command.id()
     }
 
+    pub(crate) fn payload(&self) -> &Value {
+        self.0.command.payload()
+    }
+
     pub(crate) fn new(method: &str, payload: Value, effect: Effect) -> Pending {
         Pending(Box::new(Doubt {
             command: Command::new(method, payload, effect),
@@ -152,6 +156,13 @@ impl Server {
 
     pub fn link(&self) -> &Link {
         &self.link
+    }
+
+    /// Si esta sesión puede hacer algo o solo mirar. `sessionGrantsScope` de
+    /// `packages/contracts/src/auth.ts` (T3 Code, MIT): los permisos finos, si vienen, reemplazan a los
+    /// de la sesión.
+    pub fn can_operate(&self) -> Result<bool, Failure> {
+        Ok(operates(&self.get("/api/auth/session")?))
     }
 
     fn client(&self) -> Result<Client, Failure> {
@@ -302,7 +313,31 @@ impl Server {
     }
 }
 
+fn operates(session: &Value) -> bool {
+    let granted = session["permissions"]
+        .as_array()
+        .or(session["scopes"].as_array());
+    granted.is_some_and(|all| all.iter().any(|one| one == "orchestration:operate"))
+}
+
 /// `{ "type": kind }`, para agregarle campos.
 pub(crate) fn typed(kind: &str) -> Value {
     json!({ "type": kind })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn una_sesion_de_solo_lectura() {
+        let (read, both) = (
+            json!(["orchestration:read"]),
+            json!(["orchestration:read", "orchestration:operate"]),
+        );
+        assert!(operates(&json!({ "scopes": both })));
+        assert!(!operates(&json!({ "scopes": read })));
+        assert!(!operates(&json!({ "scopes": both, "permissions": read })));
+        assert!(!operates(&json!({ "authenticated": false })));
+    }
 }
