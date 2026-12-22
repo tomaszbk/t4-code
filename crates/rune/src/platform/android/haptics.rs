@@ -151,16 +151,29 @@ pub(super) unsafe fn flush_jni(
     play: bool,
     haptics: Vec<Haptic>,
 ) {
-    flush_with(haptics, api_level, play, |code| {
-        let arg = rune_core::android_ffi::jvalue { i: code };
-        // SAFETY: `env`, `view`, and `method` are valid JNI handles for `performHaptic(I)V`.
-        unsafe {
-            if let Some(call) = (**env).CallVoidMethodA {
-                call(env, view, method, &arg);
-                clear_exception(env);
-            }
+    // SAFETY: the caller's handles.
+    flush_with(haptics, api_level, play, |code| unsafe { perform_jni(env, view, method, code) });
+}
+
+/// Plays one `HapticFeedbackConstants` code.
+///
+/// # Safety
+/// `env`, `view`, and `method` are valid JNI handles for `performHaptic(I)V`.
+#[cfg(target_os = "android")]
+pub(super) unsafe fn perform_jni(
+    env: *mut rune_core::android_ffi::JNIEnv,
+    view: rune_core::android_ffi::jobject,
+    method: rune_core::android_ffi::jmethodID,
+    code: i32,
+) {
+    let arg = rune_core::android_ffi::jvalue { i: code };
+    // SAFETY: the caller's handles.
+    unsafe {
+        if let Some(call) = (**env).CallVoidMethodA {
+            call(env, view, method, &arg);
+            clear_exception(env);
         }
-    });
+    }
 }
 
 #[cfg(target_os = "android")]

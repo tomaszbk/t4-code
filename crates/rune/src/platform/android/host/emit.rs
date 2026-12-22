@@ -514,6 +514,14 @@ pub(super) fn dispatch_with_target(
                         let now = host.now_secs();
                         let snap = host.stack.selection_snapshot();
                         let menu = host.stack.take_text_menu(snap.is_some_and(|s| s.can_select_all));
+                        // Holding text down opened it: tick like Android's own text does.
+                        if menu.is_some() {
+                            let guard = host.bridge.lock().unwrap_or_else(|e| e.into_inner());
+                            if let Some(v) = guard.as_ref() {
+                                // SAFETY: `env` is the UI thread's `JNIEnv*` and `v` is locked.
+                                unsafe { haptics::perform_jni(env, v.obj, v.perform_haptic, haptics::LONG_PRESS) };
+                            }
+                        }
                         let (apply, sel_frame) = step_selection(host, selection::Event::Sync { now, snapshot: snap, menu });
                         if let Some(p) = apply {
                             pending_ui = Some((Arc::clone(&host.bridge), host.current_scale(), p));
