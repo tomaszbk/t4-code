@@ -1,0 +1,229 @@
+use std::sync::Arc;
+
+use opencode_kit::model::Message;
+use serde_json::{Value, json};
+use t3_state::{Projection, VisibleItem};
+
+use super::*;
+
+fn muestra() -> Projection {
+    serde_json::from_str(include_str!("../../../fixtures/items/todos.json")).unwrap()
+}
+
+fn item(p: &mut Projection, i: usize) -> &mut Value {
+    Arc::make_mut(&mut p.visible_turn_items[i].item)
+}
+
+fn buscar(p: &Projection, tipo: &str) -> usize {
+    p.visible_turn_items
+        .iter()
+        .position(|v| v.item["type"] == tipo)
+        .unwrap()
+}
+
+/// Lo que se ve de un transcript, sin las marcas internas de cada edición.
+fn resumen(t: &Transcript) -> Vec<String> {
+    t.messages
+        .iter()
+        .map(|m| match m {
+            Message::Assistant(a) => {
+                let partes: Vec<_> = a
+                    .parts
+                    .iter()
+                    .map(|p| match p {
+                        Part::Text { text } => format!("texto {}", text.as_cow()),
+                        Part::Reasoning { text, .. } => format!("razona {}", text.as_cow()),
+                        Part::Tool(t) => {
+                            format!(
+                                "{} {:?} {} {}",
+                                &*t.name,
+                                t.status,
+                                t.payload.input(),
+                                t.payload.metadata()
+                            )
+                        }
+                    })
+                    .collect();
+                format!("{} {:?} {:?} {:?}", a.id, a.completed, a.cold, partes)
+            }
+            Message::User { id, text } => format!("{id} usuario {}", text.as_cow()),
+            Message::Notice(n) => format!("{n:?}"),
+            otro => format!("{otro:?}"),
+        })
+        .collect()
+}
+
+/// Al día por partes tiene que dar lo mismo que armar todo de nuevo.
+#[track_caller]
+fn igual_que_de_cero(h: &Hilo, p: &Projection) {
+    assert_eq!(resumen(&h.t), resumen(&Hilo::nuevo(p).t));
+}
+
+#[test]
+fn cada_tipo_sale_en_algo() {
+    let p = muestra();
+    let h = Hilo::nuevo(&p);
+    for tipo in t3_wire::model::TIPOS {
+        let i = buscar(&p, tipo);
+        assert!(h.ranuras[i].cuantos > 0, "{tipo} no se dibuja");
+    }
+    assert!(h.ranuras[buscar(&p, "holograma")].cuantos > 0);
+}
+
+#[test]
+fn los_ids_no_se_repiten() {
+    let h = Hilo::nuevo(&muestra());
+    let mut ids: Vec<_> = h.t.messages.iter().map(|m| m.id().to_owned()).collect();
+    let antes = ids.len();
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), antes);
+}
+
+#[test]
+fn sin_cambios_no_hace_nada() {
+    let p = muestra();
+    let mut h = Hilo::nuevo(&p);
+    let v = h.version();
+    assert_eq!(h.sync(&p.clone()), NADA);
+    assert_eq!(h.version(), v);
+}
+
+#[test]
+fn el_texto_en_vivo_agrega_solo_lo_nuevo() {
+    let mut p = muestra();
+    for tipo in ["assistant_message", "reasoning"] {
+        let i = buscar(&p, tipo);
+        *item(&mut p, i) = {
+            let mut v = (*p.visible_turn_items[i].item).clone();
+            v["status"] = "running".into();
+            v["streaming"] = true.into();
+            v["text"] = "".into();
+            v
+        };
+        let mut h = Hilo::nuevo(&p);
+        let m = h.ranuras[i].desde;
+        let mut texto = String::new();
+        for pedazo in ["Hola ", "ñandú 🌊", "\n\n- uno", "\n- dos"] {
+            texto.push_str(pedazo);
+            item(&mut p, i)["text"] = texto.clone().into();
+            let rev = h.t.structural_rev();
+            assert_eq!(h.sync(&p), m, "{tipo}");
+            assert_eq!(
+                h.t.structural_rev(),
+                rev,
+                "rearmó el índice por un pedazo de {tipo}"
+            );
+            igual_que_de_cero(&h, &p);
+            if tipo == "assistant_message" {
+                let prueba = h.t.text_append_proof(m, 0);
+                assert!(
+                    prueba.is_some(),
+                    "session-view perdió la prueba de que solo creció"
+                );
+            }
+        }
+        // Termina.
+        item(&mut p, i)["streaming"] = false.into();
+        item(&mut p, i)["status"] = "completed".into();
+        assert_eq!(h.sync(&p), m);
+        igual_que_de_cero(&h, &p);
+    }
+}
+
+#[test]
+fn una_correccion_reemplaza_el_texto() {
+    let mut p = muestra();
+    let i = buscar(&p, "assistant_message");
+    item(&mut p, i)["streaming"] = true.into();
+    item(&mut p, i)["status"] = "running".into();
+    let mut h = Hilo::nuevo(&p);
+    item(&mut p, i)["text"] = "Otra cosa".into();
+    assert_eq!(h.sync(&p), h.ranuras[i].desde);
+    igual_que_de_cero(&h, &p);
+}
+
+#[test]
+fn una_herramienta_que_avanza() {
+    let mut p = muestra();
+    let i = buscar(&p, "command_execution");
+    item(&mut p, i)["status"] = "running".into();
+    item(&mut p, i)["output"] = Value::Null;
+    let mut h = Hilo::nuevo(&p);
+    let vista = h.version();
+    item(&mut p, i)["status"] = "completed".into();
+    item(&mut p, i)["output"] = "listo".into();
+    let desde = h.sync(&p);
+    assert_eq!(desde, h.ranuras[i].desde);
+    assert_eq!(h.cambio_desde(vista), Some(desde));
+    assert_eq!(h.cambio_desde(h.version()), Some(h.t.messages.len()));
+    igual_que_de_cero(&h, &p);
+}
+
+#[test]
+fn filas_que_entran_salen_y_se_esconden() {
+    let entera = muestra();
+    let mut p = entera.clone();
+    p.visible_turn_items.truncate(10);
+    let mut h = Hilo::nuevo(&p);
+    // De a una al final, como en vivo.
+    for v in &entera.visible_turn_items[10..] {
+        p.visible_turn_items.push(v.clone());
+        h.sync(&p);
+    }
+    igual_que_de_cero(&h, &p);
+    // Una en el medio.
+    let nueva =
+        json!({"id": "nueva", "type": "system_notice", "status": "completed", "message": "Hola"});
+    let fila = VisibleItem {
+        item: Arc::new(nueva),
+        ..p.visible_turn_items[20].clone()
+    };
+    p.visible_turn_items.insert(20, fila);
+    h.sync(&p);
+    igual_que_de_cero(&h, &p);
+    // Se van.
+    p.visible_turn_items.drain(18..30);
+    h.sync(&p);
+    igual_que_de_cero(&h, &p);
+    // Un pedido de detenerse desaparece cuando se cumple.
+    let i = buscar(&p, "run_interrupt_request");
+    item(&mut p, i)["status"] = "completed".into();
+    h.sync(&p);
+    igual_que_de_cero(&h, &p);
+    p.visible_turn_items.clear();
+    h.sync(&p);
+    assert!(h.t.messages.is_empty());
+}
+
+#[test]
+fn los_archivos_quedan_en_su_pedido() {
+    let p = muestra();
+    let h = Hilo::nuevo(&p);
+    let i = buscar(&p, "checkpoint");
+    let pedido = p.visible_turn_items[..i]
+        .iter()
+        .rfind(|v| v.item["type"] == "user_message")
+        .unwrap();
+    let archivos = h.archivos(pedido.item["id"].as_str().unwrap());
+    assert_eq!(archivos.len(), 3);
+    assert_eq!(
+        (archivos[0].estado, archivos[1].estado, archivos[2].estado),
+        ("modified", "added", "deleted")
+    );
+}
+
+#[test]
+fn un_item_roto_no_rompe_el_hilo() {
+    for raro in [
+        json!(null),
+        json!({"type": 3}),
+        json!({"type": "todo_list", "steps": "no"}),
+        json!({"type": "user_message"}),
+    ] {
+        let mut p = muestra();
+        p.visible_turn_items.truncate(1);
+        p.visible_turn_items[0].item = Arc::new(raro);
+        Hilo::nuevo(&p);
+    }
+}

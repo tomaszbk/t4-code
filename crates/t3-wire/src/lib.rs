@@ -5,6 +5,7 @@
 pub mod auth;
 mod error;
 pub mod json;
+pub mod model;
 pub mod preview;
 pub mod rpc;
 
