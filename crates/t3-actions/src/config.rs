@@ -86,6 +86,8 @@ pub struct Provider {
     pub runtime_modes: Vec<RuntimeMode>,
     /// Mostrar el interruptor de planificar.
     pub plans: bool,
+    /// Se puede volver a un pedido anterior. Si no lo dice, sí.
+    pub rewinds: bool,
     pub commands: Vec<ProviderCommand>,
     pub skills: Vec<Skill>,
     /// Comandos y skills propios de una carpeta, que reemplazan a los generales.
@@ -351,6 +353,7 @@ impl Provider {
                 .filter(|mode| supported.is_empty() || supported.contains(mode))
                 .collect(),
             plans: flag(value, "showInteractionModeToggle"),
+            rewinds: value["supportsConversationRollback"] != Value::Bool(false),
             commands: commands(value),
             skills: skills(value),
             folders: list(value, "workspaceSnapshots")

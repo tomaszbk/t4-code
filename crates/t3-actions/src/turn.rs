@@ -57,6 +57,8 @@ pub struct Queued {
     pub message: String,
     pub text: String,
     pub attachments: Vec<Attachment>,
+    /// Lo que nombra el texto, para no perderlo al cambiarlo.
+    pub records: Vec<Value>,
     /// Lo mandó un invitado: no se edita.
     pub from_guest: bool,
     /// Qué pasa si se elige "enviar ya". `None`: ahora no se puede.
@@ -280,6 +282,10 @@ impl Turn {
                     message: str_of(run, "userMessageId").into(),
                     text: text(guest, "text").unwrap_or(str_of(body, "text")).into(),
                     attachments: Attachment::all(&body["attachments"]),
+                    records: body["context"]["records"]
+                        .as_array()
+                        .cloned()
+                        .unwrap_or_default(),
                     from_guest: !guest.is_null(),
                     send_now,
                 }

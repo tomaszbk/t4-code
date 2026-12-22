@@ -21,6 +21,8 @@ const MODELS: usize = 8;
 /// `COMPOSER_CONTEXT_LABEL_MAX_CHARS`, en unidades UTF-16.
 const LABEL: usize = 200;
 const CONTEXT: &str = "t3-context://v1/thread/thread_";
+/// Una respuesta que se contesta: ver [`crate::reply`].
+pub(crate) const RESPONSE: &str = "t3-context://v1/response/";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -264,7 +266,7 @@ pub fn threads(all: Vec<ThreadName>, query: &str) -> Vec<ThreadName> {
     let mut found: Vec<(usize, ThreadName)> = all
         .into_iter()
         // Con otro id la referencia no se podría leer.
-        .filter(|one| is_context_id(&one.id))
+        .filter(|one| one.id.len() <= 120 && is_context_id(&one.id))
         .filter_map(|one| {
             let title = fold(&one.title);
             let score = match title.find(&query)? {
@@ -378,6 +380,11 @@ pub enum Named {
         id: String,
         title: String,
     },
+    /// La respuesta a la que contesta. `context`: el id de su registro.
+    Response {
+        context: String,
+        label: String,
+    },
     Model {
         instance: String,
         model: String,
@@ -394,7 +401,8 @@ impl Named {
     pub fn text(&self) -> String {
         match self {
             Named::File(path) => file_link(path),
-            Named::Thread { id, title } => format!("[{}]({CONTEXT}{id})", label(title)),
+            Named::Thread { id, title } => format!("[{}]({CONTEXT}{id})", label(title, "thread")),
+            Named::Response { context, label } => format!("[{label}]({RESPONSE}{context})"),
             Named::Model { instance, model } => format!("model:{instance}/{model}"),
             Named::Secret { name, file } => {
                 format!("{name} (saved in `{file}`; read it inside commands and never print it)")
@@ -410,6 +418,7 @@ impl Named {
                 name => name,
             },
             Named::Thread { title, .. } => title,
+            Named::Response { label, .. } => label,
             Named::Model { model, .. } => model,
             Named::Secret { name, .. } => name,
         }
@@ -471,6 +480,11 @@ fn read_link(s: &str) -> Option<(usize, Named)> {
         let id = is_context_id(id).then(|| id.to_owned())?;
         return Some((end + 1, Named::Thread { id, title }));
     }
+    if let Some(context) = to.strip_prefix(RESPONSE) {
+        let context = is_context_id(context).then(|| context.to_owned())?;
+        let label = name.to_owned();
+        return Some((end + 1, Named::Response { context, label }));
+    }
     // Solo los que escribe el compositor: cualquier otro enlace es texto.
     let path = decode(to)?;
     let whole = &s[..=end];
@@ -522,36 +536,45 @@ pub fn is_secret_name(name: &str) -> bool {
         && name.chars().all(|c| c == '_' || c.is_ascii_alphanumeric())
 }
 
-/// Los registros que acompañan al texto para que el agente encuentre los hilos nombrados.
-pub(crate) fn context(message: &str, environment: &str) -> Option<Value> {
-    if environment.is_empty() {
-        return None;
-    }
+/// Los registros que acompañan al texto para que el agente encuentre los hilos nombrados y la
+/// respuesta que se contesta. `known`: los que no se pueden armar con el texto.
+pub(crate) fn context(message: &str, environment: &str, known: &[Value]) -> Option<Value> {
     let mut records: Vec<Value> = Vec::new();
     for (_, one) in named(message) {
-        let Named::Thread { id, title } = one else {
-            continue;
-        };
-        if !records.iter().any(|r| r["threadId"] == *id) {
-            records.push(json!({
+        let record = match one {
+            Named::Thread { id, title } if !environment.is_empty() => json!({
                 "version": 1, "kind": "thread", "contextId": format!("thread_{id}"),
                 "label": title, "environmentId": environment, "threadId": id, "title": title,
-            }));
+            }),
+            Named::Response { context, .. } => {
+                let mut known = known.iter();
+                match known.find(|one| one["contextId"] == *context) {
+                    Some(record) => record.clone(),
+                    None => continue,
+                }
+            }
+            _ => continue,
+        };
+        if !records
+            .iter()
+            .any(|r| r["contextId"] == record["contextId"])
+        {
+            records.push(record);
         }
     }
     (!records.is_empty()).then(|| json!({ "version": 1, "records": records }))
 }
 
-fn is_context_id(id: &str) -> bool {
+pub(crate) fn is_context_id(id: &str) -> bool {
     !id.is_empty()
-        && id.len() <= 120
+        && id.len() <= 128
         && id
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || "_-".contains(c))
 }
 
 /// `sanitizeComposerContextLabel`.
-fn label(title: &str) -> String {
+pub(crate) fn label(title: &str, or: &str) -> String {
     let clean = title.replace(['[', ']', '\\'], " ");
     let clean = clean.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut units = 0;
@@ -563,7 +586,7 @@ fn label(title: &str) -> String {
         })
         .collect();
     match cut.trim() {
-        "" => "thread".into(),
+        "" => or.into(),
         cut => cut.to_owned(),
     }
 }
@@ -764,7 +787,7 @@ mod tests {
         let (range, _) = &named("(model:codex/gpt-5.5).")[0];
         assert_eq!(*range, 1..20);
 
-        let context = context(&format!("{0} {0}", all[4].text()), "pc").unwrap();
+        let context = context(&format!("{0} {0}", all[4].text()), "pc", &[]).unwrap();
         assert_eq!(context["records"].as_array().unwrap().len(), 1);
         assert_eq!(context["records"][0]["contextId"], "thread_0-a");
         assert_eq!(context["records"][0]["environmentId"], "pc");
