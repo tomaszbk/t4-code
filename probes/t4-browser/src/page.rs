@@ -187,7 +187,7 @@ fn keep_open(
 ) -> t3_wire::Result<()> {
     let client = Client::connect(session)?;
     // Las que dejó una corrida anterior: al salir, macOS corta el proceso sin avisar.
-    for old in preview::list(&client, thread)? {
+    for old in preview::list(&client, thread)?.sessions {
         preview::close(&client, thread, &old.tab_id)?;
     }
     let tab = preview::open(&client, thread, Some(url))?;
@@ -216,7 +216,7 @@ fn follow(
                 TabEvent::Navigated { snapshot } | TabEvent::Resized { snapshot }
                     if snapshot.tab_id == id =>
                 {
-                    events_out.send(Msg::Tab(snapshot));
+                    events_out.send(Msg::Tab(*snapshot));
                 }
                 TabEvent::Failed {
                     tab_id,
@@ -235,6 +235,7 @@ fn follow(
         let (ended, end) = channel();
         let (sink_painter, sink_out) = (painter.clone(), out.clone());
         let opened = Preview::connect(session, tab, options, move |event| match event {
+            Event::Transfer { .. } => {}
             Event::Frame(jpeg) => sink_painter.push(jpeg),
             Event::Notice(notice) => {
                 sink_out.send(Msg::Notice(notice));

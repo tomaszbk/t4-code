@@ -1,6 +1,7 @@
 //! Descubrimiento, canje del código de emparejamiento y tickets. HTTP bloqueante.
 
 use std::fmt;
+use std::io::Write;
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -10,6 +11,7 @@ use serde_json::value::RawValue;
 use crate::{Error, PROTOCOL_VERSION, Result};
 
 const TIMEOUT: Duration = Duration::from_secs(10);
+const FILE_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// `GET /.well-known/t3/environment`.
 #[derive(Debug, Clone, Deserialize)]
@@ -24,7 +26,17 @@ pub struct Environment {
     #[serde(default)]
     pub database_migration: Option<u64>,
     #[serde(default)]
+    pub platform: Platform,
+    #[serde(default)]
     pub capabilities: serde_json::Map<String, Value>,
+}
+
+/// `os` es `darwin`, `linux` o `windows`; `arch`, `arm64` o `x64`. Vacíos si no se conocen.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Platform {
+    pub os: String,
+    pub arch: String,
 }
 
 impl Environment {
@@ -152,6 +164,49 @@ impl Session {
                 .header("x-t3-orchestration-protocol", PROTOCOL_VERSION.to_string())
                 .send_json(body),
         )
+    }
+
+    /// GET que escribe el cuerpo en `to` a medida que llega.
+    pub(crate) fn download(&self, path: &str, to: &mut impl Write) -> Result<u64> {
+        let response = self
+            .agent
+            .get(format!("{}{path}", self.base))
+            .config()
+            .timeout_global(Some(FILE_TIMEOUT))
+            .build()
+            .header("authorization", format!("Bearer {}", self.token))
+            .call()
+            .map_err(|e| Error::Transport(e.to_string()))?;
+        let status = response.status().as_u16();
+        if status != 200 {
+            return Err(Error::Http {
+                status,
+                body: String::new(),
+            });
+        }
+        let mut body = response.into_body();
+        std::io::copy(&mut body.as_reader(), to).map_err(|e| Error::Transport(e.to_string()))
+    }
+
+    /// POST con un cuerpo de bytes. La respuesta no trae nada.
+    pub(crate) fn upload(&self, path: &str, kind: &str, body: &[u8]) -> Result<()> {
+        let response = self
+            .agent
+            .post(format!("{}{path}", self.base))
+            .config()
+            .timeout_global(Some(FILE_TIMEOUT))
+            .build()
+            .header("authorization", format!("Bearer {}", self.token))
+            .header("content-type", kind)
+            .send(body)
+            .map_err(|e| Error::Transport(e.to_string()))?;
+        match response.status().as_u16() {
+            200..=299 => Ok(()),
+            status => Err(Error::Http {
+                status,
+                body: String::new(),
+            }),
+        }
     }
 
     /// Pide un ticket de corta vida y arma la URL del WebSocket. La URL contiene el ticket: no registrarla.
