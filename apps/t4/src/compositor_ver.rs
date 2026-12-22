@@ -182,14 +182,9 @@ fn boton_plan(s: &App, t: &Tema) -> Option<El> {
     let c = &t.c;
     let d = &s.comp.datos;
     let p = d.proveedor.as_ref()?;
+    // Como el resto de T3: lo que este agente no tiene no se muestra.
     if !p.plans && !d.plan {
-        let por = format!("Plan mode is not available with {}", p.name);
-        return Some(
-            control("modo-plan", por, t)
-                .disabled(true)
-                .opacity(0.4)
-                .child(icon(&i::PLAN, 16.0).color(c.muted_foreground)),
-        );
+        return None;
     }
     let dice = match d.plan {
         true => "Plan mode is on: the agent plans and does not change anything",
@@ -417,14 +412,6 @@ fn caja(s: &App, traba: Option<&Traba>, t: &Tema) -> El {
         .child(adjuntos_ver::clip(s, t))
         .child(spacer())
         .child(controles(s, t))
-        .child(
-            control("dictar", "Voice input (not available yet)", t)
-                .disabled(true)
-                .opacity(0.5)
-                .w(28.0)
-                .px(6.0)
-                .child(icon(&i::MICROFONO, 16.0).color(c.muted_foreground)),
-        )
         .child(el().w(8.0))
         .child(boton_principal(s, traba, t));
     marco(ESCRIBIR, t)

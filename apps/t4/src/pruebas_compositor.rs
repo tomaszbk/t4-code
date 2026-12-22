@@ -2,7 +2,7 @@
 
 use rune::{Key, KeyEvent, Mods};
 use serde_json::{Value, json};
-use t3_actions::{Config, Failure, Pending, Receipt, RuntimeMode};
+use t3_actions::{Config, Failure, InteractionMode, Pending, Receipt, RuntimeMode};
 use t3_state::Projection;
 use t3_state::sidebar::ThreadKey;
 
@@ -380,6 +380,10 @@ fn la_cola_se_ordena_se_edita_y_se_vacia() {
 #[test]
 fn modelo_esfuerzo_permisos_y_plan() {
     let mut rt = abierta(hilo(&[]));
+    clic(&mut rt, "modo-plan");
+    assert_eq!(acciones(&rt), [Que::Plan(InteractionMode::Plan)]);
+
+    let mut rt = abierta(hilo(&[]));
     clic(&mut rt, "elegir-modelo");
     assert!(hay(&rt, "menu-modelo") && hay(&rt, "opcion-effort-max"));
     assert!(!hay(&rt, "modelo-claudeAgent-viejo"));
@@ -408,8 +412,8 @@ fn modelo_esfuerzo_permisos_y_plan() {
     let (p, _) = mandado(&rt);
     assert_eq!(p.saved().unwrap()["modelSelection"]["instanceId"], "eco");
 
-    // Eco no sabe planificar ni aceptar solo los cambios.
-    clic(&mut rt, "modo-plan");
+    // Eco no sabe planificar: el botón no está. Tampoco sabe aceptar solo los cambios.
+    assert!(!hay(&rt, "modo-plan"));
     assert!(pedido(&rt).is_empty());
     clic(&mut rt, "elegir-modelo");
     clic(&mut rt, "permisos-del-pie");
@@ -536,7 +540,7 @@ fn una_charla_entera() {
         p.thread["modelSelection"]["model"] == "guion-2"
     });
     tecla(&mut rt, Key::Escape);
-    clic(&mut rt, "modo-plan");
+    assert!(!hay(&rt, "modo-plan"), "el guion no sabe planificar");
     clic(&mut rt, "elegir-modelo");
     clic(&mut rt, "permisos-del-pie");
     clic(&mut rt, "permisos-approval-required");
