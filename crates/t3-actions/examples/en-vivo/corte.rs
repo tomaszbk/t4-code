@@ -85,12 +85,12 @@ pub fn run(t: &mut Stage) -> Outcome {
     let got: Receipt = during(&proxy, lost_reply, || server.snooze(&thread, INDEFINITE))?;
     t.check(
         "pausar",
-        got.recovered && millis(&*t.server.thread(&thread)?.thread, "snoozedUntil") == INDEFINITE,
+        got.recovered && millis(&t.server.thread(&thread)?.thread, "snoozedUntil") == INDEFINITE,
     );
     let got = during(&proxy, lost_request, || server.rename(&thread, "Con corte"))?;
     t.check(
         "renombrar",
-        got.recovered && str_of(&*t.server.thread(&thread)?.thread, "title") == "Con corte",
+        got.recovered && str_of(&t.server.thread(&thread)?.thread, "title") == "Con corte",
     );
 
     // La cola, con el turno trabajando.

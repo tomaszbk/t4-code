@@ -51,27 +51,30 @@ enum Proof {
 
 /// Un comando que quedó en duda, listo para terminarlo. No muestra lo que lleva adentro.
 #[derive(Clone)]
-pub struct Pending {
+pub struct Pending(Box<Doubt>);
+
+#[derive(Clone)]
+struct Doubt {
     command: Command,
     proof: Proof,
 }
 
 impl std::fmt::Debug for Pending {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Pending({})", self.command.id())
+        write!(f, "Pending({})", self.0.command.id())
     }
 }
 
 impl Pending {
     pub fn id(&self) -> &str {
-        self.command.id()
+        self.0.command.id()
     }
 
     pub(crate) fn new(method: &str, payload: Value, effect: Effect) -> Pending {
-        Pending {
+        Pending(Box::new(Doubt {
             command: Command::new(method, payload, effect),
             proof: Proof::Command,
-        }
+        }))
     }
 
     /// Un comando sobre un hilo, que se da por hecho cuando `seen` lo ve en la proyección.
@@ -81,25 +84,25 @@ impl Pending {
         seen: impl Fn(&Value) -> bool + Send + Sync + 'static,
     ) -> Pending {
         payload["threadId"] = thread.into();
-        Pending {
+        Pending(Box::new(Doubt {
             command: Command::new(DISPATCH, payload, Effect::Unknown),
             proof: Proof::Thread {
                 thread: thread.into(),
                 seen: Arc::new(seen),
             },
-        }
+        }))
     }
 
     pub(crate) fn project(payload: Value, id: &str) -> Pending {
-        Pending {
+        Pending(Box::new(Doubt {
             command: Command::new("projects.mutate", payload, Effect::Unknown),
             proof: Proof::Project { id: id.into() },
-        }
+        }))
     }
 
     fn check(&self, session: &Session) -> Result<Check, Error> {
-        match &self.proof {
-            Proof::Command => self.command.check(session),
+        match &self.0.proof {
+            Proof::Command => self.0.command.check(session),
             Proof::Thread { thread, seen } => {
                 let body = match session.get(&t3_wire::auth::thread_path(thread)) {
                     Ok(body) => body,
@@ -214,7 +217,7 @@ impl Server {
                     }
                 }
             }
-            match pending.command.send(&client) {
+            match pending.0.command.send(&client) {
                 Sent::Accepted(value) => {
                     return Ok(Receipt {
                         value,

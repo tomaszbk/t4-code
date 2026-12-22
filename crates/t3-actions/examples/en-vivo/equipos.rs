@@ -61,7 +61,11 @@ pub fn run(t: &mut Stage) -> Outcome {
         "el enlace del código se lee de vuelta",
         read.code == invite.code && read.url == url(&b)[0],
     );
-    let less = a.link_to(&[read.url.clone()], &read.code, Access::ReadOnly);
+    let less = a.link_to(
+        std::slice::from_ref(&read.url),
+        &read.code,
+        Access::ReadOnly,
+    );
     t.refused("un código de acceso total no sirve para pedir menos", less);
     let invite = b.invite_computer(Access::ReadOnly)?;
     let link = a.link_to(&[read.url], &invite.code, Access::ReadOnly)?;
