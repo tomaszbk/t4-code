@@ -24,16 +24,21 @@ mod barra_acciones_pruebas;
 mod barra_acciones_ver;
 mod barra_acciones_visita;
 mod borradores;
+mod borrar;
 mod chat;
 mod cola;
 mod color;
 mod compositor;
 mod compositor_ver;
+mod detalles;
+mod detalles_ver;
 mod devices;
 #[cfg(test)]
 mod devices_pruebas;
 mod devices_ver;
 mod fichas;
+mod filtro;
+mod filtro_ver;
 mod formato;
 mod git;
 mod hilo;
@@ -73,6 +78,8 @@ mod pruebas_acciones;
 mod pruebas_adjuntos;
 #[cfg(test)]
 mod pruebas_compositor;
+#[cfg(test)]
+mod pruebas_filtro;
 #[cfg(test)]
 mod pruebas_nombrar;
 #[cfg(test)]

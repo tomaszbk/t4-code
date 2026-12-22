@@ -288,6 +288,19 @@ impl App {
         self.comp.estado(self.activo.as_ref()).nuevo.as_ref()
     }
 
+    /// La PC y el proyecto de lo que se está viendo.
+    pub fn proyecto_a_la_vista(&self) -> Option<(&str, &str)> {
+        let key = self.activo.as_ref()?;
+        let id = match self.borrador() {
+            Some(n) => n.id(),
+            None => match self.abierto().and_then(|a| a.proyeccion.as_ref()) {
+                Some(p) => campo(&p.thread, "projectId"),
+                None => &self.barra.fila_de(key)?.project_id,
+            },
+        };
+        Some((&key.environment, id))
+    }
+
     pub fn nombre_de_equipo(&self, entorno: &str) -> &str {
         let mut todos = self.servidores.iter();
         todos
@@ -305,6 +318,9 @@ impl App {
         if self.servidores.is_empty() {
             return self.abrir_devices(true, tx);
         }
+        if let Some((entorno, fila)) = self.proyecto_del_filtro() {
+            return self.empezar_en(&entorno, fila, false, tx);
+        }
         // Con un solo proyecto no hay nada que elegir.
         if let [(id, _)] = &self.servidores[..]
             && let Some([unico]) = self.nuevos.recuerdo.proyectos.get(&**id).map(|p| &p[..])
@@ -320,10 +336,7 @@ impl App {
     /// ⌘⇧N: otro en el proyecto que se está mirando.
     pub fn hilo_nuevo_aca(&mut self, tx: &mut Tx) {
         let aca = self.activo.as_ref().and_then(|k| {
-            let id = match self.borrador() {
-                Some(n) => n.id().to_owned(),
-                None => campo(&self.abierto()?.proyeccion.as_ref()?.thread, "projectId").to_owned(),
-            };
+            let (_, id) = self.proyecto_a_la_vista()?;
             let suyos = self.nuevos.recuerdo.proyectos.get(&*k.environment)?;
             let fila = suyos.iter().find(|p| campo(p, "id") == id)?;
             Some((k.environment.clone(), fila.clone()))
@@ -820,6 +833,7 @@ impl App {
                 if r.proyectos.get(&*entorno) != Some(&filas) {
                     r.proyectos.insert(entorno.to_string(), filas);
                     self.nuevos.guardar();
+                    self.rehacer_filtro();
                 }
             }
             // Se sigue ofreciendo lo que se conocía.

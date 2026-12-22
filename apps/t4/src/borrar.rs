@@ -1,0 +1,221 @@
+//! Borrar un hilo: la confirmación y, si su copia de trabajo queda sin nadie que la use, qué hacer con
+//! ella. Se pregunta todo antes de borrar nada.
+//!
+//! Comportamiento y diseño de T3 Code (MIT): `apps/web/src/hooks/useThreadActions.ts`,
+//! `worktreeCleanup.ts` y `components/ui/alert-dialog.tsx`. La palabra "linked" de T3 acá no se usa.
+
+use rune::{Color, El, Tx, col, el, row, spacer, text};
+use t3_state::sidebar::ThreadKey;
+
+use crate::app::App;
+use crate::barra_acciones::{Accion, Copia};
+use crate::barra_acciones_ver::velo;
+use crate::devices_ver::boton_texto;
+use crate::tema::{Tema, letra, sm};
+
+/// La respuesta segura es la que tiene el foco.
+const NO: &str = "borrar-no";
+
+#[derive(Debug, Clone, PartialEq)]
+enum Paso {
+    Confirmar,
+    /// El servidor está viendo si alguien más usa la copia. No se muestra nada.
+    Averiguar,
+    /// Nadie más la usa: ¿se borra también?
+    QueHacerConLaCopia,
+}
+
+pub struct Borrar {
+    pub key: ThreadKey,
+    titulo: String,
+    copia: Option<Copia>,
+    paso: Paso,
+    /// Una vez borrado el hilo, borrar su copia.
+    con_copia: bool,
+}
+
+impl App {
+    pub fn preguntar_borrar(&mut self, key: &ThreadKey, tx: &mut Tx) {
+        let Some(r) = self.barra.fila_de(key) else {
+            return;
+        };
+        let proyecto = r.project_id.to_string();
+        let copia = r.worktree.clone().map(|ruta| Copia { proyecto, ruta });
+        self.acciones.borrar = Some(Borrar {
+            key: key.clone(),
+            titulo: r.title.clone(),
+            copia,
+            paso: Paso::Confirmar,
+            con_copia: false,
+        });
+        tx.focus_when_shown(NO, false);
+    }
+
+    fn responder_borrar(&mut self, si: bool, tx: &mut Tx) {
+        let Some(b) = &mut self.acciones.borrar else {
+            return;
+        };
+        let key = b.key.clone();
+        match b.paso {
+            Paso::Confirmar if !si => {
+                self.acciones.borrar = None;
+                tx.focus(crate::barra::LISTA, false);
+            }
+            Paso::Confirmar => match b.copia.clone() {
+                Some(c) => {
+                    b.paso = Paso::Averiguar;
+                    self.hacer_con(&key, Accion::Huerfana(c));
+                }
+                None => self.borrar_ya(&key, false, tx),
+            },
+            Paso::Averiguar => {}
+            // Como en T3, el hilo se borra igual: lo que se elige es la copia.
+            Paso::QueHacerConLaCopia => self.borrar_ya(&key, si, tx),
+        }
+    }
+
+    fn borrar_ya(&mut self, key: &ThreadKey, con_copia: bool, tx: &mut Tx) {
+        if let Some(b) = &mut self.acciones.borrar {
+            (b.paso, b.con_copia) = (Paso::Averiguar, con_copia);
+        }
+        self.hacer_con(key, Accion::Borrar);
+        tx.focus(crate::barra::LISTA, false);
+    }
+
+    /// El servidor contestó si la copia queda sin nadie que la use.
+    pub fn decir_huerfana(&mut self, key: &ThreadKey, si: bool, tx: &mut Tx) {
+        let Some(b) = self.acciones.borrar.as_mut().filter(|b| b.key == *key) else {
+            return;
+        };
+        if si {
+            b.paso = Paso::QueHacerConLaCopia;
+            tx.focus_when_shown(NO, false);
+        } else {
+            self.borrar_ya(key, false, tx);
+        }
+    }
+
+    /// El servidor contestó si borró el hilo.
+    pub fn borrado(&mut self, key: &ThreadKey, si: bool, sigue: Option<ThreadKey>, tx: &mut Tx) {
+        let b = self.acciones.borrar.take().filter(|b| b.key == *key);
+        if !si {
+            return;
+        }
+        if let Some(b) = b
+            && let (true, Some(copia)) = (b.con_copia, b.copia)
+        {
+            self.hacer_con(key, Accion::BorrarCopia(copia));
+        }
+        self.comp.sacar_borrador(key);
+        self.comp.guardar();
+        self.historial.olvidar(key);
+        if self.activo.as_ref() == Some(key) {
+            self.pasar_a(sigue, tx);
+        }
+        self.hilos.retain(|a| a.key != *key);
+    }
+}
+
+/// El último pedazo de la ruta (`formatWorktreePathForDisplay`).
+fn corta(ruta: &str) -> &str {
+    let mut partes = ruta.trim().rsplit(['/', '\\']);
+    partes.find(|p| !p.is_empty()).unwrap_or(ruta)
+}
+
+pub fn dialogo(s: &App, t: &Tema) -> Option<El> {
+    let b = s.acciones.borrar.as_ref()?;
+    let c = &t.c;
+    let (titulo, detalle) = match (&b.paso, &b.copia) {
+        (Paso::Averiguar, _) => return None,
+        (Paso::QueHacerConLaCopia, Some(copia)) => (
+            "Delete the worktree too?".to_owned(),
+            format!(
+                "This thread is the only one using this worktree:\n{}",
+                corta(&copia.ruta)
+            ),
+        ),
+        _ => (
+            format!("Delete thread \"{}\"?", b.titulo),
+            "This permanently clears conversation history for this thread.".to_owned(),
+        ),
+    };
+    let boton = |clave, dice, si: bool| {
+        boton_texto(clave, dice, false, t, move |s, tx| {
+            s.responder_borrar(si, tx)
+        })
+        .h(32.0)
+        .px(12.0)
+        .fill(Color::WHITE.alpha(if t.oscuro { 0.035 } else { 1.0 }))
+    };
+    let confirmar = row()
+        .key("borrar-si")
+        .role("button")
+        .label("Confirm")
+        .h(32.0)
+        .px(12.0)
+        .center()
+        .radius(8.0)
+        .fill(c.error)
+        .hover_fill(c.error.alpha(0.9))
+        .cursor(rune::Cursor::Pointer)
+        .on_press(|s: &mut App, tx: &mut Tx| s.responder_borrar(true, tx))
+        .child(text("Confirm").font(sm(500.0)).color(Color::WHITE));
+    let pie = row()
+        .w_full()
+        .px(24.0)
+        .py(16.0)
+        .gap(8.0)
+        .center_y()
+        .corners([0.0, 0.0, 15.0, 15.0])
+        .fill(c.muted.alpha(c.muted.a * 0.72))
+        .child(spacer())
+        .child(boton(NO, "Cancel", false))
+        .child(confirmar);
+    let hoja = col()
+        .key("borrar-dialogo")
+        .role("alertdialog")
+        .label(titulo.clone())
+        .w(512.0)
+        .padding(1.0)
+        .radius(16.0)
+        .fill(c.background)
+        .border(1.0, c.border)
+        .shadow(
+            16.0,
+            48.0,
+            Color::BLACK.alpha(if t.oscuro { 0.6 } else { 0.18 }),
+        )
+        .child(
+            col()
+                .w_full()
+                .padding(24.0)
+                .gap(8.0)
+                .child(
+                    text(titulo)
+                        .role("heading")
+                        .font(letra(20.0, 27.5, 600.0))
+                        .color(c.foreground)
+                        .w_full()
+                        .wrap(),
+                )
+                .child(
+                    text(detalle)
+                        .font(sm(400.0))
+                        .color(c.muted_foreground)
+                        .w_full()
+                        .wrap(),
+                ),
+        )
+        .child(el().w_full().h(1.0).fill(c.border))
+        .child(pie);
+    Some(
+        el().key("borrar-velo")
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .center()
+            .fill(velo(t))
+            .backdrop_blur(4.0)
+            .child(hoja)
+            .on_escape(|s: &mut App, tx: &mut Tx| s.responder_borrar(false, tx))
+            .modal_trap(),
+    )
+}

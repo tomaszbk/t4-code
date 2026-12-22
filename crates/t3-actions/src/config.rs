@@ -192,6 +192,10 @@ pub struct Config {
     pub stores_secrets: bool,
     /// Los ajustes tal como los manda el servidor.
     pub settings: Arc<Value>,
+    /// Con qué puede abrir una carpeta esa PC: ids de [`crate::folder::EDITORS`].
+    pub editors: Vec<String>,
+    /// Sabe decir qué hilos dependen de otro y cuáles usan una copia de trabajo.
+    pub knows_families: bool,
 }
 
 fn list<'a>(value: &'a Value, field: &str) -> impl Iterator<Item = &'a Value> {
@@ -427,6 +431,8 @@ impl Config {
                 .collect(),
             stores_secrets: value["pastedSecretFiles"] == Value::Bool(true),
             settings: Arc::new(value["settings"].clone()),
+            editors: strings(value, "availableEditors"),
+            knows_families: flag(value, "shellThreadFamilies"),
         }
     }
 

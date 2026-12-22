@@ -9,10 +9,11 @@ use rune::{
     Color, Cursor, El, GrowthSpec, Icon, Phase, ScrollSpec, TextEdit, Tx, col, el, icon, memo, row,
     spacer, text, text_input,
 };
-use t3_state::sidebar::{Connection, Row, Section, Sidebar, Status, ThreadKey};
+use t3_state::sidebar::{Connection, Row, Section, Shelf, Sidebar, Status, ThreadKey};
 
 use crate::app::App;
 use crate::barra_acciones_ver::Extra;
+use crate::filtro::{De, dejar};
 use crate::formato::{self, una_linea};
 use crate::iconos as i;
 use crate::tema::{Tema, chico, letra, sm};
@@ -42,8 +43,10 @@ pub enum Fila {
     /// Un hilo de un grupo, y si es el último.
     EnGrupo(Arc<Row>, bool),
     Hallada(Arc<Row>),
-    /// Hay más en el servidor.
+    /// Hay más en el servidor. Con filtro no se sabe cuántas son de acá: 0.
     Mas(usize),
+    /// El filtro no dejó ninguno arriba.
+    Ninguno,
     /// Empuja las secciones de abajo contra el pie.
     Hueco(f32),
 }
@@ -57,6 +60,7 @@ impl Fila {
             }
             Fila::Grupo { id, seccion, .. } => clave_grupo(*seccion, id).into(),
             Fila::Mas(_) => "mas".into(),
+            Fila::Ninguno => "ninguno".into(),
             Fila::Hueco(_) => "hueco".into(),
         }
     }
@@ -68,6 +72,7 @@ impl Fila {
             Fila::Tarjeta(_) => 83.0,
             Fila::Fina(_) | Fila::Hallada(_) | Fila::Mas(_) | Fila::Grupo { .. } => 36.0,
             Fila::EnGrupo(..) => 52.0,
+            Fila::Ninguno => 98.0,
             Fila::Hueco(h) => *h,
         }
     }
@@ -111,6 +116,8 @@ pub struct Barra {
     /// Secciones y grupos cerrados, por clave.
     pub plegadas: HashSet<String>,
     pub buscar: TextEdit,
+    /// Los proyectos que se ven. `None`: todos.
+    solo: Option<HashSet<De>>,
     /// La fila en la que está el teclado, por clave.
     pub cursor: Option<String>,
     pub ancho: f32,
@@ -131,6 +138,7 @@ impl Barra {
             filas: Vec::new(),
             plegadas: plegadas.into_iter().collect(),
             buscar: TextEdit::new(""),
+            solo: None,
             cursor: None,
             ancho: ancho.unwrap_or(ANCHO).clamp(*ANCHOS.start(), *ANCHOS.end()),
             oculta: false,
@@ -159,8 +167,38 @@ impl Barra {
     }
 
     pub fn rehacer(&mut self) {
-        self.filas = aplanar(&self.lado, &self.plegadas, &self.buscar.text, self.alto);
+        let solo = self.solo.as_ref().map(|s| dejar(&self.lado, s));
+        let lado = solo.as_ref().unwrap_or(&self.lado);
+        let filtra = solo.is_some();
+        self.filas = aplanar(lado, &self.plegadas, &self.buscar.text, self.alto, filtra);
         self.version += 1;
+    }
+
+    pub fn filtrar(&mut self, solo: Option<HashSet<De>>) {
+        if solo != self.solo {
+            self.solo = solo;
+            self.rehacer();
+        }
+    }
+
+    /// Está en la lista, pero el filtro no lo deja ver.
+    pub fn tapado(&self, key: &ThreadKey) -> bool {
+        self.solo.as_ref().is_some_and(|solo| {
+            let r = self.fila_de(key);
+            r.is_some_and(|r| !solo.contains(&(key.environment.to_string(), r.project_id.clone())))
+        })
+    }
+
+    /// Con filtro y Settled abierta: cuántas se ven y cuántas faltan, si se ven menos que `pocas`.
+    pub fn settled_a_medias(&self, pocas: usize) -> Option<(usize, usize)> {
+        let abierta = !self.plegadas.contains(clave_seccion(Section::Settled));
+        let solo = self.solo.as_ref().filter(|_| abierta)?;
+        let mut estantes = self.lado.shelves.iter();
+        let s = estantes.find(|s| s.section == Section::Settled && s.more > 0)?;
+        let suya =
+            |r: &&Arc<Row>| solo.contains(&(r.key.environment.to_string(), r.project_id.clone()));
+        let ve = s.rows.iter().filter(suya).count();
+        (ve < pocas).then_some((ve, s.more))
     }
 
     pub fn plegar(&mut self, clave: &str) {
@@ -203,7 +241,7 @@ impl Barra {
     /// Mueve el cursor `paso` filas, salteando los huecos.
     pub fn mover(&mut self, paso: isize) {
         let utiles: Vec<usize> = (0..self.filas.len())
-            .filter(|i| !matches!(self.filas[*i], Fila::Hueco(_)))
+            .filter(|i| !matches!(self.filas[*i], Fila::Hueco(_) | Fila::Ninguno))
             .collect();
         let Some(ultima) = utiles.len().checked_sub(1) else {
             return;
@@ -237,7 +275,13 @@ impl Barra {
 }
 
 /// Las filas que se ven, en orden.
-pub fn aplanar(lado: &Sidebar, plegadas: &HashSet<String>, busqueda: &str, alto: f32) -> Vec<Fila> {
+pub fn aplanar(
+    lado: &Sidebar,
+    plegadas: &HashSet<String>,
+    busqueda: &str,
+    alto: f32,
+    filtra: bool,
+) -> Vec<Fila> {
     let palabras: Vec<String> = busqueda.split_whitespace().map(str::to_lowercase).collect();
     if !palabras.is_empty() {
         return lado
@@ -250,10 +294,12 @@ pub fn aplanar(lado: &Sidebar, plegadas: &HashSet<String>, busqueda: &str, alto:
     }
     let (mut arriba, mut abajo) = (Vec::new(), Vec::new());
     for s in &lado.shelves {
-        let cuantos = s.rows.len() + s.more;
+        // Lo que falta traer puede ser de otro proyecto: con filtro no se cuenta.
+        let faltan = if filtra { 0 } else { s.more };
+        let cuantos = s.rows.len() + faltan;
         let con_titulo = !matches!(s.section, Section::Pinned | Section::Active);
         let destino = if con_titulo { &mut abajo } else { &mut arriba };
-        if con_titulo && cuantos > 0 {
+        if con_titulo && s.rows.len() + s.more > 0 {
             let abierta = !plegadas.contains(clave_seccion(s.section));
             destino.push(Fila::Seccion(s.section, cuantos, abierta));
             if !abierta {
@@ -300,8 +346,12 @@ pub fn aplanar(lado: &Sidebar, plegadas: &HashSet<String>, busqueda: &str, alto:
             }
         }
         if s.more > 0 {
-            destino.push(Fila::Mas(s.more));
+            destino.push(Fila::Mas(faltan));
         }
+    }
+    let abiertos = |s: &Shelf| s.section != Section::Settled && !s.rows.is_empty();
+    if filtra && !lado.shelves.iter().any(abiertos) {
+        arriba.push(Fila::Ninguno);
     }
     let ocupado: f32 = arriba.iter().chain(&abajo).map(Fila::alto).sum();
     if !abajo.is_empty() && alto > ocupado {
@@ -770,6 +820,7 @@ fn dibujar_fila(s: &App, n: usize) -> El {
         let caja = |e: El| el().w_full().h(f.alto()).px(8.0).child(e);
         match f {
             Fila::Hueco(h) => el().h(*h),
+            Fila::Ninguno => crate::filtro_ver::nada(s, t),
             Fila::Seccion(sec, cuantos, abierta) => {
                 let nombre = match sec {
                     Section::Pinned => "Pinned",
@@ -859,24 +910,30 @@ fn dibujar_fila(s: &App, n: usize) -> El {
                     }),
                 )
             }
-            Fila::Mas(n) => caja(
-                row()
-                    .role("button")
-                    .w_full()
-                    .h(36.0)
-                    .px(10.0)
-                    .radius(6.0)
-                    .center_y()
-                    .cursor(Cursor::Pointer)
-                    .fill(if cursor {
-                        c.row_selected
-                    } else {
-                        c.row_selected.alpha(0.0)
-                    })
-                    .hover_fill(c.row_hover)
-                    .on_press(|s: &mut App, _: &mut Tx| s.pedir_mas())
-                    .child(chico(format!("Show more ({n})"), 500.0).color(c.sidebar_muted)),
-            ),
+            Fila::Mas(n) => {
+                let mas = match n {
+                    0 => "Show more".to_owned(),
+                    n => format!("Show more ({n})"),
+                };
+                caja(
+                    row()
+                        .role("button")
+                        .w_full()
+                        .h(36.0)
+                        .px(10.0)
+                        .radius(6.0)
+                        .center_y()
+                        .cursor(Cursor::Pointer)
+                        .fill(if cursor {
+                            c.row_selected
+                        } else {
+                            c.row_selected.alpha(0.0)
+                        })
+                        .hover_fill(c.row_hover)
+                        .on_press(|s: &mut App, _: &mut Tx| s.pedir_mas())
+                        .child(chico(mas, 500.0).color(c.sidebar_muted)),
+                )
+            }
             Fila::Tarjeta(r) | Fila::Fina(r) | Fila::EnGrupo(r, _) | Fila::Hallada(r) => {
                 let pinta = Pinta {
                     t,
@@ -908,9 +965,15 @@ fn dibujar_fila(s: &App, n: usize) -> El {
 
 /// Un botón de ícono de 28 por 28.
 pub fn boton(id: impl Into<String>, dibujo: &'static Icon, dice: &'static str, t: &Tema) -> El {
+    boton_con(id, icon(dibujo, 16.0).color(t.c.sidebar_icon), dice, t)
+}
+
+/// El mismo, con otra cosa adentro.
+pub fn boton_con(id: impl Into<String>, adentro: El, dice: impl Into<String>, t: &Tema) -> El {
+    let dice = dice.into();
     el().key(id.into())
         .role("button")
-        .label(dice)
+        .label(dice.clone())
         .help(dice)
         .w(28.0)
         .h(28.0)
@@ -918,7 +981,7 @@ pub fn boton(id: impl Into<String>, dibujo: &'static Icon, dice: &'static str, t
         .center()
         .cursor(Cursor::Pointer)
         .hover_fill(t.c.accent)
-        .child(icon(dibujo, 16.0).color(t.c.sidebar_icon))
+        .child(adentro)
 }
 
 /// Dónde empieza el encabezado: después de los botones de la ventana, si están encima.
@@ -954,20 +1017,6 @@ fn flecha(s: &App, atras: bool) -> El {
     b.cursor(Cursor::Pointer)
         .hover_fill(t.c.accent)
         .on_press(move |s: &mut App, tx: &mut Tx| s.recorrer(atras, tx))
-}
-
-/// El mismo botón, sin nada detrás todavía.
-pub fn boton_apagado(id: &'static str, dibujo: &'static Icon, dice: &'static str, t: &Tema) -> El {
-    el().key(id)
-        .role("button")
-        .label(dice)
-        .help(format!("{dice} (not available yet)"))
-        .disabled(true)
-        .w(28.0)
-        .h(28.0)
-        .radius(8.0)
-        .center()
-        .child(icon(dibujo, 16.0).color(t.c.sidebar_icon))
 }
 
 pub fn ver(s: &App, luces: f32) -> El {
@@ -1040,7 +1089,7 @@ pub fn ver(s: &App, luces: f32) -> El {
                         })
                 })),
         )
-        .children(vacia.then(|| boton_apagado("filtrar", &i::FILTRAR, "Filter threads", t)))
+        .children(vacia.then(|| crate::filtro_ver::boton_filtro(s, t)))
         .children(vacia.then(|| {
             boton("nuevo", &i::NUEVO, "New thread", t)
                 .help("New thread (⌘N)")
@@ -1208,7 +1257,7 @@ mod tests {
     fn aplana_las_secciones() {
         let lado = inventada::variada(1_000_000_000);
         let nada = HashSet::new();
-        let f = aplanar(&lado, &nada, "", 5000.0);
+        let f = aplanar(&lado, &nada, "", 5000.0, false);
         // Fijados y activos no llevan título; lo demás va contra el pie.
         assert!(matches!(f[0], Fila::Tarjeta(_)));
         let hueco = f.iter().position(|f| matches!(f, Fila::Hueco(_))).unwrap();
@@ -1236,7 +1285,7 @@ mod tests {
         assert_eq!(distintas.len(), f.len(), "las claves no se repiten");
 
         let plegadas = HashSet::from([f[g].clave().into_owned(), "seccion:settled".into()]);
-        let p = aplanar(&lado, &plegadas, "", 0.0);
+        let p = aplanar(&lado, &plegadas, "", 0.0, false);
         assert_eq!(
             p.len(),
             f.len() - 3 - 13 - 1,
@@ -1247,7 +1296,7 @@ mod tests {
     #[test]
     fn busca_en_lo_que_se_ve() {
         let lado = inventada::variada(1_000_000_000);
-        let buscar = |b| aplanar(&lado, &HashSet::new(), b, 900.0);
+        let buscar = |b| aplanar(&lado, &HashSet::new(), b, 900.0, false);
         assert_eq!(buscar("  settings PAGE").len(), 3);
         assert_eq!(buscar("garden").len(), 1, "por proyecto");
         assert_eq!(buscar("feature/already").len(), 1, "por rama");

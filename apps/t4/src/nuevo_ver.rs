@@ -10,6 +10,7 @@ use t3_actions::Workspace;
 
 use crate::app::App;
 use crate::barra::{boton, insignia};
+use crate::barra_acciones_ver::velo;
 use crate::compositor::Menu;
 use crate::compositor_ver::{self, boton_permisos, capa, flotante};
 use crate::iconos as i;
@@ -39,8 +40,9 @@ fn renglon(s: &App, n: usize, r: &Renglon, p: &Paleta, t: &Tema) -> El {
     let (dibujo, dice, abajo) = match r {
         Renglon::Proyecto(entorno, fila) => {
             let (id, titulo) = (campo(fila, "id"), campo(fila, "title"));
-            let mira = s.borrador().is_some_and(|b| b.id() == id)
-                && s.activo.as_ref().is_some_and(|k| k.environment == *entorno);
+            let mira = s
+                .proyecto_a_la_vista()
+                .is_some_and(|(e, p)| *e == **entorno && p == id);
             let mut partes = Vec::new();
             if mira {
                 partes.push("Current".to_owned());
@@ -123,20 +125,21 @@ fn renglon(s: &App, n: usize, r: &Renglon, p: &Paleta, t: &Tema) -> El {
     }
 }
 
-fn ayuda(tecla: &str, dice: &str, t: &Tema) -> El {
+fn ayuda(teclas: &[&str], dice: &str, t: &Tema) -> El {
     let c = &t.c;
+    let tecla = |tecla: &&str| {
+        el().h(20.0)
+            .min_w(20.0)
+            .px(4.0)
+            .radius(4.0)
+            .center()
+            .fill(c.foreground.alpha(0.07))
+            .child(chico((*tecla).to_owned(), 500.0).color(c.foreground))
+    };
     row()
-        .gap(6.0)
+        .gap(4.0)
         .center_y()
-        .child(
-            el().h(20.0)
-                .min_w(20.0)
-                .px(5.0)
-                .radius(4.0)
-                .center()
-                .fill(c.muted)
-                .child(chico(tecla.to_owned(), 500.0).color(c.foreground)),
-        )
+        .child(row().gap(4.0).children(teclas.iter().map(tecla)))
         .child(
             text(dice.to_owned())
                 .font(sm(400.0))
@@ -279,7 +282,7 @@ pub fn paleta(s: &App) -> Option<El> {
             chico(titulo.clone(), 500.0)
                 .color(c.muted_foreground)
                 .px(8.0)
-                .pt(if n == 0 { 4.0 } else { 12.0 })
+                .pt(if n == 0 { 10.0 } else { 12.0 })
                 .pb(6.0)
         }));
         lista = lista.child(renglon(s, n, r, p, t));
@@ -322,13 +325,13 @@ pub fn paleta(s: &App) -> Option<El> {
                 .w_full()
                 .h(40.0)
                 .px(16.0)
-                .gap(14.0)
+                .gap(12.0)
                 .center_y()
                 .fill(capa(c.muted, 0.4))
                 .border_sides([1.0, 0.0, 0.0, 0.0], c.border)
-                .child(ayuda("↑↓", "Navigate", t))
-                .child(ayuda("↵", intro, t))
-                .child(ayuda("Esc", salir, t)),
+                .child(ayuda(&["↑", "↓"], "Navigate", t))
+                .child(ayuda(&["Enter"], intro, t))
+                .child(ayuda(&["Esc"], salir, t)),
         )
         .modal_tx(true, |s: &mut App, tx: &mut Tx| s.cerrar_paleta(tx));
     Some(
@@ -337,7 +340,8 @@ pub fn paleta(s: &App) -> Option<El> {
             .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
             .items_center()
             .pt((s.alto.get() * 0.25).min(205.0))
-            .fill(Color::BLACK.alpha(if t.oscuro { 0.5 } else { 0.32 }))
+            .fill(velo(t))
+            .backdrop_blur(4.0)
             .child(hoja),
     )
 }

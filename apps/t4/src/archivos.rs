@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::ops::Range;
+use std::path::{Path, PathBuf};
 
 use crate::tabla;
 use rune::{Color, PillStyle};
@@ -90,6 +91,18 @@ impl Archivo {
             ruta: ruta.to_owned(),
             linea: n(linea),
             hasta,
+        }
+    }
+
+    pub fn columna(&self) -> Option<u32> {
+        self.hasta.filter(|h| !h.0).map(|h| h.1)
+    }
+
+    /// Dónde está, si se la nombró desde `carpeta`.
+    pub fn en(&self, carpeta: &str) -> PathBuf {
+        match self.ruta.strip_prefix("~/") {
+            Some(r) => std::env::home_dir().unwrap_or_default().join(r),
+            None => Path::new(carpeta).join(&self.ruta),
         }
     }
 

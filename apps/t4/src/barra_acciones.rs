@@ -17,13 +17,15 @@ use std::time::Duration;
 
 use rune::{Key, KeyEvent, TextEdit, Tx, WakeKey, Waker};
 use t3_actions::snooze::{self, Preset, Unit};
-use t3_actions::{Failure, Server};
+use t3_actions::{Config, Failure, Server};
 use t3_state::LinkState;
 use t3_state::sidebar::{Row, Section, ThreadKey};
 
 use crate::app::App;
 use crate::barra::{self, Fila};
 use crate::barra_acciones_visita::{Envio, Toca, Visita};
+use crate::borrar::Borrar;
+use crate::iconos as i;
 
 /// El campo del nombre, en la fila.
 pub const RENOMBRAR: &str = "renombrar-hilo";
@@ -35,6 +37,9 @@ const PACIENCIA: Duration = Duration::from_secs(10);
 /// Segundos que queda a la vista una falla, y la oferta de deshacer (`scheduleExpiry` de T3).
 const CARTEL: f64 = 8.0;
 const DESHACER: f64 = 5.0;
+/// Segundos entre dos clics para que cuenten juntos.
+const DOS_CLICS: f64 = 0.4;
+const TITULO_FALLO: &str = "Failed to regenerate thread title";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Accion {
@@ -47,15 +52,43 @@ pub enum Accion {
     Reabrir,
     NoLeido,
     Renombrar(String),
+    /// Que el servidor escriba otro título.
+    Retitular,
     Archivar,
     Desarchivar,
     Visitar(Envio),
     /// Descarta el aviso de que volvió de una pausa.
     Enterado(i64),
+    Borrar,
+    /// Pregunta si al borrar el hilo su copia de trabajo queda sin nadie que la use.
+    Huerfana(Copia),
+    BorrarCopia(Copia),
+    /// En la PC del servidor. No es del hilo, pero se pide y falla igual que lo demás.
+    AbrirCarpeta {
+        carpeta: String,
+        programa: &'static str,
+    },
+    AbrirArchivo {
+        ruta: String,
+        /// La línea y la columna.
+        lugar: (Option<u32>, Option<u32>),
+        carpeta: String,
+        programa: &'static str,
+    },
+}
+
+pub const NO_ABRIO: &str = "Could not open the file";
+
+/// Una copia de trabajo, y de qué proyecto es.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Copia {
+    pub proyecto: String,
+    pub ruta: String,
 }
 
 impl Accion {
-    fn hacer(&self, s: &Server, hilo: &str) -> Result<(), Failure> {
+    /// `true` solo si preguntaba algo y la respuesta es que sí.
+    fn hacer(&self, s: &Server, hilo: &str, config: Option<&Config>) -> Result<bool, Failure> {
         match self {
             Accion::Fijar => s.pin(hilo),
             Accion::Desfijar => s.unpin(hilo),
@@ -69,8 +102,32 @@ impl Accion {
             Accion::Desarchivar => s.unarchive(hilo),
             Accion::Visitar(e) => s.visit(hilo, e.at, e.abierto),
             Accion::Enterado(at) => s.visit(hilo, *at, false),
+            Accion::Retitular => s.retitle(hilo),
+            Accion::Borrar => s.delete(hilo),
+            Accion::AbrirCarpeta { carpeta, programa } => {
+                return s.open_in(carpeta, programa).map(|()| false);
+            }
+            Accion::AbrirArchivo {
+                ruta,
+                lugar,
+                carpeta,
+                programa,
+            } => {
+                let hecho = s.open_file(ruta, *lugar, carpeta, programa);
+                return hecho.map(|()| false);
+            }
+            Accion::BorrarCopia(c) => {
+                let hecho = s.remove_worktree(hilo, &c.proyecto, &c.ruta);
+                return hecho.map(|()| false);
+            }
+            Accion::Huerfana(c) => {
+                let Some(config) = config else {
+                    return Ok(false);
+                };
+                return s.orphans_worktree(config, hilo, &c.proyecto, &c.ruta);
+            }
         }
-        .map(drop)
+        .map(|_| false)
     }
 
     /// Los títulos de los avisos de T3. `None`: no hace falta molestar.
@@ -86,13 +143,18 @@ impl Accion {
             Accion::Renombrar(_) => "Failed to rename thread",
             Accion::Archivar => "Failed to archive thread",
             Accion::Desarchivar => "Failed to restore thread",
-            Accion::Visitar(_) | Accion::Enterado(_) => return None,
+            Accion::AbrirCarpeta { .. } => "Could not open the folder",
+            Accion::AbrirArchivo { .. } => NO_ABRIO,
+            Accion::Retitular => TITULO_FALLO,
+            Accion::Borrar => "Failed to delete thread",
+            Accion::BorrarCopia(_) => "Failed to delete worktree",
+            Accion::Visitar(_) | Accion::Enterado(_) | Accion::Huerfana(_) => return None,
         })
     }
 }
 
-/// Por qué no, en pocas palabras. El texto del servidor se usa si se entiende.
-fn motivo(f: &Failure) -> String {
+/// Lo que dice el servidor, si es corto y se entiende.
+fn claro(dice: &str) -> Option<String> {
     let raro = [
         "environment",
         "linked",
@@ -103,15 +165,18 @@ fn motivo(f: &Failure) -> String {
         "projection",
         "{",
     ];
+    let dice = dice.lines().next().unwrap_or("").trim();
+    let corto = dice.len() <= 140 && dice.contains(' ');
+    let se_entiende = corto && !raro.iter().any(|p| dice.to_lowercase().contains(p));
+    se_entiende.then(|| dice.to_owned())
+}
+
+/// Por qué no, en pocas palabras. El texto del servidor se usa si se entiende.
+fn motivo(f: &Failure) -> String {
     match f {
         Failure::Offline => "Not connected. Nothing changed.".into(),
         Failure::Refused(r) => {
-            let dice = r.message.lines().next().unwrap_or("").trim();
-            let corto = dice.len() <= 140 && dice.contains(' ');
-            match corto && !raro.iter().any(|p| dice.to_lowercase().contains(p)) {
-                true => dice.to_owned(),
-                false => "The server did not accept the change.".into(),
-            }
+            claro(&r.message).unwrap_or_else(|| "The server did not accept the change.".into())
         }
         Failure::Uncertain(_) | Failure::Cut => {
             "The connection dropped. Check the thread before trying again.".into()
@@ -127,6 +192,12 @@ pub enum Hace {
     Pedir(Accion),
     /// Abre las opciones de tiempo al costado.
     Pausas,
+    /// Abre lo que se puede copiar además del enlace.
+    Copias,
+    Copiar(Que),
+    /// Otro hilo en la misma rama.
+    HiloAca,
+    Borrar,
     Preajuste(Preset),
     AMedida,
     Renombrar,
@@ -134,19 +205,40 @@ pub enum Hace {
     Enterado,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+impl Hace {
+    /// Abre otro menú al costado.
+    pub fn abre(&self) -> bool {
+        matches!(self, Hace::Pausas | Hace::Copias)
+    }
+}
+
+/// Qué se copia de un hilo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Que {
+    Enlace,
+    Id,
+    Rama,
+    Ruta,
+}
+
+#[derive(Debug, Clone)]
 pub struct Renglon {
+    pub dibujo: Option<&'static rune::Icon>,
     pub dice: String,
     /// A la derecha, en gris.
     pub detalle: String,
     pub apagado: bool,
     /// Lleva una raya arriba.
     pub raya: bool,
+    /// Va en rojo.
+    pub borra: bool,
     pub hace: Hace,
 }
 
 fn renglon(dice: &str, hace: Hace) -> Renglon {
     Renglon {
+        dibujo: None,
+        borra: false,
         dice: dice.into(),
         detalle: String::new(),
         apagado: false,
@@ -155,14 +247,46 @@ fn renglon(dice: &str, hace: Hace) -> Renglon {
     }
 }
 
-/// El menú de una fila (`buildSidebarThreadMenuItems`), sin lo que T4 no hace todavía.
-/// `solo_mira`: la sesión no puede escribir. `hallada`: es un resultado de búsqueda.
-pub fn menu_de_fila(r: &Row, solo_mira: bool, hallada: bool) -> Vec<Renglon> {
-    use Hace::Pedir;
-    let mut m = vec![
+/// Para quién es el menú.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Quien {
+    /// La sesión no puede escribir.
+    pub solo_mira: bool,
+    /// Es un resultado de búsqueda.
+    pub hallada: bool,
+    /// Es el hilo que se está mirando: los atajos son para él.
+    pub abierto: bool,
+}
+
+fn estado(r: &Row) -> [Accion; 2] {
+    [
         match r.pinned {
-            true => renglon("Unpin", Pedir(Accion::Desfijar)),
-            false => renglon("Pin", Pedir(Accion::Fijar)),
+            true => Accion::Desfijar,
+            false => Accion::Fijar,
+        },
+        match r.section {
+            Section::Settled => Accion::Reabrir,
+            _ => Accion::Cerrar,
+        },
+    ]
+}
+
+/// Lo que no se puede sin permiso para escribir. Copiar se puede siempre.
+fn trabar(m: &mut [Renglon], quien: Quien) {
+    for r in m.iter_mut().filter(|_| quien.solo_mira) {
+        r.apagado |= !matches!(r.hace, Hace::Copiar(_) | Hace::Copias);
+    }
+}
+
+/// El menú de una fila (`buildSidebarThreadMenuItems`), sin lo que T4 no hace todavía.
+pub fn menu_de_fila(r: &Row, quien: Quien) -> Vec<Renglon> {
+    use Hace::Pedir;
+    let atajo = |cual: &str| if quien.abierto { cual } else { "" }.to_owned();
+    let [fijar, cerrar] = estado(r);
+    let mut m = vec![
+        Renglon {
+            detalle: atajo(FIJA),
+            ..renglon(if r.pinned { "Unpin" } else { "Pin" }, Pedir(fijar))
         },
         match r.section {
             Section::Snoozed => renglon("Wake", Pedir(Accion::Despertar)),
@@ -171,9 +295,12 @@ pub fn menu_de_fila(r: &Row, solo_mira: bool, hallada: bool) -> Vec<Renglon> {
                 ..renglon("Snooze", Hace::Pausas)
             },
         },
-        match r.section {
-            Section::Settled => renglon("Un-settle", Pedir(Accion::Reabrir)),
-            _ => renglon("Settle", Pedir(Accion::Cerrar)),
+        Renglon {
+            detalle: atajo(CIERRA),
+            ..match r.section {
+                Section::Settled => renglon("Un-settle", Pedir(cerrar)),
+                _ => renglon("Settle", Pedir(cerrar)),
+            }
         },
     ];
     if r.can.unread {
@@ -181,18 +308,140 @@ pub fn menu_de_fila(r: &Row, solo_mira: bool, hallada: bool) -> Vec<Renglon> {
     }
     m.push(Renglon {
         raya: true,
-        apagado: hallada,
+        apagado: quien.hallada,
         ..renglon("Rename…", Hace::Renombrar)
     });
+    m.push(otro_titulo(r));
+    m.push(Renglon {
+        raya: true,
+        ..renglon("Copy link", Hace::Copiar(Que::Enlace))
+    });
+    m.push(renglon("Copy other", Hace::Copias));
     m.push(Renglon {
         raya: true,
         apagado: !r.can.archive,
         ..renglon("Archive", Pedir(Accion::Archivar))
     });
-    for r in &mut m {
-        r.apagado |= solo_mira;
-    }
+    m.push(Renglon {
+        borra: true,
+        ..renglon("Delete…", Hace::Borrar)
+    });
+    trabar(&mut m, quien);
     m
+}
+
+fn otro_titulo(r: &Row) -> Renglon {
+    let dice = match r.retitling {
+        true => "Regenerating…",
+        false => "Regenerate title",
+    };
+    Renglon {
+        apagado: r.retitling,
+        ..renglon(dice, Hace::Pedir(Accion::Retitular))
+    }
+}
+
+/// Fijar y cerrar el hilo abierto (`thread.pin` y `thread.settle`).
+const FIJA: &str = "⇧⌘P";
+const CIERRA: &str = "⇧⌘S";
+
+/// El menú del título (`buildThreadActionMenuItems`), sin lo que T4 no hace todavía. `rama`: en la que
+/// se puede empezar otro hilo.
+pub fn menu_de_titulo(r: &Row, quien: Quien, rama: Option<&str>) -> Vec<Renglon> {
+    use Hace::Pedir;
+    let con = |dibujo: &'static rune::Icon, r: Renglon| Renglon {
+        dibujo: Some(dibujo),
+        ..r
+    };
+    let [fijar, cerrar] = estado(r);
+    let mut m = Vec::new();
+    if let Some(rama) = rama {
+        let dice = format!("New thread on {rama}");
+        m.push(con(&i::OTRO_HILO, renglon(&dice, Hace::HiloAca)));
+    }
+    let (dibujo, dice) = match r.pinned {
+        true => (&i::SIN_FIJAR, "Unpin thread"),
+        false => (&i::FIJADO, "Pin thread"),
+    };
+    m.push(Renglon {
+        detalle: FIJA.into(),
+        ..con(dibujo, renglon(dice, Pedir(fijar)))
+    });
+    let dice = match r.section {
+        Section::Settled => "Un-settle thread",
+        _ => "Settle thread",
+    };
+    m.push(Renglon {
+        detalle: CIERRA.into(),
+        ..con(&i::ISSUE_CERRADO, renglon(dice, Pedir(cerrar)))
+    });
+    m.push(match r.section {
+        Section::Snoozed => con(&i::HORA, renglon("Wake thread", Pedir(Accion::Despertar))),
+        _ => Renglon {
+            apagado: !r.can.snooze,
+            ..con(&i::HORA, renglon("Snooze", Hace::Pausas))
+        },
+    });
+    m.push(Renglon {
+        raya: true,
+        ..con(&i::LAPIZ, renglon("Rename thread", Hace::Renombrar))
+    });
+    m.push(con(&i::REINTENTAR, otro_titulo(r)));
+    if r.can.unread {
+        let r = renglon("Mark unread", Pedir(Accion::NoLeido));
+        m.push(con(&i::SOBRE, r));
+    }
+    m.push(Renglon {
+        raya: true,
+        ..con(&i::MENSAJE, renglon("Copy link", Hace::Copiar(Que::Enlace)))
+    });
+    m.push(con(&i::COPIAR, renglon("Copy other", Hace::Copias)));
+    m.push(Renglon {
+        raya: true,
+        apagado: !r.can.archive,
+        ..con(
+            &i::GUARDAR,
+            renglon("Archive thread", Pedir(Accion::Archivar)),
+        )
+    });
+    m.push(Renglon {
+        borra: true,
+        ..con(&i::BORRAR, renglon("Delete", Hace::Borrar))
+    });
+    trabar(&mut m, quien);
+    m
+}
+
+/// Lo demás que se puede copiar. Los dibujos, solo en el menú del título.
+pub fn menu_de_copias(con_rama: bool, con_dibujos: bool) -> Vec<Renglon> {
+    let con = |dibujo: &'static rune::Icon, r: Renglon| Renglon {
+        dibujo: con_dibujos.then_some(dibujo),
+        ..r
+    };
+    let mut m = vec![con(
+        &i::NUMERAL,
+        renglon("Thread ID", Hace::Copiar(Que::Id)),
+    )];
+    if con_rama {
+        m.push(con(&i::RAMA, renglon("Branch", Hace::Copiar(Que::Rama))));
+    }
+    m.push(con(&i::CARPETA, renglon("Path", Hace::Copiar(Que::Ruta))));
+    m[1].raya = true;
+    m
+}
+
+/// `hostedThreadLink` de `packages/shared/src/threadLinks.ts`: abre el hilo desde cualquier lado.
+pub fn enlace_de(key: &ThreadKey) -> String {
+    let parte = |id: &str| -> String {
+        id.bytes()
+            .map(|b| match b {
+                b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' => char::from(b).to_string(),
+                _ => format!("%{b:02X}"),
+            })
+            .collect()
+    };
+    let (entorno, hilo) = (parte(&key.environment), parte(&key.thread));
+    format!("https://app.t3.codes/threads/{entorno}/{hilo}")
 }
 
 /// Las opciones de tiempo. `volvio`: el hilo muestra Woke, y se puede descartar.
@@ -222,6 +471,8 @@ pub enum Donde {
     Fila,
     /// Del botón de posponer.
     Boton,
+    /// Del título, en el encabezado.
+    Titulo,
 }
 
 #[derive(Debug, Clone)]
@@ -230,11 +481,34 @@ pub struct Menu {
     pub donde: Donde,
     pub renglones: Vec<Renglon>,
     pub mirado: Option<usize>,
-    /// Las opciones de tiempo abiertas al costado, y la mirada.
+    /// El menú abierto al costado, y el renglón mirado de ese.
     pub costado: Option<(Vec<Renglon>, Option<usize>)>,
-    hallada: bool,
+    /// El renglón del que sale el del costado.
+    pub abierto_de: usize,
+    quien: Quien,
+    /// Es el del título: lleva dibujos.
+    de_titulo: bool,
+    /// Cuándo se abrió: un segundo clic enseguida es para cambiar el título.
+    desde: f64,
     /// Se armó sin los ajustes del servidor, que todavía no habían llegado.
     a_ciegas: bool,
+}
+
+impl Menu {
+    fn nuevo(key: &ThreadKey, renglones: Vec<Renglon>, quien: Quien) -> Menu {
+        Menu {
+            key: key.clone(),
+            donde: Donde::Fila,
+            renglones,
+            mirado: None,
+            costado: None,
+            abierto_de: 0,
+            quien,
+            de_titulo: false,
+            desde: 0.0,
+            a_ciegas: false,
+        }
+    }
 }
 
 fn util(m: &[Renglon], desde: Option<usize>, paso: isize) -> Option<usize> {
@@ -266,6 +540,8 @@ pub struct Nombre {
     pub key: ThreadKey,
     pub texto: TextEdit,
     viejo: String,
+    /// Se escribe en el encabezado y no en la fila.
+    en_titulo: bool,
 }
 
 /// Un nombre ya mandado, que se muestra hasta que lo confirme el servidor.
@@ -343,6 +619,8 @@ pub struct Cartel {
     pub id: u64,
     pub titulo: &'static str,
     pub detalle: String,
+    /// Informa: no es una falla.
+    pub informa: bool,
     hasta: f64,
 }
 
@@ -350,6 +628,7 @@ struct Tarea {
     id: u64,
     hilo: Arc<str>,
     accion: Accion,
+    config: Option<Arc<Config>>,
 }
 
 /// Algo pedido que todavía no volvió.
@@ -368,7 +647,7 @@ struct Archivado {
     hasta: f64,
 }
 
-type Vueltas = Arc<Mutex<Vec<(u64, Result<(), String>)>>>;
+type Vueltas = Arc<Mutex<Vec<(u64, Result<bool, String>)>>>;
 
 #[derive(Default)]
 pub struct Acciones {
@@ -378,6 +657,10 @@ pub struct Acciones {
     /// La fila bajo el puntero.
     pub encima: Option<ThreadKey>,
     pub carteles: Vec<Cartel>,
+    /// Lo que se está por borrar.
+    pub borrar: Option<Borrar>,
+    /// Los hilos a los que se les pidió otro título, y el pedido anterior.
+    retitulos: HashMap<ThreadKey, Option<Arc<str>>>,
     archivado: Option<Archivado>,
     puestos: HashMap<ThreadKey, Puesto>,
     /// Uno por servidor: las acciones van de a una y en orden.
@@ -397,9 +680,16 @@ pub struct Acciones {
 pub struct Version(bool, bool, u64, Option<String>);
 
 impl Acciones {
+    /// El nombre que se escribe en la fila.
     pub fn renombrando(&self, key: &ThreadKey) -> Option<&TextEdit> {
         let n = self.nombre.as_ref().filter(|n| n.key == *key)?;
-        Some(&n.texto)
+        (!n.en_titulo).then_some(&n.texto)
+    }
+
+    /// El que se escribe en el encabezado.
+    pub fn renombrando_arriba(&self, key: &ThreadKey) -> Option<&TextEdit> {
+        let n = self.nombre.as_ref().filter(|n| n.key == *key)?;
+        n.en_titulo.then_some(&n.texto)
     }
 
     /// Los botones se ven con el puntero encima, o con su menú abierto.
@@ -434,13 +724,18 @@ impl Acciones {
         self.archivado.is_some()
     }
 
-    fn cartel(&mut self, titulo: &'static str, detalle: String, reloj: f64) {
+    pub fn cartel(&mut self, titulo: &'static str, detalle: String, reloj: f64) {
+        self.poner_cartel(titulo, detalle, false, reloj);
+    }
+
+    fn poner_cartel(&mut self, titulo: &'static str, detalle: String, informa: bool, reloj: f64) {
         self.carteles.retain(|c| c.titulo != titulo);
         self.numero += 1;
         self.carteles.push(Cartel {
             id: self.numero,
             titulo,
             detalle,
+            informa,
             hasta: reloj + CARTEL,
         });
     }
@@ -456,11 +751,19 @@ impl Acciones {
         self.nombre = self.nombre.take().filter(|n| otro(&n.key));
         self.archivado = self.archivado.take().filter(|a| otro(&a.key));
         self.visita = self.visita.take().filter(|v| otro(&v.key));
+        self.borrar = self.borrar.take().filter(|b| otro(&b.key));
+        self.retitulos.retain(|k, _| otro(k));
     }
 
     /// Contesta lo más viejo que esté en curso.
     #[cfg(test)]
     pub fn contestar(&mut self, como: Result<(), &str>) -> (ThreadKey, Accion) {
+        self.contestar_si(como.map(|()| false))
+    }
+
+    /// Igual, para lo que pregunta algo.
+    #[cfg(test)]
+    pub fn contestar_si(&mut self, como: Result<bool, &str>) -> (ThreadKey, Accion) {
         let c = &self.en_curso[0];
         let como = como.map_err(str::to_owned);
         self.vueltas.lock().unwrap().push((c.id, como));
@@ -492,7 +795,8 @@ fn trabajar(server: Server, vueltas: Vueltas, avisar: Waker) -> std::io::Result<
         .name("t4-acciones".into())
         .spawn(move || {
             for t in tareas {
-                let como = t.accion.hacer(&server, &t.hilo).map_err(|f| motivo(&f));
+                let como = t.accion.hacer(&server, &t.hilo, t.config.as_deref());
+                let como = como.map_err(|f| motivo(&f));
                 let mut v = vueltas.lock().unwrap_or_else(PoisonError::into_inner);
                 v.push((t.id, como));
                 drop(v);
@@ -519,21 +823,57 @@ impl App {
         if let Some(l) = self.enlaces.get(&key.environment) {
             self.comp.reconectar(&key.environment, l);
         }
-        let hallada = !self.barra.buscar.text.trim().is_empty();
-        let renglones = menu_de_fila(&r, self.comp.solo_mira(&key.environment), hallada);
+        let quien = Quien {
+            solo_mira: self.comp.solo_mira(&key.environment),
+            hallada: !self.barra.buscar.text.trim().is_empty(),
+            abierto: self.activo.as_ref() == Some(key),
+        };
+        let renglones = menu_de_fila(&r, quien);
         let mirado = desde.is_none().then(|| util(&renglones, None, 1)).flatten();
         self.barra.cursor = Some(barra::clave(key));
         self.acciones.nombre = None;
         self.acciones.menu = Some(Menu {
-            key: key.clone(),
             donde: desde.map_or(Donde::Fila, Donde::Punto),
-            renglones,
             mirado,
-            costado: None,
-            hallada,
-            a_ciegas: false,
+            ..Menu::nuevo(key, renglones, quien)
         });
         tx.request_poll();
+    }
+
+    /// El menú del título del hilo abierto. `desde`: con clic derecho en el encabezado.
+    pub fn abrir_menu_de_titulo(&mut self, desde: Option<[f32; 2]>, tx: &mut Tx) {
+        let Some(key) = self.activo.clone() else {
+            return;
+        };
+        let Some(r) = self.barra.fila_de(&key).cloned() else {
+            return;
+        };
+        if let Some(l) = self.enlaces.get(&key.environment) {
+            self.comp.reconectar(&key.environment, l);
+        }
+        let quien = Quien {
+            solo_mira: self.comp.solo_mira(&key.environment),
+            hallada: false,
+            abierto: true,
+        };
+        let rama = self.rama_para_otro(&r);
+        self.acciones.nombre = None;
+        self.acciones.menu = Some(Menu {
+            donde: desde.map_or(Donde::Titulo, Donde::Punto),
+            de_titulo: true,
+            desde: self.reloj,
+            ..Menu::nuevo(&key, menu_de_titulo(&r, quien, rama.as_deref()), quien)
+        });
+        tx.request_poll();
+    }
+
+    /// La rama, si un hilo nuevo en el proyecto va a trabajar en ella: la carpeta la tiene puesta.
+    fn rama_para_otro(&self, r: &Row) -> Option<String> {
+        if r.worktree.is_some() {
+            return None;
+        }
+        let puesta = self.detalles.visto.as_ref()?.rama.as_ref()?;
+        (r.branch.as_ref() == Some(puesta)).then(|| puesta.clone())
     }
 
     /// El menú del botón de posponer.
@@ -545,21 +885,37 @@ impl App {
             self.comp.reconectar(&key.environment, l);
         }
         let (tiempos, a_ciegas) = self.tiempos(&key.environment);
+        let renglones = menu_de_pausa(&tiempos, volvio(&r));
         self.acciones.menu = Some(Menu {
-            key: key.clone(),
             donde: Donde::Boton,
-            renglones: menu_de_pausa(&tiempos, volvio(&r)),
-            mirado: None,
-            costado: None,
-            hallada: false,
             a_ciegas,
+            ..Menu::nuevo(key, renglones, Quien::default())
         });
         tx.request_poll();
     }
 
+    /// Un clic afuera del menú. Si el menú salió del título recién, son dos clics sobre él.
+    pub fn tocar_afuera(&mut self, tx: &mut Tx) {
+        let m = self.acciones.menu.as_ref();
+        let dos = m.is_some_and(|m| m.donde == Donde::Titulo && self.reloj - m.desde < DOS_CLICS);
+        match dos {
+            true => self.renombrar_arriba(tx),
+            false => self.cerrar_menu_de_hilo(tx),
+        }
+    }
+
     pub fn cerrar_menu_de_hilo(&mut self, tx: &mut Tx) {
-        self.acciones.menu = None;
-        tx.focus(barra::LISTA, false);
+        let m = self.acciones.menu.take();
+        self.soltar_foco(m.is_some_and(|m| m.de_titulo), tx);
+    }
+
+    /// Después de usar algo del encabezado se vuelve a escribir; de la barra, a la barra.
+    fn soltar_foco(&self, de_arriba: bool, tx: &mut Tx) {
+        let donde = match de_arriba && !self.sin_destino() {
+            true => crate::compositor::ESCRIBIR,
+            false => barra::LISTA,
+        };
+        tx.focus(donde, false);
     }
 
     /// El puntero pasó por un renglón. `costado`: del menú de tiempos.
@@ -573,29 +929,37 @@ impl App {
             }
             return;
         }
+        let otro = m.costado.is_some() && m.abierto_de != n;
         m.mirado = Some(n);
         let r = &m.renglones[n];
-        if r.hace == Hace::Pausas && !r.apagado {
-            self.abrir_costado(false, tx);
-        } else {
+        let abre = r.hace.abre() && !r.apagado;
+        if otro || !abre {
             m.costado = None;
+        }
+        if abre {
+            self.abrir_costado(n, false, tx);
         }
     }
 
-    fn abrir_costado(&mut self, con_teclado: bool, tx: &mut Tx) {
-        let Some(key) = self.acciones.menu.as_ref().map(|m| m.key.clone()) else {
-            return;
-        };
-        let (tiempos, a_ciegas) = self.tiempos(&key.environment);
-        let Some(m) = &mut self.acciones.menu else {
-            return;
-        };
-        if m.costado.is_none() {
-            let renglones = menu_de_pausa(&tiempos, false);
-            m.costado = Some((renglones, None));
-            m.a_ciegas = a_ciegas;
+    fn abrir_costado(&mut self, n: usize, con_teclado: bool, tx: &mut Tx) {
+        let Some(m) = &self.acciones.menu else { return };
+        let (key, copias) = (m.key.clone(), m.renglones[n].hace == Hace::Copias);
+        let (de_titulo, abierto) = (m.de_titulo, m.costado.is_some() && m.abierto_de == n);
+        if !abierto {
+            let (renglones, a_ciegas) = if copias {
+                let rama = self.barra.fila_de(&key).and_then(|r| r.branch.as_ref());
+                (menu_de_copias(rama.is_some(), de_titulo), false)
+            } else {
+                let (tiempos, a_ciegas) = self.tiempos(&key.environment);
+                (menu_de_pausa(&tiempos, false), a_ciegas)
+            };
+            if let Some(m) = &mut self.acciones.menu {
+                m.costado = Some((renglones, None));
+                (m.abierto_de, m.a_ciegas) = (n, a_ciegas);
+            }
         }
-        if let (true, Some((r, mirado))) = (con_teclado, &mut m.costado) {
+        let m = self.acciones.menu.as_mut();
+        if let (true, Some((r, mirado))) = (con_teclado, m.and_then(|m| m.costado.as_mut())) {
             *mirado = util(r, None, 1);
         }
         tx.request_poll();
@@ -611,14 +975,18 @@ impl App {
         let Some(r) = de.get(n).filter(|r| !r.apagado) else {
             return;
         };
-        let (key, hace) = (m.key.clone(), r.hace.clone());
-        if hace == Hace::Pausas {
-            self.abrir_costado(true, tx);
+        let (key, hace, de_titulo) = (m.key.clone(), r.hace.clone(), m.de_titulo);
+        if hace.abre() {
+            self.abrir_costado(n, true, tx);
             return;
         }
         self.cerrar_menu_de_hilo(tx);
         match hace {
-            Hace::Pausas => {}
+            Hace::Pausas | Hace::Copias => {}
+            Hace::Copiar(que) => self.copiar_de(&key, que, tx),
+            Hace::HiloAca => self.hilo_nuevo_aca(tx),
+            Hace::Borrar => self.preguntar_borrar(&key, tx),
+            Hace::Renombrar if de_titulo => self.renombrar_arriba(tx),
             Hace::Pedir(a) => self.hacer_con(&key, a),
             Hace::Renombrar => self.renombrar(&key, tx),
             Hace::Enterado => self.darse_por_enterado(&key),
@@ -635,6 +1003,79 @@ impl App {
                 tx.focus_when_shown(HORA, false);
             }
         }
+    }
+
+    fn copiar_de(&mut self, key: &ThreadKey, que: Que, tx: &mut Tx) {
+        let r = self.barra.fila_de(key).cloned();
+        let texto = match que {
+            Que::Enlace => Some(enlace_de(key)),
+            Que::Id => Some(key.thread.to_string()),
+            Que::Rama => r.and_then(|r| r.branch.clone()),
+            Que::Ruta => r.and_then(|r| {
+                let propia = r.worktree.clone();
+                propia.or_else(|| self.raiz_de(&key.environment, &r.project_id))
+            }),
+        };
+        let Some(texto) = texto.filter(|t| !t.is_empty()) else {
+            return self.acciones.cartel(
+                "Path unavailable",
+                "This thread does not have a workspace path to copy.".into(),
+                self.reloj,
+            );
+        };
+        tx.copy(texto);
+    }
+
+    /// ⇧⌘P y ⇧⌘S, sobre el hilo abierto.
+    fn atajo_de_hilo(&mut self, ev: &KeyEvent, tx: &Tx) -> bool {
+        let n = match ev.key {
+            Key::Command('p') if ev.mods.shift => 0,
+            Key::Command('s') if ev.mods.shift => 1,
+            _ => return false,
+        };
+        let key = self.activo.clone().filter(|_| !self.devices.abierta);
+        let fila = key.and_then(|k| self.barra.fila_de(&k).cloned());
+        if let Some(r) = fila
+            && !tx.key_repeat()
+            && !self.comp.solo_mira(&r.key.environment)
+        {
+            let [fijar, cerrar] = estado(&r);
+            self.hacer_con(&r.key, if n == 0 { fijar } else { cerrar });
+        }
+        true
+    }
+
+    /// El servidor terminó con un título: si no lo cambió, se dice por qué.
+    fn mirar_titulos(&mut self) -> bool {
+        let barra = &self.barra;
+        let mut hechos = Vec::new();
+        self.acciones.retitulos.retain(|k, antes| {
+            let ahora = barra.fila_de(k).and_then(|r| r.retitled.clone());
+            let Some(ahora) = ahora.filter(|a| Some(&a.request) != antes.as_ref()) else {
+                return true;
+            };
+            hechos.push(ahora);
+            false
+        });
+        let hubo = !hechos.is_empty();
+        for x in hechos {
+            let reloj = self.reloj;
+            match x.status.as_str() {
+                "failed" => {
+                    let por = x.message.as_deref().and_then(claro);
+                    let por = por.unwrap_or_else(|| "Title generation failed.".into());
+                    self.acciones.cartel(TITULO_FALLO, por, reloj);
+                }
+                "unchanged" => self.acciones.poner_cartel(
+                    "Title kept",
+                    "The current title already fits this thread.".into(),
+                    true,
+                    reloj,
+                ),
+                _ => {}
+            }
+        }
+        hubo
     }
 
     fn darse_por_enterado(&mut self, key: &ThreadKey) {
@@ -678,6 +1119,22 @@ impl App {
 
     // ---- renombrar ----
 
+    /// En el encabezado, el hilo abierto.
+    pub fn renombrar_arriba(&mut self, tx: &mut Tx) {
+        if let Some(k) = self.activo.clone() {
+            self.acciones.menu = None;
+            self.renombrar(&k, tx);
+            if let Some(n) = &mut self.acciones.nombre {
+                n.en_titulo = true;
+            }
+        }
+    }
+
+    pub fn dejar_nombre(&mut self, tx: &mut Tx) {
+        let n = self.acciones.nombre.take();
+        self.soltar_foco(n.is_some_and(|n| n.en_titulo), tx);
+    }
+
     pub fn renombrar(&mut self, key: &ThreadKey, tx: &mut Tx) {
         let Some(r) = self.barra.fila_de(key) else {
             return;
@@ -693,6 +1150,7 @@ impl App {
             key: key.clone(),
             texto,
             viejo,
+            en_titulo: false,
         });
         tx.focus_when_shown(RENOMBRAR, false);
     }
@@ -731,10 +1189,18 @@ impl App {
             return;
         }
         let abierto = self.activo.as_ref() == Some(key);
-        let siguiente = matches!(accion, Accion::Cerrar | Accion::Posponer(_))
-            .then(|| siguiente(&self.barra.filas, key))
-            .flatten()
-            .filter(|_| abierto);
+        let siguiente = matches!(
+            accion,
+            Accion::Cerrar | Accion::Posponer(_) | Accion::Borrar
+        )
+        .then(|| siguiente(&self.barra.filas, key))
+        .flatten()
+        .filter(|_| abierto);
+        if accion == Accion::Retitular {
+            let antes = self.barra.fila_de(key).and_then(|r| r.retitled.as_ref());
+            let antes = antes.map(|r| r.request.clone());
+            self.acciones.retitulos.insert(key.clone(), antes);
+        }
         self.acciones.numero += 1;
         let id = self.acciones.numero;
         self.acciones.en_curso.push(Curso {
@@ -771,12 +1237,22 @@ impl App {
             a.obreros.insert(key.environment.clone(), o);
         }
         let hilo = key.thread.clone();
-        let tarea = Tarea { id, hilo, accion };
+        let config = self.comp.config(&key.environment);
+        let tarea = Tarea {
+            id,
+            hilo,
+            accion,
+            config,
+        };
         a.obreros[&key.environment].send(tarea).is_ok()
     }
 
-    fn contestaron(&mut self, c: Curso, como: Result<(), String>, tx: &mut Tx) {
+    fn contestaron(&mut self, c: Curso, como: Result<bool, String>, tx: &mut Tx) {
         let salio = como.is_ok();
+        if let Accion::Huerfana(_) = c.accion {
+            // Si no se pudo saber, la copia se queda.
+            return self.decir_huerfana(&c.key, como.unwrap_or(false), tx);
+        }
         if let Accion::Visitar(e) = &c.accion {
             if let Some(v) = self.acciones.visita.as_mut().filter(|v| v.key == c.key) {
                 v.contesto(e, salio);
@@ -812,11 +1288,15 @@ impl App {
                     self.pasar_a(None, tx);
                 }
             }
+            Accion::Retitular if !salio => {
+                self.acciones.retitulos.remove(&c.key);
+            }
+            Accion::Borrar => self.borrado(&c.key, salio, c.siguiente, tx),
             _ => {}
         }
     }
 
-    fn pasar_a(&mut self, key: Option<ThreadKey>, tx: &mut Tx) {
+    pub(crate) fn pasar_a(&mut self, key: Option<ThreadKey>, tx: &mut Tx) {
         match key {
             Some(k) if self.devices.abierta => self.poner_activo(k),
             Some(k) => self.abrir(&k, tx),
@@ -882,6 +1362,7 @@ impl App {
             }
         }
         cambio |= self.completar_menu();
+        cambio |= self.mirar_titulos();
         let espera = self.mirar_visita(tx);
         let reloj = self.reloj;
         let barra = &self.barra;
@@ -922,7 +1403,7 @@ impl App {
         if a_ciegas {
             return false;
         }
-        let solo_mira = self.comp.solo_mira(&m.key.environment);
+        let (quien, rama) = (m.quien, self.rama_para_otro(&r));
         let Some(m) = &mut self.acciones.menu else {
             return false;
         };
@@ -930,7 +1411,10 @@ impl App {
         if m.donde == Donde::Boton {
             m.renglones = menu_de_pausa(&tiempos, volvio(&r));
         } else {
-            m.renglones = menu_de_fila(&r, solo_mira, m.hallada);
+            m.renglones = match m.de_titulo {
+                true => menu_de_titulo(&r, quien, rama.as_deref()),
+                false => menu_de_fila(&r, quien),
+            };
             if let Some((renglones, _)) = &mut m.costado {
                 *renglones = menu_de_pausa(&tiempos, false);
             }
@@ -971,14 +1455,15 @@ impl App {
             }
             return;
         }
-        let en_pausas = m
-            .mirado
-            .is_some_and(|n| m.renglones[n].hace == Hace::Pausas && !m.renglones[n].apagado);
+        let abre = |n: &usize| m.renglones[*n].hace.abre() && !m.renglones[*n].apagado;
+        let con_costado = m.mirado.filter(abre);
         match &ev.key {
             Key::Tab => self.cerrar_menu_de_hilo(tx),
             Key::Enter => self.elegir_mirado(false, tx),
             Key::Text(t) if t == " " => self.elegir_mirado(false, tx),
-            Key::Right if en_pausas => self.abrir_costado(true, tx),
+            Key::Right if con_costado.is_some() => {
+                self.abrir_costado(con_costado.unwrap_or(0), true, tx)
+            }
             k => {
                 if mover(&m.renglones, &mut m.mirado, k) {
                     m.costado = None;
@@ -1010,18 +1495,24 @@ pub fn tecla(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> Option<bool> {
         s.tecla_de_menu(ev, tx);
         return Some(true);
     }
-    if s.acciones.medida.is_some() {
+    if s.acciones.medida.is_some() || s.acciones.borrar.is_some() {
         // Que escriban en el campo, pero que ningún atajo de la app actúe detrás.
         return Some(false);
     }
     let en = tx.focused().map(|f| f.to_string());
     if s.acciones.nombre.is_some() && en.as_deref() == Some(RENOMBRAR) {
         match ev.key {
-            Key::Enter => s.confirmar_nombre(),
-            Key::Command(_) => return None,
+            Key::Enter => {
+                let arriba = s.acciones.nombre.as_ref().is_some_and(|n| n.en_titulo);
+                s.confirmar_nombre();
+                s.soltar_foco(arriba, tx);
+                return Some(true);
+            }
+            Key::Command(_) => {}
             _ => return Some(false),
         }
-        tx.focus(barra::LISTA, false);
+    }
+    if s.atajo_de_hilo(ev, tx) {
         return Some(true);
     }
     if en.as_deref() != Some(barra::LISTA) {

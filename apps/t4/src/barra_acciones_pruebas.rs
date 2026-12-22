@@ -11,7 +11,8 @@ use t3_state::sidebar::{Can, Row, Section, ThreadKey};
 use crate::app::App;
 use crate::barra::{self, LISTA};
 use crate::barra_acciones::{
-    Accion, CANTIDAD, HORA, Hace, RENOMBRAR, Renglon, menu_de_fila, menu_de_pausa,
+    Accion, CANTIDAD, Copia, HORA, Hace, Que, Quien, RENOMBRAR, Renglon, enlace_de, menu_de_copias,
+    menu_de_fila, menu_de_pausa, menu_de_titulo,
 };
 use crate::barra_acciones_ver::clave_renglon;
 use crate::inventada;
@@ -37,8 +38,15 @@ fn dicen(m: &[Renglon]) -> Vec<String> {
 
 #[test]
 fn el_menu_ofrece_lo_que_corresponde_al_estado() {
-    let menu = |f: fn(&mut Row)| dicen(&menu_de_fila(&fila(f), false, false));
-    let final_ = ["-Rename…", "-Archive"];
+    let menu = |f: fn(&mut Row)| dicen(&menu_de_fila(&fila(f), Quien::default()));
+    let final_ = [
+        "-Rename…",
+        "Regenerate title",
+        "-Copy link",
+        "Copy other",
+        "-Archive",
+        "Delete…",
+    ];
     let con = |primeras: &[&str]| -> Vec<String> {
         primeras
             .iter()
@@ -71,16 +79,79 @@ fn el_menu_ofrece_lo_que_corresponde_al_estado() {
             "Snooze (off)",
             "Settle",
             "-Rename…",
-            "-Archive (off)"
+            "Regenerate title",
+            "-Copy link",
+            "Copy other",
+            "-Archive (off)",
+            "Delete…"
         ]
     );
     // En una búsqueda no se renombra; una sesión que solo mira no hace nada.
-    let hallada = menu_de_fila(&fila(|_| {}), false, true);
+    let hallada = Quien {
+        hallada: true,
+        ..Quien::default()
+    };
+    let hallada = menu_de_fila(&fila(|_| {}), hallada);
     assert!(dicen(&hallada).contains(&"-Rename… (off)".to_string()));
-    assert!(
-        menu_de_fila(&fila(|_| {}), true, false)
-            .iter()
-            .all(|r| r.apagado)
+    let solo_mira = Quien {
+        solo_mira: true,
+        ..Quien::default()
+    };
+    // Copiar no cambia nada: se puede siempre.
+    let puede: Vec<_> = menu_de_fila(&fila(|_| {}), solo_mira)
+        .into_iter()
+        .filter(|r| !r.apagado)
+        .map(|r| r.dice)
+        .collect();
+    assert_eq!(puede, ["Copy link", "Copy other"]);
+    // Mientras el servidor piensa otro título no se le pide otro.
+    assert!(menu(|r| r.retitling = true).contains(&"Regenerating… (off)".to_string()));
+}
+
+#[test]
+fn el_menu_del_titulo_es_el_de_t3_con_dibujos() {
+    let abierto = Quien {
+        abierto: true,
+        ..Quien::default()
+    };
+    let m = menu_de_titulo(&fila(|_| {}), abierto, Some("riego"));
+    assert_eq!(
+        dicen(&m),
+        [
+            "New thread on riego",
+            "Pin thread",
+            "Settle thread",
+            "Snooze",
+            "-Rename thread",
+            "Regenerate title",
+            "Mark unread",
+            "-Copy link",
+            "Copy other",
+            "-Archive thread",
+            "Delete"
+        ]
+    );
+    assert!(m.iter().all(|r| r.dibujo.is_some()));
+    assert_eq!((&*m[1].detalle, &*m[2].detalle), ("⇧⌘P", "⇧⌘S"));
+    // En la fila los atajos se muestran solo si es la del hilo abierto.
+    let atajos = |q| menu_de_fila(&fila(|_| {}), q)[0].detalle.clone();
+    assert_eq!((&*atajos(abierto), &*atajos(Quien::default())), ("⇧⌘P", ""));
+    assert_eq!(
+        dicen(&menu_de_copias(true, false)),
+        ["Thread ID", "-Branch", "Path"]
+    );
+    assert_eq!(dicen(&menu_de_copias(false, false)), ["Thread ID", "-Path"]);
+}
+
+#[test]
+fn el_enlace_es_el_de_t3() {
+    let key = |e: &str, t: &str| ThreadKey {
+        environment: e.into(),
+        thread: t.into(),
+    };
+    assert_eq!(
+        enlace_de(&key("a1-b_2", "x.y z/ñ")),
+        "https://app.t3.codes/threads/a1-b_2/x%2Ey%20z%2F%C3%B1"
     );
 }
 
@@ -195,6 +266,177 @@ fn el_clic_derecho_abre_el_menu_y_no_el_hilo() {
     assert_eq!(falla(&rt), None);
 }
 
+/// Con un hilo que trabaja en una copia aparte.
+fn con_copia() -> Banco {
+    let mut rt = con_lista();
+    rt.update(|s, _| {
+        let mut lado = (*s.barra.lado).clone();
+        let fila = Arc::make_mut(&mut lado.shelves[1].rows[1]);
+        fila.worktree = Some("/tmp/atlas-read".into());
+        s.congelar(Arc::new(lado));
+    });
+    cuadros(&mut rt, 2);
+    rt
+}
+const EN_COPIA: &str = "Which colour should the header use?";
+
+/// Abre un hilo de la lista inventada.
+fn abierto(rt: &mut Banco, titulo: &str) -> ThreadKey {
+    let k = de(rt, titulo);
+    clic(rt, &barra::clave(&k));
+    assert_eq!(rt.state().activo.as_ref(), Some(&k));
+    k
+}
+
+#[test]
+fn el_titulo_abre_su_menu_y_con_dos_clics_se_cambia() {
+    let mut rt = con_lista();
+    let k = abierto(&mut rt, "Approve the migration");
+    clic(&mut rt, "titulo-hilo");
+    assert!(hay(&rt, "menu-hilo"));
+    elegir(&mut rt, "Pin thread");
+    assert_eq!(contestar(&mut rt, Ok(())), (k.clone(), Accion::Fijar));
+    // Dos clics seguidos en el mismo lugar.
+    let (x, y) = centro(&rt, "titulo-hilo");
+    for _ in 0..2 {
+        rt.runtime_mut().pointer_move(x, y);
+        rt.runtime_mut().pointer_down(x, y);
+        rt.runtime_mut().pointer_up(x, y);
+        cuadros(&mut rt, 1);
+    }
+    cuadros(&mut rt, 3);
+    assert!(!hay(&rt, "menu-hilo") && !hay(&rt, "titulo-hilo"));
+    // El campo está arriba y no en la fila.
+    assert!(centro(&rt, RENOMBRAR).0 > rt.state().barra.ancho);
+    for c in "Otro nombre".chars() {
+        tecla(&mut rt, Key::Text(c.to_string()));
+    }
+    tecla(&mut rt, Key::Enter);
+    let nuevo = Accion::Renombrar("Otro nombre".into());
+    assert_eq!(pedidas(&rt), [nuevo]);
+    assert!(hay(&rt, "titulo-hilo"));
+}
+
+#[test]
+fn los_atajos_son_para_el_hilo_abierto() {
+    let mut rt = con_lista();
+    let mods = Mods {
+        cmd: true,
+        shift: true,
+        ..Mods::default()
+    };
+    tecla_con(&mut rt, Key::Command('p'), mods);
+    assert!(pedidas(&rt).is_empty());
+    abierto(&mut rt, "Approve the migration");
+    tecla_con(&mut rt, Key::Command('p'), mods);
+    tecla_con(&mut rt, Key::Command('s'), mods);
+    assert_eq!(pedidas(&rt), [Accion::Fijar, Accion::Cerrar]);
+}
+
+#[test]
+fn copiar_lo_que_el_hilo_tiene() {
+    let mut rt = con_copia();
+    let k = de(&rt, EN_COPIA);
+    clic_derecho(&mut rt, &k);
+    elegir(&mut rt, "Copy other");
+    assert!(hay(&rt, "menu-copias"));
+    elegir(&mut rt, "Path");
+    assert!(!hay(&rt, "menu-hilo"));
+    assert_eq!(falla(&rt), None);
+    // Sin copia propia y sin conocer el proyecto no hay ruta.
+    let k = de(&rt, "Approve the migration");
+    clic_derecho(&mut rt, &k);
+    elegir(&mut rt, "Copy other");
+    elegir(&mut rt, "Path");
+    assert_eq!(falla(&rt).map(|f| f.0), Some("Path unavailable"));
+}
+
+#[test]
+fn borrar_pide_confirmacion_y_pasa_al_que_sigue() {
+    let mut rt = con_lista();
+    let k = abierto(&mut rt, "Approve the migration");
+    clic(&mut rt, "titulo-hilo");
+    elegir(&mut rt, "Delete");
+    assert!(hay(&rt, "borrar-dialogo") && pedidas(&rt).is_empty());
+    // Escape es la respuesta segura.
+    tecla(&mut rt, Key::Escape);
+    assert!(!hay(&rt, "borrar-dialogo") && pedidas(&rt).is_empty());
+    clic(&mut rt, "titulo-hilo");
+    elegir(&mut rt, "Delete");
+    clic(&mut rt, "borrar-si");
+    assert!(!hay(&rt, "borrar-dialogo"));
+    // Si el servidor dice que no, sigue ahí.
+    contestar(&mut rt, Err("The thread is busy right now."));
+    assert_eq!(falla(&rt).map(|f| f.0), Some("Failed to delete thread"));
+    assert_eq!(rt.state().activo.as_ref(), Some(&k));
+    clic(&mut rt, "titulo-hilo");
+    elegir(&mut rt, "Delete");
+    clic(&mut rt, "borrar-si");
+    assert_eq!(contestar(&mut rt, Ok(())), (k.clone(), Accion::Borrar));
+    let ahora = rt.state().activo.clone();
+    assert!(ahora.is_some() && ahora != Some(k.clone()));
+    assert!(!rt.state().hilos.iter().any(|a| a.key == k));
+}
+
+#[test]
+fn si_la_copia_queda_sola_pregunta_que_hacer_con_ella() {
+    let copia = Copia {
+        proyecto: "p".into(),
+        ruta: "/tmp/atlas-read".into(),
+    };
+    for (sola, si) in [(false, false), (true, false), (true, true)] {
+        let mut rt = con_copia();
+        let k = de(&rt, EN_COPIA);
+        clic_derecho(&mut rt, &k);
+        elegir(&mut rt, "Delete…");
+        clic(&mut rt, "borrar-si");
+        assert_eq!(pedidas(&rt), [Accion::Huerfana(copia.clone())]);
+        rt.state_mut().acciones.contestar_si(Ok(sola));
+        rt.update(|_, tx| tx.request_poll());
+        cuadros(&mut rt, 3);
+        assert_eq!(hay(&rt, "borrar-dialogo"), sola);
+        if sola {
+            clic(&mut rt, if si { "borrar-si" } else { "borrar-no" });
+        }
+        // El hilo se borra igual; la copia, solo si se dijo que sí.
+        assert_eq!(contestar(&mut rt, Ok(())).1, Accion::Borrar);
+        let queda = match si {
+            true => vec![Accion::BorrarCopia(copia.clone())],
+            false => Vec::new(),
+        };
+        assert_eq!(pedidas(&rt), queda);
+    }
+}
+
+#[test]
+fn otro_titulo_dice_como_termino() {
+    for (como, dice) in [
+        ("failed", Some("Failed to regenerate thread title")),
+        ("unchanged", Some("Title kept")),
+        ("renamed", None),
+    ] {
+        let mut rt = con_lista();
+        let k = de(&rt, "Approve the migration");
+        clic_derecho(&mut rt, &k);
+        elegir(&mut rt, "Regenerate title");
+        assert_eq!(contestar(&mut rt, Ok(())).1, Accion::Retitular);
+        assert_eq!(falla(&rt), None);
+        let mut lado = (*rt.state().barra.lado).clone();
+        let fila = Arc::make_mut(&mut lado.shelves[1].rows[0]);
+        fila.retitled = Some(t3_state::sidebar::Retitled {
+            request: "r1".into(),
+            status: como.into(),
+            message: None,
+        });
+        rt.update(|s, tx| {
+            s.congelar(Arc::new(lado));
+            tx.request_poll();
+        });
+        cuadros(&mut rt, 3);
+        assert_eq!(falla(&rt).map(|f| f.0), dice, "{como}");
+    }
+}
+
 #[test]
 fn tocar_afuera_cierra_el_menu_sin_hacer_nada() {
     let mut rt = con_lista();
@@ -221,7 +463,7 @@ fn el_menu_se_maneja_con_el_teclado() {
     };
     assert_eq!(mirado(&rt), "Pin");
     tecla(&mut rt, Key::Up);
-    assert_eq!(mirado(&rt), "Archive");
+    assert_eq!(mirado(&rt), "Delete…");
     tecla(&mut rt, Key::Home);
     tecla(&mut rt, Key::Down);
     assert_eq!(mirado(&rt), "Snooze");
@@ -459,7 +701,7 @@ fn posponer_hasta_otro_momento() {
 fn los_textos_no_usan_palabras_prohibidas() {
     let malas = ["environment", "linked", "peer", "route"];
     let r = fila(|_| {});
-    let mut dichos = dicen(&menu_de_fila(&r, false, false));
+    let mut dichos = dicen(&menu_de_fila(&r, Quien::default()));
     dichos.extend(dicen(&menu_de_pausa(
         &snooze::presets(&json!({}), 1_000_000_000, false),
         true,
@@ -524,7 +766,7 @@ fn capturas_de_las_acciones() {
 
 #[test]
 fn el_menu_dice_que_hace_cada_renglon() {
-    let m = menu_de_fila(&fila(|_| {}), false, false);
+    let m = menu_de_fila(&fila(|_| {}), Quien::default());
     let hace: Vec<_> = m.into_iter().map(|r| r.hace).collect();
     assert_eq!(
         hace,
@@ -534,7 +776,11 @@ fn el_menu_dice_que_hace_cada_renglon() {
             Hace::Pedir(Accion::Cerrar),
             Hace::Pedir(Accion::NoLeido),
             Hace::Renombrar,
+            Hace::Pedir(Accion::Retitular),
+            Hace::Copiar(Que::Enlace),
+            Hace::Copias,
             Hace::Pedir(Accion::Archivar),
+            Hace::Borrar,
         ]
     );
 }
@@ -700,5 +946,199 @@ mod en_vivo {
         cuadros(&mut rt, 3);
         rt.update(|s, tx| s.abrir(&k, tx));
         hasta(&mut rt, &k, "visto al volver", |r| !r.unread);
+    }
+
+    /// Un hilo en el proyecto de esa carpeta, con copia de trabajo propia si `rama` dice de cuál.
+    fn hilo_en(server: &Server, carpeta: &std::path::Path, rama: Option<&str>) -> String {
+        use t3_actions::{Message, Selection, Workspace};
+        let p = server
+            .add_project(&carpeta.to_string_lossy(), true)
+            .unwrap();
+        let mut nuevo = server
+            .new_thread(
+                &server.config().unwrap(),
+                &p.row,
+                Some(&Selection::new("guion", "guion")),
+                0,
+            )
+            .unwrap();
+        assert_eq!(
+            nuevo.selection.instance, "guion",
+            "contestaría uno de verdad"
+        );
+        nuevo.runtime_mode = RuntimeMode::FullAccess;
+        nuevo.workspace = match rama {
+            Some(base) => Workspace::Worktree {
+                base: base.into(),
+                from_origin: false,
+            },
+            None => Workspace::Project,
+        };
+        let m = Message::new("guion\ndi Hola.\nfin");
+        server.launch(&nuevo, Some(&m)).unwrap();
+        nuevo.id
+    }
+
+    /// Un repositorio nuevo, con un commit en `main`.
+    fn repositorio() -> std::path::PathBuf {
+        let raiz = casa().join(format!("repo-{}", t3_wire::new_id()));
+        std::fs::create_dir_all(&raiz).unwrap();
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &[
+                "-c",
+                "user.name=Ana",
+                "-c",
+                "user.email=ana@example.com",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "Uno",
+            ],
+        ] {
+            let git = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&raiz)
+                .args(args)
+                .status();
+            assert!(git.unwrap().success());
+        }
+        raiz
+    }
+
+    #[test]
+    #[ignore = "necesita un servidor de prueba"]
+    fn en_vivo_borrar_un_hilo() {
+        let (mut rt, server, k) = con_hilo();
+        rt.update(|s, tx| s.abrir(&k, tx));
+        cuadros(&mut rt, 3);
+        del_menu(&mut rt, &k, &["Delete…"]);
+        clic(&mut rt, "borrar-no");
+        assert!(!hay(&rt, "borrar-dialogo"));
+        del_menu(&mut rt, &k, &["Delete…"]);
+        clic(&mut rt, "borrar-si");
+        esperar(&mut rt, "que se borre", |rt| {
+            assert_eq!(falla(rt), None);
+            rt.state().barra.fila_de(&k).is_none()
+        });
+        assert_ne!(rt.state().activo.as_ref(), Some(&k));
+        let lista = server.shell().unwrap();
+        let mut hilos = lista["threads"].as_array().unwrap().iter();
+        assert!(!hilos.any(|t| t["id"] == *k.thread));
+    }
+
+    /// La copia de trabajo que solo usaba el hilo: se pregunta, y se queda o se va según lo elegido.
+    #[test]
+    #[ignore = "necesita un servidor de prueba"]
+    fn en_vivo_borrar_un_hilo_con_su_copia() {
+        let (mut rt, server, uno) = con_hilo();
+        let repo = repositorio();
+        for se_va in [false, true] {
+            let k = ThreadKey {
+                environment: uno.environment.clone(),
+                thread: hilo_en(&server, &repo, Some("main")).into(),
+            };
+            hasta(&mut rt, &k, "la copia", |r| {
+                r.worktree.is_some() && r.can.unread
+            });
+            let copia = rt.state().barra.fila_de(&k).unwrap().worktree.clone();
+            let copia = std::path::PathBuf::from(copia.unwrap());
+            assert!(copia.is_dir());
+            del_menu(&mut rt, &k, &["Delete…"]);
+            clic(&mut rt, "borrar-si");
+            esperar(&mut rt, "la segunda pregunta", |rt| {
+                assert_eq!(falla(rt), None);
+                hay(rt, "borrar-dialogo")
+            });
+            clic(&mut rt, if se_va { "borrar-si" } else { "borrar-no" });
+            esperar(&mut rt, "que se borre", |rt| {
+                assert_eq!(falla(rt), None);
+                rt.state().barra.fila_de(&k).is_none()
+            });
+            if se_va {
+                esperar(&mut rt, "que se vaya la copia", |rt| {
+                    assert_eq!(falla(rt), None);
+                    !copia.exists()
+                });
+            } else {
+                assert!(copia.is_dir(), "la copia se queda");
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "necesita un servidor de prueba"]
+    fn en_vivo_otro_titulo_y_atajos() {
+        let (mut rt, _server, k) = con_hilo();
+        del_menu(&mut rt, &k, &["Rename…"]);
+        escribir_nombre(&mut rt, "Lo escribí yo");
+        tecla(&mut rt, Key::Enter);
+        hasta(&mut rt, &k, "el nombre", |r| r.title == "Lo escribí yo");
+        // El título lo escribe el agente de guion: siempre el mismo.
+        del_menu(&mut rt, &k, &["Regenerate title"]);
+        hasta(&mut rt, &k, "otro título", |r| {
+            r.title == "Título del guion" && !r.retitling
+        });
+        rt.update(|s, tx| s.abrir(&k, tx));
+        cuadros(&mut rt, 3);
+        let atajo = |rt: &mut Banco, letra| {
+            let mods = Mods {
+                cmd: true,
+                shift: true,
+                ..Mods::default()
+            };
+            rt.runtime_mut().key(KeyEvent {
+                key: Key::Command(letra),
+                mods,
+            });
+            cuadros(rt, 3);
+        };
+        atajo(&mut rt, 'p');
+        hasta(&mut rt, &k, "fijado", |r| r.pinned);
+        atajo(&mut rt, 'p');
+        hasta(&mut rt, &k, "sin fijar", |r| !r.pinned);
+        atajo(&mut rt, 's');
+        hasta(&mut rt, &k, "cerrado", |r| r.section == Section::Settled);
+        // Cerrado el que se ve, se pasa a otro.
+        assert_ne!(rt.state().activo.as_ref(), Some(&k));
+        rt.update(|s, tx| s.abrir(&k, tx));
+        cuadros(&mut rt, 3);
+        atajo(&mut rt, 's');
+        hasta(&mut rt, &k, "reabierto", |r| r.section == Section::Active);
+    }
+
+    /// Rama y cambios los cuenta el servidor.
+    #[test]
+    #[ignore = "necesita un servidor de prueba"]
+    fn en_vivo_el_panel_dice_rama_y_cambios() {
+        let (mut rt, server, uno) = con_hilo();
+        let repo = repositorio();
+        let k = ThreadKey {
+            environment: uno.environment.clone(),
+            thread: hilo_en(&server, &repo, None).into(),
+        };
+        std::fs::write(repo.join("nota.txt"), "una\ndos\n").unwrap();
+        hasta(&mut rt, &k, "que conteste", |r| r.can.unread);
+        rt.update(|s, tx| s.abrir(&k, tx));
+        let dice = |rt: &Banco, que: &str| {
+            let todos = rt.runtime().elements();
+            todos.iter().any(|e| e.text.as_deref() == Some(que))
+        };
+        esperar(&mut rt, "la rama y los cambios", |rt| {
+            dice(rt, "main") && dice(rt, "+2")
+        });
+        // En el filtro está su proyecto, y elegirlo deja solo este hilo.
+        clic(&mut rt, "filtrar");
+        let nombre = repo.file_name().unwrap().to_string_lossy().into_owned();
+        esperar(&mut rt, "el proyecto", |rt| {
+            rt.state().filtro.todos.iter().any(|p| p.nombre == nombre)
+        });
+        crate::pruebas_compositor::escribir(&mut rt, &nombre);
+        tecla(&mut rt, Key::Enter);
+        cuadros(&mut rt, 3);
+        let filas = rt.state().barra.filas.iter().filter_map(barra::Fila::hilo);
+        let claves: Vec<_> = filas.map(|r| r.key.clone()).collect();
+        assert_eq!(claves, [k]);
     }
 }

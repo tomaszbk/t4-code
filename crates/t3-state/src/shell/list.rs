@@ -137,6 +137,8 @@ fn row(source: &Source<'_>, view: &View<'_>, section: Section, now: i64) -> Row 
         snoozed_until: shell.snoozed_until,
         pinned: shell.pinned_at.is_some(),
         can: view.can(now),
+        retitling: shell.retitling,
+        retitled: shell.retitled.clone(),
         group: view.group().cloned(),
         group_name: view
             .group()

@@ -6,7 +6,7 @@
 use std::sync::{Arc, OnceLock};
 
 use opencode_ui::palette::Pal;
-use rune::{Color, TextStyle};
+use rune::{Color, HelpLook, Shadow, Side, TextStyle};
 use serde_json::{Map, Value};
 
 use crate::color::{Css, hex, oklch};
@@ -438,6 +438,33 @@ pub fn sm(peso: f32) -> TextStyle {
 /// `text-xs`.
 pub fn xs(peso: f32) -> TextStyle {
     letra(12.0, 16.0, peso)
+}
+
+/// El globo de ayuda (`components/ui/tooltip.tsx`), con la espera de `shared-tooltip.tsx`.
+pub fn globo(t: &Tema) -> HelpLook {
+    let sombra = |y, blur, spread| Shadow {
+        x: 0.0,
+        y,
+        blur,
+        spread,
+        color: Color::BLACK.alpha(0.05),
+        inset: false,
+    };
+    HelpLook::system(t.oscuro)
+        .fill(t.c.card)
+        .ink(t.c.foreground)
+        .ring(1.0, t.c.border)
+        .radius(6.0)
+        // 8 y 4, y el borde.
+        .padding(9.0, 5.0)
+        .font(letra(12.0, 16.5, 400.0))
+        .max_width(Some(320.0))
+        .gap(4.0)
+        .delay(0.6)
+        .skip_delay(0.4)
+        .fade(0.15, 0.15, 0.98)
+        .side(Side::Top)
+        .shadows([sombra(4.0, 6.0, -1.0), sombra(2.0, 4.0, -2.0)])
 }
 
 /// Un renglón `text-xs`. Chromium lo apoya medio punto más arriba que Rune.

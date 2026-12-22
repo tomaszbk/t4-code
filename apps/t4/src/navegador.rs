@@ -665,6 +665,9 @@ impl App {
     /// Un enlace del chat. Los PR y los issues van siempre al navegador del sistema; el resto,
     /// según la preferencia. Con una tecla apretada, siempre al del sistema.
     pub fn abrir_enlace(&mut self, url: &str, tx: &mut Tx) {
+        if let Some((archivo, _)) = crate::archivos::de_enlace(url) {
+            return self.abrir_archivo(&archivo, tx);
+        }
         let m = tx.mods();
         let web = url_::web(url);
         let adentro = self.nav.enlaces_adentro

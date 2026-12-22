@@ -53,7 +53,8 @@ fn esperar(b: &mut Banco, segundos: f64) -> Result<(), Falla> {
 /// escribir en el mensaje con `--type TEXTO` y rodar con `--wheel x,y,puntos` (negativo baja).
 ///
 /// `--pasos` usa la app como una persona, por el nombre de cada cosa: `clic:New thread|escribe:hola`.
-/// También `derecho:`, `sobre:`, `tecla:cmd+n` y `espera:MS`; `#clave` busca por clave. `--lista F`
+/// También `derecho:`, `sobre:`, `tecla:cmd+n` y `espera:MS`; `#clave` busca por clave
+/// (una con `|` se escribe con `¦`). `--lista F`
 /// guarda todo lo que se puede tocar. `tools/compare/pantallas.mjs` hace lo mismo con T3.
 pub fn foto(mut spec: AppSpec<App>) -> Result<(), Falla> {
     let ruta = arg("--shot").ok_or("--shot needs a file")?;
@@ -119,7 +120,7 @@ pub fn foto(mut spec: AppSpec<App>) -> Result<(), Falla> {
         esperar(&mut b, 1.5)?;
     }
     for paso in arg("--pasos").iter().flat_map(|p| p.split('|')) {
-        dar(&mut b, paso)?;
+        dar(&mut b, &paso.replace('¦', "|"))?;
     }
     if let Some(f) = arg("--lista") {
         std::fs::write(f, tocables(&mut b))?;

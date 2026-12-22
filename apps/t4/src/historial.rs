@@ -27,6 +27,14 @@ impl Historial {
         self.en = self.hilos.len() - 1;
     }
 
+    /// Un hilo que se borró: no se vuelve a él.
+    pub fn olvidar(&mut self, key: &ThreadKey) {
+        let antes = self.hilos.iter().take(self.en);
+        self.en -= antes.filter(|k| *k == key).count();
+        self.hilos.retain(|k| k != key);
+        self.en = self.en.min(self.hilos.len().saturating_sub(1));
+    }
+
     fn lugar(&self, atras: bool) -> Option<usize> {
         let n = if atras {
             self.en.checked_sub(1)?
