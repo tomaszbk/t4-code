@@ -73,6 +73,10 @@ impl Almacen {
         self.0.join("cache")
     }
 
+    pub fn raiz(&self) -> &Path {
+        &self.0
+    }
+
     pub fn servidores(&self) -> io::Result<Vec<Servidor>> {
         leer(&self.0.join("servers.json"))
     }
@@ -96,7 +100,7 @@ impl Almacen {
     }
 }
 
-fn leer<T: Default + for<'a> Deserialize<'a>>(ruta: &Path) -> io::Result<T> {
+pub fn leer<T: Default + for<'a> Deserialize<'a>>(ruta: &Path) -> io::Result<T> {
     match fs::read(ruta) {
         // Sin el detalle de serde: podría citar un pedazo del archivo, que tiene tokens.
         Ok(b) => serde_json::from_slice(&b)
@@ -107,7 +111,7 @@ fn leer<T: Default + for<'a> Deserialize<'a>>(ruta: &Path) -> io::Result<T> {
 }
 
 /// Entero o nada, y solo para quien lo escribió.
-fn escribir(ruta: &Path, valor: &impl Serialize) -> io::Result<()> {
+pub fn escribir(ruta: &Path, valor: &impl Serialize) -> io::Result<()> {
     // Dos guardados a la vez no pueden compartir el archivo intermedio.
     static VEZ: AtomicU32 = AtomicU32::new(0);
     let vez = VEZ.fetch_add(1, Ordering::Relaxed);

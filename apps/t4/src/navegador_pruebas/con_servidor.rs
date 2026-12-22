@@ -731,10 +731,20 @@ fn los_servidores_locales_se_ofrecen() {
     let hay = p.rt.state().nav.servidores(&e);
     assert!(hay.iter().all(|s| s.port != propio));
     let fila = format!("local-{puerto}");
-    // Mientras se desplaza pueden sumarse otros arriba.
-    for _ in 0..4 {
+    // Las otras pruebas abren y cierran servidores: la lista se mueve hasta que la fila entra.
+    let inicio = Instant::now();
+    while !p
+        .rt
+        .runtime()
+        .find(&fila)
+        .is_some_and(|c| c.1 < VENTANA.1 - 40.0)
+    {
+        assert!(
+            inicio.elapsed() < Duration::from_secs(15),
+            "no entra {fila}"
+        );
         p.rt.update(|_, tx| tx.scroll_into_view(fila.as_str()));
-        p.correr(0.2);
+        p.correr(0.1);
     }
     p.clic(&fila);
     p.lista();

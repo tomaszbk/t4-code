@@ -1004,6 +1004,8 @@ pub fn ver(s: &App, luces: f32) -> El {
             .scroll(ScrollSpec {
                 stick_bottom: false,
             })
+            // Arriba de todo se queda arriba: el hilo nuevo tiene que verse.
+            .scroll_anchor_off_top()
             .child(
                 col()
                     .key("barra-filas")

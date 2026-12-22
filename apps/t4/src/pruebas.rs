@@ -13,7 +13,7 @@ use crate::hilo::Abierto;
 use crate::medir::{Banco, banco};
 use crate::{inventada, spec};
 
-fn nueva(preparada: impl FnOnce(&mut App)) -> Banco {
+pub fn nueva(preparada: impl FnOnce(&mut App)) -> Banco {
     let mut sp = spec();
     // Las pruebas no leen la carpeta de datos de nadie.
     sp.setup = Some(|s, avisar| s.vista.setup(avisar, true));
@@ -27,15 +27,15 @@ fn con_lista() -> Banco {
     nueva(|s| s.congelar(Arc::new(inventada::variada(s.ahora_ms()))))
 }
 
-fn cuadros(rt: &mut Banco, n: usize) {
+pub fn cuadros(rt: &mut Banco, n: usize) {
     rt.step_frames(n).unwrap();
 }
 
-fn hay(rt: &Banco, key: &str) -> bool {
+pub fn hay(rt: &Banco, key: &str) -> bool {
     rt.runtime().find(key).is_some()
 }
 
-fn tecla(rt: &mut Banco, key: Key) {
+pub fn tecla(rt: &mut Banco, key: Key) {
     rt.runtime_mut().key(KeyEvent {
         key,
         mods: Mods::default(),
@@ -55,13 +55,13 @@ fn clave_de(rt: &Banco, titulo: &str) -> String {
     barra::clave(&r.unwrap().key)
 }
 
-fn clic(rt: &mut Banco, key: &str) {
+pub fn clic(rt: &mut Banco, key: &str) {
     rt.runtime_mut().click(key);
     cuadros(rt, 3);
 }
 
 /// Una proyección con lo mínimo: un pedido y una respuesta.
-fn proyeccion(id: &str, items: Value) -> Projection {
+pub fn proyeccion(id: &str, items: Value) -> Projection {
     let visibles: Vec<Value> = items
         .as_array()
         .unwrap()
@@ -289,10 +289,36 @@ fn mil_filas_solo_arman_las_que_se_ven() {
     assert!(!hay(&rt, &rt.state().barra.filas[0].clave()));
 }
 
+#[test]
+fn un_hilo_nuevo_se_ve_si_la_lista_esta_arriba_y_no_la_corre_si_no() {
+    let mut lado = inventada::muchos(200, 0);
+    let mut rt = nueva(|s| s.congelar(Arc::new(lado.clone())));
+    let lugar = |rt: &Banco| rt.runtime().scroll_offset_f64("barra-rollo").unwrap().1;
+    let mut entra = |rt: &mut Banco, id: &str| {
+        let estante = lado.shelves.iter_mut().find(|s| !s.rows.is_empty());
+        let filas = &mut estante.unwrap().rows;
+        let mut nueva = (*filas[0]).clone();
+        nueva.key.thread = id.into();
+        filas.insert(0, Arc::new(nueva));
+        let lado = Arc::new(lado.clone());
+        rt.update(|s, _| s.congelar(lado));
+        cuadros(rt, 3);
+    };
+    entra(&mut rt, "nuevo-1");
+    assert_eq!(lugar(&rt), 0.0);
+    rt.runtime_mut().pointer_move(120.0, 400.0);
+    rt.runtime_mut().wheel(120.0, 400.0, -900.0);
+    cuadros(&mut rt, 60);
+    let antes = lugar(&rt);
+    assert!(antes > 100.0, "{antes}");
+    entra(&mut rt, "nuevo-2");
+    assert!(lugar(&rt) > antes, "lo que se leía no se mueve");
+}
+
 /// Contra un servidor de prueba: `T4_HOME` con el 3904 emparejado y `T4_HILO` con un hilo largo.
 ///
 ///     T4_HOME=… T4_HILO=… cargo test -p t4 -- --ignored
-mod con_servidor {
+pub mod con_servidor {
     use std::cell::RefCell;
     use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant};
@@ -302,7 +328,7 @@ mod con_servidor {
 
     thread_local!(static CASA: RefCell<PathBuf> = RefCell::default());
 
-    fn abrir_en(casa: &Path) -> Banco {
+    pub fn abrir_en(casa: &Path) -> Banco {
         CASA.set(casa.to_owned());
         let mut sp = spec();
         sp.setup = Some(|s, avisar| {
@@ -313,7 +339,7 @@ mod con_servidor {
         banco(sp, 1.0, 60.0).unwrap()
     }
 
-    fn esperar(rt: &mut Banco, que: &str, mut listo: impl FnMut(&Banco) -> bool) {
+    pub fn esperar(rt: &mut Banco, que: &str, mut listo: impl FnMut(&Banco) -> bool) {
         let inicio = Instant::now();
         while !listo(rt) {
             assert!(inicio.elapsed() < Duration::from_secs(8), "no llegó: {que}");
@@ -322,7 +348,7 @@ mod con_servidor {
         }
     }
 
-    fn casa() -> PathBuf {
+    pub fn casa() -> PathBuf {
         std::env::var_os("T4_HOME").expect("falta T4_HOME").into()
     }
 
@@ -330,12 +356,12 @@ mod con_servidor {
         std::env::var("T4_HILO").expect("falta T4_HILO")
     }
 
-    fn hilos(rt: &Banco) -> Vec<ThreadKey> {
+    pub fn hilos(rt: &Banco) -> Vec<ThreadKey> {
         let filas = rt.state().barra.lado.shelves.iter().flat_map(|s| &s.rows);
         filas.map(|r| r.key.clone()).collect()
     }
 
-    fn abrir(rt: &mut Banco, key: &ThreadKey) {
+    pub fn abrir(rt: &mut Banco, key: &ThreadKey) {
         rt.update(|s, tx| s.abrir(key, tx));
         esperar(rt, "el hilo", |rt| {
             rt.state()

@@ -335,3 +335,31 @@ fn los_enlaces_del_chat_siguen_la_preferencia() {
     }
     assert_eq!(rt.state().nav.pestanas.len(), 1);
 }
+
+/// Con más páginas de las que entran, se llega a la última aunque la lista cambie en el camino.
+#[test]
+fn la_pantalla_de_inicio_se_desplaza() {
+    let mut rt = nueva();
+    let paginas = |desde: usize| {
+        (desde..60)
+            .map(|n| crate::navegador::Reciente {
+                url: format!("http://localhost:1/{n}"),
+                titulo: String::new(),
+            })
+            .collect::<Vec<_>>()
+    };
+    rt.state_mut().nav.recientes = paginas(30);
+    rt.update(|s, tx| s.nueva_del_navegador(tx));
+    rt.step_frames(3).unwrap();
+    let entra = |rt: &Banco, key: &str| (0.0..900.0).contains(&rt.runtime().find(key).unwrap().1);
+    assert!(!entra(&rt, "reciente-29"));
+    rt.update(|_, tx| tx.scroll_into_view("reciente-29"));
+    rt.step_frames(60).unwrap();
+    assert!(entra(&rt, "reciente-29"));
+    rt.update(|s, _| s.nav.recientes = paginas(20));
+    rt.step_frames(3).unwrap();
+    assert!(!entra(&rt, "reciente-39"));
+    rt.update(|_, tx| tx.scroll_into_view("reciente-39"));
+    rt.step_frames(60).unwrap();
+    assert!(entra(&rt, "reciente-39"));
+}

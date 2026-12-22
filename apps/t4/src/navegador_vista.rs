@@ -569,7 +569,7 @@ fn menu_select(id: u64, m: &SelectMenu, k: f32, sala: (f32, f32), t: &Tema) -> E
             })
             .hover_fill(t.c.accent)
             .disabled(o.disabled)
-            .on_press(move |s: &mut App, tx: &mut Tx| s.elegir_opcion(id, n, tx))
+            .on_press(move |s: &mut App, tx: &mut Tx| s.elegir_del_menu(id, n, tx))
             .child(
                 text(o.label.clone())
                     .font(sm(400.0))

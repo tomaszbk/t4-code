@@ -730,7 +730,7 @@ impl App {
         }
     }
 
-    pub fn elegir_opcion(&mut self, id: u64, index: usize, tx: &mut Tx) {
+    pub fn elegir_del_menu(&mut self, id: u64, index: usize, tx: &mut Tx) {
         tx.focus(PAGINA, false);
         if let Some(p) = self.nav.pestana_mut(id)
             && let Some(m) = p.viva.as_mut().and_then(|v| v.menu.take())

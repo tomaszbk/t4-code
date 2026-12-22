@@ -16,6 +16,7 @@ use t3_state::{Link, Phase};
 
 use crate::almacen::{Almacen, Interfaz};
 use crate::barra::{self, ANCHOS, Barra, Fila};
+use crate::compositor::{self, Compositor};
 use crate::hilo::Abierto;
 use crate::iconos;
 use crate::inventada;
@@ -38,6 +39,7 @@ pub struct App {
     pub vista: ViewState,
     pub knobs: Knobs,
     pub detalle: Detail,
+    pub comp: Compositor,
     /// Bloques de código en los que se cambió el ajuste de línea.
     pub envolver: std::collections::HashMap<String, bool>,
     pub panel: Panel,
@@ -76,6 +78,7 @@ impl App {
             hilos: Vec::new(),
             vista: ViewState::default(),
             knobs: Knobs::default(),
+            comp: Compositor::default(),
             detalle: crate::mensajes::detalle(),
             envolver: Default::default(),
             panel: Panel::nuevo(None),
@@ -131,6 +134,15 @@ impl App {
                     avisar();
                 },
             )?);
+        }
+        self.comp.conectar(
+            &almacen,
+            self.avisar.clone().unwrap_or_else(|| Arc::new(|| {})),
+        );
+        for entorno in self.comp.con_pendientes() {
+            if let Some(l) = self.enlaces.get(&entorno) {
+                self.comp.reconectar(&entorno, l);
+            }
         }
         self.almacen = Some(almacen);
         if let Some((entorno, hilo)) = i.hilo {
@@ -253,6 +265,7 @@ impl App {
                 self.hilos.truncate(VIVOS);
             }
         }
+        self.comp.abrir(&key, self.enlaces.get(&key.environment));
         self.activo = Some(key);
         // Vuelve a donde se había quedado, o al final si estaba al final.
         self.vista.ends.reopen(&id);
@@ -496,6 +509,7 @@ pub fn poll(s: &mut App, ahora: f64, tx: &mut Tx) -> bool {
         }
     }
     cambio |= llego;
+    cambio |= compositor::poll(s, tx);
     cambio |= s.volver_a_su_lugar(llego, tx);
     cambio |= s.poner_al_dia_navegador(tx);
     if let Some(alto) = s.alto_ventana.take() {
@@ -550,6 +564,9 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         _ => {}
     }
+    if !buscando && s.atajo_de_compositor(ev, tx) {
+        return true;
+    }
     if buscando
         && !matches!(
             ev.key,
@@ -582,5 +599,6 @@ pub fn ver(s: &App, cx: &mut Cx<App>) -> El {
         .h_full()
         .child(l)
         .children(panel::flotantes(s))
+        .children(crate::compositor_ver::menus(s))
         .children(session_view::overlays(s, &t.pal, cx))
 }

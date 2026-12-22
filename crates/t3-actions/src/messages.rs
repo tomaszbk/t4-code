@@ -5,7 +5,7 @@
 
 use serde_json::{Value, json};
 use t3_state::Effect;
-use t3_state::record::{flag, id, is_nil, str_of};
+use t3_state::record::{flag, id, is_nil, str_of, text};
 
 use crate::attachments::{Attachment, limit_error};
 use crate::config::{InteractionMode, RuntimeMode};
@@ -138,26 +138,54 @@ impl Edit {
     }
 }
 
+/// Un envío que se puede guardar en disco: si la app se cierra en el medio, al volver se termina con
+/// [`Server::finish`] sin mandarlo dos veces.
+impl Pending {
+    /// Lo deja listo, sin mandar nada. Se manda con [`Server::deliver`].
+    pub fn message(thread: &str, message: &Message) -> Result<Pending, Failure> {
+        match message.problem() {
+            Some(why) => Err(Failure::NotAllowed(why)),
+            None => Ok(message_command(
+                thread,
+                &message.id,
+                message.payload(thread),
+            )),
+        }
+    }
+
+    /// Para guardar. Es el mensaje entero: tratarlo como privado. `None` si no es un mensaje.
+    pub fn saved(&self) -> Option<&Value> {
+        Some(self.payload()).filter(|p| str_of(p, "type") == "message.dispatch")
+    }
+
+    /// Lo contrario de [`Pending::saved`]. `None` si está incompleto.
+    pub fn restore(saved: Value) -> Option<Pending> {
+        text(&saved, "commandId")?;
+        let thread = text(&saved, "threadId")?.to_string();
+        let message = text(&saved, "messageId")?.to_string();
+        (str_of(&saved, "type") == "message.dispatch")
+            .then(|| message_command(&thread, &message, saved))
+    }
+}
+
+fn message_command(thread: &str, message: &str, payload: Value) -> Pending {
+    let effect = Effect::Message {
+        thread: thread.into(),
+        message: message.into(),
+    };
+    Pending::new(DISPATCH, payload, effect)
+}
+
 impl Server {
     /// Manda un mensaje a un hilo. Vuelve cuando el servidor lo aceptó, no cuando el agente contesta.
     pub fn send(&self, thread: &str, message: &Message) -> Result<Receipt, Failure> {
-        if let Some(why) = message.problem() {
-            return Err(Failure::NotAllowed(why));
-        }
-        self.dispatch_message(thread, &message.id, message.payload(thread))
+        self.deliver(Pending::message(thread, message)?)
     }
 
-    fn dispatch_message(
-        &self,
-        thread: &str,
-        message: &str,
-        payload: Value,
-    ) -> Result<Receipt, Failure> {
-        let effect = Effect::Message {
-            thread: thread.into(),
-            message: message.into(),
-        };
-        self.run(Pending::new(DISPATCH, payload, effect))
+    /// Manda por primera vez algo preparado con [`Pending::message`]. Si pudo haber salido antes, va
+    /// [`Server::finish`].
+    pub fn deliver(&self, pending: Pending) -> Result<Receipt, Failure> {
+        self.run(pending)
     }
 
     /// Sigue un turno que quedó cortado (`Turn::resumable`).
@@ -169,7 +197,7 @@ impl Server {
         if let Some(fields) = payload.as_object_mut() {
             fields.remove("deliveryIntent");
         }
-        self.dispatch_message(thread, &message.id, payload)
+        self.run(message_command(thread, &message.id, payload))
     }
 
     /// Interrumpe el turno. La cola queda detenida hasta [`Server::resume_queue`].
@@ -388,6 +416,22 @@ mod tests {
         assert_eq!(sent(Delivery::Steer), now("steer"));
         assert_eq!(sent(Delivery::Restart), now("restart"));
         assert_eq!(sent(Delivery::Queue), ("queue_after_active".into(), None));
+    }
+
+    #[test]
+    fn un_envio_guardado_vuelve_igual() {
+        let message = Message::new("hola");
+        let pending = Pending::message("t", &message).unwrap();
+        let saved = pending.saved().unwrap().clone();
+        let back = Pending::restore(saved.clone()).unwrap();
+        assert_eq!((back.id(), back.saved()), (pending.id(), Some(&saved)));
+        assert_eq!(saved["messageId"], message.id.as_str());
+        let mut other = saved.clone();
+        other["type"] = "thread.archive".into();
+        assert!(Pending::restore(other).is_none());
+        let mut broken = saved;
+        broken["commandId"] = Value::Null;
+        assert!(Pending::restore(broken).is_none());
     }
 
     #[test]
