@@ -117,16 +117,6 @@ pub struct Edicion {
     pub guardando: bool,
 }
 
-/// Un pedido que se está editando mientras el servidor vuelve el hilo hasta ahí.
-pub struct Volviendo {
-    /// Lo que había en el compositor, por si no se puede.
-    pub antes: (String, Option<Reply>),
-    /// Cómo quedó con lo del pedido: si sigue igual, se puede deshacer.
-    pub puesto: String,
-    /// Los archivos que volvieron.
-    pub adjuntos: Vec<String>,
-}
-
 /// Lo que se está haciendo en un hilo.
 #[derive(Default)]
 pub struct Estado {
@@ -142,7 +132,7 @@ pub struct Estado {
     pub de_cero: bool,
     pub bifurcando: bool,
     /// Está volviendo a un pedido anterior. Lo que se mande mientras tanto sale al terminar.
-    pub volviendo: Option<Volviendo>,
+    pub volviendo: bool,
     /// Desde qué ítem se esconde el hilo. Queda puesto al terminar: el aviso del servidor puede venir
     /// después, y ese ítem no vuelve.
     pub tapado: Option<String>,
@@ -734,7 +724,7 @@ impl Compositor {
         if e.nuevo.is_some() && !e.envios.is_empty() {
             return Some(Traba::Empezando);
         }
-        if e.volviendo.is_some() {
+        if e.volviendo {
             return Some(Traba::Volviendo);
         }
         let p = self.datos.proveedor.as_ref()?;

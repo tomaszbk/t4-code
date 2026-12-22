@@ -397,7 +397,6 @@ fn editar_un_pedido() {
     assert_eq!(rt.state().comp.traba(&key()), Some(Traba::Volviendo));
     let vuelta = |como: Result<(), Failure>| Vuelta::Volvio { key: key(), como };
 
-    // Si no se pudo y no se lo tocó, todo queda como estaba.
     let nota = json!({ "type": "file", "id": "a1", "name": "nota.txt", "mimeType": "text/plain",
         "sizeBytes": 1 });
     let copia = || {
@@ -405,13 +404,44 @@ fn editar_un_pedido() {
         a.paso = Subida::Listo(t3_actions::Attachment::read(&nota).unwrap());
         a
     };
+    // Si no se pudo, el hilo se ve entero y lo escrito queda.
     contestar(&mut rt, Vuelta::Recuperados(key(), vec![copia()]));
-    assert_eq!(rt.state().escrito().adjuntos.len(), 1);
     contestar(&mut rt, vuelta(Err(Failure::Offline)));
-    assert_eq!(escrito(&rt), "antes");
-    assert!(rt.state().escrito().adjuntos.is_empty());
+    assert_eq!(escrito(&rt), "antes\n\npedido 2");
+    assert_eq!(rt.state().escrito().adjuntos.len(), 1);
     assert!(rt.state().escrito().error.is_some());
     assert_eq!(se_ven(&rt), entero);
+    // Probar otra vez no lo pone dos veces.
+    rt.update(|s, _| s.escrito_mut().texto.clear());
+    escribir(&mut rt, "pedido 2");
+    clic(&mut rt, "editar-u2");
+    clic(&mut rt, "volver-si");
+    assert_eq!(escrito(&rt), "pedido 2");
+    // Una orden de T4 no se pierde: espera a que se pueda.
+    pedido(&rt);
+    rt.update(|s, _| {
+        s.escrito_mut().adjuntos.clear();
+        s.escrito_mut().texto.clear();
+    });
+    escribir(&mut rt, "/fork");
+    clic(&mut rt, "enviar");
+    assert_eq!(escrito(&rt), "/fork");
+    assert!(rt.state().escrito().error.is_some());
+    contestar(&mut rt, vuelta(Err(Failure::Offline)));
+    rt.update(|s, _| s.escrito_mut().texto.clear());
+
+    // Mandado tal cual y sin poder volver: vuelve entero.
+    clic(&mut rt, "editar-u2");
+    clic(&mut rt, "volver-si");
+    clic(&mut rt, "enviar");
+    assert!(escrito(&rt).is_empty());
+    // Con algo saliendo no se edita otro.
+    assert_eq!(rt.state().se_edita("h", "u1"), Some(false));
+    contestar(&mut rt, Vuelta::Recuperados(key(), vec![copia()]));
+    contestar(&mut rt, vuelta(Err(Failure::Offline)));
+    assert_eq!(escrito(&rt), "pedido 2");
+    assert_eq!(rt.state().escrito().adjuntos.len(), 1);
+    rt.update(|s, _| s.escrito_mut().adjuntos.clear());
 
     // Lo que se manda mientras tanto espera, con el archivo que llega después.
     clic(&mut rt, "editar-u2");
@@ -522,6 +552,60 @@ mod en_vivo {
         e.envios.is_empty() && rt.state().comp.datos.turno.active.is_none()
     }
 
+    /// El servidor hace la vuelta pero acá no llega la respuesta, y la red tarda en volver.
+    #[test]
+    #[ignore = "necesita un servidor de prueba"]
+    fn editar_y_mandar_aunque_se_corte_la_red() {
+        let sesion = Almacen::en(casa()).unwrap().servidores().unwrap()[0].sesion();
+        assert!(!sesion.base().contains("3773"));
+        let proxy =
+            crate::proxy::Proxy::start(sesion.base().trim_start_matches("http://")).unwrap();
+        let directo = Server::new(Link::open(sesion).unwrap());
+        let id = crate::devices_pruebas::hilo_de_guion(
+            &directo,
+            "di Uno.",
+            t3_actions::RuntimeMode::FullAccess,
+        );
+        let mut rt = abrir_en(&crate::pruebas_nuevo::en_vivo::detras_de(&proxy, "volver"));
+        esperar(&mut rt, "el hilo", |rt| {
+            crate::pruebas::con_servidor::de(rt, &id).is_some()
+        });
+        let key = crate::pruebas::con_servidor::de(&rt, &id).unwrap();
+        abrir(&mut rt, &key);
+        esperar(&mut rt, "la respuesta", |rt| {
+            dicho(rt).contains("Uno.") && quieto(rt)
+        });
+        let uno = fila(&rt, "user_message", "Uno.");
+        esperar(&mut rt, "poder volver", |rt| {
+            rt.state().se_edita(&key.thread, &uno) == Some(true)
+        });
+        proxy.mute();
+        rt.update(|s, tx| s.editar_desde(&uno, tx));
+        cuadros(&mut rt, 2);
+        rt.update(|s, _| s.escrito_mut().texto.clear());
+        mandar(&mut rt, &guion("Corregido."));
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        proxy.down(true);
+        for _ in 0..15 {
+            cuadros(&mut rt, 1);
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert!(
+            rt.state().escrito().volviendo,
+            "{:?}",
+            rt.state().escrito().error
+        );
+        proxy.down(false);
+        esperar(&mut rt, "lo corregido", |rt| {
+            dicho(rt).contains("Corregido.") && quieto(rt)
+        });
+        let p = directo.thread(&id).unwrap();
+        let suyos = p.visible_turn_items.iter();
+        let suyos = suyos.filter(|v| v.item["type"] == "user_message");
+        assert_eq!(suyos.count(), 1);
+        assert_eq!(rt.state().escrito().error, None);
+    }
+
     #[test]
     #[ignore = "necesita un servidor de prueba"]
     fn contestar_bifurcar_empezar_de_cero_y_volver() {
@@ -604,11 +688,11 @@ mod en_vivo {
         rt.update(|s, tx| s.editar_desde(&dos, tx));
         cuadros(&mut rt, 2);
         // El texto está en el acto; el servidor termina después.
-        assert!(rt.state().escrito().volviendo.is_some());
+        assert!(rt.state().escrito().volviendo);
         assert!(escrito(&rt).contains("Dos."));
         let desde = std::time::Instant::now();
         esperar(&mut rt, "lo que decía", |rt| {
-            rt.state().escrito().volviendo.is_none()
+            !rt.state().escrito().volviendo
         });
         println!("el servidor tardó {:?} en volver", desde.elapsed());
         assert_eq!(rt.state().escrito().error, None);
@@ -650,7 +734,7 @@ mod en_vivo {
         cuadros(&mut rt, 2);
         rt.update(|s, _| s.escrito_mut().texto.clear());
         mandar(&mut rt, &guion("Corregido."));
-        assert!(rt.state().escrito().volviendo.is_some() && escrito(&rt).is_empty());
+        assert!(rt.state().escrito().volviendo && escrito(&rt).is_empty());
         esperar(&mut rt, "lo corregido", |rt| {
             pedidos(rt, "Corregido.") == 1 && quieto(rt)
         });

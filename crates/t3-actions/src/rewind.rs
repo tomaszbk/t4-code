@@ -27,8 +27,8 @@ pub struct Rewind {
     turns: i64,
     /// Se pueden devolver los archivos a como estaban, y hay algo que devolver.
     pub files: bool,
-    /// Cuántos turnos se deshacen.
-    pub undoes: usize,
+    /// Después no hay otro mensaje de la persona: ni otro turno, ni uno que haya redirigido este.
+    pub last: bool,
 }
 
 fn by_id<'a>(all: &'a [Record], wanted: &str) -> Option<&'a Record> {
@@ -143,6 +143,10 @@ pub fn points(p: &Projection, more_above: bool) -> HashMap<String, Rewind> {
     if available.is_empty() {
         return out;
     }
+    let mut sent = p.visible_turn_items.iter().rev();
+    let newest = sent
+        .find(|v| str_of(&v.item, "type") == "user_message")
+        .map(|v| id(&v.item));
     let working = p.runs.iter().rfind(|run| {
         matches!(
             str_of(run, "status"),
@@ -187,7 +191,7 @@ pub fn points(p: &Projection, more_above: bool) -> HashMap<String, Rewind> {
                     && str_of(at, "status") == "ready"
                     && !flag(at, "conversationOnly")
                     && undone(p, turns).any(|run| changed_files(p, run)),
-                undoes: undone(p, turns).count(),
+                last: newest == Some(id(&v.item)),
             },
         );
     }
@@ -272,14 +276,31 @@ impl Server {
         payload["restoreFiles"] = files.into();
         let pending = Pending::new(DISPATCH, payload, Effect::Unknown);
         let command = pending.id().to_owned();
-        self.run(pending)?;
+        let mut doubt = match self.run(pending) {
+            Ok(_) => None,
+            Err(Failure::Uncertain(pending)) => Some(pending),
+            Err(why) => return Err(why),
+        };
+        // Desde acá el servidor puede haber empezado: que se corte la red no dice que no se hizo.
         let until = Instant::now() + PATIENCE;
         while Instant::now() < until {
-            match before.outcome(&self.thread(thread)?, &command) {
-                Some(Ok(())) => return Ok(()),
-                Some(Err(why)) => return Err(Failure::NotAllowed(why)),
-                None => std::thread::sleep(LOOK),
+            if let Some(pending) = doubt.take() {
+                match self.finish(pending) {
+                    Ok(_) => {}
+                    Err(Failure::Uncertain(pending)) => doubt = Some(pending),
+                    Err(why) => return Err(why),
+                }
             }
+            match self.thread(thread) {
+                Ok(now) => match before.outcome(&now, &command) {
+                    Some(Ok(())) => return Ok(()),
+                    Some(Err(why)) => return Err(Failure::NotAllowed(why)),
+                    None => {}
+                },
+                Err(Failure::Offline | Failure::Wire(_) | Failure::Cut) => {}
+                Err(why) => return Err(why),
+            }
+            std::thread::sleep(LOOK);
         }
         Err(Failure::not_allowed(
             "Timed out waiting for the thread to rewind.",
@@ -383,7 +404,17 @@ mod tests {
         assert_eq!(turns(&p, true), [one(2), one(3)]);
 
         // Si el agente no cambió nada, no hay archivos que devolver.
-        assert_eq!(points(&p, false)["u2"].undoes, 2);
+        let last = |p: &Projection, item: &str| points(p, false)[item].last;
+        assert!(last(&p, "u3") && !last(&p, "u2"));
+        // Lo que se dijo en el medio del último turno también se va.
+        let steered = thread(|all| {
+            all["visibleTurnItems"].as_array_mut().unwrap().push(
+                json!({ "position": 9, "visibility": "local", "sourceThreadId": "h",
+                    "sourceItemId": "s3", "item": { "id": "s3", "type": "user_message",
+                    "runId": "r3", "inputIntent": "steer" } }),
+            );
+        });
+        assert!(!last(&steered, "u3"));
         let p = thread(|all| all["checkpoints"][5]["files"] = json!([]));
         assert_eq!(id(&p.checkpoints[5]), "c3");
         assert!(turns(&p, false).iter().all(|(.., files)| *files));

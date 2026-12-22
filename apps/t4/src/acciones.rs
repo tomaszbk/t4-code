@@ -19,7 +19,7 @@ use t3_state::sidebar::ThreadKey;
 
 use crate::adjuntos::Adjunto;
 use crate::app::App;
-use crate::compositor::{Compositor, ESCRIBIR, Envio, Estado, PorVolver, Traba, Volviendo, juntar};
+use crate::compositor::{Compositor, ESCRIBIR, Envio, Estado, PorVolver, Traba, juntar};
 use crate::fichas;
 use crate::formato::una_linea;
 use crate::obrero::{Pedido, Que, Tarea, Volver};
@@ -183,6 +183,10 @@ impl App {
             return false;
         }
         let es = |cual: &str| texto.eq_ignore_ascii_case(cual);
+        if es("/fork") && self.escrito().volviendo {
+            self.escrito_mut().error = Some(Traba::Volviendo.dice().into());
+            return true;
+        }
         if es("/fork") && self.puede_bifurcar() {
             self.escrito_mut().texto.clear();
             self.bifurcar_la_ultima();
@@ -271,7 +275,9 @@ impl App {
         Some(
             &*activo.thread == sesion
                 && quieto
-                && e.volviendo.is_none()
+                && !e.volviendo
+                // Lo que todavía sale es para el hilo como está.
+                && e.envios.is_empty()
                 && self.comp.traba(activo).is_none(),
         )
     }
@@ -303,7 +309,7 @@ impl App {
             );
             return;
         }
-        let directo = !a.files && a.undoes <= 1;
+        let directo = !a.files && a.last;
         self.comp.por_volver = Some(PorVolver {
             key,
             a,
@@ -328,11 +334,18 @@ impl App {
             return;
         };
         tx.focus(ESCRIBIR, false);
+        // Quedó de una vuelta que no se pudo: no va dos veces.
+        let e = self.comp.estado(Some(&key));
+        let ya_esta = !pedido.texto.is_empty() && fichas::entero(&e.texto) == pedido.texto;
+        let adjuntos = match ya_esta && !e.adjuntos.is_empty() {
+            true => Vec::new(),
+            false => pedido.adjuntos,
+        };
         let tarea = Tarea::Volver(Box::new(Volver {
             key: key.clone(),
             a,
             archivos,
-            adjuntos: pedido.adjuntos,
+            adjuntos,
             carpeta: self.comp.carpeta.clone().unwrap_or_default(),
         }));
         if !self.comp.averiguar(&key, tarea) {
@@ -340,18 +353,15 @@ impl App {
         }
         let e = self.comp.estado_mut(Some(&key));
         e.error = None;
-        let antes = (fichas::entero(&e.texto), e.responde.take());
-        let puesto = juntar(&antes.0, &pedido.texto);
-        fichas::poner(&mut e.texto, &puesto);
-        let fin = e.texto.text.len();
-        e.texto.set_caret(fin);
-        e.responde = pedido.responde.or(antes.1.clone());
+        if !ya_esta {
+            let puesto = juntar(&fichas::entero(&e.texto), &pedido.texto);
+            fichas::poner(&mut e.texto, &puesto);
+            let fin = e.texto.text.len();
+            e.texto.set_caret(fin);
+            e.responde = pedido.responde.or(e.responde.take());
+        }
         e.tapado = Some(id);
-        e.volviendo = Some(Volviendo {
-            antes,
-            puesto,
-            adjuntos: Vec::new(),
-        });
+        e.volviendo = true;
         self.comp.cambio();
         self.comp.guardar();
         self.vista.ends.set_at_end(&key.thread, true);
@@ -367,9 +377,6 @@ impl Compositor {
             adjuntos.iter().for_each(Adjunto::borrar_copia);
             return;
         };
-        if let Some(v) = &mut e.volviendo {
-            v.adjuntos = adjuntos.iter().map(|a| a.id.clone()).collect();
-        }
         match e.envios.iter_mut().find(|x| x.salida.is_some()) {
             Some(envio) => {
                 envio.con += adjuntos.len();
@@ -387,32 +394,18 @@ impl Compositor {
         let Some(e) = self.hilos.get_mut(key) else {
             return;
         };
-        let v = e.volviendo.take();
+        e.volviendo = false;
         if let Err(por) = como {
+            // El hilo se muestra otra vez. Lo escrito se queda: nunca se saca algo que podría no estar en
+            // otro lado, y lo que se mandó era para el hilo ya vuelto.
             e.error = Some(por.to_string());
             e.tapado = None;
-            // Lo que se mandó mientras tanto era para el hilo ya vuelto: no sale.
             let (esperan, salieron) = std::mem::take(&mut e.envios)
                 .into_iter()
                 .partition(|x: &Envio| x.salida.is_some());
             e.envios = salieron;
             for envio in Vec::into_iter(esperan).rev() {
                 e.devolver_envio(envio);
-            }
-            // El pedido sigue en el hilo: si no se lo tocó, el compositor queda como estaba. Sin
-            // respuesta no se sabe si volvió, y entonces se deja.
-            if let Some(v) = v.filter(|_| !matches!(por, Failure::Uncertain(_)))
-                && fichas::entero(&e.texto) == v.puesto
-            {
-                fichas::poner(&mut e.texto, &v.antes.0);
-                e.responde = v.antes.1;
-                e.adjuntos.retain(|a| {
-                    let suyo = v.adjuntos.contains(&a.id);
-                    if suyo {
-                        a.borrar_copia();
-                    }
-                    !suyo
-                });
             }
         }
         self.soltar(ahora);

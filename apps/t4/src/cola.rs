@@ -248,7 +248,7 @@ pub fn ver(s: &App, key: &ThreadKey, opera: bool, t: &Tema) -> Option<El> {
         .comp
         .a_la_vista(key, s.reloj)
         .map(|e| {
-            let volviendo = e.salida.is_some() && s.escrito().volviendo.is_some();
+            let volviendo = e.salida.is_some() && s.escrito().volviendo;
             saliendo(e, s.borrador().is_some(), volviendo, t)
         })
         .collect();

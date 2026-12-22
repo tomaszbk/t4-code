@@ -12,6 +12,7 @@ mod tunnel;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Mutex;
 use std::time::Duration;
 
 pub use read::asks as read_asks;
@@ -142,6 +143,9 @@ impl std::fmt::Debug for Remote {
             .finish_non_exhaustive()
     }
 }
+
+/// Eco no sabe anular un código solo si sigue siendo ese: entre mirar y anular nadie de acá crea otro.
+static INVITING: Mutex<()> = Mutex::new(());
 
 /// Lo que necesita la app de T3 de allá: dónde escucha, y un código para entrar.
 const T3: &str = r#"h=${T3CODE_HOME:-$HOME/.t3}
@@ -341,6 +345,7 @@ impl Eco {
     /// Un código para que otra se vincule con esta, en la misma red. Vence en cinco minutos.
     /// Reemplaza al anterior.
     pub fn invite(&self) -> Result<String, String> {
+        let _alone = INVITING.lock();
         self.tell("invite\tcancel")?;
         self.tell("invite\tlan")?;
         let status = self.tell("status")?;
@@ -350,6 +355,7 @@ impl Eco {
     /// Ese código deja de servir, si nadie creó otro después. A quien ya lo usó y espera respuesta,
     /// lo rechaza.
     pub fn cancel_invite(&self, code: &str) {
+        let _alone = INVITING.lock();
         let live = self.tell("status").ok().and_then(|s| field(&s, "invite"));
         if live.as_deref() == Some(code) {
             let _ = self.tell("invite\tcancel");
