@@ -802,6 +802,7 @@ pub fn poll<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
     changed |= diagram::poll(s, now, tx);
     changed |= session_chips::preview::poll(s, now, tx);
     changed |= images::poll(s, now, tx);
+    changed |= s.media_store().poll();
     changed |= poll_math(s);
     changed
 }

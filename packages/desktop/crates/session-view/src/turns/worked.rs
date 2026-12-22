@@ -132,6 +132,7 @@ fn hides(t: &Transcript, start: usize, run: &[RowSpec], woke: bool) -> Vec<bool>
     let mut hidden: Vec<bool> = Vec::with_capacity(run.len());
     for (i, r) in run.iter().enumerate() {
         let hides = match &r.content {
+            RowContent::TurnText { .. } if pinned_card(t, r) => false,
             RowContent::TurnText { .. } if Some(i) == reply => woke && said_at(t, r).is_some_and(short),
             RowContent::TurnText { .. } => !after(i),
             // A group's pictures go with it.
@@ -164,9 +165,16 @@ fn said_at<'a>(t: &'a Transcript, r: &RowSpec) -> Option<&'a ProseText> {
     }
 }
 
+/// T4: an inline HTML preview card stays visible outside "Worked for", without taking the reply's slot.
+fn pinned_card(t: &Transcript, r: &RowSpec) -> bool {
+    said_at(t, r).is_some_and(|s| s.prefix(32).starts_with("~~~~~~~~t4-host\nhtml:"))
+}
+
 /// The run's answer: its last words, or its last card when it said nothing.
 fn reply_at(t: &Transcript, run: &[RowSpec]) -> Option<usize> {
-    let words = |r: &RowSpec| said_at(t, r).map(|s| !s.prefix(8).starts_with("```ui"));
+    let words = |r: &RowSpec| {
+        said_at(t, r).filter(|s| !s.prefix(32).starts_with("~~~~~~~~t4-host\nhtml:")).map(|s| !s.prefix(8).starts_with("```ui"))
+    };
     let last = |plain: bool| run.iter().rposition(|r| words(r).is_some_and(|w| w || !plain));
     last(true).or_else(|| last(false))
 }
