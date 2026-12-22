@@ -77,7 +77,7 @@ impl<'a> View<'a> {
     }
 
     /// `resolveThreadListStatus`.
-    fn plain_status(&self) -> Status {
+    pub fn plain_status(&self) -> Status {
         if self.approvals() || self.ask == Some(Ask::Approval) {
             return Status::Approval;
         }

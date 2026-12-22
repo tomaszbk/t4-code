@@ -313,6 +313,13 @@ impl Navegador {
         );
     }
 
+    /// Un servidor que se sacó: sus pestañas quedan abiertas allá.
+    pub fn olvidar(&mut self, entorno: &str) {
+        self.entornos.remove(entorno);
+        self.pestanas.retain(|p| *p.hilo.environment != *entorno);
+        self.listas.retain(|k, _| *k.environment != *entorno);
+    }
+
     fn numero(&mut self) -> u64 {
         self.siguiente += 1;
         self.siguiente

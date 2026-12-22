@@ -383,6 +383,13 @@ impl Compositor {
         );
     }
 
+    /// Un servidor que se sacó, o que cambió de dirección. Lo que tenía sin mandar queda guardado.
+    pub fn olvidar(&mut self, entorno: &Arc<str>) {
+        self.equipos.remove(entorno);
+        self.menu = None;
+        self.version += 1;
+    }
+
     /// Los servidores con algo sin terminar, aunque no se mire ninguno de sus hilos.
     pub fn con_pendientes(&self) -> Vec<Arc<str>> {
         let con = self.hilos.iter().filter(|(_, e)| !e.envios.is_empty());

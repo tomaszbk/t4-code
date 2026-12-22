@@ -891,8 +891,8 @@ fn dibujar_fila(s: &App, n: usize) -> El {
 }
 
 /// Un botón de ícono de 28 por 28.
-pub fn boton(id: &'static str, dibujo: &'static Icon, dice: &'static str, t: &Tema) -> El {
-    el().key(id)
+pub fn boton(id: impl Into<String>, dibujo: &'static Icon, dice: &'static str, t: &Tema) -> El {
+    el().key(id.into())
         .role("button")
         .label(dice)
         .help(dice)
@@ -1056,6 +1056,24 @@ pub fn ver(s: &App, luces: f32) -> El {
                 }
             }))
     });
+    let abierta = s.devices.abierta;
+    let pie = row().w_full().h(48.0).px(8.0).center_y().child({
+        let b = row()
+            .key("abrir-devices")
+            .role("button")
+            .label("Devices")
+            .h(32.0)
+            .px(8.0)
+            .gap(8.0)
+            .radius(8.0)
+            .center_y()
+            .cursor(Cursor::Pointer)
+            .hover_fill(c.row_hover)
+            .on_press(move |s: &mut App, tx: &mut Tx| s.abrir_devices(!abierta, tx))
+            .child(icon(&i::EQUIPOS, 16.0).color(c.sidebar_icon))
+            .child(text("Devices").font(sm(400.0)).color(c.sidebar_foreground));
+        if abierta { b.fill(c.row_active) } else { b }
+    });
     let tirador = el()
         .key("ancho-barra")
         .role("separator")
@@ -1098,7 +1116,7 @@ pub fn ver(s: &App, luces: f32) -> El {
                         .child(lista),
                 )
                 .children(servidores)
-                .child(el().h(12.0)),
+                .child(pie),
         )
         .child(tirador)
 }

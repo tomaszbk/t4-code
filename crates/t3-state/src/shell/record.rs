@@ -77,6 +77,8 @@ pub struct Remote {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pending {
     pub kind: PendingKind,
+    #[serde(default)]
+    pub id: Option<String>,
     pub at: Option<i64>,
     /// Solo la persona puede contestarlo, nunca un agente que coordina.
     pub user_only: bool,
@@ -98,6 +100,9 @@ pub struct Task {
     /// Solo la persona puede terminarlo, por ejemplo entrar a un enlace.
     pub needs_user: bool,
     pub needs_user_at: Option<i64>,
+    /// Un monitor, salvo el que espera novedades de un PR.
+    #[serde(default)]
+    pub monitor: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -169,6 +174,10 @@ pub struct Shell {
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "present")]
     pub run_completed: Option<Option<i64>>,
     pub run_quiet: bool,
+    /// Lo paró la persona.
+    pub run_stopped: bool,
+    /// Contesta a un aviso de algo que corre de fondo.
+    pub run_wake: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub active_run: Option<Arc<str>>,
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "present")]
@@ -306,6 +315,10 @@ fn task(value: &Value) -> Task {
         holds: holds || value["awaited"] == true,
         needs_user: known && value["needsUserAction"] == true,
         needs_user_at: date(&value["needsUserActionAt"]).filter(|_| known),
+        monitor: value["kind"] == "monitor"
+            && !value["taskId"]
+                .as_str()
+                .is_some_and(|id| id.starts_with("pull-request-watch:")),
     }
 }
 
@@ -316,6 +329,7 @@ fn pending(value: &Value) -> Option<Pending> {
             "auth_refresh" => PendingKind::AuthRefresh,
             _ => PendingKind::Approval,
         },
+        id: text(&value["id"]),
         at: date(&value["createdAt"]),
         user_only: value["userOnly"] == true,
     })
@@ -402,6 +416,8 @@ impl Shell {
             "latestRunStartedAt" => self.run_started = date(value),
             "latestRunCompletedAt" => self.run_completed = Some(date(value)),
             "latestRunQuiet" => self.run_quiet = value == true,
+            "latestRunStopRequested" => self.run_stopped = value == true,
+            "latestRunBackgroundWake" => self.run_wake = value == true,
             "activeRunId" => self.active_run = id(),
             "activityRunStartedAt" => self.activity_started = Some(date(value)),
             "activityRunStatus" => self.activity = Some(value.as_str().map(Run::read)),

@@ -91,6 +91,12 @@ impl Almacen {
         escribir(&self.0.join("servers.json"), &todos)
     }
 
+    pub fn quitar_servidor(&self, id: &str) -> io::Result<()> {
+        let mut todos = self.servidores()?;
+        todos.retain(|s| s.id != id);
+        escribir(&self.0.join("servers.json"), &todos)
+    }
+
     pub fn interfaz(&self) -> Interfaz {
         leer(&self.0.join("interface.json")).unwrap_or_default()
     }
@@ -168,6 +174,8 @@ mod tests {
         .unwrap();
         let todos = a.servidores().unwrap();
         assert_eq!((todos.len(), todos[0].nombre.as_str()), (1, "Otro"));
+        a.quitar_servidor("otro").unwrap();
+        assert_eq!(a.servidores().unwrap().len(), 1);
         let modo = |p: PathBuf| fs::metadata(p).unwrap().permissions().mode() & 0o777;
         assert_eq!(modo(raiz.join("servers.json")), 0o600);
         assert_eq!(modo(raiz.clone()), 0o700);

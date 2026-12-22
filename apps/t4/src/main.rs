@@ -10,6 +10,8 @@
 
 mod almacen;
 mod app;
+mod avisos;
+mod avisos_ver;
 mod barra;
 mod borradores;
 mod chat;
@@ -17,6 +19,10 @@ mod cola;
 mod color;
 mod compositor;
 mod compositor_ver;
+mod devices;
+#[cfg(test)]
+mod devices_pruebas;
+mod devices_ver;
 mod formato;
 mod hilo;
 mod iconos;

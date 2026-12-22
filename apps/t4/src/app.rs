@@ -15,15 +15,17 @@ use t3_state::sidebar::{Connection, Sidebar, ThreadKey};
 use t3_state::{Link, Phase};
 
 use crate::almacen::{Almacen, Interfaz};
+use crate::avisos::Avisos;
 use crate::barra::{self, ANCHOS, Barra, Fila};
 use crate::compositor::{self, Compositor};
+use crate::devices::{self, Devices};
 use crate::hilo::Abierto;
 use crate::iconos;
 use crate::inventada;
 use crate::navegador::Navegador;
 use crate::panel::{self, Panel};
 use crate::tema::{Tema, tema};
-use t3_state::shells::{Server, Shells};
+use t3_state::shells::Shells;
 
 /// Los hilos que siguen al día aunque no se vean, para volver sin esperar.
 const VIVOS: usize = 4;
@@ -44,17 +46,21 @@ pub struct App {
     pub envolver: std::collections::HashMap<String, bool>,
     pub panel: Panel,
     pub nav: Navegador,
+    pub devices: Devices,
+    pub avisos: Avisos,
     /// Lo decide cada dibujo, siguiendo al sistema.
     oscuro: Cell<bool>,
     /// Segundos desde que arrancó, y la hora de ese momento.
     pub reloj: f64,
     base_ms: i64,
     tic: i64,
-    almacen: Option<Almacen>,
-    enlaces: HashMap<Arc<str>, Link>,
-    lista: Option<Shells>,
-    hay_lista: Arc<AtomicBool>,
-    avisar: Option<Waker>,
+    pub almacen: Option<Almacen>,
+    /// Los servidores de la app, en orden: id y nombre.
+    pub servidores: Vec<(Arc<str>, String)>,
+    pub enlaces: HashMap<Arc<str>, Link>,
+    pub lista: Option<Shells>,
+    pub hay_lista: Arc<AtomicBool>,
+    pub avisar: Option<Waker>,
     /// Por qué no se pudo leer la carpeta de datos.
     falla: Option<String>,
     /// Cuándo guardar cómo quedó la ventana.
@@ -83,6 +89,8 @@ impl App {
             envolver: Default::default(),
             panel: Panel::nuevo(None),
             nav: Navegador::nuevo(),
+            devices: Devices::default(),
+            avisos: Avisos::default(),
             oscuro: Cell::new(true),
             reloj: 0.0,
             base_ms: SystemTime::now()
@@ -90,6 +98,7 @@ impl App {
                 .map_or(0, |d| d.as_millis() as i64),
             tic: 0,
             almacen: None,
+            servidores: Vec::new(),
             enlaces: HashMap::new(),
             lista: None,
             hay_lista: Arc::default(),
@@ -111,30 +120,11 @@ impl App {
         );
         self.avisar = Some(avisar.clone());
         self.leer_panel(&almacen, avisar.clone());
-        let mut servidores = Vec::new();
         for s in almacen.servidores()? {
-            let link = Link::open(s.sesion())?;
-            let id: Arc<str> = s.id.as_str().into();
-            self.enlaces.insert(id.clone(), link.clone());
-            self.nav.vigilar(id.clone(), link.clone());
-            servidores.push(Server {
-                id,
-                name: s.nombre,
-                link,
-            });
+            self.enlazar(&s)?;
         }
-        if !servidores.is_empty() {
-            let hay = self.hay_lista.clone();
-            hay.store(true, Ordering::Relaxed);
-            self.lista = Some(Shells::open(
-                servidores,
-                Some(almacen.copias()),
-                move || {
-                    hay.store(true, Ordering::Relaxed);
-                    avisar();
-                },
-            )?);
-        }
+        self.almacen = Some(almacen.clone());
+        self.abrir_lista()?;
         self.comp.conectar(
             &almacen,
             self.avisar.clone().unwrap_or_else(|| Arc::new(|| {})),
@@ -144,7 +134,6 @@ impl App {
                 self.comp.reconectar(&entorno, l);
             }
         }
-        self.almacen = Some(almacen);
         if let Some((entorno, hilo)) = i.hilo {
             let key = ThreadKey {
                 environment: entorno.into(),
@@ -195,6 +184,9 @@ impl App {
     /// Abre un hilo de la barra. El primer cuadro ya muestra algo: lo que quedó en memoria, la
     /// copia del disco o el estado de carga.
     pub fn abrir(&mut self, key: &ThreadKey, tx: &mut Tx) {
+        if self.devices.abierta {
+            self.abrir_devices(false, tx);
+        }
         self.barra.cursor = Some(barra::clave(key));
         tx.focus(barra::LISTA, false);
         if self.activo.as_ref() != Some(key) {
@@ -315,7 +307,7 @@ impl App {
             (
                 &iconos::SERVIDOR,
                 "Connect a server",
-                "Create a pairing code in T3 Code, then run: t4 pair <url> <code>".into(),
+                "Create a pairing code in T3 Code and add it from Devices.".into(),
             )
         } else {
             (
@@ -459,6 +451,9 @@ pub fn setup(s: &mut App, avisar: Waker) {
         Some("light") => Some(false),
         _ => None,
     };
+    if !rune::is_headless() {
+        s.avisos.encender(avisar.clone());
+    }
     if hay("--demo") {
         s.barra.poner(Arc::new(inventada::variada(s.ahora_ms())));
         return;
@@ -487,7 +482,9 @@ pub fn poll(s: &mut App, ahora: f64, tx: &mut Tx) -> bool {
     if let Some(l) = &s.lista
         && (s.hay_lista.swap(false, Ordering::Relaxed) || vencio)
     {
+        let avisos = l.alerts(ms);
         cambio |= s.barra.poner(l.sidebar(ms));
+        s.mirar_avisos(avisos);
     }
     if s.mostrar_fila
         && let Some(k) = &s.activo
@@ -512,6 +509,8 @@ pub fn poll(s: &mut App, ahora: f64, tx: &mut Tx) -> bool {
     cambio |= compositor::poll(s, tx);
     cambio |= s.volver_a_su_lugar(llego, tx);
     cambio |= s.poner_al_dia_navegador(tx);
+    cambio |= s.poll_devices(tx);
+    cambio |= s.poll_avisos(tx);
     if let Some(alto) = s.alto_ventana.take() {
         cambio |= s.barra.poner_alto(alto);
     }
@@ -535,7 +534,10 @@ pub fn poll(s: &mut App, ahora: f64, tx: &mut Tx) -> bool {
 }
 
 pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if panel::atajo(s, ev, tx) {
+    if devices::tecla(s, ev, tx) {
+        return true;
+    }
+    if !s.devices.abierta && panel::atajo(s, ev, tx) {
         return true;
     }
     let en = tx.focused().map(|f| f.to_string());
@@ -564,7 +566,7 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         _ => {}
     }
-    if !buscando && s.atajo_de_compositor(ev, tx) {
+    if !buscando && !s.devices.abierta && s.atajo_de_compositor(ev, tx) {
         return true;
     }
     if buscando
@@ -588,12 +590,22 @@ pub fn ver(s: &App, cx: &mut Cx<App>) -> El {
     if !s.barra.oculta {
         l = l.child(barra::ver(s, luces));
     }
+    if s.devices.abierta {
+        l = l.child(crate::devices_ver::ver(s, luces));
+        return raiz(s, l, cx);
+    }
     let panel = panel::ver(s, cx, luces);
     // Con el panel entero el chat no se ve: no hace falta dibujarlo.
     if panel.is_none() || !s.panel.entero {
         l = l.child(crate::chat::ver(s, luces));
     }
     l = l.children(panel);
+    raiz(s, l, cx)
+}
+
+/// La ventana con lo que flota encima.
+fn raiz(s: &App, l: El, cx: &mut Cx<App>) -> El {
+    let t = s.tema();
     el().key("raiz")
         .w_full()
         .h_full()
@@ -601,4 +613,6 @@ pub fn ver(s: &App, cx: &mut Cx<App>) -> El {
         .children(panel::flotantes(s))
         .children(crate::compositor_ver::menus(s))
         .children(session_view::overlays(s, &t.pal, cx))
+        .children(crate::devices_ver::flotantes(s))
+        .children(crate::avisos_ver::ver(s))
 }

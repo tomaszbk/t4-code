@@ -25,6 +25,7 @@ use t3_wire::{Client, Error};
 use crate::backoff::resubscribe_delay;
 use crate::cache;
 use crate::link::{Link, LinkState};
+use crate::shell::alert::{Alerts, alerts};
 use crate::shell::list::{Memory, Preferences, Source, Wants, arrange};
 use crate::shell::record::Strings;
 use crate::shell::rules::Phase;
@@ -339,22 +340,7 @@ impl Shells {
         }
         let inner = &mut *inner;
         inner.dirty = false;
-        let connections: Vec<_> = inner.homes.iter().map(Home::connection).collect();
-        let sources: Vec<Source<'_>> = inner
-            .homes
-            .iter()
-            .zip(connections)
-            .map(|(home, (phase, connection))| Source {
-                id: &home.id,
-                name: &home.name,
-                phase,
-                connection,
-                state: &home.state,
-                config: &home.config,
-                pages: &home.pages,
-                missing: &home.missing,
-            })
-            .collect();
+        let sources = sources(&inner.homes);
         let limit = inner.settled_limit;
         let (sidebar, wants) = arrange(
             &sources,
@@ -370,6 +356,12 @@ impl Shells {
             inner.sidebar = Arc::new(sidebar);
         }
         inner.sidebar.clone()
+    }
+
+    /// Los hilos vistos ahora, para decidir si avisar de alguno.
+    pub fn alerts(&self, now_ms: i64) -> Vec<Alerts> {
+        let inner = self.shared.lock();
+        alerts(&sources(&inner.homes), now_ms)
     }
 
     /// Pide la próxima página de Settled. Si la anterior falló, la vuelve a pedir.
@@ -414,6 +406,23 @@ impl Drop for Shells {
             let _ = writer.join();
         }
     }
+}
+
+fn sources(homes: &[Home]) -> Vec<Source<'_>> {
+    let source = |home| {
+        let (phase, connection) = Home::connection(home);
+        Source {
+            id: &home.id,
+            name: &home.name,
+            phase,
+            connection,
+            state: &home.state,
+            config: &home.config,
+            pages: &home.pages,
+            missing: &home.missing,
+        }
+    };
+    homes.iter().map(source).collect()
 }
 
 /// Las filas sin cambios conservan su `Arc`, así que alcanza con comparar punteros.
