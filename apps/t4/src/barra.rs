@@ -12,6 +12,7 @@ use rune::{
 use t3_state::sidebar::{Connection, Row, Section, Sidebar, Status, ThreadKey};
 
 use crate::app::App;
+use crate::barra_acciones_ver::Extra;
 use crate::formato::{self, una_linea};
 use crate::iconos as i;
 use crate::tema::{Tema, chico, letra, sm};
@@ -516,6 +517,8 @@ struct Pinta<'a> {
     activa: bool,
     cursor: bool,
     entorno: &'a str,
+    /// Lo que agregan las acciones: el campo del nombre y los botones.
+    extra: Extra<'a>,
 }
 
 impl Pinta<'_> {
@@ -538,6 +541,9 @@ impl Pinta<'_> {
     }
 
     fn titulo(&self, r: &Row) -> El {
+        if let Some(campo) = self.extra.campo() {
+            return campo;
+        }
         let c = &self.t.c;
         let apagado = r.recede && !self.activa;
         let (peso, color) = if apagado {
@@ -545,12 +551,19 @@ impl Pinta<'_> {
         } else {
             (500.0, c.sidebar_foreground)
         };
-        text(una_linea(&r.title))
+        text(una_linea(self.extra.nombre(r)))
             .font(sm(peso))
             .color(color)
             .truncate()
             .shrink()
             .min_w(0.0)
+    }
+
+    /// El estado o la hora, o los botones que toman su lugar.
+    fn esquina(&self, r: &Row) -> El {
+        self.extra
+            .botones(r)
+            .unwrap_or_else(|| esquina(r, self.ahora, self.t))
     }
 
     /// La línea de abajo: servidor, rama, enlaces y proveedor.
@@ -595,7 +608,7 @@ impl Pinta<'_> {
                     .min_w(0.0),
             );
         if r.section == Section::Pinned {
-            arriba = arriba.child(icon(&i::FIJADO, 12.0).color(c.muted_foreground.alpha(0.65)));
+            arriba = arriba.child(self.extra.fijado(r));
         }
         let tarjeta = col()
             .w_full()
@@ -603,7 +616,7 @@ impl Pinta<'_> {
             .px(10.0)
             .py(8.0)
             .radius(6.0)
-            .child(arriba.child(spacer()).child(esquina(r, self.ahora, self.t)))
+            .child(arriba.child(spacer()).child(self.esquina(r)))
             .child(
                 row()
                     .w_full()
@@ -638,7 +651,7 @@ impl Pinta<'_> {
             .center_y()
             .child(insignia(&r.project, 16.0, self.t).dim(0.4))
             .child(
-                text(una_linea(&r.title))
+                text(una_linea(self.extra.nombre(r)))
                     .font(sm(400.0))
                     .color(color)
                     .truncate()
@@ -647,7 +660,8 @@ impl Pinta<'_> {
             )
             .child(spacer())
             .children(enlaces(r, self.t));
-        l = match r.snoozed_until.filter(|_| r.section == Section::Snoozed) {
+        let pausa = r.snoozed_until.filter(|_| r.section == Section::Snoozed);
+        l = match pausa.filter(|_| !self.extra.con_botones()) {
             Some(d) => l.child(
                 row()
                     .gap(4.0)
@@ -657,7 +671,7 @@ impl Pinta<'_> {
                         chico(formato::despierta(self.ahora, d), 400.0).color(c.info_foreground),
                     ),
             ),
-            None => l.child(esquina(r, self.ahora, self.t)),
+            None => l.child(self.esquina(r)),
         };
         self.fondo(l)
     }
@@ -703,7 +717,7 @@ impl Pinta<'_> {
                     .center_y()
                     .child(self.titulo(r))
                     .child(spacer())
-                    .child(esquina(r, self.ahora, self.t)),
+                    .child(self.esquina(r)),
             )
             .child(self.detalle(r));
         el().w_full()
@@ -722,7 +736,7 @@ impl Pinta<'_> {
             .center_y()
             .child(insignia(&r.project, 16.0, self.t))
             .child(
-                text(una_linea(&r.title))
+                text(una_linea(self.extra.nombre(r)))
                     .font(sm(400.0))
                     .color(c.sidebar_foreground)
                     .truncate()
@@ -730,7 +744,7 @@ impl Pinta<'_> {
                     .min_w(0.0),
             )
             .child(spacer())
-            .child(esquina(r, self.ahora, self.t));
+            .child(self.esquina(r));
         self.fondo(l)
     }
 }
@@ -750,7 +764,8 @@ fn dibujar_fila(s: &App, n: usize) -> El {
         Section::Snoozed => formato::despierta(ahora, r.snoozed_until.unwrap_or_default()),
         _ => estado(r, ahora, t).map_or_else(|| hora(r, ahora), |e| e.2),
     });
-    let version = (s.barra.version, activa, cursor, reloj, t.oscuro);
+    let extra = f.hilo().map(|r| s.acciones.version(&r.key));
+    let version = (s.barra.version, activa, cursor, reloj, t.oscuro, extra);
     memo(&clave, version, || {
         let caja = |e: El| el().w_full().h(f.alto()).px(8.0).child(e);
         match f {
@@ -869,6 +884,7 @@ fn dibujar_fila(s: &App, n: usize) -> El {
                     activa,
                     cursor,
                     entorno: s.barra.entorno(&r.key.environment),
+                    extra: Extra::de(s, f, r, t),
                 };
                 let cuerpo = match f {
                     Fila::Fina(_) => pinta.fina(r),
@@ -879,11 +895,11 @@ fn dibujar_fila(s: &App, n: usize) -> El {
                 let key = r.key.clone();
                 let dice = estado(r, ahora, t).map_or_else(|| hora(r, ahora), |e| e.2);
                 caja(
-                    cuerpo
+                    s.con_acciones(cuerpo, r)
                         .role("option")
                         .label(format!("{}, {}, {dice}", r.title, r.project))
                         .a11y_selected(activa)
-                        .on_press(move |s: &mut App, tx: &mut Tx| s.abrir(&key, tx)),
+                        .on_press(move |s: &mut App, tx: &mut Tx| s.tocar_fila(&key, tx)),
                 )
             }
         }
@@ -903,6 +919,41 @@ pub fn boton(id: impl Into<String>, dibujo: &'static Icon, dice: &'static str, t
         .cursor(Cursor::Pointer)
         .hover_fill(t.c.accent)
         .child(icon(dibujo, 16.0).color(t.c.sidebar_icon))
+}
+
+/// Dónde empieza el encabezado: después de los botones de la ventana, si están encima.
+pub fn orilla(luces: f32) -> f32 {
+    if luces > 0.0 { 90.0 } else { 10.0 }
+}
+
+/// `text-sm tracking-tight`.
+fn marca(peso: f32) -> rune::TextStyle {
+    sm(peso).tracking(-0.35)
+}
+
+/// Atrás o adelante entre los hilos abiertos.
+fn flecha(s: &App, atras: bool) -> El {
+    let t = s.tema();
+    let (id, dibujo, dice) = match atras {
+        true => ("hilo-atras", &i::ATRAS, "Go back"),
+        false => ("hilo-adelante", &i::ADELANTE, "Go forward"),
+    };
+    let b = el()
+        .key(id)
+        .role("button")
+        .label(dice)
+        .help(format!("{dice} ({})", if atras { "⌘[" } else { "⌘]" }))
+        .w(28.0)
+        .h(28.0)
+        .radius(8.0)
+        .center()
+        .child(icon(dibujo, 14.0).color(t.c.sidebar_icon));
+    if !s.historial.puede(atras) {
+        return b.disabled(true).dim(0.64);
+    }
+    b.cursor(Cursor::Pointer)
+        .hover_fill(t.c.accent)
+        .on_press(move |s: &mut App, tx: &mut Tx| s.recorrer(atras, tx))
 }
 
 /// El mismo botón, sin nada detrás todavía.
@@ -926,13 +977,25 @@ pub fn ver(s: &App, luces: f32) -> El {
     let arriba = row()
         .w_full()
         .h(52.0)
-        .pl(10.0 + luces)
+        .pl(orilla(luces))
+        .pr(12.0)
         .center_y()
         .window_drag()
         .child(
             boton("plegar-barra", &i::PLEGAR, "Hide sidebar", t)
                 .on_press(|s: &mut App, tx: &mut Tx| s.mostrar_barra(false, tx)),
-        );
+        )
+        .child(
+            row()
+                .ml(12.0)
+                .mr(4.0)
+                .gap(4.0)
+                .center_y()
+                .child(text("T4").font(marca(800.0)).color(c.foreground))
+                .child(text("Code").font(marca(500.0)).color(c.muted_foreground)),
+        )
+        .child(flecha(s, true))
+        .child(flecha(s, false));
     let vacia = b.buscar.text.is_empty();
     let buscar = row()
         .w_full()
@@ -1061,23 +1124,30 @@ pub fn ver(s: &App, luces: f32) -> El {
             }))
     });
     let abierta = s.devices.abierta;
-    let pie = row().key("pie").w_full().h(48.0).px(8.0).center_y().child({
-        let b = row()
-            .key("abrir-devices")
-            .role("button")
-            .label("Devices")
-            .h(32.0)
-            .px(8.0)
-            .gap(8.0)
-            .radius(8.0)
-            .center_y()
-            .cursor(Cursor::Pointer)
-            .hover_fill(c.row_hover)
-            .on_press(move |s: &mut App, tx: &mut Tx| s.abrir_devices(!abierta, tx))
-            .child(icon(&i::EQUIPOS, 16.0).color(c.sidebar_icon))
-            .child(text("Devices").font(sm(400.0)).color(c.sidebar_foreground));
-        if abierta { b.fill(c.row_active) } else { b }
-    });
+    let pie = row()
+        .key("pie")
+        .w_full()
+        .h(48.0)
+        .px(8.0)
+        .center_y()
+        .child({
+            let b = row()
+                .key("abrir-devices")
+                .role("button")
+                .label("Devices")
+                .h(32.0)
+                .px(8.0)
+                .gap(8.0)
+                .radius(8.0)
+                .center_y()
+                .cursor(Cursor::Pointer)
+                .hover_fill(c.row_hover)
+                .on_press(move |s: &mut App, tx: &mut Tx| s.abrir_devices(!abierta, tx))
+                .child(icon(&i::EQUIPOS, 16.0).color(c.sidebar_icon))
+                .child(text("Devices").font(sm(400.0)).color(c.sidebar_foreground));
+            if abierta { b.fill(c.row_active) } else { b }
+        })
+        .children(crate::barra_acciones_ver::deshacer(s, t));
     let tirador = el()
         .key("ancho-barra")
         .role("separator")

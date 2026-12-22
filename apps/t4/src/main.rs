@@ -1,6 +1,6 @@
 //! T4: la interfaz de T3 Code como aplicación nativa.
 //!
-//!   t4 --window                    abre la ventana
+//!   t4 --window                    abre la ventana; T4.app la abre sin pedirlo
 //!   t4 pair <url> <código>         empareja un servidor; con `-` el código se lee de la entrada
 //!
 //! Sin ventana (compilación debug), de Rune: `--snap F.png`, `--tree F.json`, `--size 1280x820`,
@@ -15,6 +15,11 @@ mod app;
 mod avisos;
 mod avisos_ver;
 mod barra;
+mod barra_acciones;
+#[cfg(test)]
+mod barra_acciones_pruebas;
+mod barra_acciones_ver;
+mod barra_acciones_visita;
 mod borradores;
 mod chat;
 mod cola;
@@ -27,6 +32,7 @@ mod devices_pruebas;
 mod devices_ver;
 mod formato;
 mod hilo;
+mod historial;
 mod iconos;
 mod inventada;
 mod medir;
@@ -112,6 +118,15 @@ fn emparejar(url: &str, codigo: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Se abrió `T4.app` desde el Finder o el Dock, que no pasan opciones.
+fn es_la_app(args: &[String]) -> bool {
+    args.is_empty()
+        && std::env::current_exe().is_ok_and(|e| {
+            e.parent()
+                .is_some_and(|d| d.ends_with("T4.app/Contents/MacOS"))
+        })
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let hay = |f: &str| args.iter().any(|a| a == f);
@@ -128,7 +143,7 @@ fn main() -> ExitCode {
             let captura = ["--snap", "--tree", "--script"].iter().any(|f| hay(f));
             if captura && !cfg!(debug_assertions) {
                 Err("--snap, --tree and --script need a debug build".into())
-            } else if captura == hay("--window") {
+            } else if captura == (hay("--window") || es_la_app(&args)) {
                 Err(
                     "usage: t4 --window | t4 pair <url> <code> | t4 --snap FILE.png (debug build)"
                         .into(),
@@ -151,7 +166,8 @@ fn main() -> ExitCode {
 fn abrir() {
     let chrome = rune::Chrome {
         full_size_content: true,
-        traffic_lights: Some((16.0, 26.0)),
+        // Miden 14: así quedan en el medio de los 52 del encabezado, como en T3.
+        traffic_lights: Some((16.0, 19.0)),
         drag_regions: true,
     };
     preparar(spec()).chrome(chrome).run();

@@ -187,7 +187,7 @@ impl<'a> View<'a> {
     }
 
     /// `threadWokeAt`: cuándo volvió de la pausa, si volvió.
-    fn woke_at(&self, now: i64) -> Option<i64> {
+    pub fn woke_at(&self, now: i64) -> Option<i64> {
         let until = self.shell.snoozed_until?;
         if !self.raised_hand() {
             return (until <= now).then_some(until);

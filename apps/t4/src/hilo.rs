@@ -12,10 +12,9 @@ use std::time::{Duration, Instant};
 use opencode_kit::model::{Attachment, set_user_files};
 use rune::Waker;
 use serde_json::{Value, json};
-use session_view::turn_diff::{State, TurnDiffFile};
 use t3_state::sidebar::ThreadKey;
 use t3_state::{Link, LinkState, Live, Options, Phase, Projection, Thread};
-use t3_transcript::{Adjunto, Archivo, Hilo, NADA};
+use t3_transcript::{Adjunto, Hilo, NADA};
 
 use t3_state::cache::{load_thread, save_thread};
 
@@ -32,21 +31,12 @@ struct Novedad {
 enum Tarea {
     Vieja,
     Item(String),
-    Diff {
-        pedido: String,
-        hasta: u64,
-        archivos: Vec<Archivo>,
-    },
     Imagen(Adjunto),
 }
 
 enum Respuesta {
     Vieja(bool),
     Item(String, bool),
-    Diff {
-        pedido: String,
-        archivos: Option<Box<[TurnDiffFile]>>,
-    },
     Imagen(Adjunto, Arc<[u8]>),
 }
 
@@ -73,12 +63,6 @@ impl Buzon {
     }
 }
 
-/// Las cuentas de un turno al instante; las líneas, cuando llegan.
-struct Cambio {
-    checkpoint: String,
-    archivos: Option<Box<[TurnDiffFile]>>,
-}
-
 pub struct Abierto {
     pub key: ThreadKey,
     pub hilo: Option<Hilo>,
@@ -93,8 +77,6 @@ pub struct Abierto {
     abierto: Instant,
     buzon: Arc<Buzon>,
     tareas: Sender<Tarea>,
-    cambios: HashMap<String, Cambio>,
-    version_cambios: u64,
     /// Lo ya pedido. `RefCell` porque se pide mientras se dibuja.
     pedidos: RefCell<HashSet<String>>,
     fallidos: HashSet<String>,
@@ -180,8 +162,6 @@ impl Abierto {
                 seguir: sync_channel(1).0,
             }),
             tareas: channel().0,
-            cambios: HashMap::new(),
-            version_cambios: 0,
             pedidos: RefCell::default(),
             fallidos: HashSet::new(),
             respuestas: 0,
@@ -210,11 +190,6 @@ impl Abierto {
                 // Lo que falló no se pide de nuevo solo: hay que reabrir el hilo.
                 Respuesta::Item(id, false) => _ = self.fallidos.insert(id),
                 Respuesta::Item(id, true) => _ = self.pedidos.get_mut().remove(&id),
-                Respuesta::Diff { pedido, archivos } => {
-                    if let Some(c) = self.cambios.get_mut(&pedido) {
-                        c.archivos = archivos;
-                    }
-                }
                 Respuesta::Imagen(a, bytes) => self.poner_imagen(&a, bytes),
             }
         }
@@ -260,7 +235,6 @@ impl Abierto {
                 .unwrap_or_default()
                 .to_owned();
             self.proyeccion = Some(p);
-            self.anotar_cambios();
             // Que se vuelvan a revisar las filas abiertas.
             self.abiertas = 0;
         }
@@ -274,64 +248,9 @@ impl Abierto {
                 )
     }
 
-    /// Prepara las cuentas de cada turno que cambió archivos.
-    fn anotar_cambios(&mut self) {
-        let Some(h) = &self.hilo else { return };
-        let (version, archivos) = h.todos_los_archivos();
-        if version == std::mem::replace(&mut self.version_cambios, version) {
-            return;
-        }
-        for (pedido, lista) in archivos {
-            let checkpoint = h.checkpoint(pedido).unwrap_or_default();
-            if self
-                .cambios
-                .get(pedido)
-                .is_none_or(|c| c.checkpoint != checkpoint)
-            {
-                self.pedidos.get_mut().remove(&format!("diff:{pedido}"));
-                let cambio = Cambio {
-                    checkpoint: checkpoint.to_owned(),
-                    archivos: Some(en_diff(lista, "")),
-                };
-                self.cambios.insert(pedido.clone(), cambio);
-            }
-        }
-    }
-
     fn pedir_una_vez(&self, clave: &str, tarea: impl FnOnce() -> Tarea) {
         if self.pedidos.borrow_mut().insert(clave.to_owned()) {
             let _ = self.tareas.send(tarea());
-        }
-    }
-
-    /// Los archivos del turno que empezó con `pedido`. La primera vez pide las líneas.
-    pub fn diff(&self, pedido: &str) -> State<'_> {
-        let Some(c) = self.cambios.get(pedido) else {
-            return State::Failed;
-        };
-        let hasta = self
-            .proyeccion
-            .iter()
-            .flat_map(|p| &p.checkpoints)
-            .find(|k| k["id"] == c.checkpoint.as_str())
-            .and_then(|k| k["ordinalWithinScope"].as_u64());
-        if let (Some(hasta), Some(h)) = (hasta, &self.hilo) {
-            self.pedir_una_vez(&format!("diff:{pedido}"), || Tarea::Diff {
-                pedido: pedido.to_owned(),
-                hasta,
-                archivos: h.archivos(pedido).to_vec(),
-            });
-        }
-        match &c.archivos {
-            Some(a) => State::Ready(a),
-            None => State::Failed,
-        }
-    }
-
-    pub fn repetir_diff(&mut self, pedido: &str) {
-        self.pedidos.get_mut().remove(&format!("diff:{pedido}"));
-        if let (Some(c), Some(h)) = (self.cambios.get_mut(pedido), &self.hilo) {
-            c.archivos = Some(en_diff(h.archivos(pedido), ""));
         }
     }
 
@@ -541,20 +460,6 @@ fn atender(link: &Link, hilo: &str, buzon: &Buzon, cola: &Mutex<Receiver<Tarea>>
                 }
                 Respuesta::Item(id, hay)
             }
-            Tarea::Diff {
-                pedido,
-                hasta,
-                archivos,
-            } => {
-                let r = pedir(
-                    "orchestration.getTurnDiff",
-                    &json!({"threadId": hilo, "fromTurnCount": hasta.saturating_sub(1), "toTurnCount": hasta}),
-                );
-                Respuesta::Diff {
-                    pedido,
-                    archivos: r.and_then(|r| Some(en_diff(&archivos, r["diff"].as_str()?))),
-                }
-            }
             Tarea::Imagen(a) => {
                 let r = pedir(
                     "assets.createUrl",
@@ -596,68 +501,4 @@ fn bajar(sesion: &t3_wire::Session, camino: &str) -> Option<Arc<[u8]>> {
         .read_to_end(&mut bytes)
         .ok()?;
     Some(bytes.into())
-}
-
-/// Los archivos de un turno, cada uno con su pedazo del patch de git.
-fn en_diff(archivos: &[Archivo], patch: &str) -> Box<[TurnDiffFile]> {
-    let partes = partir(patch);
-    let lista: Vec<_> = archivos
-        .iter()
-        .map(|a| {
-            json!({
-                "file": a.ruta, "status": a.estado,
-                "patch": partes.get(a.ruta.as_str()).copied().unwrap_or_default(),
-                "additions": a.sumadas, "deletions": a.quitadas,
-            })
-        })
-        .collect();
-    TurnDiffFile::parse_json_bytes(&serde_json::to_vec(&lista).unwrap_or_default())
-        .unwrap_or_default()
-}
-
-/// Un patch de git, por archivo.
-fn partir(patch: &str) -> HashMap<&str, &str> {
-    let mut inicios: Vec<usize> = patch.match_indices("diff --git ").map(|(i, _)| i).collect();
-    inicios.retain(|i| *i == 0 || patch.as_bytes()[i - 1] == b'\n');
-    inicios.push(patch.len());
-    inicios
-        .windows(2)
-        .filter_map(|w| {
-            let parte = &patch[w[0]..w[1]];
-            let cabecera = parte.split("\n@@").next()?;
-            let linea = |p: &str| cabecera.lines().find_map(|l| l.strip_prefix(p));
-            let nombre = linea("+++ b/")
-                .or(linea("--- a/"))
-                .or(linea("rename to "))
-                .or_else(|| cabecera.lines().next()?.rsplit_once(" b/").map(|x| x.1))?;
-            // git pone una tabulación atrás de los nombres con espacios.
-            Some((nombre.trim_end_matches('\t'), parte))
-        })
-        .collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn cada_archivo_con_su_parte() {
-        let patch = "diff --git a/uno.txt b/uno.txt\n--- a/uno.txt\n+++ b/uno.txt\n@@ -1 +1 @@\n-diff --git a/x b/x\n+b\n\
-                     diff --git a/con espacio.txt b/con espacio.txt\ndeleted file mode 100644\n--- a/con espacio.txt\t\n+++ /dev/null\n@@ -1 +0,0 @@\n-a\n\
-                     diff --git a/vacio b/vacio\nnew file mode 100644\nindex 0000000..e69de29\n";
-        let p = partir(patch);
-        assert_eq!(p.len(), 3);
-        assert!(p["uno.txt"].ends_with("+b\n"));
-        assert!(p["con espacio.txt"].contains("deleted file"));
-        assert!(p.contains_key("vacio"));
-        assert!(partir("").is_empty());
-        let archivos = [Archivo {
-            ruta: "uno.txt".into(),
-            estado: "modified",
-            sumadas: 1,
-            quitadas: 1,
-        }];
-        assert!(en_diff(&archivos, patch)[0].patch().is_some());
-        assert_eq!(en_diff(&archivos, "").len(), 1);
-    }
 }

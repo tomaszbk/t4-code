@@ -25,6 +25,7 @@ use t3_wire::{Client, Error};
 use crate::backoff::resubscribe_delay;
 use crate::cache;
 use crate::link::{Link, LinkState};
+use crate::shell::act::seen;
 use crate::shell::alert::{Alerts, alerts};
 use crate::shell::family::{self, Asking};
 use crate::shell::list::{Memory, Preferences, Source, Wants, arrange};
@@ -33,7 +34,7 @@ use crate::shell::rules::Phase;
 use crate::shell::settled::{self, Load, Page, Pages};
 use crate::shell::state::{Config, Identity, Next, SUBSCRIBE, SYNC_TIMEOUT, State};
 use crate::shell::time;
-use crate::sidebar::{Connection, Sidebar, ThreadKey};
+use crate::sidebar::{Connection, Seen, Sidebar, ThreadKey};
 use crate::thread::Request;
 
 const CONFIG: &str = "subscribeServerConfig";
@@ -363,6 +364,12 @@ impl Shells {
     pub fn alerts(&self, now_ms: i64) -> Vec<Alerts> {
         let inner = self.shared.lock();
         alerts(&sources(&inner.homes), now_ms)
+    }
+
+    /// Hasta dónde se vio un hilo. `None`: no está, o lo que hay es viejo.
+    pub fn seen(&self, thread: &ThreadKey, now_ms: i64) -> Option<Seen> {
+        let inner = self.shared.lock();
+        seen(&sources(&inner.homes), thread, now_ms)
     }
 
     /// Los subagentes de un hilo que esperan algo de la persona.

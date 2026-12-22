@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use t3_state::sidebar::{
-    Connection, Environment, Link, Row, Section, Shelf, Sidebar, Status, ThreadKey,
+    Can, Connection, Environment, Link, Row, Section, Shelf, Sidebar, Status, ThreadKey,
 };
 
 const MIN: i64 = 60_000;
@@ -29,6 +29,12 @@ fn fila(entorno: &str, n: usize, titulo: &str, seccion: Section, ahora: i64) -> 
         at: Some(ahora - n as i64 * 7 * MIN),
         working_since: None,
         snoozed_until: None,
+        pinned: seccion == Section::Pinned,
+        can: Can {
+            snooze: true,
+            archive: true,
+            unread: true,
+        },
         group: None,
         group_name: None,
         pull_requests: Vec::new(),

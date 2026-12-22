@@ -53,6 +53,25 @@ pub struct Link {
     pub state: String,
 }
 
+/// Las acciones que dependen de cómo está el hilo. Las demás se ofrecen siempre.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Can {
+    pub snooze: bool,
+    pub archive: bool,
+    /// Hay un turno terminado que volver a mostrar como nuevo.
+    pub unread: bool,
+}
+
+/// Hasta dónde se vio un hilo y qué pasó después, en milisegundos desde 1970.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Seen {
+    pub updated: i64,
+    pub visited: Option<i64>,
+    pub completed: Option<i64>,
+    /// Cuándo volvió de una pausa.
+    pub woke: Option<i64>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Row {
     pub key: ThreadKey,
@@ -77,6 +96,9 @@ pub struct Row {
     /// Desde cuándo trabaja, o desde cuándo espera si el estado es `Waiting`.
     pub working_since: Option<i64>,
     pub snoozed_until: Option<i64>,
+    /// Fijado, aunque esté pausado o cerrado y se muestre en otra sección.
+    pub pinned: bool,
+    pub can: Can,
     pub group: Option<Arc<str>>,
     pub group_name: Option<String>,
     pub pull_requests: Vec<Link>,

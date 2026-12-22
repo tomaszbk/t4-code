@@ -21,9 +21,9 @@ use crate::tema::{Tema, chico, letra, sm};
 
 /// `max-w-4xl`, el ancho de lectura de los ajustes de T3.
 const ANCHO: f32 = 896.0;
-const DIALOGO: f32 = 448.0;
+pub const DIALOGO: f32 = 448.0;
 
-fn boton_texto(
+pub fn boton_texto(
     clave: impl Into<String>,
     dice: &'static str,
     lleno: bool,
@@ -217,7 +217,11 @@ pub fn ver(s: &App, luces: f32) -> El {
         .key("devices-encabezado")
         .w_full()
         .h(52.0)
-        .pl(if oculta { 10.0 + luces } else { 20.0 })
+        .pl(if oculta {
+            crate::barra::orilla(luces)
+        } else {
+            20.0
+        })
         .pr(12.0)
         .gap(6.0)
         .center_y()
@@ -331,7 +335,7 @@ pub fn ver(s: &App, luces: f32) -> El {
         )
 }
 
-fn falla(dice: &str, t: &Tema) -> El {
+pub fn falla(dice: &str, t: &Tema) -> El {
     row()
         .key("devices-falla")
         .role("alert")
@@ -358,43 +362,47 @@ fn falla(dice: &str, t: &Tema) -> El {
 }
 
 /// Clave, texto, si es la elegida y qué hace.
-type Opcion = (&'static str, &'static str, bool, fn(&mut App, &mut Tx));
+pub type Opcion = (&'static str, &'static str, bool, fn(&mut App, &mut Tx));
 
-/// Dos opciones en una tira: la elegida, resaltada.
-fn tira(opciones: [Opcion; 2], t: &Tema) -> El {
+/// Unas pocas opciones en una tira de este ancho: la elegida, resaltada.
+pub fn tira<const N: usize>(opciones: [Opcion; N], ancho: f32, t: &Tema) -> El {
     let c = &t.c;
+    let n = N as f32;
     row()
         .w_full()
         .role("radiogroup")
         .padding(2.0)
         .gap(2.0)
         .radius(8.0)
-        .fill(c.muted)
+        .fill(c.input.alpha(c.input.a * 0.4))
         .children(opciones.into_iter().map(|(clave, dice, elegida, f)| {
             let b = row()
                 .key(clave)
                 .role("radio")
                 .label(dice)
                 .checked(elegida)
-                .h(28.0)
-                // Mitades iguales, sin contar el relleno ni el borde.
-                .w((DIALOGO - 42.0 - 6.0) / 2.0)
+                .h(24.0)
+                // Partes iguales, sin contar el relleno ni lo que las separa.
+                .w((ancho - 4.0 - 2.0 * (n - 1.0)) / n)
                 .radius(6.0)
                 .center()
                 .cursor(Cursor::Pointer)
                 .on_press(f);
             let letras = text(dice).font(sm(500.0));
             if elegida {
-                b.fill(c.background)
-                    .border(1.0, c.border)
-                    .child(letras.color(c.foreground))
+                b.fill(if t.oscuro {
+                    c.input.alpha(c.input.a * 0.72)
+                } else {
+                    c.background
+                })
+                .child(letras.color(c.foreground))
             } else {
                 b.child(letras.color(c.muted_foreground))
             }
         }))
 }
 
-fn rotulo(dice: &'static str, t: &Tema) -> El {
+pub fn rotulo(dice: &'static str, t: &Tema) -> El {
     chico(dice, 500.0).color(t.c.foreground)
 }
 
@@ -406,6 +414,14 @@ fn explica(dice: impl Into<String>, t: &Tema) -> El {
 }
 
 fn marco(campo: El, t: &Tema) -> El {
+    caja_de_campo(
+        campo.on_submit(|s: &mut App, _: &mut Tx| s.seguir_dialogo()),
+        t,
+    )
+}
+
+/// El borde de un campo de una línea.
+pub fn caja_de_campo(campo: El, t: &Tema) -> El {
     row()
         .w_full()
         .h(32.0)
@@ -420,8 +436,7 @@ fn marco(campo: El, t: &Tema) -> El {
                 .no_focus_ring()
                 .grow(1.0)
                 .shrink()
-                .min_w(0.0)
-                .on_submit(|s: &mut App, _: &mut Tx| s.seguir_dialogo()),
+                .min_w(0.0),
         )
 }
 
@@ -515,6 +530,7 @@ fn para(d: &Dialogo, aca: &str, t: &Tema) -> El {
                 ("para-app", una, es_app, cambiar(Para::App)),
                 ("para-agentes", otra, !es_app, cambiar(Para::Agentes)),
             ],
+            DIALOGO - 40.0,
             t,
         ))
         .child(explica(dice, t))
@@ -735,6 +751,7 @@ pub fn flotantes(s: &App) -> Vec<El> {
                     s.cambiar_modo(Modo::Crear, tx)
                 }),
             ],
+            DIALOGO - 40.0,
             t,
         ));
         match (&d.codigo, d.modo) {
