@@ -1,0 +1,297 @@
+//! Lo que se hace desde un mensaje ya mandado: contestar una respuesta, bifurcar el hilo, y volver a un
+//! pedido para editarlo. También `/fork` y `/clear`. Se dibuja en `acciones_ver.rs`.
+//!
+//! Comportamiento de T3 Code (MIT): `apps/web/src/components/ChatView.tsx` y
+//! `apps/web/src/components/chat/{TimelineAssistantRows,TimelineUserMessageRow,ChatComposer,
+//! ChatOverlayHosts,ComposerFreshSession}.tsx`.
+
+use rune::Tx;
+use serde_json::Value;
+use t3_actions::attachments::{Attachment, MAX_ATTACHMENTS};
+use t3_actions::fork::fork_point;
+use t3_actions::link::prompt_link;
+use t3_actions::{Failure, ForkPoint, Reply};
+use t3_state::projection::VisibleItem;
+use t3_state::sidebar::ThreadKey;
+
+use crate::adjuntos::Adjunto;
+use crate::app::App;
+use crate::compositor::{Compositor, ESCRIBIR, Estado, PorVolver, Traba, juntar};
+use crate::fichas;
+use crate::obrero::{Pedido, Que, Tarea, Volver};
+
+impl Estado {
+    /// Nada más que texto: `/fork` no se lleva lo demás.
+    pub fn solo_texto(&self) -> bool {
+        self.adjuntos.is_empty() && self.responde.is_none()
+    }
+}
+
+impl App {
+    /// Un ítem de un hilo abierto. Los que se usan están cerca del final.
+    fn item(&self, sesion: &str, id: &str) -> Option<&VisibleItem> {
+        let p = self.de_sesion(sesion)?.proyeccion.as_ref()?;
+        let mut todos = p.visible_turn_items.iter().rev();
+        todos.find(|v| v.item["id"] == id)
+    }
+
+    /// No hay nada a medio contestar que ocupe el lugar del compositor.
+    fn libre(&self) -> bool {
+        self.pregunta().is_none() && self.aprobacion_abierta().is_none()
+    }
+
+    // ---- contestar ----
+
+    /// El próximo mensaje contesta a esa respuesta.
+    pub fn responder(&mut self, id: &str, tx: &mut Tx) {
+        let Some(key) = self.clave_activa() else {
+            return;
+        };
+        let cita = self
+            .item(&key.thread, id)
+            .and_then(|v| Reply::opening(&key.environment, &v.source_thread_id, &v.item));
+        let puede = self.pregunta().is_none()
+            && self.escrito().edicion.is_none()
+            && self.comp.traba(&key) != Some(Traba::SoloLectura);
+        let e = self.escrito_mut();
+        let Some(cita) = cita.filter(|_| puede) else {
+            e.error = Some(
+                "The composer is not ready. Try replying after the connection or pending input is \
+                 resolved."
+                    .into(),
+            );
+            return;
+        };
+        e.error = None;
+        e.responde = Some(cita);
+        self.comp.cambio();
+        self.comp.guardar();
+        tx.focus(ESCRIBIR, false);
+    }
+
+    pub fn dejar_de_responder(&mut self) {
+        self.escrito_mut().responde = None;
+        self.comp.cambio();
+        self.comp.guardar();
+    }
+
+    // ---- empezar de cero ----
+
+    pub fn puede_de_cero(&self) -> bool {
+        let empezo = self
+            .abierto()
+            .and_then(|a| a.proyeccion.as_ref())
+            .is_some_and(|p| !p.messages.is_empty());
+        let sabe = self
+            .activo
+            .as_ref()
+            .and_then(|k| self.comp.config(&k.environment))
+            .is_some_and(|c| c.has("freshContext"));
+        empezo && sabe && self.libre() && self.escrito().edicion.is_none()
+    }
+
+    pub fn poner_de_cero(&mut self, si: bool) {
+        self.escrito_mut().de_cero = si;
+        self.comp.cambio();
+    }
+
+    // ---- bifurcar ----
+
+    pub fn puede_bifurcar(&self) -> bool {
+        let e = self.escrito();
+        self.comp.datos.bifurca.is_some()
+            && self.libre()
+            && e.edicion.is_none()
+            && e.nuevo.is_none()
+            && !e.bifurcando
+    }
+
+    /// Desde dónde se bifurca una respuesta, y si ahora se puede.
+    pub fn se_bifurca(&self, sesion: &str, id: &str) -> Option<(ForkPoint, bool)> {
+        let p = self.de_sesion(sesion)?.proyeccion.as_ref()?;
+        let de = fork_point(p, id)?;
+        let activo = self.activo.as_ref().filter(|k| &*k.thread == sesion)?;
+        Some((de, !self.comp.estado(Some(activo)).bifurcando))
+    }
+
+    /// Cambia cuando cambian los botones de una respuesta.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "falta el gancho en session-view")
+    )]
+    pub fn version_de_respuesta(&self, sesion: &str, id: &str) -> u64 {
+        self.se_bifurca(sesion, id)
+            .map_or(0, |(_, si)| 1 + u64::from(si))
+    }
+
+    pub fn bifurcar_la_ultima(&mut self) {
+        if let Some(de) = self.comp.datos.bifurca.clone() {
+            self.bifurcar(de);
+        }
+    }
+
+    /// Otro hilo con lo hablado hasta ahí. Se abre cuando el servidor lo tiene.
+    pub fn bifurcar(&mut self, de: ForkPoint) {
+        let Some(key) = self.se_puede() else { return };
+        if std::mem::replace(&mut self.escrito_mut().bifurcando, true) {
+            return;
+        }
+        let nuevo = t3_wire::new_id();
+        let que = Que::Bifurcar(ThreadKey {
+            environment: key.environment.clone(),
+            thread: nuevo.as_str().into(),
+        });
+        let titulo = self.titulo(&key).unwrap_or_else(|| "New thread".into());
+        self.comp.cambio();
+        self.comp
+            .pedir(&key, que, move |s| s.fork(&de, &nuevo, &titulo));
+    }
+
+    /// `/fork` y `/clear` escritos enteros y mandados: no van al agente. Dice si era uno.
+    pub fn comando_propio(&mut self, key: &ThreadKey, texto: &str, tx: &mut Tx) -> bool {
+        if !self.escrito().solo_texto() {
+            return false;
+        }
+        let es = |cual: &str| texto.eq_ignore_ascii_case(cual);
+        if es("/fork") && self.puede_bifurcar() {
+            self.escrito_mut().texto.clear();
+            self.bifurcar_la_ultima();
+        } else if es("/clear") && self.puede_de_cero() {
+            self.escrito_mut().texto.clear();
+            self.poner_de_cero(true);
+        } else {
+            return false;
+        }
+        debug_assert_eq!(self.activo.as_ref(), Some(key));
+        self.escribio();
+        self.poner_menciones(true, tx);
+        true
+    }
+
+    // ---- volver a un pedido ----
+
+    /// Lo que decía: el mensaje entero está aparte de su fila.
+    fn pedido(&self, sesion: &str, id: &str) -> Option<Pedido> {
+        let item = &self.item(sesion, id)?.item;
+        let p = self.de_sesion(sesion)?.proyeccion.as_ref()?;
+        let suyo = |m: &&std::sync::Arc<Value>| m["id"] == item["messageId"];
+        let m = p.messages.iter().find(suyo).unwrap_or(item);
+        let (responde, texto) = Reply::split(m["text"].as_str()?, &m["context"]);
+        Some(Pedido {
+            texto: texto.to_owned(),
+            responde,
+            adjuntos: Attachment::all(&m["attachments"]),
+        })
+    }
+
+    /// Editar se ofrece solo donde se puede, y se apaga mientras trabaja.
+    pub fn se_edita(&self, sesion: &str, id: &str) -> Option<bool> {
+        self.comp.datos.volver.get(id)?;
+        let quieto = self.comp.datos.turno.active.is_none();
+        let e = self.escrito();
+        let activo = self.activo.as_ref()?;
+        Some(
+            &*activo.thread == sesion
+                && quieto
+                && !e.volviendo
+                && self.comp.traba(activo).is_none(),
+        )
+    }
+
+    /// Cambia cuando cambian los botones de un pedido.
+    pub fn version_de_pedido(&self, sesion: &str, id: &str) -> u64 {
+        let copiado = session_view::copied::is_copied(self, &clave_de_enlace(id));
+        let edita = self.se_edita(sesion, id).map_or(0, |si| 1 + u64::from(si));
+        edita * 2 + u64::from(copiado)
+    }
+
+    pub fn enlace_de(&self, sesion: &str, id: &str) -> Option<String> {
+        prompt_link(&self.pedido(sesion, id)?.texto)
+    }
+
+    /// Pregunta antes: volver borra lo que sigue.
+    pub fn editar_desde(&mut self, id: &str) {
+        let Some(key) = self.se_puede() else { return };
+        let (Some(a), Some(pedido)) = (
+            self.comp.datos.volver.get(id).cloned(),
+            self.pedido(&key.thread, id),
+        ) else {
+            return;
+        };
+        let e = self.escrito_mut();
+        if e.adjuntos.len() + pedido.adjuntos.len() > MAX_ATTACHMENTS {
+            e.error = Some(
+                "Make room for this message's attachments in the composer before rewinding.".into(),
+            );
+            return;
+        }
+        self.comp.por_volver = Some(PorVolver { key, a, pedido });
+    }
+
+    pub fn cerrar_volver(&mut self, tx: &mut Tx) {
+        if self.comp.por_volver.take().is_some() {
+            tx.focus(ESCRIBIR, false);
+        }
+    }
+
+    pub fn volver(&mut self, archivos: bool, tx: &mut Tx) {
+        let Some(PorVolver { key, a, pedido }) = self.comp.por_volver.take() else {
+            return;
+        };
+        let e = self.comp.estado_mut(Some(&key));
+        e.error = None;
+        let tarea = Tarea::Volver(Box::new(Volver {
+            key: key.clone(),
+            a,
+            archivos,
+            pedido,
+            carpeta: self.comp.carpeta.clone().unwrap_or_default(),
+        }));
+        let va = self.comp.averiguar(&key, tarea);
+        self.comp.estado_mut(Some(&key)).volviendo = va;
+        self.comp.cambio();
+        tx.focus(ESCRIBIR, false);
+    }
+}
+
+impl Compositor {
+    /// Lo que decía el pedido vuelve al compositor, después de lo que ya haya escrito.
+    pub fn volvio(&mut self, key: &ThreadKey, pedido: Pedido, como: Result<Vec<Adjunto>, Failure>) {
+        let Some(e) = self.hilos.get_mut(key) else {
+            return;
+        };
+        e.volviendo = false;
+        match como {
+            Ok(adjuntos) => {
+                let junto = juntar(&fichas::entero(&e.texto), &pedido.texto);
+                fichas::poner(&mut e.texto, &junto);
+                let fin = e.texto.text.len();
+                e.texto.set_caret(fin);
+                e.adjuntos.extend(adjuntos);
+                e.responde = pedido.responde.or(e.responde.take());
+                self.miniaturas();
+            }
+            Err(por) => e.error = Some(por.to_string()),
+        }
+        self.guardar();
+    }
+}
+
+/// Con qué se recuerda que se copió el enlace de un pedido.
+pub fn clave_de_enlace(id: &str) -> String {
+    format!("enlace-{id}")
+}
+
+/// Abre los hilos recién bifurcados, si se sigue mirando el de origen.
+pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
+    let nuevos = std::mem::take(&mut s.comp.bifurcados);
+    let hay = !nuevos.is_empty();
+    for (de, nuevo) in nuevos {
+        if s.activo.as_ref() == Some(&de) {
+            s.poner_activo(nuevo);
+            s.anotar(tx);
+            tx.focus(ESCRIBIR, false);
+        }
+    }
+    hay
+}

@@ -76,6 +76,13 @@ impl TimelineHost for App {
             .map(|a| a.carpeta.as_str())
             .filter(|c| !c.is_empty())
     }
+    /// Lo que se puede hacer con un pedido, después de copiarlo.
+    fn user_actions(&self, p: &Pal, session: &str, id: &str) -> Option<El> {
+        crate::acciones_ver::de_un_pedido(self, p, session, id)
+    }
+    fn user_actions_version(&self, session: &str, id: &str) -> u64 {
+        self.version_de_pedido(session, id)
+    }
     fn timeline_detail(&self) -> Detail {
         self.detalle
     }

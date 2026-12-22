@@ -20,6 +20,7 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use rune::{ClipboardContent, FileDialogOptions, Image, Tx};
 use serde::{Deserialize, Serialize};
@@ -243,7 +244,7 @@ impl Adjunto {
         }
     }
 
-    fn borrar_copia(&self) {
+    pub fn borrar_copia(&self) {
         if let Some(r) = self.ruta.as_ref().filter(|_| self.propia) {
             let _ = std::fs::remove_file(r);
         }
@@ -276,6 +277,65 @@ fn convertir(ruta: &Path, carpeta: &Path) -> Option<PathBuf> {
     }
     let _ = std::fs::remove_file(&salida);
     None
+}
+
+/// Copias propias de lo que llevaba un pedido, para volver a mandarlo.
+pub fn recuperar(
+    s: &Server,
+    todos: &[Attachment],
+    carpeta: &Path,
+) -> Result<Vec<Adjunto>, Failure> {
+    let mut copias: Vec<Adjunto> = Vec::new();
+    for a in todos {
+        let uno = s.attachment_url(&a.id).and_then(|u| {
+            bajar(&u.url, a, carpeta).ok_or_else(|| {
+                Failure::NotAllowed(format!("'{}' could not be downloaded.", a.name))
+            })
+        });
+        match uno {
+            Ok(uno) => copias.push(uno),
+            Err(e) => {
+                copias.iter().for_each(Adjunto::borrar_copia);
+                return Err(e);
+            }
+        }
+    }
+    Ok(copias)
+}
+
+fn bajar(url: &str, a: &Attachment, carpeta: &Path) -> Option<Adjunto> {
+    crear_carpeta(carpeta).ok()?;
+    let ext = a.name.rsplit_once('.').map_or("", |(_, e)| e);
+    let sirve = ext.len() <= 8 && ext.chars().all(|c| c.is_ascii_alphanumeric());
+    let ext = if sirve { ext } else { "" };
+    let ruta = carpeta.join(format!("{}.{ext}", t3_wire::new_id()));
+    let traer = || {
+        let agente: ureq::Agent = ureq::Agent::config_builder()
+            .timeout_connect(Some(Duration::from_secs(10)))
+            .timeout_global(Some(Duration::from_secs(300)))
+            .build()
+            .into();
+        let mut r = agente.get(url).call().ok()?;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&ruta)
+            .ok()?;
+        let n = std::io::copy(&mut r.body_mut().as_reader(), &mut f).ok()?;
+        // Una copia a medias no sirve.
+        (n == a.size).then_some(())
+    };
+    if traer().is_none() {
+        let _ = std::fs::remove_file(&ruta);
+        return None;
+    }
+    Some(Adjunto {
+        ruta: Some(ruta),
+        propia: true,
+        antes: None,
+        ..Adjunto::del_servidor(a.clone())
+    })
 }
 
 impl Subir {
@@ -381,6 +441,8 @@ impl Estado {
         }
         self.adjuntos.splice(0..0, envio.adjuntos);
         self.devolver(&envio.texto);
+        self.responde = self.responde.take().or(envio.responde);
+        self.de_cero |= envio.de_cero;
     }
 }
 
@@ -729,8 +791,10 @@ impl App {
                 a.paso = Subida::Espera;
             }
         }
-        e.envios
-            .push(Envio::nuevo(id, texto, adjuntos, salida, desde));
+        let mut envio = Envio::nuevo(id, texto, adjuntos, salida, desde);
+        envio.responde = e.responde.take();
+        envio.de_cero = std::mem::take(&mut e.de_cero);
+        e.envios.push(envio);
         self.comp.subir_pendientes();
         self.comp.soltar(desde);
         self.comp.guardar();

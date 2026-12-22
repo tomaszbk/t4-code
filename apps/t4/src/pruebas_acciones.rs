@@ -1,12 +1,19 @@
 //! Favoritos, responder, bifurcar, volver atrás y empezar de cero, sin ventana.
 
-use t3_actions::Failure;
+use rune::{Key, Mods};
+use serde_json::{Value, json};
+use t3_actions::{Failure, Receipt};
+use t3_state::Projection;
+use t3_state::projection::VisibleItem;
 
-use crate::compositor::{FAVORITOS, Menu};
+use crate::adjuntos::Adjunto;
+use crate::compositor::{Boton, FAVORITOS, Menu, Traba};
 use crate::medir::Banco;
-use crate::obrero::{Tarea, Vuelta};
+use crate::obrero::{Pedido, Que, Tarea, Vuelta};
 use crate::pruebas::{clic, cuadros, hay};
-use crate::pruebas_compositor::{abierta, contestar, escribir, hilo, pedido};
+use crate::pruebas_compositor::{
+    abierta, acciones, con, contestar, escribir, escrito, hilo, key, pedido, poner,
+};
 
 /// Lo último que se le pidió al servidor sobre los favoritos.
 fn estrella(rt: &Banco) -> Option<(String, bool)> {
@@ -71,4 +78,419 @@ fn el_menu_de_la_barra_no_corre_el_chat() {
     assert_eq!(caja(&rt), antes);
     let lista = rt.runtime().find("menciones-lista").unwrap();
     assert!(lista.1 < antes.1, "la lista va arriba de la caja");
+}
+
+/// Dos turnos terminados con su respuesta, y a los que se puede volver.
+fn charla() -> Projection {
+    let mut p = hilo(&[]);
+    let mut hilo = (*p.thread).clone();
+    hilo["activeProviderThreadId"] = "pt".into();
+    hilo["worktreePath"] = "/w".into();
+    p.thread = hilo.into();
+    p.provider_threads.push(
+        json!({ "id": "pt", "providerSessionId": "s", "providerInstanceId": "claudeAgent",
+            "firstRunOrdinal": 1, "lastRunOrdinal": 2 })
+        .into(),
+    );
+    let punto = |n: i64| {
+        json!({ "id": format!("c{n}"), "scopeId": "sc", "status": "ready", "runId": format!("r{n}"),
+            "ordinalWithinScope": n, "appRunOrdinal": if n == 0 { Value::Null } else { n.into() } })
+    };
+    p.checkpoints.push(punto(0).into());
+    p.visible_turn_items.clear();
+    p.turn_items.clear();
+    for n in 1..=2 {
+        p.checkpoints.push(punto(n).into());
+        p.runs.push(
+            json!({ "id": format!("r{n}"), "ordinal": n, "status": "completed",
+                "activeAttemptId": format!("a{n}"), "userMessageId": format!("mu{n}"),
+                "startedAt": "2026-01-01T00:00:00.000Z",
+                "completedAt": "2026-01-01T00:01:00.000Z" })
+            .into(),
+        );
+        p.provider_turns.push(
+            json!({ "id": format!("t{n}"), "ordinal": n, "runAttemptId": format!("a{n}"),
+                "providerThreadId": "pt" })
+            .into(),
+        );
+        for (tipo, id, dice) in [
+            ("user_message", format!("u{n}"), format!("pedido {n}")),
+            (
+                "assistant_message",
+                format!("s{n}"),
+                format!("respuesta {n}"),
+            ),
+        ] {
+            let item: t3_state::projection::Record =
+                json!({ "id": id, "type": tipo, "status": "completed",
+                "runId": format!("r{n}"), "messageId": format!("m{id}"), "text": dice,
+                "threadId": "h", "inputIntent": "turn_start", "createdBy": "user",
+                "attachments": [], "streaming": false, "ordinal": p.turn_items.len(),
+                "startedAt": "2026-01-01T00:00:00.000Z", "completedAt": "2026-01-01T00:01:00.000Z",
+                "updatedAt": "2026-01-01T00:01:00.000Z" })
+                .into();
+            p.messages
+                .push(json!({ "id": format!("m{id}"), "text": dice }).into());
+            p.visible_turn_items.push(VisibleItem {
+                position: p.turn_items.len() as u64,
+                visibility: "local".into(),
+                source_thread_id: "h".into(),
+                source_item_id: id,
+                item: item.clone(),
+            });
+            p.turn_items.push(item);
+        }
+    }
+    p
+}
+
+fn bien() -> Result<Receipt, Failure> {
+    Ok(Receipt {
+        value: Value::Null,
+        recovered: false,
+    })
+}
+
+/// Lo que va en el último mensaje mandado, y el envío para contestarlo.
+fn mandado(rt: &Banco) -> (Value, String) {
+    let uno = pedido(rt).into_iter().find_map(|t| match t {
+        Tarea::Mensaje { pending, .. } => {
+            Some((pending.saved().unwrap().clone(), pending.id().to_owned()))
+        }
+        _ => None,
+    });
+    uno.expect("no salió ningún mensaje")
+}
+
+fn salio(rt: &Banco) -> bool {
+    let mut todo = pedido(rt).into_iter();
+    todo.any(|t| matches!(t, Tarea::Mensaje { .. }))
+}
+
+#[test]
+fn contestar_una_respuesta() {
+    let mut rt = abierta(charla());
+    rt.update(|s, tx| s.responder("s1", tx));
+    cuadros(&mut rt, 2);
+    assert!(hay(&rt, "responde"));
+    clic(&mut rt, "responde-sacar");
+    assert!(!hay(&rt, "responde"));
+
+    rt.update(|s, tx| s.responder("s1", tx));
+    cuadros(&mut rt, 2);
+    // Sin decir nada no se manda.
+    con(&mut rt, Key::Enter, Mods::default());
+    assert!(pedido(&rt).is_empty() && hay(&rt, "responde"));
+    escribir(&mut rt, "por qué");
+    con(&mut rt, Key::Enter, Mods::default());
+    let (va, id) = mandado(&rt);
+    let texto = "[respuesta 1](t3-context://v1/response/response_ms1) por qué";
+    assert_eq!(va["text"], texto);
+    let r = &va["context"]["records"][0];
+    assert_eq!(
+        (&r["kind"], &r["itemId"]),
+        (&json!("response"), &json!("s1"))
+    );
+    assert_eq!(r["citation"]["text"], "respuesta 1");
+    assert_eq!(r["citation"]["threadId"], "h");
+    assert!(!hay(&rt, "responde"));
+
+    // Si no salió, vuelve lo escrito y a qué contestaba.
+    contestar(
+        &mut rt,
+        Vuelta::Mensaje {
+            key: key(),
+            id,
+            como: Err(Failure::Offline),
+        },
+    );
+    assert_eq!(escrito(&rt), "por qué");
+    assert!(hay(&rt, "responde"));
+}
+
+#[test]
+fn empezar_de_cero() {
+    let mut rt = abierta(charla());
+    escribir(&mut rt, "/cl");
+    assert!(hay(&rt, "mencion-/clear"));
+    con(&mut rt, Key::Enter, Mods::default());
+    assert!(hay(&rt, "de-cero") && escrito(&rt).is_empty());
+    assert!(!salio(&rt), "todavía no se manda nada");
+    clic(&mut rt, "de-cero-sacar");
+    assert!(!hay(&rt, "de-cero"));
+
+    // Escrito entero y mandado hace lo mismo, y no va al agente.
+    escribir(&mut rt, "/clear ");
+    con(&mut rt, Key::Enter, Mods::default());
+    assert!(hay(&rt, "de-cero") && !salio(&rt));
+    escribir(&mut rt, "hola");
+    con(&mut rt, Key::Enter, Mods::default());
+    let (va, _) = mandado(&rt);
+    assert_eq!(
+        (&va["freshContext"], &va["text"]),
+        (&json!(true), &json!("hola"))
+    );
+    // Vale para un mensaje solo.
+    assert!(!hay(&rt, "de-cero"));
+
+    // Con el agente trabajando espera su turno, no se mete en el medio.
+    let mut p = charla();
+    p.runs
+        .push(json!({ "id": "r3", "ordinal": 3, "status": "running" }).into());
+    poner(&mut rt, p);
+    rt.update(|s, _| s.poner_de_cero(true));
+    escribir(&mut rt, "otra");
+    let boton = |rt: &Banco| rt.state().comp.boton(&key(), rt.state().reloj, false);
+    assert_eq!(boton(&rt), Boton::ALaCola);
+    con(&mut rt, Key::Enter, Mods::default());
+    assert_eq!(mandado(&rt).0["dispatchMode"]["type"], "queue_after_active");
+}
+
+#[test]
+fn bifurcar_abre_el_hilo_nuevo() {
+    let mut rt = abierta(charla());
+    escribir(&mut rt, "/fork");
+    assert!(hay(&rt, "mencion-/fork"));
+    con(&mut rt, Key::Enter, Mods::default());
+    assert!(escrito(&rt).is_empty());
+    let Some(Que::Bifurcar(nuevo)) = acciones(&rt).pop() else {
+        panic!("no se bifurcó");
+    };
+    // Mientras se crea no se ofrece otra vez.
+    assert!(!rt.state().puede_bifurcar());
+    let version = rt.state().version_de_respuesta("h", "s1");
+    contestar(
+        &mut rt,
+        Vuelta::Accion {
+            key: key(),
+            que: Que::Bifurcar(nuevo.clone()),
+            como: bien(),
+        },
+    );
+    assert_eq!(rt.state().activo.as_ref(), Some(&nuevo));
+
+    poner(&mut rt, charla());
+    assert_ne!(rt.state().version_de_respuesta("h", "s1"), version);
+    let de = rt.state().se_bifurca("h", "s1").unwrap().0;
+    assert_eq!((&*de.thread, &*de.run), ("h", "r1"));
+    // Un pedido no se bifurca.
+    assert!(rt.state().se_bifurca("h", "u1").is_none());
+    let p = session_view::palette::pal(true);
+    let botones = crate::acciones_ver::de_una_respuesta(rt.state(), &p, "h", "s1");
+    assert_eq!(botones.len(), 2);
+
+    // Si no se pudo, se dice y se puede probar otra vez.
+    rt.update(|s, _| s.bifurcar(de));
+    let que = acciones(&rt).pop().unwrap();
+    contestar(
+        &mut rt,
+        Vuelta::Accion {
+            key: key(),
+            que,
+            como: Err(Failure::Offline),
+        },
+    );
+    let falla = rt.state().escrito().error.clone().unwrap();
+    assert!(
+        falla.starts_with("Failed to fork this response."),
+        "{falla}"
+    );
+    assert!(rt.state().puede_bifurcar());
+}
+
+#[test]
+fn editar_un_pedido() {
+    let mut rt = abierta(charla());
+    assert_eq!(rt.state().se_edita("h", "u2"), Some(true));
+    assert_eq!(rt.state().se_edita("h", "s2"), None);
+    escribir(&mut rt, "antes");
+    clic(&mut rt, "editar-u2");
+    assert!(hay(&rt, "volver"));
+    clic(&mut rt, "volver-no");
+    assert!(!hay(&rt, "volver") && pedido(&rt).is_empty());
+
+    clic(&mut rt, "editar-u2");
+    clic(&mut rt, "volver-si");
+    let Some(Tarea::Volver(v)) = pedido(&rt).pop() else {
+        panic!("no se pidió volver");
+    };
+    assert!(!v.archivos && v.pedido.texto == "pedido 2");
+    // Hasta que termine no se manda nada, ni se vuelve otra vez.
+    assert_eq!(rt.state().comp.traba(&key()), Some(Traba::Volviendo));
+    assert_eq!(rt.state().se_edita("h", "u2"), Some(false));
+    let vuelta = |como: Result<Vec<Adjunto>, Failure>| Vuelta::Volvio {
+        key: key(),
+        pedido: Pedido {
+            texto: "pedido 2".into(),
+            ..Pedido::default()
+        },
+        como,
+    };
+    contestar(&mut rt, vuelta(Err(Failure::Offline)));
+    assert_eq!(escrito(&rt), "antes");
+    assert!(rt.state().escrito().error.is_some());
+    contestar(&mut rt, vuelta(Ok(Vec::new())));
+    assert_eq!(escrito(&rt), "antes\n\npedido 2");
+    assert_eq!(rt.state().comp.traba(&key()), None);
+
+    let enlace = rt.state().enlace_de("h", "u1").unwrap();
+    assert_eq!(enlace, "https://app.t3.codes/new?prompt=pedido+1");
+    clic(&mut rt, "enlace-u1");
+    assert_eq!(rt.state().version_de_pedido("h", "u1") % 2, 1);
+}
+
+mod en_vivo {
+    use t3_actions::{Message, Pending, Server, Workspace};
+    use t3_state::Link;
+    use t3_state::sidebar::ThreadKey;
+
+    use super::*;
+    use crate::almacen::Almacen;
+    use crate::pruebas::con_servidor::{abrir, abrir_en, casa, esperar};
+    use crate::pruebas_nuevo::en_vivo::dicho;
+
+    fn guion(dice: &str) -> String {
+        format!("guion\ndi {dice}\nfin")
+    }
+
+    fn proyeccion(rt: &Banco) -> &Projection {
+        rt.state().abierto().unwrap().proyeccion.as_ref().unwrap()
+    }
+
+    fn mandar(rt: &mut Banco, texto: &str) {
+        rt.update(|s, tx| {
+            s.escrito_mut().texto.replace_text(texto);
+            tx.focus(crate::compositor::ESCRIBIR, false);
+        });
+        cuadros(rt, 2);
+        con(rt, Key::Enter, Mods::default());
+    }
+
+    /// El ítem de la última fila de ese tipo que dice eso.
+    fn fila(rt: &Banco, tipo: &str, dice: &str) -> String {
+        let mut todas = proyeccion(rt).visible_turn_items.iter().rev();
+        let una = todas.find(|v| {
+            v.item["type"] == tipo && v.item["text"].as_str().is_some_and(|t| t.contains(dice))
+        });
+        una.unwrap().item["id"].as_str().unwrap().to_owned()
+    }
+
+    fn quieto(rt: &Banco) -> bool {
+        let e = rt.state().escrito();
+        e.envios.is_empty() && rt.state().comp.datos.turno.active.is_none()
+    }
+
+    #[test]
+    #[ignore = "necesita un servidor de prueba"]
+    fn contestar_bifurcar_empezar_de_cero_y_volver() {
+        let sesion = Almacen::en(casa()).unwrap().servidores().unwrap()[0].sesion();
+        assert!(!sesion.base().contains("3773"));
+        let directo = Server::new(Link::open(sesion).unwrap());
+        let config = directo.config().unwrap();
+        assert!(
+            config.providers.iter().any(|p| p.instance == "guion"),
+            "este servidor no tiene el agente de guion: contestaría uno de verdad"
+        );
+        let mut rt = abrir_en(&casa());
+        esperar(&mut rt, "la lista", |rt| {
+            !rt.state().barra.lado.shelves.is_empty()
+        });
+        let entorno = rt.state().servidores[0].0.clone();
+        let proyectos = directo.shell().unwrap()["projects"].clone();
+        let proyecto = proyectos.as_array().unwrap().iter();
+        let proyecto = proyecto
+            .rev()
+            .find(|p| {
+                let raiz = std::path::Path::new(p["workspaceRoot"].as_str().unwrap_or_default());
+                raiz.ends_with("proyecto-de-prueba") && raiz.is_dir()
+            })
+            .expect("falta el proyecto de prueba");
+        let guion_ =
+            t3_actions::Selection::read(&json!({ "instanceId": "guion", "model": "guion" }));
+        let mut nuevo = directo
+            .new_thread(&config, proyecto, guion_.as_ref(), 0)
+            .unwrap();
+        nuevo.selection = guion_.unwrap();
+        nuevo.workspace = Workspace::Project;
+        let primero = Pending::launch(&nuevo, &Message::new(guion("Uno."))).unwrap();
+        directo.deliver(primero).unwrap();
+        let key = ThreadKey {
+            environment: entorno.clone(),
+            thread: nuevo.id.as_str().into(),
+        };
+        abrir(&mut rt, &key);
+        esperar(&mut rt, "la primera respuesta", |rt| {
+            dicho(rt).contains("Uno.") && quieto(rt)
+        });
+
+        // Contestar: el servidor recibe a qué, y el agente también.
+        let uno = fila(&rt, "assistant_message", "Uno.");
+        rt.update(|s, tx| s.responder(&uno, tx));
+        let archivo = casa().join("nota.txt");
+        std::fs::write(&archivo, "una nota").unwrap();
+        rt.update(|s, _| s.adjuntar(std::slice::from_ref(&archivo)));
+        // La referencia va en el primer renglón, y `guion` tiene que estar solo en el suyo.
+        mandar(&mut rt, &format!("¿Seguro?\n{}", guion("Dos.")));
+        esperar(&mut rt, "la segunda respuesta", |rt| {
+            dicho(rt).contains("Dos.") && quieto(rt)
+        });
+        let suyo = |rt: &Banco| {
+            let mut todos = proyeccion(rt).messages.iter().rev();
+            todos.find(|m| m["role"] == "user").unwrap().clone()
+        };
+        let citada = &suyo(&rt)["context"]["records"][0]["citation"];
+        assert_eq!(citada["text"], "Uno.");
+
+        // Bifurcar abre otro hilo con lo mismo.
+        mandar(&mut rt, "/fork");
+        esperar(&mut rt, "el hilo nuevo", |rt| {
+            rt.state().activo.as_ref() != Some(&key)
+        });
+        esperar(&mut rt, "lo que ya se habló", |rt| {
+            let a = rt.state().abierto().unwrap();
+            let items = a.proyeccion.iter().flat_map(|p| &p.visible_turn_items);
+            items.filter(|v| v.visibility == "inherited").count() >= 4
+        });
+        abrir(&mut rt, &key);
+
+        // Volver al último pedido: el hilo lo pierde y el compositor lo recupera.
+        let dos = fila(&rt, "user_message", "Dos.");
+        esperar(&mut rt, "poder volver", |rt| {
+            rt.state().se_edita(&key.thread, &dos) == Some(true)
+        });
+        rt.update(|s, _| s.editar_desde(&dos));
+        cuadros(&mut rt, 2);
+        clic(&mut rt, "volver-si");
+        esperar(&mut rt, "lo que decía", |rt| {
+            !rt.state().escrito().volviendo
+        });
+        assert_eq!(rt.state().escrito().error, None);
+        let e = rt.state().escrito();
+        assert_eq!(&*e.texto.text, format!("¿Seguro?\n{}", guion("Dos.")));
+        assert!(e.responde.is_some());
+        esperar(&mut rt, "su archivo", |rt| {
+            let suyos = &rt.state().escrito().adjuntos;
+            suyos.len() == 1 && matches!(suyos[0].paso, crate::adjuntos::Subida::Listo(_))
+        });
+        esperar(&mut rt, "el hilo sin ese pedido", |rt| {
+            let mut items = proyeccion(rt).visible_turn_items.iter();
+            !items.any(|v| v.item["id"] == *dos)
+        });
+        rt.update(|s, _| {
+            let id = s.escrito().adjuntos[0].id.clone();
+            s.sacar_adjunto(&id);
+            s.dejar_de_responder();
+            s.escrito_mut().texto.clear();
+        });
+
+        // Empezar de cero.
+        mandar(&mut rt, "/clear");
+        assert!(hay(&rt, "de-cero"));
+        mandar(&mut rt, &guion("Tres."));
+        esperar(&mut rt, "la tercera respuesta", |rt| {
+            dicho(rt).contains("Tres.") && quieto(rt)
+        });
+        let ultimo = proyeccion(&rt).runs.last().unwrap().clone();
+        assert_eq!(ultimo["freshContext"], true);
+    }
 }

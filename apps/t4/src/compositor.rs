@@ -24,6 +24,7 @@ use t3_actions::{
     Config, ConfigFeed, Delivery, Edit, Failure, InteractionMode, Message, NewThread, OptionValue,
     Pending, Provider, Queued, Receipt, RuntimeMode, Selection, SendNow, Server, Turn, Workspace,
 };
+use t3_actions::{ForkPoint, Reply, Rewind, fork, rewind};
 use t3_state::sidebar::ThreadKey;
 use t3_state::{Link, LinkState, Phase, Projection};
 
@@ -79,6 +80,8 @@ pub struct Envio {
     pub con: usize,
     /// Todavía no salió: espera a que se suban sus archivos.
     pub salida: Option<Salida>,
+    pub responde: Option<Reply>,
+    pub de_cero: bool,
 }
 
 impl Envio {
@@ -99,6 +102,8 @@ impl Envio {
             con: adjuntos.len(),
             adjuntos,
             salida: Some(salida),
+            responde: None,
+            de_cero: false,
         }
     }
 }
@@ -121,6 +126,13 @@ pub struct Estado {
     permisos: Pedido<RuntimeMode>,
     plan: Pedido<InteractionMode>,
     pub edicion: Option<Edicion>,
+    /// La respuesta que contesta el próximo mensaje.
+    pub responde: Option<Reply>,
+    /// El próximo mensaje empieza una sesión nueva del agente. No se guarda, como en T3.
+    pub de_cero: bool,
+    pub bifurcando: bool,
+    /// Está volviendo a un pedido anterior.
+    pub volviendo: bool,
     pub envios: Vec<Envio>,
     /// Turnos de la cola con algo pedido.
     pub ocupados: HashSet<String>,
@@ -140,6 +152,7 @@ impl Estado {
             && !self.envios.iter().any(|e| e.salida.is_some())
             && self.modelo.is_none()
             && self.edicion.is_none()
+            && self.responde.is_none()
             && self.nuevo.is_none()
     }
 
@@ -219,6 +232,10 @@ pub struct Datos {
     pub proveedores: Vec<(Arc<Provider>, Vec<Model>)>,
     /// `(agente, modelo)`.
     pub favoritos: HashSet<(String, String)>,
+    /// Los pedidos que se pueden editar, por el id de su ítem.
+    pub volver: HashMap<String, Rewind>,
+    /// De dónde sale `/fork`.
+    pub bifurca: Option<ForkPoint>,
 }
 
 impl Datos {
@@ -237,6 +254,7 @@ struct Firma {
     items: (usize, usize),
     cuando: String,
     config: usize,
+    hay_vieja: bool,
     propia: u64,
 }
 
@@ -251,6 +269,13 @@ pub enum Menu {
     Carpeta,
     /// En qué formato copiar una tabla: `Compositor::tabla`.
     Tabla,
+}
+
+/// "Edit from here", esperando que se confirme.
+pub struct PorVolver {
+    pub key: ThreadKey,
+    pub a: Rewind,
+    pub pedido: crate::obrero::Pedido,
 }
 
 /// El selector de modelos mientras está abierto.
@@ -274,6 +299,7 @@ pub enum Traba {
     SinConexion,
     /// Se está creando el hilo.
     Empezando,
+    Volviendo,
     Agente(String),
 }
 
@@ -283,6 +309,7 @@ impl Traba {
             Traba::SoloLectura => "This session is read-only",
             Traba::SinConexion => "Environment disconnected",
             Traba::Empezando => "The thread is starting",
+            Traba::Volviendo => "The thread is rewinding",
             Traba::Agente(por) => por,
         }
     }
@@ -340,6 +367,10 @@ pub struct Compositor {
     pub para_nombrar: Vec<Vuelta>,
     /// Borradores que ya son hilos: hay que abrirlos de verdad.
     pub lanzados: Vec<ThreadKey>,
+    /// Hilos recién bifurcados: de cuál salieron y cuáles son.
+    pub bifurcados: Vec<(ThreadKey, ThreadKey)>,
+    /// El pedido que se está por editar.
+    pub por_volver: Option<PorVolver>,
 }
 
 impl Default for Compositor {
@@ -371,6 +402,8 @@ impl Default for Compositor {
             nombra: Nombrar::default(),
             para_nombrar: Vec::new(),
             lanzados: Vec::new(),
+            bifurcados: Vec::new(),
+            por_volver: None,
         }
     }
 }
@@ -423,6 +456,8 @@ impl Compositor {
                     .map(Adjunto::del_servidor)
                     .collect(),
                 salida: None,
+                responde: p.reply,
+                de_cero: false,
                 pending: None,
             };
             let envio = Envio {
@@ -441,6 +476,11 @@ impl Compositor {
                 .iter()
                 .any(|(k, e)| *k == key && e.texto == g.texto.trim());
             let mut e = Estado {
+                responde: g
+                    .responde
+                    .as_ref()
+                    .and_then(Reply::read)
+                    .filter(|_| !ya_sale),
                 modelo: g.modelo.as_ref().and_then(Selection::read),
                 adjuntos: match ya_sale {
                     true => Vec::new(),
@@ -624,6 +664,17 @@ impl Compositor {
                 con.extend(e.adjuntos.iter().map(Adjunto::guardado));
                 Guardado {
                     adjuntos: con,
+                    responde: e
+                        .responde
+                        .as_ref()
+                        .or_else(|| {
+                            e.envios
+                                .iter()
+                                .find(|x| x.salida.is_some())?
+                                .responde
+                                .as_ref()
+                        })
+                        .map(|r| r.json().clone()),
                     entorno: k.environment.to_string(),
                     hilo: k.thread.to_string(),
                     texto,
@@ -663,6 +714,9 @@ impl Compositor {
         if e.nuevo.is_some() && !e.envios.is_empty() {
             return Some(Traba::Empezando);
         }
+        if e.volviendo {
+            return Some(Traba::Volviendo);
+        }
         let p = self.datos.proveedor.as_ref()?;
         let por = if !p.enabled {
             format!("{} is turned off on this server", p.name)
@@ -685,6 +739,8 @@ impl Compositor {
         }
         if escrito {
             return match t.delivery(Delivery::Steer, alterno) {
+                // Empezar de cero no entra en el medio de un turno.
+                Delivery::Steer | Delivery::Restart if e.de_cero => Boton::ALaCola,
                 Delivery::Queue => Boton::ALaCola,
                 Delivery::Steer | Delivery::Restart => Boton::Redirigir,
                 Delivery::Auto => Boton::Enviar,
@@ -780,6 +836,7 @@ impl Compositor {
             }),
             cuando: p.map_or_else(String::new, |p| p.updated_at.clone()),
             config: config.as_ref().map_or(0, |c| Arc::as_ptr(c) as usize),
+            hay_vieja: abierto.is_some_and(|a| a.hay_vieja),
             propia: self.version,
         };
         if firma == self.firma {
@@ -800,6 +857,8 @@ impl Compositor {
         ahora: f64,
     ) {
         let trabajaba = mismo_hilo && self.datos.turno.active.is_some();
+        // Mientras trabaja no se puede volver: alcanza con lo último que se supo.
+        let volver = std::mem::take(&mut self.datos.volver);
         if let Some(a) = abierto
             && let Some(n) = &self.estado(Some(&a.key)).nuevo
         {
@@ -869,6 +928,12 @@ impl Compositor {
             ..Datos::default()
         };
         self.completar(&mut d, config, elegido, proyecto, &a.key, &a.carpeta);
+        d.volver = match trabajaba && d.turno.active.is_some() {
+            true => volver,
+            false if d.proveedor.as_ref().is_some_and(|p| !p.rewinds) => HashMap::new(),
+            false => rewind::points(p, a.hay_vieja),
+        };
+        d.bifurca = fork::latest_fork_point(p);
         self.datos = d;
         if perdida {
             self.guardar();
@@ -1107,6 +1172,7 @@ impl Compositor {
             @ (Vuelta::Archivos { .. } | Vuelta::Skills { .. } | Vuelta::ClaveGuardada { .. }) => {
                 self.para_nombrar.push(v)
             }
+            Vuelta::Volvio { key, pedido, como } => self.volvio(&key, pedido, como),
             Vuelta::Hijos { padre, como } => self.hijos.push((padre, como)),
             Vuelta::Accion {
                 key,
@@ -1121,6 +1187,9 @@ impl Compositor {
                 como => self.pedidos.push(((key, id), como.map(drop))),
             },
             Vuelta::Accion { key, que, como } => {
+                if let (Que::Bifurcar(nuevo), Ok(_)) = (&que, &como) {
+                    self.bifurcados.push((key.clone(), nuevo.clone()));
+                }
                 let Some(e) = self.hilos.get_mut(&key) else {
                     return;
                 };
@@ -1152,7 +1221,7 @@ impl Compositor {
     }
 }
 
-fn juntar(antes: &str, despues: &str) -> String {
+pub fn juntar(antes: &str, despues: &str) -> String {
     match (antes.trim().is_empty(), despues.trim().is_empty()) {
         (_, true) => antes.to_owned(),
         (true, _) => despues.to_owned(),
@@ -1169,6 +1238,7 @@ impl Estado {
             Que::Seguir if !bien => self.siguiendo = false,
             Que::Permisos(m) if !bien && self.permisos == Some(*m) => self.permisos = None,
             Que::Plan(m) if !bien && self.plan == Some(*m) => self.plan = None,
+            Que::Bifurcar(_) => self.bifurcando = false,
             Que::Cola(run) => _ = self.ocupados.remove(run),
             Que::Edicion(run) => {
                 if let Some(ed) = self.edicion.take_if(|ed| ed.run == *run) {
@@ -1192,6 +1262,7 @@ impl Estado {
             Que::Modelo(_) => {
                 format!("Could not save the model yet. It goes with your next message. {f}")
             }
+            Que::Bifurcar(_) => format!("Failed to fork this response. {f}"),
             _ => f,
         });
     }
@@ -1199,7 +1270,7 @@ impl Estado {
 
 /// Lo que hace el usuario.
 impl App {
-    fn clave_activa(&self) -> Option<ThreadKey> {
+    pub fn clave_activa(&self) -> Option<ThreadKey> {
         self.activo.clone()
     }
 
@@ -1213,7 +1284,7 @@ impl App {
     }
 
     /// El hilo activo, si se le puede pedir algo. Si no, deja dicho por qué.
-    fn se_puede(&mut self) -> Option<ThreadKey> {
+    pub fn se_puede(&mut self) -> Option<ThreadKey> {
         let key = self.clave_activa()?;
         match self.comp.traba(&key) {
             // Un agente apagado no impide elegir otro, ni ordenar la cola.
@@ -1262,6 +1333,9 @@ impl App {
             self.lanzar(&key, texto, tx);
             return;
         }
+        if self.comando_propio(&key, &texto, tx) {
+            return;
+        }
         // Con una aprobación que admite un motivo, el mensaje es el motivo para rechazarla.
         let rechaza = self
             .aprobacion_abierta()
@@ -1279,8 +1353,10 @@ impl App {
             selection: self.escrito().modelo.clone(),
             delivery: self.comp.datos.turno.delivery(Delivery::Steer, alterno),
             environment: key.environment.to_string(),
+            fresh: self.escrito().de_cero,
             ..Message::new(texto.clone())
-        };
+        }
+        .replying(self.escrito().responde.clone());
         if let Some(por) = mensaje.problem().filter(|_| !texto.is_empty()) {
             self.escrito_mut().error = Some(por);
             return;
@@ -1611,9 +1687,11 @@ impl App {
         }
         ed.guardando = true;
         let (run, hilo) = (ed.run.clone(), key.thread.clone());
+        let records = self.en_cola(&run).map(|(_, q)| q.records.clone());
         let cambio = Edit {
             text: texto,
             environment: key.environment.to_string(),
+            records: records.unwrap_or_default(),
             ..Edit::default()
         };
         self.comp.pedir(&key, Que::Edicion(run.clone()), move |s| {

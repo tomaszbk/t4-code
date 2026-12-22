@@ -36,6 +36,7 @@ pub fn ficha(t: &Tema) -> impl Fn(&str) -> PillStyle + 'static {
             Some(Named::File(ruta)) if ruta.ends_with('/') => (&i::CARPETA, archivo),
             Some(Named::File(_)) => (&i::ARCHIVO, archivo),
             Some(Named::Thread { .. }) => (&i::HILOS, hilo),
+            Some(Named::Response { .. }) => (&i::RESPONDER, liso),
             Some(Named::Model { .. }) => (&i::AGENTE, liso),
             Some(Named::Secret { .. }) => (&i::LLAVE, liso),
             None => (&i::PAQUETE, skill),
@@ -78,6 +79,12 @@ fn partes(o: &Opcion, tipo: Kind, t: &Tema) -> (Option<El>, String, String) {
             None,
             "/secret".into(),
             "Add a key or password, kept out of chat".into(),
+        ),
+        Opcion::Bifurcar => (None, "/fork".into(), "Fork from the last response".into()),
+        Opcion::DeCero => (
+            None,
+            "/clear".into(),
+            "Start a fresh session; earlier messages stay visible".into(),
         ),
         Opcion::Comando(c) => {
             let dice = match (c.description.is_empty(), &c.hint) {

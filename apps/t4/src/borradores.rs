@@ -32,6 +32,8 @@ pub struct Guardado {
     /// Un mensaje de la cola que se estaba cambiando: su turno y el texto nuevo.
     pub edicion: Option<(String, String)>,
     pub adjuntos: Vec<AdjuntoGuardado>,
+    /// La respuesta que contesta.
+    pub responde: Option<Value>,
     /// El hilo todavía no existe.
     pub nuevo: Option<NuevoGuardado>,
 }

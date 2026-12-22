@@ -164,7 +164,7 @@ impl Reply {
     }
 
     /// Lo contrario de [`Reply::before`]: a cuál contesta un mensaje ya armado, y lo que dice.
-    pub(crate) fn split<'a>(message: &'a str, context: &Value) -> (Option<Reply>, &'a str) {
+    pub fn split<'a>(message: &'a str, context: &Value) -> (Option<Reply>, &'a str) {
         let mut all = context["records"].as_array().into_iter().flatten();
         let found = all.find_map(|one| {
             let reply = Reply::read(one)?;
