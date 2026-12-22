@@ -24,6 +24,10 @@ pub use tiempo::ms;
 /// Sin cambios desde la última vez.
 pub const NADA: usize = usize::MAX;
 
+/// Con esto termina el id del aviso que marca el turno en marcha, debajo de su pedido. La copia de
+/// session-view que usa T4 lo dibuja como la fila "Working for 21s" de T3.
+pub const TRABAJANDO: &str = "#working-for";
+
 /// Un ítem ya convertido.
 struct Ranura {
     /// Sin contar como dueño: así `Arc::make_mut` en t3-state no copia el ítem por culpa nuestra.
@@ -47,6 +51,10 @@ pub struct Hilo {
     adjuntos: Vec<Adjunto>,
     version_archivos: u64,
     trabajando: bool,
+    /// El turno en marcha y cuándo empezó.
+    en_marcha: Option<(String, Option<i64>)>,
+    /// El ítem que lleva debajo la fila del turno en marcha.
+    marcado: Option<String>,
     version: u64,
     /// Primer mensaje tocado en cada versión reciente.
     cambios: Vec<(u64, usize)>,
@@ -65,6 +73,8 @@ impl Hilo {
             adjuntos: Vec::new(),
             version_archivos: 0,
             trabajando: false,
+            en_marcha: None,
+            marcado: None,
             version: 1,
             cambios: Vec::new(),
         };
@@ -79,6 +89,11 @@ impl Hilo {
     /// Si hay un turno en marcha.
     pub fn trabajando(&self) -> bool {
         self.trabajando
+    }
+
+    /// Cuándo empezó el turno en marcha, en milisegundos desde 1970.
+    pub fn trabaja_desde(&self) -> Option<i64> {
+        self.en_marcha.as_ref()?.1
     }
 
     /// Los archivos de todos los turnos, por pedido, y una versión que sube cuando cambian.
@@ -140,8 +155,13 @@ impl Hilo {
     pub fn sync(&mut self, p: &Projection) -> usize {
         self.leer_turnos(p);
         let nuevos = &p.visible_turn_items;
+        let corte = self.mover_marca(nuevos);
         let mut cambio = NADA;
         for i in 0..self.ranuras.len().min(nuevos.len()) {
+            if i == corte {
+                let desde = self.rearmar(i, nuevos);
+                return self.cerrar(cambio.min(desde));
+            }
             let v = &nuevos[i];
             if std::ptr::eq(self.ranuras[i].de.as_ptr(), Arc::as_ptr(&v.item)) {
                 continue;
@@ -163,6 +183,23 @@ impl Hilo {
             cambio = cambio.min(self.rearmar(self.ranuras.len().min(nuevos.len()), nuevos));
         }
         self.cerrar(cambio)
+    }
+
+    /// Elige el pedido que lleva debajo la fila del turno en marcha. Devuelve la primera ranura que
+    /// hay que rearmar para que aparezca o se vaya, o [`NADA`].
+    fn mover_marca(&mut self, nuevos: &[VisibleItem]) -> usize {
+        let marcado = self.en_marcha.as_ref().and_then(|(turno, _)| {
+            nuevos.iter().rposition(|v| {
+                v.item["type"] == "user_message" && v.item["runId"].as_str() == Some(turno)
+            })
+        });
+        let id = marcado.map(|i| id_de(&nuevos[i]).to_owned());
+        if id == self.marcado {
+            return NADA;
+        }
+        let antes = std::mem::replace(&mut self.marcado, id)
+            .and_then(|id| self.ranuras.iter().position(|r| *r.item == *id));
+        marcado.unwrap_or(NADA).min(antes.unwrap_or(NADA))
     }
 
     fn cerrar(&mut self, cambio: usize) -> usize {
@@ -189,6 +226,7 @@ impl Hilo {
         }
         self.turnos = p.runs.iter().map(Arc::downgrade).collect();
         self.trabajando = false;
+        self.en_marcha = None;
         for run in &p.runs {
             let texto = |v: &Value| v.as_str().unwrap_or_default().to_owned();
             let eleccion = &run["modelSelection"];
@@ -196,7 +234,11 @@ impl Hilo {
                 mapear::modelo(&texto(&eleccion["instanceId"]), &texto(&eleccion["model"]));
             self.cx.modelos.insert(texto(&run["id"]), modelo);
             let estado = run["status"].as_str().unwrap_or_default();
-            self.trabajando |= matches!(estado, "preparing" | "starting" | "running" | "waiting");
+            if matches!(estado, "preparing" | "starting" | "running" | "waiting") {
+                self.trabajando = true;
+                let desde = run["startedAt"].as_str().or(run["requestedAt"].as_str());
+                self.en_marcha = Some((texto(&run["id"]), desde.and_then(tiempo::ms)));
+            }
         }
     }
 
@@ -303,6 +345,12 @@ impl Hilo {
                         kind: NoticeKind::Idle,
                     }),
                 );
+            }
+            if self.marcado.as_deref() == Some(id_de(v)) {
+                m.mensajes.push(Message::Notice(Notice {
+                    id: format!("{}{TRABAJANDO}", id_de(v)),
+                    kind: NoticeKind::Text("Working".into()),
+                }));
             }
             let r = Ranura {
                 de: Arc::downgrade(&v.item),

@@ -39,6 +39,8 @@ pub struct App {
     pub vista: ViewState,
     pub knobs: Knobs,
     pub detalle: Detail,
+    /// Lo que dice la fila del turno en marcha: "Working for 21s".
+    pub trabajo: rune::LiveText,
     pub comp: Compositor,
     /// Bloques de código en los que se cambió el ajuste de línea.
     pub envolver: std::collections::HashMap<String, bool>,
@@ -80,6 +82,7 @@ impl App {
             knobs: Knobs::default(),
             comp: Compositor::default(),
             detalle: crate::mensajes::detalle(),
+            trabajo: rune::LiveText::new("Working..."),
             envolver: Default::default(),
             panel: Panel::nuevo(None),
             nav: Navegador::nuevo(),
@@ -165,6 +168,17 @@ impl App {
 
     pub fn ahora_ms(&self) -> i64 {
         self.base_ms + (self.reloj * 1000.0) as i64
+    }
+
+    /// Pone al día la fila del turno en marcha del hilo abierto, sin redibujar la vista.
+    pub fn poner_trabajo(&self) {
+        let desde = self
+            .abierto()
+            .and_then(|a| a.hilo.as_ref()?.trabaja_desde());
+        if let Some(desde) = desde {
+            self.trabajo
+                .set_instant(session_view::turns::working_for(self.ahora_ms() - desde));
+        }
     }
 
     pub fn tema(&self) -> &'static Tema {
@@ -522,8 +536,10 @@ pub fn poll(s: &mut App, ahora: f64, tx: &mut Tx) -> bool {
             tx.wake_after_key(GUARDAR, Duration::from_secs_f64(cuando - ahora));
         }
     }
+    s.poner_trabajo();
     // Las horas de la barra: cada segundo si algo está trabajando; si no, cada minuto.
-    let paso = if s.barra.con_segundos() {
+    let trabaja = s.abierto().is_some_and(Abierto::trabajando);
+    let paso = if trabaja || s.barra.con_segundos() {
         1_000
     } else {
         60_000
