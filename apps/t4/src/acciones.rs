@@ -5,12 +5,15 @@
 //! `apps/web/src/components/chat/{TimelineAssistantRows,TimelineUserMessageRow,ChatComposer,
 //! ChatOverlayHosts,ComposerFreshSession}.tsx`.
 
-use rune::Tx;
+use std::time::Duration;
+
+use rune::{Tx, WakeKey};
 use serde_json::Value;
 use t3_actions::attachments::{Attachment, MAX_ATTACHMENTS};
 use t3_actions::fork::fork_point;
 use t3_actions::link::prompt_link;
 use t3_actions::{Failure, ForkPoint, Reply};
+use t3_state::Phase;
 use t3_state::projection::VisibleItem;
 use t3_state::sidebar::ThreadKey;
 
@@ -20,6 +23,11 @@ use crate::compositor::{Compositor, ESCRIBIR, Estado, PorVolver, Traba, juntar};
 use crate::fichas;
 use crate::formato::una_linea;
 use crate::obrero::{Pedido, Que, Tarea, Volver};
+
+/// Despierta para seguir trayendo lo de más arriba.
+const IR_A_LA_CITADA: WakeKey = WakeKey::new(0x7434_0043);
+/// Cuánto queda libre por encima de una respuesta a la que se fue.
+const ARRIBA_DE_LA_CITADA: f32 = 24.0;
 
 impl Estado {
     /// Nada más que texto: `/fork` no se lleva lo demás.
@@ -214,6 +222,39 @@ impl App {
         let entera = cita.and_then(|c| Some(c.json()["citation"]["text"].as_str()?.to_owned()));
         // Sin la cita queda cómo la nombra el pedido, que es su principio.
         Some(una_linea(entera.as_deref().unwrap_or(nombre)))
+    }
+
+    /// El mensaje de la respuesta que contesta un pedido.
+    pub fn a_cual_contesta(&self, sesion: &str, id: &str) -> Option<String> {
+        let cita = self.pedido(sesion, id)?.responde?;
+        Some(cita.json()["citation"]["messageId"].as_str()?.to_owned())
+    }
+
+    pub fn ir_a_la_citada(&mut self, sesion: &str, id: &str, tx: &mut Tx) {
+        let mensaje = self.a_cual_contesta(sesion, id);
+        self.va_a = self.activo.clone().zip(mensaje);
+        self.poll_cita(tx);
+    }
+
+    /// Lleva la vista al principio de la respuesta. Si está más arriba de lo cargado, primero la trae.
+    pub fn poll_cita(&mut self, tx: &mut Tx) {
+        let Some((key, mensaje)) = self.va_a.take() else {
+            return;
+        };
+        if self.activo.as_ref() != Some(&key) {
+            return;
+        }
+        if let Some(fila) = self.item_de(&mensaje).map(|i| format!("t-{i}-0")) {
+            tx.release_stick_bottom(format!("scroll-{}", key.thread));
+            tx.scroll_key_to(fila, ARRIBA_DE_LA_CITADA);
+        } else if let Some(h) = self.de_sesion_mut(&key.thread)
+            && h.fase == Phase::Live
+            && h.hay_vieja
+        {
+            h.cargar_vieja();
+            tx.wake_after_key(IR_A_LA_CITADA, Duration::from_millis(100));
+            self.va_a = Some((key, mensaje));
+        }
     }
 
     pub fn empezo_de_cero(&self, sesion: &str, id: &str) -> bool {

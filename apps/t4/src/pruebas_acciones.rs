@@ -237,6 +237,40 @@ fn los_botones_de_cada_mensaje_y_la_cita() {
 }
 
 #[test]
+fn tocar_la_cita_lleva_al_principio_de_la_respuesta() {
+    let mut p = charla();
+    let larga = "Un párrafo.\n\n".repeat(80);
+    let cita = "[respuesta 1](t3-context://v1/response/response_ms1) por qué";
+    for v in &mut p.visible_turn_items {
+        let mut item = (*v.item).clone();
+        match &*v.source_item_id {
+            "s1" | "s2" => item["text"] = larga.clone().into(),
+            "u2" => item["text"] = cita.into(),
+            _ => continue,
+        }
+        v.item = item.into();
+    }
+    let contexto = json!({ "version": 1, "records": [{ "version": 1, "kind": "response",
+        "contextId": "response_ms1", "label": "respuesta 1", "itemId": "s1",
+        "citation": { "version": 1, "environmentId": "e", "threadId": "h", "messageId": "ms1",
+            "text": "Un párrafo.", "start": 0, "end": 11, "prefix": "", "suffix": "" } }] });
+    let suyo = p.messages.iter_mut().find(|m| m["id"] == "mu2").unwrap();
+    *suyo = json!({ "id": "mu2", "text": cita, "context": contexto }).into();
+    let mut rt = abierta(p);
+    rt.update(|s, tx| s.ir_a_la_citada("h", "u2", tx));
+    cuadros(&mut rt, 4);
+    let arriba = |rt: &Banco, clave: &str| {
+        let mut e = rt.runtime().elements().into_iter();
+        let e = e.rfind(|e| e.key.as_deref() == Some(clave));
+        e.map(|e| e.rect[1])
+    };
+    let vista = arriba(&rt, "scroll-h").unwrap();
+    let fila = arriba(&rt, "t-s1-0").expect("se ve la respuesta");
+    assert!((fila - vista - 24.0).abs() < 2.0, "{fila} contra {vista}");
+    assert!(rt.state().va_a.is_none());
+}
+
+#[test]
 fn empezar_de_cero() {
     let mut rt = abierta(charla());
     escribir(&mut rt, "/cl");

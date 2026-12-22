@@ -637,6 +637,58 @@ fn al_cerrar_el_hilo_abierto_pasa_al_que_sigue() {
 }
 
 #[test]
+fn pasar_al_hilo_de_al_lado_y_dar_la_vuelta() {
+    let mut rt = con_lista();
+    let hilos: Vec<_> = {
+        let filas = rt.state().barra.filas.iter();
+        filas
+            .filter_map(barra::Fila::hilo)
+            .map(|r| r.key.clone())
+            .collect()
+    };
+    let cmd = Mods {
+        cmd: true,
+        shift: true,
+        ..Mods::default()
+    };
+    let ctrl = Mods {
+        ctrl: true,
+        ..Mods::default()
+    };
+    let abierto = |rt: &Banco| rt.state().activo.clone().unwrap();
+    rt.update(|s, tx| s.abrir(&hilos[0], tx));
+    cuadros(&mut rt, 2);
+    tecla_con(&mut rt, Key::Command(']'), cmd);
+    assert_eq!(abierto(&rt), hilos[1]);
+    tecla_con(&mut rt, Key::Tab, ctrl);
+    assert_eq!(abierto(&rt), hilos[2]);
+    tecla_con(
+        &mut rt,
+        Key::Tab,
+        Mods {
+            shift: true,
+            ..ctrl
+        },
+    );
+    tecla_con(&mut rt, Key::Command('{'), cmd);
+    assert_eq!(abierto(&rt), hilos[0]);
+    tecla_con(&mut rt, Key::Command('['), cmd);
+    assert_eq!(Some(abierto(&rt)), hilos.last().cloned());
+    tecla_con(&mut rt, Key::Command(']'), cmd);
+    assert_eq!(abierto(&rt), hilos[0]);
+    // Sin ⇧ sigue siendo volver al anterior.
+    tecla_con(
+        &mut rt,
+        Key::Command('['),
+        Mods {
+            cmd: true,
+            ..Mods::default()
+        },
+    );
+    assert_eq!(Some(abierto(&rt)), hilos.last().cloned());
+}
+
+#[test]
 fn lo_archivado_se_puede_deshacer_un_rato() {
     let mut rt = con_lista();
     let k = de(&rt, "Notes");

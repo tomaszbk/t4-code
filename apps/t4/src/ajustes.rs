@@ -427,7 +427,7 @@ pub fn atajos(envio: Envio) -> Vec<Grupo> {
     let mut chat = mandar;
     chat.extend([
         ("Queue instead of steer, or steer instead of queue", otra),
-        ("Send the first queued message now", "⌃ Enter"),
+        ("Send the first queued message now", "⌃ Enter or ⇧ ⌘ Enter"),
         ("Edit the last queued message", "⌥ ↑"),
         ("Stop the agent", "Esc"),
         ("Choose model", "⇧ ⌘ M"),
@@ -444,6 +444,8 @@ pub fn atajos(envio: Envio) -> Vec<Grupo> {
                 ("New thread in this project", "⇧ ⌘ N"),
                 ("Search threads", "⌘ K"),
                 ("Next thread that needs you", "⇧ ⌘ U"),
+                ("Previous thread", "⇧ ⌘ ["),
+                ("Next thread", "⇧ ⌘ ]"),
                 ("Back", "⌘ ["),
                 ("Forward", "⌘ ]"),
                 ("Jump to thread 1–9", "⌘ 1–9"),
@@ -466,6 +468,18 @@ pub fn atajos(envio: Envio) -> Vec<Grupo> {
                 ("Close tab", "⌘ W"),
                 ("Usage", "⌘ U"),
                 ("Settings", "⌘ ,"),
+            ],
+        ),
+        (
+            "Browser",
+            vec![
+                ("Address bar", "⌘ L"),
+                ("Reload", "⌘ R"),
+                ("Back", "⌘ ["),
+                ("Forward", "⌘ ]"),
+                ("Zoom in", "⌘ +"),
+                ("Zoom out", "⌘ −"),
+                ("Reset zoom", "⌘ 0"),
             ],
         ),
         (

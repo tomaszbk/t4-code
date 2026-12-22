@@ -73,6 +73,8 @@ pub struct App {
     pub filtro: Filtro,
     /// Buscar adentro del hilo.
     pub buscar: Buscar,
+    /// La respuesta a la que se está yendo: de qué hilo, y el mensaje.
+    pub va_a: Option<(ThreadKey, String)>,
     pub nav: Navegador,
     pub ramas: Ramas,
     pub cambios: Cambios,
@@ -145,6 +147,7 @@ impl App {
             detalles: Detalles::default(),
             filtro: Filtro::default(),
             buscar: Buscar::default(),
+            va_a: None,
             nav: Navegador::nuevo(),
             ramas: Ramas::default(),
             cambios: Cambios::default(),
@@ -582,6 +585,24 @@ impl App {
         }
         key.is_some()
     }
+
+    /// `resolveAdjacentThreadId`: el de arriba o el de abajo en la barra, y en la punta da la vuelta.
+    fn abrir_vecino(&mut self, arriba: bool, tx: &mut Tx) {
+        let hilos: Vec<_> = self.barra.filas.iter().filter_map(Fila::hilo).collect();
+        let aca = hilos
+            .iter()
+            .position(|r| Some(&r.key) == self.activo.as_ref());
+        let n = match (aca, arriba) {
+            (None | Some(0), true) => hilos.len().checked_sub(1),
+            (None, false) => Some(0),
+            (Some(n), true) => Some(n - 1),
+            (Some(n), false) => Some((n + 1) % hilos.len()),
+        };
+        let otro = n.filter(|n| aca != Some(*n));
+        if let Some(k) = otro.and_then(|n| hilos.get(n)).map(|r| r.key.clone()) {
+            self.abrir(&k, tx);
+        }
+    }
 }
 
 pub fn setup(s: &mut App, avisar: Waker) {
@@ -664,6 +685,7 @@ pub fn poll(s: &mut App, ahora: f64, tx: &mut Tx) -> bool {
         }
     }
     cambio |= s.poll_busqueda(tx);
+    s.poll_cita(tx);
     cambio |= s.poner_al_dia_navegador(tx);
     cambio |= s.poll_ramas(tx);
     cambio |= s.poll_terminales(tx);
@@ -735,6 +757,20 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         Key::Command('b') => {
             s.barra.oculta = !s.barra.oculta;
+            return true;
+        }
+        Key::Command(c @ ('[' | ']' | '{' | '}')) if ev.mods.shift => {
+            s.abrir_vecino(matches!(c, '[' | '{'), tx);
+            return true;
+        }
+        Key::Tab if ev.mods.ctrl => {
+            s.abrir_vecino(ev.mods.shift, tx);
+            return true;
+        }
+        Key::Command('o') if ev.mods.shift => {
+            if !tx.key_repeat() && s.nuevos.paleta.is_none() {
+                s.hilo_nuevo(tx);
+            }
             return true;
         }
         Key::Command(c @ ('[' | ']')) => {

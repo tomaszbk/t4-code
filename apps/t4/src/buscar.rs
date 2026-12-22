@@ -389,7 +389,7 @@ impl App {
         Some(suyo.to_owned())
     }
 
-    fn item_de(&self, entrada: &str) -> Option<&str> {
+    pub fn item_de(&self, entrada: &str) -> Option<&str> {
         let p = self.abierto()?.proyeccion.as_ref()?;
         let mut todos = p.visible_turn_items.iter();
         let v = todos.find(|v| v.item["messageId"] == entrada || v.item["id"] == entrada)?;

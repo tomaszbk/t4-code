@@ -142,24 +142,30 @@ pub fn de_un_pedido(s: &App, p: &Pal, sesion: &str, id: &str) -> Option<El> {
 pub fn cita(s: &App, sesion: &str, id: &str) -> Option<El> {
     let dice = s.citada(sesion, id)?;
     let t = s.tema();
+    let e = col()
+        .key("cita")
+        .role("note")
+        .label(format!("Replying to: {dice}"))
+        .w_full()
+        .px(10.0)
+        .py(6.0)
+        .mb(10.0)
+        .radius(8.0)
+        .fill(Color::BLACK.alpha(if t.oscuro { 0.35 } else { 0.10 }))
+        .child(
+            text(dice)
+                .font(sm(400.0))
+                .color(t.c.muted_foreground)
+                .wrap()
+                .max_lines(2),
+        );
+    if s.a_cual_contesta(sesion, id).is_none() {
+        return Some(e);
+    }
+    let (de, cual) = (sesion.to_owned(), id.to_owned());
     Some(
-        col()
-            .key("cita")
-            .role("note")
-            .label(format!("Replying to: {dice}"))
-            .w_full()
-            .px(10.0)
-            .py(6.0)
-            .mb(10.0)
-            .radius(8.0)
-            .fill(Color::BLACK.alpha(if t.oscuro { 0.35 } else { 0.10 }))
-            .child(
-                text(dice)
-                    .font(sm(400.0))
-                    .color(t.c.muted_foreground)
-                    .wrap()
-                    .max_lines(2),
-            ),
+        e.cursor(Cursor::Pointer)
+            .on_press(move |s: &mut App, tx: &mut Tx| s.ir_a_la_citada(&de, &cual, tx)),
     )
 }
 
