@@ -318,7 +318,9 @@ pub fn mapear(item: &TurnItem, cx: &Contexto) -> Mapeado {
         }
 
         Kind::SystemNotice(n) => match n.level {
-            Some(t3::NoticeLevel::Error) => out.mensajes.push(m.error("t3.notice", n.message)),
+            Some(t3::NoticeLevel::Error) => {
+                out.mensajes.push(m.error("t3.notice", n.message, None))
+            }
             _ => out
                 .mensajes
                 .push(m.aviso("", NoticeKind::Text(n.message.into()))),
@@ -341,7 +343,15 @@ pub fn mapear(item: &TurnItem, cx: &Contexto) -> Mapeado {
                     }));
                     out.mensajes.push(Message::Assistant(paso));
                 }
-                _ => out.mensajes.push(m.error(&clase, &texto)),
+                (Some(r), true) if b.status == t3::Status::Completed => {
+                    let veces = if r.attempt == 1 { "retry" } else { "retries" };
+                    let dice = format!("Provider recovered ({} {veces})", intentos(r));
+                    out.mensajes.push(m.aviso("", NoticeKind::Text(dice)));
+                }
+                _ => {
+                    let titulo = titulo_del_error(e, b.title, b.status);
+                    out.mensajes.push(m.error(&clase, &texto, Some(titulo)));
+                }
             }
         }
 
@@ -597,13 +607,15 @@ impl Mapeo<'_> {
         })
     }
 
-    fn error(&self, clase: &str, texto: &str) -> Message {
+    /// `titulo`: va en `body`, que es donde OpenCode guarda lo que contestó el proveedor.
+    fn error(&self, clase: &str, texto: &str, titulo: Option<String>) -> Message {
         let mut paso = self.paso(Vec::new());
         paso.completed = OptTimestamp::some(self.fin());
         paso.set_error(Some(texto.into()));
         paso.set_failure(Some(StepError {
             kind: clase.into(),
             message: texto.into(),
+            body: titulo,
             ..StepError::default()
         }));
         Message::Assistant(paso)
@@ -1013,5 +1025,36 @@ fn recorte(s: &str, max: usize) -> String {
     match s.char_indices().nth(max) {
         Some((i, _)) => format!("{}…", &s[..i]),
         None => s.into(),
+    }
+}
+
+/// Cuántas veces se reintentó, y de cuántas: `2/5`.
+fn intentos(r: &t3::Retry) -> String {
+    match r.max_attempts {
+        Some(todas) => format!("{}/{todas}", r.attempt),
+        None => r.attempt.to_string(),
+    }
+}
+
+/// `providerErrorPresentation` de `packages/client-runtime/src/work-log/presentation.ts` (T3 Code, MIT).
+fn titulo_del_error(e: &t3::RunError, titulo: Option<&str>, estado: t3::Status) -> String {
+    let limite = e.failure.class == t3::FailureClass::UsageLimit;
+    let base = if limite {
+        "Usage limit reached"
+    } else {
+        "Provider error"
+    };
+    match &e.retry {
+        Some(r) if estado == t3::Status::Failed => {
+            let veces = if r.attempt == 1 { "retry" } else { "retries" };
+            format!("{base} after {} {veces}", intentos(r))
+        }
+        Some(r) => format!("Provider retry stopped ({})", intentos(r)),
+        None if limite => base.into(),
+        None => titulo
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .unwrap_or(base)
+            .into(),
     }
 }

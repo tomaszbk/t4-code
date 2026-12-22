@@ -19,6 +19,13 @@ pub fn hace_tanto(ahora: i64, cuando: i64) -> String {
     }
 }
 
+/// La hora del reloj de esta PC: `3:45 PM`.
+pub fn hora(ms: i64) -> String {
+    let cuando = jiff::Timestamp::from_millisecond(ms).unwrap_or_default();
+    let aca = cuando.to_zoned(jiff::tz::TimeZone::system());
+    aca.strftime("%-I:%M %p").to_string()
+}
+
 /// `formatWorkingDurationLabel` de `state/models.ts`.
 pub fn trabajo(ahora: i64, desde: i64) -> String {
     let s = (ahora - desde).max(0) / 1000;

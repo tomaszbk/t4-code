@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use opencode_kit::model::{ModelRef, ToolStatus, Transcript};
+use opencode_kit::model::{Assistant, ModelRef, ToolStatus, Transcript};
 use rune::{Cursor, El, PointerPress, TextHighlight, Tx, col, el, icon, row, spacer, text};
 use rune_knobs::Knobs;
 use session_view::detail::Detail;
@@ -19,10 +19,61 @@ use crate::app::App;
 use crate::archivos;
 use crate::barra::{abrir_url, boton, enlaces, insignia};
 use crate::barra_acciones_ver::campo_de_nombre;
-use crate::formato::una_linea;
+use crate::formato::{hora, una_linea};
 use crate::iconos as i;
 use crate::panel::boton_panel;
 use crate::tema::{Tema, chico, sm};
+
+/// Un turno que falló, como en T3: qué pasó, el motivo y la hora.
+fn error_del_proveedor(paso: &Assistant, t: &Tema) -> Option<El> {
+    let falla = paso.failure()?;
+    let titulo = falla.body.as_deref()?.to_owned();
+    if !falla.kind.starts_with("t3.") {
+        return None;
+    }
+    let c = &t.c;
+    let cuando = paso.completed.unwrap_or(paso.created);
+    let arriba = row()
+        .w_full()
+        .gap(10.0)
+        .center_y()
+        .child(
+            icon(&i::ERROR, 16.0)
+                .color(c.error_foreground)
+                .shrink_by(0.0),
+        )
+        .child(
+            text(titulo)
+                .font(sm(500.0))
+                .color(c.error_foreground)
+                .wrap()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0),
+        )
+        .child(
+            chico(hora(cuando), 400.0)
+                .color(c.muted_foreground)
+                .shrink_by(0.0),
+        );
+    let motivo = text(falla.message.to_string())
+        .font(sm(400.0))
+        .color(c.foreground.alpha(0.8))
+        .selectable(true)
+        .selection_color(c.primary.alpha(0.35))
+        .wrap_anywhere()
+        .w_full();
+    Some(
+        col()
+            .key(format!("error-{}", paso.id))
+            .role("alert")
+            .w_full()
+            .px(2.0)
+            .gap(7.0)
+            .child(arriba)
+            .child(row().w_full().pl(26.0).child(motivo)),
+    )
+}
 
 impl TimelineHost for App {
     fn knobs(&self) -> &Knobs {
@@ -97,6 +148,9 @@ impl TimelineHost for App {
     }
     fn user_above(&self, _: &Pal, session: &str, id: &str) -> Option<El> {
         crate::acciones_ver::sesion_nueva(self, session, id)
+    }
+    fn step_error(&self, _: &Pal, paso: &Assistant) -> Option<El> {
+        error_del_proveedor(paso, self.tema())
     }
     fn reply_actions(&self, p: &Pal, session: &str, id: &str) -> Vec<El> {
         crate::acciones_ver::de_una_respuesta(self, p, session, id)

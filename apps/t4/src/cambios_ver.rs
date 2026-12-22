@@ -135,7 +135,7 @@ fn solo_pruebas(n: usize, t: &Tema) -> El {
                     .role("button")
                     .label("Show test files")
                     .cursor(Cursor::Pointer)
-                    .on_press(|s: &mut App, _: &mut Tx| s.esconder_pruebas())
+                    .on_press(|s: &mut App, tx: &mut Tx| s.esconder_pruebas(tx))
                     .child(
                         text("Show test files")
                             .font(xs(500.0))
@@ -406,7 +406,7 @@ fn botones(s: &App, t: &Tema) -> (El, f32) {
         };
         poner(
             llave("cambios-pruebas", &i::SIN_PRUEBAS, dice, a.sin_pruebas, t)
-                .on_press(|s: &mut App, _: &mut Tx| s.esconder_pruebas()),
+                .on_press(|s: &mut App, tx: &mut Tx| s.esconder_pruebas(tx)),
             28.0,
         );
     }
@@ -1231,15 +1231,6 @@ fn milis(iso: &str) -> Option<i64> {
     Some(cuando.as_millisecond())
 }
 
-/// La hora del reloj de esta PC.
-fn hora(iso: &str) -> String {
-    let Ok(cuando) = iso.parse::<jiff::Timestamp>() else {
-        return String::new();
-    };
-    let aca = cuando.to_zoned(jiff::tz::TimeZone::system());
-    aca.strftime("%-I:%M %p").to_string()
-}
-
 fn menu_de_alcance(s: &App, costado: Option<Costado>, t: &Tema) -> Vec<El> {
     let alcance = s.alcance();
     let turnos = s.turnos_con_cambios();
@@ -1313,7 +1304,7 @@ fn menu_de_alcance(s: &App, costado: Option<Costado>, t: &Tema) -> Vec<El> {
                 let o = Opcion {
                     clave: format!("alcance-turno-{}", turno.number),
                     dice: format!("Turn {}", turno.number),
-                    detalle: Some(hora(&turno.at)),
+                    detalle: milis(&turno.at).map(formato::hora),
                     elegida,
                 };
                 renglon(o, t)

@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use opencode_kit::model::Message;
+use opencode_kit::model::{Message, NoticeKind};
 use serde_json::{Value, json};
 use t3_state::{Projection, VisibleItem};
 
@@ -325,4 +325,95 @@ fn un_pedido_que_cita() {
     let t = Hilo::nuevo(&p).t;
     let en = t.messages.iter().position(|m| m.id() == id).unwrap();
     assert!(matches!(&t.messages[en], Message::User { text, .. } if text.as_cow() == "¿por qué?"));
+}
+
+/// Los títulos son los de `providerErrorPresentation`, de T3.
+#[test]
+fn que_dice_un_error_del_proveedor() {
+    let otra = |max: Value| json!({"attempt": 2, "maxAttempts": max, "retryDelayMs": 1000});
+    let una = json!({"attempt": 1, "maxAttempts": null, "retryDelayMs": null});
+    for (clase, titulo, estado, retry, dice) in [
+        (
+            "unknown",
+            json!(null),
+            "failed",
+            json!(null),
+            "Provider error",
+        ),
+        (
+            "unknown",
+            json!("  "),
+            "failed",
+            json!(null),
+            "Provider error",
+        ),
+        (
+            "unknown",
+            json!(" Se cayó "),
+            "failed",
+            json!(null),
+            "Se cayó",
+        ),
+        (
+            "usage_limit",
+            json!("Se cayó"),
+            "failed",
+            json!(null),
+            "Usage limit reached",
+        ),
+        (
+            "unknown",
+            json!("Se cayó"),
+            "failed",
+            una.clone(),
+            "Provider error after 1 retry",
+        ),
+        (
+            "usage_limit",
+            json!(null),
+            "failed",
+            otra(json!(5)),
+            "Usage limit reached after 2/5 retries",
+        ),
+        (
+            "unknown",
+            json!(null),
+            "cancelled",
+            otra(json!(null)),
+            "Provider retry stopped (2)",
+        ),
+        (
+            "unknown",
+            json!(null),
+            "completed",
+            otra(json!(5)),
+            "Provider recovered (2/5 retries)",
+        ),
+        (
+            "unknown",
+            json!(null),
+            "completed",
+            una,
+            "Provider recovered (1 retry)",
+        ),
+    ] {
+        let mut p = muestra();
+        let i = buscar(&p, "error");
+        p.visible_turn_items = vec![p.visible_turn_items[i].clone()];
+        let campos = item(&mut p, 0);
+        campos["title"] = titulo;
+        campos["status"] = estado.into();
+        campos["retry"] = retry;
+        campos["failure"] = json!({"class": clase, "message": "El motivo"});
+        let h = Hilo::nuevo(&p);
+        match &h.t.messages[0] {
+            Message::Assistant(a) => {
+                let falla = a.failure().unwrap();
+                assert_eq!(falla.body.as_deref(), Some(dice));
+                assert_eq!(&*falla.message, "El motivo");
+            }
+            Message::Notice(n) => assert_eq!(n.kind, NoticeKind::Text(dice.into())),
+            otro => panic!("{otro:?}"),
+        }
+    }
 }

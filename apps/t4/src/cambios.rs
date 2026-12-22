@@ -41,6 +41,8 @@ const PAUSA: f64 = 0.15;
 
 pub const BUSCAR: &str = "cambios-buscar-rama";
 pub const ROLLO: &str = "cambios-diff";
+/// Las filas del visor, como las llama Rune.
+const FILAS: &str = "scroll/rows";
 
 /// Qué se está comparando en un hilo.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
@@ -96,6 +98,8 @@ pub struct Uno {
     diff: Option<FileDiff>,
     /// El archivo entero de ahora, para lo que el parche se saltea.
     texto: Option<Arc<str>>,
+    /// Se volvió a leer la carpeta: si se abre otro hueco, hay que pedirlo de nuevo.
+    texto_viejo: bool,
     pidio_texto: bool,
     /// Lo que se abrió de lo salteado, para repetirlo cuando el visor se rearma.
     huecos: Vec<(usize, Expand)>,
@@ -109,6 +113,7 @@ impl Uno {
             parche,
             diff: Some(diff),
             texto: None,
+            texto_viejo: false,
             pidio_texto: false,
             huecos: Vec::new(),
         }
@@ -513,6 +518,27 @@ impl Cambios {
         self.rehacer_arbol();
     }
 
+    /// Cómo se llama ahora la fila del visor que se llamaba `clave` (`df2.n75`), si todavía está.
+    fn fila_de_ahora(&self, clave: &str, antes: &[String]) -> Option<String> {
+        let resto = clave.strip_prefix("df")?;
+        let (lugar, fila) = resto.split_once('.').unwrap_or((resto, ""));
+        let ruta = antes.get(lugar.parse::<usize>().ok()?)?;
+        let vistos = self.vistos.iter();
+        let f = vistos.map(|n| &self.archivos[*n].stat.path);
+        let f = f.clone().position(|r| r == ruta)?;
+        if fila.is_empty() {
+            return Some(format!("df{f}"));
+        }
+        let lado = match fila.as_bytes()[0] {
+            b'n' => Side::New,
+            b'c' | b'o' => Side::Old,
+            _ => return None,
+        };
+        let linea = fila[1..].parse().ok()?;
+        self.doc.state.row_of_line(f, lado, linea)?;
+        Some(format!("df{f}.{fila}"))
+    }
+
     /// Pliega cada uno según lo que se abrió en el hilo.
     fn plegar_todo(&mut self) {
         let abiertos = self.abiertos().cloned().unwrap_or_default();
@@ -567,7 +593,7 @@ impl Cambios {
         if mismos {
             for a in &mut self.archivos {
                 a.parche = Parche::Falta;
-                (a.texto, a.pidio_texto) = (None, false);
+                (a.texto_viejo, a.pidio_texto) = (true, false);
             }
             return;
         }
@@ -580,11 +606,10 @@ impl Cambios {
                 let viejo = antes.remove(&stat.path);
                 let mut uno = Uno::nuevo(stat, diff, parche);
                 if let Some(v) = viejo {
-                    if parche == Parche::Falta {
-                        // Hasta que llegue el nuevo se sigue viendo el de antes.
-                        uno.diff = v.diff;
-                    } else if v.diff == uno.diff {
-                        (uno.texto, uno.huecos) = (v.texto, v.huecos);
+                    // Hasta que llegue el nuevo se sigue viendo el de antes.
+                    if parche == Parche::Falta || v.diff == uno.diff {
+                        (uno.diff, uno.texto, uno.huecos) = (v.diff, v.texto, v.huecos);
+                        uno.texto_viejo = true;
                     }
                 }
                 uno
@@ -629,20 +654,30 @@ impl Cambios {
         let Some(n) = self.archivos.iter().position(|a| a.stat.path == ruta) else {
             return;
         };
-        let Some(f) = self.vistos.iter().position(|v| *v == n) else {
-            return;
-        };
+        let f = self.vistos.iter().position(|v| *v == n);
         let uno = &mut self.archivos[n];
         uno.pidio_texto = false;
         let Some(texto) = texto else {
-            uno.huecos.clear();
-            self.doc.text_failed(ruta);
+            // Con el de antes a la vista, lo abierto queda como está.
+            if uno.texto.is_none() {
+                uno.huecos.clear();
+                self.doc.text_failed(ruta);
+            }
             return;
         };
-        self.doc.attach_file_text(ruta, &texto);
-        uno.texto = Some(texto.into());
-        for (hueco, como) in &uno.huecos {
-            abrir_hueco(&mut self.doc, f, *hueco, *como);
+        uno.texto_viejo = false;
+        let antes = uno.texto.replace(texto.as_str().into());
+        let Some(f) = f else { return };
+        match antes {
+            Some(antes) if *antes == *texto => {}
+            // Lo abierto salió del texto de antes.
+            Some(_) => self.rearmar(|_| {}),
+            None => {
+                self.doc.attach_file_text(ruta, &texto);
+                for (hueco, como) in &self.archivos[n].huecos {
+                    abrir_hueco(&mut self.doc, f, *hueco, *como);
+                }
+            }
         }
     }
 
@@ -669,6 +704,26 @@ impl Cambios {
         };
         let turno = self.turno.load(Relaxed);
         let _ = self.buzon.0.send(Aviso::Lista(turno, Ok(l)));
+    }
+
+    /// Como un servidor de verdad: primero la lista y, después, los parches.
+    #[cfg(test)]
+    pub fn de_a_partes(&mut self, parche: &str) {
+        let todos = parse(parche);
+        let lista = todos.iter().map(contado);
+        let l = Llegada {
+            fuente: Some(Source::default()),
+            archivos: lista
+                .map(|s| (s.clone(), vacio(&s), Parche::Falta))
+                .collect(),
+            cortado: false,
+        };
+        let turno = self.turno.load(Relaxed);
+        let _ = self.buzon.0.send(Aviso::Lista(turno, Ok(l)));
+        let piezas = todos.into_iter();
+        let piezas = piezas.map(|d| (d.path().to_owned(), Ok((d, false))));
+        let aviso = Aviso::Parches(turno, piezas.collect(), true);
+        let _ = self.buzon.0.send(aviso);
     }
 
     #[cfg(test)]
@@ -978,9 +1033,34 @@ impl App {
         self.anotar(tx);
     }
 
-    pub fn esconder_pruebas(&mut self) {
+    pub fn esconder_pruebas(&mut self, tx: &mut Tx) {
         self.cambios.ajustes.sin_pruebas ^= true;
-        self.cambios.rearmar(|_| {});
+        self.sin_mover_la_vista(tx, |c| c.rearmar(|_| {}));
+    }
+
+    /// El visor nombra sus filas por el lugar del archivo: si entran o salen otros antes, hay que
+    /// decirle dónde quedó lo que se estaba mirando.
+    fn sin_mover_la_vista(&mut self, tx: &mut Tx, cambiar: impl FnOnce(&mut Cambios)) {
+        let rutas = |c: &Cambios| -> Vec<String> {
+            let vistos = c.vistos.iter();
+            vistos.map(|n| c.archivos[*n].stat.path.clone()).collect()
+        };
+        let antes = rutas(&self.cambios);
+        cambiar(&mut self.cambios);
+        if antes.is_empty() || antes == rutas(&self.cambios) {
+            return;
+        }
+        let leer = move |s: &mut App, filas: Vec<rune::ScrollAnchor>, tx: &mut Tx| {
+            let queda = filas.iter().find_map(|a| {
+                let clave = s.cambios.fila_de_ahora(&a.key, &antes)?;
+                Some(rune::ScrollAnchor::new(clave, a.local_offset))
+            });
+            if let Some(mut queda) = queda.filter(|q| filas[0].key != q.key) {
+                queda.key.insert_str(0, "rows/");
+                tx.scroll_to_anchor(queda);
+            }
+        };
+        tx.read_anchors(FILAS, 200, leer);
     }
 
     /// Las que tapan un hueco: de arriba, de abajo, o todas.
@@ -993,13 +1073,15 @@ impl App {
         let Some(uno) = c.uno_mut(f) else { return };
         uno.huecos.push((hueco, como));
         tx.instant();
-        if uno.texto.is_some() {
-            return abrir_hueco(&mut c.doc, f, hueco, como);
+        let hay = uno.texto.is_some();
+        let pedir = !(hay && !uno.texto_viejo) && !std::mem::replace(&mut uno.pidio_texto, true);
+        let stat = uno.stat.clone();
+        if hay {
+            abrir_hueco(&mut c.doc, f, hueco, como);
         }
-        if std::mem::replace(&mut uno.pidio_texto, true) {
+        if !pedir {
             return;
         }
-        let stat = uno.stat.clone();
         self.pedir_texto(stat);
     }
 
@@ -1145,7 +1227,7 @@ impl App {
     }
 
     pub fn poll_cambios(&mut self, tx: &mut Tx) -> bool {
-        let mut cambio = self.recibir_cambios();
+        let mut cambio = self.recibir_cambios(tx);
         let se_ve = self.a_la_vista() == Some(Contenido::Cambios) && !self.devices.abierta;
         let aparece = se_ve && !self.cambios.a_la_vista;
         self.cambios.a_la_vista = se_ve;
@@ -1198,13 +1280,15 @@ impl App {
         cambio | self.cambios.doc.poll_highlights()
     }
 
-    fn recibir_cambios(&mut self) -> bool {
+    fn recibir_cambios(&mut self, tx: &mut Tx) -> bool {
         let mut cambio = false;
         while let Ok(a) = self.cambios.buzon.1.try_recv() {
             let c = &mut self.cambios;
             let vigente = c.turno.load(Relaxed);
             match a {
-                Aviso::Lista(t, l) if t == vigente => c.llego(l),
+                Aviso::Lista(t, l) if t == vigente => {
+                    self.sin_mover_la_vista(tx, |c| c.llego(l));
+                }
                 Aviso::Parches(t, piezas, fin) if t == vigente => {
                     c.pidiendo &= !fin;
                     c.llegaron(piezas);

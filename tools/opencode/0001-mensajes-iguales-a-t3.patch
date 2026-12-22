@@ -272,7 +272,7 @@ index de568ae..3043db6 100644
  
  /// Opens or closes prompt `id`'s fold on the fold's spring (`Timeline disclosures`); what holds
 diff --git a/packages/desktop/crates/session-view/src/lib.rs b/packages/desktop/crates/session-view/src/lib.rs
-index 6b19e36..20f21ff 100644
+index 6b19e36..22a5ab3 100644
 --- a/packages/desktop/crates/session-view/src/lib.rs
 +++ b/packages/desktop/crates/session-view/src/lib.rs
 @@ -105,6 +105,9 @@ pub enum ChangedFile {
@@ -304,7 +304,7 @@ index 6b19e36..20f21ff 100644
      /// Extra hover buttons for a finished code block in `language` holding `source`, drawn left
      /// of its Copy button (a host's plugins' code block actions). Markdown draws code blocks
      /// without the host's state, so these come from what the host registered up front.
-@@ -555,8 +570,19 @@ pub trait TimelineHost: Sized + 'static {
+@@ -555,8 +570,21 @@ pub trait TimelineHost: Sized + 'static {
      /// A delivered prompt's actions after Copy in its hover footer (`timeline::user_action_button`s,
      /// such as Fork and Undo); its menu opens from a right-click. `None` for none.
      fn user_actions(&self, _p: &palette::Pal, _session: &str, _id: &str) -> Option<El> { None }
@@ -314,6 +314,8 @@ index 6b19e36..20f21ff 100644
 +    fn user_quote(&self, _p: &palette::Pal, _session: &str, _id: &str) -> Option<El> { None }
 +    /// T4: a line of its own over a prompt's bubble: that it started a new agent session.
 +    fn user_above(&self, _p: &palette::Pal, _session: &str, _id: &str) -> Option<El> { None }
++    /// T4: what a failed step says, instead of OpenCode's error row.
++    fn step_error(&self, _p: &palette::Pal, _step: &opencode_kit::model::Assistant) -> Option<El> { None }
      /// Included in the user-row memo key: [`Self::user_actions`] can change without the message.
      fn user_actions_version(&self, _session: &str, _id: &str) -> u64 { 0 }
 +    /// A settled reply's actions after Copy in its footer (`timeline::user_action_button`s, such as
@@ -324,7 +326,7 @@ index 6b19e36..20f21ff 100644
      /// Delivery status belongs below its own bubble, even inside a run of user messages.
      fn user_status(&self, _p: &palette::Pal, _id: &str) -> Option<El> { None }
      /// Included in the user-row memo key; a receipt can change without changing the message.
-@@ -598,6 +624,11 @@ pub trait TimelineHost: Sized + 'static {
+@@ -598,6 +626,11 @@ pub trait TimelineHost: Sized + 'static {
      fn timeline_detail(&self) -> detail::Detail {
          detail::Detail::default()
      }
@@ -819,6 +821,19 @@ index b077a0d..9098c74 100644
          L
      } else if above.item() == below.item() {
          if above.tile() && below.tile() {
+diff --git a/packages/desktop/crates/session-view/src/timeline/row_build.rs b/packages/desktop/crates/session-view/src/timeline/row_build.rs
+index 303e9ab..d8b9efa 100644
+--- a/packages/desktop/crates/session-view/src/timeline/row_build.rs
++++ b/packages/desktop/crates/session-view/src/timeline/row_build.rs
+@@ -381,7 +381,7 @@ impl RowSpec {
+                 }
+             }
+             RowContent::Error { message, pt } => match &t.messages[*message] {
+-                Message::Assistant(a) => crate::turn_errors::error(s, p, a).pt(*pt),
++                Message::Assistant(a) => s.step_error(p, a).unwrap_or_else(|| crate::turn_errors::error(s, p, a)).pt(*pt),
+                 _ => unreachable!(),
+             },
+             RowContent::Compaction { message, piece, run } => match &t.messages[*message as usize] {
 diff --git a/packages/desktop/crates/session-view/src/timeline/row_build/hash.rs b/packages/desktop/crates/session-view/src/timeline/row_build/hash.rs
 index 2d3c769..1cf5b3b 100644
 --- a/packages/desktop/crates/session-view/src/timeline/row_build/hash.rs

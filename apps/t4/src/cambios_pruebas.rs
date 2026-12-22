@@ -65,6 +65,22 @@ fn llega(rt: &mut Banco, parche: &str) {
     cuadros(rt, 5);
 }
 
+fn texto() -> String {
+    let lineas = (1..=240).map(|n| match n {
+        5 => "let nuevo = 5;".into(),
+        n => format!("linea {n}"),
+    });
+    lineas.collect::<Vec<_>>().join("\n")
+}
+
+fn llega_texto(rt: &mut Banco, texto: &str) {
+    rt.update(|s, tx| {
+        s.cambios.texto_de_prueba("src/uno.rs", texto);
+        tx.request_poll();
+    });
+    cuadros(rt, 5);
+}
+
 fn plegar_todo(rt: &mut Banco, plegado: bool) {
     if rt.state().cambios.todos_plegados() != plegado {
         clic(rt, "cambios-plegar");
@@ -158,18 +174,7 @@ fn las_lineas_salteadas_se_abren_con_el_texto_del_archivo() {
     plegar_todo(&mut rt, false);
     let ocultas = |rt: &Banco, hueco| rt.state().cambios.doc.hidden(1, hueco);
     assert_eq!((ocultas(&rt, 0), ocultas(&rt, 1)), (Some(3), Some(222)));
-    let texto: Vec<_> = (1..=240)
-        .map(|n| match n {
-            5 => "let nuevo = 5;".into(),
-            n => format!("linea {n}"),
-        })
-        .collect();
-    let texto = texto.join("\n");
-    rt.update(|s, tx| {
-        s.cambios.texto_de_prueba("src/uno.rs", &texto);
-        tx.request_poll();
-    });
-    cuadros(&mut rt, 5);
+    llega_texto(&mut rt, &texto());
     rt.update(|s, tx| s.abrir_salteadas(1, 0, rune_kit::diff::Expand::Up, tx));
     cuadros(&mut rt, 5);
     assert_eq!(ocultas(&rt, 0).unwrap_or(0), 0);
@@ -220,6 +225,68 @@ fn una_lectura_nueva_no_pierde_lo_abierto() {
     let doc = &rt.state().cambios.doc;
     let en = rune_kit::diff::LineRef::new(Side::New, 6);
     assert_eq!(doc.line_text(1, en), Some("otra linea"));
+}
+
+/// Lo salteado que se abrió, y la línea que se está mirando, tampoco se mueven.
+#[test]
+fn una_lectura_nueva_no_mueve_la_vista() {
+    use rune_kit::diff::{Expand, LineRef};
+    let mut rt = abierta();
+    plegar_todo(&mut rt, false);
+    llega_texto(&mut rt, &texto());
+    rt.update(|s, tx| s.abrir_salteadas(1, 1, Expand::Down, tx));
+    cuadros(&mut rt, 5);
+    rt.update(|s, tx| {
+        let en = LineRef::new(Side::New, 75);
+        s.cambios.doc.state.scroll_to_line(1, en, tx);
+    });
+    cuadros(&mut rt, 5);
+    let igual = |rt: &Banco, f: usize| {
+        let c = &rt.state().cambios;
+        assert_eq!(c.doc.hidden(f, 1), Some(122));
+        rt.runtime()
+            .find(&format!("cambio-{f}-n75-numero"))
+            .unwrap()
+            .1
+    };
+    let alto = igual(&rt, 1);
+
+    // Aparece otro archivo antes, y después se esconde.
+    let otro = "\
+diff --git a/a.test.ts b/a.test.ts
+new file mode 100644
+index 0000000..3333333
+--- /dev/null
++++ b/a.test.ts
+@@ -0,0 +1,2 @@
++una
++dos
+";
+    let con_otro = format!("{otro}{PARCHE}");
+    rt.update(|s, tx| {
+        s.cambios.de_a_partes(&con_otro);
+        tx.request_poll();
+    });
+    cuadros(&mut rt, 5);
+    assert_eq!(rutas(rt.state())[2], "src/uno.rs");
+    assert_eq!(igual(&rt, 2), alto);
+    clic(&mut rt, "cambios-pruebas");
+    cuadros(&mut rt, 5);
+    assert_eq!(igual(&rt, 1), alto);
+    clic(&mut rt, "cambios-pruebas");
+    cuadros(&mut rt, 5);
+    assert_eq!(igual(&rt, 2), alto);
+
+    // El texto que se vuelve a pedir no abre de más, y si cambió se ve el nuevo.
+    llega_texto(&mut rt, &texto());
+    igual(&rt, 2);
+    llega_texto(&mut rt, &texto().replace("linea 80", "otra 80"));
+    assert_eq!(igual(&rt, 2), alto);
+    let en = LineRef::new(Side::New, 80);
+    let doc = &rt.state().cambios.doc;
+    assert_eq!(doc.line_text(2, en), Some("otra 80"));
+    llega(&mut rt, PARCHE);
+    assert_eq!(igual(&rt, 1), alto);
 }
 
 #[test]
