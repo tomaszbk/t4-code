@@ -1283,7 +1283,11 @@ impl App {
         }
         // Lo que se haga después con el hilo es lo que vale.
         if !matches!(accion, Accion::Visitar(_) | Accion::Enterado(_)) {
-            self.acciones.hecho = self.acciones.hecho.take().filter(|h| h.key != *key);
+            let a = &mut self.acciones;
+            a.hecho = a.hecho.take().filter(|h| h.key != *key);
+            // También lo que todavía no contestó.
+            let suyas = a.en_curso.iter_mut().filter(|c| c.key == *key);
+            suyas.for_each(|c| c.deshacer = None);
         }
         let deshacer = Deshacer::de(&accion, self.barra.fila_de(key).map(|r| &**r));
         self.acciones.numero += 1;
@@ -1372,6 +1376,12 @@ impl App {
             Accion::Cerrar | Accion::Posponer(_) if salio && abierto => {
                 self.pasar_a(c.siguiente, tx)
             }
+            // Si estaba abierto y no se abrió otro, se vuelve a él.
+            Accion::Deshacer(_) if salio && self.activo.is_none() => {
+                if let Some(k) = c.siguiente {
+                    self.pasar_a(Some(k), tx);
+                }
+            }
             Accion::Archivar if salio && abierto => self.pasar_a(None, tx),
             Accion::Retitular if !salio => {
                 self.acciones.retitulos.remove(&c.key);
@@ -1396,8 +1406,8 @@ impl App {
             return;
         };
         self.hacer_con(&h.key, Accion::Deshacer(h.como));
-        if h.abierto && self.activo.is_none() {
-            self.poner_activo(h.key);
+        if let Some(c) = self.acciones.en_curso.last_mut().filter(|_| h.abierto) {
+            c.siguiente = Some(h.key);
         }
         self.anotar(tx);
     }

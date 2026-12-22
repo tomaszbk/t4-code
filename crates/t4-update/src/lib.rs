@@ -215,40 +215,83 @@ pub fn is_whole(app: &Path) -> bool {
 /// así se vuelve atrás. Si algo falla, las dos quedan como estaban. Aunque se corte la luz en el
 /// medio, siempre hay una app entera en `app`: el cambio es un solo paso para el disco.
 pub fn swap(app: &Path, new: &Path, kept: &Path) -> Result<(), String> {
-    check(new)?;
     let fail = |e: io::Error| format!("Could not replace {}: {e}", app.display());
-    let folder = app.parent().ok_or("The app is not in a folder.")?;
-    let data = kept
-        .parent()
-        .ok_or("The previous app is not in a folder.")?;
-    fs::create_dir_all(data).map_err(fail)?;
-    // Dos T4 abiertas no la cambian a la vez. Se suelta solo al terminar.
-    let lock = fs::File::create(data.with_extension("lock")).map_err(fail)?;
-    if lock.try_lock().is_err() {
-        return Err("Another T4 is already being updated.".into());
-    }
-    // Al lado de donde van: cambiar un nombre es de un solo paso dentro del mismo disco. Lo que haya
-    // quedado de una vez que se cortó se borra.
-    let incoming = folder.join(".T4-new.app");
-    let keeping = kept.with_extension("new");
+    // Si se llega por un enlace, lo que se cambia es la app.
+    let app = &app.canonicalize().map_err(fail)?;
+    let _lock = lock(kept)?;
+    settle(app, kept);
+    check(new)?;
+    let (incoming, keeping) = beside(app, kept)?;
     let clean = || [&incoming, &keeping].map(|left| remove(left));
     for left in clean() {
         left.map_err(fail)?;
     }
     let result = (|| {
         copy(new, &incoming)?;
+        // Otra T4 puede haber empezado a bajar encima mientras se copiaba.
+        check(&incoming)?;
         copy(app, &keeping)?;
         // Poner la misma otra vez no borra la anterior.
-        let another = version_of(app).ok() != version_of(new).ok();
-        exchange(&incoming, app).map_err(fail)?;
-        if another && let Err(e) = place(&keeping, kept) {
-            exchange(&incoming, app).map_err(fail)?;
+        let another = version_of(app).ok() != version_of(&incoming).ok();
+        let had = kept.exists();
+        if another {
+            place(&keeping, kept).map_err(fail)?;
+        }
+        if let Err(e) = exchange(&incoming, app) {
+            match (another, had) {
+                (true, true) => exchange(&keeping, kept).map_err(fail)?,
+                (true, false) => remove(kept).map_err(fail)?,
+                _ => {}
+            }
             return Err(fail(e));
         }
         Ok(())
     })();
     let _ = clean();
     result
+}
+
+/// Si la vez anterior se cortó justo después de guardar la que estaba y antes de poner la nueva, la
+/// guardada quedó igual a la app: vuelve la que había. Se llama al abrir.
+pub fn recover(app: &Path, kept: &Path) {
+    if kept.with_extension("new").exists()
+        && let Ok(_lock) = lock(kept)
+    {
+        settle(app, kept);
+    }
+}
+
+fn settle(app: &Path, kept: &Path) {
+    let keeping = kept.with_extension("new");
+    let version = |app: &Path| version_of(app).ok();
+    if version(kept).is_some()
+        && version(kept) == version(app)
+        && version(&keeping) != version(app)
+        && check(&keeping).is_ok()
+    {
+        let _ = exchange(&keeping, kept);
+    }
+}
+
+/// Dos T4 abiertas no la cambian a la vez. Se suelta solo al terminar.
+fn lock(kept: &Path) -> Result<fs::File, String> {
+    let fail = |e: io::Error| format!("Could not save the previous app: {e}");
+    let data = kept
+        .parent()
+        .ok_or("The previous app is not in a folder.")?;
+    fs::create_dir_all(data).map_err(fail)?;
+    let lock = fs::File::create(data.with_extension("lock")).map_err(fail)?;
+    match lock.try_lock() {
+        Ok(()) => Ok(lock),
+        Err(_) => Err("Another T4 is already being updated.".into()),
+    }
+}
+
+/// Donde se arman las copias, al lado de donde van: cambiar un nombre es de un solo paso dentro del
+/// mismo disco. Lo que haya quedado de una vez que se cortó se borra.
+fn beside(app: &Path, kept: &Path) -> Result<(PathBuf, PathBuf), String> {
+    let folder = app.parent().ok_or("The app is not in a folder.")?;
+    Ok((folder.join(".T4-new.app"), kept.with_extension("new")))
 }
 
 /// `a` pasa a estar donde estaba `b`, y al revés, sin un momento en el que falte alguna.

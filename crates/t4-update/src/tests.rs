@@ -270,6 +270,77 @@ fn what_an_interruption_left_does_not_get_in_the_way() {
 }
 
 #[test]
+fn a_cut_between_the_two_steps_keeps_the_previous_one() {
+    let f = Folder::new();
+    let app = f.app("installed", "0.1.1", "local.t4");
+    let new = f.app("new", "0.1.2", "local.t4");
+    // Se guardó la que estaba y se cortó antes de poner la nueva.
+    let cut = || {
+        let kept = f.app("previous", "0.1.1", "local.t4");
+        let old = f.app("older", "0.1.0", "local.t4");
+        let _ = fs::remove_dir_all(kept.with_extension("new"));
+        fs::rename(old, kept.with_extension("new")).unwrap();
+        kept
+    };
+    let kept = cut();
+    recover(&app, &kept);
+    assert_eq!(version_of(&kept).unwrap(), v("0.1.0"));
+    // Seguir sin haberla recuperado deja la que corresponde.
+    let kept = cut();
+    swap(&app, &new, &kept).unwrap();
+    assert_eq!(
+        (version_of(&app).unwrap(), version_of(&kept).unwrap()),
+        (v("0.1.2"), v("0.1.1"))
+    );
+    assert!(!kept.with_extension("new").exists());
+    // Un resto a medio copiar no reemplaza a nada.
+    fs::create_dir_all(kept.with_extension("new").join("Contents")).unwrap();
+    recover(&app, &kept);
+    assert_eq!(version_of(&kept).unwrap(), v("0.1.1"));
+}
+
+#[test]
+fn a_download_that_changes_while_it_is_copied_does_not_go_in() {
+    let f = Folder::new();
+    let app = f.app("installed", "0.1.1", "local.t4");
+    let new = f.app("new", "0.1.2", "local.t4");
+    let kept = f.at("data/previous/T4.app");
+    let exe = new.join("Contents/MacOS/t4");
+    let good = fs::read(&exe).unwrap();
+    let stop = AtomicU32::new(0);
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            // Otra T4 que baja encima, una y otra vez.
+            while stop.load(Ordering::Relaxed) == 0 {
+                let _ = fs::remove_file(&exe);
+                std::thread::sleep(Duration::from_millis(7));
+                fs::write(&exe, &good).unwrap();
+                fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
+                std::thread::sleep(Duration::from_millis(40));
+            }
+        });
+        for _ in 0..12 {
+            let _ = swap(&app, &new, &kept);
+            assert!(is_whole(&app));
+            assert!(!kept.exists() || is_whole(&kept));
+        }
+        stop.store(1, Ordering::Relaxed);
+    });
+}
+
+#[test]
+fn through_a_link_it_changes_the_app_and_keeps_the_link() {
+    let f = Folder::new();
+    let app = f.app("installed", "0.1.1", "local.t4");
+    let new = f.app("new", "0.1.2", "local.t4");
+    let link = f.at("T4.app");
+    std::os::unix::fs::symlink(&app, &link).unwrap();
+    swap(&link, &new, &f.at("previous/T4.app")).unwrap();
+    assert!(link.is_symlink());
+    assert_eq!(version_of(&app).unwrap(), v("0.1.2"));
+}
+
+#[test]
 fn the_key_is_private_and_stays_the_same() {
     let f = Folder::new();
     let path = f.at("key");

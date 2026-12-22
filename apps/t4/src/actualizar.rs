@@ -126,6 +126,9 @@ impl App {
 
     pub fn mirar_anterior(&mut self) {
         let a = &mut self.actualizar;
+        if let (Some(app), Some(guardada)) = (&a.paquete, a.guardada()) {
+            t4_update::recover(app, &guardada);
+        }
         a.anterior = a
             .guardada()
             .filter(|p| p.exists())

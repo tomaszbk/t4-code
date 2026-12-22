@@ -698,8 +698,17 @@ fn lo_archivado_se_puede_deshacer_un_rato() {
     assert_eq!(rt.state().activo, None);
     clic(&mut rt, "hecho-deshacer");
     assert_eq!(pedidas(&rt), [Accion::Deshacer(Deshacer::Archivar)]);
-    assert_eq!(rt.state().activo.as_ref(), Some(&k));
+    // Si el servidor no quiere, sigue archivado y no se lo muestra abierto.
+    contestar(&mut rt, Err("no"));
+    assert_eq!(rt.state().activo, None);
+    rt.update(|s, _| s.hacer_con(&k, Accion::Archivar));
     contestar(&mut rt, Ok(()));
+    rt.update(|s, tx| s.abrir(&k, tx));
+    rt.update(|s, _| s.hacer_con(&k, Accion::Archivar));
+    contestar(&mut rt, Ok(()));
+    clic(&mut rt, "hecho-deshacer");
+    contestar(&mut rt, Ok(()));
+    assert_eq!(rt.state().activo.as_ref(), Some(&k));
     rt.update(|s, _| s.hacer_con(&k, Accion::Archivar));
     contestar(&mut rt, Ok(()));
     assert!(hay(&rt, "hecho-deshacer"));
@@ -753,6 +762,12 @@ fn cerrar_posponer_y_desfijar_se_deshacen_volviendo_a_como_estaba() {
     assert!(hay(&rt, "hecho-deshacer"));
     rt.update(|s, _| s.hacer_con(&fijado, Accion::Reabrir));
     cuadros(&mut rt, 2);
+    assert!(!hay(&rt, "hecho-deshacer"));
+    contestar(&mut rt, Ok(()));
+    // Aunque la segunda se pida antes de que conteste la primera.
+    rt.update(|s, _| s.hacer_con(&fijado, Accion::Posponer(1)));
+    rt.update(|s, _| s.hacer_con(&fijado, Accion::Fijar));
+    contestar(&mut rt, Ok(()));
     assert!(!hay(&rt, "hecho-deshacer"));
     // Si no salió, no hay nada que deshacer.
     contestar(&mut rt, Ok(()));
