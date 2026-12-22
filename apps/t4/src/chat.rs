@@ -76,6 +76,12 @@ impl TimelineHost for App {
             .map(|a| a.carpeta.as_str())
             .filter(|c| !c.is_empty())
     }
+    /// Correr un comando de la respuesta, sin copiarlo.
+    fn code_block_actions(p: &Pal, lenguaje: Option<&str>, codigo: &str) -> Vec<El> {
+        let comando = crate::terminales::comando_de(lenguaje, codigo);
+        let boton = comando.map(|c| crate::terminales_ver::correr(p, c));
+        boton.into_iter().collect()
+    }
     /// Lo que se puede hacer con un pedido, después de copiarlo.
     fn user_actions(&self, p: &Pal, session: &str, id: &str) -> Option<El> {
         crate::acciones_ver::de_un_pedido(self, p, session, id)

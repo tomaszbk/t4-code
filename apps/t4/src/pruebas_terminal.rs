@@ -133,6 +133,31 @@ fn una_terminal_en_el_servidor() {
     escribir(&mut rt, "echo hola-$((40+2))");
     esperar(&mut rt, "lo que contesta", |rt| dice(rt, "hola-42"));
 
+    // El botón de un bloque de código usa esta, que está libre; con algo corriendo, abre otra.
+    rt.update(|s, tx| s.correr_en_terminal("echo corri-$((1+1)); sleep 60", tx));
+    esperar(&mut rt, "lo que corre", |rt| dice(rt, "corri-2"));
+    assert_eq!(ids(&rt).len(), 1);
+    let ocupada = |rt: &Banco| {
+        let s = rt.state();
+        let (key, c) = s.cajon_abierto().unwrap();
+        s.ocupada(key, &c.ids[0])
+    };
+    esperar(&mut rt, "que se note", &ocupada);
+    rt.update(|s, tx| s.correr_en_terminal("echo otra-$((1+2))", tx));
+    esperar(&mut rt, "la nueva", |rt| dice(rt, "otra-3"));
+    assert_eq!(ids(&rt).len(), 2);
+    escribir(&mut rt, "exit");
+    esperar(&mut rt, "que se cierre", |rt| ids(rt).len() == 1);
+    con(
+        &mut rt,
+        Key::Text("c".into()),
+        Mods {
+            ctrl: true,
+            ..Mods::NONE
+        },
+    );
+    esperar(&mut rt, "que se libere", |rt| !ocupada(rt));
+
     // El programa se entera del tamaño de la ventana.
     let filas = |rt: &Banco| {
         let w = &rt.state().term.superficie.workspaces;
