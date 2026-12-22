@@ -48,12 +48,7 @@ pub struct SlashPlace<'a> {
 /// Lo que corresponde a `query` (lo escrito después de la barra), lo mejor primero.
 pub fn menu(provider: &Provider, place: SlashPlace<'_>, query: &str) -> Vec<SlashItem> {
     let (commands, skills) = provider.catalog(place.cwd);
-    let mut named: Vec<&Skill> = Vec::new();
-    for skill in skills.iter().filter(|s| s.enabled && s.for_user) {
-        if !named.iter().any(|one| key(&one.name) == key(&skill.name)) {
-            named.push(skill);
-        }
-    }
+    let named = for_people(skills);
     let is_skill = |name: &str| named.iter().any(|skill| key(&skill.name) == key(name));
     // Antigravity ejecuta sus comandos aunque haya una skill con el mismo nombre.
     let commands_win = provider.driver == "antigravity";
@@ -90,6 +85,35 @@ pub fn menu(provider: &Provider, place: SlashPlace<'_>, query: &str) -> Vec<Slas
     ranked.into_iter().map(|(_, _, item)| item).collect()
 }
 
+/// Las skills que corresponden a lo escrito después de `$`, lo mejor primero.
+pub fn skills(provider: &Provider, cwd: Option<&str>, query: &str) -> Vec<Skill> {
+    let all = for_people(provider.catalog(cwd).1);
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return all.into_iter().cloned().collect();
+    }
+    let mut ranked: Vec<(usize, String, &Skill)> = all
+        .into_iter()
+        .filter_map(|s| {
+            let tie = format!("{} {}", s.title.to_lowercase(), s.name);
+            Some((score_skill(s, &query)?, tie, s))
+        })
+        .collect();
+    ranked.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| locale_compare(&a.1, &b.1)));
+    ranked.into_iter().map(|(_, _, s)| s.clone()).collect()
+}
+
+/// Las que puede pedir una persona, sin repetir nombres.
+fn for_people(skills: &[Skill]) -> Vec<&Skill> {
+    let mut named: Vec<&Skill> = Vec::new();
+    for skill in skills.iter().filter(|s| s.enabled && s.for_user) {
+        if !named.iter().any(|one| key(&one.name) == key(&skill.name)) {
+            named.push(skill);
+        }
+    }
+    named
+}
+
 /// Cómo se nombra una skill dentro del mensaje.
 pub fn skill_text(skill: &Skill) -> String {
     format!("${} ", skill.name)
@@ -121,21 +145,24 @@ fn score(item: &SlashItem, query: &str) -> Option<usize> {
             if asked.is_empty() {
                 return Some(0);
             }
-            let found = [
-                rank(&skill.name, asked, [0, 2, 4, 6], Some(100)),
-                rank(&skill.title, asked, [1, 3, 5, 7], Some(110)),
-                rank(&skill.description, asked, [20, 22, 24, 26], None),
-            ];
-            return found
-                .into_iter()
-                .flatten()
-                .min()
+            return score_skill(skill, asked)
                 .or_else(|| "skill".starts_with(query).then_some(usize::MAX));
         }
     };
     [
         rank(name, query, [0, 2, 4, 6], Some(100)),
         rank(description, query, [20, 22, 24, 26], None),
+    ]
+    .into_iter()
+    .flatten()
+    .min()
+}
+
+fn score_skill(skill: &Skill, query: &str) -> Option<usize> {
+    [
+        rank(&skill.name, query, [0, 2, 4, 6], Some(100)),
+        rank(&skill.title, query, [1, 3, 5, 7], Some(110)),
+        rank(&skill.description, query, [20, 22, 24, 26], None),
     ]
     .into_iter()
     .flatten()
@@ -267,6 +294,12 @@ mod tests {
             ["/skill:deploy", "/skill:pdf"]
         );
         assert_eq!(labels(&codex, start, "skill:pd"), ["/skill:pdf"]);
+        let names = |query| -> Vec<String> {
+            let all = skills(&codex, None, query);
+            all.into_iter().map(|s| s.name).collect()
+        };
+        assert_eq!(names(""), ["deploy", "pdf"]);
+        assert_eq!(names("docu"), ["pdf"]);
         assert!(labels(&codex, start, "zzz").is_empty());
     }
 

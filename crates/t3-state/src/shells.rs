@@ -381,6 +381,23 @@ impl Shells {
         Some(home.state.thread(&key.thread)?.title.clone())
     }
 
+    /// Los hilos de un servidor que se pueden nombrar en un mensaje: id, título y último uso. Sin los
+    /// archivados, los subagentes, las charlas al costado ni los que se mudaron.
+    pub fn titles(&self, environment: &str) -> Vec<(Arc<str>, String, i64)> {
+        let inner = self.shared.lock();
+        let home = inner.homes.iter().find(|home| *home.id == *environment);
+        let all = home.map_or(&[][..], |home| home.state.threads());
+        all.iter()
+            .filter(|t| t.archived.is_none() && t.deleted.is_none() && t.departed_to.is_none())
+            .filter(|t| !t.subagent && !t.side_chat && !t.workflow_step)
+            .filter(|t| t.delegated_from.is_none())
+            .map(|t| {
+                let used = t.user_message.unwrap_or(t.created);
+                (t.id.clone(), t.title.clone(), used)
+            })
+            .collect()
+    }
+
     /// Pide la próxima página de Settled. Si la anterior falló, la vuelve a pedir.
     pub fn more_settled(&self) {
         let mut inner = self.shared.lock();
