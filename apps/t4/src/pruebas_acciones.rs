@@ -209,6 +209,34 @@ fn contestar_una_respuesta() {
 }
 
 #[test]
+fn los_botones_de_cada_mensaje_y_la_cita() {
+    let mut p = charla();
+    let u2 = p
+        .visible_turn_items
+        .iter_mut()
+        .find(|v| v.source_item_id == "u2");
+    let mut item = (*u2.as_ref().unwrap().item).clone();
+    item["text"] = "[respuesta 1](t3-context://v1/response/response_ms1) por qué".into();
+    item["freshContext"] = true.into();
+    u2.unwrap().item = item.into();
+    let mut rt = abierta(p);
+    assert!(hay(&rt, "cita") && hay(&rt, "sesion-nueva"));
+    let x = |rt: &Banco, clave: &str| {
+        rt.runtime()
+            .find(clave)
+            .unwrap_or_else(|| panic!("{clave}"))
+            .0
+    };
+    assert!(
+        x(&rt, "editar-u2") < x(&rt, "copy-u2"),
+        "como en T3: editar, copiar, enlace"
+    );
+    assert!(x(&rt, "bifurcar-s2") < x(&rt, "responder-s2"));
+    clic(&mut rt, "responder-s2");
+    assert!(hay(&rt, "responde"));
+}
+
+#[test]
 fn empezar_de_cero() {
     let mut rt = abierta(charla());
     escribir(&mut rt, "/cl");

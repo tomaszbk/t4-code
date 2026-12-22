@@ -17,7 +17,7 @@ use serde_json::Value;
 use t3_state::{Projection, VisibleItem};
 use t3_wire::model::TurnItem;
 
-pub use mapear::{Adjunto, Archivo};
+pub use mapear::{Adjunto, Archivo, sin_cita};
 use mapear::{Contexto, EnVivo, mapear, texto_vivo};
 pub use tiempo::ms;
 

@@ -113,39 +113,80 @@ pub fn avisos(s: &App, t: &Tema) -> Vec<El> {
     de_cero.into_iter().chain(responde).collect()
 }
 
-/// Editar y copiar el enlace, debajo de un pedido.
-pub fn de_un_pedido(s: &App, p: &Pal, sesion: &str, id: &str) -> Option<El> {
-    let editar = s.se_edita(sesion, id).map(|puede| {
-        let b = user_action_button(p, format!("editar-{id}"), "Edit from here")
-            .child(icon(&i::LAPIZ, DIBUJO).color(p.icon_muted));
-        let id = id.to_owned();
-        match puede {
-            true => b.on_press(move |s: &mut App, _: &mut Tx| s.editar_desde(&id)),
-            false => b.disabled(true).opacity(0.5),
-        }
-    });
-    let enlace = s.enlace_de(sesion, id).map(|enlace| {
-        let clave = clave_de_enlace(id);
-        let dibujo = copied::glyph_of(s, &clave, DIBUJO, p.icon_muted, &i::ENLACE);
-        user_action_button(p, clave.clone(), "Copy prompt link")
-            .on_press(move |s: &mut App, tx: &mut Tx| {
-                tx.copy(enlace.clone());
-                copied::mark_copied(s, clave.clone(), tx);
-            })
-            .child(dibujo)
-    });
-    if editar.is_none() && enlace.is_none() {
-        return None;
-    }
-    Some(row().gap(4.0).center_y().children(editar).children(enlace))
+/// Volver a un pedido para editarlo, debajo de él y antes de copiarlo.
+pub fn editar(s: &App, p: &Pal, sesion: &str, id: &str) -> Option<El> {
+    let puede = s.se_edita(sesion, id)?;
+    let b = user_action_button(p, format!("editar-{id}"), "Edit from here")
+        .child(icon(&i::LAPIZ, DIBUJO).color(p.icon_muted));
+    let id = id.to_owned();
+    Some(match puede {
+        true => b.on_press(move |s: &mut App, _: &mut Tx| s.editar_desde(&id)),
+        false => b.disabled(true).opacity(0.5),
+    })
 }
 
-/// Bifurcar y contestar, debajo de una respuesta y después de copiarla. Todavía no se ve: session-view
-/// no tiene dónde ponerlo (ver `docs/fase2/2B.md`).
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "falta el gancho en session-view")
-)]
+/// Copiar el enlace de un pedido.
+pub fn de_un_pedido(s: &App, p: &Pal, sesion: &str, id: &str) -> Option<El> {
+    let enlace = s.enlace_de(sesion, id)?;
+    let clave = clave_de_enlace(id);
+    let dibujo = copied::glyph_of(s, &clave, DIBUJO, p.icon_muted, &i::ENLACE);
+    let b = user_action_button(p, clave.clone(), "Copy prompt link");
+    let b = b.on_press(move |s: &mut App, tx: &mut Tx| {
+        tx.copy(enlace.clone());
+        copied::mark_copied(s, clave.clone(), tx);
+    });
+    Some(b.child(dibujo))
+}
+
+/// La respuesta que contesta un pedido, arriba de lo que dice.
+pub fn cita(s: &App, sesion: &str, id: &str) -> Option<El> {
+    let dice = s.citada(sesion, id)?;
+    let t = s.tema();
+    Some(
+        col()
+            .key("cita")
+            .role("note")
+            .label(format!("Replying to: {dice}"))
+            .w_full()
+            .px(10.0)
+            .py(6.0)
+            .mb(10.0)
+            .radius(8.0)
+            .fill(Color::BLACK.alpha(if t.oscuro { 0.35 } else { 0.10 }))
+            .child(
+                text(dice)
+                    .font(sm(400.0))
+                    .color(t.c.muted_foreground)
+                    .wrap()
+                    .max_lines(2),
+            ),
+    )
+}
+
+/// `FreshSessionRow`: desde ese pedido el agente no ve lo anterior.
+pub fn sesion_nueva(s: &App, sesion: &str, id: &str) -> Option<El> {
+    if !s.empezo_de_cero(sesion, id) {
+        return None;
+    }
+    let c = &s.tema().c;
+    Some(
+        row()
+            .key("sesion-nueva")
+            .role("status")
+            .label("New session")
+            .h(28.0)
+            .gap(10.0)
+            .center_y()
+            .child(icon(&i::BORRADOR, 16.0).color(c.muted_foreground))
+            .child(
+                text("New session")
+                    .font(sm(400.0))
+                    .color(c.muted_foreground),
+            ),
+    )
+}
+
+/// Bifurcar y contestar, debajo de una respuesta y después de copiarla.
 pub fn de_una_respuesta(s: &App, p: &Pal, sesion: &str, id: &str) -> Vec<El> {
     if s.respuesta(sesion, id).is_none() {
         return Vec::new();

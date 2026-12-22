@@ -83,6 +83,21 @@ impl TimelineHost for App {
     fn user_actions_version(&self, session: &str, id: &str) -> u64 {
         self.version_de_pedido(session, id)
     }
+    fn user_lead_action(&self, p: &Pal, session: &str, id: &str) -> Option<El> {
+        crate::acciones_ver::editar(self, p, session, id)
+    }
+    fn user_quote(&self, _: &Pal, session: &str, id: &str) -> Option<El> {
+        crate::acciones_ver::cita(self, session, id)
+    }
+    fn user_above(&self, _: &Pal, session: &str, id: &str) -> Option<El> {
+        crate::acciones_ver::sesion_nueva(self, session, id)
+    }
+    fn reply_actions(&self, p: &Pal, session: &str, id: &str) -> Vec<El> {
+        crate::acciones_ver::de_una_respuesta(self, p, session, id)
+    }
+    fn reply_actions_version(&self, session: &str, id: &str) -> u64 {
+        self.version_de_respuesta(session, id)
+    }
     fn timeline_detail(&self) -> Detail {
         self.detalle
     }

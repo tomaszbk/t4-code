@@ -18,6 +18,7 @@ use crate::adjuntos::Adjunto;
 use crate::app::App;
 use crate::compositor::{Compositor, ESCRIBIR, Estado, PorVolver, Traba, juntar};
 use crate::fichas;
+use crate::formato::una_linea;
 use crate::obrero::{Pedido, Que, Tarea, Volver};
 
 impl Estado {
@@ -203,6 +204,21 @@ impl App {
             responde,
             adjuntos: Attachment::all(&m["attachments"]),
         })
+    }
+
+    /// Lo que decía la respuesta que contesta un pedido.
+    pub fn citada(&self, sesion: &str, id: &str) -> Option<String> {
+        let (nombre, _) = t3_transcript::sin_cita(self.item(sesion, id)?.item["text"].as_str()?);
+        let nombre = nombre?;
+        let cita = self.pedido(sesion, id).and_then(|p| p.responde);
+        let entera = cita.and_then(|c| Some(c.json()["citation"]["text"].as_str()?.to_owned()));
+        // Sin la cita queda cómo la nombra el pedido, que es su principio.
+        Some(una_linea(entera.as_deref().unwrap_or(nombre)))
+    }
+
+    pub fn empezo_de_cero(&self, sesion: &str, id: &str) -> bool {
+        self.item(sesion, id)
+            .is_some_and(|v| v.item["freshContext"] == true)
     }
 
     /// Editar se ofrece solo donde se puede, y se apaga mientras trabaja.

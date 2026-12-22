@@ -301,3 +301,28 @@ fn el_turno_en_marcha_lleva_su_fila() {
     assert_eq!(marcas(&h), [0; 0]);
     assert_eq!(h.trabaja_desde(), None);
 }
+
+#[test]
+fn un_pedido_que_cita() {
+    let ref_ = "[Hola, esto](t3-context://v1/response/response_m-1)";
+    assert_eq!(
+        sin_cita(&format!("{ref_} ¿por qué?")),
+        (Some("Hola, esto"), "¿por qué?")
+    );
+    for otro in [
+        "¿por qué?",
+        "[a](https://b.c) d",
+        "[a](t3-context://v1/thread/t) d",
+    ] {
+        assert_eq!(sin_cita(otro), (None, otro));
+    }
+
+    let mut p = muestra();
+    let n = buscar(&p, "user_message");
+    let i = item(&mut p, n);
+    i["text"] = format!("{ref_} ¿por qué?").into();
+    let id = i["id"].as_str().unwrap().to_owned();
+    let t = Hilo::nuevo(&p).t;
+    let en = t.messages.iter().position(|m| m.id() == id).unwrap();
+    assert!(matches!(&t.messages[en], Message::User { text, .. } if text.as_cow() == "¿por qué?"));
+}

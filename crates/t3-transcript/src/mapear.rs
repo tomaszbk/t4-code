@@ -21,6 +21,17 @@ use t3_wire::model::{self as t3, Kind, Status, TurnItem};
 use crate::tarjeta::{Marca, Tarjeta};
 use crate::tiempo::ms;
 
+/// Un pedido que contesta una respuesta empieza nombrándola: el nombre, y lo que dice sin eso.
+pub fn sin_cita(texto: &str) -> (Option<&str>, &str) {
+    let partes = texto.strip_prefix('[').and_then(|r| {
+        let (nombre, resto) = r.split_once("](t3-context://v1/response/")?;
+        let (id, resto) = resto.split_once(')')?;
+        let entero = !nombre.contains('\n') && !id.contains(char::is_whitespace);
+        entero.then(|| (nombre, resto.strip_prefix(' ').unwrap_or(resto)))
+    });
+    partes.map_or((None, texto), |(nombre, resto)| (Some(nombre), resto))
+}
+
 /// Lo que un ítem necesita saber del resto del hilo.
 #[derive(Default)]
 pub struct Contexto {
@@ -696,7 +707,7 @@ impl Mapeo<'_> {
         let texto = if u.text.is_empty() && u.text_omitted {
             "…"
         } else {
-            u.text
+            sin_cita(u.text).1
         };
         out.push(Message::User {
             id: self.id.into(),
