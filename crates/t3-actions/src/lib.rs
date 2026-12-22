@@ -23,6 +23,7 @@ pub mod messages;
 pub mod reply;
 pub mod requests;
 pub mod reveal;
+pub mod review;
 pub mod rewind;
 pub mod selection;
 mod server;
