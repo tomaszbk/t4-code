@@ -1558,10 +1558,13 @@ impl App {
             };
             let agente = match anda && d.proveedores.iter().any(con) {
                 true => FAVORITOS.to_owned(),
-                false => d
-                    .eleccion
-                    .as_ref()
-                    .map_or(String::new(), |s| s.instance.clone()),
+                false => {
+                    // Un hilo viejo puede usar uno que ya no se ofrece: se empieza por el primero.
+                    let usa = d.eleccion.as_ref().map(|s| &s.instance);
+                    let mut todos = d.proveedores.iter().map(|(p, _)| &p.instance);
+                    let suyo = todos.clone().find(|i| Some(*i) == usa);
+                    suyo.or(todos.next()).cloned().unwrap_or_default()
+                }
             };
             self.comp.selector = Selector {
                 agente,

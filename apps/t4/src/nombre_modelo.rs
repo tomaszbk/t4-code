@@ -44,8 +44,6 @@ fn propias(agente: &str) -> &'static [&'static str] {
         "codex" => &["GPT-", "GPT "],
         "claudeAgent" => &["Claude "],
         "antigravity" => &["Gemini "],
-        "cursor" => &["Grok "],
-        "muse" => &["Muse "],
         _ => &[],
     }
 }

@@ -164,13 +164,7 @@ pub fn es_pr_o_issue(url: &Url) -> bool {
     partes.windows(2).any(|p| {
         matches!(
             p[0],
-            "pull"
-                | "pulls"
-                | "issues"
-                | "merge_requests"
-                | "work_items"
-                | "pull-requests"
-                | "pullrequest"
+            "pull" | "pulls" | "issues" | "merge_requests" | "work_items"
         ) && numero(p[1])
     })
 }
@@ -230,8 +224,6 @@ mod tests {
             "https://github.com/a/b/issues/3",
             "https://gitlab.com/g/s/p/-/merge_requests/4",
             "https://gitlab.com/g/p/-/issues/4",
-            "https://bitbucket.org/a/b/pull-requests/9",
-            "https://dev.azure.com/o/p/_git/r/pullrequest/7",
             "https://linear.app/equipo/issue/ABC-12/titulo",
             "https://equipo.atlassian.net/browse/ABC-1",
         ] {

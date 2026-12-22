@@ -124,17 +124,16 @@ impl Selection {
     }
 }
 
+/// Los agentes que ofrece T4: Codex, Claude, Antigravity y los que hablan ACP, como los de Eco. Un
+/// hilo que ya usaba otro sigue diciendo cuál es, pero no se lo puede elegir.
+const DRIVERS: [&str; 4] = ["codex", "claudeAgent", "antigravity", "acpRegistry"];
+
 /// `MODEL_SLUG_ALIASES_BY_PROVIDER`.
 fn alias(driver: &str, model: &str) -> Option<&'static str> {
     Some(match (driver, model) {
         ("codex", "gpt-5-codex" | "5.4") => "gpt-5.4",
         ("codex", "5.3" | "gpt-5.3") => "gpt-5.3-codex",
         ("codex", "5.3-spark" | "gpt-5.3-spark") => "gpt-5.3-codex-spark",
-        ("cursor", "composer") => "composer-2.5",
-        ("cursor", "composer-1") => "composer-1.5",
-        ("cursor", "opus-4.6-thinking" | "opus-4.6") => "claude-opus-4-6",
-        ("cursor", "sonnet-4.6-thinking" | "sonnet-4.6") => "claude-sonnet-4-6",
-        ("cursor", "opus-4.5-thinking" | "opus-4.5") => "claude-opus-4-5",
         _ => return None,
     })
 }
@@ -163,10 +162,7 @@ fn find_model<'a>(driver: &str, wanted: &str, models: &'a [Model]) -> Option<&'a
 
 /// Los que descubren sus modelos al andar: pueden dejar de ofrecer uno por un rato.
 fn finds_models_at_runtime(driver: &str) -> bool {
-    matches!(
-        driver,
-        "codex" | "opencode" | "antigravity" | "cursor" | "pi" | "acpRegistry"
-    )
+    matches!(driver, "codex" | "antigravity" | "acpRegistry")
 }
 
 /// Nombres que quieren decir "el que esté puesto", no un modelo.
@@ -182,9 +178,7 @@ fn builtin_default(driver: &str) -> Option<&'static str> {
     Some(match driver {
         "codex" => "gpt-6.3-astra",
         "claudeAgent" => "claude-opus-5-6",
-        "cursor" => "auto",
-        "fx" | "kiro" | "muse" | "acpRegistry" | "pi" => "default",
-        "opencode" => "openai/gpt-5",
+        "acpRegistry" => "default",
         "antigravity" => "antigravity-default",
         _ => return None,
     })
@@ -224,15 +218,8 @@ impl Config {
                 [id]["enabled"]
                 .as_bool()
         });
-        if provider.driver == "grok" {
-            return provider.enabled
-                && provider.installed
-                && provider.available
-                && provider.auth != "unauthenticated"
-                && own.unwrap_or(
-                    instance["enabled"] != Value::Bool(false)
-                        && instance["config"]["enabled"] != Value::Bool(false),
-                );
+        if !DRIVERS.contains(&provider.driver.as_str()) {
+            return false;
         }
         if let Some(own) = own {
             return own;
@@ -247,10 +234,8 @@ impl Config {
         if outer == Some(false) || inner == Some(false) {
             return false;
         }
-        outer.or(inner).unwrap_or(!matches!(
-            str_of(instance, "driver"),
-            "cursor" | "fx" | "kiro" | "muse" | "pi" | "opencode" | "antigravity"
-        ))
+        let on = str_of(instance, "driver") != "antigravity";
+        outer.or(inner).unwrap_or(on)
     }
 
     /// Los proveedores en el orden del selector: juntos por tipo, y de cada tipo primero el original.
@@ -258,7 +243,8 @@ impl Config {
     pub fn picker(&self, project: Option<&Value>) -> Vec<Arc<Provider>> {
         let mut kinds: Vec<&str> = Vec::new();
         for provider in &self.providers {
-            if !kinds.contains(&provider.driver.as_str()) {
+            let kind = provider.driver.as_str();
+            if DRIVERS.contains(&kind) && !kinds.contains(&kind) {
                 kinds.push(&provider.driver);
             }
         }
@@ -612,20 +598,11 @@ fn is_exhausted(provider: &Provider, model: &str, now: i64) -> bool {
         })
         .map(id_of)
         .collect();
-    let is_full = |id: &str| full.iter().any(|one| one == id);
     match provider.driver.as_str() {
         "claudeAgent" => full.iter().any(|id| {
             id.strip_prefix("seven_day_")
                 .is_none_or(|scope| scope_token(model).contains(scope))
         }),
-        "cursor" => {
-            let split = has("apiPercentUsed") && has("autoPercentUsed");
-            let own = ["auto", "default", "grok", "composer"]
-                .iter()
-                .any(|prefix| model.starts_with(prefix));
-            (!split && is_full("totalPercentUsed"))
-                || (is_full("apiPercentUsed") && (!own || is_full("autoPercentUsed")))
-        }
         "antigravity" => {
             let slug = provider
                 .models
@@ -641,9 +618,6 @@ fn is_exhausted(provider: &Provider, model: &str, now: i64) -> bool {
                     || family.is_none_or(|family| gemini == (family == "gemini-"))
             })
         }
-        "opencode" => full
-            .iter()
-            .any(|id| !id.starts_with("go_") || model.starts_with("opencode-go/")),
         _ => !full.is_empty(),
     }
 }
@@ -805,6 +779,43 @@ mod tests {
             json!([{ "id": "effort", "value": "xhigh" }, { "id": "ultracode", "value": true },
                    { "id": "fastMode", "value": false }])
         );
+    }
+
+    #[test]
+    fn solo_se_ofrecen_los_agentes_elegidos() {
+        let config = with(|v| {
+            let otro = |id: &str, driver: &str| {
+                json!({ "instanceId": id, "driver": driver, "displayName": id, "enabled": true,
+                    "installed": true, "status": "ready", "auth": { "status": "authenticated" },
+                    "models": [{ "slug": "uno", "name": "Uno", "isCustom": false }] })
+            };
+            let agrega = [
+                ("opencode", "opencode"),
+                ("grok", "grok"),
+                ("antigravity", "antigravity"),
+                ("eco_casa", "acpRegistry"),
+            ];
+            for (id, driver) in agrega {
+                v["settings"]["providerInstances"][id] =
+                    json!({ "driver": driver, "enabled": true });
+                v["providers"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(otro(id, driver));
+            }
+        });
+        let hay = config.picker(None);
+        let hay: Vec<_> = hay.iter().map(|p| (&*p.instance, p.enabled)).collect();
+        let van = ["codex", "claudeAgent", "antigravity", "eco_casa"];
+        assert_eq!(hay, van.map(|i| (i, true)));
+        // Uno que ya no se ofrece no pasa al hilo nuevo, pero su hilo sigue diciendo cuál es.
+        let ultimo = Selection::new("opencode", "uno");
+        let nuevo = config.default_selection(None, Some(&ultimo), 0).unwrap();
+        assert_eq!(nuevo.instance, "codex");
+        assert_eq!(config.provider("opencode").unwrap().name, "opencode");
+        assert_eq!(config.resolve(&ultimo), ultimo);
+        let eco = Selection::new("eco_casa", "uno");
+        assert_eq!(config.default_selection(None, Some(&eco), 0), Some(eco));
     }
 
     #[test]
