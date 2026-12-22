@@ -105,6 +105,9 @@ pub enum ChangedFile {
     Turn(String),
 }
 
+/// T4: the language of the fences [`TimelineHost::host_fence`] draws.
+pub const HOST_FENCE: &str = "t4-host";
+
 /// Host state and callbacks required by interactive timeline parts and overlays.
 pub trait TimelineHost: Sized + 'static {
     fn knobs(&self) -> &Knobs;
@@ -350,6 +353,9 @@ pub trait TimelineHost: Sized + 'static {
     fn open_external(&mut self, url: &str, tx: &mut Tx) {
         self.open_link(url, tx);
     }
+    /// Whether a message has a menu of its own. Without one, a right-click or a long press on its
+    /// words selects them and offers Copy.
+    const HAS_MESSAGE_MENU: bool = true;
     /// A right-click in the timeline on `at`: a message, an image, or an image in a message.
     /// By default an image gets its own items (`images::menu`) and a message nothing.
     fn context_menu(&mut self, at: images::menu::MenuAt, press: rune::PointerPress, tx: &mut Tx) {
@@ -394,6 +400,18 @@ pub trait TimelineHost: Sized + 'static {
     /// it as written. Find highlights index the text as written, so a host that rewrites
     /// shouldn't also use find.
     fn rewrite_markdown(_src: &str) -> Option<String> {
+        None
+    }
+    /// T4: whether [`Self::rewrite_markdown`] reads each block on its own, so a reply that is
+    /// still streaming may rewrite its finished blocks and its last one apart.
+    const REWRITES_BLOCKS: bool = false;
+    /// T4: what the host draws for a fence it wrote itself, in [`HOST_FENCE`]'s language, in
+    /// [`Self::rewrite_markdown`]: the buttons under a table.
+    fn host_fence(_p: &palette::Pal, _source: &str) -> Option<El> {
+        None
+    }
+    /// T4: how a link the host made in [`Self::rewrite_markdown`] is drawn, with its icon.
+    fn link_pill(_p: &palette::Pal, _url: &str) -> Option<rune::PillStyle> {
         None
     }
     /// Extra hover buttons for a finished code block in `language` holding `source`, drawn left
@@ -555,8 +573,21 @@ pub trait TimelineHost: Sized + 'static {
     /// A delivered prompt's actions after Copy in its hover footer (`timeline::user_action_button`s,
     /// such as Fork and Undo); its menu opens from a right-click. `None` for none.
     fn user_actions(&self, _p: &palette::Pal, _session: &str, _id: &str) -> Option<El> { None }
+    /// T4: an action before Copy in a prompt's footer.
+    fn user_lead_action(&self, _p: &palette::Pal, _session: &str, _id: &str) -> Option<El> { None }
+    /// T4: a card inside a prompt's bubble, over its words: the reply it answers.
+    fn user_quote(&self, _p: &palette::Pal, _session: &str, _id: &str) -> Option<El> { None }
+    /// T4: a line of its own over a prompt's bubble: that it started a new agent session.
+    fn user_above(&self, _p: &palette::Pal, _session: &str, _id: &str) -> Option<El> { None }
+    /// T4: what a failed step says, instead of OpenCode's error row.
+    fn step_error(&self, _p: &palette::Pal, _step: &opencode_kit::model::Assistant) -> Option<El> { None }
     /// Included in the user-row memo key: [`Self::user_actions`] can change without the message.
     fn user_actions_version(&self, _session: &str, _id: &str) -> u64 { 0 }
+    /// A settled reply's actions after Copy in its footer (`timeline::user_action_button`s, such as
+    /// Fork and Reply). Empty for none.
+    fn reply_actions(&self, _p: &palette::Pal, _session: &str, _id: &str) -> Vec<El> { Vec::new() }
+    /// Included in the reply footer's memo key: [`Self::reply_actions`] can change without the message.
+    fn reply_actions_version(&self, _session: &str, _id: &str) -> u64 { 0 }
     /// Delivery status belongs below its own bubble, even inside a run of user messages.
     fn user_status(&self, _p: &palette::Pal, _id: &str) -> Option<El> { None }
     /// Included in the user-row memo key; a receipt can change without changing the message.
@@ -597,6 +628,11 @@ pub trait TimelineHost: Sized + 'static {
     /// Settings › Preferences › Timeline detail: what of a turn's work shows, and how.
     fn timeline_detail(&self) -> detail::Detail {
         detail::Detail::default()
+    }
+    /// T4: what the row under the running turn's prompt reads, "Working for 21s". The host sets it
+    /// each second and only that text repaints; `None` reads "Working...".
+    fn working_for(&self) -> Option<&rune::LiveText> {
+        None
     }
     /// Settings › Preferences › Changed files: a finished turn lists the files it changed.
     fn turn_diffs(&self) -> bool {

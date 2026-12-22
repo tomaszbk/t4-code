@@ -741,7 +741,7 @@ pub const ROW_TOP: f32 = LANE_TEXT_TOP - (H - LINE) / 2.0;
 /// glyph in its middle, 8 pt under the reply's last line, pulled 2 pt toward the text edge when
 /// it leads the footer (`message-part.css:607-609`, `margin-inline-start: -2px`).
 pub const COPY: f32 = 20.0;
-pub const COPY_GLYPH: f32 = 14.0;
+pub const COPY_GLYPH: f32 = 12.0;
 pub const COPY_AT: (f32, f32) = (-2.0, 8.0);
 
 #[inline(never)]

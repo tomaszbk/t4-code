@@ -717,6 +717,7 @@ fn zig_target(target: &str) -> Result<&'static str, String> {
         "aarch64-pc-windows-msvc" => Ok("aarch64-windows-msvc"),
         // The browser build: the engine as wasm objects, linked into the page's module.
         "wasm32-unknown-unknown" => Ok("wasm32-freestanding"),
+        "aarch64-linux-android" => Ok("aarch64-linux-android"),
         "aarch64-apple-ios" => Ok("aarch64-ios"),
         "aarch64-apple-ios-sim" => Ok("aarch64-ios-simulator"),
         other => Err(format!(

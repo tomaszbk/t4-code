@@ -72,6 +72,7 @@ fn build_turn_unmemoized_inner(
             after_changes,
             group,
             fold,
+            ..
         } => {
             let expanded = (hooks.expanded)();
             let mounted = expanded.contains(&spec.key)
@@ -249,7 +250,7 @@ pub(super) fn build_turn_unmemoized<S: TimelineHost>(
             build_planned: &|plan, range, live| {
                 spec.wrap(
                     s,
-                    turns::planned_group(s, p, &t.session, &spec.key, plan, range, live, fade)
+                    turns::planned_group(s, p, &t.session, &spec.key, plan, range, live, fade, spec.worked())
                         .pt(pt),
                 )
             },
@@ -267,6 +268,7 @@ pub(super) fn build_turn_unmemoized<S: TimelineHost>(
                         live,
                         fade,
                         extra_after,
+                        spec.worked(),
                     )
                     .pt(pt),
                 )

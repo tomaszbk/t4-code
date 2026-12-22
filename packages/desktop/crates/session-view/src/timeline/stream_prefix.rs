@@ -522,7 +522,7 @@ pub(super) fn try_render_split<S: TimelineHost>(
     // that offset and its scroll parent. Let Rune memoize the original blocks instead.
     if scan.is_some_and(|sc| sc.has(FLAG_MATH) || sc.has(super::row_height::FLAG_MERMAID))
         || (scan.is_none() && crate::style::may_have_mermaid_diagram(src))
-        || S::rewrite_markdown(src).is_some()
+        || (!S::REWRITES_BLOCKS && S::rewrite_markdown(src).is_some())
     { return None; }
     let epoch = stream_key.filter(|k| k.len == src.len() && scan.is_some()).map(|k| k.epoch);
     let info = super::row_height::with_reply(epoch, src.len(), |reply| {

@@ -291,6 +291,26 @@ impl RowSpec {
             )
     }
 
+    /// T4: [`Self::worked`] for a row's memo; `0` without one.
+    pub(super) fn worked_digest(&self) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        self.worked().map_or(0, |w| {
+            let mut h = DefaultHasher::new();
+            w.hash(&mut h);
+            h.finish()
+        })
+    }
+
+    pub(super) fn worked(&self) -> Option<&str> {
+        match &self.content {
+            RowContent::Turn { detail, .. } => match &detail.kind {
+                super::TurnRowKind::Group { worked, .. } => worked.as_ref().map(|w| w.as_str()),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     /// The disclosure key the fold a row holds open toggles: a thought row's own row (`th-`)
     /// opens `r-{msg}-{index}`, a question row (`q-`) opens `question-{id}`, a call's row
     /// (`p-`) opens its call (`tool:{id}`), a notice's event row (`n-`) opens `ev-{id}`, a

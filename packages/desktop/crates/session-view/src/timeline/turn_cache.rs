@@ -177,10 +177,11 @@ pub(super) fn rows(
     let tiles = host.tiles;
     let visible = &t.messages[..t.visible_len(host.revert)];
     let stopped = end == visible.len() && host.stopped;
-    let phase = turns::Phase::of(steps, live, stopped);
+    let phase = turns::Phase::of(steps, live, stopped, end == visible.len());
     let can_chunk = total_len >= CHUNK
         && end - start == total_len
-        && detail.placement(Category::Commentary) == Placement::Separate;
+        // T4: a turn whose messages stay one by one never moves an earlier one.
+        && (phase.itemized() || detail.placement(Category::Commentary) == Placement::Separate);
     let Some(version) = can_chunk.then_some(host.version).flatten() else {
         let fallback;
         let all = if prefix_end > start {
@@ -189,7 +190,8 @@ pub(super) fn rows(
         } else {
             steps
         };
-        return chunks::phase_rows(
+        let base = out.pending.len();
+        chunks::phase_rows(
             &t.session,
             &mut out.pending,
             all,
@@ -201,6 +203,10 @@ pub(super) fn rows(
             flatten,
             tiles,
         );
+        if !phase.itemized() {
+            turns::worked::mark(t, start..end, &mut out.pending[base..]);
+        }
+        return;
     };
     let source_id = host.source_id;
     let msg_id = t.messages[start].id();

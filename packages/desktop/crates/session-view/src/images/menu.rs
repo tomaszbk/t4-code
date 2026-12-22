@@ -56,6 +56,9 @@ pub fn on_image<S: TimelineHost>(e: El, d: Dragged, message: Option<&str>) -> El
 
 /// `e`, message `message`'s face, opens its menu on a right-click.
 pub fn on_message<S: TimelineHost>(e: El, session: &str, message: &str) -> El {
+    if !S::HAS_MESSAGE_MENU {
+        return e;
+    }
     let session = (!session.is_empty()).then(|| session.to_owned());
     on::<S>(e, MenuAt { session, message: Some(message.to_owned()), image: None })
 }

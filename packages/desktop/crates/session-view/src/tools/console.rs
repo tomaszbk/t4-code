@@ -158,7 +158,7 @@ impl CommandFold {
         let end = if virtualized { cmd.floor_char_boundary(VIRTUAL_CHUNK_BYTES.min(cmd.len())) } else { cmd.len() };
         let line = cmd[..end].split('\n').next().unwrap_or_default();
         let head = line.get(..256).filter(|s| s.bytes().all(|b| b.is_ascii_graphic() || b == b' ')).unwrap_or(line);
-        let first = text(head.to_owned()).font(TOOL_CODE).color(p.text).wrap_anywhere();
+        let first = text(head.to_owned()).font(crate::style::UI.lh(TOOL_CODE.line_px())).color(p.muted).wrap_anywhere();
         // Keep the first log row's path without mounting a nested virtual list.
         if virtualized { col().child(first.key("0").w_full()) } else { first }
     }
@@ -185,7 +185,7 @@ impl CommandFold {
             } else {
                 // The trigger mirrors but the console and its offset are physical.
                 // Give the ink back both end insets so it wraps at the open width.
-                let title_gap = rune::text::measure(opencode_i18n::t!("ui.tool.shell"), &[], crate::style::UI, None).0 + 6.0;
+                let title_gap = super::SHELL_MARK + 6.0;
                 let arrow_gap = 16.0 + 6.0;
                 let inset = PAD_X + crate::scroller::border_width(RING);
                 let trim = (title_gap + arrow_gap - 2.0 * inset).max(0.0);

@@ -228,7 +228,7 @@ pub(super) fn fold_span_inner<'a>(
 ) -> Vec<Block<'a>> {
     let [live, stopped, full_codemode, flatten_code_mode] = flags;
     let entries = entries_in(visible, &t.messages[span.clone()], detail);
-    let phase = turns::Phase::of(&entries, live, span.end == visible.len() && stopped);
+    let phase = turns::Phase::of(&entries, live, span.end == visible.len() && stopped, span.end == visible.len());
     turns::fold_turn(
         (&t.session, span.start),
         &entries,

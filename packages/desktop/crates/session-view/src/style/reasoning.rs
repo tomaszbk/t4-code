@@ -382,7 +382,7 @@ fn try_render_reasoning_split<S: TimelineHost>(
     style: &rune_kit::MarkdownStyle,
 ) -> Option<El> {
     let link_help_ver = S::reply_link_help_version()?;
-    if S::rewrite_markdown(src).is_some() {
+    if !S::REWRITES_BLOCKS && S::rewrite_markdown(src).is_some() {
         return None;
     }
     let info = crate::timeline::stream_prefix::find_split(src, stream_key)?;

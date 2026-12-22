@@ -116,6 +116,29 @@ pub(crate) struct MarkdownExtras<H> {
     pub link_opts: MarkdownLinkOpts,
 }
 
+/// T4: the renderer of [`TimelineHost::host_fence`]. A set has its own identity in the Markdown
+/// caches, so each look keeps one.
+fn host_fences<S: TimelineHost>(p: &Pal) -> rune_kit::markdown::MarkdownRenderers {
+    type Look = (std::any::TypeId, u64);
+    thread_local! {
+        static SETS: std::cell::RefCell<Vec<(Look, rune_kit::markdown::MarkdownRenderers)>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let mut h = rustc_hash::FxHasher::default();
+    (p.theme, p.generation, p.dark, p.forced).hash(&mut h);
+    let look = (std::any::TypeId::of::<S>(), h.finish());
+    SETS.with_borrow_mut(|sets| {
+        if let Some((_, set)) = sets.iter().find(|(l, _)| *l == look) {
+            return set.clone();
+        }
+        let pal = *p;
+        let set = rune_kit::markdown::MarkdownRenderers::new()
+            .with_fence(crate::HOST_FENCE, move |src: &str, _: &rune_kit::markdown::FenceContext<'_>| S::host_fence(&pal, src));
+        sets.truncate(3);
+        sets.insert(0, (look, set.clone()));
+        set
+    })
+}
+
 fn code_links_key(links: Option<&HashMap<String, Option<String>>>) -> Option<u64> {
     let links = links?;
     let mut sum = 0u64;
@@ -248,7 +271,10 @@ fn configure_markdown_offset<S: TimelineHost, H: rune_kit::markdown::HighlightIt
             )
         }
     })
-    .on_link_key((check_can_open_session, instant_external, code_key));
+    .on_link_key((check_can_open_session, instant_external, code_key))
+    .link_pill(move |url| S::link_pill(&pal, url).map(|look| (look, None)))
+    .link_pill_key((pal.theme, pal.generation, pal.dark))
+    .renderers(host_fences::<S>(&pal));
     md = if code_links.is_none() && !check_can_open_session && !instant_external {
         md.on_link_tx(
             |s: &mut S, url: &str, tx: &mut Tx| match session_of_link(url) {

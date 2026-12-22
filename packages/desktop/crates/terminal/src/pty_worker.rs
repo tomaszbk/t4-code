@@ -16,7 +16,9 @@ use rune_core::time::Instant;
 
 use crate::pty::{MAX_PERSIST_SCROLLBACK, PersistedTerminal, Screen, SessionStatus, SharedState, WorkerCmd};
 #[cfg(not(target_arch = "wasm32"))]
-use crate::pty::{COALESCE_BUDGET, COALESCE_MAX_BYTES, RestoreState, TerminalConfig, build_core};
+use crate::pty::{
+    COALESCE_BUDGET, COALESCE_MAX_BYTES, RestoreState, StreamOut, StreamSink, TerminalConfig, build_core,
+};
 
 /// Kind of screen change accumulated during one worker turn.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -137,6 +139,11 @@ pub(crate) fn apply_worker_cmd(
             dirty.mark_output();
             return true;
         }
+        WorkerCmd::Replay(chunk) => {
+            shared.cursor.fetch_add(chunk.len() as i64, Ordering::AcqRel);
+            screen.core.feed(&chunk);
+            drop((screen.core.take_pty_writes(), screen.core.take_events()));
+        }
         WorkerCmd::Exit(code) => shared.set_status(SessionStatus::Exited { code }),
         WorkerCmd::Find(needle) => screen.core.find(needle.as_deref()),
         WorkerCmd::FindStep(older) => screen.core.find_step(older),
@@ -153,6 +160,7 @@ pub(crate) fn run_stream_worker(
     rx: Receiver<WorkerCmd>,
     shared: Arc<SharedState>,
     waker: Waker,
+    mut out: StreamSink,
 ) {
     let Ok(core) = build_core(&config, restore.as_ref()) else { return };
     let mut screen = Screen::new(core, true);
@@ -196,6 +204,7 @@ pub(crate) fn run_stream_worker(
                     }
                     screen.core.resize(cols, rows, cell_w_px, cell_h_px);
                     dirty.mark_immediate();
+                    out(StreamOut::Resize { cols, rows });
                 }
                 WorkerCmd::Output(mut chunk) => {
                     fed += chunk.len();
@@ -213,12 +222,19 @@ pub(crate) fn run_stream_worker(
                     }
                     shared.cursor.fetch_add(chunk.len() as i64, Ordering::AcqRel);
                     screen.feed(&chunk, &shared, &waker);
-                    drop(screen.core.take_pty_writes());
+                    let reply = screen.core.take_pty_writes();
+                    if !reply.is_empty() {
+                        out(StreamOut::Reply(&reply));
+                    }
                     dirty.mark_output();
                 }
                 cmd => {
                     if !apply_worker_cmd(cmd, &mut screen, &shared, &mut sink, &mut dirty) {
                         return;
+                    }
+                    if !sink.is_empty() {
+                        out(StreamOut::Input(&sink));
+                        sink.clear();
                     }
                 }
             }

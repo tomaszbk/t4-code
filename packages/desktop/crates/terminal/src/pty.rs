@@ -132,6 +132,8 @@ pub(crate) enum WorkerCmd {
     ClearScrollback,
     /// A stream's program wrote this.
     Output(Vec<u8>),
+    /// A stream's program wrote this before: it paints the screen and answers nothing.
+    Replay(Vec<u8>),
     /// A stream's program exited.
     Exit(Option<u32>),
     /// The UI read the snapshot; publish the screen if it changed since.
@@ -212,6 +214,19 @@ impl SharedState {
     }
 }
 
+/// What a stream's emulator has for the program behind it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StreamOut<'a> {
+    /// What the user typed, pasted or pointed at, encoded.
+    Input(&'a [u8]),
+    /// The emulator's answer to a query in the output (DA, DSR, DECRQM).
+    Reply(&'a [u8]),
+    Resize { cols: u16, rows: u16 },
+}
+
+/// Takes a stream's [`StreamOut`]s, on its worker's thread.
+pub type StreamSink = Box<dyn FnMut(StreamOut<'_>) + Send>;
+
 /// Handle returned by [`TerminalSession::spawn_stream`] to drive a headless/story terminal.
 #[derive(Clone)]
 pub struct StreamHandle {
@@ -221,6 +236,11 @@ pub struct StreamHandle {
 impl StreamHandle {
     pub fn feed(&self, bytes: impl AsRef<[u8]>) {
         self.inbox.send(WorkerCmd::Output(bytes.as_ref().to_vec()));
+    }
+
+    /// Output from before this view: queries in it were answered back then.
+    pub fn replay(&self, bytes: impl AsRef<[u8]>) {
+        self.inbox.send(WorkerCmd::Replay(bytes.as_ref().to_vec()));
     }
 
     pub fn exit(&self, code: Option<u32>) {
@@ -259,6 +279,17 @@ impl TerminalSession {
         restore: Option<RestoreState>,
         waker: Waker,
     ) -> Result<(Self, StreamHandle), String> {
+        Self::spawn_stream_to(config, restore, waker, Box::new(|_| {}))
+    }
+
+    /// [`Self::spawn_stream`] for a program elsewhere: `sink` takes what goes to it.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn spawn_stream_to(
+        config: TerminalConfig,
+        restore: Option<RestoreState>,
+        waker: Waker,
+        sink: StreamSink,
+    ) -> Result<(Self, StreamHandle), String> {
         let (tx, rx) = mpsc::channel();
         let inbox = Inbox::channel(tx);
 
@@ -268,7 +299,7 @@ impl TerminalSession {
         let worker_shared = shared.clone();
         std::thread::Builder::new()
             .name("terminal-stream".into())
-            .spawn(move || run_stream_worker(config, restore, rx, worker_shared, waker))
+            .spawn(move || run_stream_worker(config, restore, rx, worker_shared, waker, sink))
             .map_err(|e| format!("failed to spawn terminal worker: {e}"))?;
 
         Ok((Self { shared, inbox: inbox.clone() }, StreamHandle { inbox }))

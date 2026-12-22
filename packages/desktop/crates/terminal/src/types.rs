@@ -50,7 +50,7 @@ impl Default for CursorSnapshot {
             visible: true,
             blinking: true,
             password_input: false,
-            shape: CursorShape::Bar,
+            shape: CursorShape::Block,
         }
     }
 }

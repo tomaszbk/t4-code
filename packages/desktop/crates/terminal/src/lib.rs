@@ -46,7 +46,7 @@ pub use grapheme::Grapheme;
 pub use types::CommandMark;
 pub use pty::{
     DEFAULT_SCROLLBACK_LINES, MAX_PERSIST_SCROLLBACK, PersistedTerminal, RestoreState,
-    SessionPersistHandle, SessionStatus, StreamHandle, TerminalConfig, TerminalSession,
+    SessionPersistHandle, SessionStatus, StreamHandle, StreamOut, StreamSink, TerminalConfig, TerminalSession,
 };
 pub use theme::{Rgb, TerminalTheme};
 pub use types::{

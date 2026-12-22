@@ -32,6 +32,7 @@ pub(super) fn footer<S: TimelineHost>(
         let margin = if chip.is_some() { 4.0 } else if label { 0.0 } else { COPY_AT.0 };
         let mut content = row().key("actions").h(COPY).gap(4.0).center_y().child(button.ml(margin));
         if shown || leaving {
+            content = content.children(s.reply_actions(p, &t.session, t.messages[i].id()));
             let meta = reply_meta(s, t, i);
             if !meta.is_empty() { content = content.child(meta_row(p, meta)); }
         }

@@ -33,6 +33,8 @@ pub const M: f32 = 20.0;
 /// The large gap: around each thing the user did, and wherever a block starts
 /// (`--timeline-gap-l`).
 pub const L: f32 = 32.0;
+/// T4: from a prompt to what answers it, as T3 spaces them.
+const ANSWER: f32 = 51.0;
 /// The prompt owns this part of the gap whether Working or the first reply follows it
 /// (packages/app/src/session/timeline/message-timeline.tsx, StatusLane). Keep it on
 /// one growth track: a folding tail can shed it faster than streaming text opens.
@@ -324,6 +326,8 @@ fn edges_of(t: &Transcript, tiles: bool, row: &RowContent) -> Option<Edges> {
     Some(match row {
         RowContent::User { .. } | RowContent::Pending { .. } | RowContent::UserImages { .. } => edges(Who::User, Item::Line, 0.0),
         RowContent::Notice { message, .. } => match &t.messages[*message as usize] {
+            // T4: where the finished turn's "Worked for" row stands.
+            Message::Notice(n) if n.id.ends_with(crate::detail::WORKING_FOR) => part,
             Message::Notice(n) if tiles && !crate::turn_errors::is_divider(n) => TILE_EDGES,
             Message::Notice(n) if matches!(n.kind, opencode_kit::model::NoticeKind::Finished(ref f) if f.subagent) => part,
             Message::Notice(n) if matches!(n.kind, opencode_kit::model::NoticeKind::Finished(_)) => part.with_flag(FLAG_REPORTS),
@@ -369,7 +373,9 @@ fn edges_of(t: &Transcript, tiles: bool, row: &RowContent) -> Option<Edges> {
 /// The gap between two rows (`spacing.ts`'s `gap` + `timeline-next/row.tsx:805-816`):
 /// blocks stand `M` apart while a script stands `S` from its own file changes.
 fn gap(above: Edges, below: Edges) -> f32 {
-    if below.reports() || above.who() != below.who() || below.who() == Who::User {
+    if above.who() == Who::User && below.who() != Who::User {
+        ANSWER
+    } else if below.reports() || above.who() != below.who() || below.who() == Who::User {
         L
     } else if above.item() == below.item() {
         if above.tile() && below.tile() {

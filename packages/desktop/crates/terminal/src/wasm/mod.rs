@@ -414,7 +414,7 @@ impl WasmVtCore {
 
 fn stream_cmd_bytes(cmd: &WorkerCmd) -> usize {
     let heap = match cmd {
-        WorkerCmd::WriteRaw(b) | WorkerCmd::Output(b) => b.len(),
+        WorkerCmd::WriteRaw(b) | WorkerCmd::Output(b) | WorkerCmd::Replay(b) => b.len(),
         WorkerCmd::Paste(s) => s.len(),
         WorkerCmd::Find(Some(s)) => s.len(),
         WorkerCmd::Key(k) => k.text.as_ref().map_or(0, String::len),

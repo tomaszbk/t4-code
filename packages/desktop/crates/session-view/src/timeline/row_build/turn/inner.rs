@@ -126,7 +126,7 @@ pub(super) fn memo_group_row(
             slice_hash,
             span_if_mounted: (open || shutting).then_some((start, range.end)),
             empty_block: group.is_empty().then_some(block),
-            digest: group.digest,
+            digest: group.digest ^ spec.worked_digest(),
             hdr_stamp,
             flags: [
                 live,

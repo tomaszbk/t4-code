@@ -18,7 +18,7 @@ pub const UI: TextStyle = TextStyle::new(13.0, 440.0).lh(16.0).tracking(-0.04);
 pub const UI_MED: TextStyle = TextStyle::new(13.0, 530.0).lh(16.0).tracking(-0.04);
 pub const UI_SMALL: TextStyle = TextStyle::new(12.0, 440.0).lh(16.0);
 pub const MD: TextStyle = TextStyle::new(14.0, 440.0).lh(22.4);
-pub const BUBBLE: TextStyle = TextStyle::new(14.0, 440.0).lh(21.0);
+pub const BUBBLE: TextStyle = TextStyle::new(14.0, 400.0).lh(22.75);
 pub const H1: TextStyle = TextStyle::new(17.0, 600.0).lh(24.0);
 pub const H2: TextStyle = TextStyle::new(15.0, 600.0).lh(24.0);
 pub const H3: TextStyle = TextStyle::new(13.0, 600.0).lh(20.0);
@@ -487,7 +487,6 @@ pub fn markdown_style(p: &Pal, color: Color, width: f32) -> MarkdownStyle {
         .code_block_text(p.syntax.parameter)
         // A fence no highlighter colours takes `.highlights`' muted text (`markdown.css:276`).
         .plain_code_text(p.muted)
-        .shell_code(p.code_bg, p.border_muted, p.text)
         // `border-inline-start: 0.5px solid border-base`, `padding-inline-start: 0.5rem`, `text-muted`.
         .quote(p.border, 0.5, 8.0, p.muted)
         // A `---` divider: a 0.5 pt hairline in the subtlest border, 20 pt either side, so a
@@ -499,15 +498,20 @@ pub fn markdown_style(p: &Pal, color: Color, width: f32) -> MarkdownStyle {
         .heading_font(2, h2)
         .heading_font(3, h3)
         .heading_font(4, h4);
-    let md = apply_task_checkbox(md.list(32.0, 8.0).list_markers_outside(true).list_nested_indent(16.0, 28.0), p, 12.0)
-        // Wide tables and code scroll sideways (`overflow: auto`): code at a hard edge with
-        // its bar hidden, a table with `scrollbar.css`'s 4 pt transparent-track overlay thumb.
-        .text_width(width)
-        .wide_fade(0.0)
-        .table_scroll_bar(p.border_muted, p.q.border_strong);
-    let md = apply_table_look(md, p, k)
+    let md = apply_task_checkbox(
+        md.list(32.0, 8.0)
+            .list_markers_outside(true)
+            .list_nested_indent(16.0, 28.0),
+        p,
+        0.0,
+    )
+    // Wide tables and code scroll sideways (`overflow: auto`): code at a hard edge with
+    // its bar hidden, a table with `scrollbar.css`'s 4 pt transparent-track overlay thumb.
+    .text_width(width)
+    .wide_fade(0.0)
+    .table_scroll_bar(p.border_muted, p.q.border_strong);
+    let md = t3_markdown(apply_table_look(md, p, k), p, color)
         .link_icons(14.0, 4.0)
-        .code_block_font(CODE)
         .selection(p.timeline_selection)
         .diagram_max_width(width)
         // A wide diagram shrinks only as far as its text stays readable (11 pt labels to about
@@ -522,6 +526,57 @@ pub fn markdown_style(p: &Pal, color: Color, width: f32) -> MarkdownStyle {
     } else {
         md
     }
+}
+
+/// T4: `.chat-markdown` of T3 Code (`apps/web/src/index.css`, MIT), at `text-sm leading-relaxed`.
+fn t3_markdown(md: MarkdownStyle, p: &Pal, color: Color) -> MarkdownStyle {
+    const BLOCK: f32 = 10.4;
+    let body = TextStyle::new(14.0, 400.0).lh(22.75);
+    let heading = |size: f32| TextStyle::new(size, 600.0).lh(size * 1.3);
+    let cell = p.border_muted;
+    let link = p.v2.text_code_path;
+    md.body_font(body)
+        .link(link)
+        .link_underline(Color::TRANSPARENT)
+        .link_hover(link)
+        .rule(if p.dark { p.muted } else { p.border })
+        .rule_margin(BLOCK, BLOCK)
+        .heading_font(1, heading(20.0))
+        .heading_font(2, heading(18.0))
+        .heading_font(3, heading(16.0))
+        .heading_font(4, heading(14.0))
+        .heading_color(color)
+        .heading_margin(1, 20.0, 8.0)
+        .heading_margin(2, 20.0, 8.0)
+        .heading_margin(3, 20.0, 8.0)
+        .paragraph_margin(BLOCK, BLOCK)
+        .list(20.0, 4.0)
+        .list_nested_indent(20.0, 20.0)
+        .list_margin(BLOCK, BLOCK)
+        .quote(color.alpha(0.35), 2.0, 12.8, color)
+        .quote_margin(BLOCK, BLOCK)
+        .strong_weight(700.0)
+        .inline_code_font(0.85, 400.0)
+        .inline_code_pad(4.2)
+        // The frame, its fill and its header are `session_view::style::wrap::code_card`'s.
+        .code_block(Color::TRANSPARENT, Color::TRANSPARENT)
+        .code_block_font(
+            TextStyle::new(13.0, 400.0)
+                .lh(17.875)
+                .family(rune::Family::Mono),
+        )
+        .code_block_padding(14.4, 12.8)
+        .code_block_radius(0.0)
+        .code_margin(BLOCK, BLOCK)
+        .table_full_width(true)
+        .table_font(body)
+        .table_header_text(color)
+        .table_header_weight(600.0)
+        .table_header_pad(12.0, 8.8)
+        .table_cell_padding(12.0, 7.2)
+        .table_header_rule(cell)
+        .table_rules(cell)
+        .table_margin(BLOCK, BLOCK)
 }
 
 /// Shared spacing metrics for [`user_markdown_style`] and `session_view::user_markdown` height math.
@@ -550,7 +605,7 @@ pub fn user_markdown_style(p: &Pal, color: Color, width: f32) -> MarkdownStyle {
         .list(m.list.0, m.list.1)
         .list_nested_indent(m.list_nested.0, m.list_nested.1)
         .list_margin(m.list_margin.0, m.list_margin.1);
-    apply_task_checkbox(md, p, 1.0)
+    apply_task_checkbox(md, p, 0.0)
         .quote_margin(m.block_margin.0, m.block_margin.1)
         .code_margin(m.block_margin.0, m.block_margin.1)
         .code_block_padding(m.code_pad.0, m.code_pad.1)

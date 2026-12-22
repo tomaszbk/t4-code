@@ -388,6 +388,7 @@ pub fn block_row<S: TimelineHost>(
             live,
             fade,
             &placement.after_changes,
+            None,
         )
         .pt(pt),
         Some(super::Block::Events { key, steps, .. }) => events(s, p, session, key, steps).pt(pt),

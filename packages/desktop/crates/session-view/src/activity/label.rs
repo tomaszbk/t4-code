@@ -320,6 +320,32 @@ fn mode_verb(mode: Mode) -> &'static str {
     }
 }
 
+/// T4: the program of the command a group is running, or waiting to be allowed to run. T3 Code names
+/// it, "Running rm", until it ends (`liveWorkEntryLabel` in `MessagesTimeline.logic.ts`); OpenCode
+/// counts it only once it has output, as already run.
+fn running_program<'a>(steps: &'a [Step<'_>]) -> Option<&'a str> {
+    steps.iter().rev().find_map(|st| {
+        let t = st.tool_ref().filter(|t| *t.status == opencode_kit::model::ToolStatus::Running)?;
+        let sum = t.summary();
+        let rule = rules::rule_summary(t.name, sum);
+        let shell = rule.name == "shell" && rule.layout != Layout::Event && !sum.from_execute();
+        shell.then(|| program(sum.input.command().unwrap_or_default()))
+    })
+}
+
+/// The first program a command line runs, or "command" where only a shell could tell. Far short of
+/// T3's `commandProgramName`, which parses the whole line.
+fn program(command: &str) -> &str {
+    let mut parts = command.split(['\n', ';', '&', '|']).map(str::trim);
+    let step = parts.find(|p| !p.is_empty() && !p.starts_with("cd ") && !p.starts_with('#'));
+    let mut words = step.unwrap_or_default().split_whitespace();
+    let word = words.find(|w| !matches!(*w, "sudo" | "env" | "exec" | "time" | "nohup") && !w.contains('='));
+    // A quote, a variable or a parenthesis: only a shell could tell.
+    let plain = |w: &&str| w.chars().all(|c| c.is_ascii_alphanumeric() || "._-+/".contains(c));
+    let name = word.filter(plain).and_then(|w| w.rsplit('/').next()).unwrap_or_default();
+    if name.starts_with(|c: char| c.is_ascii_alphanumeric()) { name } else { "command" }
+}
+
 /// A group's activity label, or `None` for one with neither calls nor work that runs on.
 pub fn activity<'s>(steps: &[Step<'s>]) -> Option<Activity> {
     activity_with(steps, false)
@@ -336,6 +362,20 @@ pub fn activity_with<'s>(steps: &[Step<'s>], script_steps: bool) -> Option<Activ
 /// Like [`activity_with`], reusing precomputed `work_events(steps)`.
 pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: bool) -> Option<Activity> {
     use opencode_i18n::{plural, t};
+    if let Some(program) = running_program(steps) {
+        let main = vec![clause("command", None, program.to_owned())];
+        return Some(Activity {
+            verb: "Running".into(),
+            chips: Vec::new(),
+            main: program.into(),
+            main_clauses: main.clone(),
+            others: Vec::new(),
+            other_clauses: Vec::new(),
+            other_chips: Vec::new(),
+            other_chips_verb: None,
+            cars: vec![car("running", "Running", Vec::new(), main)],
+        });
+    }
     let mut counts = Counts::default();
     let mut fallback_scripts: Vec<&str> = Vec::new();
     let mut non_fallback_calls = false;
@@ -492,4 +532,23 @@ pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: 
     }
     cars.extend(buckets.iter().map(shell_car));
     Some(Activity { verb: mode_verb(mode).to_owned(), chips, main, main_clauses, others, other_clauses, other_chips, other_chips_verb, cars })
+}
+
+#[cfg(test)]
+mod t4_tests {
+    #[test]
+    fn a_running_command_reads_as_its_program() {
+        let all = [
+            ("rm -rf dist && npm run build", "rm"),
+            ("cd web && npm test", "npm"),
+            ("CI=1 sudo /usr/bin/make -j4", "make"),
+            ("$(which node) x.js", "command"),
+            ("\"/my tools/run\"", "command"),
+            ("(cd a; ls)", "command"),
+            ("", "command"),
+        ];
+        for (line, name) in all {
+            assert_eq!(super::program(line), name, "{line}");
+        }
+    }
 }

@@ -281,6 +281,7 @@ pub fn user_bubble<S: TimelineHost>(
     } else {
         words
     };
+    let above_words = s.user_quote(p, session, id);
     let (words, folded) = crate::fold::view(
         s,
         p,
@@ -291,8 +292,13 @@ pub fn user_bubble<S: TimelineHost>(
         fold,
         quotes_below,
         chrome.surface,
-        if quotes_below { 0.0 } else { 8.0 },
+        if quotes_below { 0.0 } else { 12.0 },
     );
+    // T4: what the prompt answers, over its words.
+    let words = match above_words {
+        Some(card) => rune::col().key("quoted").min_w(0.0).child(card).child(words),
+        None => words,
+    };
     // One presented edge for the surface, its corners and the riding footer.
     // The final layout may be hundreds of points taller or shorter mid-fold.
     let moving_fold = folded
@@ -335,9 +341,13 @@ pub fn user_bubble<S: TimelineHost>(
     let footer = (!below).then(|| {
         let copy = has_body.then(|| copy_prompt_button(s, p, id, body));
         let actions = s.user_actions(p, session, id);
-        ui::prompt_footer(p, copy, actions, sent_label(id, s.now_minute_ms()), hover, open, compact)
+        ui::prompt_footer(p, copy, s.user_lead_action(p, session, id), actions, sent_label(id, s.now_minute_ms()), hover, open, compact)
     });
-    ui::wrap_bubble_row(face, status, footer.flatten(), over, moving_fold)
+    let bubble = ui::wrap_bubble_row(face, status, footer.flatten(), over, moving_fold);
+    match s.user_above(p, session, id) {
+        Some(line) => rune::col().key("with-line").w_full().child(line).child(bubble),
+        None => bubble,
+    }
 }
 
 /// The hover group a run of prompts shares with the footer under its last bubble (`end`), which
@@ -526,7 +536,8 @@ pub(super) fn reply_meta_stamp<S: TimelineHost>(s: &S, t: &Transcript, message: 
         .duration
         .filter(|&(done, _)| done > 0)
         .map(|_| s.now_minute_ms());
-    ui::hash_reply_meta(&facts, model_name, now_min)
+    let actions = s.reply_actions_version(&t.session, t.messages[message].id());
+    ui::hash_reply_meta(&facts, model_name, now_min) ^ actions.wrapping_mul(0x9e37_79b9_7f4a_7c15)
 }
 
 pub(super) fn reply_meta<S: TimelineHost>(

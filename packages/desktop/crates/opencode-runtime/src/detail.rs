@@ -182,6 +182,10 @@ pub fn tool_category(name: &str) -> Category {
     }
 }
 
+/// T4: how the id of the notice that marks the running turn ends, right under its prompt. It draws
+/// as T3 Code's "Working for 21s" row (`session_view::TimelineHost::working_for`).
+pub const WORKING_FOR: &str = "#working-for";
+
 /// Where a notice shows (`timeline-next/rules.ts`'s `noticePlacement`): a switched agent or
 /// model and a move always keep their own row; the rest follow Notices. Background work that
 /// came back follows the setting its launch follows, Subagents or Shell, as an event of its own,
@@ -190,6 +194,7 @@ pub fn notice_placement(n: &opencode_kit::model::Notice, d: &Detail) -> Placemen
     use opencode_kit::model::NoticeKind;
     match (&n.kind, d.placement(Category::Notices)) {
         (NoticeKind::Idle, _) => Placement::Hidden,
+        (NoticeKind::Text(_), _) if n.id.ends_with(WORKING_FOR) => Placement::Separate,
         (NoticeKind::Finished(f), _) => {
             let placement = d.placement(if f.subagent { Category::Subagents } else { Category::Shell });
             if placement == Placement::Hidden && !f.required { Placement::Hidden } else { Placement::Separate }

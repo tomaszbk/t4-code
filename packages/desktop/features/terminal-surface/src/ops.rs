@@ -469,6 +469,25 @@ pub fn insert_stream_terminal(
     insert_stream_with(host, ws_key, id, title, title_number, config, restore, initial_bytes, TabBackend::Stream)
 }
 
+/// [`insert_stream_terminal`] for a program the host runs elsewhere: `sink` takes what goes to it,
+/// and the handle what it writes.
+#[allow(clippy::too_many_arguments)]
+#[cfg(not(target_arch = "wasm32"))]
+pub fn insert_remote_terminal(
+    host: &mut dyn TerminalSurfaceHost,
+    ws_key: &str,
+    id: &str,
+    title: &str,
+    title_number: usize,
+    config: TerminalConfig,
+    sink: terminal::StreamSink,
+) -> Result<terminal::StreamHandle, String> {
+    let waker = terminal_waker(host);
+    let (session, handle) = TerminalSession::spawn_stream_to(config, None, waker, sink)?;
+    push_stream_tab(host, ws_key, id, title, title_number, session, TabBackend::Stream(handle.clone()));
+    Ok(handle)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn insert_stream_with(
     host: &mut dyn TerminalSurfaceHost,
@@ -481,14 +500,27 @@ fn insert_stream_with(
     initial_bytes: &[u8],
     wrap: fn(terminal::StreamHandle) -> TabBackend,
 ) -> Option<String> {
-    let (_, directory) = terminal_session_dir(host, ws_key);
-    let connection = host.terminal().connections;
     let waker = terminal_waker(host);
-    host.terminal_mut().touch_lru(ws_key);
     let (session, handle) = TerminalSession::spawn_stream(config, restore, waker).ok()?;
     if !initial_bytes.is_empty() {
         handle.feed(initial_bytes);
     }
+    push_stream_tab(host, ws_key, id, title, title_number, session, wrap(handle));
+    Some(id.to_owned())
+}
+
+fn push_stream_tab(
+    host: &mut dyn TerminalSurfaceHost,
+    ws_key: &str,
+    id: &str,
+    title: &str,
+    title_number: usize,
+    session: TerminalSession,
+    backend: TabBackend,
+) {
+    let (_, directory) = terminal_session_dir(host, ws_key);
+    let connection = host.terminal().connections;
+    host.terminal_mut().touch_lru(ws_key);
     let ws = host
         .terminal_mut()
         .workspaces
@@ -500,7 +532,7 @@ fn insert_stream_with(
         title_number,
         custom_title: false,
         session: TabSession::attached(session),
-        backend: wrap(handle),
+        backend,
         scroll_px_accum: Cell::new(0.0),
         drag: Cell::new(mount::TextDrag::Idle),
         edge_scroll: Cell::new(None),
@@ -515,7 +547,6 @@ fn insert_stream_with(
         retained: crate::retained::TabRetained::default(),
     });
     ws.active = Some(id.to_owned());
-    Some(id.to_owned())
 }
 
 /// Runs a [`TerminalJob`] off-thread against the live OpenCode [`Server`].

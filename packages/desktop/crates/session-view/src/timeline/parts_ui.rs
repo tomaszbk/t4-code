@@ -24,15 +24,15 @@ pub(super) fn user_bubble_shell(
     glow: f32,
 ) -> BubbleChrome {
     let (top, end) = (
-        if above { 4.0 } else { 10.0 },
-        if below { 4.0 } else { 10.0 },
+        if above { 6.0 } else { 16.0 },
+        if below { 6.0 } else { 16.0 },
     );
     let fill = if pending { p.layer1 } else { p.layer2 };
     let mut bubble = col()
         .key("bubble")
         .px(12.0)
-        .pt(8.0)
-        .corners([10.0, top, end, 10.0])
+        .pt(12.0)
+        .corners([16.0, top, end, 16.0])
         .fill(fill)
         .hover_group_focus()
         // The bubble stays in the timeline's direction, so its tightened corners always face the
@@ -46,7 +46,7 @@ pub(super) fn user_bubble_shell(
                 .absolute(0.0, 0.0)
                 .w_full()
                 .h_full()
-                .corners([10.0, top, end, 10.0])
+                .corners([16.0, top, end, 16.0])
                 .fill(lift.alpha(0.1))
                 .opacity(glow)
                 .opacity_motion(INSTANT),
@@ -121,7 +121,7 @@ pub(super) fn build_bubble_face(
     }
     match quotes {
         Some(quotes) if f.inline => bubble
-            .pb(8.0)
+            .pb(12.0)
             .child(match_pending_el(quotes, f.pending, f.session, f.id, f.rtl)),
         Some(cards) if !f.has_body => {
             match_pending_el(cards.key("bubble"), f.pending, f.session, f.id, f.rtl)
@@ -131,7 +131,7 @@ pub(super) fn build_bubble_face(
         )),
         Some(cards) => bubble.w(342.0).pb(12.0).child(words).child(cards),
         None if f.folded => bubble.child(words),
-        None => bubble.pb(8.0).child(words),
+        None => bubble.pb(12.0).child(words),
     }
 }
 
@@ -179,6 +179,7 @@ pub(super) fn wrap_bubble_row(
 pub(super) fn prompt_footer(
     p: &Pal,
     copy: Option<El>,
+    lead: Option<El>,
     actions: Option<El>,
     sent: Option<String>,
     hover: String,
@@ -186,7 +187,7 @@ pub(super) fn prompt_footer(
     compact: bool,
 ) -> Option<El> {
     use super::super::rhythm;
-    if copy.is_none() && actions.is_none() && sent.is_none() {
+    if copy.is_none() && lead.is_none() && actions.is_none() && sent.is_none() {
         return None;
     }
     let time = sent.map(|label| {
@@ -195,16 +196,18 @@ pub(super) fn prompt_footer(
             .font(super::META)
             .color(p.faint)
             .a11y_hidden()
-            .ml(4.0)
+            .mr(4.0)
     });
+    // T4: the time reads first, as in T3.
     let items = row()
         .key("prompt-footer-items")
         .h(crate::working::COPY)
-        .gap(4.0)
+        .gap(2.0)
         .center_y()
+        .children(time)
+        .children(lead)
         .children(copy)
-        .children(actions)
-        .children(time);
+        .children(actions);
     let items = if open || crate::style::hover_none() {
         items.opacity(1.0).opacity_motion(INSTANT)
     } else {

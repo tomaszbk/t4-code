@@ -5,11 +5,11 @@ use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
-use rune::{El, Tx, col, el, icon, row};
+use rune::{El, Tx, col, icon, row};
 use rune_kit::MarkdownStyle;
 use rune_theme_opencode::icons as ic;
 
-use super::{CODE, HOVER_FADE, INSTANT, content_w, hover_none, sides};
+use super::{CODE, INSTANT, content_w, sides};
 use crate::TimelineHost;
 use crate::focus::FocusExt;
 use crate::palette::Pal;
@@ -188,6 +188,7 @@ pub(super) fn shared_markdown_style(style: &MarkdownStyle) -> Rc<MarkdownStyle> 
 /// plugin actions, per-block Wrap button (when the block overflows), and Copy button, sitting 4 pt
 /// in from the top right over an opaque background fade that stops 1 pt inside the block's 0.5 pt
 /// border (`anomalyco/opencode#64545`, `#64576`).
+#[allow(dead_code)]
 fn code_line_width_cached(source: &str) -> f32 {
     const KEPT: usize = 512;
     thread_local! {
@@ -256,6 +257,7 @@ fn code_line_width_cached(source: &str) -> f32 {
     })
 }
 
+#[allow(dead_code)]
 fn code_card_overflows(
     c: &rune_kit::CodeFrame<'_>,
     scale: f32,
@@ -311,35 +313,89 @@ pub(super) fn code_card<S: TimelineHost>(
     } else {
         S::code_block_actions(p, c.language, c.source)
     };
-    let wrap = (!c.open && code_card_overflows(c, crate::scroller::device_scale(), overflow_frame))
+    // T4: T3 offers it on every block, not only on those that overflow.
+    let _ = overflow_frame;
+    let wrap = (!c.open)
         .then(|| wrap_button::<S>(p, format!("{scope}:{abs_index}"), c.wrapped, wrap_default));
-    // `markdown.css:421-432` (UP-065 #64576): opaque code background behind the hover buttons,
-    // fading 24 pt left and 8 pt down so lines soften instead of cutting, stopping 1 pt inside
-    // the block's 0.5 pt hairline border (`inset: -3px -3px -8px -24px` around the 4 pt-inset buttons).
-    let backdrop = el()
-        .key("code-actions-bg")
-        .pin(Some(-24.0), Some(-3.0), Some(-3.0), Some(-8.0))
-        .clip_fade_linear(24.0, 0.0, 0.0, 8.0)
-        .inert()
-        .child(el().w_full().h_full().radius(5.0).fill(p.code_bg));
-    let buttons = row()
-        .key("code-actions")
-        .gap(2.0)
-        .pin(None, Some(4.0), Some(4.0), None)
-        .child(backdrop)
-        .children(actions)
-        .children(wrap)
-        .child(copy);
-    // It also shows while the keyboard is on it or a plugin's action beside it
-    // (`markdown.css:379-382`'s `:focus-within`), and always where nothing hovers: its
-    // `opacity: 0` is `@media (hover: hover)` only (`markdown.css:359`).
-    let idle = if hover_none() { 1.0 } else { 0.0 };
+    // T4: T3 Code's `MarkdownCodeBlockFrame` (`components/chat/MarkdownCodeBlock.tsx`, MIT): one
+    // rounded surface with the language and the buttons in a header of its own.
+    let language = c
+        .language
+        .filter(|l| !l.is_empty())
+        .unwrap_or("text")
+        .to_owned();
+    let title = match language_icon(&language) {
+        Some(glyph) => row()
+            .grow(1.0)
+            .label(language)
+            .child(icon(glyph, 14.0).color(p.text)),
+        None => row().grow(1.0).shrink().min_w(0.0).child(
+            rune::text(language)
+                .font(
+                    rune::TextStyle::new(11.0, 400.0)
+                        .lh(16.0)
+                        .family(rune::Family::Mono),
+                )
+                .color(p.text.alpha(0.72))
+                .truncate()
+                .shrink()
+                .min_w(0.0),
+        ),
+    };
+    let header = row()
+        .key("code-header")
+        .w_full()
+        .pt(6.0)
+        .pr(6.0)
+        .pl(12.0)
+        .gap(8.0)
+        .center_y()
+        .child(title)
+        .child(
+            row()
+                .key("code-actions")
+                .gap(2.0)
+                .children(wrap)
+                .children(actions)
+                .child(copy),
+        );
     col()
         .w_full()
-        .hover_group_focus()
-        .hover_motion(HOVER_FADE, HOVER_FADE)
+        .radius(8.0)
+        .fill(p.code_bg)
+        .border(
+            1.0,
+            if p.dark {
+                rune::Color::TRANSPARENT
+            } else {
+                p.border
+            },
+        )
+        .child(header)
         .child(card)
-        .child(buttons.group_opacity(idle, 1.0))
+}
+
+/// T4: the icon a file in `language` has, or `None` when it would be the plain one, as T3's
+/// `syntheticFileNameForLanguageId` and `hasSpecificPierreIconForFileName`.
+fn language_icon(language: &str) -> Option<&'static rune::Icon> {
+    use rune_theme_opencode::file_icons::file;
+    let l = language.to_ascii_lowercase();
+    let ext = match &*l {
+        "typescript" => "ts",
+        "javascript" => "js",
+        "python" => "py",
+        "rust" => "rs",
+        "markdown" => "md",
+        "ruby" => "rb",
+        "kotlin" => "kt",
+        "csharp" => "cs",
+        "yaml" => "yml",
+        "bash" | "shell" | "zsh" | "fish" | "console" => "sh",
+        "text" | "txt" | "plain" | "plaintext" => return None,
+        other => other,
+    };
+    let glyph = file(&format!("file.{ext}"));
+    (!std::ptr::eq(glyph, file("file.unknown-kind"))).then_some(glyph)
 }
 
 /// The 24 pt ghost button that toggles soft-wrapping for one code block (`markdown.tsx:240-264`).
@@ -361,13 +417,18 @@ fn wrap_button<S: TimelineHost>(p: &Pal, key: String, wrapped: bool, wrap_defaul
         .focus_default(p)
         .hover(p.hover)
         .press(p.pressed)
+        .fill(if wrapped {
+            p.hover
+        } else {
+            rune::Color::TRANSPARENT
+        })
         .hover_motion(INSTANT, INSTANT)
         .on_press(move |s: &mut S, _tx: &mut Tx| {
             let next = !wrapped;
             // Choosing the default again follows Settings › Timeline › Wrap code blocks from then on.
             s.set_code_wrap_override(key.clone(), (next != wrap_default).then_some(next));
         })
-        .child(icon(&ic::TEXT_WRAP, 16.0).color(p.icon_muted))
+        .child(icon(&ic::TEXT_WRAP, 14.0).color(p.icon_muted))
 }
 
 /// A copy button's `copied::mark_copied` mark: `prefix` and a hash of `what`.
@@ -387,6 +448,6 @@ fn copy_button<S: TimelineHost>(
     copied: &[String],
 ) -> El {
     let done = copied.contains(&key);
-    let glyph = icon(if done { &ic::CHECK } else { &ic::OUTLINE_COPY }, 16.0).color(p.icon_muted);
+    let glyph = icon(if done { &ic::CHECK } else { &ic::OUTLINE_COPY }, 14.0).color(p.icon_muted);
     crate::copied::icon_button::<S>(p, "copy", key, done, label, true, glyph, text.to_owned())
 }

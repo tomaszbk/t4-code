@@ -211,11 +211,11 @@ impl OwnedTerminal {
                 (on_render_hold as GhosttyTerminalRenderHoldFn) as *const c_void,
             );
 
-            let bar_style = GHOSTTY_TERMINAL_CURSOR_STYLE_BAR;
+            let block_style = GHOSTTY_TERMINAL_CURSOR_STYLE_BLOCK;
             let _ = ffi::ghostty_terminal_set(
                 term,
                 GHOSTTY_TERMINAL_OPT_DEFAULT_CURSOR_STYLE,
-                (&raw const bar_style).cast(),
+                (&raw const block_style).cast(),
             );
             let blink = true;
             let _ = ffi::ghostty_terminal_set(
@@ -223,7 +223,7 @@ impl OwnedTerminal {
                 GHOSTTY_TERMINAL_OPT_DEFAULT_CURSOR_BLINK,
                 (&raw const blink).cast(),
             );
-            // Apply DECSCUSR 0 so the initial screen cursor picks up default Bar + blink immediately.
+            // Apply DECSCUSR 0 so the initial screen cursor picks up default Block + blink immediately.
             let decscusr = b"\x1b[0 q";
             ffi::ghostty_terminal_vt_write(term, decscusr.as_ptr(), decscusr.len());
 

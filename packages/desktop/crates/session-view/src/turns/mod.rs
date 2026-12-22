@@ -22,6 +22,8 @@ mod labels;
 pub mod codemode;
 mod view;
 pub(crate) mod plan;
+pub(crate) mod worked;
+pub use worked::working_for;
 
 pub use blocks::{block_row, calls, calls_row, events as events_row, file_run_head_is_card, subagent as subagent_row, thought_row, thoughts};
 pub(crate) use blocks::thought_row_with_stream;
@@ -418,16 +420,34 @@ pub fn fold_with_flags<'a>(
     script_diffs: bool,
     flatten_code_mode: bool,
 ) -> Vec<Block<'a>> {
-    fold_turn(scope, entries, Phase::of(entries, live, false), detail, script_diffs, flatten_code_mode)
+    fold_turn(scope, entries, Phase::of(entries, live, false, false), detail, script_diffs, flatten_code_mode)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Phase { Live, Interrupted, Settled }
+pub(crate) enum Phase {
+    Live,
+    Interrupted,
+    /// T4: interrupted, with no newer turn yet: its messages stay in view, as in T3.
+    Stopped,
+    Settled,
+}
 
 impl Phase {
-    pub(crate) fn of(entries: &[Entry], live: bool, stopped: bool) -> Self {
-        if stopped || aborted(entries) { Self::Interrupted } else if live { Self::Live } else { Self::Settled }
+    /// `latest`: the turn ends the transcript.
+    pub(crate) fn of(entries: &[Entry], live: bool, stopped: bool, latest: bool) -> Self {
+        if stopped || aborted(entries) {
+            if latest { Self::Stopped } else { Self::Interrupted }
+        } else if live {
+            Self::Live
+        } else {
+            Self::Settled
+        }
     }
+
+    fn halted(self) -> bool { matches!(self, Self::Interrupted | Self::Stopped) }
+
+    /// T4: whether its messages stay one by one instead of folding with the work.
+    pub(crate) fn itemized(self) -> bool { matches!(self, Self::Live | Self::Stopped) }
 }
 
 fn aborted(entries: &[Entry]) -> bool {
@@ -443,7 +463,7 @@ pub(crate) fn fold_turn<'a>(
 ) -> Vec<Block<'a>> {
     let live = phase == Phase::Live;
     let execute_block = script_diffs && !flatten_code_mode;
-    let commentary = commentary(entries, phase == Phase::Settled);
+    let commentary = commentary(entries, phase == Phase::Settled, phase.itemized());
     let mut acc = GroupAccum::new(scope, detail);
     let last = entries.iter().rposition(|e| matches!(e, Entry::Step(_)));
     let (mut ends_on_thought, mut tail_floor) = (false, 0u32);
@@ -484,7 +504,7 @@ pub(crate) fn fold_turn<'a>(
                 continue;
             }
             Entry::Skip => continue,
-            Entry::Idle if phase == Phase::Interrupted && last.is_some_and(|i| mi > i) => continue,
+            Entry::Idle if phase.halted() && last.is_some_and(|i| mi > i) => continue,
             Entry::Idle => { ends_on_thought = false; tail_floor = mi as u32 + 1; continue; }
             Entry::Step(a) => *a,
         };
@@ -606,7 +626,7 @@ pub(crate) fn fold_turn<'a>(
                 }
             }
         }
-        if halted && !(phase == Phase::Interrupted && Some(mi) == last) {
+        if halted && !(phase.halted() && Some(mi) == last) {
             ends_on_thought = false;
             tail_floor = mi as u32 + 1;
         }
@@ -651,9 +671,10 @@ pub(crate) fn last_separate_text(
     scope: (&str, usize),
     entries: &[Entry<'_>],
     settled: bool,
+    itemized: bool,
     detail: &Detail,
 ) -> Option<(usize, usize, String)> {
-    let comm = commentary(entries, settled);
+    let comm = commentary(entries, settled, itemized);
     for (mi, e) in entries.iter().enumerate().rev() {
         let Entry::Step(a) = e else { continue };
         let mut rem = a.parts.iter().filter(|p| matches!(p, Part::Text { .. })).count();
@@ -670,7 +691,8 @@ pub(crate) fn last_separate_text(
     None
 }
 
-fn commentary(entries: &[Entry], settled: bool) -> Vec<(usize, usize)> {
+/// T4: while a run works its messages stay in view, and fold with the rest once it ends, as T3 does.
+fn commentary(entries: &[Entry], settled: bool, itemized: bool) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
     let mut from = 0;
     for (i, e) in entries.iter().enumerate() {
@@ -679,7 +701,9 @@ fn commentary(entries: &[Entry], settled: bool) -> Vec<(usize, usize)> {
             from = i + 1;
         }
     }
-    run_commentary(entries, from..entries.len(), settled, &mut out);
+    if !itemized {
+        run_commentary(entries, from..entries.len(), settled, &mut out);
+    }
     out
 }
 

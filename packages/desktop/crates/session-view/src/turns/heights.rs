@@ -31,7 +31,7 @@ pub fn press_group<S: TimelineHost>(s: &mut S, tx: &mut rune::Tx, session: &str,
             let (end, turn_live) = proj.turn_bounds(*start, *end, turn_row.live);
             let live = turn_live && turn_row.live;
             let visible = &t.messages[..t.visible_len(s.session_revert(session))];
-            if let crate::timeline::TurnRowKind::Group { after_changes, group, fold: None } = &turn_row.kind
+            if let crate::timeline::TurnRowKind::Group { after_changes, group, fold: None, .. } = &turn_row.kind
                 && let Some(last) = group.last()
                 && let Some(slice) = visible.get(*start..*start + last.entry as usize + 1)
                 && let Some(prepared) = crate::timeline::group_hash::plan::resolve(s, t, group_key, *start, group, live, flat && *after_changes, true)
@@ -58,7 +58,7 @@ pub fn press_group<S: TimelineHost>(s: &mut S, tx: &mut rune::Tx, session: &str,
             }
             let slice = visible.get(*start..end.min(visible.len()))?;
             let entries = crate::timeline::entries_in(visible, slice, &detail);
-            let phase = super::Phase::of(&entries, turn_live, end == visible.len() && s.is_session_stopped(session));
+            let phase = super::Phase::of(&entries, turn_live, end == visible.len() && s.is_session_stopped(session), end == visible.len());
             let blocks = super::fold_turn((session, *start), &entries, phase, &detail, script_diffs, flatten_cm);
             let placement = super::script_output_for_blocks(&blocks, flat);
             let idx = Some(turn_row.block as usize)

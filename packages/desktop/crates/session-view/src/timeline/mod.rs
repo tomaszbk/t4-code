@@ -675,10 +675,11 @@ pub fn prompt_images(out: &mut Vec<RowSpec>, id: &str, older: bool, above: bool)
 }
 
 pub(super) fn prompt_images_in(out: &mut Vec<RowSpec>, id: &str, older: bool, above: bool) -> f32 {
-    let start = out.is_empty() && !older;
+    // T4: the start of the session has the same room as in T3, so `older` changes nothing.
+    let _ = older;
     let gallery = attachments::any(id);
     if gallery {
-        let pt = if start { 8.0 } else { 16.0 };
+        let pt = 16.0;
         out.push(RowSpec {
             key: format!("ui-{id}"),
             content: RowContent::UserImages {
@@ -690,7 +691,7 @@ pub(super) fn prompt_images_in(out: &mut Vec<RowSpec>, id: &str, older: bool, ab
     }
     if above {
         4.0
-    } else if start || gallery {
+    } else if gallery {
         8.0
     } else {
         16.0

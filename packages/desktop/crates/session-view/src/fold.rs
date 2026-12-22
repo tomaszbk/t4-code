@@ -10,8 +10,7 @@
 //! timeline its toggle holds above the fade and any floating controls, on a band of the
 //! bubble's colour, and lands back on the bubble's own bottom edge as that scrolls up to it.
 
-use rune::{Color, El, Tx, col, el, icon, row, text};
-use rune_theme_opencode::icons as ic;
+use rune::{Color, El, Tx, col, el, row, text};
 use rustc_hash::FxHashMap;
 
 use crate::TimelineHost;
@@ -709,7 +708,8 @@ fn veil(surface: Color, height: f32, above: f32) -> El {
 
 fn toggle<S: TimelineHost>(p: &Pal, id: &str, open: bool, past: bool) -> El {
     let id = id.to_owned();
-    let more = opencode_i18n::t!("ui.message.readMore");
+    // T4: T3's own label, at the bubble's end and without an arrow (`TimelineUserMessageRow.tsx`).
+    let more = "Show full message";
     let less = opencode_i18n::t!("ui.message.showLess");
     let label = if open { less } else { more };
     // Keep the instant flip from packages/session-ui/src/components/message-part.css,
@@ -721,9 +721,10 @@ fn toggle<S: TimelineHost>(p: &Pal, id: &str, open: bool, past: bool) -> El {
         .role("button")
         .label(label)
         .expanded(open)
-        .self_start()
+        .self_end()
         .h(24.0)
         .gap(2.0)
+        .px(8.0)
         .center_y()
         .radius(4.0)
         .cursor(rune::Cursor::Pointer)
@@ -734,8 +735,13 @@ fn toggle<S: TimelineHost>(p: &Pal, id: &str, open: bool, past: bool) -> El {
         // The label and the chevron flip in the press's frame.
         .instant_changes()
         .on_press(move |s: &mut S, tx: &mut Tx| flip(s, &id, past, tx))
-        .child(text(label).font(UI_MED).min_w(label_w).color(p.muted).group_color(p.text))
-        .child(icon(&ic::CHEVRON_DOWN, 16.0).color(p.icon_muted).icon_rotation(if open { std::f32::consts::PI } else { 0.0 }).motion(rune::Spring::NONE))
+        .child(
+            text(label)
+                .font(UI_MED)
+                .min_w(label_w)
+                .color(p.muted)
+                .group_color(p.text),
+        )
 }
 
 /// Opens or closes prompt `id`'s fold on the fold's spring (`Timeline disclosures`); what holds

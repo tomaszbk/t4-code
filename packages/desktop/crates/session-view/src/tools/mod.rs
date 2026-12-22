@@ -630,7 +630,20 @@ pub(super) fn action_line(line: El, button: El, actions: Vec<El>) -> El {
     }
 }
 
+/// T4: a shell's row starts with this mark and not the word, as T3's work rows do.
+pub(super) const SHELL_MARK: f32 = 22.0;
+/// Lucide's `terminal` (ISC).
+static SHELL: rune::Icon = rune::Icon {
+    name: "t4-terminal",
+    view: 24.0,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19h8"/><path d="m4 17 6-6-6-6"/></g>"#,
+};
+
 fn title<S: TimelineHost>(s: &S, p: &Pal, t: &str, font: rune::TextStyle, d: Display) -> El {
+    if t == opencode_i18n::t!("ui.tool.shell") {
+        let mark = rune::icon(&SHELL, 14.0).color(p.muted);
+        return rune::row().key("title").w(SHELL_MARK).pl(2.0).center_y().shrink_by(0.0).child(mark);
+    }
     if d.busy() {
         return crate::working::shimmer(s, p, t, font).key("title");
     }

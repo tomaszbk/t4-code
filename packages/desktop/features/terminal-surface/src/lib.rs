@@ -51,7 +51,7 @@ pub use machines::{
 pub use retained::{OuterShellStamp, outer_shell_stamp};
 pub use ops::{
     active_terminal_workspace_key, adopt_terminal, apply_reply, close_terminal_tab,
-    ensure_workspace_ready, execute_job, focus_terminal_surface, insert_stream_terminal,
+    ensure_workspace_ready, execute_job, focus_terminal_surface, insert_remote_terminal, insert_stream_terminal,
     live_terminals, new_terminal_in, open_terminal_for_session, select_adjacent_terminal_tab,
     select_session_terminal, select_terminal_tab, server_id_str, start_terminal, terminal_dark,
     terminal_tab_mut, terminal_waker, terminal_workspace_key_for_session,

@@ -308,7 +308,7 @@ pub fn turn_rows(
         steps,
         start,
         end,
-        turns::Phase::of(steps, live, false),
+        turns::Phase::of(steps, live, false, false),
         detail,
         script_diffs,
         flatten_cm,
@@ -403,6 +403,7 @@ pub(super) fn phase_rows(
                     after_changes,
                     group: Rc::new(GroupLocs::new(std::mem::take(at))),
                     fold: group_fold(key, steps),
+                    worked: None,
                 },
                 Block::Events { at, .. } => TurnRowKind::Events {
                     group: take_locs(at),

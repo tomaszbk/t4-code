@@ -192,6 +192,8 @@ pub enum TurnRowKind {
         /// Disclosure key when different from [`RowSpec::key`] (thought-only or work-only group);
         /// `None` when the disclosure key equals `RowSpec::key`.
         fold: Option<Box<str>>,
+        /// T4: what the finished turn's work reads, on its first group (`turns::worked`).
+        worked: Option<std::rc::Rc<String>>,
     },
     Events {
         group: std::rc::Rc<[turns::Loc]>,
