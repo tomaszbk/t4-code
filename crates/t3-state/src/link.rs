@@ -38,9 +38,12 @@ struct Inner {
     connections: u32,
 }
 
+type Watcher = Box<dyn Fn() -> bool + Send>;
+
 struct Shared {
     inner: Mutex<Inner>,
     changed: Condvar,
+    watchers: Mutex<Vec<Watcher>>,
 }
 
 impl Shared {
@@ -55,8 +58,15 @@ impl Shared {
         }
         inner.state = state;
         drop(inner);
-        self.changed.notify_all();
+        self.announce();
         true
+    }
+
+    /// Avisa que cambió el estado. Sin el candado de `inner`, para que puedan mirarlo.
+    fn announce(&self) {
+        self.changed.notify_all();
+        let mut watchers = self.watchers.lock().unwrap_or_else(PoisonError::into_inner);
+        watchers.retain(|watcher| watcher());
     }
 }
 
@@ -90,6 +100,7 @@ impl Link {
                 connections: 0,
             }),
             changed: Condvar::new(),
+            watchers: Mutex::default(),
         });
         let worker = shared.clone();
         std::thread::Builder::new()
@@ -135,6 +146,13 @@ impl Link {
         }
     }
 
+    /// `watcher` se llama desde otro hilo después de cada cambio de estado, hasta que dé `false`.
+    pub(crate) fn watch(&self, watcher: impl Fn() -> bool + Send + 'static) {
+        let watchers = self.0.watchers.lock();
+        let mut watchers = watchers.unwrap_or_else(PoisonError::into_inner);
+        watchers.push(Box::new(watcher));
+    }
+
     pub(crate) fn poke(&self) {
         // Con el candado tomado, nadie puede estar entre mirar `stop` y dormirse.
         drop(self.0.lock());
@@ -153,7 +171,7 @@ impl Link {
             inner.state = LinkState::Closed;
             inner.client.take()
         };
-        self.0.changed.notify_all();
+        self.0.announce();
         if let Some(client) = client {
             client.close();
         }
@@ -184,7 +202,7 @@ fn supervise(shared: &Shared) {
                     inner.client = Some(client.clone());
                     inner.connections += 1;
                 }
-                shared.changed.notify_all();
+                shared.announce();
                 let since = Instant::now();
                 client.wait_closed();
                 shared.lock().client = None;
