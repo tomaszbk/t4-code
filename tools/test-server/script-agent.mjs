@@ -12,6 +12,7 @@
 //   busca PATRÓN | RESULTADO     lee ARCHIVO | TEXTO     web TEXTO | RESULTADO
 //   plan paso; paso; paso        plan-hecho paso; paso; paso
 //   permiso CMD         pide aprobación
+//   pregunta TEXTO | ESQUEMA    pregunta algo; el esquema es un formulario de ACP en JSON
 //   mcp HERRAMIENTA JSON    usa una herramienta de T3 (request_secret, delegate_task…)
 //   error TEXTO         el turno falla           muere    termina el proceso
 import { spawn } from "node:child_process";
@@ -168,6 +169,18 @@ async function play(sessionId, session, prompt) {
           status: allowed ? "completed" : "failed",
           content: output(allowed ? "hecho" : "rechazado"),
         });
+        break;
+      }
+      case "pregunta": {
+        const [, message, schema] = /^(.*?) \| (.*)$/s.exec(rest);
+        const id = `p${nextId++}`;
+        const answer = new Promise((resolve) => {
+          waiting.set(id, resolve);
+          session.cancel = () => ((session.cancelled = true), resolve(undefined));
+        });
+        const requestedSchema = JSON.parse(schema);
+        send({ id, method: "elicitation/create", params: { sessionId, mode: "form", message, requestedSchema } });
+        say("agent_message_chunk", `respuesta: ${JSON.stringify(await answer)}\n`);
         break;
       }
       case "mcp": {

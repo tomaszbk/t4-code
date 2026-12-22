@@ -66,18 +66,6 @@ impl Tarjeta {
         }
     }
 
-    pub fn opciones<'a>(self, opciones: impl IntoIterator<Item = &'a str>) -> Self {
-        let lista: Vec<_> = opciones
-            .into_iter()
-            .map(|o| linea(o).replace(',', ""))
-            .collect();
-        if lista.is_empty() {
-            self
-        } else {
-            self.pieza("chips", format_args!("{}", lista.join(", ")))
-        }
-    }
-
     pub fn fin(mut self) -> String {
         self.0.push_str("```");
         self.0

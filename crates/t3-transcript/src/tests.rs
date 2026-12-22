@@ -65,9 +65,35 @@ fn cada_tipo_sale_en_algo() {
     let h = Hilo::nuevo(&p);
     for tipo in t3_wire::model::TIPOS {
         let i = buscar(&p, tipo);
+        let espera = p.visible_turn_items[i].item["secretStatus"] == "pending";
+        if ["approval_request", "user_input_request"].contains(tipo) || espera {
+            continue;
+        }
         assert!(h.ranuras[i].cuantos > 0, "{tipo} no se dibuja");
     }
     assert!(h.ranuras[buscar(&p, "holograma")].cuantos > 0);
+}
+
+/// Mientras esperan se contestan al pie del hilo; resueltos, quedan en su lugar.
+#[test]
+fn lo_que_espera_respuesta_aparece_al_resolverse() {
+    let mut p = muestra();
+    for (tipo, campo, espera, listo) in [
+        ("approval_request", "status", "pending", "completed"),
+        ("user_input_request", "status", "pending", "cancelled"),
+        ("secret_request", "secretStatus", "pending", "saved"),
+    ] {
+        let i = buscar(&p, tipo);
+        let campos = item(&mut p, i).as_object_mut().unwrap();
+        campos.remove("questionAnswer");
+        campos.insert(campo.into(), espera.into());
+        let mut h = Hilo::nuevo(&p);
+        assert_eq!(h.ranuras[i].cuantos, 0, "{tipo}");
+        item(&mut p, i)[campo] = listo.into();
+        h.sync(&p);
+        assert!(h.ranuras[i].cuantos > 0, "{tipo}");
+        igual_que_de_cero(&h, &p);
+    }
 }
 
 #[test]
