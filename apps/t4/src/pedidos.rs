@@ -29,7 +29,7 @@ use crate::obrero::{Que, Tarea};
 
 /// El campo donde se contesta una pregunta.
 pub const RESPONDER: &str = "responder";
-const DESPERTAR: WakeKey = WakeKey::new(0x7434_0020);
+const DESPERTAR: WakeKey = WakeKey::new(0x7434_0021);
 
 /// Una opción elegida se ve marcada este rato antes de pasar a la siguiente pregunta.
 const AVANZAR: f64 = 0.2;

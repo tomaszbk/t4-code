@@ -29,6 +29,7 @@ use crate::nombrar;
 use crate::nuevo::{self, Nuevos};
 use crate::panel::{self, Panel};
 use crate::pedidos::{self, Pedidos};
+use crate::ramas::Ramas;
 use crate::tema::{Tema, tema};
 use t3_state::shell::family::Asking;
 use t3_state::shells::Shells;
@@ -58,6 +59,7 @@ pub struct App {
     pub envolver: std::collections::HashMap<String, bool>,
     pub panel: Panel,
     pub nav: Navegador,
+    pub ramas: Ramas,
     pub devices: Devices,
     pub avisos: Avisos,
     /// Lo que se le hace a un hilo desde la barra.
@@ -112,6 +114,7 @@ impl App {
             envolver: Default::default(),
             panel: Panel::nuevo(None),
             nav: Navegador::nuevo(),
+            ramas: Ramas::default(),
             devices: Devices::default(),
             avisos: Avisos::default(),
             acciones: Acciones::default(),
@@ -592,6 +595,7 @@ pub fn poll(s: &mut App, ahora: f64, tx: &mut Tx) -> bool {
     cambio |= pedidos::poll(s, lista, tx);
     cambio |= s.volver_a_su_lugar(llego, tx);
     cambio |= s.poner_al_dia_navegador(tx);
+    cambio |= s.poll_ramas(tx);
     cambio |= s.poll_devices(tx);
     cambio |= s.poll_avisos(tx);
     cambio |= s.poll_acciones(tx);

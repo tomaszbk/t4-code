@@ -31,12 +31,15 @@ const CHAT: f32 = 360.0;
 pub enum Contenido {
     /// Una pestaña del navegador, por su número en [`navegador::Navegador`].
     Navegador(u64),
+    /// Las ramas del proyecto.
+    Ramas,
 }
 
 impl Contenido {
     fn numero(self) -> u64 {
         match self {
             Self::Navegador(n) => n,
+            Self::Ramas => u64::MAX,
         }
     }
 }
@@ -147,6 +150,7 @@ impl App {
         }
         match c {
             Contenido::Navegador(id) => self.enfocar_navegador(id, tx),
+            Contenido::Ramas => tx.focus(crate::barra::LISTA, false),
         }
         tx.request_poll();
     }
@@ -163,18 +167,25 @@ impl App {
     fn cerrar_contenido(&mut self, c: Contenido) -> Option<Contenido> {
         match c {
             Contenido::Navegador(id) => self.cerrar_navegador(id).map(Contenido::Navegador),
+            Contenido::Ramas => None,
         }
     }
 
     fn cara(&self, c: Contenido) -> Cara {
         match c {
             Contenido::Navegador(id) => self.cara_navegador(id),
+            Contenido::Ramas => Cara {
+                titulo: "Branches".into(),
+                dibujo: &i::RAMA,
+                cargando: false,
+            },
         }
     }
 
     fn cuerpo(&self, c: Contenido) -> El {
         match c {
             Contenido::Navegador(id) => navegador::vista(self, id),
+            Contenido::Ramas => crate::ramas_ver::vista(self),
         }
     }
 
@@ -218,6 +229,7 @@ pub fn atajo(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let letra = match tx.physical_key() {
         Some(PhysicalKeyCode::KeyB) if ev.mods.alt => 'b',
         Some(PhysicalKeyCode::KeyE) if ev.mods.alt => 'e',
+        Some(PhysicalKeyCode::KeyG) if ev.mods.alt => 'g',
         _ => letra,
     };
     if s.activo.is_none() {
@@ -228,6 +240,8 @@ pub fn atajo(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         ('b', true, false) => s.abrir_panel(!abierto, tx),
         ('e', true, false) if abierto => s.panel.entero = !s.panel.entero,
         ('j', false, true) => s.alternar_navegador(tx),
+        // T3 no tiene esta pestaña; el atajo es de T4.
+        ('g', true, false) => s.alternar_ramas(tx),
         ('t', false, false) if abierto => s.nueva_del_navegador(tx),
         ('w', false, false) if abierto => match s.a_la_vista() {
             Some(c) => s.cerrar_pestana(c, tx),
@@ -373,15 +387,25 @@ fn lanzador(t: &Tema) -> El {
                     .color(t.c.muted_foreground)
                     .px(8.0),
             )
-            .child(opcion("abrir-navegador", &i::MUNDO, "Browser", "⇧⌘J", t)),
+            .child(opcion(
+                "abrir-navegador",
+                &i::MUNDO,
+                ("Browser", "⇧⌘J"),
+                App::nueva_del_navegador,
+                t,
+            ))
+            .child(opcion("abrir-ramas", &i::RAMA, RAMAS, App::abrir_ramas, t)),
     )
 }
+
+/// El nombre y el atajo.
+const RAMAS: (&str, &str) = ("Branches", "⌥⌘G");
 
 fn opcion(
     id: &'static str,
     dibujo: &'static Icon,
-    dice: &'static str,
-    atajo: &'static str,
+    (dice, atajo): (&'static str, &'static str),
+    abrir: fn(&mut App, &mut Tx),
     t: &Tema,
 ) -> El {
     row()
@@ -396,7 +420,7 @@ fn opcion(
         .center_y()
         .cursor(Cursor::Pointer)
         .hover_fill(t.c.accent)
-        .on_press(|s: &mut App, tx: &mut Tx| s.nueva_del_navegador(tx))
+        .on_press(move |s: &mut App, tx: &mut Tx| abrir(s, tx))
         .child(icon(dibujo, 16.0).color(t.c.muted_foreground))
         .child(text(dice).font(sm(400.0)).color(t.c.foreground))
         .child(spacer())
@@ -427,7 +451,14 @@ pub fn flotantes(s: &App) -> Vec<El> {
     if s.panel.menu && s.panel_abierto() {
         v.push(
             caja_menu("menu-pestana", 200.0, t)
-                .child(opcion("menu-navegador", &i::MUNDO, "Browser", "⌘T", t))
+                .child(opcion(
+                    "menu-navegador",
+                    &i::MUNDO,
+                    ("Browser", "⌘T"),
+                    App::nueva_del_navegador,
+                    t,
+                ))
+                .child(opcion("menu-ramas", &i::RAMA, RAMAS, App::abrir_ramas, t))
                 .anchored("nueva-pestana", Side::Bottom, Align::Start, 4.0)
                 .modal(true, |s: &mut App| s.panel.menu = false),
         );

@@ -204,6 +204,12 @@ impl Tema {
     pub fn proyecto(&self, nombre: &str) -> Color {
         self.proyectos[crate::formato::color_de(nombre, self.proyectos.len())]
     }
+
+    /// El color de una línea del dibujo de ramas. El primero es el de la principal.
+    pub fn linea(&self, n: usize) -> Color {
+        const ORDEN: [usize; 8] = [11, 3, 15, 6, 2, 13, 8, 1];
+        self.proyectos[ORDEN[n % ORDEN.len()]]
+    }
 }
 
 /// Los colores de proyecto, en el orden de `apps/web/src/projectIdentity.ts`: `-600` en claro y
