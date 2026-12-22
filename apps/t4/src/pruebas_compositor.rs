@@ -288,6 +288,10 @@ fn con_el_agente_trabajando_se_para_se_redirige_o_se_encola() {
     clic(&mut rt, "parar");
     assert_eq!(acciones(&rt), [Que::Parar]);
     assert_eq!(boton(&rt), Boton::Parando);
+    let mut otra = abierta(hilo(&[("r1", "running", "uno")]));
+    escribir(&mut otra, "");
+    tecla(&mut otra, Key::Escape);
+    assert_eq!(acciones(&otra), [Que::Parar], "Esc también lo para");
 
     escribir(&mut rt, "ya");
     assert_eq!(boton(&rt), Boton::Redirigir);
@@ -332,6 +336,18 @@ fn la_cola_se_ordena_se_edita_y_se_vacia() {
     contestar(&mut rt, v);
     clic(&mut rt, "sacar-r3");
     assert_eq!(acciones(&rt), [cola("r3")]);
+
+    let ctrl = Mods {
+        ctrl: true,
+        ..Mods::default()
+    };
+    let mut otra = abierta(hilo(&[
+        ("r1", "starting", "uno"),
+        ("r2", "queued", "dos"),
+        ("r3", "queued", "tres"),
+    ]));
+    con(&mut otra, Key::Enter, ctrl);
+    assert_eq!(acciones(&otra), [cola("r2")], "⌃↵ manda ya el primero");
 
     escribir(&mut rt, "borrador");
     clic(&mut rt, "editar-r2");

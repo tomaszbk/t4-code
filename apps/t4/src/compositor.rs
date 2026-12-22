@@ -29,6 +29,7 @@ use crate::almacen::Almacen;
 use crate::app::App;
 use crate::borradores::{Bandeja, Escritor, Guardado, guardados};
 use crate::hilo::Abierto;
+use crate::nombre_modelo;
 use crate::obrero::{Buzon, Obrero, Que, Tarea, Vuelta};
 
 /// El campo donde se escribe.
@@ -271,7 +272,7 @@ pub fn es_esfuerzo(o: &ModelOption) -> bool {
     o.role.as_deref() == Some("reasoning")
         || matches!(
             o.id.as_str(),
-            "effort" | "reasoningEffort" | "reasoning" | "thinkingLevel" | "variant"
+            "effort" | "reasoningEffort" | "reasoning" | "thinking" | "thinkingLevel" | "variant"
         )
 }
 
@@ -647,9 +648,8 @@ impl Compositor {
                     .map(|(p, _)| p.clone())
                     .or_else(|| c.provider(&s.instance).cloned());
                 let modelo = visto.and_then(|(_, m)| m.iter().find(|m| m.slug == s.model));
-                d.modelo = modelo.map_or(s.model.clone(), |m| {
-                    m.short_name.clone().unwrap_or_else(|| m.name.clone())
-                });
+                let agente = d.proveedor.as_ref().map_or("", |p| p.driver.as_str());
+                d.modelo = modelo.map_or(s.model.clone(), |m| nombre_modelo::corto(m, agente));
                 d.opciones = c.options(s);
                 d.permisos = d.permisos.map(|m| {
                     d.proveedor
@@ -1156,6 +1156,9 @@ impl App {
 
     /// Teclas dentro del campo de escribir, antes que el editor.
     pub fn tecla_al_escribir(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        if self.atajo_de_turno(ev, tx) {
+            return true;
+        }
         match ev.key {
             Key::Enter if ev.mods.cmd => {
                 if !tx.key_repeat() {
@@ -1163,7 +1166,11 @@ impl App {
                 }
                 true
             }
-            Key::Up if ev.mods.alt && self.escrito().edicion.is_none() => {
+            Key::Up
+                if ev.mods.alt
+                    && self.escrito().edicion.is_none()
+                    && self.escrito().texto.focus == 0 =>
+            {
                 let ultimo = self.comp.datos.turno.queue.last();
                 let Some(run) = ultimo.filter(|q| !q.from_guest).map(|q| q.run.clone()) else {
                     return false;
@@ -1180,6 +1187,35 @@ impl App {
         }
     }
 
+    /// Sirven con el foco en el compositor o fuera de cualquier campo. T3:
+    /// `thread.steerQueuedMessage` y `thread.stop`.
+    fn atajo_de_turno(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        match ev.key {
+            Key::Enter if ev.mods.ctrl || ev.mods.cmd && ev.mods.shift => {
+                let Some(q) = self.comp.datos.turno.queue.first() else {
+                    return false;
+                };
+                // Aunque el primero no se pueda mandar, la tecla no hace otra cosa.
+                let run = q.run.clone();
+                if !tx.key_repeat() {
+                    self.enviar_ya(&run);
+                }
+                true
+            }
+            Key::Escape if self.comp.menu.is_none() => {
+                let Some(key) = self.clave_activa() else {
+                    return false;
+                };
+                let para = self.comp.boton(&key, self.reloj, false) == Boton::Parar;
+                if para {
+                    self.parar();
+                }
+                para
+            }
+            _ => false,
+        }
+    }
+
     /// Atajos de toda la ventana. T3: `modelPicker.toggle`, `composer.runtimeMode`.
     pub fn atajo_de_compositor(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
         let Some(key) = self.clave_activa() else {
@@ -1187,6 +1223,9 @@ impl App {
         };
         if self.sin_destino() || self.comp.traba(&key) == Some(Traba::SoloLectura) {
             return false;
+        }
+        if self.atajo_de_turno(ev, tx) {
+            return true;
         }
         match &ev.key {
             Key::Command('m') if ev.mods.shift => self.abrir_menu(Menu::Modelo, tx),

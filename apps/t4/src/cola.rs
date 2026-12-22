@@ -15,8 +15,9 @@ const A_LA_VISTA: usize = 3;
 
 fn globo(dice: &str, borde: rune::Color, tinta: rune::Color) -> El {
     el().max_w_frac(0.8)
-        .px(12.0)
-        .py(8.0)
+        // En T3 el borde suma al relleno.
+        .px(13.0)
+        .py(9.0)
         .radius(16.0)
         .border(1.0, borde)
         .border_dash(3.0, 3.0)
@@ -27,6 +28,15 @@ fn globo(dice: &str, borde: rune::Color, tinta: rune::Color) -> El {
                 .wrap_anywhere()
                 .max_lines(8),
         )
+}
+
+fn tecla(dibujo: El, t: &Tema) -> El {
+    row()
+        .size(20.0, 20.0)
+        .radius(4.0)
+        .center()
+        .fill(t.c.foreground.alpha(0.07))
+        .child(dibujo.color(t.c.muted_foreground))
 }
 
 /// Un botón chico de los de abajo de cada mensaje. Sin `accion`, apagado.
@@ -120,6 +130,12 @@ fn fila(s: &App, i_: usize, q: &Queued, total: usize, opera: bool, t: &Tema) -> 
             abajo = abajo.child(
                 chiquito(format!("ya-{quien}"), dice, &i::ENVIAR, true, t)
                     .child(chico("Send now", 500.0).color(c.muted_foreground))
+                    .children((i_ == 0).then(|| {
+                        row()
+                            .gap(4.0)
+                            .child(tecla(chico("⌃", 500.0), t))
+                            .child(tecla(icon(&i::INTRO, 12.0), t))
+                    }))
                     .on_press(move |s: &mut App, _: &mut Tx| s.enviar_ya(&quien)),
             );
         }

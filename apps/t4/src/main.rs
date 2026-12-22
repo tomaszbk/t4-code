@@ -22,6 +22,7 @@ mod hilo;
 mod iconos;
 mod inventada;
 mod medir;
+mod nombre_modelo;
 mod obrero;
 #[cfg(test)]
 mod pruebas;

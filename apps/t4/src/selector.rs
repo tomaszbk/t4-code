@@ -12,9 +12,9 @@ use t3_actions::{OptionValue, Provider, RuntimeMode};
 
 use crate::app::App;
 use crate::compositor::{BUSCAR_MODELO, Menu, es_esfuerzo, ofrecidos};
-use crate::compositor_ver::{flotante, nombre_permisos};
+use crate::compositor_ver::{capa, flotante, marca, nombre_permisos};
 use crate::iconos as i;
-use crate::tema::{Tema, chico, sm, xs};
+use crate::tema::{Tema, chico, letra, sm, xs};
 
 const ALTO: f32 = 346.0;
 
@@ -94,6 +94,23 @@ fn dibujo(p: &Provider) -> &'static rune::Icon {
     i::proveedor(&p.driver).unwrap_or(&i::AGENTE)
 }
 
+/// Las dos letras de un agente ("Codex (hub)" es CH), de `providerInstanceInitials`.
+fn iniciales(nombre: &str) -> String {
+    let palabras: Vec<&str> = nombre
+        .split(|c: char| !c.is_alphanumeric() && c != '\'' && c != '’')
+        .filter(|p| p.chars().any(char::is_alphanumeric))
+        .collect();
+    let letras: String = match palabras[..] {
+        [una] => una.chars().take(2).collect(),
+        _ => palabras
+            .iter()
+            .take(2)
+            .filter_map(|p| p.chars().next())
+            .collect(),
+    };
+    letras.to_uppercase()
+}
+
 fn riel(s: &App, t: &Tema) -> El {
     let c = &t.c;
     let sel = &s.comp.selector;
@@ -101,6 +118,8 @@ fn riel(s: &App, t: &Tema) -> El {
         let elegido = p.instance == sel.agente && sel.buscar.text.trim().is_empty();
         let agente = p.instance.clone();
         let anda = p.installed && p.available;
+        let iguales = s.comp.datos.proveedores.iter();
+        let hermanos = iguales.filter(|(o, _)| o.driver == p.driver).count() > 1;
         let dice = match &p.message {
             Some(m) if !p.is_healthy() => format!("{}: {m}", p.name),
             _ if !anda => format!("{} is not available", p.name),
@@ -120,9 +139,30 @@ fn riel(s: &App, t: &Tema) -> El {
             .on_press(move |s: &mut App, tx: &mut Tx| s.mirar_agente(&agente, tx))
             .child(
                 icon(dibujo(p), 20.0)
-                    .color(c.foreground)
+                    .color(marca(&p.driver, t))
                     .opacity(if anda { 1.0 } else { 0.4 }),
-            );
+            )
+            .children(hermanos.then(|| {
+                // Las iniciales distinguen dos agentes con el mismo dibujo.
+                el().h(13.0)
+                    .px(3.0)
+                    .radius(4.0)
+                    .center()
+                    .fill(c.background)
+                    .child(
+                        el().h(13.0)
+                            .px(3.0)
+                            .radius(4.0)
+                            .center()
+                            .fill(c.foreground.alpha(0.2))
+                            .child(
+                                text(iniciales(&p.name))
+                                    .font(letra(10.0, 13.0, 700.0))
+                                    .color(c.foreground),
+                            ),
+                    )
+                    .pin(None, Some(2.0), Some(2.0), None)
+            }));
         match elegido {
             true => b.child(el().w(3.0).h(20.0).radius(1.5).fill(c.primary).pin(
                 None,
@@ -139,7 +179,8 @@ fn riel(s: &App, t: &Tema) -> El {
         .px(4.0)
         .py(4.0)
         .gap(4.0)
-        .fill(c.muted.alpha(0.3))
+        .fill(capa(c.muted, 0.3))
+        .border_sides([0.0, 1.0, 0.0, 0.0], capa(c.border, 0.7))
         .scroll(ScrollSpec::default())
         .children(botones)
 }
@@ -171,7 +212,7 @@ fn fila(s: &App, n: usize, f: &Fila<'_>, t: &Tema) -> El {
             s.comp.selector.cursor = n;
             s.elegir_modelo(&agente, &modelo)
         })
-        .child(icon(dibujo(f.agente), 16.0).color(c.foreground))
+        .child(icon(dibujo(f.agente), 16.0).color(marca(&f.agente.driver, t)))
         .child(
             text(f.modelo.name.clone())
                 .font(sm(400.0))
@@ -209,9 +250,9 @@ fn lista(s: &App, t: &Tema) -> El {
         )
     });
     let mas = (viejos > 0).then(|| {
-        let (dice, dibujo) = match sel.viejos {
-            true => ("Show less", &i::ARRIBA),
-            false => ("Show more", &i::ABAJO),
+        let dice = match sel.viejos {
+            true => "Show less",
+            false => "Show more",
         };
         row()
             .key("modelos-viejos")
@@ -228,7 +269,6 @@ fn lista(s: &App, t: &Tema) -> El {
             .hover_fill(c.foreground.alpha(0.09))
             .preserve_focus_on_press(true)
             .on_press(|s: &mut App, _: &mut Tx| s.comp.selector.viejos ^= true)
-            .child(icon(dibujo, 16.0).color(c.muted_foreground))
             .child(text(dice).font(sm(400.0)).color(c.muted_foreground))
     });
     col()
@@ -238,9 +278,10 @@ fn lista(s: &App, t: &Tema) -> El {
         .h_full()
         .child(
             row()
-                .w_full()
                 .h(42.0)
-                .px(12.0)
+                .mx(12.0)
+                .px(2.0)
+                .border_sides([0.0, 0.0, 1.0, 0.0], c.primary)
                 .gap(8.0)
                 .center_y()
                 .child(icon(&i::BUSCAR, 16.0).color(c.muted_foreground))
@@ -270,8 +311,10 @@ fn lista(s: &App, t: &Tema) -> El {
                 .grow(1.0)
                 .shrink()
                 .min_h(0.0)
-                .px(8.0)
+                .px(12.0)
+                .pt(11.0)
                 .pb(8.0)
+                .gap(2.0)
                 .scroll(ScrollSpec::default())
                 .children(filas.iter().enumerate().map(|(n, f)| fila(s, n, f, t)))
                 .children(aviso)
@@ -391,10 +434,10 @@ fn columna(s: &App, t: &Tema) -> El {
     });
     let cabeza = row()
         .w_full()
-        .h(33.0)
+        .h(38.0)
         .gap(8.0)
         .center_y()
-        .border_sides([0.0, 0.0, 1.0, 0.0], c.border.alpha(0.7))
+        .border_sides([0.0, 0.0, 1.0, 0.0], capa(c.border, 0.7))
         .child(
             text(esfuerzo.map_or("Effort", |e| &e.label).to_owned())
                 .font(sm(400.0))
@@ -418,7 +461,7 @@ fn columna(s: &App, t: &Tema) -> El {
         .min_h(0.0)
         .gap(2.0)
         .px(8.0)
-        .pt(10.0)
+        .pt(12.0)
         .pb(6.0)
         .scroll(ScrollSpec::default());
     cuerpo = match esfuerzo {
@@ -437,7 +480,7 @@ fn columna(s: &App, t: &Tema) -> El {
         ),
     };
     for o in otras {
-        cuerpo = cuerpo.child(el().w_full().h(1.0).my(4.0).fill(c.border.alpha(0.7)));
+        cuerpo = cuerpo.child(el().w_full().h(1.0).my(4.0).fill(capa(c.border, 0.7)));
         cuerpo = match o.kind {
             OptionKind::Toggle { current } => {
                 cuerpo.child(interruptor(o, current == Some(true), t))
@@ -456,8 +499,8 @@ fn columna(s: &App, t: &Tema) -> El {
     col()
         .w(192.0)
         .h_full()
-        .border_sides([0.0, 0.0, 0.0, 1.0], c.border.alpha(0.7))
-        .child(el().w_full().px(12.0).pt(9.0).child(cabeza))
+        .border_sides([0.0, 0.0, 0.0, 1.0], capa(c.border, 0.7))
+        .child(el().w_full().px(12.0).pt(4.0).child(cabeza))
         .child(cuerpo)
 }
 
@@ -482,7 +525,7 @@ fn tramo(clave: String, dice: String, elegido: bool, t: &Tema) -> El {
         .cursor(Cursor::Pointer)
         .preserve_focus_on_press(true);
     let b = if elegido {
-        b.fill(c.input.alpha(0.72))
+        b.fill(capa(c.input, 0.72))
     } else {
         b
     };
@@ -490,7 +533,7 @@ fn tramo(clave: String, dice: String, elegido: bool, t: &Tema) -> El {
 }
 
 fn tramos(t: &Tema) -> El {
-    row().px(2.0).py(2.0).radius(8.0).fill(t.c.input.alpha(0.4))
+    row().px(2.0).py(2.0).radius(8.0).fill(capa(t.c.input, 0.4))
 }
 
 fn velocidad(o: &ModelOption, t: &Tema) -> El {
@@ -542,8 +585,8 @@ fn pie(s: &App, t: &Tema) -> El {
         .py(8.0)
         .gap(8.0)
         .center_y()
-        .fill(c.muted.alpha(0.4))
-        .border_sides([1.0, 0.0, 0.0, 0.0], c.border.alpha(0.7))
+        .fill(capa(c.muted, 0.4))
+        .border_sides([1.0, 0.0, 0.0, 0.0], capa(c.border, 0.7))
         .children(rapido.map(|o| velocidad(o, t)))
         .children(ultra)
         .child(rune::spacer())

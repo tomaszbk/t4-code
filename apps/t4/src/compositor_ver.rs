@@ -21,6 +21,20 @@ const ALTO_MAXIMO: f32 = 208.0;
 const ALTO_MINIMO: f32 = 54.0;
 
 /// Un control al pie: `ComposerControl` de tamaño `sm`.
+/// Un color con menos opacidad de la que ya tiene: `border/70` en T3. `alpha` la reemplaza.
+pub fn capa(c: Color, cuanto: f32) -> Color {
+    c.alpha(c.a * cuanto)
+}
+
+/// El color del dibujo de cada agente (`providerTextColor`).
+pub fn marca(driver: &str, t: &Tema) -> Color {
+    match driver {
+        "claudeAgent" => t.claude,
+        "antigravity" => Color::srgba_u8(0x5b, 0x87, 0xbf, 255),
+        _ => t.c.foreground.alpha(0.8),
+    }
+}
+
 fn control(clave: &'static str, dice: impl Into<String>, t: &Tema) -> El {
     let dice = dice.into();
     row()
@@ -111,13 +125,17 @@ fn boton_modelo(s: &App, t: &Tema) -> El {
         .proveedor
         .as_ref()
         .map(|p| i::proveedor(&p.driver).unwrap_or(&i::AGENTE));
+    let tinta = d
+        .proveedor
+        .as_ref()
+        .map_or(c.foreground, |p| marca(&p.driver, t));
     control("elegir-modelo", format!("Model: {nombre}"), t)
         .has_popup(HasPopup::Dialog)
         .expanded(s.comp.menu == Some(Menu::Modelo))
         .shrink()
         .min_w(0.0)
         .on_press(|s: &mut App, tx: &mut Tx| s.abrir_menu(Menu::Modelo, tx))
-        .children(dibujo.map(|d| icon(d, 16.0).color(c.foreground.alpha(0.8))))
+        .children(dibujo.map(|d| icon(d, 16.0).color(tinta)))
         .child(rotulo(nombre, t).max_w(224.0).shrink().min_w(0.0))
         .children(palabras.into_iter().map(|p| {
             text(p)
@@ -509,7 +527,7 @@ fn menu_permisos(s: &App, ancla: &'static str, t: &Tema) -> El {
                 false => c.muted_foreground,
             }));
         let b = if elegido {
-            b.fill(c.input.alpha(0.72))
+            b.fill(capa(c.input, 0.72))
         } else {
             b
         };
@@ -538,7 +556,7 @@ fn menu_permisos(s: &App, ancla: &'static str, t: &Tema) -> El {
                 .px(2.0)
                 .py(2.0)
                 .radius(8.0)
-                .fill(c.input.alpha(0.4))
+                .fill(capa(c.input, 0.4))
                 .children(botones),
         )
         .child(
