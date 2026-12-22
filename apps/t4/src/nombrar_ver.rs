@@ -191,7 +191,7 @@ fn renglon(n: usize, o: &Opcion, tipo: Kind, elegida: bool, t: &Tema) -> El {
     }
 }
 
-/// El cajón con las opciones, que asoma de atrás de la caja.
+/// El cajón con las opciones, que asoma de atrás de la caja. Flota: el hilo no se mueve.
 pub fn cajon(s: &App, t: &Tema) -> Option<El> {
     let c = &t.c;
     let n = &s.comp.nombra;
@@ -218,16 +218,17 @@ pub fn cajon(s: &App, t: &Tema) -> Option<El> {
             .role("listbox")
             .label(titulo)
             .w_full()
-            .h((n.opciones.len() as f32 * 28.0 + 16.0).min(288.0))
+            .h((n.opciones.len() as f32 * 28.0 + 16.0)
+                .min(288.0)
+                .min(s.alto.get() * 0.45))
             .padding(8.0)
             .scroll(ScrollSpec::default())
             .children(filas.map(|(n, o)| renglon(n, o, tipo, n == cual, t)))
     };
     Some(
-        el().key("menciones").w_full().px(22.0).child(
+        el().key("menciones").w_full().h(0.0).child(
             col()
-                .w_full()
-                .mb(-SOLAPE)
+                .pin(Some(22.0), None, Some(22.0), Some(-SOLAPE))
                 .pb(SOLAPE)
                 .radius(16.0)
                 .clip_rounded(16.0)

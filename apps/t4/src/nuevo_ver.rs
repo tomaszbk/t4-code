@@ -470,20 +470,31 @@ pub fn borrador(s: &App, n: &Nuevo, ancho: f32) -> El {
     if empezando {
         return hoja.child(spacer()).children(pie);
     }
-    hoja.child(spacer())
-        .child(el().w_full().px(20.0).child(pregunta(n, t)))
-        .child(el().h(16.0))
-        .children(pie)
-        .child(
-            row().w_full().justify_center().px(20.0).child(
-                el().w_full()
-                    .max_w(ancho)
-                    // El pie del compositor trae su propio margen.
-                    .mt(-16.0)
-                    .child(abajo(s, n, t)),
-            ),
-        )
-        .child(spacer())
+    // La caja arranca 80 puntos arriba del medio, y el título va encima sin correrla. En una ventana
+    // baja, cerca del pie (`ChatView.tsx`).
+    let (alto, util) = (s.alto.get(), s.alto.get() - 52.0);
+    let arriba = match alto <= 544.0 {
+        true => util - 192.0,
+        false => util / 2.0 - 80.0,
+    };
+    // El pie del compositor trae su propio margen, arriba y abajo.
+    hoja.child(
+        col()
+            .w_full()
+            .h((arriba - 4.0).max(0.0))
+            .px(20.0)
+            .pb(12.0)
+            .justify_end()
+            .child(pregunta(n, t)),
+    )
+    .children(pie)
+    .child(
+        row()
+            .w_full()
+            .justify_center()
+            .px(20.0)
+            .child(el().w_full().max_w(ancho).mt(-16.0).child(abajo(s, n, t))),
+    )
 }
 
 /// Dónde trabaja el hilo nuevo.
