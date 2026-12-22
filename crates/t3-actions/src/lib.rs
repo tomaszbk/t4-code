@@ -11,6 +11,7 @@ pub mod attachments;
 pub mod config;
 pub mod devices;
 mod failure;
+mod favorites;
 mod feed;
 mod list;
 pub mod mentions;

@@ -181,6 +181,8 @@ pub struct Equipo {
     puede: Option<bool>,
     preguntado: bool,
     vedados: HashMap<(String, String), Vec<(RuntimeMode, String)>>,
+    /// Las estrellas que se tocaron y el servidor todavía no mostró: `(agente, modelo)`.
+    estrellas: HashMap<(String, String), bool>,
 }
 
 impl Equipo {
@@ -215,6 +217,15 @@ pub struct Datos {
     pub vedados: Vec<(RuntimeMode, String)>,
     /// Los proveedores del selector y los modelos de cada uno.
     pub proveedores: Vec<(Arc<Provider>, Vec<Model>)>,
+    /// `(agente, modelo)`.
+    pub favoritos: HashSet<(String, String)>,
+}
+
+impl Datos {
+    pub fn es_favorito(&self, agente: &str, modelo: &str) -> bool {
+        let mut todos = self.favoritos.iter();
+        todos.any(|(a, m)| a == agente && m == modelo)
+    }
 }
 
 /// Qué cambió desde la última vez que se calcularon los datos.
@@ -247,7 +258,11 @@ pub struct Selector {
     pub agente: String,
     pub viejos: bool,
     pub cursor: usize,
+    pub falla: Option<String>,
 }
+
+/// La pestaña de los favoritos, en el lugar de un agente.
+pub const FAVORITOS: &str = "favorites";
 
 /// Por qué no se puede mandar ahora.
 #[derive(Clone, Debug, PartialEq)]
@@ -503,6 +518,7 @@ impl Compositor {
                 puede: None,
                 preguntado: false,
                 vedados: HashMap::new(),
+                estrellas: HashMap::new(),
             },
         );
     }
@@ -732,9 +748,15 @@ impl Compositor {
         }
         self.preguntar();
         self.insistir(ahora);
-        let config = abierto
-            .and_then(|a| self.equipos.get(&a.key.environment))
-            .and_then(Equipo::config);
+        let equipo = abierto.and_then(|a| self.equipos.get_mut(&a.key.environment));
+        let config = equipo.and_then(|e| {
+            let config = e.config()?;
+            if !e.estrellas.is_empty() {
+                let ya: HashSet<_> = config.favorites().into_iter().collect();
+                e.estrellas.retain(|cual, si| ya.contains(cual) != *si);
+            }
+            Some(config)
+        });
         let p = abierto.and_then(|a| a.proyeccion.as_ref());
         let firma = Firma {
             key: abierto.map(|a| a.key.clone()),
@@ -895,6 +917,14 @@ impl Compositor {
                     (p, modelos)
                 })
                 .collect();
+            d.favoritos = c.favorites().into_iter().collect();
+            let tocadas = self.equipos.get(&key.environment).map(|e| &e.estrellas);
+            for (cual, si) in tocadas.into_iter().flatten() {
+                match si {
+                    true => _ = d.favoritos.insert(cual.clone()),
+                    false => _ = d.favoritos.remove(cual),
+                }
+            }
             d.de_fabrica = Some(c.default_runtime_mode(proyecto));
             if let Some(s) = &elegido {
                 // El del selector trae lo que el proyecto prende o apaga.
@@ -989,6 +1019,16 @@ impl Compositor {
                 if let Some(e) = self.equipos.get_mut(&entorno) {
                     e.puede = como.ok();
                     e.preguntado = e.puede.is_some();
+                }
+            }
+            Vuelta::Favorito {
+                entorno,
+                cual,
+                como,
+            } => {
+                if let (Some(e), Err(por)) = (self.equipos.get_mut(&entorno), como) {
+                    e.estrellas.remove(&cual);
+                    self.selector.falla = Some(format!("Favorites not saved: {por}"));
                 }
             }
             Vuelta::Vedados {
@@ -1333,6 +1373,32 @@ impl App {
         self.aplicar_modelo(Selection::pick(ahora.as_ref(), agente, modelo));
     }
 
+    /// Pone o saca un modelo de los favoritos del servidor.
+    pub fn alternar_favorito(&mut self, agente: &str, modelo: &str) {
+        let Some(key) = self.clave_activa() else {
+            return;
+        };
+        let quiere = !self.comp.datos.es_favorito(agente, modelo);
+        self.comp.selector.falla = self.comp.traba(&key).and_then(|por| match por {
+            Traba::Agente(_) => None,
+            por => Some(por.dice().to_owned()),
+        });
+        let Some(e) = self.comp.equipos.get_mut(&key.environment) else {
+            return;
+        };
+        let Some(config) = e.config().filter(|_| self.comp.selector.falla.is_none()) else {
+            return;
+        };
+        let cual = (agente.to_owned(), modelo.to_owned());
+        e.estrellas.insert(cual.clone(), quiere);
+        e.obrero.encolar(Tarea::Favorito {
+            entorno: key.environment.clone(),
+            cual,
+            cambios: config.favorite_changes(agente, modelo, quiere),
+        });
+        self.comp.version += 1;
+    }
+
     pub fn elegir_opcion(&mut self, id: &str, valor: OptionValue) {
         if let Some(s) = self.comp.datos.eleccion.clone() {
             self.aplicar_modelo(s.with(id, valor));
@@ -1399,14 +1465,23 @@ impl App {
             return;
         }
         if matches!(m, Menu::Modelo) {
-            self.comp.selector = Selector::default();
-            self.comp.selector.agente = self
-                .comp
-                .datos
-                .eleccion
-                .as_ref()
-                .map(|s| s.instance.clone())
-                .unwrap_or_default();
+            let d = &self.comp.datos;
+            // Con favoritos se empieza por ellos, salvo que el agente en uso no ande.
+            let anda = d.proveedor.as_ref().is_none_or(|p| p.is_healthy());
+            let con = |(p, m): &(Arc<Provider>, Vec<Model>)| {
+                m.iter().any(|m| d.es_favorito(&p.instance, &m.slug))
+            };
+            let agente = match anda && d.proveedores.iter().any(con) {
+                true => FAVORITOS.to_owned(),
+                false => d
+                    .eleccion
+                    .as_ref()
+                    .map_or(String::new(), |s| s.instance.clone()),
+            };
+            self.comp.selector = Selector {
+                agente,
+                ..Selector::default()
+            };
             tx.focus_when_shown(BUSCAR_MODELO, false);
         }
         self.comp.menu = Some(m);
@@ -1700,6 +1775,7 @@ impl Compositor {
                 puede: None,
                 preguntado: true,
                 vedados: HashMap::new(),
+                estrellas: HashMap::new(),
             },
         );
     }

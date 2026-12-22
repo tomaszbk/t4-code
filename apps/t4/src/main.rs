@@ -64,6 +64,8 @@ mod proxy;
 #[cfg(test)]
 mod pruebas;
 #[cfg(test)]
+mod pruebas_acciones;
+#[cfg(test)]
 mod pruebas_adjuntos;
 #[cfg(test)]
 mod pruebas_compositor;

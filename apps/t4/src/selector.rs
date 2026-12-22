@@ -4,14 +4,14 @@
 use std::sync::Arc;
 
 use rune::{
-    Color, Cursor, El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, el, icon, row, text,
+    Color, Cursor, El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, el, icon, row, spacer, text,
     text_input,
 };
 use t3_actions::config::{Model, ModelOption, OptionKind};
 use t3_actions::{OptionValue, Provider, RuntimeMode};
 
 use crate::app::App;
-use crate::compositor::{BUSCAR_MODELO, Menu, es_esfuerzo, ofrecidos};
+use crate::compositor::{BUSCAR_MODELO, FAVORITOS, Menu, es_esfuerzo, ofrecidos};
 use crate::compositor_ver::{capa, flotante, marca, nombre_permisos};
 use crate::iconos as i;
 use crate::tema::{Tema, chico, letra, sm, xs};
@@ -48,10 +48,17 @@ fn filas(s: &App) -> (Vec<Fila<'_>>, usize) {
         });
         return (encontrados.take(200).collect(), 0);
     }
+    let d = &s.comp.datos;
+    let favorito = |f: &Fila<'_>| d.es_favorito(&f.agente.instance, &f.modelo.slug);
+    if sel.agente == FAVORITOS {
+        return (todos.filter(favorito).collect(), 0);
+    }
     let del_agente = todos.filter(|f| f.agente.instance == sel.agente);
     let elegido = s.comp.datos.eleccion.as_ref();
-    let (viejos, mut nuevos): (Vec<_>, Vec<_>) = del_agente
-        .partition(|f| f.modelo.is_legacy && elegido.is_none_or(|e| e.model != f.modelo.slug));
+    let (viejos, mut nuevos): (Vec<_>, Vec<_>) = del_agente.partition(|f| {
+        f.modelo.is_legacy && !favorito(f) && elegido.is_none_or(|e| e.model != f.modelo.slug)
+    });
+    nuevos.sort_by_key(|f| !favorito(f));
     let cuantos = viejos.len();
     if sel.viejos {
         nuevos.extend(viejos);
@@ -111,9 +118,34 @@ fn iniciales(nombre: &str) -> String {
     letras.to_uppercase()
 }
 
+/// La rayita del elegido en el riel.
+fn marca_de_riel(t: &Tema) -> El {
+    el().w(3.0)
+        .h(20.0)
+        .radius(1.5)
+        .fill(t.c.primary)
+        .pin(None, Some(8.0), Some(0.0), None)
+}
+
 fn riel(s: &App, t: &Tema) -> El {
     let c = &t.c;
     let sel = &s.comp.selector;
+    let mira = sel.agente == FAVORITOS && sel.buscar.text.trim().is_empty();
+    let favoritos = el()
+        .key("agente-favorites")
+        .role("button")
+        .label("Favorites")
+        .help("Favorites")
+        .checked(mira)
+        .w(36.0)
+        .h(36.0)
+        .radius(8.0)
+        .center()
+        .cursor(Cursor::Pointer)
+        .hover_fill(c.foreground.alpha(0.09))
+        .on_press(|s: &mut App, tx: &mut Tx| s.mirar_agente(FAVORITOS, tx))
+        .child(icon(&i::ESTRELLA_LLENA, 20.0).color(c.foreground))
+        .children(mira.then(|| marca_de_riel(t)));
     let botones = s.comp.datos.proveedores.iter().map(|(p, _)| {
         let elegido = p.instance == sel.agente && sel.buscar.text.trim().is_empty();
         let agente = p.instance.clone();
@@ -161,12 +193,7 @@ fn riel(s: &App, t: &Tema) -> El {
                     .pin(None, None, Some(3.0), Some(2.0))
             }));
         match elegido {
-            true => b.child(el().w(3.0).h(20.0).radius(1.5).fill(c.primary).pin(
-                None,
-                Some(8.0),
-                Some(0.0),
-                None,
-            )),
+            true => b.child(marca_de_riel(t)),
             false => b,
         }
     });
@@ -179,7 +206,42 @@ fn riel(s: &App, t: &Tema) -> El {
         .fill(capa(c.muted, 0.3))
         .border_sides([0.0, 1.0, 0.0, 0.0], capa(c.border, 0.7))
         .scroll(ScrollSpec::default())
+        .child(favoritos)
+        .child(el().w_full().h(1.0).fill(capa(c.border, 0.7)))
         .children(botones)
+}
+
+/// La estrella de un modelo. La de uno que no es favorito se ve solo en la fila marcada, y en la
+/// pestaña de los favoritos también: ahí todos lo son.
+fn estrella(s: &App, n: usize, f: &Fila<'_>, t: &Tema) -> El {
+    let c = &t.c;
+    let sel = &s.comp.selector;
+    let si = s.comp.datos.es_favorito(&f.agente.instance, &f.modelo.slug);
+    let entre_ellos = sel.agente == FAVORITOS && sel.buscar.text.trim().is_empty();
+    let dice = match si {
+        true => "Remove from favorites",
+        false => "Add to favorites",
+    };
+    let (agente, modelo) = (f.agente.instance.clone(), f.modelo.slug.clone());
+    let b = el()
+        .key(format!("estrella-{agente}-{modelo}"))
+        .role("button")
+        .label(dice)
+        .help(dice)
+        .checked(si)
+        .w(24.0)
+        .h(24.0)
+        .radius(6.0)
+        .center()
+        .cursor(Cursor::Pointer)
+        .hover_fill(c.foreground.alpha(0.09))
+        .preserve_focus_on_press(true)
+        .on_press(move |s: &mut App, _: &mut Tx| s.alternar_favorito(&agente, &modelo));
+    let a_la_vista = n == sel.cursor || si && !entre_ellos;
+    b.children(a_la_vista.then(|| match si {
+        true => icon(&i::ESTRELLA_LLENA, 12.0).color(c.warning),
+        false => icon(&i::ESTRELLA, 12.0).color(c.muted_foreground),
+    }))
 }
 
 fn fila(s: &App, n: usize, f: &Fila<'_>, t: &Tema) -> El {
@@ -205,6 +267,11 @@ fn fila(s: &App, n: usize, f: &Fila<'_>, t: &Tema) -> El {
         .cursor(Cursor::Pointer)
         .hover_fill(c.foreground.alpha(0.09))
         .preserve_focus_on_press(true)
+        .on_hover_change(move |s: &mut App, si: bool, _: &mut Tx| {
+            if si {
+                s.comp.selector.cursor = n;
+            }
+        })
         .on_press(move |s: &mut App, _: &mut Tx| {
             s.comp.selector.cursor = n;
             s.elegir_modelo(&agente, &modelo)
@@ -225,7 +292,9 @@ fn fila(s: &App, n: usize, f: &Fila<'_>, t: &Tema) -> El {
                 .truncate()
                 .shrink()
                 .min_w(0.0)
-        }));
+        }))
+        .child(spacer())
+        .child(estrella(s, n, f, t));
     match n == s.comp.selector.cursor {
         true => b.fill(c.foreground.alpha(0.06)),
         false => b,
@@ -240,6 +309,9 @@ fn lista(s: &App, t: &Tema) -> El {
         el().w_full().pt(40.0).center().child(
             text(match s.comp.datos.proveedores.is_empty() {
                 true => "Waiting for the server's models",
+                false if sel.agente == FAVORITOS && sel.buscar.text.trim().is_empty() => {
+                    "No favorites yet"
+                }
                 false => "No models found",
             })
             .font(sm(400.0))
@@ -314,6 +386,15 @@ fn lista(s: &App, t: &Tema) -> El {
                 .gap(2.0)
                 .scroll(ScrollSpec::default())
                 .children(filas.iter().enumerate().map(|(n, f)| fila(s, n, f, t)))
+                .children(sel.falla.as_ref().map(|f| {
+                    chico(f.clone(), 400.0)
+                        .key("modelos-falla")
+                        .role("alert")
+                        .color(c.error_foreground)
+                        .wrap()
+                        .w_full()
+                        .px(8.0)
+                }))
                 .children(aviso)
                 .children(mas),
         )

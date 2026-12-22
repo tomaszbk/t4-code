@@ -97,6 +97,13 @@ pub enum Tarea {
         nombre: String,
         valor: SecretString,
     },
+    /// Poner o sacar un modelo de los favoritos.
+    Favorito {
+        entorno: Arc<str>,
+        /// El agente y el modelo.
+        cual: (String, String),
+        cambios: Value,
+    },
     /// Si la sesión puede escribir.
     Permiso(Arc<str>),
     /// Qué permisos veda la configuración del agente en una carpeta.
@@ -178,6 +185,11 @@ pub enum Vuelta {
         key: ThreadKey,
         nombre: String,
         como: Result<String, Failure>,
+    },
+    Favorito {
+        entorno: Arc<str>,
+        cual: (String, String),
+        como: Result<(), Failure>,
     },
     Permiso(Arc<str>, Result<bool, Failure>),
     Vedados {
@@ -315,6 +327,15 @@ impl Puesto {
                 como: valor.expose_secret(|v| s.store_pasted_secret(&key.thread, v)),
                 key,
                 nombre,
+            },
+            Tarea::Favorito {
+                entorno,
+                cual,
+                cambios,
+            } => Vuelta::Favorito {
+                como: s.set_favorites(&cambios),
+                entorno,
+                cual,
             },
             Tarea::Permiso(entorno) => Vuelta::Permiso(entorno, s.can_operate()),
             Tarea::Vedados {
