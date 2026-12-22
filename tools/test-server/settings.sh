@@ -1,0 +1,15 @@
+#!/bin/sh
+# Escribe los agentes de prueba (los de T3 y el del guion) en el servidor de prueba. Correrlo antes de `serve`.
+root=$(cd "$(dirname "$0")/../.." && pwd)
+base="${T4_TEST_BASE:-$root/.local/t3-home}"
+node="${T4_NODE:-$HOME/.local/opt/node-v26.14.0/bin/node}"
+t3="${T4_T3CODE:-$HOME/.t3/projects/t4/.local/t3code}/apps/server/scripts/dev-replay-agent.ts"
+mkdir -p "$base/userdata"
+agent() { # id, nombre, argumentos
+  printf '"%s":{"displayName":"%s","driver":"acpRegistry","environment":[],"config":{"source":"local","commandPath":"%s","commandArgs":[%s]}}' "$1" "$2" "$node" "$3"
+}
+printf '{"providerInstances":{%s,%s,%s}}\n' \
+  "$(agent devReplay 'Replay (dev)' "\"$t3\"")" \
+  "$(agent devReplay2 'Replay v2 (dev)' "\"$t3\",\"--acp-v2\"")" \
+  "$(agent guion 'Guion' "\"$root/tools/test-server/script-agent.mjs\"")" \
+  > "$base/userdata/settings.json"

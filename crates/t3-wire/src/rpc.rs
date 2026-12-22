@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
@@ -42,6 +42,30 @@ enum Command {
 struct Shared {
     commands: chan::UnboundedSender<Command>,
     next: AtomicU64,
+    ended: Arc<Ended>,
+}
+
+/// Se marca cuando el hilo del socket terminó.
+#[derive(Default)]
+struct Ended {
+    done: Mutex<bool>,
+    changed: Condvar,
+}
+
+impl Ended {
+    fn lock(&self) -> MutexGuard<'_, bool> {
+        self.done.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Marca el final aunque el hilo entre en pánico.
+struct EndOnDrop(Arc<Ended>);
+
+impl Drop for EndOnDrop {
+    fn drop(&mut self) {
+        *self.0.lock() = true;
+        self.0.changed.notify_all();
+    }
 }
 
 impl Drop for Shared {
@@ -85,6 +109,28 @@ impl Subscription {
     }
 }
 
+/// Corta una suscripción desde otro hilo: quien esté esperando en `next` recibe `None`.
+#[derive(Clone)]
+pub struct Canceller {
+    id: u64,
+    commands: chan::UnboundedSender<Command>,
+}
+
+impl Canceller {
+    pub fn cancel(&self) {
+        let _ = self.commands.send(Command::Interrupt(self.id));
+    }
+}
+
+impl Subscription {
+    pub fn canceller(&self) -> Canceller {
+        Canceller {
+            id: self.id,
+            commands: self.commands.clone(),
+        }
+    }
+}
+
 impl Drop for Subscription {
     fn drop(&mut self) {
         let _ = self.commands.send(Command::Interrupt(self.id));
@@ -97,9 +143,12 @@ impl Client {
         let url = session.socket_url()?;
         let (commands, receiver) = chan::unbounded_channel();
         let (ready, opened) = mpsc::channel();
+        let ended = Arc::new(Ended::default());
+        let end = EndOnDrop(ended.clone());
         std::thread::Builder::new()
             .name("t3-socket".into())
             .spawn(move || {
+                let _end = end;
                 let runtime = match tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
@@ -117,6 +166,7 @@ impl Client {
         Ok(Client(Arc::new(Shared {
             commands,
             next: AtomicU64::new(1),
+            ended,
         })))
     }
 
@@ -176,6 +226,19 @@ impl Client {
 
     pub fn is_closed(&self) -> bool {
         self.0.commands.is_closed()
+    }
+
+    /// Bloquea hasta que el socket se cierre, por lo que sea.
+    pub fn wait_closed(&self) {
+        let mut done = self.0.ended.lock();
+        while !*done {
+            done = self
+                .0
+                .ended
+                .changed
+                .wait(done)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
     }
 }
 
