@@ -25,6 +25,8 @@ mod barra_acciones_ver;
 mod barra_acciones_visita;
 mod borradores;
 mod borrar;
+mod buscar;
+mod buscar_ver;
 mod chat;
 mod cola;
 mod color;
@@ -76,6 +78,8 @@ mod pruebas;
 mod pruebas_acciones;
 #[cfg(test)]
 mod pruebas_adjuntos;
+#[cfg(test)]
+mod pruebas_buscar;
 #[cfg(test)]
 mod pruebas_compositor;
 #[cfg(test)]

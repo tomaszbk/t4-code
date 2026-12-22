@@ -9,6 +9,17 @@ pub fn preparar() {
     opencode_ui::readability::set_default_table_look(TableLook::Hairline);
 }
 
+/// Con todo lo que dijo cada turno a la vista.
+pub fn desplegado() -> Detail {
+    let mut d = detalle();
+    let suelto = Activity {
+        placement: Placement::Separate,
+        expanded: false,
+    };
+    d.set(Category::Commentary, suelto);
+    d
+}
+
 /// Al terminar un turno, lo que dijo en el medio se pliega con el trabajo.
 pub fn detalle() -> Detail {
     let mut d = Detail::default();

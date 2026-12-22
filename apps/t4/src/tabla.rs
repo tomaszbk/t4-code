@@ -25,6 +25,17 @@ pub fn bloque(tabla: &str) -> String {
     format!("{salto}{ABRE}\n{tabla}{salto}~~~~~~~~\n")
 }
 
+/// Dónde están esos bloques en un texto que ya los tiene.
+pub fn bloques(texto: &str) -> Vec<std::ops::Range<usize>> {
+    let abren = texto.match_indices(ABRE).map(|(i, _)| i);
+    abren
+        .map(|i| {
+            let fin = texto[i + ABRE.len()..].find("\n~~~~~~~~\n");
+            i..fin.map_or(texto.len(), |n| i + ABRE.len() + n)
+        })
+        .collect()
+}
+
 /// La tabla que se está por copiar.
 #[derive(Clone)]
 pub struct Tabla {

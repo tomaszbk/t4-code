@@ -13,6 +13,7 @@ pub mod devices;
 mod failure;
 mod favorites;
 mod feed;
+pub mod find;
 pub mod folder;
 pub mod fork;
 pub mod link;

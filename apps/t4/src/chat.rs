@@ -1,7 +1,9 @@
 //! La mitad derecha: encabezado, hilo y compositor, como `apps/web/src/components/chat/` de T3.
 
+use std::ops::Range;
+
 use opencode_kit::model::{ModelRef, ToolStatus, Transcript};
-use rune::{Cursor, El, PointerPress, Tx, col, el, icon, row, spacer, text};
+use rune::{Cursor, El, PointerPress, TextHighlight, Tx, col, el, icon, row, spacer, text};
 use rune_knobs::Knobs;
 use session_view::detail::Detail;
 use session_view::palette::Pal;
@@ -96,8 +98,31 @@ impl TimelineHost for App {
     fn reply_actions_version(&self, session: &str, id: &str) -> u64 {
         self.version_de_respuesta(session, id)
     }
+    /// Buscando se ve también lo que un turno dijo en el medio, que si no queda plegado.
     fn timeline_detail(&self) -> Detail {
-        self.detalle
+        match self.busca_en_el_hilo() {
+            true => crate::mensajes::desplegado(),
+            false => self.detalle,
+        }
+    }
+    fn fold_user_messages(&self) -> bool {
+        !self.busca_en_el_hilo()
+    }
+    fn find_row_version(&self, fila: &str) -> u64 {
+        self.version_de_busqueda(fila)
+    }
+    fn find_text_highlights(&self, _: &Pal, fila: &str) -> Vec<TextHighlight> {
+        self.marcas_lisas(fila)
+    }
+    fn find_markdown_highlights(
+        &self,
+        _: &Pal,
+        fila: &str,
+    ) -> Vec<(&[Range<usize>], rune_kit::Highlight)> {
+        self.marcas_con_formato(fila)
+    }
+    fn find_row_hits(&self, fila: &str) -> session_view::genui::Hits<'_> {
+        self.lugares_de_busqueda(fila)
     }
     /// Hace que los archivos de `execute` se dibujen como filas, que es como llegan los cambios de
     /// T3 sin su diff.
@@ -593,7 +618,8 @@ pub fn ver(s: &App, luces: f32) -> El {
         )
         .children(abajo)
         .children(crate::compositor_ver::ver(s, ancho));
-    marco.child(hoja).children(ficha)
+    let buscar = crate::buscar_ver::barrita(s, t);
+    marco.child(hoja).children(ficha).children(buscar)
 }
 
 /// Lo que va debajo del encabezado, dejando a la derecha el lugar del panel de detalles.

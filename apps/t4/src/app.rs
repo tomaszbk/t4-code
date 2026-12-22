@@ -18,6 +18,7 @@ use crate::almacen::{Almacen, Interfaz};
 use crate::avisos::Avisos;
 use crate::barra::{self, ANCHOS, Barra, Fila};
 use crate::barra_acciones::{self, Acciones};
+use crate::buscar::Buscar;
 use crate::compositor::{self, Compositor};
 use crate::detalles::Detalles;
 use crate::devices::{self, Devices};
@@ -63,6 +64,8 @@ pub struct App {
     pub detalles: Detalles,
     /// A qué proyectos se limita la lista.
     pub filtro: Filtro,
+    /// Buscar adentro del hilo.
+    pub buscar: Buscar,
     pub nav: Navegador,
     pub ramas: Ramas,
     pub devices: Devices,
@@ -122,6 +125,7 @@ impl App {
             panel: Panel::nuevo(None),
             detalles: Detalles::default(),
             filtro: Filtro::default(),
+            buscar: Buscar::default(),
             nav: Navegador::nuevo(),
             ramas: Ramas::default(),
             devices: Devices::default(),
@@ -614,6 +618,7 @@ pub fn poll(s: &mut App, ahora: f64, tx: &mut Tx) -> bool {
     cambio |= crate::acciones::poll(s, tx);
     cambio |= pedidos::poll(s, lista, tx);
     cambio |= s.volver_a_su_lugar(llego, tx);
+    cambio |= s.poll_busqueda(tx);
     cambio |= s.poner_al_dia_navegador(tx);
     cambio |= s.poll_ramas(tx);
     cambio |= s.poll_devices(tx);
@@ -654,10 +659,13 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if !s.devices.abierta && panel::atajo(s, ev, tx) {
         return true;
     }
+    if s.atajo_de_busqueda(ev, tx) {
+        return true;
+    }
     let en = tx.focused().map(|f| f.to_string());
     let buscando = en.as_deref() == Some(barra::BUSCAR);
     match &ev.key {
-        Key::Command('k' | 'f') => {
+        Key::Command('k') => {
             s.barra.oculta = false;
             tx.focus(barra::BUSCAR, true);
             return true;

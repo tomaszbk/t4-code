@@ -292,7 +292,12 @@ fn ultima(ruta: &str) -> &str {
 
 /// El panel en su lugar, debajo del encabezado.
 pub fn al_costado(s: &App, t: &Tema) -> El {
-    ficha(s, t).pin(None, Some(52.0 + ORILLA), Some(ORILLA), None)
+    // La barrita de buscar va en su lugar y lo corre para abajo.
+    let buscar = match s.buscar.abierta {
+        Some(_) => crate::buscar::ALTO,
+        None => 0.0,
+    };
+    ficha(s, t).pin(None, Some(52.0 + ORILLA + buscar), Some(ORILLA), None)
 }
 
 /// El panel cuando no entra al costado, y el menú para elegir con qué abrir.

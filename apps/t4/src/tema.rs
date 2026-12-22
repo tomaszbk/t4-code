@@ -194,6 +194,9 @@ pub struct Tema {
     /// Un PR unido o un issue cerrado.
     pub violeta: Color,
     pub claude: Color,
+    /// Lo que se encontró al buscar en el hilo, y la elegida: fondo y letra.
+    pub halladas: (Color, Color),
+    pub hallada: (Color, Color),
     /// La barra con su grano. T3 le pone un ruido casi invisible; acá va el promedio, liso.
     pub barra: Color,
     pub compositor: Color,
@@ -252,12 +255,16 @@ pub fn tema(oscuro: bool) -> &'static Tema {
         let mut pal: Pal = *Arc::as_ref(&opencode_ui::palette::pal(oscuro));
         // Lo que OpenCode calcula y no deja elegir por nombre.
         pal.inline_code_bg = css.foreground.alfa(0.1).pintar();
+        let sobre_ambar = oklch(0.216164, 0.028283, 77.423).pintar();
         Tema {
             oscuro,
             c: css.map(Css::pintar),
             pal,
             violeta: hex(if oscuro { 0xa78bfa } else { 0x7c3aed }).pintar(),
             claude: hex(0xd97757).pintar(),
+            // T3 anota otro par para el oscuro, pero el navegador no lo aplica y se ve este.
+            halladas: (oklch(0.915, 0.11, 85.0).pintar(), sobre_ambar),
+            hallada: (oklch(0.774202, 0.151946, 74.331).pintar(), sobre_ambar),
             barra: if oscuro { hex(0x030303) } else { hex(0xf9f9f9) }.pintar(),
             compositor: if oscuro {
                 css.card.mezcla(0.82, css.background)
