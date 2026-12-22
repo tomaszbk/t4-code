@@ -171,3 +171,59 @@ fn lo_elegido_se_guarda_y_se_vuelve_a_leer() {
     );
     std::fs::remove_dir_all(casa).unwrap();
 }
+
+/// Tab llega a todo, y con el teclado solo se puede cambiar algo.
+#[test]
+fn se_maneja_entera_con_el_teclado() {
+    let mut rt = nueva(|s| s.congelar(Arc::new(inventada::variada(s.ahora_ms()))));
+    cmd(&mut rt, ',');
+    let enfocado = |rt: &mut Banco| {
+        let mut en = None;
+        rt.update(|_, tx| en = tx.focused().map(str::to_owned));
+        en.unwrap_or_default()
+    };
+    let mut vistos = Vec::new();
+    for _ in 0..40 {
+        tecla(&mut rt, Key::Tab);
+        cuadros(&mut rt, 2);
+        vistos.push(enfocado(&mut rt));
+    }
+    for falta in [
+        "ajustes-General",
+        "ajustes-About",
+        "ajustes-cerrar",
+        "ajuste-avisos",
+        "ajuste-hora",
+    ] {
+        assert!(
+            vistos.iter().any(|v| v == falta),
+            "no llega a {falta}: {vistos:?}"
+        );
+    }
+    while enfocado(&mut rt) != "ajuste-avisos" {
+        tecla(&mut rt, Key::Tab);
+    }
+    tecla(&mut rt, Key::Enter);
+    cuadros(&mut rt, 2);
+    assert!(hay(&rt, "ajustes-lista"));
+    assert_eq!(enfocado(&mut rt), "ajuste-avisos-1", "la elegida");
+    tecla(&mut rt, Key::Tab);
+    tecla(&mut rt, Key::Enter);
+    cuadros(&mut rt, 2);
+    assert_eq!(pref(&rt).notification_mode, Avisar::Sound);
+    assert_eq!(enfocado(&mut rt), "ajuste-avisos");
+    assert!(!hay(&rt, "ajustes-lista"));
+}
+
+#[test]
+fn restaurar_entra_en_una_ventana_angosta() {
+    let mut rt = abierta();
+    rt.update(|s, tx| s.preferir(|p| p.confirm_thread_unpin = true, tx));
+    rt.resize((420.0, 700.0), 1.0).unwrap();
+    cuadros(&mut rt, 4);
+    clic(&mut rt, "ajustes-restaurar");
+    let todos = rt.runtime().elements();
+    let es = |e: &&rune::ElementInfo| e.key.as_deref() == Some("ajustes-restaurar-hoja");
+    let [x, _, ancho, _] = todos.iter().find(es).unwrap().rect;
+    assert!(x >= 0.0 && x + ancho <= 420.0, "{x} {ancho}");
+}

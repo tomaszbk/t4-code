@@ -14,6 +14,7 @@ use session_view::detail::Detail;
 use t3_state::sidebar::{Connection, Sidebar, ThreadKey};
 use t3_state::{Link, Phase};
 
+use crate::actualizar::Actualizar;
 use crate::ajustes::{self, Ajustes};
 use crate::almacen::{Almacen, INTERFAZ, Interfaz};
 use crate::avisos::Avisos;
@@ -80,6 +81,7 @@ pub struct App {
     pub devices: Devices,
     pub uso: Uso,
     pub ajustes: Ajustes,
+    pub actualizar: Actualizar,
     pub avisos: Avisos,
     /// Lo que se le hace a un hilo desde la barra.
     pub acciones: Acciones,
@@ -151,6 +153,7 @@ impl App {
             devices: Devices::default(),
             uso: Uso::default(),
             ajustes: Ajustes::default(),
+            actualizar: Actualizar::default(),
             avisos: Avisos::default(),
             acciones: Acciones::default(),
             historial: Historial::default(),
@@ -194,6 +197,7 @@ impl App {
         self.term.recordar(i.alto_terminal, i.con_terminal);
         self.uso.recordar(&i.uso);
         self.ajustes.pref = i.ajustes;
+        self.actualizar.omitida = i.version_omitida;
         self.mirar_reloj_del_sistema();
         self.avisar = Some(avisar.clone());
         opencode_code_view::register_syntax_waker(avisar.clone());
@@ -203,6 +207,7 @@ impl App {
             self.enlazar(&s)?;
         }
         self.almacen = Some(almacen.clone());
+        self.preparar_actualizar();
         self.abrir_lista()?;
         self.comp.conectar(
             &almacen,
@@ -508,6 +513,7 @@ impl App {
             con_terminal: self.term.abiertos(),
             uso: self.uso.guardado(),
             ajustes: self.ajustes.pref.clone(),
+            version_omitida: self.actualizar.omitida.clone(),
         });
     }
 
@@ -668,6 +674,7 @@ pub fn poll(s: &mut App, ahora: f64, tx: &mut Tx) -> bool {
     cambio |= s.poll_detalles();
     cambio |= s.poll_cambios(tx);
     cambio |= s.poll_carpeta(tx);
+    cambio |= s.poll_actualizar();
     s.poll_salir(tx);
     if let Some(alto) = s.alto_ventana.take() {
         cambio |= s.barra.poner_alto(alto);

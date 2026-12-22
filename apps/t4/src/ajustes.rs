@@ -430,6 +430,8 @@ pub fn atajos(envio: Envio) -> Vec<Grupo> {
         ("Send the first queued message now", "⌃ Enter"),
         ("Edit the last queued message", "⌥ ↑"),
         ("Stop the agent", "Esc"),
+        ("Choose model", "⇧ ⌘ M"),
+        ("Choose permissions", "⇧ ⌘ A"),
         ("Find in chat", "⌘ F"),
         ("Next match", "⌘ G"),
         ("Previous match", "⇧ ⌘ G"),
@@ -475,6 +477,18 @@ pub fn atajos(envio: Envio) -> Vec<Grupo> {
                 ("Previous terminal", "⇧ ⌘ ["),
                 ("Next terminal", "⇧ ⌘ ]"),
                 ("Clear terminal", "⌘ K"),
+            ],
+        ),
+        (
+            "Usage",
+            vec![
+                ("Cost", "C"),
+                ("Tokens", "T"),
+                ("Limits", "L"),
+                ("Past 24h", "⇧ ⌘ 1"),
+                ("7 days", "⇧ ⌘ 2"),
+                ("30 days", "⌥ ⌘ 3"),
+                ("90 days", "⌥ ⌘ 4"),
             ],
         ),
     ]

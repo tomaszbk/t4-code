@@ -58,6 +58,8 @@ pub struct Interfaz {
     pub uso: crate::uso::Guardado,
     /// Lo que se eligió en Settings.
     pub ajustes: crate::ajustes::Preferencias,
+    /// Se volvió atrás desde esa versión.
+    pub version_omitida: Option<String>,
 }
 
 #[derive(Clone)]

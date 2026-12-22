@@ -582,14 +582,14 @@ pub fn hoy(ms: i64) -> jiff::civil::Date {
 }
 
 impl AMedida {
-    fn nuevo(key: ThreadKey, ahora: i64) -> Self {
+    fn nuevo(key: ThreadKey, ahora: i64, doce: bool) -> Self {
         let en_una_hora = local(ahora + 3_600_000);
         Self {
             key,
             modo: Modo::Fecha,
             fecha: en_una_hora.date(),
             mes: None,
-            hora: TextEdit::new(en_una_hora.strftime("%H:%M").to_string()),
+            hora: TextEdit::new(crate::formato::hora(ahora + 3_600_000, doce)),
             cantidad: TextEdit::new("2"),
             unidad: Unit::Hours,
             falla: None,
@@ -598,16 +598,9 @@ impl AMedida {
 
     fn hasta(&self, ahora: i64) -> Result<i64, &'static str> {
         match self.modo {
-            Modo::Fecha => {
-                let hora = self.hora.text.trim();
-                // `9:30` también vale.
-                let hora = match hora.find(':') {
-                    Some(1) => format!("0{hora}"),
-                    _ => hora.to_owned(),
-                };
-                snooze::at_date(&self.fecha.to_string(), &hora, ahora)
-                    .ok_or("Choose a valid date and time in the future.")
-            }
+            Modo::Fecha => crate::formato::leer_hora(&self.hora.text)
+                .and_then(|hora| snooze::at_date(&self.fecha.to_string(), &hora, ahora))
+                .ok_or("Choose a valid date and time in the future."),
             Modo::Duracion => snooze::after(&self.cantidad.text, self.unidad, ahora)
                 .ok_or("Enter a positive duration."),
         }
@@ -1004,7 +997,7 @@ impl App {
                 ),
             },
             Hace::AMedida => {
-                self.acciones.medida = Some(AMedida::nuevo(key, self.ahora_ms()));
+                self.acciones.medida = Some(AMedida::nuevo(key, self.ahora_ms(), self.doce()));
                 tx.focus_when_shown(HORA, false);
             }
         }

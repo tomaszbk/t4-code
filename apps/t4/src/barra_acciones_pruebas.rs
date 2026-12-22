@@ -698,6 +698,30 @@ fn posponer_hasta_otro_momento() {
 }
 
 #[test]
+fn la_hora_de_posponer_se_escribe_como_se_eligio() {
+    use crate::ajustes::Hora;
+    for (hora, con_letras) in [(Hora::Doce, true), (Hora::Veinticuatro, false)] {
+        let mut rt = con_lista();
+        rt.update(|s, tx| s.preferir(|p| p.timestamp_format = hora, tx));
+        let k = de(&rt, "Approve the migration");
+        abrir_medida(&mut rt, &k);
+        let escrita = rt
+            .state()
+            .acciones
+            .medida
+            .as_ref()
+            .unwrap()
+            .hora
+            .text
+            .clone();
+        assert_eq!(escrita.ends_with('M'), con_letras, "{escrita}");
+        // Tal como la propone, se acepta.
+        clic(&mut rt, "pausa-si");
+        assert_eq!(pedidas(&rt).len(), 1, "{escrita}");
+    }
+}
+
+#[test]
 fn los_textos_no_usan_palabras_prohibidas() {
     let malas = ["environment", "linked", "peer", "route"];
     let r = fila(|_| {});

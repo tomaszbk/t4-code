@@ -11,15 +11,17 @@ impl App {
         self.pregunta_al_salir = !self.guardar_todo(tx);
         match self.pregunta_al_salir {
             true => QuitResponse::Defer,
-            false => QuitResponse::Quit,
+            false => self.cerrar_o_cambiar(),
         }
     }
 
     pub fn responder_salir(&mut self, si: bool, tx: &mut Tx) {
         self.pregunta_al_salir = false;
-        match si {
-            true => tx.quit(),
-            false => self.ir_a_lo_sin_guardar(tx),
+        if !si {
+            self.actualizar.cambio = None;
+            self.ir_a_lo_sin_guardar(tx);
+        } else if self.cerrar_o_cambiar() == QuitResponse::Quit {
+            tx.quit();
         }
     }
 

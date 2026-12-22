@@ -1227,7 +1227,8 @@ pub fn ver(s: &App, luces: f32) -> El {
             de_abajo("uso", &i::CONSUMO, "Usage", "⌘U", c)
                 .on_press(|s: &mut App, tx: &mut Tx| s.abrir_uso(true, tx)),
         )
-        .children(crate::barra_acciones_ver::deshacer(s, t));
+        .children(crate::barra_acciones_ver::deshacer(s, t))
+        .children(crate::actualizar_ver::en_la_barra(s, t));
     let tirador = el()
         .key("ancho-barra")
         .role("separator")

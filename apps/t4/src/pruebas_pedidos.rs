@@ -219,6 +219,30 @@ fn escribir_respuesta(rt: &mut Banco, que: &str) {
     }
 }
 
+/// Responder un texto sigue lo elegido para enviar mensajes.
+#[test]
+fn con_cmd_enter_para_mandar_enter_no_manda_la_respuesta() {
+    use crate::ajustes::Envio;
+    let mut rt = abierta(espera(&[preguntas("live")]));
+    rt.update(|s, tx| s.preferir(|p| p.send_shortcut = Envio::ModEnter, tx));
+    for n in ["1", "2"] {
+        tecla(&mut rt, letra(n));
+        cuadros(&mut rt, 20);
+    }
+    tecla(&mut rt, Key::Enter);
+    escribir_respuesta(&mut rt, "a");
+    tecla(&mut rt, Key::Enter);
+    tecla(&mut rt, letra("b"));
+    assert!(acciones(&rt).is_empty());
+    assert_eq!(va(&rt, "libre").2.as_deref(), Some("a\nb"));
+    let cmd = Mods {
+        cmd: true,
+        ..Mods::default()
+    };
+    con(&mut rt, Key::Enter, cmd);
+    assert_eq!(acciones(&rt), [Que::Pedido("q".into())]);
+}
+
 const VALOR: &str = "npm_inventado_123";
 
 fn escribir_secreto(rt: &mut Banco) {

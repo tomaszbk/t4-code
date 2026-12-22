@@ -1130,6 +1130,8 @@ fn responder(s: &App, clave: &Clave, q: &Questions, libre: bool, t: &Tema) -> El
             .on_edit(App::respuesta_mut)
             .on_input_change(|s: &mut App, _: &mut Tx| s.respondio())
             .on_input_key(|s: &mut App, ev, tx| s.tecla_al_responder(ev, tx))
+            // Vale lo mismo que al escribir un mensaje.
+            .return_inserts_newline(s.ajustes.pref.send_shortcut.pide_cmd(&va.campo.text))
             .on_submit(|s: &mut App, tx: &mut Tx| {
                 if !tx.key_repeat() {
                     s.seguir_preguntas();

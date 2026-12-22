@@ -10,6 +10,10 @@
 
 mod acciones;
 mod acciones_ver;
+mod actualizar;
+#[cfg(test)]
+mod actualizar_pruebas;
+mod actualizar_ver;
 mod adjuntos;
 mod adjuntos_ver;
 mod ajustes;

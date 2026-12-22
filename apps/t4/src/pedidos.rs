@@ -706,6 +706,12 @@ impl App {
         if ev.key == Key::Escape {
             return self.parar_si_se_puede();
         }
+        if ev.key == Key::Enter && ev.mods.cmd {
+            if !tx.key_repeat() {
+                self.seguir_preguntas();
+            }
+            return true;
+        }
         let solo_alt = ev.mods.alt && !ev.mods.ctrl;
         let solo_ctrl = ev.mods.ctrl && !ev.mods.alt;
         if ev.mods.cmd || ev.mods.shift || !(solo_alt || solo_ctrl) {

@@ -648,3 +648,23 @@ fn con_cmd_enter_para_mandar_lo_otro_lleva_shift() {
     con(&mut rt, Key::Enter, mods(true));
     assert_ne!(mandado(&rt).0.saved().unwrap()["deliveryIntent"], normal);
 }
+
+/// Con algo en la cola, ⇧⌘↵ manda lo escrito; sin nada escrito, adelanta el primero.
+#[test]
+fn con_cmd_enter_para_mandar_lo_otro_no_adelanta_la_cola_si_hay_algo_escrito() {
+    use crate::ajustes::Envio;
+    let mods = Mods {
+        cmd: true,
+        shift: true,
+        ..Mods::default()
+    };
+    let mut rt = abierta(hilo(&[("r1", "starting", "uno"), ("r2", "queued", "dos")]));
+    rt.update(|s, tx| s.preferir(|p| p.send_shortcut = Envio::ModEnter, tx));
+    escribir(&mut rt, "tres");
+    con(&mut rt, Key::Enter, mods);
+    assert_eq!(mandado(&rt).0.saved().unwrap()["text"], "tres");
+    assert!(acciones(&rt).is_empty());
+    assert_eq!(escrito(&rt), "");
+    con(&mut rt, Key::Enter, mods);
+    assert_eq!(acciones(&rt), [Que::Cola("r2".into())]);
+}

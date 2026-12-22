@@ -22,6 +22,13 @@ fn xs(peso: f32) -> rune::TextStyle {
     letra(12.0, 16.0, peso)
 }
 
+/// Se llega con Tab, y se aprieta con espacio o Enter.
+pub fn con_teclado(e: El, t: &Tema) -> El {
+    e.focusable(true)
+        .press_on_return()
+        .focus_ring(2.0, 1.0, t.c.primary)
+}
+
 struct Medidas {
     hoja: [f32; 2],
     margen: f32,
@@ -112,6 +119,7 @@ fn paginas(s: &App, m: &Medidas, t: &Tema) -> El {
             true => b.child(text(p.dice()).font(sm(400.0)).color(tinta)),
             false => b.help(p.dice()).center(),
         };
+        let b = con_teclado(b, t);
         match si {
             true => b.fill(activa),
             false => b.hover_fill(pasar),
@@ -136,7 +144,7 @@ fn paginas(s: &App, m: &Medidas, t: &Tema) -> El {
 fn encabezado(s: &App, t: &Tema) -> El {
     let c = &t.c;
     let restaurar = (s.ajustes.pref != Preferencias::default()).then(|| {
-        row()
+        con_teclado(row(), t)
             .key("ajustes-restaurar")
             .role("button")
             .label("Restore device defaults")
@@ -181,7 +189,7 @@ fn encabezado(s: &App, t: &Tema) -> El {
         .child(spacer())
         .children(restaurar)
         .child(
-            boton("ajustes-cerrar", &i::CERRAR, "Close", t)
+            con_teclado(boton("ajustes-cerrar", &i::CERRAR, "Close", t), t)
                 .shrink_by(0.0)
                 .on_press(|s: &mut App, tx: &mut Tx| s.abrir_ajustes(false, tx)),
         )
@@ -287,17 +295,19 @@ fn perilla(
         );
     match apagado {
         true => b.disabled(true).opacity(0.64),
-        false => b
-            .cursor(Cursor::Pointer)
-            .on_press(move |s: &mut App, tx: &mut Tx| {
-                s.preferir(
-                    |p| {
-                        let valor = cambiar(p);
-                        *valor = !*valor;
-                    },
-                    tx,
-                );
-            }),
+        false => {
+            con_teclado(b, t)
+                .cursor(Cursor::Pointer)
+                .on_press(move |s: &mut App, tx: &mut Tx| {
+                    s.preferir(
+                        |p| {
+                            let valor = cambiar(p);
+                            *valor = !*valor;
+                        },
+                        tx,
+                    );
+                })
+        }
     }
 }
 
@@ -313,7 +323,7 @@ fn desplegable(
 ) -> El {
     let c = &t.c;
     let abierto = s.ajustes.lista == Some(lista);
-    row()
+    con_teclado(row(), t)
         .key(clave)
         .role("combobox")
         .label(format!("{dice}: {elegido}"))
@@ -372,10 +382,14 @@ fn opciones<T: Elegible>(
             .center_y()
             .cursor(Cursor::Pointer)
             .hover_fill(c.accent)
-            .on_press(move |s: &mut App, tx: &mut Tx| s.preferir(|p| poner(p, o), tx))
+            .on_press(move |s: &mut App, tx: &mut Tx| {
+                s.preferir(|p| poner(p, o), tx);
+                tx.focus(ancla, false);
+            })
             .child(text(o.dice()).font(sm(400.0)).color(c.foreground));
+        let b = b.focusable(true).press_on_return();
         match o == actual {
-            true => b.fill(c.foreground.alpha(0.08)),
+            true => b.fill(c.foreground.alpha(0.08)).autofocus(),
             false => b,
         }
     };
@@ -835,19 +849,26 @@ fn teclas(s: &App, m: &Medidas, t: &Tema) -> Vec<El> {
     grupos.into_iter().map(uno).collect()
 }
 
-fn datos(m: &Medidas, t: &Tema) -> Vec<El> {
-    let version = text(crate::VERSION)
-        .key("ajuste-version")
-        .font(sm(400.0))
-        .color(t.c.muted_foreground);
-    let filas = vec![fila(
-        "Version",
-        "Current version of the application.",
-        Some(version),
-        m,
-        t,
-    )];
-    vec![seccion("App", filas, t)]
+fn datos(s: &App, m: &Medidas, t: &Tema) -> Vec<El> {
+    use crate::actualizar_ver as a;
+    let version = format!("Version {}", crate::VERSION);
+    let mut filas = vec![fila(&version, &a::detalle(s), Some(a::boton(s, t)), m, t)];
+    if let Some((anterior, boton)) = a::volver(s, t) {
+        filas.push(fila(
+            &format!("Previous version {anterior}"),
+            "Restarts the app. Your threads, drafts and settings stay as they are.",
+            Some(boton),
+            m,
+            t,
+        ));
+    }
+    let mut todo = vec![seccion("App", filas, t)];
+    let cambios = a::cambios(s);
+    if !cambios.is_empty() {
+        let filas = cambios.iter().map(|c| fila(c, "", None, m, t)).collect();
+        todo.push(seccion("What\u{2019}s new", filas, t));
+    }
+    todo
 }
 
 /// La ventana de Settings y lo que se abre encima.
@@ -863,7 +884,7 @@ pub fn flotante(s: &App) -> Vec<El> {
         Pagina::Appearance => apariencia(s, &m, t),
         Pagina::Chat => charla(s, &m, t),
         Pagina::Keybindings => teclas(s, &m, t),
-        Pagina::About => datos(&m, t),
+        Pagina::About => datos(s, &m, t),
     };
     let (redondo, borde) = match m.margen > 0.0 {
         true => (16.0, 1.0),

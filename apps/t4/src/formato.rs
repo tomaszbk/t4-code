@@ -27,6 +27,34 @@ pub fn hora(ms: i64, doce: bool) -> String {
         .to_string()
 }
 
+/// Una hora escrita por la persona, con AM y PM o sin, como `HH:MM`: `9:30`, `19:42`, `7:42 pm`.
+pub fn leer_hora(escrita: &str) -> Option<String> {
+    let junta: String = escrita.to_lowercase().split_whitespace().collect();
+    let junta = junta.replace("a.m.", "am").replace("p.m.", "pm");
+    let (numeros, tarde) = match (junta.strip_suffix("am"), junta.strip_suffix("pm")) {
+        (Some(n), _) => (n, Some(false)),
+        (_, Some(n)) => (n, Some(true)),
+        _ => (&*junta, None),
+    };
+    // Sin minutos solo se entiende con AM o PM.
+    let (h, m) = match numeros.split_once(':') {
+        Some((h, m)) if m.len() == 2 => (h, m),
+        None if tarde.is_some() => (numeros, "00"),
+        _ => return None,
+    };
+    let cifras = |x: &str| x.bytes().all(|b| b.is_ascii_digit()) && (1..=2).contains(&x.len());
+    let (h, m): (u32, u32) = match cifras(h) && cifras(m) {
+        true => (h.parse().ok()?, m.parse().ok()?),
+        false => return None,
+    };
+    let h = match tarde {
+        Some(tarde) if (1..=12).contains(&h) => h % 12 + if tarde { 12 } else { 0 },
+        None if h < 24 => h,
+        _ => return None,
+    };
+    (m < 60).then(|| format!("{h:02}:{m:02}"))
+}
+
 /// macOS muestra las horas con AM y PM: lo dice el formato que arma para la región y lo que la
 /// persona haya elegido en System Settings.
 #[cfg(target_os = "macos")]
@@ -160,6 +188,26 @@ pub fn una_linea(texto: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn una_hora_se_puede_escribir_de_varias_formas() {
+        for (escrita, es) in [
+            ("9:30", "09:30"),
+            (" 19:42 ", "19:42"),
+            ("7:42 PM", "19:42"),
+            ("7:42pm", "19:42"),
+            ("12:05 a.m.", "00:05"),
+            ("12 pm", "12:00"),
+            ("0:00", "00:00"),
+        ] {
+            assert_eq!(leer_hora(escrita).as_deref(), Some(es), "{escrita}");
+        }
+        for mala in [
+            "", "9", "25:99", "24:00", "13:00 pm", "0:10 am", "9:3", "nueve", "+9:30",
+        ] {
+            assert_eq!(leer_hora(mala), None, "{mala}");
+        }
+    }
+
     #[test]
     fn un_titulo_ocupa_un_solo_renglon() {
         assert_eq!(super::una_linea(" uno\n\ndos  tres\t"), "uno dos tres");

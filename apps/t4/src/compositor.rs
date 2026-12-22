@@ -1728,7 +1728,14 @@ impl App {
         if ev.key == Key::Escape && self.atajo_de_busqueda(ev, tx) {
             return true;
         }
-        if self.atajo_de_turno(ev, tx) {
+        // Con ⌘↵ para mandar, ⇧⌘↵ manda lo escrito de la otra forma; sin nada escrito, el de la cola.
+        let lo_otro = ev.key == Key::Enter
+            && ev.mods.cmd
+            && ev.mods.shift
+            && !ev.mods.ctrl
+            && self.enter_baja()
+            && (self.escrito().para_mandar() || self.escrito().edicion.is_some());
+        if !lo_otro && self.atajo_de_turno(ev, tx) {
             return true;
         }
         match ev.key {

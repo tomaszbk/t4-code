@@ -573,7 +573,10 @@ fn a_medida(s: &App, m: &AMedida, t: &Tema) -> El {
                 .child(spacer())
                 .child(icon(&i::CALENDARIO, 16.0).color(c.muted_foreground));
             let hora = campo(&m.hora, HORA, "Time")
-                .placeholder("09:30", c.muted_foreground)
+                .placeholder(
+                    if s.doce() { "9:30 AM" } else { "09:30" },
+                    c.muted_foreground,
+                )
                 .on_edit_opt(|s: &mut App| s.acciones.medida.as_mut().map(|m| &mut m.hora));
             row()
                 .key("pausa-por-fecha")
