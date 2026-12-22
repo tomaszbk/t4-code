@@ -389,11 +389,15 @@ fn ventana_item_viejo_fuera_o_dentro() {
         partial(3_000_003),
     );
     assert_eq!(visible(&kept), ["item-first", "item-late", "item-later"]);
-    // De un turno terminado que no está en la ventana: no se toca nada, ni la hora.
+    // De un turno terminado que no está en la ventana: solo se mueve la hora del hilo, como en el
+    // servidor.
     let base = window(runs, &rows);
+    let mut touched = base.clone();
+    Arc::make_mut(&mut touched.thread)["updatedAt"] = LATER.into();
+    touched.updated_at = LATER.into();
     assert_eq!(
-        apply(base.clone(), &[late("run-reducer")], partial(3_000_003)),
-        base
+        apply(base, &[late("run-reducer")], partial(3_000_003)),
+        touched
     );
 }
 

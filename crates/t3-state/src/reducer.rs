@@ -14,6 +14,7 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use crate::bodies::{self, Bodies};
+use crate::defaults;
 use crate::js::{collapse, locale_compare, utf16_len};
 use crate::projection::{Projection, Record, VisibleItem};
 use crate::record::{flag, id, ordinal, str_of, text};
@@ -194,6 +195,42 @@ fn append(
     }
 }
 
+/// `attributePendingBackgroundTasks` en `apps/server/src/orchestration-v2/ProjectionStore.ts`.
+///
+/// Los agentes mandan la lista de tareas sin decir de qué turno son, y el servidor lo anota al guardar:
+/// una tarea conserva el turno en que apareció. El evento viaja sin esa nota y el cliente oficial no
+/// la agrega.
+fn stamp_background_tasks(
+    provider_thread: &mut Value,
+    known: Option<&Value>,
+    run_id: Option<&str>,
+    occurred_at: &str,
+) {
+    let Some(Value::Array(tasks)) = provider_thread.get_mut("pendingBackgroundTasks") else {
+        return;
+    };
+    for task in tasks {
+        let known = known
+            .and_then(|k| k["pendingBackgroundTasks"].as_array())
+            .and_then(|all| all.iter().find(|t| t["taskId"] == task["taskId"]));
+        if task.get("runId").is_none() {
+            let run = match known {
+                Some(known) => text(known, "runId"),
+                None => run_id,
+            };
+            if let Some(run) = run {
+                task["runId"] = run.into();
+            }
+        }
+        if flag(task, "needsUserAction") && task.get("needsUserActionAt").is_none() {
+            let since = known
+                .filter(|known| flag(known, "needsUserAction"))
+                .and_then(|known| text(known, "needsUserActionAt"));
+            task["needsUserActionAt"] = since.unwrap_or(occurred_at).into();
+        }
+    }
+}
+
 fn track(lengths: &mut Lengths, id: &str, delta: &Delta<'_>) {
     if delta.done {
         lengths.remove(id);
@@ -276,14 +313,30 @@ impl Reducer {
         let kind = str_of(&event, "type").to_string();
         let occurred_at = str_of(&event, "occurredAt").to_string();
         let cleanup = flag(&event, "cleanup");
+        let run_id = text(&event, "runId").map(str::to_string);
         let mut payload = event
             .get_mut("payload")
             .map(Value::take)
             .unwrap_or(Value::Null);
         let malformed = |what: &str| ReduceError::Malformed(format!("{kind}: {what}"));
+        if !matches!(
+            kind.as_str(),
+            "thread.pull-request-link-updated" | "thread.visit-recorded"
+        ) {
+            defaults::fill(&kind, &mut payload);
+        }
         // `None` deja `updatedAt` como estaba.
         let mut activity = (!cleanup).then_some(occurred_at);
         let p = &mut self.projection;
+        if kind == "provider-thread.updated" {
+            let known = p.provider_threads.iter().find(|r| id(r) == id(&payload));
+            stamp_background_tasks(
+                &mut payload,
+                known.map(AsRef::as_ref),
+                run_id.as_deref(),
+                str_of(&event, "occurredAt"),
+            );
+        }
         match kind.as_str() {
             "thread.pull-request-link-updated" => {
                 update_pull_request_link(Arc::make_mut(&mut p.thread), payload);
@@ -385,15 +438,33 @@ impl Reducer {
                     activity = None;
                 }
                 if self.apply_record(&kind, payload, partial) == Applied::Ignored {
+                    if let Some(at) = &activity {
+                        self.touch(at);
+                    }
                     return Ok(Applied::Ignored);
                 }
             }
             _ => return Ok(Applied::Ignored),
         }
         if let Some(at) = activity {
-            self.projection.updated_at = at;
+            if kind.starts_with("thread.") {
+                self.projection.updated_at = at;
+            } else {
+                self.touch(&at);
+            }
         }
         Ok(Applied::Changed)
+    }
+
+    /// La hora del último movimiento del hilo.
+    ///
+    /// El cliente oficial no la actualiza: su `thread.updatedAt` queda atrasado hasta el próximo evento
+    /// `thread.*`. Acá se sigue al servidor (`threadTouch` en
+    /// `apps/server/src/orchestration-v2/ProjectionStore.ts`), que la mueve con cualquier evento que
+    /// no sea del propio hilo ni de una sesión.
+    fn touch(&mut self, at: &str) {
+        Arc::make_mut(&mut self.projection.thread)["updatedAt"] = at.into();
+        self.projection.updated_at = at.to_string();
     }
 
     fn apply_record(
@@ -770,7 +841,7 @@ impl Reducer {
             }
             other => return Err(malformed(&format!("destino {other}"))),
         }
-        self.projection.updated_at = occurred_at.to_string();
+        self.touch(occurred_at);
         Ok(())
     }
 
@@ -835,6 +906,7 @@ impl Reducer {
         track(&mut self.item_lengths, item_id, delta);
         let item = p.turn_items[at].clone();
         p.updated_at = delta.occurred_at.to_string();
+        Arc::make_mut(&mut p.thread)["updatedAt"] = delta.occurred_at.into();
         match row {
             Some(row) => p.visible_turn_items[row].item = item,
             None => self.place(&item, partial),

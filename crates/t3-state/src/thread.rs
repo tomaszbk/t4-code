@@ -1,8 +1,8 @@
 //! Un hilo abierto: estado inicial, eventos, puesta al día y resincronización. Sin red ni hilos: quien
-//! lo usa hace los pedidos que indica [`Thread::next`] y le entrega lo que llega.
+//! lo usa hace los pedidos que indica [`Thread::begin`] y le entrega lo que llega.
 //!
 //! ```text
-//!              next()=Snapshot            snapshot()
+//!              begin()=Snapshot           snapshot()
 //!   ┌─ Offline ───────────────► Loading ─────────────┐
 //!   │    ▲                         │ snapshot_failed()│
 //!   │    │ lost() · refused()      ▼                  │
@@ -10,7 +10,7 @@
 //!   │    │                                            │
 //!   │    │   resync (un delta no encaja)              │
 //!   │    ├────────────◄───────────┐                   │
-//!   │  next()=Subscribe           │                   │
+//!   │  begin()=Subscribe           │                   │
 //!   └────┴────► CatchingUp ───► Live                  │
 //!                  ▲  "synchronized"                  │
 //!                  └──────────────────────────────────┘
@@ -115,7 +115,7 @@ pub enum Request {
 pub enum Step {
     /// Seguir leyendo. `changed` dice si hay algo nuevo para dibujar.
     Continue { changed: bool },
-    /// Soltar la suscripción, esperar y volver a llamar a [`Thread::next`].
+    /// Soltar la suscripción, esperar y volver a llamar a [`Thread::begin`].
     Restart(Duration),
     /// El hilo se borró.
     Deleted,
@@ -242,7 +242,7 @@ impl Thread {
     }
 
     /// Empieza un intento nuevo. Llamarlo con una conexión lista.
-    pub fn next(&mut self) -> Request {
+    pub fn begin(&mut self) -> Request {
         self.held.clear();
         let cold = self.needs_snapshot || self.state.is_none();
         if cold && !self.snapshot_by_socket {
@@ -344,6 +344,17 @@ impl Thread {
         self.lost();
         self.error = Some(error.to_string());
         self.retry_delay()
+    }
+
+    /// El servidor terminó la suscripción sin error.
+    pub fn ended(&mut self) -> Duration {
+        self.lost();
+        self.retry_delay()
+    }
+
+    /// Llegó algo que no es JSON válido.
+    pub fn unreadable(&mut self, error: &Error) -> Step {
+        self.recover(ReduceError::Malformed(error.to_string()))
     }
 
     /// Entrega lo que llegó, en orden.

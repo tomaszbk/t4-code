@@ -4,14 +4,22 @@
 
 pub mod backoff;
 pub mod bodies;
+pub mod command;
+pub mod defaults;
 pub mod history;
 pub mod js;
+pub mod link;
+pub mod live;
+pub mod order;
 pub mod projection;
 pub mod record;
 pub mod reducer;
 pub mod thread;
 pub mod timeline;
 
+pub use command::{Check, Command, Effect, Sent};
+pub use link::{Link, LinkState};
+pub use live::{Live, Tap};
 pub use projection::{Projection, VisibleItem};
 pub use reducer::{Applied, Partial, ReduceError, Reducer};
 pub use thread::{Options, Phase, Request, Snapshot, Step, Thread};
