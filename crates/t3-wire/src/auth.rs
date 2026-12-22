@@ -20,6 +20,9 @@ pub struct Environment {
     pub server_version: String,
     #[serde(default)]
     pub orchestration_protocol_version: Option<u32>,
+    /// Si cambia, el servidor pudo reescribir sus datos sin mandar eventos.
+    #[serde(default)]
+    pub database_migration: Option<u64>,
     #[serde(default)]
     pub capabilities: serde_json::Map<String, Value>,
 }

@@ -43,7 +43,10 @@ pub enum Status {
 /// Un PR o issue enlazado. El clic abre `url` en el navegador del sistema.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Link {
+    /// Cero si la clave no es un número, como `ENG-7`. Para mostrar, `label`.
     pub number: u64,
+    /// `#123`, `ENG-7`…
+    pub label: String,
     pub url: String,
     pub title: String,
     /// `open`, `draft`, `merged`, `closed`… tal como lo manda el servidor.
@@ -71,10 +74,11 @@ pub struct Row {
     pub model: Option<String>,
     /// La hora que se muestra, en milisegundos desde 1970: última actividad, o la de la sección.
     pub at: Option<i64>,
-    /// Desde cuándo trabaja, si trabaja.
+    /// Desde cuándo trabaja, o desde cuándo espera si el estado es `Waiting`.
     pub working_since: Option<i64>,
     pub snoozed_until: Option<i64>,
     pub group: Option<Arc<str>>,
+    pub group_name: Option<String>,
     pub pull_requests: Vec<Link>,
     pub issues: Vec<Link>,
 }
