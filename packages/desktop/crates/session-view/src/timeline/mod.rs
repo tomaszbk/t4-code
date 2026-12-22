@@ -246,7 +246,7 @@ pub fn turn_words((turn, turns): (usize, usize), more: bool, text: &str) -> Stri
 /// `paddingEnd`): 36 pt Working lane, 14 pt gap, 32 pt activity pill (44 on touch) and 10 pt
 /// composer gap. The run's turn's tail (`tail::turn_tail`) holds the Working lane, and
 /// activity pills float inside the rest so they never push rows above or double-count the lane.
-const TAIL: f32 = 92.0;
+#[allow(dead_code)] const TAIL: f32 = 92.0;
 /// Viewport multiplier kept mounted either side of the timeline's virtual window.
 /// Paired with a `0.25` vp refill edge, `0.75` vp per side doubles uninterrupted `PoseOnly`
 /// scroll travel (`0.25` -> `0.50` vp) while keeping per-refill Markdown shaping tightly bounded.

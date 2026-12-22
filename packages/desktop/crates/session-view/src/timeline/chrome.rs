@@ -7,7 +7,7 @@ use opencode_kit::model::{self, Inbox, Message, Part, Transcript};
 use rune::{El, KeyboardDismissMode, ScrollSpec, col, el, row, text};
 
 use super::{
-    FULLY_PROJECTED, Projection, RowContent, TAIL, attachments, echoes_user_shell_in, interrupted,
+    FULLY_PROJECTED, Projection, RowContent, attachments, echoes_user_shell_in, interrupted,
     lru, projection, span,
 };
 use crate::palette::Pal;
@@ -59,7 +59,7 @@ pub(super) fn record_scroll_facts(marks: &crate::recall::Marks, input: ScrollFac
 }
 
 #[inline(never)]
-pub(super) fn timeline_stack_base(fade_floor: f32) -> El {
+pub(super) fn timeline_stack_base(_fade_floor: f32) -> El {
     // Follow the live split. The start-edge hold in packages/app/src/session/timeline/virtualizer.tsx
     // makes end-aligned bubbles jump and would offset rows a second time on close.
     col()
@@ -68,14 +68,8 @@ pub(super) fn timeline_stack_base(fade_floor: f32) -> El {
         .center()
         .px(crate::style::sides() / 2.0)
         .pt(crate::style::timeline_top())
-        // Constant: Working's clearance over the activity pill lives in the run's turn's tail
-        // (`RowContent::TurnTail`), which glides, so the room under the timeline never snaps.
-        .pb(((if crate::style::hover_none() {
-            104.0
-        } else {
-            TAIL
-        }) - crate::working::LANE)
-            .max(fade_floor))
+        // T4 places the composer below the scroll view with no floating pill lane.
+        .pb(16.0)
         // One selection across the whole timeline, as a page's: a drag runs from a prompt
         // through tools and replies, Cmd+A takes every message, and Shift+Arrow / Home / End
         // extend it (Rune's `selection_extend_key`, as a browser's page). No caret browsing: a
