@@ -161,8 +161,8 @@ fn los_de(r: &Row, clase: Clase) -> &[Link] {
     }
 }
 
-/// Una insignia por clase: el número si hay uno, cuántos son si hay más.
-pub fn insignias(r: &Row, lugar: Lugar, t: &Tema) -> Vec<El> {
+/// Una insignia por clase: el número si hay uno, cuántos son si hay más. Con `gris`, todas de ese color.
+pub fn insignias(r: &Row, lugar: Lugar, gris: Option<Color>, t: &Tema) -> Vec<El> {
     [Clase::Pr, Clase::Issue]
         .into_iter()
         .filter_map(|clase| {
@@ -173,7 +173,8 @@ pub fn insignias(r: &Row, lugar: Lugar, t: &Tema) -> Vec<El> {
                 [uno] => &uno.state,
                 _ => resumen(todos),
             };
-            let (dibujo, color) = dibujo(clase, estado, t);
+            let (dibujo, suyo) = dibujo(clase, estado, t);
+            let color = gris.unwrap_or(suyo);
             let nombre = match clase {
                 Clase::Pr => "pull requests",
                 Clase::Issue => "issues",

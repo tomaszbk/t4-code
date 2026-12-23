@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
-use rune::{El, Image, ImageCache, SurfaceFit, el, text};
+use rune::{El, Icon, Image, ImageCache, SurfaceFit, el, icon, text};
 use serde_json::{Value, json};
 use t3_actions::Server;
 use t3_state::sidebar::Connection;
@@ -20,6 +20,7 @@ use crate::barra::{insignia, insignia_con};
 use crate::borradores::Escritor;
 use crate::filtro::De;
 use crate::formato;
+use crate::iconos;
 use crate::nuevo::campo;
 use crate::tema::{Tema, letra};
 
@@ -42,6 +43,7 @@ const COLORES: [&str; 18] = [
 
 #[derive(Clone)]
 enum Dibujo {
+    Trazo(&'static Icon, usize),
     Emoji(String),
     Letras(String, usize),
     Imagen(Image),
@@ -94,8 +96,8 @@ fn clave(entorno: &str, id: &str) -> String {
     format!("{entorno}/{id}")
 }
 
-/// El que se eligió a mano (`ProjectIconOverride`). De los dibujos de Lucide queda el color, que es
-/// lo que muestra T3 en el teléfono.
+/// El que se eligió a mano (`ProjectIconOverride`). De un dibujo de Lucide que no está
+/// en la app queda el color, que es lo que muestra T3 en el teléfono.
 fn elegido(fila: &Value) -> Option<Dibujo> {
     let i = &fila["projectIcon"];
     let color = || {
@@ -107,6 +109,9 @@ fn elegido(fila: &Value) -> Option<Dibujo> {
         "emoji" => Some(Dibujo::Emoji(letras("emoji")?.to_owned())),
         "monogram" => Some(Dibujo::Letras(letras("text")?.to_owned(), color()?)),
         "lucide" => {
+            if let Some(d) = i["name"].as_str().and_then(iconos::lucide) {
+                return Some(Dibujo::Trazo(d, color()?));
+            }
             let puestas = letras("monogramText").or_else(|| letras("monogram"));
             let sigla = || formato::sigla(campo(fila, "title"));
             let dice = puestas.map_or_else(sigla, str::to_owned);
@@ -364,6 +369,7 @@ impl App {
                 .radius(tam * 0.25)
                 .clip_rounded(tam * 0.25)
                 .child(el().size(tam, tam).pixels_fit(m.pixels(), SurfaceFit::Fit)),
+            Some(Dibujo::Trazo(d, n)) => icon(d, tam).color(t.proyecto_n(*n)),
             Some(Dibujo::Emoji(e)) => el()
                 .size(tam, tam)
                 .center()
@@ -426,6 +432,7 @@ mod pruebas {
         let todos = &rt.state().iconos.dibujos;
         match todos.get(entorno).and_then(|d| d.get(id)) {
             None => "sigla",
+            Some(Dibujo::Trazo(..)) => "trazo",
             Some(Dibujo::Emoji(_)) => "emoji",
             Some(Dibujo::Letras(..)) => "letras",
             Some(Dibujo::Imagen(i)) if i.is_ready() && i.error().is_none() => "imagen",
@@ -497,10 +504,15 @@ mod pruebas {
         let de = |i: Value| match elegido(&json!({ "title": "Mi App", "projectIcon": i })) {
             None => "nada".to_owned(),
             Some(Dibujo::Emoji(e)) => e,
+            Some(Dibujo::Trazo(d, n)) => format!("{} {n}", d.name),
             Some(Dibujo::Letras(t, n)) => format!("{t} {n}"),
             Some(Dibujo::Imagen(_)) => unreachable!(),
         };
         for (icono, es) in [
+            (
+                json!({ "kind": "lucide", "name": "message-square-dashed", "color": "gray" }),
+                "message-square-dashed 0",
+            ),
             (json!(null), "nada"),
             (json!({ "kind": "emoji", "emoji": "🚀" }), "🚀"),
             (
@@ -512,7 +524,7 @@ mod pruebas {
                 "MA 1",
             ),
             (
-                json!({ "kind": "lucide", "name": "x", "color": "gray", "monogram": "Q" }),
+                json!({ "kind": "lucide", "name": "cohete", "color": "gray", "monogram": "Q" }),
                 "Q 0",
             ),
             (

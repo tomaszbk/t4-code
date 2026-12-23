@@ -515,7 +515,12 @@ fn encabezado(s: &App, fila: Option<&Row>, luces: f32) -> El {
                 .key("enlaces")
                 .gap(8.0)
                 .pl(6.0)
-                .children(crate::globos::insignias(r, crate::globos::Lugar::Arriba, t)),
+                .children(crate::globos::insignias(
+                    r,
+                    crate::globos::Lugar::Arriba,
+                    None,
+                    t,
+                )),
         );
     }
     let detalles = s

@@ -6,6 +6,10 @@
 use rune::Icon;
 
 macro_rules! trazo {
+    (en $todos:ident; $($nombre:ident $id:literal $cuerpo:literal)*) => {
+        trazo! { $($nombre $id $cuerpo)* }
+        static $todos: &[&Icon] = &[$(&$nombre),*];
+    };
     ($($nombre:ident $id:literal $cuerpo:literal)*) => {$(
         pub static $nombre: Icon = Icon {
             name: $id,
@@ -54,6 +58,7 @@ macro_rules! relleno {
 }
 
 trazo! {
+    en GENERALES;
     ENGRANAJE "settings" r#"<path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/>"#
     PERILLAS "settings-2" r#"<path d="M14 17H5"/><path d="M19 7h-9"/><circle cx="17" cy="17" r="3"/><circle cx="7" cy="7" r="3"/>"#
     PALETA "palette" r#"<path d="M12 22a1 1 0 0 1 0-20 10 9 0 0 1 10 9 5 5 0 0 1-5 5h-2.25a1.75 1.75 0 0 0-1.4 2.8l.3.4a1.75 1.75 0 0 1-1.4 2.8z"/><circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/>"#
@@ -175,6 +180,7 @@ trazo! {
     CAMBIOS "file-diff" r#"<path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/><path d="M9 10h6"/><path d="M12 13V7"/><path d="M9 17h6"/>"#
     COPIA_EN_USO "folder-git" r#"<circle cx="12" cy="13" r="2"/><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/><path d="M14 13h3"/><path d="M7 13h3"/>"#
     ABRIR_EN "square-arrow-out-up-right" r#"<path d="M21 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h6"/><path d="m21 3-9 9"/><path d="M15 3h6v6"/>"#
+    SUELTO "message-square-dashed" r#"<path d="M14 3h2"/><path d="M16 19h-2"/><path d="M2 12v-2"/><path d="M2 16v5.286a.71.71 0 0 0 1.212.502l1.149-1.149"/><path d="M20 19a2 2 0 0 0 2-2v-1"/><path d="M22 10v2"/><path d="M22 6V5a2 2 0 0 0-2-2"/><path d="M4 3a2 2 0 0 0-2 2v1"/><path d="M8 19h2"/><path d="M8 3h2"/>"#
     OTRO_HILO "message-square-plus" r#"<path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z"/><path d="M12 8v6"/><path d="M9 11h6"/>"#
     GUARDAR "archive" r#"<rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/>"#
     BORRAR "trash-2" r#"<path d="M10 11v6"/><path d="M14 11v6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>"#
@@ -301,4 +307,10 @@ signo! {
     BORRADO "diff-deleted" r#"<path d="M4.75 8h6.5"/>"#
     EDITADO "diff-modified" r#"<circle cx="8" cy="8" r="2.25" fill="currentColor"/>"#
     MOVIDO "diff-renamed" r#"<path d="M9 5.25 11.5 8 9 10.75M5 5.25 7.5 8 5 10.75"/>"#
+}
+
+/// Uno de los de trazo, por su nombre en Lucide. Los de dibujar encima de la
+/// pantalla, que son solo de la Mac, no entran.
+pub fn lucide(nombre: &str) -> Option<&'static Icon> {
+    GENERALES.iter().find(|i| i.name == nombre).copied()
 }

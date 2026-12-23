@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use rune::{Key, KeyEvent, Mods};
 use serde_json::{Value, json};
-use t3_state::sidebar::{Connection, Row, Section, ThreadKey};
+use t3_state::sidebar::{Connection, Row, Section, Status, ThreadKey};
 use t3_state::{Phase, Projection};
 
 use crate::app::App;
@@ -140,7 +140,8 @@ fn con_terminados(retocar: impl FnOnce(&mut Row)) -> Banco {
         let filas = lado.shelves.iter_mut().flat_map(|s| s.rows.drain(..));
         let mut filas: Vec<_> = filas.collect();
         for r in &mut filas {
-            Arc::make_mut(r).section = Section::Settled;
+            let r = Arc::make_mut(r);
+            (r.section, r.group) = (Section::Settled, None);
         }
         retocar(Arc::make_mut(&mut filas[0]));
         lado.shelves.retain(|s| s.section == Section::Settled);
@@ -159,6 +160,18 @@ fn las_tarjetas_no_llevan_enlaces() {
         let Que::Enlaces(k, ..) = &que else { continue };
         assert!(hay(&rt, &barra::clave(k)) && !hay(&rt, &que.ancla()));
     }
+}
+
+/// Lo terminado no dice «Done»: solo la hora, en gris, hasta que se lo abre.
+#[test]
+fn lo_terminado_no_llama_la_atencion() {
+    let dice = |rt: &Banco| {
+        let todos = rt.runtime().elements();
+        todos.iter().any(|e| e.text.as_deref() == Some("Done"))
+    };
+    let sin_leer = |r: &mut Row| (r.status, r.unread) = (Status::Ready, true);
+    assert!(!dice(&con_terminados(sin_leer)));
+    assert!(dice(&con_lista()), "en los de arriba sí");
 }
 
 /// La primera fila con esa cantidad de enlaces.

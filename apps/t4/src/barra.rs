@@ -663,8 +663,17 @@ impl Pinta<'_> {
 
     fn fina(&self, r: &Row) -> El {
         let c = &self.t.c;
+        // Lo terminado va todo en gris hasta que se lo señala (`[&:not(:hover)…]:text-secondary-label`).
+        let apagada = !self.activa && !self.extra.con_botones();
+        let gris = (apagada && r.section == Section::Settled).then_some(c.secondary_label);
+        let icono = self.extra.icono(r);
+        let icono = match apagada {
+            true => icono.dim(0.4).grayscale(1.0),
+            false => icono,
+        };
         let color = match r {
             _ if self.activa => c.sidebar_foreground,
+            _ if gris.is_some() => c.secondary_label,
             r if r.unread => c.sidebar_muted,
             r if r.recede => c.secondary_label,
             _ => c.secondary_label.alpha(0.7),
@@ -676,7 +685,7 @@ impl Pinta<'_> {
             .gap(10.0)
             .radius(6.0)
             .center_y()
-            .child(self.extra.icono(r).dim(0.4))
+            .child(icono)
             .children(self.extra.lapiz())
             .child(
                 text(una_linea(self.extra.nombre(r)))
@@ -687,7 +696,7 @@ impl Pinta<'_> {
                     .min_w(0.0),
             )
             .child(spacer())
-            .children(insignias(r, Lugar::Barra, self.t));
+            .children(insignias(r, Lugar::Barra, gris, self.t));
         let pausa = r.snoozed_until.filter(|_| r.section == Section::Snoozed);
         l = match pausa.filter(|_| !self.extra.con_botones()) {
             Some(d) => l.child(
@@ -699,7 +708,15 @@ impl Pinta<'_> {
                         chico(formato::despierta(self.ahora, d), 400.0).color(c.info_foreground),
                     ),
             ),
-            None => l.child(self.esquina(r)),
+            None => {
+                // De las que no son tarjetas, T3 solo dice si volvió de una pausa.
+                let hora = || chico(hora(r, self.ahora), 400.0).color(c.secondary_label);
+                let botones = self.extra.botones(r);
+                l.child(botones.unwrap_or_else(|| match r.woke && gris.is_none() {
+                    true => esquina(r, self.ahora, self.t),
+                    false => hora(),
+                }))
+            }
         };
         self.fondo(l)
     }
