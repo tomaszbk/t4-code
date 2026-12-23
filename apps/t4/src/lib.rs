@@ -39,6 +39,8 @@ mod cambios;
 #[cfg(test)]
 mod cambios_pruebas;
 mod cambios_ver;
+#[cfg(test)]
+mod capturas_sitio;
 mod carpeta;
 #[cfg(test)]
 mod carpeta_pruebas;
