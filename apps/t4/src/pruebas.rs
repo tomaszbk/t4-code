@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use rune::{Key, KeyEvent, Mods};
 use serde_json::{Value, json};
-use t3_state::sidebar::{Connection, Section, ThreadKey};
+use t3_state::sidebar::{Connection, Row, Section, ThreadKey};
 use t3_state::{Phase, Projection};
 
 use crate::app::App;
@@ -133,6 +133,34 @@ fn la_fila_del_turno_en_marcha_cuenta_los_segundos() {
     assert_ne!(rt.state().trabajo.get(), antes);
 }
 
+/// Los mismos hilos, todos en Settled: ahí las filas llevan sus enlaces.
+fn con_terminados(retocar: impl FnOnce(&mut Row)) -> Banco {
+    nueva(|s| {
+        let mut lado = inventada::variada(s.ahora_ms());
+        let filas = lado.shelves.iter_mut().flat_map(|s| s.rows.drain(..));
+        let mut filas: Vec<_> = filas.collect();
+        for r in &mut filas {
+            Arc::make_mut(r).section = Section::Settled;
+        }
+        retocar(Arc::make_mut(&mut filas[0]));
+        lado.shelves.retain(|s| s.section == Section::Settled);
+        lado.shelves[0].rows = filas;
+        s.barra.plegadas.clear();
+        s.congelar(Arc::new(lado));
+    })
+}
+
+/// Un hilo de los de arriba son dos renglones: ni la computadora ni los enlaces.
+#[test]
+fn las_tarjetas_no_llevan_enlaces() {
+    let rt = con_lista();
+    for (clase, cuantos) in [(Clase::Pr, 1), (Clase::Issue, 1)] {
+        let que = con_enlaces(&rt, clase, cuantos);
+        let Que::Enlaces(k, ..) = &que else { continue };
+        assert!(hay(&rt, &barra::clave(k)) && !hay(&rt, &que.ancla()));
+    }
+}
+
 /// La primera fila con esa cantidad de enlaces.
 fn con_enlaces(rt: &Banco, clase: Clase, cuantos: usize) -> Que {
     let mut filas = rt.state().barra.lado.shelves.iter().flat_map(|s| &s.rows);
@@ -145,7 +173,7 @@ fn con_enlaces(rt: &Banco, clase: Clase, cuantos: usize) -> Que {
 
 #[test]
 fn el_enlace_de_un_pr_va_al_navegador_y_no_abre_el_hilo() {
-    let mut rt = con_lista();
+    let mut rt = con_terminados(|_| {});
     let pr = con_enlaces(&rt, Clase::Pr, 1).ancla();
     clic(&mut rt, &pr);
     // Sin ventana Rune anota la dirección en lugar de abrirla.
@@ -171,12 +199,7 @@ fn puntero_en(rt: &mut Banco, clave: &str) {
 
 #[test]
 fn varios_pr_son_una_insignia_y_se_ven_al_senalarla() {
-    let mut rt = con_lista();
-    rt.update(|s, _| {
-        let mut lado = (*s.barra.lado).clone();
-        let mut filas = lado.shelves.iter_mut().flat_map(|s| &mut s.rows);
-        // Una que está a la vista.
-        let r = Arc::make_mut(filas.find(|r| r.section == Section::Pinned).unwrap());
+    let mut rt = con_terminados(|r| {
         r.pull_requests = (0..14)
             .map(|n| t3_state::sidebar::Link {
                 number: 200 + n,
@@ -186,9 +209,7 @@ fn varios_pr_son_una_insignia_y_se_ven_al_senalarla() {
                 state: if n == 13 { "open" } else { "merged" }.into(),
             })
             .collect();
-        s.congelar(Arc::new(lado));
     });
-    cuadros(&mut rt, 3);
     let pr = |n: usize| format!("globo-enlace-{n}");
     let ancla = con_enlaces(&rt, Clase::Pr, 14).ancla();
     puntero_en(&mut rt, &ancla);

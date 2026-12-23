@@ -76,11 +76,11 @@ impl Fila {
     pub fn alto(&self) -> f32 {
         match self {
             Fila::Seccion(..) => 32.0,
-            // 78 de tarjeta y 5 hasta la siguiente.
-            Fila::Tarjeta(_) | Fila::Borrador(_) => 83.0,
+            // 60 de tarjeta y 5 hasta la siguiente.
+            Fila::Tarjeta(_) | Fila::Borrador(_) => 65.0,
             Fila::Raya => 13.0,
             Fila::Fina(_) | Fila::Hallada(_) | Fila::Mas(_) | Fila::Grupo { .. } => 36.0,
-            Fila::EnGrupo(..) => 52.0,
+            Fila::EnGrupo(..) => 34.0,
             Fila::Ninguno => 98.0,
             Fila::Hueco(h) => *h,
         }
@@ -544,28 +544,6 @@ pub fn abrir_url(url: &str, tx: &mut Tx) {
     }
 }
 
-fn proveedores(r: &Row, t: &Tema) -> Vec<El> {
-    r.providers
-        .iter()
-        .map(|p| {
-            let dibujo = i::proveedor(p).unwrap_or(&i::AGENTE);
-            let color = if p == "claudeAgent" {
-                t.claude
-            } else {
-                t.c.foreground
-            };
-            icon(dibujo, 14.0).color(color).dim(0.6)
-        })
-        .collect()
-}
-
-/// La rama se nombra si no es la de siempre: T3 la muestra solo si se pide, y así no hace ruido.
-fn rama(r: &Row) -> Option<&str> {
-    r.branch
-        .as_deref()
-        .filter(|b| r.worktree.is_some() || !matches!(*b, "main" | "master"))
-}
-
 /// Números que no bailan al cambiar.
 pub trait Cifras {
     fn cifras(self) -> Self;
@@ -588,7 +566,6 @@ struct Pinta<'a> {
     ahora: i64,
     activa: bool,
     cursor: bool,
-    entorno: &'a str,
     /// Quedó algo escrito sin mandar.
     borrador: bool,
     /// Lo que agregan las acciones: el campo del nombre y los botones.
@@ -642,32 +619,6 @@ impl Pinta<'_> {
             .unwrap_or_else(|| esquina(r, self.ahora, self.t))
     }
 
-    /// La línea de abajo: servidor, rama, enlaces y proveedor.
-    fn detalle(&self, r: &Row) -> El {
-        let c = &self.t.c;
-        let dato = |s: &str| {
-            chico(s.to_owned(), 400.0)
-                .color(c.secondary_label)
-                .truncate()
-                .shrink()
-                .min_w(0.0)
-        };
-        let mut l = row().w_full().h(16.0).gap(6.0).center_y();
-        if !self.entorno.is_empty() {
-            l = l
-                .child(icon(&i::EQUIPO, 14.0).color(c.muted_foreground))
-                .child(dato(self.entorno));
-        }
-        if let Some(b) = rama(r) {
-            l = l
-                .child(icon(&i::RAMA, 12.0).color(c.muted_foreground))
-                .child(dato(b));
-        }
-        l.child(spacer())
-            .children(insignias(r, Lugar::Barra, self.t))
-            .children(proveedores(r, self.t))
-    }
-
     fn tarjeta(&self, r: &Row) -> El {
         let c = &self.t.c;
         let mut arriba = row()
@@ -689,7 +640,7 @@ impl Pinta<'_> {
         }
         let tarjeta = col()
             .w_full()
-            .h(78.0)
+            .h(60.0)
             .px(10.0)
             .py(8.0)
             .radius(6.0)
@@ -701,8 +652,7 @@ impl Pinta<'_> {
                     .h(20.0)
                     .center_y()
                     .child(self.titulo(r)),
-            )
-            .child(el().w_full().mt(2.0).child(self.detalle(r)));
+            );
         let ocupada = matches!(r.status, Status::Working | Status::Preparing);
         let tarjeta = match r.recede && !self.activa && ocupada {
             true => tarjeta.dim(0.7),
@@ -781,24 +731,17 @@ impl Pinta<'_> {
                     .border_sides([0.0, 0.0, 1.0, 1.0], riel)
                     .corners([0.0, 0.0, 0.0, 6.0]),
             );
-        let cuerpo = col()
-            .w_full()
-            .h(52.0)
-            .px(10.0)
-            .py(5.0)
-            .radius(6.0)
-            .child(
-                row()
-                    .w_full()
-                    .h(24.0)
-                    .gap(8.0)
-                    .center_y()
-                    .children(self.extra.lapiz())
-                    .child(self.titulo(r))
-                    .child(spacer())
-                    .child(self.esquina(r)),
-            )
-            .child(self.detalle(r));
+        let cuerpo = col().w_full().h(34.0).px(10.0).py(5.0).radius(6.0).child(
+            row()
+                .w_full()
+                .h(24.0)
+                .gap(8.0)
+                .center_y()
+                .children(self.extra.lapiz())
+                .child(self.titulo(r))
+                .child(spacer())
+                .child(self.esquina(r)),
+        );
         el().w_full()
             .child(guia)
             .child(el().w_full().pl(20.0).child(self.fondo(cuerpo)))
@@ -1001,7 +944,6 @@ fn dibujar_fila(s: &App, n: usize) -> El {
                     ahora,
                     activa,
                     cursor,
-                    entorno: s.barra.entorno(&r.key.environment),
                     borrador,
                     extra: Extra::de(s, f, r, t),
                 };

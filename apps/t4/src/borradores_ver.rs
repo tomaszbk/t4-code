@@ -193,7 +193,7 @@ pub fn tarjeta(s: &App, b: &Borrador, encima: bool, t: &'static Tema) -> El {
     let c = &t.c;
     col()
         .w_full()
-        .h(78.0)
+        .h(60.0)
         .px(10.0)
         .py(8.0)
         .radius(6.0)
