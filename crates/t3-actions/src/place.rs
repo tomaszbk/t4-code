@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use t3_state::record::str_of;
 
 use crate::Failure;
-use crate::config::{Config, Model, OptionKind, Provider};
+use crate::config::{Config, Model, ModelOption, OptionKind, Provider};
 use crate::selection::{OptionValue, Selection};
 use crate::server::Server;
 
@@ -99,21 +99,42 @@ fn same_model<'a>(model: &Model, others: &'a [Model]) -> Option<&'a Model> {
     })
 }
 
-/// Lo que se eligió a mano también existe en ese modelo.
-fn takes(model: &Model, picked: &[(String, OptionValue)]) -> bool {
-    picked.iter().all(|(id, value)| {
-        *value == OptionValue::Flag(false)
-            || model.options.iter().any(|option| {
-                option.id == *id
-                    && match (&option.kind, value) {
-                        (OptionKind::Select { choices, .. }, OptionValue::Text(wanted)) => {
-                            choices.iter().any(|c| c.id == *wanted)
-                        }
-                        (OptionKind::Toggle { .. }, OptionValue::Flag(_)) => true,
-                        _ => false,
-                    }
-            })
+fn is_effort_id(id: &str) -> bool {
+    matches!(id, "effort" | "reasoningEffort" | "thought_level")
+}
+
+fn is_effort(option: &ModelOption) -> bool {
+    option.role.as_deref() == Some("reasoning") || is_effort_id(&option.id)
+}
+
+/// La misma opción en el modelo de destino, aunque el nombre interno cambie entre un proveedor
+/// nativo (`reasoningEffort`, `thought_level`) y ACP (`effort`, `role: "reasoning"`).
+fn find_option<'a>(from: &Model, id: &str, to: &'a Model) -> Option<&'a ModelOption> {
+    to.options.iter().find(|o| o.id == id).or_else(|| {
+        let effort = is_effort_id(id) || from.options.iter().any(|o| o.id == id && is_effort(o));
+        effort.then(|| to.options.iter().find(|o| is_effort(o)))?
     })
+}
+
+fn option_takes(option: &ModelOption, value: &OptionValue) -> bool {
+    match (&option.kind, value) {
+        (OptionKind::Select { choices, .. }, OptionValue::Text(wanted)) => {
+            choices.iter().any(|c| c.id == *wanted)
+        }
+        (OptionKind::Toggle { .. }, OptionValue::Flag(_)) => true,
+        _ => false,
+    }
+}
+
+/// Si la opción no pide nada distinto de lo normal: un interruptor apagado o el valor por defecto
+/// de una opción que no es el esfuerzo.
+fn is_default_option(from: &Model, id: &str, value: &OptionValue) -> bool {
+    *value == OptionValue::Flag(false)
+        || from
+            .options
+            .iter()
+            .find(|o| o.id == id && !is_effort(o))
+            .is_some_and(|o| o.current().as_ref() == Some(value))
 }
 
 impl Provider {
@@ -160,15 +181,20 @@ impl Config {
             .iter()
             .find(|m| m.slug == from.model)?;
         let there = same_model(model, &to.models)?;
-        if whole && !takes(there, &from.options) {
-            return None;
+        let mut options = Vec::new();
+        for (id, value) in &from.options {
+            match find_option(model, id, there) {
+                Some(target) if option_takes(target, value) => {
+                    if !options.iter().any(|(seen, _)| *seen == target.id) {
+                        options.push((target.id.clone(), value.clone()));
+                    }
+                }
+                _ if whole && !is_default_option(model, id, value) => return None,
+                _ => {}
+            }
         }
         let mut moved = Selection::new(to.instance.clone(), there.slug.clone());
-        let keep = from.options.iter().filter(|one| {
-            let one = std::slice::from_ref(*one);
-            there.options.iter().any(|o| o.id == one[0].0) && takes(there, one)
-        });
-        moved.options = keep.cloned().collect();
+        moved.options = options;
         Some(moved)
     }
 
@@ -216,13 +242,11 @@ impl Config {
             let Some(machine) = named(others, far.host).filter(|m| m.online) else {
                 continue;
             };
-            // Antigravity por Eco no acepta imágenes: va solo si acá no hay otra.
             let same = || {
-                own.driver != "antigravity"
-                    && own.email.as_ref().is_some_and(|email| {
-                        let mut all = machine.accounts.iter();
-                        all.any(|(d, e)| *d == own.driver && e.eq_ignore_ascii_case(email))
-                    })
+                own.email.as_ref().is_some_and(|email| {
+                    let mut all = machine.accounts.iter();
+                    all.any(|(d, e)| *d == own.driver && e.eq_ignore_ascii_case(email))
+                })
             };
             if machine.power() <= best.0 || works && !same() {
                 continue;
@@ -442,6 +466,96 @@ mod tests {
         assert!(is("Linux Origins", "linux-origins") && is("casa", "casa"));
         assert!(!is("asustado", "asus") && !is("MacBook Pro", "macbookair"));
         assert!(!is("mi pc", "pc") && !is("", ""));
+    }
+
+    #[test]
+    fn traduce_el_esfuerzo_entre_nativo_y_eco() {
+        let eco_effort = json!({ "optionDescriptors": [{ "id": "effort", "label": "Effort",
+            "role": "reasoning", "type": "select", "currentValue": "default",
+            "options": [{ "id": "default", "label": "CLI default" },
+                        { "id": "low", "label": "Low" },
+                        { "id": "medium", "label": "Medium" },
+                        { "id": "high", "label": "High" }] }] });
+        let c = config(|v| {
+            v["providers"][0]["models"][0]["capabilities"] = json!({ "optionDescriptors": [
+                { "id": "reasoningEffort", "label": "Reasoning", "type": "select",
+                  "currentValue": "medium",
+                  "options": [{ "id": "low", "label": "Low" },
+                              { "id": "medium", "label": "Medium", "isDefault": true },
+                              { "id": "high", "label": "High" },
+                              { "id": "ultra", "label": "Ultra" }] },
+                { "id": "serviceTier", "label": "Service Tier", "type": "select",
+                  "currentValue": "default",
+                  "options": [{ "id": "default", "label": "Standard", "isDefault": true },
+                              { "id": "priority", "label": "Priority" }] }
+            ] });
+            v["providers"][3]["models"][0]["capabilities"] = eco_effort.clone();
+            v["providers"].as_array_mut().unwrap().push(json!({
+                "instanceId": "antigravity", "driver": "antigravity", "displayName": "Antigravity",
+                "enabled": true, "installed": true, "status": "ready",
+                "auth": { "status": "authenticated", "email": "yo@casa" },
+                "models": [{ "slug": "gemini-4-neon", "name": "Gemini Neon", "isDefault": true,
+                    "capabilities": { "optionDescriptors": [{ "id": "thought_level", "label": "Thinking",
+                        "role": "reasoning", "type": "select", "currentValue": "high",
+                        "options": [{ "id": "low", "label": "Low" },
+                                    { "id": "medium", "label": "Medium" },
+                                    { "id": "high", "label": "High", "isDefault": true }] }] } }]
+            }));
+            v["providers"].as_array_mut().unwrap().push(json!({
+                "instanceId": "eco-asus-agy", "driver": "acpRegistry", "displayName": "eco-asus-agy",
+                "enabled": true, "installed": true, "status": "ready",
+                "auth": { "status": "unknown", "email": "yo@casa" },
+                "models": [{ "slug": "gemini-4-neon", "name": "Gemini Neon", "capabilities": eco_effort }]
+            }));
+            v["settings"]["providerInstances"]["antigravity"] =
+                json!({ "driver": "antigravity", "enabled": true });
+            v["settings"]["providerInstances"]["eco-asus-agy"] = json!({
+                "driver": "acpRegistry", "enabled": true,
+                "config": { "source": "local", "commandArgs": ["--host", "asus", "acp", "agy"] }
+            });
+        });
+        let here = machine("MacBook Pro", 12, 32, "yo@casa");
+        let mut asus = machine("tzbk-asus", 24, 64, "yo@casa");
+        asus.accounts.push(("antigravity".into(), "yo@casa".into()));
+        let others = [asus.clone()];
+
+        // Codex: reasoningEffort -> effort, y serviceTier por defecto no traba.
+        let gpt = Selection::new("codex", "gpt")
+            .with("reasoningEffort", OptionValue::Text("high".into()))
+            .with("serviceTier", OptionValue::Text("default".into()));
+        let moved = c.place(None, gpt, Some(&here), &others);
+        assert_eq!(
+            moved,
+            Selection::new("eco-asus-codex", "gpt")
+                .with("effort", OptionValue::Text("high".into()))
+        );
+        // Al recordar o al volver por apagado, traduce effort -> reasoningEffort.
+        let back = Selection::new("codex", "gpt")
+            .with("reasoningEffort", OptionValue::Text("high".into()));
+        assert_eq!(c.without_place(None, &moved, Some(&here), &others), back);
+        let mut off = asus.clone();
+        off.online = false;
+        assert_eq!(c.place(None, moved, Some(&here), &[off.clone()]), back);
+
+        // Si pide un esfuerzo o un tier que Eco no tiene, se queda acá.
+        let ultra = Selection::new("codex", "gpt")
+            .with("reasoningEffort", OptionValue::Text("ultra".into()));
+        assert_eq!(c.place(None, ultra.clone(), Some(&here), &others), ultra);
+        let prio = Selection::new("codex", "gpt")
+            .with("serviceTier", OptionValue::Text("priority".into()));
+        assert_eq!(c.place(None, prio.clone(), Some(&here), &others), prio);
+
+        // Antigravity: ahora viaja por Eco y traduce thought_level <-> effort.
+        let agy = Selection::new("antigravity", "gemini-4-neon")
+            .with("thought_level", OptionValue::Text("medium".into()));
+        let agy_moved = c.place(None, agy.clone(), Some(&here), &others);
+        assert_eq!(
+            agy_moved,
+            Selection::new("eco-asus-agy", "gemini-4-neon")
+                .with("effort", OptionValue::Text("medium".into()))
+        );
+        assert_eq!(c.without_place(None, &agy_moved, Some(&here), &others), agy);
+        assert_eq!(c.place(None, agy_moved, Some(&here), &[off]), agy);
     }
 
     #[test]
