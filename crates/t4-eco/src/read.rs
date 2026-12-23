@@ -38,9 +38,17 @@ pub fn once(text: &str) -> Vec<(String, Once)> {
     rows(text).filter_map(one).collect()
 }
 
+/// Las filas de `host list`. Una misma computadora puede estar dos veces, entera y con una sola carpeta:
+/// la entera va primero.
+pub fn hosts(text: &str) -> Vec<Vec<&str>> {
+    let mut all: Vec<_> = rows(text).collect();
+    all.sort_by_key(|row| row.get(3).is_some_and(|share| !share.is_empty()));
+    all
+}
+
 /// `known` son los que se vincularon con esta; `access`, lo que se le permite a cada uno.
 pub fn computers(
-    hosts: &str,
+    listed: &str,
     keys: &HashMap<String, String>,
     access: &str,
     known: &str,
@@ -91,7 +99,7 @@ pub fn computers(
         }
     }
     let mut all: Vec<Computer> = Vec::new();
-    for row in rows(hosts) {
+    for row in hosts(listed) {
         let alias = row[0].to_owned();
         let key = keys.get(&alias).cloned();
         let label = key.as_deref().and_then(|k| labels.get(k));
@@ -108,6 +116,9 @@ pub fn computers(
             name,
             here: key.as_deref().and_then(|k| here.get(k)).cloned(),
             alias: Some(alias),
+            address: row
+                .get(1)
+                .and_then(|a| Some(a.rsplit_once(':')?.0.to_owned())),
             key,
         });
     }
@@ -119,6 +130,7 @@ pub fn computers(
                     label => label.to_owned(),
                 },
                 alias: None,
+                address: None,
                 key: Some(key.to_owned()),
                 here: here.get(key).cloned(),
             });

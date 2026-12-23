@@ -83,6 +83,8 @@ pub struct Session {
     /// `macOS`, `iOS`… si se sabe.
     pub os: Option<String>,
     pub browser: Option<String>,
+    /// Desde dónde entró, si no fue desde la misma computadora.
+    pub address: Option<String>,
     /// Un agente (otra PC vinculada, u otra herramienta), no una persona con una app.
     pub is_agent: bool,
     pub permissions: Vec<String>,
@@ -159,6 +161,18 @@ pub enum Unlinked {
     NotLinked,
 }
 
+fn is_loopback(host: &str) -> bool {
+    let ip = host.parse::<std::net::IpAddr>();
+    host == "localhost" || ip.is_ok_and(|ip| ip.is_loopback())
+}
+
+/// El nombre o la dirección que hay en una URL, sin el puerto.
+fn host(url: &str) -> Option<String> {
+    let url = url.parse::<ureq::http::Uri>().ok()?;
+    let host = url.host()?.trim_matches(['[', ']']);
+    (!is_loopback(host)).then(|| host.to_owned())
+}
+
 fn list(value: &Value) -> impl Iterator<Item = &Value> {
     value.as_array().into_iter().flatten()
 }
@@ -201,6 +215,7 @@ impl Session {
             device: some("deviceType").unwrap_or_else(|| "unknown".into()),
             os: some("os"),
             browser: some("browser"),
+            address: some("ipAddress").filter(|ip| !is_loopback(ip)),
             is_agent: str_of(value, "subject") == "mcp-client",
             permissions: granted
                 .iter()
@@ -471,9 +486,12 @@ impl Server {
             )
             .map_err(Failure::sealed)?;
         if str_of(&made, "type") != "credential" {
-            return Err(Failure::not_allowed(
-                "Connecting needs a code from the other computer.",
-            ));
+            return Err(Failure::not_allowed(match str_of(&made, "reason") {
+                "link_access" => "It needs full access to that computer.",
+                "unreachable" => "That computer did not answer.",
+                "version" => "That computer needs a newer T3 Code.",
+                _ => "That computer did not let this app in.",
+            }));
         }
         let link = PeerLink::read(&made);
         Ok((link.urls, str_of(&made, "credential").into()))
@@ -553,6 +571,8 @@ pub struct Device {
     pub reachable_by_app: bool,
     /// Es la app de T3 de esta misma computadora.
     pub is_local_app: bool,
+    /// Dónde se la conoce. Dos filas con una en común son el mismo aparato.
+    pub addresses: Vec<String>,
 }
 
 /// Con qué nombre se presenta una PC vinculada (`LINK_CLIENT_NAME_PREFIX`).
@@ -582,6 +602,7 @@ pub fn devices(here: &Known, others: &[Known]) -> Vec<Device> {
         expires_at: None,
         reachable_by_app: true,
         is_local_app: false,
+        addresses: Vec::new(),
     }];
     // Las que ya se le asignaron a una PC no se repiten abajo.
     let mut used: Vec<&str> = Vec::new();
@@ -661,6 +682,10 @@ pub fn devices(here: &Known, others: &[Known]) -> Vec<Device> {
             .into_iter()
             .flatten()
             .min(),
+            addresses: (outgoing.iter().flat_map(|link| &link.urls))
+                .filter_map(|url| host(url))
+                .chain(session.and_then(|one| one.address.clone()))
+                .collect(),
             outgoing: outgoing.cloned(),
             incoming,
             reachable_by_app: known.is_some_and(|one| one.online),
@@ -699,6 +724,7 @@ pub fn devices(here: &Known, others: &[Known]) -> Vec<Device> {
             expires_at: Some(session.expires_at),
             reachable_by_app: false,
             is_local_app: session.is_local_app,
+            addresses: session.address.iter().cloned().collect(),
         });
     }
     rows

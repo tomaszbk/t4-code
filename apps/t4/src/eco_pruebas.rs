@@ -91,7 +91,10 @@ fn se_vincula_pegando_el_codigo_y_se_pide_todo_desde_la_fila() {
     until(|| a.eco.asks()?.is_empty().then_some(()));
     clic(&mut rt, "eco-pedir");
     a.eco.answer(&a.ask(), Answer::Always).unwrap();
-    esperar(&mut rt, "ver los hilos", |rt| hay(rt, "eco-hilos"));
+    esperar(&mut rt, "acceso completo", |rt| {
+        let mut alla = rt.state().eco.alla.values();
+        alla.any(|a| a.as_ref().is_ok_and(|a| a.rights.full))
+    });
 
     // De este lado: se permite con un paso más, y se saca.
     clic(&mut rt, "eco-permitir");
@@ -178,9 +181,9 @@ fn en_vivo_abre_los_hilos_de_otra_pc() {
     let bin = a.home.join(".t3/bin");
     std::fs::create_dir_all(&bin).unwrap();
     std::os::unix::fs::symlink(t3.join("userdata"), a.home.join(".t3/userdata")).unwrap();
-    let yo = std::env::var("HOME").unwrap();
-    let guion = format!("#!/bin/sh\nHOME={yo} exec {yo}/.t3/bin/t3 \"$@\"\n");
-    std::fs::write(bin.join("t3"), guion).unwrap();
+    // Como queda el comando cuando la app se movió: se usa la que está corriendo.
+    let roto = "#!/bin/sh\necho 'T3 Code has moved or been removed.' >&2\nexit 127\n";
+    std::fs::write(bin.join("t3"), roto).unwrap();
     let mut chmod = std::process::Command::new("chmod");
     assert!(
         chmod
@@ -203,11 +206,8 @@ fn en_vivo_abre_los_hilos_de_otra_pc() {
         clic(&mut rt, "abrir-devices");
         rt
     };
+    // Sin tocar nada: con acceso completo, sus hilos se ven.
     let mut rt = abrir();
-    abrir_fila(&mut rt);
-    esperar(&mut rt, "ver los hilos", |rt| hay(rt, "eco-hilos"));
-    clic(&mut rt, "eco-hilos");
-    assert!(hay(&rt, "eco-abriendo"));
     let ya = std::time::Instant::now();
     esperar(&mut rt, "conectada", |rt| conectado(rt, &id));
     println!("conectada en {:?}", ya.elapsed());
@@ -262,6 +262,7 @@ fn capturas_de_eco() {
             name: name.into(),
             alias: alias.map(str::to_owned),
             key: Some(name.into()),
+            address: None,
             here: Some(here),
         };
         let todo = Rights {

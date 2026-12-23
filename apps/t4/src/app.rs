@@ -249,6 +249,7 @@ impl App {
         self.preparar_actualizar();
         self.reunion.recordar(&almacen);
         self.abrir_lista()?;
+        self.traer_vinculadas();
         self.comp.conectar(
             &almacen,
             self.avisar.clone().unwrap_or_else(|| Arc::new(|| {})),
@@ -642,8 +643,13 @@ impl App {
     }
 
     /// Deja para dentro de un rato guardar cómo quedó la ventana.
-    pub fn anotar(&mut self, tx: &mut Tx) {
+    /// Se guarda la próxima vez que se mire.
+    pub fn guardar_luego(&mut self) {
         self.guardar = Some(self.reloj + 0.5);
+    }
+
+    pub fn anotar(&mut self, tx: &mut Tx) {
+        self.guardar_luego();
         tx.request_poll();
     }
 

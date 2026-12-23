@@ -4,7 +4,7 @@
 //! Lo que tarda corre afuera y vuelve por un buzón, como en [`crate::devices`]. Carpetas, límites y
 //! lo demás se manejan en la app de Eco.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::thread;
@@ -31,8 +31,14 @@ enum Llega {
     Alla(String, Result<There, String>),
     /// Contestaron allá el pedido de acceso completo.
     Contestaron(String, Result<String, String>),
-    Abierto(String, Result<(Servidor, Tunnel), String>),
+    Abierto(String, Result<Entrada, String>),
     Hecho(Result<(), String>),
+}
+
+enum Entrada {
+    Nueva(Servidor, Tunnel),
+    /// La app ya está conectada a ella por otro lado: ese servidor.
+    YaEstaba(Arc<str>),
 }
 
 #[derive(Clone, Default)]
@@ -73,6 +79,10 @@ pub struct Eco {
     pub pidiendo: HashMap<String, Arc<()>>,
     /// La que se está abriendo.
     pub abriendo: Option<String>,
+    /// Por qué no se ven los hilos de una, por el nombre con que se la usa.
+    pub sin_hilos: HashMap<String, String>,
+    /// Las que ya se probó abrir.
+    probadas: HashSet<String>,
     lejos: HashMap<Arc<str>, Lejos>,
     buzon: Buzon,
     ronda: Option<mpsc::Sender<()>>,
@@ -82,6 +92,13 @@ impl Eco {
     /// Este servidor está en otra PC, aunque su dirección sea de acá.
     pub fn es_de_otra(&self, id: &Arc<str>) -> bool {
         self.lejos.contains_key(id)
+    }
+
+    pub fn probar_de_nuevo(&mut self) {
+        let fallo: Vec<_> = self.sin_hilos.drain().map(|(alias, _)| alias).collect();
+        for alias in fallo {
+            self.probadas.remove(&alias);
+        }
     }
 
     pub fn olvidar(&mut self, id: &Arc<str>) {
@@ -140,6 +157,8 @@ impl Eco {
             vence: None,
             de_la_app: false,
             app_local: false,
+            enlazada: false,
+            direcciones: c.address.iter().cloned().collect(),
             eco: Some(c.clone()),
         }
     }
@@ -238,27 +257,35 @@ fn ronda(eco: &Programa, avisos: &mpsc::Receiver<()>, buzon: &Buzon, avisar: &Wa
     }
 }
 
-/// Entra al T3 de otra PC: consigue un código, abre el camino y lo canjea.
+/// Entra al T3 de otra PC: abre el camino, mira quién es, y si falta consigue un código y lo canjea.
 fn abrir_t3(
     eco: &Programa,
     almacen: &almacen::Almacen,
     alias: &str,
     clave: &str,
-) -> Result<(Servidor, Tunnel), String> {
-    let codigo = eco.t3(alias)?.code;
+    estan: &HashSet<Arc<str>>,
+) -> Result<Entrada, String> {
+    eco.t3_port(alias)?;
     let tunel = Tunnel::open(eco, clave)?;
     let desde = Instant::now();
-    loop {
-        match almacen::emparejar_por(almacen, &tunel.url(), &codigo, Some(clave)) {
-            Ok(s) => return Ok((s, tunel)),
+    let no = |e: t3_wire::Error| crate::devices::por_que_no_entro(&e).to_owned();
+    let quien = loop {
+        match t3_wire::auth::discover(&tunel.url()) {
+            Ok(quien) => break quien.environment_id,
             Err(t3_wire::Error::Transport(_) | t3_wire::Error::Disconnected)
                 if desde.elapsed() < LLEGAR =>
             {
                 thread::sleep(Duration::from_millis(150));
             }
-            Err(e) => return Err(crate::devices::por_que_no_entro(&e).to_owned()),
+            Err(e) => return Err(no(e)),
         }
+    };
+    if let Some(id) = estan.get(&*quien) {
+        return Ok(Entrada::YaEstaba(id.clone()));
     }
+    let codigo = eco.t3(alias)?.code;
+    let s = almacen::emparejar_por(almacen, &tunel.url(), &codigo, Some(clave)).map_err(no)?;
+    Ok(Entrada::Nueva(s, tunel))
 }
 
 impl App {
@@ -308,14 +335,11 @@ impl App {
         });
     }
 
+    /// Con Devices cerrada, solo las que pueden faltar en la barra.
     fn mirar_alla(&self) {
-        for alias in self
-            .eco
-            .mirada
-            .computers
-            .iter()
-            .filter_map(|c| c.alias.clone())
-        {
+        let todas = self.eco.mirada.computers.iter();
+        let miradas = todas.filter(|c| self.devices.abierta || !self.se_ve(c));
+        for alias in miradas.filter_map(|c| c.alias.clone()) {
             self.con_eco(move |e| {
                 let r = e.reach(&alias);
                 Llega::Alla(alias, r)
@@ -365,19 +389,65 @@ impl App {
         self.con_eco(move |e| Llega::Hecho(e.forget(&c)));
     }
 
-    /// Sus hilos pasan a estar en la barra.
-    pub fn abrir_hilos_de(&mut self, c: &Computer) {
-        let (Some(alias), Some(clave)) = (c.alias.clone(), c.key.clone()) else {
+    /// Los hilos de esa ya están en la barra, por Eco o por otro lado.
+    fn se_ve(&self, c: &Computer) -> bool {
+        let Some(clave) = &c.key else { return false };
+        let suya = format!("eco:{clave}");
+        let conectado = |id: &String| self.enlaces.contains_key(&**id);
+        let mut juntos = self.devices.dichos.juntos.iter();
+        self.eco.lejos.values().any(|l| l.clave == *clave)
+            || juntos.any(|(a, b)| *a == suya && conectado(b) || *b == suya && conectado(a))
+    }
+
+    /// Los hilos de las PC vinculadas se ven siempre: se entra a las que falten, de a una.
+    pub fn abrir_hilos_de_eco(&mut self) {
+        // Por T3 se llega derecho, sin un túnel: primero esas.
+        if self.devices.trayendo || self.eco.abriendo.is_some() {
+            return;
+        }
+        let Some(almacen) = self.almacen.clone() else {
             return;
         };
-        let Some(almacen) = self.almacen.clone().filter(|_| self.eco.abriendo.is_none()) else {
+        let falta = |c: &&Computer| {
+            let Some(alias) = &c.alias else { return false };
+            let puede = matches!(self.eco.alla.get(alias), Some(Ok(a)) if a.rights.full);
+            puede && !self.eco.probadas.contains(alias) && !self.se_ve(c)
+        };
+        let una = self.eco.mirada.computers.iter().find(falta);
+        let Some((alias, clave)) = una.and_then(|c| Some((c.alias.clone()?, c.key.clone()?)))
+        else {
             return;
         };
+        self.eco.probadas.insert(alias.clone());
+        self.eco.sin_hilos.remove(&alias);
         self.eco.abriendo = Some(alias.clone());
+        let estan = self.enlaces.keys().cloned().collect();
         self.con_eco(move |e| {
-            let r = abrir_t3(e, &almacen, &alias, &clave);
+            let r = abrir_t3(e, &almacen, &alias, &clave, &estan);
             Llega::Abierto(alias, r)
         });
+    }
+
+    /// Terminó de entrar a una, o no pudo.
+    fn abierta_por_eco(&mut self, alias: String, r: Result<Entrada, String>) {
+        self.eco.abriendo.take_if(|a| *a == alias);
+        let r = r.and_then(|e| match e {
+            Entrada::Nueva(s, t) => self.sumar_por_eco(&s, t),
+            Entrada::YaEstaba(id) => {
+                let mut todas = self.eco.mirada.computers.iter();
+                let suya = todas.find(|c| c.alias.as_ref() == Some(&alias));
+                if let Some(clave) = suya.and_then(|c| c.key.as_ref()) {
+                    self.devices.son_la_misma(&format!("eco:{clave}"), &id);
+                    self.guardar_luego();
+                }
+                Ok(())
+            }
+        });
+        if let Err(e) = r {
+            self.eco.sin_hilos.insert(alias, e);
+            let luego = self.ahora_ms() + crate::devices::DE_NUEVO;
+            self.devices.traer_en.get_or_insert(luego);
+        }
     }
 
     pub fn abrir_app_de_eco(&mut self) {
@@ -412,9 +482,7 @@ impl App {
                 Llega::Pedidos(p) => self.llegaron_pedidos(p),
                 Llega::Mirada(Ok(m)) => {
                     self.eco.mirada = m;
-                    if self.devices.abierta {
-                        self.mirar_alla();
-                    }
+                    self.mirar_alla();
                 }
                 Llega::Mirada(Err(_)) => {}
                 Llega::Alla(alias, r) => _ = self.eco.alla.insert(alias, r),
@@ -425,12 +493,7 @@ impl App {
                         Err(e) => self.fallo_eco(e),
                     }
                 }
-                Llega::Abierto(alias, r) => {
-                    self.eco.abriendo.take_if(|a| *a == alias);
-                    if let Err(e) = r.and_then(|(s, t)| self.sumar_por_eco(&s, t)) {
-                        self.fallo_eco(e);
-                    }
-                }
+                Llega::Abierto(alias, r) => self.abierta_por_eco(alias, r),
                 Llega::Hecho(r) => {
                     if let Err(e) = r {
                         self.fallo_eco(e);
@@ -438,6 +501,9 @@ impl App {
                     self.mirar_eco();
                 }
             }
+        }
+        if hay {
+            self.abrir_hilos_de_eco();
         }
         hay
     }
@@ -447,6 +513,7 @@ impl App {
         if self.enlaces.contains_key(&id) {
             self.soltar(&id);
         }
+        self.devices.sin_hilos.remove(&id);
         let clave = s.eco.clone().unwrap_or_default();
         let tunel = Some(tunel);
         self.eco.lejos.insert(id, Lejos { clave, tunel });

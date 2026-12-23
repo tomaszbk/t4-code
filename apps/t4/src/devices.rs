@@ -35,6 +35,9 @@ const POR_VENCER: i64 = 7 * DIA;
 /// Cuánto dura un código copiado en el portapapeles.
 const COPIADO: Duration = Duration::from_secs(5 * 60);
 const VENCE: WakeKey = WakeKey::new(0x7434_0011);
+/// Cada cuánto se prueba de nuevo con una PC vinculada que no contestó: puede estar apagada.
+pub const DE_NUEVO: i64 = 5 * 60 * 1000;
+const TRAER: WakeKey = WakeKey::new(0x7434_0024);
 
 pub const INVITACION: &str = "devices-invitacion";
 pub const DIRECCION: &str = "devices-direccion";
@@ -55,6 +58,10 @@ pub struct Equipo {
     pub de_la_app: bool,
     /// Es la app de T3 de esta misma computadora.
     pub app_local: bool,
+    /// Esta PC tiene acceso completo a ella: sus hilos se ven siempre.
+    pub enlazada: bool,
+    /// Dónde se la conoce.
+    pub direcciones: Vec<String>,
     /// Está vinculada por Eco.
     pub eco: Option<Computer>,
 }
@@ -250,6 +257,10 @@ impl Dialogo {
 /// Lo que vuelve de un hilo de trabajo.
 enum Vuelta {
     Enlaces(Arc<str>, Vec<PeerLink>),
+    /// Una PC vinculada que todavía no estaba en la barra.
+    Traida(Arc<str>, Result<Servidor, String>),
+    /// Se miraron todas. `false`: no se pudo preguntar cuáles son.
+    Traidas(bool),
     Sumado(u64, Result<Servidor, String>),
     /// El T3 de esta computadora, desde la primera pantalla.
     Primero(Result<Servidor, String>),
@@ -283,6 +294,11 @@ pub struct Devices {
     /// Quién puede entrar a cada servidor, al día mientras la pantalla está abierta.
     accesos: HashMap<Arc<str>, AccessFeed>,
     enlaces: HashMap<Arc<str>, Vec<PeerLink>>,
+    /// Por qué no se ven los hilos de una PC vinculada.
+    pub sin_hilos: HashMap<Arc<str>, String>,
+    pub trayendo: bool,
+    /// Cuándo volver a mirar qué PC vinculadas faltan. `None`: ya están todas.
+    pub traer_en: Option<i64>,
     turno: u64,
     /// Para dibujar una lista inventada.
     #[cfg(test)]
@@ -293,6 +309,14 @@ impl Devices {
     /// El diálogo que hizo un pedido, si sigue abierto.
     fn del_turno(&mut self, turno: u64) -> Option<&mut Dialogo> {
         self.dialogo.as_mut().filter(|d| d.turno == turno)
+    }
+
+    /// Se comprobó que son la misma PC, salvo que la persona haya dicho que no.
+    pub fn son_la_misma(&mut self, de_eco: &str, id: &Arc<str>) {
+        if !self.dichos.aparte.iter().any(|x| x == de_eco) {
+            self.dichos.juntos.push((de_eco.to_owned(), id.to_string()));
+            self.rearmar();
+        }
     }
 
     /// Alguien usó el código de Eco que se estaba mostrando: el pedido ocupa su lugar.
@@ -359,6 +383,11 @@ fn nivel_de_app(s: &Session) -> &'static str {
     }
 }
 
+/// Con acceso completo, T3 deja que las apps de una PC entren también a la otra.
+fn da_sus_hilos(l: &PeerLink) -> bool {
+    l.access == Some(Access::FullAccess) && l.status != "expired"
+}
+
 fn es_local(base: &str) -> bool {
     let sin = base.split_once("://").map_or(base, |(_, r)| r);
     let host = sin.split('/').next().unwrap_or_default();
@@ -386,6 +415,25 @@ pub fn por_que_no_entro(e: &t3_wire::Error) -> &'static str {
         E::ProtocolMismatch => "That computer runs a different version of T3 Code.",
         _ => "T3 Code did not answer at that address.",
     }
+}
+
+/// Entra a una PC vinculada a la que atiende `server`, que le pide el código.
+fn entrar_por_enlace(
+    server: &Server,
+    almacen: &almacen::Almacen,
+    l: &PeerLink,
+) -> Result<Servidor, String> {
+    // Antes de pedirlo: que se llegue desde acá, y que sea ella.
+    let es = |url: &&String| {
+        t3_wire::auth::discover(url).is_ok_and(|e| e.environment_id == l.environment)
+    };
+    let url = l.urls.iter().find(es);
+    let url = url.ok_or("This app could not reach that computer.")?;
+    let (_, codigo) = server.code_for_app(&l.environment).map_err(|f| match f {
+        Failure::NotAllowed(por) => por,
+        _ => "That computer did not let this app in.".into(),
+    })?;
+    almacen::emparejar(almacen, url, &codigo).map_err(|e| por_que_no_entro(&e).into())
 }
 
 fn por_que_no_se_unio(f: &Failure) -> &'static str {
@@ -512,6 +560,8 @@ fn armar(todos: &[Known], conexion: &HashMap<&str, &Connection>, ahora: i64) -> 
                 .filter(|v| *v > ahora && v - ahora < POR_VENCER),
             de_la_app: propio.is_some(),
             app_local: d.is_local_app,
+            enlazada: d.outgoing.as_ref().is_some_and(da_sus_hilos),
+            direcciones: d.addresses,
             eco: None,
             id: d.id.as_str().into(),
         }
@@ -677,6 +727,8 @@ impl App {
             for (id, _) in self.servidores.clone() {
                 self.leer_equipo(&id);
             }
+            self.eco.probar_de_nuevo();
+            self.traer_vinculadas();
             self.mirar_eco();
         }
         tx.request_poll();
@@ -731,6 +783,49 @@ impl App {
         ids.into_iter().map(known).collect()
     }
 
+    /// Los hilos de las PC vinculadas a esta se ven siempre: se entra a las que falten.
+    pub fn traer_vinculadas(&mut self) {
+        let Some(almacen) = self.almacen.clone().filter(|_| !self.devices.trayendo) else {
+            return;
+        };
+        self.devices.traer_en = None;
+        let Some(link) = self.aca().and_then(|id| self.enlaces.get(&id)).cloned() else {
+            return;
+        };
+        self.devices.trayendo = true;
+        let estan: HashSet<Arc<str>> = self.enlaces.keys().cloned().collect();
+        let (buzon, avisar) = (self.devices.buzon.clone(), self.avisador());
+        self.pedir(move || {
+            let server = Server::new(link).with_patience(PACIENCIA);
+            let Ok(todas) = server.peer_links() else {
+                return Some(Vuelta::Traidas(false));
+            };
+            let faltan = |l: &&PeerLink| da_sus_hilos(l) && !estan.contains(&*l.environment);
+            for l in todas.iter().filter(faltan) {
+                let r = entrar_por_enlace(&server, &almacen, l);
+                let mut b = buzon.lock().unwrap_or_else(PoisonError::into_inner);
+                b.push(Vuelta::Traida(l.environment.as_str().into(), r));
+                drop(b);
+                avisar();
+            }
+            Some(Vuelta::Traidas(true))
+        });
+    }
+
+    /// Vuelve a probar con las que no contestaron.
+    fn insistir(&mut self, tx: &mut Tx) {
+        let Some(en) = self.devices.traer_en else {
+            return;
+        };
+        let falta = en - self.ahora_ms();
+        if falta > 0 {
+            tx.wake_after_key(TRAER, Duration::from_millis(falta as u64 + 50));
+        } else {
+            self.eco.probar_de_nuevo();
+            self.traer_vinculadas();
+        }
+    }
+
     pub fn poll_devices(&mut self, tx: &mut Tx) -> bool {
         let llego = std::mem::take(
             &mut *self
@@ -743,6 +838,7 @@ impl App {
         for v in llego {
             self.recibir_de_devices(v);
         }
+        self.insistir(tx);
         if !self.devices.abierta {
             return cambio;
         }
@@ -813,12 +909,32 @@ impl App {
     fn recibir_de_devices(&mut self, v: Vuelta) {
         match v {
             Vuelta::Enlaces(id, l) => _ = self.devices.enlaces.insert(id, l),
+            Vuelta::Traida(id, r) => {
+                let r = match self.enlaces.contains_key(&id) {
+                    true => Ok(()),
+                    false => r.and_then(|s| {
+                        let no = |_| "Could not connect to it.".to_owned();
+                        self.sumar(&s).map_err(no)
+                    }),
+                };
+                match r {
+                    Ok(()) => _ = self.devices.sin_hilos.remove(&id),
+                    Err(e) => _ = self.devices.sin_hilos.insert(id, e),
+                }
+            }
+            Vuelta::Traidas(se_pudo) => {
+                self.devices.trayendo = false;
+                let falta = !se_pudo || !self.devices.sin_hilos.is_empty();
+                self.devices.traer_en = falta.then(|| self.ahora_ms() + DE_NUEVO);
+                self.abrir_hilos_de_eco();
+            }
             Vuelta::Primero(r) => {
                 self.devices.entrando = false;
                 let r = r.and_then(|s| {
                     let no = |_| "Could not connect to it.".to_owned();
                     self.sumar(&s).map_err(no)
                 });
+                self.traer_vinculadas();
                 self.devices.falla = r.err();
             }
             Vuelta::Sumado(turno, r) => {
@@ -834,6 +950,7 @@ impl App {
                     && let Some(id) = self.aca()
                 {
                     self.leer_equipo(&id);
+                    self.traer_vinculadas();
                 }
                 self.termino(turno, r.map(|l| l.name));
             }
@@ -1172,6 +1289,7 @@ mod tests {
             device: device.into(),
             os: None,
             browser: None,
+            address: None,
             is_agent: device == "bot",
             is_local_app: false,
             permissions: permisos.iter().map(|p| (*p).to_owned()).collect(),

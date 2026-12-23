@@ -63,6 +63,14 @@ impl fmt::Debug for Session {
     }
 }
 
+const APARATO: (&str, &str) = if cfg!(target_os = "android") {
+    ("mobile", "Android")
+} else if cfg!(target_os = "macos") {
+    ("desktop", "macOS")
+} else {
+    ("desktop", "Linux")
+};
+
 fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_global(Some(TIMEOUT))
@@ -134,6 +142,9 @@ impl Session {
                 "urn:ietf:params:oauth:token-type:access_token",
             ),
             ("client_label", label),
+            // Con qué aparato se entra: así los demás saben que es el teléfono.
+            ("client_device_type", APARATO.0),
+            ("client_os", APARATO.1),
         ]))?;
         Ok(Self::new(base, token.access_token))
     }

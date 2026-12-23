@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use t3_actions::devices::DeviceKind;
 
 use crate::app::App;
-use crate::devices::{Equipo, Estado};
+use crate::devices::{Devices, Equipo, Estado};
 
 /// Cómo una app se presenta cuando entró por el enlace de otra PC (`PeerClientPairing.ts`).
 const VIA: &str = " \u{b7} via ";
@@ -85,10 +85,27 @@ fn unico(equipos: &[Equipo], es: impl Fn(&Equipo) -> bool) -> Option<usize> {
     todos.next().is_none().then_some(n)
 }
 
-/// De qué PC se sabe que es, sin preguntar.
+fn es_movil(e: &Equipo) -> bool {
+    matches!(e.clase, DeviceKind::Phone | DeviceKind::Tablet)
+}
+
+/// De qué aparato se sabe que es, sin preguntar.
 fn dueno(equipos: &[Equipo], e: &Equipo) -> Option<usize> {
     if e.app_local {
         return unico(equipos, |o| o.clase == DeviceKind::ThisComputer);
+    }
+    // Entran desde el mismo lugar.
+    let puede = |o: &Equipo| match e.clase {
+        DeviceKind::App | DeviceKind::Agent => es_pc(o) || es_movil(o),
+        DeviceKind::Phone | DeviceKind::Tablet => es_movil(o),
+        _ => es_de_eco(e) && es_pc(o),
+    };
+    let junto = |o: &Equipo| {
+        let comparten = o.direcciones.iter().any(|d| e.direcciones.contains(d));
+        comparten && o.id != e.id && !es_de_eco(o) && puede(o)
+    };
+    if let Some(n) = equipos.iter().position(junto) {
+        return Some(n);
     }
     if e.clase == DeviceKind::App
         && let Some((_, pc)) = e.nombre.rsplit_once(VIA)
@@ -100,8 +117,13 @@ fn dueno(equipos: &[Equipo], e: &Equipo) -> Option<usize> {
     if es_de_eco(e) {
         // Eco usa el nombre de la PC en la red, y T3 el que se le puso.
         let suyo = pelado(&e.nombre);
+        let entera = |o: &Equipo| {
+            let mut palabras = o.nombre.split(|l: char| !l.is_alphanumeric());
+            palabras.any(|p| pelado(p) == suyo)
+        };
         return unico(equipos, |o| {
-            es_pc(o) && !es_de_eco(o) && suyo.len() >= 6 && pelado(&o.nombre).contains(&suyo)
+            let parecido = suyo.len() >= 6 && pelado(&o.nombre).contains(&suyo);
+            es_pc(o) && !es_de_eco(o) && !suyo.is_empty() && (parecido || entera(o))
         });
     }
     None
@@ -242,8 +264,13 @@ impl App {
     }
 
     pub fn rearmar_aparatos(&mut self) {
-        let equipos = self.devices.equipos.clone();
-        self.devices.aparatos = juntar(equipos, &self.devices.dichos);
+        self.devices.rearmar();
+    }
+}
+
+impl Devices {
+    pub fn rearmar(&mut self) {
+        self.aparatos = juntar(self.equipos.clone(), &self.dichos);
     }
 }
 
@@ -268,6 +295,8 @@ mod tests {
             vence: None,
             de_la_app: false,
             app_local: false,
+            enlazada: false,
+            direcciones: vec![],
             eco: None,
         }
     }
@@ -334,6 +363,39 @@ mod tests {
                 ("s3", vec!["s3"]),
             ]
         );
+    }
+
+    #[test]
+    fn el_que_entra_desde_el_mismo_lugar_es_el_mismo() {
+        let mut v = casa();
+        let en = |e: &mut Equipo, d: &[&str]| {
+            e.direcciones = d.iter().map(|d| (*d).to_owned()).collect();
+        };
+        en(&mut v[2], &["100.0.0.3", "192.168.1.40"]);
+        en(&mut v[6], &["100.0.0.9"]);
+        en(&mut v[7], &["100.0.0.9"]);
+        en(&mut v[9], &["192.168.1.40"]);
+        // Este nombre es una palabra del de la PC.
+        v.push(uno("eco:3", "pro", DeviceKind::Computer));
+        let a = juntar(v.clone(), &Dichos::default());
+        assert_eq!(
+            ver(&a),
+            [
+                ("mac", vec!["mac", "s1", "eco:3"]),
+                ("air", vec!["air", "s2", "eco:1"]),
+                ("asus", vec!["asus", "eco:2"]),
+                ("tel", vec!["tel", "t4"]),
+                ("s3", vec!["s3"]),
+            ]
+        );
+        // Un teléfono que entra con dos apps sigue siendo uno, y no es la PC que está al lado.
+        v.push(uno("tel2", "T4", DeviceKind::Phone));
+        en(&mut v[11], &["100.0.0.9"]);
+        v.push(uno("tel3", "Other", DeviceKind::Phone));
+        en(&mut v[12], &["192.168.1.40"]);
+        let a = juntar(v, &Dichos::default());
+        let partes = |id: &str| a.iter().find(|a| *a.id == *id).unwrap().partes.len();
+        assert_eq!([partes("tel"), partes("tel3"), partes("asus")], [3, 1, 2]);
     }
 
     #[test]

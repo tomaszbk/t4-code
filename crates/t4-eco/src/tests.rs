@@ -164,11 +164,12 @@ fn el_tunel_llega_se_recompone_y_no_queda_abierto() {
 #[test]
 fn lo_que_contesta_eco() {
     let keys = HashMap::from([
-        ("linux".to_owned(), "K1".to_owned()),
+        // La misma, con otro nombre y una sola carpeta.
+        ("old".to_owned(), "K1".to_owned()),
+        ("linux".into(), "K1".into()),
         ("pc-1".into(), "K2".into()),
     ]);
-    let hosts =
-        "linux\t10.0.0.2:8443\t/k\tweb\npc-1\t10.0.0.3:8443\t/k\t\nmanual\t10.0.0.4:8443\t/k\t\n";
+    let hosts = "old\t10.0.0.2:8443\t/old\tweb\nlinux\t10.0.0.2:8443\t/k\t\npc-1\t10.0.0.3:8443\t/k\t\nmanual\t10.0.0.4:8443\t/k\t\n";
     let known = "K1\tLinux box\t1\t0\tactive\nK2\tStudio\t1\t0\tactive\nK3\t\t1\t0\tactive\nK4\tOld\t1\t0\trevoked\n";
     let access = "peer\tK1\ttrusted\npeer\tK2\tview\ngrant\tK2\tweb\trwx\t0\npeer\tK4\ttrusted\n\
                   agents\tK2\tpc-1\t/k\tcodex,claude\t\t0\tusage\n";
@@ -184,6 +185,7 @@ fn lo_que_contesta_eco() {
         ("Computer K3", false, true),
     ];
     assert_eq!(names, want);
+    assert_eq!(all[0].address.as_deref(), Some("10.0.0.2"));
     assert!(all[0].here.as_ref().unwrap().full);
     let studio = all[1].here.as_ref().unwrap();
     let web = Folder {

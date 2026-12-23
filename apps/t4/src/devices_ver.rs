@@ -199,6 +199,7 @@ fn fila(s: &App, a: &Aparato, primera: bool, t: &Tema) -> El {
 fn adentro(s: &App, a: &Aparato, t: &Tema) -> El {
     let todas = a.partes.iter().enumerate();
     let mut hijos: Vec<El> = todas.flat_map(|(n, p)| parte(s, a, p, n > 0, t)).collect();
+    hijos.extend(sus_hilos(s, a, t));
     hijos.extend(mismo_que(s, a, t));
     col()
         .key("aparato-conexiones")
@@ -206,6 +207,53 @@ fn adentro(s: &App, a: &Aparato, t: &Tema) -> El {
         .pb(12.0)
         .gap(4.0)
         .children(hijos)
+}
+
+/// Los hilos de una PC vinculada se ven siempre. Si todavía no, por qué.
+fn sus_hilos(s: &App, a: &Aparato, t: &Tema) -> Option<El> {
+    if a.partes.iter().any(|p| p.de_la_app) {
+        return None;
+    }
+    let alias = |p: &Equipo| p.eco.as_ref()?.alias.clone();
+    let abriendo = a.partes.iter().any(|p| {
+        let por_eco = alias(p).is_some_and(|x| s.eco.abriendo.as_ref() == Some(&x));
+        por_eco || p.enlazada && s.devices.trayendo
+    });
+    let por = a.partes.iter().find_map(|p| {
+        let por_eco = || s.eco.sin_hilos.get(&alias(p)?);
+        s.devices.sin_hilos.get(&p.id).or_else(por_eco)
+    });
+    let (dice, fin) = match (abriendo, por) {
+        (true, _) => ("Opening its threads…", girando(14.0, t.c.muted_foreground)),
+        (false, Some(por)) => (
+            &**por,
+            boton_texto("hilos-otra-vez", "Try again", false, t, |s, _| {
+                s.eco.probar_de_nuevo();
+                s.traer_vinculadas();
+                s.abrir_hilos_de_eco();
+            }),
+        ),
+        (false, None) => return None,
+    };
+    Some(
+        row()
+            .key("sus-hilos")
+            .w_full()
+            .min_h(40.0)
+            .pl(44.0)
+            .pr(16.0)
+            .gap(8.0)
+            .center_y()
+            .child(
+                col()
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0)
+                    .child(chico("Its threads", 500.0).color(t.c.foreground))
+                    .child(chico(dice, 400.0).color(t.c.muted_foreground).wrap()),
+            )
+            .child(fin),
+    )
 }
 
 fn parte(s: &App, a: &Aparato, e: &Equipo, sumada: bool, t: &Tema) -> Vec<El> {
@@ -237,7 +285,8 @@ fn parte(s: &App, a: &Aparato, e: &Equipo, sumada: bool, t: &Tema) -> Vec<El> {
         let de_eco = x.via == "Eco";
         let quitable = match e.eco {
             Some(_) => de_eco,
-            None => e.de_la_app && x.via == "T4",
+            // Mientras estén vinculadas, sus hilos se ven.
+            None => e.de_la_app && x.via == "T4" && !e.enlazada,
         };
         let sacar = (quitable && e.clase != DeviceKind::ThisComputer).then(|| {
             let dice = match de_eco {
@@ -465,15 +514,15 @@ pub fn ver(s: &App, luces: f32) -> El {
                     .px(16.0)
                     .gap(2.0)
                     .child(
-                        text("Other access")
+                        text("Unknown devices")
                             .role("heading")
                             .font(letra(16.0, 24.0, 600.0))
                             .color(c.foreground),
                     )
                     .child(
                         chico(
-                            "These can use this computer too, but T4 does not know which device \
-                             they are on.",
+                            "Apps that can use this computer. If you know which device one is on, \
+                             open it and choose it.",
                             400.0,
                         )
                         .color(c.muted_foreground)

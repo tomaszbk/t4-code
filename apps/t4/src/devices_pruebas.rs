@@ -46,6 +46,8 @@ fn inventados(ahora: i64) -> Vec<Equipo> {
         vence: None,
         de_la_app: false,
         app_local: false,
+        enlazada: false,
+        direcciones: vec![],
         eco: None,
     };
     use DeviceKind as C;
@@ -111,6 +113,8 @@ fn casa_entera() -> Banco {
             vence: None,
             de_la_app: via == "T4" && clase != C::App,
             app_local: id == "s1",
+            enlazada: false,
+            direcciones: vec![],
             eco: None,
         };
         let (si, no) = (Estado::Conectado, Estado::SinConexion);
@@ -430,6 +434,38 @@ fn capturas_de_devices() {
     guardar_foto(&mut rt, "2E-aviso");
 }
 
+/// Con lo que se sabe de cada uno, queda una fila por aparato y nada suelto.
+#[test]
+#[ignore = "saca las capturas"]
+fn capturas_de_los_aparatos_juntos() {
+    let mut rt = casa_entera();
+    rt.update(|s, tx| {
+        let v = s.devices.inventados.as_mut().unwrap();
+        v.retain(|e| *e.id != *"s4");
+        for e in v.iter_mut() {
+            let d = match &*e.id {
+                "asus" | "eco:2" => "192.168.1.40",
+                "tel" | "s3" => "100.0.0.9",
+                _ => continue,
+            };
+            e.direcciones = vec![d.into()];
+            e.enlazada = &*e.id == "asus";
+            e.de_la_app = false;
+        }
+        let por = "This app could not reach that computer.";
+        s.devices.sin_hilos.insert("asus".into(), por.into());
+        tx.request_poll();
+    });
+    cuadros(&mut rt, 3);
+    let filas: Vec<_> = aparatos(&rt).into_iter().map(|a| a.0).collect();
+    assert_eq!(filas, ["mac", "air", "asus", "tel"]);
+    assert!(!hay(&rt, "devices-otros"));
+    guardar_foto(&mut rt, "2E-juntos");
+    clic(&mut rt, "abrir-asus");
+    assert!(hay(&rt, "hilos-otra-vez"));
+    guardar_foto(&mut rt, "2E-juntos-abierta");
+}
+
 pub fn de(carpeta: &Path) -> Servidor {
     let s = Almacen::en(carpeta.into()).unwrap().servidores().unwrap();
     assert!(!s[0].url.contains("3773"));
@@ -702,5 +738,59 @@ fn en_vivo_avisa_una_vez_y_nada_de_lo_viejo() {
     cuadros(&mut rt, 60);
     assert!(rt.state().avisos.mandados.is_empty());
     drop(rt);
+    std::fs::remove_dir_all(raiz).unwrap();
+}
+
+/// Con `T4_HOME` y `T4_OTRA` como arriba. Deja a las dos sin vincular.
+#[test]
+#[ignore = "necesita dos servidores de prueba"]
+fn en_vivo_los_hilos_de_una_vinculada_aparecen_solos() {
+    use t3_actions::devices::Access;
+    let (aca, alla) = (de(&casa()), otra());
+    let (server_aca, server_alla) = (accion(&aca), accion(&alla));
+    let hilo = hilo_de_guion(&server_alla, "di Hola.", RuntimeMode::FullAccess);
+    let vincular = |nivel| {
+        server_aca
+            .link_with(&server_alla, std::slice::from_ref(&alla.url), nivel)
+            .unwrap()
+    };
+    let sus_hilos =
+        |rt: &Banco| conectado(rt, &alla.id) && hilos(rt).iter().any(|k| *k.thread == *hilo);
+    // Con menos que acceso completo no alcanza, y no se inventa un error.
+    vincular(Access::Auto);
+    let raiz = carpeta_con(&aca);
+    let mut rt = abrir_en(&raiz);
+    esperar(&mut rt, "la primera", |rt| conectado(rt, &aca.id));
+    esperar(&mut rt, "mirar", |rt| !rt.state().devices.trayendo);
+    assert_eq!(rt.state().servidores.len(), 1);
+    assert!(rt.state().devices.sin_hilos.is_empty());
+    drop(rt);
+
+    vincular(Access::FullAccess);
+    let ya = std::time::Instant::now();
+    let mut rt = abrir_en(&raiz);
+    esperar(&mut rt, "sus hilos, sin tocar nada", sus_hilos);
+    println!("en {:?}", ya.elapsed());
+    clic(&mut rt, "abrir-devices");
+    let fila = format!("abrir-{}", alla.id);
+    esperar(&mut rt, "la fila", |rt| hay(rt, &fila));
+    clic(&mut rt, &fila);
+    esperar(&mut rt, "el enlace", |rt| {
+        let mut e = rt.state().devices.equipos.iter();
+        e.any(|e| *e.id == *alla.id && e.enlazada && e.de_la_app)
+    });
+    // Mientras estén vinculadas no se la saca de la barra.
+    cuadros(&mut rt, 3);
+    assert!(!hay(&rt, &format!("sacar-{}", alla.id)) && !hay(&rt, "sus-hilos"));
+    drop(rt);
+    // Al volver ya está, y no se entra de nuevo.
+    let entradas = || server_alla.access().unwrap().sessions.len();
+    let antes = entradas();
+    let mut rt = abrir_en(&raiz);
+    esperar(&mut rt, "de nuevo", sus_hilos);
+    esperar(&mut rt, "mirar", |rt| !rt.state().devices.trayendo);
+    assert_eq!((entradas(), rt.state().servidores.len()), (antes, 2));
+    drop(rt);
+    server_aca.unlink(&alla.id).unwrap();
     std::fs::remove_dir_all(raiz).unwrap();
 }

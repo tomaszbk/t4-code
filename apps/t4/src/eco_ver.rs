@@ -109,7 +109,7 @@ fn renglon(clave: &str, que: &'static str, dice: String, boton: Vec<El>, t: &Tem
 }
 
 /// Lo que se puede hacer allá desde esta PC.
-fn alla(s: &App, e: &Equipo, c: &Computer, t: &Tema) -> Option<El> {
+fn alla(s: &App, c: &Computer, t: &Tema) -> Option<El> {
     let alias = c.alias.clone()?;
     let hay = s.eco.alla.get(&alias);
     let pidiendo = s.eco.pidiendo.contains_key(&alias);
@@ -126,18 +126,6 @@ fn alla(s: &App, e: &Equipo, c: &Computer, t: &Tema) -> Option<El> {
         Some(Ok(a)) if !a.rights.full => {
             boton_texto("eco-pedir", "Ask for full access", true, t, move |s, _| {
                 s.pedir_todo(&alias);
-            })
-        }
-        Some(Ok(_)) if s.eco.abriendo.as_ref() == Some(&alias) => {
-            boton_texto("eco-abriendo", "Opening", true, t, |_, _| {})
-                .disabled(true)
-                .opacity(0.64)
-                .child(girando(14.0, Color::WHITE))
-        }
-        Some(Ok(_)) if !e.de_la_app => {
-            let c = c.clone();
-            boton_texto("eco-hilos", "Show its threads", true, t, move |s, _| {
-                s.abrir_hilos_de(&c);
             })
         }
         Some(Err(_)) => boton_texto("eco-otra-vez", "Try again", false, t, move |s, _| {
@@ -204,7 +192,7 @@ pub fn detalle(s: &App, e: &Equipo, t: &Tema) -> Option<El> {
             .pr(16.0)
             .pb(14.0)
             .gap(10.0)
-            .children(alla(s, e, c, t))
+            .children(alla(s, c, t))
             .children(aca(s, c, t))
             .child(
                 row()

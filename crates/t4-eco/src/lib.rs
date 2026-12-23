@@ -69,6 +69,8 @@ pub struct Computer {
     /// Cómo se la nombra al usarla. `None`: ella puede venir, pero desde acá no se va.
     pub alias: Option<String>,
     pub key: Option<String>,
+    /// Dónde contestó la última vez, sin el puerto.
+    pub address: Option<String>,
     /// Qué puede hacer en esta. `None`: no puede entrar.
     pub here: Option<Rights>,
 }
@@ -148,13 +150,25 @@ impl std::fmt::Debug for Remote {
 static INVITING: Mutex<()> = Mutex::new(());
 
 /// Lo que necesita la app de T3 de allá: dónde escucha, y un código para entrar.
+///
+/// El comando `t3` queda apuntando a una app que se movió o se cambió por otra hasta que se la abre de
+/// nuevo: si no anda, se usa la que está corriendo.
 const T3: &str = r#"h=${T3CODE_HOME:-$HOME/.t3}
-[ -f "$h/userdata/server-runtime.json" ] || { echo "T3 Code is not open there." >&2; exit 3; }
-cat "$h/userdata/server-runtime.json"; echo
+f="$h/userdata/server-runtime.json"
+[ -f "$f" ] || { echo "T3 Code is not open there." >&2; exit 3; }
+cat "$f"; echo
 [ "$1" = code ] || exit 0
+set -- auth pairing create --base-dir "$h" --ttl 5m --label T4 --json
 PATH="$h/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
-command -v t3 >/dev/null || { echo "The t3 command is missing there. Open T3 Code once to set it up." >&2; exit 3; }
-t3 auth pairing create --base-dir "$h" --ttl 5m --label T4 --json"#;
+command -v t3 >/dev/null && t3 "$@" 2>/dev/null && exit 0
+p=$(sed -n 's/.*"pid": *\([0-9][0-9]*\).*/\1/p' "$f")
+e=$(readlink "/proc/$p/exe" 2>/dev/null || ps -o comm= -p "$p" 2>/dev/null)
+d=$(dirname "$e")
+for r in "$d/../Resources" "$d/resources"; do
+  [ -f "$r/app.asar" ] || continue
+  ELECTRON_RUN_AS_NODE=1 T3CODE_HOME="$h" exec "$e" "$r/app.asar/apps/server/dist/bin.mjs" "$@"
+done
+echo "T3 Code there could not let this computer in. Open it there and try again." >&2; exit 3"#;
 
 impl Eco {
     /// El que está instalado. `None`: no hay.
@@ -401,17 +415,16 @@ impl Eco {
             let status = self.run(&["--host", alias, "status"], LOCAL).ok()?;
             Some(field(&status, "peer")? == key)
         };
-        let all = rows(&hosts).filter_map(|r| r.first().copied());
-        all.into_iter()
-            .find(|a| its(a) == Some(true))
-            .map(str::to_owned)
+        let all = read::hosts(&hosts);
+        let mut all = all.iter().map(|r| r[0]);
+        all.find(|a| its(a) == Some(true)).map(str::to_owned)
     }
 
-    /// Solo dónde escucha.
-    fn t3_port(&self, alias: &str) -> Option<u16> {
+    /// Dónde escucha el T3 de otra, o por qué no se puede usar. No crea nada allá.
+    pub fn t3_port(&self, alias: &str) -> Result<u16, String> {
         // Si el Eco de allá se abrió de nuevo, preguntar el camino es lo que rehace la conexión:
         // sin esto, lo que sigue se queda esperando en la vieja.
-        self.run(&["--host", alias, "--pc", "route"], FAR).ok()?;
+        self.run(&["--host", alias, "--pc", "route"], FAR)?;
         let args = [
             "--host",
             alias,
@@ -422,7 +435,8 @@ impl Eco {
             "--",
             T3,
         ];
-        read::port(self.run(&args, FAR).ok()?.trim())
+        let odd = "T3 Code there answered something unexpected.";
+        read::port(self.run(&args, FAR)?.trim()).ok_or_else(|| odd.into())
     }
 }
 

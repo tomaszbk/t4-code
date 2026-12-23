@@ -112,7 +112,9 @@ impl State {
         let mut pause = first;
         while !self.lock().over {
             let from = Instant::now();
-            let there = eco.alias_of(key).and_then(|a| Some((eco.t3_port(&a)?, a)));
+            let there = eco
+                .alias_of(key)
+                .and_then(|a| Some((eco.t3_port(&a).ok()?, a)));
             if let Some((remote, alias)) = there {
                 self.hold(eco, &alias, local, remote);
             }
