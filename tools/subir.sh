@@ -1,31 +1,24 @@
 #!/bin/sh
 # Publica el último commit para todos: una versión nueva en github.com/tomaszbk/t4-code, con la de Mac
-# y la de Android, y el sitio de donde se bajan. Las T4 que ya están instaladas la ofrecen solas.
+# y la de Android. Las T4 que ya están instaladas la ofrecen solas.
 #
 #   tools/subir.sh notas.txt             arma todo y lo deja en .local/publicas, sin subir nada
 #   tools/subir.sh notas.txt --subir     además lo sube
-#   tools/subir.sh --sitio               sube solo el sitio, sin versión nueva
 #
-# Las notas, en inglés, un renglón por cosa: es lo que lee quien actualiza. El código no se sube.
+# Las notas, en inglés, un renglón por cosa: es lo que lee quien actualiza. El sitio está en docs/ y se
+# actualiza con cada push a main.
 set -e
 root=$(cd "$(dirname "$0")/.." && pwd)
 repo=tomaszbk/t4-code
 main=$(dirname "$(git -C "$root" rev-parse --path-format=absolute --git-common-dir)")
 to=$main/.local/publicas
 
-# El sitio y el README, que son lo único que hay en el repositorio.
-sitio() {
-  rm -rf "$to/repo"
-  gh repo clone "$repo" "$to/repo" -- -q
-  rsync -a --delete --exclude .git "$root/sitio/" "$to/repo/"
-  cp "$to/versiones/LICENSES.txt" "$to/repo/"
-  quien=$(gh api user --jq '"\(.id)+\(.login)@users.noreply.github.com"')
-  cd "$to/repo"
-  git add -A
-  git -c user.name=tomaszbk -c user.email="$quien" commit -qm "$1" --allow-empty
-  git -c credential.helper= -c credential.helper='!gh auth git-credential' push -q origin HEAD:main
-}
-[ "$1" = --sitio ] && { sitio Site; exit; }
+# La versión sale de lo que ya está en GitHub, así el código publicado es el que se compiló.
+git -C "$root" fetch -q https://github.com/$repo main
+if [ "$2" = --subir ] && { [ "$(git -C "$root" rev-parse HEAD FETCH_HEAD | uniq | wc -l)" -ne 1 ] || [ -n "$(git -C "$root" status --porcelain)" ]; }; then
+  echo "subir: primero guardá todo y hacé git push a main" >&2
+  exit 1
+fi
 
 notas=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 [ -s "$notas" ]
@@ -53,7 +46,6 @@ cp "$to/revisar/mac/T4.app/Contents/Resources/LICENSES.txt" "$to/versiones/"
 rm -rf "$to/revisar"
 [ "$2" = --subir ] || { echo "$to/versiones"; exit; }
 
-sitio "T4 $version"
 # Se ve recién cuando subieron todos los archivos.
 gh release create "v$version" -R "$repo" --draft --target main --title "T4 $version" \
   --notes "$(sed 's/^/- /' "$notas")" "$to"/versiones/T4-mac.zip "$to"/versiones/T4-android.apk \

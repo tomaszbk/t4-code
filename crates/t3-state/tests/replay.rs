@@ -79,7 +79,7 @@ fn check(tape: &Path) {
     assert_eq!(thread.phase(), Phase::Live, "{name}");
     let mut local = sorted(&thread);
 
-    // Excepciones explicadas en docs/fase0/0A.md. Cada una pide su causa exacta.
+    // Excepciones. Cada una pide su causa exacta.
     if server["thread"].get("lastSnoozeWakeAt").is_none()
         && local["thread"]["lastSnoozeWakeAt"].is_null()
     {

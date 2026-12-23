@@ -1,5 +1,4 @@
-//! De las teclas de Rune a las del DOM, que son las que espera el servidor. Viene de la prueba 0D
-//! (`docs/fase0/0D.md`).
+//! De las teclas de Rune a las del DOM, que son las que espera el servidor.
 
 use rune::{Key, KeyEvent, Mods, PhysicalKeyCode, dom_code, dom_key};
 use t3_wire::preview::{Input, KeyAction, modifiers};

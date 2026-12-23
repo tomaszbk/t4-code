@@ -4,7 +4,7 @@
 #   tools/empaquetar.sh [carpeta de destino]     por defecto, .local
 #
 # macOS solo muestra avisos de una app empaquetada y firmada. A quien la baje con el navegador macOS
-# le pide confirmar, porque la firma no es de Apple: ver sitio/install.sh.
+# le pide confirmar, porque la firma no es de Apple: ver docs/install.sh.
 set -e
 root=$(cd "$(dirname "$0")/.." && pwd)
 to=${1:-$root/.local}

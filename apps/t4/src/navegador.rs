@@ -5,7 +5,7 @@
 //! que habla con el servidor, en `navegador_red.rs`.
 //!
 //! Las reglas salen de `components/preview/`, `previewStateStore.ts` y `agentOpenedPreviews.ts` de T3
-//! Code (MIT); la entrada, de la prueba 0D (`docs/fase0/0D.md`).
+//! Code (MIT); la entrada, de la prueba 0D.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;

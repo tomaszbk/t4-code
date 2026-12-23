@@ -1,4 +1,4 @@
-//! `T4_CAPTURAS=carpeta`: lo que muestra el sitio (`sitio/`), con hilos inventados.
+//! `T4_CAPTURAS=carpeta`: lo que muestra el sitio (`docs/`), con hilos inventados.
 
 use std::sync::Arc;
 

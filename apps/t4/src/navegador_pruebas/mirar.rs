@@ -1,5 +1,4 @@
-//! Para mirar y medir, no para aprobar: las capturas de `docs/fase2/capturas` y los tiempos de
-//! `docs/fase2/2C.md`.
+//! Para mirar y medir, no para aprobar: capturas y tiempos.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
