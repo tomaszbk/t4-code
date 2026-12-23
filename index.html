@@ -36,6 +36,11 @@ p{margin:0;max-width:62ch}
 a:focus-visible,button:focus-visible{outline:3px solid light-dark(#0c4a26,#7ee2a4);outline-offset:3px}
 .hero a:focus-visible{outline-color:#fff}
 .hero .small{font-size:15px;margin-top:14px;color:#c9ead5}
+[hidden]{display:none!important}
+details{margin-top:36px;border-top:1px solid var(--line);padding-top:8px}
+summary{cursor:pointer;font-weight:650;padding:12px 0;width:max-content;max-width:100%}
+summary:focus-visible{outline:3px solid light-dark(#0c4a26,#7ee2a4);outline-offset:3px}
+details .cards{margin-top:16px}
 .shot{position:relative;margin-top:clamp(40px,5vw,64px);height:clamp(230px,44vw,520px)}
 .shot img{position:absolute;top:0;height:auto}
 .mac{left:0;width:86%;border-radius:14px 14px 0 0;box-shadow:0 24px 70px #00250f99}
@@ -71,7 +76,7 @@ footer p+p{margin-top:10px}
     <a class="btn" id="mac" href="https://github.com/tomaszbk/t4-code/releases/latest/download/T4-mac.zip">Download for Mac</a>
     <a class="btn alt" id="android" href="https://github.com/tomaszbk/t4-code/releases/latest/download/T4-android.apk">Download for Android</a>
   </div>
-  <p class="small" id="which">Mac with Apple silicon, macOS 13 or later. Android 8 or later.</p>
+  <p class="small"><span id="which">Mac with Apple silicon, macOS 13 or later. Android 8 or later.</span> <span id="version"></span> <a id="more" href="#others" hidden>Other devices</a></p>
   <div class="shot">
     <picture><source srcset="img/mac-dark.png" media="(prefers-color-scheme:dark)"><img class="mac" src="img/mac-light.png" width="2480" height="1560" alt="T4 on a Mac: the list of threads on the left and an open conversation on the right"></picture>
     <picture><source srcset="img/phone-dark.png" media="(prefers-color-scheme:dark)"><img class="phone" src="img/phone-light.png" width="780" height="1688" alt="The same conversation in T4 on a phone"></picture>
@@ -82,9 +87,9 @@ footer p+p{margin-top:10px}
 
 <main>
 <section class="band"><div class="in">
-  <h2>Install it</h2>
-  <div class="cards">
-    <div>
+  <h2 id="install">Install it</h2>
+  <div class="cards" id="mine">
+    <div id="mac-steps">
       <h3>Mac</h3>
       <p class="soft">The quickest way: open Terminal, paste this and press Return. It puts T4 in Applications and opens it.</p>
       <div class="cmd"><code id="line">curl -fsSL https://tomaszbk.github.io/t4-code/install.sh | sh</code><button id="copy">Copy</button></div>
@@ -95,18 +100,19 @@ footer p+p{margin-top:10px}
         <li>In System Settings, open Privacy &amp; Security, scroll down and choose Open Anyway. This is only needed once.</li>
       </ol>
     </div>
-    <div>
+    <div id="android-steps">
       <h3>Android</h3>
-      <p class="soft">Open this page on the phone and download the app there.</p>
-      <a class="btn" href="https://github.com/tomaszbk/t4-code/releases/latest/download/T4-android.apk">Download the app</a>
+      <p class="soft" id="android-how">Open this page on the phone and download the app there.</p>
+      <a class="btn" id="apk" href="https://github.com/tomaszbk/t4-code/releases/latest/download/T4-android.apk">Download the app</a>
       <ol>
         <li>Open the downloaded file.</li>
         <li>Android asks to allow installs from your browser. Allow it and go back.</li>
         <li>Choose Install. On a Samsung, turn off Auto Blocker first if it stops you.</li>
       </ol>
-      <div class="qr"><img src="img/qr.svg" alt="QR code that opens this page" width="112" height="112"><p class="soft">Point your phone’s camera here to open this page.</p></div>
+      <div class="qr" id="qr"><img src="img/qr.svg" alt="QR code that opens this page" width="112" height="112"><p class="soft">Point your phone’s camera here to open this page.</p></div>
     </div>
   </div>
+  <details id="others" hidden><summary>Other devices</summary><div class="cards"></div></details>
   <p class="soft" style="margin-top:36px">T4 tells you when there is a new version and installs it when you say so. There is no version for iPhone, Windows, Linux or Intel Macs yet.</p>
 </div></section>
 
@@ -127,17 +133,40 @@ footer p+p{margin-top:10px}
 
 <script>{
 const $ = (id) => document.getElementById(id), ua = navigator.userAgent;
-const phone = /iPhone|iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
-if (/Android/.test(ua)) {
-  $("android").classList.remove("alt"); $("mac").classList.add("alt"); $("get").prepend($("android"));
+// Each visitor gets their own download; the rest is under Other devices. An iPad says it is a Mac.
+const touch = navigator.maxTouchPoints > 1;
+const os = /Android/.test(ua) ? "android" : /iPhone|iPad/.test(ua) || (/Macintosh/.test(ua) && touch) ? "ios"
+  : /Windows/.test(ua) ? "Windows" : /Macintosh/.test(ua) ? "mac" : /Linux|CrOS/.test(ua) ? "Linux" : "";
+const aside = (...cards) => {
+  $("others").querySelector("div").append(...cards.map((c) => $(c)));
+  $("others").hidden = $("more").hidden = false;
+};
+if (os === "mac") {
+  $("android").remove(); aside("android-steps");
+  $("which").textContent = "For Macs with Apple silicon, macOS 13 or later.";
+} else if (os === "android") {
+  $("mac").remove(); aside("mac-steps"); $("qr").remove();
+  $("android").classList.remove("alt");
+  $("android-how").textContent = "Download the app on this phone.";
   $("which").textContent = "For Android 8 or later.";
-} else if (phone || /Windows|Linux|CrOS/.test(ua)) {
-  $("which").textContent = `There is no version for ${phone ? "iPhone or iPad" : /Windows/.test(ua) ? "Windows" : "Linux"} yet. These are the ones you can get.`;
+} else if (os === "ios") {
+  $("get").remove(); aside("mac-steps", "android-steps");
+  $("install").hidden = $("mine").hidden = $("others").open = true; $("others").style = "margin:0;border:0;padding:0";
+  $("which").textContent = "There is no version for iPhone or iPad yet.";
+} else if (os) {
+  // T4 on the phone works with the T3 Code on this computer.
+  $("mac").remove(); aside("mac-steps");
+  $("android").classList.remove("alt");
+  $("android").textContent = "Get it on your Android phone"; $("android").href = "#install";
+  $("which").textContent = `There is no version for ${os} yet, but T4 on your phone can use the T3 Code on this computer.`;
 }
+const open = () => { if (location.hash === "#others") { $("others").open = true; $("others").scrollIntoView(); } };
+$("more").onclick = () => { $("others").open = true; };
+open();
 $("copy").onclick = () => navigator.clipboard.writeText($("line").textContent).then(() => {
   $("copy").textContent = "Copied"; setTimeout(() => $("copy").textContent = "Copy", 1500);
 });
 fetch("https://api.github.com/repos/tomaszbk/t4-code/releases/latest").then((r) => r.json()).then((r) => {
-  if (r.tag_name) $("which").textContent += ` Version ${r.tag_name.replace("v", "")}.`;
+  if (r.tag_name) $("version").textContent = `Version ${r.tag_name.replace("v", "")}.`;
 }).catch(() => {});
 }</script>
