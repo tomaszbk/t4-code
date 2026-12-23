@@ -9,7 +9,9 @@ use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
 
-use rune::{ElementInfo, PointerPress, SelectionChange, TextEdit, TextMark, TextSelection, Tx};
+use rune::{
+    ElementInfo, Live, PointerPress, SelectionChange, TextEdit, TextMark, TextSelection, Tx,
+};
 use t3_actions::mentions::Named;
 use t3_state::Citation;
 use t3_state::projection::VisibleItem;
@@ -39,6 +41,17 @@ pub struct Citar {
     pub donde: Cell<[f32; 4]>,
     /// El puntero, la última vez que se movió sobre el hilo.
     pub puntero: Cell<Option<[f32; 2]>>,
+    /// Cuánto se bajó la hoja con el dedo.
+    pub hoja: Hoja,
+}
+
+/// La hoja de un celular, corrida de su lugar.
+pub struct Hoja(pub Live<[f32; 2]>);
+
+impl Default for Hoja {
+    fn default() -> Self {
+        Self(Live::new([0.0; 2]))
+    }
 }
 
 /// Lo que quedó elegido en el hilo.
@@ -71,6 +84,8 @@ pub struct Comentario {
     pub texto: TextEdit,
     pub marcas: Vec<TextMark>,
     pub donde: Ancla,
+    /// Se abrió con el dedo: es una hoja que sale de abajo, sin teclado hasta tocar el campo.
+    pub hoja: bool,
     /// La cita es de recién: cancelar la saca, con los espacios que se le pusieron.
     nueva: Option<String>,
     /// Se está preguntando si se tira lo escrito.
@@ -285,7 +300,8 @@ impl App {
         }
     }
 
-    /// Lo elegido pasa a ser una ficha en el mensaje, y se puede comentar.
+    /// Lo elegido pasa a ser una ficha en el mensaje, y se puede comentar. En un celular se sigue
+    /// escribiendo, y el comentario se abre tocando la ficha.
     pub fn citar(&mut self, tx: &mut Tx) {
         let Some(Elegido {
             key,
@@ -317,6 +333,9 @@ impl App {
         self.comp.cambio();
         self.comp.guardar();
         tx.clear_text_selection();
+        if self.citar.dedo.get() {
+            return tx.focus(ESCRIBIR, false);
+        }
         let donde = match tx.press_point() {
             Some(p) if !p.touch() => Ancla::Puntero([p.window_x, p.window_y]),
             _ => Ancla::Renglon(self.citar.donde.get()),
@@ -335,6 +354,8 @@ impl App {
         donde: Ancla,
         tx: &mut Tx,
     ) {
+        let hoja = self.citar.dedo.get();
+        self.citar.hoja.0.snap([0.0; 2]);
         let mut texto = TextEdit::default();
         texto.replace_text(cita.comment.as_deref().unwrap_or_default());
         self.citar.comentario = Some(Comentario {
@@ -343,10 +364,14 @@ impl App {
             texto,
             marcas,
             donde,
+            hoja,
             nueva: None,
             tirar: false,
         });
-        tx.focus(COMENTAR, false);
+        match hoja {
+            true => tx.blur(),
+            false => tx.focus(COMENTAR, false),
+        }
     }
 
     /// Tocar la ficha de una cita abre su comentario.
@@ -369,7 +394,46 @@ impl App {
         if nueva != c.cita {
             self.cambiar_cita(&c.key, &c.cita.link(), &nueva.link());
         }
-        tx.focus(ESCRIBIR, false);
+        if !c.hoja {
+            tx.focus(ESCRIBIR, false);
+        }
+    }
+
+    /// Cierra la hoja y saca la cita del mensaje.
+    pub fn sacar_cita(&mut self) {
+        let Some(c) = self.citar.comentario.take() else {
+            return;
+        };
+        let link = c.cita.link();
+        let con_espacio = format!("{link} ");
+        let hay = self.comp.hilos.get(&c.key);
+        let hay = hay.is_some_and(|e| fichas::entero(&e.texto).contains(&con_espacio));
+        let esta = if hay { con_espacio } else { link };
+        self.cambiar_cita(&c.key, &esta, "");
+    }
+
+    /// Cierra la hoja y va a la respuesta citada.
+    pub fn ir_a_lo_citado(&mut self, tx: &mut Tx) {
+        let Some(cita) = self.citar.comentario.as_ref().map(|c| c.cita.clone()) else {
+            return;
+        };
+        self.guardar_comentario(tx);
+        let key = ThreadKey {
+            environment: cita.environment.as_str().into(),
+            thread: cita.thread.as_str().into(),
+        };
+        if self.activo.as_ref() != Some(&key) {
+            self.abrir(&key, tx);
+        }
+        self.va_a = Some((key, cita.message));
+        self.poll_cita(tx);
+    }
+
+    pub fn copiar_lo_citado(&mut self, tx: &mut Tx) {
+        if let Some(c) = &self.citar.comentario {
+            tx.copy(c.cita.text.clone());
+            tx.haptic(rune::Haptic::Selection);
+        }
     }
 
     /// Cierra el comentario sin guardar. Si se escribió algo, primero lo pregunta.

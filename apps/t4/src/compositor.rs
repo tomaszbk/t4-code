@@ -1836,6 +1836,7 @@ impl App {
                     && !ev.mods.ctrl
                     && !que.trim().is_empty()
                     && self.comp.menu.is_none()
+                    && self.citar.comentario.is_none()
                     && !self.espera_un_secreto() =>
             {
                 let e = self.escrito_mut();

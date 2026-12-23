@@ -545,6 +545,15 @@ impl App {
         self.orillas.get()[0]
     }
 
+    /// Lo que tapan abajo el teclado y la barra de gestos: uno o la otra.
+    pub fn tapado_abajo(&self) -> [f32; 2] {
+        const TECLADO: f32 = 100.0;
+        match self.orillas.get()[2] {
+            alto if alto > TECLADO => [alto, 0.0],
+            alto => [0.0, alto],
+        }
+    }
+
     /// Hacia dónde se abre lo que sale de un renglón de un menú: al costado no hay lugar.
     pub fn al_lado(&self) -> rune::Side {
         match self.angosta() {

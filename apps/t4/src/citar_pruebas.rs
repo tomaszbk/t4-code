@@ -4,6 +4,8 @@ use rune::{Key, Mods, PopupEntry, TouchPhase};
 use t3_actions::mentions::{Named, named};
 use t3_state::Citation;
 
+use crate::citar::COMENTAR;
+use crate::compositor::ESCRIBIR;
 use crate::fichas::{self, LAPIZ};
 use crate::medir::Banco;
 use crate::pruebas::{clic, cuadros, hay};
@@ -226,10 +228,12 @@ fn capturas() {
     rt.runtime_mut().set_touch_controls(true);
     cuadros(&mut rt, 4);
     let (x, y) = donde(&rt, "El valor");
+    escribir(&mut rt, "ojo");
     apretar(&mut rt, (x + 75.0, y));
-    guardar_foto(&mut rt, "celular-elegido");
-    clic(&mut rt, "citar");
+    elegir(&mut rt, "suggestion-1");
     guardar_foto(&mut rt, "celular");
+    tocar_ficha(&mut rt);
+    guardar_foto(&mut rt, "celular-hoja");
 }
 
 /// Mantener apretado.
@@ -267,20 +271,66 @@ fn con_el_dedo_se_mantiene_apretado() {
     escribir(&mut rt, "ojo");
     apretar(&mut rt, (x + 60.0, y));
     assert_eq!(elegido(&rt), "algo-asi");
-    // El del sistema no sabe citar, y las manijas son de lo elegido y no del mensaje.
-    assert!(rt.runtime().popup_menu().is_none());
-    assert!(!rt.state().escrito().texto.focused);
-    clic(&mut rt, "copiar");
+    // El menú es el flotante de Android, y las manijas son de lo elegido y no del mensaje.
+    assert_eq!(menu(&rt), ["suggestion-0", "suggestion-1"]);
+    assert!(!hay(&rt, "citar-barra") && !rt.state().escrito().texto.focused);
+    elegir(&mut rt, "suggestion-0");
     assert_eq!(
         copiado.text().as_deref().map(String::as_str),
         Some("algo-asi")
     );
-    assert!(!hay(&rt, "citar-barra") && elegido(&rt).is_empty());
+    assert!(elegido(&rt).is_empty());
 
+    // Citar no abre nada: se sigue escribiendo.
     apretar(&mut rt, (x + 60.0, y));
-    clic(&mut rt, "citar");
-    assert!(hay(&rt, "cita"));
+    elegir(&mut rt, "suggestion-1");
+    assert!(!hay(&rt, "cita") && rt.state().escrito().texto.focused);
     assert_eq!(cita(&rt).text, "algo-asi");
+    assert_eq!(escrito(&rt), format!("ojo algo-asi{LAPIZ} "));
+
+    // Tocar la ficha abre su hoja, y cerrarla guarda el comentario.
+    tocar_ficha(&mut rt);
+    assert!(hay(&rt, "cita-ir") && !rt.state().escrito().texto.focused);
+    // Sin teclado hasta tocar el campo.
+    assert!(!comentando(&rt));
+    con(&mut rt, Key::Text("x".into()), Mods::default());
+    assert_eq!(escrito(&rt), format!("ojo algo-asi{LAPIZ} "));
+    clic(&mut rt, COMENTAR);
+    assert!(comentando(&rt));
+    con(&mut rt, Key::Text("ya".into()), Mods::default());
+    clic(&mut rt, "cita-copiar");
+    clic(&mut rt, "cita-cerrar");
+    cuadros(&mut rt, 40);
+    assert!(!hay(&rt, "cita"));
+    assert_eq!(cita(&rt).comment.as_deref(), Some("ya"));
+
+    // Va a la respuesta, y la cita sigue en el mensaje.
+    tocar_ficha(&mut rt);
+    clic(&mut rt, "cita-ir");
+    assert!(!hay(&rt, "cita") && rt.state().va_a.is_none());
+    assert_eq!(escrito(&rt), format!("ojo ya{LAPIZ} "));
+    cuadros(&mut rt, 40);
+
+    tocar_ficha(&mut rt);
+    clic(&mut rt, "cita-sacar");
+    assert_eq!(escrito(&rt), "ojo ");
+}
+
+fn comentando(rt: &Banco) -> bool {
+    let c = rt.state().citar.comentario.as_ref();
+    c.is_some_and(|c| c.texto.focused)
+}
+
+/// Toca la ficha de la cita, que va después de «ojo ».
+fn tocar_ficha(rt: &mut Banco) {
+    let campo = rect(rt, ESCRIBIR);
+    let en = (campo[0] + 60.0, campo[1] + campo[3] / 2.0);
+    rt.runtime_mut()
+        .touch(0, TouchPhase::Started, en.0, en.1, 1.0);
+    cuadros(rt, 2);
+    rt.runtime_mut()
+        .touch(0, TouchPhase::Ended, en.0, en.1, 1.05);
+    cuadros(rt, 40);
 }
 
 #[test]
