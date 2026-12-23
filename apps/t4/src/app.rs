@@ -153,7 +153,7 @@ impl App {
             activo: None,
             hilos: Vec::new(),
             vista: ViewState::default(),
-            knobs: terminales::letra(),
+            knobs: terminales::letra(terminales::TAMANO),
             comp: Compositor::default(),
             nuevos: Nuevos::default(),
             ped: Pedidos::default(),
@@ -224,6 +224,7 @@ impl App {
         self.term.recordar(i.alto_terminal, i.con_terminal);
         self.uso.recordar(&i.uso);
         self.ajustes.pref = i.ajustes;
+        self.devices.dichos = i.aparatos;
         self.actualizar.omitida = i.version_omitida;
         self.mirar_reloj_del_sistema();
         self.avisar = Some(avisar.clone());
@@ -657,6 +658,7 @@ impl App {
             con_terminal: self.term.abiertos(),
             uso: self.uso.guardado(),
             ajustes: self.ajustes.pref.clone(),
+            aparatos: self.devices.dichos.clone(),
             version_omitida: self.actualizar.omitida.clone(),
         });
     }
@@ -835,6 +837,7 @@ pub fn poll(s: &mut App, ahora: f64, tx: &mut Tx) -> bool {
     cambio |= s.poll_eco();
     cambio |= s.poll_devices(tx);
     cambio |= s.poll_uso(tx);
+    cambio |= s.poll_ajustes();
     cambio |= s.poll_avisos(tx);
     cambio |= s.poll_acciones(tx);
     cambio |= s.poll_detalles();

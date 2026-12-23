@@ -263,6 +263,8 @@ impl App {
         if self.uso.abierto == abrir {
             return;
         }
+        // De una, como en T3: el fundido de Rune hace que abrir se sienta lento.
+        tx.instant();
         self.uso.abierto = abrir;
         self.uso.menu = None;
         self.uso.canje = None;
@@ -525,6 +527,9 @@ impl App {
         }
         if cambio {
             tx.request_poll();
+        }
+        if cambio | cambiaron {
+            tx.instant();
         }
         cambio | cambiaron
     }

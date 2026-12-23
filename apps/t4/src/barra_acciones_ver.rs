@@ -717,7 +717,8 @@ pub fn flotantes(s: &App) -> Vec<El> {
     let medida = s.acciones.medida.as_ref().map(|m| a_medida(s, m, t));
     let preguntas = crate::borrar::dialogo(s, t)
         .into_iter()
-        .chain(crate::borrar::al_desfijar(s, t));
+        .chain(crate::borrar::al_desfijar(s, t))
+        .chain(crate::borrar::al_archivar(s, t));
     menu(s, t)
         .into_iter()
         .chain(medida)

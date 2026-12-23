@@ -343,6 +343,8 @@ pub struct Compositor {
     pub imagenes: Option<ImageCache>,
     /// Se están arrastrando archivos sobre la ventana.
     pub soltando: bool,
+    /// Lo que se manda mientras el agente trabaja: a la cola, o redirige. Se elige en Settings.
+    pub seguir: Delivery,
     buzon: Arc<Buzon>,
     bandeja: Option<Bandeja>,
     escritor: Option<Escritor<Vec<Guardado>>>,
@@ -409,6 +411,7 @@ impl Default for Compositor {
             carpeta: None,
             imagenes: None,
             soltando: false,
+            seguir: Delivery::Steer,
             para_nuevo: Vec::new(),
             nombra: Nombrar::default(),
             para_nombrar: Vec::new(),
@@ -754,7 +757,7 @@ impl Compositor {
             };
         }
         if escrito {
-            return match t.delivery(Delivery::Steer, alterno) {
+            return match t.delivery(self.seguir, alterno) {
                 // Empezar de cero no entra en el medio de un turno.
                 Delivery::Steer | Delivery::Restart if e.de_cero => Boton::ALaCola,
                 Delivery::Queue => Boton::ALaCola,
@@ -1376,7 +1379,7 @@ impl App {
         }
         let mensaje = Message {
             selection: self.escrito().modelo.clone(),
-            delivery: self.comp.datos.turno.delivery(Delivery::Steer, alterno),
+            delivery: self.comp.datos.turno.delivery(self.comp.seguir, alterno),
             environment: key.environment.to_string(),
             fresh: self.escrito().de_cero,
             ..Message::new(texto.clone())

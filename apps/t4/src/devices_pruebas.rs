@@ -18,7 +18,7 @@ use t3_state::sidebar::{Connection, ThreadKey};
 
 use crate::almacen::{self, Almacen, Servidor};
 use crate::avisos::Clase;
-use crate::devices::{Equipo, Estado, INVITACION};
+use crate::devices::{Conexion, Equipo, Estado, INVITACION};
 use crate::inventada;
 use crate::medir::Banco;
 use crate::pruebas::con_servidor::{abrir_en, casa, esperar, hilos};
@@ -32,11 +32,20 @@ fn inventados(ahora: i64) -> Vec<Equipo> {
         nombre: nombre.into(),
         clase,
         estado,
-        nivel: Some(nivel),
-        sentido,
+        conexiones: vec![Conexion {
+            via: if sentido == "Used from this app" || clase == DeviceKind::ThisComputer {
+                "T4"
+            } else {
+                "T3 Code"
+            },
+            estado,
+            nivel: Some(nivel),
+            sentido,
+        }],
         visto: None,
         vence: None,
         de_la_app: false,
+        app_local: false,
         eco: None,
     };
     use DeviceKind as C;
@@ -81,6 +90,122 @@ fn con_equipos() -> Banco {
     rt
 }
 
+/// Tres computadoras y un teléfono, que entran por diez lados.
+fn casa_entera() -> Banco {
+    use DeviceKind as C;
+    let mut rt = nueva(|s| {
+        let ahora = s.ahora_ms();
+        s.congelar(Arc::new(inventada::variada(ahora)));
+        let una = |id: &str, nombre: &str, clase, via, estado, nivel, sentido| Equipo {
+            id: id.into(),
+            nombre: nombre.into(),
+            clase,
+            estado,
+            conexiones: vec![Conexion {
+                via,
+                estado,
+                nivel: Some(nivel),
+                sentido,
+            }],
+            visto: (estado == Estado::SinConexion).then_some(ahora - DIA),
+            vence: None,
+            de_la_app: via == "T4" && clase != C::App,
+            app_local: id == "s1",
+            eco: None,
+        };
+        let (si, no) = (Estado::Conectado, Estado::SinConexion);
+        let (todo, app, entra) = ("Full access", "Used from this app", "Can use this computer");
+        let mut v = vec![
+            una("mac", "MacBook Pro", C::ThisComputer, "T4", si, todo, app),
+            una("air", "Ana MacBook Air", C::Computer, "T4", no, todo, app),
+            una("asus", "ana-asus", C::Computer, "T4", si, todo, app),
+            una("s1", "T3 Code Desktop", C::App, "T3 Code", si, todo, entra),
+            una(
+                "s2",
+                "T3 Code Desktop · via Ana MacBook Air",
+                C::App,
+                "T3 Code",
+                no,
+                todo,
+                entra,
+            ),
+            una("tel", "Phone", C::Phone, "App", si, "Can run agents", entra),
+            una("s3", "T4 phone", C::App, "T4", no, todo, entra),
+            una(
+                "eco:1",
+                "macbookair",
+                C::Computer,
+                "Eco",
+                Estado::Vinculado,
+                todo,
+                "Both ways",
+            ),
+            una(
+                "eco:2",
+                "linux-box",
+                C::Computer,
+                "Eco",
+                Estado::Vinculado,
+                "Some access",
+                "Both ways",
+            ),
+            una(
+                "s4",
+                "Read only test",
+                C::App,
+                "App",
+                no,
+                "Read only",
+                entra,
+            ),
+        ];
+        v[2].conexiones.push(Conexion {
+            via: "T3 Code",
+            estado: si,
+            nivel: Some("Auto"),
+            sentido: "Agents here can use it",
+        });
+        s.devices.inventados = Some(v);
+    });
+    clic(&mut rt, "abrir-devices");
+    rt
+}
+
+fn aparatos(rt: &Banco) -> Vec<(String, usize)> {
+    let todos = rt.state().devices.aparatos.iter();
+    todos.map(|a| (a.id.to_string(), a.partes.len())).collect()
+}
+
+#[test]
+fn una_fila_por_aparato_y_lo_que_no_se_sabe_se_dice_una_vez() {
+    let mut rt = casa_entera();
+    let ve = |rt: &Banco| -> Vec<String> {
+        aparatos(rt)
+            .into_iter()
+            .map(|a| format!("{}{}", a.0, a.1))
+            .collect()
+    };
+    assert_eq!(
+        ve(&rt),
+        ["mac2", "air3", "asus1", "tel1", "eco:21", "s31", "s41"]
+    );
+    assert!(hay(&rt, "devices-otros"));
+    clic(&mut rt, "abrir-asus");
+    // Las dos formas de usarla, cada una con su permiso.
+    assert!(hay(&rt, "conexion-asus-0") && hay(&rt, "conexion-asus-1"));
+    clic(&mut rt, "aparato-igual");
+    assert!(!hay(&rt, "igual-a-s3"), "con una suelta no se la iguala");
+    clic(&mut rt, "igual-a-eco:2");
+    assert!(hay(&rt, "conexion-eco:2-0"), "queda abierta, con las dos");
+    clic(&mut rt, "abrir-s3");
+    clic(&mut rt, "aparato-igual");
+    clic(&mut rt, "igual-a-tel");
+    assert_eq!(ve(&rt), ["mac2", "air3", "asus2", "tel2", "s41"]);
+    // Y se puede volver atrás.
+    clic(&mut rt, "separar-s3");
+    assert_eq!(ve(&rt), ["mac2", "air3", "asus2", "tel1", "s31", "s41"]);
+}
+
 fn pegar(rt: &mut Banco, texto: &str) {
     rt.update(|s, tx| {
         let d = s.devices.dialogo.as_mut().unwrap();
@@ -98,7 +223,10 @@ fn devices_ocupa_el_lugar_del_chat_y_se_cierra() {
         assert!(hay(&rt, &format!("equipo-{id}")));
     }
     // Solo se saca lo que la app tiene guardado, y esta PC no.
-    assert!(!hay(&rt, "sacar-a") && hay(&rt, "sacar-b") && !hay(&rt, "sacar-e"));
+    for (id, se_saca) in [("a", false), ("e", false), ("c", true)] {
+        clic(&mut rt, &format!("abrir-{id}"));
+        assert_eq!(hay(&rt, &format!("sacar-{id}")), se_saca, "{id}");
+    }
     clic(&mut rt, "sacar-c");
     assert!(hay(&rt, "sacar-si"));
     // Escape va de a un paso.
@@ -260,6 +388,18 @@ fn lo_que_lee_la_camara_queda_escrito_y_no_entra_solo() {
 #[test]
 #[ignore = "saca las capturas"]
 fn capturas_de_devices() {
+    let mut rt = casa_entera();
+    guardar_foto(&mut rt, "aparatos");
+    clic(&mut rt, "abrir-air");
+    guardar_foto(&mut rt, "aparatos-abierto");
+    rt.resize((400.0, 860.0), 2.0).unwrap();
+    cuadros(&mut rt, 4);
+    rt.update(|s, tx| s.abrir_devices(true, tx));
+    cuadros(&mut rt, 4);
+    clic(&mut rt, "abrir-air");
+    guardar_foto(&mut rt, "aparatos-celular");
+    clic(&mut rt, "aparato-igual");
+    guardar_foto(&mut rt, "aparatos-igual");
     let mut rt = con_equipos();
     guardar_foto(&mut rt, "2E-devices");
     clic(&mut rt, "devices-sumar");
@@ -378,7 +518,7 @@ fn en_vivo_sumar_sacar_y_crear_codigos() {
         let e = &rt.state().devices.equipos;
         e.first().is_some_and(|e| {
             e.clase == DeviceKind::ThisComputer
-                && e.nivel.is_some()
+                && e.conexiones[0].nivel.is_some()
                 && e.estado == Estado::Conectado
         })
     });
@@ -414,6 +554,7 @@ fn en_vivo_sumar_sacar_y_crear_codigos() {
     tecla(&mut rt, Key::Escape);
 
     // Sacarla: se va de la barra y del disco. Lo que quedaba no se pierde.
+    clic(&mut rt, &format!("abrir-{}", alla.id));
     clic(&mut rt, &format!("sacar-{}", alla.id));
     clic(&mut rt, "sacar-si");
     esperar(&mut rt, "que se vaya", |rt| {
@@ -470,7 +611,7 @@ fn en_vivo_sumar_sacar_y_crear_codigos() {
     esperar(&mut rt, "su fila con el nivel", |rt| {
         let e = &rt.state().devices.equipos;
         e.iter()
-            .any(|e| *e.id == *alla.id && e.nivel == Some("Auto"))
+            .any(|e| *e.id == *alla.id && e.conexiones.iter().any(|c| c.nivel == Some("Auto")))
     });
     server_aca.unlink(&alla.id).unwrap();
     no_quedo_en(&raiz, &codigo);

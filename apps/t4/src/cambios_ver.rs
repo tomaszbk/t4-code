@@ -393,10 +393,7 @@ fn botones(s: &App, t: &Tema) -> (El, f32) {
             sin,
             t,
         )
-        .on_press(|s: &mut App, tx: &mut Tx| {
-            s.cambios.ajustes.con_espacios ^= true;
-            tx.request_poll();
-        }),
+        .on_press(|s: &mut App, tx: &mut Tx| s.alternar_espacios(tx)),
         28.0,
     );
     let pruebas = c.pruebas();

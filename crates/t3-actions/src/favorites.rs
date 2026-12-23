@@ -57,6 +57,15 @@ impl Config {
 }
 
 impl Server {
+    /// Cambia un ajuste del servidor, con el nombre que tiene en T3. Repetirlo no hace nada.
+    pub fn set_setting(&self, field: &str, value: &Value) -> Result<(), Failure> {
+        self.read(
+            "server.updateSettings",
+            &json!({ "patch": { field: value } }),
+        )?;
+        Ok(())
+    }
+
     /// El cambio llega por [`ConfigFeed`](crate::ConfigFeed). Repetirlo no hace nada.
     pub fn set_favorites(&self, changes: &Value) -> Result<(), Failure> {
         self.read(

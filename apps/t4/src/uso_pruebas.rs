@@ -337,3 +337,23 @@ fn si_al_actualizar_falla_se_avisa_y_queda_lo_de_antes() {
     rt.update(|s, _| leer(s, false));
     assert_eq!(rt.state().falla_de_uso("e"), None);
 }
+
+#[test]
+fn uso_y_ajustes_aparecen_y_se_van_enteros() {
+    let mut rt = nueva(|s| {
+        s.comp
+            .de_prueba("e", Some(config(s.ahora_ms(), Some("allowed"))));
+        s.servidores = vec![("e".into(), "Laptop".into())];
+    });
+    cuadros(&mut rt, 10);
+    let foto = |rt: &mut Banco| {
+        rt.step_frame().unwrap();
+        rt.read_rgba_buffer().unwrap().bytes.to_vec()
+    };
+    for boton in ["uso", "uso-cerrar", "ajustes", "ajustes-cerrar"] {
+        rt.runtime_mut().click(boton);
+        let primero = foto(&mut rt);
+        cuadros(&mut rt, 8);
+        assert!(primero == foto(&mut rt), "{boton} se anima");
+    }
+}

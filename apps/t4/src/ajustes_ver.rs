@@ -6,7 +6,11 @@ use rune::{
     Align, Color, Cursor, El, Icon, ScrollSpec, Shadow, Side, Tx, col, el, icon, row, spacer, text,
 };
 
-use crate::ajustes::{Avisar, Colores, Elegible, Envio, Hora, Lista, Pagina, Preferencias, atajos};
+use crate::ajustes::{
+    Avisar, Buscador, Colores, Elegible, Envio, Hora, LETRAS_DE_TERMINAL, Lista, Pagina,
+    Preferencias, Seguir, atajos,
+};
+use crate::ajustes_servidor_ver as del_servidor;
 use crate::app::App;
 use crate::barra::boton;
 use crate::barra_acciones_ver::{sombra_de_menu, superficie, tapa, velo};
@@ -29,7 +33,7 @@ pub fn con_teclado(e: El, t: &Tema) -> El {
         .focus_ring(2.0, 1.0, t.c.primary)
 }
 
-struct Medidas {
+pub struct Medidas {
     hoja: [f32; 2],
     margen: f32,
     /// `md`: las secciones dicen su nombre.
@@ -78,6 +82,13 @@ fn dibujo(p: Pagina) -> &'static Icon {
         Pagina::General => &i::PERILLAS,
         Pagina::Appearance => &i::PALETA,
         Pagina::Chat => &i::CHARLA,
+        Pagina::Diffs => &i::CAMBIOS,
+        Pagina::Providers => &i::AGENTE,
+        Pagina::Threads => &i::HILOS,
+        Pagina::Browser => &i::MUNDO,
+        Pagina::SourceControl => &i::RAMA,
+        Pagina::Worktrees => &i::ARBOL,
+        Pagina::Maintenance => &i::LLAVE_INGLESA,
         Pagina::Keybindings => &i::TECLADO,
         Pagina::About => &i::DATOS,
     }
@@ -109,7 +120,7 @@ fn paginas(s: &App, m: &Medidas, t: &Tema) -> El {
             .radius(8.0)
             .center_y()
             .cursor(Cursor::Pointer)
-            .on_press(move |s: &mut App, _: &mut Tx| s.ver_ajustes(p))
+            .on_press(move |s: &mut App, tx: &mut Tx| s.ver_ajustes(p, tx))
             .child(
                 icon(dibujo(p), 16.0)
                     .color(if si { tinta } else { c.sidebar_icon })
@@ -141,12 +152,14 @@ fn paginas(s: &App, m: &Medidas, t: &Tema) -> El {
         .gap(4.0)
         .fill(fondo)
         .border_sides([0.0, 1.0, 0.0, 0.0], c.border)
+        // En una ventana baja no entran todas.
+        .scroll(ScrollSpec::default())
         .children(paginas.map(una))
 }
 
 fn encabezado(s: &App, t: &Tema) -> El {
     let c = &t.c;
-    let restaurar = (s.ajustes.pref != Preferencias::default()).then(|| {
+    let restaurar = (!s.ajustes_cambiados().is_empty()).then(|| {
         con_teclado(row(), t)
             .key("ajustes-restaurar")
             .role("button")
@@ -199,7 +212,7 @@ fn encabezado(s: &App, t: &Tema) -> El {
 }
 
 /// `SettingsSection`: el título y su grupo de renglones.
-fn seccion(dice: &'static str, filas: Vec<El>, t: &Tema) -> El {
+pub fn seccion(dice: &'static str, filas: Vec<El>, t: &Tema) -> El {
     let c = &t.c;
     let raya = c.border.alpha(c.border.a * 0.5);
     let una = |(n, fila): (usize, El)| match n {
@@ -232,7 +245,7 @@ fn seccion(dice: &'static str, filas: Vec<El>, t: &Tema) -> El {
 }
 
 /// `SettingsRow`.
-fn fila(titulo: &str, detalle: &str, control: Option<El>, m: &Medidas, t: &Tema) -> El {
+pub fn fila(titulo: &str, detalle: &str, control: Option<El>, m: &Medidas, t: &Tema) -> El {
     let c = &t.c;
     let detalle = (!detalle.is_empty()).then(|| {
         text(detalle.to_owned())
@@ -266,13 +279,34 @@ fn fila(titulo: &str, detalle: &str, control: Option<El>, m: &Medidas, t: &Tema)
     }
 }
 
-/// `Switch`: 30 por 18.
+/// La de algo que se guarda con las preferencias.
 fn perilla(
     clave: &'static str,
     dice: &'static str,
     si: bool,
     apagado: bool,
-    cambiar: fn(&mut Preferencias) -> &mut bool,
+    cual: fn(&mut Preferencias) -> &mut bool,
+    t: &Tema,
+) -> El {
+    let cambiar = move |s: &mut App, tx: &mut Tx| {
+        s.preferir(
+            |p| {
+                let valor = cual(p);
+                *valor = !*valor;
+            },
+            tx,
+        );
+    };
+    llave(clave, dice, si, apagado, cambiar, t)
+}
+
+/// `Switch`: 30 por 18.
+pub fn llave(
+    clave: &'static str,
+    dice: &'static str,
+    si: bool,
+    apagado: bool,
+    cambiar: impl Fn(&mut App, &mut Tx) + 'static,
     t: &Tema,
 ) -> El {
     let c = &t.c;
@@ -298,27 +332,17 @@ fn perilla(
         );
     match apagado {
         true => b.disabled(true).opacity(0.64),
-        false => {
-            con_teclado(b, t)
-                .cursor(Cursor::Pointer)
-                .on_press(move |s: &mut App, tx: &mut Tx| {
-                    s.preferir(
-                        |p| {
-                            let valor = cambiar(p);
-                            *valor = !*valor;
-                        },
-                        tx,
-                    );
-                })
-        }
+        false => con_teclado(b, t)
+            .cursor(Cursor::Pointer)
+            .on_press(move |s: &mut App, tx: &mut Tx| cambiar(s, tx)),
     }
 }
 
 /// `SelectTrigger size="sm"`.
-fn desplegable(
+pub fn desplegable(
     clave: &'static str,
-    dice: &'static str,
-    elegido: &'static str,
+    dice: &str,
+    elegido: &str,
     lista: Lista,
     ancho: f32,
     s: &App,
@@ -347,7 +371,7 @@ fn desplegable(
             s.ajustes.lista = (s.ajustes.lista != Some(lista)).then_some(lista);
         })
         .child(
-            text(elegido)
+            text(elegido.to_owned())
                 .font(sm(400.0))
                 .color(c.foreground)
                 .truncate()
@@ -362,75 +386,165 @@ fn desplegable(
         )
 }
 
-fn opciones<T: Elegible>(
-    ancla: &'static str,
-    dice: &'static str,
-    actual: T,
-    ancho: f32,
-    poner: fn(&mut Preferencias, T),
-    t: &Tema,
-) -> El {
-    let c = &t.c;
-    let una = |(n, o): (usize, &T)| {
+type Elegir = Box<dyn Fn(&mut App, &mut Tx)>;
+
+/// Una de las que se pueden elegir: qué dice, si es la elegida y qué hace.
+pub struct Opcion {
+    pub dice: String,
+    pub elegida: bool,
+    pub elegir: Elegir,
+}
+
+fn opciones<T: Elegible>(actual: T, poner: fn(&mut Preferencias, T)) -> Vec<Opcion> {
+    let una = |o: &T| {
         let o = *o;
+        Opcion {
+            dice: o.dice().into(),
+            elegida: o == actual,
+            elegir: Box::new(move |s, tx| s.preferir(|p| poner(p, o), tx)),
+        }
+    };
+    T::TODAS.iter().map(una).collect()
+}
+
+/// Dos opciones que son sí o no.
+fn dos(dicen: [&str; 2], actual: bool, poner: fn(&mut App, bool, &mut Tx)) -> Vec<Opcion> {
+    let una = |(dice, vale): (&str, bool)| Opcion {
+        dice: dice.into(),
+        elegida: actual == vale,
+        elegir: Box::new(move |s, tx| {
+            s.ajustes.lista = None;
+            poner(s, vale, tx);
+        }),
+    };
+    dicen.into_iter().zip([false, true]).map(una).collect()
+}
+
+/// Lo más alto que se abre una lista: las largas se deslizan.
+const ALTO_LISTA: f32 = 320.0;
+
+fn menu(ancla: &'static str, dice: &str, ancho: f32, todas: Vec<Opcion>, t: &Tema) -> El {
+    let c = &t.c;
+    let largo = todas.len() as f32 * 28.0;
+    let una = |(n, o): (usize, Opcion)| {
+        let elegir = o.elegir;
         let b = row()
             .key(format!("{ancla}-{n}"))
             .role("option")
-            .label(o.dice())
-            .a11y_selected(o == actual)
+            .label(o.dice.clone())
+            .a11y_selected(o.elegida)
             .w_full()
             .h(28.0)
             .px(8.0)
             .radius(4.0)
             .center_y()
+            .shrink_by(0.0)
             .cursor(Cursor::Pointer)
             .hover_fill(c.accent)
             .on_press(move |s: &mut App, tx: &mut Tx| {
-                s.preferir(|p| poner(p, o), tx);
+                elegir(s, tx);
                 tx.focus(ancla, false);
             })
-            .child(text(o.dice()).font(sm(400.0)).color(c.foreground));
+            .child(text(o.dice).font(sm(400.0)).color(c.foreground).truncate());
         let b = b.focusable(true).press_on_return();
-        match o == actual {
+        match o.elegida {
             true => b.fill(c.foreground.alpha(0.08)).autofocus(),
             false => b,
         }
     };
-    superficie("ajustes-lista", dice, t)
+    let filas = col()
+        .w_full()
+        .children(todas.into_iter().enumerate().map(una));
+    let filas = match largo > ALTO_LISTA {
+        true => filas.h(ALTO_LISTA).scroll(ScrollSpec::default()),
+        false => filas,
+    };
+    superficie("ajustes-lista", "", t)
+        .label(dice.to_owned())
         .min_w(ancho)
+        .max_w(360.0)
         .box_shadow(sombra_de_menu(t))
-        .children(T::TODAS.iter().enumerate().map(una))
+        .child(filas)
         .anchored(ancla, Side::Bottom, Align::End, 4.0)
 }
 
 fn lista(s: &App, t: &Tema) -> Option<El> {
     let p = &s.ajustes.pref;
-    let hoja = match s.ajustes.lista? {
-        Lista::Avisos => opciones(
+    let cambios = &s.cambios.ajustes;
+    let (ancla, dice, ancho, todas) = match s.ajustes.lista? {
+        Lista::Avisos => (
             "ajuste-avisos",
             "Thread notifications",
-            p.notification_mode,
             ANCHO_AVISOS,
-            |p, v: Avisar| p.notification_mode = v,
-            t,
+            opciones(p.notification_mode, |p, v: Avisar| p.notification_mode = v),
         ),
-        Lista::Hora => opciones(
+        Lista::Hora => (
             "ajuste-hora",
             "Time format",
-            p.timestamp_format,
             ANCHO_HORA,
-            |p, v: Hora| p.timestamp_format = v,
-            t,
+            opciones(p.timestamp_format, |p, v: Hora| p.timestamp_format = v),
         ),
-        Lista::Envio => opciones(
+        Lista::Envio => (
             "ajuste-envio",
             "Send shortcut",
-            p.send_shortcut,
             ANCHO_ENVIO,
-            |p, v: Envio| p.send_shortcut = v,
-            t,
+            opciones(p.send_shortcut, |p, v: Envio| p.send_shortcut = v),
         ),
+        Lista::Seguir => (
+            "ajuste-seguir",
+            "Follow-up behavior",
+            ANCHO_CORTO,
+            opciones(p.follow_up_behavior, |p, v: Seguir| {
+                p.follow_up_behavior = v
+            }),
+        ),
+        Lista::Buscador => (
+            "ajuste-buscador",
+            "Search engine",
+            ANCHO_ENVIO,
+            opciones(p.browser_search_engine, |p, v: Buscador| {
+                p.browser_search_engine = v;
+            }),
+        ),
+        Lista::Letra => (
+            "ajuste-letra",
+            "Terminal font size",
+            ANCHO_CORTO,
+            LETRAS_DE_TERMINAL
+                .map(|n| Opcion {
+                    dice: format!("{n} px"),
+                    elegida: n == p.font_size_terminal,
+                    elegir: Box::new(move |s, tx| s.preferir(|p| p.font_size_terminal = n, tx)),
+                })
+                .collect(),
+        ),
+        Lista::Disposicion => (
+            "ajuste-disposicion",
+            "Diff layout",
+            ANCHO_CORTO,
+            dos(DISPOSICION, cambios.partido, App::partir_cambios),
+        ),
+        Lista::Archivos => (
+            "ajuste-archivos",
+            "Default diff file state",
+            ANCHO_CORTO,
+            dos(ARCHIVOS, p.diff_files_collapsed, |s, v, tx| {
+                s.preferir(|p| p.diff_files_collapsed = v, tx);
+            }),
+        ),
+        Lista::Enlaces => (
+            "ajuste-enlaces",
+            "Open links in",
+            ANCHO_AVISOS,
+            dos(ENLACES, s.nav.enlaces_adentro, |s, v, tx| {
+                s.nav.enlaces_adentro = v;
+                s.anotar(tx);
+            }),
+        ),
+        Lista::Servidor => del_servidor::servidores(s),
+        Lista::Fila(n) => del_servidor::opciones(s, n)?,
     };
+    let hoja = menu(ancla, dice, ancho, todas, t);
     Some(
         tapa("ajustes-lista-fondo")
             .on_press(|s: &mut App, _: &mut Tx| s.ajustes.lista = None)
@@ -440,7 +554,12 @@ fn lista(s: &App, t: &Tema) -> Option<El> {
     )
 }
 
-const ANCHO_AVISOS: f32 = 224.0;
+const DISPOSICION: [&str; 2] = ["Stacked", "Split"];
+const ARCHIVOS: [&str; 2] = ["Expanded", "Collapsed"];
+const ENLACES: [&str; 2] = ["Your default browser", "T4"];
+
+pub const ANCHO_AVISOS: f32 = 224.0;
+const ANCHO_CORTO: f32 = 128.0;
 /// Lo que entra en una tarjeta en la pantalla de un celular.
 const ANCHO_ANGOSTO: f32 = 200.0;
 const ANCHO_HORA: f32 = 160.0;
@@ -523,6 +642,20 @@ fn general(s: &App, m: &Medidas, t: &Tema) -> Vec<El> {
                 p.confirm_thread_unpin,
                 false,
                 |p| &mut p.confirm_thread_unpin,
+                t,
+            )),
+            m,
+            t,
+        ),
+        fila(
+            "Archive confirmation",
+            "Ask before archiving a thread.",
+            Some(perilla(
+                "ajuste-archivar",
+                "Confirm thread archiving",
+                p.confirm_thread_archive,
+                false,
+                |p| &mut p.confirm_thread_archive,
                 t,
             )),
             m,
@@ -811,6 +944,25 @@ fn apariencia(s: &App, m: &Medidas, t: &Tema) -> Vec<El> {
                     .gap(12.0)
                     .children(Colores::TODAS.iter().map(una)),
             ),
+        seccion(
+            "Fonts",
+            vec![fila(
+                "Terminal font size",
+                "",
+                Some(desplegable(
+                    "ajuste-letra",
+                    "Terminal font size",
+                    &format!("{} px", s.ajustes.pref.font_size_terminal),
+                    Lista::Letra,
+                    ANCHO_CORTO,
+                    s,
+                    t,
+                )),
+                m,
+                t,
+            )],
+            t,
+        ),
     ]
 }
 
@@ -830,7 +982,147 @@ fn charla(s: &App, m: &Medidas, t: &Tema) -> Vec<El> {
         m,
         t,
     );
-    vec![seccion("Composer", vec![enviar], t)]
+    let p = &s.ajustes.pref;
+    let skills = fila(
+        "Show skills in slash menu",
+        "Also include skills in the / command menu. Skills always appear when you type $.",
+        Some(perilla(
+            "ajuste-skills",
+            "Show skills in slash menu",
+            p.show_skills_in_slash_menu,
+            false,
+            |p| &mut p.show_skills_in_slash_menu,
+            t,
+        )),
+        m,
+        t,
+    );
+    let al_reves = match (crate::TECLAS, p.send_shortcut) {
+        (false, _) => "",
+        (_, Envio::Enter) => " Press ⌘ + Enter to do the opposite for one message.",
+        (_, Envio::ModEnter) => " Press ⌘ + Shift + Enter to do the opposite for one message.",
+        (_, Envio::ModEnterMultiline) => {
+            " Press ⌘ + Enter for single-line prompts or ⌘ + Shift + Enter for multiline prompts \
+             to do the opposite for one message."
+        }
+    };
+    let seguir = fila(
+        "Follow-up behavior",
+        &format!("Queue follow-ups while the agent runs or steer the current run.{al_reves}"),
+        Some(desplegable(
+            "ajuste-seguir",
+            "Follow-up behavior",
+            p.follow_up_behavior.dice(),
+            Lista::Seguir,
+            ANCHO_CORTO,
+            s,
+            t,
+        )),
+        m,
+        t,
+    );
+    vec![
+        seccion("Composer", vec![enviar, skills], t),
+        seccion("Follow-ups", vec![seguir], t),
+    ]
+}
+
+fn diferencias(s: &App, m: &Medidas, t: &Tema) -> Vec<El> {
+    let a = &s.cambios.ajustes;
+    let lista = |clave, dice: &str, elegido: &str, cual| {
+        Some(desplegable(clave, dice, elegido, cual, ANCHO_CORTO, s, t))
+    };
+    let filas = vec![
+        fila(
+            "Diff layout",
+            "Show diffs stacked or side by side. The toggle in the diff toolbar changes this too.",
+            lista(
+                "ajuste-disposicion",
+                "Diff layout",
+                DISPOSICION[usize::from(a.partido)],
+                Lista::Disposicion,
+            ),
+            m,
+            t,
+        ),
+        fila(
+            "Word wrap",
+            "Wrap long lines in diffs.",
+            Some(llave(
+                "ajuste-renglones",
+                "Word wrap",
+                !a.sin_ajuste,
+                false,
+                App::ajustar_cambios,
+                t,
+            )),
+            m,
+            t,
+        ),
+        fila(
+            "Hide whitespace changes",
+            "Set whether the diff panel ignores whitespace-only edits by default.",
+            Some(llave(
+                "ajuste-espacios",
+                "Hide whitespace changes",
+                !a.con_espacios,
+                false,
+                App::alternar_espacios,
+                t,
+            )),
+            m,
+            t,
+        ),
+        fila(
+            "Default diff file state",
+            "Start with files expanded or collapsed when opening diffs.",
+            lista(
+                "ajuste-archivos",
+                "Default diff file state",
+                ARCHIVOS[usize::from(s.ajustes.pref.diff_files_collapsed)],
+                Lista::Archivos,
+            ),
+            m,
+            t,
+        ),
+    ];
+    vec![seccion("Diffs", filas, t)]
+}
+
+fn navegador(s: &App, m: &Medidas, t: &Tema) -> Vec<El> {
+    let enlaces = fila(
+        "Open links in",
+        "Where links in the chat open.",
+        Some(desplegable(
+            "ajuste-enlaces",
+            "Open links in",
+            ENLACES[usize::from(s.nav.enlaces_adentro)],
+            Lista::Enlaces,
+            ANCHO_ANGOSTO,
+            s,
+            t,
+        )),
+        m,
+        t,
+    );
+    let buscador = fila(
+        "Search engine",
+        "What the address bar searches when you type something that isn't a URL.",
+        Some(desplegable(
+            "ajuste-buscador",
+            "Search engine",
+            s.ajustes.pref.browser_search_engine.dice(),
+            Lista::Buscador,
+            ANCHO_ENVIO,
+            s,
+            t,
+        )),
+        m,
+        t,
+    );
+    let mut todo = vec![seccion("Browser", vec![enlaces, buscador], t)];
+    todo.extend(del_servidor::secciones(s, Pagina::Browser, m, t));
+    todo
 }
 
 fn teclas(s: &App, m: &Medidas, t: &Tema) -> Vec<El> {
@@ -903,7 +1195,14 @@ pub fn flotante(s: &App) -> Vec<El> {
         Pagina::General => general(s, &m, t),
         Pagina::Appearance => apariencia(s, &m, t),
         Pagina::Chat => charla(s, &m, t),
+        Pagina::Diffs => diferencias(s, &m, t),
         Pagina::Keybindings => teclas(s, &m, t),
+        Pagina::Browser => navegador(s, &m, t),
+        p @ (Pagina::Providers
+        | Pagina::Threads
+        | Pagina::SourceControl
+        | Pagina::Worktrees
+        | Pagina::Maintenance) => del_servidor::secciones(s, p, &m, t),
         Pagina::About => datos(s, &m, t),
     };
     let (redondo, borde) = match m.margen > 0.0 {
@@ -973,10 +1272,7 @@ pub fn flotante(s: &App) -> Vec<El> {
                 "ajustes-restaurar-si",
             ],
             "Restore default settings?".into(),
-            format!(
-                "This will reset: {}.",
-                s.ajustes.pref.cambiados().join(", ")
-            ),
+            format!("This will reset: {}.", s.ajustes_cambiados().join(", ")),
             App::responder_restaurar,
             t,
         ));

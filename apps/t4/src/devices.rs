@@ -26,6 +26,7 @@ use t4_eco::Computer;
 
 use crate::almacen::{self, Servidor};
 use crate::app::App;
+use crate::devices_juntos::{Aparato, Dichos};
 
 const PACIENCIA: Duration = Duration::from_secs(15);
 const DIA: i64 = 24 * 60 * 60 * 1000;
@@ -45,16 +46,40 @@ pub struct Equipo {
     pub nombre: String,
     pub clase: DeviceKind,
     pub estado: Estado,
-    pub nivel: Option<&'static str>,
-    /// Quién usa a quién.
-    pub sentido: &'static str,
+    /// Por dónde se usan, cada una con su permiso.
+    pub conexiones: Vec<Conexion>,
     pub visto: Option<i64>,
     /// Vence pronto.
     pub vence: Option<i64>,
     /// La app se conecta a él: sus hilos están en la barra.
     pub de_la_app: bool,
+    /// Es la app de T3 de esta misma computadora.
+    pub app_local: bool,
     /// Está vinculada por Eco.
     pub eco: Option<Computer>,
+}
+
+/// Una de las formas de usar un equipo, o de que él use a este.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Conexion {
+    pub via: &'static str,
+    pub estado: Estado,
+    pub nivel: Option<&'static str>,
+    /// Quién usa a quién.
+    pub sentido: &'static str,
+}
+
+/// Qué programa es, según cómo se presenta.
+pub fn via(nombre: &str) -> &'static str {
+    let empieza = |con: &str| {
+        let resto = nombre.strip_prefix(con);
+        resto.is_some_and(|r| !r.starts_with(char::is_alphanumeric))
+    };
+    match () {
+        () if empieza("T3 Code") => "T3 Code",
+        () if empieza("T4") => "T4",
+        () => "App",
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -240,7 +265,14 @@ type Buzon = Arc<Mutex<Vec<Vuelta>>>;
 #[derive(Default)]
 pub struct Devices {
     pub abierta: bool,
+    /// Lo que se sabe, sin juntar.
     pub equipos: Vec<Equipo>,
+    /// Lo mismo, una fila por aparato.
+    pub aparatos: Vec<Aparato>,
+    pub dichos: Dichos,
+    pub abierto: Option<Arc<str>>,
+    /// Se está eligiendo de cuál es el mismo.
+    pub igualando: Option<Arc<str>>,
     pub dialogo: Option<Dialogo>,
     /// El que se pidió sacar, hasta que se confirme.
     pub sacando: Option<Arc<str>>,
@@ -423,18 +455,6 @@ fn armar(todos: &[Known], conexion: &HashMap<&str, &Connection>, ahora: i64) -> 
             d.kind,
             DeviceKind::App | DeviceKind::Phone | DeviceKind::Tablet
         );
-        let de_agentes = d.outgoing.as_ref().and_then(|l| l.access);
-        let (nivel, sentido) = if let Some(a) = de_agentes {
-            (Some(nombre_nivel(a)), "Agents here can use it")
-        } else if let Some(i) = &d.incoming {
-            let nivel = match i.exact && !(es_app && i.access == Access::Auto) {
-                true => nombre_nivel(i.access),
-                false => TRABAJA,
-            };
-            (Some(nivel), "Can use this computer")
-        } else {
-            (app.map(nivel_de_app), "Used from this app")
-        };
         let estado = match (d.status, conexion.get(d.id.as_str())) {
             (DeviceStatus::Expired, _) => Estado::Vencido,
             (DeviceStatus::Failing, _) => Estado::ConProblemas,
@@ -444,6 +464,40 @@ fn armar(todos: &[Known], conexion: &HashMap<&str, &Connection>, ahora: i64) -> 
             }
             _ => Estado::SinConexion,
         };
+        let mut conexiones = Vec::new();
+        // La app puede llegar aunque el enlace entre las dos PCs no ande, y al revés.
+        let de_la_app = match conexion.get(d.id.as_str()) {
+            Some(Connection::Online) => Estado::Conectado,
+            _ if estado == Estado::Vencido => Estado::SinConexion,
+            _ => estado,
+        };
+        let mut sumar = |via, estado, nivel, sentido| {
+            conexiones.push(Conexion {
+                via,
+                estado,
+                nivel,
+                sentido,
+            });
+        };
+        if propio.is_some() {
+            sumar("T4", de_la_app, app.map(nivel_de_app), "Used from this app");
+        }
+        if let Some(l) = &d.outgoing {
+            let nivel = l.access.map(nombre_nivel);
+            sumar("T3 Code", estado, nivel, "Agents here can use it");
+        }
+        if let Some(i) = &d.incoming {
+            let nivel = match i.exact && !(es_app && i.access == Access::Auto) {
+                true => nombre_nivel(i.access),
+                false => TRABAJA,
+            };
+            let (via, sentido) = match d.kind {
+                DeviceKind::Agent => ("Agent", "Can use this computer"),
+                _ if es_app => (via(&d.name), "Can use this computer"),
+                _ => ("T3 Code", "Its agents can use this computer"),
+            };
+            sumar(via, estado, Some(nivel), sentido);
+        }
         let vence = [d.expires_at, app.map(|s| s.expires_at)];
         Equipo {
             nombre: match d.name.trim() {
@@ -452,12 +506,12 @@ fn armar(todos: &[Known], conexion: &HashMap<&str, &Connection>, ahora: i64) -> 
             },
             clase: d.kind,
             estado,
-            nivel,
-            sentido,
+            conexiones,
             visto: d.last_seen,
             vence: (vence.into_iter().flatten().min())
                 .filter(|v| *v > ahora && v - ahora < POR_VENCER),
             de_la_app: propio.is_some(),
+            app_local: d.is_local_app,
             eco: None,
             id: d.id.as_str().into(),
         }
@@ -613,6 +667,8 @@ impl App {
         }
         self.devices.dialogo = None;
         self.devices.sacando = None;
+        self.devices.abierto = None;
+        self.devices.igualando = None;
         self.devices.falla = None;
         self.eco.abierta = None;
         self.eco.permitiendo = false;
@@ -712,6 +768,7 @@ impl App {
         }
         if equipos != self.devices.equipos {
             self.devices.equipos = equipos;
+            self.rearmar_aparatos();
             cambio = true;
         }
         cambio | self.mirar_codigo(tx)
@@ -1116,6 +1173,7 @@ mod tests {
             os: None,
             browser: None,
             is_agent: device == "bot",
+            is_local_app: false,
             permissions: permisos.iter().map(|p| (*p).to_owned()).collect(),
             connected: false,
             current: id == "yo",
@@ -1177,15 +1235,16 @@ mod tests {
         let conexion = HashMap::from([("c", &conectando)]);
         let filas = armar(&[aca, otro], &conexion, 0);
         let ver = |id: &str| filas.iter().find(|e| &*e.id == id).unwrap().clone();
-        assert_eq!(ver("a").nivel, Some("Full access"));
+        let nivel = |id: &str| ver(id).conexiones[0].nivel;
+        assert_eq!(nivel("a"), Some("Full access"));
         assert_eq!((ver("a").estado, ver("a").vence), (Estado::Conectado, None));
-        assert_eq!(ver("b").nivel, Some("Auto"));
+        assert_eq!(nivel("b"), Some("Auto"));
         assert_eq!(ver("b").estado, Estado::SinConexion);
         assert_eq!(ver("b").vence, Some(3 * DIA));
         assert!(!ver("b").de_la_app && ver("c").de_la_app);
         assert_eq!(ver("c").estado, Estado::Conectando);
-        assert_eq!(ver("tel").nivel, Some(TRABAJA));
-        assert_eq!(ver("otra").nivel, Some("Read only"));
+        assert_eq!(nivel("tel"), Some(TRABAJA));
+        assert_eq!(nivel("otra"), Some("Read only"));
         assert_eq!(ver("otra").nombre, "Vieja");
     }
 }

@@ -3,10 +3,15 @@
 use std::sync::Arc;
 
 use rune::{Key, KeyEvent, Mods};
+use serde_json::{Value, json};
+use t3_actions::{Config, Server};
 
-use crate::ajustes::{Avisar, Colores, Envio, Hora, Pagina, Preferencias};
+use crate::ajustes::{Avisar, Buscador, Colores, Envio, Hora, Pagina, Preferencias, Seguir};
+use crate::ajustes_servidor::{Control, FILAS};
+use crate::devices_pruebas::guardar_foto;
 use crate::inventada;
 use crate::medir::Banco;
+use crate::pruebas::con_servidor::{abrir_en, casa, esperar};
 use crate::pruebas::{clic, cuadros, hay, nueva, tecla};
 
 fn cmd(rt: &mut Banco, l: char) {
@@ -25,6 +30,13 @@ fn abierta() -> Banco {
     let mut rt = nueva(|s| s.congelar(Arc::new(inventada::variada(s.ahora_ms()))));
     clic(&mut rt, "ajustes");
     rt
+}
+
+/// Lo trae a la vista y lo aprieta.
+fn clic_abajo(rt: &mut Banco, clave: &'static str) {
+    rt.update(|_, tx| tx.scroll_into_view(clave));
+    cuadros(rt, 40);
+    clic(rt, clave);
 }
 
 fn pref(rt: &Banco) -> &Preferencias {
@@ -157,9 +169,7 @@ fn lo_elegido_se_guarda_y_se_vuelve_a_leer() {
     let mut rt = nueva(|s| s.guarda_interfaz = Some(guarda));
     clic(&mut rt, "ajustes");
     // El formato de hora queda abajo de todo.
-    rt.resize((1280.0, 1040.0), 1.0).unwrap();
-    cuadros(&mut rt, 4);
-    clic(&mut rt, "ajuste-hora");
+    clic_abajo(&mut rt, "ajuste-hora");
     clic(&mut rt, "ajuste-hora-2");
     // Se guarda solo, al rato.
     cuadros(&mut rt, 60);
@@ -226,4 +236,177 @@ fn restaurar_entra_en_una_ventana_angosta() {
     let es = |e: &&rune::ElementInfo| e.key.as_deref() == Some("ajustes-restaurar-hoja");
     let [x, _, ancho, _] = todos.iter().find(es).unwrap().rect;
     assert!(x >= 0.0 && x + ancho <= 420.0, "{x} {ancho}");
+}
+
+/// Lo que manda un servidor nuevo.
+fn de_fabrica() -> Value {
+    json!({
+        "enableProviderUpdateChecks": true, "autoUpdateProviders": false,
+        "defaultModelSelection": null, "fallbackModelSelection": null,
+        "defaultRuntimeMode": "full-access", "sidebarAutoSettleAfterDays": 7,
+        "sidebarAutoSettleKeepPullRequests": false, "sidebarAutoSettleOnMerge": true,
+        "autoResumeLimitedThreads": false, "snoozeLimitedThreads": false,
+        "responseStreamingMode": "paragraph", "compactIdleThreads": false,
+        "enableAgentBrowserAccess": true, "defaultAutoPull": false,
+        "pullRequestMergeMethod": null, "removeAgentCreditsOnMerge": false,
+        "newWorktreesStartFromOrigin": true, "worktreeSubmodules": null,
+        "branchNamingMode": "static", "keepAwakeWhileAgentsWork": true,
+        "continueThreadsAfterServerUpdate": true,
+    })
+}
+
+fn con_servidor() -> Banco {
+    let mut rt = abierta();
+    rt.update(|s, _| {
+        let id = s.barra.lado.environments[0].id.clone();
+        let modelo = |slug: &str, name: &str| json!({ "slug": slug, "name": name });
+        let config = Config::read(&json!({
+            "providers": [{
+                "instanceId": "codex", "driver": "codex", "displayName": "Codex",
+                "enabled": true, "installed": true,
+                "models": [modelo("grande", "Grande"), modelo("chico", "Chico")],
+            }],
+            "settings": de_fabrica(),
+        }));
+        s.servidores = vec![(id.clone(), "Laptop".into())];
+        s.comp.de_prueba(&id, Some(config));
+    });
+    cuadros(&mut rt, 3);
+    rt
+}
+
+#[test]
+fn los_de_aca_cambian_lo_suyo() {
+    let mut rt = abierta();
+    clic(&mut rt, "ajustes-Chat");
+    clic(&mut rt, "ajuste-seguir");
+    clic(&mut rt, "ajuste-seguir-0");
+    assert_eq!(pref(&rt).follow_up_behavior, Seguir::Queue);
+    assert_eq!(rt.state().comp.seguir, t3_actions::Delivery::Queue);
+    clic(&mut rt, "ajuste-skills");
+    assert!(!pref(&rt).show_skills_in_slash_menu);
+    clic(&mut rt, "ajustes-Diffs");
+    clic(&mut rt, "ajuste-disposicion");
+    clic(&mut rt, "ajuste-disposicion-1");
+    clic(&mut rt, "ajuste-renglones");
+    clic(&mut rt, "ajuste-espacios");
+    let c = &rt.state().cambios.ajustes;
+    assert!(c.partido && c.sin_ajuste && c.con_espacios);
+    clic(&mut rt, "ajuste-archivos");
+    clic(&mut rt, "ajuste-archivos-0");
+    assert!(!pref(&rt).diff_files_collapsed);
+    clic(&mut rt, "ajustes-Browser");
+    clic(&mut rt, "ajuste-enlaces");
+    clic(&mut rt, "ajuste-enlaces-1");
+    assert!(rt.state().nav.enlaces_adentro);
+    clic(&mut rt, "ajuste-buscador");
+    clic(&mut rt, "ajuste-buscador-1");
+    assert_eq!(pref(&rt).browser_search_engine, Buscador::Google);
+    clic(&mut rt, "ajustes-Appearance");
+    clic(&mut rt, "ajuste-letra");
+    clic(&mut rt, "ajuste-letra-6");
+    assert_eq!(pref(&rt).font_size_terminal, 16);
+    assert_eq!(rt.state().ajustes_cambiados().len(), 9);
+    clic(&mut rt, "ajustes-restaurar");
+    clic(&mut rt, "ajustes-restaurar-si");
+    assert!(rt.state().ajustes_cambiados().is_empty());
+}
+
+#[test]
+fn archivar_pregunta_si_se_pidio() {
+    use crate::barra_acciones::Accion;
+    let mut rt = nueva(|s| s.congelar(Arc::new(inventada::variada(s.ahora_ms()))));
+    let key = crate::pruebas::con_servidor::hilos(&rt)[0].clone();
+    rt.update(|s, tx| s.preferir(|p| p.confirm_thread_archive = true, tx));
+    rt.update(|s, _| s.pedir_con(&key, Accion::Archivar));
+    cuadros(&mut rt, 2);
+    assert!(hay(&rt, "archivar-dialogo"));
+    clic(&mut rt, "archivar-no");
+    assert!(!hay(&rt, "archivar-dialogo") && rt.state().acciones.archivar.is_none());
+}
+
+#[test]
+fn los_del_servidor_se_ven_cada_uno_en_su_pagina() {
+    let mut rt = con_servidor();
+    for f in FILAS {
+        clic(&mut rt, &format!("ajustes-{}", f.pagina.dice()));
+        assert!(hay(&rt, f.clave), "{}", f.titulo);
+        if !matches!(f.control, Control::Perilla) {
+            clic_abajo(&mut rt, f.clave);
+            assert!(hay(&rt, "ajustes-lista"), "{}", f.titulo);
+            tecla(&mut rt, Key::Escape);
+        }
+    }
+    // Sin conexión no se puede tocar nada.
+    rt.update(|s, _| s.comp.de_prueba(&s.servidores[0].0.clone(), None));
+    clic(&mut rt, "ajustes-Maintenance");
+    assert!(!hay(&rt, "servidor-despierta"));
+}
+
+#[test]
+#[ignore = "guarda imágenes"]
+fn capturas_de_ajustes() {
+    let mut rt = con_servidor();
+    for p in Pagina::TODAS {
+        clic(&mut rt, &format!("ajustes-{}", p.dice()));
+        guardar_foto(&mut rt, &format!("ajustes-{}", p.dice()));
+    }
+    clic(&mut rt, "ajustes-Threads");
+    clic(&mut rt, "servidor-modelo");
+    guardar_foto(&mut rt, "ajustes-lista");
+    tecla(&mut rt, Key::Escape);
+    rt.resize((400.0, 860.0), 2.0).unwrap();
+    cuadros(&mut rt, 4);
+    guardar_foto(&mut rt, "ajustes-celular");
+}
+
+/// Cambia todos de verdad, uno por uno, y los deja como estaban.
+#[test]
+#[ignore = "necesita un servidor de prueba"]
+fn ajustes_en_vivo_se_guardan_en_el_servidor() {
+    let mut rt = abrir_en(&casa());
+    rt.update(|s, tx| s.abrir_ajustes(true, tx));
+    let config = |rt: &Banco| {
+        let s = rt.state();
+        let id = s.servidores.first()?.0.clone();
+        s.comp.config(&id).filter(|_| s.conectado(&id))
+    };
+    esperar(&mut rt, "la configuración", |rt| config(rt).is_some());
+    let sesion = crate::almacen::Almacen::en(casa())
+        .unwrap()
+        .servidores()
+        .unwrap()[0]
+        .sesion();
+    assert!(!sesion.base().contains("3773"));
+    let servidor = Server::new(t3_state::Link::open(sesion).unwrap());
+    let id = rt.state().servidores[0].0.clone();
+    for f in FILAS {
+        let c = config(&rt).unwrap();
+        assert!(
+            c.settings.get(f.campo).is_some() || f.valor(&c.settings) != Value::Null,
+            "{}",
+            f.campo
+        );
+        let antes = f.valor(&c.settings);
+        let otro = match f.control {
+            Control::Perilla => Value::Bool(antes != Value::Bool(true)),
+            _ => {
+                let todas = f.opciones(&c).into_iter().map(|o| o.0);
+                let mut otras = todas.filter(|v| !f.es(v, &antes));
+                otras
+                    .next()
+                    .unwrap_or_else(|| panic!("{} sin opciones", f.campo))
+            }
+        };
+        for valor in [otro, antes] {
+            rt.update(|s, _| s.ajustar_servidor(id.clone(), f.campo, valor.clone()));
+            esperar(&mut rt, f.campo, |rt| {
+                let falla = &rt.state().ajustes.servidor.falla;
+                assert!(falla.is_none(), "{}: {falla:?}", f.campo);
+                f.es(&f.valor(&config(rt).unwrap().settings), &valor)
+            });
+            let visto = servidor.config().unwrap();
+            assert!(f.es(&f.valor(&visto.settings), &valor), "{}", f.campo);
+        }
+    }
 }

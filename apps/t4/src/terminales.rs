@@ -230,10 +230,10 @@ pub fn alto_en(pedido: f32, ventana: f32) -> f32 {
 }
 
 /// La letra de las terminales, para el emulador.
-pub fn letra() -> Knobs {
+pub fn letra(tamano: f32) -> Knobs {
     let mut k = Knobs::default();
     k.set(&superficie::TERM_FONT, LETRA as f32);
-    k.set(&superficie::TERM_SIZE, TAMANO);
+    k.set(&superficie::TERM_SIZE, tamano);
     k
 }
 

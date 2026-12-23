@@ -7,7 +7,6 @@ use std::net::Ipv4Addr;
 
 use url::{Host, Url};
 
-const BUSCADOR: &str = "https://duckduckgo.com/?q=";
 const OTROS_ESQUEMAS: [&str; 14] = [
     "about",
     "blob",
@@ -58,14 +57,14 @@ pub fn sitio(url: &str) -> String {
 }
 
 /// A dónde ir con lo que se escribió: una dirección, o una búsqueda si no lo parece.
-pub fn resolver(escrito: &str) -> Result<String, &'static str> {
+pub fn resolver(escrito: &str, buscador: &str) -> Result<String, &'static str> {
     let texto = escrito.trim();
     if texto.is_empty() {
         return Err("Enter a URL");
     }
     let buscar = || {
         let q: String = url::form_urlencoded::byte_serialize(texto.as_bytes()).collect();
-        Ok(format!("{BUSCADOR}{}", q.replace('+', "%20")))
+        Ok(format!("{buscador}{}", q.replace('+', "%20")))
     };
     let esquema = esquema(texto);
     if let Some(e) = &esquema {
@@ -173,6 +172,8 @@ pub fn es_pr_o_issue(url: &Url) -> bool {
 mod tests {
     use super::*;
 
+    const BUSCADOR: &str = "https://duckduckgo.com/?q=";
+
     #[test]
     fn la_barra_de_direccion() {
         let casos = [
@@ -201,7 +202,7 @@ mod tests {
             ),
         ];
         for (escrito, va) in casos {
-            assert_eq!(resolver(escrito).as_deref(), Ok(va), "{escrito}");
+            assert_eq!(resolver(escrito, BUSCADOR).as_deref(), Ok(va), "{escrito}");
         }
         for malo in [
             "",
@@ -211,7 +212,7 @@ mod tests {
             "mailto:a@b.c",
             "ssh://x",
         ] {
-            assert!(resolver(malo).is_err(), "{malo}");
+            assert!(resolver(malo, BUSCADOR).is_err(), "{malo}");
         }
     }
 

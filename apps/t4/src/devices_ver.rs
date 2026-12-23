@@ -13,8 +13,10 @@ use crate::app::App;
 use crate::barra::boton;
 use crate::compositor_ver::nombre_permisos;
 use crate::devices::{
-    Creado, DIRECCION, Dialogo, Equipo, Estado, INVITACION, Modo, Para, PorEco, nombre_nivel,
+    Conexion, Creado, DIRECCION, Dialogo, Equipo, Estado, INVITACION, Modo, Para, PorEco,
+    nombre_nivel,
 };
+use crate::devices_juntos::Aparato;
 use crate::formato::{despierta, hace, una_linea};
 use crate::iconos as i;
 use crate::navegador_vista::girando;
@@ -77,47 +79,67 @@ fn estado(e: Estado, t: &Tema) -> (rune::Color, &'static str) {
     }
 }
 
-fn fila(s: &App, e: &Equipo, primera: bool, t: &Tema) -> El {
+/// Un punto con el color de cómo anda, y lo que dice.
+fn con_punto(color: rune::Color, dice: String, entero: bool, t: &Tema) -> El {
+    let punto = el().w(6.0).h(6.0).radius(3.0).fill(color).shrink_by(0.0);
+    let letras = chico(dice, 400.0)
+        .color(t.c.muted_foreground)
+        .shrink()
+        .min_w(0.0);
+    let fila = row().w_full().gap(6.0);
+    match entero {
+        // El punto va con el primer renglón.
+        true => fila
+            .items_start()
+            .child(punto.mt(5.0))
+            .child(letras.wrap().grow(1.0)),
+        false => fila.center_y().child(punto).child(letras.truncate()),
+    }
+}
+
+/// Un aparato. Al tocarlo se ven sus conexiones.
+fn fila(s: &App, a: &Aparato, primera: bool, t: &Tema) -> El {
     let c = &t.c;
-    let esta = e.clase == DeviceKind::ThisComputer;
-    let (color, dice) = estado(e.estado, t);
+    let esta = a.clase == DeviceKind::ThisComputer;
+    let (color, dice) = estado(a.estado, t);
     let ahora = s.ahora_ms();
     let mut detalle = dice.to_owned();
-    if e.estado != Estado::Conectado
-        && let Some(v) = e.visto
+    if a.estado != Estado::Conectado
+        && let Some(v) = a.visto
     {
         detalle += &match hace(ahora, v).as_str() {
             "now" => " · Seen just now".to_owned(),
             h => format!(" · Seen {h} ago"),
         };
     }
-    if !esta {
+    let vias = a.vias();
+    if !vias.is_empty() {
         detalle += " · ";
-        detalle += e.sentido;
+        detalle += &vias.join(", ");
     }
-    let vence = e.vence.map(|v| {
+    let vence = a.vence.map(|v| {
         chico(format!("Access ends in {}", despierta(ahora, v)), 500.0)
             .color(c.warning_foreground)
             .help("Access ends after 30 days without use.")
             .shrink_by(0.0)
     });
-    let id = e.id.clone();
-    let sacar = ((e.de_la_app || e.eco.is_some()) && !esta).then(|| {
-        let dice = match e.eco {
-            Some(_) => "Remove",
-            None => "Remove from this app",
-        };
-        boton(format!("sacar-{}", e.id), &i::CERRAR, dice, t)
-            .on_press(move |s: &mut App, _: &mut Tx| s.devices.sacando = Some(id.clone()))
-    });
+    let abierto = s.devices.abierto.as_ref() == Some(&a.id);
+    let id = a.id.clone();
     let principal = row()
+        .key(format!("abrir-{}", a.id))
+        .role("button")
+        .expanded(abierto)
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .on_press(move |s: &mut App, tx: &mut Tx| s.tocar_aparato(&id, tx))
         .w_full()
         .min_h(60.0)
         .px(16.0)
         .py(12.0)
         .gap(12.0)
         .center_y()
-        .child(icon(dibujo(e.clase), 16.0).color(c.muted_foreground))
+        .child(icon(dibujo(a.clase), 16.0).color(c.muted_foreground))
         .child(
             col()
                 .grow(1.0)
@@ -130,7 +152,7 @@ fn fila(s: &App, e: &Equipo, primera: bool, t: &Tema) -> El {
                         .gap(8.0)
                         .center_y()
                         .child(
-                            text(una_linea(&e.nombre))
+                            text(una_linea(&a.nombre))
                                 .font(sm(500.0))
                                 .color(c.foreground)
                                 .truncate()
@@ -148,87 +170,211 @@ fn fila(s: &App, e: &Equipo, primera: bool, t: &Tema) -> El {
                                 .child(chico("This computer", 500.0).color(c.muted_foreground))
                         })),
                 )
-                .child(
-                    row()
-                        .w_full()
-                        .gap(6.0)
-                        .center_y()
-                        .child(el().w(6.0).h(6.0).radius(3.0).fill(color))
-                        .child(
-                            chico(detalle, 400.0)
-                                .color(c.muted_foreground)
-                                .truncate()
-                                .shrink()
-                                .min_w(0.0),
-                        ),
-                ),
+                .child(con_punto(color, detalle, false, t)),
         )
         .children(vence)
-        .children(e.nivel.map(|n| {
+        // En un celular no entra al lado del nombre: se ve al abrirla.
+        .children(a.nivel().filter(|_| !s.angosta()).map(|n| {
             text(n)
                 .font(sm(400.0))
                 .color(c.muted_foreground)
                 .shrink_by(0.0)
         }))
-        .children(sacar);
-    let principal = match e.eco {
-        Some(_) => {
-            let id = e.id.clone();
-            let abierta = s.eco.abierta.as_ref() == Some(&id);
-            principal
-                .key(format!("abrir-{}", e.id))
-                .role("button")
-                .expanded(abierta)
-                .cursor(Cursor::Pointer)
-                .on_press(move |s: &mut App, tx: &mut Tx| s.tocar_equipo(&id, tx))
+        .child(
+            icon(if abierto { &i::ABAJO } else { &i::DERECHA }, 14.0)
+                .color(c.muted_foreground)
+                .shrink_by(0.0),
+        );
+    col()
+        .key(format!("equipo-{}", a.id))
+        .role("listitem")
+        .label(format!("{}, {dice}", a.nombre))
+        .w_full()
+        .border_sides([if primera { 0.0 } else { 1.0 }, 0.0, 0.0, 0.0], c.border)
+        .child(principal)
+        .children(abierto.then(|| adentro(s, a, t)))
+}
+
+/// Las conexiones de un aparato, cada una con su permiso.
+fn adentro(s: &App, a: &Aparato, t: &Tema) -> El {
+    let todas = a.partes.iter().enumerate();
+    let mut hijos: Vec<El> = todas.flat_map(|(n, p)| parte(s, a, p, n > 0, t)).collect();
+    hijos.extend(mismo_que(s, a, t));
+    col()
+        .key("aparato-conexiones")
+        .w_full()
+        .pb(12.0)
+        .gap(4.0)
+        .children(hijos)
+}
+
+fn parte(s: &App, a: &Aparato, e: &Equipo, sumada: bool, t: &Tema) -> Vec<El> {
+    let c = &t.c;
+    let angosta = s.angosta();
+    let una = |(n, x): (usize, &Conexion)| {
+        let (color, dice) = estado(x.estado, t);
+        let mut detalle = format!("{dice} · {}", x.sentido);
+        // Cómo se presenta, si no es el nombre del aparato.
+        if e.nombre != a.nombre {
+            detalle += &format!(" · {}", una_linea(&e.nombre));
         }
-        None => principal,
-    };
-    let confirmar = (s.devices.sacando.as_ref() == Some(&e.id)).then(|| {
+        let aparte = x.nivel.filter(|_| !angosta);
+        if angosta && let Some(nivel) = x.nivel {
+            detalle = format!("{nivel} · {detalle}");
+        }
         let id = e.id.clone();
+        let separar = (sumada && n == 0).then(|| {
+            boton(
+                format!("separar-{}", e.id),
+                &i::SEPARAR,
+                "Not this device",
+                t,
+            )
+            .shrink_by(0.0)
+            .on_press(move |s: &mut App, tx: &mut Tx| s.separar(&id, tx))
+        });
+        let id = e.id.clone();
+        let de_eco = x.via == "Eco";
+        let quitable = match e.eco {
+            Some(_) => de_eco,
+            None => e.de_la_app && x.via == "T4",
+        };
+        let sacar = (quitable && e.clase != DeviceKind::ThisComputer).then(|| {
+            let dice = match de_eco {
+                true => "Remove",
+                false => "Remove from this app",
+            };
+            boton(format!("sacar-{}", e.id), &i::CERRAR, dice, t)
+                .shrink_by(0.0)
+                .on_press(move |s: &mut App, _: &mut Tx| s.devices.sacando = Some(id.clone()))
+        });
         row()
-            .key("sacar-seguro")
+            .key(format!("conexion-{}-{n}", e.id))
             .w_full()
+            .min_h(40.0)
             .pl(44.0)
             .pr(16.0)
-            .pb(12.0)
             .gap(8.0)
             .center_y()
             .child(
-                chico(
-                    match e.eco {
-                        Some(_) => {
-                            "It cannot use this computer anymore, and you cannot use it from \
-                             here. To pair them again you need a new code."
-                        }
-                        None => "Its threads leave the sidebar. Nothing changes on that computer.",
-                    },
-                    400.0,
-                )
-                .color(c.muted_foreground)
+                col()
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0)
+                    .child(chico(x.via, 500.0).color(c.foreground))
+                    .child(con_punto(color, detalle, angosta, t)),
+            )
+            .children(aparte.map(|n| chico(n, 400.0).color(c.muted_foreground).shrink_by(0.0)))
+            .children(separar)
+            .children(sacar)
+    };
+    let mut filas: Vec<El> = e.conexiones.iter().enumerate().map(una).collect();
+    match s.devices.sacando.as_ref() == Some(&e.id) {
+        true => filas.push(confirmar(e, t)),
+        false => filas.extend(crate::eco_ver::detalle(s, e, t)),
+    }
+    filas
+}
+
+fn confirmar(e: &Equipo, t: &Tema) -> El {
+    let id = e.id.clone();
+    let dice = match e.eco {
+        Some(_) => {
+            "It cannot use this computer anymore, and you cannot use it from here. To pair them \
+             again you need a new code."
+        }
+        None => "Its threads leave the sidebar. Nothing changes on that computer.",
+    };
+    row()
+        .key("sacar-seguro")
+        .w_full()
+        .pl(44.0)
+        .pr(16.0)
+        .gap(8.0)
+        .center_y()
+        .child(
+            chico(dice, 400.0)
+                .color(t.c.muted_foreground)
                 .wrap()
                 .grow(1.0)
                 .shrink()
                 .min_w(0.0),
+        )
+        .child(boton_texto("sacar-no", "Cancel", false, t, |s, _| {
+            s.devices.sacando = None;
+        }))
+        .child(boton_texto("sacar-si", "Remove", true, t, move |s, tx| {
+            s.sacar(&id, tx);
+        }))
+}
+
+/// Decir que es el mismo aparato que otro de la lista: cada programa lo llama distinto.
+fn mismo_que(s: &App, a: &Aparato, t: &Tema) -> Option<El> {
+    let otros = || {
+        let todos = s.devices.aparatos.iter();
+        todos.filter(|o| o.id != a.id && !o.suelto())
+    };
+    otros().next()?;
+    let id = a.id.clone();
+    let eligiendo = s.devices.igualando.as_ref() == Some(&id);
+    let fila = row().w_full().pl(44.0).pr(16.0).pt(4.0).gap(8.0).center_y();
+    if !eligiendo {
+        return Some(fila.child(boton_texto(
+            "aparato-igual",
+            "Same as another device…",
+            false,
+            t,
+            move |s, _| s.devices.igualando = Some(id.clone()),
+        )));
+    }
+    let uno = |o: &Aparato| {
+        let (este, otro) = (a.id.clone(), o.id.clone());
+        let nombre = una_linea(&o.nombre);
+        row()
+            .key(format!("igual-a-{}", o.id))
+            .role("button")
+            .label(format!("Same as {nombre}"))
+            .max_w_full()
+            .h(28.0)
+            .px(10.0)
+            .gap(6.0)
+            .radius(8.0)
+            .center_y()
+            .border(1.0, t.c.input)
+            .hover_fill(t.c.accent)
+            .cursor(Cursor::Pointer)
+            .focusable(true)
+            .press_on_return()
+            .on_press(move |s: &mut App, tx: &mut Tx| s.igualar(&este, &otro, tx))
+            .child(icon(dibujo(o.clase), 14.0).color(t.c.muted_foreground))
+            .child(
+                text(nombre)
+                    .font(sm(400.0))
+                    .color(t.c.foreground)
+                    .truncate()
+                    .shrink()
+                    .min_w(0.0),
             )
-            .child(boton_texto("sacar-no", "Cancel", false, t, |s, _| {
-                s.devices.sacando = None;
-            }))
-            .child(boton_texto("sacar-si", "Remove", true, t, move |s, tx| {
-                s.sacar(&id, tx);
-            }))
-    });
-    col()
-        .key(format!("equipo-{}", e.id))
-        .role("listitem")
-        .label(format!("{}, {dice}", e.nombre))
-        .w_full()
-        .border_sides([if primera { 0.0 } else { 1.0 }, 0.0, 0.0, 0.0], c.border)
-        .child(principal)
-        .children(match confirmar {
-            Some(c) => Some(c),
-            None => crate::eco_ver::detalle(s, e, t),
-        })
+    };
+    Some(
+        fila.child(
+            col()
+                .w_full()
+                .gap(6.0)
+                .items_start()
+                .child(chico("It is the same device as:", 500.0).color(t.c.foreground))
+                .children(otros().map(uno))
+                .child(boton_texto(
+                    "aparato-igual-no",
+                    "Cancel",
+                    false,
+                    t,
+                    |s, _| {
+                        s.devices.igualando = None;
+                    },
+                )),
+        ),
+    )
 }
 
 /// Lo que ocupa el lugar del chat.
@@ -296,7 +442,46 @@ pub fn ver(s: &App, luces: f32) -> El {
             })
             .shrink_by(0.0),
         );
-    let equipos = &s.devices.equipos;
+    let caja = |clave: &'static str| {
+        col()
+            .key(clave)
+            .role("list")
+            .w_full()
+            .radius(12.0)
+            .border(1.0, c.border)
+    };
+    let filas = |todos: Vec<&Aparato>| -> Vec<El> {
+        let todos = todos.into_iter().enumerate();
+        todos.map(|(n, a)| fila(s, a, n == 0, t)).collect()
+    };
+    let (sueltos, equipos): (Vec<_>, Vec<_>) = s.devices.aparatos.iter().partition(|a| a.suelto());
+    let otros = (!sueltos.is_empty()).then(|| {
+        col()
+            .w_full()
+            .mt(12.0)
+            .gap(12.0)
+            .child(
+                col()
+                    .px(16.0)
+                    .gap(2.0)
+                    .child(
+                        text("Other access")
+                            .role("heading")
+                            .font(letra(16.0, 24.0, 600.0))
+                            .color(c.foreground),
+                    )
+                    .child(
+                        chico(
+                            "These can use this computer too, but T4 does not know which device \
+                             they are on.",
+                            400.0,
+                        )
+                        .color(c.muted_foreground)
+                        .wrap(),
+                    ),
+            )
+            .child(caja("devices-otros").children(filas(sueltos)))
+    });
     let lista = if equipos.is_empty() {
         col()
             .key("devices-vacia")
@@ -313,12 +498,7 @@ pub fn ver(s: &App, luces: f32) -> El {
             )
             .child(chico("Add the computer where T3 Code runs.", 400.0).color(c.muted_foreground))
     } else {
-        col().w_full().children(
-            equipos
-                .iter()
-                .enumerate()
-                .map(|(n, e)| fila(s, e, n == 0, t)),
-        )
+        col().w_full().children(filas(equipos))
     };
     col()
         .key("devices")
@@ -349,15 +529,8 @@ pub fn ver(s: &App, luces: f32) -> El {
                             .gap(12.0)
                             .child(titulo)
                             .children(s.devices.falla.as_deref().map(|f| falla(f, t)))
-                            .child(
-                                col()
-                                    .key("devices-lista")
-                                    .role("list")
-                                    .w_full()
-                                    .radius(12.0)
-                                    .border(1.0, c.border)
-                                    .child(lista),
-                            )
+                            .child(caja("devices-lista").child(lista))
+                            .children(otros)
                             .children(crate::eco_ver::apagado(s, t)),
                     ),
                 ),

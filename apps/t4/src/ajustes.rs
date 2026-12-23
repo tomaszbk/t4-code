@@ -1,15 +1,16 @@
 //! Los ajustes de esta app: qué se puede elegir, cómo se guarda y a qué le cambia algo.
 //!
 //! Los nombres y los textos son los de `packages/contracts/src/settings.ts` y
-//! `apps/web/src/components/settings/` de T3 Code (MIT). Acá están los que son de cada equipo; los del
-//! servidor (cuándo se cierra solo un hilo, con qué modelo se ponen los títulos) siguen en la app de
-//! T3.
+//! `apps/web/src/components/settings/` de T3 Code (MIT). Acá están los que son de cada equipo; los
+//! que guarda el servidor, en [`crate::ajustes_servidor`].
 
 use rune::{Key, KeyEvent, Tx};
 use serde::{Deserialize, Serialize};
+use t3_actions::Delivery;
 use t3_state::shell::list;
 use t3_state::sidebar::ThreadKey;
 
+use crate::ajustes_servidor::DelServidor;
 use crate::app::App;
 use crate::barra_acciones::Accion;
 
@@ -136,6 +137,87 @@ impl Elegible for Envio {
     }
 }
 
+/// `followUpBehavior`: qué pasa con lo que se manda mientras el agente trabaja.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Seguir {
+    Queue,
+    #[default]
+    #[serde(other)]
+    Steer,
+}
+
+impl Seguir {
+    pub fn entrega(self) -> Delivery {
+        match self {
+            Self::Queue => Delivery::Queue,
+            Self::Steer => Delivery::Steer,
+        }
+    }
+}
+
+impl Elegible for Seguir {
+    const TODAS: &'static [Self] = &[Self::Queue, Self::Steer];
+    fn dice(self) -> &'static str {
+        match self {
+            Self::Queue => "Queue",
+            Self::Steer => "Steer",
+        }
+    }
+}
+
+/// `browserSearchEngine`, sin el que se escribe a mano.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Buscador {
+    Google,
+    Bing,
+    Brave,
+    Kagi,
+    Ecosia,
+    #[default]
+    #[serde(other)]
+    Duckduckgo,
+}
+
+impl Buscador {
+    /// Lo que va antes de lo que se busca.
+    pub fn url(self) -> &'static str {
+        match self {
+            Self::Duckduckgo => "https://duckduckgo.com/?q=",
+            Self::Google => "https://www.google.com/search?q=",
+            Self::Bing => "https://www.bing.com/search?q=",
+            Self::Brave => "https://search.brave.com/search?q=",
+            Self::Kagi => "https://kagi.com/search?q=",
+            Self::Ecosia => "https://www.ecosia.org/search?q=",
+        }
+    }
+}
+
+impl Elegible for Buscador {
+    const TODAS: &'static [Self] = &[
+        Self::Duckduckgo,
+        Self::Google,
+        Self::Bing,
+        Self::Brave,
+        Self::Kagi,
+        Self::Ecosia,
+    ];
+    fn dice(self) -> &'static str {
+        match self {
+            Self::Duckduckgo => "DuckDuckGo",
+            Self::Google => "Google",
+            Self::Bing => "Bing",
+            Self::Brave => "Brave Search",
+            Self::Kagi => "Kagi",
+            Self::Ecosia => "Ecosia",
+        }
+    }
+}
+
+/// `fontSizeTerminal`.
+pub const LETRAS_DE_TERMINAL: std::ops::RangeInclusive<u8> = 10..=20;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Preferencias {
@@ -150,6 +232,12 @@ pub struct Preferencias {
     pub usage_limits_show_used: bool,
     pub timestamp_format: Hora,
     pub send_shortcut: Envio,
+    pub confirm_thread_archive: bool,
+    pub follow_up_behavior: Seguir,
+    pub show_skills_in_slash_menu: bool,
+    pub browser_search_engine: Buscador,
+    pub font_size_terminal: u8,
+    pub diff_files_collapsed: bool,
 }
 
 impl Default for Preferencias {
@@ -167,6 +255,12 @@ impl Default for Preferencias {
             usage_limits_show_used: false,
             timestamp_format: Hora::Sistema,
             send_shortcut: Envio::Enter,
+            confirm_thread_archive: false,
+            follow_up_behavior: Seguir::Steer,
+            show_skills_in_slash_menu: true,
+            browser_search_engine: Buscador::Duckduckgo,
+            font_size_terminal: crate::terminales::TAMANO as u8,
+            diff_files_collapsed: true,
         }
     }
 }
@@ -177,16 +271,30 @@ pub enum Pagina {
     General,
     Appearance,
     Chat,
+    Diffs,
     Keybindings,
+    Providers,
+    Threads,
+    Browser,
+    SourceControl,
+    Worktrees,
+    Maintenance,
     About,
 }
 
 impl Pagina {
-    pub const TODAS: [Self; 5] = [
+    pub const TODAS: [Self; 12] = [
         Self::General,
         Self::Appearance,
         Self::Chat,
+        Self::Diffs,
         Self::Keybindings,
+        Self::Providers,
+        Self::Threads,
+        Self::Browser,
+        Self::SourceControl,
+        Self::Worktrees,
+        Self::Maintenance,
         Self::About,
     ];
 
@@ -195,6 +303,13 @@ impl Pagina {
             Self::General => "General",
             Self::Appearance => "Appearance",
             Self::Chat => "Chat",
+            Self::Diffs => "Diffs",
+            Self::Providers => "Providers",
+            Self::Threads => "Threads",
+            Self::Browser => "Browser",
+            Self::SourceControl => "Source control",
+            Self::Worktrees => "Worktrees",
+            Self::Maintenance => "Maintenance",
             Self::Keybindings => "Keybindings",
             Self::About => "About",
         }
@@ -207,6 +322,16 @@ pub enum Lista {
     Avisos,
     Hora,
     Envio,
+    Seguir,
+    Buscador,
+    Letra,
+    Disposicion,
+    Archivos,
+    Enlaces,
+    /// De qué servidor.
+    Servidor,
+    /// Una de [`crate::ajustes_servidor::FILAS`].
+    Fila(usize),
 }
 
 pub struct Ajustes {
@@ -218,6 +343,7 @@ pub struct Ajustes {
     pub pref: Preferencias,
     /// macOS muestra las horas con AM y PM.
     pub doce_del_sistema: bool,
+    pub servidor: DelServidor,
 }
 
 impl Default for Ajustes {
@@ -229,6 +355,7 @@ impl Default for Ajustes {
             restaurando: false,
             pref: Preferencias::default(),
             doce_del_sistema: true,
+            servidor: DelServidor::default(),
         }
     }
 }
@@ -273,6 +400,30 @@ impl Preferencias {
             ),
             (self.timestamp_format != f.timestamp_format, "Time format"),
             (self.send_shortcut != f.send_shortcut, "Send shortcut"),
+            (
+                self.confirm_thread_archive != f.confirm_thread_archive,
+                "Archive confirmation",
+            ),
+            (
+                self.follow_up_behavior != f.follow_up_behavior,
+                "Follow-up behavior",
+            ),
+            (
+                self.show_skills_in_slash_menu != f.show_skills_in_slash_menu,
+                "Show skills in slash menu",
+            ),
+            (
+                self.browser_search_engine != f.browser_search_engine,
+                "Search engine",
+            ),
+            (
+                self.font_size_terminal != f.font_size_terminal,
+                "Terminal font size",
+            ),
+            (
+                self.diff_files_collapsed != f.diff_files_collapsed,
+                "Default diff file state",
+            ),
         ];
         cambio.into_iter().filter(|c| c.0).map(|c| c.1).collect()
     }
@@ -316,12 +467,18 @@ impl App {
         if self.ajustes.abierto == abrir {
             return;
         }
+        tx.instant();
         self.ajustes.abierto = abrir;
         self.ajustes.lista = None;
         self.ajustes.restaurando = false;
+        self.ajustes.servidor.falla = None;
         if abrir {
             self.abrir_uso(false, tx);
             self.mirar_reloj_del_sistema();
+            // Sin un hilo abierto nadie le pidió la configuración a su servidor.
+            for (id, enlace) in &self.enlaces {
+                self.comp.reconectar(id, enlace);
+            }
             tx.blur();
         }
     }
@@ -332,7 +489,8 @@ impl App {
         }
     }
 
-    pub fn ver_ajustes(&mut self, pagina: Pagina) {
+    pub fn ver_ajustes(&mut self, pagina: Pagina, tx: &mut Tx) {
+        tx.instant();
         self.ajustes.pagina = pagina;
         self.ajustes.lista = None;
     }
@@ -352,6 +510,13 @@ impl App {
                 working_shelf: self.ajustes.pref.sidebar_working_shelf_enabled,
             });
         }
+        let pref = &self.ajustes.pref;
+        let letra = pref
+            .font_size_terminal
+            .clamp(*LETRAS_DE_TERMINAL.start(), *LETRAS_DE_TERMINAL.end());
+        self.knobs = crate::terminales::letra(letra.into());
+        self.comp.seguir = pref.follow_up_behavior.entrega();
+        self.cambios.de_entrada_abiertos(!pref.diff_files_collapsed);
         if !self.ajustes.pref.in_app_notifications_enabled
             && !self.ajustes.pref.notification_mode.avisa()
         {
@@ -362,6 +527,13 @@ impl App {
     pub fn responder_restaurar(&mut self, si: bool, tx: &mut Tx) {
         self.ajustes.restaurando = false;
         if si {
+            let de_fabrica = crate::cambios::Ajustes::default();
+            let c = &mut self.cambios.ajustes;
+            c.partido = de_fabrica.partido;
+            c.sin_ajuste = de_fabrica.sin_ajuste;
+            c.con_espacios = de_fabrica.con_espacios;
+            self.cambios.poner_vista();
+            self.nav.enlaces_adentro = false;
             self.preferir(|p| *p = Preferencias::default(), tx);
         }
     }
@@ -378,7 +550,32 @@ impl App {
             self.acciones.desfijar = Some(key.clone());
             return;
         }
+        if accion == Accion::Archivar && self.ajustes.pref.confirm_thread_archive {
+            self.acciones.archivar = Some(key.clone());
+            return;
+        }
         self.hacer_con(key, accion);
+    }
+
+    /// Todo lo que no está como viene, también lo que se cambia desde Changes y el navegador.
+    pub fn ajustes_cambiados(&self) -> Vec<&'static str> {
+        let c = &self.cambios.ajustes;
+        let de_otros = [
+            (c.partido, "Diff layout"),
+            (c.sin_ajuste, "Word wrap"),
+            (c.con_espacios, "Hide whitespace changes"),
+            (self.nav.enlaces_adentro, "Open links in"),
+        ];
+        let mut todos = self.ajustes.pref.cambiados();
+        todos.extend(de_otros.into_iter().filter(|c| c.0).map(|c| c.1));
+        todos
+    }
+
+    pub fn responder_archivar(&mut self, si: bool, tx: &mut Tx) {
+        if let Some(key) = self.acciones.archivar.take().filter(|_| si) {
+            self.hacer_con(&key, Accion::Archivar);
+        }
+        tx.focus(crate::barra::LISTA, false);
     }
 
     pub fn responder_desfijar(&mut self, si: bool, tx: &mut Tx) {

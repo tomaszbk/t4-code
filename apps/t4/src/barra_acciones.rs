@@ -738,6 +738,8 @@ pub struct Acciones {
     pub borrar: Option<Borrar>,
     /// El que se está por soltar, si se eligió que se pregunte.
     pub desfijar: Option<ThreadKey>,
+    /// Lo mismo, por archivar.
+    pub archivar: Option<ThreadKey>,
     /// Los hilos a los que se les pidió otro título, y el pedido anterior.
     retitulos: HashMap<ThreadKey, Option<Arc<str>>>,
     hecho: Option<Hecho>,

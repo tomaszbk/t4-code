@@ -89,6 +89,8 @@ pub struct Session {
     pub connected: bool,
     /// La de esta app.
     pub current: bool,
+    /// La de la app de T3 en la misma computadora que el servidor.
+    pub is_local_app: bool,
     pub last_seen: Option<i64>,
     pub expires_at: i64,
 }
@@ -206,6 +208,7 @@ impl Session {
                 .collect(),
             connected: flag(value, "connected"),
             current: flag(value, "current"),
+            is_local_app: str_of(value, "subject") == "desktop-bootstrap",
             last_seen: when(value, "lastConnectedAt"),
             expires_at: millis(value, "expiresAt"),
         }
@@ -548,6 +551,8 @@ pub struct Device {
     pub expires_at: Option<i64>,
     /// La app está conectada también a ese servidor: se puede vincular y cambiar permisos sin códigos.
     pub reachable_by_app: bool,
+    /// Es la app de T3 de esta misma computadora.
+    pub is_local_app: bool,
 }
 
 /// Con qué nombre se presenta una PC vinculada (`LINK_CLIENT_NAME_PREFIX`).
@@ -576,6 +581,7 @@ pub fn devices(here: &Known, others: &[Known]) -> Vec<Device> {
         last_seen: None,
         expires_at: None,
         reachable_by_app: true,
+        is_local_app: false,
     }];
     // Las que ya se le asignaron a una PC no se repiten abajo.
     let mut used: Vec<&str> = Vec::new();
@@ -658,6 +664,7 @@ pub fn devices(here: &Known, others: &[Known]) -> Vec<Device> {
             outgoing: outgoing.cloned(),
             incoming,
             reachable_by_app: known.is_some_and(|one| one.online),
+            is_local_app: false,
         });
     }
     for session in &here.access.sessions {
@@ -691,6 +698,7 @@ pub fn devices(here: &Known, others: &[Known]) -> Vec<Device> {
             last_seen: session.last_seen,
             expires_at: Some(session.expires_at),
             reachable_by_app: false,
+            is_local_app: session.is_local_app,
         });
     }
     rows

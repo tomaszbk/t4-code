@@ -19,6 +19,8 @@ mod adjuntos_ver;
 mod ajustes;
 #[cfg(test)]
 mod ajustes_pruebas;
+mod ajustes_servidor;
+mod ajustes_servidor_ver;
 mod ajustes_ver;
 mod almacen;
 mod app;
@@ -58,6 +60,7 @@ mod compositor_ver;
 mod detalles;
 mod detalles_ver;
 mod devices;
+mod devices_juntos;
 #[cfg(test)]
 mod devices_pruebas;
 mod devices_ver;

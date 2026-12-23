@@ -65,6 +65,8 @@ pub struct Interfaz {
     pub uso: crate::uso::Guardado,
     /// Lo que se eligió en Settings.
     pub ajustes: crate::ajustes::Preferencias,
+    /// Qué filas de Devices son del mismo aparato.
+    pub aparatos: crate::devices_juntos::Dichos,
     /// Se volvió atrás desde esa versión.
     pub version_omitida: Option<String>,
 }

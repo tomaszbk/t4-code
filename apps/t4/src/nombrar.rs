@@ -308,6 +308,8 @@ impl App {
             can_clear: self.puede_de_cero(),
         };
         let todo = slash::menu(p, lugar, &t.query).into_iter();
+        let con_skills = self.ajustes.pref.show_skills_in_slash_menu;
+        let todo = todo.filter(|i| con_skills || !matches!(i, SlashItem::Skill(_)));
         todo.map(|i| match i {
             SlashItem::Model => Opcion::Modelo,
             SlashItem::Secret => Opcion::Clave,

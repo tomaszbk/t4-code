@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use rune::{Tx, Waker};
+use rune::Waker;
 use t3_actions::devices::DeviceKind;
 use t3_state::sidebar::Connection;
 use t3_wire::Session;
@@ -18,7 +18,7 @@ use t4_eco::{Answer, Ask, Asking, Computer, Eco as Programa, Look, Rights, There
 
 use crate::almacen::{self, Servidor};
 use crate::app::App;
-use crate::devices::{Equipo, Estado};
+use crate::devices::{Conexion, Equipo, Estado};
 
 /// Cada cuánto se mira si alguien pide algo. Los pedidos duran cinco minutos.
 const RONDA: Duration = Duration::from_secs(3);
@@ -96,6 +96,7 @@ impl Eco {
             };
             let id = self.lejos.iter().find_map(suyo);
             if let Some(e) = equipos.iter_mut().find(|e| Some(&e.id) == id.as_ref()) {
+                e.conexiones.extend(self.equipo(c).conexiones);
                 e.eco = Some(c.clone());
                 continue;
             }
@@ -110,29 +111,35 @@ impl Eco {
             None => c.here.as_ref(),
         };
         let clave = c.key.as_ref().or(c.alias.as_ref());
+        let estado = match alla {
+            None => Estado::Vinculado,
+            Some(None) => Estado::Conectando,
+            Some(Some(Ok(_))) => Estado::Conectado,
+            Some(Some(Err(_))) => Estado::SinConexion,
+        };
         Equipo {
             id: format!("eco:{}", clave.map_or("", |k| k)).into(),
             nombre: c.name.clone(),
             clase: DeviceKind::Computer,
-            estado: match alla {
-                None => Estado::Vinculado,
-                Some(None) => Estado::Conectando,
-                Some(Some(Ok(_))) => Estado::Conectado,
-                Some(Some(Err(_))) => Estado::SinConexion,
-            },
-            nivel: derechos.map(|r| match r {
-                r if r.full => "Full access",
-                r if r.is_empty() => "No access yet",
-                _ => "Some access",
-            }),
-            sentido: match (&c.alias, &c.here) {
-                (Some(_), Some(_)) => "Both ways",
-                (Some(_), None) => "Used from this computer",
-                _ => "Can use this computer",
-            },
+            estado,
+            conexiones: vec![Conexion {
+                via: "Eco",
+                estado,
+                nivel: derechos.map(|r| match r {
+                    r if r.full => "Full access",
+                    r if r.is_empty() => "No access yet",
+                    _ => "Some access",
+                }),
+                sentido: match (&c.alias, &c.here) {
+                    (Some(_), Some(_)) => "Both ways",
+                    (Some(_), None) => "Used from this computer",
+                    _ => "Can use this computer",
+                },
+            }],
             visto: None,
             vence: None,
             de_la_app: false,
+            app_local: false,
             eco: Some(c.clone()),
         }
     }
@@ -461,16 +468,5 @@ impl App {
             self.avisos.sin_pedidos_de_eco();
         }
         self.eco.pedidos = pedidos;
-    }
-
-    /// La fila de una PC con Eco: se abre, o se cierra.
-    pub fn tocar_equipo(&mut self, id: &Arc<str>, tx: &mut Tx) {
-        self.eco.permitiendo = false;
-        self.devices.sacando = None;
-        let abierta = self.eco.abierta.take();
-        if abierta.as_ref() != Some(id) {
-            self.eco.abierta = Some(id.clone());
-        }
-        tx.request_poll();
     }
 }

@@ -167,6 +167,24 @@ pub fn al_desfijar(s: &App, t: &Tema) -> Option<El> {
     ))
 }
 
+/// La pregunta antes de archivar un hilo, si se la pidió en Settings.
+pub fn al_archivar(s: &App, t: &Tema) -> Option<El> {
+    let key = s.acciones.archivar.as_ref()?;
+    let titulo = s.barra.fila_de(key).map_or("this thread", |r| &r.title);
+    Some(confirmacion(
+        [
+            "archivar-velo",
+            "archivar-dialogo",
+            "archivar-no",
+            "archivar-si",
+        ],
+        format!("Archive thread \"{titulo}\"?"),
+        "This will move the thread out of the sidebar.".into(),
+        App::responder_archivar,
+        t,
+    ))
+}
+
 /// Una pregunta de sí o no sobre la ventana. `claves`: el velo, la hoja, el no y el sí.
 pub fn confirmacion(
     claves: [&'static str; 4],

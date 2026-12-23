@@ -516,7 +516,7 @@ impl App {
 
     /// Va a lo que se escribió en la barra de dirección.
     pub fn ir(&mut self, id: u64, escrito: &str, tx: &mut Tx) {
-        match url_::resolver(escrito) {
+        match url_::resolver(escrito, self.ajustes.pref.browser_search_engine.url()) {
             Ok(url) => self.ir_a(id, url, tx),
             Err(e) => self.nav.avisar(e),
         }

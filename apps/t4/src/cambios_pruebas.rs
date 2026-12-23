@@ -128,6 +128,27 @@ fn muestra_los_archivos_con_lo_que_cambio() {
     assert!(!hay(&rt, "cambio-2-n2-numero"));
 }
 
+/// Con "Expanded" en Settings, lo que se recuerda es lo que se plegó a mano.
+#[test]
+fn de_entrada_pueden_ir_abiertos() {
+    let mut rt = abierta();
+    let abrir = |rt: &mut Banco, plegados| {
+        rt.update(|s, tx| s.preferir(|p| p.diff_files_collapsed = plegados, tx));
+        cuadros(rt, 5);
+    };
+    assert!(!hay(&rt, "cambio-1-n5-numero"));
+    abrir(&mut rt, false);
+    assert!(hay(&rt, "cambio-1-n5-numero") && hay(&rt, "cambio-2-n2-numero"));
+    clic(&mut rt, "cambio-1");
+    cuadros(&mut rt, 5);
+    assert!(!hay(&rt, "cambio-1-n5-numero") && hay(&rt, "cambio-2-n2-numero"));
+    clic(&mut rt, "cambio-1");
+    cuadros(&mut rt, 5);
+    assert!(hay(&rt, "cambio-1-n5-numero"));
+    abrir(&mut rt, true);
+    assert!(!hay(&rt, "cambio-2-n2-numero"));
+}
+
 #[test]
 fn los_dos_lados_muestran_la_linea_de_antes_y_la_de_ahora() {
     let mut rt = abierta();

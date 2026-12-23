@@ -235,9 +235,10 @@ fn en_vivo_abre_los_hilos_de_otra_pc() {
     let ya = std::time::Instant::now();
     esperar(&mut rt, "conectada otra vez", |rt| conectado(rt, &id));
     println!("al volver, en {:?}", ya.elapsed());
-    let fila = format!("sacar-{id}");
+    let fila = format!("abrir-{id}");
     esperar(&mut rt, "la fila", |rt| hay(rt, &fila));
     clic(&mut rt, &fila);
+    clic(&mut rt, &format!("sacar-{id}"));
     clic(&mut rt, "sacar-si");
     esperar(&mut rt, "sacada", |rt| {
         rt.state().devices.equipos.is_empty()

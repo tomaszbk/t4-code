@@ -67,7 +67,6 @@ pub struct Ajustes {
     pub ancho_arbol: Option<f32>,
     #[serde(skip)]
     pub arbol: bool,
-    #[serde(skip)]
     pub con_espacios: bool,
     #[serde(skip)]
     pub sin_pruebas: bool,
@@ -77,7 +76,8 @@ pub struct Ajustes {
 struct DelHilo {
     alcance: Option<Alcance>,
     base: Option<String>,
-    abiertos: HashSet<String>,
+    /// Los que no están como de entrada: abiertos o plegados a mano.
+    tocados: HashSet<String>,
 }
 
 /// En qué anda el parche de un archivo.
@@ -221,6 +221,8 @@ pub struct Cambios {
     a_la_vista: bool,
     /// Se piden todos los parches, estén abiertos o no.
     todos: bool,
+    /// De entrada van abiertos. Se elige en Settings.
+    abiertos: bool,
     desde: f64,
     movidas: u64,
     busqueda: u64,
@@ -255,6 +257,7 @@ impl Default for Cambios {
             vencido: false,
             a_la_vista: false,
             todos: false,
+            abiertos: false,
             desde: f64::MIN,
             movidas: 0,
             busqueda: 0,
@@ -447,20 +450,33 @@ impl Cambios {
         self.a_la_vista().fold((0, 0), suma)
     }
 
-    fn abiertos(&self) -> Option<&HashSet<String>> {
-        Some(&self.hilos.get(&self.pedido.as_ref()?.key)?.abiertos)
+    fn abierto(&self, ruta: &str) -> bool {
+        let del_hilo = self.pedido.as_ref().and_then(|p| self.hilos.get(&p.key));
+        del_hilo.is_some_and(|h| h.tocados.contains(ruta)) != self.abiertos
     }
 
-    fn abiertos_mut(&mut self) -> Option<&mut HashSet<String>> {
-        let key = self.pedido.as_ref()?.key.clone();
-        Some(&mut self.hilos.entry(key).or_default().abiertos)
+    fn abrir(&mut self, rutas: &[String], abrir: bool) {
+        let Some(key) = self.pedido.as_ref().map(|p| p.key.clone()) else {
+            return;
+        };
+        let tocados = &mut self.hilos.entry(key).or_default().tocados;
+        match abrir != self.abiertos {
+            true => tocados.extend(rutas.iter().cloned()),
+            false => rutas.iter().for_each(|r| _ = tocados.remove(r)),
+        }
+    }
+
+    pub fn de_entrada_abiertos(&mut self, abiertos: bool) {
+        if self.abiertos == abiertos {
+            return;
+        }
+        self.abiertos = abiertos;
+        self.hilos.values_mut().for_each(|h| h.tocados.clear());
+        self.plegar_todo();
     }
 
     pub fn todos_plegados(&self) -> bool {
-        let abiertos = self.abiertos();
-        !self
-            .a_la_vista()
-            .any(|(_, a)| abiertos.is_some_and(|x| x.contains(&a.stat.path)))
+        !self.a_la_vista().any(|(_, a)| self.abierto(&a.stat.path))
     }
 
     /// Las carpetas del árbol, abiertas o no.
@@ -541,9 +557,8 @@ impl Cambios {
 
     /// Pliega cada uno según lo que se abrió en el hilo.
     fn plegar_todo(&mut self) {
-        let abiertos = self.abiertos().cloned().unwrap_or_default();
         for (f, n) in self.vistos.iter().enumerate() {
-            let abierto = abiertos.contains(&self.archivos[*n].stat.path);
+            let abierto = self.abierto(&self.archivos[*n].stat.path);
             self.doc.state.set_collapsed(f, !abierto);
         }
     }
@@ -683,11 +698,8 @@ impl Cambios {
 
     /// Los que hay que pedir ahora.
     fn faltan(&self) -> Vec<Stat> {
-        let abiertos = self.abiertos();
-        let quiere = |a: &&Uno| {
-            let abierto = || abiertos.is_some_and(|x| x.contains(&a.stat.path));
-            a.parche == Parche::Falta && (self.todos || abierto())
-        };
+        let quiere =
+            |a: &&Uno| a.parche == Parche::Falta && (self.todos || self.abierto(&a.stat.path));
         let todos = self.archivos.iter().filter(quiere);
         todos.map(|a| a.stat.clone()).collect()
     }
@@ -809,7 +821,7 @@ impl App {
         let cambia = a != self.alcance();
         if let Some(h) = self.cambios_del_hilo() {
             if cambia {
-                h.abiertos.clear();
+                h.tocados.clear();
             }
             h.alcance = Some(a);
         }
@@ -959,12 +971,7 @@ impl App {
         tx.instant();
         let pegado = c.doc.sticky_file() == Some(f);
         let abierto = c.doc.collapsed(f);
-        if let Some(todos) = c.abiertos_mut() {
-            match abierto {
-                true => todos.insert(ruta),
-                false => todos.remove(&ruta),
-            };
-        }
+        c.abrir(&[ruta], abierto);
         c.doc.state.set_collapsed(f, !abierto);
         // Con su cabecera pegada arriba, al cerrarlo quedaría lejos de donde se tocó.
         if pegado {
@@ -979,12 +986,7 @@ impl App {
         let abrir = c.todos_plegados();
         let rutas = c.a_la_vista().map(|(_, a)| a.stat.path.clone());
         let rutas: Vec<_> = rutas.collect();
-        if let Some(todos) = c.abiertos_mut() {
-            match abrir {
-                true => todos.extend(rutas),
-                false => rutas.iter().for_each(|r| _ = todos.remove(r)),
-            }
-        }
+        c.abrir(&rutas, abrir);
         c.plegar_todo();
         tx.request_poll();
     }
@@ -1031,6 +1033,12 @@ impl App {
         self.cambios.ajustes.sin_ajuste ^= true;
         self.cambios.poner_vista();
         self.anotar(tx);
+    }
+
+    pub fn alternar_espacios(&mut self, tx: &mut Tx) {
+        self.cambios.ajustes.con_espacios ^= true;
+        self.anotar(tx);
+        tx.request_poll();
     }
 
     pub fn esconder_pruebas(&mut self, tx: &mut Tx) {
