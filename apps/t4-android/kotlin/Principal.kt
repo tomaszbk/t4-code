@@ -21,7 +21,10 @@ class Principal : RuneActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        Cierre.anotar(applicationContext)
+        Cierre.cuidar(this)
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) Cierre.preguntar(this)
         conectar(this, R.drawable.aviso)
         toque(intent, savedInstanceState != null)
     }
