@@ -64,6 +64,13 @@ pub fn hay_red() {
     }
 }
 
+/// La app está atrás y no hay nada que esperar: no se gasta batería. Vuelve con [`hay_red`].
+pub fn descansar() {
+    if let Some(l) = guardia().lista.as_ref() {
+        l.rest();
+    }
+}
+
 pub fn trabajando(ms: i64) -> i32 {
     trabajan(&guardia().alertas(ms))
 }

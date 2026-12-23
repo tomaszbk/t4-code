@@ -35,6 +35,8 @@ struct Inner {
     client: Option<Client>,
     session: Session,
     retry: bool,
+    /// Sin conexión a propósito, hasta el próximo [`Link::check`].
+    resting: bool,
     connections: u32,
 }
 
@@ -97,6 +99,7 @@ impl Link {
                 client: None,
                 session,
                 retry: false,
+                resting: false,
                 connections: 0,
             }),
             changed: Condvar::new(),
@@ -189,12 +192,23 @@ impl Link {
     /// El equipo despertó o cambió de red. Si había conexión se comprueba; si no, se conecta ya.
     pub fn check(&self) {
         let mut inner = self.0.lock();
+        let rested = std::mem::take(&mut inner.resting);
         match &inner.client {
-            Some(client) => client.check(),
-            None => inner.retry = true,
+            Some(client) if !rested => client.check(),
+            _ => inner.retry = true,
         }
         drop(inner);
         self.0.changed.notify_all();
+    }
+
+    /// Nadie mira y no hay nada que esperar: suelta la conexión y no insiste hasta [`Link::check`].
+    pub fn rest(&self) {
+        let mut inner = self.0.lock();
+        inner.resting = true;
+        inner.retry = false;
+        if let Some(client) = &inner.client {
+            client.close();
+        }
     }
 
     pub fn close(&self) {
@@ -232,6 +246,10 @@ fn supervise(shared: &Shared) {
                         client.close();
                         return;
                     }
+                    // Se pidió descansar mientras se conectaba.
+                    if inner.resting {
+                        client.close();
+                    }
                     inner.state = LinkState::Connected;
                     inner.client = Some(client.clone());
                     inner.connections += 1;
@@ -268,6 +286,7 @@ fn pause(shared: &Shared, until: Option<Instant>) -> bool {
         if matches!(inner.state, LinkState::Closed) {
             return false;
         }
+        let until = until.filter(|_| !inner.resting);
         let left = until.map_or(Duration::MAX, |at| {
             at.saturating_duration_since(Instant::now())
         });
@@ -279,5 +298,45 @@ fn pause(shared: &Shared, until: Option<Instant>) -> bool {
             .wait_timeout(inner, left.min(Duration::from_secs(3_600)))
             .unwrap_or_else(PoisonError::into_inner)
             .0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    use super::*;
+
+    #[test]
+    fn descansa_hasta_que_se_lo_llama() {
+        // Un servidor que corta a todos: el enlace insiste.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let tries = Arc::new(AtomicU32::new(0));
+        let seen = tries.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                drop(stream);
+                seen.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        let reaches = |n: u32, within: Duration| {
+            let until = Instant::now() + within;
+            while tries.load(Ordering::SeqCst) < n && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            tries.load(Ordering::SeqCst) >= n
+        };
+        let link = Link::open(Session::new(&base, "t".into())).unwrap();
+        assert!(reaches(1, Duration::from_secs(2)));
+        link.rest();
+        std::thread::sleep(Duration::from_millis(200));
+        let before = tries.load(Ordering::SeqCst);
+        // La primera espera no pasa de 2 s.
+        assert!(!reaches(before + 1, Duration::from_millis(2_500)));
+        link.check();
+        assert!(reaches(before + 1, Duration::from_millis(500)));
+        link.close();
     }
 }

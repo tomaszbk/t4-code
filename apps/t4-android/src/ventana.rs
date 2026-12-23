@@ -113,6 +113,11 @@ extern "C" fn Java_local_t4_Principal_hayRed(_: *mut c_void, _: *mut c_void) {
 }
 
 #[unsafe(no_mangle)]
+extern "C" fn Java_local_t4_Principal_descansar(_: *mut c_void, _: *mut c_void) {
+    t4::guardia::descansar();
+}
+
+#[unsafe(no_mangle)]
 extern "C" fn Java_local_t4_Principal_trabajando(_: *mut c_void, _: *mut c_void) -> i32 {
     t4::guardia::trabajando(ahora())
 }

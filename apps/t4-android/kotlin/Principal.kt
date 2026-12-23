@@ -5,11 +5,16 @@ import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.Network
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import dev.rune.RuneActivity
 import java.io.File
 
 /** La ventana de Rune, más lo que le hace falta a los avisos. */
 class Principal : RuneActivity() {
+    private val reloj = Handler(Looper.getMainLooper())
+    private val descanso = Runnable { descansar() }
+
     /** Contesta apenas se anota, así que también sirve para saber que se volvió a la app. */
     private val red = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) = hayRed()
@@ -30,14 +35,19 @@ class Principal : RuneActivity() {
 
     override fun onStart() {
         super.onStart()
+        visible = true
+        reloj.removeCallbacks(descanso)
         stopService(Intent(this, Espera::class.java))
         getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(red)
     }
 
     override fun onStop() {
         super.onStop()
+        visible = false
         getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(red)
-        if (!isChangingConfigurations && trabajando() > 0) Espera.empezar(this)
+        if (isChangingConfigurations) return
+        // Un rato para que termine de salir lo que se acaba de mandar.
+        if (trabajando() > 0) Espera.empezar(this) else reloj.postDelayed(descanso, 5_000)
     }
 
     override fun onDestroy() {
@@ -58,6 +68,9 @@ class Principal : RuneActivity() {
     fun instalar(apk: String) = Instalador.abrir(this, File(apk))
 
     companion object {
+        var visible = false
+            private set
+
         /** `EXTRA_NOTIFICATION_NONCE` de rune-notify. */
         private const val NUMERO = "dev.rune.notify.NOTIFICATION_NONCE"
 
@@ -66,6 +79,9 @@ class Principal : RuneActivity() {
         @JvmStatic external fun permisoContestado(codigo: Int)
 
         @JvmStatic external fun hayRed()
+
+        /** Suelta las conexiones hasta el próximo [hayRed]. */
+        @JvmStatic external fun descansar()
 
         /** Cuántos hilos trabajan; -1 si no se sabe porque no hay conexión. */
         @JvmStatic external fun trabajando(): Int

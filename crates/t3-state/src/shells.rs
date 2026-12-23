@@ -295,6 +295,13 @@ impl Watch {
         true
     }
 
+    /// [`Link::rest`] en todos los servidores.
+    pub fn rest(&self) {
+        if let Some(shared) = self.0.upgrade() {
+            shared.lock().homes.iter().for_each(|h| h.link.rest());
+        }
+    }
+
     /// Si la hora avanzó de golpe, la computadora estuvo dormida.
     fn check_on_wake(&self) {
         const EVERY: Duration = Duration::from_secs(2);

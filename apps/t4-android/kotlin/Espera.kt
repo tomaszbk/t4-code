@@ -48,6 +48,7 @@ class Espera : Service() {
 
     override fun onDestroy() {
         reloj.removeCallbacks(mirar)
+        if (!Principal.visible) Principal.descansar()
         super.onDestroy()
     }
 
