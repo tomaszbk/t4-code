@@ -4,15 +4,31 @@
 #
 #   tools/subir.sh notas.txt             arma todo y lo deja en .local/publicas, sin subir nada
 #   tools/subir.sh notas.txt --subir     además lo sube
+#   tools/subir.sh --sitio               sube solo el sitio, sin versión nueva
 #
 # Las notas, en inglés, un renglón por cosa: es lo que lee quien actualiza. El código no se sube.
 set -e
 root=$(cd "$(dirname "$0")/.." && pwd)
-notas=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
-[ -s "$notas" ]
 repo=tomaszbk/t4-code
 main=$(dirname "$(git -C "$root" rev-parse --path-format=absolute --git-common-dir)")
 to=$main/.local/publicas
+
+# El sitio y el README, que son lo único que hay en el repositorio.
+sitio() {
+  rm -rf "$to/repo"
+  gh repo clone "$repo" "$to/repo" -- -q
+  rsync -a --delete --exclude .git "$root/sitio/" "$to/repo/"
+  cp "$to/versiones/LICENSES.txt" "$to/repo/"
+  quien=$(gh api user --jq '"\(.id)+\(.login)@users.noreply.github.com"')
+  cd "$to/repo"
+  git add -A
+  git -c user.name=tomaszbk -c user.email="$quien" commit -qm "$1" --allow-empty
+  git -c credential.helper= -c credential.helper='!gh auth git-credential' push -q origin HEAD:main
+}
+[ "$1" = --sitio ] && { sitio Site; exit; }
+
+notas=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
+[ -s "$notas" ]
 version=0.1.$(git -C "$root" rev-list --count HEAD)
 export T4_FEED=https://github.com/$repo/releases/latest/download
 export T4_LLAVE=$main/.local/llave-de-versiones
@@ -37,16 +53,7 @@ cp "$to/revisar/mac/T4.app/Contents/Resources/LICENSES.txt" "$to/versiones/"
 rm -rf "$to/revisar"
 [ "$2" = --subir ] || { echo "$to/versiones"; exit; }
 
-# El sitio y el README, que son lo único que hay en el repositorio.
-rm -rf "$to/repo"
-gh repo clone "$repo" "$to/repo" -- -q
-rsync -a --delete --exclude .git "$root/sitio/" "$to/repo/"
-cp "$to/versiones/LICENSES.txt" "$to/repo/"
-quien=$(gh api user --jq '"\(.id)+\(.login)@users.noreply.github.com"')
-cd "$to/repo"
-git add -A
-git -c user.name=tomaszbk -c user.email="$quien" commit -qm "T4 $version" --allow-empty
-git -c credential.helper= -c credential.helper='!gh auth git-credential' push -q origin HEAD:main
+sitio "T4 $version"
 # Se ve recién cuando subieron todos los archivos.
 gh release create "v$version" -R "$repo" --draft --target main --title "T4 $version" \
   --notes "$(sed 's/^/- /' "$notas")" "$to"/versiones/T4-mac.zip "$to"/versiones/T4-android.apk \
