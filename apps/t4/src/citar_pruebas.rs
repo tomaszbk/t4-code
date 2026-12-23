@@ -128,16 +128,31 @@ fn citar_deja_una_ficha_con_su_comentario() {
 }
 
 #[test]
-fn tocar_afuera_guarda_y_escape_no() {
+fn tocar_afuera_guarda_y_cancelar_saca_la_cita() {
     let mut rt = con_respuesta("Uno dos tres.");
     let (x, y) = donde(&rt, "Uno");
+    escribir(&mut rt, "mirá");
     doble_clic(&mut rt, (x + 5.0, y));
     clic(&mut rt, "citar");
-    con(&mut rt, Key::Text("a".into()), Mods::default());
     con(&mut rt, Key::Escape, Mods::default());
     cuadros(&mut rt, 2);
     assert!(!hay(&rt, "cita"));
-    assert_eq!(cita(&rt).comment, None);
+    assert_eq!(escrito(&rt), "mirá");
+
+    // Con algo escrito, pregunta.
+    doble_clic(&mut rt, (x + 5.0, y));
+    clic(&mut rt, "citar");
+    con(&mut rt, Key::Text("a".into()), Mods::default());
+    clic(&mut rt, "cita-cancelar");
+    assert!(hay(&rt, "cita-tirar") && !hay(&rt, "cita-guardar"));
+    con(&mut rt, Key::Enter, Mods::default());
+    cuadros(&mut rt, 2);
+    assert!(hay(&rt, "cita-guardar"));
+    con(&mut rt, Key::Escape, Mods::default());
+    cuadros(&mut rt, 2);
+    clic(&mut rt, "cita-tirar");
+    assert!(!hay(&rt, "cita"));
+    assert_eq!(escrito(&rt), "mirá");
 
     doble_clic(&mut rt, (x + 5.0, y));
     clic(&mut rt, "citar");
@@ -146,12 +161,7 @@ fn tocar_afuera_guarda_y_escape_no() {
     rt.runtime_mut().pointer_up(5.0, 5.0);
     cuadros(&mut rt, 2);
     assert!(!hay(&rt, "cita"));
-    // Las dos quedan, cada una con lo suyo.
-    let todo = fichas::entero(&rt.state().escrito().texto);
-    let citas: Vec<_> = named(&todo).into_iter().map(|(_, n)| n).collect();
-    let dice: Vec<_> = citas.iter().map(Named::label).collect();
-    assert_eq!(dice.len(), 2);
-    assert!(dice.contains(&"Uno"));
+    assert_eq!(cita(&rt).comment.as_deref(), Some("b"));
 }
 
 #[test]
@@ -189,10 +199,14 @@ fn capturas() {
     doble_clic(&mut rt, (x + 75.0, y));
     guardar_foto(&mut rt, "elegido");
     clic(&mut rt, "citar");
+    guardar_foto(&mut rt, "vacio");
     for c in "dejalo en uno solo".chars() {
         con(&mut rt, Key::Text(c.to_string()), Mods::default());
     }
     guardar_foto(&mut rt, "comentario");
+    con(&mut rt, Key::Escape, Mods::default());
+    guardar_foto(&mut rt, "tirar");
+    con(&mut rt, Key::Enter, Mods::default());
     con(&mut rt, Key::Enter, Mods::default());
     escribir(&mut rt, "y lo otro no importa");
     guardar_foto(&mut rt, "ficha");
@@ -205,6 +219,17 @@ fn capturas() {
     v.item = item.into();
     let mut rt = abierta(p);
     guardar_foto(&mut rt, "mandado");
+
+    let mut rt = con_respuesta(larga);
+    rt.resize((390.0, 800.0), 1.0).unwrap();
+    rt.update(|s, _| s.barra.oculta = true);
+    rt.runtime_mut().set_touch_controls(true);
+    cuadros(&mut rt, 4);
+    let (x, y) = donde(&rt, "El valor");
+    apretar(&mut rt, (x + 75.0, y));
+    guardar_foto(&mut rt, "celular-elegido");
+    clic(&mut rt, "citar");
+    guardar_foto(&mut rt, "celular");
 }
 
 /// Mantener apretado.
@@ -272,4 +297,67 @@ fn con_clic_derecho_tambien() {
     assert_eq!(menu(&rt), ["copiar", "citar"]);
     elegir(&mut rt, "citar");
     assert_eq!(cita(&rt).text, "algo-asi");
+}
+
+#[test]
+fn un_doble_clic_donde_no_hay_letras_no_elige_nada() {
+    let mut rt = con_respuesta("Otro párrafo.\n\n- uno\n\n```\na = 1\n\nb = 2\n```\n\nFin.");
+    let otro = donde(&rt, "Otro");
+    // El espacio entre dos palabras.
+    let tomado = (24..44).map(|x| {
+        cuadros(&mut rt, 60);
+        doble_clic(&mut rt, (otro.0 + x as f32, otro.1));
+        elegido(&rt)
+    });
+    let mut tomado: Vec<_> = tomado.collect();
+    tomado.dedup();
+    assert_eq!(tomado, ["Otro", "", "párrafo"]);
+    let (uno, codigo) = (donde(&rt, "uno"), donde(&rt, "a = 1"));
+    let vacios = [
+        (otro.0 + 400.0, otro.1),
+        (uno.0 + 300.0, uno.1),
+        (codigo.0 + 300.0, codigo.1),
+        (codigo.0 + 3.0, codigo.1 + 20.0),
+        (otro.0 + 30.0, otro.1 + 16.0),
+    ];
+    for en in vacios {
+        cuadros(&mut rt, 60);
+        doble_clic(&mut rt, en);
+        assert_eq!(elegido(&rt), "", "{en:?}");
+        assert!(!hay(&rt, "citar-barra"));
+    }
+    // La primera letra, sí.
+    cuadros(&mut rt, 60);
+    doble_clic(&mut rt, (otro.0 + 3.0, otro.1));
+    assert_eq!(elegido(&rt), "Otro");
+    assert!(hay(&rt, "citar-barra"));
+}
+
+fn rect(rt: &Banco, key: &str) -> [f32; 4] {
+    let mut todos = rt.runtime().elements().into_iter();
+    let e = todos.find(|e| e.key.as_deref() == Some(key));
+    e.unwrap_or_else(|| panic!("{key}")).rect
+}
+
+#[test]
+fn save_queda_bajo_el_puntero() {
+    let mut rt = con_respuesta("Uno dos tres cuatro cinco seis siete ocho nueve diez.\n\nOtro.");
+    let (x, y) = donde(&rt, "Uno");
+    arrastrar(&mut rt, (x + 200.0, y), (x + 330.0, y));
+    let citar = rect(&rt, "citar");
+    let en = (citar[0] + 20.0, citar[1] + 14.0);
+    rt.runtime_mut().pointer_down(en.0, en.1);
+    rt.runtime_mut().pointer_up(en.0, en.1);
+    cuadros(&mut rt, 20);
+    let (caja, save) = (rect(&rt, "cita"), rect(&rt, "cita-guardar"));
+    // `w-80`, y el alto que tiene en T3.
+    assert_eq!((caja[2], caja[3]), (320.0, 114.0));
+    assert!(
+        (save[0] + save[2] / 2.0 - en.0).abs() < 1.0,
+        "{save:?} {en:?}"
+    );
+    assert!(
+        (save[1] + save[3] / 2.0 - en.1).abs() < 1.0,
+        "{save:?} {en:?}"
+    );
 }

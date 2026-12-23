@@ -7,6 +7,7 @@
 
 use std::cell::Cell;
 use std::ops::Range;
+use std::rc::Rc;
 
 use rune::{ElementInfo, PointerPress, SelectionChange, TextEdit, TextMark, TextSelection, Tx};
 use t3_actions::mentions::Named;
@@ -36,6 +37,8 @@ pub struct Citar {
     pub dedo: Cell<bool>,
     /// Dónde se dibujó por última vez lo elegido.
     pub donde: Cell<[f32; 4]>,
+    /// El puntero, la última vez que se movió sobre el hilo.
+    pub puntero: Cell<Option<[f32; 2]>>,
 }
 
 /// Lo que quedó elegido en el hilo.
@@ -46,6 +49,21 @@ pub struct Elegido {
     marcas: Vec<TextMark>,
     /// Se eligió de abajo hacia arriba.
     pub al_reves: bool,
+    /// Se arrastró, y no fue de un doble clic.
+    pub arrastrado: bool,
+    /// La fila donde empieza.
+    pub fila: Option<String>,
+}
+
+/// De dónde cuelga el comentario.
+#[derive(Clone, Copy)]
+pub enum Ancla {
+    /// Se tocó Cite ahí: Save queda bajo el puntero.
+    Puntero([f32; 2]),
+    /// El renglón elegido, sin puntero de por medio.
+    Renglon([f32; 4]),
+    /// La ficha del mensaje.
+    Ficha([f32; 2]),
 }
 
 /// El comentario de una cita que ya está en el mensaje.
@@ -54,7 +72,11 @@ pub struct Comentario {
     pub cita: Citation,
     pub texto: TextEdit,
     pub marcas: Vec<TextMark>,
-    pub donde: [f32; 4],
+    pub donde: Ancla,
+    /// La cita es de recién: cancelar la saca, con los espacios que se le pusieron.
+    nueva: Option<String>,
+    /// Se está preguntando si se tira lo escrito.
+    pub tirar: bool,
 }
 
 /// Los signos invisibles que rodean al código entre comillas en un texto dibujado.
@@ -116,12 +138,32 @@ fn entero(texto: &str, r: &Range<usize>) -> Option<Range<usize>> {
     (todo != *r).then_some(todo)
 }
 
+fn fila_de(ruta: &str) -> Option<&str> {
+    ruta.split('/').find(|p| p.starts_with("t-"))
+}
+
 /// El ítem del que es una fila del hilo: `t-ID-0`.
 fn item_de(ruta: &str) -> Option<&str> {
-    let fila = ruta.split('/').find_map(|p| p.strip_prefix("t-"))?;
-    let (id, parte) = fila.rsplit_once('-')?;
+    let (id, parte) = fila_de(ruta)?.strip_prefix("t-")?.rsplit_once('-')?;
     let numero = parte.bytes().all(|b| b.is_ascii_digit());
     numero.then(|| id.split('#').next().unwrap_or(id))
+}
+
+/// Rune toma la palabra más cercana aunque se toque al costado del renglón. Si una letra antes y una
+/// después se cae en el mismo lugar, ahí no había nada.
+fn al_costado(ruta: &str, x: f32, y: f32, tx: &mut Tx) {
+    const UNA_LETRA: f32 = 16.0;
+    let antes = Rc::new(Cell::new(None));
+    let despues = antes.clone();
+    tx.text_offset_at(ruta, x - UNA_LETRA, y, move |_: &mut App, i, _| {
+        antes.set(i);
+    });
+    tx.text_offset_at(ruta, x + UNA_LETRA, y, move |s: &mut App, i, tx| {
+        if i.is_some() && i == despues.get() {
+            s.citar.doble = None;
+            tx.clear_text_selection();
+        }
+    });
 }
 
 /// Cambió lo elegido en el hilo.
@@ -138,6 +180,17 @@ pub fn eligio(s: &mut App, cambio: &SelectionChange, tx: &mut Tx) {
         [uno] if cambio.started() || antes.as_ref() == Some(uno) => Some(uno.clone()),
         _ => None,
     };
+    // Un doble clic donde no hay letras no toma nada, como en un navegador.
+    if let Some((ruta, _)) = &doble
+        && cambio.started()
+    {
+        if limpio(sel.text()).trim().is_empty() {
+            return tx.clear_text_selection();
+        }
+        if let Some([x, y]) = s.citar.puntero.get().filter(|_| !s.citar.dedo.get()) {
+            al_costado(ruta, x, y, tx);
+        }
+    }
     if cambio.dragging() {
         s.citar.doble = doble;
         return;
@@ -145,13 +198,18 @@ pub fn eligio(s: &mut App, cambio: &SelectionChange, tx: &mut Tx) {
     let marcas = suyos().map(rune::SelectedText::mark).collect();
     let al_reves = sel.backward();
     tx.read_elements(move |s: &mut App, todos, tx| {
+        let texto = |ruta: &str| todos.iter().find(|e| e.path == ruta)?.text.as_deref();
+        let mut arrastrado = true;
         if let Some((ruta, r)) = doble {
-            let texto = todos.iter().find(|e| e.path == ruta);
-            let texto = texto.and_then(|e| e.text.as_deref());
-            if let Some(r) = texto.and_then(|t| entero(t, &r)) {
+            if let Some(r) = texto(&ruta).and_then(|t| entero(t, &r)) {
                 // Vuelve a avisar, ya con todo elegido.
+                s.citar.doble = Some((ruta.clone(), r.clone()));
                 return tx.select_text(ruta, r);
             }
+            arrastrado = false;
+        } else if let [(ruta, r)] = &tramos[..] {
+            // Un triple clic toma el texto entero.
+            arrastrado = texto(ruta).is_none_or(|t| *r != (0..t.len()));
         }
         let Some(key) = s.activo.clone() else {
             return;
@@ -165,6 +223,8 @@ pub fn eligio(s: &mut App, cambio: &SelectionChange, tx: &mut Tx) {
             key,
             marcas,
             al_reves,
+            arrastrado,
+            fila: tramos.first().and_then(|t| fila_de(&t.0)).map(Into::into),
         });
     });
 }
@@ -259,11 +319,18 @@ impl App {
         }
         let e = self.escrito_mut();
         e.error = None;
-        e.poner_cita(&cita);
+        let nueva = e.poner_cita(&cita);
         self.comp.cambio();
         self.comp.guardar();
         tx.clear_text_selection();
-        self.comentar(key, cita, marcas, self.citar.donde.get(), tx);
+        let donde = match tx.press_point() {
+            Some(p) if !p.touch() => Ancla::Puntero([p.window_x, p.window_y]),
+            _ => Ancla::Renglon(self.citar.donde.get()),
+        };
+        self.comentar(key, cita, marcas, donde, tx);
+        if let Some(c) = &mut self.citar.comentario {
+            c.nueva = Some(nueva);
+        }
     }
 
     fn comentar(
@@ -271,7 +338,7 @@ impl App {
         key: ThreadKey,
         cita: Citation,
         marcas: Vec<TextMark>,
-        donde: [f32; 4],
+        donde: Ancla,
         tx: &mut Tx,
     ) {
         let mut texto = TextEdit::default();
@@ -282,6 +349,8 @@ impl App {
             texto,
             marcas,
             donde,
+            nueva: None,
+            tirar: false,
         });
         tx.focus(COMENTAR, false);
     }
@@ -293,42 +362,73 @@ impl App {
         else {
             return false;
         };
-        self.comentar(key, *citation, Vec::new(), [en.x, en.y, 0.0, 0.0], tx);
+        self.comentar(key, *citation, Vec::new(), Ancla::Ficha([en.x, en.y]), tx);
         true
     }
 
-    /// Cierra el comentario. `guarda`: con lo escrito, y si no como estaba.
-    pub fn cerrar_comentario(&mut self, guarda: bool, tx: &mut Tx) {
+    /// Cierra el comentario y guarda lo escrito.
+    pub fn guardar_comentario(&mut self, tx: &mut Tx) {
         let Some(c) = self.citar.comentario.take() else {
             return;
         };
-        if guarda && let Some(e) = self.comp.hilos.get_mut(&c.key) {
-            let nueva = c.cita.clone().commented(&c.texto.text);
-            if nueva != c.cita {
-                let todo = fichas::entero(&e.texto);
-                let nuevo = todo.replacen(&c.cita.link(), &nueva.link(), 1);
-                fichas::poner(&mut e.texto, &nuevo);
-                self.comp.cambio();
-                self.comp.guardar();
-            }
+        let nueva = c.cita.clone().commented(&c.texto.text);
+        if nueva != c.cita {
+            self.cambiar_cita(&c.key, &c.cita.link(), &nueva.link());
         }
         tx.focus(ESCRIBIR, false);
     }
 
+    /// Cierra el comentario sin guardar. Si se escribió algo, primero lo pregunta.
+    pub fn cancelar_comentario(&mut self, tx: &mut Tx) {
+        let Some(c) = &mut self.citar.comentario else {
+            return;
+        };
+        let antes = c.cita.comment.as_deref().unwrap_or_default();
+        if !c.tirar && c.texto.text.trim() != antes.trim() {
+            c.tirar = true;
+            return tx.focus(COMENTAR, false);
+        }
+        if let Some(c) = self.citar.comentario.take()
+            && let Some(nueva) = c.nueva
+        {
+            self.cambiar_cita(&c.key, &nueva, "");
+        }
+        tx.focus(ESCRIBIR, false);
+    }
+
+    pub fn seguir_comentando(&mut self, tx: &mut Tx) {
+        if let Some(c) = &mut self.citar.comentario {
+            c.tirar = false;
+        }
+        tx.focus(COMENTAR, false);
+    }
+
+    fn cambiar_cita(&mut self, key: &ThreadKey, esta: &str, por: &str) {
+        let Some(e) = self.comp.hilos.get_mut(key) else {
+            return;
+        };
+        let nuevo = fichas::entero(&e.texto).replacen(esta, por, 1);
+        fichas::poner(&mut e.texto, &nuevo);
+        self.comp.cambio();
+        self.comp.guardar();
+    }
+
     pub fn mandar_con_cita(&mut self, tx: &mut Tx) {
-        self.cerrar_comentario(true, tx);
+        self.guardar_comentario(tx);
         self.accion_principal(false, true, tx);
     }
 }
 
 impl Estado {
-    /// En el cursor, separada de lo que haya al lado.
-    fn poner_cita(&mut self, cita: &Citation) {
+    /// En el cursor, separada de lo que haya al lado. Devuelve lo que agregó.
+    fn poner_cita(&mut self, cita: &Citation) -> String {
         let t = &mut self.texto;
         t.set_caret(t.focus);
         let pegada = t.text[..t.focus].ends_with(|c: char| !c.is_whitespace());
         let antes = if pegada { " " } else { "" };
-        fichas::pegar(t, &format!("{antes}{} ", cita.link()));
+        let nueva = format!("{antes}{} ", cita.link());
+        fichas::pegar(t, &nueva);
+        nueva
     }
 }
 
