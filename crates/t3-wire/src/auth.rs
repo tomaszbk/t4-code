@@ -212,6 +212,26 @@ impl Session {
         }
     }
 
+    /// POST de bytes que contesta con JSON y puede tardar.
+    pub(crate) fn send(
+        &self,
+        path: &str,
+        kind: &str,
+        body: &[u8],
+        timeout: Duration,
+    ) -> Result<Value> {
+        read(
+            self.agent
+                .post(format!("{}{path}", self.base))
+                .config()
+                .timeout_global(Some(timeout))
+                .build()
+                .header("authorization", format!("Bearer {}", self.token))
+                .header("content-type", kind)
+                .send(body),
+        )
+    }
+
     /// Pide un ticket de corta vida y arma la URL del WebSocket. La URL contiene el ticket: no registrarla.
     pub fn socket_url(&self) -> Result<String> {
         // Sin reusar conexiones: si la red se congeló, las guardadas murieron junto con el socket y

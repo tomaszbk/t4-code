@@ -177,9 +177,10 @@ fn el_boton(s: &App, t: &Tema) -> Option<El> {
                 .center()
                 .child(icon(&i::TILDE_GRUESA, 8.0).color(c.background)),
         ),
-        _ => b
-            .child(icon(&i::BAJAR, 16.0).color(color))
-            .child(marca("version-hay", 6.0, 20.0, 6.0)),
+        _ => {
+            b.child(icon(&i::BAJAR, 16.0).color(color))
+                .child(marca("version-hay", 6.0, 20.0, 6.0))
+        }
     };
     Some(
         b.cursor(Cursor::Pointer)

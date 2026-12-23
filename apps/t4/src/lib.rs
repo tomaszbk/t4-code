@@ -69,6 +69,10 @@ mod devices_juntos;
 #[cfg(test)]
 mod devices_pruebas;
 mod devices_ver;
+mod dictado;
+#[cfg(test)]
+mod dictado_pruebas;
+mod dictado_ver;
 mod eco;
 #[cfg(test)]
 mod eco_pruebas;

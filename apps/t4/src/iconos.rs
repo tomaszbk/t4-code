@@ -135,6 +135,7 @@ trazo! {
     TILDE_GRUESA "check-bold" r#"<path stroke-width="4" d="M20 6 9 17l-5-5"/>"#
     TILDE "check" r#"<path d="M20 6 9 17l-5-5"/>"#
     PUNTERO "mouse-pointer-2" r#"<path d="M4.037 4.688a.495.495 0 0 1 .651-.651l16 6.5a.5.5 0 0 1-.063.947l-6.124 1.58a2 2 0 0 0-1.438 1.435l-1.579 6.126a.5.5 0 0 1-.947.063z" fill="currentColor"/>"#
+    MICROFONO "mic" r#"<path d="M12 19v3"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><rect x="9" y="2" width="6" height="13" rx="3"/>"#
     ARO "loader-circle" r#"<path d="M21 12a9 9 0 1 1-6.219-8.56"/>"#
     SIN_PAGINA "page-off" r#"<path d="M6 4.5h12v15H6z"/><path d="M8.25 8.25h7.5M8.25 11.25h5.25M8.25 14.25h6.75"/><path d="M19.5 3 4.5 21"/>"#
     CANDADO "lock" r#"<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>"#

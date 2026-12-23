@@ -33,6 +33,7 @@ use crate::adjuntos::{self, Adjunto, Salida};
 use crate::almacen::Almacen;
 use crate::app::App;
 use crate::borradores::{BORRADORES, Bandeja, Escritor, Guardado, NuevoGuardado, guardados};
+use crate::dictado;
 use crate::fichas;
 use crate::hilo::Abierto;
 use crate::nombrar::Nombrar;
@@ -1334,7 +1335,12 @@ impl App {
         let Some(key) = self.clave_activa() else {
             return;
         };
-        match self.comp.boton(&key, self.reloj, alterno) {
+        let boton = self.comp.boton(&key, self.reloj, alterno);
+        // Mandar mientras se dicta manda también lo que se está diciendo.
+        if (tecla || boton != Boton::Parar) && self.mandar_dictado(alterno) {
+            return;
+        }
+        match boton {
             Boton::Enviar | Boton::ALaCola | Boton::Redirigir => self.enviar(alterno, tx),
             Boton::GuardarEdicion => self.guardar_edicion(),
             Boton::Seguir => self.seguir(),
@@ -1788,6 +1794,9 @@ impl App {
     /// Sirven con el foco en el compositor o fuera de cualquier campo. T3:
     /// `thread.steerQueuedMessage` y `thread.stop`.
     fn atajo_de_turno(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        if ev.key == Key::Escape && self.comp.menu.is_none() && self.dejar_dictado() {
+            return true;
+        }
         match ev.key {
             Key::Enter if ev.mods.ctrl || ev.mods.cmd && ev.mods.shift => {
                 let Some(q) = self.comp.datos.turno.queue.first() else {
@@ -1830,6 +1839,11 @@ impl App {
         }
         match &ev.key {
             Key::Command('m') if ev.mods.shift => self.abrir_menu(Menu::Modelo, tx),
+            Key::Command('d') if ev.mods.shift && dictado::SE_PUEDE => {
+                if !tx.key_repeat() {
+                    self.dictar(tx);
+                }
+            }
             Key::Command('a') if ev.mods.shift => {
                 self.abrir_menu(Menu::Permisos("elegir-modelo"), tx)
             }

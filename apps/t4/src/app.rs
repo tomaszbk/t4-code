@@ -111,6 +111,7 @@ pub struct App {
     pub enlaces: HashMap<Arc<str>, Link>,
     pub lista: Option<Shells>,
     pub hay_lista: Arc<AtomicBool>,
+    pub dictado: crate::dictado::Dictado,
     pub avisar: Option<Waker>,
     /// Por qué no se pudo leer la carpeta de datos.
     falla: Option<String>,
@@ -192,6 +193,7 @@ impl App {
             enlaces: HashMap::new(),
             lista: None,
             hay_lista: Arc::default(),
+            dictado: Default::default(),
             avisar: None,
             falla: None,
             guardar: None,
@@ -837,6 +839,7 @@ pub fn poll(s: &mut App, ahora: f64, tx: &mut Tx) -> bool {
     cambio |= s.poll_ramas(tx);
     cambio |= s.poll_terminales(tx);
     cambio |= s.poll_corridas();
+    cambio |= s.poll_dictado(tx);
     cambio |= s.poll_eco();
     cambio |= s.poll_devices(tx);
     cambio |= s.poll_uso(tx);
@@ -1046,6 +1049,7 @@ fn raiz(s: &App, l: El, orillas: [f32; 4], cx: &mut Cx<App>) -> El {
         .children(crate::adjuntos_ver::soltar(s))
         .children(crate::detalles_ver::flotantes(s))
         .children(crate::compositor_ver::menus(s))
+        .children(crate::dictado_ver::flotante(s))
         .children(crate::citar_ver::flotante(s, cx))
         .children(crate::nuevo_ver::paleta(s))
         .children(crate::nombrar_ver::clave(s))

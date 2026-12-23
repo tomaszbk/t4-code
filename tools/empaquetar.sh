@@ -41,6 +41,7 @@ cat > "$app/Contents/Info.plist" <<P
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSLocalNetworkUsageDescription</key><string>T4 connects to T3 Code on your other computers.</string>
+<key>NSMicrophoneUsageDescription</key><string>T4 listens only while you dictate, and the text is transcribed on your own computers.</string>
 </dict></plist>
 P
 codesign --force --sign - "$app" 2>/dev/null

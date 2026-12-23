@@ -14,6 +14,7 @@ use crate::adjuntos_ver;
 use crate::app::App;
 use crate::cola;
 use crate::compositor::{Boton, ESCRIBIR, Menu, Traba, es_esfuerzo};
+use crate::dictado_ver;
 use crate::iconos as i;
 use crate::nombrar_ver;
 use crate::nuevo_ver;
@@ -233,7 +234,7 @@ fn boton_principal(s: &App, traba: Option<&Traba>, t: &Tema) -> El {
     let Some(key) = &s.activo else { return el() };
     let traba = traba.filter(|t| **t != Traba::Volviendo);
     let que = s.comp.boton(key, s.reloj, false);
-    let escrito = s.escrito().para_mandar();
+    let escrito = s.escrito().para_mandar() || s.dictando_aca();
     let dedo = s.angosta();
     let apagado = |clave, dice: &str, dibujo, tam| {
         let colores = (c.foreground.alpha(0.12), c.muted_foreground);
@@ -474,6 +475,7 @@ fn caja(s: &App, traba: Option<&Traba>, t: &Tema) -> El {
             _ => 7.0,
         }))
         .children(cerrada.then(|| agente(s, t)))
+        .children(cerrada.then(|| dictado_ver::boton(s, t)).flatten())
         .children(cerrada.then(|| boton_principal(s, traba, t)));
     let pie = (!cerrada).then(|| {
         row()
@@ -483,6 +485,7 @@ fn caja(s: &App, traba: Option<&Traba>, t: &Tema) -> El {
             .child(adjuntos_ver::clip(s, t))
             .child(spacer())
             .child(controles(s, t))
+            .children(dictado_ver::boton(s, t))
             .children((!angosta).then(|| el().w(8.0)))
             .child(boton_principal(s, traba, t))
     });

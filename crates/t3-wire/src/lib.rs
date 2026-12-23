@@ -8,6 +8,7 @@ pub mod json;
 pub mod model;
 pub mod preview;
 pub mod rpc;
+pub mod voice;
 
 pub use auth::{Environment, Session};
 pub use error::{Error, Result};
