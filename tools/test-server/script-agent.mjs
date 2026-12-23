@@ -6,6 +6,7 @@
 //   di TEXTO            texto de una sola vez
 //   dicta MS N TEXTO    en trozos de N unidades UTF-16, uno cada MS (puede partir un emoji al medio)
 //   piensa TEXTO
+//   repite              contesta con lo que recibió, tal cual
 //   espera MS
 //   comando CMD | SALIDA         comando-falla CMD | SALIDA
 //   edita ARCHIVO | ANTES | DESPUÉS     (escribe el archivo de verdad, dentro de la carpeta del hilo)
@@ -112,6 +113,7 @@ async function play(sessionId, session, prompt) {
     const all = rest.replaceAll("\\n", "\n");
     switch (verb) {
       case "di": say("agent_message_chunk", all); break;
+      case "repite": say("agent_message_chunk", `\`\`\`\n${text}\n\`\`\``); break;
       case "piensa": say("agent_thought_chunk", all); break;
       case "espera": await sleep(Number(rest)); break;
       case "dicta": {

@@ -1,6 +1,6 @@
 //! Citar lo elegido de una respuesta, sin ventana.
 
-use rune::{Key, Mods};
+use rune::{Key, Mods, PopupEntry, TouchPhase};
 use t3_actions::mentions::{Named, named};
 use t3_state::Citation;
 
@@ -205,4 +205,71 @@ fn capturas() {
     v.item = item.into();
     let mut rt = abierta(p);
     guardar_foto(&mut rt, "mandado");
+}
+
+/// Mantener apretado.
+fn apretar(rt: &mut Banco, (x, y): (f32, f32)) {
+    rt.runtime_mut().touch(0, TouchPhase::Started, x, y, 1.0);
+    cuadros(rt, 40);
+    rt.runtime_mut().touch(0, TouchPhase::Ended, x, y, 2.0);
+    cuadros(rt, 3);
+}
+
+fn menu(rt: &Banco) -> Vec<String> {
+    let menu = rt.runtime().popup_menu().expect("un menú");
+    let ids = menu.entries.iter().map(|e| match e {
+        PopupEntry::Item(i) => i.id.clone(),
+        otra => panic!("{otra:?}"),
+    });
+    ids.collect()
+}
+
+fn elegir(rt: &mut Banco, cual: &str) {
+    rt.runtime_mut().resolve_popup(Some(cual)).unwrap();
+    cuadros(rt, 3);
+}
+
+#[test]
+fn con_el_dedo_se_mantiene_apretado() {
+    let mut rt = con_respuesta("Corré `algo-asi` y mirá.");
+    rt.resize((390.0, 800.0), 1.0).unwrap();
+    rt.state_mut().barra.oculta = true;
+    rt.runtime_mut().set_touch_controls(true);
+    cuadros(&mut rt, 4);
+    let (x, y) = donde(&rt, "Corré");
+    let copiado = rune::clipboard::memory();
+    rt.runtime_mut().use_clipboard(&copiado);
+    escribir(&mut rt, "ojo");
+    apretar(&mut rt, (x + 60.0, y));
+    assert_eq!(elegido(&rt), "algo-asi");
+    // El del sistema no sabe citar, y las manijas son de lo elegido y no del mensaje.
+    assert!(rt.runtime().popup_menu().is_none());
+    assert!(!rt.state().escrito().texto.focused);
+    clic(&mut rt, "copiar");
+    assert_eq!(
+        copiado.text().as_deref().map(String::as_str),
+        Some("algo-asi")
+    );
+    assert!(!hay(&rt, "citar-barra") && elegido(&rt).is_empty());
+
+    apretar(&mut rt, (x + 60.0, y));
+    clic(&mut rt, "citar");
+    assert!(hay(&rt, "cita"));
+    assert_eq!(cita(&rt).text, "algo-asi");
+}
+
+#[test]
+fn con_clic_derecho_tambien() {
+    let mut rt = con_respuesta("Corré `algo-asi` y mirá.");
+    let derecho = |rt: &mut Banco, (x, y): (f32, f32)| {
+        rt.runtime_mut().secondary_down(x, y);
+        rt.runtime_mut().secondary_up(x, y);
+        cuadros(rt, 3);
+    };
+    let (x, y) = donde(&rt, "Corré");
+    doble_clic(&mut rt, (x + 60.0, y));
+    derecho(&mut rt, (x + 60.0, y));
+    assert_eq!(menu(&rt), ["copiar", "citar"]);
+    elegir(&mut rt, "citar");
+    assert_eq!(cita(&rt).text, "algo-asi");
 }

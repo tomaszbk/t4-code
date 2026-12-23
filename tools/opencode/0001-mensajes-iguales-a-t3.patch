@@ -271,8 +271,22 @@ index de568ae..3043db6 100644
  }
  
  /// Opens or closes prompt `id`'s fold on the fold's spring (`Timeline disclosures`); what holds
+diff --git a/packages/desktop/crates/session-view/src/images/menu.rs b/packages/desktop/crates/session-view/src/images/menu.rs
+index 7623300..3cdd215 100644
+--- a/packages/desktop/crates/session-view/src/images/menu.rs
++++ b/packages/desktop/crates/session-view/src/images/menu.rs
+@@ -56,6 +56,9 @@ pub fn on_image<S: TimelineHost>(e: El, d: Dragged, message: Option<&str>) -> El
+ 
+ /// `e`, message `message`'s face, opens its menu on a right-click.
+ pub fn on_message<S: TimelineHost>(e: El, session: &str, message: &str) -> El {
++    if !S::HAS_MESSAGE_MENU {
++        return e;
++    }
+     let session = (!session.is_empty()).then(|| session.to_owned());
+     on::<S>(e, MenuAt { session, message: Some(message.to_owned()), image: None })
+ }
 diff --git a/packages/desktop/crates/session-view/src/lib.rs b/packages/desktop/crates/session-view/src/lib.rs
-index 6b19e36..22a5ab3 100644
+index 6b19e36..81d25c8 100644
 --- a/packages/desktop/crates/session-view/src/lib.rs
 +++ b/packages/desktop/crates/session-view/src/lib.rs
 @@ -105,6 +105,9 @@ pub enum ChangedFile {
@@ -285,7 +299,17 @@ index 6b19e36..22a5ab3 100644
  /// Host state and callbacks required by interactive timeline parts and overlays.
  pub trait TimelineHost: Sized + 'static {
      fn knobs(&self) -> &Knobs;
-@@ -396,6 +399,18 @@ pub trait TimelineHost: Sized + 'static {
+@@ -350,6 +353,9 @@ pub trait TimelineHost: Sized + 'static {
+     fn open_external(&mut self, url: &str, tx: &mut Tx) {
+         self.open_link(url, tx);
+     }
++    /// Whether a message has a menu of its own. Without one, a right-click or a long press on its
++    /// words selects them and offers Copy.
++    const HAS_MESSAGE_MENU: bool = true;
+     /// A right-click in the timeline on `at`: a message, an image, or an image in a message.
+     /// By default an image gets its own items (`images::menu`) and a message nothing.
+     fn context_menu(&mut self, at: images::menu::MenuAt, press: rune::PointerPress, tx: &mut Tx) {
+@@ -396,6 +402,18 @@ pub trait TimelineHost: Sized + 'static {
      fn rewrite_markdown(_src: &str) -> Option<String> {
          None
      }
@@ -304,7 +328,7 @@ index 6b19e36..22a5ab3 100644
      /// Extra hover buttons for a finished code block in `language` holding `source`, drawn left
      /// of its Copy button (a host's plugins' code block actions). Markdown draws code blocks
      /// without the host's state, so these come from what the host registered up front.
-@@ -555,8 +570,21 @@ pub trait TimelineHost: Sized + 'static {
+@@ -555,8 +573,21 @@ pub trait TimelineHost: Sized + 'static {
      /// A delivered prompt's actions after Copy in its hover footer (`timeline::user_action_button`s,
      /// such as Fork and Undo); its menu opens from a right-click. `None` for none.
      fn user_actions(&self, _p: &palette::Pal, _session: &str, _id: &str) -> Option<El> { None }
@@ -326,7 +350,7 @@ index 6b19e36..22a5ab3 100644
      /// Delivery status belongs below its own bubble, even inside a run of user messages.
      fn user_status(&self, _p: &palette::Pal, _id: &str) -> Option<El> { None }
      /// Included in the user-row memo key; a receipt can change without changing the message.
-@@ -598,6 +626,11 @@ pub trait TimelineHost: Sized + 'static {
+@@ -598,6 +629,11 @@ pub trait TimelineHost: Sized + 'static {
      fn timeline_detail(&self) -> detail::Detail {
          detail::Detail::default()
      }

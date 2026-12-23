@@ -8,9 +8,10 @@
 use std::cell::Cell;
 use std::ops::Range;
 
-use rune::{ElementInfo, PointerPress, SelectionChange, TextEdit, TextMark, Tx};
+use rune::{ElementInfo, PointerPress, SelectionChange, TextEdit, TextMark, TextSelection, Tx};
 use t3_actions::mentions::Named;
 use t3_state::Citation;
+use t3_state::projection::VisibleItem;
 use t3_state::sidebar::ThreadKey;
 
 use crate::app::App;
@@ -19,6 +20,8 @@ use crate::fichas;
 
 /// El campo del comentario.
 pub const COMENTAR: &str = "cita-comentario";
+
+pub const MUY_LARGA: &str = "Selection is too long to cite";
 
 /// Un texto dibujado, por su lugar en la ventana, y qué parte.
 type Tramo = (String, Range<usize>);
@@ -29,14 +32,17 @@ pub struct Citar {
     doble: Option<Tramo>,
     pub elegido: Option<Elegido>,
     pub comentario: Option<Comentario>,
+    /// Se elige con el dedo.
+    pub dedo: Cell<bool>,
     /// Dónde se dibujó por última vez lo elegido.
     pub donde: Cell<[f32; 4]>,
 }
 
-/// Lo que se puede citar.
+/// Lo que quedó elegido en el hilo.
 pub struct Elegido {
     pub key: ThreadKey,
-    pub cita: Citation,
+    /// Es de una sola respuesta: se puede citar.
+    pub cita: Option<Citation>,
     marcas: Vec<TextMark>,
     /// Se eligió de abajo hacia arriba.
     pub al_reves: bool,
@@ -147,10 +153,16 @@ pub fn eligio(s: &mut App, cambio: &SelectionChange, tx: &mut Tx) {
                 return tx.select_text(ruta, r);
             }
         }
-        let elegido = s.citable(&tramos, todos);
-        s.citar.elegido = elegido.map(|(key, cita)| Elegido {
+        let Some(key) = s.activo.clone() else {
+            return;
+        };
+        // Con el mensaje listo para escribir, las manijas del celular son las de ese campo.
+        if s.citar.dedo.get() {
+            tx.blur();
+        }
+        s.citar.elegido = Some(Elegido {
+            cita: s.citable(&key, &tramos, todos),
             key,
-            cita,
             marcas,
             al_reves,
         });
@@ -158,18 +170,33 @@ pub fn eligio(s: &mut App, cambio: &SelectionChange, tx: &mut Tx) {
 }
 
 impl App {
+    /// La respuesta a la que pertenecen todos esos textos.
+    fn respuesta_de<'a>(
+        &self,
+        mut rutas: impl Iterator<Item = &'a str>,
+    ) -> Option<(&'a str, &VisibleItem)> {
+        let id = item_de(rutas.next()?)?;
+        if !rutas.all(|r| item_de(r) == Some(id)) {
+            return None;
+        }
+        let v = self.item(&self.activo.as_ref()?.thread, id)?;
+        (v.item["type"] == "assistant_message").then_some((id, v))
+    }
+
+    pub fn es_de_una_respuesta(&self, sel: &TextSelection) -> bool {
+        let suyos = sel.texts().iter().filter(|t| t.is_selected());
+        self.respuesta_de(suyos.map(|t| t.path())).is_some()
+    }
+
     /// Lo elegido, si es de una sola respuesta.
-    fn citable(&self, tramos: &[Tramo], todos: &[ElementInfo]) -> Option<(ThreadKey, Citation)> {
+    fn citable(
+        &self,
+        key: &ThreadKey,
+        tramos: &[Tramo],
+        todos: &[ElementInfo],
+    ) -> Option<Citation> {
         let (primero, ultimo) = (tramos.first()?, tramos.last()?);
-        let id = item_de(&primero.0)?;
-        if !tramos.iter().all(|t| item_de(&t.0) == Some(id)) {
-            return None;
-        }
-        let key = self.activo.clone()?;
-        let v = self.item(&key.thread, id)?;
-        if v.item["type"] != "assistant_message" {
-            return None;
-        }
+        let (id, v) = self.respuesta_de(tramos.iter().map(|t| &*t.0))?;
         let (mut todo, mut desde, mut hasta) = (String::new(), None, None);
         for e in todos.iter().filter(|e| item_de(&e.path) == Some(id)) {
             let Some(texto) = e.text.as_deref().filter(|t| !t.is_empty()) else {
@@ -192,18 +219,33 @@ impl App {
             &*v.source_thread_id,
             v.item["messageId"].as_str()?,
         ];
-        let cita = Citation::select(donde, &todo, desde?..hasta?)?;
-        Some((key, cita))
+        Citation::select(donde, &todo, desde?..hasta?)
+    }
+
+    pub fn copiar_elegido(&mut self, tx: &mut Tx) {
+        if let Some(texto) = tx.text_selection().map(|sel| sel.text().to_owned()) {
+            tx.copy(texto);
+        }
+        if self.citar.dedo.get() {
+            tx.clear_text_selection();
+        }
     }
 
     /// Lo elegido pasa a ser una ficha en el mensaje, y se puede comentar.
     pub fn citar(&mut self, tx: &mut Tx) {
         let Some(Elegido {
-            key, cita, marcas, ..
+            key,
+            cita: Some(cita),
+            marcas,
+            ..
         }) = self.citar.elegido.take()
         else {
             return;
         };
+        if cita.is_too_long() {
+            self.escrito_mut().error = Some(MUY_LARGA.into());
+            return;
+        }
         let puede = self.activo.as_ref() == Some(&key)
             && self.pregunta().is_none()
             && self.comp.traba(&key) != Some(Traba::SoloLectura);

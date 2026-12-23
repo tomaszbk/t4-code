@@ -751,3 +751,21 @@ mod en_vivo {
         assert_eq!(ultimo["freshContext"], true);
     }
 }
+
+/// Un turno que terminó sin contestar nada no sigue pensando.
+#[test]
+fn solo_piensa_mientras_el_servidor_trabaja() {
+    let dice = |estado: &str| {
+        let mut p = charla();
+        p.visible_turn_items.retain(|v| &*v.source_item_id != "s2");
+        let mut run = (*p.runs[1]).clone();
+        run["status"] = estado.into();
+        p.runs[1] = run.into();
+        let mut rt = abierta(p);
+        cuadros(&mut rt, 60);
+        let todos = rt.runtime().elements();
+        todos.iter().any(|e| e.text.as_deref() == Some("Thinking"))
+    };
+    assert!(dice("running"));
+    assert!(!dice("completed"));
+}

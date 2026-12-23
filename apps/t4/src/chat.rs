@@ -77,6 +77,7 @@ fn error_del_proveedor(paso: &Assistant, doce: bool, t: &Tema) -> Option<El> {
 }
 
 impl TimelineHost for App {
+    const HAS_MESSAGE_MENU: bool = false;
     fn knobs(&self) -> &Knobs {
         &self.knobs
     }
@@ -107,6 +108,10 @@ impl TimelineHost for App {
     }
     fn is_session_live(&self, session: &str) -> bool {
         self.de_sesion(session).is_some_and(|a| a.trabajando())
+    }
+    /// Lo dice el servidor: un turno puede terminar sin haber contestado nada.
+    fn timeline_busy(&self, _: &Transcript) -> bool {
+        false
     }
     fn session_waiting(&self, session: &str) -> Option<Waiting> {
         let items = &self
@@ -767,7 +772,12 @@ pub fn ver(s: &App, luces: f32) -> El {
         ),
         // Falta la parte donde se había quedado leyendo.
         (Some(_), _) if s.vista.ends.due(&a.key.thread) => esperando(ancho, t),
-        (Some(h), _) => session_view::read_only(s, &t.pal, &a.key.thread, Some(h.transcript())),
+        (Some(h), _) => crate::citar_ver::con_menu(session_view::read_only(
+            s,
+            &t.pal,
+            &a.key.thread,
+            Some(h.transcript()),
+        )),
         (None, _) if a.error.is_some() || cortado.is_some() => {
             let detalle = match (&a.error, cortado) {
                 (Some(e), _) => e.clone(),
