@@ -1,0 +1,99 @@
+diff --git a/packages/desktop/crates/session-view/src/images/viewer.rs b/packages/desktop/crates/session-view/src/images/viewer.rs
+index f961459..420379a 100644
+--- a/packages/desktop/crates/session-view/src/images/viewer.rs
++++ b/packages/desktop/crates/session-view/src/images/viewer.rs
+@@ -627,34 +627,66 @@ pub fn viewer<S: TimelineHost>(s: &S, p: &Pal, cx: &Cx<S>) -> Vec<El> {
+         .transition(Transition::none())
+         .child(picture);
+     let landing = landing(s, cx, v);
+-    let preview = Preview::new(zoom::<S>, natural, image)
+-        .icons(
+-            &rune_theme_opencode::icons::MINUS,
+-            &rune_theme_opencode::icons::PLUS,
+-        )
+-        .labels(
+-            opencode_i18n::t!("ui.imagePreview.zoomOut"),
+-            opencode_i18n::t!("ui.imagePreview.zoomToFit"),
+-            opencode_i18n::t!("ui.imagePreview.zoomIn"),
+-            opencode_i18n::t!("ui.common.close"),
+-        )
+-        .format_level(|n| opencode_i18n::percent(f64::from(n) / 100.0))
+-        .controls_transition(Transition::opacity().springs(fade))
+-        // A zoomed image keeps the arrow: official's grab and grabbing there
+-        // (`packages/ui/src/components/image-preview.css:134,139`) are reset to the default
+-        // cursor (`packages/desktop/src/renderer/styles.css:7-8`). Dragging still pans.
+-        .pan_cursors(false)
+-        .on_close(move |s: &mut S, tx: &mut Tx| close(s, tx, &landing))
+-        // Arrows step the gallery; every other key goes on to the preview's own zoom keys.
+-        .on_key(arrow::<S>)
+-        .build(
+-            &store.zoom,
+-            &crate::palette::kit(p),
+-            window,
+-            cx.is_reduced_motion(),
+-        )
+-        .role("dialog")
+-        .label(v.name.clone());
++    let compact = cfg!(target_os = "android") || window[0] < 700.0;
++    let preview = if compact {
++        // On mobile/touch, omit the bottom zoom pill (it overlaps the system nav bar) and let
++        // tapping the darkened scrim or pressing Back close the viewer.
++        let landing = std::rc::Rc::new(landing);
++        let close_tap = std::rc::Rc::clone(&landing);
++        let close_key = landing;
++        let pane = Preview::pane(zoom::<S>, natural, image)
++            .key(rune_kit::image_zoom::KEY)
++            .padding(16.0)
++            .pan_cursors(false)
++            .on_key(move |s: &mut S, ev: &KeyEvent, tx: &mut Tx| {
++                if ev.key == Key::Escape {
++                    close(s, tx, &close_key);
++                    return true;
++                }
++                arrow::<S>(s, ev, tx)
++            })
++            .build(
++                &store.zoom,
++                &crate::palette::kit(p),
++                window,
++                cx.is_reduced_motion(),
++            );
++        el().key("image-viewer-mobile")
++            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
++            .role("dialog")
++            .label(v.name.clone())
++            .on_press(move |s: &mut S, tx: &mut Tx| close(s, tx, &close_tap))
++            .child(pane)
++    } else {
++        Preview::new(zoom::<S>, natural, image)
++            .icons(
++                &rune_theme_opencode::icons::MINUS,
++                &rune_theme_opencode::icons::PLUS,
++            )
++            .labels(
++                opencode_i18n::t!("ui.imagePreview.zoomOut"),
++                opencode_i18n::t!("ui.imagePreview.zoomToFit"),
++                opencode_i18n::t!("ui.imagePreview.zoomIn"),
++                opencode_i18n::t!("ui.common.close"),
++            )
++            .format_level(|n| opencode_i18n::percent(f64::from(n) / 100.0))
++            .controls_transition(Transition::opacity().springs(fade))
++            // A zoomed image keeps the arrow: official's grab and grabbing there
++            // (`packages/ui/src/components/image-preview.css:134,139`) are reset to the default
++            // cursor (`packages/desktop/src/renderer/styles.css:7-8`). Dragging still pans.
++            .pan_cursors(false)
++            .on_close(move |s: &mut S, tx: &mut Tx| close(s, tx, &landing))
++            // Arrows step the gallery; every other key goes on to the preview's own zoom keys.
++            .on_key(arrow::<S>)
++            .build(
++                &store.zoom,
++                &crate::palette::kit(p),
++                window,
++                cx.is_reduced_motion(),
++            )
++            .role("dialog")
++            .label(v.name.clone())
++    };
+     vec![scrim, preview]
+ }
+ 

@@ -423,6 +423,8 @@ fn encabezado_angosto(s: &App, fila: Option<&Row>) -> El {
         .w_full()
         .h(ENCABEZADO_ANGOSTO)
         .px(4.0)
+        .fill(t.encabezado)
+        .border_sides([0.0, 0.0, 1.0, 0.0], t.encabezado_borde)
         .center_y()
         .child(volver)
         .child(medio)

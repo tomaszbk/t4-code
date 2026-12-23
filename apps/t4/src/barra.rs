@@ -1302,14 +1302,21 @@ pub fn ver(s: &App, luces: f32) -> El {
                 // El borde ocupa lugar, como en CSS.
                 .pr(1.0)
                 .children((!angosta).then_some(arriba))
-                .child(
-                    el().w_full()
+                .child({
+                    let caja = el()
+                        .w_full()
                         .h(if angosta { 52.0 } else { 50.0 })
                         .pt(if angosta { 10.0 } else { 8.0 })
                         .pl(8.0)
                         .pr(8.0)
-                        .child(buscar),
-                )
+                        .child(buscar);
+                    if angosta {
+                        caja.fill(t.encabezado)
+                            .border_sides([0.0, 0.0, 1.0, 0.0], t.encabezado_borde)
+                    } else {
+                        caja
+                    }
+                })
                 .child(
                     col()
                         .key(LISTA)

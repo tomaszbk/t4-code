@@ -101,8 +101,29 @@ class VisorHtml : Activity() {
             settings.domStorageEnabled = true
             settings.useWideViewPort = true
             settings.loadWithOverviewMode = true
-            settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-            webViewClient = WebViewClient()
+            settings.allowFileAccess = true
+            settings.allowContentAccess = true
+            settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+            webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(
+                    view: WebView,
+                    request: android.webkit.WebResourceRequest,
+                ): Boolean {
+                    val u = request.url?.toString().orEmpty()
+                    if (u.startsWith("http://") || u.startsWith("https://")) {
+                        // Permite navegar dentro de la misma vista previa; otros enlaces externos van al navegador.
+                        val mismaBase = Uri.parse(direccion).host == request.url.host
+                        if (!mismaBase) {
+                            try {
+                                startActivity(Intent(Intent.ACTION_VIEW, request.url))
+                            } catch (_: Exception) {
+                            }
+                            return true
+                        }
+                    }
+                    return false
+                }
+            }
             webChromeClient = WebChromeClient()
             loadUrl(direccion)
         }

@@ -323,7 +323,11 @@ impl App {
     }
 
     pub fn tema(&self) -> &'static Tema {
-        tema(self.oscuro.get())
+        if self.angosta() {
+            crate::tema::tema_movil(self.oscuro.get())
+        } else {
+            tema(self.oscuro.get())
+        }
     }
 
     pub fn abierto(&self) -> Option<&Abierto> {
@@ -1087,8 +1091,6 @@ pub fn ver(s: &App, cx: &mut Cx<App>) -> El {
     s.render_tier.set(cx.render_tier());
     s.oscuro
         .set(s.tema_elegido().unwrap_or_else(|| cx.system_dark()));
-    let t = s.tema();
-    cx.help_look(crate::tema::globo(t));
     // `cx.window_width/height()` ya vienen divididos por `cx.zoom()`; `safe_area` y `keyboard_inset` no.
     let [s_arriba, s_derecha, s_abajo, s_izquierda] = cx.safe_area();
     let s_abajo = s_abajo.max(cx.keyboard_inset());
@@ -1113,6 +1115,8 @@ pub fn ver(s: &App, cx: &mut Cx<App>) -> El {
     s.escala.set(cx.env().scale);
     s.term.superficie.a11y_active.set(cx.a11y_active());
     s.ancho.set((win_w - izquierda - derecha).max(0.0));
+    let t = s.tema();
+    cx.help_look(crate::tema::globo(t));
     if (s.barra.alto_esperado(angosta) - alto).abs() > 0.5
         && let Some(avisar) = &s.avisar
     {
@@ -1147,6 +1151,13 @@ fn raiz(s: &App, l: El, orillas: [f32; 4], cx: &mut Cx<App>) -> El {
         true => t.barra,
         false => t.c.background,
     };
+    let banda_arriba = (s.angosta() && arriba > 0.0).then(|| {
+        el().key("orilla-arriba")
+            .pin(Some(0.0), Some(0.0), None, None)
+            .w_full()
+            .h(arriba)
+            .fill(t.encabezado)
+    });
     let todo = el()
         .key("raiz")
         .w_full()
@@ -1156,6 +1167,7 @@ fn raiz(s: &App, l: El, orillas: [f32; 4], cx: &mut Cx<App>) -> El {
         .pr(derecha)
         .pb(abajo)
         .pl(izquierda)
+        .children(banda_arriba)
         .child(l)
         .children(panel::flotantes(s))
         .children(crate::adjuntos_ver::soltar(s))

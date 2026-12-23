@@ -292,6 +292,9 @@ pub struct Tema {
     pub hallada: (Color, Color),
     /// La barra con su grano. T3 le pone un ruido casi invisible; acá va el promedio, liso.
     pub barra: Color,
+    /// La barra de arriba en celular (como `--color-header` en T3 Android) y su borde inferior.
+    pub encabezado: Color,
+    pub encabezado_borde: Color,
     pub compositor: Color,
     /// La caja de escribir de un celular y su borde, y el botón de frenar: fondo y dibujo.
     pub compositor_angosto: (Color, Color),
@@ -341,13 +344,67 @@ const PROYECTOS: [[(f64, f64, f64); 2]; 18] = [
 ];
 
 const ID: &str = "t4";
+const ID_MOVIL: &str = "t4-movil";
 
-/// El tema de una apariencia. Se arma una vez.
+fn claro_movil() -> Tokens<Css> {
+    let mut t = claro();
+    t.background = hex(0xf7f7f9);
+    t.sidebar = hex(0xf7f7f9);
+    t.card = hex(0xfcfcfd);
+    t.message_surface = hex(0xebedf2);
+    t.border = hex(0xe0e2e8);
+    t.sidebar_border = hex(0xe0e2e8);
+    t
+}
+
+fn oscuro_movil() -> Tokens<Css> {
+    let mut t = oscuro();
+    let fondo = hex(0x111216);
+    let texto = hex(0xdfe2e8);
+    let apagado = hex(0x8f939e);
+    t.background = fondo;
+    t.foreground = texto;
+    t.card = hex(0x181a1f);
+    t.muted = hex(0x181a1f);
+    t.muted_foreground = apagado;
+    t.message_surface = hex(0x1e2027);
+    t.accent = texto.alfa(0.06);
+    t.border = hex(0x262830);
+    t.input = hex(0x2b2e37);
+    t.code_background = hex(0x15171c);
+    t.sidebar = fondo;
+    t.sidebar_foreground = texto;
+    t.sidebar_muted = apagado;
+    t.sidebar_border = hex(0x22242b);
+    t.row_hover = texto.alfa(0.06);
+    t.row_active = texto.alfa(0.09);
+    t.row_selected = texto.alfa(0.06);
+    t.secondary_label = hex(0x7f838e);
+    t.sidebar_icon = apagado;
+    t
+}
+
+fn tokens_movil(oscuro_: bool) -> Tokens<Css> {
+    if oscuro_ {
+        oscuro_movil()
+    } else {
+        claro_movil()
+    }
+}
+
+/// El tema de una apariencia en escritorio. Se arma una vez.
 pub fn tema(oscuro: bool) -> &'static Tema {
     static TEMAS: [OnceLock<Tema>; 2] = [const { OnceLock::new() }; 2];
     static REGISTRO: OnceLock<()> = OnceLock::new();
     REGISTRO.get_or_init(|| {
-        opencode_ui::themes::register(ID, "T4", [para_opencode(false), para_opencode(true)]);
+        opencode_ui::themes::register(
+            ID,
+            "T4",
+            [
+                para_opencode_de(&tokens(false), false),
+                para_opencode_de(&tokens(true), true),
+            ],
+        );
     });
     // El tema activo de OpenCode es por hilo de ejecución.
     opencode_ui::themes::set_active(ID);
@@ -356,6 +413,7 @@ pub fn tema(oscuro: bool) -> &'static Tema {
         let mut pal: Pal = *Arc::as_ref(&opencode_ui::palette::pal(oscuro));
         // Lo que OpenCode calcula y no deja elegir por nombre.
         pal.inline_code_bg = css.foreground.alfa(0.1).pintar();
+        pal.scrim = Color::BLACK.alpha(if oscuro { 0.88 } else { 0.80 });
         let sobre_ambar = oklch(0.216164, 0.028283, 77.423).pintar();
         Tema {
             oscuro,
@@ -369,6 +427,8 @@ pub fn tema(oscuro: bool) -> &'static Tema {
             halladas: (oklch(0.915, 0.11, 85.0).pintar(), sobre_ambar),
             hallada: (oklch(0.774202, 0.151946, 74.331).pintar(), sobre_ambar),
             barra: if oscuro { hex(0x030303) } else { hex(0xf9f9f9) }.pintar(),
+            encabezado: css.background.pintar(),
+            encabezado_borde: css.border.pintar(),
             compositor: if oscuro {
                 css.card.mezcla(0.82, css.background)
             } else {
@@ -391,6 +451,58 @@ pub fn tema(oscuro: bool) -> &'static Tema {
     })
 }
 
+/// El tema de celular: menos contraste duro (carbón suave y blanco apagado) y barra superior
+/// levantada, como T3 en Android.
+pub fn tema_movil(oscuro: bool) -> &'static Tema {
+    static TEMAS: [OnceLock<Tema>; 2] = [const { OnceLock::new() }; 2];
+    static REGISTRO: OnceLock<()> = OnceLock::new();
+    REGISTRO.get_or_init(|| {
+        opencode_ui::themes::register(
+            ID_MOVIL,
+            "T4 Mobile",
+            [
+                para_opencode_de(&tokens_movil(false), false),
+                para_opencode_de(&tokens_movil(true), true),
+            ],
+        );
+    });
+    opencode_ui::themes::set_active(ID_MOVIL);
+    TEMAS[oscuro as usize].get_or_init(|| {
+        let css = tokens_movil(oscuro);
+        let mut pal: Pal = *Arc::as_ref(&opencode_ui::palette::pal(oscuro));
+        pal.inline_code_bg = css.foreground.alfa(0.1).pintar();
+        pal.scrim = Color::BLACK.alpha(if oscuro { 0.88 } else { 0.80 });
+        let sobre_ambar = oklch(0.216164, 0.028283, 77.423).pintar();
+        Tema {
+            oscuro,
+            cambios: cambiado(oscuro, &css),
+            codigo: codigo(oscuro, &css),
+            c: css.map(Css::pintar),
+            pal,
+            violeta: hex(if oscuro { 0xa78bfa } else { 0x7c3aed }).pintar(),
+            claude: hex(0xd97757).pintar(),
+            halladas: (oklch(0.915, 0.11, 85.0).pintar(), sobre_ambar),
+            hallada: (oklch(0.774202, 0.151946, 74.331).pintar(), sobre_ambar),
+            barra: css.sidebar.pintar(),
+            encabezado: hex(if oscuro { 0x191b20 } else { 0xeeeff3 }).pintar(),
+            encabezado_borde: hex(if oscuro { 0x25272e } else { 0xe0e2e7 }).pintar(),
+            compositor: css.card.pintar(),
+            compositor_angosto: par(match oscuro {
+                true => (hex(0x1c1e24), hex(0x292c34)),
+                false => (hex(0xefeff2), hex(0xdfe1e6)),
+            }),
+            parar: par(match oscuro {
+                true => (hex(0x301214), hex(0xff6467)),
+                false => (hex(0xfcebec), hex(0xc10007)),
+            }),
+            proyectos: PROYECTOS.map(|p| {
+                let (l, c, h) = p[oscuro as usize];
+                oklch(l, c, h).pintar()
+            }),
+        }
+    })
+}
+
 fn par((a, b): (Css, Css)) -> (Color, Color) {
     (a.pintar(), b.pintar())
 }
@@ -400,8 +512,7 @@ fn tokens(oscuro_: bool) -> Tokens<Css> {
 }
 
 /// Los tokens de OpenCode que pinta session-view, con los colores de T3.
-fn para_opencode(oscuro: bool) -> Map<String, Value> {
-    let t = tokens(oscuro);
+fn para_opencode_de(t: &Tokens<Css>, oscuro: bool) -> Map<String, Value> {
     let texto = t.foreground;
     // Sobre un fondo opaco, para lo que OpenCode dibuja encima de otra cosa.
     let sobre = |c: Css| Css { a: 1.0, ..c }.mezcla(c.a, t.background);
