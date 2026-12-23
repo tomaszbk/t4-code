@@ -932,7 +932,7 @@ pub fn poll(s: &mut App, ahora: f64, tx: &mut Tx) -> bool {
     cambio |= s.poll_actualizar();
     s.poll_salir(tx);
     if let Some(alto) = s.alto_ventana.take() {
-        cambio |= s.barra.poner_alto(alto);
+        cambio |= s.barra.poner_alto(alto / s.lupa.get(), s.angosta());
     }
     if let Some(cuando) = s.guardar {
         if ahora >= cuando {

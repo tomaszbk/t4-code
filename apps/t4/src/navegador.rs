@@ -671,6 +671,10 @@ impl App {
     /// Un enlace del chat o de un Markdown. Un archivo se ve en el panel. Los PR y los issues van siempre al navegador del sistema; el resto,
     /// según la preferencia. Con una tecla apretada, siempre al del sistema.
     pub fn abrir_enlace(&mut self, url: &str, tx: &mut Tx) {
+        if let Some(id) = url.strip_prefix("t3-html://") {
+            self.abrir_html_render(id, tx);
+            return;
+        }
         if self.abrir_contexto(url, tx) {
             return;
         }
@@ -688,6 +692,46 @@ impl App {
             return abrir_url(url, tx);
         }
         self.abrir_en_el_panel(url, tx);
+    }
+
+    /// Abre un `html_render` del hilo pidiendo su dirección firmada al servidor.
+    fn abrir_html_render(&mut self, attachment_id: &str, tx: &mut Tx) {
+        let Some(key) = self.activo.clone() else {
+            return;
+        };
+        let Some(link) = self.enlaces.get(&key.environment).cloned() else {
+            return;
+        };
+        let base = link.session().base().to_owned();
+        let recurso = serde_json::json!({
+            "resource": {
+                "_tag": "attachment",
+                "attachmentId": attachment_id,
+                "mimeType": "text/html",
+                "disposition": "inline",
+            }
+        });
+        let resp: Option<serde_json::Value> = link
+            .client_within(Duration::from_secs(3))
+            .and_then(|c| c.call("assets.createUrl", &recurso).ok())
+            .and_then(|raw| serde_json::from_str(raw.get()).ok());
+        let Some(resp) = resp else {
+            self.acciones.cartel(
+                "Could not open HTML preview",
+                "The server did not answer.".into(),
+                self.reloj,
+            );
+            return;
+        };
+        let Some(rel) = resp["relativeUrl"]
+            .as_str()
+            .and_then(|s| s.strip_prefix('/'))
+            .filter(|s| !s.starts_with('/'))
+        else {
+            return;
+        };
+        let url = format!("{base}/{rel}");
+        self.abrir_en_el_panel(&url, tx);
     }
 
     /// Una página, en el navegador de acá adentro si se prefiere; si no, en el del sistema.

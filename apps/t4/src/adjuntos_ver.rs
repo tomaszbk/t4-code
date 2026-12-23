@@ -27,7 +27,11 @@ pub fn clip(s: &App, t: &Tema) -> El {
             .child(icon(&i::ADJUNTAR, 16.0).color(t.c.muted_foreground)),
     };
     match s.puede_adjuntar() {
-        true => b.on_press(|s: &mut App, tx: &mut Tx| s.elegir_adjuntos(tx)),
+        true => b
+            .on_press(|s: &mut App, tx: &mut Tx| s.elegir_adjuntos(tx))
+            .on_secondary_press(|_: &mut App, _, tx: &mut Tx| {
+                tx.read_clipboard(|s: &mut App, que, tx| s.pegar_suelto(que, tx));
+            }),
         false => b.disabled(true).opacity(0.5),
     }
 }

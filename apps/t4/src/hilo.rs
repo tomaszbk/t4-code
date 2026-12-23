@@ -503,13 +503,18 @@ fn atender(link: &Link, hilo: &str, buzon: &Buzon, cola: &Mutex<Receiver<Tarea>>
                 Respuesta::Item(id, hay)
             }
             Tarea::Imagen(a, fallas) => {
-                let r = pedir(
-                    "assets.createUrl",
-                    &json!({"resource": {
-                        "_tag": "attachment", "attachmentId": a.id, "fileName": a.nombre,
-                        "mimeType": a.mime, "disposition": "inline",
-                    }}),
-                );
+                let mut recurso = json!({
+                    "_tag": "attachment",
+                    "attachmentId": a.id,
+                    "disposition": "inline",
+                });
+                if !a.nombre.trim().is_empty() {
+                    recurso["fileName"] = a.nombre.clone().into();
+                }
+                if !a.mime.trim().is_empty() {
+                    recurso["mimeType"] = a.mime.clone().into();
+                }
+                let r = pedir("assets.createUrl", &json!({ "resource": recurso }));
                 let bytes = r.and_then(|r| bajar(&link.session(), r["relativeUrl"].as_str()?));
                 match bytes {
                     Some(b) => Respuesta::Imagen(a, b),

@@ -520,7 +520,13 @@ pub fn mapear(item: &TurnItem, cx: &Contexto) -> Mapeado {
 
         // El subagente que lanzó ya tiene su fila.
         Kind::DynamicTool(d) if b.status == Status::Completed && lanza_agente(d) => {}
-        Kind::DynamicTool(d) => out.mensajes.push(m.dinamica(d)),
+        Kind::DynamicTool(d) => {
+            if let Some(msg) = m.html_render(d) {
+                out.mensajes.push(msg);
+            } else {
+                out.mensajes.push(m.dinamica(d));
+            }
+        }
 
         Kind::Notification(n) => {
             let fin = match n.outcome {
@@ -744,11 +750,20 @@ impl Mapeo<'_> {
         }
         set_user_created(self.id, self.cambio());
         if !u.attachments.is_empty() {
-            // Sin bytes: los pide quien tenga la sesión. Mientras tanto, nombre y tipo.
-            let archivos = u.attachments.iter().map(|a| Attachment {
-                mime: a.mime_type.into(),
-                name: a.name.into(),
-                ..Attachment::default()
+            // Conserva los bytes que ya bajaron para que una actualización del hilo no borre la foto.
+            let previos = opencode_kit::model::user_files(self.id);
+            let archivos = u.attachments.iter().enumerate().map(|(i, a)| {
+                let bytes = previos
+                    .get(i)
+                    .filter(|p| !p.bytes.is_empty() && p.name == a.name)
+                    .map(|p| p.bytes.clone())
+                    .unwrap_or_default();
+                Attachment {
+                    mime: a.mime_type.into(),
+                    name: a.name.into(),
+                    bytes,
+                    ..Attachment::default()
+                }
             });
             set_user_files(self.id, archivos.collect());
         }
@@ -894,6 +909,32 @@ impl Mapeo<'_> {
             t = t.item(Marca::Riesgo, aviso, None);
         }
         self.texto(t.fin())
+    }
+
+    /// Si una herramienta `html_render` devolvió un adjunto HTML, muestra un enlace para abrirlo.
+    fn html_render(&self, d: &t3::DynamicTool) -> Option<Message> {
+        if !d.tool_name?.ends_with("html_render") {
+            return None;
+        }
+        let salida = self.item.output()?;
+        let render = salida
+            .get("htmlRender")
+            .or_else(|| salida.pointer("/structuredContent/htmlRender"))?;
+        let id = render.get("attachmentId")?.as_str()?.trim();
+        if id.is_empty() {
+            return None;
+        }
+        let titulo = render
+            .get("title")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("HTML preview");
+        let texto = format!("[{titulo}](t3-html://{id})");
+        let paso = self.paso(vec![Part::Text {
+            text: ProseText::settled(&texto),
+        }]);
+        Some(Message::Assistant(paso))
     }
 
     fn dinamica(&self, d: &t3::DynamicTool) -> Message {

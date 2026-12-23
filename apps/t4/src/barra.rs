@@ -27,6 +27,7 @@ pub const LISTA: &str = "barra-lista";
 pub const BUSCAR: &str = "barra-buscar";
 /// Lo que ocupan el encabezado, la búsqueda y el pie.
 const FIJO: f32 = 102.0 + 48.0;
+const FIJO_ANGOSTO: f32 = 52.0 + 48.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Fila {
@@ -180,9 +181,10 @@ impl Barra {
         true
     }
 
-    /// El alto de la ventana, para saber cuánto sobra debajo de las filas.
-    pub fn poner_alto(&mut self, ventana: f32) -> bool {
-        let alto = (ventana - FIJO).max(0.0);
+    /// El alto de la ventana (en puntos lógicos), para saber cuánto sobra debajo de las filas.
+    pub fn poner_alto(&mut self, ventana: f32, angosta: bool) -> bool {
+        let fijo = if angosta { FIJO_ANGOSTO } else { FIJO };
+        let alto = (ventana - fijo).max(0.0);
         let cambio = alto != std::mem::replace(&mut self.alto, alto);
         if cambio {
             self.rehacer();
@@ -796,8 +798,9 @@ fn dibujar_fila(s: &App, n: usize) -> El {
     let c = &t.c;
     let clave = f.clave().into_owned();
     let ahora = s.ahora_ms();
-    let cursor = s.barra.cursor.as_deref() == Some(&*clave);
-    let activa = f.key().is_some_and(|k| s.activo.as_ref() == Some(k));
+    let angosta = s.angosta();
+    let cursor = !angosta && s.barra.cursor.as_deref() == Some(&*clave);
+    let activa = !angosta && f.key().is_some_and(|k| s.activo.as_ref() == Some(k));
     let borrador = f.key().is_some_and(|k| s.sin_mandar(k));
     // Los relojes entran en la versión como texto: una fila se rehace solo si cambia lo que dice.
     let reloj = f.hilo().map(|r| match r.section {
@@ -807,6 +810,7 @@ fn dibujar_fila(s: &App, n: usize) -> El {
     let extra = f.key().map(|k| s.acciones.version(k));
     let version = (
         s.barra.version,
+        angosta,
         (activa, borrador),
         cursor,
         reloj,
@@ -814,7 +818,13 @@ fn dibujar_fila(s: &App, n: usize) -> El {
         extra,
     );
     memo(&clave, version, || {
-        let caja = |e: El| el().w_full().h(f.alto()).px(8.0).child(e);
+        let caja = |e: El| {
+            el().w_full()
+                .h(f.alto())
+                .px(8.0)
+                .transition(rune::Transition::opacity())
+                .child(e)
+        };
         match f {
             Fila::Hueco(h) => el().h(*h),
             Fila::Ninguno => crate::filtro_ver::nada(s, t),
@@ -1374,7 +1384,7 @@ mod tests {
     fn el_teclado_saltea_el_hueco() {
         let mut b = Barra::nueva(None, []);
         b.poner(Arc::new(inventada::variada(1_000_000_000)));
-        b.poner_alto(4000.0);
+        b.poner_alto(4000.0, false);
         b.mover(1);
         assert_eq!(b.cursor.as_deref(), Some(&*b.filas[0].clave()));
         for _ in 0..100 {
