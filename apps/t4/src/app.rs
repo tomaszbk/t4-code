@@ -79,6 +79,8 @@ pub struct App {
     pub detalles: Detalles,
     /// A qué proyectos se limita la lista.
     pub filtro: Filtro,
+    /// La tarjeta de lo que se señala.
+    pub globos: crate::globos::Globos,
     /// Buscar adentro del hilo.
     pub buscar: Buscar,
     /// La respuesta a la que se está yendo: de qué hilo, y el mensaje.
@@ -168,6 +170,7 @@ impl App {
             panel: Panel::nuevo(None),
             detalles: Detalles::default(),
             filtro: Filtro::default(),
+            globos: Default::default(),
             buscar: Buscar::default(),
             va_a: None,
             citar: crate::citar::Citar::default(),
@@ -236,6 +239,10 @@ impl App {
         self.ajustes.pref = i.ajustes;
         self.devices.dichos = i.aparatos;
         self.actualizar.omitida = i.version_omitida;
+        #[cfg(target_os = "macos")]
+        {
+            self.anotar.repedido = i.pantalla_repedida;
+        }
         self.mirar_reloj_del_sistema();
         self.avisar = Some(avisar.clone());
         opencode_code_view::register_syntax_waker(avisar.clone());
@@ -518,6 +525,8 @@ impl App {
     }
 
     pub fn plegar(&mut self, clave: &str, tx: &mut Tx) {
+        // Con cientos de hilos, estirarse de a poco tardaba segundos.
+        tx.instant();
         self.barra.cursor = Some(clave.to_owned());
         self.barra.plegar(clave);
         self.anotar(tx);
@@ -677,6 +686,10 @@ impl App {
             ajustes: self.ajustes.pref.clone(),
             aparatos: self.devices.dichos.clone(),
             version_omitida: self.actualizar.omitida.clone(),
+            #[cfg(target_os = "macos")]
+            pantalla_repedida: self.anotar.repedido,
+            #[cfg(not(target_os = "macos"))]
+            pantalla_repedida: false,
         });
     }
 
@@ -806,7 +819,12 @@ pub fn poll(s: &mut App, ahora: f64, tx: &mut Tx) -> bool {
         && (lista || vencio)
     {
         let avisos = l.alerts(ms);
+        let habia = s.barra.filas.len();
         cambio |= s.barra.poner(l.sidebar(ms));
+        // Una tanda de hilos aparece entera; uno que cambia de lugar se desliza.
+        if s.barra.filas.len() > habia + 5 {
+            tx.instant();
+        }
         s.mirar_avisos(avisos);
         s.completar_filtro();
     }
@@ -1074,6 +1092,7 @@ fn raiz(s: &App, l: El, orillas: [f32; 4], cx: &mut Cx<App>) -> El {
         .children(crate::acciones_ver::volver(s))
         .children(session_view::overlays(s, &t.pal, cx))
         .children(crate::filtro_ver::flotante(s))
+        .children(crate::globos::flotante(s))
         .children(crate::devices_ver::flotantes(s))
         .children(crate::uso_ver::flotante(s))
         .children(crate::reunion_ver::flotante(s))

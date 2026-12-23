@@ -1847,6 +1847,16 @@ impl App {
             Key::Command('a') if ev.mods.shift => {
                 self.abrir_menu(Menu::Permisos("elegir-modelo"), tx)
             }
+            // Pegar sin tener el cursor en el cuadro: va al mensaje, como en T3.
+            Key::Command('v')
+                if !ev.mods.shift
+                    && !ev.mods.alt
+                    && self.comp.menu.is_none()
+                    && self.citar.comentario.is_none()
+                    && !self.espera_un_secreto() =>
+            {
+                tx.read_clipboard(|s: &mut App, que, tx| s.pegar_suelto(que, tx));
+            }
             // Escribir sin haber elegido dónde: va al compositor, como en T3.
             Key::Text(que)
                 if !ev.mods.cmd

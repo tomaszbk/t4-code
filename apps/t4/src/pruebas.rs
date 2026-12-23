@@ -4,11 +4,12 @@ use std::sync::Arc;
 
 use rune::{Key, KeyEvent, Mods};
 use serde_json::{Value, json};
-use t3_state::sidebar::{Connection, ThreadKey};
+use t3_state::sidebar::{Connection, Section, ThreadKey};
 use t3_state::{Phase, Projection};
 
 use crate::app::App;
 use crate::barra::{self, Fila};
+use crate::globos::{Clase, Lugar, Que};
 use crate::hilo::Abierto;
 use crate::medir::{Banco, banco};
 use crate::{inventada, spec};
@@ -132,21 +133,151 @@ fn la_fila_del_turno_en_marcha_cuenta_los_segundos() {
     assert_ne!(rt.state().trabajo.get(), antes);
 }
 
+/// La primera fila con esa cantidad de enlaces.
+fn con_enlaces(rt: &Banco, clase: Clase, cuantos: usize) -> Que {
+    let mut filas = rt.state().barra.lado.shelves.iter().flat_map(|s| &s.rows);
+    let r = filas.find(|r| match clase {
+        Clase::Pr => r.pull_requests.len() == cuantos,
+        Clase::Issue => r.issues.len() == cuantos,
+    });
+    Que::Enlaces(r.unwrap().key.clone(), clase, Lugar::Barra)
+}
+
 #[test]
 fn el_enlace_de_un_pr_va_al_navegador_y_no_abre_el_hilo() {
     let mut rt = con_lista();
-    clic(&mut rt, "pr-#128");
+    let pr = con_enlaces(&rt, Clase::Pr, 1).ancla();
+    clic(&mut rt, &pr);
     // Sin ventana Rune anota la dirección en lugar de abrirla.
     assert_eq!(
         rt.runtime_mut().take_url_requests(),
         ["https://example.com/atlas/pull/128"]
     );
     assert!(rt.state().activo.is_none());
-    clic(&mut rt, "issue-#77");
+    let issue = con_enlaces(&rt, Clase::Issue, 1).ancla();
+    clic(&mut rt, &issue);
     assert_eq!(
         rt.runtime_mut().take_url_requests(),
         ["https://example.com/atlas/issues/77"]
     );
+}
+
+/// Pone el puntero en el medio de algo y espera lo que tarda en abrirse o cerrarse una tarjeta.
+fn puntero_en(rt: &mut Banco, clave: &str) {
+    let (x, y) = rt.runtime().find(clave).unwrap();
+    rt.runtime_mut().pointer_move(x, y);
+    cuadros(rt, 20);
+}
+
+#[test]
+fn varios_pr_son_una_insignia_y_se_ven_al_senalarla() {
+    let mut rt = con_lista();
+    rt.update(|s, _| {
+        let mut lado = (*s.barra.lado).clone();
+        let mut filas = lado.shelves.iter_mut().flat_map(|s| &mut s.rows);
+        // Una que está a la vista.
+        let r = Arc::make_mut(filas.find(|r| r.section == Section::Pinned).unwrap());
+        r.pull_requests = (0..14)
+            .map(|n| t3_state::sidebar::Link {
+                number: 200 + n,
+                label: format!("#{}", 200 + n),
+                url: format!("https://example.com/atlas/pull/{}", 200 + n),
+                title: format!("Un cambio con un nombre largo que no entra entero, {n}"),
+                state: if n == 13 { "open" } else { "merged" }.into(),
+            })
+            .collect();
+        s.congelar(Arc::new(lado));
+    });
+    cuadros(&mut rt, 3);
+    let pr = |n: usize| format!("globo-enlace-{n}");
+    let ancla = con_enlaces(&rt, Clase::Pr, 14).ancla();
+    puntero_en(&mut rt, &ancla);
+    assert!(hay(&rt, &pr(7)) && !hay(&rt, &pr(8)));
+    if std::env::var_os("T4_CAPTURAS").is_some() {
+        crate::devices_pruebas::guardar_foto(&mut rt, "globo-pr");
+        puntero_en(&mut rt, &ancla);
+    }
+    // El puntero pasa a la tarjeta y sigue abierta.
+    puntero_en(&mut rt, "globo-mas");
+    clic(&mut rt, "globo-mas");
+    cuadros(&mut rt, 3);
+    assert!(!hay(&rt, "globo-mas") && hay(&rt, &pr(13)));
+    // El abierto va primero.
+    clic(&mut rt, &pr(0));
+    assert_eq!(
+        rt.runtime_mut().take_url_requests(),
+        ["https://example.com/atlas/pull/213"]
+    );
+    cuadros(&mut rt, 3);
+    assert!(!hay(&rt, "globo"));
+
+    // Al irse se cierra. Con un clic queda hasta tocar afuera.
+    puntero_en(&mut rt, "barra-buscar");
+    puntero_en(&mut rt, &ancla);
+    assert!(hay(&rt, "globo"));
+    puntero_en(&mut rt, "barra-buscar");
+    assert!(!hay(&rt, "globo"));
+    clic(&mut rt, &ancla);
+    puntero_en(&mut rt, "barra-buscar");
+    assert!(hay(&rt, "globo") && rt.state().activo.is_none());
+    tecla(&mut rt, Key::Escape);
+    cuadros(&mut rt, 3);
+    assert!(!hay(&rt, "globo"));
+}
+
+#[test]
+fn los_equipos_se_ven_solo_al_senalar_devices() {
+    let mut rt = con_lista();
+    let id = rt.state().barra.lado.environments[0].id.to_string();
+    let equipo = format!("equipo-{id}");
+    assert!(!hay(&rt, &equipo));
+    puntero_en(&mut rt, crate::globos::EQUIPOS);
+    assert!(hay(&rt, &equipo));
+    if std::env::var_os("T4_CAPTURAS").is_some() {
+        crate::devices_pruebas::guardar_foto(&mut rt, "globo-equipos");
+        puntero_en(&mut rt, crate::globos::EQUIPOS);
+    }
+    clic(&mut rt, crate::globos::EQUIPOS);
+    cuadros(&mut rt, 3);
+    assert!(rt.state().devices.abierta && !hay(&rt, "globo"));
+}
+
+#[test]
+fn abrir_settled_no_se_estira_de_a_poco() {
+    let mut rt = con_lista();
+    rt.update(|s, _| {
+        let mut lado = (*s.barra.lado).clone();
+        // Pocos arriba: Settled está contra el pie y al abrirse sube.
+        lado.shelves
+            .retain(|s| matches!(s.section, Section::Pinned | Section::Settled));
+        let settled = lado
+            .shelves
+            .iter_mut()
+            .find(|s| s.section == Section::Settled);
+        let settled = settled.unwrap();
+        let base = settled.rows[0].clone();
+        settled.rows = (0..200)
+            .map(|n| {
+                let mut r = (*base).clone();
+                r.key.thread = format!("cerrado-{n}").into();
+                r.group = None;
+                Arc::new(r)
+            })
+            .collect();
+        s.barra.plegadas.insert("seccion:settled".into());
+        s.congelar(Arc::new(lado));
+    });
+    cuadros(&mut rt, 60);
+    let dibujado = |rt: &mut Banco| rt.read_rgba_buffer().unwrap().bytes;
+    let cerrada = dibujado(&mut rt);
+    clic(&mut rt, "seccion:settled");
+    let enseguida = dibujado(&mut rt);
+    cuadros(&mut rt, 120);
+    let al_final = dibujado(&mut rt);
+    let distintos = |a: &[u8], b: &[u8]| a.iter().zip(b).filter(|(a, b)| a != b).count();
+    assert!(distintos(&cerrada, &al_final) > 10_000, "no se abrió");
+    let faltaba = distintos(&enseguida, &al_final);
+    assert!(faltaba < 500, "todavía se movía: {faltaba}");
 }
 
 #[test]

@@ -177,6 +177,50 @@ fn pegar_y_elegir() {
     assert!(elegido.exists());
 }
 
+#[test]
+fn pegar_sin_el_cursor_en_el_cuadro_va_al_mensaje() {
+    let c = Carpeta::nueva();
+    let mut rt = abierta(hilo(&[]));
+    rt.state_mut().comp.carpeta = Some(c.0.join("attachments"));
+    escribir(&mut rt, "hola");
+    let imagen = || ClipboardImage::from_png(foto()).unwrap();
+    let cmd = rune::Mods {
+        cmd: true,
+        logo: true,
+        ..Default::default()
+    };
+    let tablero = rune::clipboard::memory();
+    rt.runtime_mut().use_clipboard(&tablero);
+    let pegar = |rt: &mut Banco, que: ClipboardContent| {
+        rt.update(|_, tx| tx.focus(crate::barra::LISTA, false));
+        cuadros(rt, 2);
+        tablero.set_content(que);
+        crate::pruebas_compositor::con(rt, Key::Command('v'), cmd);
+        cuadros(rt, 3);
+    };
+    pegar(&mut rt, ClipboardContent::new("").with_image(imagen()));
+    assert_eq!((escrito(&rt), nombres(&rt).len()), ("hola", 1));
+    pegar(&mut rt, ClipboardContent::new(" y chau"));
+    assert_eq!(escrito(&rt), "hola y chau");
+    // «Copiar imagen» en un navegador deja también su dirección.
+    let copiada = ClipboardContent::new("https://example.com/a.png")
+        .with_html("<meta charset='utf-8'><img src=\"https://example.com/a.png\"/>");
+    pegar(&mut rt, copiada.with_image(imagen()));
+    assert_eq!((escrito(&rt), nombres(&rt).len()), ("hola y chau", 2));
+    // Un párrafo con una foto: van los dos.
+    let parrafo =
+        ClipboardContent::new("!").with_html("<p>!</p><img src=\"https://example.com/a.png\">");
+    pegar(&mut rt, parrafo.with_image(imagen()));
+    assert_eq!((escrito(&rt), nombres(&rt).len()), ("hola y chau!", 3));
+    // Una planilla: solo el texto.
+    let planilla = ClipboardContent::new("?").with_html("<table><tr><td>?</td></tr></table>");
+    pegar(&mut rt, planilla.with_image(imagen()));
+    assert_eq!((escrito(&rt), nombres(&rt).len()), ("hola y chau!?", 3));
+    assert_eq!(rt.state().escrito().error, None);
+    pegar(&mut rt, ClipboardContent::default());
+    assert!(rt.state().escrito().error.is_some());
+}
+
 mod en_vivo {
     use std::time::Duration;
 
@@ -284,5 +328,72 @@ mod en_vivo {
         drop(rt);
         std::thread::sleep(Duration::from_millis(50));
         std::fs::remove_dir_all(&otra).unwrap();
+    }
+
+    /// Pegar una foto, mandarla y verla en el chat, también al volver a abrir el hilo.
+    #[test]
+    #[ignore = "necesita un servidor de prueba"]
+    fn la_foto_pegada_se_ve_en_el_chat() {
+        let sesion = Almacen::en(casa()).unwrap().servidores().unwrap()[0].sesion();
+        assert!(!sesion.base().contains("3773"));
+        let directo = Server::new(Link::open(sesion).unwrap());
+        let id = crate::devices_pruebas::hilo_de_guion(
+            &directo,
+            "di Listo.",
+            t3_actions::RuntimeMode::FullAccess,
+        );
+        // Los bytes de cada foto del último mensaje propio, por el id con el que la guarda el chat.
+        let vista = || {
+            let p = directo.thread(&id).unwrap();
+            let mut suyos = p.visible_turn_items.iter().rev().map(|v| &v.item);
+            let mio = suyos.find(|i| i["type"] == "user_message")?;
+            let fotos = opencode_kit::model::user_files(mio["id"].as_str()?);
+            Some(fotos.iter().map(|f| f.bytes.len()).collect::<Vec<_>>())
+        };
+        let abrir = || {
+            let mut rt = abrir_en(&casa());
+            esperar(&mut rt, "el hilo", |rt| {
+                let mut f = rt.state().barra.lado.shelves.iter().flat_map(|s| &s.rows);
+                f.any(|r| *r.key.thread == *id)
+            });
+            rt.update(|s, tx| {
+                let r = s.barra.lado.shelves.iter().flat_map(|s| &s.rows);
+                let key = r
+                    .map(|r| &r.key)
+                    .find(|k| *k.thread == *id)
+                    .unwrap()
+                    .clone();
+                s.tocar_fila(&key, tx);
+            });
+            esperar(&mut rt, "lo dicho", |rt| dicho(rt).contains("Listo."));
+            rt
+        };
+        let mut rt = abrir();
+        rt.update(|_, tx| tx.focus(ESCRIBIR, false));
+        cuadros(&mut rt, 2);
+        let imagen = ClipboardImage::from_png(foto()).unwrap();
+        rt.runtime_mut()
+            .paste_content(ClipboardContent::new("").with_image(imagen));
+        cuadros(&mut rt, 3);
+        assert_eq!(nombres(&rt), ["image.png"]);
+        rt.update(|s, _| {
+            s.escrito_mut().texto.replace_text("guion\ndi La vi.\nfin");
+        });
+        crate::devices_pruebas::guardar_foto(&mut rt, "foto-antes");
+        rt.update(|_, tx| tx.focus(ESCRIBIR, false));
+        cuadros(&mut rt, 1);
+        tecla(&mut rt, Key::Enter);
+        cuadros(&mut rt, 3);
+        crate::devices_pruebas::guardar_foto(&mut rt, "foto-saliendo");
+        esperar(&mut rt, "la respuesta", |rt| dicho(rt).contains("La vi."));
+        esperar(&mut rt, "la foto", |_| vista() == Some(vec![foto().len()]));
+        cuadros(&mut rt, 30);
+        crate::devices_pruebas::guardar_foto(&mut rt, "foto-chat");
+        drop(rt);
+        let mut rt = abrir();
+        cuadros(&mut rt, 60);
+        std::thread::sleep(Duration::from_secs(2));
+        cuadros(&mut rt, 60);
+        crate::devices_pruebas::guardar_foto(&mut rt, "foto-de-vuelta");
     }
 }

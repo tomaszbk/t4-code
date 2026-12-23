@@ -108,6 +108,8 @@ struct Curso {
 pub struct Anotar {
     curso: Option<Curso>,
     turno: u64,
+    /// Ya se le hizo olvidar a macOS el permiso de la firma anterior: una sola vez, o borraría el nuevo.
+    pub repedido: bool,
     pub mango: Option<AppHandle<App>>,
 }
 
@@ -184,6 +186,22 @@ fn contar(sala: &Sala, a: Aviso) {
     }
 }
 
+const AJUSTES_DE_PANTALLA: &str =
+    "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture";
+
+fn sin_pantalla(primera: bool) -> &'static str {
+    match primera {
+        true => {
+            "macOS needs your permission to take pictures of the screen. Allow T4 in the window it \
+             just opened, then quit T4 and open it again."
+        }
+        false => {
+            "Turn on T4 under Screen & System Audio Recording, then quit T4 and open it again. If it \
+             is already on, remove it with the − button first and add it again."
+        }
+    }
+}
+
 impl App {
     /// El botón del compositor.
     pub fn anotar_pantalla(&mut self, tx: &mut Tx) {
@@ -194,12 +212,20 @@ impl App {
             return;
         };
         if !permiso() {
-            t4_anotar::pedir_permiso();
-            self.escrito_mut().error = Some(
-                "Allow T4 in System Settings › Privacy & Security › Screen & System Audio \
-                 Recording, and open T4 again."
-                    .into(),
-            );
+            let primera = !std::mem::replace(&mut self.anotar.repedido, true);
+            self.escrito_mut().error = Some(sin_pantalla(primera).into());
+            if !primera {
+                // macOS pregunta una sola vez: después hay que ir a buscarlo.
+                if let Err(e) = tx.open_url(AJUSTES_DE_PANTALLA) {
+                    eprintln!("t4: could not open System Settings: {e}");
+                }
+                return;
+            }
+            self.guardar_ya();
+            hilo("t4-permiso", || {
+                t4_anotar::olvidar_permiso();
+                t4_anotar::pedir_permiso();
+            });
             return;
         }
         // Se usa el mismo micrófono.

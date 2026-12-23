@@ -9,12 +9,13 @@ use rune::{
     Color, Cursor, El, GrowthSpec, Icon, Phase, ScrollSpec, TextEdit, Tx, col, el, icon, memo, row,
     spacer, text, text_input,
 };
-use t3_state::sidebar::{Connection, Row, Section, Shelf, Sidebar, Status, ThreadKey};
+use t3_state::sidebar::{Row, Section, Shelf, Sidebar, Status, ThreadKey};
 
 use crate::app::App;
 use crate::barra_acciones_ver::Extra;
 use crate::filtro::{De, dejar};
 use crate::formato::{self, una_linea};
+use crate::globos::{EQUIPOS, Lugar, Que, con_globo, insignias};
 use crate::iconos as i;
 use crate::tema::{Tema, Tokens, chico, letra, sm};
 
@@ -158,7 +159,7 @@ impl Barra {
 
     /// El alto de la ventana, para saber cuánto sobra debajo de las filas.
     pub fn poner_alto(&mut self, ventana: f32) -> bool {
-        let alto = (ventana - FIJO - self.alto_servidores()).max(0.0);
+        let alto = (ventana - FIJO).max(0.0);
         let cambio = alto != std::mem::replace(&mut self.alto, alto);
         if cambio {
             self.rehacer();
@@ -222,20 +223,6 @@ impl Barra {
             .iter()
             .find(|e| *e.id == *id)
             .map_or("", |e| e.name.as_str())
-    }
-
-    /// Los servidores se nombran abajo si hay varios o si alguno no está conectado.
-    fn servidores_a_la_vista(&self) -> bool {
-        let e = &self.lado.environments;
-        e.len() > 1 || e.iter().any(|e| e.link != Connection::Online)
-    }
-
-    fn alto_servidores(&self) -> f32 {
-        if self.servidores_a_la_vista() {
-            self.lado.environments.len() as f32 * 24.0 + 8.0
-        } else {
-            0.0
-        }
     }
 
     /// Mueve el cursor `paso` filas, salteando los huecos.
@@ -487,38 +474,6 @@ pub fn color_pr(estado: &str, t: &Tema) -> (&'static Icon, Color) {
     }
 }
 
-/// Los PR e issues de un hilo. El clic los abre en el navegador del sistema.
-pub fn enlaces(r: &Row, t: &Tema) -> Vec<El> {
-    let prs = r.pull_requests.iter().map(|e| {
-        let (dibujo, color) = color_pr(&e.state, t);
-        (e, dibujo, color, "pr")
-    });
-    let issues = r.issues.iter().map(|e| {
-        let (dibujo, color) = match e.state.as_str() {
-            "closed" => (&i::ISSUE_CERRADO, t.violeta),
-            "open" => (&i::ISSUE, t.c.success_foreground),
-            _ => (&i::ISSUE, t.c.muted_foreground),
-        };
-        (e, dibujo, color, "issue")
-    });
-    prs.chain(issues)
-        .map(|(e, dibujo, color, clase)| {
-            let url = e.url.clone();
-            row()
-                .key(format!("{clase}-{}", e.label))
-                .role("link")
-                .label(format!("Open {} in the browser", e.label))
-                .help(format!("{} {}", e.label, e.title))
-                .center_y()
-                .gap(3.0)
-                .cursor(Cursor::Pointer)
-                .on_press(move |_: &mut App, tx: &mut Tx| abrir_url(&url, tx))
-                .child(icon(dibujo, 14.0).color(color))
-                .child(chico(e.label.clone(), 400.0).color(color).cifras())
-        })
-        .collect()
-}
-
 /// Solo direcciones web: el servidor manda el texto, y otra cosa abriría un programa.
 pub fn abrir_url(url: &str, tx: &mut Tx) {
     if (url.starts_with("https://") || url.starts_with("http://"))
@@ -638,7 +593,7 @@ impl Pinta<'_> {
                 .child(dato(b));
         }
         l.child(spacer())
-            .children(enlaces(r, self.t))
+            .children(insignias(r, Lugar::Barra, self.t))
             .children(proveedores(r, self.t))
     }
 
@@ -709,7 +664,7 @@ impl Pinta<'_> {
                     .min_w(0.0),
             )
             .child(spacer())
-            .children(enlaces(r, self.t));
+            .children(insignias(r, Lugar::Barra, self.t));
         let pausa = r.snoozed_until.filter(|_| r.section == Section::Snoozed);
         l = match pausa.filter(|_| !self.extra.con_botones()) {
             Some(d) => l.child(
@@ -1173,41 +1128,6 @@ pub fn ver(s: &App, luces: f32) -> El {
                     .virtual_row_heights_version(b.version),
             )
     };
-    let servidores = b.servidores_a_la_vista().then(|| {
-        col()
-            .w_full()
-            .px(18.0)
-            .py(4.0)
-            .children(b.lado.environments.iter().map(|e| {
-                let (color, dice) = match &e.link {
-                    Connection::Online => (c.success_foreground, "Connected"),
-                    Connection::Connecting => (c.info_foreground, "Connecting"),
-                    Connection::Reconnecting => (c.warning_foreground, "Reconnecting"),
-                    Connection::Cached => (c.muted_foreground, "Saved copy"),
-                    Connection::Offline(_) => (c.error_foreground, "Offline"),
-                };
-                let fila = row()
-                    .key(format!("servidor-{}", e.id))
-                    .w_full()
-                    .h(24.0)
-                    .gap(8.0)
-                    .center_y()
-                    .child(el().w(6.0).h(6.0).radius(3.0).fill(color))
-                    .child(
-                        chico(e.name.clone(), 400.0)
-                            .color(c.sidebar_muted)
-                            .truncate()
-                            .shrink()
-                            .min_w(0.0),
-                    )
-                    .child(spacer())
-                    .child(chico(dice, 400.0).color(c.secondary_label));
-                match &e.link {
-                    Connection::Offline(por) => fila.help(por.clone()),
-                    _ => fila,
-                }
-            }))
-    });
     let abierta = s.devices.abierta;
     let pie = row()
         .key("pie")
@@ -1221,8 +1141,19 @@ pub fn ver(s: &App, luces: f32) -> El {
                 .on_press(|s: &mut App, tx: &mut Tx| s.abrir_ajustes(true, tx)),
         )
         .child({
-            let b = de_abajo("abrir-devices", &i::EQUIPOS, "Devices", "", c)
-                .on_press(move |s: &mut App, tx: &mut Tx| s.abrir_devices(!abierta, tx));
+            let sola = b.lado.environments.is_empty() || !crate::TECLAS;
+            let b = de_abajo(EQUIPOS, &i::EQUIPOS, "Devices", "", c).on_press(
+                move |s: &mut App, tx: &mut Tx| {
+                    s.cerrar_globo();
+                    s.abrir_devices(!abierta, tx);
+                },
+            );
+            // La tarjeta ya dice qué es.
+            let b = if sola {
+                b
+            } else {
+                con_globo(b.help(""), Que::Equipos)
+            };
             if abierta { b.fill(c.row_active) } else { b }
         })
         .child(
@@ -1294,7 +1225,6 @@ pub fn ver(s: &App, luces: f32) -> El {
                         .w_full()
                         .child(lista),
                 )
-                .children(servidores)
                 .child(pie),
         )
         .children((!angosta).then_some(tirador))

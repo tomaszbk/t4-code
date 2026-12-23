@@ -17,7 +17,7 @@ use t3_transcript::Hilo;
 
 use crate::app::App;
 use crate::archivos;
-use crate::barra::{abrir_url, boton, boton_con, enlaces, insignia};
+use crate::barra::{abrir_url, boton, boton_con, insignia};
 use crate::barra_acciones_ver::campo_de_nombre;
 use crate::devices_ver::boton_texto;
 use crate::formato::{hora, una_linea};
@@ -497,7 +497,7 @@ fn encabezado(s: &App, fila: Option<&Row>, luces: f32) -> El {
                 .key("enlaces")
                 .gap(8.0)
                 .pl(6.0)
-                .children(enlaces(r, t)),
+                .children(crate::globos::insignias(r, crate::globos::Lugar::Arriba, t)),
         );
     }
     let detalles = s

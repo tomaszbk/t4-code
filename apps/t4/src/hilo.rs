@@ -32,13 +32,15 @@ struct Novedad {
 enum Tarea {
     Vieja,
     Item(String),
-    Imagen(Adjunto),
+    /// Y cuántas veces ya falló.
+    Imagen(Adjunto, u8),
 }
 
 enum Respuesta {
     Vieja(bool),
     Item(String, bool),
     Imagen(Adjunto, Arc<[u8]>),
+    SinImagen(Adjunto, u8),
 }
 
 #[derive(Default)]
@@ -197,6 +199,7 @@ impl Abierto {
                 Respuesta::Item(id, false) => _ = self.fallidos.insert(id),
                 Respuesta::Item(id, true) => _ = self.pedidos.get_mut().remove(&id),
                 Respuesta::Imagen(a, bytes) => self.poner_imagen(&a, bytes),
+                Respuesta::SinImagen(a, fallas) => self.reintentar_imagen(a, fallas),
             }
         }
         if let Some(n) = novedad {
@@ -230,7 +233,7 @@ impl Abierto {
             cambio |= h.sync(&p) != NADA;
             for a in h.adjuntos_nuevos() {
                 if a.mime.starts_with("image/") {
-                    let _ = self.tareas.send(Tarea::Imagen(a));
+                    let _ = self.tareas.send(Tarea::Imagen(a, 0));
                 }
             }
             // Donde trabaja el agente; si no se sabe, la carpeta propia del hilo.
@@ -315,6 +318,18 @@ impl Abierto {
         self.cargando_vieja = true;
         let _ = self.tareas.send(Tarea::Vieja);
         true
+    }
+
+    /// Se cortó la red o el servidor todavía no la tenía: se vuelve a pedir, cada vez más espaciado.
+    fn reintentar_imagen(&self, a: Adjunto, fallas: u8) {
+        if fallas >= 5 {
+            return;
+        }
+        let tareas = self.tareas.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(1 << fallas));
+            let _ = tareas.send(Tarea::Imagen(a, fallas + 1));
+        });
     }
 
     fn poner_imagen(&mut self, a: &Adjunto, bytes: Arc<[u8]>) {
@@ -487,7 +502,7 @@ fn atender(link: &Link, hilo: &str, buzon: &Buzon, cola: &Mutex<Receiver<Tarea>>
                 }
                 Respuesta::Item(id, hay)
             }
-            Tarea::Imagen(a) => {
+            Tarea::Imagen(a, fallas) => {
                 let r = pedir(
                     "assets.createUrl",
                     &json!({"resource": {
@@ -498,7 +513,7 @@ fn atender(link: &Link, hilo: &str, buzon: &Buzon, cola: &Mutex<Receiver<Tarea>>
                 let bytes = r.and_then(|r| bajar(&link.session(), r["relativeUrl"].as_str()?));
                 match bytes {
                     Some(b) => Respuesta::Imagen(a, b),
-                    None => continue,
+                    None => Respuesta::SinImagen(a, fallas),
                 }
             }
         };

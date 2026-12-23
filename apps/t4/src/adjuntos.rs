@@ -33,7 +33,7 @@ use t3_state::sidebar::ThreadKey;
 
 use crate::almacen::Almacen;
 use crate::app::App;
-use crate::compositor::{Compositor, Envio, Estado, Paso, Traba};
+use crate::compositor::{Compositor, ESCRIBIR, Envio, Estado, Paso, Traba};
 use crate::fichas;
 use crate::obrero::{Lanzar, Tarea, Vuelta};
 
@@ -123,6 +123,38 @@ pub fn tamano(bytes: u64) -> String {
         (0, _) => "0 bytes".into(),
         (_, ..1024) => format!("{k} KB"),
         _ => format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0)),
+    }
+}
+
+/// Qué trae el portapapeles además de una imagen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Junto {
+    /// Nada, o su dirección: es lo que deja «Copiar imagen» en un navegador.
+    Nada,
+    /// Lo que se copió tenía texto y fotos: van los dos.
+    Texto,
+    /// Un texto que también se copia dibujado: vale el texto.
+    Planilla,
+}
+
+/// `clipboardHtmlImageContent`.
+fn al_lado_de_la_imagen(que: &ClipboardContent) -> Junto {
+    if que.text().trim().is_empty() {
+        return Junto::Nada;
+    }
+    let html = que.html().unwrap_or_default();
+    let (mut foto, mut texto) = (false, false);
+    for parte in html.split('<').skip(usize::from(html.starts_with('<'))) {
+        let (marca, sigue) = parte.split_once('>').unwrap_or(("", parte));
+        foto |= marca
+            .get(..3)
+            .is_some_and(|m| m.eq_ignore_ascii_case("img"));
+        texto |= !sigue.trim().is_empty();
+    }
+    match (foto, texto) {
+        (false, _) => Junto::Planilla,
+        (true, false) => Junto::Nada,
+        (true, true) => Junto::Texto,
     }
 }
 
@@ -773,7 +805,9 @@ impl App {
     /// Pegar archivos o una imagen. `false`: es texto, y lo pega el campo.
     pub fn pegar(&mut self, que: &ClipboardContent) -> bool {
         if !que.files().is_empty() {
-            self.adjuntar(que.files());
+            if self.avisar_si_no_entra() {
+                self.adjuntar(que.files());
+            }
             return true;
         }
         if !t3_actions::mentions::named(que.text()).is_empty() {
@@ -781,12 +815,43 @@ impl App {
             self.escribio();
             return true;
         }
-        // Una planilla copiada trae el texto y además su dibujo: vale el texto.
-        let Some(imagen) = que.image().filter(|_| que.text().trim().is_empty()) else {
+        let Some(imagen) = que.image() else {
             return false;
         };
-        self.adjuntar_hecho("image.png", imagen.png().to_vec());
-        true
+        let junto = al_lado_de_la_imagen(que);
+        if junto != Junto::Planilla && self.avisar_si_no_entra() {
+            self.adjuntar_hecho("image.png", imagen.png().to_vec());
+        }
+        junto == Junto::Nada
+    }
+
+    /// Pegar sin tener el cursor en ningún campo: va al mensaje, como en T3.
+    pub fn pegar_suelto(&mut self, que: &ClipboardContent, tx: &mut Tx) {
+        if que.is_empty() {
+            // Una foto copiada en el celular tarda en llegar.
+            self.escrito_mut().error = Some(
+                "There was nothing to paste. If you just copied it on another device, paste again \
+                 in a moment."
+                    .into(),
+            );
+            return;
+        }
+        let t = &mut self.escrito_mut().texto;
+        t.set_caret(t.text.len());
+        if !self.pegar(que) && !que.text().is_empty() {
+            self.escrito_mut().texto.insert(que.text());
+            self.escribio();
+        }
+        tx.focus(ESCRIBIR, false);
+    }
+
+    /// Si ahora se le puede agregar un archivo al mensaje. Si no, lo dice.
+    fn avisar_si_no_entra(&mut self) -> bool {
+        let si = self.puede_adjuntar();
+        if !si {
+            self.escrito_mut().error = Some("Files can't be attached here right now.".into());
+        }
+        si
     }
 
     /// Agrega un archivo que no está en el disco.

@@ -9,7 +9,9 @@ mod nota;
 mod senas;
 
 #[cfg(target_os = "macos")]
-pub use mac::{Camara, pantalla_de, pedir_permiso, permiso, puntero, rect_de, ventana_en};
+pub use mac::{
+    Camara, olvidar_permiso, pantalla_de, pedir_permiso, permiso, puntero, rect_de, ventana_en,
+};
 pub use nota::{Dicho, Nota, nombre};
 pub use senas::{Ubicada, senas_en, ubicar};
 

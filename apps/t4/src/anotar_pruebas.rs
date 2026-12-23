@@ -75,7 +75,9 @@ fn lo_anotado_queda_en_el_borrador_con_sus_fotos() {
     assert_eq!(nombres, ["mark-1.jpg", "mark-2.jpg"]);
     // Nada se manda solo.
     assert!(e.envios.is_empty() && e.error.is_some());
-    std::fs::remove_dir_all(casa).unwrap();
+    // El borrador se guarda en otro hilo, que puede estar escribiendo todavía.
+    drop(rt);
+    let _ = std::fs::remove_dir_all(casa);
 }
 
 /// `T4_CAPTURAS=carpeta`: la barra, el marco y los trazos.

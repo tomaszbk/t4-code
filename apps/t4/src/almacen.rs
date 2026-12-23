@@ -69,6 +69,8 @@ pub struct Interfaz {
     pub aparatos: crate::devices_juntos::Dichos,
     /// Se volvió atrás desde esa versión.
     pub version_omitida: Option<String>,
+    /// Ya se le hizo olvidar a macOS el permiso de la pantalla que tenía la firma anterior.
+    pub pantalla_repedida: bool,
 }
 
 #[derive(Clone)]

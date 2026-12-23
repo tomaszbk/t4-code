@@ -90,6 +90,7 @@ mod filtro;
 mod filtro_ver;
 mod formato;
 mod git;
+mod globos;
 /// La usa `apps/t4-android`.
 pub mod guardia;
 mod hilo;

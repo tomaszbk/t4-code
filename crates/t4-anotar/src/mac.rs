@@ -19,7 +19,7 @@ use objc2_core_graphics::{
     CGPreflightScreenCaptureAccess, CGRequestScreenCaptureAccess, CGWindowListCopyWindowInfo,
     CGWindowListOption, kCGColorSpaceSRGB,
 };
-use objc2_foundation::{NSArray, NSDictionary, NSError, NSNumber, NSString};
+use objc2_foundation::{NSArray, NSBundle, NSDictionary, NSError, NSNumber, NSString};
 use objc2_image_io::{CGImageDestination, kCGImageDestinationLossyCompressionQuality};
 use objc2_screen_capture_kit::{
     SCContentFilter, SCDisplay, SCScreenshotManager, SCShareableContent, SCStreamConfiguration,
@@ -42,6 +42,19 @@ pub fn permiso() -> bool {
 /// Muestra el cartel de macOS la primera vez. Lo que se conteste vale desde que la app se abre de nuevo.
 pub fn pedir_permiso() -> bool {
     CGRequestScreenCaptureAccess()
+}
+
+/// El permiso queda atado a la firma con la que se dio: con otra, macOS lo muestra encendido y no vale.
+/// Olvidarlo hace que vuelva a preguntar. Solo toca lo de esta app.
+pub fn olvidar_permiso() {
+    let Some(id) = NSBundle::mainBundle().bundleIdentifier() else {
+        return; // Sin empaquetar no hay nada anotado a su nombre.
+    };
+    let mut c = std::process::Command::new("/usr/bin/tccutil");
+    let hecho = c.args(["reset", "ScreenCapture", &id.to_string()]).output();
+    if let Err(e) = hecho {
+        eprintln!("t4: could not reset the screen permission: {e}");
+    }
 }
 
 fn de_cg(r: CGRect) -> Rect {
