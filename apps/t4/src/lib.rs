@@ -23,6 +23,14 @@ mod ajustes_servidor;
 mod ajustes_servidor_ver;
 mod ajustes_ver;
 mod almacen;
+#[cfg(target_os = "macos")]
+mod anotar;
+#[cfg(target_os = "macos")]
+mod anotar_obra;
+#[cfg(all(test, target_os = "macos"))]
+mod anotar_pruebas;
+#[cfg(target_os = "macos")]
+mod anotar_ver;
 mod app;
 mod archivos;
 mod avisos;
@@ -196,7 +204,12 @@ pub static INSTALAR: std::sync::OnceLock<fn(&std::path::Path)> = std::sync::Once
 pub fn preparar(spec: AppSpec<App>) -> rune::App<App> {
     let app = rune::App::new(spec);
     #[cfg(target_os = "macos")]
-    let app = app.gpu_backend(rune::GpuBackend::Metal);
+    let app = {
+        let mango = app.handle();
+        app.handle()
+            .update(move |s: &mut App, _| s.anotar.mango = Some(mango));
+        app.gpu_backend(rune::GpuBackend::Metal)
+    };
     // `-webkit-font-smoothing: antialiased`, que T3 pone en todo el texto.
     app.font_smoothing(rune::FontSmoothing::Off)
         .lazy_pua_fonts(&[include_bytes!("../fuentes/lapiz.ttf")])

@@ -791,15 +791,21 @@ impl App {
 
     /// Agrega un archivo que no está en el disco.
     pub fn adjuntar_hecho(&mut self, nombre: &str, bytes: Vec<u8>) {
-        let Some(key) = self.activo.clone().filter(|_| self.puede_adjuntar()) else {
-            return;
+        if let Some(key) = self.activo.clone().filter(|_| self.puede_adjuntar()) {
+            self.adjuntar_a(&key, vec![(nombre.to_owned(), bytes)]);
+        }
+    }
+
+    /// Lo mismo, en el borrador de ese hilo aunque no se esté viendo.
+    pub fn adjuntar_a(&mut self, key: &ThreadKey, hechos: Vec<(String, Vec<u8>)>) {
+        let max = self.maximo(key);
+        let carpeta = self.comp.carpeta.clone();
+        let uno = |(nombre, bytes): (String, Vec<u8>)| match &carpeta {
+            Some(c) => copiar(&FileHandle::from_bytes(&nombre, bytes), max, c),
+            None => Err(format!("'{nombre}' could not be saved.")),
         };
-        let nuevo = self.comp.carpeta.as_deref().map(|c| {
-            let f = FileHandle::from_bytes(nombre, bytes);
-            copiar(&f, self.maximo(&key), c)
-        });
-        let nuevo = nuevo.unwrap_or(Err(format!("'{nombre}' could not be saved.")));
-        self.comp.sumar(&key, vec![nuevo]);
+        let nuevos = hechos.into_iter().map(uno).collect();
+        self.comp.sumar(key, nuevos);
     }
 
     pub fn sacar_adjunto(&mut self, id: &str) {

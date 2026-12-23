@@ -152,16 +152,18 @@ impl Reunion {
     }
 }
 
-struct Mic {
+/// El micrófono abierto por un rato largo. Si se corta, se vuelve a abrir.
+#[derive(Default)]
+pub(crate) struct Mic {
     abierto: Option<AudioInputStream>,
     llega: Arc<Mutex<Vec<f32>>>,
-    visto: Instant,
+    visto: Option<Instant>,
 }
 
 impl Mic {
-    fn abrir(&mut self) -> Result<(), rune::AudioInputError> {
+    pub fn abrir(&mut self) -> Result<(), rune::AudioInputError> {
         self.abierto = None;
-        self.visto = Instant::now();
+        self.visto = Some(Instant::now());
         let llega = self.llega.clone();
         let config = AudioInputConfig::new(SAMPLE_RATE, 1).on_samples(move |m| {
             let mut l = llega.lock().unwrap_or_else(PoisonError::into_inner);
@@ -171,14 +173,14 @@ impl Mic {
         Ok(())
     }
 
-    fn leer(&mut self, sale: &mut Vec<f32>) {
+    pub fn leer(&mut self, sale: &mut Vec<f32>) {
         let mut l = self.llega.lock().unwrap_or_else(PoisonError::into_inner);
         let hay = !l.is_empty();
         sale.append(&mut l);
         drop(l);
         if hay {
-            self.visto = Instant::now();
-        } else if self.visto.elapsed() > CORTADO {
+            self.visto = Some(Instant::now());
+        } else if self.visto.is_some_and(|v| v.elapsed() > CORTADO) {
             let _ = self.abrir();
         }
     }
@@ -217,11 +219,7 @@ fn de_verdad() -> Result<Fuentes, Traba> {
         return Err(Traba::SinMicrofono);
     }
     let sistema = sistema();
-    let mut mic = Mic {
-        abierto: None,
-        llega: Arc::default(),
-        visto: Instant::now(),
-    };
+    let mut mic = Mic::default();
     // Sin micrófono se puede escuchar igual a los demás; se vuelve a probar mientras tanto.
     if let Err(e) = mic.abrir()
         && sistema.is_err()
@@ -290,26 +288,31 @@ fn escuchar(mut de: Fuentes, parar: &AtomicBool, sale: &Sender<Parte>, correo: &
 }
 
 /// Pasa a texto un pedazo, insistiendo. `None`: no hubo caso.
-fn transcribir(sesion: &Session, estado: &Status, p: &Parte, correo: &Correo) -> Option<String> {
-    let mut atrasado = false;
+pub(crate) fn transcribir(
+    sesion: &Session,
+    estado: &Status,
+    pcm: &[i16],
+    esperar: usize,
+    atrasado: &dyn Fn(bool),
+) -> Option<String> {
     let mut veces = 0;
     let texto = loop {
-        let tope = match voice::transcribe(sesion, estado, &p.pcm) {
+        let tope = match voice::transcribe(sesion, estado, pcm) {
             Ok(t) => break Some(t),
-            Err(Error::Http { .. }) => INSISTIR,
-            Err(_) => ESPERAR,
+            Err(Error::Http { .. }) => INSISTIR.min(esperar),
+            Err(_) => esperar,
         };
         veces += 1;
         if veces >= tope {
             break None;
         }
-        if !std::mem::replace(&mut atrasado, true) {
-            correo.mandar(Carta::Atrasado(true));
+        if veces == 1 {
+            atrasado(true);
         }
         std::thread::sleep(REINTENTO);
     };
-    if atrasado {
-        correo.mandar(Carta::Atrasado(false));
+    if veces > 0 {
+        atrasado(false);
     }
     texto
 }
@@ -335,7 +338,9 @@ fn anotar(sesion: &Session, servidor: Arc<str>, abrir: Abrir, parar: &AtomicBool
             // Se carga mientras llega lo primero.
             let _ = voice::prepare(sesion);
             for p in entra {
-                correo.mandar(match transcribir(sesion, &estado, &p, correo) {
+                let atrasado = |si| correo.mandar(Carta::Atrasado(si));
+                let texto = transcribir(sesion, &estado, &p.pcm, ESPERAR, &atrasado);
+                correo.mandar(match texto {
                     Some(texto) => Carta::Dicho(Dicho {
                         en: p.desde,
                         quien: p.quien,

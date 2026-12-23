@@ -553,20 +553,26 @@ impl App {
         let Some(key) = self.dictado.para.clone() else {
             return;
         };
-        let aca = self.activo.as_ref() == Some(&key);
-        let t = &mut self.comp.estado_mut(Some(&key)).texto;
-        let (a, b) = (t.anchor.min(t.focus), t.anchor.max(t.focus));
-        let texto = separado(&t.text[..a], dicho, &t.text[b..]);
-        t.insert(&texto);
         let mandar = self.dictado.mandar.take();
-        if !aca {
-            self.comp.guardar();
+        self.poner_en(&key, dicho);
+        if self.activo.as_ref() != Some(&key) {
             return;
         }
-        self.escribio();
         match mandar {
             Some(alterno) => self.accion_principal(alterno, true, tx),
             None => tx.focus(crate::compositor::ESCRIBIR, false),
+        }
+    }
+
+    /// Agrega un texto donde está el cursor del borrador de ese hilo.
+    pub fn poner_en(&mut self, key: &ThreadKey, dicho: &str) {
+        let t = &mut self.comp.estado_mut(Some(key)).texto;
+        let (a, b) = (t.anchor.min(t.focus), t.anchor.max(t.focus));
+        let texto = separado(&t.text[..a], dicho, &t.text[b..]);
+        t.insert(&texto);
+        match self.activo.as_ref() == Some(key) {
+            true => self.escribio(),
+            false => self.comp.guardar(),
         }
     }
 

@@ -485,6 +485,7 @@ fn caja(s: &App, traba: Option<&Traba>, t: &Tema) -> El {
             .child(adjuntos_ver::clip(s, t))
             .child(spacer())
             .child(controles(s, t))
+            .children(anotar(s, t))
             .children(dictado_ver::boton(s, t))
             .children((!angosta).then(|| el().w(8.0)))
             .child(boton_principal(s, traba, t))
@@ -723,4 +724,14 @@ pub fn menus(s: &App) -> Option<El> {
         Menu::Carpeta => nuevo_ver::menu_carpeta(s, t),
         Menu::Tabla => crate::tabla::menu(s, t),
     }
+}
+
+#[cfg(target_os = "macos")]
+fn anotar(s: &App, t: &Tema) -> Option<El> {
+    Some(crate::anotar_ver::en_el_compositor(s, t))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn anotar(_: &App, _: &Tema) -> Option<El> {
+    None
 }

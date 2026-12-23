@@ -113,6 +113,8 @@ pub struct App {
     pub hay_lista: Arc<AtomicBool>,
     pub dictado: crate::dictado::Dictado,
     pub reunion: crate::reunion::Reunion,
+    #[cfg(target_os = "macos")]
+    pub anotar: crate::anotar::Anotar,
     pub avisar: Option<Waker>,
     /// Por qué no se pudo leer la carpeta de datos.
     falla: Option<String>,
@@ -196,6 +198,8 @@ impl App {
             hay_lista: Arc::default(),
             dictado: Default::default(),
             reunion: Default::default(),
+            #[cfg(target_os = "macos")]
+            anotar: Default::default(),
             avisar: None,
             falla: None,
             guardar: None,
