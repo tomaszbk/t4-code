@@ -149,9 +149,11 @@ fn el_boton(s: &App, t: &Tema) -> Option<El> {
         .radius(16.0)
         .center()
         .fill(c.muted);
-    // Lo que va encima de la esquina del dibujo.
-    let marca = |lado: f32, x: f32, y: f32| {
-        el().size(lado, lado)
+    // Lo que va encima de la esquina del dibujo. Con clave: si no, una marca se estira hasta volverse
+    // la del paso que sigue, y se ve un cuadrado.
+    let marca = |clave: &'static str, lado: f32, x: f32, y: f32| {
+        el().key(clave)
+            .size(lado, lado)
             .radius(lado / 2.0)
             .fill(color)
             .pin(Some(x), Some(y), None, None)
@@ -164,19 +166,20 @@ fn el_boton(s: &App, t: &Tema) -> Option<El> {
                     .child(icon(&i::BAJAR, 16.0).color(color))
                     .child(
                         canvas_with(move |_, _| lleno(fondo(Shape::new())))
+                            .key("version-aro")
                             .size(32.0, 32.0)
                             .pin(Some(0.0), Some(0.0), None, None),
                     ),
             );
         }
         Paso::Lista(..) => b.child(icon(&i::RECARGAR, 16.0).color(color)).child(
-            marca(10.0, 18.0, 18.0)
+            marca("version-lista", 10.0, 18.0, 18.0)
                 .center()
                 .child(icon(&i::TILDE_GRUESA, 8.0).color(c.background)),
         ),
         _ => b
             .child(icon(&i::BAJAR, 16.0).color(color))
-            .child(marca(6.0, 20.0, 6.0)),
+            .child(marca("version-hay", 6.0, 20.0, 6.0)),
     };
     Some(
         b.cursor(Cursor::Pointer)

@@ -61,9 +61,10 @@ pub fn secciones(s: &App, pagina: Pagina, m: &Medidas, t: &Tema) -> Vec<El> {
         let dice = "Connect an environment to change its settings.";
         return vec![nota(dice, c.muted_foreground)];
     };
-    let cual = match s.servidores.len() {
-        1 => text(nombre.to_owned()).font(sm(400.0)).color(c.foreground),
-        _ => desplegable(
+    let mut todo = Vec::new();
+    // Con uno solo no hay nada que elegir.
+    if s.servidores.len() > 1 {
+        let cual = desplegable(
             SERVIDOR,
             "Environment",
             nombre,
@@ -71,16 +72,16 @@ pub fn secciones(s: &App, pagina: Pagina, m: &Medidas, t: &Tema) -> Vec<El> {
             ANCHO_AVISOS,
             s,
             t,
-        ),
-    };
-    let de_quien = fila(
-        "Applies to",
-        "Saved on that computer, so T3 Code uses the same settings.",
-        Some(cual),
-        m,
-        t,
-    );
-    let mut todo = vec![seccion("Environment", vec![de_quien], t)];
+        );
+        let de_quien = fila(
+            "Applies to",
+            "Saved on that computer, so T3 Code uses the same settings.",
+            Some(cual),
+            m,
+            t,
+        );
+        todo.push(seccion("Environment", vec![de_quien], t));
+    }
     if let Some(por) = &s.ajustes.servidor.falla {
         todo.push(col().w_full().child(nota(por, c.error_foreground)));
     }
