@@ -248,6 +248,9 @@ impl TimelineHost for App {
             .is_some_and(|a| a.cargar_vieja())
     }
     /// El texto va 4 puntos más adentro que el compositor.
+    fn render_tier(&self) -> Option<rune::RenderTier> {
+        self.render_tier.get()
+    }
     fn content_width(&self) -> f32 {
         self.columna().ancho - 8.0
     }
@@ -328,8 +331,11 @@ impl TimelineHost for App {
     fn link_pill(p: &Pal, url: &str) -> Option<rune::PillStyle> {
         archivos::ficha(p.dark, url)
     }
-    fn host_fence(p: &Pal, tabla: &str) -> Option<El> {
-        Some(crate::tabla::boton(p, tabla))
+    fn host_fence(p: &Pal, bloque: &str) -> Option<El> {
+        if let Some(json) = bloque.strip_prefix("html:") {
+            return crate::navegador::tarjeta_html(p, json);
+        }
+        Some(crate::tabla::boton(p, bloque))
     }
     fn reply_link_help(url: &str) -> Option<String> {
         archivos::de_enlace(url).map(|(a, _)| a.to_string())

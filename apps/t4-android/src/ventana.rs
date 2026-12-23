@@ -81,6 +81,9 @@ extern "C" fn Java_local_t4_Principal_conectar(
     }
     let _ = t4::ESCANEAR.set(|| pedir(c"escanear", ""));
     let _ = t4::INSTALAR.set(|apk: &Path| pedir(c"instalar", &apk.to_string_lossy()));
+    let _ = t4::ABRIR_HTML.set(|titulo: &str, url: &str| {
+        pedir(c"abrirHtml", &format!("{titulo}\n{url}"));
+    });
     if dibujo > 0 {
         android::set_small_icon(dibujo);
     }

@@ -152,6 +152,10 @@ pub struct App {
     baja: Cell<bool>,
     /// El ancho, igual.
     pub ancho: Cell<f32>,
+    /// Si dibuja por GPU o por CPU (clave en Android con respaldo por software).
+    pub render_tier: Cell<Option<rune::RenderTier>>,
+    /// Enlaces e hilos compartidos con los descargadores de fotos del chat.
+    pub medios: Arc<std::sync::Mutex<crate::medios::Medios>>,
     /// Para las pruebas, que no tienen lista: quién espera algo.
     #[cfg(test)]
     pub familia: Vec<Asking>,
@@ -233,6 +237,8 @@ impl App {
             baja: Cell::default(),
             // Un aviso puede abrir un hilo antes del primer cuadro.
             ancho: Cell::new(if crate::TECLAS { 1280.0 } else { 0.0 }),
+            render_tier: Cell::new(None),
+            medios: Default::default(),
             #[cfg(test)]
             familia: Vec::new(),
         }
@@ -447,6 +453,7 @@ impl App {
         self.comp.abrir(&key, self.enlaces.get(&key.environment));
         self.historial.anotar(&key);
         self.activo = Some(key);
+        self.refrescar_medios();
         // Vuelve a donde se había quedado, o al final si estaba al final.
         self.vista.ends.reopen(&id);
     }
@@ -544,6 +551,14 @@ impl App {
         }
     }
 
+    /// Pone al día los enlaces y carpetas visibles para el descargador de fotos del chat.
+    pub fn refrescar_medios(&self) {
+        self.medios
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .refrescar(&self.enlaces, self.activo.as_ref(), &self.hilos);
+    }
+
     pub fn pedir_mas(&mut self) {
         if let Some(l) = &self.lista {
             l.more_settled();
@@ -559,10 +574,9 @@ impl App {
     }
 
     pub fn plegar(&mut self, clave: &str, tx: &mut Tx) {
-        // Con cientos de hilos, estirarse de a poco tardaba segundos.
-        tx.instant();
         self.barra.cursor = Some(clave.to_owned());
         self.barra.plegar(clave);
+        tx.keep_on_screen(clave.to_owned());
         if let Some(fila) = self.barra.para_ver(clave) {
             tx.scroll_into_view(fila);
         }
@@ -822,6 +836,7 @@ impl App {
 
 pub fn setup(s: &mut App, avisar: Waker) {
     s.vista.setup(avisar.clone(), rune::is_headless());
+    crate::medios::conectar(s.medios.clone(), &mut s.vista.media);
     s.forzado = match arg("--theme").as_deref() {
         Some("dark") => Some(true),
         Some("light") => Some(false),
@@ -892,6 +907,9 @@ pub fn poll(s: &mut App, ahora: f64, tx: &mut Tx) -> bool {
             });
         }
     }
+    if llego {
+        s.refrescar_medios();
+    }
     cambio |= llego;
     cambio |= compositor::poll(s, tx);
     cambio |= nuevo::poll(s, tx);
@@ -932,7 +950,7 @@ pub fn poll(s: &mut App, ahora: f64, tx: &mut Tx) -> bool {
     cambio |= s.poll_actualizar();
     s.poll_salir(tx);
     if let Some(alto) = s.alto_ventana.take() {
-        cambio |= s.barra.poner_alto(alto / s.lupa.get(), s.angosta());
+        cambio |= s.barra.poner_alto(alto, s.angosta());
     }
     if let Some(cuando) = s.guardar {
         if ahora >= cuando {
@@ -1066,23 +1084,40 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 
 pub fn ver(s: &App, cx: &mut Cx<App>) -> El {
     session_view::scroller::set_device_scale(cx.env().scale);
+    s.render_tier.set(cx.render_tier());
     s.oscuro
         .set(s.tema_elegido().unwrap_or_else(|| cx.system_dark()));
     let t = s.tema();
     cx.help_look(crate::tema::globo(t));
-    let orillas = orillas(s, cx);
+    // `cx.window_width/height()` ya vienen divididos por `cx.zoom()`; `safe_area` y `keyboard_inset` no.
+    let [s_arriba, s_derecha, s_abajo, s_izquierda] = cx.safe_area();
+    let s_abajo = s_abajo.max(cx.keyboard_inset());
+    let lupa_antes = s.lupa.get();
+    let w_crudo = cx.window_width() * lupa_antes - s_izquierda - s_derecha;
+    let h_crudo = cx.window_height() * lupa_antes;
+    let angosta = w_crudo < ANGOSTA || h_crudo < BAJA;
+    let lupa = if angosta { LUPA } else { 1.0 };
+    s.lupa.set(lupa);
+    cx.zoom(lupa);
+    let orillas = [s_arriba, s_derecha, s_abajo, s_izquierda].map(|o| o / lupa);
     s.orillas.set(orillas);
     s.teclado.set(crate::TECLAS || cx.keyboard_inset() > 0.0);
     let [arriba, derecha, abajo, izquierda] = orillas;
-    s.baja.set(cx.window_height() < BAJA);
-    let alto = cx.window_height() - arriba - abajo;
+    let factor = lupa_antes / lupa;
+    let win_w = cx.window_width() * factor;
+    let win_h = cx.window_height() * factor;
+    s.baja.set(h_crudo < BAJA);
+    let alto = (win_h - arriba - abajo).max(0.0);
     s.alto_ventana.set(Some(alto));
     s.alto.set(alto);
     s.escala.set(cx.env().scale);
     s.term.superficie.a11y_active.set(cx.a11y_active());
-    s.ancho.set(cx.window_width() - izquierda - derecha);
-    s.lupa.set(if s.angosta() { LUPA } else { 1.0 });
-    cx.zoom(s.lupa.get());
+    s.ancho.set((win_w - izquierda - derecha).max(0.0));
+    if (s.barra.alto_esperado(angosta) - alto).abs() > 0.5
+        && let Some(avisar) = &s.avisar
+    {
+        avisar();
+    }
     crate::compositor_ver::medir(s, cx);
     let luces = cx.titlebar_inset();
     let mut l = row().key("ventana").w_full().h_full().fill(t.c.background);
@@ -1102,13 +1137,6 @@ pub fn ver(s: &App, cx: &mut Cx<App>) -> El {
     }
     l = l.children(panel);
     raiz(s, l, orillas, cx)
-}
-
-/// La cámara, la barra de gestos y el teclado de un celular. En la Mac no hay nada de eso.
-/// Vienen en puntos de la ventana, sin lo que la vista está agrandada.
-fn orillas(s: &App, cx: &Cx<App>) -> [f32; 4] {
-    let [arriba, derecha, abajo, izquierda] = cx.safe_area();
-    [arriba, derecha, abajo.max(cx.keyboard_inset()), izquierda].map(|o| o / s.lupa.get())
 }
 
 /// La ventana con lo que flota encima.

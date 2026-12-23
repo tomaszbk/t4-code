@@ -296,3 +296,57 @@ fn menu_de_hilo_en_celular_vuelve_del_submenu() {
     cuadros(&mut rt, 2);
     assert!(hay(&rt, "menu-hilo") && !hay(&rt, "menu-volver"));
 }
+
+/// Con pocos hilos arriba y las secciones cerradas, `Settled` toca el pie sin espacio negro
+/// vacío, y abrir `Working` se desliza en varios cuadros en vez de saltar de golpe.
+#[test]
+fn settled_toca_el_pie_sin_espacio_negro_y_desliza_al_abrir() {
+    let mut rt = de(390.0, 844.0);
+    // Dejamos solo 2 hilos arriba y cerramos Working, Snoozed y Settled, como en la foto del celular.
+    rt.update(|s, _| {
+        let mut lado = (*s.barra.lado).clone();
+        for estante in &mut lado.shelves {
+            if matches!(
+                estante.section,
+                t3_state::sidebar::Section::Pinned | t3_state::sidebar::Section::Active
+            ) {
+                estante.rows.truncate(1);
+            }
+        }
+        s.barra.plegadas = crate::barra::plegadas_de_fabrica().into_iter().collect();
+        s.barra.poner(Arc::new(lado));
+    });
+    cuadros(&mut rt, 6);
+    let [_, sy, _, sh] = lugar(&rt, "seccion:settled");
+    let [_, py, _, _] = lugar(&rt, "pie");
+    let hueco_abajo = (py - (sy + sh)).abs();
+    assert!(
+        hueco_abajo <= 1.0,
+        "Settled termina en {} y pie empieza en {py} (hueco {hueco_abajo})",
+        sy + sh
+    );
+    crate::devices_pruebas::guardar_foto(&mut rt, "movil-lista-cerrada");
+
+    // Al abrir Working, el desplazamiento ocurre en varios cuadros (fold_glide), no en 1.
+    let y_working_antes = lugar(&rt, "seccion:working")[1];
+    clic(&mut rt, "seccion:working");
+    let y_working_en_marcha = lugar(&rt, "seccion:working")[1];
+    cuadros(&mut rt, 25);
+    let y_working_despues = lugar(&rt, "seccion:working")[1];
+    assert!(
+        y_working_despues < y_working_antes - 40.0,
+        "Working subió de {y_working_antes} a {y_working_despues}"
+    );
+    assert!(
+        y_working_en_marcha > y_working_despues + 5.0,
+        "abrir Working fue instantáneo: antes={y_working_antes}, tras 1er cuadro={y_working_en_marcha}, final={y_working_despues}"
+    );
+    let [_, sy2, _, sh2] = lugar(&rt, "seccion:settled");
+    let [_, py2, _, _] = lugar(&rt, "pie");
+    assert!(
+        (py2 - (sy2 + sh2)).abs() <= 1.0,
+        "tras abrir Working, Settled={} vs pie={py2}",
+        sy2 + sh2
+    );
+    crate::devices_pruebas::guardar_foto(&mut rt, "movil-lista-abierta");
+}

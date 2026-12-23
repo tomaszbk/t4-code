@@ -71,6 +71,19 @@ class Principal : RuneActivity() {
     @Suppress("unused")
     fun instalar(apk: String) = Instalador.abrir(this, File(apk))
 
+    @Suppress("unused")
+    fun abrirHtml(datos: String) {
+        val corte = datos.indexOf('\n')
+        val titulo = if (corte >= 0) datos.substring(0, corte) else "HTML preview"
+        val url = if (corte >= 0) datos.substring(corte + 1) else datos
+        if (url.isBlank()) return
+        startActivity(
+            Intent(this, VisorHtml::class.java)
+                .putExtra(VisorHtml.TITULO, titulo)
+                .putExtra(VisorHtml.URL, url)
+        )
+    }
+
     companion object {
         var visible = false
             private set

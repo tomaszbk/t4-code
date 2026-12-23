@@ -348,6 +348,7 @@ fn la_foto_nombrada_en_un_mensaje_se_abre() {
     let mut suyas = opencode_kit::model::user_files("con-foto").to_vec();
     assert_eq!(suyas.len(), 2);
     for a in &mut suyas {
+        a.media = None;
         a.bytes = foto().into();
     }
     opencode_kit::model::set_user_files("con-foto", suyas);
@@ -368,6 +369,131 @@ fn la_foto_nombrada_en_un_mensaje_se_abre() {
         .as_ref()
         .expect("no se abrió");
     assert_eq!(abierta.id(), "user-attachments:con-foto:1");
+}
+
+/// Un `html_render` seguido de una respuesta de texto y trabajo previo queda visible fuera de
+/// "Worked for" incluso cuando "Worked for" está plegado.
+#[test]
+fn html_render_queda_visible_fuera_de_worked_for() {
+    let p = crate::pruebas::proyeccion(
+        "h-html",
+        json!([
+            {
+                "id": "u1", "messageId": "m1", "type": "user_message", "runId": "r1",
+                "status": "completed", "ordinal": 0, "inputIntent": "turn_start",
+                "text": "mostrame un grafico",
+                "createdAt": "2026-01-01T00:00:00Z", "updatedAt": "2026-01-01T00:00:00Z"
+            },
+            {
+                "id": "c1", "type": "command_execution", "runId": "r1",
+                "status": "completed", "ordinal": 1, "input": "echo ok", "exitCode": 0,
+                "createdAt": "2026-01-01T00:00:01Z", "updatedAt": "2026-01-01T00:00:02Z"
+            },
+            {
+                "id": "h1", "type": "dynamic_tool", "runId": "r1",
+                "status": "completed", "ordinal": 2,
+                "toolName": "mcp__t3-code__html_render",
+                "output": {
+                    "content": [{
+                        "type": "text",
+                        "text": "{\"htmlRender\":{\"attachmentId\":\"att-chart\",\"title\":\"Ventas Q4\",\"height\":320}}"
+                    }]
+                },
+                "createdAt": "2026-01-01T00:00:03Z", "updatedAt": "2026-01-01T00:00:04Z"
+            },
+            {
+                "id": "a1", "messageId": "m2", "type": "assistant_message", "runId": "r1",
+                "status": "completed", "ordinal": 3, "streaming": false,
+                "text": "Listo, ahí tenés el gráfico.",
+                "createdAt": "2026-01-01T00:00:05Z", "updatedAt": "2026-01-01T00:00:06Z"
+            }
+        ]),
+    );
+    let mut rt = abierta(p);
+    assert!(
+        hay(&rt, "html-render-att-chart"),
+        "la tarjeta de html_render quedó escondida dentro de Worked for"
+    );
+    crate::devices_pruebas::guardar_foto(&mut rt, "html-render-card");
+}
+
+/// Fotos por referencia (`media:`), imágenes Markdown y adjuntos de respuesta despiertan el
+/// redibujo automáticamente vía `session_view::poll` -> `media_store().poll()`.
+#[test]
+fn fotos_por_ref_y_markdown_se_descargan_y_decodifican() {
+    let png = foto();
+    let p = crate::pruebas::proyeccion(
+        "h-img",
+        json!([
+            {
+                "id": "u-img", "messageId": "m1", "type": "user_message", "runId": "r1",
+                "status": "completed", "ordinal": 0, "inputIntent": "turn_start",
+                "text": "mira esto",
+                "attachments": [{
+                    "type": "image", "id": "att-u1", "name": "foto.png",
+                    "mimeType": "image/png", "sizeBytes": 1234
+                }],
+                "createdAt": "2026-01-01T00:00:00Z", "updatedAt": "2026-01-01T00:00:00Z"
+            },
+            {
+                "id": "a-img", "messageId": "m2", "type": "assistant_message", "runId": "r1",
+                "status": "completed", "ordinal": 1, "streaming": false,
+                "text": "Acá tenés:\n\n![captura](/tmp/captura.png)",
+                "attachments": [{
+                    "type": "image", "id": "att-a1", "name": "salida.png",
+                    "mimeType": "image/png", "sizeBytes": 1234
+                }],
+                "createdAt": "2026-01-01T00:00:01Z", "updatedAt": "2026-01-01T00:00:02Z"
+            }
+        ]),
+    );
+    let mut rt = abierta(p);
+    let png_ref = png.clone();
+    let png_md = png.clone();
+    rt.update(|s, _| {
+        s.vista
+            .media
+            .set_fetch(std::sync::Arc::new(move |_| Ok(png_ref.clone())));
+        s.vista.media.markdown.set_fetch(
+            std::sync::Arc::new(move |_, _| Ok(png_md.clone())),
+            std::sync::Arc::new(|_| Err("no web".into())),
+        );
+    });
+    // Deja correr poll y decodificación hasta que ambas fotos estén listas.
+    let mut listas = false;
+    for _ in 0..80 {
+        cuadros(&mut rt, 1);
+        let u = opencode_kit::model::user_files("item-0");
+        let user_ok = !u.is_empty()
+            && rt
+                .state()
+                .media_store()
+                .image(&u[0])
+                .is_some_and(|img| img.is_ready() && img.error().is_none());
+        let md_ok = rt
+            .state()
+            .media_store()
+            .markdown
+            .image(None, "/tmp/captura.png")
+            .is_some_and(|img| img.is_ready() && img.error().is_none());
+        let att_ok = rt
+            .state()
+            .media_store()
+            .markdown
+            .image(None, "/__t3_att__/h-img/att-a1/salida.png")
+            .is_some_and(|img| img.is_ready() && img.error().is_none());
+        if user_ok && md_ok && att_ok {
+            listas = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(15));
+    }
+    assert!(
+        listas,
+        "no terminaron de decodificarse las imágenes de usuario, markdown y respuesta"
+    );
+    cuadros(&mut rt, 5);
+    crate::devices_pruebas::guardar_foto(&mut rt, "chat-fotos");
 }
 
 mod en_vivo {
@@ -492,12 +618,18 @@ mod en_vivo {
             t3_actions::RuntimeMode::FullAccess,
         );
         // Los bytes de cada foto del último mensaje propio, por el id con el que la guarda el chat.
-        let vista = || {
+        let vista = |rt: &Banco| {
             let p = directo.thread(&id).unwrap();
             let mut suyos = p.visible_turn_items.iter().rev().map(|v| &v.item);
             let mio = suyos.find(|i| i["type"] == "user_message")?;
             let fotos = opencode_kit::model::user_files(mio["id"].as_str()?);
-            Some(fotos.iter().map(|f| f.bytes.len()).collect::<Vec<_>>())
+            let store = rt.state().media_store();
+            Some(
+                fotos
+                    .iter()
+                    .map(|f| store.bytes(f).map_or(0, |b| b.len()))
+                    .collect::<Vec<_>>(),
+            )
         };
         let abrir = || {
             let mut rt = abrir_en(&casa());
@@ -534,7 +666,9 @@ mod en_vivo {
         cuadros(&mut rt, 3);
         crate::devices_pruebas::guardar_foto(&mut rt, "foto-saliendo");
         esperar(&mut rt, "la respuesta", |rt| dicho(rt).contains("La vi."));
-        esperar(&mut rt, "la foto", |_| vista() == Some(vec![foto().len()]));
+        esperar(&mut rt, "la foto", |rt| {
+            vista(rt) == Some(vec![foto().len()])
+        });
         // El servidor guarda dónde va en el texto, como las que manda T3.
         let p = directo.thread(&id).unwrap();
         let mio = p.messages.iter().rev().find(|m| m["role"] == "user");

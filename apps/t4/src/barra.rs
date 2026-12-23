@@ -192,6 +192,11 @@ impl Barra {
         cambio
     }
 
+    /// El alto de ventana al que corresponde el cálculo actual de `Hueco`.
+    pub fn alto_esperado(&self, angosta: bool) -> f32 {
+        self.alto + if angosta { FIJO_ANGOSTO } else { FIJO }
+    }
+
     pub fn rehacer(&mut self) {
         let solo = self.solo.as_ref().map(|s| dejar(&self.lado, s));
         let lado = solo.as_ref().unwrap_or(&self.lado);
@@ -818,15 +823,10 @@ fn dibujar_fila(s: &App, n: usize) -> El {
         extra,
     );
     memo(&clave, version, || {
-        let caja = |e: El| {
-            el().w_full()
-                .h(f.alto())
-                .px(8.0)
-                .transition(rune::Transition::opacity())
-                .child(e)
-        };
+        let deslizar = rune::Spring::new(0.20, 0.0);
+        let caja = |e: El| el().w_full().h(f.alto()).px(8.0).child(e);
         match f {
-            Fila::Hueco(h) => el().h(*h),
+            Fila::Hueco(h) => el().h(*h).fold_glide(deslizar).fold_feather(0.0),
             Fila::Ninguno => crate::filtro_ver::nada(s, t),
             Fila::Raya => el().h(13.0).px(18.0).py(6.0).child(
                 el().w_full()
@@ -940,6 +940,8 @@ fn dibujar_fila(s: &App, n: usize) -> El {
                             .child(chico(filas.len().to_string(), 400.0).color(c.secondary_label)),
                     }),
                 )
+                .fold_glide(deslizar)
+                .fold_feather(16.0)
             }
             Fila::Mas(n) => {
                 let mas = match n {
@@ -964,6 +966,8 @@ fn dibujar_fila(s: &App, n: usize) -> El {
                         .on_press(|s: &mut App, _: &mut Tx| s.pedir_mas())
                         .child(chico(mas, 500.0).color(c.sidebar_muted)),
                 )
+                .fold_glide(deslizar)
+                .fold_feather(16.0)
             }
             Fila::Tarjeta(r) | Fila::Fina(r) | Fila::EnGrupo(r, _) | Fila::Hallada(r) => {
                 let pinta = Pinta {
@@ -987,7 +991,12 @@ fn dibujar_fila(s: &App, n: usize) -> El {
                     .label(format!("{}, {}, {dice}", r.title, r.project))
                     .a11y_selected(activa)
                     .on_press(move |s: &mut App, tx: &mut Tx| s.tocar_fila(&key, tx));
-                caja(s.con_acciones(cuerpo, r))
+                let fila = caja(s.con_acciones(cuerpo, r));
+                if matches!(f, Fila::Hallada(_)) {
+                    fila
+                } else {
+                    fila.fold_glide(deslizar).fold_feather(16.0)
+                }
             }
         }
     })

@@ -490,3 +490,112 @@ fn que_dice_un_error_del_proveedor() {
         }
     }
 }
+
+#[test]
+fn html_render_acepta_sobres_mcp_execute_y_rechaza_errores() {
+    for (herramienta, salida, esperado) in [
+        (
+            "mcp__t3-code__html_render",
+            json!({"htmlRender": {"attachmentId": "a1", "title": "Grafico", "height": 300}}),
+            Some("a1"),
+        ),
+        (
+            "t3-code.html_render",
+            json!({"structuredContent": {"htmlRender": {"attachmentId": "a2", "title": "Tabla"}}}),
+            Some("a2"),
+        ),
+        (
+            "execute",
+            json!({"content": [{"type": "text", "text": "{\"htmlRender\":{\"attachmentId\":\"a3\",\"title\":\"CodeMode\"}}"}]}),
+            Some("a3"),
+        ),
+        (
+            "mcp__t3-code__html_render",
+            json!({"isError": true, "htmlRender": {"attachmentId": "a4", "title": "Fallo"}}),
+            None,
+        ),
+    ] {
+        let mut p = muestra();
+        let mut v = p.visible_turn_items[0].clone();
+        v.source_item_id = "h1".into();
+        v.item = Arc::new(json!({
+            "id": "h1",
+            "threadId": "t1",
+            "type": "dynamic_tool",
+            "status": "completed",
+            "toolName": herramienta,
+            "output": salida,
+            "updatedAt": "2026-01-01T00:00:00Z",
+        }));
+        p.visible_turn_items = vec![v];
+        let h = Hilo::nuevo(&p);
+        let texto = match &h.t.messages[0] {
+            Message::Assistant(a) => match a.parts.first() {
+                Some(Part::Text { text }) => Some(text.as_cow().into_owned()),
+                _ => None,
+            },
+            _ => None,
+        };
+        match esperado {
+            Some(id) => {
+                let t = texto.expect("debia emitir bloque t4-host");
+                assert!(t.starts_with("~~~~~~~~t4-host\nhtml:"), "{t}");
+                assert!(t.contains(&format!("\"id\":\"{id}\"")), "{t}");
+            }
+            None => assert!(texto.is_none(), "error no debe emitir tarjeta: {texto:?}"),
+        }
+    }
+}
+
+#[test]
+fn adjuntos_de_respuesta_e_imagenes_de_herramienta_se_mapean() {
+    let mut p = muestra();
+    let base = p.visible_turn_items[0].clone();
+    let mut v1 = base.clone();
+    v1.source_item_id = "a1".into();
+    v1.item = Arc::new(json!({
+        "id": "a1",
+        "threadId": "t1",
+        "type": "assistant_message",
+        "status": "completed",
+        "streaming": false,
+        "text": "Aca va",
+        "attachments": [{
+            "type": "image", "id": "img-1", "name": "foto", "mimeType": "image/jpeg", "sizeBytes": 100
+        }],
+        "updatedAt": "2026-01-01T00:00:00Z",
+    }));
+    let mut v2 = base;
+    v2.source_item_id = "d1".into();
+    v2.item = Arc::new(json!({
+        "id": "d1",
+        "threadId": "t1",
+        "type": "dynamic_tool",
+        "status": "completed",
+        "toolName": "preview_screenshot",
+        "output": {"content": [{"type": "image", "mimeType": "image/png"}]},
+        "updatedAt": "2026-01-01T00:00:01Z",
+    }));
+    p.visible_turn_items = vec![v1, v2];
+    let h = Hilo::nuevo(&p);
+    let Message::Assistant(a) = &h.t.messages[0] else {
+        panic!("esperaba respuesta");
+    };
+    let Some(Part::Text { text }) = a.parts.first() else {
+        panic!("esperaba texto");
+    };
+    assert!(
+        text.as_cow().contains("/__t3_att__/t1/img-1/foto.jpg"),
+        "{}",
+        text.as_cow()
+    );
+    let Message::Assistant(d) = &h.t.messages[1] else {
+        panic!("esperaba herramienta");
+    };
+    let Some(Part::Tool(t)) = d.parts.first() else {
+        panic!("esperaba Part::Tool");
+    };
+    let files = t.files();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].media.as_deref(), Some("t3-tool-img|t1|d1|0"));
+}

@@ -577,6 +577,7 @@ impl App {
         self.enlaces.insert(id.clone(), link.clone());
         self.nav.vigilar(id.clone(), link);
         self.servidores.push((id, s.nombre.clone()));
+        self.refrescar_medios();
         Ok(())
     }
 

@@ -9,13 +9,12 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, channel, s
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use opencode_kit::model::{Attachment, set_user_files};
 use rune::Waker;
 use serde_json::{Value, json};
 use t3_state::projection::VisibleItem;
 use t3_state::sidebar::ThreadKey;
 use t3_state::{Link, LinkState, Live, Options, Phase, Projection, Thread};
-use t3_transcript::{Adjunto, Hilo, NADA};
+use t3_transcript::{Hilo, NADA};
 
 use t3_state::cache::{load_thread, save_thread};
 
@@ -32,15 +31,11 @@ struct Novedad {
 enum Tarea {
     Vieja,
     Item(String),
-    /// Y cuántas veces ya falló.
-    Imagen(Adjunto, u8),
 }
 
 enum Respuesta {
     Vieja(bool),
     Item(String, bool),
-    Imagen(Adjunto, Arc<[u8]>),
-    SinImagen(Adjunto, u8),
 }
 
 #[derive(Default)]
@@ -198,8 +193,6 @@ impl Abierto {
                 // Lo que falló no se pide de nuevo solo: hay que reabrir el hilo.
                 Respuesta::Item(id, false) => _ = self.fallidos.insert(id),
                 Respuesta::Item(id, true) => _ = self.pedidos.get_mut().remove(&id),
-                Respuesta::Imagen(a, bytes) => self.poner_imagen(&a, bytes),
-                Respuesta::SinImagen(a, fallas) => self.reintentar_imagen(a, fallas),
             }
         }
         if let Some(n) = novedad {
@@ -231,11 +224,6 @@ impl Abierto {
         if let (Some(h), Some(mut p)) = (&mut self.hilo, n.proyeccion) {
             self.tapados = cortar(&mut p, self.tapa.as_deref());
             cambio |= h.sync(&p) != NADA;
-            for a in h.adjuntos_nuevos() {
-                if a.mime.starts_with("image/") {
-                    let _ = self.tareas.send(Tarea::Imagen(a, 0));
-                }
-            }
             // Donde trabaja el agente; si no se sabe, la carpeta propia del hilo.
             self.carpeta = p
                 .provider_sessions
@@ -318,36 +306,6 @@ impl Abierto {
         self.cargando_vieja = true;
         let _ = self.tareas.send(Tarea::Vieja);
         true
-    }
-
-    /// Se cortó la red o el servidor todavía no la tenía: se vuelve a pedir, cada vez más espaciado.
-    fn reintentar_imagen(&self, a: Adjunto, fallas: u8) {
-        if fallas >= 5 {
-            return;
-        }
-        let tareas = self.tareas.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_secs(1 << fallas));
-            let _ = tareas.send(Tarea::Imagen(a, fallas + 1));
-        });
-    }
-
-    fn poner_imagen(&mut self, a: &Adjunto, bytes: Arc<[u8]>) {
-        let mut archivos = opencode_kit::model::user_files(&a.mensaje).to_vec();
-        if let Some(f) = archivos.get_mut(a.lugar) {
-            f.bytes = bytes;
-        } else {
-            archivos.push(Attachment {
-                mime: a.mime.clone(),
-                name: a.nombre.clone(),
-                bytes,
-                ..Attachment::default()
-            });
-        }
-        set_user_files(&a.mensaje, archivos);
-        if let Some(h) = &mut self.hilo {
-            h.tocar(&a.mensaje);
-        }
     }
 }
 
@@ -501,25 +459,6 @@ fn atender(link: &Link, hilo: &str, buzon: &Buzon, cola: &Mutex<Receiver<Tarea>>
                     let _ = buzon.seguir.try_send(());
                 }
                 Respuesta::Item(id, hay)
-            }
-            Tarea::Imagen(a, fallas) => {
-                let mut recurso = json!({
-                    "_tag": "attachment",
-                    "attachmentId": a.id,
-                    "disposition": "inline",
-                });
-                if !a.nombre.trim().is_empty() {
-                    recurso["fileName"] = a.nombre.clone().into();
-                }
-                if !a.mime.trim().is_empty() {
-                    recurso["mimeType"] = a.mime.clone().into();
-                }
-                let r = pedir("assets.createUrl", &json!({ "resource": recurso }));
-                let bytes = r.and_then(|r| bajar(&link.session(), r["relativeUrl"].as_str()?));
-                match bytes {
-                    Some(b) => Respuesta::Imagen(a, b),
-                    None => Respuesta::SinImagen(a, fallas),
-                }
             }
         };
         buzon.tomar().respuestas.push(respuesta);

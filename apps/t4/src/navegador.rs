@@ -9,7 +9,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -263,11 +263,14 @@ pub struct Navegador {
     pub bajadas: PathBuf,
     pub sesiones: Sesiones,
     sobra: TextEdit,
+    html_tx: Sender<Result<(String, String), String>>,
+    html_rx: Receiver<Result<(String, String), String>>,
 }
 
 impl Navegador {
     pub fn nuevo() -> Self {
         let (tx, recibe) = channel();
+        let (html_tx, html_rx) = channel();
         Self {
             pestanas: Vec::new(),
             entornos: HashMap::new(),
@@ -292,6 +295,8 @@ impl Navegador {
             bajadas: std::env::home_dir().unwrap_or_default().join("Downloads"),
             sesiones: Sesiones::default(),
             sobra: TextEdit::new(""),
+            html_tx,
+            html_rx,
         }
     }
 
@@ -672,7 +677,7 @@ impl App {
     /// según la preferencia. Con una tecla apretada, siempre al del sistema.
     pub fn abrir_enlace(&mut self, url: &str, tx: &mut Tx) {
         if let Some(id) = url.strip_prefix("t3-html://") {
-            self.abrir_html_render(id, tx);
+            self.abrir_html_render(id, "HTML preview", tx);
             return;
         }
         if self.abrir_contexto(url, tx) {
@@ -694,44 +699,53 @@ impl App {
         self.abrir_en_el_panel(url, tx);
     }
 
-    /// Abre un `html_render` del hilo pidiendo su dirección firmada al servidor.
-    fn abrir_html_render(&mut self, attachment_id: &str, tx: &mut Tx) {
+    /// Pide la dirección firmada de un `html_render` en segundo plano (sin trabar la pantalla)
+    /// y la abre cuando vuelve el servidor.
+    pub fn abrir_html_render(&mut self, attachment_id: &str, titulo: &str, _tx: &mut Tx) {
         let Some(key) = self.activo.clone() else {
             return;
         };
         let Some(link) = self.enlaces.get(&key.environment).cloned() else {
             return;
         };
-        let base = link.session().base().to_owned();
-        let recurso = serde_json::json!({
-            "resource": {
-                "_tag": "attachment",
-                "attachmentId": attachment_id,
-                "mimeType": "text/html",
-                "disposition": "inline",
-            }
-        });
-        let resp: Option<serde_json::Value> = link
-            .client_within(Duration::from_secs(3))
-            .and_then(|c| c.call("assets.createUrl", &recurso).ok())
-            .and_then(|raw| serde_json::from_str(raw.get()).ok());
-        let Some(resp) = resp else {
-            self.acciones.cartel(
-                "Could not open HTML preview",
-                "The server did not answer.".into(),
-                self.reloj,
-            );
-            return;
-        };
-        let Some(rel) = resp["relativeUrl"]
-            .as_str()
-            .and_then(|s| s.strip_prefix('/'))
-            .filter(|s| !s.starts_with('/'))
-        else {
-            return;
-        };
-        let url = format!("{base}/{rel}");
-        self.abrir_en_el_panel(&url, tx);
+        let id = attachment_id.to_owned();
+        let titulo = titulo.to_owned();
+        let nombre_archivo = nombre_archivo_html(&titulo);
+        let fragmento = fragmento_tema_html(self.tema());
+        let tx = self.nav.html_tx.clone();
+        let avisar = self.avisar.clone();
+        let _ = std::thread::Builder::new()
+            .name("t4-html".into())
+            .spawn(move || {
+                let base = link.session().base().to_owned();
+                let recurso = serde_json::json!({
+                    "resource": {
+                        "_tag": "attachment",
+                        "attachmentId": id,
+                        "fileName": nombre_archivo,
+                        "mimeType": "text/html",
+                        "disposition": "inline",
+                    }
+                });
+                let resp: Option<serde_json::Value> = link
+                    .client_within(Duration::from_secs(5))
+                    .and_then(|c| c.call("assets.createUrl", &recurso).ok())
+                    .and_then(|raw| serde_json::from_str(raw.get()).ok());
+                let res = match resp.and_then(|r| {
+                    r["relativeUrl"]
+                        .as_str()
+                        .and_then(|s| s.strip_prefix('/'))
+                        .filter(|s| !s.starts_with('/'))
+                        .map(str::to_owned)
+                }) {
+                    Some(rel) => Ok((format!("{base}/{rel}{fragmento}"), titulo)),
+                    None => Err("The server did not answer.".into()),
+                };
+                let _ = tx.send(res);
+                if let Some(a) = avisar {
+                    a();
+                }
+            });
     }
 
     /// Una página, en el navegador de acá adentro si se prefiere; si no, en el del sistema.
@@ -1593,6 +1607,22 @@ impl App {
     pub fn poner_al_dia_navegador(&mut self, tx: &mut Tx) -> bool {
         let mut cambio = false;
         self.nav.escala = tx.scale();
+        while let Ok(res) = self.nav.html_rx.try_recv() {
+            cambio = true;
+            match res {
+                Ok((url, titulo)) => {
+                    if let Some(abrir) = crate::ABRIR_HTML.get() {
+                        abrir(&titulo, &url);
+                    } else {
+                        self.abrir_en_el_panel(&url, tx);
+                    }
+                }
+                Err(msg) => {
+                    self.acciones
+                        .cartel("Could not open HTML preview", msg, self.reloj);
+                }
+            }
+        }
         while let Ok(a) = self.nav.recibe.try_recv() {
             cambio = true;
             match a {
@@ -1851,6 +1881,137 @@ fn tamano(bytes: u64) -> String {
         1_000..1_000_000 => format!("{:.0} KB", bytes as f64 / 1e3),
         _ => format!("{:.1} MB", bytes as f64 / 1e6),
     }
+}
+
+/// Tarjeta inline para un `html_render`: nunca se pliega dentro de "Worked for", y tocarla
+/// pide su dirección firmada en segundo plano para abrirla.
+pub fn tarjeta_html(p: &session_view::palette::Pal, raw: &str) -> Option<rune::El> {
+    let v: serde_json::Value = serde_json::from_str(raw.trim()).ok()?;
+    let id = v["id"].as_str()?.trim().to_owned();
+    if id.is_empty() {
+        return None;
+    }
+    let titulo = v["title"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("HTML preview")
+        .to_owned();
+    let titulo_clic = titulo.clone();
+    let id_clic = id.clone();
+    let icono = rune::el()
+        .size(32.0, 32.0)
+        .radius(8.0)
+        .fill(p.hover)
+        .center()
+        .shrink_by(0.0)
+        .child(rune::icon(&i::MUNDO, 16.0).color(p.text));
+    let textos = rune::col()
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .gap(2.0)
+        .child(
+            rune::text(titulo.clone())
+                .font(crate::tema::sm(500.0))
+                .color(p.text)
+                .truncate(),
+        )
+        .child(
+            rune::text("HTML preview")
+                .font(crate::tema::xs(400.0))
+                .color(p.muted),
+        );
+    let abrir = rune::row()
+        .gap(4.0)
+        .center_y()
+        .shrink_by(0.0)
+        .child(
+            rune::text("Open")
+                .font(crate::tema::xs(500.0))
+                .color(p.muted),
+        )
+        .child(rune::icon(&i::AFUERA, 13.0).color(p.muted));
+    Some(
+        rune::row()
+            .key(format!("html-render-{id}"))
+            .role("button")
+            .label(format!("{titulo} — Open HTML preview"))
+            .focusable(true)
+            .w_full()
+            .px(12.0)
+            .py(10.0)
+            .gap(10.0)
+            .radius(10.0)
+            .fill(p.layer1)
+            .border(1.0, p.border)
+            .center_y()
+            .cursor(rune::Cursor::Pointer)
+            .hover_fill(p.hover)
+            .on_press(move |s: &mut App, tx: &mut Tx| {
+                s.abrir_html_render(&id_clic, &titulo_clic, tx);
+            })
+            .child(icono)
+            .child(textos)
+            .child(abrir),
+    )
+}
+
+fn nombre_archivo_html(titulo: &str) -> String {
+    let mut limpio = String::new();
+    let mut espacio = true;
+    for c in titulo.chars() {
+        let malo = matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+            || c.is_control()
+            || c.is_whitespace();
+        if malo {
+            if !espacio {
+                limpio.push(' ');
+                espacio = true;
+            }
+        } else {
+            limpio.push(c);
+            espacio = false;
+        }
+        if limpio.chars().count() >= 120 {
+            break;
+        }
+    }
+    let limpio = limpio.trim();
+    format!("{}.html", if limpio.is_empty() { "Page" } else { limpio })
+}
+
+fn hex_color(c: rune::Color) -> String {
+    let u = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    format!("#{:02x}{:02x}{:02x}", u(c.r), u(c.g), u(c.b))
+}
+
+fn fragmento_tema_html(t: &crate::tema::Tema) -> String {
+    let c = &t.c;
+    let payload = serde_json::json!({
+        "appearance": if t.oscuro { "dark" } else { "light" },
+        "variables": {
+            "--background": hex_color(c.background),
+            "--foreground": hex_color(c.foreground),
+            "--muted": hex_color(c.muted),
+            "--muted-foreground": hex_color(c.muted_foreground),
+            "--card": hex_color(c.card),
+            "--card-foreground": hex_color(c.foreground),
+            "--popover": hex_color(c.card),
+            "--popover-foreground": hex_color(c.foreground),
+            "--secondary": hex_color(c.muted),
+            "--secondary-foreground": hex_color(c.foreground),
+            "--border": hex_color(c.border),
+            "--input": hex_color(c.input),
+            "--ring": hex_color(c.primary),
+            "--primary": hex_color(c.primary),
+            "--primary-foreground": hex_color(c.background),
+            "--accent": hex_color(c.primary),
+        }
+    });
+    let encoded: String =
+        url::form_urlencoded::byte_serialize(payload.to_string().as_bytes()).collect();
+    format!("#t3-theme={encoded}")
 }
 
 #[cfg(test)]

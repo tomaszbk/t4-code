@@ -158,8 +158,9 @@ pub fn mapear(item: &TurnItem, cx: &Contexto) -> Mapeado {
                 paso.completed = OptTimestamp::NONE;
                 out.en_vivo = Some(EnVivo::Texto(fase));
             } else {
+                let texto = con_adjuntos_de_respuesta(b.thread_id, a.text, &a.attachments);
                 paso.parts = vec![Part::Text {
-                    text: ProseText::settled(a.text),
+                    text: ProseText::settled(&texto),
                 }]
                 .into();
                 if let Some(fase) = fase {
@@ -750,22 +751,21 @@ impl Mapeo<'_> {
         }
         set_user_created(self.id, self.cambio());
         if !u.attachments.is_empty() {
-            // Conserva los bytes que ya bajaron para que una actualización del hilo no borre la foto.
-            let previos = opencode_kit::model::user_files(self.id);
-            let archivos = u.attachments.iter().enumerate().map(|(i, a)| {
-                let bytes = previos
-                    .get(i)
-                    .filter(|p| !p.bytes.is_empty() && p.name == a.name)
-                    .map(|p| p.bytes.clone())
-                    .unwrap_or_default();
+            let archivos = u.attachments.iter().map(|a| {
+                let es_imagen = es_adjunto_imagen(a);
+                let mime = mime_de_adjunto(a, es_imagen);
+                let media = (es_imagen && !a.id.trim().is_empty())
+                    .then(|| ref_adjunto(self.item.base.thread_id, a.id.trim(), &mime, a.name));
                 Attachment {
-                    mime: a.mime_type.into(),
+                    mime,
                     name: a.name.into(),
-                    bytes,
+                    media,
                     ..Attachment::default()
                 }
             });
             set_user_files(self.id, archivos.collect());
+        } else if !opencode_kit::model::user_files(self.id).is_empty() {
+            set_user_files(self.id, Vec::new());
         }
         let texto = if u.text.is_empty() && u.text_omitted {
             "…"
@@ -911,17 +911,19 @@ impl Mapeo<'_> {
         self.texto(t.fin())
     }
 
-    /// Si una herramienta `html_render` devolvió un adjunto HTML, muestra un enlace para abrirlo.
+    /// Si una herramienta `html_render` devolvió un adjunto HTML, muestra una tarjeta propia fuera
+    /// de "Worked for" (como `htmlRenderFromToolItem` en T3 Code).
     fn html_render(&self, d: &t3::DynamicTool) -> Option<Message> {
-        if !d.tool_name?.ends_with("html_render") {
+        if self.item.base.status != Status::Completed {
+            return None;
+        }
+        if !es_html_render(d.tool_name?) {
             return None;
         }
         let salida = self.item.output()?;
-        let render = salida
-            .get("htmlRender")
-            .or_else(|| salida.pointer("/structuredContent/htmlRender"))?;
+        let render = extraer_html_render(salida)?;
         let id = render.get("attachmentId")?.as_str()?.trim();
-        if id.is_empty() {
+        if id.is_empty() || id.len() > 256 {
             return None;
         }
         let titulo = render
@@ -930,7 +932,14 @@ impl Mapeo<'_> {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or("HTML preview");
-        let texto = format!("[{titulo}](t3-html://{id})");
+        let titulo: String = titulo.chars().take(200).collect();
+        let alto = render.get("height").and_then(Value::as_f64);
+        let payload = json!({
+            "id": id,
+            "title": titulo,
+            "height": alto,
+        });
+        let texto = format!("~~~~~~~~t4-host\nhtml:{payload}\n~~~~~~~~\n");
         let paso = self.paso(vec![Part::Text {
             text: ProseText::settled(&texto),
         }]);
@@ -989,7 +998,246 @@ impl Mapeo<'_> {
                 .filter(|s| !s.is_empty())
                 .unwrap_or("Failed".into())
         });
-        self.herramienta(&nombre, entrada, json!({}), salida, error.as_deref())
+        let mut msg = self.herramienta(&nombre, entrada, json!({}), salida, error.as_deref());
+        let fotos = self
+            .item
+            .output()
+            .map(|o| imagenes_de_herramienta(self.item.base.thread_id, self.id, o))
+            .unwrap_or_default();
+        if !fotos.is_empty()
+            && let Message::Assistant(paso) = &mut msg
+        {
+            let mut partes = paso.parts.to_vec();
+            if let Some(Part::Tool(t)) = partes.first_mut() {
+                t.files = Some(fotos.into_boxed_slice());
+            }
+            paso.parts = partes.into();
+        }
+        msg
+    }
+}
+
+fn es_adjunto_imagen(a: &t3::Attachment) -> bool {
+    a.r#type.eq_ignore_ascii_case("image")
+        || a.mime_type
+            .trim()
+            .to_ascii_lowercase()
+            .starts_with("image/")
+}
+
+fn extension_de_mime(mime: &str) -> &'static str {
+    match mime.to_ascii_lowercase().as_str() {
+        "image/jpeg" | "image/jpg" => "jpg",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        "image/svg+xml" => "svg",
+        "image/bmp" => "bmp",
+        _ => "png",
+    }
+}
+
+fn mime_de_adjunto(a: &t3::Attachment, es_imagen: bool) -> String {
+    let m = a.mime_type.trim();
+    if !m.is_empty() {
+        return m.to_ascii_lowercase();
+    }
+    if !es_imagen {
+        return String::new();
+    }
+    match a
+        .name
+        .rsplit_once('.')
+        .map(|(_, e)| e.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("jpg" | "jpeg") => "image/jpeg".into(),
+        Some("gif") => "image/gif".into(),
+        Some("webp") => "image/webp".into(),
+        Some("svg") => "image/svg+xml".into(),
+        Some("bmp") => "image/bmp".into(),
+        _ => "image/png".into(),
+    }
+}
+
+fn ref_adjunto(hilo: &str, id: &str, mime: &str, nombre: &str) -> String {
+    format!("t3-att|{hilo}|{id}|{mime}|{nombre}")
+}
+
+fn nombre_imagen_seguro(nombre: &str, mime: &str) -> String {
+    let base: String = nombre
+        .trim()
+        .chars()
+        .map(|c| match c {
+            '/' | '\\' | '\n' | '\r' | '\t' | '?' | '#' | '[' | ']' | '(' | ')' => '_',
+            c if c.is_whitespace() => '_',
+            c => c,
+        })
+        .collect();
+    let base = if base.is_empty() {
+        "image".to_owned()
+    } else {
+        base
+    };
+    let ext = base.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
+    if matches!(
+        ext.as_deref(),
+        Some("png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "bmp" | "apng")
+    ) {
+        base
+    } else {
+        format!("{base}.{}", extension_de_mime(mime))
+    }
+}
+
+fn con_adjuntos_de_respuesta<'a>(
+    hilo: &str,
+    texto: &'a str,
+    adjuntos: &[t3::Attachment],
+) -> Cow<'a, str> {
+    let mut extras = Vec::new();
+    for a in adjuntos {
+        if !es_adjunto_imagen(a) || a.id.trim().is_empty() {
+            continue;
+        }
+        let mime = mime_de_adjunto(a, true);
+        let nombre = nombre_imagen_seguro(a.name, &mime);
+        let alt = a.name.trim().replace(['[', ']', '\n', '\r'], " ");
+        let alt = if alt.is_empty() { "image" } else { &alt };
+        extras.push(format!(
+            "![{alt}](/__t3_att__/{hilo}/{}/{nombre})",
+            a.id.trim()
+        ));
+    }
+    if extras.is_empty() {
+        return Cow::Borrowed(texto);
+    }
+    let mut out = String::from(texto);
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push_str("\n\n");
+    } else if !out.is_empty() {
+        out.push('\n');
+    }
+    out.push_str(&extras.join("\n\n"));
+    Cow::Owned(out)
+}
+
+fn imagenes_de_herramienta(hilo: &str, item_id: &str, salida: &Value) -> Vec<Attachment> {
+    let bloques: &[Value] = match salida {
+        Value::Array(l) => l.as_slice(),
+        Value::Object(o) => match o.get("content").and_then(Value::as_array) {
+            Some(l) => l.as_slice(),
+            None => std::slice::from_ref(salida),
+        },
+        _ => return Vec::new(),
+    };
+    let mut out = Vec::new();
+    let mut idx = 0usize;
+    for b in bloques {
+        let Some(o) = b.as_object() else { continue };
+        let tipo = o.get("type").and_then(Value::as_str).unwrap_or_default();
+        if !tipo.eq_ignore_ascii_case("image") {
+            continue;
+        }
+        let mime = o
+            .get("mimeType")
+            .or_else(|| o.get("mime_type"))
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| s.starts_with("image/"))
+            .unwrap_or_else(|| "image/png".into());
+        let ext = extension_de_mime(&mime);
+        out.push(Attachment {
+            mime,
+            name: format!("image-{idx}.{ext}"),
+            media: Some(format!("t3-tool-img|{hilo}|{item_id}|{idx}")),
+            ..Attachment::default()
+        });
+        idx += 1;
+    }
+    out
+}
+
+fn es_html_render(nombre: &str) -> bool {
+    let n = nombre.trim().to_ascii_lowercase();
+    if n == "execute" {
+        return true;
+    }
+    let limpio = n
+        .trim_end_matches(" completed")
+        .trim_end_matches(" complete")
+        .trim_end_matches(" running")
+        .trim_end_matches(" failed")
+        .trim();
+    limpio == "html_render"
+        || limpio.ends_with("__html_render")
+        || limpio.ends_with(".html_render")
+        || limpio.ends_with("::html_render")
+        || limpio.ends_with("/html_render")
+        || limpio.ends_with("_html_render")
+}
+
+/// Desenvuelve la salida de una herramienta (incluidos sobres MCP, cadenas JSON y salida de
+/// terminal), exactamente como `readResult` en `packages/shared/src/toolOutput.ts`.
+fn extraer_html_render(v: &Value) -> Option<Value> {
+    let (data, failed) = leer_sobre(v, 0);
+    if failed {
+        return None;
+    }
+    data?.get("htmlRender").cloned()
+}
+
+fn leer_sobre(v: &Value, depth: u8) -> (Option<Value>, bool) {
+    if depth > 4 {
+        return (None, false);
+    }
+    match v {
+        Value::String(s) => {
+            let t = s.trim_start();
+            if !t.starts_with(['{', '[', '"']) {
+                return (None, false);
+            }
+            match serde_json::from_str::<Value>(t) {
+                Ok(parsed) => leer_sobre(&parsed, depth + 1),
+                Err(_) => (None, false),
+            }
+        }
+        Value::Array(arr) => {
+            let mut data = None;
+            let mut failed = false;
+            for block in arr.iter().take(32) {
+                let text = block.get("text").map(|t| t.get("text").unwrap_or(t));
+                if let Some(t) = text {
+                    let (d, f) = leer_sobre(t, depth + 1);
+                    if data.is_none() {
+                        data = d;
+                    }
+                    failed |= f;
+                }
+            }
+            (data, failed)
+        }
+        Value::Object(o) => {
+            let failed = o.get("isError").and_then(Value::as_bool) == Some(true)
+                || o.get("is_error").and_then(Value::as_bool) == Some(true)
+                || o.get("_tag").and_then(Value::as_str) == Some("OrchestratorMcpFailure")
+                || o.get("error").is_some_and(|e| !e.is_null());
+            if let Some(sc) = o.get("structuredContent") {
+                let (d, f) = leer_sobre(sc, depth + 1);
+                return (d, failed || f);
+            }
+            if let Some(c) = o.get("content") {
+                let (d, f) = leer_sobre(c, depth + 1);
+                return (d, failed || f);
+            }
+            if let Some(out) = o.get("output").and_then(Value::as_str)
+                && let Some((_, tail)) = out.split_once("\nCommand output:\n")
+            {
+                let (d, f) = leer_sobre(&Value::String(tail.to_owned()), depth + 1);
+                return (d, failed || f);
+            }
+            (Some(v.clone()), failed)
+        }
+        _ => (None, false),
     }
 }
 
