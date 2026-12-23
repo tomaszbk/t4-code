@@ -8,7 +8,7 @@ use std::time::Duration;
 const BASE: u64 = 1_000;
 /// T3 Code espera hasta 5 minutos. Acá la PC puede volver mientras se mira la pantalla.
 const MAX: u64 = 30_000;
-const FIRST_LOSS: f64 = 250.0;
+const FIRST_LOSS: f64 = 80.0;
 /// Una conexión que duró esto se considera sana, y la próxima caída empieza de cero.
 const STABLE: Duration = Duration::from_secs(30);
 
@@ -65,7 +65,7 @@ mod tests {
     fn crece_y_se_reinicia() {
         let short = Duration::from_secs(1);
         let mut b = Backoff::default();
-        assert_eq!(ms(b.lost(short, 0.0)), 125);
+        assert_eq!(ms(b.lost(short, 0.0)), 40);
         assert_eq!(ms(b.failed(0.0)), 2_000);
         assert_eq!(ms(b.failed(1.0)), 8_000);
         // Volvió a abrir y se cayó enseguida: no se reinicia.
@@ -73,7 +73,7 @@ mod tests {
         for _ in 0..40 {
             assert!(ms(b.failed(1.0)) <= 30_000);
         }
-        assert_eq!(ms(b.lost(Duration::from_secs(31), 1.0)), 250);
+        assert_eq!(ms(b.lost(Duration::from_secs(31), 1.0)), 80);
         let mut cold = Backoff::default();
         assert_eq!(ms(cold.failed(0.0)), 1_000);
     }

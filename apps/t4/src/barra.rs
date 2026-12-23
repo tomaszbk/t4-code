@@ -972,13 +972,12 @@ fn dibujar_fila(s: &App, n: usize) -> El {
                 };
                 let key = r.key.clone();
                 let dice = estado(r, ahora, t).map_or_else(|| hora(r, ahora), |e| e.2);
-                caja(
-                    s.con_acciones(cuerpo, r)
-                        .role("option")
-                        .label(format!("{}, {}, {dice}", r.title, r.project))
-                        .a11y_selected(activa)
-                        .on_press(move |s: &mut App, tx: &mut Tx| s.tocar_fila(&key, tx)),
-                )
+                let cuerpo = cuerpo
+                    .role("option")
+                    .label(format!("{}, {}, {dice}", r.title, r.project))
+                    .a11y_selected(activa)
+                    .on_press(move |s: &mut App, tx: &mut Tx| s.tocar_fila(&key, tx));
+                caja(s.con_acciones(cuerpo, r))
             }
         }
     })

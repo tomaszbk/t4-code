@@ -41,6 +41,7 @@ class Principal : RuneActivity() {
         visible = true
         reloj.removeCallbacks(descanso)
         stopService(Intent(this, Espera::class.java))
+        hayRed()
         getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(red)
     }
 

@@ -203,7 +203,8 @@ impl Link {
         let rested = std::mem::take(&mut inner.resting);
         match &inner.client {
             Some(client) if !rested => client.check(),
-            _ => inner.retry = true,
+            _ if !matches!(inner.state, LinkState::Connecting) => inner.retry = true,
+            _ => {}
         }
         drop(inner);
         self.0.changed.notify_all();

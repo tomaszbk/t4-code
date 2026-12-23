@@ -840,7 +840,7 @@ pub fn ver(s: &App, luces: f32) -> El {
         _ => esperando(ancho, t),
     };
     let abajo = match (&a.hilo, cortado, &a.error) {
-        (Some(_), Some(_), _) => Some(aviso(
+        (Some(_), Some(_), _) if s.no_llega(&a.key.environment) => Some(aviso(
             &i::SIN_CONEXION,
             "Not connected. Showing the last saved copy.".into(),
             t,

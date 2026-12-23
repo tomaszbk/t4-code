@@ -731,6 +731,8 @@ pub struct Acciones {
     pub menu: Option<Menu>,
     pub medida: Option<AMedida>,
     pub nombre: Option<Nombre>,
+    /// La fila deslizada a la izquierda en el celular: qué hilo y cuántos píxeles se corrió.
+    pub deslizado: Option<(ThreadKey, f32)>,
     /// La fila bajo el puntero.
     pub encima: Option<ThreadKey>,
     pub carteles: Vec<Cartel>,
@@ -758,7 +760,7 @@ pub struct Acciones {
 
 /// Con qué decidir si una fila cambió: lo que este archivo le agrega.
 #[derive(Hash)]
-pub struct Version(bool, bool, u64, Option<String>);
+pub struct Version(bool, bool, u64, Option<String>, u16);
 
 impl Acciones {
     /// El nombre que se escribe en la fila.
@@ -793,12 +795,29 @@ impl Acciones {
             self.dibujos.set(self.dibujos.get() + 1);
             self.dibujos.get()
         });
+        let deslizado = self
+            .deslizado
+            .as_ref()
+            .filter(|(k, _)| k == key)
+            .map_or(0, |(_, x)| (*x * 2.0).round() as u16);
         Version(
             self.encima.as_ref() == Some(key),
             self.con_menu_de_boton(key),
             escribe,
             self.titulo_puesto(key).map(str::to_owned),
+            deslizado,
         )
+    }
+
+    pub fn deslizado_de(&self, key: &ThreadKey) -> f32 {
+        self.deslizado
+            .as_ref()
+            .filter(|(k, _)| k == key)
+            .map_or(0.0, |(_, x)| *x)
+    }
+
+    pub fn cerrar_deslizado(&mut self) {
+        self.deslizado = None;
     }
 
     /// El puntero entró en la fila de ese hilo, o salió.
@@ -981,6 +1000,7 @@ impl App {
 
     /// El menú del botón de posponer.
     pub fn abrir_menu_de_pausa(&mut self, key: &ThreadKey, tx: &mut Tx) {
+        self.acciones.cerrar_deslizado();
         let Some(r) = self.barra.fila_de(key).cloned() else {
             return;
         };
@@ -995,6 +1015,40 @@ impl App {
             ..Menu::nuevo(key, renglones, Quien::default())
         });
         tx.request_poll();
+    }
+
+    /// Vuelve del submenú al menú principal en pantallas angostas.
+    pub fn volver_del_submenu(&mut self) {
+        if let Some(m) = &mut self.acciones.menu {
+            m.costado = None;
+        }
+    }
+
+    /// Mueve una fila deslizada a la izquierda en el celular.
+    pub fn deslizar_fila(&mut self, key: &ThreadKey, dx: f32, max_ancho: f32) {
+        let x = dx.clamp(0.0, max_ancho + 36.0);
+        self.acciones.deslizado = (x > 0.5).then(|| (key.clone(), x));
+    }
+
+    /// Al soltar el dedo tras deslizar: si pasó de largo cierra/reabre el hilo; si pasó la mitad
+    /// deja visibles los botones; si no, vuelve a su lugar.
+    pub fn soltar_deslizado(
+        &mut self,
+        key: &ThreadKey,
+        max_ancho: f32,
+        accion_total: Option<Accion>,
+    ) {
+        let x = self.acciones.deslizado_de(key);
+        if x >= max_ancho + 28.0
+            && let Some(accion) = accion_total
+        {
+            self.acciones.cerrar_deslizado();
+            self.pedir_con(key, accion);
+        } else if x >= max_ancho * 0.45 {
+            self.acciones.deslizado = Some((key.clone(), max_ancho));
+        } else {
+            self.acciones.cerrar_deslizado();
+        }
     }
 
     /// Un clic afuera del menú. Si el menú salió del título recién, son dos clics sobre él.
@@ -1190,6 +1244,10 @@ impl App {
 
     /// Un clic abre el hilo; dos, sobre su fila, le cambian el nombre.
     pub fn tocar_fila(&mut self, key: &ThreadKey, tx: &mut Tx) {
+        if self.acciones.deslizado.is_some() {
+            self.acciones.cerrar_deslizado();
+            return;
+        }
         let hallada = !self.barra.buscar.text.trim().is_empty();
         if tx.press_clicks() == 2 && self.activo.as_ref() == Some(key) && !hallada {
             self.renombrar(key, tx);

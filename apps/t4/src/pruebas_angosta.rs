@@ -207,3 +207,86 @@ fn tocar_un_aviso_abre_el_hilo_aunque_sea_el_ultimo() {
     cuadros(&mut rt, 4);
     assert!(hay(&rt, "compositor"));
 }
+
+/// En el celular, deslizar una fila a la izquierda muestra Snooze y Settle, y pasar de largo cierra.
+#[test]
+fn deslizar_en_celular_muestra_pausa_y_cerrar() {
+    let mut rt = de(390.0, 844.0);
+    rt.state_mut().acciones.a_mano = true;
+    let key = rt
+        .state()
+        .barra
+        .filas
+        .iter()
+        .find_map(|f| f.hilo().filter(|r| r.can.snooze).map(|r| r.key.clone()))
+        .unwrap();
+    let clave = crate::barra::clave(&key);
+    let pausa = format!("deslizar-pausa-{clave}");
+    let cerrar = format!("deslizar-cerrar-{clave}");
+    assert!(!hay(&rt, &pausa) && !hay(&rt, &cerrar));
+
+    rt.update(|s, _| {
+        s.deslizar_fila(&key, 90.0, 116.0);
+        s.soltar_deslizado(&key, 116.0, Some(crate::barra_acciones::Accion::Cerrar));
+    });
+    cuadros(&mut rt, 3);
+    assert!(hay(&rt, &pausa) && hay(&rt, &cerrar));
+
+    // Tocar el botón de pausa abre el menú de tiempos y cierra el deslizamiento.
+    clic(&mut rt, &pausa);
+    cuadros(&mut rt, 3);
+    assert!(hay(&rt, "menu-hilo"));
+    assert!(rt.state().acciones.deslizado.is_none());
+    tecla(&mut rt, Key::Escape);
+    cuadros(&mut rt, 2);
+
+    // Deslizar de largo dispara Settle directo.
+    rt.update(|s, _| {
+        s.deslizar_fila(&key, 150.0, 116.0);
+        s.soltar_deslizado(&key, 116.0, Some(crate::barra_acciones::Accion::Cerrar));
+    });
+    cuadros(&mut rt, 2);
+    assert!(rt.state().acciones.deslizado.is_none());
+    assert_eq!(
+        rt.state().acciones.pedidas(),
+        vec![crate::barra_acciones::Accion::Cerrar]
+    );
+}
+
+/// En el celular, el menú de hilo entra al submenú en el mismo cartel con un botón para volver.
+#[test]
+fn menu_de_hilo_en_celular_vuelve_del_submenu() {
+    let mut rt = de(390.0, 844.0);
+    let key = rt
+        .state()
+        .barra
+        .filas
+        .iter()
+        .find_map(|f| f.hilo().filter(|r| r.can.snooze).map(|r| r.key.clone()))
+        .unwrap();
+    rt.update(|s, tx| s.abrir_menu_de_hilo(&key, Some([120.0, 160.0]), tx));
+    cuadros(&mut rt, 3);
+    assert!(hay(&rt, "menu-hilo") && !hay(&rt, "menu-volver"));
+
+    // Entrar a Snooze reemplaza el contenido del mismo menú y agrega "menu-volver".
+    let idx = rt
+        .state()
+        .acciones
+        .menu
+        .as_ref()
+        .unwrap()
+        .renglones
+        .iter()
+        .position(|r| r.dice == "Snooze")
+        .unwrap();
+    clic(
+        &mut rt,
+        &crate::barra_acciones_ver::clave_renglon(idx, false),
+    );
+    cuadros(&mut rt, 3);
+    assert!(hay(&rt, "menu-volver") && !hay(&rt, "menu-tiempos"));
+
+    clic(&mut rt, "menu-volver");
+    cuadros(&mut rt, 2);
+    assert!(hay(&rt, "menu-hilo") && !hay(&rt, "menu-volver"));
+}

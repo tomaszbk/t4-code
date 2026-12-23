@@ -25,7 +25,7 @@ const OPEN_TIMEOUT: Duration = Duration::from_secs(15);
 const PING_AFTER: Duration = Duration::from_secs(5);
 const SILENCE_LIMIT: Duration = Duration::from_secs(15);
 /// Lo mismo, cuando hay motivos para dudar de la conexión.
-const CHECK_LIMIT: Duration = Duration::from_secs(2);
+const CHECK_LIMIT: Duration = Duration::from_millis(450);
 const PING: &str = r#"{"_tag":"Ping"}"#;
 
 enum Sink {

@@ -7,8 +7,8 @@
 
 use jiff::civil::Date;
 use rune::{
-    Align, Color, Cursor, El, Icon, PointerPress, Shadow, Side, Tx, col, el, icon, row, spacer,
-    text, text_input,
+    Align, Color, Cursor, Drag, El, Icon, Phase, PointerPress, Shadow, Side, Tx, col, el, icon,
+    row, spacer, text, text_input,
 };
 use t3_actions::snooze::Unit;
 use t3_state::sidebar::{Row, Section, ThreadKey};
@@ -216,18 +216,159 @@ impl<'a> Extra<'a> {
     }
 }
 
+/// Ancho de cada botón al deslizar una fila en el celular (`ACTION_ITEM_WIDTH` de T3).
+const ANCHO_DESLIZAR: f32 = 58.0;
+
 impl App {
-    /// La fila con su menú, y atenta a si el puntero está encima.
+    /// La fila con su menú, atenta a si el puntero está encima, y en el celular deslizable a la
+    /// izquierda para posponer o cerrar.
     pub fn con_acciones(&self, fila: El, r: &Row) -> El {
         let (menu, encima) = (r.key.clone(), r.key.clone());
-        fila.on_secondary_press(move |s: &mut App, p: PointerPress, tx: &mut Tx| {
-            s.abrir_menu_de_hilo(&menu, Some([p.x, p.y]), tx)
-        })
-        .on_hover_change(move |s: &mut App, dentro, tx: &mut Tx| {
-            s.acciones.pasar_por(&encima, dentro);
-            s.apuntar_hilo(&encima, dentro, tx);
-        })
+        let fila = fila
+            .on_secondary_press(move |s: &mut App, p: PointerPress, tx: &mut Tx| {
+                s.acciones.cerrar_deslizado();
+                s.abrir_menu_de_hilo(&menu, Some([p.x, p.y]), tx)
+            })
+            .on_hover_change(move |s: &mut App, dentro, tx: &mut Tx| {
+                s.acciones.pasar_por(&encima, dentro);
+                s.apuntar_hilo(&encima, dentro, tx);
+            });
+        if !self.angosta()
+            || self.comp.solo_mira(&r.key.environment)
+            || !self.barra.buscar.text.trim().is_empty()
+        {
+            return fila;
+        }
+        envolver_deslizado(self, fila, r, self.tema())
     }
+}
+
+/// Envuelve una fila de la barra en pantallas angostas para que al deslizar a la izquierda muestre
+/// Snooze y Settle (o Un-settle), como `ThreadSwipeable` en T3 móvil.
+fn envolver_deslizado(s: &App, cuerpo: El, r: &Row, t: &Tema) -> El {
+    let c = &t.c;
+    let pausa = r.can.snooze || r.section == Section::Snoozed;
+    let max_ancho = if pausa {
+        ANCHO_DESLIZAR * 2.0
+    } else {
+        ANCHO_DESLIZAR
+    };
+    let (accion_cerrar, dice_cerrar, dibujo_cerrar) = match r.section {
+        Section::Settled => (Accion::Reabrir, "Un-settle", &i::DESHACER),
+        _ => (Accion::Cerrar, "Settle", &i::TILDE),
+    };
+    let corrido = s.acciones.deslizado_de(&r.key);
+    let key_drag = r.key.clone();
+    let accion_total = accion_cerrar.clone();
+    let cuerpo = el()
+        .pin(Some(-corrido), Some(0.0), Some(corrido), Some(0.0))
+        .fill(t.barra)
+        .touch_drag_axis(true)
+        .on_drag(
+            move |s: &mut App, d: &mut Drag, tx: &mut Tx| match d.phase {
+                Phase::Down => {
+                    let propio = s.acciones.deslizado_de(&key_drag);
+                    if propio == 0.0 {
+                        s.acciones.cerrar_deslizado();
+                    }
+                    d.data = propio;
+                }
+                Phase::Move => {
+                    tx.instant();
+                    s.deslizar_fila(&key_drag, d.data - d.dx, max_ancho);
+                }
+                Phase::Up => {
+                    s.soltar_deslizado(&key_drag, max_ancho, Some(accion_total.clone()));
+                }
+            },
+        )
+        .child(cuerpo);
+    let mut botones = Vec::new();
+    if corrido > 0.5 {
+        if pausa {
+            let key_pausa = r.key.clone();
+            let (dice_pausa, dibujo_pausa, despierta) = match r.section {
+                Section::Snoozed => ("Wake", &i::SIN_PAUSA, true),
+                _ => ("Snooze", &i::HORA, false),
+            };
+            botones.push(
+                boton_deslizado(
+                    format!("deslizar-pausa-{}", barra::clave(&r.key)),
+                    dice_pausa,
+                    dibujo_pausa,
+                    c.accent,
+                    c.foreground,
+                    t,
+                )
+                .on_press(move |s: &mut App, tx: &mut Tx| {
+                    s.acciones.cerrar_deslizado();
+                    if despierta {
+                        s.pedir_con(&key_pausa, Accion::Despertar);
+                    } else {
+                        s.abrir_menu_de_pausa(&key_pausa, tx);
+                    }
+                }),
+            );
+        }
+        let key_cerrar = r.key.clone();
+        botones.push(
+            boton_deslizado(
+                format!("deslizar-cerrar-{}", barra::clave(&r.key)),
+                dice_cerrar,
+                dibujo_cerrar,
+                c.primary,
+                Color::WHITE,
+                t,
+            )
+            .on_press(move |s: &mut App, _: &mut Tx| {
+                s.acciones.cerrar_deslizado();
+                s.pedir_con(&key_cerrar, accion_cerrar.clone());
+            }),
+        );
+    }
+    let atras = (!botones.is_empty()).then(|| {
+        row()
+            .pin(None, Some(0.0), Some(0.0), Some(0.0))
+            .h_full()
+            .center_y()
+            .children(botones)
+    });
+    el().w_full()
+        .h_full()
+        .clip_x()
+        .children(atras)
+        .child(cuerpo)
+}
+
+fn boton_deslizado(
+    clave: String,
+    dice: &'static str,
+    dibujo: &'static Icon,
+    fondo: Color,
+    tinta: Color,
+    t: &Tema,
+) -> El {
+    col()
+        .key(clave)
+        .role("button")
+        .label(dice)
+        .w(ANCHO_DESLIZAR)
+        .h_full()
+        .center()
+        .gap(2.0)
+        .cursor(Cursor::Pointer)
+        .child(
+            el().size(34.0, 34.0)
+                .radius(999.0)
+                .fill(fondo)
+                .center()
+                .child(icon(dibujo, 15.0).color(tinta)),
+        )
+        .child(
+            text(dice)
+                .font(letra(11.0, 13.0, 500.0))
+                .color(t.c.muted_foreground),
+        )
 }
 
 /// El campo para cambiarle el nombre a un hilo.
@@ -305,7 +446,13 @@ pub fn sombra_de_menu(t: &Tema) -> Shadow {
     }
 }
 
-fn renglones(de: &[Renglon], mirado: Option<usize>, costado: bool, t: &Tema) -> Vec<El> {
+fn renglones(
+    de: &[Renglon],
+    mirado: Option<usize>,
+    costado: bool,
+    angosta: bool,
+    t: &Tema,
+) -> Vec<El> {
     let c = &t.c;
     let mut todos = Vec::new();
     for (n, r) in de.iter().enumerate() {
@@ -317,27 +464,38 @@ fn renglones(de: &[Renglon], mirado: Option<usize>, costado: bool, t: &Tema) -> 
             true => (c.error_foreground, c.error_foreground),
             false => (c.foreground, c.muted_foreground),
         };
+        let (alto, px, gap, radio, tam_icono, fuente) = if angosta {
+            (44.0, 14.0, 12.0, 8.0, 18.0, letra(15.0, 20.0, 400.0))
+        } else {
+            (28.0, 8.0, 8.0, 4.0, 16.0, sm(400.0))
+        };
         let fila = row()
             .key(clave_renglon(n, costado))
             .role("menuitem")
             .label(r.dice.clone())
-            .h(28.0)
-            .px(8.0)
-            .gap(8.0)
-            .radius(4.0)
+            .h(alto)
+            .px(px)
+            .gap(gap)
+            .radius(radio)
             .center_y()
-            .children(r.dibujo.map(|d| icon(d, 16.0).color(gris)))
-            .child(text(r.dice.clone()).font(sm(400.0)).color(color))
+            .children(r.dibujo.map(|d| icon(d, tam_icono).color(gris)))
+            .child(text(r.dice.clone()).font(fuente).color(color))
             .child(spacer())
-            .children((crate::TECLAS && !r.detalle.is_empty()).then(|| {
-                chico(r.detalle.clone(), 400.0)
+            .children(
+                (crate::TECLAS && !angosta && !r.detalle.is_empty()).then(|| {
+                    chico(r.detalle.clone(), 400.0)
+                        .color(c.muted_foreground)
+                        .pl(16.0)
+                        .font_features([(*b"tnum", 1)])
+                }),
+            )
+            .children(con_mas.then(|| {
+                icon(&i::DERECHA, tam_icono)
                     .color(c.muted_foreground)
-                    .pl(16.0)
-                    .font_features([(*b"tnum", 1)])
+                    .dim(0.8)
             }))
-            .children(con_mas.then(|| icon(&i::DERECHA, 16.0).color(c.muted_foreground).dim(0.8)))
             .on_hover_change(move |s: &mut App, dentro, tx: &mut Tx| {
-                if dentro {
+                if dentro && !s.angosta() {
                     s.mirar_renglon(n, costado, tx);
                 }
             });
@@ -362,49 +520,112 @@ pub fn clave_renglon(n: usize, costado: bool) -> String {
     format!("menu-{de}-{n}")
 }
 
+/// La superficie opaca de un menú en celular, como `MenuPopup` en T3 Android.
+fn superficie_movil(clave: &'static str, dice: &'static str, t: &Tema) -> El {
+    col()
+        .key(clave)
+        .role("menu")
+        .label(dice)
+        .padding(6.0)
+        .radius(12.0)
+        .fill(t.c.card)
+        .border(1.0, t.c.border)
+        .box_shadow(sombra_de_menu(t))
+}
+
 /// El menú abierto, sobre un fondo que lo cierra.
 fn menu(s: &App, t: &Tema) -> Option<El> {
     let m = s.acciones.menu.as_ref()?;
+    let angosta = s.angosta();
     let clave = barra::clave(&m.key);
     let dice = match m.donde {
         Donde::Boton => "Snooze thread",
         _ => "Thread actions",
     };
-    let hoja = superficie("menu-hilo", dice, t);
+    let base = if angosta {
+        superficie_movil("menu-hilo", dice, t)
+    } else {
+        superficie("menu-hilo", dice, t)
+    };
+    let ancho_min = if angosta { 220.0 } else { 176.0 };
     let hoja = match &m.donde {
         Donde::Punto([x, y]) => {
-            hoja.min_w(176.0)
+            base.min_w(ancho_min)
                 .anchored_rect([*x, *y, 0.0, 0.0], Side::Bottom, Align::Start, 0.0)
         }
-        Donde::Titulo => hoja
-            .min_w(176.0)
-            .anchored("titulo-hilo", Side::Bottom, Align::Start, 4.0),
-        Donde::Fila => hoja
-            .min_w(176.0)
+        Donde::Titulo => {
+            base.min_w(ancho_min)
+                .anchored("titulo-hilo", Side::Bottom, Align::Start, 4.0)
+        }
+        Donde::Fila => base
+            .min_w(ancho_min)
             .anchored(clave, Side::Bottom, Align::Start, 0.0),
+        Donde::Boton if angosta => {
+            base.min_w(ancho_min)
+                .anchored(clave, Side::Bottom, Align::End, 4.0)
+        }
         Donde::Boton => {
-            hoja.min_w(160.0)
+            base.min_w(160.0)
                 .anchored(clave_pausar(&m.key), Side::Bottom, Align::End, 4.0)
         }
     };
-    let hoja = hoja.children(renglones(&m.renglones, m.mirado, false, t));
-    let costado = m.costado.as_ref().map(|(de, mirado)| {
-        let (clave, dice, ancho) = match m.renglones[m.abierto_de].hace {
-            Hace::Copias => ("menu-copias", "Copy other", 128.0),
-            _ => ("menu-tiempos", "Snooze", 176.0),
-        };
-        superficie(clave, dice, t)
-            .min_w(ancho)
-            .anchored(
-                clave_renglon(m.abierto_de, false),
-                s.al_lado(),
-                Align::Start,
-                4.0,
+    let (hoja, costado) = if angosta && let Some((de, mirado)) = &m.costado {
+        let titulo = m.renglones[m.abierto_de].dice.clone();
+        let volver = row()
+            .key("menu-volver")
+            .role("button")
+            .label(format!("Back from {titulo}"))
+            .h(44.0)
+            .px(14.0)
+            .gap(12.0)
+            .radius(8.0)
+            .center_y()
+            .cursor(Cursor::Pointer)
+            .child(icon(&i::ATRAS, 18.0).color(t.c.muted_foreground))
+            .child(
+                text(titulo)
+                    .font(letra(15.0, 20.0, 500.0))
+                    .color(t.c.foreground),
             )
-            .children(renglones(de, *mirado, true, t))
-    });
+            .on_press(|s: &mut App, _: &mut Tx| s.volver_del_submenu());
+        let hoja = hoja
+            .child(volver)
+            .child(
+                el().h(1.0)
+                    .mx(8.0)
+                    .my(4.0)
+                    .fill(t.c.border)
+                    .role("separator"),
+            )
+            .children(renglones(de, *mirado, true, true, t));
+        (hoja, None)
+    } else {
+        let hoja = hoja.children(renglones(&m.renglones, m.mirado, false, angosta, t));
+        let costado = m.costado.as_ref().map(|(de, mirado)| {
+            let (clave, dice, ancho) = match m.renglones[m.abierto_de].hace {
+                Hace::Copias => ("menu-copias", "Copy other", 128.0),
+                _ => ("menu-tiempos", "Snooze", 176.0),
+            };
+            superficie(clave, dice, t)
+                .min_w(ancho)
+                .anchored(
+                    clave_renglon(m.abierto_de, false),
+                    s.al_lado(),
+                    Align::Start,
+                    4.0,
+                )
+                .children(renglones(de, *mirado, true, false, t))
+        });
+        (hoja, costado)
+    };
+    let fondo = tapa("menu-hilo-fondo");
+    let fondo = if angosta {
+        fondo.fill(Color::BLACK.alpha(if t.oscuro { 0.4 } else { 0.22 }))
+    } else {
+        fondo
+    };
     Some(
-        tapa("menu-hilo-fondo")
+        fondo
             .on_press(|s: &mut App, tx: &mut Tx| s.tocar_afuera(tx))
             .on_secondary_press(|s: &mut App, _, tx: &mut Tx| s.cerrar_menu_de_hilo(tx))
             .child(hoja)
