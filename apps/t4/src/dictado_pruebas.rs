@@ -298,3 +298,10 @@ fn capturas_de_dictado() {
     });
     guardar_foto(&mut rt, "dictado-permiso");
 }
+
+/// El micrófono de Rune va detrás de una opción de compilación: sin ella dice siempre que no hay permiso.
+#[test]
+#[cfg(target_os = "macos")]
+fn esta_compilado_el_microfono_de_la_mac() {
+    assert!(rune::Recorder::supported());
+}
