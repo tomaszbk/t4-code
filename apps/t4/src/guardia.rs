@@ -57,6 +57,13 @@ pub(crate) fn al_dia(lista: Watch, pref: &Preferencias) {
     (g.lista, g.pref) = (Some(lista), Some(pref.clone()));
 }
 
+/// Hay red, o es otra: las conexiones de antes pueden estar muertas sin que nadie lo diga.
+pub fn hay_red() {
+    if let Some(l) = guardia().lista.as_ref() {
+        l.check();
+    }
+}
+
 pub fn trabajando(ms: i64) -> i32 {
     trabajan(&guardia().alertas(ms))
 }

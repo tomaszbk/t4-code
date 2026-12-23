@@ -3,11 +3,13 @@
 #
 #   tools/empaquetar.sh [carpeta de destino]     por defecto, .local
 #
-# macOS solo muestra avisos de una app empaquetada y firmada. Con esta firma no se puede repartir.
+# macOS solo muestra avisos de una app empaquetada y firmada. A quien la baje con el navegador macOS
+# le pide confirmar, porque la firma no es de Apple: ver sitio/install.sh.
 set -e
 root=$(cd "$(dirname "$0")/.." && pwd)
 to=${1:-$root/.local}
 export CARGO_TARGET_DIR=$("$root/tools/carpeta-de-compilacion.sh")
+. "$root/tools/sin-rutas.sh"
 # La versión sube sola con cada commit: es lo que muestra Settings y lo que lleva el paquete.
 export T4_VERSION=0.1.$(git -C "$root" rev-list --count HEAD)
 mkdir -p "$to"
@@ -20,8 +22,10 @@ export T4_FEED_KEY=$("$CARGO_TARGET_DIR/release/t4-publish" key "${T4_LLAVE:-$to
 new=$(mktemp -d "$to/.T4.XXXXXX")
 trap 'rm -rf "$new"' EXIT
 app=$new/T4.app
-mkdir -p "$app/Contents/MacOS"
-cp "$CARGO_TARGET_DIR/release/t4" "$app/Contents/MacOS/t4"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+strip -x -o "$app/Contents/MacOS/t4" "$CARGO_TARGET_DIR/release/t4"
+cp "$root/assets/T4.icns" "$app/Contents/Resources/"
+"$root/tools/licencias.py" > "$app/Contents/Resources/LICENSES.txt"
 cat > "$app/Contents/Info.plist" <<P
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -30,6 +34,7 @@ cat > "$app/Contents/Info.plist" <<P
 <key>CFBundleDisplayName</key><string>T4</string>
 <key>CFBundleIdentifier</key><string>local.t4</string>
 <key>CFBundleExecutable</key><string>t4</string>
+<key>CFBundleIconFile</key><string>T4</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>$T4_VERSION</string>
 <key>CFBundleVersion</key><string>$T4_VERSION</string>

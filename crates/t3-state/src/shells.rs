@@ -285,6 +285,28 @@ impl Watch {
             alerts(&sources(&shared.lock().homes), now_ms)
         })
     }
+
+    /// [`Link::check`] en todos los servidores. `false` si la barra ya se soltó.
+    pub fn check(&self) -> bool {
+        let Some(shared) = self.0.upgrade() else {
+            return false;
+        };
+        shared.lock().homes.iter().for_each(|h| h.link.check());
+        true
+    }
+
+    /// Si la hora avanzó de golpe, la computadora estuvo dormida.
+    fn check_on_wake(&self) {
+        const EVERY: Duration = Duration::from_secs(2);
+        loop {
+            let before = SystemTime::now();
+            std::thread::sleep(EVERY);
+            let slept = before.elapsed().is_ok_and(|t| t > EVERY * 3);
+            if slept && !self.check() || self.0.strong_count() == 0 {
+                return;
+            }
+        }
+    }
 }
 
 impl Shells {
@@ -342,6 +364,11 @@ impl Shells {
                 let shared = shared.clone();
                 spawn(name, Box::new(move || run(&shared, at)))?;
             }
+        }
+        // En Android avisa el sistema: `Principal.kt`.
+        if cfg!(not(target_os = "android")) {
+            let watch = shells.watch();
+            spawn("t3-wake", Box::new(move || watch.check_on_wake()))?;
         }
         if shared.cache.is_some() {
             shells.writer = Some(spawn("t3-cache", Box::new(move || write(&shared)))?);

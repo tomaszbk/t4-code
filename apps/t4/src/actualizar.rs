@@ -5,7 +5,7 @@
 //! antes de cerrar: los agentes corren en el servidor y siguen. Lo que toca el disco y la red es de
 //! [`t4_update`], y va en un hilo aparte menos el cambio, que es lo último antes de cerrarse.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use rune::{QuitResponse, Tx};
@@ -50,6 +50,8 @@ pub struct Actualizar {
     pub fuente: Option<Feed>,
     /// La app que se reemplaza: el paquete desde el que corre.
     pub paquete: Option<PathBuf>,
+    /// En Android la cambia el sistema: acá se le pasa el instalador.
+    pub instala: Option<fn(&Path)>,
     /// Donde se baja la nueva y se guarda la anterior.
     pub carpeta: Option<PathBuf>,
     pub paso: Paso,
@@ -69,7 +71,8 @@ pub struct Actualizar {
 
 impl Actualizar {
     pub fn puede(&self) -> bool {
-        self.fuente.is_some() && self.paquete.is_some() && self.carpeta.is_some()
+        let pone = self.paquete.is_some() || self.instala.is_some();
+        self.fuente.is_some() && pone && self.carpeta.is_some()
     }
 
     fn guardada(&self) -> Option<PathBuf> {
@@ -88,16 +91,24 @@ impl Actualizar {
 
     /// `getDesktopUpdateButtonTooltip`.
     pub fn dice(&self) -> String {
+        let toque = if self.instala.is_some() {
+            "Tap"
+        } else {
+            "Click"
+        };
         match &self.paso {
             Paso::Hay(r) if self.falla.is_some() => {
-                format!("Download failed for {}. Click to retry.", r.version)
+                format!("Download failed for {}. {toque} to retry.", r.version)
             }
             Paso::Hay(r) => format!("Update {} ready to download", r.version),
             Paso::Bajando(_, va) => {
                 format!("Downloading update ({}%)", (va * 100.0).floor() as u32)
             }
             Paso::Lista(r, _) if self.falla.is_some() => {
-                format!("Install failed for {}. Click to retry.", r.version)
+                format!("Install failed for {}. {toque} to retry.", r.version)
+            }
+            Paso::Lista(r, _) if self.instala.is_some() => {
+                format!("Update {} downloaded. {toque} to install.", r.version)
             }
             Paso::Lista(r, _) => format!(
                 "Update {} downloaded. Click to restart and install.",
@@ -119,6 +130,18 @@ impl App {
         a.fuente = option_env!("T4_FEED")
             .zip(option_env!("T4_FEED_KEY"))
             .and_then(|(de, llave)| Feed::new(de, llave).ok());
+        if cfg!(target_os = "android") {
+            a.instala = Some(|apk| {
+                if let Some(instalar) = crate::INSTALAR.get() {
+                    instalar(apk);
+                }
+            });
+            // Lo que se bajó la vez pasada: ya se instaló, o hay una más nueva.
+            if let Some(c) = &a.carpeta {
+                let _ = std::fs::remove_dir_all(c);
+            }
+            return;
+        }
         let exe = std::env::current_exe().ok();
         a.paquete = exe.and_then(|e| t4_update::bundle_of(&e));
         self.mirar_anterior();
@@ -183,7 +206,10 @@ impl App {
                     contar(Carta::Bajo(bajo));
                 });
             }
-            Paso::Lista(..) => self.cambiar_version(Cambio::Nueva, tx),
+            Paso::Lista(_, nueva) => match self.actualizar.instala {
+                Some(instalar) => instalar(nueva),
+                None => self.cambiar_version(Cambio::Nueva, tx),
+            },
         }
     }
 

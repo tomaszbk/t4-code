@@ -165,6 +165,9 @@ pub(crate) fn spec() -> AppSpec<App> {
 /// Abrir la cámara para leer un QR. La pone `apps/t4-android`; en la Mac no hay.
 pub static ESCANEAR: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
 
+/// Darle al sistema el instalador de una versión nueva. También es de `apps/t4-android`.
+pub static INSTALAR: std::sync::OnceLock<fn(&std::path::Path)> = std::sync::OnceLock::new();
+
 /// La app lista para correr, con o sin ventana.
 pub fn preparar(spec: AppSpec<App>) -> rune::App<App> {
     let app = rune::App::new(spec);

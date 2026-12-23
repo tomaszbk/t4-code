@@ -11,6 +11,8 @@ use serde_json::value::RawValue;
 use crate::{Error, PROTOCOL_VERSION, Result};
 
 const TIMEOUT: Duration = Duration::from_secs(10);
+/// Un pedido que salió por una red que ya no está no tiene que frenar al siguiente intento.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(4);
 const FILE_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// `GET /.well-known/t3/environment`.
@@ -64,6 +66,7 @@ impl fmt::Debug for Session {
 fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_global(Some(TIMEOUT))
+        .timeout_connect(Some(CONNECT_TIMEOUT))
         .http_status_as_error(false)
         .build()
         .into()

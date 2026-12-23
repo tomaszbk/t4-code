@@ -48,6 +48,13 @@ pub fn boton(s: &App, t: &Tema) -> El {
         .on_press(|s: &mut App, tx: &mut Tx| s.seguir_actualizando(tx))
 }
 
+/// Donde se baja la app, y con qué licencias está hecha.
+pub fn sitio(t: &Tema) -> El {
+    de_ajustes("ajuste-sitio", "Open website", false, t).on_press(|_: &mut App, tx: &mut Tx| {
+        let _ = tx.open_url("https://tomaszbk.github.io/t4-code/");
+    })
+}
+
 /// Lo que dice debajo de la versión.
 pub fn detalle(s: &App) -> String {
     let a = &s.actualizar;

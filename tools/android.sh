@@ -19,6 +19,7 @@ export ANDROID_NDK_HOME=$ANDROID_NDK_LATEST_HOME
 export CARGO_TARGET_DIR=$("$root/tools/carpeta-de-compilacion.sh")
 number=$(git -C "$root" rev-list --count HEAD)
 export T4_VERSION=0.1.$number
+. "$root/tools/sin-rutas.sh"
 
 key=${T4_LLAVE_ANDROID:-$main/.local/llave-de-android}
 umask 077
@@ -40,9 +41,12 @@ sed -e "s/android:versionCode=\"1\"/android:versionCode=\"$number\"/" \
   -e "s/android:versionName=\"0.1.0\"/android:versionName=\"$T4_VERSION\"/" \
   ${T4_PRUEBA:+-e 's/android:hasCode="true"/android:hasCode="true" android:debuggable="true"/'} \
   "$root/apps/t4-android/AndroidManifest.xml" > "$new/AndroidManifest.xml"
+cp -R "$root/apps/t4-android/res" "$new/res"
+mkdir "$new/res/raw"
+"$root/tools/licencias.py" > "$new/res/raw/licenses.txt"
 cd "$root"
 nice "$kit/rune-cli/release/rune" android build --release --abi arm64-v8a -p t4-android \
-  --android-manifest "$new/AndroidManifest.xml" --res apps/t4-android/res --source apps/t4-android/kotlin \
+  --android-manifest "$new/AndroidManifest.xml" --res "$new/res" --source apps/t4-android/kotlin \
   --lib-name t4_android ${comprimido:+--compress-native-libs} \
   --strip symbols --target-dir "$CARGO_TARGET_DIR" -o "$new/out" > "$new/salida" 2>&1 || {
     cat "$new/salida" >&2

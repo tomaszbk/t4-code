@@ -43,7 +43,14 @@ impl Folder {
     fn publish(&self, version: &str) -> Feed {
         let app = self.app(&format!("built-{version}"), version, "local.t4");
         let key = signing_key(&self.at("key")).unwrap();
-        publish(&app, &self.at("feed"), &key, vec!["Algo nuevo".into()]).unwrap();
+        publish(
+            &app,
+            None,
+            &self.at("feed"),
+            &key,
+            vec!["Algo nuevo".into()],
+        )
+        .unwrap();
         Feed::new(self.at("feed").to_str().unwrap(), &public_key(&key)).unwrap()
     }
 }
@@ -116,7 +123,7 @@ fn it_does_not_take_what_was_changed_or_signed_by_someone_else() {
     let fetch = |r: &Release| feed.fetch(r, &into, &|_| {}).unwrap_err();
 
     // El archivo cambió, se cortó o le agregaron algo.
-    let zip = f.at("feed/T4-0.1.2.zip");
+    let zip = f.at("feed/T4-mac.zip");
     let good = fs::read(&zip).unwrap();
     let mut changed = good.clone();
     changed[good.len() / 2] ^= 1;
@@ -140,7 +147,7 @@ fn it_does_not_take_what_was_changed_or_signed_by_someone_else() {
     let strange = f.app("strange", "0.1.3", "com.example.otra");
     let key = signing_key(&f.at("key")).unwrap();
     assert!(
-        publish(&strange, &f.at("feed"), &key, vec![])
+        publish(&strange, None, &f.at("feed"), &key, vec![])
             .unwrap_err()
             .contains("not T4")
     );
@@ -351,6 +358,23 @@ fn the_key_is_private_and_stays_the_same() {
         0o600
     );
     assert!(Feed::new("/x", "no").is_err() && Feed::new("/x", &first[2..]).is_err());
+}
+
+#[test]
+fn on_android_it_leaves_the_installer() {
+    let f = Folder::new();
+    let mut feed = f.publish("0.1.2");
+    feed.android = true;
+    assert!(feed.latest().unwrap_err().contains("not out for Android"));
+    fs::write(f.at("new.apk"), "un instalador").unwrap();
+    let key = signing_key(&f.at("key")).unwrap();
+    let app = f.app("built", "0.1.3", "local.t4");
+    publish(&app, Some(&f.at("new.apk")), &f.at("feed"), &key, vec![]).unwrap();
+    let release = feed.latest().unwrap();
+    let apk = feed.fetch(&release, &f.at("update"), &|_| {}).unwrap();
+    assert_eq!(fs::read(apk).unwrap(), b"un instalador");
+    fs::write(f.at("feed").join(ANDROID), "otro instalado").unwrap();
+    assert!(feed.fetch(&release, &f.at("update"), &|_| {}).is_err());
 }
 
 #[test]

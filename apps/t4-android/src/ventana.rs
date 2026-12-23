@@ -1,9 +1,71 @@
 //! Lo que llama `kotlin/Principal.kt`, siempre desde el hilo de la pantalla.
 
-use std::ffi::c_void;
+use std::cell::Cell;
+use std::ffi::{CStr, c_void};
+use std::path::Path;
+use std::ptr;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use rune_core::android_ffi::{JNIEnv, jobject, jvalue};
 use rune_notify::android;
+
+thread_local! {
+    /// Para pedirle cosas. Solo se usa en el hilo de la pantalla.
+    static VENTANA: Cell<(*mut JNIEnv, jobject)> = const { Cell::new((ptr::null_mut(), ptr::null_mut())) };
+}
+
+/// # Safety
+/// `env` es el del hilo de la pantalla y `ventana` una `Principal`, o nula al cerrarse.
+unsafe fn recordar(env: *mut JNIEnv, ventana: jobject) {
+    // SAFETY: lo de arriba; las funciones de la tabla existen en JNI 1.6.
+    unsafe {
+        let f = &**env;
+        let (_, vieja) = VENTANA.get();
+        let nueva = match ventana.is_null() {
+            true => ptr::null_mut(),
+            false => f.NewGlobalRef.map_or(ptr::null_mut(), |n| n(env, ventana)),
+        };
+        VENTANA.set((env, nueva));
+        if let Some(soltar) = f.DeleteGlobalRef.filter(|_| !vieja.is_null()) {
+            soltar(env, vieja);
+        }
+    }
+}
+
+/// Llama a una función de `Principal` que recibe un texto y no devuelve nada.
+fn pedir(funcion: &CStr, dato: &str) {
+    let (env, ventana) = VENTANA.get();
+    if ventana.is_null() {
+        return;
+    }
+    let dato: Vec<u16> = dato.encode_utf16().collect();
+    // SAFETY: `VENTANA` se llenó en este mismo hilo con una referencia que sigue viva.
+    unsafe {
+        let f = &**env;
+        let (Some(clase), Some(metodo), Some(texto), Some(llamar), Some(soltar)) = (
+            f.GetObjectClass,
+            f.GetMethodID,
+            f.NewString,
+            f.CallVoidMethodA,
+            f.DeleteLocalRef,
+        ) else {
+            return;
+        };
+        let suya = clase(env, ventana);
+        let m = metodo(
+            env,
+            suya,
+            funcion.as_ptr(),
+            c"(Ljava/lang/String;)V".as_ptr(),
+        );
+        let dato = texto(env, dato.as_ptr(), dato.len() as i32);
+        if !m.is_null() && !dato.is_null() {
+            llamar(env, ventana, m, [jvalue { l: dato }].as_ptr());
+        }
+        soltar(env, dato);
+        soltar(env, suya);
+    }
+}
 
 #[unsafe(no_mangle)]
 extern "C" fn Java_local_t4_Principal_conectar(
@@ -15,8 +77,10 @@ extern "C" fn Java_local_t4_Principal_conectar(
     // SAFETY: `ventana` es la `Activity` que llama, o nula al cerrarse.
     unsafe {
         android::set_activity(ventana);
-        crate::escaner::conectar(env.cast(), ventana.cast());
+        recordar(env.cast(), ventana.cast());
     }
+    let _ = t4::ESCANEAR.set(|| pedir(c"escanear", ""));
+    let _ = t4::INSTALAR.set(|apk: &Path| pedir(c"instalar", &apk.to_string_lossy()));
     if dibujo > 0 {
         android::set_small_icon(dibujo);
     }
@@ -41,6 +105,11 @@ extern "C" fn Java_local_t4_Principal_permisoContestado(
 ) {
     // Sin la respuesta, Rune la pregunta al sistema.
     android::on_request_permissions_result(codigo, &[], &[]);
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn Java_local_t4_Principal_hayRed(_: *mut c_void, _: *mut c_void) {
+    t4::guardia::hay_red();
 }
 
 #[unsafe(no_mangle)]

@@ -8,7 +8,7 @@
 //! ```
 //!
 //! Reglas de `packages/client-runtime/src/connection/supervisor.ts`. Quedan afuera los avisos del
-//! sistema (red de vuelta, equipo despierto): quien los tenga llama a [`Link::retry`].
+//! sistema (red de vuelta, equipo despierto): quien los tenga llama a [`Link::check`].
 
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -186,6 +186,17 @@ impl Link {
         self.0.changed.notify_all();
     }
 
+    /// El equipo despertó o cambió de red. Si había conexión se comprueba; si no, se conecta ya.
+    pub fn check(&self) {
+        let mut inner = self.0.lock();
+        match &inner.client {
+            Some(client) => client.check(),
+            None => inner.retry = true,
+        }
+        drop(inner);
+        self.0.changed.notify_all();
+    }
+
     pub fn close(&self) {
         let client = {
             let mut inner = self.0.lock();
@@ -204,7 +215,9 @@ fn supervise(shared: &Shared) {
     loop {
         let session = {
             let mut inner = shared.lock();
-            inner.retry = false;
+            if std::mem::take(&mut inner.retry) {
+                backoff.reset();
+            }
             inner.session = Session::new(inner.session.base(), inner.session.token().to_string());
             inner.session.clone()
         };

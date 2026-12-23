@@ -18,59 +18,7 @@ pub fn invitacion(gris: &[u8], renglon: usize, ancho: usize, alto: usize) -> Opt
 
 #[cfg(target_os = "android")]
 mod android {
-    use std::cell::Cell;
-    use std::ptr;
-
     use rune_core::android_ffi::{JNIEnv, jbyteArray, jobject};
-
-    thread_local! {
-        /// La ventana, para pedirle la cámara. Solo se usa en el hilo de la pantalla.
-        static VENTANA: Cell<(*mut JNIEnv, jobject)> = const { Cell::new((ptr::null_mut(), ptr::null_mut())) };
-    }
-
-    /// # Safety
-    /// `env` es el del hilo de la pantalla y `ventana` una `Principal`, o nula al cerrarse.
-    pub unsafe fn conectar(env: *mut JNIEnv, ventana: jobject) {
-        // SAFETY: lo de arriba; las funciones de la tabla existen en JNI 1.6.
-        unsafe {
-            let f = &**env;
-            let (_, vieja) = VENTANA.get();
-            let nueva = match ventana.is_null() {
-                true => ptr::null_mut(),
-                false => f.NewGlobalRef.map_or(ptr::null_mut(), |n| n(env, ventana)),
-            };
-            VENTANA.set((env, nueva));
-            if let Some(soltar) = f.DeleteGlobalRef.filter(|_| !vieja.is_null()) {
-                soltar(env, vieja);
-            }
-        }
-        let _ = t4::ESCANEAR.set(abrir);
-    }
-
-    fn abrir() {
-        let (env, ventana) = VENTANA.get();
-        if ventana.is_null() {
-            return;
-        }
-        // SAFETY: `VENTANA` se llenó en este mismo hilo con una referencia que sigue viva.
-        unsafe {
-            let f = &**env;
-            let (Some(clase), Some(metodo), Some(llamar)) =
-                (f.GetObjectClass, f.GetMethodID, f.CallVoidMethodA)
-            else {
-                return;
-            };
-            let m = metodo(
-                env,
-                clase(env, ventana),
-                c"escanear".as_ptr(),
-                c"()V".as_ptr(),
-            );
-            if !m.is_null() {
-                llamar(env, ventana, m, ptr::null());
-            }
-        }
-    }
 
     #[unsafe(no_mangle)]
     unsafe extern "C" fn Java_local_t4_Escaner_leer(
@@ -104,9 +52,6 @@ mod android {
         }
     }
 }
-
-#[cfg(target_os = "android")]
-pub use android::conectar;
 
 #[cfg(test)]
 mod tests {

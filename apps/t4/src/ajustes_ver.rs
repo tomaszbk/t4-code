@@ -876,6 +876,18 @@ fn datos(s: &App, m: &Medidas, t: &Tema) -> Vec<El> {
         let filas = cambios.iter().map(|c| fila(c, "", None, m, t)).collect();
         todo.push(seccion("What\u{2019}s new", filas, t));
     }
+    todo.push(seccion(
+        "Unofficial",
+        vec![fila(
+            "Not made by T3 Tools",
+            "T4 is an independent client for T3 Code. It is not affiliated with, endorsed by or \
+             maintained by T3 Tools, Inc. The website has the licenses of everything it includes.",
+            Some(a::sitio(t)),
+            m,
+            t,
+        )],
+        t,
+    ));
     todo
 }
 

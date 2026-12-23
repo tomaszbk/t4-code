@@ -53,7 +53,9 @@ impl Casa {
         let app = self.app(&format!("armada-{version}"), version);
         let llave = signing_key(&self.0.join("llave")).unwrap();
         let notas = vec!["Una cosa nueva".to_owned()];
-        publish(&app, &self.0.join("versiones"), &llave, notas).unwrap();
+        let apk = self.0.join("T4.apk");
+        std::fs::write(&apk, "un instalador").unwrap();
+        publish(&app, Some(&apk), &self.0.join("versiones"), &llave, notas).unwrap();
         self.fuente()
     }
 
@@ -149,7 +151,7 @@ fn la_que_se_dejo_atras_no_se_ofrece_sola_pero_se_puede_poner() {
 fn si_algo_falla_lo_dice_y_la_app_queda_abierta_y_como_estaba() {
     let casa = Casa::nueva();
     let fuente = casa.publicar("9.0.0");
-    let zip = casa.0.join("versiones/T4-9.0.0.zip");
+    let zip = casa.0.join("versiones/T4-mac.zip");
     let bueno = std::fs::read(&zip).unwrap();
     std::fs::write(&zip, "nada").unwrap();
     let mut rt = corriendo(&casa, fuente);
@@ -214,6 +216,30 @@ fn sin_nada_nuevo_o_sin_paquete_no_molesta() {
     clic(&mut rt, "ajustes-About");
     clic(&mut rt, "ajuste-version");
     assert_eq!(rt.state().actualizar.paso, Paso::Nada);
+}
+
+/// En el celular no se cierra ni se cambia sola: la pone el sistema, cada vez que se toca.
+#[test]
+fn en_el_celular_la_instala_el_sistema() {
+    use std::sync::Mutex;
+    static PEDIDAS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+    let casa = Casa::nueva();
+    let mut rt = corriendo(&casa, casa.publicar("9.0.0").for_android());
+    rt.update(|s, _| {
+        s.actualizar.paquete = None;
+        s.actualizar.instala = Some(|p| PEDIDAS.lock().unwrap().push(p.into()));
+    });
+    hasta(&mut rt, "enterarse", |p| matches!(p, Paso::Hay(_)));
+    clic(&mut rt, "version-nueva");
+    hasta(&mut rt, "bajarla", |p| matches!(p, Paso::Lista(..)));
+    let dice = rt.state().actualizar.dice();
+    assert_eq!(dice, "Update 9.0.0 downloaded. Tap to install.");
+    clic(&mut rt, "version-nueva");
+    clic(&mut rt, "version-nueva");
+    let pedidas = PEDIDAS.lock().unwrap().clone();
+    assert_eq!(pedidas.len(), 2);
+    assert_eq!(std::fs::read(&pedidas[0]).unwrap(), b"un instalador");
+    assert!(rt.state().actualizar.cambio.is_none());
 }
 
 /// `T4_CAPTURAS=carpeta`: el botón de la barra y la fila de Settings, en cada paso.

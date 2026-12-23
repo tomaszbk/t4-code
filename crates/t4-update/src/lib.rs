@@ -4,6 +4,8 @@
 //! `latest.json` firmado que dice cuál es la última y la suma del archivo. Quien no tiene la llave no
 //! puede hacer pasar otra cosa por una actualización, aunque controle el servidor o la red. Sin
 //! interfaz: la app decide cuándo.
+//!
+//! En Android termina al bajarla: la instala el sistema, que además exige la misma firma.
 
 use std::ffi::OsStr;
 use std::fmt;
@@ -21,6 +23,9 @@ use serde::{Deserialize, Serialize};
 
 /// El nombre del paquete, adentro del archivo y en el disco.
 pub const APP: &str = "T4.app";
+/// El archivo de cada sistema, siempre con el mismo nombre: el sitio enlaza al de la última versión.
+const MAC: &str = "T4-mac.zip";
+const ANDROID: &str = "T4-android.apk";
 const LATEST: &str = "latest.json";
 const MANIFEST_MAX: u64 = 256 * 1024;
 const PACKAGE_MAX: u64 = 1024 * 1024 * 1024;
@@ -62,12 +67,20 @@ impl fmt::Display for Version {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Release {
-    pub version: Version,
+struct Package {
     /// El nombre del archivo, al lado de `latest.json`.
     file: String,
     sha256: String,
     size: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Release {
+    pub version: Version,
+    #[serde(flatten)]
+    mac: Package,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    android: Option<Package>,
     /// Qué cambió, de lo más nuevo a lo más viejo.
     #[serde(default)]
     pub notes: Vec<String>,
@@ -85,6 +98,7 @@ struct Signed {
 pub struct Feed {
     base: String,
     key: Vec<u8>,
+    android: bool,
 }
 
 impl Feed {
@@ -94,7 +108,22 @@ impl Feed {
         Ok(Self {
             base: base.trim_end_matches('/').to_owned(),
             key: key.ok_or("The update key is damaged.")?,
+            android: cfg!(target_os = "android"),
         })
+    }
+
+    /// Como si se corriera en Android.
+    pub fn for_android(self) -> Self {
+        let android = true;
+        Self { android, ..self }
+    }
+
+    fn package<'a>(&self, release: &'a Release) -> Result<&'a Package, String> {
+        match self.android {
+            true => release.android.as_ref(),
+            false => Some(&release.mac),
+        }
+        .ok_or_else(|| format!("{} is not out for Android yet.", release.version))
     }
 
     pub fn latest(&self) -> Result<Release, String> {
@@ -110,14 +139,16 @@ impl Feed {
             .verify(signed.release.as_bytes(), &signature)
             .map_err(|_| "The list of versions is not signed by whoever built this app.")?;
         let release: Release = serde_json::from_str(&signed.release).map_err(|_| damaged())?;
-        let plain = Path::new(&release.file).file_name() == Some(OsStr::new(&release.file));
-        match plain && release.size <= PACKAGE_MAX {
+        let package = self.package(&release)?;
+        let plain = Path::new(&package.file).file_name() == Some(OsStr::new(&package.file));
+        match plain && package.size <= PACKAGE_MAX {
             true => Ok(release),
             false => Err(damaged()),
         }
     }
 
-    /// La baja a `into`, que se vacía antes, y devuelve la app ya comprobada. `progress` va de 0 a 1.
+    /// La baja a `into`, que se vacía antes, y devuelve la app ya comprobada: en Android, el
+    /// instalador. `progress` va de 0 a 1.
     pub fn fetch(
         &self,
         release: &Release,
@@ -127,9 +158,10 @@ impl Feed {
         let disk = |e: io::Error| format!("Could not save the update: {e}");
         remove(into).map_err(disk)?;
         fs::create_dir_all(into).map_err(disk)?;
-        let zip = into.join("package.zip");
-        let mut from = self.open(&release.file)?.take(release.size + 1);
-        let mut to = fs::File::create(&zip).map_err(disk)?;
+        let package = self.package(release)?;
+        let packed = into.join(&package.file);
+        let mut from = self.open(&package.file)?.take(package.size + 1);
+        let mut to = fs::File::create(&packed).map_err(disk)?;
         let mut sum = digest::Context::new(&digest::SHA256);
         let (mut done, mut block) = (0u64, vec![0; 256 * 1024]);
         loop {
@@ -142,14 +174,17 @@ impl Feed {
             sum.update(&block[..n]);
             to.write_all(&block[..n]).map_err(disk)?;
             done += n as u64;
-            progress(done as f32 / release.size.max(1) as f32);
+            progress(done as f32 / package.size.max(1) as f32);
         }
         drop(to);
-        if done != release.size || hex(sum.finish().as_ref()) != release.sha256 {
+        if done != package.size || hex(sum.finish().as_ref()) != package.sha256 {
             return Err("The download is incomplete or was changed.".into());
         }
-        run("ditto", &["-x".as_ref(), "-k".as_ref(), &zip, into])?;
-        remove(&zip).map_err(disk)?;
+        if self.android {
+            return Ok(packed);
+        }
+        run("ditto", &["-x".as_ref(), "-k".as_ref(), &packed, into])?;
+        remove(&packed).map_err(disk)?;
         let app = into.join(APP);
         check(&app)?;
         match version_of(&app)? == release.version {
@@ -426,10 +461,11 @@ pub fn public_key(key: &Ed25519KeyPair) -> String {
     hex(key.public_key().as_ref())
 }
 
-/// Suma `app` a la carpeta de versiones y la anuncia. Lo último que cambia es el anuncio: nadie ve
-/// una versión a medio copiar.
+/// Deja `app` en la carpeta de versiones, con la de Android si la hay, y la anuncia. Lo último que
+/// cambia es el anuncio: quien llegue en el medio ve que la suma no da y no la pone.
 pub fn publish(
     app: &Path,
+    android: Option<&Path>,
     folder: &Path,
     key: &Ed25519KeyPair,
     notes: Vec<String>,
@@ -438,20 +474,31 @@ pub fn publish(
     check(app)?;
     let version = version_of(app)?;
     fs::create_dir_all(folder).map_err(disk)?;
-    let file = format!("T4-{version}.zip");
-    let (zip, partial) = (folder.join(&file), folder.join(format!(".{file}.new")));
+    let partial = folder.join(format!(".{MAC}.new"));
     remove(&partial).map_err(disk)?;
     let args = ["-c", "-k", "--keepParent"].map(Path::new);
     run("ditto", &[&args[..], &[app, &partial]].concat())?;
     // Lo mismo que al copiar: un archivo cortado no se anuncia.
     run("unzip", &["-tqq".as_ref(), &partial])?;
-    let bytes = fs::read(&partial).map_err(disk)?;
-    fs::rename(&partial, &zip).map_err(disk)?;
+    let place = |from: &Path, file: &str| {
+        let bytes = fs::read(from)?;
+        fs::rename(from, folder.join(file))?;
+        Ok(Package {
+            file: file.into(),
+            sha256: hex(digest::digest(&digest::SHA256, &bytes).as_ref()),
+            size: bytes.len() as u64,
+        })
+    };
+    let mac = place(&partial, MAC).map_err(disk)?;
+    let android = android.map(|apk| {
+        let partial = folder.join(format!(".{ANDROID}.new"));
+        fs::copy(apk, &partial)?;
+        place(&partial, ANDROID)
+    });
     let release = Release {
         version,
-        file,
-        sha256: hex(digest::digest(&digest::SHA256, &bytes).as_ref()),
-        size: bytes.len() as u64,
+        mac,
+        android: android.transpose().map_err(disk)?,
         notes,
     };
     let text = serde_json::to_string(&release).map_err(|e| e.to_string())?;

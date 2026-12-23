@@ -3,9 +3,9 @@
 # la ofrecen solas: al abrir, y cada una hora.
 #
 #   tools/publicar.sh [carpeta]     por defecto, .local: ahí van `versiones` y la llave
+#   T4_APK=T4.apk T4_NOTAS=notas.txt tools/publicar.sh     con la de Android, y qué cambió escrito a mano
 #
-# Para que la bajen otras computadoras, `versiones` se puede servir por HTTPS: se arma con
-# T4_FEED=https://… y se sube la carpeta. La llave no se copia a ningún lado: quien la tiene puede
+# Para que la bajen otros, tools/subir.sh. La llave no se copia a ningún lado: quien la tiene puede
 # hacer pasar cualquier cosa por una actualización.
 set -e
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -25,7 +25,7 @@ trap 'rm -rf "$armado"' EXIT
 # Qué cambió desde la última que se publicó: un renglón por commit.
 total=$(git -C "$root" rev-list --count HEAD)
 antes=$(sed -n 's/.*version\\":\\"0\.1\.\([0-9]*\).*/\1/p' "$to/versiones/latest.json" 2>/dev/null || true)
-git -C "$root" log --format=%s -n "$((total - ${antes:-$((total - 5))}))" |
-  "$CARGO_TARGET_DIR/release/t4-publish" "$armado/T4.app" "$to/versiones" "$T4_LLAVE"
-# Quedan las últimas cinco.
-ls -t "$to/versiones"/T4-*.zip | tail -n +6 | while read -r vieja; do rm "$vieja"; done
+{
+  if [ -n "$T4_NOTAS" ]; then cat "$T4_NOTAS"
+  else git -C "$root" log --format=%s -n "$((total - ${antes:-$((total - 5))}))"; fi
+} | "$CARGO_TARGET_DIR/release/t4-publish" "$armado/T4.app" "$to/versiones" "$T4_LLAVE" ${T4_APK:+"$T4_APK"}

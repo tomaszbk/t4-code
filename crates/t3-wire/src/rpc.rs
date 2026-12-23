@@ -24,6 +24,9 @@ const OPEN_TIMEOUT: Duration = Duration::from_secs(15);
 /// Igual que el cliente oficial: ping tras 5 s de silencio, corte a los 15 s.
 const PING_AFTER: Duration = Duration::from_secs(5);
 const SILENCE_LIMIT: Duration = Duration::from_secs(15);
+/// Lo mismo, cuando hay motivos para dudar de la conexión.
+const CHECK_LIMIT: Duration = Duration::from_secs(2);
+const PING: &str = r#"{"_tag":"Ping"}"#;
 
 enum Sink {
     Call(mpsc::Sender<Result<Box<RawValue>>>),
@@ -36,6 +39,7 @@ enum Sink {
 enum Command {
     Start { id: u64, frame: String, sink: Sink },
     Interrupt(u64),
+    Check,
     Close,
 }
 
@@ -217,6 +221,12 @@ impl Client {
             commands: self.0.commands.clone(),
             items,
         }
+    }
+
+    /// Pregunta ya si el servidor sigue ahí, y si no contesta enseguida corta. Para cuando el equipo
+    /// despertó o cambió de red: sin esto se tarda [`SILENCE_LIMIT`] en notarlo.
+    pub fn check(&self) {
+        let _ = self.0.commands.send(Command::Check);
     }
 
     /// Cierra el socket. Lo pendiente termina con `Disconnected`.
@@ -402,6 +412,7 @@ async fn run(
     let mut pending: HashMap<u64, Sink> = HashMap::new();
     let mut last_inbound = Instant::now();
     let mut last_ping: Option<Instant> = None;
+    let mut give_up: Option<Instant> = None;
     let _ = ready.send(Ok(()));
 
     let reason = loop {
@@ -409,10 +420,12 @@ async fn run(
             None => last_inbound + PING_AFTER,
             Some(at) => (at + PING_AFTER).min(last_inbound + SILENCE_LIMIT),
         };
+        let deadline = give_up.map_or(deadline, |at| at.min(deadline));
         let outgoing = tokio::select! {
             message = reader.next() => {
                 last_inbound = Instant::now();
                 last_ping = None;
+                give_up = None;
                 match message {
                     Some(Ok(Message::Text(text))) => match receive(&text, &mut pending) {
                         Ok(reply) => reply,
@@ -431,6 +444,12 @@ async fn run(
                 Some(Command::Interrupt(id)) => pending
                     .remove(&id)
                     .map(|_| format!(r#"{{"_tag":"Interrupt","requestId":"{id}"}}"#)),
+                Some(Command::Check) => {
+                    let now = Instant::now();
+                    last_ping = Some(now);
+                    give_up = give_up.or(Some(now + CHECK_LIMIT));
+                    Some(PING.to_string())
+                }
                 Some(Command::Close) | None => {
                     let _ = writer.send(Message::Close(None)).await;
                     break Error::Disconnected;
@@ -438,11 +457,11 @@ async fn run(
             },
             () = sleep_until(deadline) => {
                 let now = Instant::now();
-                if now >= last_inbound + SILENCE_LIMIT {
+                if now >= last_inbound + SILENCE_LIMIT || give_up.is_some_and(|at| now >= at) {
                     break Error::Disconnected;
                 }
                 last_ping = Some(now);
-                Some(r#"{"_tag":"Ping"}"#.to_string())
+                Some(PING.to_string())
             }
         };
         if let Some(text) = outgoing
@@ -474,6 +493,40 @@ async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use std::io::{Read, Write};
+
+    /// Un servidor que acepta la conexión y no dice nada más. Sin `answers`, tampoco contesta.
+    fn quiet_server(answers: bool) -> Session {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut http, _) = listener.accept().unwrap();
+            let _ = http.read(&mut [0; 4096]);
+            let ticket = r#"{"ticket":"x"}"#;
+            let head = "HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-length:";
+            write!(http, "{head} {}\r\n\r\n{ticket}", ticket.len()).unwrap();
+            let mut socket = tungstenite::accept(listener.accept().unwrap().0).unwrap();
+            while let Ok(message) = socket.read() {
+                if answers && message.is_text() {
+                    let _ = socket.send(Message::text(r#"{"_tag":"Pong"}"#));
+                }
+            }
+        });
+        Session::new(&base, "t".into())
+    }
+
+    #[test]
+    fn check_corta_enseguida_lo_que_no_contesta() {
+        let dead = Client::connect(&quiet_server(false)).unwrap();
+        let alive = Client::connect(&quiet_server(true)).unwrap();
+        dead.check();
+        alive.check();
+        let start = Instant::now();
+        dead.wait_closed();
+        assert!(start.elapsed() < CHECK_LIMIT + Duration::from_secs(1));
+        assert!(!alive.is_closed());
+    }
 
     fn stream(pending: &mut HashMap<u64, Sink>, id: u64) -> mpsc::Receiver<Result<Box<RawValue>>> {
         let (tx, rx) = mpsc::channel();
