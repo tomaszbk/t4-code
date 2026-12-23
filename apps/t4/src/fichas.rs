@@ -2,7 +2,19 @@
 //! texto que entiende el agente. El id de cada ficha es ese texto.
 
 use rune::{Mark, MarkRange, TextEdit};
-use t3_actions::mentions::{Named, named, plain};
+use t3_actions::mentions::{Named, named};
+
+/// El lápiz que cierra una cita: tocarla la edita. Es una letra de `fuentes/lapiz.ttf`.
+pub const LAPIZ: char = '\u{e3a1}';
+
+/// Lo que se lee en la ficha.
+fn dice(que: &Named) -> String {
+    let mut dice = que.label().to_owned();
+    if let Named::Quote { .. } = que {
+        dice.push(LAPIZ);
+    }
+    dice
+}
 
 /// Con fichas, pero sin negritas, listas ni nada más de un editor con formato.
 fn preparar(t: &mut TextEdit) {
@@ -29,15 +41,17 @@ pub fn poner(t: &mut TextEdit, texto: &str) {
         return t.replace_text(texto);
     }
     preparar(t);
-    let (mut corrido, mut marcas) = (0, Vec::new());
+    let (mut se_lee, mut desde, mut marcas) = (String::new(), 0, Vec::new());
     for (r, que) in nombrado {
-        let start = r.start - corrido;
-        let end = start + que.label().len();
-        corrido += r.len() - que.label().len();
-        let mark = Mark::Pill(texto[r].to_owned());
+        se_lee.push_str(&texto[desde..r.start]);
+        desde = r.end;
+        let start = se_lee.len();
+        se_lee.push_str(&dice(&que));
+        let (end, mark) = (se_lee.len(), Mark::Pill(texto[r].to_owned()));
         marcas.push(MarkRange { start, end, mark });
     }
-    t.replace_text(plain(texto));
+    se_lee.push_str(&texto[desde..]);
+    t.replace_text(se_lee);
     t.set_marks(marcas);
 }
 
@@ -54,7 +68,7 @@ pub fn pegar(t: &mut TextEdit, texto: &str) {
     let mut desde = 0;
     for (r, que) in named(texto) {
         t.insert(&texto[desde..r.start]);
-        t.insert_pill(&texto[r.clone()], que.label());
+        t.insert_pill(&texto[r.clone()], &dice(&que));
         desde = r.end;
     }
     t.insert(&texto[desde..]);

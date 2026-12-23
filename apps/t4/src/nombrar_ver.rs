@@ -30,6 +30,7 @@ pub fn ficha(t: &Tema) -> impl Fn(&str) -> PillStyle + 'static {
     let archivo = color(0x0d9ab4, 0x006d80);
     let hilo = color(0x009e97, 0x006f6b);
     let skill = color(0xbf6ecc, 0x92439f);
+    let cita = color(0x5d8be7, 0x2360be);
     let liso = t.c.foreground;
     move |id| {
         let (dibujo, tinta) = match fichas::que_es(id) {
@@ -37,17 +38,17 @@ pub fn ficha(t: &Tema) -> impl Fn(&str) -> PillStyle + 'static {
             Some(Named::File(_)) => (&i::ARCHIVO, archivo),
             Some(Named::Thread { .. }) => (&i::HILOS, hilo),
             Some(Named::Response { .. }) => (&i::RESPONDER, liso),
-            Some(Named::Quote { .. }) => (&i::CITA, liso),
+            Some(Named::Quote { .. }) => (&i::CITA, cita),
             Some(Named::Model { .. }) => (&i::AGENTE, liso),
             Some(Named::Secret { .. }) => (&i::LLAVE, liso),
             None => (&i::PAQUETE, skill),
         };
-        let look = PillStyle::new().fg(tinta).icon(dibujo).margin_x(0.0);
-        match dibujo {
-            // Dice una frase: sin fondo se confunde con lo escrito.
-            d if std::ptr::eq(d, &i::CITA) => look.bg(tinta.alpha(0.1)).pad_x(5.0),
-            _ => look.bg(Color::TRANSPARENT).pad_x(0.0),
-        }
+        PillStyle::new()
+            .fg(tinta)
+            .icon(dibujo)
+            .bg(Color::TRANSPARENT)
+            .margin_x(0.0)
+            .pad_x(0.0)
     }
 }
 

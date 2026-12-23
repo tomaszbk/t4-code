@@ -7,7 +7,7 @@ T4 usa o porta código de estos proyectos, bajo licencia MIT salvo donde se indi
 | [T3 Code](https://github.com/pingdotgg/t3code) | Reglas de estado del cliente y canal del navegador integrado, portados de TypeScript a Rust; colores, medidas, textos e íconos de estado de la interfaz, con el compositor, la cola, el selector de modelos, los adjuntos, los menús de `/`, `@` y `$`, los modelos favoritos, las citas, la bifurcación, la vuelta atrás, los enlaces a un pedido, el panel de detalles con los logos de Finder y de los editores, y las tarjetas de aprobaciones, preguntas y secretos |
 | [OpenCode](https://github.com/anomalyco/opencode) | Crates `session-view`, `opencode-kit`, `opencode-ui` y sus dependencias, por git, con los cambios de `tools/opencode` |
 | [Rune](https://github.com/anomalyco/rune) | Motor de interfaz, por git |
-| [Lucide](https://github.com/lucide-icons/lucide) 0.564 | Íconos de trazo de `apps/t4/src/iconos.rs` (ISC) |
+| [Lucide](https://github.com/lucide-icons/lucide) 0.564 | Íconos de trazo de `apps/t4/src/iconos.rs`, y el lápiz de `apps/t4/fuentes/lapiz.ttf` (ISC) |
 | [Tailwind CSS](https://github.com/tailwindlabs/tailwindcss) 4 | Colores de la paleta en `apps/t4/src/tema.rs` |
 | [Pierre Theme](https://www.npmjs.com/package/@pierre/theme) 2.0.0 | Colores de sintaxis en `apps/t4/src/tema.rs` (Apache 2.0) |
 

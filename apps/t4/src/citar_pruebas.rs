@@ -4,7 +4,7 @@ use rune::{Key, Mods, PopupEntry, TouchPhase};
 use t3_actions::mentions::{Named, named};
 use t3_state::Citation;
 
-use crate::fichas;
+use crate::fichas::{self, LAPIZ};
 use crate::medir::Banco;
 use crate::pruebas::{clic, cuadros, hay};
 use crate::pruebas_acciones::{charla, mandado};
@@ -107,7 +107,7 @@ fn citar_deja_una_ficha_con_su_comentario() {
         ("Primero. Corré ", " ya. uno dos")
     );
     assert_eq!((c.start, c.end), (15, 23));
-    assert_eq!(escrito(&rt), "mirá algo-asi ");
+    assert_eq!(escrito(&rt), format!("mirá algo-asi{LAPIZ} "));
 
     // El comentario queda en la ficha, que es lo que se lee.
     for letra in ["¿", "q", "u", "é", "?"] {
@@ -116,7 +116,7 @@ fn citar_deja_una_ficha_con_su_comentario() {
     con(&mut rt, Key::Enter, Mods::default());
     cuadros(&mut rt, 2);
     assert!(!hay(&rt, "cita"));
-    assert_eq!(escrito(&rt), "mirá ¿qué? ");
+    assert_eq!(escrito(&rt), format!("mirá ¿qué?{LAPIZ} "));
     assert_eq!(cita(&rt).comment.as_deref(), Some("¿qué?"));
 
     // Se sigue escribiendo, y se manda como lo entiende T3.

@@ -181,6 +181,7 @@ pub fn preparar(spec: AppSpec<App>) -> rune::App<App> {
     let app = app.gpu_backend(rune::GpuBackend::Metal);
     // `-webkit-font-smoothing: antialiased`, que T3 pone en todo el texto.
     app.font_smoothing(rune::FontSmoothing::Off)
+        .lazy_pua_fonts(&[include_bytes!("../fuentes/lapiz.ttf")])
         .on_ime(terminales::componer)
         .on_open_url(|s, url, tx| s.abrir_invitacion(url, tx))
         .on_quit_request(App::pedir_salir)

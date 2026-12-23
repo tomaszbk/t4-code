@@ -22,8 +22,8 @@ const PROJECTS: usize = 5;
 const MODELS: usize = 8;
 /// `COMPOSER_CONTEXT_LABEL_MAX_CHARS`, en unidades UTF-16.
 const LABEL: usize = 200;
-/// Cuánto entra en la ficha de una cita.
-const QUOTE: usize = 36;
+/// Cuánto entra en la ficha de una cita: unos 16em, como en T3.
+const QUOTE: usize = 32;
 const CONTEXT: &str = "t3-context://v1/thread/thread_";
 /// Una respuesta que se contesta: ver [`crate::reply`].
 pub(crate) const RESPONSE: &str = "t3-context://v1/response/";
