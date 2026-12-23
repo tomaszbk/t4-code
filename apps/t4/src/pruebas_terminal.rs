@@ -159,16 +159,6 @@ fn el_teclado_vuelve_a_la_terminal_del_hilo() {
     assert_eq!(ida_y_vuelta(&mut rt), (false, false));
 }
 
-#[test]
-fn lo_que_recien_empezo_no_recibe_otro_comando() {
-    let mut rt = abierta(hilo(&[]));
-    for _ in 0..2 {
-        rt.update(|s, tx| s.correr_en_terminal("sleep 60", tx));
-        cuadros(&mut rt, 2);
-    }
-    assert_eq!(ids(&rt), ["term-1", "term-2"]);
-}
-
 fn pantalla(rt: &Banco) -> Option<String> {
     let pane = &rt.state().term.superficie;
     let ficha = rt.state().terminal_a_la_vista()?;
@@ -308,21 +298,8 @@ fn una_terminal_en_el_servidor() {
     escribir(&mut rt, "echo hola-$((40+2))");
     esperar(&mut rt, "lo que contesta", |rt| dice(rt, "hola-42"));
 
-    // El botón de un bloque de código usa esta cuando está libre; con algo corriendo, abre otra.
-    let ocupada = |rt: &Banco| {
-        let s = rt.state();
-        let (key, c) = s.cajon_abierto().unwrap();
-        s.ocupada(key, &c.ids[0])
-    };
-    esperar(&mut rt, "que se libere", |rt| !ocupada(rt));
-    rt.update(|s, tx| s.correr_en_terminal("echo corri-$((1+1)); sleep 60", tx));
+    escribir(&mut rt, "echo corri-$((1+1)); sleep 60");
     esperar(&mut rt, "lo que corre", |rt| dice(rt, "corri-2"));
-    assert_eq!(ids(&rt).len(), 1);
-    rt.update(|s, tx| s.correr_en_terminal("echo otra-$((1+2))", tx));
-    esperar(&mut rt, "la nueva", |rt| dice(rt, "otra-3"));
-    assert_eq!(ids(&rt).len(), 2);
-    escribir(&mut rt, "exit");
-    esperar(&mut rt, "que se cierre", |rt| ids(rt).len() == 1);
     con(
         &mut rt,
         Key::Text("c".into()),
@@ -331,7 +308,8 @@ fn una_terminal_en_el_servidor() {
             ..Mods::NONE
         },
     );
-    esperar(&mut rt, "que se libere", |rt| !ocupada(rt));
+    escribir(&mut rt, "echo libre-$((40+2))");
+    esperar(&mut rt, "que se libere", |rt| dice(rt, "libre-42"));
 
     // El programa se entera del tamaño de la ventana.
     let filas = |rt: &Banco| {

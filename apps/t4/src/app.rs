@@ -89,6 +89,7 @@ pub struct App {
     pub cambios: Cambios,
     pub carpeta: Carpeta,
     pub term: Terminales,
+    pub corre: crate::correr::Correr,
     pub devices: Devices,
     pub eco: Eco,
     pub uso: Uso,
@@ -171,6 +172,7 @@ impl App {
             cambios: Cambios::default(),
             carpeta: Carpeta::default(),
             term: Terminales::default(),
+            corre: crate::correr::Correr::default(),
             devices: Devices::default(),
             eco: Eco::default(),
             uso: Uso::default(),
@@ -834,6 +836,7 @@ pub fn poll(s: &mut App, ahora: f64, tx: &mut Tx) -> bool {
     cambio |= s.poner_al_dia_navegador(tx);
     cambio |= s.poll_ramas(tx);
     cambio |= s.poll_terminales(tx);
+    cambio |= s.poll_corridas();
     cambio |= s.poll_eco();
     cambio |= s.poll_devices(tx);
     cambio |= s.poll_uso(tx);

@@ -27,23 +27,6 @@ pub fn boton_terminal(s: &App, t: &Tema) -> Option<El> {
     )
 }
 
-/// El botón de un bloque de código, igual a los que ya tiene al lado.
-pub fn correr(p: &opencode_ui::palette::Pal, comando: String) -> El {
-    let dice = "Run in terminal";
-    el().key("correr")
-        .role("button")
-        .label(dice)
-        .help(dice)
-        .help_above()
-        .size(24.0, 24.0)
-        .center()
-        .radius(6.0)
-        .hover(p.hover)
-        .press(p.pressed)
-        .on_press(move |s: &mut App, tx: &mut Tx| s.correr_en_terminal(&comando, tx))
-        .child(icon(&i::CORRER, 14.0).color(p.icon_muted))
-}
-
 type Hace = fn(&mut App, &mut Tx);
 
 fn acciones() -> [(&'static str, &'static Icon, &'static str, Hace); 3] {

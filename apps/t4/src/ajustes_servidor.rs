@@ -3,6 +3,7 @@
 //! `packages/contracts/src/settings.ts`.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use serde_json::{Value, json};
@@ -278,11 +279,19 @@ struct Pendiente {
 type Vuelta = (Arc<str>, &'static str, u64, Result<(), String>);
 
 #[derive(Default)]
+struct Ultimo {
+    vuelta: AtomicU64,
+    manda: Mutex<()>,
+}
+
+#[derive(Default)]
 pub struct DelServidor {
     elegido: Option<Arc<str>>,
     pendientes: HashMap<(Arc<str>, &'static str), Pendiente>,
     pub falla: Option<String>,
     vueltas: u64,
+    /// De cada uno, el último pedido, y quién lo está mandando.
+    ultimos: HashMap<(Arc<str>, &'static str), Arc<Ultimo>>,
     buzon: Arc<Mutex<Vec<Vuelta>>>,
 }
 
@@ -333,9 +342,18 @@ impl App {
             guardado: false,
         };
         mio.pendientes.insert((id.clone(), campo), pendiente);
+        let ultimo = mio.ultimos.entry((id.clone(), campo)).or_default();
+        ultimo.vuelta.store(vuelta, Ordering::SeqCst);
+        let ultimo = ultimo.clone();
         let (buzon, avisar) = (mio.buzon.clone(), self.avisar.clone());
         std::thread::spawn(move || {
+            // De a uno, y sin los que ya se cambiaron por otro: así queda el último.
+            let turno = ultimo.manda.lock().unwrap_or_else(PoisonError::into_inner);
+            if ultimo.vuelta.load(Ordering::SeqCst) != vuelta {
+                return;
+            }
             let como = Server::new(enlace).set_setting(campo, &valor);
+            drop(turno);
             let como = como.map_err(|e| e.to_string());
             let mut b = buzon.lock().unwrap_or_else(PoisonError::into_inner);
             b.push((id, campo, vuelta, como));

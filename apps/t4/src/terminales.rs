@@ -9,9 +9,8 @@
 //! `terminales_ver.rs`.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
 
 use opencode_feature_terminal_surface as superficie;
 use rune::{Ime, Key, KeyEvent, PhysicalKeyCode, Tx};
@@ -35,8 +34,6 @@ pub const TAMANO: f32 = 13.0;
 const RESTO: f32 = 52.0 + 130.0;
 /// La respuesta segura al cerrar una.
 pub const NO: &str = "cerrar-terminal-no";
-/// Lo que puede tardar el servidor en darse cuenta de que en una terminal corre algo.
-const ENTERARSE: Duration = Duration::from_secs(4);
 /// Cuántos hilos se recuerdan con el cajón abierto.
 const RECORDADOS: usize = 200;
 
@@ -115,8 +112,6 @@ impl Cajon {
 pub type Quien = (ThreadKey, String);
 
 enum Aviso {
-    /// Ya muestra lo que decía, y acepta lo que se escriba.
-    Lista(String),
     /// El programa terminó, o la cerraron desde otro lado.
     Termino(Quien),
     Cerrada(Quien),
@@ -135,12 +130,6 @@ pub struct Terminales {
     en_el_chat: HashSet<ThreadKey>,
     /// Las que se están mirando, por su ficha.
     abiertas: HashMap<String, Terminal>,
-    /// De esas, las que ya se pueden usar.
-    listas: HashSet<String>,
-    /// Los comandos que esperan a que la suya abra.
-    por_correr: Vec<(String, String)>,
-    /// Cuándo se apretó Enter en cada una por última vez: puede estar ocupada y no saberse.
-    entro: Arc<Mutex<HashMap<String, Instant>>>,
     /// Las que hay en cada servidor.
     conocidas: HashMap<Arc<str>, Feed<Terminals>>,
     /// Los hilos que quedaron con el cajón abierto la vez pasada, como `servidor/hilo`.
@@ -158,9 +147,6 @@ impl Default for Terminales {
             escribe_en_otro: false,
             en_el_chat: HashSet::new(),
             abiertas: HashMap::new(),
-            listas: HashSet::new(),
-            por_correr: Vec::new(),
-            entro: Arc::default(),
             conocidas: HashMap::new(),
             recordados: Vec::new(),
             avisos: channel(),
@@ -197,29 +183,6 @@ fn grupo(key: &ThreadKey) -> String {
     superficie::workspace_key("fixture", &key.thread)
 }
 
-/// El comando de un bloque de código, si se puede correr con un clic. Uno de varios renglones no, ni
-/// uno con caracteres que no se ven: lo que se lee tiene que ser lo que se corre.
-pub fn comando_de(lenguaje: Option<&str>, codigo: &str) -> Option<String> {
-    let shell = matches!(
-        lenguaje?,
-        "sh" | "bash" | "zsh" | "fish" | "shell" | "powershell" | "pwsh"
-    );
-    let codigo = codigo.strip_suffix('\n').unwrap_or(codigo);
-    let comando = codigo.trim();
-    let escondido = |c: char| {
-        c.is_control()
-            || matches!(c, '\u{ad}' | '\u{600}'..='\u{605}' | '\u{61c}' | '\u{6dd}' | '\u{70f}'
-                | '\u{890}'..='\u{891}' | '\u{8e2}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
-                | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
-                | '\u{fff9}'..='\u{fffb}' | '\u{110bd}' | '\u{110cd}' | '\u{13430}'..='\u{1343f}'
-                | '\u{1bca0}'..='\u{1bca3}' | '\u{1d173}'..='\u{1d17a}' | '\u{e0001}'
-                | '\u{e0020}'..='\u{e007f}')
-    };
-    let se_puede =
-        shell && !comando.is_empty() && !comando.ends_with('\\') && !codigo.contains(escondido);
-    se_puede.then(|| comando.to_owned())
-}
-
 /// El alto con el que entra en la ventana.
 pub fn alto_en(pedido: f32, ventana: f32) -> f32 {
     let tope = (ventana * 0.75).floor().max(MINIMO);
@@ -235,14 +198,6 @@ pub fn letra(tamano: f32) -> Knobs {
     k.set(&superficie::TERM_FONT, LETRA as f32);
     k.set(&superficie::TERM_SIZE, tamano);
     k
-}
-
-impl Terminales {
-    fn anotar_enter(&self, ficha: &str) {
-        let mut entro = self.entro.lock().unwrap_or_else(PoisonError::into_inner);
-        entro.retain(|_, t| t.elapsed() < ENTERARSE);
-        entro.insert(ficha.to_owned(), Instant::now());
-    }
 }
 
 impl App {
@@ -282,28 +237,16 @@ impl App {
 
     /// Cómo se llama en la lista.
     pub fn nombre_de_terminal(&self, key: &ThreadKey, id: &str) -> String {
-        let hay = self.conocidas_de(key);
+        let hay = self.terminales_de(key);
         let suyo = hay.iter().find(|k| k.id == id && !k.label.is_empty());
         suyo.map_or_else(|| label(id), |k| k.label.clone())
     }
 
-    fn conocidas_de(&self, key: &ThreadKey) -> Vec<Known> {
+    pub fn terminales_de(&self, key: &ThreadKey) -> Vec<Known> {
         let feed = self.term.conocidas.get(&key.environment);
         let todas = feed.and_then(Feed::get);
         let suyas = todas.iter().flat_map(|t| &t.all);
         suyas.filter(|k| k.thread == *key.thread).cloned().collect()
-    }
-
-    /// Corre algo adentro, o recién se le mandó algo.
-    pub fn ocupada(&self, key: &ThreadKey, id: &str) -> bool {
-        let entro = self
-            .term
-            .entro
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let recien = entro.get(&ficha(&(key.clone(), id.to_owned())));
-        recien.is_some_and(|t| t.elapsed() < ENTERARSE)
-            || self.conocidas_de(key).iter().any(|k| k.id == id && k.busy)
     }
 
     fn cajon_mut(&mut self) -> Option<&mut Cajon> {
@@ -335,7 +278,9 @@ impl App {
         let Some(key) = self.hilo_con_terminal().cloned() else {
             return;
         };
-        let hay = self.conocidas_de(&key);
+        let mut hay = self.terminales_de(&key);
+        // Los comandos de una respuesta se ven ahí.
+        hay.retain(|k| crate::correr::de_terminal(&k.id).is_none());
         let tapada = self.chat_tapado();
         let c = self.term.cajones.entry(key).or_default();
         if c.abierto && !tapada {
@@ -362,7 +307,7 @@ impl App {
     /// Otra en la misma carpeta. Devuelve su id.
     pub fn nueva_terminal(&mut self, tx: &mut Tx) -> Option<String> {
         let key = self.hilo_con_terminal()?.clone();
-        let hay = self.conocidas_de(&key);
+        let hay = self.terminales_de(&key);
         let c = self.term.cajones.entry(key).or_default();
         let usados = hay.iter().map(|k| &k.id).chain(&c.ids).chain(&c.cerrando);
         let id = next_id(usados.map(String::as_str));
@@ -371,51 +316,16 @@ impl App {
         Some(id)
     }
 
-    /// Corre algo en una terminal libre del hilo, la que se ve si se puede, o en una nueva.
-    pub fn correr_en_terminal(&mut self, comando: &str, tx: &mut Tx) {
-        let Some(key) = self.hilo_con_terminal().cloned() else {
-            return;
-        };
-        let c = self.term.cajones.get(&key);
-        // Las que no se llaman como las de la app las abrió un guion del proyecto.
-        let libre = |id: &&String| {
-            label(id) != **id
-                && c.is_some_and(|c| !c.cerrando.contains(*id))
-                && !self.ocupada(&key, id)
-        };
-        let vista = c.and_then(|c| c.activa.as_ref()).filter(libre);
-        let otra = || c?.ids.iter().find(libre);
-        let id = match vista.or_else(otra).cloned() {
-            Some(id) => {
-                let c = self.term.cajones.entry(key.clone()).or_default();
-                c.agregar(&id);
-                self.enfocar_terminal(tx);
-                id
-            }
-            None => self.nueva_terminal(tx).expect("el hilo acepta terminales"),
-        };
-        let f = ficha(&(key, id));
-        self.term.anotar_enter(&f);
-        self.term.por_correr.push((f, format!("{comando}\r")));
-        self.correr_lo_pendiente();
+    /// Una que ya corre, a la vista.
+    pub fn traer_terminal(&mut self, key: &ThreadKey, id: &str, tx: &mut Tx) {
+        let c = self.term.cajones.entry(key.clone()).or_default();
+        c.agregar(id);
+        self.enfocar_terminal(tx);
     }
 
-    fn correr_lo_pendiente(&mut self) {
-        let t = &mut self.term;
-        let (ya, falta) = std::mem::take(&mut t.por_correr)
-            .into_iter()
-            .partition(|(f, _)| t.listas.contains(f));
-        t.por_correr = falta;
-        for (f, comando) in ya {
-            let tabs = t
-                .superficie
-                .workspaces
-                .values_mut()
-                .flat_map(|w| &mut w.tabs);
-            if let Some(tab) = tabs.into_iter().find(|t| *t.id == *f) {
-                tab.session.write_bytes(comando.into_bytes());
-            }
-        }
+    pub fn esta_en_el_cajon(&self, key: &ThreadKey, id: &str) -> bool {
+        let c = self.term.cajones.get(key);
+        c.is_some_and(|c| c.ids.iter().any(|i| i == id) || c.cerrando.contains(id))
     }
 
     pub fn elegir_terminal(&mut self, id: &str, tx: &mut Tx) {
@@ -482,7 +392,6 @@ impl App {
     fn sacar_terminal(&mut self, quien: &Quien, tx: &mut Tx) {
         let f = ficha(quien);
         self.term.abiertas.remove(&f);
-        self.term.por_correr.retain(|(cual, _)| *cual != f);
         superficie::close_terminal_tab(self, &grupo(&quien.0), &f, tx);
         if let Some(c) = self.term.cajones.get_mut(&quien.0) {
             c.quitar(&quien.1);
@@ -490,31 +399,33 @@ impl App {
         self.anotar(tx);
     }
 
+    /// Dónde se abre una del hilo abierto. `None`: todavía no se sabe.
+    pub fn lugar_de_terminal(&self, key: &ThreadKey, id: &str) -> Option<(t3_state::Link, Place)> {
+        let link = self.enlaces.get(&key.environment)?.clone();
+        let trabaja = self.trabaja_en();
+        if trabaja.carpeta.is_empty() {
+            return None;
+        }
+        let raiz = self.raiz_del_hilo();
+        let place = Place {
+            thread: key.thread.to_string(),
+            terminal: id.to_owned(),
+            root: raiz.unwrap_or_else(|| trabaja.carpeta.clone()),
+            worktree: trabaja.copia.then(|| trabaja.carpeta.clone()),
+            cwd: trabaja.carpeta,
+        };
+        Some((link, place))
+    }
+
     /// Empieza a mirarla. Si no existe, el servidor la crea. `false`: todavía no se puede.
     fn mirar_terminal(&mut self, quien: &Quien) -> Result<bool, String> {
         let (key, id) = quien;
         let ficha = ficha(quien);
-        let link = self.enlaces.get(&key.environment).cloned();
-        let trabaja = self.trabaja_en();
-        let (Some(link), false) = (link, trabaja.carpeta.is_empty()) else {
+        let Some((link, place)) = self.lugar_de_terminal(key, id) else {
             return Ok(false);
         };
-        let place = Place {
-            thread: key.thread.to_string(),
-            terminal: id.clone(),
-            root: self
-                .raiz_del_hilo()
-                .unwrap_or_else(|| trabaja.carpeta.clone()),
-            worktree: trabaja.copia.then(|| trabaja.carpeta.clone()),
-            cwd: trabaja.carpeta,
-        };
         let (para, teclas) = channel();
-        let (entro, suya) = (self.term.entro.clone(), ficha.clone());
         let sink = Box::new(move |sale: StreamOut<'_>| {
-            if matches!(sale, StreamOut::Input(b) if b.contains(&b'\r')) {
-                let mut entro = entro.lock().unwrap_or_else(PoisonError::into_inner);
-                entro.insert(suya.clone(), Instant::now());
-            }
             let _ = para.send(match sale {
                 StreamOut::Input(b) => Input::Keys(b.to_vec()),
                 StreamOut::Reply(b) => Input::Reply(b.to_vec()),
@@ -541,15 +452,12 @@ impl App {
         )?;
         let (avisos, avisar) = (self.term.avisos.0.clone(), self.avisar.clone());
         let quien = quien.clone();
-        let esta = ficha.clone();
-        self.term.listas.remove(&ficha);
         let on = move |llega: Output| {
             let aviso = match llega {
                 Output::Start(historia) => {
                     // Desde cero: al reconectar vuelve a venir entera.
                     mango.feed("\x1bc");
-                    mango.replay(historia);
-                    Aviso::Lista(esta.clone())
+                    return mango.replay(historia);
                 }
                 Output::Text(t) => return mango.feed(t),
                 Output::Cleared(sigue) => {
@@ -557,7 +465,7 @@ impl App {
                     return mango.feed(sigue);
                 }
                 Output::Error(por) => return mango.feed(format!("\r\n[terminal] {por}\r\n")),
-                Output::Exited => Aviso::Termino(quien.clone()),
+                Output::Exited(_) => Aviso::Termino(quien.clone()),
                 Output::Closed => Aviso::Cerrada(quien.clone()),
             };
             let _ = avisos.send(aviso);
@@ -584,11 +492,6 @@ impl App {
         }
         while let Ok(a) = self.term.avisos.1.try_recv() {
             let (quien, termino) = match a {
-                Aviso::Lista(f) => {
-                    self.term.listas.insert(f);
-                    self.correr_lo_pendiente();
-                    continue;
-                }
                 Aviso::Termino(q) => (q, true),
                 Aviso::Cerrada(q) => (q, false),
             };
@@ -640,7 +543,6 @@ impl App {
             .flat_map(|w| w.tabs.iter().map(|t| &*t.id))
             .collect();
         t.abiertas.retain(|f, _| hay.contains(&**f));
-        t.listas.retain(|f| hay.contains(&**f));
         cambio | superficie::poll_panel(self, tx)
     }
 
@@ -658,8 +560,11 @@ impl App {
             return false;
         };
         let suyas = todas.all.iter().filter(|k| k.thread == *key.thread);
-        let suyas: Vec<_> = suyas.collect();
         let c = self.term.cajones.entry(key.clone()).or_default();
+        // Las de los comandos de una respuesta se ven ahí, salvo que se las traiga.
+        let suyas: Vec<_> = suyas
+            .filter(|k| crate::correr::de_terminal(&k.id).is_none() || c.ids.contains(&k.id))
+            .collect();
         let mut cambio = c.poner_al_dia(&todas.manager, &suyas);
         // Quedó abierto la última vez, y su terminal sigue ahí.
         let k = clave(key);
@@ -785,28 +690,6 @@ mod tests {
         assert!(!c.poner_al_dia("y", &[&b]));
         assert!(!c.poner_al_dia("y", &[]));
         assert!(c.cerrando.is_empty() && c.ids.is_empty());
-    }
-
-    #[test]
-    fn que_se_puede_correr() {
-        let da = |l, c| comando_de(Some(l), c);
-        assert_eq!(
-            da("bash", "npm test -- --watch\n").as_deref(),
-            Some("npm test -- --watch")
-        );
-        assert_eq!(da("zsh", "  ls \n").as_deref(), Some("ls"));
-        assert_eq!(da("ts", "ls\n"), None);
-        assert_eq!(comando_de(None, "ls\n"), None);
-        for no in [
-            "\n",
-            "ls\npwd\n",
-            "ls \\\n",
-            "rm\u{202e}x\n",
-            "ls\u{200b}\n",
-            "ls\x1b[A\n",
-        ] {
-            assert_eq!(da("sh", no), None, "{no:?}");
-        }
     }
 
     #[test]

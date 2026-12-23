@@ -1,0 +1,113 @@
+diff --git a/packages/desktop/crates/session-view/src/lib.rs b/packages/desktop/crates/session-view/src/lib.rs
+index 81d25c8..2eef404 100644
+--- a/packages/desktop/crates/session-view/src/lib.rs
++++ b/packages/desktop/crates/session-view/src/lib.rs
+@@ -420,6 +420,16 @@ pub trait TimelineHost: Sized + 'static {
+     fn code_block_actions(_p: &palette::Pal, _language: Option<&str>, _source: &str) -> Vec<El> {
+         Vec::new()
+     }
++    /// T4: like [`Self::code_block_actions`] for the block named `block`, which stays the same while
++    /// its reply does, and what the block shows under its code: a command's output.
++    fn code_block_own(_p: &palette::Pal, _block: &str, _language: Option<&str>, _source: &str) -> (Vec<El>, Option<El>) {
++        (Vec::new(), None)
++    }
++    /// T4: changes whenever a [`Self::code_block_own`] answer may have. A host that changes it
++    /// changes [`Self::code_links_version`] too, so the rows with code build again.
++    fn code_block_own_version() -> u64 {
++        0
++    }
+     fn send_request(&self, _req: Request) {}
+     fn can_switch_model(&self) -> bool {
+         false
+diff --git a/packages/desktop/crates/session-view/src/style.rs b/packages/desktop/crates/session-view/src/style.rs
+index 6f47647..ba22ffa 100644
+--- a/packages/desktop/crates/session-view/src/style.rs
++++ b/packages/desktop/crates/session-view/src/style.rs
+@@ -182,9 +182,9 @@ fn apply_markdown_core(
+     copied: &[String],
+     wrap_scope: &Rc<str>,
+     overflow_frame: Option<&str>,
+-    wrap_meta: (bool, usize),
++    wrap_meta: (bool, usize, u64),
+ ) -> Markdown {
+-    let (wrap_default, code_index_offset) = wrap_meta;
++    let (wrap_default, code_index_offset, own_version) = wrap_meta;
+     md.autolink_code(true)
+         .style(style)
+         .selectable(true)
+@@ -208,7 +208,7 @@ fn apply_markdown_core(
+             wrap_scope,
+             overflow_frame,
+             crate::scroller::device_scale().to_bits(),
+-            code_index_offset,
++            (code_index_offset, own_version),
+         ))
+ }
+ 
+@@ -253,7 +253,7 @@ fn configure_markdown_offset<S: TimelineHost, H: rune_kit::markdown::HighlightIt
+         &copied,
+         &wrap_scope,
+         overflow_frame.as_deref(),
+-        (wrap_default, code_index_offset),
++        (wrap_default, code_index_offset, S::code_block_own_version()),
+     )
+     .highlights(highlights)
+     .code_frame({
+diff --git a/packages/desktop/crates/session-view/src/style/wrap.rs b/packages/desktop/crates/session-view/src/style/wrap.rs
+index 7449266..310897e 100644
+--- a/packages/desktop/crates/session-view/src/style/wrap.rs
++++ b/packages/desktop/crates/session-view/src/style/wrap.rs
+@@ -313,6 +313,11 @@ pub(super) fn code_card<S: TimelineHost>(
+     } else {
+         S::code_block_actions(p, c.language, c.source)
+     };
++    let (own, below) = if c.open {
++        (Vec::new(), None)
++    } else {
++        S::code_block_own(p, &format!("{scope}:{abs_index}"), c.language, c.source)
++    };
+     // T4: T3 offers it on every block, not only on those that overflow.
+     let _ = overflow_frame;
+     let wrap = (!c.open)
+@@ -357,6 +362,7 @@ pub(super) fn code_card<S: TimelineHost>(
+                 .gap(2.0)
+                 .children(wrap)
+                 .children(actions)
++                .children(own)
+                 .child(copy),
+         );
+     col()
+@@ -373,6 +379,7 @@ pub(super) fn code_card<S: TimelineHost>(
+         )
+         .child(header)
+         .child(card)
++        .children(below)
+ }
+ 
+ /// T4: the icon a file in `language` has, or `None` when it would be the plain one, as T3's
+diff --git a/packages/desktop/crates/session-view/src/timeline/row_build/turn_text.rs b/packages/desktop/crates/session-view/src/timeline/row_build/turn_text.rs
+index a5af61e..19bd417 100644
+--- a/packages/desktop/crates/session-view/src/timeline/row_build/turn_text.rs
++++ b/packages/desktop/crates/session-view/src/timeline/row_build/turn_text.rs
+@@ -209,7 +209,7 @@ impl RowSpec {
+             dw,
+             body_scan.has(FLAG_FENCE).then(|| (body.with_str(|b| s.diagrams().hidden_in(paced_slice.map_or(b, |n| &b[..n]))), body_scan.has(FLAG_MERMAID).then(rune_kit::mermaid::web_ready_generation))),
+             line,
+-            (copied, wrap, math_gen, pictures, chips, own, (code, videos, inline_media)),
++            (copied, wrap, math_gen, pictures, chips, own, ((code, body_scan.has(FLAG_FENCE).then(S::code_block_own_version)), videos, inline_media)),
+         );
+         let ver_hash = stamp_cache::hash_content_ver(stamp_cache::TAG_TURN_TEXT, ver);
+         if let Some(w) = cache && !streaming && !claiming && !body_scan.has(FLAG_UI) && !body_scan.has(FLAG_MERMAID) && !body_scan.has(FLAG_SES) {
+diff --git a/packages/desktop/crates/session-view/src/timeline/stream_prefix.rs b/packages/desktop/crates/session-view/src/timeline/stream_prefix.rs
+index f647a9f..833c9de 100644
+--- a/packages/desktop/crates/session-view/src/timeline/stream_prefix.rs
++++ b/packages/desktop/crates/session-view/src/timeline/stream_prefix.rs
+@@ -560,7 +560,7 @@ pub(super) fn try_render_split<S: TimelineHost>(
+         }
+         if info.settled_fences > 0 {
+             (crate::copied::stamp(s), s.wrap_code_blocks(), super::group_hash::code_wrap_stamp(s.code_wrap_overrides(), row_key),
+-                rune_kit::syntax::web_ready_generation(), (!bool_code_ov).then_some(style)).hash(&mut h);
++                (rune_kit::syntax::web_ready_generation(), S::code_block_own_version()), (!bool_code_ov).then_some(style)).hash(&mut h);
+         }
+         if info.settled_hints.has_img || info.settled_hints.has_link {
+             let m = s.media_store();

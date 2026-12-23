@@ -43,8 +43,8 @@ pub enum Output {
     Start(String),
     Text(String),
     Cleared(String),
-    /// El programa terminó. La terminal queda, con lo que escribió.
-    Exited,
+    /// El programa terminó, con este código. La terminal queda, con lo que escribió.
+    Exited(Option<i32>),
     /// La cerraron, acá o en otro lado.
     Closed,
     Error(String),
@@ -114,12 +114,16 @@ pub fn next_id<'a>(used: impl IntoIterator<Item = &'a str>) -> String {
 }
 
 fn read(event: &Value) -> Vec<Output> {
+    let exited = |s: &Value| {
+        let code = s["exitCode"].as_i64().and_then(|c| i32::try_from(c).ok());
+        Output::Exited(code)
+    };
     let start = |s: &Value| {
         let mut all = vec![Output::Start(str_of(s, "history").to_owned())];
         all.extend(text(s, "error").map(|e| Output::Error(e.to_string())));
         match str_of(s, "status") {
-            "exited" => all.push(Output::Exited),
-            "error" if all.len() == 1 => all.push(Output::Exited),
+            "exited" => all.push(exited(s)),
+            "error" if all.len() == 1 => all.push(exited(s)),
             _ => {}
         }
         all
@@ -130,7 +134,7 @@ fn read(event: &Value) -> Vec<Output> {
         "cleared" => vec![Output::Cleared(
             str_of(event, "pendingControlSequence").to_owned(),
         )],
-        "exited" => vec![Output::Exited],
+        "exited" => vec![exited(event)],
         "closed" => vec![Output::Closed],
         "error" => vec![Output::Error(str_of(event, "message").to_owned())],
         _ => Vec::new(),

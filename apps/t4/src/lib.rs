@@ -57,6 +57,11 @@ mod cola;
 mod color;
 mod compositor;
 mod compositor_ver;
+mod correr;
+mod correr_aca;
+#[cfg(test)]
+mod correr_pruebas;
+mod correr_ver;
 mod detalles;
 mod detalles_ver;
 mod devices;

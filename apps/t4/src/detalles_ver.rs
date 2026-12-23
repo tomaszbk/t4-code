@@ -286,11 +286,13 @@ fn ficha(s: &App, t: &Tema) -> El {
         .fill(c.card)
         .border(1.0, c.foreground.alpha(0.1))
         .child(arriba);
-    if abajo.is_empty() {
-        return hoja;
-    }
-    hoja.child(el().w_full().h(1.0).fill(c.border.alpha(c.border.a * 0.65)))
-        .child(seccion().children(abajo))
+    // Los comandos que corren van al final, para frenarlos.
+    let partes = [abajo, crate::correr_ver::en_los_detalles(s, t)];
+    let partes = partes.into_iter().filter(|p| !p.is_empty());
+    partes.fold(hoja, |hoja, parte| {
+        hoja.child(el().w_full().h(1.0).fill(c.border.alpha(c.border.a * 0.65)))
+            .child(seccion().children(parte))
+    })
 }
 
 fn ultima(ruta: &str) -> &str {

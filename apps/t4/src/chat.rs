@@ -133,11 +133,20 @@ impl TimelineHost for App {
             .map(|a| a.carpeta.as_str())
             .filter(|c| !c.is_empty())
     }
-    /// Correr un comando de la respuesta, sin copiarlo.
-    fn code_block_actions(p: &Pal, lenguaje: Option<&str>, codigo: &str) -> Vec<El> {
-        let comando = crate::terminales::comando_de(lenguaje, codigo);
-        let boton = comando.map(|c| crate::terminales_ver::correr(p, c));
-        boton.into_iter().collect()
+    /// Correr un comando de la respuesta, y lo que va escribiendo.
+    fn code_block_own(
+        p: &Pal,
+        bloque: &str,
+        lenguaje: Option<&str>,
+        codigo: &str,
+    ) -> (Vec<El>, Option<El>) {
+        crate::correr_ver::en_el_bloque(p, bloque, lenguaje, codigo)
+    }
+    fn code_block_own_version() -> u64 {
+        crate::correr::mostrado(|m| m.version)
+    }
+    fn code_links_version(&self, _: &str) -> u64 {
+        crate::correr::mostrado(|m| m.version)
     }
     /// Lo que se puede hacer con un pedido, después de copiarlo.
     fn user_actions(&self, p: &Pal, session: &str, id: &str) -> Option<El> {

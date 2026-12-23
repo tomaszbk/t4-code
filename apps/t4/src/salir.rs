@@ -36,6 +36,7 @@ impl App {
     /// Ya se cierra: espera a que esté en el disco cómo quedó la ventana y lo escrito en los chats.
     pub fn antes_de_salir(&mut self) {
         self.guardar_ya();
+        self.corre.soltar_lo_de_aca();
         self.guarda_interfaz = None;
         self.guarda_panel = None;
         self.comp.terminar_de_guardar();
