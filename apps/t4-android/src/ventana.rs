@@ -84,6 +84,12 @@ extern "C" fn Java_local_t4_Principal_conectar(
     let _ = t4::ABRIR_HTML.set(|titulo: &str, url: &str| {
         pedir(c"abrirHtml", &format!("{titulo}\n{url}"));
     });
+    let _ = t4::CAPTURAR_HTML.set(|seq: u64, url: &str, ancho: u32, alto: u32, escala: f32| {
+        pedir(
+            c"capturarHtml",
+            &format!("{seq}\n{ancho}\n{alto}\n{escala}\n{url}"),
+        );
+    });
     if dibujo > 0 {
         android::set_small_icon(dibujo);
     }
@@ -113,6 +119,36 @@ extern "C" fn Java_local_t4_Principal_permisoContestado(
 #[unsafe(no_mangle)]
 extern "C" fn Java_local_t4_Principal_hayRed(_: *mut c_void, _: *mut c_void) {
     t4::guardia::hay_red();
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn Java_local_t4_Principal_htmlCapturado(
+    env: *mut c_void,
+    _: *mut c_void,
+    seq: i64,
+    png: *mut c_void,
+) {
+    let bytes = if png.is_null() {
+        None
+    } else {
+        let env: *mut JNIEnv = env.cast();
+        let arr: rune_core::android_ffi::jbyteArray = png.cast();
+        // SAFETY: `env` y `png` vienen de la llamada JNI de `Principal.htmlCapturado`.
+        unsafe {
+            let f = &**env;
+            let len = f.GetArrayLength.map_or(0, |g| g(env, arr));
+            if len > 0
+                && let Some(leer) = f.GetByteArrayRegion
+            {
+                let mut buf = vec![0u8; len as usize];
+                leer(env, arr, 0, len, buf.as_mut_ptr().cast());
+                Some(buf)
+            } else {
+                None
+            }
+        }
+    };
+    t4::html_capturado(seq.max(0) as u64, bytes);
 }
 
 #[unsafe(no_mangle)]

@@ -841,6 +841,9 @@ impl App {
 pub fn setup(s: &mut App, avisar: Waker) {
     s.vista.setup(avisar.clone(), rune::is_headless());
     crate::medios::conectar(s.medios.clone(), &mut s.vista.media);
+    crate::html_vista::conectar(s.medios.clone(), avisar.clone());
+    #[cfg(target_os = "macos")]
+    crate::html_macos::instalar();
     s.forzado = match arg("--theme").as_deref() {
         Some("dark") => Some(true),
         Some("light") => Some(false),
@@ -931,6 +934,7 @@ pub fn poll(s: &mut App, ahora: f64, tx: &mut Tx) -> bool {
     cambio |= s.poll_busqueda(tx);
     s.poll_cita(tx);
     cambio |= s.poll_fotos(tx);
+    cambio |= crate::html_vista::poll();
     cambio |= s.poll_borradores();
     cambio |= s.poner_al_dia_navegador(tx);
     cambio |= s.poll_ramas(tx);
@@ -1117,6 +1121,20 @@ pub fn ver(s: &App, cx: &mut Cx<App>) -> El {
     s.ancho.set((win_w - izquierda - derecha).max(0.0));
     let t = s.tema();
     cx.help_look(crate::tema::globo(t));
+    crate::html_vista::actualizar_entorno(
+        s.columna().ancho - 8.0,
+        cx.env().scale,
+        crate::navegador::fragmento_tema_html(if angosta {
+            crate::tema::tema_movil(false)
+        } else {
+            tema(false)
+        }),
+        crate::navegador::fragmento_tema_html(if angosta {
+            crate::tema::tema_movil(true)
+        } else {
+            tema(true)
+        }),
+    );
     if (s.barra.alto_esperado(angosta) - alto).abs() > 0.5
         && let Some(avisar) = &s.avisar
     {

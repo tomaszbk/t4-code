@@ -98,6 +98,9 @@ mod globos;
 pub mod guardia;
 mod hilo;
 mod historial;
+#[cfg(target_os = "macos")]
+mod html_macos;
+mod html_vista;
 mod iconos;
 mod iconos_proyecto;
 mod inventada;
@@ -213,8 +216,20 @@ pub static ESCANEAR: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
 /// Darle al sistema el instalador de una versión nueva. También es de `apps/t4-android`.
 pub static INSTALAR: std::sync::OnceLock<fn(&std::path::Path)> = std::sync::OnceLock::new();
 
-/// Abrir una vista previa HTML adentro de la app (WebView en Android).
+/// Abrir una vista previa HTML adentro de la app (WebView en Android, WKWebView en macOS).
 pub static ABRIR_HTML: std::sync::OnceLock<fn(&str, &str)> = std::sync::OnceLock::new();
+
+/// Función que captura una URL HTML a PNG de forma asíncrona (`seq, url, ancho_pt, alto_pt, escala`).
+pub type CapturarHtmlFn = fn(u64, &str, u32, u32, f32);
+
+/// Capturar una URL HTML a PNG de forma asíncrona (`seq, url, ancho_pt, alto_pt, escala`).
+/// Cuando termina, el motor nativo llama a [`html_capturado`].
+pub static CAPTURAR_HTML: std::sync::OnceLock<CapturarHtmlFn> = std::sync::OnceLock::new();
+
+/// Entrega el PNG capturado de un `html_render` (la llama `apps/t4-android` por JNI o `html_macos`).
+pub fn html_capturado(seq: u64, png: Option<Vec<u8>>) {
+    html_vista::entregar_captura(seq, png);
+}
 
 /// La app lista para correr, con o sin ventana.
 pub fn preparar(spec: AppSpec<App>) -> rune::App<App> {

@@ -21,6 +21,10 @@ class Principal : RuneActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        try {
+            android.webkit.WebView.enableSlowWholeDocumentDraw()
+        } catch (_: Throwable) {
+        }
         Cierre.anotar(applicationContext)
         Cierre.cuidar(this)
         super.onCreate(savedInstanceState)
@@ -84,6 +88,22 @@ class Principal : RuneActivity() {
         )
     }
 
+    @Suppress("unused")
+    fun capturarHtml(datos: String) {
+        val partes = datos.split('\n', limit = 5)
+        if (partes.size < 5) return
+        val seq = partes[0].toLongOrNull() ?: return
+        val ancho = partes[1].toIntOrNull() ?: 340
+        val alto = partes[2].toIntOrNull() ?: 320
+        val escala = partes[3].toFloatOrNull() ?: 2f
+        val url = partes[4]
+        if (url.isBlank()) {
+            htmlCapturado(seq, null)
+            return
+        }
+        HtmlFoto.capturar(this, seq, url, ancho, alto, escala)
+    }
+
     companion object {
         var visible = false
             private set
@@ -106,5 +126,8 @@ class Principal : RuneActivity() {
 
         /** Avisa de lo que cambió y devuelve lo mismo que [trabajando]. */
         @JvmStatic external fun mirar(): Int
+
+        /** Entrega el PNG de un `html_render` capturado en segundo plano. */
+        @JvmStatic external fun htmlCapturado(seq: Long, png: ByteArray?)
     }
 }

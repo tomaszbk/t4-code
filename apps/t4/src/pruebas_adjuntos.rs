@@ -414,7 +414,50 @@ fn html_render_queda_visible_fuera_de_worked_for() {
         hay(&rt, "html-render-att-chart"),
         "la tarjeta de html_render quedó escondida dentro de Worked for"
     );
-    crate::devices_pruebas::guardar_foto(&mut rt, "html-render-card");
+    let alto_tarjeta = rt
+        .runtime()
+        .elements()
+        .into_iter()
+        .rfind(|e| e.key.as_deref() == Some("html-render-att-chart"))
+        .unwrap()
+        .rect[3];
+    assert!(alto_tarjeta < 80.0, "tarjeta inicial {alto_tarjeta}");
+
+    // Cuando llega la captura PNG del WebView/WKWebView, la fila se redibuja inline al tamaño real.
+    let w = 640u32;
+    let h = 360u32;
+    let mut px = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let barra = y > 80
+                && y < 300
+                && (x % 80) > 16
+                && (x % 80) < 64
+                && y > 300 - ((x / 80 + 1) * 28);
+            if barra {
+                px.extend_from_slice(&[56, 189, 248, 255]);
+            } else {
+                px.extend_from_slice(&[24, 26, 32, 255]);
+            }
+        }
+    }
+    let png = rune::image::encode_png_rgba8(w, h, &px).unwrap();
+    let ancho_chat = rt.state().content_width();
+    let escala = rt.state().escala.get().max(1.0);
+    crate::html_vista::inyectar_png_prueba("att-chart", true, ancho_chat, escala, png);
+    cuadros(&mut rt, 4);
+    let alto_inline = rt
+        .runtime()
+        .elements()
+        .into_iter()
+        .rfind(|e| e.key.as_deref() == Some("html-render-att-chart"))
+        .unwrap()
+        .rect[3];
+    assert!(
+        alto_inline > alto_tarjeta + 100.0,
+        "debió crecer al tamaño inline: tarjeta={alto_tarjeta}, inline={alto_inline}"
+    );
+    crate::devices_pruebas::guardar_foto(&mut rt, "html-render-inline");
 }
 
 /// Fotos por referencia (`media:`), imágenes Markdown y adjuntos de respuesta despiertan el

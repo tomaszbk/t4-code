@@ -143,10 +143,10 @@ impl TimelineHost for App {
         crate::correr_ver::en_el_bloque(p, bloque, lenguaje, codigo)
     }
     fn code_block_own_version() -> u64 {
-        crate::correr::mostrado(|m| m.version)
+        crate::correr::mostrado(|m| m.version).wrapping_add(crate::html_vista::version())
     }
     fn code_links_version(&self, _: &str) -> u64 {
-        crate::correr::mostrado(|m| m.version)
+        crate::correr::mostrado(|m| m.version).wrapping_add(crate::html_vista::version())
     }
     /// Lo que se puede hacer con un pedido, después de copiarlo.
     fn user_actions(&self, p: &Pal, session: &str, id: &str) -> Option<El> {
@@ -333,7 +333,7 @@ impl TimelineHost for App {
     }
     fn host_fence(p: &Pal, bloque: &str) -> Option<El> {
         if let Some(json) = bloque.strip_prefix("html:") {
-            return crate::navegador::tarjeta_html(p, json);
+            return crate::html_vista::tarjeta_html(p, json);
         }
         Some(crate::tabla::boton(p, bloque))
     }

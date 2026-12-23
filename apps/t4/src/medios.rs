@@ -102,6 +102,38 @@ pub fn conectar(medios: Arc<Mutex<Medios>>, store: &mut MediaStore) {
     store.markdown.set_fetch(archivos, web);
 }
 
+/// Pide al servidor activo la dirección firmada de un adjunto HTML (`html_render`).
+pub fn url_html_firmada(
+    medios: &Arc<Mutex<Medios>>,
+    attachment_id: &str,
+    nombre_archivo: &str,
+) -> Option<String> {
+    let (link, _) = medios
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .enlace_para_hilo("")?;
+    let base = link.session().base().to_owned();
+    let recurso = json!({
+        "resource": {
+            "_tag": "attachment",
+            "attachmentId": attachment_id,
+            "fileName": nombre_archivo,
+            "mimeType": "text/html",
+            "disposition": "inline",
+        }
+    });
+    let raw = link
+        .client_within(Duration::from_secs(5))?
+        .call("assets.createUrl", &recurso)
+        .ok()?;
+    let resp: Value = serde_json::from_str(raw.get()).ok()?;
+    let rel = resp["relativeUrl"]
+        .as_str()
+        .and_then(|s| s.strip_prefix('/'))
+        .filter(|s| !s.starts_with('/'))?;
+    Some(format!("{base}/{rel}"))
+}
+
 fn pedir_asset(link: &Link, recurso: &Value) -> Result<Vec<u8>, String> {
     let client = link
         .client_within(Duration::from_secs(5))

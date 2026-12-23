@@ -1883,81 +1883,7 @@ fn tamano(bytes: u64) -> String {
     }
 }
 
-/// Tarjeta inline para un `html_render`: nunca se pliega dentro de "Worked for", y tocarla
-/// pide su dirección firmada en segundo plano para abrirla.
-pub fn tarjeta_html(p: &session_view::palette::Pal, raw: &str) -> Option<rune::El> {
-    let v: serde_json::Value = serde_json::from_str(raw.trim()).ok()?;
-    let id = v["id"].as_str()?.trim().to_owned();
-    if id.is_empty() {
-        return None;
-    }
-    let titulo = v["title"]
-        .as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("HTML preview")
-        .to_owned();
-    let titulo_clic = titulo.clone();
-    let id_clic = id.clone();
-    let icono = rune::el()
-        .size(32.0, 32.0)
-        .radius(8.0)
-        .fill(p.hover)
-        .center()
-        .shrink_by(0.0)
-        .child(rune::icon(&i::MUNDO, 16.0).color(p.text));
-    let textos = rune::col()
-        .grow(1.0)
-        .shrink()
-        .min_w(0.0)
-        .gap(2.0)
-        .child(
-            rune::text(titulo.clone())
-                .font(crate::tema::sm(500.0))
-                .color(p.text)
-                .truncate(),
-        )
-        .child(
-            rune::text("HTML preview")
-                .font(crate::tema::xs(400.0))
-                .color(p.muted),
-        );
-    let abrir = rune::row()
-        .gap(4.0)
-        .center_y()
-        .shrink_by(0.0)
-        .child(
-            rune::text("Open")
-                .font(crate::tema::xs(500.0))
-                .color(p.muted),
-        )
-        .child(rune::icon(&i::AFUERA, 13.0).color(p.muted));
-    Some(
-        rune::row()
-            .key(format!("html-render-{id}"))
-            .role("button")
-            .label(format!("{titulo} — Open HTML preview"))
-            .focusable(true)
-            .w_full()
-            .px(12.0)
-            .py(10.0)
-            .gap(10.0)
-            .radius(10.0)
-            .fill(p.layer1)
-            .border(1.0, p.border)
-            .center_y()
-            .cursor(rune::Cursor::Pointer)
-            .hover_fill(p.hover)
-            .on_press(move |s: &mut App, tx: &mut Tx| {
-                s.abrir_html_render(&id_clic, &titulo_clic, tx);
-            })
-            .child(icono)
-            .child(textos)
-            .child(abrir),
-    )
-}
-
-fn nombre_archivo_html(titulo: &str) -> String {
+pub(crate) fn nombre_archivo_html(titulo: &str) -> String {
     let mut limpio = String::new();
     let mut espacio = true;
     for c in titulo.chars() {
@@ -1986,7 +1912,7 @@ fn hex_color(c: rune::Color) -> String {
     format!("#{:02x}{:02x}{:02x}", u(c.r), u(c.g), u(c.b))
 }
 
-fn fragmento_tema_html(t: &crate::tema::Tema) -> String {
+pub(crate) fn fragmento_tema_html(t: &crate::tema::Tema) -> String {
     let c = &t.c;
     let payload = serde_json::json!({
         "appearance": if t.oscuro { "dark" } else { "light" },
