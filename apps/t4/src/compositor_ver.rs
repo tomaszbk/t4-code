@@ -3,7 +3,7 @@
 //! (MIT).
 
 use rune::{
-    Align, Color, Cursor, El, HasPopup, Icon, ScrollSpec, Shadow, Side, Tx, col, el, icon, row,
+    Align, Color, Cursor, Cx, El, HasPopup, Icon, ScrollSpec, Shadow, Side, Tx, col, el, icon, row,
     spacer, text, text_input,
 };
 use t3_actions::config::{ModelOption, OptionKind};
@@ -25,6 +25,9 @@ use crate::tema::{Tema, chico, letra, sm, xs};
 pub const ALTO_MAXIMO: f32 = 208.0;
 const ALTO_MINIMO: f32 = 54.0;
 const RENGLON: f32 = 22.75;
+/// Lo que se toca en un celular: los 44 puntos de T3, sin lo que la vista está agrandada.
+pub const DEDO: f32 = 38.0;
+const REDONDEO: f32 = 20.5;
 
 /// Un control al pie: `ComposerControl` de tamaño `sm`.
 /// Un color con menos opacidad de la que ya tiene: `border/70` en T3. `alpha` la reemplaza.
@@ -151,6 +154,10 @@ fn boton_modelo(s: &App, t: &Tema) -> El {
                 .truncate()
         }))
         .children(rapido.then(|| icon(&i::RAPIDO, 12.0).color(c.muted_foreground)))
+        .children(
+            s.angosta()
+                .then(|| icon(&i::ABAJO, 10.0).color(c.muted_foreground)),
+        )
 }
 
 pub fn boton_permisos(s: &App, t: &Tema) -> Option<El> {
@@ -194,28 +201,31 @@ fn boton_plan(s: &App, t: &Tema) -> Option<El> {
     })
 }
 
-fn redondo(clave: &'static str, dice: &str, dibujo: &'static Icon, tam: f32) -> El {
-    redondo_de(Color::WHITE, clave, dice, dibujo, tam)
-}
-
-fn redondo_de(
-    tinta: Color,
+/// El botón redondo. En un celular el círculo es más chico que lo que se puede tocar.
+fn redondo(
+    (fondo, tinta): (Color, Color),
     clave: &'static str,
     dice: &str,
     dibujo: &'static Icon,
     tam: f32,
+    dedo: bool,
 ) -> El {
-    el().key(clave)
+    let circulo = |lado: f32| {
+        let dibujo = icon(dibujo, tam).color(tinta);
+        let e = el().w(lado).h(lado).radius(lado / 2.0);
+        e.center().fill(fondo).child(dibujo)
+    };
+    let boton = match dedo {
+        true => el().w(DEDO).h(DEDO).center().child(circulo(26.0)),
+        false => circulo(32.0),
+    };
+    boton
+        .key(clave)
         .role("button")
         .label(dice.to_owned())
         .help(dice.to_owned())
         .help_above()
-        .w(32.0)
-        .h(32.0)
-        .radius(16.0)
-        .center()
         .preserve_focus_on_press(true)
-        .child(icon(dibujo, tam).color(tinta))
 }
 
 fn boton_principal(s: &App, traba: Option<&Traba>, t: &Tema) -> El {
@@ -224,14 +234,13 @@ fn boton_principal(s: &App, traba: Option<&Traba>, t: &Tema) -> El {
     let traba = traba.filter(|t| **t != Traba::Volviendo);
     let que = s.comp.boton(key, s.reloj, false);
     let escrito = s.escrito().para_mandar();
-    let apagado = |b: El| {
-        b.disabled(true)
-            .fill(c.foreground.alpha(0.12))
-            .color(c.muted_foreground)
+    let dedo = s.angosta();
+    let apagado = |clave, dice: &str, dibujo, tam| {
+        let colores = (c.foreground.alpha(0.12), c.muted_foreground);
+        redondo(colores, clave, dice, dibujo, tam, dedo).disabled(true)
     };
-    let prendido = |b: El| {
-        b.fill(c.primary)
-            .color(Color::WHITE)
+    let prendido = |clave, dice: &str, dibujo, tam| {
+        redondo((c.primary, Color::WHITE), clave, dice, dibujo, tam, dedo)
             .cursor(Cursor::Pointer)
             .hover_brightness(1.08)
             .on_press(|s: &mut App, tx: &mut Tx| {
@@ -239,19 +248,20 @@ fn boton_principal(s: &App, traba: Option<&Traba>, t: &Tema) -> El {
                 s.accion_principal(alterno, false, tx)
             })
     };
-    let rojo = |b: El| b.fill(c.error.alpha(0.9)).color(Color::WHITE);
+    let parar = |dice: &str| {
+        let colores = match dedo {
+            true => t.parar,
+            false => (c.error.alpha(0.9), Color::WHITE),
+        };
+        redondo(colores, "parar", dice, &i::PARAR, 12.0, dedo)
+    };
     let enviar = |dice: &str, dibujo: &'static Icon, tam: f32| match traba {
-        Some(por) => apagado(redondo_de(
-            c.muted_foreground,
-            "enviar",
-            por.dice(),
-            dibujo,
-            tam,
-        )),
-        None if !escrito => apagado(redondo_de(c.muted_foreground, "enviar", dice, dibujo, tam)),
-        None => prendido(redondo("enviar", dice, dibujo, tam)),
+        Some(por) => apagado("enviar", por.dice(), dibujo, tam),
+        None if !escrito => apagado("enviar", dice, dibujo, tam),
+        None => prendido("enviar", dice, dibujo, tam),
     };
     let sin_red = matches!(traba, Some(Traba::SinConexion | Traba::SoloLectura));
+    let cortado = "Environment disconnected";
     match que {
         Boton::Enviar => enviar("Submit message", &i::FLECHA, 14.0),
         Boton::ALaCola => enviar("Queue message", &i::A_LA_COLA, 16.0),
@@ -263,41 +273,17 @@ fn boton_principal(s: &App, traba: Option<&Traba>, t: &Tema) -> El {
             enviar(dice, &i::REDIRIGIR, 16.0)
         }
         Boton::GuardarEdicion => enviar("Update queued message", &i::TILDE, 16.0),
-        Boton::Guardando => apagado(redondo_de(
-            c.muted_foreground,
-            "enviar",
-            "Updating queued message",
-            &i::TILDE,
-            16.0,
-        )),
-        Boton::Parar if sin_red => apagado(redondo_de(
-            c.muted_foreground,
-            "parar",
-            "Environment disconnected",
-            &i::PARAR,
-            12.0,
-        )),
-        Boton::Parar => rojo(redondo("parar", "Stop generation", &i::PARAR, 12.0))
+        Boton::Guardando => apagado("enviar", "Updating queued message", &i::TILDE, 16.0),
+        Boton::Parar if sin_red => apagado("parar", cortado, &i::PARAR, 12.0),
+        Boton::Parar => parar("Stop generation")
             .cursor(Cursor::Pointer)
             .on_press(|s: &mut App, _: &mut Tx| s.parar()),
-        Boton::Parando => rojo(redondo("parar", "Stopping", &i::PARAR, 12.0))
-            .disabled(true)
-            .opacity(0.5),
-        Boton::Seguir if sin_red => apagado(redondo_de(
-            c.muted_foreground,
-            "seguir",
-            "Environment disconnected",
-            &i::SEGUIR,
-            14.0,
-        )),
-        Boton::Seguir if s.comp.siguiendo(key) => apagado(redondo_de(
-            c.muted_foreground,
-            "seguir",
-            "Resuming thread",
-            &i::SEGUIR,
-            14.0,
-        )),
-        Boton::Seguir => prendido(redondo("seguir", "Resume thread", &i::SEGUIR, 14.0)),
+        Boton::Parando => parar("Stopping").disabled(true).opacity(0.5),
+        Boton::Seguir if sin_red => apagado("seguir", cortado, &i::SEGUIR, 14.0),
+        Boton::Seguir if s.comp.siguiendo(key) => {
+            apagado("seguir", "Resuming thread", &i::SEGUIR, 14.0)
+        }
+        Boton::Seguir => prendido("seguir", "Resume thread", &i::SEGUIR, 14.0),
     }
 }
 
@@ -378,13 +364,36 @@ impl App {
     }
 }
 
-/// En una pantalla angosta, sin nada escrito, la caja es un solo renglón. Al tocarla se abre con el
-/// resto de los controles.
+/// En una pantalla angosta la caja es un renglón con los botones a los costados, hasta que lo
+/// escrito no entra: `useCompactComposerEditor` de la app de T3.
 fn cerrada(s: &App) -> bool {
+    s.angosta() && s.borrador().is_none() && s.comp.en_un_renglon.get()
+}
+
+/// Si lo escrito entró en el renglón. Se sabe recién después de dibujarlo.
+pub fn medir(s: &App, cx: &Cx<App>) {
+    if !s.angosta() {
+        return;
+    }
     let e = s.escrito();
-    let en_uso =
-        e.texto.focused && s.teclado.get() || e.edicion.is_some() || !e.adjuntos.is_empty();
-    s.angosta() && s.borrador().is_none() && !en_uso && e.texto.text.is_empty()
+    let largo = e.texto.text.len();
+    // Se dibujó entre los botones, que lo hacen más angosto que la caja, y ocupó más de un renglón.
+    let lugar = cx
+        .window_layout(ESCRIBIR)
+        .zip(cx.window_layout("compositor"));
+    let doblo = lugar.is_some_and(|(e, caja)| {
+        let entre_los_botones = e[2] < caja[2] - 2.0 * DEDO;
+        entre_los_botones && e[3] > RENGLON * 1.6
+    });
+    if largo == 0 {
+        s.comp.no_entra.set(None);
+    } else if doblo {
+        s.comp.no_entra.set(Some(largo));
+    }
+    let entra =
+        !e.texto.text.contains('\n') && s.comp.no_entra.get().is_none_or(|desde| largo < desde);
+    let entra = entra && e.edicion.is_none() && e.adjuntos.is_empty();
+    s.comp.en_un_renglon.set(entra);
 }
 
 /// El agente del hilo, para cambiarlo desde la caja cerrada.
@@ -395,11 +404,11 @@ fn agente(s: &App, t: &Tema) -> El {
     let tinta = de.map_or(t.c.foreground, |de| marca(de, t));
     control("elegir-modelo", format!("Model: {}", d.modelo), t)
         .has_popup(HasPopup::Dialog)
-        .h(32.0)
-        .gap(2.0)
+        .h(DEDO)
+        .gap(7.0)
         .on_press(|s: &mut App, tx: &mut Tx| s.abrir_menu(Menu::Modelo, tx))
-        .child(icon(dibujo, 18.0).color(tinta))
-        .child(icon(&i::ABAJO, 12.0).color(t.c.muted_foreground))
+        .child(icon(dibujo, 15.0).color(tinta))
+        .child(icon(&i::ABAJO, 10.0).color(t.c.muted_foreground))
 }
 
 fn caja(s: &App, traba: Option<&Traba>, t: &Tema) -> El {
@@ -459,24 +468,33 @@ fn caja(s: &App, traba: Option<&Traba>, t: &Tema) -> El {
         .w_full()
         .center_y()
         .children(cerrada.then(|| adjuntos_ver::clip(s, t)))
-        .child(campo.px(7.0))
+        .child(campo.px(match (angosta, cerrada) {
+            (_, true) => 0.0,
+            (true, _) => 11.0,
+            _ => 7.0,
+        }))
         .children(cerrada.then(|| agente(s, t)))
         .children(cerrada.then(|| boton_principal(s, traba, t)));
     let pie = (!cerrada).then(|| {
         row()
             .w_full()
-            .h(32.0)
+            .h(if angosta { DEDO } else { 32.0 })
             .center_y()
             .child(adjuntos_ver::clip(s, t))
             .child(spacer())
             .child(controles(s, t))
-            .child(el().w(8.0))
+            .children((!angosta).then(|| el().w(8.0)))
             .child(boton_principal(s, traba, t))
     });
     let marco = marco(ESCRIBIR, t);
+    let (fondo, borde) = t.compositor_angosto;
+    let marco = match angosta {
+        true => marco.fill(fondo).border(1.0, borde),
+        false => marco,
+    };
     let marco = match (angosta, cerrada) {
-        (_, true) => marco.radius(24.0).padding(7.0),
-        (true, _) => marco.radius(24.0).pt(12.0).gap(8.0),
+        (_, true) => marco.radius(REDONDEO).padding(1.0),
+        (true, _) => marco.radius(REDONDEO).padding(1.0).pt(12.0).gap(4.0),
         _ => marco,
     };
     let caja = marco
@@ -528,6 +546,8 @@ pub fn controles(s: &App, t: &Tema) -> El {
         .child(boton_modelo(s, t))
         .children(match s.borrador() {
             Some(_) => None,
+            // En un celular están en el menú del modelo.
+            None if s.angosta() => None,
             None => boton_permisos(s, t),
         })
 }
@@ -556,7 +576,7 @@ pub fn ver(s: &App, ancho: f32) -> Option<El> {
             _ if s.ped.interno.is_some() => pedidos_ver::subagente(s, t),
             _ => caja(s, traba.as_ref(), t),
         });
-    let margen = if s.angosta() { 8.0 } else { 20.0 };
+    let margen = if s.angosta() { 10.5 } else { 20.0 };
     Some(
         row()
             .key("pie")

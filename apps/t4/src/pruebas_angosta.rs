@@ -78,14 +78,38 @@ fn abrir_un_hilo_no_levanta_el_teclado() {
 }
 
 #[test]
-fn la_caja_es_un_renglon_hasta_que_se_la_toca() {
+fn la_caja_es_un_renglon_hasta_que_lo_escrito_no_entra() {
     let mut rt = con_hilo();
     let alto = |rt: &Banco| lugar(rt, "compositor")[3];
     let cerrada = alto(&rt);
+    let poner = |rt: &mut Banco, que: &str| {
+        rt.update(|s, _| s.escrito_mut().texto = rune::TextEdit::new(que));
+        cuadros(rt, 20);
+    };
     clic(&mut rt, crate::compositor::ESCRIBIR);
     cuadros(&mut rt, 20);
     assert!(rt.state().escrito().texto.focused);
-    assert!(alto(&rt) > cerrada + 20.0, "{cerrada} y {}", alto(&rt));
+    assert_eq!(alto(&rt), cerrada, "tocarla no la cambia");
+    poner(&mut rt, "corto");
+    assert_eq!(alto(&rt), cerrada);
+    poner(
+        &mut rt,
+        "un texto que en el renglón de los botones no entra",
+    );
+    let abierta = alto(&rt);
+    assert!(abierta > cerrada + 20.0, "{cerrada} y {abierta}");
+    for clave in ["adjuntar", "elegir-modelo", "enviar"] {
+        entra(&rt, clave);
+    }
+    // Los permisos están en el menú del modelo.
+    assert!(!hay(&rt, "elegir-permisos"));
+    clic(&mut rt, "elegir-modelo");
+    assert!(hay(&rt, "permisos-del-pie"));
+    clic(&mut rt, "elegir-modelo");
+    poner(&mut rt, "corto");
+    assert_eq!(alto(&rt), cerrada);
+    poner(&mut rt, "uno\ndos");
+    assert!(alto(&rt) > cerrada + 20.0);
 }
 
 #[test]

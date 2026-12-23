@@ -85,6 +85,8 @@ fn sacar(nombre: &str, tamano: (f32, f32)) {
         .into(),
     );
     rt.update(|s, tx| {
+        let config = crate::pruebas_compositor::config();
+        s.comp.de_prueba(&key.environment, Some(config));
         s.hilos.insert(0, Abierto::quieto(key.clone(), p));
         s.poner_activo(key);
         tx.request_poll();

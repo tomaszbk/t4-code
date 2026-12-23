@@ -7,16 +7,25 @@ use rune::{Color, Cursor, El, Icon, SurfaceFit, Tx, col, el, icon, row, text};
 
 use crate::adjuntos::{Adjunto, LADO, Subida, tamano};
 use crate::app::App;
-use crate::compositor_ver::control;
+use crate::compositor_ver::{DEDO, control};
 use crate::iconos as i;
 use crate::tema::{Tema, chico, letra, sm};
 
 /// El clip, al pie de la caja.
 pub fn clip(s: &App, t: &Tema) -> El {
-    let b = control("adjuntar", "Attach files", t)
-        .w(28.0)
-        .px(6.0)
-        .child(icon(&i::ADJUNTAR, 16.0).color(t.c.muted_foreground));
+    let b = control("adjuntar", "Attach files", t);
+    let b = match s.angosta() {
+        true => b
+            .w(DEDO)
+            .h(DEDO)
+            .px(0.0)
+            .center()
+            .child(icon(&i::MAS, 17.5).color(t.c.foreground)),
+        false => b
+            .w(28.0)
+            .px(6.0)
+            .child(icon(&i::ADJUNTAR, 16.0).color(t.c.muted_foreground)),
+    };
     match s.puede_adjuntar() {
         true => b.on_press(|s: &mut App, tx: &mut Tx| s.elegir_adjuntos(tx)),
         false => b.disabled(true).opacity(0.5),

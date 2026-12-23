@@ -293,6 +293,9 @@ pub struct Tema {
     /// La barra con su grano. T3 le pone un ruido casi invisible; acá va el promedio, liso.
     pub barra: Color,
     pub compositor: Color,
+    /// La caja de escribir de un celular y su borde, y el botón de frenar: fondo y dibujo.
+    pub compositor_angosto: (Color, Color),
+    pub parar: (Color, Color),
     proyectos: [Color; 18],
 }
 
@@ -367,12 +370,24 @@ pub fn tema(oscuro: bool) -> &'static Tema {
                 css.card
             }
             .pintar(),
+            compositor_angosto: par(match oscuro {
+                true => (hex(0x1a1b1b).alfa(0.9), hex(0x191919).alfa(0.8)),
+                false => (hex(0xf4f4f5).alfa(0.94), hex(0xe4e4e7).alfa(0.8)),
+            }),
+            parar: par(match oscuro {
+                true => (hex(0x301214), hex(0xff6467)),
+                false => (hex(0xfcebec), hex(0xc10007)),
+            }),
             proyectos: PROYECTOS.map(|p| {
                 let (l, c, h) = p[oscuro as usize];
                 oklch(l, c, h).pintar()
             }),
         }
     })
+}
+
+fn par((a, b): (Css, Css)) -> (Color, Color) {
+    (a.pintar(), b.pintar())
 }
 
 fn tokens(oscuro_: bool) -> Tokens<Css> {

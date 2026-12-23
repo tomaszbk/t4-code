@@ -981,6 +981,7 @@ pub fn ver(s: &App, cx: &mut Cx<App>) -> El {
     s.ancho.set(cx.window_width() - izquierda - derecha);
     s.lupa.set(if s.angosta() { LUPA } else { 1.0 });
     cx.zoom(s.lupa.get());
+    crate::compositor_ver::medir(s, cx);
     let luces = cx.titlebar_inset();
     let mut l = row().key("ventana").w_full().h_full().fill(t.c.background);
     if s.barra_a_la_vista() {

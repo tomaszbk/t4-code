@@ -11,6 +11,7 @@
 //!                └─(se cortó)─► en duda ─(vuelve la red)─► se pregunta, y se termina una sola vez
 //! ```
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -355,6 +356,9 @@ pub struct Compositor {
     /// Lo próximo que cambia solo con el paso del tiempo.
     vence: Option<f64>,
     pub menu: Option<Menu>,
+    /// En un celular, desde qué largo lo escrito no entra en el renglón de los botones.
+    pub no_entra: Cell<Option<usize>>,
+    pub en_un_renglon: Cell<bool>,
     /// La que se está por copiar.
     pub tabla: Option<crate::tabla::Tabla>,
     pub selector: Selector,
@@ -394,6 +398,8 @@ impl Default for Compositor {
             termino: f64::MIN,
             vence: None,
             menu: None,
+            no_entra: Cell::new(None),
+            en_un_renglon: Cell::new(true),
             tabla: None,
             selector: Selector::default(),
             cola_entera: false,
