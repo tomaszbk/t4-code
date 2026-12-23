@@ -198,7 +198,10 @@ fn donde(al_frente: bool, a_la_vista: bool, clase: Clase, p: &Preferencias) -> D
 /// "Only when a thread needs you" calla los finales, salvo adentro de la app.
 fn modo(clase: Clase, p: &Preferencias) -> Avisar {
     match clase {
-        Clase::Termino if p.notifications_only_when_needed => Avisar::Off,
+        // En el celular solo avisa cuando el agente pide algo, no cuando termina un hilo.
+        Clase::Termino if p.notifications_only_when_needed || cfg!(target_os = "android") => {
+            Avisar::Off
+        }
         _ => p.notification_mode,
     }
 }

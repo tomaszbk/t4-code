@@ -408,13 +408,9 @@ fn encabezado_angosto(s: &App, fila: Option<&Row>) -> El {
                     .on_press(|s: &mut App, tx: &mut Tx| s.abrir_archivos(tx)),
             )
             .child(
-                grande("ver-cambios", &i::RAMA, "Changes")
+                grande("ver-cambios", &i::GIT, "Changes")
                     .on_press(|s: &mut App, tx: &mut Tx| s.abrir_cambios(tx)),
             )
-            .children(s.hilo_con_terminal().map(|_| {
-                grande("terminal", &i::TERMINAL, "Terminal")
-                    .on_press(|s: &mut App, tx: &mut Tx| s.alternar_terminal(tx))
-            }))
     });
     row()
         .key("encabezado")

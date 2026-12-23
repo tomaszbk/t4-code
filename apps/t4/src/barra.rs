@@ -1105,6 +1105,11 @@ pub fn ver(s: &App, luces: f32) -> El {
         .w_full()
         .h(32.0)
         .center_y()
+        .children((angosta && vacia).then(|| {
+            el().pl(4.0)
+                .pr(6.0)
+                .child(text("T4").font(marca(800.0)).color(c.foreground))
+        }))
         .child(
             row()
                 .grow(1.0)
@@ -1277,8 +1282,15 @@ pub fn ver(s: &App, luces: f32) -> El {
                 .h_full()
                 // El borde ocupa lugar, como en CSS.
                 .pr(1.0)
-                .child(arriba)
-                .child(el().w_full().h(50.0).pt(8.0).pl(8.0).pr(8.0).child(buscar))
+                .children((!angosta).then_some(arriba))
+                .child(
+                    el().w_full()
+                        .h(if angosta { 52.0 } else { 50.0 })
+                        .pt(if angosta { 10.0 } else { 8.0 })
+                        .pl(8.0)
+                        .pr(8.0)
+                        .child(buscar),
+                )
                 .child(
                     col()
                         .key(LISTA)

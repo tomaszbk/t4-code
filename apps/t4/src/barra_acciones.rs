@@ -283,6 +283,8 @@ pub enum Hace {
     Preajuste(Preset),
     AMedida,
     Renombrar,
+    /// Abre el submenú "More" en el celular.
+    Mas,
     /// Se da por enterado de que volvió de una pausa.
     Enterado,
 }
@@ -290,7 +292,7 @@ pub enum Hace {
 impl Hace {
     /// Abre otro menú al costado.
     pub fn abre(&self) -> bool {
-        matches!(self, Hace::Pausas | Hace::Copias)
+        matches!(self, Hace::Pausas | Hace::Copias | Hace::Mas)
     }
 }
 
@@ -356,8 +358,78 @@ fn estado(r: &Row) -> [Accion; 2] {
 /// Lo que no se puede sin permiso para escribir. Copiar se puede siempre.
 fn trabar(m: &mut [Renglon], quien: Quien) {
     for r in m.iter_mut().filter(|_| quien.solo_mira) {
-        r.apagado |= !matches!(r.hace, Hace::Copiar(_) | Hace::Copias);
+        r.apagado |= !matches!(r.hace, Hace::Copiar(_) | Hace::Copias | Hace::Mas);
     }
+}
+
+/// El menú de una fila en el celular (`layoutThreadListRowMenuActions` de T3 móvil): solo lo
+/// principal arriba, y el resto adentro de "More".
+pub fn menu_de_fila_movil(r: &Row, quien: Quien) -> Vec<Renglon> {
+    use Hace::Pedir;
+    let [fijar, cerrar] = estado(r);
+    let con = |dice, dibujo, hace| Renglon {
+        dibujo: Some(dibujo),
+        ..renglon(dice, hace)
+    };
+    let mut m = Vec::new();
+    match r.section {
+        Section::Snoozed => m.push(con("Wake", &i::SIN_PAUSA, Pedir(Accion::Despertar))),
+        Section::Settled => m.push(con("Un-settle", &i::DESHACER, Pedir(cerrar))),
+        _ => m.push(con("Settle", &i::TILDE, Pedir(cerrar))),
+    }
+    if r.section != Section::Snoozed && r.can.snooze {
+        m.push(con("Snooze", &i::HORA, Hace::Pausas));
+    }
+    if r.section != Section::Snoozed {
+        let (dice, dibujo) = if r.pinned {
+            ("Unpin", &i::SIN_FIJAR)
+        } else {
+            ("Pin", &i::FIJADO)
+        };
+        m.push(con(dice, dibujo, Pedir(fijar)));
+    }
+    m.push(Renglon {
+        apagado: quien.hallada,
+        ..con("Rename…", &i::LAPIZ, Hace::Renombrar)
+    });
+    m.push(Renglon {
+        raya: true,
+        ..con("More", &i::MAS_OPCIONES, Hace::Mas)
+    });
+    m.push(Renglon {
+        borra: true,
+        ..con("Delete…", &i::BORRAR, Hace::Borrar)
+    });
+    trabar(&mut m, quien);
+    m
+}
+
+/// El submenú "More" de un hilo en el celular.
+fn menu_mas(r: &Row, quien: Quien) -> Vec<Renglon> {
+    use Hace::Pedir;
+    let mut m = Vec::new();
+    if r.can.unread {
+        m.push(renglon("Mark unread", Pedir(Accion::NoLeido)));
+    }
+    m.push(otro_titulo(r));
+    m.push(Renglon {
+        raya: true,
+        ..renglon("Copy link", Hace::Copiar(Que::Enlace))
+    });
+    m.push(renglon("Copy thread ID", Hace::Copiar(Que::Id)));
+    if r.branch.is_some() {
+        m.push(renglon("Copy branch", Hace::Copiar(Que::Rama)));
+    }
+    if r.worktree.is_some() {
+        m.push(renglon("Copy path", Hace::Copiar(Que::Ruta)));
+    }
+    m.push(Renglon {
+        raya: true,
+        apagado: !r.can.archive,
+        ..renglon("Archive", Pedir(Accion::Archivar))
+    });
+    trabar(&mut m, quien);
+    m
 }
 
 /// El menú de una fila (`buildSidebarThreadMenuItems`), sin lo que T4 no hace todavía.
@@ -944,7 +1016,11 @@ impl App {
             hallada: !self.barra.buscar.text.trim().is_empty(),
             abierto: self.activo.as_ref() == Some(key),
         };
-        let renglones = menu_de_fila(&r, quien);
+        let renglones = if self.angosta() {
+            menu_de_fila_movil(&r, quien)
+        } else {
+            menu_de_fila(&r, quien)
+        };
         let mirado = desde.is_none().then(|| util(&renglones, None, 1)).flatten();
         self.barra.cursor = Some(barra::clave(key));
         self.acciones.nombre = None;
@@ -1099,15 +1175,26 @@ impl App {
 
     fn abrir_costado(&mut self, n: usize, con_teclado: bool, tx: &mut Tx) {
         let Some(m) = &self.acciones.menu else { return };
-        let (key, copias) = (m.key.clone(), m.renglones[n].hace == Hace::Copias);
-        let (de_titulo, abierto) = (m.de_titulo, m.costado.is_some() && m.abierto_de == n);
+        let (key, hace) = (m.key.clone(), m.renglones[n].hace.clone());
+        let (de_titulo, abierto, quien) = (
+            m.de_titulo,
+            m.costado.is_some() && m.abierto_de == n,
+            m.quien,
+        );
         if !abierto {
-            let (renglones, a_ciegas) = if copias {
-                let rama = self.barra.fila_de(&key).and_then(|r| r.branch.as_ref());
-                (menu_de_copias(rama.is_some(), de_titulo), false)
-            } else {
-                let (tiempos, a_ciegas) = self.tiempos(&key.environment);
-                (menu_de_pausa(&tiempos, false), a_ciegas)
+            let (renglones, a_ciegas) = match hace {
+                Hace::Copias => {
+                    let rama = self.barra.fila_de(&key).and_then(|r| r.branch.as_ref());
+                    (menu_de_copias(rama.is_some(), de_titulo), false)
+                }
+                Hace::Mas => match self.barra.fila_de(&key) {
+                    Some(r) => (menu_mas(r, quien), false),
+                    None => (Vec::new(), false),
+                },
+                _ => {
+                    let (tiempos, a_ciegas) = self.tiempos(&key.environment);
+                    (menu_de_pausa(&tiempos, false), a_ciegas)
+                }
             };
             if let Some(m) = &mut self.acciones.menu {
                 m.costado = Some((renglones, None));
@@ -1138,7 +1225,7 @@ impl App {
         }
         self.cerrar_menu_de_hilo(tx);
         match hace {
-            Hace::Pausas | Hace::Copias => {}
+            Hace::Pausas | Hace::Copias | Hace::Mas => {}
             Hace::Copiar(que) => self.copiar_de(&key, que, tx),
             Hace::HiloAca => self.hilo_nuevo_aca(tx),
             Hace::Detalles => self.alternar_detalles(tx),

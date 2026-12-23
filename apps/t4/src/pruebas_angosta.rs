@@ -66,9 +66,10 @@ fn se_ve_la_lista_o_el_chat_y_atras_vuelve() {
     entra(&rt, &fila);
     clic(&mut rt, &fila);
     assert!(hay(&rt, "compositor") && !hay(&rt, &fila));
-    for clave in ["compositor", "titulo-hilo", "ver-archivos", "terminal"] {
+    for clave in ["compositor", "titulo-hilo", "ver-archivos", "ver-cambios"] {
         entra(&rt, clave);
     }
+    assert!(!hay(&rt, "terminal"));
     // El botón Atrás de Android llega como Escape.
     tecla(&mut rt, Key::Escape);
     assert!(hay(&rt, &fila) && !hay(&rt, "compositor"));
@@ -253,7 +254,7 @@ fn deslizar_en_celular_muestra_pausa_y_cerrar() {
     );
 }
 
-/// En el celular, el menú de hilo entra al submenú en el mismo cartel con un botón para volver.
+/// En el celular, el menú de hilo es compacto (como T3 móvil) y sus submenús entran en el mismo cartel.
 #[test]
 fn menu_de_hilo_en_celular_vuelve_del_submenu() {
     let mut rt = de(390.0, 844.0);
@@ -267,9 +268,7 @@ fn menu_de_hilo_en_celular_vuelve_del_submenu() {
     rt.update(|s, tx| s.abrir_menu_de_hilo(&key, Some([120.0, 160.0]), tx));
     cuadros(&mut rt, 3);
     assert!(hay(&rt, "menu-hilo") && !hay(&rt, "menu-volver"));
-
-    // Entrar a Snooze reemplaza el contenido del mismo menú y agrega "menu-volver".
-    let idx = rt
+    let nombres: Vec<String> = rt
         .state()
         .acciones
         .menu
@@ -277,8 +276,15 @@ fn menu_de_hilo_en_celular_vuelve_del_submenu() {
         .unwrap()
         .renglones
         .iter()
-        .position(|r| r.dice == "Snooze")
-        .unwrap();
+        .map(|r| r.dice.clone())
+        .collect();
+    assert_eq!(
+        nombres,
+        ["Settle", "Snooze", "Unpin", "Rename…", "More", "Delete…"]
+    );
+
+    // Entrar a More reemplaza el contenido del mismo menú y agrega "menu-volver".
+    let idx = nombres.iter().position(|n| n == "More").unwrap();
     clic(
         &mut rt,
         &crate::barra_acciones_ver::clave_renglon(idx, false),
