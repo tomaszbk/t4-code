@@ -1,0 +1,2550 @@
+diff --git a/crates/rune/android/src/main/java/dev/rune/RuneActivity.kt b/crates/rune/android/src/main/java/dev/rune/RuneActivity.kt
+index de041ee..8f88a1b 100644
+--- a/crates/rune/android/src/main/java/dev/rune/RuneActivity.kt
++++ b/crates/rune/android/src/main/java/dev/rune/RuneActivity.kt
+@@ -10,9 +10,13 @@ import android.graphics.Color
+ import android.os.Build
+ import android.os.Bundle
+ import android.util.Log
++import android.util.TypedValue
++import android.view.Gravity
+ import android.view.View
++import android.view.ViewGroup
+ import android.view.Window
+ import android.view.WindowManager
++import android.widget.TextView
+ import android.window.BackEvent
+ import android.window.OnBackAnimationCallback
+ import android.window.OnBackInvokedCallback
+@@ -45,6 +49,7 @@ open class RuneActivity : Activity() {
+     private var lastLocaleTags: String = ""
+     private var retainedHostToken: Long = 0L
+     private var backCallback: Any? = null
++    private var renderErrorView: TextView? = null
+     private var backGestureInterceptEnabled: Boolean = false
+     private var pendingPickRequestId: Long? = null
+     private lateinit var userPresence: RuneUserPresence
+@@ -146,6 +151,12 @@ open class RuneActivity : Activity() {
+         runeView.onBackGestureInterceptChanged = { enabled ->
+             setBackGestureInterceptEnabled(enabled)
+         }
++        runeView.onRenderErrorInternal = { message ->
++            showDefaultRenderError(message)
++        }
++        runeView.onRenderErrorClearedInternal = {
++            clearDefaultRenderError()
++        }
+     }
+ 
+     /**
+@@ -394,6 +405,44 @@ open class RuneActivity : Activity() {
+         super.onActivityResult(requestCode, resultCode, data)
+     }
+ 
++    private fun showDefaultRenderError(message: String) {
++        if (isDestroyed || isFinishing) return
++        if (::runeView.isInitialized && runeView.onRenderError != null) return
++        val content = window.findViewById<ViewGroup>(Window.ID_ANDROID_CONTENT) ?: return
++        val dark = isDark(resources.configuration)
++        val padPx = (ERROR_PADDING_DP * resources.displayMetrics.density).toInt()
++        val textView = renderErrorView ?: TextView(this).also { tv ->
++            tv.gravity = Gravity.CENTER
++            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, ERROR_TEXT_SIZE_SP)
++            tv.setPadding(padPx, padPx, padPx, padPx)
++            tv.isClickable = true
++            tv.isFocusable = true
++            tv.setTextIsSelectable(true)
++            content.addView(
++                tv,
++                ViewGroup.LayoutParams(
++                    ViewGroup.LayoutParams.MATCH_PARENT,
++                    ViewGroup.LayoutParams.MATCH_PARENT,
++                ),
++            )
++            renderErrorView = tv
++        }
++        textView.setBackgroundColor(if (dark) ERROR_DARK_BG_COLOR else ERROR_LIGHT_BG_COLOR)
++        textView.setTextColor(if (dark) ERROR_DARK_TEXT_COLOR else ERROR_LIGHT_TEXT_COLOR)
++        val detail = message.trim()
++        textView.text = if (detail.isEmpty()) {
++            "Unable to start graphics rendering."
++        } else {
++            "Unable to start graphics rendering.\n\n$detail"
++        }
++    }
++
++    private fun clearDefaultRenderError() {
++        val tv = renderErrorView ?: return
++        renderErrorView = null
++        (tv.parent as? ViewGroup)?.removeView(tv)
++    }
++
+     /**
+      * Called when Rune did not consume a Back press.
+      *
+@@ -458,6 +507,10 @@ open class RuneActivity : Activity() {
+                 runeView.onBackGestureInterceptChanged = null
+                 runeView.onFirstFrameInternal = null
+                 runeView.onFirstFrame = null
++                runeView.onRenderErrorInternal = null
++                runeView.onRenderErrorClearedInternal = null
++                runeView.onRenderError = null
++                renderErrorView = null
+                 runeView.detachForConfigChange()
+             }
+         } else {
+@@ -475,6 +528,10 @@ open class RuneActivity : Activity() {
+                 runeView.onBackGestureInterceptChanged = null
+                 runeView.onFirstFrameInternal = null
+                 runeView.onFirstFrame = null
++                runeView.onRenderErrorInternal = null
++                runeView.onRenderErrorClearedInternal = null
++                runeView.onRenderError = null
++                renderErrorView = null
+                 runeView.onDestroy()
+             }
+         }
+@@ -520,5 +577,11 @@ open class RuneActivity : Activity() {
+         private const val TAG: String = "RuneActivity"
+         private const val REQUEST_CODE_DOCUMENT_PICK: Int = 0x5255
+         private const val REQUEST_CODE_USER_PRESENCE: Int = 0x5256
++        private const val ERROR_DARK_BG_COLOR: Int = 0xFF121212.toInt()
++        private const val ERROR_LIGHT_BG_COLOR: Int = 0xFFFFFFFF.toInt()
++        private const val ERROR_DARK_TEXT_COLOR: Int = 0xFFEAEAEA.toInt()
++        private const val ERROR_LIGHT_TEXT_COLOR: Int = 0xFF1A1A1A.toInt()
++        private const val ERROR_PADDING_DP: Float = 24f
++        private const val ERROR_TEXT_SIZE_SP: Float = 15f
+     }
+ }
+diff --git a/crates/rune/android/src/main/java/dev/rune/RuneView.kt b/crates/rune/android/src/main/java/dev/rune/RuneView.kt
+index df14fb5..cb64aac 100644
+--- a/crates/rune/android/src/main/java/dev/rune/RuneView.kt
++++ b/crates/rune/android/src/main/java/dev/rune/RuneView.kt
+@@ -93,6 +93,7 @@ open class RuneView @JvmOverloads constructor(
+     private var surfaceSecure = false
+     private var surfaceAttached = false
+     private var firstFramePresented = false
++    private var lastRenderError: String? = null
+     private var backGestureInterceptEnabled = false
+     private var currentPointerIconType: Int = POINTER_ICON_ARROW
+     private var mousePrimaryPressed = false
+@@ -322,6 +323,58 @@ open class RuneView @JvmOverloads constructor(
+             }
+         }
+ 
++    /** Last terminal render error reported for this [RuneView], or `null` when none is active. */
++    val renderError: String?
++        get() = lastRenderError
++
++    /**
++     * Internal fallback render-error hook reserved for [RuneActivity] when [onRenderError] is unset.
++     */
++    internal var onRenderErrorInternal: ((String) -> Unit)? = null
++        set(value) {
++            field = value
++            val err = lastRenderError
++            if (value != null && err != null && onRenderError == null && !detached) {
++                if (Looper.myLooper() == Looper.getMainLooper()) {
++                    value.invoke(err)
++                } else {
++                    mainHandler.post {
++                        if (!detached && lastRenderError == err && onRenderError == null && field === value) {
++                            value.invoke(err)
++                        }
++                    }
++                }
++            }
++        }
++
++    /** Internal hook invoked on the UI thread when [RuneActivity]'s default error view should hide. */
++    internal var onRenderErrorClearedInternal: (() -> Unit)? = null
++
++    /**
++     * Optional observer invoked on the UI thread when Rune hits a terminal render error (for
++     * example, when Vulkan rejects pipeline creation and CPU fallback is unavailable or also
++     * fails). Assigning a non-null observer after [renderError] is set invokes it on the UI thread
++     * and dismisses any default [RuneActivity] fallback error view.
++     */
++    var onRenderError: ((String) -> Unit)? = null
++        set(value) {
++            field = value
++            val err = lastRenderError
++            if (value != null && err != null && !detached) {
++                if (Looper.myLooper() == Looper.getMainLooper()) {
++                    onRenderErrorClearedInternal?.invoke()
++                    value.invoke(err)
++                } else {
++                    mainHandler.post {
++                        if (!detached && lastRenderError == err && field === value) {
++                            onRenderErrorClearedInternal?.invoke()
++                            value.invoke(err)
++                        }
++                    }
++                }
++            }
++        }
++
+     init {
+         System.loadLibrary(libName)
+         RuneMediaPlayer.init(context)
+@@ -1804,6 +1857,10 @@ open class RuneView @JvmOverloads constructor(
+         voteHighRefreshRate(holder.surface)
+         val attached = nativeSurfaceCreated(holder.surface, widthPx, heightPx, density(), isDarkMode())
+         surfaceAttached = attached
++        if (attached && lastRenderError != null) {
++            lastRenderError = null
++            onRenderErrorClearedInternal?.invoke()
++        }
+         return attached
+     }
+ 
+@@ -2596,6 +2653,10 @@ open class RuneView @JvmOverloads constructor(
+         }
+         if (detached || firstFramePresented) return
+         firstFramePresented = true
++        if (lastRenderError != null) {
++            lastRenderError = null
++            onRenderErrorClearedInternal?.invoke()
++        }
+         val internalCb = onFirstFrameInternal
+         onFirstFrameInternal = null
+         val userCb = onFirstFrame
+@@ -2604,6 +2665,30 @@ open class RuneView @JvmOverloads constructor(
+         userCb?.invoke()
+     }
+ 
++    /**
++     * Called by Rust (UI thread) when rendering fails terminally on the current surface and cannot
++     * recover or fall back to CPU rendering.
++     */
++    fun onRenderErrorReported(message: String) {
++        if (Looper.myLooper() != Looper.getMainLooper()) {
++            mainHandler.post { onRenderErrorReported(message) }
++            return
++        }
++        if (detached || lastRenderError == message) return
++        lastRenderError = message
++        // Dismiss any opt-in splash overlay so it cannot obscure the error diagnostic.
++        val splashCb = onFirstFrameInternal
++        onFirstFrameInternal = null
++        splashCb?.invoke()
++        val userCb = onRenderError
++        if (userCb != null) {
++            onRenderErrorClearedInternal?.invoke()
++            userCb.invoke(message)
++        } else {
++            onRenderErrorInternal?.invoke(message)
++        }
++    }
++
+     /** Returns true if Rune consumed Back (routed via back gesture / Escape); false lets the Activity go back. */
+     fun handleBack(): Boolean = !detached && nativeBack()
+ 
+@@ -2710,6 +2795,9 @@ open class RuneView @JvmOverloads constructor(
+         onDocumentPick = null
+         onUserPresence = null
+         onBackGestureInterceptChanged = null
++        onRenderError = null
++        onRenderErrorInternal = null
++        onRenderErrorClearedInternal = null
+         backGestureInterceptEnabled = false
+         holder.removeCallback(this)
+         setOnApplyWindowInsetsListener(null)
+diff --git a/crates/rune/src/platform/android/bridge.rs b/crates/rune/src/platform/android/bridge.rs
+index 9100f96..41cfd0c 100644
+--- a/crates/rune/src/platform/android/bridge.rs
++++ b/crates/rune/src/platform/android/bridge.rs
+@@ -276,6 +276,17 @@ pub(super) unsafe fn call_void_bool(env: *mut JNIEnv, obj: jobject, method: jmet
+     }
+ }
+ 
++pub(super) unsafe fn call_void_string(env: *mut JNIEnv, obj: jobject, method: jmethodID, value: &str) {
++    // SAFETY: `env`, `obj`, and `method` are valid JNI handles for a `(Ljava/lang/String;)V` method.
++    unsafe {
++        let Some(jstr) = to_jstring_ref(env, value) else {
++            return;
++        };
++        let arg = jvalue { l: jstr.obj() };
++        call_void_a(env, obj, method, &arg);
++    }
++}
++
+ /// Invokes `RuneView.setExcludeFromCapture(boolean)` and returns `true` only when the JNI call
+ /// succeeded without a missing handle/method or a thrown Java exception (clearing any pending
+ /// exception before returning `false`).
+diff --git a/crates/rune/src/platform/android/host/emit.rs b/crates/rune/src/platform/android/host/emit.rs
+index 1d6626b..b3b60a3 100644
+--- a/crates/rune/src/platform/android/host/emit.rs
++++ b/crates/rune/src/platform/android/host/emit.rs
+@@ -22,7 +22,7 @@ use crate::platform::android::presence::{PresenceRequest, PresenceStep};
+ use crate::platform::android::presence_jni;
+ use crate::platform::android::selection::{self, Presentation};
+ use crate::platform::android::selection_jni;
+-use crate::platform::android::stack::BackOutcome;
++use crate::platform::android::stack::{BackOutcome, DrawTopOutcome};
+ use crate::platform::android::surface::AndroidSurface;
+ use crate::platform::android::a11y;
+ 
+@@ -83,6 +83,13 @@ pub(super) fn apply_view_schedule(env: *mut JNIEnv, bridge: &Mutex<Option<ViewBr
+     }
+ }
+ 
++fn apply_schedule(env: *mut JNIEnv, host: &Host, effect: Effect) {
++    if host.stack.render_fallback.is_failed() && !matches!(effect, Effect::CancelFrame) {
++        return;
++    }
++    apply_view_schedule(env, &host.bridge, effect);
++}
++
+ struct PendingWindowGuard(*mut rune_core::android_ffi::ANativeWindow);
+ 
+ impl PendingWindowGuard {
+@@ -179,6 +186,7 @@ pub(super) fn dispatch_with_target(
+     let mut pending_pointer_icon: Option<(LocalRef, jmethodID, i32)> = None;
+     let mut pending_back_intercept: Option<(LocalRef, jmethodID, bool)> = None;
+     let mut pending_first_frame: Option<(LocalRef, jmethodID)> = None;
++    let mut pending_render_error: Option<(LocalRef, jmethodID, String)> = None;
+     let mut pending_picks: Vec<(Arc<Mutex<Option<ViewBridge>>>, PickRequest)> = Vec::new();
+     let mut pending_presences: Vec<(Arc<Mutex<Option<ViewBridge>>>, PresenceRequest)> = Vec::new();
+     let mut shutdown_bridge = ShutdownBridgeGuard { env, bridge: None };
+@@ -244,6 +252,9 @@ pub(super) fn dispatch_with_target(
+                 pending_ui = Some((Arc::clone(&host.bridge), host.current_scale(), p));
+             }
+         }
++        if matches!(event, Event::SurfaceDestroyed) {
++            host.stack.render_fallback.on_surface_destroyed();
++        }
+         let effects = machine::step(&mut host.state, event);
+         let mut shutdown = false;
+ 
+@@ -258,59 +269,21 @@ pub(super) fn dispatch_with_target(
+                         }
+                         guard.host.release_native_window();
+                         guard.host.native_window = incoming;
++                        guard.host.stack.render_fallback.on_surface_created();
+                     }
+-                    if !guard.host.native_window.is_null() {
+-                        let (srgb_blend, transparent, present_mode) = (guard.host.stack.top_srgb_blend(), guard.host.stack.top_transparent(), guard.host.stack.top_present_mode());
+-                        let (res, gpu_replaced) = if let Some(surface) = &mut guard.host.surface {
+-                            let prev_gpu_gen = surface.gpu_generation();
+-                            // SAFETY: `host.native_window` is live until `detach_surface` / drop.
+-                            let res = unsafe {
+-                                surface.attach_native_window(guard.host.native_window.cast::<c_void>(), viewport, scale, srgb_blend, transparent, present_mode)
+-                            };
+-                            (res, surface.gpu_generation() != prev_gpu_gen)
+-                        } else {
+-                            // SAFETY: `host.native_window` is live until `detach_surface` / drop.
+-                            let res = unsafe {
+-                                AndroidSurface::from_native_window(guard.host.native_window.cast::<c_void>(), viewport, scale, srgb_blend, transparent, present_mode)
+-                            }
+-                            .map(|(surface, size, applied_scale)| {
+-                                guard.host.surface = Some(surface);
+-                                (size, applied_scale)
+-                            });
+-                            (res, false)
+-                        };
+-                        match res {
+-                            Ok((size, applied_scale)) => {
+-                                if gpu_replaced {
+-                                    guard.host.stack.drop_renderers();
+-                                }
+-                                guard.host.stack.set_viewport(size, applied_scale);
+-                                let _ = guard.host.stack.pump();
+-                                // SAFETY: `host.native_window` stays live until `release_native_window`,
+-                                // which always calls `perf_hint.clear_native_window()` first.
+-                                unsafe {
+-                                    guard.host.perf_hint.set_native_window(
+-                                        guard.host.native_window.cast::<c_void>(),
+-                                    );
+-                                }
+-                                guard.committed = true;
+-                            }
+-                            Err(err) => {
+-                                if guard.host.surface.as_ref().is_some_and(AndroidSurface::is_gpu_lost) {
+-                                    guard.host.surface = None;
+-                                    guard.host.stack.drop_renderers();
+-                                }
+-                                let msg = format!("android surface attach failed: {err}");
+-                                eprintln!("rune: {msg}");
+-                                rune_core::diagnostic::emit(
+-                                    rune_core::diagnostic::DiagnosticSubsystem::Surface,
+-                                    rune_core::diagnostic::DiagnosticSeverity::Error,
+-                                    rune_core::diagnostic::DiagnosticCode::SurfaceUnavailable,
+-                                    None,
+-                                    &msg,
+-                                );
+-                            }
++                    if !guard.host.native_window.is_null()
++                        && let Some((size, applied_scale)) = guard.host.attach_active_surface(viewport, scale)
++                    {
++                        guard.host.stack.set_viewport(size, applied_scale);
++                        let _ = guard.host.stack.pump();
++                        // SAFETY: `host.native_window` stays live until `release_native_window`,
++                        // which always calls `perf_hint.clear_native_window()` first.
++                        unsafe {
++                            guard.host.perf_hint.set_native_window(
++                                guard.host.native_window.cast::<c_void>(),
++                            );
+                         }
++                        guard.committed = true;
+                     }
+                 }
+                 Effect::ResizeSurface { viewport, scale } => {
+@@ -319,6 +292,10 @@ pub(super) fn dispatch_with_target(
+                         if let Some((size, applied_scale)) = surface.resize(viewport, scale) {
+                             host.stack.set_viewport(size, applied_scale);
+                         }
++                    } else if host.has_cpu_surface() {
++                        if let Some((size, applied_scale)) = host.resize_cpu_surface(viewport, scale) {
++                            host.stack.set_viewport(size, applied_scale);
++                        }
+                     } else {
+                         host.stack.set_viewport(viewport, scale);
+                     }
+@@ -331,6 +308,7 @@ pub(super) fn dispatch_with_target(
+                     let _ = host.stack.take_haptics();
+                     if let Some(surface) = &mut host.surface { surface.detach_surface(); }
+                     host.release_native_window();
++                    host.stack.render_fallback.on_surface_destroyed();
+                 }
+                 Effect::SetSafeArea(insets) => host.stack.set_safe_area(insets),
+                 Effect::SetKeyboardInset(points) => host.stack.set_keyboard_inset(points),
+@@ -378,7 +356,7 @@ pub(super) fn dispatch_with_target(
+                     consumed_back = consumed;
+                     let follow = machine::step(&mut host.state, Event::BackDone { consumed });
+                     for next in follow {
+-                        apply_view_schedule(env, &host.bridge, next);
++                        apply_schedule(env, host, next);
+                     }
+                 }
+                 Effect::DispatchBackGesture(gesture) => {
+@@ -391,7 +369,7 @@ pub(super) fn dispatch_with_target(
+                     }
+                     let follow = machine::step(&mut host.state, Event::BackDone { consumed });
+                     for next in follow {
+-                        apply_view_schedule(env, &host.bridge, next);
++                        apply_schedule(env, host, next);
+                     }
+                 }
+                 Effect::FinishComposition => {
+@@ -421,13 +399,17 @@ pub(super) fn dispatch_with_target(
+                 }
+                 Effect::ScheduleFrame => {
+                     if matches!(host.state.surface, Surface::Attached { .. }) {
+-                        apply_view_schedule(env, &host.bridge, effect);
++                        apply_schedule(env, host, effect);
+                     }
+                 }
+                 Effect::ScheduleWakeAfter(_) => {
+-                    apply_view_schedule(env, &host.bridge, effect);
++                    apply_schedule(env, host, effect);
+                 }
+                 Effect::DrawFrame => {
++                    if host.stack.render_fallback.is_failed() {
++                        apply_view_schedule(env, &host.bridge, Effect::CancelFrame);
++                        continue;
++                    }
+                     let mut pre_draw_changed = false;
+                     #[cfg(feature = "accessibility")]
+                     if host.stack.a11y_receive(&mut host.a11y) {
+@@ -447,7 +429,7 @@ pub(super) fn dispatch_with_target(
+                         if let Some(sync) = host.take_exclude_from_capture_sync(env) {
+                             pending_exclude_from_capture = Some(sync);
+                             for next in machine::step(&mut host.state, Event::Wake) {
+-                                apply_view_schedule(env, &host.bridge, next);
++                                apply_schedule(env, host, next);
+                             }
+                         } else {
+                             host.state.pending_wake = true;
+@@ -463,24 +445,47 @@ pub(super) fn dispatch_with_target(
+                     );
+                     let frame_result = if let Some(surface) = host.surface.as_mut() {
+                         surface.set_wants_gpu_timing(wants_gpu_timing);
+-                        let res = host.stack.draw_top(surface, frame_target);
+-                        if let Some((ref outcome, ..)) = res
+-                            && outcome.drew
+-                        {
+-                            let draw_wall_ns = frame_started.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+-                            let timing = surface.take_frame_timing_nanos();
+-                            host.perf_hint.on_frame_complete(
+-                                crate::time::now(),
+-                                true,
+-                                surface.present_worker_tid(),
+-                                draw_wall_ns,
+-                                timing.wait_present_ns,
+-                                timing.submit_ns,
+-                                timing.armed_gpu_seq,
+-                                timing.completed_gpu(),
+-                            );
++                        match host.stack.draw_top(surface, frame_target) {
++                            DrawTopOutcome::Ready(drawn) => {
++                                if drawn.0.drew {
++                                    let draw_wall_ns = frame_started.elapsed().as_nanos().min(u64::MAX as u128) as u64;
++                                    let timing = surface.take_frame_timing_nanos();
++                                    host.perf_hint.on_frame_complete(
++                                        crate::time::now(),
++                                        true,
++                                        surface.present_worker_tid(),
++                                        draw_wall_ns,
++                                        timing.wait_present_ns,
++                                        timing.submit_ns,
++                                        timing.armed_gpu_seq,
++                                        timing.completed_gpu(),
++                                    );
++                                }
++                                Some(drawn)
++                            }
++                            DrawTopOutcome::None => None,
++                            DrawTopOutcome::Error { window_key, message } => {
++                                let drawn = host.handle_gpu_draw_error(window_key.as_deref(), message, frame_target);
++                                if drawn.is_none()
++                                    && host.has_cpu_surface()
++                                    && host.stack.exclude_from_capture()
++                                    && !host.exclude_from_capture
++                                {
++                                    if let Some(sync) = host.take_exclude_from_capture_sync(env) {
++                                        pending_exclude_from_capture = Some(sync);
++                                        for next in machine::step(&mut host.state, Event::Wake) {
++                                            apply_schedule(env, host, next);
++                                        }
++                                    } else {
++                                        host.state.pending_wake = true;
++                                    }
++                                    continue;
++                                }
++                                drawn
++                            }
+                         }
+-                        res
++                    } else if host.has_cpu_surface() {
++                        host.draw_top_cpu(frame_target)
+                     } else {
+                         None
+                     };
+@@ -541,7 +546,7 @@ pub(super) fn dispatch_with_target(
+                                     pending_ime = ime;
+                                 }
+                             } else {
+-                                apply_view_schedule(env, &host.bridge, next);
++                                apply_schedule(env, host, next);
+                             }
+                         }
+                         if pending_ime.is_none()
+@@ -571,9 +576,11 @@ pub(super) fn dispatch_with_target(
+                         }
+                         if super::inspect::pump_host(env, host) {
+                             for next in machine::step(&mut host.state, Event::Wake) {
+-                                apply_view_schedule(env, &host.bridge, next);
++                                apply_schedule(env, host, next);
+                             }
+                         }
++                    } else if host.stack.render_fallback.is_failed() {
++                        apply_view_schedule(env, &host.bridge, Effect::CancelFrame);
+                     } else {
+                         let inspect_woke = super::inspect::pump_host(env, host);
+                         let ime_editor = host.state.ime_editor;
+@@ -589,7 +596,7 @@ pub(super) fn dispatch_with_target(
+                             },
+                         );
+                         for next in follow {
+-                            apply_view_schedule(env, &host.bridge, next);
++                            apply_schedule(env, host, next);
+                         }
+                     }
+                 }
+@@ -604,11 +611,12 @@ pub(super) fn dispatch_with_target(
+                     }
+                 }
+                 Effect::TrimMemory(action) => {
++                    host.trim_cpu_surface(action.release_all());
+                     let stale = host.stack.trim_memory_on_surface(host.surface.as_ref(), action);
+                     if stale && host.state.can_draw() {
+                         let follow = machine::step(&mut host.state, Event::Wake);
+                         for next in follow {
+-                            apply_view_schedule(env, &host.bridge, next);
++                            apply_schedule(env, host, next);
+                         }
+                     }
+                 }
+@@ -617,7 +625,7 @@ pub(super) fn dispatch_with_target(
+                     if host.state.can_draw() {
+                         let follow = machine::step(&mut host.state, Event::Wake);
+                         for next in follow {
+-                            apply_view_schedule(env, &host.bridge, next);
++                            apply_schedule(env, host, next);
+                         }
+                     }
+                 }
+@@ -648,6 +656,9 @@ pub(super) fn dispatch_with_target(
+             pending_translucent = host.take_surface_translucent_sync(env);
+             pending_pointer_icon = host.take_pointer_icon_sync(env);
+             pending_back_intercept = host.take_back_gesture_intercept_sync(env);
++            if pending_render_error.is_none() {
++                pending_render_error = host.take_render_error_notify(env);
++            }
+         }
+         if shutdown {
+             shutdown_bridge.bridge = host.take_bridge_for_shutdown(env);
+@@ -665,6 +676,7 @@ pub(super) fn dispatch_with_target(
+     // SAFETY: `env` is the UI thread's `JNIEnv*`, each local ref is owned, and `HOST` is not borrowed.
+     unsafe {
+         super::first_frame::invoke_first_frame_presented(env, pending_first_frame);
++        super::render_error::invoke_render_error(env, pending_render_error);
+         super::apply_bool_sync(env, pending_translucent);
+         if let Some((obj, method, icon_type)) = pending_pointer_icon {
+             call_void_int(env, obj.obj(), method, icon_type);
+diff --git a/crates/rune/src/platform/android/host/mod.rs b/crates/rune/src/platform/android/host/mod.rs
+index 6e9a7df..07ab7d0 100644
+--- a/crates/rune/src/platform/android/host/mod.rs
++++ b/crates/rune/src/platform/android/host/mod.rs
+@@ -37,6 +37,7 @@ mod first_frame;
+ mod insets;
+ mod inspect;
+ mod jni;
++mod render_error;
+ mod saved_state;
+ mod selection;
+ 
+@@ -80,6 +81,7 @@ pub(super) struct ViewBridge {
+     pub(super) set_back_gesture_intercept: jmethodID,
+     pub(super) target_refresh_hz: jmethodID,
+     pub(super) on_first_frame_presented: jmethodID,
++    pub(super) on_render_error_reported: jmethodID,
+ }
+ 
+ // SAFETY: JNI global references and `jmethodID`s are process-wide and safe to pass across threads
+@@ -148,6 +150,7 @@ impl ViewBridge {
+                 get_method(c"startUserPresence", c"(JLjava/lang/String;Ljava/lang/String;Z)V");
+             let target_refresh_hz = get_method(c"targetRefreshHz", c"()F");
+             let on_first_frame_presented = first_frame::lookup_method(env, cls);
++            let on_render_error_reported = render_error::lookup_method(env, cls);
+             if let Some(del) = (**env).DeleteLocalRef { del(env, cls); }
+             if !open_url.is_null() { bridge::set_link_target(env, view, open_url); }
+             if !get_clipboard.is_null() { bridge::init_clipboard(env, view, get_clipboard); }
+@@ -185,6 +188,7 @@ impl ViewBridge {
+                 set_back_gesture_intercept,
+                 target_refresh_hz,
+                 on_first_frame_presented,
++                on_render_error_reported,
+             })
+         }
+     }
+@@ -196,14 +200,16 @@ pub(super) struct Host {
+     started_at: std::time::Instant,
+     pub(super) stack: PageStack,
+     pub(super) has_initial: bool,
+-    surface: Option<AndroidSurface>,
++    pub(super) surface: Option<AndroidSurface>,
++    #[cfg(feature = "cpu-boot")]
++    pub(super) cpu_surface: Option<super::surface::cpu::CpuSurface>,
+     perf_hint: super::perf_hint::AndroidPerfHint,
+     surface_translucent: bool,
+     exclude_from_capture: bool,
+     pointer_icon: i32,
+     back_gesture_intercept: bool,
+     pub(super) first_frame: first_frame::FirstFrameLatch,
+-    native_window: *mut rune_core::android_ffi::ANativeWindow,
++    pub(super) native_window: *mut rune_core::android_ffi::ANativeWindow,
+     bridge: Arc<Mutex<Option<ViewBridge>>>,
+     waker: Waker,
+     #[cfg(any(feature = "tooling", feature = "hot", all(debug_assertions, feature = "json"), test))]
+@@ -225,7 +231,8 @@ impl Host {
+         let bridge = Arc::new(Mutex::new(Some(bridge)));
+         let wake_bridge = Arc::clone(&bridge);
+         let waker: Waker = Arc::new(move || post_wake_from_any_thread(&wake_bridge));
+-        let stack = PageStack::new(waker.clone());
++        let mut stack = PageStack::new(waker.clone());
++        stack.render_fallback.set_mode(render_error::default_render_mode());
+         #[cfg(feature = "accessibility")]
+         let a11y = crate::a11y::android::Adapter::new(waker.clone());
+         Self {
+@@ -235,6 +242,8 @@ impl Host {
+             stack,
+             has_initial: false,
+             surface: None,
++            #[cfg(feature = "cpu-boot")]
++            cpu_surface: None,
+             perf_hint: super::perf_hint::AndroidPerfHint::default(),
+             surface_translucent: false,
+             exclude_from_capture: false,
+@@ -270,9 +279,10 @@ impl Host {
+         }
+     }
+ 
+-    /// Whether the host currently holds an attached `ANativeWindow` / GPU surface.
++    /// Whether the host currently holds an attached `ANativeWindow` GPU or CPU fallback surface.
+     pub(super) fn has_attached_surface(&self) -> bool {
+-        matches!(self.state.surface, Surface::Attached { .. }) && self.surface.is_some()
++        matches!(self.state.surface, Surface::Attached { .. })
++            && (self.surface.is_some() || self.has_cpu_surface())
+     }
+ 
+     /// Returns `true` when `view_obj` is null (synthetic internal wake) or refers to the exact
+@@ -389,6 +399,7 @@ impl Host {
+         self.pointer_icon = super::touch::POINTER_ICON_ARROW;
+         self.back_gesture_intercept = false;
+         self.first_frame.reset();
++        self.stack.render_fallback.reset_view_notification();
+     }
+ 
+     /// Returns a pending `RuneView.setExcludeFromCapture(boolean)` call when the combined capture
+@@ -441,6 +452,7 @@ impl Host {
+     }
+ 
+     fn release_native_window(&mut self) {
++        self.detach_cpu_surface();
+         self.perf_hint.clear_native_window();
+         if !self.native_window.is_null() {
+             let win = self.native_window;
+@@ -601,7 +613,7 @@ fn install_initial_specs(specs: Vec<AnyWindowSpec>) {
+     }
+ }
+ 
+-fn cached_cpu_first_env() -> Option<&'static str> {
++pub(super) fn cached_cpu_first_env() -> Option<&'static str> {
+     static VALUE: OnceLock<Option<Box<str>>> = OnceLock::new();
+     VALUE
+         .get_or_init(|| crate::env::var("RUNE_CPU_FIRST").map(String::into_boxed_str))
+diff --git a/crates/rune/src/platform/android/host/render_error.rs b/crates/rune/src/platform/android/host/render_error.rs
+new file mode 100644
+index 0000000..2b80135
+--- /dev/null
++++ b/crates/rune/src/platform/android/host/render_error.rs
+@@ -0,0 +1,392 @@
++//! Android GPU-to-CPU fallback orchestration and `RuneView.onRenderErrorReported(String)` JNI
++//! dispatch.
++
++#![allow(unsafe_code)]
++
++use std::ffi::c_void;
++
++use rune_core::android_ffi::{JNIEnv, jclass, jmethodID};
++
++use crate::platform::android::bridge::{self, LocalRef};
++use crate::platform::android::machine::Surface;
++#[cfg(feature = "cpu-boot")]
++use crate::platform::android::stack::DrawTopOutcome;
++use crate::platform::android::stack::render_error::{
++    AndroidRenderMode, AttachBackend, GpuFailureAction, resolve_android_render_mode,
++};
++use crate::platform::android::surface::AndroidSurface;
++
++use super::Host;
++
++pub(super) fn default_render_mode() -> AndroidRenderMode {
++    resolve_android_render_mode(
++        crate::CpuFirst::Auto,
++        super::cached_cpu_first_env(),
++        cfg!(feature = "cpu-boot"),
++        matches!(
++            crate::gpu::pick::env_policy(),
++            crate::gpu::fallback::Policy::Pinned
++        ),
++    )
++}
++
++/// Looks up the optional `RuneView.onRenderErrorReported(Ljava/lang/String;)V` method ID during
++/// `ViewBridge::bind`.
++pub(super) unsafe fn lookup_method(env: *mut JNIEnv, cls: jclass) -> jmethodID {
++    // SAFETY: `env` and `cls` are valid JNI handles passed from `ViewBridge::bind`.
++    unsafe { bridge::method_id(env, cls, c"onRenderErrorReported", c"(Ljava/lang/String;)V") }
++}
++
++impl Host {
++    fn current_viewport_and_scale(&self) -> ((f32, f32), f32) {
++        match self.state.surface {
++            Surface::Attached {
++                width_px,
++                height_px,
++                scale,
++                ..
++            } => {
++                let s = if scale.is_finite() && scale > 0.0 {
++                    scale
++                } else {
++                    1.0
++                };
++                ((width_px as f32 / s, height_px as f32 / s), s)
++            }
++            Surface::Detached => ((0.0, 0.0), 1.0),
++        }
++    }
++
++    #[cfg(feature = "cpu-boot")]
++    pub(super) fn has_cpu_surface(&self) -> bool {
++        self.cpu_surface
++            .as_ref()
++            .is_some_and(crate::platform::android::surface::cpu::CpuSurface::is_attached)
++    }
++
++    #[cfg(not(feature = "cpu-boot"))]
++    pub(super) fn has_cpu_surface(&self) -> bool {
++        false
++    }
++
++    #[cfg(feature = "cpu-boot")]
++    pub(super) fn detach_cpu_surface(&mut self) {
++        if let Some(cpu) = &mut self.cpu_surface {
++            cpu.detach_surface();
++        }
++    }
++
++    #[cfg(not(feature = "cpu-boot"))]
++    pub(super) fn detach_cpu_surface(&mut self) {}
++
++    #[cfg(feature = "cpu-boot")]
++    pub(super) fn resize_cpu_surface(
++        &mut self,
++        viewport: (f32, f32),
++        scale: f32,
++    ) -> Option<((f32, f32), f32)> {
++        self.cpu_surface
++            .as_mut()
++            .and_then(|cpu| cpu.resize(viewport, scale))
++    }
++
++    #[cfg(not(feature = "cpu-boot"))]
++    pub(super) fn resize_cpu_surface(
++        &mut self,
++        _viewport: (f32, f32),
++        _scale: f32,
++    ) -> Option<((f32, f32), f32)> {
++        None
++    }
++
++    #[cfg(feature = "cpu-boot")]
++    pub(super) fn trim_cpu_surface(&mut self, release_all: bool) {
++        if let Some(cpu) = &mut self.cpu_surface {
++            cpu.trim_memory(release_all);
++        }
++    }
++
++    #[cfg(not(feature = "cpu-boot"))]
++    pub(super) fn trim_cpu_surface(&mut self, _release_all: bool) {}
++
++    #[cfg(feature = "cpu-boot")]
++    fn attach_cpu_surface(
++        &mut self,
++        viewport: (f32, f32),
++        scale: f32,
++    ) -> Result<((f32, f32), f32), String> {
++        if self.native_window.is_null() {
++            return Err("null ANativeWindow pointer".to_owned());
++        }
++        let cpu = self
++            .cpu_surface
++            .get_or_insert_with(crate::platform::android::surface::cpu::CpuSurface::new);
++        // SAFETY: `self.native_window` stays alive until `release_native_window`, which always
++        // calls `detach_cpu_surface()` first.
++        unsafe { cpu.attach_native_window(self.native_window, viewport, scale) }
++    }
++
++    #[cfg(not(feature = "cpu-boot"))]
++    fn attach_cpu_surface(
++        &mut self,
++        _viewport: (f32, f32),
++        _scale: f32,
++    ) -> Result<((f32, f32), f32), String> {
++        Err("CPU rendering fallback is disabled (`cpu-boot` feature is not enabled)".to_owned())
++    }
++
++    #[cfg(feature = "cpu-boot")]
++    fn report_cpu_fallback_once(&mut self, gpu_error: &str, window_key: Option<&str>) {
++        if !self.stack.render_fallback.take_cpu_fallback_report() {
++            return;
++        }
++        let msg = format!("GPU setup failed for Android ({gpu_error}); using the CPU renderer");
++        eprintln!("rune: {msg}");
++        rune_core::diagnostic::emit(
++            rune_core::diagnostic::DiagnosticSubsystem::Surface,
++            rune_core::diagnostic::DiagnosticSeverity::Degraded,
++            rune_core::diagnostic::DiagnosticCode::SurfaceCpuFallback,
++            window_key,
++            &msg,
++        );
++    }
++
++    pub(super) fn report_terminal_render_error(
++        newly_latched: bool,
++        message: &str,
++        window_key: Option<&str>,
++    ) {
++        if !newly_latched {
++            return;
++        }
++        let msg = format!("android render failed: {message}");
++        eprintln!("rune: {msg}");
++        rune_core::diagnostic::emit(
++            rune_core::diagnostic::DiagnosticSubsystem::Surface,
++            rune_core::diagnostic::DiagnosticSeverity::Error,
++            rune_core::diagnostic::DiagnosticCode::SurfaceUnavailable,
++            window_key,
++            &msg,
++        );
++    }
++
++    fn teardown_failed_gpu(&mut self) {
++        if let Some(surface) = &mut self.surface {
++            surface.detach_surface();
++            surface.invalidate_cached_gpu();
++        }
++        self.stack.drop_renderers();
++        self.surface = None;
++    }
++
++    fn try_fallback_to_cpu(
++        &mut self,
++        gpu_error: String,
++        viewport: (f32, f32),
++        scale: f32,
++        window_key: Option<&str>,
++    ) -> Option<((f32, f32), f32)> {
++        match self.stack.render_fallback.on_gpu_failure(gpu_error) {
++            GpuFailureAction::FallbackToCpu(reason) => {
++                // Disconnect any Vulkan swapchain from `ANativeWindow` before locking it for CPU.
++                self.teardown_failed_gpu();
++                match self.attach_cpu_surface(viewport, scale) {
++                    Ok(applied) => {
++                        #[cfg(feature = "cpu-boot")]
++                        self.report_cpu_fallback_once(&reason, window_key);
++                        #[cfg(not(feature = "cpu-boot"))]
++                        let _ = &reason;
++                        Some(applied)
++                    }
++                    Err(cpu_err) => {
++                        self.detach_cpu_surface();
++                        let outcome = self.stack.render_fallback.on_cpu_failure(cpu_err);
++                        Self::report_terminal_render_error(
++                            outcome.newly_latched,
++                            &outcome.message,
++                            window_key,
++                        );
++                        None
++                    }
++                }
++            }
++            GpuFailureAction::Latched {
++                newly_latched,
++                message,
++            } => {
++                self.teardown_failed_gpu();
++                Self::report_terminal_render_error(newly_latched, &message, window_key);
++                None
++            }
++        }
++    }
++
++    /// Attaches the current `self.native_window` using the backend selected by `render_fallback`,
++    /// falling back to CPU or latching a terminal render error when Vulkan fails.
++    pub(super) fn attach_active_surface(
++        &mut self,
++        viewport: (f32, f32),
++        scale: f32,
++    ) -> Option<((f32, f32), f32)> {
++        match self.stack.render_fallback.attach_backend() {
++            AttachBackend::SkipFailed => None,
++            AttachBackend::Cpu => match self.attach_cpu_surface(viewport, scale) {
++                Ok(applied) => Some(applied),
++                Err(cpu_err) => {
++                    self.detach_cpu_surface();
++                    let outcome = self.stack.render_fallback.on_cpu_failure(cpu_err);
++                    Self::report_terminal_render_error(
++                        outcome.newly_latched,
++                        &outcome.message,
++                        None,
++                    );
++                    None
++                }
++            },
++            AttachBackend::Gpu => {
++                let srgb_blend = self.stack.top_srgb_blend();
++                let transparent = self.stack.top_transparent();
++                let present_mode = self.stack.top_present_mode();
++                let (res, gpu_replaced) = if let Some(surface) = &mut self.surface {
++                    let prev_gpu_gen = surface.gpu_generation();
++                    // SAFETY: `self.native_window` is live until `detach_surface` / drop.
++                    let res = unsafe {
++                        surface.attach_native_window(
++                            self.native_window.cast::<c_void>(),
++                            viewport,
++                            scale,
++                            srgb_blend,
++                            transparent,
++                            present_mode,
++                        )
++                    };
++                    (res, surface.gpu_generation() != prev_gpu_gen)
++                } else {
++                    // SAFETY: `self.native_window` is live until `detach_surface` / drop.
++                    let res = unsafe {
++                        AndroidSurface::from_native_window(
++                            self.native_window.cast::<c_void>(),
++                            viewport,
++                            scale,
++                            srgb_blend,
++                            transparent,
++                            present_mode,
++                        )
++                    }
++                    .map(|(surface, size, applied_scale)| {
++                        self.surface = Some(surface);
++                        (size, applied_scale)
++                    });
++                    (res, false)
++                };
++                match res {
++                    Ok(applied) => {
++                        if gpu_replaced {
++                            self.stack.drop_renderers();
++                        }
++                        Some(applied)
++                    }
++                    Err(err) => self.try_fallback_to_cpu(err, viewport, scale, None),
++                }
++            }
++        }
++    }
++
++    /// Handles a GPU renderer or draw failure by falling back to `CpuPainter` on the current frame
++    /// when permitted, or latching the terminal render error otherwise. Returns `None` without
++    /// drawing when the fallback fails/latches or when a post-`pump()` capture-exclusion change
++    /// still awaits `RuneView.setExcludeFromCapture`.
++    pub(super) fn handle_gpu_draw_error(
++        &mut self,
++        window_key: Option<&str>,
++        message: String,
++        frame_target: Option<crate::time::Instant>,
++    ) -> Option<crate::platform::android::stack::DrawnTopFrame> {
++        let (viewport, scale) = self.current_viewport_and_scale();
++        let (size, applied_scale) =
++            self.try_fallback_to_cpu(message, viewport, scale, window_key)?;
++        self.stack.set_viewport(size, applied_scale);
++        _ = self.stack.pump();
++        // Fail closed: `pump()` above may have surfaced a secure page or enabled
++        // `exclude_from_capture`; defer CPU drawing until Kotlin confirms the flag.
++        if self.stack.exclude_from_capture() && !self.exclude_from_capture {
++            return None;
++        }
++        self.draw_top_cpu(frame_target)
++    }
++
++    #[cfg(feature = "cpu-boot")]
++    pub(super) fn draw_top_cpu(
++        &mut self,
++        frame_target: Option<crate::time::Instant>,
++    ) -> Option<crate::platform::android::stack::DrawnTopFrame> {
++        let cpu = self.cpu_surface.as_mut()?;
++        match self.stack.draw_top_cpu(cpu, frame_target) {
++            DrawTopOutcome::Ready(drawn) => Some(drawn),
++            DrawTopOutcome::None => None,
++            DrawTopOutcome::Error {
++                window_key,
++                message,
++            } => {
++                self.detach_cpu_surface();
++                let outcome = self.stack.render_fallback.on_cpu_failure(message);
++                Self::report_terminal_render_error(
++                    outcome.newly_latched,
++                    &outcome.message,
++                    window_key.as_deref(),
++                );
++                None
++            }
++        }
++    }
++
++    #[cfg(not(feature = "cpu-boot"))]
++    pub(super) fn draw_top_cpu(
++        &mut self,
++        _frame_target: Option<crate::time::Instant>,
++    ) -> Option<crate::platform::android::stack::DrawnTopFrame> {
++        None
++    }
++
++    /// Returns a promoted `(LocalRef, jmethodID, String)` to invoke
++    /// `RuneView.onRenderErrorReported(String)` strictly AFTER releasing the `HOST` borrow.
++    pub(super) fn take_render_error_notify(
++        &mut self,
++        env: *mut JNIEnv,
++    ) -> Option<(LocalRef, jmethodID, String)> {
++        if !self.stack.render_fallback.has_pending_view_notification() {
++            return None;
++        }
++        let (obj, method) = {
++            let guard = self.bridge.lock().unwrap_or_else(|e| e.into_inner());
++            let view = guard.as_ref()?;
++            if view.on_render_error_reported.is_null() {
++                drop(guard);
++                _ = self.stack.render_fallback.take_view_notification();
++                return None;
++            }
++            // SAFETY: `env` is the UI thread's `JNIEnv*` and `view.obj` is live under `guard`.
++            let obj = unsafe { LocalRef::promote(env, view.obj) }?;
++            (obj, view.on_render_error_reported)
++        };
++        let message = self
++            .stack
++            .render_fallback
++            .take_view_notification()?
++            .to_owned();
++        Some((obj, method, message))
++    }
++}
++
++/// Invokes `RuneView.onRenderErrorReported(String)` strictly AFTER releasing the `HOST` borrow so
++/// Kotlin `onRenderError` observers can safely touch views or re-enter `RuneView`.
++pub(super) unsafe fn invoke_render_error(
++    env: *mut JNIEnv,
++    notify: Option<(LocalRef, jmethodID, String)>,
++) {
++    if let Some((obj, method, message)) = notify {
++        // SAFETY: `env` is the UI thread's `JNIEnv*`, `obj` is an owned local ref, `method` is
++        // `RuneView.onRenderErrorReported(Ljava/lang/String;)V`, and `HOST` is not borrowed.
++        unsafe { bridge::call_void_string(env, obj.obj(), method, &message) };
++    }
++}
+diff --git a/crates/rune/src/platform/android/page.rs b/crates/rune/src/platform/android/page.rs
+index 5af54d5..f140421 100644
+--- a/crates/rune/src/platform/android/page.rs
++++ b/crates/rune/src/platform/android/page.rs
+@@ -208,6 +208,8 @@ pub(super) trait AndroidPage {
+     fn wants_gpu_timing(&self) -> bool;
+     #[cfg(target_os = "android")]
+     fn draw(&mut self, surface: &mut AndroidSurface, env: StackEnv, wake: &Waker, target: Option<crate::time::Instant>, refresh_hz: Option<f64>) -> Result<EmbedFrame, String>;
++    #[cfg(all(target_os = "android", feature = "cpu-boot"))]
++    fn draw_cpu(&mut self, surface: &mut super::surface::cpu::CpuSurface, env: StackEnv, wake: &Waker, target: Option<crate::time::Instant>, refresh_hz: Option<f64>) -> Result<EmbedFrame, String>;
+     #[cfg(target_os = "android")]
+     fn receive_frame_captures(&mut self) -> bool;
+     fn cancel_frame_captures(&mut self, error: crate::CaptureError);
+@@ -726,6 +728,8 @@ impl<S: 'static> AndroidPage for TypedPage<S> {
+     fn wants_gpu_timing(&self) -> bool { self.observability.observation_slot().is_some_and(|s| s.gate().enabled()) }
+     #[cfg(target_os = "android")]
+     fn draw(&mut self, surface: &mut AndroidSurface, env: StackEnv, wake: &Waker, target: Option<crate::time::Instant>, refresh_hz: Option<f64>) -> Result<EmbedFrame, String> { self.draw_inner(surface, env, wake, target, refresh_hz) }
++    #[cfg(all(target_os = "android", feature = "cpu-boot"))]
++    fn draw_cpu(&mut self, surface: &mut super::surface::cpu::CpuSurface, env: StackEnv, wake: &Waker, target: Option<crate::time::Instant>, refresh_hz: Option<f64>) -> Result<EmbedFrame, String> { self.draw_cpu_inner(surface, env, wake, target, refresh_hz) }
+     #[cfg(target_os = "android")]
+     fn receive_frame_captures(&mut self) -> bool { self.receive_frame_captures_inner() }
+     fn cancel_frame_captures(&mut self, error: crate::CaptureError) { self.cancel_frame_captures_inner(error); }
+diff --git a/crates/rune/src/platform/android/page/entry/lifecycle.rs b/crates/rune/src/platform/android/page/entry/lifecycle.rs
+index 65a6d2b..4f4e144 100644
+--- a/crates/rune/src/platform/android/page/entry/lifecycle.rs
++++ b/crates/rune/src/platform/android/page/entry/lifecycle.rs
+@@ -747,6 +747,53 @@ impl<S: 'static> TypedPage<S> {
+         Ok(outcome)
+     }
+ 
++    #[cfg(all(target_os = "android", feature = "cpu-boot"))]
++    pub(in super::super) fn draw_cpu_inner(
++        &mut self,
++        surface: &mut crate::platform::android::surface::cpu::CpuSurface,
++        env: StackEnv,
++        wake: &Waker,
++        target: Option<crate::time::Instant>,
++        refresh_hz: Option<f64>,
++    ) -> Result<EmbedFrame, String> {
++        self.ensure_runtime_inner(env, wake);
++        let Some(rt) = &mut self.rt else {
++            return Ok(EmbedFrame::default());
++        };
++        _ = self.clipboard.receive_core(rt.core_mut());
++        _ = self.frame_capture.receive_core(rt.core_mut());
++        let clock = self
++            .clock
++            .get_or_insert_with(|| FrameClock::new(crate::time::now()));
++        let transparent = self.transparent;
++        let has_compositor = self.compositor.is_some();
++        let capture_sink = self.frame_capture.sink();
++        let frame_reports = &mut self.frame_reports;
++        let observability = &self.observability;
++        let on_frame_drawn = &mut self.on_frame_drawn;
++        let outcome = rt.with_runtime_mut(|rt| {
++            surface.draw_page(
++                clock,
++                rt,
++                transparent,
++                has_compositor,
++                target,
++                refresh_hz,
++                capture_sink,
++                frame_reports,
++                observability,
++                on_frame_drawn,
++            )
++        })?;
++        self.clipboard.flush_core(rt.core_mut());
++        if outcome.drew {
++            #[cfg(any(feature = "tooling", feature = "hot", all(debug_assertions, feature = "json"), test))]
++            self.presented_frames.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
++            self.notify_ready_after_draw();
++        }
++        Ok(outcome)
++    }
++
+     #[cfg(target_os = "android")]
+     pub(in super::super) fn receive_frame_captures_inner(&mut self) -> bool {
+         self.rt
+diff --git a/crates/rune/src/platform/android/prewarm.rs b/crates/rune/src/platform/android/prewarm.rs
+index ed7c9cc..24976dd 100644
+--- a/crates/rune/src/platform/android/prewarm.rs
++++ b/crates/rune/src/platform/android/prewarm.rs
+@@ -496,9 +496,14 @@ mod android_runtime {
+         SLOT.take_renderer(|warm_gpu| Arc::ptr_eq(warm_gpu, gpu), target_format, gpu.is_lost())
+             .map(Renderer::from_warm)
+     }
++
++    pub(crate) fn invalidate_gpu(gpu: &Arc<Gpu>) {
++        invalidate_gpu_ptr(Arc::as_ptr(gpu) as usize);
++    }
+ }
+ 
+ #[cfg(target_os = "android")]
+ pub(crate) use android_runtime::{
+-    gpu_and_surface_configured, reattach_gpu_and_surface_configured, start, take_renderer,
++    gpu_and_surface_configured, invalidate_gpu, reattach_gpu_and_surface_configured, start,
++    take_renderer,
+ };
+diff --git a/crates/rune/src/platform/android/stack.rs b/crates/rune/src/platform/android/stack.rs
+index 050a529..6e203d8 100644
+--- a/crates/rune/src/platform/android/stack.rs
++++ b/crates/rune/src/platform/android/stack.rs
+@@ -39,9 +39,20 @@ use super::surface::AndroidSurface;
+ #[cfg(all(not(target_arch = "wasm32"), any(feature = "tooling", feature = "hot", all(debug_assertions, feature = "json"), test)))]
+ pub(crate) mod inspect;
+ mod lifecycle;
++pub(crate) mod render_error;
+ mod saved_state;
+ mod shutdown;
+ 
++#[cfg(target_os = "android")]
++pub(crate) type DrawnTopFrame = (EmbedFrame, Vec<Haptic>, PickStep, PresenceStep, (EditorSnapshot, WindowSync));
++
++#[cfg(target_os = "android")]
++pub(crate) enum DrawTopOutcome {
++    Ready(DrawnTopFrame),
++    None,
++    Error { window_key: Option<String>, message: String },
++}
++
+ /// Outcome of handling an Android system Back press on the top page.
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub(crate) enum BackOutcome {
+@@ -73,6 +84,7 @@ pub(crate) struct PageStack {
+     pending_pick_owner: Option<(u64, usize)>,
+     #[cfg(target_os = "android")]
+     pending_presence_owner: Option<(u64, usize)>,
++    pub(crate) render_fallback: render_error::RenderFallbackState,
+ }
+ 
+ impl PageStack {
+@@ -92,6 +104,7 @@ impl PageStack {
+             pending_pick_owner: None,
+             #[cfg(target_os = "android")]
+             pending_presence_owner: None,
++            render_fallback: render_error::RenderFallbackState::default(),
+         }
+     }
+ 
+@@ -573,6 +586,30 @@ impl PageStack {
+         received
+     }
+ 
++    #[cfg(target_os = "android")]
++    pub(super) fn finish_draw_top(
++        &mut self,
++        top_slot: usize,
++        mut frame: EmbedFrame,
++        haptics: Vec<Haptic>,
++        pick_step: PickStep,
++        presence_step: PresenceStep,
++    ) -> DrawTopOutcome {
++        if let PickStep::Start(ref req) = pick_step {
++            self.pending_pick_owner = Some((req.id, top_slot));
++        }
++        if let PresenceStep::Start(ref req) = presence_step {
++            self.pending_presence_owner = Some((req.id, top_slot));
++        }
++        if self.pump() {
++            frame.animating = true;
++        }
++        let editor = self
++            .top_page_mut()
++            .map_or((EditorSnapshot::default(), WindowSync::NONE), |p| p.sample_editor());
++        DrawTopOutcome::Ready((frame, haptics, pick_step, presence_step, editor))
++    }
++
+     /// Draws the current top visible page onto the shared `AndroidSurface`, then pumps any
+     /// windows or close requests queued during the frame. Callers must pump pending opens and
+     /// sync `exclude_from_capture` before calling so a newly visible secure page is never drawn
+@@ -582,49 +619,32 @@ impl PageStack {
+         &mut self,
+         surface: &mut AndroidSurface,
+         target: Option<crate::time::Instant>,
+-    ) -> Option<(EmbedFrame, Vec<Haptic>, PickStep, PresenceStep, (EditorSnapshot, WindowSync))> {
+-        let top_slot = *self.visible_stack.last()?;
++    ) -> DrawTopOutcome {
++        if self.render_fallback.is_failed() {
++            return DrawTopOutcome::None;
++        }
++        let Some(&top_slot) = self.visible_stack.last() else {
++            return DrawTopOutcome::None;
++        };
+         surface.note_active_page(top_slot);
+         let env = self.env.clone();
+         let wake = self.waker.clone();
+         let refresh_hz = self.refresh_hz;
+-        let (result, haptics, pick_step, presence_step) = match self.slots.get_mut(top_slot).and_then(Option::as_mut) {
+-            Some(page) => (page.draw(surface, env, &wake, target, refresh_hz), page.take_haptics(), page.take_file_pick(), page.take_user_presence()),
+-            None => return None,
++        let Some(page) = self.slots.get_mut(top_slot).and_then(Option::as_mut) else {
++            return DrawTopOutcome::None;
+         };
+-        if let PickStep::Start(ref req) = pick_step {
+-            self.pending_pick_owner = Some((req.id, top_slot));
+-        }
+-        if let PresenceStep::Start(ref req) = presence_step {
+-            self.pending_presence_owner = Some((req.id, top_slot));
+-        }
+-        let mut frame = match result {
++        let frame = match page.draw(surface, env, &wake, target, refresh_hz) {
+             Ok(frame) => frame,
+-            Err(err) => {
+-                let window_key = self
+-                    .slots
+-                    .get(top_slot)
+-                    .and_then(Option::as_deref)
+-                    .map(AndroidPage::key);
+-                let msg = format!("android page draw failed: {err}");
+-                eprintln!("rune: {msg}");
+-                rune_core::diagnostic::emit(
+-                    rune_core::diagnostic::DiagnosticSubsystem::Surface,
+-                    rune_core::diagnostic::DiagnosticSeverity::Error,
+-                    rune_core::diagnostic::DiagnosticCode::SurfaceUnavailable,
+-                    window_key,
+-                    &msg,
+-                );
+-                return None;
++            Err(message) => {
++                return DrawTopOutcome::Error {
++                    window_key: Some(page.key().to_owned()),
++                    message,
++                };
+             }
+         };
+-        if self.pump() {
+-            frame.animating = true;
+-        }
+-        let editor = self
+-            .top_page_mut()
+-            .map_or((EditorSnapshot::default(), WindowSync::NONE), |p| p.sample_editor());
+-        Some((frame, haptics, pick_step, presence_step, editor))
++        let (haptics, pick_step, presence_step) =
++            (page.take_haptics(), page.take_file_pick(), page.take_user_presence());
++        self.finish_draw_top(top_slot, frame, haptics, pick_step, presence_step)
+     }
+ 
+     #[cfg(target_os = "android")]
+diff --git a/crates/rune/src/platform/android/stack/render_error.rs b/crates/rune/src/platform/android/stack/render_error.rs
+new file mode 100644
+index 0000000..c2875c6
+--- /dev/null
++++ b/crates/rune/src/platform/android/stack/render_error.rs
+@@ -0,0 +1,357 @@
++//! Android GPU-to-CPU fallback policy and terminal render-error latch.
++//!
++//! Follows macOS `CpuFirst` rules: `Auto` and `Gpu` try Vulkan first and fall back to
++//! `CpuPainter` on initialization, surface, or pipeline failure when `cpu-boot` is compiled in
++//! and no pinned adapter (`WGPU_ADAPTER_NAME`) forbids fallback; `Only` opens directly on CPU; and `Off` stays
++//! GPU-only. When CPU fallback is unavailable or also fails, a terminal error is latched so
++//! subsequent frames stop retrying and logging.
++
++use crate::CpuFirst;
++
++/// Maximum UTF-8 byte length kept for a latched render error reported to `RuneView`.
++pub(crate) const MAX_RENDER_ERROR_BYTES: usize = 1024;
++
++/// Fallback message when an upstream render error string is empty after trimming.
++const DEFAULT_RENDER_ERROR: &str = "graphics rendering failed";
++
++/// Effective Android rendering fallback policy resolved from `RUNE_CPU_FIRST`, `cpu-boot`
++/// availability and adapter pinning.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(crate) enum AndroidRenderMode {
++    /// Try Vulkan first; fall back to `CpuPainter` if Vulkan init, attach, or pipeline fails.
++    VulkanThenCpu,
++    /// Open directly on `CpuPainter` without initializing Vulkan (`CpuFirst::Only`).
++    OpenOnCpu,
++    /// Stay GPU-only; latch a terminal render error on Vulkan failure without CPU fallback.
++    GpuOnly,
++}
++
++impl AndroidRenderMode {
++    /// Returns the stricter of `self` and `other` (`GpuOnly > VulkanThenCpu > OpenOnCpu`).
++    #[inline]
++    pub(crate) const fn stricter(self, other: Self) -> Self {
++        match (self, other) {
++            (Self::GpuOnly, _) | (_, Self::GpuOnly) => Self::GpuOnly,
++            (Self::VulkanThenCpu, _) | (_, Self::VulkanThenCpu) => Self::VulkanThenCpu,
++            (Self::OpenOnCpu, Self::OpenOnCpu) => Self::OpenOnCpu,
++        }
++    }
++}
++
++impl Default for AndroidRenderMode {
++    fn default() -> Self {
++        if cfg!(feature = "cpu-boot") {
++            Self::VulkanThenCpu
++        } else {
++            Self::GpuOnly
++        }
++    }
++}
++
++/// Resolves the effective [`AndroidRenderMode`] for Android.
++pub(crate) fn resolve_android_render_mode(
++    cpu_first: CpuFirst,
++    env_cpu_first: Option<&str>,
++    cpu_boot_enabled: bool,
++    adapter_pinned: bool,
++) -> AndroidRenderMode {
++    if !cpu_boot_enabled {
++        return AndroidRenderMode::GpuOnly;
++    }
++    match cpu_first.resolve(env_cpu_first) {
++        CpuFirst::Only => AndroidRenderMode::OpenOnCpu,
++        CpuFirst::Off => AndroidRenderMode::GpuOnly,
++        _ if adapter_pinned => AndroidRenderMode::GpuOnly,
++        _ => AndroidRenderMode::VulkanThenCpu,
++    }
++}
++
++/// Backend selected when attaching an incoming `ANativeWindow`.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(crate) enum AttachBackend {
++    Gpu,
++    Cpu,
++    SkipFailed,
++}
++
++/// Outcome of recording a terminal GPU initialization, surface attach, or pipeline failure.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub(crate) enum GpuFailureAction {
++    /// Detach Vulkan and switch to `CpuPainter`, carrying the GPU failure reason for diagnostics.
++    FallbackToCpu(String),
++    /// CPU fallback is unavailable or already failed; terminal error is latched.
++    Latched {
++        newly_latched: bool,
++        message: String,
++    },
++}
++
++/// Outcome of recording a terminal CPU render failure.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub(crate) struct LatchOutcome {
++    pub(crate) newly_latched: bool,
++    pub(crate) message: String,
++}
++
++/// Truncates a render error to a bounded valid UTF-8 message and substitutes a fallback when empty.
++pub(crate) fn format_terminal_error(raw: &str) -> String {
++    let trimmed = raw.trim();
++    if trimmed.is_empty() {
++        return DEFAULT_RENDER_ERROR.to_owned();
++    }
++    if trimmed.len() <= MAX_RENDER_ERROR_BYTES {
++        return trimmed.to_owned();
++    }
++    let mut end = MAX_RENDER_ERROR_BYTES.saturating_sub(3);
++    while end > 0 && !trimmed.is_char_boundary(end) {
++        end -= 1;
++    }
++    let mut out = trimmed[..end].trim_end().to_owned();
++    out.push_str("...");
++    out
++}
++
++/// Stateful GPU-to-CPU fallback and terminal render-error latch for one Android host.
++///
++/// Once Vulkan fails, `vulkan_failed` remains set for the host's lifetime so a broken Vulkan
++/// driver is never retried in a storm across subsequent frames or `Surface` recreations. If CPU
++/// rendering is permitted and failed on a previous `Surface` (for example, because a failed
++/// Vulkan swapchain left that `ANativeWindow` locked), a brand-new `Surface` arriving after a
++/// real `SurfaceDestroyed` / detach resets the CPU error latch and attaches directly on CPU.
++#[derive(Clone, Debug, Default, PartialEq, Eq)]
++pub(crate) struct RenderFallbackState {
++    mode: AndroidRenderMode,
++    vulkan_failed: bool,
++    vulkan_error: Option<String>,
++    cpu_failed: bool,
++    terminal_error: Option<String>,
++    surface_destroyed_since_error: bool,
++    view_notified: bool,
++    cpu_fallback_reported: bool,
++}
++
++impl RenderFallbackState {
++    #[cfg(test)]
++    pub(crate) const fn new(mode: AndroidRenderMode) -> Self {
++        Self {
++            mode,
++            vulkan_failed: false,
++            vulkan_error: None,
++            cpu_failed: false,
++            terminal_error: None,
++            surface_destroyed_since_error: false,
++            view_notified: false,
++            cpu_fallback_reported: false,
++        }
++    }
++
++    /// Updates the configured fallback policy (typically during app startup before surface attach).
++    #[cfg_attr(not(any(target_os = "android", test)), allow(dead_code))]
++    pub(crate) fn set_mode(&mut self, mode: AndroidRenderMode) {
++        self.mode = mode;
++    }
++
++    /// Whether CPU rendering is allowed under the resolved policy.
++    #[inline]
++    pub(crate) const fn cpu_allowed(&self) -> bool {
++        !matches!(self.mode, AndroidRenderMode::GpuOnly)
++    }
++
++    /// Whether rendering is currently halted by a latched terminal error.
++    #[inline]
++    #[cfg_attr(not(any(target_os = "android", test)), allow(dead_code))]
++    pub(crate) const fn is_failed(&self) -> bool {
++        self.terminal_error.is_some()
++    }
++
++    #[cfg(test)]
++    #[inline]
++    pub(crate) const fn is_vulkan_failed(&self) -> bool {
++        self.vulkan_failed
++    }
++
++    #[cfg(test)]
++    #[inline]
++    pub(crate) fn terminal_error(&self) -> Option<&str> {
++        self.terminal_error.as_deref()
++    }
++
++    /// Selects which backend `AttachSurface` should attempt for the incoming `ANativeWindow`.
++    #[cfg_attr(not(any(target_os = "android", test)), allow(dead_code))]
++    pub(crate) const fn attach_backend(&self) -> AttachBackend {
++        if self.terminal_error.is_some() {
++            return AttachBackend::SkipFailed;
++        }
++        match self.mode {
++            AndroidRenderMode::OpenOnCpu => AttachBackend::Cpu,
++            AndroidRenderMode::VulkanThenCpu => {
++                if self.vulkan_failed {
++                    AttachBackend::Cpu
++                } else {
++                    AttachBackend::Gpu
++                }
++            }
++            AndroidRenderMode::GpuOnly => {
++                if self.vulkan_failed {
++                    AttachBackend::SkipFailed
++                } else {
++                    AttachBackend::Gpu
++                }
++            }
++        }
++    }
++
++    /// Records a terminal GPU failure (device init, surface attach, or pipeline creation).
++    #[cfg_attr(not(any(target_os = "android", test)), allow(dead_code))]
++    pub(crate) fn on_gpu_failure(&mut self, error: String) -> GpuFailureAction {
++        self.vulkan_failed = true;
++        if self.vulkan_error.is_none() {
++            self.vulkan_error = Some(error.clone());
++        }
++        if let Some(existing) = &self.terminal_error {
++            return GpuFailureAction::Latched {
++                newly_latched: false,
++                message: existing.clone(),
++            };
++        }
++        if self.cpu_allowed() && !self.cpu_failed {
++            return GpuFailureAction::FallbackToCpu(error);
++        }
++        let message = format_terminal_error(&error);
++        self.terminal_error = Some(message.clone());
++        self.surface_destroyed_since_error = false;
++        self.view_notified = false;
++        GpuFailureAction::Latched {
++            newly_latched: true,
++            message,
++        }
++    }
++
++    /// Records a terminal CPU rendering or presentation failure, latching the combined message.
++    #[cfg_attr(not(any(target_os = "android", test)), allow(dead_code))]
++    pub(crate) fn on_cpu_failure(&mut self, error: String) -> LatchOutcome {
++        self.cpu_failed = true;
++        if let Some(existing) = &self.terminal_error {
++            return LatchOutcome {
++                newly_latched: false,
++                message: existing.clone(),
++            };
++        }
++        let combined = match &self.vulkan_error {
++            Some(gpu_err) => format!("{gpu_err}; CPU fallback failed: {error}"),
++            None => error,
++        };
++        let message = format_terminal_error(&combined);
++        self.terminal_error = Some(message.clone());
++        self.surface_destroyed_since_error = false;
++        self.view_notified = false;
++        LatchOutcome {
++            newly_latched: true,
++            message,
++        }
++    }
++
++    /// Returns `true` strictly once so `DiagnosticCode::SurfaceCpuFallback` is emitted once.
++    #[cfg_attr(
++        not(any(all(target_os = "android", feature = "cpu-boot"), test)),
++        allow(dead_code)
++    )]
++    pub(crate) fn take_cpu_fallback_report(&mut self) -> bool {
++        if self.cpu_fallback_reported {
++            false
++        } else {
++            self.cpu_fallback_reported = true;
++            true
++        }
++    }
++
++    /// Whether a latched terminal error has not yet been delivered to the currently bound `RuneView`.
++    #[inline]
++    #[cfg_attr(not(any(target_os = "android", test)), allow(dead_code))]
++    pub(crate) const fn has_pending_view_notification(&self) -> bool {
++        self.terminal_error.is_some() && !self.view_notified
++    }
++
++    /// Consumes the pending notification for the currently bound `RuneView`.
++    #[cfg_attr(not(any(target_os = "android", test)), allow(dead_code))]
++    pub(crate) fn take_view_notification(&mut self) -> Option<&str> {
++        if self.view_notified {
++            return None;
++        }
++        let msg = self.terminal_error.as_deref()?;
++        self.view_notified = true;
++        Some(msg)
++    }
++
++    /// Re-arms view notification on `DetachForConfigChange` / `nativeReattach` so a recreated
++    /// `RuneView` receives any still-latched terminal render error.
++    #[cfg_attr(not(any(target_os = "android", test)), allow(dead_code))]
++    pub(crate) fn reset_view_notification(&mut self) {
++        self.view_notified = false;
++    }
++
++    /// Records a real Android `surfaceDestroyed` or surface replacement (never a synthetic
++    /// rollback inside `AttachGuard::drop`) so duplicate retries on the same failed `Surface`
++    /// cannot reset the latch.
++    #[cfg_attr(not(any(target_os = "android", test)), allow(dead_code))]
++    pub(crate) fn on_surface_destroyed(&mut self) {
++        if self.terminal_error.is_some() || self.cpu_failed {
++            self.surface_destroyed_since_error = true;
++        }
++    }
++
++    /// Clears a prior CPU-only failure when a brand-new `Surface` arrives after destruction.
++    ///
++    /// Preserves `vulkan_failed` unconditionally so a broken Vulkan device is never retried in a
++    /// storm, and keeps `GpuOnly` failures latched across `Surface` recreation.
++    #[cfg_attr(not(any(target_os = "android", test)), allow(dead_code))]
++    pub(crate) fn on_surface_created(&mut self) {
++        if self.surface_destroyed_since_error && self.cpu_allowed() && self.cpu_failed {
++            self.cpu_failed = false;
++            self.terminal_error = None;
++            self.view_notified = false;
++            self.surface_destroyed_since_error = false;
++        }
++    }
++}
++
++#[cfg(all(target_os = "android", feature = "cpu-boot"))]
++impl super::PageStack {
++    /// Draws the top visible page onto the shared [`CpuSurface`] fallback, then pumps queued
++    /// window/close requests.
++    pub(crate) fn draw_top_cpu(
++        &mut self,
++        surface: &mut crate::platform::android::surface::cpu::CpuSurface,
++        target: Option<crate::time::Instant>,
++    ) -> super::DrawTopOutcome {
++        if self.render_fallback.is_failed() {
++            return super::DrawTopOutcome::None;
++        }
++        let Some(&top_slot) = self.visible_stack.last() else {
++            return super::DrawTopOutcome::None;
++        };
++        surface.note_active_page(top_slot);
++        let env = self.env.clone();
++        let wake = self.waker.clone();
++        let refresh_hz = self.refresh_hz;
++        let Some(page) = self.slots.get_mut(top_slot).and_then(Option::as_mut) else {
++            return super::DrawTopOutcome::None;
++        };
++        let frame = match page.draw_cpu(surface, env, &wake, target, refresh_hz) {
++            Ok(frame) => frame,
++            Err(message) => {
++                return super::DrawTopOutcome::Error {
++                    window_key: Some(page.key().to_owned()),
++                    message,
++                };
++            }
++        };
++        let (haptics, pick_step, presence_step) = (
++            page.take_haptics(),
++            page.take_file_pick(),
++            page.take_user_presence(),
++        );
++        self.finish_draw_top(top_slot, frame, haptics, pick_step, presence_step)
++    }
++}
++
+diff --git a/crates/rune/src/platform/android/surface.rs b/crates/rune/src/platform/android/surface.rs
+index 8e9b73e..83d3afa 100644
+--- a/crates/rune/src/platform/android/surface.rs
++++ b/crates/rune/src/platform/android/surface.rs
+@@ -24,6 +24,8 @@ use std::time::Duration;
+ use crate::time::Instant;
+ use crate::window::Missed;
+ 
++#[cfg(any(all(target_os = "android", feature = "cpu-boot"), test))]
++pub(crate) mod cpu;
+ #[cfg(target_os = "android")]
+ mod draw;
+ #[cfg(any(target_os = "android", test))]
+@@ -674,7 +676,7 @@ impl AndroidSurface {
+     pub(crate) fn generation(&self) -> u64 { self.generation }
+     pub(crate) fn gpu_generation(&self) -> u64 { self.gpu_generation }
+     pub(crate) fn gpu(&self) -> &Gpu { &self.gpu }
+-    pub(crate) fn is_gpu_lost(&self) -> bool { self.gpu.is_lost() }
++    pub(crate) fn invalidate_cached_gpu(&self) { super::prewarm::invalidate_gpu(&self.gpu); }
+ 
+     /// Re-syncs an existing per-page [`Renderer`] after swapchain reattachment.
+     pub(crate) fn sync_renderer(&self, renderer: &mut Renderer, rt: &mut RuntimeCore) {
+diff --git a/crates/rune/src/platform/android/surface/cpu.rs b/crates/rune/src/platform/android/surface/cpu.rs
+new file mode 100644
+index 0000000..532885a
+--- /dev/null
++++ b/crates/rune/src/platform/android/surface/cpu.rs
+@@ -0,0 +1,342 @@
++//! Android CPU rendering fallback presenting `CpuPainter` frames via `ANativeWindow`.
++//!
++//! `CpuPainter` rasterizes premultiplied sRGB `Bgra8` pixels (`[B, G, R, A]`), whereas Android's
++//! `ANativeWindow` `WINDOW_FORMAT_RGBA_8888` expects premultiplied `[R, G, B, A]`. The pure layout
++//! validator and row-stride-aware swizzle helper live outside `mod native` so they compile and run
++//! in host unit tests on every target (with or without `cpu-boot`).
++
++use std::ffi::c_void;
++use std::fmt;
++use std::mem::{MaybeUninit, offset_of, size_of};
++
++/// Android NDK `WINDOW_FORMAT_RGBA_8888` / `AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM`.
++pub(crate) const WINDOW_FORMAT_RGBA_8888: i32 = 1;
++/// Android NDK `WINDOW_FORMAT_RGBX_8888` / `AHARDWAREBUFFER_FORMAT_R8G8B8X8_UNORM`.
++pub(crate) const WINDOW_FORMAT_RGBX_8888: i32 = 2;
++/// Upper bound on CPU fallback backing dimensions (matches common Android texture limits).
++pub(crate) const MAX_CPU_SURFACE_DIM: u32 = 8192;
++
++/// Android NDK `ANativeWindow_Buffer` (`<android/native_window.h>`, API 9+).
++#[repr(C)]
++#[derive(Clone, Copy)]
++#[cfg_attr(
++    not(all(target_os = "android", feature = "cpu-boot")),
++    allow(dead_code)
++)]
++pub(crate) struct ANativeWindowBuffer {
++    pub(crate) width: i32,
++    pub(crate) height: i32,
++    pub(crate) stride: i32,
++    pub(crate) format: i32,
++    pub(crate) bits: *mut c_void,
++    pub(crate) reserved: [u32; 6],
++}
++
++#[cfg(all(target_os = "android", feature = "cpu-boot"))]
++impl ANativeWindowBuffer {
++    #[inline]
++    fn zeroed() -> Self {
++        Self {
++            width: 0,
++            height: 0,
++            stride: 0,
++            format: 0,
++            bits: std::ptr::null_mut(),
++            reserved: [0; 6],
++        }
++    }
++}
++
++/// Android NDK `ARect` (`<android/rect.h>`, API 9+).
++#[repr(C)]
++#[derive(Clone, Copy, Default)]
++#[cfg(all(target_os = "android", feature = "cpu-boot"))]
++#[allow(dead_code)]
++struct ARect {
++    left: i32,
++    top: i32,
++    right: i32,
++    bottom: i32,
++}
++
++const _: () = assert!(offset_of!(ANativeWindowBuffer, width) == 0);
++const _: () = assert!(offset_of!(ANativeWindowBuffer, height) == 4);
++const _: () = assert!(offset_of!(ANativeWindowBuffer, stride) == 8);
++const _: () = assert!(offset_of!(ANativeWindowBuffer, format) == 12);
++const _: () = assert!(offset_of!(ANativeWindowBuffer, bits) == 16);
++const _: () = assert!(offset_of!(ANativeWindowBuffer, reserved) == 16 + size_of::<*mut c_void>());
++const _: () = assert!(size_of::<ANativeWindowBuffer>() == 16 + size_of::<*mut c_void>() + 24);
++
++/// Validation failure when inspecting a locked `ANativeWindow_Buffer` or pixel slices.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(crate) enum CopyPixelsError {
++    NullBits,
++    ZeroDimensions,
++    StrideSmallerThanWidth,
++    Overflow,
++    UnsupportedFormat(i32),
++    SourceTooSmall,
++    #[cfg_attr(not(test), allow(dead_code))]
++    DestinationTooSmall,
++}
++
++impl fmt::Display for CopyPixelsError {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        match self {
++            Self::NullBits => f.write_str("ANativeWindow_lock returned null bits pointer"),
++            Self::ZeroDimensions => {
++                f.write_str("ANativeWindow buffer has zero or negative dimensions")
++            }
++            Self::StrideSmallerThanWidth => {
++                f.write_str("ANativeWindow buffer stride is smaller than width")
++            }
++            Self::Overflow => f.write_str("ANativeWindow buffer byte size overflowed"),
++            Self::UnsupportedFormat(fmt_id) => {
++                write!(
++                    f,
++                    "ANativeWindow buffer returned unsupported pixel format {fmt_id}"
++                )
++            }
++            Self::SourceTooSmall => f.write_str("CPU pixel buffer is smaller than expected"),
++            Self::DestinationTooSmall => f.write_str("destination buffer is smaller than expected"),
++        }
++    }
++}
++
++/// Verified, overflow-checked byte geometry for copying a tightly packed BGRA8 frame into a
++/// locked `ANativeWindow_Buffer`.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(crate) struct CheckedBufferLayout {
++    pub(crate) copy_width: u32,
++    pub(crate) copy_height: u32,
++    pub(crate) src_stride_bytes: usize,
++    pub(crate) dst_stride_bytes: usize,
++    pub(crate) copy_row_bytes: usize,
++    pub(crate) dst_width_bytes: usize,
++    pub(crate) dst_height: u32,
++    pub(crate) dst_total_bytes: usize,
++    pub(crate) src_total_bytes: usize,
++}
++
++/// Validates locked `ANativeWindow_Buffer` dimensions, stride, format, nullability, and checked
++/// byte lengths against `max_bytes`.
++pub(crate) fn validate_buffer_layout_with_limit(
++    src_w: u32,
++    src_h: u32,
++    dst_w: i32,
++    dst_h: i32,
++    dst_stride_px: i32,
++    bits_is_null: bool,
++    format: i32,
++    max_bytes: usize,
++) -> Result<CheckedBufferLayout, CopyPixelsError> {
++    if bits_is_null {
++        return Err(CopyPixelsError::NullBits);
++    }
++    if format != WINDOW_FORMAT_RGBA_8888 && format != WINDOW_FORMAT_RGBX_8888 {
++        return Err(CopyPixelsError::UnsupportedFormat(format));
++    }
++    if src_w == 0 || src_h == 0 || dst_w <= 0 || dst_h <= 0 {
++        return Err(CopyPixelsError::ZeroDimensions);
++    }
++    if dst_stride_px < dst_w {
++        return Err(CopyPixelsError::StrideSmallerThanWidth);
++    }
++    let dst_w_u = dst_w as u32;
++    let dst_h_u = dst_h as u32;
++    let stride_u = dst_stride_px as u32;
++
++    let checked_bytes = |pixels: u32| -> Result<usize, CopyPixelsError> {
++        usize::try_from(pixels)
++            .ok()
++            .and_then(|n| n.checked_mul(4))
++            .ok_or(CopyPixelsError::Overflow)
++    };
++    let checked_area = |rows: u32, row_bytes: usize| -> Result<usize, CopyPixelsError> {
++        let total = usize::try_from(rows)
++            .ok()
++            .and_then(|r| r.checked_mul(row_bytes))
++            .ok_or(CopyPixelsError::Overflow)?;
++        if total > max_bytes {
++            return Err(CopyPixelsError::Overflow);
++        }
++        Ok(total)
++    };
++
++    let src_stride_bytes = checked_bytes(src_w)?;
++    let src_total_bytes = checked_area(src_h, src_stride_bytes)?;
++    let dst_width_bytes = checked_bytes(dst_w_u)?;
++    let dst_stride_bytes = checked_bytes(stride_u)?;
++    let dst_total_bytes = checked_area(dst_h_u, dst_stride_bytes)?;
++
++    let copy_width = src_w.min(dst_w_u);
++    let copy_height = src_h.min(dst_h_u);
++    let copy_row_bytes = checked_bytes(copy_width)?;
++
++    Ok(CheckedBufferLayout {
++        copy_width,
++        copy_height,
++        src_stride_bytes,
++        dst_stride_bytes,
++        copy_row_bytes,
++        dst_width_bytes,
++        dst_height: dst_h_u,
++        dst_total_bytes,
++        src_total_bytes,
++    })
++}
++
++/// Validates locked `ANativeWindow_Buffer` layout against `isize::MAX` (required by
++/// `std::slice::from_raw_parts_mut`).
++#[inline]
++pub(crate) fn validate_buffer_layout(
++    src_w: u32,
++    src_h: u32,
++    dst_w: i32,
++    dst_h: i32,
++    dst_stride_px: i32,
++    bits_is_null: bool,
++    format: i32,
++) -> Result<CheckedBufferLayout, CopyPixelsError> {
++    validate_buffer_layout_with_limit(
++        src_w,
++        src_h,
++        dst_w,
++        dst_h,
++        dst_stride_px,
++        bits_is_null,
++        format,
++        isize::MAX as usize,
++    )
++}
++
++#[inline]
++fn fill_uncovered(slice: &mut [MaybeUninit<u8>], opaque: bool) {
++    if opaque {
++        for px in slice.chunks_exact_mut(4) {
++            px[0].write(0);
++            px[1].write(0);
++            px[2].write(0);
++            px[3].write(0xff);
++        }
++    } else {
++        slice.fill(MaybeUninit::new(0));
++    }
++}
++
++/// Copies and swizzles a tightly packed premultiplied BGRA8 image into a validated strided RGBA8
++/// destination buffer without reading from `dst` or touching row-stride padding beyond
++/// `dst_width_bytes`.
++pub(crate) fn copy_bgra_to_rgba_checked(
++    src: &[u8],
++    dst: &mut [MaybeUninit<u8>],
++    layout: CheckedBufferLayout,
++    opaque: bool,
++) {
++    let copy_h = layout.copy_height as usize;
++    let dst_h = layout.dst_height as usize;
++    for y in 0..copy_h {
++        let src_start = y * layout.src_stride_bytes;
++        let dst_start = y * layout.dst_stride_bytes;
++        let src_row = &src[src_start..src_start + layout.copy_row_bytes];
++        let dst_row = &mut dst[dst_start..dst_start + layout.copy_row_bytes];
++        if opaque {
++            for (s, d) in src_row.chunks_exact(4).zip(dst_row.chunks_exact_mut(4)) {
++                d[0].write(s[2]);
++                d[1].write(s[1]);
++                d[2].write(s[0]);
++                d[3].write(0xff);
++            }
++        } else {
++            for (s, d) in src_row.chunks_exact(4).zip(dst_row.chunks_exact_mut(4)) {
++                d[0].write(s[2]);
++                d[1].write(s[1]);
++                d[2].write(s[0]);
++                d[3].write(s[3]);
++            }
++        }
++        if layout.copy_row_bytes < layout.dst_width_bytes {
++            fill_uncovered(
++                &mut dst[dst_start + layout.copy_row_bytes..dst_start + layout.dst_width_bytes],
++                opaque,
++            );
++        }
++    }
++    for y in copy_h..dst_h {
++        let dst_start = y * layout.dst_stride_bytes;
++        fill_uncovered(
++            &mut dst[dst_start..dst_start + layout.dst_width_bytes],
++            opaque,
++        );
++    }
++}
++
++/// Safe host-testable wrapper validating `src` and `dst` lengths and copying tightly packed BGRA8
++/// pixels into a possibly uninitialized strided RGBA8 buffer.
++#[cfg_attr(not(test), allow(dead_code))]
++pub(crate) fn copy_bgra_to_rgba_strided(
++    src: &[u8],
++    src_w: u32,
++    src_h: u32,
++    dst: &mut [MaybeUninit<u8>],
++    dst_w: i32,
++    dst_h: i32,
++    dst_stride_px: i32,
++    opaque: bool,
++) -> Result<(u32, u32), CopyPixelsError> {
++    let layout = validate_buffer_layout(
++        src_w,
++        src_h,
++        dst_w,
++        dst_h,
++        dst_stride_px,
++        false,
++        WINDOW_FORMAT_RGBA_8888,
++    )?;
++    if src.len() < layout.src_total_bytes {
++        return Err(CopyPixelsError::SourceTooSmall);
++    }
++    if dst.len() < layout.dst_total_bytes {
++        return Err(CopyPixelsError::DestinationTooSmall);
++    }
++    copy_bgra_to_rgba_checked(src, dst, layout, opaque);
++    Ok((layout.copy_width, layout.copy_height))
++}
++
++/// Sanitizes an Android logical viewport and display scale into clamped CPU backing dimensions,
++/// matching logical size, clamped scale, and `suspended` flag (when width or height is non-positive
++/// or non-finite).
++pub(crate) fn sanitize_cpu_surface_size(
++    viewport: (f32, f32),
++    scale: f32,
++) -> ((u32, u32), (f32, f32), f32, bool) {
++    let suspended = !viewport.0.is_finite()
++        || !viewport.1.is_finite()
++        || viewport.0 <= 0.0
++        || viewport.1 <= 0.0;
++    let scale = if scale.is_finite() && scale > 1.0 {
++        scale
++    } else {
++        1.0
++    };
++    let safe_w = if viewport.0.is_finite() {
++        viewport.0.max(1.0)
++    } else {
++        1.0
++    };
++    let safe_h = if viewport.1.is_finite() {
++        viewport.1.max(1.0)
++    } else {
++        1.0
++    };
++    let px_w = ((safe_w * scale).round() as u32).clamp(1, MAX_CPU_SURFACE_DIM);
++    let px_h = ((safe_h * scale).round() as u32).clamp(1, MAX_CPU_SURFACE_DIM);
++    let logical = (px_w as f32 / scale, px_h as f32 / scale);
++    ((px_w, px_h), logical, scale, suspended)
++}
++
++#[cfg(all(target_os = "android", feature = "cpu-boot"))]
++mod native;
++
++#[cfg(all(target_os = "android", feature = "cpu-boot"))]
++pub(crate) use native::CpuSurface;
+diff --git a/crates/rune/src/platform/android/surface/cpu/native.rs b/crates/rune/src/platform/android/surface/cpu/native.rs
+new file mode 100644
+index 0000000..540b32c
+--- /dev/null
++++ b/crates/rune/src/platform/android/surface/cpu/native.rs
+@@ -0,0 +1,466 @@
++//! Android `ANativeWindow` presenter for the `CpuPainter` fallback.
++
++#![allow(unsafe_code)]
++
++use std::mem::MaybeUninit;
++use std::ptr;
++
++use rune_core::android_ffi::ANativeWindow;
++
++use crate::frame::clock::FrameClock;
++use crate::frame::encoded::{FrameReports, OnFrameDrawn};
++use crate::frame::stage::{FrameStage, HostObservability, StageGuard};
++use crate::platform::embed::EmbedFrame;
++use crate::platform::embed_frame;
++use crate::render::cpu_boot::{CpuPainter, Scene, Target, attach_text};
++use crate::runtime::Runtime;
++use crate::time::Instant;
++
++use super::{
++    ANativeWindowBuffer, ARect, CopyPixelsError, WINDOW_FORMAT_RGBA_8888, WINDOW_FORMAT_RGBX_8888,
++    copy_bgra_to_rgba_checked, sanitize_cpu_surface_size, validate_buffer_layout,
++};
++
++#[link(name = "android")]
++unsafe extern "C" {
++    fn ANativeWindow_setBuffersGeometry(
++        window: *mut ANativeWindow,
++        width: i32,
++        height: i32,
++        format: i32,
++    ) -> i32;
++    fn ANativeWindow_lock(
++        window: *mut ANativeWindow,
++        out_buffer: *mut ANativeWindowBuffer,
++        in_out_dirty_bounds: *mut ARect,
++    ) -> i32;
++    fn ANativeWindow_unlockAndPost(window: *mut ANativeWindow) -> i32;
++}
++
++struct PaintDone {
++    started: Instant,
++    encoded: Option<Instant>,
++    present_returned: Option<Instant>,
++    submitted: Instant,
++    update_ms: f64,
++    animating: bool,
++}
++
++unsafe fn set_geometry(window: *mut ANativeWindow, width: u32, height: u32) -> Result<(), String> {
++    let w_i32 =
++        i32::try_from(width).map_err(|_| "Android CPU surface width overflows i32".to_owned())?;
++    let h_i32 =
++        i32::try_from(height).map_err(|_| "Android CPU surface height overflows i32".to_owned())?;
++    // SAFETY: caller guarantees `window` is a valid live `ANativeWindow*`.
++    let rc =
++        unsafe { ANativeWindow_setBuffersGeometry(window, w_i32, h_i32, WINDOW_FORMAT_RGBA_8888) };
++    if rc != 0 {
++        return Err(format!(
++            "ANativeWindow_setBuffersGeometry failed with status {rc}"
++        ));
++    }
++    Ok(())
++}
++
++unsafe fn present_bgra_to_window(
++    window: *mut ANativeWindow,
++    src: &[u8],
++    width: u32,
++    height: u32,
++    opaque: bool,
++    geometry: &mut Option<(u32, u32)>,
++) -> Result<(), String> {
++    if window.is_null() {
++        return Err("null ANativeWindow pointer".to_owned());
++    }
++    if width == 0 || height == 0 {
++        return Err("zero-sized Android CPU surface".to_owned());
++    }
++    if *geometry != Some((width, height)) {
++        // SAFETY: caller guarantees `window` is a valid live `ANativeWindow*`.
++        unsafe { set_geometry(window, width, height)? };
++        *geometry = Some((width, height));
++    }
++    let mut buf = ANativeWindowBuffer::zeroed();
++    // SAFETY: `window` is a valid live `ANativeWindow*`, `buf` is valid writable storage for
++    // `ANativeWindow_Buffer`, and null `inOutDirtyBounds` locks the full surface.
++    let lock_rc = unsafe { ANativeWindow_lock(window, &mut buf, ptr::null_mut()) };
++    if lock_rc != 0 {
++        return Err(format!("ANativeWindow_lock failed with status {lock_rc}"));
++    }
++    let copy_res = validate_buffer_layout(
++        width,
++        height,
++        buf.width,
++        buf.height,
++        buf.stride,
++        buf.bits.is_null(),
++        buf.format,
++    )
++    .and_then(|layout| {
++        if src.len() < layout.src_total_bytes {
++            return Err(CopyPixelsError::SourceTooSmall);
++        }
++        // SAFETY: `ANativeWindow_lock` returned 0, granting exclusive write access to
++        // `buf.bits` until `ANativeWindow_unlockAndPost`. `validate_buffer_layout` verified
++        // `buf.bits` is non-null, `buf.format` is 4-byte-per-pixel RGBA_8888 or RGBX_8888,
++        // `buf.width > 0`, `buf.height > 0`, `buf.stride >= buf.width`, and
++        // `layout.dst_total_bytes == buf.height * buf.stride * 4 <= isize::MAX` with no
++        // integer overflow. `MaybeUninit<u8>` has alignment 1 and does not require the locked
++        // native buffer or its row-stride padding to be initialized; `copy_bgra_to_rgba_checked`
++        // writes only row pixels and never reads `dst`, and `src` is a disjoint Rust-owned buffer.
++        let dst = unsafe {
++            std::slice::from_raw_parts_mut(
++                buf.bits.cast::<MaybeUninit<u8>>(),
++                layout.dst_total_bytes,
++            )
++        };
++        copy_bgra_to_rgba_checked(
++            src,
++            dst,
++            layout,
++            opaque || buf.format == WINDOW_FORMAT_RGBX_8888,
++        );
++        Ok(())
++    });
++    // SAFETY: `ANativeWindow_lock` returned 0 above and `dst` is no longer live; every
++    // successful `ANativeWindow_lock` must be paired with `ANativeWindow_unlockAndPost`.
++    let post_rc = unsafe { ANativeWindow_unlockAndPost(window) };
++    copy_res.map_err(|err| err.to_string())?;
++    if post_rc != 0 {
++        return Err(format!(
++            "ANativeWindow_unlockAndPost failed with status {post_rc}"
++        ));
++    }
++    Ok(())
++}
++
++/// Shared CPU-rasterized Android surface backed by `CpuPainter` and `ANativeWindow_lock`.
++pub(crate) struct CpuSurface {
++    painter: CpuPainter,
++    buffer: Vec<u8>,
++    size_px: (u32, u32),
++    geometry: Option<(u32, u32)>,
++    window: *mut ANativeWindow,
++    suspended: bool,
++    active_page_slot: Option<usize>,
++    surface_presented: bool,
++    logged_degraded: bool,
++}
++
++impl CpuSurface {
++    pub(crate) fn new() -> Self {
++        Self {
++            painter: CpuPainter::new(crate::window::cpu_first::painter_threads()),
++            buffer: Vec::new(),
++            size_px: (0, 0),
++            geometry: None,
++            window: ptr::null_mut(),
++            suspended: true,
++            active_page_slot: None,
++            surface_presented: false,
++            logged_degraded: false,
++        }
++    }
++
++    /// Attaches a live `ANativeWindow*` owned by `Host` (no prior Vulkan swapchain may remain
++    /// connected to it).
++    ///
++    /// # Safety
++    /// `window` must be a valid `ANativeWindow*` kept alive until [`Self::detach_surface`] or
++    /// drop.
++    pub(crate) unsafe fn attach_native_window(
++        &mut self,
++        window: *mut ANativeWindow,
++        viewport: (f32, f32),
++        scale: f32,
++    ) -> Result<((f32, f32), f32), String> {
++        if window.is_null() {
++            return Err("null ANativeWindow pointer".to_owned());
++        }
++        let (px, logical, applied_scale, suspended) = sanitize_cpu_surface_size(viewport, scale);
++        if !suspended {
++            // SAFETY: caller guarantees `window` is a valid live `ANativeWindow*`.
++            unsafe { set_geometry(window, px.0, px.1)? };
++            self.geometry = Some(px);
++        } else {
++            self.geometry = None;
++        }
++        self.window = window;
++        self.size_px = px;
++        self.suspended = suspended;
++        self.surface_presented = false;
++        self.painter.forget();
++        Ok((logical, applied_scale))
++    }
++
++    pub(crate) fn resize(&mut self, viewport: (f32, f32), scale: f32) -> Option<((f32, f32), f32)> {
++        let (px, logical, applied_scale, suspended) = sanitize_cpu_surface_size(viewport, scale);
++        if suspended {
++            self.suspended = true;
++            return None;
++        }
++        if px != self.size_px {
++            self.size_px = px;
++            self.geometry = None;
++            self.painter.forget();
++        }
++        self.suspended = false;
++        Some((logical, applied_scale))
++    }
++
++    pub(crate) fn is_attached(&self) -> bool {
++        !self.window.is_null()
++    }
++
++    pub(crate) fn detach_surface(&mut self) {
++        self.window = ptr::null_mut();
++        self.geometry = None;
++        self.suspended = true;
++        self.surface_presented = false;
++        self.painter.forget();
++    }
++
++    pub(crate) fn note_active_page(&mut self, slot: usize) {
++        if self.active_page_slot != Some(slot) {
++            self.active_page_slot = Some(slot);
++            self.painter.forget();
++        }
++    }
++
++    pub(crate) fn trim_memory(&mut self, release_all: bool) {
++        if release_all {
++            self.buffer.clear();
++            self.buffer.shrink_to_fit();
++            self.painter.forget();
++        }
++    }
++
++    #[allow(clippy::too_many_arguments)]
++    pub(crate) fn draw_page<S: 'static>(
++        &mut self,
++        clock: &mut FrameClock,
++        page: &mut Runtime<S>,
++        transparent: bool,
++        has_compositor: bool,
++        target: Option<Instant>,
++        refresh_hz: Option<f64>,
++        capture_sink: crate::frame::capture::ReplySink,
++        frame_reports: &mut FrameReports,
++        observability: &HostObservability,
++        on_frame_drawn: &mut Option<OnFrameDrawn<S>>,
++    ) -> Result<EmbedFrame, String> {
++        if self.suspended || self.window.is_null() || self.size_px.0 == 0 || self.size_px.1 == 0 {
++            return Ok(EmbedFrame::default());
++        }
++        let mut frame_scope = observability.enter_frame(frame_reports);
++        let saved_attempt = frame_scope.saved_attempt();
++        if frame_reports.wanted() {
++            frame_reports.set_refresh(refresh_hz);
++        }
++        let result = self.step_paint_and_present(
++            clock,
++            page,
++            transparent,
++            has_compositor,
++            target,
++            capture_sink,
++            frame_reports,
++        );
++        frame_scope.end();
++        let outcome = match result {
++            Ok(done) => {
++                frame_reports.set_cache_counts(page.core().cache_counts());
++                let _frame_seq = frame_reports.drawn_with_present(
++                    done.encoded,
++                    done.present_returned,
++                    target,
++                    done.started,
++                    done.update_ms,
++                    false,
++                );
++                if let Some(hook) = on_frame_drawn.as_mut() {
++                    hook(page);
++                }
++                let rt = page.core();
++                let cpu_us = done
++                    .submitted
++                    .saturating_duration_since(done.started)
++                    .as_micros() as u64;
++                let keep_ticking = done.animating
++                    || rt.tooltip_fading()
++                    || rt.stale()
++                    || rt.has_pending_input()
++                    || rt.has_pending_frame_captures()
++                    || rt.live_pending()
++                    || rt.text.async_fallbacks_ready();
++                Ok(EmbedFrame {
++                    drew: true,
++                    animating: keep_ticking,
++                    wake_after_secs: embed_frame::wake_after_secs(rt),
++                    cpu_us,
++                })
++            }
++            Err(err) => Err(err),
++        };
++        frame_reports.end_attempt(saved_attempt);
++        outcome
++    }
++
++    #[allow(clippy::too_many_arguments)]
++    fn step_paint_and_present<S: 'static>(
++        &mut self,
++        clock: &mut FrameClock,
++        page: &mut Runtime<S>,
++        transparent: bool,
++        has_compositor: bool,
++        target: Option<Instant>,
++        capture_sink: crate::frame::capture::ReplySink,
++        frame_reports: &mut FrameReports,
++    ) -> Result<PaintDone, String> {
++        {
++            let rt = page.core_mut();
++            rt.transparent = transparent;
++            if rt.renderer_kind() != crate::RendererKind::Cpu
++                || rt.render_tier() != Some(crate::RenderTier::SoftwareCpu)
++            {
++                attach_text(&mut rt.text.atlas);
++                rt.invalidate_text_atlas();
++                rt.images.set_gpu_device_key(None);
++                rt.images.invalidate();
++                rt.invalidate();
++                _ = rt.set_renderer_kind(crate::RendererKind::Cpu);
++                _ = rt.set_render_tier(Some(crate::RenderTier::SoftwareCpu));
++                _ = rt.set_gpu_adapter_info(None);
++                _ = rt.reset_shader_statuses();
++                self.painter.forget();
++            }
++        }
++        frame_reports.latch_input();
++        let started = crate::time::now();
++        let frame_time = target.unwrap_or(started);
++        let mut stepped = (false, 0.0, 0.0);
++        {
++            let _runtime = StageGuard::enter(FrameStage::Runtime);
++            let (rt, mut app) = page.split_mut();
++            stepped = embed_frame::step_and_flush_at(
++                clock, rt, &mut app, frame_time, started, false, true,
++            );
++        }
++        let (animating, _dt, update_ms) = stepped;
++        {
++            let rt = page.core_mut();
++            if rt.text.atlas.has_pending_fills() {
++                let _glyph = StageGuard::enter(FrameStage::GlyphAtlas);
++                _ = self.painter.fill_masks(&mut rt.text.atlas);
++            }
++        }
++        let (w, h) = self.size_px;
++        let byte_len = usize::try_from(w)
++            .ok()
++            .and_then(|w| w.checked_mul(usize::try_from(h).ok()?))
++            .and_then(|px| px.checked_mul(4))
++            .filter(|&n| n <= isize::MAX as usize)
++            .ok_or_else(|| "Android CPU backing buffer size overflow".to_owned())?;
++        if self.buffer.len() != byte_len {
++            if let Some(extra) = byte_len.checked_sub(self.buffer.len()) {
++                self.buffer
++                    .try_reserve(extra)
++                    .map_err(|_| "failed to allocate Android CPU backing buffer".to_owned())?;
++            }
++            self.buffer.resize(byte_len, 0);
++            self.painter.forget();
++        }
++        let painted = {
++            let rt = page.core();
++            let scene = Scene::new(
++                &rt.instances,
++                &rt.text.atlas,
++                &rt.images,
++                (w, h),
++                rt.clear_color_for([w as f32, h as f32]),
++            )
++            .lcd(!transparent && rt.text.atlas.lcd)
++            .srgb_blend(rt.srgb_blend())
++            .fade_stops(rt.fade_stops())
++            .backdrop_filters(rt.backdrop_filters())
++            .effect_backdrops(rt.effect_backdrops())
++            .native_surfaces(!rt.surfaces.is_empty())
++            .compositor(has_compositor)
++            .font_smoothing(rt.font_smoothing());
++            let _encode = StageGuard::enter(FrameStage::Encode);
++            match self
++                .painter
++                .paint(&scene, &mut Target::new(&mut self.buffer, w, h))
++            {
++                Ok(painted) => painted,
++                Err(why) if why.is_degradable() => {
++                    if !self.logged_degraded {
++                        self.logged_degraded = true;
++                        eprintln!(
++                            "rune: android CPU fallback degraded GPU-only feature ({})",
++                            why.name()
++                        );
++                    }
++                    let degraded = scene.degraded(true);
++                    self.painter
++                        .paint(&degraded, &mut Target::new(&mut self.buffer, w, h))
++                        .map_err(|blk| {
++                            format!("CPU renderer cannot paint frame ({})", blk.name())
++                        })?
++                }
++                Err(why) => {
++                    return Err(format!("CPU renderer cannot paint frame ({})", why.name()));
++                }
++            }
++        };
++        let stride_bytes = (w as usize) * 4;
++        {
++            let rt = page.core_mut();
++            self.painter
++                .sync_resident_caches(&mut rt.text.atlas.resident_caches);
++            rt.record_presented_damage_u32(&painted.rects);
++            let captures = rt.take_frame_captures();
++            if !captures.is_empty() {
++                let mut send = |id, res| capture_sink.send(id, res);
++                crate::frame::capture::capture_cpu_buffer(
++                    &self.buffer,
++                    (w, h),
++                    stride_bytes,
++                    rt.env.scale,
++                    captures,
++                    &mut send,
++                );
++            }
++        }
++        let encoded = frame_reports.stamp();
++        if !self.surface_presented || !painted.rects.is_empty() {
++            // SAFETY: `self.window` is a valid live `ANativeWindow*` guaranteed by
++            // `attach_native_window` until `detach_surface`.
++            unsafe {
++                present_bgra_to_window(
++                    self.window,
++                    &self.buffer,
++                    w,
++                    h,
++                    !transparent,
++                    &mut self.geometry,
++                )?;
++            }
++            self.surface_presented = true;
++        }
++        let submitted = crate::time::now();
++        let present_returned = frame_reports.stamp();
++        let rt = page.core_mut();
++        clock.presented_core(rt, submitted);
++        rt.interaction_presented(submitted, target);
++        Ok(PaintDone {
++            started,
++            encoded,
++            present_returned,
++            submitted,
++            update_ms,
++            animating,
++        })
++    }
++}

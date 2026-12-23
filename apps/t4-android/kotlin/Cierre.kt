@@ -6,6 +6,9 @@ import android.app.AlertDialog
 import android.app.ApplicationExitInfo
 import android.content.Context
 import android.content.Intent
+import android.opengl.EGL14
+import android.opengl.EGLConfig
+import android.opengl.GLES20
 import android.os.Build
 import android.os.Bundle
 import android.system.Os
@@ -37,7 +40,11 @@ class Cierre : Activity() {
         private const val DETALLE = "detalle"
         private const val VISTO = "visto"
         private const val SIMPLE = "simple"
-        private var yaSimple = false
+        private const val SISTEMA = "sistema"
+        private const val CHIP = "chip"
+
+        /** Con qué se está dibujando, para contarlo. */
+        private var dibuja = ""
 
         /** Anota los errores de Java, que Android no guarda enteros. */
         fun anotar(donde: Context) {
@@ -50,17 +57,57 @@ class Cierre : Activity() {
         }
 
         /**
-         * Si se cayó el código nativo, que casi siempre es el programa del chip gráfico, esta versión
-         * pasa a dibujar de la forma más simple (`tools/rune`). Va antes de que cargue Rune.
+         * Los PowerVR viejos no aguantan cómo dibuja Rune: se cierra, o queda todo negro. Ahí T4 dibuja
+         * con el procesador, sin tocar el chip gráfico (`tools/rune`). También si esta versión ya se
+         * cayó en código nativo, que casi siempre es el programa de ese chip. Va antes de que cargue Rune.
          */
         fun cuidar(donde: Context) {
             val nota = nota(donde)
             val version = donde.packageManager.getPackageInfo(donde.packageName, 0).versionName
-            yaSimple = nota.getString(SIMPLE, null) == version
+            // Un sistema nuevo puede traer otro programa del chip.
+            if (nota.getString(SISTEMA, null) != Build.FINGERPRINT) {
+                val chip = runCatching { chipGrafico() }.getOrNull()
+                nota.edit().putString(SISTEMA, Build.FINGERPRINT).putString(CHIP, chip).apply()
+            }
+            val chip = nota.getString(CHIP, null) ?: "unknown"
+            val seCayo = nota.getString(SIMPLE, null) == version
+            dibuja = when {
+                esViejo(chip) -> "processor, because of the graphics chip"
+                seCayo -> "processor, after a crash"
+                else -> "graphics chip"
+            } + " ($chip)"
             if (ultimo(donde)?.reason == ApplicationExitInfo.REASON_CRASH_NATIVE) {
                 nota.edit().putString(SIMPLE, version).commit()
             }
-            if (nota.getString(SIMPLE, null) == version) Os.setenv("RUNE_CAREFUL_GPU", "2", true)
+            val conProcesador = esViejo(chip) || nota.getString(SIMPLE, null) == version
+            if (conProcesador) Os.setenv("RUNE_CPU_FIRST", "only", false)
+        }
+
+        /** Los de las series B en adelante ya son otros: `PowerVR D-Series DXT-48-1536`. */
+        private fun esViejo(chip: String) =
+            chip.contains("PowerVR", true) && !chip.contains(Regex("-Series|\\b[B-E]X[A-Z]-"))
+
+        /** Cómo se llama el chip gráfico, según su propio programa. */
+        private fun chipGrafico(): String? {
+            val pantalla = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+            if (!EGL14.eglInitialize(pantalla, IntArray(1), 0, IntArray(1), 0)) return null
+            val cual = arrayOfNulls<EGLConfig>(1)
+            val pide = intArrayOf(
+                EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+                EGL14.EGL_SURFACE_TYPE, EGL14.EGL_PBUFFER_BIT, EGL14.EGL_NONE,
+            )
+            EGL14.eglChooseConfig(pantalla, pide, 0, cual, 0, 1, IntArray(1), 0)
+            val version = intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE)
+            val contexto = EGL14.eglCreateContext(pantalla, cual[0], EGL14.EGL_NO_CONTEXT, version, 0)
+            val medidas = intArrayOf(EGL14.EGL_WIDTH, 1, EGL14.EGL_HEIGHT, 1, EGL14.EGL_NONE)
+            val lienzo = EGL14.eglCreatePbufferSurface(pantalla, cual[0], medidas, 0)
+            EGL14.eglMakeCurrent(pantalla, lienzo, lienzo, contexto)
+            val nombre = GLES20.glGetString(GLES20.GL_RENDERER)
+            EGL14.eglMakeCurrent(pantalla, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
+            EGL14.eglDestroySurface(pantalla, lienzo)
+            EGL14.eglDestroyContext(pantalla, contexto)
+            EGL14.eglTerminate(pantalla)
+            return nombre
         }
 
         private fun nota(donde: Context) = donde.getSharedPreferences("cierre", Context.MODE_PRIVATE)
@@ -102,7 +149,7 @@ class Cierre : Activity() {
                 "${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE} (${Build.VERSION.SDK_INT})",
                 "$chip, Vulkan ${vulkan shr 22}.${vulkan shr 12 and 0x3ff}, " +
                     "pages of ${Os.sysconf(OsConstants._SC_PAGESIZE) / 1024} KB",
-                "simple drawing after a crash: ${if (yaSimple) "already on" else "off"}",
+                "drawing with: $dibuja",
             )
             val archivo = File(donde.filesDir, "cierre.txt")
             val que = if (uno.reason == ApplicationExitInfo.REASON_CRASH_NATIVE) {
