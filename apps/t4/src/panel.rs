@@ -475,6 +475,7 @@ fn tira(s: &App, h: &DelHilo, luces: f32) -> El {
                 .on_press(|s: &mut App, _: &mut Tx| s.panel.menu = !s.panel.menu),
         )
         .child(spacer())
+        .children(crate::sesiones::boton(s, t))
         // Sin lugar para los dos no hay qué achicar.
         .children(s.panel_al_lado().then(|| {
             boton_de_arriba(
@@ -587,6 +588,7 @@ pub fn flotantes(s: &App) -> Vec<El> {
     let mut v = navegador::flotantes(s);
     v.extend(crate::cambios_ver::flotantes(s));
     v.extend(crate::carpeta_ver::flotantes(s));
+    v.extend(crate::sesiones::flotante(s));
     if s.panel.menu && s.panel_abierto() {
         v.push(
             caja_menu("menu-pestana", 200.0, t)

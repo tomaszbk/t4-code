@@ -16,9 +16,11 @@ use t3_wire::preview::{
     self, Adjust, End, Event, List, LocalServer, Notice, Options, Preview, Tab, TabEvent,
 };
 use t3_wire::{Canceller, Error};
+use t4_sesiones::Origen;
 
 use crate::navegador_cuadros::Pintor;
 use crate::navegador_enlace::Enlace;
+use crate::sesiones::Armado;
 
 /// Cada cuánto volver a probar cuando el servidor todavía no tiene listo Chromium.
 const OTRA_VEZ: Duration = Duration::from_secs(4);
@@ -40,6 +42,11 @@ pub enum Aviso {
     Guardado(Result<PathBuf, String>),
     /// Algo que se pidió y no salió.
     Fallo(String),
+    /// Los navegadores de esta Mac que tienen sesiones para copiar.
+    Navegadores(Vec<Origen>),
+    SesionesListas(Arc<str>, Result<Armado, String>),
+    /// Cuántas cookies no se pudieron leer.
+    SesionesPuestas(Result<usize, String>),
 }
 
 /// Lo que cuenta la conexión con la imagen de una pestaña.
@@ -63,7 +70,7 @@ pub struct Salida {
 }
 
 impl Salida {
-    fn mandar(&self, a: Aviso) -> bool {
+    pub fn mandar(&self, a: Aviso) -> bool {
         let entro = self.tx.send(a).is_ok();
         if let Some(w) = &self.avisar {
             w();
@@ -94,7 +101,7 @@ pub fn decir(e: &Error) -> String {
     }
 }
 
-fn hilo(nombre: &str, f: impl FnOnce() + Send + 'static) {
+pub fn hilo(nombre: &str, f: impl FnOnce() + Send + 'static) {
     if let Err(e) = std::thread::Builder::new().name(nombre.into()).spawn(f) {
         eprintln!("t4: could not start {nombre}: {e}");
     }

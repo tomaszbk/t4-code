@@ -59,6 +59,9 @@ pub struct Tab {
     /// `server` es el Chromium del servidor. `desktop` vive dentro de la app de T3 y no se puede ver.
     #[serde(default)]
     pub runtime: String,
+    /// El perfil con el que se abrió. Sin nombre es el de T3 o, si la abrió un agente, uno aparte.
+    #[serde(default)]
+    pub profile_id: Option<String>,
     /// El agente que la abrió, si no la abrió una persona.
     #[serde(default)]
     pub automation_owner: Option<Value>,
@@ -124,9 +127,19 @@ pub struct Offered {
     pub file_name: String,
 }
 
+/// El perfil del navegador donde quedan las sesiones de T4, en cualquier aparato. Los agentes no lo
+/// ven en su lista, y vaciarlo no toca el de T3.
+pub const PROFILE: &str = "t4";
+
+/// Cierra lo que esté usando ese perfil y borra su carpeta.
+pub fn clear_profile(client: &Client, profile: &str) -> Result<()> {
+    let input = json!({ "profileId": profile });
+    client.call("preview.clearProfile", &input).map(drop)
+}
+
 /// Abre una pestaña en el Chromium del servidor. El hilo es solo una clave: no tiene que existir.
 pub fn open(client: &Client, thread: &str, url: Option<&str>) -> Result<Tab> {
-    let mut input = json!({ "threadId": thread, "runtime": "server" });
+    let mut input = json!({ "threadId": thread, "runtime": "server", "profileId": PROFILE });
     if let Some(url) = url {
         input["url"] = url.into();
     }

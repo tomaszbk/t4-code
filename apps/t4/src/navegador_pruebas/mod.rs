@@ -3,6 +3,7 @@
 
 mod con_servidor;
 mod mirar;
+mod sesiones;
 pub mod sitio;
 
 use rune::{Key, KeyEvent, Mods};

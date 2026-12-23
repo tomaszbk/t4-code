@@ -189,6 +189,8 @@ pub struct Config {
     pub version: String,
     pub capabilities: Map<String, Value>,
     pub home: String,
+    /// Dónde guarda sus datos ese T3.
+    pub state_dir: Option<String>,
     /// Dónde T3 crea los proyectos nuevos.
     pub new_projects_root: Option<String>,
     /// La carpeta de los chats sin proyecto.
@@ -433,6 +435,10 @@ impl Config {
                 .cloned()
                 .unwrap_or_default(),
             home: str_of(value, "homeDirectory").into(),
+            state_dir: std::path::Path::new(str_of(value, "keybindingsConfigPath"))
+                .parent()
+                .filter(|p| p.is_absolute())
+                .map(|p| p.to_string_lossy().into_owned()),
             new_projects_root: owned(value, "newProjectsRoot"),
             scratch_root: owned(value, "scratchWorkspaceRoot"),
             providers: list(value, "providers")

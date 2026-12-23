@@ -26,6 +26,7 @@ fn contestar(c: TcpStream) -> Option<()> {
     let mut linea = String::new();
     lector.read_line(&mut linea).ok()?;
     let mut clave = String::new();
+    let mut cookies = String::from("nadie");
     loop {
         let mut l = String::new();
         lector.read_line(&mut l).ok()?;
@@ -34,6 +35,9 @@ fn contestar(c: TcpStream) -> Option<()> {
         }
         if let Some(v) = l.to_ascii_lowercase().strip_prefix("authorization: ") {
             clave = l[l.len() - v.len()..].trim().to_owned();
+        }
+        if let Some(v) = l.to_ascii_lowercase().strip_prefix("cookie: ") {
+            cookies = l[l.len() - v.len()..].trim().to_owned();
         }
     }
     let ruta = linea.split(' ').nth(1)?.split('?').next()?;
@@ -46,6 +50,7 @@ fn contestar(c: TcpStream) -> Option<()> {
             "Content-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"datos.txt\"",
             "hola desde la página".to_owned(),
         ),
+        "/quien" => ("200 OK", html, format!("<title>{cookies}</title>")),
         // ana:secreta
         "/clave" if clave == "Basic YW5hOnNlY3JldGE=" => {
             ("200 OK", html, "<title>entró</title>".to_owned())

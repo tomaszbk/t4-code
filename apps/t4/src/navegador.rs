@@ -32,6 +32,7 @@ use crate::navegador_red::{self as red, Aviso, Conexion, DeVista, Locales, Salid
 use crate::navegador_teclas as teclas;
 use crate::navegador_url as url_;
 use crate::panel::{Cara, Contenido};
+use crate::sesiones::Sesiones;
 
 pub use crate::navegador_vista::{flotantes, girando, vista};
 
@@ -254,12 +255,13 @@ pub struct Navegador {
     /// Los pedidos de mostrar una pestaña que ya se atendieron.
     atendidos: HashSet<String>,
     /// Las que se cerraron acá y el servidor todavía puede nombrar.
-    cerradas: HashSet<String>,
+    pub cerradas: HashSet<String>,
     /// Los servidores donde ya se vio andar un navegador: no hay que pedir permiso para bajarlo.
     pub con_chromium: HashSet<String>,
     pub enlaces_adentro: bool,
     pub recientes: Vec<Reciente>,
     pub bajadas: PathBuf,
+    pub sesiones: Sesiones,
     sobra: TextEdit,
 }
 
@@ -288,6 +290,7 @@ impl Navegador {
             enlaces_adentro: false,
             recientes: Vec::new(),
             bajadas: std::env::home_dir().unwrap_or_default().join("Downloads"),
+            sesiones: Sesiones::default(),
             sobra: TextEdit::new(""),
         }
     }
@@ -351,6 +354,10 @@ impl Navegador {
         p.direccion = TextEdit::new(p.url());
         self.pestanas.push(p);
         id
+    }
+
+    pub fn link(&self, entorno: &str) -> Option<Link> {
+        self.entornos.get(entorno).map(|e| e.link.clone())
     }
 
     pub fn servidores(&self, entorno: &str) -> &[LocalServer] {
@@ -557,7 +564,7 @@ impl App {
         self.anotar(tx);
     }
 
-    fn abrir_en_el_servidor(&mut self, id: u64, url: String) {
+    pub fn abrir_en_el_servidor(&mut self, id: u64, url: String) {
         let Navegador {
             pestanas,
             entornos,
@@ -1606,6 +1613,9 @@ impl App {
                     self.nav.avisar(texto);
                 }
                 Aviso::Guardado(Err(e)) | Aviso::Fallo(e) => self.nav.avisar(e),
+                Aviso::Navegadores(hay) => self.nav.sesiones.hay = Some(hay),
+                Aviso::SesionesListas(e, r) => self.sesiones_listas(&e, r),
+                Aviso::SesionesPuestas(r) => self.sesiones_puestas(r),
             }
         }
         cambio |= self.seguir_lo_visible(tx);
