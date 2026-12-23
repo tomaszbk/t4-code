@@ -2078,10 +2078,10 @@ index 0000000..532885a
 +pub(crate) use native::CpuSurface;
 diff --git a/crates/rune/src/platform/android/surface/cpu/native.rs b/crates/rune/src/platform/android/surface/cpu/native.rs
 new file mode 100644
-index 0000000..540b32c
+index 0000000..7664721
 --- /dev/null
 +++ b/crates/rune/src/platform/android/surface/cpu/native.rs
-@@ -0,0 +1,466 @@
+@@ -0,0 +1,475 @@
 +//! Android `ANativeWindow` presenter for the `CpuPainter` fallback.
 +
 +#![allow(unsafe_code)]
@@ -2168,7 +2168,16 @@ index 0000000..540b32c
 +    let mut buf = ANativeWindowBuffer::zeroed();
 +    // SAFETY: `window` is a valid live `ANativeWindow*`, `buf` is valid writable storage for
 +    // `ANativeWindow_Buffer`, and null `inOutDirtyBounds` locks the full surface.
-+    let lock_rc = unsafe { ANativeWindow_lock(window, &mut buf, ptr::null_mut()) };
++    let mut lock_rc = unsafe { ANativeWindow_lock(window, &mut buf, ptr::null_mut()) };
++    // Nothing falls back from the CPU, so a passing failure gets a few more tries.
++    for _ in 0..4 {
++        if lock_rc == 0 {
++            break;
++        }
++        std::thread::sleep(std::time::Duration::from_millis(4));
++        // SAFETY: as above.
++        lock_rc = unsafe { ANativeWindow_lock(window, &mut buf, ptr::null_mut()) };
++    }
 +    if lock_rc != 0 {
 +        return Err(format!("ANativeWindow_lock failed with status {lock_rc}"));
 +    }

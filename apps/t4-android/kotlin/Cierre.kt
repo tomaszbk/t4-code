@@ -67,7 +67,9 @@ class Cierre : Activity() {
             // Un sistema nuevo puede traer otro programa del chip.
             if (nota.getString(SISTEMA, null) != Build.FINGERPRINT) {
                 val chip = runCatching { chipGrafico() }.getOrNull()
-                nota.edit().putString(SISTEMA, Build.FINGERPRINT).putString(CHIP, chip).apply()
+                // Si no se pudo saber, se vuelve a preguntar la próxima vez.
+                val sistema = chip?.let { Build.FINGERPRINT }
+                nota.edit().putString(SISTEMA, sistema).putString(CHIP, chip).apply()
             }
             val chip = nota.getString(CHIP, null) ?: "unknown"
             val seCayo = nota.getString(SIMPLE, null) == version

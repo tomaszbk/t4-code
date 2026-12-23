@@ -86,8 +86,10 @@ pub struct Comentario {
     pub donde: Ancla,
     /// Se abrió con el dedo: es una hoja que sale de abajo, sin teclado hasta tocar el campo.
     pub hoja: bool,
-    /// La cita es de recién: cancelar la saca, con los espacios que se le pusieron.
-    nueva: Option<String>,
+    /// Cuál es, si el mensaje la tiene repetida.
+    cual: usize,
+    /// La cita es de recién: cancelar la saca. Y si se le puso un espacio adelante, que también se va.
+    nueva: Option<bool>,
     /// Se está preguntando si se tira lo escrito.
     pub tirar: bool,
 }
@@ -329,7 +331,8 @@ impl App {
         }
         let e = self.escrito_mut();
         e.error = None;
-        let nueva = e.poner_cita(&cita);
+        let separada = e.poner_cita(&cita);
+        let cual = fichas::cual(&e.texto, &cita.link(), e.texto.focus);
         self.comp.cambio();
         self.comp.guardar();
         tx.clear_text_selection();
@@ -342,7 +345,7 @@ impl App {
         };
         self.comentar(key, cita, marcas, donde, tx);
         if let Some(c) = &mut self.citar.comentario {
-            c.nueva = Some(nueva);
+            (c.nueva, c.cual) = (Some(separada), cual);
         }
     }
 
@@ -365,6 +368,7 @@ impl App {
             marcas,
             donde,
             hoja,
+            cual: 0,
             nueva: None,
             tirar: false,
         });
@@ -382,6 +386,15 @@ impl App {
             return false;
         };
         self.comentar(key, *citation, Vec::new(), Ancla::Ficha([en.x, en.y]), tx);
+        tx.text_offset_at(ESCRIBIR, en.x, en.y, |s: &mut App, donde, _| {
+            let link = s.citar.comentario.as_ref().map(|c| c.cita.link());
+            if let Some((link, donde)) = link.zip(donde) {
+                let cual = fichas::cual(&s.escrito().texto, &link, donde);
+                if let Some(c) = &mut s.citar.comentario {
+                    c.cual = cual;
+                }
+            }
+        });
         true
     }
 
@@ -392,7 +405,7 @@ impl App {
         };
         let nueva = c.cita.clone().commented(&c.texto.text);
         if nueva != c.cita {
-            self.cambiar_cita(&c.key, &c.cita.link(), &nueva.link());
+            self.cambiar_cita(&c, &nueva.link(), false);
         }
         if !c.hoja {
             tx.focus(ESCRIBIR, false);
@@ -401,15 +414,9 @@ impl App {
 
     /// Cierra la hoja y saca la cita del mensaje.
     pub fn sacar_cita(&mut self) {
-        let Some(c) = self.citar.comentario.take() else {
-            return;
-        };
-        let link = c.cita.link();
-        let con_espacio = format!("{link} ");
-        let hay = self.comp.hilos.get(&c.key);
-        let hay = hay.is_some_and(|e| fichas::entero(&e.texto).contains(&con_espacio));
-        let esta = if hay { con_espacio } else { link };
-        self.cambiar_cita(&c.key, &esta, "");
+        if let Some(c) = self.citar.comentario.take() {
+            self.cambiar_cita(&c, "", false);
+        }
     }
 
     /// Cierra la hoja y va a la respuesta citada.
@@ -447,9 +454,9 @@ impl App {
             return tx.focus(COMENTAR, false);
         }
         if let Some(c) = self.citar.comentario.take()
-            && let Some(nueva) = c.nueva
+            && let Some(separada) = c.nueva
         {
-            self.cambiar_cita(&c.key, &nueva, "");
+            self.cambiar_cita(&c, "", separada);
         }
         tx.focus(ESCRIBIR, false);
     }
@@ -461,12 +468,23 @@ impl App {
         tx.focus(COMENTAR, false);
     }
 
-    fn cambiar_cita(&mut self, key: &ThreadKey, esta: &str, por: &str) {
-        let Some(e) = self.comp.hilos.get_mut(key) else {
+    /// Sin nada en su lugar se va también el espacio que la sigue, y el de adelante si `separada`.
+    fn cambiar_cita(&mut self, c: &Comentario, por: &str, separada: bool) {
+        let Some(e) = self.comp.hilos.get_mut(&c.key) else {
             return;
         };
-        let nuevo = fichas::entero(&e.texto).replacen(esta, por, 1);
-        fichas::poner(&mut e.texto, &nuevo);
+        let mut todo = fichas::entero(&e.texto);
+        let link = c.cita.link();
+        let Some((desde, _)) = todo.match_indices(&link).nth(c.cual) else {
+            return;
+        };
+        let mut r = desde..desde + link.len();
+        if por.is_empty() {
+            r.end += usize::from(todo[r.end..].starts_with(' '));
+            r.start -= usize::from(separada && todo[..r.start].ends_with(' '));
+        }
+        todo.replace_range(r, por);
+        fichas::poner(&mut e.texto, &todo);
         self.comp.cambio();
         self.comp.guardar();
     }
@@ -478,15 +496,14 @@ impl App {
 }
 
 impl Estado {
-    /// En el cursor, separada de lo que haya al lado. Devuelve lo que agregó.
-    fn poner_cita(&mut self, cita: &Citation) -> String {
+    /// En el cursor, separada de lo que haya al lado. Devuelve si le puso un espacio adelante.
+    fn poner_cita(&mut self, cita: &Citation) -> bool {
         let t = &mut self.texto;
         t.set_caret(t.focus);
         let pegada = t.text[..t.focus].ends_with(|c: char| !c.is_whitespace());
         let antes = if pegada { " " } else { "" };
-        let nueva = format!("{antes}{} ", cita.link());
-        fichas::pegar(t, &nueva);
-        nueva
+        fichas::pegar(t, &format!("{antes}{} ", cita.link()));
+        pegada
     }
 }
 

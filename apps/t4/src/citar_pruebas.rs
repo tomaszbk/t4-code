@@ -334,6 +334,38 @@ fn tocar_ficha(rt: &mut Banco) {
 }
 
 #[test]
+fn citada_dos_veces_se_cambia_la_que_se_toca() {
+    let mut rt = con_respuesta("Uno dos tres.");
+    let (x, y) = donde(&rt, "Uno");
+    for _ in 0..2 {
+        doble_clic(&mut rt, (x + 5.0, y));
+        clic(&mut rt, "citar");
+        con(&mut rt, Key::Enter, Mods::default());
+        cuadros(&mut rt, 60);
+    }
+    let dos = format!("Uno{LAPIZ} Uno{LAPIZ} ");
+    assert_eq!(escrito(&rt), dos);
+    // Cancelar una nueva saca esa, y no la primera.
+    escribir(&mut rt, "y");
+    doble_clic(&mut rt, (x + 5.0, y));
+    clic(&mut rt, "citar");
+    con(&mut rt, Key::Escape, Mods::default());
+    cuadros(&mut rt, 60);
+    assert_eq!(escrito(&rt), format!("{dos}y"));
+    // La segunda empieza a unos 60 puntos.
+    let campo = rect(&rt, ESCRIBIR);
+    let en = (campo[0] + 85.0, campo[1] + 12.0);
+    rt.runtime_mut().pointer_down(en.0, en.1);
+    rt.runtime_mut().pointer_up(en.0, en.1);
+    cuadros(&mut rt, 3);
+    assert!(hay(&rt, "cita"));
+    con(&mut rt, Key::Text("b".into()), Mods::default());
+    con(&mut rt, Key::Enter, Mods::default());
+    cuadros(&mut rt, 3);
+    assert_eq!(escrito(&rt), format!("Uno{LAPIZ} b{LAPIZ} y"));
+}
+
+#[test]
 fn con_clic_derecho_tambien() {
     let mut rt = con_respuesta("Corré `algo-asi` y mirá.");
     let derecho = |rt: &mut Banco, (x, y): (f32, f32)| {

@@ -74,6 +74,13 @@ pub fn pegar(t: &mut TextEdit, texto: &str) {
     t.insert(&texto[desde..]);
 }
 
+/// Qué número de ficha es la que está en `donde`, entre las que son iguales.
+pub fn cual(t: &TextEdit, id: &str, donde: usize) -> usize {
+    let iguales = t.pills().filter(|(_, este)| *este == id);
+    let hasta_ahi = iguales.filter(|(r, _)| r.start <= donde).count();
+    hasta_ahi.saturating_sub(1)
+}
+
 /// Hasta dónde llega lo ya elegido antes del cursor.
 pub fn piso(t: &TextEdit) -> usize {
     let antes = t.pills().map(|(r, _)| r.end).filter(|e| *e <= t.focus);
