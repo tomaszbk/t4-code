@@ -132,7 +132,7 @@ pub enum Fase {
     Aviso(&'static str, f64),
 }
 
-enum Carta {
+pub(crate) enum Carta {
     Estado(Status),
     Grabando(AudioInputStream, Arc<Mutex<Cinta>>, LiveShape),
     Ofrece(Oferta),
@@ -222,7 +222,8 @@ fn sin_permiso() -> Carta {
     }
 }
 
-fn hay_permiso() -> bool {
+/// Si se puede usar el micrófono. La primera vez lo pregunta macOS, y se espera la respuesta.
+pub(crate) fn hay_permiso() -> bool {
     match Recorder::permission() {
         MicPermission::Granted => true,
         MicPermission::Undetermined => {
@@ -236,13 +237,8 @@ fn hay_permiso() -> bool {
     }
 }
 
-/// Mira si el servidor puede y abre el micrófono, o dice qué falta.
-fn empezar(
-    sesion: &Session,
-    abrir: Abrir,
-    color: Color,
-    correo: &Correo,
-) -> Result<(), Box<Carta>> {
+/// Si el servidor puede transcribir, o qué falta para que pueda.
+pub(crate) fn listo(sesion: &Session) -> Result<Status, Box<Carta>> {
     let red = |e: Error| Box::new(no_empezo(decir(&e)));
     let mut estado = voice::status(sesion).map_err(red)?;
     if !estado.supported {
@@ -279,7 +275,17 @@ fn empezar(
         voice::select(sesion, MODELO).map_err(red)?;
         estado = voice::status(sesion).map_err(red)?;
     }
-    correo.mandar(Carta::Estado(estado));
+    Ok(estado)
+}
+
+/// Mira si el servidor puede y abre el micrófono, o dice qué falta.
+fn empezar(
+    sesion: &Session,
+    abrir: Abrir,
+    color: Color,
+    correo: &Correo,
+) -> Result<(), Box<Carta>> {
+    correo.mandar(Carta::Estado(listo(sesion)?));
     if !hay_permiso() {
         return Err(Box::new(sin_permiso()));
     }
@@ -361,7 +367,7 @@ pub fn separado(antes: &str, dicho: &str, despues: &str) -> String {
 
 impl App {
     /// En qué computadora se transcribe: en esta si tiene T3, y si no en la del hilo.
-    fn quien_transcribe(&self) -> Option<Arc<str>> {
+    pub fn quien_transcribe(&self) -> Option<Arc<str>> {
         let mut ids = self.servidores.iter().map(|(id, _)| id);
         let esta = ids
             .find(|id| self.enlaces.contains_key(*id) && self.es_esta_pc(id) && self.conectado(id));
@@ -386,6 +392,16 @@ impl App {
             Fase::Grabando(_) | Fase::Transcribiendo(_)
         );
         anda && self.dictado.para == self.activo
+    }
+
+    /// Otro que quiso transcribir se encontró con que falta algo: se ofrece y se baja igual.
+    pub(crate) fn falta_la_voz(&mut self, servidor: Arc<str>, que: Carta) {
+        self.dictado.turno += 1;
+        self.dictado.para = None;
+        self.dictado.mandar = None;
+        self.dictado.servidor = Some(servidor);
+        self.dictado.fase = Fase::Empezando;
+        self.correo().mandar(que);
     }
 
     fn correo(&mut self) -> Correo {
@@ -587,7 +603,7 @@ impl App {
                 }
                 Carta::Bajado(Ok(si)) => {
                     self.dictado.fase = match si {
-                        true => Fase::Aviso("Dictation is ready", self.reloj + 2.0 * AVISO),
+                        true => Fase::Aviso("The voice model is ready", self.reloj + 2.0 * AVISO),
                         false => Fase::Quieto,
                     }
                 }

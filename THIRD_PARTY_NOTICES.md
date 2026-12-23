@@ -7,6 +7,7 @@ T4 usa o porta código de estos proyectos, bajo licencia MIT salvo donde se indi
 | [T3 Code](https://github.com/pingdotgg/t3code) | Reglas de estado del cliente y canal del navegador integrado, portados de TypeScript a Rust; colores, medidas, textos e íconos de estado de la interfaz, con el compositor, la cola, el selector de modelos, los adjuntos, los menús de `/`, `@` y `$`, los modelos favoritos, las citas, la bifurcación, la vuelta atrás, los enlaces a un pedido, el panel de detalles con los logos de Finder y de los editores, y las tarjetas de aprobaciones, preguntas y secretos |
 | [OpenCode](https://github.com/anomalyco/opencode) | Crates `session-view`, `opencode-kit`, `opencode-ui` y sus dependencias, por git, con los cambios de `tools/opencode` |
 | [Rune](https://github.com/anomalyco/rune) | Motor de interfaz, por git |
+| [Hex](https://github.com/anomalyco/hex) | La captura del audio del sistema en `crates/t4-reunion/src/mac` |
 | [Lucide](https://github.com/lucide-icons/lucide) 0.564 | Íconos de trazo de `apps/t4/src/iconos.rs`, y el lápiz de `apps/t4/fuentes/lapiz.ttf` (ISC) |
 | [Tailwind CSS](https://github.com/tailwindlabs/tailwindcss) 4 | Colores de la paleta en `apps/t4/src/tema.rs` |
 | [Pierre Theme](https://www.npmjs.com/package/@pierre/theme) 2.0.0 | Colores de sintaxis en `apps/t4/src/tema.rs` (Apache 2.0) |
@@ -202,3 +203,30 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 ````
+
+## Hex
+
+```text
+MIT License
+
+Copyright (c) 2026 Christopher Langton
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+```

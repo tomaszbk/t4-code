@@ -15,15 +15,15 @@ use crate::pruebas::{clic, cuadros, proyeccion};
 use crate::pruebas_compositor::{abierta, con, escribir};
 
 /// Un servidor que solo sabe de voz. Anota lo que le piden.
-struct Falso {
+pub struct Falso {
     base: String,
     pedidos: Arc<Mutex<Vec<String>>>,
-    tiene: Arc<AtomicBool>,
-    anda: Arc<AtomicBool>,
+    pub tiene: Arc<AtomicBool>,
+    pub anda: Arc<AtomicBool>,
 }
 
 impl Falso {
-    fn nuevo(tiene: bool) -> Falso {
+    pub fn nuevo(tiene: bool) -> Falso {
         let oye = TcpListener::bind("127.0.0.1:0").unwrap();
         let f = Falso {
             base: format!("http://{}", oye.local_addr().unwrap()),
@@ -41,7 +41,7 @@ impl Falso {
         f
     }
 
-    fn pidieron(&self, que: &str) -> usize {
+    pub fn pidieron(&self, que: &str) -> usize {
         let p = self.pedidos.lock().unwrap();
         p.iter().filter(|p| p.contains(que)).count()
     }
@@ -105,7 +105,7 @@ fn con_voz(c: rune::AudioInputConfig) -> Result<AudioInputStream, rune::AudioInp
     Ok(mic)
 }
 
-fn banco(f: &Falso) -> Banco {
+pub fn banco(f: &Falso) -> Banco {
     let mut rt = abierta(proyeccion("h", json!([])));
     let link = Link::open(Session::new(&f.base, "x".into())).unwrap();
     rt.update(|s, _| {
@@ -219,6 +219,14 @@ fn sin_modelo_lo_ofrece_y_no_baja_nada_hasta_que_se_lo_piden() {
     assert_eq!((f.pidieron("/download"), f.pidieron("/select")), (1, 1));
 }
 
+/// Las muestras de un WAV de 16 kHz y un canal.
+pub fn wav(ruta: &std::path::Path) -> Vec<f32> {
+    let wav = std::fs::read(ruta).unwrap();
+    let datos = wav.windows(4).position(|w| w == b"data").unwrap() + 8;
+    let entero = |b: &[u8; 2]| f32::from(i16::from_le_bytes([b[0], b[1]])) / 32768.0;
+    wav[datos..].as_chunks().0.iter().map(entero).collect()
+}
+
 /// Contra un T3 de verdad con su modelo ya bajado: `T4_HOME`, y `T4_VOZ`, un WAV de 16 kHz con lo que
 /// se dice en `T4_VOZ_DICE`. El micrófono es ese archivo.
 #[test]
@@ -226,10 +234,7 @@ fn sin_modelo_lo_ofrece_y_no_baja_nada_hasta_que_se_lo_piden() {
 fn se_dicta_con_un_modelo_de_verdad() {
     fn el_archivo(c: rune::AudioInputConfig) -> Result<AudioInputStream, rune::AudioInputError> {
         let (mic, da) = AudioInputStream::open_synthetic(c)?;
-        let wav = std::fs::read(std::env::var_os("T4_VOZ").expect("falta T4_VOZ")).unwrap();
-        let datos = wav.windows(4).position(|w| w == b"data").unwrap() + 8;
-        let entero = |b: &[u8; 2]| f32::from(i16::from_le_bytes([b[0], b[1]])) / 32768.0;
-        let pcm: Vec<f32> = wav[datos..].as_chunks().0.iter().map(entero).collect();
+        let pcm = wav(std::env::var_os("T4_VOZ").expect("falta T4_VOZ").as_ref());
         pcm.chunks(320)
             .for_each(|c| assert_eq!(da.push_samples(c), c.len()));
         Ok(mic)

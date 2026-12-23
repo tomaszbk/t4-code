@@ -11,7 +11,8 @@ use crate::navegador_vista::girando;
 use crate::tema::{Tema, sm, xs};
 
 const DICTAR: &str = "dictar";
-const PERMISOS: &str = "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone";
+pub const PERMISOS: &str =
+    "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone";
 
 /// El micrófono, que mientras graba es el de terminar.
 pub fn boton(s: &App, t: &Tema) -> Option<El> {
@@ -119,19 +120,23 @@ pub fn pesa(bytes: u64) -> String {
 }
 
 /// Antes de bajar nada se dice qué es, cuánto pesa y dónde queda.
-fn oferta(s: &App, o: &Oferta, t: &Tema) -> El {
-    let c = &t.c;
+pub fn en_que_consiste(s: &App, o: &Oferta) -> String {
     let en = s.nombre_de_quien_transcribe().unwrap_or("this computer");
     let sabe = match o.idiomas {
         0 | 1 => String::new(),
         n => format!(" It understands {n} languages."),
     };
-    let detalle = format!(
+    format!(
         "{} ({}) is downloaded once to {en}. What you say is transcribed there and never leaves \
          your computers.{sabe}",
         o.nombre,
         pesa(o.pesa)
-    );
+    )
+}
+
+fn oferta(s: &App, o: &Oferta, t: &Tema) -> El {
+    let c = &t.c;
+    let detalle = en_que_consiste(s, o);
     superficie("dictado-oferta", t)
         .anchored("compositor", Side::Top, Align::End, 8.0)
         .w(320.0)
@@ -164,7 +169,8 @@ fn oferta(s: &App, o: &Oferta, t: &Tema) -> El {
 /// Lo que flota arriba del micrófono, si hay algo para decir.
 pub fn flotante(s: &App) -> Option<El> {
     // Sin el botón a la vista no hay de dónde colgarlo.
-    if !SE_PUEDE || s.chat_tapado() || s.devices.abierta || s.activo.is_none() {
+    if !SE_PUEDE || s.reunion.abierta || s.chat_tapado() || s.devices.abierta || s.activo.is_none()
+    {
         return None;
     }
     let t = s.tema();

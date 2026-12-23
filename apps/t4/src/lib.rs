@@ -139,6 +139,10 @@ mod ramas;
 #[cfg(test)]
 mod ramas_pruebas;
 mod ramas_ver;
+mod reunion;
+#[cfg(all(test, target_os = "macos"))]
+mod reunion_pruebas;
+mod reunion_ver;
 mod salir;
 mod selector;
 mod sesiones;

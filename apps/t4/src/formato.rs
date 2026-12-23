@@ -21,10 +21,24 @@ pub fn hace_tanto(ahora: i64, cuando: i64) -> String {
 
 /// La hora del reloj de esta PC: `3:45 PM` o `15:45`.
 pub fn hora(ms: i64, doce: bool) -> String {
-    let cuando = jiff::Timestamp::from_millisecond(ms).unwrap_or_default();
-    let aca = cuando.to_zoned(jiff::tz::TimeZone::system());
-    aca.strftime(if doce { "%-I:%M %p" } else { "%H:%M" })
+    aca(ms)
+        .strftime(if doce { "%-I:%M %p" } else { "%H:%M" })
         .to_string()
+}
+
+fn aca(ms: i64) -> jiff::Zoned {
+    let cuando = jiff::Timestamp::from_millisecond(ms).unwrap_or_default();
+    cuando.to_zoned(jiff::tz::TimeZone::system())
+}
+
+/// `Dec 23`.
+pub fn dia(ms: i64) -> String {
+    aca(ms).strftime("%b %-d").to_string()
+}
+
+/// `2026-12-23-1545`, para el nombre de un archivo.
+pub fn para_archivo(ms: i64) -> String {
+    aca(ms).strftime("%Y-%m-%d-%H%M").to_string()
 }
 
 /// Una hora escrita por la persona, con AM y PM o sin, como `HH:MM`: `9:30`, `19:42`, `7:42 pm`.

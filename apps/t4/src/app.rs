@@ -112,6 +112,7 @@ pub struct App {
     pub lista: Option<Shells>,
     pub hay_lista: Arc<AtomicBool>,
     pub dictado: crate::dictado::Dictado,
+    pub reunion: crate::reunion::Reunion,
     pub avisar: Option<Waker>,
     /// Por qué no se pudo leer la carpeta de datos.
     falla: Option<String>,
@@ -194,6 +195,7 @@ impl App {
             lista: None,
             hay_lista: Arc::default(),
             dictado: Default::default(),
+            reunion: Default::default(),
             avisar: None,
             falla: None,
             guardar: None,
@@ -241,6 +243,7 @@ impl App {
         self.almacen = Some(almacen.clone());
         self.encender_eco();
         self.preparar_actualizar();
+        self.reunion.recordar(&almacen);
         self.abrir_lista()?;
         self.comp.conectar(
             &almacen,
@@ -839,6 +842,7 @@ pub fn poll(s: &mut App, ahora: f64, tx: &mut Tx) -> bool {
     cambio |= s.poll_ramas(tx);
     cambio |= s.poll_terminales(tx);
     cambio |= s.poll_corridas();
+    cambio |= s.poll_reunion(tx);
     cambio |= s.poll_dictado(tx);
     cambio |= s.poll_eco();
     cambio |= s.poll_devices(tx);
@@ -878,6 +882,10 @@ pub fn poll(s: &mut App, ahora: f64, tx: &mut Tx) -> bool {
 pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if let Some(tomada) = barra_acciones::tecla(s, ev, tx) {
         return tomada;
+    }
+    // Lo de atrás no recibe teclas. Escape lo atiende la ventana.
+    if s.reunion.abierta {
+        return false;
     }
     if let Some(tomada) = ajustes::tecla(s, ev, tx) {
         return tomada;
@@ -1058,6 +1066,7 @@ fn raiz(s: &App, l: El, orillas: [f32; 4], cx: &mut Cx<App>) -> El {
         .children(crate::filtro_ver::flotante(s))
         .children(crate::devices_ver::flotantes(s))
         .children(crate::uso_ver::flotante(s))
+        .children(crate::reunion_ver::flotante(s))
         .children(crate::ajustes_ver::flotante(s))
         .children(crate::barra_acciones_ver::flotantes(s))
         .children(crate::terminales_ver::flotantes(s, cx))

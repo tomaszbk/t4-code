@@ -1229,6 +1229,22 @@ pub fn ver(s: &App, luces: f32) -> El {
             de_abajo("uso", &i::CONSUMO, "Usage", "⌘U", c)
                 .on_press(|s: &mut App, tx: &mut Tx| s.abrir_uso(true, tx)),
         )
+        .children(crate::reunion::SE_PUEDE.then(|| {
+            let graba = s.reunion.curso.is_some();
+            let dice = if graba {
+                "Recording a meeting"
+            } else {
+                "Meetings"
+            };
+            let punto = el()
+                .pin(None, Some(5.0), Some(5.0), None)
+                .size(7.0, 7.0)
+                .radius(3.5)
+                .fill(c.error);
+            de_abajo("reuniones", &i::ONDAS, dice, "", c)
+                .on_press(|s: &mut App, tx: &mut Tx| s.abrir_reuniones(true, tx))
+                .children(graba.then_some(punto))
+        }))
         .children(crate::barra_acciones_ver::deshacer(s, t))
         .children(crate::actualizar_ver::en_la_barra(s, t));
     let tirador = el()

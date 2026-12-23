@@ -785,16 +785,21 @@ impl App {
         let Some(imagen) = que.image().filter(|_| que.text().trim().is_empty()) else {
             return false;
         };
+        self.adjuntar_hecho("image.png", imagen.png().to_vec());
+        true
+    }
+
+    /// Agrega un archivo que no está en el disco.
+    pub fn adjuntar_hecho(&mut self, nombre: &str, bytes: Vec<u8>) {
         let Some(key) = self.activo.clone().filter(|_| self.puede_adjuntar()) else {
-            return true;
+            return;
         };
         let nuevo = self.comp.carpeta.as_deref().map(|c| {
-            let imagen = FileHandle::from_bytes("image.png", imagen.png().to_vec());
-            copiar(&imagen, self.maximo(&key), c)
+            let f = FileHandle::from_bytes(nombre, bytes);
+            copiar(&f, self.maximo(&key), c)
         });
-        let nuevo = nuevo.unwrap_or(Err("Could not save the pasted image.".into()));
+        let nuevo = nuevo.unwrap_or(Err(format!("'{nombre}' could not be saved.")));
         self.comp.sumar(&key, vec![nuevo]);
-        true
     }
 
     pub fn sacar_adjunto(&mut self, id: &str) {
