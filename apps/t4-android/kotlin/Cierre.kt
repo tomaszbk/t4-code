@@ -60,19 +60,20 @@ class Cierre : Activity() {
             if (ultimo(donde)?.reason == ApplicationExitInfo.REASON_CRASH_NATIVE) {
                 nota.edit().putString(SIMPLE, version).commit()
             }
-            if (nota.getString(SIMPLE, null) == version) Os.setenv("RUNE_CAREFUL_GPU", "1", true)
+            if (nota.getString(SIMPLE, null) == version) Os.setenv("RUNE_CAREFUL_GPU", "2", true)
         }
 
         private fun nota(donde: Context) = donde.getSharedPreferences("cierre", Context.MODE_PRIVATE)
 
-        /** Cómo terminó T4 la última vez, si Android lo sabe y todavía no se contó. */
+        /** Cómo terminó esta versión la última vez, si Android lo sabe y todavía no se contó. */
         private fun ultimo(donde: Context): ApplicationExitInfo? {
             if (Build.VERSION.SDK_INT < 30) return null
             return runCatching {
+                val desde = donde.packageManager.getPackageInfo(donde.packageName, 0).lastUpdateTime
                 donde.getSystemService(ActivityManager::class.java)
                     .getHistoricalProcessExitReasons(null, 0, 8)
                     .firstOrNull { it.processName == donde.packageName }
-                    ?.takeIf { it.timestamp > nota(donde).getLong(VISTO, 0) }
+                    ?.takeIf { it.timestamp > maxOf(desde, nota(donde).getLong(VISTO, 0)) }
             }.getOrNull()
         }
 

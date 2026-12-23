@@ -1,5 +1,5 @@
 diff --git a/crates/rune-gpu/src/present_policy.rs b/crates/rune-gpu/src/present_policy.rs
-index 6dec4e4..7a3040d 100644
+index 6dec4e4..9afc515 100644
 --- a/crates/rune-gpu/src/present_policy.rs
 +++ b/crates/rune-gpu/src/present_policy.rs
 @@ -190,6 +190,8 @@ pub fn whole_frames_reason(info: &crate::AdapterInfo) -> Option<&'static str> {
@@ -11,11 +11,12 @@ index 6dec4e4..7a3040d 100644
      } else {
          None
      }
-@@ -361,6 +363,24 @@ pub const ARM_VENDOR_ID: u32 = 0x13B5;
+@@ -361,6 +363,35 @@ pub const ARM_VENDOR_ID: u32 = 0x13B5;
  /// PCI/Khronos vendor ID for Imagination PowerVR mobile GPUs.
  pub const IMAGINATION_VENDOR_ID: u32 = 0x1010;
  
-+/// Environment variable that forces [`careful_vulkan`] on any Vulkan GPU.
++/// Environment variable that forces [`careful_vulkan`] (`1`) and [`keeps_command_pools`] (`2`) on any
++/// Vulkan GPU.
 +pub const CAREFUL_GPU_ENV: &str = "RUNE_CAREFUL_GPU";
 +
 +/// Whether to stay on the simplest Vulkan paths: no Windfoil, pinned pipelines, partial frames,
@@ -24,9 +25,19 @@ index 6dec4e4..7a3040d 100644
 +/// The PowerVR Rogue and B-Series driver crashes when two threads create shader modules or
 +/// pipelines at once (Godot's `POWERVR_ROGUE_SHADER_CRASH_WORKAROUND`), and its timeline semaphores
 +/// aren't reliable (wgpu-hal's `timeline_semaphores`). Flutter doesn't use Vulkan on it at all.
++/// On a GE8320 with Android 11, `vkResetCommandPool` of the first frame reads a null pointer, so
++/// pools are destroyed instead, and before anything their commands used.
 +pub fn careful_vulkan(vendor: u32, name: &str) -> bool {
-+    static FORCED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-+    is_old_powervr(vendor, name) || *FORCED.get_or_init(|| rune_core::env::flag(CAREFUL_GPU_ENV))
++    is_old_powervr(vendor, name) || careful_level() > 0
++}
++
++/// Whether [`CAREFUL_GPU_ENV`] is `2`: being careful wasn't enough. Command pools are then never reset
++/// or destroyed while drawing, in case the driver can't do that either.
++pub fn keeps_command_pools() -> bool { careful_level() == 2 }
++
++fn careful_level() -> u8 {
++    static LEVEL: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
++    *LEVEL.get_or_init(|| rune_core::env::var(CAREFUL_GPU_ENV).and_then(|v| v.parse().ok()).unwrap_or(0))
 +}
 +
 +fn is_old_powervr(vendor: u32, name: &str) -> bool {
@@ -61,8 +72,76 @@ index 7b0a819..438a700 100644
 +    assert!(!careful_vulkan(IMAGINATION_VENDOR_ID, "PowerVR D-Series DXT-48-1536"));
 +    assert!(!careful_vulkan(ARM_VENDOR_ID, "Mali-G78"));
 +}
+diff --git a/crates/rune-gpu/src/vulkan/command.rs b/crates/rune-gpu/src/vulkan/command.rs
+index d7721dd..a8afe4a 100644
+--- a/crates/rune-gpu/src/vulkan/command.rs
++++ b/crates/rune-gpu/src/vulkan/command.rs
+@@ -28,16 +28,18 @@ pub struct VulkanCommandPool {
+     pub(crate) discarded: Vec<vk::CommandBuffer>,
+     pub(crate) submitted: Vec<vk::CommandBuffer>,
+     pub(crate) framebuffers: Vec<vk::Framebuffer>,
++    /// Careful drivers: what a submitted buffer still names until it begins again.
++    old_framebuffers: Vec<vk::Framebuffer>,
+     pub(crate) pool_trim: PoolTrimState,
+     pub(crate) current_submission_commands: u32,
+ }
+ 
+ impl VulkanCommandPool {
+     pub(crate) fn new(raw_device: &vk::Device, family_index: u32) -> Result<Self, VulkanError> {
+-        let info = vk::CommandPoolCreateInfo { queue_family_index: family_index, flags: vk::CommandPoolCreateFlags::TRANSIENT, ..Default::default() };
++        let info = vk::CommandPoolCreateInfo { queue_family_index: family_index, flags: if raw_device.careful() { vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER } else { vk::CommandPoolCreateFlags::TRANSIENT }, ..Default::default() };
+         // SAFETY: `family_index` is the validated graphics queue family on `raw_device`.
+         let raw = unsafe { raw_device.create_command_pool(&info) }.map_err(|e| VulkanError::from_vk("vkCreateCommandPool", e))?;
+-        Ok(Self { raw, family_index, free: Vec::new(), discarded: Vec::new(), submitted: Vec::new(), framebuffers: Vec::new(), pool_trim: PoolTrimState::Calm, current_submission_commands: 0 })
++        Ok(Self { raw, family_index, free: Vec::new(), discarded: Vec::new(), submitted: Vec::new(), framebuffers: Vec::new(), old_framebuffers: Vec::new(), pool_trim: PoolTrimState::Calm, current_submission_commands: 0 })
+     }
+ 
+     pub(crate) fn allocate_one(&mut self, raw_device: &vk::Device) -> Result<vk::CommandBuffer, VulkanError> {
+@@ -86,13 +88,25 @@ impl VulkanCommandPool {
+         unsafe { raw_device.trim_command_pool(self.raw, vk::CommandPoolTrimFlags::empty()) };
+     }
+ 
+-    pub(crate) fn destroy(mut self, raw_device: &vk::Device) {
+-        for fb in self.framebuffers.drain(..) {
+-            // SAFETY: pool is idle or device is shutting down.
++    /// Without a reset: beginning a buffer again resets it, and only then can what it named go.
++    fn reuse_after_completion(&mut self, raw_device: &vk::Device) {
++        for fb in core::mem::replace(&mut self.old_framebuffers, core::mem::take(&mut self.framebuffers)) {
++            // SAFETY: every buffer that named `fb` has begun again since.
+             unsafe { raw_device.destroy_framebuffer(fb) };
+         }
++        self.current_submission_commands = 0;
++        self.free.append(&mut self.discarded);
++        self.free.append(&mut self.submitted);
++    }
++
++    pub(crate) fn destroy(mut self, raw_device: &vk::Device) {
++        // The pool goes first: some drivers look at the framebuffers while they free its buffers.
+         // SAFETY: destroys pool and frees all its buffers.
+         unsafe { raw_device.destroy_command_pool(self.raw) };
++        for fb in self.framebuffers.drain(..).chain(self.old_framebuffers.drain(..)) {
++            // SAFETY: pool is idle or device is shutting down.
++            unsafe { raw_device.destroy_framebuffer(fb) };
++        }
+     }
+ }
+ 
+@@ -108,7 +122,12 @@ impl CommandPoolRecycler {
+     }
+ 
+     pub(crate) fn recycle(&self, raw: &vk::Device, mut pool: VulkanCommandPool) {
+-        pool.reset_after_completion(raw);
++        if raw.careful() {
++            if !crate::present_policy::keeps_command_pools() { return pool.destroy(raw); }
++            pool.reuse_after_completion(raw);
++        } else {
++            pool.reset_after_completion(raw);
++        }
+         let overflow = {
+             let mut guard = lock_unpoison(&self.pools);
+             if guard.len() < MAX_IDLE_COMMAND_POOLS { guard.push(pool); None } else { Some(pool) }
 diff --git a/crates/rune-gpu/src/vulkan/device.rs b/crates/rune-gpu/src/vulkan/device.rs
-index c3f1105..933ee3e 100644
+index c3f1105..15f8044 100644
 --- a/crates/rune-gpu/src/vulkan/device.rs
 +++ b/crates/rune-gpu/src/vulkan/device.rs
 @@ -231,7 +231,8 @@ impl VulkanDevice {
@@ -84,7 +163,7 @@ index c3f1105..933ee3e 100644
              .map_err(|e| VulkanError::from_vk("vkCreateDevice", e))?;
 +        if careful {
 +            if rune_core::env::flag("RUNE_GPU_LOG") { eprintln!("rune: careful Vulkan on {:?}", adapter.info.name); }
-+            raw.compile_one_at_a_time();
++            raw.be_careful();
 +        }
          // SAFETY: queue 0 on `graphics_queue_family` was requested in `queue_infos`.
          let graphics_queue = unsafe { raw.get_device_queue(adapter.graphics_queue_family, 0) };
@@ -119,20 +198,43 @@ index f80a127..ae508f7 100644
  
          Ok(Some(Self {
              instance,
+diff --git a/crates/rune-gpu/src/vulkan/sync/mod.rs b/crates/rune-gpu/src/vulkan/sync/mod.rs
+index ab785fe..49b3bbc 100644
+--- a/crates/rune-gpu/src/vulkan/sync/mod.rs
++++ b/crates/rune-gpu/src/vulkan/sync/mod.rs
+@@ -357,6 +357,17 @@ impl VulkanSync {
+                 return Err(err);
+             }
+         };
++        if shared.raw.careful() && !to_release.is_empty() {
++            // The fence can be signaled before the driver is done with the buffers (Skia's
++            // `mustSyncCommandBuffersWithQueue`), and pools go before anything their commands used.
++            super::surface::wait_graphics_queue_idle(shared);
++            let mut to_release = to_release;
++            for (_, batch) in &mut to_release {
++                batch.sort_by_key(|o| !matches!(o, RetainedObject::CommandPool(_)));
++            }
++            run_sorted_batches(retire_guard, to_release, |b| b.iter().any(|o| matches!(o, RetainedObject::Callback(_))), |b| release_retained(shared, b));
++            return Ok(completed);
++        }
+         run_sorted_batches(retire_guard, to_release, |b| b.iter().any(|o| matches!(o, RetainedObject::Callback(_))), |b| release_retained(shared, b));
+         Ok(completed)
+     }
 diff --git a/crates/rune-gpu/src/vulkan/vk_ffi/device_fns.rs b/crates/rune-gpu/src/vulkan/vk_ffi/device_fns.rs
-index 7b2a956..b655415 100644
+index 7b2a956..52d6ca8 100644
 --- a/crates/rune-gpu/src/vulkan/vk_ffi/device_fns.rs
 +++ b/crates/rune-gpu/src/vulkan/vk_ffi/device_fns.rs
-@@ -21,6 +21,8 @@ use super::*;
+@@ -21,6 +21,9 @@ use super::*;
  pub struct Device {
      _lib: Arc<DynLib>,
      handle: DeviceHandle,
-+    /// Set for drivers that can't compile on two threads at once.
++    /// Set on drivers that need care (`present_policy::careful_vulkan`): they can't compile on two
++    /// threads at once.
 +    compile: Option<Arc<std::sync::Mutex<()>>>,
      // Device & Queue (5)
      destroy_device: unsafe extern "system" fn(DeviceHandle, *const c_void),
      get_device_queue: unsafe extern "system" fn(DeviceHandle, u32, u32, *mut Queue),
-@@ -172,6 +174,7 @@ impl Device {
+@@ -172,6 +175,7 @@ impl Device {
          Some(Self {
              _lib: lib,
              handle: h,
@@ -140,12 +242,13 @@ index 7b2a956..b655415 100644
              destroy_device: load_dev_req!(gdpa, h, c"vkDestroyDevice", _),
              get_device_queue: load_dev_req!(gdpa, h, c"vkGetDeviceQueue", _),
              queue_submit: load_dev_req!(gdpa, h, c"vkQueueSubmit", _),
-@@ -392,7 +395,17 @@ impl Device {
+@@ -392,7 +396,18 @@ impl Device {
          }
      }
  
 -    vk_create!(create_shader_module, create_shader_module, ShaderModuleCreateInfo, ShaderModule);
-+    pub fn compile_one_at_a_time(&mut self) { self.compile = Some(Arc::default()); }
++    pub fn be_careful(&mut self) { self.compile = Some(Arc::default()); }
++    #[must_use] pub const fn careful(&self) -> bool { self.compile.is_some() }
 +    fn compiling(&self) -> Option<std::sync::MutexGuard<'_, ()>> {
 +        self.compile.as_ref().map(|m| m.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
 +    }
@@ -159,7 +262,7 @@ index 7b2a956..b655415 100644
      vk_destroy!(destroy_shader_module, destroy_shader_module, ShaderModule);
      vk_create!(create_pipeline_cache, create_pipeline_cache, PipelineCacheCreateInfo, PipelineCache);
      vk_destroy!(destroy_pipeline_cache, destroy_pipeline_cache, PipelineCache);
-@@ -421,6 +434,7 @@ impl Device {
+@@ -421,6 +436,7 @@ impl Device {
          infos: &[GraphicsPipelineCreateInfo],
      ) -> core::result::Result<Vec<Pipeline>, (Vec<Pipeline>, Result)> {
          let mut out = vec![Pipeline::null(); infos.len()];
@@ -167,7 +270,7 @@ index 7b2a956..b655415 100644
          // SAFETY: `infos` and `out` have matching length on `self.handle`.
          let res = unsafe { (self.create_graphics_pipelines)(self.handle, cache, infos.len() as u32, infos.as_ptr(), ptr::null(), out.as_mut_ptr()) };
          if res == Result::SUCCESS { Ok(out) } else { Err((out, res)) }
-@@ -431,6 +445,7 @@ impl Device {
+@@ -431,6 +447,7 @@ impl Device {
          infos: &[ComputePipelineCreateInfo],
      ) -> core::result::Result<Vec<Pipeline>, (Vec<Pipeline>, Result)> {
          let mut out = vec![Pipeline::null(); infos.len()];
@@ -175,3 +278,16 @@ index 7b2a956..b655415 100644
          // SAFETY: `infos` and `out` have matching length on `self.handle`.
          let res = unsafe { (self.create_compute_pipelines)(self.handle, cache, infos.len() as u32, infos.as_ptr(), ptr::null(), out.as_mut_ptr()) };
          if res == Result::SUCCESS { Ok(out) } else { Err((out, res)) }
+diff --git a/crates/rune-gpu/src/vulkan/vk_ffi/enums.rs b/crates/rune-gpu/src/vulkan/vk_ffi/enums.rs
+index 61c3e4d..01ae1e7 100644
+--- a/crates/rune-gpu/src/vulkan/vk_ffi/enums.rs
++++ b/crates/rune-gpu/src/vulkan/vk_ffi/enums.rs
+@@ -317,7 +317,7 @@ define_bitflags!(CommandBufferUsageFlags {
+ });
+ 
+ define_bitflags!(CommandPoolCreateFlags {
+-    TRANSIENT = 0b1,
++    TRANSIENT = 0b1, RESET_COMMAND_BUFFER = 0b10,
+ });
+ 
+ define_bitflags!(CommandPoolResetFlags {

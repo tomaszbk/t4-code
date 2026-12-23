@@ -272,7 +272,8 @@ fn what_an_interruption_left_does_not_get_in_the_way() {
     let other = fs::File::create(f.at("data/previous.lock")).unwrap();
     other.lock().unwrap();
     assert!(swap(&app, &kept, &kept).unwrap_err().contains("Another"));
-    drop(other);
+    // Soltar no es lo mismo que cerrar: un proceso que nace justo ahora hereda el archivo abierto.
+    other.unlock().unwrap();
     swap(&app, &kept, &kept).unwrap();
 }
 
