@@ -179,30 +179,18 @@ pub fn boton_permisos(s: &App, t: &Tema) -> Option<El> {
     )
 }
 
-/// T3 sacó de la web el interruptor de planificar, aunque el servidor lo sigue teniendo. Este es
-/// propio, con la forma de los otros controles.
+/// No se ofrece empezar a planificar, como en T3. Un hilo que ya planifica se tiene que poder sacar.
 fn boton_plan(s: &App, t: &Tema) -> Option<El> {
     let c = &t.c;
-    let d = &s.comp.datos;
-    let p = d.proveedor.as_ref()?;
-    // Como el resto de T3: lo que este agente no tiene no se muestra.
-    if !p.plans && !d.plan {
-        return None;
-    }
-    let dice = match d.plan {
-        true => "Plan mode is on: the agent plans and does not change anything",
-        false => "Plan first, without changing anything",
-    };
-    let b = control("modo-plan", dice, t)
-        .checked(d.plan)
-        .on_press(|s: &mut App, _: &mut Tx| s.alternar_plan());
-    Some(match d.plan {
-        true => b
+    let dice = "Plan mode is on: the agent plans and does not change anything";
+    s.comp.datos.plan.then(|| {
+        control("modo-plan", dice, t)
+            .checked(true)
             .fill(c.primary.alpha(0.1))
             .hover_fill(c.primary.alpha(0.16))
+            .on_press(|s: &mut App, _: &mut Tx| s.alternar_plan())
             .child(icon(&i::PLAN, 16.0).color(c.primary))
-            .child(text("Plan").font(sm(500.0)).color(c.primary)),
-        false => b.child(icon(&i::PLAN, 16.0).color(c.muted_foreground)),
+            .child(text("Plan").font(sm(500.0)).color(c.primary))
     })
 }
 
@@ -450,6 +438,7 @@ fn caja(s: &App, traba: Option<&Traba>, t: &Tema) -> El {
             false
         })
         .on_input_key(|s: &mut App, ev, tx| s.tecla_al_escribir(ev, tx))
+        .on_pill_press(|s: &mut App, id, en, tx| s.comentar_ficha(id, en, tx))
         .on_input_paste(|s: &mut App, que, _: &mut Tx| s.pegar(que))
         .return_inserts_newline(angosta || s.enter_baja())
         .on_submit(|s: &mut App, tx: &mut Tx| {
@@ -582,6 +571,12 @@ pub fn ver(s: &App, ancho: f32) -> Option<El> {
 
 /// La superficie de un menú que flota: `MenuPopup` y `PopoverPopup`.
 pub fn flotante(clave: &'static str, ancla: impl Into<String>, t: &Tema) -> El {
+    superficie(clave, t)
+        .anchored(ancla, Side::Top, Align::End, 6.0)
+        .modal_tx(true, |s: &mut App, tx: &mut Tx| s.cerrar_menu(tx))
+}
+
+pub fn superficie(clave: &'static str, t: &Tema) -> El {
     let sombra = |y: f32, blur: f32, spread: f32, a: f32| Shadow {
         x: 0.0,
         y,
@@ -598,8 +593,6 @@ pub fn flotante(clave: &'static str, ancla: impl Into<String>, t: &Tema) -> El {
         .clip_rounded(12.0)
         .box_shadow(sombra(10.0, 15.0, -3.0, 0.1))
         .box_shadow(sombra(4.0, 6.0, -4.0, 0.1))
-        .anchored(ancla, Side::Top, Align::End, 6.0)
-        .modal_tx(true, |s: &mut App, tx: &mut Tx| s.cerrar_menu(tx))
 }
 
 fn menu_permisos(s: &App, ancla: &'static str, t: &Tema) -> El {

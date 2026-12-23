@@ -85,8 +85,6 @@ pub struct Provider {
     pub models: Vec<Model>,
     /// Los que acepta, en el orden en que se muestran. Nunca vacío.
     pub runtime_modes: Vec<RuntimeMode>,
-    /// Mostrar el interruptor de planificar.
-    pub plans: bool,
     /// Se puede volver a un pedido anterior. Si no lo dice, sí.
     pub rewinds: bool,
     pub commands: Vec<ProviderCommand>,
@@ -364,7 +362,6 @@ impl Provider {
                 .into_iter()
                 .filter(|mode| supported.is_empty() || supported.contains(mode))
                 .collect(),
-            plans: flag(value, "showInteractionModeToggle"),
             rewinds: value["supportsConversationRollback"] != Value::Bool(false),
             commands: commands(value),
             skills: skills(value),

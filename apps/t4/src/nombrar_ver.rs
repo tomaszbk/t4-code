@@ -37,16 +37,17 @@ pub fn ficha(t: &Tema) -> impl Fn(&str) -> PillStyle + 'static {
             Some(Named::File(_)) => (&i::ARCHIVO, archivo),
             Some(Named::Thread { .. }) => (&i::HILOS, hilo),
             Some(Named::Response { .. }) => (&i::RESPONDER, liso),
+            Some(Named::Quote { .. }) => (&i::CITA, liso),
             Some(Named::Model { .. }) => (&i::AGENTE, liso),
             Some(Named::Secret { .. }) => (&i::LLAVE, liso),
             None => (&i::PAQUETE, skill),
         };
-        PillStyle::new()
-            .bg(Color::TRANSPARENT)
-            .fg(tinta)
-            .icon(dibujo)
-            .pad_x(0.0)
-            .margin_x(0.0)
+        let look = PillStyle::new().fg(tinta).icon(dibujo).margin_x(0.0);
+        match dibujo {
+            // Dice una frase: sin fondo se confunde con lo escrito.
+            d if std::ptr::eq(d, &i::CITA) => look.bg(tinta.alpha(0.1)).pad_x(5.0),
+            _ => look.bg(Color::TRANSPARENT).pad_x(0.0),
+        }
     }
 }
 

@@ -379,9 +379,16 @@ fn la_cola_se_ordena_se_edita_y_se_vacia() {
 
 #[test]
 fn modelo_esfuerzo_permisos_y_plan() {
+    // Empezar a planificar no se ofrece; un hilo que ya planifica se puede sacar.
     let mut rt = abierta(hilo(&[]));
+    assert!(!hay(&rt, "modo-plan"));
+    let mut p = hilo(&[]);
+    let mut planea = (*p.thread).clone();
+    planea["interactionMode"] = "plan".into();
+    p.thread = planea.into();
+    poner(&mut rt, p);
     clic(&mut rt, "modo-plan");
-    assert_eq!(acciones(&rt), [Que::Plan(InteractionMode::Plan)]);
+    assert_eq!(acciones(&rt), [Que::Plan(InteractionMode::Default)]);
 
     let mut rt = abierta(hilo(&[]));
     clic(&mut rt, "elegir-modelo");
@@ -412,8 +419,7 @@ fn modelo_esfuerzo_permisos_y_plan() {
     let (p, _) = mandado(&rt);
     assert_eq!(p.saved().unwrap()["modelSelection"]["instanceId"], "eco");
 
-    // Eco no sabe planificar: el botón no está. Tampoco sabe aceptar solo los cambios.
-    assert!(!hay(&rt, "modo-plan"));
+    // Eco no sabe aceptar solo los cambios.
     assert!(pedido(&rt).is_empty());
     clic(&mut rt, "elegir-modelo");
     clic(&mut rt, "permisos-del-pie");
@@ -540,7 +546,6 @@ fn una_charla_entera() {
         p.thread["modelSelection"]["model"] == "guion-2"
     });
     tecla(&mut rt, Key::Escape);
-    assert!(!hay(&rt, "modo-plan"), "el guion no sabe planificar");
     clic(&mut rt, "elegir-modelo");
     clic(&mut rt, "permisos-del-pie");
     clic(&mut rt, "permisos-approval-required");

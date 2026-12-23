@@ -38,7 +38,7 @@ impl Estado {
 
 impl App {
     /// Un ítem de un hilo abierto. Los que se usan están cerca del final.
-    fn item(&self, sesion: &str, id: &str) -> Option<&VisibleItem> {
+    pub fn item(&self, sesion: &str, id: &str) -> Option<&VisibleItem> {
         let p = self.de_sesion(sesion)?.proyeccion.as_ref()?;
         let mut todos = p.visible_turn_items.iter().rev();
         todos.find(|v| v.item["id"] == id)

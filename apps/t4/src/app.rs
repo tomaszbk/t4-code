@@ -83,6 +83,7 @@ pub struct App {
     pub buscar: Buscar,
     /// La respuesta a la que se está yendo: de qué hilo, y el mensaje.
     pub va_a: Option<(ThreadKey, String)>,
+    pub citar: crate::citar::Citar,
     pub nav: Navegador,
     pub ramas: Ramas,
     pub cambios: Cambios,
@@ -164,6 +165,7 @@ impl App {
             filtro: Filtro::default(),
             buscar: Buscar::default(),
             va_a: None,
+            citar: crate::citar::Citar::default(),
             nav: Navegador::nuevo(),
             ramas: Ramas::default(),
             cambios: Cambios::default(),
@@ -1028,6 +1030,7 @@ fn raiz(s: &App, l: El, orillas: [f32; 4], cx: &mut Cx<App>) -> El {
         .children(crate::adjuntos_ver::soltar(s))
         .children(crate::detalles_ver::flotantes(s))
         .children(crate::compositor_ver::menus(s))
+        .children(crate::citar_ver::flotante(s, cx))
         .children(crate::nuevo_ver::paleta(s))
         .children(crate::nombrar_ver::clave(s))
         .children(crate::acciones_ver::volver(s))

@@ -153,6 +153,9 @@ impl TimelineHost for App {
     fn step_error(&self, _: &Pal, paso: &Assistant) -> Option<El> {
         error_del_proveedor(paso, self.doce(), self.tema())
     }
+    fn on_timeline_selection_change(s: &mut App, cambio: &rune::SelectionChange, tx: &mut Tx) {
+        crate::citar::eligio(s, cambio, tx);
+    }
     fn reply_actions(&self, p: &Pal, session: &str, id: &str) -> Vec<El> {
         crate::acciones_ver::de_una_respuesta(self, p, session, id)
     }

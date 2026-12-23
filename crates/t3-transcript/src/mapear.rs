@@ -721,9 +721,10 @@ impl Mapeo<'_> {
         } else {
             sin_cita(u.text).1
         };
+        let con_citas = t3_state::cite::readable(texto);
         out.push(Message::User {
             id: self.id.into(),
-            text: ProseText::settled(texto),
+            text: ProseText::settled(con_citas.as_deref().unwrap_or(texto)),
         });
         out
     }

@@ -4,6 +4,7 @@
 //! `apps/web/src/lib/assistantTextSelection.ts` (`captureAssistantMessageOpening`).
 
 use serde_json::{Value, json};
+use t3_state::cite::{cut, cut_end, fold, shorten};
 use t3_state::js::is_space;
 use t3_state::record::{id, str_of, text};
 
@@ -18,50 +19,6 @@ const LABEL: usize = 64;
 /// La respuesta que se contesta: el registro que espera el servidor.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Reply(Value);
-
-/// Hasta dónde llegan `units` unidades UTF-16, sin partir un carácter.
-fn cut(text: &str, units: usize) -> &str {
-    let mut left = units;
-    let end = text
-        .char_indices()
-        .find(|(_, c)| {
-            let fits = left >= c.len_utf16();
-            left = left.saturating_sub(c.len_utf16());
-            !fits
-        })
-        .map_or(text.len(), |(at, _)| at);
-    &text[..end]
-}
-
-fn cut_end(text: &str, units: usize) -> &str {
-    let mut left = units;
-    let start = text
-        .char_indices()
-        .rev()
-        .take_while(|(_, c)| {
-            let fits = left >= c.len_utf16();
-            left = left.saturating_sub(c.len_utf16());
-            fits
-        })
-        .last()
-        .map_or(text.len(), |(at, _)| at);
-    &text[start..]
-}
-
-/// `normalizeWhitespace`: cada tramo de espacios es uno solo. Los de las puntas quedan.
-fn fold(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut spaced = false;
-    for c in text.chars() {
-        match is_space(c) {
-            true if spaced => {}
-            true => out.push(' '),
-            false => out.push(c),
-        }
-        spaced = is_space(c);
-    }
-    out
-}
 
 fn units(text: &str) -> usize {
     t3_state::js::utf16_len(text)
@@ -141,11 +98,7 @@ impl Reply {
 
     /// `assistantCitationLabel`: el principio, para saber a cuál se contesta.
     pub fn preview(&self) -> String {
-        let all = t3_state::js::collapse(str_of(&self.0["citation"], "text"));
-        match cut(&all, LABEL) {
-            short if short.len() < all.len() => format!("{short}…"),
-            _ => all,
-        }
+        shorten(str_of(&self.0["citation"], "text"), LABEL)
     }
 
     /// Cómo se la nombra en el texto.

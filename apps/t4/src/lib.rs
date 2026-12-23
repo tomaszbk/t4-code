@@ -46,6 +46,10 @@ mod carpeta;
 mod carpeta_pruebas;
 mod carpeta_ver;
 mod chat;
+mod citar;
+#[cfg(test)]
+mod citar_pruebas;
+mod citar_ver;
 mod cola;
 mod color;
 mod compositor;

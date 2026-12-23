@@ -7,6 +7,8 @@
 use std::ops::Range;
 
 use serde_json::{Value, json};
+use t3_state::Citation;
+use t3_state::cite::shorten;
 use t3_state::record::{str_of, text};
 
 use crate::config::{Model, Provider};
@@ -20,6 +22,8 @@ const PROJECTS: usize = 5;
 const MODELS: usize = 8;
 /// `COMPOSER_CONTEXT_LABEL_MAX_CHARS`, en unidades UTF-16.
 const LABEL: usize = 200;
+/// Cuánto entra en la ficha de una cita.
+const QUOTE: usize = 36;
 const CONTEXT: &str = "t3-context://v1/thread/thread_";
 /// Una respuesta que se contesta: ver [`crate::reply`].
 pub(crate) const RESPONSE: &str = "t3-context://v1/response/";
@@ -385,6 +389,11 @@ pub enum Named {
         context: String,
         label: String,
     },
+    /// Un tramo citado de una respuesta, y cómo se ve su ficha.
+    Quote {
+        citation: Box<Citation>,
+        label: String,
+    },
     Model {
         instance: String,
         model: String,
@@ -396,6 +405,14 @@ pub enum Named {
     },
 }
 
+impl From<Citation> for Named {
+    fn from(citation: Citation) -> Named {
+        let label = shorten(&citation.label(), QUOTE);
+        let citation = Box::new(citation);
+        Named::Quote { citation, label }
+    }
+}
+
 impl Named {
     /// Como lo lee el agente.
     pub fn text(&self) -> String {
@@ -403,6 +420,7 @@ impl Named {
             Named::File(path) => file_link(path),
             Named::Thread { id, title } => format!("[{}]({CONTEXT}{id})", label(title, "thread")),
             Named::Response { context, label } => format!("[{label}]({RESPONSE}{context})"),
+            Named::Quote { citation, .. } => citation.link(),
             Named::Model { instance, model } => format!("model:{instance}/{model}"),
             Named::Secret { name, file } => {
                 format!("{name} (saved in `{file}`; read it inside commands and never print it)")
@@ -418,7 +436,7 @@ impl Named {
                 name => name,
             },
             Named::Thread { title, .. } => title,
-            Named::Response { label, .. } => label,
+            Named::Response { label, .. } | Named::Quote { label, .. } => label,
             Named::Model { model, .. } => model,
             Named::Secret { name, .. } => name,
         }
@@ -469,6 +487,9 @@ fn starts_name(text: &str, at: usize, after: &str) -> bool {
 }
 
 fn read_link(s: &str) -> Option<(usize, Named)> {
+    if let Some((len, one)) = Citation::read(s) {
+        return Some((len, one.into()));
+    }
     let middle = s.find("](")?;
     let end = middle + 2 + s[middle + 2..].find(')')?;
     let (name, to) = (&s[1..middle], &s[middle + 2..end]);

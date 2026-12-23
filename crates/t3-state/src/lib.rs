@@ -5,6 +5,7 @@
 pub mod backoff;
 pub mod bodies;
 pub mod cache;
+pub mod cite;
 pub mod command;
 pub mod defaults;
 pub mod history;
@@ -21,6 +22,7 @@ pub mod sidebar;
 pub mod thread;
 pub mod timeline;
 
+pub use cite::Citation;
 pub use command::{Check, Command, Effect, Sent};
 pub use link::{Link, LinkState};
 pub use live::{Live, Tap};

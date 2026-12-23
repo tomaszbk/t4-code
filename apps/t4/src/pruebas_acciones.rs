@@ -81,7 +81,7 @@ fn el_menu_de_la_barra_no_corre_el_chat() {
 }
 
 /// Dos turnos terminados con su respuesta, y a los que se puede volver.
-fn charla() -> Projection {
+pub fn charla() -> Projection {
     let mut p = hilo(&[]);
     let mut hilo = (*p.thread).clone();
     hilo["activeProviderThreadId"] = "pt".into();
@@ -152,7 +152,7 @@ fn bien() -> Result<Receipt, Failure> {
 }
 
 /// Lo que va en el último mensaje mandado, y el envío para contestarlo.
-fn mandado(rt: &Banco) -> (Value, String) {
+pub fn mandado(rt: &Banco) -> (Value, String) {
     let uno = pedido(rt).into_iter().find_map(|t| match t {
         Tarea::Mensaje { pending, .. } => {
             Some((pending.saved().unwrap().clone(), pending.id().to_owned()))
