@@ -350,3 +350,50 @@ fn settled_toca_el_pie_sin_espacio_negro_y_desliza_al_abrir() {
     );
     crate::devices_pruebas::guardar_foto(&mut rt, "movil-lista-abierta");
 }
+
+/// Al final de un chat largo en el celular, el último mensaje queda pegado al compositor
+/// (sin un espacio negro vacío gigante en el medio).
+#[test]
+fn fin_del_chat_sin_espacio_negro_antes_del_compositor() {
+    let mut rt = de(390.0, 844.0);
+    abrir_el_primero(&mut rt);
+    let key = rt.state().activo.clone().unwrap();
+    let mut items = Vec::new();
+    for i in 0..10 {
+        items.push(json!({
+            "messageId": format!("u{i}"), "type": "user_message", "runId": format!("r{i}"),
+            "status": "completed", "inputIntent": "turn_start",
+            "text": format!("Pregunta número {i} con algo de texto para ocupar lugar.")
+        }));
+        items.push(json!({
+            "messageId": format!("a{i}"), "type": "assistant_message", "runId": format!("r{i}"),
+            "status": "completed", "streaming": false,
+            "text": format!("Respuesta número {i} que explica el detalle pedido en dos renglones.")
+        }));
+    }
+    let p = proyeccion(&key.thread, serde_json::Value::Array(items));
+    rt.update(|s, tx| {
+        s.hilos.insert(0, Abierto::quieto(key, p));
+        tx.request_poll();
+    });
+    cuadros(&mut rt, 15);
+    let [_, comp_y, _, _] = lugar(&rt, "compositor");
+    let fin_mensajes = rt
+        .runtime()
+        .elements()
+        .into_iter()
+        .filter(|e| e.rect[1] + e.rect[3] < comp_y && e.rect[1] > 80.0 && e.rect[3] > 10.0)
+        .filter(|e| {
+            e.key.as_deref().is_some_and(|k| {
+                k.starts_with("row:") || k.starts_with("text-") || k.contains("item-19")
+            })
+        })
+        .map(|e| e.rect[1] + e.rect[3])
+        .fold(0.0f32, f32::max);
+    let hueco = comp_y - fin_mensajes;
+    assert!(
+        fin_mensajes > 0.0 && hueco <= 48.0,
+        "hueco entre fin del chat ({fin_mensajes}) y compositor ({comp_y}) = {hueco}"
+    );
+    crate::devices_pruebas::guardar_foto(&mut rt, "movil-chat-fin");
+}
