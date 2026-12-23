@@ -13,7 +13,20 @@ use crate::git::{Commit, Falla, Parte, Rama, Repo, Trazo};
 use crate::iconos as i;
 use crate::panel::rollo;
 use crate::ramas::{ALTO, Fila, Lugar, unido};
-use crate::tema::{Tema, chico, sm, xs};
+use crate::tema::{Tema, letra};
+
+/// Un punto menos que en el resto: son muchas filas en poco lugar.
+fn sm(peso: f32) -> rune::TextStyle {
+    letra(13.0, 18.0, peso)
+}
+
+fn xs(peso: f32) -> rune::TextStyle {
+    letra(11.0, 15.0, peso)
+}
+
+fn chico(texto: impl Into<String>, peso: f32) -> El {
+    text(texto.into()).font(xs(peso)).pb(1.0)
+}
 
 /// Lo que ocupa cada línea del dibujo.
 const PASO: f32 = 14.0;
@@ -388,7 +401,7 @@ fn un_commit(s: &App, repo: &Repo, c: &Commit, d: &Trazo, t: &Tema) -> El {
 }
 
 fn letra_del_asunto() -> rune::TextStyle {
-    crate::tema::letra(13.0, 18.0, 400.0)
+    letra(12.0, 17.0, 400.0)
 }
 
 /// Lo que se sabe del commit tocado, abajo de todo.
