@@ -361,3 +361,26 @@ fn save_queda_bajo_el_puntero() {
         "{save:?} {en:?}"
     );
 }
+
+#[test]
+fn la_barrita_va_con_cada_palabra() {
+    let dice = "Uno dos tres cuatro cinco seis siete ocho nueve diez.\n\nOtro renglón más abajo.";
+    let mut rt = con_respuesta(dice);
+    let (uno, otro) = (donde(&rt, "Uno"), donde(&rt, "Otro"));
+    // Seguidos, sin soltar lo anterior: en el mismo renglón, en otro, y de vuelta.
+    for (x, y) in [
+        (uno.0 + 45.0, uno.1),
+        (uno.0 + 300.0, uno.1),
+        (otro.0 + 120.0, otro.1),
+        (uno.0 + 180.0, uno.1),
+    ] {
+        doble_clic(&mut rt, (x, y));
+        cuadros(&mut rt, 20);
+        assert!(!elegido(&rt).is_empty());
+        let barra = rect(&rt, "citar-barra");
+        let medio = barra[0] + barra[2] / 2.0;
+        assert!((medio - x).abs() < 30.0, "{x}: {barra:?}");
+        let abajo = barra[1] + barra[3];
+        assert!(abajo < y && y - abajo < 25.0, "{y}: {barra:?}");
+    }
+}

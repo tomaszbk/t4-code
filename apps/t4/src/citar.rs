@@ -51,8 +51,6 @@ pub struct Elegido {
     pub al_reves: bool,
     /// Se arrastró, y no fue de un doble clic.
     pub arrastrado: bool,
-    /// La fila donde empieza.
-    pub fila: Option<String>,
 }
 
 /// De dónde cuelga el comentario.
@@ -138,13 +136,10 @@ fn entero(texto: &str, r: &Range<usize>) -> Option<Range<usize>> {
     (todo != *r).then_some(todo)
 }
 
-fn fila_de(ruta: &str) -> Option<&str> {
-    ruta.split('/').find(|p| p.starts_with("t-"))
-}
-
 /// El ítem del que es una fila del hilo: `t-ID-0`.
 fn item_de(ruta: &str) -> Option<&str> {
-    let (id, parte) = fila_de(ruta)?.strip_prefix("t-")?.rsplit_once('-')?;
+    let fila = ruta.split('/').find_map(|p| p.strip_prefix("t-"))?;
+    let (id, parte) = fila.rsplit_once('-')?;
     let numero = parte.bytes().all(|b| b.is_ascii_digit());
     numero.then(|| id.split('#').next().unwrap_or(id))
 }
@@ -224,7 +219,6 @@ pub fn eligio(s: &mut App, cambio: &SelectionChange, tx: &mut Tx) {
             marcas,
             al_reves,
             arrastrado,
-            fila: tramos.first().and_then(|t| fila_de(&t.0)).map(Into::into),
         });
     });
 }

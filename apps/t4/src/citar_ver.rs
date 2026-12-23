@@ -72,7 +72,7 @@ fn citar(muy_larga: bool, dedo: bool, t: &Tema) -> El {
         .on_press(|s: &mut App, tx: &mut Tx| s.citar(tx))
 }
 
-fn barrita(s: &App, e: &Elegido, en: [f32; 4], t: &Tema, cx: &Cx<App>) -> Option<El> {
+fn barrita(s: &App, e: &Elegido, en: [f32; 4], t: &Tema) -> Option<El> {
     let dedo = s.citar.dedo.get();
     // Con el puntero, copiar está en el teclado y en el clic derecho.
     let copiar = dedo.then(|| {
@@ -93,15 +93,10 @@ fn barrita(s: &App, e: &Elegido, en: [f32; 4], t: &Tema, cx: &Cx<App>) -> Option
         .keeps_text_selection()
         .child(row().children(copiar).children(citar));
     let [x, y, ancho, alto] = en;
-    if dedo {
+    // Arrastrando queda bajo el puntero, y si no arriba de lo elegido. T3 ahí la pone donde empieza la
+    // respuesta, que puede ser lejos de la palabra.
+    if dedo || !e.arrastrado {
         return Some(barra.anchored_rect(en, Side::Top, Align::Center, AIRE));
-    }
-    // Arrastrando queda bajo el puntero; si no, arriba de lo elegido y donde empieza la respuesta.
-    if !e.arrastrado {
-        let fila = e.fila.as_deref().and_then(|f| cx.window_layout(f));
-        let izquierda = fila.map_or(x, |f| f[0]);
-        let en = [izquierda, y, 0.0, alto];
-        return Some(barra.anchored_rect(en, Side::Top, Align::Start, AIRE));
     }
     let punta = if e.al_reves { x } else { x + ancho };
     let en = [punta - CURSOR[0], y + alto / 2.0 - CURSOR[1], 0.0, 0.0];
@@ -377,5 +372,5 @@ pub fn flotante(s: &App, cx: &mut Cx<App>) -> Option<El> {
     if s.activo.as_ref() != Some(&e.key) {
         return None;
     }
-    barrita(s, e, renglon(e, s, cx)?, t, cx)
+    barrita(s, e, renglon(e, s, cx)?, t)
 }
