@@ -5,13 +5,14 @@
 //!
 //! Los códigos viven solo en la memoria del diálogo, y ningún error los repite.
 
+use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use rune::{Key, KeyEvent, SecretInput, TextEdit, Tx, WakeKey, Waker};
+use rune::{Key, KeyEvent, Pixels, SecretInput, TextEdit, Tx, WakeKey, Waker};
 use serde_json::{Value, json};
 use t3_actions::devices::{
     self as remotos, Access, AccessFeed, AccessList, DeviceKind, DeviceStatus, Invite, Known,
@@ -113,9 +114,19 @@ pub struct Creado {
     pub elegida: usize,
     /// Los que ya tenían acceso: uno nuevo es el que usó el código. Nada: todavía no se sabe.
     antes: Option<HashSet<String>>,
+    /// El QR de cada dirección.
+    qr: OnceCell<Vec<Option<Pixels>>>,
 }
 
 impl Creado {
+    pub fn qr(&self) -> Option<&Pixels> {
+        let hacer = |base: &String| crate::devices_ver::dibujar_qr(&self.invitacion.url(base));
+        let todos = self
+            .qr
+            .get_or_init(|| self.direcciones.iter().map(hacer).collect());
+        todos.get(self.elegida)?.as_ref()
+    }
+
     /// El enlace completo, con el código adentro.
     fn enlace(&self) -> Option<String> {
         let base = self.direcciones.get(self.elegida)?;
@@ -287,6 +298,7 @@ impl Devices {
             ],
             elegida: 0,
             antes: None,
+            qr: OnceCell::new(),
         });
     }
 }
@@ -847,6 +859,19 @@ impl App {
         tx.focus(INVITACION, false);
     }
 
+    /// Una invitación que llegó de afuera: la del QR. Se muestra a dónde va y se espera el sí.
+    pub fn abrir_invitacion(&mut self, enlace: &str, tx: &mut Tx) {
+        if remotos::read_invitation(enlace).is_none() {
+            return;
+        }
+        self.abrir_devices(true, tx);
+        self.abrir_dialogo(tx);
+        if let Some(d) = &mut self.devices.dialogo {
+            d.invitacion = SecretInput::new(enlace).single_line();
+        }
+        tx.blur();
+    }
+
     pub fn cambiar_modo(&mut self, modo: Modo, tx: &mut Tx) {
         self.devices.turno += 1;
         let turno = self.devices.turno;
@@ -951,6 +976,7 @@ impl App {
                         direcciones: direcciones(server.link()),
                         elegida: 0,
                         antes,
+                        qr: OnceCell::new(),
                     })
                     .map_err(|f| por_que_no_hay_codigo(&f).to_owned());
                 Some(Vuelta::Codigo(turno, hecho))
@@ -1110,6 +1136,7 @@ mod tests {
             elegida: 0,
             // El código llegó antes que la lista.
             antes: None,
+            qr: OnceCell::new(),
         };
         let mut hay = vec![session("yo", "T4", "desktop", &[])];
         assert!(c.usado_por(&hay).is_none());

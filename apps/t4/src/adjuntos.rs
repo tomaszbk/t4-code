@@ -329,7 +329,8 @@ pub fn copiar(f: &FileHandle, max: Option<u64>, carpeta: &Path) -> Result<Adjunt
     let nombre = f.name().to_owned();
     let ruta = ruta_propia(&nombre, carpeta);
     // Uno más de lo que entra alcanza para saber que no entra.
-    let tope = max.unwrap_or_default().max(MAX_ACHICABLE) + 1;
+    // Sin saber cuánto acepta el servidor va entero: el servidor dirá.
+    let tope = max.map_or(u64::MAX, |max| max.max(MAX_ACHICABLE) + 1);
     let hecha = crear_carpeta(carpeta)
         .and_then(|()| f.reader())
         .and_then(|r| escribir_propia(&ruta, &mut r.take(tope)));
@@ -894,6 +895,12 @@ mod tests {
                 .unwrap_err()
                 .contains("folder")
         );
+        // Sin saber cuánto acepta el servidor, la copia va entera.
+        let pesa = MAX_ACHICABLE as usize + 10;
+        let grande = FileHandle::from_bytes("a.bin", vec![1; pesa]);
+        let copia = copiar(&grande, None, &raiz).unwrap();
+        assert_eq!(copia.tam, pesa as u64);
+        assert!(copiar(&grande, Some(10), &raiz).is_err());
         // Lo que ningún borrador usa se borra.
         let queda = Adjunto::de_ruta(&raiz.join("a.png"), None).unwrap();
         limpiar(&raiz, [&queda].into_iter());

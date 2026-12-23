@@ -2,6 +2,8 @@
 
 #[cfg(target_os = "android")]
 mod claves;
+#[cfg(any(target_os = "android", test))]
+mod escaner;
 #[cfg(target_os = "android")]
 mod ventana;
 

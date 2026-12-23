@@ -719,7 +719,7 @@ pub fn ver(s: &App, luces: f32) -> El {
         .min_w(0.0)
         .h_full()
         .fill(c.background)
-        .child(encabezado(s, fila.map(|r| &**r), luces));
+        .children((!s.apretada()).then(|| encabezado(s, fila.map(|r| &**r), luces)));
     let Some(a) = s.abierto() else {
         let (dibujo, titulo, detalle) = s.sin_hilo();
         let mas = s.sin_equipos().then(|| conectarse(s, t));

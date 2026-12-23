@@ -11,9 +11,13 @@ use crate::{barra, inventada, spec};
 const ANCHO: f32 = 360.0;
 
 fn celular() -> Banco {
+    de(ANCHO, 780.0)
+}
+
+fn de(ancho: f32, alto: f32) -> Banco {
     let mut sp = spec();
     sp.setup = Some(|s, avisar| s.vista.setup(avisar, true));
-    (sp.size, sp.min_size) = ((ANCHO, 780.0), None);
+    (sp.size, sp.min_size) = ((ancho, alto), None);
     let mut rt = banco(sp, 1.0, 60.0).unwrap();
     let s = rt.state_mut();
     s.congelar(Arc::new(inventada::variada(s.ahora_ms())));
@@ -23,10 +27,14 @@ fn celular() -> Banco {
 
 fn con_hilo() -> Banco {
     let mut rt = celular();
+    abrir_el_primero(&mut rt);
+    rt
+}
+
+fn abrir_el_primero(rt: &mut Banco) {
     let filas = rt.state().barra.lado.shelves.iter().flat_map(|s| &s.rows);
     let fila = filas.map(|r| barra::clave(&r.key)).next().unwrap();
-    clic(&mut rt, &fila);
-    rt
+    clic(rt, &fila);
 }
 
 fn lugar(rt: &Banco, clave: &str) -> [f32; 4] {
@@ -93,4 +101,60 @@ fn el_panel_y_devices_ocupan_todo_y_atras_los_cierra() {
     assert!(rt.state().devices.abierta);
     tecla(&mut rt, Key::Escape);
     assert!(!rt.state().devices.abierta && !hay(&rt, "compositor"));
+}
+
+fn trabajando(rt: &mut Banco) {
+    rt.state_mut().comp.datos.turno.can_interrupt = true;
+}
+
+/// Atrás esconde el teclado o vuelve: nunca frena al agente.
+#[test]
+fn atras_con_el_campo_elegido_vuelve_sin_frenar() {
+    let mut rt = con_hilo();
+    rt.state_mut().barra.buscar = rune::TextEdit::new("a");
+    clic(&mut rt, crate::compositor::ESCRIBIR);
+    trabajando(&mut rt);
+    tecla(&mut rt, Key::Escape);
+    assert!(!rt.state().comp.datos.turno.stopping);
+    cuadros(&mut rt, 2);
+    assert!(
+        !rt.state().escrito().texto.focused,
+        "ni lo reclama al volver"
+    );
+    assert!(rt.state().barra_a_la_vista(), "vuelve a la lista de una");
+    rt.update(|s, _| s.dejar_la_barra());
+    cuadros(&mut rt, 2);
+    tecla(&mut rt, Key::Escape);
+    assert!(rt.state().barra_a_la_vista(), "y sin un campo elegido");
+    assert_eq!(rt.state().barra.buscar.text, "a");
+}
+
+/// Un celular acostado: es ancho, pero va igual que parado y entra lo que se escribe.
+#[test]
+fn acostado_entra_lo_que_se_escribe() {
+    let mut rt = de(900.0, 390.0);
+    assert!(rt.state().angosta() && !rt.state().barra.oculta);
+    abrir_el_primero(&mut rt);
+    assert!(hay(&rt, "encabezado"));
+    let largo = "Una línea\n".repeat(30);
+    rt.update(|s, _| s.escrito_mut().texto = rune::TextEdit::new(&largo));
+    cuadros(&mut rt, 4);
+    let [_, y, _, alto] = lugar(&rt, "compositor");
+    let ventana = rt.state().alto.get();
+    assert!(y >= 0.0 && y + alto <= ventana, "{y} + {alto} en {ventana}");
+}
+
+/// Tocar el aviso del último hilo que se miró, con la lista a la vista.
+#[test]
+fn tocar_un_aviso_abre_el_hilo_aunque_sea_el_ultimo() {
+    let mut rt = con_hilo();
+    tecla(&mut rt, Key::Escape);
+    assert!(rt.state().barra_a_la_vista());
+    rt.update(|s, tx| {
+        let key = s.activo.clone().unwrap();
+        s.avisos.tocar(key);
+        tx.request_poll();
+    });
+    cuadros(&mut rt, 4);
+    assert!(hay(&rt, "compositor"));
 }

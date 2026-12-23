@@ -47,6 +47,9 @@ use t3_state::shells::Shells;
 
 /// Desde acá para abajo, una cosa por vez. La ventana de la Mac no baja de 720.
 const ANGOSTA: f32 = 700.0;
+/// Un celular acostado es ancho, pero no entra más que parado. La de la Mac no baja de 480.
+const BAJA: f32 = 480.0;
+const APRETADA: f32 = 220.0;
 /// Cuánto se agranda todo en una pantalla angosta: la letra de los mensajes queda en 16.
 const LUPA: f32 = 1.15;
 /// Los hilos que siguen al día aunque no se vean, para volver sin esperar.
@@ -131,6 +134,7 @@ pub struct App {
     orillas: Cell<[f32; 4]>,
     /// Hay con qué escribir: en un celular, el teclado está a la vista.
     pub teclado: Cell<bool>,
+    baja: Cell<bool>,
     /// El ancho, igual.
     pub ancho: Cell<f32>,
     /// Para las pruebas, que no tienen lista: quién espera algo.
@@ -198,7 +202,9 @@ impl App {
             lupa: Cell::new(1.0),
             orillas: Cell::default(),
             teclado: Cell::default(),
-            ancho: Cell::new(1280.0),
+            baja: Cell::default(),
+            // Un aviso puede abrir un hilo antes del primer cuadro.
+            ancho: Cell::new(if crate::TECLAS { 1280.0 } else { 0.0 }),
             #[cfg(test)]
             familia: Vec::new(),
         }
@@ -509,7 +515,17 @@ impl App {
 
     /// La pantalla de un celular: entra una sola cosa, y la barra es la primera.
     pub fn angosta(&self) -> bool {
-        self.ancho.get() < ANGOSTA
+        self.ancho.get() < ANGOSTA || self.baja.get()
+    }
+
+    /// Escape frena el turno. En una pantalla angosta es el botón Atrás, y solo vuelve.
+    pub fn escape_frena(&self) -> bool {
+        !self.angosta()
+    }
+
+    /// Acostado y con el teclado a la vista queda lugar para escribir y nada más.
+    pub fn apretada(&self) -> bool {
+        self.angosta() && self.alto.get() < APRETADA
     }
 
     /// El ancho de algo que flota, sin salirse de la pantalla.
@@ -581,8 +597,20 @@ impl App {
         } else if self.ped.padre.is_some() {
             self.volver_al_padre(tx);
         } else {
+            // Lo que se deja pudo cambiar de lugar en la lista.
+            self.mostrar_fila = true;
             self.mostrar_barra(true, tx);
         }
+    }
+
+    /// Si no, el campo se queda con el primer Atrás para dejar de estar elegido.
+    pub fn atras_desde_un_campo(&mut self, tx: &mut Tx) -> bool {
+        let vuelve = self.angosta();
+        if vuelve {
+            tx.blur();
+            self.atras(tx);
+        }
+        vuelve
     }
 
     pub fn mostrar_barra(&mut self, si: bool, tx: &mut Tx) {
@@ -781,7 +809,7 @@ pub fn poll(s: &mut App, ahora: f64, tx: &mut Tx) -> bool {
     cambio |= crate::acciones::poll(s, tx);
     cambio |= pedidos::poll(s, lista, tx);
     cambio |= s.volver_a_su_lugar(llego, tx);
-    if s.chat_tapado() {
+    if s.chat_tapado() || s.angosta() && s.barra_a_la_vista() {
         // Un campo que se deja de dibujar con el teclado lo reclama al volver a mostrarse.
         s.escrito_mut().texto.focused = false;
         if tx.focused() == Some(compositor::ESCRIBIR) {
@@ -902,16 +930,16 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             session_view::diagram::close(s, tx);
             return true;
         }
+        // Lo que manda el botón de atrás de Android. Antes que limpiar una búsqueda que no se ve.
+        Key::Escape if s.angosta() && !s.barra_a_la_vista() => {
+            s.atras(tx);
+            return true;
+        }
         Key::Escape if buscando || !s.barra.buscar.text.is_empty() => {
             s.barra.buscar = TextEdit::new("");
             s.barra.rehacer();
             s.barra.cursor = s.activo.as_ref().map(barra::clave);
             tx.focus(barra::LISTA, false);
-            return true;
-        }
-        // Lo que manda el botón de atrás de Android.
-        Key::Escape if s.angosta() && !s.barra_a_la_vista() => {
-            s.atras(tx);
             return true;
         }
         _ => {}
@@ -942,6 +970,7 @@ pub fn ver(s: &App, cx: &mut Cx<App>) -> El {
     s.orillas.set(orillas);
     s.teclado.set(crate::TECLAS || cx.keyboard_inset() > 0.0);
     let [arriba, derecha, abajo, izquierda] = orillas;
+    s.baja.set(cx.window_height() < BAJA);
     let alto = cx.window_height() - arriba - abajo;
     s.alto_ventana.set(Some(alto));
     s.alto.set(alto);

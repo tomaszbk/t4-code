@@ -20,7 +20,7 @@ use t3_state::sidebar::ThreadKey;
 use crate::app::App;
 use crate::barra::{Cifras, abrir_url};
 use crate::compositor::Traba;
-use crate::compositor_ver::{ALTO_MAXIMO, ALTO_MINIMO, capa, controles, flotante, marca, marco};
+use crate::compositor_ver::{capa, controles, flotante, marca, marco};
 use crate::iconos as i;
 use crate::pedidos::{Clave, RESPONDER};
 use crate::tema::{Tema, chico, letra, sm, xs};
@@ -1026,7 +1026,7 @@ pub fn pregunta(s: &App, clave: &Clave, q: &Questions, traba: Option<&Traba>, t:
                             .w_full()
                     })),
             )
-            .children((n < 9).then(|| {
+            .children((crate::TECLAS && n < 9).then(|| {
                 // Con el foco en el campo, un número solo escribe: hace falta ⌥.
                 let dice = match una.free_text {
                     true => format!("⌥{}", n + 1),
@@ -1053,7 +1053,7 @@ pub fn pregunta(s: &App, clave: &Clave, q: &Questions, traba: Option<&Traba>, t:
         col()
             .key(format!("pregunta-{}", una.id))
             .w_full()
-            .max_h((s.alto.get() * 0.4).min(384.0))
+            .max_h((s.alto.get() * if s.alto.get() < 480.0 { 0.3 } else { 0.4 }).min(384.0))
             .scroll(ScrollSpec::default())
             .pl(22.0)
             .pr(15.0)
@@ -1094,7 +1094,7 @@ pub fn pregunta(s: &App, clave: &Clave, q: &Questions, traba: Option<&Traba>, t:
         .children(falla(clave, s, t).map(|e| e.px(18.0).pb(6.0)));
     col()
         .w_full()
-        .child(row().w_full().px(22.0).child(cartel))
+        .children((!s.apretada()).then(|| row().w_full().px(22.0).child(cartel)))
         .child(responder(s, clave, q, libre, t))
 }
 
@@ -1117,7 +1117,7 @@ fn responder(s: &App, clave: &Clave, q: &Questions, libre: bool, t: &Tema) -> El
             .font(letra(14.0, 22.75, 400.0))
             .color(c.muted_foreground)
             .w_full()
-            .min_h(ALTO_MINIMO),
+            .min_h(s.minimo_de_lo_escrito()),
         true => text_input(&va.campo, letra(14.0, 22.75, 400.0))
             .key(RESPONDER)
             .label("Answer")
@@ -1126,7 +1126,7 @@ fn responder(s: &App, clave: &Clave, q: &Questions, libre: bool, t: &Tema) -> El
             .caret(c.foreground, c.primary.alpha(0.35))
             .no_focus_ring()
             .w_full()
-            .min_h(ALTO_MINIMO)
+            .min_h(s.minimo_de_lo_escrito())
             .on_edit(App::respuesta_mut)
             .on_input_change(|s: &mut App, _: &mut Tx| s.respondio())
             .on_input_key(|s: &mut App, ev, tx| s.tecla_al_responder(ev, tx))
@@ -1212,7 +1212,7 @@ fn responder(s: &App, clave: &Clave, q: &Questions, libre: bool, t: &Tema) -> El
     let rollo = col()
         .key("responder-rollo")
         .w_full()
-        .max_h(ALTO_MAXIMO)
+        .max_h(s.alto_de_lo_escrito())
         .scroll(ScrollSpec::default())
         .child(campo);
     marco(RESPONDER, t)

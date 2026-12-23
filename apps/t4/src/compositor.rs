@@ -1771,6 +1771,7 @@ impl App {
                 self.dejar_edicion();
                 true
             }
+            Key::Escape if self.comp.menu.is_none() => self.atras_desde_un_campo(tx),
             _ => false,
         }
     }
@@ -1790,7 +1791,7 @@ impl App {
                 }
                 true
             }
-            Key::Escape if self.comp.menu.is_none() => {
+            Key::Escape if self.comp.menu.is_none() && self.escape_frena() => {
                 let Some(key) = self.clave_activa() else {
                     return false;
                 };

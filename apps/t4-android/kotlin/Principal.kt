@@ -15,6 +15,8 @@ class Principal : RuneActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        // Rune numera los avisos desde 1 en cada arranque y saltea el toque de un número que ya vio.
+        if (intent.hasExtra(NUMERO)) intent.putExtra(NUMERO, "${System.nanoTime()}")
         toque(intent, false)
     }
 
@@ -38,7 +40,14 @@ class Principal : RuneActivity() {
         permisoContestado(codigo)
     }
 
+    /** La llama `src/escaner.rs`. */
+    @Suppress("unused")
+    fun escanear() = startActivity(Intent(this, Escaner::class.java))
+
     companion object {
+        /** `EXTRA_NOTIFICATION_NONCE` de rune-notify. */
+        private const val NUMERO = "dev.rune.notify.NOTIFICATION_NONCE"
+
         @JvmStatic external fun conectar(ventana: Activity?, dibujo: Int)
         @JvmStatic external fun toque(intent: Intent?, otraVez: Boolean)
         @JvmStatic external fun permisoContestado(codigo: Int)

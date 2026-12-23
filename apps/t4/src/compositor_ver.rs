@@ -23,7 +23,8 @@ use crate::tema::{Tema, chico, letra, sm, xs};
 
 /// `max-h-52` del campo de T3.
 pub const ALTO_MAXIMO: f32 = 208.0;
-pub const ALTO_MINIMO: f32 = 54.0;
+const ALTO_MINIMO: f32 = 54.0;
+const RENGLON: f32 = 22.75;
 
 /// Un control al pie: `ComposerControl` de tamaño `sm`.
 /// Un color con menos opacidad de la que ya tiene: `border/70` en T3. `alpha` la reemplaza.
@@ -378,6 +379,17 @@ fn solo_lectura(t: &Tema) -> El {
         )
 }
 
+impl App {
+    /// Hasta dónde crece lo que se escribe antes de tener rollo. Abajo quedan los botones.
+    pub fn alto_de_lo_escrito(&self) -> f32 {
+        ALTO_MAXIMO.min((self.alto.get() - 84.0).max(RENGLON))
+    }
+
+    pub fn minimo_de_lo_escrito(&self) -> f32 {
+        if self.angosta() { RENGLON } else { ALTO_MINIMO }
+    }
+}
+
 /// En una pantalla angosta, sin nada escrito, la caja es un solo renglón. Al tocarla se abre con el
 /// resto de los controles.
 fn cerrada(s: &App) -> bool {
@@ -412,6 +424,7 @@ fn caja(s: &App, traba: Option<&Traba>, t: &Tema) -> El {
         .placeholder(
             match (e.edicion.is_some(), s.aprobacion_abierta()) {
                 (true, _) => "Edit the queued message",
+                (_, Some(_)) if angosta => "Decline and say why",
                 (_, Some(a)) if a.takes_feedback => "Send feedback to decline this request",
                 (_, Some(_)) => "Send a message to decline and redirect the agent",
                 _ if angosta => "Ask anything",
@@ -423,7 +436,7 @@ fn caja(s: &App, traba: Option<&Traba>, t: &Tema) -> El {
         .caret(c.foreground, c.primary.alpha(0.35))
         .no_focus_ring()
         .w_full()
-        .min_h(if angosta { 22.75 } else { ALTO_MINIMO })
+        .min_h(s.minimo_de_lo_escrito())
         .on_edit(|s: &mut App| &mut s.escrito_mut().texto)
         .pill_style(nombrar_ver::ficha(t))
         .pill_copy_text(|id| Some(id.to_owned()))
@@ -449,7 +462,7 @@ fn caja(s: &App, traba: Option<&Traba>, t: &Tema) -> El {
         .grow(1.0)
         .shrink()
         .min_w(0.0)
-        .max_h(ALTO_MAXIMO)
+        .max_h(s.alto_de_lo_escrito())
         .scroll(ScrollSpec::default())
         .child(escribir);
     let renglon = row()

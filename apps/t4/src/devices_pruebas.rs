@@ -232,6 +232,32 @@ fn el_aviso_va_a_donde_hace_falta_y_su_clic_abre_el_hilo() {
 }
 
 #[test]
+fn el_codigo_se_puede_leer_con_la_camara_hasta_que_vence() {
+    let mut rt = con_equipos();
+    clic(&mut rt, "devices-sumar");
+    clic(&mut rt, "modo-crear");
+    for (falta, se_ve) in [(60_000, true), (-1, false)] {
+        rt.update(|s, _| s.devices.codigo_inventado(s.ahora_ms() + falta));
+        cuadros(&mut rt, 3);
+        assert_eq!(hay(&rt, "codigo-qr"), se_ve);
+    }
+}
+
+#[test]
+fn lo_que_lee_la_camara_queda_escrito_y_no_entra_solo() {
+    let mut rt = con_equipos();
+    rt.update(|s, tx| s.abrir_invitacion("https://example.com", tx));
+    cuadros(&mut rt, 3);
+    assert!(rt.state().devices.dialogo.is_none());
+    let enlace = "http://192.168.1.20:3773/pair#token=INVENTADO";
+    rt.update(|s, tx| s.abrir_invitacion(enlace, tx));
+    cuadros(&mut rt, 3);
+    let d = rt.state().devices.dialogo.as_ref().unwrap();
+    assert_eq!(d.destino().as_deref(), Some("http://192.168.1.20:3773"));
+    assert!(!d.ocupado && hay(&rt, "devices-destino"));
+}
+
+#[test]
 #[ignore = "saca las capturas"]
 fn capturas_de_devices() {
     let mut rt = con_equipos();

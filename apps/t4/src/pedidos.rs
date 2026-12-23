@@ -705,7 +705,8 @@ impl App {
     /// Dentro del campo de la respuesta, antes que el editor.
     pub fn tecla_al_responder(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if ev.key == Key::Escape {
-            return self.parar_si_se_puede();
+            return self.parar_si_se_puede()
+                || self.comp.menu.is_none() && self.atras_desde_un_campo(tx);
         }
         if ev.key == Key::Enter && ev.mods.cmd {
             if !tx.key_repeat() {
@@ -747,7 +748,8 @@ impl App {
     }
 
     pub fn parar_si_se_puede(&mut self) -> bool {
-        let puede = self.comp.menu.is_none() && self.comp.datos.turno.can_interrupt;
+        let puede =
+            self.escape_frena() && self.comp.menu.is_none() && self.comp.datos.turno.can_interrupt;
         if puede {
             self.parar();
         }

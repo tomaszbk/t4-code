@@ -162,6 +162,9 @@ pub(crate) fn spec() -> AppSpec<App> {
     }
 }
 
+/// Abrir la cámara para leer un QR. La pone `apps/t4-android`; en la Mac no hay.
+pub static ESCANEAR: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
 /// La app lista para correr, con o sin ventana.
 pub fn preparar(spec: AppSpec<App>) -> rune::App<App> {
     let app = rune::App::new(spec);
@@ -170,6 +173,7 @@ pub fn preparar(spec: AppSpec<App>) -> rune::App<App> {
     // `-webkit-font-smoothing: antialiased`, que T3 pone en todo el texto.
     app.font_smoothing(rune::FontSmoothing::Off)
         .on_ime(terminales::componer)
+        .on_open_url(|s, url, tx| s.abrir_invitacion(url, tx))
         .on_quit_request(App::pedir_salir)
         .on_quit(|s: &mut App, _| s.antes_de_salir())
 }

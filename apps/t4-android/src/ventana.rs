@@ -7,13 +7,16 @@ use rune_notify::android;
 
 #[unsafe(no_mangle)]
 extern "C" fn Java_local_t4_Principal_conectar(
-    _: *mut c_void,
+    env: *mut c_void,
     _: *mut c_void,
     ventana: *mut c_void,
     dibujo: i32,
 ) {
     // SAFETY: `ventana` es la `Activity` que llama, o nula al cerrarse.
-    unsafe { android::set_activity(ventana) };
+    unsafe {
+        android::set_activity(ventana);
+        crate::escaner::conectar(env.cast(), ventana.cast());
+    }
     if dibujo > 0 {
         android::set_small_icon(dibujo);
     }

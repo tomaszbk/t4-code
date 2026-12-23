@@ -1,9 +1,10 @@
 //! La pantalla Devices y su diálogo, con las medidas de las pantallas de ajustes de T3 Code (MIT):
 //! `apps/web/src/components/settings/{settingsLayout,EnvironmentRow,AddEnvironmentDialog}.tsx`.
 
+use qrcodegen::{QrCode, QrCodeEcc};
 use rune::{
-    Cursor, El, Icon, ScrollSpec, SecretInput, TextEdit, Tx, col, el, icon, row, secret_input,
-    spacer, text, text_input,
+    Cursor, El, Icon, Pixels, ScrollSpec, SecretInput, SurfaceFit, TextEdit, Tx, col, el, icon,
+    row, secret_input, spacer, text, text_input,
 };
 use t3_actions::RuntimeMode;
 use t3_actions::devices::{Access, DeviceKind};
@@ -579,7 +580,22 @@ fn pegar(d: &Dialogo, aca: &str, de_eco: bool, ancho: f32, t: &Tema) -> Vec<El> 
         .on_secret_edit_opt(|s: &mut App| -> Option<&mut SecretInput> {
             Some(&mut s.devices.dialogo.as_mut()?.invitacion)
         });
-    let mut v = vec![
+    let mut v = Vec::new();
+    if let Some(escanear) = crate::ESCANEAR.get() {
+        v.push(
+            boton_texto(
+                "devices-escanear",
+                "Scan QR code",
+                d.invitacion.is_empty(),
+                t,
+                |_, _| escanear(),
+            )
+            .w_full()
+            .h(40.0)
+            .center(),
+        );
+    }
+    v.push(
         col()
             .w_full()
             .gap(6.0)
@@ -598,7 +614,7 @@ fn pegar(d: &Dialogo, aca: &str, de_eco: bool, ancho: f32, t: &Tema) -> Vec<El> 
                     t,
                 ),
             }),
-    ];
+    );
     if de_eco {
         return v;
     }
@@ -627,6 +643,32 @@ fn pegar(d: &Dialogo, aca: &str, de_eco: bool, ancho: f32, t: &Tema) -> Vec<El> 
         v.push(nivel(d, t));
     }
     v
+}
+
+/// Un punto de los del QR, en la pantalla.
+const PUNTO: f32 = 4.0;
+
+/// La invitación para leer con la cámara. Siempre negro sobre blanco: al revés hay cámaras que no lo leen.
+pub fn dibujar_qr(enlace: &str) -> Option<Pixels> {
+    let qr = QrCode::encode_text(enlace, QrCodeEcc::Medium).ok()?;
+    // Cada punto son 8 píxeles, para que no se borronee en una pantalla retina.
+    let n = (qr.size() + 8) * 8;
+    let gris = (0..n * n).map(|i| match qr.get_module(i % n / 8 - 4, i / n / 8 - 4) {
+        true => 0_u8,
+        false => 255,
+    });
+    let rgba = gris.flat_map(|v| [v, v, v, 255]).collect();
+    Some(Pixels::from_rgba(n as u32, n as u32, rgba))
+}
+
+fn qr(p: &Pixels) -> El {
+    let mide = p.size().0 as f32 / 8.0 * PUNTO;
+    el().key("codigo-qr")
+        .role("img")
+        .label("QR code")
+        .size(mide, mide)
+        .clip_rounded(8.0)
+        .pixels_fit(p, SurfaceFit::Fill)
 }
 
 fn codigo(d: &Dialogo, c: &Creado, ahora: i64, t: &Tema) -> Vec<El> {
@@ -727,6 +769,9 @@ fn codigo(d: &Dialogo, c: &Creado, ahora: i64, t: &Tema) -> Vec<El> {
                         )
                 })),
         );
+    }
+    if let Some(p) = c.qr() {
+        v.push(row().w_full().justify_center().child(qr(p)));
     }
     v.push(explica(
         format!(
