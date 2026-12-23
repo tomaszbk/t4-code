@@ -396,6 +396,27 @@ impl Config {
         ))
     }
 
+    /// El modelo que alguien fijó en los ajustes, para ese proyecto o para todos.
+    pub fn configured(&self, project: Option<&Value>) -> Option<Selection> {
+        let settings = &self.settings;
+        // Los proyectos de servidores viejos traen el suyo en la fila.
+        let legacy = project
+            .filter(|_| settings["projectSettingsFolded"] != Value::Bool(true))
+            .and_then(|project| Selection::read(&project["defaultModelSelection"]));
+        let own = project.and_then(|project| {
+            Selection::read(
+                &settings["projectSettingsOverrides"][str_of(project, "id")]["defaultModelSelection"],
+            )
+        });
+        own.or(legacy)
+            // Uno apagado para este proyecto no cuenta.
+            .filter(|s| {
+                self.provider(&s.instance)
+                    .is_none_or(|p| self.is_enabled(project, p))
+            })
+            .or_else(|| Selection::read(&settings["defaultModelSelection"]))
+    }
+
     /// El modelo de un hilo nuevo, como lo elige T3:
     ///
     /// 1. el que tenga fijado el proyecto, o el servidor en sus ajustes;
@@ -410,24 +431,7 @@ impl Config {
         last: Option<&Selection>,
         now: i64,
     ) -> Option<Selection> {
-        let settings = &self.settings;
-        // Los proyectos de servidores viejos traen el suyo en la fila.
-        let legacy = project
-            .filter(|_| settings["projectSettingsFolded"] != Value::Bool(true))
-            .and_then(|project| Selection::read(&project["defaultModelSelection"]));
-        let own = project.and_then(|project| {
-            Selection::read(
-                &settings["projectSettingsOverrides"][str_of(project, "id")]["defaultModelSelection"],
-            )
-        });
-        let configured = own
-            .or(legacy)
-            // Uno apagado para este proyecto no cuenta.
-            .filter(|s| {
-                self.provider(&s.instance)
-                    .is_none_or(|p| self.is_enabled(project, p))
-            })
-            .or_else(|| Selection::read(&settings["defaultModelSelection"]));
+        let configured = self.configured(project);
         let base = match (&configured, last) {
             (Some(configured), _) => Some(configured.clone()),
             (None, Some(_)) => None,

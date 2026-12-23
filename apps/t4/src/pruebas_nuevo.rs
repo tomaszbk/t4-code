@@ -60,6 +60,78 @@ fn ramas() -> Vec<Branch> {
     vec![una("main", false, true), una("arreglo", true, false)]
 }
 
+/// El agente va solo a la computadora que tiene más, y vuelve si se apaga.
+#[test]
+fn el_agente_corre_en_la_mas_grande() {
+    let config = |quien: &str, cuenta: &str| {
+        let uno = |id: &str, driver: &str, modelo: Value| {
+            json!({ "instanceId": id, "driver": driver, "displayName": id, "enabled": true,
+                "installed": true, "status": "ready", "auth": { "status": "unknown", "email": cuenta },
+                "models": [modelo] })
+        };
+        t3_actions::Config::read(&json!({
+            "environment": { "environmentId": quien, "label": quien },
+            "settings": { "providerInstances": { "eco-asus-claude": { "driver": "acpRegistry", "enabled": true,
+                "config": { "commandArgs": ["--host", "asus", "acp", "claude"] } } } },
+            "providers": [
+                uno("claudeAgent", "claudeAgent", json!({ "slug": "claude-opus-5-6", "name": "Claude Opus 5.6" })),
+                uno("eco-asus-claude", "acpRegistry", json!({ "slug": "opus", "name": "Opus 5.6" })) ],
+        }))
+    };
+    let mide = |nucleos: u64, cuenta: &str| {
+        let recursos = json!({ "cpuCount": nucleos, "totalMemoryBytes": 32u64 << 30 });
+        t3_actions::Machine::read(&recursos, &config("x", cuenta))
+    };
+    let empezar = |cuenta: &str| {
+        let mut rt = nueva(|s| {
+            let mut lado = crate::inventada::variada(s.ahora_ms());
+            for (e, id) in lado.environments.iter_mut().zip(["e", "f"]) {
+                (e.id, e.link) = (id.into(), t3_state::sidebar::Connection::Online);
+            }
+            s.congelar(Arc::new(lado));
+            s.comp.de_prueba("e", Some(config("Laptop", "yo@casa")));
+            s.servidores = vec![
+                ("e".into(), "Laptop".into()),
+                ("f".into(), "tzbk-asus".into()),
+            ];
+            let suyo = vec![proyecto("a", "atlas")];
+            s.nuevos.recuerdo.proyectos.insert("e".into(), suyo);
+            s.comp.maquinas.insert("e".into(), mide(8, "yo@casa"));
+            s.comp.maquinas.insert("f".into(), mide(24, cuenta));
+        });
+        rt.update(|s, tx| {
+            s.empezar_en(&"e".into(), proyecto("a", "atlas"), false, tx);
+        });
+        crate::pruebas::cuadros(&mut rt, 3);
+        rt
+    };
+    let va = |rt: &Banco| rt.state().comp.datos.eleccion.clone().unwrap().instance;
+
+    let mut rt = empezar("yo@casa");
+    assert_eq!(va(&rt), "eco-asus-claude");
+    assert_eq!(rt.state().comp.datos.agente(), Some("claudeAgent"));
+    crate::devices_pruebas::guardar_foto(&mut rt, "donde");
+    escribir(&mut rt, "arreglar el mapa");
+    tecla(&mut rt, Key::Enter);
+    let todos = lanzados(&rt);
+    assert_eq!(todos[0].nuevo.selection.instance, "eco-asus-claude");
+    // Lo que queda para el próximo es el agente, no la computadora.
+    let recuerda = rt.state().nuevos.recuerdo.modelo.clone().unwrap();
+    assert_eq!(recuerda["instanceId"], "claudeAgent");
+
+    // La cuenta de otra persona no se usa sola.
+    assert_eq!(va(&empezar("otra@persona")), "claudeAgent");
+
+    // Se apagó antes de mandar.
+    let mut rt = empezar("yo@casa");
+    let mut lado = (*rt.state().barra.lado).clone();
+    lado.environments[1].link = t3_state::sidebar::Connection::Connecting;
+    rt.state_mut().congelar(Arc::new(lado));
+    rt.update(|_, tx| tx.request_poll());
+    crate::pruebas::cuadros(&mut rt, 3);
+    assert_eq!(va(&rt), "claudeAgent");
+}
+
 /// Un hilo nuevo que se dejó a medias queda arriba de la lista; otro, con su lápiz.
 #[test]
 fn lo_que_quedo_sin_mandar_se_ve_en_la_barra() {

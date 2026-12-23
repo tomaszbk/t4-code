@@ -101,6 +101,7 @@ pub struct App {
     pub eco: Eco,
     pub uso: Uso,
     pub precarga: crate::precarga::Precarga,
+    pub donde: crate::donde::Donde,
     pub ajustes: Ajustes,
     pub actualizar: Actualizar,
     pub avisos: Avisos,
@@ -194,6 +195,7 @@ impl App {
             eco: Eco::default(),
             uso: Uso::default(),
             precarga: Default::default(),
+            donde: Default::default(),
             ajustes: Ajustes::default(),
             actualizar: Actualizar::default(),
             avisos: Avisos::default(),
@@ -920,6 +922,7 @@ pub fn poll(s: &mut App, ahora: f64, tx: &mut Tx) -> bool {
     cambio |= s.poll_ajustes();
     cambio |= s.poll_proveedores();
     s.poll_precarga();
+    s.poll_donde();
     cambio |= s.poll_iconos(lista);
     cambio |= s.poll_avisos(tx);
     cambio |= s.poll_acciones(tx);

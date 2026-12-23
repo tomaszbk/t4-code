@@ -798,7 +798,10 @@ impl App {
     fn modelo_previo(&self) -> Option<Selection> {
         match self.borrador() {
             Some(n) => n.previo.clone(),
-            None => self.comp.datos.eleccion.clone(),
+            None => self.comp.datos.eleccion.clone().map(|s| {
+                let de = self.activo.as_ref().map_or("", |k| &k.environment);
+                self.comp.sin_lugar(de, s)
+            }),
         }
         .or_else(|| Selection::read(self.nuevos.recuerdo.modelo.as_ref()?))
     }

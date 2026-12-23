@@ -82,6 +82,7 @@ mod dictado;
 #[cfg(test)]
 mod dictado_pruebas;
 mod dictado_ver;
+mod donde;
 mod eco;
 #[cfg(test)]
 mod eco_pruebas;

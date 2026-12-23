@@ -131,15 +131,15 @@ fn boton_modelo(s: &App, t: &Tema) -> El {
         true => "Select model".to_owned(),
         false => d.modelo.clone(),
     };
-    let dibujo = d
-        .proveedor
-        .as_ref()
-        .map(|p| i::proveedor(&p.driver).unwrap_or(&i::AGENTE));
-    let tinta = d
-        .proveedor
-        .as_ref()
-        .map_or(c.foreground, |p| marca(&p.driver, t));
-    control("elegir-modelo", format!("Model: {nombre}"), t)
+    let dibujo = d.agente().map(|de| i::proveedor(de).unwrap_or(&i::AGENTE));
+    let tinta = d.agente().map_or(c.foreground, |de| marca(de, t));
+    // Dónde corre, si no es en la computadora del proyecto.
+    let lejos = d.lejos.as_ref().map(|(donde, _)| donde.clone());
+    let dicho = match &lejos {
+        Some(donde) => format!("Model: {nombre}, runs on {donde}"),
+        None => format!("Model: {nombre}"),
+    };
+    control("elegir-modelo", dicho, t)
         .has_popup(HasPopup::Dialog)
         .expanded(s.comp.menu == Some(Menu::Modelo))
         .shrink()
@@ -147,7 +147,7 @@ fn boton_modelo(s: &App, t: &Tema) -> El {
         .on_press(|s: &mut App, tx: &mut Tx| s.abrir_menu(Menu::Modelo, tx))
         .children(dibujo.map(|d| icon(d, 16.0).color(tinta)))
         .child(rotulo(nombre, t).max_w(224.0).shrink().min_w(0.0))
-        .children(palabras.into_iter().map(|p| {
+        .children(palabras.into_iter().chain(lejos).map(|p| {
             text(p)
                 .font(sm(400.0))
                 .color(c.muted_foreground)
@@ -400,7 +400,7 @@ pub fn medir(s: &App, cx: &Cx<App>) {
 /// El agente del hilo, para cambiarlo desde la caja cerrada.
 fn agente(s: &App, t: &Tema) -> El {
     let d = &s.comp.datos;
-    let de = d.proveedor.as_ref().map(|p| p.driver.as_str());
+    let de = d.agente();
     let dibujo = de.and_then(i::proveedor).unwrap_or(&i::AGENTE);
     let tinta = de.map_or(t.c.foreground, |de| marca(de, t));
     control("elegir-modelo", format!("Model: {}", d.modelo), t)

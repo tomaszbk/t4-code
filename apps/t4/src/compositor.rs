@@ -22,8 +22,9 @@ use serde_json::{Value, json};
 use t3_actions::config::{Choice, Model, ModelOption, OptionKind};
 use t3_actions::requests::{ChildRequests, Decision};
 use t3_actions::{
-    Config, ConfigFeed, Delivery, Edit, Failure, InteractionMode, Message, NewThread, OptionValue,
-    Pending, Provider, Queued, Receipt, RuntimeMode, Selection, SendNow, Server, Turn, Workspace,
+    Config, ConfigFeed, Delivery, Edit, Failure, InteractionMode, Machine, Message, NewThread,
+    OptionValue, Pending, Provider, Queued, Receipt, RuntimeMode, Selection, SendNow, Server, Turn,
+    Workspace,
 };
 use t3_actions::{ForkPoint, Reply, Rewind, fork, rewind};
 use t3_state::sidebar::ThreadKey;
@@ -226,6 +227,8 @@ pub struct Datos {
     pub turno: Turn,
     pub eleccion: Option<Selection>,
     pub proveedor: Option<Arc<Provider>>,
+    /// El agente corre en otra computadora: cuál es, y qué agente.
+    pub lejos: Option<(String, &'static str)>,
     pub modelo: String,
     pub opciones: Vec<ModelOption>,
     pub permisos: Option<RuntimeMode>,
@@ -244,6 +247,12 @@ pub struct Datos {
 }
 
 impl Datos {
+    /// Qué agente es, corra donde corra.
+    pub fn agente(&self) -> Option<&str> {
+        let propio = || Some(self.proveedor.as_ref()?.driver.as_str());
+        self.lejos.as_ref().map(|(_, d)| *d).or_else(propio)
+    }
+
     pub fn es_favorito(&self, agente: &str, modelo: &str) -> bool {
         let mut todos = self.favoritos.iter();
         todos.any(|(a, m)| a == agente && m == modelo)
@@ -338,6 +347,8 @@ pub enum Boton {
 pub struct Compositor {
     pub hilos: HashMap<ThreadKey, Estado>,
     pub equipos: HashMap<Arc<str>, Equipo>,
+    /// Lo que tiene cada computadora: decide en cuál corre el agente de un hilo nuevo.
+    pub maquinas: HashMap<Arc<str>, Machine>,
     /// Las copias propias de lo que se adjunta.
     pub carpeta: Option<PathBuf>,
     /// Las miniaturas.
@@ -390,6 +401,7 @@ impl Default for Compositor {
         Self {
             hilos: HashMap::new(),
             equipos: HashMap::new(),
+            maquinas: HashMap::new(),
             buzon: Arc::default(),
             bandeja: None,
             escritor: None,
@@ -967,10 +979,16 @@ impl Compositor {
         let ahora = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as i64);
-        let elegido = e
-            .modelo
-            .clone()
-            .or_else(|| config?.default_selection(proyecto, n.previo.as_ref(), ahora));
+        let elegido = e.modelo.clone().or_else(|| {
+            let c = config?;
+            let s = c.default_selection(proyecto, n.previo.as_ref(), ahora)?;
+            // El que alguien fijó en los ajustes corre donde dice.
+            if c.configured(proyecto).is_some() {
+                return Some(s);
+            }
+            let (esta, otras) = self.maquinas_desde(&a.key.environment);
+            Some(c.place(proyecto, s, esta, &otras))
+        });
         let mut d = Datos {
             plan: e.plan == Some(InteractionMode::Plan),
             permisos: e
@@ -980,6 +998,28 @@ impl Compositor {
         };
         self.completar(&mut d, config, elegido, proyecto, &a.key, &a.carpeta);
         d
+    }
+
+    fn maquinas_desde(&self, entorno: &str) -> (Option<&Machine>, Vec<Machine>) {
+        let otras = self.maquinas.iter().filter(|(id, _)| ***id != *entorno);
+        let otras = otras.map(|(_, m)| m.clone()).collect();
+        (self.maquinas.get(entorno), otras)
+    }
+
+    /// Lo que pasa al próximo hilo: si la computadora la puso la regla, sin ella.
+    pub fn sin_lugar(&self, entorno: &str, s: Selection) -> Selection {
+        let (esta, otras) = self.maquinas_desde(entorno);
+        match self.config(entorno) {
+            Some(c) => c.without_place(None, &s, esta, &otras),
+            None => s,
+        }
+    }
+
+    pub fn poner_maquinas(&mut self, todas: HashMap<Arc<str>, Machine>) {
+        if self.maquinas != todas {
+            self.maquinas = todas;
+            self.version += 1;
+        }
     }
 
     /// Los proveedores, el modelo y sus opciones, según la configuración del servidor.
@@ -1023,7 +1063,8 @@ impl Compositor {
                     .map(|(p, _)| p.clone())
                     .or_else(|| c.provider(&s.instance).cloned());
                 let modelo = visto.and_then(|(_, m)| m.iter().find(|m| m.slug == s.model));
-                let agente = d.proveedor.as_ref().map_or("", |p| p.driver.as_str());
+                d.lejos = c.far(&s.instance).map(|f| (f.host.to_owned(), f.driver));
+                let agente = d.agente().unwrap_or_default();
                 d.modelo = modelo.map_or(s.model.clone(), |m| nombre_modelo::corto(m, agente));
                 d.opciones = c.options(s);
                 d.permisos = d.permisos.map(|m| {
@@ -1458,7 +1499,8 @@ impl App {
         }));
         self.sale(id, texto, salida);
         self.comp.version += 1;
-        self.recordar_modelo(&seleccion);
+        let recordar = self.comp.sin_lugar(&key.environment, seleccion);
+        self.recordar_modelo(&recordar);
         tx.request_poll();
     }
 
