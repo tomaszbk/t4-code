@@ -45,7 +45,9 @@ cat > "$app/Contents/Info.plist" <<P
 <key>NSAudioCaptureUsageDescription</key><string>T4 records what the others say in a meeting only while you record one, and transcribes it on your own computers.</string>
 </dict></plist>
 P
-codesign --force --sign - "$app" 2>/dev/null
+# Con la firma propia los permisos de macOS duran de una versión a la otra. Sin ella anda igual.
+if [ -n "$T4_FIRMA" ]; then "$root/tools/firma-mac.sh" firmar "$T4_FIRMA" "$app" 2>/dev/null
+else codesign --force --sign - "$app" 2>/dev/null; fi
 codesign --verify --strict "$app"
 [ ! -e "$to/T4.app" ] || rm -rf "$to/T4.app"
 mv "$app" "$to/T4.app"

@@ -26,6 +26,8 @@ version=0.1.$(git -C "$root" rev-list --count HEAD)
 export T4_FEED=https://github.com/$repo/releases/latest/download
 export T4_LLAVE=$main/.local/llave-de-versiones
 export T4_FEED_KEY
+export T4_FIRMA=$main/.local/llave-de-mac
+[ -f "$T4_FIRMA.p12" ] || { echo "subir: falta $T4_FIRMA.p12, ver tools/firma-mac.sh" >&2; exit 1; }
 mkdir -p "$to"
 export CARGO_TARGET_DIR=$("$root/tools/carpeta-de-compilacion.sh")
 (cd "$root" && nice cargo build --release -p t4-update)
