@@ -48,7 +48,7 @@ git add -A
 git -c user.name=tomaszbk -c user.email="$quien" commit -qm "T4 $version" --allow-empty
 git -c credential.helper= -c credential.helper='!gh auth git-credential' push -q origin HEAD:main
 # Se ve recién cuando subieron todos los archivos.
-gh release create "v$version" -R "$repo" --draft --title "T4 $version" \
+gh release create "v$version" -R "$repo" --draft --target main --title "T4 $version" \
   --notes "$(sed 's/^/- /' "$notas")" "$to"/versiones/T4-mac.zip "$to"/versiones/T4-android.apk \
   "$to"/versiones/latest.json "$to"/versiones/LICENSES.txt
 gh release edit "v$version" -R "$repo" --draft=false --latest
