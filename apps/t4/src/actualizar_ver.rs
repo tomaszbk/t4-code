@@ -109,6 +109,27 @@ fn arco(hasta: f32, color: rune::Color) -> impl Fn(Shape) -> Shape {
 /// Al final del pie, solo si hay una versión nueva.
 pub fn en_la_barra(s: &App, t: &Tema) -> Option<El> {
     let b = el_boton(s, t)?;
+    // Sin un puntero que se pose encima, el dibujo solo no alcanza: se escribe qué es.
+    let dice = match s.actualizar.paso {
+        _ if !s.angosta() => "",
+        Paso::Bajando(..) => "Downloading\u{2026}",
+        Paso::Lista(..) => "Install update",
+        _ => "Update T4",
+    };
+    let b = match dice {
+        "" => b,
+        dice => row()
+            .key("version-nueva-dice")
+            .gap(8.0)
+            .center_y()
+            .child(
+                text(dice)
+                    .font(sm(500.0))
+                    .color(t.c.sidebar_foreground)
+                    .on_press(|s: &mut App, tx: &mut Tx| s.seguir_actualizando(tx)),
+            )
+            .child(b),
+    };
     Some(row().key("pie-final").grow(1.0).justify_end().child(b))
 }
 
