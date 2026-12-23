@@ -452,6 +452,46 @@ fn los_estados_se_dicen() {
     assert!(hay(&rt, "hilo-borrado"));
 }
 
+/// Al abrir sin copia: mientras prueba por primera vez, carga; que no llega se dice recién al fallar.
+#[test]
+fn mientras_conecta_no_dice_que_no_llega() {
+    let calla = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let nadie = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let hacia = |l: &std::net::TcpListener| {
+        let base = format!("http://{}", l.local_addr().unwrap());
+        t3_state::Link::open(t3_wire::Session::new(&base, "x".into())).unwrap()
+    };
+    let con = |enlace: t3_state::Link| {
+        let mut rt = nueva(|_| {});
+        rt.update(move |s, _| {
+            let mut lado = inventada::variada(s.ahora_ms());
+            lado.environments[0].link = Connection::Reconnecting;
+            let environment = lado.environments[0].id.clone();
+            s.enlaces.insert(environment.clone(), enlace);
+            s.congelar(Arc::new(lado));
+            s.poner_activo(ThreadKey {
+                environment,
+                thread: "x".into(),
+            });
+        });
+        cuadros(&mut rt, 2);
+        rt
+    };
+    let rt = con(hacia(&calla));
+    assert!(hay(&rt, "cargando") && !hay(&rt, "error-hilo"));
+
+    let enlace = hacia(&nadie);
+    drop(nadie);
+    enlace.check();
+    let desde = std::time::Instant::now();
+    while enlace.failure().is_none() {
+        assert!(desde.elapsed().as_secs() < 10);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let rt = con(enlace);
+    assert!(hay(&rt, "error-hilo") && hay(&rt, "reintentar"));
+}
+
 #[test]
 fn mil_filas_solo_arman_las_que_se_ven() {
     let mut rt = nueva(|s| s.congelar(Arc::new(inventada::muchos(1000, s.ahora_ms()))));

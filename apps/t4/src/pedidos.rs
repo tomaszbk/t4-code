@@ -605,7 +605,11 @@ impl App {
             self.volver_a_su_lugar(false, tx);
             self.anotar(tx);
         }
-        if !self.volver_a_la_terminal(tx) {
+        if self.volver_a_la_terminal(tx) {
+        } else if self.con_dedo() {
+            // Si se había quedado en el mensaje, en el celular se levanta el teclado.
+            tx.blur();
+        } else {
             self.enfocar(tx);
         }
         tx.request_poll();
@@ -620,7 +624,7 @@ impl App {
         match libre {
             Some(true) => tx.focus_when_shown(RESPONDER, false),
             Some(false) => {}
-            None if self.angosta() => {}
+            None if self.con_dedo() => {}
             None => tx.focus_when_shown(ESCRIBIR, false),
         }
     }
@@ -924,7 +928,11 @@ fn mover_foco(s: &mut App, enfocado: Option<&str>, tx: &mut Tx) {
     let avanzo = antes
         .zip(s.ped.enfocada.as_ref())
         .is_some_and(|(a, b)| a.0 == b.0);
-    let suyo = avanzo || enfocado.is_none_or(|f| f == ESCRIBIR || f == RESPONDER);
+    // Con el dedo, solo si ya se estaba escribiendo: si no, el teclado sale solo.
+    let suyo = match enfocado {
+        Some(f) => avanzo || f == ESCRIBIR || f == RESPONDER,
+        None => !s.con_dedo(),
+    };
     if otra && suyo || hay && enfocado == Some(ESCRIBIR) || !hay && enfocado == Some(RESPONDER) {
         s.enfocar(tx);
     }

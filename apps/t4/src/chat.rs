@@ -278,7 +278,10 @@ impl TimelineHost for App {
         let item = hijo.and_then(|hijo| {
             let p = self.de_sesion(padre)?.proyeccion.as_ref()?;
             let mut items = p.turn_items.iter().rev();
-            items.find(|i| i["type"] == "subagent" && i["childThreadId"] == hijo)
+            items.find(|i| {
+                let suyo = i["childThreadId"] == hijo || i["remoteChild"]["threadId"] == hijo;
+                i["type"] == "subagent" && suyo
+            })
         });
         let Some(item) = item else { return va };
         va.state = match item["status"].as_str().unwrap_or_default() {
@@ -295,7 +298,22 @@ impl TimelineHost for App {
         va.ms = hora("startedAt")
             .zip(fin)
             .map(|(desde, hasta)| (hasta - desde).max(0));
+        // Lo que va haciendo, o lo que contestó (`SubagentTimelineLink`).
+        let dice = |c: &str| item[c].as_str().filter(|t| !t.trim().is_empty());
+        let texto = match va.state {
+            Va::Running => dice("progress").or(dice("result")),
+            _ => dice("result").or(dice("progress")),
+        };
+        va.result = texto.map(|t| session_view::tools::flat(&t[..t.floor_char_boundary(500)]));
         va
+    }
+    fn agent_icon(&self, p: &Pal, agente: &str) -> Option<(&'static rune::Icon, rune::Color)> {
+        let driver = match agente {
+            "Claude" => "claudeAgent",
+            otro => otro,
+        };
+        let color = crate::compositor_ver::marca(driver, crate::tema::tema(p.dark));
+        Some((i::proveedor(driver)?, color))
     }
     fn subagent_waiting(&self, hijo: &str) -> bool {
         self.ped.espera(hijo)
@@ -528,7 +546,10 @@ fn otro_en_el_proyecto(s: &App, proyecto: &str, t: &Tema) -> El {
         .center_y()
         .shrink()
         .min_w(0.0)
-        .child(insignia(proyecto, 14.0, t));
+        .child(match s.proyecto_a_la_vista() {
+            Some((e, id)) => s.icono_de(e, id, proyecto, 14.0, t),
+            None => insignia(proyecto, 14.0, t),
+        });
     let entorno = s.activo.as_ref().map(|k| &k.environment);
     if entorno.is_some_and(|e| s.comp.solo_mira(e)) {
         return l.child(nombre.truncate());
@@ -787,18 +808,26 @@ pub fn ver(s: &App, luces: f32) -> El {
             &a.key.thread,
             Some(h.transcript()),
         )),
-        (None, _) if a.error.is_some() || cortado.is_some() => {
-            let detalle = match (&a.error, cortado) {
-                (Some(e), _) => e.clone(),
-                (None, Some(Some(por))) => por.to_owned(),
-                _ => "The server is not reachable and there is no saved copy of this thread."
-                    .to_owned(),
-            };
+        (None, _) if a.error.is_some() || matches!(cortado, Some(Some(_))) => {
+            let detalle = a.error.as_deref().or(cortado.flatten());
             cartel(
                 "error-hilo",
                 &i::ALERTA,
                 "Could not open this thread",
-                &detalle,
+                detalle.unwrap_or_default(),
+                Some(reintentar(t)),
+                t,
+            )
+        }
+        // Recién se da por perdido cuando un intento falló: hasta ahí, está conectando.
+        (None, _) if cortado.is_some() && s.no_llega(&a.key.environment) => {
+            let donde = entorno.map_or("The server", |e| e.name.as_str());
+            cartel(
+                "error-hilo",
+                &i::SIN_CONEXION,
+                &format!("{donde} is not reachable"),
+                "Check that it is on and that this device can get to it, on the same network or \
+                 VPN. The thread opens by itself when it answers.",
                 Some(reintentar(t)),
                 t,
             )

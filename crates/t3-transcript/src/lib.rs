@@ -15,7 +15,7 @@ use std::sync::{Arc, Weak};
 use opencode_kit::model::{Message, Notice, NoticeKind, Part, Transcript};
 use serde_json::Value;
 use t3_state::{Projection, VisibleItem};
-use t3_wire::model::TurnItem;
+use t3_wire::model::{Kind, TurnItem};
 
 pub use mapear::{Adjunto, Archivo, sin_cita};
 use mapear::{Contexto, EnVivo, mapear, texto_vivo};
@@ -335,6 +335,12 @@ impl Hilo {
         self.t.bump_structural_rev();
         for (k, v) in nuevos.iter().enumerate().skip(i) {
             let item = TurnItem::parse(&v.item);
+            if let Kind::Subagent(s) = &item.kind
+                && let Some(r) = &s.remote_child
+            {
+                let (tarea, hilo) = (s.subagent_id.to_owned(), r.thread_id.to_owned());
+                self.cx.remotos.insert(tarea, hilo);
+            }
             let mut m = mapear(&item, &self.cx);
             if k > 0 && self.falta_descanso(&nuevos[k - 1].item, &v.item) {
                 let id = format!("{}#descanso", id_de(v));
@@ -380,11 +386,12 @@ impl Hilo {
         }
     }
 
-    /// Si el pedido `este` abre un turno y nada marcó el fin del anterior. Lo normal es que lo haga
-    /// el checkpoint, pero un turno puede no tenerlo, y session-view dibujaría los dos como uno.
+    /// Si `este`, un pedido o el aviso que despierta al agente, abre un turno y nada marcó el fin
+    /// del anterior. Lo normal es que lo haga el checkpoint, pero un turno puede no tenerlo, y
+    /// session-view dibujaría los dos como uno.
     fn falta_descanso(&self, previo: &Value, este: &Value) -> bool {
         let turno = |v: &Value| v["runId"].as_str().map(str::to_owned);
-        este["type"] == "user_message"
+        matches!(este["type"].as_str(), Some("user_message" | "notification"))
             && turno(previo).zip(turno(este)).is_some_and(|(a, b)| a != b)
             && !matches!(self.t.messages.last(), Some(Message::Notice(n)) if n.kind == NoticeKind::Idle)
     }
@@ -427,11 +434,20 @@ impl Hilo {
         if archivos.is_empty() {
             return;
         }
-        let turno = self.t.messages[..desde]
+        let antes = &self.t.messages[..desde];
+        let pedido = |m: &&Message| matches!(m, Message::User { .. });
+        let turno = antes
             .iter()
             .rev()
             .take_while(|m| !matches!(m, Message::Notice(n) if n.kind == NoticeKind::Idle));
-        if let Some(p) = turno.filter(|m| matches!(m, Message::User { .. })).last() {
+        // Un turno que despertó un subagente no tiene pedido propio: van con el de antes, si ese
+        // no tenía los suyos.
+        let despertado = || {
+            let p = antes.iter().rev().find(pedido)?;
+            let suyo = self.checkpoints.get(p.id());
+            (!self.archivos.contains_key(p.id()) || suyo == checkpoint.as_ref()).then_some(p)
+        };
+        if let Some(p) = turno.filter(pedido).last().or_else(despertado) {
             if let Some(c) = checkpoint {
                 self.checkpoints.insert(p.id().to_owned(), c);
             }

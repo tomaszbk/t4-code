@@ -9,7 +9,7 @@ use rune::{
 use t3_actions::Workspace;
 
 use crate::app::App;
-use crate::barra::{boton, insignia};
+use crate::barra::boton;
 use crate::barra_acciones_ver::velo;
 use crate::compositor::Menu;
 use crate::compositor_ver::{self, boton_permisos, capa, flotante};
@@ -53,7 +53,7 @@ fn renglon(s: &App, n: usize, r: &Renglon, p: &Paleta, t: &Tema) -> El {
             partes.push(corta(s, entorno, campo(fila, "workspaceRoot")));
             marca = s.con_borrador(entorno, id).then_some("Draft");
             (
-                insignia(titulo, 16.0, t),
+                s.icono_de(entorno, id, titulo, 16.0, t),
                 titulo.to_owned(),
                 Some(partes.join(" · ")),
             )

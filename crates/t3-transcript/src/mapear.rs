@@ -58,6 +58,9 @@ pub fn sin_cita(texto: &str) -> (Option<&str>, &str) {
 pub struct Contexto {
     /// El modelo de cada turno, para el pie de la respuesta.
     pub modelos: HashMap<String, Arc<ModelRef>>,
+    /// El hilo de cada subagente que corre en otra computadora: el aviso de que terminó solo dice
+    /// su tarea.
+    pub remotos: HashMap<String, String>,
 }
 
 /// Los archivos que cambió un turno.
@@ -493,6 +496,11 @@ pub fn mapear(item: &TurnItem, cx: &Contexto) -> Mapeado {
 
         Kind::Subagent(s) => {
             let titulo = b.title.unwrap_or_else(|| primera_linea(s.prompt));
+            // De uno en otra computadora, `driver` solo dice eso.
+            let quien = match s.driver {
+                "remote" => s.provider_instance_id,
+                driver => driver,
+            };
             let hijo = s
                 .child_thread_id
                 .or(s.remote_child.as_ref().map(|r| r.thread_id));
@@ -503,13 +511,15 @@ pub fn mapear(item: &TurnItem, cx: &Contexto) -> Mapeado {
             };
             out.mensajes.push(m.herramienta(
                 "subagent",
-                json!({"description": titulo, "agent": agente(s.driver), "prompt": s.prompt}),
+                json!({"description": titulo, "agent": agente(quien), "prompt": s.prompt}),
                 json!({"sessionID": hijo, "status": b.status.as_str()}),
                 s.result.or(s.progress).map(Into::into),
                 error,
             ));
         }
 
+        // El subagente que lanzó ya tiene su fila.
+        Kind::DynamicTool(d) if b.status == Status::Completed && lanza_agente(d) => {}
         Kind::DynamicTool(d) => out.mensajes.push(m.dinamica(d)),
 
         Kind::Notification(n) => {
@@ -531,10 +541,15 @@ pub fn mapear(item: &TurnItem, cx: &Contexto) -> Mapeado {
                     data: Some(n.summary.into()),
                     required: outcome == Fin::Error,
                     shell: None,
-                    child: s.child_thread_id.map(Into::into),
+                    child: s.child_thread_id.map(Into::into).or_else(|| {
+                        let tarea = s.task_ids.first()?;
+                        cx.remotos.get(*tarea).cloned()
+                    }),
                 }),
                 _ => NoticeKind::Text(n.summary.into()),
             };
+            // El turno que despierta cuenta su tiempo desde acá.
+            set_user_created(m.id, m.inicio());
             out.mensajes.push(m.aviso("", kind));
         }
 
@@ -935,6 +950,11 @@ impl Mapeo<'_> {
         });
         self.herramienta(&nombre, entrada, json!({}), salida, error.as_deref())
     }
+}
+
+fn lanza_agente(d: &t3::DynamicTool) -> bool {
+    let nombre = d.tool_name.unwrap_or_default();
+    nombre.contains("t3-code") && nombre.ends_with("delegate_task")
 }
 
 /// La salida libre de una herramienta como texto: tal cual, los bloques de texto, o el JSON.

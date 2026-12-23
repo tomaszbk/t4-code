@@ -1,0 +1,1416 @@
+diff --git a/packages/desktop/crates/session-view/src/activity/event_row.rs b/packages/desktop/crates/session-view/src/activity/event_row.rs
+index 31edfa6..7d0b039 100644
+--- a/packages/desktop/crates/session-view/src/activity/event_row.rs
++++ b/packages/desktop/crates/session-view/src/activity/event_row.rs
+@@ -527,7 +527,7 @@ fn subagent_tile<S: TimelineHost>(
+     let name = events::agent_name(e.agent.as_deref()).unwrap_or_default();
+     let title = e.title.clone().unwrap_or_default();
+     let resolved = s.resolve_subagent(session, e.subagent_target()).map(str::to_owned);
+-    let (stage, raw_time, run_err) = if let Some((call_id, tool_status)) = call {
++    let (stage, raw_time, run_err, detail) = if let Some((call_id, tool_status)) = call {
+         let run = s.subagent_run(session, call_id, resolved.as_deref(), tool_status);
+         let child_waiting = resolved.as_deref().is_some_and(|c| s.subagent_waiting(c));
+         let (waiting, failed, running) = subagent_call_flags(e, run.state, child_waiting);
+@@ -548,7 +548,7 @@ fn subagent_tile<S: TimelineHost>(
+             _ => SubagentStage::Started,
+         };
+         let err = run.error.filter(|_| failed).and_then(|err| events::clean_error(Some(&err)));
+-        (stage, run.ms.filter(|&ms| ms >= 0).map(|ms| (ms, running || waiting)), err)
++        (stage, run.ms.filter(|&ms| ms >= 0).map(|ms| (ms, running || waiting)), err, run.result)
+     } else {
+         let stage = if e.failed { SubagentStage::Failed }
+             else if e.verb == Verb::Stopped { SubagentStage::Stopped }
+@@ -560,21 +560,25 @@ fn subagent_tile<S: TimelineHost>(
+             .and_then(|run| run.ms)
+             .filter(|&ms| ms > 0)
+             .map(|ms| (ms, false));
+-        (stage, time, None)
++        (stage, time, None, None)
+     };
+     let opts = TileOpts::from_knobs(s.knobs(), stagger, s.reduced_motion() || s.software_decorative_reduced());
+     let pres = tiles::present_subagent(p, stage, opts.status, events::subagent_status(e));
+     let shown_title = crate::tools::plain::one_line(&title);
+-    let (title_el, rhs_agent) = if !shown_title.is_empty() {
+-        (subagent_title_el(shown_title, p.text), (!name.is_empty()).then_some(name.as_str()))
++    // T4: the icon says whose it is; what it is on, or what it answered, follows its title.
++    let title_el = if !shown_title.is_empty() {
++        subagent_title_el(shown_title.clone(), p.text)
+     } else {
+         let fallback = if !name.is_empty() { name.clone() } else { opencode_i18n::t!("ui.tool.agent.default").to_owned() };
+-        (text(fallback).key("title").font(UI).color(p.muted).truncate_fade().shrink().min_w(0.0), None)
++        text(fallback).key("title").font(UI).color(p.muted).truncate_fade().shrink().min_w(0.0)
+     };
++    let detail = detail.filter(|d| !d.is_empty() && *d != shown_title);
++    let detail = detail.map(|d| text(d).key("detail").dir(rune::Direction::Auto).font(UI).color(p.muted).truncate_fade().shrink_by(1000.0).min_w(0.0).ml(2.0));
+     let left = row().key("left").gap(6.0).center_y().shrink().min_w(0.0)
+         .children(pres.inline_verb.map(|v| text(v).key("verb").font(UI).color(p.muted)))
+         .child(title_el)
+-        .children(crate::tools::codemode::repeat_badge(p, e.count));
++        .children(crate::tools::codemode::repeat_badge(p, e.count))
++        .children(detail);
+     let odo_key = match (call, raw_time) {
+         (Some((id, _)), Some(_)) if opts.timer == SubagentTimer::Rolling && !opts.reduced_motion => {
+             Some(format!("tile-time-{session}-{id}"))
+@@ -582,12 +586,16 @@ fn subagent_tile<S: TimelineHost>(
+         _ => None,
+     };
+     let time = raw_time.map(|(ms, running)| TimeSpec { key: odo_key.as_deref(), ms, running, mode: opts.timer, reduced_motion: opts.reduced_motion });
+-    let right = tiles::right_meta(p, pres.right_word, rhs_agent, time);
++    let status = tiles::marks::state(p, pres.tile_state, opts.reduced_motion);
++    let right = tiles::right_meta(p, pres.right_word, None, time)
++        .map(|r| r.children(status));
+     let glyph = resolved.as_deref()
+         .and_then(|child| s.subagent_model_ref(child))
+         .and_then(|m| crate::pickers::mark::icon_for(&m.provider, None, Some(&m.id)))
+-        .unwrap_or_else(|| tiles::glyph_of(TileKind::Subagent));
+-    let slot_el = tiles::slot_with_glyph(p, opts, TileKind::Subagent, pres.tile_state, glyph);
++        .map(|glyph| (glyph, p.icon))
++        .or_else(|| s.agent_icon(p, e.agent.as_deref()?))
++        .unwrap_or((&tiles::marks::BOT, p.icon_muted));
++    let slot_el = tiles::marks::mark(glyph.0, glyph.1, tiles::TILE_GAP);
+     let err = e.error.clone().or(run_err);
+     let said = subagent_said(pres.a11y_word, &name, &title, err.as_deref());
+     let mut line = match resolved.filter(|_| s.can_open_subagent()) {
+diff --git a/packages/desktop/crates/session-view/src/activity/tiles/marks.rs b/packages/desktop/crates/session-view/src/activity/tiles/marks.rs
+new file mode 100644
+index 0000000..44ce4e7
+--- /dev/null
++++ b/packages/desktop/crates/session-view/src/activity/tiles/marks.rs
+@@ -0,0 +1,73 @@
++//! T4: the compact rows of a run, as T3 Code lists them (`WorkLog.tsx`,
++//! `TimelineToolActivityIcon.tsx`, MIT): a 16 pt icon with no box, and the words 28 pt in.
++
++use rune::{Color, El, Icon, LoopSpec, Transition, el, icon, row};
++
++use super::icons::{RUN_ARC, RUN_RING};
++use super::{ROW_H, TileState};
++use crate::palette::Pal;
++
++/// Where a row's words start.
++pub(crate) const WORDS_X: f32 = 28.0;
++
++macro_rules! lucide {
++    ($($name:ident $id:literal $body:literal)*) => {$(
++        pub(crate) static $name: Icon = Icon {
++            name: $id,
++            view: 24.0,
++            body: concat!(
++                r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">"#,
++                $body,
++                "</g>",
++            ),
++        };
++    )*};
++}
++
++// Lucide (ISC).
++lucide! {
++    TERMINAL "mark-terminal" r#"<path d="M12 19h8"/><path d="m4 17 6-6-6-6"/>"#
++    BRAIN "mark-brain" r#"<path d="M12 18V5"/><path d="M15 13a4.17 4.17 0 0 1-3-4 4.17 4.17 0 0 1-3 4"/><path d="M17.598 6.5A3 3 0 1 0 12 5a3 3 0 1 0-5.598 1.5"/><path d="M17.997 5.125a4 4 0 0 1 2.526 5.77"/><path d="M18 18a4 4 0 0 0 2-7.464"/><path d="M19.967 17.483A4 4 0 1 1 12 18a4 4 0 1 1-7.967-.517"/><path d="M6 18a4 4 0 0 1-2-7.464"/><path d="M6.003 5.125a4 4 0 0 0-2.526 5.77"/>"#
++    BOT "mark-bot" r#"<path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/>"#
++    PEN "mark-square-pen" r#"<path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z"/>"#
++    EYE "mark-eye" r#"<path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/>"#
++    SEARCH "mark-search" r#"<path d="m21 21-4.34-4.34"/><circle cx="11" cy="11" r="8"/>"#
++    GLOBE "mark-globe" r#"<circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/>"#
++    WRENCH "mark-wrench" r#"<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.106-3.105c.32-.322.863-.22.983.218a6 6 0 0 1-8.259 7.057l-7.91 7.91a1 1 0 0 1-2.999-3l7.91-7.91a6 6 0 0 1 7.057-8.259c.438.12.54.662.219.984z"/>"#
++    INFO "mark-info" r#"<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>"#
++    CHECK "mark-check" r#"<path d="M20 6 9 17l-5-5"/>"#
++    CROSS "mark-x" r#"<path d="M18 6 6 18"/><path d="m6 6 12 12"/>"#
++    STOP "mark-circle-stop" r#"<circle cx="12" cy="12" r="10"/><rect x="9" y="9" width="6" height="6" rx="1"/>"#
++}
++
++/// The column of a row's icon. `gap`: what the row itself leaves before its words.
++pub(crate) fn mark(glyph: &'static Icon, ink: Color, gap: f32) -> El {
++    row()
++        .key("mark")
++        .size(WORDS_X - gap, ROW_H)
++        .shrink_by(0.0)
++        .center_y()
++        .pl(2.0)
++        .transition(Transition::none())
++        .child(icon(glyph, 16.0).key("glyph").color(ink).a11y_hidden())
++}
++
++/// How a subagent is doing, after its time (`SubagentTimelineLink`).
++pub(crate) fn state(p: &Pal, state: TileState, reduced_motion: bool) -> Option<El> {
++    const SIDE: f32 = 14.0;
++    let still = |glyph, ink| Some(icon(glyph, SIDE).key("state").color(ink).shrink_by(0.0).a11y_hidden());
++    match state {
++        TileState::Done => still(&CHECK, p.success),
++        TileState::Failed => still(&CROSS, p.danger),
++        TileState::Stopped => still(&STOP, p.muted),
++        TileState::Running => {
++            let mut arc = icon(&RUN_ARC, 12.0).key("arc").absolute(0.0, 0.0).color(p.muted);
++            if !reduced_motion {
++                arc = arc.looping(LoopSpec::rotation(0.9).fps(30.0));
++            }
++            let ring = icon(&RUN_RING, 12.0).key("ring").absolute(0.0, 0.0).color(p.muted).opacity(0.28);
++            Some(el().key("state").size(12.0, 12.0).mx(1.0).shrink_by(0.0).child(ring).child(arc).a11y_hidden())
++        }
++        _ => None,
++    }
++}
+diff --git a/packages/desktop/crates/session-view/src/activity/tiles/mod.rs b/packages/desktop/crates/session-view/src/activity/tiles/mod.rs
+index 1462acc..9d1e623 100644
+--- a/packages/desktop/crates/session-view/src/activity/tiles/mod.rs
++++ b/packages/desktop/crates/session-view/src/activity/tiles/mod.rs
+@@ -6,6 +6,7 @@
+ //! monochrome; only Failed (`p.danger`) and Needs you (`p.warning`) take semantic colour.
+ 
+ mod icons;
++pub(crate) mod marks;
+ mod meta;
+ mod motion;
+ 
+diff --git a/packages/desktop/crates/session-view/src/disclosure.rs b/packages/desktop/crates/session-view/src/disclosure.rs
+index 0a87c8b..6992066 100644
+--- a/packages/desktop/crates/session-view/src/disclosure.rs
++++ b/packages/desktop/crates/session-view/src/disclosure.rs
+@@ -703,6 +703,13 @@ pub fn press_fold<S: TimelineHost>(s: &mut S, tx: &mut Tx, key: &str, row: &str,
+     }
+ }
+ 
++/// T4: flips `key`, whose rows come and go at once instead of folding in a row of their own.
++pub(crate) fn press_rows<S: TimelineHost>(s: &mut S, tx: &mut Tx, key: &str) {
++    tx.instant();
++    let opening = toggle_expanded(s, key);
++    anchor(s, tx, opening, key, &format!("{key}/trigger"));
++}
++
+ /// Opens or shuts tool group `key` (`turns::group`) on the fold spring (p277).
+ pub fn toggle_group<S: TimelineHost>(key: String) -> impl Fn(&mut S, &mut Tx) + 'static {
+     toggle_group_with(key, 0.0)
+diff --git a/packages/desktop/crates/session-view/src/lib.rs b/packages/desktop/crates/session-view/src/lib.rs
+index 2eef404..0695361 100644
+--- a/packages/desktop/crates/session-view/src/lib.rs
++++ b/packages/desktop/crates/session-view/src/lib.rs
+@@ -478,6 +478,10 @@ pub trait TimelineHost: Sized + 'static {
+     fn resolve_subagent<'a>(&'a self, _parent: &str, target: activity::events::SubagentTarget<'a>) -> Option<&'a str> {
+         target.confirmed()
+     }
++    /// T4: the mark and its colour of a subagent named `agent`.
++    fn agent_icon(&self, _p: &palette::Pal, _agent: &str) -> Option<(&'static rune::Icon, rune::Color)> {
++        None
++    }
+     /// The resolved child's model, used for its timeline tile even after the run finishes.
+     fn subagent_model_ref(&self, _child: &str) -> Option<&ModelRef> {
+         None
+diff --git a/packages/desktop/crates/session-view/src/style/outline.rs b/packages/desktop/crates/session-view/src/style/outline.rs
+index 5604246..0e03fd8 100644
+--- a/packages/desktop/crates/session-view/src/style/outline.rs
++++ b/packages/desktop/crates/session-view/src/style/outline.rs
+@@ -12,6 +12,7 @@ use super::{
+     reasoning::{THOUGHT, thought_font, thought_height_hint_streaming},
+     thought_height_hint,
+ };
++use crate::activity::tiles::marks;
+ use crate::focus::FocusExt;
+ use crate::palette::Pal;
+ 
+@@ -154,6 +155,7 @@ pub(super) fn reasoning_heading_drum(
+ 
+ #[inline(never)]
+ pub(super) fn reasoning_trigger_base(
++    p: &Pal,
+     label: String,
+     streaming: bool,
+     quiet: bool,
+@@ -177,13 +179,22 @@ pub(super) fn reasoning_trigger_base(
+             .animated_changes()
+             .motion(opencode_ui::roll::SLIDE);
+     }
+-    trigger = trigger.child(title.key("thought")).children(heading_el);
++    trigger = trigger
++        .child(marks::mark(&marks::BRAIN, p.icon_muted, 0.0))
++        .child(title.key("thought"))
++        .children(heading_el);
+     if let Some(tip) = tooltip {
+         trigger = trigger.help(tip).help_above().help_anchor("thought");
+     }
+     trigger
+ }
+ 
++/// T4: the start of a thought, in one line and without its Markdown.
++pub(super) fn thought_line(parts: &[ThoughtPart<'_>]) -> Option<String> {
++    let body = parts.iter().find(|part| !part.body.is_blank())?.body;
++    Some(crate::tools::plain::flat(&body.prefix(600))).filter(|line| !line.is_empty())
++}
++
+ #[inline(never)]
+ pub(super) fn reasoning_trigger_details_chrome(p: &Pal, trigger: El, open: bool) -> El {
+     let a = el()
+diff --git a/packages/desktop/crates/session-view/src/style/reasoning.rs b/packages/desktop/crates/session-view/src/style/reasoning.rs
+index b128431..21eef6b 100644
+--- a/packages/desktop/crates/session-view/src/style/reasoning.rs
++++ b/packages/desktop/crates/session-view/src/style/reasoning.rs
+@@ -226,10 +226,18 @@ pub(crate) fn reasoning_in_row<S: TimelineHost>(
+             }
+         })
+         .build();
+-    let heading_el = meta.heading_drum.map(|(secondary, sec_label)| {
++    // T4: what it thought names a settled row, as in T3, and "Thought" one that is open.
++    let said = (!streaming && !open).then(|| outline::thought_line(parts)).flatten();
++    let title = match &said {
++        Some(line) => text(line.clone()).dir(rune::Direction::Auto).font(UI).color(p.muted).truncate_fade().shrink().min_w(0.0),
++        None => title,
++    };
++    let heading_drum = meta.heading_drum.filter(|_| said.is_none());
++    let heading_el = heading_drum.map(|(secondary, sec_label)| {
+         outline::reasoning_heading_drum(p, key, secondary, sec_label, meta.has_details, quiet)
+     });
+     let trigger = outline::reasoning_trigger_base(
++        p,
+         meta.label,
+         streaming,
+         quiet,
+diff --git a/packages/desktop/crates/session-view/src/timeline/chrome.rs b/packages/desktop/crates/session-view/src/timeline/chrome.rs
+index 24b1281..4bea5fd 100644
+--- a/packages/desktop/crates/session-view/src/timeline/chrome.rs
++++ b/packages/desktop/crates/session-view/src/timeline/chrome.rs
+@@ -267,7 +267,8 @@ pub(super) fn row_message_in(rows: &Projection, t: &Transcript, key: &str) -> Op
+         | RowContent::PendingNotice(..)
+         | RowContent::CompactionQueued(_)
+         | RowContent::TurnDivider(_)
+-        | RowContent::ForkOrigin(_) => None,
++        | RowContent::ForkOrigin(_)
++        | RowContent::Worked { .. } => None,
+     }
+ }
+ 
+diff --git a/packages/desktop/crates/session-view/src/timeline/chunks.rs b/packages/desktop/crates/session-view/src/timeline/chunks.rs
+index c63485d..fca8c9d 100644
+--- a/packages/desktop/crates/session-view/src/timeline/chunks.rs
++++ b/packages/desktop/crates/session-view/src/timeline/chunks.rs
+@@ -403,7 +403,6 @@ pub(super) fn phase_rows(
+                     after_changes,
+                     group: Rc::new(GroupLocs::new(std::mem::take(at))),
+                     fold: group_fold(key, steps),
+-                    worked: None,
+                 },
+                 Block::Events { at, .. } => TurnRowKind::Events {
+                     group: take_locs(at),
+diff --git a/packages/desktop/crates/session-view/src/timeline/projection.rs b/packages/desktop/crates/session-view/src/timeline/projection.rs
+index ac3a18d..e7fd165 100644
+--- a/packages/desktop/crates/session-view/src/timeline/projection.rs
++++ b/packages/desktop/crates/session-view/src/timeline/projection.rs
+@@ -102,6 +102,8 @@ pub(super) struct Global {
+     /// Bit-packed `Detail` (21 bits: 7 × 3) + 6 boolean projection flags (`turn_diffs`,
+     /// `full_codemode`, `flatten_code_mode`, `timeline_tiles`, `fold_user`, `sources`).
+     detail_flags: u32,
++    /// T4: the finished runs whose work the reader opened (`turns::worked`).
++    worked: u64,
+ }
+ 
+ /// What only the newest span reads: whether the turn runs or was stopped, its tail, and what
+@@ -128,7 +130,7 @@ impl Tail {
+ 
+ #[cfg(target_pointer_width = "64")]
+ const _: () = {
+-    assert!(std::mem::size_of::<Global>() <= 40);
++    assert!(std::mem::size_of::<Global>() <= 48);
+     assert!(std::mem::size_of::<Tail>() <= 40);
+ };
+ 
+@@ -226,6 +228,7 @@ pub fn rows<S: TimelineHost>(s: &S, t: &Transcript) -> Rc<Projection> {
+         revert: inp.revert.map(str::to_owned),
+         scale: crate::scroller::device_scale().to_bits(),
+         detail_flags: pack_detail_flags(inp.detail, &inp, fold_user, sources),
++        worked: crate::turns::worked::opened(s.expanded()),
+     };
+     let tail = tail_of(s, t, &inp);
+     // Only a reader at the end can start with the newest rows: one scrolled up needs the row it
+diff --git a/packages/desktop/crates/session-view/src/timeline/projection/assemble.rs b/packages/desktop/crates/session-view/src/timeline/projection/assemble.rs
+index fa86762..f3a9667 100644
+--- a/packages/desktop/crates/session-view/src/timeline/projection/assemble.rs
++++ b/packages/desktop/crates/session-view/src/timeline/projection/assemble.rs
+@@ -168,6 +168,7 @@ pub(in crate::timeline) fn shifted(r: &RowSpec, by: usize) -> RowSpec {
+         | CompactionQueued(_)
+         | TurnDivider(_)
+         | ForkOrigin(_)
++        | Worked { .. }
+         | UserImages { .. } => {}
+     }
+     r
+@@ -268,6 +269,7 @@ fn is_active_tail_row(r: &RowSpec, t: &Transcript) -> bool {
+         | RowContent::Notice { .. }
+         | RowContent::TurnDivider(_)
+         | RowContent::ForkOrigin(_)
++        | RowContent::Worked { .. }
+         | RowContent::TurnFooter { .. }
+         | RowContent::UserImages { .. }
+         | RowContent::TurnDiff { .. } => false,
+diff --git a/packages/desktop/crates/session-view/src/timeline/rhythm.rs b/packages/desktop/crates/session-view/src/timeline/rhythm.rs
+index 9098c74..06af681 100644
+--- a/packages/desktop/crates/session-view/src/timeline/rhythm.rs
++++ b/packages/desktop/crates/session-view/src/timeline/rhythm.rs
+@@ -175,8 +175,13 @@ const fn edges(who: Who, item: Item, inset: f32) -> Edges {
+ const TILE_EDGES: Edges = edges(Who::Agent, Item::Line, crate::activity::tiles::TILE_INSET)
+     .with_flag(FLAG_ASSISTANT_PART | FLAG_TILE);
+ 
+-/// Edge-to-edge gap between two stacked `22 pt` icon tiles (`20 pt` text-to-text, `36 pt` pitch).
+-const TILE_STACK: f32 = 14.0;
++/// Edge-to-edge gap between two stacked `22 pt` icon tiles.
++/// T4: [`ACTIVITY`] from text to text, `14 pt` here before.
++const TILE_STACK: f32 = 6.0;
++/// T4: between two lines of a run's activity, a 28 pt pitch, as T3 lists them (`WorkLog.tsx`).
++const ACTIVITY: f32 = 2.0 * LINE_INSET;
++/// T4: from the line that closes "Worked for" to the box of the first row under it.
++const UNDER_WORKED: f32 = 6.0;
+ 
+ fn script_tag(id: &str) -> u32 {
+     use std::hash::{Hash, Hasher};
+@@ -290,7 +295,6 @@ pub fn block_edges(b: &Block, tiles: bool) -> Edges {
+         }
+         // A subagent's rows, its reports too, continue the reply (`spacing.ts`'s `reportsBack`
+         // counts only events rows).
+-        Block::Subagent { .. } if tiles => TILE_EDGES,
+         Block::Subagent { .. } | Block::Group { .. } | Block::Thought { .. } => part,
+         Block::Calls { kind, steps, .. } => {
+             let top = if *kind == turns::Calls::Files && turns::file_run_head_is_card(steps) { 0.0 } else { LINE_INSET };
+@@ -360,6 +364,7 @@ fn edges_of(t: &Transcript, tiles: bool, row: &RowContent) -> Option<Edges> {
+             _ => prose(""),
+         },
+         RowContent::Turn { detail, .. } => detail.edges,
++        RowContent::Worked { .. } => part,
+         // A group's tool-result gallery keeps its own `S` (16 pt) top gap below the group and
+         // holds 8 pt bottom padding (`images::gallery`), spacing the row after it as an activity
+         // block (`M` 20 pt to prose/activity, `L` 32 pt to the next prompt).
+@@ -382,7 +387,14 @@ fn gap(above: Edges, below: Edges) -> f32 {
+             return TILE_STACK;
+         }
+         let before_own_changes = above.execute_tag() != 0 && above.execute_tag() == below.changes_script_tag();
+-        if above.assistant_part() && !before_own_changes { M } else { S }
++        let line = |inset: f32| inset > 0.0 && inset <= LINE_INSET;
++        if above.assistant_part() && below.assistant_part() && line(above.bottom) && line(below.top) {
++            ACTIVITY
++        } else if above.assistant_part() && !before_own_changes {
++            M
++        } else {
++            S
++        }
+     } else {
+         M
+     }
+@@ -395,7 +407,7 @@ pub(super) fn last_prompt_key(rows: &[RowSpec]) -> Option<&str> {
+ 
+ fn starts_reply(row: &RowContent) -> bool {
+     matches!(row, RowContent::TurnText { .. } | RowContent::Turn { .. } | RowContent::Error { .. }
+-        | RowContent::PendingNotice(..) | RowContent::Notice { .. })
++        | RowContent::PendingNotice(..) | RowContent::Notice { .. } | RowContent::Worked { .. })
+ }
+ 
+ fn prompt_lead(key: &str) -> RowSpec {
+@@ -553,12 +565,15 @@ pub(super) fn space_at(t: &Transcript, tiles: bool, out: &mut [RowSpec], at: std
+         }
+         if let (Some(prev), Some(h)) = (prev, here) {
+             let lead = if gap_slot.is_some() && prev.who() == Who::User { PROMPT_LEAD } else { 0.0 };
+-            let room = (gap(prev, h) - lead - prev.bottom - h.top).max(0.0);
++            let mut room = (gap(prev, h) - lead - prev.bottom - h.top).max(0.0);
++            if matches!(out[up].content, RowContent::Worked { .. }) && h.item() == Item::Line {
++                room = UNDER_WORKED;
++            }
+             match &mut out[i].content {
+                 // Consecutive joined prompts (`above == true`) keep `4 pt` on the lower bubble.
+                 RowContent::User { top, .. } | RowContent::Pending { top, .. } => if prev.who() != Who::User && room > 0.0 { *top = room },
+                 RowContent::UserImages { pt, .. } => if prev.who() != Who::User && room > 0.0 { *pt = room },
+-                RowContent::Notice { pt, .. } | RowContent::PendingNotice(_, _, pt) => *pt = room,
++                RowContent::Notice { pt, .. } | RowContent::PendingNotice(_, _, pt) | RowContent::Worked { pt, .. } => *pt = room,
+                 RowContent::Error { pt, .. } | RowContent::TurnText { pt, .. } | RowContent::Turn { pt, .. } => *pt = room,
+                 _ => {}
+             }
+@@ -578,7 +593,7 @@ pub(super) fn space_at(t: &Transcript, tiles: bool, out: &mut [RowSpec], at: std
+ pub(super) fn top_of(row: &mut RowContent) -> Option<&mut f32> {
+     match row {
+         RowContent::User { top, .. } | RowContent::Pending { top, .. } => Some(top),
+-        RowContent::Notice { pt, .. } | RowContent::PendingNotice(_, _, pt) => Some(pt),
++        RowContent::Notice { pt, .. } | RowContent::PendingNotice(_, _, pt) | RowContent::Worked { pt, .. } => Some(pt),
+         RowContent::Error { pt, .. } | RowContent::TurnText { pt, .. } | RowContent::Turn { pt, .. } => Some(pt),
+         RowContent::UserImages { pt, .. } => Some(pt),
+         RowContent::TurnDiff { detail, .. } => Some(&mut detail.pt),
+diff --git a/packages/desktop/crates/session-view/src/timeline/row_build.rs b/packages/desktop/crates/session-view/src/timeline/row_build.rs
+index d8b9efa..c344d33 100644
+--- a/packages/desktop/crates/session-view/src/timeline/row_build.rs
++++ b/packages/desktop/crates/session-view/src/timeline/row_build.rs
+@@ -320,6 +320,13 @@ impl RowSpec {
+                         self.wrap(s, interrupted_divider(s, p, *run))
+                     });
+                 }
++                RowContent::Worked { label, open, pt } => {
++                    let day = s.now_ms().div_euclid(86_400_000);
++                    let ver = (cx.base, &**label, *open, pt.to_bits(), day);
++                    return self.memo_row(p, shell, stamp_cache::TAG_WORKED, ver, || {
++                        self.wrap(s, crate::turns::worked::row(s, p, &self.key, label, *open).pt(*pt))
++                    });
++                }
+                 RowContent::ForkOrigin(run) => {
+                     let source = s.fork_source(&t.session);
+                     let ver = (cx.base, *run, s.can_open_session(), &source);
+@@ -391,6 +398,7 @@ impl RowSpec {
+             RowContent::PendingFooter => parts::pending_footer_row(s, p, parts::pending_tail(proj)),
+             RowContent::CompactionQueued(run) => crate::compaction::queued(s, p, *run),
+             RowContent::TurnDivider(run) => interrupted_divider(s, p, *run),
++            RowContent::Worked { label, open, pt } => crate::turns::worked::row(s, p, &self.key, label, *open).pt(*pt),
+             RowContent::ForkOrigin(run) => {
+                 let source = s.fork_source(&t.session);
+                 super::fork_origin::view(s, p, source.as_ref(), *run)
+diff --git a/packages/desktop/crates/session-view/src/timeline/row_build/turn.rs b/packages/desktop/crates/session-view/src/timeline/row_build/turn.rs
+index b49bfd2..4a9de84 100644
+--- a/packages/desktop/crates/session-view/src/timeline/row_build/turn.rs
++++ b/packages/desktop/crates/session-view/src/timeline/row_build/turn.rs
+@@ -54,7 +54,6 @@ impl RowSpec {
+                 after_changes,
+                 group,
+                 fold,
+-                worked,
+             } => {
+                 let after = flat_exec && *after_changes;
+                 let hooks = inner::GroupRowHooks {
+@@ -107,7 +106,6 @@ impl RowSpec {
+                             s,
+                             turns::planned_group(
+                                 s, p, &t.session, &self.key, plan, range, live, fade,
+-                                worked.as_ref().map(|w| w.as_str()),
+                             )
+                             .pt(pt),
+                         )
+@@ -126,7 +124,6 @@ impl RowSpec {
+                                 live,
+                                 fade,
+                                 extra_after,
+-                                worked.as_ref().map(|w| w.as_str()),
+                             )
+                             .pt(pt),
+                         )
+diff --git a/packages/desktop/crates/session-view/src/timeline/row_build/turn/inner.rs b/packages/desktop/crates/session-view/src/timeline/row_build/turn/inner.rs
+index fb57e08..f9ec64b 100644
+--- a/packages/desktop/crates/session-view/src/timeline/row_build/turn/inner.rs
++++ b/packages/desktop/crates/session-view/src/timeline/row_build/turn/inner.rs
+@@ -126,7 +126,7 @@ pub(super) fn memo_group_row(
+             slice_hash,
+             span_if_mounted: (open || shutting).then_some((start, range.end)),
+             empty_block: group.is_empty().then_some(block),
+-            digest: group.digest ^ spec.worked_digest(),
++            digest: group.digest,
+             hdr_stamp,
+             flags: [
+                 live,
+diff --git a/packages/desktop/crates/session-view/src/timeline/row_build/unmemo.rs b/packages/desktop/crates/session-view/src/timeline/row_build/unmemo.rs
+index aca11c2..d307b53 100644
+--- a/packages/desktop/crates/session-view/src/timeline/row_build/unmemo.rs
++++ b/packages/desktop/crates/session-view/src/timeline/row_build/unmemo.rs
+@@ -250,7 +250,7 @@ pub(super) fn build_turn_unmemoized<S: TimelineHost>(
+             build_planned: &|plan, range, live| {
+                 spec.wrap(
+                     s,
+-                    turns::planned_group(s, p, &t.session, &spec.key, plan, range, live, fade, spec.worked())
++                    turns::planned_group(s, p, &t.session, &spec.key, plan, range, live, fade)
+                         .pt(pt),
+                 )
+             },
+@@ -268,7 +268,6 @@ pub(super) fn build_turn_unmemoized<S: TimelineHost>(
+                         live,
+                         fade,
+                         extra_after,
+-                        spec.worked(),
+                     )
+                     .pt(pt),
+                 )
+diff --git a/packages/desktop/crates/session-view/src/timeline/sig.rs b/packages/desktop/crates/session-view/src/timeline/sig.rs
+index cb87efb..20cc33d 100644
+--- a/packages/desktop/crates/session-view/src/timeline/sig.rs
++++ b/packages/desktop/crates/session-view/src/timeline/sig.rs
+@@ -435,7 +435,7 @@ fn spec_sig_inner(
+                         *start,
+                         pt.to_bits(),
+                         *after_changes,
+-                        group.digest ^ r.worked_digest(),
++                        group.digest,
+                         &disc,
+                         [open, shutting],
+                         (open || shutting).then_some(ctx.springing),
+diff --git a/packages/desktop/crates/session-view/src/timeline/span.rs b/packages/desktop/crates/session-view/src/timeline/span.rs
+index 1ababd1..9dbdad8 100644
+--- a/packages/desktop/crates/session-view/src/timeline/span.rs
++++ b/packages/desktop/crates/session-view/src/timeline/span.rs
+@@ -748,6 +748,7 @@ pub(super) fn project<S: TimelineHost>(
+     last: bool,
+ ) -> SpanOut {
+     let changed_from = |since: u64| s.transcript_changed_from(&t.session, since);
++    let opened = |key: &str| s.expanded().contains(key);
+     let has_host_waiting = last
+         && inp.actions.is_some()
+         && inp.pending.is_empty()
+@@ -766,6 +767,7 @@ pub(super) fn project<S: TimelineHost>(
+             stopped: s.is_session_stopped(&t.session),
+             tiles: inp.timeline_tiles(),
+             changed_from: &changed_from,
++            opened: &opened,
+         },
+         sources_enabled: s.sources_enabled(),
+         has_host_waiting,
+diff --git a/packages/desktop/crates/session-view/src/timeline/spec.rs b/packages/desktop/crates/session-view/src/timeline/spec.rs
+index 081bdfa..78dfe74 100644
+--- a/packages/desktop/crates/session-view/src/timeline/spec.rs
++++ b/packages/desktop/crates/session-view/src/timeline/spec.rs
+@@ -91,6 +91,9 @@ pub enum RowContent {
+     CompactionQueued(Run),
+     /// Between a stopped step and the steps the run went on with: Interrupted.
+     TurnDivider(Run),
++    /// T4: what a finished run's work folds under, "Worked for 5.1s" (`turns::worked`). Its row
++    /// key opens it, and the rows it hides aren't projected while it is shut.
++    Worked { label: Box<str>, open: bool, pt: f32 },
+     /// Persistent clickable `"Forked from <title>"` breadcrumb at a forked session's divergence.
+     ForkOrigin(Run),
+     TurnText {
+@@ -192,8 +195,6 @@ pub enum TurnRowKind {
+         /// Disclosure key when different from [`RowSpec::key`] (thought-only or work-only group);
+         /// `None` when the disclosure key equals `RowSpec::key`.
+         fold: Option<Box<str>>,
+-        /// T4: what the finished turn's work reads, on its first group (`turns::worked`).
+-        worked: Option<std::rc::Rc<String>>,
+     },
+     Events {
+         group: std::rc::Rc<[turns::Loc]>,
+diff --git a/packages/desktop/crates/session-view/src/timeline/stamp_cache.rs b/packages/desktop/crates/session-view/src/timeline/stamp_cache.rs
+index a5f5e9a..6dd94af 100644
+--- a/packages/desktop/crates/session-view/src/timeline/stamp_cache.rs
++++ b/packages/desktop/crates/session-view/src/timeline/stamp_cache.rs
+@@ -66,6 +66,7 @@ pub(super) const TAG_TURN_DIVIDER: u8 = 14;
+ pub(super) const TAG_COMPACTION: u8 = 15;
+ pub(super) const TAG_NOTICE: u8 = 16;
+ pub(super) const TAG_FORK_ORIGIN: u8 = 17;
++pub(super) const TAG_WORKED: u8 = 18;
+ 
+ /// Snapshot of table and user-markdown thread-local knob settings captured once per `timeline()`
+ /// call and re-applied before deferred row builds so concurrent timelines cannot cross-contaminate.
+diff --git a/packages/desktop/crates/session-view/src/timeline/tls.rs b/packages/desktop/crates/session-view/src/timeline/tls.rs
+index a9f171a..e26530c 100644
+--- a/packages/desktop/crates/session-view/src/timeline/tls.rs
++++ b/packages/desktop/crates/session-view/src/timeline/tls.rs
+@@ -193,6 +193,7 @@ fn row_spec_heap_bytes(r: &RowSpec, seen_rc: &mut HashSet<usize>) -> usize {
+         | RowContent::CompactionQueued(_)
+         | RowContent::TurnDivider(_)
+         | RowContent::ForkOrigin(_)
++        | RowContent::Worked { .. }
+         | RowContent::TurnText { .. }
+         | RowContent::TurnFooter { .. } => 0,
+     };
+diff --git a/packages/desktop/crates/session-view/src/timeline/turn_cache.rs b/packages/desktop/crates/session-view/src/timeline/turn_cache.rs
+index f77717a..2ce076b 100644
+--- a/packages/desktop/crates/session-view/src/timeline/turn_cache.rs
++++ b/packages/desktop/crates/session-view/src/timeline/turn_cache.rs
+@@ -92,6 +92,8 @@ pub(super) struct TurnCacheHost<'a> {
+     pub(super) stopped: bool,
+     pub(super) tiles: bool,
+     pub(super) changed_from: &'a dyn Fn(u64) -> Option<usize>,
++    /// T4: whether the reader opened a finished run's work.
++    pub(super) opened: &'a dyn Fn(&str) -> bool,
+ }
+ 
+ /// Fast-forwards `span::project` past unchanged frozen prefix chunks starting at `start`.
+@@ -180,8 +182,10 @@ pub(super) fn rows(
+     let phase = turns::Phase::of(steps, live, stopped, end == visible.len());
+     let can_chunk = total_len >= CHUNK
+         && end - start == total_len
+-        // T4: a turn whose messages stay one by one never moves an earlier one.
+-        && (phase.itemized() || detail.placement(Category::Commentary) == Placement::Separate);
++        // T4: a turn whose messages stay one by one never moves an earlier one, unless a run of
++        // it already ended and folds.
++        && (detail.placement(Category::Commentary) == Placement::Separate
++            || phase.itemized() && !turns::worked::ended(steps));
+     let Some(version) = can_chunk.then_some(host.version).flatten() else {
+         let fallback;
+         let all = if prefix_end > start {
+@@ -203,8 +207,8 @@ pub(super) fn rows(
+             flatten,
+             tiles,
+         );
+-        if !phase.itemized() {
+-            turns::worked::mark(t, start..end, &mut out.pending[base..]);
++        if detail.placement(Category::Commentary) == Placement::Grouped {
++            turns::worked::fold(t, start, all, phase.itemized(), host.opened, &mut out.pending, base);
+         }
+         return;
+     };
+diff --git a/packages/desktop/crates/session-view/src/timeline/wrap.rs b/packages/desktop/crates/session-view/src/timeline/wrap.rs
+index 5ac58c0..61b80c3 100644
+--- a/packages/desktop/crates/session-view/src/timeline/wrap.rs
++++ b/packages/desktop/crates/session-view/src/timeline/wrap.rs
+@@ -89,6 +89,7 @@ fn wrap_row_shell(spec: &RowSpec, cx: &WrapContext<'_>, heading: Option<El>, el:
+                 | RowContent::CompactionQueued(_)
+                 | RowContent::TurnDivider(_)
+                 | RowContent::ForkOrigin(_)
++                | RowContent::Worked { .. }
+         ) || spec.folds()
+             || spec.key.starts_with("a-")
+             || spec.prompt_fold_in(cx.expanded).is_some()
+@@ -291,26 +292,6 @@ impl RowSpec {
+             )
+     }
+ 
+-    /// T4: [`Self::worked`] for a row's memo; `0` without one.
+-    pub(super) fn worked_digest(&self) -> u64 {
+-        use std::hash::{DefaultHasher, Hash, Hasher};
+-        self.worked().map_or(0, |w| {
+-            let mut h = DefaultHasher::new();
+-            w.hash(&mut h);
+-            h.finish()
+-        })
+-    }
+-
+-    pub(super) fn worked(&self) -> Option<&str> {
+-        match &self.content {
+-            RowContent::Turn { detail, .. } => match &detail.kind {
+-                super::TurnRowKind::Group { worked, .. } => worked.as_ref().map(|w| w.as_str()),
+-                _ => None,
+-            },
+-            _ => None,
+-        }
+-    }
+-
+     /// The disclosure key the fold a row holds open toggles: a thought row's own row (`th-`)
+     /// opens `r-{msg}-{index}`, a question row (`q-`) opens `question-{id}`, a call's row
+     /// (`p-`) opens its call (`tool:{id}`), a notice's event row (`n-`) opens `ev-{id}`, a
+diff --git a/packages/desktop/crates/session-view/src/tools/chrome.rs b/packages/desktop/crates/session-view/src/tools/chrome.rs
+index fd868df..518d896 100644
+--- a/packages/desktop/crates/session-view/src/tools/chrome.rs
++++ b/packages/desktop/crates/session-view/src/tools/chrome.rs
+@@ -1,5 +1,6 @@
+ //! Non-generic tool trigger layout, memo-hash assembly, and display-state helpers outlined from [`super`].
+ 
++use crate::activity::tiles::marks;
+ use std::collections::VecDeque;
+ use std::hash::{DefaultHasher, Hash};
+ 
+@@ -156,6 +157,17 @@ pub(super) struct TriggerButtonBuilt {
+     pub(super) decorated: bool,
+ }
+ 
++fn tool_mark(tool: &str) -> Option<&'static rune::Icon> {
++    Some(match tool {
++        "shell" | "bash" => return None,
++        "read" => &marks::EYE,
++        "list" | "glob" | "grep" => &marks::SEARCH,
++        "websearch" | "webfetch" => &marks::GLOBE,
++        "edit" | "multiedit" | "write" | "patch" | "apply_patch" => &marks::PEN,
++        _ => &marks::WRENCH,
++    })
++}
++
+ #[inline(never)]
+ pub(super) fn trigger_button_face(
+     p: &Pal,
+@@ -178,6 +190,8 @@ pub(super) fn trigger_button_face(
+         .shrink()
+         .min_w(0.0)
+         .child_exit(rune::Transition::none())
++        // T4: as in T3's work rows, an icon of what it did; a shell's row has its own.
++        .children(tool_mark(c.name).map(|glyph| marks::mark(glyph, p.icon_muted, gap)))
+         .child(title_el);
+     if t.console_command {
+         words = words.child(
+@@ -215,7 +229,7 @@ pub(super) fn trigger_button_face(
+                 .key("subtitle")
+                 .dir(dir)
+                 .font(font)
+-                .color(p.text)
++                .color(p.muted)
+                 .truncate_fade(),
+         )
+         .shrink()
+@@ -242,7 +256,7 @@ pub(super) fn trigger_button_face(
+                     .key(format!("arg-{k}"))
+                     .dir(rune::Direction::Auto)
+                     .font(UI.features("\"tnum\""))
+-                    .color(p.text)
++                    .color(p.muted)
+                     .truncate_fade(),
+             )
+             .shrink()
+diff --git a/packages/desktop/crates/session-view/src/tools/lists.rs b/packages/desktop/crates/session-view/src/tools/lists.rs
+index fffdcb4..10f1702 100644
+--- a/packages/desktop/crates/session-view/src/tools/lists.rs
++++ b/packages/desktop/crates/session-view/src/tools/lists.rs
+@@ -1,6 +1,7 @@
+ //! Read, List, Glob, Grep, Webfetch, Web Search, Skill, and any other tool: their triggers and,
+ //! where they have one, their results.
+ 
++use crate::activity::tiles::marks;
+ use rune::{El, Span, Tx, col, el, icon, row, text};
+ 
+ use super::{Call, Ctx, Display, Press, Trigger, body, busy, directory, disclosure, file_name, output, still, sub_key, trigger};
+@@ -85,16 +86,17 @@ fn format_read_group_list(p: &Pal, calls: &[Call]) -> (String, Vec<Span>, f32) {
+         }
+     }
+     let title_w = rune::text::measure(opencode_i18n::t!("ui.tool.read"), &[], UI, None).0;
+-    let needed_base = title_w + 8.0 + rune::text::measure(&list, &[], UI, None).0;
++    let needed_base = marks::WORDS_X + title_w + 8.0 + rune::text::measure(&list, &[], UI, None).0;
+     (list, args, needed_base)
+ }
+ 
+ #[inline(never)]
+ fn read_group_row_face(p: &Pal, first_id: &str, title: El, list: String, args: Vec<Span>, flags: [bool; 2]) -> El {
+     let [open, long] = flags;
+-    let words = text(list).key("subtitle").font(if open { UI.lh(20.0) } else { UI }).color(p.text).spans(args);
++    let words = text(list).key("subtitle").font(if open { UI.lh(20.0) } else { UI }).color(p.muted).spans(args);
+     let words = if open { words.wrap() } else { words.truncate_fade() };
+     let r = row().key(format!("tool-{first_id}")).min_h(28.0).gap(8.0).hover_group_focus().hover_motion(HOVER_FADE, HOVER_FADE)
++        .child(marks::mark(&marks::EYE, p.icon_muted, 8.0))
+         .child(row().h(if open { 20.0 } else { 28.0 }).center_y().child(title))
+         .child(row().shrink().min_w(0.0).center_y().child(readable(p, words).shrink().min_w(0.0)));
+     let r = if open { r.items_start().py(4.0) } else { r.center_y() };
+diff --git a/packages/desktop/crates/session-view/src/tools/mod.rs b/packages/desktop/crates/session-view/src/tools/mod.rs
+index 4abbc1c..39e0f3e 100644
+--- a/packages/desktop/crates/session-view/src/tools/mod.rs
++++ b/packages/desktop/crates/session-view/src/tools/mod.rs
+@@ -21,6 +21,7 @@ mod lists;
+ mod log;
+ pub mod media;
+ pub(crate) mod plain;
++pub use plain::flat;
+ #[cfg(not(target_arch = "wasm32"))]
+ pub(crate) mod save;
+ pub mod script;
+@@ -632,16 +633,10 @@ pub(super) fn action_line(line: El, button: El, actions: Vec<El>) -> El {
+ 
+ /// T4: a shell's row starts with this mark and not the word, as T3's work rows do.
+ pub(super) const SHELL_MARK: f32 = 22.0;
+-/// Lucide's `terminal` (ISC).
+-static SHELL: rune::Icon = rune::Icon {
+-    name: "t4-terminal",
+-    view: 24.0,
+-    body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19h8"/><path d="m4 17 6-6-6-6"/></g>"#,
+-};
+ 
+ fn title<S: TimelineHost>(s: &S, p: &Pal, t: &str, font: rune::TextStyle, d: Display) -> El {
+     if t == opencode_i18n::t!("ui.tool.shell") {
+-        let mark = rune::icon(&SHELL, 14.0).color(p.muted);
++        let mark = rune::icon(&crate::activity::tiles::marks::TERMINAL, 16.0).color(p.icon_muted);
+         return rune::row().key("title").w(SHELL_MARK).pl(2.0).center_y().shrink_by(0.0).child(mark);
+     }
+     if d.busy() {
+diff --git a/packages/desktop/crates/session-view/src/tools/plain.rs b/packages/desktop/crates/session-view/src/tools/plain.rs
+index b2ba8c9..bc4fd51 100644
+--- a/packages/desktop/crates/session-view/src/tools/plain.rs
++++ b/packages/desktop/crates/session-view/src/tools/plain.rs
+@@ -130,6 +130,39 @@ pub fn one_line(s: &str) -> String {
+ 
+ pub use opencode_kit::model::one_line_prefix;
+ 
++/// T4: the start of `md` as a label reads it, in one line and without its marks.
++pub fn flat(md: &str) -> String {
++    let mut out = String::with_capacity(md.len());
++    for line in md.lines() {
++        let line = line.trim_start_matches(['#', '>', ' ', '\t']);
++        let line = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")).unwrap_or(line);
++        let mut rest = line;
++        while let Some(at) = rest.find(['*', '`', '[', '!']) {
++            out.push_str(&rest[..at]);
++            rest = &rest[at..];
++            let link = rest.trim_start_matches('!').strip_prefix('[').and_then(|r| {
++                let (words, url) = r.split_once("](")?;
++                Some((words, url.split_once(')').map_or("", |(_, after)| after)))
++            });
++            let mark = &rest[..1];
++            rest = match link {
++                Some((words, after)) => {
++                    out.push_str(words);
++                    after
++                }
++                None if mark == "`" || rest.starts_with("**") => rest.trim_start_matches(['*', '`']),
++                None => {
++                    out.push_str(mark);
++                    &rest[1..]
++                }
++            };
++        }
++        out.push_str(rest);
++        out.push(' ');
++    }
++    one_line(&out)
++}
++
+ /// Like [`one_line`], reusing `s` without allocating when it is already a single normalized line.
+ pub fn one_line_owned(s: String) -> String {
+     rune::text::collapse_whitespace_owned(s)
+diff --git a/packages/desktop/crates/session-view/src/turns/blocks.rs b/packages/desktop/crates/session-view/src/turns/blocks.rs
+index 0de618d..881fe4d 100644
+--- a/packages/desktop/crates/session-view/src/turns/blocks.rs
++++ b/packages/desktop/crates/session-view/src/turns/blocks.rs
+@@ -388,7 +388,6 @@ pub fn block_row<S: TimelineHost>(
+             live,
+             fade,
+             &placement.after_changes,
+-            None,
+         )
+         .pt(pt),
+         Some(super::Block::Events { key, steps, .. }) => events(s, p, session, key, steps).pt(pt),
+diff --git a/packages/desktop/crates/session-view/src/turns/labels.rs b/packages/desktop/crates/session-view/src/turns/labels.rs
+index 83dfae3..bfb9e63 100644
+--- a/packages/desktop/crates/session-view/src/turns/labels.rs
++++ b/packages/desktop/crates/session-view/src/turns/labels.rs
+@@ -340,7 +340,7 @@ pub(super) fn activity_words<S: TimelineHost>(
+     // which started at `None` on every newly mounted row and forced `settle_layout_reads` to
+     // discard Pass 1 and run a full second view/commit/text pass on every tab switch and scroll.
+     let label = failed.then(|| crate::activity::script_notice::outcome_label(opencode_kit::model::Outcome::Error));
+-    let reserved = label.as_deref().map_or(0.0, |t| crate::activity::tag_width(t) + 6.0);
++    let reserved = label.as_deref().map_or(0.0, |t| crate::activity::tag_width(t) + 6.0) + crate::activity::tiles::marks::WORDS_X;
+     let fit = fit_track(s, session, a, reserved);
+     let words = build_activity_words(p, key, a, &fit, animate, seen_before);
+     match label {
+diff --git a/packages/desktop/crates/session-view/src/turns/mod.rs b/packages/desktop/crates/session-view/src/turns/mod.rs
+index 5d3587f..2dcffba 100644
+--- a/packages/desktop/crates/session-view/src/turns/mod.rs
++++ b/packages/desktop/crates/session-view/src/turns/mod.rs
+@@ -505,7 +505,8 @@ pub(crate) fn fold_turn<'a>(
+             }
+             Entry::Skip => continue,
+             Entry::Idle if phase.halted() && last.is_some_and(|i| mi > i) => continue,
+-            Entry::Idle => { ends_on_thought = false; tail_floor = mi as u32 + 1; continue; }
++            // T4: each run folds on its own, so no group reaches into the next.
++            Entry::Idle => { acc.flush(); ends_on_thought = false; tail_floor = mi as u32 + 1; continue; }
+             Entry::Step(a) => *a,
+         };
+         let halted = step_halted(a);
+@@ -657,7 +658,12 @@ fn text_placement_and_key(
+     let loc = Loc { entry: mi as u32, part: pi as u32, kind: LocKind::Direct };
+     let stem = if a_id.is_empty() { fallback_step_id(scope, loc) } else { a_id.to_owned() };
+     let placement = if commentary.binary_search(&(mi, pi)).is_ok() {
+-        detail.placement(Category::Commentary)
++        // T4: a finished run's messages keep their own rows, and fold with the rest of its work
++        // under "Worked for" (`worked::fold`).
++        match detail.placement(Category::Commentary) {
++            Placement::Hidden => Placement::Hidden,
++            _ => Placement::Separate,
++        }
+     } else {
+         Placement::Separate
+     };
+diff --git a/packages/desktop/crates/session-view/src/turns/plan.rs b/packages/desktop/crates/session-view/src/turns/plan.rs
+index 214215a..1de10c2 100644
+--- a/packages/desktop/crates/session-view/src/turns/plan.rs
++++ b/packages/desktop/crates/session-view/src/turns/plan.rs
+@@ -42,6 +42,26 @@ impl Heading {
+         Self::Used(label(steps))
+     }
+ 
++    /// T4: the icon of the row, by its first words (`toolGroupSummaryIconName`).
++    pub(super) fn mark(&self) -> &'static rune::Icon {
++        use crate::activity::tiles::marks;
++        let Self::Activity { activity, .. } = self else {
++            return if matches!(self, Self::Notice(_)) { &marks::INFO } else { &marks::WRENCH };
++        };
++        let Some(car) = activity.cars.first() else {
++            return &marks::WRENCH;
++        };
++        let clause = car.clauses.first().map_or("", |c| c.id.as_str());
++        match (car.id.as_str(), clause) {
++            ("edit", _) => &marks::PEN,
++            ("explore", "search") => &marks::SEARCH,
++            ("explore", "web-search" | "page") => &marks::GLOBE,
++            ("explore", _) => &marks::EYE,
++            ("tool", _) => &marks::WRENCH,
++            _ => &marks::TERMINAL,
++        }
++    }
++
+     pub(super) fn text(&self) -> String {
+         match self {
+             Self::Activity { activity, script_failed: true } => format!("{} · {}", activity.text(), crate::activity::script_notice::outcome_label(Outcome::Error)),
+diff --git a/packages/desktop/crates/session-view/src/turns/view.rs b/packages/desktop/crates/session-view/src/turns/view.rs
+index 67f4b46..b371b56 100644
+--- a/packages/desktop/crates/session-view/src/turns/view.rs
++++ b/packages/desktop/crates/session-view/src/turns/view.rs
+@@ -23,8 +23,8 @@ use crate::palette::Pal;
+ /// Between an open group's label and its first step, and between items inside an open group:
+ /// 16 from text to text (`--tool-content-gap: var(--timeline-gap-s)`,
+ /// `context-tool-group-list { gap: var(--timeline-gap-s) }`, `timeline-next.css:416,426-427,475-486`,
+-/// `opencode#67760`).
+-const GROUP_GAP: f32 = crate::timeline::rhythm::S;
++/// `opencode#67760`). T4: 12, so a group's lines keep the 28 pt pitch of the rows around it.
++const GROUP_GAP: f32 = 12.0;
+ const STEP_INSET: f32 = 14.0;
+ /// A 28 pt trigger's empty vertical overhang on each side of its 16 pt line
+ /// (`timeline-next.css:402` uses `padding-block: 6px; margin-block: -6px`; Rune keeps the 28 pt
+@@ -62,7 +62,6 @@ pub fn group<S: TimelineHost>(
+     live: bool,
+     fade: f32,
+     extra_after: &std::collections::HashSet<&str>,
+-    worked: Option<&str>,
+ ) -> El {
+     if steps.iter().all(|st| matches!(st, Step::Thought { .. })) {
+         // Match the live thought row's outer padding slot, keeping the keyed header in place.
+@@ -117,13 +116,13 @@ pub fn group<S: TimelineHost>(
+             extra_after,
+             &[],
+         ));
+-        return planned_group(s, p, session, key, &plan, turn, live, fade, worked);
++        return planned_group(s, p, session, key, &plan, turn, live, fade);
+     }
+     let heading = Heading::new(
+         steps,
+         activity::activity_with(steps, s.full_codemode(session)),
+     );
+-    draw_group(s, p, session, key, &heading, None, turn, live, fade, worked)
++    draw_group(s, p, session, key, &heading, None, turn, live, fade)
+ }
+ 
+ #[allow(clippy::too_many_arguments)]
+@@ -136,7 +135,6 @@ pub(crate) fn planned_group<S: TimelineHost>(
+     turn: std::ops::Range<usize>,
+     live: bool,
+     fade: f32,
+-    worked: Option<&str>,
+ ) -> El {
+     draw_group(
+         s,
+@@ -148,7 +146,6 @@ pub(crate) fn planned_group<S: TimelineHost>(
+         turn,
+         live,
+         fade,
+-        worked,
+     )
+ }
+ 
+@@ -163,8 +160,6 @@ fn draw_group<S: TimelineHost>(
+     turn: std::ops::Range<usize>,
+     live: bool,
+     fade: f32,
+-    // T4: what a finished turn's work reads, "Worked for 5.1s" (`worked`).
+-    worked: Option<&str>,
+ ) -> El {
+     let open = s.expanded().contains(key);
+     let shutting = !open && crate::disclosure::is_shutting(s, key);
+@@ -173,7 +168,7 @@ fn draw_group<S: TimelineHost>(
+         && !s.reduced_motion();
+     let press_key = key.to_owned();
+     let press_session = session.to_owned();
+-    let mut trigger = chrome::group_trigger_face(p, worked.map_or_else(|| heading.text(), |w| super::worked::said(w).to_owned()), open, animate).on_press(
++    let mut trigger = chrome::group_trigger_face(p, heading.text(), open, animate).on_press(
+         move |s: &mut S, tx: &mut rune::Tx| {
+             super::heights::press_group(s, tx, &press_session, &press_key);
+         },
+@@ -198,19 +193,20 @@ fn draw_group<S: TimelineHost>(
+         // Starting transparent lets them show through the heading mid-fold.
+         trigger = trigger.fill(p.bg_base);
+     }
++    // T4: as T3 has it, one quiet line after an icon of what it did.
++    let quiet = &Pal { text: p.muted, ..*p };
+     let words = match heading {
+-        _ if let Some(worked) = worked => super::worked::words(p, worked, open),
+-        Heading::Activity { activity, script_failed } => activity_words(s, p, session, key, activity, live, *script_failed),
++        Heading::Activity { activity, script_failed } => activity_words(s, quiet, session, key, activity, live, *script_failed),
+         Heading::Notice(n) => n.words(p),
+-        Heading::Used(l) => used_words(s, p, key, l, live),
++        Heading::Used(l) => used_words(s, quiet, key, l, live),
+     };
+-    trigger = if let Some(worked) = worked { trigger.child(words).child(rune::spacer()).children(super::worked::at(p, worked, s.now_ms())) } else { chrome::finish_group_trigger(p, trigger, words, open) };
++    trigger = trigger.child(crate::activity::tiles::marks::mark(heading.mark(), p.icon_muted, 4.0));
++    trigger = chrome::finish_group_trigger(p, trigger, words, open);
+     let mut c = col()
+         .w_full()
+         .min_w(0.0)
+         .children(trigger_anchor)
+-        .child(trigger)
+-        .children(worked.map(|_| super::worked::line(p)));
++        .child(trigger);
+     if let Some(plan) = plan.filter(|_| open || shutting) {
+         let top = crate::style::sticky_top();
+         let win = chrome::compute_group_tail_window(s.expanded(), key, plan, open);
+diff --git a/packages/desktop/crates/session-view/src/turns/worked.rs b/packages/desktop/crates/session-view/src/turns/worked.rs
+index 7a731d5..94d36ea 100644
+--- a/packages/desktop/crates/session-view/src/turns/worked.rs
++++ b/packages/desktop/crates/session-view/src/turns/worked.rs
+@@ -1,88 +1,320 @@
+-//! T4: the row a finished turn's work folds under, "Worked for 5.1s", as T3 Code draws it
++//! T4: the row a finished run's work folds under, "Worked for 5.1s", as T3 Code draws it
+ //! (`deriveTurnFolds` in `MessagesTimeline.logic.ts`, `TurnFoldTimelineRow`, MIT).
+ 
++use std::collections::HashSet;
+ use std::ops::Range;
+-use std::rc::Rc;
+ 
+-use opencode_kit::model::{Assistant, Message, Transcript};
+-use rune::{El, TextStyle, col, el, icon, row, text};
++use opencode_kit::model::{Assistant, Message, Notice, Part, ProseText, ToolStatus, Transcript};
++use rune::{El, TextStyle, Tx, col, el, icon, row as fila, spacer, text};
+ use rune_kit::glyphs;
+ 
++use super::{Entry, Loc};
++use crate::TimelineHost;
++use crate::activity::events;
++use crate::disclosure::Disclosures;
++use crate::focus::FocusExt;
+ use crate::palette::Pal;
+ use crate::timeline::{RowContent, RowSpec, TurnRowKind};
+ 
+-fn step(m: &Message) -> Option<&Assistant> {
+-    match m {
+-        Message::Assistant(a) => Some(a),
+-        Message::Note { step, .. } => Some(step),
+-        _ => None,
++/// How the key of a run's row starts. It is also what opens it.
++const KEY: &str = "w-";
++
++/// Which runs the reader opened, for the projection to know when that changes.
++pub(crate) fn opened(expanded: &Disclosures) -> u64 {
++    use std::hash::{DefaultHasher, Hash, Hasher};
++    let hash = |key: &String| {
++        let mut h = DefaultHasher::new();
++        key.hash(&mut h);
++        h.finish()
++    };
++    let keys = expanded.iter().filter(|k| k.starts_with(KEY));
++    keys.fold(0, |all, key| all ^ hash(key))
++}
++
++/// Whether a run of the turn ended and another followed it.
++pub(crate) fn ended(entries: &[Entry]) -> bool {
++    let idle = entries.iter().position(|e| matches!(e, Entry::Idle));
++    idle.is_some_and(|i| entries[i..].iter().any(|e| matches!(e, Entry::Step(_))))
++}
++
++/// A run of a turn: its entries, and the rows they project.
++struct Run {
++    entries: Range<usize>,
++    rows: Vec<RowSpec>,
++}
++
++/// Puts the work of the finished runs in `rows[base..]`, the turn whose `entries` start at message
++/// `start`, under a row of its own, and leaves out what it hides while shut. `running`: the last
++/// run hasn't ended, or was stopped and nothing followed it.
++pub(crate) fn fold(
++    t: &Transcript,
++    start: usize,
++    entries: &[Entry],
++    running: bool,
++    open: &dyn Fn(&str) -> bool,
++    rows: &mut Vec<RowSpec>,
++    base: usize,
++) {
++    let last = entries.iter().rposition(|e| matches!(e, Entry::Step(_)));
++    let mut work = rows.split_off(base).into_iter().peekable();
++    // The run being folded, with the ones its subagents woke when they came back.
++    let mut group: Vec<Run> = Vec::new();
++    let mut launched: HashSet<String> = HashSet::new();
++    let mut from = 0;
++    while from < entries.len() {
++        let idle = entries[from..].iter().position(|e| matches!(e, Entry::Idle));
++        let end = idle.map_or(entries.len(), |i| from + i + 1);
++        let mut own = Vec::new();
++        while let Some(r) = work.next_if(|r| entry_of(r, start).is_none_or(|e| e < end)) {
++            own.push(r);
++        }
++        let woken = entries[from..end].iter().find_map(|e| match e {
++            Entry::Skip | Entry::Idle => None,
++            Entry::Notice(n) => Some(came_back(n, &launched)),
++            Entry::Step(_) => Some(false),
++        });
++        if woken.is_none() && own.is_empty() {
++            from = end;
++            continue;
++        }
++        if woken == Some(false) {
++            fold_runs(t, start, entries, open, std::mem::take(&mut group), rows);
++            launched.clear();
++        }
++        launched.extend(own.iter().filter_map(|r| launches(t, start, r)));
++        if !running || last.is_some_and(|l| l >= end) {
++            own.retain(|r| !reports(t, start, r, &launched));
++            group.push(Run { entries: from..end, rows: own });
++        } else {
++            fold_runs(t, start, entries, open, std::mem::take(&mut group), rows);
++            rows.append(&mut own);
++        }
++        from = end;
+     }
++    fold_runs(t, start, entries, open, group, rows);
++    rows.extend(work);
+ }
+ 
+-/// Gives the turn's first group of work its row: `rows` are the finished turn's `turn`.
+-pub(crate) fn mark(t: &Transcript, turn: Range<usize>, rows: &mut [RowSpec]) {
+-    let first = rows.iter_mut().find_map(|r| match &mut r.content {
+-        RowContent::Turn { detail, .. } => match &mut detail.kind {
+-            TurnRowKind::Group {
+-                fold: None, worked, ..
+-            } => Some(worked),
+-            _ => None,
+-        },
++fn fold_runs(
++    t: &Transcript,
++    start: usize,
++    entries: &[Entry],
++    open: &dyn Fn(&str) -> bool,
++    runs: Vec<Run>,
++    out: &mut Vec<RowSpec>,
++) {
++    let all = runs.first().zip(runs.last()).map(|(a, b)| a.entries.start..b.entries.end);
++    let first = all.into_iter().flat_map(|all| &entries[all]).find_map(|e| match e {
++        Entry::Step(a) => Some(*a),
+         _ => None,
+     });
+-    if let Some(worked) = first {
+-        *worked = label(t, turn).map(Rc::new);
++    let count = runs.len();
++    let hidden: Vec<Vec<bool>> = runs.iter().enumerate().map(|(i, r)| hides(t, start, &r.rows, i + 1 < count)).collect();
++    let Some(first) = first.filter(|_| hidden.iter().flatten().any(|h| *h)) else {
++        return out.extend(runs.into_iter().flat_map(|r| r.rows));
++    };
++    let key = format!("{KEY}{}", first.id);
++    let open = open(&key);
++    out.push(RowSpec {
++        key,
++        content: RowContent::Worked { label: label(t, start, &runs).into(), open, pt: 0.0 },
++        streaming: false,
++    });
++    let shown = runs.into_iter().flat_map(|r| r.rows).zip(hidden.into_iter().flatten());
++    out.extend(shown.filter(|(_, hides)| open || !hides).map(|(r, _)| r));
++}
++
++/// Which of a finished run's rows go under its row. `woke`: its subagents woke another one, which
++/// has the last word, so a short reply of this one is just more work.
++fn hides(t: &Transcript, start: usize, run: &[RowSpec], woke: bool) -> Vec<bool> {
++    let reply = reply_at(t, run);
++    let after = |i: usize| reply.is_some_and(|r| i > r);
++    let mut hidden: Vec<bool> = Vec::with_capacity(run.len());
++    for (i, r) in run.iter().enumerate() {
++        let hides = match &r.content {
++            RowContent::TurnText { .. } if Some(i) == reply => woke && said_at(t, r).is_some_and(short),
++            RowContent::TurnText { .. } => !after(i),
++            // A group's pictures go with it.
++            RowContent::ToolImages { .. } => hidden.last().copied().unwrap_or(false),
++            RowContent::Turn { detail, .. } => match &detail.kind {
++                TurnRowKind::Question { .. } | TurnRowKind::Secret { .. } => false,
++                TurnRowKind::Subagent { loc } => !after(i) && done(t, start, *loc),
++                TurnRowKind::Group { .. } | TurnRowKind::Thought { .. } => true,
++                _ => !after(i),
++            },
++            _ => false,
++        };
++        hidden.push(hides);
++    }
++    hidden
++}
++
++/// `isSubstantiveReply` in T3's `packages/shared/src/turnFold.ts`, by its length alone.
++fn short(body: &ProseText) -> bool {
++    body.prefix(1_000).trim().chars().count() < 120
++}
++
++fn said_at<'a>(t: &'a Transcript, r: &RowSpec) -> Option<&'a ProseText> {
++    let RowContent::TurnText { message, part, .. } = &r.content else {
++        return None;
++    };
++    match step(&t.messages[*message])?.parts.get(*part)? {
++        Part::Text { text } => Some(text),
++        _ => None,
++    }
++}
++
++/// The run's answer: its last words, or its last card when it said nothing.
++fn reply_at(t: &Transcript, run: &[RowSpec]) -> Option<usize> {
++    let words = |r: &RowSpec| said_at(t, r).map(|s| !s.prefix(8).starts_with("```ui"));
++    let last = |plain: bool| run.iter().rposition(|r| words(r).is_some_and(|w| w || !plain));
++    last(true).or_else(|| last(false))
++}
++
++/// A finished subagent of this turn, whose row already tells it.
++fn came_back(n: &Notice, launched: &HashSet<String>) -> bool {
++    let event = events::notice_event(n).filter(|e| e.kind == events::Kind::Subagent && !e.failed);
++    event.is_some_and(|e| e.confirmed_session().is_some_and(|id| launched.contains(id)))
++}
++
++/// The subagent a row launched.
++fn launches(t: &Transcript, start: usize, r: &RowSpec) -> Option<String> {
++    let step = locs(r)?.0.step(&t.messages[start..], false)?;
++    step.tool_ref()?;
++    let event = crate::activity::label::step_event(&step)?;
++    (event.kind == events::Kind::Subagent).then(|| event.confirmed_session().map(str::to_owned))?
++}
++
++fn reports(t: &Transcript, start: usize, r: &RowSpec, launched: &HashSet<String>) -> bool {
++    let step = locs(r).and_then(|(first, _)| first.step(&t.messages[start..], false));
++    r.key.starts_with("a-") && matches!(step, Some(super::Step::Notice(n)) if came_back(n, launched))
++}
++
++/// Whether a subagent's row has nothing left to tell: one that still works, or failed, stays.
++fn done(t: &Transcript, start: usize, loc: Loc) -> bool {
++    let step = loc.step(&t.messages[start..], false);
++    let status = step.as_ref().and_then(|s| s.tool_ref()).map(|t| t.status);
++    status.is_none_or(|s| *s == ToolStatus::Completed)
++}
++
++fn locs(r: &RowSpec) -> Option<(Loc, Loc)> {
++    let RowContent::Turn { detail, .. } = &r.content else {
++        return None;
++    };
++    let ends = |all: &[Loc]| Some((*all.first()?, *all.last()?));
++    match &detail.kind {
++        TurnRowKind::Group { group, .. } => ends(group),
++        TurnRowKind::Events { group } | TurnRowKind::Thought { group, .. } | TurnRowKind::Calls { group, .. } => ends(group),
++        TurnRowKind::Subagent { loc } | TurnRowKind::Question { loc } | TurnRowKind::Secret { loc } => Some((*loc, *loc)),
++        TurnRowKind::Fallback { .. } => None,
++    }
++}
++
++/// The entry of the turn a row starts at; `None` when it goes with the row above it.
++fn entry_of(r: &RowSpec, start: usize) -> Option<usize> {
++    match &r.content {
++        RowContent::TurnText { message, .. } | RowContent::Error { message, .. } => Some(message - start),
++        _ => locs(r).map(|(first, _)| first.entry as usize),
++    }
++}
++
++fn last_entry(r: &RowSpec, start: usize) -> Option<usize> {
++    locs(r).map(|(_, last)| last.entry as usize).or_else(|| entry_of(r, start))
++}
++
++fn step(m: &Message) -> Option<&Assistant> {
++    match m {
++        Message::Assistant(a) => Some(a),
++        Message::Note { step, .. } => Some(step),
++        _ => None,
+     }
+ }
+ 
+-fn label(t: &Transcript, turn: Range<usize>) -> Option<String> {
+-    let all = t.messages.get(turn.clone())?;
+-    let start = t.messages[..turn.start]
+-        .last()
+-        .and_then(|m| match m {
+-            Message::User { id, .. } => opencode_kit::model::user_created(id),
+-            _ => None,
+-        })
+-        .or_else(|| all.iter().find_map(step).map(|a| a.created));
+-    let end = all
+-        .iter()
+-        .filter_map(step)
+-        .filter_map(|a| a.completed.get())
+-        .max();
+-    let stopped = all
+-        .iter()
+-        .filter_map(step)
++fn label(t: &Transcript, start: usize, runs: &[Run]) -> String {
++    let steps = || {
++        let messages = runs.iter().flat_map(|r| &t.messages[start + r.entries.start..start + r.entries.end]);
++        messages.filter_map(step)
++    };
++    let began = steps().next().map(|a| a.created);
++    // Each run counts its own time, not the wait until its subagents came back.
++    let time = runs.iter().map(|r| took(t, start, r)).try_fold(0, |all, ms| Some(all + ms?));
++    let stopped = steps()
+         .filter_map(Assistant::failure)
+         .any(|f| crate::timeline::interrupted(&f.kind));
+-    let time = start
+-        .zip(end)
+-        .filter(|(a, b)| b >= a)
+-        .map(|(a, b)| duration(b - a));
+-    let words = match (stopped, time) {
++    let words = match (stopped, time.map(duration)) {
+         (true, Some(d)) => format!("You stopped after {d}"),
+         (true, None) => "You stopped this response".into(),
+         (false, Some(d)) => format!("Worked for {d}"),
+         (false, None) => "Worked".into(),
+     };
+     // The second line is when the work began, for [`at`].
+-    Some(match all.iter().find_map(step).map(|a| a.created) {
++    match began {
+         Some(ms) if ms > 0 => format!("{words}\n{ms}"),
+         _ => words,
+-    })
++    }
++}
++
++/// How long a run took, until its reply or its last work, whichever ended later.
++fn took(t: &Transcript, start: usize, run: &Run) -> Option<i64> {
++    let steps = &t.messages[start + run.entries.start..start + run.entries.end];
++    // The turn's first run began with the prompt above it; the others, with what woke them.
++    let prompt = t.messages[..start].last().filter(|_| run.entries.start == 0);
++    let asked = prompt.and_then(|m| match m {
++        Message::User { id, .. } => opencode_kit::model::user_created(id),
++        _ => None,
++    });
++    let woken = steps.iter().take_while(|m| step(m).is_none()).find_map(|m| match m {
++        Message::Notice(n) => opencode_kit::model::user_created(&n.id),
++        _ => None,
++    });
++    let began = asked.or(woken).or_else(|| steps.iter().find_map(step).map(|a| a.created))?;
++    let reply = reply_at(t, &run.rows);
++    // A subagent that came back after the reply takes none of the run's time.
++    let late = |(i, r): &(usize, &RowSpec)| reply.is_some_and(|at| *i > at) && r.key.starts_with("a-");
++    let last = run.rows.iter().enumerate().rfind(|r| !late(r)).and_then(|(_, r)| last_entry(r, start));
++    let reply = reply.and_then(|i| entry_of(&run.rows[i], start));
++    let ended = |i: usize| {
++        let a = step(&t.messages[start + i])?;
++        Some(a.completed.get().unwrap_or(a.created))
++    };
++    let end = [last, reply].into_iter().flatten().filter_map(ended).max()?;
++    (end >= began).then_some(end - began)
++}
++
++/// The run's row, over the line that closes it.
++pub(crate) fn row<S: TimelineHost>(s: &S, p: &Pal, key: &str, label: &str, open: bool) -> El {
++    let press = key.to_owned();
++    let trigger = fila()
++        .key("trigger")
++        .role("button")
++        .label(said(label).to_owned())
++        .expanded(open)
++        .w_full()
++        .min_w(0.0)
++        .h(28.0)
++        .center_y()
++        .radius(4.0)
++        .focus_default(p)
++        .hover_group_focus()
++        .on_press(move |s: &mut S, tx: &mut Tx| crate::disclosure::press_rows(s, tx, &press))
++        .child(words(p, label, open))
++        .child(spacer())
++        .children(at(p, label, s.now_ms()));
++    col().w_full().child(trigger).child(line(p))
+ }
+ 
+ /// What a label reads, without the time it carries.
+-pub(super) fn said(label: &str) -> &str {
++fn said(label: &str) -> &str {
+     label.split('\n').next().unwrap_or_default()
+ }
+ 
+ /// When the work began, at the row's end while the pointer is on it (`TimelineRowTimestamp`).
+-pub(super) fn at(p: &Pal, label: &str, now: i64) -> Option<El> {
++fn at(p: &Pal, label: &str, now: i64) -> Option<El> {
+     let ms = label.split_once('\n')?.1.parse().ok()?;
+     let when = text(when(ms, now))
+         .font(TextStyle::new(12.0, 400.0).lh(16.0))
+         .color(p.muted);
+-    Some(crate::style::hover_reveal(row().shrink_by(0.0).pr(6.0).child(when)))
++    Some(crate::style::hover_reveal(fila().shrink_by(0.0).pr(6.0).child(when)))
+ }
+ 
+ /// `formatDayAwareTimestamp` in T3's `apps/web/src/timestampFormat.ts`.
+@@ -136,8 +368,8 @@ fn long(s: i64) -> String {
+     out.join(" ")
+ }
+ 
+-pub(super) fn words(p: &Pal, label: &str, open: bool) -> El {
+-    row()
++fn words(p: &Pal, label: &str, open: bool) -> El {
++    fila()
+         .gap(4.0)
+         .center_y()
+         .child(
+@@ -172,11 +404,11 @@ pub(crate) fn working(p: &Pal, label: Option<&rune::LiveText>) -> El {
+     };
+     col()
+         .w_full()
+-        .child(row().w_full().h(28.0).center_y().child(words))
++        .child(fila().w_full().h(28.0).center_y().child(words))
+         .child(line(p))
+ }
+ 
+-pub(super) fn line(p: &Pal) -> El {
++fn line(p: &Pal) -> El {
+     el().key("worked-line")
+         .w_full()
+         .h(1.0)

@@ -3,9 +3,12 @@
 use std::sync::Arc;
 
 use rune::Key;
+use serde_json::json;
 
+use crate::compositor::ESCRIBIR;
+use crate::hilo::Abierto;
 use crate::medir::{Banco, banco};
-use crate::pruebas::{clic, cuadros, hay, tecla};
+use crate::pruebas::{clic, cuadros, hay, proyeccion, tecla};
 use crate::{barra, inventada, spec};
 
 const ANCHO: f32 = 360.0;
@@ -75,6 +78,28 @@ fn se_ve_la_lista_o_el_chat_y_atras_vuelve() {
 fn abrir_un_hilo_no_levanta_el_teclado() {
     let rt = con_hilo();
     assert!(!rt.state().escrito().texto.focused);
+}
+
+#[test]
+fn entrar_a_un_subagente_no_levanta_el_teclado() {
+    let mut rt = con_hilo();
+    // Se había quedado escribiendo.
+    clic(&mut rt, ESCRIBIR);
+    assert!(rt.state().escrito().texto.focused);
+    rt.update(|s, tx| s.abrir_subagente("hijo", tx));
+    cuadros(&mut rt, 2);
+    let key = rt.state().activo.clone().unwrap();
+    assert_eq!(&*key.thread, "hijo");
+    let p = proyeccion(
+        "hijo",
+        json!([{"type": "user_message", "status": "completed", "text": "hola"}]),
+    );
+    rt.update(|s, tx| {
+        s.hilos.insert(0, Abierto::quieto(key, p));
+        tx.request_poll();
+    });
+    cuadros(&mut rt, 5);
+    assert!(hay(&rt, ESCRIBIR) && !rt.state().escrito().texto.focused);
 }
 
 #[test]

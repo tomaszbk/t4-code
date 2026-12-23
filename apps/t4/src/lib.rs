@@ -98,6 +98,7 @@ pub mod guardia;
 mod hilo;
 mod historial;
 mod iconos;
+mod iconos_proyecto;
 mod inventada;
 mod medir;
 mod mensajes;
@@ -151,6 +152,8 @@ mod pruebas_nuevo;
 mod pruebas_pedidos;
 #[cfg(test)]
 mod pruebas_terminal;
+#[cfg(test)]
+mod pruebas_trabajo;
 mod ramas;
 #[cfg(test)]
 mod ramas_pruebas;

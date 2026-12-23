@@ -304,6 +304,11 @@ impl Tema {
         self.proyectos[crate::formato::color_de(nombre, self.proyectos.len())]
     }
 
+    /// Uno de los dieciocho, por su lugar.
+    pub fn proyecto_n(&self, n: usize) -> Color {
+        self.proyectos[n % self.proyectos.len()]
+    }
+
     /// El color de una línea del dibujo de ramas. El primero es el de la principal.
     pub fn linea(&self, n: usize) -> Color {
         const ORDEN: [usize; 8] = [11, 3, 15, 6, 2, 13, 8, 1];

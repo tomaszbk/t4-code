@@ -79,6 +79,7 @@ pub struct App {
     pub detalles: Detalles,
     /// A qué proyectos se limita la lista.
     pub filtro: Filtro,
+    pub iconos: crate::iconos_proyecto::Iconos,
     /// La tarjeta de lo que se señala.
     pub globos: crate::globos::Globos,
     /// Buscar adentro del hilo.
@@ -175,6 +176,7 @@ impl App {
             panel: Panel::nuevo(None),
             detalles: Detalles::default(),
             filtro: Filtro::default(),
+            iconos: Default::default(),
             globos: Default::default(),
             buscar: Buscar::default(),
             va_a: None,
@@ -271,6 +273,7 @@ impl App {
             self.avisar.clone().unwrap_or_else(|| Arc::new(|| {})),
         );
         self.nuevos.conectar(&almacen);
+        self.iconos.conectar(&almacen, &self.servidores);
         self.filtro.elegidos = i.proyectos_a_la_vista;
         self.rehacer_filtro();
         for entorno in self.comp.con_pendientes() {
@@ -473,6 +476,12 @@ impl App {
         self.enlaces.contains_key(entorno) || abierto.is_some_and(|k| *k.environment == *entorno)
     }
 
+    /// Se probó conectar con ese servidor y no se pudo.
+    pub fn no_llega(&self, entorno: &str) -> bool {
+        let enlace = self.enlaces.get(entorno);
+        enlace.is_none_or(|l| l.failure().is_some())
+    }
+
     pub fn reintentar(&mut self, tx: &mut Tx) {
         if let Some(k) = self.activo.clone() {
             if let Some(l) = self.enlaces.get(&k.environment) {
@@ -629,16 +638,21 @@ impl App {
         self.barra.oculta |= self.angosta();
     }
 
+    /// Se maneja con el dedo: enfocar un campo levanta el teclado, así que solo lo hace tocarlo.
+    pub fn con_dedo(&self) -> bool {
+        !crate::TECLAS || self.angosta()
+    }
+
     /// El foco vuelve a donde se escribe. En una pantalla angosta no, que levantaría el teclado.
     pub fn a_escribir(&self, tx: &mut Tx) {
-        if !self.angosta() {
+        if !self.con_dedo() {
             tx.focus(compositor::ESCRIBIR, false);
         }
     }
 
     /// Lo mismo con el buscador de algo que recién se abre.
     pub fn a_buscar(&self, donde: &'static str, tx: &mut Tx) {
-        if !self.angosta() {
+        if !self.con_dedo() {
             tx.focus_when_shown(donde, false);
         }
     }
@@ -906,6 +920,7 @@ pub fn poll(s: &mut App, ahora: f64, tx: &mut Tx) -> bool {
     cambio |= s.poll_ajustes();
     cambio |= s.poll_proveedores();
     s.poll_precarga();
+    cambio |= s.poll_iconos(lista);
     cambio |= s.poll_avisos(tx);
     cambio |= s.poll_acciones(tx);
     cambio |= s.poll_detalles();

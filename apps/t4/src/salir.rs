@@ -41,6 +41,7 @@ impl App {
         self.guarda_panel = None;
         self.comp.terminar_de_guardar();
         self.nuevos.terminar_de_guardar();
+        self.iconos.terminar_de_guardar();
     }
 }
 

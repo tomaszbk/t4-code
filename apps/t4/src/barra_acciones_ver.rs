@@ -40,6 +40,11 @@ pub struct Extra<'a> {
 }
 
 impl<'a> Extra<'a> {
+    pub fn icono(&self, r: &Row) -> El {
+        let (e, id) = (&r.key.environment, &r.project_id);
+        self.s.icono_de(e, id, &r.project, 16.0, self.t)
+    }
+
     pub fn de(s: &'a App, f: &Fila, r: &'a Row, t: &'static Tema) -> Self {
         Self {
             s,

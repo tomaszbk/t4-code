@@ -5,13 +5,20 @@ use rune::{Align, Color, Cursor, El, ScrollSpec, Side, Tx, col, el, icon, row, t
 use crate::app::App;
 use crate::barra::{boton_con, insignia};
 use crate::barra_acciones_ver::{sombra_de_menu, superficie, tapa};
-use crate::filtro::{BUSCAR, Renglon};
+use crate::filtro::{BUSCAR, Proyecto, Renglon};
 use crate::iconos as i;
 use crate::tema::{Tema, letra, sm, xs};
 
 const ANCHO: f32 = 288.0;
 /// `max-h-[23rem]`, y el borde.
 const ALTO: f32 = 370.0;
+
+fn icono(s: &App, p: &Proyecto, tam: f32, t: &Tema) -> El {
+    match p.de.first() {
+        Some((entorno, id)) => s.icono_de(entorno, id, &p.nombre, tam, t),
+        None => insignia(&p.nombre, tam, t),
+    }
+}
 
 pub fn boton_filtro(s: &App, t: &Tema) -> El {
     let puestos: Vec<_> = s.filtro.puestos().collect();
@@ -20,12 +27,13 @@ pub fn boton_filtro(s: &App, t: &Tema) -> El {
         true => "Projects".to_owned(),
         false => format!("Projects: {}", nombres.join(", ")),
     };
-    let adentro = match &nombres[..] {
+    let icono = |p: &Proyecto, tam| icono(s, p, tam, t);
+    let adentro = match &puestos[..] {
         [] => icon(&i::FILTRAR, 16.0).color(t.c.sidebar_icon),
-        [uno] => insignia(uno, 16.0, t),
+        [uno] => icono(uno, 16.0),
         [uno, dos, ..] => row()
             .center_y()
-            .child(insignia(uno, 14.0, t))
+            .child(icono(uno, 14.0))
             // El segundo tapa el borde del primero, con un anillo del color de la barra.
             .child(
                 el().padding(2.0)
@@ -33,7 +41,7 @@ pub fn boton_filtro(s: &App, t: &Tema) -> El {
                     .mr(-2.0)
                     .radius(5.5)
                     .fill(t.barra)
-                    .child(insignia(dos, 14.0, t)),
+                    .child(icono(dos, 14.0)),
             ),
     };
     let abierto = s.filtro.abierto.is_some();
@@ -60,7 +68,7 @@ fn renglon(s: &App, n: usize, r: Renglon, mirado: bool, t: &Tema) -> El {
             ninguno,
         ),
         Renglon::Uno(p) => (
-            insignia(&p.nombre, 16.0, t),
+            icono(s, p, 16.0, t),
             &*p.nombre,
             s.filtro.elegidos.contains(&p.clave),
         ),

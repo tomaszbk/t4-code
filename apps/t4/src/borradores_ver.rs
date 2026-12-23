@@ -8,7 +8,7 @@ use t3_actions::mentions::plain;
 use t3_state::sidebar::ThreadKey;
 
 use crate::app::App;
-use crate::barra::{clave, insignia};
+use crate::barra::clave;
 use crate::compositor::Estado;
 use crate::fichas;
 use crate::filtro::De;
@@ -189,7 +189,7 @@ pub fn cruz(key: &ThreadKey, tam: f32, t: &Tema) -> El {
 }
 
 /// La tarjeta de un hilo nuevo.
-pub fn tarjeta(b: &Borrador, encima: bool, t: &'static Tema) -> El {
+pub fn tarjeta(s: &App, b: &Borrador, encima: bool, t: &'static Tema) -> El {
     let c = &t.c;
     col()
         .w_full()
@@ -204,7 +204,7 @@ pub fn tarjeta(b: &Borrador, encima: bool, t: &'static Tema) -> El {
                 .gap(6.0)
                 .center_y()
                 .child(lapiz(t))
-                .child(insignia(&b.proyecto, 16.0, t))
+                .child(s.icono_de(&b.key.environment, &b.proyecto_id, &b.proyecto, 16.0, t))
                 .child(
                     chico(b.proyecto.clone(), 500.0)
                         .color(c.secondary_label)

@@ -836,16 +836,21 @@ impl App {
         self.abrir_paleta(Hoja::Ramas, false, tx);
     }
 
+    pub fn llegaron_proyectos(&mut self, entorno: &str, filas: Vec<Arc<Value>>) {
+        let r = &mut self.nuevos.recuerdo;
+        if r.proyectos.get(entorno) != Some(&filas) {
+            r.proyectos.insert(entorno.to_owned(), filas);
+            self.nuevos.guardar();
+            self.iconos.vencer(entorno);
+            self.rehacer_filtro();
+        }
+    }
+
     fn llego(&mut self, v: Vuelta, tx: &mut Tx) {
         match v {
             Vuelta::Proyectos(entorno, Ok(todos)) => {
                 let filas = todos.into_iter().map(|p| Arc::new(p.row)).collect();
-                let r = &mut self.nuevos.recuerdo;
-                if r.proyectos.get(&*entorno) != Some(&filas) {
-                    r.proyectos.insert(entorno.to_string(), filas);
-                    self.nuevos.guardar();
-                    self.rehacer_filtro();
-                }
+                self.llegaron_proyectos(&entorno, filas);
             }
             // Se sigue ofreciendo lo que se conocía.
             Vuelta::Proyectos(_, Err(_)) => {}

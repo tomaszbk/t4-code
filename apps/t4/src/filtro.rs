@@ -199,6 +199,7 @@ impl App {
         self.filtro.todos = todos;
         let solo: HashSet<De> = self.filtro.puestos().flat_map(|p| p.de.clone()).collect();
         self.barra.filtrar((!solo.is_empty()).then_some(solo));
+        self.rehacer_iconos();
     }
 
     pub fn abrir_filtro(&mut self, tx: &mut Tx) {

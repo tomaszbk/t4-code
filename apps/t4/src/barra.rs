@@ -510,14 +510,17 @@ fn esquina(r: &Row, ahora: i64, t: &Tema) -> El {
 
 /// El cuadrito con la sigla del proyecto.
 pub fn insignia(proyecto: &str, tam: f32, t: &Tema) -> El {
-    let color = t.proyecto(proyecto);
+    insignia_con(formato::sigla(proyecto), t.proyecto(proyecto), tam)
+}
+
+pub fn insignia_con(dice: String, color: Color, tam: f32) -> El {
     el().w(tam)
         .h(tam)
         .radius(tam * 0.25)
         .fill(color.alpha(0.14))
         .center()
         .child(
-            text(formato::sigla(proyecto))
+            text(dice)
                 .font(letra(tam * 0.515, tam, 700.0).mono())
                 .color(color),
         )
@@ -673,7 +676,7 @@ impl Pinta<'_> {
             .gap(6.0)
             .center_y()
             .children(self.extra.lapiz())
-            .child(insignia(&r.project, 16.0, self.t))
+            .child(self.extra.icono(r))
             .child(
                 chico(r.project.clone(), 400.0)
                     .color(c.secondary_label)
@@ -723,7 +726,7 @@ impl Pinta<'_> {
             .gap(10.0)
             .radius(6.0)
             .center_y()
-            .child(insignia(&r.project, 16.0, self.t).dim(0.4))
+            .child(self.extra.icono(r).dim(0.4))
             .children(self.extra.lapiz())
             .child(
                 text(una_linea(self.extra.nombre(r)))
@@ -810,7 +813,7 @@ impl Pinta<'_> {
             .gap(10.0)
             .radius(6.0)
             .center_y()
-            .child(insignia(&r.project, 16.0, self.t))
+            .child(self.extra.icono(r))
             .child(
                 text(una_linea(self.extra.nombre(r)))
                     .font(sm(400.0))
@@ -863,7 +866,7 @@ fn dibujar_fila(s: &App, n: usize) -> El {
             Fila::Borrador(b) => {
                 let (key, sobre) = (b.key.clone(), b.key.clone());
                 let encima = s.acciones.encima.as_ref() == Some(&b.key);
-                let e = borradores_ver::tarjeta(b, encima, t).cursor(Cursor::Pointer);
+                let e = borradores_ver::tarjeta(s, b, encima, t).cursor(Cursor::Pointer);
                 let e = match (activa, cursor) {
                     (true, _) => e.fill(c.row_active),
                     (_, true) => e.fill(c.row_selected).border(1.0, c.input),

@@ -38,6 +38,8 @@ struct Inner {
     /// Sin conexión a propósito, hasta el próximo [`Link::check`].
     resting: bool,
     connections: u32,
+    /// Por qué no se pudo la última vez. Se olvida al conectar, y al pedir que pruebe ya.
+    failed: Option<Error>,
 }
 
 type Watcher = Box<dyn Fn() -> bool + Send>;
@@ -101,6 +103,7 @@ impl Link {
                 retry: false,
                 resting: false,
                 connections: 0,
+                failed: None,
             }),
             changed: Condvar::new(),
             watchers: Mutex::default(),
@@ -119,6 +122,11 @@ impl Link {
     /// Cuántas veces se conectó.
     pub fn connections(&self) -> u32 {
         self.0.lock().connections
+    }
+
+    /// Por qué no conecta. `None` mientras se está probando por primera vez.
+    pub fn failure(&self) -> Option<Error> {
+        self.0.lock().failed.clone()
     }
 
     /// Para pedidos HTTP. Se renueva con cada conexión, para no reusar sockets muertos.
@@ -231,6 +239,7 @@ fn supervise(shared: &Shared) {
             let mut inner = shared.lock();
             if std::mem::take(&mut inner.retry) {
                 backoff.reset();
+                inner.failed = None;
             }
             inner.session = Session::new(inner.session.base(), inner.session.token().to_string());
             inner.session.clone()
@@ -253,6 +262,7 @@ fn supervise(shared: &Shared) {
                     inner.state = LinkState::Connected;
                     inner.client = Some(client.clone());
                     inner.connections += 1;
+                    inner.failed = None;
                 }
                 shared.announce();
                 let since = Instant::now();
@@ -261,8 +271,8 @@ fn supervise(shared: &Shared) {
                 (Error::Disconnected, backoff.lost(since.elapsed(), random()))
             }
             Err(error) => {
-                let delay = backoff.failed(random());
-                (error, delay)
+                shared.lock().failed = Some(error.clone());
+                (error, backoff.failed(random()))
             }
         };
         let until = if is_blocking(&error) {
@@ -333,6 +343,7 @@ mod tests {
         link.rest();
         std::thread::sleep(Duration::from_millis(200));
         let before = tries.load(Ordering::SeqCst);
+        assert!(link.failure().is_some());
         // La primera espera no pasa de 2 s.
         assert!(!reaches(before + 1, Duration::from_millis(2_500)));
         link.check();

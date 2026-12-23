@@ -239,6 +239,79 @@ fn los_archivos_quedan_en_su_pedido() {
     );
 }
 
+/// Un turno que despertó un subagente no tiene pedido: sus archivos van con el de antes. Y la
+/// herramienta que lanzó a uno de otra computadora no se repite al lado de su fila.
+#[test]
+fn un_turno_despertado() {
+    let mut p = muestra();
+    let suelto = |i: usize, turno: &str, mut item: Value| {
+        item["id"] = format!("i-{i}").into();
+        item["threadId"] = "h".into();
+        item["runId"] = turno.into();
+        item["ordinal"] = i.into();
+        for c in ["createdAt", "startedAt", "completedAt", "updatedAt"] {
+            item[c] = "2026-01-01T00:00:00.000Z".into();
+        }
+        if item["status"].is_null() {
+            item["status"] = "completed".into();
+        }
+        let v = json!({ "id": format!("v-{i}"), "position": i, "threadId": "h",
+            "visibility": "local", "sourceThreadId": "h", "sourceItemId": item["id"], "item": item });
+        serde_json::from_value::<VisibleItem>(v).unwrap()
+    };
+    let lanza = |estado: &str| {
+        json!({ "type": "dynamic_tool", "status": estado, "input": {},
+                                       "toolName": "mcp__t3-code__delegate_task" })
+    };
+    let todos = [
+        (
+            "t1",
+            json!({ "type": "user_message", "text": "Hacelo", "messageId": "m" }),
+        ),
+        ("t1", lanza("completed")),
+        ("t1", lanza("failed")),
+        (
+            "t1",
+            json!({ "type": "subagent", "subagentId": "tarea", "driver": "remote", "prompt": "x",
+            "providerInstanceId": "codex",
+            "remoteChild": { "environmentId": "b", "label": "Torre", "threadId": "lejos" } }),
+        ),
+        (
+            "t2",
+            json!({ "type": "notification", "summary": "Terminó", "outcome": "completed",
+            "source": { "kind": "delegated_task", "taskIds": ["tarea"] } }),
+        ),
+        (
+            "t2",
+            json!({ "type": "checkpoint", "checkpointId": "c", "files": [
+            { "path": "a.rs", "kind": "modified", "additions": 1, "deletions": 0 }] }),
+        ),
+    ];
+    let todos = todos.into_iter().enumerate();
+    p.visible_turn_items = todos.map(|(i, (t, item))| suelto(i, t, item)).collect();
+    let h = Hilo::nuevo(&p);
+    let dice = resumen(&h.t).join("\n");
+    assert_eq!(
+        dice.matches("delegate_task").count(),
+        1,
+        "la que falló sí: {dice}"
+    );
+    let vuelve = h.t.messages.iter().find_map(|m| match m {
+        Message::Notice(n) => match &n.kind {
+            NoticeKind::Finished(f) => f.child.as_deref(),
+            _ => None,
+        },
+        _ => None,
+    });
+    assert_eq!(vuelve, Some("lejos"));
+    let descansos =
+        h.t.messages
+            .iter()
+            .filter(|m| m.id().ends_with("#descanso"));
+    assert_eq!(descansos.count(), 1);
+    assert_eq!(h.archivos("i-0").len(), 1);
+}
+
 #[test]
 fn un_item_roto_no_rompe_el_hilo() {
     for raro in [
