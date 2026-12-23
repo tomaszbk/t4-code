@@ -120,6 +120,11 @@ mod panel;
 mod panel_guardado;
 mod pedidos;
 mod pedidos_ver;
+mod precarga;
+mod proveedores;
+#[cfg(test)]
+mod proveedores_pruebas;
+mod proveedores_ver;
 #[cfg(test)]
 #[allow(dead_code)]
 #[path = "../../../probes/t4-probe/src/proxy.rs"]

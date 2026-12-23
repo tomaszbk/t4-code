@@ -22,6 +22,7 @@ pub mod link;
 mod list;
 pub mod mentions;
 pub mod messages;
+pub mod providers;
 pub mod reply;
 pub mod requests;
 pub mod reveal;

@@ -332,6 +332,8 @@ pub enum Lista {
     Servidor,
     /// Una de [`crate::ajustes_servidor::FILAS`].
     Fila(usize),
+    /// Un campo del proveedor elegido.
+    Campo(&'static str),
 }
 
 pub struct Ajustes {
@@ -344,6 +346,7 @@ pub struct Ajustes {
     /// macOS muestra las horas con AM y PM.
     pub doce_del_sistema: bool,
     pub servidor: DelServidor,
+    pub prov: crate::proveedores::Proveedores,
 }
 
 impl Default for Ajustes {
@@ -356,6 +359,7 @@ impl Default for Ajustes {
             pref: Preferencias::default(),
             doce_del_sistema: true,
             servidor: DelServidor::default(),
+            prov: Default::default(),
         }
     }
 }
@@ -468,6 +472,9 @@ impl App {
             return;
         }
         tx.instant();
+        if !abrir {
+            self.dejar_proveedores();
+        }
         self.ajustes.abierto = abrir;
         self.ajustes.lista = None;
         self.ajustes.restaurando = false;
@@ -479,6 +486,7 @@ impl App {
             for (id, enlace) in &self.enlaces {
                 self.comp.reconectar(id, enlace);
             }
+            self.asegurar_campos();
             tx.blur();
         }
     }
@@ -491,8 +499,10 @@ impl App {
 
     pub fn ver_ajustes(&mut self, pagina: Pagina, tx: &mut Tx) {
         tx.instant();
+        self.dejar_proveedores();
         self.ajustes.pagina = pagina;
         self.ajustes.lista = None;
+        self.asegurar_campos();
     }
 
     /// Cambia algo, lo deja andando y lo guarda.
@@ -539,7 +549,15 @@ impl App {
     }
 
     pub fn escape_en_ajustes(&mut self, tx: &mut Tx) {
-        if self.ajustes.lista.take().is_none() && !tx.key_repeat() {
+        if self.ajustes.lista.take().is_some() || tx.key_repeat() {
+            return;
+        }
+        // Lo que se abrió adentro de la página va primero.
+        if self.ajustes.prov.agregar.is_some() {
+            self.abrir_agregar(false, tx);
+        } else if self.ajustes.prov.propio.is_some() {
+            self.escribir_modelo(false, tx);
+        } else {
             self.abrir_ajustes(false, tx);
         }
     }

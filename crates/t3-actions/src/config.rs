@@ -6,11 +6,12 @@
 use std::sync::Arc;
 
 use serde_json::{Map, Value, json};
-use t3_state::record::{flag, str_of, text};
+use t3_state::record::{flag, millis, str_of, text};
 
 use crate::Failure;
 use crate::feed::{Feed, Source};
 use crate::limits::Limits;
+use crate::providers::Update;
 use crate::server::Server;
 
 /// Qué puede hacer el agente sin preguntar.
@@ -99,6 +100,15 @@ pub struct Provider {
     /// El color que le puso el usuario.
     pub accent: Option<String>,
     pub limits: Option<Limits>,
+    pub version: Option<String>,
+    /// Cómo entró: `chatgpt`, `apiKey`…
+    pub auth_type: Option<String>,
+    pub update: Option<Update>,
+    /// Se puede entrar a su cuenta desde acá, y salir.
+    pub can_sign_in: bool,
+    pub can_sign_out: bool,
+    /// Cuándo lo miró el servidor, en milisegundos. 0 si no lo dice.
+    pub checked_at: i64,
     /// Submodelos utilizables, para un proveedor con aviso.
     pub(crate) usable_groups: Vec<String>,
 }
@@ -382,6 +392,14 @@ impl Provider {
             workspace: owned(&value["auth"], "workspaceId"),
             accent: owned(value, "accentColor"),
             limits: Limits::read(&value["usageLimits"]),
+            version: owned(value, "version"),
+            auth_type: owned(&value["auth"], "type"),
+            update: Update::read(value),
+            can_sign_in: flag(&value["setup"], "canAuthenticate"),
+            can_sign_out: value["auth"]["canLogout"]
+                .as_bool()
+                .unwrap_or(flag(&value["setup"], "canAuthenticate")),
+            checked_at: millis(value, "checkedAt"),
             usable_groups: list(value, "subProviders")
                 .filter(|group| group["unavailableReason"].is_null())
                 .filter_map(|group| owned(group, "name"))

@@ -2117,7 +2117,7 @@ fn limites(s: &App, m: Medidas, t: &Tema) -> Vec<El> {
 }
 
 /// El correo tapado: letras que no son las suyas.
-fn tapado(correo: &str) -> String {
+pub fn tapado(correo: &str) -> String {
     let tapa = |l: char| if "@.-_".contains(l) { l } else { '•' };
     correo.chars().map(tapa).collect()
 }

@@ -2,7 +2,7 @@
 
 use std::io::{Read as _, Write as _};
 use std::net::{Shutdown, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -19,6 +19,8 @@ struct Shared {
     pipes: Mutex<Vec<Pipe>>,
     /// Rechazar conexiones nuevas.
     down: AtomicBool,
+    /// Lo que tarda cada tramo en llegar al otro lado, en milisegundos.
+    delay: Arc<AtomicU64>,
 }
 
 #[derive(Clone)]
@@ -35,6 +37,7 @@ impl Proxy {
             target: target.to_string(),
             pipes: Mutex::default(),
             down: AtomicBool::new(false),
+            delay: Arc::default(),
         });
         let accepting = shared.clone();
         std::thread::spawn(move || {
@@ -76,6 +79,13 @@ impl Proxy {
         }
     }
 
+    /// Como si el servidor estuviera lejos.
+    #[allow(dead_code)]
+    pub fn slow(&self, delay: Duration) {
+        let delay = delay.as_millis() as u64;
+        self.shared.delay.store(delay, Ordering::SeqCst);
+    }
+
     /// Mientras está caído, cierra también lo que intente conectarse.
     pub fn down(&self, down: bool) {
         self.shared.down.store(down, Ordering::SeqCst);
@@ -97,12 +107,14 @@ impl Shared {
             server.try_clone()?,
             frozen.clone(),
             None,
+            self.delay.clone(),
         );
         copy(
             server.try_clone()?,
             client.try_clone()?,
             frozen.clone(),
             Some(muted.clone()),
+            self.delay.clone(),
         );
         self.pipes.lock().unwrap().push(Pipe {
             client,
@@ -119,6 +131,7 @@ fn copy(
     mut to: TcpStream,
     frozen: Arc<AtomicBool>,
     muted: Option<Arc<AtomicBool>>,
+    delay: Arc<AtomicU64>,
 ) {
     std::thread::spawn(move || {
         let mut buffer = [0u8; 16 * 1024];
@@ -134,6 +147,7 @@ fn copy(
                 }
                 continue;
             }
+            std::thread::sleep(Duration::from_millis(delay.load(Ordering::SeqCst)));
             match read {
                 Ok(0) | Err(_) => break,
                 Ok(n) if to.write_all(&buffer[..n]).is_err() => break,

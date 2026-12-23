@@ -114,6 +114,9 @@ pub fn secciones(s: &App, pagina: Pagina, m: &Medidas, t: &Tema) -> Vec<El> {
         todo.push(nota(dice, c.muted_foreground));
         return todo;
     };
+    if pagina == Pagina::Providers {
+        todo.extend(crate::proveedores_ver::seccion(s, &config, m, t));
+    }
     let ajustes = &config.settings;
     let suyas = FILAS.iter().enumerate();
     let suyas = suyas.filter(|(_, f)| f.pagina == pagina && f.se_muestra(ajustes));

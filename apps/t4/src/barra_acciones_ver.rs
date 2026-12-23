@@ -218,8 +218,9 @@ impl App {
         fila.on_secondary_press(move |s: &mut App, p: PointerPress, tx: &mut Tx| {
             s.abrir_menu_de_hilo(&menu, Some([p.x, p.y]), tx)
         })
-        .on_hover_change(move |s: &mut App, dentro, _: &mut Tx| {
+        .on_hover_change(move |s: &mut App, dentro, tx: &mut Tx| {
             s.acciones.pasar_por(&encima, dentro);
+            s.apuntar_hilo(&encima, dentro, tx);
         })
     }
 }

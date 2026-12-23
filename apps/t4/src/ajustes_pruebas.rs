@@ -26,14 +26,14 @@ fn cmd(rt: &mut Banco, l: char) {
     cuadros(rt, 3);
 }
 
-fn abierta() -> Banco {
+pub fn abierta() -> Banco {
     let mut rt = nueva(|s| s.congelar(Arc::new(inventada::variada(s.ahora_ms()))));
     clic(&mut rt, "ajustes");
     rt
 }
 
 /// Lo trae a la vista y lo aprieta.
-fn clic_abajo(rt: &mut Banco, clave: &'static str) {
+pub fn clic_abajo(rt: &mut Banco, clave: &str) {
     rt.update(|_, tx| tx.scroll_into_view(clave));
     cuadros(rt, 40);
     clic(rt, clave);
@@ -239,7 +239,7 @@ fn restaurar_entra_en_una_ventana_angosta() {
 }
 
 /// Lo que manda un servidor nuevo.
-fn de_fabrica() -> Value {
+pub fn de_fabrica() -> Value {
     json!({
         "enableProviderUpdateChecks": true, "autoUpdateProviders": false,
         "defaultModelSelection": null, "fallbackModelSelection": null,

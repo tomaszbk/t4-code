@@ -22,7 +22,7 @@ use crate::thread::{Snapshot, Thread};
 /// Sube cuando cambia el formato. Las copias de otra versión no se leen.
 const VERSION: u32 = 1;
 /// Cuántos hilos se guardan. Al pasarse se borran los que hace más que no se guardan.
-pub const MAX_THREADS: usize = 40;
+pub const MAX_THREADS: usize = 80;
 /// Un archivo a medio escribir de hace tanto quedó de un cierre brusco.
 const ABANDONED: Duration = Duration::from_secs(60 * 60);
 
@@ -104,6 +104,12 @@ fn open_private(path: &Path) -> io::Result<File> {
 /// El hilo como quedó la última vez, para [`Thread::from_saved`].
 pub fn load_thread(dir: &Path, key: &ThreadKey) -> Option<Snapshot> {
     load(dir, &key.environment, &key.thread)
+}
+
+/// Cuándo se guardó la copia de un hilo, si hay.
+pub fn saved_at(dir: &Path, key: &ThreadKey) -> Option<SystemTime> {
+    let copy = path(dir, &key.environment, &key.thread);
+    fs::metadata(copy).and_then(|meta| meta.modified()).ok()
 }
 
 /// Escribe en el disco: llamarla desde un hilo de fondo, no desde el que dibuja.

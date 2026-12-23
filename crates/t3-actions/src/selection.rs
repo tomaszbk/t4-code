@@ -126,7 +126,7 @@ impl Selection {
 
 /// Los agentes que ofrece T4: Codex, Claude, Antigravity y los que hablan ACP, como los de Eco. Un
 /// hilo que ya usaba otro sigue diciendo cuál es, pero no se lo puede elegir.
-const DRIVERS: [&str; 4] = ["codex", "claudeAgent", "antigravity", "acpRegistry"];
+pub(crate) const DRIVERS: [&str; 4] = ["codex", "claudeAgent", "antigravity", "acpRegistry"];
 
 /// `MODEL_SLUG_ALIASES_BY_PROVIDER`.
 fn alias(driver: &str, model: &str) -> Option<&'static str> {
@@ -227,15 +227,7 @@ impl Config {
         if instance.is_null() {
             return matches!(id, "codex" | "claudeAgent");
         }
-        let (outer, inner) = (
-            instance["enabled"].as_bool(),
-            instance["config"]["enabled"].as_bool(),
-        );
-        if outer == Some(false) || inner == Some(false) {
-            return false;
-        }
-        let on = str_of(instance, "driver") != "antigravity";
-        outer.or(inner).unwrap_or(on)
+        crate::providers::is_on(instance)
     }
 
     /// Los proveedores en el orden del selector: juntos por tipo, y de cada tipo primero el original.

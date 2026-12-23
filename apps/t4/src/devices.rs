@@ -388,7 +388,7 @@ fn da_sus_hilos(l: &PeerLink) -> bool {
     l.access == Some(Access::FullAccess) && l.status != "expired"
 }
 
-fn es_local(base: &str) -> bool {
+pub fn es_local(base: &str) -> bool {
     let sin = base.split_once("://").map_or(base, |(_, r)| r);
     let host = sin.split('/').next().unwrap_or_default();
     let host = match host.strip_prefix('[') {

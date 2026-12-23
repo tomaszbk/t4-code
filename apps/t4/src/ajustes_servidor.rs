@@ -310,9 +310,11 @@ impl App {
     }
 
     pub fn elegir_servidor_de_ajustes(&mut self, id: Arc<str>) {
+        self.dejar_proveedores();
         self.ajustes.servidor.elegido = Some(id);
         self.ajustes.servidor.falla = None;
         self.ajustes.lista = None;
+        self.asegurar_campos();
     }
 
     /// Lo que está elegido, contando lo que recién se tocó.

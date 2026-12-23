@@ -33,11 +33,14 @@ pub fn con_teclado(e: El, t: &Tema) -> El {
         .focus_ring(2.0, 1.0, t.c.primary)
 }
 
+#[derive(Clone, Copy)]
 pub struct Medidas {
     hoja: [f32; 2],
     margen: f32,
     /// `md`: las secciones dicen su nombre.
     con_nombres: bool,
+    /// Lo que mide una parte, si no es la columna entera.
+    parte: Option<f32>,
 }
 
 impl Medidas {
@@ -55,6 +58,7 @@ impl Medidas {
             ],
             margen,
             con_nombres: ancho >= 768.0,
+            parte: None,
         }
     }
 
@@ -63,7 +67,7 @@ impl Medidas {
     }
 
     /// El ancho de los grupos.
-    fn columna(&self) -> f32 {
+    pub fn columna(&self) -> f32 {
         (self.hoja[0] - self.costado() - 2.0 - 2.0 * self.aire()).min(COLUMNA)
     }
 
@@ -72,8 +76,16 @@ impl Medidas {
     }
 
     /// `@min-[32rem]/settings-row`: el control va al lado del texto.
-    fn al_lado(&self) -> bool {
-        self.columna() - 2.0 >= 512.0
+    pub fn al_lado(&self) -> bool {
+        self.parte.unwrap_or(self.columna()) - 2.0 >= 512.0
+    }
+
+    /// Las de una parte de la columna, de este ancho.
+    pub fn adentro(&self, ancho: f32) -> Self {
+        Self {
+            parte: Some(ancho),
+            ..*self
+        }
     }
 }
 
@@ -302,8 +314,8 @@ fn perilla(
 
 /// `Switch`: 30 por 18.
 pub fn llave(
-    clave: &'static str,
-    dice: &'static str,
+    clave: impl Into<String>,
+    dice: impl Into<String>,
     si: bool,
     apagado: bool,
     cambiar: impl Fn(&mut App, &mut Tx) + 'static,
@@ -315,9 +327,9 @@ pub fn llave(
         _ => c.background,
     };
     let b = el()
-        .key(clave)
+        .key(clave.into())
         .role("switch")
-        .label(dice)
+        .label(dice.into())
         .checked(si)
         .size(30.0, 18.0)
         .radius(9.0)
@@ -557,6 +569,10 @@ fn lista(s: &App, t: &Tema) -> Option<El> {
         ),
         Lista::Servidor => del_servidor::servidores(s),
         Lista::Fila(n) => del_servidor::opciones(s, n)?,
+        Lista::Campo(clave) => {
+            let (ancla, dice, todas) = crate::proveedores_ver::opciones(s, clave)?;
+            (ancla, dice, ANCHO_AVISOS, todas)
+        }
     };
     let hoja = menu(ancla, dice, ancho, todas, t);
     Some(
@@ -1277,6 +1293,7 @@ pub fn flotante(s: &App) -> Vec<El> {
         .modal_trap();
     let mut todo = vec![fondo];
     todo.extend(lista(s, t));
+    todo.extend(crate::proveedores_ver::pregunta(s, t));
     if s.ajustes.restaurando {
         todo.push(confirmacion(
             [
