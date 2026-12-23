@@ -528,6 +528,7 @@ impl App {
             }
             if let Some(key) = key {
                 self.abrir(&key, tx);
+                self.mostrar_el_chat(tx);
             }
         }
         if (!self.avisos.pendientes.is_empty() || !self.avisos.carteles.is_empty())

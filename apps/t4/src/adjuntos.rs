@@ -28,12 +28,13 @@ use serde_json::Value;
 use t3_actions::attachments::{
     self, Attachment, AttachmentKind, MAX_ATTACHMENTS, MAX_IMAGE_BYTES, Upload,
 };
+use t3_actions::mentions::{Named, named};
 use t3_actions::{Failure, Message, Pending, Server};
 use t3_state::sidebar::ThreadKey;
 
 use crate::almacen::Almacen;
 use crate::app::App;
-use crate::compositor::{Compositor, ESCRIBIR, Envio, Estado, Paso, Traba};
+use crate::compositor::{Compositor, ESCRIBIR, Envio, Estado, Paso, Traba, juntar};
 use crate::fichas;
 use crate::obrero::{Lanzar, Tarea, Vuelta};
 
@@ -68,6 +69,8 @@ pub struct Adjunto {
     propia: bool,
     /// Ya se había subido, pero puede haber vencido: se comprueba antes de usarlo.
     antes: Option<Attachment>,
+    /// Con qué nombre se la pone en el texto. No cambia aunque el borrador pase a otra PC.
+    ficha: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -80,6 +83,7 @@ pub struct AdjuntoGuardado {
     pub ruta: Option<PathBuf>,
     pub propia: bool,
     pub subido: Option<Value>,
+    pub ficha: Option<String>,
 }
 
 /// Lo que sale en cuanto estén sus archivos.
@@ -99,6 +103,10 @@ pub struct Subir {
     /// Dónde dejar una imagen convertida.
     carpeta: Option<PathBuf>,
     cortar: Arc<AtomicBool>,
+}
+
+fn ficha_nueva() -> String {
+    format!("image_{}", t3_wire::new_id())
 }
 
 fn termina_en(nombre: &str, cuales: &[&str]) -> bool {
@@ -216,6 +224,7 @@ impl Adjunto {
             ruta: Some(ruta.to_owned()),
             propia: false,
             antes: None,
+            ficha: ficha_nueva(),
         })
     }
 
@@ -230,6 +239,7 @@ impl Adjunto {
             mini: None,
             ruta: None,
             propia: false,
+            ficha: a.placed.clone().unwrap_or_else(ficha_nueva),
             antes: Some(a),
         }
     }
@@ -245,6 +255,7 @@ impl Adjunto {
             ruta: g.ruta,
             propia: g.propia,
             antes: g.subido.as_ref().and_then(Attachment::read),
+            ficha: g.ficha.unwrap_or_else(ficha_nueva),
         }
     }
 
@@ -257,6 +268,23 @@ impl Adjunto {
             ruta: self.ruta.clone(),
             propia: self.propia,
             subido: self.en_el_servidor().map(Attachment::json),
+            ficha: self.imagen.then(|| self.ficha.clone()),
+        }
+    }
+
+    pub fn ruta(&self) -> Option<&Path> {
+        self.ruta.as_deref()
+    }
+
+    pub fn ficha(&self) -> &str {
+        &self.ficha
+    }
+
+    /// La imagen, puesta en el texto.
+    pub fn nombrada(&self) -> Named {
+        Named::Image {
+            context: self.ficha.clone(),
+            label: self.nombre.clone(),
         }
     }
 
@@ -272,6 +300,15 @@ impl Adjunto {
         if let Subida::Listo(a) = std::mem::replace(&mut self.paso, Subida::Espera) {
             self.antes = Some(a);
         }
+    }
+
+    /// Se lo había sacado, y vuelve: lo que conteste una subida cortada ya no es de este.
+    pub fn de_vuelta(&mut self) {
+        self.cortar();
+        if !matches!(self.paso, Subida::Listo(_)) {
+            (self.id, self.paso) = (t3_wire::new_id(), Subida::Espera);
+        }
+        self.por_comprobar();
     }
 
     fn cortar(&self) {
@@ -565,7 +602,25 @@ impl Compositor {
     }
 
     /// Los suma a lo que se está escribiendo en ese hilo. Los que no se pueden dicen por qué.
+    /// Como en T3, una imagen queda además en el lugar del texto donde estaba el cursor; sin nada
+    /// escrito, solo arriba.
     pub fn sumar(&mut self, key: &ThreadKey, nuevos: Vec<Result<Adjunto, String>>) {
+        let e = self.hilos.entry(key.clone()).or_default();
+        let antes = e.adjuntos.len();
+        self.sumar_arriba(key, nuevos);
+        let Some(e) = self.hilos.get_mut(key) else {
+            return;
+        };
+        let nuevas = e.adjuntos[antes..].iter().filter(|a| a.imagen);
+        let nuevas: Vec<String> = nuevas.map(|a| a.nombrada().text()).collect();
+        if !nuevas.is_empty() && e.edicion.is_none() && !e.texto.text.trim().is_empty() {
+            fichas::pegar_suelto(&mut e.texto, &(nuevas.join(" ") + " "));
+            self.guardar();
+        }
+    }
+
+    /// Sin nombrarlos en el texto.
+    fn sumar_arriba(&mut self, key: &ThreadKey, nuevos: Vec<Result<Adjunto, String>>) {
         let e = self.hilos.entry(key.clone()).or_default();
         e.error = None;
         for nuevo in nuevos {
@@ -660,7 +715,11 @@ impl Compositor {
             .adjuntos
             .iter()
             .map(|a| match &a.paso {
-                Subida::Listo(l) => Some(l.clone()),
+                Subida::Listo(l) => {
+                    let mut l = l.clone();
+                    l.placed = a.imagen.then(|| a.ficha.clone());
+                    Some(l)
+                }
                 _ => None,
             })
             .collect();
@@ -716,6 +775,14 @@ impl Compositor {
         a.cortar();
         if let (Some(s), Some(eq)) = (a.en_el_servidor(), self.equipos.get(entorno)) {
             eq.obrero.ya(Tarea::Descartar(s.id.clone()));
+        }
+    }
+
+    /// Lo que llevaba un borrador que no vuelve.
+    pub fn soltar_adjuntos(&self, entorno: &str, e: &Estado) {
+        for a in &e.adjuntos {
+            self.descartar(entorno, a);
+            a.borrar_copia();
         }
     }
 
@@ -810,8 +877,9 @@ impl App {
             }
             return true;
         }
-        if !t3_actions::mentions::named(que.text()).is_empty() {
-            fichas::pegar(&mut self.escrito_mut().texto, que.text());
+        if !named(que.text()).is_empty() {
+            let texto = self.traer_fotos(que.text());
+            fichas::pegar(&mut self.escrito_mut().texto, &texto);
             self.escribio();
             return true;
         }
@@ -854,6 +922,41 @@ impl App {
         si
     }
 
+    /// Un texto cortado de otro borrador trae consigo sus fotos. Las que ya no están quedan
+    /// nombradas nomás.
+    fn traer_fotos(&mut self, texto: &str) -> String {
+        let puede = self.escrito().edicion.is_none();
+        if let Some(key) = self.activo.clone().filter(|_| puede) {
+            let aca = &self.escrito().adjuntos;
+            let carpeta = self.comp.carpeta.clone();
+            let copiar = |a: &Adjunto| {
+                let bytes = std::fs::read(a.ruta.as_ref()?).ok()?;
+                let f = FileHandle::from_bytes(&a.nombre, bytes);
+                let copia = copiar(&f, None, carpeta.as_ref()?).ok()?;
+                let ficha = a.ficha.clone();
+                Some(Ok(Adjunto { ficha, ..copia }))
+            };
+            let copias = named(texto).into_iter().filter_map(|(_, que)| {
+                let Named::Image { context, .. } = que else {
+                    return None;
+                };
+                if aca.iter().any(|a| a.ficha == context) {
+                    return None;
+                }
+                let todos = self.comp.hilos.values().flat_map(|e| &e.adjuntos);
+                todos
+                    .into_iter()
+                    .find(|a| a.ficha == context)
+                    .and_then(copiar)
+            });
+            let copias: Vec<_> = copias.collect();
+            if !copias.is_empty() {
+                self.comp.sumar_arriba(&key, copias);
+            }
+        }
+        con_sus_fotos(texto, &self.escrito().adjuntos)
+    }
+
     /// Agrega un archivo que no está en el disco.
     pub fn adjuntar_hecho(&mut self, nombre: &str, bytes: Vec<u8>) {
         if let Some(key) = self.activo.clone().filter(|_| self.puede_adjuntar()) {
@@ -863,14 +966,47 @@ impl App {
 
     /// Lo mismo, en el borrador de ese hilo aunque no se esté viendo.
     pub fn adjuntar_a(&mut self, key: &ThreadKey, hechos: Vec<(String, Vec<u8>)>) {
+        let nuevos = self.hechos(key, hechos);
+        self.comp.sumar(key, nuevos);
+    }
+
+    /// Un texto con fotos: cada nombre entre corchetes que sea el de una queda como esa foto.
+    pub fn poner_con_fotos(&mut self, key: &ThreadKey, texto: &str, fotos: Vec<(String, Vec<u8>)>) {
+        let nuevas = self.hechos(key, fotos);
+        let antes = self.comp.estado(Some(key)).adjuntos.len();
+        self.comp.sumar_arriba(key, nuevas);
+        let e = self.comp.estado_mut(Some(key));
+        let mut texto = texto.to_owned();
+        for a in &e.adjuntos[antes..] {
+            let tronco = a.nombre.rsplit_once('.').map_or(&*a.nombre, |x| x.0);
+            let foto = Named::Image {
+                context: a.ficha.clone(),
+                label: tronco.to_owned(),
+            };
+            texto = texto.replace(&format!("[{tronco}]"), &foto.text());
+        }
+        let error = e.error.clone();
+        match &mut e.edicion {
+            _ if texto.is_empty() => {}
+            Some(ed) => ed.apartado = juntar(&ed.apartado, &texto),
+            None => self.poner_en(key, &texto),
+        }
+        self.comp.estado_mut(Some(key)).error = error;
+        self.comp.guardar();
+    }
+
+    fn hechos(
+        &self,
+        key: &ThreadKey,
+        hechos: Vec<(String, Vec<u8>)>,
+    ) -> Vec<Result<Adjunto, String>> {
         let max = self.maximo(key);
         let carpeta = self.comp.carpeta.clone();
         let uno = |(nombre, bytes): (String, Vec<u8>)| match &carpeta {
             Some(c) => copiar(&FileHandle::from_bytes(&nombre, bytes), max, c),
             None => Err(format!("'{nombre}' could not be saved.")),
         };
-        let nuevos = hechos.into_iter().map(uno).collect();
-        self.comp.sumar(key, nuevos);
+        hechos.into_iter().map(uno).collect()
     }
 
     pub fn sacar_adjunto(&mut self, id: &str) {
@@ -881,6 +1017,10 @@ impl App {
         if let Some(i) = e.adjuntos.iter().position(|a| a.id == id) {
             let a = e.adjuntos.remove(i);
             e.error = None;
+            fichas::sacar(
+                &mut e.texto,
+                |que| matches!(que, Named::Image { context, .. } if *context == a.ficha),
+            );
             self.comp.descartar(&key.environment, &a);
             a.borrar_copia();
             self.comp.guardar();
@@ -917,6 +1057,21 @@ impl App {
         self.comp.guardar();
         self.avisos.pedir_permiso();
     }
+}
+
+/// Una foto que el mensaje no lleva queda nombrada como texto.
+pub fn con_sus_fotos(texto: &str, adjuntos: &[Adjunto]) -> String {
+    let (mut todo, mut desde) = (String::new(), 0);
+    for (r, que) in named(texto) {
+        if let Named::Image { context, label } = &que
+            && !adjuntos.iter().any(|a| a.ficha == *context)
+        {
+            todo.push_str(&texto[desde..r.start]);
+            todo.push_str(label);
+            desde = r.end;
+        }
+    }
+    todo + &texto[desde..]
 }
 
 impl Envio {

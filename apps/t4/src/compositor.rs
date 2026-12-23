@@ -29,7 +29,7 @@ use t3_actions::{ForkPoint, Reply, Rewind, fork, rewind};
 use t3_state::sidebar::ThreadKey;
 use t3_state::{Link, LinkState, Phase, Projection};
 
-use crate::adjuntos::{self, Adjunto, Salida};
+use crate::adjuntos::{self, Adjunto, Salida, con_sus_fotos};
 use crate::almacen::Almacen;
 use crate::app::App;
 use crate::borradores::{BORRADORES, Bandeja, Escritor, Guardado, NuevoGuardado, guardados};
@@ -115,7 +115,7 @@ impl Envio {
 pub struct Edicion {
     pub run: String,
     /// Lo que había escrito antes, para devolverlo.
-    apartado: String,
+    pub apartado: String,
     pub guardando: bool,
 }
 
@@ -1354,8 +1354,10 @@ impl App {
         let Some(key) = self.clave_activa() else {
             return;
         };
-        let texto = fichas::entero(&self.escrito().texto).trim().to_owned();
-        if !self.escrito().para_mandar() {
+        let e = self.escrito();
+        let texto = con_sus_fotos(&fichas::entero(&e.texto), &e.adjuntos);
+        let texto = texto.trim().to_owned();
+        if !e.para_mandar() {
             return;
         }
         let traba = self.comp.traba(&key);

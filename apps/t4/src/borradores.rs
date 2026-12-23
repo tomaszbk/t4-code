@@ -51,6 +51,7 @@ pub struct NuevoGuardado {
     pub copia: Option<(String, bool)>,
     pub permisos: Option<String>,
     pub planea: bool,
+    pub desde: i64,
     /// Lo que se estaba mandando: hasta que está en la bandeja, solo queda acá.
     pub saliendo: String,
     pub saliendo_con: Vec<AdjuntoGuardado>,

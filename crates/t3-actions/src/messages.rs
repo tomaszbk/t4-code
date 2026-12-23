@@ -73,7 +73,9 @@ impl Message {
             "messageId": self.id, "text": self.text,
             "attachments": self.attachments.iter().map(Attachment::json).collect::<Vec<_>>(),
         });
-        let known: Vec<Value> = self.reply.iter().map(|r| r.json().clone()).collect();
+        let reply = self.reply.iter().map(|r| r.json().clone());
+        let images = self.attachments.iter().filter_map(Attachment::context);
+        let known: Vec<Value> = reply.chain(images).collect();
         if let Some(context) = context(&self.text, &self.environment, &known) {
             out["context"] = context;
         }
@@ -238,7 +240,7 @@ impl Outgoing<'_> {
             message: text(body, "messageId")?,
             text: said,
             reply,
-            attachments: Attachment::all(&body["attachments"]),
+            attachments: Attachment::of(body),
             starts,
         })
     }
@@ -511,6 +513,30 @@ mod tests {
         let mut broken = saved;
         broken["commandId"] = Value::Null;
         assert!(Pending::restore(broken).is_none());
+    }
+
+    /// El formato de `composerContextReferences.ts`.
+    #[test]
+    fn una_imagen_en_el_texto_va_con_su_registro() {
+        let one = |id: &str, placed: Option<&str>| {
+            let mut one = Attachment::read(&json!({ "type": "image", "id": id,
+                "name": "a [1].png", "mimeType": "image/png", "sizeBytes": 9 }))
+            .unwrap();
+            one.placed = placed.map(str::to_owned);
+            one
+        };
+        let message = Message {
+            attachments: vec![one("u", Some("image_x")), one("v", Some("image_y"))],
+            ..Message::new("hola ![a 1 .png](t3-context://v1/image/image_x)")
+        };
+        let pending = Pending::message("t", &message).unwrap();
+        let saved = pending.saved().unwrap();
+        let records = json!([{ "version": 1, "kind": "image", "contextId": "image_x",
+            "label": "a 1 .png", "attachmentId": "u", "name": "a [1].png",
+            "mimeType": "image/png", "sizeBytes": 9 }]);
+        assert_eq!(saved["context"]["records"], records);
+        let back = pending.outgoing().unwrap().attachments;
+        assert_eq!(back, [one("u", Some("image_x")), one("v", None)]);
     }
 
     #[test]

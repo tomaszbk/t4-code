@@ -242,6 +242,30 @@ fn los_equipos_se_ven_solo_al_senalar_devices() {
     assert!(rt.state().devices.abierta && !hay(&rt, "globo"));
 }
 
+/// Con la lista llena, abrir Snoozed no se lleva Settled fuera de la vista.
+#[test]
+fn las_secciones_cerradas_quedan_al_pie() {
+    let mut rt = con_lista();
+    let ventana = rt.read_rgba_buffer().unwrap().height as f32;
+    let y = |rt: &Banco, k: &str| rt.runtime().find(k).map(|n| n.1);
+    rt.update(|s, _| {
+        for k in ["seccion:working", "seccion:snoozed", "seccion:settled"] {
+            s.barra.plegadas.insert(k.into());
+        }
+        s.barra.rehacer();
+    });
+    cuadros(&mut rt, 3);
+    assert_eq!(rt.state().barra.al_pie, 3);
+    clic(&mut rt, "seccion:snoozed");
+    cuadros(&mut rt, 30);
+    assert_eq!(rt.state().barra.al_pie, 1);
+    let settled = y(&rt, "seccion:settled").unwrap();
+    assert!(settled < ventana - 48.0, "{settled} de {ventana}");
+    let snoozed = y(&rt, "seccion:snoozed").unwrap();
+    assert!(snoozed < settled, "{snoozed}");
+    crate::devices_pruebas::guardar_foto(&mut rt, "snoozed-abierta");
+}
+
 #[test]
 fn abrir_settled_no_se_estira_de_a_poco() {
     let mut rt = con_lista();

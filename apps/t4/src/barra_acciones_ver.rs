@@ -18,6 +18,7 @@ use crate::barra::{self, Fila, boton};
 use crate::barra_acciones::{
     AMedida, Accion, CANTIDAD, Donde, HORA, Hace, Modo, RENOMBRAR, Renglon, hoy, volvio,
 };
+use crate::borradores_ver;
 use crate::devices_ver::{DIALOGO, boton_texto, caja_de_campo, falla, tira};
 use crate::iconos as i;
 use crate::tema::{Tema, chico, letra, sm};
@@ -51,6 +52,11 @@ impl<'a> Extra<'a> {
 
     fn puede(&self) -> bool {
         !self.hallada && !self.s.comp.solo_mira(&self.r.key.environment)
+    }
+
+    /// El lápiz, si quedó algo escrito.
+    pub fn lapiz(&self) -> Option<El> {
+        (!self.hallada && self.s.sin_mandar(&self.r.key)).then(|| borradores_ver::lapiz(self.t))
     }
 
     pub fn con_botones(&self) -> bool {
@@ -135,6 +141,8 @@ impl<'a> Extra<'a> {
             move |s: &mut App, _: &mut Tx| s.hacer_con(&key, a.clone())
         };
         let fila = row().h(20.0).center_y().shrink_by(0.0).mr(-4.0);
+        let sin_mandar = self.s.sin_mandar(&r.key);
+        let fila = fila.children(sin_mandar.then(|| borradores_ver::cruz(&r.key, 14.0, self.t)));
         Some(match r.section {
             Section::Snoozed => fila.child(
                 self.boton(
@@ -211,12 +219,7 @@ impl App {
             s.abrir_menu_de_hilo(&menu, Some([p.x, p.y]), tx)
         })
         .on_hover_change(move |s: &mut App, dentro, _: &mut Tx| {
-            let a = &mut s.acciones;
-            if dentro {
-                a.encima = Some(encima.clone());
-            } else if a.encima.as_ref() == Some(&encima) {
-                a.encima = None;
-            }
+            s.acciones.pasar_por(&encima, dentro);
         })
     }
 }
@@ -729,16 +732,21 @@ pub fn flotantes(s: &App) -> Vec<El> {
 /// "Settled, Undo", al lado de Devices (`SidebarThreadUndoNotice`).
 pub fn deshacer(s: &App, t: &Tema) -> Option<El> {
     let c = &t.c;
-    s.acciones.se_puede_deshacer().map(|que| {
+    let hecho = s.acciones.se_puede_deshacer();
+    let que = match &s.tirado {
+        Some(_) => Some(("Discarded", "draft")),
+        None => hecho.map(|h| (h.dice(), "thread")),
+    };
+    que.map(|(dice, cual)| {
         row()
             .key("hecho")
             .role("status")
-            .label(format!("{} 1 thread", que.dice()))
+            .label(format!("{dice} 1 {cual}"))
             .grow(1.0)
             .gap(4.0)
             .pl(8.0)
             .center_y()
-            .child(chico(format!("{},", que.dice()), 400.0).color(c.sidebar_muted))
+            .child(chico(format!("{dice},"), 400.0).color(c.sidebar_muted))
             .child(
                 el().key("hecho-deshacer")
                     .role("button")

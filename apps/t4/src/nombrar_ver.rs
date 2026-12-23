@@ -38,6 +38,7 @@ pub fn ficha(t: &Tema) -> impl Fn(&str) -> PillStyle + 'static {
             Some(Named::File(_)) => (&i::ARCHIVO, archivo),
             Some(Named::Thread { .. }) => (&i::HILOS, hilo),
             Some(Named::Response { .. }) => (&i::RESPONDER, liso),
+            Some(Named::Image { .. }) => (&i::IMAGEN, liso),
             Some(Named::Quote { .. }) => (&i::CITA, cita),
             Some(Named::Model { .. }) => (&i::AGENTE, liso),
             Some(Named::Secret { .. }) => (&i::LLAVE, liso),

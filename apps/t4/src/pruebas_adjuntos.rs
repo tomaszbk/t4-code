@@ -6,6 +6,8 @@ use rune::{ClipboardContent, ClipboardImage, Key};
 use serde_json::json;
 use t3_actions::{Attachment, Failure};
 
+use session_view::TimelineHost;
+
 use crate::medir::Banco;
 use crate::obrero::{Tarea, Vuelta};
 use crate::pruebas::{clic, cuadros, hay, tecla};
@@ -162,10 +164,11 @@ fn pegar_y_elegir() {
     assert_eq!(copias(), 1);
     // Con texto, vale el texto.
     pegar(&mut rt, ClipboardContent::new("b").with_image(imagen()));
-    assert_eq!((escrito(&rt), nombres(&rt).len()), ("ab", 1));
+    assert_eq!((escrito(&rt), nombres(&rt).len()), ("a image.png b", 1));
     let id = llevados(&rt)[0].0.clone();
     clic(&mut rt, &format!("sacar-{id}"));
     assert_eq!(copias(), 0, "la copia era nuestra");
+    assert_eq!(escrito(&rt), "a b", "se va también del texto");
 
     clic(&mut rt, "adjuntar");
     let elegido = c.con("notas.md", b"# hola");
@@ -199,26 +202,172 @@ fn pegar_sin_el_cursor_en_el_cuadro_va_al_mensaje() {
         cuadros(rt, 3);
     };
     pegar(&mut rt, ClipboardContent::new("").with_image(imagen()));
-    assert_eq!((escrito(&rt), nombres(&rt).len()), ("hola", 1));
+    assert_eq!((escrito(&rt), nombres(&rt).len()), ("hola image.png ", 1));
     pegar(&mut rt, ClipboardContent::new(" y chau"));
-    assert_eq!(escrito(&rt), "hola y chau");
+    assert_eq!(escrito(&rt), "hola image.png  y chau");
     // «Copiar imagen» en un navegador deja también su dirección.
     let copiada = ClipboardContent::new("https://example.com/a.png")
         .with_html("<meta charset='utf-8'><img src=\"https://example.com/a.png\"/>");
     pegar(&mut rt, copiada.with_image(imagen()));
-    assert_eq!((escrito(&rt), nombres(&rt).len()), ("hola y chau", 2));
+    assert_eq!(
+        (escrito(&rt), nombres(&rt).len()),
+        ("hola image.png  y chau image.png ", 2)
+    );
     // Un párrafo con una foto: van los dos.
     let parrafo =
         ClipboardContent::new("!").with_html("<p>!</p><img src=\"https://example.com/a.png\">");
     pegar(&mut rt, parrafo.with_image(imagen()));
-    assert_eq!((escrito(&rt), nombres(&rt).len()), ("hola y chau!", 3));
+    assert_eq!(
+        (escrito(&rt), nombres(&rt).len()),
+        ("hola image.png  y chau image.png image.png !", 3)
+    );
     // Una planilla: solo el texto.
     let planilla = ClipboardContent::new("?").with_html("<table><tr><td>?</td></tr></table>");
     pegar(&mut rt, planilla.with_image(imagen()));
-    assert_eq!((escrito(&rt), nombres(&rt).len()), ("hola y chau!?", 3));
+    assert_eq!(
+        (escrito(&rt), nombres(&rt).len()),
+        ("hola image.png  y chau image.png image.png !?", 3)
+    );
     assert_eq!(rt.state().escrito().error, None);
     pegar(&mut rt, ClipboardContent::default());
     assert!(rt.state().escrito().error.is_some());
+}
+
+/// Como en T3: `hola 🖼 image.png`, y el agente sabe cuál es cada una.
+#[test]
+fn una_foto_pegada_queda_en_el_texto_y_se_abre() {
+    let c = Carpeta::nueva();
+    let mut rt = abierta(hilo(&[]));
+    rt.state_mut().comp.carpeta = Some(c.0.join("attachments"));
+    let imagen = || ClipboardContent::new("").with_image(ClipboardImage::from_png(foto()).unwrap());
+    rt.update(|_, tx| tx.focus(crate::compositor::ESCRIBIR, false));
+    cuadros(&mut rt, 2);
+    rt.runtime_mut().paste_content(imagen());
+    cuadros(&mut rt, 3);
+    assert_eq!(escrito(&rt), "", "sin nada escrito va solo arriba");
+    escribir(&mut rt, "hola");
+    rt.runtime_mut().paste_content(imagen());
+    cuadros(&mut rt, 3);
+    assert_eq!(escrito(&rt), "hola image.png ");
+    let entero = |rt: &Banco| crate::fichas::entero(&rt.state().escrito().texto);
+    let crudo = entero(&rt);
+    let ids: Vec<String> = llevados(&rt).into_iter().map(|(id, _)| id).collect();
+
+    // Tocar la miniatura la abre; Escape la cierra y se sigue escribiendo.
+    let a_la_vista = |rt: &Banco| rt.state().media_store().viewing.is_some();
+    let esperar = |rt: &mut Banco, que: bool| {
+        for _ in 0..200 {
+            cuadros(rt, 1);
+            if a_la_vista(rt) == que {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("a la vista: {}", !que);
+    };
+    clic(&mut rt, &format!("adjunto-{}", ids[1]));
+    esperar(&mut rt, true);
+    cuadros(&mut rt, 30);
+    crate::devices_pruebas::guardar_foto(&mut rt, "foto-abierta");
+    tecla(&mut rt, Key::Escape);
+    esperar(&mut rt, false);
+    cuadros(&mut rt, 30);
+    crate::devices_pruebas::guardar_foto(&mut rt, "foto-en-el-texto");
+    for c in "chau".chars() {
+        tecla(&mut rt, Key::Text(c.to_string()));
+    }
+    assert_eq!(escrito(&rt), "hola image.png chau");
+
+    // Cortar el texto y pegarlo en otro hilo se lleva la foto.
+    let otro = t3_state::sidebar::ThreadKey {
+        environment: rt.state().activo.clone().unwrap().environment,
+        thread: "otro".into(),
+    };
+    let este = rt.state().activo.clone().unwrap();
+    rt.state_mut().comp.hilos.entry(otro.clone()).or_default();
+    rt.state_mut().activo = Some(otro.clone());
+    rt.state_mut().pegar(&ClipboardContent::new(crudo.clone()));
+    let pegado = (entero(&rt), rt.state().escrito().adjuntos.len());
+    rt.state_mut().activo = Some(este);
+    assert_eq!(pegado, (crudo.clone(), 1));
+
+    // Sale con el registro que dice cuál es.
+    pedido(&rt);
+    tecla(&mut rt, Key::Enter);
+    for (n, id) in ids.iter().enumerate() {
+        let a = json!({ "type": "image", "id": format!("allá-{n}"), "name": "image.png",
+            "mimeType": "image/png", "sizeBytes": 4 });
+        let como = Ok(Attachment::read(&a).unwrap());
+        contestar(
+            &mut rt,
+            Vuelta::Subido {
+                id: id.clone(),
+                como,
+            },
+        );
+    }
+    let mut todo = pedido(&rt);
+    let Some(Tarea::Mensaje { pending, .. }) = todo.pop() else {
+        panic!("no salió");
+    };
+    let va = pending.saved().unwrap();
+    assert_eq!(va["text"], format!("{crudo}chau"));
+    let records = va["context"]["records"].as_array().unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0]["attachmentId"], "allá-1");
+    assert!(crudo.contains(records[0]["contextId"].as_str().unwrap()));
+}
+
+/// La que se nombra en un mensaje ya mandado se ve con su dibujo, y tocarla la abre.
+#[test]
+fn la_foto_nombrada_en_un_mensaje_se_abre() {
+    let foto_de = |id: &str| {
+        json!({ "type": "image", "id": id, "name": "image.png",
+        "mimeType": "image/png", "sizeBytes": 4 })
+    };
+    let texto = "hola ![image.png](t3-context://v1/image/image_x) chau";
+    let mut p = crate::pruebas::proyeccion(
+        "h",
+        json!([{ "messageId": "m1", "type": "user_message",
+            "status": "completed", "ordinal": 0, "inputIntent": "turn_start", "text": texto,
+            "attachments": [foto_de("a"), foto_de("b")], "createdAt": "2026-01-01T00:00:00Z",
+            "updatedAt": "2026-01-01T00:00:00Z" }]),
+    );
+    let mut item = (*p.visible_turn_items[0].item).clone();
+    item["id"] = "con-foto".into();
+    p.visible_turn_items[0].item = item.into();
+    p.messages.push(
+        json!({ "id": "m1", "threadId": "h", "role": "user", "text": texto,
+        "attachments": [foto_de("a"), foto_de("b")],
+        "context": { "version": 1, "records": [{ "version": 1, "kind": "image",
+            "contextId": "image_x", "attachmentId": "b" }] },
+        "createdAt": "2026-01-01T00:00:00Z", "updatedAt": "2026-01-01T00:00:00Z" })
+        .into(),
+    );
+    let mut rt = abierta(p);
+    let mut suyas = opencode_kit::model::user_files("con-foto").to_vec();
+    assert_eq!(suyas.len(), 2);
+    for a in &mut suyas {
+        a.bytes = foto().into();
+    }
+    opencode_kit::model::set_user_files("con-foto", suyas);
+    cuadros(&mut rt, 5);
+    crate::devices_pruebas::guardar_foto(&mut rt, "foto-mandada");
+    rt.update(|s, tx| s.abrir_enlace("t3-context://v1/image/image_x", tx));
+    for _ in 0..200 {
+        cuadros(&mut rt, 1);
+        if rt.state().media_store().viewing.is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let abierta = rt
+        .state()
+        .media_store()
+        .viewing
+        .as_ref()
+        .expect("no se abrió");
+    assert_eq!(abierta.id(), "user-attachments:con-foto:1");
 }
 
 mod en_vivo {
@@ -369,24 +518,34 @@ mod en_vivo {
             rt
         };
         let mut rt = abrir();
-        rt.update(|_, tx| tx.focus(ESCRIBIR, false));
+        rt.update(|s, tx| {
+            let texto = &mut s.escrito_mut().texto;
+            texto.replace_text("guion\ndi La vi.\nfin\n");
+            tx.focus(ESCRIBIR, false);
+        });
         cuadros(&mut rt, 2);
         let imagen = ClipboardImage::from_png(foto()).unwrap();
         rt.runtime_mut()
             .paste_content(ClipboardContent::new("").with_image(imagen));
         cuadros(&mut rt, 3);
         assert_eq!(nombres(&rt), ["image.png"]);
-        rt.update(|s, _| {
-            s.escrito_mut().texto.replace_text("guion\ndi La vi.\nfin");
-        });
         crate::devices_pruebas::guardar_foto(&mut rt, "foto-antes");
-        rt.update(|_, tx| tx.focus(ESCRIBIR, false));
-        cuadros(&mut rt, 1);
         tecla(&mut rt, Key::Enter);
         cuadros(&mut rt, 3);
         crate::devices_pruebas::guardar_foto(&mut rt, "foto-saliendo");
         esperar(&mut rt, "la respuesta", |rt| dicho(rt).contains("La vi."));
         esperar(&mut rt, "la foto", |_| vista() == Some(vec![foto().len()]));
+        // El servidor guarda dónde va en el texto, como las que manda T3.
+        let p = directo.thread(&id).unwrap();
+        let mio = p.messages.iter().rev().find(|m| m["role"] == "user");
+        let mio = mio.unwrap();
+        let registro = &mio["context"]["records"][0];
+        assert_eq!(registro["kind"], "image", "{mio}");
+        let enlace = format!(
+            "t3-context://v1/image/{}",
+            registro["contextId"].as_str().unwrap()
+        );
+        assert!(mio["text"].as_str().unwrap().contains(&enlace), "{mio}");
         cuadros(&mut rt, 30);
         crate::devices_pruebas::guardar_foto(&mut rt, "foto-chat");
         drop(rt);

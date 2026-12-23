@@ -1,12 +1,15 @@
 //! Los ajustes que guarda cada servidor, en la ventana de Settings.
 
-use rune::{El, Tx, col, text};
+use rune::{El, Tx, col, icon, row, text};
 use serde_json::Value;
 
 use crate::ajustes::{Lista, Pagina};
 use crate::ajustes_servidor::{Control, FILAS, Fila};
-use crate::ajustes_ver::{ANCHO_AVISOS, Medidas, Opcion, desplegable, fila, llave, seccion};
+use crate::ajustes_ver::{
+    ANCHO_AVISOS, Medidas, Opcion, desplegable, elegible, fila, llave, seccion,
+};
 use crate::app::App;
+use crate::iconos as i;
 use crate::tema::{Tema, sm};
 
 const SERVIDOR: &str = "ajuste-servidor";
@@ -64,23 +67,43 @@ pub fn secciones(s: &App, pagina: Pagina, m: &Medidas, t: &Tema) -> Vec<El> {
     let mut todo = Vec::new();
     // Con uno solo no hay nada que elegir.
     if s.servidores.len() > 1 {
-        let cual = desplegable(
+        // `SettingsScopeSentence`: un renglón, no una sección.
+        let cual = elegible(
+            row(),
             SERVIDOR,
             "Environment",
             nombre,
             Lista::Servidor,
-            ANCHO_AVISOS,
             s,
             t,
+        )
+        .max_w(240.0)
+        .h(24.0)
+        .px(8.0)
+        .child(icon(&i::EQUIPO, 14.0).color(c.muted_foreground))
+        .child(
+            text(nombre.to_owned())
+                .font(sm(400.0))
+                .color(c.foreground)
+                .truncate()
+                .shrink()
+                .min_w(0.0),
+        )
+        .child(icon(&i::ABAJO, 12.0).color(c.muted_foreground));
+        todo.push(
+            row()
+                .w_full()
+                .px(16.0)
+                .gap(6.0)
+                .center_y()
+                .child(
+                    text("Applying settings on")
+                        .font(sm(400.0))
+                        .color(c.muted_foreground)
+                        .shrink_by(0.0),
+                )
+                .child(cual),
         );
-        let de_quien = fila(
-            "Applies to",
-            "Saved on that computer, so T3 Code uses the same settings.",
-            Some(cual),
-            m,
-            t,
-        );
-        todo.push(seccion("Environment", vec![de_quien], t));
     }
     if let Some(por) = &s.ajustes.servidor.falla {
         todo.push(col().w_full().child(nota(por, c.error_foreground)));

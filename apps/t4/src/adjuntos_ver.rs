@@ -83,7 +83,7 @@ fn avance(a: &Adjunto) -> Option<String> {
     }
 }
 
-fn miniatura(a: &Adjunto, t: &Tema) -> El {
+fn miniatura(s: &App, a: &Adjunto, t: &Tema) -> El {
     let c = &t.c;
     let sobre = |b: El| b.fill(Color::BLACK.alpha(0.65));
     let cuadro = el()
@@ -109,7 +109,7 @@ fn miniatura(a: &Adjunto, t: &Tema) -> El {
             .center()
             .child(icon(&i::IMAGEN, 16.0).color(c.muted_foreground)),
     };
-    cuadro
+    s.abrible(a, cuadro)
         .children(avance(a).map(|va| {
             el().pin(Some(0.0), None, Some(0.0), Some(0.0))
                 .h(14.0)
@@ -181,7 +181,7 @@ pub fn ver(s: &App, t: &Tema) -> Option<El> {
             .w_full()
             .gap(8.0)
             .flex_wrap()
-            .children(fotos.into_iter().map(|a| miniatura(a, t)))
+            .children(fotos.into_iter().map(|a| miniatura(s, a, t)))
     });
     let otros = (!otros.is_empty()).then(|| {
         col()

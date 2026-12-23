@@ -7,6 +7,7 @@
 //! Qué ítems se esconden sale de `packages/client-runtime/src/state/turnItemPresentation.ts` de
 //! T3 Code.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -20,6 +21,26 @@ use t3_wire::model::{self as t3, Kind, Status, TurnItem};
 
 use crate::tarjeta::{Marca, Tarjeta};
 use crate::tiempo::ms;
+
+/// Una imagen puesta en el texto se ve como en el compositor: su nombre, que la abre.
+fn fotos_como_enlaces(texto: &str) -> Cow<'_, str> {
+    const FOTO: &str = "](t3-context://v1/image/";
+    if !texto.contains(FOTO) {
+        return texto.into();
+    }
+    let (mut sale, mut resto) = (String::with_capacity(texto.len()), texto);
+    while let Some((antes, sigue)) = resto.split_once(FOTO) {
+        match antes.rsplit_once("![") {
+            Some((texto, nombre)) if !nombre.contains('\n') => {
+                sale.extend([texto, "[", nombre]);
+            }
+            _ => sale.push_str(antes),
+        }
+        sale.push_str(FOTO);
+        resto = sigue;
+    }
+    (sale + resto).into()
+}
 
 /// Un pedido que contesta una respuesta empieza nombrándola: el nombre, y lo que dice sin eso.
 pub fn sin_cita(texto: &str) -> (Option<&str>, &str) {
@@ -721,6 +742,7 @@ impl Mapeo<'_> {
         } else {
             sin_cita(u.text).1
         };
+        let texto = &*fotos_como_enlaces(texto);
         let con_citas = t3_state::cite::readable(texto);
         out.push(Message::User {
             id: self.id.into(),

@@ -43,6 +43,8 @@ pub struct Attachment {
     pub name: String,
     pub mime: String,
     pub size: u64,
+    /// Con qué nombre está puesta en el texto ([`Named::Image`](crate::mentions::Named::Image)).
+    pub placed: Option<String>,
     /// El original, para no perder campos que no conocemos.
     record: Value,
 }
@@ -62,8 +64,32 @@ impl Attachment {
                 .as_u64()
                 .or(value["sizeBytes"].as_u64())
                 .unwrap_or(0),
+            placed: None,
             record: value.clone(),
         })
+    }
+
+    /// Los de un mensaje, con el lugar que tiene cada uno en el texto.
+    pub fn of(message: &Value) -> Vec<Attachment> {
+        let mut all = Self::all(&message["attachments"]);
+        let records = message["context"]["records"].as_array();
+        for one in &mut all {
+            let mut records = records.into_iter().flatten();
+            let own = records.find(|r| r["kind"] == "image" && r["attachmentId"] == *one.id);
+            one.placed = own.and_then(|r| Some(text(r, "contextId")?.to_owned()));
+        }
+        all
+    }
+
+    /// Lo que le dice al agente qué imagen es la que se puso en el texto.
+    pub(crate) fn context(&self) -> Option<Value> {
+        let to = self.placed.as_ref()?;
+        Some(json!({
+            "version": 1, "kind": "image", "contextId": to,
+            "label": crate::mentions::label(&self.name, "image"),
+            "attachmentId": self.id, "name": self.name, "mimeType": self.mime,
+            "sizeBytes": self.record["sizeBytes"],
+        }))
     }
 
     pub fn all(list: &Value) -> Vec<Attachment> {

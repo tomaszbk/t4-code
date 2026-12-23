@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use block2::RcBlock;
 use objc2::rc::Retained;
-use objc2::runtime::AnyClass;
-use objc2::{AnyThread, Message};
+use objc2::runtime::{AnyClass, AnyObject};
+use objc2::{AnyThread, Message, msg_send};
 use objc2_core_foundation::{
     CFData, CFDictionary, CFMutableData, CFNumber, CFRetained, CFString, CFType, CGPoint, CGRect,
     CGSize,
@@ -54,6 +54,34 @@ pub fn olvidar_permiso() {
     let hecho = c.args(["reset", "ScreenCapture", &id.to_string()]).output();
     if let Err(e) = hecho {
         eprintln!("t4: could not reset the screen permission: {e}");
+    }
+}
+
+/// Pasa esta app al frente aunque se esté usando otra. macOS no deja que una app se ponga sola adelante;
+/// abrirla de nuevo, como desde el Dock, sí. Tarda: va fuera del hilo de la ventana.
+pub fn al_frente() {
+    std::thread::sleep(Duration::from_millis(200));
+    let adelante = || {
+        let clase = AnyClass::get(c"NSRunningApplication")?;
+        // SAFETY: `+currentApplication` devuelve un `NSRunningApplication`, que se puede leer desde
+        // cualquier hilo; `isActive` devuelve un `BOOL`.
+        unsafe {
+            let esta: Option<Retained<AnyObject>> = msg_send![clase, currentApplication];
+            Some(msg_send![&*esta?, isActive])
+        }
+    };
+    if adelante() == Some(true) {
+        return;
+    }
+    let ruta = NSBundle::mainBundle().bundlePath().to_string();
+    // Sin empaquetar, la carpeta del programa no es una app.
+    if ruta.ends_with(".app") {
+        let hecho = std::process::Command::new("/usr/bin/open")
+            .arg(ruta)
+            .output();
+        if let Err(e) = hecho {
+            eprintln!("t4: could not come to the front: {e}");
+        }
     }
 }
 

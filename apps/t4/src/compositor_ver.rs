@@ -448,7 +448,9 @@ fn caja(s: &App, traba: Option<&Traba>, t: &Tema) -> El {
             false
         })
         .on_input_key(|s: &mut App, ev, tx| s.tecla_al_escribir(ev, tx))
-        .on_pill_press(|s: &mut App, id, en, tx| s.comentar_ficha(id, en, tx))
+        .on_pill_press(|s: &mut App, id, en, tx| {
+            s.ver_ficha(id, tx) || s.comentar_ficha(id, en, tx)
+        })
         .on_input_paste(|s: &mut App, que, _: &mut Tx| s.pegar(que))
         .return_inserts_newline(angosta || s.enter_baja())
         .on_submit(|s: &mut App, tx: &mut Tx| {

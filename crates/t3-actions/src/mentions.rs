@@ -27,6 +27,7 @@ const QUOTE: usize = 32;
 const CONTEXT: &str = "t3-context://v1/thread/thread_";
 /// Una respuesta que se contesta: ver [`crate::reply`].
 pub(crate) const RESPONSE: &str = "t3-context://v1/response/";
+const IMAGE: &str = "t3-context://v1/image/";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -389,6 +390,12 @@ pub enum Named {
         context: String,
         label: String,
     },
+    /// Una imagen del mensaje, en el lugar del texto donde se la puso. `context`:
+    /// [`Attachment::placed`](crate::Attachment::placed).
+    Image {
+        context: String,
+        label: String,
+    },
     /// Un tramo citado de una respuesta, y cómo se ve su ficha.
     Quote {
         citation: Box<Citation>,
@@ -420,6 +427,12 @@ impl Named {
             Named::File(path) => file_link(path),
             Named::Thread { id, title } => format!("[{}]({CONTEXT}{id})", label(title, "thread")),
             Named::Response { context, label } => format!("[{label}]({RESPONSE}{context})"),
+            Named::Image {
+                context,
+                label: name,
+            } => {
+                format!("![{}]({IMAGE}{context})", label(name, "image"))
+            }
             Named::Quote { citation, .. } => citation.link(),
             Named::Model { instance, model } => format!("model:{instance}/{model}"),
             Named::Secret { name, file } => {
@@ -436,7 +449,9 @@ impl Named {
                 name => name,
             },
             Named::Thread { title, .. } => title,
-            Named::Response { label, .. } | Named::Quote { label, .. } => label,
+            Named::Response { label, .. }
+            | Named::Image { label, .. }
+            | Named::Quote { label, .. } => label,
             Named::Model { model, .. } => model,
             Named::Secret { name, .. } => name,
         }
@@ -467,6 +482,7 @@ fn find(text: &str, from: usize) -> Option<(Range<usize>, Named)> {
         .find_map(|at| {
             let rest = &text[at..];
             let (len, one) = match bytes[at] {
+                b'!' if rest.starts_with("![") => read_image(rest)?,
                 b'[' => read_link(rest)?,
                 b'm' if starts_name(text, at, " ,([\"'") => read_model(rest)?,
                 c if c == b'_' || c.is_ascii_alphabetic() => {
@@ -484,6 +500,22 @@ fn starts_name(text: &str, at: usize, after: &str) -> bool {
         .chars()
         .next_back()
         .is_none_or(|c| c.is_whitespace() || after.contains(c))
+}
+
+fn read_image(s: &str) -> Option<(usize, Named)> {
+    let middle = s.find("](")?;
+    let name = s[2..middle].to_owned();
+    let to = s[middle + 2..].strip_prefix(IMAGE)?;
+    let context = &to[..to.find(')')?];
+    let len = middle + 2 + IMAGE.len() + context.len() + 1;
+    let context = is_context_id(context).then(|| context.to_owned())?;
+    (!name.contains('\n')).then_some((
+        len,
+        Named::Image {
+            context,
+            label: name,
+        },
+    ))
 }
 
 fn read_link(s: &str) -> Option<(usize, Named)> {
@@ -557,8 +589,8 @@ pub fn is_secret_name(name: &str) -> bool {
         && name.chars().all(|c| c == '_' || c.is_ascii_alphanumeric())
 }
 
-/// Los registros que acompañan al texto para que el agente encuentre los hilos nombrados y la
-/// respuesta que se contesta. `known`: los que no se pueden armar con el texto.
+/// Los registros que acompañan al texto para que el agente encuentre los hilos nombrados, las
+/// imágenes puestas en él y la respuesta que se contesta. `known`: los que no se pueden armar con el texto.
 pub(crate) fn context(message: &str, environment: &str, known: &[Value]) -> Option<Value> {
     let mut records: Vec<Value> = Vec::new();
     for (_, one) in named(message) {
@@ -567,7 +599,7 @@ pub(crate) fn context(message: &str, environment: &str, known: &[Value]) -> Opti
                 "version": 1, "kind": "thread", "contextId": format!("thread_{id}"),
                 "label": title, "environmentId": environment, "threadId": id, "title": title,
             }),
-            Named::Response { context, .. } => {
+            Named::Response { context, .. } | Named::Image { context, .. } => {
                 let mut known = known.iter();
                 match known.find(|one| one["contextId"] == *context) {
                     Some(record) => record.clone(),
@@ -783,6 +815,10 @@ mod tests {
                 id: "0-a".into(),
                 title: "Arreglar la barra".into(),
             },
+            Named::Image {
+                context: "image_0-b".into(),
+                label: "image.png".into(),
+            },
             Named::Model {
                 instance: "codex".into(),
                 model: "gpt-5.5".into(),
@@ -801,10 +837,10 @@ mod tests {
         assert_eq!(found, all);
         assert_eq!(
             plain(&text),
-            "Mirá My File (draft).md y apps y é.tsx y uno y Arreglar la barra y gpt-5.5 y API_KEY y"
+            "Mirá My File (draft).md y apps y é.tsx y uno y Arreglar la barra y image.png y gpt-5.5 y API_KEY y"
         );
         // Un enlace que escribió la persona sigue siendo texto.
-        assert!(named("[acá](https://a.b/c) y remodel:a/b").is_empty());
+        assert!(named("[acá](https://a.b/c) ![b](https://a.b/c.png) y remodel:a/b").is_empty());
         let (range, _) = &named("(model:codex/gpt-5.5).")[0];
         assert_eq!(*range, 1..20);
 

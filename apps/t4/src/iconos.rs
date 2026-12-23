@@ -259,13 +259,17 @@ pub fn programa(id: &str) -> Option<&'static Icon> {
     })
 }
 
+/// Con sus colores (`AntigravityIcon` de T3).
+static ANTIGRAVITY: Icon = Icon::svg("antigravity", include_str!("../iconos/antigravity.svg"));
+
 /// El ícono del proveedor de un agente. `None` si no se conoce.
 pub fn proveedor(driver: &str) -> Option<&'static Icon> {
     let id = match driver {
         "claudeAgent" => "claude-agent",
         "codex" | "openai" => "openai",
         "anthropic" => "anthropic",
-        "antigravity" | "gemini" => "google",
+        "antigravity" => return Some(&ANTIGRAVITY),
+        "gemini" => "google",
         "cursor" => "cursor",
         "opencode" => "opencode",
         "openrouter" => "openrouter",

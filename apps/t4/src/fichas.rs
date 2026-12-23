@@ -64,14 +64,42 @@ pub fn meter(t: &mut TextEdit, r: std::ops::Range<usize>, id: String, nombre: &s
 
 /// Pega un texto que nombra cosas, por ejemplo copiado de otro mensaje.
 pub fn pegar(t: &mut TextEdit, texto: &str) {
-    preparar(t);
+    let nombrado = named(texto);
+    if !nombrado.is_empty() {
+        preparar(t);
+    }
     let mut desde = 0;
-    for (r, que) in named(texto) {
+    for (r, que) in nombrado {
         t.insert(&texto[desde..r.start]);
         t.insert_pill(&texto[r.clone()], &dice(&que));
         desde = r.end;
     }
     t.insert(&texto[desde..]);
+}
+
+/// Lo mismo donde está el cursor, separado de lo que haya al lado.
+pub fn pegar_suelto(t: &mut TextEdit, texto: &str) {
+    let (a, b) = (t.anchor.min(t.focus), t.anchor.max(t.focus));
+    let texto = crate::dictado::separado(&t.text[..a], texto, &t.text[b..]);
+    pegar(t, &texto);
+}
+
+/// Saca las fichas de lo que ya no va, con el espacio que las sigue. El cursor queda donde estaba.
+pub fn sacar(t: &mut TextEdit, cual: impl Fn(&Named) -> bool) {
+    let suyas = t
+        .pills()
+        .filter(|(_, id)| que_es(id).is_some_and(|q| cual(&q)));
+    let suyas: Vec<_> = suyas.map(|(r, _)| r).collect();
+    for r in suyas.into_iter().rev() {
+        let fin = r.end + usize::from(t.text[r.end..].starts_with(' '));
+        let donde = match t.focus {
+            f if f >= fin => f - (fin - r.start),
+            f => f.min(r.start),
+        };
+        (t.anchor, t.focus) = (r.start, fin);
+        t.insert("");
+        t.set_caret(donde);
+    }
 }
 
 /// Qué número de ficha es la que está en `donde`, entre las que son iguales.
@@ -113,5 +141,12 @@ mod tests {
         assert_eq!((entero(&t).as_str(), t.pills().count()), ("nada", 0));
         pegar(&mut t, " [b](./b)");
         assert_eq!((entero(&t).as_str(), &*t.text), ("nada [b](./b)", "nada b"));
+        // Sacar las de una cosa deja las otras y el cursor donde estaba.
+        poner(&mut t, "uno [a](./a) dos [b](./b) [a](./a) tres");
+        assert_eq!(&*t.text, "uno a dos b a tres");
+        t.set_caret("uno a dos b".len());
+        sacar(&mut t, |q| *q == Named::File("a".into()));
+        assert_eq!(entero(&t), "uno dos [b](./b) tres");
+        assert_eq!(t.focus, "uno dos b".len());
     }
 }

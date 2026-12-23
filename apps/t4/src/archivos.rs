@@ -163,13 +163,24 @@ pub fn ficha(oscuro: bool, url: &str) -> Option<PillStyle> {
         true => Color::srgba_u8(0x0d, 0x9a, 0xb4, 255),
         false => Color::srgba_u8(0x00, 0x6d, 0x80, 255),
     };
-    let (archivo, _) = de_enlace(url).filter(|(_, ficha)| *ficha)?;
+    let liso = match oscuro {
+        true => Color::srgba_u8(0xf5, 0xf5, 0xf5, 255),
+        false => Color::srgba_u8(0x26, 0x26, 0x26, 255),
+    };
     let look = PillStyle::new().bg(Color::TRANSPARENT).fg(tinta);
+    let look = look.pad_x(0.0).margin_x(0.0);
+    match crate::fotos::de_contexto(url) {
+        Some(("image", _)) => return Some(look.fg(liso).icon(&crate::iconos::IMAGEN)),
+        Some(("file", _)) => return Some(look.icon(&crate::iconos::ARCHIVO)),
+        Some(("thread", _)) => return Some(look.icon(&crate::iconos::HILOS)),
+        _ => {}
+    }
+    let (archivo, _) = de_enlace(url).filter(|(_, ficha)| *ficha)?;
     let dibujo = match archivo.ruta.ends_with('/') {
         true => &crate::iconos::CARPETA,
         false => rune_theme_opencode::file_icons::file(archivo.nombre()),
     };
-    Some(look.icon(dibujo).pad_x(0.0).margin_x(0.0))
+    Some(look.icon(dibujo))
 }
 
 /// El archivo al que lleva uno de los enlaces de [`enlazar`], y si se muestra con ícono.

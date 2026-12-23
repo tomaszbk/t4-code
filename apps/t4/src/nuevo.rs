@@ -47,6 +47,8 @@ pub struct Nuevo {
     /// `None`: todavía no se sabe. Vacía: no es un repositorio.
     pub ramas: Option<Vec<Branch>>,
     pub preguntado: bool,
+    /// Cuándo se empezó.
+    pub desde: i64,
 }
 
 impl Nuevo {
@@ -58,6 +60,7 @@ impl Nuevo {
             elegida: false,
             ramas: None,
             preguntado: false,
+            desde: jiff::Timestamp::now().as_millisecond(),
         }
     }
 
@@ -69,6 +72,7 @@ impl Nuevo {
         Nuevo {
             elegida: g.elegida,
             carpeta: g.elegida.then_some(carpeta),
+            desde: g.desde,
             ..Nuevo::en(
                 Arc::new(g.proyecto),
                 g.previo.as_ref().and_then(Selection::read),
@@ -81,6 +85,7 @@ impl Nuevo {
             proyecto: (*self.proyecto).clone(),
             previo: self.previo.as_ref().map(Selection::json),
             elegida: self.elegida,
+            desde: self.desde,
             copia: match &self.carpeta {
                 Some(Workspace::Worktree { base, from_origin }) if self.elegida => {
                     Some((base.clone(), *from_origin))

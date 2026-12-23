@@ -349,27 +349,10 @@ pub fn desplegable(
     t: &Tema,
 ) -> El {
     let c = &t.c;
-    let abierto = s.ajustes.lista == Some(lista);
-    con_teclado(row(), t)
-        .key(clave)
-        .role("combobox")
-        .label(format!("{dice}: {elegido}"))
-        .expanded(abierto)
+    elegible(row(), clave, dice, elegido, lista, s, t)
         .w(ancho)
         .h(28.0)
         .px(10.0)
-        .gap(6.0)
-        .radius(8.0)
-        .center_y()
-        .fill(match t.oscuro {
-            true => c.input.alpha(c.input.a * 0.32),
-            false => c.background,
-        })
-        .border(1.0, c.input)
-        .cursor(Cursor::Pointer)
-        .on_press(move |s: &mut App, _: &mut Tx| {
-            s.ajustes.lista = (s.ajustes.lista != Some(lista)).then_some(lista);
-        })
         .child(
             text(elegido.to_owned())
                 .font(sm(400.0))
@@ -384,6 +367,37 @@ pub fn desplegable(
                 .color(c.muted_foreground.alpha(0.7))
                 .mr(-4.0),
         )
+}
+
+/// La caja que abre una lista, sin nada adentro.
+pub fn elegible(
+    caja: El,
+    clave: &'static str,
+    dice: &str,
+    elegido: &str,
+    lista: Lista,
+    s: &App,
+    t: &Tema,
+) -> El {
+    let c = &t.c;
+    let abierto = s.ajustes.lista == Some(lista);
+    con_teclado(caja, t)
+        .key(clave)
+        .role("combobox")
+        .label(format!("{dice}: {elegido}"))
+        .expanded(abierto)
+        .gap(6.0)
+        .radius(8.0)
+        .center_y()
+        .fill(match t.oscuro {
+            true => c.input.alpha(c.input.a * 0.32),
+            false => c.background,
+        })
+        .border(1.0, c.input)
+        .cursor(Cursor::Pointer)
+        .on_press(move |s: &mut App, _: &mut Tx| {
+            s.ajustes.lista = (s.ajustes.lista != Some(lista)).then_some(lista);
+        })
 }
 
 type Elegir = Box<dyn Fn(&mut App, &mut Tx)>;

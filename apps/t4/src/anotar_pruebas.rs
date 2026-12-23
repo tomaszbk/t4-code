@@ -70,9 +70,19 @@ fn lo_anotado_queda_en_el_borrador_con_sus_fotos() {
         s.poner_anotacion(&key, h);
     });
     let e = rt.state().escrito();
-    assert_eq!(e.texto.text, "Mirá: acá [mark-1] va Guardar\n[mark-2]");
+    assert_eq!(e.texto.text, "Mirá: acá mark-1 va Guardar\nmark-2");
+    let puestas = t3_actions::mentions::named(&crate::fichas::entero(&e.texto));
+    let suyas: Vec<_> = puestas.iter().map(|(_, q)| q.text()).collect();
+    assert!(suyas.len() == 2 && suyas[1].contains(e.adjuntos[1].ficha()));
     let nombres: Vec<_> = e.adjuntos.iter().map(|a| &*a.nombre).collect();
     assert_eq!(nombres, ["mark-1.jpg", "mark-2.jpg"]);
+    rt.update(|s, tx| {
+        s.abrir_ajustes(true, tx);
+        s.abrir_devices(true, tx);
+        s.mostrar_el_chat(tx);
+    });
+    assert!(!rt.state().ajustes.abierto && !rt.state().devices.abierta);
+    let e = rt.state().escrito();
     // Nada se manda solo.
     assert!(e.envios.is_empty() && e.error.is_some());
     // El borrador se guarda en otro hilo, que puede estar escribiendo todavía.

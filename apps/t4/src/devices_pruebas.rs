@@ -271,7 +271,9 @@ fn el_dialogo_pide_lo_que_falta_y_no_guarda_el_codigo() {
 }
 
 pub fn guardar_foto(rt: &mut Banco, nombre: &str) {
-    let carpeta = PathBuf::from(std::env::var_os("T4_CAPTURAS").expect("falta T4_CAPTURAS"));
+    let Some(carpeta) = std::env::var_os("T4_CAPTURAS").map(PathBuf::from) else {
+        return;
+    };
     for (tema, oscuro) in [("claro", false), ("oscuro", true)] {
         rt.update(|s, _| s.forzado = Some(oscuro));
         cuadros(rt, 20);

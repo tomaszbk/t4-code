@@ -801,6 +801,19 @@ impl Acciones {
         )
     }
 
+    /// El puntero entró en la fila de ese hilo, o salió.
+    pub fn pasar_por(&mut self, key: &ThreadKey, dentro: bool) {
+        if dentro {
+            self.encima = Some(key.clone());
+        } else if self.encima.as_ref() == Some(key) {
+            self.encima = None;
+        }
+    }
+
+    pub fn olvidar_hecho(&mut self) {
+        self.hecho = None;
+    }
+
     pub fn se_puede_deshacer(&self) -> Option<Deshacer> {
         self.hecho.as_ref().map(|h| h.como)
     }
@@ -1364,6 +1377,7 @@ impl App {
         }
         let abierto = self.activo.as_ref() == Some(&c.key);
         if let Some(como) = c.deshacer.filter(|_| salio) {
+            self.olvidar_tirado();
             self.acciones.hecho = Some(Hecho {
                 key: c.key.clone(),
                 como,
@@ -1412,6 +1426,9 @@ impl App {
 
     /// Deshace lo último que se le hizo a un hilo, si se está a tiempo.
     pub fn deshacer(&mut self, tx: &mut Tx) {
+        if self.devolver_borrador() {
+            return;
+        }
         let Some(h) = self.acciones.hecho.take() else {
             return;
         };
@@ -1625,7 +1642,10 @@ pub fn tecla(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> Option<bool> {
         return Some(true);
     }
     // En un campo donde se escribió, ⌘Z es del campo.
-    if ev.key == Key::Command('z') && !ev.mods.shift && s.acciones.hecho.is_some() {
+    if ev.key == Key::Command('z')
+        && !ev.mods.shift
+        && (s.acciones.hecho.is_some() || s.tirado.is_some())
+    {
         s.deshacer(tx);
         return Some(true);
     }

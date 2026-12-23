@@ -60,6 +60,62 @@ fn ramas() -> Vec<Branch> {
     vec![una("main", false, true), una("arreglo", true, false)]
 }
 
+/// Un hilo nuevo que se dejó a medias queda arriba de la lista; otro, con su lápiz.
+#[test]
+fn lo_que_quedo_sin_mandar_se_ve_en_la_barra() {
+    let mut rt = con_proyectos(&[("a", "atlas"), ("b", "boreal")]);
+    let lado = crate::inventada::variada(rt.state().ahora_ms());
+    rt.state_mut().congelar(Arc::new(lado));
+    let otro = rt.state().barra.filas[1].hilo().unwrap().key.clone();
+    let nuevos = |rt: &Banco| {
+        let filas = rt.state().barra.filas.iter();
+        filas
+            .filter(|f| matches!(f, crate::barra::Fila::Borrador(_)))
+            .count()
+    };
+    let empezar = |rt: &mut Banco, proyecto: &str, dice: &str| {
+        cmd(rt, 'n', false);
+        if !hay(rt, "elegir") {
+            clic(rt, "nuevo");
+        }
+        for l in proyecto.chars() {
+            tecla(rt, Key::Text(l.to_string()));
+        }
+        tecla(rt, Key::Enter);
+        assert!(rt.state().borrador().is_some());
+        escribir(rt, dice);
+        rt.state().activo.clone().unwrap()
+    };
+    let uno = empezar(&mut rt, "atlas", "arreglar el mapa");
+    crate::pruebas::cuadros(&mut rt, 3);
+    assert_eq!(nuevos(&rt), 0, "mientras se escribe no aparece");
+    rt.update(|s, tx| s.abrir(&otro, tx));
+    crate::pruebas::cuadros(&mut rt, 3);
+    assert_eq!(nuevos(&rt), 1);
+    assert_eq!(rt.state().barra.filas[0].key(), Some(&uno));
+    let e = rt.state_mut().comp.hilos.entry(otro.clone()).or_default();
+    e.texto.replace_text("falta esto");
+    assert!(!rt.state().sin_mandar(&otro), "es el que se mira");
+    let dos = rt.state().barra.filas[2].hilo().unwrap().key.clone();
+    rt.update(|s, tx| s.abrir(&dos, tx));
+    crate::pruebas::cuadros(&mut rt, 3);
+    assert!(rt.state().sin_mandar(&otro));
+    crate::devices_pruebas::guardar_foto(&mut rt, "borradores");
+
+    // Se descarta con la cruz, y se puede deshacer.
+    for key in [&uno, &otro] {
+        rt.state_mut().acciones.pasar_por(key, true);
+        crate::pruebas::cuadros(&mut rt, 2);
+        clic(&mut rt, &format!("descartar-{}", crate::barra::clave(key)));
+        assert!(!rt.state().sin_mandar(key), "{key:?}");
+        assert_eq!(rt.state().activo.as_ref(), Some(&dos), "no abre el hilo");
+        clic(&mut rt, "hecho-deshacer");
+        crate::pruebas::cuadros(&mut rt, 3);
+        assert!(rt.state().sin_mandar(key), "{key:?}");
+    }
+    assert_eq!(nuevos(&rt), 1);
+}
+
 #[test]
 fn se_elige_el_proyecto_y_se_crea_con_el_primer_mensaje() {
     let mut rt = con_proyectos(&[("a", "atlas"), ("b", "boreal")]);

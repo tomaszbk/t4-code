@@ -671,6 +671,9 @@ impl App {
     /// Un enlace del chat o de un Markdown. Un archivo se ve en el panel. Los PR y los issues van siempre al navegador del sistema; el resto,
     /// según la preferencia. Con una tecla apretada, siempre al del sistema.
     pub fn abrir_enlace(&mut self, url: &str, tx: &mut Tx) {
+        if self.abrir_contexto(url, tx) {
+            return;
+        }
         let m = tx.mods();
         let con_tecla = m.cmd || m.ctrl || m.alt || m.shift || m.logo;
         let archivo = crate::archivos::de_enlace(url).map(|(a, _)| a);

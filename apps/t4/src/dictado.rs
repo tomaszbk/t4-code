@@ -567,9 +567,7 @@ impl App {
     /// Agrega un texto donde está el cursor del borrador de ese hilo.
     pub fn poner_en(&mut self, key: &ThreadKey, dicho: &str) {
         let t = &mut self.comp.estado_mut(Some(key)).texto;
-        let (a, b) = (t.anchor.min(t.focus), t.anchor.max(t.focus));
-        let texto = separado(&t.text[..a], dicho, &t.text[b..]);
-        t.insert(&texto);
+        crate::fichas::pegar_suelto(t, dicho);
         match self.activo.as_ref() == Some(key) {
             true => self.escribio(),
             false => self.comp.guardar(),

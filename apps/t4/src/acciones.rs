@@ -214,7 +214,7 @@ impl App {
         Some(Pedido {
             texto: texto.to_owned(),
             responde,
-            adjuntos: Attachment::all(&m["attachments"]),
+            adjuntos: Attachment::of(m),
         })
     }
 

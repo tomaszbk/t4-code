@@ -262,7 +262,11 @@ impl App {
         if let Some(h) = hecha {
             self.poner_anotacion(&c.para, h);
             self.poner_activo(c.para);
+            self.mostrar_el_chat(tx);
             tx.focus_window("main");
+            if !rune::is_headless() {
+                hilo("t4-al-frente", t4_anotar::al_frente);
+            }
             self.a_escribir(tx);
         }
     }
@@ -270,12 +274,7 @@ impl App {
     pub fn poner_anotacion(&mut self, key: &ThreadKey, h: Hecha) {
         let con_nombre = |(n, jpeg)| (format!("{}.jpg", nombre(n + 1)), jpeg);
         let fotos: Vec<_> = h.fotos.into_iter().enumerate().map(con_nombre).collect();
-        if !h.texto.is_empty() {
-            self.poner_en(key, &h.texto);
-        }
-        if !fotos.is_empty() {
-            self.adjuntar_a(key, fotos);
-        }
+        self.poner_con_fotos(key, &h.texto, fotos);
         if h.perdido {
             let dice = "Part of what you said could not be turned into text.";
             self.comp.estado_mut(Some(key)).error = Some(dice.into());

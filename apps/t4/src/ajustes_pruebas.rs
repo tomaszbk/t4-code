@@ -351,6 +351,22 @@ fn capturas_de_ajustes() {
         clic(&mut rt, &format!("ajustes-{}", p.dice()));
         guardar_foto(&mut rt, &format!("ajustes-{}", p.dice()));
     }
+    rt.update(|s, _| {
+        s.servidores.push(("otra".into(), "Cloud box".into()));
+        s.barra.lado = Arc::new({
+            let mut lado = (*s.barra.lado).clone();
+            for r in lado.shelves.iter_mut().flat_map(|s| &mut s.rows) {
+                Arc::make_mut(r).providers = vec!["antigravity".into()];
+            }
+            lado
+        });
+        s.barra.rehacer();
+    });
+    clic(&mut rt, "ajustes-Threads");
+    guardar_foto(&mut rt, "ajustes-dos");
+    rt.update(|s, tx| s.abrir_ajustes(false, tx));
+    guardar_foto(&mut rt, "antigravity");
+    rt.update(|s, tx| s.abrir_ajustes(true, tx));
     clic(&mut rt, "ajustes-Threads");
     clic(&mut rt, "servidor-modelo");
     guardar_foto(&mut rt, "ajustes-lista");

@@ -42,6 +42,7 @@ mod barra_acciones_pruebas;
 mod barra_acciones_ver;
 mod barra_acciones_visita;
 mod borradores;
+mod borradores_ver;
 mod borrar;
 mod buscar;
 mod buscar_ver;
@@ -89,6 +90,7 @@ mod fichas;
 mod filtro;
 mod filtro_ver;
 mod formato;
+mod fotos;
 mod git;
 mod globos;
 /// La usa `apps/t4-android`.

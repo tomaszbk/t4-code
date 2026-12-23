@@ -85,6 +85,10 @@ pub struct App {
     pub buscar: Buscar,
     /// La respuesta a la que se está yendo: de qué hilo, y el mensaje.
     pub va_a: Option<(ThreadKey, String)>,
+    pub tirado: Option<crate::borradores_ver::Tirado>,
+    pub foto_pedida: Option<crate::fotos::Pedida>,
+    /// Se abrió desde lo que se está escribiendo.
+    pub foto_a_la_vista: bool,
     pub citar: crate::citar::Citar,
     pub nav: Navegador,
     pub ramas: Ramas,
@@ -173,6 +177,9 @@ impl App {
             globos: Default::default(),
             buscar: Buscar::default(),
             va_a: None,
+            tirado: None,
+            foto_pedida: None,
+            foto_a_la_vista: false,
             citar: crate::citar::Citar::default(),
             nav: Navegador::nuevo(),
             ramas: Ramas::default(),
@@ -342,6 +349,20 @@ impl App {
             self.anotar(tx);
         }
         self.volver_a_la_terminal(tx);
+    }
+
+    /// Saca lo que tape al hilo: lo que se abre encima, o el panel en su lugar.
+    pub fn mostrar_el_chat(&mut self, tx: &mut Tx) {
+        self.abrir_ajustes(false, tx);
+        self.abrir_uso(false, tx);
+        if self.devices.abierta {
+            self.abrir_devices(false, tx);
+        }
+        self.nuevos.paleta = None;
+        self.reunion.abierta = false;
+        if self.chat_tapado() {
+            self.descubrir_chat();
+        }
     }
 
     /// Un hilo que se dejó a mitad de lectura vuelve ahí en cuanto está la fila que se leía. Si la
@@ -529,6 +550,9 @@ impl App {
         tx.instant();
         self.barra.cursor = Some(clave.to_owned());
         self.barra.plegar(clave);
+        if let Some(fila) = self.barra.para_ver(clave) {
+            tx.scroll_into_view(fila);
+        }
         self.anotar(tx);
     }
 
@@ -702,7 +726,7 @@ impl App {
                 self.plegar(&k, tx);
             }
             Some(f) => {
-                if let Some(k) = f.hilo().map(|r| r.key.clone()) {
+                if let Some(k) = f.key().cloned() {
                     self.abrir(&k, tx);
                 }
             }
@@ -866,6 +890,8 @@ pub fn poll(s: &mut App, ahora: f64, tx: &mut Tx) -> bool {
     }
     cambio |= s.poll_busqueda(tx);
     s.poll_cita(tx);
+    cambio |= s.poll_fotos(tx);
+    cambio |= s.poll_borradores();
     cambio |= s.poner_al_dia_navegador(tx);
     cambio |= s.poll_ramas(tx);
     cambio |= s.poll_terminales(tx);
