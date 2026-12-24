@@ -84,11 +84,8 @@ extern "C" fn Java_local_t4_Principal_conectar(
     let _ = t4::ABRIR_HTML.set(|titulo: &str, url: &str| {
         pedir(c"abrirHtml", &format!("{titulo}\n{url}"));
     });
-    let _ = t4::CAPTURAR_HTML.set(|seq: u64, url: &str, ancho: u32, alto: u32, escala: f32| {
-        pedir(
-            c"capturarHtml",
-            &format!("{seq}\n{ancho}\n{alto}\n{escala}\n{url}"),
-        );
+    let _ = t4::SINCRONIZAR_HTML.set(|json: &str| {
+        pedir(c"sincronizarHtml", json);
     });
     if dibujo > 0 {
         android::set_small_icon(dibujo);
@@ -122,33 +119,40 @@ extern "C" fn Java_local_t4_Principal_hayRed(_: *mut c_void, _: *mut c_void) {
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn Java_local_t4_Principal_htmlCapturado(
+extern "C" fn Java_local_t4_Principal_htmlAltura(
     env: *mut c_void,
     _: *mut c_void,
-    seq: i64,
-    png: *mut c_void,
+    id: *mut c_void,
+    alto: f32,
 ) {
-    let bytes = if png.is_null() {
-        None
-    } else {
-        let env: *mut JNIEnv = env.cast();
-        let arr: rune_core::android_ffi::jbyteArray = png.cast();
-        // SAFETY: `env` y `png` vienen de la llamada JNI de `Principal.htmlCapturado`.
-        unsafe {
-            let f = &**env;
-            let len = f.GetArrayLength.map_or(0, |g| g(env, arr));
-            if len > 0
-                && let Some(leer) = f.GetByteArrayRegion
-            {
-                let mut buf = vec![0u8; len as usize];
-                leer(env, arr, 0, len, buf.as_mut_ptr().cast());
-                Some(buf)
+    if id.is_null() {
+        return;
+    }
+    let env: *mut JNIEnv = env.cast();
+    let jstr: rune_core::android_ffi::jstring = id.cast();
+    // SAFETY: `env` e `id` vienen de la llamada JNI de `Principal.htmlAltura`.
+    let texto = unsafe {
+        let f = &**env;
+        let len = f.GetStringLength.map_or(0, |g| g(env, jstr));
+        if len > 0
+            && let (Some(leer), Some(soltar)) = (f.GetStringChars, f.ReleaseStringChars)
+        {
+            let ptr = leer(env, jstr, ptr::null_mut());
+            if !ptr.is_null() {
+                let slice = std::slice::from_raw_parts(ptr, len as usize);
+                let s = String::from_utf16_lossy(slice);
+                soltar(env, jstr, ptr);
+                Some(s)
             } else {
                 None
             }
+        } else {
+            None
         }
     };
-    t4::html_capturado(seq.max(0) as u64, bytes);
+    if let Some(id) = texto {
+        t4::html_altura(&id, alto);
+    }
 }
 
 #[unsafe(no_mangle)]

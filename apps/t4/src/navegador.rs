@@ -738,7 +738,10 @@ impl App {
                         .filter(|s| !s.starts_with('/'))
                         .map(str::to_owned)
                 }) {
-                    Some(rel) => Ok((format!("{base}/{rel}{fragmento}"), titulo)),
+                    Some(rel) => {
+                        let sep = if rel.contains('?') { '&' } else { '?' };
+                        Ok((format!("{base}/{rel}{sep}fullscreen={fragmento}"), titulo))
+                    }
                     None => Err("The server did not answer.".into()),
                 };
                 let _ = tx.send(res);
@@ -1914,6 +1917,23 @@ fn hex_color(c: rune::Color) -> String {
 
 pub(crate) fn fragmento_tema_html(t: &crate::tema::Tema) -> String {
     let c = &t.c;
+    let (ok, ok_fg, info, info_fg, ch) = if t.oscuro {
+        (
+            "#10b981",
+            "#34d399",
+            "#3b82f6",
+            "#60a5fa",
+            ["#2dd4bf", "#fbbf24", "#c084fc", "#fb7185", "#a3e635"],
+        )
+    } else {
+        (
+            "#10b981",
+            "#047857",
+            "#3b82f6",
+            "#1d4ed8",
+            ["#0d9488", "#d97706", "#9333ea", "#e11d48", "#65a30d"],
+        )
+    };
     let payload = serde_json::json!({
         "appearance": if t.oscuro { "dark" } else { "light" },
         "variables": {
@@ -1933,6 +1953,20 @@ pub(crate) fn fragmento_tema_html(t: &crate::tema::Tema) -> String {
             "--primary": hex_color(c.primary),
             "--primary-foreground": hex_color(c.background),
             "--accent": hex_color(c.primary),
+            "--accent-foreground": hex_color(c.background),
+            "--destructive": hex_color(c.error),
+            "--destructive-foreground": hex_color(c.error_foreground),
+            "--success": ok,
+            "--success-foreground": ok_fg,
+            "--info": info,
+            "--info-foreground": info_fg,
+            "--chart-1": ch[0],
+            "--chart-2": ch[1],
+            "--chart-3": ch[2],
+            "--chart-4": ch[3],
+            "--chart-5": ch[4],
+            "--font-sans": r#"-apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif"#,
+            "--font-mono": r#""SF Mono", "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace"#,
         }
     });
     let encoded: String =

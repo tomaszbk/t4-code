@@ -219,16 +219,12 @@ pub static INSTALAR: std::sync::OnceLock<fn(&std::path::Path)> = std::sync::Once
 /// Abrir una vista previa HTML adentro de la app (WebView en Android, WKWebView en macOS).
 pub static ABRIR_HTML: std::sync::OnceLock<fn(&str, &str)> = std::sync::OnceLock::new();
 
-/// Función que captura una URL HTML a PNG de forma asíncrona (`seq, url, ancho_pt, alto_pt, escala`).
-pub type CapturarHtmlFn = fn(u64, &str, u32, u32, f32);
+/// Sincronizar las vistas HTML interactivas superpuestas en Android (payload JSON).
+pub static SINCRONIZAR_HTML: std::sync::OnceLock<fn(&str)> = std::sync::OnceLock::new();
 
-/// Capturar una URL HTML a PNG de forma asíncrona (`seq, url, ancho_pt, alto_pt, escala`).
-/// Cuando termina, el motor nativo llama a [`html_capturado`].
-pub static CAPTURAR_HTML: std::sync::OnceLock<CapturarHtmlFn> = std::sync::OnceLock::new();
-
-/// Entrega el PNG capturado de un `html_render` (la llama `apps/t4-android` por JNI o `html_macos`).
-pub fn html_capturado(seq: u64, png: Option<Vec<u8>>) {
-    html_vista::entregar_captura(seq, png);
+/// Reporta la altura real medida por un `html_render` vivo (desde Android JNI o macOS `WKWebView`).
+pub fn html_altura(id: &str, alto: f32) {
+    html_vista::reportar_altura(id, alto);
 }
 
 /// La app lista para correr, con o sin ventana.

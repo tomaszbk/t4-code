@@ -860,6 +860,10 @@ pub fn ver(s: &App, luces: f32) -> El {
                 .shrink()
                 .min_h(0.0)
                 .w_full()
+                .on_drawn_layout_tx(|_: &mut App, rect, tx| {
+                    crate::html_vista::anotar_marco(rect);
+                    tx.live_only();
+                })
                 .child(cuerpo),
         )
         .children(abajo)

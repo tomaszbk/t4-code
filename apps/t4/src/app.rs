@@ -1121,20 +1121,6 @@ pub fn ver(s: &App, cx: &mut Cx<App>) -> El {
     s.ancho.set((win_w - izquierda - derecha).max(0.0));
     let t = s.tema();
     cx.help_look(crate::tema::globo(t));
-    crate::html_vista::actualizar_entorno(
-        s.columna().ancho - 8.0,
-        cx.env().scale,
-        crate::navegador::fragmento_tema_html(if angosta {
-            crate::tema::tema_movil(false)
-        } else {
-            tema(false)
-        }),
-        crate::navegador::fragmento_tema_html(if angosta {
-            crate::tema::tema_movil(true)
-        } else {
-            tema(true)
-        }),
-    );
     if (s.barra.alto_esperado(angosta) - alto).abs() > 0.5
         && let Some(avisar) = &s.avisar
     {
@@ -1176,6 +1162,67 @@ fn raiz(s: &App, l: El, orillas: [f32; 4], cx: &mut Cx<App>) -> El {
             .h(arriba)
             .fill(t.encabezado)
     });
+    let f_panel = panel::flotantes(s);
+    let f_soltar = crate::adjuntos_ver::soltar(s);
+    let f_detalles = crate::detalles_ver::flotantes(s);
+    let f_menus = crate::compositor_ver::menus(s);
+    let f_dictado = crate::dictado_ver::flotante(s);
+    let f_citar = crate::citar_ver::flotante(s, cx);
+    let f_paleta = crate::nuevo_ver::paleta(s);
+    let f_clave = crate::nombrar_ver::clave(s);
+    let f_volver = crate::acciones_ver::volver(s);
+    let f_sv = session_view::overlays(s, &t.pal, cx);
+    let f_filtro = crate::filtro_ver::flotante(s);
+    let f_globos = crate::globos::flotante(s);
+    let f_devices = crate::devices_ver::flotantes(s);
+    let f_uso = crate::uso_ver::flotante(s);
+    let f_reunion = crate::reunion_ver::flotante(s);
+    let f_ajustes = crate::ajustes_ver::flotante(s);
+    let f_barra = crate::barra_acciones_ver::flotantes(s);
+    let f_term = crate::terminales_ver::flotantes(s, cx);
+    let f_salir = crate::salir::dialogo(s);
+
+    let angosta = s.angosta();
+    let tapado = s.devices.abierta
+        || s.chat_tapado()
+        || (angosta && s.barra_a_la_vista())
+        || s.abierto().is_none()
+        || s.borrador().is_some()
+        || !f_panel.is_empty()
+        || f_soltar.is_some()
+        || !f_detalles.is_empty()
+        || f_menus.is_some()
+        || f_dictado.is_some()
+        || f_citar.is_some()
+        || f_paleta.is_some()
+        || f_clave.is_some()
+        || f_volver.is_some()
+        || !f_sv.is_empty()
+        || f_filtro.is_some()
+        || f_globos.is_some()
+        || !f_devices.is_empty()
+        || !f_uso.is_empty()
+        || !f_reunion.is_empty()
+        || !f_ajustes.is_empty()
+        || !f_barra.is_empty()
+        || !f_term.is_empty()
+        || f_salir.is_some();
+    crate::html_vista::actualizar_entorno(
+        cx.env().scale * s.lupa.get(),
+        t.oscuro,
+        tapado,
+        crate::navegador::fragmento_tema_html(if angosta {
+            crate::tema::tema_movil(false)
+        } else {
+            tema(false)
+        }),
+        crate::navegador::fragmento_tema_html(if angosta {
+            crate::tema::tema_movil(true)
+        } else {
+            tema(true)
+        }),
+    );
+
     let todo = el()
         .key("raiz")
         .w_full()
@@ -1187,25 +1234,25 @@ fn raiz(s: &App, l: El, orillas: [f32; 4], cx: &mut Cx<App>) -> El {
         .pl(izquierda)
         .children(banda_arriba)
         .child(l)
-        .children(panel::flotantes(s))
-        .children(crate::adjuntos_ver::soltar(s))
-        .children(crate::detalles_ver::flotantes(s))
-        .children(crate::compositor_ver::menus(s))
-        .children(crate::dictado_ver::flotante(s))
-        .children(crate::citar_ver::flotante(s, cx))
-        .children(crate::nuevo_ver::paleta(s))
-        .children(crate::nombrar_ver::clave(s))
-        .children(crate::acciones_ver::volver(s))
-        .children(session_view::overlays(s, &t.pal, cx))
-        .children(crate::filtro_ver::flotante(s))
-        .children(crate::globos::flotante(s))
-        .children(crate::devices_ver::flotantes(s))
-        .children(crate::uso_ver::flotante(s))
-        .children(crate::reunion_ver::flotante(s))
-        .children(crate::ajustes_ver::flotante(s))
-        .children(crate::barra_acciones_ver::flotantes(s))
-        .children(crate::terminales_ver::flotantes(s, cx))
+        .children(f_panel)
+        .children(f_soltar)
+        .children(f_detalles)
+        .children(f_menus)
+        .children(f_dictado)
+        .children(f_citar)
+        .children(f_paleta)
+        .children(f_clave)
+        .children(f_volver)
+        .children(f_sv)
+        .children(f_filtro)
+        .children(f_globos)
+        .children(f_devices)
+        .children(f_uso)
+        .children(f_reunion)
+        .children(f_ajustes)
+        .children(f_barra)
+        .children(f_term)
         .children(crate::avisos_ver::ver(s))
-        .children(crate::salir::dialogo(s));
+        .children(f_salir);
     crate::adjuntos_ver::recibir(todo)
 }

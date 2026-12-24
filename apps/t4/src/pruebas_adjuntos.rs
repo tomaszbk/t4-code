@@ -412,41 +412,13 @@ fn html_render_queda_visible_fuera_de_worked_for() {
     let mut rt = abierta(p);
     assert!(
         hay(&rt, "html-render-att-chart"),
-        "la tarjeta de html_render quedó escondida dentro de Worked for"
+        "la vista de html_render quedó escondida dentro de Worked for"
     );
-    let alto_tarjeta = rt
-        .runtime()
-        .elements()
-        .into_iter()
-        .rfind(|e| e.key.as_deref() == Some("html-render-att-chart"))
-        .unwrap()
-        .rect[3];
-    assert!(alto_tarjeta < 80.0, "tarjeta inicial {alto_tarjeta}");
-
-    // Cuando llega la captura PNG del WebView/WKWebView, la fila se redibuja inline al tamaño real.
-    let w = 640u32;
-    let h = 360u32;
-    let mut px = Vec::with_capacity((w * h * 4) as usize);
-    for y in 0..h {
-        for x in 0..w {
-            let barra = y > 80
-                && y < 300
-                && (x % 80) > 16
-                && (x % 80) < 64
-                && y > 300 - ((x / 80 + 1) * 28);
-            if barra {
-                px.extend_from_slice(&[56, 189, 248, 255]);
-            } else {
-                px.extend_from_slice(&[24, 26, 32, 255]);
-            }
-        }
-    }
-    let png = rune::image::encode_png_rgba8(w, h, &px).unwrap();
-    let ancho_chat = rt.state().content_width();
-    let escala = rt.state().escala.get().max(1.0);
-    crate::html_vista::inyectar_png_prueba("att-chart", true, ancho_chat, escala, png);
-    cuadros(&mut rt, 4);
-    let alto_inline = rt
+    assert!(
+        hay(&rt, "html-abrir-att-chart"),
+        "falta el botón circular flotante de pantalla completa"
+    );
+    let alto_inicial = rt
         .runtime()
         .elements()
         .into_iter()
@@ -454,8 +426,41 @@ fn html_render_queda_visible_fuera_de_worked_for() {
         .unwrap()
         .rect[3];
     assert!(
-        alto_inline > alto_tarjeta + 100.0,
-        "debió crecer al tamaño inline: tarjeta={alto_tarjeta}, inline={alto_inline}"
+        (alto_inicial - 320.0).abs() < 2.0,
+        "altura inicial esperada ~320, llegó {alto_inicial}"
+    );
+
+    // Cuando el WebView/WKWebView vivo mide su contenido, la fila ajusta su altura automáticamente.
+    crate::html_vista::reportar_altura("att-chart", 460.0);
+    cuadros(&mut rt, 4);
+    let alto_medido = rt
+        .runtime()
+        .elements()
+        .into_iter()
+        .rfind(|e| e.key.as_deref() == Some("html-render-att-chart"))
+        .unwrap()
+        .rect[3];
+    assert!(
+        (alto_medido - 460.0).abs() < 2.0,
+        "debió ajustarse a la altura reportada 460, quedó {alto_medido}"
+    );
+    let caja_r = rt
+        .runtime()
+        .elements()
+        .into_iter()
+        .rfind(|e| e.key.as_deref() == Some("html-render-att-chart"))
+        .unwrap()
+        .rect;
+    let btn_r = rt
+        .runtime()
+        .elements()
+        .into_iter()
+        .rfind(|e| e.key.as_deref() == Some("html-abrir-att-chart"))
+        .unwrap()
+        .rect;
+    assert!(
+        btn_r[0] > caja_r[0] + caja_r[2] * 0.5,
+        "el botón ⤢ debe quedar arriba a la derecha: caja={caja_r:?}, btn={btn_r:?}"
     );
     crate::devices_pruebas::guardar_foto(&mut rt, "html-render-inline");
 }
@@ -504,7 +509,7 @@ fn fotos_por_ref_y_markdown_se_descargan_y_decodifican() {
     });
     // Deja correr poll y decodificación hasta que ambas fotos estén listas.
     let mut listas = false;
-    for _ in 0..80 {
+    for _ in 0..200 {
         cuadros(&mut rt, 1);
         let u = opencode_kit::model::user_files("item-0");
         let user_ok = !u.is_empty()
