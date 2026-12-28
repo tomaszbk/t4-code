@@ -9,7 +9,6 @@ priv fn banco_lejos(kai: bool) -> Banco needs { std.sys.Fs, std.sys.Process, std
     b.estirar(1440.0, 900.0)
     b.avisar_de("s2", .Lista { proyectos: [Proyecto { id: "p", titulo: "T4", ruta: "/lejos" }], hilos: [Hilo { id: "h", proyecto: "p", titulo: "Uno", rama: "main" }, Hilo { id: "c", proyecto: "p", titulo: "Copia", copia: "/copia" }] })
     b.tocar("$LISTA/hilo-s2:h")
-    b.tocar("$CHAT/cabeza/ficha")
     b.mesa.app.ordenes.clear()
     b.avisar_de("s2", .Dato { de: .Controles { proyectos: ["p"] }, valor: if kai { "{\"entries\":[{\"kind\":\"directory\"},null]}" } else { "{\"entries\":[null,{\"kind\":\"directory\"}]}" }, error: "" })
     b
@@ -298,7 +297,6 @@ test "cuánto ocupa la conversación se ve en Details, y sin ese dato no hay ren
     provide { std.sys.Host } {
         let b = banco_en_hilo()
         b.estirar(1440.0, 900.0)
-        b.tocar("$CHAT/cabeza/ficha")
         assert b.se_ve("$FICHA/carpeta") && !b.se_ve("$FICHA/contexto")
         b.avisar(.Foto { hilo: "h", items: [], subagentes: [], contexto: Contexto { usado: 60_000, tope: 200_000, de: "pt", cuando: "2026-12-25T09:00:00Z", medido: true } })
         assert b.mesa.app.contexto.usado == 60_000
@@ -328,7 +326,6 @@ test "las tareas programadas del hilo: verlas, pausarlas y borrarlas" {
     provide { std.sys.Host } {
         let b = banco_en_hilo()
         b.estirar(1440.0, 900.0)
-        b.tocar("$CHAT/cabeza/ficha")
         // Un servidor que no las conoce es como si no hubiera.
         b.mesa.app.aviso = ""
         b.avisar(.Dato { de: .Tareas, valor: "", error: "Unknown method" })
@@ -377,7 +374,6 @@ test "los editores que hay y con cuál se abre la carpeta" {
         b.estirar(1440.0, 900.0)
         for q in ["s1", "s2"] { b.avisar_de(q, .Lista { proyectos: [Proyecto { id: "p", titulo: "T4", ruta: "/no/esta" }], hilos: [Hilo { id: "h", proyecto: "p", titulo: "Uno" }] }) }
         b.tocar("$LISTA/hilo-s1:h")
-        b.tocar("$CHAT/cabeza/ficha")
         // Sin ninguno queda solo el Finder.
         assert !b.se_ve("$FICHA/abrir-con")
         b.tocar("$FICHA/carpeta")

@@ -192,6 +192,24 @@ test "en Linux los atajos van con Ctrl, y en la Mac Ctrl queda para el texto" {
     assert Gesto.BuscarHilos.tecla(false) == "⇧⌘F" && Gesto.BuscarHilos.tecla(true) == "Ctrl+Shift+F" && Gesto.Ajustes.tecla(false) == "⌘," && Gesto.Equipos.tecla(false) == ""
 }
 
+test "zoom: Cmd y Ctrl agrandan, achican y restablecen el tamaño con la hoja de ajustes abierta" {
+    provide { std.sys.Host } {
+        let b = banco_de_ejemplo("")
+        b.tocar("cuerpo/barra/paginas/Settings")
+        assert b.mesa.app.hoja_abierta()
+        for m in [ui.Mods { cmd: true }, ui.Mods { ctrl: true }] {
+            b.apretar_tecla(.Char { ch: '+' }, m)
+            assert b.mesa.app.zoom == 1.1
+            b.apretar_tecla(.Char { ch: '-' }, m)
+            assert b.mesa.app.zoom == 1.0
+            b.apretar_tecla(.Char { ch: '-' }, m)
+            assert b.mesa.app.zoom < 1.0
+            b.apretar_tecla(.Char { ch: '0' }, m)
+            assert b.mesa.app.zoom == 1.0 && b.mesa.app.hoja_abierta()
+        }
+    }
+}
+
 test "zoom: Cmd y Ctrl agrandan, achican y vuelven al tamaño real, también escribiendo y con la paleta abierta" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.with_prefix("t4-zoom-")?
