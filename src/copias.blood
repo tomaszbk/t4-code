@@ -47,7 +47,7 @@ pub fn Copia.json(c: Copia) -> str {
     pub base: Option<RamaBase> = .None
 }
 
-pub enum ToqueCopias { Clonar, CancelarClon, VerClon, CarpetaClon { texto: str }, FiltroClon { texto: str }, MarcarIgnorado { ruta: str }, TodosIgnorados, SoltarCopia { clave: str }, EnlazarClon, Aparte { si: bool }, Base { rama: RamaBase }, Buscar { texto: str }, Equipo { cual: Ubicacion }, Vincular { a: str, con: str } }
+pub enum ToqueCopias { Clonar, CancelarClon, VerClon, CarpetaClon { texto: str }, FiltroClon { texto: str }, MarcarIgnorado { ruta: str }, TodosIgnorados, SoltarCopia { clave: str }, EnlazarClon, Aparte { si: bool }, Base { rama: RamaBase }, Buscar { texto: str }, Equipo { cual: Ubicacion }, Eco { alias: str }, Vincular { a: str, con: str } }
 
 priv const RAMAS_POR_VEZ: u64 = 100
 
@@ -164,6 +164,13 @@ pub fn App.tocar_copias(mut s: App, move t: ToqueCopias) needs { std.sys.Fs, std
             if s.clon.cancelar_al_volver { return }
             s.desplegado = .Equipo
         },
+        .Eco { alias } => {
+            if !s.nuevo || (!alias.is_empty() && (!s.elige_eco() || !s.pares_de_eco.contains(alias))) { return }
+            s.desplegado = .Nada
+            if s.aviso == ECO_AUSENTE { s.aviso = "" }
+            s.borrador.eco_destino = alias
+            s.donde_corre_nuevo = s.rotulo_de_ubicacion()
+        },
         .Equipo { cual } => {
             if cual is .Pc { id } && s.proyecto_elegido() is .Some(p) && !s.es_suelto(p) {
                 if !s.en_linea().contains(id) { return }
@@ -174,7 +181,10 @@ pub fn App.tocar_copias(mut s: App, move t: ToqueCopias) needs { std.sys.Fs, std
             let antes = s.lugar_de_trabajo()
             s.ubicacion = cual
             // La PC forma parte del borrador aun antes de escribir. Al enviarlo se va con él.
-            if s.nuevo { s.borrador.pc = if s.ubicacion is .Pc { id } { id.clone() } else { "" } }
+            if s.nuevo {
+                s.borrador.eco_destino = ""
+                s.borrador.pc = if s.ubicacion is .Pc { id } { id.clone() } else { "" }
+            }
             if antes != s.lugar_de_trabajo() { s.permisos = "" }
             if s.ubicacion is .Pc { id } && s.es_clave_suelta(s.proyecto) && s.proyecto_destino() is .None && s.en_linea().contains(id) {
                 let servidor = id.clone()
@@ -224,12 +234,23 @@ priv fn Copias.nombre_aparte(c: Copias) -> str { if c.vcs is .Kai { "CoW branch"
 
 /// El renglón de abajo del compositor de un hilo nuevo: en qué computadora, en qué carpeta y desde qué rama.
 priv fn donde_trabaja(s: App, e: Estilos, mut v: ui.View<Msg>) {
-    let equipo = s.elige_equipo()
+    let eco = s.borrador.eco_destino
+    let equipo = s.elige_equipo() || s.elige_eco() || (s.nuevo && !eco.is_empty())
     if !s.elige_copia() && !equipo { return }
     let aparte = s.va_aparte()
     v.row("donde", ui.Box { w: .Fill, gap: 4.0, align: .Center, pad: ui.Insets.xy(if e.movil { 4.0 } else { 6.0 }, 0.0) }) { mut v =>
         let ancho_pc = e.columna * (if aparte && s.copias.vcs is .Git { 0.34 } else { 0.55 })
-        if equipo { control_de_copia(e, "equipo", .Equipo, recortar(s.donde_corre_nuevo, e.pt(14.0, 13.5), ancho_pc), "Computer", s.desplegado is .Equipo, comp(.Desplegar { que: .Equipo }), mut v) }
+        if equipo && !eco.is_empty() {
+            v.row("equipo", ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, gap: 6.0, align: .Center, style: e.control }) { mut v =>
+                v.on_click(cop(.Eco { alias: "" }))
+                v.describe(0, "Remove Eco target $eco")
+                v.text("texto", recortar("Eco · $eco", e.pt(14.0, 13.5), ancho_pc), e.apagado)
+                icono(e, "quitar", .Cerrar, .Apagado, 12.0, mut v)
+            }
+        } else if equipo {
+            let nombre = if s.elige_equipo() { recortar(s.donde_corre_nuevo, e.pt(14.0, 13.5), ancho_pc) } else { "Eco" }
+            control_de_copia(e, "equipo", .Equipo, nombre, "Computer", s.desplegado is .Equipo, comp(.Desplegar { que: .Equipo }), mut v)
+        }
         if !s.elige_copia() { return }
         control_de_copia(e, "modo", if aparte { .CarpetaGit } else { .Carpeta }, if aparte { s.copias.nombre_aparte() } else { "Local" }, "Workspace", s.desplegado is .Donde, comp(.Desplegar { que: .Donde }), mut v)
         if aparte && s.copias.vcs is .Git { control_de_copia(e, "base", .Rama, recortar(s.rotulo_de_base(), e.pt(14.0, 13.5), e.columna - (if equipo { 190.0 + e.columna * 0.34 } else { 170.0 }) * e.k), "Base branch", s.desplegado is .Base, comp(.Desplegar { que: .Base }), mut v) }

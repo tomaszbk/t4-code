@@ -39,7 +39,7 @@ test "CoW congela el inicio y reintenta la misma rama antes de lanzar una vez" {
         assert txt(c, "threadId") == x.hilo && txt(c, "commandId") == d.comando && txt(c.field("initialMessage")?, "text") == "crear"
         let w = c.field("workspaceStrategy")?
         assert txt(w, "type") == "existing_worktree" && txt(w, "branch") == "t4-${x.hilo}" && txt(w, "worktreePath") == destino
-        assert b.mesa.app.sesion_kai("s1", x.hilo) is .Some(y) && y.proyecto_ruta == "/x" && !y.cerrada
+        assert b.mesa.app.sesion_kai("s1", x.hilo) is .Some(y) && y.proyecto_ruta == "/x" && !y.cerrada && !b.mesa.app.puede_cerrar_otra(y)
     }
 }
 
@@ -240,5 +240,29 @@ test "CoW avisa que lo que está sin commitear no va, sin impedir mandar" {
         b.mesa.app.ficha = .Some(FichaVcs { vcs: .Kai, rama: "main" })
         b.dibujar()
         assert !b.se_ve("$COMP/cow")
+    }
+}
+
+test "CoW ficha: Close vuelve a comprobar que esté libre y cierra solo la otra rama" {
+    provide { std.sys.Host } {
+        let b = banco_en_hilo()
+        b.estirar(1440.0, 900.0)
+        if !b.se_ve(FICHA) { b.tocar("$CHAT/cabeza/ficha") }
+        b.mesa.app.remotos[0].vcs = .Kai
+        let x = SesionKai { servidor: "s1", proyecto_ruta: "/x", rama: "t4-c", ruta: "/copia", hilo: "c" }
+        b.mesa.app.sesiones_kai = [x.clone()]
+        b.mesa.app.hilos[1].vivo = true
+        actualizar(mut b.mesa.app, .CerrarOtraCow { copia: x.clone() })
+        assert b.mesa.app.trabajos_kai.is_empty()
+        b.mesa.app.hilos[1].vivo = false
+        b.mesa.app.ordenes.clear()
+        b.dibujar()
+        b.tocar("$FICHA/cow-c/cerrar")
+        assert !b.se_ve("$FICHA/cow-c/cerrar") && b.mesa.app.trabajos_kai.len() == 1
+        assert b.mesa.app.trabajos_kai[0].accion is .Ramas
+        b.resolver_kai(ResultadoKai { valor: r#"{"branches":[{"name":"t4-c","folder":"/copia"}]}"# })
+        assert b.mesa.app.trabajos_kai[0].accion is .Cerrar { rama: "t4-c" }
+        b.resolver_kai(ResultadoKai {})
+        assert b.mesa.app.sesiones_kai[0].cerrada && b.mesa.app.hilo == "h" && !b.se_ve("$FICHA/carpetas-kai")
     }
 }

@@ -77,7 +77,7 @@ priv fn App.apartar_prompt(mut s: App) -> bool needs { std.sys.Fs, std.sys.Rando
     // Apartar una edición no cambia la cola. El borrador que había debajo vuelve al campo.
     if corrige { s.terminar_correccion(s.borrador_de.clone(), false) }
     else if s.mostrando_previo() { s.dejar_previos() }
-    else { s.borrador = Borrador { pc: anterior.pc.clone() } }
+    else { s.borrador = Borrador { pc: anterior.pc.clone(), eco_destino: anterior.eco_destino.clone() } }
     if s.anotar_prompts() {
         s.soltar_miniaturas_de_prompt(anterior.adjuntos)
         return true
@@ -117,6 +117,7 @@ priv fn App.tomar_prompt(mut s: App, id: str, borrar: bool) -> bool needs { std.
             }
             let nuevo = s.recuperar_borrador(g, true)
             // El prompt va adonde se está trabajando ahora, no a la computadora donde se apartó.
+            nuevo.eco_destino = anterior.eco_destino.clone()
             nuevo.pc = if s.nuevo && s.ubicacion is .Pc { id: pc } { pc.clone() } else { anterior.pc.clone() }
             s.borrador = if anterior.apartable() { anterior.clone().con_lo_de(nuevo) } else { nuevo }
         }

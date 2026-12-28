@@ -160,6 +160,7 @@ pub enum Msg {
     EscribirCommit { texto: str }
     Vcs { accion: AccionVcs }
     CerrarCow
+    CerrarOtraCow { copia: SesionKai }
     Cambios { toque: ToqueCambios }
     Movil { toque: ToqueMovil }
     Red { novedad: Novedad }
@@ -502,6 +503,7 @@ pub struct App {
     /// Los proyectos que son el mismo en varias computadoras, y en cuál trabaja el hilo nuevo.
     pub logicos: Vec<ProyectoLogico> = []
     pub ubicacion: Ubicacion = .Auto
+    priv pares_de_eco: Vec<str> = []
     pub donde_corre_nuevo: str = ""
     pub continuidades: Vec<Continuidad> = []
     priv respaldos: Vec<Respaldo> = []
@@ -1381,6 +1383,7 @@ pub fn App.abrir_borrador_nuevo(mut s: App, grupo: Option<GrupoHilos>) needs { s
     s.por_abrir = ""
     s.pedir_foco(.None, false)
     s.nuevo = true
+    s.pares_de_eco = s.pares_eco()
     s.grupo_nuevo = grupo.clone()
     s.acomodar_borrador()
     s.ubicacion = if !s.borrador.pc.is_empty() { .Pc { id: s.borrador.pc.clone() } } else { .Auto }
@@ -1604,6 +1607,10 @@ pub fn App.lanzar(mut s: App, fondo: bool) needs { std.sys.Fs, std.sys.Random, s
     if !espera.is_empty() { s.aviso = espera; return }
     let .Some(elegido) = s.proyecto_elegido() else { return }
     if s.lanzando || s.sin_agente() || s.borrador.vacio() { return }
+    if !s.borrador.eco_destino.is_empty() {
+        s.pares_de_eco = s.pares_eco()
+        if !s.pares_de_eco.contains(s.borrador.eco_destino) { s.aviso = ECO_AUSENTE; return }
+    }
     let d = match s.resolver_destino() { .Ok(d) => d, .Err(motivo) => { s.aviso = motivo; return } }
     let p = d.proyecto
     let origen = if p.clave() == elegido.clave() { "" } else { elegido.clave() }
@@ -1687,7 +1694,14 @@ pub fn App.lanzar_pendiente(mut s: App) needs { std.sys.Fs, std.sys.Random, std.
             }
             if !s.relevo_listo(i) { continue }
             if s.por_lanzar[i].carga.is_empty() {
-                let e = if s.por_lanzar[i].modelo is .Some(m) { m.clone() } else { s.modelo_para(p, c) ?? continue }
+                let eco = s.por_lanzar[i].borrador.eco_destino.clone()
+                let e = if s.por_lanzar[i].modelo is .Some(m) { m.clone() }
+                    else if !eco.is_empty() { c.para_empezar(p.id, s.ultima) ?? continue }
+                    else { s.modelo_para(p, c) ?? continue }
+                if !eco.is_empty() && (!s.es_de_aca(p.servidor) || c.lejos(e.instancia) is .Some(_)) {
+                    s.fallar_inicio(i, "Choose a local agent to use this Eco host.")
+                    continue
+                }
                 let modo = s.por_lanzar[i].modo.clone()
                 if modo.grupo is .Some(g) { modo.grupo = .Some(s.grupo_vigente(g)) }
                 if modo.permisos.is_empty() {
@@ -1699,7 +1713,7 @@ pub fn App.lanzar_pendiente(mut s: App) needs { std.sys.Fs, std.sys.Random, std.
                 } else { (uuid(), uuid(), uuid()) }
                 let m = s.firmado(p.servidor, s.por_lanzar[i].borrador.mensaje(mensaje, .Ya))
                 let origen = if s.movil.activo { "mobile" } else { "web" }
-                s.por_lanzar[i].carga = orden_lanzar_de(Para { id: comando, hilo: hilo.clone() }, p.id, e, modo, m, origen)
+                s.por_lanzar[i].carga = orden_lanzar_de(Para { id: comando, hilo: hilo.clone() }, p.id, e, modo, m, origen, eco)
                 s.por_lanzar[i].hilo = hilo
                 if s.por_lanzar[i].destino is .Some(_) { s.por_lanzar[i].modo = modo }
                 let (aca, otras) = s.maquinas(p.servidor)
@@ -2117,6 +2131,9 @@ pub fn App.aplicar(mut s: App, move msg: Msg)
         },
         .EscribirRama { texto } => { s.rama_nueva = texto },
         .EscribirCommit { texto } => { s.commit = texto },
+        .CerrarOtraCow { copia } => if s.proyecto_actual() is .Some(p) && copia.activa_en(p) && s.puede_cerrar_otra(copia) {
+            s.consultar_cow(copia, .Cerrar)
+        },
         .CerrarCow => if s.abierto() is .Some(h) && s.cow_para_cerrar(h) is .Some(x) { s.consultar_cow(x, .Cerrar) },
         .Vcs { accion } => {
             if accion is .CrearRama { .. } | .CambiarRama { .. } { s.ramas_abiertas = false }

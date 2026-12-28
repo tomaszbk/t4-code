@@ -18,6 +18,7 @@ priv fn ficha_flotante(s: App, e: Estilos, mut v: ui.View<Msg>) {
         }
         v.scroll("ficha", ui.Box { w: .Fixed { pt: ANCHO_FICHA }, max_h: std.num.max(e.alto - pad.top - pad.bottom, 60.0), pad: ui.Insets.all(6.0), style: if s.ficha_superpuesta() { v.style(ui.Style { overlay: true, blocks_input: true, ..v.lookup_style(e.ficha) }) } else { e.ficha } }) { mut v =>
             lugar(s, e, mut v)
+            carpetas_kai(s, e, mut v)
             comandos_en_curso(s, e, mut v)
             scripts(s, e, mut v)
             tareas(s, e, mut v)
@@ -74,7 +75,7 @@ priv fn lugar(s: App, e: Estilos, mut v: ui.View<Msg>) {
         marca_de_vcs(e, vcs, mut v)
     }
     v.describe(0, if copia.is_empty() { p.ruta.clone() } else { copia.clone() })
-    if hilo is .Some(h) && s.cow_para_cerrar(h) is .Some(_) {
+    if hilo is .Some(h) && s.cow_para_cerrar(h) is .Some(x) && x.activa_en(p) {
         v.button_styled("cerrar-cow", "Close CoW workspace", e.boton, .CerrarCow)
     }
     abrir_con(s, e, mut v)
@@ -88,6 +89,34 @@ priv fn lugar(s: App, e: Estilos, mut v: ui.View<Msg>) {
 }
 
 priv fn corte(e: Estilos, clave: str, mut v: ui.View<Msg>) { v.col(clave, ui.Box { w: .Fill, pad: ui.Insets.xy(0.0, 6.0) }) { mut v => v.rect("filo", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: e.raya }) } }
+
+priv fn carpetas_kai(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    let p = s.proyecto_actual() ?? return
+    if !(p.vcs is .Kai) { return }
+    let primera = true
+    for x in s.sesiones_kai {
+        if !x.activa_en(p) { continue }
+        if primera {
+            corte(e, "corte-kai", mut v)
+            v.text_box("carpetas-kai", "Kai workspaces", .Fill, .Hug, v.style(ui.Style { pad: ui.Insets.xy(9.0, 3.0), ..v.lookup_style(e.tenue) }))
+            primera = false
+        }
+        let actual = s.mirando(x.servidor, x.hilo)
+        let cerrar = s.puede_cerrar_otra(x)
+        let ancho = ANCHO_FICHA - 30.0 - (if actual || cerrar { 72.0 * e.k } else { 0.0 })
+        v.row("cow-${x.hilo}", ui.Box { w: .Fill, gap: 6.0, align: .Center, pad: ui.Insets.xy(9.0, 4.0) }) { mut v =>
+            v.col("datos", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                let letra = v.lookup_style(e.chico).font
+                let chica = v.lookup_style(e.tenue).font
+                v.text_box("rama", encajar(x.rama, letra, letra.effective_pt(), ancho, mut v), .Fill, .Hug, e.chico)
+                v.text_box("ruta", encajar("…/${nombre_de(x.ruta)}", chica, chica.effective_pt(), ancho, mut v), .Fill, .Hug, e.tenue)
+            }
+            v.describe(0, "${x.rama} · ${x.ruta}")
+            if actual { v.text("actual", "Current", e.tenue) }
+            else if cerrar { v.button_styled("cerrar", "Close", e.boton, .CerrarOtraCow { copia: x.clone() }) }
+        }
+    }
+}
 
 /// Cuánto de lo que el modelo puede leer ya está ocupado. Si el servidor no lo dijo, no se muestra.
 priv fn contexto(s: App, e: Estilos, mut v: ui.View<Msg>) {

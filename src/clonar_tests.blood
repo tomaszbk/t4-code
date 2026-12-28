@@ -59,7 +59,7 @@ test "clonar: Git ofrece solo destino online y envía la subcarpeta al servidor 
             // T3 lo registra antes de clonar: con eso solo no terminó.
             assert b.mesa.app.modal is .Clonar && b.mesa.app.clon.ocupado
             b.avisar_de("s2", .Dato { de: .Clonar { vuelta: b.mesa.app.clon.vuelta }, valor: "{\"projectId\":\"$id\",\"cwd\":\"/home/t/code/t4\"}", error: "" })
-            assert b.mesa.app.modal is .Ninguno && b.mesa.app.donde_corre_nuevo == "linux-box" && b.mensaje() == "Mi borrador"
+            assert b.mesa.app.modal is .Ninguno && b.mesa.app.donde_corre_nuevo == "dev-asus" && b.mensaje() == "Mi borrador"
             assert b.mesa.app.hermanos("s1:origen").contains("s2:$id") && b.mesa.app.lugar_de_trabajo() == .Some(("s2", "/home/t/code/t4/apps/web"))
             let _ = b.envio_en_asus(id)
         }
@@ -81,7 +81,7 @@ test "clonar: Kai usa dueño e id, expande la carpeta en el destino y registra s
         let id = txt(r, "projectId")
         assert txt(r, "type") == "project.create" && txt(r, "workspaceRoot") == "/home/t/code/t4"
         b.avisar_de("s2", .Dato { de: .Clonar { vuelta: b.mesa.app.clon.vuelta }, valor: "{}", error: "" })
-        assert b.mesa.app.donde_corre_nuevo == "linux-box" && b.mensaje() == "Mi borrador"
+        assert b.mesa.app.donde_corre_nuevo == "dev-asus" && b.mensaje() == "Mi borrador"
         b.avisar_de("s2", .ProyectoPuesto { proyecto: Proyecto { id: id.clone(), titulo: "T4 Blood", ruta: "/home/t/code/t4" } })
         assert b.mesa.app.proyecto_destino() is .Some(q) && q.vcs is .Kai && q.repositorio == "kai:kai.dev/$ID_KAI_CLON"
         let _ = b.envio_en_asus(id)
@@ -100,7 +100,7 @@ test "clonar: sin remoto no se cambia a Eco, y se puede vincular sin duplicar" {
         otro.tocar("$FLOTA/pc-s2")
         otro.tocar("$CLON/acciones/vincular")
         otro.tocar("$FLOTA/mismos/mismo-s2:t4-s2")
-        assert otro.mesa.app.donde_corre_nuevo == "linux-box" && otro.llamadas_clon().is_empty()
+        assert otro.mesa.app.donde_corre_nuevo == "dev-asus" && otro.llamadas_clon().is_empty()
     }
 }
 
@@ -147,7 +147,7 @@ test "clonar: el seguimiento de Git espera el checkout, informa el fallo y permi
         let otra = b.mesa.app.clon.vuelta
         b.avisar_de("s2", .Dato { de: .Clonar { vuelta: otra }, valor: r#"{"applied":true}"#, error: "" })
         b.avisar_de("s2", .Dato { de: .Clones { vuelta: otra }, valor: "[{\"projectId\":\"$id\",\"phase\":\"done\"}]", error: "" })
-        assert b.mesa.app.donde_corre_nuevo == "linux-box" && b.mensaje() == "Mi borrador"
+        assert b.mesa.app.donde_corre_nuevo == "dev-asus" && b.mensaje() == "Mi borrador"
     }
 }
 
@@ -211,7 +211,7 @@ test "clonar: capturas del selector, la confirmación y el destino en ventana" {
                     b.llego_clon()
                     b.confirmacion_git()
                     b.avisar_de("s2", .Dato { de: .Ramas { proyecto: "s2:$id", busca: "" }, valor: RAMAS, error: "" })
-                    assert b.mesa.app.donde_corre_nuevo == "linux-box" && b.mensaje() == "Mi borrador"
+                    assert b.mesa.app.donde_corre_nuevo == "dev-asus" && b.mensaje() == "Mi borrador"
                 }
             }
             assert b.foto("$dir/$nombre.png", if movil { 390.0 } else { 1160.0 }, if movil { 820.0 } else { 740.0 })
@@ -508,7 +508,7 @@ test "clonar: completar en segundo plano no cambia el borrador de otro proyecto"
         assert b.mensaje() == "Otro proyecto" && b.mesa.app.proyecto == "s2:linux" && b.mesa.app.ubicacion is .Auto
         assert b.mesa.app.hermanos("s1:origen").contains("s2:$id")
         b.empezar_en("s1:origen")
-        assert b.mensaje() == "Mi borrador" && b.mesa.app.donde_corre_nuevo == "linux-box"
+        assert b.mensaje() == "Mi borrador" && b.mesa.app.donde_corre_nuevo == "dev-asus"
         let _ = b.envio_en_asus(id)
     }
 }
@@ -531,7 +531,7 @@ test "clonar: T3 y Kai bloquean Send, Enter, Ctrl+Enter y lanzar mientras clonan
             b.sin_ignorados_en_kai()
             b.tocar(CONFIRMAR_CLON)
             b.apretar_tecla(.Escape, ui.Mods {})
-            assert b.dice_en_pantalla("Cloning to linux-box…")
+            assert b.dice_en_pantalla("Cloning to dev-asus…")
             b.tocar("$DONDE/equipo")
             assert b.dice_en_pantalla("Cloning…") && !b.dice_en_pantalla("Not on this PC · Clone…")
             b.apretar_tecla(.Escape, ui.Mods {})
@@ -543,7 +543,7 @@ test "clonar: T3 y Kai bloquean Send, Enter, Ctrl+Enter y lanzar mientras clonan
                     b.golpe(.Focus { id: id_de("$COMP/campo") })
                     b.apretar_tecla(.Enter, ui.Mods { ctrl: accion == "Ctrl" })
                 }
-                assert b.mesa.app.aviso == "Wait for the clone to finish on linux-box"
+                assert b.mesa.app.aviso == "Wait for the clone to finish on dev-asus"
                 assert b.mensaje() == "Mi borrador" && b.inicios_emitidos().is_empty() && b.mesa.app.por_lanzar.is_empty()
             }
             b.empezar_en("s2:linux")
@@ -614,7 +614,7 @@ test "clonar: completar en segundo plano también guarda la PC del borrador vac�
         b.empezar_en("s2:linux")
         b.snapshot_git(r#""phase":"done""#)
         b.empezar_en("s1:origen")
-        assert b.mensaje().is_empty() && b.mesa.app.donde_corre_nuevo == "linux-box"
+        assert b.mensaje().is_empty() && b.mesa.app.donde_corre_nuevo == "dev-asus"
     }
 }
 
@@ -826,10 +826,10 @@ test "clonar: Git copia los .env elegidos a la subcarpeta, conserva el BOM y ret
         assert b.de_archivos("projects.writeFile").is_empty()
         b.snapshot_git(r#""phase":"done""#)
 
-        assert b.mesa.app.modal is .Ninguno && b.mesa.app.donde_corre_nuevo == "linux-box" && b.dice_en_pantalla("Copying 3 files…")
+        assert b.mesa.app.modal is .Ninguno && b.mesa.app.donde_corre_nuevo == "dev-asus" && b.dice_en_pantalla("Copying 3 files…")
         let raiz = "/home/t/projects/github.com/tzbk/t4"
         assert b.de_archivos("projects.writeFile") == [("s2", "{\"cwd\":\"$raiz\",\"relativePath\":\"apps/web/.env\",\"contents\":${js("\u{FEFF}$SECRETO")}}")]
-        b.retenido("Wait for the files to finish copying to linux-box")
+        b.retenido("Wait for the files to finish copying to dev-asus")
         b.contestar_archivo("projects.writeFile", "apps/web/.env\"", "{}", "")
         // Sin BOM: los tres bytes de más son de la letra y del espacio, que ya están en el texto.
         assert b.de_archivos("projects.writeFile") == [("s2", "{\"cwd\":\"$raiz\",\"relativePath\":\"apps/web/.env.local\",\"contents\":${js("$SECRETO á")}}")]
@@ -837,7 +837,7 @@ test "clonar: Git copia los .env elegidos a la subcarpeta, conserva el BOM y ret
         b.contestar_archivo("projects.writeFile", ".env.local", "{}", "")
         b.sin_secretos()
         assert b.mesa.app.aviso.is_empty() && b.mesa.app.motivo_de_espera().is_empty()
-        assert b.dice_en_pantalla("Could not copy 1 file to linux-box") && b.dice_en_pantalla("dist/bundle.js: Too large to copy")
+        assert b.dice_en_pantalla("Could not copy 1 file to dev-asus") && b.dice_en_pantalla("dist/bundle.js: Too large to copy")
         b.tocar("$COMP/copia/soltar")
         assert b.mesa.app.copias_clon.is_empty() && !b.dice_en_pantalla("Could not copy")
         b.mesa.app.guardar(false)
@@ -873,7 +873,7 @@ test "clonar: Kai encuentra los .env por el nombre y los copia tras registrar el
             assert b.de_archivos("projects.writeFile").is_empty()
             b.avisar_de("s2", .Dato { de: .Clonar { vuelta: b.mesa.app.clon.vuelta }, valor: "{}", error: "" })
             assert b.dice_en_pantalla("Copying 1 file…")
-            b.retenido("Wait for the files to finish copying to linux-box")
+            b.retenido("Wait for the files to finish copying to dev-asus")
             assert b.de_archivos("projects.writeFile") == [("s2", "{\"cwd\":\"/home/t/code/t4\",\"relativePath\":\".env\",\"contents\":${js(SECRETO)}}")]
             b.contestar_archivo("projects.writeFile", ".env", "{}", "")
             assert b.mesa.app.copias_clon.is_empty() && b.mesa.app.motivo_de_espera().is_empty()
@@ -891,7 +891,7 @@ test "clonar: un archivo que no se pudo escribir se dice y no traba el proyecto"
             // El servidor repite lo que se le mandó: no se muestra.
             b.contestar_archivo("projects.writeFile", "apps/web/.env.local", "", "EACCES $SECRETO-2")
             b.contestar_archivo("projects.writeFile", ".env.local", "", "EACCES $SECRETO-2")
-            assert b.dice_en_pantalla("Could not copy 1 file to linux-box") && b.dice_en_pantalla(".env.local: Could not write the file")
+            assert b.dice_en_pantalla("Could not copy 1 file to dev-asus") && b.dice_en_pantalla(".env.local: Could not write the file")
             b.sin_secretos()
             assert b.mesa.app.motivo_de_espera().is_empty() && b.mensaje() == "Mi borrador"
             // Es del proyecto nuevo: en otro no aparece.
@@ -958,7 +958,7 @@ test "clonar: cancelar o perder la conexión al leer, clonar o copiar suelta lo 
                 if etapa == "copiar" {
                     if corte {
                         // No se sabe si el que iba llegó: también se nombra.
-                        assert b.dice_en_pantalla("Could not copy 2 files to linux-box") && b.dice_en_pantalla(".env.local: Connection lost")
+                        assert b.dice_en_pantalla("Could not copy 2 files to dev-asus") && b.dice_en_pantalla(".env.local: Connection lost")
                         b.sin_secretos()
                     }
                     b.tocar("$COMP/copia/soltar")
@@ -1136,7 +1136,7 @@ test "clonar: sin la configuración del destino no se empieza, y el alta del pro
                 if !guardada { q.config = .None }
             } }
             b.dibujar()
-            assert b.apagado(CONFIRMAR_CLON) && b.dice_en_pantalla("Still loading what linux-box can run.")
+            assert b.apagado(CONFIRMAR_CLON) && b.dice_en_pantalla("Still loading what dev-asus can run.")
             b.tocar(CONFIRMAR_CLON)
             assert !b.mesa.app.clon.ocupado && b.mesa.app.clon.error.is_empty() && b.de_archivos("projects.readFile").is_empty()
             // La carpeta propuesta usa la base que recién ahora se conoce.

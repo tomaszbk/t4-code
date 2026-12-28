@@ -202,6 +202,11 @@ pub fn App.apodo_de_proyecto(s: App, p: ProyectoLocal) -> str {
 /// Hay más de una computadora entre las que elegir.
 pub fn App.elige_equipo(s: App) -> bool { s.nuevo && s.equipos.len() > 1 && s.proyecto_elegido() is .Some(p) && s.equipo(p.servidor) is .Some(_) }
 
+/// hosts.conf pertenece a esta PC. Otra copia del proyecto usa el selector de T3.
+pub fn App.elige_eco(s: App) -> bool {
+    s.nuevo && !s.pares_de_eco.is_empty() && s.proyecto_destino() is .Some(p) && s.es_de_aca(p.servidor)
+}
+
 priv fn Config.con_eco(c: Config, instancia: str) -> bool {
     for i in c.instancias { if i.id == instancia { return !i.entorno_eco.is_empty() } }
     false
@@ -367,7 +372,14 @@ pub fn App.resolver_en(s: App, cual: Ubicacion) -> Result<LugarElegido, str> {
     }
 }
 
-pub fn App.resolver_destino(s: App) -> Result<LugarElegido, str> { s.resolver_en(s.ubicacion) }
+pub fn App.resolver_destino(s: App) -> Result<LugarElegido, str> {
+    if !s.nuevo || s.borrador.eco_destino.is_empty() { return s.resolver_en(s.ubicacion) }
+    // La orden eco --host necesita los alias de acá, incluso con Auto activado.
+    let p = s.proyecto_destino() ?? return .Err("Choose a project")
+    if !s.es_de_aca(p.servidor) { return .Err("Choose a local project to use Eco.") }
+    if p.servidor.is_empty() { return s.resolver_en(.Auto) }
+    s.resolver_en(.Pc { id: p.servidor.clone() })
+}
 
 priv fn LugarElegido.rotulo_pc(d: LugarElegido) -> str {
     if d.pc == d.proyecto.servidor { d.nombre.clone() } else { "${d.nombre} (via Eco)" }
@@ -386,6 +398,7 @@ pub fn App.rotulo_de_ubicacion(s: App) -> str {
 
 priv fn lista_de_equipos(s: App, e: Estilos, entra: f32, mut v: ui.View<Msg>) {
     let p = s.proyecto_elegido() ?? return
+    if !s.elige_equipo() { lista_eco(s, e, entra, mut v); return }
     let suelto = s.es_suelto(p)
     let origen = s.proyecto_actual() ?? p.clone()
     let clonando = s.espera_clon()
@@ -412,6 +425,10 @@ priv fn lista_de_equipos(s: App, e: Estilos, entra: f32, mut v: ui.View<Msg>) {
         let elegida = if clonando { destino_clon } else { s.ubicacion == cual || (s.ubicacion is .Auto && !s.a_la_mas_potente && q.servidor.id == p.servidor) }
         opcion_de_lista(e, ("pc-${q.servidor.id}", q.servidor.nombre.clone(), detalle), .Equipo, elegida, cop(.Equipo { cual }), mut v)
     }
+    if s.elige_eco() && !clonando {
+        raya_de_lista(e, "raya-eco", mut v)
+        lista_eco(s, e, entra, mut v)
+    }
     if suelto { return }
     // Decir cuál es el mismo proyecto en la computadora elegida.
     let id = if !s.vincular_en.is_empty() { s.vincular_en.clone() } else if s.ubicacion is .Pc { id: pc } { pc.clone() } else { return }
@@ -424,5 +441,14 @@ priv fn lista_de_equipos(s: App, e: Estilos, entra: f32, mut v: ui.View<Msg>) {
     v.text_box("mismo", "Same project on ${s.nombre_de_equipo(id)}", .Fill, .Hug, v.style(ui.Style { pad: ui.Insets.xy(9.0, 4.0), ..v.lookup_style(e.tenue) }))
     v.scroll("mismos", ui.Box { w: .Fill, h: alto_de_lista(suyos.len(), e, std.num.max(entra * 0.35, 64.0)), gap: 2.0 }) { mut v =>
         for x in suyos { opcion_de_lista(e, ("mismo-${x.clave()}", x.titulo.clone(), ""), .Carpeta, juntos.contains(x.clave()), cop(.Vincular { a: p.clave(), con: x.clave() }), mut v) }
+    }
+}
+
+priv fn lista_eco(s: App, e: Estilos, entra: f32, mut v: ui.View<Msg>) {
+    v.text_box("eco", "Eco · Access from this PC", .Fill, .Hug, v.style(ui.Style { pad: ui.Insets.xy(9.0, 4.0), ..v.lookup_style(e.tenue) }))
+    v.scroll("pares", ui.Box { w: .Fill, h: alto_de_lista(s.pares_de_eco.len(), e, entra * 0.35), gap: 2.0 }) { mut v =>
+        for a in s.pares_de_eco {
+            opcion_de_lista(e, ("eco-$a", a.clone(), ""), .Equipo, false, cop(.Eco { alias: a.clone() }), mut v)
+        }
     }
 }

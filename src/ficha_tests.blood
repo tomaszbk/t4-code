@@ -154,3 +154,35 @@ test "ficha: una sola consulta por PC observa el fin natural y no cierra otro co
         assert b.mesa.app.comandos_vivos.len() == 1 && b.mesa.app.comandos_vivos[0].id == largo
     }
 }
+
+test "ficha: Kai workspaces muestra solo las copias abiertas del proyecto y servidor" {
+    provide { std.sys.Host } {
+        let b = banco_en_hilo()
+        b.estirar(1440.0, 900.0)
+        if !b.se_ve(FICHA) { b.tocar("$CHAT/cabeza/ficha") }
+        b.mesa.app.remotos[0].vcs = .Kai
+        b.dibujar()
+        assert !b.se_ve("$FICHA/corte-kai") && !b.dice_en_pantalla("Kai workspaces")
+        let x = SesionKai { servidor: "s1", proyecto_ruta: "/x", rama: "t4-c", ruta: "/copia", hilo: "c" }
+        b.mesa.app.sesiones_kai = [
+            SesionKai { servidor: "s2", ..x.clone() },
+            SesionKai { proyecto_ruta: "/otro", hilo: "otra", ..x.clone() },
+            SesionKai { cerrada: true, hilo: "cerrada", ..x.clone() }
+        ]
+        b.dibujar()
+        assert !b.se_ve("$FICHA/carpetas-kai")
+        b.mesa.app.sesiones_kai.push(x)
+        b.mesa.app.hilos[0].copia = "/w/actual"
+        b.mesa.app.sesiones_kai.push(SesionKai { servidor: "s1", proyecto_ruta: "/x", rama: "t4-h", ruta: "/w/actual", hilo: "h" })
+        b.dibujar()
+        assert b.dice_en_pantalla("Kai workspaces") && b.dice_en_pantalla("t4-h") && b.dice_en_pantalla("…/actual")
+        assert b.se_ve("$FICHA/cow-h/actual") && !b.se_ve("$FICHA/cow-h/cerrar") && b.se_ve("$FICHA/cow-c/cerrar")
+        assert !b.se_ve("$FICHA/cow-otra") && !b.se_ve("$FICHA/cow-cerrada")
+        b.mesa.app.hilos[1].vivo = true
+        b.dibujar()
+        assert !b.se_ve("$FICHA/cow-c/cerrar")
+        b.mesa.app.remotos[0].vcs = .Git
+        b.dibujar()
+        assert !b.se_ve("$FICHA/corte-kai") && !b.se_ve("$FICHA/cow-h") && !b.se_ve("$FICHA/cerrar-cow") && !b.dice_en_pantalla("Kai workspaces")
+    }
+}

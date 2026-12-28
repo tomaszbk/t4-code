@@ -67,7 +67,7 @@ priv const ALLA: str = "eco-asus-claude opus"
 test "va a la que tiene más" {
     let c = config_con([])?
     let claude = elegir("claudeAgent", "claude-opus-5-6")
-    let grande = [maquina("linux-box", 24, 64, "yo@casa")]
+    let grande = [maquina("dev-asus", 24, 64, "yo@casa")]
     assert cae(c, claude, grande) == ALLA
     assert cae(c, elegir("codex", "gpt"), grande) == "eco-asus-codex gpt"
     // El mismo correo con otras mayúsculas es la misma cuenta.
@@ -190,7 +190,7 @@ test "Eco repetido: se elige en el selector de computadora, y una prestada sigue
         let opus = elegir("eco-asus-claude", "opus")
         // Mientras nadie vinculó la asus es una computadora cualquiera.
         assert b.mesa.app.ecos_repetidos(q, c, "").is_empty() && b.mesa.app.sin_equipo(q, c, "", opus) == opus
-        b.vincular("s2", "linux-box")
+        b.vincular("s2", "dev-asus")
         let xs = b.mesa.app.ecos_repetidos(q, c, "")
         assert xs.len() == 3 && !xs.contains("eco-ajena-codex") && b.mesa.app.sin_equipo(q, c, "", opus) == elegir("claudeAgent", "claude-opus-5-6")
         // El agente que solo está allá se sigue ofreciendo.
@@ -218,7 +218,7 @@ test "traduce el esfuerzo entre el proveedor y Eco" {
 
 test "reconoce los nombres" {
     let casos = [
-        ("linux-box", "asus", true), ("MacBook Air", "macbookair", true), ("Linux Origins", "linux-origins", true), ("casa", "casa", true)
+        ("dev-asus", "asus", true), ("MacBook Air", "macbookair", true), ("Linux Origins", "linux-origins", true), ("casa", "casa", true)
         ("asustado", "asus", false), ("MacBook Pro", "macbookair", false), ("mi pc", "pc", false), ("", "", false)
     ]
     for x in casos { assert maquina(x.0, 1, 1, "").se_llama(x.1) == x.2 }
@@ -254,4 +254,101 @@ test "con qué modelo arranca un hilo nuevo" {
     assert fijo.para_empezar("p2", .None) == .Some(elegir("codex", "gpt"))
     assert fijo.modo_de("p1") == "approval-required" && fijo.modo_de("p9") == "auto" && c.modo_de("p1") == "full-access"
     assert claude.con("effort", "low").json() == r#"{"instanceId":"claudeAgent","model":"claude-opus-5-6","options":[{"id":"effort","value":"low"}]}"#
+}
+
+test "Eco: hosts.conf ofrece solo alias remotos seguros y únicos" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-eco-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let s = App.nueva(tmp.path(), "")
+        s.nombre_del_sistema = "MacBook-Pro.local"
+        assert s.pares_eco().is_empty()
+        std.sys.Fs.make_dir_all(tmp.join(".eco")?)?
+        std.sys.write_text(tmp.join(".eco/hosts.conf")?, "macbookpro\t10.0.0.1:4000\t\t\nloop\t127.0.0.1:4000\t\t\n# comentario\n--pc\t1\nfoo;bar\t2\nlinux-box\t10.0.0.2:4000\t/privada\tcarpeta\nlinux-box\t10.0.0.2:4000\t\t\nAir\t10.0.0.3:4000\t\t\n")?
+        assert s.pares_eco() == ["linux-box", "Air"]
+    }
+}
+
+test "Eco: el destino se guarda por borrador, se quita y solo se manda en el primer mensaje" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-eco-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        std.sys.Fs.make_dir_all(tmp.join(".eco")?)?
+        for quitar in [true, false] {
+            let b = banco_con_hilo()?
+            b.mesa.app.casa = tmp.path().clone()
+            std.sys.write_text(tmp.join(".eco/hosts.conf")?, "Mac\t10.0.0.1:4000\t\t\n")?
+            b.empezar_en("s1:p")
+            assert !b.se_ve(DONDE)
+            b.tocar("$LISTA/hilo-s1:h")
+            std.sys.write_text(tmp.join(".eco/hosts.conf")?, "linux-box\t10.0.0.2:4000\t/privada\tcarpeta\n")?
+            b.empezar_en("s1:p")
+            b.tocar("$DONDE/equipo")
+            b.tocar("$FLOTA/pares/eco-linux-box")
+            assert b.dice_en_pantalla("Eco · linux-box") && b.mesa.app.borrador.vacio()
+            let filas = b.mesa.app.borradores_de_ahora()
+            let otro = banco_con_hilo()?
+            otro.mesa.app.casa = tmp.path().clone()
+            otro.mesa.app.recuperar_borradores(filas)
+            otro.empezar_en("s1:p")
+            assert otro.mesa.app.borrador.eco_destino == "linux-box"
+            b.tocar("$LISTA/hilo-s1:h")
+            assert !b.se_ve(DONDE) && b.mesa.app.borrador.eco_destino.is_empty()
+            b.empezar_en("s1:p")
+            assert b.se_ve("$DONDE/equipo/quitar")
+            if quitar { b.tocar("$DONDE/equipo"); assert b.mesa.app.borrador.eco_destino.is_empty() }
+            b.escribir("$COMP/campo", "", "Revisar")
+            b.tocar("$COMP/controles/mandar")
+            let envios = b.inicios_emitidos()
+            assert envios.len() == 1 && envios[0].0 == "s1" && b.mesa.app.borrador.eco_destino.is_empty()
+            let c = cur(envios[0].2)
+            let texto = txt(c.field("initialMessage")?, "text")
+            assert txt(c, "title") == "Revisar" && !envios[0].2.contains("/privada")
+            if quitar { assert texto == "Revisar" }
+            else { assert texto == "[Eco target: linux-box — use eco --host linux-box for remote commands and files on that computer.]\n\nRevisar" }
+        }
+    }
+}
+
+test "Eco: desde el mismo selector se puede usar la copia de T3 o apuntar desde acá sin que Auto mueva el agente" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-eco-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        std.sys.Fs.make_dir_all(tmp.join(".eco")?)?
+        std.sys.write_text(tmp.join(".eco/hosts.conf")?, "asus\t10.0.0.2:4000\t\t\n")?
+        let b = tres_pcs(true, "")?
+        b.mesa.app.casa = tmp.path().clone()
+        b.mesa.app.a_la_mas_potente = true
+        b.empezar_en("s1:t4-s1")
+        b.tocar("$DONDE/equipo")
+        assert b.se_ve("$FLOTA/pc-s2")
+        b.tocar("$FLOTA/pares/eco-asus")
+        assert b.mesa.app.resolver_destino() is .Ok(d) && d.pc == "s1" && d.eleccion is .Some(e) && e.instancia == "claudeAgent"
+        b.tocar("$DONDE/equipo")
+        b.tocar("$DONDE/equipo")
+        b.tocar("$FLOTA/pc-s2")
+        b.escribir("$COMP/campo", "", "Mi borrador")
+        assert !b.envio_en_asus("t4-s2").contains("Eco target")
+    }
+}
+
+test "Eco: si se quitó el host, se conserva el texto y se puede quitar el destino" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-eco-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        std.sys.Fs.make_dir_all(tmp.join(".eco")?)?
+        let ruta = tmp.join(".eco/hosts.conf")?
+        std.sys.write_text(ruta, "Air\t10.0.0.2:4000\t\t\n")?
+        let b = banco_con_hilo()?
+        b.mesa.app.casa = tmp.path().clone()
+        b.empezar_en("s1:p")
+        b.tocar("$DONDE/equipo")
+        b.tocar("$FLOTA/pares/eco-Air")
+        b.escribir("$COMP/campo", "", "Revisar")
+        std.sys.Fs.remove(ruta)?
+        b.tocar("$COMP/controles/mandar")
+        assert b.inicios_emitidos().is_empty() && b.mesa.app.aviso == ECO_AUSENTE && b.mensaje() == "Revisar"
+        b.tocar("$DONDE/equipo")
+        assert !b.se_ve(DONDE) && b.mesa.app.aviso.is_empty() && b.mensaje() == "Revisar"
+    }
 }

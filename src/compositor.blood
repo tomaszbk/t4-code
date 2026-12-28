@@ -33,6 +33,7 @@ pub struct Pendiente {
     pub durante_turno: bool = false
     pub sesion_nueva: bool = false
     pub pc: str = ""
+    pub eco_destino: str = ""
 }
 
 pub struct BorradorDe { pub clave: str, pub borrador: Borrador }
@@ -133,7 +134,7 @@ priv const TOPE_ARCHIVO: u64 = 52_428_800
 pub const TOPE_ADJUNTOS: u64 = 100
 pub const TOPE_IMAGENES: u64 = 83_886_080
 
-pub fn Borrador.guardable(b: Borrador) -> bool { !b.pc.is_empty() || b.apartable() }
+pub fn Borrador.guardable(b: Borrador) -> bool { !b.pc.is_empty() || !b.eco_destino.is_empty() || b.apartable() }
 
 pub fn Borrador.apartable(b: Borrador) -> bool { b.sesion_nueva || !b.corrige.is_empty() || !b.vacio() }
 
@@ -975,7 +976,7 @@ pub fn App.tocar(mut s: App, move t: Toque) needs { std.sys.Fs, std.sys.Random, 
                 s.desplegado = if s.desplegado == que { .Nada } else { que }
                 if s.desplegado is .Equipo {
                     s.vincular_en = ""
-                    if s.proyecto_actual() is .Some(p) && p.vcs is .Kai && !p.clonable() && !s.consultando_kai(p) && s.en_linea().contains(p.servidor) {
+                    if s.elige_equipo() && s.proyecto_actual() is .Some(p) && p.vcs is .Kai && !p.clonable() && !s.consultando_kai(p) && s.en_linea().contains(p.servidor) {
                         s.poner_kai(p.servidor, p.ruta, .Estado, .Identidad)
                     }
                 }
@@ -1317,7 +1318,7 @@ priv fn controles(s: App, e: Estilos, mut v: ui.View<Msg>) {
         let entra: f32 = 260.0
         let onda = 0.0f32
         let rapido = s.rapido_activo()
-        let de_rayo = if rapido { 14.0 * e.k + if e.movil { 2.0 } else { 4.0 } } else { 0.0 }
+        let de_rayo = if rapido { 12.0 * e.k + if e.movil { 5.0 } else { 6.0 } } else { 0.0 }
         // Los de siempre están en la lista de modelos.
         let otros_permisos = s.actual is .Some(_) && s.permisos != s.permisos_de_fabrica()
         if e.movil {
@@ -1368,9 +1369,8 @@ priv fn controles(s: App, e: Estilos, mut v: ui.View<Msg>) {
             boton_icono_de(e, "selector", (logo, .Apagado, 16.0), lado, "Model: ${s.rotulo}", if abierto { e.pestana_elegida } else { e.pestana }, abrir, mut v)
         } else {
             let nombre = if s.rotulo.len() > 0 { s.rotulo.clone() } else { "No agent is ready" }
-            control(e, "selector", if s.rotulo.len() > 0 { .Some(logo) } else { .None }, encajar(nombre, letra, letra.effective_pt(), entra, mut v), if e.movil { "" } else { detalle }, "Model", abierto, abrir, mut v)
+            control_modelo(e, "selector", if s.rotulo.len() > 0 { .Some(logo) } else { .None }, encajar(nombre, letra, letra.effective_pt(), entra, mut v), if e.movil { "" } else { detalle }, rapido, "Model", abierto, abrir, mut v)
         }
-        if rapido { icono(e, "fast", .Rayo, .Aviso, 14.0, mut v) }
         if s.actual is .Some(_) {
             if e.movil { for o in valores {
                 let que = Desplegado.Opcion { id: o.0.clone() }
@@ -1458,14 +1458,19 @@ priv fn mandar_o_frenar(s: App, e: Estilos, mut v: ui.View<Msg>) {
 
 /// Algo que se elige de una lista. El que lleva logo es el modelo, y resalta.
 /// `detalle` va apagado después del nombre, como el razonamiento junto al modelo.
-priv fn control(e: Estilos, clave: str, logo: Option<Icono>, texto: str, detalle: str, dice: str, abierto: bool, move msg: Msg, mut v: ui.View<Msg>) {
+priv fn control_modelo(e: Estilos, clave: str, logo: Option<Icono>, texto: str, detalle: str, rapido: bool, dice: str, abierto: bool, move msg: Msg, mut v: ui.View<Msg>) {
     v.row(clave, ui.Box { w: .Hug, h: .Fixed { pt: if e.movil { 36.0 } else { 30.0 } }, gap: if e.movil { 5.0 } else { 6.0 }, align: .Center, style: if abierto { e.control_abierto } else { e.control } }) { mut v =>
         v.on_click(msg)
         v.describe(0, if detalle.is_empty() { "$dice: $texto" } else { "$dice: $texto, $detalle" })
         if logo is .Some(l) { icono(e, "logo", l, .Apagado, 16.0, mut v) }
         v.text("texto", texto, if logo is .Some(_) { e.chico } else { e.apagado })
         if !detalle.is_empty() { v.text("detalle", detalle, e.apagado) }
+        if rapido { icono(e, "fast", .Rayo, .Apagado, 12.0, mut v) }
     }
+}
+
+priv fn control(e: Estilos, clave: str, logo: Option<Icono>, texto: str, detalle: str, dice: str, abierto: bool, move msg: Msg, mut v: ui.View<Msg>) {
+    control_modelo(e, clave, logo, texto, detalle, false, dice, abierto, move msg, mut v)
 }
 
 /// El valor de una opción en el modelo elegido, si hay uno.

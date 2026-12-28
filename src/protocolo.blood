@@ -1378,10 +1378,10 @@ priv fn titulo_provisorio(m: Mensaje) -> str {
 
 /// Un hilo nuevo con su primer mensaje (`orchestration.launchThread`).
 pub fn orden_lanzar(p: Para, proyecto: str, e: Eleccion, modo: Modo, m: Mensaje) -> str {
-    orden_lanzar_de(p, proyecto, e, modo, m, "web")
+    orden_lanzar_de(p, proyecto, e, modo, m, "web", "")
 }
 
-priv fn orden_lanzar_de(p: Para, proyecto: str, e: Eleccion, modo: Modo, m: Mensaje, origen: str) -> str {
+priv fn orden_lanzar_de(p: Para, proyecto: str, e: Eleccion, modo: Modo, m: Mensaje, origen: str, eco: str) -> str {
     // El título provisorio es el principio del mensaje; el servidor escribe después uno mejor.
     let titulo = ""
     let n: u64 = 0
@@ -1393,7 +1393,12 @@ priv fn orden_lanzar_de(p: Para, proyecto: str, e: Eleccion, modo: Modo, m: Mens
     let cabeza = "{\"commandId\":${js(p.id)},\"creationSource\":${js(origen)},\"threadId\":${js(p.hilo)},\"projectId\":${js(proyecto)},\"title\":${js(titulo.trim())},\"generateTitle\":true"
     let como = "\"modelSelection\":${e.json()},\"runtimeMode\":${js(modo.permisos)},\"interactionMode\":\"${if modo.plan { "plan" } else { "default" }}\",\"workspaceStrategy\":${modo.copia.json()}"
     let grupo = if modo.grupo is .Some(g) { ",\"group\":${g.json()}" } else { "" }
-    "$cabeza,$como$grupo,\"initialMessage\":{\"messageId\":${js(m.id)},${m.cuerpo()}}}"
+    // El destino es contexto del primer turno, no del título ni del texto editable.
+    let cuerpo = if nombre_eco_valido(eco) {
+        let inicial = Mensaje { texto: "[Eco target: $eco — use eco --host $eco for remote commands and files on that computer.]\n\n${m.texto}", ..m.clone() }
+        inicial.cuerpo()
+    } else { m.cuerpo() }
+    "$cabeza,$como$grupo,\"initialMessage\":{\"messageId\":${js(m.id)},$cuerpo}}"
 }
 
 /// Agrega al servidor un proyecto que ya existe en esta computadora (`projects.mutate`).

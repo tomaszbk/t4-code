@@ -62,3 +62,33 @@ pub fn entrar_por_eco(casa: str, pc: Hallada) -> Result<Servidor, str>
     }
     .Err("")
 }
+
+priv const ECO_AUSENTE: str = "Eco host unavailable. Remove it or choose another host."
+
+/// Solo el alias llega al compositor y al mensaje. Eco resuelve la dirección, la clave y la carpeta.
+priv fn nombre_eco_valido(a: str) -> bool {
+    if a.is_empty() || a.len() > 64 || a.starts_with("-") || a == "." || a.contains("..") { return false }
+    for b in std.bytes.of_str(a) {
+        if !std.text.is_ascii_alnum(b) && b != '_' && b != '-' && b != '.' { return false }
+    }
+    true
+}
+
+pub fn App.pares_eco(s: App) -> Vec<str> needs { std.sys.Fs } {
+    if s.movil.activo || s.casa.is_empty() { return [] }
+    let ruta = "${s.casa}/.eco/hosts.conf"
+    let st = std.sys.Fs.stat(ruta) ?? return []
+    if st.len > 1_048_576 { return [] }
+    let lista = texto_de(ruta) ?? return []
+    let propia = Maquina { nombres: [s.nombre_de_esta_pc(), cortar_en(s.nombre_del_sistema, ".").0], en_linea: true, nucleos: 0, memoria: 0, cuentas: [] }
+    let vistos: Set<str> = Set.new()
+    let pares: Vec<str> = []
+    for fila in lista.lines() {
+        let campos = fila.split("\t")
+        if campos.len() < 2 || campos[1].is_empty() || es_de_esta("http://${campos[1]}") { continue }
+        let a = campos[0]
+        if !nombre_eco_valido(a) || propia.se_llama(a) || !vistos.insert(a.clone()) { continue }
+        pares.push(a.clone())
+    }
+    pares
+}

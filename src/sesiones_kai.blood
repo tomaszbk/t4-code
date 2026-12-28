@@ -84,6 +84,14 @@ pub fn Hilo.usa_cow(h: Hilo) -> bool {
     h.vivo || !h.corrida.is_empty() || h.estado is .Trabajando | .Permiso | .Pregunta | .Espera || h.estado_corrida == "queued" || h.subagentes_activos > 0 || !h.mudando.is_empty()
 }
 
+pub fn SesionKai.activa_en(x: SesionKai, p: ProyectoLocal) -> bool {
+    p.vcs is .Kai && !x.cerrada && x.servidor == p.servidor && x.proyecto_ruta == p.ruta
+}
+
+pub fn App.puede_cerrar_otra(s: App, x: SesionKai) -> bool {
+    !s.mirando(x.servidor, x.hilo) && !s.ocupada_kai(x.servidor, x.hilo) && s.cow_libre(x)
+}
+
 priv fn App.cow_libre(s: App, x: SesionKai) -> bool {
     // La rama que otra computadora continuó no se cierra ni se publica sola.
     if !s.sucesor(x.servidor, x.hilo).is_empty() || x.rama != "t4-${x.hilo}" || x.ruta.is_empty() || x.cerrada || !s.en_linea().contains(x.servidor) || s.sesion_kai(x.servidor, x.hilo) != .Some(x.clone()) { return false }
@@ -93,8 +101,13 @@ priv fn App.cow_libre(s: App, x: SesionKai) -> bool {
             if h.copia != x.ruta || h.usa_cow() { return false }
         } else if h.copia == x.ruta { return false }
     }
+    // Una copia recién preparada puede estar esperando que T3 confirme el hilo.
+    for a in s.por_lanzar { if a.hilo == x.hilo && a.destino is .Some(d) && d.servidor == x.servidor { return false } }
     let clave = clave_de(x.servidor, x.hilo)
-    for e in s.enviados { if e.que is .Mensaje { hilo, .. } && hilo == clave { return false } }
+    for e in s.enviados {
+        if e.que is .Lanzado { servidor, inicio } && servidor == x.servidor && inicio.hilo == x.hilo { return false }
+        if e.que is .Mensaje { hilo, .. } && hilo == clave { return false }
+    }
     for a in s.por_enviar { if a.servidor == x.servidor && a.hilo == x.hilo { return false } }
     !s.mirando(x.servidor, x.hilo) || (s.cola.is_empty() && s.turno.corrida.is_empty())
 }
