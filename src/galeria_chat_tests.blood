@@ -1,0 +1,186 @@
+/// Fotos de lo que trae un mensaje y de lo que se hace desde él. Solo corre con `T4_CAPTURAS`, como `galeria_tests.blood`.
+namespace t4
+
+priv const CON_DE_TODO: str = """
+    Medí las tres variantes con el mismo hilo:
+
+    | Variante | Abrir | Memoria | Notas |
+    |:---|---:|---:|:---|
+    | Sin índice | 412 ms | 38 MB | Lee toda la base cada vez que se abre un hilo largo |
+    | Con índice | **21 ms** | 41 MB | La que quedó, en `src/almacen.blood` |
+    | En memoria | 9 ms | 190 MB | — |
+
+    El cambio está en [almacen.blood:42](/Users/ada/code/t4-blood/src/almacen.blood:42) y se discutió en [Medir cuánto tarda](t3-thread://v2/s1/e). Más en https://sqlite.org/queryplanner.html.
+
+    ```blood
+    pub fn Almacen.hilo(a: Almacen, servidor: str, id: str) -> Option<VistaGuardada> fails { db.Error } { a.con.query_one("SELECT vista FROM hilos WHERE servidor = ? AND id = ?", [servidor, id])? }
+    ```
+    """
+
+test "fotos de lo nuevo del chat" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let carpeta = std.sys.Env.var("T4_CAPTURAS") ?? ""
+        if carpeta.len() == 0 { return }
+        let tmp = std.r#test.TempDir.with_prefix("t4-fotos-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let b = banco_de_ejemplo(tmp.join("t4.db")?)
+        let cuando = b.mesa.app.items[0].desde.clone()
+        let items: Vec<Item> = [
+            Item { id: "u1", orden: 1, tipo: .Usuario, corrida: "r1", texto: "¿Cuál conviene?", mensaje: "m1", abre_turno: true, desde: cuando.clone() }
+            Item { id: "t1", orden: 2, tipo: .Pienso, corrida: "r1", texto: "**Comparar las tres**\n\nPrimero hay que medir con la base fría.", desde: cuando.clone() }
+            Item { id: "a1", orden: 3, tipo: .Asistente, corrida: "r1", texto: CON_DE_TODO.trim(), mensaje: "m2", desde: cuando.clone(), hasta: cuando.clone() }
+        ]
+        b.avisar(.Foto { hilo: "a", items: items.clone(), subagentes: [] })
+        b.avisar(.HiloPuesto { hilo: Hilo { id: "lateral", proyecto: "t4", titulo: "¿Y con dos índices?", lateral: true, oculto: true, padre: "a" } })
+        let mensajes = "$CHAT/mensajes-s1:a"
+        for claro in [false, true] {
+            b.mesa.app.oscuro = !claro
+            let de = if claro { "-claro" } else { "" }
+            assert b.foto_sobre("$carpeta/nuevo-tabla$de.png", 1440.0, 900.0, "$mensajes/item-a1")
+            // Leyendo más arriba: aparece el botón para bajar.
+            let viejos: Vec<Item> = [Item { id: "v$n", orden: n, tipo: if n % 2 == 0 { .Usuario } else { .Asistente }, texto: "Mensaje viejo número $n, para que haya adónde subir.", desde: cuando.clone() } for n in 1..40u64]
+            b.avisar(.Foto { hilo: "a", items: viejos, subagentes: [] })
+            b.rueda = -700.0
+            assert b.foto_sobre("$carpeta/nuevo-bajar$de.png", 1440.0, 900.0, mensajes)
+            b.rueda = 0.0
+            b.avisar(.Foto { hilo: "a", items: items.clone(), subagentes: [] })
+        }
+        b.mesa.app.oscuro = true
+        assert b.foto_sobre("$carpeta/nuevo-mio.png", 1440.0, 900.0, "$mensajes/item-u1")
+        b.mesa.app.rehacer.punto = .Some(PuntoDeVuelta { id: "c", ambito: "s", archivos: true })
+        b.mesa.app.modal = .Rehacer
+        assert b.foto("$carpeta/nuevo-rehacer.png", 1440.0, 900.0)
+        b.mesa.app.modal = .Mudanza
+        b.mesa.app.mudanza.destinos = .Some(leer_destinos(r#"{"options":[{"environmentId":"s2","label":"asus","reason":null},{"environmentId":"s3","label":"vps","reason":"Update T3 Code there to move threads"}]}"#)?)
+        assert b.foto("$carpeta/nuevo-mudanza.png", 1440.0, 900.0)
+        b.mesa.app.modal = .Ninguno
+        b.avisar(.Foto { hilo: "a", subagentes: [], items: [Item { id: "q1", orden: 1, tipo: .Pregunta, activo: true, pedido: "p", preguntas: [
+            Pregunta { id: "uno", titulo: "", texto: "¿Qué formato va?", opciones: [Opcion { valor: "a", texto: "Uno solo", detalle: "Más simple de leer" }, Opcion { valor: "b", texto: "Dos", detalle: "" }], varias: false, libre: true }
+        ] }] })
+        assert b.foto("$carpeta/nuevo-pregunta.png", 1440.0, 900.0)
+        b.mesa.app.remotos[0].vcs = .Git
+        b.empezar_en("s1:t4")
+        b.avisar(.Dato { de: .Ramas { proyecto: "s1:t4", busca: "" }, valor: r#"{"refs":[{"name":"main","current":true,"isDefault":true,"worktreePath":null},{"name":"t4/otra","current":false,"isDefault":false,"worktreePath":null}],"isRepo":true,"hasPrimaryRemote":true,"nextCursor":null,"totalCount":2}"#, error: "" })
+        actualizar(mut b.mesa.app, cop(.Aparte { si: true }))
+        assert b.foto("$carpeta/nuevo-worktree.png", 1440.0, 900.0)
+        b.dibujar()
+        b.tocar("$CHAT/pie/donde/base")
+        assert b.foto("$carpeta/nuevo-ramas.png", 1440.0, 900.0)
+
+        // Lo mismo en un celular.
+        let c = banco_de_ejemplo(tmp.join("movil.db")?)
+        c.avisar(.Foto { hilo: "a", items: items.clone(), subagentes: [] })
+        c.en_celular()
+        assert c.foto("$carpeta/nuevo-movil.png", 411.0, 914.0)
+    }
+}
+
+priv const CON_ENLACES: str = """
+    ## Qué cambió, según [la guía de estilos](https://sqlite.org/lang.html)
+
+    El arreglo está en [almacen.blood:42](file:///Users/ada/code/t4-blood/src/almacen.blood#L42) y en [`chat.blood`](file:///Users/ada/code/t4-blood/src/chat.blood); lo que falta quedó en [**la lista de pendientes**](https://example.com/pendientes). Sigue en [Medir cuánto tarda en abrir](t3-thread://v2/s1/e) y en t3-thread://v2/s1/g, que todavía trabaja.
+
+    También leí [un artículo bastante largo sobre cómo el planificador de consultas elige un índice y **cuándo conviene** no darle ninguno](https://sqlite.org/queryplanner.html), y https://sqlite.org/withoutrowid.html por las dudas.
+
+    - Medido con `blood test` y anotado en [velocidad_tests.blood](/Users/ada/code/t4-blood/src/velocidad_tests.blood:12)
+    - Ver www.example.com/tiempos
+    - Falta [`pruebas/medidas/abrir_un_hilo_grande_con_muchas_imagenes.blood`](pruebas/medidas/abrir_un_hilo_grande_con_muchas_imagenes.blood)
+    - [x] Revisado contra [la versión anterior](https://example.com/anterior)
+
+    > La regla sale de [este comentario](https://example.com/comentario), que sigue valiendo.
+
+    | Archivo | Tarda | Dónde se habló |
+    |:---|---:|:---|
+    | [`almacen.blood`](/Users/ada/code/t4-blood/src/almacen.blood) | [21 ms](https://example.com/21) | [Comparar los tiempos](t3-thread://v2/s1/g) |
+    | [app.blood](/Users/ada/code/t4-blood/src/app.blood) | 9 ms | — |
+    """
+
+test "fotos de los enlaces de un mensaje" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let carpeta = std.sys.Env.var("T4_CAPTURAS") ?? ""
+        if carpeta.len() == 0 { return }
+        let tmp = std.r#test.TempDir.with_prefix("t4-fotos-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        for movil in [false, true] {
+            let b = banco_de_ejemplo(tmp.join(if movil { "movil.db" } else { "t4.db" })?)
+            let cuando = b.mesa.app.items[0].desde.clone()
+            b.avisar(.Foto { hilo: "a", subagentes: [], items: [
+                Item { id: "u1", orden: 1, tipo: .Usuario, corrida: "r1", texto: "Fijate si https://sqlite.org/queryplanner.html o [la guía](https://sqlite.org/lang.html) dicen algo de esto, y mirá @src/app.blood", menciones: ["src/app.blood"], mensaje: "m1", abre_turno: true, desde: cuando.clone() }
+                Item { id: "a1", orden: 2, tipo: .Asistente, corrida: "r1", texto: CON_ENLACES.trim(), mensaje: "m2", desde: cuando.clone(), hasta: cuando.clone() }
+            ] })
+            if movil { b.en_celular() }
+            let (w, h): (f32, f32) = if movil { (411.0, 1180.0) } else { (1440.0, 900.0) }
+            let texto = "$CHAT/mensajes-s1:a/item-a1/texto"
+            for claro in [false, true] {
+                b.mesa.app.oscuro = !claro
+                let de = "${if movil { "-movil" } else { "" }}${if claro { "-claro" } else { "" }}"
+                assert b.foto("$carpeta/enlaces$de.png", w, h)
+                // El que ocupa dos renglones, señalado en el segundo.
+                if !movil { assert b.foto_sobre("$carpeta/enlaces-sobre$de.png", w, h, "$texto/b-2/en-0-1/toca") }
+            }
+        }
+    }
+}
+
+priv const PARIDAD_TEXTO: str = """
+    Ya están lanzados los **3 subagentes Astra (`gpt-6.3-astra`, priority)** en paralelo sobre archivos disjuntos:
+
+    1. **[Block A — Composer citations](t3-thread://v2/s1/e)** (`cite` en cursor, Backspace, copiar/pegar, fix scroll vanish).
+    2. **[Block B — Scroll, tablas y scrollbar](t3-thread://v2/s1/g)** (`Shift + ruedita` más rápido + bloqueo vertical, scroll fluido y scrollbar derecha T3).
+    3. **[Block C & D — Paridad T3](t3-thread://v2/s1/a)** (hover sin Reply, selección y lápiz en usuario, `I-beam`, columna `768`, paleta `#000000` y subagentes compactos).
+    """
+
+test "fotos de paridad 0.4.14" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let carpeta = std.sys.Env.var("T4_CAPTURAS") ?? ""
+        if carpeta.len() == 0 { return }
+        let tmp = std.r#test.TempDir.with_prefix("t4-paridad-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let b = banco_de_ejemplo(tmp.join("t4.db")?)
+        b.mesa.app.sin_ficha = true
+        let t0 = hace_minutos(b.mesa.app, 12)
+        let t1 = hace_minutos(b.mesa.app, 10)
+        let t2 = hace_minutos(b.mesa.app, 5)
+        let t3 = hace_minutos(b.mesa.app, 1)
+        let items: Vec<Item> = [
+            Item { id: "u1", orden: 1, tipo: .Usuario, corrida: "r1", texto: "Copiá los estilos exactos de T3 para `0.4.14` con `Shift + ruedita` e `I-beam`.", mensaje: "m1", abre_turno: true, desde: t0.clone() }
+            Item { id: "p1", orden: 2, tipo: .Paso, corrida: "r1", texto: "Read src/pantalla.blood", desde: t0.clone(), hasta: t1.clone() }
+            Item { id: "d1", orden: 3, tipo: .Paso, corrida: "r1", texto: "T3-code.delegate_task", desde: t1.clone(), hasta: t1.clone() }
+            Item { id: "a1", orden: 4, tipo: .Asistente, corrida: "r1", texto: PARIDAD_TEXTO.trim(), mensaje: "m2", desde: t1.clone(), hasta: t2.clone() }
+            Item { id: "s1", orden: 5, tipo: .Subagente, corrida: "r1", texto: "Block A: Inline composer citations & prose typography", proveedor: "codex", hijo: "e", activo: false, desde: t1.clone(), hasta: t2.clone() }
+            Item { id: "s2", orden: 6, tipo: .Subagente, corrida: "r1", texto: "Block B: Tables Shift+Wheel, smooth scroll, T3 scrollbar", proveedor: "codex", hijo: "g", activo: true, desde: t2.clone() }
+            Item { id: "s3", orden: 7, tipo: .Subagente, corrida: "r1", texto: "Blocks C & D: Hover, user select/edit, I-beam, width, T3 styles", proveedor: "codex", hijo: "f", activo: true, desde: t2.clone() }
+            Item { id: "a2", orden: 8, tipo: .Asistente, corrida: "r2", texto: "Listo el ajuste de **contraste**, `0.4.14`, enlaces cian y barra de hover con **Copy + Fork + hora** (sin Reply).", mensaje: "m3", desde: t2.clone(), hasta: t3.clone() }
+        ]
+        let subs: Vec<Subagente> = [
+            Subagente { id: "sub1", titulo: "Block B: Tables Shift+Wheel, smooth scroll, T3 scrollbar", estado: "running", proveedor: "codex", hijo: "g", progreso: "", resultado: "" }
+            Subagente { id: "sub2", titulo: "Blocks C & D: Hover, user select/edit, I-beam, width, T3 styles", estado: "running", proveedor: "codex", hijo: "f", progreso: "", resultado: "" }
+        ]
+        b.avisar(.Foto { hilo: "a", items: items.clone(), subagentes: subs })
+        let mensajes = "$CHAT/mensajes-s1:a"
+        for claro in [false, true] {
+            b.mesa.app.oscuro = !claro
+            let suf = if claro { "-claro" } else { "" }
+            assert b.foto_sobre("$carpeta/paridad-t3$suf.png", 1440.0, 900.0, "$mensajes/item-a2")
+        }
+        b.mesa.app.oscuro = true
+        assert b.foto_sobre("$carpeta/paridad-hover-usuario.png", 1440.0, 900.0, "$mensajes/item-u1")
+
+        // Cita inline en el compositor scrolleado ligeramente hacia abajo (ref-2-cite-vanish).
+        let cita = CitaPasaje { servidor: "s1", hilo: "a", mensaje: "m3", texto: "Listo el ajuste de contraste y barra de hover", inicio: 0, fin: 45, prefijo: "", sufijo: "" }
+        b.mesa.app.insertar("Línea 1 arriba.\nLínea 2.\nLínea 3.\nLínea 4.\nLínea 5.\nLínea 6.\n", .Suelta)
+        b.mesa.app.insertar_pasaje(cita.enlace())
+        b.mesa.app.insertar(" texto pegado a la cita en línea 7.\nLínea 8.\nLínea 9.\nLínea 10.\nLínea 11.\nLínea 12.\nLínea 13.\nLínea 14.", .Suelta)
+        b.rueda = -38.0
+        assert b.foto_sobre("$carpeta/paridad-cita-scroll.png", 1440.0, 900.0, "$COMP/campo")
+        b.rueda = 0.0
+        b.mesa.app.borrador = Borrador {}
+
+        // Hilo largo scrolleado para comprobar la barra de scroll derecha T3.
+        let largos: Vec<Item> = [Item { id: "l$n", orden: n, tipo: if n % 2 == 0 { .Usuario } else { .Asistente }, texto: "Mensaje número $n en la conversación larga para verificar la barra de scroll derecha estilo T3.", desde: t3.clone(), hasta: t3.clone() } for n in 1..45u64]
+        b.avisar(.Foto { hilo: "a", items: largos, subagentes: [] })
+        b.rueda = -320.0
+        assert b.foto_sobre("$carpeta/paridad-scrollbar.png", 1440.0, 900.0, mensajes)
+        b.rueda = 0.0
+    }
+}

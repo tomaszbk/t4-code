@@ -1,0 +1,77 @@
+/// Un operador en su propio renglón puede convertir el comienzo de una
+/// fórmula en título Setext. Corregir sólo los saltos de fórmulas completas.
+namespace t4
+
+priv fn otro_bloque_tex(linea: str) -> bool {
+    if linea.starts_with(">") { return true }
+    if linea.len() <= 1 { return false }
+    let n = 0u64
+    while n < linea.len() && n < 6 && linea.byte(n) == '#' { n += 1 }
+    if n == 0 {
+        if linea.byte(0) is '-' | '+' | '*' { n = 1 } else {
+            while n < linea.len() && n < 9 && linea.byte(n) >= '0' && linea.byte(n) <= '9' { n += 1 }
+            if n == 0 || n == linea.len() || !(linea.byte(n) is '.' | ')') { return false }
+            n += 1
+        }
+    }
+    n < linea.len() && (linea.byte(n) == ' ' || linea.byte(n) == 9)
+}
+
+priv fn formulas_enteras(texto: str) -> Option<str> {
+    if !texto.contains("\n") || (!texto.contains(r#"$$"#) && !texto.contains("\\[")) { return .None }
+    let cerca = 0u8
+    let ancho = 0u64
+    let formula = 0u8
+    let unir: Vec<u64> = []
+    let corregido: Vec<u8> = []
+    let fin = 0u64
+    for cruda in texto.split("\n") {
+        let inicio = fin
+        fin += cruda.len() + 1
+        let linea = cruda.trim()
+        if linea.is_empty() { formula = 0; continue }
+        let c = linea.byte(0)
+        if c == 96 || c == '~' {
+            let n = 1u64
+            while n < linea.len() && linea.byte(n) == c { n += 1 }
+            if n >= 3 {
+                if cerca == 0 { cerca = c; ancho = n }
+                else if cerca == c && n >= ancho && n == linea.len() { cerca = 0 }
+                formula = 0
+                continue
+            }
+        }
+        if cerca != 0 { continue }
+        // Los delimitadores de código, las listas y los comentarios TeX
+        // vuelven ambigua la corrección. Conservar su Markdown original.
+        if linea.contains("`") || otro_bloque_tex(linea) { formula = 0; continue }
+        if formula != 0 && (linea == "=" || linea == "-") { unir.push(inicio - 1); continue }
+        let doble = linea == r#"$$"#
+        let i = 0u64
+        while i < linea.len() {
+            let a = linea.byte(i)
+            if a == '%' { formula = 0; break }
+            i += 1
+            if i == linea.len() { break }
+            let b = linea.byte(i)
+            if a == 92 && (b == 92 || b == '$' || b == '%') { i += 1; continue }
+            let abre = a == 92 && b == '['
+            let cierra = a == 92 && b == ']'
+            if !abre && !cierra && !doble { continue }
+            i += 1
+            if formula == 0 && (doble || abre) {
+                formula = if doble { 1 } else { 2 }
+                unir.clear()
+            } else if (formula == 1 && doble) || (formula == 2 && cierra) {
+                if !unir.is_empty() && corregido.is_empty() { corregido = std.bytes.of_str(texto) }
+                for j in unir {
+                    corregido[j] = ' '
+                    if j > 0 && corregido[j - 1] == 13 { corregido[j - 1] = ' ' }
+                }
+                formula = 0
+            }
+        }
+    }
+    if corregido.is_empty() { return .None }
+    .Some(std.text.from_utf8(corregido) ?? return .None)
+}

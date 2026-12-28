@@ -1,0 +1,346 @@
+namespace t4
+
+priv const SEGUIR: str = "$COMP/controles/seguir"
+priv const TARJETA_MOVIL: str = "$CHAT/pie/pregunta"
+
+/// En la Mac va una pregunta por vez.
+priv fn opciones_en(movil: bool, pregunta: str) -> str { if movil { "$TARJETA_MOVIL/cuerpo/q-$pregunta" } else { "$COMP/pregunta-$pregunta" } }
+
+priv const TARJETA_DIAS: str = r#"{"type":"user_input_request","id":"i","requestId":"p","status":"waiting","questions":[
+    {"id":"q","header":"Day","question":"Which day?","options":[
+        {"label":"Friday","value":" fri\t","preview":"**This week**"},{"label":"Friday","value":"next"}]},
+    {"id":"m","question":"Which ones?","multiSelect":true,"options":[{"label":"First","value":"a"},{"label":"Second","value":"b"}]}
+]}"#
+
+priv const TARJETA_EDITAR: str = r#"{"type":"user_input_request","id":"i","requestId":"p","status":"waiting","questions":[
+    {"id":"q","question":"Edit the message","initialAnswer":"  uno\n\ndos  ","required":true,"options":[]}
+]}"#
+
+/// La fila de una opción. En el celular van juntas en un grupo.
+priv fn fila_de_opcion(movil: bool, pregunta: str, k: u64) -> str { "${opciones_en(movil, pregunta)}${if movil { "/opciones" } else { "" }}/op-$k" }
+
+test "preguntas: marcar desplaza el texto al borrador y escribir reemplaza las marcas, también en Android" {
+    provide { std.sys.Host } {
+        for movil in [false, true] {
+            let b = if movil { celular("") } else { banco_con_hilo()? }
+            if movil { b.tocar("$LISTA/hilo-s1:h") }
+            b.avisar(.Foto { hilo: "h", items: [leer_item(cur(TARJETA_DIAS))?], subagentes: [] })
+            let (q, m) = (opciones_en(movil, "q"), opciones_en(movil, "m"))
+            let responder = if movil { "$TARJETA_MOVIL/pie/responder" } else { SEGUIR }
+            let campo = Campo.Respuesta { pregunta: b.mesa.app.clave_pregunta("p", "q") }
+            let varias = Campo.Respuesta { pregunta: b.mesa.app.clave_pregunta("p", "m") }
+            assert b.se_ve(if movil { "${fila_de_opcion(movil, "q", 0)}/previa/texto" } else { "$q/previa-0/texto" }) && !b.se_ve("$CHARLA/item-i")
+            b.mesa.app.borrador.texto = "otro mensaje  "
+            actualizar(mut b.mesa.app, al_escribir(campo, " lunes "))
+            b.dibujar()
+            b.tocar("${fila_de_opcion(movil, "q", 0)}")
+            assert b.mesa.app.escrito(campo).is_empty() && b.mensaje() == "otro mensaje\n\nlunes"
+            b.tocar("${fila_de_opcion(movil, "q", 0)}")
+            assert b.mesa.app.valores_de(b.mesa.app.clave_pregunta("p", "q")) == [" fri\t"]
+            if !movil { b.tocar(SEGUIR) }
+            b.tocar("${fila_de_opcion(movil, "m", 0)}")
+            b.tocar("${fila_de_opcion(movil, "m", 1)}")
+            actualizar(mut b.mesa.app, al_escribir(varias, " martes "))
+            assert b.mesa.app.valores_de(b.mesa.app.clave_pregunta("p", "m")) == ["martes"]
+            b.dibujar()
+            b.mesa.app.ordenes.clear()
+            b.tocar(responder)
+            let envio = b.clave_de_la_orden()
+            let orden = b.mandado()
+            assert orden.len() == 1
+            let respuestas = cur(orden[0]["s1 mandar ".len()..orden[0].len()]).field("answers")?
+            assert respuestas.field("q")?.as_str()? == " fri\t" && respuestas.field("m")?.as_str()? == "martes"
+            b.avisar(.Contestado { clave: envio, error: "Retry" })
+            b.tocar("${fila_de_opcion(movil, "m", 1)}")
+            b.tocar("${fila_de_opcion(movil, "m", 0)}")
+            assert b.mesa.app.escrito(varias).is_empty() && b.mensaje() == "otro mensaje\n\nlunes\n\nmartes"
+            actualizar(mut b.mesa.app, al_escribir(campo, " jueves "))
+            b.dibujar()
+            b.tocar(responder)
+            let segunda = b.mandado()
+            assert segunda.len() == 1 && segunda[0].contains(r#""answers":{"q":"jueves","m":["b","a"]}"#)
+        }
+    }
+}
+
+test "preguntas: opcionales, mínimos y adjuntos coinciden en la tarjeta y la orden" {
+    provide { std.sys.Host } {
+        let b = banco_con_hilo()?
+        let it = leer_item(cur(r#"{"id":"i","type":"user_input_request","requestId":"r","status":"waiting","questions":[
+            {"id":"s","question":"Skip this","required":false,"options":[{"label":"1"}]},
+            {"id":"t","question":"Notes","required":false,"options":[]},
+            {"id":"v","question":"Extras","multiSelect":true,"options":[{"label":"2"}]},
+            {"id":"n","question":"Pick two","multiSelect":true,"required":true,"minSelections":2,"options":[{"label":"A","value":""},{"label":"B"}]}]}"#))?
+        assert it.preguntas[0].obligatoria == .Some(false) && it.preguntas[2].obligatoria is .None
+        assert it.preguntas[3].minimo == 2 && it.preguntas[3].opciones[0].valor.is_empty()
+        b.avisar(.Foto { hilo: "h", items: [it.clone()], subagentes: [] })
+        b.mesa.app.ordenes.clear()
+        // Las que se pueden saltear dejan seguir; volver no pierde nada.
+        for _ in 0..3u64 { b.tocar(SEGUIR) }
+        assert b.se_ve("$COMP/pregunta-n") && !b.se_ve("$COMP/pregunta-v")
+        b.tocar("$COMP/controles/volver")
+        assert b.se_ve("$COMP/pregunta-v")
+        b.tocar(SEGUIR)
+        b.escribir("$COMP/respuesta-n/campo", "", "texto")
+        b.tocar(SEGUIR)
+        assert !b.mesa.app.respondido(it) && b.mandado().is_empty()
+        b.tocar("$COMP/pregunta-n/op-0")
+        b.tocar(SEGUIR)
+        assert !b.mesa.app.respondido(it) && b.mandado().is_empty()
+        b.tocar("$COMP/pregunta-n/op-1")
+        assert b.mesa.app.respondido(it)
+        let clave = b.mesa.app.clave_pregunta("r", "s")
+        let i = b.mesa.app.en_curso_de(clave)
+        b.mesa.app.en_curso[i].adjuntos.push(Pendiente { clave: 8, ruta: "", carga: .Subiendo, adjunto: Adjunto { id: "", nombre: "a", mime: "text/plain", bytes: 1, imagen: false } })
+        b.mesa.app.responder(0)
+        assert !b.mesa.app.respondido(it) && b.mandado().is_empty()
+        b.mesa.app.en_curso[i].adjuntos.clear()
+        b.dibujar()
+        b.tocar(SEGUIR)
+        let orden = b.mandado()
+        assert orden.len() == 1 && orden[0].contains(r#""answers":{"t":"","v":[],"n":["","B"]}"#)
+    }
+}
+
+test "preguntas: el editor conserva saltos y espacios y permite borrar la propuesta hasta después de reiniciar" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-inicial-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = tmp.join("t4.db")?
+        let b = abierto_con(db, true)
+        b.tocar("$BARRA_DE_HILOS/hilo-s1:h")
+        let it = leer_item(cur(TARJETA_EDITAR))?
+        let campo = Campo.Respuesta { pregunta: b.mesa.app.clave_pregunta("p", "q") }
+        b.avisar(.Foto { hilo: "h", items: [it.clone()], subagentes: [] })
+        assert b.mesa.app.respondido(it) && b.mesa.app.escrito(campo) == "  uno\n\ndos  "
+        b.mesa.app.ordenes.clear()
+        b.tocar(SEGUIR)
+        let clave = b.clave_de_la_orden()
+        assert b.mandado()[0].contains(r#""answers":{"q":"  uno\n\ndos  "}"#)
+        b.avisar(.Contestado { clave, error: "Retry" })
+        b.golpe(.Focus { id: id_de("$COMP/respuesta-q/campo") })
+        b.tecla(.Enter, ui.Mods { shift: true })
+        b.poner("tres")
+        assert b.mesa.app.escrito(campo) == "  uno\n\ndos  \ntres" && b.mensaje().is_empty()
+        b.tecla(.Char { ch: 'v' }, CMD)
+        assert b.mesa.app.editor_respuesta.escritura.pegar && !b.mesa.app.escritura.pegar
+        let destino = b.mesa.app.clave_pregunta("p", "q")
+        actualizar(mut b.mesa.app, .PegarRespuesta { pregunta: destino, texto: "\r\ncuatro" })
+        assert b.mesa.app.escrito(campo) == "  uno\n\ndos  \ntres\ncuatro"
+        b.tecla(.Char { ch: 'a' }, CMD)
+        b.tecla(.Backspace, ui.Mods {})
+        assert b.mesa.app.escrito(campo).is_empty()
+        b.mesa.app.guardar(true)
+        let c = abierto_con(db, false)
+        c.tocar("$BARRA_DE_HILOS/hilo-s1:h")
+        c.avisar(.Foto { hilo: "h", items: [it.clone()], subagentes: [] })
+        assert c.mesa.app.escrito(campo).is_empty() && c.mesa.app.respondido(it)
+        c.mesa.app.ordenes.clear()
+        c.tocar(SEGUIR)
+        let aceptada = c.clave_de_la_orden()
+        assert c.mandado()[0].contains(r#""answers":{"q":""}"#)
+        c.avisar(.Contestado { clave: aceptada, error: "" })
+        let pedido = c.mesa.app.prefijo_pedido("p")
+        actualizar(mut c.mesa.app, .Responder { pedido })
+        assert !c.se_ve(SEGUIR) && c.mandado().is_empty()
+
+        let m = celular("")
+        m.tocar("$LISTA/hilo-s1:h")
+        m.avisar(.Foto { hilo: "h", items: [it], subagentes: [] })
+        assert m.campos_que_estan().contains(campo) && m.mesa.app.escrito(campo) == "  uno\n\ndos  "
+        actualizar(mut m.mesa.app, al_escribir(campo, "cambio\n"))
+        assert m.mesa.app.escrito(campo) == "cambio\n"
+    }
+}
+
+priv const DIAS_CONTESTADOS: str = r#"{"type":"turn-item.updated","payload":{"type":"user_input_request","id":"i","requestId":"p","status":"completed","questions":[
+    {"id":"q","question":"Which day?","options":[{"label":"Friday","value":" fri\t"}]},
+    {"id":"m","question":"Options","multiSelect":true,"options":[]}],
+    "answeredBy":{"threadId":"thread-2","title":"Review"},
+    "questionAnswer":{"requestId":"p","questionTextById":{"q":"Day?","m":"Which ones?","a\"b":"Notes"},
+        "answers":{"q":" fri\t","m":[],"a\"b":{"answers":"notes\n\nAttached file \"notes.txt\": \"/tmp/file-id.txt\""}},
+        "attachmentsByQuestionId":{"q":[{"id":"photo","type":"image","name":"photo.png","mimeType":"image/png","sizeBytes":40}],
+            "a\"b":[{"id":"file-id","type":"file","name":"notes.txt","mimeType":"text/plain","sizeBytes":15}]}}}}"#
+
+test "preguntas: la tarjeta en vivo reemplaza al respaldo una sola vez, con etiquetas, autor y adjuntos por pregunta" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-historia-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = tmp.join("t4.db")?
+        let b = abierto_con(db, true)
+        b.tocar("$BARRA_DE_HILOS/hilo-s1:h")
+        b.avisar(.Foto { hilo: "h", items: [leer_item(cur(TARJETA_DIAS))?], subagentes: [] })
+        let .Some(cierre) = cambio_de_hilo("h", cur(r#"{"type":"runtime-request.updated","payload":{"id":"p","kind":"user_input","status":"resolved","answers":{"q":"next","m":["b","a"]}}}"#))? else { assert false; return }
+        b.avisar(cierre)
+        let tarjeta = "$CHARLA/item-i"
+        assert b.se_ve("$tarjeta/q-q/respuesta") && !b.se_ve(SEGUIR)
+        assert b.mesa.app.items[0].preguntas[1].respuesta == "Second, First"
+        for _ in 0..2u64 {
+            let .Some(a) = cambio_de_hilo("h", cur(DIAS_CONTESTADOS))? else { assert false; return }
+            b.avisar(a)
+        }
+        let it = b.mesa.app.items[0].clone()
+        assert b.mesa.app.items.len() == 1 && it.contestada && !it.activo && it.respondio == "Review"
+        assert it.preguntas.len() == 3 && it.preguntas[0].texto == "Day?" && it.preguntas[0].respuesta == "Friday"
+        assert it.preguntas[1].respuesta == "None selected" && it.preguntas[1].adjuntos.is_empty()
+        assert it.preguntas[2].id == "a\"b" && it.preguntas[2].respuesta == "notes" && it.preguntas[2].adjuntos.len() == 1
+        assert b.se_ve("$tarjeta/respondio")
+        assert b.se_ve("$tarjeta/q-a\"b/adjuntos/a-file-id/abrir") && b.mesa.app.fotos_que_van() == ["photo"]
+        b.mesa.app.guardar(true)
+        let c = abierto_con(db, false)
+        c.tocar("$BARRA_DE_HILOS/hilo-s1:h")
+        assert c.se_ve("$tarjeta/q-q/respuesta") && c.mesa.app.items[0].preguntas[2].respuesta == "notes"
+        assert c.se_ve("$tarjeta/q-a\"b/adjuntos/a-file-id/abrir") && c.mesa.app.fotos_que_van() == ["photo"]
+    }
+}
+
+test "preguntas: la foto y la historia usan el pedido resuelto correcto, nunca una cancelación ni un rechazo" {
+    provide { std.sys.Host } {
+        let b = banco_con_hilo()?
+        let anteriores = r#"[{"id":"p","kind":"user_input","status":"resolved","answers":{"q":"next"}},
+            {"id":"otra","kind":"user_input","status":"resolved","answers":{"q":"Sí"}},
+            {"id":"x","status":"cancelled","answers":{"q":"No"}},
+            {"id":"y","status":"resolved","decision":"decline"}]"#
+        let cancelada = TARJETA_DIAS.replace(r#""id":"i","requestId":"p""#, r#""id":"x","requestId":"x""#)
+        let rechazada = TARJETA_DIAS.replace(r#""id":"i","requestId":"p""#, r#""id":"y","requestId":"y""#)
+        let foto = "{\"projection\":{\"turnItems\":[$TARJETA_DIAS,$cancelada,$rechazada],\"runtimeRequests\":$anteriores},\"hasMoreHistory\":true,\"historyCursor\":\"antes\"}"
+        b.avisar(leer_foto("h", cur(foto))?)
+        assert b.mesa.app.items[0].preguntas[0].respuesta == "Friday" && b.se_ve("$CHARLA/item-i/q-q/respuesta")
+        assert !b.se_ve("$CHARLA/item-x/q-q/respuesta") && !b.se_ve("$CHARLA/item-y/q-q/respuesta") && !b.se_ve(SEGUIR)
+        assert b.mesa.app.cierres.len() == 1
+        b.mesa.app.trayendo = true
+        b.avisar(leer_historia("h", r#"{"items":[{"visibility":"local","item":{"id":"a","type":"user_input_request","status":"completed","requestId":"otra","questions":[{"id":"q","question":"Done?"}]}}]}"#)?)
+        assert b.mesa.app.cierres.is_empty() && b.se_ve("$CHARLA/item-a/q-q/respuesta")
+        assert [it.preguntas[0].respuesta.clone() for it in b.mesa.app.items if it.id == "a"] == ["Sí"]
+    }
+}
+
+test "preguntas: resolver desde otro cliente o cancelar solo retira ese borrador, incluso antes de una confirmación tardía" {
+    provide { std.sys.Host } {
+        let b = banco_con_hilo()?
+        b.avisar(.Foto { hilo: "h", items: [pedido_repetido("p1"), pedido_repetido("p2"), pedido_repetido("p3")], subagentes: [] })
+        b.escribir("$COMP/respuesta-q/campo", "", "local")
+        for x in [("p2", "sin enviar"), ("p3", "pendiente")] { actualizar(mut b.mesa.app, .EscribirRespuesta { pregunta: b.mesa.app.clave_pregunta(x.0, "q"), texto: x.1.clone() }) }
+        b.tocar(SEGUIR)
+        let enviada = b.clave_de_la_orden()
+        assert enviada > 0
+        let foto = r#"{"projection":{"turnItems":[
+            {"id":"p1","type":"user_input_request","status":"completed","requestId":"p1","questions":[{"id":"q","question":"1"}]},
+            {"id":"p2","type":"user_input_request","status":"cancelled","requestId":"p2","questions":[{"id":"q","question":"2"}]},
+            {"id":"p3","type":"user_input_request","status":"waiting","requestId":"p3","questions":[{"id":"q","question":"3"}]}],
+            "runtimeRequests":[{"id":"p1","kind":"user_input","status":"resolved","answers":{"q":"remoto"}},
+                {"id":"p2","kind":"user_input","status":"expired"},{"id":"p3","kind":"user_input","status":"pending"}]}}"#
+        b.avisar(leer_foto("h", cur(foto))?)
+        b.avisar(.Contestado { clave: enviada, error: "Connection lost" })
+        b.avisar(leer_foto("h", cur(foto))?)
+        let vieja = b.mesa.app.clave_pregunta("p1", "q")
+        actualizar(mut b.mesa.app, .EscribirRespuesta { pregunta: vieja, texto: "teclado atrasado" })
+        assert b.mesa.app.items[0].preguntas[0].respuesta == "remoto" && b.mensaje() == "sin enviar"
+        assert b.mesa.app.en_curso.len() == 1 && b.mesa.app.en_curso[0].libre == "pendiente"
+        assert b.mesa.app.borradores_de_ahora().len() == 2
+    }
+}
+
+test "preguntas: una opción desconocida no desplaza nada, la elegida y el texto desplazado sobreviven al reinicio" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-desplazada-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = tmp.join("t4.db")?
+        let b = abierto_con(db, true)
+        b.tocar("$BARRA_DE_HILOS/hilo-s1:h")
+        let it = leer_item(cur(r#"{"id":"i","type":"user_input_request","requestId":"p","status":"waiting","questions":[
+            {"id":"q","question":"Day?","options":[{"label":"Friday","value":"5"}]},
+            {"id":"v","question":"Pick one","allowCustomAnswer":false,"initialAnswer":"stale","options":[{"label":"Ready","value":"ok"}]}
+        ]}"#))?
+        b.avisar(.Foto { hilo: "h", items: [it.clone()], subagentes: [] })
+        let clave = b.mesa.app.clave_pregunta("p", "q")
+        let cerrada = b.mesa.app.clave_pregunta("p", "v")
+        b.escribir("$COMP/respuesta-q/campo", "", "lunes")
+        actualizar(mut b.mesa.app, .Marcar { pregunta: clave.clone(), valor: "Friday", varias: false })
+        actualizar(mut b.mesa.app, .EscribirRespuesta { pregunta: cerrada, texto: "stale" })
+        assert b.mensaje().is_empty() && b.mesa.app.valores_de(clave) == ["lunes"] && !b.mesa.app.respondido(it)
+        b.tocar("$COMP/pregunta-q/op-0")
+        b.tocar(SEGUIR)
+        assert b.se_ve("$COMP/elegir") && !b.se_ve("$COMP/respuesta-v")
+        b.tocar("$COMP/pregunta-v/op-0")
+        b.mesa.app.guardar(true)
+        let c = abierto_con(db, false)
+        c.tocar("$BARRA_DE_HILOS/hilo-s1:h")
+        assert c.mensaje() == "lunes" && c.mesa.app.valores_de(clave) == ["5"] && c.mesa.app.respondido(it)
+        c.mesa.app.ordenes.clear()
+        for _ in 0..2u64 { c.tocar(SEGUIR) }
+        let orden = c.mandado()
+        assert orden.len() == 1 && orden[0].contains(r#""answers":{"q":"5","v":"ok"}"#)
+    }
+}
+
+test "preguntas: en la Mac se contesta con el teclado, la elegida sigue sola y descartar devuelve lo escrito" {
+    provide { std.sys.Host } {
+        let b = banco_con_hilo()?
+        let it = leer_item(cur(r#"{"id":"i","type":"user_input_request","requestId":"p","status":"waiting","responseMode":"message","questions":[
+            {"id":"a","header":"Color","question":"Which **color**?","options":[{"label":"Red"},{"label":"Blue"}]},
+            {"id":"b","header":"Notes","question":"Anything else?","options":[]}]}"#))?
+        // Llega mientras se escribía: el cursor queda en la respuesta y el mensaje no se pierde.
+        b.escribir("$COMP/campo", "", "a medias")
+        b.avisar(.Foto { hilo: "h", items: [it], subagentes: [] })
+        b.vueltas(0)
+        b.golpe(.Tick { now_ns: b.escena.now_ns })
+        assert b.escena.focused() == id_de("$COMP/respuesta-a/campo")
+        assert b.mesa.app.lugar_del_cursor(b.escena) is .Some(_)
+        assert !b.mesa.app.nadie_escribe
+        assert b.mensaje() == "a medias"
+        let color = b.mesa.app.clave_pregunta("p", "a")
+        b.apretar_tecla(.Char { ch: '2' }, if std.os.linux() { ui.Mods { opt: true } } else { ui.Mods { ctrl: true } })
+        assert b.mesa.app.valores_de(color) == ["Blue"] && b.se_ve("$COMP/pregunta-a") && !b.mesa.app.avanzar_sola()
+        b.mesa.app.paso.avanza = .Some(0)
+        assert b.mesa.app.avanzar_sola() && !b.mesa.app.avanzar_sola()
+        b.dibujar()
+        b.vueltas(0)
+        b.golpe(.Tick { now_ns: b.escena.now_ns })
+        assert b.se_ve("$COMP/pregunta-b") && b.escena.focused() == id_de("$COMP/respuesta-b/campo")
+        b.teclear("Ship it")
+        b.tocar("$COMP/cabeza")
+        assert !b.se_ve("$COMP/pregunta-b") && b.se_ve("$COMP/respuesta-b/campo")
+        b.tocar("$COMP/cabeza")
+        b.mesa.app.ordenes.clear()
+        b.tocar("$COMP/cabeza/descartar")
+        let m = b.mandado()
+        assert m.len() == 1 && m[0].contains(r#""type":"thread.user-input.dismiss""#) && m[0].contains(r#""requestId":"p""#)
+        assert b.se_ve("$COMP/campo") && b.mensaje() == "a medias"
+        let clave = b.clave_de_la_orden()
+        b.avisar(.PreguntaCerrada { hilo: "h", cierre: CierrePregunta { pedido: "p" } })
+        b.avisar(.Contestado { clave, error: "" })
+        assert b.mensaje() == "a medias\n\nShip it"
+    }
+}
+
+test "fotos de las preguntas" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let carpeta = std.sys.Env.var("T4_CAPTURAS") ?? ""
+        if carpeta.len() == 0 { return }
+        let it = leer_item(cur(r#"{"id":"i","type":"user_input_request","requestId":"p","status":"waiting","responseMode":"message","questions":[
+            {"id":"a","header":"Database","question":"Which database should the **new service** use?","options":[
+                {"label":"PostgreSQL","description":"Already runs in production, with backups and monitoring."},
+                {"label":"SQLite","description":"One file, no server. Good for a single machine."},{"label":"Decide later"}]},
+            {"id":"b","header":"Checks","question":"What should run before publishing?","multiSelect":true,"options":[{"label":"Tests"},{"label":"Lint"},{"label":"Type check"}]}]}"#))?
+        for movil in [false, true] {
+            for claro in [false, true] {
+                let b = if movil { celular("") } else { banco_con_hilo()? }
+                if movil { b.tocar("$LISTA/hilo-s1:h") }
+                b.mesa.app.oscuro = !claro
+                let (w, h) = if movil { (360.0f32, 800.0f32) } else { (1200.0f32, 780.0f32) }
+                b.estirar(w, h)
+                b.avisar(.Foto { hilo: "h", subagentes: [], items: [Item { id: "x", tipo: .Asistente, texto: "I need two decisions before I start.", mensaje: "m1" }, it.clone()] })
+                let tema = if claro { "-claro" } else { "" }
+                let nombre = if movil { "movil" } else { "desktop" }
+                b.tocar("${fila_de_opcion(movil, "a", 0)}")
+                assert b.foto_sobre("$carpeta/$nombre-preguntas$tema.png", w, h, if movil { "$TARJETA_MOVIL/pie/responder" } else { "${opciones_en(false, "a")}/op-1" })
+                if movil { b.tocar("$TARJETA_MOVIL/pie/plegar") } else {
+                    b.tocar(SEGUIR)
+                    b.tocar("${opciones_en(false, "b")}/op-1")
+                }
+                assert b.foto_sobre("$carpeta/$nombre-preguntas-2$tema.png", w, h, if movil { TARJETA_MOVIL } else { SEGUIR })
+            }
+        }
+    }
+}

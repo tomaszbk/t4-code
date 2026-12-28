@@ -1,0 +1,40 @@
+/// T4 para Android: el mismo `src/` que en la Mac, sin `main.blood`, más `android/src/`.
+/// `tools/android.sh` junta todo en `build/android`, donde se compila.
+Package {
+    name: "t4"
+    version: "0.4.7"
+    toolchain: "0.0.25"
+    src: "src"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.android", source: .Blood, allow_ffi: true }
+        Dep { name: "ui.terminal", source: .Blood, allow_ffi: true, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "ui.tokens", source: .Blood }
+        Dep { name: "motion", source: .Blood }
+        Dep { name: "image", source: .Blood }
+        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Env, .Fs, .Random, .Stdio] }
+        Dep { name: "md", source: .Blood }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "svg", source: .Blood }
+    ]
+    grants: [
+        Grant { via: ["ui.terminal", "pty"], allow_ffi: true }
+        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+        Grant { via: ["http", "tls"], caps: [.Fs] }
+        Grant { via: ["http", "schedule"], caps: [.Clock] }
+    ]
+    ffi: Ffi {
+        symbols: ["blood_android_*", "JNI_OnLoad", "t4_*", "Java_local_t4_blood_*"]
+        common: Link {
+            c_sources: [
+                "blood-ui/android/host/native_activity.c", "blood-ui/android/host/vulkan_android.c"
+                "blood-ui/android/host/vulkan_text_android.c", "blood-ui/android/host/text_android.c"
+                "blood-ui/android/host/text_atlas_android.c", "c/puente.c"
+            ]
+            include_dirs: ["blood-ui", "blood-ui/android"]
+            c_flags: ["-std=c23", "-O2", "-DBLOOD_ANDROID_VIEW"]
+            libs: ["android", "log", "m", "dl"]
+        }
+    }
+}

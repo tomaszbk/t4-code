@@ -1,0 +1,179 @@
+/// Los hilos que lanzó otro: no van en las listas, y su padre cuenta lo que les pasa.
+namespace t4
+
+priv const PADRE: str = r#"{"id":"p","title":"Publicar la version","projectId":"atlas","status":"completed","latestRunId":"r","updatedAt":"2026-12-25T10:00:00Z"CAMPOS}"#
+priv const HIJO: str = r#"{"id":"h","title":"Revisar en la asus","projectId":"atlas","updatedAt":"2026-12-25T11:00:00Z","lineage":{"parentThreadId":null,"relationshipToParent":null,"rootThreadId":"h"},"delegatedFrom":{"environmentId":"s1","threadId":"p","title":"Publicar la version"}CAMPOS}"#
+
+priv fn hilo(plantilla: str, campos: str) -> Hilo fails { std.json.Bad } {
+    leer_hilo(std.json.Cursor.new(plantilla.replace("CAMPOS", if campos.len() > 0 { ",$campos" } else { "" })))?
+}
+
+priv const TRABAJA: str = r#""status":"running","activeRunId":"r","activityRunStatus":"running","activityRunStartedAt":"2026-12-25T10:59:00Z""#
+
+/// El padre en la Mac y lo que mandó a la asus, tal como los cuenta cada servidor.
+priv fn con_delegado(db: str, padre: str, hijo: str) -> Banco needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } fails { std.json.Bad } {
+    let b = Banco.nuevo("/h", db)
+    b.vincular("s1", "macbook")
+    b.vincular("s2", "asus")
+    let p = Proyecto { id: "atlas", titulo: "Atlas", ruta: "/x" }
+    b.avisar(.Lista { proyectos: [p.clone()], hilos: [hilo(PADRE, padre)?] })
+    b.avisar_de("s2", .Lista { proyectos: [p], hilos: [hilo(HIJO, hijo)?] })
+    b
+}
+
+priv fn Banco.en_lista(b: Banco) -> Vec<str> { [h.clave() for h in b.mesa.app.lista_de_hilos()] }
+
+/// Los hilos que ofrece la paleta al buscar por el proyecto, que tienen los dos.
+priv fn Banco.en_paleta(mut b: Banco) -> Vec<str> {
+    b.mesa.app.paleta = Mandos { abierta: true, texto: "atlas" }
+    let out = [f.dice.clone() for f in b.mesa.app.mandos() if f.grupo is .Hilos]
+    b.mesa.app.paleta = Mandos {}
+    out
+}
+
+priv fn Banco.fila_de(b: Banco, clave: str) -> Hilo needs { std.r#test.Asserts } {
+    for h in b.mesa.app.lista_de_hilos() { if h.clave() == clave { return h.clone() } }
+    assert false
+    Hilo { id: "", proyecto: "", titulo: "" }
+}
+
+test "lo que un hilo mandó a otra computadora no va en ninguna sección, ni en la búsqueda, ni en la paleta, y sí en Devices" {
+    provide { std.sys.Host } {
+        let casos = [
+            TRABAJA.clone(), r#""status":"completed""#, r#""status":"completed","settledOverride":"settled""#
+            r#""status":"completed","snoozedUntil":"2126-12-28T10:00:00Z","snoozedAt":"2026-12-22T11:00:00Z""#, r#""status":"completed","pinnedAt":"2026-12-22T11:00:00Z""#
+        ]
+        for c in casos {
+            let b = con_delegado("", "", c)?
+            assert b.en_lista() == ["s1:p"] && b.se_ve("$LISTA/hilo-s1:p") && !b.se_ve("$LISTA/hilo-s2:h")
+            assert b.en_paleta() == ["Publicar la version"]
+            b.mesa.app.filtro = "atlas"
+            assert b.en_lista() == ["s1:p"]
+            b.mesa.app.filtro = "revisar"
+            assert b.en_lista().is_empty()
+        }
+        let b = con_delegado("", "", TRABAJA)?
+        let d = b.mesa.app.dispositivos()
+        assert d[0].agentes.is_empty() && d[1].agentes.len() == 1 && d[1].agentes[0].hilo == "h" && d[1].agentes[0].detalle == "From macbook"
+        // Desde ahí se abre, y se vuelve al que lo lanzó. Un subagente no puede abrir una pregunta aparte.
+        b.avisar_de("s2", .Configurado { config: Config { laterales: true } })
+        actualizar(mut b.mesa.app, .ElegirHilo { servidor: "s2", id: "h" })
+        assert b.mesa.app.mirando("s2", "h") && b.mesa.app.padre() is .Some(p) && p.servidor == "s1" && p.hilo == "p" && !b.mesa.app.aparta
+        // Para Android es un solo trabajo, el del padre.
+        assert b.mesa.app.hilos_andando() == (1, 0)
+    }
+}
+
+test "sin el padre, o con él archivado, lo delegado conserva su fila" {
+    provide { std.sys.Host } {
+        let b = con_delegado("", "", TRABAJA)?
+        b.avisar(.HiloPuesto { hilo: hilo(PADRE, r#""archivedAt":"2026-12-25T12:00:00Z""#)? })
+        assert b.en_lista() == ["s2:h"] && b.fila_de("s2:h").seccion(b.mesa.app.ahora) == .Trabajando && b.en_paleta() == ["Revisar en la asus"]
+        b.avisar(.HiloPuesto { hilo: hilo(PADRE, "")? })
+        assert b.en_lista() == ["s1:p"]
+        b.avisar(.HiloSacado { id: "p" })
+        assert b.en_lista() == ["s2:h"] && b.se_ve("$LISTA/hilo-s2:h") && b.mesa.app.dispositivos()[1].agentes.len() == 1
+        // El padre es a su vez un subagente: no tiene fila, pero se llega por él, como en T3.
+        b.avisar(.HiloPuesto { hilo: hilo(PADRE, r#""lineage":{"relationshipToParent":"subagent","parentThreadId":"x"}"#)? })
+        assert b.en_lista().is_empty()
+        // Una computadora que no está vinculada.
+        let sola = Banco.nuevo("/h", "")
+        sola.vincular("s2", "asus")
+        sola.avisar_de("s2", .Lista { proyectos: [], hilos: [hilo(HIJO, TRABAJA)?] })
+        assert sola.en_lista() == ["s2:h"]
+        // Un hilo que lanzó otro agente sin delegarlo es un hilo más.
+        let suelto = leer_hilo(std.json.Cursor.new(r#"{"id":"l","status":"running","linkOrigin":{"environmentId":"s1","threadId":"p","title":"x"}}"#))?
+        sola.avisar_de("s2", .HiloPuesto { hilo: suelto })
+        assert sola.en_lista().contains("s2:l")
+    }
+}
+
+test "la fila del padre dice que lo delegado trabaja, cuántos son y qué esperan" {
+    provide { std.sys.Host } {
+        let ahora = "2026-12-25T11:00:00Z"
+        let b = con_delegado("", "", TRABAJA)?
+        let f = b.fila_de("s1:p")
+        assert f.estado == .Trabajando && f.empezo == "2026-12-25T10:59:00Z" && f.seccion(ahora) == .Trabajando
+        // El hilo guardado no cambia: es solo cómo se lo cuenta.
+        assert b.mesa.app.hilo_de("s1", "p") is .Some(h) && h.estado == .Listo
+        // Con la asus cortada no se sabe si sigue.
+        b.avisar_de("s2", .Cambio { enlace: .Cortado })
+        assert b.fila_de("s1:p").estado == .Listo && b.mesa.app.hilos_andando() == (0, 0)
+        b.avisar_de("s2", .Cambio { enlace: .EnLinea })
+        // Una falla del padre va antes. Trabajando él también, el servidor solo cuenta cuántos lanzó.
+        b.avisar(.HiloPuesto { hilo: hilo(PADRE.replace("completed", "failed"), "")? })
+        assert b.fila_de("s1:p").estado == .Fallo
+        b.avisar(.HiloPuesto { hilo: hilo(PADRE.replace("completed", "running"), r#""runningSubagentCount":2"#)? })
+        assert b.fila_de("s1:p").subagentes_andando() == 2 && b.se_ve("$LISTA/hilo-s1:p/abajo/subagentes/cuantos")
+
+        let permiso = r#""status":"running","activityRunStatus":"running","pendingRuntimeRequest":{"kind":"command","createdAt":"2026-12-25T11:00:00Z"}"#
+        let pregunta = permiso.replace("command", "user_input")
+        // Un permiso llega siempre, también a un padre que trabaja o que estaba pospuesto.
+        b.avisar_de("s2", .HiloPuesto { hilo: hilo(HIJO, permiso)? })
+        assert b.fila_de("s1:p").estado == .Permiso && b.fila_de("s1:p").seccion(ahora) == .Activo
+        let dormido = r#""snoozedUntil":"2126-12-28T10:00:00Z","snoozedAt":"2126-12-22T11:00:00Z""#
+        b.avisar(.HiloPuesto { hilo: hilo(PADRE, dormido)? })
+        assert b.fila_de("s1:p").estado == .Permiso && b.fila_de("s1:p").seccion(ahora) == .Activo
+        // Una pregunta la contesta el padre si está andando; si no, o si solo puede la persona, le toca a ella.
+        b.avisar_de("s2", .HiloPuesto { hilo: hilo(HIJO, pregunta)? })
+        assert b.fila_de("s1:p").estado == .Pregunta
+        b.avisar(.HiloPuesto { hilo: hilo(PADRE.replace("completed", "running"), "")? })
+        assert b.fila_de("s1:p").estado == .Trabajando
+        b.avisar_de("s2", .HiloPuesto { hilo: hilo(HIJO, pregunta.replace("\"kind\"", "\"userOnly\":true,\"kind\""))? })
+        assert b.fila_de("s1:p").estado == .Pregunta
+        // La de un turno que ya terminó no frena a nadie.
+        b.avisar_de("s2", .HiloPuesto { hilo: hilo(HIJO, r#""status":"completed","pendingRuntimeRequest":{"kind":"user_input"}"#)? })
+        assert b.fila_de("s1:p").estado == .Trabajando
+        // Archivado, no cuenta.
+        b.avisar_de("s2", .HiloPuesto { hilo: hilo(HIJO, "\"archivedAt\":\"2026-12-25T11:00:00Z\",$permiso")? })
+        assert b.fila_de("s1:p").estado == .Trabajando
+    }
+}
+
+test "lo que pide un subagente de lo delegado sube hasta el hilo de la lista, aunque se nombren en círculo" {
+    provide { std.sys.Host } {
+        let b = con_delegado("", "", TRABAJA)?
+        let nieto = r#"{"id":"n","status":"running","activityRunStatus":"running","lineage":{"relationshipToParent":"subagent","parentThreadId":"PADRE"},"pendingRuntimeRequest":{"kind":"command"}}"#
+        b.avisar_de("s2", .HiloPuesto { hilo: leer_hilo(std.json.Cursor.new(nieto.replace("PADRE", "h")))? })
+        assert b.fila_de("s1:p").estado == .Permiso
+        b.avisar_de("s2", .HiloPuesto { hilo: leer_hilo(std.json.Cursor.new(nieto.replace("PADRE", "n")))? })
+        assert b.fila_de("s1:p").estado == .Trabajando
+    }
+}
+
+test "el padre de un hilo se guarda, y lo de una versión anterior se pide de nuevo una sola vez" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-familia-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = tmp.join("t4.db")?
+        {
+            let b = con_delegado(db, r#""archivedAt":"2026-12-25T12:00:00Z""#, r#""status":"running","activityRunStatus":"running","pendingRuntimeRequest":{"kind":"user_input","userOnly":true}"#)?
+            for s in ["s1", "s2"] { b.avisar_de(s, .MarcaLista { marca: Marca { secuencia: 7, registro: "r" } }) }
+            b.mesa.app.guardar(true)
+        }
+        let vieja = App.nueva("/h", db)
+        vieja.cargar()
+        let .Some(h) = vieja.hilo_de("s2", "h") else { assert false; return }
+        assert h.padre == "p" && h.servidor_padre == "s1" && h.vivo && h.solo_persona && !h.oculto && !h.archivado
+        assert vieja.hilo_de("s1", "p") is .Some(p) && p.archivado
+        // Lo que escribía la 0.3.2: sin esos campos y con el número anterior.
+        {
+            let a = Almacen.abrir(db)?
+            defer Almacen.cerrar(move a)
+            assert a.ajuste("filas")? == .Some("7")
+            a.guardar_lista("s1", CambiosDeLista { marca: Marca { secuencia: 7, registro: "r" }, entera: true, hilos: [Hilo { servidor: "s1", ..hilo(PADRE, "")? }], hilos_sacados: [], proyectos: [], proyectos_sacados: [] })?
+            let _ = a.db.exec("UPDATE filas SET datos = replace(replace(replace(datos, '\"archivado\":false,', ''), '\"vivo\":false,', ''), '\"solo_persona\":false,', '') WHERE clase = 'hilo'")?
+            a.guardar_ajuste("filas", "4")?
+        }
+        for _ in 0..2u64 {
+            let nueva = App.nueva("/h", db)
+            nueva.cargar()
+            // Mientras llega la lista nueva se sigue viendo lo guardado, y sin repetir lo delegado.
+            assert [x.clave() for x in nueva.lista_de_hilos()] == ["s1:p"]
+            for o in nueva.ordenes { if o is .Conectar { marca, .. } { assert marca == Marca {} } }
+            let a = Almacen.abrir(db)?
+            defer Almacen.cerrar(move a)
+            assert a.ajuste("filas")? == .Some("7")
+        }
+    }
+}

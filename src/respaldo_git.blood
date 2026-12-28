@@ -1,0 +1,93 @@
+/// Mismos trabajos, terminal y plazos que Kai. Los guiones son fijos y reciben los datos por argumentos.
+namespace t4
+
+/// El identificador será un solo componente de una referencia y de una ruta.
+priv fn id_para_git(id: str) -> bool {
+    if id.is_empty() { return false }
+    for b in std.bytes.of_str(id) { if !std.text.is_ascii_alnum(b) && b != '-' && b != '_' { return false } }
+    true
+}
+
+priv const INICIO_GIT: str = r#"
+set -eu
+export GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=Never GIT_ASKPASS=false
+unset GIT_INDEX_FILE
+raiz=$(git rev-parse --show-toplevel)
+cd "$raiz"
+"#
+
+/// El índice real puede tener una versión distinta de HEAD y de la que se ve en disco.
+priv const SUBIR_GIT: str = r#"
+git remote get-url origin >/dev/null 2>&1 || exit 0
+[ ! -e "$(git rev-parse --git-path index.lock)" ] || exit 0
+conflictos=$(git ls-files -u)
+[ -z "$conflictos" ] || exit 0
+padre=$(git rev-parse --verify HEAD)
+tmp=$(mktemp -d "$(git rev-parse --absolute-git-dir)/t4.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+export GIT_INDEX_FILE="$tmp/index"
+git read-tree "$padre"
+git add -A
+arbol=$(git write-tree)
+if [ "$arbol" = "$(git rev-parse "$padre^{tree}")" ]; then
+  propios=$(git rev-list -1 "$padre" --not --remotes=origin)
+  if [ -z "$propios" ]; then echo limpio; exit 0; fi
+  sha=$padre
+else
+  sha=$(git -c user.name=T4 -c user.email=t4@localhost commit-tree "$arbol" -p "$padre" -m "t4 wip")
+fi
+unset GIT_INDEX_FILE
+[ "$(git rev-parse HEAD)" = "$padre" ] || exit 0
+git push -q --no-follow-tags -f origin "$sha:refs/t4/wip/$1"
+printf 'git %s %s\n' "$sha" "$padre"
+"#
+
+priv const RESPALDO_GIT: str = "${INICIO_GIT}${SUBIR_GIT}"
+
+/// No perder un respaldo anterior si la red o el servidor fallan. Una carpeta ya publicada sí lo jubila.
+pub fn App.anotar_git(mut s: App, h: Hilo, valor: str) needs { std.sys.Fs, std.sys.Clock } {
+    let linea = ultimo_renglon(valor)
+    let v = s.continuidad_o_nueva(h)
+    if linea == "limpio" {
+        if v.revision_wip.is_empty() { return }
+        v.revision_wip = ""
+        v.padres = ""
+        v.fecha = ""
+    } else {
+        let partes = linea.split(" ")
+        if partes.len() != 3 || partes[0] != "git" { return }
+        v.revision_wip = partes[1].clone()
+        v.padres = partes[2].clone()
+        v.fecha = s.ahora.clone()
+    }
+    v.commit_wip = v.revision_wip.clone()
+    v.git_sucio = v.revision_wip != v.padres
+    let _ = s.guardar_continuidades([v])
+}
+
+/// Si cambió la referencia entre el respaldo y el relevo, nunca deshacer un commit desconocido.
+priv const TRAER_GIT: str = r#"
+rama=t4-$2
+ruta=$6/.t4/workspaces/git/$2
+sucio=$5
+if [ -n "$3" ]; then
+  ref=refs/t4/relevo/$2
+  git fetch -q --no-tags origin "refs/t4/wip/$1:$ref"
+  base=$(git rev-parse --verify "$ref^{commit}")
+  [ "$base" = "$3" ] || { echo 'The backup changed' >&2; exit 1; }
+  if [ "$sucio" = 1 ]; then
+    [ "$(git rev-parse "$base^")" = "$4" ] || exit 1
+  fi
+else
+  [ "$sucio" = 0 ] || exit 1
+  base=$(git rev-parse --verify HEAD)
+fi
+set -- "$ruta"
+"#
+
+priv const ABRIR_GIT: str = r#"
+git worktree add -q -b "$rama" "$ruta" "$base"
+if [ "$sucio" = 1 ]; then git -C "$ruta" reset -q --mixed HEAD~1; fi
+"#
+
+priv const RELEVO_GIT: str = "${INICIO_GIT}${TRAER_GIT}${VALIDAR_COW}${ABRIR_GIT}"

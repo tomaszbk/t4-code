@@ -1,0 +1,291 @@
+/// Servidores de dos proyectos del mismo equipo. Los secretos son marcadores de la respuesta de T3.
+namespace t4
+
+priv const MCP_MOVIL: str = "cuerpo/pagina/contenido-MCP/servidores"
+priv const QUITAR_MCP: str = "borrar-mcp/centro/panel/cuerpo/acciones/borrar"
+
+priv fn config_mcp_proyectos() -> Config fails { std.json.Bad } {
+    leer_config(cur(r#"{
+        "environment":{"capabilities":{"projectMcpServerEdits":true}},
+        "sparseSettings":{"_tag":"SparseServerSettings","settings":{
+            "mcpServers":{
+                "docs":{"enabled":true,"transport":{"type":"stdio","command":"todos","args":[],"env":[]}},
+                "web":{"enabled":true,"transport":{"type":"http","url":"https://all.example","headers":[{"name":"Shared","sensitive":true,"value":"","valueRedacted":true}]}}
+            },
+            "projectSettingsOverrides":{
+                "a":{"defaultRuntimeMode":"approval-required","mcpServers":{
+                    "web":{"enabled":false,"transport":{"type":"http","url":"https://a.example","headers":[{"name":"Token","sensitive":true,"value":"","valueRedacted":true}],"oauth":{"clientId":"a","clientSecret":{"sensitive":true,"value":"","valueRedacted":true}}}},
+                    "docs":{"enabled":false},
+                    "old":{"enabled":false}
+                }},
+                "b":{"mcpServers":{"docs":{"enabled":true,"eager":false,"transport":{"type":"stdio","command":"solo-b","args":["uno"],"env":[]}}}}
+            }
+        }}
+    }"#))?
+}
+
+priv fn banco_mcp_proyectos(movil: bool) -> Banco needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } fails { std.json.Bad } {
+    let b = if movil { celular("") } else { banco_configurado()? }
+    b.avisar(.Lista { proyectos: [Proyecto { id: "a", titulo: "Repo", ruta: "/a" }, Proyecto { id: "b", titulo: "Repo", ruta: "/b" }], hilos: [] })
+    b.avisar(.Configurado { config: config_mcp_proyectos()? })
+    b.avisar(.AccesoEquipos { acceso: leer_acceso_equipos(r#"{"authenticated":true,"permissions":["settings:write","providers:manage"]}"#) })
+    if movil {
+        b.tocar("cuerpo/barra/paginas/Settings")
+        b.tocar("cuerpo/pagina/indice/grupo/MCP")
+    } else { b.ajustes("MCP") }
+    b.mesa.app.ordenes.clear()
+    b
+}
+
+priv fn Banco.elegir_mcp(mut b: Banco, id: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } {
+    let lista = if b.mesa.app.movil.activo { MCP_MOVIL } else { LISTA_MCP }
+    b.tocar("$lista/grupo/alcance/elegir")
+    let cual = if id.is_empty() { "todos" } else { "p-$id" }
+    b.tocar("$SELECTOR/proyectos/$cual")
+    assert b.mesa.app.mcp.alcance.proyecto == id && b.mesa.app.conf.selector is .Nada
+}
+
+test "MCP por proyecto en escritorio y Android, homónimos, interruptores y secretos" {
+    provide { std.sys.Host } {
+        for movil in [false, true] {
+            let b = banco_mcp_proyectos(movil)?
+            let lista = if movil { MCP_MOVIL } else { LISTA_MCP }
+            b.elegir_mcp("a")
+            let .Some(a) = b.mesa.app.mcp_a_la_vista() else { assert false; return }
+            assert a.len() == 2 && a[0].nombre == "web" && a[0].direccion == "https://a.example" && !a[0].heredado
+            assert a[1].programa == "todos" && a[1].heredado && a[1].solo_interruptor && !a[1].prendido
+            assert b.se_ve("$lista/grupo/mcp-docs/que/origen") && !b.se_ve("$lista/grupo/mcp-docs/cambiar") && !b.se_ve("$lista/grupo/mcp-old")
+            b.tocar("$lista/grupo/mcp-web/cambiar")
+            let cambio = b.preguntado()
+            assert cambio.len() == 1 && cambio[0].0 == "server.updateSettings"
+            let entrada = cur(cambio[0].1).field("patch")?.field("setProjectMcpServer")?
+            assert txt(entrada, "projectId") == "a" && txt(entrada, "name") == "web" && si(entrada.field("server")?, "enabled")
+            assert !cambio[0].1.contains("mcpServers") && cambio[0].1.contains("valueRedacted")
+            b.tocar("$lista/grupo/mcp-web")
+            assert b.se_ve("$HOJA_MCP/alcance") && b.mesa.app.mcp.borrador.alcance.proyecto == "a"
+            assert b.mesa.app.mcp.borrador.variables[0].valor.is_empty()
+            actualizar(mut b.mesa.app, mc(.Escribir { campo: .Variable { clave: 0 }, texto: "NewToken" }))
+            b.dibujar()
+            b.tocar("$HOJA_MCP/acciones/guardar")
+            let pedidos = b.preguntado()
+            assert pedidos.len() == 1 && pedidos[0].0 == "server.updateSettings"
+            let carga = pedidos[0].1
+            assert carga.contains(r#""setProjectMcpServer":{"projectId":"a","name":"web","server":{"enabled":false"#)
+            assert carga.contains(r#""storedAs":{"server":"web","variable":"Token"}"#) && carga.contains(r#""clientSecret":{"sensitive":true,"value":"","valueRedacted":true}"#)
+            assert !carga.contains("Shared") && !carga.contains("mcpServers") && !carga.contains("solo-b") && !carga.contains("defaultRuntimeMode")
+            b.avisar(.Dato { de: .McpGuardado { vuelta: b.mesa.app.mcp.vuelta }, valor: "{}", error: "" })
+            b.mesa.app.ordenes.clear()
+            // Quitar el interruptor no desconecta ni borra el transporte heredado.
+            b.tocar("$lista/grupo/mcp-docs/botones/borrar")
+            b.tocar(QUITAR_MCP)
+            assert b.preguntado() == [("server.updateSettings", r#"{"patch":{"removeProjectMcpServer":{"projectId":"a","name":"docs"}}}"#)]
+            b.avisar(.Dato { de: .McpGuardado { vuelta: b.mesa.app.mcp.vuelta }, valor: "{}", error: "" })
+            b.mesa.app.ordenes.clear()
+            b.elegir_mcp("b")
+            let .Some(otros) = b.mesa.app.mcp_a_la_vista() else { assert false; return }
+            assert otros.len() == 2 && otros[0].programa == "solo-b" && otros[1].heredado && otros[1].direccion == "https://all.example"
+            assert !b.se_ve("$lista/grupo/mcp-web/cambiar") && !b.se_ve("$lista/grupo/mcp-web/botones")
+            b.tocar("$lista/grupo/mcp-docs/cambiar")
+            let apagado = b.preguntado()[0].1.clone()
+            assert apagado.contains(r#""projectId":"b""#) && apagado.contains(r#""eager":false"#) && apagado.contains(r#""enabled":false"#)
+            b.elegir_mcp("")
+            let .Some(todos) = b.mesa.app.mcp_a_la_vista() else { assert false; return }
+            assert todos[0].programa == "todos" && todos[0].prendido && todos[1].direccion == "https://all.example"
+        }
+    }
+}
+
+test "MCP por proyecto agrega con el nombre heredado sin copiar secretos y rechaza un duplicado propio" {
+    provide { std.sys.Host } {
+        let b = banco_mcp_proyectos(false)?
+        b.elegir_mcp("b")
+        b.tocar("$LISTA_MCP/cabeza/botones/nuevo")
+        b.escribir("$HOJA_MCP/nombre", "", "docs")
+        b.escribir("$HOJA_MCP/comando", "", "local")
+        b.tocar("$HOJA_MCP/acciones/guardar")
+        assert b.mesa.app.mcp.borrador.falla == .Some(CampoMcp.Nombre) && b.preguntado().is_empty()
+        b.escribir("$HOJA_MCP/nombre", "docs", "web")
+        assert b.se_ve("$HOJA_MCP/reemplaza") && b.mesa.app.mcp.borrador.variables.is_empty()
+        b.tocar("$HOJA_MCP/acciones/guardar")
+        assert b.preguntado() == [("server.updateSettings", r#"{"patch":{"setProjectMcpServer":{"projectId":"b","name":"web","server":{"enabled":true,"transport":{"type":"stdio","command":"local","args":[],"env":[]}}}}}"#)]
+    }
+}
+
+priv fn Banco.cierre_mcp(b: Banco) -> (u64, str) needs { std.r#test.Asserts } {
+    assert b.mesa.app.ordenes.len() == 1
+    let .A { servidor: "s1", encargo: .Preguntar { de: .SalidaMcp { vuelta, carga }, .. } } = b.mesa.app.ordenes[0] else { assert false; return (0, "") }
+    (vuelta, carga.clone())
+}
+
+test "MCP por proyecto al mover o quitar una URL, el cierre y el parche apuntan al mismo proyecto" {
+    provide { std.sys.Host } {
+        for borrar in [false, true] {
+            let b = banco_mcp_proyectos(true)?
+            b.elegir_mcp("a")
+            b.tocar("$MCP_MOVIL/grupo/mcp-web")
+            if borrar {
+                b.tocar("$HOJA_MCP/acciones/borrar")
+                b.tocar(QUITAR_MCP)
+            } else {
+                actualizar(mut b.mesa.app, mc(.Escribir { campo: .Direccion, texto: "https://new.example" }))
+                b.dibujar()
+                b.tocar("$HOJA_MCP/acciones/guardar")
+            }
+            let (vuelta, carga) = b.cierre_mcp()
+            assert b.preguntado() == [("mcpGateway.signOut", r#"{"server":"web","removingFrom":"a"}"#)]
+            if borrar {
+                assert carga == r#"{"patch":{"removeProjectMcpServer":{"projectId":"a","name":"web"}}}"#
+            } else {
+                assert carga.contains(r#""setProjectMcpServer":{"projectId":"a","name":"web""#) && carga.contains("https://new.example") && !carga.contains("mcpServers")
+            }
+            b.avisar(.Dato { de: .SalidaMcp { vuelta, carga: carga.clone() }, valor: "{}", error: "" })
+            assert b.preguntado() == [("server.updateSettings", carga.clone())]
+            b.avisar(.Dato { de: .SalidaMcp { vuelta, carga: carga.clone() }, valor: "{}", error: "" })
+            assert b.preguntado().is_empty()
+        }
+    }
+}
+
+test "MCP por proyecto en un T3 anterior solo permite quitar la excepción" {
+    provide { std.sys.Host } {
+        let b = banco_mcp_proyectos(false)?
+        let viejo = config_mcp_proyectos()?
+        viejo.edita_mcp_de_proyecto = false
+        b.avisar(.Configurado { config: viejo })
+        b.elegir_mcp("b")
+        assert b.se_ve("$LISTA_MCP/grupo/bloqueo") && !b.se_ve("$LISTA_MCP/cabeza/botones/nuevo")
+        assert !b.se_ve("$LISTA_MCP/grupo/mcp-docs/botones/editar") && !b.se_ve("$LISTA_MCP/grupo/mcp-docs/cambiar")
+        let a = AlcanceMcp { servidor: "s1", proyecto: "b" }
+        actualizar(mut b.mesa.app, mc(.Nuevo { alcance: a.clone() }))
+        actualizar(mut b.mesa.app, mc(.Editar { alcance: a.clone(), nombre: "docs" }))
+        actualizar(mut b.mesa.app, mc(.Prender { alcance: a.clone(), nombre: "docs" }))
+        actualizar(mut b.mesa.app, mc(.PedirBorrar { alcance: a.clone(), nombre: "web" }))
+        // Un toque que venía de All projects tampoco autoriza modificar el servidor del equipo.
+        actualizar(mut b.mesa.app, mc(.Prender { alcance: AlcanceMcp { servidor: "s1" }, nombre: "docs" }))
+        assert b.mesa.app.modal is .Ninguno && b.preguntado().is_empty()
+        b.tocar("$LISTA_MCP/grupo/mcp-docs/botones/borrar")
+        b.tocar(QUITAR_MCP)
+        assert b.preguntado() == [("server.updateSettings", r#"{"patch":{"removeProjectMcpServer":{"projectId":"b","name":"docs"}}}"#)]
+        b.avisar(.Dato { de: .McpGuardado { vuelta: b.mesa.app.mcp.vuelta }, valor: "{}", error: "" })
+        let actual = config_mcp_proyectos()?
+        for p in mut actual.proyectos { if p.id == "b" { p.mcp.clear() } }
+        b.avisar(.Configurado { config: actual })
+        let .Some(lista) = b.mesa.app.mcp_a_la_vista() else { assert false; return }
+        assert lista[0].heredado && lista[0].programa == "todos" && !b.se_ve("$LISTA_MCP/grupo/mcp-docs/botones")
+        b.elegir_mcp("a")
+        let .Some(otros) = b.mesa.app.mcp_a_la_vista() else { assert false; return }
+        assert otros[0].direccion == "https://a.example" && !otros[1].prendido
+    }
+}
+
+test "MCP por proyecto no escribe al perder el alcance ni al cambiar la política con el editor abierto" {
+    provide { std.sys.Host } {
+        for caso in ["capacidad", "proyecto", "equipo", "permiso", "quitado", "renombrado"] {
+            let b = banco_mcp_proyectos(false)?
+            b.elegir_mcp("a")
+            b.tocar("$LISTA_MCP/grupo/mcp-web")
+            actualizar(mut b.mesa.app, mc(.Escribir { campo: .Direccion, texto: "https://new.example" }))
+            let c = config_mcp_proyectos()?
+            match caso {
+                "capacidad" => { c.edita_mcp_de_proyecto = false },
+                "proyecto" => c.politica.fijos.push("projectSettingsOverrides.a.mcpServers.web"),
+                "equipo" => c.politica.fijos.push("mcpServers.web.transport"),
+                "permiso" => b.avisar(.AccesoEquipos { acceso: leer_acceso_equipos(r#"{"authenticated":true,"permissions":["providers:manage"],"scopes":["orchestration:operate"]}"#) }),
+                "quitado" => c.proyectos.clear(),
+                _ => b.avisar(.Lista { proyectos: [Proyecto { id: "distinto", titulo: "Repo", ruta: "/a" }], hilos: [] }),
+            }
+            b.avisar(.Configurado { config: c })
+            b.mesa.app.ordenes.clear()
+            b.tocar("$HOJA_MCP/acciones/guardar")
+            assert b.mesa.app.modal is .Mcp && b.se_ve("$HOJA_MCP/error") && b.preguntado().is_empty()
+        }
+    }
+}
+
+test "MCP por proyecto no revive el servidor eliminado mientras se cerraba la sesión" {
+    provide { std.sys.Host } {
+        let b = banco_mcp_proyectos(false)?
+        b.elegir_mcp("a")
+        b.tocar("$LISTA_MCP/grupo/mcp-web")
+        b.escribir("$HOJA_MCP/direccion", "https://a.example", "https://new.example")
+        b.tocar("$HOJA_MCP/acciones/guardar")
+        let (vuelta, carga) = b.cierre_mcp()
+        let c = config_mcp_proyectos()?
+        c.proyectos.clear()
+        b.avisar(.Configurado { config: c })
+        b.mesa.app.ordenes.clear()
+        b.avisar(.Dato { de: .SalidaMcp { vuelta, carga: carga.clone() }, valor: "{}", error: "" })
+        assert b.se_ve("$HOJA_MCP/error") && b.preguntado() == [("conocer", "")]
+    }
+}
+
+test "MCP reconoce permisos de sesiones antiguas y la ausencia de servidores globales en ajustes dispersos" {
+    assert leer_acceso_equipos(r#"{"authenticated":true,"scopes":["orchestration:operate"]}"#) is .Some(a) && a.proveedores && a.ajustes
+    assert leer_acceso_equipos(r#"{"authenticated":true,"permissions":[],"scopes":["orchestration:operate"]}"#) is .Some(a) && !a.proveedores && !a.ajustes
+    assert leer_acceso_equipos(r#"{"authenticated":true,"auth":{"serverUpdateScope":"environment:maintain"},"scopes":["orchestration:operate"]}"#) is .Some(a) && !a.proveedores && !a.ajustes
+    let c = leer_config(cur(r#"{"environment":{"capabilities":{"projectMcpServerEdits":true}},"sparseSettings":{"_tag":"SparseServerSettings","settings":{}}}"#))?
+    assert c.edita_mcp_de_proyecto && c.mcp is .Some(todos) && todos.is_empty()
+}
+
+test "MCP por proyecto modifica el arranque de comandos solo al elegirlo y respeta la política" {
+    provide { std.sys.Host } {
+        for caso in ["cambiar", "igual", "bloqueado"] {
+            let b = banco_mcp_proyectos(false)?
+            b.elegir_mcp("b")
+            let c = config_mcp_proyectos()?
+            c.inicio_mcp = .Some(["docs"])
+            b.avisar(.Configurado { config: c.clone() })
+            b.tocar("$LISTA_MCP/grupo/mcp-docs")
+            assert b.se_ve("$HOJA_MCP/inicio/cambiar")
+            if caso != "igual" { b.tocar("$HOJA_MCP/inicio/cambiar") }
+            if caso == "bloqueado" {
+                c.inicio_mcp = .None
+                b.avisar(.Configurado { config: c })
+                assert !b.se_ve("$HOJA_MCP/inicio")
+            }
+            b.tocar("$HOJA_MCP/acciones/guardar")
+            let carga = b.preguntado()[0].1.clone()
+            assert carga.contains(r#""setProjectMcpServer":{"projectId":"b","name":"docs""#)
+            assert !carga.contains("setMcpServerEager") && !carga.contains("eagerMcpServers")
+            if caso == "cambiar" { assert carga.contains(r#""eager":true"#) } else { assert !carga.contains("eager") }
+        }
+        let sin_puerta = leer_config(cur(r#"{"managedPolicy":{"limits":{"mcpGateway":false}},"environment":{"capabilities":{"projectMcpServerEdits":true}},"settings":{"eagerMcpServers":["docs"]}}"#))?
+        assert sin_puerta.inicio_mcp is .None
+    }
+}
+
+test "MCP no cambia de equipo por un toque demorado aunque ambos conozcan el mismo proyecto" {
+    provide { std.sys.Host } {
+        let b = banco_mcp_proyectos(false)?
+        b.elegir_mcp("a")
+        let anterior = b.mesa.app.mcp.alcance.clone()
+        b.vincular("s2", "Otra")
+        b.avisar_de("s2", .Lista { proyectos: [Proyecto { id: "a", titulo: "Repo", ruta: "/otra" }], hilos: [] })
+        b.avisar_de("s2", .Configurado { config: config_mcp_proyectos()? })
+        b.avisar_de("s2", .AccesoEquipos { acceso: .Some(AccesoEquipos { ajustes: true, proveedores: true }) })
+        b.tocar("$LISTA_MCP/cabeza/botones/equipo")
+        b.tocar("$SELECTOR/e-s2")
+        b.tocar("$LISTA_MCP/grupo/alcance/elegir")
+        assert b.se_ve("$SELECTOR/proyectos/p-a") && !b.se_ve("$SELECTOR/proyectos/p-b")
+        b.tocar("$SELECTOR/proyectos/p-a")
+        b.mesa.app.ordenes.clear()
+        actualizar(mut b.mesa.app, mc(.Prender { alcance: anterior, nombre: "web" }))
+        assert b.preguntado().is_empty()
+        b.tocar("$LISTA_MCP/grupo/mcp-web/cambiar")
+        assert b.mesa.app.ordenes[0] is .A { servidor: "s2", encargo: .Preguntar { metodo: "server.updateSettings", carga, .. } } && carga.contains(r#""setProjectMcpServer":{"projectId":"a""#)
+    }
+}
+
+test "MCP por proyecto mantiene la excepción si falla el cierre de sesión" {
+    provide { std.sys.Host } {
+        let b = banco_mcp_proyectos(false)?
+        b.elegir_mcp("a")
+        b.tocar("$LISTA_MCP/grupo/mcp-web/botones/borrar")
+        b.tocar(QUITAR_MCP)
+        let (vuelta, carga) = b.cierre_mcp()
+        b.mesa.app.ordenes.clear()
+        b.avisar(.Dato { de: .SalidaMcp { vuelta, carga }, valor: "", error: "Sign-out failed" })
+        assert b.mesa.app.modal is .BorrarMcp && !b.mesa.app.mcp.guardando && b.mesa.app.error_modal == "Sign-out failed"
+        assert b.preguntado() == [("conocer", "")]
+    }
+}

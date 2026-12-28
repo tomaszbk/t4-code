@@ -1,0 +1,243 @@
+namespace t4
+
+priv const PANEL_GRUPO: str = "grupo-hilos/centro/panel/cuerpo"
+priv const NUEVO_EN_GRUPO: str = "$LISTA/grupo-Active-uno/nuevo"
+
+priv fn config_de_grupos(nombre: str) -> Config fails { std.json.Bad } {
+    let c = config_con_eco()?
+    c.nombre = nombre.clone()
+    c.grupos_de_hilos = true
+    c
+}
+
+priv fn miembro_de_grupo(id: str, proyecto: str, grupo: str) -> Hilo {
+    Hilo { id: id.clone(), proyecto: proyecto.clone(), titulo: "Thread $id", grupo: .Some(GrupoHilos { id: grupo.clone(), nombre: "Atlas" }) }
+}
+
+priv fn grupo_de_prueba(db: str) -> Banco needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } fails { std.json.Bad } {
+    let b = Banco.nuevo("/h", db)
+    if !db.is_empty() { b.mesa.app.cargar() }
+    b.vincular("s1", "Mac")
+    b.avisar(.Configurado { config: config_de_grupos("Mac")? })
+    b.avisar(.Lista {
+        proyectos: [Proyecto { id: "p", titulo: "App", ruta: "/x" }, Proyecto { id: "q", titulo: "Docs", ruta: "/y" }]
+        hilos: [miembro_de_grupo("a", "p", "uno"), miembro_de_grupo("b", "q", "uno"), Hilo { id: "c", proyecto: "p", titulo: "Read" }]
+    })
+    b.mesa.app.ordenes.clear()
+    b
+}
+
+test "grupos de hilos: capacidad y ajuste del equipo, versiones viejas e icono completo" {
+    let capacidad = r#""environment":{"capabilities":{"threadGroups":true}}"#
+    let ajustes = r#""settings":{"threadGroupsEnabled":true}"#
+    assert !leer_config(cur("{}"))?.grupos_de_hilos
+    assert !leer_config(cur("{$capacidad}"))?.grupos_de_hilos
+    assert !leer_config(cur("{$ajustes}"))?.grupos_de_hilos
+    assert !leer_config(cur("{$capacidad,\"settings\":{\"threadGroupsEnabled\":false}}"))?.grupos_de_hilos
+    assert leer_config(cur("{$capacidad,$ajustes}"))?.grupos_de_hilos
+    assert leer_config(cur("{$capacidad,\"sparseSettings\":{\"_tag\":\"SparseServerSettings\",$ajustes}}"))?.grupos_de_hilos
+    assert leer_hilo(cur(r#"{"id":"h","group":null}"#))?.grupo is .None
+    assert leer_hilo(cur(r#"{"id":"h","group":{"id":"invalid id","name":"Atlas"}}"#))?.grupo is .None
+    let h = leer_hilo(cur(r#"{"id":"h","group":{"id":"a_B-1","name":"Q\"A","icon":{"kind":"lucide","name":"book","color":"blue"}}}"#))?
+    let orden = cur(orden_agrupar(Para { id: "c", hilo: "h" }, h.grupo, .None))
+    assert orden.field("group")?.kind()? is .Null
+    let esperado = orden.field("expectedGroup")?
+    assert txt(esperado, "id") == "a_B-1" && txt(esperado, "name") == "Q\"A" && txt(esperado.field("icon")?, "color") == "blue"
+}
+
+test "grupos de hilos: elegir por id, mover o quitar solo contra el grupo visto en el menú" {
+    provide { std.sys.Host } {
+        let b = grupo_de_prueba("")?
+        b.vincular("s2", "Linux")
+        b.avisar_de("s2", .Configurado { config: config_de_grupos("Linux")? })
+        b.avisar_de("s2", .Lista { proyectos: [Proyecto { id: "p", titulo: "App", ruta: "/z" }], hilos: [miembro_de_grupo("a", "p", "dos")] })
+        assert b.se_ve(NUEVO_EN_GRUPO) && b.se_ve("$LISTA/grupo-Active-dos/nuevo")
+        b.abrir_menu("c")
+        b.tocar("$MENU/grupo")
+        assert b.se_ve("$PANEL_GRUPO/g-uno") && b.se_ve("$PANEL_GRUPO/g-dos")
+        b.escribir("$PANEL_GRUPO/nombre", "", "Atlas")
+        b.mesa.app.ordenes.clear()
+        b.apretar_tecla(.Enter, ui.Mods {})
+        assert b.se_ve("$PANEL_GRUPO/error") && b.mandado().is_empty()
+        b.tocar("$PANEL_GRUPO/g-dos")
+        let envio = b.mandado()
+        assert envio.len() == 1 && envio[0].starts_with("s1 mandar ") && envio[0].contains("thread.group.set")
+        assert envio[0].contains(r#""threadId":"c""#) && envio[0].contains(r#""group":{"id":"dos""#) && envio[0].contains(r#""expectedGroup":null"#)
+        assert b.mesa.app.hilo_de("s1", "c") is .Some(h) && h.grupo is .None
+        b.avisar(.HiloPuesto { hilo: miembro_de_grupo("c", "p", "dos") })
+        b.abrir_menu("c")
+        b.tocar("$MENU/grupo")
+        b.tocar("$PANEL_GRUPO/g-uno")
+        let mover = b.mandado()
+        assert mover.len() == 1 && mover[0].contains(r#""group":{"id":"uno""#) && mover[0].contains(r#""expectedGroup":{"id":"dos""#)
+
+        // La lista cambió mientras el diálogo estaba abierto. No se usa la
+        // afiliación recibida después como precondición de la orden pendiente.
+        b.abrir_menu("c")
+        b.tocar("$MENU/grupo")
+        b.avisar(.HiloPuesto { hilo: miembro_de_grupo("c", "p", "uno") })
+        b.tocar("$PANEL_GRUPO/quitar")
+        assert b.se_ve("$PANEL_GRUPO/error") && b.mandado().is_empty()
+        b.tocar("$PANEL_GRUPO/cancelar")
+        b.abrir_menu("c")
+        b.tocar("$MENU/grupo")
+        b.tocar("$PANEL_GRUPO/quitar")
+        let quitar = b.mandado()
+        assert quitar.len() == 1 && quitar[0].contains(r#""group":null,"expectedGroup":{"id":"uno""#)
+    }
+}
+
+test "grupos de hilos: en el celular se puede crear, volver al listado y quitar el destino del borrador" {
+    provide { std.sys.Host } {
+        let b = celular("")
+        b.avisar(.Configurado { config: config_de_grupos("Mac")? })
+        b.mantener("$LISTA/hilo-s1:h")
+        b.tocar("$MENU/grupo")
+        assert b.campos_que_estan() == [Campo.GrupoHilos]
+        actualizar(mut b.mesa.app, al_escribir(.GrupoHilos, "  Atlas  "))
+        b.dibujar()
+        assert b.entra("$PANEL_GRUPO/crear")
+        b.mesa.app.ordenes.clear()
+        b.tocar("$PANEL_GRUPO/crear")
+        let creando = b.mandado()
+        assert creando.len() == 1 && creando[0].contains(r#""name":"Atlas""#) && creando[0].contains(r#""expectedGroup":null"#)
+        b.avisar(.HiloPuesto { hilo: miembro_de_grupo("h", "p", "uno") })
+        b.tocar(NUEVO_EN_GRUPO)
+        assert b.mesa.app.nuevo && b.entra("$COMP/grupo/cambiar")
+        assert b.entra("$COMP/campo") && b.campos_que_estan() == [Campo.Mensaje]
+        actualizar(mut b.mesa.app, al_escribir(.Mensaje, "draft on phone"))
+        b.dibujar()
+        assert b.atras()
+        b.tocar(NUEVO_EN_GRUPO)
+        assert b.mesa.app.borrador.texto == "draft on phone"
+        b.tocar("$COMP/grupo/cambiar")
+        b.tocar("$PANEL_GRUPO/quitar")
+        assert b.mesa.app.borrador_de == "nuevo s1:p" && b.mesa.app.borrador.texto == "draft on phone"
+        b.mesa.app.ordenes.clear()
+        b.tocar("$COMP/controles/mandar")
+        let (_, carga) = ultimo_inicio(b)
+        assert carga.contains("draft on phone") && !carga.contains(r#""group""#)
+    }
+}
+
+test "grupos de hilos: el grupo se mantiene en Active y tiene otro encabezado en Settled, mientras se permita" {
+    provide { std.sys.Host } {
+        let b = grupo_de_prueba("")?
+        b.avisar(.HiloPuesto { hilo: Hilo { estado: .Trabajando, ..miembro_de_grupo("a", "p", "uno") } })
+        b.avisar(.HiloPuesto { hilo: Hilo { terminado: true, ..miembro_de_grupo("b", "q", "uno") } })
+        assert b.se_ve(NUEVO_EN_GRUPO) && !b.se_ve("$LISTA/seccion-Working") && b.se_ve("$LISTA/seccion-Settled")
+        assert !b.se_ve("$LISTA/grupo-Settled-uno")
+        b.tocar("$LISTA/seccion-Settled")
+        assert b.se_ve("$LISTA/grupo-Settled-uno")
+        b.avisar(.Configurado { config: config_con_eco()? })
+        assert !b.se_ve(NUEVO_EN_GRUPO) && b.se_ve("$LISTA/seccion-Working") && !b.se_ve("$LISTA/grupo-Settled-uno")
+        b.abrir_menu("c")
+        assert !b.se_ve("$MENU/grupo")
+        assert b.mesa.app.hilo_de("s1", "a") is .Some(h) && h.grupo is .Some(_)
+    }
+}
+
+test "grupos de hilos: proyectos, equipos y borradores se distinguen al volver y al abrir la base" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-grupos-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = tmp.join("t4.db")?
+        let b = grupo_de_prueba(db)?
+        b.vincular("s2", "Linux")
+        b.avisar_de("s2", .Configurado { config: config_de_grupos("Linux")? })
+        b.avisar_de("s2", .Lista { proyectos: [Proyecto { id: "p", titulo: "App", ruta: "/z" }], hilos: [miembro_de_grupo("a", "p", "uno")] })
+        b.avisar(.HiloPuesto { hilo: miembro_de_grupo("d", "p", "dos") })
+        b.empezar_en("s1:p")
+        b.escribir("$COMP/campo", "", "ordinary")
+        b.tocar(NUEVO_EN_GRUPO)
+        assert b.se_ve("$PANEL_GRUPO/en-s1:p") && b.se_ve("$PANEL_GRUPO/en-s1:q") && b.se_ve("$PANEL_GRUPO/en-s2:p")
+        b.tocar("$PANEL_GRUPO/en-s1:p")
+        assert b.mesa.app.borrador_de == "grupo uno s1:p"
+        b.escribir("$COMP/campo", "", "saved prompt")
+        actualizar(mut b.mesa.app, comp(.Prompt { accion: .Atajo }))
+        b.dibujar()
+        assert b.mesa.app.prompts.len() == 1
+        b.escribir("$COMP/campo", "", "first")
+        b.tocar("$LISTA/grupo-Active-dos/nuevo")
+        assert b.mesa.app.borrador_de == "grupo dos s1:p"
+        b.escribir("$COMP/campo", "", "second")
+        b.avisar(.HiloPuesto { hilo: leer_hilo(cur(r#"{"id":"a","projectId":"p","title":"A","group":{"id":"uno","name":"Renamed","icon":{"kind":"emoji","emoji":"📚"}}}"#))? })
+        b.tocar("$FLECHAS/atras")
+        assert b.mesa.app.borrador.texto == "first" && b.mesa.app.historial.puede(false)
+        b.tocar("$FLECHAS/adelante")
+        assert b.mesa.app.borrador.texto == "second"
+        b.tocar("$FLECHAS/atras")
+        b.tocar("$FLECHAS/atras")
+        assert b.mesa.app.borrador.texto == "ordinary" && b.mesa.app.grupo_nuevo is .None
+        for destino in ["s1:q", "s2:p"] {
+            b.tocar(NUEVO_EN_GRUPO)
+            b.tocar("$PANEL_GRUPO/en-$destino")
+            assert b.mesa.app.borrador_de == "grupo uno $destino"
+            b.escribir("$COMP/campo", "", destino)
+        }
+        b.mesa.app.guardar(true)
+
+        let c = Banco.nuevo("/h", db)
+        c.mesa.app.cargar()
+        assert c.mesa.app.hilo_de("s2", "a") is .Some(h) && h.grupo is .Some(g) && g.id == "uno"
+        for servidor in ["s1", "s2"] {
+            c.avisar_de(servidor, .Cambio { enlace: .EnLinea })
+            c.avisar_de(servidor, .Configurado { config: config_de_grupos(servidor)? })
+        }
+        // Incluso sin miembros, el grupo dos sigue teniendo destino.
+        c.avisar(.HiloSacado { id: "d" })
+        for par in [("dos s1:p", "second"), ("uno s2:p", "s2:p"), ("uno s1:q", "s1:q"), ("uno s1:p", "first")] {
+            c.tocar("$LISTA/borrador-grupo ${par.0}")
+            assert c.mesa.app.borrador.texto == par.1
+        }
+        assert c.mesa.app.prompts.len() == 1
+        c.tocar("$COMP/grupo/cambiar")
+        c.tocar("$PANEL_GRUPO/quitar")
+        assert c.se_ve("$PANEL_GRUPO/error") && c.mesa.app.borrador.texto == "first"
+        c.tocar("$PANEL_GRUPO/cancelar")
+        c.empezar_en("s1:p")
+        assert c.mesa.app.borrador.texto == "ordinary"
+        assert borrador_agrupado_de("grupo uno s2:p", "s2") && !borrador_agrupado_de("grupo uno s2:p", "s1")
+    }
+}
+
+test "grupos de hilos: al desactivar no se envía sin grupo, y un reintento no toca el borrador ordinario" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-inicio-grupo-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = tmp.join("t4.db")?
+        let b = grupo_de_prueba(db)?
+        b.tocar(NUEVO_EN_GRUPO)
+        b.tocar("$PANEL_GRUPO/en-s1:q")
+        b.escribir("$COMP/campo", "", "keep this")
+        b.avisar(.Configurado { config: config_con_eco()? })
+        b.mesa.app.ordenes.clear()
+        b.tocar("$COMP/controles/mandar")
+        assert ultimo_inicio(b).0 == 0 && b.mesa.app.borrador.texto == "keep this" && b.mesa.app.grupo_nuevo is .Some(_)
+        b.avisar(.Configurado { config: config_de_grupos("Mac")? })
+        b.avisar(.HiloPuesto { hilo: leer_hilo(cur(r#"{"id":"b","projectId":"q","title":"B","group":{"id":"uno","name":"Updated","icon":{"kind":"emoji","emoji":"📚"}}}"#))? })
+        b.tocar("$COMP/controles/mandar")
+        let (clave, carga) = ultimo_inicio(b)
+        assert clave > 0 && txt(cur(carga), "projectId") == "q" && txt(cur(carga).field("initialMessage")?, "text") == "keep this"
+        let g = cur(carga).field("group")?
+        assert txt(g, "id") == "uno" && txt(g, "name") == "Updated" && txt(g.field("icon")?, "emoji") == "📚"
+        b.empezar_en("s1:q")
+        b.escribir("$COMP/campo", "", "ordinary")
+        b.mesa.app.guardar(true)
+
+        let c = Banco.nuevo("/h", db)
+        c.mesa.app.cargar()
+        c.avisar(.Cambio { enlace: .EnLinea })
+        c.avisar(.Configurado { config: config_con_eco()? })
+        assert ultimo_inicio(c).0 == 0 && c.mesa.app.por_lanzar.len() == 1
+        c.empezar_en("s1:q")
+        assert c.mesa.app.borrador.texto == "ordinary" && !c.se_ve("$COMP/pendiente-0")
+        c.avisar(.Configurado { config: config_de_grupos("Mac")? })
+        let (reintento, repetida) = ultimo_inicio(c)
+        assert reintento > 0 && repetida == carga
+        c.avisar(.Contestado { clave: reintento, error: "No longer available" })
+        assert c.mesa.app.borrador.texto == "ordinary"
+        c.tocar("$LISTA/borrador-grupo uno s1:q")
+        assert c.mesa.app.borrador.texto == "keep this" && c.mesa.app.grupo_nuevo is .Some(grupo) && grupo.id == "uno"
+    }
+}

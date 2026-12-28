@@ -1,0 +1,350 @@
+/// Las tablas de un mensaje: columnas alineadas, la cabecera más fuerte y una raya entre filas, como las de
+/// `.chat-markdown` de T3.
+namespace t4
+
+@derive(Copy, Eq, Show) pub enum Lado { Izquierda, Centro, Derecha }
+
+/// La primera fila es la cabecera. Todas tienen tantas celdas como `lados`.
+@derive(std.Default) pub struct Tabla { pub filas: Vec<Vec<Prosa>>, pub lados: Vec<Lado> }
+
+/// Lo que separa el texto de una celda de la de al lado (`0.75rem` de cada lado) y de su raya.
+priv const AIRE_DE_CELDA: f32 = 11.0
+priv const ALTO_DE_CELDA: f32 = 9.0
+
+/// Lo más que pide una columna: `max-width: 24rem`.
+priv const CELDA_ANCHA: f32 = 384.0
+
+/// Hasta acá una columna no se parte mientras otra pueda ceder.
+priv const COLUMNA_CORTA: f32 = 100.0
+
+/// Lo que ocupa una columna si no se parte nada, y su palabra más larga.
+@derive(Copy) pub struct Pide { pub todo: f32, pub palabra: f32 }
+
+/// Si no entran los mínimos legibles, se conserva el ancho natural de cada columna.
+/// En los demás casos se reparte el espacio, empezando por las columnas cortas.
+pub fn repartir_columnas(pide: [Pide], ancho: f32) -> Vec<f32> {
+    let (todo, minimo) = (0.0f32, 0.0f32)
+    for p in pide {
+        todo += p.todo
+        minimo += p.palabra
+    }
+    if todo <= ancho { return [if todo > 0.0 { p.todo * ancho / todo } else { ancho / pide.len().to_f32() } for p in pide] }
+    if minimo > ancho { return [p.todo for p in pide] }
+    let out = [p.palabra for p in pide]
+    let sobra = ancho - minimo
+    // Primero las cortas, enteras: un número no se separa de su unidad si hay otra que pueda ceder.
+    for c in 0..pide.len() {
+        if pide[c].todo > COLUMNA_CORTA { continue }
+        let da = std.num.min(sobra, pide[c].todo - out[c])
+        out[c] += da
+        sobra -= da
+    }
+    // En partes iguales; lo que una no necesita pasa a las demás.
+    for _ in 0..pide.len() {
+        let faltan = [c for c in 0..pide.len() if out[c] + 0.01 < pide[c].todo]
+        if faltan.is_empty() || sobra < 0.01 { break }
+        let parte = sobra / faltan.len().to_f32()
+        for c in faltan {
+            let da = std.num.min(parte, pide[c].todo - out[c])
+            out[c] += da
+            sobra -= da
+        }
+    }
+    out
+}
+
+priv fn cuanto_pide(p: Prosa, con: Pluma, mut v: ui.View<Msg>) -> Pide {
+    let texto = p.texto
+    let f = partir_con(texto, p.tramos, 1_000_000.0, con.medidas, mut v)
+    let out = Pide { todo: 0.0, palabra: 0.0 }
+    for r in f.renglones {
+        out.todo = std.num.max(out.todo, r.ancho)
+        let empieza: f32 = 0.0
+        for i in r.desde..r.hasta {
+            if texto.byte(i) != ' ' { continue }
+            out.palabra = std.num.max(out.palabra, f.x[i] - empieza)
+            empieza = f.x[i + 1]
+        }
+        out.palabra = std.num.max(out.palabra, r.ancho - empieza)
+    }
+    // Un punto de más: lo que se suma letra por letra y lo que mide entero difieren en decimales.
+    Pide { todo: std.num.min(out.todo + 1.0, CELDA_ANCHA), palabra: std.num.min(out.palabra + 1.0, CELDA_ANCHA) }
+}
+
+/// Cada bloque tiene su propio desplazamiento, aunque se repita la tabla.
+@derive(std.Default) pub struct Tablas {
+    pub posiciones: Vec<(ui.Id, f32)> = []
+    pub dedo: Option<DedoTabla> = .None
+}
+
+@derive(Copy) pub struct DedoTabla {
+    id: ui.Id, x: f32, y: f32, inicio: f32
+    enlace: Option<u64>
+    horizontal: bool = false
+}
+
+pub enum ToqueTabla {
+    Pulsar { dedo: DedoTabla, pasaje: PulsadoPasaje }
+    Correr { id: ui.Id, a: f32 }
+    Soltar { destino: Option<ADonde>, cuando: u64 }
+    Cancelar
+}
+
+priv fn deslizar(move toque: ToqueTabla) -> ui.Reply<Msg> { .Send(.DeslizarTabla { toque }) }
+
+pub fn App.deslizar_tabla(mut s: App, move toque: ToqueTabla) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    match toque {
+        .Pulsar { dedo, pasaje } => {
+            s.tablas.dedo = .Some(dedo)
+            if !pasaje.item.is_empty() { s.pasaje.pulsado = .Some(pasaje.clone()) }
+        },
+        .Correr { id, a } => {
+            if s.tablas.dedo is .Some(d) && d.id == id {
+                s.tablas.dedo = .Some(DedoTabla { horizontal: true, ..d })
+                s.pasaje.pulsado = .None
+            }
+            for x in mut s.tablas.posiciones { if x.0 == id { x.1 = a; return } }
+            s.tablas.posiciones.push((id, a))
+        },
+        .Soltar { destino, cuando } => {
+            let _ = std.mem.take(mut s.tablas.dedo)
+            if destino is .Some(d) && !s.pasaje.largo(cuando) {
+                s.pasaje.pulsado = .None
+                s.abrir_vinculo(d)
+            } else if s.pasaje.pulsado is .Some(p) {
+                s.tocar_pasaje(.Palabra { item: p.item.clone(), bloque: p.bloque, local: p.local, x: p.x, y: p.y, cuando })
+            }
+        },
+        .Cancelar => {
+            s.tablas.dedo = .None
+            s.pasaje.pulsado = .None
+        },
+    }
+}
+
+priv struct CeldaMedida { rect: ui.Rect, texto: ProsaMedida }
+priv struct TablaMedida {
+    plumas: [Pluma; 2], anchos: Vec<f32>, filas: Vec<Vec<CeldaMedida>>, alto: f32, ancho: f32
+    corrido: f32, tope: f32
+}
+
+priv fn medir_tabla(t: Tabla, destinos: [ADonde], id: ui.Id, estado: Tablas, e: Estilos, ancho: f32, mut v: ui.View<Msg>) -> TablaMedida {
+    let plumas = [pluma(e, e.subtitulo, mut v), pluma(e, e.texto, mut v)]
+    let pide: Vec<Pide> = []
+    let limite = if e.movil { 256.0f32 } else { CELDA_ANCHA }
+    let aire = 2.0 * AIRE_DE_CELDA
+    for c in 0..t.lados.len() {
+        let (todo, minimo) = (0.0f32, 0.0f32)
+        for i in 0..t.filas.len() {
+            let p = cuanto_pide(t.filas[i][c], plumas[std.num.min(i, 1)], mut v)
+            todo = std.num.max(todo, p.todo)
+            minimo = std.num.max(minimo, if i == 0 { p.todo } else { p.palabra })
+        }
+        // Dejar enteras las cabeceras y al menos media línea en columnas de prosa.
+        todo = std.num.min(todo, limite)
+        minimo = std.num.min(todo, std.num.max(minimo, todo * 0.6))
+        pide.push(Pide { todo: todo + aire, palabra: minimo + aire })
+    }
+    let anchos = repartir_columnas(pide, ancho)
+    let total = 0.0f32
+    for w in anchos { total += w }
+    let tope = if total > ancho + 0.5 { total - ancho } else { 0.0f32 }
+    let corrido = 0.0f32
+    for x in estado.posiciones { if x.0 == id { corrido = std.num.min(x.1, tope) } }
+    let filas: Vec<Vec<CeldaMedida>> = []
+    let y = 0.0f32
+    for i in 0..t.filas.len() {
+        let fila: Vec<CeldaMedida> = []
+        let con = plumas[std.num.min(i, 1)]
+        let h = 0.0f32
+        let x = -corrido
+        for c in 0..anchos.len() {
+            let como: (bool, f32) = match t.lados[c] { .Izquierda => (false, 0.0f32), .Centro => (true, 0.5), .Derecha => (true, 1.0) }
+            let entra = anchos[c] - aire
+            let m = medir_prosa(e, t.filas[i][c], destinos, entra, como, con, mut v)
+            let alto = std.f32.round(m.f.entero())
+            h = std.num.max(h, alto)
+            let izq = x + AIRE_DE_CELDA + (entra - m.caja) * como.1
+            fila.push(CeldaMedida { rect: ui.Rect.new(izq, y + ALTO_DE_CELDA, m.caja, alto), texto: move m })
+            x += anchos[c]
+        }
+        filas.push(move fila)
+        y += h + 2.0 * ALTO_DE_CELDA
+        if i + 1 < t.filas.len() { y += 1.0 }
+    }
+    TablaMedida { plumas, filas, ancho, alto: y + if tope > 0.0 { 6.0 } else { 0.0 }, corrido, tope, anchos }
+}
+
+priv fn tabla(e: Estilos, clave: str, t: Tabla, destinos: [ADonde], m: TablaMedida, mut v: ui.View<Msg>) {
+    let raya = v.lookup_style(e.raya).bg ?? ui.Color.clear()
+    let marco = v.style(ui.Style { border: .Some(raya), border_w: 1.0, radius: 9.0, clip_children: true })
+    let cabecera = v.style(ui.Style { bg: v.lookup_style(e.caja_codigo).bg })
+    v.col(clave, ui.Box { w: .Fixed { pt: m.ancho }, style: marco }) { mut v =>
+        for i in 0..m.filas.len() {
+            if i > 0 { v.rect("raya-$i", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: e.raya }) }
+            let fila = m.filas[i]
+            let h = 0.0f32
+            for celda in fila { h = std.num.max(h, celda.rect.h) }
+            h += 2.0 * ALTO_DE_CELDA
+            v.row("fila-$i", ui.Box { w: .Fill, h: .Fixed { pt: h }, style: if i == 0 { cabecera } else { ui.StyleId.none() } }) { mut v =>
+                let x = -m.corrido
+                for c in 0..fila.len() {
+                    let izquierda = std.num.max(0.0, x)
+                    x += m.anchos[c]
+                    if x <= 0.0 || izquierda >= m.ancho { continue }
+                    let celda = fila[c]
+                    let pad = ui.Insets { left: std.num.max(celda.rect.x - izquierda, 0.0), top: ALTO_DE_CELDA }
+                    v.col("c-$c", ui.Box { w: .Fixed { pt: x - izquierda }, h: .Fill, pad }) { mut v =>
+                        if c > 0 && x - m.anchos[c] > 0.0 {
+                            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, 1.0, h), fill: raya })
+                        }
+                        pintar_prosa(e, "texto", t.filas[i][c], destinos, m.plumas[std.num.min(i, 1)], celda.texto, std.num.max(-celda.rect.x, 0.0), m.tope > 0.0, mut v)
+                    }
+                }
+            }
+        }
+        if m.tope > 0.0 {
+            v.stack("via", ui.Box { w: .Fill, h: .Fixed { pt: 6.0 } }) { mut v =>
+                let x = -m.corrido
+                for ancho in m.anchos {
+                    x += ancho
+                    if x > 0.0 && x < m.ancho {
+                        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, 0.0, 1.0, 6.0), fill: raya })
+                    }
+                }
+                let pista = m.ancho - 16.0
+                let w = std.num.max(pista * m.ancho / (m.ancho + m.tope), 24.0)
+                let tinta = m.plumas[1].tinta
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(8.0, 1.0, pista, 2.5), radius: 1.25, fill: tinta.with_alpha(0.07) })
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(8.0 + (pista - w) * m.corrido / m.tope, 1.0, w, 2.5), radius: 1.25, fill: tinta.with_alpha(0.28) })
+            }
+        }
+    }
+}
+
+/// Las mismas celdas que se dibujan, en el orden y con los saltos de texto_de_respuesta.
+/// Cada renglón conserva su lugar en la tabla, incluido lo oculto a izquierda y derecha.
+priv fn superficie_tabla(t: Tabla, m: TablaMedida) -> SuperficiePasaje {
+    let alto = m.plumas[1].alto
+    let f = Forma { renglones: [], x: [], renglon: alto }
+    let texto = ""
+    let xs: Vec<f32> = []
+    let ys: Vec<f32> = []
+    let zonas: Vec<ui.Rect> = []
+    for i in 0..m.filas.len() {
+        let fila = m.filas[i]
+        let x = -m.corrido
+        let fin = if i + 1 < m.filas.len() { m.filas[i + 1][0].rect.y - ALTO_DE_CELDA } else { m.alto }
+        for c in 0..fila.len() {
+            let izq = x
+            x += m.anchos[c]
+            let p = t.filas[i][c]
+            if p.texto.is_empty() { continue }
+            if !texto.is_empty() { texto.push("\n"); f.x.push(0.0) }
+            let base = texto.len()
+            texto.push(p.texto)
+            let celda = fila[c]
+            let dibujo = celda.texto
+            let forma = dibujo.f.clone()
+            ajustar_tramos(mut forma, dibujo.ps)
+            for j in 0..p.texto.len() { f.x.push(forma.x[j]) }
+            for j in 0..forma.renglones.len() {
+                let r = forma.renglones[j]
+                f.renglones.push(RenglonEscrito { desde: base + r.desde, hasta: base + r.hasta, ancho: r.ancho })
+                let y = celda.rect.y + j.to_f32() * alto
+                xs.push(celda.rect.x + dibujo.corre[j])
+                ys.push(y)
+                let arriba = if j == 0 { y - ALTO_DE_CELDA } else { y }
+                let abajo = if j + 1 == forma.renglones.len() { fin } else { y + alto }
+                zonas.push(ui.Rect.new(izq, arriba, m.anchos[c], abajo - arriba))
+            }
+        }
+    }
+    f.x.push(0.0)
+    SuperficiePasaje { f, x: 0.0, y: 0.0, alto: m.alto, texto, sangrias: xs, alturas: ys, celdas: zonas }
+}
+
+priv fn TablaMedida.enlace(m: TablaMedida, t: Tabla, x: f32, y: f32) -> Option<u64> {
+    if x < 0.0 || x >= m.ancho { return .None }
+    for i in 0..m.filas.len() {
+        for c in 0..m.filas[i].len() {
+            let celda = m.filas[i][c]
+            if !celda.rect.contains(x, y) { continue }
+            let d = celda.texto
+            for zona in tocables(t.filas[i][c], d.ps) {
+                let izq = celda.rect.x + d.corre[zona.renglon] + zona.x0
+                let arriba = celda.rect.y + zona.renglon.to_f32() * d.f.renglon
+                if ui.Rect.new(izq, arriba, zona.x1 - zona.x0, d.f.renglon).contains(x, y) { return .Some(zona.enlace) }
+            }
+        }
+    }
+    .None
+}
+
+priv fn tabla_elegible(s: App, item: str, bloques: [Bloque], k: u64, t: Tabla, clave: str, e: Estilos, ancho: f32, mut v: ui.View<Msg>) {
+    if t.lados.is_empty() || t.filas.is_empty() { return }
+    let id = if item.is_empty() { v.scope_id().child(clave) } else { ui.key(item).child(clave) }
+    let destinos = bloques[k].destinos
+    let m = medir_tabla(t, destinos, id, s.tablas, e, ancho, mut v)
+    let p = s.pasaje
+    let elige = !item.is_empty() && p.item == item
+    let activo = elige && (p.abierto || (p.arrastra && p.cursor != p.ancla))
+    if activo {
+        v.stack(clave, ui.Box { w: .Fill, h: .Fixed { pt: m.alto } }) { mut v =>
+            tabla(Estilos { seleccionando: true, ..e.clone() }, "lectura", t, destinos, m, mut v)
+            v.stack("tinta", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+                resaltar_pasaje(superficie_tabla(t, m), k, p.fuente.inicios[k], p, e, s.desplegado is .Comentario { .. }, mut v)
+            }
+        }
+    } else { tabla(e, clave, t, destinos, m, mut v) }
+    let byte = 0u64
+    if v.input_request is .Some(q) && q.key == v.scope_id().child(clave).bits {
+        let ev = q.event.clone()
+        if ev.kind is .Down { .. } {
+            byte = bajo_pasaje(superficie_tabla(t, m), ev.x, ev.y, e.movil || ev.kind is .Down { clicks: 2, .. })
+        } else if elige && p.arrastra && ev.kind is .Move | .Up { .. } {
+            byte = byte_del_pasaje(p, s.tablas, item, bloques, k, e, ancho, ev, mut v)
+        }
+    }
+    v.on_input { move ev =>
+        if ev.kind is .Wheel { dx, dy, precise } {
+            if ev.mods.shift {
+                // Algunos sistemas ya pasaron la rueda al eje horizontal.
+                let delta = (if dx != 0.0 { dx } else { dy }) * (if precise { 2.0 } else { 3.0 })
+                let a = std.num.max(0.0, std.num.min(m.corrido + delta, m.tope))
+                if m.tope > 0.0 && a != m.corrido { return deslizar(.Correr { id, a }) }
+                return .Take
+            }
+            if m.tope > 0.0 && std.f32.abs(dx) >= std.f32.abs(dy) {
+                let a = std.num.max(0.0, std.num.min(m.corrido + dx, m.tope))
+                if a != m.corrido { return deslizar(.Correr { id, a }) }
+            }
+            return .Pass
+        }
+        if e.movil && m.tope > 0.0 && !(elige && p.arrastra) {
+            if ev.kind is .Down { button: .Left, .. } {
+                let enlace: Option<u64> = if activo { .None } else { m.enlace(t, ev.x, ev.y) }
+                let dedo = DedoTabla { id, x: ev.x, y: ev.y, inicio: m.corrido, enlace }
+                let pasaje = PulsadoPasaje { item: item.clone(), bloque: k, local: byte, x: ev.x, y: ev.y, cuando: ev.time_ns }
+                return deslizar(.Pulsar { dedo, pasaje })
+            }
+            if s.tablas.dedo is .Some(d) && d.id == id {
+                let dx = d.x - ev.x
+                let dy = std.f32.abs(d.y - ev.y)
+                if ev.kind is .Cancel { return deslizar(.Cancelar) }
+                if ev.kind is .Move {
+                    if !d.horizontal && std.num.max(std.f32.abs(dx), dy) < 5.0 { return .Take }
+                    if m.tope == 0.0 || (!d.horizontal && dy >= std.f32.abs(dx)) { return deslizar(.Cancelar) }
+                    return deslizar(.Correr { id, a: std.num.max(0.0, std.num.min(d.inicio + dx, m.tope)) })
+                }
+                if ev.kind is .Up { .. } {
+                    if d.horizontal || std.num.max(std.f32.abs(dx), dy) >= 5.0 { return deslizar(.Cancelar) }
+                    let destino: Option<ADonde> = if d.enlace is .Some(j) && j < destinos.len() && d.enlace == m.enlace(t, ev.x, ev.y) { .Some(destinos[j].clone()) } else { .None }
+                    return deslizar(.Soltar { destino, cuando: ev.time_ns })
+                }
+            }
+            return .Pass
+        }
+        if item.is_empty() { .Pass } else { entrada_pasaje(p, item, k, byte, e.movil, move ev) }
+    }
+}

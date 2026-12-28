@@ -1,0 +1,147 @@
+/// La conexión que queda abierta mientras corre T4.
+namespace t4
+
+/// Una App que retiene la conexión, como la de escritorio y la del celular.
+priv fn app_viva(ruta: str) -> App {
+    let s = App.nueva("/h", ruta)
+    s.retiene_base = true
+    s
+}
+
+/// Cuántas filas cambió esta conexión desde que se abrió: en una recién abierta, ninguna.
+priv fn App.cambios_de_la_conexion(mut s: App) -> i64 needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+    let a = s.tomar_base()?
+    let n = a.db.total_changes()
+    s.dejar_base(move a)
+    n
+}
+
+priv fn App.tema_guardado(mut s: App) -> Option<str> needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+    let a = s.tomar_base()?
+    errdefer Almacen.cerrar(move a)
+    let tema = a.ajuste("tema")?
+    s.dejar_base(move a)
+    tema
+}
+
+priv fn App.romper_ajustes(mut s: App) needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+    let a = s.tomar_base()?
+    errdefer Almacen.cerrar(move a)
+    let _ = a.db.exec("DROP TABLE ajustes")?
+    s.dejar_base(move a)
+}
+
+priv fn ajuste_en(ruta: str, clave: str) -> Option<str> needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+    let a = Almacen.abrir(ruta)?
+    defer Almacen.cerrar(move a)
+    a.ajuste(clave)?
+}
+
+test "la misma conexión sirve para todo lo que se lee y se guarda, y al soltarla no queda nada en el WAL" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-viva-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let ruta = tmp.join("t4.db")?
+        let s = app_viva(ruta)
+        defer s.soltar_base()
+        s.cargar()
+        assert s.aviso.is_empty() && s.base != 0
+        let antes = s.cambios_de_la_conexion()?
+        for i in 0..20 { s.recordar("tema", "$i") }
+        s.sumar(Servidor { id: "uno", direccion: "http://uno", nombre: "Uno" })
+        assert s.guardar_continuidades([Continuidad { logico_id: "uno:h", servidor: "uno", hilo: "h", proyecto: "p" }])
+        assert s.cambios_de_la_conexion()? >= antes + 22 && s.aviso.is_empty()
+        // Otra ventana puede leer y escribir mientras tanto, y esta ve lo que escribió.
+        assert ajuste_en(ruta, "tema")? == .Some("19")
+        {
+            let otra = Almacen.abrir(ruta)?
+            defer Almacen.cerrar(move otra)
+            otra.guardar_ajuste("tema", "claro")?
+        }
+        assert s.tema_guardado()? == .Some("claro") && std.sys.Fs.exists("$ruta-wal")?
+        s.soltar_base()
+        s.soltar_base()
+        assert s.base == 0 && !std.sys.Fs.exists("$ruta-wal")? && !std.sys.Fs.exists("$ruta-shm")?
+        assert ajuste_en(ruta, "tema")? == .Some("claro")
+        // Sin pedirlo, cada uso abre y cierra.
+        let suelta = App.nueva("/h", ruta)
+        suelta.recordar("tema", "oscuro")
+        assert suelta.base == 0 && !std.sys.Fs.exists("$ruta-wal")? && ajuste_en(ruta, "tema")? == .Some("oscuro")
+    }
+}
+
+test "una conexión que falló no se vuelve a usar: la próxima vez se abre otra" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-fallida-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let ruta = tmp.join("t4.db")?
+        let s = app_viva(ruta)
+        defer s.soltar_base()
+        s.recordar("tema", "oscuro")
+        assert s.base != 0 && s.aviso.is_empty()
+        s.romper_ajustes()?
+        s.recordar("tema", "claro")
+        assert s.base == 0 && !s.aviso.is_empty() && !std.sys.Fs.exists("$ruta-wal")?
+        // Al abrir de nuevo se vuelve a crear la tabla que faltaba.
+        s.aviso = ""
+        s.recordar("tema", "claro")
+        assert s.base != 0 && s.aviso.is_empty() && s.cambios_de_la_conexion()? == 1
+    }
+}
+
+test "la conexión sigue a la ruta de la base, y sin ruta no abre nada" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-ruta-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (una, dos) = (tmp.join("una.db")?, tmp.join("dos.db")?)
+        let s = app_viva(una)
+        defer s.soltar_base()
+        s.recordar("tema", "claro")
+        assert std.sys.Fs.exists("$una-wal")?
+        s.db_ruta = dos.clone()
+        s.recordar("tema", "oscuro")
+        assert s.aviso.is_empty() && !std.sys.Fs.exists("$una-wal")? && std.sys.Fs.exists("$dos-wal")?
+        assert ajuste_en(una, "tema")? == .Some("claro") && ajuste_en(dos, "tema")? == .Some("oscuro")
+        s.db_ruta = ""
+        s.recordar("tema", "claro")
+        assert !s.aviso.is_empty() && s.base == 0 && !std.sys.Fs.exists("$dos-wal")?
+    }
+}
+
+test "con la conexión abierta el WAL no crece sin límite, y reclamar achica el archivo" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-larga-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let ruta = tmp.join("t4.db")?
+        let s = app_viva(ruta)
+        defer s.soltar_base()
+        let largo = "x".repeat(200_000)
+        // Unas 6000 páginas en total; `bsqlite` pasa el WAL a la base cada 1000.
+        for i in 0..120 { s.recordar("largo", "$i$largo") }
+        assert s.aviso.is_empty() && std.sys.Fs.read("$ruta-wal")?.len() < 8_000_000
+        s.recordar("largo", "")
+        s.aplicar(.Reclamar)
+        assert s.base != 0 && s.base_dijo.starts_with("Reclaimed")
+        assert std.sys.Fs.read(ruta)?.len() < 200_000 && std.sys.Fs.read("$ruta-wal")?.is_empty()
+        s.recordar("tema", "claro")
+        assert s.aviso.is_empty() && ajuste_en(ruta, "tema")? == .Some("claro")
+    }
+}
+
+test "si el sistema corta T4 con la conexión abierta, lo guardado sigue ahí" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-cortada-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (ruta, copia) = (tmp.join("t4.db")?, tmp.join("copia.db")?)
+        let s = app_viva(ruta)
+        defer s.soltar_base()
+        s.recordar("tema", "claro")
+        s.recordar("tema", "oscuro")
+        // Así quedan los archivos cuando nadie llegó a cerrar.
+        for x in ["", "-wal", "-shm"] { std.sys.Fs.write("$copia$x", std.sys.Fs.read("$ruta$x")?)? }
+        let otra = app_viva(copia)
+        defer otra.soltar_base()
+        otra.cargar()
+        assert otra.db_fallo.is_empty() && otra.aviso.is_empty() && otra.tema is .Oscuro
+    }
+}

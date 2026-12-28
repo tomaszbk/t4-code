@@ -1,0 +1,71 @@
+/// Una elección de la barra sigue apuntando al mismo mensaje aunque cambien los resultados.
+namespace t4
+
+pub struct SaltoAMensaje {
+    servidor: str
+    hilo: str
+    mensaje: str
+    vence: u64
+    /// Una vista guardada puede no traer aún el mensaje recién escrito en otro equipo.
+    guardada: bool
+    cursores: Vec<str> = []
+}
+
+/// El identificador del mensaje de T3 y el de la entrada que se dibuja son distintos.
+priv fn App.entrada_del_mensaje(s: App, mensaje: str) -> Option<str> {
+    if mensaje.is_empty() { return .None }
+    for it in s.items {
+        if it.mensaje == mensaje && (it.tipo is .Usuario || it.tipo is .Asistente) && !s.espera_turno(it) { return .Some(it.id.clone()) }
+    }
+    .None
+}
+
+pub fn App.cancelar_salto(mut s: App) {
+    if s.buscador.salto is .Some(_) { s.buscador = Buscador {} }
+}
+
+/// Llegó una vista nueva que reemplaza a la guardada, con sus propios cursores.
+pub fn App.salto_en_foto(mut s: App) {
+    let .Some(destino) = s.buscador.salto else { return }
+    if !s.buscador.hallados.is_empty() && s.buscador.faltan == 0 { return }
+    let nuevo = destino.clone()
+    nuevo.guardada = false
+    nuevo.cursores = []
+    s.buscador = Buscador { salto: .Some(nuevo) }
+}
+
+/// Se comparte con Cmd+F el despliegue del turno y la posición en pantalla, sin abrir su campo.
+pub fn App.acomodar_salto(mut s: App, ahora: u64) {
+    let .Some(destino) = s.buscador.salto else { return }
+    if !s.mirando(destino.servidor, destino.hilo) || s.al_final {
+        s.cancelar_salto()
+        return
+    }
+    if !s.buscador.hallados.is_empty() { return }
+    if ahora >= destino.vence || !(s.enlace() is .EnLinea) {
+        s.cancelar_salto()
+        return
+    }
+    if !s.cargado { return }
+    if s.entrada_del_mensaje(destino.mensaje) is .Some(item) {
+        s.crecio_arriba = false
+        s.buscador.hallados = [Hallado { item, parte: 0.0 }]
+        s.mostrar_hallado()
+        return
+    }
+    if s.trayendo { return }
+    if s.antes.is_empty() {
+        if !destino.guardada { s.cancelar_salto() }
+        return
+    }
+    // Una página puede no agregar filas. Solo el cursor indica si todavía se puede avanzar.
+    if destino.cursores.contains(s.antes) {
+        s.cancelar_salto()
+        return
+    }
+    let siguiente = destino.clone()
+    siguiente.cursores.push(s.antes.clone())
+    siguiente.guardada = false
+    s.buscador.salto = .Some(siguiente)
+    s.pedir_mas_atras()
+}

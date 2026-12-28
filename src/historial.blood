@@ -1,0 +1,151 @@
+/// Atrás y adelante, solo en la Mac: por qué hilos se anduvo. Vive mientras la app está abierta.
+namespace t4
+
+/// Cuántos destinos se recuerdan, con el que se está mirando.
+priv const RECUERDA: u64 = 64
+
+/// Un lugar de la app al que se puede volver.
+@derive(Eq, Show) pub enum Destino { Hilo { servidor: str, id: str }, Nuevo { servidor: str, proyecto: str, grupo: str = "" } }
+
+/// Un destino con lo que hace falta para abrirlo como estaba: un subagente recuerda de quién salió.
+priv struct Parada { destino: Destino, titulo: str = "", camino: Vec<Lugar> = [], grupo: Option<GrupoHilos> = .None }
+
+/// `actual` falta cuando no se mira ningún destino: al abrir la app, o si borraron el hilo abierto.
+pub struct Historial { antes: Vec<Parada> = [], actual: Option<Parada> = .None, despues: Vec<Parada> = [] }
+
+/// Si hay adónde ir para ese lado.
+pub fn Historial.puede(h: Historial, atras: bool) -> bool { if atras { !h.antes.is_empty() } else { !h.despues.is_empty() } }
+
+priv fn es(p: Option<Parada>, d: Destino) -> bool { if p is .Some(x) { x.destino == d } else { false } }
+
+priv fn ultima_es(v: [Parada], d: Destino) -> bool { v.len() > 0 && v[v.len() - 1].destino == d }
+
+/// Anota lo que se está mirando. Ir a otro lado corta lo que había adelante; que se cierre lo que se miraba, no.
+pub fn Historial.anotar(mut h: Historial, move ahora: Option<Parada>) {
+    if move std.mem.take(mut h.actual) is .Some(p) {
+        if es(ahora, p.destino) {
+            h.actual = .Some(move p)
+            return
+        }
+        h.antes.push(move p)
+    }
+    if ahora is .Some(p) {
+        h.despues.clear()
+        if ultima_es(h.antes, p.destino) { h.antes = h.antes.slice(0, h.antes.len() - 1) }
+    }
+    if h.antes.len() >= RECUERDA { h.antes = h.antes.slice(h.antes.len() + 1 - RECUERDA, h.antes.len()) }
+    h.actual = move ahora
+}
+
+/// Un paso para ese lado: lo que hay que abrir.
+pub fn Historial.mover(mut h: Historial, atras: bool) -> Option<Parada> {
+    let p = try { if atras { h.antes.pop()? } else { h.despues.pop()? } } catch { std.NotFound { .. } => return .None }
+    if move std.mem.take(mut h.actual) is .Some(x) { if atras { h.despues.push(move x) } else { h.antes.push(move x) } }
+    h.actual = .Some(p.clone())
+    .Some(move p)
+}
+
+/// Saca lo que ya no existe, sin dejar el mismo destino dos veces seguidas.
+pub fn Historial.podar(mut h: Historial, queda: (Destino) -> bool) {
+    if h.actual is .Some(p) && !queda(p.destino) { h.actual = .None }
+    for atras in [true, false] {
+        let quedan: Vec<Parada> = []
+        let habia = if atras { std.mem.take(mut h.antes) } else { std.mem.take(mut h.despues) }
+        for p in move habia { if queda(p.destino) && !ultima_es(quedan, p.destino) { quedan.push(move p) } }
+        // La de al lado de la que se mira es la última; si no se mira ninguna, las dos puntas quedan juntas.
+        let vecina: Option<Destino> = if h.actual is .Some(p) { .Some(p.destino.clone()) } else if !atras && !h.antes.is_empty() { .Some(h.antes[h.antes.len() - 1].destino.clone()) } else { .None }
+        if vecina is .Some(d) && ultima_es(quedan, d) { quedan = quedan.slice(0, quedan.len() - 1) }
+        if atras { h.antes = quedan } else { h.despues = quedan }
+    }
+}
+
+/// El hilo nuevo ya se mandó: en su lugar queda el hilo que salió de ahí.
+pub fn Historial.soltar_nuevo(mut h: Historial) { if h.actual is .Some(p) && p.destino is .Nuevo { .. } { h.actual = .None } }
+
+// --- En la app ---
+
+priv fn App.parada(s: App) -> Option<Parada> {
+    if s.hilo.len() > 0 { return .Some(Parada { destino: .Hilo { servidor: s.servidor.clone(), id: s.hilo.clone() }, titulo: s.titulo.clone(), camino: s.camino.clone() }) }
+    if s.nuevo && s.proyecto_elegido() is .Some(p) {
+        // El nombre y el icono pueden cambiar sin crear otra parada.
+        let grupo = if s.grupo_nuevo is .Some(g) { g.id.clone() } else { "" }
+        return .Some(Parada { destino: .Nuevo { servidor: p.servidor.clone(), proyecto: p.id.clone(), grupo }, grupo: s.grupo_nuevo.clone() })
+    }
+    .None
+}
+
+/// Se llama después de cada cambio: así queda anotado se haya llegado por donde se haya llegado.
+pub fn App.anotar_destino(mut s: App) { if !s.movil.activo { s.historial.anotar(s.parada()) } }
+
+pub fn App.recorrer(mut s: App, atras: bool) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    // Con una hoja encima, lo de abajo no se mueve.
+    if s.hoja_abierta() { return }
+    let .Some(p) = s.historial.mover(atras) else { return }
+    match p.destino {
+        .Hilo { servidor, id } => {
+            s.camino = p.camino.clone()
+            s.elegir_hilo(servidor, id, p.titulo)
+        },
+        // Si es el que ya se está escribiendo, empezarlo de nuevo perdería el modelo elegido.
+        .Nuevo { servidor, proyecto, .. } => {
+            let clave = clave_de(servidor, proyecto)
+            if s.nuevo && s.borrador_de == s.clave_para_inicio(clave, p.grupo) { s.pagina = .Chat }
+            else if p.grupo is .Some(g) {
+                if s.proyecto_para_grupo(clave) is .Some(destino) { s.abrir_en_grupo(destino, g) }
+            } else { s.aplicar(.NuevoEn { servidor: servidor.clone(), id: proyecto.clone() }) }
+        },
+    }
+}
+
+/// Borraron ese hilo.
+pub fn App.olvidar_hilo(mut s: App, servidor: str, id: str) {
+    let sacado = Destino.Hilo { servidor: servidor.clone(), id: id.clone() }
+    s.historial.podar { d => d != sacado }
+}
+
+/// Llegó de nuevo la lista de un servidor. `habia` son los hilos que tenía: uno que nunca estuvo puede ser un subagente,
+/// que no siempre se lista.
+pub fn App.olvidar_los_que_faltan(mut s: App, servidor: str, habia: Vec<str>) {
+    let quedan = [h.id.clone() for h in s.hilos if h.servidor == servidor]
+    let proyectos = [p.id.clone() for p in s.remotos if p.servidor == servidor]
+    s.historial.podar { d => match d {
+        .Hilo { servidor: de, id } => de != servidor || quedan.contains(id) || !habia.contains(id),
+        .Nuevo { servidor: de, proyecto, .. } => de != servidor || proyectos.contains(proyecto),
+    } }
+}
+
+/// Ese servidor ya no está vinculado.
+pub fn App.olvidar_servidor_del_historial(mut s: App, servidor: str) {
+    s.historial.podar { d => match d {
+        .Hilo { servidor: de, .. } | .Nuevo { servidor: de, .. } => de != servidor,
+    } }
+}
+
+// --- Cómo se ve ---
+
+/// Las dos flechas, una pegada a la otra. La que no lleva a ningún lado se atenúa y no se toca.
+priv fn flechas(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    v.row("flechas", ui.Box { w: .Hug, align: .Center }) { mut v =>
+        let lados: [(str, bool, Icono, str); 2] = [("atras", true, .Atras, "Go back"), ("adelante", false, .Adelante, "Go forward")]
+        for l in lados {
+            if s.historial.puede(l.1) { boton_icono_de(e, l.0, (l.2, .Apagado, 14.0), 28.0, l.3, e.de_icono, .Recorrer { atras: l.1 }, mut v) } else {
+                v.row(l.0, ui.Box { w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center }) { mut v =>
+                    v.describe(ui.DISABLED, l.3)
+                    icono(e, "icono", l.2, .Inerte, 14.0, mut v)
+                }
+            }
+        }
+    }
+}
+
+/// Con la barra plegada, abrirla y recorrer el historial van adelante de lo que haya en el encabezado.
+priv fn navegacion(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    if !s.sin_barra() { return }
+    v.row("navegacion", ui.Box { w: .Hug, align: .Center, pad: ui.Insets { right: 4.0 } }) { mut v =>
+        boton_icono(e, "abrir-barra", .BarraAbrir, .Apagado, "Show sidebar", false, .PlegarBarra, mut v)
+        flechas(s, e, mut v)
+    }
+}
+
+/// Dónde arranca un encabezado: el ícono de abrir la barra queda donde estaba el de cerrarla.
+pub fn App.orilla_de_cabeza(s: App) -> f32 { if s.sin_barra() { s.borde_de_ventana() } else { 18.0 } }

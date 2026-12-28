@@ -1,0 +1,185 @@
+/// La barra real con dos servidores simulados. Comparten título e identificadores.
+namespace t4
+
+priv fn barra_con_equipos(movil: bool) -> Banco needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    let b = Banco.nuevo("/h", "")
+    if movil {
+        b.en_celular()
+        b.golpe(.Resize { width: 360.0, height: 800.0 })
+    }
+    for id in ["s1", "s2"] {
+        b.vincular(id, if id == "s1" { "Mac" } else { "PC" })
+        b.avisar_de(id, .Lista {
+            hilos: [Hilo { id: "h", proyecto: "p", titulo: "Uno" }]
+            proyectos: [Proyecto { id: "p", titulo: "Alfa", ruta: "/x" }]
+        })
+    }
+    b.mesa.app.ordenes.clear()
+    b
+}
+
+priv const RESPUESTA_FRAGMENTO: str = r#"{"matches":[{"threadId":"h","projectId":"p","source":"assistant","snippet":"Miro la sesion guardada","messageId":"mp12","messageCreatedAt":null,"hits":2,"quality":1.25}]}"#
+
+/// Adelanta el reloj hasta el envío, sin dormir ni abrir una conexión.
+priv fn Banco.consultar_barra(mut b: Banco, texto: str) -> u64 needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    actualizar(mut b.mesa.app, .Filtrar { texto: texto.clone() })
+    let cuando = b.mesa.app.busqueda.remota.cuando
+    b.mesa.app.pedir_fragmentos(cuando)
+    for o in b.mesa.app.ordenes {
+        if o is .A { encargo: .Preguntar { de: .Fragmentos { vuelta }, .. }, .. } { return vuelta }
+    }
+    0
+}
+
+test "la consulta de mensajes tiene de 2 a 200 unidades sin cortar grafemas" {
+    assert consulta_de_hilos(" á ") == "" && consulta_de_hilos("  ña  ") == "ña"
+    assert consulta_de_hilos("á".repeat(201)) == "á".repeat(200)
+    assert consulta_de_hilos("${"a".repeat(199)}😀x") == "a".repeat(199)
+    assert consulta_de_hilos("${"a".repeat(199)}e\u{301}x") == "a".repeat(199)
+}
+
+test "solo consulta equipos conectados, espera, respeta el proyecto y descarta respuestas anteriores" {
+    provide { std.sys.Host } {
+        let b = barra_con_equipos(false)
+        b.avisar_de("s2", .Cambio { enlace: .Cortado })
+        b.mesa.app.ordenes.clear()
+        assert b.consultar_barra(" ñ ") == 0
+        actualizar(mut b.mesa.app, .Filtrar { texto: "anterior" })
+        let cuando = b.mesa.app.busqueda.remota.cuando
+        assert cuando >= 120_000_000
+        b.mesa.app.pedir_fragmentos(cuando - 1)
+        assert b.mesa.app.ordenes.is_empty()
+        let vieja = b.consultar_barra("sesion")
+        assert vieja > 0 && b.mesa.app.ordenes.len() == 1
+        assert b.mesa.app.ordenes[0] is .A { servidor: "s1", encargo: .Preguntar { metodo: "orchestration.searchThreads", carga: r#"{"query":"sesion"}"#, .. } }
+        b.mesa.app.ordenes.clear()
+        b.avisar_de("s2", .Cambio { enlace: .EnLinea })
+        actualizar(mut b.mesa.app, .ElegirProyecto { servidor: "s2", id: "p" })
+        b.mesa.app.ordenes.clear()
+        let actual = b.consultar_barra("  otra \"frase\"  ")
+        assert actual > vieja && b.mesa.app.ordenes.len() == 1
+        let sesion = Sesion { direccion: "http://s2", hilo: "" }
+        for o in move std.mem.take(mut b.mesa.app.ordenes) {
+            let .A { servidor, encargo } = move o else { assert false; return }
+            assert servidor == "s2"
+            sesion.encargar(move encargo)
+        }
+        let trama = std.json.Cursor.new(sesion.salidas[0])
+        assert trama.field("tag")?.as_str()? == "orchestration.searchThreads"
+        let carga = trama.field("payload")?
+        assert carga.field("query")?.as_str()? == "otra \"frase\"" && json_de(carga.field("projectIds")?)? == r#"["p"]"#
+        b.mesa.app.pedir_fragmentos(cuando + SEGUNDO)
+        assert b.mesa.app.ordenes.is_empty()
+        // Ni la consulta anterior ni una respuesta que llegó después de borrar el campo.
+        b.avisar_de("s2", .Dato { de: .Fragmentos { vuelta: vieja }, valor: RESPUESTA_FRAGMENTO.clone(), error: "" })
+        assert b.mesa.app.lista_de_hilos().is_empty()
+        actualizar(mut b.mesa.app, .Filtrar { texto: "" })
+        sesion.recibir("{\"_tag\":\"Exit\",\"requestId\":\"1\",\"exit\":{\"_tag\":\"Success\",\"value\":$RESPUESTA_FRAGMENTO}}")?
+        for a in move sesion.avisos { b.avisar_de("s2", move a) }
+        assert b.mesa.app.busqueda.remota.equipos.is_empty() && b.mesa.app.proyecto == "s2:p"
+    }
+}
+
+test "el fragmento de un hilo nunca abierto lleva al mensaje exacto incluso plegado, en escritorio y celular" {
+    provide { std.sys.Host } {
+        for movil in [false, true] {
+            let b = barra_con_equipos(movil)
+            b.mesa.app.densa = true
+            let vuelta = b.consultar_barra("sesion")
+            assert vuelta > 0 && b.mesa.app.ordenes.len() == 2
+            b.mesa.app.ordenes.clear()
+            b.avisar(.Dato { de: .Fragmentos { vuelta }, valor: RESPUESTA_FRAGMENTO.clone(), error: "" })
+            assert b.se_ve("$LISTA/hilo-s1:h") && !b.se_ve("$LISTA/hilo-s2:h")
+            assert b.dice_en_pantalla("Miro la sesion") && b.mesa.app.hilo.is_empty()
+            b.tocar("$LISTA/hilo-s1:h")
+            assert b.mesa.app.mirando("s1", "h") && !b.mesa.app.buscador.abierto
+            let todo = conversacion_larga()
+            // En el final hay otra coincidencia y hasta una entrada cuyo id es el messageId buscado.
+            let fin = [x.clone() for x in todo if x.orden > 200]
+            fin.push(Item { id: "mp12", orden: 500, tipo: .Usuario, mensaje: "otro", texto: "sesion" })
+            b.avisar(.Foto { hilo: "h", items: fin, subagentes: [], antes: "c1" })
+            assert b.pedidas() == ["h c1"]
+            let primera = b.mesa.app.pagina_pedida
+            b.avisar_de("s2", .Dato { de: .Fragmentos { vuelta }, valor: RESPUESTA_FRAGMENTO.clone(), error: "" })
+            assert b.mesa.app.mirando("s1", "h") && b.pedidas() == ["h c1"]
+            b.avisar(leer_pagina_de_historia("h", r#"{"items":[],"hasMoreHistory":true,"nextCursor":"c2"}"#, primera)?)
+            assert b.pedidas() == ["h c1", "h c2"]
+            let segunda = b.mesa.app.pagina_pedida
+            b.avisar(.Historia { hilo: "h", items: [], subagentes: [], antes: "", error: "late", pedido: primera })
+            assert b.mesa.app.trayendo && b.mesa.app.antes == "c2" && b.mesa.app.aviso != "late"
+            b.avisar(.Historia { hilo: "h", items: [x.clone() for x in todo if x.orden < 200], subagentes: [], antes: "c3", error: "", pedido: segunda })
+            b.vueltas(0)
+            assert b.mesa.app.turnos_abiertos.contains("r12") && b.a_la_vista("p12")
+            assert !b.mesa.app.trayendo && !b.mesa.app.crecio_arriba && b.pedidas() == ["h c1", "h c2"]
+            assert !b.se_ve("buscador") && b.mesa.app.filtro == "sesion"
+        }
+    }
+}
+
+test "sin messageId abre sin salto, al cambiar de hilo no arrastra el destino y sin red queda la copia local" {
+    provide { std.sys.Host } {
+        let b = barra_con_equipos(false)
+        let vuelta = b.consultar_barra("sesion")
+        let viejo = r#"{"matches":[{"threadId":"h","projectId":"p","source":"user","snippet":"La sesión","messageCreatedAt":null}]}"#
+        b.avisar(.Dato { de: .Fragmentos { vuelta }, valor: RESPUESTA_FRAGMENTO.clone(), error: "" })
+        b.avisar_de("s2", .Dato { de: .Fragmentos { vuelta }, valor: viejo, error: "" })
+        b.tocar("$LISTA/hilo-s1:h")
+        b.avisar(.Foto { hilo: "h", items: [], subagentes: [], antes: "c1" })
+        assert b.mesa.app.trayendo
+        b.tocar("$LISTA/hilo-s2:h")
+        b.avisar_de("s2", .Foto { hilo: "h", items: conversacion_larga(), subagentes: [], antes: "c2" })
+        b.avisar(.Historia { hilo: "h", items: conversacion_larga(), subagentes: [], antes: "", error: "" })
+        b.vueltas(0)
+        assert b.mesa.app.mirando("s2", "h") && b.mesa.app.buscador.salto is .None
+        assert !b.mesa.app.trayendo && !b.mesa.app.turnos_abiertos.contains("r12") && b.mesa.app.antes == "c2"
+        b.avisar_de("s2", .Cambio { enlace: .Cortado })
+        assert b.se_ve("$LISTA/hilo-s2:h") && !b.se_ve("$LISTA/hilo-s2:h/fragmento")
+        b.mesa.app.ordenes.clear()
+        let siguiente = b.consultar_barra("sesion guardada")
+        b.avisar(.Dato { de: .Fragmentos { vuelta: siguiente }, valor: "", error: "Unknown method" })
+        assert b.se_ve("$LISTA/hilo-s2:h") && !b.se_ve("$LISTA/hilo-s1:h") && b.mesa.app.aviso != "Unknown method"
+    }
+}
+
+test "cambiar la consulta durante la paginación cancela el salto y elegir por título conserva la posición" {
+    provide { std.sys.Host } {
+        let b = barra_con_equipos(false)
+        let vuelta = b.consultar_barra("sesion")
+        b.avisar(.Dato { de: .Fragmentos { vuelta }, valor: RESPUESTA_FRAGMENTO.clone(), error: "" })
+        b.tocar("$LISTA/hilo-s1:h")
+        b.avisar(.Foto { hilo: "h", items: [], subagentes: [], antes: "c1" })
+        let pedido = b.mesa.app.pagina_pedida
+        assert pedido > 0 && b.mesa.app.trayendo
+        b.mesa.app.ordenes.clear()
+        let nueva = b.consultar_barra("uno")
+        b.avisar(.Historia { hilo: "h", items: conversacion_larga(), subagentes: [], antes: "c2", error: "", pedido })
+        assert b.mesa.app.buscador.salto is .None && b.pedidas().is_empty()
+        let valor = r#"{"matches":[{"threadId":"h","projectId":"p","source":"assistant","snippet":"Y uno más","messageId":"ma12","messageCreatedAt":null}]}"#
+        b.avisar(.Dato { de: .Fragmentos { vuelta: nueva }, valor, error: "" })
+        assert !b.se_ve("$LISTA/hilo-s1:h/fragmento")
+        b.tocar("$LISTA/hilo-s1:h")
+        assert b.mesa.app.mirando("s1", "h") && !b.mesa.app.turnos_abiertos.contains("r12")
+        assert b.mesa.app.buscador.hallados.is_empty() && b.mesa.app.buscador.faltan == 0
+    }
+}
+
+test "volver a la misma consulta no revive resultados y un cursor repetido o fallido termina el salto" {
+    provide { std.sys.Host } {
+        let b = barra_con_equipos(false)
+        let primera = b.consultar_barra("sesion")
+        b.mesa.app.ordenes.clear()
+        actualizar(mut b.mesa.app, .Filtrar { texto: "distinta" })
+        let otra = b.consultar_barra("sesion")
+        assert otra > primera
+        b.avisar(.Dato { de: .Fragmentos { vuelta: primera }, valor: RESPUESTA_FRAGMENTO.clone(), error: "" })
+        assert !b.se_ve("$LISTA/hilo-s1:h")
+        b.avisar(.Dato { de: .Fragmentos { vuelta: otra }, valor: RESPUESTA_FRAGMENTO.clone(), error: "" })
+        b.tocar("$LISTA/hilo-s1:h")
+        b.avisar(.Foto { hilo: "h", items: [], subagentes: [], antes: "c1" })
+        b.avisar(.Historia { hilo: "h", items: [], subagentes: [], antes: "c1", error: "" })
+        assert !b.mesa.app.trayendo && b.pedidas() == ["h c1"] && b.mesa.app.buscador.salto is .None
+        b.tocar("$LISTA/hilo-s1:h")
+        b.avisar(.Historia { hilo: "h", items: [], subagentes: [], antes: "c1", error: "Page unavailable" })
+        assert !b.mesa.app.trayendo && b.pedidas() == ["h c1", "h c1"] && b.mesa.app.buscador.salto is .None
+    }
+}

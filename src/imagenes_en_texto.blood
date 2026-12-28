@@ -1,0 +1,163 @@
+/// La misma referencia de imagen que entiende T3. En el borrador conserva la posición
+/// mientras se sube el archivo. En la conversación se resuelve contra ese mensaje.
+namespace t4
+
+priv const REFERENCIA_IMAGEN: str = "](t3-context://v1/image/"
+
+priv fn etiqueta_imagen(nombre: str) -> str {
+    let t = plegar(nombre.replace("[", " ").replace("]", " ").replace("\\", " ")).trim()
+    if t.is_empty() { "image" } else { principio(t, 200).trim_end() }
+}
+
+pub fn Pendiente.referencia_imagen(p: Pendiente) -> str {
+    "![${etiqueta_imagen(p.adjunto.nombre)}$REFERENCIA_IMAGEN${p.contexto})"
+}
+
+pub fn Pendiente.registro_imagen(p: Pendiente) -> str {
+    let a = p.adjunto
+    "{\"version\":1,\"kind\":\"image\",\"contextId\":${js(p.contexto)},\"label\":${js(etiqueta_imagen(a.nombre))},\"attachmentId\":${js(a.id)},\"name\":${js(a.nombre)},\"mimeType\":${js(a.mime)},\"sizeBytes\":${a.bytes}}"
+}
+
+priv fn imagen_en(t: str, i: u64) -> Option<(u64, str, str)> {
+    if i + 1 >= t.len() || t.byte(i) != '!' || t.byte(i + 1) != '[' { return .None }
+    referencia_de_contexto(t, i + 1, REFERENCIA_IMAGEN)
+}
+
+/// Ni el nombre ni la posición identifican una foto. Dos pegados pueden llamarse image.png.
+priv fn id_foto_de_registro(registros: [str], contexto: str) -> Option<str> {
+    let id = ""
+    for registro in registros {
+        let r = std.json.Cursor.new(registro)
+        if txt(r, "contextId") != contexto { continue }
+        if !id.is_empty() || txt(r, "kind") != "image" { return .None }
+        id = txt(r, "attachmentId")
+        if id.is_empty() { return .None }
+    }
+    if id.is_empty() { .None } else { .Some(id) }
+}
+
+/// Un solo paso del cursor aunque el nombre, el id y la URL tengan muchos bytes.
+pub struct FotoEnTexto {
+    pub desde: u64
+    pub hasta: u64
+    pub nombre: str
+    pub id: str
+    pub ancho: f32 = 0.0
+    pub ampliable: bool = false
+    pub completo: str = ""
+}
+
+pub fn Borrador.fotos_en_texto(b: Borrador, t: str) -> Vec<FotoEnTexto> {
+    let fotos: Vec<FotoEnTexto> = []
+    if b.adjuntos.is_empty() || !t.contains(REFERENCIA_IMAGEN) { return fotos }
+    for x in referencias_de_contexto(t, true) {
+        let remoto = id_foto_de_registro(b.registros, x.2)
+        for p in b.adjuntos {
+            if !p.adjunto.imagen { continue }
+            if p.contexto != x.2 && !(p.contexto.is_empty() && remoto is .Some(r) && p.adjunto.id == r) { continue }
+            let id = if p.ruta.is_empty() { p.adjunto.id.clone() } else { "local:${p.clave}" }
+            fotos.push(FotoEnTexto { desde: x.0, hasta: x.1, nombre: etiqueta_imagen(p.adjunto.nombre), id })
+            break
+        }
+    }
+    fotos
+}
+
+/// En el código T3 muestra texto literal. Al enviar sustituimos únicamente
+/// las referencias de fotos propias en esos tramos, sin modificar el borrador.
+pub fn Borrador.texto_de_envio(b: Borrador) -> str {
+    let t = b.texto
+    if b.adjuntos.is_empty() || !t.contains(REFERENCIA_IMAGEN) || !t.contains("\u{60}") { return t.clone() }
+    let enlaces = referencias_visibles(t)
+    let (out, desde, k) = ("", 0u64, 0u64)
+    for foto in b.fotos_en_texto(t) {
+        while k < enlaces.len() && enlaces[k].0 < foto.desde { k += 1 }
+        if k < enlaces.len() && enlaces[k].0 == foto.desde { continue }
+        out.push(t[desde..foto.desde])
+        out.push(foto.nombre)
+        desde = foto.hasta
+    }
+    out.push(t[desde..t.len()])
+    out
+}
+
+/// El mismo recurso de Lucide en el campo y la burbuja. El lote de texto va antes que los nodos de imagen.
+pub fn Estilos.icono_de_foto(e: Estilos) -> Option<ui.ImageId> {
+    for x in e.iconos.listos {
+        if x.0 == (ClaveIcono { cual: .Imagen, tinta: .Texto, pt: 14.0 }) { return .Some(x.1) }
+    }
+    .None
+}
+
+priv fn dibujar_icono_foto(desde: u64, icono: ui.ImageId, x: f32, y: f32, alto: f32, pt: f32, mut v: ui.View<Msg>) {
+    let arriba = y + (alto - pt) / 2.0
+    v.col("foto-$desde", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x, top: arriba } }) { mut v =>
+        v.image("icono", ui.Size { w: pt, h: pt }, icono)
+        v.decorative()
+    }
+}
+
+/// Vistas de una línea, portapapeles o historial sin la tira de adjuntos.
+pub fn nombres_de_fotos(texto: str) -> str {
+    let t = solo_nombres_de_fotos(texto)
+    if !t.contains(ENLACE_CITA) { return t }
+    let (salida, desde) = ("", 0u64)
+    for x in citas_en_texto(t) {
+        salida.push(t[desde..x.desde])
+        salida.push(x.rotulo)
+        desde = x.hasta
+    }
+    salida.push(t[desde..t.len()])
+    salida
+}
+
+priv fn solo_nombres_de_fotos(texto: str) -> str {
+    if !texto.contains(REFERENCIA_IMAGEN) { return texto.clone() }
+    let (salida, desde) = ("", 0u64)
+    for r in referencias_visibles(texto) {
+        if texto.byte(r.0) != '!' { continue }
+        let .Some(imagen) = imagen_en(texto, r.0) else { continue }
+        salida.push(texto[desde..r.0])
+        salida.push(imagen.1)
+        desde = r.1
+    }
+    salida.push(texto[desde..texto.len()])
+    salida
+}
+
+pub fn App.descartar_recorte(mut s: App) {
+    s.recorte = ""
+    s.recorte_con_fotos = ""
+    s.recorte_cambio = 0
+}
+
+/// Otra aplicación puede haber copiado exactamente el mismo rótulo.
+pub fn App.validar_recorte(mut s: App, cambio_actual: i64) {
+    if s.recorte_cambio != 0 && s.recorte_cambio != cambio_actual { s.descartar_recorte() }
+}
+
+pub fn App.copiar_texto_plano(mut s: App, texto: str) {
+    s.descartar_recorte()
+    s.copiar = texto.clone()
+}
+
+/// Las citas viajan entre hilos. Las fotos sólo vuelven si siguen adjuntas.
+pub fn App.con_fotos_copiadas(s: App, texto: str) -> str {
+    let original = s.recorte_con_fotos
+    if s.recorte.is_empty() || texto != s.recorte || original.is_empty() || original == s.recorte { return texto.clone() }
+    if !original.contains(REFERENCIA_IMAGEN) || s.borrador.fotos_en_texto(original).len() == referencias_de_contexto(original, true).len() {
+        return original.clone()
+    }
+    if !citas_en_texto(original).is_empty() { return solo_nombres_de_fotos(original) }
+    texto.clone()
+}
+
+priv fn sin_referencias_de_fotos(t: str) -> str {
+    let (out, desde) = ("", 0u64)
+    for x in referencias_de_contexto(t, true) {
+        out.push(t[desde..x.0])
+        desde = x.1
+    }
+    out.push(t[desde..t.len()])
+    out
+}

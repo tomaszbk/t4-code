@@ -1,0 +1,257 @@
+namespace t4
+
+priv const GB: u64 = 1_073_741_824
+
+priv fn maquina(nombre: str, nucleos: u64, gb: u64, correo: str) -> Maquina {
+    Maquina {
+        nombres: [nombre.clone()], en_linea: true, nucleos, memoria: gb * GB
+        cuentas: [Cuenta { tipo: "claudeAgent", correo: correo.clone() }, Cuenta { tipo: "codex", correo: correo.clone() }, Cuenta { tipo: "antigravity", correo: correo.clone() }]
+    }
+}
+
+priv const ESFUERZO: str = r#"{"optionDescriptors":[{"id":"effort","type":"select","options":[{"id":"low"},{"id":"high"}]}]}"#
+
+/// Codex, Claude y Antigravity acá, y los tres de la asus por Eco. Los tests cambian un pedazo del texto.
+priv fn servidor_de_prueba() -> str {
+    r#"{
+        "environment": {"environmentId": "mac", "label": "MacBook Pro"},
+        "providers": [
+            {"instanceId":"codex","driver":"codex","enabled":true,"status":"ready","auth":{"status":"unknown","email":"yo@casa"},
+             "models":[{"slug":"gpt","name":"GPT","capabilities":{"optionDescriptors":[
+                {"id":"reasoningEffort","type":"select","currentValue":"medium","options":[{"id":"medium","isDefault":true},{"id":"high"},{"id":"ultra"}]},
+                {"id":"serviceTier","type":"select","options":[{"id":"default","isDefault":true},{"id":"priority"}]}]}}]},
+            {"instanceId":"claudeAgent","driver":"claudeAgent","enabled":true,"status":"ready","auth":{"status":"ok","email":"yo@casa"},
+             "models":[{"slug":"claude-opus-5-6","name":"Claude Opus 5.6","isDefault":true,"capabilities":ESFUERZO},{"slug":"claude-viejo","name":"Claude Viejo"}]},
+            {"instanceId":"antigravity","driver":"antigravity","enabled":true,"status":"ready","auth":{"status":"agy","email":"yo@casa"},
+             "models":[{"slug":"neon","name":"Gemini Neon","capabilities":{"optionDescriptors":[{"id":"thought_level","role":"reasoning","type":"select","options":[{"id":"medium"},{"id":"high"}]}]}}]},
+            {"instanceId":"eco-asus-claude","driver":"acpRegistry","enabled":true,"status":"eco-c","auth":{"status":"unknown","email":"yo@casa"},
+             "models":[{"slug":"default","name":"Default (recommended)"},{"slug":"opus","name":"Opus 5.6","capabilities":ALLA}]},
+            {"instanceId":"eco-asus-codex","driver":"acpRegistry","enabled":true,"status":"ready","auth":{"status":"unknown"},
+             "models":[{"slug":"gpt","name":"GPT","capabilities":{"optionDescriptors":[{"id":"effort","role":"reasoning","type":"select","options":[{"id":"medium"},{"id":"high"}]}]}}]},
+            {"instanceId":"eco-asus-agy","driver":"acpRegistry","enabled":true,"status":"ready","auth":{"status":"unknown"},
+             "models":[{"slug":"neon","name":"Gemini Neon","capabilities":{"optionDescriptors":[{"id":"effort","role":"reasoning","type":"select","options":[{"id":"medium"},{"id":"high"}]}]}}]}
+        ],
+        "settings": {"providerInstances": {
+            "antigravity": {"driver":"antigravity","enabled":true},
+            "eco-asus-claude": {"driver":"acpRegistry","config":{"commandArgs":["--host","asus","acp","claude"]}},
+            "eco-asus-codex": {"driver":"acpRegistry","config":{"commandArgs":["--host","asus","acp","codex"]}},
+            "eco-asus-agy": {"driver":"acpRegistry","config":{"commandArgs":["--host","asus","acp","agy"]}}
+        }}
+    }"#
+}
+
+priv fn config_con(cambios: [(str, str)]) -> Config fails { std.json.Bad } {
+    let s = servidor_de_prueba()
+    for c in cambios { s = s.replace(c.0, c.1) }
+    s = s.replace("ESFUERZO", ESFUERZO).replace("ALLA", "{}").replace("\"eco-c\"", "\"ready\"").replace("\"status\":\"agy\"", "\"status\":\"ok\"")
+    leer_config(std.json.Cursor.new(s))?
+}
+
+priv fn elegir(instancia: str, modelo: str) -> Eleccion { Eleccion { instancia: instancia.clone(), modelo: modelo.clone() } }
+
+priv fn Eleccion.con(e: Eleccion, id: str, valor: str) -> Eleccion {
+    let out = e.clone()
+    out.ajustes.push(Ajuste { id: id.clone(), valor: .Texto { texto: valor.clone() } })
+    out
+}
+
+/// Dónde cae `e` si acá hay 12 núcleos y 32 GB.
+priv fn cae(c: Config, e: Eleccion, otras: [Maquina]) -> str {
+    let r = c.ubicar("", e, .Some(maquina("MacBook Pro", 12, 32, "yo@casa")), otras)
+    "${r.instancia} ${r.modelo}"
+}
+
+priv const ACA: str = "claudeAgent claude-opus-5-6"
+priv const ALLA: str = "eco-asus-claude opus"
+
+test "va a la que tiene más" {
+    let c = config_con([])?
+    let claude = elegir("claudeAgent", "claude-opus-5-6")
+    let grande = [maquina("demo-asus", 24, 64, "yo@casa")]
+    assert cae(c, claude, grande) == ALLA
+    assert cae(c, elegir("codex", "gpt"), grande) == "eco-asus-codex gpt"
+    // El mismo correo con otras mayúsculas es la misma cuenta.
+    assert cae(c, claude, [maquina("asus", 24, 64, "Yo@Casa")]) == ALLA
+    // Una más chica, o casi igual, no.
+    assert cae(c, claude, [maquina("asus", 8, 16, "yo@casa")]) == ACA
+    assert cae(c, claude, [maquina("asus", 12, 33, "yo@casa")]) == ACA
+    // Sin saber cuánto tiene la de acá, tampoco.
+    assert c.ubicar("", claude, .None, grande) == claude
+    // Entre dos más grandes gana la mayor.
+    let dos = config_con([("\"providerInstances\": {", "\"providerInstances\": {\"eco-torre-claude\":{\"driver\":\"acpRegistry\",\"config\":{\"commandArgs\":[\"--host\",\"torre\",\"acp\",\"claude\"]}},")
+        ("\"providers\": [", "\"providers\": [{\"instanceId\":\"eco-torre-claude\",\"driver\":\"acpRegistry\",\"enabled\":true,\"status\":\"ready\",\"models\":[{\"slug\":\"opus\",\"name\":\"Opus 5.6\"}]},")])?
+    assert cae(dos, claude, [maquina("asus", 24, 64, "yo@casa"), maquina("torre", 64, 128, "yo@casa")]) == "eco-torre-claude opus"
+    assert cae(dos, claude, [maquina("asus", 24, 64, "yo@casa"), maquina("torre", 16, 32, "yo@casa")]) == ALLA
+}
+
+test "lo prestado no se usa solo" {
+    let c = config_con([])?
+    let claude = elegir("claudeAgent", "claude-opus-5-6")
+    let ajena = [maquina("asus", 24, 64, "otra@persona")]
+    assert cae(c, claude, ajena) == ACA
+    // La app no la conoce, o no se sabe de quién es la cuenta.
+    assert cae(c, claude, []) == ACA
+    let sin_correo = config_con([("\"status\":\"ok\",\"email\":\"yo@casa\"", "\"status\":\"ok\"")])?
+    assert cae(sin_correo, claude, [maquina("asus", 24, 64, "yo@casa")]) == ACA
+    // Elegido a mano, se respeta.
+    assert cae(c, elegir("eco-asus-claude", "opus"), ajena) == ALLA
+    assert cae(c, elegir("eco-asus-claude", "opus"), []) == ALLA
+}
+
+test "no pierde lo elegido" {
+    let asus = [maquina("asus", 24, 64, "yo@casa")]
+    let c = config_con([])?
+    let claude = elegir("claudeAgent", "claude-opus-5-6")
+    // Allá no se puede elegir el esfuerzo, y ese modelo no está.
+    assert cae(c, claude.con("effort", "high"), asus) == ACA
+    assert cae(c, elegir("claudeAgent", "claude-viejo"), asus) == "claudeAgent claude-viejo"
+    // El modo rápido apagado es lo de siempre; prendido, no.
+    for si in [false, true] {
+        let e = claude.clone()
+        e.ajustes.push(Ajuste { id: "fastMode", valor: .Prendido { si } })
+        assert cae(c, e, asus) == (if si { ACA } else { ALLA })
+    }
+    // Cuando Eco lo ofrece, va con todo.
+    let con_esfuerzo = config_con([("ALLA", ESFUERZO)])?
+    let r = con_esfuerzo.ubicar("", claude.con("effort", "high"), .Some(maquina("Mac", 12, 32, "yo@casa")), asus)
+    assert r == elegir("eco-asus-claude", "opus").con("effort", "high")
+}
+
+test "si allá no se puede, corre acá" {
+    let c = config_con([])?
+    let claude = elegir("claudeAgent", "claude-opus-5-6")
+    let remoto = elegir("eco-asus-claude", "opus")
+    let asus = [maquina("asus", 24, 64, "yo@casa")]
+    let apagada = [Maquina { en_linea: false, ..maquina("asus", 24, 64, "yo@casa") }]
+    assert cae(c, claude, apagada) == ACA
+    // El último hilo corrió allá y ahora está apagada.
+    assert cae(c, remoto, apagada) == ACA
+    assert cae(c, remoto, asus) == ALLA
+    let caida = config_con([("\"eco-c\"", "\"warning\"")])?
+    assert cae(caida, claude, asus) == ACA && cae(caida, remoto, asus) == ACA
+    // Con una sola carpeta compartida no sirve para cualquier proyecto.
+    let una = config_con([("[\"--host\",\"asus\",\"acp\",\"claude\"]", "[\"--host\",\"asus\",\"--share\",\"atlas\",\"acp\",\"claude\"]")])?
+    assert cae(una, claude, asus) == ACA
+    // Dos que se llaman igual: no se sabe cuál es.
+    assert cae(c, claude, [maquina("asus", 24, 64, "yo@casa"), maquina("asus nueva", 32, 64, "yo@casa")]) == ACA
+}
+
+test "la única con la sesión iniciada" {
+    let c = config_con([("\"auth\":{\"status\":\"ok\"", "\"auth\":{\"status\":\"unauthenticated\"")])?
+    // Aunque tenga menos, y sin el esfuerzo elegido.
+    assert cae(c, elegir("claudeAgent", "claude-opus-5-6").con("effort", "high"), [maquina("asus", 4, 8, "yo@casa")]) == ALLA
+}
+
+/// Lo que promete el interruptor vale también cuando el agente de acá no anda.
+test "sin andar acá, tampoco se va a una con otra cuenta" {
+    let claude = elegir("claudeAgent", "claude-opus-5-6")
+    let suyo = "\"instanceId\":\"claudeAgent\",\"driver\":\"claudeAgent\",\"enabled\":true,\"status\":\"ready\",\"auth\":{\"status\":\"ok\",\"email\":\"yo@casa\"}"
+    for roto in [suyo.replace("\"ok\"", "\"unauthenticated\""), suyo.replace("\"ready\"", "\"error\"")] {
+        let c = config_con([(suyo.clone(), roto.clone())])?
+        assert !(c.proveedor("claudeAgent") is .Some(p) && p.puede())
+        assert cae(c, claude, [maquina("asus", 24, 64, "otra@persona")]) == ACA
+        assert cae(c, claude, [maquina("asus", 24, 64, "")]) == ACA
+        assert cae(c, claude, [maquina("asus", 24, 64, "yo@casa")]) == ALLA
+        // Sin saber quién entró acá, tampoco se sabe si es la misma.
+        let sin_correo = config_con([(suyo.clone(), roto.replace(",\"email\":\"yo@casa\"", ""))])?
+        assert cae(sin_correo, claude, [maquina("asus", 24, 64, "yo@casa")]) == ACA
+    }
+}
+
+test "Antigravity se queda acá salvo que solo esté allá" {
+    let asus = [maquina("asus", 24, 64, "yo@casa")]
+    let agy = elegir("antigravity", "neon")
+    assert cae(config_con([])?, agy, asus) == "antigravity neon"
+    let sin_sesion = config_con([("\"status\":\"agy\"", "\"status\":\"unauthenticated\"")])?
+    let r = sin_sesion.ubicar("", agy.con("thought_level", "medium"), .None, asus)
+    assert r == elegir("eco-asus-agy", "neon").con("effort", "medium")
+}
+
+test "se recuerda el agente y no la computadora" {
+    let c = config_con([])?
+    let aca = maquina("Mac", 12, 32, "yo@casa")
+    let claude = elegir("claudeAgent", "claude-opus-5-6")
+    let remoto = elegir("eco-asus-claude", "opus")
+    let grande = [maquina("asus", 24, 64, "yo@casa")]
+    assert c.sin_lugar("", remoto, .Some(aca.clone()), grande) == claude
+    // La regla no lo hubiera mandado: lo eligió alguien.
+    assert c.sin_lugar("", remoto, .Some(aca.clone()), [maquina("asus", 4, 8, "yo@casa")]) == remoto
+    assert c.sin_lugar("", remoto, .Some(aca.clone()), []) == remoto
+    assert c.sin_lugar("", claude, .Some(aca), grande) == claude
+}
+
+test "Eco repetido: se elige en el selector de computadora, y una prestada sigue entre los modelos" {
+    provide { std.sys.Host } {
+        let b = Banco.nuevo("/h", "")
+        b.vincular("s1", "Mac")
+        let c = config_con([("\"providerInstances\": {", "\"providerInstances\": {\"eco-ajena-codex\":{\"driver\":\"acpRegistry\",\"config\":{\"commandArgs\":[\"--host\",\"ajena\",\"acp\",\"codex\"]}},")])?
+        b.avisar(.Configurado { config: c.clone() })
+        let q = b.mesa.app.equipos[0].clone()
+        let opus = elegir("eco-asus-claude", "opus")
+        // Mientras nadie vinculó la asus es una computadora cualquiera.
+        assert b.mesa.app.ecos_repetidos(q, c, "").is_empty() && b.mesa.app.sin_equipo(q, c, "", opus) == opus
+        b.vincular("s2", "demo-asus")
+        let xs = b.mesa.app.ecos_repetidos(q, c, "")
+        assert xs.len() == 3 && !xs.contains("eco-ajena-codex") && b.mesa.app.sin_equipo(q, c, "", opus) == elegir("claudeAgent", "claude-opus-5-6")
+        // El agente que solo está allá se sigue ofreciendo.
+        let sin = config_con([])?
+        sin.proveedores.retain { p => p.tipo != "antigravity" }
+        assert !b.mesa.app.ecos_repetidos(q, sin, "").contains("eco-asus-agy")
+    }
+}
+
+test "traduce el esfuerzo entre el proveedor y Eco" {
+    let c = config_con([])?
+    let aca = maquina("Mac", 12, 32, "yo@casa")
+    let asus = [maquina("asus", 24, 64, "yo@casa")]
+    let gpt = elegir("codex", "gpt")
+    // El nivel de servicio de siempre no traba.
+    let ida = c.ubicar("", gpt.con("reasoningEffort", "high").con("serviceTier", "default"), .Some(aca.clone()), asus)
+    assert ida == elegir("eco-asus-codex", "gpt").con("effort", "high")
+    assert c.sin_lugar("", ida, .Some(aca.clone()), asus) == gpt.con("reasoningEffort", "high")
+    let apagada = [Maquina { en_linea: false, ..maquina("asus", 24, 64, "yo@casa") }]
+    assert c.ubicar("", ida, .Some(aca), apagada) == gpt.con("reasoningEffort", "high")
+    // Un esfuerzo o un nivel que Eco no tiene se queda acá.
+    assert cae(c, gpt.con("reasoningEffort", "ultra"), asus) == "codex gpt"
+    assert cae(c, gpt.con("serviceTier", "priority"), asus) == "codex gpt"
+}
+
+test "reconoce los nombres" {
+    let casos = [
+        ("demo-asus", "asus", true), ("MacBook Air", "macbookair", true), ("Linux Origins", "linux-origins", true), ("casa", "casa", true)
+        ("asustado", "asus", false), ("MacBook Pro", "macbookair", false), ("mi pc", "pc", false), ("", "", false)
+    ]
+    for x in casos { assert maquina(x.0, 1, 1, "").se_llama(x.1) == x.2 }
+}
+
+test "lee lo que dice el servidor y arma el rótulo" {
+    let c = config_con([])?
+    let m = maquina_de(c, 12, 32 * GB)
+    assert m.nombres == ["MacBook Pro"] && m.fuerza() == maquina("", 12, 32, "").fuerza()
+    assert m.cuentas == [Cuenta { tipo: "codex", correo: "yo@casa" }, Cuenta { tipo: "claudeAgent", correo: "yo@casa" }, Cuenta { tipo: "antigravity", correo: "yo@casa" }]
+    let .Some(l) = c.lejos("eco-asus-claude") else { assert false; return }
+    assert l.maquina == "asus" && l.tipo == "claudeAgent" && l.libre && c.lejos("claudeAgent") is .None
+    assert c.rotulo(elegir("eco-asus-claude", "opus")) == "Opus 5.6 asus"
+    assert c.rotulo(elegir("claudeAgent", "claude-opus-5-6")) == "Opus 5.6"
+    assert c.rotulo(elegir("otro", "algo")) == "algo"
+}
+
+test "con qué modelo arranca un hilo nuevo" {
+    let c = config_con([])?
+    assert [p.instancia.clone() for p in c.selector("")] == ["codex", "claudeAgent", "antigravity", "eco-asus-claude", "eco-asus-codex", "eco-asus-agy"]
+    assert c.para_empezar("p1", .None) == .Some(elegir("codex", "gpt"))
+    let claude = elegir("claudeAgent", "claude-opus-5-6")
+    assert c.para_empezar("p1", .Some(claude.clone())) == .Some(claude.clone())
+    // Uno que ya no se ofrece no cuenta.
+    assert c.para_empezar("p1", .Some(elegir("claudeAgent", "borrado"))) == .Some(elegir("codex", "gpt"))
+    // El fijado gana, y el proyecto gana a lo general.
+    let fijo = config_con([("\"settings\": {", """
+        "settings": {"defaultModelSelection":{"instanceId":"claudeAgent","model":"claude-opus-5-6","options":[{"id":"effort","value":"low"}]},"defaultRuntimeMode":"auto",
+        "projectSettingsOverrides":{"p1":{"defaultModelSelection":{"instanceId":"antigravity","model":"neon"},"defaultRuntimeMode":"approval-required"},"p2":{"providerInstances":{"claudeAgent":{"enabled":false}}}},
+        """)])?
+    assert fijo.para_empezar("p1", .None) == .Some(elegir("antigravity", "neon"))
+    assert fijo.para_empezar("p9", .Some(elegir("codex", "gpt"))) == .Some(claude.con("effort", "low"))
+    assert fijo.para_empezar("p2", .None) == .Some(elegir("codex", "gpt"))
+    assert fijo.modo_de("p1") == "approval-required" && fijo.modo_de("p9") == "auto" && c.modo_de("p1") == "full-access"
+    assert claude.con("effort", "low").json() == r#"{"instanceId":"claudeAgent","model":"claude-opus-5-6","options":[{"id":"effort","value":"low"}]}"#
+}

@@ -1,0 +1,261 @@
+namespace t4
+
+priv const RUTA_TABLA: str = "$CHAT/mensajes-s1:h/item-a/texto/b-0"
+priv const TABLA_CORTA: str = "| Modelo | Precio |\n|---|---:|\n| Jalatec JT-M PR9 | **$$1.330.859** |\n| GMKtec | ~~$$1.460.000~~ |"
+
+priv const MINI_PC: str = r#"| Rank HW | Rank Cal/Precio | Modelo y enlace en vivo | CPU · RAM · SSD | M.2 2280 | Ethernet (Nexus) | Precio real hoy (ARS) | Origen · Factura A · Plazo |
+|---:|---:|---|---|---:|---|---:|---|
+| **#1** *(con \*)* | **#1** *(con \*)* | [**Jalatec JT-MPR9** (Mexx 1 TB)](https://www.mexx.com.ar/productos-rubro/pcs-mini-/51784-mini-pc-jalatec-ryzen-9-7940hs-16gb-ssd-1tb-win11-pro-) *(o [512 GB](https://www.mexx.com.ar/productos-rubro/pcs-mini-/51231-mini-pc-jalatec-ryzen-9-7940hs-16gb-ssd-512gb-win11-pro.html))* | **R9 7940HS (Zen 4, 8c)** · 16 GB DDR5 (2 slots) · **1 TB** *(o 512 GB)* | ⚠️ *Sin confirmar* | ⚠️ *Sin confirmar* | **$1.330.859** *(512 GB: **$1.180.099**)* | **Stock AR hoy · ✅ Factura A** *(neto s/IVA ~$1,10M / ~$975k)* |
+| **#2** | **#3** | [**GMKtec M5 Ultra 32/1TB** (gmktec.com)](https://www.gmktec.com/products/gmktec-nucbox-m5-ultra-amd-ryzen-7-7730u-mini-pc?variant=47330098151578) | R7 7730U · **32 GB DDR4 SO-DIMM · 1 TB** | **2** | ✅ **2× RTL8125** | **~$1.281.608** *(+ flete courier)* | Exterior USD 599,99 · ❌ Sin Fact. A · DHL/UPS ~1–2 sem. |
+| **#3** | **#2** | [**GMKtec M10 Plus** (gmktec.com)](https://www.gmktec.com/products/gmktec-m10-plus-amd-ryzen-7-7735hs-mini-pc) | **R7 7735HS (Zen 3+, 8c)** · **24 GB LPDDR5** *(soldada)* · 512 GB | **2** (+1 SATA) | ✅ **RTL8125** | **~$1.041.302** *(+ flete courier)* | Exterior USD 499,99 · ❌ Sin Fact. A · DHL/UPS ~1–2 sem. |
+| **#4** | **#1** *(seguro)* | [**GMKtec M5 Ultra 16/512** (gmktec.com)](https://www.gmktec.com/products/gmktec-nucbox-m5-ultra-amd-ryzen-7-7730u-mini-pc?variant=49134622769306) | R7 7730U · 16 GB DDR4 SO-DIMM · 512 GB | **2** | ✅ **2× RTL8125** | **~$921.149** *(+ flete courier)* | Exterior USD 449,99 · ❌ Sin Fact. A · DHL/UPS ~1–2 sem. |
+| **#5** | **#4** | [**GMKtec M10** (gmktec.com)](https://www.gmktec.com/products/gmktec-m10-amd-ryzen-5-6600h-mini-pc) | R5 6600H (Zen 3+, 6c) · 24 GB LPDDR5 *(soldada)* · 512 GB | **2** (+1 SATA) | ✅ **RTL8125** | **~$945.180** *(+ flete courier)* | Exterior USD 459,99 · ❌ Sin Fact. A · DHL/UPS ~1–2 sem. |
+| **#6** | **#5** | *Tu actual:* **Geekom A5 Pro** | R7 7730U · 16 GB DDR4 · 512 GB | **1** | ✅ **RTL8125** *(ya probada)* | **$1.460.000** | Ya la tenés |"#
+
+priv fn banco_tabla(texto: str, movil: bool, ancho: f32) -> Banco needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } {
+    let b = con_respuesta(texto)
+    b.mesa.app.movil.activo = movil
+    b.estirar(ancho, if movil { 844.0 } else { 780.0 })
+    b.dibujar()
+    b
+}
+
+priv fn Banco.deslizar_fila(mut b: Banco, ruta: str, distancia: f32) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } {
+    let r = b.rect("$ruta/fila-0")
+    let (x, y, t) = (r.x + r.w - 18.0, r.y + 16.0, b.escena.now_ns + 10_000_000)
+    b.dedo(ui.engine.EV_DOWN, x, y, t)
+    b.dedo(ui.engine.EV_MOVE, x - distancia / 2.0, y + 3.0, t + 40_000_000)
+    b.dedo(ui.engine.EV_MOVE, x - distancia, y + 6.0, t + 80_000_000)
+    b.dedo(ui.engine.EV_UP, x - distancia, y + 6.0, t + 100_000_000)
+}
+
+test "tablas Markdown: anchos naturales y desborde en móvil y escritorio" {
+    for ancho in [390.0f32, 1180.0] {
+        let escena = ui.Scene.open<Msg>(256, ancho, 844.0)
+        let casco = ui.FakeShell {}
+        let app = App.nueva("/h", "")
+        app.movil.activo = ancho < 400.0
+        let b = bloques_de(MINI_PC)[0]
+        let t = b.tabla ?? Tabla { filas: [], lados: [] }
+        let anchos: Vec<f32> = []
+        let tope = 0.0f32
+        let _ = escena.step_outline_with(app, mut casco, ui.OutlineText {}) { s, mut v =>
+            let e = estilos(s, mut v)
+            let m = medir_tabla(t, b.destinos, ui.key("tabla"), s.tablas, e, ancho, mut v)
+            anchos = m.anchos.clone()
+            tope = m.tope
+        }
+        assert anchos.len() == 8 && tope > 0.5
+        for i in 0..8u64 { assert anchos[i] >= [65.0f32, 110.0, 140.0, 95.0, 65.0, 105.0, 135.0, 155.0][i] }
+        assert std.f32.abs(suma(anchos) - ancho - tope) < 0.1
+    }
+}
+
+priv fn Banco.rueda_shift(mut b: Banco, x: f32, y: f32, dx: i32, dy: i32, precisa: bool) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    b.golpe(.Move { x, y })
+    let mods = if precisa { ui.engine.WHEEL_PRECISE | 2u32 } else { 2u32 }
+    let shift = ui.engine.HostEvent { kind: ui.engine.EV_SCROLL, mods, a: -16 * dx, b: -16 * dy, t_ns: b.escena.now_ns + 100_000 }
+    let _ = ui.engine.dispatch_host_event_with(shift, mut b.escena, mut b.mesa, pintar, anotar)
+    for msg in move std.mem.take(mut b.mesa.toques) { actualizar(mut b.mesa.app, move msg) }
+    b.dibujar()
+}
+
+test "tablas Markdown: Shift bloquea la rueda vertical en ambos extremos y sin desborde" {
+    provide { std.sys.Host } {
+        for tabla in [MINI_PC, TABLA_CORTA] {
+            let b = banco_tabla("$tabla\n\n$MINI_PC\n\n$MINI_PC", false, 1180.0)
+            let r = b.rect(RUTA_TABLA)
+            let (x, y) = (r.x + 60.0, r.y + 12.0)
+            let lista = id_de("$CHAT/mensajes-s1:h")
+            b.golpe(.Wheel { x, y, dy: 6.0, precise: true })
+            let antes = b.escena.scroll_of(lista)
+            assert antes > 0.0
+            b.rueda_shift(x, y, 0, -4, false)
+            assert b.escena.scroll_of(lista) == antes && b.mesa.app.tablas.posiciones.is_empty()
+            b.rueda_shift(x, y, 0, 9000, false)
+            assert b.escena.scroll_of(lista) == antes
+            assert b.mesa.app.tablas.posiciones.is_empty() == (tabla == TABLA_CORTA)
+            let posiciones = b.mesa.app.tablas.posiciones.clone()
+            b.rueda_shift(x, y, 0, 24, true)
+            assert b.escena.scroll_of(lista) == antes && b.mesa.app.tablas.posiciones == posiciones
+        }
+    }
+}
+
+test "tablas Markdown: rueda lateral, enlaces, límites y cambio de hilo" {
+    provide { std.sys.Host } {
+        let b = banco_tabla(MINI_PC.replace("Ya la tenés", "[Ya la tenés](https://example.org/origen)"), false, 1180.0)
+        let t = RUTA_TABLA
+        assert b.se_ve("$t/via")
+        b.tocar("$t/fila-1/c-2/texto/en-0-0/toca")
+        assert b.abiertas() == ["https://www.mexx.com.ar/productos-rubro/pcs-mini-/51784-mini-pc-jalatec-ryzen-9-7940hs-16gb-ssd-1tb-win11-pro-"]
+        let r = b.rect(t)
+        let (x, y) = (r.x + 60.0, r.y + 12.0)
+        b.golpe(.Wheel { x, y, dx: 62.0, dy: 1.0, precise: true })
+        assert b.mesa.app.tablas.posiciones[0].1 == 62.0
+        b.golpe(.Wheel { x, y, dx: 1.0, dy: 30.0, precise: true })
+        assert b.mesa.app.tablas.posiciones[0].1 == 62.0
+        b.rueda_shift(x, y, 0, 30, false)
+        assert b.mesa.app.tablas.posiciones[0].1 == 152.0
+        b.rueda_shift(x, y, -10, 30, true)
+        assert b.mesa.app.tablas.posiciones[0].1 == 132.0
+        b.golpe(.Wheel { x, y, dx: 9000.0, dy: 0.0, precise: true })
+        let ultima = b.rect("$t/fila-0/c-7")
+        assert std.f32.abs(ultima.x + ultima.w - r.x - r.w) < 1.0
+        b.tocar("$t/fila-6/c-7/texto/en-6-0/toca")
+        assert b.abiertas() == ["https://example.org/origen"]
+        let titulo = b.rect("$t/fila-0/c-7/texto")
+        let arriba = titulo.y + 7.0
+        b.golpe(.Down { x: titulo.x, y: arriba })
+        b.golpe(.Move { x: titulo.x + titulo.w - 1.0, y: arriba })
+        b.golpe(.Up { x: titulo.x + titulo.w - 1.0, y: arriba })
+        assert b.mesa.app.pasaje.elegido() == "Origen · Factura A · Plazo"
+        b.mesa.app.elegir_hilo("s1", "k", "Otro")
+        assert b.mesa.app.tablas.posiciones.is_empty()
+    }
+}
+
+test "tablas Markdown: swipe táctil, selección y cita con la tabla corrida" {
+    provide { std.sys.Host } {
+        let b = banco_tabla(MINI_PC, true, 390.0)
+        let t = RUTA_TABLA
+        assert b.se_ve("$t/via")
+        b.deslizar_fila(t, 220.0)
+        assert b.mesa.app.tablas.posiciones[0].1 == 220.0 && b.mesa.app.tablas.dedo is .None
+        let link = b.rect("$t/fila-1/c-2/texto/en-0-0/toca")
+        b.clic_en(link.x + 18.0, link.y + 7.0)
+        assert b.abiertas() == ["https://www.mexx.com.ar/productos-rubro/pcs-mini-/51784-mini-pc-jalatec-ryzen-9-7940hs-16gb-ssd-1tb-win11-pro-"]
+        let y = link.y + 7.0
+        b.golpe(.Down { x: link.x + 85.0, y })
+        b.golpe(.Move { x: link.x + 60.0, y })
+        b.golpe(.Move { x: link.x + 55.0, y: y + 100.0 })
+        b.golpe(.Up { x: link.x + 55.0, y })
+        assert b.abiertas().is_empty() && b.mesa.app.tablas.posiciones[0].1 == 250.0
+        for _ in 0..7u64 { b.deslizar_fila(t, 275.0) }
+        let r = b.rect("$t/fila-0/c-7/texto")
+        let (x, arriba) = (r.x + 4.0, r.y + 8.0)
+        b.golpe(.Down { x, y: arriba })
+        actualizar(mut b.mesa.app, pas(.Mantener))
+        b.dibujar()
+        b.golpe(.Up { x, y: arriba })
+        assert b.mesa.app.pasaje.elegido() == "Origen"
+        assert b.mesa.app.pasaje_elegido("a") is .Some(c) && c.texto == "Origen"
+        assert b.rect("$t/lectura/fila-0/c-7/texto") == r
+    }
+}
+
+test "tablas Markdown: gesto vertical de Android y cancelación no mueven la tabla" {
+    provide { std.sys.Host } {
+        let b = banco_tabla("$MINI_PC\n\n$MINI_PC\n\n$MINI_PC", true, 390.0)
+        let t = RUTA_TABLA
+        let r = b.rect(t)
+        let (x, y) = (r.x + 45.0, r.y + 22.0)
+        let ahora = b.escena.now_ns
+        b.dedo(ui.engine.EV_DOWN, x, y, ahora)
+        b.dedo(ui.engine.EV_BLUR, 0.0, 0.0, ahora + 30_000_000)
+        b.dedo(ui.engine.EV_SCROLL, -2.0, -70.0, ahora + 35_000_000)
+        assert b.mesa.app.tablas.dedo is .None && b.mesa.app.pasaje.pulsado is .None
+        assert b.mesa.app.tablas.posiciones.is_empty() && b.rect(t).y < r.y
+    }
+}
+
+test "tablas Markdown: dos columnas entran sin desplazamiento" {
+    provide { std.sys.Host } {
+        let b = banco_tabla(TABLA_CORTA, true, 390.0)
+        let t = RUTA_TABLA
+        assert !b.se_ve("$t/via")
+        let (r, fin) = (b.rect(t), b.rect("$t/fila-1/c-1"))
+        assert std.f32.abs(fin.x + fin.w - r.x - r.w) < 0.5
+        b.deslizar_fila(t, 120.0)
+        assert b.mesa.app.tablas.posiciones.is_empty()
+    }
+}
+
+test "tablas Markdown: la cursiva, la negrita y el tachado llegan a la pintura y conservan el enlace" {
+    provide { std.sys.Host } {
+        let linea = r#"*(con \*)* ***fuerte*** [~~*viejo*~~](https://example.org)"#
+        let md = "$linea\n\n| Nota |\n|---|\n| $linea |"
+        let bloques = bloques_de(md)
+        let t = bloques[1].tabla ?? Tabla { filas: [], lados: [] }
+        let p = bloques[0]
+        assert p.texto == "(con *) fuerte viejo" && t.filas[1][0].texto == p.texto
+        assert t.filas[1][0].tramos == p.tramos && p.tramos.len() == 3
+        assert p.tramos[0].letra is .Cursiva && p.tramos[1].letra is .FuerteCursiva
+        assert p.tramos[2].tachado && p.tramos[2].letra is .Cursiva && p.tramos[2].enlace == .Some(0)
+        let b = banco_tabla(md, false, 1180.0)
+        let d = b.escena.slab.v.decl
+        for ruta in [RUTA_TABLA, "$CHAT/mensajes-s1:h/item-a/texto/b-1/fila-1/c-0/texto"] {
+            let nodo = d.find(id_de(ruta)) ?? 0
+            let caras = [x.face for x in d.paint_texts if x.node == nodo]
+            assert caras == [CURSIVA, ui.FACE_REGULAR, FUERTE_CURSIVA, ui.FACE_REGULAR, CURSIVA]
+            let rayas = [x.mark.at for x in d.paints if x.node == nodo]
+            assert rayas.len() == 1 && rayas[0].y > 8.0 && rayas[0].y < 14.0 && rayas[0].w > 15.0
+        }
+    }
+}
+
+test "tablas Markdown: capturas en ventana" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let dir = std.sys.Env.var("T4_FOTOS_TABLAS") ?? return
+        for nombre in ["tabla-movil-inicio-dark", "tabla-movil-swipe-dark", "tabla-movil-inicio-light", "tabla-desktop-dark", "tabla-chica-movil-dark"] {
+            let movil = !nombre.contains("desktop")
+            let chica = nombre.contains("chica")
+            let (w, h) = if movil { (390.0f32, 844.0f32) } else { (1200.0f32, 780.0f32) }
+            let nota = r#"*(Nota sobre precios de `gmktec.com`: incluyen estimación de 21 % IVA + 20 % sobre el excedente de USD 400 a $1.655/USD, **sin sumar el flete courier** que GMKtec calcula recién en el checkout — calculale aprox. +$80k–$100k más).*"#
+            let titulo = r#"### Mini PCs reales, en stock hoy y por debajo de $1.460.000"#
+            let texto = if chica { "$titulo\n\n$TABLA_CORTA" } else { "$titulo\n\n$MINI_PC\n\n$nota" }
+            if !movil { texto.push("\n\n~~Precio anterior~~ · ***Precio actualizado***") }
+            let tmp = std.r#test.TempDir.with_prefix("t4-tablas-")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let b = Banco.nuevo("/h", tmp.join("t4.db")?)
+            b.vincular("s1", "demo-asus")
+            let config = leer_config(std.json.Cursor.new(r#"{
+                "environment":{"label":"demo-asus"},
+                "providers":[{"instanceId":"gemini","driver":"gemini","displayName":"Gemini","enabled":true,"status":"ready","auth":{"status":"ok"},
+                "models":[{"slug":"neon","name":"Gemini Neon","isDefault":true}]}]
+            }"#))?
+            b.avisar(.Configurado { config })
+            b.avisar(.Lista {
+                proyectos: [Proyecto { id: "p", titulo: "nexus", ruta: "/nexus" }]
+                hilos: [Hilo { id: "h", proyecto: "p", titulo: "Geekom A5 Pro para servidor", modelo: .Some(Eleccion { instancia: "gemini", modelo: "neon" }) }]
+            })
+            b.tocar("$LISTA/hilo-s1:h")
+            b.avisar(.Foto { hilo: "h", subagentes: [], items: [Item { id: "a", tipo: .Asistente, texto, mensaje: "m" }] })
+            b.mesa.app.movil.activo = movil
+            b.estirar(w, h)
+            b.dibujar()
+            assert b.mesa.app.aviso.is_empty()
+            b.foto_en_ventana = true
+            b.mesa.app.oscuro = nombre.ends_with("dark")
+            if nombre.contains("swipe") { for _ in 0..2u64 { b.deslizar_fila("$CHAT/mensajes-s1:h/item-a/texto/b-1", 247.0) } }
+            assert b.foto("$dir/$nombre.png", w, h)
+        }
+    }
+}
+
+test "tablas Markdown: las divisiones llegan al borde inferior con la barra desplazada" {
+    provide { std.sys.Host } {
+        let b = banco_tabla(MINI_PC, true, 390.0)
+        let t = RUTA_TABLA
+        for mover in [false, true] {
+            if mover { b.deslizar_fila(t, 220.0) }
+            let via = b.rect("$t/via")
+            let tabla = b.rect(t)
+            assert std.f32.abs(via.y + via.h - tabla.y - tabla.h) < 1.0
+            let d = b.escena.slab.v.decl
+            let nodo = d.find(id_de("$t/via")) ?? 0
+            let rayas = [x.mark.at for x in d.paints if x.node == nodo && x.mark.at.w == 1.0]
+            let barras = [x.mark.at for x in d.paints if x.node == nodo && x.mark.at.w > 1.0]
+            assert !rayas.is_empty() && barras.len() == 2 && barras[1].w < barras[0].w
+            assert (barras[1].x > barras[0].x) == mover
+            for raya in rayas {
+                assert raya.y == 0.0 && raya.h == via.h
+                let alineada = false
+                for c in 1..8u64 {
+                    if b.se_ve("$t/fila-6/c-$c") && std.f32.abs(b.rect("$t/fila-6/c-$c").x - via.x - raya.x) < 1.0 { alineada = true }
+                }
+                assert alineada
+            }
+        }
+    }
+}

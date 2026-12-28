@@ -1,0 +1,171 @@
+namespace t4
+
+test "citar una respuesta: posiciones en UTF-16 y sobre el texto con los espacios plegados" {
+    let it = Item { id: "i:1", tipo: .Asistente, mensaje: "msg:9/a", texto: "\n\n Hola 😀 [mundo]\n\nChau" }
+    let .Some(c) = citar("e1", "h1", it) else { assert false; return }
+    assert c.referencia.ends_with("](t3-context://v1/response/response_msg-9-a)") && c.referencia.starts_with("[Hola 😀 mundo Chau]")
+    let r = std.json.Cursor.new(c.registro)
+    assert r.field("contextId")?.as_str()? == "response_msg-9-a" && r.field("itemId")?.as_str()? == "i:1"
+    let q = r.field("citation")?
+    // Plegado: " Hola 😀 [mundo] Chau"; el emoji cuenta dos.
+    assert q.field("start")?.as_u64()? == 1 && q.field("end")?.as_u64()? == 21 && q.field("messageId")?.as_str()? == "msg:9/a"
+    assert q.field("text")?.as_str()? == "Hola 😀 [mundo]\n\nChau"
+    assert citar("e", "h", Item { id: "i", tipo: .Asistente, mensaje: "m", texto: "  \n" }) is .None
+
+    // Lo que se manda se vuelve a leer igual.
+    let (cita, texto) = separar_cita("${c.referencia}\n\nseguí por ahí")
+    assert cita == "Hola 😀 mundo Chau" && texto == "seguí por ahí"
+    for t in ["hola", "[a](b) hola", "[a](t3-context://v1/response/"] { assert separar_cita(t) == ("", t.clone()) }
+}
+
+test "los archivos nombrados con @ van y vuelven" {
+    let casos = [
+        ("src/app.ts", "[app.ts](src/app.ts)"), ("LEEME.md", "[LEEME.md](./LEEME.md)"), ("a b/ñ_1.ts", "[ñ\\_1.ts](a%20b/%C3%B1_1.ts)")
+    ]
+    for c in casos {
+        assert enlace_de_archivo(c.0) == c.1
+        assert legible("mirá ${c.1} ya") == "mirá @${c.0} ya"
+    }
+    // `src/a` no rompe a `src/a.ts`, y lo que no se eligió queda como está.
+    assert con_enlaces("@src/a.ts y @src/a, @otro", ["src/a", "src/a.ts"]) == "[a.ts](src/a.ts) y [a](src/a), @otro"
+    for t in ["ver [docs](https://x.y/docs) y [a]", "sin nada", "]("] { assert legible(t) == t }
+}
+
+test "cita exacta lejos del comienzo, repetida y con más de 300 unidades UTF-16" {
+    let antes = "Inicio 😀\n\n${"abcde ".repeat(105)}"
+    let elegido = "¿Qué tal?\n${"🚀 café  ".repeat(90)}fin"
+    let despues = "\t\tsegunda vez: $elegido"
+    let it = Item { id: "i", tipo: .Asistente, mensaje: "m", texto: "$antes$elegido$despues" }
+    let .Some(c) = citar_tramo("s", "h", it, antes.len() + elegido.len(), antes.len()) else { assert false; return }
+    let q = std.json.Cursor.new(c.registro).field("citation")?
+    assert q.field("text")?.as_str()? == elegido
+    assert q.field("start")?.as_u64()? == 640
+    assert q.field("end")?.as_u64()? == 640 + 10 + 8 * 90 + 3
+    assert q.field("prefix")?.as_str()? == "e ${"abcde ".repeat(5)}"
+    assert q.field("suffix")?.as_str()? == " segunda vez: ¿Qué tal? 🚀 café "
+    assert c.muestra.ends_with("…") && largo_utf16(c.muestra) <= 65
+}
+
+test "cita exacta: blancos Unicode y cortes dentro de espacios plegados" {
+    let it = Item { id: "i", tipo: .Asistente, mensaje: "m", texto: "\u{feff}\u{a0}🍎\u{2009} \nA\t B\u{3000}\u{202f}fin" }
+    let .Some(c) = citar("s", "h", it) else { assert false; return }
+    let q = std.json.Cursor.new(c.registro).field("citation")?
+    assert q.field("start")?.as_u64()? == 1 && q.field("end")?.as_u64()? == 11
+    let antes = "\u{feff}\u{a0}🍎\u{2009}"
+    let texto = " \nA\t B\u{3000}"
+    let .Some(x) = citar_tramo("s", "h", it, antes.len(), antes.len() + texto.len()) else { assert false; return }
+    let r = std.json.Cursor.new(x.registro).field("citation")?
+    assert r.field("text")?.as_str()? == texto && r.field("start")?.as_u64()? == 3 && r.field("end")?.as_u64()? == 8
+    assert r.field("prefix")?.as_str()? == " 🍎" && r.field("suffix")?.as_str()? == "fin"
+    assert citar_tramo("s", "h", it, 0, 5) is .None
+    assert citar_tramo("s", "h", it, 6, 8) is .None
+    assert citar_tramo("s", "h", it, 0, it.texto.len() + 1) is .None
+}
+
+test "cita exacta: contexto sin partir emojis y límite del contrato sin truncar" {
+    let izq = "😀${"ñ".repeat(31)}"
+    let der = "${"é".repeat(31)}🪐"
+    let texto = "😃".repeat(4_000)
+    let it = Item { id: "i", tipo: .Asistente, mensaje: "m", texto: "$izq$texto$der" }
+    let .Some(c) = citar_tramo("s", "h", it, izq.len(), izq.len() + texto.len()) else { assert false; return }
+    let q = std.json.Cursor.new(c.registro).field("citation")?
+    assert q.field("prefix")?.as_str()? == "ñ".repeat(31) && q.field("suffix")?.as_str()? == "é".repeat(31)
+    assert q.field("text")?.as_str()? == texto && q.field("end")?.as_u64()? == 8033
+    assert citar_tramo("s", "h", it, izq.len(), izq.len() + texto.len() + 2) is .None
+    let combinado = Item { id: "i", tipo: .Asistente, mensaje: "m", texto: "${"a".repeat(299)}e\u{301} y sigue" }
+    assert citar_tramo("s", "h", combinado, 0, 300) is .None
+    let .Some(corta) = citar("s", "h", combinado) else { assert false; return }
+    assert std.json.Cursor.new(corta.registro).field("citation")?.field("text")?.as_str()? == "a".repeat(299)
+    let familia = Item { id: "i", tipo: .Asistente, mensaje: "m", texto: "${"a".repeat(61)}👨‍👩‍👧‍👦 listo" }
+    let .Some(larga) = citar("s", "h", familia) else { assert false; return }
+    assert larga.muestra == "${"a".repeat(61)}…" && citar("s", "x".repeat(4097), familia) is .None
+}
+
+pub fn cita_de_prueba(texto: str, comentario: str) -> CitaPasaje {
+    CitaPasaje { servidor: "s1", hilo: "h", mensaje: "m1", texto: texto.clone(), inicio: 0, fin: largo_utf16(texto), prefijo: "", sufijo: "", comentario: comentario.clone() }
+}
+
+test "citas de T3 Desktop: encodePathPart y URLSearchParams, Unicode y caracteres reservados" {
+    let c = CitaPasaje {
+        servidor: "e!'()*~", hilo: "a/ñ +", mensaje: "m:🚀"
+        texto: "á 😀\n+&?=~!*'()/%", inicio: 2, fin: 19, prefijo: "¿ ", sufijo: " 🐱", comentario: "¡Sí! + / #\ny"
+    }
+    let base = "[Assistant quote](t3-citation://v1/e%21%27%28%29%2A~/a%2F%C3%B1%20%2B/m%3A%F0%9F%9A%80?text=%C3%A1+%F0%9F%98%80%0A%2B%26%3F%3D%7E%21*%27%28%29%2F%25&start=2&end=19&prefix=%C2%BF+&suffix=+%F0%9F%90%B1"
+    let enlace = "$base&comment=%C2%A1S%C3%AD%21+%2B+%2F+%23%0Ay)"
+    assert c.enlace() == enlace
+    let otra = CitaPasaje { comentario: "", ..c.clone() }
+    let b = Borrador { texto: " hola ", citas: [c.clone(), otra] }
+    assert b.mensaje("", .Ya).texto == "$enlace $base) hola"
+    let (citas, texto) = separar_pasajes("antes $enlace y $base) después")
+    assert citas == b.citas && texto == "antes y después"
+    b.citas[0].comentario = " \t${c.comentario}\u{feff}"
+    b.citas[1].comentario = "\u{a0}\u{feff}\n "
+    b.texto = ""
+    assert !b.vacio() && b.mensaje("", .Ya).texto == "$enlace $base)"
+    assert separar_pasajes(b.mensaje("", .Ya).texto).0 == citas
+}
+
+test "citas de T3: conservar enlaces inválidos, aceptar parámetros reordenados y puntos en la ruta" {
+    let inicio = "[Assistant quote](t3-citation://v1/./../m?"
+    let bien = "${inicio}suffix=&prefix=&end=4&start=0&text=a+b%2B)"
+    let (citas, texto) = separar_pasajes(bien)
+    assert texto.is_empty() && citas.len() == 1 && citas[0].texto == "a b+" && citas[0].hilo == ".."
+    for mal in ["end=1&start=1&text=x", "end=2&start=-1&text=x", "end=9007199254740992&start=0&text=x", "end=2&start=0&text=+", "end=2&start=0&text=x&text=y", "end=1&start=0&text=x&extra=y", "end=1&start=0&text=x&comment=a&comment=b", "end=1&start=0&text=x#z"] {
+        let crudo = "${inicio}suffix=&prefix=&$mal)"
+        let (xs, resto) = separar_pasajes("$crudo$bien")
+        assert xs == citas && resto == crudo
+    }
+    for mal in [bien.replace("m?", "%AF?"), bien.replace("prefix=", "prefix=${"a".repeat(33)}"), bien.replace("suffix=&", ""), bien.replace("a+b%2B", "a".repeat(8001))] {
+        assert separar_pasajes(mal).1 == mal
+    }
+}
+
+test "cita de pasaje: límites independientes de 8000 unidades UTF-16" {
+    let largo = "🌎".repeat(4000)
+    let c = cita_de_prueba(largo, largo)
+    let (xs, resto) = separar_pasajes(c.enlace())
+    assert resto.is_empty() && xs == [c.clone()]
+    c.comentario.push("a")
+    assert separar_pasajes(c.enlace()).0.is_empty()
+}
+
+test "cita en el compositor: etiqueta corta del comentario o del pasaje, sin afectar el enlace" {
+    let c = cita_de_prueba("Una  frase\ncon contexto", "  hola\t \nmundo  ")
+    assert c.rotulo() == "hola mundo" && c.muestra() == "Una frase con contexto"
+    c.comentario = " \u{feff}\n"
+    assert c.rotulo() == c.muestra() && !c.enlace().contains("comment=")
+    let base = "x".repeat(63)
+    c.comentario = "${base}🌎 más"
+    assert c.rotulo() == "${base}…" && c.enlace().contains("%F0%9F%8C%8E")
+}
+
+priv fn luz_cita(c: ui.Color) -> f32 { 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b }
+
+test "Cite mantiene el azul con el contraste de T3 en ambos temas" {
+    for oscuro in [true, false] { for movil in [true, false] {
+        let p = paleta(oscuro, movil)
+        let tinta = hex(p.cita)
+        assert tinta.b > tinta.g && tinta.g > tinta.r && color_de_tinta(p, .Cita) == p.cita
+        for fondo in [p.fondo, p.tarjeta, p.compositor, p.burbuja] {
+            let (a, b) = (luz_cita(tinta), luz_cita(fondo))
+            assert (std.num.max(a, b) + 0.05) / (std.num.min(a, b) + 0.05) >= 5.0
+        }
+    } }
+}
+
+test "citas inline: límites en bytes, enlaces consecutivos y separadores intactos" {
+    let a = cita_de_prueba("sí", "Respuesta")
+    let z = cita_de_prueba("🌎", "")
+    let mal = "[Assistant quote](t3-citation://v1/incompleta)"
+    let inicio = "ñ $mal\n"
+    let t = "$inicio${a.enlace()}${z.enlace()}\tfin"
+    let xs = citas_en_texto(t)
+    assert xs.len() == 2 && xs[0].desde == inicio.len() && xs[0].hasta == xs[1].desde
+    assert xs[0].indice == 0 && xs[0].rotulo == "Respuesta" && xs[0].cita == a
+    assert xs[1].indice == 1 && xs[1].rotulo == "🌎" && xs[1].cita == z
+    assert t[xs[1].desde..xs[1].hasta] == z.enlace() && t[xs[1].hasta..t.len()] == "\tfin"
+    let b = Borrador { texto: t.clone() }
+    assert b.cuantas_citas() == 2 && b.mensaje("", .Ya).texto == t
+    let solo = Borrador { texto: a.enlace() }
+    assert !solo.vacio() && solo.mensaje("", .Ya).texto == a.enlace()
+}

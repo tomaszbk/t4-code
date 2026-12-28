@@ -1,0 +1,189 @@
+/// La tecla real del compositor y la base de borradores, sin conectar un servidor.
+namespace t4
+
+priv fn Banco.mod_s(mut b: Banco) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    b.tecla(.Char { ch: 's' }, ui.Mods { cmd: !std.os.linux(), ctrl: std.os.linux() })
+}
+
+test "Mod+S conserva dos prompts al reiniciar y solo comprueba el adjunto del elegido" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-prompts-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (db, pegado) = (tmp.join("t4.db")?, tmp.join("pastes")?)
+        std.sys.Fs.make_dir_all("$pegado/one")?
+        let ruta = "$pegado/one/note.txt"
+        std.sys.write_text(ruta, "note")?
+        let b = abierto_con(db, true)
+        b.tocar("$LISTA/hilo-s1:h")
+        b.avisar(.Foto { hilo: "h", items: [Item { id: "i", mensaje: "m", tipo: .Asistente, texto: "Answer" }], subagentes: [] })
+        actualizar(mut b.mesa.app, comp(.ResponderEntera { item: "i" }))
+        let texto = "  Check @src/a and [Two](t3-context://v1/thread/thread_h2) \nplease"
+        let registro = r#"{"version":1,"kind":"thread","contextId":"thread_h2","environmentId":"s1","threadId":"h2","title":"Two","label":"Two"}"#
+        b.escribir("$COMP/campo", "", texto)
+        b.mesa.app.borrador.menciones = ["src/a"]
+        b.mesa.app.borrador.registros = [registro.clone()]
+        actualizar(mut b.mesa.app, comp(.Elegidos { rutas: [ruta.clone()] }))
+        let k = b.mesa.app.borrador.adjuntos[0].clave
+        b.mod_s()
+        assert b.mesa.app.prompts.is_empty() && b.mensaje() == texto && b.mesa.app.aviso.contains("uploads")
+        b.avisar(.Dato { de: .Subida { clave: k }, valor: r#"{"attachmentId":"a1","relativeUrl":"/1"}"#, error: "" })
+        b.avisar(.Subido { clave: k, error: "" })
+        let cuerpo = b.mesa.app.borrador.mensaje("", .Ya).cuerpo()
+        b.mod_s()
+        assert b.mesa.app.borrador.vacio() && b.se_ve("$COMP/controles/prompts")
+        let id = b.mesa.app.prompts[0].id.clone()
+        b.poner("Second")
+        b.mod_s()
+        assert b.mensaje().is_empty() && b.mesa.app.prompts.len() == 2 && b.mesa.app.recuperables.is_empty()
+        assert guardados(db)?.len() == 1 && guardados(db)?[0].clave == FILA_PROMPTS
+
+        let c = abierto_con(db, false)
+        c.mesa.app.limpiar_pegadas(pegado)?
+        assert std.sys.Fs.exists(ruta)?
+        c.tocar("$LISTA/hilo-s1:h")
+        c.avisar(.Foto { hilo: "h", items: [], subagentes: [] })
+        for q in c.preguntado() { assert q.0 != "attachments.createUploadUrl" && !q.1.contains(r#""attachmentId":"a1""#) }
+        c.golpe(.Focus { id: id_de("$COMP/campo") })
+        c.mod_s()
+        let fila = "$FLOTA/prompts/p-$id"
+        assert c.se_ve("$fila/restaurar") && c.mensaje().is_empty()
+        c.tocar("$fila/restaurar")
+        let d = c.mesa.app.borrador.clone()
+        assert d.texto == texto && d.menciones == ["src/a"] && d.registros == [registro] && d.cita is .Some(x) && x.muestra == "Answer"
+        assert d.mensaje("", .Ya).cuerpo() == cuerpo && d.adjuntos[0].ruta == ruta && d.adjuntos[0].carga is .Subiendo
+        assert c.mesa.app.prompts.len() == 1 && c.mesa.app.prompts[0].borrador.texto == "Second"
+        let consultas = c.preguntado()
+        assert consultas.len() == 1 && consultas[0].0 == "assets.createUrl" && consultas[0].1.contains(r#""attachmentId":"a1""#)
+        let clave = d.adjuntos[0].clave
+        c.avisar(.Dato { de: .AdjuntoDePrompt { clave }, valor: "", error: "Attachment not found" })
+        assert c.mesa.app.borrador.adjuntos[0].carga is .Fallo { .. }
+        c.tocar("$COMP/controles/mandar")
+        assert c.mandado().is_empty() && c.mensaje() == texto
+        c.tocar("$COMP/adjuntos/a-$clave/otra-vez")
+        let nuevas = c.preguntado()
+        assert nuevas.len() == 1 && nuevas[0].0 == "attachments.createUploadUrl"
+        c.avisar(.Dato { de: .Subida { clave }, valor: r#"{"attachmentId":"a2","relativeUrl":"/2"}"#, error: "" })
+        c.avisar(.Subido { clave, error: "" })
+        assert c.mesa.app.borrador.adjuntos[0].adjunto.id == "a2" && c.mesa.app.borrador.adjuntos[0].carga is .Lista
+        c.mesa.app.ordenes.clear()
+        c.tocar("$COMP/controles/mandar")
+        let envios = c.mandado()
+        assert envios.len() == 1 && envios[0].contains("a2") && envios[0].contains("thread_h2") && envios[0].contains("Answer")
+        c.golpe(.Focus { id: id_de("$COMP/campo") })
+        c.mod_s()
+        assert c.mensaje() == "Second" && c.mesa.app.prompts.is_empty() && !c.se_ve("$COMP/controles/prompts")
+    }
+}
+
+test "Mod+S: la lista es una sola, se suma a lo escrito y los archivos quedan en su equipo" {
+    provide { std.sys.Host } {
+        let b = abierto_con("", true)
+        b.vincular("s2", "Linux")
+        b.avisar_de("s2", .Lista { proyectos: [], hilos: [Hilo { id: "h", proyecto: "p", titulo: "Two" }] })
+        b.tocar("$LISTA/hilo-s1:h")
+        let a = Adjunto { id: "remote", nombre: "file", mime: "text/plain", bytes: 12, imagen: false }
+        b.mesa.app.borrador = Borrador { adjuntos: [Pendiente { clave: 50, ruta: "", adjunto: a, carga: .Lista }] }
+        b.golpe(.Focus { id: id_de("$COMP/campo") })
+        b.mod_s()
+        b.escribir("$COMP/campo", "", "First")
+        b.mod_s()
+        let (archivo, texto) = (b.mesa.app.prompts[0].id.clone(), b.mesa.app.prompts[1].id.clone())
+        actualizar(mut b.mesa.app, .ElegirHilo { servidor: "s2", id: "h" })
+        b.dibujar()
+        b.escribir("$COMP/campo", "", "Keep ")
+        b.mesa.app.ordenes.clear()
+        b.tocar("$COMP/controles/prompts")
+        b.tocar("$FLOTA/prompts/p-$archivo/restaurar")
+        assert b.mensaje() == "Keep " && b.mesa.app.prompts.len() == 2 && b.preguntado().is_empty() && b.mesa.app.aviso.contains("another computer")
+        b.tocar("$FLOTA/prompts/p-$texto/restaurar")
+        assert b.mensaje() == "Keep\n\nFirst" && b.mesa.app.prompts.len() == 1 && !b.se_ve(FLOTA)
+        b.tocar("$COMP/controles/prompts")
+        b.tocar("$FLOTA/prompts/p-$archivo/borrar")
+        assert b.mesa.app.prompts.is_empty() && b.mensaje() == "Keep\n\nFirst" && !b.se_ve(FLOTA)
+    }
+}
+
+test "Mod+S aparta una edición de cola y devuelve el borrador reservado sin tocar el servidor" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-prompt-cola-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = tmp.join("t4.db")?
+        let b = abierto_con(db, true)
+        let foto = Aviso.Foto { hilo: "h", items: [], subagentes: [], cola: [EnCola { corrida: "r", mensaje: "m", texto: "Queued" }] }
+        b.tocar("$LISTA/hilo-s1:h")
+        b.avisar(foto.clone())
+        b.escribir("$COMP/campo", "", "Draft")
+        b.tocar("$CHAT/mensajes-s1:h/cola/q-r/acciones/corregir")
+        let original = b.mesa.app.borrador.original.clone()
+        b.escribir("$COMP/campo", "Queued", "Edited")
+        b.mesa.app.ordenes.clear()
+        b.mod_s()
+        assert b.mandado().is_empty() && b.mensaje() == "Draft" && b.mesa.app.borrador.corrige.is_empty()
+        b.mod_s()
+        let id = b.mesa.app.prompts[0].id.clone()
+        let c = abierto_con(db, false)
+        c.tocar("$LISTA/hilo-s1:h")
+        c.avisar(foto)
+        c.golpe(.Focus { id: id_de("$COMP/campo") })
+        c.mod_s()
+        c.tocar("$FLOTA/prompts/p-$id/restaurar")
+        assert c.mensaje() == "Edited" && c.mesa.app.borrador.corrige == "r" && c.mesa.app.borrador.original == original
+        c.mesa.app.ordenes.clear()
+        c.tocar("$COMP/controles/mandar")
+        let enviado = c.mandado()
+        assert enviado.len() == 1 && enviado[0].contains("queued-run.edit") && enviado[0].contains("Edited")
+        assert c.mesa.app.prompts.len() == 1 && c.mesa.app.prompts[0].borrador.texto == "Draft"
+    }
+}
+
+test "Mod+S sin conexión espera al equipo original y la verificación sobrevive a otro reinicio" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-prompt-archivo-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = tmp.join("t4.db")?
+        let b = abierto_con(db, true)
+        b.tocar("$LISTA/hilo-s1:h")
+        b.escribir("$COMP/campo", "", "Report")
+        let a = Adjunto { id: "report", nombre: "report.csv", mime: "text/csv", bytes: 10, imagen: false }
+        b.mesa.app.borrador.adjuntos = [Pendiente { clave: 45, ruta: "", adjunto: a, carga: .Lista }]
+        b.mod_s()
+        b.avisar(.Cambio { enlace: .Cortado })
+        b.mesa.app.ordenes.clear()
+        b.mod_s()
+        assert b.mensaje() == "Report" && b.mesa.app.borrador.adjuntos[0].por_subir && b.preguntado().is_empty()
+        let c = abierto_con(db, false)
+        let pedidos = [q.1.clone() for q in c.preguntado() if q.0 == "assets.createUrl" && q.1.contains("report")]
+        assert pedidos.len() == 1
+        c.tocar("$LISTA/hilo-s1:h")
+        let clave = c.mesa.app.borrador.adjuntos[0].clave
+        let aviso = Aviso.Dato { de: .AdjuntoDePrompt { clave }, valor: r#"{"relativeUrl":"/original"}"#, error: "" }
+        c.avisar_de("s2", aviso.clone())
+        assert c.mesa.app.borrador.adjuntos[0].carga is .Subiendo
+        c.avisar(aviso)
+        assert c.mesa.app.borrador.adjuntos[0].carga is .Lista && c.mesa.app.borrador.adjuntos[0].adjunto.id == "report"
+        assert c.mesa.app.prompts.is_empty() && c.mensaje() == "Report"
+    }
+}
+
+test "Mod+S no pisa otro campo, un prompt guardado ni una fila ilegible" {
+    provide { std.sys.Host } {
+        let b = banco_con_hilo()?
+        b.escribir("$COMP/campo", "", "Draft")
+        b.cmd('f', false)
+        b.mod_s()
+        assert b.mensaje() == "Draft" && b.mesa.app.prompts.is_empty()
+        b.apretar_tecla(.Escape, ui.Mods {})
+        b.golpe(.Focus { id: id_de("$COMP/campo") })
+        for i in 0..TOPE_PROMPTS {
+            b.mesa.app.prompts.push(PromptGuardado { id: "p$i", clave: "s1:h", servidor: "s1", borrador: BorradorGuardado { texto: "Keep $i" } })
+        }
+        b.mod_s()
+        assert b.mensaje() == "Draft" && b.mesa.app.prompts.len() == TOPE_PROMPTS && b.mesa.app.prompts[0].borrador.texto == "Keep 0"
+        let otra = banco_con_hilo()?
+        let rota = FilaBorrador { clave: FILA_PROMPTS, datos: "[{" }
+        otra.mesa.app.recuperar_borradores([rota.clone()])
+        otra.escribir("$COMP/campo", "", "Keep this")
+        otra.mod_s()
+        assert otra.mensaje() == "Keep this" && otra.mesa.app.borradores_de_ahora().contains(rota)
+    }
+}

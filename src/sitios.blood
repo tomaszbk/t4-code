@@ -1,0 +1,145 @@
+/// Una dirección local pertenece a una computadora. La pestaña de T3 se pide
+/// por la conexión del hilo. No se reescribe la URL ni se abre un puerto.
+namespace t4
+
+@derive(Copy, Eq) priv enum PasoSitio { Elegir, Pidiendo, Cargando, Cargada, Fallo, SinConfirmar }
+
+pub struct SitioDelHilo {
+    pub clave: u64 = 0
+    servidor: str = "", hilo: str = "", url: str = ""
+    paso: PasoSitio = .Elegir
+}
+
+/// Solo el origen decide dónde abrir. El resto, incluidos consulta y fragmento,
+/// se entrega tal cual. Se descartan autoridades ambiguas o con credenciales.
+priv fn host_del_sitio(url: str) -> Option<str> {
+    let origen = base_de(url.lower())?
+    if origen.contains("@") || origen.contains("%") || url.contains("\\") { return .None }
+    for b in std.bytes.of_str(url) { if b < 32 || b == 127 { return .None } }
+    let u = try { http.parse_url(origen)? } catch { http.BadUrl { .. } => return .None }
+    .Some(u.host.clone())
+}
+
+/// Como la vista de T3, incluye los subdominios de localhost y las direcciones
+/// comodín que imprimen algunos servidores de desarrollo. Nunca se consulta DNS.
+priv fn es_host_de_desarrollo(host: str) -> bool {
+    if host is "[::1]" | "[::]" { return true }
+    let h = if host.ends_with(".") { host[0..host.len() - 1].clone() } else { host.clone() }
+    if h is "localhost" | "0.0.0.0" { return true }
+    if h.ends_with(".localhost") {
+        for p in h.split(".") {
+            if p.is_empty() || p.len() > 63 || p.starts_with("-") || p.ends_with("-") { return false }
+            for c in std.bytes.of_str(p) {
+                if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') { return false }
+            }
+        }
+        return true
+    }
+    if !h.starts_with("127.") { return false }
+    let partes = h.split(".")
+    if partes.len() != 4 { return false }
+    for p in partes {
+        let n = std.num.parse_u64(p) ?? return false
+        if n > 255 || "$n" != p { return false }
+    }
+    true
+}
+
+pub fn App.abrir_web(mut s: App, url: str) {
+    let .Some(host) = host_del_sitio(url) else { s.aviso = "Invalid web address or embedded credentials"; return }
+    if !es_host_de_desarrollo(host) || s.es_de_aca(s.servidor) || s.hilo.is_empty() {
+        s.ordenes.push(.AbrirEnlace { url: url.clone() })
+        return
+    }
+    if !(s.modal is .Ninguno) { return }
+    let clave = s.clave_nueva()
+    s.sitio = SitioDelHilo { clave, servidor: s.servidor.clone(), hilo: s.hilo.clone(), url: url.clone() }
+    s.modal = .Sitio
+}
+
+priv fn App.impedimento_sitio(s: App) -> str {
+    let a = s.sitio
+    if largo_utf16(a.url) > 2048 { return "This link is too long for the T3 browser." }
+    if s.movil.dormida || !(s.enlace() is .EnLinea) { return "Reconnect to open a tab on the thread’s computer." }
+    let .Some(h) = s.abierto() else { return "This thread is unavailable." }
+    if h.archivado || !h.mudando.is_empty() || !h.sigue_en.is_empty() { return "This thread is no longer active on this computer." }
+    let i = s.equipo(a.servidor) ?? return "Computer unavailable."
+    let q = s.equipos[i]
+    // serverBrowser es independiente del túnel de vista previa.
+    if !(q.config is .Some(c) && c.navegador_servidor) { return "The T3 browser is unavailable on this computer." }
+    let .Some(p) = q.acceso_equipos else { return "Reconnect to check your browser permissions." }
+    if !p.abrir_sitio { return "This connection needs permission to open T3 browser tabs." }
+    ""
+}
+
+/// Un cambio de hilo invalida también los botones que todavía estén en la cola de la ventana.
+pub fn App.revisar_sitio(mut s: App) {
+    if s.sitio.clave == 0 { return }
+    if !s.mirando(s.sitio.servidor, s.sitio.hilo) || s.movil.dormida || (!(s.modal is .Sitio) && !(s.modal_tapado is .Sitio)) {
+        if s.modal is .Sitio { s.modal = .Ninguno }
+        if s.modal_tapado is .Sitio { s.modal_tapado = .Ninguno }
+        s.sitio = SitioDelHilo {}
+    } else if s.sitio.paso is .Pidiendo && !s.impedimento_sitio().is_empty() {
+        s.sitio.paso = .SinConfirmar
+    }
+}
+
+pub fn App.abrir_sitio(mut s: App, clave: u64, en_equipo: bool) {
+    let a = s.sitio
+    if !(s.modal is .Sitio) || clave == 0 || a.clave != clave || !s.mirando(a.servidor, a.hilo) { return }
+    if !en_equipo {
+        if !(a.paso is .Elegir | .Fallo | .SinConfirmar) { return }
+        s.ordenes.push(.AbrirEnlace { url: a.url.clone() })
+        s.modal = .Ninguno
+        return
+    }
+    if !(a.paso is .Elegir) || !s.impedimento_sitio().is_empty() { return }
+    let carga = "{\"threadId\":${js(a.hilo)},\"url\":${js(a.url)},\"runtime\":\"server\",\"reveal\":true}"
+    let servidor = a.servidor.clone()
+    s.sitio.paso = .Pidiendo
+    s.encargar(servidor, .Preguntar { de: .Sitio { clave }, metodo: "preview.open", carga })
+}
+
+/// preview.open suele devolver Loading antes de que el navegador empiece a navegar.
+/// Ni el error crudo ni una dirección de la respuesta llegan al navegador del sistema.
+pub fn App.respuesta_sitio(mut s: App, de: str, clave: u64, valor: str, error: str) {
+    let a = s.sitio
+    if a.clave != clave || !(a.paso is .Pidiendo) || de != a.servidor || !s.mirando(de, a.hilo) { return }
+    let c = std.json.Cursor.new(valor)
+    let paso: PasoSitio = .SinConfirmar
+    if error.is_empty() && txt(c, "threadId") == a.hilo && txt(c, "runtime") == "server" && !txt(c, "tabId").trim().is_empty()
+        && hay(c, "navStatus") is .Some(n) && !txt(n, "url").is_empty() {
+        paso = match txt(n, "_tag") {
+            "Loading" => .Cargando,
+            "Success" if txt(n, "url") == a.url => .Cargada,
+            "LoadFailed" => .Fallo,
+            _ => .SinConfirmar,
+        }
+    }
+    s.sitio.paso = paso
+}
+
+pub fn modal_sitio(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    let a = s.sitio
+    let nombre = corto(s.nombre_de_equipo(a.servidor), 36)
+    v.text_box("url", corto(a.url, 120), .Fill, .Hug, e.renglon)
+    match a.paso {
+        .Elegir => {
+            let no = s.impedimento_sitio()
+            if no.is_empty() {
+                v.text_box("donde", "Use the browser on $nombre. The tab is shared with this thread in T3 Code.", .Fill, .Hug, e.apagado)
+                v.button_styled("equipo", "Open in T3 on ${corto(nombre, if e.movil { 11 } else { 22 })}", e.principal, .AbrirSitio { clave: a.clave, en_equipo: true })
+            } else { v.text_box("limite", "$nombre · $no", .Fill, .Hug, e.aviso) }
+        },
+        .Pidiendo => v.text_box("espera", "Requesting a T3 tab on $nombre…", .Fill, .Hug, e.apagado),
+        .Cargando => v.text_box("cargando", "T3 created a tab on $nombre. Check this thread in T3 Code to see if the page loads.", .Fill, .Hug, e.apagado),
+        .Cargada => v.text_box("lista", "The tab loaded on $nombre. View it in this thread in T3 Code.", .Fill, .Hug, e.bien),
+        .Fallo => v.text_box("fallo", "T3 could not load the page on $nombre.", .Fill, .Hug, e.mal),
+        .SinConfirmar => v.text_box("duda", "Could not confirm the tab on $nombre. Check this thread in T3 Code before trying again.", .Fill, .Hug, e.aviso),
+    }
+    if a.paso is .Elegir | .Fallo | .SinConfirmar {
+        v.text_box("aviso", "This device uses its own local server.", .Fill, .Hug, e.apagado)
+        v.button_styled("local", "Open on this device", e.boton, .AbrirSitio { clave: a.clave, en_equipo: false })
+    }
+    v.button_styled("cerrar", if a.paso is .Elegir { "Cancel" } else { "Close" }, e.plano, .Abrir { modal: .Ninguno })
+}

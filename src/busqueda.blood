@@ -1,0 +1,105 @@
+/// Buscar por título, proyecto o computadora, en la copia local y en los mensajes de T3.
+namespace t4
+
+pub struct BusquedaDeHilos {
+    remota: BusquedaRemota = BusquedaRemota {}
+    /// Lo conversado en cada hilo guardado, ya sin tildes. Se lee al empezar a buscar y se suelta al terminar.
+    textos: Vec<(str, str)> = []
+    leida: bool = false
+    /// Cada palabra buscada, con los hilos que la dicen adentro.
+    halladas: Vec<(str, Vec<str>)> = []
+}
+
+/// De qué letra a qué letra, y por cuál se cuentan.
+priv const SIN_TILDE: [(u32, u32, u32); 7] = [(0xe0, 0xe5, 'a'), (0xe7, 0xe7, 'c'), (0xe8, 0xeb, 'e'), (0xec, 0xef, 'i'), (0xf1, 0xf1, 'n'), (0xf2, 0xf6, 'o'), (0xf9, 0xfc, 'u')]
+
+/// Lo que se compara al buscar: minúsculas y sin tildes, para que `sesion` encuentre `Sesión`.
+pub fn sin_tildes(texto: str) -> str {
+    let out = ""
+    for c in texto.chars() {
+        let c = c + 0
+        if c >= 'A' && c <= 'Z' { c += 32 } else if c >= 0xc0 && c <= 0xde && c != 0xd7 { c += 32 }
+        if c >= 0xe0 && c <= 0xff {
+            for x in SIN_TILDE { if c >= x.0 && c <= x.1 { c = x.2; break } }
+        }
+        std.text.push_scalar(mut out, c)
+    }
+    out
+}
+
+/// Cada palabra tiene que estar, en cualquier orden.
+pub fn palabras_de(texto: str) -> Vec<str> { [p.clone() for p in sin_tildes(texto).split(" ") if p.len() > 0] }
+
+/// Lo que se conversó: lo que se pidió y lo que se contestó, sin los pasos.
+priv fn conversado(items: [Item]) -> str {
+    let out = ""
+    for it in items {
+        if it.tipo is .Usuario || it.tipo is .Asistente || it.tipo is .Plan {
+            out.push(sin_tildes(it.texto))
+            out.push("\n")
+        }
+    }
+    out
+}
+
+pub fn App.nombre_para_buscar(s: App, h: Hilo) -> str {
+    let equipo = if s.equipo(h.servidor) is .Some(i) { s.equipos[i].servidor.nombre.clone() } else { "" }
+    let proyecto = if s.proyecto_de(h) is .Some(p) { p.titulo.clone() } else { "" }
+    sin_tildes("${h.titulo}\n$proyecto\n$equipo")
+}
+
+/// El hilo cumple con lo buscado.
+pub fn App.pasa_la_busqueda(s: App, h: Hilo, palabras: [str]) -> bool {
+    if s.busqueda.remota.fragmento(h) is .Some(_) { return true }
+    let dice = s.nombre_para_buscar(h)
+    for p in palabras {
+        if dice.contains(p) { continue }
+        let adentro = false
+        for x in s.busqueda.halladas { if x.0 == p && x.1.contains(h.clave()) { adentro = true } }
+        if !adentro { return false }
+    }
+    true
+}
+
+/// Después de escribir en el campo: busca cada palabra en lo que se conversó.
+pub fn App.buscar_adentro(mut s: App) needs { std.sys.Fs, std.sys.Clock } {
+    let palabras = palabras_de(s.filtro)
+    if palabras.is_empty() {
+        s.busqueda = BusquedaDeHilos {}
+        return
+    }
+    if !s.busqueda.leida {
+        s.busqueda.leida = true
+        try {
+            let db = s.tomar_base()?
+            errdefer Almacen.cerrar(move db)
+            for x in db.vistas()? { s.busqueda.textos.push((x.0.clone(), conversado(x.1))) }
+            s.dejar_base(move db)
+        } catch { e => s.aviso = texto_de_error_db(e) }
+        // Lo que está a mano es más nuevo que lo guardado.
+        for x in s.vivas { s.busqueda.poner(clave_de(x.servidor, x.hilo), conversado(x.guardada.items)) }
+    }
+    if s.hilo.len() > 0 && s.cargado {
+        let texto = conversado(s.items)
+        s.busqueda.poner(clave_de(s.servidor, s.hilo), texto)
+    }
+    s.busqueda.halladas = [(p.clone(), [x.0.clone() for x in s.busqueda.textos if x.1.contains(p)]) for p in palabras]
+}
+
+priv fn BusquedaDeHilos.poner(mut b: BusquedaDeHilos, clave: str, move texto: str) {
+    b.textos.retain { x => x.0 != clave }
+    b.textos.push((clave.clone(), move texto))
+}
+
+/// El filtro puede seguir escrito cuando se pierde la conexión o se vuelve a la lista.
+/// Actualiza solo lo leído en este hilo desde que se empezó a buscar.
+pub fn App.recordar_para_buscar(mut s: App) {
+    if !s.busqueda.leida || s.hilo.is_empty() || !s.cargado { return }
+    let clave = clave_de(s.servidor, s.hilo)
+    let texto = conversado(s.items)
+    for x in mut s.busqueda.halladas {
+        x.1.retain { id => id != clave }
+        if texto.contains(x.0) { x.1.push(clave.clone()) }
+    }
+    s.busqueda.poner(clave, move texto)
+}

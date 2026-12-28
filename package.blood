@@ -1,0 +1,38 @@
+Package {
+    name: "t4"
+    version: "0.4.7"
+    toolchain: "0.0.25"
+    src: "src"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+        Dep { name: "ui.tokens", source: .Blood }
+        Dep { name: "motion", source: .Blood }
+        Dep { name: "ui.desktop", source: .Blood, allow_ffi: true }
+        Dep { name: "ui.terminal", source: .Blood, allow_ffi: true, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "image", source: .Blood }
+        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Env, .Fs, .Random, .Stdio] }
+        Dep { name: "md", source: .Blood }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "svg", source: .Blood }
+    ]
+    grants: [
+        Grant { via: ["ui.terminal", "pty"], allow_ffi: true }
+        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+        Grant { via: ["http", "tls"], caps: [.Fs] }
+        Grant { via: ["http", "schedule"], caps: [.Clock] }
+    ]
+    ffi: Ffi {
+        symbols: ["t4_mac_*"]
+        macos: Link {
+            c_sources: ["mac/ventana.m", "mac/html.m", "mac/voz.m", "mac/freefall.m", "mac/avisos.m"]
+            c_flags: ["-std=c23", "-fobjc-arc", "-Wall", "-Wextra"]
+            frameworks: ["AppKit", "WebKit", "AVFoundation", "CoreMedia", "CoreGraphics", "ScreenCaptureKit", "ImageIO", "ApplicationServices", "Carbon", "UserNotifications"]
+        }
+        linux: Link {
+            c_sources: ["linux/ventana.c", "linux/html.c", "linux/voz.c", "linux/freefall.c", "linux/avisos.c"]
+            c_flags: ["-std=c23", "-Wall", "-Wextra"]
+        }
+    }
+}

@@ -1,0 +1,299 @@
+/// Dos canales por servidor, uno para clones y otro para las consultas y acciones de Kai. Los trabajos pertenecen a quien los pidió,
+/// aunque cambie el hilo visible. Solo se descarta una lectura de una ficha que ya no se ve.
+namespace t4
+
+pub enum OperacionKai {
+    Clonar { remoto: str, destino: str }
+    Abrir { rama: str, ruta: str }
+    Cerrar { rama: str }
+    Ramas
+    Estado
+    WipPush
+    Pull
+    PullDe { objetivo: str }
+    RespaldoGit { hilo: str }
+    RelevoGit { anterior: str, hilo: str, sha: str, padre: str, sucio: bool }
+    WipPull { objetivo: str }
+    Ficha { entorno: Vec<(str, str)> }
+}
+
+pub fn OperacionKai.argumentos(a: OperacionKai) -> Vec<str> {
+    match a {
+        .Clonar { remoto, destino } => ["clone", remoto.clone(), destino.clone()],
+        .Abrir { rama, ruta } => ["branch", rama.clone(), "--in", ruta.clone()],
+        .Cerrar { rama } => ["branch", rama.clone(), "--close"],
+        .Ramas => ["branch", "--json"],
+        .Estado => ["status", "--json"],
+        .WipPush => ["push", "--wip", "--json"],
+        .Pull => ["pull", "--json"],
+        .PullDe { objetivo } => ["pull", objetivo.clone(), "--json"],
+        .RespaldoGit { hilo } => ["-c", RESPALDO_GIT, "t4", hilo.clone()],
+        .RelevoGit { anterior, hilo, sha, padre, sucio } => ["-c", RELEVO_GIT, "t4", anterior.clone(), hilo.clone(), sha.clone(), padre.clone(), if sucio { "1" } else { "0" }],
+        .WipPull { objetivo } => ["pull", "--wip", objetivo.clone(), "--json"],
+        .Ficha { .. } => [],
+    }
+}
+
+pub struct ResultadoKai { pub valor: str = "", pub error: str = "", pub casa: str = "" }
+
+@derive(Copy, Eq) pub enum FalloKai { Ninguno, Locked, Busy, Timeout, Otro }
+
+/// Permite decidir si reintentar sin perder el diagnóstico original.
+pub fn ResultadoKai.fallo(r: ResultadoKai) -> FalloKai {
+    if r.error.is_empty() { return .Ninguno }
+    let e = r.error.lower()
+    if e.contains("locked") { return .Locked }
+    if e.contains("busy") { return .Busy }
+    if e.contains("timeout") || e.contains("timed out") || e.contains("took too long") || e.contains("did not answer in time") { return .Timeout }
+    .Otro
+}
+
+priv enum UsoKai { Identidad, Ficha { turno: u64 }, Sesion { copia: SesionKai, fin: FinKai }, Continuidad { clave: u64 } }
+
+priv struct TrabajoKai {
+    servidor: str, ruta: str, accion: OperacionKai, uso: UsoKai, marca: str
+    activo: bool = false, local: bool = false, empezo: u64 = 0, escrito: bool = false, salida: str = ""
+}
+
+/// El llamador conserva la clave y recoge una única respuesta con retirar_kai.
+pub fn App.encolar_kai(mut s: App, servidor: str, ruta: str, move accion: OperacionKai) -> u64 needs { std.sys.Random, std.sys.Clock } {
+    let clave = s.clave_nueva()
+    let valida = match accion {
+        .Clonar { remoto, destino } => remoto_kai_valido(remoto) && ruta_clon(destino),
+        .RespaldoGit { hilo } => id_para_git(hilo),
+        .RelevoGit { anterior, hilo, .. } => id_para_git(anterior) && id_para_git(hilo),
+        .PullDe { objetivo } | .WipPull { objetivo } => !objetivo.is_empty() && !objetivo.starts_with("-"),
+        .Abrir { rama, .. } | .Cerrar { rama } => !rama.is_empty() && !rama.starts_with("-"),
+        .Ficha { .. } => false,
+        _ => true,
+    }
+    if !valida {
+        s.resultados_kai.push((clave, ResultadoKai { error: "Invalid operation or target" }))
+        return clave
+    }
+    s.poner_kai(servidor, ruta, move accion, .Continuidad { clave })
+    clave
+}
+
+pub fn App.retirar_kai(mut s: App, clave: u64) -> Option<ResultadoKai> {
+    for i in 0..s.resultados_kai.len() {
+        if s.resultados_kai[i].0 == clave {
+            let x = s.resultados_kai.remove(i) ?? return .None
+            return .Some(x.1)
+        }
+    }
+    .None
+}
+
+/// El mismo control en el taller y en la terminal. No se aceptan enlaces a otra
+/// carpeta ni se reutiliza un directorio con archivos, incluidos los ocultos.
+priv const VALIDAR_COW: str = r#"
+decir() { echo "$1" >&2; exit 1; }
+raiz=$(pwd -P) || exit 1
+case "$1" in /*) ;; *) decir 'Invalid workspace path' ;; esac
+case "$1/" in "$raiz/"*|*/../*|*/./*|*//*) decir 'Choose a workspace outside the project' ;; esac
+d=$1
+while [ "$d" != / ]; do
+  [ ! -L "$d" ] || decir "Workspace path contains a symlink: $d"
+  d=$(dirname "$d") || exit 1
+done
+if [ -e "$1" ]; then
+  [ -d "$1" ] && [ -r "$1" ] && [ -x "$1" ] || decir "Cannot open $1"
+  for f in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+    if [ -e "$f" ] || [ -L "$f" ]; then decir "Workspace is not empty: $1"; fi
+  done
+fi
+mkdir -p "$(dirname "$1")" || exit 1
+"#
+
+/// Expande solamente ~/ y siempre en el destino. Los argumentos llegan por separado.
+priv const DESTINO_KAI: str = r#"
+case "$T4_ARG_2" in "~/"*) T4_ARG_2="$HOME/${T4_ARG_2#??}" ;; esac
+mkdir -p "$(dirname "$T4_ARG_2")" || exit 1
+"#
+
+priv fn ejecutar_kai(ruta: str, casa: str, accion: OperacionKai) -> ResultadoKai needs { std.sys.Fs, std.sys.Process } {
+    try {
+        if accion is .RespaldoGit { .. } | .RelevoGit { .. } {
+            let args = accion.argumentos()
+            args.push(casa.clone())
+            return ResultadoKai { valor: correr("/bin/sh", args, ruta)?, casa: casa.clone() }
+        }
+        let r = Repo.en(ruta, casa)
+        if accion is .Clonar { remoto, destino } {
+            let d = if destino.starts_with("~/") { "$casa${destino[1..destino.len()]}" } else { destino.clone() }
+            let _ = correr("/bin/sh", ["-c", "T4_ARG_2=$$1$DESTINO_KAI", "t4", d.clone()], ruta)?
+            return ResultadoKai { valor: r.correr_kai(["clone", remoto.clone(), d])?, casa: casa.clone() }
+        }
+        if accion is .Abrir { ruta: destino, .. } { let _ = correr("/bin/sh", ["-c", VALIDAR_COW, "t4", destino.clone()], ruta)? }
+        ResultadoKai { valor: r.correr_kai(accion.argumentos())?, casa: casa.clone() }
+    } catch { e => ResultadoKai { error: e.texto() } }
+}
+
+priv fn TrabajoKai.cual(t: TrabajoKai) -> str { "\"threadId\":${js(t.marca)},\"terminalId\":\"term-1\"" }
+
+priv fn TrabajoKai.carga(t: TrabajoKai) -> str {
+    let entorno: Vec<(str, str)> = [("T4_MARCA", t.marca.clone()), ("T4_EN", t.ruta.clone())]
+    if t.accion is .Ficha { entorno: extra } {
+        entorno.push(("T4_KAI", if extra.contains(("T4_GIT", "1")) { GUION_REVERTIR_GIT } else { GUION_KAI }))
+        for x in extra { entorno.push(x.clone()) }
+    } else {
+        let args = t.accion.argumentos()
+        let orden = ""
+        for i in 0..args.len() {
+            entorno.push(("T4_ARG_$i", args[i].clone()))
+            orden.push(" \"$$T4_ARG_$i\"")
+        }
+        let valida = if t.accion is .Clonar { .. } { DESTINO_KAI } else if t.accion is .Abrir { .. } { "set -- \"$$T4_ARG_3\"\n$VALIDAR_COW" } else { "" }
+        let inicio = INICIO_KAI
+        if t.accion is .RespaldoGit { .. } | .RelevoGit { .. } {
+            inicio = "${INICIO_TERMINAL}\nk=/bin/sh"
+            orden.push(" \"$$HOME\"")
+        }
+        entorno.push(("T4_KAI", "${inicio}\ndi casa \"$$HOME\"\naccion() {\n$valida\n\"$$k\"$orden\n}\nr=$$(accion </dev/null 2>&1) && di hecho \"$$r\" || di no \"$$r\"\nlisto"))
+    }
+    let env = std.text.join(["${js(x.0)}:${js(x.1)}" for x in entorno], ",")
+    "{${t.cual()},\"cwd\":\"/\",\"cols\":200,\"rows\":24,\"env\":{$env}}"
+}
+
+pub fn App.consultando_kai(s: App, p: ProyectoLocal) -> bool {
+    for t in s.trabajos_kai { if t.servidor == p.servidor && t.ruta == p.ruta && t.uso is .Identidad { return true } }
+    false
+}
+
+pub fn App.poner_kai(mut s: App, servidor: str, ruta: str, move accion: OperacionKai, move uso: UsoKai) needs { std.sys.Random, std.sys.Clock } {
+    let sigue = uso is .Sesion { .. } && !(accion is .Ramas)
+    // También en la PC vinculada local: una terminal propia permite cancelar sin ocupar el taller.
+    let local = s.es_de_aca(servidor) && !(accion is .Clonar { .. })
+    s.trabajos_kai.push(TrabajoKai { servidor: servidor.clone(), ruta: ruta.clone(), accion, uso, marca: "t4-kai-${uuid()}", local })
+    // La acción verificada sigue a su lectura, sin intercalar otra operación.
+    if sigue {
+        let i = s.trabajos_kai.len() - 1
+        while i > 0 { s.trabajos_kai.swap(i, i - 1); i -= 1 }
+    }
+    s.siguiente_kai(servidor)
+}
+
+priv fn App.siguiente_kai(mut s: App, servidor: str) needs { std.sys.Clock } {
+    for clon in [false, true] { s.iniciar_canal_kai(servidor, clon) }
+}
+
+priv fn App.iniciar_canal_kai(mut s: App, servidor: str, clon: bool) needs { std.sys.Clock } {
+    for t in s.trabajos_kai { if t.servidor == servidor && t.activo && (t.accion is .Clonar { .. }) == clon { return } }
+    for i in 0..s.trabajos_kai.len() {
+        let t = s.trabajos_kai[i]
+        if t.servidor != servidor || (t.accion is .Clonar { .. }) != clon { continue }
+        if t.local {
+            s.ordenes.push(.Kai { servidor: servidor.clone(), marca: t.marca.clone(), ruta: t.ruta.clone(), casa: s.casa.clone(), accion: t.accion.clone() })
+        } else { s.encargar(servidor, .TerminalDeKai { carga: t.carga(), clon }) }
+        s.trabajos_kai[i].activo = true
+        s.trabajos_kai[i].empezo = std.sys.Clock.now()
+        return
+    }
+}
+
+priv fn App.sacar_kai(mut s: App, i: u64) -> Option<TrabajoKai> {
+    let t = s.trabajos_kai.remove(i) ?? return .None
+    if t.activo && !t.local {
+        s.encargar(t.servidor, .TerminalDeKai { carga: "", clon: t.accion is .Clonar { .. } })
+        s.encargar(t.servidor, .Suelto { metodo: "terminal.close", carga: "{${t.cual()},\"deleteHistory\":true}" })
+    }
+    .Some(t)
+}
+
+pub fn App.cancelar_trabajo(mut s: App, clave: u64) needs { std.sys.Clock } {
+    let _ = s.retirar_kai(clave)
+    for i in 0..s.trabajos_kai.len() {
+        if s.trabajos_kai[i].uso is .Continuidad { clave: k } && k == clave {
+            let t = s.sacar_kai(i) ?? return
+            return s.siguiente_kai(t.servidor)
+        }
+    }
+}
+
+pub fn App.soltar_lectura_kai(mut s: App) needs { std.sys.Clock } {
+    for i in 0..s.trabajos_kai.len() {
+        if s.trabajos_kai[i].uso is .Ficha { turno } && turno == s.repo.turno {
+            let t = s.sacar_kai(i) ?? return
+            return s.siguiente_kai(t.servidor)
+        }
+    }
+}
+
+pub fn App.respuesta_kai(mut s: App, servidor: str, marca: str, move r: ResultadoKai) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    for i in 0..s.trabajos_kai.len() {
+        if s.trabajos_kai[i].servidor != servidor || !s.trabajos_kai[i].activo || s.trabajos_kai[i].marca != marca { continue }
+        let t = s.sacar_kai(i) ?? return
+        if !r.error.is_empty() { s.error_kai(t, r.error) }
+        else {
+            if t.accion is .Estado | .Ramas { let c = std.json.Cursor.new(r.valor); s.identidad_kai(servidor, t.ruta, (repositorio_kai(c), remoto_kai(c))) }
+            match t.uso {
+                .Identidad => if s.proyecto_actual() is .Some(p) && p.ruta == t.ruta && p.servidor == servidor {
+                    if (try leer_estado_kai(r.valor)) is .Ok(estado) { s.ficha = .Some(estado.ficha()) }
+                },
+                .Ficha { turno } => if turno == s.repo.turno { s.termino_kai(partes_de_kai(t.salida, marca)) },
+                .Sesion { copia, fin } => s.avanzar_kai(copia, fin, t.accion, r),
+                .Continuidad { clave } => s.resultados_kai.push((clave, move r)),
+            }
+        }
+        return s.siguiente_kai(servidor)
+    }
+}
+
+priv fn App.error_kai(mut s: App, t: TrabajoKai, error: str) {
+    match t.uso {
+        .Identidad => (),
+        .Ficha { turno } => if turno == s.repo.turno { s.fallo_repo(error) },
+        .Sesion { copia, .. } => s.fallo_sesion_kai(copia, error),
+        .Continuidad { clave } => s.resultados_kai.push((clave, ResultadoKai { error: error.clone() })),
+    }
+}
+
+pub fn App.oir_kai(mut s: App, servidor: str, marca: str, move respuesta: Contestacion) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    let (evento, error) = (respuesta.valor, respuesta.error)
+    let c = std.json.Cursor.new(evento)
+    let id = txt(c, "threadId")
+    let clase = txt(c, "type")
+    for i in 0..s.trabajos_kai.len() {
+        let t = s.trabajos_kai[i]
+        if !t.activo || t.local || t.servidor != servidor { continue }
+        if (!marca.is_empty() && marca != t.marca) || (!id.is_empty() && id != t.marca) { continue }
+        let actual = t.marca.clone()
+        if clase == "snapshot" && !t.escrito {
+            s.encargar(servidor, .Suelto { metodo: "terminal.write", carga: "{${t.cual()},\"data\":${js("$RENGLON_KAI\r")}}" })
+            s.trabajos_kai[i].escrito = true
+        }
+        if clase == "output" { s.trabajos_kai[i].salida.push(txt(c, "data")) }
+        let salida = s.trabajos_kai[i].salida
+        if salida.contains("$actual fin .") {
+            let r = ResultadoKai {}
+            if !(s.trabajos_kai[i].uso is .Ficha { .. }) {
+                r.error = "Kai did not return a result"
+                for x in partes_de_kai(salida, actual) {
+                    if x.0 == "casa" { r.casa = x.1.clone() }
+                    if x.0 == "hecho" { r.valor = x.1.clone(); r.error = "" }
+                    if x.0 == "no" { r.error = if x.1.trim().is_empty() { "Kai failed" } else { x.1.trim() }; break }
+                }
+            }
+            return s.respuesta_kai(servidor, actual, move r)
+        }
+        if evento.is_empty() || clase is "error" | "exited" | "closed" {
+            let motivo = if !error.is_empty() { error.clone() } else if clase == "error" { txt(c, "message") } else { ultimo_renglon(salida) }
+            s.respuesta_kai(servidor, actual, ResultadoKai { error: if motivo.is_empty() { "The terminal was closed" } else { motivo } })
+        }
+        return
+    }
+}
+
+pub fn App.vigilar_repo(mut s: App) -> bool needs { std.sys.Clock } {
+    for i in 0..s.trabajos_kai.len() {
+        let t = s.trabajos_kai[i]
+        if t.activo && !t.local && !(t.accion is .Clonar { .. }) && std.sys.Clock.now() >= t.empezo + 90 * SEGUNDO {
+            let vencido = s.sacar_kai(i) ?? return false
+            s.error_kai(vencido, "Kai did not answer in time")
+            s.siguiente_kai(vencido.servidor)
+            return true
+        }
+    }
+    false
+}

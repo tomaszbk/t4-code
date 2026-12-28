@@ -1,0 +1,671 @@
+/// Lo que une T4 con Android. `BloodView` llama a las funciones `blood_android_*` desde su propio hilo,
+/// que es el de la pantalla; la red vive en otro, y se hablan por dos cajas compartidas.
+namespace t4
+
+/// Lo que se le pide a Java (`Nativo.pedir`).
+priv const PEDIR_AVISAR: i32 = 0
+priv const PEDIR_ABRIR: i32 = 1
+priv const PEDIR_ARCHIVOS: i32 = 2
+priv const PEDIR_BARRAS: i32 = 3
+priv const PEDIR_INSTALAR: i32 = 4
+priv const PEDIR_PEGAR: i32 = 5
+priv const PEDIR_COPIAR: i32 = 6
+priv const PEDIR_ESCANEAR: i32 = 7
+priv const PEDIR_ANDANDO: i32 = 8
+priv const PEDIR_REINTENTO: i32 = 9
+priv const PEDIR_DESTINO_EDITOR: i32 = 10
+priv const PEDIR_VIBRAR: i32 = 11
+priv const PEDIR_HTML_DOCUMENTO: i32 = 20
+priv const PEDIR_HTML_PLANO: i32 = 21
+
+/// Lo que cuenta Java (`BloodView.postEvent`).
+priv const EV_NOVEDADES: i32 = 1
+priv const EV_ELEGIDOS: i32 = 2
+priv const EV_TEMA: i32 = 3
+priv const EV_DORMIR: i32 = 4
+priv const EV_DESPERTAR: i32 = 5
+priv const EV_LATIDO: i32 = 6
+priv const EV_PEGADO: i32 = 7
+priv const EV_ESCANEADO: i32 = 8
+priv const EV_REINTENTO: i32 = 9
+priv const EV_COPIANDO: i32 = 10
+priv const EV_SECRETO_ADJUNTO: i32 = 11
+priv const EV_HTML_FALLO: i32 = 20
+priv const EV_TECLA_FISICA: i32 = 70
+priv const DICTADO: i32 = 50
+
+/// Los gestos que agrega `parches/ui-android-gestos.patch`; `ui.android` todavía no los nombra.
+priv const EV_LONG_PRESS: u32 = 271
+priv const EV_SWIPE: u32 = 272
+
+priv const CAJA_ORDENES: u32 = 0
+priv const CAJA_NOVEDADES: u32 = 1
+
+pub extern service Java {
+    fn registrar(vm: u64) -> i32 = "blood_android_register_view"
+    fn preparar(env: u64, clase: u64) = "t4_preparar"
+    fn pedir(que: i32, datos: [u8]) = "t4_pedir"
+    fn caja_poner(cual: u32, caja: u64) = "t4_caja_poner"
+    fn caja(cual: u32) -> u64 = "t4_caja"
+}
+
+// --- La red ---
+
+@export("JNI_OnLoad")
+pub fn al_cargar(vm: u64, reservado: u64) -> i32 {
+    let _ = reservado
+    provide { Java } { Java.registrar(vm) }
+}
+
+@export("Java_local_t4_blood_Nativo_preparar")
+pub fn al_preparar(env: u64, clase: u64) { provide { Java } { Java.preparar(env, clase) } }
+
+/// El hilo de la red, que creó Java: corre mientras viva la app.
+@export("Java_local_t4_blood_Nativo_correr")
+pub fn al_correr(env: u64, clase: u64) {
+    let _ = (env, clase)
+    provide { Java, std.sys.Host, std.tasks.PoolTasks } {
+        let ordenes = std.sync.Channel.unbounded<Orden>()
+        let avisos = std.sync.Channel.unbounded<Novedad>()
+        Java.caja_poner(CAJA_NOVEDADES, std.hot.box_new_shared<Vec<Novedad>>([]))
+        match std.hot.try_box_new_shared<std.sync.Sink<Orden>>(ordenes.sink()) {
+            .Ok(caja) => Java.caja_poner(CAJA_ORDENES, caja),
+            .Err(s) => std.sync.Sink.release(move s),
+        }
+        let carpeta = std.path.join(std.sys.Env.var("T4_DATA") ?? "/", "credenciales")
+        scope {
+            let tarea = fork {
+                provide { LlaveroArchivo(carpeta), http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+                    red(ordenes, avisos)
+                }
+            }
+            // Lo que la pantalla quiso mandar antes de que hubiera por dónde.
+            Java.pedir(PEDIR_AVISAR, [])
+            while true {
+                let primera = try { avisos.recv()? } catch { std.sync.ChannelClosed => break }
+                let juntas: Vec<Novedad> = [move primera]
+                while avisos.try_recv() is .Ok(a) { juntas.push(move a) }
+                dejar_novedades(move juntas)
+                Java.pedir(PEDIR_AVISAR, [])
+            }
+            std.tasks.Task.join_ok(move tarea)
+        }
+        std.sync.Channel.release(move ordenes)
+        std.sync.Channel.release(move avisos)
+    }
+}
+
+/// La otra punta tiene la caja solo mientras copia: alcanza con insistir.
+priv fn dejar_novedades(move juntas: Vec<Novedad>) needs { Java, std.sys.Clock } {
+    let falta: Option<Vec<Novedad>> = .Some(move juntas)
+    while true {
+        let puesto = std.hot.try_with_box_mut<Vec<Novedad>, bool>(Java.caja(CAJA_NOVEDADES)) { mut caja =>
+            if std.mem.take(mut falta) is .Some(v) { for a in move v { caja.push(move a) } }
+            true
+        }
+        if puesto is .Some(_) { return }
+        std.sys.Clock.sleep(std.time.Duration { ns: 50_000 })
+    }
+}
+
+priv fn tomar_novedades() -> Vec<Novedad> needs { Java, std.sys.Clock } {
+    if Java.caja(CAJA_NOVEDADES) == 0 { return [] }
+    while true {
+        let todas = std.hot.try_with_box_mut<Vec<Novedad>, Vec<Novedad>>(Java.caja(CAJA_NOVEDADES)) { mut caja => std.mem.take(mut caja) }
+        if move todas is .Some(v) { return move v }
+        std.sys.Clock.sleep(std.time.Duration { ns: 50_000 })
+    }
+    []
+}
+
+// --- La pantalla ---
+
+/// Cada cuánto se guarda lo que cambió.
+priv const GUARDAR: u64 = 15 * SEGUNDO
+
+/// El lado más largo que se guarda de una imagen: el host admite pocos MiB entre todas.
+priv const LADO_IMAGEN: u64 = 1024
+
+/// El del ícono de un proyecto.
+priv const LADO_FAVICON: u64 = 48
+
+/// `ui` no deja usar servicios mientras reparte un toque: se anota acá y se hace después.
+pub struct Mesa { app: App, toques: Vec<Msg> }
+
+impl ui.App<Msg> for Mesa {
+    fn draw(s: Mesa, mut v: ui.View<Msg>) { draw(s.app, mut v) }
+    fn on(mut s: Mesa, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+        let _ = cmds
+        s.toques.push(msg.clone())
+    }
+}
+
+pub struct Telefono {
+    mesa: Mesa
+    superficie: ui.android.Surface<Msg>
+    editor: ui.android.Editor = ui.android.Editor {}
+    /// El campo donde se está escribiendo.
+    campo: Option<Campo> = .None
+    id_campo: ui.Id = ui.Id.none()
+    destino_editor: str = ""
+    sesion_terminal: u64 = 0
+    latido_terminal: u64 = 0
+    fondo: Fondo = Fondo {}
+    guardado: u64 = 0
+    /// El control donde se apoyó el dedo. Al desplazar, `ui` lo olvida.
+    apretado: ui.Id = ui.Id.none()
+    /// El gesto ya hizo algo: lo que falta del toque no desplaza la lista.
+    capturado: bool = false
+    /// Los colores de las barras del sistema que ya se pidieron.
+    barras: Option<bool> = .None
+    /// Los hilos que trabajan, como se los contó la última vez.
+    andando: Option<(u64, u64)> = .None
+}
+
+@export("blood_android_open")
+pub fn al_abrir(guardado: [u8]) -> u64 {
+    let _ = guardado.len()
+    provide { Java, std.sys.Host } {
+        let carpeta = std.sys.Env.var("T4_DATA") ?? "/"
+        let app = App.nueva("~", std.path.join(carpeta, "t4.db"))
+        app.retiene_base = true
+        app.movil.activo = true
+        app.nombre_del_sistema = std.sys.Env.var_non_empty("T4_MODELO") ?? "Android"
+        app.html.disponible = true
+        app.sistema_oscuro = std.sys.Env.var("T4_OSCURO") != .Some("0")
+        app.movil.zona = std.sys.Env.var("T4_ZONA") ?? ""
+        app.movil.huso = huso_escrito(std.sys.Env.var("T4_HUSO") ?? "")
+        app.angosta = true
+        app.ficha_cabe = false
+        app.aplicar_tema()
+        app.cargar_celular()
+        // Cada selección deja una copia privada. Conservar las de borradores y respuestas.
+        if std.sys.Env.var("TMPDIR") is .Some(cache) && !cache.is_empty() {
+            let _ = try app.limpiar_pegadas(std.path.join(cache, "adjuntos"))
+        }
+        if app.movil.base_ocupada { Java.pedir(PEDIR_REINTENTO, []) }
+        app.renovacion.lugar = lugar_de_versiones(carpeta, "")
+        app.mirar_versiones(std.sys.Clock.now())
+        let tema: ui.tokens.Theme = if app.oscuro { .Dark } else { .Light }
+        let t = Telefono { mesa: Mesa { app, toques: [] }, superficie: ui.android.Surface.new<Msg>(4096, tema), guardado: std.sys.Clock.now() }
+        // Sin árbol para lectores de pantalla: ni se le manda al sistema ni se arma en cada cuadro.
+        t.superficie.inner.platform_semantics = false
+        let _ = t.superficie.inner.window.a11y.swap_defer_sync(true)
+        t.despachar()
+        std.hot.box_new<Telefono>(move t)
+    }
+}
+
+@export("blood_android_close")
+pub fn al_cerrar(caja: u64) -> bool {
+    let .Some(t) = std.hot.try_box_take<Telefono>(caja) else { return false }
+    t.mesa.app.cerrar_secreto_adjunto()
+    if t.id_campo == campo_valor_adjunto() { std.text.zeroize(mut t.editor.value) }
+    provide { std.sys.Host } {
+        t.mesa.app.guardar(true)
+        // La Actividad que reemplaza a esta espera a que termine de cerrar para abrir la misma base.
+        t.mesa.app.soltar_base()
+    }
+    std.hot.box_put<Telefono>(caja, move t)
+    std.hot.try_box_drop<Telefono>(caja)
+}
+
+@export("blood_android_event")
+pub fn al_pasar(caja: u64, clase: u32, mods: u32, a: i32, b: i32, ahora: u64, sin_animar: bool, datos: [u8]) -> u32 {
+    let .Some(t) = std.hot.try_box_take<Telefono>(caja) else { return 0 }
+    defer { std.hot.box_put<Telefono>(caja, move t) }
+    provide { Java, ui.WindowHost, std.sys.Host } {
+        let ev = ui.engine.HostEvent { kind: clase, mods, a, b, t_ns: ahora }
+        t.superficie.inner.window.prefer(if sin_animar { .Instant } else { .Full })
+        if clase == ui.engine.EV_TICK {
+            // Avanzar el reloj de la escena en cada cuadro para que los resortes (`v.spring`) animen y se detengan solos.
+            ui.android.route_with(mut t.superficie.inner.window, mut t.mesa, ev, { m, mut v => draw(m.app, mut v) }, { mut m, move msg, move c =>
+                m.toques.push(move msg)
+                c
+            })
+            for m in move std.mem.take(mut t.mesa.toques) { t.hacer(move m) }
+            t.cuadro(caja)
+        } else { t.atender(ev, datos) }
+        let r = t.pedidos()
+        if std.mem.take(mut t.capturado) { r | ui.android.REQ_CAPTURE } else { r }
+    }
+}
+
+/// Lo que se le contesta a la View después de cada cosa.
+priv fn Telefono.pedidos(t: Telefono) -> u32 {
+    let escribe = !t.id_campo.is_none()
+    let r = t.superficie.requests(if escribe { 1 } else { 0 }, false)
+    // BloodView decide el eje al superar el umbral táctil. Envía Move horizontal
+    // al control y Blur (Cancel) seguido de Scroll al chat si gana la vertical.
+    if t.mesa.app.tablas.dedo is .Some(_) { r = r | ui.android.REQ_DRAGGING }
+    // La demora de la búsqueda es más corta que el latido de Java.
+    if t.mesa.app.busqueda.remota.cuando > 0 { r = r | ui.android.REQ_WANTS_FRAME }
+    if t.mesa.app.atras() is .Some(_) || escribe { r | ui.android.REQ_BACK } else { r }
+}
+
+priv fn Telefono.ensuciar(mut t: Telefono) { t.superficie.inner.window.invalidate() }
+
+/// Hace lo anotado y todo lo que dependa de eso.
+pub fn Telefono.hacer(mut t: Telefono, move msg: Msg) needs { Java, ui.WindowHost, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    if msg is .Compositor { toque: .QuitarCita { .. } } && t.campo is .Some(.ComentarioCita { .. }) { t.soltar_campo() }
+    actualizar(mut t.mesa.app, move msg)
+    t.ensuciar()
+}
+
+priv fn Telefono.atender(mut t: Telefono, ev: ui.engine.HostEvent, datos: [u8])
+    needs { Java, ui.WindowHost, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    if ev.kind == ui.android.EV_EXTERNAL { t.de_java(ev.a, datos) } else if ev.kind == ui.android.EV_EDGES {
+        if ui.android.Edges.decode(datos) is .Some(bordes) {
+            let m = bordes.combined()
+            let nuevo = ui.Insets { left: m.left, top: m.top, right: m.right, bottom: m.bottom }
+            if nuevo != t.mesa.app.movil.margen {
+                t.mesa.app.movil.margen = nuevo
+                t.ensuciar()
+            }
+        }
+    } else if ev.kind == ui.android.EV_TEXT_SCALE {
+        t.mesa.app.movil.escala = std.num.min(std.num.max(ui.android.scaled_size(datos, 16.0) / 16.0, 0.8), 1.6)
+        t.ensuciar()
+    } else if ev.kind == ui.android.EV_EDIT || ev.kind == ui.android.EV_EDITOR_HEIGHT {
+        // receive reemplaza todo el texto. Borrar la copia anterior sólo si aceptó la edición.
+        let privado = ev.kind == ui.android.EV_EDIT && t.id_campo == campo_valor_adjunto()
+        let anterior = if privado { std.mem.take(mut t.editor.value) } else { "" }
+        if t.editor.receive(t.id_campo, ev, datos) {
+            if privado { std.text.zeroize(mut anterior) }
+            if ev.kind == ui.android.EV_EDITOR_HEIGHT { if t.campo is .Some(.Mensaje) { t.mesa.app.movil.alto_mensaje = t.editor.height + 12.0 } }
+            if t.campo is .Some(c) {
+                let cambio = if privado { t.mesa.app.secreto_adjunto.valor != t.editor.value } else { t.mesa.app.escrito(c) != t.editor.value }
+                if cambio { t.hacer(al_escribir(c, t.editor.value)) }
+            }
+            t.ensuciar()
+        } else if privado { t.editor.value = move anterior }
+    } else if ev.kind == ui.android.EV_SUBMIT {
+        if t.campo is .Some(c) && al_confirmar(c) is .Some(m) {
+            // Un «Listo» tardío no confirma el valor de otra apertura del formulario.
+            if !(m is .SecretoAdjunto { .. } | .Compositor { toque: .ConfirmarComentarioCita }) || (datos.len() >= 16 && std.bytes.load_u64_le(datos, 0) == t.id_campo.bits && std.bytes.load_u64_le(datos, 8) == t.editor.revision) {
+                t.hacer(move m)
+            }
+        }
+    } else if ev.kind == EV_LONG_PRESS || ev.kind == EV_SWIPE {
+        let accion = if ev.kind == EV_SWIPE { t.mesa.app.al_deslizar(t.apretado, datos) } else { t.mesa.app.al_mantener(t.superficie.inner.window.pressed()) }
+        if move accion is .Some(m) {
+            // Sin esto, al levantar el dedo también se abriría el hilo.
+            ui.android.cancel(mut t.superficie.inner.window)
+            t.capturado = true
+            if ev.kind == EV_LONG_PRESS { Java.pedir(PEDIR_VIBRAR, []) }
+            t.hacer(move m)
+        } else if ev.kind == EV_LONG_PRESS && t.mesa.app.pasaje.pulsado is .Some(_) {
+            // Selección nativa en vivo: vibra suave y captura el dedo para extender el rango sin levantar.
+            t.capturado = true
+            Java.pedir(PEDIR_VIBRAR, [])
+            t.hacer(.Pasaje { toque: .Mantener })
+        }
+    } else if ev.kind == ui.engine.EV_KEY && ev.a == ui.engine.HOST_KEY_TAB && t.mesa.app.acepta_teclado() {
+        // BloodView captura Tab antes de que llegue al editor, incluso con teclado físico.
+        t.mesa.app.tecla_terminal(ev.a, (ev.mods & 6) | ((ev.mods & 8) >> 3))
+        t.ensuciar()
+    } else if ev.kind == ui.engine.EV_KEY && ev.a == ui.engine.HOST_KEY_ESCAPE {
+        t.atras()
+    } else if ev.kind != ui.engine.EV_KEY_UP || ev.a != ui.engine.HOST_KEY_ESCAPE {
+        // route_with cancela el clic al deslizar. La rueda corresponde al emulador, no a una lista de ui.
+        if ev.kind == ui.engine.EV_SCROLL && t.mesa.app.acepta_teclado() {
+            t.mesa.app.evento_terminal(ev)
+            t.ensuciar()
+        }
+        ui.android.route_with(mut t.superficie.inner.window, mut t.mesa, ev, { m, mut v => draw(m.app, mut v) }, { mut m, move msg, move c =>
+            m.toques.push(move msg)
+            c
+        })
+        if ev.kind == ui.engine.EV_DOWN { t.apretado = t.superficie.inner.window.pressed() }
+        // El botón no debe sacar el foco al editor. Si baja el teclado entre
+        // apretar y soltar, tanto el botón como la lista se corren bajo el dedo.
+        if ev.kind == ui.engine.EV_DOWN && !t.id_campo.is_none() && t.toca_control() {
+            let id = t.id_campo
+            t.superficie.inner.window.input_with(mut t.mesa, .Focus { id }, { m, mut v => draw(m.app, mut v) }, { mut m, move msg, move c =>
+                m.toques.push(move msg)
+                c
+            })
+        }
+        for m in move std.mem.take(mut t.mesa.toques) { t.hacer(move m) }
+        // Al agarrar un tirador de selección, capturar el toque en EV_DOWN para arrastrar en cualquier dirección sin scrollear.
+        if ev.kind == ui.engine.EV_DOWN && t.mesa.app.pasaje.arrastra { t.capturado = true }
+        // Las listas de Blood quedan detrás del editor nativo. Recién una vez
+        // abierto el menú se puede retirar el editor sin perder el toque.
+        if !t.id_campo.is_none() && t.mesa.app.desplegado is .Modelos | .Opcion { .. } | .Permisos { t.soltar_campo() }
+        if ev.kind == ui.engine.EV_RESIZE { t.ensuciar() }
+    }
+    if t.campo is .Some(.Secreto { en }) && en.adjunto != 0 && !t.mesa.app.edita_adjunto(en) { t.soltar_campo() }
+    t.avisos()
+    t.despachar()
+}
+
+priv fn Telefono.toca_control(t: Telefono) -> bool {
+    let id = t.superficie.inner.window.pressed()
+    if id.is_none() { return false }
+    if t.mesa.app.modal is .SecretoAdjunto {
+        let panel = panel_secreto_adjunto()
+        return id == panel.child("agregar") || id == panel.child("cancelar")
+    }
+    let chat = ui.key("raiz").child("cuerpo").child("centro").child("chat")
+    let compositor = chat.child("pie").child("compositor")
+    for i in 0..t.mesa.app.borrador.citas.len() {
+        if id == compositor.child("citas").child("pasaje-$i").child("encabezado").child("quitar") { return true }
+    }
+    if id == compositor.child("adjuntar") || id == compositor.child("dictar") { return true }
+    let acciones = ui.key("raiz").child("cuerpo").child("dictado").child("acciones")
+    for nombre in ["detener", "cancelar", "agregar", "copiar"] { if id == acciones.child(nombre) { return true } }
+    let controles = compositor.child("controles")
+    if id == controles.child("dictar") { return true }
+    if id == controles.child("adjuntar") || id == controles.child("selector") || id == controles.child("permisos") { return true }
+    for o in t.mesa.app.opciones { if id == controles.child("op-${o.id}") { return true } }
+    let mensajes = chat.child("mensajes-${clave_de(t.mesa.app.servidor, t.mesa.app.hilo)}")
+    for it in t.mesa.app.items {
+        if !(it.tipo is .Pregunta) || !it.activo { continue }
+        for q in it.preguntas {
+            let propia = mensajes.child("item-${it.id}").child("q-${q.id}").child("propia")
+            if id == propia.child("adjuntar") || id == propia.child("dictar") { return true }
+        }
+    }
+    false
+}
+
+/// Un margen de abajo más alto que esto es el teclado y no la barra de gestos.
+priv const TECLADO: f32 = 100.0
+
+/// El botón Atrás: primero baja el teclado y después cierra lo de más arriba.
+priv fn Telefono.atras(mut t: Telefono) needs { Java, ui.WindowHost, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    if !t.id_campo.is_none() {
+        t.soltar_campo()
+        // Si el teclado ya se había bajado, soltar el campo no se ve: ese Atrás es para lo que sigue.
+        if t.mesa.app.movil.margen.bottom > TECLADO { return }
+    }
+    if t.mesa.app.atras() is .Some(m) { t.hacer(move m) }
+}
+
+pub fn Telefono.soltar_campo(mut t: Telefono) {
+    if t.id_campo == campo_valor_adjunto() {
+        std.text.zeroize(mut t.editor.value)
+        t.editor.set("", 0, 0)
+    }
+    t.superficie.inner.window.input_with(mut t.mesa, .Focus { id: ui.Id.none() }, { m, mut v => draw(m.app, mut v) }, { mut m, move msg, move c =>
+        m.toques.push(move msg)
+        c
+    })
+    t.campo = .None
+    t.id_campo = ui.Id.none()
+    t.ensuciar()
+}
+
+/// Lo que mandó la Actividad.
+priv fn Telefono.de_java(mut t: Telefono, que: i32, datos: [u8]) needs { Java, ui.WindowHost, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    if que == EV_REINTENTO || que == EV_DESPERTAR || que == EV_LATIDO {
+        if que == EV_DESPERTAR { t.mesa.app.despertar(); t.ensuciar() }
+        if t.mesa.app.movil.base_ocupada {
+            t.hacer(.ReintentarBase)
+            if t.mesa.app.movil.base_ocupada { Java.pedir(PEDIR_REINTENTO, []) }
+        }
+    }
+    if que == EV_NOVEDADES {
+        for n in move tomar_novedades() { t.hacer(.Red { novedad: move n }) }
+    } else if que == AVISO_HILO {
+        t.mesa.app.movil.avisos.tocar(std.text.from_utf8_lossy(datos))
+    } else if que == EV_ATRAS {
+        let atras = datos.len() > 0 && datos[0] == 1
+        t.mesa.app.fondo_movil(atras)
+        if atras {
+            t.mesa.app.cerrar_secreto_adjunto()
+            // Android puede terminar el proceso antes del próximo latido o
+            // mantener la red activa y no pedir DORMIR durante varios minutos.
+            if !t.mesa.app.movil.base_ocupada {
+                t.mesa.app.guardar(true)
+                t.guardado = std.sys.Clock.now()
+            }
+            t.ensuciar()
+        }
+    } else if que == EV_TECLA_FISICA && datos.len() == 1 {
+        let tecla = datos[0]
+        if tecla == CTRL_ENTER {
+            let .Some(c) = t.campo else { return }
+            if !(c is .Mensaje | .ComentarioCita { .. }) || t.id_campo != t.superficie.inner.window.focused() || t.editor.value != t.mesa.app.escrito(c) { return }
+        }
+        if t.mesa.app.tecla_fisica(tecla, t.campo) is .Some(msg) {
+            // Dos hilos comparten el id del compositor. Descartar las ediciones tardías
+            // solo al cambiar de hilo, sin mover el cursor al enviar o al mostrar los números.
+            if (msg is .ElegirHilo { .. } | .AbrirFragmento { .. }) && !t.id_campo.is_none() { t.soltar_campo() }
+            t.hacer(move msg)
+        } else { t.ensuciar() }
+    } else if que == EV_TERMINAL {
+        if (try std.json.decode<EntradaTerminal>(std.text.from_utf8_lossy(datos))) is .Ok(dato) {
+            t.mesa.app.escribir_terminal(dato)
+            t.ensuciar()
+        }
+    } else if que == EV_HTML_FALLO {
+        if t.mesa.app.html.fallo(std.text.parse_u64(std.text.from_utf8_lossy(datos)) ?? 0) { t.ensuciar() }
+    } else if que == DICTADO {
+        t.hacer(dictar(.Recibir { datos: std.text.from_utf8_lossy(datos) }))
+    } else if que == EV_SECRETO_ADJUNTO {
+        t.hacer(comp(.DesdeAdjuntos { opcion: .Secreto, destino: std.text.from_utf8_lossy(datos) }))
+    } else if que == EV_COPIANDO {
+        t.mesa.app.movil.copiando = std.text.from_utf8_lossy(datos)
+        t.ensuciar()
+    } else if que == EV_ELEGIDOS {
+        t.mesa.app.recibir_adjuntos(std.text.from_utf8_lossy(datos))
+        t.ensuciar()
+    } else if que == EV_PEGADO { t.hacer(sk(.Pegado { texto: std.text.from_utf8_lossy(datos) })) } else if que == EV_ESCANEADO {
+        t.hacer(.Escaneado { enlace: std.text.from_utf8_lossy(datos) })
+    } else if que == EV_TEMA {
+        t.mesa.app.sistema_oscuro = datos.len() > 0 && datos[0] == 1
+        t.mesa.app.aplicar_tema()
+        t.ensuciar()
+    } else if que == EV_DORMIR { t.mesa.app.dormir() } else if que == EV_LATIDO {
+        if t.mesa.app.vencer_copiado() { t.ensuciar() }
+        if t.mesa.app.reloj() { t.ensuciar() }
+        let ahora = std.sys.Clock.now()
+        t.mesa.app.medir_equipos(ahora)
+        t.mesa.app.mirar_versiones(ahora)
+        if ahora - t.guardado > GUARDAR {
+            t.guardado = ahora
+            t.mesa.app.guardar(true)
+        }
+    }
+}
+
+/// Manda lo que quedó pedido: a Java lo que es del sistema y a la red lo demás.
+priv fn Telefono.despachar(mut t: Telefono) needs { Java, std.sys.Clock } {
+    for pedido in move std.mem.take(mut t.mesa.app.movil.pedidos_dictado) {
+        if pedido.starts_with("iniciar\n") && !t.id_campo.is_none() { t.soltar_campo() }
+        Java.pedir(DICTADO, std.bytes.of_str(pedido))
+    }
+    t.teclado_terminal()
+    if std.mem.take(mut t.mesa.app.skills.pegar) { Java.pedir(PEDIR_PEGAR, []) }
+    if t.mesa.app.copiar.len() > 0 { Java.pedir(PEDIR_COPIAR, std.bytes.of_str(std.mem.take(mut t.mesa.app.copiar))) }
+    let andando = t.mesa.app.hilos_andando()
+    if t.andando != .Some(andando) {
+        t.andando = .Some(andando)
+        Java.pedir(PEDIR_ANDANDO, [std.num.min(andando.0, 255).to_u8(), std.num.min(andando.1, 255).to_u8()])
+    }
+    if t.mesa.app.ordenes.is_empty() || Java.caja(CAJA_ORDENES) == 0 { return }
+    for o in move std.mem.take(mut t.mesa.app.ordenes) {
+        match move o {
+            .ElegirArchivos => {
+                let pregunta = std.mem.take(mut t.mesa.app.adjunta_a)
+                let opciones = t.mesa.app.selector_de_adjuntos(pregunta)
+                if !opciones.is_empty() { Java.pedir(PEDIR_ARCHIVOS, std.bytes.of_str(opciones)) }
+            },
+            .EscanearQr => Java.pedir(PEDIR_ESCANEAR, []),
+            .AbrirEnlace { url } => Java.pedir(PEDIR_ABRIR, std.bytes.of_str(url)),
+            .InstalarApk { ruta } => Java.pedir(PEDIR_INSTALAR, std.bytes.of_str(ruta)),
+            otra => {
+                let falta: Option<Orden> = .Some(move otra)
+                while true {
+                    let puesta = std.hot.try_with_box_mut<std.sync.Sink<Orden>, bool>(Java.caja(CAJA_ORDENES)) { mut s =>
+                        if std.mem.take(mut falta) is .Some(x) { let _ = s.send(move x) }
+                        true
+                    }
+                    if puesta is .Some(_) { break }
+                    std.sys.Clock.sleep(std.time.Duration { ns: 50_000 })
+                }
+            },
+        }
+    }
+}
+
+// --- Un cuadro ---
+
+priv fn Telefono.cuadro(mut t: Telefono, ventana: u64) needs { Java, ui.WindowHost, std.sys.Clock } {
+    t.mesa.app.pedir_fragmentos(std.sys.Clock.now())
+    if t.barras != .Some(t.mesa.app.oscuro) {
+        t.barras = .Some(t.mesa.app.oscuro)
+        Java.pedir(PEDIR_BARRAS, [if t.mesa.app.oscuro { 1u8 } else { 0u8 }])
+    }
+    if t.texturas(ventana) { t.ensuciar() }
+    t.superficie.step(t.mesa, ventana)
+    if std.mem.take(mut t.mesa.app.movil.foco_cita) is .Some(id) && t.superficie.inner.window.rect_of(id) is .Some(_) {
+        t.superficie.inner.window.input_with(mut t.mesa, .Focus { id }, { m, mut v => draw(m.app, mut v) }, { mut m, move msg, move c =>
+            m.toques.push(move msg)
+            c
+        })
+    }
+    if t.acomodar_editor() {
+        t.ensuciar()
+        t.superficie.step(t.mesa, ventana)
+    }
+    if t.acomodar_terminal(ventana) {
+        t.ensuciar()
+        t.superficie.step(t.mesa, ventana)
+    }
+    if t.fondo.acompanar(mut t.superficie.inner.window, mut t.mesa.app) {
+        t.ensuciar()
+        t.superficie.step(t.mesa, ventana)
+        // La altura de las entradas que recién se mostraron puede corregir el destino.
+        if t.mesa.app.buscador.faltan > 0 { t.ensuciar() }
+    }
+    // La lista que se abrió cuelga de un control que recién ahora se sabe dónde está.
+    if t.mesa.app.anclarse(t.superficie.inner.window) {
+        t.ensuciar()
+        t.superficie.step(t.mesa, ventana)
+    }
+    if t.mesa.app.acomodar_selector(mut t.superficie.inner.window) || t.mesa.app.mostrar_ajuste(mut t.superficie.inner.window) {
+        t.ensuciar()
+        t.superficie.step(t.mesa, ventana)
+    }
+    // Los íconos que se ven por primera vez llegan antes de mostrar el cuadro.
+    if t.mesa.app.mirar_iconos(t.superficie.inner.window) && t.texturas(ventana) {
+        t.ensuciar()
+        t.superficie.step(t.mesa, ventana)
+    }
+    if !t.id_campo.is_none() { let _ = t.superficie.overlay(t.id_campo) }
+    let envio = t.mesa.app.sincronizar_html(t.superficie.inner.window)
+    for doc in envio.documentos { Java.pedir(PEDIR_HTML_DOCUMENTO, std.bytes.of_str(doc)) }
+    if !envio.plano.is_empty() { Java.pedir(PEDIR_HTML_PLANO, std.bytes.of_str(envio.plano)) }
+    if !t.mesa.app.ordenes.is_empty() { t.despachar() }
+    t.superficie.show(ventana)
+}
+
+/// Pone el editor del sistema donde está el foco, con lo que dice la app. Verdadero si hay que redibujar.
+priv fn Telefono.acomodar_editor(mut t: Telefono) -> bool needs { Java } {
+    let foco = t.superficie.inner.window.focused()
+    let cual: Option<Campo> = .None
+    for c in t.mesa.app.campos() { if c.id == foco { cual = .Some(c.cual.clone()) } }
+    t.mesa.app.movil.editando = cual is .Some(.Mensaje)
+    let destino = if cual is .Some(c) { t.mesa.app.selector_del_editor(c) } else { "" }
+    if destino != t.destino_editor {
+        Java.pedir(PEDIR_DESTINO_EDITOR, std.bytes.of_str(destino))
+        t.destino_editor = destino
+    }
+    let .Some(c) = cual else {
+        if t.id_campo.is_none() { return false }
+        t.soltar_campo()
+        return true
+    }
+    let k = t.mesa.app.escala()
+    t.editor.size = 14.0 * k
+    let mensaje = c is .Mensaje
+    t.editor.line_height = if mensaje { RENGLON_MOVIL * k } else { 16.5 * k }
+    t.editor.max_height = if mensaje { RENGLON_MOVIL * k * RENGLONES_MOVIL.to_f32() + 8.0 } else { 115.5 * k }
+    t.editor.rgb = tinta_del_texto(t.mesa.app.oscuro)
+    // Sin esto el cursor queda del color de acento que tenía Android al abrir la app: si después cambia el tema, no se ve.
+    t.editor.caret_rgb = .Some(t.editor.rgb)
+    t.editor.hint_rgb = tinta_de_la_ayuda(t.mesa.app.oscuro)
+    t.editor.placeholder = t.ayuda_del_campo(foco)
+    // El teclado de una contraseña no aprende lo escrito, y Android lo dibuja con puntos.
+    let teclado: ui.android.Keyboard = match c {
+        .Secreto { en } => if t.mesa.app.secreto_a_la_vista(en) { .Plain } else { .Password },
+        .Mensaje | .Skill { cual: .Cuerpo } => .Message,
+        .Enlace | .Carpeta | .CarpetaClon | .Skill { cual: .Slug } | .Mcp { .. } => .Link,
+        _ => .Text,
+    }
+    // Las preguntas con texto inicial abren un editor de varias líneas, igual que en el chat.
+    let multilinea = c is .Tarea { cual: .Prompt, .. } || (c is .Respuesta { pregunta } && t.mesa.app.pregunta_vigente(pregunta) is .Some(q) && q.inicial is .Some(_))
+    t.editor.keyboard = if multilinea { .Message } else { teclado }
+    let cambia = t.id_campo != foco || t.campo != .Some(c.clone())
+    if !cambia && foco == campo_valor_adjunto() && t.editor.value == t.mesa.app.secreto_adjunto.valor { return false }
+    let texto = t.mesa.app.escrito(c)
+    if cambia || texto != t.editor.value {
+        if t.id_campo == campo_valor_adjunto() { std.text.zeroize(mut t.editor.value) }
+        t.id_campo = foco
+        t.campo = .Some(c.clone())
+        t.editor.action = match c { .Mensaje | .Skill { cual: .Cuerpo } => .Newline, .Nombre => .Next, _ => if multilinea { .Newline } else { .Done } }
+        let n = texto.len()
+        t.editor.set(move texto, n, n)
+    }
+    false
+}
+
+/// Lo que dice ese campo cuando está vacío. `overlay` no lo dibuja en el que tiene el foco: lo muestra el editor de Android.
+priv fn Telefono.ayuda_del_campo(t: Telefono, id: ui.Id) -> str {
+    let decl = t.superficie.inner.window.slab.v.decl
+    for m in decl.marks {
+        if decl.id[m.node.to_u64()] != id { continue }
+        if m.field_label is .Some((desde, largo)) { return std.text.from_utf8_lossy(decl.bytes.slice(desde.to_u64(), desde.to_u64() + largo.to_u64())) }
+    }
+    ""
+}
+
+/// Le pasa al host las imágenes nuevas y le devuelve las que no se usan.
+priv fn Telefono.texturas(mut t: Telefono, ventana: u64) -> bool needs { ui.WindowHost } {
+    let pantalla: [ui.DisplayMetrics; 1] = [ui.DisplayMetrics.zero()]
+    if ui.WindowHost.window_display(ventana, mut pantalla) != 1 || pantalla[0].scale <= 0.0 { return false }
+    t.mesa.app.preparar_iconos(pantalla[0].scale)
+    for x in std.mem.take(mut t.mesa.app.texturas_viejas) { let _ = ui.WindowHost.release_image(ventana, x.raw.to_u64()) }
+    let hubo = !t.mesa.app.iconos.nuevos.is_empty()
+    for n in move std.mem.take(mut t.mesa.app.iconos.nuevos) {
+        let id = ui.WindowHost.image(ventana, 0, n.rgba.view_of(), n.lado, n.lado)
+        if id != 0 { t.mesa.app.iconos.poner(n.clave, ui.ImageId { raw: id.to_u32() }) }
+    }
+    for i in 0..t.mesa.app.imagenes.len() {
+        if t.mesa.app.imagenes[i].rgba.is_empty() { continue }
+        let rgba = std.mem.take(mut t.mesa.app.imagenes[i].rgba)
+        if t.mesa.app.imagenes[i].id.starts_with("icono:") {
+            let g = ui.WindowHost.image(ventana, 0, en_grises(rgba).view_of(), t.mesa.app.imagenes[i].ancho, t.mesa.app.imagenes[i].alto)
+            if g != 0 { t.mesa.app.imagenes[i].gris = ui.ImageId { raw: g.to_u32() } }
+        }
+        let n = ui.WindowHost.image(ventana, 0, rgba.view_of(), t.mesa.app.imagenes[i].ancho, t.mesa.app.imagenes[i].alto)
+        if n == 0 { t.mesa.app.imagenes[i].estado = .Rota } else { t.mesa.app.imagenes[i].textura = ui.ImageId { raw: n.to_u32() } }
+        t.mesa.app.retener_pixeles(i, move rgba)
+        hubo = true
+    }
+    hubo
+}
+
+@export("blood_android_snapshot")
+pub fn al_guardar(caja: u64, mut out: [u8]) -> u64 {
+    // Todo lo que hay que recordar está en la base.
+    let _ = (caja, out.len())
+    0
+}
+
+@export("blood_android_editor")
+pub fn al_escribir_en(caja: u64, mut out: [u8]) -> u64 {
+    let .Some(t) = std.hot.try_box_take<Telefono>(caja) else { return 0 }
+    let n = t.editor.write(t.superficie, t.id_campo, mut out)
+    std.hot.box_put<Telefono>(caja, move t)
+    n
+}
+
+@export("blood_android_reader")
+pub fn al_leer(caja: u64, mut out: [u8]) -> u64 {
+    // `BloodView` pide el árbol del lector de pantalla; no hay ninguno.
+    let _ = (caja, out.len())
+    0
+}

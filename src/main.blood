@@ -1,0 +1,554 @@
+/// T4 de escritorio: una ventana nativa y las tareas de red, unidas por dos canales.
+namespace t4
+
+priv const INSTALADOR_T3: str = "https://t3.codes/install.sh"
+
+/// Cada cuánto se miran las novedades de la red cuando no hay nada que dibujar.
+priv const ESPERA_MS: u64 = 50
+
+/// Lo mismo con una terminal a la vista, o esperando el hilo que se acaba de tocar: tiene que aparecer en el momento.
+priv const ESPERA_CORTA_MS: u64 = 8
+
+priv const PASO_GIRO: u64 = SEGUNDO / 9
+
+priv fn cuadro_de_giro(instante: u64) -> u8 { ((instante / PASO_GIRO) % 8).to_u8() }
+
+/// El lado más largo que se guarda de una imagen. Alcanza para verla ampliada sin llenar la memoria de
+/// video.
+priv const LADO_IMAGEN: u64 = 1600
+
+/// El del ícono de un proyecto.
+priv const LADO_FAVICON: u64 = 32
+
+/// Lo de la ventana que Blood no dice, en `mac/ventana.m` y `linux/ventana.c`.
+pub extern service Mac {
+    fn escritorio(modo: i32) -> i32 = "t4_mac_escritorio"
+    fn aviso(clave: [u8], titulo: [u8], texto: [u8], sonido: i32) = "t4_mac_aviso"
+    fn toque_aviso(mut sale: [u8]) -> u64 = "t4_mac_toque_aviso"
+    fn voz_orden(datos: [u8]) -> i32 = "t4_mac_voz_orden"
+    fn voz_evento(mut sale: [u8]) -> u64 = "t4_mac_voz_evento"
+    fn freefall(op: i32, ventana: u64, ancho: u64, alto: u64, barra: u64, x: i32, y: i32) -> i32 = "t4_mac_freefall"
+    /// 1 si ocupa la pantalla entera. De paso esconde la franja vacía del semáforo, que ahí taparía el encabezado.
+    fn pantalla_completa() -> i32 = "t4_mac_pantalla_completa"
+    /// 1 si los botones de la ventana tapan lo que dibuja la app.
+    fn semaforo() -> i32 = "t4_mac_semaforo"
+    /// 1 si no hay barra de título y los botones los tiene que dibujar la app.
+    fn botones() -> i32 = "t4_mac_botones"
+    /// En cada vuelta: cuánto mide la ventana y si abajo del mouse no hay nada que tocar, así se la puede arrastrar de
+    /// ahí. Vuelve 1 si los botones van adentro, más 2 si está agrandada, más 4 u 8 si el mouse está en un borde.
+    fn turno(ancho: i32, alto: i32, libre: i32) -> i32 = "t4_mac_turno"
+    /// 0 minimiza; 1 agranda o vuelve al tamaño de antes.
+    fn pedir(que: i32) -> i32 = "t4_mac_pedir"
+    /// 1 abre, 0 consulta y -1 cancela. Devuelve 0 en espera, -1 en error o el largo del JSON.
+    fn carpeta(accion: i32, en: [u8], mut sale: [u8]) -> i32 = "t4_mac_carpeta"
+    /// Deja en `sale` las rutas copiadas como JSON, o la de la imagen que guarda en `en`.
+    fn por_adjuntar(en: [u8], mut sale: [u8]) -> u64 = "t4_mac_por_adjuntar"
+    /// Los archivos que se soltaron sobre la ventana, una sola vez, como `text/uri-list`.
+    fn soltado(mut sale: [u8]) -> u64 = "t4_mac_soltado"
+    fn portapapeles_cambio() -> i64 = "t4_mac_portapapeles_cambio"
+    fn copiar_archivo(ruta: [u8], descargado: i32) -> i32 = "t4_mac_copiar_archivo"
+    fn html_disponible() -> i32 = "t4_mac_html_disponible"
+    fn html_documento(datos: [u8]) = "t4_mac_html_documento"
+    fn html_plano(datos: [u8]) = "t4_mac_html_plano"
+    fn html_rueda() -> f32 = "t4_mac_html_rueda"
+    fn html_fallo() -> u64 = "t4_mac_html_fallo"
+    fn html_medida() -> u64 = "t4_mac_html_medida"
+    fn html_pixeles(mut sale: [u8]) -> u64 = "t4_mac_html_pixeles"
+}
+
+priv fn actualizar_html(mut h: VistasHtml, mut pixeles: Vec<u8>, mut sh: ui.Window) -> bool needs { Mac, ui.WindowHost } {
+    let medida = Mac.html_medida()
+    if medida == 0 {
+        if h.paginas.is_empty() && !pixeles.is_empty() { pixeles = [] }
+        return false
+    }
+    let (w, alto) = (medida >> 32, medida & 0xffffffffu64)
+    if w == 0 || w > 4096 || alto == 0 || alto > 2048 { return false }
+    let n = w * alto * 4
+    if pixeles.len() != n { pixeles = Vec.filled(n, 0u8) }
+    let clave = Mac.html_pixeles(mut pixeles)
+    h.poner_html(clave, w, alto, pixeles, mut sh)
+}
+
+priv fn ventana(mut app: App, mut otra: bool, pegadas: str, ordenes: std.sync.Channel<Orden>, avisos: std.sync.Channel<Novedad>) -> u8
+    needs { Mac, ui.WindowHost, ui.desktop.Host, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    // El delegado de avisos debe estar instalado antes de que AppKit complete el arranque.
+    if app.prefiere.avisos && !std.os.linux() { let _ = Mac.escritorio(2) }
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    defer { let _ = Mac.escritorio(-1) }
+    r.set_idle_wait_ms(ESPERA_MS)
+    let fondo = Fondo {}
+    let guardado = std.sys.Clock.now()
+    let vista_guardada = guardado
+    let miro_la_hora = guardado
+    let mira_el_tema = guardado
+    let giro_visible = false
+    let proximo_giro = guardado
+    app.mirar_versiones(guardado)
+    let abrio = false
+    let espera = ESPERA_MS
+    let pixeles_html: Vec<u8> = []
+    let escribia = false
+    let evento_voz: Vec<u8> = []
+    let selector = SelectorDeArchivos {}
+    defer SelectorDeArchivos.terminar(move selector)
+    let panel = Vec.filled(65536, 0u8)
+    defer { if !std.os.linux() { let _ = Mac.carpeta(-1, [], mut panel) } }
+    while r.next(
+        mut app
+        { s, mut sh =>
+            sh.window_with(ui.app.MAIN, "T4", ui.app.WindowSpec {
+                kind: .Standard { initial_size: ui.app.Size { w: 1280.0, h: 800.0 }, min: .Some(ui.app.Size { w: 820.0, h: 480.0 }), toolbar: .Unified {}, visible: !s.escritorio.oculta }
+                theme: if s.oscuro { .Dark } else { .Light }
+            })
+            // Con bandeja, el menú Salir llega por separado.
+            sh.on_close(.Ventana { toque: .Cerrar })
+        }
+        { _w, s, mut v => draw(s, mut v) }
+        { mut s, move m, mut _c => actualizar(mut s, move m) }
+    ) {
+        if !abrio {
+            if !r.is_open(ui.app.MAIN) { return 2 }
+            let _ = r.with_window(ui.app.MAIN) { mut sh => registrar_cursivas(mut sh); app.consola.pantalla.set_metrics(medir_letra(sh), LETRA_TERMINAL) }
+        }
+        abrio = true
+        let estado = Mac.escritorio(app.modo_escritorio())
+        let enfocada = r.window(ui.app.MAIN) is .Some(info) && info.focused
+        // Linux no expone un contador de cambios del portapapeles.
+        if std.os.linux() && !enfocada && !app.recorte.is_empty() { app.descartar_recorte() }
+        let oculta = app.escritorio.oculta
+        if app.estado_escritorio(estado, enfocada) { r.invalidate(ui.app.MAIN) }
+        let abrir = estado & 6 != 0
+        if estado & 32 != 0 {
+            let clave = Vec.filled(128, 0u8)
+            let n = Mac.toque_aviso(mut clave)
+            if n > 0 && n <= clave.len() && app.tocar_aviso_escritorio(std.text.from_utf8(clave[0..n].to_vec()) ?? "") { abrir = true }
+        }
+        if abrir && !oculta && !enfocada {
+            let _ = r.with_window(ui.app.MAIN) { mut sh =>
+                // Linux ignora set_visible(true) si sigue mapeada pero minimizada.
+                if std.os.linux() { sh.set_visible(false) }
+                sh.set_visible(true)
+            }
+        }
+        if abrir { r.invalidate(ui.app.MAIN) }
+        app.pedir_fragmentos(std.sys.Clock.now())
+        let elegir = false
+        for o in move std.mem.take(mut app.ordenes) { if o is .ElegirArchivos { elegir = true } else { let _ = ordenes.send(move o) } }
+        if std.os.linux() && (elegir || app.carpeta_adjunta is .Some(_)) {
+            let pregunta = std.mem.take(mut app.adjunta_a)
+            if !selector.abrir(mut app, pregunta) { r.invalidate(ui.app.MAIN) }
+        } else if app.carpeta_adjunta is .Some(_) {
+            app.adjunta_a = ""
+            if !selector.preparar(mut app, "") { r.invalidate(ui.app.MAIN) }
+            else if Mac.carpeta(1, std.bytes.of_str(app.inicio_de_carpeta()), mut panel) < 0 {
+                selector.cerrar()
+                app.aviso = "Could not open the folder picker"
+                r.invalidate(ui.app.MAIN)
+            }
+        } else if elegir && !selector.destino.is_empty() {
+            app.adjunta_a = ""
+            app.aviso = "Finish choosing in the open dialog"
+            r.invalidate(ui.app.MAIN)
+        } else if elegir {
+            let rutas = try { elegir_archivos()? } catch {
+                ui.desktop.Error.Unsupported | ui.desktop.Error.InvalidUrl { .. } | ui.desktop.Error.InvalidInput { .. } | ui.desktop.Error.Failed { .. } => {
+                    app.aviso = "Could not open the file picker"
+                    r.invalidate(ui.app.MAIN)
+                    []
+                },
+            }
+            let _ = r.send(mut app, ui.app.MAIN, .Compositor { toque: .Elegidos { rutas } }) { mut s, move m, mut _c => actualizar(mut s, move m) }
+        }
+        if std.os.linux() {
+            if selector.atender(mut app) { r.invalidate(ui.app.MAIN) }
+        } else if selector.carpeta is .Some(_) {
+            if !selector.vigente(app) {
+                let _ = Mac.carpeta(-1, [], mut panel)
+                selector.entregar(mut app, .None)
+                r.invalidate(ui.app.MAIN)
+            } else {
+                let n = Mac.carpeta(0, [], mut panel)
+                if n != 0 {
+                    let rutas: Option<Vec<str>> = if n > 0 && n.to_u64() <= panel.len() { seleccion_de_archivos(panel[0..n.to_u64()]) } else { .None }
+                    selector.entregar(mut app, rutas)
+                    r.invalidate(ui.app.MAIN)
+                }
+            }
+        }
+        let soltado = Mac.soltado(mut panel)
+        if soltado > 0 && soltado <= panel.len() {
+            let rutas = archivos_de(std.text.from_utf8_lossy(panel[0..soltado]))
+            let _ = r.send(mut app, ui.app.MAIN, .Compositor { toque: .Soltar { rutas } }) { mut s, move m, mut _c => actualizar(mut s, move m) }
+        }
+        let hubo_aviso = false
+        while avisos.try_recv() is .Ok(a) {
+            hubo_aviso = true
+            let _ = r.send(mut app, ui.app.MAIN, .Red { novedad: a }) { mut s, move m, mut _c => actualizar(mut s, move m) }
+        }
+        if !(app.modal is .Salir) && app.movil.avisos.destino is .Some(_) && app.abrir_aviso() is .Some(msg) {
+            let _ = r.send(mut app, ui.app.MAIN, move msg) { mut s, move m, mut _c => actualizar(mut s, move m) }
+        }
+        for a in app.avisos_para_escritorio() { Mac.aviso(std.bytes.of_str(a.clave), std.bytes.of_str(a.titulo), std.bytes.of_str(a.texto), if a.sonido { 1 } else { 0 }) }
+        let completa = Mac.pantalla_completa() == 1
+        if completa != app.pantalla_completa {
+            app.pantalla_completa = completa
+            r.invalidate(ui.app.MAIN)
+        }
+        let puntero: ui.PointerCursor = .Default
+        let escribe: Option<ui.ImeCursor> = .None
+        let enfoca: Option<ui.Id> = .None
+        if r.find_slot(ui.app.MAIN) is .Some(ix) && r.take_slot(ix) is .Some(lugar) {
+            let l = lugar
+            let movio = app.rueda_html(mut l.session.scene, Mac.html_rueda())
+            if fondo.necesita_medir(l.session.scene, app, hubo_aviso || l.session.dirty) {
+                l.session.scene.invalidate()
+                let _ = l.session.scene.step_host_with_deferred(app, mut l.sh) { s, mut v => draw(s, mut v) }
+                movio = true
+            }
+            if fondo.acompanar(mut l.session.scene, mut app) { movio = true }
+            let hilo = clave_de(app.servidor, app.hilo)
+            if fondo.cuadro_scroll(mut l.session.scene, hilo, std.sys.Clock.now(), mut app.scroll_chat) { movio = true }
+            let lugar_de_consola = l.session.scene.rect_of(ui.key("raiz").child("cuerpo").child("centro").child("consola").child("pantalla"))
+            if app.latir(lugar_de_consola) { movio = true }
+            if app.medirse(l.session.scene.rect_of(ui.key("raiz"))) { movio = true }
+            app.ubicar_voz(l.session.scene)
+            if app.anclarse(l.session.scene) { movio = true }
+            if app.acomodar_selector(mut l.session.scene) { movio = true }
+            if app.mostrar_ajuste(mut l.session.scene) { movio = true }
+            let _ = app.mirar_iconos(l.session.scene)
+            // Arrastrando el borde, el mouse puede ir más lejos que él.
+            puntero = if app.arrastre is .Some(_) { .ResizeEW } else if app.consola.arrastre is .Some(_) { .ResizeNS } else { puntero_en(l.session.scene) }
+            if app.mirar_foco(l.session.scene) { movio = true }
+            escribe = app.lugar_del_cursor(l.session.scene)
+            let libre = l.session.scene.hovered() == ui.Id.none()
+            if l.session.scene.rect_of(ui.key("raiz")) is .Some(m) {
+                let como = Mac.turno(m.w.to_i32(), m.h.to_i32(), if libre { 1 } else { 0 })
+                if como & 4 != 0 { puntero = .ResizeEW } else if como & 8 != 0 { puntero = .ResizeNS }
+                let (botones, agrandada) = (como & 1 != 0, como & 2 != 0)
+                if botones != app.botones || agrandada != app.agrandada {
+                    app.botones = botones
+                    app.agrandada = agrandada
+                    movio = true
+                }
+            }
+            enfoca = app.falta_enfocar(l.session.scene)
+            if app.elegir_el_texto(mut l.session.scene) { movio = true }
+            let instante = std.sys.Clock.now()
+            if instante >= proximo_giro {
+                proximo_giro = instante - instante % PASO_GIRO + PASO_GIRO
+                giro_visible = app.giro_visible(l.session.scene, hilo)
+                if giro_visible {
+                    app.cuadro_giro = cuadro_de_giro(instante)
+                    movio = true
+                }
+            }
+            if app.acompanar(mut l.session.scene, instante) { movio = true }
+            if app.ayuda_boton.seguir(l.session.scene, instante, enfocada && !app.escritorio.oculta) { movio = true }
+            if app.html.disponible {
+                if app.html.fallo(Mac.html_fallo()) { movio = true }
+                let envio = app.sincronizar_html(l.session.scene)
+                for doc in envio.documentos { Mac.html_documento(std.bytes.of_str(doc)) }
+                if !envio.plano.is_empty() { Mac.html_plano(std.bytes.of_str(envio.plano)) }
+                for entrada in envio.entradas { Mac.html_plano(std.bytes.of_str(entrada)) }
+            }
+            r.restore_slot(ix, move l)
+            if movio { r.invalidate(ui.app.MAIN) }
+        }
+        // El mensaje es solo la excusa: lo que hace falta es quien mueve el cursor.
+        if app.actualizar_voz(mut evento_voz) { r.invalidate(ui.app.MAIN) }
+        if enfoca is .Some(campo) { let _ = r.send(mut app, ui.app.MAIN, .Compositor { toque: .SinSugerencias }) { mut _s, move _m, mut c => c.focus(campo) } }
+        // Sin conexión no hay nada por llegar: ahí no hace falta apurarse.
+        let trae_hilo = !app.cargado && !app.hilo.is_empty() && app.enlace() is .EnLinea
+        let intervalo = if (fondo.animando() || app.consola.abierta() || trae_hilo || giro_visible || app.cargando_fotos()) && !app.escritorio.oculta { ESPERA_CORTA_MS } else if app.html.a_la_vista() { 16u64 } else { ESPERA_MS }
+        if intervalo != espera { espera = intervalo; r.set_idle_wait_ms(espera) }
+        // Una imagen o un archivo copiados se adjuntan; si no hay, se pega el texto.
+        let pega = std.mem.take(mut app.escritura.pegar)
+        let pega_en_archivo = app.archivo_pide_pegar()
+        let pega_en_respuesta = std.mem.take(mut app.editor_respuesta.escritura.pegar)
+        let pega_en_tarea = std.mem.take(mut app.conf.automatizaciones.escritura.pegar)
+        let editor_tarea = app.conf.automatizaciones.editor
+        let a_tarea: Option<str> = .None
+        let en_respuesta = app.editor_respuesta.pregunta.clone()
+        let a_respuesta: Option<str> = .None
+        let al_archivo: Option<str> = .None
+        let rutas = if pega { por_adjuntar(pegadas) } else { [] }
+        let hay_imagenes = false
+        let pegado: Option<str> = .None
+        let skill_pegada: Option<str> = .None
+        let al_mensaje: Option<str> = .None
+        let en_secreto = std.mem.take(mut app.secreto_pega)
+        let secreto_pegado = ""
+        let copio_texto = false
+        let _ = r.with_window(ui.app.MAIN) { mut sh =>
+            let _ = sh.set_cursor(puntero)
+            // Blood le avisa al teclado del sistema solo por sus campos; sin esto, en el del mensaje no saldrían los acentos.
+            if escribe is .Some(c) { let _ = sh.set_ime_cursor(c) } else if escribia && (app.nadie_escribe || app.en_secreto()) { let _ = sh.set_ime_cursor(ui.ImeCursor.inactive()) }
+            escribia = escribe is .Some(_)
+            hay_imagenes = app.acomodar_texturas(mut sh)
+            if app.html.en_texturas && actualizar_html(mut app.html, mut pixeles_html, mut sh) { hay_imagenes = true }
+            if app.consola.copiar.len() > 0 { copio_texto = sh.clipboard_write(std.mem.take(mut app.consola.copiar)) }
+            if copio_texto && app.copiar.is_empty() { app.descartar_recorte() }
+            if !app.copiar.is_empty() {
+                let escrito = sh.clipboard_write(std.mem.take(mut app.copiar))
+                if !escrito { app.descartar_recorte() }
+                else if !app.recorte.is_empty() && !std.os.linux() { app.recorte_cambio = Mac.portapapeles_cambio() }
+                copio_texto = escrito || copio_texto
+            }
+            if app.skills.pegar {
+                app.skills.pegar = false
+                skill_pegada = .Some(sh.clipboard_read() ?? "")
+            }
+            if en_secreto is .Some(_) { secreto_pegado = sh.clipboard_read() ?? "" }
+            if pega && rutas.is_empty() { al_mensaje = .Some(sh.clipboard_read() ?? "") }
+            if pega_en_archivo { al_archivo = sh.clipboard_read() }
+            if pega_en_respuesta { a_respuesta = sh.clipboard_read() }
+            if pega_en_tarea { a_tarea = sh.clipboard_read() }
+            if app.consola.pegar {
+                app.consola.pegar = false
+                pegado = sh.clipboard_read()
+            }
+        }
+        if copio_texto { app.limpiar_copias("") }
+        if app.copia_archivo is .Some(_) {
+            let wayland = std.os.linux() && std.sys.Env.var_non_empty("WAYLAND_DISPLAY") is .Some(_)
+            let foco = !wayland || (r.window(ui.app.MAIN) is .Some(info) && info.focused)
+            if app.tomar_copia_archivo(foco) is .Some(archivo) {
+                let error = if std.os.linux() { copiar_archivo_linux(archivo.ruta, wayland) }
+                    else if Mac.copiar_archivo(std.bytes.of_str(archivo.ruta), if archivo.temporal { 1 } else { 0 }) == 1 { "" }
+                    else { "Could not put the file on the clipboard" }
+                if error.is_empty() { app.descartar_recorte() }
+                app.copia_entregada(archivo, error)
+            }
+            if app.copia_archivo is .None { r.invalidate(ui.app.MAIN) }
+        }
+        if hay_imagenes { r.invalidate(ui.app.MAIN) }
+        if pegado is .Some(texto) {
+            let _ = r.send(mut app, ui.app.MAIN, .Consola { toque: .Pegar { texto: texto.clone() } }) { mut s, move m, mut _c => actualizar(mut s, move m) }
+        }
+        if pega {
+            if !app.recorte.is_empty() && app.recorte_cambio != 0 && !std.os.linux() { app.validar_recorte(Mac.portapapeles_cambio()) }
+            let _ = r.send(mut app, ui.app.MAIN, .Compositor { toque: .Pegar { rutas, texto: al_mensaje ?? "" } }) { mut s, move m, mut _c => actualizar(mut s, move m) }
+        }
+        if en_secreto is .Some(l) {
+            let _ = r.send(mut app, ui.app.MAIN, .Secreto { toque: .Pegado { en: l.clone(), texto: secreto_pegado } }) { mut s, move m, mut _c => actualizar(mut s, move m) }
+        }
+        if al_archivo is .Some(texto) {
+            let _ = r.send(mut app, ui.app.MAIN, .Archivos { toque: .Pegado { texto: texto.clone() } }) { mut s, move m, mut _c => actualizar(mut s, move m) }
+        }
+        if a_respuesta is .Some(texto) {
+            let _ = r.send(mut app, ui.app.MAIN, .PegarRespuesta { pregunta: en_respuesta, texto: texto.clone() }) { mut s, move m, mut _c => actualizar(mut s, move m) }
+        }
+        if a_tarea is .Some(texto) {
+            let _ = r.send(mut app, ui.app.MAIN, aut(.Pegar { vuelta: editor_tarea, texto: texto.clone() })) { mut s, move m, mut _c => actualizar(mut s, move m) }
+        }
+        if skill_pegada is .Some(texto) {
+            let _ = r.send(mut app, ui.app.MAIN, .Skills { toque: .Pegado { texto: texto.clone() } }) { mut s, move m, mut _c => actualizar(mut s, move m) }
+        }
+        if app.vencer_copiado() || app.avanzar_sola() { r.invalidate(ui.app.MAIN) }
+        let ahora = std.sys.Clock.now()
+        app.medir_equipos(ahora)
+        // La lista cambia seguido mientras trabaja un agente: se guarda de a ratos. El hilo abierto es
+        // más grande y se guarda menos.
+        if ahora - guardado > 2 * SEGUNDO {
+            let con_vista = ahora - vista_guardada > 15 * SEGUNDO
+            app.guardar(con_vista)
+            guardado = std.sys.Clock.now()
+            if con_vista { vista_guardada = guardado }
+        }
+        let agente_activo = giro_visible || app.ficha_a_la_vista() && (for a in app.subagentes { if a.corriendo() && !a.desde.is_empty() { break true } } else { false })
+        if ahora - miro_la_hora > if agente_activo || app.trabajando().len() > 0 || app.arrancando_t3() { SEGUNDO } else { 15 * SEGUNDO } {
+            miro_la_hora = ahora
+            if app.tema is .Sistema && ahora >= mira_el_tema {
+                match oscuro_del_sistema() {
+                    .Some(oscuro) => if oscuro != app.oscuro {
+                        app.sistema_oscuro = oscuro
+                        app.aplicar_tema()
+                        r.invalidate(ui.app.MAIN)
+                    },
+                    // Sin quien conteste, queda como está y se insiste menos: preguntar frena la ventana.
+                    .None => { mira_el_tema = ahora + 60 * SEGUNDO },
+                }
+            }
+            if app.reloj() || agente_activo { r.invalidate(ui.app.MAIN) }
+            app.mirar_versiones(ahora)
+            app.esperar_a_t3()
+        }
+        if std.mem.take(mut app.ventana_pide) is .Some(que) {
+            match que {
+                .Cerrar => r.request_quit(),
+                .Agrandar => { let _ = Mac.pedir(1) },
+                .Minimizar => { let _ = Mac.pedir(0) },
+            }
+        }
+        if app.renovacion.salir { r.request_quit() }
+    }
+    // Sólo quedan por entregar las cancelaciones de la barra. Una acción
+    // pendiente del usuario nunca se inicia como efecto de cerrar la ventana.
+    app.ordenes.clear()
+    app.cancelar_voz()
+    app.servir_barra()
+    for o in move std.mem.take(mut app.ordenes) { let _ = ordenes.send(move o) }
+    if app.html.disponible { Mac.html_plano(std.bytes.of_str("[]")) }
+    otra = app.renovacion.salir
+    app.guardar(true)
+    if abrio { 0 } else { 2 }
+}
+
+/// La ventana del sistema para elegir archivos; vacío si se canceló.
+priv fn elegir_archivos() -> Vec<str> needs { ui.desktop.Host } fails { ui.desktop.Error } {
+    ui.desktop.open_files(ui.desktop.OpenFileOptions { title: .Some("Attach files"), prompt: .Some("Attach"), allows_multiple: true })? ?? []
+}
+
+/// Lo copiado que va como adjunto. Una imagen se guarda antes en una carpeta propia: el nombre es el que se ve.
+priv fn por_adjuntar(carpeta: str) -> Vec<str> needs { Mac, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    let en = std.path.join(std.path.join(carpeta, uuid()), "image.png")
+    if std.os.linux() { return copiado_en_linux(en, std.sys.Env.var_non_empty("WAYLAND_DISPLAY") is .Some(_)) }
+    let sale = Vec.filled(65536, 0u8)
+    let n = Mac.por_adjuntar(std.bytes.of_str(en), mut sale)
+    if n == 0 || n > sale.len() { return [] }
+    seleccion_de_archivos(sale[0..n]) ?? []
+}
+
+/// Solo se actualiza la app instalada: un binario suelto es el que se está compilando.
+priv fn lugar_propio(datos: str) -> Option<LugarDeVersiones> needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let yo = try { std.sys.Process.self_path()? } catch { std.sys.IoError { .. } => return .None }
+    let app = if std.os.linux() { carpeta_de_linux(yo) } else { app_de(yo) }
+    if app.len() == 0 { .None } else { lugar_de_versiones(datos, app) }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, Mac, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live, std.tasks.PoolTasks } {
+        // Lo usa el actualizador de Linux para saber si la nueva anda en esta computadora.
+        if std.sys.Env.arg(0) == .Some("--version") {
+            std.sys.Stdio.write_out(std.bytes.of_str("$PRESENTACION\n")) catch { std.sys.IoError { .. } => return 1 }
+            return 0
+        }
+        let casa = std.sys.Env.var("HOME") ?? "/"
+        let carpeta = carpeta_de_datos(std.os.linux(), casa)
+        try { std.sys.Fs.make_dir_all(carpeta)? } catch {
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("T4 could not create $carpeta")
+                return 1
+            }
+        }
+        let pegadas = std.path.join(carpeta, "pegado")
+        let app = App.nueva(casa, std.path.join(carpeta, "t4.db"))
+        app.retiene_base = true
+        app.nombre_del_sistema = std.sys.Env.hostname() ?? ""
+        app.semaforo = Mac.semaforo() == 1
+        let visor_html = Mac.html_disponible()
+        app.html.disponible = visor_html > 0
+        app.html.en_texturas = visor_html == 2
+        app.botones = Mac.botones() == 1
+        app.sistema_oscuro = oscuro_del_sistema() ?? true
+        app.renovacion.lugar = lugar_propio(carpeta)
+        provide { LlaveroDeAca(std.path.join(carpeta, "credenciales")) } { app.heredar(std.path.join(carpeta, "servers.json")) }
+        // T4_SIN_T3 permite probar sin tocar el de todos los días.
+        if std.sys.Env.var("T4_SIN_T3") is .None {
+            app.t3.casa = std.sys.Env.var("T3CODE_HOME") ?? std.path.join(casa, ".t3")
+            app.t3.candado = std.path.join(carpeta, "t3.lock")
+            if std.sys.Env.var("T4_SIN_INSTALAR_T3") is .None { app.t3.instalador = INSTALADOR_T3.clone() }
+        }
+        app.skills.casa = casa_de_skills(casa)
+        app.skills.prendidas = true
+        app.editores = editores_en(std.os.linux(), carpetas_de_apps(std.os.linux(), app.casa))
+        app.cargar()
+        // De lo pegado la vez anterior queda solo lo que sigue en un borrador.
+        app.limpiar_pegadas(pegadas) catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("T4 could not clear $pegadas") }
+        app.buscar_t3(true)
+        let paquete = if app.renovacion.lugar is .Some(l) { l.app.clone() } else { "" }
+        let otra = false
+        let ordenes = std.sync.Channel.unbounded<Orden>()
+        let avisos = std.sync.Channel.unbounded<Novedad>()
+        let entorno = entorno_terra()
+        let codigo: u8 = 0
+        scope {
+            let tarea = fork {
+                provide { LlaveroDeAca(std.path.join(carpeta, "credenciales")), http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+                    red_con_terra(ordenes, avisos, entorno)
+                }
+            }
+            codigo = ventana(mut app, mut otra, pegadas, ordenes, avisos)
+            // Antes de que `reabrir` arranque la nueva, que usa la misma base.
+            app.soltar_base()
+            let _ = ordenes.send(.Salir)
+            std.tasks.Task.join_ok(move tarea)
+        }
+        std.sync.Channel.release(move ordenes)
+        std.sync.Channel.release(move avisos)
+        if otra {
+            reabrir(paquete) catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("T4 was updated. Open it again.") }
+        }
+        codigo
+    }
+}
+
+/// Sólo aquí se toca el escritorio. La selección, el borrador y todas las
+/// decisiones de Freefall son iguales para macOS y Linux.
+priv fn App.servir_barra(mut s: App) needs { Mac, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    if s.revocar_control {
+        let _ = Mac.freefall(FF_PARAR, 0, 0, 0, 0, 0, 0)
+        s.revocar_control = false
+    }
+    for orden in move std.mem.take(mut s.barra_voz) {
+        if Mac.voz_orden(std.bytes.of_str(orden)) == 0 && s.voz.abierta() {
+            if s.voz.dictado { s.fallar_voz("Could not start the microphone") } else {
+                s.frenar_vision()
+                s.voz.error = "Could not reach the voice bar"
+                s.voz.fase = .Terminando
+            }
+        }
+    }
+    s.limpiar_voz()
+}
+
+priv fn App.atender_control(mut s: App) needs { Mac } {
+    let anterior = s.voz.control.aviso.clone()
+    while s.voz.control.tomar_orden() is .Some(o) {
+        if o.op == FF_PARAR { s.revocar_control = false }
+        s.voz.control.resultado(Mac.freefall(o.op, o.ventana, o.ancho, o.alto, o.barra, o.x, o.y))
+    }
+    if s.voz.control.aviso != anterior { s.voz.aviso = s.voz.control.aviso.clone() }
+    s.conciliar_vision()
+}
+
+priv fn App.actualizar_voz(mut s: App, mut sale: Vec<u8>) -> bool needs { Mac, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    if !s.voz.abierta() && s.barra_voz.is_empty() && s.retirar_voz.is_empty() && !s.revocar_control { return false }
+    let cambio = !s.barra_voz.is_empty()
+    s.servir_barra()
+    if !s.voz.abierta() { return cambio }
+    s.atender_control()
+    if sale.is_empty() { sale = Vec.filled(65536, 0u8) }
+    for _ in 0..64 {
+        let n = Mac.voz_evento(mut sale)
+        if n == 0 || n > sale.len() { break }
+        if (try std.text.from_utf8(sale[0..n].to_vec())) is .Ok(t) {
+            s.evento_voz(t)
+            s.atender_control()
+            cambio = true
+            if !s.voz.abierta() { break }
+        }
+    }
+    s.voz.control.latir()
+    s.atender_control()
+    s.tiempo_voz(std.sys.Clock.now())
+    if !s.barra_voz.is_empty() { cambio = true }
+    s.servir_barra()
+    cambio
+}
+
+/// Blood admite caras adicionales por nombre PostScript o archivo.
+priv fn registrar_cursivas(mut sh: ui.Window) needs { ui.WindowHost } {
+    if std.os.linux() {
+        for dir in ["/usr/share/fonts/truetype/liberation2", "/usr/share/fonts/liberation-sans", "/usr/share/fonts/truetype/liberation"] {
+            if sh.font(CURSIVA, "$dir/LiberationSans-Italic.ttf", 0) && sh.font(FUERTE_CURSIVA, "$dir/LiberationSans-BoldItalic.ttf", 3) { return }
+        }
+        let _ = sh.font(CURSIVA, "/usr/share/fonts/truetype/dejavu/DejaVuSans-Oblique.ttf", 0)
+        let _ = sh.font(FUERTE_CURSIVA, "/usr/share/fonts/truetype/dejavu/DejaVuSans-BoldOblique.ttf", 3)
+    } else {
+        let _ = sh.font(CURSIVA, "HelveticaNeue-Italic", 0)
+        let _ = sh.font(FUERTE_CURSIVA, "HelveticaNeue-BoldItalic", 3)
+    }
+}

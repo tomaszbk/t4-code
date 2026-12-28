@@ -1,0 +1,100 @@
+/// Historial de preguntas, tanto en la tarjeta como en los pedidos de versiones anteriores.
+namespace t4
+
+/// El proveedor recibe al final las rutas del servidor. Solo se quitan si los nombres
+/// y los identificadores coinciden con los archivos que ya muestra la tarjeta.
+priv fn linea_de_adjunto(linea: str, a: Adjunto) -> bool {
+    let tipo = if a.imagen { "image" } else { "file" }
+    let prefijo = "Attached $tipo ${js(a.nombre)}: "
+    if !linea.starts_with(prefijo) || a.id.is_empty() { return false }
+    let parte = linea[prefijo.len()..linea.len()].clone()
+    let separador = " (text extracted to: "
+    if parte.contains(separador) && parte.ends_with(")") {
+        let (ruta, extra) = cortar_en(parte, separador)
+        let _ = std.json.decode<str>(extra[0..extra.len() - 1]) catch { std.json.Bad { .. } => return false }
+        parte = ruta
+    }
+    let ruta = std.json.decode<str>(parte) catch { std.json.Bad { .. } => return false }
+    let nombre = nombre_de(ruta.replace("\\", "/"))
+    nombre == a.id || nombre.starts_with("${a.id}.")
+}
+
+priv fn sin_rutas_de_adjuntos(texto: str, adjuntos: [Adjunto]) -> str {
+    if adjuntos.is_empty() || !texto.contains("Attached ") { return texto.clone() }
+    let lineas = [l.clone() for l in texto.split("\n")]
+    if lineas.len() < adjuntos.len() { return texto.clone() }
+    let desde = lineas.len() - adjuntos.len()
+    if desde > 0 && (desde < 2 || !lineas[desde - 1].is_empty()) { return texto.clone() }
+    for i in 0..adjuntos.len() {
+        if !linea_de_adjunto(lineas[desde + i], adjuntos[i]) { return texto.clone() }
+    }
+    if desde == 0 { "" } else { std.text.join(lineas[0..desde - 1].to_vec(), "\n") }
+}
+
+priv fn respuesta_legible(q: Pregunta, c: std.json.Cursor) -> str fails { std.json.Bad } {
+    match c.kind()? {
+        .Str => {
+            let valor = sin_rutas_de_adjuntos(c.as_str()?, q.adjuntos)
+            for o in q.opciones { if o.valor == valor { return o.texto.clone() } }
+            legible(valor)
+        },
+        .Array => {
+            let valores: Vec<str> = []
+            let lista = c
+            let vacia = true
+            while lista.next_elem()? is .Some(x) {
+                vacia = false
+                let texto = respuesta_legible(q, x)?
+                if !texto.is_empty() { valores.push(texto) }
+            }
+            if vacia && q.varias && q.obligatoria != .Some(true) { "None selected" } else { std.text.join(valores, ", ") }
+        },
+        .Object => if hay(c, "answers") is .Some(x) { respuesta_legible(q, x)? } else { "" },
+        _ => "",
+    }
+}
+
+/// Algunas tarjetas antiguas solo conservan el enunciado dentro de questionTextById.
+priv fn Item.indice_de_pregunta(mut it: Item, clave: str) -> u64 fails { std.json.Bad } {
+    let id = std.json.decode<str>("\"$clave\"")?
+    for i in 0..it.preguntas.len() { if it.preguntas[i].id == id { return i } }
+    it.preguntas.push(Pregunta { id: id.clone(), titulo: "", texto: id, opciones: [], varias: false, libre: false })
+    it.preguntas.len() - 1
+}
+
+pub fn Item.leer_respuestas(mut it: Item, c: std.json.Cursor) fails { std.json.Bad } {
+    if it.contestada || hay(c, "answers") is .None { return }
+    it.activo = false
+    it.contestada = true
+    cada_clave(c, "questionTextById") { clave, valor =>
+        let i = it.indice_de_pregunta(clave)?
+        if valor.kind()? is .Str && !valor.as_str()?.is_empty() { it.preguntas[i].texto = valor.as_str()? }
+    }?
+    cada_clave(c, "attachmentsByQuestionId") { clave, valor =>
+        let i = it.indice_de_pregunta(clave)?
+        it.preguntas[i].adjuntos = leer_lista_adjuntos(valor)?
+    }?
+    cada_clave(c, "answers") { clave, valor =>
+        let i = it.indice_de_pregunta(clave)?
+        it.preguntas[i].respuesta = respuesta_legible(it.preguntas[i], valor)?
+    }?
+}
+
+/// Solo se guarda el respaldo de los pedidos cuya tarjeta aún no llegó en la página de historia.
+@derive(std.Json) pub struct CierrePregunta { pub pedido: str, pub datos: str = "" }
+
+priv fn cierre_pregunta(c: std.json.Cursor) -> Option<CierrePregunta> fails { std.json.Bad } {
+    let estado = txt(c, "status")
+    let pedido = txt(c, "id")
+    let tipo = txt(c, "kind")
+    if pedido.is_empty() || !(tipo is "" | "user_input") || !(estado is "resolved" | "cancelled" | "expired") { return .None }
+    let datos = if estado == "resolved" && hay(c, "answers") is .Some(a) { "{\"answers\":${json_de(a)?}}" } else { "" }
+    .Some(CierrePregunta { pedido, datos })
+}
+
+pub fn Item.cerrar_pregunta(mut it: Item, cierre: CierrePregunta) {
+    it.activo = false
+    if !it.contestada && !cierre.datos.is_empty() {
+        it.leer_respuestas(std.json.Cursor.new(cierre.datos)) catch { std.json.Bad { .. } => return }
+    }
+}

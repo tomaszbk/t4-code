@@ -1,0 +1,900 @@
+namespace t4
+
+/// Lo tocado queda anotado y se aplica después: un callback de `ui.Scene` no puede usar servicios.
+pub struct Mesa { app: App, toques: Vec<Msg> }
+
+/// La app sin ventana: la misma escena que dibuja la de verdad.
+pub struct Banco { mesa: Mesa, escena: ui.Scene<Msg>, casco: ui.FakeShell, fondo: Fondo = Fondo {}, rueda: f32 = 0.0, foto_en_ventana: bool = false }
+
+priv fn pintar(m: Mesa, mut v: ui.View<Msg>) { draw(m.app, mut v) }
+
+priv fn anotar(mut m: Mesa, move msg: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    m.toques.push(move msg)
+    c
+}
+
+/// Un golpe de mouse o de teclado, con lo que la app hace al recibirlo.
+pub fn Banco.golpe(mut b: Banco, ev: ui.Input) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    b.escena.input_with(mut b.mesa, ev, pintar, anotar)
+    for m in move std.mem.take(mut b.mesa.toques) { actualizar(mut b.mesa.app, move m) }
+    b.dibujar()
+}
+
+pub fn Banco.nuevo(casa: str, db: str) -> Banco {
+    let escena = ui.Scene.open<Msg>(1024, 1440.0, 900.0)
+    escena.prefer(.Instant)
+    let b = Banco { mesa: Mesa { app: App.nueva(casa, db), toques: [] }, escena, casco: ui.FakeShell {} }
+    b.dibujar()
+    b
+}
+
+pub fn Banco.dibujar(mut b: Banco) {
+    b.escena.invalidate()
+    let _ = b.escena.step_outline_with(b.mesa, mut b.casco, ui.OutlineText {}, pintar)
+    // Una lista cuelga de su botón, y recién ahora se sabe dónde quedó.
+    let foco = b.mesa.app.mirar_foco(b.escena)
+    if b.mesa.app.anclarse(b.escena) || foco {
+        b.escena.invalidate()
+        let _ = b.escena.step_outline_with(b.mesa, mut b.casco, ui.OutlineText {}, pintar)
+    }
+    if b.mesa.app.acomodar_selector(mut b.escena) || b.mesa.app.mostrar_ajuste(mut b.escena) {
+        b.escena.invalidate()
+        let _ = b.escena.step_outline_with(b.mesa, mut b.casco, ui.OutlineText {}, pintar)
+    }
+}
+
+/// Las vueltas de `ventana` después de dibujar, con el reloj en `ahora`: el cursor va al campo que lo pidió, la conversación a
+/// lo hallado y la paleta a la fila elegida.
+pub fn Banco.vueltas(mut b: Banco, ahora: u64) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    for _ in 0..12u64 {
+        let movio = b.fondo.acompanar(mut b.escena, mut b.mesa.app)
+        let foco = b.mesa.app.falta_enfocar(b.escena)
+        if foco is .Some(id) { b.escena.input_with(mut b.mesa, .Focus { id }, pintar, anotar) }
+        if b.mesa.app.elegir_el_texto(mut b.escena) { movio = true }
+        if b.mesa.app.acompanar(mut b.escena, ahora) { movio = true }
+        b.dibujar()
+        if !movio && foco is .None { return }
+    }
+}
+
+/// Aprieta una tecla y deja pasar las vueltas.
+pub fn Banco.apretar_tecla(mut b: Banco, key: ui.KeyIn, mods: ui.Mods) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    b.golpe(.Key { key, mods })
+    b.vueltas(0)
+}
+
+/// Cmd y esa letra.
+pub fn Banco.cmd(mut b: Banco, ch: u32, shift: bool) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } { b.apretar_tecla(.Char { ch }, ui.Mods { cmd: true, shift }) }
+
+/// Escribe donde esté el cursor.
+pub fn Banco.teclear(mut b: Banco, texto: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    b.golpe(.Commit { text: texto.clone() })
+    b.vueltas(0)
+}
+
+/// `Settings` en la Mac, en esa sección.
+pub fn Banco.ajustes(mut b: Banco, seccion: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } {
+    if !b.mesa.app.conf.abierto { b.tocar(if b.mesa.app.hoja_abierta() { "ajustes/barra/paginas/Settings" } else { "cuerpo/barra/paginas/Settings" }) }
+    b.tocar("ajustes/centro/panel/secciones/$seccion")
+}
+
+pub fn Banco.cerrar_ajustes(mut b: Banco) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } { b.tocar("$AJUSTES/cabeza/cerrar") }
+
+/// `cuerpo/barra/nuevo` a partir de la raíz. Una `/` que es parte del nombre se escribe `~`.
+priv fn id_de(camino: str) -> ui.Id {
+    let id = ui.key("raiz")
+    for parte in camino.split("/") { id = id.child(parte.replace("~", "/")) }
+    id
+}
+
+pub fn Banco.se_ve(b: Banco, camino: str) -> bool { b.escena.rect_of(id_de(camino)) is .Some(_) }
+
+/// Mantener apretado en el celular: Android avisa con el dedo todavía apoyado, y después lo levanta.
+pub fn Banco.mantener(mut b: Banco, camino: str)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } {
+    b.traer(camino)
+    let .Some(r) = b.escena.rect_of(id_de(camino)) else {
+        std.r#test.fail_msg("no se ve $camino")
+        return
+    }
+    let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0)
+    b.golpe(.Down { x, y })
+    if b.mesa.app.al_mantener(b.escena.pressed()) is .Some(m) {
+        ui.ios.cancel(mut b.escena)
+        actualizar(mut b.mesa.app, move m)
+        b.dibujar()
+    }
+    b.golpe(.Up { x, y })
+}
+
+/// Aprieta y suelta el mouse en el medio del botón. Si está más abajo en una lista, primero la desplaza;
+/// si lo que recibe el toque es otra cosa, falla.
+pub fn Banco.tocar(mut b: Banco, camino: str)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } {
+    b.traer(camino)
+    let .Some(r) = b.escena.rect_of(id_de(camino)) else {
+        std.r#test.fail_msg("no se ve $camino")
+        return
+    }
+    let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0)
+    // Algunos botones aparecen recién cuando el mouse está encima.
+    b.golpe(.Move { x, y })
+    b.golpe(.Down { x, y })
+    if b.escena.pressed() != id_de(camino) {
+        b.golpe(.Cancel)
+        std.r#test.fail_msg("el toque en $camino le llegó a otra cosa ($x, $y)")
+        return
+    }
+    b.golpe(.Up { x, y })
+}
+
+/// Como `tocar`, para lo que recibe el toque sin ser un botón, como la terminal.
+pub fn Banco.apretar(mut b: Banco, camino: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } {
+    b.traer(camino)
+    let .Some(r) = b.escena.rect_of(id_de(camino)) else {
+        std.r#test.fail_msg("no se ve $camino")
+        return
+    }
+    let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0)
+    b.golpe(.Down { x, y })
+    b.golpe(.Up { x, y })
+}
+
+/// Desplaza con la rueda las listas que tienen adentro a `camino`, hasta que quede a la vista.
+pub fn Banco.traer(mut b: Banco, camino: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    let partes = camino.split("/")
+    for n in 1..partes.len() {
+        let id = ui.key("raiz")
+        for k in 0..n { id = id.child(partes[k].replace("~", "/")) }
+        if b.escena.scroll_range_for(id.bits) is .None { continue }
+        for _ in 0..40u64 {
+            let .Some(lista) = b.escena.rect_of(id) else { break }
+            let .Some(r) = b.escena.rect_of(id_de(camino)) else { break }
+            // En Android la lista llega hasta el borde físico, pero no se puede
+            // tocar una fila que aún está debajo de la barra del sistema.
+            let fin = lista.y + lista.h
+            if b.mesa.app.movil.activo && b.escena.rect_of(ui.key("raiz")) is .Some(raiz) {
+                let limite = raiz.h - b.mesa.app.movil.margen.bottom
+                if limite < fin { fin = limite }
+            }
+            let falta = if r.y + r.h > fin { r.y + r.h - fin } else if r.y < lista.y { r.y - lista.y } else { 0.0 }
+            if falta == 0.0 { break }
+            let antes = b.escena.scroll_of(id)
+            b.golpe(.Wheel { x: lista.x + lista.w / 2.0, y: lista.y + lista.h / 2.0, dy: falta, precise: true })
+            if b.escena.scroll_of(id) == antes { break }
+        }
+    }
+}
+
+/// Abre la ventana del proyecto nuevo, desde la lista de donde empezar un hilo.
+pub fn Banco.pedir_proyecto_nuevo(mut b: Banco) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } {
+    b.tocar("cuerpo/barra/cabeza/filtrar")
+    b.tocar("elegir/lugar/panel/proyecto-nuevo")
+}
+
+/// Deja a la vista solo los hilos de ese proyecto.
+pub fn Banco.elegir_proyecto(mut b: Banco, clave: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } {
+    b.tocar("cuerpo/barra/cabeza/filtrar")
+    b.tocar("elegir/lugar/panel/filas/proyecto-$clave")
+}
+
+/// Empieza un hilo en ese proyecto.
+pub fn Banco.empezar_en(mut b: Banco, clave: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } {
+    b.tocar("cuerpo/barra/cabeza/nuevo")
+    b.tocar("elegir/lugar/panel/filas/proyecto-$clave")
+}
+
+/// Elige todo lo que hay en el campo y escribe encima.
+pub fn Banco.escribir(mut b: Banco, camino: str, antes: str, texto: str)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } {
+    b.golpe(.Focus { id: id_de(camino) })
+    // El del mensaje es propio: se escribe con el teclado.
+    let responde = b.mesa.app.campo_de_respuesta() == .Some(id_de(camino))
+    if responde || (camino == "$COMP/campo" && !b.mesa.app.movil.activo) {
+        if !responde { assert b.mesa.app.borrador.texto == antes }
+        b.golpe(.Key { key: .Char { ch: 'a' }, mods: ui.Mods { cmd: true } })
+        b.golpe(if texto.len() == 0 { .Key { key: .Backspace } } else { .Commit { text: texto.clone() } })
+        return
+    }
+    let operacion: ui.FieldOperation = if texto.len() == 0 { .Backspace } else { .Paste }
+    let cambio = ui.FieldChange { operation: operacion, text: texto.clone(), selection: ui.FieldSelection { anchor: 0, caret: antes.len() } }
+    let bien = b.escena.edit_field_with(mut b.mesa, id_de(camino), cambio, pintar, anotar)
+    if !bien { std.r#test.fail_msg("no se pudo escribir en $camino") }
+    for m in move std.mem.take(mut b.mesa.toques) { actualizar(mut b.mesa.app, move m) }
+    b.dibujar()
+}
+
+/// Un aviso del servidor `s1`.
+pub fn Banco.avisar(mut b: Banco, move a: Aviso) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    b.avisar_de("s1", move a)
+}
+
+pub fn Banco.avisar_de(mut b: Banco, de: str, move a: Aviso) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    actualizar(mut b.mesa.app, .Red { novedad: Novedad { de: de.clone(), aviso: a } })
+    b.dibujar()
+}
+
+/// Vincula un servidor de esta computadora (`s1`) o de otra, y lo deja en línea.
+pub fn Banco.vincular(mut b: Banco, id: str, nombre: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    let direccion = if id == "s1" { "http://127.0.0.1:3773" } else { "http://$id:3773" }
+    b.avisar_de("", .Vinculado { servidor: Servidor { id: id.clone(), direccion, nombre: nombre.clone() } })
+    b.avisar_de(id, .Cambio { enlace: .EnLinea })
+    b.mesa.app.ordenes.clear()
+}
+
+/// Hace lo que se le pidió al taller, como la tarea de verdad.
+pub fn Banco.trabajar(mut b: Banco) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    for o in move std.mem.take(mut b.mesa.app.ordenes) {
+        if o is .Vcs { repo, accion } { b.avisar_de("", repo.hacer(accion)) } else { b.mesa.app.ordenes.push(move o) }
+    }
+}
+
+/// Lo que se mandó, como `servidor clase carga`, y lo vacía.
+pub fn Banco.mandado(mut b: Banco) -> Vec<str> {
+    let out: Vec<str> = []
+    for o in move std.mem.take(mut b.mesa.app.ordenes) {
+        match o {
+            .A { servidor, encargo } => match encargo {
+                .Mandar { carga, .. } => out.push("$servidor mandar $carga"),
+                .Lanzar { carga, .. } => out.push("$servidor lanzar $carga"),
+                .Crear { carga, .. } => out.push("$servidor crear $carga"),
+                .Mirar { hilo, marca } => out.push("$servidor mirar $hilo ${marca.secuencia} ${marca.registro}"),
+                .Salida { item, .. } => out.push("$servidor salida $item"),
+                .Reclamar { .. } => out.push("$servidor reclamar"),
+                // Las tareas programadas y los íconos de los proyectos se piden solos.
+                .Asomarse { de: .Tareas, .. } => (),
+                .Preguntar { de: .Imagen { id }, .. } => if !id.starts_with("icono:") { out.push("$servidor otro") },
+                _ => out.push("$servidor otro"),
+            },
+            .Conectar { servidor, marca } => out.push("conectar ${servidor.id} ${marca.secuencia} ${marca.registro}"),
+            .Olvidar { servidor } => out.push("olvidar $servidor"),
+            _ => out.push("otra"),
+        }
+    }
+    out
+}
+
+priv const LISTA: str = "cuerpo/barra/listas"
+priv const CHAT: str = "cuerpo/centro/chat"
+priv const AJUSTES: str = "ajustes/centro/panel/lado"
+priv const GENERAL: str = "ajustes/centro/panel/lado/contenido-General"
+priv const MAC: str = "ajustes/centro/panel/lado/contenido-Environments/conectadas/grupo/equipo-s1"
+priv const MANTENER: str = "ajustes/centro/panel/lado/contenido-Maintenance"
+
+/// Lo que se abre flotando: las listas del mensaje, las de `Settings` y las acciones de un hilo.
+priv const FLOTA: str = "lista/lugar/panel"
+priv const PROVEEDORES: str = "$FLOTA/catalogo/proveedores"
+priv const CATALOGO: str = "$FLOTA/catalogo/opciones"
+/// En la Mac, la columna del razonamiento al lado de los modelos.
+priv const COL_MODELO: str = "$FLOTA/catalogo/niveles"
+priv const NIVELES: str = "$COL_MODELO/valores"
+
+/// Elige un nivel: en el celular tiene su botón; en la Mac está en el menú del modelo, que queda abierto.
+pub fn Banco.elegir_nivel(mut b: Banco, id: str, nivel: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } {
+    if b.mesa.app.movil.activo {
+        b.tocar("$COMP/controles/op-$id")
+        b.tocar("$FLOTA/v-$nivel")
+        return
+    }
+    b.tocar("$COMP/controles/selector")
+    b.tocar("$NIVELES/v-$nivel")
+    if !b.se_ve("$NIVELES/v-$nivel/esta") { std.r#test.fail_msg("no quedó elegido $nivel") }
+    b.golpe(.Key { key: .Escape })
+}
+priv const SELECTOR: str = "selector/lugar/panel"
+priv const MENU: str = "menu/lugar/panel"
+
+priv const PANEL: str = "nuevo-proyecto/centro/panel/cuerpo"
+
+@timeout(ms: 120_000)
+test "crear un proyecto Kai y uno Git tocando la interfaz" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-ui-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let casa = tmp.join("casa")?
+        std.sys.Fs.make_dir_all(casa)?
+        let db = tmp.join("t4.db")?
+        let b = Banco.nuevo(casa, db)
+
+        // Sin nombre no crea nada y dice por qué.
+        b.pedir_proyecto_nuevo()
+        assert b.se_ve("$PANEL/nombre")
+        b.tocar("$PANEL/acciones/crear")
+        assert b.mesa.app.proyectos.is_empty() && b.mesa.app.error_modal == "Write a name" && b.se_ve("$PANEL/error")
+
+        b.escribir("$PANEL/nombre", "", "alfa")
+        assert b.mesa.app.nombre == "alfa" && b.mesa.app.destino() == .Ok("$casa/alfa")
+        b.tocar("$PANEL/vcs/kai")
+        b.tocar("$PANEL/acciones/crear")
+        assert b.mesa.app.error_modal == "" && b.mesa.app.modal == .Ninguno && !b.se_ve("$PANEL/nombre")
+
+        b.pedir_proyecto_nuevo()
+        b.escribir("$PANEL/nombre", "", "beta")
+        b.tocar("$PANEL/vcs/git")
+        b.tocar("$PANEL/acciones/crear")
+        assert b.mesa.app.error_modal == "" && b.mesa.app.proyectos.len() == 2
+
+        // Los repositorios existen de verdad.
+        assert detectar_vcs("$casa/alfa") == .Kai && detectar_vcs("$casa/beta") == .Git
+        assert repo("$casa/alfa").estado()?.rama == "main" && repo("$casa/beta").estado()?.rama == "main"
+
+        // Cada fila tiene su insignia.
+        b.tocar("cuerpo/barra/cabeza/filtrar")
+        for p in b.mesa.app.proyectos.clone() { assert b.se_ve("elegir/lugar/panel/filas/proyecto-${p.id}/vcs") }
+        b.golpe(.Key { key: .Escape })
+
+        // Repetir la carpeta no crea otro.
+        b.pedir_proyecto_nuevo()
+        b.escribir("$PANEL/nombre", "", "alfa")
+        b.tocar("$PANEL/acciones/crear")
+        assert b.mesa.app.error_modal == "That folder is already a project"
+
+        b.tocar("$PANEL/acciones/cancelar")
+
+        // Al elegir un proyecto se ve en qué rama está y cuánto cambió, y se puede trabajar desde ahí. Los
+        // archivos que deja `kai init` se commitean con el primero.
+        std.sys.write_text("$casa/beta/a.txt", "uno\n")?
+        for p in b.mesa.app.proyectos.clone() {
+            b.elegir_proyecto("${p.id}")
+            b.trabajar()
+            if !b.se_ve("flotante/ficha") { b.tocar("$CHAT/cabeza/ficha") }
+            assert b.se_ve("flotante/ficha/rama") && b.se_ve("flotante/ficha/cambios")
+            assert b.se_ve("flotante/ficha/commit/fila/deshacer") == (p.vcs is .Kai)
+        }
+        let .Some(f) = b.mesa.app.ficha else { assert false; return }
+        assert f.vcs == .Git && f.rama == "main" && f.cambios == "1 changed"
+
+        // Volver a Kai: commit, rama nueva y de vuelta, todo tocando.
+        for p in b.mesa.app.proyectos.clone() { if p.vcs is .Kai { b.elegir_proyecto("${p.id}") } }
+        b.trabajar()
+        std.sys.write_text("$casa/alfa/a.txt", "uno\n")?
+        b.escribir("flotante/ficha/commit/campo", "", "primero")
+        b.tocar("flotante/ficha/commit/fila/hacer")
+        assert b.mesa.app.vcs_ocupado
+        // Mientras trabaja no se pisa con otro pedido.
+        b.tocar("flotante/ficha/commit/fila/hacer")
+        assert b.mesa.app.ordenes.len() == 1
+        b.trabajar()
+        assert b.mesa.app.aviso == "Committed" && b.mesa.app.commit == "" && !b.mesa.app.vcs_ocupado
+        b.tocar("flotante/ficha/rama")
+        b.tocar("ramas/lugar/panel/nueva")
+        b.escribir("ramas/lugar/panel/entrada/nombre", "", "otra")
+        b.tocar("ramas/lugar/panel/entrada/crear")
+        b.trabajar()
+        assert repo("$casa/alfa").estado()?.rama == "otra" && !b.se_ve("ramas")
+        b.tocar("flotante/ficha/rama")
+        b.tocar("ramas/lugar/panel/lista/r-main")
+        b.trabajar()
+        assert repo("$casa/alfa").estado()?.rama == "main" && b.mesa.app.aviso == "On main"
+        // Lo que falla se dice y no borra lo escrito.
+        b.escribir("flotante/ficha/commit/campo", "", "nada")
+        b.tocar("flotante/ficha/commit/fila/hacer")
+        b.trabajar()
+        assert b.mesa.app.aviso == "Nothing to commit" && b.mesa.app.commit == "nada"
+
+        // Al volver a abrir la app siguen ahí.
+        let otra = App.nueva(casa, db)
+        otra.cargar()
+        assert otra.aviso == "" && otra.proyectos.len() == 2
+        assert otra.proyectos[0].titulo == "alfa" && otra.proyectos[0].vcs == .Kai && otra.proyectos[0].ruta == "$casa/alfa"
+        assert otra.proyectos[1].titulo == "beta" && otra.proyectos[1].vcs == .Git
+    }
+}
+
+test "dónde va a quedar un proyecto nuevo" {
+    let casos = [
+        ("app", "~/", "/h/app"), ("app", "~", "/h/app"), ("app", "/x/app/", "/x/app")
+        ("app", "/x/miapp", "/x/miapp/app"), (" app ", " /x ", "/x/app")
+    ]
+    for c in casos {
+        let s = App { nombre: c.0.clone(), carpeta: c.1.clone(), ..App.nueva("/h", "") }
+        assert s.destino() == .Ok(c.2.clone())
+    }
+    for c in [("", "/x"), ("a/b", "/x"), ("..", "/x"), ("app", "relativa"), ("app", "")] {
+        let s = App { nombre: c.0.clone(), carpeta: c.1.clone(), ..App.nueva("/h", "") }
+        assert s.destino() is .Err(_)
+    }
+}
+
+priv fn hilo_vivo() -> Hilo {
+    Hilo {
+        id: "h1", proyecto: "p1", titulo: "Uno", cambio: "2026-02"
+        tareas: [TareaFondo { id: "t", clase: .Subagente, descripcion: "Nexus", hijo: "h9", esperada: false, espera_usuario: false }]
+    }
+}
+
+test "leer un hilo, contestarle y ver sus agentes" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-ui-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let b = Banco.nuevo("/h", tmp.join("t4.db")?)
+        b.vincular("s1", "Mac")
+        b.avisar(.Lista {
+            hilos: [
+                hilo_vivo(), Hilo { id: "h2", proyecto: "p2", titulo: "Dos", cambio: "2026-01" }
+                Hilo { id: "h3", proyecto: "p1", titulo: "Hijo", oculto: true }
+            ]
+            proyectos: [Proyecto { id: "p1", titulo: "T4", ruta: "/no/existe" }]
+        })
+        assert b.se_ve("$LISTA/hilo-s1:h1") && b.se_ve("$LISTA/hilo-s1:h2") && !b.se_ve("$LISTA/hilo-s1:h3")
+
+        // La búsqueda y el proyecto elegido achican la lista.
+        b.escribir("cuerpo/barra/cabeza/buscar/filtro", "", "DOS")
+        assert !b.se_ve("$LISTA/hilo-s1:h1") && b.se_ve("$LISTA/hilo-s1:h2")
+        b.escribir("cuerpo/barra/cabeza/buscar/filtro", "DOS", "")
+        b.elegir_proyecto("s1:p1")
+        assert b.se_ve("$LISTA/hilo-s1:h1") && !b.se_ve("$LISTA/hilo-s1:h2")
+
+        b.tocar("$LISTA/hilo-s1:h1")
+        assert b.mandado() == ["s1 mirar h1 0 "]
+        b.avisar(.Foto {
+            hilo: "h1"
+            items: [
+                Item { id: "i3", orden: 3, tipo: .AvisoSubagente, texto: "Done", hijo: "h8", detalle: "completed" }
+                Item { id: "i1", orden: 1, tipo: .Usuario, texto: "Hola" }
+                Item { id: "i2", orden: 2, tipo: .Asistente, texto: "# Título\n\n- uno\n- dos\n\n```sh\nls\n```" }
+                Item { id: "i4", orden: 4, tipo: .Permiso, texto: "rm x", activo: true, pedido: "q1", opciones: [Opcion { valor: "accept", texto: "Allow", detalle: "" }, Opcion { valor: "decline", texto: "Deny", detalle: "" }] }
+            ]
+            subagentes: [
+                Subagente { id: "s1", hijo: "h9", titulo: "Nexus", proveedor: "codex", estado: "running", progreso: "", resultado: "" }
+                Subagente { id: "s2", hijo: "h8", titulo: "Revisar", proveedor: "claudeAgent", estado: "completed", progreso: "", resultado: "Bien" }
+            ]
+        })
+        let chat = "$CHAT/mensajes-s1:h1"
+        assert [i.id.clone() for i in b.mesa.app.items] == ["i1", "i2", "i3", "i4"]
+        assert b.mesa.app.bloques[1].len() == 4 && b.se_ve("$chat/item-i2/texto/b-0") && b.se_ve("$chat/item-i2/texto/b-3/cuerpo/codigo")
+        // El aviso encontró a su agente: muestra su resultado y no el resumen suelto.
+        assert b.se_ve("$chat/item-i3/fila/quien") && !b.se_ve("$chat/item-i3/mas")
+        b.tocar("$chat/item-i3/fila")
+        assert b.dice_en_pantalla("Bien") && !b.dice_en_pantalla("Done")
+
+        // Lineage: el que corre a la vista, el que terminó dentro de Previous agents.
+        b.tocar("$CHAT/cabeza/ficha")
+        assert b.se_ve("flotante/ficha/agente-s1") && !b.se_ve("flotante/ficha/agente-s2")
+        b.tocar("flotante/ficha/previos")
+        assert b.se_ve("flotante/ficha/agente-s2/abrir/logo/esquina/punto") && !b.se_ve("flotante/ficha/agente-s2/abrir/que/estado")
+
+        // Waiting · Nexus: con Details se ve qué es, y Stop lo corta.
+        assert !b.se_ve("$CHAT/pie/espera/tarea-t")
+        b.tocar("$CHAT/pie/espera/fila/detalles")
+        assert b.se_ve("$CHAT/pie/espera/tarea-t/abrir")
+        b.tocar("$CHAT/pie/espera/fila/parar")
+        b.tocar("$chat/item-i4/opciones/f-0/op-1")
+        let cargas = b.mandado()
+        assert cargas.len() == 2 && cargas[0].contains("\"thread.stop\"") && cargas[1].contains("\"decision\":\"decline\"")
+
+        // Mandar con Enter; si el servidor lo rechaza, lo escrito vuelve.
+        b.escribir("$COMP/campo", "", "¿Seguimos?")
+        b.golpe(.Focus { id: id_de("$COMP/campo") })
+        b.golpe(.Key { key: .Enter })
+        assert b.mesa.app.borrador.texto == "" && b.mesa.app.ordenes.len() == 1
+        let .A { encargo: .Mandar { clave, carga }, .. } = b.mesa.app.ordenes[0] else { assert false; return }
+        assert carga.contains("message.dispatch") && carga.contains("¿Seguimos?")
+        let k = clave
+        b.avisar(.Contestado { clave: k, error: "Thread is archived" })
+        assert b.mesa.app.borrador.texto == "¿Seguimos?" && b.mesa.app.aviso == "Thread is archived"
+
+        // Sin conexión no se pierde nada.
+        b.mesa.app.ordenes.clear()
+        b.avisar(.Cambio { enlace: .Cortado })
+        b.tocar("$COMP/controles/mandar")
+        assert b.mesa.app.ordenes.is_empty() && b.mesa.app.borrador.texto == "¿Seguimos?" && b.mesa.app.aviso == "Not connected"
+    }
+}
+
+test "las secciones de la barra y las acciones de cada hilo" {
+    provide { std.sys.Host } {
+        let b = Banco.nuevo("/h", "")
+        b.vincular("s1", "Mac")
+        let _ = b.mesa.app.reloj()
+        b.avisar(.Lista { proyectos: [], hilos: [
+            Hilo { id: "w", proyecto: "p", titulo: "Anda", estado: .Trabajando }
+            Hilo { id: "a", proyecto: "p", titulo: "Listo" }
+            Hilo { id: "z", proyecto: "p", titulo: "Duerme", pospuesto_hasta: "9999-12-31T23:59:59Z", pospuesto_desde: "2026-01-01T00:00:00Z" }
+            Hilo { id: "f", proyecto: "p", titulo: "Terminado", terminado: true }
+            Hilo { id: "q", proyecto: "p", titulo: "Pide permiso", estado: .Permiso, pospuesto_hasta: "9999-12-31T23:59:59Z" }
+        ] })
+        // Los activos van sin título; lo pospuesto y lo terminado empiezan plegados.
+        for s in ["Working", "Snoozed", "Settled"] { assert b.se_ve("$LISTA/seccion-$s") }
+        assert b.se_ve("$LISTA/hilo-s1:a") && b.se_ve("$LISTA/hilo-s1:w") && !b.se_ve("$LISTA/hilo-s1:z") && !b.se_ve("$LISTA/hilo-s1:f")
+        for s in ["Working", "Snoozed", "Settled"] { b.tocar("$LISTA/seccion-$s") }
+        assert !b.se_ve("$LISTA/hilo-s1:w") && b.se_ve("$LISTA/hilo-s1:z") && b.se_ve("$LISTA/hilo-s1:f")
+
+        // Settle, Archive y Unsnooze van derecho.
+        for c in [("a", "terminar", "thread.settle"), ("f", "terminar", "thread.unsettle"), ("z", "posponer", "thread.unsnooze"), ("a", "archivar", "thread.archive")] {
+            b.abrir_menu("${c.0}")
+            b.tocar("$MENU/${c.1}")
+            let m = b.mandado()
+            assert m.len() == 1 && m[0].starts_with("s1 mandar {\"type\":\"${c.2}\"") && m[0].contains("\"threadId\":\"${c.0}\"")
+            assert !b.se_ve("$MENU")
+        }
+        // Snooze pregunta hasta cuándo; con un permiso pendiente no se ofrece.
+        b.abrir_menu("a")
+        b.tocar("$MENU/posponer")
+        b.tocar("$MENU/plazos/siempre")
+        assert b.mandado()[0].contains("\"snoozedUntil\":\"9999-12-31T23:59:59.000Z\"")
+        b.abrir_menu("q")
+        assert !b.se_ve("$MENU/posponer")
+        b.golpe(.Key { key: .Escape })
+        // Delete se confirma.
+        b.abrir_menu("a")
+        b.tocar("$MENU/borrar")
+        assert b.mesa.app.ordenes.is_empty() && b.mesa.app.modal is .BorrarHilo && !b.se_ve(MENU)
+        // Cancelar no borra, y Escape tampoco.
+        b.tocar("borrar-hilo/centro/panel/cuerpo/acciones/cancelar")
+        b.abrir_menu("a")
+        b.tocar("$MENU/borrar")
+        b.golpe(.Key { key: .Escape })
+        assert b.mesa.app.ordenes.is_empty() && b.mesa.app.modal is .Ninguno
+        b.abrir_menu("a")
+        b.tocar("$MENU/borrar")
+        b.tocar("borrar-hilo/centro/panel/cuerpo/acciones/borrar")
+        assert b.mandado()[0].contains("\"thread.delete\"")
+        // Rename.
+        b.abrir_menu("a")
+        assert !b.se_ve("$MENU/titulo")
+        b.tocar("$MENU/cambiar-nombre")
+        assert !b.se_ve("menu") && b.mesa.app.menu == "s1:a"
+        b.escribir("$LISTA/hilo-s1:a/abajo/nombre/campo", "Listo", "Otro nombre")
+        b.golpe(.Key { key: .Enter })
+        let m = b.mandado()
+        assert m[0].contains("thread.metadata.update") && m[0].contains("\"title\":\"Otro nombre\"")
+    }
+}
+
+test "un hilo pospuesto vuelve a su hora, o antes si pasa algo nuevo" {
+    let ahora = "2026-06-10T12:00:00Z"
+    let h = Hilo { id: "h", proyecto: "", titulo: "", pospuesto_hasta: "2026-06-11T12:00:00.000Z", pospuesto_desde: "2026-06-09T12:00:00.000Z", terminado: true }
+    assert h.seccion(ahora) == .Pospuesto && h.seccion("2026-06-12T00:00:00Z") == .Terminado
+    let casos = [
+        (Hilo { estado: .Permiso, ..h.clone() }, false), (Hilo { estado: .Trabajando, ..h.clone() }, true)
+        (Hilo { estado: .Pregunta, pregunto: "2026-06-08T00:00:00.000Z", ..h.clone() }, true), (Hilo { estado: .Pregunta, pregunto: "2026-06-10T00:00:00.000Z", ..h.clone() }, false)
+        (Hilo { estado: .Fallo, fin: "2026-06-08T00:00:00.000Z", ..h.clone() }, true), (Hilo { estado: .Fallo, fin: "2026-06-10T00:00:00.000Z", ..h.clone() }, false)
+    ]
+    for c in casos { assert c.0.pospuesto(ahora) == c.1 }
+}
+
+test "hasta cuándo se pospone" {
+    provide { std.sys.Host } {
+        // Miércoles 10 de junio de 2026.
+        let t = std.time.parse_rfc3339("2026-06-10T15:20:30Z")?
+        assert hasta_cuando(.En { minutos: 60 }, t) == "2026-06-10T16:20:30.000Z" && hasta_cuando(.En { minutos: 180 }, t) == "2026-06-10T18:20:30.000Z"
+        let hoy = std.time.local(t)?.date
+        for dia in [DiaDePlazo.Manana, .Proximo { dia: .Mon }] {
+            let p = Plazo.A { dia, minuto: 540 }
+            let cae = std.time.local(std.time.parse_rfc3339(hasta_cuando(p, t))?)?
+            assert cae.time.hour.to_i64() == 9 && cae.time.minute.to_i64() == 0 && cae.time.second.to_i64() == 0
+            if dia is .Manana { assert cae.date == std.time.add_days(hoy, 1) } else { assert std.time.weekday(cae.date) == .Mon && cae.date > hoy }
+        }
+    }
+}
+
+test "subagentes: abrir, volver y frenar, también en otra computadora" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-ui-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let b = Banco.nuevo("/h", tmp.join("t4.db")?)
+        b.vincular("s1", "Mac")
+        b.avisar(.Lista { proyectos: [], hilos: [
+            Hilo { id: "h1", proyecto: "p", titulo: "Padre" }, Hilo { id: "h2", proyecto: "p", titulo: "Hijo", oculto: true, padre: "h1" }
+        ] })
+        b.tocar("$LISTA/hilo-s1:h1")
+        let base = Subagente { id: "a", hijo: "h2", titulo: "Hijo", proveedor: "codex", estado: "running", progreso: "", resultado: "", corrida: "r1", propio: true }
+        let foto: Vec<Subagente> = [
+            base.clone()
+            Subagente { id: "remoto", hijo: "h7", servidor_hijo: "s2", nombre_servidor: "asus", ..base.clone() }
+            Subagente { id: "nativo", hijo: "", propio: false, nativo_frenable: true, ..base.clone() }
+            Subagente { id: "suelto", hijo: "", propio: false, ..base.clone() }
+        ]
+        b.avisar(.Foto { hilo: "h1", items: [], subagentes: foto })
+        b.avisar(.MarcaHilo { hilo: "h1", marca: Marca { secuencia: 5, registro: "r" } })
+        b.mesa.app.ordenes.clear()
+        let agentes = "flotante/ficha"
+        b.tocar("$CHAT/cabeza/ficha")
+
+        // Con hilo propio se frena por el padre y se para el hilo; uno del agente, solo por el padre.
+        b.tocar("$agentes/agente-a/frenar")
+        let m = b.mandado()
+        assert m.len() == 2 && m[0].contains("\"subagent.stop\"") && m[0].contains("\"runId\":\"r1\",\"subagentId\":\"a\"") && m[1].contains("\"thread.stop\"") && m[1].contains("\"h2\"")
+        b.tocar("$agentes/agente-nativo/frenar")
+        assert b.mandado().len() == 1
+        assert !b.se_ve("$agentes/agente-suelto/frenar")
+
+        // Abrir y volver. Lo ya visto del padre aparece sin esperar, y se pide solo lo que falta.
+        b.tocar("$agentes/agente-a/abrir")
+        assert b.mandado() == ["s1 mirar h2 0 "] && b.mesa.app.abierto() is .Some(_)
+        b.tocar("$CHAT/cabeza/volver")
+        assert b.mandado() == ["s1 mirar h1 5 r"] && b.mesa.app.cargado && b.mesa.app.subagentes.len() == 4 && !b.se_ve("$CHAT/cabeza/volver")
+
+        // El de otra computadora necesita que esté vinculada.
+        b.tocar("$agentes/agente-remoto/abrir")
+        assert b.mesa.app.hilo == "h1" && b.mesa.app.aviso == "Connect to asus to open this agent"
+        b.vincular("s2", "asus")
+        b.tocar("$agentes/agente-remoto/abrir")
+        assert b.mandado() == ["s1 mirar  0 ", "s2 mirar h7 0 "] && b.mesa.app.servidor == "s2"
+        // La lista de la asus puede no traerlo: sigue abierto y se puede volver.
+        b.avisar_de("s2", .Lista { hilos: [], proyectos: [] })
+        assert b.mesa.app.hilo == "h7"
+        b.tocar("$CHAT/cabeza/volver")
+        assert b.mesa.app.servidor == "s1" && b.mesa.app.hilo == "h1"
+        b.mesa.app.ordenes.clear()
+        b.tocar("$agentes/agente-remoto/frenar")
+        let r = b.mandado()
+        assert r.len() == 2 && r[0].starts_with("s1 mandar") && r[1].starts_with("s2 mandar") && r[1].contains("\"h7\"")
+    }
+}
+
+test "la salida de una herramienta se pide una vez, y vencida nunca" {
+    provide { std.sys.Host } {
+        let b = Banco.nuevo("/h", "")
+        b.vincular("s1", "Mac")
+        b.avisar(.Lista { proyectos: [], hilos: [Hilo { id: "h", proyecto: "p", titulo: "Uno" }] })
+        b.tocar("$LISTA/hilo-s1:h")
+        let paso = Item { id: "a", tipo: .Paso, texto: "Ran", detalle: "ls", salida: .Omitida }
+        b.avisar(.Foto { hilo: "h", subagentes: [], items: [paso.clone(), Item { id: "v", orden: 1, salida: .Vencida, ..paso.clone() }, Item { id: "s", orden: 2, salida: .SinSalida, ..paso.clone() }] })
+        b.mesa.app.ordenes.clear()
+        let chat = "$CHAT/mensajes-s1:h"
+        // Los tres juntos son un renglón hasta que se lo abre.
+        assert !b.se_ve("$chat/item-v")
+        b.tocar("$chat/grupo-a")
+        b.tocar("$chat/item-v/paso")
+        assert b.se_ve("$chat/item-v/mas/vencida") && b.mesa.app.ordenes.is_empty()
+        b.tocar("$chat/item-a/paso")
+        assert b.se_ve("$chat/item-a/mas/falta") && b.mandado() == ["s1 salida a"]
+        b.avisar(.Salida { hilo: "h", item: "a", salida: .Entera, texto: "archivo.txt" })
+        assert b.se_ve("$chat/item-a/mas/salida/cuerpo/codigo")
+        // El servidor la vuelve a omitir en el próximo aviso: la que ya se tiene queda.
+        b.avisar(.ItemPuesto { hilo: "h", item: paso })
+        b.tocar("$chat/item-a/paso")
+        b.tocar("$chat/item-a/paso")
+        assert b.se_ve("$chat/item-a/mas/salida/cuerpo/codigo") && b.mesa.app.ordenes.is_empty() && !b.se_ve("$chat/item-s/paso/flecha")
+    }
+}
+
+/// La configuración de una Mac con Claude y el Claude de la asus por Eco.
+priv fn config_con_eco() -> Config fails { std.json.Bad } {
+    leer_config(std.json.Cursor.new(r#"{
+        "environment": {"label": "Mac"},
+        "providers": [
+            {"instanceId":"claudeAgent","driver":"claudeAgent","displayName":"Claude","enabled":true,"status":"ready","auth":{"status":"ok","email":"yo@casa"},"models":[{"slug":"claude-opus-5-6","name":"Claude Opus 5.6","isDefault":true}]},
+            {"instanceId":"eco","driver":"acpRegistry","enabled":true,"status":"ready","models":[{"slug":"opus","name":"Opus 5.6"}]}
+        ],
+        "settings": {"defaultRuntimeMode":"auto","providerInstances":{"eco":{"driver":"acpRegistry","config":{"commandArgs":["--host","asus","acp","claude"]}}}}
+    }"#))?
+}
+
+test "al activar Auto un hilo nuevo corre en la computadora que puede más" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-ui-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = tmp.join("t4.db")?
+        let b = Banco.nuevo("/h", db)
+        b.mesa.app.a_la_mas_potente = true
+        b.vincular("s1", "Mac")
+        b.avisar(.Lista { hilos: [], proyectos: [Proyecto { id: "p", titulo: "T4", ruta: "/no/existe" }] })
+        b.avisar(.Configurado { config: config_con_eco()? })
+        b.avisar(.Recursos { nucleos: 12, memoria: 32, carga: CargaEquipo {} })
+        b.empezar_en("s1:p")
+        assert b.se_ve("$COMP/controles/selector") && b.mesa.app.rotulo == "Opus 5.6"
+
+        // Aparece la asus, con la misma cuenta y más recursos.
+        b.vincular("s2", "demo-asus")
+        let alla = config_con_eco()?
+        alla.nombre = "demo-asus"
+        b.avisar_de("s2", .Configurado { config: alla })
+        assert b.mesa.app.rotulo == "Opus 5.6"
+        b.avisar_de("s2", .Recursos { nucleos: 24, memoria: 64, carga: CargaEquipo {} })
+        // El modelo no cambia: dónde corre lo dice el selector de computadora.
+        assert b.mesa.app.rotulo == "Opus 5.6" && b.mesa.app.donde_corre_nuevo == "Auto · demo-asus (via Eco)"
+        // Se apaga y vuelve.
+        b.avisar_de("s2", .Cambio { enlace: .Cortado })
+        assert b.mesa.app.donde_corre_nuevo == "Auto · Mac"
+        b.avisar_de("s2", .Cambio { enlace: .EnLinea })
+
+        // La misma cuenta en otra computadora no se repite entre los modelos.
+        b.tocar("$COMP/controles/selector")
+        assert !b.se_ve("$PROVEEDORES/p-eco")
+        b.tocar("$PROVEEDORES/p-claudeAgent")
+        b.tocar("$CATALOGO/modelos-claudeAgent/m-claudeAgent-claude-opus-5-6")
+        // El menú queda abierto, como en T3: al lado se puede ajustar el razonamiento.
+        assert b.mesa.app.rotulo == "Opus 5.6" && b.se_ve(FLOTA)
+        b.golpe(.Key { key: .Escape })
+        assert !b.se_ve(FLOTA)
+        // Con el modelo elegido a mano, Auto sigue buscando dónde correrlo.
+        assert b.mesa.app.donde_corre_nuevo == "Auto · demo-asus (via Eco)"
+
+        // Si el servidor no lo crea, lo escrito vuelve; si lo crea, se abre.
+        for error in ["Nope", ""] {
+            b.mesa.app.ordenes.clear()
+            b.escribir("$COMP/campo", b.mesa.app.borrador.texto.clone(), "Arreglá esto")
+            b.tocar("$COMP/controles/mandar")
+            assert b.mesa.app.lanzando && b.mesa.app.borrador.texto == ""
+            let .A { servidor, encargo: .Lanzar { clave, carga } } = b.mesa.app.ordenes[0] else { assert false; return }
+            assert servidor == "s1" && carga.contains("\"modelSelection\":{\"instanceId\":\"eco\",\"model\":\"opus\"}") && carga.contains("\"runtimeMode\":\"auto\"") && carga.contains("\"projectId\":\"p\"")
+            let k = clave
+            b.avisar(.Contestado { clave: k, error: "$error" })
+            assert b.mesa.app.nuevo == (error == "Nope") && b.mesa.app.borrador.texto == (if error == "Nope" { "Arreglá esto" } else { "" })
+        }
+        assert b.mesa.app.hilo.len() > 0 && b.mesa.app.titulo == "Arreglá esto"
+
+        // Se recuerda el agente, no la computadora.
+        let otra = App.nueva("/h", db)
+        otra.cargar()
+        assert otra.ultima == .Some(Eleccion { instancia: "claudeAgent", modelo: "claude-opus-5-6" })
+    }
+}
+
+test "varios servidores a la vez, y al volver a abrir retoma cada uno" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-ui-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = tmp.join("t4.db")?
+        let b = Banco.nuevo("/h", db)
+        b.mesa.app.cargar()
+        b.avisar_de("", .Vinculado { servidor: Servidor { id: "s1", direccion: "http://127.0.0.1:3773", nombre: "Mac" } })
+        assert b.mandado() == ["conectar s1 0 "] && b.se_ve("cuerpo/barra/paginas/Devices/aviso/punto") && !b.se_ve("cuerpo/barra/vacio/conectar-a")
+        b.vincular("s2", "asus")
+        // El mismo id en los dos no se mezcla.
+        b.avisar(.Lista { hilos: [Hilo { id: "h", proyecto: "p", titulo: "En la Mac" }], proyectos: [Proyecto { id: "p", titulo: "Uno", ruta: "/x" }] })
+        b.avisar(.MarcaLista { marca: Marca { secuencia: 10, registro: "ra" } })
+        b.avisar_de("s2", .Lista { hilos: [Hilo { id: "h", proyecto: "p", titulo: "En la asus" }], proyectos: [Proyecto { id: "p", titulo: "Dos", ruta: "/x" }] })
+        b.avisar_de("s2", .MarcaLista { marca: Marca { secuencia: 90, registro: "rb" } })
+        assert b.se_ve("$LISTA/hilo-s1:h") && b.se_ve("$LISTA/hilo-s2:h")
+        b.elegir_proyecto("s2:p")
+        assert !b.se_ve("$LISTA/hilo-s1:h") && b.se_ve("$LISTA/hilo-s2:h")
+        // Las carpetas de otra computadora no se miran acá: se le pregunta a ella una vez.
+        assert b.mandado().len() == 1
+        b.elegir_proyecto("s2:p")
+        b.mesa.app.guardar(true)
+
+        let otra = Banco.nuevo("/h", db)
+        otra.mesa.app.cargar()
+        otra.dibujar()
+        assert otra.mandado() == ["conectar s1 10 ra", "conectar s2 90 rb"]
+        assert otra.se_ve("$LISTA/hilo-s1:h") && otra.se_ve("$LISTA/hilo-s2:h") && otra.mesa.app.remotos.len() == 2
+        // Uno cambia y otro se va: se guarda solo eso.
+        otra.avisar(.HiloPuesto { hilo: Hilo { id: "n", proyecto: "p", titulo: "Nuevo" } })
+        otra.avisar(.HiloSacado { id: "h" })
+        otra.avisar(.MarcaLista { marca: Marca { secuencia: 12, registro: "ra" } })
+        otra.mesa.app.guardar(false)
+        // Una base restaurada: la lista nueva reemplaza a la vieja entera, y solo la de ese servidor.
+        otra.avisar_de("s2", .Lista { hilos: [Hilo { id: "z", proyecto: "p", titulo: "Restaurado" }], proyectos: [] })
+        otra.avisar_de("s2", .MarcaLista { marca: Marca { secuencia: 3, registro: "rc" } })
+        otra.mesa.app.guardar(false)
+        let fin = App.nueva("/h", db)
+        fin.cargar()
+        assert [h.clave() for h in fin.hilos] == ["s1:n", "s2:z"] && [p.clave() for p in fin.remotos] == ["s1:p"]
+        let .Conectar { marca, .. } = fin.ordenes[1] else { assert false; return }
+        assert marca == Marca { secuencia: 3, registro: "rc" }
+
+        // Desvincular uno no toca al otro.
+        otra.ajustes("Environments")
+        otra.tocar("$MAC/desconectar")
+        otra.tocar("${en_hoja("desconectar")}/acciones/desconectar")
+        assert otra.mandado() == ["olvidar s1"] && !otra.se_ve("$LISTA/hilo-s1:n") && otra.se_ve("$LISTA/hilo-s2:z")
+        // Lo que todavía estaba en camino ya no cuenta.
+        otra.avisar(.HiloPuesto { hilo: Hilo { id: "tarde", proyecto: "p", titulo: "Tarde" } })
+        assert otra.mesa.app.hilos.len() == 1
+        let sin = App.nueva("/h", db)
+        sin.cargar()
+        assert sin.equipos.len() == 1 && sin.hilos.len() == 1
+    }
+}
+
+test "achicar la base de un servidor se confirma" {
+    provide { std.sys.Host } {
+        let b = Banco.nuevo("/h", "")
+        b.vincular("s1", "Mac")
+        b.ajustes("Maintenance")
+        let base = BaseRemota { bytes: 10 * GIB, recuperables: GIB - 1, incremental: false, puede: true, comando: "t3 compact", fallo: "" }
+        b.avisar(.Base { base: .Some(base.clone()) })
+        assert !b.se_ve("$MANTENER/equipo-s1/grupo/base/reclamar")
+        base.recuperables = 3 * GIB
+        b.avisar(.Base { base: .Some(base.clone()) })
+        b.tocar("$MANTENER/equipo-s1/grupo/base/reclamar")
+        let panel = "reclamo/centro/panel/cuerpo"
+        assert b.se_ve("$panel/que") && b.mesa.app.ordenes.is_empty()
+        b.tocar("$panel/acciones/cancelar")
+        assert b.mesa.app.ordenes.is_empty()
+        b.tocar("$MANTENER/equipo-s1/grupo/base/reclamar")
+        b.tocar("$panel/acciones/reiniciar")
+        assert b.mandado() == ["s1 reclamar"] && b.mesa.app.equipos[0].reclamando
+        // Se apaga, vuelve, y ya no hay nada que reclamar.
+        b.avisar(.Cambio { enlace: .Cortado })
+        assert b.mesa.app.equipos[0].reclamando
+        b.avisar(.Cambio { enlace: .EnLinea })
+        b.avisar(.Base { base: .None })
+        assert !b.mesa.app.equipos[0].reclamando && b.mesa.app.equipos[0].reclamo_dijo == "Rebuilt" && !b.se_ve("$MANTENER/equipo-s1/grupo/base/reclamar")
+        // Uno que no puede solo muestra el comando.
+        base.puede = false
+        b.avisar(.Base { base: .Some(base.clone()) })
+        b.tocar("$MANTENER/equipo-s1/grupo/base/reclamar")
+        assert b.se_ve("$panel/comando/cuerpo/codigo") && !b.se_ve("$panel/acciones/reiniciar")
+    }
+}
+
+test "contestar una pregunta con opciones y con texto propio" {
+    provide { std.sys.Host } {
+        let b = Banco.nuevo("/h", "")
+        b.vincular("s1", "Mac")
+        b.avisar(.Lista { proyectos: [], hilos: [Hilo { id: "h1", proyecto: "p", titulo: "Uno" }] })
+        b.tocar("$LISTA/hilo-s1:h1")
+        b.mesa.app.ordenes.clear()
+        let ops: Vec<Opcion> = [Opcion { valor: "r", texto: "Red", detalle: "" }, Opcion { valor: "a", texto: "Blue", detalle: "" }]
+        b.avisar(.Foto {
+            hilo: "h1", subagentes: []
+            items: [Item { id: "i", tipo: .Pregunta, activo: true, pedido: "q", preguntas: [
+                Pregunta { id: "uno", titulo: "", texto: "Which?", opciones: ops.clone(), varias: false, libre: true }
+                Pregunta { id: "dos", titulo: "", texto: "Which ones?", opciones: ops, varias: true, libre: false, obligatoria: .Some(true) }
+            ] }]
+        })
+        b.tocar("$COMP/pregunta-uno/op-0")
+        assert !b.mesa.app.respondido(b.mesa.app.items[0])
+        for _ in 0..2u64 { b.tocar(SEGUIR) }
+        assert b.mesa.app.ordenes.is_empty() && b.mesa.app.aviso == "Answer every question first"
+        b.tocar("$COMP/controles/volver")
+        b.tocar("$COMP/pregunta-uno/op-1")
+        assert b.mesa.app.valores_de(b.mesa.app.clave_pregunta("q", "uno")) == ["a"]
+        b.escribir("$COMP/respuesta-uno/campo", "", "Green")
+        b.tocar(SEGUIR)
+        b.tocar("$COMP/pregunta-dos/op-0")
+        b.tocar("$COMP/pregunta-dos/op-1")
+        assert b.mesa.app.respondido(b.mesa.app.items[0])
+        b.tocar(SEGUIR)
+        assert b.mesa.app.ordenes.len() == 1
+        let .A { encargo: .Mandar { carga, .. }, .. } = b.mesa.app.ordenes[0] else { assert false; return }
+        assert carga.contains("\"answers\":{\"uno\":\"Green\",\"dos\":[\"r\",\"a\"]}")
+    }
+}
+
+test "la conversación sigue el final salvo que se suba a leer" {
+    provide { std.sys.Host } {
+        let b = Banco.nuevo("/h", "")
+        b.vincular("s1", "Mac")
+        b.avisar(.Lista { proyectos: [], hilos: [Hilo { id: "h1", proyecto: "p", titulo: "Uno" }] })
+        b.tocar("$LISTA/hilo-s1:h1")
+        b.avisar(.Foto { hilo: "h1", subagentes: [], items: [Item { id: "i$n", orden: n, tipo: .Usuario, texto: "Mensaje $n" } for n in 0..100] })
+        let id = id_de("$CHAT/mensajes-s1:h1")
+        // Solo las últimas se dibujan.
+        assert b.se_ve("$CHAT/mensajes-s1:h1/item-i99") && !b.se_ve("$CHAT/mensajes-s1:h1/item-i39")
+        let f = Fondo {}
+        assert f.seguir(mut b.escena, "s1:h1") && !f.seguir(mut b.escena, "s1:h1")
+        let fin = b.escena.scroll_of(id)
+        assert fin > 500.0
+        b.avisar(.ItemPuesto { hilo: "h1", item: Item { id: "nuevo", orden: 200, tipo: .Usuario, texto: "Otro" } })
+        assert f.seguir(mut b.escena, "s1:h1") || b.escena.scroll_of(id) >= fin
+
+        // Subo a leer: lo nuevo no me mueve.
+        let abajo = b.escena.scroll_of(id)
+        let ahora = b.escena.now_ns
+        assert b.escena.eph.scroll_by(id, -400.0, abajo, ahora)
+        b.avisar(.ItemPuesto { hilo: "h1", item: Item { id: "i50", orden: 50, tipo: .Usuario, texto: "uno\ndos\ntres\ncuatro" } })
+        assert !f.seguir(mut b.escena, "s1:h1") && b.escena.scroll_of(id) < abajo - 300.0
+
+        // De vuelta abajo, la barra que aparece achica el chat y no tapa el último mensaje.
+        let Some(lejos) = b.escena.scroll_range_for(id.bits) else { assert false; return }
+        let donde = b.escena.scroll_of(id)
+        assert b.escena.eph.scroll_by(id, lejos.most - donde, lejos.most, ahora)
+        let _ = f.seguir(mut b.escena, "s1:h1")
+        b.mesa.app.hilos[0].tareas = [TareaFondo { id: "t", clase: .Subagente, descripcion: "Nexus", hijo: "h9", esperada: false, espera_usuario: false }]
+        b.dibujar()
+        assert b.se_ve("$CHAT/pie/espera/fila/parar") && f.seguir(mut b.escena, "s1:h1")
+        let Some(final) = b.escena.scroll_range_for(id.bits) else { assert false; return }
+        assert final.most - b.escena.scroll_of(id) < 0.5
+    }
+}
+
+test "un texto que llega de a trozos se ve entero y como Markdown" {
+    provide { std.sys.Host } {
+        let b = Banco.nuevo("/h", "")
+        b.mesa.app.servidor = "s1"
+        b.mesa.app.hilo = "h1"
+        b.avisar(.ItemPuesto { hilo: "h1", item: Item { id: "i", tipo: .Asistente, texto: "# Ho" } })
+        b.avisar(.Trozo { hilo: "h1", id: "i", desde: 4, texto: "la 😀" })
+        b.avisar(.Trozo { hilo: "h1", id: "i", desde: 9, texto: "\n\nchau" })
+        b.avisar(.Trozo { hilo: "otro", id: "i", desde: 0, texto: "no" })
+        assert b.mesa.app.bloques[0].len() == 2
+        assert b.mesa.app.bloques[0][0].clase == .Titulo && b.mesa.app.bloques[0][0].texto == "Hola 😀"
+        assert b.mesa.app.bloques[0][1].texto == "chau"
+    }
+}

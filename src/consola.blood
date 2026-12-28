@@ -1,0 +1,758 @@
+/// El cajón `Terminal` de un hilo, con una pestaña por terminal. El proceso corre en el servidor de T3, así que la misma terminal se ve
+/// desde cualquier app; acá solo se la dibuja, con el emulador de Blood (`ui.terminal`).
+namespace t4
+
+/// T3 numera las de cada hilo: `term-1`, `term-2`…
+priv const TERMINAL: str = "term-"
+
+/// Cuántas entran en la barra de un hilo.
+priv const PESTANAS: u64 = 8
+
+/// Las medidas del cajón de T3 (`ThreadTerminalDrawer.tsx`): la de fábrica, la mínima y qué parte de la ventana puede ocupar.
+priv const ALTO_CONSOLA: f32 = 260.0
+priv const ALTO_CONSOLA_MINIMO: f32 = 180.0
+priv const PARTE_DE_CONSOLA: f32 = 0.75
+
+/// Cuánto de lo que ya pasó se pide al abrirla.
+priv const HISTORIA: u64 = 524_288
+
+/// Lo más largo que admite un `terminal.write`, con margen.
+priv const LARGO_ESCRITURA: u64 = 16_384
+
+priv const LETRA_TERMINAL: f32 = 13.0
+
+@derive(Eq, Show) pub enum EstadoConsola { Conectando, Viva, Terminada { codigo: str }, Rota { motivo: str } }
+
+/// Las terminales que se abrieron en un hilo y cuál se mira. Siguen acá con el cajón escondido.
+pub struct Pestanas { pub clave: str, pub ids: Vec<str>, pub actual: str, pub contadas: bool = false }
+
+pub struct Consola {
+    pub movil: TerminalMovil = TerminalMovil {}
+    /// El hilo al que pertenece lo que se ve; vacío con el cajón cerrado.
+    pub hilo: str = ""
+    pub servidor: str = ""
+    pub carpeta: str = ""
+    /// La que se ve.
+    pub terminal: str = ""
+    pub pestanas: Vec<Pestanas> = []
+    /// La que se pidió cerrar, mientras se pregunta.
+    pub por_cerrar: str = ""
+    /// Lo que se escribe solo cuando la terminal contesta: el comando de un script. Con `hasta_terminar`, T3 la cierra cuando
+    /// el hilo se da por terminado.
+    priv por_correr: str = ""
+    priv corre_en: str = ""
+    priv hasta_terminar: bool = false
+    /// Ya llegó una foto para este attach. Al reconectar no hay que reiniciar una shell detenida.
+    priv recibida: bool = false
+    pub alto_elegido: f32 = ALTO_CONSOLA
+    /// Lo que se está llevando el borde de arriba.
+    pub arrastre: Option<Arrastre> = .None
+    pub estado: EstadoConsola = .Conectando
+    pub pantalla: ui.terminal.PaneState
+    priv entrada: ui.terminal.InputTracker
+    priv x: f32 = 0.0
+    priv y: f32 = 0.0
+    priv ancho: f32 = 0.0
+    priv alto: f32 = 0.0
+    /// Lo que la ventana tiene que hacer con el portapapeles.
+    pub copiar: str = ""
+    pub pegar: bool = false
+}
+
+pub enum ToqueConsola {
+    Lista
+    Volver
+    Teclado
+    Control
+    Tecla { codigo: i32 }
+    Portapapeles
+    Alternar
+    Abrir
+    Mirar { id: str }
+    /// Mata el proceso y saca la pestaña; con la última se cierra el cajón.
+    Terminar { id: str }
+    /// Ya se contestó que sí, o no hay nada andando.
+    CerrarYa { id: str }
+    /// El borde de arriba. La `x` del toque es acá la altura del mouse.
+    Borde { toque: ToqueBorde }
+    Reabrir
+    Entrada { ev: ui.InputEvent }
+    Pegar { texto: str }
+    /// Pegar varias líneas se confirma: cada una puede ejecutarse sola.
+    ConfirmarPegado
+    NoPegar
+}
+
+pub fn Consola.nueva() -> Consola {
+    Consola { pantalla: ui.terminal.PaneState.new(24, 80, .Dark), entrada: ui.terminal.InputTracker.new() }
+}
+
+pub fn Consola.poner_tema(mut c: Consola, oscuro: bool) { c.pantalla.set_theme(if oscuro { .Dark } else { .Light }) }
+
+pub fn Consola.abierta(c: Consola) -> bool { c.hilo.len() > 0 }
+
+/// La altura que se eligió la vez pasada.
+pub fn Consola.recordar_alto(mut c: Consola, guardado: str) {
+    let n = try { std.text.parse_u64(guardado)? } catch { std.Malformed | std.Overflow => return }
+    c.alto_elegido = std.num.max(ALTO_CONSOLA_MINIMO, std.num.min(n, 10_000).to_f32())
+}
+
+/// Lo que cambia en cada terminal, para no repetirlo en cada pedido.
+priv fn Consola.cual(c: Consola) -> str { cual_consola(c.hilo, c.terminal) }
+
+priv fn cual_consola(hilo: str, id: str) -> str { "\"threadId\":${js(hilo)},\"terminalId\":${js(id)}" }
+
+/// El número de `term-3`, que un T3 viejo escribe `terminal-3` y otro `term-3-<uuid>`.
+priv fn numero_de_terminal(id: str) -> u64 {
+    let resto = if id.starts_with(TERMINAL) { id[TERMINAL.len()..id.len()].clone() } else if id.starts_with("terminal-") { id[9..id.len()].clone() } else { return 0 }
+    std.text.parse_u64(cortar_en(resto, "-").0) catch { std.Malformed | std.Overflow => 0 }
+}
+
+pub fn nombre_de_terminal(id: str) -> str {
+    let n = numero_de_terminal(id)
+    if n > 0 { "Shell $n" } else { id.clone() }
+}
+
+/// El primer número libre, como `nextTerminalId` de T3.
+priv fn terminal_nueva(ids: [str]) -> str {
+    let n: u64 = 1
+    let usados = [numero_de_terminal(x) for x in ids]
+    while usados.contains(n) { n += 1 }
+    "$TERMINAL$n"
+}
+
+/// La limpia para otro hilo u otro proceso, con la medida que ya tenía.
+priv fn Consola.vaciar(mut c: Consola, oscuro: bool) {
+    let (filas, columnas) = (c.pantalla.term.rows(), c.pantalla.term.cols())
+    let (metrica, foco) = (c.pantalla.metrics, c.pantalla.focused)
+    let letra = c.pantalla.font_size_pt
+    c.pantalla = ui.terminal.PaneState.new(filas, columnas, if oscuro { .Dark } else { .Light })
+    c.pantalla.set_metrics(metrica, letra)
+    c.pantalla.focused = foco
+    // La foto puede llegar mientras se está acomodando el teclado. Se perdió el resize pendiente.
+    c.ancho = 0.0
+    c.alto = 0.0
+    c.entrada = ui.terminal.InputTracker.new()
+    c.movil.control = false
+}
+
+// --- Lo que hace ---
+
+/// El índice puede estar vacío: en Android se consulta antes de abrir una sesión.
+priv fn App.indice_de_terminales(mut s: App, clave: str) -> u64 {
+    for i in 0..s.consola.pestanas.len() { if s.consola.pestanas[i].clave == clave { return i } }
+    s.consola.pestanas.push(Pestanas { clave: clave.clone(), ids: [], actual: "" })
+    s.consola.pestanas.len() - 1
+}
+
+/// Las pestañas de un hilo, con una si todavía no tenía.
+priv fn App.pestanas_de(mut s: App, clave: str) -> u64 {
+    let i = s.indice_de_terminales(clave)
+    if s.consola.pestanas[i].ids.is_empty() {
+        s.consola.pestanas[i].ids = ["${TERMINAL}1"]
+        s.consola.pestanas[i].actual = "${TERMINAL}1"
+    }
+    i
+}
+
+/// Las del hilo que se mira.
+pub fn App.pestanas(s: App) -> Vec<str> {
+    let clave = clave_de(s.consola.servidor, s.consola.hilo)
+    for p in s.consola.pestanas { if p.clave == clave { return p.ids.clone() } }
+    []
+}
+
+/// Todavía entra una más en el hilo que se mira.
+pub fn App.entra_otra_terminal(s: App) -> bool {
+    if s.abierto() is .None { return false }
+    let clave = clave_de(s.servidor, s.hilo)
+    for p in s.consola.pestanas { if p.clave == clave { return p.ids.len() < PESTANAS } }
+    true
+}
+
+/// Una pestaña más, con el cajón a la vista. Si el hilo no tenía ninguna, la primera ya es la nueva.
+pub fn App.abrir_otra_terminal(mut s: App) needs { std.sys.Fs, std.sys.Clock } {
+    if !s.entra_otra_terminal() { return }
+    if !s.consola.abierta() {
+        let clave = clave_de(s.servidor, s.hilo)
+        let tenia = false
+        for p in s.consola.pestanas { if p.clave == clave && !p.ids.is_empty() { tenia = true } }
+        s.tocar_consola(.Alternar)
+        if !tenia { return }
+    }
+    s.tocar_consola(.Abrir)
+}
+
+/// Abre, cierra o cambia la terminal según el hilo y la pestaña que se miran.
+pub fn App.acomodar_consola(mut s: App) {
+    let clave = clave_de(s.servidor, s.hilo)
+    if s.movil.activo && !s.consola.movil.lista.is_empty() && s.consola.movil.lista != clave { s.consola.movil.ocultar_lista() }
+    let toca = s.hilo.len() > 0 && s.consolas.contains(clave)
+    let actual = ""
+    if toca {
+        let i = s.pestanas_de(clave)
+        actual = s.consola.pestanas[i].actual.clone()
+    }
+    // Un comando que no llegó a salir no se escribe en otra.
+    if s.consola.corre_en != "$clave $actual" {
+        s.consola.por_correr = ""
+        s.consola.hasta_terminar = false
+    }
+    if toca && s.consola.hilo == s.hilo && s.consola.servidor == s.servidor && s.consola.terminal == actual { return }
+    if s.consola.abierta() {
+        let servidor = s.consola.servidor.clone()
+        s.encargar(servidor, .Terminal { carga: "" })
+        if s.modal is .CerrarTerminal { s.modal = .Ninguno }
+        s.consola.por_cerrar = ""
+        s.consola.pegar = false
+        s.consola.movil.teclado = false
+        s.consola.hilo = ""
+        s.consola.arrastre = .None
+    }
+    if !toca { return }
+    s.consola.hilo = s.hilo.clone()
+    s.consola.servidor = s.servidor.clone()
+    s.consola.terminal = actual
+    s.consola.recibida = false
+    s.consola.vaciar(s.oscuro)
+    s.enganchar(false)
+    s.contar_terminales()
+}
+
+/// Las terminales siguen en el servidor aunque T4 se cierre, y también las abre T3: la primera vez se pregunta cuáles hay.
+priv fn App.contar_terminales(mut s: App) {
+    let i = s.pestanas_de(clave_de(s.consola.servidor, s.consola.hilo))
+    if s.consola.pestanas[i].contadas { return }
+    s.consola.pestanas[i].contadas = true
+    s.consultar_terminales("")
+}
+
+pub fn App.consultar_terminales(mut s: App, script: str) {
+    let (servidor, hilo) = (s.servidor.clone(), s.hilo.clone())
+    s.encargar(servidor, .Asomarse { de: .Terminales { hilo, script: script.clone() }, metodo: "subscribeTerminalMetadata", carga: "{}" })
+}
+
+/// `subscribeTerminalMetadata`: las de ese hilo, y con un script, en cuál correrlo.
+pub fn App.llegaron_terminales(mut s: App, servidor: str, hilo: str, script: str, r: Contestacion) {
+    let clave = clave_de(servidor, hilo)
+    if s.movil.activo && (!s.mirando(servidor, hilo) || !s.eligiendo_terminal() || s.consola.movil.script != script) { return }
+    let i = if s.movil.activo { s.indice_de_terminales(clave) } else { s.pestanas_de(clave) }
+    let ocupadas: Vec<str> = []
+    let datos: Vec<DatosTerminal> = []
+    let hay_lista = r.error.is_empty() && hay(std.json.Cursor.new(r.valor), "terminals") is .Some(lista) && (try lista.kind()) is .Ok(.Array)
+    if hay_lista {
+        let vivas: Vec<str> = []
+        try { cada(std.json.Cursor.new(r.valor), "terminals") { t =>
+            let id = txt(t, "terminalId")
+            // T3 deja anotadas las de sus tareas con otros nombres: acá van las que se numeran.
+            if txt(t, "threadId") != hilo || numero_de_terminal(id) == 0 { return }
+            let estado = txt(t, "status")
+            if estado != "running" && estado != "starting" { return }
+            vivas.push(id.clone())
+            if s.movil.activo { datos.push(DatosTerminal { id: id.clone(), comando: txt(t, "label"), carpeta: txt(t, "cwd"), ocupada: si(t, "hasRunningSubprocess") }) }
+            if si(t, "hasRunningSubprocess") { ocupadas.push(id) }
+        }? } catch { std.json.Bad { .. } => { hay_lista = false } }
+        if s.movil.activo && hay_lista {
+            let actual = s.consola.terminal.clone()
+            s.consola.pestanas[i].ids = if s.consola.abierta() { [actual] } else { [] }
+            s.consola.movil.datos = datos
+        }
+        for id in vivas { if !s.consola.pestanas[i].ids.contains(id) && s.consola.pestanas[i].ids.len() < PESTANAS { s.consola.pestanas[i].ids.push(id.clone()) } }
+        s.consola.pestanas[i].ids.sort_by { a, b => numero_de_terminal(a).cmp(numero_de_terminal(b)) }
+    }
+    if s.movil.activo {
+        s.consola.movil.esperando = false
+        s.consola.movil.script = ""
+        s.consola.pestanas[i].contadas = true
+        if !hay_lista {
+            s.consola.movil.error = if r.error.is_empty() { "Could not list terminals" } else { r.error.clone() }
+            if script.len() > 0 { return }
+        }
+    }
+    if !s.consola.pestanas[i].ids.contains(s.consola.pestanas[i].actual) {
+        let primera = if s.consola.pestanas[i].ids.is_empty() { "" } else { s.consola.pestanas[i].ids[0].clone() }
+        s.consola.pestanas[i].actual = primera
+    }
+    if script.len() == 0 || !s.mirando(servidor, hilo) { return }
+    s.correr_en_una_libre(i, script, if hay_lista { ocupadas } else { s.consola.pestanas[i].ids.clone() })
+}
+
+/// Como `findReusableProjectScriptTerminal`: la que se mira si no corre nada, otra que esté libre, o una nueva.
+priv fn App.correr_en_una_libre(mut s: App, i: u64, script: str, ocupadas: Vec<str>) {
+    let .Some(p) = s.proyecto_actual() else { return }
+    let cual: Option<ScriptDeProyecto> = .None
+    for x in s.scripts_de(p) { if x.id == script { cual = .Some(x.clone()) } }
+    let .Some(x) = cual else { return }
+    let q = s.consola.pestanas[i].clone()
+    let ids: Vec<str> = []
+    if !q.actual.is_empty() { ids.push(q.actual.clone()) }
+    for id in q.ids { if id != q.actual { ids.push(id.clone()) } }
+    let donde = ""
+    // Una que se cierra con el hilo se abre aparte.
+    if !x.hasta_terminar { for id in ids { if donde.len() == 0 && !ocupadas.contains(id) { donde = id.clone() } } }
+    if donde.len() == 0 {
+        if q.ids.len() >= PESTANAS {
+            s.aviso = "Close a terminal to run ${x.nombre}"
+            if s.movil.activo { s.consola.movil.error = s.aviso.clone() }
+            return
+        }
+        donde = terminal_nueva(q.ids)
+        s.consola.pestanas[i].ids.push(donde.clone())
+    }
+    s.consola.pestanas[i].actual = donde.clone()
+    if !s.consolas.contains(q.clave) { s.consolas.push(q.clave.clone()) }
+    // Se pide de nuevo aunque ya se la esté mirando: puede haber terminado, y el comando sale cuando contesta.
+    s.consola.terminal = ""
+    s.consola.por_correr = x.comando.clone()
+    s.consola.corre_en = "${q.clave} $donde"
+    s.consola.hasta_terminar = x.hasta_terminar
+    s.consola.movil.ocultar_lista()
+    s.acomodar_consola()
+}
+
+/// Corre un script del proyecto en la terminal del hilo.
+pub fn App.correr_script(mut s: App, id: str) {
+    let (servidor, hilo) = (s.servidor.clone(), s.hilo.clone())
+    if hilo.len() == 0 || !s.conectada_a(servidor) { return }
+    if s.movil.activo {
+        if !s.eligiendo_terminal() || s.consola.movil.esperando { return }
+        s.consola.movil.esperando = true
+        s.consola.movil.script = id.clone()
+    }
+    s.consultar_terminales(id)
+}
+
+/// Con un espacio adelante no queda en el historial, y cada renglón termina como si se apretara Enter
+/// (`projectScriptTerminalInput`).
+priv fn entrada_de_script(comando: str) -> str { " ${comando.replace("\r\n", "\n").replace("\n", "\r")}\r" }
+
+/// Se suscribe a la terminal. `otra_vez` si el proceso ya había terminado y se quiere uno nuevo.
+pub fn App.enganchar(mut s: App, otra_vez: bool) {
+    let .Some((servidor, carpeta)) = s.lugar_de_trabajo() else {
+        s.consola.estado = .Rota { motivo: "This thread has no folder" }
+        return
+    }
+    s.consola.estado = .Conectando
+    s.consola.movil.sesion += 1
+    s.consola.carpeta = carpeta.clone()
+    let raiz = carpeta.clone()
+    let copia = ""
+    if s.abierto() is .Some(h) {
+        if h.copia.len() > 0 { copia = ",\"worktreePath\":${js(h.copia)}" }
+        for p in s.remotos { if p.id == h.proyecto && p.servidor == h.servidor { raiz = p.ruta.clone() } }
+    }
+    let (filas, columnas) = (s.consola.pantalla.term.rows(), s.consola.pantalla.term.cols())
+    let cual = "${s.consola.cual()},\"cwd\":${js(carpeta)}$copia"
+    // El script puede caer en una que ya había terminado.
+    let de_nuevo = otra_vez || s.consola.por_correr.len() > 0
+    if de_nuevo { s.consola.recibida = false }
+    let retomar = if s.consola.recibida { ",\"resume\":true" } else { "" }
+    let como = "\"cols\":$columnas,\"rows\":$filas,\"env\":{\"T3CODE_PROJECT_ROOT\":${js(raiz)}},\"maxHistoryBytes\":$HISTORIA"
+    s.encargar(servidor, .Terminal { carga: "{$cual,$como$retomar${if de_nuevo { ",\"restartIfNotRunning\":true" } else { "" }}${if s.consola.hasta_terminar { ",\"stopOnSettle\":true" } else { "" }}}" })
+}
+
+/// Hace lo que pidió el emulador. `respuesta`: contesta algo que preguntó el programa, y T3 deja pasar la
+/// de una sola pantalla.
+pub fn App.cumplir(mut s: App, move acciones: Vec<ui.terminal.PaneAction>, respuesta: bool) {
+    let servidor = s.consola.servidor.clone()
+    let cual = s.consola.cual()
+    for a in move acciones {
+        match move a {
+            .SendBytes(b) => for trozo in trozos_de(b.view_of()) {
+                s.encargar(servidor, .Suelto { metodo: "terminal.write", carga: "{$cual,\"data\":${js(trozo)}${if respuesta { ",\"reply\":true" } else { "" }}}" })
+            },
+            .ResizePty { size, .. } => s.encargar(servidor, .Suelto { metodo: "terminal.resize", carga: "{$cual,\"cols\":${size.cols},\"rows\":${size.rows}}" }),
+            .CopyText(texto) => { s.consola.copiar = texto },
+            .RequestPaste => { s.consola.pegar = true },
+            .OpenLink(.Url(url)) => if !respuesta && s.mirando(servidor, s.consola.hilo) && (url.starts_with("https://") || url.starts_with("http://")) { s.abrir_web(url) },
+            _ => (),
+        }
+    }
+}
+
+/// En partes que T3 acepte, sin cortar un carácter.
+priv fn trozos_de(b: [u8]) -> Vec<str> {
+    let todo = std.text.from_utf8_lossy(b)
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < todo.len() {
+        let fin = todo.floor_char_boundary(std.num.min(i + LARGO_ESCRITURA, todo.len()))
+        out.push(todo[i..fin].clone())
+        i = fin
+    }
+    out
+}
+
+pub fn App.a_la_consola(mut s: App, que: ui.terminal.PaneInput) needs { std.sys.Clock } {
+    let acciones: Vec<ui.terminal.PaneAction> = []
+    s.consola.pantalla.handle_input(que, std.sys.Clock.now(), mut acciones)
+    s.cumplir(move acciones, false)
+}
+
+/// Un evento de `terminal.attach`.
+pub fn App.oir_terminal(mut s: App, evento: str) needs { std.sys.Clock } {
+    if !s.consola.abierta() { return }
+    let c = std.json.Cursor.new(evento)
+    // Lo último que contó la pestaña que se miraba antes puede llegar tarde.
+    if !s.consola.corresponde(c) { return }
+    match txt(c, "type") {
+        "snapshot" | "restarted" => {
+            let .Some(f) = hay(c, "snapshot") else { return }
+            if !s.consola.corresponde(f) { return }
+            s.consola.recibida = true
+            s.consola.hasta_terminar = false
+            s.consola.vaciar(s.oscuro)
+            // Lo que ya pasó no se vuelve a contestar.
+            let acciones: Vec<ui.terminal.PaneAction> = []
+            s.consola.pantalla.feed(std.bytes.of_str(txt(f, "history")), std.sys.Clock.now(), mut acciones)
+            s.consola.estado = match txt(f, "status") {
+                "exited" => .Terminada { codigo: codigo_de(f) },
+                "error" => .Rota { motivo: if txt(f, "error").len() > 0 { txt(f, "error") } else { "The terminal failed" } },
+                _ => .Viva,
+            }
+            let comando = std.mem.take(mut s.consola.por_correr)
+            if comando.len() > 0 && s.consola.estado is .Viva { s.cumplir([.SendBytes(std.bytes.Bytes.from_vec(std.bytes.of_str(entrada_de_script(comando))))], false) }
+        },
+        "output" => {
+            let acciones: Vec<ui.terminal.PaneAction> = []
+            s.consola.pantalla.feed(std.bytes.of_str(txt(c, "data")), std.sys.Clock.now(), mut acciones)
+            s.cumplir(move acciones, true)
+        },
+        "cleared" => s.consola.vaciar(s.oscuro),
+        "exited" => { s.consola.estado = .Terminada { codigo: codigo_de(c) } },
+        "closed" => {
+            let id = s.consola.terminal.clone()
+            s.sacar_pestana(id)
+        },
+        "error" => s.consola.fallo(txt(c, "message")),
+        _ => (),
+    }
+}
+
+pub fn Consola.fallo(mut c: Consola, motivo: str) {
+    c.estado = .Rota { motivo: motivo.clone() }
+    c.por_correr = ""
+    c.hasta_terminar = false
+}
+
+/// El snapshot inicial trae las claves adentro de `snapshot`. Los incrementos las traen afuera.
+priv fn Consola.corresponde(c: Consola, evento: std.json.Cursor) -> bool {
+    let (hilo, id) = (txt(evento, "threadId"), txt(evento, "terminalId"))
+    (hilo.is_empty() || hilo == c.hilo) && (id.is_empty() || id == c.terminal)
+}
+
+priv fn codigo_de(c: std.json.Cursor) -> str {
+    // Un proceso cortado por una señal no trae código.
+    let .Some(n) = hay(c, "exitCode") else { return "" }
+    let codigo = try n.as_i64()
+    if codigo is .Ok(k) { "$k" } else { "" }
+}
+
+/// Saca una pestaña y mira la de al lado; con la última se cierra el cajón.
+priv fn App.sacar_pestana(mut s: App, id: str) {
+    let i = s.pestanas_de(clave_de(s.consola.servidor, s.consola.hilo))
+    let ids = s.consola.pestanas[i].ids.clone()
+    let lugar: u64 = 0
+    while lugar < ids.len() && ids[lugar] != id { lugar += 1 }
+    if lugar == ids.len() { return }
+    let _ = s.consola.pestanas[i].ids.remove(lugar) ?? return
+    if ids.len() == 1 { return s.cerrar_consola() }
+    if s.consola.pestanas[i].actual == id { s.consola.pestanas[i].actual = ids[if lugar + 1 < ids.len() { lugar + 1 } else { lugar - 1 }].clone() }
+    s.acomodar_consola()
+}
+
+/// La altura del cajón en esta ventana.
+pub fn App.alto_de_consola(s: App) -> f32 { s.acotar_consola(if s.consola.arrastre is .Some(a) { a.crudo } else { s.consola.alto_elegido }) }
+
+priv fn App.acotar_consola(s: App, alto: f32) -> f32 { std.num.max(ALTO_CONSOLA_MINIMO, std.num.min(std.f32.round(alto), std.f32.floor(s.alto_de_ventana() * PARTE_DE_CONSOLA))) }
+
+/// Como el borde de la barra, para arriba: se guarda recién al soltarlo.
+priv fn App.mover_consola(mut s: App, t: ToqueBorde) needs { std.sys.Fs, std.sys.Clock } {
+    let a = s.consola.arrastre
+    s.consola.arrastre = .None
+    match t {
+        .Agarrar { x } => {
+            let media = s.alto_de_consola()
+            s.consola.arrastre = .Some(Arrastre { desde: x, media, crudo: media })
+        },
+        .Llevar { x } => if a is .Some(b) { s.consola.arrastre = .Some(Arrastre { crudo: b.media + b.desde - x, movio: b.movio || std.f32.abs(x - b.desde) > 2.0, ..b }) },
+        .Soltar => if a is .Some(b) && b.movio {
+            s.consola.alto_elegido = s.acotar_consola(b.crudo)
+            s.recordar("alto-consola", "${s.consola.alto_elegido.to_u64()}")
+        },
+        .Cancelar => (),
+        .DeFabrica => {
+            s.consola.alto_elegido = ALTO_CONSOLA
+            s.recordar("alto-consola", "")
+        },
+    }
+}
+
+/// Esconde el cajón; el proceso sigue.
+pub fn App.cerrar_consola(mut s: App) {
+    let clave = clave_de(s.consola.servidor, s.consola.hilo)
+    s.consolas = [x.clone() for x in s.consolas if x != clave]
+    s.acomodar_consola()
+}
+
+pub fn App.tocar_consola(mut s: App, move t: ToqueConsola) needs { std.sys.Fs, std.sys.Clock } {
+    match move t {
+        .Lista => s.listar_terminales(),
+        .Volver => s.consola.movil.ocultar_lista(),
+        .Teclado => if s.acepta_teclado() { s.consola.movil.teclado = true },
+        .Control => if s.acepta_teclado() { s.consola.movil.control = !s.consola.movil.control },
+        .Tecla { codigo } => if s.acepta_teclado() { s.tecla_terminal(codigo, 0) },
+        .Portapapeles => if s.acepta_teclado() { s.consola.pegar = true },
+        .Alternar => {
+            let clave = clave_de(s.servidor, s.hilo)
+            if s.hilo.len() == 0 { return }
+            if s.consolas.contains(clave) { s.cerrar_consola() } else {
+                s.consolas.push(clave)
+                s.acomodar_consola()
+            }
+        },
+        .Abrir => if s.consola.abierta() || s.eligiendo_terminal() {
+            if s.movil.activo && (s.consola.movil.esperando || !s.conectada()) { return }
+            let i = s.indice_de_terminales(clave_de(s.servidor, s.hilo))
+            if s.consola.pestanas[i].ids.len() >= PESTANAS { return }
+            let id = terminal_nueva(s.consola.pestanas[i].ids)
+            s.consola.pestanas[i].ids.push(id.clone())
+            s.mostrar_terminal(i, id)
+        },
+        .Mirar { id } => if s.consola.abierta() || s.eligiendo_terminal() {
+            if s.movil.activo && (s.consola.movil.esperando || !s.conectada()) { return }
+            let i = s.indice_de_terminales(clave_de(s.servidor, s.hilo))
+            if s.consola.pestanas[i].ids.contains(id) { s.mostrar_terminal(i, id) }
+        },
+        // La que ya terminó se cierra sin preguntar. De una que no se mira no se sabe: se pregunta.
+        .Terminar { id } => if s.consola.abierta() {
+            let terminada = id == s.consola.terminal && (s.consola.estado is .Terminada { .. } || (!s.movil.activo && s.consola.estado is .Rota { .. }))
+            if terminada || !s.prefiere.pregunta_al_cerrar_terminal { return s.tocar_consola(.CerrarYa { id }) }
+            s.consola.por_cerrar = id
+            s.modal = .CerrarTerminal
+        },
+        .CerrarYa { id } => if s.consola.abierta() {
+            if s.modal is .CerrarTerminal { s.modal = .Ninguno }
+            if s.movil.activo && !s.conectada() { return }
+            // Pudo terminar sola mientras se preguntaba.
+            if !s.pestanas().contains(id) { return }
+            let servidor = s.consola.servidor.clone()
+            s.encargar(servidor, .Suelto { metodo: "terminal.close", carga: "{${cual_consola(s.consola.hilo, id)},\"deleteHistory\":true}" })
+            s.sacar_pestana(id)
+        },
+        .Borde { toque } => s.mover_consola(toque),
+        .Reabrir => if s.consola.abierta() && (!s.movil.activo || s.conectada()) { s.enganchar(true) },
+        .Entrada { ev } => {
+            if !s.consola.abierta() { return }
+            s.consola.x = ev.x - ev.rect.x
+            s.consola.y = ev.y - ev.rect.y
+            let texto = match ev.kind {
+                .Text { text } => text.clone(),
+                .Composing { text, .. } => text.clone(),
+                _ => "",
+            }
+            let .Some(h) = de_la_ventana(ev, s.consola.x, s.consola.y) else { return }
+            let (metrica, x, y) = (s.consola.pantalla.metrics, s.consola.x, s.consola.y)
+            let medida = metrica.grid_for(s.consola.ancho, s.consola.alto)
+            let contexto = ui.terminal.InputContext { overlay_open: !(s.consola.pantalla.overlay is .None), has_selection: s.consola.pantalla.selection is .Some(_) }
+            let que = ui.terminal.translate_host_event(h, metrica, medida, x, y, contexto, texto, mut s.consola.entrada)
+            // La búsqueda del emulador necesita su propio campo: T4 no la ofrece.
+            if move que is .Some(q) && !(q is .OpenFind) { s.a_la_consola(q) }
+        },
+        .Pegar { texto } => s.a_la_consola(.Paste(texto)),
+        .ConfirmarPegado => {
+            let acciones: Vec<ui.terminal.PaneAction> = []
+            s.consola.pantalla.confirm_paste(mut acciones)
+            s.cumplir(move acciones, false)
+        },
+        .NoPegar => s.consola.pantalla.cancel_overlay(),
+    }
+}
+
+priv fn App.mostrar_terminal(mut s: App, i: u64, id: str) {
+    let clave = s.consola.pestanas[i].clave.clone()
+    s.consola.pestanas[i].actual = id.clone()
+    if !s.consolas.contains(clave) { s.consolas.push(clave) }
+    s.consola.movil.ocultar_lista()
+    s.acomodar_consola()
+}
+
+/// El evento de `pkg/ui` como lo espera el emulador: posiciones en dieciseisavos y teclas con su código.
+priv fn de_la_ventana(ev: ui.InputEvent, x: f32, y: f32) -> Option<ui.engine.HostEvent> {
+    let m: u32 = (if ev.mods.cmd { 1 } else { 0 }) + (if ev.mods.shift { 2 } else { 0 }) + (if ev.mods.opt { 4 } else { 0 }) + (if ev.mods.ctrl { 8 } else { 0 })
+    let (px, py) = ((x * 16.0).to_i32(), (y * 16.0).to_i32())
+    let h = ui.engine.HostEvent { kind: 0, mods: m, a: px, b: py, t_ns: ev.time_ns }
+    match ev.kind {
+        .Down { .. } => { h.kind = ui.engine.EV_DOWN },
+        .Up { .. } | .Cancel => { h.kind = ui.engine.EV_UP },
+        .Move => { h.kind = ui.engine.EV_MOVE },
+        .Wheel { dy, .. } => {
+            h.kind = ui.engine.EV_SCROLL
+            h.a = 0
+            h.b = (-dy * 16.0).to_i32()
+        },
+        .Key { key, repeat } => {
+            h.kind = ui.engine.EV_KEY
+            h.a = codigo_de_tecla(key)?
+            h.b = 0
+            if repeat { h.mods += ui.engine.MOD_REPEAT }
+        },
+        .KeyUp { key } => {
+            h.kind = ui.engine.EV_KEY_UP
+            h.a = codigo_de_tecla(key)?
+            h.b = 0
+        },
+        .Text { .. } => {
+            h.kind = ui.engine.EV_COMMIT
+            h.a = 0
+            h.b = 0
+            h.mods = 0
+        },
+        .Composing { caret, .. } => {
+            h.kind = ui.engine.EV_PREEDIT
+            h.a = caret.to_i32()
+            h.b = 0
+            h.mods = 1
+        },
+        .Mods => { h.kind = ui.engine.EV_MODS },
+        .Focus => { h.kind = ui.engine.EV_FOCUS },
+        .Blur => { h.kind = ui.engine.EV_BLUR },
+        .Leave => return .None,
+    }
+    .Some(h)
+}
+
+priv fn codigo_de_tecla(k: ui.KeyIn) -> Option<i32> {
+    .Some(match k {
+        .Tab => ui.engine.HOST_KEY_TAB,
+        .Enter => ui.engine.HOST_KEY_ENTER,
+        .Escape => ui.engine.HOST_KEY_ESCAPE,
+        .Backspace => ui.engine.HOST_KEY_BACKSPACE,
+        .Space => ui.engine.HOST_KEY_SPACE,
+        .Insert => ui.engine.HOST_KEY_INSERT,
+        .Delete => ui.engine.HOST_KEY_DELETE,
+        .Home => ui.engine.HOST_KEY_HOME,
+        .End => ui.engine.HOST_KEY_END,
+        .PageUp => ui.engine.HOST_KEY_PAGE_UP,
+        .PageDown => ui.engine.HOST_KEY_PAGE_DOWN,
+        .Left => ui.engine.HOST_KEY_LEFT,
+        .Right => ui.engine.HOST_KEY_RIGHT,
+        .Up => ui.engine.HOST_KEY_UP,
+        .Down => ui.engine.HOST_KEY_DOWN,
+        .F { n } => ui.engine.HOST_KEY_F1 + n.to_i32() - 1,
+        .Char { ch } => ch.to_i32(),
+        .Hotkey { .. } => return .None,
+    })
+}
+
+/// Cuánto mide una letra en esa ventana.
+pub fn medir_letra(sh: ui.Window) -> ui.terminal.CellMetrics needs { ui.WindowHost } {
+    let m = ui.terminal.CellMetrics { scale_factor: if sh.window_display() is .Some(d) && d.scale > 0.0 { d.scale * sh.ui_scale() } else { 2.0 }, ..ui.terminal.CellMetrics.default_mono() }
+    let ancho = sh.measure_text("MMMMMMMMMM", LETRA_TERMINAL, ui.FACE_MONO, "") / 10.0
+    if ancho >= 2.0 { m.cell_w = ancho }
+    if sh.font_metrics(LETRA_TERMINAL, ui.FACE_MONO) is .Some(f) && f.valid() && f.line_h() >= 8.0 {
+        m.ascent = f.ascent
+        m.descent = f.descent
+        m.cell_h = f.line_h() * 1.12
+    }
+    m
+}
+
+/// Una vuelta de la ventana: el lugar que tiene, el parpadeo y lo que quedó pendiente. Verdadero si hay
+/// que dibujar.
+pub fn App.latir(mut s: App, lugar: Option<ui.Rect>) -> bool needs { std.sys.Clock } {
+    if !s.consola.abierta() { return false }
+    if lugar is .Some(r) && (r.w != s.consola.ancho || r.h != s.consola.alto) && r.w > 40.0 && r.h > 40.0 {
+        s.consola.ancho = r.w
+        s.consola.alto = r.h
+        s.a_la_consola(.Resize { width_pt: r.w, height_pt: r.h })
+    }
+    let acciones: Vec<ui.terminal.PaneAction> = []
+    s.consola.pantalla.tick(std.sys.Clock.now(), mut acciones)
+    s.cumplir(move acciones, false)
+    let sucia = s.consola.pantalla.dirty
+    s.consola.pantalla.dirty = false
+    if sucia { s.consola.pantalla.mark_presented() }
+    sucia
+}
+
+// --- Cómo se ve ---
+
+priv fn term(move t: ToqueConsola) -> Msg { .Consola { toque: t } }
+
+/// El borde de arriba: una raya que se agarra de más cerca de lo que se ve. Dos clics la vuelven a su altura de fábrica.
+priv fn borde_de_consola(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    let agarrada = s.consola.arrastre is .Some(_)
+    v.col("borde-consola", ui.Box { w: .Fill, h: .Fixed { pt: AGARRE } }) { mut v =>
+        v.rect("filo", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: e.raya })
+        v.rect("raya", ui.Box { w: .Fill, h: .Fixed { pt: 2.0 }, style: if agarrada { e.borde_agarrado } else { e.borde_de_barra } })
+    }
+    v.on_input { move ev =>
+        let y = ev.rect.y + ev.y
+        match ev.kind {
+            .Down { button, clicks } => if !(button is .Left) { .Pass } else { .Send(term(.Borde { toque: if clicks == 2 { .DeFabrica } else { .Agarrar { x: y } } })) },
+            .Move => if agarrada { .Send(term(.Borde { toque: .Llevar { x: y } })) } else { .Pass },
+            .Up { .. } => .Send(term(.Borde { toque: .Soltar })),
+            .Cancel => .Send(term(.Borde { toque: .Cancelar })),
+            _ => .Pass,
+        }
+    }
+}
+
+/// Una pestaña por terminal. Con muchas se achican todas a la vez.
+priv fn pestanas_de_consola(s: App, e: Estilos, lugar: f32, mut v: ui.View<Msg>) {
+    let ids = s.pestanas()
+    let ancho = std.num.max(52.0, std.num.min(92.0, lugar / ids.len().to_f32() - 2.0))
+    for id in ids {
+        let actual = id == s.consola.terminal
+        let nombre = nombre_de_terminal(id)
+        v.row("p-$id", ui.Box { w: .Fixed { pt: ancho }, h: .Fixed { pt: 28.0 }, align: .Center, style: if actual { e.pestana_elegida } else { e.pestana }, pad: ui.Insets { left: 9.0, right: 3.0 } }) { mut v =>
+            v.on_click(term(.Mirar { id: id.clone() }))
+            v.describe(0, nombre)
+            v.text_box("nombre", recortar(nombre, e.pt(13.0, 13.0), ancho - 34.0), .Fill, .Hug, if actual { e.pestana_texto } else { e.pestana_apagada })
+            boton_icono_de(e, "cerrar", (.Cerrar, .Apagado, 12.0), 20.0, "Close $nombre", if actual { e.de_icono } else { e.al_pasar_suelto }, term(.Terminar { id: id.clone() }), mut v)
+        }
+    }
+    if ids.len() < PESTANAS { boton_icono(e, "nueva", .Mas, .Apagado, "New terminal", false, term(.Abrir), mut v) }
+}
+
+priv fn consola(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    let c = s.consola
+    if !c.abierta() { return }
+    // En una ventana baja tapa el chat, con su encabezado, y no hay de dónde estirarla.
+    if s.baja { v.rect("div-consola", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: e.raya }) } else { borde_de_consola(s, e, mut v) }
+    let alto: ui.Sizing = if s.baja { .Fill } else { .Fixed { pt: s.alto_de_consola() - AGARRE } }
+    v.col("consola", ui.Box { w: .Fill, h: alto, gap: 6.0, pad: ui.Insets { left: 12.0, right: 12.0, bottom: 8.0 } }) { mut v =>
+        let borde = if s.baja && s.sin_barra() { s.borde_de_ventana() - 12.0 } else { 0.0 }
+        let derecha = if s.baja { s.borde_derecho() - 12.0 } else { 0.0 }
+        v.row("cabeza", ui.Box { w: .Fill, h: if s.baja { .Fixed { pt: ALTO_ENCABEZADO - 1.0 } } else { .Hug }, gap: 2.0, align: .Center, pad: ui.Insets { left: borde, right: derecha } }) { mut v =>
+            if s.baja { navegacion(s, e, mut v) }
+            // Se cuenta lo que pasa solo si no es lo de siempre: la carpeta ya está en la tarjeta de al lado.
+            let como = match c.estado {
+                .Conectando => "Connecting…",
+                .Viva => "",
+                .Terminada { codigo } => if codigo.len() > 0 { "Exited with code $codigo" } else { "Exited" },
+                .Rota { motivo } => corto(motivo, 120),
+            }
+            let pega = c.pantalla.overlay is .SafePaste(_)
+            let sobra = if como.len() > 0 || pega { 330.0f32 } else { 40.0f32 }
+            pestanas_de_consola(s, e, e.izquierda + e.columna + e.derecha - borde - derecha - 60.0 - sobra, mut v)
+            v.text_box("estado", como, .Fill, .Hug, v.style(ui.Style { pad: ui.Insets.xy(8.0, 0.0), ..v.lookup_style(if c.estado is .Rota { .. } { e.mal } else { e.tenue }) }))
+            if c.pantalla.overlay is .SafePaste(p) {
+                v.text("pegar", "Paste ${p.line_count} lines?", e.chico)
+                v.spacer("aire", .Fixed { pt: 6.0 }, .Fixed { pt: 1.0 })
+                v.button_styled("pegar-si", "Paste", e.principal, term(.ConfirmarPegado))
+                v.button_styled("pegar-no", "Cancel", e.boton, term(.NoPegar))
+            }
+            if c.estado is .Terminada { .. } || c.estado is .Rota { .. } { v.button_styled("reabrir", "Start again", e.boton, term(.Reabrir)) }
+            boton_icono(e, "esconder", .Abajo, .Apagado, "Hide", false, term(.Alternar), mut v)
+        }
+        v.stack("pantalla", ui.Box { w: .Fill, h: .Fill }) { mut v => ui.terminal.view_pane(c.pantalla, mut v) }
+        v.on_input { move ev =>
+            // Con Cmd solo se queda lo del portapapeles; lo demás es de la app. En Linux ese bit es Ctrl, y Ctrl+D o Ctrl+R
+            // son de la terminal.
+            let ajena = if std.os.linux() { false } else if ev.kind is .Key { key: .Char { ch }, .. } { ev.mods.cmd && ch != 'c' && ch != 'v' } else { ev.mods.cmd && ev.kind is .Key { .. } }
+            if ajena { .Pass } else { .Send(term(.Entrada { ev })) }
+        }
+    }
+}

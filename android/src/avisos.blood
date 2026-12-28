@@ -1,0 +1,18 @@
+/// Avisos y toques por BloodView. La ventana puede seguir recibiendo novedades sin superficie.
+namespace t4
+
+priv const AVISO_HILO: i32 = 40
+priv const AJUSTAR_AVISOS: i32 = 41
+priv const EV_ATRAS: i32 = 42
+
+pub fn Telefono.avisos(mut t: Telefono) needs { Java, ui.WindowHost, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    if t.mesa.app.movil.avisos.destino is .Some(_) && t.mesa.app.abrir_aviso() is .Some(msg) {
+        // Mensaje y Mensaje pueden tener el mismo id de campo en dos hilos.
+        if !t.id_campo.is_none() { t.soltar_campo() }
+        t.hacer(move msg)
+    }
+    if std.mem.take(mut t.mesa.app.movil.avisos.ajustes) { Java.pedir(AJUSTAR_AVISOS, []) }
+    for aviso in t.mesa.app.avisos_para_android() {
+        Java.pedir(AVISO_HILO, std.bytes.of_str(std.json.encode<AvisoDeHilo>(aviso)))
+    }
+}

@@ -1,0 +1,510 @@
+/// Las tres computadoras del selector. La Air conserva la última lista aunque esté desconectada.
+namespace t4
+
+priv const PRO_LOCAL: str = "Alice’s MacBook Pro"
+priv const NUEVA_SESION: str = "cuerpo/barra/cabeza/nuevo"
+priv const FILTRAR_PC: str = "cuerpo/barra/cabeza/filtrar"
+priv const FILAS_PC: str = "$PALETA/filas/proyecto-"
+
+priv fn scratch_pc(id: str) -> Proyecto { Proyecto { id: "np-$id", titulo: "No project", ruta: "/$id/.t3/scratch" } }
+
+priv fn tres_pcs(scratch_asus: bool, db: str) -> Banco needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } fails { std.json.Bad } {
+    let b = Banco.nuevo("/h", db)
+    for x in [("s1", PRO_LOCAL, 12u64, 32u64), ("s3", "MacBook Air", 8u64, 16u64), ("s2", "demo-asus", 24u64, 64u64)] {
+        let id = x.0
+        b.vincular(id, x.1)
+        let c = config_con_eco()?
+        c.nombre = x.1.clone()
+        c.sueltos = "/$id/.t3/scratch"
+        b.avisar_de(id, .Configurado { config: c })
+        b.avisar_de(id, .Recursos { nucleos: x.2, memoria: x.3 * GB, carga: CargaEquipo {} })
+        let proyectos: Vec<Proyecto> = [Proyecto { id: "t4-$id", titulo: "T4 Blood", ruta: "/$id/t4", repositorio: "github.com/demo/t4" }]
+        if id != "s2" || scratch_asus { proyectos.push(scratch_pc(id)) }
+        if id != "s3" { proyectos.push(Proyecto { id: "web", titulo: if id == "s1" { "Web" } else { "web" }, ruta: "/$id/web" }) }
+        if id != "s1" { proyectos.push(Proyecto { id: "r", titulo: "Remote tools", ruta: "/$id/tools", repositorio: "github.com/demo/tools" }) }
+        if id == "s2" { proyectos.push(Proyecto { id: "linux", titulo: "Linux", ruta: "/s2/linux" }) }
+        b.avisar_de(id, .Lista { proyectos, hilos: [] })
+    }
+    for p in mut b.mesa.app.remotos { if p.id.starts_with("t4-") { p.vcs = .Git } }
+    b.avisar_de("s3", .Cambio { enlace: .Cortado })
+    b.mesa.app.ordenes.clear()
+    b
+}
+
+priv fn Banco.filas_pc(b: Banco, pc: str) needs { std.r#test.Asserts } {
+    let textos = std.text.from_utf8_lossy(b.escena.slab.v.decl.bytes.items.view_of())
+    assert textos.split("No project").len() == 2 && textos.split("T4 Blood").len() == 2
+    assert b.se_ve("${FILAS_PC}$pc:t4-$pc") && !b.se_ve("${FILAS_PC}$pc:t4-$pc/donde")
+    assert b.se_ve("${FILAS_PC}s2:r") && !b.se_ve("${FILAS_PC}s2:r/donde") && !b.se_ve("${FILAS_PC}s3:r")
+    assert b.se_ve("${FILAS_PC}s1:web/donde") && b.se_ve("${FILAS_PC}s2:web/donde")
+    assert b.se_ve("${FILAS_PC}s2:linux") && !b.se_ve("${FILAS_PC}s2:linux/donde")
+}
+
+test "tres PCs: una fila por proyecto visible, buscar No project y elegir con Enter" {
+    provide { std.sys.Host } {
+        for pc in ["s1", "s2"] {
+            let b = tres_pcs(true, "")?
+            if pc == "s2" { b.avisar(.Cambio { enlace: .Cortado }) }
+            b.tocar(NUEVA_SESION)
+            b.vueltas(0)
+            b.filas_pc(pc)
+            assert !b.se_ve("$PALETA/sin-proyecto/donde") && b.rect("$PALETA/sin-proyecto").y < b.rect("${FILAS_PC}s2:linux").y
+            b.teclear("no proj")
+            assert b.se_ve("$PALETA/sin-proyecto") && b.mesa.app.proyectos_de_inicio().is_empty()
+            b.apretar_tecla(.Enter, ui.Mods {})
+            assert b.mesa.app.nuevo && b.mesa.app.proyecto == "$pc:np-$pc" && !b.se_ve(PALETA)
+        }
+    }
+}
+
+test "tres PCs: filtrar No project abarca los hilos de todas, también de la Air" {
+    provide { std.sys.Host } {
+        let b = tres_pcs(true, "")?
+        b.tocar(FILTRAR_PC)
+        b.filas_pc("s1")
+        assert !b.se_ve("${FILAS_PC}s1:np-s1/donde")
+        b.tocar("${FILAS_PC}s1:np-s1")
+        for id in ["s1", "s2", "s3"] {
+            b.avisar_de(id, .HiloPuesto { hilo: Hilo { id: "h", titulo: "Idea $id", proyecto: "np-$id" } })
+            b.avisar_de(id, .HiloPuesto { hilo: Hilo { id: "otro", titulo: "Otro", proyecto: "t4-$id" } })
+        }
+        assert b.mesa.app.lista_de_hilos().len() == 3
+        for id in ["s1", "s2", "s3"] { assert b.se_ve("$LISTA/hilo-$id:h") && !b.se_ve("$LISTA/hilo-$id:otro") }
+        b.avisar(.Cambio { enlace: .Cortado })
+        b.elegir_proyecto("s2:np-s2")
+        assert !b.mesa.app.filtra() && b.mesa.app.lista_de_hilos().len() == 6
+    }
+}
+
+test "tres PCs: desambiguar solamente los homónimos visibles en la paleta y New session" {
+    provide { std.sys.Host } {
+        let b = tres_pcs(true, "")?
+        b.cmd('k', false)
+        b.teclear("web")
+        let detalles = [f.detalle.clone() for f in b.mesa.app.mandos() if f.grupo is .Proyectos]
+        assert detalles.len() == 2 && detalles.contains(PRO_LOCAL) && detalles.contains("demo-asus")
+        b.teclear(" asus")
+        assert [f.detalle.clone() for f in b.mesa.app.mandos() if f.grupo is .Proyectos] == [""]
+        b.apretar_tecla(.Escape, ui.Mods {})
+        b.tocar(NUEVA_SESION)
+        b.vueltas(0)
+        b.teclear("web asus")
+        assert b.se_ve("${FILAS_PC}s2:web") && !b.se_ve("${FILAS_PC}s2:web/donde") && !b.se_ve("${FILAS_PC}s1:web")
+    }
+}
+
+priv fn Banco.cambiar_a_asus(mut b: Banco) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } {
+    b.tocar("$DONDE/equipo")
+    b.tocar("$FLOTA/pc-s2")
+    assert b.mesa.app.donde_corre_nuevo == "demo-asus"
+}
+
+pub fn Banco.envio_en_asus(mut b: Banco, proyecto: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } {
+    b.tocar("$COMP/controles/mandar")
+    let xs = b.inicios_emitidos()
+    assert xs.len() == 1 && xs[0].0 == "s2"
+    let carga = xs[0].2
+    assert carga.contains("\"projectId\":\"$proyecto\"") && carga.contains("\"instanceId\":\"claudeAgent\"") && carga.contains("Mi borrador")
+    carga.clone()
+}
+
+test "tres PCs: Git abre aquí, cambia archivos y ramas al destino y lanza allí sin Eco" {
+    provide { std.sys.Host } {
+        let b = tres_pcs(true, "")?
+        b.empezar_en("s1:t4-s1")
+        assert !b.mesa.app.a_la_mas_potente && b.mesa.app.donde_corre_nuevo == PRO_LOCAL
+        assert b.mesa.app.resolver_destino() is .Ok(d) && d.pc == "s1" && d.proyecto.clave() == "s1:t4-s1"
+        b.escribir("$COMP/campo", "", "Mi borrador")
+        b.mesa.app.ordenes.clear()
+        b.cambiar_a_asus()
+        assert b.mesa.app.lugar_de_trabajo() == .Some(("s2", "/s2/t4"))
+        let ramas: Vec<str> = []
+        for o in b.mesa.app.ordenes {
+            if o is .A { servidor, encargo: .Preguntar { de: .Ramas { proyecto, .. }, metodo, carga } } { ramas.push("$servidor $proyecto $metodo $carga") }
+        }
+        assert ramas == [r#"s2 s2:t4-s2 vcs.listRefs {"cwd":"/s2/t4","limit":100}"#]
+        b.avisar(.Dato { de: .Ramas { proyecto: "s1:t4-s1", busca: "" }, valor: RAMAS, error: "" })
+        assert !b.se_ve("$DONDE/modo")
+        b.avisar_de("s2", .Dato { de: .Ramas { proyecto: "s2:t4-s2", busca: "" }, valor: RAMAS.replace("main", "release"), error: "" })
+        let destino = config_con_eco()?
+        destino.nombre = "demo-asus"
+        destino.aparte = true
+        destino.de_origen = true
+        b.avisar_de("s2", .Configurado { config: destino })
+        assert b.mesa.app.rotulo_de_base() == "From release (remote)" && b.mesa.app.va_aparte()
+        assert b.envio_en_asus("t4-s2").contains(r#""baseRef":"release","startFromOrigin":true"#)
+    }
+}
+
+test "tres PCs: proyecto remoto y Android prefieren la más potente que tiene copia" {
+    provide { std.sys.Host } {
+        let b = tres_pcs(true, "")?
+        b.empezar_en("s2:linux")
+        assert b.mesa.app.donde_corre_nuevo == "demo-asus"
+        b.empezar_en("s2:r")
+        assert b.mesa.app.proyecto == "s2:r"
+        for suelto in [false, true] {
+            let m = tres_pcs(true, "")?
+            m.en_celular()
+            m.estirar(390.0, 820.0)
+            m.tocar(NUEVA_SESION)
+            m.tocar(if suelto { "$PALETA/sin-proyecto" } else { "${FILAS_PC}s2:t4-s2" })
+            assert m.mesa.app.donde_corre_nuevo == "demo-asus" && m.mesa.app.proyecto == (if suelto { "s2:np-s2" } else { "s2:t4-s2" })
+        }
+    }
+}
+
+test "tres PCs: No project cambia de equipo con o sin scratch sin perder lo escrito" {
+    provide { std.sys.Host } {
+        for existe in [true, false] {
+            let b = tres_pcs(existe, "")?
+            b.tocar(NUEVA_SESION)
+            b.tocar("$PALETA/sin-proyecto")
+            assert b.mesa.app.donde_corre_nuevo == PRO_LOCAL
+            b.escribir("$COMP/campo", "", "Mi borrador")
+            b.cambiar_a_asus()
+            b.tocar("$DONDE/equipo")
+            assert !b.se_ve("$FLOTA/mismo") && !b.dice_en_pantalla("Uses its own copy of No project")
+            b.tocar("$FLOTA/pc-s2")
+            if !existe {
+                assert b.sueltos_pedidos() == ["s2 projects.ensureScratch {}"]
+                b.tocar("$COMP/controles/mandar")
+                assert b.mesa.app.aviso == "Preparing No project on demo-asus…" && b.inicios_emitidos().is_empty()
+                assert b.mensaje() == "Mi borrador" && b.mesa.app.por_lanzar.is_empty()
+                b.avisar_de("s2", .Dato { de: .SinProyecto, valor: r#"{"projectId":"np-s2"}"#, error: "" })
+                b.avisar_de("s2", .ProyectoPuesto { proyecto: scratch_pc("s2") })
+            } else { assert b.sueltos_pedidos().is_empty() }
+            assert b.mesa.app.aviso != "Preparing No project on demo-asus…"
+            assert b.mesa.app.proyecto == "s1:np-s1" && b.mensaje() == "Mi borrador" && b.mesa.app.nuevo
+            let _ = b.envio_en_asus("np-s2")
+        }
+    }
+}
+
+test "tres PCs: capturas del selector en ventana" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let dir = std.sys.Env.var("T4_FOTOS_PROYECTOS_PC") ?? return
+        for nombre in ["new-session-3pcs-dark", "new-session-3pcs-light", "new-session-local-offline-dark", "filter-3pcs-dark", "composer-pc-picker-dark", "composer-pc-picker-light", "composer-no-project-pc-dark", "composer-pc-asus-models-dark"] {
+            if std.sys.Env.var("T4_FOTOS_V2") is .Some(_) && !(nombre is "new-session-3pcs-dark" | "new-session-local-offline-dark" | "composer-pc-asus-models-dark") { continue }
+            let tmp = std.r#test.TempDir.with_prefix("t4-foto-pc-")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let b = tres_pcs(true, tmp.join("t4.db")?)?
+            b.foto_en_ventana = true
+            assert b.mesa.app.aviso.is_empty()
+            b.mesa.app.oscuro = nombre.ends_with("dark")
+            b.estirar(1160.0, 740.0)
+            if nombre.contains("offline") { b.avisar(.Cambio { enlace: .Cortado }) }
+            if nombre.contains("asus-models") {
+                let c = leer_config(std.json.Cursor.new(r#"{
+                    "environment":{"label":"demo-asus"},
+                    "providers":[{"instanceId":"codex","driver":"codex","displayName":"Codex","enabled":true,"status":"ready","auth":{"status":"ok"},
+                    "models":[{"slug":"gpt-5.4","name":"GPT-5.4","isDefault":true},{"slug":"gpt-5.3-codex","name":"GPT-5.3 Codex"}]}]
+                }"#))?
+                b.avisar_de("s2", .Configurado { config: c })
+                b.empezar_en("s1:t4-s1")
+                b.cambiar_a_asus()
+                b.tocar("$COMP/controles/selector")
+                assert b.dice_en_pantalla("GPT-5.4") && !b.dice_en_pantalla("Claude Opus")
+            } else if nombre.starts_with("composer") {
+                b.tocar(NUEVA_SESION)
+                if nombre.contains("no-project") {
+                    b.tocar("$PALETA/sin-proyecto")
+                    b.cambiar_a_asus()
+                } else {
+                    b.tocar("${FILAS_PC}s1:t4-s1")
+                    b.avisar(.Dato { de: .Ramas { proyecto: "s1:t4-s1", busca: "" }, valor: RAMAS, error: "" })
+                }
+                b.tocar("$DONDE/equipo")
+            } else { b.tocar(if nombre.starts_with("filter") { FILTRAR_PC } else { NUEVA_SESION }) }
+            if nombre.contains("offline") {
+                assert !b.mesa.app.en_linea().contains("s1") && b.se_ve("$PALETA/local-offline") && b.se_ve("${FILAS_PC}s2:t4-s2")
+            }
+            assert b.foto("$dir/$nombre.png", 1160.0, 740.0)
+        }
+    }
+}
+
+test "tres PCs: el cambio manual prefiere la misma cuenta y acepta otra compatible" {
+    provide { std.sys.Host } {
+        let b = tres_pcs(true, "")?
+        b.empezar_en("s1:t4-s1")
+        let otra = config_con_eco()?
+        otra.nombre = "demo-asus"
+        let misma = otra.proveedores[0].clone()
+        misma.instancia = "segunda"
+        otra.proveedores[0].correo = "otra@casa"
+        b.avisar_de("s2", .Configurado { config: otra.clone() })
+        b.cambiar_a_asus()
+        assert b.mesa.app.resolver_destino() is .Ok(d) && d.eleccion is .Some(e) && e.instancia == "claudeAgent"
+        otra.proveedores.push(misma)
+        otra.instancias.push(Instancia { id: "segunda", tipo: "claudeAgent", prendida: true, argumentos: [] })
+        b.avisar_de("s2", .Configurado { config: otra })
+        assert b.mesa.app.resolver_destino() is .Ok(d) && d.eleccion is .Some(e) && e.instancia == "segunda"
+    }
+}
+
+test "tres PCs: CoW usa la carpeta de la asus y conserva el proyecto de origen del borrador" {
+    provide { std.sys.Host } {
+        let b = tres_pcs(true, "")?
+        for p in mut b.mesa.app.remotos { if p.id.starts_with("t4-") { p.vcs = .Kai } }
+        b.empezar_en("s1:t4-s1")
+        b.cambiar_a_asus()
+        b.tocar("$DONDE/modo")
+        b.tocar("$FLOTA/worktree")
+        b.escribir("$COMP/campo", "", "Mi borrador")
+        b.tocar("$COMP/controles/mandar")
+        assert b.mesa.app.por_lanzar.len() == 1
+        let x = b.mesa.app.por_lanzar[0]
+        assert x.modo.copia is .CoW && x.destino is .Some(d) && d.servidor == "s2" && d.ruta == "/s2/t4" && d.id == "t4-s2" && d.origen == "s1:t4-s1"
+        assert b.mesa.app.copias.de == "s2:t4-s2"
+    }
+}
+
+test "zz A: buscar pro con Prode y Enter abre Prode" {
+    provide { std.sys.Host } {
+        let b = tres_pcs(true, "")?
+        b.avisar_de("s1", .ProyectoPuesto { proyecto: Proyecto { id: "prode", titulo: "Prode", ruta: "/s1/prode" } })
+        b.tocar(NUEVA_SESION)
+        b.vueltas(0)
+        b.teclear("pro")
+        assert b.se_ve("${FILAS_PC}s1:prode") && b.fila_resaltada("${FILAS_PC}s1:prode")
+        assert b.se_ve("$PALETA/sin-proyecto") && !b.fila_resaltada("$PALETA/sin-proyecto")
+        b.apretar_tecla(.Enter, ui.Mods {})
+        assert b.mesa.app.proyecto == "s1:prode"
+    }
+}
+
+test "zz B: la PC elegida sobrevive a mirar otro proyecto y volver al borrador" {
+    provide { std.sys.Host } {
+        let b = tres_pcs(true, "")?
+        b.empezar_en("s1:t4-s1")
+        b.escribir("$COMP/campo", "", "Mi borrador")
+        b.cambiar_a_asus()
+        b.empezar_en("s2:linux")
+        b.empezar_en("s1:t4-s1")
+        assert b.mensaje() == "Mi borrador"
+        assert b.mesa.app.donde_corre_nuevo == "demo-asus"
+    }
+}
+
+test "zz E: el borrador escrito en la copia de la asus reaparece desde New session" {
+    provide { std.sys.Host } {
+        let b = tres_pcs(true, "")?
+        b.avisar(.Cambio { enlace: .Cortado })
+        b.empezar_en("s2:t4-s2")
+        b.escribir("$COMP/campo", "", "Mi borrador")
+        b.avisar(.Cambio { enlace: .EnLinea })
+        b.tocar(NUEVA_SESION)
+        b.tocar("$PALETA/sin-proyecto")
+        b.tocar(NUEVA_SESION)
+        b.tocar(if b.se_ve("${FILAS_PC}s2:t4-s2") { "${FILAS_PC}s2:t4-s2" } else { "${FILAS_PC}s1:t4-s1" })
+        assert b.mensaje() == "Mi borrador"
+    }
+}
+
+test "zz F: elegir la asus que solo tiene otro agente deja mandar" {
+    provide { std.sys.Host } {
+        let b = tres_pcs(true, "")?
+        b.empezar_en("s1:t4-s1")
+        let otra = config_con_eco()?
+        otra.nombre = "demo-asus"
+        for p in mut otra.proveedores { p.tipo = "codex"; p.instancia = "codex" }
+        b.avisar_de("s2", .Configurado { config: otra })
+        b.tocar("$DONDE/equipo")
+        b.tocar("$FLOTA/pc-s2")
+        assert b.mesa.app.resolver_destino() is .Ok(_)
+    }
+}
+
+test "zz F2: con la asus elegida el selector de modelos ofrece los de la asus" {
+    provide { std.sys.Host } {
+        let b = tres_pcs(true, "")?
+        b.empezar_en("s1:t4-s1")
+        let otra = config_con_eco()?
+        otra.nombre = "demo-asus"
+        for p in mut otra.proveedores { for m in mut p.modelos { m.nombre = "Solo Asus" } }
+        b.avisar_de("s2", .Configurado { config: otra })
+        b.cambiar_a_asus()
+        b.tocar("$COMP/controles/selector")
+        assert b.dice_en_pantalla("Solo Asus")
+    }
+}
+
+test "tres PCs: la PC del borrador sobrevive al guardado y se limpia al enviarlo" {
+    provide { std.sys.Host } {
+        let b = tres_pcs(true, "")?
+        b.empezar_en("s1:t4-s1")
+        b.cambiar_a_asus()
+        b.escribir("$COMP/campo", "", "Mi borrador")
+        let filas = b.mesa.app.borradores_de_ahora()
+        let otra = tres_pcs(true, "")?
+        otra.mesa.app.recuperar_borradores(filas)
+        otra.empezar_en("s1:t4-s1")
+        assert otra.mensaje() == "Mi borrador" && otra.mesa.app.donde_corre_nuevo == "demo-asus"
+        let _ = otra.envio_en_asus("t4-s2")
+        assert otra.mesa.app.borrador.pc.is_empty()
+        otra.empezar_en("s1:t4-s1")
+        assert otra.mesa.app.ubicacion is .Auto
+    }
+}
+
+test "tres PCs: Kai conserva la raíz y la ruta del subproyecto al refrescar" {
+    provide { std.sys.Host } {
+        let b = tres_pcs(true, "")?
+        for p in mut b.mesa.app.remotos {
+            if p.servidor == "s2" && p.id == "web" { p.raiz = "/s2"; p.vcs = .Kai }
+        }
+        b.mesa.app.identidad_kai("s2", "/s2/web", ("kai:host/$ID_KAI_CLON", "demo/$ID_KAI_CLON"))
+        b.avisar_de("s2", .ProyectoPuesto { proyecto: Proyecto { id: "web", titulo: "web", ruta: "/s2/web" } })
+        b.mesa.app.llego_vcs_de("s2", ["web"], r#"{"entries":[null,null]}"#)
+        assert b.mesa.app.proyecto_para_grupo("s2:web") is .Some(p) && p.vcs is .Kai && p.raiz == "/s2" && p.subcarpeta() == "web"
+    }
+}
+
+test "tres PCs: la copia elegida usa Codex y puede enviar sin catálogo de origen" {
+    provide { std.sys.Host } {
+        let b = tres_pcs(true, "")?
+        b.empezar_en("s1:t4-s1")
+        let c = leer_config(std.json.Cursor.new(r#"{"environment":{"label":"demo-asus"},"providers":[{"instanceId":"codex","driver":"codex","enabled":true,"status":"ready","auth":{"status":"ok"},"models":[{"slug":"destino","name":"Solo Asus","isDefault":true}]}]}"#))?
+        b.avisar_de("s2", .Configurado { config: c })
+        b.cambiar_a_asus()
+        for q in mut b.mesa.app.equipos { if q.servidor.id == "s1" { q.config = .None } }
+        b.avisar(.Cambio { enlace: .Cortado })
+        assert b.mesa.app.proveedor_actual() is .Some(p) && p.tipo == "codex"
+        b.escribir("$COMP/campo", "", "Enviar en Asus")
+        b.tocar("$COMP/controles/mandar")
+        let xs = b.inicios_emitidos()
+        assert xs.len() == 1 && xs[0].0 == "s2" && xs[0].2.contains("destino") && xs[0].2.contains("codex")
+    }
+}
+
+test "tres PCs: si hay dos copias no dice Only on ante una tercera sin el proyecto" {
+    provide { std.sys.Host } {
+        let b = tres_pcs(true, "")?
+        b.empezar_en("s2:r")
+        b.tocar("$DONDE/equipo")
+        assert !b.dice_en_pantalla("Only on") && b.dice_en_pantalla("Not on")
+    }
+}
+
+priv fn Banco.fila_resaltada(b: Banco, ruta: str) -> bool {
+    let d = b.escena.slab.v.decl
+    let i = d.find(id_de(ruta)) ?? return false
+    d.style_of(i.to_u64()).bg is .Some(color) && color.a > 0.0
+}
+
+test "tres PCs: No project gana a la ruta de Nova y Enter abre la fila resaltada" {
+    provide { std.sys.Host } {
+        for busca in ["no p", "no proj", "no project"] {
+            let b = tres_pcs(true, "")?
+            b.avisar_de("s1", .ProyectoPuesto { proyecto: Proyecto { id: "nova", titulo: "Nova", ruta: "/Users/ada/.t3/projects/nova" } })
+            b.tocar(NUEVA_SESION)
+            b.vueltas(0)
+            b.teclear(busca)
+            assert b.se_ve("$PALETA/sin-proyecto") && b.fila_resaltada("$PALETA/sin-proyecto")
+            assert b.se_ve("${FILAS_PC}s1:nova") && !b.fila_resaltada("${FILAS_PC}s1:nova")
+            b.apretar_tecla(.Enter, ui.Mods {})
+            assert b.mesa.app.nuevo && b.mesa.app.proyecto == "s1:np-s1" && !b.se_ve(PALETA)
+        }
+    }
+}
+
+test "tres PCs: la PC elegida sin texto persiste hasta cambiarla o enviar" {
+    provide { std.sys.Host } {
+        let b = tres_pcs(true, "")?
+        b.empezar_en("s1:t4-s1")
+        b.cambiar_a_asus()
+        b.empezar_en("s2:linux")
+        b.empezar_en("s1:t4-s1")
+        assert b.mensaje().is_empty() && b.mesa.app.donde_corre_nuevo == "demo-asus"
+        let otra = tres_pcs(true, "")?
+        otra.mesa.app.recuperar_borradores(b.mesa.app.borradores_de_ahora())
+        otra.empezar_en("s1:t4-s1")
+        assert otra.mesa.app.ubicacion is .Pc { id: "s2" }
+        otra.tocar("$DONDE/equipo")
+        otra.tocar("$FLOTA/pc-s1")
+        otra.empezar_en("s2:linux")
+        otra.empezar_en("s1:t4-s1")
+        assert otra.mesa.app.ubicacion is .Pc { id: "s1" }
+    }
+}
+
+test "PC elegida con compositor vacío no guarda prompt vacío y apartar conserva la PC" {
+    provide { std.sys.Host } {
+        let b = tres_pcs(true, "")?
+        b.empezar_en("s1:t4-s1")
+        b.cambiar_a_asus()
+        // Sin nada escrito ni apartado, Cmd+S no guarda un prompt vacío.
+        b.mesa.app.tocar_prompt(.Atajo)
+        assert b.mesa.app.prompts.is_empty()
+        // Con texto, apartar guarda el prompt y conserva la PC en el borrador.
+        b.escribir("$COMP/campo", "", "Guardado")
+        b.mesa.app.tocar_prompt(.Atajo)
+        b.dibujar()
+        assert b.mensaje().is_empty() && b.mesa.app.prompts.len() == 1
+        assert b.mesa.app.donde_corre_nuevo == "demo-asus" && b.mesa.app.borrador.pc == "s2"
+        // Restaurar con el compositor vacío recupera el prompt y sigue en la asus.
+        b.mesa.app.tocar_prompt(.Atajo)
+        assert b.mensaje() == "Guardado" && b.mesa.app.prompts.is_empty() && b.mesa.app.borrador.pc == "s2"
+    }
+}
+
+test "restaurar un prompt apartado en otra PC no saca el borrador de donde se está" {
+    provide { std.sys.Host } {
+        for con_texto in [false, true] {
+            for destino in ["s2", "s1", ""] {
+                let b = tres_pcs(true, "")?
+                b.empezar_en("s1:t4-s1")
+                // Se aparta con la PC contraria a la que se va a usar.
+                let otra = if destino == "s2" { "s1" } else { "s2" }
+                actualizar(mut b.mesa.app, cop(.Equipo { cual: .Pc { id: otra.clone() } }))
+                b.dibujar()
+                b.escribir("$COMP/campo", "", "Guardado")
+                b.mesa.app.tocar_prompt(.Atajo)
+                assert b.mesa.app.prompts.len() == 1 && b.mesa.app.prompts[0].borrador.pc == otra
+                actualizar(mut b.mesa.app, cop(.Equipo { cual: if destino.is_empty() { .Auto } else { .Pc { id: destino.clone() } } }))
+                b.dibujar()
+                if con_texto { b.escribir("$COMP/campo", "", "Antes") }
+                let id = b.mesa.app.prompts[0].id.clone()
+                b.mesa.app.tocar_prompt(.Restaurar { id })
+                b.dibujar()
+                assert b.mensaje() == (if con_texto { "Antes\n\nGuardado" } else { "Guardado" }) && b.mesa.app.borrador.pc == destino
+                assert (if b.mesa.app.ubicacion is .Pc { id } { id.clone() } else { "" }) == destino
+                // Ir a otro proyecto y volver no lo muda.
+                b.empezar_en("s2:linux")
+                b.empezar_en("s1:t4-s1")
+                assert b.mesa.app.donde_corre_nuevo == (if destino == "s2" { "demo-asus" } else { PRO_LOCAL })
+                b.tocar("$COMP/controles/mandar")
+                let xs = b.inicios_emitidos()
+                assert xs.len() == 1 && xs[0].0 == (if destino == "s2" { "s2" } else { "s1" })
+            }
+        }
+    }
+}
+
+test "borradores de barra: vuelve al mismo proyecto y equipo aun tras recuperar, ignora la PC sin contenido" {
+    provide { std.sys.Host } {
+        let b = tres_pcs(true, "")?
+        let fila = "$LISTA/borrador-nuevo s1:t4-s1"
+        b.empezar_en("s1:t4-s1")
+        b.cambiar_a_asus()
+        b.empezar_en("s2:linux")
+        assert !b.se_ve(fila)
+        b.empezar_en("s1:t4-s1")
+        b.escribir("$COMP/campo", "", "Mi borrador")
+        b.empezar_en("s2:linux")
+        let c = tres_pcs(true, "")?
+        c.mesa.app.recuperar_borradores(b.mesa.app.borradores_de_ahora())
+        c.dibujar()
+        assert c.se_ve(fila) && !c.se_ve("$LISTA/sin-hilos")
+        actualizar(mut c.mesa.app, .ElegirProyecto { servidor: "s2", id: "linux" })
+        c.dibujar()
+        assert !c.se_ve(fila)
+        actualizar(mut c.mesa.app, .ElegirProyecto { servidor: "s2", id: "t4-s2" })
+        c.dibujar()
+        c.tocar(fila)
+        assert c.mensaje() == "Mi borrador" && c.mesa.app.donde_corre_nuevo == "demo-asus"
+        let _ = c.envio_en_asus("t4-s2")
+        assert !c.se_ve(fila)
+    }
+}

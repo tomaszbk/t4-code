@@ -1,0 +1,382 @@
+/// Lo que se estaba escribiendo sobrevive a cerrar T4: el texto, la cita, los adjuntos y lo mandado que el servidor
+/// todavía no aceptó. Se guarda de a ratos, junto con las listas, y solo lo que cambió.
+namespace t4
+
+@derive(std.Json) priv struct AdjuntoGuardado { ruta: str, adjunto: Adjunto, verificar_en: str = "", contexto: str = "" }
+
+@derive(std.Json) priv struct BorradorGuardado {
+    texto: str = ""
+    adjuntos: Vec<AdjuntoGuardado> = []
+    cita: Option<Cita> = .None
+    citas: Vec<CitaPasaje> = []
+    menciones: Vec<str> = []
+    registros: Vec<str> = []
+    corrige: str = ""
+    original: str = ""
+    durante_turno: bool = false
+    sesion_nueva: bool = false
+    pc: str = ""
+}
+
+@derive(std.Json) priv struct RecuperableGuardado { hilo: str, borrador: BorradorGuardado }
+
+@derive(std.Json) priv struct RespuestaGuardada { valores: Vec<str>, libre: str, adjuntos: Vec<AdjuntoGuardado> }
+
+/// Un hilo nuevo mandado que el servidor no llegó a aceptar. Con los mismos identificadores no se crea dos veces.
+@derive(std.Json) priv struct InicioGuardado {
+    proyecto: str, borrador: BorradorGuardado, modelo: Option<Eleccion>, modo: Modo, hilo: str = "", carga: str = "", fallo: bool = false, fondo: bool = false
+    destino: Option<DestinoInicio> = .None
+}
+
+/// La fila de los inicios. Las de los borradores son `servidor:hilo` o `nuevo proyecto`.
+priv const INICIOS: str = "inicios"
+priv const RECUPERABLES: str = "recuperables"
+priv const FILA_RESPUESTA: str = "respuesta "
+
+/// Un borrador tal como quedó en la base.
+@derive(Eq, Show) pub struct FilaBorrador { pub clave: str, pub datos: str }
+
+pub fn Almacen.borradores(mut a: Almacen) -> Vec<FilaBorrador> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rs = a.db.query("SELECT clave, datos FROM borradores ORDER BY clave")?
+    let out: Vec<FilaBorrador> = []
+    for i in 0..rs.len() { out.push(FilaBorrador { clave: celda(rs, i, 0), datos: celda(rs, i, 1) }) }
+    out
+}
+
+/// Deja `ahora` donde estaba `antes`, tocando solo lo distinto.
+pub fn Almacen.guardar_borradores(mut a: Almacen, antes: Vec<FilaBorrador>, ahora: Vec<FilaBorrador>) needs { std.sys.Fs } fails { bsqlite.Error } {
+    a.db.transaction { mut db =>
+        for f in antes {
+            let sigue = false
+            for x in ahora { if x.clave == f.clave { sigue = true } }
+            if !sigue { let _ = db.exec_params("DELETE FROM borradores WHERE clave = ?", [bsqlite.OwnedVal.text(f.clave)])? }
+        }
+        for f in ahora {
+            if antes.contains(f) { continue }
+            let _ = db.exec_params(
+                "INSERT INTO borradores (clave, datos) VALUES (?, ?) ON CONFLICT(clave) DO UPDATE SET datos = excluded.datos"
+                [bsqlite.OwnedVal.text(f.clave), bsqlite.OwnedVal.text(f.datos)]
+            )?
+        }
+    }?
+}
+
+priv fn guardar_adjuntos(adjuntos: [Pendiente]) -> Vec<AdjuntoGuardado> {
+    [AdjuntoGuardado { ruta: p.ruta.clone(), adjunto: p.adjunto.clone(), verificar_en: p.verificar_en.clone(), contexto: p.contexto.clone() } for p in adjuntos]
+}
+
+priv fn para_guardar(b: Borrador) -> BorradorGuardado {
+    BorradorGuardado {
+        texto: b.texto.clone(), pc: b.pc.clone()
+        adjuntos: guardar_adjuntos(b.adjuntos)
+        cita: b.cita.clone()
+        citas: b.citas.clone()
+        menciones: b.menciones.clone()
+        registros: b.registros.clone()
+        corrige: b.corrige.clone(), original: b.original.clone(), durante_turno: b.durante_turno, sesion_nueva: b.sesion_nueva
+    }
+}
+
+/// Las respuestas que esperan confirmación se guardan igual que las que se están editando.
+priv fn guardar_respuestas(xs: [EnCurso], mut out: Vec<FilaBorrador>) {
+    for x in xs {
+        // Una fila vacía distingue «borró el valor inicial» de «todavía no lo editó».
+        let g = RespuestaGuardada { valores: x.valores.clone(), libre: x.libre.clone(), adjuntos: guardar_adjuntos(x.adjuntos) }
+        out.push(FilaBorrador { clave: "$FILA_RESPUESTA${x.pregunta}", datos: std.json.encode<RespuestaGuardada>(g) })
+    }
+}
+
+/// Un proyecto que el servidor todavía no confirmó no se guarda en la lista: al volver se lo conoce como local.
+pub fn App.proyecto_guardable(s: App, clave: str) -> str {
+    if !s.sin_confirmar.contains(clave) { return clave.clone() }
+    for p in s.proyectos { if clave_de(cortar_en(clave, ":").0, p.id) == clave { return p.clave() } }
+    clave.clone()
+}
+
+/// Todo lo que hoy se perdería al cerrar.
+pub fn App.borradores_de_ahora(s: App) -> Vec<FilaBorrador> {
+    let out: Vec<FilaBorrador> = []
+    guardar_respuestas(s.en_curso, mut out)
+    s.guardar_prompts(mut out)
+    s.guardar_destinos_grupo(mut out)
+    if s.salidas_sin_leer is .Some(datos) {
+        out.push(FilaBorrador { clave: FILA_SALIDAS, datos: datos.clone() })
+    } else if !s.por_enviar.is_empty() {
+        let salidas = [salida_guardada(x) for x in s.por_enviar]
+        out.push(FilaBorrador { clave: FILA_SALIDAS, datos: std.json.encode<Vec<SalidaGuardada>>(salidas) })
+    }
+    let todos: Vec<(str, BorradorGuardado)> = []
+    // Recorrer lo ya enviado no debe reemplazar el borrador en disco.
+    let actual = if s.mostrando_previo() { s.previos.original } else { s.borrador }
+    if actual.guardable() && s.borrador_de.len() > 0 { todos.push((s.borrador_de.clone(), para_guardar(actual))) }
+    for x in s.borradores { if x.borrador.guardable() { todos.push((x.clave.clone(), para_guardar(x.borrador))) } }
+    let inicios: Vec<InicioGuardado> = []
+    let recuperables = [RecuperableGuardado { hilo: x.clave.clone(), borrador: para_guardar(x.borrador) } for x in s.recuperables]
+    for e in s.enviados {
+        match e.que {
+            // Hasta que el servidor conteste puede no haber salido.
+            .Mensaje { hilo, borrador, .. } => {
+                let hay = false
+                for x in todos { if x.0 == hilo { hay = true } }
+                if hay { recuperables.push(RecuperableGuardado { hilo: hilo.clone(), borrador: para_guardar(borrador) }) }
+                else if hilo.len() > 0 { todos.push((hilo.clone(), para_guardar(borrador))) }
+            },
+            .Bifurcado { servidor, desde, aparte: .Some(b), .. } => {
+                recuperables.push(RecuperableGuardado { hilo: clave_de(servidor, desde), borrador: para_guardar(b) })
+            },
+            .Contestacion { en_curso, .. } => guardar_respuestas(en_curso, mut out),
+            .Lanzado { inicio, .. } => inicios.push(s.inicio_guardable(inicio)),
+            _ => (),
+        }
+    }
+    for x in s.por_lanzar { inicios.push(s.inicio_guardable(x)) }
+    for t in todos {
+        let clave = t.0.clone()
+        if clave.starts_with("nuevo ") { clave = s.clave_de_inicio(s.proyecto_guardable(clave[6..clave.len()].clone())) }
+        out.push(FilaBorrador { clave, datos: std.json.encode<BorradorGuardado>(t.1) })
+    }
+    if s.inicios_sin_leer is .Some(datos) { out.push(FilaBorrador { clave: INICIOS, datos: datos.clone() }) }
+    else if !inicios.is_empty() { out.push(FilaBorrador { clave: INICIOS, datos: std.json.encode<Vec<InicioGuardado>>(inicios) }) }
+    if !recuperables.is_empty() { out.push(FilaBorrador { clave: RECUPERABLES, datos: std.json.encode<Vec<RecuperableGuardado>>(recuperables) }) }
+    out
+}
+
+priv fn App.inicio_guardable(s: App, x: InicioEnCola) -> InicioGuardado {
+    InicioGuardado {
+        proyecto: s.proyecto_guardable(x.proyecto), borrador: para_guardar(x.borrador), modelo: x.modelo.clone(), modo: x.modo.clone()
+        hilo: x.hilo.clone(), carga: x.carga.clone(), fallo: x.fallo, fondo: x.fondo, destino: x.destino.clone()
+    }
+}
+
+/// Lo guardado pasa a ser otra vez lo que se está escribiendo.
+pub fn App.recuperar_borradores(mut s: App, filas: Vec<FilaBorrador>) needs { std.sys.Fs } {
+    s.borradores_guardados = filas.clone()
+    for f in filas {
+        if f.clave.starts_with(FILA_RESPUESTA) {
+            let x = try { std.json.decode<RespuestaGuardada>(f.datos)? } catch { std.json.Bad { .. } => continue }
+            let adjuntos = s.recuperar_adjuntos(x.adjuntos, true)
+            s.en_curso.push(EnCurso { pregunta: f.clave[FILA_RESPUESTA.len()..f.clave.len()].clone(), valores: x.valores, libre: x.libre, adjuntos })
+            continue
+        }
+        if f.clave == FILA_PROMPTS { s.leer_prompts(f.datos); continue }
+        if f.clave == FILA_GRUPOS_HILOS { s.leer_destinos_grupo(f.datos); continue }
+        if f.clave == FILA_SALIDAS { s.leer_salidas(f.datos); continue }
+        if f.clave == RECUPERABLES {
+            let xs = try { std.json.decode<Vec<RecuperableGuardado>>(f.datos)? } catch { std.json.Bad { .. } => continue }
+            for x in xs {
+                let b = s.recuperar_borrador(x.borrador, true)
+                s.recuperables.push(BorradorDe { clave: x.hilo.clone(), borrador: b })
+            }
+            continue
+        }
+        if f.clave == INICIOS {
+            let inicios = leer_inicios(f.datos) ?? {
+                s.inicios_sin_leer = .Some(f.datos.clone())
+                s.aviso = "Could not read threads queued on this device"
+                continue
+            }
+            for x in inicios {
+                let b = s.recuperar_borrador(x.borrador, false)
+                if x.destino is .Some(_) && x.carga.is_empty() { s.renovar_subidas(mut b) }
+                s.por_lanzar.push(InicioEnCola { proyecto: x.proyecto.clone(), borrador: b, modelo: x.modelo.clone(), modo: x.modo.clone(), hilo: x.hilo.clone(), carga: x.carga.clone(), fallo: x.fallo, fondo: x.fondo, destino: x.destino.clone() })
+            }
+            continue
+        }
+        let g = try { std.json.decode<BorradorGuardado>(f.datos)? } catch { std.json.Bad { .. } => continue }
+        let b = s.recuperar_borrador(g, true)
+        s.devolver_borrador(f.clave, move b)
+    }
+}
+
+priv fn medir_archivo(ruta: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let st = std.sys.Fs.stat(ruta)?
+    // De un enlace, `stat` da lo que mide el enlace.
+    if st.kind is .Symlink { std.sys.Fs.read(ruta)?.len() } else { st.len }
+}
+
+pub fn App.recuperar_borrador(mut s: App, g: BorradorGuardado, subir: bool) -> Borrador needs { std.sys.Fs } {
+    let adjuntos = s.recuperar_adjuntos(g.adjuntos, subir)
+    let b = Borrador { pc: g.pc.clone(), texto: g.texto.clone(), adjuntos, cita: g.cita.clone(), citas: g.citas.clone(), menciones: g.menciones.clone(), registros: g.registros.clone(), corrige: g.corrige.clone(), original: g.original.clone(), durante_turno: g.durante_turno, sesion_nueva: g.sesion_nueva }
+    b.integrar_citas(s.movil.activo)
+    b
+}
+
+/// Con `subir`, lo elegido de esta computadora se sube otra vez: T3 tira a las 24 horas lo que nadie mandó.
+priv fn App.recuperar_adjuntos(mut s: App, guardados: [AdjuntoGuardado], subir: bool) -> Vec<Pendiente> needs { std.sys.Fs } {
+    let adjuntos: Vec<Pendiente> = []
+    for x in guardados {
+        let clave = s.clave_nueva()
+        let p = Pendiente { clave, ruta: x.ruta.clone(), adjunto: x.adjunto.clone(), contexto: x.contexto.clone(), carga: .Lista }
+        if subir && !x.verificar_en.is_empty() {
+            p.verificar_en = x.verificar_en.clone()
+            p.carga = .Subiendo
+            p.por_subir = true
+        }
+        // Los que ya eran de un mensaje de la cola siguen en el servidor.
+        if x.ruta.len() > 0 {
+            let largo = medir_archivo(x.ruta) catch { std.sys.IoError { .. } => 0 }
+            if largo > 0 && x.adjunto.imagen && (x.verificar_en.is_empty() || largo == x.adjunto.bytes) {
+                s.imagenes.push(Imagen { id: "local:$clave", estado: .Bajando })
+                s.ordenes.push(.LeerImagen { id: "local:$clave", ruta: x.ruta.clone() })
+            }
+            if subir && x.verificar_en.is_empty() {
+                p.adjunto.id = ""
+                if largo == 0 { p.carga = .Fallo { motivo: "The file is no longer there" } } else {
+                    p.adjunto.bytes = largo
+                    p.carga = .Subiendo
+                    p.por_subir = true
+                }
+            }
+        }
+        adjuntos.push(p)
+    }
+    adjuntos
+}
+
+/// Volvió un servidor: se le suben los adjuntos recuperados de sus borradores.
+pub fn App.subir_recuperados(mut s: App, servidor: str) {
+    let faltan: Vec<(u64, Adjunto)> = []
+    if s.es_borrador_de(s.borrador_de, servidor) { for p in s.borrador.adjuntos { if p.por_subir { faltan.push((p.clave, p.adjunto.clone())) } } }
+    for x in s.borradores {
+        if !s.es_borrador_de(x.clave, servidor) { continue }
+        for p in x.borrador.adjuntos { if p.por_subir { faltan.push((p.clave, p.adjunto.clone())) } }
+    }
+    for x in s.recuperables {
+        if !s.es_borrador_de(x.clave, servidor) { continue }
+        for p in x.borrador.adjuntos { if p.por_subir { faltan.push((p.clave, p.adjunto.clone())) } }
+    }
+    let prefijo = prefijo_respuestas_de(servidor)
+    for x in s.en_curso {
+        if !x.pregunta.starts_with(prefijo) { continue }
+        for p in x.adjuntos { if p.por_subir { faltan.push((p.clave, p.adjunto.clone())) } }
+    }
+    for f in faltan {
+        let verificar = ""
+        s.con_pendiente(f.0) { mut p =>
+            verificar = p.verificar_en.clone()
+            if verificar.is_empty() || verificar == servidor { p.por_subir = false }
+        }
+        if verificar.is_empty() { s.pedir_lugar(servidor, f.0, f.1) }
+        else if verificar == servidor { s.comprobar_adjunto_de_prompt(servidor, f.0, f.1.id) }
+    }
+}
+
+/// Si ese borrador se manda a ese servidor.
+priv fn App.es_borrador_de(s: App, clave: str, servidor: str) -> bool {
+    if clave == "nuevo $SUELTO_LOCAL" { return s.es_de_aca(servidor) }
+    if borrador_agrupado_de(clave, servidor) { return true }
+    clave.starts_with("$servidor:") || clave.starts_with("nuevo $servidor:") || clave.starts_with(reserva_de("$servidor:"))
+}
+
+/// El hilo se borró: lo que se le estaba por decir también.
+pub fn App.tirar_borrador(mut s: App, servidor: str, hilo: str) {
+    let clave = clave_de(servidor, hilo)
+    let prefijo = prefijo_respuestas(servidor, hilo)
+    if s.borrador_de == clave { s.borrador = Borrador {} }
+    let reserva = reserva_de(clave)
+    s.borradores.retain { x => x.clave != clave && x.clave != reserva }
+    s.prompts.retain { x => x.clave != clave }
+    s.prompts_en_base = false
+    s.recuperables.retain { x => x.clave != clave }
+    s.por_enviar.retain { x => x.servidor != servidor || x.hilo != hilo }
+    s.en_curso.retain { x => !x.pregunta.starts_with(prefijo) }
+    // Una confirmación tardía no debe volver a guardar lo que se acaba de borrar.
+    s.enviados.retain { e => match e.que {
+        .Mensaje { hilo: de, .. } | .Correccion { hilo: de, .. } => de != clave,
+        .Bifurcado { servidor: equipo, desde, .. } => clave_de(equipo, desde) != clave,
+        .Contestacion { pedido, .. } => !pedido.starts_with(prefijo),
+        _ => true,
+    } }
+}
+
+/// El borrador anterior sigue recibiendo las subidas mientras se edita la cola.
+priv fn reserva_de(hilo: str) -> str { "reserva $hilo" }
+
+pub fn App.guardando_correccion(s: App) -> bool {
+    for e in s.enviados { if e.que is .Correccion { hilo, .. } && hilo == s.borrador_de { return true } }
+    false
+}
+
+pub fn App.terminar_correccion(mut s: App, hilo: str, recuperar: bool) {
+    let reserva = reserva_de(hilo)
+    let anterior = Borrador {}
+    let editado = Borrador {}
+    for x in move std.mem.take(mut s.borradores) {
+        if x.clave == reserva { anterior = x.borrador.clone() }
+        else if x.clave == hilo { editado = x.borrador.clone() }
+        else { s.borradores.push(move x) }
+    }
+    if hilo == s.borrador_de {
+        editado = std.mem.take(mut s.borrador)
+        s.sugerencias = []
+        s.pedir_foco(.None, false)
+    }
+    s.devolver_borrador(hilo, anterior)
+    // Solo se recupera con una acción explícita, nunca queda listo para enviar por accidente.
+    if recuperar && !editado.vacio() && editado.mensaje("", .Ya).cuerpo() != editado.original {
+        editado.corrige = ""
+        editado.original = ""
+        s.recuperables.push(BorradorDe { clave: hilo.clone(), borrador: editado })
+        s.aviso = "Message left the queue. Your unsaved changes are available as a draft."
+    }
+}
+
+pub fn App.confirmar_correccion(mut s: App, hilo: str, corrida: str, contenido: str, adelantar: bool, error: str) needs { std.sys.Random, std.sys.Clock } {
+    let actual = hilo == s.borrador_de
+    let coincide = actual && s.borrador.corrige == corrida && s.borrador.mensaje("", .Ya).cuerpo() == contenido
+    if !actual {
+        for x in s.borradores {
+            if x.clave == hilo && x.borrador.corrige == corrida { coincide = x.borrador.mensaje("", .Ya).cuerpo() == contenido }
+        }
+    }
+    if error.is_empty() && coincide {
+        s.terminar_correccion(hilo, false)
+        if actual && adelantar && !s.corrida_de_envio().is_empty() { s.en_la_cola(corrida, .Adelantar { corrida: corrida.clone() }) }
+    } else if actual {
+        if error.is_empty() { s.aviso = "Earlier changes saved. Review your new changes and save again." }
+        if s.cargado { s.soltar_correccion() }
+    }
+}
+
+/// Una corrida que arrancó desde otro cliente no se convierte en otro envío al tocar Enter.
+pub fn App.soltar_correccion(mut s: App) {
+    if s.borrador.corrige.is_empty() || s.guardando_correccion() { return }
+    if s.lugar_en_cola(s.borrador.corrige) is .Some(i) && !s.cola[i].automatico { return }
+    s.terminar_correccion(s.borrador_de.clone(), true)
+}
+
+/// Saca de la carpeta de lo pegado lo que ningún borrador usa. Cada cosa pegada está en su propia subcarpeta.
+pub fn App.limpiar_pegadas(s: App, carpeta: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    s.limpiar_pegadas_salvo(carpeta, .None)?
+}
+
+/// También se puede pegar en el compositor un archivo que se acaba de copiar.
+/// En ese caso hay que conservarlo aunque cambie el portapapeles.
+pub fn App.limpiar_pegadas_salvo(s: App, carpeta: str, copia: Option<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    // Sin haber leído la base no se sabe qué hace falta.
+    if !s.borradores_leidos || s.inicios_sin_leer is .Some(_) || s.salidas_sin_leer is .Some(_) || s.prompts_sin_leer is .Some(_) || !std.sys.Fs.exists(carpeta)? { return }
+    let usadas: Vec<str> = []
+    for p in s.borrador.adjuntos { usadas.push(p.ruta.clone()) }
+    for x in s.borradores { for p in x.borrador.adjuntos { usadas.push(p.ruta.clone()) } }
+    for x in s.prompts { for p in x.borrador.adjuntos { usadas.push(p.ruta.clone()) } }
+    for x in s.recuperables { for p in x.borrador.adjuntos { usadas.push(p.ruta.clone()) } }
+    for x in s.por_enviar { for p in x.borrador.adjuntos { usadas.push(p.ruta.clone()) } }
+    for x in s.en_curso { for p in x.adjuntos { usadas.push(p.ruta.clone()) } }
+    for x in s.por_lanzar { for p in x.borrador.adjuntos { usadas.push(p.ruta.clone()) } }
+    for e in s.enviados {
+        match e.que {
+            .Mensaje { borrador, .. } | .Bifurcado { aparte: .Some(borrador), .. } => for p in borrador.adjuntos { usadas.push(p.ruta.clone()) },
+            .Contestacion { en_curso, .. } => for x in en_curso { for p in x.adjuntos { usadas.push(p.ruta.clone()) } },
+            .Lanzado { inicio, .. } => for p in inicio.borrador.adjuntos { usadas.push(p.ruta.clone()) },
+            _ => (),
+        }
+    }
+    for hijo in std.sys.Fs.list(carpeta)? {
+        let en = std.path.join(carpeta, hijo.name)
+        if copia is .Some(ruta) && (ruta.starts_with("$en/") || (try std.Uuid.parse(hijo.name)) is .Err(_)) { continue }
+        if s.voz.carpeta_creada && en == s.voz.carpeta { continue }
+        let usada = false
+        for u in usadas { if u.starts_with("$en/") { usada = true } }
+        if !usada { std.sys.Fs.remove_tree(en)? }
+    }
+}

@@ -1,0 +1,148 @@
+/// Datos de las fuentes de límites. T3 hace las consultas HTTP y devuelve las lecturas por el canal de configuración.
+namespace t4
+
+@derive(Eq) pub struct FuenteCuota {
+    pub id: str = "", pub tipo: str = "http", pub nombre: str = "", pub url: str = ""
+    pub prendida: bool = true, pub con_clave: bool = false
+}
+
+pub struct CuotaHttp { pub id: str, pub nombre: str, pub instancia: str, pub topes: Vec<Tope> }
+
+pub struct LecturaCuota {
+    pub id: str, pub tipo: str, pub nombre: str, pub leido: str, pub destino: str
+    pub cuentas: Vec<Proveedor> = []
+    pub cuotas: Vec<CuotaHttp> = []
+    pub sin_leer: Vec<str> = []
+    pub error: str = ""
+    pub parcial: bool = false
+}
+
+@derive(Eq) pub struct CreditoCuota {
+    pub id: str, pub nombre: str, pub detalle: str, pub quedan: u64, pub vence: str
+}
+
+/// Nunca guardar el valor de managementKey ni rellenar el campo con él.
+pub fn leer_fuente_cuota(id: str, c: std.json.Cursor) -> FuenteCuota {
+    let con_clave = hay(c, "managementKey") is .Some(k) && (try { k.kind()? is .Object || !k.as_str()?.is_empty() } catch { std.json.Bad { .. } => false })
+    FuenteCuota {
+        id: id.clone(), tipo: txt(c, "kind"), nombre: txt(c, "label"), url: txt(c, "url"), con_clave
+        prendida: try { c.opt_bool("enabled")? ?? true } catch { std.json.Bad { .. } => false }
+    }
+}
+
+pub fn leer_tope(w: std.json.Cursor) -> Option<Tope> fails { std.json.Bad } {
+    let usado = w.field("usedPercent")?.as_f64()?
+    let id = txt(w, "id")
+    let nombre = txt(w, "label")
+    if usado < 0.0 || usado > 100.0 || id.is_empty() || nombre.is_empty() { return .None }
+    let t = Tope { nombre, usado, vuelve: txt(w, "resetsAt"), id, clase: txt(w, "kind"), minutos: w.u64_or("windowDurationMins", 0)?, exceso: si(w, "overageAllowed") }
+    cada(w, "modelIds") { m => t.modelos.push(m.as_str()?) }?
+    cada(w, "providerIds") { p => t.proveedores.push(p.as_str()?) }?
+    .Some(t)
+}
+
+/// Las opciones nombran reposiciones distintas de una instancia. Para un hub solo sirve el próximo crédito identificado.
+pub fn leer_creditos(c: std.json.Cursor, hub: bool) -> Vec<CreditoCuota> fails { std.json.Bad } {
+    let out: Vec<CreditoCuota> = []
+    let cuantos = c.u64_or("availableCount", 0)?
+    if !hub && hay(c, "options") is .Some(_) {
+        cada(c, "options") { x =>
+            let opcion = CreditoCuota { id: txt(x, "creditId"), nombre: txt(x, "label"), detalle: txt(x, "description"), quedan: x.u64_or("availableCount", 0)?, vence: txt(x, "expiresAt") }
+            if !opcion.id.is_empty() && !opcion.nombre.is_empty() && !opcion.detalle.is_empty() && opcion.quedan <= cuantos { out.push(opcion) }
+        }?
+    } else {
+        out.push(CreditoCuota {
+            id: if hub { txt(c, "nextCreditId") } else { "" }, nombre: "Reset credit", quedan: cuantos, vence: txt(c, "nextExpiresAt")
+            detalle: "This clears the current rate-limit windows."
+        })
+    }
+    out
+}
+
+/// Una entrada inválida no descarta las demás ni deja a la computadora sin configuración.
+priv fn leer_cuota_http(c: std.json.Cursor, mut lectura: LecturaCuota) fails { std.json.Bad } {
+    let id = txt(c, "id")
+    let nombre = txt(c, "label")
+    if id.is_empty() || nombre.is_empty() { lectura.parcial = true; return }
+    let topes: Vec<Tope> = []
+    cada(c, "windows") { w =>
+        let t = try { leer_tope(w)? } catch { std.json.Bad { .. } => .None }
+        if t is .Some(tope) { topes.push(tope) } else { lectura.parcial = true }
+    }?
+    lectura.cuotas.push(CuotaHttp { id, nombre, instancia: txt(c, "providerInstanceId"), topes })
+}
+
+priv fn leer_cuenta_hub(c: std.json.Cursor, mut lectura: LecturaCuota) fails { std.json.Bad } {
+    let id = txt(c, "id")
+    let tipo = txt(c, "driver")
+    let .Some(l) = hay(c, "usageLimits") else { lectura.parcial = true; return }
+    if id.is_empty() || tipo.is_empty() { lectura.parcial = true; return }
+    let limites = leer_limites_de_cuenta(l, tipo, true)?
+    if limites.leido.is_empty() { limites.leido = lectura.leido.clone() }
+    if limites.incompleto { lectura.parcial = true }
+    let correo = txt(c, "email")
+    let nombre = if !correo.is_empty() { correo.clone() } else if id.lower().ends_with(".json") && id.len() > 5 { id[0..id.len() - 5].clone() } else { id.clone() }
+    lectura.cuentas.push(Proveedor {
+        instancia: id, tipo, nombre, correo, espacio: txt(c, "workspaceId"), plan: txt(c, "plan"), limites
+        prendido: true, disponible: true, estado: "ready", sesion: "", modelos: [], grupos_usables: []
+    })
+}
+
+pub fn leer_cuotas(c: std.json.Cursor, clave: str) -> Vec<LecturaCuota> fails { std.json.Bad } {
+    let out: Vec<LecturaCuota> = []
+    cada(c, clave) { f =>
+        let id = txt(f, "id")
+        let tipo = txt(f, "kind")
+        if id.is_empty() || !(tipo is "http" | "cliproxy") { return }
+        let nombre = txt(f, "label")
+        let lectura = LecturaCuota {
+            id: id.clone(), tipo: tipo.clone(), nombre: if nombre.is_empty() { id } else { nombre }
+            destino: txt(f, "endpoint"), leido: txt(f, "checkedAt"), error: txt(f, "error")
+        }
+        cada(f, "unreadProviders") { p =>
+            let nombre = p.as_str() ?? ""
+            if !nombre.is_empty() { lectura.sin_leer.push(nombre) }
+        }?
+        if tipo == "http" { cada(f, "quotaAccounts") { a => leer_cuota_http(a, mut lectura)? }? }
+        else { cada(f, "accounts") { a => leer_cuenta_hub(a, mut lectura)? }? }
+        out.push(lectura)
+    }?
+    out
+}
+
+pub fn Config.fuente_cuota(c: Config, id: str) -> Option<FuenteCuota> {
+    for f in c.fuentes_cuota { if f.id == id { return .Some(f.clone()) } }
+    .None
+}
+
+pub fn Config.muestra_cuota(c: Config, lectura: LecturaCuota) -> bool {
+    if c.fuente_cuota(lectura.id) is .Some(f) { return f.prendida && f.tipo == lectura.tipo }
+    // Hay sesiones de solo lectura que reciben las cuotas sin los ajustes del servidor.
+    true
+}
+
+pub fn Equipo.administra_cuotas(q: Equipo) -> bool {
+    q.enlace is .EnLinea && q.acceso_equipos is .Some(a) && a.proveedores
+}
+
+pub fn Equipo.actualizar_cuotas(mut q: Equipo, move lecturas: Vec<LecturaCuota>, fallo: bool) {
+    let .Some(c) = std.mem.take(mut q.config) else { return }
+    c.lecturas_cuota = move lecturas
+    c.fallo_cuotas = fallo
+    q.config = .Some(c)
+}
+
+/// Una relectura de getConfig no borra lo publicado por el canal. Una baja o un cambio de URL sí.
+pub fn Equipo.config_con_cuotas(mut q: Equipo, move c: Config) {
+    if c.admite_fuentes && c.lecturas_cuota.is_empty() && q.config is .Some(antes) {
+        c.fallo_cuotas = antes.fallo_cuotas
+        for l in antes.lecturas_cuota {
+            if antes.fuente_cuota(l.id) is .Some(a) {
+                let .Some(f) = c.fuente_cuota(l.id) else { continue }
+                if !f.prendida || f.tipo != a.tipo || f.url != a.url { continue }
+            }
+            c.lecturas_cuota.push(l.clone())
+        }
+    }
+    q.config = .Some(c)
+}

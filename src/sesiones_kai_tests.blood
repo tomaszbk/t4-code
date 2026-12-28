@@ -1,0 +1,244 @@
+namespace t4
+
+priv const PRINCIPAL_KAI: str = r#"{"branches":[{"name":"main","current":true,"folder":"","sides":1}],"shared":[]}"#
+
+priv fn Banco.resolver_kai(mut b: Banco, move r: ResultadoKai) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } {
+    for o in move std.mem.take(mut b.mesa.app.ordenes) {
+        if o is .Kai { marca, servidor, .. } { b.avisar_de(servidor, .Kai { marca: marca.clone(), resultado: move r }); return }
+    }
+    std.r#test.fail_msg("Falta la orden de Kai")
+}
+
+test "CoW congela el inicio y reintenta la misma rama antes de lanzar una vez" {
+    provide { std.sys.Host } {
+        let b = banco_con_hilo()?
+        b.mesa.app.remotos[0].vcs = .Kai
+        b.empezar_en("s1:p")
+        actualizar(mut b.mesa.app, cop(.Aparte { si: true }))
+        actualizar(mut b.mesa.app, al_escribir(.Mensaje, "crear"))
+        b.mesa.app.ordenes.clear()
+        b.mesa.app.mandar_con(.Normal)
+        b.mesa.app.lanzar_pendiente()
+        assert b.mesa.app.por_lanzar.len() == 1 && !b.mesa.app.lanzando
+        let x = b.mesa.app.por_lanzar[0].clone()
+        let .Some(d) = x.destino else { assert false; return }
+        assert !x.hilo.is_empty() && x.modo.copia is .CoW && x.carga.is_empty()
+        let destino = ruta_cow("/h", "p", x.hilo)
+        b.resolver_kai(ResultadoKai { casa: "/h", valor: PRINCIPAL_KAI })
+        let .Kai { accion, .. } = b.mesa.app.ordenes[0] else { assert false; return }
+        assert accion.argumentos() == ["branch", "t4-${x.hilo}", "--in", destino.clone()]
+        b.resolver_kai(ResultadoKai { error: "Locked" })
+        assert b.mesa.app.aviso.contains("Locked") && b.mesa.app.por_lanzar[0].fallo && !b.mesa.app.lanzando
+        actualizar(mut b.mesa.app, comp(.InicioMovil { hilo: x.hilo.clone(), cancelar: false }))
+        b.resolver_kai(ResultadoKai { casa: "/h", valor: PRINCIPAL_KAI })
+        actualizar(mut b.mesa.app, al_escribir(.Mensaje, "otro"))
+        b.resolver_kai(ResultadoKai {})
+        let lanzados = b.inicios_emitidos()
+        assert lanzados.len() == 1 && b.mesa.app.borrador.texto == "otro"
+        let c = cur(lanzados[0].2)
+        assert txt(c, "threadId") == x.hilo && txt(c, "commandId") == d.comando && txt(c.field("initialMessage")?, "text") == "crear"
+        let w = c.field("workspaceStrategy")?
+        assert txt(w, "type") == "existing_worktree" && txt(w, "branch") == "t4-${x.hilo}" && txt(w, "worktreePath") == destino
+        assert b.mesa.app.sesion_kai("s1", x.hilo) is .Some(y) && y.proyecto_ruta == "/x" && !y.cerrada
+    }
+}
+
+test "CoW solo cierra la carpeta propia tras confirmar y vuelve a abrir al desarchivar" {
+    provide { std.sys.Host } {
+        let b = banco_con_hilo()?
+        let x = SesionKai { servidor: "s1", proyecto_ruta: "/x", rama: "t4-h", ruta: "/w", hilo: "h" }
+        b.mesa.app.sesiones_kai = [x]
+        b.mesa.app.hilos[0].copia = "/w"
+        let h = b.mesa.app.hilos[0].clone()
+        assert b.mesa.app.cow_para_cerrar(Hilo { vivo: true, ..h.clone() }) is .None
+        b.mesa.app.hilos.push(Hilo { id: "otro", ..h.clone() })
+        assert b.mesa.app.cow_para_cerrar(h) is .None
+        let _ = b.mesa.app.hilos.pop()?
+        for error in ["Busy", ""] {
+            b.mesa.app.hacer_en(h, .Archivar, std.sys.Clock.wall())
+            assert b.mesa.app.trabajos_kai.is_empty()
+            let clave = b.clave_de_la_orden()
+            b.mesa.app.ordenes.clear()
+            b.avisar(.Contestado { clave, error: error.clone() })
+            if !error.is_empty() { assert b.mesa.app.trabajos_kai.is_empty() }
+        }
+        b.resolver_kai(ResultadoKai { valor: r#"{"branches":[{"name":"t4-h","folder":"/otra"}]}"# })
+        assert b.mesa.app.trabajos_kai.is_empty() && !b.mesa.app.sesiones_kai[0].cerrada
+        b.mesa.app.hacer_en(h, .Borrar, std.sys.Clock.wall())
+        b.avisar(.Contestado { clave: b.clave_de_la_orden(), error: "" })
+        b.resolver_kai(ResultadoKai { valor: r#"{"branches":[{"name":"t4-h","folder":"/w"}]}"# })
+        let t = b.mesa.app.trabajos_kai[0]
+        assert t.ruta == "/x" && t.accion.argumentos() == ["branch", "t4-h", "--close"]
+        b.resolver_kai(ResultadoKai {})
+        assert b.mesa.app.sesiones_kai[0].cerrada
+        b.mesa.app.archivados.lista.push(HiloArchivado { servidor: "s1", id: "h", titulo: "Uno", proyecto: "p", cuando: "" })
+        b.mesa.app.desarchivar("s1", "h")
+        b.avisar(.Contestado { clave: b.clave_de_la_orden(), error: "" })
+        b.resolver_kai(ResultadoKai { valor: r#"{"branches":[{"name":"t4-h","folder":""}]}"# })
+        assert b.mesa.app.trabajos_kai[0].accion.argumentos() == ["branch", "t4-h", "--in", "/w"]
+        b.resolver_kai(ResultadoKai {})
+        assert !b.mesa.app.sesiones_kai[0].cerrada
+    }
+}
+
+test "CoW remoto comparte la terminal con la ficha y sobrevive al cambio de hilo" {
+    provide { std.sys.Host } {
+        let b = banco_lejos(true)
+        b.tocar("$LISTA/hilo-s2:c")
+        assert b.mesa.app.repo_de_lejos() == .Some(("s2", "/copia", Vcs.Kai))
+        assert (ResultadoKai { error: "kai failed: Locked" }).fallo() == .Locked
+        assert (ResultadoKai { error: "Kai did not answer in time" }).fallo() == .Timeout
+        let a = b.mesa.app.encolar_kai("s2", "/lejos", .WipPush)
+        let z = b.mesa.app.encolar_kai("s2", "/lejos", .WipPull { objetivo: "yo@pc" })
+        b.mesa.app.soltar_repo()
+        assert b.mesa.app.trabajos_kai.len() == 2 && b.mesa.app.trabajos_kai[0].activo && !b.mesa.app.trabajos_kai[1].activo
+        assert b.mesa.app.trabajos_kai[0].accion.argumentos() == ["push", "--wip", "--json"]
+        let marca = b.mesa.app.trabajos_kai[0].marca.clone()
+        b.avisar_de("s2", .TerminalDeKai { evento: "", marca: marca.clone(), error: "Busy" })
+        assert b.mesa.app.retirar_kai(a) is .Some(x) && x.fallo() == .Busy && x.error == "Busy"
+        b.avisar_de("s2", .TerminalDeKai { evento: "", marca, error: "late" })
+        assert b.mesa.app.retirar_kai(z) is .None && b.mesa.app.trabajos_kai[0].activo
+        let t = b.mesa.app.trabajos_kai[0]
+        assert t.accion.argumentos() == ["pull", "--wip", "yo@pc", "--json"]
+        let data = "${t.marca} hecho e30=.\n${t.marca} fin ."
+        b.avisar_de("s2", .TerminalDeKai { evento: "{\"type\":\"output\",\"data\":${js(data)}}" })
+        assert b.mesa.app.retirar_kai(z) is .Some(y) && y.valor == "{}" && y.error.is_empty()
+    }
+}
+
+test "CoW recuerda en SQLite la carpeta y su cierre por servidor" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-cow-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = Almacen.abrir(tmp.join("t4.db")?)?
+        defer Almacen.cerrar(move db)
+        let x = SesionKai { servidor: "s", hilo: "h", proyecto_ruta: "/p", ruta: "/w", rama: "t4-h" }
+        db.guardar_sesion_kai(x)?
+        assert db.sesiones_kai()? == [x.clone()]
+        x.cerrada = true
+        db.guardar_sesion_kai(x)?
+        assert db.sesiones_kai()? == [x.clone()]
+    }
+}
+
+test "CoW la terminal resuelve HOME en la PC dueña y rechaza carpetas con archivos ocultos" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-cow-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let raiz = correr("/bin/pwd", ["-P"], tmp.path())?.trim()
+        let casa = "$raiz/otra pc"
+        let carpeta = "$raiz/proyecto"
+        for d in ["$casa/.local/bin", "$casa/kai", carpeta.clone()] { std.sys.Fs.make_dir_all(d)? }
+        std.sys.write_text("$casa/.local/bin/kai", KAI_FALSO)?
+        let _ = correr("/bin/chmod", ["+x", "$casa/.local/bin/kai"], casa)?
+        let b = banco_lejos(true)
+        b.mesa.app.soltar_repo()
+        b.mesa.app.ordenes.clear()
+        let clave = b.mesa.app.encolar_kai("s2", carpeta, .Ramas)
+        let _ = b.correr_kai_de_alla(casa)
+        let .Some(r) = b.mesa.app.retirar_kai(clave) else { assert false; return }
+        assert r.casa == casa && ramas_de_kai(r.valor)?.ramas.len() == 2
+        let ruta = ruta_cow(casa, "../p", "id")
+        assert ruta == "$casa/.t4/workspaces/---p/id"
+        std.sys.Fs.make_dir_all(ruta)?
+        std.sys.write_text("$ruta/.oculto", "queda")?
+        for destino in [ruta.clone(), "$carpeta/hijo"] {
+            let k = b.mesa.app.encolar_kai("s2", carpeta, .Abrir { rama: "t4-id", ruta: destino.clone() })
+            let salida = b.correr_kai_de_alla(casa)
+            let .Some(x) = b.mesa.app.retirar_kai(k) else { std.r#test.fail_msg("sin respuesta $salida"); return }
+            if x.error.is_empty() { std.r#test.fail_msg("aceptó $destino $salida ${anotadas(casa)}") }
+        }
+        assert !anotadas(casa).contains("--in")
+        let k = b.mesa.app.encolar_kai("s2", carpeta, .Abrir { rama: "t4-id", ruta: "$ruta-2" })
+        let _ = b.correr_kai_de_alla(casa)
+        assert b.mesa.app.retirar_kai(k) is .Some(ok) && ok.error.is_empty()
+        assert anotadas(casa).contains("branch t4-id --in $ruta-2")
+    }
+}
+
+test "CoW no ofrece restaurar archivos de checkpoints Git" {
+    provide { std.sys.Host } {
+        let b = banco_con_turnos()?
+        b.mesa.app.remotos[0].vcs = .Kai
+        b.mesa.app.hilos[0].copia = "/w"
+        actualizar(mut b.mesa.app, reh(.DesdeAca { item: "u2" }))
+        b.avisar(.Dato { de: .Vueltas { hilo: "h" }, valor: PUNTOS, error: "" })
+        assert b.mesa.app.rehacer.punto is .Some(p) && !p.archivos
+    }
+}
+
+@timeout(ms: 120_000)
+test "CoW Kai local sin team crea y cierra una rama real sin borrarla" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-cow-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let raiz = correr("/bin/pwd", ["-P"], tmp.path())?.trim()
+        // El cierre comprueba las demás copias del almacén. Usar solo las de esta prueba.
+        let casa = raiz.clone()
+        std.sys.Fs.make_dir_all("$casa/.local/bin")?
+        std.sys.write_text("$casa/.local/bin/kai", r#"#!/bin/sh
+k="$HOME/.local/bin/kai"; [ -x "$k" ] || k=kai
+exec "$k" "$@" --store "$PWD/../store"
+"#)?
+        let _ = correr("/bin/chmod", ["+x", "$casa/.local/bin/kai"], casa)?
+        let repo = Repo.en("$raiz/proyecto", casa)
+        let _ = repo.inicializar(.Kai)?
+        let ruta = ruta_cow(raiz, "local", "prueba")
+        let crea = ejecutar_kai(repo.ruta, casa, .Abrir { rama: "t4-prueba", ruta: ruta.clone() })
+        if !crea.error.is_empty() { std.r#test.fail_msg(crea.error); return }
+        let lee = ejecutar_kai(repo.ruta, casa, .Ramas)
+        let coincide = false
+        for b in ramas_de_kai(lee.valor)?.ramas { if b.nombre == "t4-prueba" && b.carpeta == ruta { coincide = true } }
+        if !coincide { std.r#test.fail_msg(lee.valor); return }
+        let cierra = ejecutar_kai(repo.ruta, casa, .Cerrar { rama: "t4-prueba" })
+        if !cierra.error.is_empty() { std.r#test.fail_msg(cierra.error); return }
+        let despues = ejecutar_kai(repo.ruta, casa, .Ramas)
+        let cerrada = false
+        for b in ramas_de_kai(despues.valor)?.ramas { if b.nombre == "t4-prueba" && b.carpeta.is_empty() { cerrada = true } }
+        if !cerrada { std.r#test.fail_msg(despues.valor) }
+    }
+}
+
+test "CoW manual mantiene el borrador y bloquea el turno si no puede reabrir" {
+    provide { std.sys.Host } {
+        let b = banco_con_hilo()?
+        b.mesa.app.hilos[0].copia = "/w"
+        b.mesa.app.sesiones_kai = [SesionKai { servidor: "s1", hilo: "h", proyecto_ruta: "/x", ruta: "/w", rama: "t4-h" }]
+        actualizar(mut b.mesa.app, .CerrarCow)
+        b.resolver_kai(ResultadoKai { valor: r#"{"branches":[{"name":"t4-h","folder":"/w"}]}"# })
+        b.resolver_kai(ResultadoKai {})
+        actualizar(mut b.mesa.app, al_escribir(.Mensaje, "pendiente"))
+        b.mesa.app.mandar_con(.Normal)
+        b.resolver_kai(ResultadoKai { valor: r#"{"branches":[{"name":"t4-h","folder":""}]}"# })
+        b.resolver_kai(ResultadoKai { error: "Kai workspace is not empty: /w" })
+        assert b.mesa.app.aviso.contains("not empty") && b.mesa.app.borrador.texto == "pendiente"
+        assert b.mesa.app.sesiones_kai[0].cerrada && b.clave_de_la_orden() == 0
+    }
+}
+
+test "CoW avisa que lo que está sin commitear no va, sin impedir mandar" {
+    provide { std.sys.Host } {
+        let b = banco_con_hilo()?
+        b.mesa.app.remotos[0].vcs = .Kai
+        b.empezar_en("s1:p")
+        let sucia = FichaVcs { vcs: .Kai, rama: "main", limpio: false, cambios: "1 changed" }
+        b.mesa.app.ficha = .Some(sucia.clone())
+        b.dibujar()
+        assert !b.se_ve("$COMP/cow")
+        actualizar(mut b.mesa.app, cop(.Aparte { si: true }))
+        b.mesa.app.ficha = .None
+        b.dibujar()
+        assert b.se_ve("$COMP/cow")
+        b.mesa.app.ficha = .Some(sucia)
+        b.dibujar()
+        assert b.se_ve("$COMP/cow")
+        actualizar(mut b.mesa.app, al_escribir(.Mensaje, "crear"))
+        b.mesa.app.mandar_con(.Normal)
+        assert b.mesa.app.por_lanzar.len() == 1 && b.mesa.app.por_lanzar[0].modo.copia is .CoW
+        b.empezar_en("s1:p")
+        actualizar(mut b.mesa.app, cop(.Aparte { si: true }))
+        b.mesa.app.ficha = .Some(FichaVcs { vcs: .Kai, rama: "main" })
+        b.dibujar()
+        assert !b.se_ve("$COMP/cow")
+    }
+}

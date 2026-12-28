@@ -1,0 +1,396 @@
+namespace t4
+
+priv fn banco_de_informes(movil: bool) -> Banco
+    needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } {
+    let b = Banco.nuevo("/h", "")
+    if movil {
+        b.mesa.app.movil.activo = true
+        b.golpe(.Resize { width: 360.0, height: 800.0 })
+    }
+    b.vincular("s1", "Mac")
+    b.avisar(.Lista { proyectos: [], hilos: [Hilo { id: "h", proyecto: "p", titulo: "Uno" }] })
+    b.tocar("$LISTA/hilo-s1:h")
+    b
+}
+
+priv const MENSAJES_INFORME: str = "$CHAT/mensajes-s1:h"
+
+test "informes: el delegado llega antes o después del informe y despierta otra corrida con un cierre breve" {
+    provide { std.sys.Host } {
+        for movil in [false, true] {
+            let b = banco_de_informes(movil)
+            for orden in [2u64, 10u64] {
+                b.avisar(.Foto { hilo: "h", subagentes: [], items: [
+                    Item { id: "delegate", corrida: "initial", orden: 1, texto: "Delegate" }
+                    Item { id: "child-review", corrida: "initial", orden, tipo: .Subagente, claves: ["review"], texto: "Review" }
+                    Item { id: "summary", corrida: "initial", orden: 5, tipo: .Asistente, mensaje: "summary", texto: "### What changes for US tenants\n\n- Calling hours now have a default window.\n- Launches refuse to start without a valid timezone.\n- Sports drops the old regional copy." }
+                    leer_item(cur(r#"{"type":"notification","id":"wake-up","runId":"wake","ordinal":20,"source":{"kind":"delegated_task","taskIds":["review"]},"outcome":"completed","summary":"Subagent finished"}"#))?
+                    Item { id: "check-size", corrida: "wake", orden: 21, texto: "Check size" }
+                    Item { id: "read-logs", corrida: "wake", orden: 22, texto: "Read logs" }
+                    Item { id: "status", corrida: "wake", orden: 25, tipo: .Asistente, mensaje: "status", texto: "The review approved the PR. Checking the test logs now." }
+                ] })
+                assert b.se_ve("$MENSAJES_INFORME/item-summary/acciones/copiar") && b.se_ve("$MENSAJES_INFORME/item-status")
+                assert !b.se_ve("$MENSAJES_INFORME/item-read-logs") && !b.se_ve("$MENSAJES_INFORME/grupo-check-size")
+                assert b.se_ve("$MENSAJES_INFORME/turno-initial") && !b.se_ve("$MENSAJES_INFORME/turno-wake")
+                b.tocar("$MENSAJES_INFORME/turno-initial/fila")
+                assert b.se_ve("$MENSAJES_INFORME/item-child-review") && b.se_ve("$MENSAJES_INFORME/grupo-check-size")
+                b.tocar("$MENSAJES_INFORME/turno-initial/fila")
+            }
+        }
+    }
+}
+
+test "informes: el resultado que llega por la tabla de subagentes se puede leer entero" {
+    provide { std.sys.Host } {
+        let b = banco_de_informes(false)
+        let aviso = leer_item(cur(r#"{"type":"notification","id":"n","source":{"kind":"delegated_task","taskIds":["review"]},"summary":"Subagent finished"}"#))?
+        let sub = leer_subagente(cur(r#"{"id":"review","title":"Review","status":"completed"}"#))
+        sub.resultado = "texto ".repeat(100)
+        b.avisar(.Foto { hilo: "h", subagentes: [sub.clone()], items: [aviso] })
+        b.tocar("$MENSAJES_INFORME/item-n/fila")
+        let alto = b.rect("$MENSAJES_INFORME/item-n").h
+        sub.resultado.push("más conclusiones ".repeat(100))
+        sub.resultado.push("FIN_INFORME")
+        b.avisar(.SubagentePuesto { hilo: "h", subagente: sub })
+        assert b.rect("$MENSAJES_INFORME/item-n").h > alto * 2.0 && b.dice_en_pantalla("FIN_INFORME")
+    }
+}
+
+test "informes: un subagente que terminó es un renglón, y al tocarlo se ve lo que contó con su Markdown" {
+    provide { std.sys.Host } {
+        for movil in [false, true] { for en_aviso in [false, true] {
+            let b = banco_de_informes(movil)
+            let md = "- [nexus](/Users/ada/code/nexus): en `master`.\n- Nota: **nada** más."
+            let sub = leer_subagente(cur(r#"{"id":"review","title":"Actualizar Nexus","status":"completed"}"#))
+            if !en_aviso { sub.resultado = md.clone() }
+            let aviso = Item { id: "n", orden: 1, tipo: .AvisoSubagente, texto: "Subagent finished", detalle: "completed", claves: ["review"], resultado: if en_aviso { md.clone() } else { "" } }
+            b.avisar(.Foto { hilo: "h", subagentes: [sub], items: [aviso] })
+            let fila = "$MENSAJES_INFORME/item-n/fila"
+            assert b.se_ve("$fila/quien") && b.se_ve("$fila/fin") && b.dice_en_pantalla("Actualizar Nexus") && b.dice_en_pantalla("Finished")
+            assert !b.se_ve("$MENSAJES_INFORME/item-n/mas") && !b.dice_en_pantalla("Nota") && b.mesa.app.bloques[0].is_empty()
+            assert b.rect("$MENSAJES_INFORME/item-n").h <= 28.0 * b.mesa.app.escala() + 0.5
+            b.tocar(fila)
+            assert b.se_ve("$MENSAJES_INFORME/item-n/mas/texto/l-0") && b.dice_en_pantalla("Nota")
+            for crudo in ["](/Users", "`master`", "**nada**"] { assert !b.dice_en_pantalla(crudo) }
+            b.tocar(fila)
+            assert !b.se_ve("$MENSAJES_INFORME/item-n/mas")
+        } }
+    }
+}
+
+test "informes: los avisos async anteriores y posteriores no desplazan la respuesta ni sus botones" {
+    provide { std.sys.Host } {
+        for movil in [false, true] {
+            let b = banco_de_informes(movil)
+            b.avisar(.Foto { hilo: "h", subagentes: [], items: [
+                leer_item(cur(r#"{"id":"a","ordinal":1,"runId":"r","type":"assistant_message","delivery":"async","messageId":"m1","text":"Aviso"}"#))?
+                Item { id: "paso", corrida: "r", orden: 2, texto: "Ran" }
+                Item { id: "final", corrida: "r", orden: 3, tipo: .Asistente, mensaje: "m2", texto: "Resuelto" }
+            ] })
+            b.avisar(.ItemPuesto { hilo: "h", item: leer_item(cur(r#"{"id":"b","ordinal":4,"runId":"r","type":"assistant_message","delivery":"async","messageId":"m3","text":"Otro aviso"}"#))? })
+            assert b.se_ve("$MENSAJES_INFORME/item-final/acciones/bifurcar") && !b.se_ve("$MENSAJES_INFORME/item-final/acciones/citar")
+            assert b.se_ve("$MENSAJES_INFORME/item-a") && b.se_ve("$MENSAJES_INFORME/item-b") && !b.se_ve("$MENSAJES_INFORME/item-paso")
+            assert !b.se_ve("$MENSAJES_INFORME/item-a/acciones") && !b.se_ve("$MENSAJES_INFORME/item-b/acciones")
+            b.tocar("$MENSAJES_INFORME/turno-r/fila")
+            assert b.se_ve("$MENSAJES_INFORME/item-paso")
+        }
+    }
+}
+
+test "informes: dos intervenciones conservan sus respuestas aunque haya avisos y razonamiento" {
+    provide { std.sys.Host } {
+        let b = banco_de_informes(false)
+        b.avisar(.Foto { hilo: "h", subagentes: [], items: [
+            Item { id: "u", corrida: "r", tipo: .Usuario, abre_turno: true, orden: 1, texto: "Continúa" }
+            Item { id: "p", corrida: "r", orden: 2, texto: "Ran" }
+            leer_item(cur(r#"{"id":"u1","ordinal":3,"runId":"r","type":"user_message","inputIntent":"steer","text":"¿Dónde?"}"#))?
+            Item { id: "p1", corrida: "r", orden: 4, texto: "Read" }
+            Item { id: "r1", tipo: .Asistente, corrida: "r", orden: 5, texto: "En el servidor.", mensaje: "a" }
+            leer_item(cur(r#"{"id":"a","ordinal":6,"runId":"r","type":"assistant_message","delivery":"async","text":"Aviso"}"#))?
+            Item { id: "idea", tipo: .Pienso, corrida: "r", orden: 7, texto: "Revisar" }
+            Item { id: "r2", tipo: .Asistente, corrida: "r", orden: 8, texto: "Sigo." }
+            leer_item(cur(r#"{"id":"u2","ordinal":9,"runId":"r","type":"user_message","inputIntent":"steer","text":"¿Y ahora?"}"#))?
+            Item { id: "r3", tipo: .Asistente, corrida: "r", orden: 10, texto: "Listo.", mensaje: "b" }
+            Item { id: "f", tipo: .Asistente, corrida: "r", orden: 11, texto: "Terminé.", mensaje: "c" }
+        ] })
+        for id in ["r1", "r3", "f"] { assert b.se_ve("$MENSAJES_INFORME/item-$id") }
+        assert b.se_ve("$MENSAJES_INFORME/item-f/acciones/copiar") && !b.se_ve("$MENSAJES_INFORME/item-r1/acciones")
+        assert b.se_ve("$MENSAJES_INFORME/item-a") && !b.se_ve("$MENSAJES_INFORME/item-r2")
+        b.tocar("$MENSAJES_INFORME/turno-r:steer:u1/fila")
+        assert b.se_ve("$MENSAJES_INFORME/item-p1") && !b.se_ve("$MENSAJES_INFORME/item-p")
+    }
+}
+
+test "informes: una interrupción abre los pasos hasta el próximo turno y respeta el plegado manual" {
+    provide { std.sys.Host } {
+        for manual in [false, true] {
+            let b = banco_de_informes(false)
+            let corre = leer_hilo(cur(r#"{"id":"h","projectId":"p","status":"running","activeRunId":"r","latestRunId":"r"}"#))?
+            let freno = leer_hilo(cur(r#"{"id":"h","projectId":"p","status":"interrupted","latestRunId":"r"}"#))?
+            b.avisar(.HiloPuesto { hilo: corre })
+            b.avisar(.Foto { hilo: "h", subagentes: [], items: [
+                Item { id: "p", corrida: "r", orden: 1, texto: "Ran" }
+                Item { id: "a", corrida: "r", orden: 2, tipo: .Asistente, texto: "Voy a mirar." }
+                Item { id: "ultimo", corrida: "r", orden: 3, texto: "Read" }
+            ] })
+            b.avisar(.HiloPuesto { hilo: freno.clone() })
+            assert b.se_ve("$MENSAJES_INFORME/item-ultimo")
+            if manual {
+                b.tocar("$MENSAJES_INFORME/turno-r/fila")
+                b.avisar(.HiloPuesto { hilo: freno })
+                assert !b.se_ve("$MENSAJES_INFORME/item-ultimo")
+                b.tocar("$MENSAJES_INFORME/turno-r/fila")
+            }
+            b.avisar(.HiloPuesto { hilo: leer_hilo(cur(r#"{"id":"h","projectId":"p","status":"running","activeRunId":"s","latestRunId":"s"}"#))? })
+            assert b.se_ve("$MENSAJES_INFORME/item-ultimo") == manual
+        }
+    }
+}
+
+test "informes: no se une el despertar de otra tarea o el que aún está trabajando y se descuenta la espera" {
+    let s = App.nueva("/h", "")
+    s.poner_foto([
+        Item { id: "delegado", corrida: "r", orden: 1, tipo: .Subagente, claves: ["x"], desde: "2026-01-01T00:00:00Z" }
+        Item { id: "respuesta", corrida: "r", orden: 2, tipo: .Asistente, texto: "Esperando.", desde: "2026-01-01T00:00:03Z" }
+        leer_item(cur(r#"{"id":"n","runId":"w","ordinal":3,"type":"notification","source":{"kind":"delegated_task","taskIds":["y"]},"outcome":"completed","startedAt":"2026-01-01T02:00:00Z"}"#))?
+        Item { id: "paso", corrida: "w", orden: 4, texto: "Read" }
+        Item { id: "cierre", corrida: "w", orden: 5, tipo: .Asistente, texto: "Listo.", desde: "2026-01-01T02:00:02Z" }
+    ], [])
+    assert s.pliegues().len() == 2
+    s.items[2].claves = ["x"]
+    s.observar_corrida("w", "running")
+    assert s.renglones().contains(Renglon.Entrada { cual: 3 })
+    s.observar_corrida("w", "completed")
+    let pliegues = s.pliegues()
+    assert pliegues.len() == 1 && pliegues[0].segundos == 5 && pliegues[0].ocultos == [0, 1, 2, 3]
+    s.desplegar_para_ver(3)
+    assert s.turnos_abiertos == ["r"] && s.renglones().contains(Renglon.Entrada { cual: 3 })
+}
+
+test "informes: async solo no pliega los pasos ni sustituye una fase final y la longitud se cuenta en UTF-16" {
+    let s = App.nueva("/h", "")
+    let aviso = leer_item(cur(r#"{"id":"n","runId":"r","ordinal":3,"type":"assistant_message","delivery":"async","text":"Aviso"}"#))?
+    s.poner_foto([Item { id: "p", corrida: "r", orden: 1, texto: "Read" }, aviso.clone()], [])
+    assert s.renglones() == [Renglon.Entrada { cual: 0 }, Renglon.Entrada { cual: 1 }]
+    let cierre = Item { id: "c", tipo: .Asistente, corrida: "r", texto: "Listo." }
+    let final = leer_item(cur(r#"{"id":"f","runId":"r","type":"assistant_message","phase":"final_answer","text":"Sí."}"#))?
+    let avance = leer_item(cur(r#"{"id":"a","runId":"r","type":"assistant_message","phase":"commentary","text":"Sigo."}"#))?
+    avance.texto = "a".repeat(500)
+    assert respuestas_que_quedan([final, avance, aviso.clone(), cierre.clone()], 0, 4, 3) == [true, false, true, true]
+    for n in [179u64, 180u64] {
+        let informe = Item { id: "i", tipo: .Asistente, corrida: "r", texto: "ñ".repeat(n) }
+        let queda = respuestas_que_quedan([informe, aviso.clone(), cierre.clone()], 0, 3, 2)
+        assert queda[0] == (n == 180) && queda[1] && queda[2]
+    }
+}
+
+test "informes: una interrupción sin respuesta conserva el último paso hasta que arranca otro turno" {
+    let s = App.nueva("/h", "")
+    s.observar_turno(leer_hilo(cur(r#"{"id":"h","status":"interrupted","latestRunId":"r"}"#))?)
+    s.poner_foto([
+        Item { id: "paso", corrida: "r", orden: 1, texto: "Ran" }
+        leer_item(cur(r#"{"id":"fin","runId":"r","type":"run_interrupt_result","ordinal":2,"status":"interrupted","message":"Run interrupted"}"#))?
+    ], [])
+    assert s.renglones().contains(Renglon.Entrada { cual: 0 })
+    s.observar_corrida("s", "queued")
+    assert s.renglones().contains(Renglon.Entrada { cual: 0 })
+    s.observar_corrida("s", "running")
+    assert s.renglones() == [Renglon.Turno { corrida: "r", segundos: 0, pasos: true, detenido: true }, Renglon.Entrada { cual: 1 }]
+    s.alternar_turno("r")
+    s.observar_corrida("s", "interrupted")
+    s.observar_corrida("t", "running")
+    assert s.turnos_abiertos == ["r"]
+}
+
+test "un turno terminado se pliega, y uno en curso no" {
+    provide { std.sys.Host } {
+        let b = Banco.nuevo("/h", "")
+        b.vincular("s1", "Mac")
+        b.avisar(.Lista { proyectos: [], hilos: [Hilo { id: "h", proyecto: "p", titulo: "Uno" }] })
+        b.tocar("$LISTA/hilo-s1:h")
+        let (a, z) = ("2026-06-10T12:00:00Z", "2026-06-10T12:00:48Z")
+        b.avisar(.Foto { hilo: "h", subagentes: [], items: [
+            Item { id: "u", orden: 1, tipo: .Usuario, texto: "Dale", corrida: "r1", desde: a.clone() }
+            Item { id: "p", orden: 2, tipo: .Paso, texto: "Ran", corrida: "r1", desde: a.clone(), hasta: z.clone() }
+            Item { id: "m", orden: 3, tipo: .Asistente, texto: "Miro", corrida: "r1", desde: a.clone(), hasta: z.clone() }
+            Item { id: "f", orden: 4, tipo: .Asistente, texto: "Listo", corrida: "r1", desde: z.clone(), hasta: z.clone() }
+        ] })
+        let chat = "$CHAT/mensajes-s1:h"
+        assert b.mesa.app.renglones() == [Renglon.Entrada { cual: 0 }, Renglon.Turno { corrida: "r1", segundos: 48, pasos: true, cuando: a.clone() }, Renglon.Entrada { cual: 3 }]
+        assert !b.se_ve("$chat/item-p") && b.se_ve("$chat/item-f")
+        b.tocar("$chat/turno-r1/fila")
+        assert b.se_ve("$chat/item-p") && b.se_ve("$chat/item-m") && b.se_ve("$chat/item-f")
+        b.tocar("$chat/turno-r1/fila")
+        assert !b.se_ve("$chat/item-m")
+        // Mientras sigue, se ve todo.
+        b.avisar(.HiloPuesto { hilo: Hilo { id: "h", proyecto: "p", titulo: "Uno", corrida: "r1", estado: .Trabajando } })
+        assert b.se_ve("$chat/item-p") && !b.se_ve("$chat/turno-r1")
+    }
+}
+
+test "un subagente que sigue queda a la vista aunque su turno haya terminado" {
+    provide { std.sys.Host } {
+        let b = Banco.nuevo("/h", "")
+        b.vincular("s1", "Mac")
+        b.avisar(.Lista { proyectos: [], hilos: [Hilo { id: "h", proyecto: "p", titulo: "Uno" }] })
+        b.tocar("$LISTA/hilo-s1:h")
+        b.avisar(.Foto { hilo: "h", subagentes: [], items: [
+            Item { id: "u", orden: 1, tipo: .Usuario, texto: "Dale", corrida: "r1" }
+            Item { id: "p", orden: 2, tipo: .Paso, texto: "Ran", corrida: "r1" }
+            Item { id: "s", orden: 3, tipo: .Subagente, texto: "Revisar", corrida: "r1", activo: true }
+            Item { id: "f", orden: 4, tipo: .Asistente, texto: "Listo", corrida: "r1" }
+        ] })
+        let chat = "$CHAT/mensajes-s1:h"
+        assert b.se_ve("$chat/turno-r1") && b.se_ve("$chat/item-s") && b.se_ve("$chat/item-f") && !b.se_ve("$chat/item-p")
+    }
+}
+
+test "de quién es cada carpeta de otra computadora lo dice ella" {
+    provide { std.sys.Host } {
+        let b = Banco.nuevo("/h", "")
+        b.vincular("s2", "asus")
+        b.mesa.app.ordenes.clear()
+        let proyectos = [Proyecto { id: n.clone(), titulo: n.clone(), ruta: "/c/$n" } for n in ["a", "b", "d"]]
+        b.avisar_de("s2", .Lista { hilos: [], proyectos })
+        let preguntas = b.preguntado()
+        assert preguntas.len() > 0 && preguntas[0] == ("filesystem.getMetadata", r#"{"paths":["/c/a/.kai","/c/a/.git","/c/b/.kai","/c/b/.git","/c/d/.kai","/c/d/.git"]}"#)
+        let dir = r#"{"kind":"directory"}"#
+        b.avisar_de("s2", .Dato { de: .Controles { proyectos: ["a", "b", "d"] }, valor: "{\"entries\":[$dir,$dir,null,$dir,null,null]}", error: "" })
+        assert [p.vcs for p in b.mesa.app.remotos] == [Vcs.Kai, Vcs.Git, Vcs.Ninguno]
+    }
+}
+
+test "el ícono de un proyecto: svg, svg con letras y uno que no se entiende" {
+    let lleno = preparar_favicon(std.bytes.of_str(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><rect width="8" height="8" fill="#ff0000"/></svg>"##))
+    assert lleno.len() == LADO_FAVICON * LADO_FAVICON * 4 && lleno[0] == 255 && lleno[1] == 0 && lleno[3] == 255
+    // Sin las letras no se entiende: queda la sigla.
+    assert preparar_favicon(std.bytes.of_str(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><text>A</text></svg>"##)).is_empty()
+    assert preparar_favicon([1, 2, 3]).is_empty()
+}
+
+test "de un .ico se saca el PNG más grande" {
+    let png: [u8] = [0x89, 'P', 'N', 'G', 13, 10, 26, 10, 7, 7]
+    let ico: Vec<u8> = [0, 0, 1, 0, 1, 0, 16, 16, 0, 0, 1, 0, 32, 0, 10, 0, 0, 0, 22, 0, 0, 0]
+    for x in png { ico.push(x) }
+    assert png_de_ico(ico) == png && png_de_ico(png) == png
+    assert png_de_ico(ico[0..25]).is_empty()
+}
+
+test "chat T3: Copy Fork y hora dejan aire debajo de la respuesta y alinean la lista" {
+    provide { std.sys.Host } {
+        let b = banco_de_informes(false)
+        b.mesa.app.ahora = "2026-12-28T03:47:00Z"
+        b.mesa.app.huso = .Some(0)
+        b.avisar(.Foto { hilo: "h", subagentes: [], items: [
+            Item { id: "u", orden: 1, tipo: .Usuario, texto: "Línea larga.\n".repeat(60) }
+            Item { id: "a", orden: 2, tipo: .Asistente, corrida: "r", mensaje: "m", texto: "1. Primero\n2. Segundo", desde: "2026-12-28T03:47:00Z" }
+        ] })
+        b.mesa.app.aviso = ""
+        b.dibujar()
+        b.vueltas(0)
+        let item = "$MENSAJES_INFORME/item-a"
+        let barra = "$item/acciones"
+        b.senalar(item)
+        let (c, f, h) = (b.rect("$barra/copiar"), b.rect("$barra/bifurcar"), b.rect("$barra/hora"))
+        assert !b.se_ve("$barra/citar")
+        assert b.se_nota(barra) == 1.0
+        assert b.dice_en_pantalla("3:47 AM")
+        assert c.x == b.rect(item).x && f.x - c.x - c.w == 8.0 && h.x - f.x - f.w == 8.0
+        assert b.rect("$barra/copiar/icono").w == 12.0 && b.rect("$barra/bifurcar/icono").w == 12.0
+        let fondo = b.rect("$CHAT/pie").y - b.rect(barra).y - b.rect(barra).h
+        assert std.f32.abs(fondo - 88.0) < 0.6
+        let aire = b.rect(COMP).y - b.rect(barra).y - b.rect(barra).h
+        assert aire >= 84.0 && aire <= 96.0
+        let texto = b.rect("$item/texto/l-0/b-0/texto")
+        assert std.f32.abs(texto.x - c.x - 24.0) < 0.6
+    }
+}
+
+test "chat T3: márgenes del texto y copia de Markdown propio" {
+    provide { std.sys.Host } {
+        let b = banco_de_informes(false)
+        let original = "Usá `Shift + ruedita` y **probá**"
+        b.avisar(.Foto { hilo: "h", subagentes: [], items: [
+            Item { id: "u", orden: 1, tipo: .Usuario, mensaje: "m", texto: original.clone() }
+            Item { id: "a", orden: 2, tipo: .Asistente, texto: "Listo." }
+        ] })
+        let propio = "$MENSAJES_INFORME/item-u"
+        let caja = b.rect("$propio/burbuja")
+        let texto = b.rect("$propio/burbuja/texto")
+        assert texto.x == caja.x + 12.0 && texto.y == caja.y + 12.0
+        assert caja.w == texto.w + 24.0 && caja.h == texto.h + 24.0
+        let fila = b.rect("$MENSAJES_INFORME/item-a")
+        let respuesta = b.rect("$MENSAJES_INFORME/item-a/texto/b-0")
+        assert fila.w == 736.0 && respuesta.x == fila.x + 4.0 && respuesta.w == fila.w - 8.0
+        let (x, y) = (texto.x + 4.0, texto.y + 7.0)
+        for _ in 0..2u64 { b.golpe(.Down { x, y }); b.golpe(.Up { x, y }) }
+        b.cmd('a', false)
+        b.cmd('c', false)
+        assert b.mesa.app.copiar == "Usá Shift + ruedita y probá"
+        b.tocar("$propio/acciones/copiar")
+        assert b.mesa.app.copiar == original
+    }
+}
+
+test "chat T3: una fila por subagente con tiempo, estado y enlace al hijo" {
+    provide { std.sys.Host } {
+        let b = banco_de_informes(false)
+        b.mesa.app.ahora = "2026-12-28T09:04:22Z"
+        let sub = leer_subagente(cur(r#"{"id":"s","childThreadId":"otro","title":"Revisión","driver":"codex","status":"running","startedAt":"2026-12-28T09:00:00Z"}"#))
+        b.avisar(.Foto { hilo: "h", subagentes: [sub.clone()], items: [
+            Item { id: "a", tipo: .Subagente, corrida: "r", texto: "Review", claves: ["s"] }
+        ] })
+        let fila = "$MENSAJES_INFORME/item-a"
+        assert b.rect(fila).h == 28.0 && b.rect("$fila/lado/logo").w == 16.0
+        assert b.se_ve("$fila/estado") && b.dice_en_pantalla("4m 22s") && !b.se_ve("$fila/que")
+        assert b.puntero_sobre(fila) == .Pointer
+        assert b.mesa.app.giro_visible(b.escena, "s1:h")
+        b.mesa.app.preparar_iconos(1.0)
+        let juego_completo = juego()
+        let anterior: Vec<u8> = []
+        for i in 0..8u64 {
+            let cuadro = cuadro_de_giro(i * PASO_GIRO)
+            assert cuadro == i.to_u8()
+            let cual = Icono.Giro { cuadro }
+            for tinta in [Tinta.Apagado, .Info] { assert juego_completo.contains(ClaveIcono { cual, tinta, pt: 14.0 }) }
+            b.mesa.app.cuadro_giro = cuadro
+            b.dibujar()
+            let nodo = b.escena.slab.v.decl.find(id_de("$fila/estado")) ?? { assert false; return }
+            let imagen = [x.image for x in b.escena.slab.v.decl.images if x.node == nodo]
+            assert imagen == [x.1 for x in b.mesa.app.iconos.listos if x.0 == (ClaveIcono { cual, tinta: .Apagado, pt: 14.0 })]
+            let rgba = dibujar_icono(cual, .Apagado, 0xffffff, 28)
+            assert !rgba.is_empty() && rgba != anterior
+            anterior = rgba
+        }
+        assert cuadro_de_giro(8 * PASO_GIRO) == 0
+        b.avisar(.SubagentePuesto { hilo: "h", subagente: Subagente { estado: "completed", hasta: "2026-12-28T09:01:20Z", ..sub.clone() } })
+        assert !b.mesa.app.giro_visible(b.escena, "s1:h")
+        assert b.dice_en_pantalla("1m 20s") && b.rect("$fila/tiempo").x < b.rect("$fila/estado").x
+        b.tocar(fila)
+        assert b.mesa.app.hilo == "otro"
+    }
+}
+
+test "chat T3: la espera de fondo pliega el trabajo y deja la hora a la derecha" {
+    provide { std.sys.Host } {
+        let b = banco_de_informes(false)
+        let h = leer_hilo(cur(r#"{"id":"h","projectId":"p","status":"waiting","latestRunId":"r","pendingBackgroundTasks":[{"kind":"subagent","taskId":"s","description":"Revisar"},{"kind":"subagent","taskId":"t","description":"Probar"}]}"#))?
+        b.avisar(.HiloPuesto { hilo: h })
+        b.mesa.app.ahora = "2026-12-28T09:08:00Z"
+        b.mesa.app.huso = .Some(0)
+        b.avisar(.Foto { hilo: "h", subagentes: [], items: [
+            Item { id: "p", orden: 1, corrida: "r", texto: "Ran", desde: "2026-12-28T09:05:00Z", hasta: "2026-12-28T09:05:36Z" }
+            Item { id: "s", orden: 2, tipo: .Subagente, corrida: "r", activo: true, texto: "Revisar" }
+            Item { id: "u", orden: 3, tipo: .Usuario, corrida: "r", intervencion: true, texto: "Seguí", desde: "2026-12-28T09:05:45Z" }
+            Item { id: "q", orden: 4, corrida: "r", texto: "Read", desde: "2026-12-28T09:06:00Z", hasta: "2026-12-28T09:07:00Z" }
+            Item { id: "a", orden: 5, tipo: .Asistente, mensaje: "m", corrida: "r", texto: "Ya lancé todo", desde: "2026-12-28T09:08:00Z" }
+        ] })
+        let fila = "$MENSAJES_INFORME/turno-r:steer:u/fila"
+        assert b.se_ve("$MENSAJES_INFORME/turno-r") && b.se_ve("$MENSAJES_INFORME/item-s") && b.se_ve("$MENSAJES_INFORME/item-a/acciones")
+        assert b.dice_en_pantalla("Continued for 2m 15s") && b.rect("$fila/hora").x > b.rect("$fila/flecha").x + 50.0
+        assert b.dice_en_pantalla("Waiting on 2 subagents") && b.se_ve("$CHAT/pie/espera/fila/de-que/muestra")
+        assert b.puntero_sobre(fila) == .Pointer
+        b.tocar(fila)
+        assert b.se_ve("$MENSAJES_INFORME/item-q") && !b.se_ve("$MENSAJES_INFORME/item-p")
+    }
+}

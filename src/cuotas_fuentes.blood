@@ -1,0 +1,275 @@
+/// Fuentes HTTP y hubs CLIProxyAPI en Settings → Providers. Una escritura siempre pertenece a un solo entorno.
+namespace t4
+
+@derive(Copy, Eq, Show) pub enum CampoFuente { Nombre, Url }
+
+pub struct EdicionFuente {
+    pub servidor: str = ""
+    pub vuelta: u64 = 0
+    pub campo: u64 = 0
+    pub antes: FuenteCuota = FuenteCuota {}
+    pub datos: FuenteCuota = FuenteCuota {}
+    pub quitar: bool = false
+    pub guardando: bool = false
+    pub error: str = ""
+}
+
+pub enum ToqueFuente {
+    Abrir { servidor: str, id: str }
+    Tipo { hub: bool }
+    Escribir { vuelta: u64, campo: CampoFuente, texto: str }
+    Cancelar
+    Quitar
+    Guardar { vuelta: u64, quitar: bool }
+    Alternar { servidor: str, fuente: FuenteCuota }
+}
+
+pub fn fcu(move toque: ToqueFuente) -> Msg { aj(.Fuente { toque }) }
+
+pub fn App.volver_de_fuente(s: App) -> Option<Msg> {
+    if s.conf.seccion == .Some(.Proveedores) && s.conf.fuente.vuelta > 0 { .Some(fcu(.Cancelar)) } else { .None }
+}
+
+/// Admitir rutas y puertos, sin credenciales en la URL ni esquemas que no sean HTTP(S).
+pub fn host_de_cuota(url: str) -> str {
+    if url.contains("\\") { return "" }
+    for b in std.bytes.of_str(url) { if b <= 32 || b == 127 { return "" } }
+    let origen = base_de(url.lower()) ?? return ""
+    if origen.contains("@") || origen.contains("%") { return "" }
+    let u = try { http.parse_url(origen)? } catch { http.BadUrl { .. } => return "" }
+    if u.host.is_empty() { return "" }
+    if (u.scheme is .Https && u.port == 443) || (!(u.scheme is .Https) && u.port == 80) { u.host.clone() } else { "${u.host}:${u.port}" }
+}
+
+pub fn FuenteCuota.rotulo_cuota(f: FuenteCuota) -> str {
+    if !f.nombre.trim().is_empty() { return f.nombre.trim() }
+    let host = host_de_cuota(f.url)
+    if host.is_empty() { f.id.clone() } else { host }
+}
+
+pub fn Config.id_para_fuente(c: Config, tipo: str, url: str) -> str {
+    let host = host_de_cuota(url)
+    let slug = ""
+    let guion = false
+    for b in std.bytes.of_str(host) {
+        if (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '.' {
+            if guion && !slug.is_empty() { slug.push("-") }
+            std.text.push_scalar(mut slug, b.to_u32())
+            guion = false
+        } else { guion = true }
+    }
+    let base = "$tipo-${if slug.is_empty() { "source" } else { slug }}"
+    let id = base.clone()
+    let n: u64 = 2
+    while c.fuente_cuota(id) is .Some(_) { id = "$base-$n"; n += 1 }
+    id
+}
+
+pub fn App.puede_configurar_fuentes(s: App) -> bool {
+    for q in s.equipos { if q.config is .Some(c) && c.admite_fuentes { return true } }
+    false
+}
+
+priv fn Config.edita_fuente(c: Config, id: str) -> bool {
+    c.admite_fuentes && c.con_ajustes && !c.politica.fijo("usageLimitSources.$id")
+}
+
+/// El campo tapado solo vive mientras se edita la misma dirección en el mismo equipo.
+pub fn App.clave_de_fuente(s: App) -> Option<LugarSecreto> {
+    let b = s.conf.fuente
+    if b.vuelta == 0 || b.quitar || b.guardando || !s.conf.abierto || s.conf.seccion != .Some(.Proveedores) || !(s.modal is .Ninguno) || s.movil.dormida { return .None }
+    let i = s.equipo_a_configurar() ?? return .None
+    let q = s.equipos[i]
+    if q.servidor.id != b.servidor || !q.administra_cuotas() || !(q.config is .Some(c) && c.edita_fuente(b.antes.id)) { return .None }
+    .Some(LugarSecreto { item: "", campo: "fuente-${b.campo}" })
+}
+
+pub fn App.campos_de_fuente(s: App) -> Vec<CampoALaVista> {
+    let .Some(en) = s.clave_de_fuente() else { return [] }
+    let panel = s.lugar_de_ajustes().child("contenido-Providers").child("fuentes").child("grupo").child("editor")
+    let vuelta = s.conf.fuente.vuelta
+    [
+        CampoALaVista { id: panel.child("nombre"), cual: .Fuente { campo: .Nombre, vuelta } }
+        CampoALaVista { id: panel.child("url"), cual: .Fuente { campo: .Url, vuelta } }
+        CampoALaVista { id: panel.child("c-${en.campo}").child("linea").child("campo"), cual: .Secreto { en } }
+    ]
+}
+
+pub fn EdicionFuente.escrito(b: EdicionFuente, campo: CampoFuente, vuelta: u64) -> str {
+    if b.vuelta != vuelta { return "" }
+    match campo { .Nombre => b.datos.nombre.clone(), .Url => b.datos.url.clone() }
+}
+
+pub fn App.tocar_fuente_cuota(mut s: App, move t: ToqueFuente) {
+    if !s.conf.abierto || s.conf.seccion != .Some(.Proveedores) || s.movil.dormida { return }
+    if t is .Cancelar { s.conf.fuente = EdicionFuente {}; return }
+    if s.conf.fuente.guardando { return }
+    let i = s.equipo_a_configurar() ?? return
+    let servidor_actual = s.equipos[i].servidor.id.clone()
+    let .Some(c) = s.equipos[i].config.clone() else { return }
+    if !s.equipos[i].administra_cuotas() { return }
+    match move t {
+        .Cancelar => (),
+        .Abrir { servidor, id } => {
+            if servidor != servidor_actual || !c.edita_fuente(id) { return }
+            let f = if id.is_empty() { FuenteCuota {} } else { c.fuente_cuota(id) ?? return }
+            if !(f.tipo is "http" | "cliproxy") { return }
+            let vuelta = s.clave_nueva()
+            s.conf.fuente = EdicionFuente { servidor, vuelta, campo: vuelta, antes: f.clone(), datos: f }
+        },
+        .Tipo { hub } => {
+            if !s.conf.fuente.antes.id.is_empty() { return }
+            let campo = s.clave_nueva()
+            s.conf.fuente.campo = campo
+            s.conf.fuente.datos.tipo = if hub { "cliproxy" } else { "http" }
+            s.conf.fuente.error = ""
+        },
+        .Escribir { vuelta, campo, texto } => {
+            if vuelta == 0 || vuelta != s.conf.fuente.vuelta || s.conf.fuente.servidor != servidor_actual { return }
+            s.conf.fuente.error = ""
+            match campo {
+                .Nombre => { s.conf.fuente.datos.nombre = texto },
+                .Url => {
+                    if texto.trim() != s.conf.fuente.datos.url.trim() {
+                        let nuevo = s.clave_nueva()
+                        s.conf.fuente.campo = nuevo
+                    }
+                    s.conf.fuente.datos.url = texto
+                },
+            }
+        },
+        .Quitar => if !s.conf.fuente.antes.id.is_empty() { s.conf.fuente.quitar = true },
+        .Guardar { vuelta, quitar } => {
+            if vuelta == 0 || s.conf.fuente.vuelta != vuelta || s.conf.fuente.quitar != quitar || s.conf.fuente.servidor != servidor_actual { return }
+            s.guardar_fuente(c, false)
+        },
+        .Alternar { servidor, fuente } => {
+            if servidor != servidor_actual || !c.edita_fuente(fuente.id) || c.fuente_cuota(fuente.id) != .Some(fuente.clone()) { return }
+            let vuelta = s.clave_nueva()
+            s.conf.fuente = EdicionFuente { servidor, vuelta, campo: vuelta, antes: fuente.clone(), datos: FuenteCuota { prendida: !fuente.prendida, ..fuente } }
+            s.guardar_fuente(c, true)
+        },
+    }
+}
+
+priv fn App.guardar_fuente(mut s: App, c: Config, alternar: bool) {
+    let b = s.conf.fuente.clone()
+    let f = b.datos.clone()
+    if !f.id.is_empty() && c.fuente_cuota(f.id) != .Some(b.antes.clone()) { s.conf.fuente.error = "This source changed. Reopen it."; return }
+    if f.id.is_empty() && b.quitar { return }
+    let valor = "null"
+    if !b.quitar {
+        f.nombre = f.nombre.trim()
+        f.url = f.url.trim()
+        if host_de_cuota(f.url).is_empty() { s.conf.fuente.error = "Enter an HTTP or HTTPS URL without a user name or password."; return }
+        if !alternar {
+            for otra in c.fuentes_cuota {
+                if otra.id != f.id && otra.tipo == f.tipo && otra.url == f.url { s.conf.fuente.error = "${otra.rotulo_cuota()} already uses this URL."; return }
+            }
+        }
+        if f.id.is_empty() { f.id = c.id_para_fuente(f.tipo, f.url) }
+        let clave = if !alternar && s.clave_de_fuente() is .Some(en) { s.secreto_escrito(en).trim() } else { "" }
+        if clave == "••••••" { s.conf.fuente.error = "Enter a different key."; return }
+        // El marcador de T3 conserva el valor almacenado únicamente para la misma dirección.
+        if clave.is_empty() && b.antes.con_clave && b.antes.url == f.url { clave = "••••••" }
+        if f.tipo == "cliproxy" && clave.is_empty() && !alternar { s.conf.fuente.error = "Enter the management key."; return }
+        let nombre = if f.nombre.is_empty() { "" } else { ",\"label\":${js(f.nombre)}" }
+        valor = "{\"kind\":${js(f.tipo)},\"url\":${js(f.url)}$nombre,\"enabled\":${f.prendida},\"managementKey\":${js(clave)}}"
+    }
+    if !c.edita_fuente(f.id) { s.conf.fuente.error = "Managed by your organization."; return }
+    s.conf.fuente.guardando = true
+    s.conf.fuente.error = ""
+    s.encargar(b.servidor, .Preguntar {
+        de: .FuenteGuardada { vuelta: b.vuelta }, metodo: "server.updateSettings"
+        carga: "{\"patch\":{\"usageLimitSources\":{${js(f.id)}:$valor}}}"
+    })
+}
+
+pub fn App.llego_fuente_cuota(mut s: App, de: str, vuelta: u64, error: str) {
+    if s.conf.fuente.vuelta == vuelta && s.conf.fuente.servidor == de {
+        if error.is_empty() { s.conf.fuente = EdicionFuente {} }
+        else {
+            // No repetir aquí una respuesta que pueda contener el dato enviado.
+            s.conf.fuente.guardando = false
+            s.conf.fuente.error = "Could not save this usage source. Check the address and credentials."
+        }
+    }
+    s.encargar(de, .Conocer)
+}
+
+priv fn editor_de_fuente(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    let b = s.conf.fuente
+    let vuelta = b.vuelta
+    let hub = b.datos.tipo == "cliproxy"
+    v.col("editor", ui.Box { w: .Fill, gap: 10.0, style: e.fila_de_grupo }) { mut v =>
+        if b.guardando { v.text("guardando", "Saving…", e.apagado); return }
+        if b.quitar {
+            v.text_box("pregunta", "Remove ${b.antes.rotulo_cuota()} from ${s.nombre_de_equipo(b.servidor)}? Its limits will no longer appear here.", .Fill, .Hug, e.ajuste)
+        } else {
+            if b.antes.id.is_empty() {
+                let opciones: [(str, Msg); 2] = [("HTTP", fcu(.Tipo { hub: false })), ("CLIProxyAPI hub", fcu(.Tipo { hub: true }))]
+                segmentado(e, "tipo", if hub { "CLIProxyAPI hub" } else { "HTTP" }, opciones, mut v)
+            } else { v.text_box("tipo", if hub { "CLIProxyAPI hub" } else { "HTTP quota source" }, .Fill, .Hug, e.ajuste) }
+            v.text_box("ayuda", if hub { "Read account limits from the hub’s management API." } else { "T3 Code reads quotas from a version 1 JSON endpoint." }, .Fill, .Hug, e.tenue)
+            v.text("etiqueta", "Name (optional)", e.apagado)
+            v.field("nombre", "Usage source", b.datos.nombre, e.spec(b.datos.nombre), { move texto => fcu(.Escribir { vuelta, campo: .Nombre, texto }) })
+            v.text("direccion", "URL", e.apagado)
+            v.field("url", if hub { "https://hub.example" } else { "https://example.com/quotas" }, b.datos.url, e.spec(b.datos.url), { move texto => fcu(.Escribir { vuelta, campo: .Url, texto }) })
+            if s.clave_de_fuente() is .Some(en) {
+                let misma = b.antes.url == b.datos.url.trim()
+                let rotulo = if hub { "Management key" } else { "Bearer token (optional)" }
+                let ayuda = if b.antes.con_clave && misma { "Keep saved value" } else { "Enter a new value" }
+                if !misma && b.antes.con_clave { v.text_box("cambio", "The saved credential will not be sent to a new URL.", .Fill, .Hug, e.aviso) }
+                campo_secreto(s, e, ("", true, false), CampoPedido { nombre: en.campo.clone(), rotulo, ayuda }, mut v)
+            }
+            if !b.antes.id.is_empty() { v.button_styled("quitar", "Remove source…", e.boton, fcu(.Quitar)) }
+        }
+        if !b.error.is_empty() { v.text_box("error", b.error, .Fill, .Hug, e.aviso) }
+        v.row("acciones", ui.Box { w: .Fill, gap: 8.0, justify: .End }) { mut v =>
+            v.button_styled("cancelar", "Cancel", e.boton, fcu(.Cancelar))
+            v.button_styled("guardar", if b.quitar { "Remove" } else { "Save" }, e.principal, fcu(.Guardar { vuelta, quitar: b.quitar }))
+        }
+    }
+}
+
+pub fn ajustes_fuentes_cuota(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    let i = s.equipo_a_configurar() ?? return
+    let q = s.equipos[i]
+    let .Some(c) = q.config else { return }
+    if !c.admite_fuentes { return }
+    let servidor = q.servidor.id.clone()
+    let abierta = !s.conf.fuente.servidor.is_empty() && s.conf.fuente.servidor == servidor
+    let permite = q.administra_cuotas()
+    let nota = if permite { q.servidor.nombre.clone() } else { "${q.servidor.nombre} · View only" }
+    seccion(e, Rotulo { clave: "fuentes", titulo: "Usage sources", dice: nota }, mut v, { mut v =>
+        if permite && c.edita_fuente("") && !abierta {
+            if e.movil { boton_icono(e, "nueva", .Mas, .Texto, "Add usage source", false, fcu(.Abrir { servidor: servidor.clone(), id: "" }), mut v) }
+            else { v.button_styled("nueva", "Add source", e.principal, fcu(.Abrir { servidor: servidor.clone(), id: "" })) }
+        }
+    }) { mut v =>
+        if abierta { editor_de_fuente(s, e, mut v); return }
+        if c.fuentes_cuota.is_empty() {
+            fila_de_ajuste(e, FilaDeAjuste { clave: "nada", titulo: "No usage sources", detalle: "Connect an HTTP quota source or a CLIProxyAPI hub." }, mut v) { _v => () }
+        }
+        for f in c.fuentes_cuota {
+            let editable = permite && c.edita_fuente(f.id) && (f.tipo is "http" | "cliproxy")
+            let aviso = ""
+            if f.prendida {
+                for l in c.lecturas_cuota { if l.id == f.id { aviso = l.aviso_cuota() } }
+            }
+            v.row("fuente-${f.id}", ui.Box { w: .Fill, min_h: if e.movil { 60.0 } else { 54.0 }, gap: 10.0, align: .Center, style: if editable { e.fila_de_grupo_tocable } else { e.fila_de_grupo } }) { mut v =>
+                if editable { v.on_click(fcu(.Abrir { servidor: servidor.clone(), id: f.id.clone() })) }
+                v.col("datos", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+                    v.text_box("nombre", f.rotulo_cuota(), .Fill, .Hug, e.ajuste)
+                    let tipo = if f.tipo == "cliproxy" { "CLIProxyAPI hub" } else { "HTTP quota source" }
+                    v.text_box("tipo", "$tipo · ${if f.prendida { "Enabled" } else { "Disabled" }}", .Fill, .Hug, e.tenue)
+                    if !aviso.is_empty() { v.text_box("aviso", aviso, .Fill, .Hug, e.aviso) }
+                }
+                if editable {
+                    interruptor(f.prendida, fcu(.Alternar { servidor: servidor.clone(), fuente: f.clone() }), e, mut v)
+                    icono(e, "editar", .Derecha, .Apagado, 14.0, mut v)
+                }
+            }
+        }
+    }
+}

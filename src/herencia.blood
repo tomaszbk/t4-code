@@ -1,0 +1,59 @@
+/// Lo que dejó la T4 de antes de la 0.2: los servidores vinculados, en `servers.json`.
+///
+/// Se lee una sola vez, la primera que se abre esta. El archivo queda como estaba, para que volver a la
+/// otra no obligue a vincular todo de nuevo.
+namespace t4
+
+pub struct Heredado { pub servidor: Servidor, pub ficha: str }
+
+/// Los que se pueden seguir usando, y los nombres de los que no: a esos se llegaba por el túnel de Eco,
+/// que esta T4 no abre, y su dirección vieja puede ser hoy la de cualquier otro programa.
+pub fn leer_herencia(texto: str) -> (Vec<Heredado>, Vec<str>) fails { std.json.Bad } {
+    let sirven: Vec<Heredado> = []
+    let quedan: Vec<str> = []
+    let c = std.json.Cursor.new(texto)
+    while c.next_elem()? is .Some(x) {
+        let (id, nombre, ficha) = (txt(x, "id"), txt(x, "nombre"), txt(x, "token"))
+        let direccion = base_de(txt(x, "url")) ?? ""
+        if hay(x, "eco") is .Some(_) || id.len() == 0 || ficha.len() == 0 || direccion.len() == 0 {
+            quedan.push(if nombre.len() > 0 { nombre } else { "a computer" })
+            continue
+        }
+        sirven.push(Heredado { servidor: Servidor { id, direccion, nombre }, ficha })
+    }
+    (sirven, quedan)
+}
+
+/// Pasa a esta T4 los servidores de `ruta`, si todavía no tiene ninguno. Va antes de `cargar`.
+pub fn App.heredar(mut s: App, ruta: str) needs { std.sys.Fs, std.sys.Clock, Llavero } {
+    let quedan: Vec<str> = []
+    try {
+        if !std.sys.Fs.exists(ruta)? { return }
+        let db = s.tomar_base()?
+        errdefer Almacen.cerrar(move db)
+        // Quien desvinculó todos no los quiere de vuelta la próxima vez.
+        if db.ajuste("heredado")? is .Some(_) || !db.servidores()?.is_empty() {
+            s.dejar_base(move db)
+            return
+        }
+        let (sirven, no_sirven) = leer_herencia(std.sys.Fs.read_text(ruta)?)?
+        quedan = no_sirven
+        for h in sirven {
+            if Llavero.guardar(h.servidor.id, h.ficha) { db.guardar_servidor(h.servidor)? } else { quedan.push(h.servidor.nombre.clone()) }
+        }
+        db.guardar_ajuste("heredado", "si")?
+        s.dejar_base(move db)
+    } catch {
+        // Sin decir qué: el archivo tiene credenciales.
+        std.sys.IoError { .. } | std.Malformed { .. } | std.json.Bad { .. } => {
+            s.herencia = "Could not read the computers from the previous T4. Connect them again in Settings, Environments."
+            return
+        },
+        e => {
+            if s.movil.activo && e is .Busy { s.esperar_base(); return }
+            s.herencia = texto_de_error_db(e)
+            return
+        },
+    }
+    if !quedan.is_empty() { s.herencia = "Connect these computers again in Settings, Environments: ${std.text.join(quedan, ", ")}." }
+}

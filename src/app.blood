@@ -1,0 +1,2942 @@
+/// El estado de la app y todo lo que lo cambia. No dibuja (`pantalla.blood`) ni habla con la red
+/// (`red.blood`): lo que hay que pedirle queda en `ordenes`.
+namespace t4
+
+/// Las secciones de la barra, de arriba a abajo.
+pub const SECCIONES: [Seccion; 4] = [.Activo, .Trabajando, .Pospuesto, .Terminado]
+
+@derive(Copy, Eq, Show) pub enum Modal { Ninguno, Proyecto, Clonar, Conectar, Reclamo, Skill, BorrarSkill, BorrarHilo, RevertirCambios, CerrarTerminal, Desconectar, Salir, Mcp, BorrarMcp, Proveedor, RenombrarEquipo, Rehacer, Mudanza, Voz, GrupoHilos, Sitio, SecretoAdjunto, Posponer }
+
+/// Lo que se le hace a un hilo desde la barra.
+@derive(Copy, Eq, Show) pub enum AccionHilo { Terminar, Reabrir, Posponer { hasta: Plazo }, Despertar, Archivar, Borrar, Fijar, Soltar, Descartar }
+
+/// Las acciones al pasar por la fila siempre llevan su propio destino.
+@derive(Copy, Eq) pub enum RapidaHilo { Plazos, Terminar, Reabrir, Despertar }
+
+@derive(Copy, Eq) pub enum ToqueVentana { Minimizar, Agrandar, Cerrar }
+
+pub enum Msg {
+    Voz { toque: ToqueVoz }
+    Abrir { modal: Modal }
+    ElegirVcs { vcs: Vcs }
+    EscribirNombre { texto: str }
+    EscribirCarpeta { texto: str }
+    CrearProyecto
+    EscribirEnlace { texto: str }
+    Vincular
+    ReintentarBase
+    PedirDesconectar { servidor: str }
+    /// Leer con la cámara del celular el QR de `t3 pair`, y lo que decía.
+    Escanear
+    Escaneado { enlace: str }
+    Desconectar { servidor: str }
+    Preferir { toque: ToquePreferencia }
+    Secreto { toque: ToqueSecreto }
+    SecretoAdjunto { toque: ToqueSecretoAdjunto }
+    /// Conectar una computadora que se encontró sola.
+    ConectarHallada { id: str }
+    ArrancarT3
+    Filtrar { texto: str }
+    /// Abre o cierra una sección de la barra.
+    Plegar { cual: Seccion }
+    VerTerminados
+    /// La lista de proyectos de arriba de la barra: para filtrar o para empezar un hilo.
+    Elegir { que: Elegir }
+    BuscarProyecto { texto: str }
+    ElegirPrimerProyecto
+    NuevoEn { servidor: str, id: str }
+    /// Un hilo sin proyecto en la computadora preferida.
+    SinProyecto
+    /// La tarjeta de la derecha.
+    AlternarFicha
+    CerrarFicha
+    /// Esconde o vuelve a mostrar la barra de la izquierda.
+    PlegarBarra
+    /// Los botones de la ventana, donde los dibuja T4.
+    Ventana { toque: ToqueVentana }
+    /// Un paso atrás o adelante por los hilos y las páginas que se miraron.
+    Recorrer { atras: bool }
+    /// Lo que hizo el agente en un turno que ya terminó.
+    AlternarTurno { corrida: str }
+    AlternarGrupo { clave: str }
+    GrupoHilos { toque: ToqueGrupoHilos }
+    Copiar { texto: str }
+    CopiarArchivo { archivo: ArchivoDelHilo }
+    CancelarCopiaArchivo
+    Pasaje { toque: ToquePasaje }
+    /// Parte los renglones largos de un bloque de código, o los deja enteros.
+    AlternarAjuste { texto: str }
+    CorrerCodigo { texto: str, a: f32 }
+    DeslizarTabla { toque: ToqueTabla }
+    ScrollChat { toque: ToqueScroll }
+    /// Un hilo nuevo que sigue desde esa respuesta.
+    Bifurcar { item: str }
+    /// El borde derecho de la barra de la izquierda.
+    AnchoDeBarra { toque: ToqueBorde }
+    /// El mismo otra vez vuelve a mostrar los hilos de todos.
+    ElegirProyecto { servidor: str, id: str }
+    ElegirHilo { servidor: str, id: str }
+    AbrirFragmento { servidor: str, id: str, mensaje: str }
+    AbrirCita { servidor: str, id: str, mensaje: str }
+    NuevoHilo
+    Compositor { toque: Toque }
+    Archivos { toque: ToqueArchivos }
+    Consola { toque: ToqueConsola }
+    CorrerScript { id: str }
+    Tareas { toque: ToqueTareas }
+    Editor { toque: ToqueEditor }
+    Copias { toque: ToqueCopias }
+    Rehacer { toque: ToqueRehacer }
+    Mudanza { toque: ToqueMudanza }
+    /// Una pregunta aparte sobre una respuesta.
+    Aparte { item: str }
+    NuevoAparte
+    Ajustes { toque: ToqueAjustes }
+    Skills { toque: ToqueSkills }
+    Mcp { toque: ToqueMcp }
+    /// Cómo se llama una computadora en su T3.
+    RenombrarEquipo { servidor: str }
+    EscribirNombreDeEquipo { texto: str }
+    GuardarNombreDeEquipo
+    /// Un atajo de teclado, o lo mismo desde un botón.
+    Gesto { cual: Gesto }
+    Mandos { toque: ToqueMandos }
+    Buscador { toque: ToqueBuscador }
+    /// Ver una imagen en grande; vacío para cerrarla.
+    Ampliar { id: str }
+    Visor { toque: ToqueVisor }
+    /// Las acciones de un hilo de la barra; el mismo otra vez las cierra.
+    Acciones { servidor: str, id: str }
+    MenuDeFila { clave: str, x: f32, y: f32 }
+    /// Lo mismo sobre una fila de Lineage.
+    MenuDeEnlace { menu: MenuDeEnlace }
+    CerrarMenuDeEnlace
+    Rapida { clave: str, cual: RapidaHilo }
+    AlternarPosponer
+    Posponer { toque: ToquePosponer }
+    /// Muestra el campo del nombre en las acciones.
+    EmpezarARenombrar
+    PedirBorrar
+    Hacer { accion: AccionHilo }
+    EscribirTitulo { texto: str }
+    Renombrar
+    CancelarNombre
+    VerAnteriores
+    IrAlFinal
+    AlternarPrevios
+    Frenar
+    /// El `Stop` de la barra de espera.
+    Parar
+    AlternarDetalles
+    /// Un hilo lanzado por el que se está mirando.
+    /// `nombre` es el de la otra computadora, si está en otra.
+    AbrirHijo { hijo: Lugar, nombre: str }
+    /// Lo que nombra un mensaje.
+    AbrirVinculo { origen: (str, str), destino: ADonde }
+    AbrirSitio { clave: u64, en_equipo: bool }
+    VolverAlPadre
+    FrenarSubagente { id: str }
+    AlternarPaso { id: str }
+    Decidir { pedido: str, decision: str }
+    Marcar { pregunta: str, valor: str, varias: bool }
+    EscribirRespuesta { pregunta: str, texto: str }
+    TeclearRespuesta { pregunta: str, campo: ui.Id, ev: ui.InputEvent, forma: Forma }
+    PegarRespuesta { pregunta: str, texto: str }
+    AdjuntarRespuesta { pregunta: str }
+    Responder { pedido: str }
+    PasoDePregunta { toque: ToquePregunta }
+    VerHtml { id: str }
+    ReintentarHtml { clave: u64 }
+    TocarHtml { entrada: EntradaHtml }
+    Reclamar
+    PedirReclamo { servidor: str }
+    ReclamarServidor
+    AlternarRamas
+    NuevaRama
+    EscribirRama { texto: str }
+    EscribirCommit { texto: str }
+    Vcs { accion: AccionVcs }
+    CerrarCow
+    Cambios { toque: ToqueCambios }
+    Movil { toque: ToqueMovil }
+    Red { novedad: Novedad }
+}
+
+/// Lo que se le hace al borde de la barra; `x` es dónde está el mouse en la ventana.
+@derive(Copy) pub enum ToqueBorde { Agarrar { x: f32 }, Llevar { x: f32 }, Soltar, Cancelar, DeFabrica }
+
+/// Un arrastre del borde: dónde empezó, cuánto medía la barra, y el ancho que pide el mouse, sin topes.
+@derive(Copy) pub struct Arrastre { pub desde: f32, pub media: f32, pub crudo: f32, pub movio: bool = false }
+
+/// Para qué está abierta la lista de proyectos.
+@derive(Copy, Eq, Show) pub enum Elegir { Nada, Filtro, Nuevo }
+
+/// Lo elegido hasta ahora para una pregunta. `pregunta` es la clave completa de `clave_pregunta`.
+pub struct EnCurso { pub pregunta: str, pub valores: Vec<str>, pub libre: str, pub adjuntos: Vec<Pendiente> = [] }
+
+/// Algo mandado que el servidor todavía no contestó.
+priv enum Envio {
+    /// `hilo` dice de quién era el borrador, por si hay que devolverlo.
+    Mensaje { hilo: str, borrador: Borrador, avance: Option<Vec<Lugar>> = .None }
+    Correccion { hilo: str, corrida: str, contenido: str, adelantar: bool }
+    Adelantado { hilo: str, corrida: str }
+    Lanzado { servidor: str, inicio: InicioEnCola }
+    Reclamo { servidor: str }
+    Proyecto { servidor: str, id: str, titulo: str, carga: str }
+    /// Un hilo que sale de una respuesta de `desde`. Con `cita` es uno aparte, para preguntar sobre ella.
+    Bifurcado { servidor: str, desde: str, hilo: str, titulo: str, cita: Option<Cita>, aparte: Option<Borrador> = .None, lateral: bool = false }
+    /// Solo las respuestas de este pedido, hasta que el servidor las acepte.
+    Contestacion { pedido: str, en_curso: Vec<EnCurso> }
+    /// La vuelta atrás de `rehacer`.
+    Vuelta
+    /// Un ajuste del hilo que ya se muestra; `antes` es como estaba.
+    Cambio { antes: Hilo }
+    Cupo { servidor: str, hilo: str, antes: Option<ReanudarCupo>, pedido: ReanudarCupo }
+    /// Un mensaje que ya no se ve en la cola.
+    Sacado { servidor: str, hilo: str, mensaje: EnCola }
+}
+
+/// Un inicio conserva su mensaje y preferencias aunque se mire otro hilo.
+priv struct InicioEnCola {
+    proyecto: str, borrador: Borrador, modelo: Option<Eleccion>, modo: Modo
+    destino: Option<DestinoInicio> = .None
+    /// Si se cortó después de mandar, se repite con los mismos identificadores.
+    hilo: str = "", carga: str = "", fallo: bool = false, fondo: bool = false
+    /// Lo elegido sin la computadora, para recordarlo.
+    base: Option<Eleccion> = .None
+    /// Los cambios de la otra computadora ya están en la copia, y qué se le está pidiendo a Kai para eso.
+    traido: bool = false, pedido: Option<(u64, PasoRelevo)> = .None
+}
+
+priv struct Enviado { clave: u64, que: Envio, repetir: bool = false }
+
+/// Un servidor vinculado y lo que se sabe de él.
+pub struct Equipo {
+    pub servidor: Servidor
+    pub enlace: Enlace = .Apagado
+    pub config: Option<Config> = .None
+    /// El editor conserva el catálogo anterior durante la reconexión.
+    config_recibida: bool = false
+    pub carga: CargaEquipo = CargaEquipo {}
+    pub nucleos: u64 = 0
+    pub memoria: u64 = 0
+    pub base: Option<BaseRemota> = .None
+    pub reclamando: bool = false
+    /// Es el T3 de la carpeta de esta computadora, aunque se haya vinculado por la red.
+    pub propio: bool = false
+    pub enlazadas: Vec<str> = []
+    pub leyendo_enlaces: bool = false
+    pub acceso_equipos: Option<AccesoEquipos> = .None
+    pub consumo: Consumo = Consumo {}
+    /// Cómo salió el último `Reclaim` de su base.
+    pub reclamo_dijo: str = ""
+    /// Desde cuándo no contesta, y si ya pasó lo que se espera antes de darla por caída.
+    caida: u64 = 0
+    pub perdida: bool = false
+    /// Por qué se cortó la última conexión; vacío si está conectada.
+    pub por_que: str = ""
+    marca: Marca = Marca {}
+    /// En Android el toque de un aviso puede llegar antes que la primera foto, incluso con secuencia cero.
+    lista_recibida: bool = false
+    // Lo que falta guardar.
+    pub rutas_sucias: bool = false
+    sucio: bool = false
+    entera: bool = false
+    hilos_tocados: Vec<str> = []
+    proyectos_tocados: Vec<str> = []
+}
+
+priv fn Equipo.ya_no_deja(e: Equipo) -> str { "${e.servidor.nombre} no longer lets this app in. Connect it again." }
+
+/// Corre en esta computadora: sus carpetas son las de acá.
+pub fn Equipo.es_de_aca(e: Equipo) -> bool { e.propio || es_de_esta(e.servidor.direccion) }
+
+/// La computadora para la regla de Eco. Sin conexión sigue siendo conocida, pero no elegible.
+pub fn Equipo.maquina(e: Equipo) -> Maquina {
+    let m = if e.config is .Some(c) { maquina_de(c, e.nucleos, e.memoria) } else { Maquina { nombres: [], en_linea: false, nucleos: 0, memoria: 0, cuentas: [] } }
+    m.nombres.push(e.servidor.nombre.clone())
+    m.en_linea = e.enlace is .EnLinea
+    m
+}
+
+/// Un hilo de algún servidor.
+@derive(std.Json) pub struct Lugar { pub servidor: str, pub hilo: str, pub titulo: str }
+
+/// Cuántas entradas del hilo se dibujan hasta pedir las anteriores.
+pub const A_LA_VISTA: u64 = 60
+
+/// Un hilo que se dejó de mirar, tal como estaba: al volver aparece sin leer nada del disco.
+priv struct VistaViva { servidor: str, hilo: str, guardada: VistaGuardada, bloques: Vec<Vec<Bloque>>, sin_leer: Set<str>, sucia: bool }
+
+/// Cuántos se tienen a mano; los demás salen de la base.
+priv const VISTAS_VIVAS: u64 = 32
+
+pub struct App {
+    pub voz: SesionVoz = SesionVoz {}
+    /// Se vacía en el hilo de la ventana, aun al cancelar o cambiar de sesión.
+    pub barra_voz: Vec<str> = []
+    pub revocar_control: bool = false
+    pub retirar_voz: Vec<RestosVoz> = []
+    pub casa: str
+    pub db_ruta: str
+    /// El nombre que le da el sistema a este equipo; en Android, el modelo.
+    pub nombre_del_sistema: str = ""
+    pub oscuro: bool = true
+    pub tema: Tema = .Sistema
+    pub letra: Letra = .Normal
+    /// Solo en la computadora: en el celular manda el tamaño de letra de Android.
+    pub zoom: f32 = 1.0
+    /// La lista de hilos en un renglón por hilo.
+    pub densa: bool = false
+    pub sistema_oscuro: bool = true
+    /// La hora, para saber qué hilos siguen pospuestos.
+    pub ahora: str = ""
+    pub cuadro_giro: u8 = 0
+    /// Lo que separa a la hora de acá de la universal, si se sabe.
+    pub huso: Option<i64> = .None
+    pub equipos: Vec<Equipo> = []
+    /// Los creados acá, guardados en la base.
+    pub proyectos: Vec<ProyectoLocal> = []
+    /// Los de los servidores.
+    pub remotos: Vec<ProyectoLocal> = []
+    pub hilos: Vec<Hilo> = []
+
+    pub filtro: str = ""
+    pub busqueda: BusquedaDeHilos = BusquedaDeHilos {}
+    pub plegadas: Vec<Seccion> = [.Pospuesto, .Terminado]
+    pub todos_los_terminados: bool = false
+    pub elegir: Elegir = .Nada
+    pub busca_proyecto: str = ""
+    /// El proyecto elegido, por su clave. `suelto`: solo es donde se empieza un hilo, y la lista sigue mostrando todos.
+    pub proyecto: str = ""
+    pub suelto: bool = false
+    /// El `No project` que se abre apenas llegue. Mientras el servidor no dice cuál es, va sin la parte del proyecto.
+    pub por_abrir: str = ""
+    /// El proyecto scratch de acá, independiente de la navegación del usuario.
+    priv por_resolver: str = ""
+    /// Servidores a los que ya se pidió la carpeta scratch.
+    priv preparando_suelto: Vec<str> = []
+    /// Proyectos creados que el servidor todavía no confirmó.
+    priv sin_confirmar: Vec<str> = []
+    priv por_lanzar: Vec<InicioEnCola> = []
+    priv inicios_sin_leer: Option<str> = .None
+    pub grupo_nuevo: Option<GrupoHilos> = .None
+    pub editor_grupo: EditorGrupo = EditorGrupo {}
+    priv borradores_en_grupo: Vec<DestinoEnGrupo> = []
+    /// Hay que dejar el cursor en `enfocar_en` o, si no dice, en el mensaje. Lo hace `ventana`, en main.blood.
+    pub enfocar: bool = false
+    pub enfocar_en: Option<ui.Id> = .None
+    /// Y con lo que tenga escrito elegido, para reemplazarlo de una.
+    pub elegir_todo: bool = false
+    /// Quién tenía el cursor la última vez que se miró.
+    pub foco_visto: ui.Id = ui.Id.none()
+    pub paleta: Mandos = Mandos {}
+    pub buscador: Buscador = Buscador {}
+    pub senal: Senal = Senal {}
+    pub ayuda_boton: AyudaBoton = AyudaBoton {}
+    pub ficha: Option<FichaVcs> = .None
+    pub seleccion: Seleccion = Seleccion {}
+    /// Lo que se le pidió a otra computadora de su control de versiones.
+    pub repo: RepoRemoto = RepoRemoto {}
+    pub tareas: Tareas = Tareas {}
+    /// Los editores que hay en esta computadora, y con cuál se abrió la última carpeta.
+    pub editores: Vec<Editor> = []
+    pub editor_elegido: str = ""
+    pub editores_abiertos: bool = false
+    pub vcs_ocupado: bool = false
+    pub ramas_abiertas: bool = false
+    pub creando_rama: bool = false
+    pub rama_nueva: str = ""
+    pub commit: str = ""
+
+    /// El hilo de la barra con las acciones abiertas.
+    pub menu: str = ""
+    pub menu_en: Option<(f32, f32)> = .None
+    pub menu_de_enlace: Option<MenuDeEnlace> = .None
+    pub posponiendo: bool = false
+    pub plazos: Vec<OpcionPosponer> = []
+    pub personalizado: Option<PosponerPersonalizado> = .None
+    pub renombrando: bool = false
+    /// El hilo por el que se pregunta antes de borrarlo.
+    pub por_borrar: Option<Hilo> = .None
+    pub titulo_nuevo: str = ""
+
+    pub ordenes: Vec<Orden> = []
+    priv ultimo: u64 = 0
+    priv enviados: Vec<Enviado> = []
+
+    pub servidor: str = ""
+    pub hilo: str = ""
+    /// El título del hilo abierto si no está en la lista.
+    pub titulo: str = ""
+    /// Por dónde se llegó a este hilo, para volver.
+    pub camino: Vec<Lugar> = []
+    /// La lista no incluye launchedFrom. Se conserva con la vista de ese equipo e hilo.
+    pub origen_vista: Option<OrigenHilo> = .None
+    pub cargado: bool = false
+    pub items: Vec<Item> = []
+    pub html: VistasHtml = VistasHtml {}
+    pub sitio: SitioDelHilo = SitioDelHilo {}
+    /// El Markdown ya leído de cada entrada, a la par de `items`.
+    pub bloques: Vec<Vec<Bloque>> = []
+    /// Las entradas a las que todavía no se les leyó el Markdown, porque no se ven: sus `bloques` están vacíos.
+    priv sin_leer: Set<str> = Set.new()
+    pub todos: bool = false
+    pub subagentes: Vec<Subagente> = []
+    priv vista: Marca = Marca {}
+    priv vista_sucia: bool = false
+    /// Con qué se pide lo anterior a `items`; vacío si está todo. `trayendo`: ya se pidió.
+    pub antes: str = ""
+    pub trayendo: bool = false
+    /// Al volver al mismo hilo puede seguir en viaje una página de la visita anterior.
+    pagina_pedida: u64 = 0
+    /// Se agregó algo arriba de lo que se está leyendo. Lo acomoda `Fondo`.
+    pub crecio_arriba: bool = false
+    /// Dónde está la lista de mensajes si se la ve lejos de su final. La mide `Fondo`.
+    pub lejos_del_final: Option<ui.Rect> = .None
+    pub scroll_chat: ScrollChat = ScrollChat {}
+    /// Se pidió ir al final. Lo hace `Fondo`.
+    pub al_final: bool = false
+    priv vivas: Vec<VistaViva> = []
+    pub previos_abiertos: bool = false
+    pub detalles: bool = false
+    /// Los pasos con la salida a la vista, y los que la están esperando.
+    pub pasos_abiertos: Vec<str> = []
+    pub turnos_abiertos: Vec<str> = []
+    pub ultimo_turno: UltimoTurno = UltimoTurno {}
+    /// Los grupos de pasos desplegados, por la entrada con la que empiezan.
+    pub grupos_abiertos: Vec<str> = []
+    pub pidiendo: Vec<str> = []
+    /// Los bloques de código con los renglones enteros, por su texto, y cuánto se corrió cada uno.
+    pub sin_ajuste: Vec<SinAjuste> = []
+    pub tablas: Tablas = Tablas {}
+    pub borrador: Borrador = Borrador {}
+    pub escritura: Escritura = Escritura {}
+    pub pasaje: Pasaje = Pasaje {}
+    /// Ningún campo tiene el teclado.
+    pub nadie_escribe: bool = true
+    /// Los hilos que se borraron desde que se abrió la app.
+    pub borrados: Vec<str> = []
+    /// De qué hilo es, y los de los demás.
+    priv borrador_de: str = ""
+    /// La fila de un chat nuevo aparece al dejarlo. Al retomarlo conserva el título mientras se escribe.
+    priv titulo_retomado: str = ""
+    priv borradores: Vec<BorradorDe> = []
+    priv prompts: Vec<PromptGuardado> = []
+    priv prompts_en_base: bool = false
+    priv prompts_sin_leer: Option<str> = .None
+    /// Mensajes sin confirmar que encontraron otro borrador en su hilo.
+    priv recuperables: Vec<BorradorDe> = []
+    /// Envíos Android por confirmar. Se guardan aparte de los borradores y de la cola remota.
+    priv por_enviar: Vec<SalidaLocal> = []
+    priv salidas_sucias: bool = false
+    priv salidas_sin_leer: Option<str> = .None
+    /// Lo que la base tiene de eso, para escribir solo lo distinto; y si se la pudo leer.
+    priv borradores_guardados: Vec<FilaBorrador> = []
+    priv borradores_leidos: bool = false
+    /// Hilos que se mandaron a borrar: cuando el servidor los saque se tira su borrador.
+    priv borrandose: Vec<str> = []
+    pub sugerencias: Vec<Sugerencia> = []
+    pub sugerida: u64 = 0
+    priv comandos: ComandosLocales = ComandosLocales {}
+    pub cola: Vec<EnCola> = []
+    pub cola_entera: bool = false
+    /// En el celular, el mensaje de la cola que muestra mover y sacar.
+    pub cola_abierta: str = ""
+    pub turno: TurnoCola = TurnoCola {}
+    priv frenos: Vec<FrenoLocal> = []
+    pub guia: Guia = .NoSeSabe
+    pub contexto: Contexto = Contexto {}
+    pub imagenes: Vec<Imagen> = []
+    pub servidor_fotos: str = ""
+    pub texturas_viejas: Vec<ui.ImageId> = []
+    /// Las imágenes de los renglones que se están viendo, si hay más que las que entran.
+    pub fotos_a_la_vista: Vec<str> = []
+    pub ampliada: str = ""
+    pub lupa: Lupa = Lupa {}
+    pub en_curso: Vec<EnCurso> = []
+    pub editor_respuesta: EditorRespuesta = EditorRespuesta {}
+    pub paso: PasoPregunta = PasoPregunta {}
+    pub cierres: Vec<CierrePregunta> = []
+    pub previos: Previos = Previos {}
+    pub rehacer: Rehacer = Rehacer {}
+    pub mudanza: Mudanza = Mudanza {}
+    priv decisiones_equipo: Vec<DecisionEquipo> = []
+    /// El agente del hilo abierto sabe volver atrás, y a su servidor se le puede preguntar aparte.
+    pub rehace: bool = false
+    pub aparta: bool = false
+    /// La pregunta para la que se están eligiendo archivos; vacía si son para el mensaje.
+    pub adjunta_a: str = ""
+    pub carpeta_adjunta: Option<PedidoCarpeta> = .None
+
+    /// Se está escribiendo un hilo nuevo en el proyecto elegido.
+    pub nuevo: bool = false
+    pub lanzando: bool = false
+    pub desplegado: Desplegado = .Nada
+    /// Si la lista de modelos está mostrando los permisos para elegir.
+    pub eligiendo_permisos: bool = false
+    /// El modelo del hilo nuevo y si lo eligió la persona.
+    pub eleccion: Option<Eleccion> = .None
+    pub elegido_a_mano: bool = false
+    /// El último usado, sin la computadora que haya puesto la regla.
+    priv ultima: Option<Eleccion> = .None
+    /// `Opus 5.6 asus`: el del hilo nuevo o el del que se mira.
+    pub rotulo: str = ""
+    pub modelos: Vec<ModelosDeProveedor> = []
+    pub opciones_guardadas: Vec<OpcionesGuardadas> = []
+    /// Solo para recorrer el selector. El hilo sigue con `actual` hasta elegir una fila.
+    pub viendo_proveedor: str = ""
+    pub busca_modelo: str = ""
+    pub traer_eleccion: bool = false
+    /// El modelo con el que se va a trabajar, del hilo nuevo o del abierto, y lo que se le puede cambiar.
+    pub actual: Option<Eleccion> = .None
+    pub opciones: Vec<OpcionModelo> = []
+    pub permisos: str = ""
+    pub permisos_posibles: Vec<str> = []
+    pub plan: bool = false
+    /// Los proyectos que son el mismo en varias computadoras, y en cuál trabaja el hilo nuevo.
+    pub logicos: Vec<ProyectoLogico> = []
+    pub ubicacion: Ubicacion = .Auto
+    pub donde_corre_nuevo: str = ""
+    pub continuidades: Vec<Continuidad> = []
+    priv respaldos: Vec<Respaldo> = []
+    /// Dónde va a trabajar el hilo nuevo.
+    priv trabajos_kai: Vec<TrabajoKai> = []
+    priv resultados_kai: Vec<(u64, ResultadoKai)> = []
+    pub sesiones_kai: Vec<SesionKai> = []
+    priv cierres_kai: Vec<(u64, SesionKai)> = []
+    pub copias: Copias = Copias {}
+
+    /// En una ventana angosta el panel de archivos ocupa el lugar del chat, y en una baja la terminal.
+    pub angosta: bool = false
+    pub baja: bool = false
+    /// La tarjeta de la derecha entra al lado de la conversación.
+    pub ficha_cabe: bool = true
+    pub costado: Costado = .Linaje
+    /// Detalles se abre a pedido. Se recuerda la preferencia solo donde cabe al costado.
+    pub sin_ficha: bool = true
+    pub ficha_encima: bool = false
+    pub explorador: Explorador = Explorador {}
+    /// Los de las otras carpetas que se miraron, con lo que quedó abierto en cada una.
+    pub exploradores: Vec<Explorador> = []
+    /// El cursor va al archivo que se empezó a editar.
+    /// La barra de la izquierda, cerrada a mano. En el celular no cuenta.
+    pub barra_plegada: bool = false
+    /// El ancho que eligió la persona; lo que se ve lo acota la ventana (`ancho_de_barra`).
+    pub ancho_elegido: f32 = ANCHO_BARRA
+    pub arrastre: Option<Arrastre> = .None
+    /// La ventana ocupa la pantalla entera: ahí macOS esconde el semáforo.
+    pub pantalla_completa: bool = false
+    /// Los botones de la ventana los pone macOS adentro, arriba a la izquierda.
+    pub semaforo: bool = true
+    /// Los dibuja T4, arriba a la derecha: en Linux con Wayland, que ahí no lleva barra de título.
+    pub botones: bool = false
+    pub agrandada: bool = false
+    /// Lo último que se tocó de ellos. Lo hace `ventana`, en main.blood.
+    pub ventana_pide: Option<ToqueVentana> = .None
+    pub escritorio: AvisosEscritorio = AvisosEscritorio {}
+    pub historial: Historial = Historial {}
+    /// Lo último que midió la ventana.
+    priv ventana: Option<ui.Rect> = .None
+    /// Los hilos con el cajón de la terminal abierto.
+    pub consolas: Vec<str> = []
+    pub consola: Consola
+
+    pub pagina: Pagina = .Chat
+    pub medir_desde: u64 = 0
+    pub a_la_mas_potente: bool = false
+    /// Lo que se está contestando a un pedido de secreto. Vive solo en memoria: no se guarda ni se copia.
+    pub secreto_adjunto: SecretoAdjunto = SecretoAdjunto {}
+    priv secretos: Vec<EnSecreto> = []
+    /// En qué campo está el teclado, si está todo elegido, y en cuál se pidió pegar.
+    priv secreto_foco: Option<LugarSecreto> = .None
+    priv secreto_entero: bool = false
+    pub secreto_pega: Option<LugarSecreto> = .None
+    pub prefiere: Preferencias = Preferencias {}
+    /// Lo que había abierto cuando se preguntó si salir.
+    pub modal_tapado: Modal = .Ninguno
+    pub por_desconectar: str = ""
+    pub conf: Configurando = Configurando {}
+    /// El control del que cuelga la lista abierta, y dónde quedó la última vez que se dibujó.
+    pub anclado: Option<(ui.Id, ui.Rect)> = .None
+    /// Cuántos días mira `Usage`; 1 son las últimas 24 horas.
+    pub dias: u64 = 30
+    pub uso: Uso = Uso {}
+
+    pub modal: Modal = .Ninguno
+    priv clon: Clon = Clon {}
+    priv clones_descartados: Vec<ClonDescartado> = []
+    priv copias_clon: Vec<CopiaClon> = []
+    priv vincular_en: str = ""
+    pub nombre: str = ""
+    pub carpeta: str = ""
+    pub vcs: Vcs = .Kai
+    pub enlace_escrito: str = ""
+    pub vinculando: bool = false
+    pub reclamo: str = ""
+    pub error_modal: str = ""
+
+    pub skills: Skills = Skills {}
+    pub mcp: EdicionMcp = EdicionMcp {}
+    pub archivados: Archivados = Archivados {}
+    pub renombre: Renombre = Renombre {}
+    pub movil: Movil = Movil {}
+    pub iconos: Iconos = Iconos {}
+    /// Lo que hay que dejar en el portapapeles.
+    pub copiar: str = ""
+    /// Lo último que se copió del mensaje, como se lee, y lo mismo con las referencias de sus fotos.
+    pub recorte: str = ""
+    pub recorte_con_fotos: str = ""
+    pub recorte_cambio: i64 = 0
+    pub copia_archivo: Option<CopiaArchivo> = .None
+    /// Lo que se acaba de copiar, mientras se muestra el tilde, y desde cuándo.
+    pub copiado: str = ""
+    pub copiado_desde: u64 = 0
+
+    pub renovacion: Renovacion = Renovacion {}
+    pub t3: T3DeAca = T3DeAca {}
+    /// Lo que no se pudo traer de la T4 anterior.
+    pub herencia: str = ""
+
+    pub aviso: str = ""
+    pub db_info: str = ""
+    /// Por qué no se pudo leer qué computadoras hay; vacío si se pudo. Sin esto parecería que no hay ninguna.
+    pub db_fallo: str = ""
+    /// Cómo salió el último `Reclaim` de la base de acá.
+    pub base_dijo: str = ""
+    /// La conexión queda abierta entre un uso y otro. Quien lo prende llama a `soltar_base` al terminar.
+    pub retiene_base: bool = false
+    /// La caja de `std.hot` con esa conexión, o 0. Suelta en un campo haría lineal a `App`.
+    priv base: u64 = 0
+}
+
+pub fn App.nueva(casa: str, db_ruta: str) -> App {
+    App { casa: casa.clone(), db_ruta: db_ruta.clone(), carpeta: "~/", consola: Consola.nueva() }
+}
+
+// --- La base de esta app ---
+
+/// La conexión que quedó abierta, o una nueva. Quien la toma la devuelve con `dejar_base` si todo salió bien; si algo
+/// falló la cierra, porque después de un error `bsqlite` no garantiza que sirva, y la próxima vez se abre otra.
+pub fn App.tomar_base(mut s: App) -> Almacen needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+    if std.hot.try_box_into_inner<Almacen>(std.mem.take(mut s.base)) is .Some(a) {
+        if a.ruta == s.db_ruta { return move a }
+        Almacen.cerrar(move a)
+    }
+    Almacen.abrir(s.db_ruta)?
+}
+
+pub fn App.dejar_base(mut s: App, move a: Almacen) needs { std.sys.Fs } {
+    s.soltar_base()
+    if !s.retiene_base || !a.sirve() {
+        Almacen.cerrar(move a)
+        return
+    }
+    match move std.hot.try_box_new<Almacen>(move a) {
+        .Ok(caja) => s.base = caja,
+        .Err(devuelta) => Almacen.cerrar(move devuelta),
+    }
+}
+
+/// Cierra la conexión que quedó abierta: pasa el WAL a la base y suelta el archivo.
+pub fn App.soltar_base(mut s: App) needs { std.sys.Fs } {
+    if std.hot.try_box_into_inner<Almacen>(std.mem.take(mut s.base)) is .Some(a) { Almacen.cerrar(move a) }
+}
+
+/// Lee lo guardado y pide conectarse con cada servidor desde donde quedó.
+pub fn App.cargar(mut s: App) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    s.reloj()
+    s.conocer_propio()
+    s.leer_base()
+    if s.movil.base_ocupada { return }
+    if s.aviso.is_empty() { s.aviso = s.herencia.clone() }
+    s.abrir_skills()
+}
+
+/// Cada cosa se lee aparte: una que falla se avisa y no se lleva a las demás. Las computadoras van primero, porque sin ellas no hay T4.
+priv fn App.leer_base(mut s: App) needs { std.sys.Fs, std.sys.Clock } {
+    let db = try { s.tomar_base()? } catch { e => {
+        if s.movil.activo && e is .Busy { s.esperar_base(); return }
+        s.db_fallo = texto_de_error_db(e)
+        s.aviso = s.db_fallo.clone()
+        // Sin saber cuáles hay, mejor no tocar ninguna.
+        s.skills.prendidas = false
+        return
+    } }
+    // Acá cada error se atiende en su lugar: con cualquier aviso, la conexión no se guarda.
+    defer { if s.aviso.is_empty() && s.db_fallo.is_empty() { s.dejar_base(move db) } else { Almacen.cerrar(move db) } }
+    let servidores: Vec<Servidor> = try { db.servidores()? } catch { e => {
+        if s.movil.activo && e is .Busy { s.esperar_base(); return }
+        s.db_fallo = texto_de_error_db(e)
+        s.aviso = s.db_fallo.clone()
+        []
+    } }
+    // Las filas anteriores al formato 7 no conservan el grupo ni el repositorio. Se piden todas
+    // una vez, incluso si no se pudo anotar que cambió el formato.
+    let releer = false
+    try { if db.ajuste("filas")? != .Some("7") { releer = true; db.releer_listas()?; db.guardar_ajuste("filas", "7")? } } catch { e => {
+        releer = true
+        s.aviso = texto_de_error_db(e)
+    } }
+    for srv in servidores {
+        // Sin lo guardado, el servidor manda su lista entera.
+        let lista = try { db.lista(srv.id)? } catch { e => {
+            s.aviso = texto_de_error_db(e)
+            ListaGuardada { marca: Marca {}, hilos: [], proyectos: [] }
+        } }
+        if releer { lista.marca = Marca {} }
+        let e = Equipo { servidor: srv.clone(), marca: lista.marca.clone(), propio: s.t3.es_propio(srv.id) }
+        for h in lista.hilos { s.hilos.push(h.clone()) }
+        for p in lista.proyectos { s.remotos.push(local_de(p, e)) }
+        s.equipos.push(e)
+        s.ordenes.push(.Conectar { servidor: srv.clone(), marca: lista.marca })
+    }
+    try {
+        s.sesiones_kai = db.sesiones_kai()?
+        s.logicos = db.proyectos_logicos()?
+        s.continuidades = db.continuidades()?
+    } catch { e => s.aviso = texto_de_error_db(e) }
+    s.marcar_viejas()
+    try { s.proyectos = db.proyectos()? } catch { e => s.aviso = texto_de_error_db(e) }
+    try { s.leer_ajustes(mut db)? } catch { e => s.aviso = texto_de_error_db(e) }
+    try { s.db_info = texto_info(db.info()?) } catch { e => s.aviso = texto_de_error_db(e) }
+    try {
+        s.skills.lista = db.skills()?
+        s.skills.al_dia = db.al_dia()?
+    } catch { e => {
+        s.aviso = texto_de_error_db(e)
+        s.skills.prendidas = false
+    } }
+    try {
+        s.recuperar_borradores(db.borradores()?)
+        s.borradores_leidos = true
+    } catch { e => s.aviso = texto_de_error_db(e) }
+}
+
+/// Lo que la persona eligió en esta app.
+priv fn App.leer_ajustes(mut s: App, mut db: Almacen) needs { std.sys.Fs } fails { bsqlite.Error } {
+    if db.ajuste("modelo")? is .Some(m) { s.ultima = try { .Some(std.json.decode<Eleccion>(m)?) } catch { std.json.Bad { .. } => .None } }
+    if db.ajuste("opciones-modelos")? is .Some(datos) {
+        s.opciones_guardadas = try { std.json.decode<Vec<OpcionesGuardadas>>(datos)? } catch { std.json.Bad { .. } => [] }
+    }
+    let tema = db.ajuste("tema")?
+    s.tema = if tema == .Some("claro") { .Claro } else if tema == .Some("oscuro") { .Oscuro } else { .Sistema }
+    s.aplicar_tema()
+    s.letra = letra_guardada(db.ajuste("letra")? ?? "")
+    s.zoom = zoom_guardado(db.ajuste("zoom")? ?? "")
+    s.densa = db.ajuste("densa")? == .Some("si")
+    for m in MEDIDAS { if db.ajuste("uso-medida")? == .Some(m.nombre()) { s.uso.medida = m } }
+    for n in PERIODOS { if db.ajuste("uso-dias")? == .Some("$n") { s.dias = n } }
+    s.uso.usado = db.ajuste("uso-usado")? == .Some("si")
+    s.uso.sin_proveedores = [x.clone() for x in (db.ajuste("uso-sin")? ?? "").split(" ") if x.len() > 0]
+    s.a_la_mas_potente = db.ajuste("potente")? == .Some("si")
+    s.prefiere = db.preferencias()?
+    if !s.movil.activo && (s.prefiere.avisos || s.prefiere.sonido) { s.escritorio.leer_avisos(db.ajuste("avisos-publicados")? ?? "") }
+    s.sin_ficha = db.ajuste("ficha")? != .Some("si")
+    s.barra_plegada = db.ajuste("barra")? == .Some("no")
+    s.ancho_elegido = ancho_guardado(db.ajuste("ancho-barra")? ?? "")
+    s.editor_elegido = db.ajuste("editor")? ?? ""
+    s.consola.recordar_alto(db.ajuste("alto-consola")? ?? "")
+    s.t3.omitidos = [x.clone() for x in (db.ajuste("omitidas")? ?? "").split(" ") if x.len() > 0]
+    s.renovacion.omitida = db.ajuste("omitida")? ?? ""
+    if db.ajuste("plegadas")? is .Some(x) { s.plegadas = [c for c in SECCIONES if x.contains(c.titulo())] }
+}
+
+/// Lo que se dice donde no hay computadoras: `texto`, salvo que no se haya podido leer cuáles hay.
+pub fn App.o_el_fallo(s: App, texto: str) -> str { if s.db_fallo.len() > 0 { s.db_fallo.clone() } else { texto.clone() } }
+
+/// Guarda lo que cambió en las listas y, con `vista`, el hilo abierto.
+pub fn App.guardar(mut s: App, vista: bool) needs { std.sys.Fs, std.sys.Clock } {
+    let pendiente = vista && s.vista_sucia
+    for e in s.equipos { if e.sucio || e.rutas_sucias { pendiente = true } }
+    if vista { for x in s.vivas { if x.sucia { pendiente = true } } }
+    let borradores = s.borradores_de_ahora()
+    let escribio = borradores != s.borradores_guardados
+    if !pendiente && !escribio { return }
+    try {
+        let db = s.tomar_base()?
+        errdefer Almacen.cerrar(move db)
+        if escribio {
+            db.guardar_borradores(s.borradores_guardados, borradores)?
+            s.borradores_guardados = borradores
+            s.prompts_en_base = s.sin_confirmar.is_empty()
+        }
+        for i in 0..s.equipos.len() {
+            if s.equipos[i].rutas_sucias {
+                db.guardar_servidor(s.equipos[i].servidor)?
+                s.equipos[i].rutas_sucias = false
+            }
+            if !s.equipos[i].sucio { continue }
+            let c = s.cambios_de(i)
+            db.guardar_lista(s.equipos[i].servidor.id, c)?
+            s.equipos[i].sucio = false
+            s.equipos[i].entera = false
+            s.equipos[i].hilos_tocados = []
+            s.equipos[i].proyectos_tocados = []
+        }
+        if vista && s.vista_sucia {
+            db.guardar_vista(s.servidor, s.hilo, VistaGuardada { marca: s.vista.clone(), origen: s.origen_vista.clone(), items: s.items.clone(), cierres: s.cierres.clone(), subagentes: s.subagentes.clone(), cola: s.cola.clone(), turno: s.turno.clone(), guia: s.guia, antes: s.antes.clone(), contexto: s.contexto.clone() })?
+            s.vista_sucia = false
+        }
+        if vista {
+            for i in 0..s.vivas.len() {
+                if !s.vivas[i].sucia { continue }
+                if s.equipo(s.vivas[i].servidor) is .Some(_) { db.guardar_vista(s.vivas[i].servidor, s.vivas[i].hilo, s.vivas[i].guardada)? }
+                s.vivas[i].sucia = false
+            }
+        }
+        s.db_info = texto_info(db.info()?)
+        s.dejar_base(move db)
+    } catch { e => s.aviso = texto_de_error_db(e) }
+}
+
+pub fn App.cambios_de(s: App, i: u64) -> CambiosDeLista {
+    let e = s.equipos[i]
+    let c = CambiosDeLista { marca: e.marca.clone(), entera: e.entera, hilos: [], hilos_sacados: e.hilos_tocados.clone(), proyectos: [], proyectos_sacados: e.proyectos_tocados.clone() }
+    for h in s.hilos {
+        if h.servidor != e.servidor.id || !(e.entera || e.hilos_tocados.contains(h.id)) { continue }
+        c.hilos.push(h.clone())
+        c.hilos_sacados = [x.clone() for x in c.hilos_sacados if x != h.id]
+    }
+    for p in s.remotos {
+        if p.servidor != e.servidor.id || !(e.entera || e.proyectos_tocados.contains(p.id)) || s.sin_confirmar.contains(p.clave()) || s.clon_incompleto(p) { continue }
+        c.proyectos.push(Proyecto { id: p.id.clone(), servidor: p.servidor.clone(), titulo: p.titulo.clone(), ruta: p.ruta.clone(), icono: p.icono.clone(), favicon: p.favicon.clone(), scripts: p.scripts.clone(), repositorio: p.repositorio.clone(), remoto: p.remoto.clone(), raiz: p.raiz.clone() })
+        c.proyectos_sacados = [x.clone() for x in c.proyectos_sacados if x != p.id]
+    }
+    c
+}
+
+pub fn App.tocar_hilo(mut s: App, servidor: str, id: str) {
+    let i = s.equipo(servidor) ?? return
+    s.equipos[i].sucio = true
+    if !s.equipos[i].hilos_tocados.contains(id) { s.equipos[i].hilos_tocados.push(id.clone()) }
+}
+
+pub fn App.tocar_proyecto(mut s: App, servidor: str, id: str) {
+    let i = s.equipo(servidor) ?? return
+    s.equipos[i].sucio = true
+    if !s.equipos[i].proyectos_tocados.contains(id) { s.equipos[i].proyectos_tocados.push(id.clone()) }
+}
+
+priv fn texto_info(i: AlmacenInfo) -> str { medida(std.num.max(i.bytes_totales, 0).to_u64()) }
+
+// --- Preguntas que hace la pantalla ---
+
+/// Toma la medida de la ventana. Verdadero si cambió y hay que dibujar.
+///
+/// Con otra medida hay que dibujar siempre, no solo si quedó angosta o baja: los márgenes del chat salen de `View.vp`, que
+/// no se vuelve a leer al cambiar de tamaño. `ui` acomoda las cajas con los márgenes de antes y el chat queda corrido.
+pub fn App.medirse(mut s: App, ventana: Option<ui.Rect>) -> bool {
+    let .Some(r) = ventana else { return false }
+    let otra = if s.ventana is .Some(x) { x.w != r.w || x.h != r.h } else { true }
+    s.ventana = .Some(r)
+    // Lo que cuenta es lo que queda para el centro: con la barra a la vista son 1000 de ventana.
+    let centro = r.w - s.desde_la_barra()
+    let (angosta, baja, cabe) = (centro < 735.0 || s.movil.activo, r.h < 620.0, cabe_la_ficha(centro) && !s.movil.activo)
+    let cambio = otra || angosta != s.angosta || baja != s.baja || cabe != s.ficha_cabe
+    s.angosta = angosta
+    s.baja = baja
+    if cabe { s.ficha_encima = false }
+    s.ficha_cabe = cabe
+    cambio
+}
+
+pub fn App.alto_de_ventana(s: App) -> f32 { if s.ventana is .Some(r) { r.h } else { 10_000.0 } }
+
+/// Cambió la barra: lo que queda para el centro es otro.
+priv fn App.medir_el_centro(mut s: App) {
+    let ventana = s.ventana
+    let _ = s.medirse(ventana)
+}
+
+/// El ancho de la barra que se ve. Como en T3 (`threadSidebarWidth.ts`): al centro le quedan al menos 640, salvo que la
+/// barra ya esté en su mínimo.
+pub fn App.ancho_de_barra(s: App) -> f32 { s.acotar(if s.arrastre is .Some(a) { a.crudo } else { s.ancho_elegido }) }
+
+/// El ancho que se eligió la vez pasada.
+priv fn ancho_guardado(texto: str) -> f32 {
+    let n = try { std.text.parse_u64(texto)? } catch { std.Malformed | std.Overflow => return ANCHO_BARRA }
+    std.num.max(ANCHO_MINIMO, std.num.min(n, 10_000).to_f32())
+}
+
+priv fn App.acotar(s: App, ancho: f32) -> f32 {
+    let minimo = s.barra_minima()
+    let maximo = if s.ventana is .Some(r) { std.num.max(minimo, std.f32.floor(r.w) - CENTRO_MINIMO) } else { 10_000.0 }
+    std.num.min(maximo, std.num.max(minimo, std.f32.round(ancho)))
+}
+
+/// Lo que entra en el encabezado de la barra, con el semáforo, o el mínimo de T3.
+pub fn App.barra_minima(s: App) -> f32 { std.num.max(ANCHO_MINIMO, s.borde_de_ventana() + ENCABEZADO_DE_BARRA) }
+
+/// Como en T3: se pliega al soltarla si el mouse la llevó a menos de un cuarto de su mínimo (`SIDEBAR_COLLAPSE_DRAG_RATIO`),
+/// y el ancho se guarda recién al soltar.
+priv fn App.mover_borde(mut s: App, t: ToqueBorde) needs { std.sys.Fs, std.sys.Clock } {
+    if s.movil.activo || s.barra_plegada { return }
+    let a = s.arrastre
+    s.arrastre = .None
+    match t {
+        .Agarrar { x } => {
+            let media = s.ancho_de_barra()
+            s.arrastre = .Some(Arrastre { desde: x, media, crudo: media })
+        },
+        .Llevar { x } => if a is .Some(b) {
+            s.arrastre = .Some(Arrastre { crudo: b.media + x - b.desde, movio: b.movio || std.f32.abs(x - b.desde) > 2.0, ..b })
+        },
+        .Soltar => if a is .Some(b) && b.movio {
+            if b.crudo < s.barra_minima() * 0.25 {
+                s.barra_plegada = true
+                s.recordar("barra", "no")
+            } else {
+                s.ancho_elegido = s.acotar(b.crudo)
+                s.recordar("ancho-barra", "${s.ancho_elegido.to_u64()}")
+            }
+        },
+        .Cancelar => (),
+        .DeFabrica => {
+            s.ancho_elegido = ANCHO_BARRA
+            s.recordar("ancho-barra", "")
+        },
+    }
+    s.medir_el_centro()
+}
+
+/// Pone la hora. Verdadero si cambió algo de lo que se ve: un tiempo, o un hilo pospuesto que volvió.
+pub fn App.reloj(mut s: App) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let antes = s.ahora.clone()
+    let t = std.time.Timestamp { ns: std.time.wall_ns() }
+    s.ahora = std.time.format_rfc3339(t)
+    s.huso = if s.movil.activo { s.movil.huso } else { huso_de_aca(t) }
+    s.vigilar_skills()
+    s.avanzar_respaldos()
+    let vencio = s.vencer_acceso()
+    if s.vigilar_caidas() { vencio = true }
+    if s.vigilar_repo() { s.revisar_clon(); return true }
+    if vencio { return true }
+    if segundos_de(antes) / 60 != segundos_de(s.ahora) / 60 || s.trabajando().len() > 0 { return true }
+    for h in s.hilos { if !h.oculto && h.pospuesto(antes) && !h.pospuesto(s.ahora) { return true } }
+    false
+}
+
+pub fn App.equipo(s: App, id: str) -> Option<u64> {
+    for i in 0..s.equipos.len() { if s.equipos[i].servidor.id == id { return .Some(i) } }
+    .None
+}
+
+/// El enlace con el servidor del hilo abierto.
+pub fn App.enlace(s: App) -> Enlace { if s.equipo(s.servidor) is .Some(i) { s.equipos[i].enlace } else { .Apagado } }
+
+pub fn App.hilo_de(s: App, servidor: str, id: str) -> Option<Hilo> {
+    if id.len() == 0 { return .None }
+    for h in s.hilos { if h.id == id && h.servidor == servidor { return .Some(h.clone()) } }
+    .None
+}
+
+/// El hilo abierto.
+pub fn App.abierto(s: App) -> Option<Hilo> { s.hilo_de(s.servidor, s.hilo) }
+
+/// Cuánto se ve el tilde de lo copiado.
+priv const COPIADO: u64 = 1_500_000_000
+
+/// Saca el tilde cuando ya se vio. Verdadero si hay que dibujar.
+pub fn App.vencer_copiado(mut s: App) -> bool needs { std.sys.Clock } {
+    if s.copiado.len() == 0 || std.sys.Clock.now() < s.copiado_desde + COPIADO { return false }
+    s.copiado = ""
+    true
+}
+
+pub fn App.nombre_de_equipo(s: App, id: str) -> str { if s.equipo(id) is .Some(i) { s.equipos[i].servidor.nombre.clone() } else { "that computer" } }
+
+/// El hilo de la barra con las acciones abiertas.
+pub fn App.del_menu(s: App) -> Option<Hilo> {
+    for h in s.hilos { if s.menu.len() > 0 && h.clave() == s.menu { return .Some(h.clone()) } }
+    .None
+}
+
+/// Los de acá y los de los servidores. Uno creado acá que ya está en el servidor de esta computadora no
+/// se repite.
+pub fn App.lista_de_proyectos(s: App) -> Vec<ProyectoLocal> {
+    let out = [p.clone() for p in s.remotos if !s.clon_incompleto(p)]
+    for p in s.proyectos {
+        let esta = false
+        for r in s.remotos { if r.ruta == p.ruta && s.es_de_aca(r.servidor) { esta = true } }
+        if !esta { out.push(p.clone()) }
+    }
+    out.sort_by { a, b => std.text.cmp(a.titulo.lower(), b.titulo.lower()) }
+    out
+}
+
+/// Los proyectos sin servidor están en esta computadora.
+pub fn App.es_de_aca(s: App, servidor: str) -> bool {
+    if s.movil.activo { return false }
+    if servidor.len() == 0 { return true }
+    if s.equipo(servidor) is .Some(i) { s.equipos[i].es_de_aca() } else { false }
+}
+
+/// Cómo se llama ese servidor, si hay más de uno y hace falta decirlo.
+pub fn App.apodo(s: App, servidor: str) -> str {
+    if s.equipos.len() < 2 { return "" }
+    if s.equipo(servidor) is .Some(i) { s.equipos[i].servidor.nombre.clone() } else { "" }
+}
+
+/// El proyecto de un hilo.
+pub fn App.proyecto_de(s: App, h: Hilo) -> Option<ProyectoLocal> {
+    for p in s.remotos { if p.id == h.proyecto && p.servidor == h.servidor { return .Some(p.clone()) } }
+    .None
+}
+
+/// El del hilo abierto o, si no hay, el elegido.
+pub fn App.proyecto_actual(s: App) -> Option<ProyectoLocal> {
+    if s.abierto() is .Some(h) { return s.proyecto_de(h) }
+    if s.nuevo && s.proyecto_destino() is .Some(p) && p.clave() != SUELTO_LOCAL { return .Some(p.clone()) }
+    if s.proyecto == SUELTO_LOCAL { .None } else { s.proyecto_elegido() }
+}
+
+/// La carpeta con control de versiones que se puede manejar desde acá.
+pub fn App.repo_actual(s: App) -> Option<str> {
+    let .Some(p) = s.proyecto_actual() else { return .None }
+    if p.vcs is .Ninguno || !s.es_de_aca(p.servidor) { return .None }
+    if s.abierto() is .Some(h) && h.copia.len() > 0 { return .Some(h.copia.clone()) }
+    .Some(p.ruta.clone())
+}
+
+pub fn App.proyecto_elegido(s: App) -> Option<ProyectoLocal> {
+    if s.proyecto.len() == 0 { return .None }
+    if s.proyecto == SUELTO_LOCAL { return .Some(ProyectoLocal { id: SUELTO_LOCAL.clone(), titulo: "No project", ruta: "", vcs: .Ninguno }) }
+    for p in s.lista_de_proyectos() { if p.clave() == s.proyecto { return .Some(p.clone()) } }
+    .None
+}
+
+/// La lista muestra un solo proyecto.
+pub fn App.filtra(s: App) -> bool { s.proyecto.len() > 0 && !s.suelto }
+
+/// Los hilos que se pasaron a otra computadora y cuya continuación se conoce: es una sola conversación y se lista donde
+/// sigue, aunque ahí esté pospuesta o terminada (`movedThreadCopyKeys` de T3). Si la otra no está vinculada o todavía no
+/// contó sus hilos, la copia se queda, para poder llegar.
+pub fn App.mudados(s: App) -> Vec<str> {
+    let mudanzas = [h.sigue_en.clone() for h in s.hilos if h.sigue_en.len() > 0]
+    if mudanzas.is_empty() { return [] }
+    let siguen = [h.clave() for h in s.hilos if mudanzas.contains(h.clave())]
+    [h.clave() for h in s.hilos if h.sigue_en.len() > 0 && (siguen.contains(h.sigue_en) || s.borrados.contains(h.sigue_en))]
+}
+
+/// Los hilos que pasan la búsqueda y el proyecto: los fijados y después el último cambiado primero.
+pub fn App.lista_de_hilos(s: App) -> Vec<Hilo> {
+    let busca = palabras_de(s.filtro)
+    let mudados = s.mudados()
+    let familia = s.familia()
+    let proyectos = if s.filtra() { s.hermanos(s.proyecto) } else { [] }
+    let out: Vec<Hilo> = []
+    let agrupados = false
+    for h in s.hilos {
+        if familia.escondido(h) || (s.filtra() && !proyectos.contains(clave_de(h.servidor, h.proyecto))) { continue }
+        if !busca.is_empty() && !s.pasa_la_busqueda(h, busca) { continue }
+        if h.sigue_en.len() > 0 && mudados.contains(h.clave()) { continue }
+        let fila = familia.fila(h)
+        if fila.grupo is .Some(_) {
+            if !busca.is_empty() || !s.puede_agrupar(h) { fila.grupo = .None } else { agrupados = true }
+        }
+        out.push(move fila)
+    }
+    out.sort_by { a, b => comparar_filas(a, b) }
+    if agrupados { juntar_grupos(mut out, s.ahora) }
+    out
+}
+
+/// La carpeta final del proyecto nuevo, o por qué no se puede.
+pub fn App.destino(s: App) -> Result<str, str> {
+    let nombre = s.nombre.trim()
+    if nombre.len() == 0 { return .Err("Write a name") }
+    if nombre.contains("/") || nombre == "." || nombre == ".." { return .Err("The name can't contain slashes") }
+    let base = s.carpeta.trim()
+    // En otra computadora la carpeta es del servidor, y él sabe cuál es su casa.
+    if s.crea_lejos() && (base == "~" || base.starts_with("~/")) {
+        while base.ends_with("/") { base = base[0..base.len() - 1].clone() }
+        return .Ok(if base.ends_with("/$nombre") { base } else { "$base/$nombre" })
+    }
+    if base == "~" { base = s.casa.clone() } else if base.starts_with("~/") { base = std.path.join(s.casa, base[2..base.len()].clone()) }
+    if !base.starts_with("/") { return .Err("Write a full folder path") }
+    while base.len() > 1 && base.ends_with("/") { base = base[0..base.len() - 1].clone() }
+    // Quien ya escribió la carpeta del proyecto no la quiere repetida.
+    .Ok(if std.path.file_name_view(base) == .Some(nombre) { base } else { std.path.join(base, nombre) })
+}
+
+// --- El modelo del hilo nuevo ---
+
+/// La computadora de ese servidor (si se sabe cuánto tiene) y las demás.
+pub fn App.maquinas(s: App, servidor: str) -> (Option<Maquina>, Vec<Maquina>) {
+    let aca: Option<Maquina> = .None
+    let otras: Vec<Maquina> = []
+    for e in s.equipos {
+        if e.servidor.id != servidor { otras.push(e.maquina()) } else if e.nucleos > 0 { aca = .Some(e.maquina()) }
+    }
+    (aca, otras)
+}
+
+/// Vuelve a decidir qué modelo y dónde, y qué se ofrece. Después de cualquier cambio que lo afecte.
+pub fn App.repensar(mut s: App) {
+    s.rotulo = ""
+    s.modelos = []
+    s.actual = .None
+    s.opciones = []
+    s.rehace = false
+    s.aparta = false
+    if !s.nuevo {
+        let .Some(h) = s.abierto() else { return }
+        s.permisos = h.permisos.clone()
+        s.plan = h.plan
+        let .Some(c) = s.config_de(h.servidor) else { return }
+        s.actual = h.modelo.clone()
+        if h.modelo is .Some(m) { s.rotulo = c.rotulo(m) }
+        s.modelos = modelos_por_proveedor(c, h.proyecto, s.actual, [])
+        s.repensar_opciones(c)
+        s.rehace = h.modelo is .Some(m) && c.proveedor(m.instancia) is .Some(p) && p.rehace
+        // Ni desde otra pregunta aparte ni desde un subagente.
+        s.aparta = c.laterales && !(h.padre.len() > 0 && (h.oculto || h.servidor_padre.len() > 0))
+        return
+    }
+    let .Some(p) = s.proyecto_destino() else { s.donde_corre_nuevo = s.rotulo_de_ubicacion(); return }
+    let .Some(i) = s.equipo(p.servidor) else { return }
+    let .Some(c) = s.equipos[i].config.clone() else { s.donde_corre_nuevo = s.rotulo_de_ubicacion(); return }
+    if s.elegido_a_mano && !(s.eleccion is .Some(e) && c.ofrece_eleccion(p.id, e)) { s.elegido_a_mano = false }
+    if !s.elegido_a_mano {
+        s.eleccion = c.para_empezar(p.id, s.ultima)
+        // Si existe la misma cuenta en destino, preferirla sin pisar el modelo fijado allí.
+        if c.fijado(p.id) is .None && s.proyecto_elegido() is .Some(origen) && origen.servidor != p.servidor &&
+            s.config_de(origen.servidor) is .Some(antes) && antes.para_empezar(origen.id, s.ultima) is .Some(base) &&
+            s.directo(origen, antes, base, p.servidor, false) is .Some(d) { s.eleccion = d.eleccion.clone() }
+        if s.eleccion is .Some(e) && c.fijado(p.id) is .None { s.eleccion = .Some(s.sin_equipo(s.equipos[i], c, p.id, e)) }
+    }
+    if s.eleccion is .Some(e) { s.rotulo = c.rotulo(e) }
+    s.actual = s.eleccion.clone()
+    s.modelos = modelos_por_proveedor(c, p.id, s.actual, s.ecos_repetidos(s.equipos[i], c, p.id))
+    if s.permisos.len() == 0 { s.permisos = c.modo_de(p.id) }
+    s.repensar_opciones(c)
+    s.donde_corre_nuevo = s.rotulo_de_ubicacion()
+}
+
+// --- Acciones ---
+
+priv fn uuid() -> str needs { std.sys.Random, std.sys.Clock } {
+    // Sin azar alcanza con el reloj: solo tiene que ser distinto de los otros de esta app.
+    try { std.Uuid.v4()?.text() } catch { e => "t4-${e.code}-${std.sys.Clock.now()}" }
+}
+
+pub fn App.clave_nueva(mut s: App) -> u64 {
+    s.ultimo += 1
+    s.ultimo
+}
+
+pub fn App.encargar(mut s: App, servidor: str, move encargo: Encargo) { s.ordenes.push(.A { servidor: servidor.clone(), encargo: move encargo }) }
+
+pub fn App.pedir_a(mut s: App, servidor: str, carga: str) -> u64 {
+    let clave = s.clave_nueva()
+    s.encargar(servidor, .Mandar { clave, carga: carga.clone() })
+    clave
+}
+
+/// Al servidor del hilo abierto.
+pub fn App.pedir(mut s: App, carga: str) -> u64 {
+    let servidor = s.servidor.clone()
+    s.pedir_a(servidor, carga)
+}
+
+/// Falso, con el motivo a la vista, si no hay conexión con ese servidor.
+pub fn App.conectada_a(mut s: App, servidor: str) -> bool {
+    let hay = if s.equipo(servidor) is .Some(i) { s.equipos[i].enlace is .EnLinea } else { false }
+    if !hay { s.aviso = "Not connected" }
+    hay
+}
+
+pub fn App.conectada(mut s: App) -> bool {
+    let servidor = s.servidor.clone()
+    s.conectada_a(servidor)
+}
+
+/// Lo guarda en el momento: si la app se cierra ya, al volver no aparece como nuevo.
+pub fn App.marcar_visto(mut s: App) needs { std.sys.Random, std.sys.Clock } {
+    if !s.movil.activo && !s.chat_a_la_vista() { return }
+    if s.enlace() is .EnLinea && s.abierto() is .Some(h) {
+        let cuando = if h.nuevo() { h.fecha_resultado() } else { "" }
+        if h.desperto(s.ahora) && despues_de(h.desperto_a(s.ahora), cuando) { cuando = h.desperto_a(s.ahora) }
+        if cuando.len() > 0 { s.anotar_visita(h, cuando) }
+    }
+}
+
+priv fn App.anotar_visita(mut s: App, h: Hilo, cuando: str) needs { std.sys.Random, std.sys.Clock } {
+    let _ = s.pedir_a(h.servidor, "{\"type\":\"thread.visit\",\"commandId\":${js(uuid())},\"threadId\":${js(h.id)},\"visitedAt\":${js(cuando)}}")
+    for i in 0..s.hilos.len() { if s.hilos[i].id == h.id && s.hilos[i].servidor == h.servidor { s.hilos[i].visto = cuando.clone() } }
+    s.tocar_hilo(h.servidor, h.id)
+}
+
+pub fn App.crear_proyecto(mut s: App)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    let destino = match s.destino() {
+        .Ok(d) => d.clone(),
+        .Err(motivo) => {
+            s.error_modal = motivo.clone()
+            return
+        },
+    }
+    for p in s.lista_de_proyectos() {
+        if p.ruta == destino && s.es_de_aca(p.servidor) {
+            s.error_modal = "That folder is already a project"
+            return
+        }
+    }
+    let est = try { Repo.en(destino, s.casa).inicializar(s.vcs)? } catch {
+        e => {
+            s.error_modal = e.texto()
+            return
+        },
+    }
+    let p = ProyectoLocal { id: uuid(), titulo: s.nombre.trim(), ruta: destino.clone(), vcs: est.vcs, repositorio: est.repositorio.clone() }
+    // La carpeta ya existe. Se conserva localmente hasta que T3 confirme el alta.
+    try {
+        let db = s.tomar_base()?
+        errdefer Almacen.cerrar(move db)
+        db.guardar_proyecto(p)?
+        s.db_info = texto_info(db.info()?)
+        s.dejar_base(move db)
+    } catch {
+        e => {
+            s.error_modal = texto_de_error_db(e)
+            return
+        },
+    }
+    s.proyectos.push(p.clone())
+    s.modal = .Ninguno
+    s.nombre = ""
+    s.aplicar(.NuevoEn { servidor: "", id: p.id.clone() })
+    s.aviso = "Created $destino with ${est.vcs.etiqueta()} on ${est.rama}"
+}
+
+/// Aparta el hilo que se deja de mirar. A la base va después, con el próximo `guardar`: escribirlo acá frenaría el clic.
+priv fn App.apartar_vista(mut s: App) {
+    s.pasaje = Pasaje {}
+    if s.hilo.len() == 0 || !s.cargado { return }
+    s.recordar_para_buscar()
+    let (servidor, hilo) = (s.servidor.clone(), s.hilo.clone())
+    let quedan: Vec<VistaViva> = []
+    for x in move std.mem.take(mut s.vivas) { if x.servidor != servidor || x.hilo != hilo { quedan.push(move x) } }
+    // Se cae la más vieja que ya esté guardada.
+    if quedan.len() >= VISTAS_VIVAS {
+        let cual: u64 = 0
+        while cual + 1 < quedan.len() && quedan[cual].sucia { cual += 1 }
+        let _ = quedan.remove(cual) ?? return
+    }
+    let guardada = VistaGuardada {
+        origen: s.origen_vista.clone()
+        cierres: std.mem.take(mut s.cierres)
+        marca: s.vista.clone(), items: std.mem.take(mut s.items), subagentes: std.mem.take(mut s.subagentes), cola: std.mem.take(mut s.cola), turno: s.turno.clone(), guia: s.guia, antes: s.antes.clone()
+        contexto: s.contexto.clone()
+    }
+    quedan.push(VistaViva { servidor, hilo, guardada, bloques: std.mem.take(mut s.bloques), sin_leer: std.mem.replace(mut s.sin_leer, Set.new()), sucia: s.vista_sucia })
+    s.vivas = quedan
+}
+
+/// Pone lo último que se vio de este hilo, si se vio.
+priv fn App.retomar_vista(mut s: App) needs { std.sys.Fs, std.sys.Clock } {
+    let quedan: Vec<VistaViva> = []
+    for x in move std.mem.take(mut s.vivas) {
+        if x.servidor != s.servidor || x.hilo != s.hilo {
+            quedan.push(move x)
+            continue
+        }
+        let VistaViva { guardada, bloques, sin_leer, sucia, .. } = move x
+        let VistaGuardada { marca, items, subagentes, cola, turno, guia, antes, contexto, cierres, origen, .. } = move guardada
+        s.origen_vista = origen
+        s.cierres = cierres
+        s.vista = marca
+        s.items = items
+        s.bloques = bloques
+        s.sin_leer = sin_leer
+        s.subagentes = subagentes
+        s.cola = cola
+        s.turno = turno
+        s.guia = guia
+        s.antes = antes
+        s.contexto = contexto
+        s.vista_sucia = sucia
+        s.cargado = true
+    }
+    s.vivas = quedan
+    if s.cargado { return }
+    try {
+        let db = s.tomar_base()?
+        errdefer Almacen.cerrar(move db)
+        if db.vista(s.servidor, s.hilo)? is .Some(v) {
+            s.vista = v.marca.clone()
+            s.origen_vista = v.origen.clone()
+            s.poner_foto(v.items, v.subagentes)
+            s.cierres = v.cierres.clone()
+            s.cola = v.cola.clone()
+            s.turno = v.turno.clone()
+            s.guia = v.guia
+            s.antes = v.antes.clone()
+            s.contexto = v.contexto.clone()
+        }
+        s.dejar_base(move db)
+    } catch { e => s.aviso = texto_de_error_db(e) }
+}
+
+/// Cambia lo que se está mirando. Lo último que se vio de ese hilo aparece ya, y el servidor manda
+/// solo lo que falta.
+pub fn App.elegir_hilo(mut s: App, servidor: str, id: str, titulo: str) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    s.cancelar_salto()
+    // El que ya estaba abierto puede estar tapado por una página.
+    if id.len() > 0 {
+        s.pagina = .Chat
+        s.por_abrir = ""
+        s.enfocar = false
+        s.enfocar_en = .None
+    }
+    if s.hilo == id && (s.servidor == servidor || id.len() == 0) {
+        s.marcar_visto()
+        return
+    }
+    s.cancelar_copia_archivo()
+    s.apartar_vista()
+    if s.hilo.len() > 0 && s.servidor != servidor {
+        let anterior = s.servidor.clone()
+        s.encargar(anterior, .Mirar { hilo: "", marca: Marca {} })
+    }
+    s.servidor = servidor.clone()
+    s.hilo = id.clone()
+    s.titulo = titulo.clone()
+    s.origen_vista = .None
+    s.cargado = false
+    s.items = []
+    s.cierres = []
+    s.editor_respuesta = EditorRespuesta {}
+    s.bloques = []
+    s.sin_leer = Set.new()
+    s.subagentes = []
+    s.cola = []
+    s.cola_entera = false
+    s.turno = TurnoCola {}
+    s.guia = .NoSeSabe
+    s.contexto = Contexto {}
+    s.soltar_imagenes()
+    s.html.paginas = []
+    s.vista = Marca {}
+    s.vista_sucia = false
+    s.antes = ""
+    s.trayendo = false
+    s.crecio_arriba = false
+    s.lejos_del_final = .None
+    s.al_final = false
+    s.todos = false
+    s.previos_abiertos = false
+    s.detalles = false
+    s.movil.linaje = false
+    s.pasos_abiertos = []
+    s.turnos_abiertos = []
+    s.ultimo_turno = UltimoTurno {}
+    if s.abierto() is .Some(h) { s.observar_turno(h) }
+    s.grupos_abiertos = []
+    s.ficha_encima = false
+    s.elegir = .Nada
+    s.pidiendo = []
+    s.sin_ajuste = []
+    s.tablas = Tablas {}
+    s.menu_de_enlace = .None
+    s.aviso = ""
+    if id.len() > 0 {
+        s.nuevo = false
+        s.retomar_vista()
+    }
+    if servidor.len() > 0 { s.encargar(servidor, .Mirar { hilo: id.clone(), marca: s.vista.clone() }) }
+    s.marcar_visto()
+    s.repensar()
+    s.mirar_repo()
+}
+
+/// Cambió qué se está mirando: la rama y los cambios se leen de nuevo.
+pub fn App.mirar_repo(mut s: App) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    s.ficha = .None
+    s.soltar_repo()
+    s.pedir_tareas()
+    s.editores_abiertos = false
+    s.ramas_abiertas = false
+    s.seleccion.plegada = true
+    s.seleccion.revertir = .None
+    s.commit = ""
+    s.acomodar_seleccion()
+    s.pedir_vcs(.Ver)
+}
+
+pub fn App.cerrar_hilo(mut s: App) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    let servidor = s.servidor.clone()
+    s.camino = []
+    s.elegir_hilo(servidor, "", "")
+    s.servidor = ""
+}
+
+/// Los identificadores son opacos. Las comillas de JSON distinguen los separadores de los datos.
+priv fn prefijo_respuestas_de(servidor: str) -> str { "[${js(servidor)}," }
+
+priv fn prefijo_respuestas(servidor: str, hilo: str) -> str { "${prefijo_respuestas_de(servidor)}${js(hilo)}," }
+
+pub fn App.prefijo_pedido(s: App, pedido: str) -> str { "${prefijo_respuestas(s.servidor, s.hilo)}${js(pedido)}," }
+
+pub fn App.clave_pregunta(s: App, pedido: str, pregunta: str) -> str { "${s.prefijo_pedido(pedido)}${js(pregunta)}]" }
+
+/// Al cerrar el editor todavía puede llegar un cambio del teclado para una pregunta ya enviada.
+pub fn App.respuesta_en_viaje(s: App, clave: str) -> bool {
+    for e in s.enviados { if e.que is .Contestacion { pedido, .. } && clave.starts_with(pedido) { return true } }
+    false
+}
+
+pub fn App.respondiendo(s: App, pedido: str) -> bool { s.respuesta_en_viaje(s.prefijo_pedido(pedido)) }
+
+pub fn App.en_curso_de(mut s: App, pregunta: str) -> u64 {
+    for i in 0..s.en_curso.len() { if s.en_curso[i].pregunta == pregunta { return i } }
+    let libre = if s.pregunta_vigente(pregunta) is .Some(q) { q.texto_inicial() } else { "" }
+    s.en_curso.push(EnCurso { pregunta: pregunta.clone(), valores: [], libre })
+    s.en_curso.len() - 1
+}
+
+pub fn App.respondido(s: App, it: Item) -> bool {
+    it.activo && !s.respondiendo(it.pedido) && s.respuestas_de(it) is .Ok(_)
+}
+
+pub fn App.responder(mut s: App, item: u64) needs { std.sys.Random, std.sys.Clock } {
+    if item >= s.items.len() || !s.items[item].activo || !(s.items[item].tipo is .Pregunta) || !s.conectada() { return }
+    let pedido = s.items[item].pedido.clone()
+    if s.respondiendo(pedido) { return }
+    let respuestas = match s.respuestas_de(s.items[item]) {
+        .Err(motivo) => { s.aviso = motivo; return },
+        .Ok(xs) => xs,
+    }
+    s.contestar(pedido, orden_respuestas(Para { id: uuid(), hilo: s.hilo.clone() }, pedido, respuestas))
+}
+
+pub fn App.descartar_pregunta(mut s: App, item: u64) needs { std.sys.Random, std.sys.Clock } {
+    let pedido = s.items[item].pedido.clone()
+    if s.conectada() && !s.respondiendo(pedido) { s.contestar(pedido, orden_descartar(Para { id: uuid(), hilo: s.hilo.clone() }, pedido)) }
+}
+
+/// Lo que se estaba escribiendo viaja con el envío: si falla, vuelve.
+priv fn App.contestar(mut s: App, pedido: str, orden: str) {
+    s.aviso = ""
+    let clave = s.pedir(orden)
+    let de = s.prefijo_pedido(pedido)
+    let mandadas: Vec<EnCurso> = []
+    for x in move std.mem.take(mut s.en_curso) {
+        if x.pregunta.starts_with(de) { mandadas.push(move x) } else { s.en_curso.push(move x) }
+    }
+    s.enviados.push(Enviado { clave, que: .Contestacion { pedido: de, en_curso: mandadas } })
+    s.enfocar = !s.movil.activo
+}
+
+priv fn App.aviso_sin_equipo(s: App, servidor: str) -> str {
+    "${corto(s.nombre_de_equipo(servidor), 28)} is offline · Reconnect in Devices"
+}
+
+pub fn App.hacer(mut s: App, a: AccionHilo) needs { std.sys.Random, std.sys.Clock } {
+    let .Some(h) = if a is .Borrar { s.por_borrar.clone() } else { s.del_menu() } else { return }
+    s.hacer_en(h, a, std.sys.Clock.wall())
+}
+
+pub fn App.hacer_en(mut s: App, h: Hilo, a: AccionHilo, ahora: std.time.Timestamp) needs { std.sys.Random, std.sys.Clock } {
+    let borra = a is .Borrar
+    if borra {
+        s.modal = .Ninguno
+        s.por_borrar = .None
+    }
+    if !s.conectada_a(h.servidor) {
+        if borra { s.aviso = "Connect to ${s.nombre_de_equipo(h.servidor)} to delete this thread" }
+        else {
+            s.aviso = s.aviso_sin_equipo(h.servidor)
+            s.cerrar_menu()
+        }
+        return
+    }
+    let p = Para { id: uuid(), hilo: h.id.clone() }
+    if a is .Posponer { .. } && h.estado is .Permiso {
+        s.aviso = "Answer the approval before snoozing this thread"
+        s.cerrar_menu()
+        return
+    }
+    if a is .Descartar {
+        if h.desperto(s.ahora) { s.anotar_visita(h, h.desperto_a(s.ahora)) }
+        s.cerrar_menu()
+        return
+    }
+    let carga = match a {
+        .Fijar => orden_simple(p, "thread.pin"),
+        .Soltar => orden_simple(p, "thread.unpin"),
+        .Descartar => "",
+        .Terminar => orden_simple(p, "thread.settle"),
+        .Reabrir => orden_volver(p, "thread.unsettle"),
+        .Posponer { hasta } => {
+            let fecha = hasta_cuando(hasta, ahora)
+            if fecha.is_empty() {
+                s.aviso = "That snooze time has passed. Choose another time."
+                s.cerrar_menu()
+                return
+            }
+            orden_posponer(p, fecha)
+        },
+        .Despertar => orden_volver(p, "thread.unsnooze"),
+        .Archivar => orden_simple(p, "thread.archive"),
+        .Borrar => orden_simple(p, "thread.delete"),
+    }
+    let clave = s.pedir_a(h.servidor, carga)
+    if (borra || a is .Archivar) && s.cow_para_cerrar(h) is .Some(x) { s.cierres_kai.push((clave, x)) }
+    if borra { s.borrandose.push(h.clave()) }
+    s.cerrar_menu()
+}
+
+pub fn App.cerrar_menu(mut s: App) {
+    s.menu = ""
+    s.menu_en = .None
+    s.menu_de_enlace = .None
+    s.posponiendo = false
+    s.plazos.clear()
+    s.renombrando = false
+}
+
+priv fn App.abrir_menu(mut s: App, clave: str) {
+    s.cerrar_menu()
+    s.menu = clave.clone()
+    let .Some(h) = s.del_menu() else { s.cerrar_menu(); return }
+    s.titulo_nuevo = h.titulo.clone()
+    s.editor_grupo = EditorGrupo { antes: h.grupo.clone(), hilo: .Some(h) }
+}
+
+priv fn App.accion_de_fila(mut s: App, clave: str, cual: RapidaHilo) needs { std.sys.Random, std.sys.Clock } {
+    s.abrir_menu(clave)
+    let .Some(h) = s.del_menu() else { return }
+    // El estado de la fila puede cambiar entre apretar y soltar el mouse.
+    let seccion = h.seccion(s.ahora)
+    match cual {
+        .Plazos => if !(seccion is .Pospuesto | .Terminado) && !(h.estado is .Permiso) {
+            s.abrir_plazos()
+            return
+        },
+        .Terminar => if !(seccion is .Pospuesto | .Terminado) { s.hacer(.Terminar) },
+        .Reabrir => if seccion is .Terminado { s.hacer(.Reabrir) },
+        .Despertar => if seccion is .Pospuesto { s.hacer(.Despertar) },
+    }
+    s.cerrar_menu()
+}
+
+/// Como `onForkFromRun` de T3: el hilo nuevo hereda la conversación hasta esa respuesta.
+pub fn App.bifurcar(mut s: App, item: str) needs { std.sys.Random, std.sys.Clock } {
+    let corrida = ""
+    for it in s.items { if it.id == item { corrida = it.corrida.clone() } }
+    if corrida.is_empty() || !s.conectada() { return }
+    for e in s.enviados { if e.que is .Bifurcado { .. } { return } }
+    let (servidor, desde, hilo) = (s.servidor.clone(), s.hilo.clone(), uuid())
+    let titulo = "${s.titulo_a_la_vista()} fork"
+    let clave = s.pedir(orden_bifurcar(Para { id: uuid(), hilo: hilo.clone() }, desde, corrida, titulo))
+    s.enviados.push(Enviado { clave, que: .Bifurcado { servidor, desde, hilo, titulo, cita: .None } })
+}
+
+/// Igual que T3: al subagente se lo frena por el padre, y si además tiene hilo propio se para ese hilo.
+pub fn App.frenar_subagente(mut s: App, id: str) needs { std.sys.Random, std.sys.Clock } {
+    for a in s.subagentes.clone() {
+        if a.id != id || !a.frenable() || !s.conectada() { continue }
+        if a.corrida.len() > 0 { let _ = s.pedir(orden_frenar_subagente(Para { id: uuid(), hilo: s.hilo.clone() }, a.corrida, a.id)) }
+        if a.propio && a.hijo.len() > 0 {
+            let donde = if a.servidor_hijo.len() > 0 { a.servidor_hijo.clone() } else { s.servidor.clone() }
+            // A uno de otra computadora lo para el servidor del padre si acá no está vinculado.
+            if s.equipo(donde) is .Some(_) { let _ = s.pedir_a(donde, orden_parar(Para { id: uuid(), hilo: a.hijo.clone() })) }
+        }
+    }
+}
+
+pub fn App.abrir_hijo(mut s: App, hijo: Lugar, nombre: str) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    let donde = if hijo.servidor.len() > 0 { hijo.servidor.clone() } else { s.servidor.clone() }
+    if hijo.hilo.is_empty() || s.mirando(donde, hijo.hilo) { return }
+    if !s.puede_ver_origen(donde) {
+        s.aviso = "Connect to ${if nombre.len() > 0 { nombre } else { "that computer" }} to open this agent"
+        return
+    }
+    let titulo_de_aca = if s.abierto() is .Some(h) { h.titulo.clone() } else { s.titulo.clone() }
+    s.camino.push(Lugar { servidor: s.servidor.clone(), hilo: s.hilo.clone(), titulo: titulo_de_aca })
+    s.elegir_hilo(donde, hijo.hilo, hijo.titulo)
+}
+
+priv fn App.modelo_para(s: App, p: ProyectoLocal, c: Config) -> Option<Eleccion> {
+    let e = c.para_empezar(p.id, s.ultima) ?? return .None
+    if !s.a_la_mas_potente || c.fijado(p.id) is .Some(_) { return .Some(e) }
+    let (aca, otras) = s.maquinas(p.servidor)
+    .Some(c.ubicar(p.id, e, aca, otras))
+}
+
+pub fn App.lanzar(mut s: App, fondo: bool) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    let espera = s.motivo_de_espera()
+    if !espera.is_empty() { s.aviso = espera; return }
+    let .Some(elegido) = s.proyecto_elegido() else { return }
+    if s.lanzando || s.sin_agente() || s.borrador.vacio() { return }
+    let d = match s.resolver_destino() { .Ok(d) => d, .Err(motivo) => { s.aviso = motivo; return } }
+    let p = d.proyecto
+    let origen = if p.clave() == elegido.clave() { "" } else { elegido.clave() }
+    let local = s.es_de_aca(p.servidor)
+    let copia = s.copia_elegida()
+    let conocido = s.admite_inicio() || copia is .CoW || !origen.is_empty()
+    if !local && !conocido && !s.conectada_a(p.servidor) { return }
+    if s.movil.activo && !conocido && !s.sin_confirmar.contains(p.clave()) { s.aviso = "Choose the project again"; return }
+    if s.inicios_sin_leer is .Some(_) || (conocido && !s.db_ruta.is_empty() && !s.borradores_leidos) {
+        s.aviso = "Could not read queued threads. Your draft is still here."
+        return
+    }
+    let sin_red = conocido && !s.en_linea().contains(p.servidor)
+    if !sin_red && s.grupo_nuevo is .Some(_) && !s.admite_grupos(p.servidor) { s.aviso = GRUPO_NO_DISPONIBLE; return }
+    let modo = Modo { permisos: s.permisos.clone(), plan: s.plan, copia, grupo: s.grupo_nuevo.clone() }
+    let x = InicioEnCola { proyecto: p.clave(), borrador: std.mem.take(mut s.borrador), modelo: d.eleccion.clone(), modo, fondo, base: s.eleccion.clone() }
+    if conocido {
+        x.hilo = uuid()
+        x.destino = .Some(DestinoInicio { servidor: p.servidor.clone(), id: p.id.clone(), ruta: p.ruta.clone(), comando: uuid(), mensaje: uuid(), origen })
+        if x.modo.copia is .CoW && x.modelo is .None && s.config_de(p.servidor) is .Some(c) { x.modelo = s.modelo_para(p, c) }
+        // Lo que se subió a una computadora no sirve en otra.
+        if sin_red || p.clave() != elegido.clave() { s.renovar_subidas(mut x.borrador) }
+        s.aviso = ""
+    }
+    s.por_lanzar.push(move x)
+    // El borrador desaparece en la misma transacción que guarda los tres identificadores.
+    if conocido && !s.guardar_inicios() {
+        let ultimo = s.por_lanzar.pop() ?? return
+        s.borrador = ultimo.borrador
+        return
+    }
+    if fondo { s.pedir_foco(.None, false) }
+    if local {
+        let aca = s.local_en_linea()
+        if aca.is_empty() || (!p.servidor.is_empty() && !s.en_linea().contains(p.servidor)) { s.reintentar_local() }
+        else if p.servidor.is_empty() { s.registrar_locales(aca); s.repensar() }
+    }
+}
+
+/// El proyecto, la conexión y el modelo pueden llegar en cualquier orden.
+/// Nunca se usa la selección ni el borrador del hilo que quedó en pantalla.
+pub fn App.lanzar_pendiente(mut s: App) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    if s.lanzando || s.por_lanzar.is_empty() || s.movil.dormida { return }
+    // La lista sincronizada puede confirmar un lanzamiento cuya respuesta se perdió.
+    let antes = s.por_lanzar.len()
+    for x in move std.mem.take(mut s.por_lanzar) {
+        if x.destino is .Some(d) {
+            if s.equipo(d.servidor) is .Some(k) && s.equipos[k].enlace is .EnLinea && s.hilo_de(d.servidor, x.hilo) is .Some(h) && h.proyecto == d.id { s.confirmar_relevo(d, x.hilo); continue }
+        } else if !x.hilo.is_empty() && s.hilo_de(cortar_en(x.proyecto, ":").0, x.hilo) is .Some(_) { continue }
+        s.por_lanzar.push(move x)
+    }
+    if s.movil.activo && s.por_lanzar.len() != antes && !s.db_ruta.is_empty() { s.guardar(false) }
+    for i in 0..s.por_lanzar.len() {
+        let destino = s.por_lanzar[i].proyecto.clone()
+        if s.sin_confirmar.contains(destino) || s.por_lanzar[i].fallo { continue }
+        if !s.destino_vigente(i) { continue }
+        for j in 0..s.remotos.len() {
+            if s.remotos[j].clave() != destino { continue }
+            let p = s.remotos[j].clone()
+            let k = s.equipo(p.servidor) ?? continue
+            if !(s.equipos[k].enlace is .EnLinea) { continue }
+            // El catálogo anterior sigue disponible para editar sin señal.
+            // No sirve para validar ni subir los archivos de un inicio nuevo.
+            if s.por_lanzar[i].destino is .Some(_) && !s.equipos[k].config_recibida { continue }
+            let .Some(c) = s.equipos[k].config.clone() else { continue }
+            if s.por_lanzar[i].modo.grupo is .Some(_) && !c.grupos_de_hilos { continue }
+            let motivo = s.error_de_menciones(s.por_lanzar[i].borrador, p.servidor)
+            if motivo == ESPERA_ENLACES { continue }
+            if !motivo.is_empty() {
+                s.fallar_inicio(i, motivo)
+                continue
+            }
+            if s.por_lanzar[i].destino is .Some(_) && !s.preparar_inicio(i, p, c) { continue }
+            if s.por_lanzar[i].modo.copia is .CoW { s.preparar_cow(i); continue }
+            if s.por_lanzar[i].modo.copia is .Kai { rama, ruta } {
+                let hilo = s.por_lanzar[i].hilo.clone()
+                if !(s.sesion_kai(p.servidor, hilo) is .Some(x) && !x.cerrada && x.ruta == ruta && x.rama == rama && x.proyecto_ruta == p.ruta) {
+                    s.fallar_inicio(i, "Could not verify the Kai workspace. Thread not sent.")
+                    continue
+                }
+            }
+            if !s.relevo_listo(i) { continue }
+            if s.por_lanzar[i].carga.is_empty() {
+                let e = if s.por_lanzar[i].modelo is .Some(m) { m.clone() } else { s.modelo_para(p, c) ?? continue }
+                let modo = s.por_lanzar[i].modo.clone()
+                if modo.grupo is .Some(g) { modo.grupo = .Some(s.grupo_vigente(g)) }
+                if modo.permisos.is_empty() {
+                    modo.permisos = c.modo_de(p.id)
+                    if c.proveedor(e.instancia) is .Some(proveedor) { modo.permisos = proveedor.permiso(modo.permisos) }
+                }
+                let (hilo, comando, mensaje) = if s.por_lanzar[i].destino is .Some(d) {
+                    (s.por_lanzar[i].hilo.clone(), d.comando.clone(), d.mensaje.clone())
+                } else { (uuid(), uuid(), uuid()) }
+                let m = s.firmado(p.servidor, s.por_lanzar[i].borrador.mensaje(mensaje, .Ya))
+                let origen = if s.movil.activo { "mobile" } else { "web" }
+                s.por_lanzar[i].carga = orden_lanzar_de(Para { id: comando, hilo: hilo.clone() }, p.id, e, modo, m, origen)
+                s.por_lanzar[i].hilo = hilo
+                if s.por_lanzar[i].destino is .Some(_) { s.por_lanzar[i].modo = modo }
+                let (aca, otras) = s.maquinas(p.servidor)
+                s.ultima = .Some(s.por_lanzar[i].base.clone() ?? c.sin_lugar(p.id, e, aca, otras))
+            }
+            if s.por_lanzar[i].destino is .Some(_) && !s.guardar_inicios() { return }
+            let inicio = s.por_lanzar.remove(i) ?? return
+            let clave = s.clave_nueva()
+            s.encargar(p.servidor, .Lanzar { clave, carga: inicio.carga.clone() })
+            s.enviados.push(Enviado { clave, que: .Lanzado { servidor: p.servidor.clone(), inicio } })
+            s.lanzando = true
+            return
+        }
+    }
+}
+
+pub fn App.pedir_vcs(mut s: App, move accion: AccionVcs) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    if s.sesion_kai(s.servidor, s.hilo) is .Some(x) && x.cerrada { return }
+    let .Some(ruta) = s.repo_actual() else { return s.pedir_vcs_lejos(move accion) }
+    if s.vcs_ocupado { return }
+    s.vcs_ocupado = true
+    s.ordenes.push(.Vcs { repo: Repo.en(ruta, s.casa), accion: move accion })
+}
+
+pub fn actualizar(mut s: App, move msg: Msg)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    s.aplicar(move msg)
+    if !(s.elegir is .Nuevo) && s.enfocar_en == .Some(campo_de_proyectos()) {
+        s.enfocar_en = .None
+        s.enfocar = false
+    }
+    if s.voz.comentario is .Some(i) && (s.voz.clave != s.borrador_de || !(s.desplegado is .Comentario { indice, .. } && indice == i)) { s.cancelar_voz() }
+    // Escape, clic afuera, otro diálogo o un cambio de proyecto invalidan el pedido.
+    if !(s.modal is .RevertirCambios) { s.seleccion.revertir = .None }
+    else if s.seleccion.revertir is .None { s.modal = .Ninguno }
+    if !s.nuevo { s.grupo_nuevo = .None }
+    s.revisar_clon()
+    s.anotar_destino()
+    // Como en T3: lo que se dejó por mandar al salir de un borrador entra en él, pero no sale solo.
+    if !s.dictado_a_la_vista() { s.movil.dictado.mandar = .None }
+    // Lo que depende de qué se está mirando se acomoda acá, haya cambiado por donde haya cambiado.
+    s.acomodar_borrador()
+    s.revisar_previos()
+    if s.borrador.vacio() { s.borrador.durante_turno = false }
+    else if !s.borrador.durante_turno && !s.corrida_de_envio().is_empty() { s.borrador.durante_turno = true }
+    s.lanzar_pendiente()
+    s.avanzar_respaldos()
+    s.acomodar_copias()
+    s.despachar_salidas()
+    s.acomodar_archivos()
+    s.acomodar_consola()
+    s.revisar_copia_archivo()
+    s.revisar_sitio()
+    s.acomodar_pedidos_equipo()
+    s.acomodar_acceso()
+    s.soltar_secretos()
+    s.revisar_secreto_adjunto()
+    s.revisar_menu_adjuntos()
+    if !s.busqueda.remota.consulta.is_empty() { s.acotar_busqueda(std.sys.Clock.now()) }
+    if s.buscador.salto is .Some(_) { s.acomodar_salto(std.sys.Clock.now()) }
+    s.acomodar_buscador()
+    s.asegurar_bloques()
+    s.revisar_pasaje()
+    s.pedir_imagenes()
+    s.pedir_iconos()
+}
+
+pub fn App.aplicar(mut s: App, move msg: Msg)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    if s.pasaje.abierto && s.movil.activo && s.pantalla() is .Hilo && msg is .Movil { toque: .Volver } | .VolverAlPadre {
+        s.pasaje = Pasaje {}
+        return
+    }
+    match move msg {
+        .Voz { toque } => s.tocar_voz(move toque),
+        .Pasaje { toque } => s.tocar_pasaje(move toque),
+        .Compositor { toque } => s.tocar(move toque),
+        .Archivos { toque } => s.tocar_archivos(move toque),
+        .Consola { toque } => s.tocar_consola(move toque),
+        .CorrerScript { id } => s.correr_script(id),
+        .Tareas { toque } => s.tocar_tareas(move toque),
+        .Editor { toque } => s.tocar_editor(move toque),
+        .Copias { toque } => s.tocar_copias(move toque),
+        .Ajustes { toque } => s.tocar_ajustes(move toque),
+        .Skills { toque } => s.tocar_skills(move toque),
+        .Mcp { toque } => s.tocar_mcp(move toque),
+        .RenombrarEquipo { servidor } => s.abrir_renombre(servidor),
+        .EscribirNombreDeEquipo { texto } => {
+            s.renombre.nombre = texto
+            s.error_modal = ""
+        },
+        .GuardarNombreDeEquipo => s.guardar_renombre(),
+        .Gesto { cual } => s.gesto(cual),
+        .Mandos { toque } => s.tocar_paleta(move toque),
+        .Buscador { toque } => s.tocar_buscador(move toque),
+        .Ampliar { id } => s.ver_foto(id),
+        .Visor { toque } => s.tocar_visor(toque),
+        .Abrir { modal } => {
+            if s.modal is .Posponer { s.personalizado = .None }
+            if modal is .Ninguno && s.modal is .Voz && s.voz.fase is .Modelo | .Bajando {
+                s.cancelar_voz()
+                return
+            }
+            if modal is .Conectar && s.movil.base_ocupada { s.reintentar_base(); return }
+            if s.modal is .Salir && modal is .Ninguno {
+                s.no_salir()
+                return
+            }
+            if s.modal is .Clonar && modal is .Ninguno { s.pedir_foco(.None, false) }
+            s.modal = modal
+            s.elegir = .Nada
+            s.error_modal = ""
+            s.vinculando = false
+        },
+        .ElegirVcs { vcs } => { s.vcs = vcs },
+        .EscribirNombre { texto } => {
+            s.nombre = texto
+            s.error_modal = ""
+        },
+        .EscribirCarpeta { texto } => {
+            s.carpeta = texto
+            s.error_modal = ""
+        },
+        .CrearProyecto => if s.crea_lejos() { s.crear_en_servidor() } else { s.crear_proyecto() },
+        .EscribirEnlace { texto } => {
+            s.enlace_escrito = texto
+            s.error_modal = ""
+        },
+        .ReintentarBase => s.reintentar_base(),
+        .Vincular => {
+            // No canjear el enlace mientras no sabemos qué equipos hay ni podemos guardar el nuevo.
+            if s.movil.base_ocupada { return }
+            if s.vinculando || s.enlace_escrito.trim().len() == 0 { return }
+            s.vinculando = true
+            s.error_modal = ""
+            s.ordenes.push(.Vincular { enlace: s.enlace_escrito.clone() })
+        },
+        .Escanear => {
+            s.error_modal = ""
+            s.ordenes.push(.EscanearQr)
+        },
+        .Escaneado { enlace } => s.escaneado(enlace),
+        .ConectarHallada { id } => s.conectar_hallada(id),
+        .ArrancarT3 => s.arrancar_t3(false),
+        .PedirDesconectar { servidor } => s.pedir_desconectar(servidor),
+        .Preferir { toque } => s.preferir(toque),
+        .Secreto { toque } => s.tocar_secreto(move toque),
+        .SecretoAdjunto { toque } => s.tocar_secreto_adjunto(move toque),
+        .Desconectar { servidor } => {
+            s.movil.avisos.retirar(servidor, "")
+            if s.modal is .Desconectar { s.modal = .Ninguno }
+            s.omitir(servidor)
+            // Si se la vuelve a conectar, lo que esperaba salir no sale solo.
+            s.cortar_salidas(servidor, "", true)
+            s.cortar_inicios(servidor, true)
+            for x in mut s.por_lanzar { if x.destino is .None && x.proyecto.starts_with("$servidor:") { x.fallo = true } }
+            if s.servidor == servidor { s.cerrar_hilo() }
+            try {
+                let db = s.tomar_base()?
+                errdefer Almacen.cerrar(move db)
+                db.olvidar_servidor(servidor)?
+                s.dejar_base(move db)
+            } catch { e => s.aviso = texto_de_error_db(e) }
+            s.equipos = [e.clone() for e in s.equipos if e.servidor.id != servidor]
+            s.remotos = [p.clone() for p in s.remotos if p.servidor != servidor]
+            s.hilos = [h.clone() for h in s.hilos if h.servidor != servidor]
+            s.continuidades.retain { x => x.servidor != servidor }
+            s.agrupar_proyectos()
+            s.olvidar_servidor_del_historial(servidor)
+            s.skills_olvidan(servidor)
+            s.ordenes.push(.Olvidar { servidor })
+            s.repensar()
+        },
+        .Filtrar { texto } => {
+            if s.filtro == texto { return }
+            s.cancelar_salto()
+            s.filtro = texto
+            s.buscar_adentro()
+            s.busqueda.remota = BusquedaRemota { consulta: consulta_de_hilos(s.filtro) }
+        },
+        .Plegar { cual } => {
+            if s.plegadas.contains(cual) { s.plegadas = [x for x in s.plegadas if x != cual] } else { s.plegadas.push(cual) }
+            s.recordar("plegadas", std.text.join([x.titulo() for x in s.plegadas], " "))
+        },
+        .VerTerminados => { s.todos_los_terminados = !s.todos_los_terminados },
+        .BuscarProyecto { texto } => if s.elegir is .Nuevo { s.busca_proyecto = texto },
+        .ElegirPrimerProyecto => if s.elegir is .Nuevo && !s.busca_proyecto.trim().is_empty() {
+            let proyectos = s.proyectos_de_inicio()
+            if s.gana_suelto(proyectos) { s.sin_proyecto(); return }
+            if !proyectos.is_empty() { s.aplicar(.NuevoEn { servidor: proyectos[0].servidor.clone(), id: proyectos[0].id.clone() }) }
+        },
+        .Elegir { que } => {
+            s.elegir = if s.elegir == que { .Nada } else { que }
+            s.busca_proyecto = ""
+            if s.elegir is .Nuevo && !s.movil.activo { s.pedir_foco(.Some(campo_de_proyectos()), false) }
+        },
+        .SinProyecto => s.sin_proyecto(),
+        .NuevoEn { servidor, id } => {
+            s.elegir = .Nada
+            let clave = clave_de(servidor, id)
+            let local = s.local_en_linea()
+            if servidor.len() == 0 && local.len() > 0 { for p in s.proyectos.clone() { if p.id == id { clave = s.registrar(p, local) } } }
+            if s.proyecto != clave {
+                s.proyecto = clave
+                s.suelto = true
+            }
+            s.aplicar(.NuevoHilo)
+        },
+        .CerrarFicha => { s.ficha_encima = false },
+        .AlternarFicha => {
+            s.seleccion.plegada = true
+            s.seleccion.revertir = .None
+            let volver = s.costado is .Archivos
+            if volver { s.costado = .Linaje }
+            if !s.ficha_cabe { s.ficha_encima = volver || !s.ficha_encima }
+            else {
+                s.sin_ficha = !volver && !s.sin_ficha
+                s.recordar("ficha", if s.sin_ficha { "no" } else { "si" })
+            }
+        },
+        .Ventana { toque } => if toque is .Cerrar { s.cerrar_ventana() } else { s.ventana_pide = .Some(toque) },
+        .PlegarBarra => if !s.movil.activo {
+            s.arrastre = .None
+            s.barra_plegada = !s.barra_plegada
+            s.medir_el_centro()
+            s.recordar("barra", if s.barra_plegada { "no" } else { "si" })
+        },
+        .AnchoDeBarra { toque } => s.mover_borde(toque),
+        .Recorrer { atras } => s.recorrer(atras),
+        .AlternarGrupo { clave } => s.alternar_grupo(clave),
+        .GrupoHilos { toque } => s.tocar_grupo_hilos(move toque),
+        .AlternarTurno { corrida } => s.alternar_turno(corrida),
+        .CopiarArchivo { archivo } => s.copiar_archivo(archivo),
+        .CancelarCopiaArchivo => s.cancelar_copia_archivo(),
+        .Copiar { texto } => {
+            s.copiar_texto_plano(texto)
+            s.copiado = texto
+            s.copiado_desde = std.sys.Clock.now()
+            // Desde un menú solo se copian enlaces. Al renombrar en la fila no hay ninguno abierto.
+            if s.menu_de_enlace is .Some(_) || (!s.menu.is_empty() && !s.renombrando) {
+                s.cerrar_menu()
+                s.aviso = "Link copied"
+            }
+        },
+        .AlternarAjuste { texto } => {
+            let habia = s.sin_ajuste.len()
+            s.sin_ajuste = [x.clone() for x in s.sin_ajuste if x.texto != texto]
+            if s.sin_ajuste.len() == habia { s.sin_ajuste.push(SinAjuste { texto }) }
+        },
+        .DeslizarTabla { toque } => s.deslizar_tabla(move toque),
+        .ScrollChat { toque } => s.scroll_chat.pendientes.push(toque),
+        .CorrerCodigo { texto, a } => for i in 0..s.sin_ajuste.len() { if s.sin_ajuste[i].texto == texto { s.sin_ajuste[i].corrido = a } },
+        .Bifurcar { item } => s.bifurcar(item),
+        .ElegirProyecto { servidor, id } => {
+            s.cancelar_salto()
+            let clave = clave_de(servidor, id)
+            s.nuevo = false
+            s.por_abrir = ""
+            s.elegir = .Nada
+            s.pagina = .Chat
+            s.proyecto = if !s.suelto && s.hermanos(clave).contains(s.proyecto) { "" } else { clave }
+            s.suelto = false
+            s.mirar_repo()
+            s.repensar()
+        },
+        .AbrirFragmento { servidor, id, mensaje } => s.abrir_fragmento(servidor, id, mensaje),
+        .AbrirCita { servidor, id, mensaje } => if s.hilo_de(servidor, id) is .Some(_) {
+            s.ir_al_mensaje(servidor, id, mensaje)
+        },
+        .ElegirHilo { servidor, id } => {
+            s.movil.avisos.destino = .None
+            s.callar_tarjeta()
+            s.camino = []
+            s.elegir_hilo(servidor, id, "")
+        },
+        .NuevoHilo => {
+            if s.proyecto_elegido() is .None { return }
+            s.movil.avisos.destino = .None
+            // Cerrar un hilo ya vuelve a leer la rama; sin ninguno abierto hay que pedirlo.
+            let habia = s.hilo.len() > 0
+            s.cerrar_hilo()
+            s.por_abrir = ""
+            s.pedir_foco(.None, false)
+            s.nuevo = true
+            s.grupo_nuevo = .None
+            s.acomodar_borrador()
+            s.ubicacion = if !s.borrador.pc.is_empty() { .Pc { id: s.borrador.pc.clone() } } else { .Auto }
+            if !habia || s.ubicacion is .Pc { .. } { s.mirar_repo() }
+            if s.proyecto == SUELTO_LOCAL {
+                let local = s.local_en_linea()
+                if !local.is_empty() { s.registrar_locales(local) }
+            }
+            s.pagina = .Chat
+            s.elegido_a_mano = false
+            s.eleccion = .None
+            s.permisos = ""
+            s.plan = false
+            s.copias = Copias {}
+            s.repensar()
+        },
+        .Acciones { servidor, id } => {
+            let clave = clave_de(servidor, id)
+            if s.menu == clave { s.cerrar_menu() } else { s.abrir_menu(clave) }
+        },
+        .MenuDeFila { clave, x, y } => {
+            s.abrir_menu(clave)
+            if !s.menu.is_empty() { s.menu_en = .Some((x, y)) }
+        },
+        .MenuDeEnlace { menu } => {
+            s.cerrar_menu()
+            s.menu_de_enlace = .Some(menu)
+        },
+        .CerrarMenuDeEnlace => { s.menu_de_enlace = .None },
+        .Rapida { clave, cual } => s.accion_de_fila(clave, cual),
+        .AlternarPosponer => if s.posponiendo { s.posponiendo = false; s.plazos.clear() } else { s.abrir_plazos() },
+        .Posponer { toque } => s.tocar_posponer(move toque),
+        .EmpezarARenombrar => {
+            s.renombrando = true
+            let campo = s.campo_del_titulo()
+            s.pedir_foco(.Some(campo), true)
+        },
+        .PedirBorrar => if s.del_menu() is .Some(h) {
+            s.por_borrar = .Some(h)
+            s.cerrar_menu()
+            s.modal = .BorrarHilo
+        },
+        .Hacer { accion } => s.hacer(accion),
+        .EscribirTitulo { texto } => { s.titulo_nuevo = texto },
+        .Renombrar => {
+            let titulo = s.titulo_nuevo.trim()
+            if titulo.len() == 0 {
+                // En la barra, borrar todo y salir es arrepentirse.
+                if !s.movil.activo { s.cerrar_menu() }
+                return
+            }
+            if s.del_menu() is .Some(h) && titulo != h.titulo && s.conectada_a(h.servidor) {
+                let _ = s.pedir_a(h.servidor, orden_renombrar(Para { id: uuid(), hilo: h.id.clone() }, titulo))
+            }
+            s.cerrar_menu()
+        },
+        .CancelarNombre => s.cerrar_menu(),
+        .VerAnteriores => s.ver_anteriores(),
+        .IrAlFinal => { s.al_final = true },
+        .AlternarPrevios => { s.previos_abiertos = !s.previos_abiertos },
+        .Frenar => s.frenar_turno(false),
+        .Parar => s.frenar_turno(true),
+        .AlternarDetalles => { s.detalles = !s.detalles },
+        .AbrirHijo { hijo, nombre } => s.abrir_hijo(hijo, nombre),
+        .AbrirVinculo { origen, destino } => if s.mirando(origen.0, origen.1) { s.abrir_vinculo(destino) },
+        .AbrirSitio { clave, en_equipo } => s.abrir_sitio(clave, en_equipo),
+        .VolverAlPadre => if s.padre() is .Some(p) {
+            if !s.camino.is_empty() { let _ = s.camino.pop() ?? return }
+            if !s.puede_ver_origen(p.servidor) || p.hilo.is_empty() {
+                s.aviso = "Connect to the computer that started this thread to open it"
+                return
+            }
+            s.elegir_hilo(p.servidor, p.hilo, p.titulo)
+        },
+        .FrenarSubagente { id } => s.frenar_subagente(id),
+        .AlternarPaso { id } => {
+            if s.pasos_abiertos.contains(id) {
+                s.pasos_abiertos = [x.clone() for x in s.pasos_abiertos if x != id]
+                return
+            }
+            s.pasos_abiertos.push(id.clone())
+            for it in s.items {
+                if it.id != id || !(it.salida is .Omitida) || s.pidiendo.contains(id) { continue }
+                s.pidiendo.push(id.clone())
+                s.ordenes.push(.A { servidor: s.servidor.clone(), encargo: .Salida { hilo: s.hilo.clone(), item: id.clone() } })
+                return
+            }
+        },
+        .Decidir { pedido, decision } => if s.conectada() {
+            let _ = s.pedir(orden_permiso(Para { id: uuid(), hilo: s.hilo.clone() }, pedido, decision))
+        },
+        .Marcar { pregunta, valor, .. } => { s.marcar_respuesta(pregunta, valor); s.seguir_en_un_rato(pregunta, valor) },
+        .PasoDePregunta { toque } => s.tocar_pregunta(toque),
+        .TeclearRespuesta { pregunta, campo, ev, forma } => s.teclear_respuesta(pregunta, campo, ev, forma),
+        .PegarRespuesta { pregunta, texto } => s.pegar_respuesta(pregunta, texto),
+        .EscribirRespuesta { pregunta, texto } => if s.pregunta_vigente(pregunta) is .Some(q) && q.libre { s.poner_respuesta(pregunta, q, texto) },
+        .AdjuntarRespuesta { pregunta } => if !s.respuesta_en_viaje(pregunta) && s.conectada() {
+            s.menu_de_adjuntos(pregunta)
+        },
+        // La llegada de mensajes o de otra página puede haber cambiado el índice de la pregunta.
+        .Responder { pedido } => for i in 0..s.items.len() {
+            if s.items[i].tipo is .Pregunta && s.items[i].activo && s.prefijo_pedido(s.items[i].pedido) == pedido {
+                s.responder(i)
+                return
+            }
+        },
+        .Rehacer { toque } => s.tocar_rehacer(toque),
+        .Mudanza { toque } => s.tocar_mudanza(toque),
+        .Aparte { item } => s.preguntar_aparte(item),
+        .NuevoAparte => s.crear_aparte(.None),
+        .ReintentarHtml { clave } => s.html.soltar(clave),
+        .TocarHtml { entrada } => s.html.encolar(move entrada),
+        .VerHtml { id } => if s.conectada() {
+            let (clave, servidor) = (s.clave_nueva(), s.servidor.clone())
+            s.encargar(servidor, .Direccion { clave, adjunto: id })
+        },
+        .Reclamar => {
+            try {
+                let db = s.tomar_base()?
+                errdefer Almacen.cerrar(move db)
+                let ganados = db.reclamar()?
+                s.db_info = texto_info(db.info()?)
+                s.base_dijo = if ganados > 0 { "Reclaimed ${medida(ganados.to_u64())}" } else { "Nothing to reclaim" }
+                s.dejar_base(move db)
+            } catch { e => s.base_dijo = texto_de_error_db(e) }
+        },
+        .PedirReclamo { servidor } => {
+            s.reclamo = servidor
+            s.modal = .Reclamo
+        },
+        .ReclamarServidor => {
+            let servidor = s.reclamo.clone()
+            s.modal = .Ninguno
+            let i = s.equipo(servidor) ?? return
+            if s.equipos[i].reclamando || !s.conectada_a(servidor) { return }
+            s.equipos[i].reclamando = true
+            s.equipos[i].reclamo_dijo = ""
+            let clave = s.clave_nueva()
+            s.enviados.push(Enviado { clave, que: .Reclamo { servidor: servidor.clone() } })
+            s.encargar(servidor, .Reclamar { clave })
+        },
+        .AlternarRamas => {
+            s.ramas_abiertas = !s.ramas_abiertas
+            s.creando_rama = false
+            s.rama_nueva = ""
+            if s.ramas_abiertas { s.pedir_foco(.Some(campo_rama(false)), false) }
+        },
+        .NuevaRama => if s.ramas_abiertas {
+            s.creando_rama = true
+            s.pedir_foco(.Some(campo_rama(true)), true)
+        },
+        .EscribirRama { texto } => { s.rama_nueva = texto },
+        .EscribirCommit { texto } => { s.commit = texto },
+        .CerrarCow => if s.abierto() is .Some(h) && s.cow_para_cerrar(h) is .Some(x) { s.consultar_cow(x, .Cerrar) },
+        .Vcs { accion } => {
+            if accion is .CrearRama { .. } | .CambiarRama { .. } { s.ramas_abiertas = false }
+            s.pedir_vcs(move accion)
+        },
+        .Cambios { toque } => s.tocar_cambios(move toque),
+        .Movil { toque } => s.tocar_movil(move toque),
+        .Red { novedad } => {
+            let Novedad { de, aviso } = move novedad
+            s.recibir(de, move aviso)
+        },
+    }
+}
+
+// --- Lo que cuentan los servidores ---
+
+/// En las carpetas de otra computadora hay que preguntárselo a ella: ver `mirar_vcs_de`.
+priv fn local_de(p: Proyecto, e: Equipo) -> ProyectoLocal needs { std.sys.Fs } {
+    let local = if e.es_de_aca() { detectar_vcs(p.ruta) } else { Vcs.Ninguno }
+    ProyectoLocal {
+        id: p.id.clone(), servidor: e.servidor.id.clone(), titulo: p.titulo.clone(), ruta: p.ruta.clone()
+        icono: p.icono.clone(), favicon: p.favicon.clone(), scripts: p.scripts.clone(), repositorio: p.repositorio.clone(), remoto: p.remoto.clone(), raiz: p.raiz.clone()
+        vcs: if local is .Kai || p.repositorio.starts_with("kai:") { .Kai } else if !p.remoto.is_empty() { .Git } else { local }
+    }
+}
+
+/// Le pregunta a otra computadora qué proyectos tienen Kai o Git. T3 acepta 64 rutas por vez.
+pub fn App.mirar_vcs_de(mut s: App, servidor: str) {
+    if s.es_de_aca(servidor) { return }
+    let quienes = [p.clone() for p in s.remotos if p.servidor == servidor]
+    let i: u64 = 0
+    while i < quienes.len() {
+        let hasta = std.num.min(i + 32, quienes.len())
+        let rutas: Vec<str> = []
+        for k in i..hasta { for marca in [".kai", ".git"] { rutas.push(js("${quienes[k].ruta}/$marca")) } }
+        s.encargar(servidor, .Preguntar { de: .Controles { proyectos: [quienes[k].id.clone() for k in i..hasta] }, metodo: "filesystem.getMetadata", carga: "{\"paths\":[${std.text.join(rutas, ",")}]}" })
+        i = hasta
+    }
+}
+
+/// Un `null` es que esa carpeta no está. Kai tiene prioridad si conviven los dos.
+pub fn App.llego_vcs_de(mut s: App, servidor: str, proyectos: [str], valor: str) needs { std.sys.Fs, std.sys.Clock } {
+    let estan: Vec<bool> = []
+    try { cada(std.json.Cursor.new(valor), "entries") { x => estan.push(!(x.kind()? is .Null)) }? } catch { std.json.Bad { .. } => return }
+    if estan.len() != proyectos.len() * 2 { return }
+    let cambio = false
+    for k in 0..proyectos.len() {
+        for i in 0..s.remotos.len() {
+            if s.remotos[i].id != proyectos[k] || s.remotos[i].servidor != servidor { continue }
+            s.remotos[i].vcs = if estan[k * 2] { .Kai } else if estan[k * 2 + 1] || (!s.remotos[i].remoto.is_empty() && !s.remotos[i].repositorio.starts_with("kai:")) { .Git } else { .Ninguno }
+            if s.remotos[i].repositorio.starts_with("kai:") && !s.remotos[i].subcarpeta().is_empty() {
+                s.remotos[i].vcs = .Kai
+            } else if !estan[k * 2] && s.remotos[i].repositorio.starts_with("kai:") {
+                s.remotos[i].repositorio = ""
+                s.remotos[i].remoto = ""
+                s.tocar_proyecto(servidor, proyectos[k])
+                cambio = true
+            }
+        }
+    }
+    if cambio { s.agrupar_proyectos() }
+}
+
+pub fn App.vinculado(mut s: App, servidor: Servidor) needs { std.sys.Fs, std.sys.Clock } {
+    s.vinculando = false
+    s.modal = .Ninguno
+    s.enlace_escrito = ""
+    // Vinculada a mano, vuelve a ser de las que se conectan solas.
+    s.recordar_omitidos([x.clone() for x in s.t3.omitidos if x != servidor.id])
+    s.sumar(servidor)
+}
+
+/// La guarda y pide conectarse, sin tocar lo que la persona esté haciendo.
+pub fn App.sumar(mut s: App, nuevo: Servidor) needs { std.sys.Fs, std.sys.Clock } {
+    s.terminar_intento(nuevo.id)
+    s.conocer_propio()
+    let servidor = nuevo.clone()
+    // La credencial nueva sirve también por las direcciones que ya se le conocían.
+    if s.equipo(servidor.id) is .Some(i) { servidor.rutas = s.equipos[i].servidor.revinculado(servidor.direccion).rutas }
+    try {
+        let db = s.tomar_base()?
+        errdefer Almacen.cerrar(move db)
+        db.guardar_servidor(servidor)?
+        s.dejar_base(move db)
+    } catch { e => s.aviso = texto_de_error_db(e) }
+    let marca = Marca {}
+    if s.equipo(servidor.id) is .Some(i) {
+        s.equipos[i].servidor = servidor.clone()
+        s.equipos[i].propio = s.t3.es_propio(servidor.id)
+        marca = s.equipos[i].marca.clone()
+    } else {
+        s.equipos.push(Equipo { servidor: servidor.clone(), propio: s.t3.es_propio(servidor.id) })
+    }
+    s.ordenes.push(.Conectar { servidor: servidor.clone(), marca })
+}
+
+pub fn App.recibir(mut s: App, de: str, move a: Aviso) needs { std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Process } {
+    if s.oir_salidas(de, a) { return }
+    match move a {
+        .Vinculado { servidor } => s.vinculado(servidor),
+        .NoVinculado { motivo } => {
+            s.vinculando = false
+            s.error_modal = motivo.clone()
+            if !(s.modal is .Conectar) { s.aviso = motivo }
+        },
+        .Sumado { servidor } => s.sumar(servidor),
+        .NoEntro { id, motivo } => s.no_entro(id, motivo),
+        .FalloEco { id, motivo } => s.fallo_eco(id, motivo),
+        .DeT3 { hallazgo, final } => s.llego_t3(hallazgo, final),
+        .InstalandoT3 => if s.t3.arranque is .Pidiendo { s.t3.arranque = .Instalando },
+        .ArrancoT3 { como } => s.arranco_t3(como),
+        .Vcs { ruta, ficha, hecho, error } => {
+            if s.repo_actual() == .Some(ruta.clone()) {
+                if !ficha.repositorio.is_empty() && s.proyecto_actual() is .Some(p) { s.identidad_kai(p.servidor, p.ruta, (ficha.repositorio.clone(), ficha.remoto.clone())) }
+                s.oir_vcs(ficha, hecho, error)
+            }
+        },
+        .Abrir { url } => {
+            // En el celular lo abre Android.
+            if s.movil.activo {
+                s.ordenes.push(.AbrirEnlace { url })
+                return
+            }
+            if !abrir_afuera(url) { s.aviso = "Could not open the browser" }
+        },
+        .HtmlBajado { clave, documento } => s.html.recibir(clave, move documento),
+        .ArchivoBajado { clave, bytes, error } => s.archivo_bajado(de, clave, move bytes, error),
+        .Version { cuento } => s.oir_version(move cuento),
+        .Voz { sesion, clave, resultado } => s.transcrito(de, sesion, clave, move resultado),
+        .Terra { pedido, texto, error } => s.respondio_terra(pedido, texto, error),
+        .VistaLateral { hilo, datos, error } => s.vista_lateral(de, hilo, Contestacion { valor: datos, error }),
+        .Contestado { clave, error } => {
+            for e in s.enviados {
+                if e.clave == clave && e.que is .Lanzado { servidor, inicio } && inicio.destino is .Some(_) && servidor != de { return }
+            }
+            s.confirmar_cierre_kai(de, clave, error)
+            if !s.contestado_lateral(de, clave, error) { s.contestado(clave, error) }
+        },
+        .Dato { de: que, valor, error } => s.contestaron(de, que, valor, error),
+        .Subido { clave, error } => s.con_pendiente(clave) { mut p => p.carga = if error.len() == 0 { .Lista } else { .Fallo { motivo: error.clone() } } },
+        .Imagen { id, .. } if !de.is_empty() && de != s.servidor && !id.starts_with("icono:") => (),
+        .Imagen { id, ancho, alto, rgba } => if !s.lupa.pedido.is_empty() && id == s.lupa.pedido {
+            s.lupa.pedido = ""
+            if ancho != s.lupa.w || alto != s.lupa.h || rgba.is_empty() { s.lupa.error = "Could not load the image" }
+            else {
+                s.lupa.base = rgba
+                if s.lupa.zoom { s.recortar_foto() }
+            }
+        } else if s.imagen(id) is .Some(i) {
+            if !s.imagenes[i].textura.is_none() {
+                s.texturas_viejas.push(s.imagenes[i].textura)
+                s.imagenes[i].textura = ui.ImageId.none()
+            }
+            s.imagenes[i].original = []
+            s.imagenes[i].estado = if rgba.is_empty() { .Rota } else { .Lista }
+            s.imagenes[i].ancho = ancho
+            s.imagenes[i].alto = alto
+            s.imagenes[i].rgba = rgba
+        },
+        .Terminal { evento } => if de == s.consola.servidor { s.oir_terminal(evento) },
+        .TerminalDeInicio { evento, error } => s.oir_inicio(de, evento, error),
+        .TerminalAparte { evento, error } => s.oir_skills(de, evento, error),
+        .TerminalDeKai { evento, error, marca } => s.oir_kai(de, marca, Contestacion { valor: evento, error }),
+        .Kai { marca, resultado } => s.respuesta_kai(de, marca, move resultado),
+        .TerminalCortada { error } => if de == s.consola.servidor && s.consola.abierta() && !error.is_empty() { s.consola.fallo(error) },
+        .CorridaPuesta { hilo, corrida } => if s.mirando(de, hilo) {
+            s.observar_corrida(corrida.id, corrida.estado)
+            s.poner_corrida(corrida)
+        },
+        .VueltaAtras { hilo, pedido, error, quedaron } => if s.mirando(de, hilo) { s.oir_vuelta(pedido, error, quedaron) },
+        .MensajePuesto { hilo, mensaje } => if s.mirando(de, hilo) { s.oir_mensaje(mensaje) },
+        .GuiaPuesta { hilo, guia, sesion } => if s.mirando(de, hilo) && (s.turno.sesion.is_empty() || sesion == s.turno.sesion || sesion.is_empty()) {
+            s.guia = guia
+            s.vista_sucia = true
+        },
+        .IntentoPuesto { hilo, id, intento, corre } => if s.mirando(de, hilo) {
+            s.turno.poner_intento(id, intento, corre)
+            s.vista_sucia = true
+        },
+        .SesionPuesta { hilo, proveedor, sesion } => if s.mirando(de, hilo) && (s.turno.proveedor.is_empty() || s.turno.proveedor == proveedor) {
+            s.turno.proveedor = proveedor
+            s.turno.sesion = sesion
+            s.vista_sucia = true
+        },
+        .ContextoPuesto { hilo, contexto } => if s.mirando(de, hilo) {
+            s.contexto = s.contexto.con(contexto)
+            s.vista_sucia = true
+        },
+        .Foto { hilo, items, subagentes, cola, turno, guia, antes, contexto, cierres, pendientes, origen } => if s.mirando(de, hilo) {
+            s.origen_vista = origen
+            s.poner_foto(items, subagentes)
+            s.salto_en_foto()
+            s.actualizar_preguntas(cierres, pendientes)
+            s.antes = antes
+            s.volver_a_escribir()
+            s.trayendo = false
+            s.cola = cola
+            if s.ultimo_turno.corrida.is_empty() && !turno.corrida.is_empty() { s.observar_corrida(turno.corrida, turno.estado) }
+            s.turno = turno
+            s.ordenar_cola()
+            for it in s.items { if it.freno || it.freno_cancelado { s.frenos.retain { f => f.hilo != s.borrador_de || f.corrida != it.corrida } } }
+            s.guia = guia
+            s.contexto = contexto
+            s.vista_sucia = true
+            s.soltar_correccion()
+        } else {
+            for it in items { s.retirar_tarjeta_de_fondo(de, hilo, it) }
+            for cierre in cierres { s.recibir_cierre(de, hilo, cierre) }
+        },
+        .Historia { hilo, items, subagentes, antes, error, pedido } => if s.mirando(de, hilo) && s.trayendo && (pedido == 0 || pedido == s.pagina_pedida) {
+            let anterior = s.antes.clone()
+            s.poner_historia(items, subagentes, antes, error)
+            s.tras_pagina_para_bifurcar(anterior, error)
+            s.tras_pagina_para_previos(error)
+        },
+        .ItemPuesto { hilo, item } => if s.mirando(de, hilo) {
+            if item.tipo is .Pregunta { s.actualizar_pregunta(mut item) }
+            if item.freno || item.freno_cancelado { s.frenos.retain { f => f.hilo != s.borrador_de || f.corrida != item.corrida } }
+            s.poner_item(item)
+        } else { s.retirar_tarjeta_de_fondo(de, hilo, item) },
+        .PreguntaCerrada { hilo, cierre } => s.recibir_cierre(de, hilo, cierre),
+        .SubagentePuesto { hilo, subagente } => if s.mirando(de, hilo) {
+            for i in 0..s.subagentes.len() {
+                if s.subagentes[i].id == subagente.id {
+                    s.subagentes[i] = subagente
+                    return
+                }
+            }
+            s.subagentes.push(subagente)
+        },
+        .Trozo { hilo, id, desde, texto } => if s.mirando(de, hilo) {
+            for i in 0..s.items.len() {
+                if s.items[i].id != id { continue }
+                // Si no encaja, el texto entero llega igual con el próximo `ItemPuesto`.
+                if con_trozo(s.items[i].texto, desde, texto) is .Some(t) {
+                    s.items[i].texto = t
+                    s.bloques[i] = bloques_del(s.items[i])
+                    let _ = s.sin_leer.remove(id)
+                }
+                return
+            }
+        },
+        .MarcaHilo { hilo, marca } => if s.mirando(de, hilo) && s.cargado {
+            s.vista = marca
+            s.vista_sucia = true
+        },
+        .Salida { hilo, item, salida, texto } => if s.mirando(de, hilo) {
+            s.pidiendo = [x.clone() for x in s.pidiendo if x != item]
+            for i in 0..s.items.len() {
+                if s.items[i].id != item { continue }
+                s.items[i].salida = salida
+                s.items[i].resultado = texto
+                return
+            }
+        },
+        otro => s.recibir_de_equipo(de, move otro),
+    }
+}
+
+/// Cómo quedó el proyecto que se mira, después de leerlo o de hacerle algo.
+pub fn App.oir_vcs(mut s: App, ficha: FichaVcs, hecho: str, error: str) {
+    s.vcs_ocupado = false
+    s.ficha = .Some(ficha.clone())
+    if error.len() > 0 {
+        s.aviso = error.clone()
+        return
+    }
+    if hecho.len() == 0 { return }
+    // Salió bien: lo escrito ya no hace falta.
+    s.aviso = hecho.clone()
+    if hecho == "Committed" { s.commit = "" }
+    s.rama_nueva = ""
+    s.ramas_abiertas = false
+}
+
+pub fn App.mirando(s: App, servidor: str, hilo: str) -> bool { s.servidor == servidor && s.hilo == hilo }
+
+/// Lo que cambia la lista o lo que se sabe de un servidor. De uno ya desvinculado no se escucha nada.
+pub fn App.recibir_de_equipo(mut s: App, de: str, move a: Aviso) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    let i = s.equipo(de) ?? return
+    match move a {
+        // Dormida, lo que cuenta un intento que venía de antes ya no vale: al despertar se conecta con todas.
+        .Cambio { .. } | .Corte { .. } if s.movil.dormida => (),
+        .Cambio { enlace } => {
+            s.equipos[i].enlace = enlace
+            // La lista puede sincronizar antes que la configuración nueva.
+            if !(enlace is .EnLinea) && s.equipos[i].config is .Some(c) && (c.grupos_de_hilos || c.navegador_servidor) {
+                s.equipos[i].config = .Some(Config { grupos_de_hilos: false, navegador_servidor: false, ..c.clone() })
+            }
+            if !(enlace is .EnLinea) && de == s.servidor { s.recordar_para_buscar() }
+            if enlace is .SinPermiso { s.movil.avisos.retirar(de, "") }
+            s.enlace_lateral(de, enlace)
+            if !(enlace is .EnLinea) && de == s.voz.servidor { s.frenar_vision() }
+            if enlace is .EnLinea {
+                s.equipos[i].por_que = ""
+                if s.aviso == s.equipos[i].ya_no_deja() || s.aviso == s.aviso_sin_equipo(de) { s.aviso = "" }
+            }
+            if !(enlace is .EnLinea) {
+                s.equipos[i].config_recibida = false
+                s.equipos[i].acceso_equipos = .None
+                s.revisar_reposicion(de)
+                s.cortar_salidas(de, "", enlace is .SinPermiso)
+                s.cortar_inicios(de, enlace is .SinPermiso)
+                s.equipos[i].carga = CargaEquipo {}
+                s.preparando_suelto.retain { x => x != de }
+                if s.por_abrir.starts_with("$de:") { s.por_abrir = "" }
+                if s.por_resolver.starts_with("$de:") { s.por_resolver = "" }
+            }
+            if enlace is .SinPermiso && !s.insistir(de) { s.aviso = s.equipos[i].ya_no_deja() }
+            if enlace is .EnLinea {
+                if s.equipos[i].reclamando { s.equipos[i].reclamo_dijo = "Rebuilt" }
+                s.equipos[i].reclamando = false
+                if s.clon.servidor == de {
+                    if s.clon.cancelar_al_volver { s.cancelar_clon() } else { s.reanudar_clon() }
+                }
+                s.repetir_borrados_clon(de)
+                // Al retomar, la lista no llega de nuevo.
+                s.mirar_vcs_de(de)
+                s.repetir_proyectos(de)
+                s.registrar_locales(de)
+                if s.servidor_actual() == de { s.pedir_tareas() }
+                if s.conf.automatizaciones.servidor == de { s.observar_tareas() }
+                if s.ficha is .Some(_) && s.repo_de_lejos() is .Some(x) && x.0 == de { s.pedir_vcs(.Ver) }
+                // La terminal que se miraba hay que volver a pedirla.
+                if s.consola.abierta() && s.consola.servidor == de { s.enganchar(false) }
+                if s.eligiendo_terminal() && s.servidor == de { s.listar_terminales() }
+                s.consultar_enlaces(de)
+                s.subir_recuperados(de)
+            }
+            s.skills_al_cambiar(de, enlace)
+            s.repensar()
+        },
+        .Lista { hilos, proyectos } => {
+            s.equipos[i].lista_recibida = true
+            let habia = [h.id.clone() for h in s.hilos if h.servidor == de]
+            if s.movil.activo || s.prefiere.avisos {
+                let vigentes: Set<str> = Set.new()
+                for h in hilos { if !h.archivado && h.sigue_en.is_empty() { let _ = vigentes.insert(h.id.clone()) } }
+                for id in habia {
+                    if !vigentes.contains(id) {
+                        s.movil.avisos.retirar(de, id)
+                        if s.movil.activo { s.cortar_salidas(de, id, true) }
+                    }
+                }
+            }
+            let trabajaban = [h.id.clone() for h in s.hilos if h.servidor == de && h.usa_cow()]
+            s.hilos = [h.clone() for h in s.hilos if h.servidor != de]
+            for h in move hilos {
+                h.servidor = de.clone()
+                if h.sigue_en.is_empty() { h.sigue_en = s.sucesor(de, h.id) }
+                if s.mirando(de, h.id) { s.observar_turno(h) }
+                s.hilos.push(h)
+            }
+            let presentes = [p.id.clone() for p in proyectos]
+            let recibidos: Vec<ProyectoLocal> = []
+            for p in proyectos {
+                let puesto = local_de(p, s.equipos[i])
+                if !s.alta_descartada(puesto) { recibidos.push(puesto) }
+            }
+            s.limpiar_descartados_por_lista(de, presentes)
+            s.recibir_proyectos(de, recibidos, true)
+            s.agrupar_proyectos()
+            s.soltar_los_registrados(de)
+            for h in s.hilos.clone() { if h.servidor == de && !h.usa_cow() && trabajaban.contains(h.id) { s.programar_respaldo(h) } }
+            s.olvidar_los_que_faltan(de, habia)
+            s.mirar_vcs_de(de)
+            s.equipos[i].sucio = true
+            s.equipos[i].entera = true
+            // Un hijo de otra computadora puede no estar en la lista.
+            if s.servidor == de && s.hilo.len() > 0 && s.camino.is_empty() && s.abierto() is .None { s.cerrar_hilo() }
+            s.registrar_locales(de)
+            s.repensar()
+            s.abrir_el_que_llego()
+        },
+        .HiloPuesto { hilo } => {
+            hilo.servidor = de.clone()
+            if hilo.sigue_en.is_empty() { hilo.sigue_en = s.sucesor(de, hilo.id) }
+            let termino = false
+            let puesto = false
+            let anterior: Option<Hilo> = s.hilo_de(de, hilo.id)
+            if (s.movil.activo || s.prefiere.avisos || s.prefiere.sonido) && anterior is .Some(antes) { s.cambio_para_avisos(antes, hilo) }
+            for k in 0..s.hilos.len() {
+                if s.hilos[k].id != hilo.id || s.hilos[k].servidor != de { continue }
+                termino = s.hilos[k].estado is .Trabajando && !(hilo.estado is .Trabajando)
+                s.hilos[k] = hilo.clone()
+                puesto = true
+            }
+            if !puesto { s.hilos.push(hilo.clone()) }
+            s.borrados = [x.clone() for x in s.borrados if x != hilo.clave()]
+            s.tocar_hilo(de, hilo.id)
+            if anterior is .Some(antes) && antes.usa_cow() && !hilo.usa_cow() { s.programar_respaldo(hilo) }
+            // Lo que termina a la vista ya está visto.
+            if s.mirando(de, hilo.id) {
+                s.observar_turno(hilo)
+                if s.chat_a_la_vista() { s.marcar_visto() }
+                s.repensar()
+            }
+            if s.mirando(de, hilo.id) && anterior is .Some(antes) { s.seguir_mudanza(antes, hilo) }
+            // El agente pudo haber cambiado archivos.
+            if termino && s.proyecto_actual() is .Some(p) && p.id == hilo.proyecto && p.servidor == de {
+                s.pedir_vcs(.Ver)
+                s.pedir_tareas()
+            }
+        },
+        .HiloSacado { id } => {
+            s.cortar_salidas(de, id, true)
+            s.movil.avisos.retirar(de, id)
+            s.hilos = [h.clone() for h in s.hilos if h.id != id || h.servidor != de]
+            s.borrados.push(clave_de(de, id))
+            s.tocar_hilo(de, id)
+            s.olvidar_hilo(de, id)
+            if s.borrandose.contains(clave_de(de, id)) {
+                s.tirar_borrador(de, id)
+                s.borrandose = [x.clone() for x in s.borrandose if x != clave_de(de, id)]
+            }
+            if s.mirando(de, id) { s.cerrar_hilo() }
+        },
+        .ProyectoPuesto { proyecto } => {
+            let puesto = local_de(proyecto, s.equipos[i])
+            if s.alta_descartada(puesto) { return }
+            // De otra computadora, lo que se sabía de su carpeta vale hasta que conteste.
+            if !s.es_de_aca(de) { for p in s.remotos { if p.clave() == puesto.clave() { puesto.vcs = p.vcs } } }
+            s.recibir_proyectos(de, [puesto], false)
+            s.agrupar_proyectos()
+            s.tocar_proyecto(de, proyecto.id)
+            s.iniciar_vcs(de, proyecto)
+            s.mirar_vcs_de(de)
+            s.soltar_los_registrados(de)
+            if s.nuevo && s.proyecto_destino() is .Some(p) && p.clave() == clave_de(de, proyecto.id) { s.repensar() }
+            s.abrir_el_que_llego()
+        },
+        .ProyectoSacado { id } => {
+            s.clones_descartados.retain { x => x.clave != clave_de(de, id) }
+            s.remotos = [p.clone() for p in s.remotos if p.id != id || p.servidor != de]
+            s.olvidar_los_que_faltan(de, [])
+            s.tocar_proyecto(de, id)
+            s.clon_sacado(de, id)
+        },
+        .MarcaLista { marca } => {
+            s.equipos[i].marca = marca
+            s.equipos[i].sucio = true
+        },
+        .AccesoEquipos { acceso } => { s.equipos[i].acceso_equipos = acceso; s.revisar_reposicion(de) },
+        .Cuotas { lecturas, fallo } => {
+            s.equipos[i].actualizar_cuotas(move lecturas, fallo)
+            s.revisar_reposicion(de)
+        },
+        .Configurado { config } => {
+            s.equipos[i].config_recibida = true
+            // El servidor puede haber cambiado de nombre.
+            if config.nombre.len() > 0 { s.equipos[i].servidor.nombre = config.nombre.clone() }
+            s.aprender_rutas(i, config)
+            s.equipos[i].config_con_cuotas(move config)
+            s.config_para_clon(de)
+            s.revisar_reposicion(de)
+            s.repensar()
+        },
+        .Corte { motivo } => { s.equipos[i].por_que = motivo },
+        .Entro { direccion } => {
+            if s.equipos[i].servidor.direccion == direccion { return }
+            s.equipos[i].servidor = s.equipos[i].servidor.por(direccion)
+            s.equipos[i].rutas_sucias = true
+        },
+        .Recursos { nucleos, memoria, carga } => {
+            s.equipos[i].carga = carga
+            if s.equipos[i].nucleos == nucleos && s.equipos[i].memoria == memoria { return }
+            s.equipos[i].nucleos = nucleos
+            s.equipos[i].memoria = memoria
+            s.repensar()
+        },
+        .Base { base } => {
+            if base is .Some(b) && b.fallo.len() > 0 { s.equipos[i].reclamando = false }
+            s.equipos[i].base = base
+        },
+        _ => (),
+    }
+}
+
+priv fn corte_de_red(error: str) -> bool { error == "Connection lost" || error == "Not connected" }
+
+pub fn App.esperar_reconexion(mut s: App, servidor: str) {
+    if s.equipo(servidor) is .Some(i) && s.equipos[i].enlace is .EnLinea { s.equipos[i].enlace = .Cortado }
+    if s.es_de_aca(servidor) { s.esperar_a_t3() }
+}
+
+priv fn App.repetir_proyectos(mut s: App, de: str) {
+    for e in move std.mem.take(mut s.enviados) {
+        if e.repetir && e.que is .Proyecto { servidor, id, carga, .. } && servidor == de {
+            if !s.sin_confirmar.contains(clave_de(de, id)) { continue }
+            s.encargar(de, .Crear { clave: e.clave, carga: carga.clone() })
+            e.repetir = false
+        }
+        s.enviados.push(move e)
+    }
+}
+
+pub fn App.contestado(mut s: App, clave: u64, error: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    let aviso = s.aviso.clone()
+    let guardar_inicio = false
+    if error.len() > 0 { s.aviso = error.clone() }
+    s.termino_de_volver(clave, error)
+    if !error.is_empty() { s.frenos.retain { f => f.clave != clave } }
+    for e in move std.mem.take(mut s.enviados) {
+        if e.clave != clave {
+            s.enviados.push(move e)
+            continue
+        }
+        match e.que {
+            // Si no salió, vuelve al campo o queda para recuperar junto al borrador nuevo.
+            .Mensaje { hilo, borrador, avance } => if error.len() > 0 { s.devolver_borrador(hilo, borrador.clone()) }
+            else if avance is .Some(destinos) { s.avanzar_al_enviar(hilo, destinos) },
+            .Correccion { hilo, corrida, contenido, adelantar } => s.confirmar_correccion(hilo, corrida, contenido, adelantar, error),
+            .Adelantado { .. } => (),
+            // Se abre solo si se sigue mirando el hilo del que salió.
+            .Bifurcado { servidor, desde, hilo, titulo, cita, aparte, lateral } => if aparte is .Some(original) {
+                s.aparte_creado(Lugar { servidor: servidor.clone(), hilo: hilo.clone(), titulo: titulo.clone() }, desde, original, error)
+            } else if error.len() == 0 && s.mirando(servidor, desde) {
+                if lateral {
+                    s.abrir_hijo(Lugar { servidor: servidor.clone(), hilo: hilo.clone(), titulo: titulo.clone() }, "")
+                    s.acomodar_borrador()
+                    if s.borrador.vacio() { s.borrador.cita = cita.clone() }
+                    s.enfocar = !s.movil.activo
+                } else { s.elegir_hilo(servidor, hilo, titulo) }
+            },
+            .Contestacion { pedido, en_curso } => if error.len() > 0 {
+                for x in en_curso { s.en_curso.push(x.clone()) }
+            } else { s.confirmar_respuesta(pedido) },
+            .Vuelta => if error.len() > 0 { s.rehacer = Rehacer {} },
+            .Cambio { antes } => if error.len() > 0 {
+                for i in 0..s.hilos.len() {
+                    if s.hilos[i].id != antes.id || s.hilos[i].servidor != antes.servidor { continue }
+                    s.hilos[i].modelo = antes.modelo.clone()
+                    s.hilos[i].permisos = antes.permisos.clone()
+                    s.hilos[i].plan = antes.plan
+                }
+                s.repensar()
+            },
+            .Cupo { servidor, hilo, antes, pedido } => if error.len() > 0 {
+                for i in 0..s.hilos.len() {
+                    let h = s.hilos[i]
+                    if h.id == hilo && h.servidor == servidor && h.ultima_corrida == pedido.corrida && h.reanudar == .Some(pedido.clone()) {
+                        s.hilos[i].reanudar = antes.clone()
+                    }
+                }
+            },
+            .Sacado { servidor, hilo, mensaje } => if error.len() > 0 && s.mirando(servidor, hilo) && s.lugar_en_cola(mensaje.corrida) is .None {
+                s.cola.push(mensaje.clone())
+                s.ordenar_cola()
+            },
+            .Lanzado { servidor, inicio } => {
+                s.lanzando = false
+                guardar_inicio = inicio.destino is .Some(_)
+                let de = s.clave_del_lanzamiento(inicio)
+                if inicio.destino is .Some(d) && s.hilo_de(servidor, inicio.hilo) is .Some(h) && h.proyecto != d.id {
+                    let fallido = inicio.clone()
+                    fallido.fallo = true
+                    s.por_lanzar.push(fallido)
+                    s.aviso = "The new thread belongs to a different project."
+                    continue
+                }
+                if error.len() > 0 && s.hilo_de(servidor, inicio.hilo) is .None {
+                    if corte_de_red(error) {
+                        s.esperar_reconexion(servidor)
+                        let otros = std.mem.take(mut s.por_lanzar)
+                        s.por_lanzar.push(inicio.clone())
+                        for x in move otros { s.por_lanzar.push(move x) }
+                        s.aviso = aviso.clone()
+                    } else if guardar_inicio || s.hay_borrador(de) {
+                        let fallido = inicio.clone()
+                        fallido.fallo = true
+                        s.por_lanzar.push(fallido)
+                    } else { s.devolver_borrador(de, inicio.borrador.clone()) }
+                } else {
+                    if inicio.destino is .Some(d) { s.confirmar_relevo(d, inicio.hilo) }
+                    s.recordar_modelo()
+                    if !inicio.fondo && s.nuevo && !s.hoja_abierta() && s.borrador_de == de && s.borrador.vacio() {
+                        s.historial.soltar_nuevo()
+                        s.elegir_hilo(servidor, inicio.hilo, primera_linea(inicio.borrador.texto))
+                    }
+                }
+            },
+            .Proyecto { servidor, id, titulo, .. } => {
+                let suya = clave_de(servidor, id)
+                if corte_de_red(error) && s.sin_confirmar.contains(suya) {
+                    s.esperar_reconexion(servidor)
+                    s.aviso = aviso.clone()
+                    s.enviados.push(Enviado { clave, que: e.que.clone(), repetir: true })
+                    continue
+                }
+                // Si ya estaba en la lista, que se haya cortado la respuesta no cambia nada.
+                if error.len() == 0 { s.confirmar_proyecto(suya) } else if !s.sin_confirmar.contains(suya) { s.aviso = aviso.clone() } else {
+                    s.movil.inicios = [x.clone() for x in s.movil.inicios if x.proyecto != id]
+                    s.rechazar_proyecto(servidor, id, "Could not create $titulo: $error")
+                }
+            },
+            .Reclamo { servidor } => if error.len() > 0 && s.equipo(servidor) is .Some(i) {
+                s.equipos[i].reclamando = false
+                // Se cuenta al lado de su botón.
+                s.equipos[i].reclamo_dijo = error.clone()
+                s.aviso = aviso.clone()
+            },
+        }
+    }
+    if guardar_inicio && !s.db_ruta.is_empty() { s.guardar(false) }
+}
+
+/// La respuesta a algo que se preguntó.
+pub fn App.contestaron(mut s: App, de: str, que: Consulta, valor: str, error: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    match que {
+        .Buscar { texto } => if s.lugar_de_trabajo() is .Some((servidor, _)) && de == servidor { s.llegaron_archivos(texto, valor) },
+        .ExpandirSkill { pedido } => s.llego_expansion(de, pedido, Contestacion { valor: valor.clone(), error: error.clone() }),
+        .Opinion { pedido, original } => s.llego_opinion(pedido, original, Contestacion { valor: valor.clone(), error: error.clone() }),
+        .Fragmentos { vuelta } => s.busqueda.remota.recibir(de, vuelta, valor, error),
+        .Terminales { hilo, script } => s.llegaron_terminales(de, hilo, script, Contestacion { valor: valor.clone(), error: error.clone() }),
+        .Carpeta { raiz, ruta } => s.llego_carpeta(de, raiz, ruta, Contestacion { valor: valor.clone(), error: error.clone() }),
+        .Archivo { raiz, ruta } => s.llego_archivo(de, raiz, ruta, Contestacion { valor: valor.clone(), error: error.clone() }),
+        .Subida { clave } => s.lugar_para_subir(de, clave, valor, error),
+        .AdjuntoDePrompt { clave } => s.adjunto_de_prompt_comprobado(de, clave, valor, error),
+        .ComprobarSalida { clave, .. } => s.comprobada_salida(de, clave, valor, error),
+        .Html { clave } => s.direccion_html(de, clave, valor, error),
+        .Sitio { clave } => s.respuesta_sitio(de, clave, valor, error),
+        .CopiarArchivo { clave } => s.direccion_de_copia(de, clave, valor, error),
+        .Imagen { id } => s.lugar_de_imagen(de, id, (valor.clone(), error.clone())),
+        .Consumo { desde } => s.llego_consumo(de, desde, Contestacion { valor: valor.clone(), error: error.clone() }),
+        .Secreto { item } => s.contesto_secreto(item, error),
+        .SecretoAdjunto { clave } => s.contestar_secreto_adjunto(de, clave, valor, error),
+        .Topes => s.llegaron_topes(de),
+        .FuenteGuardada { vuelta } => s.llego_fuente_cuota(de, vuelta, error),
+        .Reposicion { vuelta } => s.llego_reposicion(de, vuelta, valor, error),
+        .AccesoDeUso => s.llego_acceso(de, error),
+        .Archivados => s.llegaron_archivados(de, valor, error),
+        .Renombrado { vuelta } => s.llego_renombre(de, vuelta, error),
+        .SalidaMcp { vuelta, carga } => s.llego_salida_mcp(de, vuelta, carga, error),
+        .McpGuardado { vuelta } => s.llego_mcp(de, vuelta, error),
+        .ProveedorGuardado { vuelta } => s.llego_proveedor(de, vuelta, error),
+        .PrepararProveedor { vuelta, instalacion, actualizar } => s.llego_preparacion(de, vuelta, if actualizar { .Actualizar } else if instalacion { .Instalar } else { .Acceder }, Contestacion { valor: valor.clone(), error: error.clone() }),
+        .Guardado => {
+            if error.len() > 0 { s.aviso = error.clone() }
+            s.encargar(de, .Conocer)
+        },
+        .Enlazadas => if s.equipo(de) is .Some(i) {
+            s.equipos[i].leyendo_enlaces = false
+            if error.is_empty() { s.llegaron_enlazadas(de, valor) } else { s.equipos[i].enlazadas = [] }
+        },
+        .Entrada { id } => s.llego_permiso(id, Contestacion { valor: valor.clone(), error: error.clone() }),
+        .Iniciado { proyecto } => s.termino_inicio(de, proyecto, error),
+        .Controles { proyectos } => {
+            s.llego_vcs_de(de, proyectos, valor)
+            // Recién ahora se sabe qué hay en la carpeta que se mira.
+            if s.ficha is .None && s.repo_de_lejos() is .Some(x) && x.0 == de { s.pedir_vcs(.Ver) }
+        },
+        .Tareas => s.llegaron_tareas(de, Contestacion { valor: valor.clone(), error: error.clone() }),
+        .GestorTareas { vuelta } => s.llego_lista_tareas(de, vuelta, valor, error),
+        .ListaAcceso { vuelta } => s.llego_lista_acceso(de, vuelta, valor, error),
+        .CambioAcceso { vuelta } => s.llego_cambio_acceso(de, vuelta, valor, error),
+        .CambioTarea { vuelta } => s.llego_cambio_tarea(de, vuelta, valor, error),
+        .PorNombre { raiz, texto } => s.llegaron_por_nombre(de, raiz, texto, Contestacion { valor: valor.clone(), error: error.clone() }),
+        .Escrito { raiz, ruta } => s.llego_escrito(de, raiz, ruta, Contestacion { valor: valor.clone(), error: error.clone() }),
+        .TareaTocada { id } => s.llego_tarea_tocada(de, id, error),
+        .Repo { ruta, turno, paso } => s.llego_repo(de, ruta, turno, paso, Contestacion { valor: valor.clone(), error: error.clone() }),
+        .CasaDeSkills { id } => s.llego_casa_de_skills(de, id, Contestacion { valor: valor.clone(), error: error.clone() }),
+        .ManifiestoDeSkills { id } => s.llego_manifiesto_de_skills(de, id, Contestacion { valor: valor.clone(), error: error.clone() }),
+        .TerminalDeSkills { id } => s.llego_terminal_de_skills(de, id, Contestacion { valor: valor.clone(), error: error.clone() }),
+        .EstadoClon { vuelta } => if s.modal is .Clonar && s.clon.vuelta == vuelta && error.is_empty() && s.proyecto_actual() is .Some(p) && p.servidor == de {
+            if (try ficha_de_estado(valor)) is .Ok(f) { s.clon.cambios = !f.limpio || f.sin_publicar }
+        },
+        .BorrarClon { id } => s.contesto_borrado_clon(de, id, error),
+        .Clonar { vuelta } => s.respuesta_clon(de, vuelta, valor, error),
+        .Clones { vuelta } => s.progreso_clon(de, vuelta, valor, error),
+        .ArchivosClon { vuelta, paso } => s.archivos_de_clon(de, vuelta, paso, Contestacion { valor: valor.clone(), error: error.clone() }),
+        .Ramas { proyecto, busca } => s.llegaron_ramas(proyecto, busca, Contestacion { valor: valor.clone(), error: error.clone() }),
+        .Vueltas { hilo } => s.llegaron_vueltas(de, hilo, Contestacion { valor: valor.clone(), error: error.clone() }),
+        .Destinos { hilo } => s.llegaron_destinos(de, hilo, Contestacion { valor: valor.clone(), error: error.clone() }),
+        .Mudado { nombre } => s.no_se_mudo(nombre, error),
+        .OpcionesEquipo { vuelta } => s.opciones_equipo(de, vuelta, Contestacion { valor: valor.clone(), error: error.clone() }),
+        .DecisionEquipo { vuelta } => s.contesto_equipo(de, vuelta, error),
+        .SinProyecto => s.llego_sin_proyecto(de, Contestacion { valor: valor.clone(), error: error.clone() }),
+    }
+}
+
+/// Muestra lo anterior: lo que ya está acá y, si falta, lo que tenga el servidor.
+pub fn App.ver_anteriores(mut s: App) {
+    let habia = s.primero_a_la_vista()
+    s.todos = true
+    s.crecio_arriba = habia > 0
+    if habia > 0 || s.antes.len() == 0 || s.trayendo { return }
+    let i = s.equipo(s.servidor) ?? return
+    if !(s.equipos[i].enlace is .EnLinea) { return }
+    s.trayendo = true
+    let pedido = s.clave_nueva()
+    s.pagina_pedida = pedido
+    s.ordenes.push(.Historia { servidor: s.equipos[i].servidor.clone(), hilo: s.hilo.clone(), antes: s.antes.clone(), pedido })
+}
+
+priv fn App.poner_historia(mut s: App, items: Vec<Item>, subagentes: Vec<Subagente>, antes: str, error: str) {
+    s.trayendo = false
+    if error.len() > 0 {
+        s.cancelar_salto()
+        s.aviso = error.clone()
+        return
+    }
+    s.antes = antes.clone()
+    s.vista_sucia = true
+    s.crecio_arriba = true
+    for x in subagentes {
+        let esta = false
+        for y in s.subagentes { if y.id == x.id { esta = true } }
+        if !esta { s.subagentes.push(x.clone()) }
+    }
+    // Lo que ya está acá es más nuevo que la página.
+    let todo: Vec<Item> = []
+    let vistos: Set<str> = Set.new()
+    for it in s.items { let _ = vistos.insert(it.id.clone()) }
+    for x in items {
+        if vistos.insert(x.id.clone()) { todo.push(x.clone()) }
+    }
+    for it in mut todo { if it.tipo is .Pregunta { s.actualizar_pregunta(mut it) } }
+    let nuevos = todo.len()
+    if nuevos == 0 { return }
+    // Lo que ya se había leído no se lee de nuevo.
+    let leidos: Map<str, Vec<Bloque>> = Map.new()
+    let bloques = std.mem.take(mut s.bloques)
+    for i in 0..s.items.len() { if !s.sin_leer.contains(s.items[i].id) { leidos.insert(s.items[i].id.clone(), std.mem.take(mut bloques[i])) } }
+    for x in todo { let _ = s.sin_leer.insert(x.id.clone()) }
+    for x in move std.mem.take(mut s.items) { todo.push(move x) }
+    todo.sort_by { x, y => x.orden.cmp(y.orden) }
+    s.bloques = [leidos.remove(it.id) ?? [] for it in todo]
+    s.items = todo
+    s.asegurar_bloques()
+}
+
+/// Desde qué entrada se dibuja la conversación. Los pasos seguidos cuentan como uno, que es como se ven: si no, un turno
+/// largo taparía los mensajes de antes.
+pub fn App.primero_a_la_vista(s: App) -> u64 {
+    if s.todos || s.items.len() <= A_LA_VISTA { return 0 }
+    let (i, van) = (s.items.len(), 0u64)
+    while i > 0 {
+        let sigue = i < s.items.len() && s.items[i].de_trabajo() && s.items[i - 1].de_trabajo()
+        if !sigue {
+            if van == A_LA_VISTA { return i }
+            van += 1
+        }
+        i -= 1
+    }
+    0
+}
+
+pub fn App.recordar_modelo(mut s: App) needs { std.sys.Fs, std.sys.Clock } {
+    let .Some(e) = s.ultima.clone() else { return }
+    try {
+        let db = s.tomar_base()?
+        errdefer Almacen.cerrar(move db)
+        db.guardar_ajuste("modelo", std.json.encode<Eleccion>(e))?
+        s.dejar_base(move db)
+    } catch { e => s.aviso = texto_de_error_db(e) }
+}
+
+priv fn bloques_del(it: Item) -> Vec<Bloque> {
+    match it.tipo {
+        .Asistente | .Plan | .Pienso => bloques_de(it.texto),
+        .AvisoSubagente => bloques_de(it.resultado),
+        .Usuario => {
+            let z = Nombrado { propio: true, menciones: it.menciones.clone(), registros: it.registros.clone(), adjuntos: it.adjuntos.clone() }
+            if it.entre_citas.is_empty() {
+                let bs = bloques_con_contexto(it.texto, mut z)
+                for b in mut bs { b.segmento = it.citas.len() }
+                return bs
+            }
+            let bs: Vec<Bloque> = []
+            for j in 0..it.entre_citas.len() {
+                let parte = bloques_con_contexto(it.entre_citas[j], mut z)
+                if parte.is_empty() { parte.push(Bloque { clase: .Parrafo, texto: "" }) }
+                for b in move parte { b.segmento = j; bs.push(move b) }
+            }
+            bs
+        },
+        _ => [],
+    }
+}
+
+pub fn App.poner_foto(mut s: App, items: Vec<Item>, subagentes: Vec<Subagente>) {
+    s.items = items.clone()
+    s.items.sort_by { x, y => x.orden.cmp(y.orden) }
+    s.bloques = [[] for _ in s.items]
+    s.sin_leer = Set.new()
+    for it in s.items { let _ = s.sin_leer.insert(it.id.clone()) }
+    s.subagentes = subagentes.clone()
+    s.cargado = true
+    s.asegurar_bloques()
+}
+
+/// Lee el Markdown de lo que tiene su renglón en la conversación y todavía no se leyó. Lo demás (lo de antes, lo plegado en su
+/// turno o en un grupo, lo que contó un subagente si no se abrió) queda para cuando se vea: leer un hilo entero al abrirlo
+/// frenaba el clic. `actualizar` la llama después de cada cambio.
+pub fn App.asegurar_bloques(mut s: App) {
+    if s.sin_leer.is_empty() { return }
+    let faltan: Vec<u64> = []
+    for r in s.renglones() {
+        let cual = if r is .Entrada { cual } | .Adentro { cual } { cual } else { continue }
+        if !s.sin_leer.contains(s.items[cual].id) { continue }
+        if s.items[cual].tipo is .AvisoSubagente && !s.pasos_abiertos.contains(s.items[cual].id) { continue }
+        faltan.push(cual)
+    }
+    for i in faltan { s.bloques[i] = bloques_del(s.items[i]) }
+    for i in faltan { let _ = s.sin_leer.remove(s.items[i].id) }
+}
+
+pub fn App.poner_item(mut s: App, item: Item) {
+    let lugar = s.items.len()
+    for i in 0..s.items.len() {
+        if s.items[i].id == item.id {
+            let nuevo = item.clone()
+            // La salida que ya se pidió no se pierde porque el servidor la vuelva a omitir.
+            if nuevo.salida is .Omitida && s.items[i].salida is .Entera && !nuevo.activo {
+                nuevo.salida = .Entera
+                nuevo.resultado = s.items[i].resultado.clone()
+            }
+            s.bloques[i] = bloques_del(nuevo)
+            let _ = s.sin_leer.remove(nuevo.id)
+            s.items[i] = nuevo
+            return
+        }
+    }
+    while lugar > 0 && s.items[lugar - 1].orden > item.orden { lugar -= 1 }
+    // Es de antes de lo que se trajo: va a venir con su página, entera y en su lugar.
+    if lugar == 0 && s.antes.len() > 0 && !s.items.is_empty() { return }
+    s.items.push(item.clone())
+    s.bloques.push(bloques_del(item))
+    // Lo llevo a su lugar.
+    let i = s.items.len() - 1
+    while i > lugar {
+        s.items.swap(i, i - 1)
+        s.bloques.swap(i, i - 1)
+        i -= 1
+    }
+}

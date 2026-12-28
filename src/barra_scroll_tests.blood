@@ -1,0 +1,135 @@
+namespace t4
+
+test "scroll: rueda discreta, acumulación, inversión y trackpad en ambos sistemas" {
+    for linux in [true, false] {
+        let r = RuedaSuave {}
+        let dy = if linux { 24.0f32 } else { 40.0f32 }
+        let paso = if linux { 76.8f32 } else { 100.0f32 }
+        assert r.impulsar(120.0, 1000.0, ImpulsoRueda { dy, precise: false, linux }, 1) == 120.0
+        assert r.activo && std.f32.abs(r.objetivo - 120.0 - paso) < 0.01
+        let y = paso_suave(mut r, 120.0, 1000.0, 16_000_001)
+        assert y > 120.0 && y < 120.0 + paso
+        let _ = r.impulsar(y, 1000.0, ImpulsoRueda { dy, precise: false, linux }, 16_000_001)
+        assert std.f32.abs(r.objetivo - 120.0 - 2.0 * paso) < 0.01
+        let _ = r.impulsar(y, 1000.0, ImpulsoRueda { dy: -dy, precise: false, linux }, 16_000_001)
+        assert std.f32.abs(r.objetivo - y + paso) < 0.01
+        assert r.impulsar(y, 1000.0, ImpulsoRueda { dy: -29.5, precise: true, linux }, 20_000_001) == y - 29.5
+        assert !r.activo && paso_suave(mut r, y, 1000.0, 60_000_001) == y
+        let _ = r.impulsar(0.0, 1000.0, ImpulsoRueda { dy: 9000.0, precise: false, linux }, 70_000_001)
+        assert r.objetivo == 320.0
+    }
+    let r = RuedaSuave {}
+    assert r.impulsar(10.0, 100.0, ImpulsoRueda { dy: 15.9, precise: false, linux: true }, 0) == 25.9 && !r.activo
+    assert r.impulsar(10.0, 100.0, ImpulsoRueda { dy: 16.0, precise: false, linux: true }, 0) == 10.0 && r.activo
+}
+
+test "scroll: el paso exponencial depende del tiempo y termina exactamente en el objetivo" {
+    let r = RuedaSuave { objetivo: 100.0, activo: true }
+    let otro = r
+    let y = 0.0f32
+    for i in 1..11u64 { y = paso_suave(mut r, y, 300.0, i * 8_000_000) }
+    assert std.f32.abs(y - paso_suave(mut otro, 0.0, 300.0, 80_000_000)) < 0.001
+    assert y > 76.0 && y < 77.0
+    assert paso_suave(mut r, y, 300.0, 400_000_000) == 100.0 && !r.activo
+    assert paso_suave(mut otro, y, 80.0, 400_000_000) == 80.0 && !otro.activo
+}
+
+test "scroll: pulgar proporcional, mínimo y extremos del viewport" {
+    let rect = ui.Rect.new(80.0, 50.0, 900.0, 400.0)
+    assert geometria_pulgar(rect, -1.0, 400.0) == ui.Rect.new(972.0, 50.0, 6.0, 200.0)
+    assert geometria_pulgar(rect, 200.0, 400.0) == ui.Rect.new(972.0, 150.0, 6.0, 200.0)
+    assert geometria_pulgar(rect, 90_000.0, 8000.0) == ui.Rect.new(972.0, 418.0, 6.0, 32.0)
+    assert geometria_pulgar(ui.Rect.new(0.0, 0.0, 80.0, 22.0), 0.0, 600.0).h == 22.0
+}
+
+test "scroll: visibilidad, espera de un segundo, desvanecimiento y puntero" {
+    let b = BarraScroll {}
+    b.mostrar(0)
+    assert b.opacidad == 0.0
+    b.most = 800.0
+    b.mostrar(0)
+    b.desvanecer(SEGUNDO)
+    assert b.opacidad == 1.0
+    b.desvanecer(SEGUNDO + 125_000_000)
+    assert b.opacidad == 0.5
+    let _ = b.tocar(.Mover { y: 0.0, dentro: true }, 2 * SEGUNDO)
+    b.desvanecer(4 * SEGUNDO)
+    assert b.encima && b.opacidad == 1.0
+    let _ = b.tocar(.Salir, 5 * SEGUNDO)
+    b.desvanecer(6 * SEGUNDO)
+    assert !b.encima && b.opacidad == 1.0
+    b.desvanecer(6 * SEGUNDO + 250_000_000)
+    assert b.opacidad == 0.0
+}
+
+test "scroll: la pista centra, el pulgar conserva el agarre y se puede soltar afuera" {
+    let b = BarraScroll { rect: ui.Rect.new(50.0, 75.0, 800.0, 400.0), most: 1200.0 }
+    assert b.tocar(.Pulsar { y: 200.0 }, 1) == .Some(600.0)
+    assert b.tocar(.Soltar { y: 200.0, dentro: true }, 2) == .Some(600.0)
+    b.y = 600.0
+    assert b.tocar(.Pulsar { y: 155.0 }, 3) is .None
+    assert b.tocar(.Mover { y: 230.0, dentro: false }, 4) == .Some(900.0)
+    b.desvanecer(3 * SEGUNDO)
+    assert b.opacidad == 1.0 && b.arrastra is .Some(_)
+    assert b.tocar(.Mover { y: -25.0, dentro: false }, 4 * SEGUNDO) == .Some(0.0)
+    assert b.tocar(.Soltar { y: 460.0, dentro: false }, 5 * SEGUNDO) == .Some(1200.0)
+    assert b.arrastra is .None && !b.encima
+}
+
+/// Una marca por evento, sin depender de que la ventana esté abierta.
+priv fn marca_scroll(_toque: ToqueScroll) -> Msg { .IrAlFinal }
+
+@derive(Copy) priv struct PruebaScroll { barra: BarraScroll, n: u64 = 0 }
+
+priv fn contar_scroll(mut p: PruebaScroll, move _m: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    p.n += 1
+    c
+}
+
+priv fn dibujar_scroll_de_prueba(p: PruebaScroll, mut v: ui.View<Msg>) {
+    let b = p.barra
+    v.stack("raiz", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        rueda_chat_procesar(b, marca_scroll, mut v) { mut v =>
+            v.col("chat", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                v.spacer("cabeza", .Fill, .Fixed { pt: 50.0 })
+                v.scroll("lista", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                    v.rect("pasa", ui.Box { w: .Fill, h: .Fixed { pt: 50.0 } })
+                    v.on_input { move _ev => .Pass }
+                    v.rect("toma", ui.Box { w: .Fill, h: .Fixed { pt: 50.0 } })
+                    v.on_input { move _ev => .Take }
+                    v.spacer("resto", .Fill, .Fixed { pt: 600.0 })
+                }
+            }
+        }
+        dibujar_barra_scroll(b, true, false, marca_scroll, mut v)
+    }
+}
+
+test "scroll: el chat recibe la rueda sobre el fondo y los hijos que pasan, y el carril captura el puntero" {
+    let e = ui.Scene.open<Msg>(128, 300.0, 450.0)
+    let casco = ui.FakeShell {}
+    let b = BarraScroll { rect: ui.Rect.new(0.0, 50.0, 300.0, 400.0), most: 300.0 }
+    let p = PruebaScroll { barra: b }
+    let _ = e.step_outline_with(p, mut casco, ui.OutlineText {}, dibujar_scroll_de_prueba)
+    let lista = ui.key("raiz").child("chat").child("lista")
+    let pista = ui.key("raiz").child("barra-scroll").child("carril")
+    assert e.rect_of(lista) == .Some(b.rect)
+    assert e.rect_of(pista) == .Some(ui.Rect.new(286.0, 50.0, 14.0, 400.0))
+    for y in [25.0f32, 75.0, 125.0, 175.0] {
+        e.input_with(mut p, .Wheel { x: 20.0, y, dy: 40.0 }, dibujar_scroll_de_prueba, contar_scroll)
+        assert e.scroll_of(lista) == 0.0
+        assert p.n == (if y < 50.0 { 0u64 } else if y < 150.0 { 1u64 } else { 2u64 })
+    }
+    for y in [75.0f32, 175.0] {
+        e.input_with(mut p, .Move { x: 20.0, y }, dibujar_scroll_de_prueba, contar_scroll)
+        let shift = ui.engine.HostEvent { kind: ui.engine.EV_SCROLL, mods: 2, a: 0, b: -480, t_ns: e.now_ns + 100_000 }
+        assert ui.engine.dispatch_host_event_with(shift, mut e, mut p, dibujar_scroll_de_prueba, contar_scroll)
+        assert p.n == 2 && e.scroll_of(lista) == 0.0
+    }
+    e.input_with(mut p, .Down { x: 292.0, y: 120.0 }, dibujar_scroll_de_prueba, contar_scroll)
+    assert p.n == 3
+    e.input_with(mut p, .Move { x: 35.0, y: 230.0 }, dibujar_scroll_de_prueba, contar_scroll)
+    assert p.n == 4
+    e.input_with(mut p, .Up { x: 35.0, y: 230.0 }, dibujar_scroll_de_prueba, contar_scroll)
+    assert p.n >= 5
+}

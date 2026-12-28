@@ -1,0 +1,180 @@
+/// «Edit from here» de punta a punta, y las respuestas con archivos.
+namespace t4
+
+priv const CHARLA: str = "$CHAT/mensajes-s1:h"
+
+/// Dos turnos terminados, y uno que se deshizo antes: su lugar no cuenta.
+priv const PUNTOS: str = r#"{"runs":[{"id":"r1","ordinal":1,"status":"completed"},{"id":"rx","ordinal":2,"status":"rolled_back"},{"id":"r2","ordinal":3,"status":"completed"}],
+    "checkpointScopes":[{"id":"s"},{"id":"otro","repositoryPath":"/y"}],
+    "checkpoints":[{"id":"c0","scopeId":"s","appRunOrdinal":null,"ordinalWithinScope":0,"status":"ready"},{"id":"viejo","scopeId":"s","appRunOrdinal":1,"ordinalWithinScope":1,"status":"stale"},
+        {"id":"c1","scopeId":"s","appRunOrdinal":1,"ordinalWithinScope":1,"status":"ready"},{"id":"cy","scopeId":"otro","appRunOrdinal":1,"ordinalWithinScope":1,"status":"ready"}]}"#
+
+priv fn banco_con_turnos() -> Banco needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } fails { std.json.Bad } {
+    let b = banco_con_hilo()?
+    let foto = Adjunto { id: "id-9", nombre: "nota.txt", mime: "text/plain", bytes: 4, imagen: false }
+    b.avisar(.Foto { hilo: "h", subagentes: [], items: [
+        Item { id: "u1", orden: 1, tipo: .Usuario, texto: "Primero", mensaje: "m1", corrida: "r1", abre_turno: true }
+        Item { id: "a1", orden: 2, tipo: .Asistente, texto: "Listo", mensaje: "m2", corrida: "r1" }
+        Item { id: "u2", orden: 3, tipo: .Usuario, texto: "Mirá @src/a.blood", mensaje: "m3", corrida: "r2", abre_turno: true, menciones: ["src/a.blood"], adjuntos: [foto], registros: ["{\"a\":1}"] }
+        Item { id: "g2", orden: 4, tipo: .Usuario, texto: "Y también esto", mensaje: "m4", corrida: "r2" }
+        Item { id: "a2", orden: 5, tipo: .Asistente, texto: "Hecho", mensaje: "m5", corrida: "r2" }
+    ] })
+    b.mesa.app.ordenes.clear()
+    b
+}
+
+test "a qué punto se vuelve: el de antes de la corrida, del hilo y que siga valiendo" {
+    assert punto_antes_de(PUNTOS, "r2")? == .Some(PuntoDeVuelta { id: "c1", ambito: "s", archivos: true })
+    assert punto_antes_de(PUNTOS, "r1")? == .Some(PuntoDeVuelta { id: "c0", ambito: "s", archivos: true })
+    assert punto_antes_de(PUNTOS, "rx")? is .None && punto_antes_de(PUNTOS, "no está")? is .None
+    // Sin copia de los archivos se vuelve solo en la conversación.
+    let sin = PUNTOS.replace(r#""id":"c1","scopeId":"s","appRunOrdinal":1,"ordinalWithinScope":1,"status":"ready""#, r#""id":"c1","scopeId":"s","appRunOrdinal":1,"ordinalWithinScope":1,"status":"missing""#)
+    assert punto_antes_de(sin, "r2")? == .Some(PuntoDeVuelta { id: "c1", ambito: "s", archivos: false })
+}
+
+test "Edit from here: pregunta, vuelve atrás y deja el mensaje para escribirlo de nuevo" {
+    provide { std.sys.Host } {
+        let b = banco_con_turnos()?
+        // Lo que se dijo en medio de un turno no lo abre.
+        assert b.se_ve("$CHARLA/item-u2/acciones/rehacer") && !b.se_ve("$CHARLA/item-g2/acciones/rehacer")
+        b.tocar("$CHARLA/item-u2/acciones/rehacer")
+        let p = b.preguntado()
+        assert p.len() == 1 && p[0].0 == "orchestration.getThreadProjection" && p[0].1.contains(r#""fields":["runs","checkpoints","checkpointScopes"]"#)
+        assert b.mesa.app.modal is .Ninguno
+        b.mesa.app.ordenes.clear()
+        b.avisar(.Dato { de: .Vueltas { hilo: "h" }, valor: PUNTOS, error: "" })
+        assert b.mesa.app.modal is .Rehacer
+        b.tocar("rehacer/centro/panel/cuerpo/acciones/volver")
+        let m = b.mandado()
+        assert m.len() == 1 && b.mesa.app.modal is .Ninguno
+        let c = std.json.Cursor.new(m[0]["s1 mandar ".len()..m[0].len()])
+        assert c.field("type")?.as_str()? == "checkpoint.rollback" && c.field("checkpointId")?.as_str()? == "c1" && c.field("scopeId")?.as_str()? == "s" && !c.field("restoreFiles")?.as_bool()?
+        // Hasta que el servidor no deshace la corrida, no cambia nada.
+        assert b.mesa.app.items.len() == 5 && b.mesa.app.borrador.vacio()
+        b.avisar(.CorridaPuesta { hilo: "h", corrida: Corrida { id: "r2", estado: "rolled_back", en_cola: EnCola { corrida: "r2", mensaje: "m3" } } })
+        let q = b.mesa.app.borrador.clone()
+        assert b.mesa.app.items.len() == 2 && b.mesa.app.bloques.len() == 2 && q.texto == "Mirá @src/a.blood" && q.menciones == ["src/a.blood"]
+        assert q.adjuntos.len() == 1 && q.adjuntos[0].adjunto.id == "id-9" && q.adjuntos[0].carga is .Lista && q.registros == ["{\"a\":1}"]
+        // Una sola vez.
+        b.mesa.app.borrador = Borrador {}
+        b.avisar(.CorridaPuesta { hilo: "h", corrida: Corrida { id: "r2", estado: "rolled_back", en_cola: EnCola { corrida: "r2", mensaje: "m3" } } })
+        assert b.mesa.app.borrador.vacio()
+    }
+}
+
+test "Edit from here: lo que no se puede, se dice" {
+    provide { std.sys.Host } {
+        let b = banco_con_turnos()?
+        let aca = reh(.DesdeAca { item: "u2" })
+        b.mesa.app.borrador.texto = "algo"
+        actualizar(mut b.mesa.app, aca.clone())
+        assert b.mesa.app.aviso == "Send or clear what you are writing first" && b.preguntado().is_empty()
+        b.mesa.app.borrador = Borrador {}
+        actualizar(mut b.mesa.app, aca.clone())
+        b.avisar(.Dato { de: .Vueltas { hilo: "h" }, valor: r#"{"runs":[],"checkpoints":[],"checkpointScopes":[]}"#, error: "" })
+        assert b.mesa.app.modal is .Ninguno && b.mesa.app.aviso.starts_with("The thread has changed")
+        // Falla después de aceptarlo: queda todo como estaba.
+        actualizar(mut b.mesa.app, aca.clone())
+        b.avisar(.Dato { de: .Vueltas { hilo: "h" }, valor: PUNTOS, error: "" })
+        b.mesa.app.ordenes.clear()
+        actualizar(mut b.mesa.app, reh(.Confirmar { archivos: true }))
+        let m = b.mandado()
+        let c = std.json.Cursor.new(m[0]["s1 mandar ".len()..m[0].len()])
+        assert c.field("restoreFiles")?.as_bool()?
+        let pedido = c.field("commandId")?.as_str()?
+        b.avisar(.VueltaAtras { hilo: "h", pedido: "otra", error: "ajeno", quedaron: [] })
+        assert b.mesa.app.aviso != "ajeno"
+        b.avisar(.VueltaAtras { hilo: "h", pedido, error: "The provider could not rewind", quedaron: [] })
+        assert b.mesa.app.aviso == "The provider could not rewind" && b.mesa.app.items.len() == 5 && b.mesa.app.borrador.vacio()
+        // Mientras trabaja se ve atenuado; un agente que no sabe, nunca.
+        b.avisar(.HiloPuesto { hilo: hilo_con(b, "r3") })
+        assert b.se_ve("$CHARLA/item-u2/acciones/rehacer") && !b.mesa.app.puede_rehacer(b.mesa.app.items[2])
+        b.avisar(.HiloPuesto { hilo: hilo_con(b, "") })
+        assert b.se_ve("$CHARLA/item-u2/acciones/rehacer")
+        b.mesa.app.rehace = false
+        b.dibujar()
+        assert !b.se_ve("$CHARLA/item-u2/acciones/rehacer")
+    }
+}
+
+test "una respuesta puede llevar archivos, y si no llega se recupera" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-resp-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let nota = tmp.join("nota.txt")?
+        std.sys.write_text(nota, "hola")?
+        let b = banco_con_hilo()?
+        b.avisar(.Foto { hilo: "h", subagentes: [], items: [Item { id: "i", tipo: .Pregunta, activo: true, pedido: "q", preguntas: [Pregunta { id: "uno", titulo: "", texto: "¿Cuál?", opciones: [], varias: false, libre: true }] }] })
+        // Un servidor que no los acepta no los ofrece.
+        assert b.se_ve("$COMP/respuesta-uno/campo") && !b.se_ve("$COMP/controles/adjuntar")
+        let .Some(suya) = b.mesa.app.equipos[0].config.clone() else { assert false; return }
+        suya.adjunta_respuestas = true
+        b.avisar(.Configurado { config: suya })
+        b.mesa.app.ordenes.clear()
+        b.tocar("$COMP/controles/adjuntar")
+        assert b.mesa.app.ordenes[0] is .ElegirArchivos
+        actualizar(mut b.mesa.app, comp(.Elegidos { rutas: [nota.clone()] }))
+        b.dibujar()
+        // Va a la respuesta y no al mensaje.
+        assert b.mesa.app.borrador.adjuntos.is_empty() && b.mesa.app.en_curso.len() == 1 && b.mesa.app.adjunta_a == ""
+        let clave = b.mesa.app.en_curso[0].adjuntos[0].clave
+        b.mesa.app.ordenes.clear()
+        b.tocar("$COMP/controles/seguir")
+        assert b.mandado().is_empty() && b.mesa.app.aviso.starts_with("Wait for attachments")
+        b.avisar(.Dato { de: .Subida { clave }, valor: r#"{"attachmentId":"id-1","relativeUrl":"/subir/1"}"#, error: "" })
+        b.avisar_de("", .Subido { clave, error: "" })
+        b.mesa.app.ordenes.clear()
+        b.tocar("$COMP/controles/seguir")
+        let orden = b.clave_de_la_orden()
+        let m = b.mandado()
+        let c = std.json.Cursor.new(m[0]["s1 mandar ".len()..m[0].len()])
+        assert c.field("answers")?.field("uno")?.as_str()? == "" && c.field("attachmentsByQuestionId")?.field("uno")?.index(0)?.field("id")?.as_str()? == "id-1"
+        assert b.mesa.app.en_curso.is_empty()
+        b.avisar(.Contestado { clave: orden, error: "Nope" })
+        assert b.mesa.app.en_curso.len() == 1 && b.mesa.app.en_curso[0].adjuntos.len() == 1
+        b.tocar("$COMP/adjuntos/a-$clave/quitar")
+        assert b.mesa.app.en_curso[0].adjuntos.is_empty()
+    }
+}
+
+test "lo que cuenta el servidor de una vuelta atrás" {
+    let foto = r#"{"projection":{"runs":[{"id":"r1","ordinal":1,"status":"completed"},{"id":"r2","ordinal":2,"status":"rolled_back"}],"turnItems":[
+        {"id":"u1","type":"user_message","ordinal":1,"runId":"r1","messageId":"m1","inputIntent":"turn_start","createdBy":"user","text":"Mirá [a.ts](src/a.ts)","attachments":[],"context":{"version":1,"records":[{"a":1}]}},
+        {"id":"g1","type":"user_message","ordinal":2,"runId":"r1","messageId":"m2","inputIntent":"steer","createdBy":"agent","text":"seguí","attachments":[]},
+        {"id":"u2","type":"user_message","ordinal":3,"runId":"r2","messageId":"m3","inputIntent":"turn_start","text":"otra","attachments":[]}]}}"#
+    let .Foto { items, .. } = leer_foto("h", std.json.Cursor.new(foto))? else { assert false; return }
+    // Lo deshecho no vuelve al traer el hilo de nuevo.
+    assert [i.id.clone() for i in items] == ["u1", "g1"]
+    assert items[0].abre_turno && !items[0].ajeno && items[0].menciones == ["src/a.ts"] && items[0].registros == ["{\"a\":1}"] && !items[1].abre_turno && items[1].ajeno
+    let fallo = cambio_de_hilo("h", std.json.Cursor.new(r#"{"type":"thread.metadata-updated","payload":{"id":"h","rollbackFailure":{"requestId":"c","message":"no"}}}"#))?
+    assert fallo is .Some(.VueltaAtras { pedido, error, .. }) && pedido == "c" && error == "no"
+    let quedo = cambio_de_hilo("h", std.json.Cursor.new(r#"{"type":"thread.metadata-updated","payload":{"id":"h","rollbackFailure":null,"rollbackUnrestored":{"requestId":"c","repositories":["web"]}}}"#))?
+    assert quedo is .Some(.VueltaAtras { quedaron, .. }) && quedaron == ["web"]
+    assert cambio_de_hilo("h", std.json.Cursor.new(r#"{"type":"thread.metadata-updated","payload":{"id":"h","title":"x"}}"#))? is .None
+}
+
+test "chat T3: lápiz visible durante el turno y habilitado en espera sin corrida activa" {
+    provide { std.sys.Host } {
+        let b = banco_con_turnos()?
+        b.avisar(.HiloPuesto { hilo: hilo_con(b, "r3") })
+        let fila = "$CHARLA/item-u2"
+        b.senalar("$fila/burbuja")
+        assert b.se_nota("$fila/acciones/rehacer") > 0.0 && b.se_nota("$fila/acciones/rehacer") < 0.8
+        assert b.puntero_sobre("$fila/acciones/rehacer") == .Default
+        b.avisar(.HiloPuesto { hilo: Hilo { estado: .Espera, estado_corrida: "waiting", ultima_corrida: "r2", ..hilo_con(b, "") } })
+        assert b.puntero_sobre("$fila/acciones/rehacer") == .Pointer
+        assert b.rect("$fila/acciones/rehacer").x < b.rect("$fila/acciones/copiar").x
+        b.tocar("$fila/acciones/rehacer")
+        assert b.mesa.app.rehacer.item is .Some(it) && it.id == "u2"
+    }
+}
+
+test "chat T3: recuperar el lápiz del primer mensaje de una corrida guardada sin intención" {
+    let s = App.nueva("/h", "")
+    s.rehace = true
+    s.poner_foto([
+        Item { id: "u", tipo: .Usuario, corrida: "r", texto: "Pedido", orden: 1 }
+        Item { id: "s", tipo: .Usuario, corrida: "r", texto: "Seguí", orden: 2 }
+    ], [])
+    assert s.muestra_rehacer(s.items[0]) && !s.muestra_rehacer(s.items[1])
+}

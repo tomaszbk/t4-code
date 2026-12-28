@@ -1,0 +1,281 @@
+/// El desplazamiento de la conversación, igual en la ventana de la Mac y en el celular.
+namespace t4
+
+/// Un renglón de la conversación y a qué distancia estaba del borde de arriba de la lista.
+priv struct Leyendo { clave: str, y: f32 }
+
+/// Por dónde se iba leyendo un hilo del que se salió.
+priv struct Lectura { hilo: str, renglones: Vec<Leyendo> }
+
+/// Mantiene la conversación pegada al final mientras no se suba a leer.
+pub struct Fondo {
+    hilo: str = "", y: f32 = 0.0, largo: f32 = 0.0, pegado: bool = true
+    pub rueda: RuedaSuave = RuedaSuave {}
+    pub barra: BarraScroll = BarraScroll {}
+    /// Lo que se está leyendo, si no es el final, y lo mismo de los demás hilos.
+    leyendo: Vec<Leyendo> = []
+    lecturas: Vec<Lectura> = []
+    /// Lo que hay que volver a poner donde estaba.
+    por_volver: Vec<Leyendo> = []
+}
+
+/// A cuánto del final aparece el botón para volver.
+priv const LEJOS: f32 = 160.0
+
+/// De cuántos hilos se recuerda por dónde se iba.
+priv const LECTURAS: u64 = 50
+
+priv fn lista_de(hilo: str) -> ui.Id { ui.key("raiz").child("cuerpo").child("centro").child("chat").child("mensajes-$hilo") }
+
+/// Verdadero cuando conviene medir el hilo fuera de pantalla antes de acompañarlo, para no mostrar el principio antes de bajar.
+pub fn Fondo.necesita_medir(f: Fondo, escena: ui.Scene<Msg>, s: App, cambio: bool) -> bool {
+    if s.hilo.is_empty() || !s.cargado { return false }
+    let hilo = clave_de(s.servidor, s.hilo)
+    if f.hilo != hilo || s.al_final || !f.por_volver.is_empty() { return true }
+    if !f.pegado { return false }
+    cambio || escena.scroll_range_for(lista_de(hilo).bits) is .None
+}
+
+/// Una vuelta: sigue el final, vuelve a donde se había quedado un hilo y, si se agregó algo arriba, deja donde estaba lo que
+/// se está leyendo. Verdadero si hay que volver a dibujar.
+pub fn Fondo.acompanar(mut f: Fondo, mut escena: ui.Scene<Msg>, mut s: App) -> bool {
+    let hilo = clave_de(s.servidor, s.hilo)
+    if f.hilo != hilo { f.cambiar_a(hilo) }
+    if s.al_final {
+        f.rueda.activo = false
+        s.al_final = false
+        s.buscador.faltan = 0
+        f.por_volver = []
+        f.pegado = true
+    }
+    // Lo que se busca manda sobre el lugar donde se había quedado.
+    if s.buscador.faltan > 0 && !s.buscador.hallados.is_empty() { f.por_volver = []; f.rueda.activo = false }
+    let movio = if f.ir_al_hallado(mut escena, mut s, lista_de(hilo)) { true } else if f.por_volver.is_empty() { f.mover(mut escena, mut s, hilo) } else { f.retomar(mut escena, mut s, hilo) }
+    if s.mirar_fotos(escena, lista_de(hilo)) { movio = true }
+    let lejos = f.anotar(escena, s, hilo)
+    if lejos == s.lejos_del_final { return movio }
+    s.lejos_del_final = lejos
+    true
+}
+
+/// Se pasó a otro hilo: el que se deja recuerda por dónde se iba.
+priv fn Fondo.cambiar_a(mut f: Fondo, hilo: str) {
+    f.cancelar_scroll()
+    let quedan: Vec<Lectura> = []
+    for x in move std.mem.take(mut f.lecturas) {
+        if x.hilo == hilo { f.por_volver = x.renglones.clone() } else if x.hilo != f.hilo { quedan.push(move x) }
+    }
+    if !f.leyendo.is_empty() {
+        if quedan.len() >= LECTURAS { let _ = quedan.remove(0) ?? return }
+        quedan.push(Lectura { hilo: f.hilo.clone(), renglones: std.mem.take(mut f.leyendo) })
+    }
+    f.lecturas = quedan
+    f.hilo = hilo.clone()
+    f.y = 0.0
+    f.largo = 0.0
+    f.pegado = true
+}
+
+/// Deja a la vista lo mismo que se estaba leyendo, aunque desde entonces haya cambiado lo de arriba.
+priv fn Fondo.retomar(mut f: Fondo, mut escena: ui.Scene<Msg>, mut s: App, hilo: str) -> bool {
+    let id = lista_de(hilo)
+    if !s.cargado { return false }
+    let .Some(rango) = escena.scroll_range_for(id.bits) else { return false }
+    let .Some(lista) = escena.rect_of(id) else { return false }
+    for x in f.por_volver.clone() {
+        let .Some(r) = escena.rect_of(id.child(x.clave)) else { continue }
+        let ahora = escena.now_ns
+        f.por_volver = []
+        f.pegado = false
+        let movio = escena.eph.scroll_by(id, r.y - lista.y - x.y, rango.most, ahora)
+        f.y = escena.scroll_of(id)
+        f.largo = rango.most
+        return movio
+    }
+    // Quedó más arriba de lo que se dibuja al abrir un hilo.
+    if s.primero_a_la_vista() > 0 {
+        s.todos = true
+        s.asegurar_bloques()
+        return true
+    }
+    f.por_volver = []
+    f.mover(mut escena, mut s, hilo)
+}
+
+/// Qué renglones están a la vista si no se está al final, y si el final quedó lejos: ahí va la lista.
+priv fn Fondo.anotar(mut f: Fondo, escena: ui.Scene<Msg>, s: App, hilo: str) -> Option<ui.Rect> {
+    let id = lista_de(hilo)
+    // Mientras no volvió a su lugar, lo que se ve no es lo que se estaba leyendo.
+    if !f.por_volver.is_empty() { return s.lejos_del_final }
+    f.leyendo = []
+    if f.pegado || s.hilo.len() == 0 { return .None }
+    let lista = escena.rect_of(id)?
+    let rango = escena.scroll_range_for(id.bits)?
+    for r in s.renglones() {
+        let clave = s.nodo_de(r)
+        let .Some(x) = escena.rect_of(id.child(clave)) else { continue }
+        if x.y + x.h <= lista.y { continue }
+        if x.y >= lista.y + lista.h { break }
+        f.leyendo.push(Leyendo { clave, y: x.y - lista.y })
+    }
+    if rango.most - escena.scroll_of(id) <= LEJOS { return .None }
+    // La lista puede llegar más a la derecha que los mensajes: el botón va en el medio de donde se escribe.
+    let caja = escena.rect_of(ui.key("raiz").child("cuerpo").child("centro").child("chat").child("pie").child("compositor")) ?? lista
+    .Some(ui.Rect { x: caja.x, w: caja.w, ..lista })
+}
+
+/// Sigue el final o, si se agregó algo arriba, acomoda lo que se está leyendo.
+priv fn Fondo.mover(mut f: Fondo, mut escena: ui.Scene<Msg>, mut s: App, hilo: str) -> bool {
+    let id = lista_de(hilo)
+    if s.crecio_arriba && escena.scroll_range_for(id.bits) is .Some(rango) && rango.most > f.largo + 0.5 {
+        s.crecio_arriba = false
+        let ahora = escena.now_ns
+        if escena.eph.scroll_by(id, rango.most - f.largo, rango.most, ahora) {
+            f.y = escena.scroll_of(id)
+            f.largo = rango.most
+            f.pegado = false
+            return true
+        }
+    }
+    f.seguir(mut escena, hilo)
+}
+
+/// Verdadero si movió la conversación y hay que volver a dibujar.
+pub fn Fondo.seguir(mut f: Fondo, mut escena: ui.Scene<Msg>, hilo: str) -> bool {
+    let id = lista_de(hilo)
+    let rango = escena.scroll_range_for(id.bits) ?? return false
+    let y = escena.scroll_of(id)
+    if f.hilo != hilo {
+        f.cancelar_scroll()
+        f.hilo = hilo.clone()
+        f.pegado = true
+    } else if (f.rueda.activo || f.barra.arrastra is .Some(_)) && y == f.y {
+        // La rueda y el pulgar deciden cuándo llegaron al final, sin el margen de 24 pt.
+        f.largo = rango.most
+        return false
+    } else if y <= f.y - 0.5 && rango.most >= f.largo - 0.5 {
+        // Subió sin que la conversación se achicara: fue la persona, aunque sean unos puntos. Va antes que lo de volver a
+        // pegarse: un trackpad sube de a poco, y si no cada cuadro la devolvería al final.
+        f.pegado = false
+    } else if y >= rango.most || (rango.most - y < 24.0 && (y > f.y + 0.5 || f.pegado)) {
+        f.pegado = true
+    }
+    let falta = rango.most - y
+    let ahora = escena.now_ns
+    let movio = f.pegado && falta >= 0.5 && escena.eph.scroll_by(id, falta, rango.most, ahora)
+    // Pegado, lo que se subió de a menos de medio punto se junta con lo del cuadro que viene.
+    if !f.pegado || movio || falta <= 0.0 { f.y = escena.scroll_of(id) }
+    f.largo = rango.most
+    movio
+}
+
+priv fn Fondo.cancelar_scroll(mut f: Fondo) {
+    f.rueda = RuedaSuave {}
+    f.barra = BarraScroll {}
+}
+
+/// Durante el segundo de espera basta el reloj normal de la ventana.
+pub fn Fondo.animando(f: Fondo) -> bool {
+    f.rueda.activo || (f.barra.opacidad > 0.0 && f.barra.opacidad < 1.0)
+}
+
+priv fn Fondo.scroll_a(mut f: Fondo, mut escena: ui.Scene<Msg>, id: ui.Id, a: f32, ahora_ns: u64) -> bool {
+    let desde = escena.scroll_of(id)
+    let ahora = escena.now_ns
+    if !escena.eph.scroll_by(id, a - desde, f.barra.most, ahora) { return false }
+    escena.scroll_moved = true
+    f.y = escena.scroll_of(id)
+    f.largo = f.barra.most
+    f.pegado = f.y >= f.largo
+    f.barra.y = f.y
+    f.barra.mostrar(ahora_ns)
+    true
+}
+
+/// Lee la geometría que realmente se presentó. Una tecla, la búsqueda u otro desplazamiento
+/// externo interrumpen la inercia anterior y también muestran el pulgar.
+priv fn Fondo.medir_scroll(mut f: Fondo, escena: ui.Scene<Msg>, id: ui.Id, ahora_ns: u64) -> bool {
+    let .Some(rect) = escena.rect_of(id) else { f.cancelar_scroll(); return false }
+    let .Some(rango) = escena.scroll_range_for(id.bits) else { f.cancelar_scroll(); return false }
+    if rect.h <= 0.0 || rango.most <= 0.5 {
+        f.cancelar_scroll()
+        // Aunque no haya pulgar, Shift sigue reservado para el desplazamiento horizontal.
+        f.barra.rect = rect
+        return false
+    }
+    let y = escena.scroll_of(id)
+    let cambio = f.barra.most > 0.5 && y != f.barra.y
+    f.barra.rect = rect
+    f.barra.most = rango.most
+    f.barra.y = y
+    if cambio {
+        f.rueda.activo = false
+        f.barra.mostrar(ahora_ns)
+    }
+    true
+}
+
+pub fn Fondo.impulsar_rueda(mut f: Fondo, mut escena: ui.Scene<Msg>, hilo: str, dy: f32, precise: bool, ahora_ns: u64) -> bool {
+    if f.hilo != hilo { f.cambiar_a(hilo) }
+    let id = lista_de(hilo)
+    if f.barra.arrastra is .Some(_) || !f.medir_scroll(escena, id, ahora_ns) { return false }
+    let oculta = f.barra.opacidad < 1.0
+    f.barra.mostrar(ahora_ns)
+    let a = f.rueda.impulsar(f.barra.y, f.barra.most, ImpulsoRueda { dy, precise, linux: std.os.linux() }, ahora_ns)
+    if f.rueda.activo && f.rueda.objetivo < f.barra.y { f.pegado = false }
+    (a != f.barra.y && f.scroll_a(mut escena, id, a, ahora_ns)) || oculta
+}
+
+pub fn Fondo.avanzar_animacion(mut f: Fondo, mut escena: ui.Scene<Msg>, hilo: str, ahora_ns: u64) -> bool {
+    let antes = f.barra
+    if f.hilo != hilo { f.cambiar_a(hilo) }
+    let id = lista_de(hilo)
+    if f.medir_scroll(escena, id, ahora_ns) {
+        let a = paso_suave(mut f.rueda, f.barra.y, f.barra.most, ahora_ns)
+        if a != f.barra.y { let _ = f.scroll_a(mut escena, id, a, ahora_ns) }
+        f.barra.desvanecer(ahora_ns)
+    }
+    antes != f.barra
+}
+
+/// Se llama después de acompañar el hilo. Los toques pertenecen al último carril publicado.
+pub fn Fondo.cuadro_scroll(mut f: Fondo, mut escena: ui.Scene<Msg>, hilo: str, ahora_ns: u64, mut chat: ScrollChat) -> bool {
+    let id = lista_de(hilo)
+    let pendientes = std.mem.take(mut chat.pendientes)
+    if f.hilo == hilo && f.barra.most > 0.5 && !pendientes.is_empty() && f.medir_scroll(escena, id, ahora_ns) {
+        for toque in pendientes {
+            if toque is .Rueda { dy, precise } {
+                let _ = f.impulsar_rueda(mut escena, hilo, dy, precise, ahora_ns)
+            } else {
+                if toque is .Pulsar { .. } { f.rueda.activo = false }
+                if f.barra.tocar(toque, ahora_ns) is .Some(a) { let _ = f.scroll_a(mut escena, id, a, ahora_ns) }
+            }
+        }
+    }
+    let cambio = f.avanzar_animacion(mut escena, hilo, ahora_ns)
+    let publicar = chat.barra != f.barra
+    chat.barra = f.barra
+    cambio || publicar
+}
+
+/// El botón que vuelve al final, encima del compositor. `lista` es de dónde a dónde va lo que se escribe, a la altura de los mensajes.
+priv fn boton_al_final(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    let .Some(lista) = s.lejos_del_final else { return }
+    if s.hilo.len() == 0 { return }
+    let lado: f32 = if e.movil { 36.0 } else { 28.0 }
+    let pad = ui.Insets { left: lista.x, top: std.num.max(lista.y + lista.h - lado - 10.0, 0.0) }
+    v.col("volver-al-final", ui.Box { w: .Fill, h: .Fill, pad }) { mut v =>
+        v.row("fila", ui.Box { w: .Fixed { pt: lista.w }, h: .Fixed { pt: lado }, justify: .Center }) { mut v =>
+            // En la computadora va con su nombre, como en T3; en el celular, solo la flecha.
+            if e.movil {
+                boton_icono_de(e, "boton", (.Abajo, .Apagado, 16.0), lado, "Scroll to end", e.redondo_flotante, .IrAlFinal, mut v)
+                return
+            }
+            v.row("boton", ui.Box { w: .Hug, h: .Fixed { pt: lado }, gap: 5.0, align: .Center, style: v.style(ui.Style { pad: ui.Insets { left: 9.0, right: 12.0 }, ..v.lookup_style(e.redondo_flotante) }) }) { mut v =>
+                v.on_click(.IrAlFinal)
+                icono(e, "icono", .Abajo, .Apagado, 14.0, mut v)
+                v.text("texto", "Scroll to end", e.chico)
+            }
+        }
+    }
+}

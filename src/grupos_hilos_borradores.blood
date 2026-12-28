@@ -1,0 +1,98 @@
+/// La identidad no incluye el nombre ni el icono. Un cambio remoto de esos
+/// datos no separa el texto de sus adjuntos, sus prompts ni sus reintentos.
+namespace t4
+
+pub const GRUPO_NO_DISPONIBLE: str = "Thread groups are unavailable on this computer. Your draft is saved."
+pub const FILA_GRUPOS_HILOS: str = "destinos de grupo"
+
+/// El proyecto confirmado ya tiene la clave equipo:proyecto, incluso para No project.
+@derive(std.Json) pub struct DestinoEnGrupo { pub proyecto: str, pub grupo: GrupoHilos }
+
+priv fn clave_agrupada(proyecto: str, grupo: GrupoHilos) -> str { "grupo ${grupo.id} $proyecto" }
+
+pub fn DestinoEnGrupo.clave(d: DestinoEnGrupo) -> str { clave_agrupada(d.proyecto, d.grupo) }
+
+pub fn App.clave_para_inicio(s: App, proyecto: str, grupo: Option<GrupoHilos>) -> str {
+    if grupo is .Some(g) { return clave_agrupada(proyecto, g) }
+    s.clave_de_inicio(proyecto)
+}
+
+pub fn App.clave_del_lanzamiento(s: App, x: InicioEnCola) -> str {
+    if x.destino is .Some(d) {
+        if !d.continua.is_empty() { return "relevo ${d.continua}" }
+        if !d.origen.is_empty() { return s.clave_para_inicio(d.origen, x.modo.grupo) }
+    }
+    s.clave_para_inicio(x.proyecto, x.modo.grupo)
+}
+
+pub fn App.clave_para_escribir(s: App) -> str {
+    if s.nuevo { s.clave_para_inicio(s.proyecto, s.grupo_nuevo) } else { clave_de(s.servidor, s.hilo) }
+}
+
+pub fn borrador_agrupado_de(clave: str, servidor: str) -> bool {
+    // El id del grupo solo contiene letras ASCII, números, guion o guion bajo.
+    clave.starts_with("grupo ") && cortar_en(clave[6..clave.len()].clone(), " ").1.starts_with("$servidor:")
+}
+
+priv fn App.recordar_grupo(mut s: App, grupo: GrupoHilos) {
+    let d = DestinoEnGrupo { proyecto: s.proyecto.clone(), grupo: grupo.clone() }
+    s.borradores_en_grupo.retain { x => x.proyecto != d.proyecto || x.grupo.id != d.grupo.id }
+    s.borradores_en_grupo.push(d)
+    s.grupo_nuevo = .Some(grupo.clone())
+}
+
+pub fn App.proyecto_para_grupo(s: App, clave: str) -> Option<ProyectoLocal> {
+    for p in s.remotos { if p.clave() == clave { return .Some(p.clone()) } }
+    .None
+}
+
+pub fn App.abrir_en_grupo(mut s: App, p: ProyectoLocal, grupo: GrupoHilos) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    let vigente = s.grupo_vigente(grupo)
+    s.modal = .Ninguno
+    s.aplicar(.NuevoEn { servidor: p.servidor.clone(), id: p.id.clone() })
+    if s.nuevo && s.proyecto == p.clave() { s.recordar_grupo(vigente) }
+}
+
+/// Solo un cambio explícito desde el compositor traslada lo que se está escribiendo.
+/// Si ya hay otro borrador no se toca ninguno de los dos.
+pub fn App.mover_borrador_de_grupo(mut s: App, grupo: Option<GrupoHilos>) -> bool {
+    if s.copiando_para("") { s.error_modal = "Wait for attachments to finish copying."; return false }
+    let clave = s.clave_para_inicio(s.proyecto, grupo)
+    if s.hay_borrador(clave) && s.borrador.guardable() {
+        s.error_modal = "There’s already a draft there. Send or clear it first."
+        return false
+    }
+    s.dejar_previos()
+    if grupo is .Some(g) { s.recordar_grupo(g) } else { s.grupo_nuevo = .None }
+    if s.borrador.guardable() { s.borrador_de = clave }
+    s.pedir_foco(.None, false)
+    true
+}
+
+pub fn App.conserva_destino(s: App, clave: str) -> bool {
+    if s.hay_borrador(clave) { return true }
+    if s.borrador_de == clave && s.mostrando_previo() && s.previos.original.guardable() { return true }
+    for x in s.recuperables { if x.clave == clave { return true } }
+    for x in s.prompts { if x.clave == clave { return true } }
+    for x in s.por_lanzar { if s.clave_del_lanzamiento(x) == clave { return true } }
+    for e in s.enviados { if e.que is .Lanzado { inicio, .. } && s.clave_del_lanzamiento(inicio) == clave { return true } }
+    false
+}
+
+/// Incluso después de quitar el último miembro, se puede retomar ese borrador.
+/// No hace falta conservar ningún otro grupo una vez enviado el mensaje.
+pub fn App.destinos_de_grupo(s: App) -> Vec<DestinoEnGrupo> {
+    [d.clone() for d in s.borradores_en_grupo if s.conserva_destino(d.clave())]
+}
+
+pub fn App.guardar_destinos_grupo(s: App, mut out: Vec<FilaBorrador>) {
+    let destinos = s.destinos_de_grupo()
+    if !destinos.is_empty() {
+        for d in mut destinos { d.grupo = s.grupo_vigente(d.grupo) }
+        out.push(FilaBorrador { clave: FILA_GRUPOS_HILOS, datos: std.json.encode<Vec<DestinoEnGrupo>>(destinos) })
+    }
+}
+
+pub fn App.leer_destinos_grupo(mut s: App, datos: str) {
+    s.borradores_en_grupo = try { std.json.decode<Vec<DestinoEnGrupo>>(datos)? } catch { std.json.Bad { .. } => [] }
+}

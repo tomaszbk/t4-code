@@ -1,0 +1,142 @@
+/// Lo que un agente pide permiso para hacer, con todo lo que T3 manda para decidirlo: qué es, por qué lo pide, qué
+/// implica cada respuesta y, en un `push`, los hooks que correrían.
+namespace t4
+
+/// Un hook que correría con el `push`.
+@derive(std.Json) pub struct Gancho { pub nombre: str, pub codigo: str }
+
+@derive(std.Json) pub struct DetallePermiso {
+    /// `requestKind`: `command`, `file-change`…
+    pub clase: str = ""
+    pub motivo: str = ""
+    pub app: str = ""
+    /// Por qué pregunta aunque el hilo tenga acceso total: `ask_rule` o `provider_check`.
+    pub excepcion: str = ""
+    pub rama: str = ""
+    pub ganchos: Vec<Gancho> = []
+}
+
+pub fn leer_aprobacion(c: std.json.Cursor) -> DetallePermiso fails { std.json.Bad } {
+    let d = DetallePermiso { clase: txt(c, "requestKind"), motivo: txt(c, "reason").trim(), app: txt(c, "appName"), excepcion: txt(c, "fullAccessOverride") }
+    if hay(c, "pushHooks") is .Some(p) {
+        d.rama = txt(p, "branch")
+        if hay(p, "files") is .Some(archivos) {
+            let it = archivos
+            while it.next_elem()? is .Some(a) { d.ganchos.push(Gancho { nombre: "", codigo: a.as_str()? }) }
+        }
+        cada(p, "commands") { k => d.ganchos.push(Gancho { nombre: txt(k, "name"), codigo: txt(k, "command") }) }?
+    }
+    d
+}
+
+pub fn DetallePermiso.es_de_hooks(d: DetallePermiso) -> bool { d.rama.len() > 0 || !d.ganchos.is_empty() }
+
+pub fn DetallePermiso.titulo(d: DetallePermiso) -> str {
+    if d.es_de_hooks() { return "Push hooks approval" }
+    match d.clase {
+        "command" => "Command approval",
+        "file-change" => "File change approval",
+        "file-read" => "File read approval",
+        "permission" => "App permission approval",
+        "mcp-elicitation" => "App access approval",
+        _ => "Approval needed",
+    }
+}
+
+/// Los textos de T3 (`fullAccessOverrideExplanation`).
+pub fn DetallePermiso.explicacion(d: DetallePermiso) -> str {
+    match d.excepcion {
+        "" => "",
+        "ask_rule" => "Full access skips approvals, but an ask rule in the agent's own settings matches this action, so it still asks. Remove or narrow that rule to stop these prompts."
+        _ => "Full access skips approvals, but the agent still stops for a few safety checks of its own that no setting can skip, such as a delete whose path it can't verify. Approve it if it's what you expect."
+    }
+}
+
+/// Un carácter que en la pantalla no se ve, o que cambia el orden de los demás.
+priv fn no_se_ve(c: u32) -> bool {
+    (c < 32 && c != 9 && c != 10) || (c >= 0x7f && c <= 0x9f) || c == 0xad || c == 0x34f || c == 0x61c || c == 0x115f || c == 0x1160 || c == 0x180e
+        || (c >= 0x200b && c <= 0x200f) || (c >= 0x2028 && c <= 0x202e) || (c >= 0x2060 && c <= 0x206f) || c == 0x3164 || c == 0xfeff || c == 0xffa0
+        || (c >= 0xe0000 && c <= 0xe0fff)
+}
+
+/// Como se lo escribe en Unicode: cuatro cifras o más.
+priv fn en_hexa(c: u32) -> str {
+    let cifras = "0123456789ABCDEF"
+    let out = ""
+    let resto = c.to_u64()
+    while resto > 0 || out.len() < 4 {
+        let k = resto % 16
+        out = "${cifras[k..k + 1]}$out"
+        resto = resto / 16
+    }
+    out
+}
+
+/// Lo que se va a hacer tal como es: lo que no se dibuja se nombra. Dice también si hubo algo así.
+pub fn a_la_luz(texto: str) -> (str, bool) {
+    let out = ""
+    let hubo = false
+    let tras_emoji = false
+    for c in texto.replace("\r\n", "\n").chars() {
+        // Los que unen dos partes de un emoji no esconden nada.
+        if no_se_ve(c) && !(c == 0x200d && tras_emoji) {
+            hubo = true
+            out.push("‹U+${en_hexa(c)}›")
+        } else { std.text.push_scalar(mut out, c) }
+        tras_emoji = c >= 0x2190
+    }
+    (out, hubo)
+}
+
+priv fn permiso(s: App, e: Estilos, it: Item, mut v: ui.View<Msg>) {
+    let d = it.permiso.clone() ?? DetallePermiso {}
+    let ancho = e.columna - 30.0
+    v.col("item-${it.id}", ui.Box { w: .Fill, gap: 10.0, style: e.tarjeta }) { mut v =>
+        v.row("clase", ui.Box { w: .Fill, gap: 7.0, align: .Center }) { mut v =>
+            icono(e, "icono", .Permiso, .Aviso, 14.0, mut v)
+            v.text("texto", d.titulo(), if it.activo { e.aviso } else { e.apagado })
+            if d.app.len() > 0 { v.text_box("app", recortar(d.app, e.pt(12.0, 12.5), ancho - 230.0 * e.k), .Fill, .Hug, e.tenue) }
+        }
+        let (pedido, escondia) = a_la_luz(it.texto)
+        if d.es_de_hooks() {
+            v.text("pregunta", "Run this repository's push hooks?", e.renglon)
+            if d.rama.len() > 0 { renglon_de_permiso(e, "rama", ("Branch", a_la_luz(d.rama).0), ancho, mut v) }
+            for k in 0..d.ganchos.len() {
+                let g = d.ganchos[k]
+                renglon_de_permiso(e, "gancho-$k", (if g.nombre.len() > 0 { "Configured hook ${g.nombre}" } else { "Hook file" }, a_la_luz(g.codigo).0), ancho, mut v)
+            }
+        } else if d.clase == "command" || d.clase.len() == 0 { prosa_de_codigo(e, "texto", pedido, ancho, mut v) } else { prosa(e, "texto", pedido, ancho, false, e.texto, mut v) }
+        if escondia { con_alerta(e, "escondia", "Has characters that don't show on screen. They are named here.", ancho, mut v) }
+        if d.motivo.len() > 0 { prosa(e, "motivo", a_la_luz(d.motivo).0, ancho, false, e.apagado, mut v) }
+        if !it.activo { return }
+        let explica = d.explicacion()
+        if explica.len() > 0 {
+            v.button_styled("por-que", "Why am I being asked this?", e.enlace, .AlternarPaso { id: it.id.clone() })
+            if s.pasos_abiertos.contains(it.id) { prosa(e, "explica", explica, ancho, false, e.apagado, mut v) }
+        }
+        // Antes de los botones: se lee primero.
+        for k in 0..it.opciones.len() { if it.opciones[k].aviso.len() > 0 { con_alerta(e, "aviso-$k", "${it.opciones[k].texto}: ${it.opciones[k].aviso}", ancho, mut v) } }
+        let piezas: Vec<Pieza> = []
+        for k in 0..it.opciones.len() {
+            let o = it.opciones[k]
+            piezas.push(Pieza { clave: "op-$k", texto: o.texto.clone(), estilo: if o.valor == "accept" { e.principal } else { e.boton }, msg: .Decidir { pedido: it.pedido.clone(), decision: o.valor.clone() } })
+        }
+        // Los nombres los pone el agente y pueden ser largos: bajan de renglón.
+        tira(e, "opciones", piezas, if e.movil { 62.0 } else { e.ancho - ancho }, mut v)
+    }
+}
+
+priv fn con_alerta(e: Estilos, clave: str, texto: str, ancho: f32, mut v: ui.View<Msg>) {
+    v.row(clave, ui.Box { w: .Fill, gap: 7.0 }) { mut v =>
+        // A la altura del primer renglón.
+        v.row("al", ui.Box { w: .Hug, pad: ui.Insets { top: 4.0 * e.k } }) { mut v => icono(e, "icono", .Alerta, .Aviso, 14.0, mut v) }
+        prosa(e, "texto", texto, ancho - 21.0, false, e.aviso, mut v)
+    }
+}
+
+priv fn renglon_de_permiso(e: Estilos, clave: str, que: (str, str), ancho: f32, mut v: ui.View<Msg>) {
+    v.col(clave, ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+        v.text("rotulo", que.0, e.tenue)
+        prosa_de_codigo(e, "valor", que.1, ancho, mut v)
+    }
+}

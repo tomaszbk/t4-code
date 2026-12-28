@@ -1,0 +1,306 @@
+/// Las secciones de `Settings` que cambian algo en cada computadora: agentes, servidores MCP, nombres y archivados.
+namespace t4
+
+priv const HOJA_MCP: str = "mcp/centro/panel/cuerpo"
+priv const LISTA_MCP: str = "ajustes/centro/panel/lado/contenido-MCP/servidores"
+priv const ARCHIVO: str = "ajustes/centro/panel/lado/contenido-Archive"
+
+priv fn config_completa() -> Config fails { std.json.Bad } {
+    leer_config(std.json.Cursor.new(r#"{
+        "environment": {"label": "Mac", "serverVersion": "0.9.1", "capabilities": {"environmentName": true}},
+        "providers": [
+            {"instanceId":"claudeAgent","driver":"claudeAgent","displayName":"Claude","enabled":true,"installed":true,"status":"ready","auth":{"status":"authenticated","label":"Max"},"models":[]},
+            {"instanceId":"codex","driver":"codex","displayName":"Codex","enabled":true,"installed":false,"status":"error","models":[]},
+            {"instanceId":"cursor","driver":"cursor","displayName":"Cursor","enabled":true,"status":"ready","models":[]}
+        ],
+        "settings": {
+            "providerInstances": {"codex": {"driver":"codex","displayName":"Mío","config":{"enabled":true,"commandArgs":["-x"]}}},
+            "mcpServers": {
+                "web": {"enabled":true,"transport":{"type":"http","url":"https://a.example/mcp","headers":[{"name":"Authorization","value":"","sensitive":true}],"oauth":{"clientId":"c"}}},
+                "gh": {"enabled":true,"nota":7,"transport":{"type":"stdio","command":"npx","args":["-y","un server"],"env":[{"name":"TOKEN","value":"","sensitive":true},{"name":"MODO","value":"a","sensitive":false}]}}
+            }
+        }
+    }"#))?
+}
+
+priv fn banco_configurado() -> Banco needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } fails { std.json.Bad } {
+    let b = Banco.nuevo("/h", "")
+    b.vincular("s1", "Mac")
+    b.avisar(.AccesoEquipos { acceso: .Some(AccesoEquipos { ajustes: true, proveedores: true }) })
+    b.avisar(.Configurado { config: config_completa()? })
+    b.mesa.app.ordenes.clear()
+    b
+}
+
+test "Providers: cómo está cada agente, y prenderlo o apagarlo" {
+    provide { std.sys.Host } {
+        let b = banco_configurado()?
+        b.ajustes("Providers")
+        let p = "ajustes/centro/panel/lado/contenido-Providers/proveedores/grupo"
+        // También se puede configurar un agente sin modelos disponibles.
+        assert b.se_ve("$p/p-claudeAgent") && b.se_ve("$p/p-codex/que/motivo") && !b.se_ve("$p/p-claudeAgent/que/motivo") && b.se_ve("$p/p-cursor")
+        let .Some(c) = b.mesa.app.equipos[0].config.clone() else { return }
+        assert c.proveedores[0].como_esta() == ("Authenticated · Max", false) && c.proveedores[1].como_esta() == ("Not found", true)
+        // Apagarlo conserva lo demás de esa instancia, y saca el `enabled` viejo de adentro.
+        b.tocar("$p/p-codex/cambiar")
+        assert b.preguntado() == [("server.updateSettings", "{\"patch\":{},\"providerInstanceMutation\":{\"operation\":\"upsert\",\"instanceId\":\"codex\",\"instance\":{\"driver\":\"codex\",\"displayName\":\"Mío\",\"enabled\":false,\"config\":{\"commandArgs\":[\"-x\"]}}}}")]
+        // Uno que no está en los ajustes se manda con su tipo.
+        b.mesa.app.ordenes.clear()
+        b.tocar("$p/p-claudeAgent/cambiar")
+        assert b.preguntado()[0].1.contains("\"instance\":{\"driver\":\"claudeAgent\",\"enabled\":false}")
+        b.avisar(.Dato { de: .Guardado, valor: "{}", error: "" })
+        assert b.preguntado().contains(("conocer", ""))
+    }
+}
+
+test "los textos de un agente son los de T3" {
+    let p = Proveedor { instancia: "a", tipo: "antigravity", nombre: "A", prendido: true, disponible: true, estado: "warning", sesion: "unknown", correo: "", modelos: [], grupos_usables: [] }
+    assert p.como_esta().0 == "Installed · Sign-in not checked"
+    p.estado = "ready"
+    assert p.como_esta().0 == "Available"
+    p.sesion = "unauthenticated"
+    assert p.como_esta() == ("Not authenticated", true)
+    p.prendido = false
+    assert p.como_esta() == ("Disabled", false)
+}
+
+test "un comando se escribe en un renglón y vuelve igual" {
+    let casos: [Vec<str>; 3] = [["npx", "-y", "@x/y"], ["C:\\bin\\a.exe", "un argumento", "con \"comillas\""], ["sh", "-c", "echo 'hola'", ""]]
+    for c in casos {
+        let resto = [c[i].clone() for i in 1..c.len()]
+        assert partir_comando(renglon_de_comando(c[0], resto)) == c
+    }
+    assert partir_comando("  uvx   'un server'  ") == ["uvx", "un server"]
+}
+
+test "MCP: la lista, prender, editar sin perder nada y sacar" {
+    provide { std.sys.Host } {
+        let b = banco_configurado()?
+        b.ajustes("MCP")
+        assert b.se_ve("$LISTA_MCP/grupo/mcp-gh") && b.se_ve("$LISTA_MCP/grupo/mcp-web")
+        // Apagarlo devuelve todo lo demás como vino.
+        b.tocar("$LISTA_MCP/grupo/mcp-gh/cambiar")
+        let apagado = b.preguntado()[0].1
+        assert apagado.contains("\"nota\":7") && apagado.contains("\"un server\"") && apagado.contains("\"enabled\":false") && !apagado.contains("\"enabled\":true")
+        b.mesa.app.ordenes.clear()
+
+        b.tocar("$LISTA_MCP/grupo/mcp-gh")
+        assert b.mesa.app.modal == .Mcp && b.mesa.app.mcp.borrador.comando == "npx -y \"un server\"" && !b.se_ve("$HOJA_MCP/nombre")
+        // Al secreto guardado se le cambia el nombre sin volver a escribirlo.
+        actualizar(mut b.mesa.app, mc(.Escribir { campo: .Variable { clave: 0 }, texto: "GH_TOKEN" }))
+        b.dibujar()
+        b.tocar("$HOJA_MCP/acciones/guardar")
+        let m = b.preguntado()
+        assert m.len() == 1 && m[0].0 == "server.updateSettings" && m[0].1.contains("\"mcpServers\":{\"gh\":")
+        assert m[0].1.contains("{\"name\":\"GH_TOKEN\",\"value\":\"\",\"sensitive\":true,\"valueRedacted\":true,\"storedAs\":{\"server\":\"gh\",\"variable\":\"TOKEN\"}}") && m[0].1.contains("\"nota\":7") && m[0].1.contains("{\"name\":\"MODO\",\"value\":\"a\",\"sensitive\":false}")
+        // Mientras se guarda, otro toque no lo manda de nuevo. Si falla, lo escrito sigue ahí.
+        b.tocar("$HOJA_MCP/acciones/guardar")
+        assert b.preguntado().is_empty()
+        b.avisar(.Dato { de: .McpGuardado { vuelta: b.mesa.app.mcp.vuelta }, valor: "", error: "Nope" })
+        assert b.mesa.app.modal == .Mcp && b.se_ve("$HOJA_MCP/error")
+        b.tocar("$HOJA_MCP/acciones/guardar")
+        b.avisar(.Dato { de: .McpGuardado { vuelta: b.mesa.app.mcp.vuelta }, valor: "{}", error: "" })
+        assert b.mesa.app.modal == .Ninguno
+
+        // A uno por red primero se le cierra la sesión.
+        b.mesa.app.ordenes.clear()
+        b.tocar("$LISTA_MCP/grupo/mcp-web/botones/borrar")
+        b.tocar("borrar-mcp/centro/panel/cuerpo/acciones/borrar")
+        assert b.preguntado() == [("mcpGateway.signOut", "{\"server\":\"web\",\"removingFrom\":null}")]
+        b.mesa.app.ordenes.clear()
+        b.avisar(.Dato { de: .SalidaMcp { vuelta: b.mesa.app.mcp.vuelta, carga: parche_de_mcp("web", "null") }, valor: "{}", error: "" })
+        assert b.preguntado() == [("server.updateSettings", "{\"patch\":{\"mcpServers\":{\"web\":null}}}")]
+        b.avisar(.Dato { de: .McpGuardado { vuelta: b.mesa.app.mcp.vuelta }, valor: "{}", error: "" })
+        assert b.mesa.app.modal == .Ninguno
+    }
+}
+
+test "MCP: uno nuevo, por red, y lo que le falta" {
+    provide { std.sys.Host } {
+        let b = banco_configurado()?
+        b.ajustes("MCP")
+        b.tocar("$LISTA_MCP/cabeza/botones/nuevo")
+        b.tocar("$HOJA_MCP/acciones/guardar")
+        assert b.se_ve("$HOJA_MCP/falla") && b.preguntado().is_empty()
+        actualizar(mut b.mesa.app, mc(.Escribir { campo: .Nombre, texto: "gh" }))
+        b.tocar("$HOJA_MCP/clase/URL")
+        actualizar(mut b.mesa.app, mc(.Escribir { campo: .Direccion, texto: "https://b.example/mcp" }))
+        b.dibujar()
+        // Ya hay uno que se llama así.
+        b.tocar("$HOJA_MCP/acciones/guardar")
+        assert b.mesa.app.mcp.borrador.falla == .Some(CampoMcp.Nombre) && b.preguntado().is_empty()
+        actualizar(mut b.mesa.app, mc(.Escribir { campo: .Nombre, texto: "nuevo" }))
+        b.dibujar()
+        b.tocar("$HOJA_MCP/cabeza-variables/sumar")
+        b.tocar("$HOJA_MCP/var-0/datos/sacar")
+        assert !b.se_ve("$HOJA_MCP/var-0")
+        b.tocar("$HOJA_MCP/acciones/guardar")
+        assert b.preguntado()[0].1 == "{\"patch\":{\"mcpServers\":{\"nuevo\":{\"enabled\":true,\"transport\":{\"type\":\"http\",\"url\":\"https://b.example/mcp\",\"headers\":[]}}}}}"
+        // Un T3 que no los conoce no ofrece agregar.
+        b.golpe(.Key { key: .Escape })
+        b.avisar(.Configurado { config: config_de_compositor()? })
+        assert b.se_ve("$LISTA_MCP/grupo/nada") && !b.se_ve("$LISTA_MCP/cabeza/botones/nuevo")
+    }
+}
+
+test "Environments: cambiar el nombre y por qué no conecta" {
+    provide { std.sys.Host } {
+        let b = banco_configurado()?
+        b.ajustes("Environments")
+        b.tocar("$MAC/renombrar")
+        let hoja = "renombrar/centro/panel/cuerpo"
+        assert b.mesa.app.renombre.nombre == "Mac"
+        // Sin cambios no hay nada que mandar.
+        b.tocar("$hoja/acciones/guardar")
+        assert b.mesa.app.modal == .Ninguno && b.preguntado().is_empty()
+        b.tocar("$MAC/renombrar")
+        actualizar(mut b.mesa.app, .EscribirNombreDeEquipo { texto: " Estudio " })
+        b.dibujar()
+        b.tocar("$hoja/acciones/guardar")
+        assert b.preguntado() == [("server.updateSettings", "{\"patch\":{\"environmentName\":\"Estudio\"}}")]
+        b.avisar(.Dato { de: .Renombrado { vuelta: b.mesa.app.renombre.vuelta }, valor: "", error: "Nope" })
+        assert b.mesa.app.modal == .RenombrarEquipo && b.se_ve("$hoja/error")
+        b.tocar("$hoja/acciones/guardar")
+        b.avisar(.Dato { de: .Renombrado { vuelta: b.mesa.app.renombre.vuelta }, valor: "{}", error: "" })
+        assert b.mesa.app.modal == .Ninguno
+
+        assert !b.se_ve("$MAC/que/motivo")
+        b.avisar(.Corte { motivo: "Could not reach the server" })
+        b.avisar(.Cambio { enlace: .Cortado })
+        assert b.se_ve("$MAC/que/motivo") && b.mesa.app.equipos[0].diagnostico().starts_with("No answer at ") && !b.se_ve("$MAC/renombrar")
+        // Mientras reintenta sigue diciendo por qué, y al volver se olvida.
+        b.avisar(.Cambio { enlace: .Conectando })
+        assert b.se_ve("$MAC/que/motivo")
+        b.avisar(.Cambio { enlace: .EnLinea })
+        assert b.mesa.app.equipos[0].por_que == "" && !b.se_ve("$MAC/que/motivo")
+    }
+}
+
+test "Archive: buscar, traer de vuelta, y si no se puede queda" {
+    provide { std.sys.Host } {
+        let b = banco_configurado()?
+        b.ajustes("Archive")
+        assert b.preguntado() == [("orchestration.getArchivedShellSnapshot", "{}")] && b.se_ve("$ARCHIVO/archivados/grupo/nada")
+        let valor = r#"{"projects":[{"id":"p","title":"atlas"}],"threads":[{"id":"a","projectId":"p","title":"Uno","archivedAt":"2026-06-01T00:00:00Z"},{"id":"b","projectId":"p","title":"Dos","archivedAt":"2026-06-02T00:00:00Z"}]}"#
+        b.avisar(.Dato { de: .Archivados, valor, error: "" })
+        assert [x.id.clone() for x in b.mesa.app.archivados.lista] == ["b", "a"] && b.mesa.app.archivados.lista[0].proyecto == "atlas"
+        actualizar(mut b.mesa.app, aj(.BuscarArchivado { texto: "uno" }))
+        b.dibujar()
+        assert b.se_ve("$ARCHIVO/archivados/grupo/a-s1:a") && !b.se_ve("$ARCHIVO/archivados/grupo/a-s1:b")
+        b.mesa.app.ordenes.clear()
+        b.tocar("$ARCHIVO/archivados/grupo/a-s1:a/volver")
+        let orden = b.mandado()[0]
+        assert orden.contains("\"type\":\"thread.unarchive\"") && orden.contains("\"threadId\":\"a\"") && b.mesa.app.archivados.lista.len() == 1
+        let clave = b.mesa.app.archivados.volviendo[0].0
+        b.avisar(.Contestado { clave, error: "Nope" })
+        assert b.mesa.app.archivados.lista.len() == 2 && b.mesa.app.aviso == "Nope"
+        b.tocar("$ARCHIVO/archivados/grupo/a-s1:a/volver")
+        b.avisar(.Contestado { clave: b.mesa.app.archivados.volviendo[0].0, error: "" })
+        assert b.mesa.app.archivados.lista.len() == 1 && b.mesa.app.archivados.volviendo.is_empty()
+        // Si no se pudieron leer, se dice de cuál.
+        b.avisar(.Dato { de: .Archivados, valor: "", error: "Nope" })
+        assert b.se_ve("$ARCHIVO/archivados/cabeza/que/mal")
+    }
+}
+
+test "General: el tamaño de la letra y la lista en un renglón" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-letra-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = tmp.join("t4.db")?
+        let b = Banco.nuevo("/h", db)
+        b.vincular("s1", "Mac")
+        b.avisar(.Lista { proyectos: [Proyecto { id: "p", titulo: "T4", ruta: "/x" }], hilos: [Hilo { id: "h", proyecto: "p", titulo: "Uno", estado: .Permiso }] })
+        let alto = b.rect("$LISTA/hilo-s1:h").h
+        b.ajustes("General")
+        b.tocar("$GENERAL/aca/grupo/letra/cual/Large")
+        b.tocar("$GENERAL/aca/grupo/densa/cambiar")
+        b.cerrar_ajustes()
+        assert b.mesa.app.escala() > 1.0 && b.rect("$LISTA/hilo-s1:h").h < alto && b.se_ve("$LISTA/hilo-s1:h/cima/nombre/como/signo")
+        let otra = App.nueva("/h", db)
+        otra.cargar()
+        assert otra.letra == .Grande && otra.densa
+        // En el celular se suma a la que se eligió en Android.
+        otra.movil.activo = true
+        otra.movil.escala = 1.5
+        assert otra.escala() > 1.6
+    }
+}
+
+test "en el celular se escribe en cada campo nuevo de Settings" {
+    provide { std.sys.Host } {
+        let b = celular("")
+        b.avisar(.AccesoEquipos { acceso: .Some(AccesoEquipos { ajustes: true, proveedores: true }) })
+        b.avisar(.Configurado { config: config_completa()? })
+        b.tocar("cuerpo/barra/paginas/Settings")
+        b.tocar("cuerpo/pagina/indice/grupo/MCP")
+        b.tocar("cuerpo/pagina/contenido-MCP/servidores/grupo/mcp-web")
+        assert b.campos_que_estan() == [Campo.Mcp { cual: .Direccion }, Campo.Mcp { cual: .Variable { clave: 0 } }, Campo.Mcp { cual: .Valor { clave: 0 } }]
+        assert b.entra("$HOJA_MCP/acciones/borrar") && b.atras()
+        b.tocar("cuerpo/pagina/contenido-MCP/servidores/cabeza/botones/nuevo")
+        assert b.campos_que_estan() == [Campo.Mcp { cual: .Nombre }, Campo.Mcp { cual: .Comando }] && b.atras() && b.atras()
+        b.tocar("cuerpo/pagina/indice/grupo/Environments")
+        b.tocar("cuerpo/pagina/contenido-Environments/conectadas/grupo/equipo-s1/renombrar")
+        assert b.campos_que_estan() == [Campo.Equipo] && b.atras() && b.atras()
+        b.tocar("cuerpo/pagina/indice/grupo/Archive")
+        assert b.campos_que_estan().is_empty()
+        b.avisar(.Dato { de: .Archivados, valor: r#"{"projects":[],"threads":[{"id":"a","title":"Uno"}]}"#, error: "" })
+        assert b.campos_que_estan() == [Campo.Archivado]
+    }
+}
+
+test "mantener apretado un hilo en la lista del celular abre sus acciones, y tocarlo lo abre" {
+    provide { std.sys.Host } {
+        let b = celular("")
+        let fila = "$LISTA/hilo-s1:h"
+        assert !b.se_ve("$fila/acciones")
+        b.mantener(fila)
+        assert b.mesa.app.pantalla() == .Lista && b.entra(MENU)
+        b.tocar("$MENU/cambiar-nombre")
+        assert b.campos_que_estan() == [Campo.Titulo] && b.atras() && !b.se_ve(MENU) && b.mesa.app.pantalla() == .Lista
+        b.tocar(fila)
+        assert b.mesa.app.pantalla() == .Hilo && b.atras()
+        b.mantener(fila)
+        b.mesa.app.ordenes.clear()
+        b.tocar("$MENU/terminar")
+        assert b.mandado()[0].contains("thread.settle") && b.mesa.app.hilo == ""
+    }
+}
+
+test "mantener apretado abre las acciones con el dedo apoyado y levantarlo no abre el hilo" {
+    provide { std.sys.Host } {
+        let b = celular("")
+        let fila = id_de("$LISTA/hilo-s1:h")
+        let .Some(r) = b.escena.rect_of(fila) else { assert false; return }
+        let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0)
+        b.golpe(.Down { x, y })
+        let .Some(m) = b.mesa.app.al_mantener(b.escena.pressed()) else { assert false; return }
+        ui.ios.cancel(mut b.escena)
+        actualizar(mut b.mesa.app, move m)
+        b.dibujar()
+        assert b.se_ve(MENU) && b.mesa.app.pantalla() is .Lista
+        // El dedo puede moverse un poco antes de levantarse, también encima del menú.
+        b.golpe(.Move { x: x + 4.0, y: y + 6.0 })
+        b.golpe(.Up { x: x + 4.0, y: y + 6.0 })
+        assert b.se_ve(MENU) && b.mesa.app.pantalla() is .Lista && b.mesa.app.hilo.is_empty()
+        assert b.mesa.app.al_mantener(ui.Id.none()) is .None && b.mesa.app.al_mantener(id_de("cuerpo/barra/nuevo")) is .None
+    }
+}
+
+test "deslizar un hilo hacia la izquierda muestra sus acciones" {
+    provide { std.sys.Host } {
+        let b = celular("")
+        let fila = id_de("$LISTA/hilo-s1:h")
+        // 8 dp a cada lado; lo que sigue, hacia abajo y las velocidades, no decide.
+        let izquierda: Vec<u8> = [0x80, 0xFF, 0xFF, 0xFF, 8, 0, 0, 0, 0, 0, 0xFA, 0xC3, 0, 0, 0x20, 0x41]
+        let derecha: Vec<u8> = [0x80, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0xFA, 0x43, 0, 0, 0x20, 0x41]
+        assert b.mesa.app.al_deslizar(fila, derecha) is .None && b.mesa.app.al_deslizar(fila, []) is .None && b.mesa.app.al_deslizar(ui.Id.none(), izquierda) is .None
+        let .Some(m) = b.mesa.app.al_deslizar(fila, izquierda) else { assert false; return }
+        actualizar(mut b.mesa.app, move m)
+        b.dibujar()
+        assert b.se_ve(MENU) && b.mesa.app.pantalla() is .Lista
+        assert b.atras()
+        b.tocar("$LISTA/hilo-s1:h")
+        assert b.mesa.app.al_deslizar(fila, izquierda) is .None
+    }
+}

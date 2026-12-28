@@ -1,0 +1,152 @@
+/// Datos del turno que deciden si se puede guiar o adelantar un mensaje de la cola.
+namespace t4
+
+@derive(std.Json) pub struct TurnoCola {
+    pub corrida: str = ""
+    pub estado: str = ""
+    pub intento: str = ""
+    pub mensaje: str = ""
+    pub proveedor: str = ""
+    pub sesion: str = ""
+    pub compactar: bool = false
+    pub orden_compactar: bool = false
+    /// El turno del proveedor puede empezar antes de que llegue el intento activo.
+    pub corriendo: Vec<IntentoActivo> = []
+    /// La marca de la vista puede caer entre un mensaje y su corrida.
+    pub oidos: Vec<EnCola> = []
+}
+
+@derive(std.Json) pub struct IntentoActivo { pub id: str, pub intento: str }
+
+priv struct FrenoLocal { clave: u64, hilo: str, corrida: str }
+
+pub fn TurnoCola.poner_intento(mut t: TurnoCola, id: str, intento: str, corre: bool) {
+    t.corriendo.retain { x => x.id != id }
+    if corre { t.corriendo.push(IntentoActivo { id: id.clone(), intento: intento.clone() }) }
+}
+
+pub fn TurnoCola.poner_corrida(mut t: TurnoCola, c: Corrida) {
+    if c.estado is "preparing" | "starting" | "running" | "waiting" {
+        if t.mensaje != c.en_cola.mensaje {
+            t.compactar = false
+            t.orden_compactar = false
+        }
+        if !c.proveedor.is_empty() && t.proveedor != c.proveedor {
+            t.sesion = ""
+            t.proveedor = c.proveedor.clone()
+        }
+        t.corrida = c.id.clone()
+        t.estado = c.estado.clone()
+        t.intento = c.intento.clone()
+        t.mensaje = c.en_cola.mensaje.clone()
+    } else if t.corrida == c.id {
+        t.corrida = ""
+        t.mensaje = ""
+        t.estado = ""
+        t.compactar = false
+        t.orden_compactar = false
+    }
+}
+
+pub fn TurnoCola.leer_orden(mut t: TurnoCola, texto: str, sin_adjuntos: bool) {
+    t.compactar = sin_adjuntos && texto.trim().lower() == "/compact"
+    t.orden_compactar = sin_adjuntos && nombre_de_orden(texto) == "/compact"
+}
+
+/// Una orden como /context all, sin confundirla con una ruta.
+priv fn nombre_de_orden(texto: str) -> str {
+    let t = texto.trim()
+    if !t.starts_with("/") { return "" }
+    let i: u64 = 1
+    while i < t.len() {
+        let c = t.byte(i)
+        if std.text.is_ascii_space(c) { break }
+        if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_' || c == ':') { return "" }
+        i += 1
+    }
+    if i > 1 { t[0..i].lower() } else { "" }
+}
+
+pub fn EnCola.de_usuario(q: EnCola) -> bool {
+    !q.automatico && (q.leido || !q.texto.is_empty() || !q.adjuntos.is_empty())
+}
+
+/// Índices de los mensajes de la persona en el orden del servidor. Los avisos se conservan para unir actualizaciones.
+pub fn App.cola_de_usuario(s: App) -> Vec<u64> { [i for i in 0..s.cola.len() if s.cola[i].de_usuario()] }
+
+pub fn App.corrida_de_envio(s: App) -> str {
+    if !s.turno.corrida.is_empty() { s.turno.corrida.clone() } else { s.trabajando() }
+}
+
+pub fn App.frenar_turno(mut s: App, todo: bool) needs { std.sys.Random, std.sys.Clock } {
+    let corrida = s.corrida_de_envio()
+    if (!todo && corrida.is_empty()) || !s.conectada() { return }
+    let p = Para { id: uuid(), hilo: s.hilo.clone() }
+    let clave = s.pedir(if todo { orden_parar(p) } else { orden_frenar(p, corrida) })
+    if !corrida.is_empty() { s.frenos.push(FrenoLocal { clave, hilo: clave_de(s.servidor, s.hilo), corrida }) }
+}
+
+priv fn App.hay_freno(s: App, corrida: str) -> bool {
+    for f in s.frenos { if f.corrida == corrida && f.hilo == s.borrador_de { return true } }
+    for it in s.items { if it.corrida == corrida && it.freno { return true } }
+    false
+}
+
+/// El turno de /compact es distinto de una compactación automática. El mensaje inicial también
+/// puede venir solo como entrada visible de una foto acotada.
+priv fn App.compacta_por_orden(s: App, corrida: str) -> bool {
+    if s.turno.compactar { return true }
+    for it in s.items {
+        if it.corrida == corrida && it.tipo is .Usuario && (it.abre_turno || (!it.mensaje.is_empty() && it.mensaje == s.turno.mensaje)) &&
+            it.adjuntos.is_empty() && it.cita.is_empty() && it.citas.is_empty() && it.texto.trim().lower() == "/compact" { return true }
+    }
+    false
+}
+
+priv fn App.compactacion_impide_guiar(s: App, corrida: str) -> bool {
+    let termino = false
+    for it in s.items {
+        if it.corrida != corrida { continue }
+        if it.compactado { termino = true }
+        if it.compactando && (!(s.guia is .DuranteCompactacion) || s.turno.orden_compactar) { return true }
+    }
+    !termino && s.compacta_por_orden(corrida)
+}
+
+pub fn App.admite_guia(s: App, corrida: str) -> bool {
+    if s.borrador.sesion_nueva || s.guia is .NoPuede || s.hay_freno(corrida) || s.compactacion_impide_guiar(corrida) { return false }
+    let b = s.borrador
+    if b.cita is .None && b.citas.is_empty() && b.adjuntos.is_empty() {
+        let orden = nombre_de_orden(b.texto)
+        if !orden.is_empty() && orden != "/goal" { return false }
+    }
+    true
+}
+
+pub fn App.puede_adelantar(s: App, q: EnCola) -> bool {
+    if !q.de_usuario() || q.corrida == s.borrador.corrige { return false }
+    for e in s.enviados { if e.que is .Adelantado { hilo, .. } && hilo == s.borrador_de { return false } }
+    let activa = s.corrida_de_envio()
+    if activa.is_empty() { return !(s.abierto() is .Some(h) && h.archivado) }
+    // En /compact el mismo comando interrumpe la compactación y empieza otro turno.
+    if s.compacta_por_orden(activa) { return true }
+    if q.aparte || s.guia is .NoPuede { return false }
+    let orden = q.adjuntos.is_empty() && !nombre_de_orden(q.texto).is_empty()
+    if !orden && (s.hay_freno(activa) || s.compactacion_impide_guiar(activa)) { return false }
+    if s.turno.estado is "preparing" | "starting" { return true }
+    if s.turno.estado != "running" || s.turno.intento.is_empty() || s.guia is .NoSeSabe { return false }
+    for x in s.turno.corriendo { if x.intento == s.turno.intento { return true } }
+    false
+}
+
+/// La orden usa la sucesora de la nueva posición. Vacío agrega al final y None inhabilita la acción.
+pub fn App.mover_antes_de(s: App, i: u64, hacia: Movida) -> Option<str> {
+    let visibles = s.cola_de_usuario()
+    for n in 0..visibles.len() {
+        if visibles[n] != i { continue }
+        if hacia is .Arriba { return if n == 0 { .None } else { .Some(s.cola[visibles[n - 1]].corrida.clone()) } }
+        if n + 1 >= visibles.len() { return .None }
+        return .Some(if n + 2 < visibles.len() { s.cola[visibles[n + 2]].corrida.clone() } else { "" })
+    }
+    .None
+}

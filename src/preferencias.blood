@@ -1,0 +1,159 @@
+/// Lo que se elige en `General` sobre cómo se porta esta app, y lo que pregunta antes de cortar algo.
+namespace t4
+
+@derive(Copy) pub struct Preferencias {
+    /// Con el agente trabajando, Enter pone en la cola en vez de entrar en el turno de ahora.
+    pub encolar: bool = false
+    pub mod_enviar: bool = false
+    pub pregunta_al_cerrar_terminal: bool = true
+    pub pregunta_al_salir: bool = true
+    pub bandeja: bool = false
+    pub avisos: bool = false
+    pub sonido: bool = false
+    pub solo_pedidos: bool = false
+    /// Abrir el T3 de esta computadora si está cerrado al abrir la app.
+    pub arrancar_t3: bool = true
+}
+
+@derive(Copy) pub enum ToquePreferencia { Encolar { si: bool }, ModEnviar { si: bool }, CerrarTerminal, Salir, ArrancarT3, Bandeja, Avisos, Sonido, SoloPedidos }
+
+pub fn Almacen.preferencias(mut a: Almacen) -> Preferencias needs { std.sys.Fs } fails { bsqlite.Error } {
+    Preferencias {
+        encolar: a.ajuste("seguimiento")? == .Some("cola")
+        mod_enviar: a.ajuste("tecla-enviar")? == .Some("mod")
+        pregunta_al_cerrar_terminal: a.ajuste("confirma-terminal")? != .Some("no")
+        pregunta_al_salir: a.ajuste("confirma-salir")? != .Some("no")
+        bandeja: a.ajuste("bandeja")? == .Some("si")
+        avisos: a.ajuste("avisos")? == .Some("si")
+        sonido: a.ajuste("sonido")? == .Some("si")
+        solo_pedidos: a.ajuste("solo-pedidos")? == .Some("si")
+        arrancar_t3: a.ajuste("arranca-t3")? != .Some("no")
+    }
+}
+
+pub fn App.preferir(mut s: App, t: ToquePreferencia) needs { std.sys.Fs, std.sys.Clock } {
+    match t {
+        .Encolar { si } => {
+            s.prefiere.encolar = si
+            s.recordar("seguimiento", if si { "cola" } else { "guiar" })
+        },
+        .ModEnviar { si } => {
+            s.prefiere.mod_enviar = si
+            s.recordar("tecla-enviar", if si { "mod" } else { "enter" })
+        },
+        .CerrarTerminal => {
+            s.prefiere.pregunta_al_cerrar_terminal = !s.prefiere.pregunta_al_cerrar_terminal
+            s.recordar("confirma-terminal", if s.prefiere.pregunta_al_cerrar_terminal { "si" } else { "no" })
+        },
+        .Salir => {
+            s.prefiere.pregunta_al_salir = !s.prefiere.pregunta_al_salir
+            s.recordar("confirma-salir", if s.prefiere.pregunta_al_salir { "si" } else { "no" })
+        },
+        .ArrancarT3 => {
+            s.prefiere.arrancar_t3 = !s.prefiere.arrancar_t3
+            s.recordar("arranca-t3", if s.prefiere.arrancar_t3 { "si" } else { "no" })
+        },
+        .Bandeja => {
+            s.prefiere.bandeja = !s.prefiere.bandeja
+            s.recordar("bandeja", if s.prefiere.bandeja { "si" } else { "no" })
+        },
+        .Avisos => {
+            s.prefiere.avisos = !s.prefiere.avisos
+            s.escritorio.pedir_permiso = s.prefiere.avisos
+            if !s.prefiere.avisos { s.movil.avisos.destino = .None }
+            s.recordar("avisos", if s.prefiere.avisos { "si" } else { "no" })
+        },
+        .Sonido => {
+            s.prefiere.sonido = !s.prefiere.sonido
+            s.recordar("sonido", if s.prefiere.sonido { "si" } else { "no" })
+        },
+        .SoloPedidos => {
+            s.prefiere.solo_pedidos = !s.prefiere.solo_pedidos
+            s.recordar("solo-pedidos", if s.prefiere.solo_pedidos { "si" } else { "no" })
+        },
+    }
+}
+
+// --- Antes de cortar algo ---
+
+/// El menú Salir siempre pasa por acá, aun cuando cerrar la ventana sólo la oculta.
+pub fn App.pedir_salir(mut s: App) {
+    s.escritorio.confirma_ocultar = false
+    if (!s.prefiere.pregunta_al_salir && !s.voz.carpeta_creada) || s.modal is .Salir {
+        s.ventana_pide = .Some(.Cerrar)
+        return
+    }
+    s.modal_tapado = s.modal
+    s.modal = .Salir
+}
+
+/// Al cancelar vuelve lo que la pregunta tapó.
+pub fn App.no_salir(mut s: App) {
+    s.escritorio.confirma_ocultar = false
+    s.modal = s.modal_tapado
+    s.modal_tapado = .Ninguno
+}
+
+pub fn App.pedir_desconectar(mut s: App, servidor: str) {
+    if s.equipo(servidor) is .None { return }
+    s.por_desconectar = servidor.clone()
+    s.modal = .Desconectar
+}
+
+// --- Cómo se ve ---
+
+priv fn pref(t: ToquePreferencia) -> Msg { .Preferir { toque: t } }
+
+priv fn filas_de_preferencias(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    let p = s.prefiere
+    let como: [(str, Msg); 2] = [("Steer", pref(.Encolar { si: false })), ("Queue", pref(.Encolar { si: true }))]
+    let mod = if std.os.linux() { "Ctrl" } else { "⌘" }
+    let al_reves = if e.movil { "" } else if p.mod_enviar { "$mod+Shift+Enter does the opposite" } else { "$mod+Enter does the opposite" }
+    fila_de_ajuste(e, FilaDeAjuste { clave: "seguimiento", titulo: "Follow-up while working", detalle: al_reves, ancho: true }, mut v) { mut v => segmentado(e, "cual", if p.encolar { "Queue" } else { "Steer" }, como, mut v) }
+    if !e.movil {
+        let atajos: [(str, Msg); 2] = [("Enter", pref(.ModEnviar { si: false })), ("$mod+Enter", pref(.ModEnviar { si: true }))]
+        fila_de_ajuste(e, FilaDeAjuste { clave: "tecla-enviar", titulo: "Send shortcut", detalle: "Shift+Enter always inserts a new line", ancho: true }, mut v) { mut v => segmentado(e, "cual", if p.mod_enviar { "$mod+Enter" } else { "Enter" }, atajos, mut v) }
+    }
+    if !e.movil { fila_de_ajuste(e, FilaDeAjuste { clave: "arranca-t3", titulo: "Start T3 Code when T4 opens" }, mut v) { mut v => interruptor(p.arrancar_t3, pref(.ArrancarT3), e, mut v) } }
+    fila_de_ajuste(e, FilaDeAjuste { clave: "confirma-terminal", titulo: "Confirm closing terminals" }, mut v) { mut v => interruptor(p.pregunta_al_cerrar_terminal, pref(.CerrarTerminal), e, mut v) }
+    if e.movil { return }
+    fila_de_ajuste(e, FilaDeAjuste { clave: "confirma-salir", titulo: "Confirm quit" }, mut v) { mut v => interruptor(p.pregunta_al_salir, pref(.Salir), e, mut v) }
+    let bandeja = if p.bandeja && !s.escritorio.bandeja { "Tray unavailable. Closing the window will quit T4." } else { "Use the tray menu to reopen T4 or quit." }
+    fila_de_ajuste(e, FilaDeAjuste { clave: "bandeja", titulo: "Keep running in tray on close", detalle: bandeja }, mut v) { mut v => interruptor(p.bandeja, pref(.Bandeja), e, mut v) }
+    let detalle = if p.avisos && s.escritorio.denegado { "Allow T4 in System Settings → Notifications." }
+        else if p.avisos && s.escritorio.sin_avisos { "Desktop notifications are unavailable." }
+        else { "Questions, approvals and results while connected. Thread details stay private." }
+    fila_de_ajuste(e, FilaDeAjuste { clave: "avisos", titulo: "Desktop notifications", detalle }, mut v) { mut v => interruptor(p.avisos, pref(.Avisos), e, mut v) }
+    fila_de_ajuste(e, FilaDeAjuste { clave: "sonido", titulo: "Play a sound for thread alerts" }, mut v) { mut v => interruptor(p.sonido, pref(.Sonido), e, mut v) }
+    if p.avisos || p.sonido {
+        fila_de_ajuste(e, FilaDeAjuste { clave: "solo-pedidos", titulo: "Only when needed", detalle: "Skip alerts and sounds for completed turns." }, mut v) { mut v => interruptor(p.solo_pedidos, pref(.SoloPedidos), e, mut v) }
+    }
+}
+
+priv fn ventanas_que_preguntan(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    hoja(s, e, "cerrar-terminal", s.modal is .CerrarTerminal, "Close ${nombre_de_terminal(s.consola.por_cerrar)}?", mut v) { mut v =>
+        v.text_box("que", "This stops the running process and clears its history.", .Fill, .Hug, e.apagado)
+        seguro(e, ("cerrar", "Close terminal", e.peligro), term(.CerrarYa { id: s.consola.por_cerrar.clone() }), mut v)
+    }
+    hoja(s, e, "desconectar", s.modal is .Desconectar, "Disconnect ${corto(s.nombre_de_equipo(s.por_desconectar), 24)}?", mut v) { mut v =>
+        v.text_box("que", "Only this app forgets it. Its threads and projects stay on that computer.", .Fill, .Hug, e.apagado)
+        seguro(e, ("desconectar", "Disconnect", e.peligro), .Desconectar { servidor: s.por_desconectar.clone() }, mut v)
+    }
+    let ocultar = s.escritorio.confirma_ocultar
+    hoja(s, e, "salir", s.modal is .Salir, if ocultar { "Hide T4?" } else { "Quit T4?" }, mut v) { mut v =>
+        if s.voz.carpeta_creada {
+            let advertencia = if ocultar { "Hiding T4 will stop recording and discard the current voice notes." } else { "Quitting will discard the current voice notes." }
+            v.text_box("voz", "$advertencia Cancel and finish them to add them to your draft.", .Fill, .Hug, e.mal)
+        }
+        v.text_box("que", "Agents keep running on their computers.", .Fill, .Hug, e.apagado)
+        seguro(e, ("salir", if ocultar { "Hide" } else { "Quit" }, e.principal), .Ventana { toque: .Cerrar }, mut v)
+    }
+}
+
+/// `Cancel` y lo que se está por hacer.
+priv fn seguro(e: Estilos, que: (str, str, ui.StyleId), move msg: Msg, mut v: ui.View<Msg>) {
+    v.row("acciones", ui.Box { w: .Fill, gap: 8.0, justify: .End }) { mut v =>
+        v.button_styled("cancelar", "Cancel", e.boton, .Abrir { modal: .Ninguno })
+        v.button_styled(que.0, que.1, que.2, move msg)
+    }
+}

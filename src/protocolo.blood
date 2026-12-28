@@ -1,0 +1,1439 @@
+/// Lo que T4 lee del servidor de T3 nightly (protocolo de orquestación v2) y lo que le manda.
+/// Todo acá es texto que entra y datos que salen: la red está en `red.blood`.
+namespace t4
+
+@derive(Copy, Eq, Show, std.Json) pub enum Estado { Listo, Trabajando, Permiso, Pregunta, Fallo, Espera }
+
+/// Hasta dónde se leyó el registro de un servidor. El número solo vale con el `registro` (`eventLogId`)
+/// que vino con él: una base restaurada de una copia vuelve a repartir los mismos números (#63604).
+@derive(Eq, std.Json) pub struct Marca { pub secuencia: u64 = 0, pub registro: str = "" }
+
+/// Los campos para retomar desde acá; vacío si no hay desde dónde.
+pub fn Marca.campos(m: Marca) -> str {
+    if m.secuencia == 0 { return "" }
+    let registro = if m.registro.len() > 0 { ",\"eventLogId\":${js(m.registro)}" } else { "" }
+    "\"afterSequence\":${m.secuencia}$registro,"
+}
+
+/// Dónde va un hilo en la barra.
+@derive(Copy, Eq, Show) pub enum Seccion { Trabajando, Activo, Pospuesto, Terminado }
+
+pub fn Seccion.titulo(s: Seccion) -> str {
+    match s { .Trabajando => "Working", .Activo => "Active", .Pospuesto => "Snoozed", .Terminado => "Settled" }
+}
+
+/// Una fila de la lista de hilos.
+@derive(std.Json) pub struct Hilo {
+    pub id: str
+    /// El id del servidor donde vive.
+    pub servidor: str = ""
+    pub proyecto: str
+    pub titulo: str
+    pub estado: Estado = .Listo
+    pub subagentes_activos: u64 = 0
+    pub corrida: str = ""
+    /// El último turno sigue identificado cuando deja de ser el activo.
+    pub ultima_corrida: str = ""
+    pub estado_corrida: str = ""
+    pub fin: str = ""
+    /// Solo si el último turno fue silencioso. Vacío si nunca hubo un resultado.
+    pub resultado_anterior: Option<str> = .None
+    pub visto: str = ""
+    pub cambio: str = ""
+    /// Archivado, borrado o hijo de otro hilo: no va en la lista.
+    pub oculto: bool = false
+    /// Archivado o borrado, sin contar los hijos.
+    pub archivado: bool = false
+    /// Tiene un turno en marcha, aunque esté frenado esperando algo (`activityRunStatus`).
+    pub vivo: bool = false
+    /// Lo que espera lo puede dar solo la persona, no el agente que lo lanzó.
+    pub solo_persona: bool = false
+    pub tareas: Vec<TareaFondo> = []
+    /// El hilo que lo lanzó, y en qué servidor si es otro.
+    pub padre: str = ""
+    pub servidor_padre: str = ""
+    /// También las bifurcaciones y los lanzamientos independientes tienen origen.
+    pub origen: Option<OrigenHilo> = .None
+    /// Si se pasó a otra computadora (`handoff`), dónde sigue.
+    pub sigue_en: str = ""
+    /// A dónde se está yendo, y por qué no pudo.
+    pub mudando: str = ""
+    pub fallo_mudanza: str = ""
+    /// Una pregunta aparte de su `padre`.
+    pub lateral: bool = false
+    pub terminado: bool = false
+    pub pospuesto_hasta: str = ""
+    pub pospuesto_desde: str = ""
+    /// Cuándo hizo la pregunta que está esperando respuesta.
+    pub pregunto: str = ""
+    /// El pedido sigue siendo el mismo aunque se encole otro turno.
+    pub pedido_pendiente: str = ""
+    pub freno_pedido: bool = false
+    pub modelo: Option<Eleccion> = .None
+    /// Los permisos (`RuntimeMode`) y si está en modo Plan.
+    pub permisos: str = ""
+    pub plan: bool = false
+    /// Su copia de trabajo, si no usa la carpeta del proyecto, y en qué rama está.
+    pub copia: str = ""
+    pub rama: str = ""
+    /// Cuándo empezó el último turno.
+    pub empezo: str = ""
+    pub creado: str = ""
+    /// Desde cuándo está fijado arriba (`pinnedAt`), y su lugar entre los fijados si la persona los ordenó.
+    pub fijado: str = ""
+    pub lugar_fijado: str = ""
+    pub grupo: Option<GrupoHilos> = .None
+    /// Por qué falló el último turno (`lastErrorClass`), y cuándo vuelve el cupo si fue por eso.
+    pub clase_de_fallo: str = ""
+    pub cupo_vuelve: str = ""
+    pub solicitada: str = ""
+    pub reanudar: Option<ReanudarCupo> = .None
+}
+
+/// Lo distingue entre todos los servidores.
+pub fn Hilo.clave(h: Hilo) -> str { clave_de(h.servidor, h.id) }
+
+pub fn clave_de(servidor: str, id: str) -> str { if servidor.len() == 0 { id.clone() } else { "$servidor:$id" } }
+
+/// Terminó algo que todavía no se miró.
+pub fn Hilo.nuevo(h: Hilo) -> bool { h.estado is .Listo && h.sin_ver() }
+
+/// La visita corresponde al resultado que se leyó. El fin del turno sigue fechando la actividad.
+pub fn Hilo.fecha_resultado(h: Hilo) -> str {
+    if h.estado_corrida is "interrupted" | "cancelled" { return "" }
+    if h.resultado_anterior is .Some(fecha) { fecha.clone() } else { h.fin.clone() }
+}
+
+priv fn Hilo.sin_ver(h: Hilo) -> bool {
+    if h.visto.is_empty() { return false }
+    let fecha = h.fecha_resultado()
+    if fecha.is_empty() { return false }
+    let fin = std.time.parse_rfc3339(fecha) catch { std.Malformed { .. } => return false }
+    let visita = std.time.parse_rfc3339(h.visto) catch { std.Malformed { .. } => return true }
+    fin.ns > visita.ns
+}
+
+/// El `Needs you` de T3: el agente espera algo que solo puede hacer la persona, afuera del hilo.
+pub fn Hilo.te_necesita(h: Hilo) -> bool {
+    if !(h.estado is .Listo) { return false }
+    for t in h.tareas { if t.espera_usuario { return true } }
+    false
+}
+
+/// El `Waiting` de T3: terminó el turno y quedó andando algo que el agente espera. Un servidor de desarrollo no cuenta.
+pub fn Hilo.en_espera(h: Hilo) -> bool {
+    if h.estado is .Espera { return true }
+    if !(h.estado is .Listo) || h.te_necesita() { return false }
+    for t in h.tareas { if t.frena() { return true } }
+    false
+}
+
+/// `resolveThreadListRowStatus`: una falla que ya se miró deja de marcarse.
+pub fn Hilo.falla_vista(h: Hilo) -> bool { h.estado is .Fallo && h.visto.len() > 0 && !h.sin_ver() }
+
+/// `shouldRecedeThreadListRow`: la fila se apaga si el hilo trabaja, o si ya se leyó y no tiene nada nuevo.
+pub fn Hilo.retrocede(h: Hilo) -> bool {
+    if h.te_necesita() { return false }
+    match h.estado {
+        .Pregunta => false,
+        .Trabajando | .Espera => true,
+        .Fallo => h.falla_vista(),
+        .Permiso => !h.sin_ver(),
+        .Listo => h.en_espera() || !h.sin_ver(),
+    }
+}
+
+/// `effectiveSnoozed`: un permiso, una pregunta nueva o una falla nueva lo despiertan antes de hora.
+/// Las fechas del servidor vienen todas igual escritas: se comparan como texto.
+pub fn Hilo.pospuesto(h: Hilo, ahora: str) -> bool {
+    if h.pospuesto_hasta.len() == 0 || !(std.text.cmp(h.pospuesto_hasta, ahora) is .Greater) { return false }
+    match h.estado {
+        .Permiso => false,
+        .Pregunta => !(std.text.cmp(h.pregunto, h.pospuesto_desde) is .Greater),
+        .Fallo => !(std.text.cmp(h.fin, h.pospuesto_desde) is .Greater),
+        _ => true,
+    }
+}
+
+/// Si `a` es posterior a `b`. Las fechas del servidor vienen todas igual escritas.
+priv fn despues_de(a: str, b: str) -> bool { std.text.cmp(a, b) is .Greater }
+
+/// `threadWokeAt`: cuándo volvió uno pospuesto, a su hora o antes porque pasó algo; vacío si no estuvo o si todavía duerme.
+pub fn Hilo.desperto_a(h: Hilo, ahora: str) -> str {
+    if h.pospuesto_hasta.len() == 0 || h.pospuesto(ahora) { return "" }
+    let antes = match h.estado {
+        .Permiso => h.pospuesto_desde.clone(),
+        .Pregunta => if despues_de(h.pregunto, h.pospuesto_desde) { h.pregunto.clone() } else { "" },
+        .Fallo => if despues_de(h.fin, h.pospuesto_desde) { h.fin.clone() } else { "" },
+        _ => "",
+    }
+    if antes.len() > 0 { antes } else if despues_de(h.pospuesto_hasta, ahora) { "" } else { h.pospuesto_hasta.clone() }
+}
+
+/// El `Woke` de T3: volvió y todavía no se lo miró.
+pub fn Hilo.desperto(h: Hilo, ahora: str) -> bool {
+    let cuando = h.desperto_a(ahora)
+    cuando.len() > 0 && !h.terminado && (h.visto.len() == 0 || despues_de(cuando, h.visto))
+}
+
+/// `sortPinnedThreadsByOrderKey`: los fijados primero; entre ellos, los que tienen lugar propio y después los más nuevos.
+pub fn comparar_filas(a: Hilo, b: Hilo) -> std.Ordering {
+    if (a.fijado.len() > 0) != (b.fijado.len() > 0) { return if a.fijado.len() > 0 { .Less } else { .Greater } }
+    if a.fijado.len() == 0 { return std.text.cmp(b.cambio, a.cambio) }
+    if (a.lugar_fijado.len() > 0) != (b.lugar_fijado.len() > 0) { return if a.lugar_fijado.len() > 0 { .Less } else { .Greater } }
+    let por_lugar = if a.lugar_fijado.len() > 0 { std.text.cmp(a.lugar_fijado, b.lugar_fijado) } else { std.text.cmp(b.creado, a.creado) }
+    if por_lugar is .Equal { std.text.cmp(a.clave(), b.clave()) } else { por_lugar }
+}
+
+/// `getSidebarThreadShelf` e `isThreadWorking`: lo que espera a otro agente o a un comando también está trabajando. Uno
+/// fijado se queda arriba aunque trabaje.
+pub fn Hilo.seccion(h: Hilo, ahora: str) -> Seccion {
+    if h.pospuesto(ahora) { return .Pospuesto }
+    if h.terminado { return .Terminado }
+    if h.fijado.len() > 0 || h.grupo is .Some(_) { return .Activo }
+    if h.estado is .Trabajando || h.en_espera() { .Trabajando } else { .Activo }
+}
+
+@derive(std.Json) pub struct Proyecto {
+    pub id: str
+    pub servidor: str = ""
+    pub titulo: str
+    pub ruta: str
+    pub icono: IconoElegido = IconoElegido {}
+    /// La ruta del ícono, si no es el que encuentra el servidor solo.
+    pub favicon: str = ""
+    pub scripts: Vec<ScriptDeProyecto> = []
+    pub repositorio: str = ""
+    pub remoto: str = ""
+    pub raiz: str = ""
+}
+
+/// Un comando que el proyecto deja a mano (`ProjectScript`).
+@derive(Eq, std.Json) pub struct ScriptDeProyecto {
+    pub id: str
+    pub nombre: str
+    pub comando: str
+    /// Se corta cuando el hilo se da por terminado.
+    pub hasta_terminar: bool = false
+}
+
+/// Cuánto de la memoria del modelo ocupa la conversación.
+@derive(Eq, Show, std.Json) pub struct Contexto {
+    /// 0 si no se sabe.
+    pub usado: u64 = 0
+    pub tope: u64 = 0
+    /// De qué conversación del proveedor es, y cuándo se midió.
+    pub de: str = ""
+    pub cuando: str = ""
+    /// Lo contó un turno o un resumen: vale más que lo que quedó anotado en la conversación.
+    pub medido: bool = false
+}
+
+/// Una tarea programada de T3 (`ScheduledTask`).
+@derive(Eq, Show) pub struct TareaProgramada {
+    pub id: str
+    pub titulo: str
+    pub proyecto: str
+    /// Vacío si cada vez abre un hilo nuevo.
+    pub hilo: str
+    pub prendida: bool
+    /// `Every 30m`, `Mon, Fri at 09:30`.
+    pub cada: str
+    pub proxima: str
+    pub fallo: bool
+}
+
+@derive(std.Json) pub struct Subagente {
+    pub id: str
+    pub hijo: str
+    pub titulo: str
+    pub proveedor: str
+    pub estado: str
+    pub progreso: str
+    pub resultado: str
+    pub desde: str = ""
+    pub hasta: str = ""
+    pub corrida: str = ""
+    /// Lo lanzó T3 y tiene hilo propio.
+    pub propio: bool = false
+    /// Lo lanzó el agente por su cuenta y T3 sabe cómo frenarlo.
+    pub nativo_frenable: bool = false
+    /// El servidor donde vive su hilo, si no es el del padre, y cómo se llama.
+    pub servidor_hijo: str = ""
+    pub nombre_servidor: str = ""
+}
+
+pub fn Subagente.corriendo(s: Subagente) -> bool {
+    s.estado == "pending" || s.estado == "running" || s.estado == "waiting"
+}
+
+/// Igual que `canStop` de T3.
+pub fn Subagente.frenable(s: Subagente) -> bool {
+    s.corriendo() && (s.propio && (s.corrida.len() > 0 || s.hijo.len() > 0) || s.nativo_frenable && s.corrida.len() > 0)
+}
+
+@derive(Copy, Eq, Show, std.Json) pub enum ClaseTarea { Subagente, Comando, Monitor, Otra }
+
+/// Trabajo que sigue después de que terminó la corrida (`pendingBackgroundTasks`).
+@derive(std.Json) pub struct TareaFondo {
+    pub id: str
+    pub clase: ClaseTarea
+    pub descripcion: str
+    pub hijo: str
+    pub esperada: bool
+    pub espera_usuario: bool
+    pub servidor_hijo: str = ""
+}
+
+@derive(Copy, Eq, Show, std.Json) pub struct AlturaHtml { pub ancho: u64, pub alto: u64 }
+
+@derive(std.Json) pub struct HtmlRender {
+    pub id: str
+    pub titulo: str
+    pub alto: u64
+    /// De menor a mayor ancho.
+    pub alturas: Vec<AlturaHtml>
+}
+
+@derive(std.Json) pub struct Opcion {
+    pub valor: str, pub texto: str, pub detalle: str
+    /// Lo que hay que saber antes de elegirla.
+    pub aviso: str = ""
+    pub previa: str = ""
+}
+
+@derive(std.Json) pub struct Pregunta {
+    pub id: str
+    pub titulo: str
+    pub texto: str
+    pub opciones: Vec<Opcion>
+    pub varias: bool
+    pub libre: bool
+    /// Si falta, se exige respuesta simple pero se admiten cero marcas en las múltiples.
+    pub obligatoria: Option<bool> = .None
+    pub minimo: u64 = 0
+    pub inicial: Option<str> = .None
+    /// Lo que figura en el historial una vez contestada.
+    pub respuesta: str = ""
+    pub adjuntos: Vec<Adjunto> = []
+}
+
+@derive(Copy, Eq, Show, std.Json) pub enum TipoItem {
+    Usuario, Asistente, Pienso, Paso, Subagente, AvisoSubagente, Aviso, Html, Permiso, Pregunta, Secreto, Plan, Fallo, Nada, PedidoEquipo, Traspaso
+}
+
+/// Qué pasa con la salida de una herramienta.
+@derive(Copy, Eq, Show, std.Json) pub enum Salida {
+    SinSalida
+    Entera
+    /// El servidor no la mandó: hay que pedírsela.
+    Omitida
+    /// El servidor ya la borró (`deleteOldToolCalls`, #63120): no se pide.
+    Vencida
+}
+
+/// Un archivo que ya está en el servidor (`ChatAttachment`).
+@derive(Eq, std.Json) pub struct Adjunto { pub id: str, pub nombre: str, pub mime: str, pub bytes: u64, pub imagen: bool }
+
+/// Una entrada del hilo.
+@derive(std.Json) pub struct Item {
+    pub id: str
+    pub orden: u64 = 0
+    pub tipo: TipoItem = .Paso
+    pub traspaso: Option<TraspasoContexto> = .None
+    pub cambio_modelo: Option<CambioModelo> = .None
+    pub texto: str = ""
+    pub detalle: str = ""
+    pub proveedor: str = ""
+    pub resultado: str = ""
+    /// Con qué se busca al subagente: su hilo y sus tareas.
+    pub hijo: str = ""
+    pub servidor_hijo: str = ""
+    pub nombre_servidor: str = ""
+    pub claves: Vec<str> = []
+    pub activo: bool = false
+    pub pedido: str = ""
+    pub opciones: Vec<Opcion> = []
+    pub preguntas: Vec<Pregunta> = []
+    pub contestada: bool = false
+    /// Se puede cerrar sin contestar.
+    pub descartable: bool = false
+    pub respondio: str = ""
+    /// El agente que envió el mensaje, contestó la pregunta o pidió la interrupción.
+    pub autor: Option<Lugar> = .None
+    pub html: Option<HtmlRender> = .None
+    pub salida: Salida = .SinSalida
+    pub corrida: str = ""
+    pub desde: str = ""
+    pub hasta: str = ""
+    /// El mensaje del que salió: con esto se lo cita.
+    pub mensaje: str = ""
+    /// El principio de la respuesta que contesta.
+    pub cita: str = ""
+    pub citas: Vec<CitaPasaje> = []
+    /// En Desktop también se puede escribir antes o entre las citas.
+    pub entre_citas: Vec<str> = []
+    pub adjuntos: Vec<Adjunto> = []
+    pub permiso: Option<DetallePermiso> = .None
+    pub secreto: Option<PedidoSecreto> = .None
+    pub equipo: Option<PedidoEquipo> = .None
+    /// Lo que hace falta para volver a escribirlo: la referencia de la cita, los archivos que nombra y sus registros.
+    pub referencia: str = ""
+    pub menciones: Vec<str> = []
+    pub registros: Vec<str> = []
+    /// No lo escribió una persona: una automatización u otro agente.
+    pub ajeno: bool = false
+    /// Empezó un turno; los que se meten en uno que ya corre, no.
+    pub abre_turno: bool = false
+    pub sin_intencion: bool = true
+    pub intervencion: bool = false
+    pub sin_leer_por_agente: bool = false
+    /// Un aviso del asistente no reemplaza la respuesta de la corrida.
+    pub asincrono: bool = false
+    pub completa: bool = true
+    pub sesion_nueva: bool = false
+    pub fase: str = ""
+    pub herramienta: str = ""
+    pub origen_aviso: str = ""
+    pub corrida_origen: str = ""
+    pub interrumpida: bool = false
+    pub freno: bool = false
+    pub freno_cancelado: bool = false
+    pub compactando: bool = false
+    pub compactado: bool = false
+    /// De un paso: qué clase fue, los archivos que tocó, si salió mal, y cómo lo describe el agente (o si creó o editó).
+    pub accion: Accion = .Nada
+    pub rutas: Vec<str> = []
+    pub fallo: bool = false
+    pub nota: str = ""
+}
+
+pub fn js(s: str) -> str { std.json.encode<str>(s) }
+
+/// El texto de un campo que puede faltar o ser de otra forma.
+priv fn txt(c: std.json.Cursor, clave: str) -> str {
+    let v = try c.opt_str(clave)
+    if v is .Ok(.Some(s)) { s } else { "" }
+}
+
+priv fn si(c: std.json.Cursor, clave: str) -> bool {
+    try { c.opt_bool(clave)? ?? false } catch { std.json.Bad { .. } => false }
+}
+
+/// Un campo que está y no es `null`.
+priv fn hay(c: std.json.Cursor, clave: str) -> Option<std.json.Cursor> {
+    try {
+        let v = c.opt_field(clave)?
+        if v is .Some(x) && !(x.kind()? is .Null) { return .Some(x) }
+        .None
+    } catch { std.json.Bad { .. } => .None }
+}
+
+/// Recorre una lista; nada si falta o no es lista.
+priv fn cada(c: std.json.Cursor, clave: str, ver: (std.json.Cursor) -> () fails E) fails { std.json.Bad, E } {
+    if hay(c, clave) is .Some(x) && x.kind()? is .Array {
+        let v = x
+        while v.next_elem()? is .Some(e) { ver(e)? }
+    }
+}
+
+priv fn primera_linea(s: str) -> str {
+    for l in s.lines() {
+        let t = l.trim()
+        if t.len() > 0 { return t }
+    }
+    ""
+}
+
+pub fn leer_hilo(c: std.json.Cursor) -> Hilo fails { std.json.Bad } {
+    let estado_t3 = txt(c, "status")
+    let estado: Estado = match estado_t3 {
+        "running" | "starting" | "preparing" => .Trabajando,
+        "waiting" => .Espera,
+        "failed" => .Fallo,
+        _ => .Listo,
+    }
+    let corrida = if estado_t3 == "queued" { "" } else { txt(c, "activeRunId") }
+    if estado is .Listo && corrida.len() > 0 { estado = .Trabajando }
+    let empezo = txt(c, "activityRunStartedAt")
+    if empezo.len() == 0 { empezo = txt(c, "latestRunStartedAt") }
+    let h = Hilo {
+        id: c.field("id")?.as_str()?, proyecto: txt(c, "projectId"), titulo: txt(c, "title"), corrida, empezo
+        ultima_corrida: txt(c, "latestRunId"), estado_corrida: estado_t3.clone()
+        freno_pedido: si(c, "latestRunStopRequested")
+        resultado_anterior: if si(c, "latestRunQuiet") { .Some(txt(c, "lastResultAt")) } else { .None }
+        subagentes_activos: if estado_t3 == "queued" { 0 } else { c.u64_or("runningSubagentCount", 0) ?? 0 }
+        fin: txt(c, "latestRunCompletedAt"), visto: txt(c, "lastVisitedAt"), cambio: txt(c, "updatedAt")
+        archivado: txt(c, "archivedAt").len() > 0 || txt(c, "deletedAt").len() > 0, tareas: leer_tareas(c)?
+        vivo: txt(c, "activityRunStatus").len() > 0 || estado is .Trabajando || estado is .Espera
+        permisos: txt(c, "runtimeMode"), plan: txt(c, "interactionMode") == "plan", copia: txt(c, "worktreePath"), rama: txt(c, "branch")
+        terminado: txt(c, "settledOverride") == "settled", pospuesto_hasta: txt(c, "snoozedUntil"), pospuesto_desde: txt(c, "snoozedAt")
+        creado: txt(c, "createdAt"), fijado: txt(c, "pinnedAt"), lugar_fijado: txt(c, "pinOrderKey")
+        grupo: leer_grupo_hilos(c)?
+        solicitada: txt(c, "latestRunRequestedAt"), clase_de_fallo: txt(c, "lastErrorClass"), cupo_vuelve: txt(c, "usageLimitResetAt"), reanudar: leer_reanudar(c)
+    }
+    if h.ultima_corrida.is_empty() { h.ultima_corrida = h.corrida.clone() }
+    h.oculto = h.archivado
+    if hay(c, "pendingRuntimeRequest") is .Some(p) {
+        estado = if txt(p, "kind") == "user_input" { .Pregunta } else { .Permiso }
+        h.pregunto = txt(p, "createdAt")
+        h.pedido_pendiente = txt(p, "id")
+        h.solo_persona = si(p, "userOnly")
+    }
+    h.estado = estado
+    if hay(c, "lineage") is .Some(l) {
+        let hijo = txt(l, "relationshipToParent") == "subagent"
+        h.lateral = si(l, "sideChat") && !h.oculto
+        h.oculto = h.oculto || hijo || si(l, "sideChat") || si(l, "workflowStep")
+        if hijo || si(l, "sideChat") { h.padre = txt(l, "parentThreadId") }
+    }
+    h.origen = leer_origen_hilo(c)
+    if h.origen is .Some(o) && o.clase is .Subagente {
+        h.padre = o.lugar.hilo.clone()
+        h.servidor_padre = o.lugar.servidor.clone()
+    }
+    // Mientras se está yendo, o si no pudo, sigue acá.
+    if hay(c, "handoff") is .Some(x) {
+        match txt(x, "state") {
+            "departed" => { h.sigue_en = clave_de(txt(x, "environmentId"), txt(x, "threadId")) },
+            "failed" => { h.fallo_mudanza = "Could not move the thread to ${txt(x, "label")}: ${txt(x, "lastError")}" },
+            _ => { h.mudando = txt(x, "label") },
+        }
+    }
+    if hay(c, "modelSelection") is .Some(m) { h.modelo = leer_eleccion(m)? }
+    h
+}
+
+priv fn leer_scripts(c: std.json.Cursor, clave: str) -> Vec<ScriptDeProyecto> fails { std.json.Bad } {
+    let out: Vec<ScriptDeProyecto> = []
+    cada(c, clave) { x => if txt(x, "command").trim().len() > 0 { out.push(ScriptDeProyecto { id: txt(x, "id"), nombre: txt(x, "name"), comando: txt(x, "command"), hasta_terminar: si(x, "stopOnSettle") }) } }?
+    out
+}
+
+/// Lo que dice `usage` (`tokenUsage` o `contextUsage`).
+priv fn leer_uso(usage: std.json.Cursor, de: str, cuando: str, medido: bool) -> Contexto fails { std.json.Bad } {
+    Contexto { usado: usage.u64_or("usedTokens", 0)?, tope: if hay(usage, "maxTokens") is .Some(t) { t.as_u64()? } else { 0 }, de: de.clone(), cuando: cuando.clone(), medido }
+}
+
+/// El de un turno, el de la conversación con el proveedor o el que quedó después de resumirla. Los subagentes tienen la suya,
+/// con dueño: esas no cuentan.
+priv fn contexto_en(tipo: str, x: std.json.Cursor) -> Option<Contexto> fails { std.json.Bad } {
+    match tipo {
+        "provider-turn.updated" => if hay(x, "tokenUsage") is .Some(u) { .Some(leer_uso(u, txt(x, "providerThreadId"), txt(u, "updatedAt"), true)?) } else { .None },
+        "provider-thread.updated" => {
+            if txt(x, "ownerNodeId").len() > 0 { return .None }
+            let vacio = Contexto { de: txt(x, "id"), cuando: txt(x, "updatedAt") }
+            .Some(if hay(x, "contextUsage") is .Some(u) { leer_uso(u, vacio.de, vacio.cuando, false)? } else { vacio })
+        },
+        "turn-item.updated" => {
+            if txt(x, "type") != "compaction" || txt(x, "status") != "completed" || hay(x, "afterTokenCount") is .None { return .None }
+            let fin = txt(x, "completedAt")
+            .Some(Contexto { usado: x.u64_or("afterTokenCount", 0)?, de: txt(x, "providerThreadId"), cuando: if fin.len() > 0 { fin } else { txt(x, "updatedAt") }, medido: true })
+        },
+        _ => .None,
+    }
+}
+
+pub fn contexto_de_evento(e: std.json.Cursor) -> Option<Contexto> fails { std.json.Bad } {
+    let tipo = txt(e, "type")
+    if tipo != "provider-turn.updated" && tipo != "provider-thread.updated" && tipo != "turn-item.updated" { return .None }
+    contexto_en(tipo, e.field("payload")?)?
+}
+
+/// Suma lo que se supo después. Lo de otra conversación vale solo si es la que pasó a usar el hilo.
+pub fn Contexto.con(antes: Contexto, x: Contexto) -> Contexto {
+    if x.de.len() > 0 && x.de != antes.de { return if x.medido { antes.clone() } else { x.clone() } }
+    if !x.medido && (antes.medido || x.usado == 0) { return antes.clone() }
+    // Lo medido antes no pisa lo de después. Las dos fechas son del mismo servidor y se escriben igual.
+    if antes.medido == x.medido && std.text.cmp(x.cuando, antes.cuando) is .Less { return antes.clone() }
+    Contexto { tope: if x.tope > 0 { x.tope } else { antes.tope }, de: antes.de.clone(), ..x.clone() }
+}
+
+/// El de una proyección entera (`OrchestrationV2ThreadProjection`).
+pub fn leer_contexto(p: std.json.Cursor) -> Contexto fails { std.json.Bad } {
+    let activa = if hay(p, "thread") is .Some(h) { txt(h, "activeProviderThreadId") } else { "" }
+    let out = Contexto { de: activa.clone() }
+    if activa.len() == 0 { return out }
+    for clase in [("providerThreads", "provider-thread.updated"), ("providerTurns", "provider-turn.updated"), ("turnItems", "turn-item.updated")] {
+        cada(p, clase.0) { x => if contexto_en(clase.1, x)? is .Some(n) && (n.de == activa || n.de.len() == 0) { out = out.con(n) } }?
+    }
+    out
+}
+
+/// `82k`, `1.2M`.
+pub fn fichas_cortas(n: u64) -> str {
+    if n < 1000 { return "$n" }
+    if n < 999_500 { return "${(n + 500) / 1000}k" }
+    let decimas = (n + 50_000) / 100_000
+    if decimas % 10 == 0 { "${decimas / 10}M" } else { "${decimas / 10}.${decimas % 10}M" }
+}
+
+priv const DIAS_CORTOS: [str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+
+priv fn cada_cuanto(c: std.json.Cursor) -> str fails { std.json.Bad } {
+    match txt(c, "type") {
+        "interval" => {
+            let ms = c.u64_or("everyMs", 0)?
+            if ms > 60_000 && ms % 60_000 != 0 { return "Every ${minutos_de_tarea(ms)}m" }
+            let minutos = ms / 60_000
+            "Every ${if minutos < 1 { "minute" } else if minutos % 1440 == 0 { "${minutos / 1440}d" } else if minutos % 60 == 0 { "${minutos / 60}h" } else { "${minutos}m" }}"
+        },
+        "fixed_time" => {
+            let dias: Vec<str> = []
+            cada(c, "weekdays") { d => dias.push(DIAS_CORTOS[d.as_u64()? % 7].clone()) }?
+            "${if dias.is_empty() || dias.len() == 7 { "Daily" } else { std.text.join(dias, ", ") }} at ${txt(c, "timeOfDay")}"
+        },
+        "webhook" => "On webhook",
+        _ => "Once",
+    }
+}
+
+priv fn leer_programada(t: std.json.Cursor) -> TareaProgramada fails { std.json.Bad } {
+    TareaProgramada {
+        id: txt(t, "id"), titulo: txt(t, "title"), proyecto: txt(t, "projectId"), hilo: txt(t, "threadId"), prendida: si(t, "enabled")
+        cada: if hay(t, "schedule") is .Some(h) { cada_cuanto(h)? } else { "" }, proxima: txt(t, "nextRunAt"), fallo: txt(t, "lastRunStatus") == "failed"
+    }
+}
+
+/// `scheduledTasks.subscribe`.
+pub fn leer_programadas(valor: str) -> Vec<TareaProgramada> {
+    try {
+        let out: Vec<TareaProgramada> = []
+        cada(std.json.Cursor.new(valor), "tasks") { t => out.push(leer_programada(t)?) }?
+        out
+    } catch { std.json.Bad { .. } => [] }
+}
+
+/// `github.com/yo/app` y, si el proyecto es una carpeta de adentro, cuál. Sin saber dónde empieza el repositorio no se afirma nada.
+priv fn repositorio_de(remoto: str, raiz: str, ruta: str) -> str {
+    if remoto.is_empty() || raiz.is_empty() { return "" }
+    if ruta == raiz { return remoto.lower() }
+    if ruta.starts_with("$raiz/") { "${remoto.lower()} ${ruta[raiz.len() + 1..ruta.len()]}" } else { "" }
+}
+
+pub fn leer_proyecto(c: std.json.Cursor) -> Proyecto fails { std.json.Bad } {
+    let p = Proyecto { id: c.field("id")?.as_str()?, titulo: txt(c, "title"), ruta: txt(c, "workspaceRoot"), favicon: txt(c, "faviconPath") }
+    p.scripts = leer_scripts(c, "scripts")?
+    if hay(c, "repositoryIdentity") is .Some(r) {
+        p.raiz = txt(r, "rootPath")
+        p.repositorio = repositorio_de(txt(r, "canonicalKey"), p.raiz, p.ruta)
+        if hay(r, "origin") is .Some(o) { p.remoto = remoto_git(txt(o, "remoteUrl")) }
+        if p.remoto.is_empty() && hay(r, "locator") is .Some(l) { p.remoto = remoto_git(txt(l, "remoteUrl")) }
+    }
+    if hay(c, "projectIcon") is .Some(i) {
+        // Un dibujo de Lucide se muestra con la sigla y su color.
+        p.icono = IconoElegido { texto: txt(i, if txt(i, "kind") == "emoji" { "emoji" } else { "text" }), color: txt(i, "color") }
+        if p.icono.texto.len() == 0 { p.icono.texto = txt(i, "monogram") }
+        if p.icono.texto.len() == 0 { p.icono.texto = sigla(p.titulo) }
+    }
+    p
+}
+
+/// Un subagente de la proyección (`id`) o la entrada `subagent` del hilo (`subagentId`).
+pub fn leer_subagente(c: std.json.Cursor) -> Subagente {
+    let hijo = txt(c, "childThreadId")
+    let (servidor_hijo, nombre_servidor) = ("", "")
+    if hay(c, "remoteChild") is .Some(r) {
+        hijo = txt(r, "threadId")
+        servidor_hijo = txt(r, "environmentId")
+        nombre_servidor = txt(r, "label")
+    }
+    let titulo = txt(c, "title").trim()
+    if titulo.len() == 0 { titulo = primera_linea(txt(c, "prompt")) }
+    let proveedor = txt(c, "driver")
+    // "remote" y "acpRegistry" no dicen qué agente es: lo dice la instancia.
+    if proveedor.len() == 0 || proveedor == "remote" || proveedor == "acpRegistry" { proveedor = txt(c, "providerInstanceId") }
+    let id = txt(c, "subagentId")
+    if id.len() == 0 { id = txt(c, "id") }
+    let estado = txt(c, "status")
+    if estado == "idle" && si(c, "parked") { estado = "waiting" }
+    let origen = txt(c, "origin")
+    let identificable = hay(c, "nativeTaskRef") is .Some(n) && txt(n, "strength") == "strong" && !txt(n, "nativeId").trim().is_empty()
+    Subagente {
+        id, hijo, titulo: if titulo.len() > 0 { titulo } else { "Subagent" }, estado
+        desde: txt(c, "startedAt"), hasta: txt(c, "completedAt")
+        progreso: txt(c, "progress"), resultado: txt(c, "result"), corrida: txt(c, "runId"), propio: origen == "app_owned"
+        nativo_frenable: origen == "provider_native" && (txt(c, "driver") is "claudeAgent" | "githubCopilot") && identificable && !txt(c, "runId").is_empty(), proveedor, servidor_hijo, nombre_servidor
+    }
+}
+
+/// `pendingBackgroundTasks` de un hilo.
+pub fn leer_tareas(c: std.json.Cursor) -> Vec<TareaFondo> fails { std.json.Bad } {
+    let out: Vec<TareaFondo> = []
+    cada(c, "pendingBackgroundTasks") { t =>
+        let hijo = txt(t, "childThreadId")
+        let servidor_hijo = ""
+        if hay(t, "remoteChild") is .Some(r) { hijo = txt(r, "threadId"); servidor_hijo = txt(r, "environmentId") }
+        out.push(TareaFondo {
+            id: txt(t, "taskId")
+            clase: match txt(t, "kind") {
+                "subagent" => .Subagente,
+                "command" => .Comando,
+                "monitor" => .Monitor,
+                _ => .Otra,
+            }
+            descripcion: txt(t, "description").trim(), hijo, servidor_hijo
+            esperada: si(t, "awaited"), espera_usuario: si(t, "needsUserAction")
+        })
+    }?
+    out
+}
+
+pub fn ClaseTarea.nombre(c: ClaseTarea) -> str {
+    match c { .Subagente => "subagent", .Comando => "command", .Monitor => "monitor", .Otra => "background task" }
+}
+
+/// Un comando o monitor suelto suele ser un servidor de desarrollo: solo cuenta como espera si el
+/// agente lo marcó.
+priv fn TareaFondo.frena(t: TareaFondo) -> bool {
+    t.esperada || t.clase is .Subagente || t.clase is .Otra
+}
+
+priv fn unir(partes: [str]) -> str {
+    let out = ""
+    for i in 0..partes.len() {
+        if i > 0 { out.push(if i + 1 == partes.len() { " and " } else { ", " }) }
+        out.push(partes[i])
+    }
+    out
+}
+
+/// La línea de arriba del compositor: `Waiting · X`, `Running 2 commands`, `Waiting on you · X`.
+/// Vacía si no queda nada andando.
+pub fn texto_de_espera(tareas: [TareaFondo]) -> str {
+    let tuyas = [if t.descripcion.len() > 0 { t.descripcion.clone() } else { t.clase.nombre() } for t in tareas if t.espera_usuario]
+    if !tuyas.is_empty() { return "Waiting on you · ${unir(tuyas)}" }
+    if tareas.is_empty() { return "" }
+    let verbo = "Running"
+    for t in tareas { if t.frena() { verbo = "Waiting" } }
+    if tareas.len() == 1 {
+        let t = tareas[0]
+        if t.descripcion.len() > 0 { return "$verbo · ${primera_linea(t.descripcion)}" }
+        return if verbo == "Waiting" { "Waiting on a ${t.clase.nombre()}" } else { "Running a ${t.clase.nombre()}" }
+    }
+    let grupos: Vec<str> = []
+    let clases: [ClaseTarea; 4] = [.Subagente, .Comando, .Monitor, .Otra]
+    for clase in clases {
+        let n: u64 = 0
+        for t in tareas { if t.clase == clase { n += 1 } }
+        if n > 0 { grupos.push("$n ${clase.nombre()}${if n == 1 { "" } else { "s" }}") }
+    }
+    if verbo == "Waiting" { "Waiting on ${unir(grupos)}" } else { "Running ${unir(grupos)}" }
+}
+
+/// La tabla `heights`: pares `[ancho, alto]`. Con uno solo inválido, T3 descarta la tabla entera.
+priv fn leer_alturas(c: std.json.Cursor) -> Vec<AlturaHtml> {
+    try {
+        let out: Vec<AlturaHtml> = []
+        let mala = false
+        cada(c, "heights") { par =>
+            let (ancho, alto) = (par.index(0)?.as_u64()?, par.index(1)?.as_u64()?)
+            if ancho == 0 || ancho > 10_000 || alto == 0 { mala = true }
+            out.push(AlturaHtml { ancho, alto })
+        }?
+        if mala || out.len() > 24 { return [] }
+        out.sort_by({ a, b => a.ancho.cmp(b.ancho) })
+        out
+    } catch { std.json.Bad { .. } => [] }
+}
+
+/// La vista `html_render` en la salida de una herramienta: suelta, dentro de `structuredContent`, o
+/// como JSON en un bloque de texto.
+pub fn leer_html(c: std.json.Cursor) -> Option<HtmlRender> { buscar_html(c, 0) }
+
+priv fn buscar_html(c: std.json.Cursor, hondo: u64) -> Option<HtmlRender> {
+    if hondo > 5 { return .None }
+    try {
+        match c.kind()? {
+            .Str => {
+                let s = c.as_str()?
+                if !s.trim().starts_with("{") { return .None }
+                buscar_html(std.json.Cursor.new(s), hondo + 1)
+            },
+            .Array => {
+                let it = c
+                while it.next_elem()? is .Some(e) {
+                    if hay(e, "text") is .Some(t) && buscar_html(t, hondo + 1) is .Some(h) { return .Some(h) }
+                }
+                .None
+            },
+            .Object => {
+                if si(c, "isError") || si(c, "is_error") { return .None }
+                if hay(c, "htmlRender") is .Some(r) {
+                    let id = txt(r, "attachmentId").trim()
+                    if id.len() == 0 || id.len() > 256 { return .None }
+                    let titulo = txt(r, "title").trim()
+                    let alto = try { r.field("height")?.as_f64()? } catch { std.json.Bad { .. } => 320.0 }
+                    return .Some(HtmlRender {
+                        id, titulo: if titulo.len() > 0 { titulo } else { "HTML" }
+                        alto: if alto > 0.0 && alto < 100_000.0 { alto.to_u64() } else { 320 }
+                        alturas: leer_alturas(r)
+                    })
+                }
+                if hay(c, "structuredContent") is .Some(d) { return buscar_html(d, hondo + 1) }
+                if hay(c, "content") is .Some(d) { return buscar_html(d, hondo + 1) }
+                .None
+            },
+            _ => .None,
+        }
+    } catch { std.json.Bad { .. } => .None }
+}
+
+/// El alto medido para `ancho`: el mayor entre la medida de abajo y la de arriba.
+priv fn medido(alturas: [AlturaHtml], ancho: u64) -> u64 {
+    for i in 0..alturas.len() {
+        if alturas[i].ancho >= ancho {
+            let bajo = if alturas[i].ancho == ancho || i == 0 { i } else { i - 1 }
+            return std.num.max(alturas[bajo].alto, alturas[i].alto)
+        }
+    }
+    alturas[alturas.len() - 1].alto
+}
+
+/// Igual que `htmlRenderFrameHeight` de T3.
+pub fn HtmlRender.alto_para(r: HtmlRender, ancho: u64) -> u64 {
+    let alto = r.alto
+    if !r.alturas.is_empty() {
+        // Si lo que pidió el agente ya era más bajo que lo medido a 728, es a propósito: se respeta.
+        let tope: u64 = if medido(r.alturas, 728) > r.alto { r.alto } else { 2000 }
+        alto = std.num.min(tope, medido(r.alturas, ancho))
+    }
+    std.num.min(std.num.max(alto, 80), 2000)
+}
+
+priv fn leer_opciones(c: std.json.Cursor) -> Vec<Opcion> fails { std.json.Bad } {
+    let out: Vec<Opcion> = []
+    cada(c, "options") { o =>
+        let texto = txt(o, "label")
+        let valor = txt(o, "decision")
+        // Un value explícito puede ser vacío o tener espacios significativos.
+        if valor.len() == 0 { valor = o.opt_str("value")? ?? texto.trim() }
+        let detalle = txt(o, "description")
+        out.push(Opcion { valor, texto: texto.clone(), detalle: if detalle == texto { "" } else { detalle }, aviso: txt(o, "warning"), previa: txt(o, "preview") })
+    }?
+    out
+}
+
+priv fn decision(valor: str, texto: str) -> Opcion { Opcion { valor: valor.clone(), texto: texto.clone(), detalle: "" } }
+
+priv fn decisiones() -> Vec<Opcion> {
+    [decision("accept", "Approve"), decision("acceptForSession", "Always allow this session"), decision("decline", "Decline"), decision("cancel", "Cancel")]
+}
+
+priv fn leer_preguntas(c: std.json.Cursor) -> Vec<Pregunta> fails { std.json.Bad } {
+    let out: Vec<Pregunta> = []
+    cada(c, "questions") { q =>
+        out.push(Pregunta {
+            id: txt(q, "id"), titulo: txt(q, "header"), texto: txt(q, "question"), opciones: leer_opciones(q)?
+            varias: si(q, "multiSelect"), libre: q.opt_bool("allowCustomAnswer")? ?? true
+            obligatoria: q.opt_bool("required")?, minimo: q.u64_or("minSelections", 0)?, inicial: q.opt_str("initialAnswer")?
+        })
+    }?
+    out
+}
+
+/// Solo el nombre del archivo.
+priv fn nombre_de(ruta: str) -> str { std.path.file_name(ruta) catch { std.NotFound => ruta.clone() } }
+
+/// Lo más largo que se muestra (y se guarda) de una salida.
+priv const LARGO_SALIDA: u64 = 20_000
+
+/// La salida de una herramienta como texto: suelta, en bloques de contenido, o el JSON tal cual.
+priv fn texto_de_salida(c: std.json.Cursor) -> str fails { std.json.Bad } {
+    let out = match c.kind()? {
+        .Str => c.as_str()?,
+        .Array => {
+            let partes: Vec<str> = []
+            let it = c
+            while it.next_elem()? is .Some(e) { if txt(e, "text").len() > 0 { partes.push(txt(e, "text")) } }
+            std.text.join(partes, "\n")
+        },
+        .Object => {
+            for clave in ["content", "stdout", "text"] {
+                let .Some(x) = hay(c, clave) else { continue }
+                let s = texto_de_salida(x)?
+                if s.len() > 0 { return s }
+            }
+            ""
+        },
+        _ => "",
+    }
+    if out.len() == 0 && !(c.kind()? is .Null) { out = std.text.from_utf8_slice(c.raw()?) ?? "" }
+    if out.len() <= LARGO_SALIDA { return out }
+    "${out[0..out.floor_char_boundary(LARGO_SALIDA)]}\n…"
+}
+
+priv fn Item.leer_salida(mut it: Item, c: std.json.Cursor) fails { std.json.Bad } {
+    if si(c, "outputExpired") { it.salida = .Vencida } else if si(c, "outputOmitted") { it.salida = .Omitida } else if hay(c, "output") is .Some(o) {
+        it.salida = .Entera
+        it.resultado = texto_de_salida(o)?
+    }
+}
+
+priv fn leer_lista_adjuntos(c: std.json.Cursor) -> Vec<Adjunto> fails { std.json.Bad } {
+    let out: Vec<Adjunto> = []
+    if !(c.kind()? is .Array) { return out }
+    let lista = c
+    while lista.next_elem()? is .Some(a) {
+        let tipo = txt(a, "type")
+        if tipo == "image" || tipo == "file" { out.push(Adjunto { id: txt(a, "id"), nombre: txt(a, "name"), mime: txt(a, "mimeType"), bytes: a.u64_or("sizeBytes", 0)?, imagen: tipo == "image" }) }
+    }
+    out
+}
+
+priv fn leer_adjuntos(c: std.json.Cursor) -> Vec<Adjunto> fails { std.json.Bad } {
+    if hay(c, "attachments") is .Some(a) { leer_lista_adjuntos(a)? } else { [] }
+}
+
+/// Un mensaje que espera a que el agente termine: su corrida (`runs`) con lo que dice (`messages`).
+@derive(std.Json) pub struct EnCola {
+    pub corrida: str
+    pub mensaje: str
+    pub autor: Option<Lugar> = .None
+    pub orden: u64 = 0
+    pub posicion: u64 = 0
+    /// Alguien frenó al agente: la cola no sigue sola.
+    pub retenida: bool = false
+    /// Es un turno aparte (sesión nueva o respuesta con formato): no puede entrar en el de ahora.
+    pub aparte: bool = false
+    pub texto: str = ""
+    pub adjuntos: Vec<Adjunto> = []
+    pub registros: Vec<str> = []
+    /// Lo puso T3 y no una persona, por ejemplo al terminar un subagente.
+    pub automatico: bool = false
+    /// Hasta unir la corrida con su mensaje no se sabe si es una notificación.
+    pub leido: bool = false
+}
+
+pub struct Corrida { pub id: str, pub estado: str, pub en_cola: EnCola, pub intento: str = "", pub proveedor: str = "" }
+
+pub fn leer_corrida(c: std.json.Cursor) -> Corrida fails { std.json.Bad } {
+    let orden = c.u64_or("ordinal", 0)?
+    let q = EnCola {
+        corrida: txt(c, "id"), mensaje: txt(c, "userMessageId"), orden, posicion: orden, retenida: si(c, "queueHeld")
+        aparte: si(c, "freshContext") || hay(c, "outputSchema") is .Some(_)
+    }
+    if hay(c, "queuePosition") is .Some(p) { q.posicion = p.as_u64()? }
+    Corrida { id: q.corrida.clone(), estado: txt(c, "status"), en_cola: q, intento: txt(c, "activeAttemptId"), proveedor: txt(c, "providerThreadId") }
+}
+
+/// Un mensaje de una persona, tal como lo guarda el servidor. Todavía no dice en qué corrida espera.
+pub fn leer_mensaje(c: std.json.Cursor) -> EnCola fails { std.json.Bad } {
+    let q = EnCola { corrida: "", mensaje: txt(c, "id") }
+    q.leer_mensaje(c)?
+    q
+}
+
+/// Le pone lo que dice su mensaje.
+pub fn EnCola.leer_mensaje(mut q: EnCola, c: std.json.Cursor) fails { std.json.Bad } {
+    q.leido = true
+    q.autor = autor_de_mensaje(c)
+    q.texto = txt(c, "text")
+    q.adjuntos = leer_adjuntos(c)?
+    q.automatico = hay(c, "delegatedCompletion") is .Some(_) || hay(c, "notification") is .Some(_)
+    q.registros = leer_registros(c)?
+}
+
+/// Los registros de lo que nombra un mensaje, como vinieron.
+priv fn leer_registros(c: std.json.Cursor) -> Vec<str> fails { std.json.Bad } {
+    let out: Vec<str> = []
+    if hay(c, "context") is .Some(x) { cada(x, "records") { r => out.push(std.text.from_utf8_slice(r.raw()?) ?? "") }? }
+    out
+}
+
+/// Si al agente se le puede hablar en medio de un turno.
+@derive(Copy, Eq, Show, std.Json) pub enum Guia { NoSeSabe, Puede, NoPuede, DuranteCompactacion }
+
+/// De una sesión del proveedor. `None` si ya terminó.
+pub fn leer_guia(c: std.json.Cursor) -> Option<Guia> {
+    let estado = txt(c, "status")
+    if estado == "stopped" || estado == "error" { return .None }
+    if hay(c, "capabilities") is .Some(k) && hay(k, "turns") is .Some(t) {
+        if !si(t, "supportsActiveSteering") && !(si(t, "supportsInterrupt") && si(t, "supportsSteeringByInterruptRestart")) { return .Some(.NoPuede) }
+        return .Some(if si(t, "activeSteeringDuringCompaction") { .DuranteCompactacion } else { .Puede })
+    }
+    .None
+}
+
+/// Dónde pone cada agente el archivo que toca una herramienta (`collectToolFilePaths` de T3).
+priv const CLAVES_DE_RUTA: [str; 13] = ["path", "Path", "filePath", "file_path", "relativePath", "filename", "fileName", "newPath", "oldPath", "target_file", "TargetFile", "AbsolutePath", "paths"]
+priv const CLAVES_CON_RUTAS: [str; 8] = ["locations", "item", "input", "result", "rawInput", "data", "changes", "Paths"]
+priv const TOPE_RUTAS: u64 = 8
+
+/// Las rutas que nombra lo que se le pasó a una herramienta.
+priv fn rutas_en(c: std.json.Cursor, hondo: u64, mut out: Vec<str>) fails { std.json.Bad } {
+    if hondo > 4 { return }
+    match c.kind()? {
+        .Array => {
+            let v = c
+            while v.next_elem()? is .Some(e) { rutas_en(e, hondo + 1, mut out)? }
+        },
+        .Object => {
+            for k in CLAVES_DE_RUTA {
+                let .Some(x) = hay(c, k) else { continue }
+                if x.kind()? is .Str { sumar_ruta(x.as_str()?, mut out) } else if x.kind()? is .Array {
+                    let v = x
+                    while v.next_elem()? is .Some(e) { if e.kind()? is .Str { sumar_ruta(e.as_str()?, mut out) } }
+                }
+            }
+            for k in CLAVES_CON_RUTAS { if hay(c, k) is .Some(x) { rutas_en(x, hondo + 1, mut out)? } }
+        },
+        _ => (),
+    }
+}
+
+priv fn sumar_ruta(r: str, mut out: Vec<str>) {
+    let t = r.trim()
+    if t.len() > 0 && t.len() <= 4096 && out.len() < TOPE_RUTAS && !out.contains(t) { out.push(t) }
+}
+
+/// El comando que se le pasó a una herramienta que corre comandos.
+priv fn comando_en(c: std.json.Cursor) -> str fails { std.json.Bad } {
+    if !(c.kind()? is .Object) { return "" }
+    for k in ["command", "CommandLine", "cmd"] { if txt(c, k).len() > 0 { return en_un_renglon(sin_envoltura(txt(c, k))) } }
+    ""
+}
+
+/// Lo que se guarda de un comando: alcanza para el renglón más ancho.
+priv const LARGO_COMANDO: u64 = 400
+
+pub fn leer_item(c: std.json.Cursor) -> Item fails { std.json.Bad } {
+    let estado = txt(c, "status")
+    let it = Item {
+        id: c.field("id")?.as_str()?, orden: c.u64_or("ordinal", 0)?, texto: txt(c, "text")
+        activo: estado == "running" || estado == "waiting" || estado == "pending", pedido: txt(c, "requestId")
+        corrida: txt(c, "runId"), mensaje: txt(c, "messageId"), adjuntos: leer_adjuntos(c)?
+        desde: txt(c, "startedAt"), hasta: txt(c, "completedAt"), fallo: estado == "failed"
+    }
+    match txt(c, "type") {
+        "user_message" => {
+            it.tipo = .Usuario
+            let (referencia, cita, texto) = partir_cita(it.texto)
+            let (citas, partes) = partes_de_pasajes(texto)
+            it.citas = citas
+            it.referencia = referencia
+            it.cita = cita
+            it.texto = ""
+            for parte in partes {
+                let (escrito, menciones) = leer_menciones(parte)
+                it.texto.push(escrito)
+                if !it.citas.is_empty() { it.entre_citas.push(escrito.trim()) }
+                for m in move menciones { it.menciones.push(move m) }
+            }
+            it.registros = leer_registros(c)?
+            it.sesion_nueva = si(c, "freshContext")
+            it.cambio_modelo = leer_cambio_modelo(c)?
+            let intencion = txt(c, "inputIntent")
+            it.sin_intencion = intencion.is_empty()
+            it.intervencion = intencion is "steer" | "promoted_queued_to_steer"
+            it.sin_leer_por_agente = it.intervencion && estado == "pending"
+            it.autor = autor_de_mensaje(c)
+            it.ajeno = it.autor is .Some(_)
+            it.abre_turno = !it.ajeno && (intencion is "" | "turn_start" | "queued_turn")
+        },
+        "assistant_message" => {
+            it.tipo = .Asistente
+            it.asincrono = txt(c, "delivery") == "async"
+            it.completa = estado == "completed"
+            it.fase = txt(c, "phase")
+        },
+        "reasoning" => { it.tipo = .Pienso },
+        "checkpoint" | "run_interrupt_request" => {
+            it.tipo = .Nada
+            it.freno = txt(c, "type") == "run_interrupt_request" && estado != "cancelled"
+            it.freno_cancelado = txt(c, "type") == "run_interrupt_request" && estado == "cancelled"
+            if it.freno { it.autor = referencia_de_hilo(c, "stoppedBy") }
+        },
+        "run_interrupt_result" | "system_notice" => {
+            it.tipo = .Aviso
+            it.interrumpida = txt(c, "type") == "run_interrupt_result"
+            it.texto = txt(c, "message")
+        },
+        "proposed_plan" => {
+            it.tipo = .Plan
+            it.texto = txt(c, "markdown")
+        },
+        "subagent" => {
+            let s = leer_subagente(c)
+            it.tipo = .Subagente
+            it.activo = s.corriendo()
+            it.detalle = if s.corriendo() { s.progreso } else { s.estado }
+            it.texto = s.titulo
+            it.resultado = s.resultado
+            it.proveedor = s.proveedor
+            it.hijo = s.hijo
+            it.servidor_hijo = s.servidor_hijo
+            it.nombre_servidor = s.nombre_servidor
+            it.claves = [s.id]
+        },
+        "notification" => {
+            it.tipo = .Aviso
+            it.texto = txt(c, "summary")
+            it.detalle = txt(c, "outcome")
+            it.resultado = txt(c, "detail")
+            if hay(c, "source") is .Some(f) {
+                let clase = txt(f, "kind")
+                if clase == "delegated_task" || clase == "subagent" || txt(f, "work") == "subagent" { it.tipo = .AvisoSubagente }
+                it.origen_aviso = clase.clone()
+                it.corrida_origen = txt(c, "sourceRunId")
+                it.hijo = txt(f, "childThreadId")
+                cada(f, "taskIds") { t => it.claves.push(t.as_str()?) }?
+            }
+        },
+        "dynamic_tool" => {
+            let nombre = txt(c, "toolName")
+            it.herramienta = nombre.clone()
+            it.texto = txt(c, "title")
+            if it.texto.len() == 0 { it.texto = nombre.clone() }
+            it.accion = accion_de_herramienta(nombre)
+            if it.accion is .Otra { it.accion = accion_de_titulo(it.texto) }
+            if hay(c, "input") is .Some(x) { rutas_en(x, 0, mut it.rutas)? }
+            if it.accion is .Comando && hay(c, "input") is .Some(x) { it.detalle = comando_en(x)? }
+            if nombre.ends_with("html_render") && estado == "completed" && hay(c, "output") is .Some(o) && leer_html(o) is .Some(h) {
+                it.tipo = .Html
+                it.texto = h.titulo.clone()
+                it.html = .Some(h)
+            } else { it.leer_salida(c)? }
+        },
+        "command_execution" => {
+            it.texto = match estado {
+                "waiting" | "pending" => "Run",
+                "running" => "Running",
+                _ => "Ran",
+            }
+            it.accion = .Comando
+            let comando = en_un_renglon(sin_envoltura(txt(c, "input")))
+            it.detalle = comando[0..comando.floor_char_boundary(std.num.min(comando.len(), LARGO_COMANDO))].clone()
+            it.nota = en_un_renglon(txt(c, "description"))
+            it.leer_salida(c)?
+        },
+        "file_change" => {
+            it.accion = .Edita
+            it.texto = "Changed"
+            it.nota = txt(c, "operation")
+            it.detalle = nombre_de(txt(c, "fileName"))
+            cada(c, "changes") { x =>
+                let ruta = txt(x, "path")
+                if ruta.len() > 0 && !it.rutas.contains(ruta) { it.rutas.push(ruta) }
+                if it.nota.len() == 0 { it.nota = txt(x, "operation") }
+            }?
+            if it.rutas.is_empty() && txt(c, "fileName").len() > 0 { it.rutas.push(txt(c, "fileName")) }
+        },
+        "approval_request" => {
+            it.tipo = .Permiso
+            it.texto = txt(c, "prompt")
+            // Sin opciones propias del agente valen las cuatro de siempre, como en T3.
+            it.opciones = if hay(c, "options") is .Some(_) { leer_opciones(c)? } else { decisiones() }
+            it.permiso = .Some(leer_aprobacion(c)?)
+        },
+        "handoff" => {
+            it.tipo = .Traspaso
+            it.traspaso = .Some(leer_traspaso(c)?)
+            it.texto = "Context handoff"
+        },
+        "handoff_request" | "link_request" => {
+            let p = leer_pedido_equipo(c)
+            it.tipo = .PedidoEquipo
+            it.activo = p.estado == "pending" && !(estado is "cancelled" | "expired" | "failed" | "rejected")
+            it.texto = if p.enlace { "Link a machine" } else { "Move this thread" }
+            it.equipo = .Some(p)
+        },
+        "secret_request" => {
+            it.tipo = .Secreto
+            it.texto = txt(c, "label")
+            let p = leer_secreto(c)?
+            it.activo = p.estado is .Pendiente
+            it.secreto = .Some(p)
+        },
+        "user_input_request" => {
+            it.tipo = .Pregunta
+            it.preguntas = leer_preguntas(c)?
+            it.descartable = txt(c, "responseMode") == "message"
+            it.autor = referencia_de_hilo(c, "answeredBy")
+            if it.autor is .Some(a) { it.respondio = if a.titulo.is_empty() { a.hilo.clone() } else { a.titulo.clone() } }
+            if !(estado is "cancelled" | "expired" | "failed" | "rejected") && hay(c, "questionAnswer") is .Some(a) && txt(a, "requestId") == it.pedido {
+                it.leer_respuestas(a)?
+            }
+        },
+        "error" => {
+            it.tipo = .Fallo
+            if hay(c, "failure") is .Some(f) { it.texto = txt(f, "message") }
+        },
+        otra => {
+            it.texto = txt(c, "title")
+            if it.texto.len() == 0 { it.texto = otra.replace("_", " ") }
+            it.compactando = otra == "compaction" && estado == "running"
+            it.compactado = otra == "compaction" && (estado is "completed" | "failed" | "interrupted" | "cancelled")
+            it.accion = match otra {
+                "web_search" => if it.texto.lower().contains("grep") { .Codigo } else { .Web },
+                "file_search" => if it.texto.starts_with("Searched files ") { .Archivos } else { .Codigo },
+                "todo_list" | "compaction" | "fork" | "thread_created" => .Aparte,
+                _ => accion_de_titulo(it.texto),
+            }
+        },
+    }
+    it
+}
+
+/// El aviso de un subagente terminado no trae ni agente ni título: salen de la tabla del hilo, por
+/// el hilo hijo o por la tarea (el hijo puede faltar).
+pub fn subagente_de(it: Item, tabla: [Subagente]) -> Option<Subagente> {
+    for s in tabla {
+        if it.hijo.len() > 0 && s.hijo == it.hijo { return .Some(s.clone()) }
+        for k in it.claves { if k.len() > 0 && k == s.id { return .Some(s.clone()) } }
+    }
+    .None
+}
+
+/// Mete `trozo` en la posición `desde`, que T3 cuenta en unidades UTF-16 como JavaScript.
+/// `None` si no encaja con lo que ya hay: se perdió algo.
+pub fn con_trozo(texto: str, desde: u64, trozo: str) -> Option<str> {
+    let unidades: u64 = 0
+    let bytes: u64 = 0
+    while bytes < texto.len() && unidades < desde {
+        let b = texto.byte(bytes)
+        let largo: u64 = if b < 0x80 { 1 } else if b < 0xe0 { 2 } else if b < 0xf0 { 3 } else { 4 }
+        unidades += if largo == 4 { 2 } else { 1 }
+        bytes += largo
+    }
+    if unidades != desde { return .None }
+    let out = texto[0..bytes].clone()
+    out.push(trozo)
+    .Some(out)
+}
+
+// --- La base de datos del servidor (#64302) ---
+
+/// Lo que dice `server.getDatabaseStorage`.
+pub struct BaseRemota {
+    pub bytes: u64
+    pub recuperables: u64
+    /// Se achica sola con el tiempo.
+    pub incremental: bool
+    /// El servidor puede hacerlo él mismo; si no, `comando` es lo que hay que correr allá.
+    pub puede: bool
+    pub comando: str
+    pub fallo: str
+}
+
+pub fn leer_base(c: std.json.Cursor) -> BaseRemota fails { std.json.Bad } {
+    let incremental = si(c, "incrementalVacuumEnabled")
+    BaseRemota {
+        bytes: c.u64_or("databaseBytes", 0)?, recuperables: c.u64_or("reclaimableBytes", 0)?, incremental
+        puede: si(c, if incremental { "canReclaimIncremental" } else { "canReclaim" }), comando: txt(c, "compactCommand"), fallo: txt(c, "reclaimFailure")
+    }
+}
+
+priv const GIB: u64 = 1_073_741_824
+
+/// T3 solo lo menciona desde 1 GiB.
+pub fn BaseRemota.vale_la_pena(b: BaseRemota) -> bool { b.recuperables >= GIB }
+
+/// Cuánto va a estar apagado: medio minuto por GiB que queda, y un minuto como mínimo.
+pub fn BaseRemota.minutos(b: BaseRemota) -> u64 {
+    let queda = b.bytes - std.num.min(b.recuperables, b.bytes)
+    std.num.max((queda + 2 * GIB - 1) / (2 * GIB), 1)
+}
+
+/// `3.4 GB`.
+pub fn gib(bytes: u64) -> str {
+    let decimas = (bytes * 10 + GIB / 2) / GIB
+    "${decimas / 10}.${decimas % 10} GB"
+}
+
+// --- Lo que se manda ---
+
+/// Todo lo que se manda lleva un id propio y el hilo al que va.
+pub struct Para { pub id: str, pub hilo: str }
+
+/// Qué hacer con un mensaje si el agente está trabajando.
+@derive(Copy, Eq, Show, std.Json) pub enum Entrega {
+    /// Nadie trabaja: empieza un turno.
+    Ya
+    /// Lo lee ahora, sin cortar el turno.
+    Guiar
+    /// Espera a que termine.
+    Cola
+}
+
+pub struct Mensaje {
+    /// El texto original era una orden o estaba vacío antes de anteponer las citas.
+    pub sin_firma: bool = false
+    pub id: str
+    pub texto: str
+    /// En message.dispatch fija también el modelo de un turno que quede en cola.
+    pub modelo: Option<Eleccion> = .None
+    pub adjuntos: Vec<Adjunto> = []
+    /// Los registros de lo que nombra (`context.records`), ya como JSON.
+    pub registros: Vec<str> = []
+    pub entrega: Entrega = .Ya
+    pub sesion_nueva: bool = false
+}
+
+pub fn Adjunto.json(a: Adjunto) -> str {
+    "{\"type\":\"${if a.imagen { "image" } else { "file" }}\",\"id\":${js(a.id)},\"name\":${js(a.nombre)},\"mimeType\":${js(a.mime)},\"sizeBytes\":${a.bytes}}"
+}
+
+/// `text`, `attachments` y `context`.
+pub fn Mensaje.cuerpo(m: Mensaje) -> str {
+    let adjuntos = [a.json() for a in m.adjuntos]
+    let contexto = if m.registros.is_empty() { "" } else { ",\"context\":{\"version\":1,\"records\":[${std.text.join(m.registros, ",")}]}" }
+    "\"text\":${js(m.texto)},\"attachments\":[${std.text.join(adjuntos, ",")}]$contexto"
+}
+
+pub fn orden_mensaje(p: Para, m: Mensaje) -> str { orden_mensaje_de(p, m, "web") }
+
+priv fn orden_mensaje_de(p: Para, m: Mensaje, origen: str) -> str {
+    let como = match m.entrega {
+        // En el celular «start» conserva el turno propio aunque otro haya arrancado mientras tanto.
+        .Ya if origen == "mobile" => "\"dispatchMode\":{\"type\":\"start_immediately\"}",
+        .Ya => "\"dispatchMode\":{\"type\":\"start_immediately\"},\"deliveryIntent\":\"auto\"",
+        .Guiar => "\"dispatchMode\":{\"type\":\"start_immediately\"},\"deliveryIntent\":\"steer\"",
+        .Cola => "\"dispatchMode\":{\"type\":\"queue_after_active\"}",
+    }
+    let cabeza = "{\"type\":\"message.dispatch\",\"commandId\":${js(p.id)},\"threadId\":${js(p.hilo)},\"messageId\":${js(m.id)}"
+    let sesion = if m.sesion_nueva { ",\"freshContext\":true" } else { "" }
+    let modelo = if m.modelo is .Some(e) { ",\"modelSelection\":${e.json()}" } else { "" }
+    "$cabeza,\"createdBy\":\"user\",\"creationSource\":${js(origen)},${m.cuerpo()}$modelo$sesion,$como}"
+}
+
+// --- Lo que espera en la cola ---
+
+pub fn orden_editar(p: Para, corrida: str, m: Mensaje) -> str { orden_con(p, "queued-run.edit", "\"runId\":${js(corrida)},${m.cuerpo()}") }
+
+/// Vuelve a un punto guardado; `archivos`, también lo que se cambió en el disco.
+pub fn orden_rehacer(p: Para, a: PuntoDeVuelta, archivos: bool) -> str { orden_con(p, "checkpoint.rollback", "\"scopeId\":${js(a.ambito)},\"checkpointId\":${js(a.id)},\"restoreFiles\":$archivos") }
+
+pub fn orden_sacar(p: Para, corrida: str) -> str { orden_con(p, "queued-run.cancel", "\"runId\":${js(corrida)}") }
+
+/// Lo manda ya: si el agente trabaja en `activa`, entra en ese turno.
+pub fn orden_adelantar(p: Para, corrida: str, activa: str) -> str {
+    if activa.len() == 0 { return orden_con(p, "queued-run.start", "\"runId\":${js(corrida)}") }
+    orden_con(p, "queued-message.promote-to-steer", "\"queuedRunId\":${js(corrida)},\"targetRunId\":${js(activa)}")
+}
+
+/// Lo pone delante de `antes`, o al final.
+pub fn orden_mover(p: Para, corrida: str, antes: Option<str>) -> str {
+    let donde = if antes is .Some(a) { js(a) } else { "null" }
+    orden_con(p, "queued-run.reorder", "\"runId\":${js(corrida)},\"beforeRunId\":$donde")
+}
+
+// --- Con qué trabaja un hilo que ya existe ---
+
+pub fn orden_modelo(p: Para, e: Eleccion) -> str { orden_con(p, "thread.model-selection.set", "\"modelSelection\":${e.json()}") }
+
+pub fn orden_permisos(p: Para, modo: str) -> str { orden_con(p, "thread.runtime-mode.set", "\"runtimeMode\":${js(modo)}") }
+
+pub fn orden_plan(p: Para, plan: bool) -> str { orden_con(p, "thread.interaction-mode.set", "\"interactionMode\":\"${if plan { "plan" } else { "default" }}\"") }
+
+priv fn orden_con(p: Para, tipo: str, campos: str) -> str {
+    "{\"type\":\"$tipo\",\"commandId\":${js(p.id)},\"threadId\":${js(p.hilo)},$campos}"
+}
+
+/// Un hilo nuevo que sigue desde una respuesta de otro (`forkThreadFromRun` de T3).
+pub fn orden_bifurcar(p: Para, desde: str, corrida: str, titulo: str) -> str {
+    "{\"type\":\"thread.fork\",\"commandId\":${js(p.id)},\"createdBy\":\"user\",\"creationSource\":\"web\",\"sourceThreadId\":${js(desde)},\"targetThreadId\":${js(p.hilo)},\"sourcePoint\":{\"type\":\"run\",\"runId\":${js(corrida)}},\"title\":${js(titulo)}}"
+}
+
+/// Una orden sin más datos que el hilo: `thread.settle`, `thread.archive`…
+pub fn orden_simple(p: Para, tipo: str) -> str { "{\"type\":\"$tipo\",\"commandId\":${js(p.id)},\"threadId\":${js(p.hilo)}}" }
+
+/// `thread.unsettle` y `thread.unsnooze`, a pedido de la persona.
+pub fn orden_volver(p: Para, tipo: str) -> str {
+    "{\"type\":\"$tipo\",\"commandId\":${js(p.id)},\"threadId\":${js(p.hilo)},\"reason\":\"user\"}"
+}
+
+pub fn orden_posponer(p: Para, hasta: str) -> str {
+    "{\"type\":\"thread.snooze\",\"commandId\":${js(p.id)},\"threadId\":${js(p.hilo)},\"snoozedUntil\":${js(hasta)}}"
+}
+
+pub fn orden_renombrar(p: Para, titulo: str) -> str {
+    "{\"type\":\"thread.metadata.update\",\"commandId\":${js(p.id)},\"threadId\":${js(p.hilo)},\"title\":${js(titulo)}}"
+}
+
+pub fn orden_frenar_subagente(p: Para, corrida: str, subagente: str) -> str {
+    "{\"type\":\"subagent.stop\",\"commandId\":${js(p.id)},\"threadId\":${js(p.hilo)},\"runId\":${js(corrida)},\"subagentId\":${js(subagente)}}"
+}
+
+/// Opciones de lanzamiento. También se guardan si queda en espera al cerrar la app.
+@derive(std.Json) pub struct Modo { pub permisos: str, pub plan: bool, pub copia: Copia = .Misma, pub grupo: Option<GrupoHilos> = .None }
+
+/// Un mensaje puede empezar con una foto o un archivo sin tener texto. T3
+/// exige un título no vacío aunque después lo vaya a generar el servidor.
+priv fn titulo_provisorio(m: Mensaje) -> str {
+    let texto = primera_linea(legible(m.texto))
+    if !texto.is_empty() { return texto }
+    let fotos: u64 = 0
+    for a in m.adjuntos { if a.imagen { fotos += 1 } }
+    if fotos > 0 { return if fotos == 1 { "Attached image" } else { "Attached images" } }
+    if !m.adjuntos.is_empty() {
+        let a = m.adjuntos[0]
+        let nombre = primera_linea(a.nombre)
+        if (a.mime == "audio/wav" && (nombre == "Voice.wav" || nombre.starts_with("Voice ") || nombre.starts_with("recording-"))) ||
+            (a.mime == "audio/mp4" && nombre.starts_with("recording-") && nombre.ends_with("ms.m4a")) { return "Voice" }
+        if !nombre.is_empty() { return "File: $nombre" }
+    }
+    "New thread"
+}
+
+/// Un hilo nuevo con su primer mensaje (`orchestration.launchThread`).
+pub fn orden_lanzar(p: Para, proyecto: str, e: Eleccion, modo: Modo, m: Mensaje) -> str {
+    orden_lanzar_de(p, proyecto, e, modo, m, "web")
+}
+
+priv fn orden_lanzar_de(p: Para, proyecto: str, e: Eleccion, modo: Modo, m: Mensaje, origen: str) -> str {
+    // El título provisorio es el principio del mensaje; el servidor escribe después uno mejor.
+    let titulo = ""
+    let n: u64 = 0
+    for c in titulo_provisorio(m).chars() {
+        if n == 50 { break }
+        std.text.push_scalar(mut titulo, c)
+        n += 1
+    }
+    let cabeza = "{\"commandId\":${js(p.id)},\"creationSource\":${js(origen)},\"threadId\":${js(p.hilo)},\"projectId\":${js(proyecto)},\"title\":${js(titulo.trim())},\"generateTitle\":true"
+    let como = "\"modelSelection\":${e.json()},\"runtimeMode\":${js(modo.permisos)},\"interactionMode\":\"${if modo.plan { "plan" } else { "default" }}\",\"workspaceStrategy\":${modo.copia.json()}"
+    let grupo = if modo.grupo is .Some(g) { ",\"group\":${g.json()}" } else { "" }
+    "$cabeza,$como$grupo,\"initialMessage\":{\"messageId\":${js(m.id)},${m.cuerpo()}}}"
+}
+
+/// Agrega al servidor un proyecto que ya existe en esta computadora (`projects.mutate`).
+pub fn orden_proyecto(id: str, p: Proyecto) -> str {
+    "{\"type\":\"project.create\",\"commandId\":${js(id)},\"projectId\":${js(p.id)},\"title\":${js(p.titulo)},\"workspaceRoot\":${js(p.ruta)}}"
+}
+
+/// Lo mismo, y que el servidor haga la carpeta si no está.
+pub fn orden_proyecto_nuevo(id: str, p: Proyecto) -> str {
+    let o = orden_proyecto(id, p)
+    "${o[0..o.len() - 1]},\"createWorkspaceRootIfMissing\":true}"
+}
+
+/// Frena la corrida en curso.
+pub fn orden_frenar(p: Para, corrida: str) -> str {
+    "{\"type\":\"run.interrupt\",\"commandId\":${js(p.id)},\"threadId\":${js(p.hilo)},\"runId\":${js(corrida)},\"holdQueue\":true}"
+}
+
+/// El `Stop` de la barra de espera: corta también lo que quedó de fondo.
+pub fn orden_parar(p: Para) -> str { orden_simple(p, "thread.stop") }
+
+pub fn orden_permiso(p: Para, pedido: str, decision: str) -> str {
+    "{\"type\":\"runtime-request.respond\",\"commandId\":${js(p.id)},\"threadId\":${js(p.hilo)},\"requestId\":${js(pedido)},\"decision\":${js(decision)}}"
+}
+
+pub struct Respuesta { pub pregunta: str, pub valores: Vec<str>, pub varias: bool, pub adjuntos: Vec<Adjunto> = [] }
+
+pub fn orden_descartar(p: Para, pedido: str) -> str { "{\"type\":\"thread.user-input.dismiss\",\"commandId\":${js(p.id)},\"threadId\":${js(p.hilo)},\"requestId\":${js(pedido)}}" }
+
+pub fn orden_respuestas(p: Para, pedido: str, respuestas: [Respuesta]) -> str {
+    let campos: Vec<str> = []
+    let traen: Vec<str> = []
+    for r in respuestas {
+        let valores = [js(v) for v in r.valores]
+        let valor = if r.varias { "[${std.text.join(valores, ",")}]" } else if valores.is_empty() { "\"\"" } else { valores[0].clone() }
+        campos.push("${js(r.pregunta)}:$valor")
+        let adjuntos = [a.json() for a in r.adjuntos]
+        if !adjuntos.is_empty() { traen.push("${js(r.pregunta)}:[${std.text.join(adjuntos, ",")}]") }
+    }
+    let cabeza = "{\"type\":\"runtime-request.respond\",\"commandId\":${js(p.id)},\"threadId\":${js(p.hilo)},\"requestId\":${js(pedido)}"
+    let adjuntos = if traen.is_empty() { "" } else { ",\"attachmentsByQuestionId\":{${std.text.join(traen, ",")}}" }
+    "$cabeza,\"answers\":{${std.text.join(campos, ",")}}$adjuntos}"
+}

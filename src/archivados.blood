@@ -1,0 +1,96 @@
+/// Los hilos archivados, en `Settings`, y cómo volver a traerlos. Como `ArchivedThreadsPanel` de T3 (MIT).
+namespace t4
+
+pub struct HiloArchivado { pub servidor: str, pub id: str, pub titulo: str, pub proyecto: str, pub cuando: str }
+
+pub struct Archivados {
+    pub lista: Vec<HiloArchivado> = []
+    /// Las computadoras que todavía no contestaron, y las que no pudieron.
+    pub leyendo: Vec<str> = []
+    pub fallaron: Vec<str> = []
+    pub busca: str = ""
+    pub todos: bool = false
+    /// Los que se están trayendo de vuelta: si el servidor no quiere, vuelven a la lista.
+    pub volviendo: Vec<(u64, HiloArchivado)> = []
+}
+
+/// Cuántos se muestran hasta pedirlos todos.
+priv const ARCHIVADOS_A_LA_VISTA: u64 = 50
+
+pub fn leer_archivados(servidor: str, valor: str) -> Vec<HiloArchivado> fails { std.json.Bad } {
+    let c = std.json.Cursor.new(valor)
+    let nombres: Vec<(str, str)> = []
+    cada(c, "projects") { p => nombres.push((txt(p, "id"), txt(p, "title"))) }?
+    let out: Vec<HiloArchivado> = []
+    cada(c, "threads") { h =>
+        let x = HiloArchivado { servidor: servidor.clone(), id: txt(h, "id"), titulo: txt(h, "title"), proyecto: "", cuando: txt(h, "archivedAt") }
+        for n in nombres { if n.0 == txt(h, "projectId") { x.proyecto = n.1.clone() } }
+        if x.id.len() > 0 { out.push(x) }
+    }?
+    out
+}
+
+pub fn App.pedir_archivados(mut s: App) {
+    s.archivados.fallaron = []
+    s.archivados.leyendo = s.en_linea()
+    for id in s.archivados.leyendo.clone() { s.encargar(id, .Preguntar { de: .Archivados, metodo: "orchestration.getArchivedShellSnapshot", carga: "{}" }) }
+}
+
+pub fn App.llegaron_archivados(mut s: App, de: str, valor: str, error: str) {
+    s.archivados.leyendo = [x.clone() for x in s.archivados.leyendo if x != de]
+    let suyos: Option<Vec<HiloArchivado>> = if error.len() > 0 { .None } else { try { .Some(leer_archivados(de, valor)?) } catch { std.json.Bad { .. } => .None } }
+    let .Some(lista) = suyos else {
+        s.archivados.fallaron.push(de.clone())
+        return
+    }
+    let volviendo = [x.1.id.clone() for x in s.archivados.volviendo]
+    s.archivados.lista = [x.clone() for x in s.archivados.lista if x.servidor != de]
+    for x in lista { if !volviendo.contains(x.id) { s.archivados.lista.push(x.clone()) } }
+    s.archivados.lista.sort_by { a, b => std.text.cmp(b.cuando, a.cuando) }
+}
+
+pub fn App.desarchivar(mut s: App, servidor: str, id: str) needs { std.sys.Random, std.sys.Clock } {
+    if !s.conectada_a(servidor) { return }
+    for x in s.archivados.lista.clone() {
+        if x.id != id || x.servidor != servidor { continue }
+        s.aviso = ""
+        let clave = s.pedir_a(servidor, orden_simple(Para { id: uuid(), hilo: id.clone() }, "thread.unarchive"))
+        s.archivados.volviendo.push((clave, x.clone()))
+    }
+    s.archivados.lista = [x.clone() for x in s.archivados.lista if x.id != id || x.servidor != servidor]
+}
+
+/// El servidor contestó: si no pudo, vuelve a su lugar.
+pub fn App.termino_de_volver(mut s: App, clave: u64, error: str) needs { std.sys.Random, std.sys.Clock } {
+    let quedan: Vec<(u64, HiloArchivado)> = []
+    for x in s.archivados.volviendo.clone() {
+        if x.0 != clave { quedan.push(x.clone()); continue }
+        if error.len() == 0 { s.reabrir_cow(x.1.servidor, x.1.id); continue }
+        s.archivados.lista.push(x.1.clone())
+        s.archivados.lista.sort_by { a, b => std.text.cmp(b.cuando, a.cuando) }
+    }
+    s.archivados.volviendo = quedan
+}
+
+priv fn archivados(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    let busca = s.archivados.busca.trim().lower()
+    let vistos = [x.clone() for x in s.archivados.lista if s.equipo(x.servidor) is .Some(_) && (busca.len() == 0 || x.titulo.lower().contains(busca) || x.proyecto.lower().contains(busca))]
+    if !s.archivados.lista.is_empty() { v.field("buscar", "Search archived threads", s.archivados.busca, e.spec(s.archivados.busca), { move t => aj(.BuscarArchivado { texto: t }) }) }
+    let mal = [s.nombre_de_equipo(id) for id in s.archivados.fallaron]
+    seccion(e, Rotulo { clave: "archivados", titulo: "Archived threads", mal: if mal.is_empty() { "" } else { "Could not load them from ${std.text.join(mal, ", ")}" } }, mut v, { _v => () }) { mut v =>
+        if vistos.is_empty() {
+            let dice = if s.equipos.is_empty() { s.o_el_fallo("No computers connected yet") } else if busca.len() > 0 && !s.archivados.lista.is_empty() { "No thread matches" } else if !s.archivados.leyendo.is_empty() { "Loading archived threads…" } else if s.en_linea().is_empty() { "Not connected" } else { "No archived threads" }
+            fila_de_ajuste(e, FilaDeAjuste { clave: "nada", titulo: dice }, mut v) { _v => () }
+            return
+        }
+        let cuantos = if s.archivados.todos { vistos.len() } else { std.num.min(vistos.len(), ARCHIVADOS_A_LA_VISTA) }
+        for i in 0..cuantos {
+            let x = vistos[i]
+            let detalle = std.text.join([t.clone() for t in [x.proyecto.clone(), if s.equipos.len() > 1 { s.nombre_de_equipo(x.servidor) } else { "" }, hace(s.ahora, x.cuando)] if t.len() > 0], " · ")
+            fila_de_ajuste(e, FilaDeAjuste { clave: "a-${x.servidor}:${x.id}", titulo: corto(if x.titulo.len() > 0 { x.titulo } else { "Untitled thread" }, 90), detalle }, mut v) { mut v =>
+                v.button_styled("volver", "Unarchive", e.boton, aj(.Desarchivar { servidor: x.servidor.clone(), id: x.id.clone() }))
+            }
+        }
+        if cuantos < vistos.len() { fila_de_ajuste(e, FilaDeAjuste { clave: "mas", titulo: "${vistos.len() - cuantos} more" }, mut v) { mut v => v.button_styled("todos", "Show all", e.boton, aj(.TodosLosArchivados)) } }
+    }
+}

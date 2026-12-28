@@ -1,0 +1,239 @@
+namespace t4
+
+test "imagen en línea: reemplazar una selección, recorrer, copiar, borrar y deshacer sin partir la foto" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-imagen-en-linea-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let foto = tmp.join("image.png")?
+        std.sys.Fs.write(foto, png_chico()?)?
+        let b = banco_con_hilo_en(tmp.join("t4.db")?)?
+        b.escribir("$COMP/campo", "", "antes acá después")
+        b.mesa.app.escribir_en_el_mensaje("antes acá después", "antes acá".len(), "antes ".len())
+        b.cmd('v', false)
+        assert b.mesa.app.escritura.pegar
+        b.mesa.app.escritura.pegar = false
+        b.mesa.app.tocar(.Pegar { rutas: [foto], texto: "" })
+        b.dibujar()
+        let p = b.mesa.app.borrador.adjuntos[0].clone()
+        let ref = p.referencia_imagen()
+        let fin = "antes $ref".len()
+        assert b.mensaje() == "antes $ref después" && b.mesa.app.cursor_del_mensaje() == fin + 1
+        b.tecla(.Left, ui.Mods {})
+        assert b.mesa.app.cursor_del_mensaje() == fin
+        b.tecla(.Left, ui.Mods { shift: true })
+        assert b.mesa.app.seleccion() == (6, fin)
+        b.cmd('c', false)
+        assert b.mesa.app.copiar == "image.png"
+        b.tecla(.Backspace, ui.Mods {})
+        assert b.mensaje() == "antes  después" && b.mesa.app.borrador.adjuntos.len() == 1
+        assert b.mesa.app.borrador.registros_para_enviar().is_empty()
+        b.cmd('z', false)
+        assert b.mensaje() == "antes $ref después"
+        b.tecla(.Left, ui.Mods {})
+        assert b.mesa.app.cursor_del_mensaje() == 6
+        b.tecla(.Right, ui.Mods {})
+        assert b.mesa.app.cursor_del_mensaje() == fin
+        b.tecla(.Backspace, ui.Mods {})
+        assert b.mensaje() == "antes  después"
+        b.cmd('z', false)
+        b.tocar("$COMP/adjuntos/fotos-0/a-${p.clave}/esquina/quitar")
+        assert b.mesa.app.borrador.adjuntos.is_empty() && !b.mensaje().contains(REFERENCIA_IMAGEN)
+        b.cmd('z', false)
+        assert !b.mensaje().contains(REFERENCIA_IMAGEN)
+    }
+}
+
+test "imagen en línea: mismo nombre, dos subidas, restauración y cambio de id" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-pega-dos-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let foto = tmp.join("foto [@uno].png")?
+        std.sys.Fs.write(foto, png_chico()?)?
+        let b = banco_con_hilo_en(tmp.join("t4.db")?)?
+        b.escribir("$COMP/campo", "", "Van ")
+        b.mesa.app.tocar(.Pegar { rutas: [foto.clone(), tmp.join("no-existe.png")?, foto], texto: "" })
+        let antes = b.mesa.app.borrador.clone()
+        assert antes.adjuntos.len() == 2 && antes.adjuntos[0].contexto != antes.adjuntos[1].contexto
+        let g = para_guardar(antes)
+        let nuevo = b.mesa.app.recuperar_borrador(g, true)
+        nuevo.adjuntos[0].adjunto.id = "a"
+        nuevo.adjuntos[1].adjunto.id = "b"
+        nuevo.menciones = ["uno"]
+        let m = nuevo.mensaje("m", .Ya)
+        assert m.registros.len() == 2 && m.texto == antes.texto.trim()
+        assert m.texto.starts_with("Van ![foto @uno .png](t3-context://v1/image/image_")
+        assert id_foto_de_registro(m.registros, antes.adjuntos[1].contexto) == .Some("b")
+        let .Some(bloque) = con_contexto_propio(m.texto, [], m.registros, m.adjuntos) else { assert false; return }
+        assert bloque.destinos == [ADonde.Foto { id: "a" }, .Foto { id: "b" }]
+        assert bloque.texto == "Van foto @uno .png foto @uno .png"
+        let corruptos = [m.registros[1].clone(), m.registros[1].clone()]
+        assert con_contexto_propio(m.texto, [], corruptos, m.adjuntos) is .None
+        assert con_contexto_propio(m.texto, [], m.registros, []) is .None
+        b.mesa.app.borrador = nuevo
+        b.mesa.app.quitar_adjunto(b.mesa.app.borrador.adjuntos[0].clave)
+        assert sin_referencias_de_fotos(b.mensaje()).trim() == "Van" && b.mensaje().contains(antes.adjuntos[1].referencia_imagen()) && !b.mensaje().contains(antes.adjuntos[0].contexto)
+        assert b.mesa.app.borrador.registros_para_enviar().len() == 1
+    }
+}
+
+test "imagen en línea: se amplía desde la miniatura y desde el texto recibido de T3" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-foto-en-texto-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let ruta = tmp.join("image.png")?
+        let datos = image.png.encode(paisaje(320, 220))?
+        std.sys.Fs.write(ruta, datos)?
+        let b = banco_con_hilo_en(tmp.join("t4.db")?)?
+        b.escribir("$COMP/campo", "", "tipo asi ")
+        b.mesa.app.tocar(.Pegar { rutas: [ruta], texto: "" })
+        let k = b.mesa.app.borrador.adjuntos[0].clave
+        b.avisar_de("", preparar_imagen("local:$k", datos.clone()))
+        b.avisar(.Dato { de: .Subida { clave: k }, valor: r#"{"attachmentId":"foto1","relativeUrl":"/subir/0"}"#, error: "" })
+        b.avisar_de("", .Subido { clave: k, error: "" })
+        let m = b.mesa.app.borrador.mensaje("m", .Ya)
+        assert m.registros.len() == 1 && m.registros[0].contains(r#""attachmentId":"foto1""#)
+        let it = leer_item(cur("{\"id\":\"u\",\"type\":\"user_message\",${m.cuerpo()}}"))?
+        b.avisar(.ItemPuesto { hilo: "h", item: it })
+        b.avisar_de("", preparar_imagen("foto1", datos))
+        let donde = "$CHAT/mensajes-s1:h/item-u/burbuja"
+        assert b.se_ve("$donde/texto/en-0-0/toca") && b.se_ve("$donde/adjuntos/fotos/f-0/x-0/imagen")
+        b.tocar("$donde/texto/en-0-0/toca")
+        assert b.mesa.app.ampliada == "foto1" && b.se_ve("visor")
+        b.tecla(.Escape, ui.Mods {})
+        let inicial = b.mesa.app.cursor_del_mensaje()
+        let fotos = b.mesa.app.borrador.fotos_en_texto(b.mensaje())
+        assert fotos.len() == 1 && fotos[0].desde == "tipo asi ".len()
+        let marca = "$COMP/campo/ampliar-${fotos[0].desde}/toca"
+        assert b.se_ve(marca)
+        assert b.rect(marca).w > LETRA_MENSAJE
+        b.tocar(marca)
+        assert b.mesa.app.ampliada == "local:$k" && b.se_ve("visor")
+        b.tecla(.Escape, ui.Mods {})
+        assert inicial == b.mesa.app.cursor_del_mensaje()
+        b.tocar("$COMP/adjuntos/fotos-0/a-$k/foto")
+        assert b.mesa.app.ampliada == "local:$k" && b.se_ve("visor")
+        b.tecla(.Escape, ui.Mods {})
+        b.golpe(.Focus { id: id_de("$COMP/campo") })
+        if std.sys.Env.var("T4_AJUSTES") is .Some(dir) {
+            for oscuro in [true, false] {
+                b.mesa.app.oscuro = oscuro
+                assert b.foto("$dir/pegado-$oscuro.png", 1180.0, 720.0)
+            }
+            b.mesa.app.oscuro = true
+            b.mesa.app.tocar(.Pegar { rutas: [b.mesa.app.borrador.adjuntos[0].ruta.clone()], texto: "" })
+            b.mesa.app.insertar("y también acá", .Suelta)
+            assert b.foto("$dir/pegado-angosto.png", 820.0, 600.0)
+        }
+    }
+}
+
+test "imagen en línea: sin nada escrito alcanza con la miniatura, como en T3" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-foto-sola-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let foto = tmp.join("image.png")?
+        std.sys.Fs.write(foto, png_chico()?)?
+        let b = banco_con_hilo_en(tmp.join("t4.db")?)?
+        for _ in 0..2 { b.mesa.app.tocar(.Pegar { rutas: [foto.clone()], texto: "" }) }
+        assert b.mensaje().is_empty() && b.mesa.app.borrador.adjuntos.len() == 2
+        assert b.mesa.app.borrador.registros_para_enviar().is_empty()
+    }
+}
+
+test "imagen en línea: al copiar un mensaje o mostrarlo sin sus adjuntos se lee el nombre" {
+    let a = "![la foto.png](t3-context://v1/image/image_1234)"
+    assert nombres_de_fotos("Antes $a. Otra $a") == "Antes la foto.png. Otra la foto.png"
+    assert nombres_de_fotos("\u{60}$a\u{60}") == "\u{60}$a\u{60}"
+    assert legible("$a y [file](./file)") == "la foto.png y @file"
+    assert leer_menciones("$a y [file](./file)").0 == "$a y @file"
+    assert nombres_de_fotos("![común](./archivo)") == "![común](./archivo)"
+}
+
+test "imagen en línea: envolver en código y quitar el adjunto no deja URL en el texto ni en el historial" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-codigo-foto-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let ruta = tmp.join("boceto.png")?
+        std.sys.Fs.write(ruta, png_chico()?)?
+        for marca in ["\u{60}", "\u{60}\u{60}", "\u{60}\u{60}\u{60}\n"] {
+            let b = banco_con_hilo_en(tmp.join("${marca.len()}.db")?)?
+            b.escribir("$COMP/campo", "", "Usá ")
+            b.mesa.app.tocar(.Pegar { rutas: [ruta.clone()], texto: "" })
+            let p = b.mesa.app.borrador.adjuntos[0].clone()
+            let id = p.clave
+            let cierre = marca.trim()
+            let t = "$marca${b.mensaje()}ahí$cierre"
+            b.mesa.app.escribir_en_el_mensaje(t, t.len(), t.len())
+            b.dibujar()
+            let fotos = b.mesa.app.borrador.fotos_en_texto(t)
+            assert fotos.len() == 1 && fotos[0].nombre == "boceto.png"
+            let m = b.mesa.app.borrador.mensaje("id", .Ya)
+            assert m.texto == "${marca}Usá boceto.png ahí$cierre"
+            assert m.registros.is_empty() && m.adjuntos.len() == 1
+            b.mesa.app.insertar("!", .Suelta)
+            b.cmd('z', false)
+            b.tocar("$COMP/adjuntos/fotos-0/a-$id/esquina/quitar")
+            assert b.mensaje() == "${marca}Usá  ahí$cierre"
+            b.cmd('z', true)
+            assert !b.mensaje().contains(REFERENCIA_IMAGEN)
+            b.cmd('z', false)
+            assert !b.mensaje().contains(REFERENCIA_IMAGEN)
+        }
+    }
+}
+
+test "imagen en línea: cortar, mover y duplicar conserva los vínculos y una sola subida por imagen" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-recorte-foto-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let ruta = tmp.join("igual.png")?
+        std.sys.Fs.write(ruta, png_chico()?)?
+        let b = banco_con_hilo_en(tmp.join("t4.db")?)?
+        b.escribir("$COMP/campo", "", "una ")
+        b.mesa.app.tocar(.Pegar { rutas: [ruta.clone()], texto: "" })
+        b.mesa.app.insertar("y otra ", .Suelta)
+        b.mesa.app.tocar(.Pegar { rutas: [ruta], texto: "" })
+        let escrito = b.mensaje()
+        let original = b.mesa.app.borrador.fotos_en_texto(escrito)
+        assert original.len() == 2 && original[0].id != original[1].id
+        b.dibujar()
+        b.cmd('a', false)
+        b.cmd('x', false)
+        assert b.mensaje().is_empty()
+        let legible = b.mesa.app.copiar.clone()
+        assert legible == "una igual.png y otra igual.png "
+        let donde = b.mesa.app.borrador.clone()
+        assert b.mesa.app.con_fotos_copiadas("otro texto") == "otro texto"
+        b.mesa.app.borrador.adjuntos.clear()
+        assert b.mesa.app.con_fotos_copiadas(legible) == legible
+        b.mesa.app.borrador = donde
+        for i in 1..3u64 {
+            b.mesa.app.tocar(.Pegar { rutas: [], texto: legible.clone() })
+            let fotos = b.mesa.app.borrador.fotos_en_texto(b.mensaje())
+            assert fotos.len() == i * 2 && fotos[0].id == original[0].id && fotos[1].id == original[1].id
+            assert b.mesa.app.borrador.adjuntos.len() == 2 && b.mesa.app.borrador.registros_para_enviar().len() == 2
+        }
+        b.mesa.app.tocar(.Quitar { clave: b.mesa.app.borrador.adjuntos[0].clave })
+        assert b.mesa.app.borrador.fotos_en_texto(b.mensaje()).len() == 2
+        assert b.mesa.app.con_fotos_copiadas(legible) == legible
+    }
+}
+
+test "citas inline: en un recorte mixto sólo la foto depende del hilo" {
+    provide { std.sys.Host } {
+        let b = banco_escribiendo()
+        let ref = cita_de_prueba("pasaje", "nota").enlace()
+        let p = Pendiente { clave: 13, ruta: "", contexto: "image_abc", carga: .Lista, adjunto: Adjunto { id: "abc", nombre: "foto.png", mime: "image/png", bytes: 20, imagen: true } }
+        b.mesa.app.borrador.adjuntos = [p.clone()]
+        let t = "$ref y ${p.referencia_imagen()} y $ref"
+        b.poner(t)
+        b.cmd('a', false)
+        b.cmd('c', false)
+        let copia = b.mesa.app.copiar.clone()
+        assert copia == "nota y foto.png y nota" && nombres_de_fotos(t) == copia
+        assert b.mesa.app.con_fotos_copiadas(copia) == t
+        b.mesa.app.borrador = Borrador {}
+        b.mesa.app.tocar(.Pegar { rutas: [], texto: copia })
+        assert b.mensaje() == "$ref y foto.png y $ref" && b.mesa.app.borrador.cuantas_citas() == 2
+    }
+}

@@ -1,0 +1,103 @@
+namespace t4
+
+test "previos: ↑ atraviesa páginas solapadas y sin prompts, ↓ vuelve al borrador guardado" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-previos-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = tmp.join("t4.db")?
+        let b = abierto_con(db, true)
+        b.tocar("$LISTA/hilo-s1:h")
+        let ultimo = Item { id: "u4", orden: 4, tipo: .Usuario, texto: "Latest" }
+        b.avisar(.Foto { hilo: "h", items: [ultimo.clone()], subagentes: [], antes: "c1" })
+        b.escribir("$COMP/campo", "", "Draft @a today")
+        b.mesa.app.borrador.menciones = ["a"]
+        b.mesa.app.borrador.registros = ["draft-record"]
+        b.mesa.app.ordenes.clear()
+        let nada = ui.Mods {}
+        b.tecla(.Up, nada)
+        b.tecla(.Up, nada)
+        assert b.mensaje() == "Latest" && b.pedidas().is_empty()
+        b.tecla(.Up, nada)
+        b.tecla(.Up, nada)
+        assert b.pedidas() == ["h c1"] && b.mensaje() == "Latest"
+        let pedido = b.mesa.app.pagina_pedida
+        b.avisar(.Historia { hilo: "h", items: [
+            Item { id: "u2", orden: 2, tipo: .Usuario, texto: "Latest " }
+            Item { id: "u3", orden: 3, tipo: .Usuario, texto: "Automated", ajeno: true }
+            ultimo
+        ], subagentes: [], antes: "c2", error: "", pedido })
+        assert b.pedidas() == ["h c1", "h c2"] && b.mensaje() == "Latest"
+        b.avisar(.Historia { hilo: "h", items: [], subagentes: [], antes: "", error: "late", pedido })
+        assert b.mesa.app.trayendo && b.mesa.app.aviso != "late"
+        let registro = r#"{"kind":"thread","contextId":"t","environmentId":"s1","threadId":"h2"}"#
+        let primero = Item { id: "u1", orden: 1, tipo: .Usuario, texto: "First @b [Two](t3-context://v1/thread/t)", menciones: ["b"], registros: [registro.clone()] }
+        b.avisar(.Historia { hilo: "h", items: [primero.clone(), primero.clone()], subagentes: [], antes: "", error: "" })
+        assert b.mesa.app.items.len() == 4 && b.mesa.app.bloques.len() == 4 && !b.mesa.app.trayendo
+        assert b.mensaje() == primero.texto && b.mesa.app.borrador.menciones == ["b"] && b.mesa.app.borrador.registros == [registro]
+        b.mesa.app.guardar(true)
+        let c = abierto_con(db, false)
+        c.tocar("$LISTA/hilo-s1:h")
+        assert c.mensaje() == "Draft @a today" && c.mesa.app.borrador.registros == ["draft-record"]
+        b.tecla(.Up, nada)
+        assert b.mensaje() == primero.texto && b.pedidas() == ["h c1", "h c2"]
+        b.tecla(.Down, nada)
+        assert b.mensaje() == "Latest" && b.mesa.app.borrador.menciones.is_empty()
+        b.tecla(.Down, nada)
+        assert b.mensaje() == "Draft @a today" && b.mesa.app.borrador.menciones == ["a"] && b.mesa.app.borrador.registros == ["draft-record"]
+    }
+}
+
+test "previos: la página compartida con el chat nunca pisa ↓ ni una edición posterior" {
+    provide { std.sys.Host } {
+        for editar in [false, true] {
+            let b = banco_con_hilo()?
+            b.avisar(.Foto { hilo: "h", items: [Item { id: "n", orden: 5, texto: "Latest", tipo: .Usuario }], subagentes: [], antes: "c" })
+            b.golpe(.Focus { id: id_de("$COMP/campo") })
+            b.tecla(.Up, ui.Mods {})
+            actualizar(mut b.mesa.app, .VerAnteriores)
+            b.tecla(.Up, ui.Mods {})
+            assert b.pedidas() == ["h c"]
+            if editar { b.poner("!") } else { b.tecla(.Down, ui.Mods {}) }
+            b.avisar(.Historia { hilo: "h", items: [Item { id: "a", orden: 1, texto: "First", tipo: .Usuario }], subagentes: [], antes: "", error: "" })
+            assert b.mesa.app.items.len() == 2
+            assert b.mensaje() == (if editar { "Latest!" } else { "" })
+            b.tecla(.Down, ui.Mods {})
+            assert b.mensaje() == (if editar { "Latest!" } else { "" })
+        }
+    }
+}
+
+test "previos: sin mensajes locales, frena ante error o cursor repetido y permite reintentar" {
+    provide { std.sys.Host } {
+        let b = banco_con_hilo()?
+        b.avisar(.Foto { hilo: "h", items: [], subagentes: [], antes: "a" })
+        b.golpe(.Focus { id: id_de("$COMP/campo") })
+        b.tecla(.Up, ui.Mods {})
+        b.avisar(.Historia { hilo: "h", items: [], subagentes: [], antes: "b", error: "" })
+        b.avisar(.Historia { hilo: "h", items: [], subagentes: [], antes: "a", error: "" })
+        assert !b.mesa.app.trayendo && b.pedidas() == ["h a", "h b"]
+        b.tecla(.Up, ui.Mods {})
+        b.avisar(.Historia { hilo: "h", items: [], subagentes: [], antes: "", error: "Not connected" })
+        assert !b.mesa.app.trayendo && b.mensaje().is_empty()
+        b.tecla(.Up, ui.Mods {})
+        b.avisar(.Historia { hilo: "h", items: [Item { id: "u", tipo: .Usuario, texto: "First" }], subagentes: [], antes: "", error: "" })
+        assert b.mensaje() == "First" && b.pedidas() == ["h a", "h b", "h a", "h a"]
+        b.tecla(.Down, ui.Mods {})
+        assert b.mensaje().is_empty()
+    }
+}
+
+test "previos: una página tardía respeta la selección aunque el texto no haya cambiado" {
+    provide { std.sys.Host } {
+        let b = banco_con_hilo()?
+        b.avisar(.Foto { hilo: "h", items: [Item { id: "n", orden: 2, tipo: .Usuario, texto: "Latest" }], subagentes: [], antes: "c" })
+        b.golpe(.Focus { id: id_de("$COMP/campo") })
+        b.tecla(.Up, ui.Mods {})
+        b.tecla(.Up, ui.Mods {})
+        assert b.pedidas() == ["h c"]
+        b.tecla(.Left, ui.Mods { shift: true })
+        b.avisar(.Historia { hilo: "h", items: [Item { id: "a", orden: 1, tipo: .Usuario, texto: "First" }], subagentes: [], antes: "", error: "" })
+        assert b.mesa.app.items.len() == 2 && b.mensaje() == "Latest"
+        assert b.mesa.app.escritura.cursor == 5 && b.mesa.app.escritura.ancla == 6
+    }
+}

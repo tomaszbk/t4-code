@@ -1,0 +1,152 @@
+/// De qué computadora sale lo que se manda a otra.
+namespace t4
+
+priv const FIRMADO: str = "\n\nsent from Mac Studio"
+
+/// Dos computadoras, `s1` acá y `s2` en otro lado, con el hilo `h` de cada una.
+priv fn banco_entre_dos() -> Banco needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } fails { std.json.Bad } {
+    let b = Banco.nuevo("/u", "")
+    for x in [("s1", "Mac Studio"), ("s2", "asus")] {
+        b.vincular(x.0, x.1)
+        b.avisar_de(x.0, .Lista { proyectos: [Proyecto { id: "p", titulo: "faro", ruta: "/x" }], hilos: [Hilo { id: "h", proyecto: "p", titulo: "Uno", modelo: .Some(Eleccion { instancia: "codex", modelo: "luna" }), permisos: "auto" }] })
+        b.avisar_de(x.0, .Configurado { config: Config { nombre: x.1.clone(), ..config_de_compositor()? } })
+    }
+    b.mesa.app.ordenes.clear()
+    b
+}
+
+priv fn Banco.mandar_a(mut b: Banco, servidor: str, texto: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    actualizar(mut b.mesa.app, .ElegirHilo { servidor: servidor.clone(), id: "h" })
+    b.mesa.app.borrador = Borrador { texto: texto.clone() }
+    b.mesa.app.ordenes.clear()
+    b.mesa.app.mandar(false)
+    let m = [x.clone() for x in b.mandado() if x.contains(" mandar ")]
+    if m.len() != 1 { return "se mandaron ${m.len()}" }
+    txt(cur(cortar_en(m[0], " mandar ").1), "text")
+}
+
+test "firma: se agrega una vez, y no a una orden, a una skill ni a nada" {
+    assert firmar("hola", "Mac") == "hola\n\nsent from Mac" && firmar("a\n/b $$c", "Mac") == "a\n/b $$c\n\nsent from Mac"
+    for igual in ["", "  \n", "/compact", " \n/goal terminar", "$$revisar esto", "hola\n\nsent from asus", "hola\n\nsent from asus\n"] { assert firmar(igual, "Mac") == igual }
+    assert firmar("hola", "") == "hola"
+    assert sin_firma("hola\n\nsent from Mac") == "hola" && sin_firma(firmar("a\n\nb", "Mac Studio")) == "a\n\nb"
+    // Solo al final y en un renglón propio, después de algo escrito.
+    for igual in ["hola", "sent from Mac", "\n\nsent from Mac", "hola sent from Mac", "hola\nsent from Mac", "a\n\nsent from Mac\n\nb", "a\n\nsent from "] { assert sin_firma(igual) == igual }
+}
+
+test "firma: el nombre de este equipo sale de su T3, y si no hay del sistema" {
+    provide { std.sys.Host } {
+        let s = App.nueva("/u", "")
+        assert s.nombre_de_esta_pc().is_empty()
+        s.nombre_del_sistema = "estudio.local"
+        assert s.nombre_de_esta_pc() == "estudio"
+        s.equipos.push(Equipo { servidor: Servidor { id: "s2", direccion: "http://asus:3773", nombre: "asus" } })
+        assert s.nombre_de_esta_pc() == "estudio"
+        s.equipos.push(Equipo { servidor: Servidor { id: "s1", direccion: "http://127.0.0.1:3773", nombre: "Por dirección" } })
+        assert s.nombre_de_esta_pc() == "Por dirección"
+        // El que dice la carpeta de T3 le gana al que solo parece de acá.
+        s.equipos.push(Equipo { servidor: Servidor { id: "s3", direccion: "https://mac.tail:443", nombre: " Mac Studio \n" }, propio: true })
+        assert s.nombre_de_esta_pc() == "Mac Studio"
+        s.movil.activo = true
+        s.nombre_del_sistema = "Pixel 9"
+        assert s.nombre_de_esta_pc() == "Pixel 9"
+    }
+}
+
+test "firma: solo lo que va a otra computadora, con guía y cola, y sin tocar adjuntos ni registros" {
+    provide { std.sys.Host } {
+        let b = banco_entre_dos()?
+        assert b.mandar_a("s1", "hola") == "hola" && b.mandar_a("s2", "hola") == "hola$FIRMADO"
+        assert b.mandar_a("s2", "/compact") == "/compact" && b.mandar_a("s2", "$$revisar todo") == "$$revisar todo"
+        // Lo que vuelve si falla es lo escrito.
+        let clave = b.mesa.app.enviados[b.mesa.app.enviados.len() - 1].clave
+        b.avisar_de("s2", .Contestado { clave, error: "no" })
+        assert b.mesa.app.borrador.texto == "$$revisar todo"
+
+        let foto = Adjunto { id: "f", nombre: "f.png", mime: "image/png", bytes: 3, imagen: true }
+        for entrega in [Entrega.Ya, .Guiar, .Cola] {
+            let m = Mensaje { id: "m", texto: "mirá", adjuntos: [foto.clone()], registros: [r#"{"kind":"response"}"#], entrega }
+            let x = b.mesa.app.firmado("s2", m)
+            assert x.texto == "mirá$FIRMADO" && x.registros == m.registros && x.adjuntos == m.adjuntos && x.entrega == entrega && x.id == "m"
+            assert b.mesa.app.firmado("s1", m).texto == "mirá" && b.mesa.app.firmado("s2", Mensaje { texto: "", ..m.clone() }).texto.is_empty()
+        }
+    }
+}
+
+test "firma: un hilo nuevo y una pregunta aparte en otra computadora también la llevan" {
+    provide { std.sys.Host } {
+        for caso in [("s1", "crear"), ("s2", "crear$FIRMADO")] {
+            let b = banco_entre_dos()?
+            b.empezar_en("${caso.0}:p")
+            actualizar(mut b.mesa.app, al_escribir(.Mensaje, "crear"))
+            b.mesa.app.ordenes.clear()
+            actualizar(mut b.mesa.app, comp(.Mandar))
+            let m = [x.clone() for x in b.mandado() if x.contains(" lanzar ")]
+            assert m.len() == 1 && txt(cur(cortar_en(m[0], " lanzar ").1).field("initialMessage")?, "text") == caso.1
+            b.mesa.app.aparte_creado(Lugar { servidor: caso.0.clone(), hilo: "n", titulo: "" }, "h", Borrador { texto: "/side crear" }, "")
+            let lateral = [x.clone() for x in b.mandado() if x.contains("message.dispatch")]
+            assert lateral.len() == 1 && txt(cur(cortar_en(lateral[0], " mandar ").1), "text") == caso.1
+        }
+    }
+}
+
+test "firma: corregir la cola la saca del campo y no la repite al guardar" {
+    provide { std.sys.Host } {
+        for caso in [("s2", "ver [a.ts](src/a.ts) y b$FIRMADO"), ("s1", "ver [a.ts](src/a.ts) y b")] {
+            let b = banco_entre_dos()?
+            actualizar(mut b.mesa.app, .ElegirHilo { servidor: caso.0.clone(), id: "h" })
+            let q = EnCola { corrida: "r", mensaje: "m", texto: "ver [a.ts](src/a.ts)\n\nsent from otra PC" }
+            b.mesa.app.cola = [q.clone()]
+            b.mesa.app.corregir(q)
+            assert b.mesa.app.borrador.texto == "ver @src/a.ts" && !b.mesa.app.borrador.original.contains("sent from")
+            b.mesa.app.borrador.texto.push(" y b")
+            b.mesa.app.ordenes.clear()
+            b.mesa.app.mandar(false)
+            let m = b.mandado()
+            assert m.len() == 1 && m[0].contains("queued-run.edit") && txt(cur(cortar_en(m[0], " mandar ").1), "text") == caso.1
+            // El acuse reconoce lo que se guardó, aunque lo escrito no lleve la firma.
+            let clave = b.mesa.app.enviados[b.mesa.app.enviados.len() - 1].clave
+            b.avisar_de(caso.0, .Contestado { clave, error: "" })
+            assert b.mesa.app.borrador.corrige.is_empty() && b.mesa.app.borrador.vacio() && b.mesa.app.aviso.is_empty()
+        }
+    }
+}
+
+test "firma: con flecha arriba vuelve lo escrito" {
+    provide { std.sys.Host } {
+        let b = banco_escribiendo()
+        b.mesa.app.items = [Item { id: "1", tipo: .Usuario, texto: "primero$FIRMADO", mensaje: "m" }, Item { id: "2", tipo: .Usuario, texto: "segundo", mensaje: "n" }]
+        b.dibujar()
+        for espera in ["segundo", "primero"] {
+            b.tecla(.Up, ui.Mods {})
+            assert b.mensaje() == espera
+        }
+    }
+}
+
+test "firma: lo que espera señal en Android sale con el modelo del celular" {
+    provide { std.sys.Host } {
+        let b = banco_de_salidas("", true)
+        b.mesa.app.nombre_del_sistema = "Pixel 9"
+        b.escribir_y_encolar("hola")
+        assert b.mesa.app.por_enviar[0].borrador.texto == "hola"
+        b.avisar(.Cambio { enlace: .EnLinea })
+        b.avisar(.Configurado { config: config_de_compositor()? })
+        let m = [x.2.clone() for x in b.despachos()]
+        assert m.len() == 1 && txt(cur(m[0]), "text") == "hola\n\nsent from Pixel 9"
+    }
+}
+
+test "firma: una cita no convierte una orden o un campo vacío en texto para firmar" {
+    provide { std.sys.Host } {
+        let b = banco_entre_dos()?
+        let cita = Cita { referencia: "[respuesta](t3-context://v1/response/r)", registro: r#"{"kind":"response","contextId":"r"}"#, muestra: "respuesta" }
+        for t in ["", "   ", "/compact", " $$revisar", "hola"] {
+            let m = (Borrador { texto: t.clone(), cita: .Some(cita.clone()) }).mensaje("m", .Cola)
+            let x = b.mesa.app.firmado("s2", m)
+            assert x.texto == if t == "hola" { "${m.texto}$FIRMADO" } else { m.texto.clone() }
+            assert x.registros == [cita.registro.clone()] && x.cuerpo().contains(cita.registro)
+        }
+        assert sin_firma("/goal ejemplo$FIRMADO") == "/goal ejemplo$FIRMADO"
+    }
+}

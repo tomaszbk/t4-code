@@ -1,0 +1,128 @@
+/// Las direcciones por las que se llega a una computadora. Como en T3, cada una cuenta las suyas al conectarse: si la del
+/// vínculo deja de servir (cambió la red, se cayó el relay), se entra por otra con la misma credencial.
+namespace t4
+
+/// `aprendida` la informó la propia computadora, y se va cuando deja de informarla.
+@derive(Eq) pub struct Ruta { pub direccion: str, pub aprendida: bool = false }
+
+/// Lo que tarda en atender una de la red de casa, y lo que se espera a cualquiera.
+priv const CERCA_MS: u64 = 2_500
+priv const LEJOS_MS: u64 = 15_000
+
+/// La red de Tailscale: 100.64.0.0/10 y sus nombres.
+priv fn en_tailscale(host: str) -> bool {
+    if host.ends_with(".ts.net") { return true }
+    let .Some(http.Ip.V4 { addr }) = http.parse_ip(host) else { return false }
+    addr >> 22 == 0x6440_0000 >> 22
+}
+
+/// De la más directa a la que más vueltas da: esta computadora, la red local, Tailscale, internet y el relay de T3.
+pub fn lejania(direccion: str) -> u64 {
+    if es_de_esta(direccion) { return 0 }
+    let host = try { http.parse_url(direccion)?.host.lower() } catch { http.BadUrl { .. } => return 3 }
+    if en_tailscale(host) { return 2 }
+    if http.is_private(host) || host.ends_with(".local") || host.ends_with(".lan") { return 1 }
+    if host.ends_with(".t3coderelay.com") { 4 } else { 3 }
+}
+
+/// Todas las que se conocen, empezando por la más directa.
+pub fn Servidor.direcciones(s: Servidor) -> Vec<str> {
+    let todas: Vec<str> = [s.direccion.clone()]
+    for r in s.rutas { if !todas.contains(r.direccion) { todas.push(r.direccion.clone()) } }
+    let out: Vec<str> = []
+    for k in 0..5u64 { for d in todas { if lejania(d) == k { out.push(d.clone()) } } }
+    out
+}
+
+/// El mismo servidor, entrando por `direccion`. La que se deja queda entre las conocidas.
+pub fn Servidor.por(s: Servidor, direccion: str) -> Servidor {
+    let out = s.clone()
+    if s.direccion == direccion { return out }
+    if !any_ruta(s.rutas, s.direccion) { out.rutas.push(Ruta { direccion: s.direccion.clone() }) }
+    out.direccion = direccion.clone()
+    out
+}
+
+priv fn any_ruta(rutas: Vec<Ruta>, direccion: str) -> bool {
+    for r in rutas { if r.direccion == direccion { return true } }
+    false
+}
+
+/// La misma computadora con una credencial nueva, dada por otra dirección. Si se dio por `https`, no conserva las que la
+/// mandarían a la vista.
+pub fn Servidor.revinculado(s: Servidor, direccion: str) -> Servidor {
+    let out = s.por(direccion)
+    if direccion.starts_with("https://") { out.rutas = [r.clone() for r in out.rutas if r.direccion.starts_with("https://") || lejania(r.direccion) == 2] }
+    out
+}
+
+/// Las que quedan con lo que la computadora informa ahora. Una credencial que no se dio por `http` en una red común no se
+/// manda por ahí: Tailscale ya va cifrado.
+pub fn Servidor.aprender(s: Servidor, informadas: Vec<str>, por_tailscale: Vec<str>) -> Vec<Ruta> {
+    let out = [r.clone() for r in s.rutas if !r.aprendida]
+    let sabida = any_ruta(s.rutas, s.direccion)
+    if !sabida { out.push(Ruta { direccion: s.direccion.clone() }) }
+    let a_la_vista = false
+    for r in out { if r.direccion.starts_with("http://") && (lejania(r.direccion) is 1 | 3) { a_la_vista = true } }
+    for d in informadas {
+        if any_ruta(out, d) || es_de_esta(d) { continue }
+        if d.starts_with("http://") && !por_tailscale.contains(d) && !a_la_vista { continue }
+        out.push(Ruta { direccion: d.clone(), aprendida: true })
+    }
+    out
+}
+
+/// Una con nombre pasa por el DNS, que no se puede cancelar.
+priv fn es_ip(direccion: str) -> bool {
+    let u = try { http.parse_url(direccion)? } catch { http.BadUrl { .. } => return false }
+    http.parse_ip(u.host) is .Some(_)
+}
+
+/// Por dónde entrar: la primera que conteste ser esa computadora. La credencial no se manda a ninguna otra.
+pub fn elegir_ruta(s: Servidor, fallaron: Vec<str>) -> Option<str> needs { std.tasks.Tasks, http.Client } {
+    let todas = s.direcciones()
+    let rutas = [d.clone() for d in todas if !fallaron.contains(d)]
+    if rutas.is_empty() { rutas = todas }
+    // Por `https`, quién contesta lo prueba el certificado.
+    if rutas.len() == 1 && rutas[0].starts_with("https://") { return .Some(rutas[0].clone()) }
+    // Las que no pasan por el DNS tienen un segundo para ellas solas: así un DNS colgado no frena a la red de casa.
+    let ips = [d.clone() for d in rutas if es_ip(d)]
+    if !ips.is_empty() && ips.len() < rutas.len() { if preguntar(s.id, ips, 1_000) is .Some(d) { return .Some(d) } }
+    preguntar(s.id, rutas, LEJOS_MS)
+}
+
+/// Les pregunta a todas a la vez quién son y se queda con la primera que sirve.
+priv fn preguntar(id: str, rutas: Vec<str>, plazo_ms: u64) -> Option<str> needs { std.tasks.Tasks, http.Client } {
+    let gana: Result<str, ()> = std.tasks.race_n_ok(rutas.len(), rutas.len()) { i =>
+        // En la red de casa se atiende enseguida o no está. A la que atendió se la espera, aunque ande lenta.
+        let conectar = if lejania(rutas[i]) < 2 { std.num.min(CERCA_MS, plazo_ms) } else { plazo_ms }
+        if quien_es(rutas[i], conectar, plazo_ms) is .Some(q) && q.id == id { .Ok(rutas[i].clone()) } else { .Err(()) }
+    }
+    gana.ok()
+}
+
+/// Las que otra computadora conoce de `id`. Solo valen las que no cambian de dueño: el nombre de Tailscale y el relay de T3.
+pub fn App.sumar_ruta(mut s: App, id: str, direccion: str) {
+    let k = s.equipo(id) ?? return
+    if s.equipos[k].es_de_aca() { return }
+    let q = s.equipos[k].servidor.clone()
+    let host = try { http.parse_url(direccion)?.host.lower() } catch { http.BadUrl { .. } => return }
+    if !direccion.starts_with("https://") || !(host.ends_with(".ts.net") || host.ends_with(".t3coderelay.com")) { return }
+    if q.direcciones().contains(direccion) { return }
+    q.rutas.push(Ruta { direccion: direccion.clone() })
+    s.poner_rutas(k, q.rutas)
+}
+
+/// Lo que informa la computadora misma. A la de acá se entra siempre por acá.
+pub fn App.aprender_rutas(mut s: App, k: u64, c: Config) {
+    let q = s.equipos[k].servidor.clone()
+    if s.equipos[k].es_de_aca() || !c.dice_directas { return }
+    let rutas = q.aprender(c.directas, c.por_tailscale)
+    if rutas != q.rutas { s.poner_rutas(k, rutas) }
+}
+
+priv fn App.poner_rutas(mut s: App, k: u64, rutas: Vec<Ruta>) {
+    s.equipos[k].servidor.rutas = rutas.clone()
+    s.equipos[k].rutas_sucias = true
+    s.encargar(s.equipos[k].servidor.id.clone(), .Rutas { rutas: rutas.clone() })
+}

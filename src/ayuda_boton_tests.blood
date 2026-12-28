@@ -1,0 +1,62 @@
+namespace t4
+
+priv fn Banco.esperar_ayuda(mut b: Banco, ahora: u64) {
+    if b.mesa.app.ayuda_boton.seguir(b.escena, ahora, true) { b.dibujar() }
+}
+
+priv fn Banco.ayuda_visible(b: Banco) -> str {
+    let d = b.escena.slab.v.decl
+    let i = (d.find(id_de("ayuda-boton/caja/nombre")) ?? return "").to_u64()
+    let desde = d.text_at[i].to_u64()
+    std.text.from_utf8_lossy(d.bytes[desde..desde + d.text_len[i].to_u64()])
+}
+
+test "ayuda de botón: sólo los íconos, tras una pausa y dentro de la ventana" {
+    provide { std.sys.Host } {
+        let b = banco_con_hilo()?
+        b.avisar(.HiloPuesto { hilo: hilo_con(b, "r1") })
+        b.escribir("$COMP/campo", "", "mensaje")
+        let foco = b.escena.focused()
+        let campo = b.rect("$COMP/campo")
+        let ahora = 0u64
+        for caso in [("cuerpo/barra/paginas/Settings", "Settings"), ("cuerpo/barra/paginas/Devices", "Devices"), ("$CHAT/cabeza/ficha", "Toggle right panel"), ("$COMP/controles/dictado", "Dictate into draft"), ("$COMP/controles/encolar", "Queue")] {
+            assert b.puntero_sobre(caso.0) == .Pointer
+            b.esperar_ayuda(ahora)
+            b.esperar_ayuda(ahora + ESPERA_DE_AYUDA - 1)
+            assert !b.se_ve("ayuda-boton")
+            ahora += ESPERA_DE_AYUDA
+            b.esperar_ayuda(ahora)
+            assert b.ayuda_visible().starts_with(caso.1)
+            let r = b.rect("ayuda-boton/caja")
+            let boton = b.rect(caso.0)
+            assert r.x >= 0.0 && r.y >= 0.0 && r.x + r.w <= 1440.0 && r.y + r.h <= 900.0
+            assert r.y + r.h <= boton.y || r.y >= boton.y + boton.h
+            assert b.rect("$COMP/campo") == campo && b.escena.focused() == foco
+        }
+        for camino in ["$COMP/controles/selector", "$COMP/campo"] {
+            let _ = b.puntero_sobre(camino)
+            b.esperar_ayuda(ahora)
+            ahora += ESPERA_DE_AYUDA
+            b.esperar_ayuda(ahora)
+            assert !b.se_ve("ayuda-boton")
+        }
+    }
+}
+
+test "ayuda de botón: desaparece al apretar y no se queda con el clic" {
+    provide { std.sys.Host } {
+        let b = Banco.nuevo("/h", "")
+        let camino = "cuerpo/barra/paginas/Settings"
+        assert b.puntero_sobre(camino) == .Pointer
+        b.esperar_ayuda(0)
+        b.esperar_ayuda(ESPERA_DE_AYUDA)
+        assert b.ayuda_visible() == "Settings"
+        let r = b.rect(camino)
+        let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0)
+        b.golpe(.Down { x, y })
+        b.esperar_ayuda(ESPERA_DE_AYUDA)
+        assert !b.se_ve("ayuda-boton") && b.escena.pressed() == id_de(camino)
+        b.golpe(.Up { x, y })
+        assert b.mesa.app.conf.abierto
+    }
+}

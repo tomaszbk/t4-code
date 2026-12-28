@@ -1,0 +1,338 @@
+/// Los comandos propios se resuelven antes de lanzar, guiar, encolar o guardar una corrección.
+/// El menú y el botón de enviar pasan por las mismas comprobaciones, también con texto pegado.
+namespace t4
+
+priv struct ExpansionSkill {
+    pedido: u64, servidor: str, carpeta: str, instancia: str, texto: str, desde: u64, hasta: u64, corrige: str
+}
+
+priv struct ComandosLocales {
+    topes: str = ""
+    buscar_respuesta: str = ""
+    expansion: Option<ExpansionSkill> = .None
+    confirmar: str = ""
+    opinion: u64 = 0
+}
+
+pub fn App.comando_local(s: App) -> AccionPropia {
+    if !s.borrador.texto.contains("/") { return .Nada }
+    let t = s.borrador.texto.trim()
+    if !t.starts_with("/") { return .Nada }
+    match t.lower() {
+        "/model" => .Modelo,
+        "/plan" => .Plan,
+        "/default" => .SinPlan,
+        "/usage-limits" => .Limites,
+        "/fork" => .Bifurcar,
+        "/clear" => .NuevaSesion,
+        _ => match nombre_de_orden(t) {
+            "/side" | "/btw" => .Aparte,
+            "/feedback" => if s.proveedor_actual() is .Some(p) && p.tipo != "codex" { .Nada } else { .Opinar },
+            "/secret" => .Secreto,
+            _ => .Nada,
+        },
+    }
+}
+
+priv fn App.tiene_turnos(s: App) -> bool {
+    if s.nuevo || s.hilo.is_empty() { return false }
+    if s.abierto() is .Some(h) && (!h.ultima_corrida.is_empty() || !h.corrida.is_empty()) { return true }
+    for it in s.items { if !it.corrida.is_empty() { return true } }
+    false
+}
+
+priv fn App.ultima_para_bifurcar(s: App) -> Option<str> {
+    let n = s.items.len()
+    while n > 0 {
+        n -= 1
+        let it = s.items[n]
+        if !it.respuesta_real() || it.activo || it.fallo || !it.completa { continue }
+        return if it.corrida.is_empty() { .None } else { .Some(it.id.clone()) }
+    }
+    .None
+}
+
+pub fn App.sugerir_comandos(mut s: App, busca: str) {
+    let q = busca.lower()
+    let catalogo = s.catalogo()
+    let locales = [
+        ("model", "Switch the model of this thread", AccionPropia.Modelo),
+        ("plan", "Plan first, without changing anything", AccionPropia.Plan),
+        ("default", "Leave Plan mode", AccionPropia.SinPlan),
+        ("usage-limits", "Show this account's usage limits", AccionPropia.Limites),
+        ("fork", "Fork from the last response", AccionPropia.Bifurcar),
+        ("clear", "Start a new session with the next message", AccionPropia.NuevaSesion),
+        ("side", "Ask in a new side chat", AccionPropia.Aparte),
+        ("btw", "Same as /side", AccionPropia.Aparte),
+        ("secret", "Add a secret using a private field", AccionPropia.Secreto)
+    ]
+    s.sugerencias = []
+    for c in locales {
+        if !c.0.starts_with(q) { continue }
+        if c.2 is .Bifurcar && (s.nuevo || s.ultima_para_bifurcar() is .None && s.antes.is_empty()) { continue }
+        if c.2 is .NuevaSesion && (!s.admite_sesion_nueva(s.servidor) || !s.tiene_turnos()) { continue }
+        if c.2 is .Aparte && !s.aparta { continue }
+        if c.2 is .Secreto && !s.admite_secreto_adjunto() { continue }
+        if c.2 is .Limites && s.actual is .None { continue }
+        if !s.borrador.corrige.is_empty() && !(c.2 is .Modelo | .Plan | .SinPlan) { continue }
+        // Elegir /side permite escribir la pregunta antes de crear la conversación.
+        let pone = if c.2 is .Aparte { "/${c.0} " } else { "" }
+        s.sugerencias.push(Sugerencia { texto: "/${c.0}", detalle: c.1.clone(), hace: if c.2 is .Aparte { .Nada } else { c.2 }, pone })
+    }
+    for c in que_coinciden(catalogo, busca) {
+        if !c.skill && c.nombre.lower() is "model" | "plan" | "default" | "usage-limits" | "fork" | "clear" | "side" | "btw" | "secret" { continue }
+        s.ofrecer(c, if c.skill { "$$" } else { "/" })
+    }
+}
+
+priv fn App.ocupada_bifurcando(s: App) -> bool {
+    for e in s.enviados { if e.que is .Bifurcado { .. } { return true } }
+    false
+}
+
+/// Puede hacer falta una página anterior. Al recibirla solo vale el comando original en el mismo hilo.
+priv fn App.bifurcar_ultima(mut s: App) needs { std.sys.Random, std.sys.Clock } {
+    if s.nuevo || !s.cargado || s.ocupada_bifurcando() || (!s.corrida_de_envio().is_empty() && s.turno.estado != "waiting") {
+        s.aviso = "Cannot fork from the last response right now."
+        return
+    }
+    if !s.conectada() { return }
+    if s.ultima_para_bifurcar() is .Some(item) {
+        s.bifurcar(item)
+        if s.ocupada_bifurcando() { s.borrador = Borrador { sesion_nueva: s.borrador.sesion_nueva } }
+        return
+    }
+    if !s.antes.is_empty() {
+        s.comandos.buscar_respuesta = s.borrador.texto.clone()
+        s.pedir_mas_atras()
+        return
+    }
+    s.aviso = "No completed response to fork from."
+}
+
+pub fn App.tras_pagina_para_bifurcar(mut s: App, anterior: str, error: str) needs { std.sys.Random, std.sys.Clock } {
+    let pedido = std.mem.take(mut s.comandos.buscar_respuesta)
+    if pedido.is_empty() || pedido != s.borrador.texto || !error.is_empty() { return }
+    if anterior == s.antes && s.ultima_para_bifurcar() is .None { s.aviso = "Could not find a completed response."; return }
+    s.resolver_comando(.Bifurcar)
+}
+
+priv fn pregunta_lateral(texto: str) -> str {
+    let t = texto.trim()
+    let alias = nombre_de_orden(t) == "/btw"
+    let resto = t[nombre_de_orden(t).len()..t.len()].clone()
+    if alias {
+        while nombre_de_orden(resto) == "/btw" {
+            let sigue = resto.trim_start()
+            if resto[0..resto.len() - sigue.len()].contains("\n") { break }
+            resto = sigue[4..sigue.len()].clone()
+        }
+    }
+    resto.trim()
+}
+
+priv fn App.iniciar_aparte(mut s: App) needs { std.sys.Random, std.sys.Clock } {
+    if s.nuevo || !s.aparta || s.hilo.is_empty() || s.ocupada_bifurcando() {
+        s.aviso = "Side chat is unavailable here."
+        return
+    }
+    if !s.conectada() { return }
+    for p in s.borrador.adjuntos {
+        if !(p.carga is .Lista) { s.aviso = "Finish uploading the attachments before starting a side chat."; return }
+    }
+    let (servidor, desde, hilo) = (s.servidor.clone(), s.hilo.clone(), uuid())
+    let clave = s.pedir(orden_aparte(Para { id: uuid(), hilo: hilo.clone() }, desde))
+    let original = std.mem.take(mut s.borrador)
+    s.borrador.sesion_nueva = original.sesion_nueva
+    original.sesion_nueva = false
+    s.enviados.push(Enviado { clave, que: .Bifurcado { servidor, desde, hilo, titulo: "Side chat", cita: .None, aparte: .Some(original) } })
+}
+
+/// La pregunta solo se despacha en el hijo confirmado. Un corte devuelve el borrador a su dueño.
+pub fn App.aparte_creado(mut s: App, hijo: Lugar, desde: str, original: Borrador, error: str) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    if !error.is_empty() {
+        s.devolver_borrador(clave_de(hijo.servidor, desde), original.clone())
+        return
+    }
+    if s.mirando(hijo.servidor, desde) {
+        s.abrir_hijo(hijo, "")
+        s.acomodar_borrador()
+        s.enfocar = !s.movil.activo
+    }
+    let pregunta = Borrador { texto: pregunta_lateral(original.texto), ..original.clone() }
+    if pregunta.vacio() { return }
+    let destino = clave_de(hijo.servidor, hijo.hilo)
+    let motivo = s.error_de_menciones(pregunta, hijo.servidor)
+    if !motivo.is_empty() || !s.conectada_a(hijo.servidor) {
+        if !motivo.is_empty() { s.aviso = motivo }
+        s.devolver_borrador(destino, pregunta)
+        return
+    }
+    let origen = if s.movil.activo { "mobile" } else { "web" }
+    let orden = orden_mensaje_de(Para { id: uuid(), hilo: hijo.hilo.clone() }, s.firmado(hijo.servidor, pregunta.mensaje(uuid(), .Ya)), origen)
+    let clave = s.pedir_a(hijo.servidor, orden)
+    s.enviados.push(Enviado { clave, que: .Mensaje { hilo: destino, borrador: pregunta } })
+}
+
+pub fn App.resolver_comando(mut s: App, accion: AccionPropia) needs { std.sys.Random, std.sys.Clock } {
+    s.sugerencias = []
+    s.aviso = ""
+    if !s.borrador.corrige.is_empty() {
+        s.aviso = "Finish editing the queued message before running a local command."
+        return
+    }
+    if accion is .Secreto {
+        if s.borrador.texto.trim().lower() == "/secret" && s.admite_secreto_adjunto() && s.modal is .Ninguno {
+            s.reemplazar(0, s.borrador.texto.len(), "", .Suelta)
+            s.abrir_secreto_adjunto()
+        } else { s.aviso = "Use the private field of a secret request. Nothing was sent." }
+        return
+    }
+    if accion is .Aparte { s.iniciar_aparte(); return }
+    if s.copiando_para("") || !s.borrador.adjuntos.is_empty() || s.borrador.cita is .Some(_) || !s.borrador.citas.is_empty() || !s.borrador.registros_para_enviar().is_empty() {
+        s.aviso = "Run this command on its own, without attachments or context."
+        return
+    }
+    match accion {
+        .Modelo => s.abrir_modelos(),
+        .Plan | .SinPlan => {
+            if !s.nuevo && !s.conectada() { return }
+            if s.plan != (accion is .Plan) { s.alternar_plan() }
+        },
+        .Limites => {
+            let .Some(actual) = s.actual.clone() else { s.aviso = "Choose an account to see its usage limits."; return }
+            let servidor = s.servidor_actual()
+            s.comandos.topes = actual.instancia
+            if s.equipo(servidor) is .Some(i) && s.equipos[i].enlace is .EnLinea { s.pedir_limites_de(servidor, true) }
+        },
+        .Bifurcar => { s.bifurcar_ultima(); return },
+        .NuevaSesion => {
+            if !s.admite_sesion_nueva(s.servidor) || !s.tiene_turnos() {
+                s.aviso = "A new session isn't available for this thread."
+                return
+            }
+            s.borrador.sesion_nueva = true
+        },
+        .Opinar => {
+            if !s.tiene_turnos() || !(s.proveedor_actual() is .Some(p) && p.tipo == "codex") { s.aviso = "Start a Codex thread first."; return }
+            if s.comandos.opinion == 0 { s.comandos.confirmar = s.borrador.texto.clone() }
+            return
+        },
+        _ => { return },
+    }
+    s.borrador = Borrador { sesion_nueva: s.borrador.sesion_nueva }
+}
+
+pub fn App.resolver_antes_de_mandar(mut s: App) -> bool needs { std.sys.Random, std.sys.Clock } {
+    if s.comandos.expansion is .Some(x) && x.texto == s.borrador.texto {
+        s.aviso = "Waiting for skill instructions."
+        return true
+    }
+    let accion = s.comando_local()
+    if !(accion is .Nada) { s.resolver_comando(accion); return true }
+    if s.borrador.sesion_nueva && (s.nuevo || !s.admite_sesion_nueva(s.servidor)) {
+        s.aviso = "This server cannot start a new session. Cancel the new session to continue."
+        return true
+    }
+    false
+}
+
+/// La orden no lleva el borrador ni el nombre del archivo del usuario a la conversación.
+pub fn App.pedir_expansion(mut s: App, ruta: str, desde: u64, hasta: u64) {
+    let .Some((servidor, carpeta)) = s.lugar_de_trabajo() else { s.aviso = "Choose a project first."; return }
+    let .Some(actual) = s.actual.clone() else { return }
+    if !s.conectada_a(servidor) { return }
+    let vigente = for c in s.catalogo() { if c.skill && c.ruta == ruta { break true } } else { false }
+    if !vigente { s.aviso = "Choose a skill from the current account."; return }
+    let pedido = s.clave_nueva()
+    s.comandos.expansion = .Some(ExpansionSkill {
+        pedido, servidor: servidor.clone(), carpeta: carpeta.clone(), instancia: actual.instancia
+        texto: s.borrador.texto.clone(), desde, hasta, corrige: s.borrador.corrige.clone()
+    })
+    s.encargar(servidor, .Preguntar { de: .ExpandirSkill { pedido }, metodo: "projects.readFile", carga: "{\"cwd\":${js(carpeta)},\"relativePath\":${js(ruta)}}" })
+}
+
+priv fn instrucciones_de_skill(valor: str) -> str {
+    let c = std.json.Cursor.new(valor)
+    if si(c, "truncated") || (hay(c, "exists") is .Some(_) && !si(c, "exists")) { return "" }
+    let texto = txt(c, "contents").replace("\r\n", "\n").replace("\r", "\n")
+    let (cabecera, cuerpo) = partir_skill(texto)
+    if cabecera.is_empty() && primera_linea(texto).replace("\u{feff}", "").trim() == "---" { return "" }
+    cuerpo.trim()
+}
+
+pub fn App.llego_expansion(mut s: App, de: str, pedido: u64, resultado: Contestacion) {
+    let .Some(x) = s.comandos.expansion.clone() else { return }
+    if x.pedido != pedido || x.servidor != de { return }
+    s.comandos.expansion = .None
+    if x.texto != s.borrador.texto || x.corrige != s.borrador.corrige || s.seleccion() != (x.hasta, x.hasta) { return }
+    if !(s.actual is .Some(e) && e.instancia == x.instancia) { return }
+    if !(s.lugar_de_trabajo() is .Some(l) && l.0 == de && l.1 == x.carpeta) { return }
+    let texto = instrucciones_de_skill(resultado.valor)
+    if !resultado.error.is_empty() || texto.is_empty() {
+        s.aviso = "Choose a complete, readable skill file."
+        return
+    }
+    let insertar = "$texto\n"
+    if largo_utf16(x.texto[0..x.desde]) + largo_utf16(insertar) + largo_utf16(x.texto[x.hasta..x.texto.len()]) > 120_000 {
+        s.aviso = "These instructions would make the message too long."
+        return
+    }
+    s.aviso = ""
+    s.reemplazar(x.desde, x.hasta, insertar, .Suelta)
+}
+
+pub fn App.confirmar_opinion(mut s: App, aceptar: bool) {
+    let original = std.mem.take(mut s.comandos.confirmar)
+    if !aceptar || original.is_empty() || original != s.borrador.texto || s.comandos.opinion != 0 { return }
+    if !(s.proveedor_actual() is .Some(p) && p.tipo == "codex") || !s.tiene_turnos() || !s.borrador.corrige.is_empty() || !s.conectada() { return }
+    if !s.borrador.adjuntos.is_empty() || s.borrador.cita is .Some(_) || !s.borrador.citas.is_empty() || s.copiando_para("") { return }
+    let t = original.trim()
+    let motivo = t[9..t.len()].trim()
+    let campo = if motivo.is_empty() { "" } else { ",\"reason\":${js(motivo)}" }
+    let pedido = s.clave_nueva()
+    s.comandos.opinion = pedido
+    let servidor = s.servidor.clone()
+    s.encargar(servidor, .Preguntar { de: .Opinion { pedido, original }, metodo: "provider.uploadFeedback", carga: "{\"threadId\":${js(s.hilo)}$campo}" })
+}
+
+pub fn App.llego_opinion(mut s: App, pedido: u64, original: str, resultado: Contestacion) {
+    if pedido != s.comandos.opinion { return }
+    s.comandos.opinion = 0
+    let id = txt(std.json.Cursor.new(resultado.valor), "feedbackId")
+    if !resultado.error.is_empty() || id.is_empty() { s.aviso = "Could not send feedback."; return }
+    if s.borrador.texto == original && s.borrador.corrige.is_empty() { s.borrador.texto = "" }
+    s.aviso = "Feedback sent to OpenAI · $id"
+}
+
+/// El cupo de la cuenta elegida se ve sin cambiar el filtro ni la medida guardada en Usage.
+priv fn avisos_del_comando(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    if s.borrador.sesion_nueva {
+        v.row("sesion-nueva", ui.Box { w: .Fill, align: .Center, gap: 6.0 }) { mut v =>
+            v.text_box("aviso", "Next message starts a new session", .Fill, .Hug, e.apagado)
+            boton_icono(e, "cancelar", .Cerrar, .Apagado, "Cancel new session", false, comp(.CancelarSesion), mut v)
+        }
+    }
+    if !s.comandos.topes.is_empty() && s.actual is .Some(a) && s.comandos.topes == a.instancia && s.proveedor_actual() is .Some(p) {
+        v.row("limites", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+            let partes: Vec<str> = []
+            for t in p.limites.topes {
+                let cuando = cuanto_falta(t.vuelve, s.ahora)
+                let vuelve = if cuando.is_empty() { "" } else { " ($cuando)" }
+                partes.push("${t.nombre} ${t.queda()}% left$vuelve")
+            }
+            if partes.is_empty() {
+                partes.push(if p.limites.sin_gasto { "Spending cap is $$0" } else if !p.limites.motivo.is_empty() { p.limites.motivo.clone() } else if s.uso.leyendo.contains(s.servidor_actual()) { "Checking limits…" } else { "No limits reported." })
+            }
+            v.text_box("cuenta", "${p.nombre_de_cuenta()} · ${std.text.join(partes, " · ")}", .Fill, .Hug, e.apagado)
+            boton_icono(e, "cerrar", .Cerrar, .Apagado, "Close limits", false, comp(.CerrarLimites), mut v)
+        }
+    }
+    if !s.comandos.confirmar.is_empty() && s.comandos.confirmar == s.borrador.texto {
+        v.row("opinion", ui.Box { w: .Fill, align: .Center, gap: 6.0 }) { mut v =>
+            v.text_box("aviso", "Send thread feedback to OpenAI?", .Fill, .Hug, e.apagado)
+            v.button_styled("cancelar", "Cancel", e.boton, comp(.ConfirmarOpinion { aceptar: false }))
+            v.button_styled("confirmar", "Send", e.principal, comp(.ConfirmarOpinion { aceptar: true }))
+        }
+    }
+}

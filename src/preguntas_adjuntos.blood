@@ -1,0 +1,112 @@
+/// La copia del teléfono puede terminar después del cierre. Las subidas ya iniciadas
+/// siguen recibiendo sus avisos por la misma clave, aun en el borrador de otro hilo.
+namespace t4
+
+priv fn App.borrador_para_respuesta(s: App, clave: str) -> Borrador {
+    if s.borrador_de == clave {
+        if s.mostrando_previo() { return s.previos.original.clone() }
+        return s.borrador.clone()
+    }
+    for x in s.borradores { if x.clave == clave { return x.borrador.clone() } }
+    Borrador {}
+}
+
+priv fn Borrador.tiene_adjunto(b: Borrador, p: Pendiente) -> bool {
+    for a in b.adjuntos {
+        if a.clave == p.clave || (!p.adjunto.id.is_empty() && p.adjunto.id == a.adjunto.id) { return true }
+        if !p.ruta.is_empty() && p.ruta == a.ruta && p.adjunto.bytes == a.adjunto.bytes && p.adjunto.mime == a.adjunto.mime { return true }
+    }
+    false
+}
+
+/// Al marcar se prueba el lote completo sobre una copia. Al cerrar ya no se puede
+/// rechazar nada, aunque después haya que quitar archivos antes de mandar el mensaje.
+pub fn App.conservar_respuesta(mut s: App, hilo: str, texto: str, adjuntos: [Pendiente], limitar: bool) -> bool {
+    let t = texto.trim()
+    if t.is_empty() && adjuntos.is_empty() { return true }
+    let clave = hilo.clone()
+    let b = s.borrador_para_respuesta(clave)
+    if !b.corrige.is_empty() {
+        clave = reserva_de(hilo)
+        b = s.borrador_para_respuesta(clave)
+    }
+    let cupo = CupoAdjuntos {}
+    if limitar {
+        cupo = cupo_del_servidor(s, s.servidor)
+        for p in b.adjuntos { cupo.contar(p.adjunto) }
+    }
+    for p in adjuntos {
+        if b.tiene_adjunto(p) { continue }
+        if limitar {
+            let error = cupo.error(p.adjunto)
+            if !error.is_empty() { s.aviso = error; return false }
+            cupo.contar(p.adjunto)
+        }
+        b.adjuntos.push(p.clone())
+    }
+    if !t.is_empty() {
+        let anterior = b.texto.trim_end()
+        b.texto = if anterior.is_empty() { t } else { "$anterior\n\n$t" }
+    }
+    if clave == s.borrador_de {
+        s.dejar_previos()
+        s.borrador = move b
+    } else {
+        s.borradores.retain { x => x.clave != clave }
+        s.borradores.push(BorradorDe { clave, borrador: move b })
+    }
+    true
+}
+
+/// Solo se redirige lo que Android ya empezó a copiar. Si el selector seguía
+/// abierto, la comprobación normal del destino descarta una elección tardía.
+pub fn App.cerrar_copia_de_pregunta(mut s: App, prefijo: str, contestada: bool) {
+    if s.movil.copiando.is_empty() { return }
+    let d = std.json.decode<DestinoAdjuntos>(s.movil.copiando) ?? return
+    if d.devuelta || !d.pregunta.starts_with(prefijo) { return }
+    if contestada { s.movil.copiando = ""; return }
+    d.devuelta = true
+    s.movil.copiando = std.json.encode<DestinoAdjuntos>(d)
+}
+
+/// Si la copia termina antes del cierre, sigue perteneciendo a esa pregunta.
+/// El mismo id de pregunta puede aparecer en otros pedidos, hilos y equipos.
+priv fn App.pregunta_de_fondo(s: App, d: DestinoAdjuntos) -> Option<(str, str)> {
+    if s.respuesta_en_viaje(d.pregunta) { return .None }
+    for v in s.vivas {
+        if v.servidor != d.servidor || clave_de(v.servidor, v.hilo) != d.borrador { continue }
+        let prefijo = "${prefijo_respuestas(v.servidor, v.hilo)}${js(d.pedido)},"
+        for it in v.guardada.items {
+            if !(it.tipo is .Pregunta) || !it.activo || it.id != d.item || it.pedido != d.pedido { continue }
+            for q in it.preguntas {
+                if q.libre && "$prefijo${js(q.id)}]" == d.pregunta { return .Some((prefijo, q.texto_inicial())) }
+            }
+        }
+    }
+    .None
+}
+
+pub fn App.recibir_copia_de_fondo(mut s: App, d: DestinoAdjuntos, elegidos: [ElegidoMovil]) needs { std.sys.Fs } {
+    if s.borrados.contains(d.borrador) { return }
+    let i = s.equipo(d.servidor) ?? return
+    let diferir = !(s.equipos[i].enlace is .EnLinea | .Conectando)
+    let cupo = cupo_del_servidor(s, d.servidor)
+    let inicial = ""
+    if !d.devuelta {
+        let (prefijo, texto) = s.pregunta_de_fondo(d) ?? return
+        inicial = texto
+        for x in s.en_curso {
+            if x.pregunta.starts_with(prefijo) { for p in x.adjuntos { cupo.contar(p.adjunto) } }
+        }
+    }
+    let adjuntos = s.preparar_adjuntos(d.servidor, [e.ruta.clone() for e in elegidos], [e.mime.clone() for e in elegidos], cupo, diferir)
+    if adjuntos.is_empty() { return }
+    if d.devuelta {
+        let _ = s.conservar_respuesta(d.borrador, "", adjuntos, false)
+    } else {
+        let antes = s.en_curso.len()
+        let k = s.en_curso_de(d.pregunta)
+        if k == antes { s.en_curso[k].libre = inicial }
+        for p in move adjuntos { s.en_curso[k].adjuntos.push(move p) }
+    }
+}

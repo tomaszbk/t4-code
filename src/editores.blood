@@ -1,0 +1,121 @@
+/// Abrir la carpeta de un proyecto de esta computadora en el Finder o en un editor.
+namespace t4
+
+/// Un editor que está instalado y cómo se lo abre: en la Mac con su app, en Linux con su programa.
+@derive(Eq, Show) pub struct Editor { pub id: str, pub nombre: str, pub donde: str }
+
+/// Los de T3 que abren una carpeta: id, nombre, cómo se llama la app en la Mac y cómo el programa en Linux.
+priv const EDITORES: [(str, str, str, str); 21] = [
+    ("cursor", "Cursor", "Cursor.app", "cursor")
+    ("vscode", "VS Code", "Visual Studio Code.app", "code")
+    ("vscode-insiders", "VS Code Insiders", "Visual Studio Code - Insiders.app", "code-insiders")
+    ("vscodium", "VSCodium", "VSCodium.app", "codium")
+    ("zed", "Zed", "Zed.app", "zed zeditor")
+    ("antigravity", "Antigravity", "Antigravity IDE.app", "antigravity-ide agy-ide")
+    ("trae", "Trae", "Trae.app", "trae")
+    ("kiro", "Kiro", "Kiro.app", "kiro")
+    ("devin", "Devin", "Devin.app", "devin-desktop")
+    ("idea", "IntelliJ IDEA", "IntelliJ IDEA.app", "idea")
+    ("webstorm", "WebStorm", "WebStorm.app", "webstorm")
+    ("pycharm", "PyCharm", "PyCharm.app", "pycharm")
+    ("goland", "GoLand", "GoLand.app", "goland")
+    ("rustrover", "RustRover", "RustRover.app", "rustrover")
+    ("clion", "CLion", "CLion.app", "clion")
+    ("rider", "Rider", "Rider.app", "rider")
+    ("phpstorm", "PhpStorm", "PhpStorm.app", "phpstorm")
+    ("rubymine", "RubyMine", "RubyMine.app", "rubymine")
+    ("datagrip", "DataGrip", "DataGrip.app", "datagrip")
+    ("dataspell", "DataSpell", "DataSpell.app", "dataspell")
+    ("aqua", "Aqua", "Aqua.app", "aqua")
+]
+
+/// Dónde se instalan. Una app abierta desde el escritorio no hereda el PATH de la terminal.
+pub fn carpetas_de_apps(linux: bool, casa: str) -> Vec<str> {
+    if !linux { return ["/Applications", "$casa/Applications", "/Applications/JetBrains Toolbox", "$casa/Applications/JetBrains Toolbox"] }
+    ["$casa/.local/bin", "/usr/local/bin", "/usr/bin", "/snap/bin", "/var/lib/flatpak/exports/bin", "$casa/.local/share/JetBrains/Toolbox/scripts"]
+}
+
+/// Los que están, en el orden de T3.
+pub fn editores_en(linux: bool, carpetas: [str]) -> Vec<Editor> needs { std.sys.Fs } {
+    let out: Vec<Editor> = []
+    for e in EDITORES {
+        let donde = ""
+        let programas: Vec<str> = if linux { e.3.split(" ") } else { [e.2.clone()] }
+        for programa in programas {
+            for c in carpetas { if donde.len() == 0 && existe("$c/$programa") { donde = "$c/$programa" } }
+        }
+        if donde.len() > 0 { out.push(Editor { id: e.0.clone(), nombre: e.1.clone(), donde }) }
+    }
+    out
+}
+
+pub fn nombre_del_explorador() -> str { if std.os.linux() { "file manager" } else { "Finder" } }
+
+pub enum ToqueEditor {
+    /// Muestra la carpeta en el Finder.
+    Carpeta
+    Abrir { id: str }
+    /// Los otros que hay.
+    Alternar
+}
+
+/// La carpeta que se mira, si está en esta computadora.
+pub fn App.carpeta_de_aca(s: App) -> Option<str> {
+    let .Some(p) = s.proyecto_actual() else { return .None }
+    if s.movil.activo || p.ruta.len() == 0 || !s.es_de_aca(p.servidor) { return .None }
+    if s.abierto() is .Some(h) && h.copia.len() > 0 { return .Some(h.copia.clone()) }
+    .Some(p.ruta.clone())
+}
+
+/// El último que se usó o, si ya no está, el primero.
+pub fn App.editor(s: App) -> Option<Editor> {
+    for x in s.editores { if x.id == s.editor_elegido { return .Some(x.clone()) } }
+    if s.editores.is_empty() { .None } else { .Some(s.editores[0].clone()) }
+}
+
+pub fn App.tocar_editor(mut s: App, move t: ToqueEditor) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let .Some(carpeta) = s.carpeta_de_aca() else { return }
+    match move t {
+        .Alternar => s.editores_abiertos = !s.editores_abiertos,
+        .Carpeta => if !existe(carpeta) { s.aviso = "$carpeta is not there anymore" } else if !abrir_afuera(carpeta) { s.aviso = "Could not open the ${nombre_del_explorador()}" },
+        .Abrir { id } => {
+            s.editores_abiertos = false
+            for x in s.editores.clone() {
+                if x.id != id { continue }
+                if s.editor_elegido != id {
+                    s.editor_elegido = id.clone()
+                    s.recordar("editor", id)
+                }
+                if !existe(carpeta) { s.aviso = "$carpeta is not there anymore" } else if !abrir_en(x, carpeta) { s.aviso = "Could not open ${x.nombre}" }
+            }
+        },
+    }
+}
+
+priv fn abrir_en(x: Editor, carpeta: str) -> bool needs { std.sys.Process } {
+    if std.os.linux() { abrir_sin_esperar(x.donde, carpeta) } else { salida_de(["/usr/bin/open", "-a", x.donde.clone(), carpeta.clone()], 20) is .Some(_) }
+}
+
+/// Con qué se abre la carpeta: el editor de siempre, los otros plegados y, aparte, el Finder.
+priv fn abrir_con(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    if s.carpeta_de_aca() is .None { return }
+    let .Some(x) = s.editor() else { return }
+    v.row("abrir-con", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, gap: 2.0, align: .Center }) { mut v =>
+        v.row("editor", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, gap: 10.0, align: .Center, style: e.fila, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
+            v.on_click(.Editor { toque: .Abrir { id: x.id.clone() } })
+            icono(e, "icono", .Afuera, .Apagado, 16.0, mut v)
+            v.text_box("texto", recortar("Open in ${x.nombre}", 14.0, 150.0), .Fill, .Hug, e.renglon)
+        }
+        if s.editores.len() > 1 { boton_icono_de(e, "otros", (if s.editores_abiertos { .Abajo } else { .Derecha }, .Apagado, 14.0), 28.0, "Other editors", e.de_icono, .Editor { toque: .Alternar }, mut v) }
+    }
+    if !s.editores_abiertos { return }
+    v.col("editores", ui.Box { w: .Fill, gap: 2.0, pad: ui.Insets { left: 26.0, bottom: 4.0 } }) { mut v =>
+        for o in s.editores {
+            if o.id == x.id { continue }
+            v.row(o.id, ui.Box { w: .Fill, align: .Center, style: e.fila }) { mut v =>
+                v.on_click(.Editor { toque: .Abrir { id: o.id.clone() } })
+                v.text_box("texto", recortar(o.nombre, 14.0, 180.0), .Fill, .Hug, e.apagado)
+            }
+        }
+    }
+}

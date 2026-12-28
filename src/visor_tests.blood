@@ -1,0 +1,114 @@
+namespace t4
+
+test "Visor ajusta tres fotos, acerca al pulsar y adjunta una copia marcada" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-visor-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let b = banco_con_hilo_en(tmp.join("t4.db")?)?
+        let fotos = [Adjunto { id: "foto-$n", nombre: "image-$n.png", mime: "image/png", bytes: 2000, imagen: true } for n in 0..3u64]
+        let imagen = paisaje(640, 320)
+        b.avisar(.Foto { hilo: "h", subagentes: [], items: [
+            Item { id: "u", tipo: .Usuario, texto: "Tres imágenes", adjuntos: fotos }
+            Item { id: "a", tipo: .Asistente, texto: "[**T4 v0.4.9**](https://github.com/tomaszbk/t4-code/releases/tag/v0.4.9) publicada por [Astra](t3-thread://v2/s1/x). Ver [app.blood](/x/src/app.blood) y [sitio](https://example.org)." }
+        ] })
+        for n in 0..3u64 { b.avisar_de("", .Imagen { id: "foto-$n", ancho: 640, alto: 320, rgba: imagen.pixels.clone() }) }
+        let burbuja = "$CHAT/mensajes-s1:h/item-u/burbuja"
+        let galeria = "$burbuja/adjuntos/fotos"
+        for w in [1440.0f32, 820.0] {
+            b.estirar(w, 900.0)
+            let caja = b.rect(burbuja)
+            for i in 0..3u64 {
+                let fila = if b.se_ve("$galeria/f-0/x-$i") { 0u64 } else { 1u64 }
+                let foto = b.rect("$galeria/f-$fila/x-$i")
+                assert foto.x >= caja.x && foto.x + foto.w <= caja.x + caja.w
+            }
+        }
+        let dir = std.sys.Env.var("T4_PRUEBA_VISOR") ?? ""
+        b.estirar(1280.0, 900.0)
+        if !dir.is_empty() { assert b.foto("$dir/chat.png", 1280.0, 900.0) }
+        b.tocar("$galeria/f-0/x-1")
+        assert b.mesa.app.lupa.nombre == "image-1.png"
+        let foto = "visor/centro/foto"
+        let acciones = "visor/centro/acciones"
+        let r = b.rect(foto)
+        let (x, y) = (r.x + 100.0, r.y + 100.0)
+        if !dir.is_empty() { assert b.foto("$dir/visor.png", 1280.0, 900.0) }
+        b.clic_en(x, y)
+        assert b.mesa.app.lupa.zoom && b.mesa.app.imagen(RECORTE_VISOR) is .Some(_)
+        b.clic_en(x, y)
+        assert !b.mesa.app.lupa.zoom && b.mesa.app.imagen(RECORTE_VISOR) is .None
+        b.tocar("$acciones/editar")
+        b.golpe(.Down { x, y })
+        b.golpe(.Move { x: x + 250.0, y: y + 100.0 })
+        b.golpe(.Up { x: x + 360.0, y })
+        assert b.mesa.app.lupa.trazos.len() == 1
+        if !dir.is_empty() { assert b.foto("$dir/anotada.png", 1280.0, 900.0) }
+        b.tocar("$acciones/adjuntar")
+        assert b.mesa.app.ampliada.is_empty() && b.mesa.app.borrador.adjuntos.len() == 1
+        let copia = image.decode(std.sys.Fs.read(b.mesa.app.borrador.adjuntos[0].ruta)?, image.Caps.default())?
+        assert copia.w == imagen.w && copia.pixels != imagen.pixels
+        b.mesa.app.soltar_imagenes()
+        b.mesa.app.ordenes.clear()
+        b.mesa.app.pedir_imagenes()
+        assert b.mesa.app.ordenes.is_empty()
+        b.avisar_de("otro", .Imagen { id: "foto-1", ancho: 1, alto: 1, rgba: [0, 0, 0, 255] })
+        assert b.mesa.app.imagen("foto-1") is .Some(i) && b.mesa.app.imagenes[i].ancho == 640
+        b.mesa.app.servidor = "otro"
+        b.mesa.app.soltar_imagenes()
+        assert b.mesa.app.imagen("foto-1") is .None
+    }
+}
+
+test "Galería de controles de modelo y ficha de cambios" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let dir = std.sys.Env.var("T4_PRUEBA_VISOR") ?? return
+        let b = banco_de_ejemplo("")
+        b.estirar(1440.0, 900.0)
+        let modelos = [("neon", "Gemini Neon"), ("carbon", "Gemini Carbon"), ("helium", "Gemini Helium"), ("hydrogen", "Gemini Hydrogen"), ("orq", "Orchestrator (Neon)"), ("orc", "Orchestrator (Carbon)"), ("opus", "Opus 5.5"), ("sonnet", "Sonnet 5.5")]
+        let p = proveedor_de_ejemplo(b.mesa.app, "antigravity", "Antigravity", modelos)
+        p.modelos[0].opciones[0].nombre = "Thinking Level"
+        p.modelos[0].opciones[0].valores = ["low", "medium", "high", "xhigh"]
+        p.modelos[0].opciones[0].rotulos = ["Low", "Medium", "High", "Extra"]
+        p.modelos[0].opciones[0].actual = .Some(.Texto { texto: "medium" })
+        let c = config_de_compositor()?
+        c.proveedores.push(p)
+        c.laterales = true
+        b.avisar(.Configurado { config: c })
+        b.mesa.app.ficha = .Some(FichaVcs { vcs: .Git, rama: "main", cambios: "5 changed · +68 −24", limpio: false, ramas: ["main", "ajustes", "fix/lector"], cambiados: 5, archivos: [ArchivoCambiado { ruta: x.clone() } for x in ["os/boot/wdt/wdt.nx", "os/events/changes.py", "os/events/ipc/ipc_smoke.py", "os/tools/geekom_smoke.py", "tools/preheat.py"]] })
+        b.mesa.app.subagentes.push(Subagente { id: "g4", hijo: "x4", titulo: "Actualizar el catálogo", proveedor: "codex", estado: "failed", progreso: "", resultado: "" })
+        let inicio = hace_minutos(b.mesa.app, 5)
+        let fin = hace_minutos(b.mesa.app, 2)
+        for a in mut b.mesa.app.subagentes { a.desde = inicio.clone(); if !a.corriendo() { a.hasta = fin.clone() } }
+        b.mesa.app.previos_abiertos = true
+        b.dibujar()
+        b.tocar("$COMP/controles/selector")
+        b.tocar("$PROVEEDORES/p-antigravity")
+        b.tocar("$CATALOGO/modelos-antigravity/m-antigravity-neon")
+        b.mesa.app.permisos = "full-access"
+        b.mesa.app.aviso = ""
+        b.tocar("$NIVELES/op-fast/cambiar")
+        b.mesa.app.aviso = ""
+        b.dibujar()
+        for oscuro in [true, false] {
+            b.mesa.app.oscuro = oscuro
+            assert b.foto("$dir/modelos-$oscuro.png", 1440.0, 900.0)
+        }
+        b.mesa.app.oscuro = true
+        b.dibujar()
+        b.tocar("$COL_MODELO/permisos")
+        assert b.foto("$dir/permisos.png", 1440.0, 900.0)
+        b.golpe(.Key { key: .Escape })
+        b.tocar("$FICHA/cambios")
+        assert b.foto_sobre("$dir/cambios.png", 1440.0, 900.0, "$FICHA/archivos/a-tools~preheat.py")
+        b.tocar("$FICHA/rama")
+        assert b.foto("$dir/ramas.png", 1440.0, 900.0)
+    }
+}
+
+test "el reloj del subagente corre desde startedAt y se detiene en completedAt" {
+    let a = leer_subagente(cur(r#"{"id":"uno","status":"running","startedAt":"2026-12-27T17:30:00Z"}"#))
+    assert a.tiempo("2026-12-27T17:30:48Z") == "48s"
+    assert a.tiempo("2026-12-27T18:32:00Z") == "1h 02m"
+    let b = leer_subagente(cur(r#"{"id":"dos","status":"completed","startedAt":"2026-12-27T17:30:00Z","completedAt":"2026-12-27T17:34:41Z"}"#))
+    assert b.tiempo("2026-12-27T19:30:00Z") == "4m"
+}

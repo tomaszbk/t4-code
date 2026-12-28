@@ -1,0 +1,262 @@
+/// Solicitudes del agente para mover un hilo o vincular una máquina. El servidor
+/// resuelve la tarjeta. Ni una sugerencia ni el acuse de la RPC son una decisión.
+namespace t4
+
+pub const MENSAJE_PENDIENTE: str = "A message is still waiting to send from this device. Send or discard it first."
+
+/// Son permisos de esta sesión, independientes del modo de ejecución del agente.
+@derive(Eq) pub struct AccesoEquipos {
+    pub mudar: bool = false, pub vincular: bool = false
+    pub ajustes: bool = false, pub proveedores: bool = false
+    pub leer_archivos: bool = false
+    pub abrir_sitio: bool = false
+    /// Solo los permisos explícitos se pueden ofrecer en un enlace nuevo.
+    pub ver_acceso: bool = false
+    pub permisos: Vec<str> = []
+    pub sesion: str = ""
+}
+
+pub fn leer_acceso_equipos(valor: str) -> Option<AccesoEquipos> {
+    let c = std.json.Cursor.new(valor)
+    if !si(c, "authenticated") { return .None }
+    try {
+        // Una lista vacía también prevalece sobre los scopes de clientes viejos.
+        let lista = c.opt_field("permissions")? ?? c.field("scopes")?
+        let a = AccesoEquipos { sesion: txt(c, "sessionId") }
+        let lee = false
+        while lista.next_elem()? is .Some(x) {
+            let permiso = x.as_str()?
+            a.permisos.push(permiso.clone())
+            match permiso {
+                "filesystem:read" => { a.leer_archivos = true },
+                "preview:operate" => { a.abrir_sitio = true },
+                "orchestration:read" => { lee = true },
+                "orchestration:operate" => { a.mudar = true },
+                "access:read" => { a.ver_acceso = true },
+                "access:write" => { a.vincular = true },
+                "settings:write" => { a.ajustes = true },
+                "providers:manage" => { a.proveedores = true },
+                _ => (),
+            }
+        }
+        // sessionGrantsScope de T3 solo amplía los permisos de sesiones antiguas.
+        if hay(c, "permissions") is .None && !(hay(c, "auth") is .Some(auth) && hay(auth, "serverUpdateScope") is .Some(_)) {
+            if lee { a.leer_archivos = true }
+            if a.mudar {
+                a.abrir_sitio = true
+                a.ajustes = true
+                a.proveedores = true
+            }
+        }
+        .Some(a)
+    } catch { std.json.Bad { .. } => .None }
+}
+
+/// Solo los datos del ítem se guardan con la conversación.
+@derive(Eq, std.Json) pub struct PedidoEquipo {
+    pub enlace: bool, pub hilo: str, pub estado: str
+    pub destino: str, pub nombre: str, pub proyecto: str, pub motivo: str
+    pub por_url: bool, pub direccion: str, pub pista: str, pub acceso: str
+    pub resultado: str, pub otorgado: str, pub fallo: str
+    pub heredado: bool = false
+}
+
+pub fn leer_pedido_equipo(c: std.json.Cursor) -> PedidoEquipo {
+    let enlace = txt(c, "type") == "link_request"
+    let por_url = enlace && hay(c, "url") is .Some(_)
+    let nombre = txt(c, if enlace { "linkedLabel" } else { "acceptedLabel" })
+    let id = txt(c, if enlace { "linkedEnvironmentId" } else { "acceptedEnvironmentId" })
+    PedidoEquipo {
+        enlace, hilo: txt(c, "threadId"), estado: txt(c, if enlace { "linkStatus" } else { "handoffStatus" })
+        // La etiqueta y el id que un servidor viejo obtuvo desde la URL no identifican la máquina.
+        por_url, direccion: if por_url { direccion_directa(txt(c, "url")) } else { "" }
+        destino: if por_url { "" } else { txt(c, "environmentId") }, nombre: if por_url { "" } else { txt(c, "label") }
+        motivo: txt(c, if enlace { "reason" } else { "continuationPrompt" }), proyecto: txt(c, "projectId")
+        pista: txt(c, "hint"), acceso: txt(c, "requestedAccess"), otorgado: txt(c, "linkedAccess")
+        resultado: if nombre.is_empty() { id } else { nombre }, fallo: txt(c, "failure")
+    }
+}
+
+/// Un toque en una vista vieja no puede contestar otro pedido con el mismo id.
+@derive(Eq) pub struct PedidoEnHilo { pub servidor: str, pub hilo: str, pub item: str, pub pedido: PedidoEquipo }
+
+pub struct RevisionEquipo {
+    pub de: PedidoEnHilo
+    pub vuelta: u64
+    pub vinculo: VinculoDirecto = VinculoDirecto {}
+}
+
+/// Tras un acuse positivo se sigue esperando al ítem, incluso al cambiar de hilo.
+priv struct DecisionEquipo { de: PedidoEnHilo, vuelta: u64, error: str = "", recibida: bool = false }
+
+pub fn App.envio_sin_salir(s: App, h: Hilo) -> bool {
+    for x in s.por_enviar { if x.servidor == h.servidor && x.hilo == h.id { return true } }
+    for x in s.enviados {
+        if x.que is .Mensaje { hilo, .. } && hilo == h.clave() { return true }
+        if x.que is .Correccion { hilo, .. } && hilo == h.clave() { return true }
+    }
+    false
+}
+
+priv fn App.decision_equipo(s: App, de: PedidoEnHilo) -> Option<DecisionEquipo> {
+    for d in s.decisiones_equipo { if d.de == de { return .Some(d.clone()) } }
+    .None
+}
+
+priv fn App.pedido_equipo_vigente(s: App, de: PedidoEnHilo) -> bool {
+    if !s.mirando(de.servidor, de.hilo) || de.item.is_empty() || de.hilo.is_empty() { return false }
+    for it in s.items {
+        if it.id == de.item { return it.activo && it.equipo is .Some(p) && p == de.pedido }
+    }
+    false
+}
+
+priv fn App.impedimento_equipo(s: App, p: PedidoEquipo) -> str {
+    if p.heredado || (!p.hilo.is_empty() && p.hilo != s.hilo) { return "Waiting in the original thread" }
+    if !(s.enlace() is .EnLinea) || s.movil.dormida { return "Reconnect to answer this request." }
+    let .Some(h) = s.abierto() else { return "Thread unavailable" }
+    if h.archivado || !h.sigue_en.is_empty() || !h.mudando.is_empty() { return "This thread can no longer be changed here." }
+    let .Some(i) = s.equipo(s.servidor) else { return "Machine unavailable" }
+    if !(s.equipos[i].config is .Some(c) && c.enlaza) { return "Linked machines are unavailable on this server." }
+    let .Some(a) = s.equipos[i].acceso_equipos else { return "Could not verify your permissions. Reconnect to try again." }
+    if p.enlace && !a.vincular { return "Only a session that manages access here can answer this request." }
+    if !p.enlace && !a.mudar { return "You need permission to run agents here to move this thread or decline." }
+    ""
+}
+
+priv fn App.puede_contestar_equipo(s: App, de: PedidoEnHilo) -> bool {
+    if !s.pedido_equipo_vigente(de) || !s.impedimento_equipo(de.pedido).is_empty() { return false }
+    !(s.decision_equipo(de) is .Some(d) && d.error.is_empty())
+}
+
+pub fn App.acomodar_pedidos_equipo(mut s: App) {
+    if !s.decisiones_equipo.is_empty() {
+        for d in move std.mem.take(mut s.decisiones_equipo) {
+            if s.equipo(d.de.servidor) is .None { continue }
+            if s.mirando(d.de.servidor, d.de.hilo) && s.cargado && !s.pedido_equipo_vigente(d.de) { continue }
+            s.decisiones_equipo.push(move d)
+        }
+    }
+    let .Some(r) = s.mudanza.revision else { return }
+    if s.modal is .Mudanza && s.puede_contestar_equipo(r.de) { return }
+    if s.modal is .Mudanza { s.modal = .Ninguno }
+    s.mudanza = Mudanza {}
+}
+
+pub fn App.revisar_equipo(mut s: App, de: PedidoEnHilo) {
+    if !(s.modal is .Ninguno) || !s.puede_contestar_equipo(de) { return }
+    let vuelta = s.clave_nueva()
+    s.mudanza = Mudanza { hilo: s.abierto(), revision: .Some(RevisionEquipo { de: de.clone(), vuelta }) }
+    s.modal = .Mudanza
+    let metodo = if de.pedido.enlace { "peerLinks.list" } else { "threadHandoff.options" }
+    let carga = if de.pedido.enlace { "{}" } else { "{\"threadId\":${js(de.hilo)}}" }
+    s.encargar(de.servidor, .Preguntar { de: .OpcionesEquipo { vuelta }, metodo, carga })
+}
+
+pub fn App.opciones_equipo(mut s: App, de: str, vuelta: u64, c: Contestacion) {
+    let .Some(r) = s.mudanza.revision.clone() else { return }
+    if !(s.modal is .Mudanza) || r.vuelta != vuelta || r.de.servidor != de || !s.puede_contestar_equipo(r.de) { return }
+    if !c.error.is_empty() { s.mudanza.error = c.error.clone(); return }
+    try {
+        if r.de.pedido.enlace {
+            r.vinculo = s.vinculos_directos(r.de.pedido, c.valor)?
+            r.vinculo.campo = vuelta
+            s.mudanza.revision = .Some(r)
+        } else {
+            s.mudanza.destinos = .Some(leer_destinos(c.valor)?)
+            s.mudanza.elegir_destino(r.de.pedido.destino)
+        }
+    } catch { std.json.Bad { .. } => { s.mudanza.error = "The server answered something unexpected" } }
+}
+
+priv fn PedidoEnHilo.datos(de: PedidoEnHilo) -> str { "\"threadId\":${js(de.hilo)},\"turnItemId\":${js(de.item)}" }
+
+pub fn App.declinar_equipo(mut s: App, de: PedidoEnHilo) {
+    if !(s.modal is .Ninguno) || !s.puede_contestar_equipo(de) { return }
+    if de.pedido.enlace {
+        s.decidir_equipo(de, "peerLinks.answerRequest", "{${de.datos()},\"answer\":{\"type\":\"decline\"}}")
+    } else {
+        s.decidir_equipo(de, "threadHandoff.cancel", "{${de.datos()}}")
+    }
+}
+
+pub fn App.confirmar_equipo(mut s: App, vuelta: u64) {
+    let .Some(r) = s.mudanza.revision.clone() else { return }
+    let de = r.de.clone()
+    if !(s.modal is .Mudanza) || r.vuelta != vuelta || !s.puede_contestar_equipo(de) { return }
+    if de.pedido.enlace {
+        let respuesta = s.respuesta_vinculo(r) ?? return
+        s.decidir_equipo(de, "peerLinks.answerRequest", "{${de.datos()},\"answer\":$respuesta}")
+    } else {
+        let .Some(h) = s.abierto() else { return }
+        let .Some(d) = s.mudanza.a_donde() else { return }
+        if !s.mudanza.lista() || d.id == de.servidor || s.envio_sin_salir(h) { return }
+        let destino = "\"environmentId\":${js(d.id)}${s.mudanza.campo_proyecto()}"
+        s.decidir_equipo(de, "threadHandoff.start", "{${de.datos()},$destino}")
+    }
+    s.modal = .Ninguno
+    s.mudanza = Mudanza {}
+}
+
+priv fn App.decidir_equipo(mut s: App, de: PedidoEnHilo, metodo: str, carga: str) {
+    let vuelta = s.clave_nueva()
+    s.decisiones_equipo.retain { d => d.de != de }
+    s.decisiones_equipo.push(DecisionEquipo { de: de.clone(), vuelta })
+    s.encargar(de.servidor, .Preguntar { de: .DecisionEquipo { vuelta }, metodo: metodo.clone(), carga: carga.clone() })
+}
+
+pub fn App.contesto_equipo(mut s: App, servidor: str, vuelta: u64, error: str) {
+    for d in mut s.decisiones_equipo {
+        if d.vuelta != vuelta || d.de.servidor != servidor || d.recibida || !d.error.is_empty() { continue }
+        if error.is_empty() { d.recibida = true; return }
+        // El fallo de transporte podría incluir la carga y su código de un solo uso.
+        d.error = if corte_de_red(error) { "Connection lost. Check the request before trying again." }
+        else if d.de.pedido.enlace { "Could not answer the link request. Check your permissions and try again." }
+        else { corto(error, 250) }
+        return
+    }
+}
+
+priv fn PedidoEquipo.resultado_visible(p: PedidoEquipo) -> str {
+    let destino = if p.resultado.is_empty() { "" } else { " · ${p.resultado}" }
+    if !p.fallo.is_empty() { return if p.enlace { "Could not link$destino · ${p.fallo}" } else { "Move failed$destino · ${p.fallo}" } }
+    match p.estado {
+        "accepted" => "Move accepted$destino",
+        "linked" => if p.otorgado.is_empty() { "Linked$destino" } else { "Linked$destino · ${nivel_vinculo(p.otorgado)}" },
+        "declined" => if p.enlace { "Link declined" } else { "Move declined" },
+        "failed" => "Could not link$destino",
+        _ => if p.enlace { "Link request closed" } else { "Move request closed" },
+    }
+}
+
+pub fn tarjeta_equipo(s: App, e: Estilos, it: Item, mut v: ui.View<Msg>) {
+    let .Some(p) = it.equipo else { return }
+    if !it.activo {
+        v.text_box("item-${it.id}", p.resultado_visible(), .Fill, .Hug, if p.fallo.is_empty() && p.estado != "failed" { e.apagado } else { e.mal })
+        return
+    }
+    let de = PedidoEnHilo { servidor: s.servidor.clone(), hilo: s.hilo.clone(), item: it.id.clone(), pedido: p.clone() }
+    v.col("item-${it.id}", ui.Box { w: .Fill, gap: 9.0, style: e.tarjeta }) { mut v =>
+        let origen = s.nombre_de_equipo(s.servidor)
+        let titulo = if p.enlace { "Link a machine to $origen?" } else { "Move this thread from $origen?" }
+        v.text_box("titulo", titulo, .Fill, .Hug, e.titulo)
+        let destino = if p.por_url { p.direccion.clone() } else if !p.nombre.is_empty() { p.nombre.clone() } else if !p.destino.is_empty() { p.destino.clone() } else { p.pista.clone() }
+        if !destino.is_empty() { v.text_box("destino", "Suggested destination · $destino", .Fill, .Hug, e.renglon) }
+        if !p.motivo.is_empty() { v.text_box("motivo", p.motivo, .Fill, .Hug, e.apagado) }
+        if p.enlace && !p.acceso.is_empty() { v.text_box("acceso", "Requested access · ${nivel_vinculo(p.acceso)}", .Fill, .Hug, e.apagado) }
+        let bloqueo = s.impedimento_equipo(p)
+        let decision = s.decision_equipo(de)
+        if decision is .Some(d) && d.error.is_empty() {
+            v.text("enviando", if d.recibida { "Waiting for the thread to update…" } else { "Sending your answer…" }, e.apagado)
+        } else if !bloqueo.is_empty() {
+            v.text_box("bloqueo", bloqueo, .Fill, .Hug, e.apagado)
+        } else {
+            if decision is .Some(d) { v.text_box("error", d.error, .Fill, .Hug, e.mal) }
+            if !p.enlace && s.abierto() is .Some(h) && s.envio_sin_salir(h) { v.text_box("pendiente", MENSAJE_PENDIENTE, .Fill, .Hug, e.aviso) }
+            v.row("acciones", ui.Box { w: .Fill, gap: 8.0, justify: .End }) { mut v =>
+                v.button_styled("declinar", "Decline", e.boton, mud(.Declinar { de: de.clone() }))
+                v.button_styled("revisar", if p.enlace { "Review link…" } else { "Review move…" }, e.principal, mud(.Revisar { de: de.clone() }))
+            }
+        }
+    }
+}

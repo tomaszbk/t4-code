@@ -1,0 +1,80 @@
+/// ↑ y ↓ en el campo del mensaje: lo mandado antes, sin perder lo que se escribía.
+namespace t4
+
+priv fn mandado(id: str, texto: str) -> Item { Item { id: id.clone(), tipo: .Usuario, texto: texto.clone(), mensaje: "m-$id" } }
+
+priv fn banco_con_mandados() -> Banco needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } {
+    let b = banco_escribiendo()
+    b.mesa.app.items = [mandado("1", "primero"), mandado("2", "segundo"), Item { ajeno: true, ..mandado("a", "de una automatización") }, mandado("3", "segundo"), Item { menciones: ["src/a.blood"], ..mandado("4", "mirá @src/a.blood") }]
+    b.dibujar()
+    b
+}
+
+test "previos: del último al primero, y con ↓ hasta lo que se escribía" {
+    provide { std.sys.Host } {
+        let b = banco_con_mandados()
+        let nada = ui.Mods {}
+        b.tecla(.Up, nada)
+        assert b.mensaje() == "mirá @src/a.blood" && b.mesa.app.borrador.menciones == ["src/a.blood"]
+        b.tecla(.Up, nada)
+        // El repetido cuenta una sola vez, y lo que no escribió una persona no aparece.
+        assert b.mensaje() == "segundo" && b.mesa.app.borrador.menciones.is_empty()
+        b.tecla(.Up, nada)
+        b.tecla(.Up, nada)
+        assert b.mensaje() == "primero"
+        b.tecla(.Down, nada)
+        assert b.mensaje() == "segundo"
+        b.tecla(.Down, nada)
+        b.tecla(.Down, nada)
+        assert b.mensaje() == ""
+        b.tecla(.Down, nada)
+        assert b.mensaje() == ""
+    }
+}
+
+test "previos: lo escrito se guarda, y solo se arranca desde el principio" {
+    provide { std.sys.Host } {
+        let b = banco_con_mandados()
+        let nada = ui.Mods {}
+        b.poner("a medias")
+        b.tecla(.Up, nada)
+        // La primera flecha lleva el cursor al principio; la segunda empieza a recorrer.
+        assert b.mensaje() == "a medias" && b.mesa.app.escritura.cursor == 0
+        b.tecla(.Up, SHIFT)
+        assert b.mensaje() == "a medias"
+        b.tecla(.Up, nada)
+        assert b.mensaje().starts_with("mirá")
+        b.tecla(.Down, nada)
+        assert b.mensaje() == "a medias"
+        // Tocado, el mensaje pasa a ser lo que se escribe.
+        b.tecla(.Up, nada)
+        b.tecla(.Up, nada)
+        b.tecla(.Up, nada)
+        assert b.mensaje() == "segundo"
+        b.poner("!")
+        b.tecla(.Down, nada)
+        assert b.mensaje() == "segundo!"
+        // Lo que se escribía sigue a mano al deshacer.
+        b.tecla(.Char { ch: 'z' }, CMD)
+        b.tecla(.Char { ch: 'z' }, CMD)
+        assert b.mensaje() == "a medias"
+    }
+}
+
+test "previos: al cambiar de hilo queda lo escrito, no lo que se miraba" {
+    provide { std.sys.Host } {
+        let b = banco_con_mandados()
+        let nada = ui.Mods {}
+        b.poner("a medias")
+        b.tecla(.Up, nada)
+        b.tecla(.Up, nada)
+        assert b.mensaje().starts_with("mirá")
+        let de = b.mesa.app.borrador_de.clone()
+        b.mesa.app.hilo = "otro"
+        b.mesa.app.acomodar_borrador()
+        assert b.mensaje() == ""
+        let guardado = ""
+        for x in b.mesa.app.borradores { if x.clave == de { guardado = x.borrador.texto.clone() } }
+        assert guardado == "a medias"
+    }
+}

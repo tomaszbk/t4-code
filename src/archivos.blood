@@ -1,0 +1,650 @@
+/// El panel `Files`: las carpetas del hilo o del proyecto, y los archivos abiertos para leer o cambiar. Todo se le pide al
+/// servidor, así que anda igual con otra computadora.
+namespace t4
+
+pub struct Entrada { pub ruta: str, pub carpeta: bool }
+
+pub struct Carpeta { pub ruta: str, pub entradas: Vec<Entrada>, pub cargada: bool = false, pub error: str = "" }
+
+/// Un archivo abierto, en tramos: uno solo enorme haría lento cada cuadro.
+pub struct Leido {
+    pub ruta: str
+    pub tramos: Vec<str> = []
+    pub cargado: bool = false
+    pub nota: str = ""
+    /// Cuántos tramos se muestran: el resto se va sumando a pedido.
+    pub a_la_vista: u64 = TRAMOS
+    pub renglones: u64 = 0
+    /// El servidor mandó solo el principio.
+    pub cortado: bool = false
+    /// Lo que tiene el archivo, si se lo puede editar.
+    pub entero: Option<str> = .None
+    pub edicion: Option<Edicion> = .None
+}
+
+/// Lo que se está escribiendo en un archivo, todavía sin guardar.
+pub struct Edicion {
+    pub texto: str
+    /// Cómo era al empezar, tal cual está en el disco: solo se pisa si sigue igual.
+    priv base: str
+    /// Con los renglones de Windows, que se escriben y se guardan como estaban.
+    priv crlf: bool = false
+    pub escritura: Escritura = Escritura {}
+    /// Lo último que se mandó a guardar, mientras contesta.
+    pub mandado: Option<str> = .None
+    /// Alguien lo cambió en el disco mientras tanto.
+    pub pisaria: bool = false
+    pub error: str = ""
+    /// Lo que se quiso hacer sin haber guardado, y espera que la persona diga.
+    pub pregunta: Option<Descarte> = .None
+}
+
+@derive(Copy, Eq) pub enum Descarte { Edicion, Archivo }
+
+pub struct Explorador {
+    pub servidor: str = ""
+    pub raiz: str = ""
+    pub carpetas: Vec<Carpeta> = []
+    pub abiertas: Vec<str> = []
+    /// Los archivos abiertos, en el orden de sus pestañas, y cuál se mira. Vacío: el árbol.
+    pub archivos: Vec<Leido> = []
+    pub mirado: str = ""
+    /// Lo escrito en el buscador, y lo que encontró el servidor.
+    pub buscado: str = ""
+    pub hallados: Option<Vec<Entrada>> = .None
+    pub sin_buscar: str = ""
+}
+
+/// Qué ocupa el costado derecho.
+@derive(Copy, Eq) pub enum Costado { Linaje, Archivos }
+
+pub enum ToqueArchivos {
+    Alternar
+    Carpeta { ruta: str }
+    Archivo { ruta: str }
+    /// Al árbol. Los archivos quedan abiertos.
+    Volver
+    Cerrar { ruta: str }
+    Recargar
+    Mencionar { ruta: str }
+    AbrirAfuera { ruta: str }
+    Buscar { texto: str }
+    Mas
+    Editar
+    Teclear { ev: ui.InputEvent, forma: Forma }
+    Pegado { texto: str }
+    Guardar { encima: bool }
+    /// Deja de editar; si hay algo sin guardar, pregunta.
+    Cancelar
+    Descartar
+    SeguirEditando
+}
+
+priv const RENGLONES_POR_TRAMO: u64 = 100
+/// Cuántos se suman por vez.
+priv const TRAMOS: u64 = 30
+/// Cuántos archivos quedan abiertos, y de cuántas carpetas se recuerda dónde se estaba.
+priv const ABIERTOS: u64 = 5
+priv const EXPLORADORES: u64 = 8
+priv const HALLADOS: u64 = 50
+/// Lo más grande que se edita: el campo se parte de nuevo en cada tecla.
+priv const LARGO_EDITABLE: u64 = 200_000
+priv const ALTO_EDICION: f32 = 44.0
+
+pub fn Edicion.cambio(x: Edicion) -> bool { x.para_guardar() != x.base }
+
+priv fn Edicion.para_guardar(x: Edicion) -> str { if x.crlf { x.texto.replace("\n", "\r\n") } else { x.texto.clone() } }
+
+pub fn Leido.sin_guardar(a: Leido) -> bool { if a.edicion is .Some(x) { x.cambio() } else { false } }
+
+/// Qué archivo se mira.
+pub fn Explorador.leyendo(x: Explorador) -> Option<u64> { x.lugar_de(x.mirado) }
+
+/// El que se mira, si se lo está editando.
+pub fn Explorador.editando(x: Explorador) -> Option<u64> {
+    let i = x.leyendo()?
+    if x.archivos[i].edicion is .Some(_) { .Some(i) } else { .None }
+}
+
+priv fn Explorador.lugar_de(x: Explorador, ruta: str) -> Option<u64> {
+    for i in 0..x.archivos.len() { if ruta.len() > 0 && x.archivos[i].ruta == ruta { return .Some(i) } }
+    .None
+}
+
+pub fn campo_del_archivo() -> ui.Id { ui.key("raiz").child("flotante").child("files").child("editor").child("campo") }
+
+/// Con qué identifica T3 un texto (`fileContentRevision`): cuántas letras tiene en UTF-16 y su SHA-256.
+pub fn revision_de(texto: str) -> str {
+    let n: u64 = 0
+    for c in texto.chars() { n += if c >= 0x10000 { 2 } else { 1 } }
+    "$n:${huella_de(std.bytes.of_str(texto))}"
+}
+
+/// `entries` de `projects.listEntries` o `projects.searchEntries`.
+pub fn leer_entradas(valor: str) -> Vec<Entrada> {
+    try {
+        let out: Vec<Entrada> = []
+        cada(std.json.Cursor.new(valor), "entries") { e => out.push(Entrada { ruta: txt(e, "path"), carpeta: txt(e, "kind") == "directory" }) }?
+        out
+    } catch { std.json.Bad { .. } => [] }
+}
+
+/// La carpeta que contiene a `ruta`; vacía si está en la raíz.
+priv fn madre_de(ruta: str) -> str {
+    let i = ruta.rfind("/") catch { std.NotFound => return "" }
+    ruta[0..i].clone()
+}
+
+pub fn leer_archivo(ruta: str, valor: str, error: str) -> Leido {
+    let out = Leido { ruta: ruta.clone(), cargado: true }
+    if error.len() > 0 {
+        out.nota = if error.contains("binary") { "This is a binary file." } else { error.clone() }
+        return out
+    }
+    let c = std.json.Cursor.new(valor)
+    out.cortado = si(c, "truncated")
+    let texto = txt(c, "contents")
+    let tramo = ""
+    let n: u64 = 0
+    for l in texto.lines() {
+        if n > 0 { tramo.push("\n") }
+        tramo.push(l)
+        n += 1
+        out.renglones += 1
+        if n == RENGLONES_POR_TRAMO {
+            out.tramos.push(std.mem.take(mut tramo))
+            n = 0
+        }
+    }
+    if n > 0 { out.tramos.push(tramo) }
+    if out.tramos.is_empty() { out.nota = "This file is empty." }
+    if !out.cortado && !si(c, "readOnly") && se_edita(texto) { out.entero = .Some(texto) }
+    out
+}
+
+/// Si guardarlo desde acá lo deja igual salvo por lo que se escriba: con renglones de dos clases mezclados, o en otra
+/// codificación, no.
+priv fn se_edita(texto: str) -> bool {
+    if texto.len() > LARGO_EDITABLE || texto.contains("\u{FFFD}") { return false }
+    let sueltos = texto.replace("\r\n", "")
+    !sueltos.contains("\r") && (!texto.contains("\r\n") || !sueltos.contains("\n"))
+}
+
+// --- Lo que hace ---
+
+pub fn App.pedir_carpeta(mut s: App, ruta: str) {
+    let (servidor, raiz) = (s.explorador.servidor.clone(), s.explorador.raiz.clone())
+    let donde = if ruta.len() > 0 { ",\"directoryPath\":${js(ruta)}" } else { "" }
+    s.encargar(servidor, .Preguntar { de: .Carpeta { raiz: raiz.clone(), ruta: ruta.clone() }, metodo: "projects.listEntries", carga: "{\"cwd\":${js(raiz)}$donde}" })
+}
+
+/// Pone el panel en la carpeta de lo que se está mirando, si cambió. Lo que había abierto en la otra queda guardado.
+pub fn App.acomodar_archivos(mut s: App) {
+    if !(s.costado is .Archivos) { return }
+    let (servidor, raiz) = s.lugar_de_trabajo() ?? ("", "")
+    if s.explorador.servidor == servidor && s.explorador.raiz == raiz { return }
+    let nuevo = Explorador { servidor: servidor.clone(), raiz: raiz.clone() }
+    let quedan: Vec<Explorador> = []
+    for x in move std.mem.take(mut s.exploradores) { if x.servidor == servidor && x.raiz == raiz { nuevo = move x } else { quedan.push(move x) } }
+    let anterior = std.mem.replace(mut s.explorador, move nuevo)
+    if anterior.raiz.len() > 0 { quedan.push(move anterior) }
+    // Se olvida la más vieja que no tenga nada sin guardar.
+    if quedan.len() > EXPLORADORES {
+        for i in 0..quedan.len() {
+            if quedan[i].queda_algo() { continue }
+            let _ = quedan.remove(i) ?? break
+            break
+        }
+    }
+    s.exploradores = quedan
+    if raiz.len() > 0 { s.releer_carpetas() }
+}
+
+priv fn Explorador.queda_algo(x: Explorador) -> bool {
+    for a in x.archivos { if a.sin_guardar() { return true } }
+    false
+}
+
+/// Lo que se sabía sigue a la vista hasta que contesta el servidor.
+priv fn App.releer_carpetas(mut s: App) {
+    s.pedir_carpeta("")
+    for r in s.explorador.abiertas.clone() { s.pedir_carpeta(r) }
+    if s.explorador.leyendo() is .Some(i) && s.explorador.archivos[i].edicion is .None { s.pedir_archivo(s.explorador.mirado.clone()) }
+}
+
+pub fn App.tocar_archivos(mut s: App, move t: ToqueArchivos) needs { std.sys.Process } {
+    match move t {
+        .Alternar => {
+            let abre = !(s.costado is .Archivos)
+            s.costado = if abre { .Archivos } else { .Linaje }
+            s.ficha_encima = false
+            // Si es la misma carpeta, lo que estaba abierto sigue abierto.
+            let donde = s.lugar_de_trabajo() ?? ("", "")
+            if abre && s.explorador.raiz.len() > 0 && donde.0 == s.explorador.servidor && donde.1 == s.explorador.raiz { s.releer_carpetas() }
+        },
+        .Recargar => {
+            s.explorador.carpetas = []
+            s.releer_carpetas()
+        },
+        .Carpeta { ruta } => {
+            if s.explorador.abiertas.contains(ruta) {
+                s.explorador.abiertas = [x.clone() for x in s.explorador.abiertas if x != ruta]
+                return
+            }
+            s.explorador.abiertas.push(ruta.clone())
+            s.pedir_carpeta(ruta)
+        },
+        .Archivo { ruta } => s.abrir_archivo(ruta),
+        .Volver => {
+            let ruta = s.explorador.mirado.clone()
+            // En el celular no hay pestañas: se lee uno por vez.
+            if s.movil.activo { s.cerrar_archivo(ruta) }
+            s.explorador.mirado = ""
+        },
+        .Cerrar { ruta } => if s.explorador.lugar_de(ruta) is .Some(i) {
+            if s.explorador.archivos[i].sin_guardar() {
+                s.explorador.mirado = ruta.clone()
+                s.editar_con { mut x => x.pregunta = .Some(.Archivo) }
+            } else { s.cerrar_archivo(ruta) }
+        },
+        .Mencionar { ruta } => {
+            let antes = s.borrador.texto
+            s.borrador.texto = "$antes${if antes.len() == 0 || antes.ends_with(" ") { "" } else { " " }}@$ruta "
+            if !s.borrador.menciones.contains(ruta) { s.borrador.menciones.push(ruta) }
+            if s.movil.activo || s.archivos_solos() { s.costado = .Linaje }
+        },
+        .AbrirAfuera { ruta } => if !abrir_afuera(std.path.join(s.explorador.raiz, ruta)) { s.aviso = "Could not open $ruta" },
+        .Buscar { texto } => s.buscar_archivo(texto),
+        .Mas => if s.explorador.leyendo() is .Some(i) { s.explorador.archivos[i].a_la_vista += TRAMOS },
+        .Editar => if s.explorador.leyendo() is .Some(i) && s.explorador.archivos[i].entero is .Some(base) && s.explorador.archivos[i].edicion is .None {
+            let crlf = base.contains("\r\n")
+            // El cursor empieza arriba, donde se estaba leyendo.
+            let texto = base.replace("\r\n", "\n")
+            s.explorador.archivos[i].edicion = .Some(Edicion { texto: texto.clone(), base: base.clone(), crlf, escritura: Escritura.al_principio(texto) })
+            s.pedir_foco(.Some(campo_del_archivo()), false)
+        },
+        .Teclear { ev, forma } => {
+            let copiado = ""
+            s.editar_con { mut x =>
+                x.teclear(ev, forma)
+                copiado = x.escritura.lo_copiado()
+            }
+            if copiado.len() > 0 { s.copiar_texto_plano(copiado) }
+        },
+        .Pegado { texto } => s.editar_con { mut x => x.insertar(texto) },
+        .Guardar { encima } => s.guardar_archivo(encima),
+        .Cancelar => if s.explorador.editando() is .Some(i) {
+            if s.explorador.archivos[i].sin_guardar() { s.editar_con { mut x => x.pregunta = .Some(.Edicion) } } else { s.explorador.archivos[i].edicion = .None }
+        },
+        .SeguirEditando => {
+            s.editar_con { mut x => x.pregunta = .None }
+            s.pedir_foco(.Some(campo_del_archivo()), false)
+        },
+        .Descartar => if s.explorador.editando() is .Some(i) && s.explorador.archivos[i].edicion is .Some(x) {
+            let ruta = s.explorador.mirado.clone()
+            if x.pregunta == .Some(.Archivo) { return s.cerrar_archivo(ruta) }
+            let viejo = x.pisaria
+            s.explorador.archivos[i].edicion = .None
+            if viejo { s.pedir_archivo(ruta) }
+        },
+    }
+}
+
+priv fn App.editar_con(mut s: App, hacer: (mut Edicion) -> ()) {
+    let i = s.explorador.editando() ?? return
+    let x = std.mem.take(mut s.explorador.archivos[i].edicion) ?? return
+    hacer(mut x)
+    s.explorador.archivos[i].edicion = .Some(x)
+}
+
+/// Verdadero, una vez, si en el archivo se pidió pegar: el portapapeles lo lee la ventana.
+pub fn App.archivo_pide_pegar(mut s: App) -> bool {
+    let pide = false
+    s.editar_con { mut x => pide = std.mem.take(mut x.escritura.pegar) }
+    pide
+}
+
+priv fn Edicion.teclear(mut x: Edicion, ev: ui.InputEvent, f: Forma) {
+    let sangria = if x.texto.contains("\n\t") || x.texto.starts_with("\t") { "\t" } else { "    " }
+    if ev.kind is .Key { key: .Tab, .. } { x.insertar(sangria) } else { x.escritura.teclear(mut x.texto, ev, f) }
+}
+
+priv fn Edicion.insertar(mut x: Edicion, texto: str) { x.escritura.insertar(mut x.texto, texto, .Suelta) }
+
+priv fn App.cerrar_archivo(mut s: App, ruta: str) {
+    let i = s.explorador.lugar_de(ruta) ?? return
+    let _ = s.explorador.archivos.remove(i) ?? return
+    if s.explorador.mirado != ruta { return }
+    let n = s.explorador.archivos.len()
+    s.explorador.mirado = if n == 0 { "" } else { s.explorador.archivos[std.num.min(i, n - 1)].ruta.clone() }
+}
+
+/// Lo abre, o muestra el que ya estaba abierto como se lo dejó.
+pub fn App.abrir_archivo(mut s: App, ruta: str) {
+    if s.explorador.lugar_de(ruta) is .None {
+        if s.explorador.archivos.len() >= ABIERTOS {
+            let sobra = ""
+            for a in s.explorador.archivos { if sobra.len() == 0 && !a.sin_guardar() { sobra = a.ruta.clone() } }
+            if sobra.len() == 0 {
+                s.aviso = "Save or close a file first"
+                return
+            }
+            s.cerrar_archivo(sobra)
+        }
+        s.explorador.archivos.push(Leido { ruta: ruta.clone() })
+    }
+    s.explorador.mirado = ruta.clone()
+    if s.explorador.leyendo() is .Some(i) && s.explorador.archivos[i].edicion is .None { s.pedir_archivo(ruta) }
+}
+
+priv fn App.pedir_archivo(mut s: App, ruta: str) {
+    let (servidor, raiz) = (s.explorador.servidor.clone(), s.explorador.raiz.clone())
+    s.encargar(servidor, .Preguntar { de: .Archivo { raiz: raiz.clone(), ruta: ruta.clone() }, metodo: "projects.readFile", carga: "{\"cwd\":${js(raiz)},\"relativePath\":${js(ruta)}}" })
+}
+
+/// Lo guarda el servidor, también en esta computadora: es quien lo leyó, y no lo pisa si cambió mientras tanto.
+priv fn App.guardar_archivo(mut s: App, encima: bool) {
+    let i = s.explorador.editando() ?? return
+    let .Some(x) = s.explorador.archivos[i].edicion else { return }
+    if x.mandado is .Some(_) { return }
+    if !encima && !x.cambio() {
+        s.explorador.archivos[i].edicion = .None
+        return
+    }
+    let (texto, base) = (x.para_guardar(), x.base.clone())
+    let (servidor, raiz, ruta) = (s.explorador.servidor.clone(), s.explorador.raiz.clone(), s.explorador.mirado.clone())
+    if !s.conectada_a(servidor) { return }
+    s.editar_con { mut y =>
+        y.mandado = .Some(texto.clone())
+        y.error = ""
+        y.pisaria = false
+        y.pregunta = .None
+    }
+    let solo = if encima { "" } else { ",\"ifRevisions\":[${js(revision_de(base))}]" }
+    s.encargar(servidor, .Preguntar { de: .Escrito { raiz: raiz.clone(), ruta: ruta.clone() }, metodo: "projects.writeFile", carga: "{\"cwd\":${js(raiz)},\"relativePath\":${js(ruta)},\"contents\":${js(texto)}$solo}" })
+}
+
+/// Contestó que lo guardó, o por qué no. Lo escrito mientras tanto sigue sin guardar.
+pub fn App.llego_escrito(mut s: App, servidor: str, raiz: str, ruta: str, r: Contestacion) {
+    s.en_el_explorador(servidor, raiz) { mut e =>
+        let i = e.lugar_de(ruta) ?? return
+        let x = e.archivos[i].edicion.clone() ?? return
+        let texto = x.mandado.clone() ?? return
+        x.mandado = .None
+        if r.error == "changed_on_disk" { x.pisaria = true } else if r.error.len() > 0 { x.error = r.error.clone() } else { x.base = texto.clone() }
+        let listo = r.error.len() == 0 && !x.cambio()
+        e.archivos[i].edicion = .Some(x)
+        if !listo { return }
+        // Se lo vuelve a leer desde lo que se guardó, en el mismo lugar.
+        let nuevo = leer_archivo(ruta, "{\"contents\":${js(texto)}}", "")
+        nuevo.a_la_vista = e.archivos[i].a_la_vista
+        e.archivos[i] = nuevo
+    }
+}
+
+/// Lo que se sabe de esa carpeta, se la esté mirando o no.
+priv fn App.en_el_explorador(mut s: App, servidor: str, raiz: str, hacer: (mut Explorador) -> ()) {
+    if s.explorador.servidor == servidor && s.explorador.raiz == raiz { return hacer(mut s.explorador) }
+    for i in 0..s.exploradores.len() { if s.exploradores[i].servidor == servidor && s.exploradores[i].raiz == raiz { return hacer(mut s.exploradores[i]) } }
+}
+
+/// Lo de antes queda a la vista hasta que llega lo nuevo.
+priv fn App.buscar_archivo(mut s: App, texto: str) {
+    s.explorador.buscado = texto.clone()
+    s.explorador.sin_buscar = ""
+    let busca = texto.trim()
+    if busca.len() == 0 {
+        s.explorador.hallados = .None
+        return
+    }
+    let (servidor, raiz) = (s.explorador.servidor.clone(), s.explorador.raiz.clone())
+    s.encargar(servidor, .Preguntar { de: .PorNombre { raiz: raiz.clone(), texto: busca.clone() }, metodo: "projects.searchEntries", carga: "{\"cwd\":${js(raiz)},\"query\":${js(corto(busca, 250))},\"limit\":$HALLADOS,\"kind\":\"file\"}" })
+}
+
+pub fn App.llegaron_por_nombre(mut s: App, servidor: str, raiz: str, texto: str, r: Contestacion) {
+    s.en_el_explorador(servidor, raiz) { mut x =>
+        if x.buscado.trim() != texto { return }
+        x.sin_buscar = r.error.clone()
+        // Un servidor viejo no distingue: las carpetas se sacan acá.
+        x.hallados = .Some([Entrada { ruta: f.ruta.clone(), carpeta: false } for f in leer_entradas(r.valor) if !f.carpeta])
+    }
+}
+
+pub fn App.llego_carpeta(mut s: App, servidor: str, raiz: str, ruta: str, r: Contestacion) {
+    // Un servidor viejo contesta el árbol entero: quedan solo los de esta carpeta.
+    let entradas = [Entrada { ruta: e.ruta.clone(), carpeta: e.carpeta } for e in leer_entradas(r.valor) if madre_de(e.ruta) == ruta]
+    entradas.sort_by { a, b => if a.carpeta == b.carpeta { std.text.cmp(a.ruta.lower(), b.ruta.lower()) } else if a.carpeta { .Less } else { .Greater } }
+    s.en_el_explorador(servidor, raiz) { mut x =>
+        x.carpetas = [c.clone() for c in x.carpetas if c.ruta != ruta]
+        x.carpetas.push(Carpeta { ruta: ruta.clone(), entradas: entradas.clone(), cargada: true, error: r.error.clone() })
+    }
+}
+
+pub fn App.llego_archivo(mut s: App, servidor: str, raiz: str, ruta: str, r: Contestacion) {
+    s.en_el_explorador(servidor, raiz) { mut x =>
+        let i = x.lugar_de(ruta) ?? return
+        // Lo que se está escribiendo no se pisa.
+        if x.archivos[i].edicion is .Some(_) { return }
+        let nuevo = leer_archivo(ruta, r.valor, r.error)
+        nuevo.a_la_vista = x.archivos[i].a_la_vista
+        x.archivos[i] = nuevo
+    }
+}
+
+// --- Cómo se ve ---
+
+priv fn arch(move t: ToqueArchivos) -> Msg { .Archivos { toque: t } }
+
+priv fn archivos(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    let x = s.explorador
+    let ocupa = e.movil || s.archivos_solos()
+    let ancho: ui.Sizing = if ocupa { .Fill } else { .Fixed { pt: s.ancho_de_archivos() } }
+    let alto: ui.Sizing = if ocupa || x.leyendo() is .Some(_) { .Fill } else { .Hug }
+    v.col("files", ui.Box { w: ancho, h: alto, style: if ocupa { e.barra } else { e.archivos } }) { mut v =>
+        if x.leyendo() is .Some(i) {
+            leido(s, e, x.archivos[i], mut v)
+            return
+        }
+        cabeza_de_archivos(s, e, arch(.Alternar), if x.raiz.len() > 0 { nombre_de(x.raiz) } else { "Files" }, "", mut v) { mut v =>
+            if x.raiz.len() > 0 { boton_icono(e, "recargar", .Recargar, .Apagado, "Refresh", false, arch(.Recargar), mut v) }
+        }
+        if x.raiz.len() == 0 {
+            v.text_box("nada", "Pick a project or a thread to see its files.", .Fill, .Hug, v.style(ui.Style { pad: ui.Insets.all(16.0), ..v.lookup_style(e.apagado) }))
+            return
+        }
+        pestanas_de_archivos(s, e, mut v)
+        v.row("buscar", ui.Box { w: .Fill, h: .Fixed { pt: if e.movil { 52.0 } else { 40.0 } }, gap: 4.0, align: .Center, pad: ui.Insets { left: 16.0, right: 10.0 } }) { mut v =>
+            icono(e, "icono", .Buscar, .Apagado, if e.movil { 18.0 } else { 16.0 }, mut v)
+            v.field("campo", "Search files", x.buscado, ui.FieldSpec { h: .Fixed { pt: if e.movil { 44.0 * e.k } else { 32.0 } }, style: if x.buscado.len() == 0 { e.limpio_vacio } else { e.limpio } }, { move t => arch(.Buscar { texto: t }) })
+            if x.hallados is .Some(h) && !h.is_empty() { v.on_key(.Enter, ui.Mods {}, arch(.Archivo { ruta: h[0].ruta.clone() })) }
+            if x.buscado.len() > 0 { boton_icono(e, "borrar", .Cerrar, .Apagado, "Clear search", false, arch(.Buscar { texto: "" }), mut v) }
+        }
+        if x.buscado.trim().len() > 0 {
+            encontrados(s, e, mut v)
+            return
+        }
+        v.scroll("arbol", lista_de_archivos(s, e)) { mut v => rama(x, e, "", 0, mut v) }
+    }
+}
+
+/// Una carpeta corta ocupa sólo lo que mide. Con muchas entradas se desplaza
+/// la lista y siguen a mano la búsqueda y el botón para volver.
+priv fn lista_de_archivos(s: App, e: Estilos) -> ui.Box {
+    let lista = ui.Box { w: .Fill, gap: 1.0, pad: ui.Insets.all(8.0) }
+    if e.movil || s.archivos_solos() { lista.h = .Fill }
+    else {
+        let pad = s.margen_de_ficha()
+        let pestanas: f32 = if s.explorador.archivos.is_empty() { 0.0 } else { 36.0 }
+        lista.max_h = std.num.max(60.0, e.alto - pad.top - pad.bottom - ALTO_ENCABEZADO - 1.0 - 40.0 - pestanas)
+    }
+    lista
+}
+
+/// El título de la tarjeta o de la pantalla de archivos.
+priv fn cabeza_de_archivos(s: App, e: Estilos, move volver: Msg, titulo: str, detalle: str, mut v: ui.View<Msg>, botones: (mut ui.View<Msg>) -> ()) {
+    if e.movil {
+        arriba(s, e, volver, titulo, detalle, 3, mut v, botones)
+        return
+    }
+    let leyendo = s.explorador.leyendo() is .Some(_)
+    // En una ventana angosta ocupa el lugar del chat, con su encabezado.
+    let tapa = s.archivos_solos()
+    let derecha = if tapa { s.borde_derecho() } else { 12.0f32 }
+    v.row("cabeza", ui.Box { w: .Fill, h: .Fixed { pt: ALTO_ENCABEZADO }, gap: 6.0, align: .Center, pad: ui.Insets { left: if tapa && s.sin_barra() { s.borde_de_ventana() } else if leyendo { 10.0 } else { 16.0 }, right: derecha - 2.0 } }) { mut v =>
+        if tapa { navegacion(s, e, mut v) }
+        if leyendo { boton_icono(e, "volver", .Atras, .Apagado, "Back", false, volver, mut v) }
+        v.text_box("titulo", recortar(titulo, e.pt(14.0, 14.0), s.ancho_de_archivos() - if leyendo { 234.0 } else { 100.0 } - (derecha - 12.0)), .Fill, .Hug, e.titulo)
+        botones(mut v)
+        boton_icono(e, "cerrar", .Cerrar, .Apagado, "Close files", false, arch(.Alternar), mut v)
+    }
+    v.rect("filo", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: e.raya })
+}
+
+priv fn rama(x: Explorador, e: Estilos, ruta: str, hondo: u64, mut v: ui.View<Msg>) {
+    let sangria = hondo.to_f32() * 14.0
+    for c in x.carpetas {
+        if c.ruta != ruta { continue }
+        if c.error.len() > 0 { v.text("error-$ruta", c.error, e.mal) } else if c.entradas.is_empty() { v.text("vacia-$ruta", "Empty", e.apagado) }
+        for f in c.entradas {
+            let abierta = f.carpeta && x.abiertas.contains(f.ruta)
+            v.row("f-${f.ruta}", ui.Box { w: .Fill, gap: 7.0, align: .Center, style: e.fila, pad: ui.Insets { left: 8.0 + sangria, right: 8.0, top: if e.movil { 11.0 } else { 5.0 }, bottom: if e.movil { 11.0 } else { 5.0 } } }) { mut v =>
+                v.on_click(arch(if f.carpeta { .Carpeta { ruta: f.ruta.clone() } } else { .Archivo { ruta: f.ruta.clone() } }))
+                if f.carpeta { icono(e, "flecha", if abierta { .Abajo } else { .Derecha }, .Apagado, 12.0, mut v) } else { v.spacer("flecha", .Fixed { pt: 12.0 * e.k }, .Fixed { pt: 1.0 }) }
+                icono(e, "icono", if f.carpeta { .Carpeta } else { .Archivo }, .Apagado, 16.0, mut v)
+                v.text_box("texto", recortar(nombre_de(f.ruta), e.pt(14.0, 13.5), if e.movil { e.ancho } else { 280.0 } - 90.0 - sangria), .Fill, .Hug, e.chico)
+            }
+            if abierta { rama(x, e, f.ruta, hondo + 1, mut v) }
+        }
+        return
+    }
+    v.text("cargando-$ruta", "Loading…", e.apagado)
+}
+
+/// Una fila por archivo encontrado: el nombre y, más suave, la carpeta.
+priv fn encontrados(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    let x = s.explorador
+    v.scroll("hallados", lista_de_archivos(s, e)) { mut v =>
+        let .Some(h) = x.hallados else {
+            v.text("buscando", "Searching…", e.apagado)
+            return
+        }
+        if x.sin_buscar.len() > 0 { v.text_box("error", corto(x.sin_buscar, 200), .Fill, .Hug, e.mal) } else if h.is_empty() { v.text("nada", "No files match", e.apagado) }
+        let ancho = if e.movil { e.ancho } else { s.ancho_de_archivos() } - 62.0
+        for f in h {
+            let nombre = recortar(nombre_de(f.ruta), e.pt(14.0, 13.5), ancho)
+            v.row("h-${f.ruta}", ui.Box { w: .Fill, gap: 7.0, align: .Center, style: e.fila, pad: ui.Insets.xy(8.0, if e.movil { 11.0 } else { 5.0 }) }) { mut v =>
+                v.on_click(arch(.Archivo { ruta: f.ruta.clone() }))
+                icono(e, "icono", .Archivo, .Apagado, 16.0, mut v)
+                v.text("nombre", nombre, e.chico)
+                let queda = ancho - v.measure_text(nombre, v.lookup_style(e.chico).font) - 10.0
+                if queda > 40.0 { v.text_box("donde", recortar(madre_de(f.ruta), 12.0, queda), .Fill, .Hug, e.tenue) }
+            }
+        }
+    }
+}
+
+/// Los archivos abiertos. Uno solo que se está leyendo ya está en el título.
+priv fn pestanas_de_archivos(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    let x = s.explorador
+    let n = x.archivos.len()
+    if e.movil || n == 0 || (n == 1 && x.mirado.len() > 0) { return }
+    let ancho = std.num.min(150.0, (if s.archivos_solos() { e.ancho - s.margen_de_ficha().left } else { s.ancho_de_archivos() } - 16.0) / n.to_f32() - 2.0)
+    v.row("pestanas", ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, gap: 2.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+        for a in x.archivos {
+            let actual = a.ruta == x.mirado
+            let sucio = a.sin_guardar()
+            let nombre = nombre_de(a.ruta)
+            v.row("p-${a.ruta}", ui.Box { w: .Fixed { pt: ancho }, h: .Fixed { pt: 28.0 }, gap: 4.0, align: .Center, style: if actual { e.pestana_elegida } else { e.pestana }, pad: ui.Insets { left: 9.0, right: 3.0 } }) { mut v =>
+                v.on_click(arch(.Archivo { ruta: a.ruta.clone() }))
+                v.describe(0, if sucio { "${a.ruta}, unsaved changes" } else { a.ruta })
+                v.text_box("nombre", recortar(nombre, 13.0, ancho - if sucio { 44.0 } else { 34.0 }), .Fill, .Hug, if actual { e.pestana_texto } else { e.pestana_apagada })
+                if sucio { v.rect("sin-guardar", ui.Box { w: .Fixed { pt: 5.0 }, h: .Fixed { pt: 5.0 }, style: e.punto }) }
+                boton_icono_de(e, "cerrar", (.Cerrar, .Apagado, 12.0), 20.0, "Close $nombre", if actual { e.de_icono } else { e.al_pasar_suelto }, arch(.Cerrar { ruta: a.ruta.clone() }), mut v)
+            }
+        }
+    }
+}
+
+priv fn miles(n: u64) -> str { if n < 1000 { "$n" } else { "${n / 1000},${if n % 1000 < 100 { "0" } else { "" }}${if n % 1000 < 10 { "0" } else { "" }}${n % 1000}" } }
+
+priv fn leido(s: App, e: Estilos, a: Leido, mut v: ui.View<Msg>) {
+    cabeza_de_archivos(s, e, arch(.Volver), nombre_de(a.ruta), a.ruta, mut v) { mut v =>
+        if !e.movil && a.edicion is .None && s.archivo_del_hilo(a.ruta) is .Some(archivo) && archivo.servidor == s.explorador.servidor && archivo.raiz == s.explorador.raiz {
+            boton_icono(e, "copiar-archivo", .Copiar, .Apagado, "Copy file", false, .CopiarArchivo { archivo: archivo.clone() }, mut v)
+        }
+        // El campo de acá no recibe el teclado del celular.
+        if !e.movil && a.entero is .Some(_) && a.edicion is .None { boton_icono(e, "editar", .Lapiz, .Apagado, "Edit", false, arch(.Editar), mut v) }
+        if s.nuevo || s.hilo.len() > 0 { boton_icono(e, "mencionar", .Responder, .Apagado, "Mention in the message", false, arch(.Mencionar { ruta: a.ruta.clone() }), mut v) }
+        if s.es_de_aca(s.explorador.servidor) { boton_icono(e, "afuera", .Afuera, .Apagado, "Open", false, arch(.AbrirAfuera { ruta: a.ruta.clone() }), mut v) }
+    }
+    pestanas_de_archivos(s, e, mut v)
+    if s.archivos_solos() && !e.movil {
+        if !s.aviso.is_empty() { v.text_box("aviso", s.aviso, .Fill, .Hug, e.apagado) }
+        progreso_de_copia(s, e, mut v)
+    }
+    if a.edicion is .Some(x) {
+        editor(s, e, x, mut v)
+        return
+    }
+    v.scroll("texto-${a.ruta}", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(14.0) }) { mut v =>
+        if !e.movil {
+            v.text("ruta", a.ruta, e.tenue)
+            v.spacer("aire", .Fill, .Fixed { pt: 8.0 })
+        }
+        if !a.cargado { v.text("cargando", "Loading…", e.apagado) }
+        if a.nota.len() > 0 { v.text("nota", a.nota, e.apagado) }
+        let hasta = std.num.min(a.a_la_vista, a.tramos.len())
+        for i in 0..hasta { v.text("t-$i", a.tramos[i], e.codigo) }
+        if hasta < a.tramos.len() {
+            v.row("mas", ui.Box { w: .Fill, gap: 10.0, align: .Center, pad: ui.Insets { top: 12.0 } }) { mut v =>
+                v.button_styled("cargar", "Load more", e.boton, arch(.Mas))
+                v.text("cuanto", "Showing ${miles(hasta * RENGLONES_POR_TRAMO)} of ${miles(a.renglones)} lines", e.tenue)
+            }
+        } else if a.cortado {
+            v.col("fin", ui.Box { w: .Fill, pad: ui.Insets { top: 12.0 } }) { mut v => v.text("cortado", "Only the first 1 MB is shown.", e.tenue) }
+        }
+    }
+}
+
+/// El archivo mientras se lo cambia: un renglón con qué pasa y qué se puede hacer, y el campo.
+priv fn editor(s: App, e: Estilos, x: Edicion, mut v: ui.View<Msg>) {
+    let cambio = x.cambio()
+    v.row("edicion", ui.Box { w: .Fill, h: .Fixed { pt: ALTO_EDICION }, gap: 6.0, align: .Center, pad: ui.Insets { left: 16.0, right: 10.0 } }) { mut v =>
+        let (dice, letras) = if x.pregunta is .Some(_) { ("Discard unsaved changes?", e.chico) } else if x.pisaria { ("This file changed on disk", e.mal) } else if x.error.len() > 0 { (recortar(x.error, 12.0, 260.0), e.mal) } else if cambio { ("Unsaved changes", e.tenue) } else { ("Editing", e.tenue) }
+        v.text_box("estado", dice, .Fill, .Hug, letras)
+        if x.pregunta is .Some(_) {
+            v.button_styled("seguir", "Keep editing", e.boton, arch(.SeguirEditando))
+            v.button_styled("descartar", "Discard", e.peligro, arch(.Descartar))
+        } else if x.pisaria {
+            v.button_styled("recargar", "Reload", e.boton, arch(.Descartar))
+            v.button_styled("encima", "Overwrite", e.peligro, arch(.Guardar { encima: true }))
+        } else {
+            v.button_styled("cancelar", "Cancel", e.boton, arch(.Cancelar))
+            if x.mandado is .Some(_) { v.button_styled("guardar", "Saving…", e.boton_apagado, arch(.Guardar { encima: false })) } else {
+                v.button_styled("guardar", "Save", if cambio { e.principal } else { e.boton_apagado }, arch(.Guardar { encima: false }))
+            }
+        }
+    }
+    v.rect("filo-edicion", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: e.raya })
+    let estilo = v.lookup_style(e.codigo)
+    let letra = estilo.font
+    let mide = v.measure_text("0", letra)
+    let tinta = estilo.color ?? ui.Color.clear()
+    let pestanas: f32 = if s.explorador.archivos.len() > 1 { 36.0 } else { 0.0 }
+    let pad = s.margen_de_ficha()
+    let alto = std.num.max(e.alto - pad.top - pad.bottom - ALTO_ENCABEZADO - 1.0 - pestanas - ALTO_EDICION - 1.0 - 2.0 * ORILLA_Y, 60.0)
+    let c = Campito {
+        ancho: std.num.max(if s.archivos_solos() { e.ancho - pad.left } else { s.ancho_de_archivos() } - 2.0 * ORILLA_X - 12.0, 60.0), minimo: alto, tope: alto
+        // Casi el de la lectura: al tocar Edit el texto no salta.
+        renglon: std.f32.round(letra.effective_pt() * 1.25), letra, letras: [if n == 9 { 4.0 * mide } else if n < 32 { 0.0 } else { mide } for n in 0..128u32]
+        tinta, acento: v.lookup_style(e.limpio).caret_ink ?? tinta
+    }
+    v.col("editor", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 6.0, right: 6.0 } }) { mut v =>
+        let f = campo_pintado(x.escritura, x.texto, c, mut v)
+        v.on_input { move ev =>
+            if ev.kind is .Key { key: .Char { ch: 's' }, .. } && ev.mods.cmd { .Send(arch(.Guardar { encima: false })) } else if (ev.kind is .Key { key: .Tab, .. } && !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.opt && !ev.mods.shift) || le_toca(x.escritura, f, ev) {
+                .Send(arch(.Teclear { ev, forma: f.clone() }))
+            } else { .Pass }
+        }
+    }
+}

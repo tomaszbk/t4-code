@@ -1,0 +1,240 @@
+namespace t4
+
+priv fn repo(ruta: str) -> Repo needs { std.sys.Fs, std.sys.Env } { Repo.en(ruta, std.sys.Env.var("HOME") ?? "/") }
+
+priv fn escribir(ruta: str, texto: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.write_text(ruta, texto)?
+}
+
+test "kai: init, status y diff de verdad" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-kai-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let ruta = tmp.join("mi-app")?
+        assert detectar_vcs(ruta) == .Ninguno
+
+        let e = repo(ruta).inicializar(.Kai)?
+        assert e.vcs == .Kai && e.rama == "main" && e.conflictos == 0
+        assert e.repositorio.starts_with("kai:") && e.repositorio.len() > 4 && e.otros_equipos.is_empty()
+        let ramas = ramas_de_kai(repo(ruta).correr_kai(["branch", "--json"])?)?
+        assert ramas.repositorio == e.repositorio && repo(ruta).ficha()?.repositorio == e.repositorio
+        assert detectar_vcs(ruta) == .Kai
+        assert std.sys.Fs.exists(std.path.join(ruta, ".kai"))?
+
+        let antes = e.cambiados
+        escribir(std.path.join(ruta, "hola.txt"), "uno\ndos\n")?
+        let con_archivo = repo(ruta).estado()?
+        assert con_archivo.cambiados == antes + 1 && !con_archivo.limpio()
+        let d = repo(ruta).resumen()?
+        assert d.archivos == antes + 1 && d.sumadas >= 2 && d.quitadas == 0
+
+        // Repetirlo no rompe nada; pedir el otro sistema se rechaza.
+        assert repo(ruta).inicializar(.Kai)?.cambiados == antes + 1
+        let otro = try repo(ruta).inicializar(.Git)
+        assert otro is .Err(.YaUsa { vcs: .Kai })
+    }
+}
+
+test "git: init, status y diff de verdad" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-git-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let ruta = tmp.join("mi-app")?
+
+        let e = repo(ruta).inicializar(.Git)?
+        assert e.vcs == .Git && e.rama == "main" && e.limpio()
+        assert detectar_vcs(ruta) == .Git
+
+        let archivo = std.path.join(ruta, "hola.txt")
+        escribir(archivo, "uno\ndos\n")?
+        assert repo(ruta).estado()?.cambiados == 1
+        // Sin commits: cuenta lo preparado.
+        assert repo(ruta).resumen()?.archivos == 0
+        let _ = correr("git", ["add", "."], ruta)?
+        assert repo(ruta).resumen()? == ResumenDiff { archivos: 1, sumadas: 2, quitadas: 0 }
+
+        let _ = correr("git", ["-c", "user.name=t4", "-c", "user.email=t4@localhost", "-c", "commit.gpgsign=false", "commit", "-qm", "uno"], ruta)?
+        assert repo(ruta).estado()?.limpio()
+        escribir(archivo, "uno\ntres\ncuatro\n")?
+        assert repo(ruta).resumen()? == ResumenDiff { archivos: 1, sumadas: 2, quitadas: 1 }
+    }
+}
+
+test "un comando que falla se cuenta, no se disfraza de limpio" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-roto-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        // `.git` vacío: git no lo reconoce como repositorio.
+        std.sys.Fs.make_dir_all(tmp.join(".git")?)?
+        let r = try repo(tmp.path()).estado()
+        assert r is .Err(.Comando { programa: "git", .. })
+    }
+}
+
+priv fn leer_por_renglon(texto: str) -> EstadoVcs { leer_estado_git(texto.replace("\n", nulo())) }
+
+test "se leen ramas con remoto, HEAD suelto y conflictos" {
+    let e = leer_por_renglon("## main...origin/main [ahead 1]\nUU a.txt\n M b.txt\n?? c.txt\nAA d.txt\n")
+    assert e.rama == "main" && e.cambiados == 4 && e.conflictos == 2
+    assert leer_por_renglon("## HEAD (no branch)\n").rama == "HEAD"
+    assert leer_por_renglon("## No commits yet on t4/rama\n").rama == "t4/rama"
+    assert leer_shortstat(" 3 files changed, 10 insertions(+), 2 deletions(-)\n") == ResumenDiff { archivos: 3, sumadas: 10, quitadas: 2 }
+    assert leer_shortstat("") == ResumenDiff { archivos: 0, sumadas: 0, quitadas: 0 }
+    let k = leer_estado_kai("{\"branch\":\"main\",\"files\":[{\"path\":\"a\"}],\"conflicts\":2}")?
+    assert k.cambiados == 1 && k.conflictos == 2
+}
+
+priv const YO: [str; 6] = ["-c", "user.name=t4", "-c", "user.email=t4@localhost", "-c", "commit.gpgsign=false"]
+
+/// Lo que se hizo, o por qué no.
+priv fn hacer(r: Repo, a: AccionVcs) -> Result<str, str> needs { std.sys.Fs, std.sys.Process } {
+    let .Vcs { hecho, error, .. } = r.hacer(a) else { return .Err("otro aviso") }
+    if error.len() > 0 { .Err(error) } else { .Ok(hecho) }
+}
+
+/// Con todos los archivos tildados.
+pub fn commitear_todo(r: Repo, mensaje: str) -> Result<str, str> needs { std.sys.Fs, std.sys.Process } {
+    let archivos = try { [a.ruta.clone() for a in r.ficha()?.archivos] } catch { e => return .Err(e.texto()) }
+    hacer(r, .Commit { mensaje: mensaje.clone(), archivos })
+}
+
+/// Cada comando de `kai` tarda entre medio segundo y dos: van en dos pruebas, que corren a la vez.
+@timeout(ms: 120_000)
+test "kai: rama y commit de verdad" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-kai-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let r = repo(tmp.join("app")?)
+        let _ = r.inicializar(.Kai)?
+        let a = std.path.join(r.ruta, "a.txt")
+        escribir(a, "uno\n")?
+        assert commitear_todo(r, "  ") == .Err("Write a commit message")
+        assert commitear_todo(r, "primero") == .Ok("Committed") && r.ficha()?.limpio
+        assert commitear_todo(r, "nada") == .Err("Nothing to commit")
+
+        assert hacer(r, .CrearRama { nombre: "otra" }) == .Ok("Created otra")
+        let f = r.ficha()?
+        assert f.vcs == .Kai && f.rama == "otra" && f.ramas == ["main", "otra"] && f.cambios == "No changes"
+        for malo in ["", "-x", "a b"] { assert hacer(r, .CrearRama { nombre: "$malo" }).is_err() }
+    }
+}
+
+@timeout(ms: 120_000)
+test "kai: deshacer y cambiar de rama de verdad" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-kai-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let r = repo(tmp.join("app")?)
+        let _ = r.inicializar(.Kai)?
+        let a = std.path.join(r.ruta, "a.txt")
+        escribir(a, "uno\n")?
+        assert commitear_todo(r, "primero").is_ok() && hacer(r, .CrearRama { nombre: "otra" }).is_ok()
+
+        escribir(a, "uno\ndos\n")?
+        assert r.ficha()?.cambios == "1 changed · +1 −0"
+        assert commitear_todo(r, "segundo").is_ok() && r.ficha()?.limpio
+        // Deshacer el commit devuelve el cambio sin tocar el archivo.
+        assert hacer(r, .Deshacer).is_ok()
+        assert !r.ficha()?.limpio && std.sys.Fs.read_text(a)? == "uno\ndos\n"
+        assert commitear_todo(r, "segundo otra vez").is_ok()
+
+        // En la otra rama el archivo es el de antes.
+        assert hacer(r, .CambiarRama { nombre: "main" }) == .Ok("On main")
+        assert r.ficha()?.rama == "main" && std.sys.Fs.read_text(a)? == "uno\n"
+        // Un push real podría crear una cuenta o un repositorio: se prueba con un `kai` de mentira, abajo.
+        assert hacer(r, .Traer) is .Err(_)
+    }
+}
+
+test "kai: sin sesión no se publica, porque se perdería el código de la cuenta nueva" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-kai-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let r = repo(tmp.join("app")?)
+        std.sys.Fs.make_dir_all(std.path.join(r.ruta, ".kai"))?
+        let doble = tmp.join("kai")?
+        escribir(doble, r#"#!/bin/sh
+case "$*" in
+  whoami) if [ -f sin-sesion ]; then echo 'kai whoami: sign in with kai login first' >&2; exit 1; fi
+    if [ -f sin-red ]; then echo 'kai whoami: refused' >&2; exit 1; fi
+    echo '@ada' ;;
+  push) echo x >> empujes ;;
+  "status --json") echo '{"branch":"main","files":[]}' ;;
+  "branch --json") echo '{"branches":[]}' ;;
+  *) exit 1 ;;
+esac
+"#)?
+        let _ = correr("/bin/chmod", ["+x", doble.clone()], r.ruta)?
+        let falso = Repo { ruta: r.ruta.clone(), kai: doble }
+        let empujes = std.path.join(r.ruta, "empujes")
+        escribir(std.path.join(r.ruta, "sin-sesion"), "")?
+        assert hacer(falso, .Publicar) == .Err(SIN_SESION_KAI) && !std.sys.Fs.exists(empujes)?
+        std.sys.Fs.remove(std.path.join(r.ruta, "sin-sesion"))?
+        // Si falla por otra cosa tampoco, y se dice cuál.
+        escribir(std.path.join(r.ruta, "sin-red"), "")?
+        assert hacer(falso, .Publicar) is .Err(motivo) && motivo.contains("refused") && !std.sys.Fs.exists(empujes)?
+        std.sys.Fs.remove(std.path.join(r.ruta, "sin-red"))?
+        assert hacer(falso, .Publicar) == .Ok("Pushed") && std.sys.Fs.read_text(empujes)? == "x\n"
+    }
+}
+
+test "git: rama, commit, push y pull de verdad" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-git-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let r = repo(tmp.join("app")?)
+        let _ = r.inicializar(.Git)?
+        for c in ["user.name t4", "user.email t4@localhost", "commit.gpgsign false"] {
+            let par = c.split(" ")
+            let _ = r.correr_git(["config", "${par[0]}", "${par[1]}"])?
+        }
+        let a = std.path.join(r.ruta, "a.txt")
+        escribir(a, "uno\n")?
+        // Agrega también los archivos nuevos.
+        assert commitear_todo(r, "primero") == .Ok("Committed") && r.ficha()?.limpio
+        assert hacer(r, .CrearRama { nombre: "t4/otra" }) == .Ok("Created t4/otra")
+        escribir(a, "dos\n")?
+        assert commitear_todo(r, "-m raro") == .Ok("Committed")
+        let f = r.ficha()?
+        assert f.vcs == .Git && f.rama == "t4/otra" && f.ramas == ["main", "t4/otra"]
+        assert r.correr_git(["log", "-1", "--format=%s"])?.trim() == "-m raro"
+        assert hacer(r, .CambiarRama { nombre: "main" }) == .Ok("On main") && std.sys.Fs.read_text(a)? == "uno\n"
+        assert hacer(r, .CambiarRama { nombre: "no-existe" }).is_err() && hacer(r, .Deshacer) == .Err("Only Kai can undo")
+
+        // La primera vez crea la rama en el remoto.
+        let remoto = tmp.join("remoto.git")?
+        assert hacer(r, .Publicar).is_err()
+        let _ = r.correr_git(["init", "-q", "--bare", "-b", "main", remoto.clone()])?
+        let _ = r.correr_git(["remote", "add", "origin", remoto.clone()])?
+        assert hacer(r, .Publicar) == .Ok("Pushed") && hacer(r, .Publicar) == .Ok("Pushed")
+        // Otra copia empuja un cambio y acá se trae.
+        let otra = repo(tmp.join("otra")?)
+        let _ = r.correr_git(["clone", "-q", remoto, otra.ruta.clone()])?
+        escribir(std.path.join(otra.ruta, "b.txt"), "b\n")?
+        let _ = otra.correr_git(["add", "-A"])?
+        let args = [x.clone() for x in YO]
+        for x in ["commit", "-qm", "de otra"] { args.push(x.clone()) }
+        let _ = otra.correr_git(args)?
+        let _ = otra.correr_git(["push", "-q"])?
+        assert hacer(r, .Traer) == .Ok("Pulled") && std.sys.Fs.exists(std.path.join(r.ruta, "b.txt"))?
+    }
+}
+
+test "Kai distingue los workspaces de las ramas y respaldos del equipo" {
+    let informe = ramas_de_kai(r#"{"branches":[{"name":"main","current":true,"protected":true,"folder":"","sides":1},{"name":"t4-h","commit":"c","revision":"r","folder":"/w","sides":2}],"shared":[{"name":"al@pc","commit":"d","revision":"s","backup":true,"here":true}]}"#)?
+    assert informe.ramas[0].actual && informe.ramas[0].protegida
+    let x = informe.ramas[1]
+    assert !x.actual && x.nombre == "t4-h" && x.carpeta == "/w" && x.lados == 2 && x.commit == "c" && x.revision == "r"
+    assert informe.compartidas.len() == 1 && informe.compartidas[0].respaldo && informe.compartidas[0].aqui
+    assert ramas_de_kai("{\"branches\":[]}")?.compartidas.is_empty()
+}
+
+test "Kai identifica el servidor y resume el trabajo de otras computadoras en una línea" {
+    let estado = leer_estado_kai(r#"{"branch":"main","files":[],"repo_id":"abc","server":"host:123","other_devices":[{"device":"mac","commits":2,"wip":true,"commit":"cc","revision":"rr","wip_revision":"ww"}]}"#)?
+    assert estado.repositorio == "kai:host:123/abc" && estado.ficha().otros_equipos == "mac · 2 unpushed commits + WIP"
+    assert leer_estado_kai(r#"{"branch":"main","files":[],"other_devices":[{"device":"pc","commits":0,"wip":true}]}"#)?.otros_equipos == "pc · WIP"
+    assert leer_estado_kai(r#"{"branch":"main","files":[],"other_devices":[{"device":"pc","commits":1},{"device":"mac","wip":true}]}"#)?.otros_equipos == "pc · 1 unpushed commit · +1"
+    assert leer_estado_kai(r#"{"branch":"main","files":[],"other_devices":[]}"#)?.otros_equipos.is_empty()
+    assert ramas_de_kai(r#"{"branches":[],"server":"host","repo_id":""}"#)?.repositorio.is_empty()
+    assert ramas_de_kai(r#"{"branches":[],"server":"","repo_id":"abc"}"#)?.repositorio == "kai:abc"
+}

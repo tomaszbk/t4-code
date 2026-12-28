@@ -1,0 +1,383 @@
+/// Cómo se ve `Usage`: lo que queda de cada suscripción, y lo gastado en fichas o en dólares. Mismas partes que T3 (MIT):
+/// `UsagePage.tsx` y `UsageOverview.tsx`. Los topes están en `limites.blood`.
+namespace t4
+
+priv const ALTO_BARRAS: f32 = 132.0
+
+/// Cuántos modelos se nombran.
+priv const MODELOS_A_LA_VISTA: u64 = 12
+
+/// La columna del total y sus agentes, y las del desglose por modelo.
+priv const ANCHO_RESUMEN: f32 = 236.0
+priv const ANCHO_CIFRA: f32 = 76.0
+
+priv const ORILLA_DE_USO: f32 = 24.0
+
+/// Desde qué ancho el período entra en el mismo renglón que lo demás.
+priv const CABE_EL_PERIODO: f32 = 860.0
+
+priv fn ancho_de_uso(ventana: f32) -> f32 { ancho_de_panel(ventana) - 2.0 * ORILLA_DE_USO }
+
+priv fn pagina(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    if s.pagina is .Equipos { dispositivos(s, e, mut v); return }
+    let orilla = if e.movil { 14.0 } else { ORILLA_DE_USO }
+    let cabe = !e.movil && ancho_de_panel(v.vp().w) >= CABE_EL_PERIODO * e.k
+    let trae = s.trayendo_uso()
+    v.col("pagina", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        if e.movil {
+            let filtra = s.equipos.len() > 1 || s.familias().len() > 1
+            arriba(s, e, aj(.Ir { pagina: .Consumo }), "Usage", "", if filtra { 2 } else { 1 }, mut v) { mut v =>
+                if filtra {
+                    let puesto = !s.uso.sin_equipos.is_empty() || !s.uso.sin_proveedores.is_empty() || s.conf.selector is .EquiposDeUso
+                    boton_icono(e, "filtrar", .Filtrar, .Texto, "Filter", puesto, aj(.Elegir { que: .EquiposDeUso }), mut v)
+                }
+                boton_icono(e, "actualizar", .Recargar, .Texto, "Refresh", trae, aj(.Actualizar), mut v)
+            }
+            v.col("que", ui.Box { w: .Fill, gap: 10.0, pad: ui.Insets { left: 14.0, right: 14.0, top: 12.0 } }) { mut v =>
+                // Las dos cosas entran en un renglón solo en `Limits`, que es lo primero que se mira.
+                if s.uso.medida is .Limites && e.ancho >= 350.0 * e.k {
+                    v.row("junto", ui.Box { w: .Fill, justify: .SpaceBetween }) { mut v =>
+                        que_medir(s, e, mut v)
+                        como_verlo(s, e, mut v)
+                    }
+                    return
+                }
+                que_medir(s, e, mut v)
+                como_verlo(s, e, mut v)
+            }
+        } else {
+            v.row("cabeza", ui.Box { w: .Fill, h: .Fixed { pt: ALTO_ENCABEZADO }, gap: 8.0, align: .Center, pad: ui.Insets { left: ORILLA_DE_USO, right: 12.0 } }) { mut v =>
+                v.row("donde", ui.Box { w: .Fill, align: .Center }) { mut v =>
+                    v.text("titulo", "Usage", e.titulo)
+                    if s.equipos.len() > 1 { filtro_de_uso(e, "equipos", s.rotulo_de_equipos(), s.conf.selector is .EquiposDeUso, aj(.Elegir { que: .EquiposDeUso }), mut v) }
+                    if s.familias().len() > 1 { filtro_de_uso(e, "proveedores", s.rotulo_de_proveedores(), s.conf.selector is .ProveedoresDeUso, aj(.Elegir { que: .ProveedoresDeUso }), mut v) }
+                }
+                if cabe { como_verlo(s, e, mut v) }
+                que_medir(s, e, mut v)
+                boton_icono(e, "actualizar", .Recargar, .Apagado, "Refresh", trae, aj(.Actualizar), mut v)
+                boton_icono(e, "volver", .Cerrar, .Apagado, "Close", false, aj(.Ir { pagina: .Consumo }), mut v)
+            }
+            if !cabe { v.row("que", ui.Box { w: .Fill, justify: .End, pad: ui.Insets.xy(ORILLA_DE_USO, 0.0) }) { mut v => como_verlo(s, e, mut v) } }
+        }
+        v.scroll("contenido-Usage", ui.Box { w: .Fill, h: .Fill, gap: 24.0, pad: ui.Insets { left: orilla, right: orilla, top: if e.movil { 18.0 } else { 14.0 }, bottom: 24.0 + s.movil.margen.bottom } }) { mut v =>
+            if s.aviso.len() > 0 { v.text_box("aviso", s.aviso, .Fill, .Hug, e.apagado) }
+            if s.equipos.is_empty() {
+                v.text("nada", "No computers connected yet", e.apagado)
+                return
+            }
+            let ancho = if e.movil { e.ancho - 28.0 } else { ancho_de_uso(v.vp().w) }
+            if s.uso.medida is .Limites { limites_de_uso(s, e, ancho, mut v) } else {
+                gasto(s, e, ancho, mut v)
+            }
+        }
+    }
+}
+
+// --- La cabecera ---
+
+priv fn que_medir(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    let opciones = [(m.nombre(), aj(.Medir { cual: m })) for m in MEDIDAS]
+    segmentado(e, "medida", s.uso.medida.nombre(), opciones, mut v)
+}
+
+/// El período, o si los topes dicen lo que queda o lo usado.
+priv fn como_verlo(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    if s.uso.medida is .Limites {
+        let opciones: [(str, Msg); 2] = [("Left", aj(.Usado { si: false })), ("Used", aj(.Usado { si: true }))]
+        segmentado(e, "queda", if s.uso.usado { "Used" } else { "Left" }, opciones, mut v)
+        return
+    }
+    let opciones = [(rotulo_de_periodo(n), aj(.Dias { cuantos: n })) for n in PERIODOS]
+    segmentado(e, "dias", rotulo_de_periodo(s.dias), opciones, mut v)
+}
+
+pub const PERIODOS: [u64; 4] = [1, 7, 30, 90]
+
+priv fn rotulo_de_periodo(n: u64) -> str { if n == 1 { "24h" } else { "${n}d" } }
+
+/// Un tramo del camino de arriba que abre una lista.
+priv fn filtro_de_uso(e: Estilos, clave: str, dice: str, abierto: bool, move msg: Msg, mut v: ui.View<Msg>) {
+    v.text("barra-$clave", "/", v.style(ui.Style { pad: ui.Insets { left: if clave == "equipos" { 8.0 } else { 2.0 }, right: 4.0 }, ..v.lookup_style(e.texto_apagado) }))
+    v.row(clave, ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, gap: 5.0, align: .Center, style: if abierto { e.control_abierto } else { e.control } }) { mut v =>
+        v.on_click(msg)
+        v.text("texto", recortar(dice, e.pt(14.0, 13.5), 150.0 * e.k), e.chico)
+        icono(e, "flecha", .Abajo, .Apagado, 12.0, mut v)
+    }
+}
+
+/// Todas, el nombre si queda una, o cuántas.
+pub fn App.rotulo_de_equipos(s: App) -> str {
+    let quedan = [q.servidor.nombre.clone() for q in s.equipos if !s.uso.sin_equipos.contains(q.servidor.id)]
+    if quedan.len() == s.equipos.len() { "All environments" } else if quedan.len() == 1 { quedan[0].clone() } else { "${quedan.len()} environments" }
+}
+
+pub fn App.rotulo_de_proveedores(s: App) -> str {
+    let todos = s.familias()
+    let quedan = [f.clone() for f in todos if !s.uso.sin_proveedores.contains(f)]
+    if quedan.len() == todos.len() { "All providers" } else if quedan.len() == 1 { nombre_de_familia(quedan[0]) } else { "${quedan.len()} providers" }
+}
+
+/// Las listas de los filtros. En el celular van las dos juntas.
+priv fn lista_de_filtros(s: App, e: Estilos, entra: f32, mut v: ui.View<Msg>) {
+    let familias = s.familias()
+    let (equipos, proveedores) = (s.equipos.len() > 1 && s.conf.selector is .EquiposDeUso, familias.len() > 1 && (e.movil || s.conf.selector is .ProveedoresDeUso))
+    let filas = if equipos { s.equipos.len() + 1 } else { 0 } + if proveedores { familias.len() + 1 } else { 0 }
+    v.scroll("filtros", ui.Box { w: .Fill, h: alto_de_lista(filas, e, entra), gap: 2.0 }) { mut v =>
+        if equipos {
+            opcion_marcada(e, ("todas", "All environments", ""), .Equipos, (s.uso.sin_equipos.is_empty(), e.fila), aj(.FiltrarEquipo { servidor: "" }), mut v)
+            for q in s.equipos { opcion_marcada(e, ("e-${q.servidor.id}", q.servidor.nombre.clone(), ""), .Equipo, (!s.uso.sin_equipos.contains(q.servidor.id), e.fila), aj(.FiltrarEquipo { servidor: q.servidor.id.clone() }), mut v) }
+        }
+        if proveedores {
+            opcion_marcada(e, ("todos", "All providers", ""), .Agente, (s.uso.sin_proveedores.is_empty(), e.fila), aj(.FiltrarProveedor { cual: "" }), mut v)
+            for f in familias { opcion_marcada(e, ("p-$f", nombre_de_familia(f), ""), logo_de(f), (!s.uso.sin_proveedores.contains(f), e.fila), aj(.FiltrarProveedor { cual: f.clone() }), mut v) }
+        }
+    }
+}
+
+// --- Lo gastado ---
+
+/// Lo que se sabe de una computadora que no tiene números para mostrar.
+priv fn sin_consumo(q: Equipo) -> str { if q.consumo.error.len() > 0 { q.consumo.error.clone() } else if q.enlace is .EnLinea { "Reading token history…" } else { q.como_esta() } }
+
+priv fn gasto(s: App, e: Estilos, ancho: f32, mut v: ui.View<Msg>) {
+    let g = s.consumo_total()
+    let por_costo = s.uso.medida is .Costo
+    let piden = s.piden_acceso()
+    if !piden.is_empty() {
+        pregunta_de_acceso(s, e, piden, mut v)
+        // Lo que ya se sabe de los demás se ve igual, más abajo.
+        if g.modelos.is_empty() { return }
+    }
+    if !g.cargado {
+        seccion(e, Rotulo { clave: "total", titulo: s.uso.medida.nombre() }, mut v, { _v => () }) { mut v =>
+            for q in s.equipos {
+                if s.uso.sin_equipos.contains(q.servidor.id) { continue }
+                fila_de_ajuste(e, FilaDeAjuste { clave: "falta-${q.servidor.id}", titulo: q.servidor.nombre.clone(), detalle: sin_consumo(q) }, mut v) { _v => () }
+            }
+        }
+        return
+    }
+    if ancho >= 640.0 * e.k {
+        v.row("total", ui.Box { w: .Fill, gap: 32.0, style: e.tarjeta }) { mut v =>
+            v.col("resumen", ui.Box { w: .Fixed { pt: ANCHO_RESUMEN * e.k }, gap: 16.0 }) { mut v => cuanto_va(e, g, por_costo, mut v) }
+            v.col("en-el-tiempo", ui.Box { w: .Fill, gap: 10.0 }) { mut v => barras(s, e, g, por_costo, mut v) }
+        }
+    } else {
+        v.col("total", ui.Box { w: .Fill, gap: 20.0, style: e.tarjeta }) { mut v =>
+            v.col("resumen", ui.Box { w: .Fill, gap: 16.0 }) { mut v => cuanto_va(e, g, por_costo, mut v) }
+            if !g.modelos.is_empty() { v.col("en-el-tiempo", ui.Box { w: .Fill, gap: 10.0 }) { mut v => barras(s, e, g, por_costo, mut v) } }
+        }
+    }
+    if g.modelos.is_empty() { return }
+    por_clase(s, e, g, por_costo, if e.movil { ancho - 30.0 } else { ancho - 34.0 }, mut v)
+    modelos_de_uso(e, g, ancho >= 640.0 * e.k, mut v)
+    if s.equipos.len() > 1 { notas_de_uso(s, e, g, mut v) }
+}
+
+/// Las dos formas de decir lo mismo: `por_costo`, en dólares.
+priv fn cuanto_es(por_costo: bool, fichas: u64, costo: f64) -> str { if por_costo { dolares(costo) } else { cantidad(fichas) } }
+
+/// De 0 a 100; `<1%` si es algo pero no llega.
+priv fn parte_del_total(parte: f64, total: f64) -> str {
+    if total <= 0.0 || parte <= 0.0 { return "0%" }
+    let n = (parte * 100.0 / total + 0.5).to_u64()
+    if n == 0 { "<1%" } else { "$n%" }
+}
+
+/// El número grande y cuánto puso cada agente.
+priv fn cuanto_va(e: Estilos, g: Consumo, por_costo: bool, mut v: ui.View<Msg>) {
+    v.col("cuanto", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+        v.text("n", cuanto_es(por_costo, g.fichas, g.costo), e.numero)
+        v.text("que-es", if por_costo { "API estimate" } else { "processed tokens" }, e.apagado)
+    }
+    let de = g.por_agente(por_costo)
+    if de.is_empty() { v.text("nada", "No activity in this window.", e.tenue) }
+    for x in de {
+        v.col("de-${x.proveedor}", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+            v.row("quien", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                v.rect("color", ui.Box { w: .Fixed { pt: 8.0 }, h: .Fixed { pt: 8.0 }, style: tinta_plena(color_de_familia(e.oscuro, x.proveedor), 4.0, mut v) })
+                icono(e, "logo", logo_de(x.proveedor), .Apagado, 14.0, mut v)
+                v.text_box("nombre", nombre_de_familia(x.proveedor), .Fill, .Hug, e.chico)
+                v.text("n", cuanto_es(por_costo, x.fichas, x.costo), e.chico)
+            }
+            let detalle = if por_costo { "${parte_del_total(x.costo, g.costo)} of cost · ${cantidad(x.fichas)} tokens" } else { "${parte_del_total(x.fichas.to_f64(), g.fichas.to_f64())} of tokens · ${dolares(x.costo)}" }
+            v.text("parte", detalle, v.style(ui.Style { pad: ui.Insets { left: 16.0 }, ..v.lookup_style(e.tenue) }))
+        }
+    }
+}
+
+priv fn tinta_plena(color: u32, radio: f32, mut v: ui.View<Msg>) -> ui.StyleId { v.style(ui.Style { bg: .Some(hex(color)), radius: radio }) }
+
+/// Una barra por día, o por hora, con un tramo por agente.
+priv fn barras(s: App, e: Estilos, g: Consumo, por_costo: bool, mut v: ui.View<Msg>) {
+    let mayor: f64 = 0.0
+    for d in g.dias { mayor = std.num.max(mayor, if por_costo { d.costo } else { d.fichas.to_f64() }) }
+    let cada = if s.dias == 1 { "Hourly" } else { "Daily" }
+    v.row("titulo", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+        v.text_box("que", if por_costo { "$cada cost" } else { "$cada tokens" }, .Fill, .Hug, e.ajuste)
+        // Lo que marca la raya de arriba.
+        if mayor > 0.0 { v.text("mayor", cuanto_es(por_costo, mayor.to_u64(), mayor), e.tenue) }
+    }
+    // Un servidor viejo no dice de qué hora es cada cosa.
+    if mayor <= 0.0 { v.text("nada", if g.fichas > 0 && s.dias == 1 { "Update T3 Code to see it by hour." } else { "No activity in this window." }, e.tenue); return }
+    v.rect("tope", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: e.raya })
+    let familias = s.familias()
+    v.row("dias", ui.Box { w: .Fill, h: .Fixed { pt: ALTO_BARRAS }, gap: if g.dias.len() > 40 { 1.0 } else { 3.0 }, align: .End }) { mut v =>
+        for i in 0..g.dias.len() {
+            let d = g.dias[i]
+            v.col("d-$i", ui.Box { w: .Fill, h: .Hug, gap: 1.0, style: v.style(ui.Style { radius: 2.0, clip_children: true }) }) { mut v =>
+                v.describe(0, "${if s.dias == 1 { hace_horas(g.dias.len() - i) } else { dia_corto(d.dia) }}: ${cuanto_es(por_costo, d.fichas, d.costo)}")
+                // Siempre en el mismo orden, así cada color queda a la misma altura.
+                for f in familias {
+                    for x in d.de {
+                        let cuanto = if por_costo { x.costo } else { x.fichas.to_f64() }
+                        if x.proveedor != f || cuanto <= 0.0 { continue }
+                        v.rect("de-$f", ui.Box { w: .Fill, h: .Fixed { pt: std.num.max((ALTO_BARRAS - 4.0) * (cuanto / mayor).to_f32(), 1.0) }, style: tinta_plena(color_de_familia(e.oscuro, f), 0.0, mut v) })
+                    }
+                }
+                // Un día sin gasto deja su marca, para que se lea el paso del tiempo.
+                if d.de.is_empty() { v.rect("sin", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: e.raya }) }
+            }
+        }
+    }
+    v.row("fechas", ui.Box { w: .Fill }) { mut v =>
+        v.text_box("desde", if s.dias == 1 { "24h ago" } else { dia_corto(g.dias[0].dia) }, .Fill, .Hug, e.tenue)
+        v.text("hasta", if s.dias == 1 { "Now" } else { dia_corto(g.dias[g.dias.len() - 1].dia) }, e.tenue)
+    }
+}
+
+priv fn hace_horas(n: u64) -> str { if n <= 1 { "Last hour" } else { "${n}h ago" } }
+
+/// El razonamiento se separa solo en fichas. El servidor cobra toda la salida en una categoría.
+priv fn por_clase(s: App, e: Estilos, g: Consumo, por_costo: bool, ancho: f32, mut v: ui.View<Msg>) {
+    let suma = GastoDeModelo { modelo: "", proveedor: "", fichas: 0, costo: 0.0 }
+    for m in g.modelos { suma.sumar(m) }
+    let (f, c) = (suma.partes, suma.costos)
+    let p = paleta(s.oscuro, e.movil)
+    let otros = c.otros(g.costo)
+    let clases: [(str, str, u64, f64, u32); 6] = [
+        ("entrada", "Input", f.entrada, c.entrada, p.info), ("cache", "Cache read", f.cache, c.cache, p.bien)
+        ("escritura", "Cache write", f.escritura, c.escritura, p.aviso), ("pensado", "Thinking", f.razonamiento, 0.0, p.apagado)
+        ("salida", if !por_costo && f.razonamiento > 0 { "Other output" } else { "Output" }, f.salida - f.razonamiento, c.salida, p.indigo)
+        ("otros", "Other", 0, if otros >= 0.005 { otros } else { 0.0 }, p.apagado)
+    ]
+    if por_costo && g.costo <= 0.0 && suma.sin_precio == 0 && f.cache == 0 || !por_costo && g.fichas == 0 { return }
+    seccion(e, Rotulo { clave: "clases", titulo: if por_costo { "Cost by type" } else { "Tokens by type" } }, mut v, { _v => () }) { mut v =>
+        v.col("fila", ui.Box { w: .Fill, gap: 14.0, style: e.fila_de_grupo }) { mut v =>
+            barra_de_partes(e, clases, por_costo, ancho, mut v)
+            if !por_costo { return }
+            if otros >= 0.005 { v.text_box("sin-desglose", "Other includes costs reported without a breakdown.", .Fill, .Hug, e.tenue) }
+            if f.cache > 0 { v.text_box("ahorro", suma.ahorro_de_cache(), .Fill, .Hug, e.tenue) }
+            if suma.sin_precio > 0 {
+                let parte = if suma.registros == 0 { "some records" } else { "${parte_del_total(suma.sin_precio.to_f64(), suma.registros.to_f64())} of the records" }
+                v.text_box("sin-precio", "The estimate excludes $parte because their model has no price.", .Fill, .Hug, e.tenue)
+            }
+        }
+    }
+    if !por_costo || c.rapido + c.ultrarrapido <= 0.0 && c.recargo <= 0.0 { return }
+    seccion(e, Rotulo { clave: "velocidad", titulo: "Cost by speed" }, mut v, { _v => () }) { mut v =>
+        v.col("fila", ui.Box { w: .Fill, gap: 14.0, style: e.fila_de_grupo }) { mut v =>
+            if c.rapido + c.ultrarrapido > 0.0 {
+                let tarifas: [(str, str, u64, f64, u32); 3] = [
+                    ("normal", "Standard", 0, c.normal(g.costo), p.apagado)
+                    ("rapido", "Fast", 0, c.rapido, p.info), ("ultrarrapido", "Ultrafast", 0, c.ultrarrapido, p.indigo)
+                ]
+                barra_de_partes(e, tarifas, true, ancho, mut v)
+            }
+            if c.recargo > 0.0 { v.text_box("recargo", "Premium · ${dolares(c.recargo)} included in the total", .Fill, .Hug, e.tenue) }
+        }
+    }
+}
+
+pub fn GastoDeModelo.ahorro_de_cache(m: GastoDeModelo) -> str {
+    if m.registros == 0 || m.cache_sin_precio && !m.cache_con_precio { return "Cache savings unavailable" }
+    if m.cache_sin_precio { return "Cache savings · ${dolares(m.ahorro)} (partial)" }
+    "Cache savings · ${dolares(m.ahorro)}"
+}
+
+priv fn barra_de_partes(e: Estilos, clases: [(str, str, u64, f64, u32)], por_costo: bool, ancho: f32, mut v: ui.View<Msg>) {
+    let total: f64 = 0.0
+    let (con_algo, ultima): (u64, str) = (0, "")
+    for x in clases {
+        let n = if por_costo { x.3 } else { x.2.to_f64() }
+        total += n
+        if n > 0.0 { con_algo += 1; ultima = x.0.clone() }
+    }
+    if total <= 0.0 { return }
+    let quedan = ancho - 2.0 * (con_algo - 1).to_f32()
+    v.row("barra", ui.Box { w: .Fill, h: .Fixed { pt: 10.0 }, gap: 2.0, style: v.style(ui.Style { radius: 5.0, clip_children: true }) }) { mut v =>
+        for x in clases {
+            let n = if por_costo { x.3 } else { x.2.to_f64() }
+            if n > 0.0 { v.rect(x.0, ui.Box { w: if x.0 == ultima { .Fill } else { .Fixed { pt: std.num.max(quedan * (n / total).to_f32(), 2.0) } }, h: .Fill, style: tinta_plena(x.4, 0.0, mut v) }) }
+        }
+    }
+    v.col("cuales", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+        for x in clases {
+            let n = if por_costo { x.3 } else { x.2.to_f64() }
+            if n <= 0.0 { continue }
+            v.row(x.0, ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                v.rect("color", ui.Box { w: .Fixed { pt: 8.0 }, h: .Fixed { pt: 8.0 }, style: tinta_plena(x.4, 4.0, mut v) })
+                v.text_box("nombre", x.1, .Fill, .Hug, e.chico)
+                v.text("parte", parte_del_total(n, total), e.tenue)
+                v.row("cuanto", ui.Box { w: .Fixed { pt: ANCHO_CIFRA * e.k }, justify: .End }) { mut v => v.text("n", cuanto_es(por_costo, x.2, x.3), e.chico) }
+            }
+        }
+    }
+}
+
+pub fn GastoDeModelo.precio(m: GastoDeModelo) -> str { if m.costo <= 0.0 && m.sin_precio > 0 { "Unpriced" } else { dolares(m.costo) } }
+
+priv fn modelos_de_uso(e: Estilos, g: Consumo, ancha: bool, mut v: ui.View<Msg>) {
+    if g.modelos.is_empty() { return }
+    seccion(e, Rotulo { clave: "modelos", titulo: "Models" }, mut v, { _v => () }) { mut v =>
+        if ancha { fila_de_gasto(e, "titulos", "", ["Input", "Cached", "Output", "Total", "Cost"], true, mut v) }
+        let resto = GastoDeModelo { modelo: "", proveedor: "", fichas: 0, costo: 0.0 }
+        for i in 0..g.modelos.len() {
+            if i >= MODELOS_A_LA_VISTA { resto.sumar(g.modelos[i]); continue }
+            fila_de_modelo_de_uso(e, "modelo-$i", g.modelos[i].modelo, g.modelos[i], ancha, mut v)
+        }
+        if g.modelos.len() > MODELOS_A_LA_VISTA { fila_de_modelo_de_uso(e, "mas", "${g.modelos.len() - MODELOS_A_LA_VISTA} more", resto, ancha, mut v) }
+    }
+}
+
+/// Lo que se escribe en la memoria es entrada: el agente lo leyó por primera vez.
+priv fn fila_de_modelo_de_uso(e: Estilos, clave: str, nombre: str, m: GastoDeModelo, ancha: bool, mut v: ui.View<Msg>) {
+    let (entrada, cache, salida) = (cantidad(m.partes.entrada + m.partes.escritura), cantidad(m.partes.cache), cantidad(m.partes.salida))
+    if ancha { fila_de_gasto(e, clave, nombre, [entrada, cache, salida, cantidad(m.fichas), m.precio()], false, mut v); return }
+    v.col(clave, ui.Box { w: .Fill, gap: 4.0, style: e.fila_de_grupo_baja }) { mut v =>
+        v.row("cuanto", ui.Box { w: .Fill, gap: 12.0, align: .Center }) { mut v =>
+            v.text_box("nombre", nombre, .Fill, .Hug, e.chico)
+            v.text("fichas", cantidad(m.fichas), e.chico)
+            v.text("costo", m.precio(), e.apagado)
+        }
+        v.text_box("partes", "Input $entrada · Cached $cache · Output $salida", .Fill, .Hug, e.tenue)
+    }
+}
+
+/// El nombre y sus columnas de números, a la derecha.
+priv fn fila_de_gasto(e: Estilos, clave: str, nombre: str, cifras: [str], titulo: bool, mut v: ui.View<Msg>) {
+    v.row(clave, ui.Box { w: .Fill, gap: 8.0, align: .Center, style: e.fila_de_grupo_baja }) { mut v =>
+        v.text_box("nombre", nombre, .Fill, .Hug, e.chico)
+        for i in 0..cifras.len() { v.row("c-$i", ui.Box { w: .Fixed { pt: ANCHO_CIFRA * e.k }, justify: .End }) { mut v => v.text("n", cifras[i], if titulo { e.tenue } else { e.apagado }) } }
+    }
+}
+
+/// Lo que conviene saber de los totales: qué computadora falta y si hubo historiales repetidos.
+priv fn notas_de_uso(s: App, e: Estilos, total: Consumo, mut v: ui.View<Msg>) {
+    let notas = ["${q.servidor.nombre}: ${sin_consumo(q)}" for q in s.equipos if !s.uso.sin_equipos.contains(q.servidor.id) && (!q.consumo.cargado || q.consumo.error.len() > 0)]
+    for a in total.aportes { if a.compartido { notas.push("Shared histories are counted only once."); break } }
+    if notas.is_empty() { return }
+    v.col("notas", ui.Box { w: .Fill, gap: 4.0, pad: ui.Insets.xy(e.orilla_de_fila(), 0.0) }) { mut v =>
+        for i in 0..notas.len() { v.text_box("nota-$i", notas[i], .Fill, .Hug, e.tenue) }
+    }
+}
+
+/// Volver a permitir una cuenta que se había negado. Una pulsación repetida o una respuesta vieja no cambia nada.
+pub fn App.permitir_acceso(mut s: App, servidor: str, instancia: str) {
+    if s.uso.guardando > 0 { return }
+    let i = s.equipo(servidor) ?? return
+    let .Some(c) = s.equipos[i].config else { return }
+    if c.acceso_de(instancia) != "denied" { return }
+    s.aviso = ""
+    s.dar_acceso(servidor, instancia, true)
+}

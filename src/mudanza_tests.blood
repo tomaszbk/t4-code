@@ -1,0 +1,321 @@
+/// Mudar un hilo a otra computadora, y preguntar aparte.
+namespace t4
+
+priv const VENTANA: str = "mudanza/centro/panel/cuerpo"
+
+priv const DESTINOS: str = r#"{"options":[{"environmentId":"s2","label":"asus","projectId":null,"reason":"Pick a project","projectSelectionRequired":true,"projectChoices":[{"id":"p2","title":"t4","workspaceRoot":"/y"}]},{"environmentId":"s3","label":"vps","projectId":null,"reason":"Offline"}]}"#
+
+priv fn banco_que_enlaza() -> Banco needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } fails { std.json.Bad } {
+    let b = banco_con_hilo()?
+    let .Some(suya) = b.mesa.app.equipos[0].config.clone() else { assert false; return b }
+    suya.enlaza = true
+    suya.laterales = true
+    b.avisar(.Configurado { config: suya })
+    b.mesa.app.ordenes.clear()
+    b
+}
+
+test "si un servidor deja mudar hilos lo dicen él y quien lo administra" {
+    let casos = [
+        (r#"{"environment":{"capabilities":{"peerLinks":true,"sideChats":true}}}"#, true)
+        (r#"{"environment":{"capabilities":{"peerLinks":true}},"managedPolicy":{"limits":{"linkedEnvironments":false}}}"#, false), (r#"{"environment":{"capabilities":{}}}"#, false)
+    ]
+    for c in casos { assert leer_config(std.json.Cursor.new(c.0))?.enlaza == c.1 }
+    let h = leer_hilo(std.json.Cursor.new(r#"{"id":"a","handoff":{"state":"failed","environmentId":"s2","label":"asus","lastError":"no space"}}"#))?
+    assert h.fallo_mudanza == "Could not move the thread to asus: no space" && h.mudando == ""
+    assert leer_hilo(std.json.Cursor.new(r#"{"id":"a","handoff":{"state":"departing","environmentId":"s2","label":"asus"}}"#))?.mudando == "asus"
+}
+
+test "de un hilo que sigue en otra computadora solo vale la última generación, y acá no se escribe" {
+    provide { std.sys.Host } {
+        let b = banco_que_enlaza()?
+        b.vincular("s2", "asus")
+        b.mesa.app.continuidades = [
+            Continuidad { logico_id: "s1:h", servidor: "s1", hilo: "h", proyecto: "p", estado: VIEJA }
+            Continuidad { logico_id: "s1:h", generacion: 2, servidor: "s2", hilo: "i", proyecto: "p", estado: VIEJA }
+            Continuidad { logico_id: "s1:h", generacion: 3, servidor: "s1", hilo: "j", proyecto: "p" }
+        ]
+        assert b.mesa.app.sucesor("s1", "h") == "s2:i" && b.mesa.app.sucesor("s2", "i") == "s1:j" && b.mesa.app.sucesor("s1", "j").is_empty()
+        // Lo que cuenta el servidor no lo sabe y no lo deshace.
+        b.avisar(.HiloPuesto { hilo: Hilo { id: "h", proyecto: "p", titulo: "Uno" } })
+        let h = b.mesa.app.hilo_de("s1", "h") ?? { assert false; return }
+        assert h.sigue_en == "s2:i" && !b.mesa.app.puede_mudarse(h)
+        // Quien la estaba mirando pasa a la que sigue. Si vuelve a entrar, es para leer.
+        assert b.mesa.app.mirando("s2", "i")
+        b.mesa.app.elegir_hilo("s1", "h", "Uno")
+        b.mesa.app.ordenes.clear()
+        b.mesa.app.borrador.texto = "hola"
+        b.mesa.app.mandar_con(.Normal)
+        assert b.mandado().is_empty() && b.mesa.app.borrador.texto == "hola" && b.mesa.app.aviso == "This thread continues on asus"
+    }
+}
+
+test "mudar un hilo: se elige la computadora, y el proyecto si hace falta" {
+    provide { std.sys.Host } {
+        let b = banco_que_enlaza()?
+        let pedir = mud(.Preguntar)
+        b.mesa.app.menu = "s1:h"
+        actualizar(mut b.mesa.app, pedir.clone())
+        b.dibujar()
+        let p = b.preguntado()
+        assert p.len() == 1 && p[0].0 == "threadHandoff.options" && p[0].1 == r#"{"threadId":"h"}"# && b.se_ve("$VENTANA/esperando")
+        b.avisar(.Dato { de: .Destinos { hilo: "h" }, valor: DESTINOS, error: "" })
+        // La única que sirve ya está elegida; le falta el proyecto.
+        assert b.se_ve("$VENTANA/d-s2") && b.se_ve("$VENTANA/d-s3/motivo") && b.se_ve("$VENTANA/proyectos/p-p2")
+        b.mesa.app.ordenes.clear()
+        b.tocar("$VENTANA/acciones/mudar")
+        assert b.preguntado().is_empty() && b.mesa.app.modal is .Mudanza
+        b.tocar("$VENTANA/proyectos/p-p2")
+        b.tocar("$VENTANA/acciones/mudar")
+        p = b.preguntado()
+        assert p.len() == 1 && p[0].0 == "threadHandoff.start" && p[0].1 == r#"{"threadId":"h","environmentId":"s2","projectId":"p2"}"# && b.mesa.app.modal is .Ninguno
+        b.avisar(.Dato { de: .Mudado { nombre: "asus" }, valor: "", error: "Not enough space" })
+        assert b.mesa.app.aviso == "Could not move the thread to asus: Not enough space"
+        // Yéndose se dice a dónde y no se ofrece de nuevo; cuando llegó, se lo sigue.
+        b.vincular("s2", "asus")
+        b.avisar(.HiloPuesto { hilo: Hilo { mudando: "asus", ..hilo_con(b, "") } })
+        assert b.se_ve("$CHAT/pie/mudando") && !b.mesa.app.puede_mudarse(b.mesa.app.hilos[0])
+        b.avisar(.HiloPuesto { hilo: Hilo { mudando: "", sigue_en: "s2:nuevo", ..hilo_con(b, "") } })
+        assert b.mesa.app.servidor == "s2" && b.mesa.app.hilo == "nuevo"
+    }
+}
+
+test "preguntar aparte abre un hilo escondido con la respuesta citada, y queda a mano" {
+    provide { std.sys.Host } {
+        let b = banco_que_enlaza()?
+        b.estirar(1440.0, 900.0)
+        b.avisar(.Foto { hilo: "h", subagentes: [], items: [Item { id: "a1", tipo: .Asistente, texto: "La respuesta", mensaje: "m1", corrida: "r1" }] })
+        b.mesa.app.ordenes.clear()
+        actualizar(mut b.mesa.app, .Aparte { item: "a1" })
+        b.dibujar()
+        let clave = b.clave_de_la_orden()
+        let m = b.mandado()
+        let c = std.json.Cursor.new(m[0]["s1 mandar ".len()..m[0].len()])
+        assert c.field("type")?.as_str()? == "thread.fork" && c.field("sideChat")?.as_bool()? && c.field("sourcePoint")?.field("type")?.as_str()? == "latest_stable" && c.field("sourceThreadId")?.as_str()? == "h"
+        let nuevo = c.field("targetThreadId")?.as_str()?
+        b.avisar(.Contestado { clave, error: "" })
+        assert b.mesa.app.hilo == nuevo && b.mesa.app.borrador.cita is .Some(x) && x.muestra == "La respuesta"
+        let suyo = Hilo { id: nuevo.clone(), titulo: "Side chat", lateral: true, oculto: true, padre: "h", ..hilo_con(b, "") }
+        b.avisar(.HiloPuesto { hilo: suyo })
+        // Desde adentro no sale otro, y al volver sigue en la tarjeta del hilo.
+        assert !b.mesa.app.aparta
+        actualizar(mut b.mesa.app, .VolverAlPadre)
+        b.dibujar()
+        assert b.mesa.app.hilo == "h" && b.mesa.app.laterales().len() == 1 && b.mesa.app.hay_linaje()
+        let hondo = leer_hilo(std.json.Cursor.new(r#"{"id":"x","lineage":{"parentThreadId":"h","relationshipToParent":"fork","sideChat":true}}"#))?
+        let borrado = leer_hilo(std.json.Cursor.new(r#"{"id":"x","archivedAt":"2026-01-01T00:00:00.000Z","lineage":{"parentThreadId":"h","relationshipToParent":"fork","sideChat":true}}"#))?
+        assert hondo.lateral && hondo.oculto && hondo.padre == "h" && !borrado.lateral
+    }
+}
+
+priv const TARJETA_EQUIPO: str = "$CHAT/mensajes-s1:h/item-solicitud"
+priv const TRASLADO: str = r#"{"id":"solicitud","threadId":"h","type":"handoff_request","handoffStatus":"pending","environmentId":"s2","label":"asus","projectId":"original","continuationPrompt":"Check the build"}"#
+priv const VINCULO: str = r#"{"id":"solicitud","threadId":"h","type":"link_request","linkStatus":"pending","reason":"Run the build","hint":"asus","requestedAccess":"full-access"}"#
+priv const ALTERNATIVAS: str = r#"{"options":[{"environmentId":"s2","label":"asus","reason":null},{"environmentId":"s3","label":"vps","reason":"Pick a project","projectSelectionRequired":true,"projectChoices":[{"id":"otro","title":"infra"}]}]}"#
+
+priv fn banco_con_pedido_equipo(json: str) -> Banco needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } fails { std.json.Bad } {
+    let b = banco_que_enlaza()?
+    b.avisar(.AccesoEquipos { acceso: leer_acceso_equipos(r#"{"authenticated":true,"permissions":["orchestration:operate","access:write"]}"#) })
+    b.avisar(.Foto { hilo: "h", items: [leer_item(std.json.Cursor.new(json))?], subagentes: [] })
+    assert b.preguntado().is_empty()
+    b
+}
+
+priv fn Banco.revisar_pedido(mut b: Banco, opciones: str) -> u64 needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } {
+    b.tocar("$TARJETA_EQUIPO/acciones/revisar")
+    let .Some(r) = b.mesa.app.mudanza.revision.clone() else { assert false; return 0 }
+    if r.de.pedido.enlace { assert b.preguntado() == [("peerLinks.list", "{}")] }
+    else { assert b.preguntado() == [("threadHandoff.options", r#"{"threadId":"h"}"#)] }
+    b.avisar(.Dato { de: .OpcionesEquipo { vuelta: r.vuelta }, valor: opciones.clone(), error: "" })
+    assert b.preguntado().is_empty()
+    r.vuelta
+}
+
+test "el pedido de mudanza permite cambiar de destino y no arrastra el proyecto sugerido" {
+    provide { std.sys.Host } {
+        for movil in [false, true] {
+            let b = banco_con_pedido_equipo(TRASLADO)?
+            if movil { b.en_celular(); b.estirar(390.0, 844.0) }
+            let vuelta = b.revisar_pedido(ALTERNATIVAS)
+            assert b.mesa.app.mudanza.a_donde() is .Some(d) && d.id == "s2" && b.dice_en_pantalla("original")
+            b.tocar("$VENTANA/d-s3")
+            b.tocar("$VENTANA/acciones/mudar")
+            assert b.preguntado().is_empty() && b.mesa.app.modal is .Mudanza
+            b.tocar("$VENTANA/proyectos/p-otro")
+            b.tocar("$VENTANA/acciones/mudar")
+            actualizar(mut b.mesa.app, mud(.Confirmar { vuelta }))
+            assert b.preguntado() == [("threadHandoff.start", r#"{"threadId":"h","turnItemId":"solicitud","environmentId":"s3","projectId":"otro"}"#)]
+            let clave = b.mesa.app.decisiones_equipo[0].vuelta
+            b.avisar(.Dato { de: .DecisionEquipo { vuelta: clave }, valor: "{}", error: "" })
+            assert b.se_ve("$TARJETA_EQUIPO/enviando") && !b.se_ve("$TARJETA_EQUIPO/acciones")
+            let resuelto = r#"{"id":"solicitud","type":"handoff_request","handoffStatus":"accepted","acceptedLabel":"vps","failure":"No space"}"#
+            b.avisar(.ItemPuesto { hilo: "h", item: leer_item(std.json.Cursor.new(resuelto))? })
+            assert b.dice_en_pantalla("Move failed") && b.dice_en_pantalla("No space") && b.mesa.app.decisiones_equipo.is_empty()
+        }
+    }
+}
+
+test "mudanza pendiente en el dispositivo o resuelta en otro no se confirma con un toque viejo" {
+    provide { std.sys.Host } {
+        let b = banco_con_pedido_equipo(TRASLADO)?
+        b.en_celular()
+        b.estirar(390.0, 844.0)
+        let vuelta = b.revisar_pedido(ALTERNATIVAS)
+        b.mesa.app.por_enviar.push(SalidaLocal { servidor: "s1", hilo: "h", mensaje: "m", comando: "c", entrega: .Ya, borrador: Borrador { texto: "later" }, pausada: true })
+        b.dibujar()
+        b.tocar("$VENTANA/acciones/mudar")
+        assert b.se_ve("$VENTANA/pendiente") && b.preguntado().is_empty()
+        b.mesa.app.por_enviar.clear()
+        b.avisar(.Foto { hilo: "h", items: [leer_item(std.json.Cursor.new(TRASLADO.replace("pending", "declined")))?], subagentes: [] })
+        actualizar(mut b.mesa.app, mud(.Confirmar { vuelta }))
+        assert b.mesa.app.modal is .Ninguno && b.dice_en_pantalla("Move declined") && b.preguntado().is_empty()
+    }
+}
+
+test "los permisos de sesión y el hilo de origen condicionan también el rechazo" {
+    provide { std.sys.Host } {
+        assert leer_acceso_equipos(r#"{"authenticated":true,"permissions":[],"scopes":["access:write"]}"#) is .Some(a) && !a.vincular
+        assert leer_acceso_equipos(r#"{"authenticated":true,"scopes":["orchestration:operate"]}"#) is .Some(a) && a.mudar && !a.vincular
+        assert leer_acceso_equipos(r#"{"authenticated":false,"permissions":["access:write"]}"#) is .None
+        for json in [TRASLADO, VINCULO] {
+            let b = banco_con_pedido_equipo(json)?
+            let .Some(p) = b.mesa.app.items[0].equipo.clone() else { assert false; return }
+            let de = PedidoEnHilo { servidor: "s1", hilo: "h", item: "solicitud", pedido: p.clone() }
+            b.avisar(.AccesoEquipos { acceso: .Some(AccesoEquipos { mudar: p.enlace, vincular: !p.enlace }) })
+            actualizar(mut b.mesa.app, mud(.Declinar { de: de.clone() }))
+            actualizar(mut b.mesa.app, mud(.Revisar { de: de.clone() }))
+            assert b.se_ve("$TARJETA_EQUIPO/bloqueo") && !b.se_ve("$TARJETA_EQUIPO/acciones") && b.preguntado().is_empty()
+            b.avisar(.AccesoEquipos { acceso: .Some(AccesoEquipos { mudar: !p.enlace, vincular: p.enlace }) })
+            b.tocar("$TARJETA_EQUIPO/acciones/declinar")
+            actualizar(mut b.mesa.app, mud(.Declinar { de }))
+            if p.enlace { assert b.preguntado() == [("peerLinks.answerRequest", r#"{"threadId":"h","turnItemId":"solicitud","answer":{"type":"decline"}}"#)] }
+            else { assert b.preguntado() == [("threadHandoff.cancel", r#"{"threadId":"h","turnItemId":"solicitud"}"#)] }
+            let vuelta = b.mesa.app.decisiones_equipo[0].vuelta
+            b.avisar(.Dato { de: .DecisionEquipo { vuelta }, valor: "", error: "Connection lost" })
+            assert b.se_ve("$TARJETA_EQUIPO/error") && b.se_ve("$TARJETA_EQUIPO/acciones")
+            b.avisar(.ItemPuesto { hilo: "h", item: leer_item(std.json.Cursor.new(json.replace(r#""threadId":"h""#, r#""threadId":"padre""#)))? })
+            assert !b.se_ve("$TARJETA_EQUIPO/acciones") && b.dice_en_pantalla("Waiting in the original thread")
+        }
+    }
+}
+
+test "enlace directo en el celular exige acceso y código propios del destino y los olvida al enviar" {
+    provide { std.sys.Host } {
+        let b = banco_con_pedido_equipo(VINCULO)?
+        b.vincular("s2", "asus")
+        b.vincular("s3", "vps")
+        b.en_celular()
+        b.estirar(390.0, 844.0)
+        let vuelta = b.revisar_pedido(r#"{"links":[{"environmentId":"s3","status":"expired"}]}"#)
+        let .Some(antes) = b.mesa.app.codigo_equipo() else { assert false; return }
+        assert b.campos_que_estan() == [Campo.Secreto { en: antes.clone() }]
+        actualizar(mut b.mesa.app, al_escribir(.Secreto { en: antes.clone() }, "previous-code"))
+        actualizar(mut b.mesa.app, mud(.Confirmar { vuelta }))
+        assert b.preguntado().is_empty()
+        b.tocar("$VENTANA/equipo-1")
+        assert b.mesa.app.secreto_escrito(antes).is_empty()
+        b.tocar("$VENTANA/v-read-only")
+        actualizar(mut b.mesa.app, mud(.Confirmar { vuelta }))
+        assert b.preguntado().is_empty()
+        let .Some(en) = b.mesa.app.codigo_equipo() else { assert false; return }
+        actualizar(mut b.mesa.app, al_escribir(.Secreto { en: en.clone() }, " demo-code "))
+        b.dibujar()
+        assert !b.dice_en_pantalla("demo-code") && b.dice_en_pantalla("http://s3:3773") && b.dice_en_pantalla("Read only")
+        for f in b.mesa.app.borradores_de_ahora() { assert !f.datos.contains("demo-code") }
+        b.tocar("$VENTANA/acciones/aceptar")
+        actualizar(mut b.mesa.app, mud(.Confirmar { vuelta }))
+        assert b.mesa.app.secreto_escrito(en).is_empty()
+        assert b.preguntado() == [("peerLinks.answerRequest", r#"{"threadId":"h","turnItemId":"solicitud","answer":{"type":"link","environmentId":"s3","label":"vps","urls":["http://s3:3773"],"access":"read-only","pairingCode":"demo-code"}}"#)]
+        let clave = b.mesa.app.decisiones_equipo[0].vuelta
+        b.avisar(.Dato { de: .DecisionEquipo { vuelta: clave }, valor: "", error: "Bad payload demo-code" })
+        assert b.se_ve("$TARJETA_EQUIPO/error") && !b.dice_en_pantalla("demo-code")
+    }
+}
+
+test "el enlace existente conserva su acceso y la resolución remota prevalece sobre el acuse" {
+    provide { std.sys.Host } {
+        let b = banco_con_pedido_equipo(VINCULO)?
+        let vuelta = b.revisar_pedido(r#"{"links":[{"environmentId":"s2","label":"asus","access":"approval-required","status":"reachable"}]}"#)
+        assert b.mesa.app.codigo_equipo() is .None && b.dice_en_pantalla("Supervised")
+        b.tocar("$VENTANA/acciones/aceptar")
+        assert b.preguntado() == [("peerLinks.answerRequest", r#"{"threadId":"h","turnItemId":"solicitud","answer":{"type":"use-existing","environmentId":"s2"}}"#)]
+        let clave = b.mesa.app.decisiones_equipo[0].vuelta
+        let listo = r#"{"id":"solicitud","type":"link_request","linkStatus":"linked","linkedLabel":"asus","linkedAccess":"approval-required"}"#
+        b.avisar(.ItemPuesto { hilo: "h", item: leer_item(std.json.Cursor.new(listo))? })
+        b.avisar(.Dato { de: .DecisionEquipo { vuelta: clave }, valor: "", error: "too late" })
+        actualizar(mut b.mesa.app, mud(.Confirmar { vuelta }))
+        assert b.dice_en_pantalla("Linked · asus · Supervised") && !b.se_ve("$TARJETA_EQUIPO/acciones") && b.preguntado().is_empty()
+    }
+}
+
+test "una dirección no acredita el nombre de la máquina ni conserva lo pegado al cerrar" {
+    provide { std.sys.Host } {
+        assert direccion_directa("https://trusted.example@other.example/").is_empty()
+        assert direccion_directa("http://127.0.0.1:3773").is_empty()
+        let json = r#"{"id":"solicitud","type":"link_request","linkStatus":"pending","url":"https://build.example/path?private=1","environmentId":"s2","label":"unverified"}"#
+        let b = banco_con_pedido_equipo(json)?
+        let vuelta = b.revisar_pedido(r#"{"links":[]}"#)
+        assert b.se_ve("$VENTANA/verificar") && !b.dice_en_pantalla("unverified") && !b.dice_en_pantalla("private=1")
+        let .Some(en) = b.mesa.app.codigo_equipo() else { assert false; return }
+        b.golpe(.Focus { id: id_de("$VENTANA/c-${en.campo}/linea/campo") })
+        b.golpe(.Commit { text: "test-pair" })
+        b.golpe(.Key { key: .Enter })
+        assert b.mesa.app.secreto_escrito(en) == "test-pair" && !b.mesa.app.nadie_escribe && !b.dice_en_pantalla("test-pair") && b.preguntado().is_empty()
+        b.tocar("$VENTANA/acciones/cancelar")
+        actualizar(mut b.mesa.app, mud(.Confirmar { vuelta }))
+        assert b.mesa.app.secreto_escrito(en).is_empty() && b.preguntado().is_empty()
+    }
+}
+
+test "el permiso que se pierde durante la revisión y una lista tardía no autorizan un enlace" {
+    provide { std.sys.Host } {
+        let b = banco_con_pedido_equipo(VINCULO)?
+        let primera = b.revisar_pedido(r#"{"links":[]}"#)
+        b.tocar("$VENTANA/equipo-0")
+        actualizar(mut b.mesa.app, al_escribir(.DireccionVinculo { vuelta: primera }, "https://build.example"))
+        let .Some(en) = b.mesa.app.codigo_equipo() else { assert false; return }
+        assert al_confirmar(.Secreto { en: en.clone() }) is .None
+        actualizar(mut b.mesa.app, al_escribir(.Secreto { en: en.clone() }, "only-once"))
+        actualizar(mut b.mesa.app, mud(.Acceso { vuelta: primera, modo: "approval-required" }))
+        b.avisar(.AccesoEquipos { acceso: .Some(AccesoEquipos {}) })
+        actualizar(mut b.mesa.app, mud(.Confirmar { vuelta: primera }))
+        assert b.mesa.app.modal is .Ninguno && b.mesa.app.secreto_escrito(en).is_empty() && b.preguntado().is_empty()
+        b.avisar(.AccesoEquipos { acceso: .Some(AccesoEquipos { vincular: true }) })
+        b.tocar("$TARJETA_EQUIPO/acciones/revisar")
+        assert b.preguntado() == [("peerLinks.list", "{}")]
+        b.avisar(.Dato { de: .OpcionesEquipo { vuelta: primera }, valor: r#"{"links":[]}"#, error: "" })
+        assert b.se_ve("$VENTANA/esperando")
+        let .Some(r) = b.mesa.app.mudanza.revision.clone() else { assert false; return }
+        b.avisar(.Dato { de: .OpcionesEquipo { vuelta: r.vuelta }, valor: "", error: "Permission denied" })
+        assert b.se_ve("$VENTANA/error") && b.preguntado().is_empty()
+        let fin = r#"{"id":"solicitud","type":"link_request","linkStatus":"failed","failure":"Unreachable"}"#
+        b.avisar(.ItemPuesto { hilo: "h", item: leer_item(std.json.Cursor.new(fin))? })
+        assert b.mesa.app.modal is .Ninguno && b.dice_en_pantalla("Could not link") && b.dice_en_pantalla("Unreachable")
+    }
+}
+
+test "Detalles del hilo: el chat lateral se abre sin enviar ni copiar el borrador" {
+    provide { std.sys.Host } {
+        let b = banco_que_enlaza()?
+        b.estirar(1440.0, 900.0)
+        b.escribir("$COMP/campo", "", "Texto solo del padre")
+        if !b.se_ve("flotante/ficha") { b.tocar("$CHAT/cabeza/ficha") }
+        b.mesa.app.ordenes.clear()
+        b.tocar("$CHAT/cabeza/aparte")
+        b.tocar("$CHAT/cabeza/aparte")
+        let clave = b.clave_de_la_orden()
+        let m = b.mandado()
+        assert m.len() == 1 && !m[0].contains("Texto solo del padre")
+        let c = std.json.Cursor.new(m[0]["s1 mandar ".len()..m[0].len()])
+        assert c.field("type")?.as_str()? == "thread.fork" && c.field("sideChat")?.as_bool()?
+        let nuevo = c.field("targetThreadId")?.as_str()?
+        b.avisar(.Contestado { clave, error: "" })
+        assert b.mesa.app.hilo == nuevo && b.mesa.app.borrador.vacio()
+        b.avisar(.HiloPuesto { hilo: Hilo { id: nuevo.clone(), titulo: "Side chat", lateral: true, oculto: true, padre: "h", ..hilo_con(b, "") } })
+        assert !b.se_ve("$CHAT/cabeza/aparte")
+        b.tocar("$CHAT/cabeza/volver")
+        assert b.mesa.app.hilo == "h" && b.mesa.app.borrador.texto == "Texto solo del padre"
+        assert b.se_ve("flotante/ficha/lateral-$nuevo")
+    }
+}
+

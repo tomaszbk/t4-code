@@ -1,0 +1,518 @@
+/// El texto elegido se marca sobre la respuesta.
+namespace t4
+
+/// Las mismas medidas que la prosa del chat. No se arman para las demás respuestas.
+priv struct SuperficiePasaje {
+    f: Forma, x: f32, y: f32, alto: f32, texto: str
+    sangrias: Vec<f32> = []
+    // En tablas varios renglones comparten altura y cada celda puede partirse distinto.
+    celdas: Vec<ui.Rect> = []
+    alturas: Vec<f32> = []
+}
+
+/// El código conserva su letra, su sangría y el desplazamiento que ya tenía.
+priv fn superficie_de_codigo(texto: str, e: Estilos, ancho: f32, mut v: ui.View<Msg>) -> SuperficiePasaje {
+    let letra = v.lookup_style(e.codigo).font
+    let letras = letras_fijas(e, mut v)
+    let entra = ancho - 30.0
+    let entero: Option<f32> = .None
+    for x in e.sin_ajuste { if x.texto == texto { entero = .Some(x.corrido) } }
+    let filas = partir_codigo(texto, if entero is .Some(_) { 1_000_000.0 } else { entra }, letra, letras, mut v)
+    let f = partir(texto, 1_000_000.0, letra, letras, mut v)
+    f.renglones = []
+    f.renglon = letra.effective_pt() * RENGLON / LETRA_MENSAJE
+    let mayor: f32 = 0.0
+    for r in filas {
+        mayor = std.num.max(mayor, r.ancho)
+        let inicio = f.x[r.desde]
+        for i in r.desde..r.hasta { f.x[i] -= inicio }
+        f.renglones.push(RenglonEscrito { desde: r.desde, hasta: r.hasta, ancho: r.ancho })
+    }
+    let tope = std.num.max(mayor - entra, 0.0)
+    let corrido = std.num.min(entero ?? 0.0, tope)
+    let y: f32 = if e.movil { 45.0 } else { 33.0 }
+    let alto = y + f.entero() + 14.0 + if entero is .Some(_) && tope > 0.5 { 8.0 } else { 0.0 }
+    SuperficiePasaje { f, x: 15.0 - corrido, y, alto, texto: texto.clone(), sangrias: [r.x for r in filas] }
+}
+
+priv fn superficie_pasaje(b: Bloque, k: u64, e: Estilos, ancho: f32, item: str, estado: Tablas, mut v: ui.View<Msg>) -> SuperficiePasaje {
+    if b.tabla is .Some(t) {
+        let m = medir_tabla(t, b.destinos, ui.key(item).child("b-$k"), estado, e, ancho, mut v)
+        return superficie_tabla(t, m)
+    }
+    if b.clase is .Codigo && b.texto.len() <= CODIGO_LARGO { return superficie_de_codigo(b.texto, e, ancho, mut v) }
+    let x: f32 = if b.clase is .Cita { 14.0 } else if b.de_lista() {
+        margen_de_lista(b, e, mut v)
+    } else { 0.0 }
+    let y: f32 = if b.clase is .Titulo && !e.movil && k > 0 { 9.0 } else { 0.0 }
+    let estilo = if b.clase is .Titulo {
+        if b.nivel <= 1 { e.h1 } else if b.nivel == 2 { e.h2 } else if b.nivel == 3 { e.h3 } else { e.subtitulo }
+    } else if b.clase is .Cita { e.texto_apagado } else { e.texto }
+    let con = pluma(e, estilo, mut v)
+    let texto = b.texto.clone()
+    if b.clase is .Titulo { con.alto = con.medidas[0].letra.effective_pt() * RENGLON_DE_TITULO }
+    let p = Prosa { texto: texto.clone(), tramos: b.tramos.clone() }
+    let medida = medir_prosa(e, p, b.destinos, ancho - x, (false, 0.0), con, mut v)
+    let f = medida.f
+    if !b.tramos.is_empty() { ajustar_tramos(mut f, medida.ps) }
+    let alto = if b.clase is .Raya { 1.0f32 } else { y + std.f32.round(f.entero()) }
+    SuperficiePasaje { f, x, y, alto, texto }
+}
+
+priv fn ajustar_tramos(mut f: Forma, partes: [Pedazo]) {
+    for t in partes {
+        let r = f.renglones[t.renglon]
+        let a = f.x[t.desde]
+        let z = if t.hasta == r.hasta { r.ancho } else { f.x[t.hasta] }
+        if z > a { for i in t.desde..t.hasta { f.x[i] = t.x0 + (f.x[i] - a) * (t.x1 - t.x0) / (z - a) } }
+        if t.hasta == r.hasta { f.renglones[t.renglon].ancho = t.x1 }
+    }
+}
+
+/// Al pulsar en la segunda mitad de una letra, el cursor va después de ella pero
+/// la palabra elegida sigue siendo la que tiene esa letra.
+priv fn bajo_pasaje(m: SuperficiePasaje, x: f32, y: f32, palabra: bool) -> u64 {
+    let f = m.f
+    if f.renglones.is_empty() { return 0 }
+    let i = if y <= m.y { 0u64 } else { std.num.min(((y - m.y) / f.renglon).to_u64(), f.renglones.len() - 1) }
+    for j in 0..m.celdas.len() {
+        let r = m.celdas[j]
+        if r.contains(x, y) { i = j; break }
+    }
+    let r = f.renglones[i]
+    let sangria: f32 = if m.sangrias.is_empty() { 0.0 } else { m.sangrias[i] }
+    let bytes = std.bytes.of_str(m.texto)
+    let p = r.desde
+    while p < r.hasta {
+        let q = ui.next_utf8_cluster(bytes, p, r.hasta)
+        let borde = if palabra { f.x_en(i, q) } else { (f.x_en(i, p) + f.x_en(i, q)) / 2.0 }
+        if x - m.x - sangria < borde { return p }
+        p = q
+    }
+    if palabra && p > r.desde { ui.prev_utf8_cluster(bytes, r.desde, p) } else { p }
+}
+
+/// Distancia entre dos textos de una burbuja, incluida la cita y su comentario.
+priv fn alto_entre_citas(c: CitaPasaje, e: Estilos, ancho: f32, mut v: ui.View<Msg>) -> f32 {
+    let muestra = muestra_de_cita(e, c, ancho, mut v)
+    let m = medir_prosa(e, muestra, [], ancho - 20.0, (true, 0.0), pluma(e, e.apagado, mut v), mut v)
+    let alto = 12.0 + std.f32.round(m.f.entero())
+    if !c.comentario.is_empty() {
+        let con = pluma(e, e.texto, mut v)
+        let f = partir_con(c.comentario, [], ancho, con.medidas, mut v)
+        alto += 5.0 + std.f32.round(f.renglones.len().to_f32() * con.alto)
+    }
+    alto
+}
+
+/// Traduce un punto `(x, y)` relativo al bloque `k` en un byte del texto de la respuesta, cruzando bloques si corresponde.
+priv fn byte_en_punto(p: Pasaje, estado: Tablas, item: str, bloques: [Bloque], k: u64, e: Estilos, ancho: f32, x: f32, y_inicial: f32, palabra: bool, cruzar: bool, mut v: ui.View<Msg>) -> u64 {
+    let i = k
+    let y = y_inicial
+    let m = superficie_pasaje(bloques[i], i, e, ancho, item, estado, mut v)
+    if !cruzar { return bajo_pasaje(m, x, y, palabra) }
+    if i >= p.fuente.inicios.len() { return 0 }
+    while y < 0.0 || y > m.alto {
+        let sube = y < 0.0
+        if sube && i == 0 { return 0 }
+        if !sube && i + 1 == bloques.len() { return p.fuente.texto.len() }
+        let otro = if sube { i - 1 } else { i + 1 }
+        let gap = separacion_marcado(e, bloques[i].de_lista() && bloques[otro].de_lista())
+        if p.propio && bloques[i].segmento != bloques[otro].segmento {
+            gap = 8.0
+            while parrafo_solo(bloques, otro) && bloques[otro].texto.is_empty() {
+                if sube && otro == 0 { return 0 }
+                if !sube && otro + 1 == bloques.len() { return p.fuente.texto.len() }
+                otro = if sube { otro - 1 } else { otro + 1 }
+            }
+            for j in bloques[std.num.min(i, otro)].segmento..bloques[std.num.max(i, otro)].segmento {
+                if j < p.citas.len() { gap += 8.0 + alto_entre_citas(p.citas[j], e, ancho, mut v) }
+            }
+        }
+        if !sube { y -= m.alto + gap }
+        i = otro
+        m = superficie_pasaje(bloques[i], i, e, ancho, item, estado, mut v)
+        if sube { y += m.alto + gap }
+        if sube && y > m.alto { return p.fuente.inicios[i] + m.texto.len() }
+        if !sube && y < 0.0 { return p.fuente.inicios[i] }
+    }
+    p.fuente.inicios[i] + bajo_pasaje(m, x, y, palabra)
+}
+
+/// Durante un arrastre Blood sigue mandando los puntos al bloque donde empezó.
+priv fn byte_del_pasaje(p: Pasaje, estado: Tablas, item: str, bloques: [Bloque], k: u64, e: Estilos, ancho: f32, ev: ui.InputEvent, mut v: ui.View<Msg>) -> u64 {
+    let palabra = (e.movil && (!p.arrastra || p.primera is .Some(_))) || ev.kind is .Down { clicks: 2, .. }
+    // Al apretar todavía no hace falta reconstruir la respuesta para conocer este byte.
+    let cruzar = p.arrastra && !(ev.kind is .Down { .. })
+    byte_en_punto(p, estado, item, bloques, k, e, ancho, ev.x, ev.y, palabra, cruzar, mut v)
+}
+
+priv fn SuperficiePasaje.altura(m: SuperficiePasaje, i: u64) -> f32 {
+    if m.alturas.is_empty() { m.y + i.to_f32() * m.f.renglon } else { m.alturas[i] }
+}
+
+priv fn punto_en_superficie(m: SuperficiePasaje, local: u64) -> (f32, f32) {
+    let f = m.f
+    if f.renglones.is_empty() { return (m.x, m.y) }
+    let pos = std.num.min(local, m.texto.len())
+    for i in 0..f.renglones.len() {
+        let r = f.renglones[i]
+        if pos <= r.hasta || i + 1 == f.renglones.len() {
+            let x = m.x + if m.sangrias.is_empty() { 0.0 } else { m.sangrias[i] }
+            return (x + f.x_en(i, pos), m.altura(i))
+        }
+    }
+    (m.x, m.y)
+}
+
+priv fn resaltar_pasaje(m: SuperficiePasaje, k: u64, base: u64, p: Pasaje, e: Estilos, comentando: bool, mut v: ui.View<Msg>) {
+    let (a, b) = p.puntas()
+    if a == b { return }
+    let tinta = e.tinta_de_enlace
+    let fondo = if comentando { (v.lookup_style(e.principal).bg ?? tinta).with_alpha(0.45) } else { tinta.with_alpha(0.26) }
+    let f = m.f
+    if b > base && a <= base + m.texto.len() {
+        for i in 0..f.renglones.len() {
+            let r = f.renglones[i]
+            if a > base + r.hasta || b <= base + r.desde { continue }
+            let x = m.x + if m.sangrias.is_empty() { 0.0 } else { m.sangrias[i] }
+            let x0 = x + f.x_en(i, std.num.max(a, base) - base)
+            let x1 = x + f.x_en(i, b - base)
+            let y = m.altura(i)
+            let cola: f32 = if b > base + r.hasta { 4.0 } else { 0.0 }
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x0, y, x1 - x0 + cola, f.renglon), fill: fondo, radius: 2.0 })
+        }
+    }
+    if !e.movil { return }
+    let es_inicio = k == p.bloque_de(a, false)
+    let es_fin = k == p.bloque_de(b, true)
+    if es_inicio {
+        let local = if a > base { a - base } else { 0u64 }
+        let (x0, y0) = punto_en_superficie(m, local)
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x0, y0, 2.0, f.renglon), fill: tinta })
+        v.row("punta-inicio", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: std.num.max(x0, 0.0), top: std.num.max(y0, 0.0) } }) { mut v =>
+            v.spacer("p", .Fixed { pt: 2.0 }, .Fixed { pt: f.renglon })
+        }
+    }
+    if es_fin {
+        let local = if b > base { b - base } else { 0u64 }
+        let (x1, y1) = punto_en_superficie(m, local)
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x1, y1, 2.0, f.renglon), fill: tinta })
+        v.row("punta-fin", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: std.num.max(x1, 0.0), top: std.num.max(y1, 0.0) } }) { mut v =>
+            v.spacer("p", .Fixed { pt: 2.0 }, .Fixed { pt: f.renglon })
+        }
+    }
+}
+
+/// Un párrafo suelto se ajusta a su contenido y no necesita un contenedor de bloques.
+priv fn parrafo_solo(bs: [Bloque], k: u64) -> bool {
+    bs[k].clase is .Parrafo && !bs[k].de_lista()
+        && (k == 0 || bs[k - 1].segmento != bs[k].segmento)
+        && (k + 1 == bs.len() || bs[k + 1].segmento != bs[k].segmento)
+}
+
+priv fn clave_texto_propio(n: u64, k: u64) -> str { if k + 1 >= n { "texto" } else { "antes-$k" } }
+
+priv fn bloque_elegible(s: App, item: str, bloques: [Bloque], k: u64, e: Estilos, ancho: f32, mut v: ui.View<Msg>) {
+    let b = bloques[k]
+    let clave = "b-$k"
+    if b.tabla is .Some(t) {
+        tabla_elegible(s, item, bloques, k, t, clave, e, ancho, mut v)
+        if !item.is_empty() && !t.lados.is_empty() && !t.filas.is_empty() { v.describe(ui.SELECTABLE | ui.READ_ONLY, b.texto) }
+        return
+    }
+    if item.len() == 0 || b.clase is .Raya { bloque(b, clave, e, ancho, mut v); return }
+    let elegido = s.pasaje.item == item
+    let activo = elegido && (s.pasaje.abierto || (s.pasaje.arrastra && s.pasaje.cursor != s.pasaje.ancla))
+    if activo {
+        let m = superficie_pasaje(b, k, e, ancho, item, s.tablas, mut v)
+        v.stack(clave, ui.Box { w: .Fill, h: .Fixed { pt: m.alto } }) { mut v =>
+            if b.clase is .Codigo && b.texto.len() > CODIGO_LARGO { prosa(e, "lectura", m.texto, ancho, false, e.texto, mut v) } else {
+                bloque(b, if k == 0 { "b-0" } else { "lectura" }, Estilos { seleccionando: true, ..e.clone() }, ancho, mut v)
+            }
+            v.stack("tinta", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+                resaltar_pasaje(m, k, s.pasaje.fuente.inicios[k], s.pasaje, e, s.desplegado is .Comentario { .. }, mut v)
+            }
+        }
+    } else {
+        bloque(b, clave, e, ancho, mut v)
+        if b.clase is .Codigo && b.texto.len() > CODIGO_LARGO { return }
+    }
+    escuchar_pasaje(s, item, bloques, k, clave, e, ancho, mut v)
+}
+
+/// Cada tramo conserva el ancho natural de la burbuja incluso al seleccionar.
+priv fn texto_propio_elegible(s: App, it: Item, bloques: [Bloque], k: u64, e: Estilos, ancho: f32, mut v: ui.View<Msg>) {
+    let b = bloques[k]
+    let clave = clave_texto_propio(it.citas.len() + 1, b.segmento)
+    let p = s.pasaje
+    let activo = p.item == it.id && (p.abierto || (p.arrastra && p.cursor != p.ancla))
+    if !activo && b.tramos.is_empty() {
+        prosa(e, clave, b.texto, ancho, true, e.texto, mut v)
+        escuchar_pasaje(s, it.id, bloques, k, clave, e, ancho, mut v)
+        return
+    }
+    let texto = Prosa { texto: b.texto.clone(), tramos: b.tramos.clone() }
+    let con = pluma(e, e.texto, mut v)
+    if activo && k < p.fuente.inicios.len() {
+        let medida = medir_prosa(e, texto, b.destinos, ancho, (true, 0.0), con, mut v)
+        let alto = std.f32.round(medida.f.entero())
+        v.stack(clave, ui.Box { w: .Fixed { pt: medida.caja }, h: .Fixed { pt: alto } }) { mut v =>
+            pintar_prosa(e, "lectura", texto, b.destinos, con, medida, 0.0, false, mut v)
+            let f = medida.f.clone()
+            if !b.tramos.is_empty() { ajustar_tramos(mut f, medida.ps) }
+            let m = SuperficiePasaje { f, x: 0.0, y: 0.0, alto, texto: b.texto.clone() }
+            v.stack("tinta", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+                resaltar_pasaje(m, k, p.fuente.inicios[k], p, e, false, mut v)
+            }
+        }
+    } else { prosa_con(e, clave, texto, b.destinos, ancho, (true, 0.0), con, mut v) }
+    escuchar_pasaje(s, it.id, bloques, k, clave, e, ancho, mut v)
+}
+
+priv fn escuchar_pasaje(s: App, item: str, bloques: [Bloque], k: u64, clave: str, e: Estilos, ancho: f32, mut v: ui.View<Msg>) {
+    let elegido = s.pasaje.item == item
+    v.describe(ui.SELECTABLE | ui.READ_ONLY, bloques[k].texto)
+    let byte: u64 = 0
+    if v.input_request is .Some(q) && q.key == v.scope_id().child(clave).bits {
+        let ev = q.event.clone()
+        let mide = if e.movil {
+            ev.kind is .Down { .. } || (ev.kind is .Move && elegido && s.pasaje.arrastra)
+                || (ev.kind is .Up { .. } && ((elegido && s.pasaje.arrastra) || s.pasaje.largo(ev.time_ns)))
+        } else { ev.kind is .Down { .. } | .Up { .. } || (ev.kind is .Move && elegido && s.pasaje.arrastra) }
+        if mide { byte = byte_del_pasaje(s.pasaje, s.tablas, item, bloques, k, e, ancho, ev, mut v) }
+    }
+    v.on_input { move ev => entrada_pasaje(s.pasaje, item, k, byte, e.movil, move ev) }
+}
+
+priv fn entrada_pasaje(p: Pasaje, item: str, k: u64, byte: u64, movil: bool, move ev: ui.InputEvent) -> ui.Reply<Msg> {
+    let elegido = p.item == item
+    match ev.kind {
+        .Down { button: .Left, clicks } => if movil {
+            .Send(pas(.Pulsar { item: item.clone(), bloque: k, local: byte, x: ev.x, y: ev.y, cuando: ev.time_ns }))
+        } else {
+            .Send(pas(.Apretar { item: item.clone(), bloque: k, local: byte, veces: clicks, extender: ev.mods.shift }))
+        },
+        .Move => if elegido && p.arrastra { .Send(pas(.Mover { byte })) } else { .Pass },
+        .Up { button: .Left } => if movil {
+            if elegido && p.arrastra { .Send(pas(.Soltar { bloque: k, byte, x: ev.x, y: ev.y })) }
+            else { .Send(pas(.Palabra { item: item.clone(), bloque: k, local: byte, x: ev.x, y: ev.y, cuando: ev.time_ns })) }
+        } else { .Send(pas(.Soltar { bloque: k, byte, x: ev.x, y: ev.y })) },
+        .Cancel => .Send(pas(.Cancelar)),
+        _ => .Pass,
+    }
+}
+
+/// Un tirador táctil tipo gota en Android: área generosa de 44×44 dp y arrastre libre sin scrollear.
+priv fn tirador_pasaje(s: App, e: Estilos, inicio: bool, punta: ui.Rect, mut v: ui.View<Msg>) {
+    let p = s.pasaje
+    let .Some(marco) = p.vista.marco else { return }
+    if !p.arrastra && (punta.y + punta.h < marco.y || punta.y > marco.y + marco.h) { return }
+    let lado = 44.0f32
+    let hx = std.num.max(0.0, std.num.min(if inicio { punta.x - 30.0 } else { punta.x - 12.0 }, v.vp().w - lado))
+    let hy = std.num.max(0.0, std.num.min(punta.y + punta.h - 8.0, v.vp().h - lado))
+    let clave = if inicio { "tirador-inicio" } else { "tirador-fin" }
+    let byte: u64 = p.cursor
+    if v.input_request is .Some(q) && q.key == v.scope_id().child("caja-$clave").child(clave).bits {
+        let ev = q.event.clone()
+        if (ev.kind is .Move | .Up { .. }) && p.arrastra {
+            if p.vista.rect_ref is .Some(ref_r) && s.respuesta(p.item) is .Some(idx) {
+                // Compensar el centro de la gota respecto al renglón sobre la yema del pulgar.
+                let dx_punta = if inicio { 7.0f32 } else { -7.0f32 }
+                let dy_punta = 9.0 + punta.h * 0.5
+                let px = hx + ev.x + dx_punta - ref_r.x
+                let py = hy + ev.y - dy_punta - ref_r.y
+                let agente = s.items[idx].mensaje_de_agente()
+                let ancho = if !p.propio { e.columna } else if agente { e.columna * 0.8 - 24.0 } else { e.columna * 0.84 - 24.0 }
+                let insignias: Vec<InsigniaEnlace> = []
+                let bloques = s.bloques_del_mensaje(idx, mut insignias) ?? s.bloques[idx].clone()
+                byte = byte_en_punto(p, s.tablas, p.item, bloques, p.vista.bloque_ref, e, ancho, px, py, false, true, mut v)
+            }
+        }
+    }
+    let dx = punta.x - hx
+    let dy = punta.y + punta.h - hy
+    let tinta = e.tinta_de_enlace
+    let caja = v.style(ui.Style { overlay: true, blocks_input: true })
+    v.stack("caja-$clave", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: hx, top: hy } }) { mut v =>
+        v.stack(clave, ui.Box { w: .Fixed { pt: lado }, h: .Fixed { pt: lado }, style: caja }) { mut v =>
+            // Gota de 16×16 dp: círculo + esquina superior hacia la barra vertical del extremo.
+            let gx = if inicio { dx - 15.0 } else { dx - 1.0 }
+            let gy = dy + 1.0
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(gx, gy, 16.0, 16.0), fill: tinta, radius: 8.0 })
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(if inicio { gx + 8.0 } else { gx }, gy, 8.0, 8.0), fill: tinta, radius: 1.0 })
+        }
+        v.on_input { move ev =>
+            match ev.kind {
+                .Down { button: .Left, .. } => .Send(pas(.Agarrar { inicio })),
+                .Move => if p.arrastra { .Send(pas(.Mover { byte })) } else { .Pass },
+                .Up { button: .Left } => if p.arrastra { .Send(pas(.Soltar { bloque: p.vista.bloque_ref, byte, x: 0.0, y: 0.0 })) } else { .Pass },
+                .Cancel => .Send(pas(.Cancelar)),
+                _ => .Pass,
+            }
+        }
+    }
+}
+
+/// Como en T3, junto al texto elegido y sin tapar lo demás. En el celular suma lo que ahí pone el sistema.
+priv fn barra_del_pasaje(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    let p = s.pasaje
+    let texto = p.elegido()
+    let largo = largo_utf16(texto)
+    v.key(.Escape, ui.Mods {}, pas(.Cerrar))
+    if s.nadie_escribe {
+        for mods in [ui.Mods { cmd: true }, ui.Mods { ctrl: true }] {
+            v.key(.Char { ch: 'a' }, mods, pas(.Todo))
+            if largo > 0 { v.key(.Char { ch: 'c' }, mods, .Copiar { texto: texto.clone() }) }
+        }
+        v.key(.Left, ui.Mods { shift: true }, pas(.Extender { derecha: false }))
+        v.key(.Right, ui.Mods { shift: true }, pas(.Extender { derecha: true }))
+    }
+    if p.propio && !e.movil { return }
+    let .Some((_, r_ancla)) = s.anclado else { return }
+    if largo == 0 || plegar(texto) == " " { return }
+    let r = if e.movil {
+        match (p.vista.inicio, p.vista.fin) {
+            (.Some(a), .Some(b)) => {
+                let cx = if std.f32.abs(a.y - b.y) < 4.0 { (a.x + b.x) / 2.0 } else { a.x + 40.0 }
+                ui.Rect.new(cx, a.y, 0.0, a.h)
+            },
+            (.Some(a), .None) => a,
+            (.None, .Some(b)) => b,
+            (.None, .None) => r_ancla,
+        }
+    } else { r_ancla }
+    if e.movil {
+        v.stack("tiradores", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            if p.vista.inicio is .Some(a) { tirador_pasaje(s, e, true, a, mut v) }
+            if p.vista.fin is .Some(b) { tirador_pasaje(s, e, false, b, mut v) }
+        }
+        if p.arrastra { return }
+    }
+    let botones: Vec<(str, Icono, str, Option<Msg>)> = []
+    if e.movil {
+        let copiado = e.copiado == texto
+        botones.push(("copiar", if copiado { .Tilde } else { .Copiar }, if copiado { "Copied" } else { "Copy" }, .Some(.Copiar { texto: texto.clone() })))
+        botones.push(("todo", .Archivo, "Select all", .Some(pas(.Todo))))
+    }
+    if !p.propio && origen_de_cita(s.servidor, s.hilo, p.mensaje) {
+        if largo > TOPE_CITA { botones.push(("citar", .Citar, "Shorten selection", .None)) } else {
+            botones.push(("citar", .Citar, "Cite", .Some(comp(.Citar { item: p.item.clone() }))))
+            if !e.movil && s.aparta && s.enlace() is .EnLinea { botones.push(("aparte", .Hilos, "Ask in side chat", .Some(.Aparte { item: p.item.clone() }))) }
+        }
+    }
+    if botones.is_empty() { return }
+    let letra = v.lookup_style(e.chico).font
+    // En una pantalla angosta los botones van sin ícono.
+    let ancho = 10.0f32
+    let (alto, aire): (f32, f32) = if e.movil { (40.0, 8.0) } else { (28.0, 8.0) }
+    for b in botones { ancho += v.measure_text(b.2, letra) + 2.0 * aire + if e.movil { 0.0 } else { 20.0 } }
+    let m = s.movil.margen
+    let (menor, mayor) = (m.left + 8.0, std.num.max(m.left + 8.0, v.vp().w - m.right - 8.0 - ancho))
+    let suelto = p.punta.suelta
+    let x = std.num.max(menor, std.num.min(if suelto { r.x - 16.0 } else if e.movil { r.x - ancho / 2.0 } else { r.x }, mayor))
+    // En el celular puede ir sobre el encabezado: abajo taparía el renglón que falta tocar.
+    let arriba = m.top + if e.movil { 4.0 } else { ALTO_ENCABEZADO }
+    // Soltada con el mouse, la primera acción queda bajo el puntero. Si no, encima del renglón.
+    let y = if suelto && r.x - 16.0 <= mayor { r.y - 14.0 } else if suelto { r.y + 6.0 } else if e.movil || r.y - alto - 30.0 >= arriba { r.y - alto - 30.0 } else { r.y + 18.0 }
+    let boton = v.style(ui.Style { pad: ui.Insets.xy(aire, 0.0), ..v.lookup_style(e.fila) })
+    let caja = v.style(ui.Style { radius: 9.0, pad: ui.Insets.all(4.0), overlay: true, blocks_input: true, ..v.lookup_style(e.menu) })
+    v.stack("seleccion", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x, top: std.num.max(arriba, y) } }) { mut v =>
+        v.row("barra", ui.Box { w: .Hug, h: .Fixed { pt: alto + 8.0 }, align: .Center, style: caja }) { mut v =>
+            for (clave, cual, dice, msg) in move botones {
+                v.row(clave, ui.Box { w: .Hug, h: .Fixed { pt: alto }, gap: 6.0, align: .Center, style: boton }) { mut v =>
+                    let puede = msg is .Some(_)
+                    if msg is .Some(m) { v.on_click(m) }
+                    if !e.movil { icono(e, "icono", cual, .Apagado, 14.0, mut v) }
+                    v.text("texto", dice, if puede { e.chico } else { e.tenue })
+                }
+            }
+        }
+    }
+}
+
+/// El pasaje siempre es de solo lectura. El campo se monta solo mientras se comenta.
+priv fn editor_de_cita(s: App, e: Estilos, indice: u64, cita: CitaPasaje, ancho: f32, entra: f32, mut v: ui.View<Msg>) {
+    let ayuda = "Add an optional comment..."
+    let texto = cita.comentario
+    let largo = largo_utf16(texto) > TOPE_COMENTARIO_CITA
+    let estilo = if texto.is_empty() { e.limpio_vacio } else { e.limpio }
+    v.col("cita-$indice", ui.Box { w: .Fill, gap: if e.movil { 4.0 } else { 8.0 * e.k } }) { mut v =>
+        if e.movil {
+            let fuente = v.lookup_style(e.apagado).font
+            let muestra = encajar(cita.muestra(), fuente, fuente.effective_pt(), ancho - 58.0 * e.k, mut v)
+            v.row("pasaje", ui.Box { w: .Fill, gap: 5.0, align: .Center, pad: ui.Insets { left: 8.0, top: 4.0 } }) { mut v =>
+                icono(e, "comillas", .Citar, .Apagado, 14.0, mut v)
+                v.text("texto", muestra, e.apagado)
+            }
+            let h = std.num.max(40.0, std.num.min(56.0 * e.k, entra - 84.0))
+            v.field("campo", ayuda, texto, ui.FieldSpec { h: .Fixed { pt: h }, style: estilo }, { move t => comp(.EscribirComentarioCita { indice, texto: t }) })
+        } else {
+            let st = v.lookup_style(estilo)
+            let tinta = st.color ?? ui.Color.clear()
+            let w = s.pasaje.editor
+            let c = Campito {
+                ancho: ancho - 2.0 - 16.0 * e.k - 2.0 * ORILLA_X, minimo: 64.0 * e.k - 2.0 * ORILLA_Y, tope: std.num.max(64.0 * e.k - 2.0 * ORILLA_Y, std.num.min(160.0 * e.k, entra - 64.0 * e.k)), renglon: 20.0 * e.k
+                letra: ui.Font.sized(LETRA_MENSAJE * e.k, ui.FACE_REGULAR), letras: e.letras.clone(), tinta, acento: st.caret_ink ?? tinta, ayuda
+            }
+            let f = campo_pintado(w, texto, c, mut v)
+            v.on_input { move ev =>
+                if le_toca(w, f, ev) { .Send(comp(.TeclearComentario { indice, ev, forma: f.clone() })) } else { .Pass }
+            }
+            if w.componiendo.is_empty() {
+                v.on_key(.Escape, ui.Mods {}, comp(.CancelarCita))
+                v.on_key(.Enter, ui.Mods {}, comp(.ConfirmarComentarioCita))
+                for mods in [ui.Mods { cmd: true }, ui.Mods { ctrl: true }] { v.on_key(.Enter, mods, comp(.Mandar)) }
+            }
+        }
+        if largo { v.text("largo", "Comments can contain up to 8,000 characters.", e.chico_mal) }
+        if s.voz.comentario == .Some(indice) {
+            if s.voz.fase is .Falla { v.text_box("error", s.voz.error, .Fill, .Hug, e.chico_mal) }
+            else if s.voz.abierta() { medidor_dictado(s, e, std.num.min(156.0, ancho - 30.0), mut v) }
+        }
+        acciones_de_cita(s, e, indice, ancho, largo, mut v)
+    }
+}
+
+priv fn accion_cita(e: Estilos, clave: str, dice: str, atajo: str, estilo: ui.StyleId, habilitado: bool, move msg: Msg, mut v: ui.View<Msg>) {
+    let st = v.lookup_style(estilo)
+    let texto = v.style(letra(st.color ?? hex(0x777777), 12.0 * e.k, ui.FACE_MEDIUM))
+    let h = if e.movil { 38.0 } else { 24.0 * e.k }
+    v.row(clave, ui.Box { w: .Hug, h: .Fixed { pt: h }, align: .Center, gap: 6.0 * e.k, style: estilo }) { mut v =>
+        if habilitado { v.on_click(msg) }
+        v.text("texto", dice, texto)
+        if !atajo.is_empty() {
+            let tecla = v.style(ui.Style { opacity: 0.64, ..v.lookup_style(texto) })
+            v.text("atajo", atajo, tecla)
+        }
+    }
+}
+
+priv fn acciones_de_cita(s: App, e: Estilos, indice: u64, ancho: f32, largo: bool, mut v: ui.View<Msg>) {
+    let editar = indice < s.borrador.cuantas_citas()
+    let dictando = s.voz.comentario == .Some(indice)
+    let bloqueado = largo || (dictando && s.voz.fase is .Preparando)
+    let compacto = e.movil || ancho < (if std.os.linux() && editar { 334.0 } else { 294.0 }) * e.k
+    let enviar = if compacto { "" } else if std.os.linux() { "Ctrl+↵" } else { "⌘↵" }
+    let guardar = if compacto { "" } else { "↵" }
+    let pad = ui.Insets.xy((if e.movil { 5.0 } else { 8.0 }) * e.k, 0.0)
+    let cancelar = v.style(ui.Style { pad, ..v.lookup_style(e.plano) })
+    let guardar_st = v.lookup_style(if bloqueado { e.boton_apagado } else { e.principal })
+    let enviar_st = v.lookup_style(if bloqueado { e.boton_apagado } else { e.boton })
+    let principal = v.style(ui.Style { pad, radius: 8.0 * e.k, ..guardar_st })
+    let secundario = v.style(ui.Style { pad, radius: 8.0 * e.k, ..enviar_st })
+    let lado = if e.movil { 38.0 } else { 24.0 * e.k }
+    v.row("acciones", ui.Box { w: .Fill, gap: if e.movil { 3.0 } else { 6.0 * e.k }, align: .Center, justify: .End, pad: ui.Insets { right: if e.movil { 0.0 } else { 4.0 * e.k } } }) { mut v =>
+        if editar { boton_icono_de(e, "quitar", (.Borrar, .Apagado, 16.0), lado, "Delete citation", e.de_icono, comp(.QuitarCita { indice }), mut v) }
+        v.spacer("aire", .Fill, .Fixed { pt: 1.0 })
+        if !e.movil {
+            if dictando && !(s.voz.fase is .Falla) { botones_voz(s, e, 0.0, mut v) }
+            else if dictando || s.voz.fase is .Cerrada {
+                boton_icono_de(e, "dictado", (.Microfono, .Apagado, 14.0), lado, if dictando { "Retry dictation" } else { "Dictate comment" }, e.de_icono, voz(if dictando { .Reintentar } else { .Empezar { dictado: true } }), mut v)
+            }
+        }
+        accion_cita(e, "cancelar", "Cancel", "", cancelar, true, comp(.CancelarCita), mut v)
+        accion_cita(e, "guardar", "Save", guardar, principal, !bloqueado, comp(.ConfirmarComentarioCita), mut v)
+        accion_cita(e, "enviar", "Send", enviar, secundario, !bloqueado, comp(.Mandar), mut v)
+    }
+}

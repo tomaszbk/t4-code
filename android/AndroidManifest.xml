@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- La versión la pone tools/android.sh. El nombre del paquete y el de `Principal` son los que tenía T4 antes de la
+     0.2: así se instala encima, y el ícono sigue en el mismo lugar de la pantalla de inicio.
+
+     minSdk 31: en un teléfono con Android 11 y una PowerVR vieja dibujar con la placa dejaba la pantalla en negro. La
+     T4 anterior ahí dibujaba con el procesador; `ui.android` no puede. Que Android no la instale deja andando la otra,
+     y de esta no se podría volver sin desinstalar. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="local.t4"
+    android:versionCode="1" android:versionName="0.0.0">
+  <uses-sdk android:minSdkVersion="31" android:targetSdkVersion="35"/>
+  <uses-permission android:name="android.permission.INTERNET"/>
+  <!-- Para mostrarle a Android la versión nueva que se bajó. -->
+  <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
+  <!-- El QR de `t3 pair` y la captura de adjuntos. Sin cámara se pega el enlace. -->
+  <uses-permission android:name="android.permission.CAMERA"/>
+  <uses-feature android:name="android.hardware.camera" android:required="false"/>
+  <!-- Dictado opcional, solo con el reconocedor del dispositivo. -->
+  <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+  <uses-feature android:name="android.hardware.microphone" android:required="false"/>
+  <queries>
+    <intent><action android:name="android.speech.RecognitionService"/></intent>
+  </queries>
+  <!-- Seguir conectada con la pantalla bloqueada mientras trabaja un agente. -->
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
+  <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+  <!-- Los servidores de T3 se alcanzan por http dentro de la red propia o de Tailscale. -->
+  <application android:label="T4" android:icon="@mipmap/icono" android:theme="@style/T4" android:allowBackup="false"
+      android:usesCleartextTraffic="true" android:debuggable="false" android:extractNativeLibs="true"
+      android:enableOnBackInvokedCallback="true">
+    <activity android:name="local.t4.Principal" android:exported="true" android:launchMode="singleTask"
+        android:windowSoftInputMode="adjustResize"
+        android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|locale|layoutDirection">
+      <intent-filter>
+        <action android:name="android.intent.action.MAIN"/>
+        <category android:name="android.intent.category.LAUNCHER"/>
+      </intent-filter>
+    </activity>
+    <activity android:name="local.t4.blood.Escaner" android:exported="false" android:theme="@style/Escaner"
+        android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|locale|layoutDirection"/>
+    <service android:name="local.t4.blood.Espera" android:exported="false" android:foregroundServiceType="specialUse">
+      <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+          android:value="Keeps the connection open while a coding agent the user started is working"/>
+    </service>
+    <provider android:name="local.t4.blood.Captura" android:authorities="local.t4.captura" android:exported="false"
+        android:grantUriPermissions="true"/>
+    <provider android:name="local.t4.blood.Instalador" android:authorities="local.t4.instalador" android:exported="false"
+        android:grantUriPermissions="true"/>
+  </application>
+</manifest>

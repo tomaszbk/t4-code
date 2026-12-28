@@ -1,0 +1,72 @@
+/// El valor inicial puede ser un borrador de varias líneas. El campo simple quita
+/// los saltos, así que acá usamos los mismos editores que el mensaje.
+namespace t4
+
+pub struct EditorRespuesta {
+    pub pregunta: str = ""
+    pub campo: ui.Id = ui.Id.none()
+    pub escritura: Escritura = Escritura {}
+}
+
+/// En la Mac es el mismo editor del mensaje, en su lugar. En el celular, uno por pregunta.
+priv fn campo_respuesta(s: App, e: Estilos, q: Pregunta, x: EnCurso, mut v: ui.View<Msg>) {
+    let clave = x.pregunta.clone()
+    if e.movil {
+        let ayuda = "Or type a custom answer"
+        if q.inicial is .None {
+            v.field("libre", ayuda, x.libre, e.spec(x.libre), { move t => .EscribirRespuesta { pregunta: clave.clone(), texto: t } })
+            return
+        }
+        v.text_field("libre", ayuda, ui.TextField { value: x.libre.clone() }, ui.FieldSpec { h: .Fixed { pt: 108.0 * e.k }, style: e.de_campo(x.libre) }, { move _c => comp(.SinSugerencias) })
+        de_varios_renglones(mut v)
+        return
+    }
+    let estilo = v.lookup_style(if x.libre.is_empty() { e.limpio_vacio } else { e.limpio })
+    let tinta = estilo.color ?? ui.Color.clear()
+    let c = Campito {
+        ancho: std.num.max(e.columna - 18.0 - 2.0 * ORILLA_X, 40.0), minimo: 2.0 * RENGLON * e.k, tope: TOPE_MENSAJE * e.k, renglon: RENGLON * e.k
+        letra: ui.Font.sized(LETRA_MENSAJE * e.k, ui.FACE_REGULAR), letras: e.letras.clone(), tinta, acento: estilo.caret_ink ?? tinta
+        ayuda: if q.opciones.is_empty() { "Type your answer" } else { "Type your own answer, or leave this blank to use the selected option" }
+    }
+    let w = if s.editor_respuesta.pregunta == clave { s.editor_respuesta.escritura.clone() } else { Escritura {} }
+    v.col("respuesta-${q.id}", ui.Box { w: .Fill }) { mut v =>
+        let f = campo_pintado(w, x.libre, c, mut v)
+        let campo = v.last_id()
+        v.on_input { move ev =>
+            if le_toca(w, f, ev) { .Send(.TeclearRespuesta { pregunta: clave.clone(), campo, ev, forma: f.clone() }) } else { .Pass }
+        }
+        if w.componiendo.is_empty() { v.on_key(.Enter, ui.Mods {}, preg(.Seguir)) }
+        for k in 0..std.num.min(q.opciones.len(), 9) {
+            let mods = if std.os.linux() { ui.Mods { opt: true } } else { ui.Mods { ctrl: true } }
+            v.on_key(.Char { ch: '1' + k.to_u32() }, mods, .Marcar { pregunta: clave.clone(), valor: q.opciones[k].valor.clone(), varias: q.varias })
+        }
+    }
+}
+
+pub fn App.teclear_respuesta(mut s: App, clave: str, campo: ui.Id, ev: ui.InputEvent, forma: Forma) {
+    let q = s.pregunta_vigente(clave) ?? return
+    if !q.libre { return }
+    if s.editor_respuesta.pregunta != clave {
+        if ev.kind is .Blur { return }
+        s.editor_respuesta = EditorRespuesta { pregunta: clave.clone(), campo }
+    }
+    let texto = s.edicion_pregunta(clave, q).libre
+    let antes = texto.clone()
+    s.editor_respuesta.escritura.teclear(mut texto, ev, forma)
+    let copiado = s.editor_respuesta.escritura.lo_copiado()
+    if !copiado.is_empty() { s.copiar_texto_plano(copiado) }
+    if texto != antes { s.poner_respuesta(clave, q, texto) }
+}
+
+/// En el cursor, si ya se escribía ahí; si no, al final. También es donde cae lo dictado.
+pub fn App.pegar_respuesta(mut s: App, clave: str, texto: str) {
+    let q = s.pregunta_vigente(clave) ?? return
+    if !q.libre || texto.is_empty() { return }
+    let todo = s.edicion_pregunta(clave, q).libre
+    if s.editor_respuesta.pregunta != clave {
+        s.editor_respuesta = EditorRespuesta { pregunta: clave.clone() }
+        s.editor_respuesta.escritura.cursor = todo.len()
+    }
+    s.editor_respuesta.escritura.insertar(mut todo, texto, .Suelta)
+    s.poner_respuesta(clave, q, todo)
+}

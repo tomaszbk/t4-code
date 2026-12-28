@@ -1,0 +1,247 @@
+/// Banco, sin conexión. Las órdenes quedan en memoria y los avisos son fotos de prueba.
+namespace t4
+
+priv const AUTOMATIZACIONES_MAC: str = "$AJUSTES/contenido-Scheduled tasks"
+priv const AUTOMATIZACIONES_MOVIL: str = "cuerpo/pagina/contenido-Scheduled tasks"
+priv const EDITOR_TAREA_MAC: str = "$AJUSTES/editor-tarea"
+priv const EDITOR_TAREA_MOVIL: str = "cuerpo/pagina/editor-tarea"
+priv const TAREA_BANCO: str = r#"{"id":"t1","title":"Resumen","prompt":"Primera","enabled":false,"projectId":"p","threadId":"h","threadMode":"continue","sendMode":"auto","schedule":{"type":"fixed_time","timeOfDay":"08:30","weekdays":[1,5]},"workspaceStrategy":{"type":"worktree","baseRef":"stable","startFromOrigin":true,"repositories":[{"path":"app"}]},"modelSelection":{"instanceId":"codex","model":"luna","options":[{"id":"effort","value":"high"}]},"runtimeMode":"auto","interactionMode":"plan","creationSource":"mobile","gateScript":"test-gate","lastRunStatus":"never","updatedAt":"2026-12-25T16:00:00Z"}"#
+
+priv fn lista_banco_tareas(tareas: str) -> str { "{\"timeZone\":\"America/Argentina/Buenos_Aires\",\"tasks\":[$tareas]}" }
+
+priv fn banco_de_tareas(movil: bool) -> Banco needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } fails { std.json.Bad } {
+    let b = if movil { celular("") } else { banco_en_hilo() }
+    let c = config_de_compositor()?
+    c.tareas_una_vez = true
+    c.tareas_modos = true
+    c.tareas_condicion = true
+    b.avisar(.Configurado { config: c })
+    b.avisar(.AccesoEquipos { acceso: leer_acceso_equipos(r#"{"authenticated":true,"permissions":["orchestration:read","orchestration:operate"]}"#) })
+    b.mesa.app.ordenes.clear()
+    if movil {
+        b.tocar("cuerpo/barra/paginas/Settings")
+        b.tocar("cuerpo/pagina/indice/grupo/Scheduled tasks")
+    } else { b.ajustes("Scheduled tasks") }
+    b
+}
+
+pub fn Banco.lista_tareas(mut b: Banco, tareas: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    let vuelta = b.mesa.app.conf.automatizaciones.lectura
+    b.avisar(.Dato { de: .GestorTareas { vuelta }, valor: lista_banco_tareas(tareas), error: "" })
+}
+
+pub fn Banco.contestar_tarea(mut b: Banco, tarea: str, error: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    let vuelta = b.mesa.app.conf.automatizaciones.pedido
+    b.avisar(.Dato { de: .CambioTarea { vuelta }, valor: if tarea.is_empty() { "" } else { "{\"task\":$tarea}" }, error: error.clone() })
+}
+
+test "Scheduled tasks en Android: semana local del servidor, destino y reintento de un alta pausada" {
+    provide { std.sys.Host } {
+        let b = banco_de_tareas(true)?
+        let lectura = b.mesa.app.conf.automatizaciones.lectura
+        assert lectura > 0 && b.mesa.app.ordenes.len() == 1 && b.mesa.app.ordenes[0] is .A { servidor: "s1", encargo: .ObservarTareas { vuelta } } && vuelta == lectura
+        b.mesa.app.ordenes.clear()
+        b.lista_tareas("")
+        assert b.mesa.app.conf.automatizaciones.zona == "America/Argentina/Buenos_Aires" && b.se_ve("$AUTOMATIZACIONES_MOVIL/filtros/dice")
+        b.tocar("$AUTOMATIZACIONES_MOVIL/tareas/cabeza/nueva")
+        let editor = b.mesa.app.conf.automatizaciones.editor
+        let ruta = EDITOR_TAREA_MOVIL
+        let guardar = "$ruta/pie/acciones/guardar"
+        assert b.campos_que_estan() == [Campo.Tarea { cual: .Nombre, vuelta: editor }, Campo.Tarea { cual: .Prompt, vuelta: editor }, Campo.Tarea { cual: .Hora, vuelta: editor }, Campo.Tarea { cual: .Condicion, vuelta: editor }]
+        assert b.entra("$ruta/datos/grupo/nombre/entrada") && !b.mesa.app.conf.automatizaciones.borrador.prendida
+        for x in [(CampoTarea.Nombre, " Resumen "), (.Prompt, "Primera\nSegunda"), (.Hora, "24:00")] {
+            actualizar(mut b.mesa.app, al_escribir(.Tarea { cual: x.0, vuelta: editor }, x.1))
+        }
+        b.dibujar()
+        b.tocar(guardar)
+        assert b.se_ve("$ruta/pie/error") && b.preguntado().is_empty()
+        actualizar(mut b.mesa.app, al_escribir(.Tarea { cual: .Hora, vuelta: editor }, "08:30"))
+        b.dibujar()
+        for dia in [2u64, 3, 4] { b.tocar("$ruta/horario/grupo/semana/dias/d-$dia") }
+        b.tocar("$ruta/destino/grupo/modo/elegir")
+        b.tocar("$SELECTOR/opciones/continue")
+        b.tocar("$ruta/destino/grupo/hilo/elegir")
+        b.tocar("$SELECTOR/opciones/h-h")
+        b.tocar(guardar)
+        b.tocar(guardar)
+        let ordenes = b.preguntado()
+        assert ordenes.len() == 1 && ordenes[0].0 == "scheduledTasks.upsert"
+        let valor = ordenes[0].1
+        let carga = cur(valor)
+        assert txt(carga, "title") == "Resumen" && txt(carga, "prompt") == "Primera\nSegunda" && !carga.field("enabled")?.as_bool()?
+        assert txt(carga, "projectId") == "p" && txt(carga, "threadId") == "h" && txt(carga, "threadMode") == "continue"
+        assert txt(carga, "creationSource") == "mobile" && !txt(carga, "commandId").is_empty() && hay(carga, "id") is .None
+        assert valor.contains(r#""schedule":{"type":"fixed_time","timeOfDay":"08:30","weekdays":[1,5]}"#) && !valor.contains("timeZone")
+        b.contestar_tarea("", "Connection lost")
+        assert b.se_ve("$ruta/pie/error") && b.mesa.app.conf.automatizaciones.borrador.hora == "08:30"
+        b.tocar(guardar)
+        assert b.preguntado() == [("scheduledTasks.upsert", valor.clone())]
+        // La emisión del servidor puede llegar antes de la confirmación.
+        b.lista_tareas(TAREA_BANCO)
+        b.contestar_tarea(TAREA_BANCO, "")
+        assert b.mesa.app.conf.automatizaciones.lista.len() == 1 && b.se_ve("$AUTOMATIZACIONES_MOVIL/tareas/grupo/t-t1")
+        b.tocar("$AUTOMATIZACIONES_MOVIL/tareas/grupo/t-t1/acciones/editar")
+        assert b.atras() && b.se_ve(AUTOMATIZACIONES_MOVIL) && b.atras() && b.se_ve("cuerpo/pagina/indice")
+        assert b.mesa.app.ordenes.len() == 1 && b.mesa.app.ordenes[0] is .A { encargo: .ObservarTareas { vuelta: 0 }, .. }
+    }
+}
+
+test "Scheduled tasks en escritorio: cambios en vivo, edición multilínea y desvincular sin perder opciones" {
+    provide { std.sys.Host } {
+        let b = banco_de_tareas(false)?
+        let sesion = Sesion { direccion: "", hilo: "" }
+        for o in move std.mem.take(mut b.mesa.app.ordenes) { if o is .A { encargo, .. } { sesion.encargar(encargo.clone()) } }
+        assert sesion.salidas.len() == 1 && sesion.salidas[0].contains("scheduledTasks.subscribe")
+        let fila = "$AUTOMATIZACIONES_MAC/tareas/grupo/t-t1"
+        let pie = "$EDITOR_TAREA_MAC/pie"
+        let nueva = TAREA_BANCO.replace("Resumen", "Cambio externo")
+        for datos in [TAREA_BANCO, nueva.clone()] {
+            sesion.recibir(trozo(1, lista_banco_tareas(datos)))?
+            for a in move std.mem.take(mut sesion.avisos) { b.avisar(move a) }
+            if datos == TAREA_BANCO { b.tocar("$fila/acciones/editar") }
+        }
+        assert b.se_ve("$pie/acciones/recargar") && !b.se_ve("$pie/acciones/guardar")
+        actualizar(mut b.mesa.app, aut(.Guardar))
+        assert b.preguntado().is_empty()
+        b.tocar("$pie/acciones/recargar")
+        assert b.mesa.app.conf.automatizaciones.borrador.titulo == "Cambio externo"
+        // Recargar está al pie. Volver al campo con la rueda y el mouse antes de escribir.
+        b.apretar("$EDITOR_TAREA_MAC/datos/grupo/prompt/entrada/campo")
+        assert b.escena.focused() == b.mesa.app.campo_del_prompt()
+        assert b.mesa.app.conf.automatizaciones.escritura.foco
+        b.tecla(.End, ui.Mods {})
+        b.tecla(.Enter, ui.Mods {})
+        assert b.mesa.app.conf.automatizaciones.borrador.prompt == "Primera\n"
+        b.poner("Segunda")
+        assert b.mesa.app.conf.automatizaciones.borrador.prompt == "Primera\nSegunda" && b.mensaje().is_empty()
+        b.tocar("$EDITOR_TAREA_MAC/destino/grupo/modo/elegir")
+        b.tocar("$SELECTOR/opciones/new_thread")
+        b.tocar("$pie/acciones/guardar")
+        let pedido = b.preguntado()
+        assert pedido.len() == 1 && pedido[0].0 == "scheduledTasks.upsert"
+        let c = cur(pedido[0].1)
+        assert txt(c, "prompt") == "Primera\nSegunda"
+        assert txt(c, "id") == "t1" && si(c, "requireExisting") && si(c, "unbindThread") && c.field("threadId")?.kind()? is .Null
+        assert txt(c, "interactionMode") == "plan" && txt(c, "runtimeMode") == "auto" && txt(c, "creationSource") == "mobile"
+        assert txt(c.field("workspaceStrategy")?, "baseRef") == "stable" && pedido[0].1.contains(r#""repositories":[{"path":"app"}]"#)
+        assert pedido[0].1.contains(r#""options":[{"id":"effort","value":"high"}]"#) && hay(c, "gateScript") is .None
+        b.contestar_tarea("", "No longer exists")
+        b.lista_tareas("")
+        assert b.se_ve("$pie/error") && !b.se_ve("$pie/acciones/guardar") && !b.se_ve("$pie/acciones/recargar")
+        b.cerrar_ajustes()
+        for o in move std.mem.take(mut b.mesa.app.ordenes) { if o is .A { encargo, .. } { sesion.encargar(encargo.clone()) } }
+        assert sesion.salidas.len() == 4 && sesion.salidas[3].contains("Interrupt")
+    }
+}
+
+test "Scheduled tasks: correr una vez es directo, no repite y muestra el resultado real; borrar pregunta" {
+    provide { std.sys.Host } {
+        for movil in [false, true] {
+            let b = banco_de_tareas(movil)?
+            b.mesa.app.ordenes.clear()
+            b.lista_tareas(TAREA_BANCO)
+            let lista = if movil { AUTOMATIZACIONES_MOVIL } else { AUTOMATIZACIONES_MAC }
+            let fila = "$lista/tareas/grupo/t-t1"
+            for error in ["Task is running", ""] {
+                b.tocar("$fila/acciones/correr")
+                actualizar(mut b.mesa.app, aut(.Pedir { id: "t1", accion: .Correr }))
+                assert !b.se_ve("$fila/pregunta") && b.preguntado() == [("scheduledTasks.runNow", "{\"id\":\"t1\"}")]
+                b.contestar_tarea(TAREA_BANCO.replace("never", "succeeded"), error)
+                assert b.mesa.app.conf.automatizaciones.error == error
+            }
+            assert b.se_ve("$fila/resultado") && b.mesa.app.conf.automatizaciones.mensaje == "Run succeeded"
+            b.lista_tareas(TAREA_BANCO.replace("never", "failed"))
+            assert b.mesa.app.conf.automatizaciones.lista[0].resultado() == "Run failed"
+            b.tocar("$fila/acciones/correr")
+            b.contestar_tarea(TAREA_BANCO.replace("never", "failed"), "")
+            assert b.mesa.app.conf.automatizaciones.error == "Run failed"
+
+            b.mesa.app.ordenes.clear()
+            b.tocar("$fila/acciones/borrar")
+            assert b.se_ve("$fila/pregunta") && b.preguntado().is_empty()
+            b.tocar("$fila/confirmacion/no")
+            actualizar(mut b.mesa.app, aut(.Confirmar { id: "t1", accion: .Borrar }))
+            assert b.preguntado().is_empty()
+        }
+    }
+}
+
+test "Scheduled tasks: al cambiar de equipo no se cruzan tareas ni proyectos con el mismo id" {
+    provide { std.sys.Host } {
+        let b = banco_de_tareas(false)?
+        b.vincular("s2", "Otra")
+        b.avisar_de("s2", .Lista { proyectos: [Proyecto { id: "p", titulo: "Otro", ruta: "/otro" }], hilos: [] })
+        b.lista_tareas("${TAREA_BANCO},${TAREA_BANCO.replace("t1", "t2").replace("\"projectId\":\"p\"", "\"projectId\":\"z\"")}")
+        let anterior = b.mesa.app.conf.automatizaciones.lectura
+        let filtros = "$AUTOMATIZACIONES_MAC/filtros/grupo"
+        let lista = "$AUTOMATIZACIONES_MAC/tareas/grupo"
+        assert b.se_ve("$lista/t-t2")
+        b.tocar("$filtros/filtro/elegir")
+        b.tocar("$SELECTOR/opciones/p-p")
+        assert b.se_ve("$lista/t-t1") && !b.se_ve("$lista/t-t2")
+        b.mesa.app.ordenes.clear()
+        b.tocar("$filtros/equipo/elegir")
+        b.tocar("$SELECTOR/opciones/e-s2")
+        let nueva = b.mesa.app.conf.automatizaciones.lectura
+        assert nueva != anterior && b.mesa.app.ordenes.len() == 2
+        assert b.mesa.app.ordenes[0] is .A { servidor: "s1", encargo: .ObservarTareas { vuelta: 0 } }
+        assert b.mesa.app.ordenes[1] is .A { servidor: "s2", encargo: .ObservarTareas { vuelta } } && vuelta == nueva
+        b.avisar(.Dato { de: .GestorTareas { vuelta: anterior }, valor: lista_banco_tareas(TAREA_BANCO), error: "" })
+        assert !b.se_ve("$lista/t-t1") && b.mesa.app.proyectos_para_tarea()[0].titulo == "Otro"
+        b.avisar_de("s2", .Dato { de: .GestorTareas { vuelta: nueva }, valor: lista_banco_tareas(TAREA_BANCO), error: "" })
+        b.mesa.app.ordenes.clear()
+        b.tocar("$lista/t-t1/acciones/borrar")
+        b.tocar("$lista/t-t1/confirmacion/si")
+        assert b.mesa.app.ordenes.len() == 1 && b.mesa.app.ordenes[0] is .A { servidor: "s2", encargo: .Preguntar { metodo: "scheduledTasks.delete", .. } }
+    }
+}
+
+test "Scheduled tasks: validar intervalo y fecha con desplazamiento, y respetar la sesión de lectura" {
+    provide { std.sys.Host } {
+        let b = banco_de_tareas(true)?
+        b.mesa.app.ordenes.clear()
+        b.lista_tareas(TAREA_BANCO)
+        let fila = "$AUTOMATIZACIONES_MOVIL/tareas/grupo/t-t1"
+        let frecuencia = "$EDITOR_TAREA_MOVIL/horario/grupo/frecuencia/elegir"
+        let guardar = "$EDITOR_TAREA_MOVIL/pie/acciones/guardar"
+        b.tocar("$fila/acciones/editar")
+        let vuelta = b.mesa.app.conf.automatizaciones.editor
+        b.tocar(frecuencia)
+        b.tocar("$SELECTOR/opciones/interval")
+        let minutos = Campo.Tarea { cual: .Minutos, vuelta }
+        assert b.campos_que_estan().contains(minutos)
+        for x in ["0", "0,5", "1.2.3", "999999999999999999999999"] {
+            actualizar(mut b.mesa.app, al_escribir(minutos, x))
+            actualizar(mut b.mesa.app, aut(.Guardar))
+            assert !b.mesa.app.conf.automatizaciones.error.is_empty() && b.preguntado().is_empty()
+        }
+        actualizar(mut b.mesa.app, al_escribir(minutos, "1,5"))
+        b.dibujar()
+        b.tocar(guardar)
+        assert b.preguntado()[0].1.contains(r#""everyMs":90000"#)
+        b.contestar_tarea("", "Retry")
+        b.tocar(frecuencia)
+        b.tocar("$SELECTOR/opciones/once")
+        let fecha = Campo.Tarea { cual: .Fecha, vuelta }
+        assert b.campos_que_estan().contains(fecha) && !b.campos_que_estan().contains(minutos)
+        actualizar(mut b.mesa.app, al_escribir(fecha, "2027-01-15T09:00"))
+        actualizar(mut b.mesa.app, aut(.Guardar))
+        assert !b.mesa.app.conf.automatizaciones.error.is_empty() && b.preguntado().is_empty()
+        actualizar(mut b.mesa.app, al_escribir(fecha, "2027-01-15T09:00-03:00"))
+        b.dibujar()
+        b.tocar(guardar)
+        assert b.preguntado()[0].1.contains(r#""runAt":"2027-01-15T09:00-03:00""#)
+        b.contestar_tarea("", "Retry")
+        assert b.atras()
+        let intervalo = TAREA_BANCO.replace(r#"{"type":"fixed_time","timeOfDay":"08:30","weekdays":[1,5]}"#, r#"{"type":"interval","everyMs":90000}"#)
+        b.lista_tareas(intervalo)
+        assert b.mesa.app.conf.automatizaciones.lista[0].resumen.cada == "Every 1.5m"
+        let webhook = TAREA_BANCO.replace(r#"{"type":"fixed_time","timeOfDay":"08:30","weekdays":[1,5]}"#, r#"{"type":"webhook","signature":null}"#)
+        b.lista_tareas(webhook)
+        assert b.se_ve("$fila/acciones/editar") && !b.se_ve("$fila/acciones/correr")
+        b.avisar(.AccesoEquipos { acceso: leer_acceso_equipos(r#"{"authenticated":true,"permissions":["orchestration:read"]}"#) })
+        assert b.se_ve(fila) && !b.se_ve("$fila/acciones") && !b.se_ve("$AUTOMATIZACIONES_MOVIL/tareas/cabeza/nueva")
+        actualizar(mut b.mesa.app, aut(.Pedir { id: "t1", accion: .Prender }))
+        assert b.preguntado().is_empty()
+    }
+}

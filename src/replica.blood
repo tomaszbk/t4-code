@@ -1,0 +1,622 @@
+/// Las skills globales en la app: editarlas, traer las de esta computadora y copiarlas a todas las demás.
+///
+/// En la de acá se escribe directo. En las otras lo hace una terminal de T3 que no se ve y se cierra sola. Antes se lee lo
+/// que hay allá, y de cada skill queda la versión más nueva: así ninguna T4 pisa lo que cambió otra.
+namespace t4
+
+/// Qué versión de una skill ya tiene una computadora.
+@derive(Eq, Show) pub struct AlDia { pub servidor: str, pub slug: str, pub huella: str }
+
+/// La computadora donde corre T4, que no hace falta tener vinculada.
+pub const ESTA_PC: str = "@local"
+
+/// Cuánto se le espera a una computadora antes de darla por perdida.
+priv const ESPERA_SKILLS: u64 = 90 * SEGUNDO
+
+@derive(Eq, Show) pub enum FaseSkills {
+    /// Viendo qué hay allá.
+    Leyendo
+    Abriendo
+    Corriendo
+    Fallo { motivo: str }
+}
+
+/// Una copia en marcha a otra computadora, o la última que no salió.
+pub struct EnvioSkills {
+    pub servidor: str
+    pub id: str
+    pub fase: FaseSkills = .Leyendo
+    priv empezo: u64 = 0
+    /// Lo que va a tener si sale bien.
+    priv lleva: Vec<AlDia> = []
+    priv tandas: Vec<Vec<str>> = []
+    priv tanda: u64 = 0
+    priv salida: str = ""
+    /// Cambió algo mientras tanto.
+    priv otra_vez: bool = false
+}
+
+@derive(Copy, Eq, Show) pub enum CampoSkill { Slug, Nombre, Descripcion, Cuerpo }
+
+/// Lo que se está escribiendo en la ventana de una skill.
+pub struct BorradorSkill {
+    /// Cuál se edita; vacío si es nueva.
+    pub de: str = ""
+    pub skill: Skill = Skill { slug: "" }
+    /// El `SKILL.md` partido: lo de entre los `---` y el resto.
+    pub cabecera: str = ""
+    pub cuerpo: str = ""
+    /// Corto, se escribe ahí mismo. Largo, se pega o se abre en un editor.
+    pub a_mano: bool = true
+    /// El archivo que se abrió en el editor, y cómo estaba la última vez que se lo miró.
+    pub archivo: str = ""
+    priv visto: str = ""
+    /// De qué campo es `App.error_modal`; `None` es de la ventana entera.
+    pub falla: Option<CampoSkill> = .None
+}
+
+pub struct Skills {
+    /// Prendido por la app de verdad: en las pruebas no se toca ninguna computadora.
+    pub prendidas: bool = false
+    /// La carpeta de la persona. Vacía en el celular, que no tiene agentes.
+    pub casa: str = ""
+    /// Todas, también las borradas.
+    pub lista: Vec<Skill> = []
+    pub al_dia: Vec<AlDia> = []
+    pub envios: Vec<EnvioSkills> = []
+    /// Por qué no se pudo escribir en esta computadora.
+    pub fallo: str = ""
+    pub borrador: BorradorSkill = BorradorSkill {}
+    pub por_borrar: str = ""
+    /// Hay que leer el portapapeles. Lo hace la ventana.
+    pub pegar: bool = false
+    /// Ya se pegó en el campo, que junta todo en un renglón: importa solo si eran varios.
+    pub ya_pegado: bool = false
+}
+
+pub enum ToqueSkills {
+    Nueva
+    PlantillaEco
+    Editar { slug: str }
+    Importar
+    Sincronizar
+    Prender { slug: str }
+    Agente { slug: str, cual: AgenteSkill }
+    PedirBorrar { slug: str }
+    Borrar
+    // La ventana de una.
+    Escribir { campo: CampoSkill, texto: str }
+    Destino { cual: AgenteSkill }
+    Pegar
+    Pegado { texto: str }
+    AbrirEditor
+    Recargar
+    Guardar
+}
+
+/// Dónde quedan las skills de la persona que corre T4. Con `T4_DATA`, que es para probar, ninguna: hay que decir cuál.
+pub fn casa_de_skills(casa: str) -> str needs { std.sys.Env } {
+    if std.sys.Env.var("T4_SKILLS_HOME") is .Some(x) { return x }
+    if std.sys.Env.var_non_empty("T4_DATA") is .Some(_) { "" } else { casa.clone() }
+}
+
+// --- Preguntas ---
+
+/// Las que se muestran.
+pub fn App.skills_a_la_vista(s: App) -> Vec<Skill> {
+    let out = [k.clone() for k in s.skills.lista if !k.borrada]
+    out.sort_by { a, b => std.text.cmp(a.nombre.lower(), b.nombre.lower()) }
+    out
+}
+
+priv fn App.lugar_de_skill(s: App, slug: str) -> Option<u64> {
+    for i in 0..s.skills.lista.len() { if s.skills.lista[i].slug == slug { return .Some(i) } }
+    .None
+}
+
+/// Las que esa computadora no tiene como están ahora.
+pub fn App.skills_que_debe(s: App, servidor: str) -> Vec<Skill> {
+    [k.clone() for k in s.skills.lista if !s.skills.al_dia.contains(AlDia { servidor: servidor.clone(), slug: k.slug.clone(), huella: k.huella() })]
+}
+
+/// Se le copian por la red: las de esta computadora se escriben directo.
+priv fn App.va_por_red(s: App, servidor: str) -> bool { !(s.skills.casa.len() > 0 && s.es_de_aca(servidor)) }
+
+/// `Synced to 3 computers`, y aparte qué no se pudo.
+pub fn App.estado_de_skills(s: App) -> (str, str) {
+    let vacia = if s.skills_a_la_vista().is_empty() { "No skills yet" } else { "" }
+    if s.skills.lista.is_empty() || !s.skills.prendidas { return (vacia, "") }
+    if s.skills.fallo.len() > 0 { return (vacia, s.skills.fallo.clone()) }
+    let yendo: Vec<str> = []
+    let faltan: Vec<str> = []
+    let listas: u64 = 0
+    if s.skills.casa.len() > 0 { if s.skills_que_debe(ESTA_PC).is_empty() { listas += 1 } else { faltan.push(esta_computadora()) } }
+    for q in s.equipos {
+        if !s.va_por_red(q.servidor.id) { continue }
+        for x in s.skills.envios {
+            if x.servidor != q.servidor.id { continue }
+            if x.fase is .Fallo { motivo } { return (vacia, "${q.servidor.nombre}: ${corto(motivo, 120)}") }
+            if !(x.fase is .Leyendo) { yendo.push(q.servidor.nombre.clone()) }
+        }
+        if s.skills_que_debe(q.servidor.id).is_empty() { listas += 1 } else { faltan.push(q.servidor.nombre.clone()) }
+    }
+    if !yendo.is_empty() { return ("Syncing ${std.text.join(yendo, ", ")}…", "") }
+    if !faltan.is_empty() { return ("Pending on ${std.text.join(faltan, ", ")}", "") }
+    if listas == 0 || vacia.len() > 0 { return (vacia, "") }
+    ("Synced to $listas computer${if listas == 1 { "" } else { "s" }}", "")
+}
+
+// --- Guardar ---
+
+priv fn ahora_ms() -> i64 needs { std.sys.Clock } { std.time.wall_ns() / 1_000_000 }
+
+priv fn App.anotar_skills(mut s: App, cuales: [Skill]) needs { std.sys.Fs, std.sys.Clock } {
+    if cuales.is_empty() { return }
+    try {
+        let db = s.tomar_base()?
+        errdefer Almacen.cerrar(move db)
+        db.guardar_skills(cuales)?
+        s.dejar_base(move db)
+    } catch { e => s.aviso = texto_de_error_db(e) }
+}
+
+/// Lo que se sabe de una computadora, en vez de lo que se sabía.
+priv fn App.poner_al_dia(mut s: App, servidor: str, tiene: Vec<AlDia>) needs { std.sys.Fs, std.sys.Clock } {
+    s.skills.al_dia = [x.clone() for x in s.skills.al_dia if x.servidor != servidor]
+    for x in tiene { s.skills.al_dia.push(x.clone()) }
+    try {
+        let db = s.tomar_base()?
+        errdefer Almacen.cerrar(move db)
+        db.guardar_al_dia(servidor, tiene)?
+        s.dejar_base(move db)
+    } catch { e => s.aviso = texto_de_error_db(e) }
+}
+
+priv fn como_quedan(servidor: str, skills: [Skill]) -> Vec<AlDia> { [AlDia { servidor: servidor.clone(), slug: k.slug.clone(), huella: k.huella() } for k in skills] }
+
+/// Cambia una, con fecha de ahora, y la manda a todas partes.
+priv fn App.cambiar_skill(mut s: App, move k: Skill) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    k.actualizada_en = ahora_ms()
+    if s.lugar_de_skill(k.slug) is .Some(i) {
+        // Si el reloj se atrasó, igual es la más nueva.
+        k.actualizada_en = std.num.max(k.actualizada_en, s.skills.lista[i].actualizada_en + 1)
+        s.skills.lista[i] = k.clone()
+    } else { s.skills.lista.push(k.clone()) }
+    s.anotar_skills([k])
+    s.repartir_skills()
+}
+
+// --- Esta computadora ---
+
+/// Al abrir la app: lo que haya dejado otra T4, lo que se haya editado en el disco y, la primera vez, lo que había.
+pub fn App.abrir_skills(mut s: App) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    if !s.skills.prendidas { return }
+    if s.skills.casa.len() > 0 {
+        s.leer_skills_de_aca()
+        let _ = s.traer_skills(!s.skills.lista.is_empty())
+    }
+    s.repartir_skills()
+}
+
+/// Lo que cambió en esta computadora sin T4, antes de escribirle encima.
+priv fn App.mirar_disco_de_skills(mut s: App) needs { std.sys.Fs, std.sys.Clock } {
+    if s.skills.casa.len() == 0 { return }
+    s.leer_skills_de_aca()
+    let _ = s.traer_skills(true)
+}
+
+priv fn App.leer_skills_de_aca(mut s: App) needs { std.sys.Fs, std.sys.Clock } {
+    let .Some(otras) = manifiesto_de(s.skills.casa) else { return }
+    let nuevas = fusionar(mut s.skills.lista, otras)
+    s.anotar_skills(nuevas)
+}
+
+/// Lee los `SKILL.md` de esta computadora. Con `conocidas`, solo mira si se editaron las que ya están. La fecha es la del
+/// archivo: si otra computadora tiene una versión posterior, gana esa.
+priv fn App.traer_skills(mut s: App, conocidas: bool) -> (u64, Vec<str>) needs { std.sys.Fs, std.sys.Clock } {
+    let ahora = ahora_ms()
+    let nuevas: Vec<Skill> = []
+    let con_mas: Vec<str> = []
+    for h in buscar_skills(s.skills.casa, s.skills.lista) {
+        let k = h.skill.clone()
+        k.actualizada_en = std.num.min(h.cambio, ahora)
+        let lugar = s.lugar_de_skill(k.slug)
+        if lugar is .Some(i) {
+            let m = s.skills.lista[i].clone()
+            if m.borrada {
+                if conocidas { continue }
+                k.actualizada_en = std.num.max(ahora, m.actualizada_en + 1)
+            } else {
+                if m.contenido == k.contenido || k.actualizada_en <= m.actualizada_en { continue }
+                k = Skill { nombre: k.nombre.clone(), descripcion: k.descripcion.clone(), contenido: k.contenido.clone(), actualizada_en: k.actualizada_en, ..m }
+            }
+        } else if conocidas { continue }
+        if h.mas_archivos { con_mas.push(k.slug.clone()) }
+        let antes = s.skills.lista.clone()
+        if lugar is .Some(i) { s.skills.lista[i] = k.clone() } else { s.skills.lista.push(k.clone()) }
+        if escribir_manifiesto(s.skills.lista).len() > TOPE_MANIFIESTO {
+            s.skills.lista = antes
+            s.aviso = "There is no room for ${k.slug}: all skills together can take up to 1 MB"
+            continue
+        }
+        nuevas.push(k)
+    }
+    s.anotar_skills(nuevas)
+    (nuevas.len(), con_mas)
+}
+
+/// Las escribe acá y se las manda a todas las computadoras en línea a las que les falte algo.
+pub fn App.repartir_skills(mut s: App) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    if !s.skills.prendidas { return }
+    if s.skills.casa.len() > 0 {
+        s.mirar_disco_de_skills()
+        let faltan = s.skills_que_debe(ESTA_PC)
+        if !faltan.is_empty() {
+            let (casa, todas) = (s.skills.casa.clone(), s.skills.lista.clone())
+            s.skills.fallo = ""
+            try { escribir_en_casa(casa, faltan, todas)? } catch { std.sys.IoError { path, .. } => { s.skills.fallo = "Could not write $path" } }
+            if s.skills.fallo.len() == 0 { s.poner_al_dia(ESTA_PC, como_quedan(ESTA_PC, todas)) }
+        }
+    }
+    for q in s.equipos.clone() { if q.enlace is .EnLinea && !s.skills_que_debe(q.servidor.id).is_empty() { s.mandar_skills(q.servidor.id) } }
+}
+
+// --- Las otras ---
+
+priv fn App.envio_de(s: App, servidor: str) -> Option<u64> {
+    for i in 0..s.skills.envios.len() { if s.skills.envios[i].servidor == servidor { return .Some(i) } }
+    .None
+}
+
+priv fn App.envio_con(s: App, servidor: str, id: str) -> Option<u64> {
+    let i = s.envio_de(servidor)?
+    if s.skills.envios[i].id == id { .Some(i) } else { .None }
+}
+
+priv fn App.sacar_envio(mut s: App, servidor: str) {
+    let quedan: Vec<EnvioSkills> = []
+    for x in move std.mem.take(mut s.skills.envios) { if x.servidor != servidor { quedan.push(move x) } }
+    s.skills.envios = quedan
+}
+
+/// Empieza una copia. Si ya hay una en marcha, al terminar se fija de nuevo.
+pub fn App.mandar_skills(mut s: App, servidor: str) needs { std.sys.Random, std.sys.Clock } {
+    if !s.skills.prendidas || !s.va_por_red(servidor) { return }
+    let .Some(e) = s.equipo(servidor) else { return }
+    if !(s.equipos[e].enlace is .EnLinea) { return }
+    if s.envio_de(servidor) is .Some(i) {
+        match s.skills.envios[i].fase {
+            // Todavía no se armó lo que va: lo nuevo entra igual.
+            .Leyendo => return,
+            .Abriendo | .Corriendo => {
+                s.skills.envios[i].otra_vez = true
+                return
+            },
+            .Fallo { .. } => s.sacar_envio(servidor),
+        }
+    }
+    let id = uuid()
+    s.skills.envios.push(EnvioSkills { servidor: servidor.clone(), id: id.clone(), empezo: std.sys.Clock.now() })
+    s.encargar(servidor, .Preguntar { de: .CasaDeSkills { id }, metodo: "filesystem.browse", carga: "{\"partialPath\":\"~/\"}" })
+}
+
+/// Cambió la conexión con esa computadora: lo que estaba en marcha se cortó.
+pub fn App.skills_al_cambiar(mut s: App, servidor: str, enlace: Enlace) needs { std.sys.Random, std.sys.Clock } {
+    if !s.skills.prendidas { return }
+    s.sacar_envio(servidor)
+    // También sin nada para mandar: allá puede haber algo que acá no.
+    if enlace is .EnLinea { s.mandar_skills(servidor) }
+}
+
+/// Ya no está vinculada. De la base la saca `olvidar_servidor`.
+pub fn App.skills_olvidan(mut s: App, servidor: str) {
+    s.sacar_envio(servidor)
+    s.skills.al_dia = [x.clone() for x in s.skills.al_dia if x.servidor != servidor]
+}
+
+pub fn App.llego_casa_de_skills(mut s: App, servidor: str, id: str, r: Contestacion) {
+    let .Some(_) = s.envio_con(servidor, id) else { return }
+    if r.error.len() > 0 { return s.fallo_envio(servidor, r.error) }
+    let casa = txt(std.json.Cursor.new(r.valor), "parentPath")
+    if !casa.starts_with("/") { return s.fallo_envio(servidor, "Skills can only be copied to macOS and Linux") }
+    s.encargar(servidor, .Preguntar { de: .ManifiestoDeSkills { id: id.clone() }, metodo: "projects.readFile", carga: "{\"cwd\":${js(casa)},\"relativePath\":${js(RUTA_MANIFIESTO)},\"allowMissing\":true}" })
+}
+
+/// Lo que hay allá se suma a lo de acá, y se manda lo que le falte.
+pub fn App.llego_manifiesto_de_skills(mut s: App, servidor: str, id: str, r: Contestacion) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    let .Some(_) = s.envio_con(servidor, id) else { return }
+    if r.error.len() > 0 { return s.fallo_envio(servidor, r.error) }
+    let c = std.json.Cursor.new(r.valor)
+    if si(c, "truncated") { return s.fallo_envio(servidor, "Its list of skills is over 1 MB") }
+    // Si no está o no se entiende, se escribe de nuevo.
+    let tiene = try { leer_manifiesto(txt(c, "contents"))? } catch { std.json.Bad { .. } => [] }
+    let nuevas = fusionar(mut s.skills.lista, tiene)
+    s.anotar_skills(nuevas)
+    s.poner_al_dia(servidor, como_quedan(servidor, tiene))
+    let faltan = s.skills_que_debe(servidor)
+    if faltan.is_empty() { s.sacar_envio(servidor) } else {
+        let i = s.envio_de(servidor) ?? return
+        s.skills.envios[i].lleva = como_quedan(servidor, s.skills.lista)
+        s.skills.envios[i].tandas = tandas_de(guion_de(faltan, s.skills.lista))
+        s.abrir_tanda(i)
+    }
+    if !nuevas.is_empty() { s.repartir_skills() }
+}
+
+priv fn cual_terminal(x: EnvioSkills) -> str { "\"threadId\":${js("t4-skills-${x.id}")},\"terminalId\":${js("t4-skills-${x.id}-${x.tanda}")}" }
+
+priv fn App.abrir_tanda(mut s: App, i: u64) {
+    let x = s.skills.envios[i]
+    let (servidor, id) = (x.servidor.clone(), x.id.clone())
+    let entorno = std.text.join(["${js(v.0)}:${js(v.1)}" for v in entorno_de_tanda(x.id, x.tanda, x.tandas)], ",")
+    let carga = "{${cual_terminal(x)},\"cwd\":\"/\",\"cols\":200,\"rows\":24,\"env\":{$entorno}}"
+    s.skills.envios[i].fase = .Abriendo
+    s.skills.envios[i].salida = ""
+    s.encargar(servidor, .Preguntar { de: .TerminalDeSkills { id }, metodo: "terminal.open", carga })
+}
+
+pub fn App.llego_terminal_de_skills(mut s: App, servidor: str, id: str, r: Contestacion) {
+    let .Some(i) = s.envio_con(servidor, id) else { return }
+    if r.error.len() > 0 { return s.fallo_envio(servidor, r.error) }
+    let cual = cual_terminal(s.skills.envios[i])
+    s.skills.envios[i].fase = .Corriendo
+    s.encargar(servidor, .TerminalAparte { carga: "{$cual}" })
+    s.encargar(servidor, .Suelto { metodo: "terminal.write", carga: "{$cual,\"data\":${js("$RENGLON_SKILLS\r")}}" })
+}
+
+/// Lo que dice la terminal. Lo que se escribió en ella también vuelve, pero las marcas van en el entorno y no ahí.
+pub fn App.oir_skills(mut s: App, servidor: str, evento: str, error: str) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    let .Some(i) = s.envio_de(servidor) else { return }
+    if !(s.skills.envios[i].fase is .Corriendo) { return }
+    if evento.len() == 0 { return s.fallo_envio(servidor, if error.len() > 0 { error } else { "The terminal was closed" }) }
+    let c = std.json.Cursor.new(evento)
+    // De una tanda anterior.
+    if txt(c, "terminalId").len() > 0 && txt(c, "terminalId") != "t4-skills-${s.skills.envios[i].id}-${s.skills.envios[i].tanda}" { return }
+    let clase = txt(c, "type")
+    if clase == "snapshot" && hay(c, "snapshot") is .Some(f) { s.skills.envios[i].salida = txt(f, "history") }
+    if clase == "output" { s.skills.envios[i].salida = "${s.skills.envios[i].salida}${txt(c, "data")}" }
+    let x = s.skills.envios[i]
+    if x.salida.contains(marca_de_exito(x.id, x.tanda)) { return s.termino_tanda(i) }
+    let (_, motivo) = cortar_en(x.salida, marca_de_fallo(x.id, x.tanda))
+    // El renglón puede llegar en dos partes.
+    if motivo.contains("\n") { return s.fallo_envio(servidor, cortar_en(motivo, "\n").0.trim()) }
+    if clase == "error" { s.fallo_envio(servidor, txt(c, "message")) }
+    if clase == "exited" || clase == "closed" { s.fallo_envio(servidor, ultimo_renglon(s.skills.envios[i].salida)) }
+}
+
+priv fn App.cerrar_terminal_de_skills(mut s: App, i: u64) {
+    let servidor = s.skills.envios[i].servidor.clone()
+    let cual = cual_terminal(s.skills.envios[i])
+    s.encargar(servidor, .TerminalAparte { carga: "" })
+    s.encargar(servidor, .Suelto { metodo: "terminal.close", carga: "{$cual,\"deleteHistory\":true}" })
+}
+
+priv fn App.termino_tanda(mut s: App, i: u64) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    s.cerrar_terminal_de_skills(i)
+    if s.skills.envios[i].tanda + 1 < s.skills.envios[i].tandas.len() {
+        s.skills.envios[i].tanda += 1
+        return s.abrir_tanda(i)
+    }
+    let servidor = s.skills.envios[i].servidor.clone()
+    let otra_vez = s.skills.envios[i].otra_vez
+    s.poner_al_dia(servidor, s.skills.envios[i].lleva.clone())
+    s.sacar_envio(servidor)
+    if otra_vez && !s.skills_que_debe(servidor).is_empty() { s.mandar_skills(servidor) }
+}
+
+/// No salió: queda pendiente y se intenta de nuevo al reconectar, al cambiar algo o con `Sync now`.
+priv fn App.fallo_envio(mut s: App, servidor: str, motivo: str) {
+    let i = s.envio_de(servidor) ?? return
+    if s.skills.envios[i].fase is .Corriendo { s.cerrar_terminal_de_skills(i) }
+    s.skills.envios[i].fase = .Fallo { motivo: if motivo.len() > 0 { motivo.clone() } else { "It did not say why" } }
+}
+
+/// Cada tanto: una que no contesta no se espera para siempre.
+pub fn App.vigilar_skills(mut s: App) needs { std.sys.Clock } {
+    let ahora = std.sys.Clock.now()
+    for i in 0..s.skills.envios.len() {
+        let x = s.skills.envios[i]
+        if x.fase is .Fallo { .. } || ahora < x.empezo + ESPERA_SKILLS { continue }
+        let servidor = x.servidor.clone()
+        s.fallo_envio(servidor, "It did not answer in time")
+    }
+}
+
+pub fn App.ofrece_eco(s: App) -> bool {
+    let b = s.skills.borrador
+    b.de.is_empty() && b.skill.slug.is_empty() && b.skill.nombre.is_empty() && b.skill.descripcion.is_empty() && b.cuerpo.is_empty() && s.lugar_de_skill("t4-eco") is .None && s.lugar_de_skill("eco") is .None
+}
+
+// --- Lo que se toca ---
+
+pub fn App.tocar_skills(mut s: App, move t: ToqueSkills) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    // Se cambia sobre lo que hay ahora en el disco: un agente o la persona pueden haber editado el archivo.
+    if t is .Editar { .. } || t is .Prender { .. } || t is .Agente { .. } { s.mirar_disco_de_skills() }
+    match move t {
+        .Nueva => s.editar_skill(BorradorSkill {}),
+        .PlantillaEco => if s.ofrece_eco() { s.skills.borrador.cargar(PLANTILLA_ECO, s.movil.activo) },
+        .Editar { slug } => if s.lugar_de_skill(slug) is .Some(i) {
+            let b = BorradorSkill { de: slug, skill: s.skills.lista[i].clone() }
+            b.cargar(s.skills.lista[i].contenido, s.movil.activo)
+            s.editar_skill(b)
+        },
+        .Importar => s.importar_skills(),
+        .Sincronizar => {
+            if s.skills.casa.len() > 0 {
+                s.mirar_disco_de_skills()
+                // Se escriben de nuevo, por si alguien sacó un archivo.
+                s.poner_al_dia(ESTA_PC, [])
+            }
+            s.repartir_skills()
+            for q in s.equipos.clone() { s.mandar_skills(q.servidor.id) }
+        },
+        .Prender { slug } => if s.lugar_de_skill(slug) is .Some(i) {
+            let k = s.skills.lista[i].clone()
+            k.habilitada = !k.habilitada
+            s.cambiar_skill(k)
+        },
+        .Agente { slug, cual } => if s.lugar_de_skill(slug) is .Some(i) {
+            let k = s.skills.lista[i].clone()
+            k.alternar(cual)
+            s.cambiar_skill(k)
+        },
+        .PedirBorrar { slug } => {
+            s.skills.por_borrar = slug
+            s.modal = .BorrarSkill
+        },
+        .Borrar => {
+            s.modal = .Ninguno
+            let slug = s.skills.por_borrar.clone()
+            if s.lugar_de_skill(slug) is .Some(_) { s.cambiar_skill(Skill { slug, borrada: true, habilitada: false }) }
+        },
+        .Escribir { campo, texto } => {
+            s.error_modal = ""
+            s.skills.borrador.falla = .None
+            let movil = s.movil.activo
+            match campo {
+                .Slug => { s.skills.borrador.skill.slug = texto },
+                .Nombre => { s.skills.borrador.skill.nombre = texto },
+                .Descripcion => { s.skills.borrador.skill.descripcion = texto },
+                .Cuerpo => {
+                    let vacio = s.skills.borrador.cuerpo.len() == 0
+                    if vacio && partir_skill(texto).0.len() > 0 { s.skills.borrador.cargar(texto, movil) } else {
+                        if vacio && !movil && texto.len() > 4 {
+                            s.skills.pegar = true
+                            s.skills.ya_pegado = true
+                        }
+                        s.skills.borrador.cuerpo = texto
+                    }
+                },
+            }
+        },
+        .Destino { cual } => s.skills.borrador.skill.alternar(cual),
+        .Pegar => {
+            s.skills.pegar = true
+            s.skills.ya_pegado = false
+        },
+        .Pegado { texto } => {
+            if !(s.modal is .Skill) || (std.mem.take(mut s.skills.ya_pegado) && !texto.trim().contains("\n")) { return }
+            s.skills.borrador.falla = .None
+            s.error_modal = if texto.trim().len() == 0 { "There is no text in the clipboard" } else { "" }
+            if texto.trim().len() > 0 { s.skills.borrador.cargar(texto, s.movil.activo) }
+        },
+        .AbrirEditor => s.abrir_en_editor(),
+        .Recargar => {
+            s.error_modal = ""
+            if !s.skills.borrador.releer() { s.error_modal = "Could not read ${s.skills.borrador.archivo}" }
+        },
+        .Guardar => s.guardar_borrador_de_skill(),
+    }
+}
+
+priv fn App.editar_skill(mut s: App, move b: BorradorSkill) {
+    s.skills.borrador = move b
+    s.error_modal = ""
+    s.modal = .Skill
+}
+
+priv fn App.importar_skills(mut s: App) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    if s.skills.casa.len() == 0 { return }
+    s.aviso = ""
+    s.leer_skills_de_aca()
+    let (cuantas, con_mas) = s.traer_skills(false)
+    s.repartir_skills()
+    if s.aviso.len() > 0 { return }
+    s.aviso = if cuantas == 0 { "Nothing new to import from ${esta_computadora()}" } else { "Imported $cuantas skill${if cuantas == 1 { "" } else { "s" }}" }
+    if !con_mas.is_empty() { s.aviso = "${s.aviso}. Only SKILL.md is copied: ${std.text.join(con_mas, ", ")} also ${if con_mas.len() == 1 { "has" } else { "have" }} other files" }
+}
+
+/// Pone el texto de un `SKILL.md`. De su cabecera salen el nombre, la descripción y, si es nueva, el slug.
+pub fn BorradorSkill.cargar(mut b: BorradorSkill, texto: str, movil: bool) {
+    let (cabecera, cuerpo) = partir_skill(texto)
+    let (nombre, descripcion) = (campo_de_skill(cabecera, "name"), campo_de_skill(cabecera, "description"))
+    if nombre.len() > 0 { b.skill.nombre = nombre }
+    if descripcion.len() > 0 { b.skill.descripcion = descripcion }
+    if b.de.len() == 0 && b.skill.slug.len() == 0 { b.skill.slug = slug_de(b.skill.nombre) }
+    b.cabecera = cabecera
+    b.cuerpo = cuerpo
+    // El campo de la Mac es de un renglón; el de Android, de varios.
+    let (renglones, letras): (u64, u64) = if movil { (40, 4000) } else { (1, 600) }
+    b.a_mano = b.cuerpo.len() <= letras && b.cuerpo.trim().split("\n").len() <= renglones
+    if b.a_mano { b.cuerpo = b.cuerpo.trim() }
+}
+
+/// Trae lo que se guardó en el editor, si cambió. Falso si no se pudo leer.
+priv fn BorradorSkill.releer(mut b: BorradorSkill) -> bool needs { std.sys.Fs } {
+    let texto = texto_de(b.archivo) ?? return false
+    if texto != b.visto { b.cargar(texto, false) }
+    b.visto = texto
+    true
+}
+
+/// El `SKILL.md` como va a quedar.
+pub fn BorradorSkill.texto(b: BorradorSkill) -> str {
+    let nombre = if b.skill.nombre.trim().len() > 0 { b.skill.nombre.trim() } else { b.skill.slug.trim() }
+    let cabecera = con_cabecera(b.cabecera, nombre, b.skill.descripcion.trim())
+    if !b.a_mano { return "$cabecera${b.cuerpo}" }
+    // Lo que no se tocó queda como estaba, con sus renglones vacíos.
+    let (_, antes) = partir_skill(b.skill.contenido)
+    if antes.len() > 0 && antes.trim() == b.cuerpo.trim() { return "$cabecera$antes" }
+    "$cabecera${if b.cabecera.len() > 0 { "\n" } else { "" }}${b.cuerpo.trim()}\n"
+}
+
+/// Por qué no se puede usar el slug escrito; vacío si anda, o si todavía no se escribió nada.
+pub fn App.problema_del_slug(s: App) -> str {
+    let b = s.skills.borrador
+    let slug = b.skill.slug.trim()
+    if b.de.len() > 0 || slug.len() == 0 { return "" }
+    if !slug_valido(slug) { return if slug.len() > 64 { "Up to 64 characters" } else { "Only a-z, 0-9, \"-\" and \"_\"" } }
+    if s.lugar_de_skill(slug) is .Some(i) && !s.skills.lista[i].borrada { "Already in use" } else { "" }
+}
+
+/// El slug es el nombre de la carpeta: sin uno que ande no se puede guardar.
+pub fn App.puede_guardar_skill(s: App) -> bool { s.skills.borrador.de.len() > 0 || (s.skills.borrador.skill.slug.trim().len() > 0 && s.problema_del_slug().len() == 0) }
+
+priv fn App.guardar_borrador_de_skill(mut s: App) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    if !s.puede_guardar_skill() { return }
+    // Lo que se escribió en el editor vale aunque no se haya tocado `Reload`.
+    if s.skills.borrador.archivo.len() > 0 { let _ = s.skills.borrador.releer() }
+    let b = s.skills.borrador.clone()
+    let slug = if b.de.len() > 0 { b.de.clone() } else { b.skill.slug.trim() }
+    let texto = b.texto()
+    let (falla, error): (Option<CampoSkill>, str) = if b.skill.descripcion.trim().len() == 0 {
+        (.Some(.Descripcion), "Required: agents read it to pick the skill")
+    } else if b.cuerpo.trim().len() == 0 { (.Some(.Cuerpo), "Write or paste the instructions") } else if texto.len() > TOPE_SKILL { (.Some(.Cuerpo), "A skill can take up to 256 KB") } else { (.None, "") }
+    s.skills.borrador.falla = falla
+    if error.len() > 0 {
+        s.error_modal = error
+        return
+    }
+    let nombre = b.skill.nombre.trim()
+    // Lo elegido en la ventana; si está prendida o no, como esté ahora.
+    let k = Skill { nombre: if nombre.len() > 0 { nombre } else { slug.clone() }, slug, descripcion: b.skill.descripcion.trim(), contenido: texto, claude: b.skill.claude, codex: b.skill.codex, antigravity: b.skill.antigravity }
+    if b.de.len() > 0 && s.lugar_de_skill(b.de) is .Some(i) { k.habilitada = s.skills.lista[i].habilitada }
+    let todas = [x.clone() for x in s.skills.lista if x.slug != k.slug]
+    todas.push(k.clone())
+    if escribir_manifiesto(todas).len() > TOPE_MANIFIESTO {
+        s.error_modal = "All skills together can take up to 1 MB"
+        return
+    }
+    s.modal = .Ninguno
+    s.cambiar_skill(k)
+}
+
+/// Se edita una copia en la carpeta de datos: lo que se escriba ahí no vale hasta volver y guardar.
+priv fn App.abrir_en_editor(mut s: App) needs { std.sys.Fs, std.sys.Process } {
+    let b = s.skills.borrador
+    let slug = if b.de.len() > 0 { b.de.clone() } else if slug_valido(b.skill.slug.trim()) { b.skill.slug.trim() } else { "new-skill" }
+    let datos = std.path.parent(s.db_ruta) catch { std.NotFound => return }
+    let carpeta = std.path.join(std.path.join(datos, "skills"), slug)
+    let ruta = std.path.join(carpeta, ARCHIVO_SKILL)
+    let texto = b.texto()
+    try {
+        std.sys.Fs.make_dir_all(carpeta)?
+        std.sys.Fs.write_atomic(ruta, std.bytes.of_str(texto))?
+    } catch { std.sys.IoError { .. } => {
+        s.error_modal = "Could not write $ruta"
+        return
+    } }
+    s.skills.borrador.archivo = ruta.clone()
+    s.skills.borrador.visto = texto
+    s.error_modal = if abrir_afuera(ruta) { "" } else { "Could not open an editor for $ruta" }
+}

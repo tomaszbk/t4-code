@@ -1,0 +1,424 @@
+/// Cómo se ve `Settings`: en la Mac una hoja con sus secciones a la izquierda; en el celular un índice y una página por
+/// sección. Todas se arman con lo mismo: un título afuera, un grupo de filas y, a la derecha de cada una, un solo control.
+namespace t4
+
+priv const ANCHO_AJUSTES: f32 = 920.0
+priv const ALTO_AJUSTES: f32 = 640.0
+priv const ANCHO_SECCIONES: f32 = 216.0
+
+pub fn SeccionAjustes.nombre(x: SeccionAjustes) -> str { match x { .General => "General", .Proveedores => "Providers", .Mcp => "MCP", .Skills => "Skills", .Automatizaciones => "Scheduled tasks", .Equipos => "Environments", .Acceso => "Sharing & access", .Archivados => "Archive", .Mantenimiento => "Maintenance" } }
+
+pub fn SeccionAjustes.icono(x: SeccionAjustes) -> Icono { match x { .General => .Engranaje, .Proveedores => .Agente, .Mcp => .Enchufe, .Skills => .Destellos, .Automatizaciones => .Automatica, .Equipos => .Equipos, .Acceso => .Candado, .Archivados => .Guardar, .Mantenimiento => .Llave } }
+
+/// De dónde cuelga el contenido de las secciones.
+pub fn App.lugar_de_ajustes(s: App) -> ui.Id {
+    let raiz = ui.key("raiz")
+    if s.movil.activo { raiz.child("cuerpo").child("pagina") } else { raiz.child("ajustes").child("centro").child("panel").child("lado") }
+}
+
+// --- Con qué se arma ---
+
+/// El título de un grupo y, si hace falta, un renglón con cómo está.
+pub struct Rotulo { pub clave: str, pub titulo: str, pub dice: str = "", pub mal: str = "" }
+
+/// Un título afuera, con lo que vaya a su derecha, y abajo las filas en un solo bloque.
+priv fn seccion(e: Estilos, r: Rotulo, mut v: ui.View<Msg>, al_lado: |mut ui.View<Msg>| -> (), filas: |mut ui.View<Msg>| -> ()) {
+    let clave = r.clave.clone()
+    v.col(clave, ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+        v.row("cabeza", ui.Box { w: .Fill, min_h: if e.movil { 36.0 } else { 28.0 }, gap: 12.0, align: .Center, pad: ui.Insets.xy(e.orilla_de_fila(), 0.0) }) { mut v =>
+            v.col("que", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+                v.text_box("titulo", r.titulo, .Fill, .Hug, e.rotulo)
+                if !e.movil { como_esta_la_seccion(e, r, 0.0, mut v) }
+            }
+            al_lado(mut v)
+        }
+        // En el celular los botones no le dejan lugar al lado.
+        if e.movil { como_esta_la_seccion(e, r, e.orilla_de_fila(), mut v) }
+        // El fondo es del color de la raya y las filas van a un punto: eso las separa.
+        v.col("grupo", ui.Box { w: .Fill, gap: 1.0, style: e.grupo }) { mut v => filas(mut v) }
+    }
+}
+
+priv fn como_esta_la_seccion(e: Estilos, r: Rotulo, orilla: f32, mut v: ui.View<Msg>) {
+    let (dice, mal) = (v.style(ui.Style { pad: ui.Insets.xy(orilla, 0.0), ..v.lookup_style(e.tenue) }), v.style(ui.Style { pad: ui.Insets.xy(orilla, 0.0), ..v.lookup_style(e.mal) }))
+    if r.dice.len() > 0 { v.text_box("dice", r.dice, .Fill, .Hug, dice) }
+    if r.mal.len() > 0 { v.text_box("mal", r.mal, .Fill, .Hug, mal) }
+}
+
+/// Lo que separa el texto de una fila del borde de su grupo.
+pub fn Estilos.orilla_de_fila(e: Estilos) -> f32 { if e.movil { 14.0 } else { 16.0 } }
+
+/// Una fila: qué es, un renglón más si hace falta, y `ancho` si lo que se cambia no entra al lado con la letra muy grande.
+pub struct FilaDeAjuste { pub clave: str, pub titulo: str, pub detalle: str = "", pub ancho: bool = false, pub icono: Option<Icono> = .None }
+
+priv fn fila_de_ajuste(e: Estilos, f: FilaDeAjuste, mut v: ui.View<Msg>, control: |mut ui.View<Msg>| -> ()) {
+    let clave = f.clave.clone()
+    if f.ancho && e.movil && e.k > 1.2 {
+        v.col(clave, ui.Box { w: .Fill, gap: 8.0, style: e.fila_de_grupo }) { mut v =>
+            v.text_box("titulo", f.titulo, .Fill, .Hug, e.ajuste)
+            control(mut v)
+        }
+        return
+    }
+    v.row(clave, ui.Box { w: .Fill, min_h: if e.movil { 56.0 } else { 52.0 }, gap: 16.0, align: .Center, style: e.fila_de_grupo }) { mut v =>
+        if f.icono is .Some(i) { icono(e, "icono", i, .Apagado, 16.0, mut v) }
+        v.col("que", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+            v.text_box("titulo", f.titulo, .Fill, .Hug, e.ajuste)
+            if f.detalle.len() > 0 { v.text_box("detalle", f.detalle, .Fill, .Hug, e.tenue) }
+        }
+        control(mut v)
+    }
+}
+
+/// Prendido o apagado, con los colores de la app: el de `ui.kit` trae los suyos.
+priv fn interruptor(si: bool, move msg: Msg, e: Estilos, mut v: ui.View<Msg>) {
+    let (ancho, alto): (f32, f32) = if e.movil { (46.0, 28.0) } else { (34.0, 20.0) }
+    v.row("cambiar", ui.Box { w: .Fixed { pt: ancho }, h: .Fixed { pt: alto }, align: .Center, justify: if si { .End } else { .Start }, pad: ui.Insets.xy(2.0, 2.0), style: if si { e.llave_si } else { e.llave_no } }) { mut v =>
+        v.on_click(msg)
+        v.rect("perilla", ui.Box { w: .Fixed { pt: alto - 4.0 }, h: .Fixed { pt: alto - 4.0 }, style: e.perilla })
+    }
+    v.describe_switch(si)
+}
+
+/// Pocas opciones en un solo control, con la elegida marcada. Cada una es su clave, lo que dice y lo que hace.
+priv fn segmentado(e: Estilos, clave: str, elegida: str, opciones: [(str, Msg)], mut v: ui.View<Msg>) {
+    v.row(clave, ui.Box { w: .Hug, gap: 2.0, style: e.tramos }) { mut v => for o in opciones { v.button_styled(o.0, o.0, if o.0 == elegida { e.tramo_elegido } else { e.tramo }, o.1.clone()) } }
+}
+
+/// El botón que abre una lista: lo elegido y una flecha.
+priv fn boton_de_lista(e: Estilos, clave: str, que: (Option<Icono>, str, bool), move msg: Msg, mut v: ui.View<Msg>) {
+    v.row(clave, ui.Box { w: .Hug, h: .Fixed { pt: if e.movil { 20.0 + 20.0 * e.k } else { 30.0 } }, gap: 7.0, align: .Center, style: e.de_lista(que.2) }) { mut v =>
+        v.on_click(msg)
+        if que.0 is .Some(i) { icono(e, "logo", i, .Apagado, 16.0, mut v) }
+        v.text("texto", recortar(que.1, e.pt(14.0, 13.5), if e.movil { e.ancho * 0.36 } else { 230.0 }), e.chico)
+        icono(e, "flecha", .Abajo, .Apagado, 12.0, mut v)
+    }
+}
+
+// --- La hoja de la Mac ---
+
+priv fn ancho_de_panel(ventana: f32) -> f32 { std.num.min(ventana - 40.0, ANCHO_AJUSTES) }
+
+priv fn hoja_de_escritorio(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    if !s.hoja_abierta() { return }
+    let cerrar = if s.conf.abierto { aj(.Cerrar) } else { aj(.Ir { pagina: s.pagina }) }
+    let cual = s.conf.seccion ?? .General
+    let p = paleta(s.oscuro, false)
+    let telon = v.style(ui.Style { bg: .Some(ui.Color.srgb(0, 0, 0, if s.oscuro { 0.6 } else { 0.35 })), overlay: true, blocks_input: true })
+    let nada = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+    let panel = v.style(ui.Style {
+        bg: .Some(p.fondo), border: .Some(p.borde), border_w: 1.0, radius: 16.0, overlay: true, blocks_input: true, clip_children: true
+        shadow_blur: 40.0, shadow_dy: 12.0, shadow_alpha: 0.4
+    })
+    v.stack("ajustes", ui.Box { w: .Fill, h: .Fill, style: telon }) { mut v =>
+        atajos(s, mut v)
+        // Con otra ventana o una lista encima, Escape es de ella.
+        if s.modal is .Ninguno && s.conf.selector is .Nada { v.key(.Escape, ui.Mods {}, s.volver_de_acceso() ?? (s.volver_de_fuente() ?? (s.volver_de_tarea() ?? cerrar.clone()))) }
+        v.rect("afuera", ui.Box { w: .Fill, h: .Fill, style: nada })
+        v.on_click(cerrar)
+        v.decorative()
+        // El pie sigue activo por encima del telón, en su mismo lugar.
+        if !s.sin_barra() {
+            v.col("barra", ui.Box { w: .Fixed { pt: e.ancho_barra }, h: .Fill, justify: .End }) { mut v => pie_de_barra(s, e, mut v) }
+        }
+        v.col("centro", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.row("panel", ui.Box { w: .Fixed { pt: ancho_de_panel(v.vp().w) }, h: .Fixed { pt: std.num.min(v.vp().h - if s.con_botones() { 2.0 * ALTO_ENCABEZADO } else { 2.0 * ALTO_PIE }, ALTO_AJUSTES) }, style: panel }) { mut v =>
+                if !s.conf.abierto { pagina(s, e, mut v); return }
+                v.scroll("secciones", ui.Box { w: .Fixed { pt: ANCHO_SECCIONES }, h: .Fill, gap: 2.0, style: e.barra, pad: ui.Insets.xy(10.0, 12.0) }) { mut v =>
+                    buscar_en_ajustes(s, e, mut v)
+                    let opciones = s.secciones_encontradas()
+                    if opciones.is_empty() { v.text_box("nada", "No matching settings", .Fill, .Hug, e.apagado) }
+                    for r in opciones {
+                        let x = r.seccion
+                        v.row(x.nombre(), ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, gap: 10.0, align: .Center, style: if x == cual { e.fila_elegida } else { e.fila } }) { mut v =>
+                            v.on_click(aj(.Configurar { seccion: .Some(x) }))
+                            icono(e, "icono", x.icono(), if x == cual { .Texto } else { .Apagado }, 16.0, mut v)
+                            v.text_box("texto", x.nombre(), .Fill, .Hug, e.chico)
+                        }
+                    }
+                }
+                v.rect("filo", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: e.raya })
+                v.col("lado", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                    v.row("cabeza", ui.Box { w: .Fill, h: .Fixed { pt: ALTO_ENCABEZADO }, gap: 7.0, align: .Center, pad: ui.Insets { left: 24.0 + 16.0, right: 12.0 } }) { mut v =>
+                        v.text("donde", "Settings", e.texto_apagado)
+                        v.text("barrita", "/", e.texto_apagado)
+                        v.text_box("titulo", cual.nombre(), .Fill, .Hug, e.titulo)
+                        boton_icono(e, "cerrar", .Cerrar, .Apagado, "Close", false, aj(.Cerrar), mut v)
+                    }
+                    contenido_de_ajustes(s, e, cual, mut v)
+                }
+            }
+        }
+    }
+}
+
+/// La lista abierta en una sección, o la de un filtro de `Usage`, con las filas que tocan.
+priv fn selector_de_ajustes(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    if !s.hoja_abierta() || s.conf.selector is .Nada { return }
+    let filtra = s.conf.selector is .EquiposDeUso | .ProveedoresDeUso
+    let ancho = if s.conf.selector is .Equipo || filtra { 236.0 * e.k } else { ANCHO_LISTA }
+    flotar(s, e, ("selector", ancho, !filtra || e.movil), aj(.Elegir { que: s.conf.selector }), mut v) { entra, mut v => lista_de_ajustes(s, e, entra, mut v) }
+}
+
+priv fn lista_de_ajustes(s: App, e: Estilos, entra: f32, mut v: ui.View<Msg>) {
+    if s.conf.selector is .EquiposDeUso | .ProveedoresDeUso { lista_de_filtros(s, e, entra, mut v); return }
+    let .Some(i) = s.equipo_a_configurar() else { return }
+    let q = s.equipos[i]
+    let servidor = q.servidor.id
+    match s.conf.selector {
+        .Nada | .EquiposDeUso | .ProveedoresDeUso => (),
+        .Tarea { lista } => opciones_de_tarea(s, e, lista, entra, mut v),
+        .ProyectoMcp => proyectos_mcp(s, e, servidor, entra, mut v),
+        .Equipo => for x in s.equipos { opcion_de_lista(e, ("e-${x.servidor.id}", x.servidor.nombre.clone(), ""), .Equipo, x.servidor.id == servidor, aj(.DeEquipo { servidor: x.servidor.id.clone() }), mut v) },
+        .Modelo => if q.config is .Some(c) {
+            let grupos = modelos_por_proveedor(c, "", c.modelo, [])
+            let cantidad: u64 = 1
+            for g in grupos { cantidad += g.filas.len() }
+            v.scroll("modelos", ui.Box { w: .Fill, h: alto_de_lista(cantidad, e, entra), gap: 2.0 }) { mut v =>
+                opcion_de_lista(e, ("ultimo", "Last used", ""), .Deshacer, c.modelo is .None, aj(.Modelo { servidor: servidor.clone(), cual: .None }), mut v)
+                for g in grupos { for m in g.filas {
+                    let elegido = m.es(c.modelo)
+                    let obvio = g.nombre.lower() is "claude" | "codex" | "antigravity" | ""
+                    let nombre = if obvio { m.rotulo.clone() } else { "${m.rotulo} · ${g.nombre}" }
+                    opcion_de_lista(e, (m.clave(), nombre, ""), g.logo, elegido, aj(.Modelo { servidor: servidor.clone(), cual: .Some(m.cual.clone()) }), mut v)
+                } }
+            }
+        },
+        .Permisos => if q.config is .Some(c) { filas_de_permisos(e, PERMISOS, c.modo_de(""), mut v) { m => aj(.Permisos { servidor: servidor.clone(), modo: m.clone() }) } },
+    }
+}
+
+// --- El celular ---
+
+/// Qué dice cada renglón del índice.
+priv fn App.resumen_de(s: App, x: SeccionAjustes) -> str {
+    match x {
+        .General => match s.tema { .Sistema => "System theme", .Claro => "Light theme", .Oscuro => "Dark theme" },
+        // Si la computadora no lo contó, no hay número.
+        .Proveedores | .Mcp | .Automatizaciones | .Acceso | .Archivados => "",
+        .Skills => {
+            let n = s.skills_a_la_vista().len()
+            if n == 0 { "None" } else { "$n" }
+        },
+        .Equipos => "${s.en_linea().len()} connected",
+        .Mantenimiento => "T4 $VERSION",
+    }
+}
+
+priv fn ajustes_en_celular(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    v.col("pagina", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        if s.conf.seccion is .Some(x) {
+            arriba(s, e, s.volver_de_acceso() ?? (s.volver_de_fuente() ?? (s.volver_de_tarea() ?? aj(.Configurar { seccion: .None }))), x.nombre(), "", 0, mut v) { _v => () }
+            contenido_de_ajustes(s, e, x, mut v)
+            return
+        }
+        arriba(s, e, aj(.Cerrar), "Settings", "", 0, mut v) { _v => () }
+        buscar_en_ajustes(s, e, mut v)
+        v.scroll("indice", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 14.0, right: 14.0, top: 8.0, bottom: 18.0 + s.movil.margen.bottom } }) { mut v =>
+            let opciones = s.secciones_encontradas()
+            if opciones.is_empty() { v.text_box("nada", "No matching settings", .Fill, .Hug, e.apagado); return }
+            v.col("grupo", ui.Box { w: .Fill, gap: 1.0, style: e.grupo }) { mut v =>
+                for r in opciones {
+                    let x = r.seccion
+                    v.row(x.nombre(), ui.Box { w: .Fill, min_h: 56.0, gap: 14.0, align: .Center, style: e.fila_de_grupo_tocable }) { mut v =>
+                        v.on_click(aj(.Configurar { seccion: .Some(x) }))
+                        icono(e, "icono", x.icono(), .Apagado, 18.0, mut v)
+                        if r.titulo.is_empty() {
+                            v.text_box("nombre", x.nombre(), .Fill, .Hug, e.ajuste)
+                            v.text("resumen", s.resumen_de(x), e.tenue)
+                        } else {
+                            v.col("resultado", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                                v.text_box("nombre", x.nombre(), .Fill, .Hug, e.ajuste)
+                                v.text_box("detalle", r.titulo, .Fill, .Hug, e.tenue)
+                            }
+                        }
+                        icono(e, "flecha", .Derecha, .Apagado, 14.0, mut v)
+                    }
+                }
+            }
+        }
+    }
+}
+
+// --- Las secciones ---
+
+priv fn contenido_de_ajustes(s: App, e: Estilos, cual: SeccionAjustes, mut v: ui.View<Msg>) {
+    let pad = if e.movil { ui.Insets { left: 14.0, right: 14.0, top: 14.0, bottom: 24.0 + s.movil.margen.bottom } } else { ui.Insets { left: 24.0, right: 24.0, top: 8.0, bottom: 24.0 } }
+    let clave = if cual is .Automatizaciones && s.conf.automatizaciones.editando { "editor-tarea" } else { "contenido-${cual.nombre()}" }
+    v.scroll(clave, ui.Box { w: .Fill, h: .Fill, gap: 24.0, pad }) { mut v =>
+        // Lo de las skills se cuenta en su título.
+        if s.aviso.len() > 0 && !(cual is .Skills) { v.text_box("aviso", s.aviso, .Fill, .Hug, v.style(ui.Style { pad: ui.Insets.xy(e.orilla_de_fila(), 0.0), ..v.lookup_style(e.apagado) })) }
+        match cual {
+            .General => generales(s, e, mut v),
+            .Proveedores => {
+                proveedores(s, e, mut v)
+                ajustes_fuentes_cuota(s, e, mut v)
+            },
+            .Mcp => servidores_mcp(s, e, mut v),
+            .Skills => skills_globales(s, e, mut v),
+            .Automatizaciones => automatizaciones(s, e, mut v),
+            .Equipos => computadoras(s, e, mut v),
+            .Acceso => ajustes_de_acceso(s, e, mut v),
+            .Archivados => archivados(s, e, mut v),
+            .Mantenimiento => mantenimiento(s, e, mut v),
+        }
+    }
+}
+
+priv fn generales(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    seccion(e, Rotulo { clave: "aca", titulo: "This app" }, mut v, { _v => () }) { mut v =>
+        let temas: [(str, Msg); 3] = [("System", aj(.Tema { cual: .Sistema })), ("Light", aj(.Tema { cual: .Claro })), ("Dark", aj(.Tema { cual: .Oscuro }))]
+        fila_de_ajuste(e, FilaDeAjuste { clave: "tema", titulo: "Theme", ancho: true }, mut v) { mut v => segmentado(e, "cual", match s.tema { .Sistema => "System", .Claro => "Light", .Oscuro => "Dark" }, temas, mut v) }
+        let letras: [(str, Msg)] = [(l.nombre(), aj(.Letra { cual: l })) for l in LETRAS]
+        fila_de_ajuste(e, FilaDeAjuste { clave: "letra", titulo: "Text size", ancho: true }, mut v) { mut v => segmentado(e, "cual", s.letra.nombre(), letras, mut v) }
+        if !e.movil { fila_de_ajuste(e, FilaDeAjuste { clave: "densa", titulo: "Compact thread list", detalle: "One line per thread" }, mut v) { mut v => interruptor(s.densa, aj(.Densa), e, mut v) } }
+        if e.movil {
+            fila_de_ajuste(e, FilaDeAjuste { clave: "avisos", titulo: "Thread alerts", detalle: "Questions, approvals and results while connected" }, mut v) { mut v =>
+                v.button_styled("ajustar", "Manage", e.boton, mov(.AjustarAvisos))
+            }
+        }
+        // Con una sola no hay entre cuáles elegir.
+        if s.equipos.len() > 1 {
+            fila_de_ajuste(e, FilaDeAjuste { clave: "potente", titulo: "Run new threads on the most powerful computer", detalle: "Only computers with the same agent and account" }, mut v) { mut v => interruptor(s.a_la_mas_potente, aj(.Eco), e, mut v) }
+        }
+        filas_de_preferencias(s, e, mut v)
+    }
+    let .Some(i) = s.equipo_a_configurar() else { return }
+    let q = s.equipos[i]
+    seccion(e, Rotulo { clave: "nuevos", titulo: "New threads" }, mut v, { mut v =>
+        cual_equipo(s, e, mut v)
+    }) { mut v =>
+        let .Some(c) = q.config else {
+            sin_config(e, q, mut v)
+            return
+        }
+        let (logo, actual): (Option<Icono>, str) = if c.modelo is .Some(m) { (.Some(if c.proveedor(m.instancia) is .Some(p) { p.logo() } else { logo_de(m.instancia) }), c.rotulo(m)) } else { (.None, "Last used") }
+        fila_de_ajuste(e, FilaDeAjuste { clave: "modelo", titulo: "Default model", ancho: true }, mut v) { mut v => boton_de_lista(e, "elegir", (logo, actual.clone(), s.conf.selector is .Modelo), aj(.Elegir { que: .Modelo }), mut v) }
+        let modo = c.modo_de("")
+        fila_de_ajuste(e, FilaDeAjuste { clave: "permisos", titulo: "Default permissions", ancho: true }, mut v) { mut v =>
+            boton_de_lista(e, "elegir", (.Some(icono_de_permisos(modo)), rotulo_de_permisos(modo), s.conf.selector is .Permisos), aj(.Elegir { que: .Permisos }), mut v)
+        }
+    }
+}
+
+priv fn computadoras(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    seccion(e, Rotulo { clave: "conectadas", titulo: "Computers" }, mut v, { mut v =>
+        boton_con_icono(e, "vincular", (.Mas, .Apagado, 16.0), "Connect a computer", e.chico, e.boton, .Abrir { modal: .Conectar }, mut v)
+    }) { mut v =>
+        if s.equipos.is_empty() { fila_de_ajuste(e, FilaDeAjuste { clave: "nada", titulo: if s.buscando_t3() { "Looking for T3 Code on ${esta_computadora()}…" } else { s.o_el_fallo("No computers connected yet") } }, mut v) { _v => () } }
+        for q in s.equipos { computadora(e, q, mut v) }
+    }
+    disponibles(s, e, false, mut v)
+}
+
+priv fn disponibles(s: App, e: Estilos, enlace: bool, mut v: ui.View<Msg>) {
+    let halladas = s.halladas()
+    let cerrado = s.puede_arrancar_t3()
+    if halladas.is_empty() && !cerrado && !enlace { return }
+    let titulo = if !halladas.is_empty() || cerrado { "Available" } else if s.buscando_t3() { "Looking for T3 Code…" } else { "No computers online" }
+    seccion(e, Rotulo { clave: "halladas", titulo }, mut v, { mut v =>
+        if enlace { v.button_styled("pegar", "Paste a pairing link", e.boton, .Abrir { modal: .Conectar }) }
+    }) { mut v =>
+        if cerrado { fila_de_arranque(s, e, mut v) }
+        for h in halladas {
+            let detalle = primera_linea(h.motivo)
+            fila_de_ajuste(e, FilaDeAjuste { clave: "hallada-${h.id}", titulo: if h.nombre.len() > 0 { h.nombre.clone() } else { h.direccion.clone() }, detalle, icono: .Some(.Equipo) }, mut v) { mut v => v.button_styled("conectar", if s.conectando_a(h.id) { "Connecting…" } else { "Connect" }, e.boton, .ConectarHallada { id: h.id.clone() }) }
+        }
+    }
+}
+
+/// Qué T3 Code corre, o nada si todavía no lo contó.
+priv fn Equipo.version(q: Equipo) -> str { if q.config is .Some(c) && c.version.len() > 0 { "T3 Code ${c.version}" } else { "" } }
+
+/// Con qué anda: los núcleos y la memoria.
+pub fn Equipo.recursos(q: Equipo) -> str {
+    let partes: Vec<str> = []
+    if q.nucleos > 0 { partes.push("${q.nucleos} cores") }
+    if q.memoria >= 1_073_741_824 { partes.push("${(q.memoria + 536_870_912) / 1_073_741_824} GB") }
+    std.text.join(partes, " · ")
+}
+
+priv fn computadora(e: Estilos, q: Equipo, mut v: ui.View<Msg>) {
+    let tinta = if q.enlace is .EnLinea && !q.reclamando { e.bien } else if q.enlace is .SinPermiso { e.mal } else { e.aviso }
+    v.row("equipo-${q.servidor.id}", ui.Box { w: .Fill, min_h: 56.0, gap: 16.0, align: .Center, style: e.fila_de_grupo }) { mut v =>
+        icono(e, "icono", .Equipo, .Apagado, 16.0, mut v)
+        v.col("que", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+            v.text_box("nombre", q.servidor.nombre, .Fill, .Hug, e.ajuste)
+            let version = q.version()
+            let recursos = q.recursos()
+            // En el celular cada cosa va en su renglón: con los botones al lado no entran.
+            let al_lado = if e.movil { "" } else { std.text.join([x.clone() for x in [version.clone(), recursos.clone()] if x.len() > 0], " · ") }
+            v.row("como", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                v.text("estado", q.como_esta(), tinta)
+                if al_lado.len() > 0 { v.text_box("detalle", al_lado, .Fill, .Hug, e.tenue) }
+            }
+            if e.movil && version.len() > 0 { v.text_box("version", version, .Fill, .Hug, e.tenue) }
+            if e.movil && recursos.len() > 0 { v.text_box("recursos", recursos, .Fill, .Hug, e.tenue) }
+            let motivo = q.diagnostico()
+            if motivo.len() > 0 { v.text_box("motivo", motivo, .Fill, .Hug, e.tenue) }
+        }
+        if q.enlace is .EnLinea && q.config is .Some(c) && c.se_renombra {
+            boton_icono(e, "renombrar", .Lapiz, .Apagado, "Rename ${q.servidor.nombre}", false, .RenombrarEquipo { servidor: q.servidor.id.clone() }, mut v)
+        }
+        v.button_styled("desconectar", "Disconnect", e.boton, .PedirDesconectar { servidor: q.servidor.id.clone() })
+    }
+}
+
+/// Por qué no anda y qué se puede hacer.
+pub fn Equipo.diagnostico(q: Equipo) -> str {
+    if q.reclamando { return "" }
+    match q.enlace {
+        .SinPermiso => "Its access was revoked. Run t3 pair on it and connect it again.",
+        .Cortado | .Conectando => match q.por_que {
+            "" => "",
+            "Could not open the connection" | "Could not reach the server" => "No answer at ${q.servidor.direccion}. Check that it is on, on the same network, and running T3 Code.",
+            "The server went silent" => "It stopped answering. It may be asleep or off the network.",
+            "The connection dropped" | "The server closed the connection" => "The connection dropped. T3 Code may be restarting.",
+            _ => "${q.por_que}.",
+        },
+        _ => "",
+    }
+}
+
+priv fn modal_renombrar(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    v.field("nombre", "Machine name", s.renombre.nombre, e.spec(s.renombre.nombre), { move t => .EscribirNombreDeEquipo { texto: t } })
+    v.on_key(.Enter, ui.Mods {}, .GuardarNombreDeEquipo)
+    if s.error_modal.len() > 0 { v.text_box("error", s.error_modal, .Fill, .Hug, e.mal) }
+    v.row("acciones", ui.Box { w: .Fill, gap: 8.0, justify: .End }) { mut v =>
+        v.button_styled("cancelar", "Cancel", e.boton, .Abrir { modal: .Ninguno })
+        v.button_styled("guardar", if s.renombre.guardando { "Saving…" } else { "Save" }, e.principal, .GuardarNombreDeEquipo)
+    }
+}
+
+priv fn mantenimiento(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    seccion(e, Rotulo { clave: "aca", titulo: "This app" }, mut v, { _v => () }) { mut v =>
+        filas_de_version(s, e, mut v)
+        fila_de_base(e, ("base", "Local database"), (s.db_info.clone(), s.base_dijo.clone()), .Some(.Reclamar), mut v)
+    }
+    for q in s.equipos {
+        // Lo que no contó todavía no tiene nada que mantener.
+        let viejas: Option<bool> = if q.config is .Some(c) { c.borra_viejas } else { .None }
+        if q.base is .None && viejas is .None && !q.reclamando { continue }
+        seccion(e, Rotulo { clave: "equipo-${q.servidor.id}", titulo: q.servidor.nombre.clone() }, mut v, { _v => () }) { mut v =>
+            if q.base is .Some(b) {
+                let cuanto = if b.recuperables > 0 { "${medida(b.bytes)} · ${medida(b.recuperables)} free inside" } else { medida(b.bytes) }
+                let msg: Option<Msg> = if b.vale_la_pena() && !q.reclamando { .Some(.PedirReclamo { servidor: q.servidor.id.clone() }) } else { .None }
+                fila_de_base(e, ("base", "Server database"), (cuanto, if q.reclamando { "Rebuilding…" } else { q.reclamo_dijo.clone() }), msg, mut v)
+            } else if q.reclamando { fila_de_base(e, ("base", "Server database"), ("", "Rebuilding…"), .None, mut v) }
+            if viejas is .Some(si) {
+                fila_de_ajuste(e, FilaDeAjuste { clave: "viejas", titulo: "Delete old tool calls", detalle: if e.movil { "After 2 idle days in subagents, 30 in others. Can't be undone." } else { "After 2 idle days in subagents and 30 in other threads. This can't be undone." } }, mut v) { mut v =>
+                    interruptor(si, aj(.BorrarViejas { servidor: q.servidor.id.clone(), si: !si }), e, mut v)
+                }
+            }
+        }
+    }
+}
+
+/// Lo que ocupa una base y, al lado del botón, cómo salió achicarla. En el celular eso va abajo del nombre: no entra.
+priv fn fila_de_base(e: Estilos, que: (str, str), dice: (str, str), move msg: Option<Msg>, mut v: ui.View<Msg>) {
+    let detalle = if e.movil && dice.1.len() > 0 { if dice.0.len() > 0 { "${dice.0} · ${dice.1}" } else { dice.1.clone() } } else { dice.0.clone() }
+    fila_de_ajuste(e, FilaDeAjuste { clave: que.0.clone(), titulo: que.1.clone(), detalle }, mut v) { mut v =>
+        if !e.movil && dice.1.len() > 0 { v.text("dijo", corto(dice.1, 60), e.tenue) }
+        if msg is .Some(m) { v.button_styled("reclamar", "Reclaim", e.boton, m.clone()) }
+    }
+}

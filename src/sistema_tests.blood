@@ -1,0 +1,85 @@
+/// Lo de Linux, con programas de mentira: corre igual en la Mac.
+namespace t4
+
+/// Un programa que hace lo que dice `guion`.
+pub fn programa_falso(ruta: str, guion: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, ErrorVcs } {
+    std.sys.write_text(ruta, "#!/bin/sh\n$guion\n")?
+    let _ = correr("/bin/chmod", ["+x", ruta.clone()], "/")?
+}
+
+priv fn con_entorno(pares: [(str, str)], linux: bool) -> str fails { std.Malformed } {
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from(pares)?) } { carpeta_de_datos(linux, "/home/ada") }
+}
+
+test "la carpeta de los datos sigue la norma XDG en Linux y no se mueve en la Mac" {
+    assert con_entorno([], true)? == "/home/ada/.local/share/t4"
+    assert con_entorno([("XDG_DATA_HOME", "/datos")], true)? == "/datos/t4"
+    // Vacía o relativa no vale.
+    assert con_entorno([("XDG_DATA_HOME", "")], true)? == "/home/ada/.local/share/t4" && con_entorno([("XDG_DATA_HOME", "datos")], true)? == "/home/ada/.local/share/t4"
+    assert con_entorno([("XDG_DATA_HOME", "/datos"), ("T4_DATA", "/prueba")], true)? == "/prueba"
+    assert con_entorno([("XDG_DATA_HOME", "/datos")], false)? == "/home/ada/Library/Application Support/T4" && con_entorno([("T4_DATA", "/prueba")], false)? == "/prueba"
+}
+
+test "el tema sale del portal del escritorio" {
+    assert leer_esquema("(<<uint32 1>>,)\n") == .Some(true) && leer_esquema("(<<uint32 2>>,)\n") == .Some(false) && leer_esquema("(<<uint32 0>>,)") == .Some(false)
+    // El de una sola vuelta, de los portales nuevos.
+    assert leer_esquema("(<uint32 1>,)") == .Some(true)
+    for raro in ["", "()", "(<<'dark'>>,)", "(<<uint32 7>>,)", "(<<uint32 12>>,)", "uint32 "] { assert leer_esquema(raro) is .None }
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-portal-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let gdbus = tmp.join("gdbus")?
+        programa_falso(gdbus, "echo \"$$@\" > '${tmp.path()}/pidio'; echo '(<<uint32 1>>,)'")?
+        assert oscuro_del_portal(gdbus) == .Some(true)
+        assert std.sys.Fs.read_text(tmp.join("pidio")?)?.contains("--method org.freedesktop.portal.Settings.Read org.freedesktop.appearance color-scheme")
+        // Sin portal, colgado o sin `gdbus`: no se sabe, y quien pregunta decide.
+        programa_falso(gdbus, "echo 'Error: GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown' >&2; exit 1")?
+        assert oscuro_del_portal(gdbus) is .None
+        programa_falso(gdbus, "sleep 30")?
+        assert oscuro_del_portal(gdbus) is .None && oscuro_del_portal("/no/existe") is .None
+    }
+}
+
+test "abrir afuera no espera a que se cierre el programa, y se entera si falla" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-abrir-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (abre, marca) = (tmp.join("xdg-open")?, tmp.join("abrio")?)
+        // Un navegador que recién termina de abrir después de que ya se contestó.
+        programa_falso(abre, "sleep 1.5; printf %s \"$$1\" > '$marca'; sleep 20")?
+        let antes = std.sys.Clock.now()
+        assert abrir_sin_esperar(abre, "https://x.test/?a=1&b='dos'")
+        assert std.sys.Clock.now() - antes < 5 * SEGUNDO && !std.sys.Fs.exists(marca)?
+        for _ in 0..60 { if !existe(marca) { let _ = correr("/bin/sleep", ["0.1"], "/")? } }
+        assert std.sys.Fs.read_text(marca)? == "https://x.test/?a=1&b='dos'"
+        programa_falso(abre, "exit 0")?
+        assert abrir_sin_esperar(abre, "/x")
+        programa_falso(abre, "exit 3")?
+        assert !abrir_sin_esperar(abre, "/x") && !abrir_sin_esperar("/no/existe", "/x")
+    }
+}
+
+test "en Linux, una imagen copiada se guarda y un texto no se toca" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-pegar-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (wl, x) = (tmp.join("wl-paste")?, tmp.join("xclip")?)
+        let en = tmp.join("pegado/uno/image.png")?
+        // Wayland: el programa contesta qué hay, y después los bytes.
+        programa_falso(wl, r#"case "$1" in --list-types) printf 'text/html\nimage/png\n';; --type) [ "$2" = image/png ] && printf '\211PNG\r\n\032\nbytes';; esac"#)?
+        assert copiado_con(wl, en, true) == [en.clone()]
+        assert std.sys.Fs.read(en)?.len() == 13
+        // X11, con el orden de sus argumentos y otro formato.
+        programa_falso(x, r#"[ "$1 $2" = '-selection clipboard' ] || exit 1
+case "$*" in *TARGETS*) printf 'TARGETS\nimage/jpeg\n';; *image/jpeg*) printf 'foto';; *) exit 1;; esac"#)?
+        assert copiado_con(x, en, false) == [tmp.join("pegado/uno/image.jpg")?]
+        // Los archivos copiados van ellos mismos.
+        programa_falso(wl, r#"case "$1" in --list-types) printf 'text/uri-list\ntext/plain\n';; *) printf 'file:///home/ada/una%%20foto.png\r\nhttps://x.test/\r\n';; esac"#)?
+        assert copiado_con(wl, en, true) == ["/home/ada/una foto.png"]
+        // Texto, nada, colgado, o sin el programa: se sigue como siempre.
+        programa_falso(wl, "printf 'text/plain;charset=utf-8\\nUTF8_STRING\\n'")?
+        assert copiado_con(wl, en, true).is_empty()
+        programa_falso(wl, "exit 1")?
+        assert copiado_con(wl, en, true).is_empty() && copiado_con("/no/existe", en, true).is_empty()
+    }
+}

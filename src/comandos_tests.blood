@@ -1,0 +1,161 @@
+namespace t4
+
+priv fn respuesta_completa() -> Item { Item { id: "lista", tipo: .Asistente, texto: "Listo", corrida: "terminada", mensaje: "m", orden: 1 } }
+
+test "comandos locales: cupo desde el menú y pegado con turno activo, sin guiar ni encolar" {
+    provide { std.sys.Host } {
+        for movil in [false, true] {
+            let b = banco_con_hilo()?
+            if movil { b.en_celular() }
+            b.mesa.app.turno.corrida = "r"
+            b.mesa.app.uso.medida = .Costo
+            b.mesa.app.tocar(.Escribir { texto: "/usa" })
+            assert b.mesa.app.sugerencias.len() == 1 && b.mesa.app.sugerencias[0].texto == "/usage-limits"
+            b.mesa.app.tocar(.Sugerida { cual: 0 })
+            assert b.mesa.app.comandos.topes == "codex" && b.mensaje().is_empty() && b.mesa.app.uso.medida is .Costo
+            assert b.mesa.app.ordenes.len() == 1 && b.mesa.app.ordenes[0] is .A { servidor: "s1", encargo: .Preguntar { de: .Topes, metodo: "server.refreshProviders", .. } }
+            b.mesa.app.ordenes.clear()
+            b.mesa.app.tocar(.CerrarLimites)
+            if movil { b.mesa.app.equipos[0].enlace = .Cortado }
+            b.mesa.app.tocar(.Pegar { rutas: [], texto: " /USAGE-limits \n" })
+            b.mesa.app.mandar(true)
+            assert b.mensaje().is_empty() && b.mesa.app.comandos.topes == "codex" && b.mandado().is_empty()
+            assert b.mesa.app.por_enviar.is_empty()
+            b.mesa.app.borrador = Borrador { texto: "/fork", corrige: "r" }
+            b.mesa.app.mandar(false)
+            assert b.mandado().is_empty() && b.mensaje() == "/fork" && b.mesa.app.borrador.corrige == "r"
+        }
+    }
+}
+
+test "comandos locales: fork elige la respuesta terminada, sin respuesta conserva el borrador" {
+    provide { std.sys.Host } {
+        let b = banco_con_hilo()?
+        b.mesa.app.borrador.texto = "/fork"
+        b.mesa.app.mandar(false)
+        assert b.mandado().is_empty() && b.mensaje() == "/fork" && !b.mesa.app.aviso.is_empty()
+        let cancelada = leer_item(std.json.Cursor.new(r#"{"type":"assistant_message","id":"c","text":"No","runId":"cancelada","status":"cancelled"}"#))?
+        b.mesa.app.items = [respuesta_completa(), cancelada, Item { id: "en-curso", activo: true, tipo: .Asistente, texto: "…", corrida: "otra" }]
+        b.mesa.app.tocar(.Escribir { texto: "/for" })
+        b.mesa.app.tocar(.Sugerida { cual: 0 })
+        let enviados = b.mandado()
+        assert b.mensaje().is_empty() && enviados.len() == 1 && enviados[0].contains("thread.fork")
+        assert enviados[0].contains(r#""sourceThreadId":"h""#) && enviados[0].contains(r#""runId":"terminada""#) && !enviados[0].contains("message.dispatch")
+    }
+}
+
+test "comandos locales: una página que llegó tarde no consume el texto nuevo" {
+    provide { std.sys.Host } {
+        let b = banco_con_hilo()?
+        b.mesa.app.antes = "cursor"
+        b.mesa.app.borrador.texto = "/fork"
+        b.mesa.app.mandar(false)
+        assert b.mesa.app.trayendo && b.mesa.app.ordenes[0] is .Historia { .. }
+        b.mesa.app.ordenes.clear()
+        b.mesa.app.tocar(.Escribir { texto: "otra cosa" })
+        b.mesa.app.recibir("s1", .Historia { hilo: "h", items: [respuesta_completa()], subagentes: [], antes: "", error: "" })
+        assert b.mandado().is_empty() && b.mensaje() == "otra cosa"
+    }
+}
+
+test "comandos locales: clear arma una sola sesión, no la guía y se puede cancelar" {
+    provide { std.sys.Host } {
+        let b = banco_con_hilo()?
+        b.mesa.app.items = [respuesta_completa()]
+        b.mesa.app.borrador.texto = "/clear"
+        b.mesa.app.mandar(false)
+        assert b.mandado().is_empty() && b.mensaje() == "/clear" && !b.mesa.app.borrador.sesion_nueva
+        b.mesa.app.equipos[0].config = .Some(leer_config(std.json.Cursor.new(r#"{"environment":{"capabilities":{"freshContext":true}}}"#))?)
+        b.mesa.app.mandar(false)
+        assert b.mandado().is_empty() && b.mensaje().is_empty() && b.mesa.app.borrador.sesion_nueva
+        let otro = banco_con_hilo()?
+        otro.mesa.app.recuperar_borradores(b.mesa.app.borradores_de_ahora())
+        assert otro.mesa.app.borrador.sesion_nueva
+        otro.mesa.app.tocar(.CancelarSesion)
+        assert !otro.mesa.app.borrador.guardable()
+        b.mesa.app.turno.corrida = "r"
+        b.mesa.app.borrador.texto = "empezá"
+        b.mesa.app.mandar(true)
+        let enviados = b.mandado()
+        assert enviados.len() == 1 && enviados[0].contains(r#""freshContext":true"#) && enviados[0].contains("queue_after_active")
+        assert !b.mesa.app.borrador.sesion_nueva
+        for t in ["/goal seguir", "/compact", "Explicá /fork y /clear", "/usr/bin/app"] {
+            b.mesa.app.borrador.texto = t.clone()
+            b.mesa.app.mandar(false)
+            let m = b.mandado()
+            assert m.len() == 1 && m[0].contains("message.dispatch") && m[0].contains(t) && !m[0].contains("freshContext")
+        }
+    }
+}
+
+test "comandos locales: la pregunta lateral solo sale al hijo confirmado y el rechazo la devuelve" {
+    provide { std.sys.Host } {
+        for error in ["", "denegado"] {
+            let b = banco_con_hilo()?
+            b.mesa.app.aparta = true
+            b.mesa.app.borrador.texto = "/btw /btw ayudame"
+            b.mesa.app.mandar(false)
+            let clave = b.clave_de_la_orden()
+            let .A { encargo: .Mandar { carga, .. }, .. } = b.mesa.app.ordenes[0] else { assert false; return }
+            let hijo = txt(std.json.Cursor.new(carga), "targetThreadId")
+            assert !hijo.is_empty() && carga.contains("sideChat") && !carga.contains("ayudame")
+            b.mesa.app.ordenes.clear()
+            b.mesa.app.contestado(clave, error)
+            if error.is_empty() {
+                let envios: Vec<str> = []
+                for o in b.mesa.app.ordenes { if o is .A { encargo: .Mandar { carga: c, .. }, .. } && c.contains("message.dispatch") { envios.push(c.clone()) } }
+                assert envios.len() == 1 && txt(std.json.Cursor.new(envios[0]), "threadId") == hijo
+                assert txt(std.json.Cursor.new(envios[0]), "text") == "ayudame"
+            } else { assert b.mandado().is_empty() && b.mensaje() == "/btw /btw ayudame" }
+        }
+    }
+}
+
+test "comandos locales: expansión solo de archivo legible completo y en el mismo borrador" {
+    provide { std.sys.Host } {
+        let b = banco_con_hilo()?
+        let c = config_de_compositor()?
+        c.proveedores[0].comandos = leer_comandos(std.json.Cursor.new(r#"{"skills":[{"name":"guia","enabled":true,"path":"/skills/guia/SKILL.md"},{"name":"guion","enabled":true,"path":"skill://guion"}]}"#))?
+        b.mesa.app.equipos[0].config = .Some(c)
+        for caso in ["truncado", "error", "cambio", "ok"] {
+            b.mesa.app.tocar(.Escribir { texto: "usá :gui" })
+            assert b.mesa.app.sugerencias.len() == 1 && b.mesa.app.sugerencias[0].texto == ":guia"
+            b.mesa.app.tocar(.Sugerida { cual: 0 })
+            let .Some(x) = b.mesa.app.comandos.expansion.clone() else { assert false; return }
+            if caso == "cambio" { b.mesa.app.tocar(.Escribir { texto: "cambió" }) }
+            let valor = "{\"contents\":\"---\\nname: guia\\n---\\nInstrucciones\",\"truncated\":${caso == "truncado"}}"
+            b.mesa.app.contestaron("s1", .ExpandirSkill { pedido: x.pedido }, valor, if caso == "error" { "No" } else { "" })
+            assert b.mensaje() == if caso == "ok" { "usá Instrucciones\n" } else if caso == "cambio" { "cambió" } else { "usá :gui" }
+        }
+        assert instrucciones_de_skill(r#"{"exists":false,"contents":"dato"}"#).is_empty()
+        b.mesa.app.tocar(.Escribir { texto: "$$gui" })
+        assert b.mesa.app.sugerencias.len() == 2
+    }
+}
+
+test "comandos locales: feedback requiere confirmación, responde una vez y conserva la edición posterior" {
+    provide { std.sys.Host } {
+        let b = banco_con_hilo()?
+        b.mesa.app.items = [respuesta_completa()]
+        let original = "/feedback no se ve"
+        b.mesa.app.tocar(.Escribir { texto: original.clone() })
+        b.mesa.app.mandar(false)
+        assert b.mesa.app.comandos.confirmar == original && b.mandado().is_empty()
+        b.mesa.app.tocar(.ConfirmarOpinion { aceptar: false })
+        assert b.mensaje() == original && b.mandado().is_empty()
+        b.mesa.app.mandar(false)
+        b.mesa.app.tocar(.ConfirmarOpinion { aceptar: true })
+        b.mesa.app.tocar(.ConfirmarOpinion { aceptar: true })
+        assert b.mesa.app.ordenes.len() == 1
+        let .A { encargo: .Preguntar { de: .Opinion { pedido, .. }, metodo: "provider.uploadFeedback", carga }, .. } = b.mesa.app.ordenes[0] else { assert false; return }
+        assert txt(std.json.Cursor.new(carga), "reason") == "no se ve"
+        let id = pedido
+        b.mesa.app.tocar(.Escribir { texto: "más" })
+        b.mesa.app.contestaron("s1", .Opinion { pedido: id, original: original.clone() }, r#"{"feedbackId":"ok"}"#, "")
+        assert b.mensaje() == "más" && b.mesa.app.comandos.opinion == 0
+        b.mesa.app.ordenes.clear()
+        b.mesa.app.tocar(.Escribir { texto: "/secret" })
+        b.mesa.app.mandar(false)
+        assert b.mandado().is_empty() && b.mensaje() == "/secret"
+    }
+}

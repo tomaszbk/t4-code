@@ -1,0 +1,223 @@
+/// Lo que pregunta el agente ocupa el lugar del mensaje, como en T3: en la Mac de a una y se contesta en el mismo
+/// campo; en el celular, todas en una tarjeta.
+namespace t4
+
+/// Por dónde se va en el pedido a la vista. Con otro pedido empieza de nuevo.
+@derive(std.Default) pub struct PasoPregunta {
+    pub pedido: str = ""
+    pub cual: u64 = 0
+    pub plegada: bool = false
+    /// Al elegir una sola opción sigue sola, con un momento para ver cuál quedó marcada.
+    pub avanza: Option<u64> = .None
+}
+
+@derive(Copy) pub enum ToquePregunta { Seguir, Volver, Plegar, Descartar }
+
+priv const VER_LO_MARCADO: u64 = 200_000_000
+
+priv fn preg(toque: ToquePregunta) -> Msg { .PasoDePregunta { toque } }
+
+/// El pedido que se contesta ahora, si hay uno. Los demás esperan.
+pub fn App.por_responder(s: App) -> Option<u64> {
+    for i in 0..s.items.len() {
+        let it = s.items[i]
+        if it.tipo is .Pregunta && it.activo && !it.preguntas.is_empty() && !s.respondiendo(it.pedido) { return .Some(i) }
+    }
+    .None
+}
+
+pub fn App.paso_de(s: App, it: Item) -> PasoPregunta {
+    let pedido = s.prefijo_pedido(it.pedido)
+    if s.paso.pedido == pedido && s.paso.cual < it.preguntas.len() { s.paso.clone() } else { PasoPregunta { pedido } }
+}
+
+/// La pregunta que se contesta en el lugar del mensaje, si se puede escribir.
+pub fn App.pregunta_del_campo(s: App) -> Option<(str, Pregunta)> {
+    if s.movil.activo { return .None }
+    let it = s.items[s.por_responder()?]
+    let q = it.preguntas[s.paso_de(it).cual]
+    if q.libre { .Some((s.clave_pregunta(it.pedido, q.id), q.clone())) } else { .None }
+}
+
+priv fn sitio_del_compositor() -> ui.Id { ui.key("raiz").child("cuerpo").child("centro").child("chat").child("pie").child("compositor") }
+
+pub fn App.campo_de_respuesta(s: App) -> Option<ui.Id> {
+    let (_, q) = s.pregunta_del_campo()?
+    .Some(sitio_del_compositor().child("respuesta-${q.id}").child("campo"))
+}
+
+/// Después de marcar en la Mac. Una de varias marcas espera a que se siga.
+pub fn App.seguir_en_un_rato(mut s: App, clave: str, valor: str) needs { std.sys.Clock } {
+    if s.movil.activo { return }
+    let i = s.por_responder() ?? return
+    let p = s.paso_de(s.items[i])
+    let q = s.items[i].preguntas[p.cual].clone()
+    if q.varias || s.clave_pregunta(s.items[i].pedido, q.id) != clave || !s.edicion_pregunta(clave, q).valores.contains(valor) { return }
+    p.avanza = .Some(std.sys.Clock.now() + VER_LO_MARCADO)
+    s.paso = p
+}
+
+pub fn App.avanzar_sola(mut s: App) -> bool needs { std.sys.Random, std.sys.Clock } {
+    let cuando = s.paso.avanza ?? return false
+    if std.sys.Clock.now() < cuando { return false }
+    s.paso.avanza = .None
+    if s.por_responder() is .Some(i) && s.prefijo_pedido(s.items[i].pedido) == s.paso.pedido { s.tocar_pregunta(.Seguir) }
+    true
+}
+
+pub fn App.tocar_pregunta(mut s: App, toque: ToquePregunta) needs { std.sys.Random, std.sys.Clock } {
+    let i = s.por_responder() ?? return
+    let it = s.items[i].clone()
+    let p = s.paso_de(it)
+    p.avanza = .None
+    // El cursor sigue a la pregunta solo si ya estaba en la anterior.
+    let escribia = s.campo_de_respuesta() is .Some(c) && c == s.foco_visto
+    match toque {
+        .Plegar => p.plegada = !p.plegada,
+        .Volver => if p.cual > 0 { p.cual -= 1; p.plegada = false },
+        .Seguir => {
+            if s.mandar_dictado(.Normal) { return }
+            if p.cual + 1 >= it.preguntas.len() { s.responder(i); return }
+            if s.respuesta_a(it.pedido, it.preguntas[p.cual]) is .Err(motivo) { s.aviso = motivo; return }
+            s.aviso = ""
+            p.cual += 1
+            p.plegada = false
+        },
+        .Descartar => { s.descartar_pregunta(i); return },
+    }
+    s.paso = p
+    if escribia { s.enfocar = true }
+}
+
+/// El círculo o el cuadrado de una opción.
+priv fn marca(e: Estilos, varias: bool, si: bool, mut v: ui.View<Msg>) {
+    if varias { tilde(e, if si { .Si } else { .No }, mut v); return }
+    let lleno = v.lookup_style(e.llave_si).bg
+    let aro = v.style(ui.Style { bg: if si { lleno } else { v.lookup_style(e.opcion).bg }, border: if si { lleno } else { v.lookup_style(e.apagado).color }, border_w: 1.0, radius: 8.0 })
+    v.row("marca", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, align: .Center, justify: .Center, style: aro }) { mut v =>
+        if si { v.rect("punto", ui.Box { w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 }, style: v.style(ui.Style { bg: v.lookup_style(e.sobre_acento).color, radius: 3.0 }) }) }
+    }
+}
+
+/// Lo que explica una opción puede ser largo: se parte en renglones.
+priv fn texto_de_opcion(e: Estilos, o: Opcion, mut v: ui.View<Msg>) {
+    v.col("dice", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+        v.text("texto", o.texto, if e.movil { e.renglon } else { e.titulo })
+        if !o.detalle.is_empty() { v.text("detalle", o.detalle, e.tenue) }
+    }
+}
+
+priv fn compositor_de_pregunta(s: App, e: Estilos, it: Item, mut v: ui.View<Msg>) {
+    let p = s.paso_de(it)
+    let q = it.preguntas[p.cual]
+    let clave = s.clave_pregunta(it.pedido, q.id)
+    let x = s.edicion_pregunta(clave, q)
+    let ancho = e.columna - 18.0 - 2.0 * ORILLA_X
+    v.col("compositor", ui.Box { w: .Fill, gap: 4.0, style: e.caja }) { mut v =>
+        v.row("cabeza", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, gap: 6.0, align: .Center, pad: ui.Insets { left: ORILLA_X }, style: e.fila }) { mut v =>
+            v.on_click(preg(.Plegar))
+            v.describe(0, if p.plegada { "Show the question and its options" } else { "Hide the question and its options" })
+            let titulo = en_un_renglon(if p.plegada { if q.titulo.is_empty() { q.texto.clone() } else { "${q.titulo} · ${q.texto}" } } else { q.titulo.clone() })
+            v.text_box("titulo", recortar(titulo, e.pt(12.0, 12.5), ancho - 90.0), .Fill, .Hug, e.tenue)
+            if it.preguntas.len() > 1 { v.text("cuenta", "${p.cual + 1}/${it.preguntas.len()}", e.tenue) }
+            icono(e, "flecha", if p.plegada { .Arriba } else { .Abajo }, .Apagado, 14.0, mut v)
+            if it.descartable { boton_icono_de(e, "descartar", (.Cerrar, .Apagado, 14.0), 24.0, "Dismiss question without answering", e.de_icono, preg(.Descartar), mut v) }
+        }
+        if !p.plegada {
+            v.scroll("pregunta-${q.id}", ui.Box { w: .Fill, max_h: std.num.min(384.0, e.alto * 0.4), pad: ui.Insets { left: ORILLA_X, right: ORILLA_X, bottom: 4.0 } }) { mut v =>
+                marcado(s, bloques_de(q.texto), e, ancho, mut v)
+                v.spacer("aire", .Fill, .Fixed { pt: 6.0 })
+                for k in 0..q.opciones.len() {
+                    let o = q.opciones[k]
+                    let msg = Msg.Marcar { pregunta: clave.clone(), valor: o.valor.clone(), varias: q.varias }
+                    v.row("op-$k", ui.Box { w: .Fill, gap: 10.0, pad: ui.Insets.xy(6.0, 6.0), style: e.fila }) { mut v =>
+                        v.on_click(msg.clone())
+                        marca(e, q.varias, x.valores.contains(o.valor), mut v)
+                        texto_de_opcion(e, o, mut v)
+                        if k < 9 { v.text("tecla", "${if s.nadie_escribe { "" } else if std.os.linux() { "Alt+" } else { "⌃" }}${k + 1}", e.tenue) }
+                    }
+                    // El número solo escribe cuando el cursor está en la respuesta.
+                    if k < 9 && s.nadie_escribe && s.modal is .Ninguno && !s.hoja_abierta() && !s.paleta.abierta { v.key(.Char { ch: '1' + k.to_u32() }, ui.Mods {}, msg) }
+                    if !o.previa.is_empty() {
+                        v.col("previa-$k", ui.Box { w: .Fill, pad: ui.Insets { left: 32.0, bottom: 6.0 } }) { mut v => marcado(s, bloques_de(o.previa), e, ancho - 32.0, mut v) }
+                    }
+                }
+            }
+        }
+        if !x.adjuntos.is_empty() { adjuntos(s, e, x.adjuntos, ancho, mut v) }
+        if q.libre { error_dictado(s, e, mut v); campo_respuesta(s, e, q, x, mut v) } else { v.text_box("elegir", "Choose an option above", .Fill, .Hug, e.limpio_vacio) }
+        v.row("controles", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+            if q.libre {
+                if s.adjunta_respuestas() { boton_adjuntar(e, 30.0, .AdjuntarRespuesta { pregunta: clave.clone() }, mut v) }
+            }
+            v.spacer("aire", .Fill, .Fixed { pt: 1.0 })
+            if p.cual > 0 { v.button_styled("volver", "Previous", e.boton, preg(.Volver)) }
+            if q.libre { botones_voz(s, e, std.num.max(std.num.min(236.0, e.columna - 330.0), 0.0), mut v) }
+            let ultima = p.cual + 1 == it.preguntas.len()
+            let listo = if ultima { s.respondido(it) } else { s.respuesta_a(it.pedido, q) is .Ok(_) }
+            v.button_styled("seguir", if !ultima { "Next question" } else if p.cual > 0 { "Submit answers" } else { "Submit answer" }, v.style(ui.Style { radius: 18.0, ..v.lookup_style(if listo { e.principal } else { e.boton_apagado }) }), preg(.Seguir))
+            if !s.corrida_de_envio().is_empty() { boton_icono_de(e, "frenar", (.Parar, .Parar, 12.0), 28.0, "Interrupt", e.frenar, .Frenar, mut v) }
+        }
+    }
+}
+
+pub fn App.adjunta_respuestas(s: App) -> bool { s.config_de(s.servidor) is .Some(c) && c.adjunta_respuestas }
+
+priv fn preguntas_movil(s: App, e: Estilos, it: Item, mut v: ui.View<Msg>) {
+    let n = it.preguntas.len()
+    let trabaja = !s.corrida_de_envio().is_empty()
+    if s.paso_de(it).plegada {
+        v.row("pregunta", ui.Box { w: .Fill, h: .Fixed { pt: 44.0 }, gap: 8.0, align: .Center, justify: .Center }) { mut v =>
+            v.row("abrir", ui.Box { w: .Hug, h: .Fixed { pt: 36.0 }, gap: 6.0, align: .Center, style: e.capsula }) { mut v =>
+                v.on_click(preg(.Plegar))
+                v.text("cuantas", if n == 1 { "1 question" } else { "$n questions" }, e.chico)
+                icono(e, "flecha", .Arriba, .Apagado, 14.0, mut v)
+            }
+            if trabaja { boton_icono_de(e, "frenar", (.Parar, .Parar, 12.0), 36.0, "Stop", e.frenar, .Frenar, mut v) }
+        }
+        return
+    }
+    let ancho = e.columna - 32.0
+    v.col("pregunta", ui.Box { w: .Fill, gap: 10.0, style: e.tarjeta }) { mut v =>
+        v.scroll("cuerpo", ui.Box { w: .Fill, gap: 14.0, max_h: std.num.max(e.alto - 200.0, 90.0) }) { mut v =>
+            for q in it.preguntas {
+                let clave = s.clave_pregunta(it.pedido, q.id)
+                let x = s.edicion_pregunta(clave, q)
+                v.col("q-${q.id}", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+                    marcado(s, bloques_de(q.texto), e, ancho, mut v)
+                    if !q.titulo.trim().is_empty() && q.titulo.trim() != q.texto.trim() { v.text("titulo", q.titulo, e.apagado) }
+                    if q.varias { v.text("varias", "Select all that apply", e.apagado) }
+                    if !q.opciones.is_empty() { v.col("opciones", ui.Box { w: .Fill, gap: 1.0, style: e.grupo }) { mut v =>
+                        for k in 0..q.opciones.len() {
+                            let o = q.opciones[k]
+                            v.col("op-$k", ui.Box { w: .Fill, gap: 4.0, justify: .Center, min_h: 52.0, style: e.fila_de_grupo_tocable }) { mut v =>
+                                v.on_click(.Marcar { pregunta: clave.clone(), valor: o.valor.clone(), varias: q.varias })
+                                v.row("fila", ui.Box { w: .Fill, gap: 12.0, align: .Center }) { mut v =>
+                                    texto_de_opcion(e, o, mut v)
+                                    if x.valores.contains(o.valor) { icono(e, "si", .Tilde, .Acento, 18.0, mut v) }
+                                }
+                                if !o.previa.is_empty() { v.col("previa", ui.Box { w: .Fill }) { mut v => marcado(s, bloques_de(o.previa), e, ancho - 30.0, mut v) } }
+                            }
+                        }
+                    } }
+                    if q.libre {
+                        if !x.adjuntos.is_empty() { adjuntos_movil(s, e, x.adjuntos, mut v) }
+                        v.row("propia", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                            campo_respuesta(s, e, q, x, mut v)
+                            if s.adjunta_respuestas() { boton_adjuntar(e, 28.0, .AdjuntarRespuesta { pregunta: clave.clone() }, mut v) }
+                        }
+                    }
+                }
+            }
+        }
+        v.row("pie", ui.Box { w: .Fill, gap: 12.0, align: .Center }) { mut v =>
+            boton_icono_de(e, "plegar", (.Abajo, .Apagado, 14.0), 44.0, "Collapse user input", e.de_icono, preg(.Plegar), mut v)
+            v.row("responder", ui.Box { w: .Fill, h: .Fixed { pt: 44.0 }, align: .Center, justify: .Center, style: if s.respondido(it) { e.principal } else { e.boton_apagado } }) { mut v =>
+                v.on_click(.Responder { pedido: s.prefijo_pedido(it.pedido) })
+                v.text("texto", "Submit answers", v.style(ui.Style { color: v.lookup_style(if s.respondido(it) { e.principal } else { e.boton_apagado }).color, font: v.lookup_style(e.principal).font }))
+            }
+            if trabaja { boton_icono_de(e, "frenar", (.Parar, .Parar, 12.0), 36.0, "Stop", e.frenar, .Frenar, mut v) }
+        }
+        if it.descartable { v.row("salir", ui.Box { w: .Fill, justify: .Center }) { mut v => v.button_styled("descartar", "Dismiss without answering", e.plano, preg(.Descartar)) } }
+    }
+}

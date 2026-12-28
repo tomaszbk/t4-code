@@ -1,0 +1,770 @@
+/// La conversación: el encabezado, los mensajes y lo que va arriba del compositor.
+namespace t4
+
+// --- Qué se dibuja ---
+
+/// Lo que hizo el agente en el camino: se guarda en la fila del turno.
+pub fn Item.es_paso(it: Item) -> bool { it.tipo is .Paso || it.tipo is .Pienso || it.tipo is .Subagente || it.tipo is .Aviso || it.tipo is .Asistente }
+
+/// La conversación con los turnos terminados plegados, como T3: queda lo que se pidió, cuánto tardó y la
+/// última respuesta. Los pasos seguidos van juntos, en los plegados que se abren y en el que está en curso.
+pub fn App.renglones(s: App) -> Vec<Renglon> { s.juntar(s.sin_juntar(), s.corrida_en_chat()) }
+
+priv fn App.sin_juntar(s: App) -> Vec<Renglon> {
+    let out: Vec<Renglon> = []
+    let i = s.primero_a_la_vista()
+    let delegadas = s.corridas_con_agentes()
+    for p in s.pliegues_con(delegadas) {
+        while i < p.inicio {
+            if !s.espera_turno(s.items[i]) { out.push(.Entrada { cual: i }) }
+            i += 1
+        }
+        let ancla = if p.ocultos.is_empty() { p.inicio } else { p.ocultos[0] }
+        let cuando = if ancla < p.fin { s.items[ancla].desde.clone() } else { "" }
+        out.push(.Turno { corrida: p.clave.clone(), cuando, segundos: p.segundos, pasos: !p.ocultos.is_empty(), continua: p.continua, detenido: p.detenido })
+        let abierto = s.turnos_abiertos.contains(p.clave)
+        let k: u64 = 0
+        while i < p.fin {
+            let oculto = k < p.ocultos.len() && p.ocultos[k] == i
+            if oculto { k += 1 }
+            if (abierto || !oculto) && !s.espera_turno(s.items[i]) { out.push(.Entrada { cual: i }) }
+            i += 1
+        }
+    }
+    while i < s.items.len() {
+        if !s.espera_turno(s.items[i]) { out.push(.Entrada { cual: i }) }
+        i += 1
+    }
+    // Lo que falta contestar está donde se escribe.
+    out.retain { r => !(r is .Entrada { cual } && ((s.items[cual].tipo is .Pregunta && s.items[cual].activo) || s.items[cual].delegacion_duplicada(delegadas))) }
+    out
+}
+
+// --- Encabezado ---
+
+pub fn App.titulo_a_la_vista(s: App) -> str {
+    if s.abierto() is .Some(h) { h.titulo.clone() } else if s.nuevo { "New thread" } else { s.titulo.clone() }
+}
+
+priv fn encabezado_del_chat(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    let proyecto = s.proyecto_actual()
+    let hilo = !s.hilo.is_empty()
+    let archivos = s.lugar_de_trabajo() is .Some(_)
+    let aparte = s.aparta && !s.nuevo && hilo
+    let terminal = s.abierto() is .Some(_)
+    let ficha = hilo || proyecto is .Some(_)
+    let pad = ui.Insets { left: s.orilla_de_cabeza(), right: s.borde_derecho() }
+    // Reservar primero los botones y la navegación. Si falta lugar se acorta el título y se omite el proyecto.
+    let ancho = v.vp().w - s.desde_la_barra() - pad.left - pad.right
+    let botones = 0.0f32
+    for visible in [!s.camino.is_empty(), archivos, aparte, terminal, hilo, ficha] { if visible { botones += 1.0 } }
+    let libre = ancho - 28.0 * botones - if s.sin_barra() { 88.0 } else { 0.0 }
+    let gap = if libre < 64.0 { 0.0f32 } else { 8.0f32 }
+    v.row("cabeza", ui.Box { w: .Fill, h: .Fixed { pt: ALTO_ENCABEZADO }, gap, align: .Center, pad }) { mut v =>
+        navegacion(s, e, mut v)
+        if !s.camino.is_empty() && s.padre() is .Some(p) { boton_icono(e, "volver", .Atras, .Apagado, if p.titulo.len() > 0 { "Back to ${p.titulo}" } else { "Go back" }, false, .VolverAlPadre, mut v) }
+        let titulo = s.titulo_a_la_vista()
+        let pt = e.pt(14.0, 14.0)
+        let entra = libre - botones * gap - if s.sin_barra() { gap } else { 0.0 }
+        if proyecto is .Some(p) && !titulo.is_empty() && entra >= 120.0 * e.k {
+            insignia(s, e, "insignia", p, 16.0, mut v)
+            let letra = ui.Font.sized(pt, ui.FACE_REGULAR)
+            let nombre = encajar(p.titulo, letra, pt, entra * 0.35, mut v)
+            v.text("proyecto", nombre, e.texto_apagado)
+            v.text("barrita", "/", e.texto_apagado)
+            entra -= v.measure_text(nombre, letra) + v.measure_text("/", letra) + 16.0 * e.k + 3.0 * gap
+        }
+        v.text_box("titulo", if entra >= pt { encajar(titulo, ui.Font.sized(pt, ui.FACE_MEDIUM), pt, entra, mut v) } else { "" }, .Fill, .Hug, e.titulo)
+        if archivos { boton_icono(e, "archivos", .Carpeta, .Apagado, "Files · ${Gesto.Archivos.tecla(std.os.linux())}", s.costado is .Archivos, .Gesto { cual: .Archivos }, mut v) }
+        if aparte { boton_icono(e, "aparte", .Hilos, .Apagado, "New side chat", false, .NuevoAparte, mut v) }
+        if terminal { boton_icono(e, "terminal", .Terminal, .Apagado, "Terminal · ${Gesto.Terminal.tecla(std.os.linux())}", s.consola.abierta(), .Gesto { cual: .Terminal }, mut v) }
+        if hilo { boton_icono(e, "buscar", .Buscar, .Apagado, "Find in thread · ${Gesto.BuscarEnHilo.tecla(std.os.linux())}", s.buscador.abierto, .Gesto { cual: .BuscarEnHilo }, mut v) }
+        if ficha { boton_icono(e, "ficha", .Detalles, .Apagado, "Toggle right panel · ${Gesto.Detalles.tecla(std.os.linux())}", s.ficha_a_la_vista(), .AlternarFicha, mut v) }
+    }
+}
+
+priv fn enviar_scroll(toque: ToqueScroll) -> Msg { .ScrollChat { toque } }
+
+priv fn conversacion(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    rueda_chat_procesar(s.scroll_chat.barra, enviar_scroll, mut v) { mut v =>
+        conversacion_interior(s, e, mut v)
+    }
+}
+
+priv fn conversacion_interior(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    v.col("chat", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        encabezado_del_chat(s, e, mut v)
+        cuerpo_del_chat(s, e, mut v)
+        if s.nuevo || s.hilo.len() > 0 {
+            v.col("pie", ui.Box { w: .Fill, gap: 8.0, pad: ui.Insets { left: e.izquierda, right: e.derecha, top: 6.0, bottom: 16.0 } }) { mut v =>
+                if s.aviso.len() > 0 { v.text("aviso", s.aviso, e.apagado) }
+                progreso_de_copia(s, e, mut v)
+                if s.abierto() is .Some(h) { espera(s, e, h, mut v) }
+                aviso_de_relevo(s, e, mut v)
+                compositor(s, e, mut v)
+                donde_trabaja(s, e, mut v)
+            }
+        } else if s.aviso.len() > 0 { v.text_box("aviso", s.aviso, .Fill, .Hug, v.style(ui.Style { pad: ui.Insets.xy(18.0, 12.0), ..v.lookup_style(e.apagado) })) }
+    }
+}
+
+/// Los mensajes, o qué hacer si todavía no hay.
+priv fn cuerpo_del_chat(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    if s.hilo.len() > 0 {
+        if !e.movil || !e.apretado() { origen_del_chat(s, e, mut v) }
+        mensajes(s, e, mut v)
+        return
+    }
+    v.col("vacio", ui.Box { w: .Fill, h: .Fill, gap: 16.0, align: .Center, justify: .Center, pad: ui.Insets { left: e.izquierda, right: e.derecha } }) { mut v =>
+        icono(e, "logo", .T4, .Propia, 64.0, mut v)
+        if !s.nuevo {
+            sin_hilo(s, e, mut v)
+            return
+        }
+        v.text("nada", if s.proyecto_elegido() is .Some(p) && !s.es_suelto(p) { "What should we do in ${corto(p.titulo, 40)}?" } else { "What should we work on?" }, e.encabezado)
+    }
+}
+
+/// `ui` recuerda lo que miden 1024 textos: los que pasan se miden de nuevo en cada cuadro, o salen mal. En una conversación
+/// larga se miden enteros solo los pedazos de lo último, que es lo que se lee.
+priv const PEDAZOS_EXACTOS: u64 = 300
+
+/// Desde qué entrada entran en esa cuenta.
+pub fn App.exactos_desde(s: App) -> u64 {
+    let quedan = PEDAZOS_EXACTOS
+    let i = s.bloques.len()
+    while i > 0 {
+        let pide: u64 = 0
+        for b in s.bloques[i - 1] { pide += b.pedazos() }
+        if pide > quedan { return i }
+        quedan -= pide
+        i -= 1
+    }
+    0
+}
+
+/// Más o menos cuántos pedazos tiene para medir.
+priv fn Bloque.pedazos(b: Bloque) -> u64 {
+    let out: u64 = if b.tramos.is_empty() { 0 } else { 2 * b.tramos.len() + 1 }
+    if b.tabla is .Some(t) { for f in t.filas { for c in f { out += 2 * c.tramos.len() + 1 } } }
+    out
+}
+
+priv fn mensajes(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    let exactos = s.exactos_desde()
+    let aproximado = if exactos > 0 { Estilos { exacto: false, ..e.clone() } } else { e.clone() }
+    // La clave lleva el hilo: cada uno guarda su propio desplazamiento.
+    let pad = ui.Insets { left: e.izquierda, right: e.derecha, top: 18.0, bottom: if e.movil { 24.0 } else { 88.0 } }
+    v.scroll("mensajes-${clave_de(s.servidor, s.hilo)}", ui.Box { w: .Fill, h: .Fill, pad }) { mut v =>
+        if !s.cargado { v.text("nada", if s.enlace() is .EnLinea { "Loading…" } else { "Connect to read this thread." }, e.apagado) }
+        let antes = s.primero_a_la_vista()
+        if antes > 0 { v.button_styled("anteriores", "Show $antes earlier", e.plano, .VerAnteriores) } else if s.trayendo { v.text("trayendo", "Loading earlier messages…", e.apagado) } else if s.antes.len() > 0 { v.button_styled("anteriores", "Load earlier messages", e.plano, .VerAnteriores) }
+        let raiz = if s.lugar_de_trabajo() is .Some(l) { l.1.clone() } else { "" }
+        let filas = s.renglones()
+        // La primera se separa de lo que ofrece traer lo anterior.
+        let algo = !s.cargado || antes > 0 || s.trayendo || s.antes.len() > 0
+        for i in 0..filas.len() {
+            let r = filas[i]
+            let aire: f32 = if i > 0 { s.aire_entre(filas[i - 1], r) } else if algo { 18.0 } else { 0.0 }
+            if aire > 0.0 { v.spacer("aire-$i", .Fill, .Fixed { pt: aire }) }
+            match r {
+                .Entrada { cual } => if s.items[cual].de_trabajo() { renglon_de_paso(s, e, cual, raiz, 0.0, mut v) } else { entrada(s, if cual < exactos { aproximado } else { e }, cual, i > 0 && s.continua_intervencion(filas[i - 1], cual), mut v) },
+                .Adentro { cual } => renglon_de_paso(s, e, cual, raiz, SANGRIA_DE_GRUPO, mut v),
+                .Turno { corrida, segundos, pasos, continua, detenido, cuando } => turno(s, e, corrida, segundos, pasos, continua, detenido, cuando, mut v),
+                .Grupo { clave, cuales, abierto } => grupo(s, e, clave, cuales, abierto, mut v),
+                .Vivo { clave, cuales, abierto } => en_vivo(s, e, clave, cuales, abierto, raiz, mut v),
+                .Fotos { clave, fotos } => galeria(s, e, "fotos-$clave", [if f.falta { "" } else { s.id_de_archivo(f.ruta, raiz) } for f in fotos], 160.0, e.columna, mut v),
+            }
+        }
+        if !s.corrida_en_chat().is_empty() && s.abierto() is .Some(h) && h.estado is .Trabajando {
+            v.spacer("aire-trabajando", .Fill, .Fixed { pt: if !filas.is_empty() && s.es_de_trabajo(filas[filas.len() - 1]) { 10.0 } else { 18.0 } })
+            v.row("trabajando", ui.Box { w: .Fill, gap: 4.0, align: .Center }) { mut v =>
+                // En la misma columna que los pasos.
+                v.row("carril", ui.Box { w: .Fixed { pt: LADO_DE_PASO * e.k }, justify: .Center, align: .Center }) { mut v => icono(e, "icono", .Trabajando, .Info, 14.0, mut v) }
+                let lleva = trabajo(s.ahora, h.empezo)
+                v.text("cuanto", if lleva.len() > 0 { "Working for $lleva" } else { "Working…" }, e.apagado)
+            }
+        }
+        if !e.movil { cola(s, e, mut v) }
+    }
+}
+
+/// `Worked for 48s ›`: al tocarla se ve lo que hizo.
+priv fn turno(s: App, e: Estilos, corrida: str, segundos: i64, pasos: bool, continua: bool, detenido: bool, cuando: str, mut v: ui.View<Msg>) {
+    v.col("turno-$corrida", ui.Box { w: .Fill, gap: if e.movil { 6.0 } else { 8.0 } }) { mut v =>
+        v.row("fila", ui.Box { w: .Fill, gap: 4.0, align: .Center, style: e.plano }) { mut v =>
+            if pasos { v.on_click(.AlternarTurno { corrida: corrida.clone() }) }
+            let verbo = if continua { "Continued" } else { "Worked" }
+            let rotulo = if detenido { if segundos > 0 { "Stopped after ${duracion(segundos)}" } else { "Response stopped" } } else if segundos > 0 { "$verbo for ${duracion(segundos)}" } else { verbo }
+            v.text("cuanto", rotulo, e.apagado)
+            if pasos { icono(e, "flecha", if s.turnos_abiertos.contains(corrida) { .Abajo } else { .Derecha }, .Apagado, 14.0, mut v) }
+            v.spacer("aire", .Fill, .Fixed { pt: 1.0 })
+            if !e.movil || e.columna > 330.0 * e.k { hora(s, e, cuando, mut v) }
+        }
+        v.rect("filo", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: e.raya })
+    }
+}
+
+/// Lo que sigue andando sin turno, en un renglón arriba del compositor.
+priv fn espera(s: App, e: Estilos, h: Hilo, mut v: ui.View<Msg>) {
+    let texto = texto_de_espera(h.tareas)
+    if texto.len() == 0 || h.corrida.len() > 0 { return }
+    v.col("espera", ui.Box { w: .Fill, gap: 6.0, pad: if e.movil { ui.Insets { left: 6.0, right: 2.0 } } else { ui.Insets {} } }) { mut v =>
+        v.row("fila", ui.Box { w: .Fill, gap: 3.0, align: .Center }) { mut v =>
+            let ver = if s.detalles { "Hide" } else { "Details" }
+            let boton = if e.movil { e.enlace } else { v.style(ui.Style { font: v.lookup_style(e.detalle).font, ..v.lookup_style(e.enlace) }) }
+            let letra = v.lookup_style(boton).font
+            let chico = if e.movil { e.apagado } else { e.detalle }
+            let fuente = v.lookup_style(chico).font
+            let entra = e.columna - 14.0 * e.k - v.measure_text(ver, letra) - v.measure_text("Stop", letra) - 41.0
+            let rotulo = encajar(texto, fuente, fuente.effective_pt(), entra, mut v)
+            let resto = entra - v.measure_text(rotulo, fuente) - 7.0
+            v.row("de-que", ui.Box { w: .Fill, gap: 7.0, align: .Center }) { mut v =>
+                icono(e, "icono", .Esperando, .Apagado, 14.0, mut v)
+                v.text("que", rotulo, chico)
+                if !e.movil && resto > 40.0 && h.tareas.len() > 1 && !texto.contains("Waiting on you") {
+                    let muestra = primera_linea(h.tareas[0].descripcion)
+                    let tenue = v.style(ui.Style { opacity: 0.6, ..v.lookup_style(e.tenue) })
+                    v.text_box("muestra", encajar(muestra, fuente, fuente.effective_pt(), resto, mut v), .Fill, .Hug, tenue)
+                }
+            }
+            v.button_styled("detalles", ver, boton, .AlternarDetalles)
+            v.button_styled("parar", "Stop", boton, .Parar)
+        }
+        if !s.detalles { return }
+        for t in h.tareas {
+            v.row("tarea-${t.id}", ui.Box { w: .Fill, gap: 8.0, align: .Center, pad: ui.Insets { left: 21.0 } }) { mut v =>
+                let nombre = if t.descripcion.len() > 0 { t.descripcion.clone() } else { t.clase.nombre() }
+                v.text_box("que", recortar("$nombre · ${t.clase.nombre()}", e.pt(12.0, 12.5), e.columna - 110.0 * e.k), .Fill, .Hug, e.tenue)
+                if t.hijo.len() > 0 { v.button_styled("abrir", "Open", e.enlace, .AbrirHijo { hijo: Lugar { servidor: t.servidor_hijo.clone(), hilo: t.hijo.clone(), titulo: nombre }, nombre: "" }) }
+            }
+        }
+    }
+}
+
+// --- Las entradas ---
+
+/// Qué se dibuja en un botón de copiar: por un momento, el tilde de que ya está.
+priv fn al_copiar(e: Estilos, texto: str) -> (Icono, Tinta) { if e.copiado.len() > 0 && e.copiado == texto { (.Tilde, .Bien) } else { (.Copiar, .Apagado) } }
+
+/// Lo que se puede hacer con un texto, debajo de él. El ícono va contra el mismo lado que el texto; lo que se toca es más
+/// grande.
+priv fn accion_del_texto(e: Estilos, clave: str, cual: (Icono, Tinta), dice: str, a_la_derecha: bool, move msg: Option<Msg>, mut v: ui.View<Msg>) {
+    let (ancho, alto, pt): (f32, f32, f32) = if e.movil { (36.0, 36.0, 14.0) } else { (28.0, 22.0, 12.0) }
+    v.row(clave, ui.Box { w: .Fixed { pt: ancho }, h: .Fixed { pt: alto }, align: .Center, justify: if a_la_derecha { .End } else { .Start }, style: if msg is .Some(_) { e.de_icono_suelto } else { v.style(ui.Style { opacity: 0.5 }) } }) { mut v =>
+        if msg is .Some(m) { v.on_click(m.clone()) }
+        v.describe(if msg is .Some(_) { 0 } else { ui.DISABLED }, dice)
+        icono(e, "icono", cual.0, cual.1, pt, mut v)
+    }
+}
+
+/// El de la entrada en la que está parada la búsqueda; las demás no llevan.
+priv fn fondo_del_hallado(s: App, it: Item, mut v: ui.View<Msg>) -> ui.StyleId {
+    if !s.es_el_hallado(it) { return ui.StyleId.none() }
+    v.style(ui.Style { bg: .Some(hex(if s.oscuro { 0x1b2234 } else { 0xe4ebfb })), radius: 10.0, pad: ui.Insets.zero() })
+}
+
+/// Los botones corresponden a la última respuesta de la corrida, aunque después llegue un aviso.
+pub fn App.es_la_respuesta(s: App, i: u64) -> bool {
+    if !s.items[i].respuesta_real() { return false }
+    let corrida = s.items[i].corrida
+    if !corrida.is_empty() && corrida == s.corrida_en_chat() && s.items[i].fase != "final_answer" { return false }
+    let j = i + 1
+    while j < s.items.len() && s.items[j].corrida == corrida {
+        if corrida.is_empty() && s.items[j].tipo is .Usuario { break }
+        if s.items[j].respuesta_real() { return false }
+        j += 1
+    }
+    true
+}
+
+/// El chat muestra AM/PM y conserva el día que agrega hora_de para mensajes anteriores.
+priv fn hora_del_chat(ahora: str, huso: i64, cuando: str) -> str {
+    let fecha = hora_de(ahora, huso, cuando)
+    if fecha.len() < 5 { return fecha }
+    let inicio = fecha.len() - 5
+    let h = (fecha.byte(inicio) - '0').to_u64() * 10 + (fecha.byte(inicio + 1) - '0').to_u64()
+    let reloj = if h % 12 == 0 { 12u64 } else { h % 12 }
+    "${fecha[0..inicio]}$reloj${fecha[inicio + 2..fecha.len()]} ${if h < 12 { "AM" } else { "PM" }}"
+}
+
+/// Cuándo se dijo.
+priv fn hora(s: App, e: Estilos, cuando: str, mut v: ui.View<Msg>) {
+    let .Some(huso) = s.huso else { return }
+    let t = hora_del_chat(s.ahora, huso, cuando)
+    if t.len() > 0 { v.text("hora", t, e.tenue) }
+}
+
+/// Lo que ocupa el ícono de un paso, con su aire: el texto de todos arranca en la misma línea.
+priv const LADO_DE_PASO: f32 = 24.0
+priv const SANGRIA_DE_GRUPO: f32 = 16.0
+
+priv fn Estilos.alto_de_paso(e: Estilos) -> f32 { 28.0 * if e.movil { e.k } else { 1.0 } }
+
+/// Lo que queda para el texto de un paso: sin el ícono, la flecha y lo que los separa.
+priv fn Estilos.texto_de_paso(e: Estilos) -> f32 { e.columna - (LADO_DE_PASO + 26.0) * e.k }
+
+priv fn icono_de_paso(e: Estilos, cual: Icono, mal: bool, mut v: ui.View<Msg>) {
+    v.row("lado", ui.Box { w: .Fixed { pt: LADO_DE_PASO * e.k }, h: .Fixed { pt: 16.0 * e.k }, align: .Center, justify: .Center }) { mut v => icono(e, "icono", cual, if mal { .Mal } else { .Tenue }, 16.0, mut v) }
+}
+
+/// Dice que hay más. En la computadora aparece al pasar por encima; abierto, se queda.
+priv fn flecha(e: Estilos, abierto: bool, mut v: ui.View<Msg>) {
+    v.row("flecha", ui.Box { w: .Hug, align: .Center, style: if abierto { e.nitido } else { e.acciones } }) { mut v => icono(e, "icono", if abierto { .Abajo } else { .Derecha }, .Apagado, 12.0, mut v) }
+}
+
+/// Lo que hizo o pensó el agente, en un renglón. Si hay más para ver, al tocarlo se despliega.
+priv fn renglon_de_paso(s: App, e: Estilos, i: u64, raiz: str, sangria: f32, mut v: ui.View<Msg>) {
+    let it = s.items[i]
+    let abierto = s.pasos_abiertos.contains(it.id)
+    let piensa = it.tipo is .Pienso
+    let dice = if piensa { lo_que_penso(s.bloques[i]) } else { it.dice(raiz) }
+    let corto = encajar(dice, ui.Font.sized(e.pt(14.0, 13.5), ui.FACE_REGULAR), e.pt(14.0, 13.5), e.texto_de_paso() - sangria, mut v)
+    let hay_mas = if piensa { corto.ends_with("…") || s.bloques[i].len() > 1 } else { !(it.salida is .SinSalida) }
+    if corto.len() == 0 || (piensa && hay_mas && abierto) { corto = if it.activo { "Thinking" } else { "Thought" } }
+    v.col("item-${it.id}", ui.Box { w: .Fill, pad: ui.Insets { left: sangria }, style: fondo_del_hallado(s, it, mut v) }) { mut v =>
+        v.row("paso", ui.Box { w: .Fill, h: .Fixed { pt: e.alto_de_paso() }, gap: 4.0, align: .Center, style: if hay_mas { e.paso } else { e.raiz } }) { mut v =>
+            if hay_mas { v.on_click(.AlternarPaso { id: it.id.clone() }) }
+            icono_de_paso(e, it.icono(), it.fallo, mut v)
+            v.text("texto", corto, e.trabajo)
+            if hay_mas { flecha(e, abierto, mut v) }
+        }
+        if !hay_mas || !abierto { return }
+        v.col("mas", ui.Box { w: .Fill, pad: ui.Insets { left: (LADO_DE_PASO + 4.0) * e.k, top: 4.0, bottom: 8.0 } }) { mut v =>
+            let ancho = e.columna - sangria - (LADO_DE_PASO + 4.0) * e.k
+            if piensa { marcado(s, s.bloques[i], Estilos { texto: e.texto_apagado, ..e.clone() }, ancho, mut v) } else { salida(s, e, it, ancho, mut v) }
+        }
+    }
+}
+
+/// Lo que pensó, todo seguido y sin las marcas.
+priv fn lo_que_penso(bloques: [Bloque]) -> str {
+    let out = ""
+    for b in bloques {
+        if b.texto.len() == 0 || out.len() > 400 { continue }
+        if out.len() > 0 { out.push(" ") }
+        out.push(b.texto)
+    }
+    out
+}
+
+/// Varios pasos seguidos: `Ran 5 commands, changed 2 files, and performed 4 other actions`.
+priv fn grupo(s: App, e: Estilos, clave: str, cuales: [u64], abierto: bool, mut v: ui.View<Msg>) {
+    let pasos = [s.items[k].clone() for k in cuales]
+    let dice = resumen_de(pasos)
+    v.row("grupo-$clave", ui.Box { w: .Fill, h: .Fixed { pt: e.alto_de_paso() }, gap: 4.0, align: .Center, style: e.paso }) { mut v =>
+        v.on_click(.AlternarGrupo { clave: clave.clone() })
+        v.describe(0, if abierto { "$dice, expanded" } else { "$dice, collapsed" })
+        icono_de_paso(e, icono_de_grupo(pasos), termino_mal(pasos), mut v)
+        v.text("texto", encajar(dice, ui.Font.sized(e.pt(14.0, 13.5), ui.FACE_REGULAR), e.pt(14.0, 13.5), e.texto_de_paso(), mut v), e.trabajo)
+        flecha(e, abierto, mut v)
+    }
+}
+
+/// Con qué está ahora: lo último que pensó y, abajo, lo último que hizo. Al tocarlo se ven todos los pasos.
+priv fn en_vivo(s: App, e: Estilos, clave: str, cuales: [u64], abierto: bool, raiz: str, mut v: ui.View<Msg>) {
+    let (cual, idea): (u64, Option<u64>) = (cuales[cuales.len() - 1], .None)
+    let anda: Option<u64> = .None
+    for k in cuales {
+        if s.items[k].activo { anda = .Some(k) }
+        if s.items[k].tipo is .Pienso { idea = .Some(k) }
+    }
+    if anda is .Some(k) { cual = k }
+    let it = s.items[cual]
+    let letra = ui.Font.sized(e.pt(14.0, 13.5), ui.FACE_REGULAR)
+    let entra = e.texto_de_paso()
+    // Lo último salió mal y todavía no hace otra cosa: está viendo cómo seguir.
+    let piensa_como_seguir = it.fallo && !it.activo
+    let penso = if idea is .Some(k) && !abierto && !piensa_como_seguir { primera_idea(s.items[k].texto) } else { "" }
+    let dice = if piensa_como_seguir || (penso.len() > 0 && idea == .Some(cual)) { "Thinking" } else if it.tipo is .Pienso { if abierto { "Thinking" } else { primera_idea(it.texto) } } else { it.dice_ahora(raiz, true) }
+    v.col("vivo-$clave", ui.Box { w: .Fill, style: e.paso }) { mut v =>
+        v.on_click(.AlternarGrupo { clave: clave.clone() })
+        v.describe(0, "${if penso.len() > 0 { "$penso " } else { "" }}$dice")
+        if penso.len() > 0 {
+            // Una idea larga ocupa los renglones que necesite, hasta cuatro.
+            let entera = v.measure_text(penso, letra) <= entra
+            v.row("piensa", ui.Box { w: .Fill, h: if entera { .Fixed { pt: e.alto_de_paso() } } else { .Hug }, gap: 4.0, align: if entera { .Center } else { .Start }, pad: if entera { ui.Insets.zero() } else { ui.Insets.xy(0.0, 3.0) } }) { mut v =>
+                v.col("alto", ui.Box { w: .Hug, pad: ui.Insets { top: if entera { 0.0 } else { 3.0 } } }) { mut v => icono_de_paso(e, .Cerebro, false, mut v) }
+                if entera { v.text("texto", penso, e.trabajo) } else { prosa(e, "texto", recortar(penso, e.pt(14.0, 13.5), entra * 3.7), entra + 20.0 * e.k, false, e.trabajo, mut v) }
+            }
+        }
+        v.row("hace", ui.Box { w: .Fill, h: .Fixed { pt: e.alto_de_paso() }, gap: 4.0, align: .Center }) { mut v =>
+            icono_de_paso(e, if dice == "Thinking" { .Cerebro } else { it.icono() }, false, mut v)
+            v.text("texto", encajar(dice, letra, e.pt(14.0, 13.5), entra, mut v), e.trabajo)
+            flecha(e, abierto, mut v)
+        }
+    }
+}
+
+/// La cita enlaza con la respuesta. El comentario es del usuario y va fuera del fondo de la cita.
+priv fn muestra_de_cita(e: Estilos, c: CitaPasaje, ancho: f32, mut v: ui.View<Msg>) -> Prosa {
+    let letra = v.lookup_style(e.apagado).font
+    let antes = if c.prefijo.is_empty() { "" } else { "…${plegar(c.prefijo)}" }
+    let despues = if c.sufijo.is_empty() { "" } else { "${plegar(c.sufijo)}…" }
+    let pasaje = c.muestra()
+    let texto = encajar("$antes$pasaje$despues", letra, letra.effective_pt(), (ancho - 22.0) * 1.7, mut v)
+    let tramos: Vec<Tramo> = []
+    if (!antes.is_empty() || !despues.is_empty()) && texto.starts_with(antes) && texto.len() > antes.len() {
+        tramos.push(Tramo { desde: antes.len(), hasta: std.num.min(texto.len(), antes.len() + pasaje.len()), letra: .Fuerte })
+    }
+    Prosa { texto, tramos }
+}
+
+priv fn pasaje_en_burbuja(e: Estilos, c: CitaPasaje, i: u64, ancho: f32, mut v: ui.View<Msg>) {
+    let fondo = v.style(ui.Style { bg: .Some(hex(0x000000).with_alpha(if e.oscuro { 0.35 } else { 0.10 })), radius: 8.0, pad: ui.Insets.xy(10.0, 6.0) })
+    v.col("pasaje-$i", ui.Box { w: .Hug, gap: 5.0 }) { mut v =>
+        v.col("cita", ui.Box { w: .Hug, style: fondo }) { mut v =>
+            v.on_click(.AbrirCita { servidor: c.servidor.clone(), id: c.hilo.clone(), mensaje: c.mensaje.clone() })
+            v.describe(0, c.texto)
+            prosa_con(e, "texto", muestra_de_cita(e, c, ancho, mut v), [], ancho - 20.0, (true, 0.0), pluma(e, e.apagado, mut v), mut v)
+        }
+        if !c.comentario.is_empty() { prosa(e, "comentario", c.comentario, ancho, true, e.texto, mut v) }
+    }
+}
+
+priv fn App.continua_intervencion(s: App, anterior: Renglon, i: u64) -> bool {
+    if !s.items[i].intervencion || s.items[i].ajeno { return false }
+    let .Entrada { cual } = anterior else { return false }
+    s.items[cual].intervencion && !s.items[cual].ajeno
+}
+
+/// La cabecera completa despliega el mensaje. Abrir el otro hilo es una acción aparte.
+priv fn cabecera_de_agente(s: App, e: Estilos, it: Item, ancho: f32, abierto: bool, mut v: ui.View<Msg>) {
+    let .Some(a) = it.autor else { return }
+    let remitente = s.resolver_lugar(a)
+    let nombre = if remitente.titulo.is_empty() { "Agent" } else { remitente.titulo.clone() }
+    let letra = v.lookup_style(e.texto).font
+    let pt = letra.effective_pt()
+    let libre = ancho - 30.0 * e.k - 18.0
+    let titulo = encajar(nombre, letra, pt, std.num.min(ancho * 0.5, libre), mut v)
+    let resto = libre - v.measure_text(titulo, letra)
+    let resumen = if resto >= pt { encajar(nombres_de_fotos(corto(primera_linea(it.texto), 240)), letra, pt, resto, mut v) } else { "" }
+    v.row("cabecera", ui.Box { w: if abierto { .Fill } else { .Hug }, gap: 6.0, align: .Center, h: .Fixed { pt: 20.0 * e.k } }) { mut v =>
+        v.on_click(.AlternarPaso { id: it.id.clone() })
+        let estado = if abierto { "expanded" } else { "collapsed" }
+        v.describe(0, "$nombre, $resumen, $estado")
+        icono(e, "icono", .Hilos, .Apagado, 16.0, mut v)
+        v.text("autor", titulo, e.texto_apagado)
+        v.text_box("resumen", resumen, if abierto { .Fill } else { .Hug }, .Hug, e.texto)
+        icono(e, "flecha", if abierto { .Arriba } else { .Abajo }, .Apagado, 14.0, mut v)
+    }
+}
+
+priv fn entrada(s: App, e: Estilos, i: u64, continua: bool, mut v: ui.View<Msg>) {
+    let insignias: Vec<InsigniaEnlace> = []
+    if s.bloques_del_mensaje(i, mut insignias) is .Some(bs) {
+        entrada_con_bloques(s, if insignias.is_empty() { e } else { Estilos { insignias, ..e.clone() } }, i, continua, bs, mut v)
+    } else { entrada_con_bloques(s, e, i, continua, s.bloques[i], mut v) }
+}
+
+priv fn entrada_con_bloques(s: App, e: Estilos, i: u64, continua: bool, bloques: [Bloque], mut v: ui.View<Msg>) {
+    let it = s.items[i]
+    let clave = "item-${it.id}"
+    // Lo que encontró la búsqueda va sobre un fondo suave.
+    let fondo = fondo_del_hallado(s, it, mut v)
+    match it.tipo {
+        .Nada => (),
+        .Usuario => {
+            let agente = it.mensaje_de_agente()
+            let abierto = !agente || s.pasos_abiertos.contains(it.id)
+            let ancho = e.columna * if e.movil && !agente { 0.84 } else { 0.8 }
+            let entra = ancho - 24.0
+            v.col(clave, ui.Box { w: .Fill, gap: if it.intervencion || agente { 4.0 } else if e.movil { 2.0 } else { 6.0 }, align: .End }) { mut v =>
+                if !agente && it.autor is .Some(a) { v.text("autor", if a.titulo == "T3 Code" { "Sent by T3 Code" } else { a.titulo.clone() }, e.tenue) }
+                if it.intervencion && !continua {
+                    v.row("steer", ui.Box { w: .Hug, align: .Center, gap: 4.0, pad: ui.Insets { right: 4.0 } }) { mut v =>
+                        icono(e, "icono", .Redirigir, .Apagado, 12.0, mut v)
+                        v.text("texto", if it.sin_leer_por_agente { "Steer · waiting to be read" } else { "Steer" }, e.tenue)
+                    }
+                }
+                let estilo = v.lookup_style(e.burbuja)
+                if agente { estilo.pad = ui.Insets.xy(12.0, if e.movil { 10.0 } else { 8.0 }) }
+                if s.es_el_hallado(it) { estilo.bg = .Some(hex(if s.oscuro { 0x24304e } else { 0xd6e2fb })) }
+                v.col("burbuja", ui.Box { w: if agente && abierto { .Fixed { pt: ancho } } else { .Hug }, max_w: ancho, gap: 8.0, style: if agente || s.es_el_hallado(it) { v.style(estilo) } else { e.burbuja } }) { mut v =>
+                    if agente { cabecera_de_agente(s, e, it, entra, abierto, mut v) }
+                    if !abierto { return }
+                    if it.sesion_nueva { v.text("sesion-nueva", "New session", e.tenue) }
+                    if it.cita.len() > 0 { v.text("cita", "Replying to: ${corto(it.cita, 120)}", e.apagado) }
+                    traidos_de(s, e, it.adjuntos, entra, mut v)
+                    let propio = Estilos { chapa: hex(if e.oscuro { 0x353537 } else { 0xd6d6db }), ..e.clone() }
+                    let desde = 0u64
+                    for j in 0..it.citas.len() + 1 {
+                        let fin = desde
+                        while fin < bloques.len() && bloques[fin].segmento == j { fin += 1 }
+                        if desde < fin {
+                            let clave_texto = clave_texto_propio(it.citas.len() + 1, j)
+                            if parrafo_solo(bloques, desde) {
+                                if !bloques[desde].texto.is_empty() { texto_propio_elegible(s, it, bloques, desde, propio, entra, mut v) }
+                            } else {
+                                v.col(clave_texto, ui.Box { w: .Fixed { pt: entra }, gap: separacion_marcado(e, false) }) { mut v =>
+                                    tramo_marcado(s, bloques, propio, entra, it.id, desde, fin, mut v)
+                                }
+                            }
+                        }
+                        if j < it.citas.len() { pasaje_en_burbuja(e, it.citas[j], j, entra, mut v) }
+                        desde = fin
+                    }
+                }
+                if it.cambio_modelo is .Some(cm) {
+                    let nota = s.nota_cambio_modelo(cm)
+                    if !nota.is_empty() { v.text("cambio-modelo", nota, e.tenue) }
+                }
+                if !abierto { return }
+                let rehacer = s.muestra_rehacer(it)
+                if it.texto.len() == 0 && !rehacer && !agente { return }
+                let copia = nombres_de_fotos(it.texto)
+                v.row("acciones", ui.Box { w: .Hug, align: .Center, pad: ui.Insets { right: 4.0 }, style: if e.copiado.len() > 0 && e.copiado == copia { e.nitido } else { e.acciones } }) { mut v =>
+                    if agente && it.autor is .Some(a) && s.abrir_remitente(s.resolver_lugar(a)) is .Some(abrir) {
+                        v.button_styled("abrir", "Open thread", e.tenue, abrir)
+                    }
+                    hora(s, e, it.desde, mut v)
+                    if rehacer { accion_del_texto(e, "rehacer", (.Lapiz, .Apagado), "Edit from here", true, if s.puede_rehacer(it) { .Some(reh(.DesdeAca { item: it.id.clone() })) } else { .None }, mut v) }
+                    if it.texto.len() > 0 { accion_del_texto(e, "copiar", al_copiar(e, copia), "Copy", true, .Some(.Copiar { texto: copia.clone() }), mut v) }
+                }
+            }
+            if !e.movil { v.on_input { move _ev => .Pass } }
+        },
+        .Asistente => {
+            v.col(clave, ui.Box { w: .Fill, gap: if e.movil { 8.0 } else { 6.0 }, style: fondo }) { mut v =>
+                marcado_de(s, bloques, Estilos { texto: e.texto_asistente, ..e.clone() }, e.columna, it.id, mut v)
+                traidos_de(s, e, it.adjuntos, e.columna, mut v)
+                // Como en T3, lo que fue contando en el camino no lleva botones: van debajo de la respuesta.
+                if it.activo || it.mensaje.len() == 0 || !s.es_la_respuesta(i) { return }
+                let cuando = if it.hasta.len() > 0 { it.hasta } else { it.desde }
+                let hora_abajo = false
+                if e.movil && s.huso is .Some(huso) && cuando.len() > 0 {
+                    let botones: f32 = 40.0 + (if it.corrida.len() > 0 { 40.0 } else { 0.0 })
+                    hora_abajo = botones + v.measure_text(hora_del_chat(s.ahora, huso, cuando), v.lookup_style(e.tenue).font) > e.columna
+                }
+                // Recién copiado se quedan un momento, para que se vea el tilde.
+                v.row("acciones", ui.Box { w: .Fill, gap: if e.movil { 4.0 } else { 8.0 }, align: .Center, style: if e.copiado.len() > 0 && e.copiado == it.texto { e.nitido } else { e.acciones } }) { mut v =>
+                    accion_del_texto(e, "copiar", al_copiar(e, it.texto), "Copy", false, .Some(.Copiar { texto: it.texto.clone() }), mut v)
+                    if it.corrida.len() > 0 { accion_del_texto(e, "bifurcar", (.Bifurcar, .Apagado), "Fork from this response", false, .Some(.Bifurcar { item: it.id.clone() }), mut v) }
+                    if !hora_abajo { hora(s, e, cuando, mut v) }
+                }
+                if hora_abajo { hora(s, e, cuando, mut v) }
+            }
+            // Solo para que `ui` sepa que el mouse está encima: un nodo que no atiende nada no cuenta como señalado.
+            if !e.movil { v.on_input { move _ev => .Pass } }
+        },
+        .Plan => v.col(clave, ui.Box { w: .Fill, gap: 10.0, style: if s.es_el_hallado(it) { v.style(ui.Style { bg: v.lookup_style(fondo).bg, ..v.lookup_style(e.tarjeta) }) } else { e.tarjeta } }) { mut v =>
+            v.row("clase", ui.Box { w: .Fill, gap: 7.0, align: .Center }) { mut v =>
+                icono(e, "icono", .Plan, .Apagado, 16.0, mut v)
+                v.text("texto", "Plan", e.apagado)
+            }
+            marcado(s, s.bloques[i], e, e.columna - 30.0, mut v)
+        },
+        .Aviso => if it.interrumpida && s.quien_freno(it.corrida) is .Some(a) {
+            v.col(clave, ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                if !it.texto.is_empty() { prosa(e, "texto", it.texto, e.columna, false, e.apagado, mut v) }
+                enlace_de_agente(s, e, "detuvo", "Stopped by", a, e.columna, mut v)
+            }
+        } else { prosa(e, clave, it.texto, e.columna, false, e.apagado, mut v) },
+        // Van juntos: ver `paso`.
+        .Pienso | .Paso => (),
+        .Fallo => v.row(clave, ui.Box { w: .Fill, gap: 8.0, style: fondo }) { mut v =>
+            icono(e, "icono", .Alerta, .Mal, 14.0, mut v)
+            v.text_box("texto", if it.texto.len() > 0 { it.texto } else { "The run failed" }, .Fill, .Hug, e.mal)
+        },
+        .Subagente => fila_de_subagente(s, e, it, clave, mut v),
+        .AvisoSubagente => aviso_de_subagente(s, e, i, mut v),
+        .Traspaso => fila_traspaso(s, e, clave, it, mut v),
+        .Html => if it.html is .Some(h) { vista_html(s, e, clave, it.id, h, mut v) },
+        .Permiso => permiso(s, e, it, mut v),
+        .Secreto => secreto(s, e, it, mut v),
+        .PedidoEquipo => tarjeta_equipo(s, e, it, mut v),
+        .Pregunta => v.col(clave, ui.Box { w: .Fill, gap: 10.0, style: e.tarjeta }) { mut v =>
+            for q in it.preguntas {
+                v.col("q-${q.id}", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+                    v.text("texto", q.texto, e.titulo)
+                    if !q.respuesta.is_empty() { v.text_box("respuesta", q.respuesta, .Fill, .Hug, e.renglon) }
+                    traidos_de(s, e, q.adjuntos, e.columna - 32.0, mut v)
+                }
+            }
+            if it.contestada && it.autor is .Some(a) { enlace_de_agente(s, e, "respondio", "Answered by", a, e.columna - 30.0, mut v) }
+            else if it.contestada && !it.respondio.is_empty() { v.text("respondio", "Answered by ${it.respondio}", e.tenue) }
+        },
+    }
+}
+
+/// El estado en vivo tiene prioridad sobre la entrada del historial.
+priv fn estado_del_agente(it: Item, sub: Option<Subagente>) -> str {
+    if sub is .Some(a) && !a.estado.is_empty() { a.estado.clone() } else if it.fallo { "failed" } else if it.activo { "running" } else { it.detalle.clone() }
+}
+
+/// Sólo se anima si hay un indicador dentro de la parte visible del hilo.
+pub fn App.giro_visible(s: App, escena: ui.Scene<Msg>, hilo: str) -> bool {
+    if s.hilo.is_empty() || s.escritorio.oculta { return false }
+    let id = lista_de(hilo)
+    let lista = escena.rect_of(id) ?? return false
+    for i in s.primero_a_la_vista()..s.items.len() {
+        let it = s.items[i]
+        if !(it.tipo is .Subagente) { continue }
+        let r = escena.rect_of(id.child("item-${it.id}").child("estado")) ?? continue
+        if r.y + r.h > lista.y && r.y < lista.y + lista.h && estado_del_agente(it, subagente_de(it, s.subagentes)) is "running" | "pending" | "waiting" { return true }
+    }
+    false
+}
+
+/// La tabla en vivo puede cambiar después de recibida la entrada del chat.
+priv fn fila_de_subagente(s: App, e: Estilos, it: Item, clave: str, mut v: ui.View<Msg>) {
+    let sub = subagente_de(it, s.subagentes)
+    let proveedor = if sub is .Some(a) && !a.proveedor.is_empty() { a.proveedor.clone() } else { it.proveedor.clone() }
+    let titulo = en_un_renglon(if sub is .Some(a) && !a.titulo.is_empty() && a.titulo != "Subagent" { a.titulo } else { it.texto })
+    let hijo = if sub is .Some(a) && !a.hijo.is_empty() { a.hijo.clone() } else { it.hijo.clone() }
+    let servidor = if sub is .Some(a) && !a.servidor_hijo.is_empty() { a.servidor_hijo.clone() } else { it.servidor_hijo.clone() }
+    let nombre = if sub is .Some(a) && !a.nombre_servidor.is_empty() { a.nombre_servidor.clone() } else { it.nombre_servidor.clone() }
+    let estado = estado_del_agente(it, sub)
+    let corre = estado is "running" | "pending" | "waiting"
+    let inicio = segundos_de(if sub is .Some(a) && !a.desde.is_empty() { a.desde } else { it.desde })
+    let fin = segundos_de(if corre { s.ahora } else if sub is .Some(a) && !a.hasta.is_empty() { a.hasta } else { it.hasta })
+    let tiempo = if inicio > 0 && fin >= inicio { duracion(fin - inicio) } else { "" }
+    let reserva = if tiempo.is_empty() { 0.0f32 } else { 8.0 + v.measure_text(tiempo, v.lookup_style(e.tenue).font) }
+    let entra = e.columna - (LADO_DE_PASO + 14.0) * e.k - 16.0 - reserva
+    let letra = v.lookup_style(e.renglon).font
+    v.row(clave, ui.Box { w: .Fill, h: .Fixed { pt: e.alto_de_paso() }, align: .Center, gap: 8.0, style: if hijo.is_empty() { e.raiz } else { e.paso } }) { mut v =>
+        if !hijo.is_empty() {
+            v.on_click(.AbrirHijo { hijo: Lugar { servidor: servidor.clone(), hilo: hijo.clone(), titulo: titulo.clone() }, nombre: nombre.clone() })
+        }
+        v.describe(0, "$titulo · $estado")
+        v.row("lado", ui.Box { w: .Fixed { pt: LADO_DE_PASO * e.k }, align: .Center, justify: .Center }) { mut v =>
+            icono(e, "logo", s.logo_del_agente(proveedor), .Apagado, 16.0, mut v)
+        }
+        v.text_box("quien", encajar(titulo, letra, letra.effective_pt(), entra, mut v), .Fill, .Hug, e.renglon)
+        if !tiempo.is_empty() { v.text("tiempo", tiempo, e.tenue) }
+        if corre { icono(e, "estado", .Giro { cuadro: s.cuadro_giro }, .Apagado, 14.0, mut v) }
+        else if estado is "failed" | "error" { icono(e, "estado", .Cerrar, .Mal, 14.0, mut v) }
+        else if estado is "cancelled" | "interrupted" | "idle" | "stopped" { icono(e, "estado", .Parar, .Apagado, 14.0, mut v) }
+        else { icono(e, "estado", .Tilde, .Bien, 14.0, mut v) }
+    }
+}
+
+/// El logo, el nombre y cuándo terminó, en un renglón. Lo que contó se ve al tocarlo, con su Markdown.
+priv fn aviso_de_subagente(s: App, e: Estilos, i: u64, mut v: ui.View<Msg>) {
+    let it = s.items[i]
+    let sub = subagente_de(it, s.subagentes)
+    let proveedor = if sub is .Some(x) { x.proveedor.clone() } else { it.proveedor.clone() }
+    // El servidor a veces manda el resultado con el aviso y a veces solo en la lista de subagentes.
+    let conto = if !it.resultado.trim().is_empty() { "" } else if sub is .Some(x) && !x.resultado.trim().is_empty() { x.resultado.clone() } else { it.texto.clone() }
+    let hay_mas = !it.resultado.trim().is_empty() || !conto.trim().is_empty()
+    let abierto = hay_mas && s.pasos_abiertos.contains(it.id)
+    let fin = match it.detalle {
+        "failed" => "Failed",
+        "cancelled" => "Cancelled",
+        "updated" => "Sent an update",
+        _ => "Finished",
+    }
+    let hace_que = hace(s.ahora, if it.hasta.len() > 0 { it.hasta } else { it.desde })
+    let cuando = if hace_que.len() == 0 { fin } else if hace_que == "now" { "$fin just now" } else { "$fin $hace_que ago" }
+    let titulo = if sub is .Some(x) { x.titulo.clone() } else { nombre_de_agente(proveedor) }
+    let letra = ui.Font.sized(e.pt(14.0, 14.0), ui.FACE_MEDIUM)
+    // Lo que queda para el título: sin el logo, el estado, la flecha y lo que los separa.
+    let sangria = 16.0 * e.k + 10.0
+    let entra = e.columna - sangria - v.measure_text(cuando, ui.Font.sized(e.pt(12.0, 12.5), ui.FACE_REGULAR)) - 40.0 * e.k
+    v.col("item-${it.id}", ui.Box { w: .Fill, style: fondo_del_hallado(s, it, mut v) }) { mut v =>
+        v.row("fila", ui.Box { w: .Fill, h: .Fixed { pt: e.alto_de_paso() }, gap: 10.0, align: .Center, style: if hay_mas { e.paso } else { e.raiz } }) { mut v =>
+            if hay_mas { v.on_click(.AlternarPaso { id: it.id.clone() }) }
+            icono(e, "logo", s.logo_del_agente(proveedor), .Apagado, 16.0, mut v)
+            v.text("quien", encajar(titulo, letra, e.pt(14.0, 14.0), std.num.max(entra, 60.0), mut v), e.renglon)
+            v.text("fin", cuando, if it.detalle == "failed" { e.mal } else { e.tenue })
+            if hay_mas { flecha(e, abierto, mut v) }
+        }
+        if !abierto { return }
+        v.col("mas", ui.Box { w: .Fill, pad: ui.Insets { left: sangria, top: 4.0, bottom: 8.0 } }) { mut v =>
+            let ancho = e.columna - sangria
+            if conto.is_empty() { marcado(s, s.bloques[i], e, ancho, mut v) } else { marcado(s, bloques_de(conto), e, ancho, mut v) }
+        }
+    }
+}
+
+/// Lo que contestó una herramienta.
+priv fn salida(s: App, e: Estilos, it: Item, ancho: f32, mut v: ui.View<Msg>) {
+    match it.salida {
+        .SinSalida => (),
+        .Vencida => v.text("vencida", "Output is no longer available.", e.tenue),
+        .Omitida => v.text("falta", if s.pidiendo.contains(it.id) { "Loading…" } else { "The output could not be loaded." }, e.tenue),
+        .Entera => if it.resultado.trim().len() == 0 { v.text("vacia", "No output", e.tenue) } else { codigo(e, "salida", "Output", it.resultado, ancho, mut v) },
+    }
+}
+
+/// Los párrafos van separados; los puntos de una lista, juntos. Las distancias son las de `.chat-markdown` de T3.
+priv fn marcado(s: App, bloques: [Bloque], e: Estilos, ancho: f32, mut v: ui.View<Msg>) {
+    marcado_de(s, bloques, e, ancho, "", mut v)
+}
+
+priv fn marcado_de(s: App, bloques: [Bloque], e: Estilos, ancho_total: f32, item: str, mut v: ui.View<Msg>) {
+    if bloques.is_empty() { return }
+    let margen = if e.movil || item.is_empty() { 0.0f32 } else { 4.0 }
+    v.col("texto", ui.Box { w: .Fill, pad: ui.Insets.xy(margen, 0.0), gap: separacion_marcado(e, false) }) { mut v =>
+        tramo_marcado(s, bloques, e, ancho_total - margen * 2.0, item, 0, bloques.len(), mut v)
+    }
+}
+
+priv fn separacion_marcado(e: Estilos, lista: bool) -> f32 {
+    if lista { if e.movil { 9.0 } else { 4.0 } } else if e.movil { 14.0 } else { 10.4 }
+}
+
+/// Cada tramo entre citas comparte con el resto del mensaje los índices de selección.
+priv fn tramo_marcado(s: App, bloques: [Bloque], e: Estilos, ancho: f32, item: str, desde: u64, fin: u64, mut v: ui.View<Msg>) {
+    let i = desde
+    while i < fin {
+        let hasta = i + 1
+        if bloques[i].de_lista() {
+            while hasta < fin && bloques[hasta].de_lista() { hasta += 1 }
+            v.col("l-$i", ui.Box { w: .Fill, gap: separacion_marcado(e, true) }) { mut v => for k in i..hasta { bloque_elegible(s, item, bloques, k, e, ancho, mut v) } }
+        } else if bloques[i].texto.trim().len() > 0 || bloques[i].imagenes.is_empty() { bloque_elegible(s, item, bloques, i, e, ancho, mut v) }
+        let fotos: Vec<str> = []
+        for k in i..hasta { for x in bloques[k].imagenes { fotos.push(s.id_de_imagen_de_texto(x)) } }
+        if !fotos.is_empty() { galeria(s, e, "g-$i", fotos, if fotos.len() > 1 { 160.0 } else { 240.0 }, ancho, mut v) }
+        i = hasta
+    }
+}
+
+/// El `line-height` de los títulos.
+priv const RENGLON_DE_TITULO: f32 = 1.2
+
+pub fn Bloque.de_lista(b: Bloque) -> bool { b.clase is .Parrafo && b.nivel > 0 }
+
+priv fn margen_de_lista(b: Bloque, e: Estilos, mut v: ui.View<Msg>) -> f32 {
+    let base = b.nivel.to_f32() * 20.0 * e.k
+    if b.marca.len() <= 2 || b.marca == "•" { return base }
+    let marca = v.measure_text(b.marca, v.lookup_style(e.texto).font) + 2.0
+    base + std.num.max(0.0, marca - 16.0 * e.k)
+}
+
+priv fn bloque(b: Bloque, clave: str, e: Estilos, ancho: f32, mut v: ui.View<Msg>) {
+    match b.clase {
+        .Raya => v.rect(clave, ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: e.raya }),
+        .Titulo => {
+            let letra = if b.nivel <= 1 { e.h1 } else if b.nivel == 2 { e.h2 } else if b.nivel == 3 { e.h3 } else { e.subtitulo }
+            // Se despega de lo de arriba, salvo que sea lo primero.
+            let arriba: f32 = if e.movil || clave == "b-0" { 0.0 } else { 9.0 }
+            if b.tramos.is_empty() {
+                v.text(clave, b.texto, if arriba == 0.0 { letra } else { v.style(ui.Style { pad: ui.Insets { top: arriba }, ..v.lookup_style(letra) }) })
+                return
+            }
+            let con = pluma(e, letra, mut v)
+            con.alto = con.medidas[0].letra.effective_pt() * RENGLON_DE_TITULO
+            v.col(clave, ui.Box { w: .Fill, pad: ui.Insets { top: arriba } }) { mut v => prosa_con(e, "texto", Prosa { texto: b.texto.clone(), tramos: b.tramos.clone() }, b.destinos, ancho, (false, 0.0), con, mut v) }
+        },
+        .Codigo => codigo(e, clave, b.lenguaje, b.texto, ancho, mut v),
+        .Tabla => (), // La tabla se mide y se pinta en bloque_elegible.
+        .Cita => v.row(clave, ui.Box { w: .Fill, gap: 12.0 }) { mut v =>
+            v.rect("borde", ui.Box { w: .Fixed { pt: 2.0 }, h: .Fill, style: e.raya })
+            prosa_de(e, "texto", b, ancho - 14.0, e.texto_apagado, mut v)
+        },
+        .Parrafo => if b.nivel == 0 { prosa_de(e, clave, b, ancho, e.texto, mut v) } else {
+            let margen = margen_de_lista(b, e, mut v)
+            let marca = if b.marca == "•" { 4.0f32 } else { v.measure_text(b.marca, v.lookup_style(e.texto).font) + 2.0 }
+            let gap = std.num.max(0.0, std.num.min(4.0 * e.k, margen - marca))
+            let sangria = std.num.max(0.0, margen - marca - gap)
+            v.row(clave, ui.Box { w: .Fill, gap, pad: ui.Insets { left: sangria } }) { mut v =>
+                // La viñeta de la letra del sistema es un punto casi invisible: se dibuja.
+                if b.marca == "•" { v.col("marca", ui.Box { w: .Fixed { pt: marca }, pad: ui.Insets { top: if e.movil { 8.4 * e.k } else { 9.5 * e.k } } }) { mut v => v.rect("punto", ui.Box { w: .Fixed { pt: 4.0 }, h: .Fixed { pt: 4.0 }, style: e.punto }) } }
+                else if b.marca.len() == 0 { v.text_box("marca", b.marca, .Fixed { pt: marca }, .Hug, e.texto_apagado) }
+                else { prosa(e, "marca", b.marca, marca, false, e.texto, mut v) }
+                prosa_de(e, "texto", b, ancho - margen, e.texto, mut v)
+            }
+        },
+    }
+}

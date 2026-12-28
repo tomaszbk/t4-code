@@ -1,0 +1,356 @@
+/// Las páginas de html_render. La red conoce el servidor y la URL firmada. Las vistas nativas
+/// reciben solo una clave numérica local y el documento, que siempre se trata como no confiable.
+namespace t4
+
+/// Como el límite de T3 para el documento con todas sus imágenes adentro.
+priv const MAX_HTML: u64 = 25 * 1024 * 1024
+priv const VISTAS_HTML: u64 = 8
+
+@derive(Copy, Eq) priv enum EstadoHtml { Pidiendo, Bajando, Lista, Fallo }
+
+priv struct PaginaHtml {
+    item: str, adjunto: str, clave: u64
+    estado: EstadoHtml = .Pidiendo
+    documento: str = ""
+    uso: u64 = 0
+}
+
+/// La página entera no cambia de tamaño al desplazar. Solo se ve entre arriba y abajo,
+/// en puntos de la ventana. Sin ancho se conserva viva detrás de un menú o fuera de pantalla.
+@derive(Copy, Eq, std.Json) priv struct MarcoHtml {
+    clave: u64, oscuro: bool
+    x: i32 = 0, y: i32 = 0, w: i32 = 0, h: i32 = 0
+    arriba: i32 = 0, abajo: i32 = 0
+}
+
+pub struct VistasHtml {
+    pub disponible: bool = false
+    pub en_texturas: bool = false
+    paginas: Vec<PaginaHtml> = []
+    plano: Vec<MarcoHtml> = []
+    cuadros: Vec<CuadroHtml> = []
+    pendientes: Vec<EntradaHtml> = []
+    turno: u64 = 0
+}
+
+pub struct EntregaHtml { pub documentos: Vec<str> = [], pub plano: str = "", pub entradas: Vec<str> = [] }
+
+@derive(Copy) priv struct CuadroHtml { clave: u64, ancho: u64, alto: u64, id: ui.ImageId }
+
+@derive(std.Json) pub struct EntradaHtml {
+    pub clave: u64, pub tipo: str
+    pub x: i32 = 0, pub y: i32 = 0, pub dy: i32 = 0
+    pub tecla: str = "", pub texto: str = "", pub shift: bool = false
+}
+
+priv fn VistasHtml.indice(h: VistasHtml, item: str, adjunto: str) -> Option<u64> {
+    for i in 0..h.paginas.len() { if h.paginas[i].item == item && h.paginas[i].adjunto == adjunto { return .Some(i) } }
+    .None
+}
+
+priv fn VistasHtml.buscar(h: VistasHtml, clave: u64) -> Option<u64> {
+    for i in 0..h.paginas.len() { if h.paginas[i].clave == clave { return .Some(i) } }
+    .None
+}
+
+pub fn VistasHtml.soltar(mut h: VistasHtml, clave: u64) {
+    if h.buscar(clave) is .Some(i) { let _ = h.paginas.remove(i) ?? return }
+}
+
+/// La pantalla manda una clave nueva aun si otro hilo tenía una entrada con el mismo nombre.
+priv fn App.pedir_html(mut s: App, item: str, adjunto: str) {
+    let clave = s.clave_nueva()
+    let servidor = s.servidor.clone()
+    s.html.paginas.push(PaginaHtml { item: item.clone(), adjunto: adjunto.clone(), clave, uso: s.html.turno })
+    let carga = "{\"resource\":{\"_tag\":\"attachment\",\"attachmentId\":${js(adjunto)},\"fileName\":\"preview.html\",\"mimeType\":\"text/html\",\"disposition\":\"inline\"}}"
+    s.encargar(servidor, .Preguntar { de: .Html { clave }, metodo: "assets.createUrl", carga })
+}
+
+/// Solo se acepta una ruta de adjunto del servidor consultado. Nunca una dirección elegida por la página.
+pub fn url_de_recurso(base: str, valor: str) -> Option<str> {
+    if base_de(base) != .Some(base.clone()) || base.contains("@") || base.contains("\\") { return .None }
+    let ruta = try { std.json.Cursor.new(valor).field("relativeUrl")?.as_str()? } catch { std.json.Bad { .. } => return .None }
+    if !ruta.starts_with("/api/assets/") || ruta.len() > 16_384 { return .None }
+    let partes = ruta.split("/")
+    if partes.len() != 5 || partes[3].is_empty() || partes[4].is_empty() { return .None }
+    let token = partes[3]
+    if token == "." || token == ".." { return .None }
+    for c in std.bytes.of_str(token) {
+        if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_' || c == '.') { return .None }
+    }
+    // T3 aplica encodeURIComponent al nombre. Admitir espacios y Unicode
+    // sin permitir que un escape cambie de segmento o se vuelva "..".
+    let nombre = descifrar(partes[4])
+    if nombre == "." || nombre == ".." || nombre.contains("/") || nombre.contains("\\") { return .None }
+    for c in std.bytes.of_str(nombre) { if c < 32 || c == 127 { return .None } }
+    let codificado = porciento(nombre).replace("%21", "!").replace("%27", "'").replace("%28", "(").replace("%29", ")").replace("%2A", "*")
+    if codificado != partes[4] { return .None }
+    .Some("$base$ruta")
+}
+
+priv fn url_html(base: str, valor: str) -> Option<str> { url_de_recurso(base, valor) }
+
+pub fn App.direccion_html(mut s: App, servidor: str, clave: u64, valor: str, error: str) {
+    let i = s.html.buscar(clave) ?? return
+    if servidor != s.servidor || !(s.html.paginas[i].estado is .Pidiendo) { return }
+    if error.is_empty() && s.equipo(servidor) is .Some(k) && url_html(s.equipos[k].servidor.direccion, valor) is .Some(url) {
+        s.html.paginas[i].estado = .Bajando
+        s.ordenes.push(.BajarHtml { clave, url })
+    } else { s.html.paginas[i].estado = .Fallo }
+}
+
+/// No se agrega una credencial ni se entrega un error HTTP como si fuera una página.
+pub fn bajar_html(url: str) -> str needs { http.Client } {
+    // Una cadena vacía marca la página como fallida en VistasHtml.recibir.
+    let r = http.Client.execute(http.ClientRequest.get(url).with_max_response_bytes(MAX_HTML)) ?? return ""
+    if r.status != 200 || cortar_en(r.header("content-type") ?? "", ";").0.trim().lower() != "text/html" { return "" }
+    std.text.from_utf8_slice(r.bytes()) ?? ""
+}
+
+pub fn VistasHtml.recibir(mut h: VistasHtml, clave: u64, move documento: str) {
+    let i = h.buscar(clave) ?? return
+    if !(h.paginas[i].estado is .Bajando) { return }
+    if documento.is_empty() || documento.len() > MAX_HTML {
+        h.paginas[i].estado = .Fallo
+        return
+    }
+    h.paginas[i].estado = .Lista
+    h.paginas[i].documento = documento
+}
+
+pub fn VistasHtml.fallo(mut h: VistasHtml, clave: u64) -> bool {
+    if clave == 0 { return false }
+    // Si se perdió el proceso, ya no existen las páginas que recibió. Las
+    // descargas todavía en curso podrán iniciar un visor nuevo al terminar.
+    if clave == 0xffffffffffffffffu64 {
+        h.pendientes.clear()
+        let cambio = false
+        for i in 0..h.paginas.len() {
+            if h.paginas[i].estado is .Lista { h.paginas[i].estado = .Fallo; cambio = true }
+        }
+        return cambio
+    }
+    let i = h.buscar(clave) ?? return false
+    if !(h.paginas[i].estado is .Lista) { return false }
+    h.paginas[i].estado = .Fallo
+    true
+}
+
+priv fn App.html_tapado(s: App) -> bool {
+    s.hilo.is_empty() || s.escritorio.oculta || s.movil.dormida || s.hoja_abierta() || !(s.modal is .Ninguno) || !s.ampliada.is_empty() ||
+        s.paleta.abierta || s.senal.visible || s.ancla() is .Some(_) || (!s.movil.activo && s.ficha_encima && !s.ficha_cabe)
+}
+
+priv fn App.lista_html(s: App) -> ui.Id { lista_de(clave_de(s.servidor, s.hilo)) }
+
+/// Las dos bandas que pueden tener algo por encima de la lista.
+priv fn App.recorte_html(s: App, escena: ui.Scene<Msg>) -> Option<ui.Rect> {
+    if s.html_tapado() { return .None }
+    let r = escena.rect_of(s.lista_html())?
+    let fin = r.y + r.h
+    if escena.rect_of(ui.key("raiz").child("buscador").child("caja")) is .Some(b) { r.y = std.num.max(r.y, b.y + b.h) }
+    if escena.rect_of(ui.key("raiz").child("volver-al-final").child("fila").child("boton")) is .Some(b) { fin = std.num.min(fin, b.y) }
+    if r.y >= fin { return .None }
+    .Some(ui.Rect { h: fin - r.y, ..r })
+}
+
+priv fn marco_html(clave: u64, oscuro: bool, r: ui.Rect, lista: ui.Rect) -> Option<MarcoHtml> {
+    let arriba = std.f32.ceil(std.num.max(r.y, lista.y)).to_i32()
+    let abajo = std.f32.floor(std.num.min(r.y + r.h, lista.y + lista.h)).to_i32()
+    if r.w < 1.0 || abajo <= arriba || r.x < lista.x - 0.5 || r.x + r.w > lista.x + lista.w + 0.5 { return .None }
+    .Some(MarcoHtml {
+        clave, oscuro, arriba, abajo
+        x: std.f32.round(r.x).to_i32(), y: std.f32.round(r.y).to_i32(), w: std.f32.round(r.w).to_i32(), h: std.f32.round(r.h).to_i32()
+    })
+}
+
+/// Una sola copia al montar, incluso si se desplaza el chat todos los cuadros. Al vaciar el plano
+/// se destruyen las vistas de la conversación anterior, aunque la nueva no tenga ningún HTML.
+pub fn App.sincronizar_html(mut s: App, escena: ui.Scene<Msg>) -> EntregaHtml {
+    let envio = EntregaHtml {}
+    if !s.html.disponible { return envio }
+    s.html.turno += 1
+    let plano: Vec<MarcoHtml> = []
+    let lista = s.lista_html()
+    let en_linea = s.enlace() is .EnLinea
+    if s.recorte_html(escena) is .Some(r) {
+        for k in s.primero_a_la_vista()..s.items.len() {
+            if !(s.items[k].tipo is .Html) { continue }
+            let .Some(h) = s.items[k].html else { continue }
+            let item = s.items[k].id.clone()
+            let caja = escena.rect_of(lista.child("item-$item").child("pagina")) ?? continue
+            let marco = marco_html(0, s.oscuro, caja, r) ?? continue
+            let .Some(i) = s.html.indice(item, h.id) else {
+                if en_linea { s.pedir_html(item, h.id.clone()) }
+                continue
+            }
+            s.html.paginas[i].uso = s.html.turno
+            if s.html.paginas[i].estado is .Lista { plano.push(MarcoHtml { clave: s.html.paginas[i].clave, ..marco }) }
+        }
+    }
+    s.html.descartar(en_linea)
+    for i in 0..s.html.paginas.len() {
+        let clave = s.html.paginas[i].clave
+        if !(s.html.paginas[i].estado is .Lista) { continue }
+        if s.html.paginas[i].uso != s.html.turno { plano.push(MarcoHtml { clave, oscuro: s.oscuro }) }
+        if !s.html.paginas[i].documento.is_empty() {
+            let documento = std.mem.take(mut s.html.paginas[i].documento)
+            envio.documentos.push("$clave\n$documento")
+        }
+    }
+    if s.html.en_texturas {
+        // Revalidar después de aplicar los mensajes del mismo cuadro. Una
+        // tecla pendiente no debe acabar detrás de un diálogo ni en otro hilo.
+        for entrada in move std.mem.take(mut s.html.pendientes) {
+            for m in plano {
+                if m.clave == entrada.clave && m.w > 0 {
+                    envio.entradas.push(std.json.encode<EntradaHtml>(entrada))
+                    break
+                }
+            }
+        }
+        if plano != s.html.plano {
+            for c in std.mem.take(mut s.html.cuadros) {
+                if s.html.lista(c.clave) { s.html.cuadros.push(c) } else { s.texturas_viejas.push(c.id) }
+            }
+        }
+    }
+    if plano != s.html.plano {
+        envio.plano = std.json.encode<Vec<MarcoHtml>>(plano)
+        s.html.plano = plano
+    }
+    envio
+}
+
+/// Se conservan las últimas que se vieron para no perder una selección al bajar y volver a subir.
+priv fn VistasHtml.descartar(mut h: VistasHtml, en_linea: bool) {
+    if !en_linea {
+        for p in move std.mem.take(mut h.paginas) { if p.estado is .Lista { h.paginas.push(move p) } }
+    }
+    while h.paginas.len() > VISTAS_HTML {
+        let vieja: u64 = 0
+        for i in 1..h.paginas.len() { if h.paginas[i].uso < h.paginas[vieja].uso { vieja = i } }
+        if h.paginas[vieja].uso == h.turno { break }
+        let _ = h.paginas.remove(vieja) ?? break
+    }
+}
+
+/// La rueda que la página no pudo usar al llegar a un extremo.
+pub fn App.rueda_html(s: App, mut escena: ui.Scene<Msg>, dy: f32) -> bool {
+    if dy == 0.0 || s.html.paginas.is_empty() || s.html_tapado() { return false }
+    let id = s.lista_html()
+    let rango = escena.scroll_range_for(id.bits) ?? return false
+    let ahora = escena.now_ns
+    escena.eph.scroll_by(id, dy, rango.most, ahora)
+}
+
+priv fn vista_html(s: App, e: Estilos, clave: str, item: str, h: HtmlRender, mut v: ui.View<Msg>) {
+    let pagina = s.html.indice(item, h.id)
+    let estado = if pagina is .Some(i) { s.html.paginas[i].estado } else { EstadoHtml.Pidiendo }
+    let disponible = s.html.disponible
+    let en_linea = s.enlace() is .EnLinea
+    let mostrar = disponible && (estado is .Lista || (en_linea && !(estado is .Fallo)))
+    v.col(clave, ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+        if mostrar {
+            let alto = h.alto_para(std.num.max(1.0, e.columna).to_u64()).to_f32()
+            let id = if pagina is .Some(i) { s.html.paginas[i].clave } else { 0u64 }
+            let cuadro = s.html.cuadro(id)
+            v.col("pagina", ui.Box { w: .Fill, h: .Fixed { pt: alto }, align: .Center, justify: .Center, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+                if cuadro is .Some(c) {
+                    v.image("visor", ui.Size { w: c.ancho.to_f32(), h: c.alto.to_f32() }, c.id)
+                    v.on_input { move ev =>
+                        if entrada_html(id, ev) is .Some(entrada) { .Send(.TocarHtml { entrada }) } else { .Pass }
+                    }
+                } else if !(estado is .Lista) || s.html.en_texturas { v.text("espera", "Loading preview…", e.apagado) }
+            }
+            // En T3 el botón flota sobre la página. En la Mac la página es una vista del sistema y taparía al botón.
+            if en_linea {
+                v.row("acciones", ui.Box { w: .Fill, justify: .End }) { mut v => boton_icono(e, "ver", .Afuera, .Apagado, "Open in browser", false, .VerHtml { id: h.id.clone() }, mut v) }
+            }
+        } else {
+            v.text("estado", if !en_linea { "Reconnect to view this page" } else if !disponible { "Inline preview unavailable" } else { "Unable to load ${h.titulo}" }, e.apagado)
+            if en_linea {
+                v.row("opciones", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+                    if disponible && pagina is .Some(i) { v.button_styled("reintentar", "Retry", e.boton, .ReintentarHtml { clave: s.html.paginas[i].clave }) }
+                    v.button_styled("ver", "Open in browser", e.boton, .VerHtml { id: h.id.clone() })
+                }
+            }
+        }
+    }
+}
+
+/// En las plataformas sin una vista web sobre la propia ventana, el visor
+/// devuelve una textura al cambiar la página. Se conserva al salir de la vista.
+priv fn VistasHtml.lista(h: VistasHtml, clave: u64) -> bool {
+    let i = h.buscar(clave) ?? return false
+    h.paginas[i].estado is .Lista
+}
+
+priv fn VistasHtml.cuadro(h: VistasHtml, clave: u64) -> Option<CuadroHtml> {
+    for c in h.cuadros { if c.clave == clave { return .Some(c) } }
+    .None
+}
+
+pub fn VistasHtml.a_la_vista(h: VistasHtml) -> bool {
+    if h.en_texturas { for m in h.plano { if m.w > 0 { return true } } }
+    false
+}
+
+pub fn VistasHtml.poner_html(mut h: VistasHtml, clave: u64, w: u64, alto: u64, rgba: [u8], mut sh: ui.Window) -> bool needs { ui.WindowHost } {
+    if !h.lista(clave) { return false }
+    for m in h.plano {
+        if m.clave == clave && m.w > 0 && (m.w != w.to_i32() || m.h != alto.to_i32()) { return false }
+    }
+    let previa = if h.cuadro(clave) is .Some(c) { c.id } else { ui.ImageId.none() }
+    let id = sh.replace_image(previa, rgba, w, alto)
+    if id.is_none() { return h.fallo(clave) }
+    let cuadro = CuadroHtml { clave, ancho: w, alto, id }
+    for i in 0..h.cuadros.len() {
+        if h.cuadros[i].clave == clave { h.cuadros[i] = cuadro; return true }
+    }
+    h.cuadros.push(cuadro)
+    true
+}
+
+pub fn VistasHtml.encolar(mut h: VistasHtml, move entrada: EntradaHtml) {
+    if !h.en_texturas || !h.lista(entrada.clave) { return }
+    let n = h.pendientes.len()
+    if entrada.tipo == "mover" && n > 0 && h.pendientes[n - 1].tipo == "mover" && h.pendientes[n - 1].clave == entrada.clave {
+        h.pendientes[n - 1] = entrada
+        return
+    }
+    if n >= 128 {
+        h.pendientes.clear()
+        h.pendientes.push(EntradaHtml { clave: entrada.clave, tipo: "cancelar" })
+        return
+    }
+    h.pendientes.push(move entrada)
+}
+
+priv fn entrada_html(clave: u64, ev: ui.InputEvent) -> Option<EntradaHtml> {
+    let e = EntradaHtml { clave, tipo: "", x: ev.x.to_i32(), y: ev.y.to_i32(), shift: ev.mods.shift }
+    match ev.kind {
+        .Down { button: .Left, .. } => { e.tipo = "pulsar" },
+        .Up { button: .Left } => { e.tipo = "soltar" },
+        .Move => { e.tipo = "mover" },
+        .Cancel => { e.tipo = "cancelar" },
+        .Leave => { e.tipo = "salir" },
+        .Blur => { e.tipo = "desenfocar" },
+        .Wheel { dy, .. } if dy != 0.0 => { e.tipo = "rueda"; e.dy = (dy * 16.0).to_i32() },
+        .Text { text } if !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.opt && text.len() <= 2048 => {
+            e.tipo = "texto"
+            e.texto = text.clone()
+        },
+        .Key { key, .. } if !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.opt => {
+            e.tipo = "tecla"
+            e.tecla = match key {
+                .Tab => "Tab", .Enter => "Enter", .Backspace => "BackSpace", .Delete => "Delete",
+                .Left => "Left", .Right => "Right", .Up => "Up", .Down => "Down", .Home => "Home", .End => "End",
+                .PageUp => "Page_Up", .PageDown => "Page_Down", .Space => "space", .Escape => "Escape",
+                _ => return .None,
+            }
+        },
+        _ => return .None,
+    }
+    .Some(e)
+}

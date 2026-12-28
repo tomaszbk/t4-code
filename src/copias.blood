@@ -1,0 +1,274 @@
+/// Dónde trabaja un hilo nuevo: en la carpeta del proyecto o en una copia aparte (un worktree), y desde qué rama.
+/// Mismo contrato que T3 (MIT): `workspaceStrategy` de `orchestration.launchThread` y `vcs.listRefs`.
+namespace t4
+
+/// Lo que se le pide al servidor al lanzar.
+@derive(Eq, Show, std.Json) pub enum Copia {
+    /// La carpeta del proyecto, como está.
+    Misma
+    /// La elección, todavía sin una carpeta que T3 pueda usar.
+    CoW
+    /// Solo se construye cuando Kai confirmó la carpeta.
+    Kai { rama: str, ruta: str }
+    /// Relevo de Git. Sin ruta hasta que termina git worktree add.
+    Git { rama: str, ruta: str }
+    /// `de_origen`: antes de copiar, trae lo último del remoto de esa rama.
+    Aparte { base: str, de_origen: bool }
+}
+
+pub fn Copia.json(c: Copia) -> str {
+    match c {
+        .CoW => "",
+        .Kai { rama, ruta } | .Git { rama, ruta } => if rama.is_empty() || !ruta.starts_with("/") { "" } else { "{\"type\":\"existing_worktree\",\"worktreePath\":${js(ruta)},\"branch\":${js(rama)}}" },
+        .Misma => "{\"type\":\"root\"}",
+        .Aparte { base, de_origen } => "{\"type\":\"worktree\",\"baseRef\":${js(base)}${if de_origen { ",\"startFromOrigin\":true" } else { "" }}}",
+    }
+}
+
+/// Una rama de la que puede salir una copia.
+@derive(Eq) pub struct RamaBase { pub nombre: str, pub remota: bool = false, pub actual: bool = false, pub principal: bool = false }
+
+/// Lo que se sabe y lo que se eligió para el hilo que se está por empezar.
+@derive(std.Default) pub struct Copias {
+    /// El proyecto por el que se preguntó.
+    pub de: str = ""
+    pub vcs: Vcs = .Ninguno
+    pub es_repo: bool = false
+    pub con_remoto: bool = false
+    /// Las que coinciden con lo que se busca.
+    pub ramas: Vec<RamaBase> = []
+    pub busca: str = ""
+    /// Hay más de las que llegaron.
+    pub hay_mas: bool = false
+    /// La que usa quien no elige ninguna.
+    pub de_fabrica: Option<RamaBase> = .None
+    /// Lo que eligió la persona; sin eso valen los ajustes del servidor.
+    pub aparte: Option<bool> = .None
+    pub base: Option<RamaBase> = .None
+}
+
+pub enum ToqueCopias { Clonar, CancelarClon, VerClon, CarpetaClon { texto: str }, FiltroClon { texto: str }, MarcarIgnorado { ruta: str }, TodosIgnorados, SoltarCopia { clave: str }, EnlazarClon, Aparte { si: bool }, Base { rama: RamaBase }, Buscar { texto: str }, Equipo { cual: Ubicacion }, Vincular { a: str, con: str } }
+
+priv const RAMAS_POR_VEZ: u64 = 100
+
+/// Desde cuántas ramas aparece el campo para buscar.
+priv const RAMAS_SIN_BUSCAR: u64 = 8
+
+/// Lo que contestó `vcs.listRefs`: las ramas, si es un repositorio, si tiene remoto y si hay más.
+priv fn leer_ramas(valor: str) -> (Vec<RamaBase>, bool, bool, bool) fails { std.json.Bad } {
+    let c = std.json.Cursor.new(valor)
+    let ramas: Vec<RamaBase> = []
+    cada(c, "refs") { r => ramas.push(RamaBase { nombre: r.field("name")?.as_str()?, remota: si(r, "isRemote"), actual: si(r, "current"), principal: si(r, "isDefault") }) }?
+    (ramas, si(c, "isRepo"), si(c, "hasPrimaryRemote"), hay(c, "nextCursor") is .Some(_))
+}
+
+/// `resolveDefaultWorktreeBaseBranch`: la principal o, si no se sabe cuál es, la de ahora.
+priv fn rama_de_fabrica(ramas: [RamaBase]) -> Option<RamaBase> {
+    for r in ramas { if r.principal { return .Some(r.clone()) } }
+    for r in ramas { if r.actual { return .Some(r.clone()) } }
+    .None
+}
+
+// --- Lo que hace ---
+
+/// Pregunta por las ramas del proyecto donde se va a empezar, una vez.
+pub fn App.acomodar_copias(mut s: App) {
+    if !s.nuevo {
+        if s.copias.de.len() > 0 { s.copias = Copias {} }
+        return
+    }
+    let .Some(p) = s.proyecto_destino() else { return }
+    let clave = p.clave()
+    if s.copias.de == clave && s.copias.vcs == p.vcs { return }
+    s.copias = Copias {}
+    if p.vcs is .Ninguno || p.servidor.len() == 0 || s.es_suelto(p) || !s.en_linea().contains(p.servidor) { return }
+    s.copias.de = clave
+    s.copias.vcs = p.vcs
+    if p.vcs is .Git { s.pedir_ramas("") }
+}
+
+priv fn App.pedir_ramas(mut s: App, busca: str) {
+    let .Some(p) = s.proyecto_destino() else { return }
+    if !(p.vcs is .Git) { return }
+    let que = if busca.trim().len() > 0 { ",\"query\":${js(busca.trim())}" } else { "" }
+    s.encargar(p.servidor, .Preguntar { de: .Ramas { proyecto: p.clave(), busca: busca.clone() }, metodo: "vcs.listRefs", carga: "{\"cwd\":${js(p.ruta)}$que,\"limit\":$RAMAS_POR_VEZ}" })
+}
+
+/// Con un error no se ofrece nada: el hilo va en la carpeta del proyecto, como siempre.
+pub fn App.llegaron_ramas(mut s: App, proyecto: str, busca: str, r: Contestacion) {
+    if !(s.copias.vcs is .Git) || s.copias.de != proyecto || s.copias.busca != busca || r.error.len() > 0 { return }
+    let (ramas, es_repo, con_remoto, hay_mas) = leer_ramas(r.valor) catch { std.json.Bad { .. } => return }
+    if busca.len() == 0 {
+        s.copias.es_repo = es_repo
+        s.copias.con_remoto = con_remoto
+        s.copias.de_fabrica = rama_de_fabrica(ramas)
+        s.copias.hay_mas = hay_mas || ramas.len() > RAMAS_SIN_BUSCAR
+    }
+    s.copias.ramas = ramas
+    s.donde_corre_nuevo = s.rotulo_de_ubicacion()
+}
+
+/// Se puede elegir dónde trabaja: es un repositorio con al menos una rama.
+pub fn App.elige_copia(s: App) -> bool {
+    if !s.nuevo { return false }
+    let p = s.proyecto_destino() ?? return false
+    if p.clave() != s.copias.de || p.vcs != s.copias.vcs { return false }
+    match p.vcs {
+        .Kai => true,
+        .Git => s.copias.es_repo && (s.copias.de_fabrica is .Some(_) || !s.copias.ramas.is_empty()),
+        .Ninguno => false,
+    }
+}
+
+pub fn App.va_aparte(s: App) -> bool {
+    if !s.elige_copia() { return false }
+    if s.copias.aparte is .Some(si) { return si }
+    if s.copias.vcs is .Kai { return false }
+    let .Some(p) = s.proyecto_destino() else { return false }
+    s.config_de(p.servidor) is .Some(c) && c.va_aparte(p.id)
+}
+
+pub fn App.base_de_copia(s: App) -> Option<RamaBase> { if s.copias.base is .Some(b) { .Some(b.clone()) } else { s.copias.de_fabrica.clone() } }
+
+/// Una rama de acá puede empezar por lo último de su remoto, si el servidor está puesto así.
+priv fn App.de_origen(s: App, b: RamaBase) -> bool {
+    if b.remota || !s.copias.con_remoto { return false }
+    let .Some(p) = s.proyecto_destino() else { return false }
+    s.config_de(p.servidor) is .Some(c) && c.va_de_origen(p.id)
+}
+
+/// Lo elegido, para mandar.
+pub fn App.copia_elegida(s: App) -> Copia {
+    if !s.va_aparte() { return .Misma }
+    if s.copias.vcs is .Kai { return .CoW }
+    let .Some(b) = s.base_de_copia() else { return .Misma }
+    .Aparte { base: b.nombre.clone(), de_origen: s.de_origen(b) }
+}
+
+pub fn App.tocar_copias(mut s: App, move t: ToqueCopias) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    match move t {
+        .Clonar => s.confirmar_clon(),
+        .CancelarClon => s.cancelar_clon(),
+        .VerClon => if s.nuevo && s.clave_para_escribir() == s.clon.borrador {
+            s.modal = .Clonar
+            if carpeta_editable(s.clon) { s.pedir_foco(.Some(campo_clon()), false) }
+        },
+        .CarpetaClon { texto } => if s.modal is .Clonar && carpeta_editable(s.clon) { s.clon.carpeta = texto; if !s.clon.reintentar { s.clon.error = "" } },
+        .FiltroClon { texto } => if s.modal is .Clonar && carpeta_editable(s.clon) { s.filtrar_ignorados(texto) },
+        .MarcarIgnorado { ruta } => if s.modal is .Clonar && carpeta_editable(s.clon) { s.clon.archivos.marcar(ruta) },
+        .TodosIgnorados => if s.modal is .Clonar && carpeta_editable(s.clon) { s.clon.archivos.marcar_todos() },
+        .SoltarCopia { clave } => s.soltar_copia(clave),
+        .EnlazarClon => if s.modal is .Clonar && carpeta_editable(s.clon) {
+            s.vincular_en = s.clon.servidor.clone()
+            s.cancelar_clon()
+            if s.clon.cancelar_al_volver { return }
+            s.desplegado = .Equipo
+        },
+        .Equipo { cual } => {
+            if cual is .Pc { id } && s.proyecto_elegido() is .Some(p) && !s.es_suelto(p) {
+                if !s.en_linea().contains(id) { return }
+                if !s.tiene_copia(p, id) { return s.abrir_clon(s.proyecto_actual() ?? p.clone(), id) }
+            }
+            s.desplegado = .Nada
+            if s.ubicacion is .Pc { id } && s.aviso == s.aviso_preparando(id) { s.aviso = "" }
+            let antes = s.lugar_de_trabajo()
+            s.ubicacion = cual
+            // La PC forma parte del borrador aun antes de escribir. Al enviarlo se va con él.
+            if s.nuevo { s.borrador.pc = if s.ubicacion is .Pc { id } { id.clone() } else { "" } }
+            if antes != s.lugar_de_trabajo() { s.permisos = "" }
+            if s.ubicacion is .Pc { id } && s.es_clave_suelta(s.proyecto) && s.proyecto_destino() is .None && s.en_linea().contains(id) {
+                let servidor = id.clone()
+                s.pedir_suelto(servidor)
+            }
+            if antes != s.lugar_de_trabajo() && !s.es_clave_suelta(s.proyecto) { s.mirar_repo() }
+            s.acomodar_copias()
+            s.repensar()
+        },
+        .Vincular { a, con } => {
+            let unir = !s.hermanos(a).contains(con)
+            s.vincular_proyectos(a, con)
+            if unir { s.tocar_copias(.Equipo { cual: .Pc { id: cortar_en(con, ":").0 } }) }
+            else { s.tocar_copias(.Equipo { cual: .Pc { id: cortar_en(a, ":").0 } }) }
+        },
+        .Aparte { si } => {
+            s.desplegado = .Nada
+            s.copias.aparte = .Some(si)
+            s.donde_corre_nuevo = s.rotulo_de_ubicacion()
+        },
+        .Base { rama } => {
+            s.desplegado = .Nada
+            s.copias.base = .Some(rama)
+            if s.copias.busca.len() > 0 {
+                s.copias.busca = ""
+                s.pedir_ramas("")
+            }
+        },
+        .Buscar { texto } => if texto != s.copias.busca {
+            s.copias.busca = texto.clone()
+            s.pedir_ramas(texto)
+        },
+    }
+}
+
+// --- Cómo se ve ---
+
+priv fn cop(move t: ToqueCopias) -> Msg { .Copias { toque: t } }
+
+/// Lo que dice el control de la rama, como `resolveBranchTriggerLabel`.
+pub fn App.rotulo_de_base(s: App) -> str {
+    let .Some(b) = s.base_de_copia() else { return "Select ref" }
+    if s.de_origen(b) { "From ${b.nombre} (remote)" } else { "From ${b.nombre}" }
+}
+
+priv fn Copias.nombre_aparte(c: Copias) -> str { if c.vcs is .Kai { "CoW branch" } else { "Worktree" } }
+
+/// El renglón de abajo del compositor de un hilo nuevo: en qué computadora, en qué carpeta y desde qué rama.
+priv fn donde_trabaja(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    let equipo = s.elige_equipo()
+    if !s.elige_copia() && !equipo { return }
+    let aparte = s.va_aparte()
+    v.row("donde", ui.Box { w: .Fill, gap: 4.0, align: .Center, pad: ui.Insets.xy(if e.movil { 4.0 } else { 6.0 }, 0.0) }) { mut v =>
+        let ancho_pc = e.columna * (if aparte && s.copias.vcs is .Git { 0.34 } else { 0.55 })
+        if equipo { control_de_copia(e, "equipo", .Equipo, recortar(s.donde_corre_nuevo, e.pt(14.0, 13.5), ancho_pc), "Computer", s.desplegado is .Equipo, comp(.Desplegar { que: .Equipo }), mut v) }
+        if !s.elige_copia() { return }
+        control_de_copia(e, "modo", if aparte { .CarpetaGit } else { .Carpeta }, if aparte { s.copias.nombre_aparte() } else { "Local" }, "Workspace", s.desplegado is .Donde, comp(.Desplegar { que: .Donde }), mut v)
+        if aparte && s.copias.vcs is .Git { control_de_copia(e, "base", .Rama, recortar(s.rotulo_de_base(), e.pt(14.0, 13.5), e.columna - (if equipo { 190.0 + e.columna * 0.34 } else { 170.0 }) * e.k), "Base branch", s.desplegado is .Base, comp(.Desplegar { que: .Base }), mut v) }
+    }
+}
+
+/// Kai abre la rama nueva desde el último commit: lo que está sin commitear no va, y no lo dice.
+priv fn aviso_de_cow(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    if !s.nuevo || !(s.copia_elegida() is .CoW) { return }
+    // Android y las lecturas pendientes no tienen ficha. También ahí conviene explicar qué se copia.
+    if s.ficha is .Some(f) && f.vcs is .Kai && f.limpio { return }
+    v.text_box("cow", "Uncommitted changes stay in the project folder. The CoW branch starts from the last commit.", .Fill, .Hug, v.style(ui.Style { pad: ui.Insets.xy(8.0, 0.0), ..v.lookup_style(e.apagado) }))
+}
+
+priv fn control_de_copia(e: Estilos, clave: str, cual: Icono, texto: str, dice: str, abierto: bool, move msg: Msg, mut v: ui.View<Msg>) {
+    v.row(clave, ui.Box { w: .Hug, h: .Fixed { pt: if e.movil { 36.0 } else { 28.0 } }, gap: 6.0, align: .Center, style: if abierto { e.control_abierto } else { e.control } }) { mut v =>
+        v.on_click(msg)
+        v.describe(0, "$dice: $texto")
+        icono(e, "icono", cual, .Apagado, 14.0, mut v)
+        v.text("texto", texto, e.apagado)
+        icono(e, "flecha", .Abajo, .Apagado, 12.0, mut v)
+    }
+}
+
+priv fn lista_de_modos(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    let aparte = s.va_aparte()
+    opcion_de_lista(e, ("local", "Local", ""), .Carpeta, !aparte, cop(.Aparte { si: false }), mut v)
+    opcion_de_lista(e, ("worktree", s.copias.nombre_aparte(), ""), .CarpetaGit, aparte, cop(.Aparte { si: true }), mut v)
+}
+
+priv fn lista_de_ramas(s: App, e: Estilos, entra: f32, mut v: ui.View<Msg>) {
+    let busca = s.copias.hay_mas || s.copias.busca.len() > 0
+    if busca { v.field("buscar", "Search branches", s.copias.busca, e.spec(s.copias.busca), { move t => cop(.Buscar { texto: t }) }) }
+    if s.copias.ramas.is_empty() {
+        v.text_box("ninguna", "No branches match", .Fill, .Hug, v.style(ui.Style { pad: ui.Insets.xy(9.0, 6.0), ..v.lookup_style(e.apagado) }))
+        return
+    }
+    let elegida = s.base_de_copia()
+    v.scroll("ramas", ui.Box { w: .Fill, h: alto_de_lista(s.copias.ramas.len(), e, entra - if busca { 48.0 * e.k } else { 0.0 }), gap: 2.0 }) { mut v =>
+        for r in s.copias.ramas { opcion_de_lista(e, ("r-${r.nombre}", r.nombre.clone(), ""), .Rama, elegida is .Some(x) && x.nombre == r.nombre, cop(.Base { rama: r.clone() }), mut v) }
+    }
+}

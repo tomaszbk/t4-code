@@ -1,0 +1,214 @@
+namespace t4
+
+priv const FOTO_ORIGEN: str = r#"{"projection":{"thread":{"id":"h","launchedFrom":{"threadId":"h","environmentId":"s2","title":"Original"}},
+    "turnItems":[{"id":"m","type":"user_message","ordinal":1,"createdBy":"agent","text":"Check",
+        "senderThreadId":"local","linkedSender":{"environmentId":"s2","threadId":"h","title":"Original"}}]}}"#
+
+test "origen: una bifurcación o lanzamiento conserva su fila y gana el origen más cercano" {
+    let normal = leer_hilo(cur(r#"{"id":"x","lineage":{"parentThreadId":null},"linkOrigin":{"threadId":"otro"}}"#))?
+    assert normal.origen is .None && normal.padre.is_empty()
+    let bifurcado = leer_hilo(cur(r#"{"id":"x","lineage":{"relationshipToParent":"fork","parentThreadId":"p"},
+        "forkedFrom":{"type":"run","threadId":"f","runId":"r"},"launchedFrom":{"threadId":"otro"}}"#))?
+    assert !bifurcado.oculto && bifurcado.padre.is_empty() && bifurcado.origen is .Some(o) && o.clase == .Bifurcacion && o.lugar.hilo == "f" && o.lugar.servidor.is_empty()
+    let nodo = leer_hilo(cur(r#"{"id":"x","lineage":{"parentThreadId":"p"},"forkedFrom":{"type":"node","nodeId":"n"}}"#))?
+    assert nodo.origen is .Some(o) && o.lugar.hilo == "p"
+    let aparte = leer_hilo(cur(r#"{"id":"x","lineage":{"relationshipToParent":"fork","parentThreadId":"p","sideChatContextThreadId":"c"},
+        "forkedFrom":{"type":"run","threadId":"p","runId":"r"}}"#))?
+    assert !aparte.oculto && aparte.padre.is_empty() && aparte.origen is .Some(o) && o.clase == .Lateral && o.lugar.hilo == "c"
+    let nuevo = leer_hilo(cur(r#"{"id":"x","delegatedFrom":null,"launchedFrom":{"threadId":"p","title":"One"}}"#))?
+    assert !nuevo.oculto && nuevo.padre.is_empty() && nuevo.origen is .Some(o) && o.clase == .Lanzamiento && o.lugar.titulo == "One"
+    let hijo = leer_hilo(cur(r#"{"id":"x","delegatedFrom":{"environmentId":"s2","threadId":"d","title":"Original"},"launchedFrom":{"threadId":"p"}}"#))?
+    assert hijo.padre == "d" && hijo.servidor_padre == "s2" && hijo.origen is .Some(o) && o.lugar.titulo == "Original"
+}
+
+test "origen: la bifurcación abre su fuente local sin confundirla con un hilo remoto ni crear un ciclo" {
+    provide { std.sys.Host } {
+        let b = banco_con_hilo()?
+        b.vincular("s2", "Linux")
+        b.avisar_de("s2", .HiloPuesto { hilo: Hilo { id: "p", proyecto: "", titulo: "Other" } })
+        b.avisar(.HiloPuesto { hilo: Hilo { id: "p", proyecto: "", titulo: "Source" } })
+        b.avisar(.HiloPuesto { hilo: leer_hilo(cur(r#"{"id":"h","title":"Fork","forkedFrom":{"type":"run","threadId":"p","runId":"r"}}"#))? })
+        assert b.mesa.app.padre() is .Some(p) && p.servidor == "s1" && p.titulo == "Source"
+        b.tocar("$CHAT/origen/hilo")
+        assert b.mesa.app.mirando("s1", "p") && !b.se_ve("$CHAT/origen")
+        b.avisar(.Foto { hilo: "p", items: [leer_item(cur(r#"{"id":"m","type":"user_message","createdBy":"agent","senderThreadId":"h","text":"Hi"}"#))?], subagentes: [] })
+        b.tocar("$CHAT/mensajes-s1:p/item-m/burbuja/cabecera")
+        b.tocar("$CHAT/mensajes-s1:p/item-m/acciones/abrir")
+        assert b.mesa.app.mirando("s1", "h") && b.mesa.app.camino.is_empty()
+    }
+}
+
+test "origen: ambos clientes abren el equipo del agente y vuelven al borrador aun si el agente tiene padre" {
+    provide { std.sys.Host } {
+        for movil in [false, true] {
+            let b = banco_con_hilo()?
+            if movil { b.en_celular(); b.golpe(.Resize { width: 360.0, height: 800.0 }) }
+            b.vincular("s2", "Linux")
+            b.avisar_de("s2", .Lista { proyectos: [], hilos: [leer_hilo(cur(r#"{"id":"h","title":"Renamed","lineage":{"relationshipToParent":"subagent","parentThreadId":"p"}}"#))?] })
+            b.avisar(leer_foto("h", cur(FOTO_ORIGEN))?)
+            // La actualización de la lista no incluye launchedFrom.
+            b.avisar(.HiloPuesto { hilo: hilo_con(b, "") })
+            assert b.mesa.app.padre() is .Some(p) && p.servidor == "s2" && p.hilo == "h" && p.titulo == "Renamed"
+            assert b.mesa.app.lista_de_hilos().len() == 1 && b.mesa.app.lista_de_hilos()[0].clave() == "s1:h"
+            assert b.mesa.app.items[0].ajeno && b.mesa.app.items[0].texto == "Check"
+            actualizar(mut b.mesa.app, al_escribir(.Mensaje, "my draft"))
+            b.dibujar()
+            for enlace in ["$CHAT/origen/hilo", "$CHARLA/item-m/acciones/abrir"] {
+                if enlace.ends_with("/abrir") { b.tocar("$CHARLA/item-m/burbuja/cabecera") }
+                b.tocar(enlace)
+                assert b.mesa.app.mirando("s2", "h") && b.mesa.app.origen_vista is .None
+                assert b.mesa.app.origen_del_hilo() is .Some(o) && o.lugar.hilo == "p"
+                assert b.mesa.app.padre() is .Some(p) && p.servidor == "s1" && p.hilo == "h"
+                assert b.mesa.app.borrador.texto != "my draft"
+                actualizar(mut b.mesa.app, al_escribir(.Mensaje, "other draft"))
+                if movil { assert b.atras() } else { b.tocar("$CHAT/cabeza/volver") }
+                assert b.mesa.app.mirando("s1", "h") && b.mesa.app.borrador.texto == "my draft"
+                assert b.se_ve("$CHAT/origen/hilo") && b.mesa.app.camino.is_empty()
+            }
+        }
+    }
+}
+
+test "origen: sin vínculo ni permiso muestra el título de entonces y no abre el homónimo local" {
+    provide { std.sys.Host } {
+        let b = banco_con_hilo()?
+        b.avisar(leer_foto("h", cur(FOTO_ORIGEN))?)
+        assert b.mesa.app.padre() is .Some(p) && p.servidor == "s2" && p.titulo == "Original"
+        b.apretar("$CHAT/origen/hilo")
+        assert b.mesa.app.mirando("s1", "h") && b.mesa.app.camino.is_empty()
+        b.vincular("s2", "Linux")
+        b.avisar_de("s2", .HiloPuesto { hilo: Hilo { id: "h", proyecto: "", titulo: "Private" } })
+        let .Some(destino) = b.mesa.app.padre() else { assert false; return }
+        assert destino.titulo == "Private"
+        b.avisar_de("s2", .Cambio { enlace: .SinPermiso })
+        assert b.mesa.app.padre() is .Some(p) && p.titulo == "Original"
+        b.mesa.app.ordenes.clear()
+        b.tocar("$CHARLA/item-m/burbuja/cabecera")
+        assert !b.se_ve("$CHARLA/item-m/acciones/abrir")
+        actualizar(mut b.mesa.app, .AbrirHijo { hijo: destino, nombre: "" })
+        assert b.mesa.app.mirando("s1", "h") && b.mesa.app.camino.is_empty() && b.mandado().is_empty()
+        let roto = autor_de_mensaje(cur(r#"{"createdBy":"agent","senderThreadId":"local","linkedSender":{"threadId":"h","title":"Lost"}}"#))
+        assert roto is .Some(a) && a.hilo.is_empty() && a.titulo == "Lost"
+    }
+}
+
+test "origen: autor local, respuesta e interrupción enlazan al turno y equipo correctos" {
+    provide { std.sys.Host } {
+        let b = banco_con_hilo()?
+        b.vincular("s2", "Linux")
+        for servidor in ["s1", "s2"] { b.avisar_de(servidor, .HiloPuesto { hilo: Hilo { id: "a", proyecto: "p", titulo: servidor.clone() } }) }
+        b.avisar(leer_foto("h", cur(r#"{"projection":{"turnItems":[
+            {"id":"u","type":"user_message","createdBy":"user","text":"Hi","ordinal":1},
+            {"id":"m","type":"user_message","createdBy":"agent","senderThreadId":"a","text":"Hello","ordinal":2},
+            {"id":"q","type":"user_input_request","requestId":"p","ordinal":3,"status":"completed","questions":[],
+                "questionAnswer":{"requestId":"p","answers":{"x":"OK"}},"answeredBy":{"threadId":"a","environmentId":"s2"}},
+            {"id":"stop","type":"run_interrupt_request","runId":"r","ordinal":4,"stoppedBy":{"threadId":"a","environmentId":"s2"}},
+            {"id":"fin","type":"run_interrupt_result","runId":"r","ordinal":5,"message":"Run interrupted"},
+            {"id":"otro","type":"run_interrupt_request","runId":"otro","ordinal":6,"stoppedBy":{"threadId":"a"}}
+        ]}}"#))?)
+        assert !b.se_ve("$CHARLA/item-u/autor") && !b.mesa.app.items[0].ajeno
+        for x in [("m/acciones/abrir", "s1"), ("q/respondio", "s2"), ("fin/detuvo", "s2")] {
+            if x.0.starts_with("m/") { b.tocar("$CHARLA/item-m/burbuja/cabecera") }
+            b.tocar("$CHARLA/item-${x.0}")
+            assert b.mesa.app.mirando(x.1, "a")
+            b.tocar("$CHAT/cabeza/volver")
+        }
+        b.avisar(.ItemPuesto { hilo: "h", item: leer_item(cur(r#"{"id":"stop","type":"run_interrupt_request","runId":"r","ordinal":4,"status":"cancelled","stoppedBy":{"threadId":"a"}}"#))? })
+        assert !b.se_ve("$CHARLA/item-fin/detuvo") && b.mesa.app.quien_freno("r") is .None
+    }
+}
+
+test "origen: la cola conserva el emisor al reordenarse y la vista lo recuerda al reiniciar" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-origen-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let ruta = tmp.join("t4.db")?
+        let b = banco_con_hilo_en(ruta)?
+        b.avisar(leer_foto("h", cur(FOTO_ORIGEN))?)
+        b.avisar(.MensajePuesto { hilo: "h", mensaje: leer_mensaje(cur(r#"{"id":"mq","text":"Later","createdBy":"agent","senderThreadId":"local"}"#))? })
+        for orden in [1u64, 2] {
+            b.avisar(.CorridaPuesta { hilo: "h", corrida: Corrida { id: "r", estado: "queued", en_cola: EnCola { corrida: "r", mensaje: "mq", posicion: orden } } })
+        }
+        assert b.se_ve("$CHAT/mensajes-s1:h/cola/q-r/autor")
+        b.avisar(.MarcaHilo { hilo: "h", marca: Marca { secuencia: 9, registro: "registro" } })
+        b.mesa.app.guardar(true)
+        let db = Almacen.abrir(ruta)?
+        defer Almacen.cerrar(move db)
+        let .Some(v) = db.vista("s1", "h")? else { assert false; return }
+        assert v.marca.secuencia == 9 && v.origen is .Some(o) && o.lugar.servidor == "s2"
+        assert v.items[0].autor is .Some(a) && a.servidor == "s2" && a.hilo == "h"
+        assert v.cola[0].autor is .Some(a) && a.servidor.is_empty() && a.hilo == "local"
+        // Una vista de la versión anterior sigue disponible sin red, pero ya no alcanza con pedir deltas.
+        let _ = db.db.exec(r#"UPDATE vistas SET datos = '{"marca":{"secuencia":9,"registro":"r"},"items":[{"id":"m","texto":"Check"}],"subagentes":[]}'"#)?
+        assert db.vista("s1", "h")? is .Some(anterior) && anterior.marca == Marca {} && anterior.items[0].texto == "Check"
+        db.guardar_vista("s1", "h", VistaGuardada { marca: v.marca.clone(), items: v.items.clone(), subagentes: [] })?
+        assert db.vista("s1", "h")? is .Some(actual) && actual.origen is .None && actual.marca == v.marca
+        b.tocar("$CHAT/mensajes-s1:h/cola/q-r/autor")
+        assert b.mesa.app.mirando("s1", "local")
+    }
+}
+
+test "origen: los mensajes de agentes se pliegan en una línea y el padre queda en Lineage" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let dir = std.sys.Env.var("T4_FOTOS_AGENTES") ?? ""
+        for movil in [false, true] {
+            let tmp = std.r#test.TempDir.with_prefix("t4-agentes-")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let b = banco_con_hilo_en(tmp.join("t4.db")?)?
+            let (w, h) = if movil { (360.0f32, 780.0f32) } else { (1200.0f32, 720.0f32) }
+            if movil { b.en_celular() }
+            b.estirar(w, h)
+            b.avisar(.HiloPuesto { hilo: Hilo { id: "p", proyecto: "p", titulo: "Revisión de arquitectura y rumbo" } })
+            b.avisar(.HiloPuesto { hilo: leer_hilo(cur(r#"{"id":"h","projectId":"p","title":"Migrar las tareas a Nexus","lineage":{"relationshipToParent":"subagent","parentThreadId":"p"}}"#))? })
+            b.avisar(leer_foto("h", cur(r#"{"projection":{"turnItems":[
+                {"id":"m","ordinal":1,"type":"user_message","createdBy":"agent","senderThreadId":"p","inputIntent":"steer","status":"completed","text":"\nAutorizado: cambiá esos dos nombres y corré la última tanda sobre el código definitivo.\nCerrá las verificaciones pendientes."},
+                {"id":"a","ordinal":2,"type":"assistant_message","status":"completed","text":"Cambio esos dos nombres y corro la última tanda sobre el código definitivo."}
+            ]}}"#))?)
+            let fila = "$CHARLA/item-m"
+            let cabeza = "$fila/burbuja/cabecera"
+            assert !b.se_ve("$CHAT/origen") && b.mesa.app.hay_linaje()
+            assert b.se_ve("$fila/steer") && !b.se_ve("$fila/autor") && b.se_ve("$cabeza/resumen")
+            assert !b.se_ve("$fila/acciones") && b.entra("$cabeza/flecha")
+            assert b.rect("$fila/burbuja").h <= 44.0 && !b.dice_en_pantalla("verificaciones pendientes")
+            let equipo = if movil { "movil" } else { "mac" }
+            if !dir.is_empty() { assert b.foto("$dir/$equipo.png", w, h) }
+            b.tocar(cabeza)
+            assert b.se_ve("$fila/acciones/abrir") && b.se_ve("$fila/acciones/copiar")
+            assert b.rect("$fila/burbuja").h > 44.0 && b.entra("$cabeza/flecha")
+            if !dir.is_empty() { assert b.foto_sobre("$dir/$equipo-abierto.png", w, h, cabeza) }
+            b.tocar(cabeza)
+            assert !b.se_ve("$fila/acciones")
+            if movil {
+                b.tocar("$CHAT/cabeza/lineage")
+                b.tocar("cuerpo/lineage/agentes/padre")
+            } else {
+                b.cmd('f', false)
+                b.teclear("verificaciones")
+                assert b.se_ve("$fila/acciones/abrir")
+                b.apretar_tecla(.Escape, ui.Mods {})
+                if !b.se_ve("flotante/ficha") { b.tocar("$CHAT/cabeza/ficha") }
+                b.tocar("flotante/ficha/padre")
+            }
+            assert b.mesa.app.mirando("s1", "p")
+        }
+    }
+}
+
+test "origen: Steer distingue lecturas y no se repite entre dos intervenciones propias" {
+    provide { std.sys.Host } {
+        let b = banco_con_hilo()?
+        b.avisar(leer_foto("h", cur(r#"{"projection":{"turnItems":[
+            {"id":"u","type":"user_message","ordinal":1,"createdBy":"user","inputIntent":"promoted_queued_to_steer","status":"pending","text":"Ahora"},
+            {"id":"v","type":"user_message","ordinal":2,"createdBy":"user","inputIntent":"steer","text":"Otra"},
+            {"id":"g","type":"user_message","ordinal":3,"createdBy":"agent","inputIntent":"steer","text":"Sin remitente"},
+            {"id":"s","type":"user_message","ordinal":4,"createdBy":"agent","creationSource":"server","text":"Aviso"}
+        ]}}"#))?)
+        assert b.dice_en_pantalla("waiting to be read") && !b.se_ve("$CHARLA/item-v/steer")
+        assert b.se_ve("$CHARLA/item-g/steer") && b.se_ve("$CHARLA/item-g/burbuja/cabecera")
+        assert b.dice_en_pantalla("Sent by T3 Code") && !b.se_ve("$CHARLA/item-s/burbuja/cabecera")
+        b.tocar("$CHARLA/item-g/burbuja/cabecera")
+        assert !b.se_ve("$CHARLA/item-g/acciones/abrir") && b.se_ve("$CHARLA/item-g/acciones/copiar")
+        b.avisar(.ItemPuesto { hilo: "h", item: leer_item(cur(r#"{"id":"u","type":"user_message","ordinal":1,"createdBy":"user","inputIntent":"promoted_queued_to_steer","status":"completed","text":"Ahora"}"#))? })
+        assert b.se_ve("$CHARLA/item-u/steer") && !b.dice_en_pantalla("waiting to be read")
+    }
+}

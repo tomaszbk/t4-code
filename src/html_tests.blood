@@ -1,0 +1,198 @@
+namespace t4
+
+priv const RUTA_HTML: str = "/api/assets/abc.Q-x_1/preview.html"
+priv const ENLACE_HTML: str = r#"{"relativeUrl":"/api/assets/abc.Q-x_1/preview.html"}"#
+priv const FILA_HTML: str = "$CHAT/mensajes-s1:h/item-i"
+
+priv fn ejemplo_html(alto: u64) -> Item {
+    Item { id: "i", tipo: .Html, texto: "Example", html: .Some(HtmlRender { id: "a", titulo: "Example", alto, alturas: [] }) }
+}
+
+test "html_render solo acepta la ruta de un adjunto del servidor consultado" {
+    assert url_html("https://t3.local", ENLACE_HTML) == .Some("https://t3.local$RUTA_HTML")
+    for base in ["", "file:///tmp", "https://user@host", "https://host/a", "http://host?dest="] { assert url_html(base, ENLACE_HTML) is .None }
+    for ruta in ["https://otro/x", "//otro/x", "/api/auth/token", "/api/assets/a/../x", "/api/assets/../x", "/api/assets/t/%2e%2e", "/api/assets/t/a?next=b", "/api/assets//x"] {
+        assert url_html("http://srv", "{\"relativeUrl\":${js(ruta)}}") is .None
+    }
+}
+
+test "html_render descarga solo HTML sin credencial y rechaza redirecciones y respuestas con otro tipo" {
+    provide { http.Client.Stub(http.ClientStubConfig {}) } {
+        let headers = http.ClientHeaders.new()
+        headers.set("Content-Type", "text/html; charset=utf-8")?
+        let cuerpo = "<button>ú</button>"
+        http.ClientStubCtrl.add_route(http.StubRoute.any(.Exact { path: RUTA_HTML }, .Ok { status: 200, headers, body: std.bytes.of_str(cuerpo) }))
+        http.ClientStubCtrl.on_get("/mal", 200, "not html")
+        http.ClientStubCtrl.on_get("/otra", 302, cuerpo)
+        assert bajar_html("http://srv$RUTA_HTML") == cuerpo
+        assert bajar_html("http://srv/mal").is_empty()
+        assert bajar_html("http://srv/otra").is_empty()
+        let pedidos = http.ClientStubCtrl.requests()
+        assert pedidos.len() == 3
+        for p in pedidos { assert p.headers.get("authorization") is .None && p.headers.get("cookie") is .None }
+    }
+}
+
+test "html_render recorta la página sin redimensionarla" {
+    let lista = ui.Rect { x: 15.0, y: 55.0, w: 320.0, h: 400.0 }
+    let pagina = ui.Rect { x: 24.0, y: -600.0, w: 300.0, h: 1600.0 }
+    let .Some(m) = marco_html(5, true, pagina, lista) else { assert false; return }
+    assert m.arriba == 55 && m.abajo == 455 && m.y == -600 && m.h == 1600 && m.w == 300
+    assert marco_html(5, true, ui.Rect { y: 455.0, ..pagina }, lista) is .None
+    assert marco_html(5, true, ui.Rect { y: -1600.0, ..pagina }, lista) is .None
+    assert marco_html(5, true, ui.Rect { x: 0.0, ..pagina }, lista) is .None
+}
+
+test "html_render queda vivo al desplazar, se oculta detrás de las ventanas y se suelta al cambiar de hilo" {
+    provide { std.sys.Host } {
+        let b = banco_con_hilo()?
+        b.mesa.app.html.disponible = true
+        b.avisar(.Foto { hilo: "h", items: [ejemplo_html(1500)], subagentes: [] })
+        b.mesa.app.ordenes.clear()
+        let previo = b.mesa.app.sincronizar_html(b.escena)
+        assert previo.plano.is_empty() && previo.documentos.is_empty()
+        let _ = b.mesa.app.sincronizar_html(b.escena)
+        assert b.mesa.app.ordenes.len() == 1
+        let .A { servidor: "s1", encargo: .Preguntar { de: .Html { clave }, metodo: "assets.createUrl", carga } } = b.mesa.app.ordenes[0] else { assert false; return }
+        let id = clave
+        let recurso = std.json.Cursor.new(carga).field("resource")?
+        assert recurso.field("attachmentId")?.as_str()? == "a" && recurso.field("mimeType")?.as_str()? == "text/html"
+        b.mesa.app.ordenes.clear()
+        b.avisar_de("s2", .Dato { de: .Html { clave: id }, valor: ENLACE_HTML, error: "" })
+        assert b.mesa.app.ordenes.is_empty()
+        b.avisar(.Dato { de: .Html { clave: id }, valor: ENLACE_HTML, error: "" })
+        assert b.mesa.app.ordenes.len() == 1
+        let .BajarHtml { url, .. } = b.mesa.app.ordenes[0] else { assert false; return }
+        assert url == "http://127.0.0.1:3773$RUTA_HTML"
+        b.avisar_de("", .HtmlBajado { clave: id, documento: "<p>Prueba</p>" })
+        let inicio = b.mesa.app.sincronizar_html(b.escena)
+        assert inicio.documentos == ["$id\n<p>Prueba</p>"] && !inicio.plano.contains("abc.Q") && !inicio.plano.contains("http")
+        let m = std.json.decode<Vec<MarcoHtml>>(inicio.plano)?
+        assert m.len() == 1 && m[0].h == 1500 && m[0].abajo < m[0].y + m[0].h
+        assert b.mesa.app.sincronizar_html(b.escena).plano.is_empty()
+        assert b.mesa.app.rueda_html(mut b.escena, 125.0)
+        b.dibujar()
+        let corrido = b.mesa.app.sincronizar_html(b.escena)
+        assert corrido.documentos.is_empty() && std.json.decode<Vec<MarcoHtml>>(corrido.plano)?[0].y == m[0].y - 125
+        b.mesa.app.modal = .Conectar
+        let tapado = b.mesa.app.sincronizar_html(b.escena)
+        assert std.json.decode<Vec<MarcoHtml>>(tapado.plano)?[0].w == 0
+        assert !b.mesa.app.rueda_html(mut b.escena, 30.0)
+        b.mesa.app.modal = .Ninguno
+        let vuelta = b.mesa.app.sincronizar_html(b.escena)
+        assert vuelta.plano == corrido.plano && vuelta.documentos.is_empty()
+        b.mesa.app.elegir_hilo("s1", "otro", "Other")
+        b.avisar_de("", .HtmlBajado { clave: id, documento: "<p>Viejo</p>" })
+        let fin = b.mesa.app.sincronizar_html(b.escena)
+        assert fin.plano == "[]" && fin.documentos.is_empty()
+    }
+}
+
+test "html_render sin soporte ofrece el navegador y con falla permite volver a pedirlo" {
+    provide { std.sys.Host } {
+        let b = banco_con_hilo()?
+        b.avisar(.Foto { hilo: "h", items: [ejemplo_html(240)], subagentes: [] })
+        assert !b.se_ve("$FILA_HTML/pagina") && b.se_ve("$FILA_HTML/opciones/ver")
+        b.mesa.app.html.disponible = true
+        b.dibujar()
+        let _ = b.mesa.app.sincronizar_html(b.escena)
+        let id = b.mesa.app.html.paginas[0].clave
+        b.avisar(.Dato { de: .Html { clave: id }, valor: "", error: "missing" })
+        assert b.se_ve("$FILA_HTML/opciones/reintentar") && !b.se_ve("$FILA_HTML/pagina")
+        b.tocar("$FILA_HTML/opciones/reintentar")
+        let _ = b.mesa.app.sincronizar_html(b.escena)
+        assert b.mesa.app.html.paginas[0].clave != id && b.se_ve("$FILA_HTML/pagina")
+    }
+}
+
+test "html_render descarta las vistas menos recientes y las descargas pendientes al desconectar" {
+    provide { std.sys.Host } {
+        let b = banco_con_hilo()?
+        let h = VistasHtml { disponible: true, turno: VISTAS_HTML + 2 }
+        for i in 1..h.turno {
+            h.paginas.push(PaginaHtml { item: "item-$i", adjunto: "a-$i", clave: i, estado: .Lista, uso: i })
+        }
+        h.paginas[0].uso = h.turno
+        b.mesa.app.html = move h
+        let _ = b.mesa.app.sincronizar_html(b.escena)
+        assert b.mesa.app.html.paginas.len() == VISTAS_HTML && b.mesa.app.html.paginas[0].clave == 1
+        for p in b.mesa.app.html.paginas { assert p.clave != 2 }
+        b.mesa.app.html.paginas[0].estado = .Bajando
+        b.avisar(.Cambio { enlace: .Cortado })
+        let _ = b.mesa.app.sincronizar_html(b.escena)
+        b.avisar_de("", .HtmlBajado { clave: 1, documento: "<p>Late</p>" })
+        assert b.mesa.app.html.paginas.len() == VISTAS_HTML - 1
+        for p in b.mesa.app.html.paginas { assert p.clave != 1 }
+    }
+}
+
+test "html_render libera la vista si falla el motor y deja reintentar" {
+    provide { std.sys.Host } {
+        let b = banco_con_hilo()?
+        b.mesa.app.html.disponible = true
+        b.avisar(.Foto { hilo: "h", items: [ejemplo_html(240)], subagentes: [] })
+        let _ = b.mesa.app.sincronizar_html(b.escena)
+        let id = b.mesa.app.html.paginas[0].clave
+        b.avisar(.Dato { de: .Html { clave: id }, valor: ENLACE_HTML, error: "" })
+        b.avisar_de("", .HtmlBajado { clave: id, documento: "<button>Test</button>" })
+        assert b.mesa.app.sincronizar_html(b.escena).documentos.len() == 1
+        assert b.mesa.app.html.fallo(id) && !b.mesa.app.html.fallo(id)
+        b.dibujar()
+        assert b.mesa.app.sincronizar_html(b.escena).plano == "[]"
+        assert b.se_ve("$FILA_HTML/opciones/reintentar") && b.se_ve("$FILA_HTML/opciones/ver")
+    }
+}
+
+test "html_render entrega el clic y la escritura a la página visible y descarta la entrada al taparla" {
+    provide { std.sys.Host } {
+        let b = banco_con_hilo()?
+        b.mesa.app.html = VistasHtml { disponible: true, en_texturas: true }
+        b.avisar(.Foto { hilo: "h", items: [ejemplo_html(240)], subagentes: [] })
+        let _ = b.mesa.app.sincronizar_html(b.escena)
+        let id = b.mesa.app.html.paginas[0].clave
+        b.avisar(.Dato { de: .Html { clave: id }, valor: ENLACE_HTML, error: "" })
+        b.avisar_de("", .HtmlBajado { clave: id, documento: "<input>" })
+        let inicio = b.mesa.app.sincronizar_html(b.escena)
+        let marco = std.json.decode<Vec<MarcoHtml>>(inicio.plano)?[0]
+        let textura = ui.ImageId { raw: 99u32 }
+        b.mesa.app.html.cuadros.push(CuadroHtml { clave: id, ancho: marco.w.to_u64(), alto: 240, id: textura })
+        b.dibujar()
+        assert b.mesa.app.html.a_la_vista()
+        b.apretar("$FILA_HTML/pagina/visor")
+        b.poner("café")
+        b.golpe(.Key { key: .Space })
+        let envio = b.mesa.app.sincronizar_html(b.escena)
+        assert envio.documentos.is_empty() && envio.plano.is_empty() && envio.entradas.len() == 4
+        let clic = std.json.decode<EntradaHtml>(envio.entradas[0])?
+        assert clic.clave == id && clic.tipo == "pulsar" && clic.y == 120
+        assert std.json.decode<EntradaHtml>(envio.entradas[1])?.tipo == "soltar"
+        assert std.json.decode<EntradaHtml>(envio.entradas[2])?.texto == "café"
+        assert std.json.decode<EntradaHtml>(envio.entradas[3])?.tecla == "space"
+        assert b.mesa.app.borrador.texto.is_empty()
+        b.poner("privado")
+        b.mesa.app.modal = .Conectar
+        assert b.mesa.app.sincronizar_html(b.escena).entradas.is_empty()
+        assert !b.mesa.app.html.a_la_vista() && b.mesa.app.html.cuadros.len() == 1
+        b.mesa.app.modal = .Ninguno
+        assert b.mesa.app.sincronizar_html(b.escena).entradas.is_empty()
+        b.mesa.app.elegir_hilo("s1", "nuevo", "New")
+        let fin = b.mesa.app.sincronizar_html(b.escena)
+        assert fin.plano == "[]" && fin.entradas.is_empty()
+        assert b.mesa.app.html.cuadros.is_empty() && b.mesa.app.texturas_viejas.contains(textura)
+    }
+}
+
+test "html_render perder el visor permite reintentar todas las páginas montadas sin perder las descargas" {
+    let h = VistasHtml { disponible: true, en_texturas: true }
+    for i in 1..4u64 {
+        h.paginas.push(PaginaHtml { item: "i-$i", adjunto: "a", clave: i, estado: if i == 3 { .Bajando } else { .Lista } })
+    }
+    h.encolar(EntradaHtml { clave: 1, tipo: "mover", x: 20 })
+    h.encolar(EntradaHtml { clave: 1, tipo: "mover", x: 37 })
+    assert h.pendientes.len() == 1 && h.pendientes[0].x == 37
+    assert h.fallo(0xffffffffffffffffu64)
+    assert h.pendientes.is_empty() && !h.fallo(0xffffffffffffffffu64)
+    assert h.paginas[0].estado is .Fallo && h.paginas[1].estado is .Fallo
+    h.recibir(3, "<p>nuevo</p>")
+    assert h.paginas[2].estado is .Lista
+}

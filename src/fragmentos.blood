@@ -1,0 +1,164 @@
+/// Búsqueda en los mensajes de T3. Cada computadora responde por sus propios hilos.
+namespace t4
+
+pub struct Fragmento {
+    proyecto: str
+    texto: str
+    usuario: bool
+    /// Las versiones anteriores de T3 no lo mandan.
+    mensaje: str
+}
+
+priv struct BusquedaEnEquipo {
+    servidor: str
+    /// Cero hasta que vence la demora. La respuesta vuelve con este número.
+    vuelta: u64 = 0
+    pendiente: bool = true
+    fallo: bool = false
+    por_hilo: Map<str, Fragmento> = Map.new()
+}
+
+pub struct BusquedaRemota {
+    consulta: str = ""
+    proyecto: str = ""
+    cuando: u64 = 0
+    equipos: Vec<BusquedaEnEquipo> = []
+}
+
+/// El contrato cuenta unidades UTF-16. Un texto pegado se corta entre grafemas.
+priv fn consulta_de_hilos(texto: str) -> str {
+    let t = texto.trim()
+    let fin = ui.snap_utf8_cluster(std.bytes.of_str(t), 0, t.len(), principio(t, 200).len())
+    let consulta = t[0..fin].trim_end()
+    if largo_utf16(consulta) >= 2 { consulta } else { "" }
+}
+
+priv fn leer_fragmentos(valor: str) -> Map<str, Fragmento> fails { std.json.Bad } {
+    let lista = std.json.Cursor.new(valor).field("matches")?
+    let por_hilo: Map<str, Fragmento> = Map.new()
+    while lista.next_elem()? is .Some(x) {
+        let hilo = txt(x, "threadId")
+        let proyecto = txt(x, "projectId")
+        let fuente = txt(x, "source")
+        if hilo.is_empty() || proyecto.is_empty() || !(fuente is "user" | "assistant") || por_hilo.lookup(hilo) is .Some(_) { continue }
+        let texto = en_un_renglon(txt(x, "snippet"))
+        por_hilo.insert(hilo, Fragmento { proyecto, texto, usuario: fuente == "user", mensaje: txt(x, "messageId").trim() })
+    }
+    por_hilo
+}
+
+/// Mantiene las respuestas de las demás computadoras si una se desconecta o vuelve.
+priv fn BusquedaRemota.acotar(mut b: BusquedaRemota, proyecto: str, servidores: Vec<str>, ahora: u64) {
+    if b.proyecto != proyecto {
+        b.proyecto = proyecto.clone()
+        b.equipos = []
+    }
+    b.equipos.retain { x => servidores.contains(x.servidor) }
+    let nuevos = false
+    for id in servidores {
+        let esta = for x in b.equipos { if x.servidor == id { break true } } else { false }
+        if !esta {
+            b.equipos.push(BusquedaEnEquipo { servidor: id.clone() })
+            nuevos = true
+        }
+    }
+    if b.equipos.is_empty() { b.cuando = 0 }
+    else if nuevos { b.cuando = ahora + if servidores.len() > 1 { 180_000_000 } else { 120_000_000 } }
+}
+
+pub fn BusquedaRemota.recibir(mut b: BusquedaRemota, de: str, vuelta: u64, valor: str, error: str) {
+    for x in mut b.equipos {
+        if x.servidor != de || vuelta == 0 || x.vuelta != vuelta || !x.pendiente { continue }
+        x.pendiente = false
+        if !error.is_empty() { x.fallo = true; return }
+        try { x.por_hilo = leer_fragmentos(valor)? } catch { std.json.Bad { .. } => x.fallo = true }
+        return
+    }
+}
+
+pub fn BusquedaRemota.fragmento(b: BusquedaRemota, h: Hilo) -> Option<Fragmento> {
+    for x in b.equipos {
+        if x.servidor != h.servidor { continue }
+        let f = x.por_hilo.lookup(h.id) ?? return .None
+        if f.proyecto == h.proyecto { return .Some(f) }
+    }
+    .None
+}
+
+pub fn BusquedaRemota.sin_resultados(b: BusquedaRemota) -> str {
+    let fallo = !b.equipos.is_empty()
+    for x in b.equipos {
+        if x.pendiente { return "Searching thread messages…" }
+        if !x.fallo { fallo = false }
+    }
+    if fallo { "Couldn't search thread messages" } else { "No thread matches" }
+}
+
+/// Con un proyecto elegido la consulta solo sale hacia su computadora.
+pub fn App.acotar_busqueda(mut s: App, ahora: u64) {
+    if s.busqueda.remota.consulta.is_empty() { return }
+    let proyecto = ""
+    let equipos = s.en_linea()
+    if s.filtra() {
+        // El id de una computadora no existe en las otras: se mandan todos a todas.
+        let suyos = s.hermanos(s.proyecto)
+        let de = [p.clone() for p in s.remotos if suyos.contains(p.clave())]
+        proyecto = std.text.join([js(p.id) for p in de], ",")
+        equipos.retain { id => [p.servidor.clone() for p in de].contains(id) }
+    }
+    s.busqueda.remota.acotar(proyecto, equipos, ahora)
+}
+
+priv fn BusquedaRemota.carga(b: BusquedaRemota) -> str {
+    let alcance = if b.proyecto.is_empty() { "" } else { ",\"projectIds\":[${b.proyecto}]" }
+    "{\"query\":${js(b.consulta)}$alcance}"
+}
+
+/// Se llama desde la ventana y el teléfono. La demora no bloquea la búsqueda local.
+pub fn App.pedir_fragmentos(mut s: App, ahora: u64) {
+    if s.busqueda.remota.cuando == 0 || ahora < s.busqueda.remota.cuando { return }
+    s.acotar_busqueda(ahora)
+    if s.busqueda.remota.cuando == 0 || ahora < s.busqueda.remota.cuando { return }
+    s.busqueda.remota.cuando = 0
+    let vuelta = s.clave_nueva()
+    let carga = s.busqueda.remota.carga()
+    let destinos: Vec<str> = []
+    for x in mut s.busqueda.remota.equipos {
+        if x.vuelta != 0 { continue }
+        x.vuelta = vuelta
+        destinos.push(x.servidor.clone())
+    }
+    for id in destinos { s.encargar(id, .Preguntar { de: .Fragmentos { vuelta }, metodo: "orchestration.searchThreads", carga: carga.clone() }) }
+}
+
+/// Solo se salta desde una fila que se muestra por el contenido. Un título abre el hilo como siempre.
+pub fn App.fragmento_de(s: App, h: Hilo) -> Option<Fragmento> {
+    let f = s.busqueda.remota.fragmento(h) ?? return .None
+    let nombre = s.nombre_para_buscar(h)
+    for palabra in palabras_de(s.filtro) { if !nombre.contains(palabra) { return .Some(f) } }
+    .None
+}
+
+pub fn al_elegir_fila(h: Hilo, fragmento: Option<Fragmento>) -> Msg {
+    if fragmento is .Some(f) { return .AbrirFragmento { servidor: h.servidor.clone(), id: h.id.clone(), mensaje: f.mensaje.clone() } }
+    .ElegirHilo { servidor: h.servidor.clone(), id: h.id.clone() }
+}
+
+pub fn App.abrir_fragmento(mut s: App, servidor: str, id: str, mensaje: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    let h = s.hilo_de(servidor, id) ?? return
+    let f = s.fragmento_de(h) ?? return
+    if f.mensaje != mensaje || (s.filtra() && !s.hermanos(s.proyecto).contains(clave_de(servidor, h.proyecto))) { return }
+    s.ir_al_mensaje(servidor, id, mensaje)
+}
+
+pub fn App.ir_al_mensaje(mut s: App, servidor: str, id: str, mensaje: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    let cambia = !s.mirando(servidor, id)
+    s.buscador = Buscador {}
+    s.aplicar(.ElegirHilo { servidor: servidor.clone(), id: id.clone() })
+    if mensaje.is_empty() { return }
+    s.al_final = false
+    s.buscador.salto = .Some(SaltoAMensaje {
+        servidor: servidor.clone(), hilo: id.clone(), mensaje: mensaje.clone()
+        vence: std.sys.Clock.now() + 30 * SEGUNDO, guardada: cambia && s.cargado
+    })
+}

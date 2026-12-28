@@ -1,0 +1,163 @@
+/// Los grupos viven dentro de las secciones de la barra. Las filas conservan
+/// sus identificadores para las acciones, la búsqueda y los atajos de teclado.
+namespace t4
+
+pub fn cambia_grupo(filas: [Hilo], indices: [u64], k: u64) -> bool {
+    let actual = filas[indices[k]].grupo
+    if k == 0 { return actual is .Some(_) }
+    if filas[indices[k - 1]].grupo is .Some(antes) { return !(actual is .Some(g) && g.id == antes.id) }
+    actual is .Some(_)
+}
+
+pub fn encabezado_grupo(e: Estilos, h: Hilo, seccion: Seccion, mut v: ui.View<Msg>) {
+    let .Some(g) = h.grupo else {
+        v.rect("fin-grupo-${h.clave()}", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: e.raya })
+        return
+    }
+    v.row("grupo-${seccion.titulo()}-${g.id}", ui.Box { w: .Fill, h: .Fixed { pt: e.alto_de_seccion() }, gap: 7.0, align: .Center, pad: ui.Insets { left: 10.0 } }) { mut v =>
+        icono(e, "icono", .Hilos, .Apagado, 14.0, mut v)
+        v.text_box("nombre", recortar(g.nombre, e.pt(13.0, 14.0), e.ancho_de_barra() - 100.0), .Fill, .Hug, if e.movil { e.seccion } else { e.espera })
+        boton_icono(e, "nuevo", .Nuevo, .Apagado, "New thread in group", false, gh(.Empezar { grupo: g.clone() }), mut v)
+    }
+}
+
+/// No alcanza con haber elegido una PC: la fila representa contenido sin enviar.
+pub fn Borrador.titulo_de_borrador(b: Borrador) -> str {
+    if !b.texto.trim().is_empty() { return nombres_de_fotos(corto(primera_linea(b.texto), 200)) }
+    if !b.adjuntos.is_empty() { return b.adjuntos[0].adjunto.nombre.clone() }
+    if b.cita is .Some(c) { return corto(c.muestra, 200) }
+    if !b.citas.is_empty() { return corto(b.citas[0].muestra(), 200) }
+    ""
+}
+
+/// La clave conserva la copia en la que se escribió, aun si hoy se prefiere otra.
+pub fn App.proyecto_del_inicio(s: App, clave: str) -> Option<ProyectoLocal> {
+    if !clave.starts_with("nuevo ") { return .None }
+    let id = clave[6..clave.len()]
+    if id == SUELTO_LOCAL {
+        for p in s.remotos { if s.es_de_aca(p.servidor) && s.es_suelto(p) { return .Some(p.clone()) } }
+        return .Some(ProyectoLocal { id: SUELTO_LOCAL.clone(), titulo: "No project", ruta: "", vcs: .Ninguno })
+    }
+    for p in s.remotos { if p.clave() == id && !s.clon_incompleto(p) { return .Some(p.clone()) } }
+    for p in s.proyectos { if p.clave() == id { return .Some(p.clone()) } }
+    .None
+}
+
+priv fn fila_de_borrador(s: App, e: Estilos, clave: str, p: ProyectoLocal, grupo: str, titulo: str, mut v: ui.View<Msg>) {
+    let elegido = s.borrador_de == clave && !s.hoja_abierta()
+    let nombre = if s.es_suelto(p) { "No project" } else { p.titulo.clone() }
+    let donde = if grupo.is_empty() { nombre.clone() } else { "$grupo · $nombre" }
+    let ancho = e.ancho_de_barra() - 36.0
+    let letra = v.lookup_style(e.tenue).font
+    let texto = v.lookup_style(e.texto).font
+    v.col("borrador-$clave", ui.Box { w: .Fill, h: .Fixed { pt: e.alto_de_fila() }, gap: 3.0, justify: .Center, style: if elegido { e.hilo_elegido } else { e.hilo_borrador } }) { mut v =>
+        v.on_click(gh(.Retomar { clave: clave.clone() }))
+        v.describe(0, "Unsent draft, $donde, $titulo")
+        v.row("arriba", ui.Box { w: .Fill, h: .Fixed { pt: 20.0 * e.k }, gap: 6.0, align: .Center }) { mut v =>
+            icono(e, "borrador", .Nuevo, .Aviso, 12.0, mut v)
+            insignia(s, e, "insignia", p, 16.0, mut v)
+            v.text_box("proyecto", encajar(donde, letra, letra.effective_pt(), ancho - 28.0 * e.k - 14.0, mut v), .Fill, .Hug, e.tenue)
+        }
+        v.text_box("titulo", encajar(titulo, texto, texto.effective_pt(), ancho - 2.0, mut v), .Fill, .Fixed { pt: e.pt(20.0, 21.0) }, e.texto)
+    }
+}
+
+pub fn borradores_de_barra(s: App, e: Estilos, mut v: ui.View<Msg>) -> u64 {
+    let n: u64 = 0
+    let filtro = if s.filtra() { s.hermanos(s.proyecto) } else { [] }
+    // El último que se dejó queda primero. Abrirlo no cambia la vista previa con cada tecla.
+    if s.nuevo && !s.titulo_retomado.is_empty() && !s.borrador.vacio() && s.proyecto_del_inicio(s.borrador_de) is .Some(p) {
+        fila_de_borrador(s, e, s.borrador_de, p, "", s.titulo_retomado, mut v)
+        n += 1
+    }
+    let i = s.borradores.len()
+    while i > 0 {
+        i -= 1
+        let x = s.borradores[i]
+        if x.borrador.vacio() { continue }
+        let p = s.proyecto_del_inicio(x.clave) ?? continue
+        if !filtro.is_empty() && !filtro.contains(p.clave()) { continue }
+        fila_de_borrador(s, e, x.clave, p, "", x.borrador.titulo_de_borrador(), mut v)
+        n += 1
+    }
+    // Un grupo puede conservar un prompt o un envío pendiente aunque se haya ido su último hilo.
+    for d in s.destinos_de_grupo() {
+        if !filtro.is_empty() && !filtro.contains(d.proyecto) { continue }
+        let p = s.proyecto_para_grupo(d.proyecto) ?? continue
+        let clave = d.clave()
+        let g = s.grupo_vigente(d.grupo)
+        let titulo = if s.borrador_de == clave { s.borrador.titulo_de_borrador() } else { "" }
+        for x in s.borradores { if x.clave == clave { titulo = x.borrador.titulo_de_borrador(); break } }
+        fila_de_borrador(s, e, clave, p, g.nombre, if titulo.is_empty() { "Draft" } else { titulo }, mut v)
+        n += 1
+    }
+    n
+}
+
+pub fn grupo_del_borrador(s: App, e: Estilos, grupo: GrupoHilos, mut v: ui.View<Msg>) {
+    let vigente = s.grupo_vigente(grupo)
+    let disponible = s.admite_grupos(s.servidor_actual())
+    let dice = if disponible { vigente.nombre.clone() } else { "Unavailable · ${vigente.nombre}" }
+    v.row("grupo", ui.Box { w: .Fill, gap: 6.0, align: .Center, pad: ui.Insets { left: 8.0 } }) { mut v =>
+        icono(e, "icono", .Hilos, .Apagado, 14.0, mut v)
+        v.text_box("nombre", recortar(dice, e.pt(14.0, 14.0), e.columna - 140.0), .Fill, .Hug, if disponible { e.apagado } else { e.aviso })
+        v.button_styled("cambiar", "Change", e.boton, gh(.EditarBorrador))
+    }
+}
+
+pub fn EditorGrupo.titulo(x: EditorGrupo) -> str {
+    if x.elige_proyecto() { "New thread in group" } else if x.antes is .Some(_) { "Move to group" } else { "Add to group" }
+}
+
+pub fn modal_grupo_hilos(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    let x = s.editor_grupo
+    if !s.error_modal.is_empty() { v.text_box("error", s.error_modal, .Fill, .Hug, e.mal) }
+    if x.elige_proyecto() {
+        let g = x.antes ?? return
+        v.text_box("grupo", g.nombre, .Fill, .Hug, e.apagado)
+        let proyectos = s.proyectos_del_grupo(g.id)
+        if proyectos.is_empty() { v.text_box("sin-proyectos", "No project in this group is available.", .Fill, .Hug, e.apagado) }
+        for p in proyectos {
+            v.row("en-${p.clave()}", ui.Box { w: .Fill, gap: 10.0, align: .Center, style: e.opcion }) { mut v =>
+                v.on_click(gh(.Proyecto { clave: p.clave() }))
+                insignia(s, e, "icono", p, 16.0, mut v)
+                v.col("donde", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                    v.text_box("nombre", p.titulo, .Fill, .Hug, e.renglon)
+                    v.text_box("equipo", s.nombre_de_equipo(p.servidor), .Fill, .Hug, e.tenue)
+                }
+            }
+        }
+    } else {
+        if x.hilo is .Some(h) { v.text_box("hilo", corto(h.titulo, 72), .Fill, .Hug, e.apagado) }
+        if x.antes is .Some(g) {
+            let nombre = if x.hilo is .Some(_) { g.nombre.clone() } else { s.grupo_vigente(g).nombre }
+            v.text_box("actual", "Current group · $nombre", .Fill, .Hug, e.apagado)
+            if x.hilo is .None || s.puede_elegir_grupo() { v.button_box("quitar", "Remove from group", .Fill, .Hug, e.boton, gh(.Quitar)) }
+        }
+        if s.puede_elegir_grupo() {
+            v.field("nombre", "Find or create a group", x.nombre, e.spec(x.nombre), { move t => gh(.Nombre { texto: t }) })
+            v.on_key(.Enter, ui.Mods {}, gh(.Crear))
+            let busca = x.nombre.trim().lower()
+            let grupos = s.grupos_disponibles()
+            let existe = false
+            for d in grupos {
+                if d.grupo.nombre.lower() == busca { existe = true }
+                if x.antes is .Some(a) && a.id == d.grupo.id { continue }
+                if !busca.is_empty() && !d.grupo.nombre.lower().contains(busca) { continue }
+                v.col("g-${d.grupo.id}", ui.Box { w: .Fill, gap: 2.0, style: e.opcion }) { mut v =>
+                    v.on_click(gh(.Elegir { grupo: d.grupo.clone() }))
+                    v.text_box("nombre", d.grupo.nombre, .Fill, .Hug, e.renglon)
+                    v.text_box("donde", d.donde, .Fill, .Hug, e.tenue)
+                }
+            }
+            if !busca.is_empty() && !existe { v.button_box("crear", "Create group", .Fill, .Hug, e.principal, gh(.Crear)) }
+        } else { v.text_box("sin-grupos", "Thread groups are unavailable on this computer.", .Fill, .Hug, e.apagado) }
+    }
+    v.button_box("cancelar", "Cancel", .Fill, .Hug, e.boton, .Abrir { modal: .Ninguno })
+}
+
+pub fn App.puede_elegir_grupo(s: App) -> bool {
+    let x = s.editor_grupo
+    if x.hilo is .Some(h) { return s.puede_agrupar(h) }
+    !x.borrador.is_empty() && s.admite_grupos(s.servidor_actual())
+}

@@ -1,0 +1,838 @@
+/// Ejercitar la barra desde el mismo compositor y los mismos eventos del
+/// escritorio, sin abrir dispositivos ni conectarse a una cuenta.
+namespace t4
+
+priv const VENTANA_VOZ: str = "voz/centro/panel/cuerpo"
+
+test "Voz tiene los íconos exactos del compositor móvil y del escritorio" {
+    let todos = juego()
+    assert todos.contains(ClaveIcono { cual: .Mas, tinta: .Acento, pt: 20.0 })
+    assert todos.contains(ClaveIcono { cual: .Microfono, tinta: .Apagado, pt: 18.0 })
+    for cual in [Icono.Microfono, .Lapiz] {
+        for tinta in [Tinta.Texto, .Apagado] { assert todos.contains(ClaveIcono { cual, tinta, pt: 16.0 }) }
+    }
+}
+priv const CONFIG_VOZ: str = r#"{
+    "environment":{"capabilities":{"sideChats":true}},
+    "providers":[{"instanceId":"codex","driver":"codex","enabled":true,"status":"ready","auth":{"status":"ok"},"supportedRuntimeModes":["approval-required","auto"],
+      "models":[{"slug":"luna"},{"slug":"gpt-6.3-astra","capabilities":{"optionDescriptors":[
+        {"id":"reasoningEffort","type":"select","role":"reasoning","options":[{"id":"low"},{"id":"medium"}]},
+        {"id":"serviceTier","type":"select","options":[{"id":"default"},{"id":"priority"}]}
+      ]}}]}]
+}"#
+
+priv fn banco_voz(db: str, dictado: bool) -> Banco needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } fails { std.json.Bad } {
+    let b = banco_con_hilo_en(db)?
+    b.avisar(.Configurado { config: leer_config(std.json.Cursor.new(CONFIG_VOZ))? })
+    b.mesa.app.ordenes.clear()
+    let boton = if dictado { "dictado" } else { "anotar" }
+    b.tocar("$COMP/controles/$boton")
+    let id = b.mesa.app.voz.sesion.clone()
+    let k = b.mesa.app.voz.preparacion
+    assert k > 0 && !id.is_empty()
+    assert b.mesa.app.ordenes.len() == 1 && b.mesa.app.ordenes[0] is .Voz { paso: .Estado, .. }
+    b.avisar(.Voz { sesion: "anterior", clave: k, resultado: .Listo })
+    assert b.mesa.app.voz.fase is .Preparando
+    b.avisar(.Voz { sesion: id, clave: k, resultado: .Listo })
+    assert b.mesa.app.voz.fase is .Grabando && b.mesa.app.modal is .Ninguno
+    assert b.mesa.app.barra_voz.len() == 1 && b.mesa.app.barra_voz[0].contains(r#""tipo":"abrir""#)
+    assert b.mesa.app.barra_voz[0].contains("\"integrada\":$dictado") && !b.mesa.app.barra_voz[0].contains("titulo")
+    b.mesa.app.barra_voz.clear()
+    b.mesa.app.ordenes.clear()
+    b
+}
+
+pub fn Banco.desde_barra(mut b: Banco, ms: u64, datos: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let id = b.mesa.app.voz.sesion.clone()
+    b.mesa.app.evento_voz("{\"sesion\":${js(id)},\"ms\":$ms,$datos}")
+}
+
+pub fn Banco.decir_en_barra(mut b: Banco, ms: u64, texto: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    b.desde_barra(ms, "\"tipo\":\"nota\",\"texto\":${js(texto)}")
+}
+
+priv fn archivo_barra(dir: str, nombre: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let ruta = "$dir/$nombre"
+    if ruta.ends_with(".png") {
+        std.sys.Fs.write(ruta, std.enc.base64_decode_vec("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", .Standard)?)?
+    } else { std.sys.Fs.write(ruta, [0, 0, 12, 10])? }
+    let f = std.sys.Fs.open(ruta, .Read)?
+    defer { let _ = try std.sys.Fs.close(move f) }
+    std.sys.set_file_mode(f, 0o600)?
+    ruta
+}
+
+/// Un pedazo de lo dictado, como lo entrega el micrófono.
+priv fn Banco.grabar(mut b: Banco, nombre: str) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { std.sys.IoError, std.Malformed } {
+    let ruta = archivo_barra(b.mesa.app.voz.carpeta, nombre)?
+    b.desde_barra(1500, "\"tipo\":\"audio\",\"desde\":10,\"ruta\":${js(ruta)}")
+    ruta
+}
+
+priv fn Banco.transcribir(mut b: Banco, move resultado: ResultadoVoz) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    let (sesion, clave) = (b.mesa.app.voz.sesion.clone(), b.mesa.app.voz.audio[0].clave)
+    b.avisar(.Voz { sesion, clave, resultado: move resultado })
+}
+
+test "Voz transcribe el dictado entero de una vez, lo deja en el cursor y no manda" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-dictado-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let b = banco_voz(tmp.join("t4.db")?, true)?
+        b.mesa.app.escribir_en_el_mensaje("Hola. Chau.", 5, 5)
+        let rutas = [b.grabar("001.pcm")?, b.grabar("002.pcm")?]
+        assert b.mesa.app.voz.audio.is_empty() && b.mesa.app.ordenes.is_empty()
+        b.desde_barra(1600, r#""tipo":"fin""#)
+        assert b.mesa.app.voz.fase is .Terminando && b.mesa.app.ordenes.len() == 1
+        assert b.mesa.app.ordenes[0] is .Voz { paso: .Transcribir { rutas: r, .. }, .. } && r == rutas
+        let (sesion, clave) = (b.mesa.app.voz.sesion.clone(), b.mesa.app.voz.audio[0].clave)
+        b.avisar_de("otra", .Voz { sesion, clave, resultado: .Texto { texto: "otra" } })
+        assert b.mesa.app.borrador.texto == "Hola. Chau."
+        b.transcribir(.Texto { texto: "¿Cómo hacemos?" })
+        b.mesa.app.limpiar_voz()
+        assert b.mesa.app.voz.fase is .Cerrada && !std.sys.Fs.exists(rutas[0])? && !std.sys.Fs.exists(rutas[1])?
+        assert b.mesa.app.borrador.texto == "Hola. ¿Cómo hacemos? Chau." && b.mesa.app.cursor_del_mensaje() == 22
+        for o in b.mesa.app.ordenes { assert !(o is .A { encargo: .Mandar { .. }, .. }) }
+    }
+}
+
+test "Voz guarda el dictado que no se pudo transcribir para probar otra vez" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-dictado-falla-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let b = banco_voz(tmp.join("t4.db")?, true)?
+        let ruta = b.grabar("001.pcm")?
+        b.desde_barra(1600, r#""tipo":"fin""#)
+        b.transcribir(.Error { motivo: "Could not reach T3 Code on this computer." })
+        b.mesa.app.limpiar_voz()
+        b.dibujar()
+        assert b.mesa.app.voz.fase is .Falla && std.sys.Fs.exists(ruta)? && !b.se_ve(VENTANA_VOZ)
+        b.mesa.app.ordenes.clear()
+        b.tocar("$COMP/controles/falla/reintentar")
+        assert b.mesa.app.ordenes.len() == 1 && b.mesa.app.ordenes[0] is .Voz { paso: .Transcribir { rutas, .. }, .. } && rutas == [ruta.clone()]
+        b.transcribir(.Error { motivo: "Again" })
+        b.dibujar()
+        b.tocar("$COMP/controles/dictado")
+        b.mesa.app.limpiar_voz()
+        assert b.mesa.app.voz.fase is .Cerrada && !std.sys.Fs.exists(ruta)? && b.mesa.app.borrador.vacio()
+    }
+}
+
+test "Voz si el micrófono se corta queda lo que llegó a oírse, y sin nada se graba otra vez" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-dictado-corte-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let b = banco_voz(tmp.join("t4.db")?, true)?
+        b.desde_barra(100, r#""tipo":"error","texto":"Microphone unavailable""#)
+        assert b.mesa.app.voz.fase is .Falla
+        b.dibujar()
+        assert b.dice_en_pantalla("Microphone unavailable")
+        b.mesa.app.tocar_voz(.Reintentar)
+        assert b.mesa.app.voz.fase is .Preparando && b.mesa.app.voz.dictado
+        let (sesion, clave) = (b.mesa.app.voz.sesion.clone(), b.mesa.app.voz.preparacion)
+        b.avisar(.Voz { sesion, clave, resultado: .Listo })
+        let _ = b.grabar("001.pcm")?
+        b.desde_barra(1600, r#""tipo":"error","texto":"Microphone unavailable""#)
+        b.mesa.app.tocar_voz(.Reintentar)
+        b.transcribir(.Texto { texto: "Lo que llegó" })
+        assert b.mesa.app.borrador.texto == "Lo que llegó"
+    }
+}
+
+test "Voz manda con Enter durante el dictado al recibir el texto, igual que T3" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-dictado-enter-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let b = banco_voz(tmp.join("t4.db")?, true)?
+        b.mesa.app.escribir_en_el_mensaje("Mirá", 5, 5)
+        b.mesa.app.mandar(false)
+        assert b.mesa.app.voz.cerrar && b.mandado().is_empty() && b.mesa.app.borrador.texto == "Mirá"
+        let _ = b.grabar("001.pcm")?
+        b.desde_barra(1600, r#""tipo":"fin""#)
+        b.mesa.app.mandar(false)
+        assert !b.mandado().any { x => x.contains(" mandar ") }
+        b.transcribir(.Texto { texto: "esto" })
+        let salio = [x.clone() for x in b.mandado() if x.contains(" mandar ")]
+        assert salio.len() == 1 && salio[0].contains("Mirá esto") && b.mesa.app.voz.fase is .Cerrada
+    }
+}
+
+test "Voz separa lo dictado de lo que tiene al lado" {
+    assert separado("", "hola", "") == "hola" && separado("ya", "hola", "") == " hola" && separado("ya ", "hola", "chau") == "hola "
+    assert separado("(", "hola", ")") == "hola" && separado("¿", "qué", "?") == "qué" && separado("a\n", "hola", ", sí") == "hola"
+}
+
+test "Voz termina después de la captura demorada y suma solo al borrador de origen" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-notas-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let b = banco_voz(tmp.join("t4.db")?, false)?
+        b.mesa.app.borrador.texto = "Antes"
+        let dir = b.mesa.app.voz.carpeta.clone()
+        let foto = archivo_barra(dir, "dibujo.png")?
+        let libre = archivo_barra(dir, "sin-uso.pcm")?
+        b.desde_barra(900, r#""tipo":"pantalla","si":true"#)
+        b.decir_en_barra(1500, "Achicá esto")
+        b.decir_en_barra(1800, "otra nota")
+        assert b.mesa.app.voz.fotos.len() == 1
+        let pedido = b.mesa.app.voz.fotos[0].id.clone()
+        assert b.mesa.app.ordenes.is_empty()
+        b.vincular("s2", "Linux")
+        b.avisar_de("s2", .Lista { proyectos: [], hilos: [Hilo { id: "h", proyecto: "p", titulo: "Otro" }] })
+        actualizar(mut b.mesa.app, .ElegirHilo { servidor: "s2", id: "h" })
+        b.avisar_de("s2", .Foto { hilo: "h", items: [], subagentes: [] })
+        b.mesa.app.borrador.texto = "De otro hilo"
+        b.mesa.app.ordenes.clear()
+        b.desde_barra(2000, r#""tipo":"fin""#)
+        assert b.mesa.app.voz.fase is .Terminando
+        b.desde_barra(2100, "\"tipo\":\"foto\",\"ruta\":${js(foto)},\"pedido\":${js(pedido)}")
+        b.mesa.app.limpiar_voz()
+        assert !std.sys.Fs.exists(libre)? && std.sys.Fs.exists(foto)?
+        assert b.mesa.app.borrador.texto == "De otro hilo" && b.mesa.app.borrador.adjuntos.is_empty()
+        assert b.mesa.app.voz.fase is .Cerrada
+        let pedidos: Vec<str> = []
+        for o in b.mesa.app.ordenes {
+            if o is .A { servidor, encargo: .Preguntar { metodo, .. } } { pedidos.push("$servidor $metodo") }
+            assert !(o is .A { encargo: .Mandar { .. }, .. })
+        }
+        assert pedidos == ["s1 attachments.createUploadUrl"]
+        actualizar(mut b.mesa.app, .ElegirHilo { servidor: "s1", id: "h" })
+        assert b.mesa.app.borrador.adjuntos.len() == 1 && b.mesa.app.borrador.adjuntos[0].ruta == foto
+        assert b.mesa.app.borrador.texto == "Antes\nAchicá esto ${b.mesa.app.borrador.adjuntos[0].referencia_imagen()}\notra nota"
+        assert b.mesa.app.borrador.adjuntos[0].adjunto.nombre == "mark-1.png" && std.sys.Fs.exists(foto)?
+    }
+}
+
+test "Voz descarta respuestas y archivos ajenos al cancelar y limpia únicamente la carpeta de sesión" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-cancelar-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let b = banco_voz(tmp.join("t4.db")?, false)?
+        let id = b.mesa.app.voz.sesion.clone()
+        let dir = b.mesa.app.voz.carpeta.clone()
+        let fuera = tmp.join("fuera.png")?
+        std.sys.write_text(fuera, "otra cosa")?
+        let enlace = "$dir/enlace.png"
+        std.sys.Fs.symlink(fuera, enlace)?
+        let audio = archivo_barra(dir, "audio.pcm")?
+        b.desde_barra(20, "\"tipo\":\"foto\",\"ruta\":${js(fuera)}")
+        b.desde_barra(30, "\"tipo\":\"foto\",\"ruta\":${js(enlace)}")
+        assert b.mesa.app.voz.cuaderno.fotos.is_empty()
+        b.mesa.app.evento_voz(r#"{"sesion":"anterior","ms":1,"tipo":"nota","texto":"no vale"}"#)
+        assert b.mesa.app.voz.cuaderno.notas.is_empty()
+        b.desde_barra(50, "\"tipo\":\"audio\",\"ruta\":${js(audio)}")
+        let k = b.mesa.app.voz.audio[0].clave
+        b.desde_barra(80, r#""tipo":"cancelar""#)
+        b.mesa.app.limpiar_voz()
+        assert std.sys.Fs.exists(fuera)? && !std.sys.Fs.exists(dir)?
+        b.avisar(.Voz { sesion: id, clave: k, resultado: .Texto { texto: "demasiado tarde" } })
+        assert b.mesa.app.voz.fase is .Cerrada && b.mesa.app.borrador.vacio()
+    }
+}
+
+pub fn Banco.recibir_lateral(mut b: Banco, datos: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    let hilo = b.mesa.app.voz.lateral.hilo.clone()
+    b.avisar(.VistaLateral { hilo, datos: datos.clone() })
+}
+
+pub fn Banco.siguiente_paso_voz(mut b: Banco) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } {
+    let clave = b.mesa.app.voz.lateral.clave
+    assert clave != 0
+    let carga = ""
+    for o in move std.mem.take(mut b.mesa.app.ordenes) {
+        if o is .A { servidor, encargo: .Mandar { clave: k, carga: j } } {
+            assert k == clave && servidor == "s1" && carga.is_empty()
+            carga = j.clone()
+        }
+    }
+    assert !carga.is_empty()
+    b.avisar(.Contestado { clave, error: "" })
+    carga
+}
+
+pub fn Banco.preparar_pregunta(mut b: Banco, primera: bool) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } {
+    let hilo = b.mesa.app.voz.lateral.hilo.clone()
+    assert !hilo.is_empty() && hilo != b.mesa.app.hilo
+    if primera {
+        let crear = b.siguiente_paso_voz()
+        assert crear.contains("thread.fork") && crear.contains(r#""sideChat":true"#)
+        assert crear.contains(r#""sourceThreadId":"h""#) && crear.contains(hilo) && crear.contains("latest_stable")
+    }
+    let modo = b.siguiente_paso_voz()
+    assert modo.contains("approval-required") && modo.contains(hilo)
+    let modelo = b.siguiente_paso_voz()
+    assert modelo.contains("gpt-6.3-astra") && modelo.contains("medium") && modelo.contains("priority") && modelo.contains(hilo)
+    assert b.mesa.app.voz.lateral.etapa is .Suscribiendo
+    assert b.mesa.app.ordenes.len() == 1 && b.mesa.app.ordenes[0] is .A { encargo: .EscucharLateral { hilo: id }, .. } && id == hilo
+    b.mesa.app.ordenes.clear()
+    b.recibir_lateral(r#"{"kind":"snapshot","projection":{"turnItems":[],"runs":[]}}"#)
+    b.recibir_lateral(r#"{"kind":"synchronized"}"#)
+    assert b.mesa.app.voz.lateral.etapa is .Mandando | .Subiendo && b.mesa.app.ordenes.len() == 1
+    hilo
+}
+
+test "Voz abre un solo chat lateral para dos preguntas, muestra la respuesta y sigue tomando notas" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-voz-lateral-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let b = banco_voz(tmp.join("t4.db")?, false)?
+        b.mesa.app.borrador.texto = "privado"
+        b.decir_en_barra(150, "Más margen")
+        assert b.mesa.app.ordenes.is_empty()
+        b.decir_en_barra(300, "Che, ¿cómo lo hace T3?")
+        let hilo = b.preparar_pregunta(true)
+        let envio = b.siguiente_paso_voz()
+        assert envio.contains(hilo) && envio.contains("Más margen") && envio.contains("T3?") && !envio.contains("privado")
+        let mensaje = b.mesa.app.voz.lateral.mensaje.clone()
+        b.recibir_lateral("{\"kind\":\"event\",\"event\":{\"type\":\"run.created\",\"payload\":{\"id\":\"r\",\"userMessageId\":${js(mensaje)},\"status\":\"running\"}}}")
+        assert b.mesa.app.voz.lateral.estado.contains("Asking agent")
+        b.decir_en_barra(500, "Achicar bordes")
+        b.decir_en_barra(550, "¿Y en Linux?")
+        assert b.mesa.app.voz.lateral.cola.len() == 1
+        assert b.mesa.app.voz.cuaderno.notas.len() == 2 && b.mesa.app.ordenes.is_empty()
+        b.recibir_lateral(r#"{"kind":"event","event":{"type":"turn-item.updated","payload":{"type":"assistant_message","runId":"otra","id":"falso","text":"viejo"}}}"#)
+        assert b.mesa.app.voz.lateral.respuesta.is_empty()
+        b.recibir_lateral(r#"{"kind":"event","event":{"type":"turn-item.updated","payload":{"type":"assistant_message","runId":"r","id":"i","text":"Con"}}}"#)
+        b.recibir_lateral(r#"{"kind":"text-delta","id":"m","mirrorItemId":"i","offset":3,"chunk":" CSS."}"#)
+        assert b.mesa.app.voz.lateral.respuesta == "Con CSS."
+        b.recibir_lateral("{\"kind\":\"event\",\"event\":{\"type\":\"run.updated\",\"payload\":{\"id\":\"r\",\"userMessageId\":${js(mensaje)},\"status\":\"completed\"}}}")
+        b.mesa.app.tiempo_voz(std.sys.Clock.now())
+        assert b.preparar_pregunta(false) == hilo
+        assert b.siguiente_paso_voz().contains("¿Y en Linux?")
+        b.decir_en_barra(600, "Usá esa solución")
+        assert b.mesa.app.voz.cuaderno.texto() == "Más margen\nAchicar bordes\nCon CSS."
+        assert b.mesa.app.hilo == "h" && b.mesa.app.borrador.texto == "privado"
+        assert b.mesa.app.actual is .Some(e) && e.modelo == "luna" && b.mesa.app.permisos == "auto"
+        b.desde_barra(700, r#""tipo":"parar""#)
+        let m = b.mandado()
+        // Todavía no conocemos la corrida de esta segunda pregunta. Parar el
+        // hilo por su cuenta interrumpiría el turno de otro cliente.
+        assert m.len() == 1 && !m[0].contains("thread.stop")
+        assert b.mesa.app.voz.cuaderno.notas.len() == 3
+    }
+}
+
+test "Voz reconcilia por mensaje el envío cortado sin repetirlo" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-voz-corte-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let b = banco_voz(tmp.join("t4.db")?, false)?
+        b.decir_en_barra(100, "¿Qué versión?")
+        let lateral = b.preparar_pregunta(true)
+        let mensaje = b.mesa.app.voz.lateral.mensaje.clone()
+        let clave = b.mesa.app.voz.lateral.clave
+        b.mesa.app.ordenes.clear()
+        b.avisar(.Contestado { clave, error: "Connection lost" })
+        b.avisar(.Cambio { enlace: .Cortado })
+        assert b.mesa.app.voz.lateral.etapa is .Reconectando
+        b.avisar(.Cambio { enlace: .EnLinea })
+        let suscripcion = false
+        for o in b.mesa.app.ordenes {
+            assert !(o is .A { encargo: .Mandar { .. }, .. })
+            if o is .A { encargo: .EscucharLateral { hilo }, .. } { suscripcion = hilo == lateral }
+        }
+        assert suscripcion
+        b.recibir_lateral("{\"kind\":\"snapshot\",\"projection\":{\"runs\":[{\"id\":\"r1\",\"userMessageId\":${js(mensaje)},\"status\":\"completed\"}],\"turnItems\":[{\"id\":\"i\",\"runId\":\"r1\",\"type\":\"assistant_message\",\"text\":\"0.1.18\"}]}}")
+        assert b.mesa.app.voz.lateral.etapa is .Libre && b.mesa.app.voz.lateral.ultima == "0.1.18"
+    }
+}
+
+test "Voz no cambia el modelo del padre si el catálogo no ofrece Astra con Fast o modo supervisado" {
+    let sin_fast = CONFIG_VOZ.replace("priority", "ordinary")
+    let sin_permiso = CONFIG_VOZ.replace("approval-required", "another")
+    for t in [sin_fast, sin_permiso, CONFIG_VOZ.replace("medium", "high")] {
+        assert astra_voz(leer_config(std.json.Cursor.new(t))?, "p", "codex") is .None
+    }
+    let fast = CONFIG_VOZ.replace("priority", "fast")
+    assert astra_voz(leer_config(std.json.Cursor.new(fast))?, "p", "codex") is .Some(e) && e.json().contains("fast")
+}
+
+test "Voz escucha los dos hilos de T3 en paralelo y descarta el canal cerrado" {
+    let s = Sesion { direccion: "http://127.0.0.1", hilo: "principal" }
+    s.empezar()
+    s.encargar(.EscucharLateral { hilo: "voz" })
+    assert s.hilo == "principal" && s.salidas.len() == 6
+    assert s.salidas[5].contains("subscribeThread") && s.salidas[5].contains(r#""threadId":"voz""#)
+    s.recibir(r#"{"_tag":"Chunk","requestId":"6","values":[{"kind":"snapshot","projection":{"turnItems":[]}}]}"#)?
+    assert s.avisos.len() == 1 && s.avisos[0] is .VistaLateral { hilo: "voz", .. }
+    s.encargar(.EscucharLateral { hilo: "" })
+    s.recibir(r#"{"_tag":"Chunk","requestId":"6","values":[{"kind":"synchronized"}]}"#)?
+    assert s.avisos.len() == 1
+    s.recibir(r#"{"_tag":"Chunk","requestId":"2","values":[{"kind":"snapshot","projection":{"turnItems":[]}}]}"#)?
+    assert s.avisos[1] is .Foto { hilo: "principal", .. }
+}
+
+priv fn Banco.simular_control(mut b: Banco, op: i32, resultado: i32) needs { std.r#test.Asserts } {
+    let .Some(o) = b.mesa.app.voz.control.tomar_orden() else { assert false; return }
+    assert o.op == op
+    b.mesa.app.voz.control.resultado(resultado)
+    b.mesa.app.conciliar_vision()
+}
+
+priv fn Banco.ventana_compartida(mut b: Banco) -> str needs { std.sys.Clock, std.sys.Random, std.sys.Fs, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    let pedido = b.mesa.app.voz.vision.pedido.clone()
+    assert pedido.starts_with("ff-")
+    let foto = archivo_barra(b.mesa.app.voz.carpeta, "$pedido.png")?
+    b.desde_barra(450, "\"tipo\":\"foto\",\"ruta\":${js(foto)},\"pedido\":${js(pedido)},\"ventana\":99,\"ancho\":600,\"alto\":400,\"barra\":27")
+    pedido
+}
+
+test "Voz manda una sola imagen a Terra al pedir guía, sin permiso para hacer clic ni adjuntar al hilo" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-voz-guia-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let b = banco_voz(tmp.join("t4.db")?, false)?
+        b.decir_en_barra(100, "Mostrame dónde buscar")
+        assert b.mesa.app.voz.vision.pedido.is_empty() && b.mesa.app.ordenes.is_empty()
+        b.desde_barra(200, r#""tipo":"pantalla","si":true"#)
+        b.decir_en_barra(300, "Mostrame dónde buscar")
+        let pedido = b.ventana_compartida()?
+        assert b.mesa.app.ordenes.is_empty()
+        b.simular_control(3, 1)
+        b.mesa.app.conciliar_vision()
+        assert b.mesa.app.ordenes.len() == 1
+        assert b.mesa.app.ordenes[0] is .Terra { pedido: k, texto, .. } && k == pedido && texto.contains("Never click")
+        b.avisar_de("", .Terra { pedido: "viejo", texto: "point 250 70", error: "" })
+        assert b.mesa.app.voz.control.esperando
+        b.avisar_de("", .Terra { pedido, texto: "point 414 384", error: "" })
+        b.simular_control(4, 1)
+        assert !b.mesa.app.voz.control.control && b.mesa.app.voz.control.confirmacion.is_empty()
+        assert b.mesa.app.voz.cuaderno.fotos.is_empty() && b.mesa.app.borrador.vacio()
+        b.mesa.app.voz.control.latir()
+        b.simular_control(8, 2)
+        b.simular_control(7, 1)
+        b.mesa.app.limpiar_voz()
+        assert std.sys.Fs.list(b.mesa.app.voz.carpeta)?.is_empty()
+    }
+}
+
+test "Voz una aprobación vieja o una pausa después de confirmar no presionan el botón" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-voz-accion-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        for cancelar in [true, false] {
+            let b = banco_voz(tmp.join("t4.db")?, false)?
+            b.desde_barra(10, r#""tipo":"pantalla","si":true"#)
+            b.desde_barra(20, r#""tipo":"control","si":true"#)
+            b.simular_control(1, 1)
+            b.decir_en_barra(160, "Hacé clic en Zoom in")
+            let pedido = b.ventana_compartida()?
+            b.simular_control(2, 1)
+            b.avisar_de("", .Terra { pedido: pedido.clone(), texto: "click 414 384 12", error: "" })
+            b.simular_control(5, 12)
+            assert b.mesa.app.voz.confirmar == pedido
+            let n = b.mesa.app.barra_voz.len()
+            b.mesa.app.conciliar_vision()
+            assert b.mesa.app.barra_voz.len() == n && b.mesa.app.barra_voz[n - 1].contains("Zoom in")
+            b.desde_barra(500, r#""tipo":"confirmado","si":true,"pedido":"viejo""#)
+            b.mesa.app.voz.control.latir()
+            b.simular_control(8, 1)
+            b.desde_barra(520, "\"tipo\":\"confirmado\",\"si\":true,\"pedido\":${js(pedido)}")
+            if cancelar { b.desde_barra(530, r#""tipo":"pausa","si":true"#) }
+            b.mesa.app.voz.control.latir()
+            if !cancelar { b.simular_control(6, 1) }
+            b.simular_control(7, 1)
+            assert !b.mesa.app.voz.control.control && b.mesa.app.voz.confirmar.is_empty()
+            assert b.mesa.app.voz.control.tomar_orden() is .None && b.mesa.app.borrador.vacio()
+        }
+    }
+}
+
+
+test "Voz pregunta y anota en una sola frase, guarda lo posterior fuera de la consulta" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-voz-mixta-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let b = banco_voz(tmp.join("t4.db")?, false)?
+        b.decir_en_barra(500, "Achicá el título. ¿Dónde se configura? Más margen.")
+        let _ = b.preparar_pregunta(true)
+        let envio = b.siguiente_paso_voz()
+        assert envio.contains("¿Dónde se configura?") && envio.contains("Achicá el título.") && !envio.contains("Más margen.")
+        assert b.mesa.app.voz.cuaderno.texto() == "Achicá el título.\nMás margen."
+        b.desde_barra(550, r#""tipo":"parar""#)
+        assert b.mesa.app.voz.pendientes == ["¿Dónde se configura?"]
+        b.desde_barra(570, r#""tipo":"fin""#)
+        assert b.mesa.app.borrador.texto == "Achicá el título.\nMás margen.\n¿Dónde se configura?"
+    }
+}
+
+test "Voz el último dibujo a mano acompaña una sola pregunta, nunca una de otra ventana" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-voz-optar-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        for caso in ["dibujo", "posterior", "otra ventana", "pausa", "demorada"] {
+            let b = banco_voz(tmp.join("t4.db")?, false)?
+            b.estirar(1440.0, 900.0)
+            b.desde_barra(100, r#""tipo":"pantalla","si":true"#)
+            let ruta = archivo_barra(b.mesa.app.voz.carpeta, "manual.png")?
+            b.desde_barra(110, "\"tipo\":\"foto\",\"ruta\":${js(ruta)}")
+            b.mesa.app.tiempo_voz(std.sys.Clock.now())
+            if caso == "otra ventana" {
+                b.desde_barra(170, r#""tipo":"pantalla","si":false"#)
+                b.desde_barra(210, r#""tipo":"pantalla","si":true"#)
+            }
+            b.decir_en_barra(if caso == "demorada" { 60111 } else if caso == "posterior" { 105 } else { 300 }, if caso == "demorada" { "¿Cómo lo hace T3?" } else { "¿Y esto qué es?" })
+            assert b.mesa.app.voz.dibujo_para_pregunta(70000).is_empty() == (caso != "posterior")
+            let lateral = b.preparar_pregunta(true)
+            if caso is "dibujo" | "pausa" | "demorada" {
+                let .Some(p) = b.mesa.app.voz.lateral.foto else { assert false; return }
+                let clave = p.clave
+                assert b.mesa.app.voz.lateral.etapa is .Subiendo && p.ruta == ruta
+                b.mesa.app.ordenes.clear()
+                let valor = r#"{"attachmentId":"marca1","relativeUrl":"/api/attachments/upload/preparada"}"#
+                b.avisar_de("ajeno", .Dato { de: .Subida { clave }, valor: valor.clone(), error: "" })
+                assert b.mesa.app.ordenes.is_empty()
+                if caso == "pausa" { b.desde_barra(400, r#""tipo":"pausa","si":true"#) }
+                b.avisar(.Dato { de: .Subida { clave }, valor, error: "" })
+                if caso == "pausa" {
+                    assert b.mesa.app.voz.lateral.etapa is .Fallo && b.mesa.app.ordenes.is_empty()
+                    assert b.mesa.app.voz.cuaderno.fotos.len() == 1 && std.sys.Fs.exists(ruta)?
+                    continue
+                }
+                assert b.mesa.app.ordenes.len() == 1 && b.mesa.app.ordenes[0] is .Subir { ruta: r, .. } && r == ruta
+                b.mesa.app.ordenes.clear()
+                b.avisar_de("", .Subido { clave, error: "" })
+                b.mesa.app.tiempo_voz(std.sys.Clock.now())
+            }
+            let envio = b.siguiente_paso_voz()
+            assert envio.contains(lateral) && !envio.contains(ruta)
+            assert envio.contains("marca1") == (caso is "dibujo" | "demorada")
+            assert b.mesa.app.borrador.vacio() && b.mesa.app.voz.cuaderno.fotos.len() == 1
+        }
+    }
+}
+
+test "Voz la transcripción demorada respeta el reloj del audio y no revive lo cancelado" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-voz-reloj-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let b = banco_voz(tmp.join("t4.db")?, false)?
+        b.desde_barra(50, r#""tipo":"pantalla","si":true"#)
+        let ruta = archivo_barra(b.mesa.app.voz.carpeta, "tarde.pcm")?
+        std.sys.Fs.write(ruta, Vec.filled(32000, 0u8))?
+        b.desde_barra(1800, "\"tipo\":\"audio\",\"desde\":100,\"ruta\":${js(ruta)}")
+        let parte = b.mesa.app.voz.audio[0].clone()
+        assert parte.desde == 100 && parte.hasta == 1100
+        b.desde_barra(1900, r#""tipo":"parar""#)
+        b.mesa.app.ordenes.clear()
+        let sesion = b.mesa.app.voz.sesion.clone()
+        b.avisar(.Voz { sesion, clave: parte.clave, resultado: .Texto { texto: "¿Y esto?" } })
+        assert b.mesa.app.voz.pendientes == ["¿Y esto?"] && b.mesa.app.ordenes.is_empty()
+        assert !std.sys.Fs.exists(ruta)?
+        b.mesa.app.frase_voz("Mostrame dónde queda", 1000, 1600)
+        assert b.mesa.app.voz.vision.pedido.is_empty() && b.mesa.app.voz.cuaderno.texto() == "Mostrame dónde queda"
+    }
+}
+
+test "Voz las notas abren con un toque y solo preguntan si falta el modelo" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-voz-privada-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let b = banco_con_hilo_en(tmp.join("t4.db")?)?
+        b.cmd('a', true)
+        assert b.mesa.app.voz.fase is .Preparando && !b.mesa.app.voz.dictado && !b.se_ve(VENTANA_VOZ)
+        let sesion = b.mesa.app.voz.sesion.clone()
+        b.avisar(.Voz { sesion, clave: b.mesa.app.voz.preparacion, resultado: .Falta })
+        assert b.mesa.app.voz.fase is .Modelo && b.se_ve("$VENTANA_VOZ/acciones/descargar")
+        b.tocar("$VENTANA_VOZ/acciones/sin-micro")
+        assert b.mesa.app.voz.fase is .Grabando && b.mesa.app.voz.sin_micro && !b.se_ve(VENTANA_VOZ)
+        // El mismo botón termina. Sin nada dicho, el borrador queda como estaba.
+        b.cmd('a', true)
+        assert b.mesa.app.voz.cerrar
+        b.desde_barra(90, r#""tipo":"fin""#)
+        assert b.mesa.app.voz.fase is .Cerrada && b.mesa.app.borrador.vacio()
+        b.mesa.app.limpiar_voz()
+        b.cmd('d', true)
+        assert b.mesa.app.voz.fase is .Preparando && b.mesa.app.voz.dictado
+        let dir = b.mesa.app.voz.carpeta.clone()
+        std.sys.Fs.create_dir_mode(dir, 0o700)?
+        let fuera = archivo_barra(dir, "preservar.pcm")?
+        b.avisar(.Voz { sesion: b.mesa.app.voz.sesion.clone(), clave: b.mesa.app.voz.preparacion, resultado: .Falta })
+        assert b.se_ve("$VENTANA_VOZ/acciones/descargar") && !b.se_ve("$VENTANA_VOZ/acciones/sin-micro")
+        b.golpe(.Key { key: .Escape })
+        b.mesa.app.limpiar_voz()
+        assert b.mesa.app.voz.fase is .Cerrada && b.se_ve("$COMP/controles/anotar") && std.sys.Fs.exists(fuera)?
+    }
+}
+
+test "Voz sin quien transcriba se puede anotar igual, y el dictado lo cuenta en su lugar" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-voz-sin-t3-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        for dictado in [true, false] {
+            let b = banco_con_hilo_en(tmp.join("t4.db")?)?
+            b.mesa.app.tocar_voz(.Empezar { dictado })
+            b.avisar(.Voz { sesion: b.mesa.app.voz.sesion.clone(), clave: b.mesa.app.voz.preparacion, resultado: .Error { motivo: "Could not reach T3 Code on this computer." } })
+            b.dibujar()
+            assert b.se_ve("$COMP/controles/falla/reintentar") == dictado && b.mesa.app.modal is .Ninguno
+            if !dictado { assert b.mesa.app.voz.fase is .Grabando && b.mesa.app.voz.sin_micro && b.mesa.app.voz.aviso.contains("T3 Code") }
+        }
+    }
+}
+
+test "Voz usa la marca explícita al volver del dibujo y descarta referencias de otra ventana" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-ref-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let b = banco_voz(tmp.join("t4.db")?, false)?
+        b.decir_en_barra(100, "Otra idea")
+        b.desde_barra(200, r#""tipo":"pantalla","si":true"#)
+        let archivo = archivo_barra(b.mesa.app.voz.carpeta, "flecha.png")?
+        b.desde_barra(400, "\"tipo\":\"foto\",\"ruta\":${js(archivo)}")
+        b.decir_en_barra(1500, "Achicá este botón")
+        assert b.mesa.app.voz.fotos.is_empty()
+        assert b.mesa.app.voz.cuaderno.texto() == "Otra idea\nAchicá este [mark-1] botón"
+        b.decir_en_barra(11500, "Y acá va un título")
+        assert b.mesa.app.voz.fotos.len() == 1
+        b.desde_barra(11600, r#""tipo":"pantalla","si":false"#)
+        b.decir_en_barra(12000, "Esto fuera de pantalla")
+        b.desde_barra(18000, r#""tipo":"pantalla","si":true"#)
+        b.mesa.app.frase_voz("Acá va otra", 13000, 15200)
+        assert b.mesa.app.voz.fotos.len() == 1
+        b.decir_en_barra(21000, "Esto de nuevo")
+        assert b.mesa.app.voz.fotos.len() == 2
+    }
+}
+
+test "Voz el contexto de una pregunta demorada termina con la frase y conserva lo último" {
+    let c = CuadernoVoz {}
+    for i in 1..10u64 { c.escribir(i * 100, "nota $i") }
+    assert contexto_de_voz(c, 50).is_empty()
+    assert contexto_de_voz(c, 700) == "nota 2\nnota 3\nnota 4\nnota 5\nnota 6\nnota 7"
+    c.escribir(725, "🧩".repeat(1600))
+    c.escribir(750, "la última")
+    let contexto = contexto_de_voz(c, 790)
+    assert contexto.ends_with("🧩\nla última") && !contexto.contains("nota 8") && largo_utf16(contexto) <= 2600
+}
+
+test "Voz tras un rechazo no vuelve a subir el dibujo si se cambió la ventana" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-voz-cambiar-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let b = banco_voz(tmp.join("t4.db")?, false)?
+        b.desde_barra(100, r#""tipo":"pantalla","si":true"#)
+        let ruta = archivo_barra(b.mesa.app.voz.carpeta, "manual.png")?
+        b.desde_barra(150, "\"tipo\":\"foto\",\"ruta\":${js(ruta)}")
+        b.decir_en_barra(200, "¿Y esto qué es?")
+        let _ = b.preparar_pregunta(true)
+        let .Some(a) = b.mesa.app.voz.lateral.foto else { assert false; return }
+        let k = a.clave
+        b.mesa.app.ordenes.clear()
+        b.avisar(.Dato { de: .Subida { clave: k }, valor: r#"{"attachmentId":"privada","relativeUrl":"/api/attachments/upload/privada"}"#, error: "" })
+        b.mesa.app.ordenes.clear()
+        b.avisar_de("", .Subido { clave: k, error: "" })
+        b.mesa.app.tiempo_voz(std.sys.Clock.now())
+        assert !b.mesa.app.voz.lateral.mensaje.is_empty() && !b.mesa.app.voz.lateral.consulta.dibujo.is_empty()
+        let clave = b.mesa.app.voz.lateral.clave
+        b.mesa.app.ordenes.clear()
+        b.avisar(.Contestado { clave, error: "Rejected" })
+        b.desde_barra(300, r#""tipo":"pantalla","si":false"#)
+        b.desde_barra(310, r#""tipo":"pantalla","si":true"#)
+        assert b.mesa.app.voz.lateral.consulta.dibujo.is_empty() && b.mesa.app.voz.cuaderno.fotos.len() == 1
+        b.decir_en_barra(320, "¿Y esto qué es?")
+        let _ = b.preparar_pregunta(false)
+        let envio = b.siguiente_paso_voz()
+        assert envio.contains("¿Y esto qué es?") && !envio.contains("privada") && !envio.contains("drawing.png")
+    }
+}
+
+test "Voz al terminar conserva el último acá para el borrador, nunca tras revocar la pantalla" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-voz-final-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        for terminar in [true, false] {
+            let b = banco_voz(tmp.join("t4.db")?, false)?
+            b.desde_barra(50, r#""tipo":"pantalla","si":true"#)
+            let ruta = archivo_barra(b.mesa.app.voz.carpeta, "ultimo.pcm")?
+            std.sys.Fs.write(ruta, Vec.filled(32000, 0u8))?
+            b.desde_barra(1110, "\"tipo\":\"audio\",\"desde\":100,\"ruta\":${js(ruta)}")
+            let clave = b.mesa.app.voz.audio[0].clave
+            b.desde_barra(1120, "\"tipo\":\"pantalla\",\"si\":false,\"alTerminar\":$terminar")
+            b.desde_barra(1130, r#""tipo":"fin""#)
+            let sesion = b.mesa.app.voz.sesion.clone()
+            b.mesa.app.ordenes.clear()
+            b.avisar(.Voz { sesion, clave, resultado: .Texto { texto: "Hacé esto más chico" } })
+            assert !b.mesa.app.voz.comparte && b.mesa.app.voz.vision.pedido.is_empty()
+            if terminar { assert b.mesa.app.voz.cuaderno.texto() == "Hacé esto más chico" }
+            if terminar {
+                assert b.mesa.app.voz.fase is .Terminando && b.mesa.app.voz.fotos.len() == 1
+                let id = b.mesa.app.voz.fotos[0].id.clone()
+                let dibujo = archivo_barra(b.mesa.app.voz.carpeta, "ultima.png")?
+                b.desde_barra(1200, "\"tipo\":\"foto\",\"pedido\":${js(id)},\"ruta\":${js(dibujo)}")
+            }
+            assert b.mesa.app.voz.fase is .Cerrada && b.mesa.app.borrador.texto.starts_with("Hacé esto")
+            assert b.mesa.app.borrador.adjuntos.len() == if terminar { 1 } else { 0 }
+        }
+    }
+}
+
+test "Voz espera la última frase de las notas más de un minuto y corta si no hay novedades" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-cierre-voz-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let b = banco_voz(tmp.join("t4.db")?, false)?
+        let _ = b.grabar("001.pcm")?
+        let _ = b.grabar("002.pcm")?
+        b.desde_barra(1600, r#""tipo":"fin""#)
+        let ahora = std.sys.Clock.now()
+        b.mesa.app.tiempo_voz(ahora + 61 * SEGUNDO)
+        assert b.mesa.app.voz.fase is .Terminando && b.mesa.app.voz.audio.len() == 2
+        assert b.mesa.app.barra_voz[b.mesa.app.barra_voz.len() - 1].contains("2 left")
+        b.mesa.app.voz.fin = ahora + SEGUNDO
+        b.transcribir(.Texto { texto: "Lo que llegó" })
+        assert b.mesa.app.voz.fin >= ahora + PLAZO_TRANSCRIPCION
+        b.mesa.app.tiempo_voz(ahora + PLAZO_TRANSCRIPCION + 10 * SEGUNDO)
+        assert b.mesa.app.voz.fase is .Cerrada && b.mesa.app.borrador.texto == "Lo que llegó" && b.mesa.app.aviso.contains("could not be turned")
+    }
+}
+
+test "Voz integrada: el dictado no cambia el editor y sale con el botón rojo" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-voz-inline-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let b = banco_voz(tmp.join("t4.db")?, true)?
+        let barra = "$COMP/controles"
+        b.desde_barra(12, r#""tipo":"listoMicro""#)
+        for t in 0..32u64 { b.desde_barra(8020 + t, r#""tipo":"nivel","valor":27"#) }
+        assert b.mesa.app.voz.niveles.len() == 28 && b.mesa.app.voz.niveles[0] == 16
+        assert b.mesa.app.voz.ultima == 12 && reloj_dictado(b.mesa.app.voz.grabado) == "0:08"
+        assert reloj_dictado(61230) == "1:01" && reloj_dictado(7200000) == "120:00"
+        for w in [1440.0f32, 820.0, 1200.0, 700.0] {
+            b.estirar(w, 800.0)
+            let activa = b.mesa.app.voz.clone()
+            b.mesa.app.voz = SesionVoz {}
+            b.dibujar()
+            let (campo, comp, micro) = (b.rect("$COMP/campo"), b.rect(COMP), b.rect("$barra/dictado"))
+            b.mesa.app.voz = activa
+            b.dibujar()
+            assert comp == b.rect(COMP) && campo == b.rect("$COMP/campo") && micro == b.rect("$barra/dictado")
+            assert b.se_ve("$barra/dictado/detener") && !b.se_ve(VENTANA_VOZ)
+            let onda = b.rect("$barra/voz/nivel")
+            let tiempo = b.rect("$barra/voz/tiempo")
+            assert b.rect("$barra/selector").x < onda.x && onda.x + onda.w <= tiempo.x
+            assert tiempo.x + tiempo.w <= micro.x && micro.x + micro.w + 4.0 == b.rect("$barra/mandar").x && b.rect("$barra/mandar").x + 30.0 <= comp.x + comp.w
+            assert onda.y >= campo.y + campo.h && onda.y + onda.h <= comp.y + comp.h
+        }
+        b.mesa.app.tiempo_voz(std.sys.Clock.now())
+        for visible in [false, true] {
+            b.mesa.app.modal = if visible { .Ninguno } else { .Salir }
+            b.mesa.app.ubicar_voz(b.escena)
+            b.mesa.app.tiempo_voz(std.sys.Clock.now())
+            assert b.mesa.app.voz.integrada == visible
+            assert b.mesa.app.voz.anterior.contains("\"integrada\":$visible")
+        }
+        let campo = b.rect("$COMP/campo")
+        b.mesa.app.barra_voz.clear()
+        b.tocar("$barra/dictado")
+        assert b.mesa.app.voz.cerrar && b.mesa.app.barra_voz[0].contains("terminar")
+        assert b.se_ve("$barra/dictado/esperando") && campo == b.rect("$COMP/campo")
+    }
+}
+
+test "Voz integrada: Esc descarta el dictado, incluso durante la preparación" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-voz-esc-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let b = banco_voz(tmp.join("t4.db")?, true)?
+        b.escribir("$COMP/campo", "", "Conservar este texto")
+        b.golpe(.Key { key: .Escape })
+        assert b.mesa.app.voz.fase is .Cerrada && b.mesa.app.borrador.texto == "Conservar este texto"
+        b.tocar("$COMP/controles/dictado")
+        assert b.mesa.app.voz.fase is .Preparando && !b.se_ve(VENTANA_VOZ)
+        let sesion = b.mesa.app.voz.sesion.clone()
+        let clave = b.mesa.app.voz.preparacion
+        b.golpe(.Key { key: .Escape })
+        b.avisar(.Voz { sesion, clave, resultado: .Listo })
+        assert b.mesa.app.voz.fase is .Cerrada && b.mesa.app.borrador.texto == "Conservar este texto"
+    }
+}
+
+test "Voz si el hilo de las notas ya no está, se pueden copiar" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-voz-sin-hilo-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let b = banco_voz(tmp.join("t4.db")?, false)?
+        b.decir_en_barra(100, "Arreglar el margen")
+        b.mesa.app.borrados.push(b.mesa.app.voz.clave.clone())
+        b.desde_barra(500, r#""tipo":"fin""#)
+        b.dibujar()
+        assert b.mesa.app.voz.fase is .Revision && b.se_ve("$VENTANA_VOZ/acciones/copiar")
+        b.tocar("$VENTANA_VOZ/acciones/cancelar")
+        assert b.mesa.app.voz.fase is .Cerrada && b.mesa.app.borrador.vacio()
+    }
+}
+
+test "Voz integrada: cambiar de hilo durante la preparación no enciende el micrófono" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-voz-destino-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let b = banco_con_hilo_en(tmp.join("t4.db")?)?
+        b.tocar("$COMP/controles/dictado")
+        let sesion = b.mesa.app.voz.sesion.clone()
+        let clave = b.mesa.app.voz.preparacion
+        b.avisar(.HiloPuesto { hilo: Hilo { id: "otro", proyecto: "p", titulo: "Otro hilo" } })
+        b.tocar("$LISTA/hilo-s1:otro")
+        assert b.mesa.app.hilo == "otro" && b.mesa.app.borrador_de != b.mesa.app.voz.clave
+        b.avisar(.Voz { sesion, clave, resultado: .Listo })
+        assert b.mesa.app.voz.fase is .Cerrada && b.mesa.app.barra_voz.is_empty()
+    }
+}
+
+test "Voz integrada: el reloj no incluye permisos ni pausas y se puede reanudar desde el chat" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-voz-reloj-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let b = banco_voz(tmp.join("t4.db")?, true)?
+        b.desde_barra(4200, r#""tipo":"listoMicro""#)
+        b.desde_barra(7500, r#""tipo":"nivel","valor":12"#)
+        b.desde_barra(7520, r#""tipo":"pausa","si":true"#)
+        b.desde_barra(10400, r#""tipo":"nivel","valor":8"#)
+        b.dibujar()
+        assert b.mesa.app.voz.niveles.is_empty() && reloj_dictado(b.mesa.app.voz.grabado) == "0:03"
+        b.tocar("$COMP/controles/voz/seguir")
+        assert b.mesa.app.barra_voz == [r#"{"tipo":"pausa","si":false}"#]
+        b.desde_barra(12000, r#""tipo":"pausa","si":false"#)
+        b.desde_barra(12100, r#""tipo":"listoMicro""#)
+        b.desde_barra(14100, r#""tipo":"nivel","valor":4"#)
+        assert reloj_dictado(b.mesa.app.voz.grabado) == "0:05"
+    }
+}
+
+test "Cite de escritorio dicta sólo en la cita y respeta Save, Send y Cancel" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-cita-voz-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        for accion in ["guardar", "enviar", "cancelar"] {
+            let b = banco_con_hilo_en(tmp.join("$accion.db")?)?
+            b.mesa.app.borrador.citas = [cita_de_prueba("La selección", "hola")]
+            b.mesa.app.borrador.texto = "mi borrador"
+            b.dibujar()
+            b.tocar(CHIP_ESCRITORIO)
+            b.vueltas(0)
+            let botones = "$EDITOR_CITA/cita-0/acciones"
+            b.tocar("$botones/dictado")
+            let (sesion, clave) = (b.mesa.app.voz.sesion.clone(), b.mesa.app.voz.preparacion)
+            assert b.mesa.app.voz.comentario == .Some(0)
+            b.avisar(.Voz { sesion: sesion.clone(), clave, resultado: .Listo })
+            let _ = b.grabar("001.pcm")?
+            b.tocar("$botones/$accion")
+            if accion == "cancelar" {
+                assert b.mesa.app.voz.fase is .Cerrada
+                b.avisar(.Voz { sesion, clave, resultado: .Texto { texto: "tardío" } })
+                assert b.mesa.app.borrador.texto == "mi borrador" && b.mesa.app.borrador.citas[0].comentario == "hola"
+                continue
+            }
+            assert b.mesa.app.voz.cerrar && b.mesa.app.borrador.citas[0].comentario == "hola"
+            b.desde_barra(1600, r#""tipo":"fin""#)
+            b.mesa.app.ordenes.clear()
+            b.transcribir(.Texto { texto: "mundo" })
+            assert !b.se_ve(EDITOR_CITA)
+            if accion == "guardar" {
+                assert b.mesa.app.borrador.texto == "mi borrador" && b.mesa.app.borrador.citas[0].comentario == "hola mundo"
+            } else {
+                let envios = [o.clone() for o in b.mandado() if o.contains("s1 mandar ")]
+                assert envios.len() == 1 && envios[0].contains("comment=hola+mundo") && envios[0].contains("mi borrador")
+            }
+        }
+    }
+}

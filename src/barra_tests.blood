@@ -1,0 +1,431 @@
+/// El ancho de la barra de la izquierda, cómo se apagan sus filas, y lo que aparece al pasar el mouse.
+namespace t4
+
+priv const AGARRE_DE_BARRA: str = "borde/agarre"
+
+test "informes: Done se fecha por el resultado pendiente aunque después termine una comprobación silenciosa" {
+    provide { std.sys.Host } {
+        let base = "\"id\":\"h\",\"projectId\":\"p\",\"title\":\"Uno\",\"lastVisitedAt\":\"2026-06-11T10:00:00Z\",\"latestRunCompletedAt\":\"2026-06-11T12:00:00Z\""
+        let nueva = "2026-06-11T11:00:00Z"
+        for resultado in ["null", "\"2026-06-11T09:00:00Z\"", js(nueva)] {
+            let h = leer_hilo(cur("{$base,\"latestRunQuiet\":true,\"lastResultAt\":$resultado}"))?
+            assert h.nuevo() == (resultado == js(nueva)) && h.retrocede() == !h.nuevo()
+            assert h.fin == "2026-06-11T12:00:00Z"
+            let b = Banco.nuevo("/h", "")
+            b.vincular("s1", "Mac")
+            b.avisar(.Lista { proyectos: [], hilos: [h] })
+            b.mesa.app.ordenes.clear()
+            b.tocar("$LISTA/hilo-s1:h")
+            let visitas = [x.clone() for x in b.mandado() if x.contains("thread.visit")]
+            if resultado == js(nueva) {
+                assert visitas.len() == 1 && visitas[0].contains("\"visitedAt\":\"$nueva\"")
+            } else { assert visitas.is_empty() }
+        }
+        assert leer_hilo(cur("{$base}"))?.nuevo()
+        for estado in ["interrupted", "cancelled"] {
+            assert !leer_hilo(cur("{$base,\"status\":\"$estado\"}"))?.nuevo()
+        }
+    }
+}
+
+/// Qué tan a la vista está algo, contando lo que tiene alrededor.
+pub fn Banco.se_nota(b: Banco, camino: str) -> f32 { if b.escena.slab.shown.find(id_de(camino)) is .Some(i) { b.escena.slab.shown.alpha[i] } else { -1.0 } }
+
+pub fn Banco.senalar(mut b: Banco, camino: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } {
+    let r = b.rect(camino)
+    b.golpe(.Move { x: r.x + 30.0, y: r.y + 8.0 })
+}
+
+/// Pasa el botón secundario por la misma ruta que la ventana de escritorio.
+pub fn Banco.secundario(mut b: Banco, x: f32, y: f32, mods: u32) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    b.golpe(.Move { x, y })
+    for kind in [ui.engine.EV_DOWN, ui.engine.EV_UP] {
+        let ev = ui.engine.HostEvent { kind, mods, a: (x * 16.0).to_i32(), b: (y * 16.0).to_i32(), t_ns: b.escena.now_ns + 1_000_000 }
+        let _ = ui.engine.dispatch_host_event_with(ev, mut b.escena, mut b.mesa, pintar, anotar)
+        for m in move std.mem.take(mut b.mesa.toques) { actualizar(mut b.mesa.app, move m) }
+        b.dibujar()
+    }
+}
+
+pub fn Banco.abrir_menu(mut b: Banco, id: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } {
+    let fila = "$LISTA/hilo-s1:$id"
+    b.traer(fila)
+    let r = b.rect(fila)
+    b.secundario(r.x + r.w / 2.0, r.y + r.h / 2.0, 1u32 << ui.engine.BUTTON_SHIFT)
+    assert b.mesa.app.menu == "s1:$id" && b.se_ve(MENU)
+}
+
+/// Agarra el borde y lo lleva hasta `x`, sin soltarlo.
+priv fn Banco.arrastrar(mut b: Banco, x: f32) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } {
+    let r = b.rect(AGARRE_DE_BARRA)
+    let (desde, y) = (r.x + r.w / 2.0, 400.0f32)
+    b.golpe(.Move { x: desde, y })
+    b.golpe(.Down { x: desde, y })
+    for k in 1..5u64 { b.golpe(.Move { x: desde + (x - desde) * k.to_f32() / 4.0, y }) }
+}
+
+test "el borde de la barra se arrastra, y en el momento se acomoda todo lo demás" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-ancho-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let ruta = tmp.join("t4.db")?
+        let b = banco_de_ejemplo(ruta)
+        let _ = b.medir(1440.0, 900.0)
+        let agarre = b.rect(AGARRE_DE_BARRA)
+        let raya = b.rect("cuerpo/div-1")
+        assert agarre.w == 8.0 && std.f32.abs(agarre.x + 4.0 - raya.x - 0.5) < 0.01 && agarre.h == 900.0
+        b.golpe(.Move { x: raya.x + 2.0, y: 500.0 })
+        assert puntero_en(b.escena) == .ResizeEW
+
+        // Mientras se lleva, ya se ve; se guarda recién al soltar.
+        let x = raya.x + 0.5
+        b.arrastrar(x + 100.0)
+        assert b.rect("cuerpo/barra").w == 355.0 && b.mesa.app.ancho_elegido == 256.0
+        let chat = b.rect(COMP)
+        let (izquierda, _, columna) = repartir(1440.0 - 356.0, true)
+        assert std.f32.abs(chat.x - 356.0 - izquierda) < 0.6 && std.f32.abs(chat.w - columna) < 0.6
+        let velo = b.rect("velo/r0")
+        assert std.f32.abs(velo.x - chat.x) < 0.6 && std.f32.abs(velo.w - chat.w) < 0.6
+        b.golpe(.Up { x: x + 100.0, y: 400.0 })
+        assert b.mesa.app.arrastre is .None && b.rect("cuerpo/barra").w == 355.0
+        let otra = App.nueva("/Users/ada", ruta)
+        otra.cargar()
+        assert otra.ancho_elegido == 356.0
+
+        // Los topes: al centro le quedan 640, y el encabezado de la barra entra entero.
+        b.arrastrar(1300.0)
+        assert b.rect("cuerpo/barra").w == 799.0 && !b.se_ve("flotante/ficha")
+        b.golpe(.Up { x: 1300.0, y: 400.0 })
+        b.arrastrar(120.0)
+        let chica = b.rect("cuerpo/barra").w
+        let flecha = b.rect("cuerpo/barra/titulo/flechas/adelante")
+        assert chica + 1.0 == b.mesa.app.barra_minima() && flecha.x + flecha.w <= chica - 11.0
+        assert b.rect("cuerpo/barra/paginas/Usage").x + 28.0 < chica
+        // Si se cancela, queda como estaba.
+        b.golpe(.Cancel)
+        assert b.rect("cuerpo/barra").w == 799.0
+
+        // Dos clics en la raya la dejan como de fábrica.
+        let r = b.rect(AGARRE_DE_BARRA)
+        for _ in 0..2u64 {
+            b.golpe(.Down { x: r.x + 4.0, y: 400.0 })
+            b.golpe(.Up { x: r.x + 4.0, y: 400.0 })
+        }
+        assert b.rect("cuerpo/barra").w == ANCHO_BARRA - 1.0 && b.mesa.app.ancho_elegido == ANCHO_BARRA
+    }
+}
+
+test "llevando el borde casi hasta la orilla la barra se pliega, y vuelve con el ancho que tenía" {
+    provide { std.sys.Host } {
+        let b = banco_de_ejemplo("")
+        let _ = b.medir(1440.0, 900.0)
+        b.arrastrar(300.0)
+        b.golpe(.Up { x: 300.0, y: 400.0 })
+        let ancho = b.rect("cuerpo/barra").w
+        b.arrastrar(20.0)
+        assert b.se_ve("cuerpo/barra")
+        b.golpe(.Up { x: 20.0, y: 400.0 })
+        assert b.mesa.app.barra_plegada && !b.se_ve("cuerpo/barra") && !b.se_ve(AGARRE_DE_BARRA)
+        b.plegar()
+        assert b.rect("cuerpo/barra").w == ancho
+        // En una ventana más chica cede la barra, y al agrandarla vuelve.
+        b.mesa.app.ancho_elegido = 500.0
+        let _ = b.medir(1000.0, 800.0)
+        assert b.rect("cuerpo/barra").w == 359.0
+        let _ = b.medir(1440.0, 900.0)
+        assert b.rect("cuerpo/barra").w == 499.0
+    }
+}
+
+test "con la barra más ancha entra más del título" {
+    provide { std.sys.Host } {
+        let b = banco_de_ejemplo("")
+        let _ = b.medir(1440.0, 900.0)
+        let angosto = b.rect("$LISTA/hilo-s1:e/abajo/titulo").w
+        b.arrastrar(460.0)
+        assert b.rect("$LISTA/hilo-s1:e/abajo/titulo").w > angosto + 150.0
+        for id in ["a", "b", "c", "d", "e", "f", "g"] { assert b.rect("$LISTA/hilo-s1:$id/abajo/titulo").h < 26.0 }
+        b.golpe(.Cancel)
+    }
+}
+
+test "copiar, bifurcar y la hora aparecen al señalar la respuesta sin Reply" {
+    provide { std.sys.Host } {
+        let b = banco_de_ejemplo("")
+        let _ = b.medir(1440.0, 900.0)
+        let (primera, ultima) = ("$CHAT/mensajes-s1:a/item-a1", "$CHAT/mensajes-s1:a/item-a2")
+        b.traer("$ultima/acciones/copiar")
+        b.golpe(.Move { x: 5.0, y: 890.0 })
+        assert b.se_nota("$ultima/acciones") == 0.0 && b.se_nota("$ultima/acciones/copiar/icono") == 0.0
+        // Sobre el texto seleccionable: el puntero es el de texto (I-beam).
+        b.senalar(ultima)
+        assert b.se_nota("$ultima/acciones") == 1.0 && b.se_nota("$ultima/acciones/copiar") > 0.8 && b.se_nota("$primera/acciones") == 0.0
+        assert puntero_en(b.escena) == .Text
+        b.golpe(.Move { x: 5.0, y: 890.0 })
+        assert b.se_nota("$ultima/acciones") == 0.0
+
+        // Recién copiado, el tilde se ve aunque el mouse se haya ido.
+        b.senalar(ultima)
+        b.tocar("$ultima/acciones/copiar")
+        assert b.mesa.app.copiado == b.mesa.app.items[7].texto && puntero_en(b.escena) == .Pointer
+        b.golpe(.Move { x: 5.0, y: 890.0 })
+        assert b.se_nota("$ultima/acciones") == 1.0
+        b.mesa.app.copiado_desde = 0
+        assert b.mesa.app.vencer_copiado()
+        b.dibujar()
+        assert b.se_nota("$ultima/acciones") == 0.0
+        // La orden es la de T3: copiar, bifurcar, hora (sin Reply).
+        assert !b.se_ve("$ultima/acciones/citar")
+        let x = [b.rect("$ultima/acciones/$que").x for que in ["copiar", "bifurcar", "hora"]]
+        assert x[0] < x[1] && x[1] < x[2]
+    }
+}
+
+test "Settle aparece con texto en el lugar del estado y no tapa el título" {
+    provide { std.sys.Host } {
+        let b = banco_de_ejemplo("")
+        let _ = b.medir(1440.0, 900.0)
+        let fila = "$LISTA/hilo-s1:e"
+        assert b.se_nota("$fila/cima/arriba/como") == 1.0 && b.se_nota("$fila/cima/mas/terminar") == 0.0 && !b.se_ve("$fila/cima/mas/acciones")
+        b.senalar(fila)
+        assert b.se_nota("$fila/cima/arriba/como") == 0.0 && b.se_nota("$fila/cima/mas/terminar/texto") == 1.0
+        let (mas, titulo) = (b.rect("$fila/cima/mas/terminar"), b.rect("$fila/abajo"))
+        assert mas.y + mas.h <= titulo.y
+        let .Some(h) = b.mesa.app.hilo_de("s1", "e") else { assert false; return }
+        b.mesa.app.ancho_elegido = ANCHO_MINIMO
+        b.avisar(.HiloPuesto { hilo: Hilo { proyecto: "", fijado: "2026-06-10T00:00:00.000Z", ..h } })
+        b.estirar(820.0, 650.0)
+        b.senalar(fila)
+        let pin = b.rect("$fila/cima/arriba/fijado")
+        let posponer = b.rect("$fila/cima/mas/posponer")
+        assert pin.x + pin.w + 3.0 <= posponer.x
+        assert b.se_nota("$fila/cima/mas/terminar/texto") == 1.0
+    }
+}
+
+test "copiar aparece también al señalar lo que escribió la persona" {
+    provide { std.sys.Host } {
+        let b = banco_de_ejemplo("")
+        let _ = b.medir(1440.0, 900.0)
+        let mio = "$CHAT/mensajes-s1:a/item-u1"
+        b.traer("$mio/burbuja")
+        b.golpe(.Move { x: 5.0, y: 890.0 })
+        assert b.se_nota("$mio/acciones") == 0.0
+        // La parte de abajo: lo de arriba puede quedar detrás del encabezado.
+        let r = b.rect("$mio/burbuja")
+        b.golpe(.Move { x: r.x + 30.0, y: r.y + r.h - 6.0 })
+        assert b.se_nota("$mio/acciones") == 1.0
+        let (burbuja, copiar) = (b.rect("$mio/burbuja"), b.rect("$mio/acciones/copiar"))
+        assert copiar.y >= burbuja.y + burbuja.h && copiar.x + copiar.w <= burbuja.x + burbuja.w
+        b.tocar("$mio/acciones/copiar")
+        assert b.mesa.app.copiado.len() > 0 && b.mesa.app.copiado == b.mesa.app.items[0].texto
+    }
+}
+
+test "en el celular lo de abajo de una respuesta se ve siempre" {
+    provide { std.sys.Host } {
+        let b = banco_de_ejemplo("")
+        b.en_celular()
+        b.golpe(.Resize { width: 411.0, height: 914.0 })
+        assert b.se_nota("$CHAT/mensajes-s1:a/item-a2/acciones") == 1.0 && !b.se_ve("borde")
+    }
+}
+
+test "bifurcar abre el hilo nuevo si se sigue mirando el mismo, y si falla lo dice" {
+    provide { std.sys.Host } {
+        let b = banco_de_ejemplo("")
+        let _ = b.medir(1440.0, 900.0)
+        let boton = "$CHAT/mensajes-s1:a/item-a2/acciones/bifurcar"
+        b.traer(boton)
+        b.senalar("$CHAT/mensajes-s1:a/item-a2")
+        b.tocar(boton)
+        let clave = b.clave_de_la_orden()
+        let m = b.mandado()
+        assert m.len() == 1
+        let c = std.json.Cursor.new(m[0]["s1 mandar ".len()..m[0].len()])
+        assert c.field("type")?.as_str()? == "thread.fork" && c.field("sourceThreadId")?.as_str()? == "a"
+        assert c.field("sourcePoint")?.field("runId")?.as_str()? == "r2" && c.field("title")?.as_str()?.ends_with(" fork")
+        let nuevo = c.field("targetThreadId")?.as_str()?
+        b.avisar(.Contestado { clave, error: "No checkpoint for that run" })
+        assert b.mesa.app.hilo == "a" && b.mesa.app.aviso == "No checkpoint for that run"
+        b.mesa.app.aviso = ""
+        b.dibujar()
+        b.traer(boton)
+        b.senalar("$CHAT/mensajes-s1:a/item-a2")
+        b.tocar(boton)
+        let otra = b.clave_de_la_orden()
+        let _ = b.mandado()
+        b.avisar(.Contestado { clave: otra, error: "" })
+        assert b.mesa.app.hilo.len() > 0 && b.mesa.app.hilo != "a" && b.mesa.app.hilo != nuevo
+    }
+}
+
+test "lo que espera va con lo que trabaja, y solo lo que trabaja se apaga entero" {
+    provide { std.sys.Host } {
+        let b = banco_de_ejemplo("")
+        b.mesa.app.hilo = "b"
+        b.estirar(1440.0, 900.0)
+        let seccion = b.rect("$LISTA/seccion-Working")
+        for id in ["a", "f", "g"] { assert b.rect("$LISTA/hilo-s1:$id").y > seccion.y }
+        for id in ["b", "c", "d", "e"] { assert b.rect("$LISTA/hilo-s1:$id").y < seccion.y }
+        assert b.se_nota("$LISTA/hilo-s1:a") == 1.0 && b.se_nota("$LISTA/hilo-s1:f") < 0.7 && b.se_nota("$LISTA/hilo-s1:e") == 1.0
+        b.senalar("$LISTA/hilo-s1:f")
+        assert b.se_nota("$LISTA/hilo-s1:f") == 1.0
+        // Lo pospuesto y lo terminado, en un renglón con el ícono sin color; al señalarlo, la hora deja lugar a las acciones.
+        b.tocar("$LISTA/seccion-Snoozed")
+        let fila = "$LISTA/hilo-s1:i"
+        b.traer(fila)
+        b.golpe(.Move { x: 700.0, y: 300.0 })
+        assert b.rect(fila).h == 36.0 && b.se_nota("$fila/insignia") < 0.7 && b.se_nota("$fila/cima/nombre/como") == 1.0
+        b.senalar(fila)
+        assert b.se_nota("$fila/insignia") == 1.0 && b.se_nota("$fila/cima/nombre/como") == 0.0 && b.se_nota("$fila/cima/mas/despertar") == 1.0 && !b.se_ve("$fila/cima/mas/acciones")
+    }
+}
+
+test "acciones al pasar: posponer y terminar otra fila sin entrar al hilo" {
+    provide { std.sys.Host } {
+        let b = banco_de_ejemplo("")
+        b.estirar(1440.0, 900.0)
+        let fila = "$LISTA/hilo-s1:e"
+        let mas = "$fila/cima/mas"
+        let leido = b.mesa.app.hilo.clone()
+        assert leido == "a" && !b.se_ve("$LISTA/hilo-s1:b/cima/mas/posponer")
+        for densa in [false, true] {
+            b.mesa.app.densa = densa
+            b.golpe(.Move { x: 700.0, y: 300.0 })
+            assert b.se_nota("$mas/posponer") == 0.0 && b.se_nota("$mas/terminar") == 0.0
+            b.senalar(fila)
+            assert b.se_nota("$mas/posponer") == 1.0 && b.se_nota("$mas/terminar") == 1.0
+            assert b.rect("$mas/posponer/icono").w == 12.0 && b.rect("$mas/posponer/icono").h == 12.0
+            assert b.rect("$mas/posponer").x < b.rect("$mas/terminar").x && !b.se_ve("$mas/acciones")
+            assert b.se_ve("$mas/terminar/texto") == !densa
+            b.mesa.app.ordenes.clear()
+            b.tocar("$mas/posponer")
+            assert b.mesa.app.posponiendo && b.se_ve("$MENU/plazos/siempre") && b.mesa.app.hilo == leido
+            assert !b.se_ve("$MENU/posponer") && !b.se_ve("$MENU/plazos/volver") && !b.se_ve("$MENU/archivar")
+            assert b.se_ve("$MENU/plazos/p-0/detalle") && b.se_ve("$MENU/plazos/personalizado")
+            assert b.rect("$MENU/plazos/siempre").y < b.rect("$MENU/plazos/personalizado").y
+            b.tocar("$MENU/plazos/siempre")
+            let dormir = b.mandado()
+            assert dormir.len() == 1 && dormir[0].contains("\"threadId\":\"e\"") && dormir[0].contains("\"snoozedUntil\":\"9999-12-31T23:59:59.000Z\"")
+            b.tocar("$mas/terminar")
+            let terminar = b.mandado()
+            assert terminar.len() == 1 && terminar[0].contains("thread.settle") && terminar[0].contains("\"threadId\":\"e\"")
+            assert b.mesa.app.hilo == leido && !b.se_ve(MENU)
+        }
+    }
+}
+
+test "acciones al pasar: despertar o reabrir desde el estante" {
+    provide { std.sys.Host } {
+        let b = banco_de_ejemplo("")
+        b.estirar(1440.0, 900.0)
+        for c in [("Snoozed", "i", "despertar", "thread.unsnooze"), ("Settled", "z0", "reabrir", "thread.unsettle")] {
+            b.tocar("$LISTA/seccion-${c.0}")
+            let mas = "$LISTA/hilo-s1:${c.1}/cima/mas"
+            assert !b.se_ve("$mas/terminar") && !b.se_ve("$mas/posponer")
+            b.mesa.app.ordenes.clear()
+            b.tocar("$mas/${c.2}")
+            let orden = b.mandado()
+            assert orden.len() == 1 && orden[0].contains(c.3) && orden[0].contains("\"threadId\":\"${c.1}\"")
+            assert b.mesa.app.hilo == "a" && !b.se_ve(MENU)
+        }
+    }
+}
+
+test "plegado corto: mueve la lista, admite invertir y respeta reducir movimiento" {
+    provide { std.sys.Host } {
+        let b = banco_de_ejemplo("")
+        b.estirar(1440.0, 1200.0)
+        b.escena.prefer(.Full)
+        b.golpe(.Tick { now_ns: 1_000_000_000 })
+        let seccion = "$LISTA/seccion-Snoozed"
+        let cerrada = b.rect(seccion).y
+        b.tocar(seccion)
+        assert b.escena.wants_frame_now()
+        b.golpe(.Tick { now_ns: 1_050_000_000 })
+        let mitad = b.rect(seccion).y
+        assert mitad < cerrada && mitad > cerrada - 78.0
+        assert b.se_ve("$LISTA/abriendo-Snoozed")
+        b.tocar(seccion)
+        assert std.f32.abs(b.rect(seccion).y - mitad) < 1.0
+        b.golpe(.Tick { now_ns: 1_450_000_000 })
+        assert b.rect(seccion).y == cerrada && !b.se_ve("$LISTA/hilo-s1:i")
+        b.tocar(seccion)
+        b.golpe(.Tick { now_ns: 2_050_000_000 })
+        assert b.rect(seccion).y < mitad && b.se_ve("$LISTA/hilo-s1:i")
+        b.escena.prefer(.Reduced)
+        b.tocar("$LISTA/seccion-Working")
+        assert !b.se_ve("$LISTA/hilo-s1:f") && !b.se_ve("$LISTA/abriendo-Working")
+        b.tocar("$LISTA/seccion-Settled")
+        assert b.se_ve("$LISTA/hilo-s1:z0") && !b.se_ve("$LISTA/abriendo-Settled")
+    }
+}
+
+test "menú contextual sobre la fila y sus botones sin seleccionar ni perder el borrador" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let b = banco_de_ejemplo("")
+        b.estirar(1280.0, 800.0)
+        b.mesa.app.borrador.texto = "Sin mandar"
+        let fila = "$LISTA/hilo-s1:e"
+        for densa in [false, true] {
+            b.mesa.app.densa = densa
+            b.dibujar()
+            for encima in [false, true] {
+                b.senalar(fila)
+                let r = b.rect(if encima { "$fila/cima/mas/terminar" } else { fila })
+                let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0)
+                b.secundario(x, y, 1u32 << ui.engine.BUTTON_SHIFT)
+                assert b.mesa.app.menu == "s1:e" && b.mesa.app.hilo == "a" && b.mesa.app.borrador.texto == "Sin mandar"
+                let m = b.rect(MENU)
+                assert m.x >= x - 1.0 && m.x < x + 2.0 && m.y > y && m.y < y + 10.0
+                if !densa && !encima && std.sys.Env.var("T4_AJUSTES") is .Some(dir) { assert b.foto("$dir/menu.png", 1280.0, 800.0) }
+                b.apretar_tecla(.Escape, ui.Mods {})
+                assert !b.se_ve(MENU)
+            }
+        }
+        if std.os.macos() {
+            let r = b.rect(fila)
+            b.secundario(r.x + 12.0, r.y + 13.0, ui.engine.mac_mod_bits(ui.Mods { ctrl: true }))
+            assert b.mesa.app.menu == "s1:e" && b.mesa.app.hilo == "a" && b.se_ve(MENU)
+        }
+    }
+}
+
+
+test "Settle señala el equipo sin conexión sin cambiar de hilo ni cerrar el borrador" {
+    provide { std.sys.Host } {
+        let b = banco_de_ejemplo("")
+        b.estirar(1180.0, 760.0)
+        b.mesa.app.equipos[0].enlace = .SinPermiso
+        b.mesa.app.aviso = ""
+        b.mesa.app.borrador.texto = "seguir escribiendo"
+        b.mesa.app.ordenes.clear()
+        let fila = "$LISTA/hilo-s1:e"
+        b.dibujar()
+        b.senalar(fila)
+        b.tocar("$fila/cima/mas/terminar")
+        assert b.mesa.app.ordenes.is_empty() && b.mesa.app.menu.is_empty()
+        assert b.mesa.app.hilo == "a" && b.mesa.app.borrador.texto == "seguir escribiendo"
+        assert b.mesa.app.aviso.contains("offline") && b.mesa.app.aviso.contains("Devices")
+        assert b.se_ve("$CHAT/pie/aviso")
+        b.avisar_de("s1", .Cambio { enlace: .EnLinea })
+        assert b.mesa.app.aviso.is_empty() && !b.se_ve("$CHAT/pie/aviso")
+    }
+}
+
+test "el menú de un hilo copia su enlace y se cierra" {
+    provide { std.sys.Host } {
+        let b = banco_en_hilo()
+        b.abrir_menu("c")
+        b.mesa.app.ordenes.clear()
+        b.tocar("$MENU/copiar-enlace")
+        assert b.mesa.app.copiar == "t3-thread://v2/s1/c" && b.mesa.app.menu.is_empty() && !b.se_ve(MENU) && b.mandado().is_empty()
+        assert b.mesa.app.aviso == "Link copied" && destino_de(b.mesa.app.copiar) == .Some(.Hilo { servidor: "s1", hilo: "c" })
+        // Copiar otra cosa con el nombre a medio escribir no cierra nada.
+        b.abrir_menu("c")
+        b.tocar("$MENU/cambiar-nombre")
+        actualizar(mut b.mesa.app, .Copiar { texto: "otra cosa" })
+        assert b.mesa.app.renombrando && b.mesa.app.copiar == "otra cosa"
+    }
+}

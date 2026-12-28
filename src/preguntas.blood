@@ -1,0 +1,271 @@
+/// Respuestas de usuario. La tarjeta, el editor móvil y la orden leen la misma edición.
+namespace t4
+
+pub fn App.pregunta_vigente(s: App, clave: str) -> Option<Pregunta> {
+    if s.respuesta_en_viaje(clave) { return .None }
+    for it in s.items {
+        if !(it.tipo is .Pregunta) || !it.activo { continue }
+        for q in it.preguntas { if s.clave_pregunta(it.pedido, q.id) == clave { return .Some(q.clone()) } }
+    }
+    .None
+}
+
+pub fn Pregunta.texto_inicial(q: Pregunta) -> str { if q.libre { q.inicial.clone() ?? "" } else { "" } }
+
+priv fn Pregunta.ofrece(q: Pregunta, valor: str) -> bool {
+    for o in q.opciones { if o.valor == valor { return true } }
+    false
+}
+
+/// Una edición existente, incluso vacía, reemplaza la propuesta inicial. Al recuperar borradores
+/// anteriores que mezclaban ambas cosas, el texto tiene la misma prioridad que en T3.
+pub fn App.edicion_pregunta(s: App, clave: str, q: Pregunta) -> EnCurso {
+    for x in s.en_curso {
+        if x.pregunta != clave { continue }
+        let libre = if q.libre { x.libre.clone() } else { "" }
+        let valores: Vec<str> = []
+        if libre.trim().is_empty() && (q.inicial is .None || libre.is_empty()) {
+            for v in x.valores {
+                if !q.ofrece(v) || valores.contains(v) { continue }
+                valores.push(v.clone())
+                if !q.varias { break }
+            }
+        }
+        return EnCurso { pregunta: clave.clone(), libre, valores, adjuntos: x.adjuntos.clone() }
+    }
+    EnCurso { pregunta: clave.clone(), libre: q.texto_inicial(), valores: [] }
+}
+
+pub fn App.marcar_respuesta(mut s: App, clave: str, valor: str) {
+    let q = s.pregunta_vigente(clave) ?? return
+    if !q.ofrece(valor) { return }
+    if q.libre && s.copiando_para(clave) {
+        s.aviso = "Wait for attachments to finish copying"
+        return
+    }
+    let x = s.edicion_pregunta(clave, q)
+    if q.libre {
+        let de = clave_de(s.servidor, s.hilo)
+        if !s.conservar_respuesta(de, x.libre, x.adjuntos, true) { return }
+        x.adjuntos.clear()
+    }
+    if s.editor_respuesta.pregunta == clave { s.editor_respuesta = EditorRespuesta {} }
+    x.libre = ""
+    if !q.varias { x.valores = [valor.clone()] }
+    else if x.valores.contains(valor) { x.valores.retain { v => v != valor } }
+    else { x.valores.push(valor.clone()) }
+    let i = s.en_curso_de(clave)
+    s.en_curso[i] = x
+}
+
+/// Una respuesta libre siempre es un string, también para las preguntas de varias marcas.
+/// El mínimo de una múltiple obligatoria solo se satisface con opciones.
+priv fn Pregunta.resolver(q: Pregunta, x: EnCurso) -> Option<Respuesta> {
+    let r = Respuesta { pregunta: q.id.clone(), valores: [], varias: false, adjuntos: [p.adjunto.clone() for p in x.adjuntos] }
+    let exige_marcas = q.varias && q.obligatoria == .Some(true) && q.minimo > 0
+    let texto = if q.inicial is .Some(_) { x.libre.clone() } else { x.libre.trim() }
+    if !texto.is_empty() && !exige_marcas {
+        r.valores.push(texto)
+        return .Some(r)
+    }
+    if q.obligatoria == .Some(false) && q.opciones.is_empty() { return .Some(r) }
+    if !x.valores.is_empty() {
+        if q.varias && x.valores.len() < q.minimo { return .None }
+        r.varias = q.varias
+        r.valores = x.valores.clone()
+        return .Some(r)
+    }
+    if exige_marcas { return .None }
+    if q.libre && (q.inicial is .Some(_) || !r.adjuntos.is_empty()) { return .Some(r) }
+    if !q.varias || q.obligatoria == .Some(true) { return .None }
+    r.varias = true
+    .Some(r)
+}
+
+/// Lo contestado a una pregunta, nada si se puede saltear, o por qué todavía no alcanza.
+pub fn App.respuesta_a(s: App, pedido: str, q: Pregunta) -> Result<Option<Respuesta>, str> {
+    let clave = s.clave_pregunta(pedido, q.id)
+    if s.copiando_para(clave) { return .Err("Wait for attachments to finish copying") }
+    let x = s.edicion_pregunta(clave, q)
+    for p in x.adjuntos {
+        if !(p.carga is .Lista) { return .Err("Wait for attachments to finish uploading, or remove failed uploads.") }
+    }
+    let r = q.resolver(x)
+    if r is .Some(_) || q.obligatoria == .Some(false) { return .Ok(r) }
+    .Err(if q.varias && q.minimo > 0 { "Choose at least ${q.minimo} options" } else { "Answer every question first" })
+}
+
+pub fn App.respuestas_de(s: App, it: Item) -> Result<Vec<Respuesta>, str> {
+    let respuestas: Vec<Respuesta> = []
+    for q in it.preguntas {
+        match s.respuesta_a(it.pedido, q) {
+            .Ok(r) => if r is .Some(x) { respuestas.push(x.clone()) },
+            .Err(motivo) => return .Err(motivo),
+        }
+    }
+    .Ok(respuestas)
+}
+
+/// Escribir reemplaza lo marcado. En una con propuesta inicial, también borrarla es contestar.
+pub fn App.poner_respuesta(mut s: App, clave: str, q: Pregunta, texto: str) {
+    let i = s.en_curso_de(clave)
+    if q.inicial is .Some(_) || !texto.trim().is_empty() { s.en_curso[i].valores.clear() }
+    s.en_curso[i].libre = texto.clone()
+    s.paso.avanza = .None
+}
+
+/// También permite consultar lo guardado para un pedido de otro hilo.
+pub fn App.valores_de(s: App, pregunta: str) -> Vec<str> {
+    if s.pregunta_vigente(pregunta) is .Some(q) {
+        let x = s.edicion_pregunta(pregunta, q)
+        if q.resolver(x) is .Some(r) { return r.valores }
+        return x.valores
+    }
+    for x in s.en_curso {
+        if x.pregunta == pregunta { return if x.libre.trim().is_empty() { x.valores.clone() } else { [x.libre.trim()] } }
+    }
+    []
+}
+
+priv fn EnCurso.recoger(x: EnCurso, mut textos: Vec<str>, mut adjuntos: Vec<Pendiente>) {
+    if !x.libre.trim().is_empty() { textos.push(x.libre.trim()) }
+    for p in x.adjuntos { adjuntos.push(p.clone()) }
+}
+
+/// Al enviar, la edición pasa de en_curso a Contestacion. Retirarla de ambos
+/// lugares hace que un cierre repetido o un acuse tardío no la dupliquen.
+priv fn App.retirar_pedido(mut s: App, servidor: str, hilo: str, pedido: str, contestada: bool) {
+    let prefijo = "${prefijo_respuestas(servidor, hilo)}${js(pedido)},"
+    s.cerrar_copia_de_pregunta(prefijo, contestada)
+    if s.editor_respuesta.pregunta.starts_with(prefijo) { s.editor_respuesta = EditorRespuesta {} }
+    let textos: Vec<str> = []
+    let adjuntos: Vec<Pendiente> = []
+    s.en_curso.retain { x =>
+        if !x.pregunta.starts_with(prefijo) { return true }
+        if !contestada { x.recoger(mut textos, mut adjuntos) }
+        false
+    }
+    s.enviados.retain { e =>
+        if e.que is .Contestacion { pedido: de, en_curso } && de == prefijo {
+            if !contestada { for x in en_curso { x.recoger(mut textos, mut adjuntos) } }
+            return false
+        }
+        true
+    }
+    if !textos.is_empty() || !adjuntos.is_empty() {
+        let _ = s.conservar_respuesta(clave_de(servidor, hilo), std.text.join(textos, "\n\n"), adjuntos, false)
+    }
+}
+
+priv fn queda_pendiente(clave: str, del_hilo: str, vigentes: [str]) -> bool {
+    if !clave.starts_with(del_hilo) { return true }
+    for p in vigentes { if clave.starts_with(p) { return true } }
+    false
+}
+
+/// El acuse puede adelantarse a la tarjeta resuelta. No volver a ofrecer Answer en ese intervalo,
+/// sobre todo si la propuesta inicial se podría mandar con un solo toque.
+priv fn dejar_de_preguntar(mut items: Vec<Item>, hilo: str, pedido: str) -> bool {
+    if !pedido.starts_with(hilo) { return false }
+    for it in mut items {
+        if it.tipo is .Pregunta && it.activo && "$hilo${js(it.pedido)}," == pedido {
+            it.activo = false
+            return true
+        }
+    }
+    false
+}
+
+pub fn App.confirmar_respuesta(mut s: App, pedido: str) {
+    s.cerrar_copia_de_pregunta(pedido, true)
+    if s.editor_respuesta.pregunta.starts_with(pedido) { s.editor_respuesta = EditorRespuesta {} }
+    if dejar_de_preguntar(mut s.items, prefijo_respuestas(s.servidor, s.hilo), pedido) { s.vista_sucia = true }
+    for v in mut s.vivas {
+        if dejar_de_preguntar(mut v.guardada.items, prefijo_respuestas(v.servidor, v.hilo), pedido) { v.sucia = true }
+    }
+}
+
+pub fn App.actualizar_preguntas(mut s: App, cierres: Vec<CierrePregunta>, pendientes: Option<Vec<str>>) {
+    s.cierres = cierres.clone()
+    if s.en_curso.is_empty() && s.enviados.is_empty() && s.movil.copiando.is_empty() { return }
+    let (servidor, hilo) = (s.servidor.clone(), s.hilo.clone())
+    let cerradas = [(it.pedido.clone(), it.contestada) for it in s.items if it.tipo is .Pregunta && !it.activo]
+    for x in cerradas { s.retirar_pedido(servidor, hilo, x.0, x.1) }
+    for x in cierres { s.retirar_pedido(servidor, hilo, x.pedido, !x.datos.is_empty()) }
+    // Una vista local o una foto sin runtimeRequests no enumeran todos los pedidos.
+    if pendientes is .Some(ids) {
+        let prefijo = prefijo_respuestas(s.servidor, s.hilo)
+        let vigentes = [s.prefijo_pedido(id) for id in ids]
+        if !s.movil.copiando.is_empty() && (try std.json.decode<DestinoAdjuntos>(s.movil.copiando)) is .Ok(d) &&
+            !d.devuelta && !queda_pendiente(d.pregunta, prefijo, vigentes) { s.movil.copiando = "" }
+        s.en_curso.retain { x => queda_pendiente(x.pregunta, prefijo, vigentes) }
+        s.enviados.retain { e => match e.que {
+            .Contestacion { pedido, .. } => queda_pendiente(pedido, prefijo, vigentes),
+            _ => true,
+        } }
+    }
+}
+
+priv fn registrar_cierre(mut items: Vec<Item>, mut cierres: Vec<CierrePregunta>, cierre: CierrePregunta) {
+    let vista = false
+    for it in mut items {
+        if !(it.tipo is .Pregunta) || it.pedido != cierre.pedido { continue }
+        it.cerrar_pregunta(cierre)
+        vista = true
+    }
+    if !vista {
+        cierres.retain { x => x.pedido != cierre.pedido }
+        cierres.push(cierre.clone())
+    }
+}
+
+pub fn App.recibir_cierre(mut s: App, servidor: str, hilo: str, cierre: CierrePregunta) {
+    if s.mirando(servidor, hilo) {
+        registrar_cierre(mut s.items, mut s.cierres, cierre)
+        s.vista_sucia = true
+    } else {
+        for v in mut s.vivas {
+            if v.servidor != servidor || v.hilo != hilo { continue }
+            let cierres = std.mem.take(mut v.guardada.cierres)
+            registrar_cierre(mut v.guardada.items, mut cierres, cierre)
+            v.guardada.cierres = move cierres
+            v.sucia = true
+        }
+    }
+    s.retirar_pedido(servidor, hilo, cierre.pedido, !cierre.datos.is_empty())
+}
+
+/// Al salir del hilo todavía puede llegar el último evento o la foto que
+/// cierra el pedido. El resto de esa vista no reemplaza al hilo abierto.
+pub fn App.retirar_tarjeta_de_fondo(mut s: App, servidor: str, hilo: str, it: Item) {
+    if !(it.tipo is .Pregunta) || it.activo { return }
+    for v in mut s.vivas {
+        if v.servidor != servidor || v.hilo != hilo { continue }
+        for i in 0..v.guardada.items.len() {
+            let anterior = v.guardada.items[i]
+            if anterior.id != it.id || anterior.pedido != it.pedido || anterior.contestada { continue }
+            v.guardada.items[i] = it.clone()
+            v.sucia = true
+        }
+    }
+    s.retirar_pedido(servidor, hilo, it.pedido, it.contestada)
+}
+
+pub fn App.actualizar_pregunta(mut s: App, mut it: Item) {
+    for x in s.cierres { if x.pedido == it.pedido { it.cerrar_pregunta(x) } }
+    s.cierres.retain { x => x.pedido != it.pedido }
+    // Un evento con los metadatos de la tarjeta puede llegar después de runtime-request.updated.
+    if !it.contestada {
+        for anterior in s.items {
+            if anterior.id == it.id && anterior.pedido == it.pedido && anterior.contestada {
+                it.activo = false
+                it.contestada = true
+                it.preguntas = anterior.preguntas.clone()
+                if it.respondio.is_empty() { it.respondio = anterior.respondio.clone() }
+                if it.autor is .None { it.autor = anterior.autor.clone() }
+            }
+        }
+    }
+    if !it.activo { s.retirar_pedido(s.servidor.clone(), s.hilo.clone(), it.pedido, it.contestada) }
+    s.vista_sucia = true
+}

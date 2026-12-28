@@ -1,0 +1,280 @@
+/// Lectura y combinación de `server.getUsageSummary`. Criterios de `usageMerge.ts` de T3 Code (MIT).
+namespace t4
+
+priv struct FuenteDeUso {
+    proveedor: str, ruta: str, huella: str, fisica: str, estado: str
+}
+
+priv struct CeldaDeUso {
+    fuente: Option<u64>, clave: str, tramo: u64, gasto: GastoDeModelo
+}
+
+@derive(Copy) priv struct AporteDeUso {
+    fichas: u64 = 0, costo: f64 = 0.0, compartido: bool = false
+}
+
+priv fn numero_en(c: std.json.Cursor, clave: str) -> f64 fails { std.json.Bad } { if hay(c, clave) is .Some(x) { x.as_f64()? } else { 0.0 } }
+
+priv fn leer_gasto(b: std.json.Cursor) -> GastoDeModelo fails { std.json.Bad } {
+    let m = GastoDeModelo {
+        modelo: txt(b, "model"), proveedor: txt(b, "provider"), fichas: 0, costo: numero_en(b, "costUsd")?
+        registros: b.u64_or("records", 0)?, sin_precio: b.u64_or("unpricedRecords", 0)?
+    }
+    if hay(b, "totals") is .Some(t) {
+        let salida = t.u64_or("outputTokens", 0)?
+        m.partes = Fichas {
+            entrada: t.u64_or("uncachedInputTokens", 0)?, cache: t.u64_or("cachedInputTokens", 0)?, escritura: t.u64_or("cacheCreationTokens", 0)?
+            salida, razonamiento: std.num.min(salida, t.u64_or("reasoningTokens", 0)?)
+        }
+        m.fichas = m.partes.entrada + m.partes.cache + m.partes.escritura + salida
+    }
+    let categorias = hay(b, "categoryCostUsd")
+    if categorias is .Some(t) { m.costos = Costos { entrada: numero_en(t, "input")?, cache: numero_en(t, "cacheRead")?, escritura: numero_en(t, "cacheWrite")?, salida: numero_en(t, "output")? } }
+    m.costos.rapido = numero_en(b, "fastCostUsd")?
+    m.costos.ultrarrapido = numero_en(b, "ultrafastCostUsd")?
+    m.costos.recargo = numero_en(b, "speedPremiumUsd")?
+    if m.partes.cache > 0 {
+        m.ahorro = numero_en(b, "cacheSavingsUsd")?
+        if hay(b, "pricedCachedInputTokens") is .Some(n) {
+            let con_precio = n.as_u64()?
+            m.cache_con_precio = con_precio > 0
+            m.cache_sin_precio = con_precio < m.partes.cache
+        } else {
+            // Antes de pricedCachedInputTokens solo se calculaba el ahorro cuando se conocía la tarifa.
+            let completo = m.sin_precio == 0 && (if categorias is .Some(_) { m.costos.otros(m.costo) < 0.00001 } else { txt(b, "costSource") == "modelPriced" })
+            m.cache_con_precio = completo || m.ahorro != 0.0
+            m.cache_sin_precio = !completo
+        }
+    }
+    m
+}
+
+priv fn leer_fuentes(c: std.json.Cursor) -> Vec<FuenteDeUso> fails { std.json.Bad } {
+    let out: Vec<FuenteDeUso> = []
+    cada(c, "sources") { x =>
+        let .Some(f) = hay(x, "fingerprint") else { return }
+        let (proveedor, ruta, host, volumen) = (txt(f, "provider"), txt(f, "resolvedHomePath"), txt(f, "hostId"), txt(f, "volumeId"))
+        let id = txt(f, "physicalSourceId")
+        if proveedor.is_empty() || ruta.is_empty() || (host.is_empty() && id.is_empty()) { return }
+        // La identidad física es por agente. Dos máquinas pueden tener el mismo nombre y la misma ruta.
+        let fisica = if id.is_empty() { "" } else { "f ${js(proveedor)} ${js(id)}" }
+        let huella = if host.is_empty() { fisica.clone() } else { "h ${js(proveedor)} ${js(host)} ${js(ruta)} ${js(volumen)}" }
+        let estado = txt(x, "status")
+        out.push(FuenteDeUso { proveedor, ruta, huella, fisica, estado: if estado.is_empty() { "ok" } else { estado } })
+    }?
+    out
+}
+
+/// Los servidores anteriores a sourcePath solo identifican al agente.
+priv fn indice_de_fuente(fuentes: [FuenteDeUso], proveedor: str, ruta: str) -> Option<u64> {
+    let unica: Option<u64> = .None
+    for i in 0..fuentes.len() {
+        if fuentes[i].proveedor != proveedor { continue }
+        if !ruta.is_empty() {
+            if fuentes[i].ruta == ruta { return .Some(i) }
+        } else {
+            if unica is .Some(_) { return .None }
+            unica = .Some(i)
+        }
+    }
+    unica
+}
+
+priv fn Consumo.sumar_modelo(mut g: Consumo, m: GastoDeModelo) {
+    for x in mut g.modelos {
+        if x.proveedor == m.proveedor && x.modelo == m.modelo { x.sumar(m); return }
+    }
+    g.modelos.push(m.clone())
+}
+
+priv fn Consumo.sumar_celda(mut g: Consumo, tramo: u64, m: GastoDeModelo) {
+    g.fichas += m.fichas
+    g.costo += m.costo
+    g.sumar_modelo(m)
+    // Un servidor viejo puede dar el total de las últimas 24 horas sin decir la hora.
+    if tramo >= g.dias.len() { return }
+    g.dias[tramo].fichas += m.fichas
+    g.dias[tramo].costo += m.costo
+    sumar_a(mut g.dias[tramo].de, GastoDe { proveedor: m.proveedor.clone(), fichas: m.fichas, costo: m.costo })
+}
+
+pub fn leer_consumo(valor: str, tramos: [str]) -> Consumo fails { std.json.Bad } {
+    let c = std.json.Cursor.new(valor)
+    let out = Consumo {
+        cargado: true, dias: [GastoDeDia { dia: d.clone(), fichas: 0 } for d in tramos]
+        fuentes: leer_fuentes(c)?, leido: instante(txt(c, "readAt")) ?? 0
+    }
+    if hay(c, "modelFilter") is .Some(f) { out.filtro = crudo_de(f)? }
+    let desde: Option<i64> = if tramos.is_empty() { .None } else { instante(tramos[0]) }
+    let dias: Map<str, u64> = Map.new()
+    for i in 0..tramos.len() { dias.insert(tramos[i].clone(), i) }
+    cada(c, "buckets") { b =>
+        let m = leer_gasto(b)?
+        let (dia, hora) = (txt(b, "day"), instante(txt(b, "hourStart")))
+        let tramo = tramos.len()
+        if desde is .Some(a) {
+            if hora is .Some(x) && x >= a { tramo = ((x - a) / (60 * NS_POR_MINUTO)).to_u64() }
+        } else { tramo = dias.lookup(dia) ?? tramos.len() }
+        let ruta = txt(b, "sourcePath")
+        let fuente = indice_de_fuente(out.fuentes, m.proveedor, ruta)
+        if fuente is .Some(i) {
+            if !(out.fuentes[i].estado is "ok" | "partial" | "failed") { return }
+        } else if !ruta.is_empty() {
+            // Si la respuesta identifica las carpetas del agente, no atribuirle otra por descarte.
+            for f in out.fuentes { if f.proveedor == m.proveedor { return } }
+        }
+        out.sumar_celda(tramo, m)
+        if !out.fuentes.is_empty() {
+            // La misma hora puede venir con o sin milésimas. Ni el costo ni la cantidad identifican una celda.
+            let clave = "$dia ${hora ?? 0} ${m.modelo}"
+            out.celdas.push(CeldaDeUso { fuente, clave, tramo, gasto: m })
+        }
+    }?
+    cada(c, "accessRequests") { a => out.pide.push(txt(a, "instanceId")) }?
+    out.modelos.sort_by { a, b => b.fichas.cmp(a.fichas) }
+    out
+}
+
+/// Dos rutas distintas (Windows y su montaje WSL) pueden ser la misma carpeta. Una lectura
+/// con ambos identificadores une también a los servidores que todavía mandan solo la huella.
+priv fn raiz_de_uso(uniones: Map<str, str>, clave: str) -> str {
+    let raiz = clave.clone()
+    while uniones.lookup(raiz) is .Some(padre) { raiz = padre.clone() }
+    raiz
+}
+
+priv fn App.unir_fuentes(s: App, equipos: [u64]) -> Map<str, str> {
+    let uniones: Map<str, str> = Map.new()
+    for i in equipos {
+        for f in s.equipos[i].consumo.fuentes {
+            if f.fisica.is_empty() || s.uso.sin_proveedores.contains(f.proveedor) { continue }
+            let a = raiz_de_uso(uniones, f.huella)
+            let b = raiz_de_uso(uniones, f.fisica)
+            if a != b { uniones.insert(a, b) }
+        }
+    }
+    uniones
+}
+
+@derive(Copy, Eq) priv struct LecturaDeUso { equipo: u64, fuente: u64 }
+
+/// Los equipos ya están ordenados por fecha y, en caso de empate, por identificador.
+priv fn App.elegir_lecturas(s: App, equipos: [u64], uniones: Map<str, str>, mut aportes: Vec<AporteDeUso>) -> Map<str, LecturaDeUso> {
+    let elegidas: Map<str, LecturaDeUso> = Map.new()
+    for estado in ["ok", "partial", "failed"] {
+        for i in equipos {
+            let g = s.equipos[i].consumo
+            for j in 0..g.fuentes.len() {
+                let f = g.fuentes[j]
+                if f.estado != estado || s.uso.sin_proveedores.contains(f.proveedor) { continue }
+                let clave = raiz_de_uso(uniones, f.huella)
+                if elegidas.lookup(clave) is .Some(_) {
+                    aportes[i].compartido = true
+                } else { elegidas.insert(clave, LecturaDeUso { equipo: i, fuente: j }) }
+            }
+        }
+    }
+    elegidas
+}
+
+/// En una respuesta sin sourcePath y con varias rutas para un proveedor, el total del
+/// proveedor aparece una vez si al menos una de esas rutas se lee de este equipo.
+priv fn sin_ruta_elegida(g: Consumo, proveedor: str, propias: [bool]) -> bool {
+    let alguna = false
+    for j in 0..g.fuentes.len() {
+        if g.fuentes[j].proveedor != proveedor { continue }
+        if propias[j] { return true }
+        alguna = true
+    }
+    !alguna
+}
+
+/// Una lectura parcial más nueva puede sumar días, horas o modelos que todavía no estaban
+/// en la completa. En una celda compartida nunca se pueden distinguir los registros.
+priv fn Consumo.sumar_lecturas(mut out: Consumo, s: App, equipos: [u64], uniones: Map<str, str>, elegidas: Map<str, LecturaDeUso>) {
+    let hay_parcial = false
+    for i in equipos { for f in s.equipos[i].consumo.fuentes { if f.estado == "partial" { hay_parcial = true } } }
+    let vistas: Set<str> = Set.new()
+    for completar in [false, true] {
+        if completar && !hay_parcial { break }
+        for i in equipos {
+            let g = s.equipos[i].consumo
+            if g.fuentes.is_empty() { continue }
+            let propias: Vec<bool> = []
+            let grupos: Vec<str> = []
+            for j in 0..g.fuentes.len() {
+                let f = g.fuentes[j]
+                let clave = raiz_de_uso(uniones, f.huella)
+                let incluir = false
+                if elegidas.lookup(clave) is .Some(x) {
+                    if completar {
+                        let otra = s.equipos[x.equipo].consumo
+                        incluir = f.estado == "partial" && otra.fuentes[x.fuente].estado == "ok" && g.leido > otra.leido && g.filtro == otra.filtro
+                    } else { incluir = x.equipo == i && x.fuente == j }
+                }
+                propias.push(incluir)
+                grupos.push(clave)
+            }
+            for celda in g.celdas {
+                let m = celda.gasto
+                if s.uso.sin_proveedores.contains(m.proveedor) { continue }
+                if celda.fuente is .Some(j) {
+                    if !propias[j] { continue }
+                    if hay_parcial && !vistas.insert("${grupos[j]} ${celda.clave}") && completar { continue }
+                } else if completar || !sin_ruta_elegida(g, m.proveedor, propias) { continue }
+                out.sumar_celda(celda.tramo, m)
+                out.aportes[i].fichas += m.fichas
+                out.aportes[i].costo += m.costo
+            }
+        }
+    }
+}
+
+/// Sin huellas o sin lecturas repetidas, bastan los totales por modelo y los días ya calculados.
+priv fn Consumo.sumar_resumen(mut out: Consumo, g: Consumo, i: u64, fuera: Vec<str>) {
+    for m in g.modelos {
+        if fuera.contains(m.proveedor) { continue }
+        out.sumar_modelo(m)
+        out.aportes[i].fichas += m.fichas
+        out.aportes[i].costo += m.costo
+    }
+    out.fichas += out.aportes[i].fichas
+    out.costo += out.aportes[i].costo
+    for j in 0..std.num.min(g.dias.len(), out.dias.len()) {
+        for p in g.dias[j].de {
+            if fuera.contains(p.proveedor) { continue }
+            out.dias[j].fichas += p.fichas
+            out.dias[j].costo += p.costo
+            sumar_a(mut out.dias[j].de, p)
+        }
+    }
+}
+
+pub fn App.consumo_total(s: App) -> Consumo {
+    let equipos: Vec<u64> = []
+    let out = Consumo { aportes: [AporteDeUso {} for _q in s.equipos] }
+    for i in 0..s.equipos.len() {
+        let q = s.equipos[i]
+        if !q.consumo.cargado || !q.consumo.error.is_empty() || s.uso.sin_equipos.contains(q.servidor.id) { continue }
+        equipos.push(i)
+        out.cargado = true
+        if out.dias.is_empty() { out.dias = [GastoDeDia { dia: d.dia.clone(), fichas: 0 } for d in q.consumo.dias] }
+    }
+    equipos.sort_by { a, b =>
+        let x = s.equipos[a]
+        let y = s.equipos[b]
+        if x.consumo.leido == y.consumo.leido { std.text.cmp(x.servidor.id, y.servidor.id) } else { y.consumo.leido.cmp(x.consumo.leido) }
+    }
+    let uniones = s.unir_fuentes(equipos)
+    let elegidas = s.elegir_lecturas(equipos, uniones, mut out.aportes)
+    let repetidas = false
+    for a in out.aportes { if a.compartido { repetidas = true } }
+    for i in equipos {
+        let g = s.equipos[i].consumo
+        if !repetidas || g.fuentes.is_empty() { out.sumar_resumen(g, i, s.uso.sin_proveedores) }
+    }
+    if repetidas { out.sumar_lecturas(s, equipos, uniones, elegidas) }
+    let por_costo = s.uso.medida is .Costo
+    out.modelos.sort_by { a, b => if por_costo && a.costo != b.costo { if a.costo > b.costo { .Less } else { .Greater } } else { b.fichas.cmp(a.fichas) } }
+    out
+}

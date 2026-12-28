@@ -1,0 +1,237 @@
+/// La paleta de comandos y los atajos, con el teclado y el mouse.
+namespace t4
+
+priv const FILAS: str = "paleta/lugar/panel/filas"
+priv const ESCRIBE_MANDO: str = "paleta/lugar/panel/arriba/campo"
+
+priv fn Banco.elegida(b: Banco) -> str { b.mesa.app.mandos()[b.mesa.app.paleta.elegida].dice.clone() }
+
+test "Cmd K abre la paleta, busca, se recorre con las flechas y Enter abre el hilo" {
+    provide { std.sys.Host } {
+        let b = banco_de_ejemplo("")
+        b.golpe(.Focus { id: id_de("$COMP/campo") })
+        b.cmd('k', false)
+        assert b.escena.focused() == id_de(ESCRIBE_MANDO)
+        // Sin escribir: las acciones y los últimos hilos, sin los terminados.
+        let filas = b.mesa.app.mandos()
+        assert filas[0].dice == "New thread" && filas[0].detalle == Gesto.HiloNuevo.tecla(std.os.linux())
+        assert [f.dice.clone() for f in filas if f.grupo is .Recientes].len() == 9 && [f.dice.clone() for f in filas if f.grupo is .Proyectos || f.grupo is .Ajustes].is_empty()
+        // Sin tildes, y por el proyecto o la computadora.
+        b.teclear("comparar indice")
+        assert b.elegida() == "Comparar los tiempos de la base con y sin índice" && b.mesa.app.mandos().len() == 1
+        b.apretar_tecla(.Enter, ui.Mods {})
+        assert b.mesa.app.hilo == "g" && !b.mesa.app.paleta.abierta && b.escena.focused() == id_de("$COMP/campo")
+
+        // Las flechas dan la vuelta y traen la fila a la vista.
+        b.cmd('k', false)
+        b.apretar_tecla(.Up, ui.Mods {})
+        assert b.mesa.app.paleta.elegida == b.mesa.app.mandos().len() - 1
+        let lista = b.rect(FILAS)
+        let ultima = b.rect("$FILAS/m-${b.mesa.app.mandos()[b.mesa.app.paleta.elegida].clave}")
+        assert ultima.y >= lista.y && ultima.y + ultima.h <= lista.y + lista.h
+        b.apretar_tecla(.Down, ui.Mods {})
+        assert b.mesa.app.paleta.elegida == 0
+        b.apretar_tecla(.Down, ui.Mods {})
+        assert b.elegida() == "New project"
+        // Escape devuelve el cursor a donde estaba.
+        b.golpe(.Key { key: .Escape })
+        b.vueltas(0)
+        assert !b.se_ve("paleta") && b.escena.focused() == id_de("$COMP/campo") && b.mesa.app.hilo == "g"
+        // Cmd K otra vez también la cierra.
+        b.cmd('k', false)
+        b.cmd('k', false)
+        assert !b.se_ve("paleta")
+    }
+}
+
+test "en la paleta el mouse elige al moverse y no cuando está quieto" {
+    provide { std.sys.Host } {
+        let b = banco_de_ejemplo("")
+        b.cmd('k', false)
+        let r = b.rect("$FILAS/m-Settings")
+        b.golpe(.Move { x: r.x + 40.0, y: r.y + 10.0 })
+        b.vueltas(0)
+        assert b.elegida() == "Settings"
+        // El mouse quieto no le gana a la flecha.
+        b.apretar_tecla(.Down, ui.Mods {})
+        b.vueltas(0)
+        assert b.elegida() == "Devices"
+        b.tocar("$FILAS/m-Settings")
+        assert b.mesa.app.conf.abierto && !b.mesa.app.paleta.abierta
+        // Desde una hoja también se abre, y tocar afuera la cierra sin cerrar la hoja.
+        b.cmd('k', false)
+        assert b.escena.focused() == id_de(ESCRIBE_MANDO)
+        b.golpe(.Move { x: 20.0, y: 880.0 })
+        assert puntero_en(b.escena) == .Default
+        b.golpe(.Down { x: 20.0, y: 880.0 })
+        b.golpe(.Up { x: 20.0, y: 880.0 })
+        assert !b.mesa.app.paleta.abierta && b.mesa.app.conf.abierto
+    }
+}
+
+/// Lo busca en la paleta y lo acepta.
+priv fn Banco.mandar_en_la_paleta(mut b: Banco, que: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    b.cmd('k', false)
+    b.teclear(que)
+    b.apretar_tecla(.Enter, ui.Mods {})
+}
+
+test "la paleta cambia el tema, va a los proyectos y maneja el hilo abierto" {
+    provide { std.sys.Host } {
+        let b = banco_de_ejemplo("")
+        b.mandar_en_la_paleta("theme light")
+        assert b.mesa.app.tema is .Claro && !b.mesa.app.oscuro
+        b.mandar_en_la_paleta("maintenance")
+        assert b.mesa.app.conf.seccion == .Some(.Mantenimiento)
+        // Un proyecto abre su último hilo, y saca la hoja.
+        b.mandar_en_la_paleta("web-site")
+        assert !b.mesa.app.conf.abierto && b.mesa.app.hilo == "d"
+        b.mesa.app.ordenes.clear()
+        b.mandar_en_la_paleta("pin thread")
+        let m = b.mandado()
+        assert m.len() == 1 && m[0].contains("\"thread.pin\"") && m[0].contains("\"d\"") && b.mesa.app.menu == ""
+        b.mandar_en_la_paleta("new project")
+        assert b.mesa.app.modal is .Proyecto
+        // Con una ventanita abierta no se abre.
+        b.cmd('k', false)
+        assert !b.mesa.app.paleta.abierta
+        b.golpe(.Key { key: .Escape })
+        b.cmd('k', false)
+        b.teclear("zzzz")
+        assert b.se_ve("$FILAS/nada")
+        b.apretar_tecla(.Enter, ui.Mods {})
+        assert b.mesa.app.paleta.abierta
+    }
+}
+
+test "la paleta llega a lo de todas las secciones: ajustes, terminales y mudar el hilo" {
+    provide { std.sys.Host } {
+        let b = banco_de_ejemplo("")
+        for x in [("archived", SeccionAjustes.Archivados), ("providers", .Proveedores), ("mcp", .Mcp), ("environments", .Equipos), ("skills", .Skills)] {
+            b.mandar_en_la_paleta(x.0)
+            assert b.mesa.app.conf.abierto && b.mesa.app.conf.seccion == .Some(x.1)
+        }
+        b.mandar_en_la_paleta("usage")
+        assert b.mesa.app.pagina is .Consumo
+        b.mandar_en_la_paleta("devices")
+        assert b.mesa.app.pagina is .Equipos
+        // La primera vez abre la terminal; después suma pestañas, también si estaba escondida.
+        b.mandar_en_la_paleta("new terminal tab")
+        assert !b.mesa.app.hoja_abierta() && b.mesa.app.pestanas() == ["term-1"] && b.se_ve(CONSOLA)
+        b.mandar_en_la_paleta("new terminal")
+        assert b.mesa.app.pestanas() == ["term-1", "term-2"] && b.mesa.app.consola.terminal == "term-2"
+        b.cmd('j', false)
+        assert !b.mesa.app.consola.abierta()
+        b.mandar_en_la_paleta("shell")
+        assert b.mesa.app.pestanas().len() == 3 && b.se_ve(CONSOLA)
+        b.cmd('k', false)
+        assert b.se_ve("$FILAS/m-terminal-nueva")
+        b.cmd('k', false)
+        b.mandar_en_la_paleta("handoff")
+        assert b.mesa.app.modal is .Mudanza && b.mesa.app.menu == ""
+        b.golpe(.Key { key: .Escape })
+        // Mudarlo se ofrece solo si su servidor sabe hacerlo.
+        for i in 0..b.mesa.app.equipos.len() { if b.mesa.app.equipos[i].config is .Some(c) {
+            let otra = c.clone()
+            otra.enlaza = false
+            b.mesa.app.equipos[i].config = .Some(otra)
+        } }
+        b.cmd('k', false)
+        b.teclear("handoff")
+        assert b.mesa.app.paleta.abierta && !b.se_ve("$FILAS/m-mudar")
+    }
+}
+
+test "cada atajo hace lo suyo, también mientras se escribe el mensaje" {
+    provide { std.sys.Host } {
+        let b = banco_de_ejemplo("")
+        b.golpe(.Focus { id: id_de("$COMP/campo") })
+        b.cmd('b', false)
+        assert b.mesa.app.barra_plegada
+        // Buscar hilos vuelve a mostrar la barra.
+        b.cmd('F', true)
+        assert !b.mesa.app.barra_plegada && b.escena.focused() == id_de("cuerpo/barra/cabeza/buscar/filtro")
+        let habia = b.se_ve("flotante/ficha")
+        b.cmd('b', true)
+        assert b.se_ve("flotante/ficha") != habia && !b.mesa.app.barra_plegada
+        b.cmd('m', true)
+        assert b.mesa.app.desplegado is .Modelos
+        b.cmd('m', true)
+        assert b.mesa.app.desplegado is .Nada
+        b.cmd('e', true)
+        assert b.mesa.app.costado is .Archivos
+        b.cmd('e', true)
+        b.cmd('j', false)
+        assert b.mesa.app.consola.abierta()
+        b.cmd('j', false)
+        assert !b.mesa.app.consola.abierta()
+        b.cmd('u', false)
+        assert b.mesa.app.pagina is .Consumo
+        b.cmd(',', false)
+        assert b.mesa.app.conf.abierto
+        // Un hilo nuevo desde Settings: en el proyecto que se estaba mirando.
+        b.cmd('n', false)
+        assert !b.mesa.app.conf.abierto && b.mesa.app.nuevo && b.mesa.app.proyecto == "s1:t4" && b.escena.focused() == id_de("$COMP/campo")
+        b.teclear("hola")
+        // Otra vez no borra lo escrito.
+        b.cmd('n', false)
+        assert b.mesa.app.nuevo && b.mesa.app.borrador.texto == "hola"
+        b.cmd('[', false)
+        assert b.mesa.app.hilo == "a"
+        b.cmd(']', false)
+        assert b.mesa.app.nuevo
+    }
+}
+
+test "en Linux los atajos van con Ctrl, y en la Mac Ctrl queda para el texto" {
+    let k: ui.KeyIn = .Char { ch: 'k' }
+    assert gesto_de(k, ui.Mods { ctrl: true }, true) == .Some(.Paleta) && gesto_de(k, ui.Mods { ctrl: true }, false) == .None
+    assert gesto_de(k, ui.Mods { cmd: true }, false) == .Some(.Paleta) && gesto_de(k, ui.Mods { cmd: true, opt: true }, false) == .None
+    assert gesto_de(.Char { ch: 'F' }, ui.Mods { cmd: true, shift: true }, false) == .Some(.BuscarHilos) && gesto_de(.Char { ch: 'f' }, ui.Mods { cmd: true }, false) == .Some(.BuscarEnHilo)
+    assert gesto_de(.Char { ch: 'b' }, ui.Mods { ctrl: true }, false) == .Some(.Barra)
+    assert Gesto.BuscarHilos.tecla(false) == "⇧⌘F" && Gesto.BuscarHilos.tecla(true) == "Ctrl+Shift+F" && Gesto.Ajustes.tecla(false) == "⌘," && Gesto.Equipos.tecla(false) == ""
+}
+
+test "zoom: Cmd y Ctrl agrandan, achican y vuelven al tamaño real, también escribiendo y con la paleta abierta" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-zoom-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let ruta = tmp.join("t4.db")?
+        let (mas, menos): ([u32; 2], [u32; 2]) = (['+', '='], ['-', '_'])
+        for linux in [false, true] { for m in [ui.Mods { cmd: true }, ui.Mods { ctrl: true }] {
+            let con_shift = ui.Mods { shift: true, ..m }
+            for ch in mas { for x in [m, con_shift] { assert gesto_de(.Char { ch }, x, linux) == .Some(.Acercar) } }
+            for ch in menos { for x in [m, con_shift] { assert gesto_de(.Char { ch }, x, linux) == .Some(.Alejar) } }
+            assert gesto_de(.Char { ch: '0' }, m, linux) == .Some(.TamanoReal)
+        } }
+        assert gesto_de(.Char { ch: '-' }, ui.Mods {}, false) is .None && Gesto.Acercar.tecla(false) == "⌘+" && Gesto.Alejar.tecla(true) == "Ctrl+-"
+        let b = banco_de_ejemplo(ruta)
+        for m in [ui.Mods { cmd: true }, ui.Mods { ctrl: true }] {
+            b.apretar_tecla(.Char { ch: '+' }, ui.Mods { shift: true, ..m })
+            b.apretar_tecla(.Char { ch: '=' }, m)
+            assert b.mesa.app.zoom == 1.2 && b.mesa.app.escala() == 1.2
+            b.apretar_tecla(.Char { ch: '-' }, m)
+            assert b.mesa.app.zoom == 1.1
+            b.apretar_tecla(.Char { ch: '0' }, m)
+            assert b.mesa.app.zoom == 1.0
+        }
+        // Con el cursor en el mensaje, y sin que se escriba nada.
+        b.cmd('n', false)
+        assert b.escena.focused() == id_de("$COMP/campo")
+        b.apretar_tecla(.Char { ch: '+' }, ui.Mods { ctrl: true })
+        assert b.mesa.app.zoom == 1.1 && b.mesa.app.borrador.texto.is_empty() && b.escena.focused() == id_de("$COMP/campo")
+        b.cmd('k', false)
+        b.cmd('+', false)
+        assert b.mesa.app.paleta.abierta && b.mesa.app.zoom == 1.2
+        // Se queda en los topes, y al abrir de nuevo sigue igual.
+        for _ in 0..9u64 { b.cmd('+', false) }
+        assert b.mesa.app.zoom == 1.6
+        for _ in 0..12u64 { b.cmd('-', false) }
+        assert b.mesa.app.zoom == 0.75
+        let otra = App.nueva("/Users/ada", ruta)
+        otra.cargar()
+        assert otra.zoom == 0.75
+        otra.movil.activo = true
+        assert otra.escala() == 1.0
+    }
+}

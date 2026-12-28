@@ -1,0 +1,318 @@
+namespace t4
+
+/// Un hilo abierto en `/x` de la Mac, con lo que ya se mandó borrado.
+priv fn banco_en_hilo() -> Banco needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } {
+    let b = Banco.nuevo("/h", "")
+    b.vincular("s1", "Mac")
+    b.avisar(.Lista { proyectos: [Proyecto { id: "p", titulo: "T4", ruta: "/x" }], hilos: [Hilo { id: "h", proyecto: "p", titulo: "Uno" }, Hilo { id: "c", proyecto: "p", titulo: "Copia", copia: "/copia" }] })
+    b.tocar("$LISTA/hilo-s1:h")
+    b.mesa.app.ordenes.clear()
+    b
+}
+
+/// Lo que se preguntó o se mandó sin esperar respuesta: método y carga.
+pub fn Banco.preguntado(mut b: Banco) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for o in move std.mem.take(mut b.mesa.app.ordenes) {
+        if o is .A { encargo, .. } {
+            match encargo {
+                .Preguntar { metodo, carga, .. } | .Suelto { metodo, carga } => out.push((metodo.clone(), carga.clone())),
+                .Terminal { carga } => out.push(("attach", carga.clone())),
+                .Asomarse { de: .Tareas, .. } => (),
+                .Asomarse { metodo, .. } => out.push(("asomarse", metodo.clone())),
+                .Conocer => out.push(("conocer", "")),
+                _ => out.push(("otro", "")),
+            }
+        }
+    }
+    out
+}
+
+// --- Files ---
+
+test "recorrer las carpetas del hilo y leer un archivo" {
+    provide { std.sys.Host } {
+        let b = banco_en_hilo()
+        b.ver_archivos()
+        assert b.preguntado() == [("projects.listEntries", "{\"cwd\":\"/x\"}")]
+        let arbol = "flotante/files/arbol"
+        // Vienen de más y sin orden: quedan los de la raíz, las carpetas primero.
+        b.avisar(.Dato { de: .Carpeta { raiz: "/x", ruta: "" }, valor: r#"{"entries":[{"path":"b.txt","kind":"file"},{"path":"src/adentro.ts","kind":"file"},{"path":"src","kind":"directory"},{"path":"A.md","kind":"file"}]}"#, error: "" })
+        assert [e.ruta.clone() for e in b.mesa.app.explorador.carpetas[0].entradas] == ["src", "A.md", "b.txt"]
+        b.tocar("$arbol/f-src")
+        assert b.preguntado() == [("projects.listEntries", "{\"cwd\":\"/x\",\"directoryPath\":\"src\"}")] && b.se_ve("$arbol/cargando-src")
+        b.avisar(.Dato { de: .Carpeta { raiz: "/x", ruta: "src" }, valor: r#"{"entries":[{"path":"src/a b.ts","kind":"file"}]}"#, error: "" })
+        b.tocar("$arbol/f-src~a b.ts")
+        assert b.preguntado()[0].1 == "{\"cwd\":\"/x\",\"relativePath\":\"src/a b.ts\"}"
+        // La respuesta de otra carpeta no se mezcla.
+        b.avisar(.Dato { de: .Archivo { raiz: "/y", ruta: "src/a b.ts" }, valor: r#"{"contents":"mal"}"#, error: "" })
+        assert b.se_ve("flotante/files/texto-src~a b.ts/cargando")
+        b.avisar(.Dato { de: .Archivo { raiz: "/x", ruta: "src/a b.ts" }, valor: r#"{"contents":"uno\ndos\n","truncated":false}"#, error: "" })
+        assert b.se_ve("flotante/files/texto-src~a b.ts/t-0") && b.se_ve("flotante/files/cabeza/afuera")
+        // Nombrarlo en el mensaje.
+        b.tocar("flotante/files/cabeza/mencionar")
+        assert b.mesa.app.borrador.texto == "@src/a b.ts " && b.mesa.app.borrador.mensaje("m", .Ya).texto == "[a b.ts](src/a%20b.ts)"
+        b.tocar("flotante/files/cabeza/volver")
+        assert b.se_ve("$arbol/f-src")
+        // Cerrar la carpeta, y pasar a un hilo con copia propia cambia de raíz.
+        b.tocar("$arbol/f-src")
+        assert !b.se_ve("$arbol/f-src~a b.ts")
+        b.tocar("$LISTA/hilo-s1:c")
+        assert b.mesa.app.explorador.raiz == "/copia" && b.mesa.app.explorador.carpetas.is_empty()
+        b.tocar("flotante/files/cabeza/cerrar")
+        assert !b.se_ve("flotante/files")
+    }
+}
+
+test "un archivo largo va en tramos y entero; uno binario lo dice" {
+    let largo = std.text.join(["renglon $n" for n in 0..3500], "\\n")
+    let a = leer_archivo("x", "{\"contents\":\"$largo\",\"truncated\":false}", "")
+    assert a.tramos.len() == 35 && a.renglones == 3500 && a.tramos[34].ends_with("renglon 3499") && a.tramos[0].ends_with("renglon 99") && a.tramos[1].starts_with("renglon 100") && a.nota == "" && !a.cortado
+    assert leer_archivo("x", "{\"contents\":\"\"}", "").nota == "This file is empty."
+    assert leer_archivo("x", "", "Cannot read binary_file").nota == "This is a binary file."
+}
+
+// --- Terminal ---
+
+priv const CONSOLA: str = "cuerpo/centro/consola"
+
+/// Lo que se lee en la terminal, sin los renglones vacíos.
+priv fn renglones(b: Banco) -> Vec<str> {
+    let t = b.mesa.app.consola.pantalla.term
+    [t.row_text(i).trim() for i in 0..t.rows() if t.row_text(i).trim().len() > 0]
+}
+
+test "la terminal de un hilo: abrir, escribir, ver la salida y cerrarla" {
+    provide { std.sys.Host } {
+        let b = banco_en_hilo()
+        b.tocar("$CHAT/cabeza/terminal")
+        let abre = b.preguntado()
+        assert abre.len() == 2 && abre[1] == ("asomarse", "subscribeTerminalMetadata") && abre[0].0 == "attach" && abre[0].1.contains("\"threadId\":\"h\",\"terminalId\":\"term-1\",\"cwd\":\"/x\"") && abre[0].1.contains("\"T3CODE_PROJECT_ROOT\":\"/x\"")
+        assert b.se_ve("$CONSOLA/pantalla") && b.mesa.app.consola.estado == .Conectando
+        b.avisar(.Terminal { evento: r#"{"type":"snapshot","snapshot":{"status":"running","history":"$ ls\r\nuno dos\r\n\u001b[6n$ "}}"# })
+        assert b.mesa.app.consola.estado == .Viva && renglones(b) == ["$$ ls", "uno dos", "$$"]
+        // Lo que preguntó un programa que ya pasó no se contesta de nuevo.
+        assert b.mesa.app.ordenes.is_empty()
+
+        // Tomar la medida del lugar.
+        provide { std.sys.Clock.Test } {
+            let lugar = b.escena.rect_of(id_de("$CONSOLA/pantalla"))
+            for _ in 0..3 {
+                let _ = b.mesa.app.latir(lugar)
+                std.sys.Clock.Test.advance(std.time.millis(60))
+            }
+        }
+        let medida = b.preguntado()
+        assert medida.len() == 1 && medida[0].0 == "terminal.resize" && medida[0].1.contains("\"cols\":")
+
+        // Escribir: texto, Enter y Ctrl+C.
+        b.apretar("$CONSOLA/pantalla")
+        b.mesa.app.ordenes.clear()
+        b.golpe(.Commit { text: "echo ñ" })
+        b.golpe(.Key { key: .Enter })
+        b.golpe(.Key { key: .Char { ch: 'c' }, mods: if std.os.linux() { ui.Mods { cmd: true } } else { ui.Mods { ctrl: true } } })
+        let escrito = b.preguntado()
+        assert [e.0.clone() for e in escrito] == ["terminal.write", "terminal.write", "terminal.write"]
+        assert escrito[0].1.contains("\"data\":\"echo ñ\"") && escrito[1].1.contains("\"data\":\"\\r\"") && escrito[2].1.contains("\\u0003")
+
+        b.avisar(.Terminal { evento: r#"{"type":"output","data":"\u001b[31mrojo\u001b[0m\r\n\u001b[6n"}"# })
+        assert renglones(b)[2] == "$$ rojo"
+        let respuesta = b.preguntado()
+        assert respuesta.len() == 1 && respuesta[0].1.contains("\"reply\":true")
+
+        // Pegar varias líneas se confirma.
+        actualizar(mut b.mesa.app, .Consola { toque: .Pegar { texto: "rm a\nrm b\n" } })
+        b.dibujar()
+        assert b.mesa.app.ordenes.is_empty() && b.se_ve("$CONSOLA/cabeza/pegar")
+        b.tocar("$CONSOLA/cabeza/pegar-si")
+        assert b.preguntado()[0].1.contains("rm a")
+
+        // Otro hilo no la muestra; al volver sigue ahí.
+        b.tocar("$LISTA/hilo-s1:c")
+        assert !b.se_ve(CONSOLA) && b.preguntado().contains(("attach", ""))
+        b.tocar("$LISTA/hilo-s1:h")
+        assert b.se_ve(CONSOLA)
+        b.mesa.app.ordenes.clear()
+        // Se corta la conexión y vuelve: se pide de nuevo.
+        b.avisar(.Cambio { enlace: .Cortado })
+        b.avisar(.Cambio { enlace: .EnLinea })
+        assert b.preguntado()[0].0 == "attach"
+
+        b.avisar(.Terminal { evento: r#"{"type":"exited","exitCode":130,"exitSignal":null}"# })
+        assert b.mesa.app.consola.estado == .Terminada { codigo: "130" }
+        b.tocar("$CONSOLA/cabeza/reabrir")
+        assert b.preguntado()[0].1.contains("\"restartIfNotRunning\":true")
+        b.avisar(.TerminalCortada { error: "Terminal folder does not exist: /x" })
+        assert b.mesa.app.consola.estado is .Rota { .. }
+        b.cerrar_terminal("term-1")
+        let fin = b.preguntado()
+        assert fin[0].0 == "terminal.close" && fin[1] == ("attach", "") && !b.se_ve(CONSOLA)
+    }
+}
+
+// --- Settings y Usage ---
+
+test "Settings: cuatro secciones en una hoja encima del chat" {
+    provide { std.sys.Host } {
+        let b = Banco.nuevo("/h", "")
+        b.vincular("s1", "Mac")
+        b.avisar(.Configurado { config: config_de_compositor()? })
+        b.tocar("cuerpo/barra/paginas/Settings")
+        // Se abre en la primera, y el chat queda abajo.
+        assert b.se_ve(GENERAL) && b.se_ve("cuerpo/centro")
+        for x in SECCIONES_DE_AJUSTES {
+            b.ajustes(x.nombre())
+            assert b.se_ve("$AJUSTES/contenido-${x.nombre()}") && b.mesa.app.conf.seccion == .Some(x)
+            for y in SECCIONES_DE_AJUSTES { assert x == y || !b.se_ve("$AJUSTES/contenido-${y.nombre()}") }
+        }
+        // Cada cosa en un solo lugar: la base y el borrado son de Maintenance.
+        b.ajustes("Environments")
+        assert !b.se_ve("$MAC/base") && b.se_ve("$MAC/desconectar")
+        // Se cierra con la X, con Escape y tocando afuera.
+        b.cerrar_ajustes()
+        assert !b.mesa.app.conf.abierto && !b.se_ve("ajustes")
+        b.tocar("cuerpo/barra/paginas/Settings")
+        b.golpe(.Key { key: .Escape })
+        assert !b.mesa.app.conf.abierto
+        b.tocar("cuerpo/barra/paginas/Settings")
+        b.golpe(.Down { x: 6.0, y: 890.0 })
+        b.golpe(.Up { x: 6.0, y: 890.0 })
+        assert !b.mesa.app.conf.abierto
+        // Devices queda entre Settings y Usage.
+        assert b.se_ve("cuerpo/barra/paginas/Devices") && b.se_ve("cuerpo/barra/paginas/Usage")
+    }
+}
+
+test "Settings: tema y Eco se recuerdan, y los del servidor se le piden a él" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-aj-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = tmp.join("t4.db")?
+        let b = Banco.nuevo("/h", db)
+        b.vincular("s1", "Mac")
+        b.avisar(.Configurado { config: config_de_compositor()? })
+        b.ajustes("General")
+        b.tocar("$GENERAL/aca/grupo/tema/cual/Light")
+        // Con una sola computadora no hay entre cuáles repartir ni elegir.
+        assert !b.se_ve("$GENERAL/aca/grupo/potente") && !b.se_ve("$GENERAL/nuevos/cabeza/equipo")
+        b.vincular("s2", "asus")
+        assert !b.mesa.app.a_la_mas_potente
+        b.tocar("$GENERAL/aca/grupo/potente/cambiar")
+        assert !b.mesa.app.oscuro && b.mesa.app.a_la_mas_potente
+        let otra = App.nueva("/h", db)
+        otra.cargar()
+        assert !otra.oscuro && otra.a_la_mas_potente
+
+        b.mesa.app.ordenes.clear()
+        let nuevos = "$GENERAL/nuevos/grupo"
+        b.tocar("$nuevos/modelo/elegir")
+        // Flota: no corre lo de abajo y mide lo justo.
+        let (lista, abajo) = (b.escena.rect_of(id_de(SELECTOR)), b.escena.rect_of(id_de("$nuevos/permisos")))
+        assert lista is .Some(r) && r.w <= 360.0 && r.w >= 320.0
+        b.tocar("$SELECTOR/modelos/m-codex-luna")
+        assert !b.se_ve(SELECTOR) && b.escena.rect_of(id_de("$nuevos/permisos")) == abajo
+        b.tocar("$nuevos/permisos/elegir")
+        b.tocar("$SELECTOR/v-full-access")
+        let m = b.preguntado()
+        assert [x.1.clone() for x in m] == ["{\"patch\":{\"defaultModelSelection\":{\"instanceId\":\"codex\",\"model\":\"luna\"}}}", "{\"patch\":{\"defaultRuntimeMode\":\"full-access\"}}"]
+        b.tocar("$nuevos/modelo/elegir")
+        b.tocar("$SELECTOR/modelos/ultimo")
+        assert b.preguntado()[0].1.contains("\"defaultModelSelection\":null")
+        // Escape cierra primero la lista.
+        b.tocar("$nuevos/modelo/elegir")
+        b.golpe(.Key { key: .Escape })
+        assert !b.se_ve(SELECTOR) && b.mesa.app.conf.abierto
+        // La otra computadora tiene sus propios valores.
+        b.tocar("$GENERAL/nuevos/cabeza/equipo")
+        b.tocar("$SELECTOR/e-s2")
+        assert b.se_ve("$nuevos/nada") && !b.se_ve("$nuevos/modelo")
+        b.mesa.app.ordenes.clear()
+
+        b.ajustes("Maintenance")
+        b.tocar("$MANTENER/equipo-s1/grupo/viejas/cambiar")
+        assert b.preguntado()[0].1 == "{\"patch\":{\"deleteOldToolCalls\":true}}"
+        // Lo que vale es lo que contesta el servidor: se vuelve a leer, haya salido bien o no.
+        b.avisar(.Dato { de: .Guardado, valor: "", error: "Nope" })
+        assert b.preguntado() == [("conocer", "")] && b.mesa.app.aviso == "Nope" && b.se_ve("$MANTENER/aviso")
+        // Uno que no sabe borrar no lo ofrece.
+        let vieja = config_de_compositor()?
+        vieja.borra_viejas = .None
+        b.avisar(.Configurado { config: vieja })
+        assert !b.se_ve("$MANTENER/equipo-s1")
+        // Cómo salió achicar la base queda en su renglón.
+        b.tocar("$MANTENER/aca/grupo/base/reclamar")
+        assert b.mesa.app.base_dijo == "Nothing to reclaim" && b.se_ve("$MANTENER/aca/grupo/base/dijo") && !b.mesa.app.db_info.contains("SQLite")
+    }
+}
+
+test "con Settings o Usage abierto no queda marcado el hilo" {
+    provide { std.sys.Host } {
+        let b = banco_en_hilo()
+        let h = b.mesa.app.hilos[0].clone()
+        assert b.mesa.app.marcado(h)
+        for p in ["Usage", "Devices", "Settings"] {
+            b.tocar("cuerpo/barra/paginas/$p")
+            assert !b.mesa.app.marcado(h)
+            b.tocar("ajustes/barra/paginas/$p")
+            assert b.mesa.app.marcado(h)
+        }
+    }
+}
+
+test "copiar muestra un tilde y al rato vuelve" {
+    provide { std.sys.Host } {
+        let b = banco_en_hilo()
+        b.avisar(.Foto { hilo: "h", items: [Item { id: "i", tipo: .Asistente, texto: "Mirá:\n\n```\nls\n```", mensaje: "m1" }], subagentes: [] })
+        b.tocar("$CHAT/mensajes-s1:h/item-i/acciones/copiar")
+        assert b.mesa.app.copiar.contains("ls") && b.mesa.app.copiado == b.mesa.app.copiar
+        let e = b.mesa.app.copiado.clone()
+        assert !b.mesa.app.vencer_copiado() && b.mesa.app.copiado == e
+        b.mesa.app.copiado_desde -= 1_500_000_000
+        assert b.mesa.app.vencer_copiado() && b.mesa.app.copiado == ""
+    }
+}
+
+test "los íconos de los permisos son los de T3" {
+    assert icono_de_permisos("approval-required") == .Candado && icono_de_permisos("auto") == .Escudo
+    assert icono_de_permisos("auto-accept-edits") == .Edita && icono_de_permisos("full-access") == .SinEscudo
+}
+
+test "Environments: recursos, vincular y desvincular" {
+    provide { std.sys.Host } {
+        let b = Banco.nuevo("/h", "")
+        b.ajustes("Environments")
+        let c = "$AJUSTES/contenido-Environments/conectadas"
+        assert b.se_ve("$c/grupo/nada")
+        b.tocar("$c/cabeza/vincular")
+        assert b.mesa.app.modal == .Conectar
+        b.vincular("s1", "Mac")
+        assert !b.se_ve("$MAC/que/como/detalle")
+        b.avisar(.Recursos { nucleos: 12, memoria: 34_359_738_368, carga: CargaEquipo {} })
+        b.avisar(.Configurado { config: config_de_compositor()? })
+        assert b.se_ve("$MAC/que/como/detalle") && b.mesa.app.equipos[0].recursos().ends_with("12 cores · 32 GB")
+        // Conectada y tranquila, la barra no la nombra.
+        b.cerrar_ajustes()
+        assert !b.se_ve("cuerpo/barra/paginas/Devices/aviso")
+        b.avisar(.Cambio { enlace: .Cortado })
+        assert b.mesa.app.equipos[0].como_esta() == "Reconnecting…"
+        // El aviso de la barra lleva a donde se arregla.
+        assert !b.se_ve("cuerpo/barra/sin-s1") && b.se_ve("cuerpo/barra/paginas/Devices/aviso/punto")
+        b.tocar("cuerpo/barra/paginas/Devices")
+        assert b.se_ve("$PAGINA/contenido-Devices/s1/equipo/nombre/datos/estado/alerta")
+        b.tocar("$PAGINA/cabeza/gestionar")
+        assert b.se_ve(MAC)
+        b.tocar("$MAC/desconectar")
+        b.tocar("${en_hoja("desconectar")}/acciones/desconectar")
+        assert b.mesa.app.equipos.is_empty()
+    }
+}
+
+test "números y plazos como se leen" {
+    let casos: [(u64, str); 5] = [(0, "0"), (950, "950"), (12_345, "12.3K"), (4_500_000, "4.5M"), (1_200_000_000, "1.2B")]
+    for c in casos { assert cantidad(c.0) == c.1 }
+    assert dolares(0.0) == "$$0.00" && dolares(12.345) == "$$12.35" && dolares(123.0) == "$$123.00" && dolares(1234567.5) == "$$1,234,567.50" && medida(1) == "1 KB" && medida(3_670_016) == "3.5 MB"
+    assert dia_corto("2026-11-25") == "Nov 25" && dia_corto("2026-01-05") == "Jan 5" && dia_corto("x") == "x"
+    let ahora = "2026-06-10T12:00:00Z"
+    let faltan = [("2026-06-10T12:20:00.000Z", "20m"), ("2026-06-10T12:00:20Z", "1m"), ("2026-06-10T15:07:00Z", "3h 7m"), ("2026-06-14T13:00:00Z", "4d 1h"), ("2026-06-10T11:00:00Z", ""), ("", "")]
+    for c in faltan { assert cuanto_falta(c.0, ahora) == c.1 }
+}

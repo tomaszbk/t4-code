@@ -1,0 +1,182 @@
+/// La pertenencia se anota al preparar la carpeta. Ni el nombre de la rama ni
+/// un worktreePath recibido de T3 autorizan por sí solos a cerrar nada.
+namespace t4
+
+@derive(Eq) pub struct SesionKai {
+    pub servidor: str, pub hilo: str, pub proyecto_ruta: str, pub rama: str, pub ruta: str
+    pub cerrada: bool = false
+}
+
+@derive(Copy) priv enum FinKai { Iniciar, Cerrar, Reabrir }
+
+pub fn App.sesion_kai(s: App, servidor: str, hilo: str) -> Option<SesionKai> {
+    for x in s.sesiones_kai { if x.servidor == servidor && x.hilo == hilo { return .Some(x.clone()) } }
+    .None
+}
+
+pub fn App.es_copia_kai(s: App, h: Hilo) -> bool {
+    if h.copia.is_empty() { return false }
+    if s.proyecto_de(h) is .Some(p) && p.vcs is .Kai { return true }
+    for x in s.sesiones_kai { if x.servidor == h.servidor && x.ruta == h.copia { return true } }
+    false
+}
+
+priv fn App.anotar_sesion_kai(mut s: App, x: SesionKai) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    if !s.db_ruta.is_empty() {
+        try {
+            let db = s.tomar_base()?
+            errdefer Almacen.cerrar(move db)
+            db.guardar_sesion_kai(x)?
+            s.dejar_base(move db)
+        } catch { e => { s.aviso = texto_de_error_db(e); return false } }
+    }
+    s.sesiones_kai.retain { otra => otra.servidor != x.servidor || otra.hilo != x.hilo }
+    s.sesiones_kai.push(x.clone())
+    true
+}
+
+pub fn ruta_cow(casa: str, proyecto: str, hilo: str) -> str {
+    let id = ""
+    for b in std.bytes.of_str(proyecto) {
+        if id.len() == 100 { break }
+        std.text.push_scalar(mut id, if std.text.is_ascii_alnum(b) || b == '-' || b == '_' { b.to_u32() } else { 45 })
+    }
+    "$casa/.t4/workspaces/$id/$hilo"
+}
+
+pub fn App.ocupada_kai(s: App, servidor: str, hilo: str) -> bool {
+    for t in s.trabajos_kai {
+        if t.uso is .Sesion { copia, .. } && copia.servidor == servidor && copia.hilo == hilo { return true }
+    }
+    false
+}
+
+pub fn App.consultar_cow(mut s: App, x: SesionKai, fin: FinKai) needs { std.sys.Clock, std.sys.Random } {
+    if s.ocupada_kai(x.servidor, x.hilo) { return }
+    s.continuar_cow(x, fin, .Ramas)
+}
+
+priv fn App.continuar_cow(mut s: App, x: SesionKai, fin: FinKai, move accion: OperacionKai) needs { std.sys.Clock, std.sys.Random } {
+    s.poner_kai(x.servidor, x.proyecto_ruta, move accion, .Sesion { copia: x.clone(), fin })
+}
+
+pub fn App.preparar_cow(mut s: App, i: u64) needs { std.sys.Clock, std.sys.Random } {
+    let inicio = s.por_lanzar[i]
+    let d = inicio.destino ?? return
+    let hilo = inicio.hilo.clone()
+    let x = SesionKai { servidor: d.servidor.clone(), hilo: hilo.clone(), proyecto_ruta: d.ruta.clone(), rama: "t4-$hilo", ruta: d.ruta_kai.clone() }
+    s.consultar_cow(x, .Iniciar)
+}
+
+pub fn App.fallo_sesion_kai(mut s: App, x: SesionKai, error: str) {
+    for a in mut s.por_lanzar { if a.hilo == x.hilo && a.destino is .Some(d) && d.servidor == x.servidor { a.fallo = true } }
+    for a in mut s.por_enviar {
+        if a.hilo == x.hilo && a.servidor == x.servidor && a.desde is .None {
+            a.pausada = true
+            a.motivo = error.clone()
+            s.salidas_sucias = true
+        }
+    }
+    s.aviso = "Kai · ${corto(error, 240)}"
+}
+
+pub fn Hilo.usa_cow(h: Hilo) -> bool {
+    h.vivo || !h.corrida.is_empty() || h.estado is .Trabajando | .Permiso | .Pregunta | .Espera || h.estado_corrida == "queued" || h.subagentes_activos > 0 || !h.mudando.is_empty()
+}
+
+priv fn App.cow_libre(s: App, x: SesionKai) -> bool {
+    // La rama que otra computadora continuó no se cierra ni se publica sola.
+    if !s.sucesor(x.servidor, x.hilo).is_empty() || x.rama != "t4-${x.hilo}" || x.ruta.is_empty() || x.cerrada || !s.en_linea().contains(x.servidor) || s.sesion_kai(x.servidor, x.hilo) != .Some(x.clone()) { return false }
+    for h in s.hilos {
+        if h.servidor != x.servidor { continue }
+        if h.id == x.hilo {
+            if h.copia != x.ruta || h.usa_cow() { return false }
+        } else if h.copia == x.ruta { return false }
+    }
+    let clave = clave_de(x.servidor, x.hilo)
+    for e in s.enviados { if e.que is .Mensaje { hilo, .. } && hilo == clave { return false } }
+    for a in s.por_enviar { if a.servidor == x.servidor && a.hilo == x.hilo { return false } }
+    !s.mirando(x.servidor, x.hilo) || (s.cola.is_empty() && s.turno.corrida.is_empty())
+}
+
+pub fn App.cow_para_cerrar(s: App, h: Hilo) -> Option<SesionKai> {
+    let x = s.sesion_kai(h.servidor, h.id) ?? return .None
+    if h.usa_cow() || h.copia != x.ruta || s.ocupada_kai(h.servidor, h.id) || !s.cow_libre(x) { return .None }
+    .Some(x)
+}
+
+pub fn App.confirmar_cierre_kai(mut s: App, servidor: str, clave: u64, error: str) needs { std.sys.Clock, std.sys.Random } {
+    for i in 0..s.cierres_kai.len() {
+        if s.cierres_kai[i].0 != clave || s.cierres_kai[i].1.servidor != servidor { continue }
+        let (_, x) = s.cierres_kai.remove(i) ?? return
+        if error.is_empty() && s.cow_libre(x) { s.consultar_cow(x, .Cerrar) }
+        return
+    }
+}
+
+pub fn App.reabrir_cow(mut s: App, servidor: str, hilo: str) needs { std.sys.Clock, std.sys.Random } {
+    if s.sesion_kai(servidor, hilo) is .Some(x) && x.cerrada { s.consultar_cow(x, .Reabrir) }
+}
+
+/// No dejar pasar otro turno entre la comprobación de la rama y el cierre.
+pub fn App.cow_disponible(mut s: App, h: Hilo) -> bool needs { std.sys.Clock, std.sys.Random } {
+    let x = s.sesion_kai(h.servidor, h.id) ?? return true
+    if x.ruta != h.copia { s.aviso = "Kai workspace changed. Check the thread folder."; return false }
+    if s.ocupada_kai(h.servidor, h.id) { s.aviso = "Waiting for Kai…"; return false }
+    if !x.cerrada { return true }
+    s.reabrir_cow(h.servidor, h.id)
+    s.aviso = "Reopening Kai workspace…"
+    false
+}
+
+pub fn App.avanzar_kai(mut s: App, copia: SesionKai, fin: FinKai, a: OperacionKai, r: ResultadoKai) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let x = copia.clone()
+    if a is .Ramas {
+        let informe = ramas_de_kai(r.valor) catch { e => return s.fallo_sesion_kai(x, e.texto()) }
+        let existe_rama = false
+        let carpeta = ""
+        for b in informe.ramas {
+            if b.nombre != x.rama { continue }
+            if b.actual || b.lados > 1 || existe_rama { return s.fallo_sesion_kai(x, "Branch is active or diverged") }
+            existe_rama = true
+            carpeta = b.carpeta.clone()
+        }
+        if fin is .Cerrar {
+            if !s.cow_libre(x) { return s.fallo_sesion_kai(x, "Workspace in use") }
+            if carpeta != x.ruta || carpeta.is_empty() { return s.fallo_sesion_kai(x, "Workspace folder changed. Branch left open.") }
+            return s.continuar_cow(x, fin, .Cerrar { rama: x.rama.clone() })
+        }
+        if fin is .Iniciar {
+            if !r.casa.starts_with("/") { return s.fallo_sesion_kai(x, "Could not resolve the home directory") }
+            let encontrado = false
+            for inicio in mut s.por_lanzar {
+                if inicio.hilo != x.hilo || inicio.fallo { continue }
+                let d = inicio.destino.clone() ?? continue
+                let destino = ruta_cow(r.casa, d.id, x.hilo)
+                if (!d.ruta_kai.is_empty() && d.ruta_kai != destino) || (d.ruta_kai.is_empty() && existe_rama) { break }
+                x.ruta = destino.clone()
+                d.ruta_kai = destino
+                inicio.destino = .Some(d)
+                encontrado = true
+            }
+            if !encontrado { return s.fallo_sesion_kai(x, "Branch already exists or workspace path changed") }
+            // Tras una respuesta perdida se reconocerá únicamente esta carpeta.
+            if !s.guardar_inicios() { return s.fallo_sesion_kai(x, "Could not save the workspace path") }
+        } else if !existe_rama { return s.fallo_sesion_kai(x, "The original Kai branch is missing") }
+        if carpeta.is_empty() { return s.continuar_cow(x, fin, .Abrir { rama: x.rama.clone(), ruta: x.ruta.clone() }) }
+        if carpeta != x.ruta { return s.fallo_sesion_kai(x, "Another folder is using this branch") }
+    }
+    x.cerrada = fin is .Cerrar
+    if !s.anotar_sesion_kai(x) {
+        if x.cerrada { for y in mut s.sesiones_kai { if y.servidor == x.servidor && y.hilo == x.hilo { y.cerrada = true } } }
+        return s.fallo_sesion_kai(x, "Could not save the workspace")
+    }
+    if fin is .Iniciar {
+        for inicio in mut s.por_lanzar {
+            if inicio.hilo == x.hilo { inicio.modo.copia = .Kai { rama: x.rama.clone(), ruta: x.ruta.clone() } }
+        }
+    } else if s.mirando(x.servidor, x.hilo) {
+        s.ficha = .None
+        if x.cerrada { s.aviso = "Kai workspace closed" } else { s.aviso = ""; s.pedir_vcs(.Ver) }
+    }
+}

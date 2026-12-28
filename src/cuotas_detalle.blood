@@ -1,0 +1,368 @@
+/// Una cuenta abierta en Usage y, por separado, la reposición que la persona está revisando.
+namespace t4
+
+@derive(Eq) pub struct ReposicionCuota {
+    pub de: DestinoCuota, pub credito: CreditoCuota, pub leido: str, pub nombre: str
+}
+
+pub struct DetalleCuota {
+    pub abierta: Option<DestinoCuota> = .None
+    pub revisando: Option<ReposicionCuota> = .None
+    pub vuelta: u64 = 0
+    pub pendiente: Option<ReposicionCuota> = .None
+    pub enviada: Option<ReposicionCuota> = .None
+    pub resultado: str = ""
+}
+
+pub enum ToqueCuota {
+    Abrir { de: DestinoCuota }
+    Revisar { cual: ReposicionCuota }
+    Cancelar
+    Confirmar { vuelta: u64 }
+}
+
+pub fn cuo(move t: ToqueCuota) -> Msg { aj(.Cuota { toque: t }) }
+
+pub fn DetalleCuota.cerrar(mut d: DetalleCuota) {
+    d.abierta = .None
+    d.revisando = .None
+}
+
+/// Overage permite seguir con cargo, aunque ya no quede nada del plan.
+pub fn Tope.impide_seguir(t: Tope, ahora: str) -> bool {
+    if t.exceso || t.usado < 100.0 { return false }
+    !(instante(t.vuelve) is .Some(fin) && instante(ahora) is .Some(hoy) && fin <= hoy)
+}
+
+priv fn es_uuid_cuota(t: str) -> bool {
+    if t.len() != 36 { return false }
+    let b = std.bytes.of_str(t)
+    for i in 0..36u64 {
+        let c = b[i]
+        if i == 8 || i == 13 || i == 18 || i == 23 {
+            if c != '-' { return false }
+        } else if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+            return false
+        }
+    }
+    true
+}
+
+/// Si el nombre lo eligió la persona: ni un id ni el del agente, que ya está en el título.
+priv fn Proveedor.nombre_propio(p: Proveedor) -> bool {
+    let n = p.nombre.trim().lower()
+    !n.is_empty() && n != nombre_de_familia(familia(p.tipo)).lower() && n != p.tipo.lower() && !es_uuid_cuota(p.nombre.trim())
+}
+
+/// Cómo se la nombra entre las del mismo agente, sin ids.
+pub fn Proveedor.rotulo_de_cuota(p: Proveedor) -> str {
+    if !p.nombre.trim().is_empty() && !es_uuid_cuota(p.nombre.trim()) { p.nombre.clone() } else if !p.correo.is_empty() { p.correo.clone() } else { nombre_de_familia(familia(p.tipo)) }
+}
+
+pub fn InformeCuota.nombre_completo(x: InformeCuota) -> str {
+    let partes: Vec<str> = [x.equipo.clone()]
+    if !x.origen.is_empty() { partes.push(x.origen.clone()) }
+    let fam = nombre_de_familia(familia(x.p.tipo))
+    if x.p.nombre_propio() { partes.push(x.p.nombre.clone()) }
+    if !x.p.correo.is_empty() && x.p.nombre.lower() != x.p.correo.lower() { partes.push(x.p.correo.clone()) }
+    let inst = x.p.instancia.lower()
+    if !inst.is_empty() && !es_uuid_cuota(x.p.instancia) && !inst.ends_with(".json") && inst != x.p.nombre.lower() && inst != x.p.tipo.lower() && inst != fam.lower() && inst != x.p.correo.lower() {
+        partes.push(x.p.instancia.clone())
+    }
+    std.text.join(partes, " · ")
+}
+
+priv fn InformeCuota.opcion(x: InformeCuota, credito: CreditoCuota) -> ReposicionCuota {
+    ReposicionCuota { de: x.de.clone(), credito: credito.clone(), leido: x.p.limites.leido.clone(), nombre: x.nombre_completo() }
+}
+
+priv fn ReposicionCuota.vigente(r: ReposicionCuota, ahora: str) -> bool {
+    if r.credito.quedan == 0 || r.de.instancia.is_empty() || (!r.de.fuente.is_empty() && r.credito.id.is_empty()) { return false }
+    if r.credito.vence.is_empty() { return true }
+    instante(r.credito.vence) is .Some(vence) && instante(ahora) is .Some(hoy) && vence > hoy
+}
+
+priv fn ReposicionCuota.carga(r: ReposicionCuota) -> str {
+    if !r.de.fuente.is_empty() {
+        return "{\"sourceId\":${js(r.de.fuente)},\"accountId\":${js(r.de.instancia)},\"creditId\":${js(r.credito.id)}}"
+    }
+    let credito = if r.credito.id.is_empty() { "" } else { ",\"creditId\":${js(r.credito.id)}" }
+    "{\"instanceId\":${js(r.de.instancia)}$credito}"
+}
+
+/// Si es la del panel abierto.
+pub fn CuentaConTopes.abierta(c: CuentaConTopes, s: App) -> bool { s.uso.detalle.abierta is .Some(de) && c.tiene(de) }
+
+priv fn CuentaConTopes.tiene(c: CuentaConTopes, de: DestinoCuota) -> bool {
+    for x in c.informes { if x.de == de { return true } }
+    false
+}
+
+/// Abre el panel de la cuenta, o lo cierra si es el que está abierto.
+pub fn CuentaConTopes.al_tocar(c: CuentaConTopes, s: App) -> Msg {
+    if s.uso.detalle.abierta is .Some(de) && c.tiene(de) { return cuo(.Abrir { de: de.clone() }) }
+    cuo(.Abrir { de: c.informes[0].de.clone() })
+}
+
+/// El informe de donde salen los créditos: la lectura más nueva de una conexión que pueda usarlos. Si ninguna puede, o la
+/// última lectura dice que no queda ninguno, esa última lectura. Mientras se revisa uno no cambia de computadora.
+priv fn CuentaConTopes.para_creditos(c: CuentaConTopes, s: App) -> Option<InformeCuota> {
+    let ultima: Option<InformeCuota> = .None
+    let sirve: Option<InformeCuota> = .None
+    for x in c.informes {
+        if x.p.limites.creditos.is_empty() { continue }
+        if !(ultima is .Some(u) && !lectura_mas_nueva(x.p.limites.leido, u.p.limites.leido)) { ultima = .Some(x.clone()) }
+        if !x.permite || !x.le_quedan(s.ahora) { continue }
+        if s.uso.detalle.revisando is .Some(r) && sirve is .Some(y) && y.ofrece(r) { continue }
+        let fijada = s.uso.detalle.revisando is .Some(r) && x.ofrece(r)
+        if fijada || !(sirve is .Some(y) && !lectura_mas_nueva(x.p.limites.leido, y.p.limites.leido)) { sirve = .Some(x.clone()) }
+    }
+    if ultima is .Some(u) && u.le_quedan(s.ahora) && sirve is .Some(_) { sirve } else { ultima }
+}
+
+priv fn InformeCuota.ofrece(x: InformeCuota, r: ReposicionCuota) -> bool { x.de == r.de && x.p.limites.creditos.contains(r.credito) && x.opcion(r.credito) == r }
+
+priv fn InformeCuota.le_quedan(x: InformeCuota, ahora: str) -> bool {
+    for credito in x.p.limites.creditos { if x.opcion(credito).vigente(ahora) { return true } }
+    false
+}
+
+/// Después de usar uno, otra computadora con la misma cuenta puede seguir mostrando el saldo de antes.
+priv fn CuentaConTopes.ya_usado(c: CuentaConTopes, s: App, r: ReposicionCuota) -> bool {
+    let .Some(enviada) = s.uso.detalle.enviada else { return false }
+    if enviada == r { return true }
+    let base = r.de.identidad()
+    let misma = c.tiene(enviada.de) || (!base.is_empty() && base == enviada.de.identidad() && r.de.espacio == enviada.de.espacio)
+    enviada.de != r.de && misma && !lectura_mas_nueva(r.leido, enviada.leido)
+}
+
+priv fn App.cuenta_abierta(s: App) -> Option<CuentaConTopes> {
+    for a in s.agentes_con_topes() { for c in a.cuentas { if c.abierta(s) { return .Some(c.clone()) } } }
+    .None
+}
+
+/// Comprobar de nuevo la cuenta, el permiso y la opción con la lectura actual. Un toque viejo no elige otra opción.
+priv fn App.puede_reponer(s: App, r: ReposicionCuota) -> bool {
+    if s.uso.detalle.pendiente is .Some(_) || !r.vigente(s.ahora) { return false }
+    let .Some(c) = s.cuenta_abierta() else { return false }
+    let .Some(x) = c.para_creditos(s) else { return false }
+    x.permite && x.ofrece(r) && !c.ya_usado(s, r)
+}
+
+pub fn App.tocar_cuota(mut s: App, move t: ToqueCuota) {
+    if !(s.pagina is .Consumo) || !(s.uso.medida is .Limites) || s.conf.abierto || s.movil.dormida || !(s.modal is .Ninguno) { return }
+    match move t {
+        .Abrir { de } => {
+            let abierta = s.uso.detalle.abierta == .Some(de.clone())
+            s.uso.detalle.cerrar()
+            if !abierta { s.uso.detalle.abierta = .Some(de) }
+        },
+        .Cancelar => { s.uso.detalle.revisando = .None },
+        .Revisar { cual } => {
+            if !s.puede_reponer(cual) { return }
+            let vuelta = s.clave_nueva()
+            s.uso.detalle.vuelta = vuelta
+            s.uso.detalle.revisando = .Some(cual)
+        },
+        .Confirmar { vuelta } => {
+            if vuelta != s.uso.detalle.vuelta { return }
+            let .Some(r) = std.mem.take(mut s.uso.detalle.revisando) else { return }
+            if !s.puede_reponer(r) { s.aviso = "The account or credit changed. Review the latest limits."; return }
+            s.uso.detalle.pendiente = .Some(r.clone())
+            s.uso.detalle.resultado = ""
+            s.encargar(r.de.servidor, .Preguntar { de: .Reposicion { vuelta }, metodo: "provider.consumeResetCredit", carga: r.carga() })
+        },
+    }
+}
+
+/// Si cambia el crédito mientras está abierta la pregunta, ni una lectura vieja que vuelva a aparecer la reactiva.
+/// El cambio lo puede traer cualquier computadora con esa cuenta.
+pub fn App.revisar_reposicion(mut s: App, _de: str) {
+    if s.uso.detalle.revisando is .Some(r) && !s.puede_reponer(r) {
+        s.uso.detalle.revisando = .None
+        s.aviso = "The account or credit changed. Review the latest limits."
+    }
+}
+
+pub fn App.llego_reposicion(mut s: App, de: str, vuelta: u64, valor: str, error: str) {
+    let .Some(r) = s.uso.detalle.pendiente.clone() else { return }
+    if de != r.de.servidor || vuelta != s.uso.detalle.vuelta { return }
+    s.uso.detalle.pendiente = .None
+    // Aun si se perdió la respuesta, no repetir la operación con el mismo saldo.
+    s.uso.detalle.enviada = .Some(r.clone())
+    let c = std.json.Cursor.new(valor)
+    let estado = if error.is_empty() { txt(c, "outcome") } else { "" }
+    let resultado = match estado {
+        "reset" => "One reset credit used.",
+        "nothingToReset" => "Nothing to reset.",
+        "noCredit" => "No reset credit available.",
+        "alreadyRedeemed" => "This credit was already redeemed.",
+        _ => "Could not confirm the reset. Check the updated balance before trying again.",
+    }
+    let aviso = txt(c, "warning")
+    s.uso.detalle.resultado = if aviso.is_empty() { resultado } else { "$resultado $aviso" }
+    if !(s.cuenta_abierta() is .Some(c) && c.tiene(r.de)) { s.aviso = "${r.nombre} · ${s.uso.detalle.resultado}" }
+    if s.equipo(de) is .Some(i) && s.equipos[i].enlace is .EnLinea { s.pedir_limites_de(de, true) }
+}
+
+priv fn fila_de_cuota(s: App, e: Estilos, clave: str, t: Tope, mut v: ui.View<Msg>) {
+    let porcentaje = if s.uso.usado { "${100 - t.queda()}% used" } else { "${t.queda()}% left" }
+    v.col(clave, ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+        v.row("tope", ui.Box { w: .Fill, align: .Center, gap: 6.0 }) { mut v =>
+            v.text_box("nombre", t.nombre, .Fill, .Hug, e.chico)
+            v.text("porcentaje", porcentaje, if t.impide_seguir(s.ahora) { e.aviso } else { e.ajuste })
+        }
+        if !t.vuelve.is_empty() {
+            let falta = cuanto_falta(t.vuelve, s.ahora)
+            let vuelve = hora_que_viene(s.ahora, s.huso ?? 0, t.vuelve)
+            v.text_box("cuando", if falta.is_empty() { "Resets $vuelve" } else { "Resets $vuelve · in $falta" }, .Fill, .Hug, e.tenue)
+        }
+        if !t.modelos.is_empty() { v.text_box("modelos", std.text.join(t.modelos, ", "), .Fill, .Hug, e.tenue) }
+        if !t.proveedores.is_empty() { v.text_box("proveedores", std.text.join(t.proveedores, ", "), .Fill, .Hug, e.tenue) }
+        if t.exceso { v.text_box("exceso", "Extra usage is allowed at additional cost.", .Fill, .Hug, e.tenue) }
+    }
+}
+
+priv fn credito_de_cuota(s: App, e: Estilos, cuenta: CuentaConTopes, x: InformeCuota, i: u64, mut v: ui.View<Msg>) {
+    let r = x.opcion(x.p.limites.creditos[i])
+    let d = s.uso.detalle
+    let c = r.credito
+    v.col("credito-$i", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+        v.text_box("saldo", "${c.nombre} · ${c.quedan} left", .Fill, .Hug, e.ajuste)
+        if !c.vence.is_empty() { v.text_box("vence", "Expires ${hora_que_viene(s.ahora, s.huso ?? 0, c.vence)}", .Fill, .Hug, e.tenue) }
+        if !x.permite || !r.vigente(s.ahora) || d.pendiente is .Some(_) || cuenta.ya_usado(s, r) { return }
+        if d.revisando == .Some(r.clone()) {
+            v.text_box("cuenta", "Use one ${c.nombre} on ${r.nombre}?", .Fill, .Hug, e.ajuste)
+            v.text_box("consecuencia", "${c.detalle} This spends one credit and cannot be undone.", .Fill, .Hug, e.aviso)
+            v.row("acciones", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+                v.button_styled("cancelar", "Cancel", e.boton, cuo(.Cancelar))
+                v.button_styled("confirmar", "Use one credit", e.principal, cuo(.Confirmar { vuelta: d.vuelta }))
+            }
+        } else { v.button_styled("revisar", "Review reset", e.boton, cuo(.Revisar { cual: r.clone() })) }
+    }
+}
+
+/// Las computadoras con la sesión iniciada en esta cuenta o, si solo la informa un hub, cuál.
+priv fn CuentaConTopes.donde(c: CuentaConTopes) -> str {
+    let (ids, equipos, fuentes): (Vec<str>, Vec<str>, Vec<str>) = ([], [], [])
+    for x in c.informes {
+        if !x.de.fuente.is_empty() { if !fuentes.contains(x.origen) { fuentes.push(x.origen.clone()) } }
+        else if x.p.sesion != "unauthenticated" && !ids.contains(x.de.servidor) { ids.push(x.de.servidor.clone()); equipos.push(x.equipo.clone()) }
+    }
+    if !equipos.is_empty() { "Signed in · ${std.text.join(equipos, ", ")}" } else if !fuentes.is_empty() { "Via · ${std.text.join(fuentes, ", ")}" } else { "" }
+}
+
+/// El nombre que eligió la persona en alguna computadora; si no, el correo; si no, el del agente.
+priv fn CuentaConTopes.titulo(c: CuentaConTopes) -> str {
+    for x in c.informes { if x.p.nombre_propio() { return x.p.nombre.clone() } }
+    for x in c.informes { if !x.p.correo.is_empty() { return x.p.correo.clone() } }
+    nombre_de_familia(familia(c.p.tipo))
+}
+
+/// El panel de una cuenta, debajo de las tarjetas de su agente.
+pub fn detalle_cuota(s: App, e: Estilos, clave: str, c: CuentaConTopes, mut v: ui.View<Msg>) {
+    let d = s.uso.detalle
+    let limites = c.p.limites
+    v.col(clave, ui.Box { w: .Fill, gap: 12.0, style: e.tarjeta }) { mut v =>
+        v.col("quien", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+            let titulo = c.titulo()
+            v.text_box("nombre", titulo, .Fill, .Hug, e.ajuste)
+            if !c.p.correo.is_empty() && c.p.correo.lower() != titulo.lower() { v.text_box("correo", c.p.correo, .Fill, .Hug, e.tenue) }
+            if !c.p.plan.is_empty() { v.text_box("plan", "Plan · ${c.p.plan}", .Fill, .Hug, e.tenue) }
+            let donde = c.donde()
+            if !donde.is_empty() { v.text_box("donde", donde, .Fill, .Hug, e.tenue) }
+            if !limites.leido.is_empty() { v.text_box("hora", "Checked ${hora_que_viene(s.ahora, s.huso ?? 0, limites.leido)}", .Fill, .Hug, e.tenue) }
+        }
+        if limites.incompleto { v.text_box("parcial", "Could not read all limits. Some values may be out of date.", .Fill, .Hug, e.aviso) }
+        if !limites.motivo.is_empty() { v.text_box("motivo", limites.motivo, .Fill, .Hug, e.apagado) }
+        if limites.sin_gasto { v.text("cero", "Monthly spend is capped at $$0.", e.tenue) }
+        for i in 0..limites.topes.len() { fila_de_cuota(s, e, "tope-$i", limites.topes[i], mut v) }
+        if c.para_creditos(s) is .Some(x) { for i in 0..x.p.limites.creditos.len() { credito_de_cuota(s, e, c, x, i, mut v) } }
+        if d.pendiente is .Some(r) && c.tiene(r.de) { v.text("esperando", "Resetting…", e.apagado) }
+        if d.enviada is .Some(r) && c.tiene(r.de) && !d.resultado.is_empty() { v.text_box("resultado", d.resultado, .Fill, .Hug, e.apagado) }
+    }
+}
+
+/// Solo los endpoints públicos que T3 identifica como compartidos se juntan. Una URL local pertenece a su equipo.
+priv fn lectura_http_elegida(s: App, servidor: str, f: LecturaCuota) -> bool {
+    if direccion_directa(f.destino).is_empty() { return true }
+    let primera = true
+    for q in s.equipos {
+        if s.uso.sin_equipos.contains(q.servidor.id) { continue }
+        let .Some(c) = q.config else { continue }
+        for otra in c.lecturas_cuota {
+            if otra.tipo != "http" || otra.destino != f.destino || otra.cuotas.is_empty() || !c.muestra_cuota(otra) { continue }
+            if q.servidor.id == servidor && f.id == otra.id { primera = false; continue }
+            if lectura_mas_nueva(otra.leido, f.leido) || (primera && !lectura_mas_nueva(f.leido, otra.leido)) { return false }
+        }
+    }
+    true
+}
+
+pub fn LecturaCuota.aviso_cuota(f: LecturaCuota) -> str {
+    let partes: Vec<str> = []
+    if !f.error.is_empty() { partes.push(f.error.clone()) }
+    if f.parcial { partes.push("Some limits could not be read.") }
+    if !f.sin_leer.is_empty() { partes.push("Unread providers · ${std.text.join(f.sin_leer, ", ")}") }
+    std.text.join(partes, " · ")
+}
+
+pub fn mostrar_fuentes_cuota(s: App, e: Estilos, mut v: ui.View<Msg>) -> bool {
+    let hay_fuentes = false
+    for q in s.equipos {
+        if s.uso.sin_equipos.contains(q.servidor.id) { continue }
+        let .Some(c) = q.config else { continue }
+        if c.fallo_cuotas {
+            hay_fuentes = true
+            v.text_box("fallo-${q.servidor.id}", "${q.servidor.nombre} · Could not subscribe to usage sources. Refresh to retry.", .Fill, .Hug, e.aviso)
+        } else {
+            for f in c.fuentes_cuota {
+                if !f.prendida || ![l.id.clone() for l in c.lecturas_cuota if l.id == f.id].is_empty() { continue }
+                hay_fuentes = true
+                v.text_box("leyendo-${q.servidor.id}-${f.id}", "${q.servidor.nombre} · ${f.rotulo_cuota()} · Reading limits…", .Fill, .Hug, e.tenue)
+            }
+        }
+        for f in c.lecturas_cuota {
+            if !c.muestra_cuota(f) { continue }
+            let aviso = f.aviso_cuota()
+            let titulo = "${q.servidor.nombre} · ${f.nombre}"
+            let clave = "fuente-${q.servidor.id}-${f.id}"
+            if !aviso.is_empty() {
+                hay_fuentes = true
+                v.text_box("aviso-$clave", "$titulo · $aviso", .Fill, .Hug, e.aviso)
+            }
+            if f.cuotas.is_empty() && f.cuentas.is_empty() && aviso.is_empty() {
+                hay_fuentes = true
+                v.text_box("vacia-$clave", "$titulo · No accounts reported.", .Fill, .Hug, e.apagado)
+            }
+            if f.tipo != "http" || f.cuotas.is_empty() || !lectura_http_elegida(s, q.servidor.id, f) { continue }
+            let visibles: Vec<u64> = []
+            for i in 0..f.cuotas.len() {
+                let id = f.cuotas[i].instancia
+                if !id.is_empty() && c.proveedor(id) is .Some(p) && s.uso.sin_proveedores.contains(familia(p.tipo)) { continue }
+                visibles.push(i)
+            }
+            if visibles.is_empty() { continue }
+            hay_fuentes = true
+            v.col(clave, ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
+                v.text_box("titulo", titulo, .Fill, .Hug, e.titulo)
+                if !f.leido.is_empty() { v.text_box("hora", "Checked ${hora_que_viene(s.ahora, s.huso ?? 0, f.leido)}", .Fill, .Hug, e.tenue) }
+                for i in visibles {
+                    let a = f.cuotas[i]
+                    v.col("cuenta-$i", ui.Box { w: .Fill, gap: 8.0, style: e.tarjeta }) { mut v =>
+                        v.text_box("nombre", a.nombre, .Fill, .Hug, e.ajuste)
+                        if !a.instancia.is_empty() {
+                            let nombre = if c.proveedor(a.instancia) is .Some(p) {
+                                if p.nombre.lower() == a.instancia.lower() || es_uuid_cuota(a.instancia) { p.nombre.clone() } else { "${p.nombre} · ${a.instancia}" }
+                            } else { a.instancia.clone() }
+                            v.text_box("instancia", nombre, .Fill, .Hug, e.tenue)
+                        }
+                        if a.topes.is_empty() { v.text("nada", "No limits reported.", e.tenue) }
+                        for k in 0..a.topes.len() { fila_de_cuota(s, e, "tope-$k", a.topes[k], mut v) }
+                    }
+                }
+            }
+        }
+    }
+    hay_fuentes
+}

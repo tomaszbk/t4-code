@@ -1,0 +1,183 @@
+/// Los prompts que se apartaron con Mod+S: una sola lista para todos los hilos, como en T3.
+/// Hasta elegir uno no se leen archivos ni se hacen pedidos a su computadora.
+namespace t4
+
+priv const FILA_PROMPTS: str = "prompts"
+priv const TOPE_PROMPTS: u64 = 100
+
+@derive(std.Json) priv struct PromptGuardado {
+    id: str
+    clave: str
+    servidor: str
+    borrador: BorradorGuardado
+    creado: str = ""
+}
+
+pub enum AccionPrompt { Atajo, Restaurar { id: str }, Borrar { id: str } }
+
+pub fn App.leer_prompts(mut s: App, datos: str) {
+    s.prompts_en_base = true
+    s.prompts = try { std.json.decode<Vec<PromptGuardado>>(datos)? } catch { std.json.Bad { .. } => {
+        // Una versión que no conozca el formato tampoco debe borrar la fila.
+        s.prompts_sin_leer = .Some(datos.clone())
+        s.aviso = "Could not read stashed prompts."
+        []
+    } }
+}
+
+pub fn App.guardar_prompts(s: App, mut filas: Vec<FilaBorrador>) {
+    if s.prompts_sin_leer is .Some(datos) {
+        filas.push(FilaBorrador { clave: FILA_PROMPTS, datos: datos.clone() })
+        return
+    }
+    if s.prompts.is_empty() { return }
+    // Los apartados son inmutables. En el guardado periódico reutilizamos su
+    // fila en vez de volver a codificar hasta cien mensajes cada dos segundos.
+    if s.prompts_en_base && s.sin_confirmar.is_empty() {
+        for f in s.borradores_guardados { if f.clave == FILA_PROMPTS { filas.push(f.clone()); return } }
+    }
+    let xs = s.prompts.clone()
+    for x in mut xs {
+        if x.clave.starts_with("nuevo ") { x.clave = s.clave_de_inicio(s.proyecto_guardable(x.clave[6..x.clave.len()].clone())) }
+    }
+    filas.push(FilaBorrador { clave: FILA_PROMPTS, datos: std.json.encode<Vec<PromptGuardado>>(xs) })
+}
+
+/// El alta y la baja viajan en la misma transacción. Si falla, se conserva la
+/// versión anterior también en el campo. Banco sin base solo usa memoria.
+priv fn App.anotar_prompts(mut s: App) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    s.prompts_en_base = false
+    if s.db_ruta.is_empty() { return true }
+    s.guardar(false)
+    s.borradores_guardados == s.borradores_de_ahora()
+}
+
+priv fn App.apartar_prompt(mut s: App) -> bool needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    if s.prompts.len() >= TOPE_PROMPTS {
+        s.aviso = "You have 100 stashed prompts. Restore or delete one first."
+        return false
+    }
+    let servidor = s.servidor_actual()
+    for p in s.borrador.adjuntos {
+        if p.carga is .Fallo { .. } { s.aviso = "Retry or remove failed attachments before stashing."; return false }
+        if p.por_subir || !(p.carga is .Lista) || p.adjunto.id.is_empty() {
+            s.aviso = "Wait for uploads to finish before stashing."
+            return false
+        }
+        if servidor.is_empty() || (!p.verificar_en.is_empty() && p.verificar_en != servidor) {
+            s.aviso = "These files belong to another computer."
+            return false
+        }
+    }
+    let anterior = s.borrador.clone()
+    let previos = s.previos.clone()
+    let corrige = !anterior.corrige.is_empty()
+    let otros = if corrige { s.borradores.clone() } else { [] }
+    s.prompts.push(PromptGuardado { id: uuid(), clave: s.borrador_de.clone(), servidor, borrador: para_guardar(anterior), creado: s.ahora.clone() })
+    // Apartar una edición no cambia la cola. El borrador que había debajo vuelve al campo.
+    if corrige { s.terminar_correccion(s.borrador_de.clone(), false) }
+    else if s.mostrando_previo() { s.dejar_previos() }
+    else { s.borrador = Borrador { pc: anterior.pc.clone() } }
+    if s.anotar_prompts() {
+        s.soltar_miniaturas_de_prompt(anterior.adjuntos)
+        return true
+    }
+    s.borrador = anterior
+    s.previos = previos
+    if corrige { s.borradores = otros }
+    let _ = s.prompts.pop() ?? return false
+    false
+}
+
+priv fn App.tomar_prompt(mut s: App, id: str, borrar: bool) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let servidor = s.servidor_actual()
+    for i in 0..s.prompts.len() {
+        if s.prompts[i].id != id { continue }
+        // Los archivos quedaron en la computadora que los recibió.
+        if !borrar && !s.prompts[i].borrador.adjuntos.is_empty() && s.prompts[i].servidor != servidor {
+            s.aviso = "Stashed files belong to another computer. Restore this prompt there."
+            return false
+        }
+        let x = s.prompts.remove(i) ?? return false
+        let anterior = s.borrador.clone()
+        if !borrar {
+            let g = x.borrador.clone()
+            for a in mut g.adjuntos { a.verificar_en = servidor.clone() }
+            // Una respuesta citada solo tiene sentido en su hilo, y la que ya estaba queda.
+            let ajeno = x.clave != s.borrador_de || x.servidor != servidor
+            if ajeno || anterior.cita is .Some(_) { g.cita = .None }
+            if ajeno || anterior.apartable() {
+                g.corrige = ""
+                g.original = ""
+            }
+            if !g.corrige.is_empty() && s.cargado && !(s.lugar_en_cola(g.corrige) is .Some(k) && s.cola[k].de_usuario()) {
+                g.corrige = ""
+                g.original = ""
+                s.aviso = "This message left the queue. Review your changes before sending as a new message."
+            }
+            let nuevo = s.recuperar_borrador(g, true)
+            // El prompt va adonde se está trabajando ahora, no a la computadora donde se apartó.
+            nuevo.pc = if s.nuevo && s.ubicacion is .Pc { id: pc } { pc.clone() } else { anterior.pc.clone() }
+            s.borrador = if anterior.apartable() { anterior.clone().con_lo_de(nuevo) } else { nuevo }
+        }
+        if !s.anotar_prompts() {
+            if !borrar { s.soltar_miniaturas_de_prompt(s.borrador.adjuntos.clone()) }
+            s.borrador = anterior
+            s.prompts.push(x)
+            return false
+        }
+        if !borrar && !s.borrador.adjuntos.is_empty() && s.equipo(servidor) is .Some(k) && s.equipos[k].enlace is .EnLinea { s.subir_recuperados(servidor) }
+        return true
+    }
+    false
+}
+
+/// Lo apartado se suma abajo de lo que ya se escribía.
+priv fn Borrador.con_lo_de(move b: Borrador, otro: Borrador) -> Borrador {
+    let antes = b.texto.trim_end()
+    b.texto = if antes.is_empty() { otro.texto.clone() } else if otro.texto.is_empty() { b.texto.clone() } else { "$antes\n\n${otro.texto}" }
+    for a in otro.adjuntos { b.adjuntos.push(a.clone()) }
+    for m in otro.menciones { if !b.menciones.contains(m) { b.menciones.push(m.clone()) } }
+    for r in otro.registros { if !b.registros.contains(r) { b.registros.push(r.clone()) } }
+    for c in otro.citas { b.citas.push(c.clone()) }
+    if b.cita is .None { b.cita = otro.cita.clone() }
+    b
+}
+
+pub fn App.tocar_prompt(mut s: App, accion: AccionPrompt) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    if s.movil.activo || s.hoja_abierta() || s.paleta.abierta || !(s.modal is .Ninguno) || !s.ampliada.is_empty() { return }
+    if !s.menu.is_empty() || !(s.elegir is .Nada) || !(s.desplegado is .Nada | .Prompts) { return }
+    let clave = s.clave_para_escribir()
+    if clave.is_empty() || clave != s.borrador_de || (!s.nuevo && s.hilo.is_empty()) || !s.escritura.componiendo.is_empty() { return }
+    if s.prompts_sin_leer is .Some(_) || (!s.db_ruta.is_empty() && !s.borradores_leidos) {
+        s.aviso = "Could not read saved drafts. Your message is still here."
+        return
+    }
+    if s.copiando_para("") || s.guardando_correccion() || s.comandos.expansion is .Some(_) || s.comandos.opinion != 0 || !s.comandos.buscar_respuesta.is_empty() {
+        s.aviso = "Wait for the current operation to finish."
+        return
+    }
+    match accion {
+        .Atajo => {
+            if s.borrador.apartable() {
+                if !s.apartar_prompt() { return }
+            } else {
+                if s.prompts.is_empty() { s.aviso = "Nothing stashed yet."; return }
+                if s.prompts.len() > 1 { s.desplegado = .Prompts; return }
+                let id = s.prompts[0].id.clone()
+                if !s.tomar_prompt(id, false) { return }
+            }
+        },
+        .Restaurar { id } => if !s.tomar_prompt(id, false) { return },
+        .Borrar { id } => {
+            if s.tomar_prompt(id, true) && s.prompts.is_empty() { s.desplegado = .Nada }
+            return
+        },
+    }
+    s.previos = Previos {}
+    s.sugerencias = []
+    s.comandos.confirmar = ""
+    s.desplegado = .Nada
+    s.escritura = Escritura { foco: s.escritura.foco }
+    s.pedir_foco(.None, false)
+}

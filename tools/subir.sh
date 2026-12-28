@@ -1,55 +1,49 @@
 #!/bin/sh
-# Publica el último commit para todos: una versión nueva en github.com/tomaszbk/t4-code, con la de Mac
-# y la de Android. Las T4 que ya están instaladas la ofrecen solas.
+# Publica una versión para todos en github.com/tomaszbk/t4-code. Las T4 ya instaladas la ofrecen solas.
 #
-#   tools/subir.sh notas.txt             arma todo y lo deja en .local/publicas, sin subir nada
-#   tools/subir.sh notas.txt --subir     además lo sube
+#   T4_LLAVES=CARPETA tools/subir.sh NOTAS DESTINO     la arma con tools/publicar.sh y la sube
+#   tools/subir.sh --armada NOTAS DESTINO              sube la que ya está armada en DESTINO
+#   tools/subir.sh --sumar-linux DESTINO               suma el paquete de Linux a la que ya está publicada, con lo que
+#                                                      dejó en DESTINO tools/publicar.sh --sumar-linux
 #
-# Las notas, en inglés, un renglón por cosa: es lo que lee quien actualiza. El sitio está en docs/ y se
-# actualiza con cada push a main.
+# Con T4_LINUX=T4-linux-x86_64.tar.gz la nueva sale también para Linux (ver tools/publicar.sh).
 set -e
 root=$(cd "$(dirname "$0")/.." && pwd)
 repo=tomaszbk/t4-code
-main=$(dirname "$(git -C "$root" rev-parse --path-format=absolute --git-common-dir)")
-to=$main/.local/publicas
+armada=
+sumar=
+case $1 in
+--armada) armada=1; shift ;;
+--sumar-linux) armada=1; sumar=1 ;;
+esac
+[ $# -eq 2 ] && { [ -n "$sumar" ] || [ -s "$1" ]; } || { echo "uso: tools/subir.sh [--armada] NOTAS DESTINO | --sumar-linux DESTINO" >&2; exit 1; }
+(cd "$root" && kai status --json) | grep -q '"files":\[\]' || { echo "subir: hay cambios sin guardar en Kai" >&2; exit 1; }
+[ -n "$armada" ] || "$root/tools/publicar.sh" "$1" "$2" >/dev/null
+llave=$(sed -n 's/^pub const LLAVE_PUBLICA: str = "\(.*\)"$/\1/p' "$root/src/feed.blood")
+firma=$("$root/tools/publicador.sh")
+if [ -n "$sumar" ]; then version=$("$firma" comprobar "$2/latest.json" "$llave")
+else version=$("$firma" comprobar "$2/latest.json" "$llave" "$2"); fi
+[ "$version" = "$(sed -n 's/^pub const VERSION: str = "\(.*\)"$/\1/p' "$root/src/feed.blood")" ]
 
-# La versión sale de lo que ya está en GitHub, así el código publicado es el que se compiló.
-git -C "$root" fetch -q https://github.com/$repo main
-if [ "$2" = --subir ] && { [ "$(git -C "$root" rev-parse HEAD FETCH_HEAD | uniq | wc -l)" -ne 1 ] || [ -n "$(git -C "$root" status --porcelain)" ]; }; then
-  echo "subir: primero guardá todo y hacé git push a main" >&2
-  exit 1
+# El paquete de Linux va si latest.json lo anuncia.
+linux=
+if grep -qF T4-linux-x86_64.tar.gz "$2/latest.json"; then linux=$2/T4-linux-x86_64.tar.gz; fi
+
+if [ -n "$sumar" ]; then
+  [ -n "$linux" ] && [ -s "$linux" ] || { echo "subir: en $2 no está el paquete de Linux" >&2; exit 1; }
+  # Los demás paquetes tienen que ser los que ya están arriba. Lo único que cambia es lo de Linux.
+  tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"' EXIT
+  gh release download "v$version" -R "$repo" -D "$tmp" -p T4-mac.zip -p T4-android.apk
+  cp "$linux" "$tmp/"
+  "$firma" comprobar "$2/latest.json" "$llave" "$tmp" >/dev/null
+  # Primero el paquete: hasta que no está, nadie lo tiene que ver anunciado.
+  gh release upload "v$version" -R "$repo" --clobber "$linux"
+  gh release upload "v$version" -R "$repo" --clobber "$2/latest.json"
+  exit
 fi
-
-notas=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
-[ -s "$notas" ]
-version=0.1.$(git -C "$root" rev-list --count HEAD)
-export T4_FEED=https://github.com/$repo/releases/latest/download
-export T4_LLAVE=$main/.local/llave-de-versiones
-export T4_FEED_KEY
-export T4_FIRMA=$main/.local/llave-de-mac
-[ -f "$T4_FIRMA.p12" ] || { echo "subir: falta $T4_FIRMA.p12, ver tools/firma-mac.sh" >&2; exit 1; }
-mkdir -p "$to"
-export CARGO_TARGET_DIR=$("$root/tools/carpeta-de-compilacion.sh")
-(cd "$root" && nice cargo build --release -p t4-update)
-T4_FEED_KEY=$("$CARGO_TARGET_DIR/release/t4-publish" key "$T4_LLAVE")
-"$root/tools/android.sh" "$to"
-T4_APK=$to/T4.apk T4_NOTAS=$notas "$root/tools/publicar.sh" "$to"
-
-# Nada de quien lo armó.
-rm -rf "$to/revisar"
-mkdir "$to/revisar"
-unzip -q "$to/versiones/T4-mac.zip" -d "$to/revisar/mac"
-unzip -q "$to/versiones/T4-android.apk" -d "$to/revisar/android"
-if grep -rlaiE "$HOME|$(id -un)@|$(hostname -s)" "$to/revisar"; then
-  echo "subir: lo de arriba lleva datos de esta computadora" >&2
-  exit 1
-fi
-cp "$to/revisar/mac/T4.app/Contents/Resources/LICENSES.txt" "$to/versiones/"
-rm -rf "$to/revisar"
-[ "$2" = --subir ] || { echo "$to/versiones"; exit; }
 
 # Se ve recién cuando subieron todos los archivos.
-gh release create "v$version" -R "$repo" --draft --target main --title "T4 $version" \
-  --notes "$(sed 's/^/- /' "$notas")" "$to"/versiones/T4-mac.zip "$to"/versiones/T4-android.apk \
-  "$to"/versiones/latest.json "$to"/versiones/LICENSES.txt
+gh release create "v$version" -R "$repo" --draft --target main --title "T4 $version" --notes "$(sed 's/^/- /' "$1")" \
+  "$2/T4-mac.zip" "$2/T4-android.apk" "$2/latest.json" "$2/LICENSES.txt" ${linux:+"$linux"}
 gh release edit "v$version" -R "$repo" --draft=false --latest

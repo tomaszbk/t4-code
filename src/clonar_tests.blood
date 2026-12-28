@@ -1,0 +1,1496 @@
+namespace t4
+
+priv const CLON: str = "clonar/centro/panel/cuerpo"
+priv const CONFIRMAR_CLON: str = "$CLON/acciones/clonar"
+priv const ID_KAI_CLON: str = "11112222333344445555666677778888"
+priv const GIT_CLON: str = "https://github.com/demo/t4.git"
+priv const PROYECTO_CLON: str = r#"{"id":"origen","title":"T4 Blood","workspaceRoot":"/s1/t4/apps/web","repositoryIdentity":{"canonicalKey":"github.com/demo/t4","rootPath":"/s1/t4","locator":{"remoteUrl":"git@github.com:demo/otro.git"},"origin":{"remoteUrl":"https://user:password@github.com/demo/t4.git?token=secret"}}}"#
+
+priv fn banco_clon(kai: bool, movil: bool, db: str) -> Banco needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } fails { std.json.Bad } {
+    let b = tres_pcs(true, db)?
+    if movil { b.en_celular(); b.estirar(390.0, 820.0) } else { b.estirar(1160.0, 740.0) }
+    let p = leer_proyecto(std.json.Cursor.new(PROYECTO_CLON))?
+    if kai { p = Proyecto { id: "origen", titulo: "T4 Blood", ruta: "/s1/t4", repositorio: "kai:kai.dev/$ID_KAI_CLON", remoto: "demo/$ID_KAI_CLON" } }
+    b.avisar(.Lista { proyectos: [p], hilos: [] })
+    b.empezar_en("s1:origen")
+    if !kai { b.avisar(.Dato { de: .Ramas { proyecto: "s1:origen", busca: "" }, valor: RAMAS, error: "" }) }
+    if movil { actualizar(mut b.mesa.app, al_escribir(.Mensaje, "Mi borrador")); b.dibujar() } else { b.escribir("$COMP/campo", "", "Mi borrador") }
+    b.mesa.app.ficha = .Some(FichaVcs { vcs: if kai { .Kai } else { .Git }, sin_publicar: !kai })
+    b.mesa.app.ordenes.clear()
+    b.tocar("$DONDE/equipo")
+    b
+}
+
+priv fn Banco.llamadas_clon(b: Banco) -> Vec<(str, str, str)> {
+    let xs: Vec<(str, str, str)> = []
+    for o in b.mesa.app.ordenes {
+        if o is .A { servidor, encargo: .Preguntar { de: .Clonar { .. }, metodo, carga } } { xs.push((servidor.clone(), metodo.clone(), carga.clone())) }
+    }
+    xs
+}
+
+priv fn Banco.llego_clon(mut b: Banco) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } {
+    let id = b.mesa.app.clon.id.clone()
+    b.avisar_de("s2", .ProyectoPuesto { proyecto: Proyecto { id, titulo: "T4 Blood", ruta: "/home/t/code/t4/apps/web" } })
+}
+
+test "clonar: Git ofrece solo destino online y envía la subcarpeta al servidor elegido" {
+    provide { std.sys.Host } {
+        for movil in [false, true] {
+            let b = banco_clon(false, movil, "")?
+            assert b.dice_en_pantalla("Offline") && b.dice_en_pantalla("Not on this PC · Clone…")
+            b.tocar("$FLOTA/pc-s3")
+            assert b.mesa.app.modal is .Ninguno && b.mesa.app.ubicacion is .Auto
+            b.tocar("$FLOTA/pc-s2")
+            assert b.se_ve(CONFIRMAR_CLON) && b.se_ve("$CLON/aviso") && b.llamadas_clon().is_empty()
+            assert b.dice_en_pantalla(GIT_CLON) && !b.dice_en_pantalla("password")
+            assert b.mesa.app.escrito(.CarpetaClon) == "~/code/t4"
+            b.tocar(CONFIRMAR_CLON)
+            assert b.dice_en_pantalla("Cloning…")
+            b.tocar(CONFIRMAR_CLON)
+            let xs = b.llamadas_clon()
+            assert xs.len() == 1 && xs[0].0 == "s2" && xs[0].1 == "projectClone.start"
+            let c = std.json.Cursor.new(xs[0].2)
+            let id = txt(c, "projectId")
+            let fecha = txt(c, "createdAt")
+            assert id != "origen" && !id.is_empty() && segundos_de(fecha) > 0
+            assert xs[0].2 == "{\"projectId\":\"$id\",\"title\":\"T4 Blood\",\"createdAt\":\"$fecha\",\"remoteUrl\":\"$GIT_CLON\",\"destinationPath\":\"~/code/t4\",\"subdirectory\":\"apps/web\"}"
+            b.llego_clon()
+            // T3 lo registra antes de clonar: con eso solo no terminó.
+            assert b.mesa.app.modal is .Clonar && b.mesa.app.clon.ocupado
+            b.avisar_de("s2", .Dato { de: .Clonar { vuelta: b.mesa.app.clon.vuelta }, valor: "{\"projectId\":\"$id\",\"cwd\":\"/home/t/code/t4\"}", error: "" })
+            assert b.mesa.app.modal is .Ninguno && b.mesa.app.donde_corre_nuevo == "demo-asus" && b.mensaje() == "Mi borrador"
+            assert b.mesa.app.hermanos("s1:origen").contains("s2:$id") && b.mesa.app.lugar_de_trabajo() == .Some(("s2", "/home/t/code/t4/apps/web"))
+            let _ = b.envio_en_asus(id)
+        }
+    }
+}
+
+test "clonar: Kai usa dueño e id, expande la carpeta en el destino y registra solo tras el éxito" {
+    provide { std.sys.Host } {
+        let b = banco_clon(true, false, "")?
+        b.tocar("$FLOTA/pc-s2")
+        assert b.se_ve(CONFIRMAR_CLON) && !b.se_ve("$CLON/aviso")
+        b.sin_ignorados_en_kai()
+        b.tocar(CONFIRMAR_CLON)
+        assert b.llamadas_clon().is_empty()
+        assert b.kai("s2", ResultadoKai { casa: "/home/t" }) == "/ clone demo/$ID_KAI_CLON ~/code/t4"
+        let xs = b.llamadas_clon()
+        assert xs.len() == 1 && xs[0].0 == "s2" && xs[0].1 == "projects.mutate"
+        let r = std.json.Cursor.new(xs[0].2)
+        let id = txt(r, "projectId")
+        assert txt(r, "type") == "project.create" && txt(r, "workspaceRoot") == "/home/t/code/t4"
+        b.avisar_de("s2", .Dato { de: .Clonar { vuelta: b.mesa.app.clon.vuelta }, valor: "{}", error: "" })
+        assert b.mesa.app.donde_corre_nuevo == "demo-asus" && b.mensaje() == "Mi borrador"
+        b.avisar_de("s2", .ProyectoPuesto { proyecto: Proyecto { id: id.clone(), titulo: "T4 Blood", ruta: "/home/t/code/t4" } })
+        assert b.mesa.app.proyecto_destino() is .Some(q) && q.vcs is .Kai && q.repositorio == "kai:kai.dev/$ID_KAI_CLON"
+        let _ = b.envio_en_asus(id)
+    }
+}
+
+test "clonar: sin remoto no se cambia a Eco, y se puede vincular sin duplicar" {
+    provide { std.sys.Host } {
+        let b = tres_pcs(true, "")?
+        b.empezar_en("s1:web")
+        b.tocar("$DONDE/equipo")
+        assert b.dice_en_pantalla("No remote") && !b.dice_en_pantalla("Clone…")
+        b.tocar("$FLOTA/pc-s2")
+        assert b.mesa.app.modal is .Ninguno && b.mesa.app.ubicacion is .Auto
+        let otro = banco_clon(false, false, "")?
+        otro.tocar("$FLOTA/pc-s2")
+        otro.tocar("$CLON/acciones/vincular")
+        otro.tocar("$FLOTA/mismos/mismo-s2:t4-s2")
+        assert otro.mesa.app.donde_corre_nuevo == "demo-asus" && otro.llamadas_clon().is_empty()
+    }
+}
+
+test "clonar: error, corregir la ruta y cancelar sin perder el borrador" {
+    provide { std.sys.Host } {
+        for movil in [false, true] {
+            let b = banco_clon(false, movil, "")?
+            b.tocar("$FLOTA/pc-s2")
+            b.escribir("$CLON/carpeta", "~/code/t4", "/tmp/../x")
+            b.tocar(CONFIRMAR_CLON)
+            assert b.se_ve("$CLON/error") && b.llamadas_clon().is_empty()
+            b.escribir("$CLON/carpeta", "/tmp/../x", "~/code/other")
+            b.tocar(CONFIRMAR_CLON)
+            let vuelta = b.mesa.app.clon.vuelta
+            b.avisar_de("s2", .Dato { de: .Clonar { vuelta }, valor: "", error: "Unknown method projectClone.start" })
+            assert b.dice_en_pantalla("Unknown method projectClone.start") && b.dice_en_pantalla("Retry")
+            b.tocar(CONFIRMAR_CLON)
+            assert b.llamadas_clon().len() == 2 && b.llamadas_clon()[1].2.contains("~/code/other")
+            b.apretar_tecla(.Escape, ui.Mods {})
+            assert b.mesa.app.modal is .Ninguno && b.mensaje() == "Mi borrador" && b.mesa.app.ubicacion is .Auto
+            b.tocar("$DONDE/equipo")
+            b.tocar("$FLOTA/pc-s2")
+            b.tocar("$CLON/acciones/cancelar")
+            assert b.mesa.app.modal is .Ninguno && b.mensaje() == "Mi borrador"
+        }
+    }
+}
+
+test "clonar: el seguimiento de Git espera el checkout, informa el fallo y permite retry" {
+    provide { std.sys.Host } {
+        let b = banco_clon(false, false, "")?
+        for q in mut b.mesa.app.equipos { if q.servidor.id == "s2" && q.config is .Some(c) { q.config = .Some(Config { sigue_clones: true, ..c.clone() }) } }
+        b.tocar("$FLOTA/pc-s2")
+        b.tocar(CONFIRMAR_CLON)
+        let vuelta = b.mesa.app.clon.vuelta
+        let id = b.mesa.app.clon.id.clone()
+        b.llego_clon()
+        assert b.se_ve(CONFIRMAR_CLON)
+        b.avisar_de("s2", .Dato { de: .Clonar { vuelta }, valor: "{\"projectId\":\"$id\",\"cwd\":\"/home/t/code/t4\"}", error: "" })
+        b.avisar_de("s2", .Dato { de: .Clones { vuelta }, valor: "[{\"projectId\":\"$id\",\"phase\":\"failed\",\"error\":\"Access denied\"}]", error: "" })
+        assert b.dice_en_pantalla("Access denied")
+        b.tocar(CONFIRMAR_CLON)
+        assert b.llamadas_clon()[1].1 == "projectClone.retry"
+        let otra = b.mesa.app.clon.vuelta
+        b.avisar_de("s2", .Dato { de: .Clonar { vuelta: otra }, valor: r#"{"applied":true}"#, error: "" })
+        b.avisar_de("s2", .Dato { de: .Clones { vuelta: otra }, valor: "[{\"projectId\":\"$id\",\"phase\":\"done\"}]", error: "" })
+        assert b.mesa.app.donde_corre_nuevo == "demo-asus" && b.mensaje() == "Mi borrador"
+    }
+}
+
+test "clonar: no se ejecutan rutas o remotos inválidos ni se guardan credenciales" {
+    provide { std.sys.Host } {
+        let s = App.nueva("/tmp", "")
+        for x in ["", "relativo", "/", "~/", "/a/../b", "/a\nb", "/x;id", "/a/$$HOME", "--help", "/a//b"] {
+            assert !ruta_clon(x)
+            let k = s.encolar_kai("s2", "/", .Clonar { remoto: "demo/$ID_KAI_CLON", destino: x.clone() })
+            assert s.retirar_kai(k) is .Some(r) && !r.error.is_empty()
+        }
+        for x in ["--help", "x;id/otro", "file:///a", "ext::sh", "kai:host/id", "https://host/../x", "git@host:repo\n"] {
+            assert remoto_git(x).is_empty() && !remoto_kai_valido(x)
+        }
+        assert s.trabajos_kai.is_empty() && s.ordenes.is_empty()
+        assert remoto_git("git@github.com:demo/t4.git") == "git@github.com:demo/t4.git"
+        assert remoto_git("ssh://git:secret@host:22/a") == "ssh://git@host:22/a"
+        assert leer_estado_git("## main...origin/main [ahead 1]").ficha().sin_publicar
+        let k = leer_estado_kai("{\"branch\":\"main\",\"files\":[],\"server\":\"host\",\"repo_id\":\"$ID_KAI_CLON\",\"owner\":\"demo\",\"sync\":\"ahead\"}")?
+        assert k.sin_publicar && k.remoto == "demo/$ID_KAI_CLON"
+    }
+}
+
+test "clonar: capturas del selector, la confirmación y el destino en ventana" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let dir = std.sys.Env.var("T4_FOTOS_CLON") ?? return
+        for nombre in ["pc-picker-with-clone-dark", "pc-picker-with-clone-light", "clone-modal-git-dark", "clone-modal-git-light", "clone-modal-kai-dark", "clone-modal-error-dark", "clone-complete-composer-dark", "clone-mobile-dark", "clone-mobile-light", "clone-progress-dark", "clone-progress-composer-dark", "clone-failed-editable-dark"] {
+            if std.sys.Env.var("T4_FOTOS_V2") is .Some(_) && !(nombre is "clone-modal-git-dark" | "clone-modal-git-light" | "clone-modal-kai-dark" | "clone-progress-composer-dark" | "clone-failed-editable-dark" | "clone-mobile-dark") { continue }
+            let tmp = std.r#test.TempDir.with_prefix("t4-foto-clon-")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let movil = nombre.contains("mobile")
+            let b = banco_clon(nombre.contains("kai"), movil, tmp.join("t4.db")?)?
+            b.foto_en_ventana = true
+            b.mesa.app.oscuro = nombre.ends_with("dark")
+            let seguido = nombre.contains("progress") || nombre.contains("failed")
+            for q in mut b.mesa.app.equipos {
+                if q.servidor.id == "s2" && q.config is .Some(c) {
+                    q.config = .Some(Config { sigue_clones: seguido, base_clon: "~/projects", ghq: true, ..c.clone() })
+                }
+            }
+            if !nombre.starts_with("pc-") { b.tocar("$FLOTA/pc-s2"); b.vueltas(0) }
+            if nombre.contains("error") || nombre.contains("complete") || seguido {
+                b.tocar(CONFIRMAR_CLON)
+                if seguido {
+                    b.confirmacion_git()
+                    if nombre.contains("failed") {
+                        b.snapshot_git(r#""phase":"failed","error":"Destination folder is not empty. Choose another folder.""#)
+                        assert b.se_ve("$CLON/carpeta") && b.se_ve("$CLON/acciones/vincular")
+                    } else {
+                        b.snapshot_git(RECIBIENDO)
+                        if nombre.contains("composer") {
+                            b.apretar_tecla(.Escape, ui.Mods {})
+                            b.teclear(" en curso")
+                            assert b.mensaje().contains("en curso") && b.dice_en_pantalla("12 MiB/s")
+                        }
+                    }
+                } else if nombre.contains("error") {
+                    b.avisar_de("s2", .Dato { de: .Clonar { vuelta: b.mesa.app.clon.vuelta }, valor: "", error: "Destination folder is not empty. Choose another folder." })
+                } else if nombre.contains("complete") {
+                    let id = b.mesa.app.clon.id.clone()
+                    b.llego_clon()
+                    b.confirmacion_git()
+                    b.avisar_de("s2", .Dato { de: .Ramas { proyecto: "s2:$id", busca: "" }, valor: RAMAS, error: "" })
+                    assert b.mesa.app.donde_corre_nuevo == "demo-asus" && b.mensaje() == "Mi borrador"
+                }
+            }
+            assert b.foto("$dir/$nombre.png", if movil { 390.0 } else { 1160.0 }, if movil { 820.0 } else { 740.0 })
+        }
+    }
+}
+
+test "clonar: la terminal y el taller pasan tres argumentos separados y resuelven HOME en el destino" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-clone-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let casa = "${correr("/bin/pwd", ["-P"], tmp.path())?.trim()}/otra pc"
+        std.sys.Fs.make_dir_all("$casa/.local/bin")?
+        std.sys.write_text("$casa/.local/bin/kai", r#"#!/bin/sh
+[ "$#" -eq 3 ] && [ "$1" = clone ] && [ -d "$(dirname "$3")" ] || exit 1
+printf '%s|%s' "$2" "$3"
+"#)?
+        let _ = correr("/bin/chmod", ["+x", "$casa/.local/bin/kai"], casa)?
+        let b = tres_pcs(true, "")?
+        let accion = OperacionKai.Clonar { remoto: "demo/$ID_KAI_CLON", destino: "~/code/T4 Blood" }
+        let k = b.mesa.app.encolar_kai("s2", "/", accion.clone())
+        let _ = b.correr_kai_de_alla(casa)
+        let esperado = "demo/$ID_KAI_CLON|$casa/code/T4 Blood"
+        assert b.mesa.app.retirar_kai(k) is .Some(x) && x.error.is_empty() && x.valor == esperado && x.casa == casa
+        let r = ejecutar_kai("/", casa, accion)
+        assert r.error.is_empty() && r.valor == esperado && r.casa == casa
+    }
+}
+
+test "clonar: suscripción a T3 entrega cada lista hasta interrumpirla" {
+    let s = Sesion { direccion: "http://srv", hilo: "" }
+    s.encargar(.ObservarClones { vuelta: 4 })
+    assert s.salidas[0].contains("subscribeProjectClones")
+    for fase in ["running", "done"] {
+        s.recibir("{\"_tag\":\"Chunk\",\"requestId\":\"1\",\"values\":[[{\"projectId\":\"p\",\"phase\":\"$fase\"}]]}")?
+        assert s.avisos.len() == 1 && s.avisos[0] is .Dato { de: .Clones { vuelta: 4 }, valor, .. } && valor.contains(fase)
+        s.avisos.clear()
+    }
+    s.encargar(.ObservarClones { vuelta: 0 })
+    assert s.salidas[3] == r#"{"_tag":"Interrupt","requestId":"1"}"#
+}
+
+test "clonar: caché antigua sin remoto, y remotos nuevos en SQLite sin contraseñas" {
+    provide { std.sys.Host } {
+        let viejo = std.json.decode<Proyecto>(r#"{"id":"p","titulo":"Legacy","ruta":"/x","repositorio":"github.com/demo/t4"}"#)?
+        assert viejo.remoto.is_empty() && viejo.raiz.is_empty()
+        let tmp = std.r#test.TempDir.with_prefix("t4-clone-db-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = tmp.join("t4.db")?
+        let b = banco_clon(false, false, db)?
+        b.mesa.app.guardar(false)
+        let s = App.nueva("/h", db)
+        s.cargar()
+        let lista = [p.remoto.clone() for p in s.remotos if p.raiz == "/s1/t4" && p.id == "origen"]
+        assert lista == [GIT_CLON]
+    }
+}
+
+test "zz C: un clon de Kai remoto de mas de 90 segundos sigue" {
+    provide { std.sys.Host } {
+        let b = banco_clon(true, false, "")?
+        b.tocar("$FLOTA/pc-s2")
+        b.sin_ignorados_en_kai()
+        b.tocar(CONFIRMAR_CLON)
+        assert b.mesa.app.trabajos_kai.len() == 1
+        b.mesa.app.trabajos_kai[0].empezo = std.sys.Clock.now() - 91 * SEGUNDO
+        let _ = b.mesa.app.vigilar_repo()
+        b.mesa.app.revisar_clon()
+        assert b.mesa.app.clon.error == ""
+        assert b.mesa.app.clon.ocupado
+    }
+}
+
+test "zz D: con la hoja abierta el teclado no escribe en el borrador de atras" {
+    provide { std.sys.Host } {
+        let b = banco_clon(false, false, "")?
+        b.tocar("$FLOTA/pc-s2")
+        b.vueltas(0)
+        b.teclear("XYZ")
+        assert b.mensaje() == "Mi borrador"
+    }
+}
+
+test "zz D2: con la hoja abierta la carpeta tiene el foco" {
+    provide { std.sys.Host } {
+        let b = banco_clon(false, false, "")?
+        b.tocar("$FLOTA/pc-s2")
+        b.vueltas(0)
+        assert b.escena.focused() == id_de("$CLON/carpeta")
+    }
+}
+
+test "zz D3: Enter con la hoja recien abierta clona" {
+    provide { std.sys.Host } {
+        let b = banco_clon(false, false, "")?
+        b.tocar("$FLOTA/pc-s2")
+        b.vueltas(0)
+        b.apretar_tecla(.Enter, ui.Mods {})
+        assert b.inicios_emitidos().is_empty()
+        assert b.llamadas_clon().len() == 1
+    }
+}
+
+test "zz G: tras un corte Retry retoma el clon que T3 sigue corriendo" {
+    provide { std.sys.Host } {
+        let b = banco_clon(false, false, "")?
+        for q in mut b.mesa.app.equipos { if q.servidor.id == "s2" && q.config is .Some(c) { q.config = .Some(Config { sigue_clones: true, ..c.clone() }) } }
+        b.tocar("$FLOTA/pc-s2")
+        b.tocar(CONFIRMAR_CLON)
+        let vuelta = b.mesa.app.clon.vuelta
+        let id = b.mesa.app.clon.id.clone()
+        b.avisar_de("s2", .Dato { de: .Clonar { vuelta }, valor: "{\"projectId\":\"$id\",\"cwd\":\"/home/t/code/t4\"}", error: "" })
+        b.avisar_de("s2", .Cambio { enlace: .Cortado })
+        assert !b.mesa.app.clon.ocupado
+        b.avisar_de("s2", .Cambio { enlace: .EnLinea })
+        b.mesa.app.ordenes.clear()
+        b.tocar(CONFIRMAR_CLON)
+        let xs = b.llamadas_clon()
+        assert xs.is_empty() || xs[0].1 != "projectClone.start"
+    }
+}
+
+test "zz H: el progreso de T3 se ve en la hoja" {
+    provide { std.sys.Host } {
+        let b = banco_clon(false, false, "")?
+        for q in mut b.mesa.app.equipos { if q.servidor.id == "s2" && q.config is .Some(c) { q.config = .Some(Config { sigue_clones: true, ..c.clone() }) } }
+        b.tocar("$FLOTA/pc-s2")
+        b.tocar(CONFIRMAR_CLON)
+        let vuelta = b.mesa.app.clon.vuelta
+        let id = b.mesa.app.clon.id.clone()
+        b.avisar_de("s2", .Dato { de: .Clonar { vuelta }, valor: "{\"projectId\":\"$id\",\"cwd\":\"/home/t/code/t4\"}", error: "" })
+        b.avisar_de("s2", .Dato { de: .Clones { vuelta }, valor: "[{\"projectId\":\"$id\",\"phase\":\"running\",\"stage\":\"receiving\",\"percent\":42,\"detail\":\"12 MiB/s\"}]", error: "" })
+        assert b.dice_en_pantalla("42")
+    }
+}
+
+test "zz I: al fallar el clon seguido la carpeta se puede corregir" {
+    provide { std.sys.Host } {
+        let b = banco_clon(false, false, "")?
+        for q in mut b.mesa.app.equipos { if q.servidor.id == "s2" && q.config is .Some(c) { q.config = .Some(Config { sigue_clones: true, ..c.clone() }) } }
+        b.tocar("$FLOTA/pc-s2")
+        b.tocar(CONFIRMAR_CLON)
+        let vuelta = b.mesa.app.clon.vuelta
+        let id = b.mesa.app.clon.id.clone()
+        b.avisar_de("s2", .Dato { de: .Clonar { vuelta }, valor: "{\"projectId\":\"$id\",\"cwd\":\"/home/t/code/t4\"}", error: "" })
+        b.avisar_de("s2", .Dato { de: .Clones { vuelta }, valor: "[{\"projectId\":\"$id\",\"phase\":\"failed\",\"error\":\"Access denied\"}]", error: "" })
+        assert b.se_ve("$CLON/carpeta")
+        assert b.se_ve("$CLON/acciones/vincular")
+    }
+}
+
+test "zz J: sin conocer el remoto no dice que no tiene" {
+    provide { std.sys.Host } {
+        let b = tres_pcs(true, "")?
+        for p in mut b.mesa.app.remotos { if p.id == "web" && p.servidor == "s1" { p.vcs = .Kai; p.repositorio = "kai:kai.dev/11112222333344445555666677778888" } }
+        b.empezar_en("s1:web")
+        b.tocar("$DONDE/equipo")
+        assert !b.dice_en_pantalla("No remote")
+    }
+}
+
+test "zz K: carpeta con mas o arroba o dos puntos seguidos vale" {
+    assert ruta_clon("~/code/c++")
+}
+
+test "zz L: remoto con usuario ssh distinto de git o ruta con virgulilla" {
+    assert !remoto_git("ssh://git@host/~demo/repo.git").is_empty()
+}
+
+test "zz M: remoto scp con otro usuario" {
+    assert !remoto_git("gitea@host:demo/repo.git").is_empty()
+}
+
+priv const RECIBIENDO: str = r#""phase":"running","stage":"receiving","percent":42,"detail":"12 MiB/s""#
+
+pub fn Banco.confirmacion_git(mut b: Banco) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    let vuelta = b.mesa.app.clon.vuelta
+    let id = b.mesa.app.clon.id.clone()
+    b.avisar_de("s2", .Dato { de: .Clonar { vuelta }, valor: "{\"projectId\":\"$id\",\"cwd\":\"/home/t/projects/github.com/demo/t4\"}", error: "" })
+}
+
+pub fn Banco.snapshot_git(mut b: Banco, campos: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    let vuelta = b.mesa.app.clon.vuelta
+    let id = b.mesa.app.clon.id.clone()
+    b.avisar_de("s2", .Dato { de: .Clones { vuelta }, valor: "[{\"projectId\":\"$id\",$campos}]", error: "" })
+}
+
+priv fn git_seguido() -> Banco needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } fails { std.json.Bad } {
+    let b = banco_clon(false, false, "")?
+    for q in mut b.mesa.app.equipos {
+        if q.servidor.id == "s2" && q.config is .Some(c) { q.config = .Some(Config { sigue_clones: true, ..c.clone() }) }
+    }
+    b.tocar("$FLOTA/pc-s2")
+    b.tocar(CONFIRMAR_CLON)
+    b.confirmacion_git()
+    b
+}
+
+test "clonar: Esc conserva el seguimiento, permite escribir y solo Cancel clone lo cancela" {
+    provide { std.sys.Host } {
+        for offline in [false, true] {
+            let b = git_seguido()?
+            let id = b.mesa.app.clon.id.clone()
+            b.mesa.app.ordenes.clear()
+            b.snapshot_git(RECIBIENDO)
+            b.apretar_tecla(.Escape, ui.Mods {})
+            assert b.mesa.app.modal is .Ninguno && b.mesa.app.clon.ocupado
+            assert b.dice_en_pantalla("Receiving objects · 42% · 12 MiB/s")
+            b.teclear("!")
+            assert b.mensaje().contains("!") && b.inicios_emitidos().is_empty()
+            b.snapshot_git("$RECIBIENDO,\"stalled\":true")
+            assert b.dice_en_pantalla("Stalled") && !b.dice_en_pantalla("12 MiB/s")
+            b.avisar_de("s2", .Cambio { enlace: .Cortado })
+            if !offline {
+                b.avisar_de("s2", .Cambio { enlace: .EnLinea })
+                assert b.mesa.app.clon.ocupado && b.llamadas_clon().is_empty()
+                let suscrito = false
+                for o in b.mesa.app.ordenes { if o is .A { servidor: "s2", encargo: .ObservarClones { vuelta } } && vuelta > 0 { suscrito = true } }
+                assert suscrito
+            }
+            b.tocar("$COMP/clon/cancelar")
+            if offline { b.avisar_de("s2", .Cambio { enlace: .EnLinea }) }
+            let cancelados: Vec<str> = []
+            for o in b.mesa.app.ordenes {
+                if o is .A { servidor: "s2", encargo: .Suelto { metodo: "projectClone.cancel", carga } } { cancelados.push(txt(std.json.Cursor.new(carga), "projectId")) }
+            }
+            assert cancelados == [id] && b.mesa.app.clon.origen.is_empty()
+        }
+    }
+}
+
+test "clonar: corregir destino crea un clon distinto del fallido" {
+    provide { std.sys.Host } {
+        let b = git_seguido()?
+        let anterior = b.mesa.app.clon.id.clone()
+        b.llego_clon()
+        b.snapshot_git(r#""phase":"cancelled""#)
+        b.sin_fantasma(anterior)
+        b.escribir("$CLON/carpeta", "~/code/t4", "~/code/@org/c++..app")
+        b.tocar(CONFIRMAR_CLON)
+        let llamadas = b.llamadas_clon()
+        assert b.borrados_clon() == [anterior.clone()] && b.mesa.app.proyecto_para_grupo("s2:$anterior") is .None
+        b.sin_fantasma(anterior)
+        assert llamadas.len() == 2 && llamadas[1].1 == "projectClone.start" && b.mesa.app.clon.id != anterior
+        assert llamadas[1].2.contains("~/code/@org/c++..app")
+    }
+}
+
+test "clonar: ghq, base del destino y rutas válidas sin selector SSH" {
+    provide { std.sys.Host } {
+        let b = banco_clon(false, false, "")?
+        let c = leer_config(std.json.Cursor.new(r#"{"settings":{"addProjectBaseDirectory":"/mnt/src/","ghqCloneLayout":true}}"#))?
+        b.avisar_de("s2", .Configurado { config: c })
+        b.tocar("$FLOTA/pc-s2")
+        assert b.mesa.app.clon.carpeta == "/mnt/src/github.com/demo/t4"
+        assert !b.se_ve("$CLON/protocolo") && !b.dice_en_pantalla("Clone protocol") && !b.dice_en_pantalla("SSH")
+        assert b.mesa.app.clon.remoto == GIT_CLON && b.dice_en_pantalla(".env")
+        for ruta in ["~/code/c++", "~/code/my.app", "~/code/@org/repo", "/x/a..b"] { assert ruta_clon(ruta) }
+    }
+}
+
+test "clonar: Kai corre junto a status en otra terminal y cancelar no interrumpe status" {
+    provide { std.sys.Host } {
+        let b = banco_clon(true, false, "")?
+        b.tocar("$FLOTA/pc-s2")
+        assert b.dice_en_pantalla("Kai · Owner demo") && !b.dice_en_pantalla("demo/T4 Blood") && !b.dice_en_pantalla(ID_KAI_CLON)
+        b.sin_ignorados_en_kai()
+        b.tocar(CONFIRMAR_CLON)
+        let estado = b.mesa.app.encolar_kai("s2", "/s2/otro", .Estado)
+        assert b.mesa.app.trabajos_kai.len() == 2 && b.mesa.app.trabajos_kai[0].activo && b.mesa.app.trabajos_kai[1].activo
+        let marca = b.mesa.app.trabajos_kai[1].marca.clone()
+        let s = Sesion { direccion: "http://srv", hilo: "" }
+        for o in b.mesa.app.ordenes { if o is .A { servidor: "s2", encargo: .TerminalDeKai { carga, clon } } { s.encargar(.TerminalDeKai { carga: carga.clone(), clon }) } }
+        assert s.sub_clon_kai > 0 && s.sub_kai > 0 && s.sub_clon_kai != s.sub_kai && s.salidas.len() == 2
+        s.recibir(trozo(s.sub_kai, r#"{"type":"snapshot"}"#))?
+        assert s.avisos[0] is .TerminalDeKai { marca: de, .. } && de == marca
+        b.avisar_de("s2", .TerminalDeKai { marca: marca.clone(), evento: r#"{"type":"snapshot"}"# })
+        assert b.mesa.app.trabajos_kai[1].escrito && !b.mesa.app.trabajos_kai[0].escrito
+        b.tocar("$CLON/acciones/cancelar")
+        assert b.mesa.app.trabajos_kai.len() == 1 && b.mesa.app.trabajos_kai[0].marca == marca
+        b.avisar_de("s2", .TerminalDeKai { marca, evento: "", error: "Busy" })
+        assert b.mesa.app.retirar_kai(estado) is .Some(r) && r.error == "Busy"
+    }
+}
+
+test "clonar: completar en segundo plano no cambia el borrador de otro proyecto" {
+    provide { std.sys.Host } {
+        let b = git_seguido()?
+        let id = b.mesa.app.clon.id.clone()
+        b.apretar_tecla(.Escape, ui.Mods {})
+        b.empezar_en("s2:linux")
+        b.escribir("$COMP/campo", "", "Otro proyecto")
+        b.snapshot_git(r#""phase":"done""#)
+        assert b.mensaje() == "Otro proyecto" && b.mesa.app.proyecto == "s2:linux" && b.mesa.app.ubicacion is .Auto
+        assert b.mesa.app.hermanos("s1:origen").contains("s2:$id")
+        b.empezar_en("s1:origen")
+        assert b.mensaje() == "Mi borrador" && b.mesa.app.donde_corre_nuevo == "demo-asus"
+        let _ = b.envio_en_asus(id)
+    }
+}
+
+test "clonar: remotos Git con ruta absoluta SCP, barra final, host sin usuario y espacios" {
+    for url in ["git@host:/srv/git/repo.git", "https://github.com/demo/t4/", "host:demo/t4.git", "https://host/my%20org/my%20repo.git"] {
+        assert remoto_git(url) == url
+    }
+    assert remoto_git("https://user:secret@host/my%20repo.git?token=secret") == "https://host/my%20repo.git"
+    for url in ["host:../repo", "host:/x//repo", "host:repo;id", "host:repo%0aid", "host:%2e%2e/repo", "host:repo%3Bid", "git@:repo", "-host:repo", "host:repo%20&&id"] {
+        assert remoto_git(url).is_empty()
+    }
+}
+
+test "clonar: T3 y Kai bloquean Send, Enter, Ctrl+Enter y lanzar mientras clonan" {
+    provide { std.sys.Host } {
+        for kai in [false, true] {
+            let b = banco_clon(kai, false, "")?
+            b.tocar("$FLOTA/pc-s2")
+            b.sin_ignorados_en_kai()
+            b.tocar(CONFIRMAR_CLON)
+            b.apretar_tecla(.Escape, ui.Mods {})
+            assert b.dice_en_pantalla("Cloning to demo-asus…")
+            b.tocar("$DONDE/equipo")
+            assert b.dice_en_pantalla("Cloning…") && !b.dice_en_pantalla("Not on this PC · Clone…")
+            b.apretar_tecla(.Escape, ui.Mods {})
+            for accion in ["Enter", "Ctrl", "Send", "lanzar"] {
+                b.mesa.app.aviso = ""
+                if accion == "Send" { b.tocar("$COMP/controles/mandar") }
+                else if accion == "lanzar" { b.mesa.app.lanzar(true) }
+                else {
+                    b.golpe(.Focus { id: id_de("$COMP/campo") })
+                    b.apretar_tecla(.Enter, ui.Mods { ctrl: accion == "Ctrl" })
+                }
+                assert b.mesa.app.aviso == "Wait for the clone to finish on demo-asus"
+                assert b.mensaje() == "Mi borrador" && b.inicios_emitidos().is_empty() && b.mesa.app.por_lanzar.is_empty()
+            }
+            b.empezar_en("s2:linux")
+            assert !b.mesa.app.espera_clon() && b.mesa.app.aviso.is_empty()
+        }
+    }
+}
+
+priv fn Banco.borrados_clon(b: Banco) -> Vec<str> {
+    let ids: Vec<str> = []
+    for o in b.mesa.app.ordenes {
+        if o is .A { servidor: "s2", encargo: .Preguntar { de: .BorrarClon { .. }, metodo: "projects.mutate", carga } } {
+            let c = std.json.Cursor.new(carga)
+            if txt(c, "type") == "project.delete" && !txt(c, "commandId").is_empty() && !si(c, "force") { ids.push(txt(c, "projectId")) }
+        }
+    }
+    ids
+}
+
+priv fn Banco.sin_fantasma(b: Banco, id: str) needs { std.r#test.Asserts } {
+    for p in b.mesa.app.lista_de_proyectos() { assert p.clave() != "s2:$id" }
+    for p in b.mesa.app.proyectos_de_inicio() { assert p.clave() != "s2:$id" }
+}
+
+test "clonar: cancelar o descartar el registro fallido lo quita de Filter y New session" {
+    provide { std.sys.Host } {
+        for fallo in [true, false] {
+            let b = git_seguido()?
+            let id = b.mesa.app.clon.id.clone()
+            b.llego_clon()
+            assert b.mesa.app.proyecto_para_grupo("s2:$id") is .Some(_)
+            b.sin_fantasma(id)
+            if fallo { b.snapshot_git(r#""phase":"failed","error":"Denied""#); b.sin_fantasma(id) }
+            b.tocar("$CLON/acciones/cancelar")
+            assert b.borrados_clon() == [id.clone()] && b.mesa.app.proyecto_para_grupo("s2:$id") is .None
+            b.avisar_de("s2", .ProyectoPuesto { proyecto: Proyecto { id: id.clone(), titulo: "T4 Blood", ruta: "/home/t/code/t4" } })
+            b.sin_fantasma(id)
+            assert b.borrados_clon() == [id.clone()]
+            b.tocar(NUEVA_SESION)
+            assert !b.se_ve("${FILAS_PC}s2:$id")
+            b.apretar_tecla(.Escape, ui.Mods {})
+            b.tocar(FILTRAR_PC)
+            assert !b.se_ve("${FILAS_PC}s2:$id")
+        }
+    }
+}
+
+test "clonar: cancelar no borra un proyecto previo reutilizado por T3" {
+    provide { std.sys.Host } {
+        let b = banco_clon(false, false, "")?
+        for q in mut b.mesa.app.equipos {
+            if q.servidor.id == "s2" && q.config is .Some(c) { q.config = .Some(Config { sigue_clones: true, ..c.clone() }) }
+        }
+        b.tocar("$FLOTA/pc-s2")
+        b.tocar(CONFIRMAR_CLON)
+        let vuelta = b.mesa.app.clon.vuelta
+        b.avisar_de("s2", .Dato { de: .Clonar { vuelta }, valor: r#"{"projectId":"linux","cwd":"/s2/linux"}"#, error: "" })
+        b.tocar("$CLON/acciones/cancelar")
+        assert b.borrados_clon().is_empty() && b.mesa.app.proyecto_para_grupo("s2:linux") is .Some(_)
+    }
+}
+
+test "clonar: completar en segundo plano también guarda la PC del borrador vacío" {
+    provide { std.sys.Host } {
+        let b = git_seguido()?
+        b.apretar_tecla(.Escape, ui.Mods {})
+        b.escribir("$COMP/campo", "Mi borrador", "")
+        b.empezar_en("s2:linux")
+        b.snapshot_git(r#""phase":"done""#)
+        b.empezar_en("s1:origen")
+        assert b.mensaje().is_empty() && b.mesa.app.donde_corre_nuevo == "demo-asus"
+    }
+}
+
+test "clonar: el alta tardía tras Cancel se descarta también en la lista completa" {
+    provide { std.sys.Host } {
+        let b = banco_clon(false, false, "")?
+        b.tocar("$FLOTA/pc-s2")
+        b.tocar(CONFIRMAR_CLON)
+        let id = b.mesa.app.clon.id.clone()
+        b.tocar("$CLON/acciones/cancelar")
+        assert b.borrados_clon().is_empty()
+        let p = Proyecto { id: id.clone(), titulo: "T4 Blood", ruta: "/s2/code/t4" }
+        b.avisar_de("s2", .Lista { proyectos: [p.clone()], hilos: [] })
+        b.avisar_de("s2", .ProyectoPuesto { proyecto: p })
+        assert b.borrados_clon() == [id.clone()]
+        b.sin_fantasma(id)
+        b.avisar_de("s2", .ProyectoSacado { id })
+        assert b.mesa.app.clones_descartados.is_empty()
+    }
+}
+
+test "clonar: cancelar con el destino desconectado libera el envío y cancela al reconectar" {
+    provide { std.sys.Host } {
+        let b = git_seguido()?
+        let id = b.mesa.app.clon.id.clone()
+        b.apretar_tecla(.Escape, ui.Mods {})
+        b.avisar_de("s2", .Cambio { enlace: .Cortado })
+        b.tocar("$COMP/clon/cancelar")
+        assert !b.se_ve("$COMP/clon/cancelar") && !b.mesa.app.espera_clon()
+        assert b.mesa.app.donde_corre_nuevo == PRO_LOCAL
+        b.mesa.app.aviso = ""
+        b.tocar("$COMP/controles/mandar")
+        assert b.mesa.app.aviso == ""
+        b.mesa.app.ordenes.clear()
+        b.avisar_de("s2", .Cambio { enlace: .EnLinea })
+        let cancelo = false
+        for o in b.mesa.app.ordenes { if o is .A { servidor: "s2", encargo: .Suelto { metodo: "projectClone.cancel", .. } } { cancelo = true } }
+        assert cancelo && b.borrados_clon() == [id] && b.mesa.app.clon.origen.is_empty()
+    }
+}
+
+test "clonar: tras reiniciar T3, Retry y Cancel o Dismiss no dejan proyecto fantasma" {
+    provide { std.sys.Host } {
+        let b = git_seguido()?
+        let viejo = b.mesa.app.clon.id.clone()
+        b.llego_clon()
+        b.avisar_de("s2", .Cambio { enlace: .Cortado })
+        b.avisar_de("s2", .Cambio { enlace: .EnLinea })
+        b.reconfigurar()
+        let vuelta = b.mesa.app.clon.vuelta
+        for p in mut b.mesa.app.remotos { if p.id == viejo { p.repositorio = "" } }
+        b.avisar_de("s2", .Dato { de: .Clones { vuelta }, valor: "[]", error: "" })
+        assert b.mesa.app.clon.error.contains("no longer tracked")
+        b.sin_fantasma(viejo)
+        b.tocar(CONFIRMAR_CLON)
+        b.sin_fantasma(viejo)
+        let otra = b.mesa.app.clon.vuelta
+        assert b.llamadas_clon()[1].1 == "projectClone.start"
+        // Incluso si T3 reutiliza el ID anterior, Cancel lo borra porque era nuestro.
+        b.avisar_de("s2", .Dato { de: .Clonar { vuelta: otra }, valor: "{\"projectId\":\"$viejo\",\"cwd\":\"/home/t/projects/github.com/demo/t4\"}", error: "" })
+        b.tocar("$CLON/acciones/cancelar")
+        assert b.borrados_clon().contains(viejo)
+        b.sin_fantasma(viejo)
+    }
+}
+
+test "clonar: tras reiniciar T3, si Retry falla y se descarta, el proyecto viejo ya se borró" {
+    provide { std.sys.Host } {
+        let b = git_seguido()?
+        let viejo = b.mesa.app.clon.id.clone()
+        b.llego_clon()
+        b.avisar_de("s2", .Cambio { enlace: .Cortado })
+        b.avisar_de("s2", .Cambio { enlace: .EnLinea })
+        b.reconfigurar()
+        let vuelta = b.mesa.app.clon.vuelta
+        for p in mut b.mesa.app.remotos { if p.id == viejo { p.repositorio = "" } }
+        b.avisar_de("s2", .Dato { de: .Clones { vuelta }, valor: "[]", error: "" })
+        b.tocar(CONFIRMAR_CLON)
+        b.avisar_de("s2", .Dato { de: .Clonar { vuelta: b.mesa.app.clon.vuelta }, valor: "", error: "Destination path already exists and is not empty." })
+        b.tocar("$CLON/acciones/cancelar")
+        assert b.mesa.app.clon.origen.is_empty()
+        b.tocar(NUEVA_SESION)
+        assert !b.se_ve("${FILAS_PC}s2:$viejo")
+        assert b.borrados_clon() == [viejo]
+    }
+}
+
+// --- Los archivos ignorados ---
+
+priv const SECRETO: str = "TOKEN=no-se-guarda-7f31"
+priv const IGNORADOS: str = r#"{"files":[{"path":".env","byteLength":1234},{"path":".env.local","byteLength":88},{"path":"dist/bundle.js","byteLength":20480},{"path":"local/.env","byteLength":1048577}],"truncated":false}"#
+
+/// La hoja abierta contra un T3 que lista los ignorados y sigue los clones.
+priv fn banco_env(kai: bool, movil: bool, db: str) -> Banco needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } fails { std.json.Bad } {
+    let b = banco_clon(kai, movil, db)?
+    for q in mut b.mesa.app.equipos { if q.config is .Some(c) { q.config = .Some(Config { lista_ignorados: true, sigue_clones: true, ..c.clone() }) } }
+    b.tocar("$FLOTA/pc-s2")
+    b
+}
+
+/// Lo que se pidió de los archivos y no se contestó.
+priv fn Banco.de_archivos(b: Banco, metodo: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for o in b.mesa.app.ordenes { if o is .A { servidor, encargo: .Preguntar { de: .ArchivosClon { .. }, metodo: m, carga } } && m == metodo { out.push((servidor.clone(), carga.clone())) } }
+    out
+}
+
+/// Contesta el primer pedido de archivos con ese método que nombre `que`, y lo saca, como la red al mandarlo.
+priv fn Banco.contestar_archivo(mut b: Banco, metodo: str, que: str, valor: str, error: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } {
+    let hallado: Option<(str, Consulta)> = .None
+    for o in move std.mem.take(mut b.mesa.app.ordenes) {
+        if hallado is .None && o is .A { servidor, encargo: .Preguntar { de, metodo: m, carga } } && m == metodo && de is .ArchivosClon { .. } && carga.contains(que) {
+            hallado = .Some((servidor.clone(), de.clone()))
+        } else { b.mesa.app.ordenes.push(move o) }
+    }
+    let .Some(x) = hallado else { std.r#test.fail_msg("no se pidió $metodo de $que"); return }
+    b.avisar_de(x.0, .Dato { de: x.1, valor: valor.clone(), error: error.clone() })
+}
+
+priv fn json_leido(contenido: str, bytes: u64) -> str { "{\"relativePath\":\"x\",\"contents\":${js(contenido)},\"byteLength\":$bytes,\"truncated\":false}" }
+
+/// Nada de lo leído queda en el estado, en lo que se ve ni en lo que falta mandar.
+priv fn Banco.sin_secretos(b: Banco) needs { std.r#test.Asserts } {
+    let s = b.mesa.app
+    assert s.clon.archivos.leidos.is_empty()
+    for c in s.copias_clon {
+        assert c.archivos.is_empty() && c.enviado is .None
+        for f in c.fallas { assert !f.contains(SECRETO) }
+    }
+    assert !b.dice_en_pantalla(SECRETO) && !s.aviso.contains(SECRETO) && !s.clon.error.contains(SECRETO)
+    for x in b.de_archivos("projects.writeFile") { assert !x.1.contains(SECRETO) }
+}
+
+/// Clone se ve gris y no del azul del principal.
+priv fn Banco.apagado(b: Banco, ruta: str) -> bool {
+    let d = b.escena.slab.v.decl
+    let i = d.find(id_de(ruta)) ?? return false
+    d.style_of(i.to_u64()).bg is .Some(c) && c.b - c.r < 0.2
+}
+
+/// Kai termina de mirar las carpetas y no hay ningún `.env`.
+priv fn Banco.sin_ignorados_en_kai(mut b: Banco) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } {
+    while !b.de_archivos("projects.listEntries").is_empty() { b.contestar_archivo("projects.listEntries", "", r#"{"entries":[],"truncated":false}"#, "") }
+}
+
+/// Tras reconectar, T3 vuelve a mandar su configuración.
+priv fn Banco.reconfigurar(mut b: Banco) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    let c = b.mesa.app.config_de("s2") ?? return
+    b.avisar_de("s2", .Configurado { config: c })
+}
+
+priv fn Banco.retenido(mut b: Banco, por: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } {
+    for accion in ["Enter", "Ctrl", "Send", "lanzar"] {
+        b.mesa.app.aviso = ""
+        if accion == "Send" { b.tocar("$COMP/controles/mandar") }
+        else if accion == "lanzar" { b.mesa.app.lanzar(true) }
+        else {
+            b.golpe(.Focus { id: id_de("$COMP/campo") })
+            b.apretar_tecla(.Enter, ui.Mods { ctrl: accion == "Ctrl" })
+        }
+        assert b.mesa.app.aviso == por
+        assert b.mensaje() == "Mi borrador" && b.inicios_emitidos().is_empty() && b.mesa.app.por_lanzar.is_empty()
+    }
+}
+
+/// Git con `.env` y `.env.local` leídos y el clon terminado: falta escribirlos.
+priv fn copiando_env(movil: bool, db: str) -> Banco needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } fails { std.json.Bad } {
+    let b = banco_env(false, movil, db)?
+    b.contestar_archivo("projects.listIgnoredFiles", "/s1/t4/apps/web", IGNORADOS, "")
+    b.tocar(CONFIRMAR_CLON)
+    b.contestar_archivo("projects.readFile", "\".env\"", json_leido(SECRETO, SECRETO.len()), "")
+    b.contestar_archivo("projects.readFile", ".env.local", json_leido("$SECRETO-2", SECRETO.len() + 2), "")
+    b.confirmacion_git()
+    b.snapshot_git(r#""phase":"done""#)
+    b
+}
+
+test "clonar: Git copia los .env elegidos a la subcarpeta, conserva el BOM y retiene el envío" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-clon-env-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let b = banco_env(false, false, tmp.join("t4.db")?)?
+        assert b.dice_en_pantalla("Loading ignored files…") && b.se_ve(CONFIRMAR_CLON)
+        assert b.de_archivos("projects.listIgnoredFiles") == [("s1", r#"{"cwd":"/s1/t4/apps/web"}"#)]
+        b.contestar_archivo("projects.listIgnoredFiles", "", IGNORADOS, "")
+        assert b.mesa.app.clon.archivos.elegidos == [".env", ".env.local"]
+        assert b.dice_en_pantalla("2 of 4 · 1.3 KB") && b.dice_en_pantalla("1.0 MB · Too large") && !b.dice_en_pantalla("won’t be copied")
+        // El de más de 1 MiB no se puede tildar, ni solo ni con todos.
+        actualizar(mut b.mesa.app, cop(.MarcarIgnorado { ruta: "local/.env" }))
+        b.tocar("$CLON/archivos/f-dist~bundle.js")
+        assert b.mesa.app.clon.archivos.elegidos == [".env", ".env.local", "dist/bundle.js"] && b.dice_en_pantalla("None")
+        b.tocar("$CLON/cuantos/todos")
+        assert b.mesa.app.clon.archivos.elegidos.is_empty() && b.dice_en_pantalla("0 of 4")
+        b.tocar("$CLON/cuantos/todos")
+        assert b.mesa.app.clon.archivos.elegidos.len() == 3
+
+        b.tocar(CONFIRMAR_CLON)
+        // Primero se lee; recién después se clona.
+        assert b.llamadas_clon().is_empty() && b.dice_en_pantalla("Reading 3 files…")
+        let pedidos = b.de_archivos("projects.readFile")
+        assert pedidos.len() == 3 && pedidos[0] == ("s1", r#"{"cwd":"/s1/t4/apps/web","relativePath":".env"}"#)
+        b.contestar_archivo("projects.readFile", "\".env\"", json_leido(SECRETO, SECRETO.len() + 3), "")
+        b.contestar_archivo("projects.readFile", "bundle.js", r#"{"contents":"a medias","byteLength":1048576,"truncated":true}"#, "")
+        assert b.llamadas_clon().is_empty()
+        b.contestar_archivo("projects.readFile", ".env.local", json_leido("$SECRETO á", SECRETO.len() + 3), "")
+        assert b.llamadas_clon().len() == 1 && b.llamadas_clon()[0].1 == "projectClone.start"
+        b.confirmacion_git()
+        b.snapshot_git(RECIBIENDO)
+        assert b.de_archivos("projects.writeFile").is_empty()
+        b.snapshot_git(r#""phase":"done""#)
+
+        assert b.mesa.app.modal is .Ninguno && b.mesa.app.donde_corre_nuevo == "demo-asus" && b.dice_en_pantalla("Copying 3 files…")
+        let raiz = "/home/t/projects/github.com/demo/t4"
+        assert b.de_archivos("projects.writeFile") == [("s2", "{\"cwd\":\"$raiz\",\"relativePath\":\"apps/web/.env\",\"contents\":${js("\u{FEFF}$SECRETO")}}")]
+        b.retenido("Wait for the files to finish copying to demo-asus")
+        b.contestar_archivo("projects.writeFile", "apps/web/.env\"", "{}", "")
+        // Sin BOM: los tres bytes de más son de la letra y del espacio, que ya están en el texto.
+        assert b.de_archivos("projects.writeFile") == [("s2", "{\"cwd\":\"$raiz\",\"relativePath\":\"apps/web/.env.local\",\"contents\":${js("$SECRETO á")}}")]
+        b.mesa.app.guardar(false)
+        b.contestar_archivo("projects.writeFile", ".env.local", "{}", "")
+        b.sin_secretos()
+        assert b.mesa.app.aviso.is_empty() && b.mesa.app.motivo_de_espera().is_empty()
+        assert b.dice_en_pantalla("Could not copy 1 file to demo-asus") && b.dice_en_pantalla("dist/bundle.js: Too large to copy")
+        b.tocar("$COMP/copia/soltar")
+        assert b.mesa.app.copias_clon.is_empty() && !b.dice_en_pantalla("Could not copy")
+        b.mesa.app.guardar(false)
+        for x in std.sys.Fs.list(tmp.path())? {
+            assert !std.text.from_utf8_lossy(std.sys.Fs.read(tmp.join(x.name)?)?).contains(SECRETO)
+        }
+    }
+}
+
+test "clonar: Kai encuentra los .env por el nombre y los copia tras registrar el proyecto" {
+    provide { std.sys.Host } {
+        for admite in [true, false] {
+            let b = banco_env(true, false, "")?
+            if admite { b.contestar_archivo("projects.listIgnoredFiles", "", r#"{"files":[],"truncated":false}"#, "") }
+            else {
+                b = banco_clon(true, false, "")?
+                b.tocar("$FLOTA/pc-s2")
+                assert b.de_archivos("projects.listIgnoredFiles").is_empty()
+            }
+            assert b.de_archivos("projects.listEntries") == [("s1", r#"{"cwd":"/s1/t4"}"#), ("s1", r#"{"cwd":"/s1/t4","directoryPath":""}"#)]
+            // El índice real no nombra nada que empiece con punto: solo sirve para saber qué carpetas mirar.
+            b.contestar_archivo("projects.listEntries", r#""cwd":"/s1/t4"}"#, r#"{"entries":[{"path":"a.txt","kind":"file"},{"path":"apps","kind":"directory"},{"path":"node_modules/x","kind":"directory"},{"path":"a/b/c/d","kind":"directory"}],"truncated":false}"#, "")
+            assert b.de_archivos("projects.listEntries").len() == 2 && b.de_archivos("projects.listEntries")[1].1 == r#"{"cwd":"/s1/t4","directoryPath":"apps"}"#
+            b.contestar_archivo("projects.listEntries", r#""directoryPath":"""#, r#"{"entries":[{"path":".env","kind":"file"},{"path":".envrc","kind":"directory"},{"path":".kai/.env","kind":"file"},{"path":"../.env","kind":"file"},{"path":".environment","kind":"file"}],"truncated":false}"#, "")
+            assert b.dice_en_pantalla("Loading ignored files…")
+            b.contestar_archivo("projects.listEntries", "apps", r#"{"entries":[{"path":"apps/.dev.vars","kind":"file"}],"truncated":false}"#, "")
+            assert b.mesa.app.clon.archivos.elegidos == [".env", "apps/.dev.vars"] && b.dice_en_pantalla("2 of 2")
+            b.tocar("$CLON/archivos/f-apps~.dev.vars")
+            b.tocar(CONFIRMAR_CLON)
+            assert b.mesa.app.trabajos_kai.is_empty()
+            b.contestar_archivo("projects.readFile", ".env", json_leido(SECRETO, SECRETO.len()), "")
+            assert b.kai("s2", ResultadoKai { casa: "/home/t" }) == "/ clone demo/$ID_KAI_CLON ~/code/t4"
+            assert b.de_archivos("projects.writeFile").is_empty()
+            b.avisar_de("s2", .Dato { de: .Clonar { vuelta: b.mesa.app.clon.vuelta }, valor: "{}", error: "" })
+            assert b.dice_en_pantalla("Copying 1 file…")
+            b.retenido("Wait for the files to finish copying to demo-asus")
+            assert b.de_archivos("projects.writeFile") == [("s2", "{\"cwd\":\"/home/t/code/t4\",\"relativePath\":\".env\",\"contents\":${js(SECRETO)}}")]
+            b.contestar_archivo("projects.writeFile", ".env", "{}", "")
+            assert b.mesa.app.copias_clon.is_empty() && b.mesa.app.motivo_de_espera().is_empty()
+            b.sin_secretos()
+            let _ = b.envio_en_asus(if b.mesa.app.proyecto_destino() is .Some(p) { p.id.clone() } else { "" })
+        }
+    }
+}
+
+test "clonar: un archivo que no se pudo escribir se dice y no traba el proyecto" {
+    provide { std.sys.Host } {
+        for movil in [false, true] {
+            let b = copiando_env(movil, "")?
+            b.contestar_archivo("projects.writeFile", ".env\"", "{}", "")
+            // El servidor repite lo que se le mandó: no se muestra.
+            b.contestar_archivo("projects.writeFile", "apps/web/.env.local", "", "EACCES $SECRETO-2")
+            b.contestar_archivo("projects.writeFile", ".env.local", "", "EACCES $SECRETO-2")
+            assert b.dice_en_pantalla("Could not copy 1 file to demo-asus") && b.dice_en_pantalla(".env.local: Could not write the file")
+            b.sin_secretos()
+            assert b.mesa.app.motivo_de_espera().is_empty() && b.mensaje() == "Mi borrador"
+            // Es del proyecto nuevo: en otro no aparece.
+            b.tocar("$COMP/copia/soltar")
+            assert !b.se_ve("$COMP/copia") && b.mesa.app.copias_clon.is_empty() && b.mensaje() == "Mi borrador"
+        }
+    }
+}
+
+test "clonar: si el T3 ya mudó el proyecto a la subcarpeta, se escribe desde ahí" {
+    provide { std.sys.Host } {
+        let b = copiando_env(false, "")?
+        b.contestar_archivo("projects.writeFile", "apps/web/.env\"", "", "operation_failed")
+        let raiz = "/home/t/projects/github.com/demo/t4/apps/web"
+        assert b.de_archivos("projects.writeFile") == [("s2", "{\"cwd\":\"$raiz\",\"relativePath\":\".env\",\"contents\":${js(SECRETO)}}")]
+        assert !b.mesa.app.motivo_de_espera().is_empty()
+        b.contestar_archivo("projects.writeFile", ".env", "{}", "")
+        // Ya se sabe cómo: el que sigue va directo.
+        assert b.de_archivos("projects.writeFile") == [("s2", "{\"cwd\":\"$raiz\",\"relativePath\":\".env.local\",\"contents\":${js("$SECRETO-2")}}")]
+        b.contestar_archivo("projects.writeFile", ".env.local", "{}", "")
+        assert b.mesa.app.copias_clon.is_empty() && b.mesa.app.motivo_de_espera().is_empty()
+        b.sin_secretos()
+    }
+}
+
+test "clonar: sin projects.listIgnoredFiles, o sin nada para copiar, se clona como siempre" {
+    provide { std.sys.Host } {
+        // El que ya dijo que no lo conoce, el que contesta que no y el que no tiene ninguno.
+        for caso in ["viejo", "no", "vacia"] {
+            let b = if caso == "viejo" { banco_clon(false, false, "")? } else { banco_env(false, false, "")? }
+            if caso == "viejo" {
+                b.tocar("$FLOTA/pc-s2")
+                assert b.de_archivos("projects.listIgnoredFiles").is_empty()
+            } else if caso == "no" { b.contestar_archivo("projects.listIgnoredFiles", "", "", "Unknown request tag: projects.listIgnoredFiles") }
+            else { b.contestar_archivo("projects.listIgnoredFiles", "", r#"{"files":[],"truncated":false}"#, "") }
+            assert !b.se_ve("$CLON/cuantos") && !b.se_ve("$CLON/archivos") && b.mesa.app.clon.error.is_empty()
+            assert b.dice_en_pantalla("Ignored files such as .env won’t be copied.") == (caso != "vacia")
+            b.tocar(CONFIRMAR_CLON)
+            assert b.llamadas_clon().len() == 1 && b.de_archivos("projects.readFile").is_empty()
+            b.confirmacion_git()
+            if caso == "viejo" { continue }
+            b.snapshot_git(r#""phase":"done""#)
+            assert b.mesa.app.copias_clon.is_empty() && b.mesa.app.motivo_de_espera().is_empty()
+        }
+    }
+}
+
+test "clonar: cancelar o perder la conexión al leer, clonar o copiar suelta lo leído y el envío" {
+    provide { std.sys.Host } {
+        for etapa in ["leer", "clonar", "copiar"] {
+            for corte in [false, true] {
+                let b = if etapa == "copiar" { copiando_env(false, "")? } else { banco_env(false, false, "")? }
+                if etapa != "copiar" {
+                    b.contestar_archivo("projects.listIgnoredFiles", "", IGNORADOS, "")
+                    b.tocar(CONFIRMAR_CLON)
+                    b.contestar_archivo("projects.readFile", "\".env\"", json_leido(SECRETO, SECRETO.len()), "")
+                    if etapa == "clonar" { b.contestar_archivo("projects.readFile", ".env.local", json_leido(SECRETO, SECRETO.len()), ""); b.confirmacion_git() }
+                    assert !b.mesa.app.clon.archivos.leidos.is_empty()
+                    b.apretar_tecla(.Escape, ui.Mods {})
+                }
+                assert !b.mesa.app.motivo_de_espera().is_empty()
+                let escritura = if etapa == "copiar" { b.mesa.app.copias_clon[0].vuelta } else { 0 }
+                if corte { b.avisar_de("s2", .Cambio { enlace: .Cortado }) }
+                if etapa == "copiar" {
+                    if corte {
+                        // No se sabe si el que iba llegó: también se nombra.
+                        assert b.dice_en_pantalla("Could not copy 2 files to demo-asus") && b.dice_en_pantalla(".env.local: Connection lost")
+                        b.sin_secretos()
+                    }
+                    b.tocar("$COMP/copia/soltar")
+                    assert b.mesa.app.copias_clon.is_empty()
+                } else {
+                    // Al leer todavía no hay clon que retomar. Clonando, T3 sigue solo y lo leído hace falta.
+                    if corte { assert b.mesa.app.clon.retomar == (etapa == "clonar") && b.mesa.app.clon.archivos.leidos.is_empty() == (etapa == "leer") }
+                    b.tocar("$COMP/clon/cancelar")
+                    assert b.mesa.app.clon.cancelar_al_volver == (corte && etapa == "clonar")
+                }
+                if etapa != "copiar" { b.sin_secretos() }
+                assert b.mesa.app.motivo_de_espera().is_empty() && b.mensaje() == "Mi borrador"
+                // Lo que llegue tarde no revive nada.
+                if etapa == "leer" { b.contestar_archivo("projects.readFile", ".env.local", json_leido(SECRETO, SECRETO.len()), "") }
+                if etapa == "copiar" {
+                    b.avisar_de("s2", .Dato { de: .ArchivosClon { vuelta: escritura, paso: .Escribir }, valor: "{}", error: "" })
+                    assert b.de_archivos("projects.writeFile").is_empty()
+                }
+                b.sin_secretos()
+                assert b.mesa.app.copias_clon.is_empty()
+                if etapa == "leer" { assert b.llamadas_clon().is_empty() && b.borrados_clon().is_empty() }
+            }
+        }
+    }
+}
+
+test "clonar: si se corta el origen al leer, se clona igual y se dice qué faltó" {
+    provide { std.sys.Host } {
+        let b = banco_env(false, false, "")?
+        b.contestar_archivo("projects.listIgnoredFiles", "", IGNORADOS, "")
+        b.tocar(CONFIRMAR_CLON)
+        b.contestar_archivo("projects.readFile", "\".env\"", json_leido(SECRETO, SECRETO.len()), "")
+        b.avisar_de("s1", .Cambio { enlace: .Cortado })
+        assert b.llamadas_clon().len() == 1
+        b.confirmacion_git()
+        b.snapshot_git(r#""phase":"done""#)
+        b.contestar_archivo("projects.writeFile", ".env", "{}", "")
+        assert b.dice_en_pantalla(".env.local: Connection lost") && b.mesa.app.motivo_de_espera().is_empty()
+        b.sin_secretos()
+    }
+}
+
+test "clonar: fallar suelta lo leído, y Retry lo vuelve a leer antes de seguir" {
+    provide { std.sys.Host } {
+        let b = banco_env(false, false, "")?
+        b.contestar_archivo("projects.listIgnoredFiles", "", IGNORADOS, "")
+        b.tocar("$CLON/archivos/f-.env.local")
+        b.tocar(CONFIRMAR_CLON)
+        b.contestar_archivo("projects.readFile", ".env", json_leido(SECRETO, SECRETO.len()), "")
+        b.confirmacion_git()
+        b.snapshot_git(r#""phase":"failed","error":"Denied""#)
+        b.sin_secretos()
+        assert b.se_ve("$CLON/archivos/f-.env") && b.mesa.app.clon.archivos.elegidos == [".env"]
+        b.tocar(CONFIRMAR_CLON)
+        assert b.llamadas_clon().len() == 1
+        b.contestar_archivo("projects.readFile", ".env", json_leido("nuevo", 5), "")
+        assert b.llamadas_clon()[1].1 == "projectClone.retry"
+        b.avisar_de("s2", .Dato { de: .Clonar { vuelta: b.mesa.app.clon.vuelta }, valor: r#"{"applied":true}"#, error: "" })
+        b.snapshot_git(r#""phase":"done""#)
+        assert b.de_archivos("projects.writeFile")[0].1.contains("nuevo")
+    }
+}
+
+test "clonar: no se confirma hasta saber qué archivos ignorados hay" {
+    provide { std.sys.Host } {
+        for movil in [false, true] {
+            for llega in ["lista", "error", "corte"] {
+                let b = banco_env(false, movil, "")?
+                assert b.dice_en_pantalla("Loading ignored files…") && b.apagado(CONFIRMAR_CLON)
+                b.tocar(CONFIRMAR_CLON)
+                if !movil { b.golpe(.Focus { id: id_de("$CLON/carpeta") }); b.apretar_tecla(.Enter, ui.Mods {}) }
+                actualizar(mut b.mesa.app, cop(.Clonar))
+                assert !b.mesa.app.clon.ocupado && b.mesa.app.clon.id.is_empty() && b.llamadas_clon().is_empty() && b.de_archivos("projects.readFile").is_empty()
+                match llega {
+                    "lista" => b.contestar_archivo("projects.listIgnoredFiles", "", IGNORADOS, ""),
+                    "error" => b.contestar_archivo("projects.listIgnoredFiles", "", "", "Failed to list"),
+                    _ => b.avisar_de("s1", .Cambio { enlace: .Cortado }),
+                }
+                assert !b.apagado(CONFIRMAR_CLON) && b.dice_en_pantalla("won’t be copied.") == (llega != "lista")
+                if llega == "corte" { continue }
+                b.tocar(CONFIRMAR_CLON)
+                assert b.mesa.app.clon.ocupado && b.de_archivos("projects.readFile").len() == (if llega == "lista" { 2 } else { 0 })
+            }
+        }
+        // Kai también espera a terminar de mirar las carpetas.
+        let k = banco_env(true, false, "")?
+        k.contestar_archivo("projects.listIgnoredFiles", "", r#"{"files":[],"truncated":false}"#, "")
+        k.tocar(CONFIRMAR_CLON)
+        assert k.mesa.app.trabajos_kai.is_empty() && k.apagado(CONFIRMAR_CLON)
+    }
+}
+
+test "clonar: si se preguntó sin conocer al origen, su configuración desbloquea" {
+    provide { std.sys.Host } {
+        for kai in [false, true] {
+            let b = banco_clon(kai, false, "")?
+            for q in mut b.mesa.app.equipos { if q.servidor.id == "s1" { q.config = .None } }
+            b.tocar("$FLOTA/pc-s2")
+            assert b.de_archivos("projects.listIgnoredFiles").len() == 1 && b.apagado(CONFIRMAR_CLON)
+            b.avisar_de("s1", .Configurado { config: Config { nombre: PRO_LOCAL } })
+            assert b.apagado(CONFIRMAR_CLON) == kai && b.de_archivos("projects.listEntries").len() == (if kai { 2 } else { 0 })
+            // Si al final contesta, no se explora dos veces.
+            b.contestar_archivo("projects.listIgnoredFiles", "", "", "Unknown request tag")
+            assert b.de_archivos("projects.listEntries").len() == (if kai { 2 } else { 0 })
+        }
+    }
+}
+
+/// Git con los `.env` ya leídos y T3 clonando.
+priv fn clonando_env() -> Banco needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } fails { std.json.Bad } {
+    let b = banco_env(false, false, "")?
+    b.contestar_archivo("projects.listIgnoredFiles", "", IGNORADOS, "")
+    b.tocar(CONFIRMAR_CLON)
+    b.contestar_archivo("projects.readFile", "\".env\"", json_leido(SECRETO, SECRETO.len()), "")
+    b.contestar_archivo("projects.readFile", ".env.local", json_leido(SECRETO, SECRETO.len()), "")
+    b.confirmacion_git()
+    b
+}
+
+test "clonar: un clon que desaparece de la lista de T3 suelta lo leído y el envío" {
+    provide { std.sys.Host } {
+        for caso in ["lista", "proyecto", "proyecto sin verlo", "terminado"] {
+            let b = clonando_env()?
+            let id = b.mesa.app.clon.id.clone()
+            let vuelta = b.mesa.app.clon.vuelta
+            b.llego_clon()
+            // Antes de verlo, una lista sin él no dice nada.
+            b.avisar_de("s2", .Dato { de: .Clones { vuelta }, valor: "[]", error: "" })
+            assert b.mesa.app.clon.ocupado && !b.mesa.app.clon.archivos.leidos.is_empty()
+            if caso != "proyecto sin verlo" { b.snapshot_git(RECIBIENDO) }
+            b.apretar_tecla(.Escape, ui.Mods {})
+            assert b.mesa.app.espera_clon()
+            if caso == "terminado" { for p in mut b.mesa.app.remotos { if p.id == id { p.repositorio = "github.com/demo/t4" } } }
+            if caso.starts_with("proyecto") { b.avisar_de("s2", .ProyectoSacado { id: id.clone() }) }
+            else { b.avisar_de("s2", .Dato { de: .Clones { vuelta }, valor: r#"[{"projectId":"otro","phase":"running"}]"#, error: "" }) }
+            if caso == "terminado" {
+                assert b.mesa.app.clon.origen.is_empty() && b.de_archivos("projects.writeFile").len() == 1
+                continue
+            }
+            b.sin_secretos()
+            assert b.dice_en_pantalla("Clone was removed or stopped.") && !b.mesa.app.espera_clon() && b.mesa.app.motivo_de_espera().is_empty()
+            assert b.de_archivos("projects.writeFile").is_empty() && b.mesa.app.copias_clon.is_empty()
+            // Se puede volver a empezar, y es otro clon.
+            b.tocar("$COMP/clon/reintentar")
+            b.contestar_archivo("projects.readFile", "\".env\"", json_leido(SECRETO, SECRETO.len()), "")
+            b.contestar_archivo("projects.readFile", ".env.local", json_leido(SECRETO, SECRETO.len()), "")
+            let xs = b.llamadas_clon()
+            assert xs.len() == 2 && xs[1].1 == "projectClone.start" && !xs[1].2.contains(id)
+        }
+    }
+}
+
+test "clonar: desvincular la computadora de destino suelta el clon y lo leído" {
+    provide { std.sys.Host } {
+        let b = clonando_env()?
+        b.apretar_tecla(.Escape, ui.Mods {})
+        b.avisar_de("s2", .Cambio { enlace: .Cortado })
+        assert !b.mesa.app.clon.archivos.leidos.is_empty()
+        b.mesa.app.equipos.retain { q => q.servidor.id != "s2" }
+        b.mesa.app.revisar_clon()
+        b.sin_secretos()
+        assert b.mesa.app.clon.origen.is_empty() && b.mesa.app.motivo_de_espera().is_empty() && b.mensaje() == "Mi borrador"
+    }
+}
+
+test "clonar: sin la configuración del destino no se empieza, y el alta del proyecto no adelanta la copia" {
+    provide { std.sys.Host } {
+        for guardada in [false, true] {
+            let b = banco_env(false, false, "")?
+            b.contestar_archivo("projects.listIgnoredFiles", "", IGNORADOS, "")
+            let config = Config {}
+            for q in mut b.mesa.app.equipos { if q.servidor.id == "s2" {
+                if q.config is .Some(c) { config = c.clone() }
+                q.config_recibida = false
+                if !guardada { q.config = .None }
+            } }
+            b.dibujar()
+            assert b.apagado(CONFIRMAR_CLON) && b.dice_en_pantalla("Still loading what demo-asus can run.")
+            b.tocar(CONFIRMAR_CLON)
+            assert !b.mesa.app.clon.ocupado && b.mesa.app.clon.error.is_empty() && b.de_archivos("projects.readFile").is_empty()
+            // La carpeta propuesta usa la base que recién ahora se conoce.
+            b.avisar_de("s2", .Configurado { config: Config { base_clon: "/mnt/src", ..config } })
+            assert !b.apagado(CONFIRMAR_CLON) && b.mesa.app.clon.carpeta == "/mnt/src/t4"
+            b.tocar(CONFIRMAR_CLON)
+            b.contestar_archivo("projects.readFile", "\".env\"", json_leido(SECRETO, SECRETO.len()), "")
+            // Se vuelve a perder antes de pedir el clon: ante la duda, se sigue.
+            for q in mut b.mesa.app.equipos { if q.servidor.id == "s2" { q.config_recibida = false; if !guardada { q.config = .None } } }
+            b.contestar_archivo("projects.readFile", ".env.local", json_leido(SECRETO, SECRETO.len()), "")
+            assert b.mesa.app.clon.sigue && b.llamadas_clon().len() == 1
+            b.llego_clon()
+            b.confirmacion_git()
+            b.llego_clon()
+            b.snapshot_git(RECIBIENDO)
+            assert b.mesa.app.clon.ocupado && b.mesa.app.copias_clon.is_empty() && b.de_archivos("projects.writeFile").is_empty()
+            b.snapshot_git(r#""phase":"done""#)
+            assert b.de_archivos("projects.writeFile").len() == 1
+        }
+        // Un T3 sin seguimiento: tampoco alcanza con el alta.
+        let b = banco_clon(false, false, "")?
+        b.tocar("$FLOTA/pc-s2")
+        b.escribir("$CLON/carpeta", "~/code/t4", "~/mio")
+        b.avisar_de("s2", .Configurado { config: Config { base_clon: "/mnt/src" } })
+        assert b.mesa.app.clon.carpeta == "~/mio"
+        b.tocar(CONFIRMAR_CLON)
+        b.llego_clon()
+        assert b.mesa.app.clon.ocupado
+        b.confirmacion_git()
+        assert b.mesa.app.clon.origen.is_empty()
+    }
+}
+
+/// Las búsquedas de ignorados que salieron, en orden.
+priv fn Banco.busquedas_clon(b: Banco) -> Vec<(u64, str)> {
+    let out: Vec<(u64, str)> = []
+    for o in b.mesa.app.ordenes { if o is .A { servidor: "s1", encargo: .Preguntar { de: .ArchivosClon { vuelta, paso: .Hallar }, metodo: "projects.listIgnoredFiles", carga } } { out.push((vuelta, carga.clone())) } }
+    out
+}
+
+priv fn Banco.buscar_ignorado(mut b: Banco, texto: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    actualizar(mut b.mesa.app, al_escribir(.FiltroClon, texto))
+    b.dibujar()
+}
+
+test "clonar: en una lista cortada se busca en el origen, gana la última búsqueda y lo elegido queda" {
+    provide { std.sys.Host } {
+        for movil in [false, true] {
+            let b = banco_env(false, movil, "")?
+            for q in mut b.mesa.app.equipos { if q.config is .Some(c) { q.config = .Some(Config { busca_ignorados: true, ..c.clone() }) } }
+            b.contestar_archivo("projects.listIgnoredFiles", "", r#"{"files":[{"path":".env","byteLength":10},{"path":"a.log","byteLength":10}],"truncated":true}"#, "")
+            assert b.dice_en_pantalla("Showing the first 2 files. Search to find the rest.") && b.se_ve("$CLON/filtro")
+            b.buscar_ignorado("z")
+            assert b.dice_en_pantalla("Searching…") && !b.dice_en_pantalla("No ignored files match.")
+            b.buscar_ignorado(" Zeta ")
+            // Un espacio al final no es otra búsqueda.
+            b.buscar_ignorado("Zeta")
+            let xs = b.busquedas_clon()
+            assert xs.len() == 2 && xs[1].1 == r#"{"cwd":"/s1/t4/apps/web","query":"Zeta"}"#
+            b.avisar_de("s1", .Dato { de: .ArchivosClon { vuelta: xs[1].0, paso: .Hallar }, valor: r#"{"files":[{"path":"zeta/.env.local","byteLength":20},{"path":"zeta/enorme","byteLength":9000000}],"truncated":false}"#, error: "" })
+            // La primera llega tarde y no pisa nada.
+            b.avisar_de("s1", .Dato { de: .ArchivosClon { vuelta: xs[0].0, paso: .Hallar }, valor: r#"{"files":[{"path":"z-vieja","byteLength":1}],"truncated":true}"#, error: "" })
+            assert b.se_ve("$CLON/archivos/f-zeta~.env.local") && !b.se_ve("$CLON/archivos/f-z-vieja") && !b.se_ve("$CLON/archivos/f-a.log") && !b.dice_en_pantalla("Showing the first")
+            assert b.mesa.app.clon.archivos.elegidos == [".env"]
+            b.tocar("$CLON/archivos/f-zeta~.env.local")
+            assert b.mesa.app.clon.archivos.elegidos == [".env", "zeta/.env.local"] && b.dice_en_pantalla("2 of 3 · 30 B")
+            b.buscar_ignorado("")
+            assert b.se_ve("$CLON/archivos/f-zeta~.env.local") && b.dice_en_pantalla("Showing the first 2 files.") && b.busquedas_clon().len() == 2
+            // Si la búsqueda falla se dice, y no se pierde lo elegido.
+            b.buscar_ignorado("nada")
+            b.contestar_archivo("projects.listIgnoredFiles", "nada", "", "Failed")
+            assert b.dice_en_pantalla("Could not search the remaining files.") && !b.dice_en_pantalla("No ignored files match.")
+            b.buscar_ignorado("nadie")
+            b.contestar_archivo("projects.listIgnoredFiles", "nadie", r#"{"files":[],"truncated":false}"#, "")
+            assert b.dice_en_pantalla("No ignored files match.") && b.mesa.app.clon.archivos.elegidos.len() == 2
+            b.tocar(CONFIRMAR_CLON)
+            assert b.de_archivos("projects.readFile").len() == 2 && b.de_archivos("projects.readFile")[1].1.contains("zeta/.env.local")
+        }
+    }
+}
+
+test "clonar: una lista entera se filtra acá, y no van más de los que T3 lista de una vez" {
+    provide { std.sys.Host } {
+        let b = banco_env(false, false, "")?
+        b.contestar_archivo("projects.listIgnoredFiles", "", IGNORADOS, "")
+        assert !b.se_ve("$CLON/filtro")
+        actualizar(mut b.mesa.app, al_escribir(.FiltroClon, "env"))
+        assert b.busquedas_clon().is_empty()
+        for n in [10u64, 11] { assert ArchivosClon { estado: .Lista, lista: [ArchivoIgnorado { ruta: "$i" } for i in 0..n] }.se_filtra() == (n == 11) }
+        let a = ArchivosClon { estado: .Lista, lista: [ArchivoIgnorado { ruta: "$i" } for i in 0..200u64], hallados: [ArchivoIgnorado { ruta: "x" }] }
+        a.marcar_todos()
+        a.marcar("x")
+        assert a.elegidos.len() == 200 && !a.elegidos.contains("x") && a.lista.len() == 200
+
+        // Con 200 elegidos, las filas extra quedan inactivas, All se oculta y se puede destildar una ya elegida.
+        let b2 = banco_env(false, false, "")?
+        let doscientas = std.text.join(["{\"path\":\"a-$i.env\",\"byteLength\":5}" for i in 0..200u64], ",")
+        b2.contestar_archivo("projects.listIgnoredFiles", "", "{\"files\":[$doscientas],\"truncated\":true}", "")
+        b2.tocar("$CLON/cuantos/todos")
+        assert b2.mesa.app.clon.archivos.elegidos.len() == 200 && b2.dice_en_pantalla("Up to 200 files can be copied at once.")
+        b2.buscar_ignorado("extra")
+        let xs = b2.busquedas_clon()
+        b2.avisar_de("s1", .Dato { de: .ArchivosClon { vuelta: xs[0].0, paso: .Hallar }, valor: r#"{"files":[{"path":"extra/.env","byteLength":10}],"truncated":false}"#, error: "" })
+        assert b2.se_ve("$CLON/archivos/f-extra~.env") && !b2.se_ve("$CLON/cuantos/todos")
+        assert b2.se_ve("$CLON/archivos/f-extra~.env/sin-tilde")
+        actualizar(mut b2.mesa.app, cop(.MarcarIgnorado { ruta: "extra/.env" }))
+        assert b2.mesa.app.clon.archivos.elegidos.len() == 200 && !b2.mesa.app.clon.archivos.elegidos.contains("extra/.env")
+        b2.buscar_ignorado("")
+        assert b2.se_ve("$CLON/cuantos/todos") && b2.dice_en_pantalla("None")
+        b2.tocar("$CLON/archivos/f-a-0.env")
+        assert b2.mesa.app.clon.archivos.elegidos.len() == 199 && b2.dice_en_pantalla("All")
+    }
+}
+
+test "clonar: configuración vieja de una reconexión no saltea los .env antes del getConfig vigente" {
+    provide { std.sys.Host } {
+        let b = banco_clon(false, false, "")?
+        // s1 se corta y reconecta: su config vieja decía lista_ignorados=false, pero aún no llegó el getConfig nuevo.
+        b.avisar_de("s1", .Cambio { enlace: .Cortado })
+        b.avisar_de("s1", .Cambio { enlace: .EnLinea })
+        b.mesa.app.ordenes.clear()
+        b.tocar("$FLOTA/pc-s2")
+        assert b.de_archivos("projects.listIgnoredFiles") == [("s1", r#"{"cwd":"/s1/t4/apps/web"}"#)]
+        assert b.apagado(CONFIRMAR_CLON) && b.dice_en_pantalla("Loading ignored files…")
+        b.contestar_archivo("projects.listIgnoredFiles", "", IGNORADOS, "")
+        assert b.mesa.app.clon.archivos.elegidos == [".env", ".env.local"] && !b.apagado(CONFIRMAR_CLON)
+    }
+}
+
+test "clonar: el reintento de project.delete conserva el commandId y una foto sin el proyecto lo limpia" {
+    provide { std.sys.Host } {
+        let b = git_seguido()?
+        let id = b.mesa.app.clon.id.clone()
+        b.llego_clon()
+        b.mesa.app.ordenes.clear()
+        b.tocar("$CLON/acciones/cancelar")
+        let cmds: Vec<str> = []
+        for o in b.mesa.app.ordenes {
+            if o is .A { servidor: "s2", encargo: .Preguntar { de: .BorrarClon { .. }, carga, .. } } { cmds.push(txt(std.json.Cursor.new(carga), "commandId")) }
+        }
+        assert cmds.len() == 1 && !cmds[0].is_empty()
+        b.mesa.app.ordenes.clear()
+        b.avisar_de("s2", .Dato { de: .BorrarClon { id: id.clone() }, valor: "", error: "Connection lost" })
+        b.avisar_de("s2", .Cambio { enlace: .Cortado })
+        b.avisar_de("s2", .Cambio { enlace: .EnLinea })
+        for o in b.mesa.app.ordenes {
+            if o is .A { servidor: "s2", encargo: .Preguntar { de: .BorrarClon { .. }, carga, .. } } { cmds.push(txt(std.json.Cursor.new(carga), "commandId")) }
+        }
+        assert cmds.len() == 2 && cmds[0] == cmds[1]
+        // La foto completa ya no trae el proyecto: se limpia y un error tardío no lo resucita.
+        b.avisar_de("s2", .Lista { proyectos: [], hilos: [] })
+        assert b.mesa.app.clones_descartados.is_empty()
+        b.avisar_de("s2", .Dato { de: .BorrarClon { id: id.clone() }, valor: "", error: "Project not found" })
+        assert b.mesa.app.proyecto_para_grupo("s2:$id") is .None
+    }
+}
+
+test "clonar: el borrado de Cancel se repite tras un corte y no oculta un proyecto que T3 no deja borrar" {
+    provide { std.sys.Host } {
+        for alta_antes in [true, false] {
+            let b = git_seguido()?
+            let id = b.mesa.app.clon.id.clone()
+            let p = Proyecto { id: id.clone(), titulo: "T4 Blood", ruta: "/home/t/projects/github.com/demo/t4" }
+            if alta_antes { b.llego_clon() }
+            b.tocar("$CLON/acciones/cancelar")
+            assert b.borrados_clon() == [id.clone()]
+            if !alta_antes { b.avisar_de("s2", .ProyectoPuesto { proyecto: p.clone() }) }
+            // Se cortó sin saber si llegó: sigue oculto y vuelve a salir al reconectar.
+            b.mesa.app.ordenes.clear()
+            b.avisar_de("s2", .Dato { de: .BorrarClon { id: id.clone() }, valor: "", error: "Connection lost" })
+            b.avisar_de("s2", .Cambio { enlace: .Cortado })
+            b.sin_fantasma(id)
+            assert b.borrados_clon().is_empty() && b.mesa.app.clones_descartados.len() == 1
+            b.avisar_de("s2", .Cambio { enlace: .EnLinea })
+            assert b.borrados_clon() == [id.clone()]
+            b.avisar_de("s2", .Lista { proyectos: [p.clone()], hilos: [] })
+            assert b.borrados_clon() == [id.clone()] && b.mesa.app.proyecto_para_grupo("s2:$id") is .None
+            // Alguien ya abrió un hilo ahí: T3 se niega y el proyecto vuelve.
+            b.avisar_de("s2", .Dato { de: .BorrarClon { id: id.clone() }, valor: "", error: "Project $id is not empty." })
+            assert b.mesa.app.clones_descartados.is_empty() && b.mesa.app.proyecto_para_grupo("s2:$id") is .Some(_)
+            let visible = false
+            for x in b.mesa.app.lista_de_proyectos() { if x.id == id { visible = true } }
+            assert visible
+            b.avisar_de("s2", .Lista { proyectos: [p], hilos: [] })
+            assert b.mesa.app.proyecto_para_grupo("s2:$id") is .Some(_) && b.borrados_clon().len() == 1
+        }
+        // Borrado de verdad: un alta vieja que llegue antes del aviso no lo revive.
+        let b = git_seguido()?
+        let id = b.mesa.app.clon.id.clone()
+        b.tocar("$CLON/acciones/cancelar")
+        b.avisar_de("s2", .Dato { de: .BorrarClon { id: id.clone() }, valor: r#"{"sequence":9}"#, error: "" })
+        b.avisar_de("s2", .ProyectoPuesto { proyecto: Proyecto { id: id.clone(), titulo: "T4 Blood", ruta: "/x" } })
+        b.sin_fantasma(id)
+        b.avisar_de("s2", .ProyectoSacado { id: id.clone() })
+        b.avisar_de("s2", .Dato { de: .BorrarClon { id: id.clone() }, valor: "", error: "Failed to mutate project." })
+        assert b.mesa.app.clones_descartados.is_empty() && b.mesa.app.proyecto_para_grupo("s2:$id") is .None
+    }
+}
+
+test "clonar: Kai dice cuándo no miró todas las carpetas" {
+    provide { std.sys.Host } {
+        let muchas = std.text.join(["{\"path\":\"d$i\",\"kind\":\"directory\"}" for i in 0..41u64], ",")
+        let casos = [
+            ("{\"entries\":[$muchas],\"truncated\":false}", "", "Showing top folders"),
+            (r#"{"entries":[{"path":"a/b/c/d","kind":"directory"}],"truncated":false}"#, "", "Showing top folders"),
+            (r#"{"entries":[],"truncated":true}"#, "", "List truncated"),
+            ("", "Failed", "List truncated"),
+            (r#"{"entries":[{"path":"node_modules/a/b/c/d","kind":"directory"}],"truncated":false}"#, "", ""),
+        ]
+        for caso in casos {
+            for hay in [true, false] {
+                let b = banco_env(true, false, "")?
+                b.contestar_archivo("projects.listIgnoredFiles", "", r#"{"files":[],"truncated":false}"#, "")
+                b.contestar_archivo("projects.listEntries", r#""cwd":"/s1/t4"}"#, caso.0, caso.1)
+                b.contestar_archivo("projects.listEntries", r#""directoryPath":"""#, if hay { r#"{"entries":[{"path":".env","kind":"file"}],"truncated":false}"# } else { r#"{"entries":[],"truncated":false}"# }, "")
+                b.sin_ignorados_en_kai()
+                assert !b.apagado(CONFIRMAR_CLON) && !b.se_ve("$CLON/filtro")
+                for nota in ["Showing top folders", "List truncated"] { assert b.dice_en_pantalla(nota) == (hay && nota == caso.2) }
+                assert b.dice_en_pantalla("No .env files found in the top folders.") == (!hay && !caso.2.is_empty())
+            }
+        }
+    }
+}
+
+test "clonar: los archivos de más de 1 MiB se muestran con su tamaño aunque no haya otros" {
+    provide { std.sys.Host } {
+        for movil in [false, true] {
+            let b = banco_env(false, movil, "")?
+            b.contestar_archivo("projects.listIgnoredFiles", "", r#"{"files":[{"path":".env","byteLength":2516583},{"path":"base.sqlite","byteLength":9000000}],"truncated":false}"#, "")
+            assert b.se_ve("$CLON/archivos/f-.env") && b.dice_en_pantalla("2.4 MB · Too large") && b.dice_en_pantalla("8.5 MB · Too large")
+            assert !b.dice_en_pantalla("won’t be copied") && !b.se_ve("$CLON/cuantos/todos") && !b.se_ve("$CLON/cuantos/cuenta")
+            actualizar(mut b.mesa.app, cop(.MarcarIgnorado { ruta: ".env" }))
+            actualizar(mut b.mesa.app, cop(.TodosIgnorados))
+            assert b.mesa.app.clon.archivos.elegidos.is_empty()
+            b.tocar(CONFIRMAR_CLON)
+            assert b.llamadas_clon().len() == 1 && b.de_archivos("projects.readFile").is_empty() && !b.se_ve("$CLON/cuantos")
+        }
+    }
+}
+
+test "clonar: con muchos archivos la lista se filtra, no crece y entra en el celular" {
+    provide { std.sys.Host } {
+        for movil in [false, true] {
+            let b = banco_env(false, movil, "")?
+            let filas = std.text.join(["{\"path\":\"cache/archivo-$i.json\",\"byteLength\":10}" for i in 0..30u64], ",")
+            b.contestar_archivo("projects.listIgnoredFiles", "", "{\"files\":[{\"path\":\".env\",\"byteLength\":10},$filas],\"truncated\":true}", "")
+            assert b.dice_en_pantalla("Showing the first 31 files.")
+            assert b.rect("$CLON/archivos").h < (if movil { 190.0 } else { 130.0 })
+            let alto = if movil { 820.0 } else { 740.0 }
+            let boton = b.rect(CONFIRMAR_CLON)
+            assert boton.y + boton.h < alto && b.rect("clonar/centro/panel").y > 0.0
+            if movil {
+                assert b.campos_que_estan().contains(.FiltroClon)
+                actualizar(mut b.mesa.app, al_escribir(.FiltroClon, "ENV"))
+                b.dibujar()
+            } else { b.escribir("$CLON/filtro", "", "ENV") }
+            assert b.se_ve("$CLON/archivos/f-.env") && !b.se_ve("$CLON/archivos/f-cache~archivo-0.json")
+            b.tocar("$CLON/cuantos/todos")
+            assert b.mesa.app.clon.archivos.elegidos.is_empty() && b.mesa.app.escrito(.FiltroClon) == "ENV"
+        }
+    }
+}
+
+test "clonar: cuáles se copian solos, igual que T3" {
+    for x in [".env", "a/b/.env", ".env.local", ".env.production.local", ".envrc", ".dev.vars"] { assert es_de_entorno(x) }
+    for x in [".env.", "env", ".environment", "a.env", ".env/x", ".dev.vars.bak", ""] { assert !es_de_entorno(x) }
+    assert medida_corta(88) == "88 B" && medida_corta(1234) == "1.2 KB" && medida_corta(1_048_575) == "1.0 MB" && medida_corta(3_670_016) == "3.5 MB"
+}
+
+test "clonar: capturas de los archivos ignorados en ventana" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let dir = std.sys.Env.var("T4_FOTOS_ENV") ?? return
+        for nombre in ["clone-modal-env-dark", "clone-modal-env-light", "clone-modal-env-mobile-dark", "clone-modal-env-many-dark", "clone-modal-env-large-dark", "clone-modal-env-loading-dark", "clone-copying-composer-dark", "clone-copy-failed-dark", "clone-copy-failed-mobile-dark"] {
+            let movil = nombre.contains("mobile")
+            let tmp = std.r#test.TempDir.with_prefix("t4-foto-env-")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let db = tmp.join("t4.db")?
+            let b = if nombre.contains("cop") { copiando_env(movil, db)? } else { banco_env(false, movil, db)? }
+            b.foto_en_ventana = true
+            b.mesa.app.oscuro = nombre.ends_with("dark")
+            if nombre.contains("many") {
+                let filas = std.text.join(["{\"path\":\"apps/web/.cache/chunk-$i.json\",\"byteLength\":${1500 * (i + 1)}}" for i in 0..12u64], ",")
+                b.contestar_archivo("projects.listIgnoredFiles", "", "{\"files\":[{\"path\":\".env\",\"byteLength\":1234},{\"path\":\"apps/web/.cache/base.sqlite\",\"byteLength\":9000000},$filas],\"truncated\":false}", "")
+            } else if nombre.contains("large") {
+                b.contestar_archivo("projects.listIgnoredFiles", "", r#"{"files":[{"path":".env.dump","byteLength":2516583},{"path":"data/local.sqlite","byteLength":19293798}],"truncated":false}"#, "")
+            } else if nombre.contains("modal") && !nombre.contains("loading") {
+                b.contestar_archivo("projects.listIgnoredFiles", "", r#"{"files":[{"path":".env","byteLength":1234},{"path":".env.local","byteLength":88},{"path":"dist/bundle.js","byteLength":20480}],"truncated":false}"#, "")
+            }
+            if nombre.contains("failed") {
+                b.contestar_archivo("projects.writeFile", ".env", "{}", "")
+                for _ in 0..2u64 { b.contestar_archivo("projects.writeFile", ".env.local", "", "operation_failed") }
+            }
+            assert b.foto("$dir/$nombre.png", if movil { 390.0 } else { 1160.0 }, if movil { 820.0 } else { 740.0 })
+        }
+    }
+}
+
+/// Solo corre con `T4_VIVO_ENV` apuntando a una carpeta con `enlace-a` y `enlace-b`, los de `t3 pair` de dos servidores de
+/// prueba: el primero ya tiene los proyectos `origen/apps/web` (Git) y `kai`, y el segundo puede clonar ese remoto.
+test "en vivo: clonar entre dos T3 lleva los .env byte por byte" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let casa = std.sys.Env.var("T4_VIVO_ENV") ?? return
+        let enlaces = [std.sys.Fs.read_text("$casa/enlace-$x")?.trim() for x in ["a", "b"]]
+        let ordenes = std.sync.Channel.unbounded<Orden>()
+        let avisos = std.sync.Channel.unbounded<Novedad>()
+        scope {
+            let tarea = fork {
+                provide { LlaveroMemoria, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } { red(ordenes, avisos) }
+            }
+            defer { let _ = ordenes.send(.Salir) }
+            let b = Banco.nuevo(casa, "$casa/vivo.db")
+            for enlace in enlaces {
+                let n = b.mesa.app.equipos.len()
+                let _ = ordenes.send(.Vincular { enlace: enlace.clone() })
+                b.esperar(ordenes, avisos, "vincular y configuración") { s => s.equipos.len() == n + 1 && s.equipos[n].enlace == .EnLinea && s.equipos[n].config is .Some(_) }
+            }
+            b.esperar(ordenes, avisos, "remoto del proyecto") { s => for p in s.remotos { if p.ruta.ends_with("/origen/apps/web") && p.clonable() { break true } } else { false } }
+            let pc = b.mesa.app.equipos[1].servidor.id.clone()
+            assert b.mesa.app.equipos[0].config is .Some(c) && c.lista_ignorados
+            for p in mut b.mesa.app.remotos { if p.ruta.ends_with("/kai") { p.vcs = .Kai; p.repositorio = "kai:kai.dev/$ID_KAI_CLON"; p.remoto = "demo/$ID_KAI_CLON" } }
+            let kai = [p.clone() for p in b.mesa.app.remotos if p.ruta.ends_with("/kai")]
+            let git = [p.clone() for p in b.mesa.app.remotos if p.ruta.ends_with("/origen/apps/web")]
+            assert kai.len() == 1 && git.len() == 1
+
+            b.empezar_en(kai[0].clave())
+            b.mesa.app.abrir_clon(kai[0], pc)
+            b.esperar(ordenes, avisos, "los .env de Kai") { s => s.clon.archivos.estado is .Lista }
+            for x in b.mesa.app.clon.archivos.lista { std.sys.Stdio.eprintln("  Kai: ${x.ruta}") }
+            assert b.mesa.app.clon.archivos.elegidos.contains(".env") && b.mesa.app.clon.archivos.elegidos.contains("apps/.env.local")
+            b.dibujar()
+            b.tocar("$CLON/acciones/cancelar")
+
+            b.empezar_en(git[0].clave())
+            b.mesa.app.abrir_clon(git[0], pc)
+            b.esperar(ordenes, avisos, "los ignorados de Git") { s => s.clon.archivos.estado is .Lista }
+            for x in b.mesa.app.clon.archivos.lista { std.sys.Stdio.eprintln("  Git: ${x.ruta} ${x.bytes ?? 0}") }
+            assert b.mesa.app.clon.archivos.elegidos == [".env", ".env.local"]
+            b.mesa.app.clon.carpeta = "$casa/destino/t4lab"
+            b.dibujar()
+            b.tocar(CONFIRMAR_CLON)
+            b.esperar(ordenes, avisos, "clonar y copiar") { s => s.clon.origen.is_empty() && !s.copias_clon.is_empty() || !s.clon.error.is_empty() }
+            assert b.mesa.app.clon.error == "" && !b.mesa.app.motivo_de_espera().is_empty()
+            b.esperar(ordenes, avisos, "escribir los .env") { s => s.motivo_de_espera().is_empty() }
+            for c in b.mesa.app.copias_clon { for f in c.fallas { std.sys.Stdio.eprintln("  $f, en ${c.raiz} con ${c.sub}") } }
+            assert b.mesa.app.copias_clon.is_empty()
+            b.sin_secretos()
+            let _ = ordenes.send(.Salir)
+            std.tasks.Task.join_ok(move tarea)
+        }
+        std.sync.Channel.release(move ordenes)
+        std.sync.Channel.release(move avisos)
+        for x in ["a.txt", ".env", ".env.local"] {
+            assert std.sys.Fs.read("$casa/destino/t4lab/apps/web/$x")? == std.sys.Fs.read("$casa/origen/apps/web/$x")?
+        }
+        assert !std.sys.Fs.exists("$casa/destino/t4lab/apps/web/.env.grande")?
+    }
+}

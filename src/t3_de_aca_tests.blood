@@ -1,0 +1,621 @@
+/// Entrar solo al T3 de esta computadora y a sus enlazadas. Las carpetas son temporales: acá nunca se lee `~/.t3`.
+namespace t4
+
+priv const QUIEN: str = r#"{"environmentId":"env-1","label":"MacBook"}"#
+
+/// Una carpeta de T3 de mentira, con un `t3` que da un código y anota con qué lo llamaron.
+priv fn t3_de_mentira(casa: str, pid: u64, version: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    std.sys.Fs.make_dir_all("$casa/userdata")?
+    std.sys.Fs.make_dir_all("$casa/bin")?
+    std.sys.write_text("$casa/userdata/server-runtime.json", r#"{"version":1,"pid":PID,"host":"0.0.0.0","port":3999,"origin":"http://127.0.0.1:3999","startedAt":"2026-01-01T00:00:00.000Z","serverVersion":"0.1.17"}"#.replace("PID", "$pid"))?
+    std.sys.write_text("$casa/userdata/environment-id", "env-1")?
+    std.sys.write_text("$casa/userdata/connection-catalog.json", r#"{"version":1,"encryptedCatalog":"djEwc2VjcmV0bw=="}"#)?
+    std.sys.write_text("$casa/bin/t3", "#!/bin/sh\nif [ \"$$1\" = --version ]; then echo 't3 v$version'; exit; fi\necho \"$$T3CODE_HOME $$*\" >> '$casa/llamadas'\necho '{\"credential\":\"un-solo-uso\"}'\n")?
+    let cmd = std.sys.command("/bin/chmod")
+    for a in ["755", "$casa/bin/t3"] { std.sys.arg(mut cmd, a) }
+    let _ = std.sys.Process.run(cmd)?
+}
+
+pub fn lo_que_avisa(b: Busqueda) -> Vec<Aviso> needs { std.sys.Fs, std.sys.Process, http.Client, Llavero } {
+    let avisos = std.sync.Channel.unbounded<Novedad>()
+    buscar_t3(b, avisos)
+    let out: Vec<Aviso> = []
+    while avisos.try_recv() is .Ok(n) { out.push(n.aviso) }
+    std.sync.Channel.release(move avisos)
+    out
+}
+
+/// Lo que se encontró, si no se entró en ninguna.
+priv fn hallado(b: Busqueda) -> Hallazgo needs { std.sys.Fs, std.sys.Process, http.Client, Llavero, std.r#test.Asserts } {
+    let avisos = lo_que_avisa(b)
+    assert avisos.len() == 1
+    if avisos[0] is .DeT3 { hallazgo, final } && final { hallazgo.clone() } else { Hallazgo { motivo: "no avisó" } }
+}
+
+priv fn en(casa: str) -> Busqueda { Busqueda { casa: casa.clone(), tengo: [], omitidos: [], afuera: false } }
+
+priv fn preguntas(s: App, metodo: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for o in s.ordenes { if o is .A { encargo: .Preguntar { metodo: m, carga, .. }, .. } && m == metodo { out.push(carga.clone()) } }
+    out
+}
+
+test "con T3 abierto entra solo, sin enlace, y no toca nada de su carpeta" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig {}), LlaveroMemoria } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-t3-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let casa = tmp.join("t3")?
+        t3_de_mentira(casa, std.sys.Process.pid().to_u64(), "0.1.17")?
+        http.ClientStubCtrl.on_get("/.well-known/t3/environment", 200, QUIEN)
+        http.ClientStubCtrl.on_post("/oauth/token", 200, r#"{"access_token":"ficha-1"}"#)
+        let archivos = ["server-runtime.json", "environment-id", "connection-catalog.json"]
+        let antes = [std.sys.Fs.read_text("$casa/userdata/$a")? for a in archivos]
+
+        let s = App.nueva("/h", tmp.join("t4.db")?)
+        s.cargar()
+        assert s.equipos.is_empty()
+        s.t3.casa = casa.clone()
+        s.buscar_t3(false)
+        assert s.t3.buscando && s.ordenes.len() == 1
+        for a in move lo_que_avisa(en(casa)) { s.recibir("", a) }
+        assert !s.t3.buscando && s.t3.sabe.local == "env-1" && !(s.modal is .Conectar)
+        let suyo = Servidor { id: "env-1", direccion: "http://127.0.0.1:3999", nombre: "MacBook" }
+        assert [q.servidor.clone() for q in s.equipos] == [suyo.clone()] && Llavero.leer("env-1") == .Some("ficha-1")
+        assert std.sys.Fs.read_text("$casa/llamadas")? == "$casa auth pairing create --base-dir $casa --ttl 5m --label T4 --json\n"
+
+        // 100 % lectura: los mismos archivos, iguales, y ninguno nuevo.
+        assert [std.sys.Fs.read_text("$casa/userdata/$a")? for a in archivos] == antes
+        assert std.sys.Fs.list("$casa/userdata")?.len() == 3
+
+        // La próxima vez ya está: no se pide otro código. Si cambió de puerto, se lo sigue.
+        assert lo_que_avisa(Busqueda { tengo: [suyo.clone()], ..en(casa) }).len() == 1
+        let mudado = lo_que_avisa(Busqueda { tengo: [Servidor { direccion: "http://127.0.0.1:1", ..suyo.clone() }], ..en(casa) })
+        assert mudado[0] is .Sumado { servidor } && servidor == suyo
+        let por_ip = Servidor { direccion: "http://100.64.0.1:3773", ..suyo.clone() }
+        assert lo_que_avisa(Busqueda { tengo: [por_ip.clone()], ..en(casa) }).len() == 1
+        let recuperado = lo_que_avisa(Busqueda { tengo: [por_ip], cortados: ["env-1"], ..en(casa) })
+        assert recuperado[0] is .Sumado { servidor } && servidor == suyo
+        // La desconectada a mano no vuelve sola, pero queda a un toque.
+        actualizar(mut s, .Desconectar { servidor: "env-1" })
+        assert s.t3.omitidos == ["env-1"] && s.equipos.is_empty()
+        for a in move lo_que_avisa(Busqueda { omitidos: s.t3.omitidos.clone(), ..en(casa) }) { s.recibir("", a) }
+        assert s.equipos.is_empty() && [h.id.clone() for h in s.halladas()] == ["env-1"]
+        let otra = App.nueva("/h", tmp.join("t4.db")?)
+        otra.cargar()
+        assert otra.t3.omitidos == ["env-1"]
+        assert std.sys.Fs.read_text("$casa/llamadas")?.split("\n").len() == 2
+        s.ordenes.clear()
+        actualizar(mut s, .ConectarHallada { id: "env-1" })
+        assert s.t3.omitidos.is_empty() && s.ordenes.len() == 1 && s.ordenes[0] is .BuscarT3 { .. }
+    }
+}
+
+test "cerrado, de otro o de otra versión, no manda ningún código" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig {}), LlaveroMemoria } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-t3-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let casa = tmp.join("t3")?
+        // Sin carpeta.
+        assert hallado(en(casa)) == Hallazgo { cerrado: true }
+        // El archivo quedó de una vez que se cerró mal.
+        t3_de_mentira(casa, 2_000_000_000, "0.1.17")?
+        assert hallado(en(casa)).local == ""
+        // En ese puerto contesta otro.
+        let yo = std.sys.Process.pid().to_u64()
+        t3_de_mentira(casa, yo, "0.1.17")?
+        provide { http.Client.Stub(http.ClientStubConfig {}) } {
+            http.ClientStubCtrl.on_get("/.well-known/t3/environment", 200, r#"{"environmentId":"env-raro","label":"Raro"}"#)
+            assert hallado(en(casa)).local == ""
+            assert http.ClientStubCtrl.requests().len() == 1
+        }
+        // El único `t3` que hay es de otra versión: no se lo usa, y con ese mismo servidor no se insiste.
+        http.ClientStubCtrl.on_get("/.well-known/t3/environment", 200, QUIEN)
+        t3_de_mentira(casa, yo, "9.9.9")?
+        let h3 = hallado(en(casa))
+        assert h3.local == "env-1" && h3.fallo == yo && h3.motivo.len() > 0 && h3.halladas.len() == 1
+        assert hallado(Busqueda { fallo: yo, ..en(casa) }).fallo == yo
+        assert !std.sys.Fs.exists("$casa/llamadas")?
+        for p in http.ClientStubCtrl.requests() { assert !p.url.contains("/oauth/token") }
+        // Uno que diga estar en otra computadora no es el de acá.
+        assert leer_corriendo(r#"{"pid":5,"origin":"http://10.0.0.9:3773"}"#) is .None && leer_corriendo("roto") is .None
+    }
+}
+
+test "las enlazadas entran solas con el código que da T3, y el resto queda a un toque" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig {}), LlaveroMemoria } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-t3-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let b = Banco.nuevo("/h", tmp.join("t4.db")?)
+        b.mesa.app.t3.casa = "/no/existe"
+        b.avisar_de("", .Sumado { servidor: Servidor { id: "env-1", direccion: "http://127.0.0.1:3999", nombre: "MacBook" } })
+        b.avisar_de("", .DeT3 { hallazgo: Hallazgo { local: "env-1" }, final: true })
+        assert preguntas(b.mesa.app, "peerLinks.list").is_empty()
+        b.avisar_de("env-1", .Cambio { enlace: .EnLinea })
+        assert preguntas(b.mesa.app, "peerLinks.list").len() == 1
+        b.mesa.app.ordenes.clear()
+        b.avisar_de("env-1", .Dato { de: .Enlazadas, valor: r#"{"links":[
+            {"environmentId":"env-2","label":"asus","urls":["https://asus.red.ts.net/"],"access":"full-access","status":"reachable"},
+            {"environmentId":"env-3","label":"torre","urls":["http://100.64.0.3:3773"],"access":"read-only","status":"unreachable"}]}"#, error: "" })
+        assert preguntas(b.mesa.app, "peerLinks.pairClient") == [r#"{"environmentId":"env-2"}"#, r#"{"environmentId":"env-3"}"#]
+        b.mesa.app.ordenes.clear()
+        b.avisar_de("env-1", .Dato { de: .Entrada { id: "env-2" }, valor: r#"{"type":"credential","environmentId":"env-2","label":"asus","urls":["https://asus.red.ts.net/"],"credential":"c-2","expiresAt":"x"}"#, error: "" })
+        assert b.mesa.app.ordenes[0] is .Entrar { id, urls, codigo } && id == "env-2" && urls == ["https://asus.red.ts.net"] && codigo == "c-2"
+        b.avisar_de("env-1", .Dato { de: .Entrada { id: "env-3" }, valor: r#"{"type":"unsupported","environmentId":"env-3","label":"torre","urls":[],"reason":"link_access"}"#, error: "" })
+
+        // El código va solo a la que tiene que contestar.
+        provide { http.Client.Stub(http.ClientStubConfig {}) } {
+            http.ClientStubCtrl.on_get("/.well-known/t3/environment", 200, r#"{"environmentId":"otra","label":"x"}"#)
+            assert entrar("env-2", ["https://asus.red.ts.net"], "c-2") is .Err(_)
+            assert http.ClientStubCtrl.requests().len() == 1
+        }
+        http.ClientStubCtrl.on_get("/.well-known/t3/environment", 200, r#"{"environmentId":"env-2","label":"asus"}"#)
+        http.ClientStubCtrl.on_post("/oauth/token", 200, r#"{"access_token":"ficha-2"}"#)
+        let .Ok(servidor) = entrar("env-2", ["https://asus.red.ts.net"], "c-2") else { assert false; return }
+        b.avisar_de("", .Sumado { servidor })
+        assert b.mesa.app.equipos.len() == 2 && Llavero.leer("env-2") == .Some("ficha-2")
+
+        // En Environments queda la otra, con la dirección ya puesta.
+        b.ajustes("Environments")
+        let cerca = "$AJUSTES/contenido-Environments/halladas/grupo"
+        let fila = "$cerca/hallada-env-3"
+        assert !b.se_ve("$cerca/hallada-env-2") && b.se_ve("$fila/que/detalle")
+        b.tocar("$fila/conectar")
+        assert preguntas(b.mesa.app, "peerLinks.pairClient").len() == 1
+        b.avisar_de("env-1", .Dato { de: .Entrada { id: "env-3" }, valor: "{}", error: "" })
+        assert b.mesa.app.modal is .Conectar && b.mesa.app.enlace_escrito == "http://100.64.0.3:3773/pair#token="
+
+        // Una credencial vencida se renueva sola una vez; la segunda se avisa.
+        b.mesa.app.ordenes.clear()
+        b.avisar_de("env-2", .Cambio { enlace: .SinPermiso })
+        assert preguntas(b.mesa.app, "peerLinks.pairClient").len() == 1 && b.mesa.app.aviso == ""
+        b.avisar_de("env-2", .Cambio { enlace: .SinPermiso })
+        assert preguntas(b.mesa.app, "peerLinks.pairClient").len() == 1 && b.mesa.app.aviso.contains("asus")
+    }
+}
+
+test "lo guardado por T3 y la red de Tailscale" {
+    let viejas = leer_guardadas(r#"{"version":1,"records":[
+        {"environmentId":"a","label":"Casa","httpBaseUrl":"https://casa.red.ts.net/","wsBaseUrl":"wss://x","encryptedBearerToken":"djEw"},
+        {"environmentId":"b","label":"Por SSH","httpBaseUrl":"http://127.0.0.1:5000/","desktopSsh":{"alias":"b"}},
+        {"environmentId":"c","label":"Rara","httpBaseUrl":"ftp://x"}]}"#)
+    assert viejas == [Hallada { id: "a", nombre: "Casa", direccion: "https://casa.red.ts.net", motivo: CIFRADA.clone() }]
+    assert leer_guardadas("{}").is_empty() && leer_guardadas("no").is_empty()
+    let red = r#"{"BackendState":"Running","Peer":{
+        "k1":{"OS":"linux","Online":true,"DNSName":"asus.red.ts.net.","TailscaleIPs":["100.64.0.2","fd7a::2"]},
+        "k2":{"OS":"android","Online":true,"DNSName":"celu.red.ts.net.","TailscaleIPs":["100.64.0.3"]},
+        "k3":{"OS":"macOS","Online":false,"DNSName":"mac.red.ts.net.","TailscaleIPs":["100.64.0.4"]}}}"#
+    assert leer_tailscale(red) == ["http://100.64.0.2:3773", "https://asus.red.ts.net"]
+    assert leer_tailscale(r#"{"Peer":null}"#).is_empty() && leer_tailscale("").is_empty()
+}
+
+test "sin carpeta de T3 la app no busca nada" {
+    let s = App.nueva("/h", "")
+    s.buscar_t3(true)
+    s.esperar_a_t3()
+    assert s.ordenes.is_empty() && !s.t3.buscando
+}
+
+test "en Linux se busca T3 y Tailscale donde los ponen las distribuciones" {
+    assert lugares_de_tailscale(true) == ["/usr/bin/tailscale", "/usr/local/bin/tailscale", "tailscale"]
+    assert lugares_de_t3(true, "/home/ada") == ["/home/ada/.local/bin/t3", "/opt/homebrew/bin/t3", "/usr/local/bin/t3", "/usr/bin/t3", "t3"]
+    assert lugares_de_t3(false, "/Users/ada") == ["/Users/ada/.local/bin/t3", "/opt/homebrew/bin/t3", "/usr/local/bin/t3", "/usr/bin/t3", "t3", "/Applications/T3 Code.app", "/Applications/T3 Code (Beta).app", "/Applications/T3 Code (Alpha).app", "/Applications/T4 Code (Beta).app"]
+    // El paquete de Electron: en la Mac, en Linux instalado y en Linux desde un AppImage.
+    assert asar_de("/Applications/T3 Code.app/Contents/MacOS/T3 Code") == "/Applications/T3 Code.app/Contents/Resources/app.asar"
+    assert asar_de("/opt/T3 Code/t3code") == "/opt/T3 Code/resources/app.asar" && asar_de("/tmp/.mount_T3abc/t3code") == "/tmp/.mount_T3abc/resources/app.asar"
+    assert asar_de("node") == "" && asar_de("") == ""
+    provide { std.sys.Host } { assert ejecutable_de(std.sys.Process.pid().to_u64()).len() > 0 && ejecutable_de(2_000_000_000) == "" }
+}
+
+test "Devices muestra el fallo local y permite insistir sin reiniciar, aun buscando afuera" {
+    provide { std.sys.Host } {
+        let b = sin_conexiones()
+        b.tocar(PIE_EQUIPOS)
+        assert b.se_ve("$EQUIPOS/halladas/grupo/hallada-mac/que/detalle")
+        b.ajustes("Environments")
+        assert b.se_ve("$AJUSTES/contenido-Environments/halladas/grupo/hallada-mac/que/detalle")
+        b.cerrar_ajustes()
+        b.mesa.app.t3.buscando = true
+        b.tocar(PIE_EQUIPOS)
+        b.tocar("$EQUIPOS/halladas/grupo/hallada-mac/conectar")
+        assert b.mesa.app.t3.reintentar_local
+        b.avisar_de("", .DeT3 { hallazgo: Hallazgo { local: "mac", fallo: 42 }, final: true })
+        assert b.mesa.app.modal is .Ninguno && b.mesa.app.t3.sabe.fallo == 0
+        assert b.mesa.app.ordenes[0] is .BuscarT3 { cual } && cual.fallo == 0
+        b.tocar("$EQUIPOS/halladas/cabeza/pegar")
+        assert b.mesa.app.modal is .Conectar
+    }
+}
+
+test "Nuevo hilo sin equipos deja escribir y manda una sola vez al llegar el T3 local" {
+    provide { std.sys.Host } {
+        let b = sin_conexiones()
+        b.tocar("cuerpo/barra/cabeza/nuevo")
+        assert b.se_ve("$PALETA/sin-proyecto") && b.se_ve("$PALETA/proyecto-nuevo") && !b.se_ve("$PALETA/conectar-a")
+        b.tocar("$PALETA/sin-proyecto")
+        assert b.mesa.app.nuevo && b.mesa.app.enfocar && b.se_ve("$COMP/campo")
+        b.escribir("$COMP/campo", "", "hola")
+        b.tocar("$COMP/controles/mandar")
+        assert b.mesa.app.por_lanzar[0].borrador.texto == "hola" && b.mesa.app.ordenes[0] is .BuscarT3 { cual } && cual.fallo == 0
+        b.vincular("s2", "Studio")
+        assert b.mesa.app.por_abrir.is_empty()
+        b.avisar_de("", .Sumado { servidor: Servidor { id: "s1", nombre: "Mac", direccion: "http://127.0.0.1:3773" } })
+        b.avisar(.Cambio { enlace: .EnLinea })
+        b.avisar(.Lista { hilos: [], proyectos: [] })
+        assert preguntas(b.mesa.app, "projects.ensureScratch") == ["{}"] && b.creado().1 == 0
+        b.avisar(.ProyectoPuesto { proyecto: Proyecto { id: "np", titulo: "No project", ruta: "/h/.t3/scratch" } })
+        b.avisar(.Dato { de: .SinProyecto, valor: r#"{"projectId":"np"}"#, error: "" })
+        assert b.mesa.app.proyecto == "s1:np" && b.mesa.app.por_lanzar[0].borrador.texto == "hola"
+        b.avisar(.Configurado { config: config_con_eco()? })
+        b.avisar(.Configurado { config: config_con_eco()? })
+        let envios = [x.clone() for x in b.mandado() if x.starts_with("s1 lanzar ")]
+        assert envios.len() == 1 && envios[0].contains("hola") && envios[0].contains(r#""projectId":"np""#)
+    }
+}
+
+test "Nuevo hilo en Android sin equipos no ofrece crear carpetas locales" {
+    provide { std.sys.Host } {
+        let b = sin_conexiones()
+        b.en_celular()
+        b.golpe(.Resize { width: 360.0, height: 800.0 })
+        b.tocar("cuerpo/barra/cabeza/nuevo")
+        assert b.se_ve("$PALETA/sin-conexion") && !b.se_ve("$PALETA/proyecto-nuevo")
+    }
+}
+
+test "hojas de escritorio conservan chat, ficha e historial y se cierran o intercambian desde el pie" {
+    provide { std.sys.Host } {
+        let b = banco_de_ejemplo("")
+        let _ = b.medir(1440.0, 900.0)
+        let chat = b.rect(CHAT)
+        for cual in ["Usage", "Devices", "Settings"] {
+            for cierre in ["Escape", "afuera", "cruz"] {
+                b.tocar("cuerpo/barra/paginas/$cual")
+                assert b.rect(CHAT) == chat && b.se_ve("flotante/ficha")
+                let r = b.rect("ajustes/centro/panel")
+                assert r.x == 260.0 && r.y == 130.0 && r.w == 920.0 && r.h == 640.0
+                if cierre == "Escape" { b.golpe(.Key { key: .Escape }) }
+                else if cierre == "afuera" { b.golpe(.Down { x: 120.0, y: 220.0 }); b.golpe(.Up { x: 120.0, y: 220.0 }) }
+                else { b.tocar(if cual == "Settings" { "$AJUSTES/cabeza/cerrar" } else { "$PAGINA/cabeza/volver" }) }
+                assert !b.mesa.app.hoja_abierta() && b.mesa.app.hilo == "a" && !b.mesa.app.historial.puede(true)
+            }
+        }
+        b.tocar(PIE_EQUIPOS)
+        b.tocar("ajustes/barra/paginas/Usage")
+        assert b.se_ve("$PAGINA/contenido-Usage") && !b.se_ve(EQUIPOS)
+        b.tocar("ajustes/barra/paginas/Settings")
+        assert b.se_ve(GENERAL) && !b.se_ve(PAGINA)
+        b.tocar("ajustes/barra/paginas/Devices")
+        b.tocar("$PAGINA/cabeza/gestionar")
+        assert b.mesa.app.conf.seccion == .Some(.Equipos) && !b.se_ve(PAGINA)
+    }
+}
+
+test "Devices intenta una sola vez por cada T3 conectado, sin depender de uno local" {
+    provide { std.sys.Host } {
+        let b = Banco.nuevo("/h", "")
+        b.vincular("x", "X")
+        b.vincular("y", "Y")
+        for de in ["x", "y"] {
+            b.avisar_de(de, .Dato { de: .Enlazadas, valor: r#"{"links":[{"environmentId":"z","label":"Z","urls":["http://z"]}]}"#, error: "" })
+        }
+        assert preguntas(b.mesa.app, "peerLinks.pairClient").len() == 1
+        assert b.mesa.app.ordenes[0] is .A { servidor: "x", .. }
+        b.avisar_de("x", .Dato { de: .Entrada { id: "z" }, valor: "{}", error: "Unavailable" })
+        assert b.mesa.app.ordenes[1] is .A { servidor: "y", .. }
+        b.avisar_de("y", .Dato { de: .Entrada { id: "z" }, valor: r#"{"type":"credential","urls":["http://z"],"credential":"solo-una-vez"}"#, error: "" })
+        assert b.mesa.app.ordenes[2] is .Entrar { id: "z", .. }
+    }
+}
+
+test "Devices usa Eco simulado y la dirección de Tailscale antes del enlace manual" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig {}), LlaveroMemoria } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-eco-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let casa = tmp.join("casa")?
+        std.sys.Fs.make_dir_all("$casa/.local/bin")?
+        std.sys.Fs.make_dir_all("$casa/.eco")?
+        std.sys.write_text("$casa/.eco/hosts.conf", "macbookair\t100.64.0.1\n")?
+        let eco = "$casa/.local/bin/eco"
+        std.sys.write_text(eco, r#"#!/bin/sh
+if [ "$1" = host ] && [ "$2" = list ]; then cat "$ECO_HOME/hosts.conf"; exit; fi
+[ "$1 $2 $3 $4 $5 $6 $7 $9" = "--host macbookair --pc run --no-stdin --sh -- code" ] || exit 2
+case "$8" in *"auth pairing create"*) ;; *) exit 3;; esac
+echo '{"port":3773}'
+echo '{"credential":"solo-una-vez"}'
+"#)?
+        let cmd = std.sys.command("/bin/chmod")
+        std.sys.arg(mut cmd, "755")
+        std.sys.arg(mut cmd, eco)
+        let _ = std.sys.Process.run(cmd)?
+        let b = Banco.nuevo(casa, tmp.join("app.db")?)
+        let pc = Hallada { id: "env-1", nombre: "alice MacBook Air", direccion: "http://100.64.0.1:3773", motivo: "Found on Tailscale" }
+        b.mesa.app.t3 = T3DeAca { casa: "$casa/.t3", sabe: Hallazgo { halladas: [pc.clone()] } }
+        b.dibujar()
+        b.tocar(PIE_EQUIPOS)
+        b.tocar("$EQUIPOS/halladas/grupo/hallada-env-1/conectar")
+        assert b.mesa.app.modal is .Ninguno && b.mesa.app.ordenes[0] is .PorEco { .. }
+        http.ClientStubCtrl.on_get("/.well-known/t3/environment", 200, QUIEN)
+        http.ClientStubCtrl.on_post("/oauth/token", 200, r#"{"access_token":"ficha-eco"}"#)
+        let .Ok(servidor) = entrar_por_eco(casa, pc) else { assert false; return }
+        assert servidor.direccion == pc.direccion && Llavero.leer(pc.id) == .Some("ficha-eco")
+        assert alias_eco(pc, "macbookair\t1\nalice\t2") is .None
+        std.sys.write_text("$casa/.eco/hosts.conf", "otra\t0")?
+        assert entrar_por_eco(casa, pc) is .Err(_)
+        b.avisar_de("", .FalloEco { id: pc.id.clone(), motivo: "" })
+        assert b.mesa.app.modal is .Conectar && b.mesa.app.enlace_escrito == "${pc.direccion}/pair#token="
+    }
+}
+
+test "el Electron de desarrollo encuentra el servidor del checkout sin asar aunque el wrapper salga con 127" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-electron-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let casa = tmp.join(".t3")?
+        let raiz = tmp.join("t3code")?
+        let mac = "$raiz/apps/desktop/.electron-runtime/T4 Code (Beta).app/Contents/MacOS"
+        let exe = "$mac/T4 Code (Beta)"
+        let dist = "$raiz/apps/server/dist"
+        for dir in [mac.clone(), dist.clone(), "$casa/bin"] { std.sys.Fs.make_dir_all(dir)? }
+        std.sys.write_text("$casa/bin/t3", "#!/bin/sh\nexit 127\n")?
+        std.sys.write_text(exe, r#"#!/bin/sh
+[ "$ELECTRON_RUN_AS_NODE" = 1 ] || exit 1
+exec /bin/sh "$@"
+"#)?
+        std.sys.write_text("$dist/bin.mjs", r#"[ "$1 $2 $3 $4" = "auth pairing create --base-dir" ] || exit 1
+[ "$5" = "$T3CODE_HOME" ] || exit 1
+echo '{"credential":"desde-dev"}'
+"#)?
+        assert salida_de(["/bin/chmod", "755", exe.clone(), "$casa/bin/t3"], 5) is .Some(_)
+        let programas = programas_de_t3(casa, [], exe, [])
+        assert programas.len() == 2 && programas[0].args == ["/usr/bin/env", "ELECTRON_RUN_AS_NODE=1", "T3CODE_HOME=$casa", exe.clone(), "$dist/bin.mjs"]
+        assert pedir_codigo(casa, "0.1.17", programas) is .Ok("desde-dev")
+        // Si también falla el servidor vivo, se saltea el wrapper y se usa el siguiente compatible.
+        std.sys.write_text("$dist/bin.mjs", "exit 1\n")?
+        let otro = tmp.join("otro")?
+        t3_de_mentira(otro, 1, "0.1.17")?
+        let respaldos = programas_de_t3(casa, ["$otro/bin/t3"], exe, [])
+        assert pedir_codigo(casa, "0.1.17", respaldos) is .Ok("un-solo-uso")
+        assert pedir_codigo(casa, "0.1.18", respaldos) is .Err(_)
+        let indice = "$dist/index.mjs"
+        std.sys.write_text(indice, "")?
+        for programa in ["/usr/bin/node", "/usr/local/bin/bun"] {
+            let cli = programas_de_t3(casa, [], programa, [indice.clone(), "$dist/bin.mjs", "$dist/falta/bin.mjs"])
+            assert cli.len() == 3 && cli[0].args == ["/usr/bin/env", "T3CODE_HOME=$casa", programa.clone(), indice.clone()]
+        }
+        let recursos = "$mac/../Resources"
+        std.sys.Fs.make_dir_all("$recursos/app/apps/server/dist")?
+        std.sys.write_text("$recursos/app/apps/server/dist/bin.mjs", "")?
+        std.sys.write_text("$recursos/app.asar", "")?
+        let todos = programas_de_t3(casa, [], exe, ["$dist/bin.mjs"])
+        assert todos.len() == 4 && todos[0].args[4].contains("/app.asar/") && todos[1].args[4].contains("/Resources/app/") && todos[2].args[4] == "$dist/bin.mjs"
+    }
+}
+
+test "No project despacha en segundo plano aunque se navegue antes o después de pedir scratch" {
+    provide { std.sys.Host } {
+        for antes in [true, false] {
+            let b = sin_conexiones()
+            b.tocar("cuerpo/barra/cabeza/nuevo")
+            b.tocar("$PALETA/sin-proyecto")
+            b.escribir("$COMP/campo", "", "esperando a la Mac")
+            b.tocar("$COMP/controles/mandar")
+            assert b.se_ve("$COMP/pendiente-0") && b.mesa.app.borrador.vacio()
+            b.vincular("s2", "Studio")
+            b.avisar_de("s2", .HiloPuesto { hilo: Hilo { id: "otro", titulo: "Otro", proyecto: "otro-proyecto" } })
+            if antes { b.tocar("$LISTA/hilo-s2:otro") }
+            b.avisar_de("", .Sumado { servidor: Servidor { id: "s1", nombre: "Mac", direccion: "http://127.0.0.1:3773" } })
+            b.avisar(.Cambio { enlace: .EnLinea })
+            assert preguntas(b.mesa.app, "projects.ensureScratch") == ["{}"]
+            if !antes { b.tocar("$LISTA/hilo-s2:otro") }
+            b.escribir("$COMP/campo", "", "borrador de Studio")
+            b.avisar(.Configurado { config: config_con_eco()? })
+            b.avisar(.Dato { de: .SinProyecto, valor: r#"{"projectId":"np"}"#, error: "" })
+            b.avisar(.ProyectoPuesto { proyecto: Proyecto { id: "np", titulo: "No project", ruta: "/h/.t3/scratch" } })
+            let lanzados: u64 = 0
+            let clave: u64 = 0
+            for o in b.mesa.app.ordenes {
+                if o is .A { servidor, encargo: .Lanzar { clave: n, carga } } {
+                    assert servidor == "s1" && carga.contains("esperando a la Mac") && !carga.contains("Studio")
+                    lanzados += 1
+                    clave = n
+                }
+            }
+            assert lanzados == 1 && b.mesa.app.por_lanzar.is_empty()
+            b.avisar(.Contestado { clave, error: "" })
+            assert b.mesa.app.mirando("s2", "otro") && b.mesa.app.borrador.texto == "borrador de Studio"
+        }
+    }
+}
+
+test "un proyecto local ya configurado reintenta y conserva el envío al perder la conexión" {
+    provide { std.sys.Host } {
+        let b = sin_conexiones()
+        b.vincular("s1", "Mac")
+        b.avisar(.Configurado { config: config_con_eco()? })
+        b.avisar(.ProyectoPuesto { proyecto: Proyecto { id: "p", titulo: "Atlas", ruta: "/h/atlas" } })
+        b.empezar_en("s1:p")
+        b.avisar(.Cambio { enlace: .Cortado })
+        b.mesa.app.ordenes.clear()
+        b.escribir("$COMP/campo", "", "retomar")
+        b.tocar("$COMP/controles/mandar")
+        assert b.mesa.app.ordenes[0] is .BuscarT3 { .. } && b.se_ve("$COMP/pendiente-0")
+        b.avisar(.Cambio { enlace: .EnLinea })
+        b.avisar(.Cambio { enlace: .EnLinea })
+        let envios = [x.clone() for x in b.mandado() if x.starts_with("s1 lanzar ")]
+        assert envios.len() == 1 && envios[0].contains("retomar") && envios[0].contains(r#""projectId":"p""#)
+    }
+}
+
+priv fn ultimo_inicio(b: Banco) -> (u64, str) {
+    for o in b.mesa.app.ordenes {
+        if o is .A { servidor: "s1", encargo: .Lanzar { clave, carga } } { return (clave, carga.clone()) }
+    }
+    (0, "")
+}
+
+test "dos envíos sin proyecto y un borrador sobreviven a cortes al preparar y lanzar el hilo" {
+    provide { std.sys.Host } {
+        let b = sin_conexiones()
+        b.tocar("cuerpo/barra/cabeza/nuevo")
+        b.tocar("$PALETA/sin-proyecto")
+        for m in ["primero", "segundo"] {
+            b.escribir("$COMP/campo", "", m)
+            b.tocar("$COMP/controles/mandar")
+        }
+        b.escribir("$COMP/campo", "", "borrador")
+        b.avisar_de("", .Sumado { servidor: Servidor { id: "s1", nombre: "Mac", direccion: "http://127.0.0.1:3773" } })
+        b.avisar(.Cambio { enlace: .EnLinea })
+        b.avisar(.Configurado { config: config_con_eco()? })
+        assert preguntas(b.mesa.app, "projects.ensureScratch") == ["{}"]
+        b.avisar(.Dato { de: .SinProyecto, valor: "", error: "Connection lost" })
+        b.avisar(.Cambio { enlace: .Cortado })
+        assert [x.borrador.texto.clone() for x in b.mesa.app.por_lanzar] == ["primero", "segundo"] && b.mesa.app.borrador.texto == "borrador"
+        b.avisar(.Cambio { enlace: .EnLinea })
+        assert preguntas(b.mesa.app, "projects.ensureScratch") == ["{}", "{}"]
+        b.avisar(.Dato { de: .SinProyecto, valor: r#"{"projectId":"np"}"#, error: "" })
+        b.mesa.app.ordenes.clear()
+        b.avisar(.ProyectoPuesto { proyecto: Proyecto { id: "np", titulo: "No project", ruta: "/h/.t3/scratch" } })
+        let (clave, original) = ultimo_inicio(b)
+        assert original.contains("primero")
+        b.mesa.app.ordenes.clear()
+        b.avisar(.Contestado { clave, error: "Connection lost" })
+        assert ultimo_inicio(b).0 == 0 && b.mesa.app.por_lanzar.len() == 2
+        b.avisar(.Cambio { enlace: .Cortado })
+        b.avisar(.Cambio { enlace: .EnLinea })
+        let (otra, carga) = ultimo_inicio(b)
+        assert otra != clave && carga == original
+        b.mesa.app.ordenes.clear()
+        b.avisar(.Contestado { clave: otra, error: "" })
+        let (fin, segunda) = ultimo_inicio(b)
+        assert segunda.contains("segundo")
+        b.avisar(.Contestado { clave: fin, error: "" })
+        assert b.mesa.app.por_lanzar.is_empty() && b.mesa.app.borrador.texto == "borrador" && b.mesa.app.nuevo
+    }
+}
+
+test "No project conserva un solo borrador local al desconectar, volver a escribir y cambiar de hilo" {
+    provide { std.sys.Host } {
+        let b = sin_conexiones()
+        b.vincular("s1", "Mac")
+        b.avisar(.Configurado { config: config_con_eco()? })
+        b.avisar(.ProyectoPuesto { proyecto: Proyecto { id: "np", titulo: "No project", ruta: "/h/.t3/scratch" } })
+        b.avisar(.HiloPuesto { hilo: Hilo { id: "otro", titulo: "Otro", proyecto: "np" } })
+        b.tocar("cuerpo/barra/cabeza/nuevo")
+        b.tocar("$PALETA/sin-proyecto")
+        b.escribir("$COMP/campo", "", "borrador A")
+        b.tocar("$LISTA/hilo-s1:otro")
+        b.avisar(.Cambio { enlace: .Cortado })
+        b.tocar("cuerpo/barra/cabeza/nuevo")
+        b.tocar("$PALETA/sin-proyecto")
+        assert b.mesa.app.borrador.texto == "borrador A"
+        b.tocar("$COMP/controles/mandar")
+        b.escribir("$COMP/campo", "", "borrador B")
+        b.avisar(.Cambio { enlace: .EnLinea })
+        let (clave, carga) = ultimo_inicio(b)
+        assert carga.contains("borrador A") && !carga.contains("borrador B")
+        b.avisar(.Contestado { clave, error: "" })
+        b.tocar("$LISTA/hilo-s1:otro")
+        b.tocar("cuerpo/barra/cabeza/nuevo")
+        b.tocar("$PALETA/sin-proyecto")
+        assert b.mesa.app.borrador.texto == "borrador B" && b.mesa.app.borradores.is_empty()
+    }
+}
+
+test "las respuestas tardías de No project no cierran la hoja abierta" {
+    provide { std.sys.Host } {
+        for pagina in ["Usage", "Devices", "Settings"] {
+            let b = sin_conexiones()
+            b.vincular("s1", "Mac")
+            b.avisar(.Configurado { config: config_con_eco()? })
+            b.tocar("cuerpo/barra/cabeza/nuevo")
+            b.tocar("$PALETA/sin-proyecto")
+            b.tocar("cuerpo/barra/paginas/$pagina")
+            b.avisar(.Dato { de: .SinProyecto, valor: r#"{"projectId":"np"}"#, error: "" })
+            b.avisar(.ProyectoPuesto { proyecto: Proyecto { id: "np", titulo: "No project", ruta: "/h/.t3/scratch" } })
+            assert b.mesa.app.hoja_abierta() && !b.mesa.app.nuevo
+            b.golpe(.Key { key: .Escape })
+            b.tocar("cuerpo/barra/cabeza/nuevo")
+            b.tocar("$PALETA/sin-proyecto")
+            b.escribir("$COMP/campo", "", "hola")
+            b.tocar("$COMP/controles/mandar")
+            let (clave, carga) = ultimo_inicio(b)
+            assert carga.contains("hola")
+            b.tocar("cuerpo/barra/paginas/$pagina")
+            b.avisar(.Contestado { clave, error: "" })
+            assert b.mesa.app.hoja_abierta() && b.mesa.app.nuevo && !b.mesa.app.lanzando
+        }
+    }
+}
+
+test "un lanzamiento interrumpido redescubre el puerto local hasta reconectar y usa la misma orden" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig {}), LlaveroMemoria } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-puerto-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let casa = tmp.join("t3")?
+        t3_de_mentira(casa, std.sys.Process.pid().to_u64(), "0.1.17")?
+        std.sys.write_text("$casa/userdata/environment-id", "s1")?
+        http.ClientStubCtrl.on_get("/.well-known/t3/environment", 200, r#"{"environmentId":"s1","label":"Mac"}"#)
+        let b = Banco.nuevo(tmp.path(), tmp.join("app.db")?)
+        b.mesa.app.t3 = T3DeAca { casa: casa.clone(), sabe: Hallazgo { local: "s1" } }
+        b.vincular("s1", "Mac")
+        b.avisar(.Configurado { config: config_con_eco()? })
+        b.avisar(.ProyectoPuesto { proyecto: Proyecto { id: "np", titulo: "No project", ruta: "/h/.t3/scratch" } })
+        b.tocar("cuerpo/barra/cabeza/nuevo")
+        b.tocar("$PALETA/sin-proyecto")
+        b.escribir("$COMP/campo", "", "cambio de puerto")
+        b.tocar("$COMP/controles/mandar")
+        let (clave, carga) = ultimo_inicio(b)
+        assert carga.contains("cambio de puerto")
+        b.mesa.app.ordenes.clear()
+        b.avisar(.Contestado { clave, error: "Connection lost" })
+        assert b.mesa.app.ordenes[0] is .BuscarT3 { .. }
+        b.avisar(.Cambio { enlace: .Cortado })
+        b.avisar_de("", .DeT3 { hallazgo: Hallazgo { local: "s1" }, final: true })
+        b.mesa.app.ordenes.clear()
+        b.mesa.app.esperar_a_t3()
+        let .BuscarT3 { cual } = b.mesa.app.ordenes[0] else { assert false; return }
+        assert cual.tengo[0].direccion == "http://127.0.0.1:3773"
+        let avisos = lo_que_avisa(cual)
+        b.mesa.app.ordenes.clear()
+        for a in move avisos { b.avisar_de("", a) }
+        assert b.mesa.app.ordenes[0] is .Conectar { servidor, .. } && servidor.direccion == "http://127.0.0.1:3999"
+        b.avisar(.Cambio { enlace: .EnLinea })
+        assert ultimo_inicio(b).1 == carga && !std.sys.Fs.exists("$casa/llamadas")?
+        b.mesa.app.ordenes.clear()
+        b.mesa.app.esperar_a_t3()
+        assert b.mesa.app.ordenes.is_empty()
+    }
+}
+
+test "con solo la remota en línea se puede elegir No project local y reintentar su pendiente" {
+    provide { std.sys.Host } {
+        let b = sin_conexiones()
+        b.tocar("cuerpo/barra/cabeza/nuevo")
+        b.tocar("$PALETA/sin-proyecto")
+        b.escribir("$COMP/campo", "", "borrador local")
+        b.vincular("s2", "Studio")
+        b.tocar("cuerpo/barra/cabeza/nuevo")
+        assert !b.se_ve("$PALETA/sin-proyecto/donde")
+        b.tocar("$PALETA/sin-proyecto")
+        assert b.mesa.app.proyecto == SUELTO_LOCAL && b.mensaje() == "borrador local"
+        b.vincular("s1", "Mac")
+        b.avisar(.Configurado { config: config_con_eco()? })
+        b.avisar(.ProyectoPuesto { proyecto: Proyecto { id: "np", titulo: "No project", ruta: "/h/.t3/scratch" } })
+        b.avisar(.Dato { de: .SinProyecto, valor: r#"{"projectId":"np"}"#, error: "" })
+        b.escribir("$COMP/campo", "borrador local", "uno")
+        b.tocar("$COMP/controles/mandar")
+        let (clave, carga) = ultimo_inicio(b)
+        assert carga.contains("uno")
+        b.escribir("$COMP/campo", "", "dos")
+        b.avisar(.Contestado { clave, error: "Rejected" })
+        b.avisar(.Cambio { enlace: .Cortado })
+        b.tocar("cuerpo/barra/cabeza/nuevo")
+        b.tocar("$PALETA/sin-proyecto")
+        assert b.se_ve("$COMP/pendiente-0/reintentar") && b.mesa.app.borrador.texto == "dos"
+        b.mesa.app.ordenes.clear()
+        b.tocar("$COMP/pendiente-0/reintentar")
+        assert b.se_ve("$COMP/pendiente-0") && !b.se_ve("$COMP/pendiente-0/reintentar") && ultimo_inicio(b).0 == 0
+        b.avisar(.Cambio { enlace: .EnLinea })
+        assert ultimo_inicio(b).1 == carga && b.mesa.app.borrador.texto == "dos"
+    }
+}

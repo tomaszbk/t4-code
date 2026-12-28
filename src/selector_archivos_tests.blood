@@ -1,0 +1,31 @@
+namespace t4
+
+test "Selector de escritorio conserva Unicode, espacios y saltos dentro de un nombre" {
+    let datos = std.bytes.of_str(r#"["/tmp/mis imágenes/á.jpg","/tmp/a\nb.md"]"#)
+    assert seleccion_de_archivos(datos) == .Some(["/tmp/mis imágenes/á.jpg", "/tmp/a\nb.md"])
+    assert seleccion_de_archivos(b"[]\n") == .Some([])
+    for json in [r#"["/tmp/a","ruta"]"#, r#"["/tmp/a\u0000b"]"#, r#"["/tmp/a","#, r#"{}"#] {
+        assert seleccion_de_archivos(std.bytes.of_str(json)) is .None
+    }
+}
+
+test "Selector de escritorio descarta una elección al cambiar el hilo o el pedido de una pregunta" {
+    provide { std.sys.Host } {
+        let b = banco_con_hilo()?
+        let selector = SelectorDeArchivos { destino: b.mesa.app.destino_de_adjuntos("") }
+        defer SelectorDeArchivos.terminar(move selector)
+        b.mesa.app.elegir_hilo("s1", "otro", "Otro")
+        b.mesa.app.acomodar_borrador()
+        assert selector.atender(mut b.mesa.app)
+        assert selector.destino.is_empty() && b.mesa.app.borrador.adjuntos.is_empty()
+        assert !selector.atender(mut b.mesa.app)
+        let q = Pregunta { id: "misma", titulo: "", texto: "Adjuntá", opciones: [], varias: false, libre: true }
+        b.avisar(.Foto { hilo: "otro", subagentes: [], items: [Item { id: "id", tipo: .Pregunta, activo: true, pedido: "pedido", preguntas: [q] }] })
+        selector.pregunta = b.mesa.app.clave_pregunta("pedido", "misma")
+        selector.destino = b.mesa.app.destino_de_adjuntos(selector.pregunta)
+        assert !selector.destino.is_empty()
+        b.mesa.app.items[0].pedido = "otro-pedido"
+        assert selector.atender(mut b.mesa.app)
+        assert selector.destino.is_empty() && b.mesa.app.borrador.adjuntos.is_empty()
+    }
+}

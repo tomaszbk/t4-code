@@ -1,0 +1,210 @@
+/// Las operaciones de la cuenta siempre llevan el ID de la instancia y van a la computadora que se editaba al abrir.
+/// Los enlaces los abre la persona. El cliente no recibe ni guarda claves de acceso.
+namespace t4
+
+pub struct ProgramaProveedor {
+    pub version: str = ""
+    pub ultima: str = ""
+    pub instalar: bool = false
+    pub autenticar: bool = false
+    pub actualizando: bool = false
+    pub error: str = ""
+}
+
+priv fn programa_proveedor(c: std.json.Cursor) -> ProgramaProveedor {
+    let p = ProgramaProveedor { version: txt(c, "installedVersion") }
+    if p.version.is_empty() { p.version = txt(c, "version") }
+    if hay(c, "setup") is .Some(k) {
+        p.instalar = si(k, "canInstall")
+        p.autenticar = si(k, "canAuthenticate")
+    }
+    if hay(c, "versionAdvisory") is .Some(a) && si(a, "canUpdate") && txt(a, "status") == "behind_latest" { p.ultima = txt(a, "latestVersion") }
+    if hay(c, "updateState") is .Some(u) {
+        p.actualizando = txt(u, "status") is "running" | "queued"
+        if txt(u, "status") == "failed" { p.error = txt(u, "message") }
+    }
+    p
+}
+
+pub enum AccionProveedor {
+    Cuenta
+    Entrar { metodo: str }
+    Abrir
+    Instalar
+    Actualizar
+    Consultar
+    Cancelar
+}
+
+pub struct PreparacionProveedor {
+    pub esperando: bool = false
+    pub instalacion: bool = false
+    pub fase: str = ""
+    pub operacion: str = ""
+    pub metodos: Vec<(str, str)> = []
+    pub enlace: str = ""
+    pub dominio: str = ""
+    pub codigo: str = ""
+    pub interaccion: str = ""
+    pub consentir: bool = false
+    pub mensaje: str = ""
+}
+
+priv fn PreparacionProveedor.activa(p: PreparacionProveedor) -> bool {
+    p.fase is "starting" | "waiting" | "verifying" | "downloading" | "extracting"
+}
+
+priv fn estado_preparacion(c: std.json.Cursor, instalacion: bool) -> PreparacionProveedor fails { std.json.Bad } {
+    let p = PreparacionProveedor { fase: txt(c, "phase"), instalacion, operacion: txt(c, if instalacion { "operationId" } else { "flowId" }), mensaje: txt(c, "message") }
+    if instalacion { return p }
+    cada(c, "methods") { m =>
+        if !txt(m, "id").is_empty() { p.metodos.push((txt(m, "id"), txt(m, "name"))) }
+    }?
+    if !p.activa() { return p }
+    let enlace = txt(c, "authorizationUrl")
+    if hay(c, "interaction") is .Some(i) {
+        if !(txt(i, "type") is "browser" | "deviceCode") {
+            p.mensaje = "Finish signing in on the computer running T3 Code."
+            return p
+        }
+        p.interaccion = txt(i, "id")
+        p.consentir = si(i, "requiresConsent")
+        p.codigo = txt(i, "userCode")
+        enlace = txt(i, "url")
+    }
+    if !enlace_seguro(enlace).is_empty() && enlace.len() <= 16384 {
+        let url = try { http.parse_url(enlace)? } catch { http.BadUrl { .. } => return p }
+        p.enlace = enlace.clone()
+        p.dominio = url.host.clone()
+    }
+    p
+}
+
+pub fn App.preparar_proveedor(mut s: App, a: AccionProveedor) {
+    let b = s.conf.instancia.clone()
+    if b.nueva || !b.editable || b.preparacion.esperando || !(b.paso is .Datos) { return }
+    let .Some(c) = s.config_de(b.servidor) else { return }
+    let .Some(p) = c.proveedor(b.id) else { return }
+    if p.tipo != b.tipo || !p.prendido || !c.politica.permite(p.tipo) || !s.conectada_a(b.servidor) { return }
+    let prev = b.preparacion
+    let campos: Vec<(str, str)> = [("instanceId", js(b.id))]
+    let instalacion = prev.instalacion
+    let consulta = false
+    let metodo = match a {
+        .Cuenta => {
+            if !p.instalado || !p.programa.autenticar { return }
+            instalacion = false
+            consulta = true
+            "provider.auth.subscribe"
+        },
+        .Entrar { metodo } => {
+            if !p.instalado || !p.programa.autenticar || prev.activa() { return }
+            if !metodo.is_empty() { campos.push(("methodId", js(metodo))) }
+            instalacion = false
+            "provider.auth.start"
+        },
+        .Abrir => {
+            if prev.enlace.is_empty() || !prev.activa() { return }
+            s.ordenes.push(.AbrirEnlace { url: prev.enlace.clone() })
+            if !prev.consentir || prev.operacion.is_empty() || prev.interaccion.is_empty() { return }
+            campos.push(("flowId", js(prev.operacion)))
+            campos.push(("interactionId", js(prev.interaccion)))
+            campos.push(("response", r#"{"type":"browser","action":"accept"}"#))
+            "provider.auth.respond"
+        },
+        .Instalar => {
+            if p.instalado || !p.programa.instalar || prev.activa() { return }
+            instalacion = true
+            "provider.install.start"
+        },
+        .Actualizar => {
+            if p.programa.ultima.is_empty() || p.programa.actualizando || prev.activa() { return }
+            campos.push(("provider", js(p.tipo)))
+            "server.updateProvider"
+        },
+        .Consultar => {
+            consulta = true
+            if instalacion { "provider.install.subscribe" } else { "provider.auth.subscribe" }
+        },
+        .Cancelar => {
+            if prev.operacion.is_empty() || !prev.activa() { return }
+            campos.push((if instalacion { "operationId" } else { "flowId" }, js(prev.operacion)))
+            if instalacion { "provider.install.cancel" } else { "provider.auth.cancel" }
+        },
+    }
+    s.conf.instancia.preparacion.esperando = true
+    let de = Consulta.PrepararProveedor { vuelta: b.vuelta, instalacion, actualizar: a is .Actualizar }
+    let carga = objeto(campos)
+    if consulta { s.encargar(b.servidor, .Asomarse { de, metodo, carga }) } else { s.encargar(b.servidor, .Preguntar { de, metodo, carga }) }
+}
+
+@derive(Copy) pub enum PasoPreparacion { Actualizar, Instalar, Acceder }
+
+pub fn App.llego_preparacion(mut s: App, de: str, vuelta: u64, paso: PasoPreparacion, r: Contestacion) {
+    if !(s.modal is .Proveedor) || s.conf.instancia.vuelta != vuelta || s.conf.instancia.servidor != de {
+        s.encargar(de, .Conocer)
+        return
+    }
+    s.conf.instancia.preparacion.esperando = false
+    if !r.error.is_empty() { s.error_modal = r.error.clone(); return }
+    if paso is .Actualizar {
+        s.encargar(de, .Conocer)
+        return
+    }
+    let instalacion = paso is .Instalar
+    let c = std.json.Cursor.new(r.valor)
+    if !instalacion && txt(c, "instanceId") != s.conf.instancia.id || instalacion && txt(c, "driver") != s.conf.instancia.tipo {
+        s.error_modal = "Could not read provider status."
+        return
+    }
+    let estado = try { estado_preparacion(c, instalacion)? } catch { std.json.Bad { .. } => { s.error_modal = "Could not read provider status."; return } }
+    if estado.fase.is_empty() { s.error_modal = "Could not read provider status."; return }
+    if estado.fase is "succeeded" | "failed" | "cancelled" { s.encargar(de, .Conocer) }
+    s.conf.instancia.preparacion = move estado
+}
+
+priv fn preparar(move accion: AccionProveedor) -> Msg { prov(.Preparar { accion }) }
+
+priv fn controles_de_proveedor(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    let b = s.conf.instancia
+    let i = s.equipo(b.servidor) ?? return
+    let .Some(c) = s.equipos[i].config else { return }
+    let .Some(p) = c.proveedor(b.id) else { return }
+    let programa = p.programa
+    let estado = b.preparacion
+    if !programa.version.is_empty() { v.text_box("version", "Version ${programa.version}", .Fill, .Hug, e.tenue) }
+    if !programa.error.is_empty() { v.text_box("fallo-programa", programa.error, .Fill, .Hug, e.mal) }
+    if !p.prendido { return }
+    if estado.esperando { v.text("espera", "Checking…", e.apagado); return }
+    if !estado.mensaje.is_empty() { v.text_box("estado", estado.mensaje, .Fill, .Hug, if estado.fase == "failed" { e.mal } else { e.apagado }) }
+    if estado.activa() {
+        if !estado.codigo.is_empty() { v.text_box("codigo", "Device code · ${estado.codigo}", .Fill, .Hug, e.titulo) }
+        if !estado.enlace.is_empty() {
+            v.text_box("dominio", estado.dominio, .Fill, .Hug, e.tenue)
+            v.button_styled("abrir", "Open sign-in page", e.principal, preparar(.Abrir))
+        }
+        v.button_styled("ver", "Check status", e.boton, preparar(.Consultar))
+        if !estado.operacion.is_empty() { v.button_styled("parar", if estado.instalacion { "Cancel install" } else { "Cancel sign-in" }, e.boton, preparar(.Cancelar)) }
+        return
+    }
+    if !p.instalado {
+        if programa.instalar { v.button_styled("instalar", "Install", e.boton, preparar(.Instalar)) }
+        return
+    }
+    if programa.actualizando { v.text("actualizando", "Updating…", e.apagado) } else if !programa.ultima.is_empty() {
+        v.button_styled("actualizar", "Update to ${programa.ultima}", e.boton, preparar(.Actualizar))
+    }
+    if !programa.autenticar { return }
+    if estado.fase.is_empty() || estado.instalacion || estado.fase == "succeeded" {
+        v.button_styled("cuenta", if p.sesion == "authenticated" { "Switch account…" } else { "Sign in…" }, e.boton, preparar(.Cuenta))
+    } else if estado.metodos.is_empty() {
+        v.button_styled("entrar", "Sign in", e.boton, preparar(.Entrar { metodo: "" }))
+    } else {
+        for m in estado.metodos {
+            v.row("metodo-${m.0}", ui.Box { w: .Fill, min_h: 40.0, style: e.fila, align: .Center }) { mut v =>
+                v.on_click(preparar(.Entrar { metodo: m.0.clone() }))
+                v.text_box("nombre", m.1, .Fill, .Hug, e.chico)
+            }
+        }
+    }
+}

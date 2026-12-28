@@ -1,0 +1,1726 @@
+/// Todo lo que rodea al campo donde se escribe: modelo, permisos y Plan, la cola, los adjuntos, la cita
+/// y lo que se completa con `@`, `/` y `$`. Primero lo que hace y después cómo se ve.
+namespace t4
+
+/// La lista que flota sobre su control: ver `flotante.blood`.
+@derive(Eq) pub enum Desplegado { Nada, Comentario { indice: u64, cita: CitaPasaje }, Modelos, Cola, Opcion { id: str }, Permisos, Donde, Base, Equipo, Prompts, Adjuntar { destino: str, pregunta: str } }
+
+@derive(Eq) pub enum Carga { Subiendo, Lista, Fallo { motivo: str } }
+
+/// Un archivo elegido para mandar.
+pub struct Pendiente {
+    pub clave: u64, pub ruta: str, pub adjunto: Adjunto, pub carga: Carga = .Subiendo
+    /// Viene de un borrador guardado y espera a que su servidor se conecte.
+    pub por_subir: bool = false
+    /// Carga de un prompt guardado. Solo se comprueba en la máquina que la recibió.
+    pub verificar_en: str = ""
+    /// Identidad de la imagen dentro del mensaje. Sobrevive a reintentos y cambios de id de subida.
+    pub contexto: str = ""
+}
+
+/// Lo que se está escribiendo en un hilo.
+@derive(std.Default) pub struct Borrador {
+    pub texto: str = ""
+    pub adjuntos: Vec<Pendiente> = []
+    pub cita: Option<Cita> = .None
+    pub citas: Vec<CitaPasaje> = []
+    /// Los archivos elegidos con `@`.
+    pub menciones: Vec<str> = []
+    /// Registros de los hilos mencionados y los que ya traía el mensaje al corregirlo.
+    pub registros: Vec<str> = []
+    pub corrige: str = ""
+    pub original: str = ""
+    pub durante_turno: bool = false
+    pub sesion_nueva: bool = false
+    pub pc: str = ""
+}
+
+pub struct BorradorDe { pub clave: str, pub borrador: Borrador }
+
+/// Una fila de lo que se ofrece completar.
+pub struct Sugerencia {
+    pub texto: str
+    pub detalle: str = ""
+    /// Con qué se reemplaza lo escrito.
+    pub pone: str = ""
+    /// El archivo que nombra.
+    pub mencion: str = ""
+    pub hilo: Option<Lugar> = .None
+    pub expandir: str = ""
+    pub hace: AccionPropia = .Nada
+}
+
+/// Los comandos que resuelve T4 y no el agente.
+@derive(Copy, Eq) pub enum AccionPropia { Nada, Modelo, Plan, SinPlan, Limites, Bifurcar, NuevaSesion, Aparte, Opinar, Secreto }
+
+/// Lo último escrito, si pide completarse.
+@derive(Eq, Show) pub enum Disparo { Nada, Archivo { busca: str }, Comando { busca: str }, Skill { busca: str }, Expandir { busca: str }, Modelo }
+
+@derive(Copy, Eq) pub enum Movida { Arriba, Abajo }
+
+/// Lo que se toca en el compositor.
+pub enum Toque {
+    Escribir { texto: str }
+    /// Una tecla o un toque en el campo de la computadora: ver `escritura.blood`.
+    Teclear { ev: ui.InputEvent, forma: Forma }
+    /// Se pidió pegar sin estar en el campo.
+    PedirPegar
+    /// Lo que había en el portapapeles: los archivos o la imagen, y si no el texto.
+    Pegar { rutas: Vec<str>, texto: str }
+    /// Los archivos y carpetas que se arrastraron hasta la ventana.
+    Soltar { rutas: Vec<str> }
+    Mandar
+    CancelarSesion
+    CerrarLimites
+    /// Que T3 siga solo este turno cuando vuelva el cupo, o que ya no.
+    ReanudarCupo { corrida: str, vuelve: str, sola: bool }
+    ConfirmarOpinion { aceptar: bool }
+    AtajoEnvio { accion: EnviarCon }
+    RecuperarBorrador { indice: u64 }
+    Prompt { accion: AccionPrompt }
+    SalidaLocal { id: str, comprobar: bool }
+    /// Seguir el hilo en ese proyecto de otra computadora, y qué hacer si no se pudo.
+    Continuar { proyecto: str }
+    Relevo { descartar: bool }
+    ReintentarInicio { indice: u64 }
+    InicioMovil { hilo: str, cancelar: bool }
+    /// Mandar al revés de lo elegido en `General`: a la cola, o al turno de ahora.
+    AlReves
+    Desplegar { que: Desplegado }
+    VerProveedor { instancia: str }
+    BuscarModelo { texto: str }
+    Modelo { cual: Eleccion }
+    Opcion { id: str, valor: Valor }
+    /// Los que hay para elegir, al pie de la lista de modelos.
+    VerPermisos
+    Permisos { modo: str }
+    Plan
+    Adjuntar
+    DesdeAdjuntos { opcion: OpcionAdjunto, destino: str }
+    Elegidos { rutas: Vec<str> }
+    Quitar { clave: u64 }
+    /// Volver a subir uno que falló.
+    Reintentar { clave: u64 }
+    Citar { item: str }
+    ResponderEntera { item: str }
+    SinCita
+    EditarCita { indice: u64, chip: ui.Id }
+    CancelarCita
+    QuitarCita { indice: u64 }
+    TeclearComentario { indice: u64, ev: ui.InputEvent, forma: Forma }
+    EscribirComentarioCita { indice: u64, texto: str }
+    ConfirmarComentarioCita
+    Sugerida { cual: u64 }
+    Mover { hacia: Movida }
+    SinSugerencias
+    ColaEntera
+    /// Muestra mover y sacar bajo un mensaje de la cola, en el celular.
+    AccionesDeCola { corrida: str }
+    Adelantar { corrida: str }
+    Corregir { corrida: str }
+    SinCorregir
+    Sacar { corrida: str }
+    Ordenar { corrida: str, hacia: Movida }
+    Seguir
+}
+
+
+priv const SUGERENCIAS: u64 = 8
+
+/// Lo que admite T3 (`PROVIDER_SEND_TURN_MAX_*`).
+priv const TOPE_IMAGEN: u64 = 10_485_760
+priv const TOPE_ARCHIVO: u64 = 52_428_800
+pub const TOPE_ADJUNTOS: u64 = 100
+pub const TOPE_IMAGENES: u64 = 83_886_080
+
+pub fn Borrador.guardable(b: Borrador) -> bool { !b.pc.is_empty() || b.apartable() }
+
+pub fn Borrador.apartable(b: Borrador) -> bool { b.sesion_nueva || !b.corrige.is_empty() || !b.vacio() }
+
+pub fn Borrador.vacio(b: Borrador) -> bool { b.texto.trim().len() == 0 && b.adjuntos.is_empty() && b.cita is .None && b.citas.is_empty() }
+
+/// Los índices del editor siguen el orden de aparición, incluido el prefijo de Android.
+pub fn Borrador.cuantas_citas(b: Borrador) -> u64 { b.citas.len() + citas_en_texto(b.texto).len() }
+
+priv fn Borrador.pasaje(b: Borrador, indice: u64) -> Option<CitaPasaje> {
+    if indice < b.citas.len() { return .Some(b.citas[indice].clone()) }
+    for x in citas_en_texto(b.texto) {
+        if x.indice + b.citas.len() == indice { return .Some(x.cita.clone()) }
+    }
+    .None
+}
+
+/// Las citas que todavía llegan separadas (Android, SQLite anterior o Rewind)
+/// preceden al cuerpo. Las que ya están en el texto conservan su lugar.
+pub fn Borrador.con_pasajes(b: Borrador, texto: str) -> str {
+    if b.citas.is_empty() { return texto.clone() }
+    let partes = [c.enlace() for c in b.citas]
+    if !texto.is_empty() { partes.push(texto.clone()) }
+    std.text.join(partes, " ")
+}
+
+pub fn Borrador.integrar_citas(mut b: Borrador, movil: bool) {
+    if movil {
+        let (citas, texto) = separar_pasajes(b.texto)
+        if citas.is_empty() { return }
+        for c in move citas { b.citas.push(move c) }
+        b.texto = texto
+    } else if !b.citas.is_empty() {
+        b.texto = b.con_pasajes(b.texto)
+        b.citas = []
+    }
+}
+
+/// Reply va adelante. Los pasajes en línea ya forman parte del cuerpo.
+pub fn Borrador.mensaje(b: Borrador, id: str, entrega: Entrega) -> Mensaje {
+    let cuerpo = enlazar_menciones(b.texto_de_envio().trim(), b.menciones)
+    let m = Mensaje { sin_firma: !admite_firma(b.texto), id: id.clone(), texto: b.con_pasajes(cuerpo), adjuntos: [p.adjunto.clone() for p in b.adjuntos], registros: b.registros_para_enviar(), entrega, sesion_nueva: b.sesion_nueva }
+    if b.cita is .Some(c) {
+        m.texto = if m.texto.len() > 0 { "${c.referencia}\n\n${m.texto}" } else { c.referencia.clone() }
+        if c.registro.len() > 0 { m.registros.push(c.registro.clone()) }
+    }
+    m
+}
+
+/// Los comandos del proveedor solo valen al principio. El selector de modelo también funciona dentro del mensaje.
+pub fn disparo(texto: str) -> Disparo {
+    let desde: u64 = 0
+    for i in 0..texto.len() { if std.text.is_ascii_space(texto.byte(i)) { desde = i + 1 } }
+    let palabra = texto[desde..texto.len()].clone()
+    if !palabra.starts_with("@") && !palabra.starts_with("$") && !palabra.starts_with("/") && !palabra.starts_with(":") { return .Nada }
+    let busca = palabra[1..palabra.len()].clone()
+    if palabra.starts_with("@") { return .Archivo { busca } }
+    if palabra.starts_with("$") { return .Skill { busca } }
+    if palabra.starts_with(":") { return .Expandir { busca } }
+    if desde > 0 && palabra.starts_with("/") && "model".starts_with(busca.lower()) { return .Modelo }
+    if desde == 0 && palabra.starts_with("/") && !busca.contains("/") { return .Comando { busca } }
+    .Nada
+}
+
+/// Los que contienen lo escrito; primero los que empiezan así.
+priv fn que_coinciden(comandos: [Comando], busca: str) -> Vec<Comando> {
+    let q = busca.lower()
+    let out: Vec<Comando> = []
+    for al_principio in [true, false] {
+        for c in comandos {
+            let nombre = c.nombre.lower()
+            if nombre.starts_with(q) == al_principio && nombre.contains(q) && out.len() < SUGERENCIAS { out.push(c.clone()) }
+        }
+    }
+    out
+}
+
+// --- Dónde y con qué trabaja lo que se mira ---
+
+/// El servidor y la carpeta del hilo abierto, o del proyecto elegido.
+pub fn App.lugar_de_trabajo(s: App) -> Option<(str, str)> {
+    if s.abierto() is .Some(h) {
+        if h.copia.len() > 0 { return .Some((h.servidor.clone(), h.copia.clone())) }
+        for p in s.remotos { if p.id == h.proyecto && p.servidor == h.servidor { return .Some((p.servidor.clone(), p.ruta.clone())) } }
+    }
+    let proyecto = if s.nuevo { s.proyecto_destino() } else { s.proyecto_elegido() }
+    if proyecto is .Some(p) && !p.ruta.is_empty() && (s.hilo.len() == 0 || s.servidor == p.servidor) { return .Some((p.servidor.clone(), p.ruta.clone())) }
+    .None
+}
+
+pub fn App.config_de(s: App, servidor: str) -> Option<Config> { if s.equipo(servidor) is .Some(i) { s.equipos[i].config.clone() } else { .None } }
+
+/// El servidor donde se escribe: el del hilo, o el del proyecto si es uno nuevo.
+pub fn App.servidor_actual(s: App) -> str {
+    if s.nuevo && s.proyecto_destino() is .Some(p) { p.servidor.clone() } else { s.servidor.clone() }
+}
+
+/// El proveedor del modelo elegido.
+pub fn App.proveedor_actual(s: App) -> Option<Proveedor> {
+    if s.actual is .Some(e) && s.config_de(s.servidor_actual()) is .Some(c) { c.proveedor(e.instancia) } else { .None }
+}
+
+/// Los permisos con los que arranca un hilo de ese proyecto con ese agente. Mientras se usan esos no hace falta mostrarlos.
+pub fn App.permisos_de_fabrica(s: App) -> str {
+    let .Some(c) = s.config_de(s.servidor_actual()) else { return s.permisos.clone() }
+    let proyecto = if !s.nuevo && s.abierto() is .Some(h) { h.proyecto.clone() } else if s.proyecto_destino() is .Some(p) { p.id.clone() } else { "" }
+    let modo = c.modo_de(proyecto)
+    if s.proveedor_actual() is .Some(p) { p.permiso(modo) } else { modo }
+}
+
+/// Lo que muestra el compositor para el modelo elegido.
+pub fn App.repensar_opciones(mut s: App, c: Config) {
+    s.opciones = []
+    let .Some(e) = s.actual.clone() else { return }
+    let .Some(p) = c.proveedor(e.instancia) else { return }
+    if p.modelo(e.modelo) is .Some(m) {
+        s.actual = .Some(e.con_tarifa(p.tipo, m.opciones))
+        for o in m.opciones { if o.interruptor || o.valores.len() > 1 { s.opciones.push(o.clone()) } }
+    }
+    s.permisos_posibles = p.permisos_posibles()
+    s.permisos = p.permiso(s.permisos)
+}
+
+/// Cambia el modelo del hilo nuevo, o se lo pide al servidor si el hilo ya existe.
+pub fn App.fijar_modelo(mut s: App, e: Eleccion) needs { std.sys.Random, std.sys.Clock } {
+    if s.nuevo {
+        s.eleccion = .Some(e.clone())
+        s.elegido_a_mano = true
+    } else if s.cambiar_hilo(orden_modelo(Para { id: uuid(), hilo: s.hilo.clone() }, e)) is .Some(i) { s.hilos[i].modelo = .Some(e.clone()) }
+    s.repensar()
+}
+
+/// Manda un cambio del hilo abierto y dice cuál es en la lista, para mostrarlo ya. Si el servidor no lo
+/// acepta, vuelve a como estaba.
+pub fn App.cambiar_hilo(mut s: App, carga: str) -> Option<u64> {
+    for i in 0..s.hilos.len() {
+        if s.hilos[i].id != s.hilo || s.hilos[i].servidor != s.servidor { continue }
+        if !s.conectada() { return .None }
+        let clave = s.pedir(carga)
+        s.enviados.push(Enviado { clave, que: .Cambio { antes: s.hilos[i].clone() } })
+        return .Some(i)
+    }
+    .None
+}
+
+/// Las opciones que el modelo nuevo también tiene.
+pub fn App.con_lo_de_antes(s: App, cual: Eleccion) -> Eleccion {
+    let out = cual.clone()
+    let .Some(antes) = s.actual else { return out }
+    let .Some(c) = s.config_de(s.servidor_actual()) else { return out }
+    let .Some(p) = c.proveedor(cual.instancia) else { return out }
+    let .Some(m) = p.modelo(cual.modelo) else { return out }
+    let origen = c.proveedor(antes.instancia)
+    let anterior: Option<Modelo> = if origen is .Some(q) { q.modelo(antes.modelo) } else { .None }
+    let misma = antes.instancia == cual.instancia && anterior is .Some(x) && x.slug == m.slug
+    if !misma && s.recordadas(p, m) is .Some(x) { return x }
+    let elegida = if origen is .Some(q) && q.tipo == p.tipo { antes.con_tarifa(p.tipo, m.opciones) } else { antes.clone() }
+    for a in elegida.ajustes {
+        let op: Option<OpcionModelo> = if anterior is .Some(x) { opcion_en(x, a.id, m) } else { .None }
+        if op is .Some(o) && o.acepta(a.valor) {
+            // El modo propio del agente puede saltear permisos. No se hereda entre modelos.
+            if !misma && o.rol == "mode" { continue }
+            if antes.instancia != cual.instancia && !o.es_esfuerzo() { continue }
+            out = out.con_valor(o.id, a.valor)
+        }
+    }
+    out
+}
+
+// --- Los borradores ---
+
+/// Cada hilo guarda el suyo. Los que siguen al cerrar la app están en `borradores.blood`.
+pub fn App.acomodar_borrador(mut s: App) {
+    let clave = s.clave_para_escribir()
+    if clave == s.borrador_de { return }
+    s.dejar_previos()
+    let anterior = std.mem.take(mut s.borrador)
+    let de = std.mem.take(mut s.borrador_de)
+    s.devolver_borrador(de, anterior)
+    s.borrador_de = clave.clone()
+    s.titulo_retomado = ""
+    s.movil.foco_cita = .None
+    s.comandos = ComandosLocales {}
+    for x in move std.mem.take(mut s.borradores) {
+        if x.clave == clave {
+            s.borrador = x.borrador.clone()
+            s.borrador.integrar_citas(s.movil.activo)
+            if s.nuevo { s.titulo_retomado = s.borrador.titulo_de_borrador() }
+        } else { s.borradores.push(move x) }
+    }
+    s.sugerencias = []
+    s.desplegado = .Nada
+}
+
+pub fn App.hay_borrador(s: App, clave: str) -> bool {
+    if s.borrador_de == clave { return s.borrador.guardable() }
+    for x in s.borradores { if x.clave == clave { return true } }
+    false
+}
+
+/// Lo deja escrito en su hilo. Si ya se está escribiendo otra cosa, guarda ambos.
+pub fn App.devolver_borrador(mut s: App, clave: str, move b: Borrador) {
+    if !b.guardable() || clave.len() == 0 { return }
+    if s.hay_borrador(clave) {
+        s.recuperables.push(BorradorDe { clave: clave.clone(), borrador: move b })
+    } else if clave == s.borrador_de { s.borrador = move b }
+    else { s.borradores.push(BorradorDe { clave: clave.clone(), borrador: move b }) }
+}
+
+/// Intercambia borradores completos, sin mezclar sus citas, sus archivos ni las correcciones de la cola.
+priv fn App.recuperar_mensaje(mut s: App, indice: u64) {
+    if !s.borrador.corrige.is_empty() || indice >= s.recuperables.len() || s.recuperables[indice].clave != s.borrador_de { return }
+    if s.copiando_para("") {
+        s.aviso = "Wait for attachments to finish copying"
+        return
+    }
+    s.dejar_previos()
+    let x = s.recuperables.remove(indice) ?? return
+    let anterior = std.mem.take(mut s.borrador)
+    if anterior.guardable() { s.recuperables.push(BorradorDe { clave: s.borrador_de.clone(), borrador: anterior }) }
+    s.borrador = x.borrador
+    if s.cargado { s.soltar_correccion() }
+    s.sugerencias = []
+    s.enfocar = !s.movil.activo
+}
+
+// --- Mandar ---
+
+/// Cómo le llega al agente lo que se manda ahora. `al_reves` es lo contrario de lo elegido en `General`.
+pub fn App.entrega(s: App, al_reves: bool) -> Entrega {
+    let corrida = s.corrida_de_envio()
+    if corrida.is_empty() { return .Ya }
+    if !s.admite_guia(corrida) { return .Cola }
+    // Igual que T3: con un permiso a la vista, lo escrito lo contesta, y en la cola quedaría trabado detrás.
+    let espera = if s.abierto() is .Some(h) { h.estado is .Permiso } else { false }
+    if (s.prefiere.encolar && !espera) != al_reves { .Cola } else { .Guiar }
+}
+
+pub fn App.mandar(mut s: App, al_reves: bool) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    s.mandar_con(if al_reves { .Alterno } else { .Normal })
+}
+
+pub fn App.mandar_con(mut s: App, accion: EnviarCon) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    let espera = s.motivo_de_espera()
+    if !espera.is_empty() { s.aviso = espera; return }
+    if s.mandar_dictado(accion) || s.mandar_dictado_movil(accion) { return }
+    let al_reves = accion is .Alterno
+    if !s.nuevo && s.abierto() is .Some(h) && !h.sigue_en.is_empty() { s.aviso = "This thread continues on ${s.nombre_de_equipo(cortar_en(h.sigue_en, ":").0)}"; return }
+    if s.copiando_para("") {
+        s.aviso = "Wait for attachments to finish copying"
+        return
+    }
+    if s.borrador.vacio() { return }
+    // Un pedido cerrado puede devolver archivos aunque el mensaje ya estuviera lleno.
+    let cupo = CupoAdjuntos {}
+    for p in s.borrador.adjuntos {
+        if !p.verificar_en.is_empty() && p.verificar_en != s.servidor_actual() { s.aviso = "This attachment belongs to another computer."; return }
+        let error = cupo.error_de_cupo(p.adjunto)
+        if !error.is_empty() { s.aviso = error; return }
+        cupo.contar(p.adjunto)
+    }
+    let error = s.error_de_menciones(s.borrador, s.servidor_actual())
+    if !error.is_empty() { s.aviso = error; return }
+    if s.resolver_antes_de_mandar() { return }
+    let local = s.admite_salida()
+    let inicio = s.admite_inicio()
+    for p in s.borrador.adjuntos {
+        if inicio && p.puede_esperar() && (p.carga is .Subiendo || !s.en_linea().contains(s.servidor_actual())) { continue }
+        if local && !(s.enlace() is .EnLinea) && p.puede_esperar() { continue }
+        match p.carga {
+            .Lista => (),
+            .Subiendo => {
+                s.aviso = "Wait until ${p.adjunto.nombre} is uploaded"
+                return
+            },
+            .Fallo { .. } => {
+                s.aviso = "Remove ${p.adjunto.nombre}, or upload it again"
+                return
+            },
+        }
+    }
+    s.sugerencias = []
+    if s.nuevo {
+        s.lanzar(accion is .Fondo)
+        return
+    }
+    if local { s.poner_en_salidas(s.entrega(al_reves)); return }
+    if s.hilo.len() == 0 || !s.conectada() { return }
+    if s.abierto() is .Some(h) && !s.cow_disponible(h) { return }
+    s.aviso = ""
+    let m = s.borrador.mensaje(uuid(), s.entrega(al_reves))
+    let p = Para { id: uuid(), hilo: s.hilo.clone() }
+    if !s.borrador.corrige.is_empty() {
+        if s.guardando_correccion() { return }
+        let corrida = s.borrador.corrige.clone()
+        if !(s.lugar_en_cola(corrida) is .Some(i) && s.cola[i].de_usuario()) {
+            if s.cargado { s.soltar_correccion() }
+            return
+        }
+        let clave = s.pedir(orden_editar(p, corrida, s.firmado(s.servidor, m)))
+        s.enviados.push(Enviado { clave, que: .Correccion { hilo: s.borrador_de.clone(), corrida, contenido: m.cuerpo(), adelantar: al_reves && m.entrega is .Guiar } })
+        return
+    }
+    let clave = s.pedir(orden_mensaje(p, s.firmado(s.servidor, m)))
+    let mandado = std.mem.take(mut s.borrador)
+    if mandado.cuantas_citas() > 0 { s.pedir_foco(.None, false) }
+    let avance: Option<Vec<Lugar>> = match accion {
+        .Siguiente => .Some(s.siguientes_visibles()),
+        .Fondo => .Some([]),
+        _ => .None,
+    }
+    s.enviados.push(Enviado { clave, que: .Mensaje { hilo: s.borrador_de.clone(), borrador: mandado, avance } })
+}
+
+/// La corrida en curso del hilo abierto; vacía si nadie trabaja.
+pub fn App.trabajando(s: App) -> str { if s.abierto() is .Some(h) { h.corrida.clone() } else { "" } }
+
+// --- Adjuntos ---
+
+priv fn tipo_de_archivo(nombre: str) -> str {
+    let n = nombre.lower()
+    if n.ends_with(".mp4") || n.ends_with(".m4v") { return "video/mp4" }
+    if n.ends_with(".mov") { return "video/quicktime" }
+    if n.ends_with(".webm") { return "video/webm" }
+    if n.ends_with(".3gp") { return "video/3gpp" }
+    "application/octet-stream"
+}
+
+/// El límite se comparte entre todas las preguntas de un pedido, pero no con el mensaje.
+@derive(Copy) pub struct CupoAdjuntos {
+    lugares: u64 = TOPE_ADJUNTOS
+    imagenes: u64 = TOPE_IMAGENES
+    archivo: u64 = TOPE_ARCHIVO
+}
+
+priv fn Adjunto.peso_de_imagen(a: Adjunto) -> u64 {
+    if a.imagen || a.mime.lower() is "image/gif" | "image/jpeg" | "image/png" | "image/webp" { a.bytes } else { 0 }
+}
+
+pub fn CupoAdjuntos.contar(mut c: CupoAdjuntos, a: Adjunto) {
+    if c.lugares > 0 { c.lugares -= 1 }
+    c.imagenes -= std.num.min(c.imagenes, a.peso_de_imagen())
+}
+
+priv fn cupo_del_servidor(s: App, servidor: str) -> CupoAdjuntos {
+    let cupo = CupoAdjuntos {}
+    if s.equipo(servidor) is .Some(i) && s.equipos[i].config is .Some(c) {
+        cupo.archivo = if s.movil.activo && !c.adjunta_archivos { 0 } else { c.tope_archivo }
+    }
+    cupo
+}
+
+priv fn cupo_de_adjuntos(s: App, pregunta: str) -> CupoAdjuntos {
+    let cupo = cupo_del_servidor(s, s.servidor_actual())
+    if pregunta.is_empty() {
+        for p in s.borrador.adjuntos { cupo.contar(p.adjunto) }
+    } else if pedido_de_pregunta(s, pregunta) is .Some(i) {
+        for q in s.items[i].preguntas {
+            let clave = s.clave_pregunta(s.items[i].pedido, q.id)
+            for x in s.en_curso { if x.pregunta == clave { for p in x.adjuntos { cupo.contar(p.adjunto) } } }
+        }
+    }
+    cupo
+}
+
+priv fn pedido_de_pregunta(s: App, pregunta: str) -> Option<u64> {
+    for i in 0..s.items.len() {
+        let it = s.items[i]
+        if !(it.tipo is .Pregunta) || !it.activo || s.respondiendo(it.pedido) { continue }
+        for q in it.preguntas { if q.libre && s.clave_pregunta(it.pedido, q.id) == pregunta { return .Some(i) } }
+    }
+    .None
+}
+
+priv fn CupoAdjuntos.error_de_cupo(c: CupoAdjuntos, a: Adjunto) -> str {
+    if c.lugares == 0 { return "Up to $TOPE_ADJUNTOS attachments per message or question response" }
+    if a.peso_de_imagen() > c.imagenes { return "Images can total up to 80 MiB per message or question response" }
+    ""
+}
+
+pub fn CupoAdjuntos.error(c: CupoAdjuntos, a: Adjunto) -> str {
+    if a.bytes == 0 { return "${a.nombre} is empty" }
+    if a.imagen && a.bytes > TOPE_IMAGEN { return "${a.nombre} is over 10 MB" }
+    if !a.imagen {
+        if c.archivo == 0 { return "This computer only accepts images" }
+        if a.bytes > c.archivo {
+            let maximo = if c.archivo % 1_048_576 == 0 { "${c.archivo / 1_048_576} MB" } else { "${c.archivo} bytes" }
+            return "${a.nombre} is over $maximo"
+        }
+    }
+    c.error_de_cupo(a)
+}
+
+/// Vacío si entra. También sirve para adjuntos creados sin pasar por el selector de archivos.
+pub fn App.error_de_adjunto(s: App, pregunta: str, a: Adjunto) -> str { cupo_de_adjuntos(s, pregunta).error(a) }
+
+/// Leer el video entero en el hilo de dibujo solo para averiguar el tipo frena el teclado.
+pub fn datos_del_adjunto(ruta: str, mime: str) -> Adjunto needs { std.sys.Fs } fails { std.sys.IoError } {
+    let nombre = nombre_de(ruta)
+    let largo = medir_archivo(ruta)?
+    let archivo = std.sys.Fs.open(ruta, .Read)?
+    defer { let _ = try std.sys.Fs.close(move archivo) }
+    let inicio = std.bytes.Bytes.with_capacity(12)
+    let _ = std.sys.Fs.read_at(archivo, 0, 12, mut inicio)?
+    let tipo = tipo_de_imagen(inicio.view_of())
+    let sugerido = if mime.is_empty() || mime == "application/octet-stream" { tipo_de_archivo(nombre) } else { mime.clone() }
+    let imagen = tipo is .Some(_) && largo <= TOPE_IMAGEN
+    let final = tipo ?? sugerido
+    Adjunto { id: "", nombre, mime: final.clone(), bytes: largo, imagen }
+}
+
+pub fn App.adjuntar(mut s: App, rutas: [str]) needs { std.sys.Fs } {
+    let para = s.adjunta_a.clone()
+    adjuntar_con_tipos(mut s, para, rutas, [])
+}
+
+priv fn adjuntar_con_tipos(mut s: App, para: str, rutas: [str], tipos: [str]) needs { std.sys.Fs } {
+    let servidor = s.servidor_actual()
+    // Mientras conecta, el pedido espera: en el celular, elegir una foto corta la conexión y al volver se retoma.
+    let conectando = if s.equipo(servidor) is .Some(i) { s.equipos[i].enlace is .Conectando } else { false }
+    let diferir = para.is_empty() && ((!conectando && s.admite_salida() && !(s.enlace() is .EnLinea)) ||
+        (s.admite_inicio() && !s.en_linea().contains(servidor)))
+    if !diferir && !conectando && !s.conectada_a(servidor) { return }
+    if !para.is_empty() && pedido_de_pregunta(s, para) is .None { return }
+    let cupo = cupo_de_adjuntos(s, para)
+    let adjuntos = s.preparar_adjuntos(servidor, rutas, tipos, cupo, diferir)
+    if adjuntos.is_empty() { return }
+    if para.is_empty() {
+        for p in move adjuntos { s.borrador.adjuntos.push(move p) }
+    } else {
+        let k = s.en_curso_de(para)
+        for p in move adjuntos { s.en_curso[k].adjuntos.push(move p) }
+    }
+}
+
+pub fn App.preparar_adjuntos(mut s: App, servidor: str, rutas: [str], tipos: [str], disponible: CupoAdjuntos, diferir: bool) -> Vec<Pendiente> needs { std.sys.Fs } {
+    let cupo = disponible
+    let adjuntos: Vec<Pendiente> = []
+    for i in 0..rutas.len() {
+        let ruta = rutas[i]
+        if cupo.lugares == 0 {
+            s.aviso = "Up to $TOPE_ADJUNTOS attachments per message or question response"
+            break
+        }
+        let a = try { datos_del_adjunto(ruta, if i < tipos.len() { tipos[i] } else { "" })? } catch { std.sys.IoError { .. } => {
+            s.aviso = "Could not read ${nombre_de(ruta)}"
+            continue
+        } }
+        let motivo = cupo.error(a)
+        if !motivo.is_empty() {
+            s.aviso = motivo
+            continue
+        }
+        cupo.contar(a)
+        let clave = s.clave_nueva()
+        if !diferir { s.pedir_lugar(servidor, clave, a) }
+        if a.imagen {
+            s.imagenes.push(Imagen { id: "local:$clave", estado: .Bajando })
+            s.ordenes.push(.LeerImagen { id: "local:$clave", ruta: ruta.clone() })
+        }
+        adjuntos.push(Pendiente { clave, ruta: ruta.clone(), adjunto: a, por_subir: diferir })
+    }
+    adjuntos
+}
+
+/// Le pregunta al servidor dónde dejar un archivo: contesta en `lugar_para_subir`.
+pub fn App.pedir_lugar(mut s: App, servidor: str, clave: u64, a: Adjunto) {
+    let carga = "{\"type\":\"${if a.imagen { "image" } else { "file" }}\",\"name\":${js(a.nombre)},\"mimeType\":${js(a.mime)},\"sizeBytes\":${a.bytes}}"
+    s.encargar(servidor, .Preguntar { de: .Subida { clave }, metodo: "attachments.createUploadUrl", carga })
+}
+
+/// Los botones de quitar y reintentar solo actúan sobre adjuntos del hilo abierto.
+priv fn App.adjunto_de_ahora(s: App, clave: u64) -> Option<Pendiente> {
+    for p in s.borrador.adjuntos { if p.clave == clave { return .Some(p.clone()) } }
+    let de = prefijo_respuestas(s.servidor, s.hilo)
+    for x in s.en_curso {
+        if !x.pregunta.starts_with(de) { continue }
+        for p in x.adjuntos { if p.clave == clave { return .Some(p.clone()) } }
+    }
+    .None
+}
+
+pub fn App.subir_otra_vez(mut s: App, clave: u64) needs { std.sys.Fs } {
+    let p = s.adjunto_de_ahora(clave) ?? return
+    if !(p.carga is .Fallo { .. }) || (p.ruta.is_empty() && p.verificar_en.is_empty()) { return }
+    let servidor = s.servidor_actual()
+    if !s.conectada_a(servidor) {
+        s.aviso = "This computer is not connected"
+        return
+    }
+    if !p.verificar_en.is_empty() { s.reintentar_adjunto_de_prompt(p, servidor); return }
+    s.con_pendiente(clave) { mut q =>
+        q.carga = .Subiendo
+        q.por_subir = false
+    }
+    s.pedir_lugar(servidor, clave, p.adjunto)
+}
+
+/// Le cambia algo a un adjunto, esté en el borrador de ahora, en el de otro hilo o en una respuesta.
+pub fn App.con_pendiente(mut s: App, clave: u64, cambio: (mut Pendiente) -> ()) {
+    if s.voz.lateral.foto is .Some(p) && p.clave == clave {
+        let foto = p.clone()
+        cambio(mut foto)
+        s.voz.lateral.foto = .Some(foto)
+        return
+    }
+    for i in 0..s.borrador.adjuntos.len() { if s.borrador.adjuntos[i].clave == clave { cambio(mut s.borrador.adjuntos[i]) } }
+    for k in 0..s.en_curso.len() { for i in 0..s.en_curso[k].adjuntos.len() { if s.en_curso[k].adjuntos[i].clave == clave { cambio(mut s.en_curso[k].adjuntos[i]) } } }
+    for k in 0..s.borradores.len() {
+        for i in 0..s.borradores[k].borrador.adjuntos.len() {
+            if s.borradores[k].borrador.adjuntos[i].clave == clave { cambio(mut s.borradores[k].borrador.adjuntos[i]) }
+        }
+    }
+    for x in mut s.recuperables {
+        for p in mut x.borrador.adjuntos { if p.clave == clave { cambio(mut p) } }
+    }
+    for x in mut s.por_enviar {
+        for p in mut x.borrador.adjuntos { if p.clave == clave { cambio(mut p) } }
+    }
+    for x in mut s.por_lanzar {
+        if x.destino is .None || !x.carga.is_empty() { continue }
+        for p in mut x.borrador.adjuntos {
+            if p.clave == clave && !p.por_subir && p.carga is .Subiendo { cambio(mut p) }
+        }
+    }
+}
+
+/// El servidor dijo dónde dejarlo.
+pub fn App.lugar_para_subir(mut s: App, servidor: str, clave: u64, valor: str, error: str) {
+    if s.voz.lateral.foto is .Some(f) && f.clave == clave {
+        if servidor != s.voz.servidor || !f.adjunto.id.is_empty() || !(f.carga is .Subiendo) { return }
+        let q = s.voz.lateral.consulta
+        if !s.voz.comparte || q.seleccion != s.voz.seleccion || q.dibujo.is_empty() || q.dibujo != f.ruta ||
+            s.voz.pausa || s.voz.cerrar { s.revocar_marcas(); return }
+    }
+    for x in s.por_enviar {
+        for p in x.borrador.adjuntos {
+            if p.clave == clave && (x.servidor != servidor || p.por_subir || !(p.carga is .Subiendo)) { return }
+        }
+    }
+    for x in s.por_lanzar {
+        let .Some(d) = x.destino else { continue }
+        for p in x.borrador.adjuntos {
+            if p.clave == clave && (d.servidor != servidor || !p.adjunto.id.is_empty()) { return }
+        }
+    }
+    let (id, url) = try {
+        let c = std.json.Cursor.new(valor)
+        (c.field("attachmentId")?.as_str()?, c.field("relativeUrl")?.as_str()?)
+    } catch { std.json.Bad { .. } => {
+        s.con_pendiente(clave) { mut p => p.carga = .Fallo { motivo: if error.len() > 0 { error.clone() } else { "Could not upload the file" } } }
+        return
+    } }
+    let i = s.equipo(servidor) ?? return
+    let direccion = s.equipos[i].servidor.direccion.clone()
+    if !error.is_empty() || id.trim().is_empty() || id.len() > 256 || !url.starts_with("/") || url.starts_with("//") ||
+        url.contains("\\") || url.contains("\n") || url.contains("\r") || url.len() > 4096 {
+        s.con_pendiente(clave) { mut p => p.carga = .Fallo { motivo: "Invalid attachment upload address" } }
+        return
+    }
+    let (ruta, mime) = ("", "")
+    s.con_pendiente(clave) { mut p =>
+        p.adjunto.id = id.clone()
+        ruta = p.ruta.clone()
+        mime = p.adjunto.mime.clone()
+    }
+    // Se sacó antes de empezar a subir: no hay nada que mandar.
+    if ruta.len() > 0 { s.ordenes.push(.Subir { clave, url: "$direccion$url", ruta, mime }) }
+}
+
+pub fn App.quitar_adjunto(mut s: App, clave: u64) {
+    let p = s.adjunto_de_ahora(clave) ?? return
+    if p.adjunto.imagen { s.quitar_imagen_del_texto(p) }
+    for x in mut s.en_curso { x.adjuntos.retain { a => a.clave != clave } }
+    s.borrador.adjuntos.retain { a => a.clave != clave }
+    // Los que ya tenía un mensaje de la cola no son de este borrador: no se borran del servidor.
+    if p.adjunto.id.len() > 0 && p.ruta.len() > 0 && (p.verificar_en.is_empty() || p.verificar_en == s.servidor_actual()) {
+        let servidor = s.servidor_actual()
+        s.encargar(servidor, .Suelto { metodo: "attachments.delete", carga: "{\"attachmentId\":${js(p.adjunto.id)}}" })
+    }
+}
+
+// --- Completar ---
+
+/// Lo que hay escrito antes del cursor.
+priv fn App.hasta_el_cursor(s: App) -> str { s.borrador.texto[0..s.cursor_del_mensaje()].clone() }
+
+/// Vuelve a pensar qué ofrecer para lo que se acaba de escribir.
+pub fn App.sugerir(mut s: App) {
+    s.comandos.expansion = .None
+    s.comandos.buscar_respuesta = ""
+    s.comandos.confirmar = ""
+    s.sugerida = 0
+    match disparo(s.hasta_el_cursor()) {
+        .Nada => { s.sugerencias = [] },
+        .Archivo { busca } => {
+            s.sugerencias = s.otras_menciones(busca)
+            let .Some((servidor, raiz)) = s.lugar_de_trabajo() else { return }
+            let i = s.equipo(servidor) ?? return
+            if !(s.equipos[i].enlace is .EnLinea) { return }
+            s.encargar(servidor, .Preguntar { de: .Buscar { texto: busca.clone() }, metodo: "projects.searchEntries", carga: "{\"cwd\":${js(raiz)},\"query\":${js(busca)},\"limit\":$SUGERENCIAS}" })
+        },
+        .Comando { busca } => s.sugerir_comandos(busca),
+        .Modelo => { s.sugerencias = [Sugerencia { texto: "/model", detalle: "Switch the model of this thread", hace: .Modelo }] },
+        .Expandir { busca } => {
+            s.sugerencias = []
+            let locales = [c.clone() for c in s.catalogo() if c.skill && !c.ruta.is_empty() && !c.ruta.contains("://")]
+            for c in que_coinciden(locales, busca) {
+                s.sugerencias.push(Sugerencia { texto: ":${c.nombre}", detalle: "Insert instructions", expandir: c.ruta.clone() })
+            }
+        },
+        .Skill { busca } => {
+            s.sugerencias = []
+            let skills = [c.clone() for c in s.catalogo() if c.skill]
+            for c in que_coinciden(skills, busca) { s.ofrecer(c, "$$") }
+        },
+    }
+}
+
+pub fn App.catalogo(s: App) -> Vec<Comando> {
+    let carpeta = if s.lugar_de_trabajo() is .Some(l) { l.1.clone() } else { "" }
+    if s.proveedor_actual() is .Some(p) { p.catalogo(carpeta) } else { [] }
+}
+
+pub fn App.ofrecer(mut s: App, c: Comando, marca: str) {
+    if s.sugerencias.len() < SUGERENCIAS { s.sugerencias.push(Sugerencia { texto: "$marca${c.nombre}", detalle: c.detalle.clone(), pone: "$marca${c.nombre} " }) }
+}
+
+/// Contestó la búsqueda de archivos; si mientras tanto se escribió otra cosa, no sirve más.
+pub fn App.llegaron_archivos(mut s: App, busca: str, valor: str) {
+    if disparo(s.hasta_el_cursor()) != (Disparo.Archivo { busca: busca.clone() }) { return }
+    let out = s.otras_menciones(busca)
+    for e in leer_entradas(valor) {
+        if out.len() == SUGERENCIAS { break }
+        let texto = if e.carpeta { "${e.ruta}/" } else { e.ruta.clone() }
+        out.push(Sugerencia { texto, pone: "@${e.ruta} ", mencion: e.ruta.clone() })
+    }
+    s.sugerencias = out
+    if s.sugerida >= s.sugerencias.len() { s.sugerida = 0 }
+}
+
+pub fn App.elegir_sugerencia(mut s: App, cual: u64) needs { std.sys.Random, std.sys.Clock } {
+    if cual >= s.sugerencias.len() { return }
+    let g = s.sugerencias[cual].clone()
+    s.sugerencias = []
+    let t = s.hasta_el_cursor()
+    if disparo(t) is .Nada || s.seleccion().0 != s.seleccion().1 { return }
+    let desde: u64 = 0
+    for i in 0..t.len() { if std.text.is_ascii_space(t.byte(i)) { desde = i + 1 } }
+    if !g.expandir.is_empty() { s.pedir_expansion(g.expandir, desde, t.len()); return }
+    if g.hace is .Limites | .Bifurcar | .NuevaSesion {
+        if !(disparo(t) is .Comando { .. }) || !g.texto.starts_with(t.lower()) { return }
+        if !s.borrador.texto[t.len()..s.borrador.texto.len()].trim().is_empty() { s.aviso = "Run this command on its own."; return }
+        s.resolver_comando(g.hace)
+        return
+    }
+    if g.hace is .Secreto && (!s.admite_secreto_adjunto() || !g.texto.starts_with(t.lower()) || !(disparo(t) is .Comando { .. })) { return }
+    let pone = if g.hilo is .Some(lugar) { s.borrador.mencionar_hilo(lugar) } else { g.pone.clone() }
+    s.reemplazar(desde, t.len(), pone, .Suelta)
+    s.sugerencias = []
+    if g.mencion.len() > 0 && !s.borrador.menciones.contains(g.mencion) { s.borrador.menciones.push(g.mencion.clone()) }
+    match g.hace {
+        .Modelo => s.abrir_modelos(),
+        .Secreto => s.abrir_secreto_adjunto(),
+        .Plan => if !s.plan { s.alternar_plan() },
+        .SinPlan => if s.plan { s.alternar_plan() },
+        _ => (),
+    }
+}
+
+pub fn App.alternar_plan(mut s: App) needs { std.sys.Random, std.sys.Clock } {
+    let plan = !s.plan
+    if s.nuevo { s.plan = plan } else if s.cambiar_hilo(orden_plan(Para { id: uuid(), hilo: s.hilo.clone() }, plan)) is .Some(i) {
+        s.hilos[i].plan = plan
+        s.repensar()
+    }
+}
+
+// --- La cola ---
+
+pub fn App.ordenar_cola(mut s: App) {
+    s.cola.sort_by { a, b => if a.posicion == b.posicion { a.orden.cmp(b.orden) } else { a.posicion.cmp(b.posicion) } }
+}
+
+priv fn EnCola.unir(mut q: EnCola, m: EnCola) {
+    q.autor = m.autor.clone()
+    q.texto = m.texto.clone()
+    q.adjuntos = m.adjuntos.clone()
+    q.registros = m.registros.clone()
+    q.automatico = m.automatico
+    q.leido = m.leido
+}
+
+pub fn App.poner_corrida(mut s: App, c: Corrida) {
+    s.vista_sucia = true
+    let nueva = c.en_cola.clone()
+    // Una actualización de posición conserva también los mensajes que solo traen adjuntos.
+    for x in s.cola { if x.corrida == c.id && x.mensaje == nueva.mensaje { nueva.unir(x) } }
+    for x in s.turno.oidos { if x.mensaje == nueva.mensaje { nueva.unir(x) } }
+    s.turno.oidos.retain { m => m.mensaje != nueva.mensaje }
+    s.turno.poner_corrida(c)
+    if c.estado != "queued" {
+        s.enviados.retain { e => !(e.que is .Adelantado { hilo, corrida } && hilo == s.borrador_de && corrida == c.id) }
+    }
+    if !(c.estado is "preparing" | "starting" | "running" | "waiting" | "queued") {
+        s.frenos.retain { f => f.hilo != s.borrador_de || f.corrida != c.id }
+    }
+    if c.id == s.turno.corrida && (nueva.leido || nueva.de_usuario()) { s.turno.leer_orden(nueva.texto, nueva.adjuntos.is_empty()) }
+    s.cola.retain { x => x.corrida != c.id }
+    if c.estado == "queued" { s.cola.push(nueva) }
+    if c.estado == "rolled_back" { s.sacar_corrida(c.id) }
+    s.ordenar_cola()
+    if s.borrador.corrige == c.id { s.soltar_correccion() }
+}
+
+pub fn App.oir_mensaje(mut s: App, m: EnCola) {
+    s.vista_sucia = true
+    s.turno.oidos.retain { x => x.mensaje != m.mensaje }
+    let unido = false
+    if s.turno.mensaje == m.mensaje {
+        s.turno.leer_orden(m.texto, m.adjuntos.is_empty())
+        unido = true
+    }
+    for q in mut s.cola { if q.mensaje == m.mensaje { q.unir(m); unido = true } }
+    if !unido {
+        if s.turno.oidos.len() >= 20 { let _ = s.turno.oidos.remove(0) ?? return }
+        s.turno.oidos.push(m.clone())
+    }
+    if m.automatico { s.soltar_correccion() }
+}
+
+priv fn EnCola.es_de(q: EnCola, it: Item) -> bool { (it.corrida.len() > 0 && q.corrida == it.corrida) || (it.mensaje.len() > 0 && q.mensaje == it.mensaje) }
+
+/// Un mensaje que espera se muestra en la cola y no todavía en la conversación.
+pub fn App.espera_turno(s: App, it: Item) -> bool {
+    if !(it.tipo is .Usuario) { return false }
+    for q in s.cola { if q.es_de(it) { return true } }
+    // Recién sacado, y el servidor todavía no lo confirmó.
+    for e in s.enviados { if e.que is .Sacado { mensaje, .. } && mensaje.es_de(it) { return true } }
+    false
+}
+
+pub fn App.lugar_en_cola(s: App, corrida: str) -> Option<u64> {
+    for i in 0..s.cola.len() { if s.cola[i].corrida == corrida { return .Some(i) } }
+    .None
+}
+
+/// Lo trae al campo; al mandarlo se corrige en su lugar de la cola.
+pub fn App.corregir(mut s: App, q: EnCola) {
+    if !q.de_usuario() || !s.borrador.corrige.is_empty() || s.copiando_para("") { return }
+    s.dejar_previos()
+    let anterior = std.mem.take(mut s.borrador)
+    s.devolver_borrador(reserva_de(s.borrador_de), anterior)
+    let (referencia, muestra, resto) = partir_cita(sin_firma(q.texto))
+    let (texto, menciones) = leer_menciones(resto)
+    // El registro ya está entre los del mensaje.
+    let cita: Option<Cita> = if muestra.len() > 0 { .Some(Cita { referencia, registro: "", muestra }) } else { .None }
+    let adjuntos: Vec<Pendiente> = []
+    for a in q.adjuntos { adjuntos.push(Pendiente { clave: s.clave_nueva(), ruta: "", adjunto: a.clone(), carga: .Lista }) }
+    s.borrador = Borrador { texto, adjuntos, cita, menciones, registros: q.registros.clone(), corrige: q.corrida.clone() }
+    s.borrador.integrar_citas(s.movil.activo)
+    s.borrador.original = s.borrador.mensaje("", .Ya).cuerpo()
+    s.sugerencias = []
+    s.pedir_foco(.None, false)
+}
+
+pub fn App.en_la_cola(mut s: App, corrida: str, que: Toque) needs { std.sys.Random, std.sys.Clock } {
+    let i = s.lugar_en_cola(corrida) ?? return
+    if !s.cola[i].de_usuario() { return }
+    if que is .Corregir { .. } {
+        if s.desplegado is .Cola { s.desplegado = .Nada }
+        s.corregir(s.cola[i].clone())
+        return
+    }
+    if !s.conectada() { return }
+    let p = Para { id: uuid(), hilo: s.hilo.clone() }
+    if que is .Sacar { .. } {
+        if corrida == s.borrador.corrige { return }
+        // Se va de la vista en el momento; si el servidor no pudo, vuelve.
+        let clave = s.pedir(orden_sacar(p, corrida))
+        s.enviados.push(Enviado { clave, que: .Sacado { servidor: s.servidor.clone(), hilo: s.hilo.clone(), mensaje: s.cola[i].clone() } })
+        s.cola = [x.clone() for x in s.cola if x.corrida != corrida]
+        return
+    }
+    if que is .Adelantar { .. } {
+        if !s.puede_adelantar(s.cola[i]) { return }
+        let clave = s.pedir(orden_adelantar(p, corrida, s.corrida_de_envio()))
+        s.enviados.push(Enviado { clave, que: .Adelantado { hilo: s.borrador_de.clone(), corrida: corrida.clone() } })
+    } else if que is .Ordenar { hacia, .. } {
+        let antes = s.mover_antes_de(i, hacia) ?? return
+        let _ = s.pedir(orden_mover(p, corrida, if antes.is_empty() { .None } else { .Some(antes) }))
+    }
+}
+
+// --- Los toques ---
+
+pub fn App.tocar(mut s: App, move t: Toque) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    match move t {
+        .Escribir { texto } => {
+            s.borrador.texto = texto
+            s.sugerir()
+        },
+        .Teclear { ev, forma } => s.teclear(ev, forma),
+        .PedirPegar => {
+            s.escritura.pegar = true
+            s.pedir_foco(.None, false)
+            s.enfocar = true
+        },
+        .Pegar { rutas, texto } => if s.desplegado is .Comentario { indice, cita } {
+            let c = cita.clone()
+            s.pasaje.editor.insertar(mut c.comentario, texto, .Suelta)
+            s.desplegado = .Comentario { indice, cita: move c }
+        } else if rutas.is_empty() { s.insertar(s.con_fotos_copiadas(texto), .Suelta) } else if s.admite_salida() || s.admite_inicio() || s.conectada_a(s.servidor_actual()) { s.pegar_rutas("", rutas) } else { s.aviso = "Attachments need a connection to that computer" },
+        .Soltar { rutas } => s.soltar_rutas(rutas),
+        .Mandar => if !(s.desplegado is .Comentario { .. }) || s.guardar_comentario(true) { s.mandar(false) },
+        .CancelarSesion => { s.borrador.sesion_nueva = false },
+        .CerrarLimites => { s.comandos.topes = "" },
+        .ReanudarCupo { corrida, vuelve, sola } => s.reanudar_cupo(corrida, vuelve, sola),
+        .ConfirmarOpinion { aceptar } => s.confirmar_opinion(aceptar),
+        .AtajoEnvio { accion } => s.atajo_envio(accion),
+        .RecuperarBorrador { indice } => s.recuperar_mensaje(indice),
+        .Prompt { accion } => s.tocar_prompt(accion),
+        .SalidaLocal { id, comprobar } => s.tocar_salida(id, comprobar),
+        .Continuar { proyecto } => s.continuar_en(proyecto),
+        .Relevo { descartar } => s.tocar_relevo(descartar),
+        .InicioMovil { hilo, cancelar } => s.tocar_inicio(hilo, cancelar),
+        .ReintentarInicio { indice } => if indice < s.por_lanzar.len() && s.por_lanzar[indice].destino is .None && s.clave_del_lanzamiento(s.por_lanzar[indice]) == s.borrador_de {
+            s.por_lanzar[indice].fallo = false
+            let local = s.local_en_linea()
+            if local.is_empty() { s.reintentar_local() } else {
+                // Al reintentar ya puede haber modelo, incluso antes de recibir la lista.
+                s.registrar_locales(local)
+                s.repensar()
+            }
+        },
+        .AlReves => s.mandar(true),
+        .Desplegar { que } => {
+            if que is .Modelos && !(s.desplegado is .Modelos) { s.abrir_modelos() } else {
+                if s.desplegado is .Modelos { s.pedir_foco(.None, false) }
+                s.desplegado = if s.desplegado == que { .Nada } else { que }
+                if s.desplegado is .Equipo {
+                    s.vincular_en = ""
+                    if s.proyecto_actual() is .Some(p) && p.vcs is .Kai && !p.clonable() && !s.consultando_kai(p) && s.en_linea().contains(p.servidor) {
+                        s.poner_kai(p.servidor, p.ruta, .Estado, .Identidad)
+                    }
+                }
+                s.eligiendo_permisos = false
+            }
+        },
+        .VerProveedor { instancia } => if s.desplegado is .Modelos {
+            s.viendo_proveedor = instancia
+            s.pedir_foco(.Some(campo_de_modelos()), false)
+            s.traer_eleccion = true
+            s.eligiendo_permisos = false
+        },
+        .BuscarModelo { texto } => { s.busca_modelo = texto },
+        .VerPermisos => { s.eligiendo_permisos = !s.eligiendo_permisos },
+        .Modelo { cual } => {
+            // En la Mac el menú sigue abierto para elegir también el razonamiento.
+            if s.movil.activo { s.desplegado = .Nada } else { s.pedir_foco(.Some(campo_de_modelos()), false) }
+            s.viendo_proveedor = ""
+            s.fijar_modelo(s.con_lo_de_antes(cual))
+        },
+        .Opcion { id, valor } => {
+            if s.movil.activo || !(s.desplegado is .Modelos) { s.desplegado = .Nada } else { s.pedir_foco(.Some(campo_de_modelos()), false) }
+            if s.actual is .Some(e) {
+                let nueva = e.con_valor(id, valor)
+                s.fijar_modelo(nueva)
+                if s.actual == .Some(nueva.clone()) { s.guardar_opciones(nueva) }
+            }
+        },
+        .Permisos { modo } => {
+            // Desde la lista de modelos, esa lista sigue abierta y muestra el nuevo.
+            if !(s.desplegado is .Modelos) { s.desplegado = .Nada }
+            s.eligiendo_permisos = false
+            if s.nuevo { s.permisos = modo } else if s.cambiar_hilo(orden_permisos(Para { id: uuid(), hilo: s.hilo.clone() }, modo)) is .Some(i) {
+                s.hilos[i].permisos = modo
+                s.repensar()
+            }
+        },
+        .Plan => s.alternar_plan(),
+        .Adjuntar => if s.admite_salida() || s.admite_inicio() || s.conectada_a(s.servidor_actual()) {
+            s.menu_de_adjuntos("")
+        },
+        .DesdeAdjuntos { opcion, destino } => s.usar_menu_adjuntos(opcion, destino),
+        .Elegidos { rutas } => {
+            s.adjuntar(rutas)
+            s.adjunta_a = ""
+        },
+        .Quitar { clave } => s.quitar_adjunto(clave),
+        .Reintentar { clave } => s.subir_otra_vez(clave),
+        .ResponderEntera { item } => {
+            s.pasaje = Pasaje {}
+            if s.cita_de(item) is .Some(c) { s.borrador.poner_cita(move c); s.pedir_foco(.None, false) }
+        },
+        .Citar { item } => if s.pasaje.abierto && s.pasaje.item == item {
+            let c = s.pasaje_elegido(item) ?? return
+            s.abrir_comentario(s.borrador.cuantas_citas(), move c)
+        } else if s.cita_de(item) is .Some(c) {
+            s.borrador.poner_cita(move c)
+            s.pasaje = Pasaje {}
+            s.pedir_foco(.None, false)
+        },
+        .EditarCita { indice, chip } => if s.borrador.pasaje(indice) is .Some(c) {
+            s.escritura.arrastra = false
+            s.escritura.cita_pulsada = .None
+            s.pasaje = Pasaje { chip: .Some(chip) }
+            s.abrir_comentario(indice, move c)
+        },
+        .TeclearComentario { indice, ev, forma } => if s.desplegado is .Comentario { indice: i, cita } && i == indice {
+            let c = cita.clone()
+            s.pasaje.editor.teclear(mut c.comentario, ev, forma)
+            let copiado = s.pasaje.editor.lo_copiado()
+            if !copiado.is_empty() { s.copiar_texto_plano(copiado) }
+            if std.mem.take(mut s.pasaje.editor.pegar) { s.escritura.pegar = true }
+            s.desplegado = .Comentario { indice, cita: move c }
+        },
+        .EscribirComentarioCita { indice, texto } => if s.desplegado is .Comentario { indice: i, cita } && i == indice {
+            s.desplegado = .Comentario { indice, cita: CitaPasaje { comentario: texto, ..cita.clone() } }
+        },
+        .ConfirmarComentarioCita => { let _ = s.guardar_comentario(false) },
+        .CancelarCita => if s.desplegado is .Comentario { .. } { s.cerrar_comentario() },
+        .QuitarCita { indice } => if s.desplegado is .Comentario { indice: i, .. } && i == indice {
+            if !s.cambiar_pasaje(indice, .None) { return }
+            s.cerrar_comentario()
+        },
+        .SinCita => {
+            s.borrador.sacar_cita()
+        },
+        .Sugerida { cual } => s.elegir_sugerencia(cual),
+        .Mover { hacia } => {
+            let n = s.sugerencias.len()
+            if n > 0 { s.sugerida = if hacia is .Abajo { (s.sugerida + 1) % n } else { (s.sugerida + n - 1) % n } }
+        },
+        .SinSugerencias => { s.sugerencias = [] },
+        .ColaEntera => { s.cola_entera = !s.cola_entera },
+        .AccionesDeCola { corrida } => { s.cola_abierta = if s.cola_abierta == corrida { "" } else { corrida } },
+        .SinCorregir => if !s.borrador.corrige.is_empty() && !s.guardando_correccion() {
+            s.terminar_correccion(s.borrador_de.clone(), false)
+        },
+        .Seguir => if !s.cola_de_usuario().is_empty() && s.conectada() { let _ = s.pedir(orden_simple(Para { id: uuid(), hilo: s.hilo.clone() }, "queue.resume")) },
+        .Adelantar { corrida } => s.en_la_cola(corrida, .Adelantar { corrida: "" }),
+        .Corregir { corrida } => s.en_la_cola(corrida, .Corregir { corrida: "" }),
+        .Sacar { corrida } => s.en_la_cola(corrida, .Sacar { corrida: "" }),
+        .Ordenar { corrida, hacia } => s.en_la_cola(corrida, .Ordenar { corrida: "", hacia }),
+    }
+}
+
+// --- Cómo se ve ---
+
+priv fn comp(move t: Toque) -> Msg { .Compositor { toque: t } }
+
+/// Lo que va arriba de la caja: en el celular la cola, y lo que se ofrece completar.
+priv fn alrededor(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    if e.movil { boton_de_cola(s, e, mut v) }
+    if !s.nuevo && s.abierto() is .Some(h) && h.mudando.len() > 0 { v.text("mudando", "Moving to ${corto(h.mudando, 40)}", e.tenue) }
+    if !s.sugerencias.is_empty() { sugerencias(s, e, mut v) }
+}
+
+pub fn campo_comentario(indice: u64) -> ui.Id {
+    ui.key("raiz").child("comentario").child("lugar").child("panel").child("cita-$indice").child("campo")
+}
+
+priv fn App.enfocar_cita(mut s: App, id: ui.Id) {
+    if s.movil.activo { s.movil.foco_cita = .Some(id) } else { s.pedir_foco(.Some(id), false) }
+}
+
+/// Hasta guardar, ni el envío ni la persistencia ven los cambios del editor.
+priv fn App.abrir_comentario(mut s: App, indice: u64, move cita: CitaPasaje) {
+    s.sugerencias = []
+    s.desplegado = .Comentario { indice, cita }
+    s.enfocar_cita(campo_comentario(indice))
+}
+
+priv fn App.cerrar_comentario(mut s: App) needs { std.sys.Random, std.sys.Clock } {
+    if s.voz.comentario is .Some(_) { s.cancelar_voz() }
+    s.desplegado = .Nada
+    s.pasaje = Pasaje {}
+    s.enfocar_cita(s.campo_del_mensaje())
+}
+
+priv fn App.guardar_comentario(mut s: App, enviar: bool) -> bool needs { std.sys.Random, std.sys.Clock } {
+    let .Comentario { indice, cita } = s.desplegado else { return false }
+    if s.voz.comentario == .Some(indice) {
+        if s.voz.fase is .Preparando { return false }
+        if s.voz.abierta() {
+            if !s.voz.guardar_cita {
+                s.voz.guardar_cita = true
+                if enviar { s.voz.mandar = .Some(.Normal) }
+                s.terminar_voz()
+            }
+            return false
+        }
+    }
+    if largo_utf16(cita.comentario) > TOPE_COMENTARIO_CITA {
+        s.enfocar_cita(campo_comentario(indice))
+        return false
+    }
+    let c = CitaPasaje { comentario: recortar_blancos(cita.comentario), ..cita.clone() }
+    if !s.cambiar_pasaje(indice, .Some(c)) { return false }
+    s.cerrar_comentario()
+    true
+}
+
+/// Cambiar o quitar un enlace no toca los separadores que escribió el usuario.
+priv fn App.cambiar_pasaje(mut s: App, indice: u64, move nueva: Option<CitaPasaje>) -> bool {
+    let previas = s.borrador.citas.len()
+    if indice < previas {
+        if nueva is .Some(c) { s.borrador.citas[indice] = c.clone() }
+        else { let _ = s.borrador.citas.remove(indice) ?? return false }
+        return true
+    }
+    let citas = citas_en_texto(s.borrador.texto)
+    let i = indice - previas
+    if i < citas.len() {
+        let enlace = if nueva is .Some(c) { c.enlace() } else { "" }
+        s.reemplazar(citas[i].desde, citas[i].hasta, enlace, .Suelta)
+        return true
+    }
+    if i != citas.len() { return false }
+    let c = nueva ?? return false
+    if s.movil.activo { s.borrador.citas.push(move c) }
+    else {
+        s.borrador.integrar_citas(false)
+        s.insertar_pasaje(c.enlace())
+    }
+    true
+}
+
+/// Android usa un campo de texto nativo y una fila aparte para las citas.
+priv struct FilasCitas { etiquetas: Vec<str> = [], filas: Vec<u64> = [0], usado: f32 = 0.0 }
+
+priv fn medir_citas(s: App, e: Estilos, ancho: f32, mut v: ui.View<Msg>) -> FilasCitas {
+    let out = FilasCitas {}
+    let letra = ui.Font.sized(14.0 * e.k, ui.FACE_MEDIUM)
+    let extra = 34.0 * e.k
+    let maximo = std.num.max(1.0, std.num.min(16.0 * letra.effective_pt(), ancho - extra))
+    for i in 0..s.borrador.citas.len() {
+        let texto = encajar(s.borrador.citas[i].rotulo(), letra, letra.effective_pt(), maximo, mut v)
+        let w = v.measure_text(texto, letra) + extra
+        if out.usado > 0.0 && out.usado + w > ancho {
+            out.filas.push(i)
+            out.usado = 0.0
+        }
+        out.usado += w + 5.0 * e.k
+        out.etiquetas.push(move texto)
+    }
+    out.filas.push(s.borrador.citas.len())
+    out
+}
+
+priv fn fila_citas(c: FilasCitas, e: Estilos, j: u64, alto: f32, mut v: ui.View<Msg>) {
+    let estilo = v.style(letra(hex(paleta(e.oscuro, e.movil).cita), 14.0 * e.k, ui.FACE_MEDIUM))
+    let boton = v.style(ui.Style { pad: ui.Insets.zero(), radius: 4.0, ..v.lookup_style(e.fila) })
+    v.row("fila-$j", ui.Box { w: .Fill, h: .Fixed { pt: alto }, gap: 5.0 * e.k, align: .Center }) { mut v =>
+        for indice in c.filas[j]..c.filas[j + 1] {
+            v.row("pasaje-$indice", ui.Box { w: .Hug, h: .Fill, align: .Center, gap: 3.0 * e.k, style: boton }) { mut v =>
+                v.on_click(comp(.EditarCita { indice, chip: v.scope_id() }))
+                icono(e, "comillas", .Citar, .Cita, 14.0, mut v)
+                v.text("que", c.etiquetas[indice], estilo)
+                icono(e, "editar", .Lapiz, .Cita, 14.0, mut v)
+            }
+        }
+    }
+}
+
+priv fn comentarios_de_citas(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    if s.borrador.citas.is_empty() || !e.movil { return }
+    let c = medir_citas(s, e, e.ancho - 62.0, mut v)
+    let alto = std.num.max(36.0, 25.0 * e.k)
+    let h = std.num.min((c.filas.len() - 1).to_f32() * alto, std.num.max(alto, e.alto * 0.25))
+    v.scroll("citas", ui.Box { w: .Fill, h: .Fixed { pt: h }, pad: ui.Insets { left: 9.0 } }) { mut v =>
+        for j in 0..c.filas.len() - 1 { fila_citas(c, e, j, alto, mut v) }
+    }
+}
+
+/// Lo que acompaña al mensaje, adentro de la caja y arriba del campo.
+priv fn acompana(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    let b = s.borrador
+    let orilla = ui.Insets { left: 8.0 }
+    avisos_del_comando(s, e, mut v)
+    aviso_de_cupo(s, e, mut v)
+    aviso_de_cow(s, e, mut v)
+    estado_del_clon(s, e, mut v)
+    estado_de_la_copia(s, e, mut v)
+    if s.nuevo && s.grupo_nuevo is .Some(g) { grupo_del_borrador(s, e, g, mut v) }
+    // Una sola fila, aun con varios fallidos. Al cambiar, el borrador actual pasa al final.
+    let pendientes = [i for i in 0..s.recuperables.len() if s.recuperables[i].clave == s.borrador_de]
+    if !pendientes.is_empty() && b.corrige.is_empty() {
+        let indice = pendientes[0]
+        let otro = s.recuperables[indice].borrador
+        let muestra = nombres_de_fotos(primera_linea(otro.texto))
+        if muestra.is_empty() && !otro.adjuntos.is_empty() { muestra = otro.adjuntos[0].adjunto.nombre.clone() }
+        if muestra.is_empty() && !otro.citas.is_empty() { muestra = otro.citas[0].muestra() }
+        if muestra.is_empty() && otro.cita is .Some(c) { muestra = c.muestra.clone() }
+        let estado = if pendientes.len() == 1 { "Unsent draft" } else { "${pendientes.len()} unsent drafts" }
+        v.row("recuperable", ui.Box { w: .Fill, gap: 8.0, align: .Center, pad: orilla }) { mut v =>
+            v.text_box("mensaje", recortar("$estado · $muestra", e.pt(14.0, 13.5), e.columna - 130.0), .Fill, .Hug, e.apagado)
+            v.button_styled("recuperar", if b.vacio() { "Restore" } else { "Swap drafts" }, e.boton, comp(.RecuperarBorrador { indice }))
+        }
+    }
+    if s.nuevo {
+        if !e.movil { inicios_del_proyecto(s, e, mut v) }
+        for i in 0..s.por_lanzar.len() {
+            let x = s.por_lanzar[i]
+            if x.destino is .None && s.clave_del_lanzamiento(x) == s.borrador_de {
+                v.row("pendiente-$i", ui.Box { w: .Fill, gap: 8.0, align: .Center, pad: orilla }) { mut v =>
+                    let estado = if x.fallo { "Not sent" } else { "Queued" }
+                    v.text_box("mensaje", "$estado · ${corto(nombres_de_fotos(primera_linea(x.borrador.texto)), 70)}", .Fill, .Hug, e.apagado)
+                    if x.fallo { v.button_styled("reintentar", "Retry", e.boton, comp(.ReintentarInicio { indice: i })) }
+                }
+            }
+        }
+    }
+    // En la Mac lo dice la burbuja que se está editando.
+    if e.movil && b.corrige.len() > 0 {
+        v.row("corrige", ui.Box { w: .Fill, gap: 8.0, align: .Center, pad: orilla }) { mut v =>
+            icono(e, "icono", .Lapiz, .Apagado, 16.0, mut v)
+            let guardando = s.guardando_correccion()
+            v.text_box("que", if guardando { "Saving queued message…" } else { "Editing queued message" }, .Fill, .Hug, e.apagado)
+            if !guardando { v.button_styled("dejar", "Cancel", e.plano, comp(.SinCorregir)) }
+        }
+    }
+    if b.cita is .Some(c) {
+        v.row("cita", ui.Box { w: .Fill, gap: 8.0, align: .Center, pad: orilla }) { mut v =>
+            icono(e, "icono", .Responder, .Apagado, 14.0, mut v)
+            v.text_box("que", recortar("Replying to: ${c.muestra}", e.pt(14.0, 13.5), e.columna - 110.0), .Fill, .Hug, e.apagado)
+            boton_icono(e, "quitar", .Cerrar, .Apagado, "Remove", false, comp(.SinCita), mut v)
+        }
+    }
+    comentarios_de_citas(s, e, mut v)
+    if !b.adjuntos.is_empty() { if e.movil { adjuntos_movil(s, e, b.adjuntos, mut v) } else { adjuntos(s, e, b.adjuntos, e.columna - 18.0 - 2.0 * ORILLA_X, mut v) } }
+}
+
+/// Lo que se lee en el campo vacío.
+priv fn ayuda_del_mensaje(s: App) -> str {
+    if s.corrida_de_envio().is_empty() { "Ask anything. @ files, $$ skills, / commands" } else if s.entrega(false) is .Cola { "Queue a message" } else { "Steer the agent" }
+}
+
+priv fn compositor(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    alrededor(s, e, mut v)
+    if s.por_responder() is .Some(i) { compositor_de_pregunta(s, e, s.items[i], mut v); return }
+    v.col("compositor", ui.Box { w: .Fill, gap: 4.0, style: e.caja }) { mut v =>
+        acompana(s, e, mut v)
+        campo_de_escribir(s, e, ayuda_del_mensaje(s), mut v)
+        atajos_del_mensaje(s, mut v)
+        if s.nadie_escribe && !e.movil {
+            v.key(.Char { ch: 's' }, ui.Mods { cmd: !std.os.linux(), ctrl: std.os.linux() }, comp(.Prompt { accion: .Atajo }))
+        }
+        if !s.sugerencias.is_empty() {
+            for k in [ui.KeyIn.Enter, ui.KeyIn.Tab] { v.on_key(k, ui.Mods {}, comp(.Sugerida { cual: s.sugerida })) }
+            v.on_key(.Up, ui.Mods {}, comp(.Mover { hacia: .Arriba }))
+            v.on_key(.Down, ui.Mods {}, comp(.Mover { hacia: .Abajo }))
+            v.on_key(.Escape, ui.Mods {}, comp(.SinSugerencias))
+        }
+        error_dictado(s, e, mut v)
+        controles(s, e, mut v)
+    }
+}
+
+/// Un mismo destino para el + de Android y el clip de escritorio.
+priv fn boton_adjuntar(e: Estilos, escritorio: f32, move msg: Msg, mut v: ui.View<Msg>) {
+    if e.movil {
+        boton_icono_de(e, "adjuntar", (.Mas, .Acento, 20.0), 44.0, "Add attachment", e.de_icono, move msg, mut v)
+    } else {
+        boton_icono_de(e, "adjuntar", (.Adjuntar, .Apagado, 16.0), escritorio, "Attach files", e.de_icono, move msg, mut v)
+    }
+}
+
+/// El renglón de abajo de la caja: adjuntar, con qué se trabaja, y mandar o frenar.
+priv fn controles(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    v.row("controles", ui.Box { w: .Fill, gap: if e.movil { 2.0 } else { 4.0 }, align: .Center }) { mut v =>
+        let lado: f32 = if e.movil { 36.0 } else { 30.0 }
+        boton_adjuntar(e, lado, comp(.Adjuntar), mut v)
+        let logo = s.logo_del_modelo()
+        // En el celular el modelo cede lo que haga falta para que entre todo.
+        let letra = ui.Font.sized(e.pt(14.0, 13.5), ui.FACE_REGULAR)
+        let esfuerzo = s.esfuerzo_visible()
+        let valores = [(o.id.clone(), o.rotulo(s.valor_de(o))) for o in s.opciones if o.id == esfuerzo]
+        let detalle = if valores.is_empty() { "" } else { valores[0].1.clone() }
+        let entra: f32 = 260.0
+        let onda = 0.0f32
+        let rapido = s.rapido_activo()
+        let de_rayo = if rapido { 14.0 * e.k + if e.movil { 2.0 } else { 4.0 } } else { 0.0 }
+        // Los de siempre están en la lista de modelos.
+        let otros_permisos = s.actual is .Some(_) && s.permisos != s.permisos_de_fabrica()
+        if e.movil {
+            // Dos márgenes de 10, la caja, el + y el botón de enviar. Cada control
+            // tiene 6 de cada lado y hay 2 de separación entre botones.
+            entra = e.ancho - de_rayo - 38.0 - 44.0 - lado - 8.0
+            if s.muestra_microfono() { entra -= 42.0 }
+            if otros_permisos { entra -= lado + 2.0 }
+            if s.plan { entra -= lado + 2.0 }
+            if s.puede_alternar_envio() { entra -= lado + 2.0 }
+            if !valores.is_empty() {
+                let por_opcion = (entra - lado) / valores.len().to_f32() - 15.0
+                for o in mut valores {
+                    o.1 = encajar(o.1, letra, letra.effective_pt(), por_opcion, mut v)
+                    entra -= v.measure_text(o.1, letra) + 15.0
+                }
+            }
+            entra -= 12.0 + if s.rotulo.len() > 0 { 5.0 + 16.0 * e.k } else { 0.0 }
+        } else {
+            // El dictado usa el espacio libre de la fila. Primero cede la onda,
+            // después el nombre del modelo. El cuadro de texto conserva sus límites.
+            let libre = e.columna - de_rayo - 18.0 - 34.0 - 32.0 - 32.0 - 34.0 - 8.0
+            if !s.prompts.is_empty() { libre -= 66.0 }
+            if otros_permisos { libre -= if e.columna < 560.0 { 34.0 } else { 42.0 + v.measure_text(rotulo_de_permisos(s.permisos), letra) } }
+            if s.plan { libre -= 34.0 }
+            if s.puede_alternar_envio() { libre -= 34.0 }
+            for o in valores { libre -= v.measure_text(o.1, letra) + 20.0 }
+            let pide = if !s.voz.dictado || s.voz.comentario is .Some(_) { 0.0f32 } else if s.voz.fase is .Falla { 236.0 } else if s.voz.abierta() { 156.0 } else { 0.0 }
+            onda = std.num.min(pide, std.num.max(libre - 36.0, 0.0))
+            boton_de_notas(s, e, mut v)
+            boton_de_prompts(s, e, mut v)
+            entra = std.num.min(entra, std.num.max(libre - onda - 42.0, 0.0))
+        }
+        v.spacer("aire", .Fill, .Fixed { pt: 1.0 })
+        let abierto = s.desplegado is .Modelos
+        let abrir = comp(.Desplegar { que: .Modelos })
+        if s.nuevo && s.servidor_actual().is_empty() {
+            v.text("local", "Waiting for local T3 Code", e.apagado)
+        } else if e.movil && s.rotulo.is_empty() && s.encola_sin_red() {
+            // Al abrir sin señal ya conocemos el modelo del hilo, pero
+            // todavía no tenemos el catálogo con los nombres y el selector.
+            let nombre = if !s.nuevo && s.abierto() is .Some(h) && h.modelo is .Some(m) { m.modelo.clone() }
+                else if s.nuevo && s.eleccion is .Some(m) { m.modelo.clone() } else { "Offline" }
+            v.text("sin-red", encajar(nombre, letra, letra.effective_pt(), entra, mut v), e.apagado)
+        } else if !s.rotulo.is_empty() && entra < 32.0 * e.k {
+            boton_icono_de(e, "selector", (logo, .Apagado, 16.0), lado, "Model: ${s.rotulo}", if abierto { e.pestana_elegida } else { e.pestana }, abrir, mut v)
+        } else {
+            let nombre = if s.rotulo.len() > 0 { s.rotulo.clone() } else { "No agent is ready" }
+            control(e, "selector", if s.rotulo.len() > 0 { .Some(logo) } else { .None }, encajar(nombre, letra, letra.effective_pt(), entra, mut v), if e.movil { "" } else { detalle }, "Model", abierto, abrir, mut v)
+        }
+        if rapido { icono(e, "fast", .Rayo, .Aviso, 14.0, mut v) }
+        if s.actual is .Some(_) {
+            if e.movil { for o in valores {
+                let que = Desplegado.Opcion { id: o.0.clone() }
+                control(e, "op-${o.0}", .None, o.1, "", o.0, s.desplegado == que, comp(.Desplegar { que }), mut v)
+            } }
+            if otros_permisos {
+                let que = icono_de_permisos(s.permisos)
+                if e.columna < 560.0 { boton_icono_de(e, "permisos", (que, .Texto, 16.0), lado, "Permissions: ${rotulo_de_permisos(s.permisos)}", if s.desplegado is .Permisos { e.control_abierto } else { e.control }, comp(.Desplegar { que: .Permisos }), mut v) } else { control(e, "permisos", .Some(que), rotulo_de_permisos(s.permisos), "", "Permissions", s.desplegado is .Permisos, comp(.Desplegar { que: .Permisos }), mut v) }
+            }
+            // Como T3, no ofrece empezar a planificar; un hilo que ya planifica se tiene que poder sacar.
+            if s.plan { boton_icono_de(e, "plan", (.Plan, .Acento, 16.0), lado, "Plan mode is on", e.control_abierto, comp(.Plan), mut v) }
+        }
+        envio_alternativo(s, e, mut v)
+        if e.movil { boton_dictado(s, e, mut v) }
+        else if s.voz.comentario is .Some(_) { boton_icono(e, "dictado", .Microfono, .Apagado, "Dictate into draft", false, voz(.Empezar { dictado: true }), mut v) }
+        else { botones_voz(s, e, onda, mut v) }
+        mandar_o_frenar(s, e, mut v)
+    }
+}
+
+/// Un hilo nuevo en una computadora que ya contó qué agentes tiene, y no hay ninguno: se dice donde va el modelo.
+pub fn App.sin_agente(s: App) -> bool {
+    if !s.nuevo || s.eleccion is .Some(_) { return false }
+    let .Some(p) = s.proyecto_destino() else { return false }
+    s.equipo(p.servidor) is .Some(i) && s.equipos[i].enlace is .EnLinea && s.equipos[i].config is .Some(_)
+}
+
+/// Al lado de enviar se ofrece también la otra manera (encolar o guiar).
+pub fn App.puede_alternar_envio(s: App) -> bool {
+    let activa = s.corrida_de_envio()
+    !activa.is_empty() && s.admite_guia(activa) && s.borrador.corrige.is_empty() && (!s.borrador.texto.trim().is_empty() || !s.borrador.adjuntos.is_empty() || !s.borrador.citas.is_empty())
+}
+
+priv fn envio_alternativo(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    let lado: f32 = if e.movil { 36.0 } else { 30.0 }
+    let local = !(s.comando_local() is .Nada)
+    let encola = !local && s.entrega(false) is .Cola
+    if !local && s.puede_alternar_envio() {
+        // La otra manera, a mano para este mensaje.
+        if encola { boton_icono_de(e, "guiar", (.Redirigir, .Apagado, 16.0), lado, "Steer", e.de_icono, comp(.AlReves), mut v) } else { boton_icono_de(e, "encolar", (.ALaCola, .Apagado, 16.0), lado, "Queue", e.de_icono, comp(.AlReves), mut v) }
+    }
+}
+
+/// Con algo escrito manda (o lo pone en la cola); sin nada escrito y el agente trabajando, frena.
+priv fn mandar_o_frenar(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    let b = s.borrador
+    let lado: f32 = if e.movil { 36.0 } else { 30.0 }
+    let trabaja = !s.corrida_de_envio().is_empty()
+    let corrige = b.corrige.len() > 0
+    // Mandar durante el dictado lo termina y manda lo que se dijo.
+    let hay = b.texto.trim().len() > 0 || !b.citas.is_empty() || !b.adjuntos.is_empty() || (s.voz.dictado && s.voz.abierta() && s.voz.clave == s.borrador_de) || s.dictado_por_mandar()
+    if trabaja && !hay && !corrige {
+        boton_icono_de(e, "frenar", (.Parar, .Parar, 12.0), if e.movil { lado } else { 32.0 }, "Interrupt", e.frenar, .Frenar, mut v)
+        return
+    }
+    if !trabaja && !hay && !corrige && s.cola_retenida() {
+        boton_icono_de(e, "seguir-cola", (.Seguir, .Sobre, 16.0), lado, "Resume thread", e.mandar, comp(.Seguir), mut v)
+        return
+    }
+    let local = !(s.comando_local() is .Nada)
+    let encola = !local && trabaja && s.entrega(false) is .Cola
+    let que: Icono = if corrige { .Tilde } else if encola { .ALaCola } else { .Enviar }
+    let suben = s.copiando_para("")
+    let fallaron = false
+    let inicio = s.admite_inicio()
+    let sin_red = s.encola_sin_red()
+    for p in b.adjuntos {
+        if (sin_red || (inicio && p.carga is .Subiendo)) && p.puede_esperar() { continue }
+        match p.carga {
+            .Subiendo => suben = true,
+            .Fallo { .. } => fallaron = true,
+            .Lista => (),
+        }
+    }
+    let espera = s.motivo_de_espera()
+    let clonando = !espera.is_empty()
+    let dice = if clonando { espera } else if s.lanzando { "Starting…" } else if fallaron { "Retry or remove the failed attachment" } else if suben { "Uploading…" } else if local { "Run command" } else if corrige { "Save" } else if sin_red { "Queue offline" } else if encola { "Queue" } else { "Send" }
+    // Con un adjunto a medio subir o fallido se ve apagado; si lo tocan igual, `mandar` dice por qué no sale.
+    let comentarios_validos = for c in b.citas { if largo_utf16(c.comentario) > TOPE_COMENTARIO_CITA { break false } } else { true }
+    let listo = hay && !clonando && comentarios_validos && !suben && !fallaron && !s.lanzando && !s.sin_agente() && !(s.movil.dictado.fase is .Preparando && s.dictado_a_la_vista()) && !(corrige && s.guardando_correccion())
+    // Sin nada para mandar, la flecha es más chica y más gris.
+    let (tinta, pt): (Tinta, f32) = if listo { (.Sobre, 16.0) } else if que is .Enviar { (.Tenue, if e.movil { 16.0 } else { 14.0 }) } else { (.Apagado, 16.0) }
+    boton_icono_de(e, "mandar", (que, tinta, pt), lado, dice, if listo { e.mandar } else { e.mandar_apagado }, comp(.Mandar), mut v)
+}
+
+/// Algo que se elige de una lista. El que lleva logo es el modelo, y resalta.
+/// `detalle` va apagado después del nombre, como el razonamiento junto al modelo.
+priv fn control(e: Estilos, clave: str, logo: Option<Icono>, texto: str, detalle: str, dice: str, abierto: bool, move msg: Msg, mut v: ui.View<Msg>) {
+    v.row(clave, ui.Box { w: .Hug, h: .Fixed { pt: if e.movil { 36.0 } else { 30.0 } }, gap: if e.movil { 5.0 } else { 6.0 }, align: .Center, style: if abierto { e.control_abierto } else { e.control } }) { mut v =>
+        v.on_click(msg)
+        v.describe(0, if detalle.is_empty() { "$dice: $texto" } else { "$dice: $texto, $detalle" })
+        if logo is .Some(l) { icono(e, "logo", l, .Apagado, 16.0, mut v) }
+        v.text("texto", texto, if logo is .Some(_) { e.chico } else { e.apagado })
+        if !detalle.is_empty() { v.text("detalle", detalle, e.apagado) }
+    }
+}
+
+/// El valor de una opción en el modelo elegido, si hay uno.
+pub fn App.valor_de(s: App, o: OpcionModelo) -> Option<Valor> { if s.actual is .Some(x) { x.valor_de(o) } else { .None } }
+
+/// Lo que se abrió desde un control de la caja; `entra` es el alto que hay.
+priv fn desplegado(s: App, e: Estilos, entra: f32, mut v: ui.View<Msg>) {
+    match s.desplegado {
+        .Nada | .Comentario { .. } => (),
+        .Prompts => lista_de_prompts(s, e, entra, mut v),
+        .Cola => lista_de_cola(s, e, entra, mut v),
+        .Adjuntar { destino, pregunta } => opciones_adjuntos(s, e, destino, pregunta, mut v),
+        .Modelos => {
+            let esfuerzo = s.esfuerzo_visible()
+            // En la Mac van en la columna del razonamiento y al pie.
+            let llaves = [o.clone() for o in s.opciones if e.movil && o.id != esfuerzo]
+            let fila: f32 = if e.movil { 24.0 + 20.0 * e.k } else { 32.0 }
+            // Lo que ocupa todo lo de abajo de los modelos.
+            let hay_permisos = e.movil && s.actual is .Some(_) && !s.permisos_posibles.is_empty()
+            let elige = s.eligiendo_permisos && hay_permisos
+            let de_permisos = if !hay_permisos { 0.0f32 } else { fila + ALTO_DE_RAYA + 4.0 } + if elige { ALTO_DE_RAYA + 2.0 + (alto_de_permiso(e) + 2.0) * s.permisos_posibles.len().to_f32() } else { 0.0 }
+            let de_llaves = if llaves.is_empty() { 0.0f32 } else { ALTO_DE_RAYA + 2.0 + (fila + 2.0) * llaves.len().to_f32() }
+            // Donde no entra todo, los permisos van en el lugar de los modelos.
+            if elige && entra - de_permisos - de_llaves < 3.0 * fila {
+                pie_de_permisos(s, e, entra, .None, mut v)
+                return
+            }
+            // En horizontal se comparte una fila con los permisos para dejar
+            // al menos dos íconos a la vista. Si hay más controles se desplazan.
+            let junto = e.movil && hay_permisos && !elige && llaves.len() == 1 && entra - de_permisos - de_llaves < 3.0 * fila
+            let tope = std.num.max(fila, entra - de_permisos - 2.0 * fila - ALTO_DE_RAYA - 4.0)
+            let desplazar = !junto && llaves.len() > 1 && de_llaves - ALTO_DE_RAYA - 4.0 > tope
+            let para_llaves = if junto { 0.0f32 } else if desplazar { tope + ALTO_DE_RAYA + 4.0 } else { de_llaves }
+            let grupo = s.proveedor_en_lista()
+            // Los interruptores son del modelo actual, no de otra cuenta que se esté mirando.
+            let de_otro = grupo is .Some(i) && s.actual is .Some(x) && s.modelos[i].instancia != x.instancia
+            if de_otro { llaves.clear() }
+            selector_de_modelos(s, e, grupo, entra - de_permisos - para_llaves, para_llaves, mut v) { reserva, mut v =>
+                if !junto && !llaves.is_empty() {
+                    raya_de_lista(e, "raya", mut v)
+                    if desplazar {
+                        v.scroll("interruptores", ui.Box { w: .Fill, h: .Fixed { pt: tope }, gap: 2.0 }) { mut v =>
+                            for o in llaves { opcion_del_catalogo(s, e, o, fila, ancho_del_menu(e) - 40.0 - reserva, mut v) }
+                        }
+                    } else { for o in llaves { opcion_del_catalogo(s, e, o, fila, ancho_del_menu(e) - 40.0 - reserva, mut v) } }
+                }
+            }
+            if e.movil { pie_de_permisos(s, e, entra, if junto && !llaves.is_empty() { .Some(llaves[0].clone()) } else { .None }, mut v) }
+        },
+        .Opcion { id } => for o in s.opciones {
+            if o.id != id { continue }
+            let fila: f32 = if e.movil { 24.0 + 20.0 * e.k } else { 30.0 }
+            let titulo = 14.0 + 18.0 * e.k
+            let alto = entra - titulo - 2.0
+            v.row("titulo", ui.Box { w: .Fill, h: .Fixed { pt: titulo }, align: .Center, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
+                v.text("que", recortar(o.rotulo(.None), e.pt(12.0, 12.5), ancho_de_opciones(e) - 32.0), e.tenue)
+            }
+            if (fila + 2.0) * o.valores.len().to_f32() - 2.0 <= alto {
+                valores_de_opcion(s, e, o, fila, ancho_de_opciones(e) - 34.0, mut v)
+            } else {
+                v.scroll("valores-$id", ui.Box { w: .Fill, h: .Fixed { pt: std.num.max(alto, fila) }, gap: 2.0 }) { mut v =>
+                    valores_de_opcion(s, e, o, fila, ancho_de_opciones(e) - 34.0, mut v)
+                }
+            }
+        },
+        .Equipo => lista_de_equipos(s, e, entra, mut v),
+        .Donde => lista_de_modos(s, e, mut v),
+        .Base => lista_de_ramas(s, e, entra, mut v),
+        .Permisos => filas_de_permisos(e, s.permisos_posibles, s.permisos, mut v) { m => comp(.Permisos { modo: m.clone() }) },
+    }
+}
+
+priv fn ancho_de_opciones(e: Estilos) -> f32 { std.num.min(200.0 * e.k, e.ancho - 2.0 * e.al_costado()) }
+
+priv fn valores_de_opcion(s: App, e: Estilos, o: OpcionModelo, fila: f32, entra: f32, mut v: ui.View<Msg>) {
+    let actual = s.valor_de(o)
+    let fuente = v.lookup_style(e.chico).font
+    for i in 0..o.valores.len() {
+        let valor = Valor.Texto { texto: o.valores[i].clone() }
+        let si = actual == .Some(valor.clone())
+        let ancho = entra - if si { 8.0 + 14.0 * e.k } else { 0.0 }
+        let texto = encajar(o.rotulos[i], fuente, fuente.effective_pt(), ancho, mut v)
+        v.row("v-${o.valores[i]}", ui.Box { w: .Fill, h: .Fixed { pt: fila }, gap: 8.0, align: .Center, style: if si { e.fila_elegida } else { e.fila } }) { mut v =>
+            v.on_click(comp(.Opcion { id: o.id.clone(), valor }))
+            v.text_box("texto", texto, .Fill, .Hug, e.chico)
+            if si { icono(e, "esta", .Tilde, .Apagado, 14.0, mut v) }
+        }
+    }
+}
+
+/// Separa las partes de una lista, sin pegarse a la fila marcada. Ocupa `ALTO_DE_RAYA` y el aire entre filas.
+priv fn raya_de_lista(e: Estilos, clave: str, mut v: ui.View<Msg>) { v.col(clave, ui.Box { w: .Fill, h: .Fixed { pt: ALTO_DE_RAYA }, justify: .Center }) { mut v => v.rect("raya", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: e.raya }) } }
+
+priv const ALTO_DE_RAYA: f32 = 5.0
+
+/// Lo que ocupa cada permiso con su explicación.
+priv fn alto_de_permiso(e: Estilos) -> f32 { if e.movil { 24.0 + 34.0 * e.k } else { 46.0 } }
+
+priv fn permisos_del_pie(s: App, e: Estilos, mut v: ui.View<Msg>) { filas_de_permisos(e, s.permisos_posibles, s.permisos, mut v) { m => comp(.Permisos { modo: m.clone() }) } }
+
+/// Al pie de los modelos, como en T3: los permisos que hay y, al tocarlos, los que se pueden elegir.
+priv fn pie_de_permisos(s: App, e: Estilos, entra: f32, junto: Option<OpcionModelo>, mut v: ui.View<Msg>) {
+    if s.actual is .None || s.permisos_posibles.is_empty() { return }
+    let fila: f32 = if e.movil { 24.0 + 20.0 * e.k } else { 32.0 }
+    raya_de_lista(e, "raya-permisos", mut v)
+    if s.eligiendo_permisos {
+        let piden = (alto_de_permiso(e) + 2.0) * s.permisos_posibles.len().to_f32() - 2.0
+        let hay = std.num.max(entra - fila - 2.0 * ALTO_DE_RAYA - 6.0, fila)
+        // Un `scroll` no se ajusta a lo que tiene: solo si no entran.
+        if piden <= hay {
+            v.col("permisos", ui.Box { w: .Fill, gap: 2.0 }) { mut v => permisos_del_pie(s, e, mut v) }
+        } else { v.scroll("permisos", ui.Box { w: .Fill, h: .Fixed { pt: hay }, gap: 2.0 }) { mut v => permisos_del_pie(s, e, mut v) } }
+        raya_de_lista(e, "raya-pie", mut v)
+    }
+    v.row("pie", ui.Box { w: .Fill, h: .Fixed { pt: fila }, justify: .End, align: .Center }) { mut v =>
+        if junto is .Some(o) {
+            let ancho = v.measure_text(rotulo_de_permisos(s.permisos), v.lookup_style(e.espera).font) + 26.0 * e.k + 26.0
+            opcion_del_catalogo(s, e, o, fila, ancho_del_menu(e) - 40.0 - ancho, mut v)
+        }
+        boton_de_permisos(s, e, fila, mut v)
+    }
+}
+
+priv fn boton_de_permisos(s: App, e: Estilos, fila: f32, mut v: ui.View<Msg>) {
+    v.row("permisos", ui.Box { w: if e.movil { .Hug } else { .Fill }, h: .Fixed { pt: fila }, gap: 6.0, align: .Center, style: if s.eligiendo_permisos { e.control_abierto } else { e.control } }) { mut v =>
+        v.on_click(comp(.VerPermisos))
+        v.describe(0, "Permissions: ${rotulo_de_permisos(s.permisos)}")
+        icono(e, "icono", icono_de_permisos(s.permisos), .Apagado, 14.0, mut v)
+        v.text("texto", rotulo_de_permisos(s.permisos), e.espera)
+        if !e.movil { v.spacer("aire", .Fill, .Fixed { pt: 1.0 }) }
+        icono(e, "flecha", if s.eligiendo_permisos { .Abajo } else { .Arriba }, .Apagado, 12.0, mut v)
+    }
+}
+
+priv fn sugerencias(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    v.col("sugerencias", ui.Box { w: .Fill, gap: 2.0, style: e.menu }) { mut v =>
+        for i in 0..s.sugerencias.len() {
+            let g = s.sugerencias[i]
+            v.row("s-$i", ui.Box { w: .Fill, gap: 10.0, align: .Center, style: if i == s.sugerida { e.fila_elegida } else { e.fila } }) { mut v =>
+                v.on_click(comp(.Sugerida { cual: i }))
+                v.text("texto", recortar(g.texto, e.pt(14.0, 14.0), e.columna * 0.55), e.chico)
+                v.text_box("detalle", recortar(g.detalle, e.pt(12.0, 12.5), e.columna * 0.38), .Fill, .Hug, e.tenue)
+            }
+        }
+    }
+}
+
+/// La foto de un adjunto. Mientras se lee ya ocupa su cuadrado; si no se pudo leer, queda su nombre.
+priv fn App.foto_de(s: App, p: Pendiente) -> Option<u64> {
+    if !p.adjunto.imagen || (!p.verificar_en.is_empty() && p.carga is .Fallo { .. }) { return .None }
+    let i = s.imagen(if p.ruta.len() > 0 { "local:${p.clave}" } else { p.adjunto.id.clone() })?
+    if s.imagenes[i].estado is .Rota { .None } else { .Some(i) }
+}
+
+/// Como en T3: las fotos en cuadraditos con la cruz en la esquina, y abajo los archivos, uno por renglón.
+priv fn adjuntos(s: App, e: Estilos, todos: [Pendiente], ancho: f32, mut v: ui.View<Msg>) {
+    let por_fila = std.num.max(((ancho + 8.0) / (LADO_ADJUNTO + 8.0)).to_u64(), 1)
+    let fotos: Vec<(u64, Pendiente)> = []
+    let archivos: Vec<Pendiente> = []
+    for p in todos { if s.foto_de(p) is .Some(i) { fotos.push((i, p.clone())) } else { archivos.push(p.clone()) } }
+    v.col("adjuntos", ui.Box { w: .Fill, gap: 8.0, pad: ui.Insets { left: ORILLA_X, top: 6.0, right: ORILLA_X, bottom: 4.0 } }) { mut v =>
+        for fila in 0..(fotos.len() + por_fila - 1) / por_fila {
+            v.row("fotos-$fila", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+                for k in fila * por_fila..std.num.min((fila + 1) * por_fila, fotos.len()) { cuadradito(s.imagenes[fotos[k].0], fotos[k].1, mut v, e) }
+            }
+        }
+        let caja = v.style(ui.Style { radius: 10.0, shadow_alpha: 0.0, pad: ui.Insets { left: 10.0, right: 2.0, top: 2.0, bottom: 2.0 }, ..v.lookup_style(e.menu) })
+        for p in archivos {
+            v.row("a-${p.clave}", ui.Box { w: .Hug, gap: 6.0, align: .Center, style: caja }) { mut v =>
+                icono(e, "icono", .Archivo, .Apagado, 14.0, mut v)
+                v.text("nombre", recortar(p.adjunto.nombre, e.pt(14.0, 14.0), std.num.min(ancho - 220.0, 360.0)), e.chico)
+                match p.carga {
+                    .Subiendo => v.text("estado", if p.verificar_en.is_empty() { "Uploading…" } else { "Checking…" }, e.apagado),
+                    .Fallo { .. } => {
+                        v.text("estado", if p.verificar_en.is_empty() { "Upload failed" } else { "File unavailable" }, e.mal)
+                        if !p.verificar_en.is_empty() { v.button_styled("otra-vez", if p.ruta.is_empty() { "Check again" } else { "Attach again" }, e.boton, comp(.Reintentar { clave: p.clave })) }
+                        else if p.ruta.len() > 0 { boton_icono(e, "otra-vez", .Recargar, .Apagado, "Upload ${p.adjunto.nombre} again", false, comp(.Reintentar { clave: p.clave }), mut v) }
+                    },
+                    .Lista => v.text("estado", medida(p.adjunto.bytes), e.tenue),
+                }
+                boton_icono(e, "quitar", .Cerrar, .Apagado, "Remove ${p.adjunto.nombre}", false, comp(.Quitar { clave: p.clave }), mut v)
+            }
+        }
+        // El motivo, si dice algo que la persona pueda arreglar.
+        let grandes: u64 = 0
+        for p in todos { if p.carga is .Fallo { motivo } && motivo.contains("413") { grandes += 1 } }
+        if grandes > 0 { v.text("grandes", if grandes == 1 { "The file is too large for this computer's T3 Code" } else { "$grandes files are too large for this computer's T3 Code" }, e.mal) }
+    }
+}
+
+/// Lado de la foto adjunta: el `h-16` de T3.
+const LADO_ADJUNTO: f32 = 64.0
+
+/// La foto llena el cuadrado y se recorta lo que sobra; al tocarla se amplía.
+priv fn cuadradito(im: Imagen, p: Pendiente, mut v: ui.View<Msg>, e: Estilos) {
+    let (w, h) = (std.num.max(im.ancho, 1).to_f32(), std.num.max(im.alto, 1).to_f32())
+    let k = LADO_ADJUNTO / std.num.min(w, h)
+    let marco = v.style(ui.Style { radius: 10.0, clip_children: true, shadow_alpha: 0.0, pad: ui.Insets {}, ..v.lookup_style(e.menu) })
+    let cruz = v.style(ui.Style { bg: .Some(ui.Color.srgb(0, 0, 0, 0.65)), hover_bg: .Some(ui.Color.srgb(0, 0, 0, 0.85)), radius: 6.0 })
+    v.stack("a-${p.clave}", ui.Box { w: .Fixed { pt: LADO_ADJUNTO }, h: .Fixed { pt: LADO_ADJUNTO }, style: marco }) { mut v =>
+        v.row("foto", ui.Box { w: .Fixed { pt: LADO_ADJUNTO }, h: .Fixed { pt: LADO_ADJUNTO }, align: .Center, justify: .Center }) { mut v =>
+            if im.estado is .Lista {
+                v.on_click(.Ampliar { id: im.id.clone() })
+                v.describe(0, "Preview ${p.adjunto.nombre}")
+                v.image("imagen", ui.Size { w: w * k, h: h * k }, im.textura)
+            }
+        }
+        if p.carga is .Subiendo {
+            v.col("abajo", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
+                v.row("franja", ui.Box { w: .Fill, h: .Fixed { pt: 16.0 }, align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(ui.Color.srgb(0, 0, 0, 0.65)) }) }) { mut v =>
+                    v.text("estado", if p.verificar_en.is_empty() { "Uploading…" } else { "Checking…" }, v.style(letra(hex(0xffffff), 10.0, ui.FACE_MEDIUM)))
+                }
+            }
+        }
+        if p.carga is .Fallo { .. } {
+            // Sobre un velo rojo, para que se sepa cuál fue aunque haya varias con el mismo nombre.
+            v.col("fallo", ui.Box { w: .Fill, h: .Fill, justify: .End, pad: ui.Insets.all(4.0), style: v.style(ui.Style { bg: .Some(ui.Color.srgb(150, 20, 20, 0.45)) }) }) { mut v =>
+                if p.ruta.len() > 0 { boton_icono_de(e, "otra-vez", (.Recargar, .Sobre, 14.0), 20.0, "Upload failed. Upload ${p.adjunto.nombre} again", cruz, comp(.Reintentar { clave: p.clave }), mut v) }
+            }
+        }
+        v.row("esquina", ui.Box { w: .Fill, h: .Hug, justify: .End, pad: ui.Insets.all(4.0) }) { mut v =>
+            boton_icono_de(e, "quitar", (.Cerrar, .Sobre, 14.0), 20.0, "Remove ${p.adjunto.nombre}", cruz, comp(.Quitar { clave: p.clave }), mut v)
+        }
+    }
+}
+
+/// Uno por renglón: en el celular no entran al lado.
+priv fn adjuntos_movil(s: App, e: Estilos, todos: [Pendiente], mut v: ui.View<Msg>) {
+    let n = std.num.min(todos.len(), 3).to_f32()
+    v.scroll("adjuntos", ui.Box { w: .Fill, h: .Fixed { pt: 52.0 * n }, gap: 4.0, pad: ui.Insets { left: 12.0 } }) { mut v =>
+        for p in todos {
+            v.row("a-${p.clave}", ui.Box { w: .Fill, h: .Fixed { pt: 48.0 }, gap: 8.0, align: .Center }) { mut v =>
+                if p.adjunto.imagen && s.imagen(if p.ruta.len() > 0 { "local:${p.clave}" } else { p.adjunto.id.clone() }) is .Some(i) && s.imagenes[i].estado is .Lista {
+                    let im = s.imagenes[i]
+                    let k = 44.0 / std.num.max(std.num.min(im.ancho, im.alto), 1).to_f32()
+                    let marco = v.style(ui.Style { radius: 10.0, clip_children: true, shadow_alpha: 0.0, pad: ui.Insets {}, ..v.lookup_style(e.menu) })
+                    v.row("foto", ui.Box { w: .Fixed { pt: 44.0 }, h: .Fixed { pt: 44.0 }, align: .Center, justify: .Center, style: marco }) { mut v =>
+                        v.on_click(.Ampliar { id: im.id.clone() })
+                        v.describe(0, "Preview ${p.adjunto.nombre}")
+                        v.image("imagen", ui.Size { w: im.ancho.to_f32() * k, h: im.alto.to_f32() * k }, im.textura)
+                    }
+                }
+                v.text_box("nombre", corto(p.adjunto.nombre, 60), .Fill, .Hug, e.chico)
+                match p.carga {
+                    .Subiendo => v.text("estado", if p.por_subir { "Offline" } else { "Uploading…" }, e.apagado),
+                    .Fallo { motivo } => {
+                        v.text("estado", if motivo.contains("413") { "Too large" } else { "Upload failed" }, e.mal)
+                        if p.ruta.len() > 0 { boton_icono(e, "otra-vez", .Recargar, .Apagado, "Upload ${p.adjunto.nombre} again", false, comp(.Reintentar { clave: p.clave }), mut v) }
+                    },
+                    .Lista => (),
+                }
+                boton_icono(e, "quitar", .Cerrar, .Apagado, "Remove ${p.adjunto.nombre}", false, comp(.Quitar { clave: p.clave }), mut v)
+            }
+        }
+    }
+}
+
+priv fn App.encola_sin_red(s: App) -> bool {
+    if s.nuevo { return s.admite_inicio() && !s.en_linea().contains(s.servidor_actual()) }
+    s.admite_salida() && !(s.enlace() is .EnLinea)
+}

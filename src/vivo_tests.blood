@@ -1,0 +1,500 @@
+/// La app entera contra un servidor T3 de prueba: los toques son de mentira, la red y el agente no.
+///
+/// Solo corre con `T4_VIVO` apuntando a una carpeta con `enlace` (el de `t3 pair`) y `proyecto` (la ruta de
+/// un proyecto que ese servidor ya tiene). Ahí quedan las fotos. Sin eso no hace nada.
+namespace t4
+
+priv const VIVO_SEGUNDOS: u64 = 12
+
+/// Reparte lo que va y viene hasta que se cumple `listo`.
+pub fn Banco.esperar(mut b: Banco, ordenes: std.sync.Channel<Orden>, avisos: std.sync.Channel<Novedad>, que: str, listo: |App| -> bool)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.sys.Stdio, std.r#test.Asserts } {
+    let empezo = std.sys.Clock.now()
+    while true {
+        for o in move std.mem.take(mut b.mesa.app.ordenes) { let _ = ordenes.send(move o) }
+        let hubo = false
+        while avisos.try_recv() is .Ok(n) {
+            actualizar(mut b.mesa.app, .Red { novedad: n })
+            hubo = true
+        }
+        if hubo { b.dibujar() }
+        if b.mesa.app.ordenes.is_empty() && listo(b.mesa.app) { break }
+        if std.sys.Clock.now() - empezo > VIVO_SEGUNDOS * SEGUNDO {
+            std.sys.Stdio.eprintln("NO LLEGÓ: $que. Aviso: ${b.mesa.app.aviso}")
+            std.r#test.fail_msg("no llegó: $que. Aviso: ${b.mesa.app.aviso}. Items: ${b.mesa.app.items.len()}")
+            return
+        }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    std.sys.Stdio.eprintln("${(std.sys.Clock.now() - empezo) / 1_000_000} ms  $que")
+}
+
+/// Avisa qué va a tocar: si falla, la red sigue viva y el motivo recién sale cuando vence el tope.
+priv fn Banco.toco(mut b: Banco, camino: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.sys.Stdio, std.r#test.Asserts } {
+    std.sys.Stdio.eprintln("  toca $camino")
+    b.tocar(camino)
+}
+
+/// Un mensaje de varias líneas, que en el campo no se puede escribir.
+priv fn Banco.decir(mut b: Banco, texto: str, boton: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.sys.Stdio, std.r#test.Asserts } {
+    actualizar(mut b.mesa.app, .Compositor { toque: .Escribir { texto: texto.clone() } })
+    b.dibujar()
+    b.toco("$COMP/controles/$boton")
+}
+
+/// Lo que tarda una persona entre una tecla y la otra: el shell necesita ese tiempo para arrancar un programa.
+priv fn respirar() needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.millis(300)) }
+
+priv fn dice(s: App, texto: str) -> bool {
+    for it in s.items { if it.tipo == .Asistente && it.texto.contains(texto) { return true } }
+    false
+}
+
+priv fn quieto(s: App) -> bool { s.trabajando().is_empty() && s.cola.is_empty() }
+
+test "en vivo: la app entera contra un servidor de prueba" {
+    provide { std.sys.Host, ui.WindowHost, std.tasks.PoolTasks } {
+        let casa = std.sys.Env.var("T4_VIVO") ?? ""
+        if casa.len() == 0 { return }
+        let enlace = std.sys.Fs.read_text("$casa/enlace")?.trim()
+        let ruta = std.sys.Fs.read_text("$casa/proyecto")?.trim()
+        std.sys.Fs.write("$casa/foto.png", foto_de_prueba()?)?
+        std.sys.write_text("$casa/nota.txt", "una nota")?
+        let ordenes = std.sync.Channel.unbounded<Orden>()
+        let avisos = std.sync.Channel.unbounded<Novedad>()
+        scope {
+            let tarea = fork {
+                provide { LlaveroMemoria, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } { red(ordenes, avisos) }
+            }
+            // Si un paso falla, la red igual tiene que terminar.
+            defer { let _ = ordenes.send(.Salir) }
+            let b = Banco.nuevo(casa, "$casa/vivo.db")
+            let _ = ordenes.send(.Vincular { enlace })
+            b.esperar(ordenes, avisos, "vincular y configuración") { s => s.equipos.len() == 1 && s.equipos[0].enlace == .EnLinea && s.equipos[0].config is .Some(_) && s.remotos.len() > 0 }
+            let k = 0u64
+            while k < b.mesa.app.remotos.len() && b.mesa.app.remotos[k].ruta != ruta { k += 1 }
+            assert k < b.mesa.app.remotos.len()
+            let (id, servidor) = (b.mesa.app.remotos[k].id.clone(), b.mesa.app.equipos[0].servidor.id.clone())
+
+            b.empezar_en("$servidor:$id")
+            let op = "$COMP/controles"
+            b.toco("$op/selector")
+            let _ = b.foto("$casa/1-modelos.png", 1180.0, 760.0)
+            b.toco("$PROVEEDORES/p-guion")
+            b.toco("$CATALOGO/modelos-guion/m-guion-guion-2")
+            // Nada se manda si no contesta el guion: los agentes de verdad cuestan.
+            assert b.mesa.app.actual is .Some(m) && m.instancia == "guion"
+            b.toco("$op/selector")
+            b.toco("$COL_MODELO/permisos")
+            let _ = b.foto("$casa/2-permisos.png", 1180.0, 760.0)
+            b.toco("$COL_MODELO/modos/v-full-access")
+            b.golpe(.Key { key: .Escape })
+            b.decir("guion\ndi Hola desde el guion\nfin", "mandar")
+            b.esperar(ordenes, avisos, "hilo nuevo y su respuesta") { s => dice(s, "Hola desde el guion") && quieto(s) }
+            for h in b.mesa.app.hilos { std.sys.Stdio.eprintln("hilo ${h.id} ${h.permisos} plan=${h.plan} modelo=${if h.modelo is .Some(m) { m.modelo.clone() } else { "" }}") }
+            assert tiene(b.mesa.app, "full-access", false, "guion-2")
+
+            // Adjuntos: suben, viajan con el mensaje y la imagen vuelve a bajar.
+            actualizar(mut b.mesa.app, .Compositor { toque: .Elegidos { rutas: ["$casa/foto.png", "$casa/nota.txt"] } })
+            b.dibujar()
+            b.esperar(ordenes, avisos, "subir dos adjuntos") { s => s.borrador.adjuntos.len() == 2 && s.borrador.adjuntos[0].carga is .Lista { .. } && s.borrador.adjuntos[1].carga is .Lista { .. } }
+            b.decir("guion\nrepite\nfin", "mandar")
+            b.esperar(ordenes, avisos, "mensaje con adjuntos") { s => quieto(s) && s.items.len() > 3 && con_adjuntos(s) == 2 }
+            b.esperar(ordenes, avisos, "bajar la imagen") { s => baje(s) }
+            assert b.foto("$casa/3-imagen.png", 1180.0, 760.0)
+
+            // Cola: dos esperando, una corregida y otra sacada.
+            b.decir("guion\nespera 4000\ndi primero\nfin", "mandar")
+            b.esperar(ordenes, avisos, "que empiece") { s => s.trabajando().len() > 0 }
+            b.decir("guion\ndi segundo\nfin", "encolar")
+            b.decir("guion\ndi tercero\nfin", "encolar")
+            b.esperar(ordenes, avisos, "dos en la cola") { s => s.cola.len() == 2 && s.cola[1].texto.len() > 0 }
+            assert b.foto("$casa/4-cola.png", 1180.0, 760.0)
+            let q: Vec<str> = [e.corrida.clone() for e in b.mesa.app.cola]
+            b.toco("$CHAT/mensajes-${clave_de(b.mesa.app.servidor, b.mesa.app.hilo)}/cola/q-${q[1]}/acciones/subir")
+            b.esperar(ordenes, avisos, "cambiar el orden") { s => s.cola.len() == 2 && s.cola[0].corrida == q[1] }
+            b.toco("$CHAT/mensajes-${clave_de(b.mesa.app.servidor, b.mesa.app.hilo)}/cola/q-${q[0]}/acciones/sacar")
+            b.esperar(ordenes, avisos, "sacar uno") { s => s.cola.len() == 1 }
+            b.toco("$CHAT/mensajes-${clave_de(b.mesa.app.servidor, b.mesa.app.hilo)}/cola/q-${q[1]}/acciones/corregir")
+            b.decir("guion\ndi tercero corregido\nfin", "mandar")
+            b.esperar(ordenes, avisos, "corregir el que queda") { s => s.cola.len() == 1 && s.cola[0].texto.contains("corregido") }
+            b.esperar(ordenes, avisos, "que se vacíe la cola") { s => quieto(s) && dice(s, "tercero corregido") }
+            assert !dice(b.mesa.app, "segundo")
+
+            // Modelo, permisos y Plan del hilo que ya existe, y una cita.
+            b.toco("$op/selector")
+            b.toco("$PROVEEDORES/p-guion")
+            b.toco("$CATALOGO/modelos-guion/m-guion-guion")
+            b.toco("$op/selector")
+            b.toco("$COL_MODELO/permisos")
+            b.toco("$COL_MODELO/modos/v-auto-accept-edits")
+            b.golpe(.Key { key: .Escape })
+            b.toco("$op/plan")
+            b.esperar(ordenes, avisos, "modelo, permisos y Plan guardados en el servidor") { s => tiene(s, "auto-accept-edits", true, "guion") }
+            let ultimo = ""
+            for it in b.mesa.app.items { if it.tipo == .Asistente { ultimo = it.id.clone() } }
+            actualizar(mut b.mesa.app, .Compositor { toque: .Citar { item: ultimo } })
+            b.decir("guion\ndi con cita\nfin", "mandar")
+            b.esperar(ordenes, avisos, "mensaje con cita") { s => quieto(s) && dice(s, "con cita") && citados(s) == 1 }
+
+            // Archivos.
+            b.ver_archivos()
+            b.esperar(ordenes, avisos, "listar la carpeta") { s => s.explorador.carpetas.len() == 1 && s.explorador.carpetas[0].entradas.len() == 2 }
+            b.toco("flotante/files/arbol/f-src")
+            b.esperar(ordenes, avisos, "abrir una carpeta") { s => s.explorador.carpetas.len() == 2 && s.explorador.carpetas[1].entradas.len() == 1 }
+            assert b.foto("$casa/5-archivos.png", 1180.0, 760.0)
+            b.toco("flotante/files/arbol/f-src~uno.ts")
+            b.esperar(ordenes, avisos, "leer un archivo") { s => s.explorador.leyendo() is .Some(i) && s.explorador.archivos[i].tramos.len() == 1 && s.explorador.archivos[i].tramos[0].contains("uno = 1") }
+            b.toco("flotante/files/cabeza/volver")
+            b.toco("flotante/files/cabeza/cerrar")
+            b.escribir("$COMP/campo", "", "@uno")
+            b.esperar(ordenes, avisos, "completar con @") { s => s.sugerencias.len() > 0 }
+            assert b.foto("$casa/6-completar.png", 1180.0, 760.0)
+            b.escribir("$COMP/campo", "@uno", "")
+
+            // Terminal.
+            b.toco("$CHAT/cabeza/terminal")
+            b.esperar(ordenes, avisos, "abrir la terminal") { s => s.consola.estado == .Viva && renglones_de(s).len() > 0 }
+            b.apretar("$CONSOLA/pantalla")
+            b.golpe(.Commit { text: "echo listo-$$((40+2)); pwd; ls" })
+            b.golpe(.Key { key: .Enter })
+            b.esperar(ordenes, avisos, "correr un comando") { s => std.text.join(renglones_de(s), "\n").contains("listo-42") && std.text.join(renglones_de(s), "\n").contains("LEEME.md") }
+            assert b.foto("$casa/7-terminal.png", 1180.0, 760.0)
+            b.golpe(.Commit { text: "clear; echo durmiendo; sleep 30" })
+            b.golpe(.Key { key: .Enter })
+            b.esperar(ordenes, avisos, "que arranque algo largo") { s => renglones_de(s).contains("durmiendo") }
+            respirar()
+            b.golpe(.Key { key: .Char { ch: 'c' }, mods: ui.Mods { ctrl: true } })
+            b.esperar(ordenes, avisos, "que Ctrl+C lo corte") { s => renglones_de(s).len() > 1 }
+            respirar()
+            b.golpe(.Commit { text: "exit" })
+            b.golpe(.Key { key: .Enter })
+            b.esperar(ordenes, avisos, "Ctrl+C y exit") { s => s.consola.estado is .Terminada { .. } }
+            b.toco("$CONSOLA/cabeza/reabrir")
+            b.esperar(ordenes, avisos, "reabrirla") { s => s.consola.estado == .Viva }
+            b.toco("$CONSOLA/cabeza/p-term-1/cerrar")
+            b.toco("${en_hoja("cerrar-terminal")}/acciones/cerrar")
+            assert !b.se_ve(CONSOLA)
+
+            // Páginas.
+            b.ajustes("Environments")
+            b.esperar(ordenes, avisos, "recursos de la computadora") { s => s.equipos[0].memoria > 0 }
+            assert b.foto("$casa/8-devices.png", 1180.0, 760.0)
+            b.cerrar_ajustes()
+            b.toco("cuerpo/barra/paginas/Usage")
+            b.esperar(ordenes, avisos, "uso") { s => s.equipos[0].consumo.cargado }
+            assert b.foto("$casa/9-usage.png", 1180.0, 760.0) && b.mesa.app.equipos[0].consumo.error == ""
+            b.ajustes("General")
+            b.toco("$GENERAL/nuevos/grupo/permisos/elegir")
+            b.toco("$SELECTOR/v-auto-accept-edits")
+            b.esperar(ordenes, avisos, "permisos por defecto") { s => lo_suyo(s).modo == "auto-accept-edits" }
+            let antes = lo_suyo(b.mesa.app).borra_viejas
+            if antes is .Some(x) {
+                b.ajustes("Maintenance")
+                b.toco("$MANTENER/equipo-$servidor/grupo/viejas/cambiar")
+                b.esperar(ordenes, avisos, "borrar salidas viejas") { s => lo_suyo(s).borra_viejas == .Some(!x) }
+            } else { std.sys.Stdio.eprintln("este servidor no anuncia deleteOldToolCalls") }
+            b.ajustes("General")
+            b.toco("$GENERAL/nuevos/grupo/permisos/elegir")
+            b.toco("$SELECTOR/v-full-access")
+            b.esperar(ordenes, avisos, "volver los permisos") { s => lo_suyo(s).modo == "full-access" }
+            b.toco("$GENERAL/aca/grupo/tema/cual/Light")
+            assert b.foto("$casa/10-settings-claro.png", 820.0, 480.0)
+            b.cerrar_ajustes()
+            assert b.foto("$casa/11-chat-claro-chico.png", 820.0, 480.0)
+
+            let _ = ordenes.send(.Salir)
+            std.tasks.Task.join_ok(move tarea)
+        }
+        std.sync.Channel.release(move ordenes)
+        std.sync.Channel.release(move avisos)
+    }
+}
+
+/// Con Codex prendido en el servidor de prueba y `T4_VIVO_LUNA`: gasta un mensaje mínimo de Luna.
+test "en vivo: el esfuerzo de un agente de verdad" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let casa = std.sys.Env.var("T4_VIVO") ?? ""
+        if casa.len() == 0 || std.sys.Env.var("T4_VIVO_LUNA") is .None { return }
+        let enlace = std.sys.Fs.read_text("$casa/enlace")?.trim()
+        let ordenes = std.sync.Channel.unbounded<Orden>()
+        let avisos = std.sync.Channel.unbounded<Novedad>()
+        scope {
+            let tarea = fork {
+                provide { LlaveroMemoria, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } { red(ordenes, avisos) }
+            }
+            let b = Banco.nuevo(casa, "$casa/vivo.db")
+            let _ = ordenes.send(.Vincular { enlace })
+            b.esperar(ordenes, avisos, "a Luna en la lista") { s => s.remotos.len() > 0 && lo_suyo(s).proveedor("codex") is .Some(p) && luna_de(p).len() > 0 }
+            let luna = if lo_suyo(b.mesa.app).proveedor("codex") is .Some(p) { luna_de(p) } else { "" }
+            let r = b.mesa.app.remotos[0]
+            b.empezar_en(r.clave())
+            let op = "$COMP/controles"
+            b.toco("$op/selector")
+            b.toco("$PROVEEDORES/p-codex")
+            b.toco("$CATALOGO/modelos-codex/m-codex-$luna")
+            assert b.mesa.app.opciones.len() > 0
+            std.sys.Stdio.eprintln("$luna: ${b.mesa.app.opciones[0].nombre} = ${std.text.join(b.mesa.app.opciones[0].valores, ", ")}")
+            b.toco("$NIVELES/v-low")
+            b.toco("$COL_MODELO/permisos")
+            b.toco("$COL_MODELO/modos/v-approval-required")
+            b.golpe(.Key { key: .Escape })
+            // Cualquier otro modelo cuesta más: sin Luna elegida no se manda nada.
+            assert b.mesa.app.actual is .Some(m) && m.modelo == luna && luna.contains("luna")
+            b.decir("Reply only with: ok", "mandar")
+            b.esperar(ordenes, avisos, "la respuesta de Luna con esfuerzo bajo") { s => quieto(s) && dice(s, "ok") }
+            b.toco("$op/selector")
+            b.toco("$NIVELES/v-high")
+            b.golpe(.Key { key: .Escape })
+            b.esperar(ordenes, avisos, "mandar el cambio de esfuerzo") { _s => true }
+            respirar()
+            b.esperar(ordenes, avisos, "sin quejas del servidor") { s => s.aviso == "" }
+            std.sys.Stdio.eprintln("hilo ${b.mesa.app.hilo}")
+            let _ = ordenes.send(.Salir)
+            std.tasks.Task.join_ok(move tarea)
+        }
+        std.sync.Channel.release(move ordenes)
+        std.sync.Channel.release(move avisos)
+    }
+}
+
+priv fn luna_de(p: Proveedor) -> str {
+    for m in p.modelos { if m.slug.contains("luna") { return m.slug.clone() } }
+    ""
+}
+
+/// Un degradé de 640 por 400.
+priv fn foto_de_prueba() -> Vec<u8> fails { image.Error } {
+    let pixels: Vec<u8> = []
+    for y in 0..400u64 { for x in 0..640u64 { for c in [(x * 255 / 640), (y * 255 / 400), 160, 255] { pixels.push(c.to_u8()) } } }
+    image.png.encode(image.Image { w: 640, h: 400, pixels })?
+}
+
+priv fn con_adjuntos(s: App) -> u64 {
+    let n: u64 = 0
+    for it in s.items { n += it.adjuntos.len() }
+    n
+}
+
+priv fn citados(s: App) -> u64 {
+    let n: u64 = 0
+    for it in s.items { if it.cita.len() > 0 { n += 1 } }
+    n
+}
+
+priv fn renglones_de(s: App) -> Vec<str> {
+    let t = s.consola.pantalla.term
+    [t.row_text(i).trim() for i in 0..t.rows() if t.row_text(i).trim().len() > 0]
+}
+
+priv fn lo_suyo(s: App) -> Config { s.equipos[0].config.clone() ?? Config {} }
+
+priv fn baje(s: App) -> bool {
+    for i in s.imagenes { if i.estado == .Lista && !i.id.starts_with("local:") { return true } }
+    false
+}
+
+/// Cómo quedó el hilo abierto según el servidor.
+priv fn tiene(s: App, permisos: str, plan: bool, modelo: str) -> bool {
+    let .Some(h) = s.abierto() else { return false }
+    h.permisos == permisos && h.plan == plan && h.modelo is .Some(m) && m.modelo == modelo
+}
+
+/// Con `T4_VIVO_T3` apuntando a la carpeta de un T3 de prueba abierto: entra solo, y también en las que ese T3 tiene
+/// enlazadas. Con `T4_VIVO_ENLAZADAS`, cuántas.
+test "en vivo: entra solo al T3 de esta computadora y a sus enlazadas" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let casa = std.sys.Env.var("T4_VIVO_T3") ?? ""
+        // El de todos los días no se toca desde una prueba.
+        if casa.len() == 0 || casa.ends_with("/.t3") { return }
+        let enlazadas = if std.sys.Env.var("T4_VIVO_ENLAZADAS") is .Some(n) { std.text.parse_u64(n) ?? 0 } else { 0u64 }
+        let tmp = std.r#test.TempDir.with_prefix("t4-vivo-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (carpeta, db) = (tmp.path().clone(), tmp.join("t4.db")?)
+        let ordenes = std.sync.Channel.unbounded<Orden>()
+        let avisos = std.sync.Channel.unbounded<Novedad>()
+        scope {
+            let tarea = fork {
+                provide { LlaveroMemoria, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } { red(ordenes, avisos) }
+            }
+            defer { let _ = ordenes.send(.Salir) }
+            let b = Banco.nuevo(carpeta, db)
+            b.mesa.app.cargar()
+            assert b.mesa.app.equipos.is_empty()
+            b.mesa.app.t3.casa = casa.clone()
+            b.mesa.app.buscar_t3(false)
+            b.dibujar()
+            assert b.mesa.app.buscando_t3() && b.se_ve("cuerpo/barra/cabeza/nuevo")
+            b.esperar(ordenes, avisos, "entrar solo al de acá") { s => s.equipos.len() >= 1 && s.equipos[0].enlace == .EnLinea && s.equipos[0].servidor.id == s.t3.sabe.local }
+            assert !b.se_ve("cuerpo/barra/vacio")
+            b.esperar(ordenes, avisos, "entrar solo a las enlazadas") { s =>
+                let listas: u64 = 0
+                for q in s.equipos { if q.enlace == .EnLinea { listas += 1 } }
+                listas == enlazadas + 1
+            }
+            for q in b.mesa.app.equipos { std.sys.Stdio.eprintln("  ${q.servidor.direccion} ${q.como_esta()}") }
+
+            // Desconectada a mano, no vuelve aunque se busque de nuevo.
+            let id = b.mesa.app.t3.sabe.local.clone()
+            actualizar(mut b.mesa.app, .Desconectar { servidor: id.clone() })
+            b.mesa.app.t3.buscando = false
+            b.mesa.app.buscar_t3(false)
+            b.esperar(ordenes, avisos, "no volver a la desconectada") { s => !s.t3.buscando }
+            assert b.mesa.app.equipo(id) is .None && b.mesa.app.halladas().len() >= 1
+            let _ = ordenes.send(.Salir)
+            std.tasks.Task.join_ok(move tarea)
+        }
+        std.sync.Channel.release(move ordenes)
+        std.sync.Channel.release(move avisos)
+    }
+}
+
+/// Los hilos sin proyecto y los de un proyecto recién creado, contra un servidor de prueba sin ningún proyecto. Solo
+/// corre con `T4_VIVO_PROYECTOS` apuntando a una carpeta con `enlace`; los proyectos quedan ahí adentro.
+test "en vivo: un hilo sin proyecto y en proyectos recién creados" {
+    provide { std.sys.Host, ui.WindowHost, std.tasks.PoolTasks } {
+        let casa = std.sys.Env.var("T4_VIVO_PROYECTOS") ?? ""
+        if casa.len() == 0 { return }
+        let enlace = std.sys.Fs.read_text("$casa/enlace")?.trim()
+        let ordenes = std.sync.Channel.unbounded<Orden>()
+        let avisos = std.sync.Channel.unbounded<Novedad>()
+        scope {
+            let tarea = fork {
+                provide { LlaveroMemoria, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } { red(ordenes, avisos) }
+            }
+            defer { let _ = ordenes.send(.Salir) }
+            let b = Banco.nuevo(casa, "$casa/vivo.db")
+            let _ = ordenes.send(.Vincular { enlace })
+            b.esperar(ordenes, avisos, "vincular y configuración") { s => s.equipos.len() == 1 && s.equipos[0].enlace == .EnLinea && s.equipos[0].config is .Some(_) }
+            assert b.mesa.app.para_empezar().is_empty()
+
+            b.toco("cuerpo/barra/cabeza/nuevo")
+            b.toco("$PALETA/sin-proyecto")
+            b.esperar(ordenes, avisos, "abrir sin proyecto") { s => s.nuevo && s.actual is .Some(_) }
+            assert b.mesa.app.proyecto_elegido() is .Some(p) && p.titulo == "No project" && b.mesa.app.es_suelto(p)
+            b.conversar(ordenes, avisos, "sin proyecto")
+            let _ = b.foto("$casa/1-sin-proyecto.png", 1180.0, 760.0)
+
+            for (nombre, vcs, lejos) in [("con-kai", "kai", false), ("con-git", "git", false), ("lejos-kai", "kai", true), ("lejos-git", "git", true)] {
+                // Lejos es como lo hace el celular: la carpeta y el control de versiones los pone el servidor.
+                b.mesa.app.movil.activo = lejos
+                actualizar(mut b.mesa.app, .Abrir { modal: .Proyecto })
+                actualizar(mut b.mesa.app, .EscribirNombre { texto: nombre.clone() })
+                actualizar(mut b.mesa.app, .EscribirCarpeta { texto: "$casa/creados" })
+                actualizar(mut b.mesa.app, .ElegirVcs { vcs: Vcs.desde_texto(vcs) })
+                b.dibujar()
+                b.toco("$PANEL/acciones/crear")
+                b.mesa.app.movil.activo = false
+                b.dibujar()
+                // El chat se abre en el mismo toque.
+                let .Some(p) = b.mesa.app.proyecto_elegido() else { assert false; return }
+                assert b.mesa.app.error_modal == "" && b.mesa.app.nuevo && b.mesa.app.modal is .Ninguno && p.titulo == nombre && p.servidor.len() > 0
+                b.toco("cuerpo/barra/cabeza/nuevo")
+                assert b.se_ve("$PALETA/sin-proyecto") && b.se_ve("$PALETA/filas/proyecto-${p.clave()}")
+                let _ = b.foto("$casa/2-$nombre.png", 1180.0, 760.0)
+                b.golpe(.Key { key: .Escape })
+                b.conversar(ordenes, avisos, nombre)
+                assert b.mesa.app.abierto() is .Some(h) && h.proyecto == p.id
+                b.esperar(ordenes, avisos, "control de versiones de $nombre") { s => s.movil.inicios.is_empty() }
+                assert detectar_vcs("$casa/creados/$nombre") == Vcs.desde_texto(vcs)
+            }
+            let _ = ordenes.send(.Salir)
+            std.tasks.Task.join_ok(move tarea)
+        }
+        std.sync.Channel.release(move ordenes)
+        std.sync.Channel.release(move avisos)
+    }
+}
+
+/// Manda un mensaje en el hilo nuevo y espera la respuesta. Nada sale si no contesta el guion.
+priv fn Banco.conversar(mut b: Banco, ordenes: std.sync.Channel<Orden>, avisos: std.sync.Channel<Novedad>, que: str)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.sys.Stdio, std.r#test.Asserts } {
+    if !(b.mesa.app.actual is .Some(m) && m.instancia == "guion") {
+        std.r#test.fail_msg("no es el guion")
+        return
+    }
+    b.decir("guion\ndi Hola $que\nfin", "mandar")
+    b.esperar(ordenes, avisos, "respuesta en $que") { s => !s.nuevo && dice(s, "Hola $que") && quieto(s) }
+}
+
+priv fn otra_t4_escribe(casa: str, k: Skill, todas: [Skill]) -> bool needs { std.sys.Fs } {
+    try { escribir_en_casa(casa, [k.clone()], todas)? } catch { std.sys.IoError { .. } => return false }
+    true
+}
+
+/// Solo corre con `T4_VIVO_SKILLS`: una carpeta con `enlace` y con `casa`, que es la carpeta de la persona (`HOME`) con que
+/// se abrió ese servidor. Tiene que ser una de mentira.
+test "en vivo: las skills llegan a otra computadora por una terminal de T3" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let raiz = std.sys.Env.var("T4_VIVO_SKILLS") ?? ""
+        if raiz.len() == 0 { return }
+        let enlace = std.sys.Fs.read_text("$raiz/enlace")?.trim()
+        let (aca, alla) = ("$raiz/aca", "$raiz/casa")
+        assert alla != (std.sys.Env.var("HOME") ?? "")
+        dejar("$aca/.claude/skills/fea/SKILL.md", FEA)?
+        dejar("$alla/.codex/skills/ajena/SKILL.md", "de la persona")?
+        dejar("$alla/.codex/skills/.system/propia/SKILL.md", "de codex")?
+        let ordenes = std.sync.Channel.unbounded<Orden>()
+        let avisos = std.sync.Channel.unbounded<Novedad>()
+        scope {
+            let tarea = fork {
+                provide { LlaveroMemoria, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } { red(ordenes, avisos) }
+            }
+            defer { let _ = ordenes.send(.Salir) }
+            let b = Banco.nuevo(aca, "$raiz/vivo.db")
+            // Así un servidor de esta misma computadora se trata como uno de otra.
+            b.mesa.app.movil.activo = true
+            b.mesa.app.skills = Skills { prendidas: true, casa: aca.clone() }
+            b.mesa.app.cargar()
+            assert b.mesa.app.skills_a_la_vista().len() == 1
+            let _ = ordenes.send(.Vincular { enlace })
+            b.esperar(ordenes, avisos, "la importada llega al conectarse") { s => s.estado_de_skills().0 == "Synced to 2 computers" }
+            for c in [aca.clone(), alla.clone()] { for a in AGENTES_SKILL {
+                assert leer(c, "${a.carpeta()}/fea/SKILL.md") == FEA && hay_algo(c, "${a.carpeta()}/fea/.t4-managed")
+            } }
+            assert leer(alla, RUTA_MANIFIESTO) == leer(aca, RUTA_MANIFIESTO)
+
+            // Una larga, que no entra en una sola terminal.
+            let largo = "---\nname: larga\ndescription: Muy larga\n---\n${"ñandú 'x' \"y\" $$z `w` \\n\n".repeat(7000)}"
+            actualizar(mut b.mesa.app, .Skills { toque: .Nueva })
+            actualizar(mut b.mesa.app, .Skills { toque: .Pegado { texto: largo.clone() } })
+            actualizar(mut b.mesa.app, .Skills { toque: .Guardar })
+            assert b.mesa.app.modal is .Ninguno && b.mesa.app.skills.lista.len() == 2
+            b.esperar(ordenes, avisos, "una de ${largo.len()} bytes") { s => s.estado_de_skills().0 == "Synced to 2 computers" }
+            for a in AGENTES_SKILL { assert leer(alla, "${a.carpeta()}/larga/SKILL.md") == largo }
+            assert leer(alla, RUTA_MANIFIESTO) == leer(aca, RUTA_MANIFIESTO)
+
+            actualizar(mut b.mesa.app, .Skills { toque: .Agente { slug: "fea", cual: .Codex } })
+            b.esperar(ordenes, avisos, "sacarle un agente") { s => s.estado_de_skills().0 == "Synced to 2 computers" }
+            assert !hay_algo(alla, ".codex/skills/fea") && leer(alla, ".claude/skills/fea/SKILL.md") == FEA
+            actualizar(mut b.mesa.app, .Skills { toque: .Prender { slug: "fea" } })
+            b.esperar(ordenes, avisos, "apagarla") { s => s.estado_de_skills().0 == "Synced to 2 computers" }
+            for a in AGENTES_SKILL { assert !hay_algo(alla, "${a.carpeta()}/fea") }
+
+            // Lo que cambió otra T4 allá entra al reconectarse, sin mandar nada.
+            let otra = skill_de_texto("de-otra", "otra", 9_000_000_000_000)
+            let todas = [k.clone() for k in b.mesa.app.skills.lista]
+            todas.push(otra.clone())
+            assert otra_t4_escribe(alla, otra, todas)
+            actualizar(mut b.mesa.app, .Skills { toque: .Sincronizar })
+            b.esperar(ordenes, avisos, "traer una de allá") { s => s.skills_a_la_vista().len() == 3 && s.skills.envios.is_empty() }
+            assert leer(aca, ".gemini/config/skills/de-otra/SKILL.md") == "otra"
+
+            for slug in ["fea", "larga", "de-otra"] {
+                actualizar(mut b.mesa.app, .Skills { toque: .PedirBorrar { slug: slug.clone() } })
+                actualizar(mut b.mesa.app, .Skills { toque: .Borrar })
+            }
+            b.esperar(ordenes, avisos, "borrar todas") { s => s.estado_de_skills().0 == "No skills yet" && s.skills.envios.is_empty() }
+            for c in [aca.clone(), alla.clone()] { for a in AGENTES_SKILL { for slug in ["fea", "larga", "de-otra"] { assert !hay_algo(c, "${a.carpeta()}/$slug") } } }
+            for k in manifiesto_de(alla) ?? [] { assert k.borrada && k.contenido == "" }
+            assert manifiesto_de(alla) is .Some(m) && m.len() == 3
+            assert leer(alla, ".codex/skills/ajena/SKILL.md") == "de la persona" && leer(alla, ".codex/skills/.system/propia/SKILL.md") == "de codex"
+            // Que alcance a cerrar la última terminal.
+            respirar()
+            let _ = ordenes.send(.Salir)
+            std.tasks.Task.join_ok(move tarea)
+        }
+        std.sync.Channel.release(move ordenes)
+        std.sync.Channel.release(move avisos)
+    }
+}

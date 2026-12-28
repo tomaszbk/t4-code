@@ -1,0 +1,105 @@
+namespace t4
+
+test "Hex anota todo menos una pregunta con su signo o un pedido entero" {
+    for t in ["Che, ¿esto cómo lo hace T3?", "¿y en Linux?", "¿QUÉ pasó?", "What happened?"] { assert intencion_voz(t, false) is .Pregunta }
+    // Como en Rune: ninguna de estas se pierde ni sale hacia un agente.
+    for t in [
+        "Cuando se abre el menú, que no tape el texto", "Cómo se ve ahora está bien", "Donde dice Guardar poné Save", "Which one goes first"
+        "Listo", "Listo, eso es todo", "undo", "deshacé", "hagamos eso más chico", "Sacá el borde de acá", "Anotá ¿qué hora es?"
+        "highlight the button in blue", "señalame el zoom", "que quede así", "no hagas clic en buscar"
+    ] { assert intencion_voz(t, false) is .Nota }
+    for t in ["mostrame dónde está", "show me where Zoom is"] { assert intencion_voz(t, false) is .Guiar }
+    assert intencion_voz("hacé click en buscar", false) is .Nota
+    assert intencion_voz("hacé click en buscar", true) is .Actuar
+    assert intencion_voz("¿hacés clic en buscar?", true) is .Pregunta
+    assert intencion_voz("usá esa solución", true) is .Incorporar
+}
+
+test "Hex ubica cada acá en la frase, aunque Parakeet tarde varios segundos" {
+    assert instantes_voz("acá poné un botón ahí", 1000, 6000) == [1500u64, 5500]
+    assert instantes_voz("Acá, acá y aquí", 0, 500) == [62u64, 187, 437]
+    assert instantes_voz("Acá y aquí", 900, 900) == [900u64]
+    assert instantes_voz("Leé lo escrito", 0, 1).is_empty()
+    assert instantes_voz("ACÁ", 700, 300) == [700u64]
+    assert instantes_voz("", 1000, 2000).is_empty()
+}
+
+test "Hex separa preguntas de notas dentro de la misma pausa sin interpretar órdenes citadas" {
+    assert partes_voz("Achicá el botón. ¿Cómo lo hace T3? Va arriba.") == ["Achicá el botón.", "¿Cómo lo hace T3?", "Va arriba."]
+    assert partes_voz("Que quede azul. Sin borde. ¿Es posible? ¿Cuánto tarda?") == ["Que quede azul. Sin borde.", "¿Es posible? ¿Cuánto tarda?"]
+    assert partes_voz("¿En t3.chat? Más margen.") == ["¿En t3.chat?", "Más margen."]
+    for frase in ["Anotá «¿Listo? Sacá el aviso»", "Anotá ¿Está bien?", "¿Qué hace? Hacé clic en buscar."] {
+        assert partes_voz(frase) == [frase.clone()]
+    }
+}
+
+test "Hex ordena las marcas por captura y el dibujo desplaza a la foto automática" {
+    let c = CuadernoVoz {}
+    c.escribir(7000, "el segundo")
+    c.escribir(800, "el primero")
+    c.marcar(MarcaVoz { ms: 7300, manual: true, ruta: "dos" })
+    c.marcar(MarcaVoz { ms: 600, manual: false, ruta: "uno" })
+    c.marcar(MarcaVoz { ms: 530, manual: true, ruta: "dibujo" })
+    c.marcar(MarcaVoz { ms: 610, manual: false, ruta: "otro" })
+    c.marcar(MarcaVoz { ms: 520, manual: true, ruta: "dibujo" })
+    assert c.fotos.len() == 2 && c.fotos[0].ruta == "dibujo" && c.fotos[1].ruta == "dos"
+    assert c.texto() == "[mark-1]\nel primero\nel segundo\n[mark-2]"
+}
+
+test "Hex ubica el dibujo junto a la palabra de Rune, antes de la coma y en la misma ventana" {
+    let c = CuadernoVoz {}
+    let n = nota_de_voz("Acá, achicá el botón de allí.", 0, 6000, 7, [])
+    c.poner_nota(move n)
+    c.marcar(MarcaVoz { ms: 500, manual: true, ruta: "otra", seleccion: 6 })
+    c.marcar(MarcaVoz { ms: 500, manual: false, ruta: "uno", seleccion: 7 })
+    c.marcar(MarcaVoz { ms: 2600, manual: true, ruta: "dos", seleccion: 7 })
+    c.marcar(MarcaVoz { ms: 5500, manual: false, ruta: "tres", seleccion: 7 })
+    assert c.texto() == "[mark-1]\nAcá [mark-2], achicá el botón de allí [mark-3]."
+    assert instantes_voz("Está acá, ¿estás?", 0, 3000) == [1500u64]
+    assert instantes_voz("Look there. Mirá, fijate.", 0, 5000).is_empty()
+    assert instantes_voz("ESTÁ ESTÁS", 0, 9000).is_empty()
+    assert instantes_voz("Acá. Esta. Estos. Estas. Allá.", 0, 10000) == [1000u64, 3000, 5000, 7000, 9000]
+}
+
+test "Hex conserva dos lugares señalados en la misma frase y descarta el cuadro repetido" {
+    let c = CuadernoVoz {}
+    c.poner_nota(nota_de_voz("Acá y acá.", 0, 1400, 4, [350u64, 1180]))
+    c.marcar(MarcaVoz { ms: 350, manual: false, ruta: "izquierda", seleccion: 4 })
+    assert c.necesita_foto(1180, 4) && !c.necesita_foto(350, 4)
+    c.marcar(MarcaVoz { ms: 1180, manual: false, ruta: "derecha", seleccion: 4 })
+    c.marcar(MarcaVoz { ms: 1180, manual: false, ruta: "repetida", seleccion: 4 })
+    assert c.texto() == "Acá [mark-1] y acá [mark-2]."
+    c.marcar(MarcaVoz { ms: 360, manual: true, ruta: "flecha", seleccion: 4 })
+    assert !c.necesita_foto(350, 4) && c.necesita_foto(350, 5)
+    assert c.texto() == "Acá [mark-1] y acá."
+}
+
+test "Hex una marca lejana queda sola y cada posición conserva su foto al llegar la segunda transcripción" {
+    let c = CuadernoVoz {}
+    c.poner_nota(nota_de_voz("Corregí acá", 9400, 10000, 7, []))
+    c.marcar(MarcaVoz { ms: 100, manual: true, ruta: "antes", seleccion: 7 })
+    assert c.texto() == "[mark-1]\nCorregí acá"
+    c.poner_nota(nota_de_voz("Ahí, en rojo.", 0, 500, 7, []))
+    c.marcar(MarcaVoz { ms: 9700, manual: false, ruta: "ultimo", seleccion: 7 })
+    assert c.texto() == "Ahí [mark-1], en rojo.\nCorregí acá [mark-2]"
+    assert c.texto_con_marcas(["A", "B"]) == "Ahí A, en rojo.\nCorregí acá B"
+}
+
+pub fn CuadernoVoz.texto(c: CuadernoVoz) -> str {
+    c.texto_con_marcas(["[mark-${i + 1}]" for i in 0..c.fotos.len()])
+}
+
+priv fn instantes_voz(texto: str, desde: u64, hasta: u64) -> Vec<u64> {
+    let n = nota_de_voz(texto, desde, hasta, 1, [])
+    [s.ms for s in n.senas]
+}
+
+test "Hex sigue ubicando señalamientos al superar cinco palabras en la misma frase" {
+    let frase = "Acá, ahí, acá, allí, este, ese no, acá, esto."
+    let n = nota_de_voz(frase, 0, 7000, 6, [450u64, 1200, 2100, 3000, 4200, 5432])
+    assert n.senas.len() == 7 && n.senas[5].ms == 5432 && n.senas[6].ms > 6000
+    let c = CuadernoVoz {}
+    for s in n.senas { c.marcar(MarcaVoz { ms: s.ms, manual: false, seleccion: 6, ruta: "foto-${s.ms}" }) }
+    c.poner_nota(move n)
+    assert c.texto().ends_with("ese no, acá [mark-6], esto [mark-7].")
+}

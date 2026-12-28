@@ -1,0 +1,412 @@
+/// Empezar un hilo sin proyecto, y en uno recién creado.
+namespace t4
+
+priv const PALETA: str = "elegir/lugar/panel"
+
+/// A quién se le mandó crear un proyecto, con qué clave y qué se le dijo.
+pub fn Banco.creado(b: Banco) -> (str, u64, str) {
+    for o in b.mesa.app.ordenes { if o is .A { servidor, encargo: .Crear { clave, carga } } { return (servidor.clone(), clave, carga.clone()) } }
+    ("", 0, "")
+}
+
+/// Los pedidos del `No project`, por servidor.
+pub fn Banco.sueltos_pedidos(b: Banco) -> Vec<str> {
+    let out: Vec<str> = []
+    for o in b.mesa.app.ordenes { if o is .A { servidor, encargo: .Preguntar { de: .SinProyecto, metodo, carga } } { out.push("$servidor $metodo $carga") } }
+    out
+}
+
+priv fn Banco.crear(mut b: Banco, nombre: str, carpeta: str, vcs: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } {
+    b.pedir_proyecto_nuevo()
+    b.escribir("$PANEL/nombre", b.mesa.app.nombre.clone(), nombre)
+    b.escribir("$PANEL/carpeta", b.mesa.app.carpeta.clone(), carpeta)
+    b.tocar("$PANEL/vcs/$vcs")
+    b.tocar("$PANEL/acciones/crear")
+}
+
+priv fn enfocando(mut m: Mesa, move msg: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    m.toques.push(move msg)
+    c.focus(id_de("$COMP/campo"))
+    c
+}
+
+priv fn Banco.lanzados(b: Banco) -> Vec<str> {
+    let out: Vec<str> = []
+    for o in b.mesa.app.ordenes { if o is .A { encargo: .Lanzar { carga, .. }, .. } { out.push(carga.clone()) } }
+    out
+}
+
+test "sin ningún proyecto se puede elegir No project o New project" {
+    provide { std.sys.Host } {
+        let b = Banco.nuevo("/h", "")
+        b.vincular("s1", "Mac")
+        let c = config_con_eco()?
+        c.sueltos = "/h/.t3/scratch"
+        b.avisar(.Configurado { config: c })
+        b.avisar(.Lista { hilos: [], proyectos: [] })
+        b.mesa.app.ordenes.clear()
+
+        // El servidor crea la carpeta. Apretar otra vez mientras tanto no la pide de nuevo.
+        for _ in 0..2u64 {
+            b.tocar("cuerpo/barra/cabeza/nuevo")
+            assert b.se_ve("$PALETA/proyecto-nuevo")
+            b.tocar("$PALETA/sin-proyecto")
+        }
+        assert b.sueltos_pedidos() == ["s1 projects.ensureScratch {}"] && !b.mesa.app.nuevo && !b.se_ve(PALETA)
+        // La respuesta y el proyecto llegan en cualquier orden.
+        b.avisar(.Dato { de: .SinProyecto, valor: r#"{"projectId":"np"}"#, error: "" })
+        assert !b.mesa.app.nuevo
+        b.avisar(.ProyectoPuesto { proyecto: Proyecto { id: "np", titulo: "No project", ruta: "/h/.t3/scratch" } })
+        assert b.mesa.app.nuevo && b.mesa.app.proyecto == "s1:np" && b.mesa.app.enfocar && b.se_ve("$CHAT/cabeza/insignia") && b.se_ve("$CHAT/cabeza/proyecto")
+
+        // Se escribe y se manda ahí mismo.
+        b.escribir("$COMP/campo", "", "hola")
+        b.tocar("$COMP/controles/mandar")
+        assert b.lanzados().len() == 1 && b.lanzados()[0].contains("\"projectId\":\"np\"")
+
+        // Con el proyecto ya puesto no hace falta preguntar nada.
+        b.mesa.app.lanzando = false
+        b.mesa.app.nuevo = false
+        b.mesa.app.ordenes.clear()
+        b.tocar("cuerpo/barra/cabeza/nuevo")
+        b.tocar("$PALETA/sin-proyecto")
+        assert b.mesa.app.nuevo && b.sueltos_pedidos().is_empty()
+    }
+}
+
+test "No project va una vez arriba y elige la computadora en línea" {
+    provide { std.sys.Host } {
+        let b = Banco.nuevo("/h", "")
+        b.vincular("s2", "asus")
+        b.vincular("s1", "Mac")
+        b.avisar(.Lista { hilos: [], proyectos: [Proyecto { id: "a", titulo: "Alfa", ruta: "/alfa" }, Proyecto { id: "np", titulo: "No project", ruta: "/h/.t3/scratch" }] })
+        b.mesa.app.ordenes.clear()
+        b.tocar("cuerpo/barra/cabeza/nuevo")
+        assert b.rect("$PALETA/sin-proyecto").y < b.rect("$PALETA/filas/proyecto-s1:a").y
+        assert !b.se_ve("$PALETA/sin-proyecto/donde")
+        assert !b.se_ve("$PALETA/filas/proyecto-s1:np")
+        b.tocar("$PALETA/sin-proyecto")
+        assert b.mesa.app.nuevo && b.mesa.app.proyecto == "s1:np" && b.sueltos_pedidos().is_empty()
+
+        b.avisar(.Cambio { enlace: .Cortado })
+        // Si el servidor no puede, se dice, y quien se fue a otro lado no vuelve.
+        b.tocar("cuerpo/barra/cabeza/nuevo")
+        b.tocar("$PALETA/sin-proyecto")
+        assert b.sueltos_pedidos() == ["s2 projects.ensureScratch {}"]
+        b.avisar_de("s2", .Dato { de: .SinProyecto, valor: "", error: "Nope" })
+        assert b.mesa.app.aviso == "Could not start a thread without a project: Nope" && b.mesa.app.por_abrir == ""
+        b.tocar("cuerpo/barra/cabeza/nuevo")
+        b.tocar("$PALETA/sin-proyecto")
+        b.empezar_en("s1:a")
+        b.avisar_de("s2", .Dato { de: .SinProyecto, valor: r#"{"projectId":"np2"}"#, error: "" })
+        b.avisar_de("s2", .ProyectoPuesto { proyecto: Proyecto { id: "np2", titulo: "No project", ruta: "/u/.t3/scratch" } })
+        assert b.mesa.app.proyecto == "s1:a"
+
+        // Sin conexión se conserva la opción local.
+        b.avisar_de("s2", .Cambio { enlace: .Cortado })
+        b.tocar("cuerpo/barra/cabeza/nuevo")
+        b.tocar("$PALETA/sin-proyecto")
+        assert b.mesa.app.proyecto == SUELTO_LOCAL
+    }
+}
+
+test "un proyecto creado con el T3 de acá se abre ya, y el mensaje espera a que exista" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-crear-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let casa = tmp.join("casa")?
+        std.sys.Fs.make_dir_all("$casa/.t3/userdata")?
+        std.sys.write_text("$casa/.t3/userdata/environment-id", "s9\n")?
+        let b = Banco.nuevo(casa, tmp.join("t4.db")?)
+        // Vinculado por Tailscale: lo reconoce por su identidad y no por la dirección.
+        b.mesa.app.t3.casa = "$casa/.t3"
+        b.vincular("s9", "Mac")
+        assert b.mesa.app.es_de_aca("s9")
+        b.avisar_de("s9", .Configurado { config: config_con_eco()? })
+        b.avisar_de("s9", .Lista { hilos: [], proyectos: [] })
+        for vcs in ["kai", "git"] {
+            b.mesa.app.ordenes.clear()
+            b.crear(vcs, "~/code", vcs)
+            assert b.mesa.app.error_modal == "" && b.mesa.app.modal is .Ninguno && detectar_vcs("$casa/code/$vcs") == Vcs.desde_texto(vcs)
+            let (servidor, clave, carga) = b.creado()
+            assert servidor == "s9" && carga.contains("\"$casa/code/$vcs\"")
+            let .Some(p) = b.mesa.app.proyecto_elegido() else { assert false; return }
+            assert b.mesa.app.nuevo && b.mesa.app.enfocar && p.servidor == "s9" && p.titulo == vcs && b.se_ve("$CHAT/cabeza/proyecto") && b.mesa.app.lista_de_proyectos().len() == b.mesa.app.remotos.len()
+            // Está en la lista sin esperar a nadie.
+            b.tocar("cuerpo/barra/cabeza/nuevo")
+            assert b.se_ve("$PALETA/filas/proyecto-${p.clave()}/vcs")
+            b.golpe(.Key { key: .Escape })
+
+            b.escribir("$COMP/campo", "", "hola $vcs")
+            b.tocar("$COMP/controles/mandar")
+            assert b.lanzados().is_empty() && b.mesa.app.por_lanzar[0].borrador.texto == "hola $vcs"
+            // Una lista de antes de crearlo no se lo lleva.
+            b.avisar_de("s9", .Lista { hilos: [], proyectos: [] })
+            assert b.mesa.app.proyecto_elegido() is .Some(_) && b.lanzados().is_empty()
+            if vcs == "kai" { b.avisar_de("s9", .ProyectoPuesto { proyecto: Proyecto { id: p.id.clone(), titulo: p.titulo.clone(), ruta: p.ruta.clone() } }) }
+            b.avisar_de("s9", .Contestado { clave, error: "" })
+            assert b.lanzados().len() == 1 && b.lanzados()[0].contains("\"projectId\":\"${p.id}\"")
+            b.mesa.app.lanzando = false
+        }
+    }
+}
+
+test "si T3 rechaza la carpeta se conserva localmente y se puede reintentar el envío" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-crear-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let casa = tmp.join("casa")?
+        std.sys.Fs.make_dir_all(casa)?
+        let b = Banco.nuevo(casa, tmp.join("t4.db")?)
+        b.vincular("s1", "Mac")
+        b.crear("alfa", "~/", "kai")
+        let (_, clave, _) = b.creado()
+        b.escribir("$COMP/campo", "", "enviar al confirmar")
+        b.tocar("$COMP/controles/mandar")
+        b.escribir("$COMP/campo", "", "en edición")
+        b.avisar(.Contestado { clave, error: "Nope" })
+        assert b.mesa.app.remotos.is_empty() && b.mesa.app.nuevo && b.mesa.app.aviso == "Could not create alfa: Nope"
+        let local = b.mesa.app.proyectos[0].clone()
+        assert b.mesa.app.proyecto == local.id && b.se_ve("$COMP/pendiente-0/reintentar")
+        let otra_vez = App.nueva(casa, tmp.join("t4.db")?)
+        otra_vez.cargar()
+        assert otra_vez.proyectos[0].ruta == local.ruta
+        // El modelo llega durante el rechazo. Todavía no hay Lista ni ProyectoPuesto.
+        b.avisar(.Configurado { config: config_con_eco()? })
+        b.mesa.app.ordenes.clear()
+        b.tocar("$COMP/pendiente-0/reintentar")
+        let (_, nueva, alta) = b.creado()
+        assert nueva != clave && alta.contains(local.ruta) && b.lanzados().is_empty()
+        b.avisar(.Contestado { clave: nueva, error: "" })
+        assert b.lanzados().len() == 1 && b.lanzados()[0].contains("enviar al confirmar") && b.mesa.app.borrador.texto == "en edición"
+
+        let (primera, _) = ultimo_inicio(b)
+        b.mesa.app.ordenes.clear()
+        b.avisar(.Contestado { clave: primera, error: "" })
+        assert b.mesa.app.actual is .Some(_) && !b.mesa.app.modelos.is_empty() && !b.mesa.app.sin_agente()
+        assert b.se_ve("$COMP/controles/selector") && !b.se_ve("$COMP/controles/permisos")
+        b.tocar("$COMP/controles/mandar")
+        let (segunda, mensaje) = ultimo_inicio(b)
+        assert segunda != primera && mensaje.contains("en edición") && mensaje.contains(local.id)
+        b.avisar(.Contestado { clave: segunda, error: "" })
+
+        // Si se corta después de que el proyecto llegó, el proyecto está.
+        b.mesa.app.ordenes.clear()
+        b.crear("beta", "~/", "git")
+        let (_, otra, _) = b.creado()
+        let .Some(p) = b.mesa.app.proyecto_elegido() else { assert false; return }
+        b.avisar(.ProyectoPuesto { proyecto: Proyecto { id: p.id.clone(), titulo: "beta", ruta: p.ruta.clone() } })
+        b.avisar(.Contestado { clave: otra, error: "Connection lost" })
+        assert b.mesa.app.nuevo && b.mesa.app.proyecto == p.clave() && !b.mesa.app.aviso.contains("Connection")
+        assert [r.titulo.clone() for r in b.mesa.app.lista_de_proyectos()] == ["alfa", "beta"]
+    }
+}
+
+test "aunque solo haya otro servidor en línea, New project se crea acá" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-crear-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let b = Banco.nuevo(tmp.path(), tmp.join("app.db")?)
+        b.vincular("s2", "asus")
+        b.crear("alfa", "~/code", "kai")
+        assert b.mesa.app.nuevo && b.creado().1 == 0 && detectar_vcs(tmp.join("code/alfa")?) == .Kai
+        let p = b.mesa.app.proyectos[0].clone()
+        b.empezar_en(p.id)
+        assert b.mesa.app.proyecto == p.id
+    }
+}
+
+test "un proyecto creado sin ningún T3 pasa al de acá cuando aparece" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-crear-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let casa = tmp.join("casa")?
+        std.sys.Fs.make_dir_all(casa)?
+        let db = tmp.join("t4.db")?
+        let b = Banco.nuevo(casa, db)
+        b.crear("alfa", "~/", "git")
+        b.crear("beta", "~/", "git")
+        assert b.mesa.app.nuevo && b.mesa.app.proyectos.len() == 2 && b.creado().1 == 0
+        let (alfa, beta) = (b.mesa.app.proyectos[0].clone(), b.mesa.app.proyectos[1].clone())
+        b.escribir("$COMP/campo", "", "hola")
+
+        // El que se estaba escribiendo se da de alta solo, con lo escrito.
+        b.avisar_de("", .Vinculado { servidor: Servidor { id: "s1", direccion: "http://127.0.0.1:3773", nombre: "Mac" } })
+        b.mesa.app.ordenes.clear()
+        b.avisar(.Cambio { enlace: .EnLinea })
+        let (_, clave, carga) = b.creado()
+        assert carga.contains(beta.ruta) && b.mesa.app.nuevo && b.mesa.app.proyecto == "s1:${beta.id}" && b.mesa.app.borrador.texto == "hola"
+        b.avisar(.ProyectoPuesto { proyecto: Proyecto { id: beta.id.clone(), titulo: "beta", ruta: beta.ruta.clone() } })
+        b.avisar(.Contestado { clave, error: "" })
+        assert [p.id.clone() for p in b.mesa.app.proyectos] == [alfa.id.clone()]
+
+        // El otro está en la lista, y se da de alta al elegirlo.
+        b.mesa.app.ordenes.clear()
+        b.empezar_en(alfa.id)
+        assert b.creado().2.contains(alfa.ruta) && b.mesa.app.proyecto == "s1:${alfa.id}"
+        // Esa carpeta ya era un proyecto del servidor: se sigue con el suyo, sin quejarse.
+        b.avisar(.Lista { hilos: [], proyectos: [Proyecto { id: "viejo", titulo: "alfa", ruta: alfa.ruta.clone() }, Proyecto { id: beta.id.clone(), titulo: "beta", ruta: beta.ruta.clone() }] })
+        let (_, otra, _) = b.creado()
+        b.avisar(.Contestado { clave: otra, error: "Failed to mutate project." })
+        assert b.mesa.app.nuevo && b.mesa.app.proyecto == "s1:viejo" && b.mesa.app.remotos.len() == 2 && !b.mesa.app.aviso.contains("Failed")
+
+        // Lo que ya es de T3 no se guarda dos veces.
+        let otra_vez = App.nueva(casa, db)
+        otra_vez.cargar()
+        assert otra_vez.proyectos.is_empty()
+    }
+}
+
+test "el cursor queda en el mensaje apenas se cierra la ventana" {
+    provide { std.sys.Host } {
+        let b = Banco.nuevo("/h", "")
+        b.vincular("s1", "Mac")
+        b.avisar(.Lista { hilos: [], proyectos: [Proyecto { id: "a", titulo: "Alfa", ruta: "/alfa" }] })
+        b.empezar_en("s1:a")
+        assert b.mesa.app.enfocar && b.escena.focused() != id_de("$COMP/campo")
+        // Como `ventana`: con cualquier mensaje, mueve el cursor.
+        let r = b.rect("$CHAT/cabeza/ficha")
+        for ev in [ui.Input.Move { x: r.x + 5.0, y: r.y + 5.0 }, .Down { x: r.x + 5.0, y: r.y + 5.0 }, .Up { x: r.x + 5.0, y: r.y + 5.0 }] { b.escena.input_with(mut b.mesa, ev, pintar, enfocando) }
+        assert b.escena.focused() == id_de("$COMP/campo")
+        // Mirar otra cosa no lo trae de vuelta.
+        b.avisar(.HiloPuesto { hilo: Hilo { id: "h", proyecto: "a", titulo: "Uno" } })
+        b.tocar("$LISTA/hilo-s1:h")
+        assert !b.mesa.app.enfocar
+    }
+}
+
+test "New project desde Nuevo hilo sin equipos conserva la carpeta y manda al llegar T3 local" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-sin-equipo-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let b = Banco.nuevo(tmp.path(), tmp.join("t4.db")?)
+        b.tocar("cuerpo/barra/cabeza/nuevo")
+        b.tocar("$PALETA/proyecto-nuevo")
+        b.escribir("$PANEL/nombre", "", "atlas")
+        b.escribir("$PANEL/carpeta", b.mesa.app.carpeta.clone(), "~/code")
+        b.tocar("$PANEL/vcs/kai")
+        b.tocar("$PANEL/acciones/crear")
+        let p = b.mesa.app.proyectos[0].clone()
+        assert b.mesa.app.nuevo && detectar_vcs(p.ruta) == .Kai
+        b.escribir("$COMP/campo", "", "en Atlas")
+        b.tocar("$COMP/controles/mandar")
+        b.tocar("cuerpo/barra/cabeza/nuevo")
+        assert b.rect("$PALETA/sin-proyecto").y < b.rect("$PALETA/filas/proyecto-${p.id}").y
+        assert b.rect("$PALETA/filas/proyecto-${p.id}").y < b.rect("$PALETA/proyecto-nuevo").y
+        b.tocar("$PALETA/sin-proyecto")
+        b.escribir("$COMP/campo", "", "otra idea")
+        b.avisar_de("", .Sumado { servidor: Servidor { id: "s1", nombre: "Mac", direccion: "http://127.0.0.1:3773" } })
+        b.avisar(.Cambio { enlace: .EnLinea })
+        b.avisar(.Configurado { config: config_con_eco()? })
+        let (servidor, clave, carga) = b.creado()
+        assert servidor == "s1" && carga.contains(p.ruta) && b.lanzados().is_empty()
+        b.mesa.app.ordenes.clear()
+        b.avisar(.Contestado { clave, error: "Connection lost" })
+        b.avisar(.Cambio { enlace: .Cortado })
+        b.avisar(.Cambio { enlace: .EnLinea })
+        assert b.creado() == (servidor, clave, carga) && b.lanzados().is_empty()
+        b.avisar(.Contestado { clave, error: "" })
+        assert b.lanzados().len() == 1 && b.lanzados()[0].contains("en Atlas") && !b.lanzados()[0].contains("otra idea")
+        assert b.mesa.app.proyecto == SUELTO_LOCAL && b.mesa.app.borrador.texto == "otra idea"
+    }
+}
+
+test "una carpeta con otro ID conserva envío y borrador aunque se rechace el alta provisional" {
+    provide { std.sys.Host } {
+        for lista in [false, true] {
+            for rechazo_antes in [false, true] {
+                for tardia in [false, true] {
+                    let tmp = std.r#test.TempDir.with_prefix("t4-id-")?
+                    defer std.r#test.TempDir.close_quiet(move tmp)
+                    // Las ocho altas usan el Kai real sin abrir el almacén personal en cada init y status.
+                    let bin = tmp.join(".local/bin")?
+                    std.sys.Fs.make_dir_all(bin)?
+                    std.sys.write_text("$bin/kai", r#"#!/bin/sh
+k="$HOME/.local/bin/kai"; [ -x "$k" ] || k=kai
+exec "$k" "$@" --store "$PWD/../../store"
+"#)?
+                    let _ = correr("/bin/chmod", ["+x", "$bin/kai"], tmp.path())?
+                    let b = Banco.nuevo(tmp.path(), tmp.join("t4.db")?)
+                    b.vincular("s1", "Mac")
+                    if !tardia { b.avisar(.Configurado { config: config_con_eco()? }) }
+                    b.crear("atlas", "~/code", "kai")
+                    let (_, clave, _) = b.creado()
+                    let p = b.mesa.app.proyectos[0].clone()
+                    b.escribir("$COMP/campo", "", "primero")
+                    b.tocar("$COMP/controles/mandar")
+                    b.escribir("$COMP/campo", "", "borrador")
+                    if rechazo_antes { b.avisar(.Contestado { clave, error: "Already exists" }) }
+                    if tardia { b.avisar(.Configurado { config: config_con_eco()? }) }
+                    let real = Proyecto { id: "otro-id", titulo: "Atlas", ruta: p.ruta.clone() }
+                    if lista { b.avisar(.Lista { proyectos: [real], hilos: [] }) }
+                    else { b.avisar(.ProyectoPuesto { proyecto: real }) }
+                    if rechazo_antes {
+                        assert b.se_ve("$COMP/pendiente-0/reintentar")
+                        b.tocar("$COMP/pendiente-0/reintentar")
+                    } else { b.avisar(.Contestado { clave, error: "Already exists" }) }
+                    assert b.mesa.app.nuevo && b.mesa.app.proyecto == "s1:otro-id" && b.mesa.app.borrador.texto == "borrador"
+                    assert b.mesa.app.sin_confirmar.is_empty() && b.mesa.app.lista_de_proyectos().len() == 1
+                    let envios = b.lanzados()
+                    assert envios.len() == 1 && envios[0].contains(r#""projectId":"otro-id""#) && envios[0].contains("primero") && !envios[0].contains("borrador")
+                    let (primera, _) = ultimo_inicio(b)
+                    b.mesa.app.ordenes.clear()
+                    b.avisar(.Contestado { clave: primera, error: "" })
+                    assert b.mesa.app.actual is .Some(_) && !b.mesa.app.modelos.is_empty() && !b.mesa.app.rotulo.is_empty()
+                    assert b.se_ve("$COMP/controles/selector") && !b.se_ve("$COMP/controles/permisos")
+                    b.tocar("$COMP/controles/mandar")
+                    let (segunda, mensaje) = ultimo_inicio(b)
+                    assert segunda != primera && mensaje.contains("borrador") && mensaje.contains(r#""projectId":"otro-id""#)
+                }
+            }
+        }
+    }
+}
+
+test "nueva sesión filtra proyectos con foco, tildes, rutas, Esc y Enter" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let dir = std.sys.Env.var("T4_FOTOS_CITAS") ?? ""
+        let tmp = std.r#test.TempDir.with_prefix("t4-busca-proyecto-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let b = banco_con_hilo_en(tmp.join("t4.db")?)?
+        b.avisar(.ProyectoPuesto { proyecto: Proyecto { id: "uno", titulo: "Sesión azul", ruta: "/work/cielo" } })
+        b.avisar(.ProyectoPuesto { proyecto: Proyecto { id: "dos", titulo: "Otra sesión", ruta: "/work/otro" } })
+        let boton = "cuerpo/barra/cabeza/nuevo"
+        b.tocar(boton)
+        b.vueltas(0)
+        assert b.escena.focused() == campo_de_proyectos() && b.se_ve("$PALETA/sin-proyecto")
+        if !dir.is_empty() { assert b.foto("$dir/nueva-sesion.png", 1200.0, 780.0) }
+        b.teclear("no-existe")
+        assert b.dice_en_pantalla("No projects found")
+        b.apretar_tecla(.Enter, ui.Mods {})
+        assert b.se_ve(PALETA) && !b.mesa.app.nuevo
+        b.apretar_tecla(.Escape, ui.Mods {})
+        b.tocar(boton)
+        b.vueltas(0)
+        assert b.mesa.app.busca_proyecto.is_empty()
+        b.teclear("SESION cielo")
+        assert b.se_ve("$PALETA/filas/proyecto-s1:uno") && !b.se_ve("$PALETA/filas/proyecto-s1:dos") && !b.se_ve("$PALETA/sin-proyecto")
+        if !dir.is_empty() { assert b.foto("$dir/proyectos.png", 1200.0, 780.0) }
+        b.apretar_tecla(.Enter, ui.Mods {})
+        assert b.mesa.app.nuevo && b.mesa.app.proyecto == "s1:uno" && b.mesa.app.filtro.is_empty()
+        assert !b.se_ve(PALETA) && b.escena.focused() == b.mesa.app.campo_del_mensaje()
+    }
+}
+
+test "nueva sesión móvil tiene buscador independiente del de hilos" {
+    provide { std.sys.Host } {
+        let b = Banco.nuevo("/h", "")
+        b.vincular("s1", "Mac")
+        b.avisar(.Lista { proyectos: [Proyecto { id: "p", titulo: "Cocina", ruta: "/x" }], hilos: [] })
+        b.en_celular()
+        b.estirar(360.0, 740.0)
+        b.tocar("cuerpo/barra/cabeza/nuevo")
+        assert b.campos_que_estan() == [Campo.BuscarProyecto]
+        b.avisar(.ProyectoPuesto { proyecto: Proyecto { id: "otro", titulo: "Lecturas", ruta: "/y" } })
+        actualizar(mut b.mesa.app, al_escribir(.BuscarProyecto, "coci"))
+        b.dibujar()
+        assert b.se_ve("$PALETA/filas/proyecto-s1:p") && !b.se_ve("$PALETA/filas/proyecto-s1:otro")
+        let .Some(aceptar) = al_confirmar(.BuscarProyecto) else { assert false; return }
+        actualizar(mut b.mesa.app, move aceptar)
+        assert b.mesa.app.proyecto == "s1:p" && b.mesa.app.nuevo
+    }
+}

@@ -1,0 +1,138 @@
+/// Cómo se anuncia una versión nueva: qué dice `latest.json` y cuándo creerle.
+///
+/// Es el mismo formato que leía el T4 anterior: `release` es un JSON escrito como texto y `signature`
+/// lo firma byte por byte, así que nada de lo de adentro se mira antes de comprobarla. Lo usan la app
+/// para leerlo y `tools/publicador` para escribirlo.
+namespace t4
+
+/// La versión de esta T4. De acá la sacan los scripts de `tools/`.
+pub const VERSION: str = "0.4.14"
+
+/// Lo que contesta `t4 --version`.
+pub const PRESENTACION: str = "T4 $VERSION"
+
+/// El número con el que Android la ordena: sube de a uno con cada versión. La 0.1.205 era la 205.
+pub const NUMERO_ANDROID: u64 = 237
+
+/// Dónde se publican las versiones.
+pub const FEED: str = "https://github.com/tomaszbk/t4-code/releases/latest/download"
+
+/// La llave pública con la que se comprueban. La privada no está en el repositorio.
+pub const LLAVE_PUBLICA: str = "687861dbb0558373a813c0a2487bd63adc15df3e14dd4d6ca8da00fc460b378e"
+
+/// Lo que puede pesar `latest.json`, y cada paquete.
+pub const TOPE_FEED: u64 = 262_144
+pub const TOPE_PAQUETE: u64 = 1_073_741_824
+
+@derive(Eq, Show) pub struct Paquete { pub archivo: str, pub sha256: str, pub peso: u64 }
+
+@derive(Eq, Show) pub struct Publicada {
+    pub version: str
+    pub mac: Paquete
+    /// Una versión puede no traer la de Android.
+    pub android: Option<Paquete> = .None
+    /// Ni la de Linux: el nombre del archivo dice para qué procesador es. Las T4 de antes de Linux no lo miran.
+    pub linux: Option<Paquete> = .None
+    pub notas: Vec<str> = []
+}
+
+/// Por qué no se le cree a un `latest.json`.
+@derive(Copy, Eq, Show) pub enum FeedMalo {
+    /// No tiene la forma que tendría que tener.
+    Forma
+    /// No lo firmó quien publica T4.
+    Firma
+}
+
+/// `1.2.3` en números. Nada más que tres números sin signo: ni `v1.2.3` ni `1.2.3-beta`.
+pub fn numeros(version: str) -> Option<[u64; 3]> {
+    let partes = version.split(".")
+    if partes.len() != 3 { return .None }
+    let out: [u64; 3] = [0, 0, 0]
+    for i in 0..3 {
+        let p = partes[i]
+        if p.len() == 0 || p.len() > 9 { return .None }
+        for k in 0..p.len() { if p.byte(k) < '0' || p.byte(k) > '9' { return .None } }
+        out[i] = std.num.parse_u64(p) catch { std.Malformed { .. } | std.Overflow { .. } => return .None }
+    }
+    .Some(out)
+}
+
+/// Si `una` es más nueva que `otra`. Una que no se entiende no es más nueva que ninguna.
+pub fn mas_nueva(una: str, otra: str) -> bool {
+    let .Some(a) = numeros(una) else { return false }
+    let .Some(b) = numeros(otra) else { return true }
+    for i in 0..3 { if a[i] != b[i] { return a[i] > b[i] } }
+    false
+}
+
+/// Los `N` bytes que dice un texto hexadecimal, o nada si no son exactamente esos.
+pub fn llave_de(hexa: str) -> Option<[u8; 32]> {
+    let v = std.text.from_hex(hexa) catch { std.Malformed { .. } => return .None }
+    if v.len() != 32 { return .None }
+    let out: [u8; 32] = [0u8; 32]
+    for i in 0..32 { out[i] = v[i] }
+    .Some(out)
+}
+
+/// Un nombre suelto: con una barra se podría escribir en cualquier carpeta.
+priv fn nombre_suelto(s: str) -> bool {
+    if s.len() == 0 || s.len() > 100 || s.starts_with(".") { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let bien = (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '-' || b == '_' || b == '.'
+        if !bien { return false }
+    }
+    true
+}
+
+priv fn leer_paquete(c: std.json.Cursor) -> Paquete fails { FeedMalo, std.json.Bad } {
+    let p = Paquete { archivo: c.field("file")?.as_str()?, sha256: c.field("sha256")?.as_str()?, peso: c.field("size")?.as_u64()? }
+    if !nombre_suelto(p.archivo) || p.peso == 0 || p.peso > TOPE_PAQUETE || llave_de(p.sha256) is .None { fail FeedMalo.Forma }
+    p
+}
+
+/// La versión que anuncia un `latest.json`, si lo firmó el dueño de `llave`.
+pub fn leer_feed(texto: str, llave: [u8; 32]) -> Publicada fails { FeedMalo } {
+    try {
+        let c = std.json.Cursor.new(texto)
+        let release = c.field("release")?.as_str()?
+        let firma = std.text.from_hex(c.field("signature")?.as_str()?)?
+        if !(std.crypto.ed25519_verify_bytes(llave, std.bytes.of_str(release), firma) is .Valid) { fail FeedMalo.Firma }
+        let r = std.json.Cursor.new(release)
+        let version = r.field("version")?.as_str()?
+        if numeros(version) is .None { fail FeedMalo.Forma }
+        let android: Option<Paquete> = .None
+        if r.opt_field("android")? is .Some(a) && !(a.kind()? is .Null) { android = .Some(leer_paquete(a)?) }
+        let linux: Option<Paquete> = .None
+        if r.opt_field("linux")? is .Some(l) && !(l.kind()? is .Null) { linux = .Some(leer_paquete(l)?) }
+        let notas: Vec<str> = []
+        if r.opt_field("notes")? is .Some(lista) {
+            let ns = lista
+            while ns.next_elem()? is .Some(n) { notas.push(n.as_str()?) }
+        }
+        Publicada { version, mac: leer_paquete(r)?, android, linux, notas }
+    } catch {
+        FeedMalo.Firma => fail FeedMalo.Firma,
+        FeedMalo.Forma | std.json.Bad { .. } | std.Malformed { .. } => fail FeedMalo.Forma,
+    }
+}
+
+priv fn campos_de(p: Paquete) -> str { "\"file\":${std.json.encode<str>(p.archivo)},\"sha256\":\"${p.sha256}\",\"size\":${p.peso}" }
+
+/// El `latest.json` de una versión, firmado.
+pub fn armar_feed(p: Publicada, semilla: [u8; 32]) -> str {
+    let release = "{\"version\":\"${p.version}\",${campos_de(p.mac)}"
+    if p.android is .Some(a) { release.push(",\"android\":{${campos_de(a)}}") }
+    if p.linux is .Some(l) { release.push(",\"linux\":{${campos_de(l)}}") }
+    release.push(",\"notes\":${std.json.encode<Vec<str>>(p.notas)}}")
+    let firma = std.crypto.ed25519_sign_bytes(semilla, std.bytes.of_str(release))
+    "{\n  \"release\": ${std.json.encode<str>(release)},\n  \"signature\": \"${std.enc.hex_str(firma)}\"\n}\n"
+}
+
+/// La huella de unos bytes, como va en `latest.json`.
+pub fn huella_de(bytes: [u8]) -> str {
+    let h = std.crypto.Sha256.new()
+    h.update(bytes)
+    std.enc.hex_str(h.finish())
+}

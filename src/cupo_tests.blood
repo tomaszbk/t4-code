@@ -1,0 +1,163 @@
+/// Un hilo cortado por falta de cupo: qué se lee, qué se muestra y qué se manda.
+namespace t4
+
+priv const SIN_CUPO: str = r#"{"id":"h","projectId":"p","title":"Uno","status":"failed","latestRunId":"r1","latestRunCompletedAt":"2026-12-25T10:00:00Z","lastErrorClass":"usage_limit","usageLimitResetAt":"2026-12-25T15:30:00.000Z"CAMPOS}"#
+priv const HOY: str = "2026-12-25T12:00:00Z"
+
+priv fn sin_cupo(campos: str) -> Hilo fails { std.json.Bad } { leer_hilo(cur(SIN_CUPO.replace("CAMPOS", if campos.is_empty() { "" } else { ",$campos" })))? }
+
+priv fn anotado(corrida: str, hora: str, sola: bool) -> str { "\"limitRecovery\":{\"requestId\":\"q\",\"runId\":\"$corrida\",\"resetAt\":\"$hora\",\"autoResume\":$sola,\"snooze\":false}" }
+
+test "cupo: lo que manda T3 se lee, se guarda y se puede faltar" {
+    let h = sin_cupo(anotado("r1", "2026-12-25T15:30:00.000Z", true))?
+    assert h.clase_de_fallo == "usage_limit" && h.cupo_vuelve == "2026-12-25T15:30:00.000Z"
+    assert h.reanudar == .Some(ReanudarCupo { corrida: "r1", vuelve: "2026-12-25T15:30:00.000Z", sola: true })
+    let vuelta = std.json.decode<Hilo>(std.json.encode(h))?
+    assert vuelta.reanudar == h.reanudar && vuelta.cupo_vuelve == h.cupo_vuelve && vuelta.clase_de_fallo == h.clase_de_fallo
+    for x in [r#"{"id":"h"}"#, r#"{"id":"h","lastErrorClass":null,"usageLimitResetAt":null,"limitRecovery":null}"#, r#"{"id":"h","limitRecovery":{"runId":"r1"}}"#] {
+        let n = leer_hilo(cur(x))?
+        assert n.reanudar is .None && n.cupo_vuelve.is_empty() && n.clase_de_fallo.is_empty() && n.espera_de_cupo(HOY) is .None
+    }
+}
+
+test "cupo: cuándo sigue solo y cuándo hay que seguirlo a mano" {
+    let hora = "2026-12-25T15:30:00.000Z"
+    // Sin anotar, apagado, de otra corrida o de otra hora: no sigue solo.
+    for campos in ["", anotado("r1", hora, false), anotado("r0", hora, true), anotado("r1", "2026-12-25T14:00:00Z", true)] {
+        assert sin_cupo(campos)?.espera_de_cupo(HOY) is .Some(x) && !x.sola && !x.paso && x.corrida == "r1" && x.vuelve == hora
+        assert sin_cupo(campos)?.espera_de_cupo(HOY) is .Some(x) && x.dice(HOY, -10_800) == "Resets at 12:30"
+    }
+    let h = sin_cupo(anotado("r1", hora, true))?
+    let .Some(x) = h.espera_de_cupo(HOY) else { assert false; return }
+    assert x.sola && x.dice(HOY, -10_800) == "Resumes at 12:30" && x.en_la_fila(HOY, -10_800) == "Resumes at 12:30"
+    // Pospuesto hasta más tarde, sigue recién entonces.
+    let .Some(y) = (Hilo { pospuesto_hasta: "2026-12-26T12:00:00Z", ..h.clone() }).espera_de_cupo(HOY) else { assert false; return }
+    assert y.vuelve == hora && y.dice(HOY, -10_800) == "Resumes tomorrow at 09:00" && y.en_la_fila(HOY, -10_800) == "Resumes in 1d"
+    let tarde = "2026-12-25T16:00:00Z"
+    assert h.espera_de_cupo(tarde) is .Some(z) && z.paso && z.dice(tarde, 0) == "Resuming soon"
+    assert sin_cupo("")?.espera_de_cupo(tarde) is .Some(z) && z.paso && z.dice(tarde, 0) == "Limits reset at 15:30"
+    // Otra falla, uno que ya siguió, uno terminado, o una hora que no sirve.
+    for otro in [Hilo { clase_de_fallo: "provider_error", ..h.clone() }, Hilo { estado: .Trabajando, ..h.clone() }, Hilo { terminado: true, ..h.clone() }, Hilo { cupo_vuelve: "luego", ..h.clone() }, Hilo { fin: "2026-12-25T15:30:01Z", ..h.clone() }] { assert otro.espera_de_cupo(HOY) is .None }
+}
+
+test "cupo: el hilo y la barra lo dicen, y se cancela o se vuelve a activar" {
+    provide { std.sys.Host } {
+        for movil in [false, true] {
+            let b = if movil { celular("") } else { banco_en_hilo() }
+            if movil { b.tocar("$LISTA/hilo-s1:h") }
+            b.mesa.app.huso = .Some(0)
+            b.mesa.app.ahora = HOY
+            let hora = "2026-12-25T15:30:00.000Z"
+            b.avisar(.HiloPuesto { hilo: sin_cupo(anotado("r1", hora, true))? })
+            b.mesa.app.ahora = HOY
+            b.dibujar()
+            assert b.dice_en_pantalla("Usage limit reached · Resumes at 15:30") && b.dice_en_pantalla("Cancel auto-resume") && b.entra("$COMP/cupo/reanudar")
+            b.mesa.app.ordenes.clear()
+            b.tocar("$COMP/cupo/reanudar")
+            let m = b.mandado()
+            assert m.len() == 1
+            let c = cur(cortar_en(m[0], " mandar ").1)
+            assert txt(c, "type") == "thread.metadata.update" && txt(c, "threadId") == "h" && crudo_de(c.field("limitRecovery")?)? == "{\"runId\":\"r1\",\"resetAt\":\"$hora\",\"autoResume\":false}"
+            // Se muestra en el momento; repetirlo no manda otra cosa.
+            b.mesa.app.ahora = HOY
+            b.dibujar()
+            assert b.dice_en_pantalla("Usage limit reached · Resets at 15:30") && b.dice_en_pantalla("Resume at reset")
+            b.mesa.app.reanudar_cupo("r1", hora, false)
+            b.mesa.app.reanudar_cupo("r0", hora, true)
+            assert b.mandado().is_empty()
+            // Si el servidor no pudo, vuelve a como estaba.
+            let clave = b.mesa.app.enviados[b.mesa.app.enviados.len() - 1].clave
+            b.avisar(.Contestado { clave, error: "Could not save" })
+            assert b.mesa.app.aviso == "Could not save" && b.mesa.app.hilos[0].reanudar is .Some(r) && r.sola
+            b.avisar(.Contestado { clave, error: "" })
+            b.avisar(.HiloPuesto { hilo: sin_cupo("")? })
+            b.mesa.app.ahora = HOY
+            b.mesa.app.reanudar_cupo("r1", "2026-12-25T15:30:00.000Z", true)
+            let otra = b.mandado()
+            assert otra.len() == 1 && otra[0].contains(r#""autoResume":true"#)
+            b.avisar(.HiloPuesto { hilo: Hilo { id: "h", proyecto: "p", titulo: "Uno" } })
+            assert !b.se_ve("$COMP/cupo")
+        }
+        let b = banco_en_hilo()
+        b.avisar(.HiloPuesto { hilo: sin_cupo(anotado("r1", "2026-12-25T15:30:00.000Z", true))? })
+        b.mesa.app.huso = .Some(0)
+        b.mesa.app.ahora = HOY
+        b.dibujar()
+        assert b.se_ve("$LISTA/hilo-s1:h/cima/arriba/como/signo") && b.dice_en_pantalla("Resumes at 15:30") && !b.dice_en_pantalla("Failed")
+    }
+}
+
+test "cupo: los dos interruptores por equipo, en escritorio y celular" {
+    provide { std.sys.Host } {
+        let ajustes = r#"{"settings":{"autoResumeLimitedThreads":false,"snoozeLimitedThreads":true}}"#
+        for movil in [false, true] {
+            let b = if movil { celular("") } else { banco_configurado()? }
+            b.avisar(.AccesoEquipos { acceso: .Some(AccesoEquipos { ajustes: true }) })
+            b.avisar(.Configurado { config: leer_config(cur(ajustes))? })
+            let lista = if movil { AVANZADOS_MOVIL } else { AVANZADOS_PC }
+            if movil {
+                b.tocar("cuerpo/barra/paginas/Settings")
+                b.tocar("cuerpo/pagina/indice/grupo/Providers")
+            } else { b.ajustes("Providers") }
+            b.mesa.app.ordenes.clear()
+            b.tocar("$lista/reanudar/cambiar")
+            assert b.preguntado() == [("server.updateSettings", r#"{"patch":{"autoResumeLimitedThreads":true}}"#)]
+            b.tocar("$lista/posponer/cambiar")
+            assert b.preguntado() == [("server.updateSettings", r#"{"patch":{"snoozeLimitedThreads":false}}"#)]
+            // Un toque viejo no da vuelta lo que ya cambió.
+            b.mesa.app.cambiar_avanzado("s1", .Reanudar { si: false })
+            b.mesa.app.cambiar_avanzado("s1", .PosponerSinCupo { si: true })
+            let politica = ajustes.replace("\"settings\"", r#""managedPolicy":{"organization":"Example","lockedSettings":["autoResumeLimitedThreads"]},"settings""#)
+            b.avisar(.Configurado { config: leer_config(cur(politica))? })
+            assert !b.se_ve("$lista/reanudar/cambiar") && b.se_ve("$lista/posponer/cambiar") && b.dice_en_pantalla("Off · Managed by Example.")
+            b.mesa.app.cambiar_avanzado("s1", .Reanudar { si: true })
+            b.avisar(.AccesoEquipos { acceso: .Some(AccesoEquipos { proveedores: true }) })
+            assert !b.se_ve("$lista/posponer/cambiar")
+            b.mesa.app.cambiar_avanzado("s1", .PosponerSinCupo { si: false })
+            assert b.preguntado().is_empty()
+        }
+        // Un T3 anterior no los conoce; en una respuesta abreviada faltan porque están de fábrica.
+        let viejo = leer_config(cur(r#"{"settings":{"autoUpdateProviders":true}}"#))?.avanzados
+        assert viejo.reanudar is .None && viejo.posponer is .None
+        let abreviada = leer_config(cur(r#"{"sparseSettings":{"_tag":"SparseServerSettings","settings":{"autoResumeLimitedThreads":true}}}"#))?.avanzados
+        assert abreviada.reanudar == .Some(true) && abreviada.posponer == .Some(false)
+    }
+}
+
+test "cupo: hora local al cruzar medianoche y reintentos con hora antigua o ausente" {
+    let hora = "2026-12-26T02:30:00.000Z"
+    let h = sin_cupo(anotado("r1", hora, true))?
+    let ahora = std.time.parse_rfc3339(HOY)?
+    provide { CambioDeHora(ahora, -10800, -10800) } {
+        for anterior in ["", "2026-12-25T09:30:00Z"] {
+            let r = Hilo { cupo_vuelve: anterior.clone(), fin: "", solicitada: "2026-12-25T10:00:00Z", cambio: "2026-12-26T03:30:00Z", ..h.clone() }
+            let .Some(x) = r.espera_de_cupo(HOY) else { assert false; return }
+            assert x.sola && x.vuelve == hora && x.dice(HOY, huso_de_aca(ahora) ?? 0) == "Resumes at 23:30"
+            assert x.en_la_fila(HOY, huso_escrito("-10800") ?? 0) == "Resumes at 23:30"
+            let cancelada = ReanudarCupo { corrida: "r1", vuelve: hora.clone(), sola: false }
+            assert (Hilo { reanudar: .Some(cancelada.clone()), ..r.clone() }).espera_de_cupo(HOY) is .None
+            let pausa = Hilo { pospuesto_hasta: hora.clone(), reanudar: .Some(ReanudarCupo { posponer: true, ..cancelada }), ..r.clone() }
+            assert pausa.espera_de_cupo(HOY) is .Some(y) && !y.sola && y.vuelve == hora
+        }
+    }
+}
+
+test "cupo: una respuesta tardía no deshace otro ajuste ni otra corrida" {
+    provide { std.sys.Host } {
+        let b = banco_en_hilo()
+        b.avisar(.HiloPuesto { hilo: sin_cupo("")? })
+        b.mesa.app.ahora = HOY
+        let _ = b.mesa.app.cambiar_hilo(orden_plan(Para { id: "c", hilo: "h" }, true))
+        let plan = b.mesa.app.enviados[b.mesa.app.enviados.len() - 1].clave
+        b.mesa.app.reanudar_cupo("r1", "2026-12-25T13:30:00.000Z", true)
+        assert b.mesa.app.enviados[b.mesa.app.enviados.len() - 1].clave == plan
+        b.mesa.app.reanudar_cupo("r1", "2026-12-25T15:30:00.000Z", true)
+        let clave = b.mesa.app.enviados[b.mesa.app.enviados.len() - 1].clave
+        assert clave != plan
+        b.avisar(.Contestado { clave: plan, error: "plan" })
+        assert b.mesa.app.abierto() is .Some(h) && h.reanudar is .Some(r) && r.sola
+        b.avisar(.HiloPuesto { hilo: Hilo { ultima_corrida: "r2", ..sin_cupo(anotado("r2", "2026-12-25T15:30:00.000Z", true))? } })
+        b.avisar(.Contestado { clave, error: "cupo" })
+        assert b.mesa.app.abierto() is .Some(h) && h.reanudar is .Some(r) && r.corrida == "r2" && r.sola
+    }
+}

@@ -1,0 +1,446 @@
+/// Los archivos que el clon no trae, como .env: se leen en la computadora de origen y se escriben en la otra al terminar.
+/// Mismo contrato que T3 (MIT): `addProjectToMachine`. Lo leído vive solo acá, en memoria. No va a la base, a un borrador
+/// ni a un mensaje de error, y se suelta apenas se escribe, se cancela o falla.
+namespace t4
+
+/// Lo más que lee T3 de un archivo sin cortarlo.
+priv const TOPE_COPIABLE: u64 = 1_048_576
+/// Los que lista T3 como mucho.
+pub const TOPE_IGNORADOS: u64 = 200
+/// En Kai se mira de a una carpeta: hasta estas, y las menos hondas primero.
+priv const TOPE_CARPETAS: u64 = 40
+priv const HONDURA: u64 = 3
+priv const CARPETAS_AJENAS: [str; 10] = [".git", ".kai", "node_modules", ".venv", "venv", "vendor", "target", "dist", "build", ".next"]
+
+@derive(Eq, Copy) pub enum PasoArchivos {
+    Ignorados
+    /// Los que nombran lo escrito en el buscador, aunque no entren en la lista.
+    Hallar
+    /// En Kai: el índice de T3 dice qué carpetas hay, pero saltea lo que empieza con punto. Una carpeta sola muestra todo.
+    Entradas
+    Carpeta
+    Leer { i: u64 }
+    Escribir
+}
+
+/// `bytes` falta cuando el servidor no lo dice.
+pub struct ArchivoIgnorado { ruta: str, bytes: Option<u64> = .None }
+
+@derive(Copy, Eq) pub enum ListaIgnorados { Sin, Buscando, Lista }
+
+/// Sin contenido ni error, todavía no llegó.
+pub struct LecturaClon { ruta: str, contenido: Option<str> = .None, error: str = "" }
+
+pub struct ArchivosClon {
+    estado: ListaIgnorados = .Sin, vuelta: u64 = 0, faltan: u64 = 0, respondio: bool = false
+    lista: Vec<ArchivoIgnorado> = [], cortada: bool = false, elegidos: Vec<str> = [], busca: str = ""
+    /// Kai se explora de a carpetas; `arriba`: no se miraron todas.
+    explorada: bool = false, arriba: bool = false
+    /// Lo que contestó la última búsqueda, y la que todavía no volvió. Lo elegido ahí pasa a `lista`: `agregados`.
+    hallados: Vec<ArchivoIgnorado> = [], hallo: bool = false, hallados_cortados: bool = false, agregados: u64 = 0
+    busqueda: u64 = 0, sin_buscar: bool = false
+    lectura: u64 = 0, leidos: Vec<LecturaClon> = []
+}
+
+/// Lo que falta escribir en un proyecto ya clonado, o lo que no se pudo.
+pub struct CopiaClon {
+    clave: str, titulo: str, servidor: str, origen: str, raiz: str, sub: str
+    vuelta: u64, lectura: u64, total: u64
+    /// Los primeros `van` ya no están: salieron en `enviado` o quedaron en `fallas`.
+    archivos: Vec<LecturaClon>, van: u64 = 0, enviado: Option<LecturaClon> = .None, fallas: Vec<str> = []
+    /// Escribir desde la subcarpeta y no desde la raíz, y si con el que va ya se probaron las dos.
+    adentro: bool = false, probado: bool = false
+}
+
+priv fn LecturaClon.pendiente(x: LecturaClon) -> bool { x.contenido is .None && x.error.is_empty() }
+
+pub fn CopiaClon.copiando(c: CopiaClon) -> bool { !c.archivos.is_empty() || c.enviado is .Some(_) }
+
+pub fn ArchivoIgnorado.entra(a: ArchivoIgnorado) -> bool { if a.bytes is .Some(n) { n <= TOPE_COPIABLE } else { true } }
+
+/// Los que casi siempre hacen falta en otra computadora.
+priv fn es_de_entorno(ruta: str) -> bool {
+    let partes = ruta.split("/")
+    let nombre = partes[partes.len() - 1].clone()
+    nombre is ".env" | ".envrc" | ".dev.vars" || (nombre.starts_with(".env.") && nombre.len() > 5)
+}
+
+/// Una ruta de adentro del proyecto. Lo otro no se pide ni se escribe.
+priv fn relativa_segura(ruta: str) -> bool {
+    if ruta.is_empty() || ruta.len() > 4096 || ruta.starts_with("/") || ruta.contains(nulo()) { return false }
+    for x in ruta.split("/") { if x.is_empty() || x is "." | ".." { return false } }
+    true
+}
+
+priv fn leer_ignorados(valor: str) -> (Vec<ArchivoIgnorado>, bool) {
+    let out: Vec<ArchivoIgnorado> = []
+    let c = std.json.Cursor.new(valor)
+    let cortada = si(c, "truncated")
+    // Si una fila no se entiende, valen las de antes y se dice que no están todas.
+    try {
+        cada(c, "files") { x =>
+            let ruta = txt(x, "path")
+            if !relativa_segura(ruta) { return }
+            if out.len() == TOPE_IGNORADOS { cortada = true; return }
+            out.push(ArchivoIgnorado { ruta, bytes: .Some(x.u64_or("byteLength", 0)?) })
+        }?
+    } catch { std.json.Bad { .. } => cortada = !out.is_empty() }
+    (out, cortada)
+}
+
+priv fn ajena(ruta: str) -> bool {
+    for x in ruta.split("/") { for y in CARPETAS_AJENAS { if x == y { return true } } }
+    false
+}
+
+/// El motivo es nuestro: el del servidor podría repetir lo que se mandó.
+priv fn motivo_de_archivo(error: str, otro: str) -> str {
+    if corte_de_red(error) { "Connection lost" } else if error == "binary_file" { "Binary file" } else { otro.clone() }
+}
+
+priv fn no_leido(ruta: str, por: str) -> LecturaClon { LecturaClon { ruta: ruta.clone(), error: por.clone() } }
+
+/// T3 decodifica el BOM y lo saca: es lo único que deja el texto exactamente 3 bytes más corto que lo leído.
+priv fn leer_copiable(ruta: str, valor: str, error: str) -> LecturaClon {
+    if !error.is_empty() { return no_leido(ruta, motivo_de_archivo(error, "Could not read the file")) }
+    let c = std.json.Cursor.new(valor)
+    if si(c, "truncated") { return no_leido(ruta, "Too large to copy") }
+    let texto = try { c.opt_str("contents")? ?? return no_leido(ruta, "Could not read the file") } catch { std.json.Bad { .. } => return no_leido(ruta, "Could not read the file") }
+    if hay(c, "exists") is .Some(_) && !si(c, "exists") { return no_leido(ruta, "File not found") }
+    let bytes = try { c.u64_or("byteLength", texto.len())? } catch { std.json.Bad { .. } => texto.len() }
+    LecturaClon { ruta: ruta.clone(), contenido: .Some(if bytes == texto.len() + 3 { "\u{FEFF}$texto" } else { texto }) }
+}
+
+// --- Cuáles hay ---
+
+pub fn App.buscar_ignorados(mut s: App, p: ProyectoLocal) {
+    s.clon.archivos = ArchivosClon {}
+    if !s.en_linea().contains(p.servidor) { return }
+    s.clon.archivos.estado = .Buscando
+    s.clon.archivos.vuelta = s.clave_nueva()
+    // Un T3 que no lo conoce puede no contestar nunca: si ya dijo qué sabe hacer en esta conexión, se le cree.
+    if s.config_al_dia(p.servidor) && s.config_de(p.servidor) is .Some(c) && !c.lista_ignorados { return s.sin_ignorados(p) }
+    s.pedir_archivos_clon(p.servidor, .Ignorados, "projects.listIgnoredFiles", "{\"cwd\":${js(p.ruta)}}")
+}
+
+priv fn App.pedir_archivos_clon(mut s: App, servidor: str, paso: PasoArchivos, metodo: str, carga: str) {
+    let vuelta = match paso { .Leer { .. } => s.clon.archivos.lectura, .Hallar => s.clon.archivos.busqueda, _ => s.clon.archivos.vuelta }
+    s.encargar(servidor, .Preguntar { de: .ArchivosClon { vuelta, paso }, metodo: metodo.clone(), carga: carga.clone() })
+}
+
+/// Git es quien sabe qué se ignora. En Kai se buscan por el nombre.
+pub fn App.sin_ignorados(mut s: App, p: ProyectoLocal) {
+    if !s.clon.kai { s.clon.archivos.estado = .Sin; return }
+    s.clon.archivos.explorada = true
+    s.clon.archivos.faltan = 2
+    s.pedir_archivos_clon(p.servidor, .Entradas, "projects.listEntries", "{\"cwd\":${js(p.ruta)}}")
+    s.mirar_carpeta_clon(p, "")
+}
+
+priv fn App.mirar_carpeta_clon(mut s: App, p: ProyectoLocal, ruta: str) {
+    s.pedir_archivos_clon(p.servidor, .Carpeta, "projects.listEntries", "{\"cwd\":${js(p.ruta)},\"directoryPath\":${js(ruta)}}")
+}
+
+/// Las que se miran, y si quedó alguna afuera.
+priv fn carpetas_para_mirar(entradas: Vec<Entrada>) -> (Vec<str>, bool) {
+    let out: Vec<str> = []
+    let total: u64 = 0
+    for x in entradas { if x.mirable() { total += 1 } }
+    for hondo in 1..HONDURA + 1 {
+        for x in entradas {
+            if out.len() == TOPE_CARPETAS { return (out, total > out.len()) }
+            if x.mirable() && x.ruta.split("/").len() == hondo { out.push(x.ruta.clone()) }
+        }
+    }
+    let faltan = total > out.len()
+    (out, faltan)
+}
+
+priv fn Entrada.mirable(x: Entrada) -> bool { x.carpeta && relativa_segura(x.ruta) && !ajena(x.ruta) }
+
+priv fn App.llego_lista_clon(mut s: App, paso: PasoArchivos, valor: str, error: str) {
+    let p = s.clon.proyecto ?? return
+    if paso is .Ignorados {
+        // Ya se está explorando: la configuración dijo que no lo conoce.
+        if s.clon.archivos.faltan > 0 { return }
+        let (lista, cortada) = leer_ignorados(valor)
+        if !error.is_empty() || (s.clon.kai && lista.is_empty()) { return s.sin_ignorados(p) }
+        s.clon.archivos.lista = lista
+        s.clon.archivos.cortada = cortada
+    } else {
+        if s.clon.archivos.faltan == 0 { return }
+        s.clon.archivos.faltan -= 1
+        if error.is_empty() { s.clon.archivos.respondio = true }
+        if !error.is_empty() || si(std.json.Cursor.new(valor), "truncated") { s.clon.archivos.cortada = true }
+        let entradas = leer_entradas(valor)
+        if paso is .Entradas {
+            let (carpetas, faltan) = carpetas_para_mirar(entradas)
+            s.clon.archivos.arriba = faltan
+            for x in carpetas { s.clon.archivos.faltan += 1; s.mirar_carpeta_clon(p, x) }
+        }
+        for x in entradas {
+            if x.carpeta || !es_de_entorno(x.ruta) || !relativa_segura(x.ruta) || ajena(x.ruta) { continue }
+            let esta = for y in s.clon.archivos.lista { if y.ruta == x.ruta { break true } } else { false }
+            if esta { continue }
+            if s.clon.archivos.lista.len() == TOPE_IGNORADOS { s.clon.archivos.cortada = true; break }
+            s.clon.archivos.lista.push(ArchivoIgnorado { ruta: x.ruta.clone() })
+        }
+        if s.clon.archivos.faltan > 0 { return }
+        if !s.clon.archivos.respondio { s.clon.archivos.estado = .Sin; return }
+        s.clon.archivos.lista.sort_by { a, b => std.text.cmp(a.ruta, b.ruta) }
+    }
+    s.clon.archivos.estado = .Lista
+    s.clon.archivos.elegidos = [x.ruta.clone() for x in s.clon.archivos.lista if x.entra() && es_de_entorno(x.ruta)]
+}
+
+/// Lo que ya se tiene se filtra en el momento. Si la lista vino cortada, el resto se le pide a la otra computadora.
+pub fn App.filtrar_ignorados(mut s: App, texto: str) {
+    let busca = texto.trim()
+    let igual = s.clon.archivos.busca.trim() == busca
+    s.clon.archivos.busca = texto.clone()
+    if igual { return }
+    s.clon.archivos.busqueda = 0
+    s.clon.archivos.sin_buscar = false
+    s.clon.archivos.hallo = false
+    // T3 no admite búsquedas de más de 256.
+    if busca.is_empty() || busca.len() > 256 || !s.clon.archivos.cortada || s.clon.archivos.explorada { s.clon.archivos.hallados.clear(); return }
+    let p = s.clon.proyecto ?? return
+    if !s.en_linea().contains(p.servidor) { s.clon.archivos.sin_buscar = true; return }
+    s.clon.archivos.busqueda = s.clave_nueva()
+    s.pedir_archivos_clon(p.servidor, .Hallar, "projects.listIgnoredFiles", "{\"cwd\":${js(p.ruta)},\"query\":${js(busca)}}")
+}
+
+priv fn ArchivosClon.llego_busqueda(mut a: ArchivosClon, r: Contestacion) {
+    a.busqueda = 0
+    if !r.error.is_empty() { a.sin_buscar = true; return }
+    let (hallados, cortados) = leer_ignorados(r.valor)
+    a.hallados = hallados
+    a.hallados_cortados = cortados
+    a.hallo = true
+}
+
+// --- Cuáles van ---
+
+pub fn ArchivosClon.a_la_vista(a: ArchivosClon) -> Vec<ArchivoIgnorado> {
+    let busca = a.busca.trim().lower()
+    if busca.is_empty() { return [x.clone() for x in a.lista] }
+    let out = [x.clone() for x in a.lista if x.ruta.lower().contains(busca)]
+    if a.hallados.is_empty() { return out }
+    let estan: Set<str> = Set.new()
+    for x in out { let _ = estan.insert(x.ruta.clone()) }
+    for x in a.hallados { if !estan.contains(x.ruta) && x.ruta.lower().contains(busca) { out.push(x.clone()) } }
+    out.sort_by { x, y => std.text.cmp(x.ruta, y.ruta) }
+    out
+}
+
+pub fn hay_copiables(xs: Vec<ArchivoIgnorado>) -> bool {
+    for x in xs { if x.entra() { return true } }
+    false
+}
+
+/// Como mucho van los que T3 lista de una vez.
+pub fn ArchivosClon.lleno(a: ArchivosClon) -> bool { a.elegidos.len() >= TOPE_IGNORADOS }
+
+/// Si ya van todos los que se ven.
+pub fn ArchivosClon.van_todos(a: ArchivosClon) -> bool {
+    for x in a.a_la_vista() { if x.entra() && !a.elegidos.contains(x.ruta) { return false } }
+    true
+}
+
+pub fn ArchivosClon.marcar(mut a: ArchivosClon, ruta: str) {
+    if a.elegidos.contains(ruta) { a.elegidos.retain { x => x != ruta }; return }
+    if a.lleno() { return }
+    for x in a.lista { if x.ruta == ruta { if x.entra() { a.elegidos.push(ruta.clone()) }; return } }
+    // Uno de la búsqueda queda en la lista: al borrarla se sigue viendo que va.
+    let x = for y in a.hallados { if y.ruta == ruta && y.entra() { break y.clone() } } else { return }
+    a.lista.push(x)
+    a.lista.sort_by { x, y => std.text.cmp(x.ruta, y.ruta) }
+    a.agregados += 1
+    a.elegidos.push(ruta.clone())
+}
+
+pub fn ArchivosClon.marcar_todos(mut a: ArchivosClon) {
+    let sacar = a.van_todos()
+    for x in a.a_la_vista() { if x.entra() && a.elegidos.contains(x.ruta) == sacar { a.marcar(x.ruta) } }
+}
+
+// --- Leerlos ---
+
+pub fn ArchivosClon.leyendo(a: ArchivosClon) -> bool {
+    for x in a.leidos { if x.pendiente() { return true } }
+    false
+}
+
+/// Todos a la vez, antes de clonar: así van como estaban al pedirlo.
+pub fn App.leer_archivos_clon(mut s: App) {
+    let p = s.clon.proyecto ?? return
+    s.clon.archivos.lectura = s.clave_nueva()
+    let conectado = s.en_linea().contains(p.servidor)
+    s.clon.archivos.leidos = [LecturaClon { ruta: x.clone(), error: if conectado { "" } else { "Connection lost" } } for x in s.clon.archivos.elegidos]
+    if !conectado { return }
+    for i in 0..s.clon.archivos.leidos.len() {
+        let ruta = s.clon.archivos.leidos[i].ruta.clone()
+        s.pedir_archivos_clon(p.servidor, .Leer { i }, "projects.readFile", "{\"cwd\":${js(p.ruta)},\"relativePath\":${js(ruta)}}")
+    }
+}
+
+pub fn App.soltar_leidos(mut s: App) {
+    s.clon.archivos.leidos.clear()
+    s.clon.archivos.lectura = 0
+}
+
+pub fn App.archivos_de_clon(mut s: App, de: str, vuelta: u64, paso: PasoArchivos, r: Contestacion) needs { std.sys.Random, std.sys.Clock } {
+    if vuelta == 0 { return }
+    match paso {
+        .Ignorados | .Entradas | .Carpeta => {
+            if s.clon.archivos.vuelta != vuelta || !(s.clon.archivos.estado is .Buscando) || s.clon.cancelar_al_volver { return }
+            if s.clon.proyecto is .Some(p) && p.servidor == de { s.llego_lista_clon(paso, r.valor, r.error) }
+        },
+        .Hallar => if s.clon.archivos.busqueda == vuelta && s.clon.proyecto is .Some(p) && p.servidor == de {
+            s.clon.archivos.llego_busqueda(r)
+        },
+        .Leer { i } => {
+            if s.clon.archivos.lectura == vuelta {
+                if !anotar_lectura(mut s.clon.archivos.leidos, i, r) || s.clon.archivos.leyendo() || !s.clon.leyendo { return }
+                return s.arrancar_clon()
+            }
+            for k in 0..s.copias_clon.len() {
+                if s.copias_clon[k].lectura != vuelta { continue }
+                if anotar_lectura(mut s.copias_clon[k].archivos, i, r) { s.avanzar_copia(k) }
+                return
+            }
+        },
+        .Escribir => for k in 0..s.copias_clon.len() {
+            let c = s.copias_clon[k]
+            if c.vuelta != vuelta || c.servidor != de || c.enviado is .None { continue }
+            if !r.error.is_empty() && !corte_de_red(r.error) && !c.sub.is_empty() && !c.probado {
+                // T3 escribe desde la raíz, y un servidor que ya mudó el proyecto a la subcarpeta no lo deja salir de ahí.
+                s.copias_clon[k].probado = true
+                s.copias_clon[k].adentro = !s.copias_clon[k].adentro
+                return s.mandar_copia(k)
+            }
+            let x = std.mem.take(mut s.copias_clon[k].enviado) ?? return
+            if !r.error.is_empty() { s.copias_clon[k].fallas.push("${x.ruta}: ${motivo_de_archivo(r.error, "Could not write the file")}") }
+            return s.avanzar_copia(k)
+        },
+    }
+}
+
+priv fn anotar_lectura(mut xs: Vec<LecturaClon>, i: u64, r: Contestacion) -> bool {
+    if i >= xs.len() || !xs[i].pendiente() { return false }
+    xs[i] = leer_copiable(xs[i].ruta.clone(), r.valor, r.error)
+    true
+}
+
+// --- Escribirlos ---
+
+/// El clon terminó: lo leído pasa a la copia de ese proyecto, que retiene los envíos hasta escribirlo.
+pub fn App.empezar_copia(mut s: App, c: Clon, nuevo: ProyectoLocal, sub: str) {
+    let origen = c.proyecto ?? return
+    let a = c.archivos
+    s.copias_clon.retain { x => x.clave != nuevo.clave() }
+    if a.leidos.is_empty() { return }
+    let en_raiz = !sub.is_empty() && !nuevo.raiz.is_empty() && nuevo.ruta == "${nuevo.raiz}/$sub"
+    let copia = CopiaClon {
+        clave: nuevo.clave(), titulo: nuevo.titulo.clone(), servidor: nuevo.servidor.clone(), origen: origen.servidor.clone()
+        raiz: if en_raiz { nuevo.raiz.clone() } else { nuevo.ruta.clone() }, sub: if en_raiz { sub.clone() } else { "" }
+        vuelta: s.clave_nueva(), lectura: a.lectura, total: a.leidos.len(), archivos: a.leidos.clone()
+    }
+    s.copias_clon.push(copia)
+    s.avanzar_copia(s.copias_clon.len() - 1)
+}
+
+/// De a uno, como T3.
+priv fn App.avanzar_copia(mut s: App, k: u64) {
+    if s.copias_clon[k].enviado is .Some(_) { return }
+    if s.copias_clon[k].van == 0 { for x in s.copias_clon[k].archivos { if x.pendiente() { return } } }
+    while s.copias_clon[k].van < s.copias_clon[k].archivos.len() {
+        let i = s.copias_clon[k].van
+        s.copias_clon[k].van += 1
+        // Lo que ya se escribió no espera al resto para soltarse.
+        let x = std.mem.replace(mut s.copias_clon[k].archivos[i], LecturaClon { ruta: "" })
+        if x.contenido is .None {
+            s.copias_clon[k].fallas.push("${x.ruta}: ${x.error}")
+            continue
+        }
+        s.copias_clon[k].enviado = .Some(x)
+        s.copias_clon[k].probado = false
+        return s.mandar_copia(k)
+    }
+    s.copias_clon[k].archivos.clear()
+    let clave = s.copias_clon[k].clave.clone()
+    if s.copias_clon[k].fallas.is_empty() { s.soltar_copia(clave) }
+}
+
+/// Como T3: desde la raíz del repositorio, con la subcarpeta adelante.
+priv fn App.mandar_copia(mut s: App, k: u64) {
+    let c = s.copias_clon[k]
+    let x = c.enviado ?? return
+    let (cwd, ruta) = if c.sub.is_empty() { (c.raiz.clone(), x.ruta.clone()) } else if c.adentro { ("${c.raiz}/${c.sub}", x.ruta.clone()) } else { (c.raiz.clone(), "${c.sub}/${x.ruta}") }
+    let (servidor, vuelta) = (c.servidor.clone(), c.vuelta)
+    let carga = "{\"cwd\":${js(cwd)},\"relativePath\":${js(ruta)},\"contents\":${js(x.contenido ?? "")}}"
+    s.encargar(servidor, .Preguntar { de: .ArchivosClon { vuelta, paso: .Escribir }, metodo: "projects.writeFile", carga })
+}
+
+/// Con una de las dos computadoras desconectada no se espera más. Lo leído se suelta y se dice qué faltó.
+pub fn App.revisar_archivos_clon(mut s: App) needs { std.sys.Random, std.sys.Clock } {
+    let conectadas = s.en_linea()
+    let k = s.copias_clon.len()
+    while k > 0 {
+        k -= 1
+        let c = s.copias_clon[k]
+        if !c.copiando() { continue }
+        if !conectadas.contains(c.servidor) {
+            let faltan: Vec<str> = if c.enviado is .Some(x) { [x.ruta.clone()] } else { [] }
+            for i in c.van..c.archivos.len() { faltan.push(c.archivos[i].ruta.clone()) }
+            s.retirar_escritura(c.vuelta)
+            s.copias_clon[k].archivos.clear()
+            s.copias_clon[k].enviado = .None
+            for x in faltan { s.copias_clon[k].fallas.push("$x: Connection lost") }
+        } else if c.van == 0 && !conectadas.contains(c.origen) {
+            if cortar_lecturas(mut s.copias_clon[k].archivos) { s.avanzar_copia(k) }
+        }
+    }
+    if s.aviso.starts_with(ESPERA_COPIA) && s.aviso != s.motivo_de_espera() { s.aviso = "" }
+    let p = s.clon.proyecto ?? return
+    if conectadas.contains(p.servidor) { return }
+    if s.clon.archivos.estado is .Buscando { s.clon.archivos.estado = .Sin }
+    if s.clon.archivos.busqueda != 0 { s.clon.archivos.busqueda = 0; s.clon.archivos.sin_buscar = true }
+    if cortar_lecturas(mut s.clon.archivos.leidos) && s.clon.leyendo && conectadas.contains(s.clon.servidor) { s.arrancar_clon() }
+}
+
+priv fn cortar_lecturas(mut xs: Vec<LecturaClon>) -> bool {
+    let alguna = false
+    for x in mut xs { if x.pendiente() { x.error = "Connection lost"; alguna = true } }
+    alguna
+}
+
+// --- Lo que retiene ---
+
+priv const ESPERA_COPIA: str = "Wait for the files to finish copying to "
+
+/// La copia del proyecto donde se escribe ahora, por su lugar: adentro puede haber mucho y esto se mira al dibujar.
+pub fn App.copia_a_la_vista(s: App) -> Option<u64> {
+    if s.copias_clon.is_empty() { return .None }
+    let clave = if s.nuevo && s.resolver_destino() is .Ok(d) { d.proyecto.clave() } else if s.proyecto_actual() is .Some(p) { p.clave() } else { return .None }
+    for k in 0..s.copias_clon.len() { if s.copias_clon[k].clave == clave { return .Some(k) } }
+    .None
+}
+
+/// Por qué no se puede mandar todavía; vacío si se puede.
+pub fn App.motivo_de_espera(s: App) -> str {
+    if s.espera_clon() { return s.aviso_clon() }
+    if s.copia_a_la_vista() is .Some(k) && s.copias_clon[k].copiando() { return "$ESPERA_COPIA${s.nombre_de_equipo(s.copias_clon[k].servidor)}" }
+    ""
+}
+
+/// Cancelar lo que falta, o cerrar el aviso de lo que no se pudo. El proyecto queda como está.
+pub fn App.soltar_copia(mut s: App, clave: str) {
+    for k in 0..s.copias_clon.len() { if s.copias_clon[k].clave == clave { s.retirar_escritura(s.copias_clon[k].vuelta) } }
+    s.copias_clon.retain { c => c.clave != clave }
+}
+
+/// Lo que estaba por salir y todavía no salió.
+priv fn App.retirar_escritura(mut s: App, vuelta: u64) {
+    s.ordenes.retain { o => !(o is .A { encargo: .Preguntar { de: .ArchivosClon { vuelta: de, paso: .Escribir }, .. }, .. } && de == vuelta) }
+}

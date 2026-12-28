@@ -1,0 +1,277 @@
+/// De dónde sale el proyecto de un hilo nuevo: el que se acaba de crear, el que solo está en esta computadora, y
+/// ninguno (`No project`), que en T3 es una carpeta que cada servidor tiene aparte.
+namespace t4
+
+// --- Quién está ---
+
+/// Los servidores en línea, el de esta computadora primero.
+pub fn App.en_linea(s: App) -> Vec<str> {
+    let todos = [q.servidor.id.clone() for q in s.equipos if q.enlace is .EnLinea]
+    let out = [id.clone() for id in todos if s.es_de_aca(id)]
+    for id in todos { if !out.contains(id) { out.push(id.clone()) } }
+    out
+}
+
+/// El T3 de esta computadora, si está en línea; vacío si no.
+pub fn App.local_en_linea(s: App) -> str {
+    let todos = s.en_linea()
+    if !todos.is_empty() && s.es_de_aca(todos[0]) { todos[0].clone() } else { "" }
+}
+
+/// En el celular la carpeta la crea el servidor. En escritorio se crea siempre acá.
+pub fn App.crea_lejos(s: App) -> bool { s.movil.activo }
+
+/// Clave del borrador local hasta conocer el identificador real de la carpeta de T3.
+priv const SUELTO_LOCAL: str = "sin-proyecto-local"
+
+/// El `No project` de ese servidor.
+pub fn App.es_suelto(s: App, p: ProyectoLocal) -> bool {
+    if p.clave() == SUELTO_LOCAL { return true }
+    if s.equipo(p.servidor) is .Some(i) && s.equipos[i].config is .Some(c) && c.sueltos.len() > 0 { return p.ruta == c.sueltos }
+    p.servidor.len() > 0 && (p.ruta.ends_with("/.t3/scratch") || (p.titulo == "No project" && p.ruta.ends_with("/scratch")))
+}
+
+pub fn App.es_clave_suelta(s: App, clave: str) -> bool {
+    if clave == SUELTO_LOCAL { return true }
+    for p in s.remotos { if p.clave() == clave { return s.es_suelto(p) } }
+    false
+}
+
+/// El mismo borrador de No project en esta computadora, con o sin conexión.
+/// La carpeta real puede conocerse después de haber escrito y cambiado de hilo.
+pub fn App.clave_de_inicio(s: App, proyecto: str) -> str {
+    for p in s.remotos {
+        if p.clave() == proyecto && s.es_de_aca(p.servidor) && s.es_suelto(p) { return "nuevo $SUELTO_LOCAL" }
+    }
+    "nuevo $proyecto"
+}
+
+/// Dónde se puede empezar un hilo, sin contar `No project`.
+pub fn App.para_empezar(s: App) -> Vec<ProyectoLocal> {
+    [p.clone() for p in s.lista_de_proyectos() if (p.servidor.len() > 0 || !s.movil.activo) && !s.es_suelto(p)]
+}
+
+// --- Sin proyecto ---
+
+/// En escritorio el borrador y los envíos de acá siguen accesibles aun sin conexión.
+priv fn App.pc_suelta(s: App) -> str {
+    let local = s.local_en_linea()
+    if !s.movil.activo {
+        if !local.is_empty() || s.hay_borrador("nuevo $SUELTO_LOCAL") { return local }
+        for x in s.por_lanzar { if s.clave_del_lanzamiento(x) == "nuevo $SUELTO_LOCAL" { return "" } }
+    }
+    let mejor = ""
+    let tope: f64 = -1.0
+    for q in s.equipos {
+        if !(q.enlace is .EnLinea) { continue }
+        let fuerza = q.maquina().fuerza()
+        if fuerza > tope { mejor = q.servidor.id.clone(); tope = fuerza }
+    }
+    mejor
+}
+
+pub fn App.suelto_en(s: App, servidor: str) -> Option<ProyectoLocal> {
+    for p in s.remotos { if p.servidor == servidor && s.es_suelto(p) { return .Some(p.clone()) } }
+    .None
+}
+
+pub fn App.aviso_preparando(s: App, servidor: str) -> str { "Preparing No project on ${s.nombre_de_equipo(servidor)}…" }
+
+/// La primera vez se le pide la carpeta, y se abre cuando la manda.
+pub fn App.sin_proyecto(mut s: App) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    s.elegir = .Nada
+    let servidor = s.pc_suelta()
+    if servidor.is_empty() && s.movil.activo { s.aviso = "No computers online"; return }
+    if servidor.is_empty() && !s.movil.activo {
+        s.aplicar(.NuevoEn { servidor: "", id: SUELTO_LOCAL.clone() })
+        return
+    }
+    if s.suelto_en(servidor) is .Some(p) {
+        s.aplicar(.NuevoEn { servidor: servidor.clone(), id: p.id.clone() })
+        return
+    }
+    if s.por_abrir == clave_de(servidor, "") || !s.conectada_a(servidor) { return }
+    s.por_abrir = clave_de(servidor, "")
+    if s.por_resolver == s.por_abrir { return }
+    s.pedir_suelto(servidor)
+}
+
+pub fn App.pedir_suelto(mut s: App, servidor: str) {
+    if s.preparando_suelto.contains(servidor) { return }
+    s.preparando_suelto.push(servidor.clone())
+    s.encargar(servidor, .Preguntar { de: .SinProyecto, metodo: "projects.ensureScratch", carga: "{}" })
+}
+
+/// Una misma consulta puede resolver el envío pendiente y la selección explícita.
+pub fn App.llego_sin_proyecto(mut s: App, servidor: str, r: Contestacion) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    let pedido = clave_de(servidor, "")
+    let preparando = s.preparando_suelto.contains(servidor) && s.nuevo && s.es_clave_suelta(s.proyecto) && s.ubicacion == .Pc { id: servidor.clone() }
+    s.preparando_suelto.retain { x => x != servidor }
+    if s.por_abrir != pedido && s.por_resolver != pedido && !preparando { return }
+    let id = if r.error.len() == 0 { txt(std.json.Cursor.new(r.valor), "projectId") } else { "" }
+    let destino = if id.is_empty() { "" } else { clave_de(servidor, id) }
+    if s.por_abrir == pedido { s.por_abrir = destino.clone() }
+    if s.por_resolver == pedido {
+        s.por_resolver = destino.clone()
+        if corte_de_red(r.error) { s.esperar_reconexion(servidor); return }
+        if id.is_empty() { s.marcar_fallidos(SUELTO_LOCAL) }
+    }
+    if id.is_empty() {
+        s.aviso = "Could not start a thread without a project: ${if r.error.len() > 0 { r.error } else { "T3 Code did not answer" }}"
+        return
+    }
+    s.abrir_el_que_llego()
+}
+
+pub fn App.abrir_el_que_llego(mut s: App) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    if s.ubicacion is .Pc { id } && s.aviso == s.aviso_preparando(id) && s.suelto_en(id) is .Some(_) { s.aviso = "" }
+    if s.por_abrir.is_empty() && s.por_resolver.is_empty() { return }
+    for p in s.remotos.clone() {
+        if p.clave() == s.por_resolver {
+            s.por_resolver = ""
+            s.cambiar_clave(SUELTO_LOCAL, p.clave())
+            s.repensar()
+        }
+        if p.clave() == s.por_abrir { s.aplicar(.NuevoEn { servidor: p.servidor.clone(), id: p.id.clone() }) }
+    }
+}
+
+// --- Uno recién creado ---
+
+/// Lo da de alta en el T3 de esta computadora, que ya tiene la carpeta. Devuelve su clave nueva.
+pub fn App.registrar(mut s: App, p: ProyectoLocal, servidor: str) -> str needs { std.sys.Random, std.sys.Clock } {
+    let nuevo = p.clone()
+    nuevo.servidor = servidor.clone()
+    let clave = s.clave_nueva()
+    let carga = orden_proyecto(uuid(), Proyecto { id: p.id.clone(), titulo: p.titulo.clone(), ruta: p.ruta.clone() })
+    s.esperar_proyecto(clave, nuevo, carga)
+    s.cambiar_clave(p.clave(), nuevo.clave())
+    nuevo.clave()
+}
+
+/// Se muestra ya, sin esperar a que el servidor lo confirme.
+pub fn App.esperar_proyecto(mut s: App, clave: u64, p: ProyectoLocal, carga: str) {
+    s.encargar(p.servidor, .Crear { clave, carga: carga.clone() })
+    s.enviados.push(Enviado { clave, que: .Proyecto { servidor: p.servidor.clone(), id: p.id.clone(), titulo: p.titulo.clone(), carga: carga.clone() } })
+    s.sin_confirmar.push(p.clave())
+    s.remotos.push(p.clone())
+}
+
+/// La lista y las actualizaciones individuales pueden confirmar una carpeta
+/// con otro ID. Antes de quitar la copia local, trasladar también el alta provisional.
+pub fn App.recibir_proyectos(mut s: App, servidor: str, move recibidos: Vec<ProyectoLocal>, lista: bool) {
+    let anteriores = std.mem.take(mut s.remotos)
+    for p in move anteriores {
+        if p.servidor != servidor { s.remotos.push(move p); continue }
+        let pendiente = s.sin_confirmar.contains(p.clave())
+        if lista && !pendiente && !p.repositorio.starts_with("kai:") { continue }
+        let reemplazo = ""
+        for r in mut recibidos {
+            if r.id == p.id || (pendiente && !p.ruta.is_empty() && r.ruta == p.ruta) {
+                // T3 no conoce a Kai. Su lista no invalida lo que dijo Kai de esta misma carpeta.
+                if r.ruta == p.ruta && p.repositorio.starts_with("kai:") && (r.vcs is .Kai || !s.es_de_aca(servidor)) {
+                    r.repositorio = p.repositorio.clone()
+                    r.remoto = p.remoto.clone()
+                    r.raiz = p.raiz.clone()
+                    r.vcs = .Kai
+                }
+                reemplazo = r.clave()
+                if r.id == p.id { break }
+            }
+        }
+        if lista && !pendiente { continue }
+        if reemplazo.is_empty() { s.remotos.push(move p); continue }
+        if pendiente {
+            s.confirmar_proyecto(p.clave())
+            if reemplazo != p.clave() { s.cambiar_clave(p.clave(), reemplazo) }
+        }
+    }
+    for r in move recibidos { s.remotos.push(move r) }
+}
+
+/// El servidor ya lo tiene.
+pub fn App.confirmar_proyecto(mut s: App, clave: str) {
+    if !s.sin_confirmar.contains(clave) { return }
+    s.sin_confirmar = [x.clone() for x in s.sin_confirmar if x != clave]
+}
+
+priv fn App.marcar_fallidos(mut s: App, clave: str) {
+    for x in mut s.por_lanzar { if x.proyecto == clave { x.fallo = true } }
+}
+
+/// Si T3 no lo aceptó, la carpeta local y sus pendientes quedan disponibles para reintentar.
+pub fn App.rechazar_proyecto(mut s: App, servidor: str, id: str, motivo: str) {
+    let clave = clave_de(servidor, id)
+    s.sin_confirmar = [x.clone() for x in s.sin_confirmar if x != clave]
+    s.marcar_fallidos(clave)
+    s.remotos = [p.clone() for p in s.remotos if p.clave() != clave]
+    let queda_aca = false
+    for p in s.proyectos { if p.id == id { queda_aca = true } }
+    if queda_aca { s.cambiar_clave(clave, id) } else if s.proyecto == clave {
+        s.proyecto = ""
+        s.suelto = false
+        s.nuevo = false
+    }
+    s.olvidar_nuevo_en(clave)
+    s.repensar()
+    s.aviso = motivo.clone()
+}
+
+/// El mismo proyecto pasó a conocerse por otra clave: lo elegido y lo escrito lo siguen.
+pub fn App.cambiar_clave(mut s: App, antes: str, ahora: str) {
+    for x in mut s.por_lanzar { if x.proyecto == antes { x.proyecto = ahora.clone() } }
+    if s.proyecto == antes { s.proyecto = ahora.clone() }
+    let de = s.clave_de_inicio(antes)
+    let a = s.clave_de_inicio(ahora)
+    if s.borrador_de == de { s.borrador_de = a.clone() }
+    for x in mut s.borradores { if x.clave == de { x.clave = a.clone() } }
+    for x in mut s.prompts {
+        if x.clave == de { x.clave = a.clone(); s.prompts_en_base = false }
+    }
+    s.olvidar_nuevo_en(antes)
+}
+
+priv fn App.olvidar_nuevo_en(mut s: App, clave: str) {
+    s.historial.podar { d => match d {
+        .Nuevo { servidor, proyecto, .. } => clave_de(servidor, proyecto) != clave,
+        _ => true,
+    } }
+}
+
+/// Los guardados solo acá que el T3 de esta computadora ya tiene pasan a ser suyos.
+pub fn App.soltar_los_registrados(mut s: App, servidor: str) needs { std.sys.Fs, std.sys.Clock } {
+    if !s.es_de_aca(servidor) { return }
+    for p in s.proyectos.clone() {
+        for r in s.remotos.clone() {
+            if r.servidor != servidor || r.ruta != p.ruta || s.sin_confirmar.contains(r.clave()) { continue }
+            s.cambiar_clave(p.clave(), r.clave())
+            s.proyectos = [x.clone() for x in s.proyectos if x.id != p.id]
+            try {
+                let db = s.tomar_base()?
+                errdefer Almacen.cerrar(move db)
+                db.olvidar_proyecto(p.id)?
+                s.dejar_base(move db)
+            } catch { e => s.aviso = texto_de_error_db(e) }
+            break
+        }
+    }
+}
+
+/// Se registran tanto el borrador visible como los envíos que quedaron en espera.
+pub fn App.registrar_locales(mut s: App, servidor: str) needs { std.sys.Random, std.sys.Clock } {
+    if !s.es_de_aca(servidor) || !s.en_linea().contains(servidor) { return }
+    let claves = [x.proyecto.clone() for x in s.por_lanzar]
+    if s.nuevo { claves.push(s.proyecto.clone()) }
+    for p in s.proyectos.clone() {
+        if claves.contains(p.id) { let _ = s.registrar(p, servidor) }
+    }
+    if !claves.contains(SUELTO_LOCAL) || !s.por_resolver.is_empty() { return }
+    for r in s.remotos.clone() {
+        if r.servidor == servidor && s.es_suelto(r) {
+            s.cambiar_clave(SUELTO_LOCAL, r.clave())
+            return
+        }
+    }
+    s.por_resolver = clave_de(servidor, "")
+    if s.por_abrir != s.por_resolver { s.pedir_suelto(servidor) }
+}

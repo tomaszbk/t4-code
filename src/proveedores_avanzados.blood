@@ -1,0 +1,266 @@
+/// Los ajustes comunes a todos los proveedores de una computadora. Contratos de T3 (MIT):
+/// `providerAdvanced.ts`, `backgroundActivitySettings.ts` y `settings.ts`.
+namespace t4
+
+pub struct AvanzadosProveedor {
+    pub automaticas: Option<bool> = .None
+    pub estado: Option<ControlEstado> = .None
+    pub compactar: Option<Compactacion> = .None
+    /// Seguir solo, o posponer hasta entonces, un hilo que se quedó sin cupo.
+    pub reanudar: Option<bool> = .None
+    pub posponer: Option<bool> = .None
+}
+
+@derive(Copy, Eq) pub enum ModoCompactar { AlVolver, Antes, Nunca }
+@derive(Copy, Eq) pub enum CampoCompactar { Actual, Anterior, Interruptor }
+@derive(Copy) pub struct Compactacion { pub modo: ModoCompactar, pub campo: CampoCompactar }
+
+/// El perfil vacío indica un servidor que solo conoce el intervalo suelto.
+pub struct ControlEstado {
+    pub segundos: u64
+    perfil: str = ""
+    otros: Vec<(str, str)> = []
+}
+
+@derive(Copy, Eq) pub enum CambioAvanzado {
+    Automaticas { si: bool }
+    Estado { segundos: u64 }
+    Compactar { modo: ModoCompactar }
+    Reanudar { si: bool }
+    PosponerSinCupo { si: bool }
+}
+
+priv const INTERVALOS_ESTADO: [u64; 6] = [0, 60, 300, 900, 1800, 3600]
+priv const MODOS_COMPACTAR: [ModoCompactar; 3] = [.AlVolver, .Antes, .Nunca]
+
+/// Los campos ausentes de una respuesta abreviada tienen los valores de fábrica.
+/// En una completa, un T3 anterior a cada ajuste no lo manda.
+priv fn leer_avanzados(a: std.json.Cursor, abreviada: bool) -> AvanzadosProveedor {
+    let out = AvanzadosProveedor {}
+    out.automaticas = leer_interruptor(a, "autoUpdateProviders", abreviada)
+    out.reanudar = leer_interruptor(a, "autoResumeLimitedThreads", abreviada)
+    out.posponer = leer_interruptor(a, "snoozeLimitedThreads", abreviada)
+    out.estado = try { leer_control_estado(a, abreviada)? } catch { std.json.Bad { .. } => .None }
+    out.compactar = leer_compactacion(a, abreviada)
+    out
+}
+
+/// Los tres vienen apagados de fábrica.
+priv fn leer_interruptor(a: std.json.Cursor, clave: str, abreviada: bool) -> Option<bool> {
+    let .Some(x) = hay(a, clave) else { return if abreviada { .Some(false) } else { .None } }
+    try { .Some(x.as_bool()?) } catch { std.json.Bad { .. } => .None }
+}
+
+priv fn leer_compactacion(a: std.json.Cursor, abreviada: bool) -> Option<Compactacion> {
+    let actual = hay(a, "idleCompaction") is .Some(_)
+    let clave = if actual { "idleCompaction" } else { "compactIdleThreads" }
+    let modo: ModoCompactar = match txt(a, clave) {
+        "onReturn" => .AlVolver,
+        "beforeCacheExpires" => .Antes,
+        "off" => .Nunca,
+        _ => {
+            if actual { return .None }
+            let antes = try { a.opt_bool(clave)? } catch { std.json.Bad { .. } => return .None }
+            if antes is .None && !abreviada { return .None }
+            return .Some(Compactacion { modo: if antes == .Some(true) { .Antes } else { .AlVolver }, campo: .Interruptor })
+        },
+    }
+    .Some(Compactacion { modo, campo: if actual { .Actual } else { .Anterior } })
+}
+
+priv fn segundos_de_control(ms: u64) -> u64 { ms / 1000 + if ms % 1000 >= 500 { 1 } else { 0 } }
+
+/// `overrides` se reemplaza entero. Conservar lo que se personalizó, incluso si T4 no lo
+/// conoce, y completar los demás campos con los valores efectivos del perfil.
+priv fn leer_control_estado(a: std.json.Cursor, abreviada: bool) -> Option<ControlEstado> fails { std.json.Bad } {
+    let clave = "providerHealthRefreshInterval"
+    if !abreviada && hay(a, "backgroundActivity") is .None {
+        let .Some(x) = hay(a, clave) else { return .None }
+        return .Some(ControlEstado { segundos: segundos_de_control(x.as_u64()?) })
+    }
+    let fondo = hay(a, "backgroundActivity") ?? std.json.Cursor.new("{}")
+    let cambios = hay(fondo, "overrides") ?? std.json.Cursor.new("{}")
+    if !(fondo.kind()? is .Object) || !(cambios.kind()? is .Object) || fondo.u64_or("schemaVersion", 1)? != 1 { return .None }
+    let perfil = fondo.opt_str("profile")? ?? "balanced"
+    let base = if perfil == "custom" { fondo.opt_str("baseProfile")? ?? "balanced" } else { perfil.clone() }
+    // Un perfil inicial sin cambios puede venir acompañado de los ajustes de versiones anteriores.
+    let lista = cambios
+    let inicial = perfil == "balanced" && hay(fondo, "baseProfile") is .None && lista.next_field()? is .None
+    let efectivo = if inicial { a.opt_str("backgroundActivityProfile")? ?? "balanced" } else { base.clone() }
+    if !(efectivo is "balanced" | "performance" | "battery-saver") { return .None }
+    let ahorro = efectivo == "battery-saver"
+    let rapido = efectivo == "performance"
+    let git: u64 = if ahorro { 0 } else if rapido { 15000 } else { 30000 }
+    let intervalo: u64 = if ahorro { 900000 } else if rapido { 60000 } else { 300000 }
+    let otros: Vec<(str, str)> = []
+    if inicial {
+        git = a.u64_or("automaticGitFetchInterval", 30000)?
+        intervalo = a.u64_or(clave, 300000)?
+    } else if perfil == "custom" {
+        intervalo = cambios.u64_or(clave, intervalo)?
+        otros = campos_sin(crudo_de(cambios)?, [clave.clone()])?
+    }
+    let valores: [(str, str); 7] = [
+        ("automaticGitFetchInterval", "$git"),
+        ("hostPowerMonitorActiveInterval", if ahorro { "60000" } else { "30000" }),
+        ("hostPowerMonitorIdleInterval", if ahorro { "600000" } else if rapido { "120000" } else { "300000" }),
+        ("pauseWhenHostLocked", "true"),
+        ("pauseWhenHostLowPower", "${!rapido}"),
+        ("pauseWhenClientLowPower", "${!rapido}"),
+        ("pauseWhenOnBattery", "$ahorro")
+    ]
+    for par in valores {
+        if perfil != "custom" || cambios.opt_field(par.0)? is .None { otros.push(par.clone()) }
+    }
+    .Some(ControlEstado { segundos: segundos_de_control(intervalo), perfil: base, otros })
+}
+
+priv fn ControlEstado.parche(c: ControlEstado, segundos: u64) -> str {
+    let ms = segundos * 1000
+    if c.perfil.is_empty() { return "\"providerHealthRefreshInterval\":$ms" }
+    let campos = c.otros.clone()
+    campos.push(("providerHealthRefreshInterval", "$ms"))
+    "\"backgroundActivity\":{\"schemaVersion\":1,\"profile\":\"custom\",\"baseProfile\":${js(c.perfil)},\"overrides\":${objeto(campos)}}"
+}
+
+priv fn ModoCompactar.valor(m: ModoCompactar) -> str {
+    match m { .AlVolver => "onReturn", .Antes => "beforeCacheExpires", .Nunca => "off" }
+}
+
+priv fn Compactacion.admite(c: Compactacion, modo: ModoCompactar) -> bool { modo != .Nunca || c.campo != .Interruptor }
+
+priv fn Compactacion.parche(c: Compactacion, modo: ModoCompactar) -> str {
+    match c.campo {
+        .Actual => "\"idleCompaction\":${js(modo.valor())}",
+        .Anterior => "\"compactIdleThreads\":${js(modo.valor())}",
+        .Interruptor => "\"compactIdleThreads\":${modo == .Antes}",
+    }
+}
+
+/// Los permisos son de la sesión en esa computadora. Los dos nombres de un mismo ajuste
+/// se bloquean juntos, aun cuando el servidor solo acepte uno.
+priv fn Equipo.limite_avanzado(q: Equipo, c: Config, clave: str) -> str {
+    let .Some(a) = q.acceso_equipos else { return "View only" }
+    let permite = if clave == "autoUpdateProviders" { a.proveedores } else { a.ajustes }
+    if !permite { return "View only" }
+    let p = c.politica
+    if p.fijo(clave) || (clave == "idleCompaction" && p.fijo("compactIdleThreads")) || (clave == "backgroundActivity" && p.fijo("providerHealthRefreshInterval")) {
+        return if p.organizacion.is_empty() { "Managed by your organization." } else { "Managed by ${p.organizacion}." }
+    }
+    ""
+}
+
+/// Al tocar solo llega la intención. Tanto el formato como los demás ajustes pueden haber
+/// cambiado en otra sesión desde que se dibujó la fila.
+pub fn App.cambiar_avanzado(mut s: App, servidor: str, cambio: CambioAvanzado) {
+    if !s.conf.abierto || s.conf.seccion != .Some(.Proveedores) || s.movil.dormida || !(s.modal is .Ninguno) { return }
+    let i = s.equipo_a_configurar() ?? return
+    let q = s.equipos[i]
+    if q.servidor.id != servidor || !(q.enlace is .EnLinea) || !q.config_recibida { return }
+    let .Some(c) = q.config else { return }
+    let a = c.avanzados
+    let parche = match cambio {
+        .Automaticas { si } => {
+            if a.automaticas != .Some(!si) || !q.limite_avanzado(c, "autoUpdateProviders").is_empty() { return }
+            "\"autoUpdateProviders\":$si"
+        },
+        .Estado { segundos } => {
+            let .Some(x) = a.estado else { return }
+            if x.segundos == segundos || !x.opciones().contains(segundos) || !q.limite_avanzado(c, "backgroundActivity").is_empty() { return }
+            x.parche(segundos)
+        },
+        .Compactar { modo } => {
+            let .Some(x) = a.compactar else { return }
+            if modo == x.modo || !x.admite(modo) || !q.limite_avanzado(c, "idleCompaction").is_empty() { return }
+            x.parche(modo)
+        },
+        .Reanudar { si } => {
+            if a.reanudar != .Some(!si) || !q.limite_avanzado(c, "autoResumeLimitedThreads").is_empty() { return }
+            "\"autoResumeLimitedThreads\":$si"
+        },
+        .PosponerSinCupo { si } => {
+            if a.posponer != .Some(!si) || !q.limite_avanzado(c, "snoozeLimitedThreads").is_empty() { return }
+            "\"snoozeLimitedThreads\":$si"
+        },
+    }
+    s.ajustar(servidor, parche)
+}
+
+priv fn ModoCompactar.nombre(m: ModoCompactar) -> str {
+    match m { .AlVolver => "When you return", .Antes => "Before cache expires", .Nunca => "Never" }
+}
+
+priv fn intervalo_estado(segundos: u64) -> str {
+    if segundos == 0 { return "Off" }
+    if segundos % 60 == 0 { return if segundos == 60 { "Every minute" } else { "Every ${segundos / 60} minutes" } }
+    if segundos == 1 { "Every second" } else { "Every $segundos seconds" }
+}
+
+priv fn ControlEstado.opciones(c: ControlEstado) -> Vec<u64> {
+    let lista = [n for n in INTERVALOS_ESTADO]
+    if !lista.contains(c.segundos) {
+        lista.push(c.segundos)
+        lista.sort_by { a, b => a.cmp(b) }
+    }
+    lista
+}
+
+/// Una tira con el valor actual marcado, que baja de línea en una pantalla angosta.
+priv fn opciones_avanzadas(e: Estilos, fila: FilaDeAjuste, limite: str, piezas: [Pieza], mut v: ui.View<Msg>) {
+    v.col(fila.clave, ui.Box { w: .Fill, gap: 6.0, style: e.fila_de_grupo }) { mut v =>
+        v.text_box("titulo", fila.titulo, .Fill, .Hug, e.ajuste)
+        if !limite.is_empty() {
+            v.text_box("limite", "${fila.detalle} · $limite", .Fill, .Hug, e.tenue)
+        } else {
+            if fila.clave == "estado" { v.text_box("detalle", fila.detalle, .Fill, .Hug, e.tenue) }
+            let resta = if e.movil { 60.0 } else { e.ancho - ancho_de_panel(e.ancho) + ANCHO_SECCIONES + 85.0 }
+            v.col("cual", ui.Box { w: .Hug, style: e.tramos }) { mut v => tira(e, "opciones", piezas, resta, mut v) }
+        }
+        if fila.clave == "compactar" { v.text_box("ayuda", "For Claude threads over 200,000 tokens. “Before cache expires” is in beta.", .Fill, .Hug, e.tenue) }
+    }
+}
+
+/// `que` es la clave, el título y lo que hace; con un límite dice cómo está y por qué no se puede tocar.
+priv fn interruptor_avanzado(e: Estilos, servidor: str, que: (str, str, str), limite: str, si: bool, cambio: CambioAvanzado, mut v: ui.View<Msg>) {
+    let detalle = if limite.is_empty() { que.2.clone() } else { "${if si { "On" } else { "Off" }} · $limite" }
+    fila_de_ajuste(e, FilaDeAjuste { clave: que.0.clone(), titulo: que.1.clone(), detalle }, mut v) { mut v =>
+        if limite.is_empty() { interruptor(si, aj(.Avanzado { servidor: servidor.clone(), cambio }), e, mut v) }
+    }
+}
+
+priv fn avanzados_de_proveedores(q: Equipo, e: Estilos, mut v: ui.View<Msg>) {
+    if !(q.enlace is .EnLinea) || !q.config_recibida { return }
+    let .Some(c) = q.config else { return }
+    let a = c.avanzados
+    if a.automaticas is .None && a.estado is .None && a.compactar is .None && a.reanudar is .None && a.posponer is .None { return }
+    let servidor = q.servidor.id
+    seccion(e, Rotulo { clave: "avanzados", titulo: "Advanced", dice: q.servidor.nombre.clone() }, mut v, { _v => () }) { mut v =>
+        if a.automaticas is .Some(si) {
+            interruptor_avanzado(e, servidor, ("actualizaciones", "Automatic updates", "While no agent is working"), q.limite_avanzado(c, "autoUpdateProviders"), si, .Automaticas { si: !si }, mut v)
+        }
+        if a.reanudar is .Some(si) {
+            interruptor_avanzado(e, servidor, ("reanudar", "Resume after usage limits", "Continue threads when their limits reset"), q.limite_avanzado(c, "autoResumeLimitedThreads"), si, .Reanudar { si: !si }, mut v)
+        }
+        if a.posponer is .Some(si) {
+            interruptor_avanzado(e, servidor, ("posponer", "Snooze until limits reset", "Hide threads that ran out until then"), q.limite_avanzado(c, "snoozeLimitedThreads"), si, .PosponerSinCupo { si: !si }, mut v)
+        }
+        if a.estado is .Some(x) {
+            let piezas: Vec<Pieza> = []
+            for segundos in x.opciones() {
+                let texto = if segundos == 0 { "Off" } else if segundos % 60 == 0 { "${segundos / 60} min" } else { "$segundos s" }
+                let msg = aj(.Avanzado { servidor: servidor.clone(), cambio: .Estado { segundos } })
+                piezas.push(Pieza { clave: "$segundos", texto, estilo: if segundos == x.segundos { e.tramo_elegido } else { e.tramo }, msg })
+            }
+            opciones_avanzadas(e, FilaDeAjuste { clave: "estado", titulo: "Status checks", detalle: intervalo_estado(x.segundos) }, q.limite_avanzado(c, "backgroundActivity"), piezas, mut v)
+        }
+        if a.compactar is .Some(x) {
+            let piezas: Vec<Pieza> = []
+            for modo in MODOS_COMPACTAR {
+                if !x.admite(modo) { continue }
+                let msg = aj(.Avanzado { servidor: servidor.clone(), cambio: .Compactar { modo } })
+                piezas.push(Pieza { clave: modo.valor(), texto: modo.nombre(), estilo: if modo == x.modo { e.tramo_elegido } else { e.tramo }, msg })
+            }
+            opciones_avanzadas(e, FilaDeAjuste { clave: "compactar", titulo: "Compact idle threads", detalle: x.modo.nombre() }, q.limite_avanzado(c, "idleCompaction"), piezas, mut v)
+        }
+    }
+}

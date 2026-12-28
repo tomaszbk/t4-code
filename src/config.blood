@@ -1,0 +1,734 @@
+/// Lo que ofrece un servidor de T3 (`server.getConfig`): proveedores, modelos y ajustes, y con qué
+/// modelo arranca un hilo nuevo. Mismas reglas que T3 (MIT): `providerInstances.ts` y `modelSelection.ts`.
+namespace t4
+
+@derive(Eq, std.Json) pub enum Valor { Texto { texto: str }, Prendido { si: bool } }
+
+@derive(Eq, std.Json) pub struct Ajuste { pub id: str, pub valor: Valor }
+
+/// Un modelo elegido (`ModelSelection`). `ajustes` trae solo lo que alguien cambió.
+@derive(Eq, std.Json) pub struct Eleccion {
+    pub instancia: str
+    pub modelo: str
+    pub ajustes: Vec<Ajuste> = []
+}
+
+/// Igual aunque los ajustes vengan en otro orden.
+pub fn Eleccion.misma(a: Eleccion, b: Eleccion) -> bool {
+    if a.instancia != b.instancia || a.modelo != b.modelo || a.ajustes.len() != b.ajustes.len() { return false }
+    for x in a.ajustes { if !b.ajustes.contains(x) { return false } }
+    true
+}
+
+pub fn Eleccion.json(e: Eleccion) -> str {
+    let ajustes = [
+        "{\"id\":${js(x.id)},\"value\":${match x.valor {
+            .Texto { texto } => js(texto),
+            .Prendido { si } => if si { "true" } else { "false" },
+        }}}"
+        for x in e.ajustes
+    ]
+    let cola = if ajustes.is_empty() { "" } else { ",\"options\":[${std.text.join(ajustes, ",")}]" }
+    "{\"instanceId\":${js(e.instancia)},\"model\":${js(e.modelo)}$cola}"
+}
+
+/// Una opción de un modelo: esfuerzo, velocidad…
+pub struct OpcionModelo {
+    pub id: str
+    pub nombre: str = ""
+    pub rol: str
+    /// Vacía si es un interruptor.
+    pub valores: Vec<str>
+    /// Cómo se llama cada uno, a la par de `valores`.
+    pub rotulos: Vec<str> = []
+    pub interruptor: bool
+    pub actual: Option<Valor>
+}
+
+pub struct Modelo {
+    pub slug: str
+    pub alias: Vec<str> = []
+    pub nombre: str
+    pub grupo: str
+    pub de_fabrica: bool
+    pub viejo: bool
+    pub nuevo: bool = false
+    pub propio: bool
+    pub opciones: Vec<OpcionModelo>
+}
+
+/// Un comando (`/compact`) o una skill (`$revisar`) que se puede escribir en un mensaje.
+pub struct Comando { pub nombre: str, pub detalle: str, pub skill: bool, pub ruta: str = "" }
+
+/// Los comandos de una carpeta: cada proyecto puede tener los suyos.
+pub struct Catalogo { pub carpeta: str, pub comandos: Vec<Comando> }
+
+/// Un tope de la suscripción. `clase` es `session`, `weekly`, `monthly` u `other`; `minutos`, lo que dura, o 0 si no se sabe.
+@derive(Eq) pub struct Tope {
+    pub nombre: str, pub usado: f64, pub vuelve: str, pub id: str = "", pub clase: str = "", pub minutos: u64 = 0
+    pub exceso: bool = false
+    pub modelos: Vec<str> = []
+    pub proveedores: Vec<str> = []
+}
+
+/// Cuánto queda de una cuenta. Sin topes, `motivo` dice por qué. `sin_gasto`: puso en $0 lo que puede gastar por mes.
+pub struct Limites {
+    pub topes: Vec<Tope> = [], pub motivo: str = "", pub sin_gasto: bool = false
+    pub leido: str = ""
+    pub huella: str = ""
+    pub incompleto: bool = false
+    pub creditos: Vec<CreditoCuota> = []
+}
+
+pub struct Proveedor {
+    /// Con esto se lo elige (`claudeAgent`, `codex`, o el nombre propio).
+    pub instancia: str
+    pub tipo: str
+    pub nombre: str
+    pub prendido: bool
+    pub disponible: bool
+    pub estado: str
+    pub sesion: str
+    pub correo: str
+    pub espacio: str = ""
+    /// Está puesto en esa computadora, y lo que el servidor dice de él si algo no anda.
+    pub instalado: bool = true
+    pub programa: ProgramaProveedor = ProgramaProveedor {}
+    pub dice: str = ""
+    pub modelos: Vec<Modelo>
+    pub grupos_usables: Vec<str>
+    pub grupos_caidos: Vec<str> = []
+    pub ocultos: Vec<str> = []
+    pub orden: Vec<str> = []
+    pub retenidos: bool = false
+    /// Los permisos que acepta; vacío si no lo dice, y entonces acepta todos.
+    pub permisos: Vec<str> = []
+    pub comandos: Vec<Comando> = []
+    pub carpetas: Vec<Catalogo> = []
+    pub limites: Limites = Limites {}
+    pub plan: str = ""
+    /// Sabe volver la conversación atrás (`supportsConversationRollback`).
+    pub rehace: bool = true
+}
+
+/// `isProviderInstanceHealthy`.
+pub fn Proveedor.sano(p: Proveedor) -> bool {
+    if !p.prendido || !p.disponible { return false }
+    if p.estado == "ready" { return true }
+    if p.estado != "warning" { return false }
+    for m in p.modelos { if m.grupo.len() > 0 && p.grupos_usables.contains(m.grupo) { return true } }
+    false
+}
+
+pub fn Proveedor.puede(p: Proveedor) -> bool { p.sano() && p.sesion != "unauthenticated" }
+
+pub fn Proveedor.modelo(p: Proveedor, slug: str) -> Option<Modelo> {
+    for m in p.modelos { if m.slug == slug { return .Some(m.clone()) } }
+    for m in p.modelos { if m.alias.contains(slug) { return .Some(m.clone()) } }
+    .None
+}
+
+/// Un proveedor como está en los ajustes (`providerInstances`).
+pub struct Instancia {
+    pub id: str
+    pub tipo: str
+    pub prendida: bool
+    pub argumentos: Vec<str>
+    pub entorno_eco: str = ""
+    /// Si el servidor puede leer su consumo: `allowed`, `denied`, o vacío si nadie contestó.
+    pub acceso: str = ""
+    /// Como la mandó el servidor, para devolvérsela con un solo cambio. Vacío si no está en los ajustes.
+    pub crudo: str = ""
+}
+
+/// Lo que un proyecto cambia de los ajustes generales.
+pub struct AjustesDeProyecto {
+    pub id: str
+    pub modelo: Option<Eleccion>
+    pub modo: str
+    pub prendidas: Vec<str>
+    pub apagadas: Vec<str>
+    /// Con transporte son propios, sin él solo cambian el interruptor del equipo.
+    pub mcp: Vec<ServidorMcp> = []
+    pub scripts: Option<Vec<ScriptDeProyecto>> = .None
+    /// Lo que este proyecto cambia de dónde trabajan sus hilos nuevos.
+    pub aparte: Option<bool> = .None
+    pub de_origen: Option<bool> = .None
+}
+
+pub struct Config {
+    pub sigue_clones: bool = false
+    /// Contesta `projects.listIgnoredFiles`.
+    pub lista_ignorados: bool = false
+    /// Y le hace caso a `query`, que llega a los que no entran en la lista.
+    pub busca_ignorados: bool = false
+    pub base_clon: str = ""
+    pub ghq: bool = false
+    pub nombre: str = ""
+    pub admite_fuentes: bool = false
+    pub fuentes_cuota: Vec<FuenteCuota> = []
+    pub lecturas_cuota: Vec<LecturaCuota> = []
+    pub fallo_cuotas: bool = false
+    pub proveedores: Vec<Proveedor> = []
+    pub instancias: Vec<Instancia> = []
+    pub politica: PoliticaProveedores = PoliticaProveedores {}
+    pub avanzados: AvanzadosProveedor = AvanzadosProveedor {}
+    pub con_ajustes: bool = false
+    pub plazos: Option<Vec<Plazo>> = .None
+    pub proyectos: Vec<AjustesDeProyecto> = []
+    pub modelo: Option<Eleccion> = .None
+    pub modo: str = ""
+    pub version: str = ""
+    /// Borrar herramientas viejas para achicar la base. `None` si ese servidor no sabe hacerlo.
+    pub borra_viejas: Option<bool> = .None
+    /// La carpeta de los hilos sin proyecto. Vacía si no puede tener.
+    pub sueltos: str = ""
+    /// Los servidores MCP que T3 les da a todos los agentes de esa computadora. `None` si ese servidor no sabe tenerlos.
+    pub mcp: Option<Vec<ServidorMcp>> = .None
+    pub edita_mcp_de_proyecto: bool = false
+    /// Los comandos que arrancan con cada sesión. None si lo decide la política del equipo.
+    pub inicio_mcp: Option<Vec<str>> = .None
+    /// Ese servidor deja cambiarle el nombre a la computadora.
+    pub se_renombra: bool = false
+    /// Los scripts de los proyectos que no tienen propios.
+    pub scripts: Vec<ScriptDeProyecto> = []
+    /// Lo que cambió cada uno en un T3 viejo; `None` es que volvió a los de todos.
+    pub scripts_viejos: Vec<(str, Option<Vec<ScriptDeProyecto>>)> = []
+    /// Ese T3 ya no mira los que vienen con el proyecto.
+    pub solo_ajustes: bool = false
+    /// Los hilos nuevos van en una copia aparte, y si la copia sale de lo último del remoto.
+    pub aparte: bool = false
+    pub de_origen: bool = false
+    /// Lo que sabe hacer ese servidor.
+    pub laterales: bool = false
+    pub navegador_servidor: bool = false
+    pub grupos_de_hilos: bool = false
+    pub sesion_nueva: bool = false
+    pub tareas_una_vez: bool = false
+    pub tareas_modos: bool = false
+    pub tareas_condicion: bool = false
+    pub adjunta_archivos: bool = false
+    pub tope_archivo: u64 = TOPE_ARCHIVO
+    pub adjunta_respuestas: bool = false
+    pub adjunta_secretos: bool = false
+    /// Sus hilos pueden seguir en otra computadora vinculada.
+    pub enlaza: bool = false
+    pub directas: Vec<str> = []
+    /// Las que son de Tailscale, y si el servidor informó alguna vez las suyas.
+    pub por_tailscale: Vec<str> = []
+    pub dice_directas: bool = false
+    pub admite_remotos: bool = true
+}
+
+pub fn App.admite_sesion_nueva(s: App, servidor: str) -> bool {
+    s.equipo(servidor) is .Some(i) && s.equipos[i].config is .Some(c) && c.sesion_nueva
+}
+
+pub fn Config.va_aparte(c: Config, proyecto: str) -> bool { if c.de_proyecto(proyecto) is .Some(p) { p.aparte ?? c.aparte } else { c.aparte } }
+
+pub fn Config.va_de_origen(c: Config, proyecto: str) -> bool { if c.de_proyecto(proyecto) is .Some(p) { p.de_origen ?? c.de_origen } else { c.de_origen } }
+
+// --- Leer ---
+
+priv fn leer_valor(c: std.json.Cursor) -> Option<Valor> fails { std.json.Bad } {
+    match c.kind()? {
+        .Str => {
+            let s = c.as_str()?.trim()
+            if s.len() > 0 { .Some(.Texto { texto: s }) } else { .None }
+        },
+        .Bool => .Some(.Prendido { si: c.as_bool()? }),
+        _ => .None,
+    }
+}
+
+/// De un hilo, un proyecto o los ajustes.
+pub fn leer_eleccion(c: std.json.Cursor) -> Option<Eleccion> fails { std.json.Bad } {
+    let e = Eleccion { instancia: txt(c, "instanceId"), modelo: txt(c, "model") }
+    if e.instancia.len() == 0 || e.modelo.len() == 0 { return .None }
+    // Los hilos viejos guardaban las opciones en un objeto.
+    cada_clave(c, "options") { id, v =>
+        if leer_valor(v)? is .Some(valor) { e.ajustes.push(Ajuste { id: id.clone(), valor }) }
+    }?
+    cada(c, "options") { o =>
+        if hay(o, "value") is .Some(v) && leer_valor(v)? is .Some(valor) { e.ajustes.push(Ajuste { id: txt(o, "id"), valor }) }
+    }?
+    .Some(e)
+}
+
+priv fn eleccion_en(c: std.json.Cursor, clave: str) -> Option<Eleccion> fails { std.json.Bad } {
+    if hay(c, clave) is .Some(x) { leer_eleccion(x)? } else { .None }
+}
+
+priv fn leer_modelo(c: std.json.Cursor, perfiles: Option<std.json.Cursor>) -> Modelo fails { std.json.Bad } {
+    let slug = txt(c, "slug")
+    let nombre = txt(c, "name")
+    let m = Modelo {
+        slug: slug.clone(), nombre: if nombre.len() > 0 { nombre } else { slug }, grupo: txt(c, "subProvider")
+        de_fabrica: si(c, "isDefault"), viejo: si(c, "isLegacy"), nuevo: txt(c, "badge") == "new", propio: si(c, "isCustom"), opciones: []
+    }
+    cada(c, "aliases") { a => m.alias.push(a.as_str()?) }?
+    if hay(c, "capabilities") is .Some(k) {
+        let perfil = txt(k, "optionProfileId")
+        let compartido = !perfil.is_empty() && perfiles is .Some(_)
+        cada(if compartido { perfiles ?? k } else { k }, if compartido { perfil } else { "optionDescriptors" }) { o =>
+            let tipo = txt(o, "type")
+            let op = OpcionModelo { id: txt(o, "id"), nombre: txt(o, "label"), rol: txt(o, "role"), valores: [], interruptor: tipo == "boolean", actual: .None }
+            if !(tipo is "select" | "boolean") || op.id.is_empty() { return }
+            let por_mensaje: Vec<str> = []
+            cada(o, "promptInjectedValues") { v => por_mensaje.push(v.as_str()?) }?
+            cada(o, "options") { x =>
+                if por_mensaje.contains(txt(x, "id")) { return }
+                op.valores.push(txt(x, "id"))
+                op.rotulos.push(if txt(x, "label").len() > 0 { txt(x, "label") } else { txt(x, "id") })
+                if op.actual is .None && si(x, "isDefault") { op.actual = .Some(.Texto { texto: txt(x, "id") }) }
+            }?
+            if hay(o, "currentValue") is .Some(v) && leer_valor(v)? is .Some(actual) && op.acepta(actual) { op.actual = .Some(actual) }
+            m.opciones.push(op)
+        }?
+    }
+    m
+}
+
+priv fn leer_comandos(c: std.json.Cursor) -> Vec<Comando> fails { std.json.Bad } {
+    let out: Vec<Comando> = []
+    let skills: Vec<str> = []
+    cada(c, "skills") { s =>
+        let nombre = txt(s, "name")
+        let para_personas = si(s, "enabled") && (s.opt_bool("userInvocable")? ?? true)
+        if !para_personas || skills.contains(nombre.lower()) { return }
+        skills.push(nombre.lower())
+        let detalle = txt(s, "shortDescription")
+        out.push(Comando { nombre, detalle: if detalle.len() > 0 { detalle } else { txt(s, "description") }, skill: true, ruta: txt(s, "path") })
+    }?
+    let comandos: Vec<Comando> = []
+    cada(c, "slashCommands") { s =>
+        let nombre = txt(s, "name")
+        // `fork` y `clear` los hace T3 a su modo; una skill con el mismo nombre gana.
+        if nombre != "fork" && nombre != "clear" && !skills.contains(nombre.lower()) { comandos.push(Comando { nombre, detalle: txt(s, "description"), skill: false }) }
+    }?
+    for skill in move out { comandos.push(move skill) }
+    comandos
+}
+
+/// Los textos son los de T3 (`usageLimitsCopy.ts`).
+pub fn leer_limites(c: std.json.Cursor, tipo: str) -> Limites fails { std.json.Bad } { leer_limites_de_cuenta(c, tipo, false)? }
+
+pub fn leer_limites_de_cuenta(c: std.json.Cursor, tipo: str, hub: bool) -> Limites fails { std.json.Bad } {
+    let out = Limites { sin_gasto: si(c, "zeroSpendCap"), leido: txt(c, "checkedAt"), huella: txt(c, "credentialFingerprint"), incompleto: hay(c, "unavailable") is .Some(_) }
+    let todos: Vec<Tope> = []
+    cada(c, "windows") { w =>
+        let t = try { leer_tope(w)? } catch { std.json.Bad { .. } => .None }
+        if t is .Some(tope) { todos.push(tope) } else { out.incompleto = true }
+    }?
+    // `planUsageWindows`: con un plan de Codex, los créditos recién cuentan cuando el plan se acabó.
+    let con_plan = false
+    if tipo == "codex" { for t in todos { if t.id == "primary" || t.id == "secondary" { con_plan = true } } }
+    if hay(c, "resetCredits") is .Some(r) && !si(c, "needsUsageAccess") {
+        out.creditos = try { leer_creditos(r, hub)? } catch { std.json.Bad { .. } => [] }
+    }
+    // Del que vuelve antes al que vuelve después.
+    for clase in ["session", "weekly", "monthly", ""] {
+        for t in todos {
+            let suya = if t.clase == "session" || t.clase == "weekly" || t.clase == "monthly" { t.clase.clone() } else { "" }
+            if suya == clase && !(con_plan && t.id == "individual") { out.topes.push(t.clone()) }
+        }
+    }
+    if !out.topes.is_empty() || out.sin_gasto { return out }
+    out.motivo = "No limits reported."
+    if si(c, "needsUsageAccess") { out.motivo = "Allow usage access in T3 Code to show this agent's limits." }
+    if hay(c, "unavailable") is .Some(u) { out.motivo = if txt(u, "reason") == "unsupported" { "This account has no subscription limits." } else { "Could not read limits." } }
+    out
+}
+
+priv fn leer_proveedor(c: std.json.Cursor, perfiles: Option<std.json.Cursor>) -> Proveedor fails { std.json.Bad } {
+    let instancia = txt(c, "instanceId")
+    let nombre = txt(c, "displayName")
+    let p = Proveedor {
+        instancia: instancia.clone(), tipo: txt(c, "driver"), nombre: if nombre.len() > 0 { nombre } else { nombre_de_agente(txt(c, "driver")) }
+        prendido: si(c, "enabled"), disponible: txt(c, "availability") != "unavailable", estado: txt(c, "status")
+        sesion: "", correo: "", modelos: [], grupos_usables: [], instalado: c.opt_bool("installed")? ?? true, dice: txt(c, "message")
+        rehace: c.opt_bool("supportsConversationRollback")? ?? true
+    }
+    if hay(c, "auth") is .Some(a) {
+        p.sesion = txt(a, "status")
+        p.correo = txt(a, "email")
+        p.espacio = txt(a, "workspaceId")
+        p.plan = txt(a, "label")
+    }
+    cada(c, "supportedRuntimeModes") { m => p.permisos.push(m.as_str()?) }?
+    p.comandos = leer_comandos(c)?
+    cada(c, "workspaceSnapshots") { w => p.carpetas.push(Catalogo { carpeta: txt(w, "cwd"), comandos: leer_comandos(w)? }) }?
+    if hay(c, "usageLimits") is .Some(l) { p.limites = leer_limites(l, p.tipo)? }
+    p.programa = programa_proveedor(c)
+    p.retenidos = si(c, "modelsRetained")
+    cada(c, "models") { m => p.modelos.push(leer_modelo(m, perfiles)?) }?
+    cada(c, "subProviders") { g =>
+        if hay(g, "unavailableReason") is .None { p.grupos_usables.push(txt(g, "name")) } else { p.grupos_caidos.push(txt(g, "name")) }
+    }?
+    p
+}
+
+/// Solo la identidad de la máquina de Eco. No se guarda el resto del entorno.
+priv fn entorno_eco(c: std.json.Cursor) -> str fails { std.json.Bad } {
+    let clave = "ECO_T3_ENVIRONMENT"
+    let id = txt(c, clave).trim()
+    for campo in ["env", "commandEnv", "environment"] {
+        if hay(c, campo) is .Some(e) && txt(e, clave).trim().len() > 0 { id = txt(e, clave).trim() }
+        cada(c, campo) { x =>
+            if txt(x, "key") == clave || txt(x, "name") == clave { id = txt(x, "value").trim() }
+            let linea = x.as_str() ?? ""
+            if linea.starts_with("$clave=") { id = cortar_en(linea, "=").1.trim() }
+        }?
+    }
+    id
+}
+
+/// El JSON de ese valor, tal como vino.
+priv fn crudo_de(c: std.json.Cursor) -> str fails { std.json.Bad } { std.text.from_utf8_slice(c.raw()?) ?? "" }
+
+/// Los campos de un objeto sin esos, como vinieron: lo que T4 no entiende vuelve igual.
+priv fn campos_sin(crudo: str, cuales: Vec<str>) -> Vec<(str, str)> fails { std.json.Bad } {
+    let out: Vec<(str, str)> = []
+    if crudo.len() == 0 { return out }
+    let c = std.json.Cursor.new(crudo)
+    while c.next_field()? is .Some(f) {
+        let clave = std.text.from_utf8_slice(f.key_raw) ?? ""
+        if !cuales.contains(clave) { out.push((clave, crudo_de(f.value)?)) }
+    }
+    out
+}
+
+priv fn objeto(campos: [(str, str)]) -> str { "{${std.text.join(["\"${c.0}\":${c.1}" for c in campos], ",")}}" }
+
+/// La instancia como hay que mandarla para prenderla o apagarla (`providerInstanceMutation`). Una que no está en los ajustes
+/// se manda nueva, con su tipo.
+pub fn Instancia.json(i: Instancia, prendida: bool) -> str fails { std.json.Bad } {
+    let campos = campos_sin(i.crudo, ["enabled", "config"])?
+    if i.crudo.len() == 0 { campos.push(("driver", js(i.tipo))) }
+    campos.push(("enabled", if prendida { "true" } else { "false" }))
+    // Las versiones viejas lo decían además adentro de `config`, y ahí un `false` le gana al de afuera.
+    if i.crudo.len() > 0 && hay(std.json.Cursor.new(i.crudo), "config") is .Some(k) {
+        campos.push(("config", if k.kind()? is .Object { objeto(campos_sin(crudo_de(k)?, ["enabled"])?) } else { crudo_de(k)? }))
+    }
+    objeto(campos)
+}
+
+/// La misma, dejando o no que el servidor lea su consumo.
+pub fn Instancia.con_acceso(i: Instancia, si: bool) -> str fails { std.json.Bad } {
+    let campos = campos_sin(i.crudo, ["usageAccess"])?
+    if i.crudo.len() == 0 { campos.push(("driver", js(i.tipo))) }
+    campos.push(("usageAccess", if si { "\"allowed\"" } else { "\"denied\"" }))
+    objeto(campos)
+}
+
+/// Los que necesitan habilitación explícita en T3. Un agente nuevo conserva lo que dice el servidor.
+priv fn apagado_de_fabrica(tipo: str) -> bool {
+    tipo is "cursor" | "githubCopilot" | "fx" | "kiro" | "muse" | "pi" | "opencode" | "antigravity"
+}
+
+priv fn leer_instancia(id: str, c: std.json.Cursor) -> Instancia fails { std.json.Bad } {
+    let i = Instancia { id: id.clone(), tipo: txt(c, "driver"), prendida: true, argumentos: [], entorno_eco: entorno_eco(c)?, acceso: txt(c, "usageAccess"), crudo: crudo_de(c)? }
+    let afuera = c.opt_bool("enabled")?
+    let adentro: Option<bool> = .None
+    if hay(c, "config") is .Some(k) {
+        if i.entorno_eco.len() == 0 { i.entorno_eco = entorno_eco(k)? }
+        adentro = k.opt_bool("enabled")?
+        cada(k, "commandArgs") { a => i.argumentos.push(a.as_str()?) }?
+    }
+    i.prendida = if afuera == .Some(false) || adentro == .Some(false) { false } else { afuera ?? adentro ?? !apagado_de_fabrica(i.tipo) }
+    i
+}
+
+/// Recorre las claves de un objeto; nada si falta.
+priv fn cada_clave(c: std.json.Cursor, clave: str, ver: (str, std.json.Cursor) -> () fails E) fails { std.json.Bad, E } {
+    if hay(c, clave) is .Some(x) && x.kind()? is .Object {
+        let v = x
+        while v.next_field()? is .Some(f) { ver(std.text.from_utf8_slice(f.key_raw) ?? "", f.value)? }
+    }
+}
+
+pub fn leer_config(c: std.json.Cursor) -> Config fails { std.json.Bad } {
+    let out = Config { sueltos: txt(c, "scratchWorkspaceRoot") }
+    out.lecturas_cuota = leer_cuotas(c, "usageLimitSources")?
+    out.dice_directas = hay(c, "directEndpoints") is .Some(_)
+    cada(c, "directEndpoints") { punto =>
+        let d = direccion_directa(txt(punto, "httpBaseUrl"))
+        if !d.is_empty() && !out.directas.contains(d) {
+            if txt(punto, "kind") == "tailnet" { out.por_tailscale.push(d.clone()) }
+            out.directas.push(d)
+        }
+    }?
+    let sabe_borrar = false
+    let sabe_agrupar = false
+    if hay(c, "environment") is .Some(e) {
+        out.nombre = txt(e, "label")
+        out.version = txt(e, "serverVersion")
+        if hay(e, "capabilities") is .Some(k) {
+            sabe_borrar = si(k, "deleteOldToolCalls")
+            out.sigue_clones = si(k, "projectCloneTracking")
+            out.lista_ignorados = si(k, "ignoredFileListing")
+            out.busca_ignorados = si(k, "ignoredFileSearch")
+            out.se_renombra = si(k, "environmentName")
+            out.admite_fuentes = si(k, "usageLimitSources")
+            out.edita_mcp_de_proyecto = si(k, "projectMcpServerEdits")
+            out.laterales = si(k, "sideChats")
+            out.navegador_servidor = si(k, "serverBrowser")
+            sabe_agrupar = si(k, "threadGroups")
+            out.sesion_nueva = si(k, "freshContext")
+            out.tareas_una_vez = si(k, "oneTimeSchedules")
+            out.tareas_modos = si(k, "scheduledTaskThreadModes")
+            out.tareas_condicion = si(k, "scheduledTaskGateScripts")
+            if hay(k, "fileAttachments") is .Some(a) {
+                out.tope_archivo = std.num.min(TOPE_ARCHIVO, a.u64_or("maxUploadBytes", TOPE_ARCHIVO)?)
+                out.adjunta_archivos = out.tope_archivo > 0
+            }
+            out.adjunta_respuestas = si(k, "questionAttachments")
+            out.adjunta_secretos = si(k, "pastedSecretFiles")
+            out.enlaza = si(k, "peerLinks")
+        }
+    }
+    // Quien la administra puede no permitirlo.
+    if hay(c, "managedPolicy") is .Some(m) && hay(m, "limits") is .Some(l) && (l.opt_bool("linkedEnvironments")? ?? true) == false { out.enlaza = false }
+    if hay(c, "managedPolicy") is .Some(m) && hay(m, "limits") is .Some(l) && hay(l, "clients") is .Some(lista) {
+        out.admite_remotos = false
+        let clientes = lista
+        while clientes.next_elem()? is .Some(cliente) { if cliente.as_str()? == "remote" { out.admite_remotos = true } }
+    }
+    out.politica = politica_proveedores(c)?
+    let perfiles = hay(c, "modelCapabilityProfiles")
+    cada(c, "providers") { p =>
+        out.proveedores.push(leer_proveedor(p, perfiles)?)
+        let id = entorno_eco(p)?
+        if id.is_empty() && hay(p, "config") is .Some(k) { id = entorno_eco(k)? }
+        if !id.is_empty() {
+            out.instancias.push(Instancia { id: txt(p, "instanceId"), tipo: txt(p, "driver"), prendida: si(p, "enabled"), argumentos: [], entorno_eco: id })
+        }
+    }?
+    let datos = if hay(c, "settings") is .Some(k) { k } else { hay(c, "sparseSettings") ?? return out }
+    let ajustes = if txt(datos, "_tag") == "SparseServerSettings" { hay(datos, "settings") ?? datos } else { datos }
+    out.con_ajustes = true
+    out.base_clon = txt(ajustes, "addProjectBaseDirectory").trim()
+    out.ghq = si(ajustes, "ghqCloneLayout")
+    out.plazos = leer_plazos(ajustes)?
+    out.avanzados = leer_avanzados(ajustes, txt(datos, "_tag") == "SparseServerSettings" || hay(c, "settings") is .None)
+    cada_clave(ajustes, "usageLimitSources") { id, f =>
+        if !id.is_empty() { out.fuentes_cuota.push(leer_fuente_cuota(id, f)) }
+    }?
+    out.grupos_de_hilos = sabe_agrupar && si(ajustes, "threadGroupsEnabled")
+    if hay(ajustes, "providerModelPreferences") is .Some(prefs) {
+        for p in mut out.proveedores {
+            if hay(prefs, p.instancia) is .Some(lista) {
+                let ocultos: Vec<str> = []
+                let orden: Vec<str> = []
+                cada(lista, "hiddenModels") { x => ocultos.push(x.as_str()?) }?
+                cada(lista, "modelOrder") { x => orden.push(x.as_str()?) }?
+                p.ocultos = move ocultos
+                p.orden = move orden
+            }
+        }
+    }
+    out.modelo = eleccion_en(ajustes, "defaultModelSelection")?
+    out.modo = txt(ajustes, "defaultRuntimeMode")
+    out.aparte = txt(ajustes, "defaultThreadEnvMode") == "worktree"
+    out.de_origen = si(ajustes, "newWorktreesStartFromOrigin")
+    if sabe_borrar { out.borra_viejas = .Some(si(ajustes, "deleteOldToolCalls")) }
+    cada_clave(ajustes, "providerInstances") { id, i =>
+        let instancia = leer_instancia(id, i)?
+        let nombre = txt(i, "displayName").trim()
+        if !nombre.is_empty() { for p in mut out.proveedores { if p.instancia == id { p.nombre = nombre.clone() } } }
+        let nueva = true
+        for a in mut out.instancias {
+            if a.id != id { continue }
+            if instancia.entorno_eco.is_empty() { instancia.entorno_eco = a.entorno_eco.clone() }
+            a = instancia.clone()
+            nueva = false
+        }
+        if nueva { out.instancias.push(instancia) }
+    }?
+    // SparseServerSettings omite la lista del equipo cuando está vacía.
+    if out.edita_mcp_de_proyecto || hay(ajustes, "mcpServers") is .Some(_) { out.mcp = .Some(leer_servidores_mcp(ajustes)?) }
+    if out.edita_mcp_de_proyecto { out.inicio_mcp = leer_inicio_mcp(c, ajustes, out.politica)? }
+    out.scripts = leer_scripts(ajustes, "defaultProjectScripts")?
+    out.solo_ajustes = si(ajustes, "projectSettingsFolded")
+    cada_clave(ajustes, "projectScriptOverrides") { id, _x => out.scripts_viejos.push((id.clone(), .None)) }?
+    if hay(ajustes, "projectScriptOverrides") is .Some(v) { for k in 0..out.scripts_viejos.len() {
+        let id = out.scripts_viejos[k].0.clone()
+        if hay(v, id) is .Some(_) { out.scripts_viejos[k] = (id.clone(), .Some(leer_scripts(v, id)?)) }
+    } }
+    cada_clave(ajustes, "projectSettingsOverrides") { id, p =>
+        let a = AjustesDeProyecto { id: id.clone(), modelo: eleccion_en(p, "defaultModelSelection")?, modo: txt(p, "defaultRuntimeMode"), prendidas: [], apagadas: [], de_origen: p.opt_bool("newWorktreesStartFromOrigin")? }
+        let donde = txt(p, "defaultThreadEnvMode")
+        if donde.len() > 0 { a.aparte = .Some(donde == "worktree") }
+        if hay(p, "defaultProjectScripts") is .Some(_) { a.scripts = .Some(leer_scripts(p, "defaultProjectScripts")?) }
+        a.mcp = leer_servidores_mcp(p)?
+        if !a.mcp.is_empty() && out.mcp is .None { out.mcp = .Some([]) }
+        cada_clave(p, "providerInstances") { cual, i =>
+            if i.opt_bool("enabled")? is .Some(b) { if b { a.prendidas.push(cual.clone()) } else { a.apagadas.push(cual.clone()) } }
+        }?
+        out.proyectos.push(a)
+    }?
+    out
+}
+
+/// `resolveProjectScripts` de T3.
+pub fn Config.scripts_de(c: Config, p: ProyectoLocal) -> Vec<ScriptDeProyecto> {
+    if c.de_proyecto(p.id) is .Some(a) && a.scripts is .Some(x) { return x.clone() }
+    if c.solo_ajustes { return c.scripts.clone() }
+    for v in c.scripts_viejos { if v.0 == p.id { return if v.1 is .Some(x) { x.clone() } else { c.scripts.clone() } } }
+    if p.scripts.is_empty() { c.scripts.clone() } else { p.scripts.clone() }
+}
+
+// --- Elegir ---
+
+pub fn Config.proveedor(c: Config, instancia: str) -> Option<Proveedor> {
+    for p in c.proveedores { if p.instancia == instancia { return .Some(p.clone()) } }
+    .None
+}
+
+priv fn Config.de_proyecto(c: Config, proyecto: str) -> Option<AjustesDeProyecto> {
+    for p in c.proyectos { if p.id == proyecto { return .Some(p.clone()) } }
+    .None
+}
+
+/// `resolveProjectProviderInstanceEnabled`.
+priv fn Config.prendido(c: Config, proyecto: str, p: Proveedor) -> bool {
+    if !c.politica.permite(p.tipo) { return false }
+    // El Grok de antes solo sigue disponible si el servidor todavía lo ejecuta.
+    if p.tipo == "grok" && !(p.prendido && p.instalado && p.disponible && p.sesion != "unauthenticated") { return false }
+    if c.de_proyecto(proyecto) is .Some(a) {
+        if a.prendidas.contains(p.instancia) { return true }
+        if a.apagadas.contains(p.instancia) { return false }
+    }
+    for i in c.instancias { if i.id == p.instancia { return i.prendida } }
+    if p.tipo == "grok" { return true }
+    // El servidor publica también los habilitados en otro proyecto.
+    for a in c.proyectos { if a.prendidas.contains(p.instancia) { return p.instancia is "codex" | "claudeAgent" } }
+    if !c.con_ajustes || p.instancia == p.tipo { p.prendido } else { false }
+}
+
+/// Los proveedores en el orden del selector: juntos por tipo, y de cada tipo primero el original.
+pub fn Config.selector(c: Config, proyecto: str) -> Vec<Proveedor> {
+    let tipos: Vec<str> = []
+    for p in c.proveedores { if !p.tipo.is_empty() && !tipos.contains(p.tipo) { tipos.push(p.tipo.clone()) } }
+    let out: Vec<Proveedor> = []
+    for t in tipos {
+        for original in [true, false] {
+            for p in c.proveedores {
+                if p.tipo != t || (p.instancia == p.tipo) != original { continue }
+                let q = p.clone()
+                q.prendido = c.prendido(proyecto, p)
+                out.push(q)
+            }
+        }
+    }
+    out
+}
+
+priv fn Proveedor.modelo_de_fabrica(p: Proveedor) -> Option<str> {
+    let primero: Option<str> = .None
+    for m in p.modelos {
+        if !p.ofrece(m) { continue }
+        if m.de_fabrica && !m.propio { return .Some(m.slug.clone()) }
+        if primero is .None { primero = .Some(m.slug.clone()) }
+    }
+    primero
+}
+
+/// El que alguien dejó fijo en los ajustes, para ese proyecto o para todos.
+pub fn Config.fijado(c: Config, proyecto: str) -> Option<Eleccion> {
+    if c.de_proyecto(proyecto) is .Some(a) && a.modelo is .Some(e) {
+        let .Some(p) = c.proveedor(e.instancia) else { return .Some(e.clone()) }
+        if c.prendido(proyecto, p) { return .Some(e.clone()) }
+    }
+    c.modelo.clone()
+}
+
+/// El primer proveedor que anda, con su modelo de siempre; el primer tipo gana antes que los otros.
+priv fn Config.de_siempre(c: Config, proyecto: str) -> Option<Eleccion> {
+    let todos = c.selector(proyecto)
+    if todos.is_empty() { return .None }
+    let primero = todos[0].tipo.clone()
+    for solo_primero in [true, false] {
+        for exigente in [true, false] {
+            for p in todos {
+                if solo_primero && p.tipo != primero { continue }
+                let sirve = p.elegible() && (!exigente || p.sano())
+                if sirve && p.modelo_de_fabrica() is .Some(m) { return .Some(Eleccion { instancia: p.instancia.clone(), modelo: m }) }
+            }
+        }
+    }
+    .None
+}
+
+/// El modelo de un hilo nuevo antes de decidir la computadora: el fijado, el último usado o el de
+/// siempre. Uno que ya no se ofrece no cuenta.
+pub fn Config.para_empezar(c: Config, proyecto: str, ultimo: Option<Eleccion>) -> Option<Eleccion> {
+    for e in [c.fijado(proyecto), ultimo.clone()] {
+        let .Some(x) = e else { continue }
+        for p in c.selector(proyecto) {
+            if p.instancia == x.instancia && p.elegible() && p.modelo(x.modelo) is .Some(m) && !p.grupos_caidos.contains(m.grupo) { return .Some(x.con_tarifa(p.tipo, m.opciones)) }
+        }
+    }
+    c.de_siempre(proyecto)
+}
+
+/// Los permisos de un hilo nuevo.
+pub fn Config.modo_de(c: Config, proyecto: str) -> str {
+    let modo = if c.de_proyecto(proyecto) is .Some(a) && a.modo.len() > 0 { a.modo.clone() } else { c.modo.clone() }
+    match modo {
+        "approval-required" | "auto-accept-edits" | "auto" => modo.clone(),
+        _ => "full-access",
+    }
+}
+
+// --- Lo que se puede cambiar en el compositor ---
+
+/// Los permisos, en el orden de T3.
+pub const PERMISOS: [str; 4] = ["approval-required", "auto-accept-edits", "auto", "full-access"]
+
+pub fn rotulo_de_permisos(modo: str) -> str {
+    match modo {
+        "approval-required" => "Supervised",
+        "auto-accept-edits" => "Auto-accept edits",
+        "auto" => "Auto",
+        _ => "Full access",
+    }
+}
+
+/// Los que acepta ese proveedor.
+pub fn Proveedor.permisos_posibles(p: Proveedor) -> Vec<str> { [m.clone() for m in PERMISOS if p.permisos.is_empty() || p.permisos.contains(m)] }
+
+/// El que va a correr de verdad: el pedido, o el primero que acepte.
+pub fn Proveedor.permiso(p: Proveedor, pedido: str) -> str {
+    let hay = p.permisos_posibles()
+    if hay.contains(pedido) || hay.is_empty() { pedido.clone() } else { hay[0].clone() }
+}
+
+/// Los comandos y skills que valen en esa carpeta.
+pub fn Proveedor.catalogo(p: Proveedor, carpeta: str) -> Vec<Comando> {
+    for c in p.carpetas { if c.carpeta == carpeta { return c.comandos.clone() } }
+    p.comandos.clone()
+}
+
+/// El valor de esa opción: el que se eligió o el que trae el modelo.
+pub fn Eleccion.valor_de(e: Eleccion, o: OpcionModelo) -> Option<Valor> {
+    for a in e.ajustes { if a.id == o.id && o.acepta(a.valor) { return .Some(a.valor.clone()) } }
+    if o.id == "fastMode" && o.interruptor { return .Some(.Prendido { si: false }) }
+    if o.id == "variant" && o.valores.contains("t3:default") { return .Some(.Texto { texto: "t3:default" }) }
+    o.actual.clone()
+}
+
+/// Cambia una opción y conserva las demás.
+pub fn Eleccion.con_valor(e: Eleccion, id: str, valor: Valor) -> Eleccion {
+    let out = Eleccion { instancia: e.instancia.clone(), modelo: e.modelo.clone(), ajustes: [a.clone() for a in e.ajustes if a.id != id] }
+    out.ajustes.push(Ajuste { id: id.clone(), valor: valor.clone() })
+    out
+}
+
+/// Cómo se lee ese valor en el botón.
+pub fn OpcionModelo.rotulo(o: OpcionModelo, valor: Option<Valor>) -> str {
+    let nombre = if o.nombre.len() > 0 { o.nombre.clone() } else { o.id.clone() }
+    let .Some(.Texto { texto }) = valor else { return nombre }
+    for i in 0..o.valores.len() { if o.valores[i] == texto { return o.rotulos[i].clone() } }
+    texto.clone()
+}

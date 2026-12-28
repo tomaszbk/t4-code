@@ -1,0 +1,273 @@
+namespace t4
+
+test "enlaces de vinculación" {
+    let casos = [
+        ("http://127.0.0.1:3931/pair#token=ABC", "http://127.0.0.1:3931", "ABC")
+        ("  https://mi-mac.local/pair?token=A%2FB+c  ", "https://mi-mac.local", "A/B+c")
+        ("https://app.t3.codes/pair?host=http%3A%2F%2F10.0.0.2%3A3773#token=Z%25", "http://10.0.0.2:3773", "Z%")
+    ]
+    for c in casos {
+        let .Some(e) = leer_enlace(c.0) else { assert false; return }
+        assert e.direccion == c.1 && e.codigo == c.2
+    }
+    for malo in ["", "hola", "http://x/pair", "ftp://x/pair#token=A", "http:///pair#token=A"] { assert leer_enlace(malo) is .None }
+    assert porciento("a/b ñ") == "a%2Fb%20%C3%B1"
+}
+
+test "vincular guarda la credencial en el llavero y no la suelta" {
+    provide { http.Client.Stub(http.ClientStubConfig {}), LlaveroMemoria } {
+        http.ClientStubCtrl.on_get("/.well-known/t3/environment", 200, r#"{"environmentId":"env-1","label":"MacBook"}"#)
+        http.ClientStubCtrl.on_post("/oauth/token", 200, r#"{"access_token":"ficha-1"}"#)
+        http.ClientStubCtrl.on_post("/api/auth/websocket-ticket", 200, r#"{"ticket":"v/1"}"#)
+        let .Vinculado { servidor } = vincular("http://srv:1/pair#token=a%26b") else { assert false; return }
+        assert servidor == Servidor { id: "env-1", direccion: "http://srv:1", nombre: "MacBook" }
+        assert Llavero.leer("env-1") == .Some("ficha-1")
+        assert direccion_ws("http://srv:1", "f")? == "ws://srv:1/ws?orchestrationProtocol=2&clientCapabilities=httpUsageLimitSources&wsTicket=v%2F1"
+        assert direccion_ws("https://srv", "f")?.starts_with("wss://srv/ws?")
+        let pedidos = http.ClientStubCtrl.requests()
+        let .Text(cuerpo) = pedidos[1].body else { assert false; return }
+        assert cuerpo.contains("subject_token=a%26b&")
+    }
+    provide { http.Client.Stub(http.ClientStubConfig {}), LlaveroMemoria } {
+        http.ClientStubCtrl.on_get("/.well-known/t3/environment", 200, r#"{"environmentId":"env-1","label":"MacBook"}"#)
+        http.ClientStubCtrl.on_post("/oauth/token", 401, "{}")
+        assert vincular("http://srv/pair#token=viejo") is .NoVinculado { motivo: "That link is not valid any more" }
+        assert vincular("hola") is .NoVinculado { .. } && Llavero.leer("env-1") is .None
+    }
+}
+
+/// En qué termina pedir el vale cuando el servidor contesta `estado`.
+priv fn corte_del_vale(estado: u16) -> Corte {
+    provide { http.Client.Stub(http.ClientStubConfig {}) } {
+        http.ClientStubCtrl.on_post("/api/auth/websocket-ticket", estado, "{}")
+        match try direccion_ws("http://srv", "f") { .Ok(_) => .Red { motivo: "" }, .Err(c) => c }
+    }
+}
+
+test "solo un 401 es que ya no deja entrar: con un 400 o un 403 se vuelve a intentar" {
+    for estado in [400u16, 403, 500, 503] {
+        let .Red { motivo } = corte_del_vale(estado) else { assert false; return }
+        assert motivo == "The server answered $estado"
+    }
+    assert corte_del_vale(401) is .Rechazado
+}
+
+test "un código de vinculación que ya no sirve no se vuelve a intentar" {
+    for estado in [400u16, 401, 403] {
+        provide { http.Client.Stub(http.ClientStubConfig {}), LlaveroMemoria } {
+            http.ClientStubCtrl.on_get("/.well-known/t3/environment", 200, r#"{"environmentId":"env-1","label":"MacBook"}"#)
+            http.ClientStubCtrl.on_post("/oauth/token", estado, "{}")
+            let canje = try canjear(EnlaceDeVinculo { direccion: "http://srv", codigo: "viejo" })
+            assert canje is .Err(Corte.Rechazado)
+            assert vincular("http://srv/pair#token=viejo") is .NoVinculado { motivo: "That link is not valid any more" }
+        }
+    }
+}
+
+test "una conversación entera sin red" {
+    let s = Sesion { direccion: "http://srv", hilo: "h1" }
+    s.empezar()
+    assert s.salidas.len() == 5 && s.salidas[0].contains("subscribeShell") && s.salidas[1].contains("subscribeThread")
+    assert s.salidas[2].contains("server.getDatabaseStorage") && s.salidas[3].contains("server.getConfig") && s.salidas[4].contains("server.getHostResources")
+    s.salidas.clear()
+
+    // Una trama sola y una lista de tramas; cada una se confirma.
+    s.recibir(r#"{"_tag":"Chunk","requestId":"1","values":[{"kind":"snapshot","snapshot":{"threads":[{"id":"h1","title":"Uno"}],"projects":[{"id":"p1","title":"T4","workspaceRoot":"/x"}]}}]}"#)?
+    s.recibir(r#"[{"_tag":"Chunk","requestId":"2","values":[{"kind":"snapshot","projection":{"turnItems":[{"id":"i1","type":"assistant_message","text":"Ho"}],"subagents":[{"id":"s1","status":"running"}]}},{"kind":"text-delta","id":"i1","offset":2,"chunk":"la"},{"kind":"algo-nuevo"}]},{"_tag":"Pong"}]"#)?
+    assert s.salidas == ["{\"_tag\":\"Ack\",\"requestId\":\"1\"}", "{\"_tag\":\"Ack\",\"requestId\":\"2\"}"]
+    assert s.avisos.len() == 4 && s.avisos[1] is .Cambio { enlace: .EnLinea }
+    assert s.avisos[0] is .Lista { .. } && s.avisos[2] is .Foto { .. } && s.avisos[3] is .Trozo { .. }
+    s.avisos.clear()
+
+    // Cada respuesta vuelve con la clave de quien pidió; el motivo sale del servidor.
+    s.encargar(.Mandar { clave: 70, carga: "{}" })
+    s.encargar(.Lanzar { clave: 71, carga: "{}" })
+    s.encargar(.Direccion { clave: 72, adjunto: "a1" })
+    s.recibir(r#"{"_tag":"Exit","requestId":"7","exit":{"_tag":"Failure","cause":[{"_tag":"Fail","error":{"message":"Thread is archived"}}]}}"#)?
+    s.recibir(r#"{"_tag":"Exit","requestId":"6","exit":{"_tag":"Success","value":{}}}"#)?
+    s.recibir(r#"{"_tag":"Exit","requestId":"8","exit":{"_tag":"Success","value":{"relativeUrl":"/api/assets/t/x.html"}}}"#)?
+    let vistos: Vec<str> = []
+    for a in s.avisos {
+        match a {
+            .Contestado { clave, error } => vistos.push("$clave:$error"),
+            .Abrir { url } => vistos.push(url.clone()),
+            _ => (),
+        }
+    }
+    assert vistos == ["71:Thread is archived", "70:", "http://srv/api/assets/t/x.html", "72:"]
+    s.avisos.clear()
+
+    // Cambiar de hilo corta la suscripción vieja; al caerse, lo pendiente falla.
+    s.salidas.clear()
+    s.mirar("h2", Marca {})
+    assert s.salidas[0] == "{\"_tag\":\"Interrupt\",\"requestId\":\"2\"}" && s.salidas[1].contains("\"h2\"")
+    s.encargar(.Mandar { clave: 80, carga: "{}" })
+    s.cortar()
+    assert s.avisos.len() == 1 && s.avisos[0] is .Contestado { clave: 80, error: "Connection lost" }
+}
+
+test "el servidor puede pedir empezar de nuevo" {
+    let s = Sesion { direccion: "http://srv", hilo: "" }
+    s.empezar()
+    let tramas = [
+        r#"{"_tag":"Chunk","requestId":"1","values":[{"kind":"snapshot-required"}]}"#
+        r#"{"_tag":"Exit","requestId":"1","exit":{"_tag":"Success"}}"#
+    ]
+    for t in tramas {
+        let corto = try { s.recibir(t)?; false } catch { Corte.Red { .. } => true, Corte.Rechazado | std.json.Bad { .. } => false }
+        assert corto
+    }
+}
+
+priv fn trozo(id: u64, valores: str) -> str { "{\"_tag\":\"Chunk\",\"requestId\":\"$id\",\"values\":[$valores]}" }
+
+test "retoma desde la marca, y con otro registro empieza limpio" {
+    let s = Sesion { direccion: "http://srv", hilo: "h1", lista: Marca { secuencia: 40, registro: "viejo" }, vista: Marca { secuencia: 38, registro: "viejo" } }
+    assert direccion_de_lista("http://srv", s.lista) == "http://srv/api/orchestration/shell?resumeFrom=40&eventLogId=viejo"
+    assert direccion_de_lista("http://srv", Marca {}) == "http://srv/api/orchestration/shell"
+    // Se puede retomar: no cambia nada de lo que ya se ve.
+    s.empezar_con(r#"{"resumable":true}"#)?
+    assert s.avisos.is_empty()
+    s.empezar()
+    for i in 0..2 { assert s.salidas[i].contains("\"afterSequence\":${40 - i * 2},\"eventLogId\":\"viejo\"") }
+
+    // Lo repetido no se aplica dos veces, y el servidor cuenta con qué registro sigue.
+    s.recibir(trozo(1, r#"{"kind":"thread.removed","sequence":39,"threadId":"x"},{"kind":"thread.removed","sequence":41,"threadId":"y"},{"kind":"synchronized","throughSequence":45,"eventLogId":"nuevo"}"#))?
+    assert s.lista == Marca { secuencia: 45, registro: "nuevo" }
+    assert s.avisos.len() == 3 && s.avisos[0] is .HiloSacado { id: "y" } && s.avisos[1] is .MarcaLista { .. } && s.avisos[2] is .Cambio { enlace: .EnLinea }
+    s.avisos.clear()
+
+    // El hilo no se pudo retomar: llega entero y con su marca, que reemplaza a la vieja.
+    s.recibir(trozo(2, r#"{"kind":"snapshot","snapshotSequence":12,"eventLogId":"nuevo","projection":{"turnItems":[]}},{"kind":"synchronized"},{"kind":"event","sequence":12,"event":{"type":"turn-item.updated","payload":{"id":"a"}}},{"kind":"event","sequence":13,"event":{"type":"turn-item.updated","payload":{"id":"b"}}},{"kind":"text-delta","sequence":14,"id":"b","chunk":"x"}"#))?
+    assert s.vista == Marca { secuencia: 13, registro: "nuevo" }
+    assert s.avisos.len() == 4 && s.avisos[0] is .Foto { .. } && s.avisos[1] is .ItemPuesto { .. } && s.avisos[2] is .Trozo { .. } && s.avisos[3] is .MarcaHilo { .. }
+    s.avisos.clear()
+
+    // Sin nada que retomar, el HTTP trae la lista entera.
+    let n = Sesion { direccion: "http://srv", hilo: "", lista: Marca { secuencia: 90, registro: "otra-base" } }
+    n.empezar_con(r#"{"eventLogId":"nuevo","snapshotSequence":7,"threads":[{"id":"h"}],"projects":[]}"#)?
+    assert n.lista == Marca { secuencia: 7, registro: "nuevo" } && n.avisos.len() == 2 && n.avisos[0] is .Lista { .. }
+}
+
+test "cómo es cada computadora, su base y las salidas omitidas" {
+    let s = Sesion { direccion: "http://srv", hilo: "" }
+    s.empezar()
+    s.recibir(trozo(2, "null"))?
+    s.recibir(trozo(2, r#"{"databaseBytes":10737418240,"reclaimableBytes":3650722201,"incrementalVacuumEnabled":true,"canReclaim":false,"canReclaimIncremental":true,"compactCommand":"t3 db compact"}"#))?
+    s.recibir(r#"{"_tag":"Exit","requestId":"3","exit":{"_tag":"Success","value":{"environment":{"label":"asus"}}}}"#)?
+    s.recibir(r#"{"_tag":"Exit","requestId":"4","exit":{"_tag":"Success","value":{"cpuCount":24,"totalMemoryBytes":64}}}"#)?
+    assert s.avisos.len() == 4 && s.avisos[0] is .Base { base: .None } && s.avisos[2] is .Configurado { .. } && s.avisos[3] is .Recursos { nucleos: 24, memoria: 64, .. }
+    let .Base { base: .Some(b) } = s.avisos[1] else { assert false; return }
+    assert b.vale_la_pena() && b.puede && b.incremental && gib(b.recuperables) == "3.4 GB" && b.minutos() == 4
+    s.avisos.clear()
+
+    let casos = [
+        (r#"{"item":{"id":"i","type":"command_execution","output":"hola"}}"#, Salida.Entera, "hola")
+        (r#"{"item":{"id":"i","type":"dynamic_tool","outputExpired":true,"outputOmitted":true}}"#, Salida.Vencida, "")
+        (r#"{"item":null}"#, Salida.Vencida, "")
+    ]
+    for k in 0..casos.len() {
+        s.encargar(.Salida { hilo: "h", item: "i" })
+        s.recibir("{\"_tag\":\"Exit\",\"requestId\":\"${5 + k}\",\"exit\":{\"_tag\":\"Success\",\"value\":${casos[k].0}}}")?
+        let .Salida { salida, texto, .. } = s.avisos[k] else { assert false; return }
+        assert salida == casos[k].1 && texto == casos[k].2
+    }
+    s.avisos.clear()
+
+    // El servidor que se apaga para achicar su base no es un error; uno que se niega dice por qué.
+    s.encargar(.Reclamar { clave: 9 })
+    s.recibir(r#"{"_tag":"Exit","requestId":"8","exit":{"_tag":"Failure","cause":[{"_tag":"Fail","error":{"reason":"The disk is full"}}]}}"#)?
+    s.encargar(.Reclamar { clave: 10 })
+    s.cortar()
+    assert s.avisos[0] is .Contestado { clave: 9, error: "The disk is full" } && s.avisos[1] is .Contestado { clave: 10, error: "" }
+}
+
+test "asomarse a una suscripción, y algo que se contesta de a partes" {
+    let s = Sesion { direccion: "http://srv", hilo: "" }
+    s.encargar(.Asomarse { de: .Tareas, metodo: "scheduledTasks.subscribe", carga: "{}" })
+    assert s.salidas.len() == 1 && s.salidas[0].contains("scheduledTasks.subscribe")
+    let n = s.pedidos[0].numero
+    s.salidas.clear()
+    s.recibir(trozo(n, r#"{"tasks":[]},{"tasks":[1]}"#))?
+    // Vale lo primero que cuenta, y se corta.
+    assert s.avisos.len() == 1 && s.avisos[0] is .Dato { de: .Tareas, valor, error } && valor == r#"{"tasks":[]}"# && error == ""
+    assert s.salidas.len() == 2 && s.salidas[1] == "{\"_tag\":\"Interrupt\",\"requestId\":\"$n\"}" && s.pedidos.is_empty()
+    // El final de lo que se cortó ya no es de nadie.
+    s.avisos.clear()
+    s.recibir("{\"_tag\":\"Exit\",\"requestId\":\"$n\",\"exit\":{\"_tag\":\"Failure\",\"cause\":[{\"_tag\":\"Interrupt\"}]}}")?
+    assert s.avisos.is_empty()
+
+    // Una acción de Git cuenta sus pasos: vale el último, y recién al terminar.
+    s.encargar(.Preguntar { de: .Repo { ruta: "/x", turno: 1, paso: .Accion }, metodo: "git.runStackedAction", carga: "{}" })
+    let k = s.pedidos[0].numero
+    s.recibir(trozo(k, r#"{"kind":"action_started"}"#))?
+    s.recibir(trozo(k, r#"{"kind":"phase_started"},{"kind":"action_finished"}"#))?
+    assert s.avisos.is_empty()
+    s.recibir("{\"_tag\":\"Exit\",\"requestId\":\"$k\",\"exit\":{\"_tag\":\"Success\"}}")?
+    assert s.avisos.len() == 1 && s.avisos[0] is .Dato { valor: v, .. } && v == r#"{"kind":"action_finished"}"#
+
+    // Por qué no se pudo: el mensaje, el detalle o la razón, y las dos que la app trata distinto, tal cual.
+    for x in [
+        (r#"{"message":"m","detail":"d"}"#, "m"), (r#"{"detail":"d"}"#, "d"), (r#"{"reason":"r"}"#, "r"), ("{}", "The server refused")
+        (r#"{"failure":"changed_on_disk","message":"m"}"#, "changed_on_disk"), (r#"{"failure":"write_failed","message":"m"}"#, "m")
+    ] {
+        s.avisos.clear()
+        s.encargar(.Preguntar { de: .Guardado, metodo: "x", carga: "{}" })
+        let j = s.pedidos[0].numero
+        s.recibir("{\"_tag\":\"Exit\",\"requestId\":\"$j\",\"exit\":{\"_tag\":\"Failure\",\"cause\":[{\"_tag\":\"Fail\",\"error\":${x.0}}]}}")?
+        assert s.avisos[0] is .Dato { error: e, .. } && e == x.1
+    }
+
+    // La terminal de Kai va por su lado, y si se corta la conexión lo cuenta.
+    s.avisos.clear()
+    s.encargar(.TerminalDeKai { carga: "{\"threadId\":\"t\"}" })
+    s.recibir(trozo(s.sub_kai, r#"{"type":"output","data":"x"}"#))?
+    assert s.avisos.len() == 1 && s.avisos[0] is .TerminalDeKai { evento, .. } && evento.contains("output")
+    s.cortar()
+    assert s.avisos[1] is .TerminalDeKai { evento: nada, error: motivo } && nada == "" && motivo == "Connection lost"
+}
+
+test "modo avión, la lista y la marca llegan antes de liberar envíos y creaciones" {
+    let s = Sesion { direccion: "http://srv", hilo: "" }
+    s.empezar()
+    s.recibir(trozo(1, r#"{"kind":"snapshot","snapshot":{"threads":[{"id":"h"}],"projects":[],"snapshotSequence":9,"eventLogId":"log"}}"#))?
+    assert s.avisos.len() == 3 && s.avisos[0] is .Lista { .. } && s.avisos[1] is .MarcaLista { marca } && marca.secuencia == 9
+    assert s.avisos[2] is .Cambio { enlace: .EnLinea }
+}
+
+test "modo avión, comprobar una entrega espera el fin de la repetición y no mueve la vista" {
+    for caso in [
+        (r#"{"kind":"event","sequence":14,"event":{"type":"message.updated","payload":{"id":"buscado","role":"user"}}}"#, RECIBIDO)
+        (r#"{"kind":"event","sequence":14,"event":{"type":"run.created","payload":{"userMessageId":"buscado"}}}"#, RECIBIDO)
+        (r#"{"kind":"snapshot","hasMoreHistory":true,"projection":{"thread":{"id":"h"},"messages":[{"id":"buscado"}],"runs":[],"turnItems":[]}}"#, RECIBIDO)
+        (r#"{"kind":"snapshot","hasMoreHistory":true,"projection":{"thread":{"id":"h"},"messages":[],"runs":[],"turnItems":[]}}"#, INCIERTO)
+        (r#"{"kind":"snapshot","hasMoreHistory":false,"projection":{"thread":{"id":"otro"},"messages":[],"runs":[],"turnItems":[]}}"#, INCIERTO)
+        (r#"{"kind":"snapshot","hasMoreHistory":false,"projection":{"thread":{"id":"h"},"messages":[],"runs":[],"turnItems":[]}}"#, AUSENTE)
+        (r#"{"kind":"synchronized","eventLogId":"otro"}"#, INCIERTO)
+        (r#"{"kind":"synchronized"}"#, AUSENTE)
+    ] {
+        let s = Sesion { direccion: "http://srv", hilo: "otro", vista: Marca { secuencia: 40 } }
+        s.empezar()
+        let de = Consulta.ComprobarSalida { clave: 8, hilo: "h", mensaje: "buscado", desde: Marca { secuencia: 10, registro: "log" } }
+        s.encargar(.Asomarse { de: de.clone(), metodo: "orchestration.subscribeThread", carga: "{}" })
+        s.recibir(trozo(6, r#"{"kind":"event","sequence":13,"event":{"type":"message.updated","payload":{"id":"otro","text":"igual"}}}"#))?
+        assert s.avisos.is_empty()
+        s.recibir(trozo(6, caso.0))?
+        if s.avisos.is_empty() { s.recibir(trozo(6, r#"{"kind":"synchronized"}"#))? }
+        assert s.avisos.len() == 1 && s.avisos[0] is .Dato { de: q, valor, error } && q == de && error.is_empty() && valor == caso.1
+        assert s.hilo == "otro" && s.vista.secuencia == 40 && s.salidas[s.salidas.len() - 1] == r#"{"_tag":"Interrupt","requestId":"6"}"#
+        s.avisos.clear()
+        s.cortar()
+        assert s.avisos.is_empty()
+    }
+}
+
+test "modo avión, una foto sin synchronized seguida de Exit no autoriza repetir" {
+    let s = Sesion { direccion: "http://srv", hilo: "" }
+    let de = Consulta.ComprobarSalida { clave: 2, hilo: "h", mensaje: "m", desde: Marca { secuencia: 9, registro: "log" } }
+    s.encargar(.Asomarse { de, metodo: "orchestration.subscribeThread", carga: "{}" })
+    s.recibir(trozo(1, r#"{"kind":"snapshot","hasMoreHistory":false,"projection":{"thread":{"id":"h"},"messages":[],"runs":[],"turnItems":[]}}"#))?
+    assert s.avisos.is_empty()
+    s.recibir(r#"{"_tag":"Exit","requestId":"1","exit":{"_tag":"Success","value":{}}}"#)?
+    assert s.avisos.len() == 1 && s.avisos[0] is .Dato { valor, .. } && valor != AUSENTE
+}

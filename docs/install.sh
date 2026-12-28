@@ -7,7 +7,11 @@ main() {
   fail() { echo "$1" >&2; exit 1; }
   [ "$(uname -s)" = Darwin ] && [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ] ||
     fail "This version of T4 needs a Mac with Apple silicon."
-  [ "$(sw_vers -productVersion | cut -d. -f1)" -ge 13 ] || fail "T4 needs macOS 13 or later."
+  version=$(sw_vers -productVersion)
+  major=${version%%.*}
+  minor=${version#*.}
+  [ "$major" -gt 14 ] || { [ "$major" -eq 14 ] && [ "${minor%%.*}" -ge 4 ]; } ||
+    fail "T4 needs macOS 14.4 or later."
   to=/Applications
   [ -w "$to" ] || { to=$HOME/Applications; mkdir -p "$to"; }
   app=$to/T4.app

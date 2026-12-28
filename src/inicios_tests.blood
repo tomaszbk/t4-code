@@ -1,0 +1,250 @@
+namespace t4
+
+/// La red la representan únicamente los avisos inyectados en Banco.
+priv fn banco_de_inicios(db: str, primera: bool) -> Banco needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } fails { std.json.Bad } {
+    let b = Banco.nuevo("/h", db)
+    b.en_celular()
+    if !db.is_empty() { b.mesa.app.cargar() }
+    b.golpe(.Resize { width: 360.0, height: 800.0 })
+    if primera {
+        b.vincular("s1", "Mac")
+        let c = config_de_compositor()?
+        c.adjunta_archivos = true
+        b.avisar(.Configurado { config: c })
+        b.avisar(.Lista { proyectos: [Proyecto { id: "p", titulo: "T4", ruta: "/x" }], hilos: [] })
+        b.avisar(.Cambio { enlace: .Cortado })
+    }
+    b.mesa.app.ordenes.clear()
+    b
+}
+
+/// Consumir únicamente los lanzamientos, para poder verificar otras órdenes del mismo evento.
+pub fn Banco.inicios_emitidos(mut b: Banco) -> Vec<(str, u64, str)> {
+    let out: Vec<(str, u64, str)> = []
+    for o in move std.mem.take(mut b.mesa.app.ordenes) {
+        if o is .A { servidor, encargo: .Lanzar { clave, carga } } { out.push((servidor.clone(), clave, carga.clone())) }
+        else { b.mesa.app.ordenes.push(move o) }
+    }
+    out
+}
+
+test "inicio móvil sin señal, conserva equipo, proyecto, modelo y modo aunque se abra otro proyecto homónimo" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-inicios-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = tmp.join("t4.db")?
+        let b = banco_de_inicios(db, true)?
+        b.empezar_en("s1:p")
+        let eleccion = Eleccion { instancia: "codex", modelo: "luna", ajustes: [Ajuste { id: "effort", valor: .Texto { texto: "high" } }] }
+        b.mesa.app.fijar_modelo(eleccion)
+        b.mesa.app.permisos = "approval-required"
+        b.mesa.app.plan = true
+        b.mesa.app.remotos[0].vcs = .Git
+        b.mesa.app.copias = Copias { de: "s1:p", vcs: .Git, es_repo: true, de_fabrica: .Some(RamaBase { nombre: "main" }), aparte: .Some(true) }
+        actualizar(mut b.mesa.app, al_escribir(.Mensaje, "primer mensaje"))
+        b.dibujar()
+        b.tocar("$COMP/controles/mandar")
+        b.tocar("$COMP/controles/mandar")
+        assert b.mesa.app.borrador.vacio() && b.mesa.app.por_lanzar.len() == 1 && b.inicios_emitidos().is_empty()
+        let x = b.mesa.app.por_lanzar[0].clone()
+        let .Some(d) = x.destino else { assert false; return }
+        assert !x.hilo.is_empty() && !d.comando.is_empty() && !d.mensaje.is_empty() && x.carga.is_empty()
+        assert b.entra("$CHAT/pie/inicios/${x.hilo}/cancelar")
+        // Sin guardar ni dormir. La primera lectura en frío ya conoce el lanzamiento.
+        let c = banco_de_inicios(db, false)?
+        assert c.mesa.app.por_lanzar.len() == 1 && c.mesa.app.por_lanzar[0].modelo == .Some(eleccion.clone())
+        c.vincular("s2", "Otra")
+        c.avisar_de("s2", .Configurado { config: config_con_eco()? })
+        c.avisar_de("s2", .Lista { proyectos: [Proyecto { id: "p", titulo: "T4", ruta: "/x" }], hilos: [Hilo { id: x.hilo.clone(), proyecto: "p", titulo: "Otro" }] })
+        c.empezar_en("s2:p")
+        actualizar(mut c.mesa.app, al_escribir(.Mensaje, "otro borrador"))
+        c.avisar(.Cambio { enlace: .Conectando })
+        c.avisar(.Configurado { config: config_de_compositor()? })
+        assert c.inicios_emitidos().is_empty() && c.mesa.app.por_lanzar.len() == 1
+        c.avisar(.Cambio { enlace: .EnLinea })
+        c.avisar(.Cambio { enlace: .EnLinea })
+        let enviados = c.inicios_emitidos()
+        assert enviados.len() == 1 && enviados[0].0 == "s1"
+        let carga = cur(enviados[0].2)
+        assert txt(carga, "creationSource") == "mobile"
+        assert txt(carga, "threadId") == x.hilo && txt(carga, "commandId") == d.comando && txt(carga, "projectId") == "p"
+        let m = carga.field("initialMessage")?
+        assert txt(m, "messageId") == d.mensaje && txt(m, "text") == "primer mensaje" && enviados[0].2.contains(eleccion.json())
+        assert txt(carga, "runtimeMode") == "approval-required" && txt(carga, "interactionMode") == "plan"
+        assert txt(carga.field("workspaceStrategy")?, "baseRef") == "main"
+        c.avisar_de("s2", .Contestado { clave: enviados[0].1, error: "" })
+        assert c.mesa.app.lanzando
+        c.avisar(.Contestado { clave: enviados[0].1, error: "Connection lost" })
+        assert c.inicios_emitidos().is_empty() && c.mesa.app.borrador.texto == "otro borrador"
+        c.avisar(.Cambio { enlace: .EnLinea })
+        let reintentos = c.inicios_emitidos()
+        assert reintentos.len() == 1 && reintentos[0].2 == enviados[0].2 && reintentos[0].1 != enviados[0].1
+
+        // Se cerró con la respuesta en vuelo. El hilo reaparece antes de synchronized.
+        let otro = banco_de_inicios(db, false)?
+        assert otro.mesa.app.por_lanzar[0].carga == enviados[0].2
+        otro.avisar(.Configurado { config: config_de_compositor()? })
+        otro.avisar(.HiloPuesto { hilo: Hilo { id: x.hilo.clone(), proyecto: "p", titulo: "Ya está" } })
+        otro.avisar(.Cambio { enlace: .EnLinea })
+        assert otro.inicios_emitidos().is_empty() && otro.mesa.app.por_lanzar.is_empty()
+        for f in guardados(db)? { assert f.clave != INICIOS }
+    }
+}
+
+test "inicio móvil con archivo solamente, reconexión durante la subida y suspensión sin acuse" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-inicios-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = tmp.join("t4.db")?
+        let carpeta = tmp.join("pegadas")?
+        std.sys.Fs.make_dir_all("$carpeta/uno")?
+        let ruta = "$carpeta/uno/nota.txt"
+        std.sys.write_text(ruta, "hola")?
+        let b = banco_de_inicios(db, true)?
+        b.empezar_en("s1:p")
+        b.avisar(.Cambio { enlace: .Conectando })
+        let selector = std.json.decode<SelectorAdjuntos>(b.mesa.app.selector_del_editor(.Mensaje))?
+        b.mesa.app.movil.copiando = selector.destino
+        b.mesa.app.recibir_adjuntos(std.json.encode<Vec<ElegidoMovil>>([ElegidoMovil { ruta: ruta.clone(), mime: "text/plain" }]))
+        b.dibujar()
+        b.tocar("$COMP/controles/mandar")
+        let hilo = b.mesa.app.por_lanzar[0].hilo.clone()
+        for o in b.mesa.app.ordenes { assert !(o is .A { encargo: .Preguntar { de: .Subida { .. }, .. }, .. }) }
+        let c = banco_de_inicios(db, false)?
+        c.mesa.app.limpiar_pegadas(carpeta)?
+        assert std.sys.Fs.exists(ruta)?
+        c.avisar(.Cambio { enlace: .EnLinea })
+        assert c.inicios_emitidos().is_empty()
+        let config = config_de_compositor()?
+        config.adjunta_archivos = true
+        c.avisar(.Configurado { config })
+        let pedidos = [p.1.clone() for p in c.preguntado() if p.0 == "attachments.createUploadUrl"]
+        assert pedidos.len() == 1 && pedidos[0].contains("nota.txt")
+        let k = c.mesa.app.por_lanzar[0].borrador.adjuntos[0].clave
+        c.avisar_de("s2", .Dato { de: .Subida { clave: k }, valor: r#"{"attachmentId":"otra","relativeUrl":"/upload"}"#, error: "" })
+        assert c.mesa.app.ordenes.is_empty()
+        c.avisar(.Dato { de: .Subida { clave: k }, valor: r#"{"attachmentId":"viejo","relativeUrl":"/upload"}"#, error: "" })
+        assert c.mesa.app.ordenes.len() == 1 && c.mesa.app.ordenes[0] is .Subir { ruta: r, .. } && r == ruta
+        c.avisar(.Cambio { enlace: .Cortado })
+        c.avisar(.Cambio { enlace: .EnLinea })
+        assert [p.1.clone() for p in c.preguntado() if p.0 == "attachments.createUploadUrl"].is_empty()
+        assert c.inicios_emitidos().is_empty()
+        let nuevo_config = config_de_compositor()?
+        nuevo_config.adjunta_archivos = true
+        c.avisar(.Configurado { config: nuevo_config })
+        let nueva = c.mesa.app.por_lanzar[0].borrador.adjuntos[0].clave
+        assert nueva != k
+        c.avisar_de("", .Subido { clave: k, error: "" })
+        assert c.inicios_emitidos().is_empty()
+        c.avisar(.Dato { de: .Subida { clave: nueva }, valor: r#"{"attachmentId":"vigente","relativeUrl":"/upload"}"#, error: "" })
+        c.avisar_de("", .Subido { clave: nueva, error: "" })
+        let enviados = c.inicios_emitidos()
+        assert enviados.len() == 1 && enviados[0].2.contains(r#""id":"vigente""#) && !enviados[0].2.contains("viejo")
+        assert txt(cur(enviados[0].2), "threadId") == hilo && !txt(cur(enviados[0].2), "title").is_empty()
+        c.mesa.app.dormir()
+        c.mesa.app.despertar()
+        c.avisar(.Lista { proyectos: [Proyecto { id: "p", titulo: "T4", ruta: "/x" }], hilos: [Hilo { id: hilo.clone(), proyecto: "p", titulo: "Archivo" }] })
+        c.avisar(.Cambio { enlace: .EnLinea })
+        assert c.inicios_emitidos().is_empty() && c.mesa.app.por_lanzar.is_empty() && !c.mesa.app.lanzando && guardados(db)?.is_empty()
+    }
+}
+
+test "inicio móvil sin señal, una carpeta reemplazada o un rechazo requieren reintento explícito" {
+    provide { std.sys.Host } {
+        let b = banco_de_inicios("", true)?
+        b.empezar_en("s1:p")
+        actualizar(mut b.mesa.app, al_escribir(.Mensaje, "trabajo"))
+        actualizar(mut b.mesa.app, comp(.Mandar))
+        let hilo = b.mesa.app.por_lanzar[0].hilo.clone()
+        actualizar(mut b.mesa.app, al_escribir(.Mensaje, "siguiente"))
+        b.avisar(.Lista { proyectos: [Proyecto { id: "p", titulo: "T4", ruta: "/otra" }, Proyecto { id: "otra", titulo: "T4", ruta: "/x" }], hilos: [] })
+        b.avisar(.Cambio { enlace: .EnLinea })
+        assert b.inicios_emitidos().is_empty() && b.mesa.app.por_lanzar[0].fallo && b.entra("$CHAT/pie/inicios/$hilo/reintentar")
+        b.avisar(.ProyectoPuesto { proyecto: Proyecto { id: "p", titulo: "T4", ruta: "/x" } })
+        b.avisar(.Configurado { config: config_de_compositor()? })
+        assert b.inicios_emitidos().is_empty()
+        b.tocar("$CHAT/pie/inicios/$hilo/reintentar")
+        let uno = b.inicios_emitidos()
+        assert uno.len() == 1
+        b.avisar(.Contestado { clave: uno[0].1, error: "Denied" })
+        b.avisar(.Cambio { enlace: .Cortado })
+        b.avisar(.Cambio { enlace: .EnLinea })
+        assert b.inicios_emitidos().is_empty() && b.mesa.app.borrador.texto == "siguiente"
+        b.avisar(.Configurado { config: config_de_compositor()? })
+        b.tocar("$CHAT/pie/inicios/$hilo/reintentar")
+        let dos = b.inicios_emitidos()
+        assert dos.len() == 1 && dos[0].2 == uno[0].2
+        b.avisar(.Contestado { clave: dos[0].1, error: "" })
+        assert b.mesa.app.por_lanzar.is_empty() && b.mesa.app.nuevo && b.mesa.app.borrador.texto == "siguiente"
+    }
+}
+
+test "inicio móvil sin señal, cancelar antes de salir y proteger un borrador si no hay permiso o no se pudo leer la cola" {
+    provide { std.sys.Host } {
+        let b = banco_de_inicios("", true)?
+        b.empezar_en("s1:p")
+        actualizar(mut b.mesa.app, al_escribir(.Mensaje, "recuperar"))
+        actualizar(mut b.mesa.app, comp(.Mandar))
+        let hilo = b.mesa.app.por_lanzar[0].hilo.clone()
+        b.dibujar()
+        b.tocar("$CHAT/pie/inicios/$hilo/cancelar")
+        assert b.mesa.app.borrador.texto == "recuperar" && b.mesa.app.por_lanzar.is_empty()
+        b.avisar(.Cambio { enlace: .SinPermiso })
+        actualizar(mut b.mesa.app, comp(.Mandar))
+        assert b.mesa.app.borrador.texto == "recuperar" && b.mesa.app.por_lanzar.is_empty()
+        b.avisar(.Cambio { enlace: .Cortado })
+        let fila = FilaBorrador { clave: INICIOS.clone(), datos: "[" }
+        b.mesa.app.recuperar_borradores([fila.clone()])
+        actualizar(mut b.mesa.app, comp(.Mandar))
+        b.avisar(.Cambio { enlace: .EnLinea })
+        assert b.mesa.app.borrador.texto == "recuperar" && b.mesa.app.borradores_de_ahora().contains(fila) && b.inicios_emitidos().is_empty()
+    }
+}
+
+test "inicio móvil con subida en curso, una consulta cortada espera y un archivo cambiado se recupera aparte" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-inicios-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let ruta = tmp.join("nota.txt")?
+        std.sys.write_text(ruta, "uno")?
+        let b = banco_de_inicios("", true)?
+        b.empezar_en("s1:p")
+        b.avisar(.Cambio { enlace: .EnLinea })
+        let config = config_de_compositor()?
+        config.adjunta_archivos = true
+        b.avisar(.Configurado { config })
+        actualizar(mut b.mesa.app, comp(.Elegidos { rutas: [ruta.clone()] }))
+        let clave = b.mesa.app.borrador.adjuntos[0].clave
+        actualizar(mut b.mesa.app, comp(.Mandar))
+        let hilo = b.mesa.app.por_lanzar[0].hilo.clone()
+        assert b.inicios_emitidos().is_empty() && b.mesa.app.borrador.vacio()
+        b.avisar(.Dato { de: .Subida { clave }, valor: "", error: "Connection lost" })
+        assert !b.mesa.app.por_lanzar[0].fallo && b.mesa.app.por_lanzar[0].borrador.adjuntos[0].clave != clave
+        actualizar(mut b.mesa.app, al_escribir(.Mensaje, "otra cosa"))
+        std.sys.write_text(ruta, "cambió")?
+        b.avisar(.Cambio { enlace: .EnLinea })
+        assert b.mesa.app.por_lanzar[0].fallo && b.inicios_emitidos().is_empty()
+        b.tocar("$CHAT/pie/inicios/$hilo/cancelar")
+        assert b.mesa.app.borrador.texto == "otra cosa" && b.mesa.app.por_lanzar.is_empty()
+        assert b.mesa.app.recuperables.len() == 1 && b.mesa.app.recuperables[0].borrador.adjuntos[0].ruta == ruta
+    }
+}
+
+test "inicio móvil no lanza con el catálogo de la conexión anterior si se retiró el modelo" {
+    provide { std.sys.Host } {
+        let b = banco_de_inicios("", true)?
+        b.empezar_en("s1:p")
+        b.mesa.app.fijar_modelo(Eleccion { instancia: "codex", modelo: "luna" })
+        actualizar(mut b.mesa.app, al_escribir(.Mensaje, "solo con este modelo"))
+        actualizar(mut b.mesa.app, comp(.Mandar))
+        b.avisar(.Cambio { enlace: .EnLinea })
+        assert b.mesa.app.por_lanzar.len() == 1 && !b.mesa.app.por_lanzar[0].fallo && b.inicios_emitidos().is_empty()
+        let config = config_de_compositor()?
+        config.proveedores.clear()
+        b.avisar(.Configurado { config })
+        assert b.inicios_emitidos().is_empty() && b.mesa.app.por_lanzar[0].fallo
+        let hilo = b.mesa.app.por_lanzar[0].hilo.clone()
+        b.tocar("$CHAT/pie/inicios/$hilo/cancelar")
+        assert b.mesa.app.borrador.texto == "solo con este modelo"
+    }
+}

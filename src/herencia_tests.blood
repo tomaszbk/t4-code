@@ -1,0 +1,83 @@
+namespace t4
+
+priv const VIEJOS: str = r#"[
+    {"id":"env-1","nombre":"Casa","url":"http://10.0.0.2:3773/","token":"ficha.1"},
+    {"id":"env-2","nombre":"Oficina","url":"https://oficina.local","token":"ficha.2","eco":null},
+    {"id":"env-3","nombre":"Torre","url":"http://127.0.0.1:51234","token":"ficha.3","eco":"clave"},
+    {"id":"","nombre":"Rara","url":"ftp://x","token":""}
+]"#
+
+test "los servidores de la T4 anterior se traen una sola vez y el archivo queda igual" {
+    provide { std.sys.Host, LlaveroMemoria } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-herencia-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (db, viejo) = (tmp.join("t4.db")?, tmp.join("servers.json")?)
+        // Sin archivo no pasa nada, y queda para cuando esté.
+        let nada = App.nueva("/h", db)
+        nada.heredar(viejo)
+        assert nada.herencia == ""
+
+        std.sys.write_text(viejo, VIEJOS)?
+        let s = App.nueva("/h", db)
+        s.heredar(viejo)
+        s.cargar()
+        assert [q.servidor.clone() for q in s.equipos] == [
+            Servidor { id: "env-1", direccion: "http://10.0.0.2:3773", nombre: "Casa" }, Servidor { id: "env-2", direccion: "https://oficina.local", nombre: "Oficina" }
+        ]
+        assert Llavero.leer("env-1") == .Some("ficha.1") && Llavero.leer("env-2") == .Some("ficha.2")
+        // Al del túnel de Eco no se le manda la credencial a un puerto que hoy puede ser de otro.
+        assert Llavero.leer("env-3") is .None && s.aviso == "Connect these computers again in Settings, Environments: Torre, Rara."
+        assert std.sys.Fs.read_text(viejo)? == VIEJOS
+
+        // Desvincular todos no los trae de vuelta.
+        for id in ["env-1", "env-2"] { actualizar(mut s, .Desconectar { servidor: id.clone() }) }
+        let otra = App.nueva("/h", db)
+        otra.heredar(viejo)
+        otra.cargar()
+        assert otra.equipos.is_empty() && otra.aviso == ""
+    }
+}
+
+test "con servidores propios no se hereda, y un archivo roto no se cuenta entero" {
+    provide { std.sys.Host, LlaveroMemoria } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-herencia-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let viejo = tmp.join("servers.json")?
+        std.sys.write_text(viejo, VIEJOS)?
+        let s = App.nueva("/h", tmp.join("con.db")?)
+        s.vinculado(Servidor { id: "env-9", direccion: "http://x", nombre: "Otra" })
+        let otra = App.nueva("/h", tmp.join("con.db")?)
+        otra.heredar(viejo)
+        otra.cargar()
+        assert otra.equipos.len() == 1 && Llavero.leer("env-1") is .None
+
+        std.sys.write_text(viejo, "[{\"token\":\"secreta\"")?
+        let rota = App.nueva("/h", tmp.join("rota.db")?)
+        rota.heredar(viejo)
+        rota.cargar()
+        assert rota.equipos.is_empty() && rota.aviso.contains("previous T4") && !rota.aviso.contains("secreta")
+    }
+}
+
+test "Android vuelve a importar las conexiones anteriores si la base estaba ocupada al arrancar" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-heredar-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let ruta = tmp.join("t4.db")?
+        std.sys.Fs.make_dir_all(tmp.join("T4")?)?
+        std.sys.write_text(tmp.join("T4/servers.json")?, VIEJOS)?
+        std.sys.write_text("${ruta}-shm", "")?
+        let s = App.nueva("~", ruta)
+        s.movil.activo = true
+        s.cargar_celular()
+        assert s.movil.base_ocupada && s.equipos.is_empty() && s.ordenes.is_empty()
+        std.sys.Fs.remove("${ruta}-shm")?
+        s.reintentar_base()
+        s.reintentar_base()
+        assert [q.servidor.id.clone() for q in s.equipos] == ["env-1", "env-2"]
+        assert s.aviso.contains("Torre") && s.db_fallo.is_empty()
+        provide { LlaveroArchivo(tmp.join("credenciales")?) } {
+            assert Llavero.leer("env-1") == .Some("ficha.1") && Llavero.leer("env-2") == .Some("ficha.2")
+        }
+    }
+}

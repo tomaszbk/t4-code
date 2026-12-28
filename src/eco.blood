@@ -1,0 +1,235 @@
+/// En qué computadora corre el agente de un hilo nuevo. El proyecto no se mueve: con Eco, el agente de
+/// otra computadora trabaja sobre la carpeta de esta y T3 lo ve como un proveedor más.
+///
+/// La regla (`place.rs` de T4 en Rust): en la que tenga más recursos, si ahí está la misma cuenta y
+/// puede con lo elegido. Uno prestado corre solo si alguien lo elige. Antigravity se queda acá salvo
+/// que acá no se pueda usar.
+namespace t4
+
+/// Lo que una le tiene que sacar a otra para que valga la pena ir: dos iguales nunca miden lo mismo.
+priv const MARGEN: f64 = 1.1
+
+@derive(Eq) pub struct Cuenta { pub tipo: str, pub correo: str }
+
+/// Una computadora con T3, vista desde la app.
+pub struct Maquina {
+    /// Cómo se llama: en T3 y en la app.
+    pub nombres: Vec<str>
+    pub en_linea: bool
+    pub nucleos: u64
+    pub memoria: u64
+    pub cuentas: Vec<Cuenta>
+}
+
+/// De `server.getHostResources` y la configuración de ese servidor.
+pub fn maquina_de(c: Config, nucleos: u64, memoria: u64) -> Maquina {
+    let cuentas = [Cuenta { tipo: p.tipo.clone(), correo: p.correo.clone() } for p in c.proveedores if p.instancia == p.tipo && p.sano() && p.correo.len() > 0]
+    Maquina { nombres: [c.nombre.clone()], en_linea: true, nucleos, memoria, cuentas }
+}
+
+pub fn Maquina.fuerza(m: Maquina) -> f64 { m.nucleos.to_f64() * m.memoria.to_f64() }
+
+priv fn palabras(nombre: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let ahora = ""
+    for c in nombre.lower().chars() {
+        if c == 39 || c == 8217 { continue }
+        // Fuera de ASCII, todo cuenta como letra.
+        if (c >= 48 && c <= 57) || (c >= 97 && c <= 122) || c > 127 {
+            std.text.push_scalar(mut ahora, c)
+        } else if ahora.len() > 0 {
+            out.push(ahora.clone())
+            ahora = ""
+        }
+    }
+    if ahora.len() > 0 { out.push(ahora) }
+    out
+}
+
+/// `asus` es `demo-asus`, y `macbookair` es `MacBook Air`.
+pub fn Maquina.se_llama(m: Maquina, nombre: str) -> bool {
+    let busca = palabras(nombre)
+    let junto = std.text.join(busca, "")
+    if junto.len() == 0 { return false }
+    for n in m.nombres {
+        let suyas = palabras(n)
+        if std.text.join(suyas, "") == junto { return true }
+        if junto.len() <= 2 { continue }
+        // Se pueden unir palabras completas, nunca partir una (mac ≠ macbook).
+        for i in 0..suyas.len() {
+            let parte = ""
+            for k in i..suyas.len() {
+                parte.push(suyas[k])
+                if parte == junto { return true }
+                if !junto.starts_with(parte) { break }
+            }
+        }
+    }
+    false
+}
+
+/// La que se llama así, si es una sola.
+priv fn la_llamada(maquinas: [Maquina], nombre: str) -> Option<Maquina> {
+    let out: Option<Maquina> = .None
+    for m in maquinas {
+        if !m.se_llama(nombre) { continue }
+        if out is .Some(_) { return .None }
+        out = .Some(m.clone())
+    }
+    out
+}
+
+/// El agente que corre en otra computadora por Eco.
+pub struct Lejos {
+    pub maquina: str
+    pub tipo: str
+    /// Trabaja en cualquier carpeta, y no en una sola que se le compartió.
+    pub libre: bool
+}
+
+pub fn Config.lejos(c: Config, instancia: str) -> Option<Lejos> {
+    for i in c.instancias {
+        if i.id != instancia || i.tipo != "acpRegistry" { continue }
+        let a = i.argumentos
+        let n = a.len()
+        let libre = n == 4 && a[0] == "--host" && a[2] == "acp"
+        let compartida = n == 6 && a[0] == "--host" && a[2] == "--share" && a[4] == "acp"
+        if !libre && !compartida { return .None }
+        let tipo = match a[n - 1] {
+            "codex" => "codex",
+            "claude" => "claudeAgent",
+            "agy" => "antigravity",
+            _ => return .None,
+        }
+        return .Some(Lejos { maquina: a[1].clone(), tipo, libre })
+    }
+    .None
+}
+
+// --- El mismo modelo del otro lado ---
+
+/// `Claude Opus 5.6` es `Opus 5.6`.
+pub fn sin_familia(nombre: str) -> str {
+    let n = nombre.trim()
+    if n.lower().starts_with("claude ") { n[7..n.len()].trim() } else { n }
+}
+
+priv fn mismo_modelo(m: Modelo, otros: [Modelo]) -> Option<Modelo> {
+    for o in otros { if o.slug == m.slug { return .Some(o.clone()) } }
+    for o in otros { if sin_familia(o.nombre).lower() == sin_familia(m.nombre).lower() { return .Some(o.clone()) } }
+    .None
+}
+
+priv fn id_de_esfuerzo(id: str) -> bool { id is "effort" | "reasoningEffort" | "reasoning" | "variant" | "reasoning_effort" | "thinking_level" | "thought_level" | "thinking" }
+
+pub fn OpcionModelo.es_esfuerzo(o: OpcionModelo) -> bool { !o.interruptor && o.rol != "mode" && (o.rol == "reasoning" || id_de_esfuerzo(o.id)) }
+
+/// La misma opción del otro lado, aunque el esfuerzo cambie de nombre entre el proveedor y Eco.
+priv fn opcion_en(desde: Modelo, id: str, hacia: Modelo) -> Option<OpcionModelo> {
+    for o in hacia.opciones { if o.id == id { return .Some(o.clone()) } }
+    let esfuerzo = id_de_esfuerzo(id)
+    for o in desde.opciones { if o.id == id && o.es_esfuerzo() { esfuerzo = true } }
+    if esfuerzo { for o in hacia.opciones { if o.es_esfuerzo() { return .Some(o.clone()) } } }
+    .None
+}
+
+pub fn OpcionModelo.acepta(o: OpcionModelo, v: Valor) -> bool {
+    match v {
+        .Texto { texto } => !o.interruptor && o.valores.contains(texto),
+        .Prendido { .. } => o.interruptor,
+    }
+}
+
+/// No pide nada distinto de lo normal: apagado, o el valor de siempre de algo que no es el esfuerzo.
+priv fn es_lo_normal(desde: Modelo, a: Ajuste) -> bool {
+    if a.valor is .Prendido { si: false } { return true }
+    for o in desde.opciones { if o.id == a.id && !o.es_esfuerzo() { return o.actual == .Some(a.valor.clone()) } }
+    false
+}
+
+/// Lo elegido, en otro proveedor. Con `entera`, solo si además acepta todos los ajustes.
+pub fn Config.mudar(c: Config, e: Eleccion, hacia: Proveedor, entera: bool) -> Option<Eleccion> {
+    let modelo = c.proveedor(e.instancia)?.modelo(e.modelo)?
+    let alla = mismo_modelo(modelo, hacia.modelos)?
+    let out = Eleccion { instancia: hacia.instancia.clone(), modelo: alla.slug.clone() }
+    for a in e.ajustes {
+        if opcion_en(modelo, a.id, alla) is .Some(o) && o.acepta(a.valor) {
+            let puesta = false
+            for x in out.ajustes { if x.id == o.id { puesta = true } }
+            if !puesta { out.ajustes.push(Ajuste { id: o.id.clone(), valor: a.valor.clone() }) }
+        } else if entera && !es_lo_normal(modelo, a) {
+            return .None
+        }
+    }
+    .Some(out)
+}
+
+// --- La regla ---
+
+/// Lo elegido, en la computadora donde conviene que corra. `aca` es la del proyecto y `otras` las demás
+/// que conoce la app.
+pub fn Config.ubicar(c: Config, proyecto: str, e: Eleccion, aca: Option<Maquina>, otras: [Maquina]) -> Eleccion {
+    let ofrecidos = c.selector(proyecto)
+    let propio: Option<Proveedor> = .None
+    for p in ofrecidos { if p.instancia == e.instancia { propio = .Some(p.clone()) } }
+    if c.lejos(e.instancia) is .Some(l) {
+        // Una computadora que la app no conoce es prestada: se eligió a mano.
+        let .Some(m) = la_llamada(otras, l.maquina) else { return e.clone() }
+        if m.en_linea && propio is .Some(p) && p.puede() { return e.clone() }
+        return c.en_casa(proyecto, e) ?? e.clone()
+    }
+    let .Some(mio) = propio else { return e.clone() }
+    let anda = mio.puede()
+    if anda && mio.tipo == "antigravity" { return e.clone() }
+    let mejor: f64 = 0.0
+    if anda {
+        // Sin saber cuánto tiene esta no se puede comparar.
+        let .Some(m) = aca else { return e.clone() }
+        mejor = m.fuerza() * MARGEN
+    }
+    let out = e.clone()
+    for p in ofrecidos {
+        if !p.puede() { continue }
+        let .Some(l) = c.lejos(p.instancia) else { continue }
+        if l.tipo != mio.tipo || !l.libre { continue }
+        let .Some(m) = la_llamada(otras, l.maquina) else { continue }
+        // Aunque acá no ande: mandar el trabajo a la cuenta de otra persona no es un respaldo.
+        if !m.en_linea || m.fuerza() <= mejor || !m.tiene_cuenta(mio) { continue }
+        if c.mudar(e, p, anda) is .Some(x) {
+            mejor = m.fuerza()
+            out = x
+        }
+    }
+    out
+}
+
+/// Entró con la misma cuenta que este proveedor.
+priv fn Maquina.tiene_cuenta(m: Maquina, p: Proveedor) -> bool {
+    if p.correo.len() == 0 { return false }
+    for x in m.cuentas { if x.tipo == p.tipo && x.correo.lower() == p.correo.lower() { return true } }
+    false
+}
+
+/// El mismo agente, en la computadora del proyecto.
+pub fn Config.en_casa(c: Config, proyecto: str, e: Eleccion) -> Option<Eleccion> {
+    let l = c.lejos(e.instancia)?
+    for p in c.selector(proyecto) {
+        if p.tipo == l.tipo && p.puede() && c.mudar(e, p, false) is .Some(x) { return .Some(x) }
+    }
+    .None
+}
+
+/// Lo que hay que recordar para el próximo hilo: sin la computadora, si la puso la regla.
+pub fn Config.sin_lugar(c: Config, proyecto: str, e: Eleccion, aca: Option<Maquina>, otras: [Maquina]) -> Eleccion {
+    if c.en_casa(proyecto, e) is .Some(x) && c.ubicar(proyecto, x, aca, otras).misma(e) { return x }
+    e.clone()
+}
+
+/// Lo que dice el selector: `Opus 5.6`, o `Opus 5.6 asus` si corre en otra computadora.
+pub fn Config.rotulo(c: Config, e: Eleccion) -> str {
+    let nombre = e.modelo.clone()
+    let .Some(p) = c.proveedor(e.instancia) else { return nombre }
+    if p.modelo(e.modelo) is .Some(m) { nombre = sin_familia(m.nombre) }
+    if c.lejos(e.instancia) is .Some(l) { return "$nombre ${l.maquina}" }
+    if p.instancia != p.tipo { "$nombre · ${p.nombre_de_cuenta()}" } else { nombre }
+}

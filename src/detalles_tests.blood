@@ -1,0 +1,449 @@
+namespace t4
+
+priv const FICHA: str = "flotante/ficha"
+
+/// Un hilo abierto en `/lejos` de otra computadora, con el control de versiones que se dice.
+priv fn banco_lejos(kai: bool) -> Banco needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } {
+    let b = Banco.nuevo("/h", "")
+    b.vincular("s2", "asus")
+    b.estirar(1440.0, 900.0)
+    b.avisar_de("s2", .Lista { proyectos: [Proyecto { id: "p", titulo: "T4", ruta: "/lejos" }], hilos: [Hilo { id: "h", proyecto: "p", titulo: "Uno", rama: "main" }, Hilo { id: "c", proyecto: "p", titulo: "Copia", copia: "/copia" }] })
+    b.tocar("$LISTA/hilo-s2:h")
+    b.tocar("$CHAT/cabeza/ficha")
+    b.mesa.app.ordenes.clear()
+    b.avisar_de("s2", .Dato { de: .Controles { proyectos: ["p"] }, valor: if kai { "{\"entries\":[{\"kind\":\"directory\"},null]}" } else { "{\"entries\":[null,{\"kind\":\"directory\"}]}" }, error: "" })
+    b
+}
+
+/// Contesta el paso de Git que esté esperando.
+pub fn Banco.contesta(mut b: Banco, paso: PasoRemoto, valor: str, error: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    for o in move std.mem.take(mut b.mesa.app.ordenes) {
+        if o is .A { encargo: .Preguntar { de, .. }, .. } && de is .Repo { paso: q, .. } && q == paso { b.avisar_de("s2", .Dato { de: de.clone(), valor: valor.clone(), error: error.clone() }) }
+    }
+}
+
+priv const LIMPIO: str = r#"{"isRepo":true,"refName":"main","hasWorkingTreeChanges":false,"workingTree":{"files":[],"insertions":0,"deletions":0}}"#
+priv const TOCADO: str = r#"{"isRepo":true,"refName":"main","hasWorkingTreeChanges":true,"workingTree":{"files":[{"path":"a"}],"fileCount":3,"insertions":10,"deletions":2}}"#
+priv const RAMAS_DE_ALLA: str = r#"{"refs":[{"name":"main","current":true},{"name":"otra","current":false}]}"#
+
+test "Git en otra computadora: ver, cambiar de rama, confirmar, traer y publicar" {
+    provide { std.sys.Host } {
+        let b = banco_lejos(false)
+        // Al saber que hay Git se lee solo.
+        assert b.preguntado() == [("vcs.refreshStatus", "{\"cwd\":\"/lejos\",\"localOnly\":true}")] && !b.se_ve("$FICHA/commit")
+        b.mesa.app.pedir_vcs(.Ver)
+        assert b.mesa.app.ordenes.is_empty()
+        b.mesa.app.mirar_repo()
+        b.contesta(.Estado, TOCADO, "")
+        assert b.preguntado() == [("vcs.listRefs", "{\"cwd\":\"/lejos\",\"refKind\":\"local\",\"limit\":200}")]
+        b.mesa.app.mirar_repo()
+        b.contesta(.Estado, TOCADO, "")
+        b.contesta(.Ramas, RAMAS_DE_ALLA, "")
+        let .Some(f) = b.mesa.app.ficha else { assert false; return }
+        assert f.vcs is .Git && f.rama == "main" && f.cambios == "3 changed · +10 −2" && !f.limpio && f.ramas == ["main", "otra"]
+        assert b.se_ve("$FICHA/commit") && !b.se_ve("$FICHA/commit/fila/deshacer")
+
+        // Cambiar de rama.
+        b.tocar("$FICHA/rama")
+        b.escribir("ramas/lugar/panel/entrada/buscar", "", "otr")
+        assert !b.se_ve("ramas/lugar/panel/lista/r-main")
+        b.tocar("ramas/lugar/panel/lista/r-otra")
+        assert b.mesa.app.vcs_ocupado
+        // Mientras contesta no sale otra cosa.
+        b.tocar("$FICHA/commit/fila/traer")
+        assert b.preguntado() == [("vcs.switchRef", "{\"cwd\":\"/lejos\",\"refName\":\"otra\"}")]
+        b.avisar_de("s2", .Dato { de: .Repo { ruta: "/lejos", turno: b.mesa.app.repo.turno_de_ahora(), paso: .Accion }, valor: "{\"refName\":\"otra\"}", error: "" })
+        b.contesta(.Estado, LIMPIO.replace("main", "otra"), "")
+        b.contesta(.Ramas, RAMAS_DE_ALLA, "")
+        assert b.mesa.app.aviso == "On otra" && b.mesa.app.ficha is .Some(g) && g.rama == "otra" && g.cambios == "No changes" && !b.mesa.app.vcs_ocupado && !b.mesa.app.ramas_abiertas
+
+        // Una rama nueva con un nombre que Git tomaría por otra cosa no sale.
+        b.mesa.app.pedir_vcs(.CrearRama { nombre: "--force" })
+        assert b.mesa.app.ordenes.is_empty() && b.mesa.app.aviso.starts_with("Write a branch name")
+        b.mesa.app.pedir_vcs(.CrearRama { nombre: " nueva " })
+        assert b.preguntado() == [("vcs.createRef", "{\"cwd\":\"/lejos\",\"refName\":\"nueva\",\"switchRef\":true}")]
+        // No salió: se dice por qué, y lo que se sabía sigue a la vista.
+        b.avisar_de("s2", .Dato { de: .Repo { ruta: "/lejos", turno: b.mesa.app.repo.turno_de_ahora(), paso: .Accion }, valor: "", error: "a branch named 'nueva' already exists" })
+        assert b.mesa.app.aviso.contains("already exists") && b.mesa.app.ficha is .Some(_) && !b.mesa.app.vcs_ocupado
+
+        // Confirmar sin cambios, y después con.
+        b.mesa.app.pedir_vcs(.Commit { mensaje: "  ", archivos: ["a"] })
+        assert b.mesa.app.aviso == "Write a commit message" && b.mesa.app.ordenes.is_empty()
+        // Sin nada cambiado ni se le pregunta.
+        b.mesa.app.pedir_vcs(.Commit { mensaje: "x", archivos: ["a"] })
+        assert b.mesa.app.aviso == "Nothing to commit" && b.mesa.app.ordenes.is_empty()
+        b.mesa.app.mirar_repo()
+        b.contesta(.Estado, TOCADO, "")
+        b.contesta(.Ramas, RAMAS_DE_ALLA, "")
+        b.mesa.app.commit = "arreglo \"x\""
+        b.mesa.app.pedir_vcs(.Commit { mensaje: "arreglo \"x\"", archivos: ["a"] })
+        b.contesta(.Accion, r#"{"kind":"action_finished","result":{"commit":{"status":"skipped_no_changes"},"push":{"status":"skipped_not_requested"}}}"#, "")
+        assert b.mesa.app.aviso == "Nothing to commit" && b.mesa.app.commit.len() > 0
+        b.mesa.app.pedir_vcs(.Commit { mensaje: "arreglo \"x\"", archivos: ["a"] })
+        let sale = b.preguntado()
+        assert sale.len() == 1 && sale[0].0 == "git.runStackedAction" && sale[0].1.contains("\"cwd\":\"/lejos\",\"action\":\"commit\",\"commitMessage\":\"arreglo \\\"x\\\"\",\"filePaths\":[\"a\"]}")
+        let turno = b.mesa.app.repo.turno_de_ahora()
+        b.avisar_de("s2", .Dato { de: .Repo { ruta: "/lejos", turno, paso: .Accion }, valor: r#"{"kind":"action_finished","result":{"commit":{"status":"created"}}}"#, error: "" })
+        b.contesta(.Estado, LIMPIO, "")
+        b.contesta(.Ramas, RAMAS_DE_ALLA, "")
+        assert b.mesa.app.aviso == "Committed" && b.mesa.app.commit == ""
+
+        b.tocar("$FICHA/commit/fila/publicar")
+        b.contesta(.Accion, r#"{"result":{"commit":{"status":"skipped_not_requested"},"push":{"status":"pushed"}}}"#, "")
+        b.contesta(.Estado, LIMPIO, "")
+        b.contesta(.Ramas, RAMAS_DE_ALLA, "")
+        assert b.mesa.app.aviso == "Pushed"
+        b.tocar("$FICHA/commit/fila/traer")
+        b.contesta(.Accion, r#"{"status":"skipped_up_to_date"}"#, "")
+        b.contesta(.Estado, LIMPIO, "")
+        b.contesta(.Ramas, RAMAS_DE_ALLA, "")
+        assert b.mesa.app.aviso == "Already up to date"
+
+        // Sin conexión lo dice, y al volver se lee de nuevo.
+        b.avisar_de("s2", .Cambio { enlace: .Cortado })
+        b.tocar("$FICHA/commit/fila/traer")
+        assert b.mesa.app.aviso == "Not connected" && !b.mesa.app.vcs_ocupado
+        b.mesa.app.ordenes.clear()
+        b.avisar_de("s2", .Cambio { enlace: .EnLinea })
+        assert [x.0.clone() for x in b.preguntado()].contains("vcs.refreshStatus")
+    }
+}
+
+test "lo que contesta el Git de otra carpeta no se mezcla" {
+    provide { std.sys.Host } {
+        let b = banco_lejos(false)
+        let turno = b.mesa.app.repo.turno_de_ahora()
+        b.tocar("$LISTA/hilo-s2:c")
+        // Una copia de trabajo se lee en su carpeta.
+        assert b.preguntado().contains(("vcs.refreshStatus", "{\"cwd\":\"/copia\",\"localOnly\":true}"))
+        b.avisar_de("s2", .Dato { de: .Repo { ruta: "/lejos", turno, paso: .Estado }, valor: TOCADO, error: "" })
+        assert b.mesa.app.ordenes.is_empty() && b.mesa.app.ficha is .None
+        // Una acción que termina cuando ya se volvió: se lee de nuevo, porque lo leído en el medio quedó viejo.
+        b.tocar("$LISTA/hilo-s2:h")
+        b.mesa.app.ordenes.clear()
+        b.avisar_de("s2", .Dato { de: .Repo { ruta: "/lejos", turno, paso: .Accion }, valor: "{}", error: "" })
+        assert [x.0.clone() for x in b.preguntado()] == ["vcs.refreshStatus"]
+        // La carpeta puede haber dejado de ser un repositorio.
+        b.avisar_de("s2", .Dato { de: .Repo { ruta: "/lejos", turno: b.mesa.app.repo.turno_de_ahora(), paso: .Estado }, valor: "{\"isRepo\":false,\"refName\":null}", error: "" })
+        assert b.mesa.app.ficha is .Some(f) && f.vcs is .Ninguno && !b.se_ve("$FICHA/commit")
+    }
+}
+
+test "el commit en otra computadora también lleva solo lo elegido" {
+    provide { std.sys.Host } {
+        let b = banco_lejos(false)
+        b.contesta(.Estado, TOCADO.replace("{\"path\":\"a\"}", "{\"path\":\"a\"},{\"path\":\".env\"}"), "")
+        b.contesta(.Ramas, RAMAS_DE_ALLA, "")
+        // T3 contó tres y nombró dos: no se dice que van todos.
+        assert b.mesa.app.elegidos() == ["a", ".env"] && b.mesa.app.ficha is .Some(f) && f.cambiados == 3
+        assert !b.se_ve("$FICHA/archivos")
+        b.tocar("$FICHA/cambios")
+        b.tocar("$FICHA/archivos/a-.env")
+        b.escribir("$FICHA/commit/campo", "", "listo")
+        b.tocar("$FICHA/commit/fila/hacer")
+        let sale = b.preguntado()
+        assert sale.len() == 1 && sale[0].1.contains("\"filePaths\":[\"a\"]") && !sale[0].1.contains(".env")
+        // Kai: una ruta por renglón, en pedazos que T3 admita.
+        let rutas = ["src/$i-${"x".replace("x", "largo largo largo ")}" for i in 0..900u64]
+        let partes = rutas_en_partes(rutas)
+        assert partes.len() > 1 && std.text.join(partes, "\n") == std.text.join(rutas, "\n")
+        for p in partes { assert p.len() < 8192 }
+    }
+}
+
+/// Corre el guion de verdad, como lo haría la terminal de la otra computadora, y le cuenta lo que dijo.
+pub fn Banco.correr_kai_de_alla(mut b: Banco, casa: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } {
+    let carga = ""
+    for o in move std.mem.take(mut b.mesa.app.ordenes) { if o is .A { encargo: .TerminalDeKai { carga: c }, .. } && c.len() > 0 { carga = c.clone() } }
+    let c = std.json.Cursor.new(carga)
+    let .Some(env) = hay(c, "env") else { std.r#test.fail_msg("no se abrió la terminal"); return "" }
+    let id = txt(c, "threadId")
+    b.avisar_de("s2", .TerminalDeKai { evento: "{\"type\":\"snapshot\",\"threadId\":${js(id)},\"snapshot\":{\"status\":\"running\",\"history\":\"\"}}" })
+    let escrito = b.preguntado()
+    if escrito.len() != 1 || !escrito[0].1.contains("T4_KAI") { std.r#test.fail_msg("no se escribió el renglón") }
+    let cmd = std.sys.command("/bin/sh")
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, "eval \"$$T4_KAI\"")
+    let entorno: Vec<str> = ["HOME=$casa", "PATH=/usr/bin:/bin"]
+    for k in ["T4_KAI", "T4_MARCA", "T4_EN", "T4_QUE", "T4_CON", "T4_RUTAS_0", "T4_RUTAS_1", "T4_ARG_0", "T4_ARG_1", "T4_ARG_2", "T4_ARG_3"] { entorno.push("$k=${txt(env, k)}") }
+    cmd.env = .Some(entorno)
+    let salida = try { std.sys.Process.run_status(cmd)?.stdout } catch { std.sys.IoError { .. } => { std.r#test.fail_msg("no corrió el guion"); return "" } }
+    // Llega de a pedazos, y con los fines de renglón de una terminal.
+    let (a, z) = (salida[0..salida.len() / 2].clone(), salida[salida.len() / 2..salida.len()].clone())
+    for t in [a, z] { b.avisar_de("s2", .TerminalDeKai { evento: "{\"type\":\"output\",\"threadId\":${js(id)},\"data\":${js(t.replace("\n", "\r\n"))}}" }) }
+    salida
+}
+
+priv fn anotadas(casa: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text("$casa/kai/llamadas") ?? "" }
+
+priv fn cierra(xs: [(str, str)]) -> bool {
+    for x in xs { if x.0 == "terminal.close" { return true } }
+    false
+}
+
+/// Un `kai` de mentira: anota con qué lo llamaron y contesta lo que hay en su carpeta.
+priv const KAI_FALSO: str = r##"#!/bin/sh
+d="$HOME/kai"
+echo "$PWD|$*" >> "$d/llamadas"
+case "$1 $2" in
+  "status --json") cat "$d/estado" ;;
+  "diff --stat") echo '{"files":[{"path":"a","added":4,"removed":1}]}' ;;
+  "branch --json") echo '{"branches":[{"name":"main"},{"name":"otra"}]}' ;;
+  "whoami ") [ ! -f "$d/sin-sesion" ] || { echo 'kai whoami: sign in with kai login first' >&2; exit 1; } ;;
+  "push ") exit 0 ;;
+  "undo ") echo "Undid: commit: x." ;;
+esac
+"##
+
+test "Kai en otra computadora corre en una terminal que no se ve" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-kai-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let casa = tmp.join("casa")?
+        let carpeta = tmp.join("un proyecto")?
+        for d in ["$casa/.local/bin", "$casa/kai", carpeta.clone()] { std.sys.Fs.make_dir_all(d)? }
+        std.sys.write_text("$casa/.local/bin/kai", KAI_FALSO)?
+        assert salida_de(["/bin/chmod", "+x", "$casa/.local/bin/kai"], 5) is .Some(_)
+        std.sys.write_text("$casa/kai/estado", r#"{"branch":"main","files":[{"path":"a"}],"conflicts":0,"repo_id":"abc","server":"host","other_devices":[{"device":"mac","commits":2,"wip":false}]}"#)?
+        let b = banco_lejos(true)
+        b.mesa.app.ordenes.clear()
+        for i in 0..b.mesa.app.remotos.len() { b.mesa.app.remotos[i].ruta = carpeta.clone() }
+
+        b.mesa.app.mirar_repo()
+        let _ = b.correr_kai_de_alla(casa)
+        let .Some(f) = b.mesa.app.ficha else { assert false; return }
+        assert f.vcs is .Kai && f.rama == "main" && f.cambios == "1 changed · +4 −1" && f.ramas == ["main", "otra"] && !b.mesa.app.vcs_ocupado
+        assert b.mesa.app.remotos[0].repositorio == "kai:host/abc"
+        assert f.otros_equipos == "mac · 2 unpushed commits" && b.se_ve("$FICHA/otros-equipos")
+        // Al terminar no queda ninguna terminal.
+        let fin = b.preguntado()
+        assert fin.len() == 2 && fin[1].0 == "terminal.close" && fin[1].1.contains("\"deleteHistory\":true")
+        assert b.se_ve("$FICHA/commit/fila/deshacer")
+
+        // Lo que escribe la persona llega entero y no se ejecuta.
+        let raro = "it's $$(touch $casa/mal) \"x\"; `id`\nsegundo ñ"
+        b.mesa.app.pedir_vcs(.Commit { mensaje: raro.clone(), archivos: ["a"] })
+        let _ = b.correr_kai_de_alla(casa)
+        assert b.mesa.app.aviso == "Committed" && anotadas(casa).contains("commit -m $raro a\n") && !std.sys.Fs.exists("$casa/mal")?
+        std.sys.write_text("$casa/kai/estado", "{\"branch\":\"main\",\"files\":[{\"path\":\"a b\"},{\"path\":\"*\"},{\"path\":\"n\",\"change\":\"moved\",\"from\":\"v\"},{\"path\":\"-x\"}],\"conflicts\":0}")?
+        b.mesa.app.pedir_vcs(.Ver)
+        let _ = b.correr_kai_de_alla(casa)
+        assert !b.se_ve("$FICHA/otros-equipos")
+        b.mesa.app.pedir_vcs(.Commit { mensaje: "parte", archivos: ["a b", "*", "n"] })
+        let _ = b.correr_kai_de_alla(casa)
+        assert anotadas(casa).contains("|commit -m parte a b * n v\n")
+        b.mesa.app.pedir_vcs(.Commit { mensaje: "raro", archivos: ["-x"] })
+        assert b.mesa.app.aviso == "Kai can only commit -x together with everything else" && !b.mesa.app.vcs_ocupado
+        b.mesa.app.pedir_vcs(.Commit { mensaje: "todo", archivos: ["a b", "*", "n", "-x"] })
+        let _ = b.correr_kai_de_alla(casa)
+        assert anotadas(casa).contains("|commit -m todo\n")
+        b.mesa.app.pedir_vcs(.CambiarRama { nombre: "otra" })
+        let _ = b.correr_kai_de_alla(casa)
+        assert b.mesa.app.aviso == "On otra" && anotadas(casa).contains("|switch otra\n")
+        b.mesa.app.pedir_vcs(.Deshacer)
+        let _ = b.correr_kai_de_alla(casa)
+        assert b.mesa.app.aviso == "Undid: commit: x."
+
+        // No salió: se dice lo que dijo Kai, y la ficha queda al día igual.
+        std.sys.write_text("$casa/kai/estado", "{\"branch\":\"otra\",\"files\":[],\"conflicts\":0}")?
+        b.mesa.app.pedir_vcs(.Commit { mensaje: "nada", archivos: ["a b"] })
+        let _ = b.correr_kai_de_alla(casa)
+        assert b.mesa.app.aviso == "Nothing to commit" && !anotadas(casa).contains("commit -m nada")
+        // Sin sesión en aquella computadora no se publica: se perdería el código de la cuenta nueva.
+        std.sys.write_text("$casa/kai/sin-sesion", "")?
+        b.mesa.app.pedir_vcs(.Publicar)
+        let _ = b.correr_kai_de_alla(casa)
+        assert b.mesa.app.aviso == SIN_SESION_KAI && !anotadas(casa).contains("|push\n") && !b.mesa.app.vcs_ocupado
+        std.sys.Fs.remove("$casa/kai/sin-sesion")?
+        // T3 no admite más de esto en una variable.
+        assert GUION_KAI.len() < 8192
+        b.mesa.app.pedir_vcs(.Publicar)
+        let _ = b.correr_kai_de_alla(casa)
+        assert b.mesa.app.aviso == "Pushed" && anotadas(casa).contains("|push\n") && b.mesa.app.ficha is .Some(g) && g.rama == "otra" && g.cambios == "No changes"
+
+        // La carpeta que no está, y la terminal que falla o se corta.
+        for i in 0..b.mesa.app.remotos.len() { b.mesa.app.remotos[i].ruta = "/no/esta" }
+        b.mesa.app.pedir_vcs(.Traer)
+        let _ = b.correr_kai_de_alla(casa)
+        assert b.mesa.app.aviso == "Could not open /no/esta" && !b.mesa.app.vcs_ocupado
+        b.mesa.app.pedir_vcs(.Traer)
+        b.avisar_de("s2", .TerminalDeKai { evento: "", error: "Connection lost" })
+        assert b.mesa.app.aviso == "Connection lost" && !b.mesa.app.vcs_ocupado
+    }
+}
+
+test "un Kai que no contesta no se espera para siempre, y uno que está haciendo algo no se corta" {
+    provide { std.sys.Host } {
+        let b = banco_lejos(true)
+        assert b.mesa.app.vcs_ocupado && !b.mesa.app.vigilar_repo()
+        // Solo miraba: al ir a otro hilo se la cierra.
+        b.mesa.app.ordenes.clear()
+        b.mesa.app.soltar_repo()
+        assert cierra(b.preguntado())
+        b.mesa.app.pedir_vcs(.Publicar)
+        b.mesa.app.ordenes.clear()
+        b.mesa.app.soltar_repo()
+        assert !cierra(b.preguntado()) && !b.mesa.app.vcs_ocupado
+        // La publicación sigue teniendo la terminal hasta que se recibe su respuesta.
+        b.avisar_de("s2", .TerminalDeKai { evento: "", error: "Connection lost" })
+        provide { std.sys.Clock.Test } {
+            b.mesa.app.pedir_vcs(.Traer)
+            std.sys.Clock.Test.advance(std.time.millis(91_000))
+            assert b.mesa.app.vigilar_repo() && !b.mesa.app.vcs_ocupado && b.mesa.app.aviso == "Kai did not answer in time"
+        }
+    }
+}
+
+test "cuánto ocupa la conversación se ve en Details, y sin ese dato no hay renglón" {
+    provide { std.sys.Host } {
+        let b = banco_en_hilo()
+        b.estirar(1440.0, 900.0)
+        b.tocar("$CHAT/cabeza/ficha")
+        assert b.se_ve("$FICHA/carpeta") && !b.se_ve("$FICHA/contexto")
+        b.avisar(.Foto { hilo: "h", items: [], subagentes: [], contexto: Contexto { usado: 60_000, tope: 200_000, de: "pt", cuando: "2026-12-25T09:00:00Z", medido: true } })
+        assert b.mesa.app.contexto.usado == 60_000
+        b.avisar(.ContextoPuesto { hilo: "h", contexto: Contexto { usado: 82_400, tope: 200_000, de: "pt", cuando: "2026-12-25T10:00:00Z", medido: true } })
+        assert b.se_ve("$FICHA/contexto/cuanto") && fichas_cortas(b.mesa.app.contexto.usado) == "82k"
+        // El de otro hilo no cuenta, y cada hilo conserva el suyo.
+        b.avisar(.ContextoPuesto { hilo: "c", contexto: Contexto { usado: 1, tope: 2, de: "x", medido: true } })
+        assert b.mesa.app.contexto.usado == 82_400
+        b.tocar("$LISTA/hilo-s1:c")
+        assert !b.se_ve("$FICHA/contexto")
+        b.tocar("$LISTA/hilo-s1:h")
+        assert b.mesa.app.contexto.usado == 82_400
+        // Sin el tope no se inventa una barra.
+        b.mesa.app.contexto = Contexto { usado: 900, tope: 0 }
+        b.dibujar()
+        assert b.se_ve("$FICHA/contexto/numeros") && !b.se_ve("$FICHA/contexto/cuanto")
+    }
+}
+
+priv const TAREAS: str = r#"{"tasks":[
+    {"id":"t1","title":"Revisar CI","projectId":"p","threadId":"h","enabled":true,"schedule":{"type":"interval","everyMs":7200000},"nextRunAt":"2026-12-25T12:35:00Z","lastRunStatus":"succeeded"},
+    {"id":"t2","title":"Diaria","projectId":"p","threadId":null,"enabled":false,"schedule":{"type":"fixed_time","timeOfDay":"09:30","weekdays":[1,5]},"lastRunStatus":"failed"},
+    {"id":"t3","title":"Ajena","projectId":"otro","threadId":"z","enabled":true,"schedule":{"type":"webhook"}}
+]}"#
+
+test "las tareas programadas del hilo: verlas, pausarlas y borrarlas" {
+    provide { std.sys.Host } {
+        let b = banco_en_hilo()
+        b.estirar(1440.0, 900.0)
+        b.tocar("$CHAT/cabeza/ficha")
+        // Un servidor que no las conoce es como si no hubiera.
+        b.mesa.app.aviso = ""
+        b.avisar(.Dato { de: .Tareas, valor: "", error: "Unknown method" })
+        assert !b.se_ve("$FICHA/titulo-tareas") && b.mesa.app.aviso == ""
+        b.avisar(.Dato { de: .Tareas, valor: TAREAS, error: "" })
+        assert [t.id.clone() for t in b.mesa.app.tareas_a_la_vista()] == ["t1"] && b.se_ve("$FICHA/tarea-t1") && !b.se_ve("$FICHA/tarea-t3")
+        assert cuando_corre(b.mesa.app.tareas.lista[0], "2026-12-25T12:00:00Z") == "Every 2h · next in 35m" && cuando_corre(b.mesa.app.tareas.lista[1], "") == "Mon, Fri at 09:30 · Paused"
+        b.mesa.app.ordenes.clear()
+        b.tocar("$FICHA/tarea-t1/prender")
+        b.tocar("$FICHA/tarea-t1/prender")
+        assert b.preguntado() == [("scheduledTasks.setEnabled", "{\"id\":\"t1\",\"enabled\":false}")]
+        b.avisar(.Dato { de: .TareaTocada { id: "t1" }, valor: "{}", error: "" })
+        assert b.mesa.app.ordenes.len() == 1 && b.mesa.app.tareas.ocupadas.is_empty()
+        // Borrar pregunta primero, y solo borra al confirmar.
+        b.mesa.app.ordenes.clear()
+        b.tocar("$FICHA/tarea-t1/borrar")
+        b.tocar("$FICHA/tarea-t1/no")
+        assert b.mesa.app.ordenes.is_empty()
+        b.tocar("$FICHA/tarea-t1/borrar")
+        b.tocar("$FICHA/tarea-t1/si")
+        assert b.preguntado() == [("scheduledTasks.delete", "{\"id\":\"t1\"}")]
+        b.avisar(.Dato { de: .TareaTocada { id: "t1" }, valor: "", error: "Task is running" })
+        assert b.mesa.app.aviso == "Task is running" && b.se_ve("$FICHA/tarea-t1")
+        // Sin un hilo, las del proyecto elegido.
+        b.mesa.app.hilo = ""
+        b.mesa.app.proyecto = "s1:p"
+        assert [t.id.clone() for t in b.mesa.app.tareas_a_la_vista()] == ["t1", "t2"]
+    }
+}
+
+test "los editores que hay y con cuál se abre la carpeta" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-ed-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let apps = tmp.join("apps")?
+        for x in ["Cursor.app", "Visual Studio Code.app", "Otra.app"] { std.sys.Fs.make_dir_all("$apps/$x")? }
+        std.sys.Fs.make_dir_all("$apps/bin")?
+        std.sys.write_text("$apps/bin/zeditor", "")?
+        assert [e.nombre.clone() for e in editores_en(false, ["/no/esta", apps.clone()])] == ["Cursor", "VS Code"]
+        assert editores_en(true, ["$apps/bin"]) == [Editor { id: "zed", nombre: "Zed", donde: "$apps/bin/zeditor" }]
+
+        let db = tmp.join("t4.db")?
+        let b = Banco.nuevo("/h", db)
+        b.vincular("s1", "Mac")
+        b.vincular("s2", "asus")
+        b.estirar(1440.0, 900.0)
+        for q in ["s1", "s2"] { b.avisar_de(q, .Lista { proyectos: [Proyecto { id: "p", titulo: "T4", ruta: "/no/esta" }], hilos: [Hilo { id: "h", proyecto: "p", titulo: "Uno" }] }) }
+        b.tocar("$LISTA/hilo-s1:h")
+        b.tocar("$CHAT/cabeza/ficha")
+        // Sin ninguno queda solo el Finder.
+        assert !b.se_ve("$FICHA/abrir-con")
+        b.tocar("$FICHA/carpeta")
+        assert b.mesa.app.aviso == "/no/esta is not there anymore"
+        // Los programas no existen: acá no se abre nada de verdad.
+        b.mesa.app.editores = [Editor { id: "cursor", nombre: "Cursor", donde: "/no/cursor" }, Editor { id: "zed", nombre: "Zed", donde: "/no/zed" }]
+        b.dibujar()
+        assert b.se_ve("$FICHA/abrir-con/editor") && b.mesa.app.editor() is .Some(x) && x.id == "cursor"
+        b.tocar("$FICHA/abrir-con/otros")
+        b.tocar("$FICHA/editores/zed")
+        assert b.mesa.app.aviso == "/no/esta is not there anymore" && b.mesa.app.editor() is .Some(y) && y.id == "zed" && !b.mesa.app.editores_abiertos
+        let otra = App.nueva("/h", db)
+        otra.cargar()
+        assert otra.editor_elegido == "zed" && otra.editor() is .None
+        // Una carpeta de otra computadora no se puede abrir acá.
+        b.tocar("$LISTA/hilo-s2:h")
+        assert !b.se_ve("$FICHA/abrir-con") && b.puntero_sobre("$FICHA/carpeta") != .Pointer
+    }
+}
+
+priv const MENU_ENLACE: str = "menu-enlace/lugar/panel"
+
+priv fn Banco.clic_derecho(mut b: Banco, camino: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } {
+    b.traer(camino)
+    let r = b.rect(camino)
+    b.secundario(r.x + r.w / 2.0, r.y + r.h / 2.0, 1u32 << ui.engine.BUTTON_SHIFT)
+}
+
+test "Lineage: el enlace de un subagente y el del hilo padre se copian con el botón derecho" {
+    provide { std.sys.Host } {
+        let b = banco_en_hilo()
+        b.estirar(1440.0, 900.0)
+        let hijo = leer_hilo(cur(r#"{"id":"h","projectId":"p","title":"Uno","delegatedFrom":{"environmentId":"s2","threadId":"d","title":"Original"}}"#))?
+        b.avisar(.HiloPuesto { hilo: hijo })
+        let base = Subagente { id: "a", titulo: "Revisar", estado: "running", proveedor: "codex", hijo: "x1", progreso: "", resultado: "" }
+        b.avisar(.Foto { hilo: "h", items: [], subagentes: [base.clone(), Subagente { id: "b", hijo: "x2", servidor_hijo: "s2", ..base.clone() }, Subagente { id: "c", hijo: "", ..base.clone() }] })
+        if !b.se_ve(FICHA) { b.tocar("$CHAT/cabeza/ficha") }
+        for x in [("agente-a", "t3-thread://v2/s1/x1"), ("agente-b", "t3-thread://v2/s2/x2"), ("padre", "t3-thread://v2/s2/d")] {
+            b.clic_derecho("$FICHA/${x.0}")
+            assert b.se_ve("$MENU_ENLACE/copiar-enlace") && b.mesa.app.hilo == "h"
+            b.tocar("$MENU_ENLACE/copiar-enlace")
+            assert b.mesa.app.copiar == x.1 && !b.se_ve(MENU_ENLACE) && b.mesa.app.menu_de_enlace is .None
+        }
+        // Sin hilo propio no hay qué copiar.
+        b.clic_derecho("$FICHA/agente-c")
+        assert !b.se_ve(MENU_ENLACE)
+        // Si la fila se va, el menú también.
+        b.clic_derecho("$FICHA/agente-a")
+        b.avisar(.Foto { hilo: "h", items: [], subagentes: [] })
+        assert !b.se_ve(MENU_ENLACE) && b.mesa.app.menu_de_enlace is .None
+    }
+}
+
+test "Lineage en el celular: el enlace sale al mantener apretada la fila, y Atrás cierra el menú" {
+    provide { std.sys.Host } {
+        let b = celular("")
+        b.tocar("$LISTA/hilo-s1:h")
+        let base = Subagente { id: "a", titulo: "Revisar", estado: "running", proveedor: "codex", hijo: "x1", progreso: "", resultado: "" }
+        b.avisar(.Foto { hilo: "h", items: [], subagentes: [base.clone(), Subagente { id: "c", hijo: "", ..base.clone() }] })
+        b.tocar("$CHAT/cabeza/lineage")
+        b.mantener("cuerpo/lineage/agentes/agente-c/abrir")
+        assert !b.se_ve(MENU_ENLACE)
+        b.mantener("cuerpo/lineage/agentes/agente-a/abrir")
+        assert b.entra("$MENU_ENLACE/copiar-enlace") && b.atras() && !b.se_ve(MENU_ENLACE) && b.se_ve("cuerpo/lineage")
+        b.mantener("cuerpo/lineage/agentes/agente-a/abrir")
+        b.tocar("$MENU_ENLACE/copiar-enlace")
+        assert b.mesa.app.copiar == "t3-thread://v2/s1/x1" && !b.se_ve(MENU_ENLACE)
+    }
+}

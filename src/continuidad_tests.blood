@@ -1,0 +1,584 @@
+namespace t4
+
+/// La Mac (`s1`) y la asus (`s2`), más grande, con la misma cuenta y el mismo proyecto Kai. `repo` es el remoto de cada una.
+priv fn banco_doble(db: str, repo: (str, str)) -> Banco needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } fails { std.json.Bad } {
+    let b = Banco.nuevo("/h", db)
+    let _ = b.mesa.app.reloj()
+    for x in [("s1", "Mac", repo.0.clone(), "/x", 12u64), ("s2", "asus", repo.1.clone(), "/y", 24u64)] {
+        b.vincular(x.0, x.1)
+        let c = config_con([])?
+        c.nombre = x.1.clone()
+        b.avisar_de(x.0, .Configurado { config: c })
+        b.avisar_de(x.0, .Recursos { nucleos: x.4, memoria: x.4 * 2, carga: CargaEquipo {} })
+        b.avisar_de(x.0, .Lista {
+            proyectos: [Proyecto { id: "p", titulo: "T4", ruta: x.3.clone(), repositorio: x.2.clone() }]
+            hilos: [Hilo { id: "h${x.0}", proyecto: "p", titulo: "Uno", permisos: "auto", modelo: .Some(elegir("claudeAgent", "claude-opus-5-6")) }]
+        })
+    }
+    for p in mut b.mesa.app.remotos { p.vcs = .Kai }
+    b.mesa.app.ordenes.clear()
+    b
+}
+
+priv const REPO: str = "github.com/yo/t4"
+
+/// Contesta lo que Kai esté haciendo en esa computadora y devuelve qué se le había pedido.
+pub fn Banco.kai(mut b: Banco, servidor: str, move r: ResultadoKai) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    for i in 0..b.mesa.app.trabajos_kai.len() {
+        let t = b.mesa.app.trabajos_kai[i]
+        if t.servidor != servidor || !t.activo { continue }
+        let que = "${t.ruta} ${std.text.join(t.accion.argumentos(), " ")}"
+        let marca = t.marca.clone()
+        b.mesa.app.respuesta_kai(servidor, marca, move r)
+        b.avisar_de(servidor, .AccesoEquipos { acceso: .None })
+        return que
+    }
+    ""
+}
+
+priv fn Banco.mover(mut b: Banco) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } { b.avisar_de("s1", .AccesoEquipos { acceso: .None }) }
+
+/// Un turno que empieza y termina en el hilo de la Mac, y pasa el rato de calma.
+priv fn Banco.turno(mut b: Banco) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    let h = b.mesa.app.hilo_de("s1", "hs1") ?? return
+    b.avisar(.HiloPuesto { hilo: Hilo { corrida: "r", estado: .Trabajando, ..h.clone() } })
+    b.avisar(.HiloPuesto { hilo: h })
+    b.vencer_respaldos()
+}
+
+priv fn Banco.vencer_respaldos(mut b: Banco) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    for r in mut b.mesa.app.respaldos { r.cuando = 0 }
+    b.mover()
+}
+
+priv const CON_CAMBIOS: str = r#"{"branch":"main","sync":"ahead","can_push":true,"conflicts":0,"files":[{"path":"a"}],"working":{"revision":"base1","parents":["p1","p2"]}}"#
+priv const LIMPIO_KAI: str = r#"{"branch":"main","sync":"synced","can_push":true,"conflicts":0,"files":[],"working":{"revision":"base2","parents":["p1"]}}"#
+priv const TRAIDO: str = r#"{"commit":"c","revision":"r","conflicts":0,"offline":false,"up_to_date":true}"#
+
+test "proyectos lógicos: el mismo remoto se junta, el mismo nombre no" {
+    provide { std.sys.Host } {
+        let sueltos = banco_doble("", ("", ""))?
+        assert sueltos.mesa.app.logicos.is_empty() && sueltos.mesa.app.equivalentes("s1:p").is_empty()
+        sueltos.tocar("cuerpo/barra/cabeza/filtrar")
+        assert sueltos.se_ve("elegir/lugar/panel/filas/proyecto-s1:p") && sueltos.se_ve("elegir/lugar/panel/filas/proyecto-s2:p")
+        // Otra carpeta del mismo repositorio es otro proyecto.
+        assert repositorio_de("GitHub.com/Yo/T4", "/x", "/x") == REPO && repositorio_de(REPO, "/x", "/x/web") == "$REPO web"
+        assert leer_proyecto(cur(r#"{"id":"p","title":"T4","workspaceRoot":"/x/web","repositoryIdentity":{"canonicalKey":"github.com/Yo/t4","rootPath":"/x"}}"#))?.repositorio == "$REPO web"
+        assert leer_proyecto(cur(r#"{"id":"p","title":"T4","workspaceRoot":"/x"}"#))?.repositorio.is_empty()
+        assert repositorio_de(REPO, "", "/x").is_empty() && repositorio_de(REPO, "/x", "/xy").is_empty()
+
+        let b = banco_doble("", (REPO, REPO))?
+        assert b.mesa.app.hermanos("s1:p") == ["s1:p", "s2:p"]
+        b.tocar("cuerpo/barra/cabeza/filtrar")
+        // Una sola fila, la de esta computadora, con los hilos de las dos.
+        assert b.se_ve("elegir/lugar/panel/filas/proyecto-s1:p") && !b.se_ve("elegir/lugar/panel/filas/proyecto-s2:p")
+        b.tocar("elegir/lugar/panel/filas/proyecto-s1:p")
+        assert b.mesa.app.lista_de_hilos().len() == 2
+        assert b.mesa.app.remotos[0].clave() == "s1:p" && b.mesa.app.remotos[1].clave() == "s2:p"
+
+        // Con dos copias en una computadora no se sabe cuál es.
+        let dudoso = banco_doble("", (REPO, ""))?
+        dudoso.avisar_de("s2", .Lista { hilos: [], proyectos: [Proyecto { id: "a", titulo: "T4", ruta: "/a", repositorio: REPO }, Proyecto { id: "b", titulo: "T4", ruta: "/b", repositorio: REPO }] })
+        assert dudoso.mesa.app.logicos.is_empty()
+    }
+}
+
+test "Kai agrupa por servidor y repositorio, conserva la identidad y respeta la separación manual" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-identidad-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = tmp.join("t4.db")?
+        let b = banco_doble(db, ("", ""))?
+        b.tocar("$LISTA/hilo-s1:hs1")
+        let e = leer_estado_kai(r#"{"repo_id":"abc","server":"host","branch":"main","files":[]}"#)?
+        b.avisar(.Vcs { ruta: "/x", ficha: e.ficha(), hecho: "", error: "" })
+        assert b.mesa.app.remotos[0].repositorio == "kai:host/abc"
+        let ramas = r#"{"repo_id":"abc","server":"host","branches":[]}"#
+        for host in ["otro", "host"] {
+            let clave = b.mesa.app.encolar_kai("s2", "/y", .Ramas)
+            assert b.kai("s2", ResultadoKai { valor: ramas.replace("host", host) }) == "/y branch --json"
+            assert b.mesa.app.retirar_kai(clave) is .Some(_)
+            assert b.mesa.app.equivalentes("s1:p").is_empty() == (host == "otro")
+        }
+        assert b.mesa.app.uno_por_grupo(b.mesa.app.remotos.clone()).len() == 1
+        b.avisar_de("s2", .Lista { proyectos: [Proyecto { id: "p", titulo: "T4", ruta: "/y" }], hilos: [] })
+        assert b.mesa.app.remotos[1].repositorio == "kai:host/abc"
+        b.mesa.app.guardar(false)
+        let otra = App.nueva("/h", db)
+        otra.cargar()
+        let copias = otra.equivalentes("s1:p")
+        assert copias.len() == 1 && copias[0].repositorio == "kai:host/abc"
+        otra.anotar_repo_kai("s2", "/y", "kai:otro/abc")
+        assert otra.equivalentes("s1:p").is_empty()
+        otra.anotar_repo_kai("s2", "/y", "kai:host/abc")
+        assert otra.equivalentes("s1:p").len() == 1
+        otra.vincular_proyectos("s1:p", "s2:p")
+        otra.anotar_repo_kai("s2", "/y", "kai:otro/abc")
+        otra.anotar_repo_kai("s2", "/y", "kai:host/abc")
+        assert otra.equivalentes("s1:p").is_empty()
+    }
+}
+
+test "proyectos lógicos: se vinculan a mano, se separan y sobreviven al reinicio" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-logicos-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = tmp.join("t4.db")?
+        let b = banco_doble(db, ("", ""))?
+        b.empezar_en("s1:p")
+        b.tocar("$DONDE/equipo")
+        b.tocar("$FLOTA/pc-s2")
+        b.tocar("$FLOTA/mismos/mismo-s2:p")
+        assert b.mesa.app.hermanos("s1:p") == ["s1:p", "s2:p"]
+        let otra = App.nueva("/h", db)
+        otra.cargar()
+        assert otra.hermanos("s2:p") == ["s1:p", "s2:p"]
+        // Separados a mano no los vuelve a juntar el remoto.
+        b.tocar("$DONDE/equipo")
+        b.tocar("$FLOTA/mismos/mismo-s2:p")
+        for p in mut b.mesa.app.remotos { p.repositorio = REPO }
+        b.mesa.app.agrupar_proyectos()
+        assert b.mesa.app.equivalentes("s1:p").is_empty()
+    }
+}
+
+test "Auto conserva los archivos en Local y usa el T3 vinculado para una copia aparte" {
+    provide { std.sys.Host } {
+        let b = banco_doble("", (REPO, REPO))?
+        b.mesa.app.a_la_mas_potente = true
+        b.empezar_en("s1:p")
+        assert b.se_ve("$DONDE/equipo") && b.mesa.app.donde_corre_nuevo == "Auto · asus (via Eco)"
+        assert b.mesa.app.resolver_destino() is .Ok(x) && x.proyecto.clave() == "s1:p" && x.pc == "s2"
+        assert b.mesa.app.resolver_en(.Pc { id: "s2" }) is .Ok(y) && y.proyecto.clave() == "s2:p" && y.pc == "s2"
+        actualizar(mut b.mesa.app, cop(.Aparte { si: true }))
+        assert b.mesa.app.donde_corre_nuevo == "Auto · asus"
+        let .Ok(d) = b.mesa.app.resolver_destino() else { assert false; return }
+        assert d.proyecto.clave() == "s2:p" && d.pc == "s2" && d.eleccion is .Some(e) && !e.instancia.starts_with("eco")
+        // Con el agente elegido, el selector de modelos no repite el de la asus.
+        assert ![g.instancia.clone() for g in b.mesa.app.modelos].contains("eco-asus-claude")
+        // Un archivo que solo está en la Mac impide preparar la copia en la asus.
+        b.mesa.app.borrador.adjuntos.push(Pendiente { clave: 1, ruta: "", adjunto: Adjunto { id: "a", nombre: "a", mime: "", bytes: 1, imagen: false }, carga: .Lista })
+        assert b.mesa.app.resolver_destino() is .Ok(x) && x.proyecto.clave() == "s1:p" && x.pc == "s1"
+        b.mesa.app.borrador.adjuntos.clear()
+        actualizar(mut b.mesa.app, cop(.Aparte { si: false }))
+        actualizar(mut b.mesa.app, cop(.Equipo { cual: .Pc { id: "s2" } }))
+        assert b.mesa.app.donde_corre_nuevo == "asus"
+
+        // Se congela al mandar: el hilo nace en la asus con el proyecto de la asus.
+        b.escribir("$COMP/campo", "", "hola")
+        b.mesa.app.ordenes.clear()
+        b.tocar("$COMP/controles/mandar")
+        let xs = b.inicios_emitidos()
+        assert xs.len() == 1 && xs[0].0 == "s2" && xs[0].2.contains("\"projectId\":\"p\"") && xs[0].2.contains("\"text\":\"hola\\n\\nsent from Mac\"")
+
+        let sin = banco_doble("", ("", ""))?
+        sin.mesa.app.a_la_mas_potente = true
+        sin.empezar_en("s1:p")
+        assert sin.mesa.app.resolver_destino() is .Ok(x) && x.proyecto.clave() == "s1:p" && x.pc == "s2" && x.eleccion is .Some(e) && e.instancia.starts_with("eco-asus")
+        // Si la asus se corta, se queda acá.
+        sin.avisar_de("s2", .Cambio { enlace: .Cortado })
+        assert sin.mesa.app.resolver_destino() is .Ok(x) && x.pc == "s1" && sin.mesa.app.donde_corre_nuevo == "Auto · Mac"
+    }
+}
+
+test "la computadora elegida a mano se respeta o bloquea el envío con el motivo" {
+    provide { std.sys.Host } {
+        let b = banco_doble("", (REPO, REPO))?
+        b.empezar_en("s1:p")
+        b.tocar("$DONDE/equipo")
+        b.tocar("$FLOTA/pc-s1")
+        assert b.mesa.app.donde_corre_nuevo == "Mac" && b.mesa.app.resolver_destino() is .Ok(x) && x.pc == "s1" && x.eleccion is .Some(e) && !e.instancia.starts_with("eco")
+        b.tocar("$DONDE/equipo")
+        b.tocar("$FLOTA/pc-s2")
+        assert b.mesa.app.resolver_destino() is .Ok(x) && x.pc == "s2" && x.proyecto.clave() == "s2:p" && x.eleccion is .Some(e) && !e.instancia.starts_with("eco")
+        assert b.mesa.app.donde_corre_nuevo == "asus"
+        // Se cae: no se manda, no se cambia de computadora y lo escrito queda.
+        b.avisar_de("s2", .Cambio { enlace: .Cortado })
+        b.escribir("$COMP/campo", "", "hola")
+        b.mesa.app.ordenes.clear()
+        b.tocar("$COMP/controles/mandar")
+        assert b.inicios_emitidos().is_empty() && b.mesa.app.por_lanzar.is_empty() && b.mesa.app.borrador.texto == "hola"
+        assert b.mesa.app.aviso == "asus is offline. Choose another computer." && b.mesa.app.ubicacion == .Pc { id: "s2" }
+        // En línea pero sin un agente compatible en el destino.
+        b.avisar_de("s2", .Cambio { enlace: .EnLinea })
+        for i in 0..b.mesa.app.equipos.len() { if b.mesa.app.equipos[i].config is .Some(c) { let otra = c.clone(); otra.instancias = []; otra.proveedores = []; b.mesa.app.equipos[i].config = .Some(otra) } }
+        assert b.mesa.app.resolver_destino() is .Err(m) && m.contains("cannot use these settings")
+        // El próximo hilo vuelve a Auto.
+        b.mesa.app.borrador = Borrador {}
+        b.empezar_en("s1:p")
+        assert b.mesa.app.ubicacion is .Auto
+    }
+}
+
+test "respaldo: espera la calma, omite sin vínculo o permiso y guarda qué subió" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-respaldo-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = tmp.join("t4.db")?
+        let b = banco_doble(db, (REPO, REPO))?
+        let h = b.mesa.app.hilo_de("s1", "hs1") ?? { assert false; return }
+        // Dos turnos seguidos: un solo respaldo, y no antes de tiempo.
+        for _ in 0..2u64 {
+            b.avisar(.HiloPuesto { hilo: Hilo { corrida: "r", estado: .Trabajando, ..h.clone() } })
+            b.avisar(.HiloPuesto { hilo: h.clone() })
+        }
+        assert b.mesa.app.respaldos.len() == 1 && b.mesa.app.trabajos_kai.is_empty()
+        b.vencer_respaldos()
+        // Ni siquiera con permiso se puede crear un remoto automáticamente.
+        assert b.kai("s1", ResultadoKai { valor: CON_CAMBIOS.replace("ahead", "unlinked") }) == "/x status --json"
+        assert b.mesa.app.respaldos.is_empty() && b.mesa.app.trabajos_kai.is_empty() && b.mesa.app.aviso.is_empty()
+        for estado in [CON_CAMBIOS.replace("ahead", ""), CON_CAMBIOS.replace("true", "false"), CON_CAMBIOS.replace("\"can_push\":true,", "")] {
+            b.turno()
+            assert b.kai("s1", ResultadoKai { valor: estado.clone() }) == "/x status --json"
+            assert b.mesa.app.respaldos.is_empty() && b.mesa.app.trabajos_kai.is_empty() && b.mesa.app.aviso.is_empty()
+        }
+        // Con conflictos tampoco.
+        b.turno()
+        let _ = b.kai("s1", ResultadoKai { valor: CON_CAMBIOS.replace("\"conflicts\":0", "\"conflicts\":2") })
+        assert b.mesa.app.respaldos.is_empty() && b.mesa.app.trabajos_kai.is_empty()
+
+        b.turno()
+        let _ = b.kai("s1", ResultadoKai { valor: CON_CAMBIOS })
+        assert b.kai("s1", ResultadoKai { valor: r#"{"commit":"cw","revision":"rw"}"# }) == "/x push --wip --json"
+        let v = b.mesa.app.continuidad_de("s1", "hs1") ?? { assert false; return }
+        assert v.commit_wip == "cw" && v.revision_wip == "rw" && v.revision_base == "base1" && v.padres == "p1,p2" && !v.fecha.is_empty() && v.generacion == 1
+        {
+            let a = Almacen.abrir(db)?
+            defer Almacen.cerrar(move a)
+            assert a.continuidades()? == [v]
+        }
+        // Otro hilo de la misma carpeta comparte ese respaldo; uno de otra, no.
+        assert b.mesa.app.guardar_continuidades([Continuidad { logico_id: "s1:o", servidor: "s1", hilo: "o", proyecto: "p", ruta: "/x", revision_wip: "rw" }, Continuidad { logico_id: "s1:z", servidor: "s1", hilo: "z", proyecto: "p", ruta: "/z", revision_wip: "rz" }])
+        // La misma revisión no se sube dos veces.
+        b.turno()
+        let _ = b.kai("s1", ResultadoKai { valor: CON_CAMBIOS })
+        assert b.mesa.app.respaldos.is_empty() && b.mesa.app.trabajos_kai.is_empty()
+        // Ya sin cambios se retira una sola vez.
+        b.turno()
+        let _ = b.kai("s1", ResultadoKai { valor: LIMPIO_KAI })
+        assert b.kai("s1", ResultadoKai { valor: r#"{"commit":"c","revision":""}"# }) == "/x push --wip --json"
+        assert b.mesa.app.continuidad_de("s1", "hs1") is .Some(y) && y.revision_wip.is_empty() && y.commit_wip.is_empty()
+        assert b.mesa.app.continuidad_de("s1", "o") is .Some(o) && o.revision_wip.is_empty() && b.mesa.app.continuidad_de("s1", "z") is .Some(z) && z.revision_wip == "rz"
+        b.turno()
+        let _ = b.kai("s1", ResultadoKai { valor: LIMPIO_KAI })
+        assert b.mesa.app.respaldos.is_empty() && b.mesa.app.trabajos_kai.is_empty() && b.mesa.app.aviso.is_empty()
+    }
+}
+
+test "respaldo: lo ocupado se deja para después sin avisar, y un turno nuevo lo frena" {
+    provide { std.sys.Host } {
+        let b = banco_doble("", (REPO, REPO))?
+        for error in ["the repository is locked", "Busy", "Kai did not answer in time"] {
+            b.turno()
+            let _ = b.kai("s1", ResultadoKai { valor: CON_CAMBIOS })
+            assert b.kai("s1", ResultadoKai { error: error.clone() }) == "/x push --wip --json"
+            assert b.mesa.app.respaldos.len() == 1 && b.mesa.app.respaldos[0].cuando > std.sys.Clock.now() && b.mesa.app.trabajos_kai.is_empty()
+            b.mesa.app.respaldos.clear()
+        }
+        // Un error de verdad no insiste ni molesta.
+        b.turno()
+        let _ = b.kai("s1", ResultadoKai { error: "broken" })
+        assert b.mesa.app.respaldos.is_empty() && !b.mesa.app.aviso.contains("broken") && !b.mesa.app.aviso.contains("ocked")
+        // Otro hilo trabaja en la misma carpeta: se espera.
+        let h = b.mesa.app.hilo_de("s1", "hs1") ?? { assert false; return }
+        b.avisar(.HiloPuesto { hilo: Hilo { id: "otro", corrida: "r", estado: .Trabajando, ..h.clone() } })
+        b.turno()
+        assert b.mesa.app.respaldos.len() == 1 && b.mesa.app.trabajos_kai.is_empty()
+        b.avisar(.HiloSacado { id: "otro" })
+        // Empieza un turno entre la lectura y la subida: no se sube.
+        b.vencer_respaldos()
+        b.avisar(.HiloPuesto { hilo: Hilo { corrida: "r2", estado: .Trabajando, ..h.clone() } })
+        let _ = b.kai("s1", ResultadoKai { valor: CON_CAMBIOS })
+        assert b.mesa.app.trabajos_kai.is_empty() && b.mesa.app.respaldos.is_empty()
+    }
+}
+
+test "el respaldo se busca por su revisión exacta" {
+    let ramas = ramas_de_kai(r#"{"branches":[],"shared":[
+        {"name":"yo@mac","commit":"nuevo","revision":"otra","backup":true},{"name":"yo@mac/viejo","commit":"viejo","revision":"rw","backup":true},{"name":"rama","commit":"x","revision":"sin","backup":false}]}"#)?
+    assert objetivo_de_respaldo(ramas, "rw") == .Some("yo@mac/viejo") && objetivo_de_respaldo(ramas, "otra") == .Some("yo@mac/nuevo")
+    assert objetivo_de_respaldo(ramas, "sin") is .None && objetivo_de_respaldo(ramas, "") is .None && objetivo_de_respaldo(ramas, "nada") is .None
+}
+
+priv const CON_RESPALDO: str = r#"{"branches":[{"name":"main","current":true,"folder":"","sides":1}],"shared":[{"name":"yo@mac","commit":"cw","revision":"rw","backup":true}]}"#
+
+/// El hilo de la Mac abierto, con respaldo, y la Mac caída.
+priv fn banco_caido(db: str) -> Banco needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } fails { std.json.Bad } {
+    let b = banco_doble(db, (REPO, REPO))?
+    b.tocar("$LISTA/hilo-s1:hs1")
+    b.avisar(.Foto { hilo: "hs1", items: [Item { id: "u", tipo: .Usuario, texto: "Arreglá la barra" }, Item { id: "a", orden: 1, tipo: .Asistente, texto: "Falta el borde" }], subagentes: [] })
+    let _ = b.mesa.app.guardar_continuidades([Continuidad { logico_id: "s1:hs1", servidor: "s1", hilo: "hs1", proyecto: "p", revision_wip: "rw", commit_wip: "cw", fecha: "2026-12-26T10:00:00Z", resumen: "viejo" }])
+    b.avisar(.Cambio { enlace: .Cortado })
+    let _ = b.mesa.app.reloj()
+    b.dibujar()
+    assert !b.se_ve("$CHAT/pie/relevo")
+    for q in mut b.mesa.app.equipos { if q.caida > 0 { q.caida = 1 } }
+    assert b.mesa.app.reloj()
+    b.dibujar()
+    b.mesa.app.ordenes.clear()
+    b
+}
+
+test "relevo: trae el respaldo exacto, lanza en la otra y queda un solo hilo" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-relevo-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = tmp.join("t4.db")?
+        let b = banco_caido(db)?
+        b.tocar("$CHAT/pie/relevo/en-s2")
+        assert b.mesa.app.por_lanzar.len() == 1 && !b.mesa.app.nuevo
+        let x = b.mesa.app.por_lanzar[0].clone()
+        let w = ruta_cow("/home/yo", "p", x.hilo)
+        assert b.kai("s2", ResultadoKai { casa: "/home/yo", valor: CON_RESPALDO }) == "/y branch --json"
+        assert b.kai("s2", ResultadoKai {}) == "/y branch t4-${x.hilo} --in $w"
+        assert b.kai("s2", ResultadoKai { error: "nobody pushed main yet: push from a machine that has the project" }) == "$w pull --json"
+        assert b.kai("s2", ResultadoKai { valor: CON_RESPALDO }) == "$w branch --json"
+        assert b.inicios_emitidos().is_empty()
+        assert b.kai("s2", ResultadoKai { valor: TRAIDO }) == "$w pull --wip yo@mac/cw --json"
+        let xs = b.inicios_emitidos()
+        assert xs.len() == 1 && xs[0].0 == "s2"
+        let c = cur(xs[0].2)
+        let texto = txt(c.field("initialMessage")?, "text")
+        assert texto.contains("User: Arreglá la barra") && texto.contains("Assistant: Falta el borde") && texto.contains("2026-12-26T10:00:00Z")
+        assert txt(c, "runtimeMode") == "auto" && txt(c.field("workspaceStrategy")?, "worktreePath") == w
+
+        // La lista lo confirma, aunque la respuesta se pierda.
+        b.mesa.app.lanzando = false
+        for e in move std.mem.take(mut b.mesa.app.enviados) { if e.que is .Lanzado { inicio, .. } { b.mesa.app.por_lanzar.push(inicio.clone()) } }
+        b.avisar_de("s2", .HiloPuesto { hilo: Hilo { id: x.hilo.clone(), proyecto: "p", titulo: "Uno", copia: w } })
+        assert b.mesa.app.por_lanzar.is_empty() && b.mesa.app.mirando("s2", x.hilo)
+        let app = b.mesa.app
+        assert app.continuidad_de("s1", "hs1") is .Some(v) && v.estado == VIEJA && v.maquina_kai == "yo@mac"
+        assert app.continuidad_de("s2", x.hilo) is .Some(n) && n.generacion == 2 && n.logico_id == "s1:hs1" && n.estado == ACTIVA && n.resumen.contains("borde")
+        assert ![h.clave() for h in app.lista_de_hilos()].contains("s1:hs1") && [h.clave() for h in app.lista_de_hilos()].contains("s2:${x.hilo}")
+
+        // La Mac vuelve: su hilo queda para leer, sin respaldos ni cierres.
+        b.avisar(.Cambio { enlace: .EnLinea })
+        b.avisar(.Lista { proyectos: [Proyecto { id: "p", titulo: "T4", ruta: "/x", repositorio: REPO }], hilos: [Hilo { id: "hs1", proyecto: "p", titulo: "Uno", copia: "/w1" }] })
+        for p in mut b.mesa.app.remotos { p.vcs = .Kai }
+        let viejo = b.mesa.app.hilo_de("s1", "hs1") ?? { assert false; return }
+        assert viejo.sigue_en == "s2:${x.hilo}" && ![h.clave() for h in b.mesa.app.lista_de_hilos()].contains("s1:hs1")
+        b.turno()
+        assert b.mesa.app.respaldos.is_empty() && ![t.servidor.clone() for t in b.mesa.app.trabajos_kai].contains("s1")
+        b.mesa.app.sesiones_kai.push(SesionKai { servidor: "s1", hilo: "hs1", proyecto_ruta: "/x", rama: "t4-hs1", ruta: "/w1" })
+        assert b.mesa.app.cow_para_cerrar(Hilo { sigue_en: "", ..viejo.clone() }) is .None
+        b.mesa.app.elegir_hilo("s1", "hs1", "Uno")
+        b.mover()
+        b.mesa.app.ordenes.clear()
+        b.mesa.app.borrador.texto = "sigo acá"
+        b.mesa.app.mandar_con(.Normal)
+        assert b.mandado().is_empty() && b.mesa.app.aviso == "This thread continues on asus" && b.mesa.app.borrador.texto == "sigo acá"
+
+        // Al volver a abrir T4 se acuerda.
+        b.mesa.app.guardar(true)
+        let otra = App.nueva("/h", db)
+        otra.cargar()
+        assert otra.hilo_de("s1", "hs1") is .Some(h) && h.sigue_en == "s2:${x.hilo}"
+    }
+}
+
+test "relevo: si falta un padre se detiene, lo dice y se puede reintentar o descartar" {
+    provide { std.sys.Host } {
+        let b = banco_caido("")?
+        b.tocar("$CHAT/pie/relevo/en-s2")
+        let hilo = b.mesa.app.por_lanzar[0].hilo.clone()
+        let w = ruta_cow("/home/yo", "p", hilo)
+        let _ = b.kai("s2", ResultadoKai { casa: "/home/yo", valor: CON_RESPALDO })
+        let _ = b.kai("s2", ResultadoKai {})
+        let _ = b.kai("s2", ResultadoKai { valor: TRAIDO })
+        let _ = b.kai("s2", ResultadoKai { valor: CON_RESPALDO })
+        let _ = b.kai("s2", ResultadoKai { error: "the work of yo@mac stands on commit c0, which this working copy does not hold" })
+        assert b.mesa.app.por_lanzar[0].fallo && b.inicios_emitidos().is_empty() && b.mesa.app.aviso.contains("stands on commit c0")
+        assert b.mesa.app.continuidad_de("s1", "hs1") is .Some(v) && v.estado == ACTIVA && b.mesa.app.mirando("s1", "hs1")
+        // El reintento empieza otra vez por traer lo subido; sin red, con conflictos o sin el respaldo también frena.
+        for x in [(TRAIDO.replace("\"offline\":false", "\"offline\":true"), "", "could not reach"), (TRAIDO.replace("\"conflicts\":0", "\"conflicts\":1"), "", "conflict"), (TRAIDO, PRINCIPAL_KAI, "no longer available")] {
+            b.tocar("$CHAT/pie/relevo/reintentar")
+            assert b.kai("s2", ResultadoKai { valor: x.0.clone() }) == "$w pull --json"
+            if !x.1.is_empty() { let _ = b.kai("s2", ResultadoKai { valor: x.1.clone() }) }
+            assert b.mesa.app.por_lanzar[0].fallo && b.mesa.app.aviso.contains(x.2) && b.mesa.app.trabajos_kai.is_empty()
+        }
+        b.tocar("$CHAT/pie/relevo/descartar")
+        assert b.mesa.app.por_lanzar.is_empty() && b.se_ve("$CHAT/pie/relevo/en-s2")
+    }
+}
+
+test "relevo: sin respaldo sigue desde el último commit, y sin otra computadora no se ofrece" {
+    provide { std.sys.Host } {
+        let b = banco_caido("")?
+        b.mesa.app.continuidades.clear()
+        assert b.mesa.app.relevo() is .Some(r) && r.desde.contains("last commit") && r.destinos.len() == 1
+        actualizar(mut b.mesa.app, comp(.Continuar { proyecto: "s2:p" }))
+        let _ = b.kai("s2", ResultadoKai { casa: "/home/yo", valor: PRINCIPAL_KAI })
+        let _ = b.kai("s2", ResultadoKai {})
+        let xs = b.inicios_emitidos()
+        assert xs.len() == 1 && xs[0].2.contains("There was no backup of uncommitted changes") && b.mesa.app.trabajos_kai.is_empty()
+
+        let solo = banco_caido("")?
+        solo.avisar_de("s2", .Cambio { enlace: .Cortado })
+        assert solo.mesa.app.relevo() is .None && !solo.se_ve("$CHAT/pie/relevo")
+    }
+}
+
+test "el resumen guarda lo último de la conversación y está acotado" {
+    let items = [Item { id: "$i", tipo: if i % 2 == 0 { .Usuario } else { .Asistente }, texto: "$i ${std.text.join(["palabra" for _ in 0..300u64], " ")}" } for i in 0..20u64]
+    items.push(Item { id: "paso", tipo: .Paso, texto: "ruido" })
+    let r = resumen_de_items(items)
+    assert r.len() <= 6100 && r.contains("Assistant: 19 ") && !r.contains("ruido") && !r.contains("User: 0 ")
+    assert resumen_de_items([]).is_empty()
+}
+
+test "Kai guarda el padre limpio y trae los commits sin subir antes del WIP si lo hay" {
+    provide { std.sys.Host } {
+        let ramas = r#"{"branches":[],"shared":[
+            {"name":"yo@mac/otro","commit":"otro","revision":"p1","backup":true,"wip":true},
+            {"name":"yo@mac","commit":"local","revision":"p1","backup":true},
+            {"name":"yo@mac/cw","commit":"cw","revision":"rw","backup":true,"wip":true}]}"#
+        for sucio in [false, true] {
+            let b = banco_doble("", (REPO, REPO))?
+            b.turno()
+            let _ = b.kai("s1", ResultadoKai { valor: if sucio { CON_CAMBIOS } else { LIMPIO_KAI } })
+            if sucio { let _ = b.kai("s1", ResultadoKai { valor: r#"{"commit":"cw","revision":"rw"}"# }) }
+            assert b.mesa.app.continuidad_de("s1", "hs1") is .Some(v) && v.padres.starts_with("p1") && !v.fecha.is_empty()
+            b.tocar("$LISTA/hilo-s1:hs1")
+            b.avisar(.Cambio { enlace: .Cortado })
+            b.mesa.app.equipos[0].perdida = true
+            assert b.mesa.app.relevo() is .Some(r) && !r.desde.contains("No backup")
+            actualizar(mut b.mesa.app, comp(.Continuar { proyecto: "s2:p" }))
+            let w = ruta_cow("/home/yo", "p", b.mesa.app.por_lanzar[0].hilo)
+            let _ = b.kai("s2", ResultadoKai { casa: "/home/yo", valor: PRINCIPAL_KAI })
+            let _ = b.kai("s2", ResultadoKai {})
+            assert b.kai("s2", ResultadoKai { valor: TRAIDO }) == "$w pull --json"
+            assert b.kai("s2", ResultadoKai { valor: ramas.clone() }) == "$w branch --json"
+            assert b.kai("s2", ResultadoKai { valor: TRAIDO }) == "$w pull yo@mac/local --json"
+            if sucio {
+                assert b.inicios_emitidos().is_empty()
+                assert b.kai("s2", ResultadoKai { valor: TRAIDO }) == "$w pull --wip yo@mac/cw --json"
+            }
+            let xs = b.inicios_emitidos()
+            assert xs.len() == 1 && xs[0].2.contains("unpushed work")
+        }
+    }
+}
+
+test "Git usa el mismo relevo, también sin respaldo, y no lo ofrece para carpetas sueltas" {
+    provide { std.sys.Host } {
+        for sucio in [false, true] {
+            let b = banco_caido("")?
+            for p in mut b.mesa.app.remotos { p.vcs = .Ninguno }
+            assert b.mesa.app.relevo() is .None
+            for p in mut b.mesa.app.remotos { p.vcs = .Git }
+            if sucio { b.mesa.app.continuidades[0].git_sucio = true } else { b.mesa.app.continuidades.clear() }
+            b.dibujar()
+            b.tocar("$CHAT/pie/relevo/en-s2")
+            let nuevo = b.mesa.app.por_lanzar[0].hilo.clone()
+            assert b.mesa.app.trabajos_kai[0].accion is .RelevoGit { anterior: "hs1", hilo, sha, sucio: reset, .. } && hilo == nuevo && reset == sucio && sha.is_empty() != sucio
+            let _ = b.kai("s2", ResultadoKai { casa: "/home/yo" })
+            let xs = b.inicios_emitidos()
+            assert xs.len() == 1 && xs[0].2.contains("Git worktree") && xs[0].2.contains("Falta el borde")
+            assert xs[0].2.contains("last commit available here") != sucio
+            let w = cur(xs[0].2).field("workspaceStrategy")?
+            let ruta = ruta_cow("/home/yo", "git", nuevo)
+            assert txt(w, "type") == "existing_worktree" && txt(w, "worktreePath") == ruta && txt(w, "branch") == "t4-$nuevo"
+            b.avisar_de("s2", .Contestado { clave: xs[0].1, error: "" })
+            assert b.mesa.app.sucesor("s1", "hs1") == "s2:$nuevo"
+            assert b.mesa.app.continuidad_de("s2", nuevo) is .Some(v) && v.generacion == 2 && v.ruta == ruta
+        }
+    }
+}
+
+test "Git en reposo omite sin avisar si falta origin o rechaza el push" {
+    provide { std.sys.Host } {
+        let b = banco_doble("", (REPO, REPO))?
+        for p in mut b.mesa.app.remotos { p.vcs = .Git }
+        b.mesa.app.aviso = ""
+        for error in ["", "permission denied", "index.lock"] {
+            b.turno()
+            assert b.mesa.app.trabajos_kai[0].accion is .RespaldoGit { hilo: "hs1" }
+            let _ = b.kai("s1", ResultadoKai { error: error.clone() })
+            assert b.mesa.app.respaldos.is_empty()
+            if !b.mesa.app.aviso.is_empty() { std.r#test.fail_msg(b.mesa.app.aviso); return }
+            assert !(b.mesa.app.continuidad_de("s1", "hs1") is .Some(v) && !v.revision_wip.is_empty())
+        }
+    }
+}
+
+/// Ejecuta el mismo renglón y entorno que recibiría la terminal, sin servidor.
+priv fn git_en_terminal(ruta: str, casa: str, accion: OperacionKai) -> ResultadoKai needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } fails { std.json.Bad, ErrorVcs } {
+    let app = App.nueva("", "")
+    let clave = app.encolar_kai("otra", ruta, accion.clone())
+    let .A { encargo: .TerminalDeKai { carga }, .. } = app.ordenes[0] else { return ResultadoKai { error: "Missing terminal" } }
+    let env = cur(carga).field("env")?
+    let args: Vec<str> = ["HOME=$casa"]
+    while env.next_field()? is .Some(f) { args.push("${std.text.from_utf8_slice(f.key_raw) ?? ""}=${f.value.as_str()?}") }
+    for a in ["/bin/sh", "-c", RENGLON_KAI] { args.push(a.clone()) }
+    let data = correr("/usr/bin/env", args, casa)?
+    app.oir_kai("otra", "", Contestacion { valor: "{\"type\":\"output\",\"data\":${js(data)}}", error: "" })
+    app.retirar_kai(clave) ?? ResultadoKai { error: "Missing reply" }
+}
+
+@timeout(ms: 60_000)
+test "Git real respalda sin tocar el índice y recupera commits locales con o sin cambios encima" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-relevo-git-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let casa = correr("/bin/pwd", ["-P"], tmp.path())?.trim()
+        let a = repo("$casa/a ' local")
+        let b = repo("$casa/b ; otra")
+        let _ = a.inicializar(.Git)?
+        let _ = a.correr_git(["config", "user.name", "t4"])?
+        let _ = a.correr_git(["config", "user.email", "t4@localhost"])?
+        let _ = a.correr_git(["config", "commit.gpgsign", "false"])?
+        escribir("${a.ruta}/.gitignore", "privado\n")?
+        escribir("${a.ruta}/uno", "base")?
+        assert commitear_todo(a, "base").is_ok()
+        let subir = OperacionKai.RespaldoGit { hilo: "original" }
+        let sin = ejecutar_kai(a.ruta, casa, subir)
+        assert sin.error.is_empty() && sin.valor.is_empty()
+        let remoto = "$casa/origin.git"
+        let _ = a.correr_git(["init", "-q", "--bare", "-b", "main", remoto.clone()])?
+        let _ = a.correr_git(["remote", "add", "origin", remoto.clone()])?
+        let _ = a.correr_git(["push", "-qu", "origin", "main"])?
+        let _ = a.correr_git(["clone", "-q", remoto.clone(), b.ruta.clone()])?
+        assert ejecutar_kai(a.ruta, casa, subir).valor.trim() == "limpio"
+        for texto in ["dos", "tres"] {
+            escribir("${a.ruta}/uno", texto)?
+            assert commitear_todo(a, texto).is_ok()
+        }
+        let padre = a.correr_git(["rev-parse", "HEAD"])?.trim()
+        let app = App.nueva(casa, "$casa/t4.db")
+        let h = Hilo { id: "original", servidor: "s1", proyecto: "p", titulo: "git", copia: a.ruta.clone() }
+        for sucio in [false, true] {
+            let nuevo = if sucio { "sucio" } else { "limpio" }
+            if sucio {
+                escribir("${a.ruta}/uno", "en el índice")?
+                let _ = a.correr_git(["add", "uno"])?
+                escribir("${a.ruta}/uno", "en disco")?
+                escribir("${a.ruta}/otro", "nuevo")?
+                escribir("${a.ruta}/privado", "ignorado")?
+            }
+            let indice = a.correr_git(["write-tree"])?
+            let subido = if sucio { git_en_terminal(a.ruta, casa, subir)? } else { ejecutar_kai(a.ruta, casa, subir) }
+            if !subido.error.is_empty() { std.r#test.fail_msg(subido.error); return }
+            app.anotar_git(h, subido.valor)
+            let db = Almacen.abrir(app.db_ruta)?
+            defer Almacen.cerrar(move db)
+            let v = db.continuidades()?[0].clone()
+            assert v.git_sucio == sucio && v.padres == padre && v.commit_wip == v.revision_wip
+            assert repo(remoto).correr_git(["rev-parse", "refs/t4/wip/original"])?.trim() == v.commit_wip
+            assert a.correr_git(["write-tree"])? == indice && a.correr_git(["rev-parse", "HEAD"])?.trim() == padre
+            let traer = OperacionKai.RelevoGit { anterior: "original", hilo: nuevo.clone(), sha: v.commit_wip.clone(), padre: padre.clone(), sucio }
+            let traido = if sucio { git_en_terminal(b.ruta, casa, traer)? } else { ejecutar_kai(b.ruta, casa, traer) }
+            if !traido.error.is_empty() { std.r#test.fail_msg(traido.error); return }
+            let w = repo(ruta_cow(casa, "git", nuevo))
+            assert w.correr_git(["branch", "--show-current"])?.trim() == "t4-$nuevo" && w.correr_git(["rev-parse", "HEAD"])?.trim() == padre
+            assert w.correr_git(["diff", "--cached"])?.is_empty() && b.correr_git(["status", "--porcelain"])?.is_empty()
+            if sucio {
+                assert std.sys.Fs.read_text("${w.ruta}/uno")? == "en disco" && std.sys.Fs.read_text("${w.ruta}/otro")? == "nuevo"
+                assert !std.sys.Fs.exists("${w.ruta}/privado")? && a.correr_git(["show", ":uno"])? == "en el índice"
+            } else { assert w.correr_git(["status", "--porcelain"])?.is_empty() }
+        }
+        // Un servidor que rechaza la escritura conserva el respaldo anterior.
+        let _ = a.correr_git(["config", "remote.origin.receivepack", "false"])?
+        assert !ejecutar_kai(a.ruta, casa, subir).error.is_empty()
+    }
+}

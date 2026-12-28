@@ -1,0 +1,124 @@
+namespace t4
+
+/// Un `security` de mentira: guarda en archivos y anota con qué argumentos lo llamaron. El llavero de
+/// verdad no se toca en ninguna prueba.
+priv const SECURITY_FALSO: str = r#"#!/bin/sh
+d=$(dirname "$0")/datos; mkdir -p "$d"
+echo "$@" >> "$d/llamadas"
+case "$1" in
+  -i) while IFS= read -r l; do
+        eval "set -- $l"
+        [ "$1" = add-generic-password ] && [ "$2" = -U ] && [ "$4" = local.t4 ] || exit 1
+        printf %s "$8" > "$d/$6"
+      done ;;
+  find-generic-password) [ -f "$d/$5" ] && [ "$3" = local.t4 ] || exit 44; cat "$d/$5"; echo ;;
+  delete-generic-password) rm "$d/$5" ;;
+esac
+"#
+
+test "en la Mac la credencial va al llavero sin pasar por los argumentos" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-llavero-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let programa = tmp.join("security")?
+        std.sys.write_text(programa, SECURITY_FALSO)?
+        let _ = correr("/bin/chmod", ["+x", programa.clone()], tmp.path())?
+        provide { LlaveroMac(programa) } {
+            assert Llavero.leer("srv-1") is .None
+            assert Llavero.guardar("srv-1", "ficha.secreta_1") && Llavero.guardar("srv-2", "otra")
+            assert Llavero.leer("srv-1") == .Some("ficha.secreta_1") && Llavero.leer("srv-2") == .Some("otra")
+            assert Llavero.guardar("srv-1", "nueva") && Llavero.leer("srv-1") == .Some("nueva")
+            Llavero.borrar("srv-1")
+            assert Llavero.leer("srv-1") is .None && Llavero.leer("srv-2") == .Some("otra")
+            // Lo que habría que escapar, o no entra en una línea, se rechaza en vez de guardarse mal.
+            let largo = ""
+            for _ in 0..5000 { largo.push("x") }
+            for mala in ["", "a b", "a\"b", "a\\b", "a\nb", largo] { assert !Llavero.guardar("srv-3", mala) }
+        }
+        let llamadas = std.sys.Fs.read_text(tmp.join("datos/llamadas")?)?
+        assert llamadas.contains("find-generic-password -s local.t4 -a srv-1 -w") && !llamadas.contains("secreta")
+    }
+}
+
+test "sin programa de llavero no se da por guardado" {
+    provide { std.sys.Host, LlaveroMac("/no/existe") } { assert !Llavero.guardar("a", "b") && Llavero.leer("a") is .None }
+    provide { LlaveroMemoria } {
+        assert Llavero.guardar("a", "b") && Llavero.leer("a") == .Some("b")
+        Llavero.borrar("a")
+        assert Llavero.leer("a") is .None
+    }
+}
+
+/// Un `secret-tool` de mentira, con lo mismo que pide el de verdad. Con el archivo `apagado` al lado, contesta como sin
+/// ningún llavero en el escritorio.
+priv const SECRET_TOOL_FALSO: str = r#"d=$(dirname "$0")/datos; mkdir -p "$d"
+echo "$@" >> "$d/llamadas"
+[ ! -e "$d/apagado" ] || { echo "secret-tool: The name org.freedesktop.secrets was not provided by any .service files" >&2; exit 1; }
+orden=$1; shift
+[ "$orden" != store ] || { [ "$1" = --label=T4 ] || exit 2; shift; }
+[ "$1 $2 $3" = "service local.t4 account" ] || exit 2
+case "$orden" in
+  store) cat > "$d/$4" ;;
+  lookup) [ -f "$d/$4" ] || exit 1; cat "$d/$4" ;;
+  clear) rm "$d/$4" ;;
+esac"#
+
+priv fn permisos(ruta: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.stat(ruta)?.mode.to_u64() % 512 }
+
+test "en Linux la credencial va al Secret Service, sin pasar por los argumentos ni quedar en un archivo" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-secretos-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (programa, carpeta) = (tmp.join("secret-tool")?, tmp.join("t4/credenciales")?)
+        programa_falso(programa, SECRET_TOOL_FALSO)?
+        provide { LlaveroLinux(programa, carpeta) } {
+            assert Llavero.leer("srv-1") is .None
+            assert Llavero.guardar("srv-1", "ficha.secreta_1") && Llavero.guardar("srv-2", "con \"comillas\" secreta")
+            assert Llavero.leer("srv-1") == .Some("ficha.secreta_1") && Llavero.leer("srv-2") == .Some("con \"comillas\" secreta")
+            // Tal cual, sin un salto de línea de más.
+            assert std.sys.Fs.read_text(tmp.join("datos/srv-1")?)? == "ficha.secreta_1"
+            assert Llavero.guardar("srv-1", "nueva") && Llavero.leer("srv-1") == .Some("nueva")
+            Llavero.borrar("srv-1")
+            assert Llavero.leer("srv-1") is .None && Llavero.leer("srv-2") is .Some(_)
+            for mala in ["", " x", "x\n"] { assert !Llavero.guardar("srv-3", mala) }
+        }
+        assert !std.sys.Fs.exists(carpeta)?
+        let llamadas = std.sys.Fs.read_text(tmp.join("datos/llamadas")?)?
+        assert llamadas.contains("store --label=T4 service local.t4 account srv-1") && !llamadas.contains("secreta") && !llamadas.contains("nueva")
+    }
+}
+
+test "en Linux sin llavero queda en un archivo que solo lee la persona" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-secretos-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (programa, carpeta) = (tmp.join("secret-tool")?, tmp.join("t4/credenciales")?)
+        // Sin el programa, y con el programa pero sin quien le conteste.
+        provide { LlaveroLinux("/no/existe", carpeta) } {
+            assert Llavero.leer("srv-1") is .None && Llavero.guardar("srv-1", "uno") && Llavero.leer("srv-1") == .Some("uno")
+        }
+        assert permisos(carpeta)? == 0o700 && permisos("$carpeta/srv-1.ficha")? == 0o600
+        programa_falso(programa, SECRET_TOOL_FALSO)?
+        std.sys.Fs.make_dir_all(tmp.join("datos")?)?
+        std.sys.write_text(tmp.join("datos/apagado")?, "")?
+        // Una carpeta que ya estaba abierta a otros se cierra.
+        let _ = correr("/bin/chmod", ["755", carpeta.clone()], "/")?
+        provide { LlaveroLinux(programa, carpeta) } {
+            assert Llavero.guardar("srv-1", "dos") && Llavero.leer("srv-1") == .Some("dos")
+            assert permisos(carpeta)? == 0o700 && permisos("$carpeta/srv-1.ficha")? == 0o600
+            // Un id que no sirve de nombre no se escribe en ningún lado.
+            assert !Llavero.guardar("../srv", "x")
+            // Volvió el llavero: lo que estaba en el archivo sigue valiendo, y lo próximo que se guarda se muda.
+            std.sys.Fs.remove(tmp.join("datos/apagado")?)?
+            assert Llavero.leer("srv-1") == .Some("dos")
+            assert Llavero.guardar("srv-1", "tres") && !std.sys.Fs.exists("$carpeta/srv-1.ficha")? && Llavero.leer("srv-1") == .Some("tres")
+            // Y si se vuelve a ir, manda lo último.
+            std.sys.write_text(tmp.join("datos/apagado")?, "")?
+            assert Llavero.guardar("srv-1", "cuatro")
+            std.sys.Fs.remove(tmp.join("datos/apagado")?)?
+            assert Llavero.leer("srv-1") == .Some("cuatro")
+            Llavero.borrar("srv-1")
+            assert Llavero.leer("srv-1") is .None
+        }
+    }
+}

@@ -1,0 +1,122 @@
+namespace t4
+
+priv const DONDE: str = "$CHAT/pie/donde"
+
+priv const RAMAS: str = r#"{"refs":[{"name":"otra","current":true,"isDefault":false,"worktreePath":"/x"},{"name":"main","current":false,"isDefault":true,"worktreePath":null},{"name":"origin/main","isRemote":true,"remoteName":"origin","current":false,"isDefault":false,"worktreePath":null}],"isRepo":true,"hasPrimaryRemote":true,"nextCursor":null,"totalCount":3}"#
+
+/// Un hilo nuevo en `/x`, que es un repositorio, con las ramas ya contestadas.
+priv fn banco_con_ramas() -> Banco needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } fails { std.json.Bad } {
+    let b = banco_con_hilo()?
+    b.mesa.app.remotos[0].vcs = .Git
+    b.empezar_en("s1:p")
+    let p = [x.clone() for x in b.preguntado() if x.0 == "vcs.listRefs"]
+    assert p.len() == 1 && p[0].1 == "{\"cwd\":\"/x\",\"limit\":100}"
+    assert !b.se_ve(DONDE)
+    b.avisar(.Dato { de: .Ramas { proyecto: "s1:p", busca: "" }, valor: RAMAS, error: "" })
+    b
+}
+
+priv fn Banco.lanzado(mut b: Banco) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } {
+    b.mesa.app.ordenes.clear()
+    b.escribir("$COMP/campo", "", "Hacelo")
+    b.tocar("$COMP/controles/mandar")
+    for m in b.mandado() { if m.starts_with("s1 lanzar") { return m.clone() } }
+    ""
+}
+
+test "un hilo nuevo va en la carpeta del proyecto, o en una copia desde la rama que se elija" {
+    provide { std.sys.Host } {
+        let b = banco_con_ramas()?
+        assert b.se_ve("$DONDE/modo") && !b.se_ve("$DONDE/base") && b.mesa.app.copia_elegida() == .Misma
+        b.tocar("$DONDE/modo")
+        b.tocar("$FLOTA/worktree")
+        // Sin elegir ninguna sale de la principal, no de la que está puesta.
+        assert b.se_ve("$DONDE/base") && b.mesa.app.copia_elegida() == (Copia.Aparte { base: "main", de_origen: false }) && b.mesa.app.rotulo_de_base() == "From main"
+        b.tocar("$DONDE/base")
+        assert b.se_ve("$FLOTA/ramas/r-main/esta") && !b.se_ve("$FLOTA/buscar")
+        b.tocar("$FLOTA/ramas/r-origin~main")
+        let m = b.lanzado()
+        assert m.contains("\"workspaceStrategy\":{\"type\":\"worktree\",\"baseRef\":\"origin/main\"}")
+
+        // El que sigue empieza de cero.
+        let c = banco_con_ramas()?
+        assert c.lanzado().contains("\"workspaceStrategy\":{\"type\":\"root\"}")
+    }
+}
+
+test "los ajustes del servidor dicen dónde empieza un hilo nuevo" {
+    provide { std.sys.Host } {
+        let b = banco_con_ramas()?
+        let texto = r#"{"settings":{"defaultThreadEnvMode":"worktree","newWorktreesStartFromOrigin":true,"projectSettingsOverrides":{"q":{"defaultThreadEnvMode":"local","newWorktreesStartFromOrigin":false}}}}"#
+        let c = leer_config(std.json.Cursor.new(texto))?
+        assert c.va_aparte("p") && c.va_de_origen("p") && !c.va_aparte("q") && !c.va_de_origen("q")
+        let .Some(suya) = b.mesa.app.equipos[0].config.clone() else { assert false; return }
+        suya.aparte = true
+        suya.de_origen = true
+        b.avisar(.Configurado { config: suya })
+        // Una rama de acá trae lo último del remoto; una del remoto ya lo es.
+        assert b.mesa.app.copia_elegida() == (Copia.Aparte { base: "main", de_origen: true }) && b.mesa.app.rotulo_de_base() == "From main (remote)"
+        actualizar(mut b.mesa.app, cop(.Base { rama: RamaBase { nombre: "origin/main", remota: true } }))
+        assert b.mesa.app.copia_elegida() == (Copia.Aparte { base: "origin/main", de_origen: false })
+        actualizar(mut b.mesa.app, cop(.Aparte { si: false }))
+        assert b.mesa.app.copia_elegida() == .Misma
+        assert (Copia.Aparte { base: "a \"b\"", de_origen: true }).json() == r#"{"type":"worktree","baseRef":"a \"b\"","startFromOrigin":true}"#
+    }
+}
+
+test "muchas ramas se buscan en el servidor y lo elegido no se pierde" {
+    provide { std.sys.Host } {
+        let b = banco_con_ramas()?
+        actualizar(mut b.mesa.app, cop(.Aparte { si: true }))
+        b.avisar(.Dato { de: .Ramas { proyecto: "s1:p", busca: "" }, valor: RAMAS.replace("\"nextCursor\":null", "\"nextCursor\":3"), error: "" })
+        b.mesa.app.ordenes.clear()
+        b.tocar("$DONDE/base")
+        b.escribir("$FLOTA/buscar", "", "fe")
+        let p = b.preguntado()
+        assert p.len() == 1 && p[0].1 == "{\"cwd\":\"/x\",\"query\":\"fe\",\"limit\":100}"
+        // Una respuesta vieja no pisa lo que se busca ahora.
+        b.avisar(.Dato { de: .Ramas { proyecto: "s1:p", busca: "f" }, valor: "{\"refs\":[],\"isRepo\":true}", error: "" })
+        assert b.se_ve("$FLOTA/ramas/r-main")
+        b.avisar(.Dato { de: .Ramas { proyecto: "s1:p", busca: "fe" }, valor: "{\"refs\":[{\"name\":\"feat/x\"}],\"isRepo\":true}", error: "" })
+        b.tocar("$FLOTA/ramas/r-feat~x")
+        assert b.mesa.app.copia_elegida() == (Copia.Aparte { base: "feat/x", de_origen: false }) && b.mesa.app.copias.busca == ""
+        // En el celular el campo es de Android.
+        b.mesa.app.movil.activo = true
+        b.dibujar()
+        b.tocar("$DONDE/base")
+        assert [c.cual.clone() for c in b.mesa.app.campos()] == [Campo.RamaBase] && b.se_ve("$FLOTA/buscar")
+    }
+}
+
+test "sin repositorio, o si el servidor no contesta, no se ofrece elegir" {
+    provide { std.sys.Host } {
+        let b = banco_con_hilo()?
+        b.empezar_en("s1:p")
+        for x in b.preguntado() { assert x.0 != "vcs.listRefs" }
+        let c = banco_con_hilo()?
+        c.mesa.app.remotos[0].vcs = .Git
+        c.empezar_en("s1:p")
+        for r in [("", "Nope"), ("{\"refs\":[],\"isRepo\":true}", ""), ("{\"refs\":[],\"isRepo\":false}", ""), ("roto", "")] {
+            c.avisar(.Dato { de: .Ramas { proyecto: "s1:p", busca: "" }, valor: r.0.clone(), error: r.1.clone() })
+            assert !c.se_ve(DONDE) && c.mesa.app.copia_elegida() == .Misma
+        }
+    }
+}
+
+test "Kai sin team permite Local y CoW branch sin referencias ni base Git" {
+    provide { std.sys.Host } {
+        let b = banco_con_hilo()?
+        b.mesa.app.remotos[0].vcs = .Kai
+        b.empezar_en("s1:p")
+        for x in b.preguntado() { assert x.0 != "vcs.listRefs" }
+        assert b.se_ve("$DONDE/modo") && b.mesa.app.copia_elegida() == .Misma
+        b.tocar("$DONDE/modo")
+        b.tocar("$FLOTA/worktree")
+        assert !b.se_ve("$DONDE/base") && b.mesa.app.copia_elegida() == .CoW
+        assert Copia.CoW.json().is_empty()
+        assert (Copia.Kai { rama: "t4-h", ruta: "" }).json().is_empty()
+        assert (Copia.Kai { rama: "t4-h", ruta: "/a b" }).json() == r#"{"type":"existing_worktree","worktreePath":"/a b","branch":"t4-h"}"#
+        b.avisar(.Dato { de: .Ramas { proyecto: "s1:p", busca: "" }, valor: RAMAS, error: "" })
+        assert b.mesa.app.copias.ramas.is_empty() && !b.se_ve("$DONDE/base")
+    }
+}

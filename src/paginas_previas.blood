@@ -1,0 +1,51 @@
+/// ↑ comparte la carga de historia con el chat, la búsqueda y /fork. Solo guarda la
+/// intención de avanzar un mensaje, nunca una segunda copia de las filas.
+namespace t4
+
+pub fn App.mostrando_previo(s: App) -> bool {
+    !s.previos.de.is_empty() && s.previos.puesto == s.borrador.texto && s.borrador.adjuntos.is_empty()
+        && s.borrador.cita is .None && s.borrador.citas.is_empty() && s.borrador.corrige.is_empty()
+}
+
+pub fn App.cancelar_pagina_previa(mut s: App) {
+    s.previos.pedido = 0
+    s.previos.cursores = []
+}
+
+/// Editar, aun si después se deshace, termina el recorrido. Si todavía no había
+/// ningún mensaje propio, el texto a cuidar es el que quedó en el campo al pedir ↑.
+pub fn App.revisar_previos(mut s: App) {
+    if s.previos.pedido == 0 && s.previos.de.is_empty() { return }
+    if s.previos.puesto != s.borrador.texto || !s.borrador.adjuntos.is_empty() || s.borrador.cita is .Some(_) || !s.borrador.citas.is_empty() || !s.borrador.corrige.is_empty() {
+        s.previos = Previos {}
+        return
+    }
+    if s.previos.pedido != 0 && !s.trayendo { s.cancelar_pagina_previa() }
+}
+
+pub fn App.pedir_pagina_previa(mut s: App) -> bool {
+    if s.antes.is_empty() || s.previos.cursores.contains(s.antes) {
+        s.cancelar_pagina_previa()
+        return false
+    }
+    if !s.trayendo { s.pedir_mas_atras() }
+    if !s.trayendo {
+        s.cancelar_pagina_previa()
+        return false
+    }
+    s.previos.cursores.push(s.antes.clone())
+    s.previos.pedido = s.pagina_pedida
+    s.previos.puesto = s.borrador.texto.clone()
+    true
+}
+
+/// Se llama una vez que el chat aceptó la página del hilo y pedido correctos.
+pub fn App.tras_pagina_para_previos(mut s: App, error: str) {
+    if s.previos.pedido == 0 || s.previos.pedido != s.pagina_pedida { return }
+    if !error.is_empty() || s.previos.puesto != s.borrador.texto {
+        s.cancelar_pagina_previa()
+        return
+    }
+    s.previos.pedido = 0
+    let _ = s.paso_previo(false)
+}

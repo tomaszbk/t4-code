@@ -1,0 +1,643 @@
+/// La lista de hilos: a la izquierda en la Mac, la primera pantalla en el celular.
+namespace t4
+
+/// Cuántos hilos terminados se muestran hasta pedirlos todos.
+priv const TERMINADOS: u64 = 30
+
+pub fn Estilos.alto_de_fila(e: Estilos) -> f32 { if e.movil { 24.0 + 40.0 * e.k } else { 58.0 * e.k } }
+
+/// Lo que separa una fila de la que sigue.
+priv const ENTRE_FILAS: f32 = 3.0
+
+pub fn Estilos.alto_de_seccion(e: Estilos) -> f32 { if e.movil { 44.0 } else { 32.0 } }
+
+/// En la Mac lo pospuesto y lo terminado van en un solo renglón (`variant="slim"` de T3), y en la lista compacta, todo.
+priv fn Estilos.es_fina(e: Estilos, cual: Seccion) -> bool { !e.movil && (e.densa || cual is .Pospuesto || cual is .Terminado) }
+
+pub fn Estilos.alto_de(e: Estilos, cual: Seccion) -> f32 { if e.es_fina(cual) { 36.0 * e.k } else { e.alto_de_fila() } }
+
+priv fn barra(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    v.col("barra", ui.Box { w: if e.movil { .Fill } else { .Fixed { pt: e.ancho_barra } }, h: .Fill, style: e.barra }) { mut v =>
+        cabeza_de_barra(s, e, mut v)
+        if e.movil && s.equipos.is_empty() && s.lista_de_proyectos().is_empty() { sin_equipos(s, e, mut v) } else { v.scroll("listas", ui.Box { w: .Fill, h: .Fill, gap: ENTRE_FILAS, pad: ui.Insets.xy(8.0, 4.0) }) { mut v => hilos(s, e, mut v) } }
+        if s.movil.activo && s.aviso.len() > 0 { v.text_box("aviso", s.aviso, .Fill, .Hug, v.style(ui.Style { pad: ui.Insets.xy(18.0, 6.0), ..v.lookup_style(e.apagado) })) }
+        if e.apretado() { return }
+        if e.movil { capsula(s, e, mut v) }
+        if !e.movil && s.hoja_abierta() { v.spacer("pie", .Fill, .Fixed { pt: ALTO_PIE }) }
+        else { pie_de_barra(s, e, mut v) }
+    }
+}
+
+priv fn App.aviso_en_equipos(s: App) -> bool {
+    for q in s.equipos { if q.reclamando || !(q.enlace is .EnLinea) { return true } }
+    !s.movil.activo && s.equipos.is_empty() && s.puede_arrancar_t3()
+}
+
+/// El aviso ocupa el icono de Devices. La lista conserva el mismo alto al reconectar.
+priv fn boton_de_equipos(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    let lado = if e.movil { 44.0f32 } else { 36.0f32 }
+    let aviso = s.aviso_en_equipos()
+    let estilo = if s.pagina is .Equipos && !s.conf.abierto { e.de_icono_prendido } else { e.de_icono }
+    v.stack("Devices", ui.Box { w: .Fixed { pt: lado }, h: .Fixed { pt: lado }, style: estilo }) { mut v =>
+        v.on_click(aj(.Ir { pagina: .Equipos }))
+        v.describe(0, if aviso { "Devices · Check connection" } else { "Devices" })
+        v.row("equipo", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            icono(e, "icono", .Equipos, .Apagado, if e.movil { 20.0 } else { 18.0 }, mut v)
+        }
+        if aviso {
+            let margen = lado / 2.0 - if e.movil { 14.0 } else { 13.0 }
+            v.row("aviso", ui.Box { w: .Fill, h: .Fill, justify: .End, pad: ui.Insets { top: margen, right: margen } }) { mut v =>
+                let punto = v.style(ui.Style { bg: .Some(hex(if e.oscuro { 0xf5c451 } else { 0xe6ab12 })), radius: 4.0 })
+                v.rect("punto", ui.Box { w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 7.0 }, style: punto })
+            }
+        }
+    }
+}
+
+priv const ALTO_PIE: f32 = 44.0
+
+priv fn pie_de_barra(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    v.row("paginas", ui.Box { w: .Fill, h: .Fixed { pt: if e.movil { 56.0 } else { ALTO_PIE } }, gap: 2.0, align: .Center, pad: ui.Insets.xy(if e.movil { 6.0 } else { 8.0 }, 0.0) }) { mut v =>
+        boton_de_pie(e, "Settings", .Engranaje, .Apagado, "Settings", s.conf.abierto, aj(.Configurar { seccion: .None }), mut v)
+        boton_de_equipos(s, e, mut v)
+        boton_de_pie(e, "Usage", .Consumo, .Apagado, "Usage", s.pagina is .Consumo && !s.conf.abierto, aj(.Ir { pagina: .Consumo }), mut v)
+        if !e.movil {
+            v.spacer("aire", .Fill, .Fixed { pt: 1.0 })
+            boton_de_version(s, e, mut v)
+        }
+    }
+}
+
+/// Los de abajo son más grandes que los demás: el `size-8` de T3.
+priv fn boton_de_pie(e: Estilos, clave: str, cual: Icono, tinta: Tinta, dice: str, prendido: bool, move msg: Msg, mut v: ui.View<Msg>) {
+    boton_icono_de(e, clave, (cual, tinta, if e.movil { 20.0 } else { 18.0 }), if e.movil { 44.0 } else { 36.0 }, dice, if prendido { e.de_icono_prendido } else { e.de_icono }, msg, mut v)
+}
+
+/// El renglón de buscar en la Mac.
+priv const ALTO_BUSCAR: f32 = 40.0
+
+/// En el celular, todo en un renglón. En la Mac, como en T3: a la derecha del semáforo, plegar la barra, la
+/// marca y las flechas, a la altura del encabezado del chat, y abajo buscar, filtrar y un hilo nuevo.
+priv fn cabeza_de_barra(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    if !e.movil { v.row("titulo", ui.Box { w: .Fill, h: .Fixed { pt: ALTO_ENCABEZADO }, align: .Center, pad: ui.Insets { left: s.borde_de_ventana(), right: 12.0 } }) { mut v =>
+        boton_icono(e, "plegar", .BarraCerrar, .Apagado, "Hide sidebar", false, .PlegarBarra, mut v)
+        // Un ancho entero: con el justo de las letras, las flechas caen entre dos píxeles y se ven borrosas.
+        let letras = std.f32.ceil(v.measure_text("T4", ui.Font.sized(14.0 * e.k, ui.FACE_SEMIBOLD)))
+        v.row("nombre", ui.Box { w: .Fixed { pt: 8.0 + letras + 8.0 }, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            // Ese punto de abajo deja las mayúsculas a la misma altura que los íconos de al lado.
+            v.text("marca", "T4", v.style(ui.Style { pad: ui.Insets { bottom: 1.0 }, ..v.lookup_style(e.marca) }))
+        }
+        flechas(s, e, mut v)
+    } }
+    let arriba = if e.movil { s.movil.margen.top } else { 0.0 }
+    let pad = if e.movil { ui.Insets { left: 18.0, right: 6.0, top: arriba } } else { ui.Insets { left: 18.0, right: 12.0, bottom: 4.0 } }
+    v.row("cabeza", ui.Box { w: .Fill, h: .Fixed { pt: if e.movil { 56.0 + arriba } else { ALTO_BUSCAR } }, gap: if e.movil { 6.0 } else { 4.0 }, align: .Center, style: if e.movil { e.arriba } else { e.barra }, pad }) { mut v =>
+        if e.movil {
+            icono(e, "logo", .T4, .Propia, 20.0, mut v)
+            v.text("marca", "T4", e.marca)
+        }
+        v.row("buscar", ui.Box { w: .Fill, gap: if e.movil { 0.0 } else { 4.0 }, align: .Center, pad: ui.Insets { left: if e.movil { 11.0 } else { 0.0 } } }) { mut v =>
+            icono(e, "icono", .Buscar, .Apagado, if e.movil { 18.0 } else { 16.0 }, mut v)
+            v.field("filtro", "Search", s.filtro, ui.FieldSpec { h: .Fixed { pt: if e.movil { 44.0 * e.k } else { 32.0 } }, style: if s.filtro.len() == 0 { e.limpio_vacio } else { e.limpio } }, { move t => .Filtrar { texto: t } })
+        }
+        if s.filtro.len() > 0 { boton_icono(e, "borrar", .Cerrar, .Apagado, "Clear search", false, .Filtrar { texto: "" }, mut v) } else {
+            boton_icono(e, "filtrar", .Filtrar, if s.filtra() && !e.movil { .Texto } else { .Apagado }, "Filter by project", s.elegir is .Filtro, .Elegir { que: .Filtro }, mut v)
+            boton_icono(e, "nuevo", .Nuevo, .Apagado, "New thread", s.elegir is .Nuevo, .Elegir { que: .Nuevo }, mut v)
+        }
+    }
+    if e.movil { v.rect("filo", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: e.raya }) }
+    elegido(s, e, mut v)
+}
+
+/// El proyecto por el que se está filtrando.
+priv fn elegido(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    if !s.filtra() { return }
+    let .Some(p) = s.proyecto_elegido() else { return }
+    v.row("elegido", ui.Box { w: .Fill, gap: 8.0, align: .Center, pad: ui.Insets { left: 18.0, right: if e.movil { 6.0 } else { 10.0 }, top: if e.movil { 4.0 } else { 0.0 }, bottom: 4.0 } }) { mut v =>
+        insignia(s, e, "insignia", p, 16.0, mut v)
+        v.text_box("nombre", recortar(p.titulo, e.pt(14.0, 14.0), e.ancho_de_barra() - 120.0), .Fill, .Hug, e.renglon)
+        marca_de_vcs(e, p.vcs, mut v)
+        boton_icono(e, "todos", .Cerrar, .Apagado, "Show every project", false, .ElegirProyecto { servidor: p.servidor.clone(), id: p.id.clone() }, mut v)
+    }
+}
+
+pub fn Estilos.ancho_de_barra(e: Estilos) -> f32 { if e.movil { e.ancho } else { e.ancho_barra } }
+
+priv fn marca_de_vcs(e: Estilos, vcs: Vcs, mut v: ui.View<Msg>) {
+    match vcs {
+        .Kai => v.text("vcs", "Kai", e.tenue),
+        .Git => v.text("vcs", "Git", e.tenue),
+        .Ninguno => (),
+    }
+}
+
+/// El ancho de la lista que abren filtrar y el hilo nuevo.
+pub fn Estilos.ancho_de_elegir(e: Estilos) -> f32 { if e.movil { e.ancho - 20.0 } else { 288.0 } }
+
+pub fn campo_de_proyectos() -> ui.Id { ui.key("raiz").child("elegir").child("lugar").child("panel").child("buscar").child("campo") }
+
+priv fn coincide_proyecto(s: App, p: ProyectoLocal, palabras: [str]) -> bool {
+    let donde = if p.servidor.is_empty() { "Local" } else { s.nombre_de_equipo(p.servidor) }
+    let datos = sin_tildes("${p.titulo} ${p.ruta} $donde")
+    for x in palabras { if !datos.contains(x) { return false } }
+    true
+}
+
+/// Buscar también en los otros equipos de un mismo proyecto, sin duplicar la fila.
+pub fn App.proyectos_de_inicio(s: App) -> Vec<ProyectoLocal> {
+    let proyectos = s.uno_por_grupo(s.para_empezar())
+    let palabras = palabras_de(s.busca_proyecto)
+    if palabras.is_empty() { return proyectos }
+    proyectos.retain { p =>
+        let coincide = coincide_proyecto(s, p, palabras)
+        if !coincide && !s.logicos.is_empty() {
+            for otro in s.equivalentes(p.clave()) { if coincide_proyecto(s, otro, palabras) { coincide = true; break } }
+        }
+        coincide
+    }
+    // Una coincidencia de título gana a las que solo coinciden con la PC o la ruta.
+    let busca = std.text.join(palabras, " ")
+    proyectos.sort_by { a, b =>
+        let primero = sin_tildes(a.titulo).starts_with(busca)
+        let segundo = sin_tildes(b.titulo).starts_with(busca)
+        if primero == segundo { std.text.cmp(a.titulo.lower(), b.titulo.lower()) } else if primero { .Less } else { .Greater }
+    }
+    proyectos
+}
+
+pub fn App.muestra_suelto(s: App) -> bool {
+    for palabra in palabras_de(s.busca_proyecto) { if !"no project".contains(palabra) { return false } }
+    !s.movil.activo || !s.en_linea().is_empty()
+}
+
+/// Enter y el resaltado comparten el mismo desempate. Los títulos directos ya van primero.
+pub fn App.gana_suelto(s: App, proyectos: [ProyectoLocal]) -> bool {
+    if !s.muestra_suelto() { return false }
+    let busca = std.text.join(palabras_de(s.busca_proyecto), " ")
+    proyectos.is_empty() || ("no project".starts_with(busca) && !sin_tildes(proyectos[0].titulo).starts_with(busca))
+}
+
+/// Lo que hay en la lista que abren.
+priv fn elegir_proyecto(s: App, e: Estilos, entra: f32, mut v: ui.View<Msg>) {
+    let nuevo = s.elegir is .Nuevo
+    let buscando = nuevo && !s.busca_proyecto.trim().is_empty()
+    let proyectos = if nuevo { s.proyectos_de_inicio() } else { s.uno_por_grupo(s.lista_de_proyectos()) }
+    if nuevo && e.movil && s.en_linea().is_empty() {
+        v.text_box("sin-conexion", "No computers online", .Fill, .Hug, v.style(ui.Style { pad: ui.Insets.xy(10.0, 6.0), ..v.lookup_style(e.apagado) }))
+        if proyectos.is_empty() && !buscando { return }
+    }
+    let suelto = nuevo && s.muestra_suelto()
+    let elige_suelto = buscando && s.gana_suelto(proyectos)
+    let repetidos = titulos_repetidos([p.titulo.clone() for p in proyectos])
+    let elegidos = if !nuevo && s.filtra() { s.hermanos(s.proyecto) } else { [] }
+    let fila = if e.movil { 24.0 + 20.0 * e.k } else { 32.0 }
+    if nuevo {
+        v.row("buscar", ui.Box { w: .Fill, h: .Fixed { pt: fila }, align: .Center, gap: 4.0, pad: ui.Insets { left: 8.0 } }) { mut v =>
+            icono(e, "lupa", .Buscar, .Apagado, 16.0, mut v)
+            v.field("campo", "Search projects...", s.busca_proyecto, ui.FieldSpec { h: .Fixed { pt: fila }, style: if s.busca_proyecto.is_empty() { e.limpio_vacio } else { e.limpio } }, { move t => .BuscarProyecto { texto: t } })
+            if buscando && (suelto || !proyectos.is_empty()) { v.on_key(.Enter, ui.Mods {}, .ElegirPrimerProyecto) }
+        }
+    } else {
+        v.text_box("que", "Projects", .Fill, .Hug, v.style(ui.Style { pad: ui.Insets.xy(10.0, 6.0), ..v.lookup_style(e.tenue) }))
+    }
+    if nuevo && !e.movil {
+        for q in s.equipos {
+            if q.es_de_aca() && !(q.enlace is .EnLinea) {
+                v.text_box("local-offline", "${q.servidor.nombre} · Offline", .Fill, .Hug, v.style(ui.Style { pad: ui.Insets.xy(10.0, 4.0), ..v.lookup_style(e.tenue) }))
+                break
+            }
+        }
+    }
+    if suelto {
+        v.row("sin-proyecto", ui.Box { w: .Fill, h: .Fixed { pt: fila }, gap: 9.0, align: .Center, style: if elige_suelto { e.hilo_elegido } else { e.hilo } }) { mut v =>
+            v.on_click(.SinProyecto)
+            icono(e, "icono", .Suelto, .Apagado, 16.0, mut v)
+            v.text_box("nombre", "No project", .Fill, .Hug, e.chico)
+        }
+    }
+    if proyectos.is_empty() && !suelto { v.text_box("nada", if buscando { "No projects found" } else { "No projects yet" }, .Fill, .Hug, v.style(ui.Style { pad: ui.Insets.xy(10.0, 6.0), ..v.lookup_style(e.apagado) })) }
+    let alto = std.num.min(proyectos.len().to_f32() * (fila + 2.0), std.num.max(std.num.min(entra - (fila + 2.0) * (if suelto { 2.0 } else { 1.0 }) - 40.0 * e.k, if e.movil { e.alto * 0.45 } else { 260.0 }), fila))
+    v.scroll("filas", ui.Box { w: .Fill, h: .Fixed { pt: alto }, gap: 2.0 }) { mut v =>
+        for i in 0..proyectos.len() {
+            let p = proyectos[i]
+            let msg: Msg = if nuevo { .NuevoEn { servidor: p.servidor.clone(), id: p.id.clone() } } else { .ElegirProyecto { servidor: p.servidor.clone(), id: p.id.clone() } }
+            v.row("proyecto-${p.clave()}", ui.Box { w: .Fill, h: .Fixed { pt: fila }, gap: 9.0, align: .Center, style: if (buscando && !elige_suelto && i == 0) || elegidos.contains(p.clave()) { e.hilo_elegido } else { e.hilo } }) { mut v =>
+                v.on_click(msg)
+                insignia(s, e, "insignia", p, 16.0, mut v)
+                let pt = e.pt(14.0, 14.0)
+                let chico = e.pt(12.0, 12.0)
+                let letra = ui.Font.sized(chico, ui.FACE_REGULAR)
+                let ancho = e.ancho_de_elegir() - 60.0 - if p.vcs is .Ninguno { 0.0 } else { 34.0 }
+                let donde = if repetidos.contains(p.titulo.lower()) && !s.es_suelto(p) { encajar(s.apodo_de_proyecto(p), letra, chico, ancho * 0.65, mut v) } else { "" }
+                let ocupa = if donde.is_empty() { 0.0f32 } else { v.measure_text(donde, letra) + 9.0 }
+                v.text_box("nombre", encajar(p.titulo, ui.Font.sized(pt, ui.FACE_REGULAR), pt, ancho - ocupa, mut v), .Fill, .Hug, e.chico)
+                if !donde.is_empty() { v.text("donde", donde, e.tenue) }
+                marca_de_vcs(e, p.vcs, mut v)
+            }
+        }
+    }
+    v.rect("raya", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: e.raya })
+    // En el celular el proyecto se crea en un servidor: hace falta uno.
+    if e.movil && s.equipos.is_empty() { fila_con_icono(e, "conectar-a", (.Equipos, .Apagado, 16.0), "Connect a computer", e.fila, .Abrir { modal: .Conectar }, mut v) } else {
+        fila_con_icono(e, "proyecto-nuevo", (.CarpetaNueva, .Apagado, 16.0), "New project", e.fila, .Abrir { modal: .Proyecto }, mut v)
+    }
+}
+
+priv fn sin_equipos(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    let muchas = s.halladas().len().to_f32() * 74.0 + 300.0 > e.alto
+    let caja = ui.Box { w: .Fill, h: .Fill, gap: 14.0, align: .Center, justify: .Center, pad: ui.Insets.xy(16.0, 16.0) }
+    if muchas { v.scroll("vacio", caja) { mut v => opciones_de_conexion(s, e, mut v) } }
+    else { v.col("vacio", caja) { mut v => opciones_de_conexion(s, e, mut v) } }
+}
+
+priv fn opciones_de_conexion(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    icono(e, "logo", .T4, .Propia, 64.0, mut v)
+    if s.movil.base_ocupada {
+        v.text("esperando", s.db_fallo, e.apagado)
+        v.button_styled("reintentar", "Retry", e.principal, .ReintentarBase)
+        return
+    }
+    if s.db_fallo.len() > 0 { v.text("fallo", s.db_fallo, e.mal) }
+    if s.buscando_t3() {
+        v.text("que", "Looking for T3 Code on ${esta_computadora()}…", e.apagado)
+        return
+    }
+    if s.halladas().is_empty() && s.db_fallo.is_empty() { v.text("que", "No computers connected yet.", e.apagado) }
+    for h in s.halladas() {
+        let nombre = if h.nombre.is_empty() { h.direccion.clone() } else { h.nombre.clone() }
+        let texto = if s.conectando_a(h.id) { "Connecting…" } else { "Connect to ${corto(nombre, 22)}" }
+        v.button_styled("hallada-${h.id}", texto, e.boton, .ConectarHallada { id: h.id.clone() })
+        if s.conectando_a(h.id) { v.spacer("espera-${h.id}", .Fixed { pt: 1.0 }, .Fixed { pt: 15.0 * e.k }) }
+        else if !h.motivo.is_empty() { v.text("motivo-${h.id}", recortar(primera_linea(h.motivo), e.pt(12.0, 12.0), e.ancho_de_barra() - 36.0), e.tenue) }
+    }
+    if s.halladas().is_empty() { v.button_styled("conectar-a", "Connect a computer", e.principal, .Abrir { modal: .Conectar }) } else { v.button_styled("conectar-a", "Paste a pairing link", e.boton, .Abrir { modal: .Conectar }) }
+}
+
+priv fn App.limite_de_filas(s: App, cual: Seccion, total: u64, busca: bool) -> u64 {
+    if cual is .Terminado && !busca && !s.todos_los_terminados { std.num.min(total, TERMINADOS) } else { total }
+}
+
+/// Índices en lista_de_hilos, secciones abiertas y cantidad de filas visibles. La barra y Ctrl+1–9
+/// tienen que contar las mismas filas, también al buscar o al desplegar los terminados.
+pub fn App.filas_de_barra(s: App, todos: [Hilo], busca: bool) -> (Vec<Vec<u64>>, Vec<bool>, Vec<u64>) {
+    let grupos = [[i for i in 0..todos.len() if todos[i].seccion(s.ahora) == cual] for cual in SECCIONES]
+    let abierta = [busca || cual is .Activo || !s.plegadas.contains(cual) for cual in SECCIONES]
+    let cuantos: Vec<u64> = []
+    for i in 0..grupos.len() { cuantos.push(if abierta[i] { s.limite_de_filas(SECCIONES[i], grupos[i].len(), busca) } else { 0 }) }
+    (grupos, abierta, cuantos)
+}
+
+/// El alto y el espacio sobre los estantes siguen la misma curva. Si se vuelve a
+/// tocar en medio del movimiento, ui continúa desde la posición actual.
+priv const PLEGADO: motion.Spring = motion.Spring { duration: 0.22, bounce: 0.0 }
+
+@derive(Copy)
+priv struct Estante { filas: u64, alto: f32, apertura: f32, mas: bool }
+
+priv fn contenido_de_estante(s: App, e: Estilos, todos: [Hilo], indices: [u64], cual: Seccion, estante: Estante, busca: bool, mut v: ui.View<Msg>) {
+    for k in 0..estante.filas {
+        let h = todos[indices[k]]
+        if cambia_grupo(todos, indices, k) { encabezado_grupo(e, h, cual, mut v) }
+        let fragmento: Option<Fragmento> = if busca { s.fragmento_de(h) } else { .None }
+        if e.es_fina(cual) && fragmento is .None { fila_fina(s, e, h, cual, mut v) }
+        else { fila_de_hilo(s, e, h, cual, fragmento, mut v) }
+    }
+    if estante.mas {
+        v.button_box("mas-${cual.titulo()}", if s.todos_los_terminados { "Show fewer" } else { "Show all ${indices.len()}" }, .Fill, .Fixed { pt: e.alto_de_seccion() }, e.fila, .VerTerminados)
+    }
+}
+
+/// Los activos arriba, sin título; lo que trabaja, lo pospuesto y lo terminado, en estantes al pie de la lista.
+priv fn hilos(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    let todos = s.lista_de_hilos()
+    let busca = s.filtro.trim().len() > 0
+    let borradores = if busca { 0u64 } else { borradores_de_barra(s, e, mut v) }
+    if todos.is_empty() {
+        if borradores > 0 { return }
+        v.text_box("sin-hilos", if busca { s.busqueda.remota.sin_resultados() } else { "No threads" }, .Fill, .Hug, v.style(ui.Style { pad: ui.Insets.xy(10.0, 8.0), ..v.lookup_style(e.apagado) }))
+        return
+    }
+    if borradores > 0 {
+        v.col("fin-borradores", ui.Box { w: .Fill, pad: ui.Insets.xy(10.0, 6.0) }) { mut v =>
+            v.rect("raya", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: e.raya })
+        }
+    }
+    let (grupos, abierta, cuantos) = s.filas_de_barra(todos, busca)
+    let alto = 8.0f32 + borradores.to_f32() * (e.alto_de_fila() + ENTRE_FILAS) + if borradores > 0 { 13.0 + ENTRE_FILAS } else { 0.0 }
+    let estantes: Vec<Estante> = []
+    for i in 0..grupos.len() {
+        let cual = SECCIONES[i]
+        let animar = i > 0 && !busca && !grupos[i].is_empty()
+        let apertura = if animar { v.spring("plegado-${cual.titulo()}", if abierta[i] { 1.0 } else { 0.0 }, motion.Token { enter: PLEGADO, exit: PLEGADO }) } else { 1.0f32 }
+        let filas = if !abierta[i] && apertura > 0.0 { s.limite_de_filas(cual, grupos[i].len(), busca) } else { cuantos[i] }
+        let mas = !busca && cual is .Terminado && grupos[i].len() > TERMINADOS
+        let cuerpo = filas.to_f32() * (e.alto_de(cual) + ENTRE_FILAS)
+        for k in 0..filas {
+            if cambia_grupo(todos, grupos[i], k) { cuerpo += ENTRE_FILAS + if todos[grupos[i][k]].grupo is .Some(_) { e.alto_de_seccion() } else { 1.0 } }
+        }
+        if mas { cuerpo += e.alto_de_seccion() + ENTRE_FILAS }
+        // Con muchos hilos (p. ej. 30 en Settled), animar toda la altura fuera de pantalla hace que abrir
+        // salte el alto visible en 1-2 cuadros. Animar hasta el alto de la pantalla mantiene ambos sentidos suaves.
+        let tope = if e.alto > 0.0 { std.num.min(cuerpo, e.alto) } else { cuerpo }
+        let visible = if apertura >= 1.0 { cuerpo } else { tope * apertura }
+        let filas_visibles = if apertura < 1.0 && cuerpo > tope && filas > 0 {
+            std.num.min(filas, (tope / (e.alto_de(cual) + ENTRE_FILAS)).to_u64() + 2)
+        } else { filas }
+        estantes.push(Estante { filas: filas_visibles, alto: visible, apertura, mas: mas && apertura >= 1.0 })
+        alto += visible
+        if i > 0 && !grupos[i].is_empty() { alto += e.alto_de_seccion() + ENTRE_FILAS }
+    }
+    for i in 0..grupos.len() {
+        let cual = SECCIONES[i]
+        if i == 1 {
+            // Lo que sobra va entre los activos y los estantes.
+            let resto = if e.movil { 56.0 + 1.0 + 56.0 } else { ALTO_ENCABEZADO + ALTO_BUSCAR + ALTO_PIE }
+            let sobra = e.alto - resto - alto - if s.filtra() { 52.0 } else { 0.0 } - if e.movil && s.capsula() is .Some(_) { e.alto_de_capsula() } else { 0.0 }
+            if sobra > 4.0 && !busca { v.spacer("aire", .Fill, .Fixed { pt: sobra - 4.0 }) }
+        }
+        if grupos[i].is_empty() { continue }
+        if i > 0 {
+            v.row("seccion-${cual.titulo()}", ui.Box { w: .Fill, h: .Fixed { pt: e.alto_de_seccion() }, gap: 6.0, align: .Center, style: e.hilo }) { mut v =>
+                v.on_click(.Plegar { cual })
+                v.text("titulo", cual.titulo(), if e.movil { e.seccion } else { e.espera })
+                if e.movil { icono(e, "flecha", if abierta[i] { .Abajo } else { .Derecha }, .Apagado, 14.0, mut v) }
+                v.spacer("aire", .Fill, .Fixed { pt: 1.0 })
+                v.text("cuantos", "${grupos[i].len()}", e.tenue)
+                if !e.movil { icono(e, "flecha", if abierta[i] { .Abajo } else { .Derecha }, .Apagado, 12.0, mut v) }
+            }
+        }
+        let estante = estantes[i]
+        if estante.alto <= ENTRE_FILAS { continue }
+        if estante.apertura >= 1.0 {
+            contenido_de_estante(s, e, todos, grupos[i], cual, estante, busca, mut v)
+        } else {
+            let recorte = v.style(ui.Style { clip_children: true, opacity: estante.apertura })
+            v.col("abriendo-${cual.titulo()}", ui.Box { w: .Fill, h: .Fixed { pt: estante.alto - ENTRE_FILAS }, gap: ENTRE_FILAS, style: recorte }) { mut v =>
+                contenido_de_estante(s, e, todos, grupos[i], cual, estante, busca, mut v)
+            }
+        }
+    }
+}
+
+/// Lo que dice una fila arriba a la derecha: su estado, o hace cuánto cambió.
+priv fn estado_de_hilo(s: App, h: Hilo, e: Estilos) -> (Option<(Icono, Tinta)>, str, ui.StyleId) {
+    if s.equipo(h.servidor) is .Some(i) && (h.estado is .Trabajando || h.en_espera()) && !(s.equipos[i].enlace is .EnLinea) { return (.Some((.SinConexion, .Apagado)), "Offline", e.espera) }
+    let lleva = trabajo(s.ahora, h.empezo)
+    let hace_que = if lleva.len() > 0 { " $lleva" } else { "" }
+    if h.espera_de_cupo(s.ahora) is .Some(x) && !(x.paso && !x.sola) {
+        return (.Some((.Reloj, if x.sola { .Apagado } else { .Aviso })), x.en_la_fila(s.ahora, s.huso ?? 0), if x.sola { e.espera } else { e.aviso })
+    }
+    match h.estado {
+        .Trabajando => (.Some((.Trabajando, .Info)), "Working$hace_que", e.info),
+        .Permiso => (.Some((.Permiso, .Aviso)), "Approval", e.aviso),
+        .Pregunta => (.Some((.Pregunta, .Indigo)), "Input", e.indigo),
+        .Fallo => if h.falla_vista() && h.desperto(s.ahora) { (.Some((.Desperto, .Info)), "Woke", e.info) } else if h.falla_vista() { (.None, hace(s.ahora, h.cambio), e.tenue) } else { (.Some((.Fallo, .Mal)), "Failed", e.mal) },
+        .Espera => (.Some((.Esperando, .Apagado)), "Waiting$hace_que", e.espera),
+        .Listo => {
+            if h.pospuesto(s.ahora) { return (.Some((.Pausa, .Apagado)), despierta(s.ahora, h.pospuesto_hasta), e.tenue) }
+            if h.te_necesita() { return (.Some((.Pregunta, .Indigo)), "Needs you", e.indigo) }
+            if h.en_espera() { return (.Some((.Esperando, .Apagado)), "Waiting$hace_que", e.espera) }
+            if h.desperto(s.ahora) { return (.Some((.Desperto, .Info)), "Woke", e.info) }
+            if h.nuevo() { return (.Some((.Hecho, .Bien)), "Done", e.bien) }
+            (.None, hace(s.ahora, h.cambio), e.tenue)
+        },
+    }
+}
+
+/// Se marca solo lo que se está mirando: en el celular la lista ocupa toda la pantalla, y en escritorio una hoja toma el foco.
+pub fn App.marcado(s: App, h: Hilo) -> bool { !s.movil.activo && !s.hoja_abierta() && s.hilo == h.id && s.servidor == h.servidor }
+
+/// Solo el peso de las etiquetas de la barra. El mismo color se usa en otras pantallas.
+priv fn etiqueta_de_fila(e: Estilos, tinta: ui.StyleId, mut v: ui.View<Msg>) -> ui.StyleId {
+    let estilo = v.lookup_style(tinta)
+    if estilo.font.face == ui.FACE_REGULAR { return tinta }
+    v.style(ui.Style { font: ui.Font.sized(e.pt(12.0, 12.5), ui.FACE_REGULAR), ..estilo })
+}
+
+/// El proyecto y cómo está el hilo.
+priv fn renglon_de_arriba(s: App, e: Estilos, h: Hilo, cual: Seccion, elegido: bool, borrador: bool, equipo: str, mut v: ui.View<Msg>) {
+    let (signo, dice, tinta) = estado_de_hilo(s, h, e)
+    v.row("arriba", ui.Box { w: .Fill, h: if e.movil { .Hug } else { .Fill }, gap: 6.0, align: .Center }) { mut v =>
+        if borrador { icono(e, "borrador", .Nuevo, .Aviso, 12.0, mut v) }
+        let nombre = if s.proyecto_de(h) is .Some(p) {
+            insignia_de(s, e, "insignia", p, 16.0, !elegido && (cual is .Pospuesto || cual is .Terminado), mut v)
+            if equipo.is_empty() { p.titulo.clone() } else { "$equipo · ${p.titulo}" }
+        } else {
+            icono(e, "insignia", .Suelto, .Apagado, 16.0, mut v)
+            if equipo.is_empty() { "No project" } else { equipo.clone() }
+        }
+        // La etiqueta no debe saltar al pasar el puntero. Reservar el mayor
+        // de los dos anchos y contar también el pin y el indicador de borrador.
+        let pt = e.pt(12.0, 12.5)
+        let fuente = ui.Font.sized(pt, ui.FACE_REGULAR)
+        let estado = v.measure_text(dice, fuente) + if signo is .Some(_) { 14.0 * e.k + 4.0 } else { 0.0 }
+        let botones = if e.movil { 0.0 } else if cual is .Pospuesto | .Terminado { 20.0 }
+            else { 43.0 + 14.0 * e.k + v.measure_text("Settle", fuente) }
+        let ancho = e.ancho_de_barra() - 36.0 - 16.0 * e.k - 18.0 - std.num.max(estado, botones)
+        if !h.fijado.is_empty() { ancho -= 12.0 * e.k + 6.0 }
+        if borrador { ancho -= 12.0 * e.k + 6.0 }
+        v.text("proyecto", encajar(nombre, fuente, pt, std.num.max(1.0, ancho), mut v), if elegido { e.detalle } else { e.tenue })
+        if !h.fijado.is_empty() { icono(e, "fijado", .Fijar, .Apagado, 12.0, mut v) }
+        v.spacer("aire", .Fill, .Fixed { pt: 1.0 })
+        if !e.movil && s.menu == h.clave() && !s.renombrando { return }
+        if e.movil && s.numero_de_ctrl(h) is .Some(n) {
+            v.text("atajo", "Ctrl+$n", e.info)
+            return
+        }
+        v.row("como", ui.Box { w: .Hug, gap: 4.0, align: .Center, style: if e.movil { ui.StyleId.none() } else { e.se_corre } }) { mut v =>
+            if signo is .Some(x) { icono(e, "signo", x.0, x.1, 14.0, mut v) }
+            if dice.len() > 0 { v.text("estado", dice, etiqueta_de_fila(e, tinta, mut v)) }
+        }
+    }
+}
+
+priv fn mostrar_fragmento(e: Estilos, x: Fragmento, ancho: f32, mut v: ui.View<Msg>) {
+    let pt = e.pt(12.0, 12.5)
+    let autor = if x.usuario { "You" } else { "Assistant" }
+    let texto = if x.texto.is_empty() { autor.clone() } else { x.texto.clone() }
+    let dice = encajar(texto, ui.Font.sized(pt, ui.FACE_REGULAR), pt, ancho - 2.0, mut v)
+    v.text_box("fragmento", dice, .Fill, .Hug, e.tenue)
+    v.describe(0, "$autor · ${x.texto}")
+}
+
+priv fn fila_de_hilo(s: App, e: Estilos, h: Hilo, cual: Seccion, fragmento: Option<Fragmento>, mut v: ui.View<Msg>) {
+    let clave = h.clave()
+    let elegido = s.marcado(h)
+    let borrador = !elegido && s.hay_borrador(clave)
+    let equipo = if fragmento is .Some(_) || h.grupo is .Some(_) { s.apodo(h.servidor) } else { "" }
+    let alto = e.alto_de_fila() + if fragmento is .Some(_) { e.pt(20.0, 23.0) } else { 0.0 }
+    // El elegido y lo que espera a la persona se distinguen por el tono y el estado.
+    let retrocede = h.retrocede() && !h.desperto(s.ahora)
+    let resalta = if e.movil { cual is .Activo && !retrocede } else { elegido || !retrocede }
+    let letras = if resalta || (e.movil && cual is .Activo && !(h.estado is .Listo)) { e.hilo_activo } else if !e.movil || cual is .Activo { e.hilo_suave } else { e.hilo_apagado }
+    // Entera se apaga solo la que trabaja: la que espera ya no se mueve (`rowSurfaceClassName` de T3).
+    let atenuada = if e.movil { !(cual is .Activo) } else { h.estado is .Trabajando }
+    if e.movil {
+        // Las acciones salen al mantenerla apretada (`App.al_mantener`).
+        v.row("hilo-$clave", ui.Box { w: .Fill, h: .Fixed { pt: alto }, align: .Center, style: v.style(ui.Style { pad: ui.Insets { left: 10.0, right: 10.0 }, ..v.lookup_style(if borrador { e.hilo_borrador } else if s.menu == clave { e.hilo_abierto } else if atenuada { e.hilo_atenuado } else { e.hilo }) }) }) { mut v =>
+            v.on_click(al_elegir_fila(h, fragmento))
+            v.col("textos", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+                renglon_de_arriba(s, e, h, cual, elegido, borrador, equipo, mut v)
+                let ancho = e.ancho_de_barra() - 36.0
+                titulo_de_hilo(e, h, letras, ancho, mut v) { mut _v => () }
+                if fragmento is .Some(x) { mostrar_fragmento(e, x, ancho, mut v) }
+            }
+        }
+        return
+    }
+    let edita = s.renombra(clave)
+    let marcas = ancho_de_marcas(s, e, h, mut v)
+    let ancho = e.ancho_de_barra() - 36.0 - marcas
+    let encima = s.menu == clave || v.hover_within(v.scope_id().child("hilo-$clave"))
+    v.col("hilo-$clave", ui.Box { w: .Fill, h: .Fixed { pt: alto }, gap: 3.0, justify: .Center, style: if elegido { e.hilo_elegido } else if borrador { e.hilo_borrador } else if encima { e.hilo_abierto } else if atenuada { e.hilo_atenuado } else { e.hilo } }) { mut v =>
+        if !edita { v.on_click(al_elegir_fila(h, fragmento)) }
+        // En la Mac las acciones aparecen en el lugar del estado, y el título se lee entero.
+        v.stack("cima", ui.Box { w: .Fill, h: .Fixed { pt: 20.0 * e.k } }) { mut v =>
+            renglon_de_arriba(s, e, h, cual, elegido, borrador, equipo, mut v)
+            if !edita { mas_acciones(s, e, h, false, mut v) }
+        }
+        if edita {
+            v.row("abajo", ui.Box { w: .Fill, h: .Fixed { pt: e.pt(20.0, 21.0) }, align: .Center }) { mut v => campo_de_titulo(s, e, mut v) }
+            return
+        }
+        titulo_de_hilo(e, h, letras, ancho, mut v) { mut v => if marcas > 0.0 { marcas_de_fila(s, e, h, mut v) } }
+        if fragmento is .Some(x) { mostrar_fragmento(e, x, e.ancho_de_barra() - 36.0, mut v) }
+    }
+    if !edita { menu_de_fila(clave, mut v) }
+}
+
+priv fn titulo_de_hilo(e: Estilos, h: Hilo, letras: ui.StyleId, ancho: f32, mut v: ui.View<Msg>, mas: (mut ui.View<Msg>) -> ()) {
+    let fuente = v.lookup_style(letras).font
+    let titulo = encajar(h.titulo, fuente, fuente.effective_pt(), ancho - 2.0, mut v)
+    v.row("abajo", ui.Box { w: .Fill, h: .Fixed { pt: e.pt(20.0, 21.0) }, gap: 6.0, align: .Center }) { mut v =>
+        v.text_box("titulo", titulo, .Fill, .Hug, letras)
+        mas(mut v)
+    }
+}
+
+/// Se registra sobre la fila entera, incluso la insignia y los botones de acción rápida.
+priv fn menu_de_fila(clave: str, mut v: ui.View<Msg>) {
+    v.on_input { move ev =>
+        match ev.kind {
+            .Down { button, .. } => if button is .Right || (button is .Left && ev.mods.ctrl && std.os.macos()) {
+                .Send(.MenuDeFila { clave: clave.clone(), x: ev.x, y: ev.y })
+            } else { .Pass },
+            _ => .Pass,
+        }
+    }
+}
+
+priv fn mas_acciones(s: App, e: Estilos, h: Hilo, fina: bool, mut v: ui.View<Msg>) {
+    let clave = h.clave()
+    let menu = s.menu == clave
+    let estilo = if menu { ui.StyleId.none() } else { e.accion_de_hilo }
+    v.row("mas", ui.Box { w: .Fill, h: .Fill, gap: 3.0, align: .Center, justify: .End }) { mut v =>
+        let reloj: Tinta = if v.hover_within(v.scope_id().child("posponer")) { .Texto } else { .Apagado }
+        let tilde: Tinta = if v.hover_within(v.scope_id().child("terminar")) { .Texto } else { .Apagado }
+        match h.seccion(s.ahora) {
+            .Pospuesto => boton_icono_de(e, "despertar", (.SinAlarma, .Apagado, 14.0), 20.0, "Wake thread", estilo, .Rapida { clave: clave.clone(), cual: .Despertar }, mut v),
+            .Terminado => boton_icono_de(e, "reabrir", (.Deshacer, .Apagado, 14.0), 20.0, "Un-settle thread", estilo, .Rapida { clave: clave.clone(), cual: .Reabrir }, mut v),
+            _ => {
+                if !(h.estado is .Permiso) {
+                    let volvio = h.desperto(s.ahora)
+                    v.row("posponer", ui.Box { w: .Fixed { pt: 24.0 }, h: .Fill, align: .Center, justify: .Center, style: estilo }) { mut v =>
+                        v.on_click(.Rapida { clave: clave.clone(), cual: .Plazos })
+                        v.describe(0, if volvio { "Woke from snooze" } else { "Snooze thread" })
+                        icono(e, "icono", if volvio { .Desperto } else { .Reloj }, if volvio { .Info } else { reloj }, 12.0, mut v)
+                    }
+                }
+                let terminar = Msg.Rapida { clave: clave.clone(), cual: .Terminar }
+                if fina {
+                    boton_icono_de(e, "terminar", (.Tilde, tilde, 12.0), 20.0, "Settle thread", estilo, terminar, mut v)
+                } else {
+                    v.row("terminar", ui.Box { w: .Hug, h: .Fill, pad: ui.Insets.xy(6.0, 0.0), gap: 4.0, align: .Center, style: estilo }) { mut v =>
+                        v.on_click(terminar)
+                        v.describe(0, "Settle thread")
+                        icono(e, "icono", .Tilde, tilde, 14.0, mut v)
+                        v.text("texto", "Settle", if tilde is .Texto { e.settle_activo } else { e.tenue })
+                    }
+                }
+            },
+        }
+    }
+}
+
+/// Un hilo en un renglón: el ícono, el título y la hora. Lo pospuesto y lo terminado van sin color; lo demás, con su estado.
+priv fn fila_fina(s: App, e: Estilos, h: Hilo, cual: Seccion, mut v: ui.View<Msg>) {
+    let clave = h.clave()
+    let elegido = s.marcado(h)
+    let borrador = !elegido && s.hay_borrador(clave)
+    let con_menu = s.menu == clave
+    let quieto = cual is .Pospuesto || cual is .Terminado
+    let resalta = elegido || (!quieto && (!h.retrocede() || h.desperto(s.ahora)))
+    let (signo, hora, tinta): (Option<(Icono, Tinta)>, str, ui.StyleId) = if cual is .Pospuesto { (.Some((.Pausa, .Info)), despierta(s.ahora, h.pospuesto_hasta), e.vuelve) } else if quieto { (.None, hace(s.ahora, h.cambio), e.tenue) } else { estado_de_hilo(s, h, e) }
+    let pt_signo: f32 = if cual is .Pospuesto { 12.0 } else { 14.0 }
+    let encima = con_menu || v.hover_within(v.scope_id().child("hilo-$clave"))
+    v.row("hilo-$clave", ui.Box { w: .Fill, h: .Fixed { pt: e.alto_de(cual) }, gap: 10.0, align: .Center, style: if elegido { e.hilo_elegido } else if borrador { e.hilo_borrador } else if encima { e.hilo_abierto } else { e.hilo } }) { mut v =>
+        if !s.renombra(clave) { v.on_click(.ElegirHilo { servidor: h.servidor.clone(), id: h.id.clone() }) }
+        if borrador { icono(e, "borrador", .Nuevo, .Aviso, 12.0, mut v) }
+        if s.proyecto_de(h) is .Some(p) { insignia_de(s, e, "insignia", p, 16.0, quieto && !elegido, mut v) } else { icono(e, "insignia", .Suelto, .Apagado, 16.0, mut v) }
+        if s.renombra(clave) {
+            campo_de_titulo(s, e, mut v)
+            return
+        }
+        let letras = if resalta { e.hilo_activo } else if quieto { e.hilo_fino } else { e.hilo_suave }
+        let fuente = v.lookup_style(letras).font
+        let ocupa = v.measure_text(hora, ui.Font.sized(e.pt(12.0, 12.0), ui.FACE_REGULAR)) + if signo is .Some(_) { pt_signo * e.k + 4.0 } else { 0.0 }
+        let acciones = if quieto || h.estado is .Permiso { 20.0f32 } else { 47.0f32 }
+        let reserva = (if encima { acciones } else { ocupa }) + if borrador { 12.0 * e.k + 10.0 } else { 0.0 }
+        let titulo = encajar(h.titulo, fuente, fuente.effective_pt(), e.ancho_barra - 36.0 - 16.0 * e.k - 20.0 - reserva - 2.0, mut v)
+        v.stack("cima", ui.Box { w: .Fill, h: .Fixed { pt: 20.0 } }) { mut v =>
+            v.row("nombre", ui.Box { w: .Fill, h: .Fill, gap: 10.0, align: .Center }) { mut v =>
+                v.text_box("titulo", titulo, .Fill, .Hug, letras)
+                // Las acciones van en el lugar de la hora.
+                if !con_menu { v.row("como", ui.Box { w: .Hug, gap: 4.0, align: .Center, style: e.se_corre }) { mut v =>
+                    if signo is .Some(x) { icono(e, "signo", x.0, x.1, pt_signo, mut v) }
+                    if hora.len() > 0 { v.text("estado", hora, etiqueta_de_fila(e, tinta, mut v)) }
+                } }
+            }
+            mas_acciones(s, e, h, true, mut v)
+        }
+    }
+    if !s.renombra(clave) { menu_de_fila(clave, mut v) }
+}
+
+/// Lo que hay adentro del menú de un hilo. Renombrar y posponer lo reemplazan por lo suyo: la lista no salta.
+priv fn acciones(s: App, e: Estilos, h: Hilo, mut v: ui.View<Msg>) {
+    if s.renombrando {
+        v.row("titulo", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+            v.field("campo", "Thread name", s.titulo_nuevo, e.spec(s.titulo_nuevo), { move t => .EscribirTitulo { texto: t } })
+            v.on_key(.Enter, ui.Mods {}, .Renombrar)
+            boton_icono(e, "renombrar", .Tilde, .Texto, "Rename", false, .Renombrar, mut v)
+        }
+        return
+    }
+    if e.movil && s.posponiendo {
+        fila_con_icono(e, "posponer", (.Atras, .Apagado, 16.0), "Snooze", e.fila, .AlternarPosponer, mut v)
+        v.col("plazos", ui.Box { w: .Fill, gap: 2.0, pad: ui.Insets { left: 26.0 } }) { mut v =>
+            let plazos: [(Plazo, str); 5] = [(PLAZOS_DE_T3[0], "In 1 hour"), (PLAZOS_DE_T3[1], "In 3 hours"), (PLAZOS_DE_T3[3], "Tomorrow, 9:00"), (PLAZOS_DE_T3[4], "Next week"), (.Siempre, "Until I bring it back")]
+            for k in 0..plazos.len() { v.button_box("p-$k", plazos[k].1, .Fill, .Hug, e.fila, .Hacer { accion: .Posponer { hasta: plazos[k].0 } }) }
+        }
+        return
+    }
+    if h.desperto(s.ahora) { fila_con_icono(e, "descartar", (.Desperto, .Apagado, 16.0), "Dismiss Woke", e.fila, .Hacer { accion: .Descartar }, mut v) }
+    if h.fijado.len() > 0 { fila_con_icono(e, "fijar", (.Soltar, .Apagado, 16.0), "Unpin", e.fila, .Hacer { accion: .Soltar }, mut v) } else { fila_con_icono(e, "fijar", (.Fijar, .Apagado, 16.0), "Pin", e.fila, .Hacer { accion: .Fijar }, mut v) }
+    fila_con_icono(e, "cambiar-nombre", (.Lapiz, .Apagado, 16.0), "Rename", e.fila, .EmpezarARenombrar, mut v)
+    fila_con_icono(e, "copiar-enlace", (.Copiar, .Apagado, 16.0), "Copy link", e.fila, .Copiar { texto: enlace_de_hilo(h.servidor, h.id) }, mut v)
+    if s.puede_agrupar(h) { fila_con_icono(e, "grupo", (.Hilos, .Apagado, 16.0), if h.grupo is .Some(_) { "Move to group…" } else { "Add to group…" }, e.fila, gh(.Editar), mut v) }
+    if h.terminado { fila_con_icono(e, "terminar", (.Deshacer, .Apagado, 16.0), "Unsettle", e.fila, .Hacer { accion: .Reabrir }, mut v) } else { fila_con_icono(e, "terminar", (.Tilde, .Apagado, 16.0), "Settle", e.fila, .Hacer { accion: .Terminar }, mut v) }
+    if h.pospuesto(s.ahora) { fila_con_icono(e, "posponer", (.Reloj, .Apagado, 16.0), "Wake thread", e.fila, .Hacer { accion: .Despertar }, mut v) } else if !(h.estado is .Permiso) {
+        fila_con_icono(e, "posponer", (if e.movil { .Pausa } else { .Reloj }, .Apagado, 16.0), "Snooze", e.fila, .AlternarPosponer, mut v)
+    }
+    if s.puede_mudarse(h) {
+        // El servidor no lo mueve en medio de un turno.
+        if h.corrida.len() == 0 { fila_con_icono(e, "mudar", (.Equipos, .Apagado, 16.0), "Continue on another machine…", e.fila, mud(.Preguntar), mut v) } else {
+            v.row("mudar", ui.Box { w: .Fill, align: .Center, gap: 10.0, style: v.style(ui.Style { hover_bg: .None, pressed_bg: .None, ..v.lookup_style(e.fila) }) }) { mut v =>
+                icono(e, "icono", .Equipos, .Apagado, 16.0, mut v)
+                v.text_box("texto", "Continue on another machine…", .Fill, .Hug, e.tenue)
+            }
+        }
+    }
+    fila_con_icono(e, "archivar", (.Guardar, .Apagado, 16.0), "Archive", e.fila, .Hacer { accion: .Archivar }, mut v)
+    fila_con_icono(e, "borrar", (.Borrar, .Mal, 16.0), "Delete", e.fila, .PedirBorrar, mut v)
+}

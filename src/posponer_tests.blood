@@ -1,0 +1,202 @@
+namespace t4
+
+priv const RELOJ_DE_E: str = "cuerpo/barra/listas/hilo-s1:e/cima/mas/posponer"
+priv const PERSONALIZADO: str = "posponer/centro/panel/cuerpo"
+
+priv fn Banco.personalizar_plazo(mut b: Banco) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } {
+    b.tocar(RELOJ_DE_E)
+    b.tocar("$MENU/plazos/personalizado")
+    assert !b.se_ve(MENU) && b.se_ve("$PERSONALIZADO/campos/fecha/valor") && b.mesa.app.hilo == "a"
+}
+
+priv fn Banco.envio_plazo(mut b: Banco, hasta: str) needs { std.r#test.Asserts } {
+    let m = b.mandado()
+    assert m.len() == 1 && m[0].starts_with("s1 mandar {\"type\":\"thread.snooze\"")
+    assert m[0].contains("\"threadId\":\"e\"") && m[0].contains("\"snoozedUntil\":\"$hasta\"")
+    assert b.mesa.app.hilo == "a" && b.mesa.app.modal is .Ninguno && !b.se_ve(MENU)
+}
+
+test "Snooze ordena por minuto, desempata por la configuración y omite lo vencido" {
+    provide { std.sys.Clock.Fixed } {
+        let tarde = plazos_de_menu(PLAZOS_DE_T3, std.time.parse_rfc3339("2026-06-10T16:30:24Z")?)
+        assert [p.rotulo.clone() for p in tarde] == ["In 1 hour", "This evening", "In 3 hours", "Tomorrow", "Next week", "Indefinitely"]
+        assert [p.detalle.clone() for p in tarde] == ["17:30", "18:00", "19:30", "09:00", "Mon 09:00", ""]
+        let empate = plazos_de_menu(PLAZOS_DE_T3, std.time.parse_rfc3339("2026-06-10T17:00:48Z")?)
+        assert empate.len() == 5 && empate[0].rotulo == "In 1 hour" && empate[0].detalle == "18:00"
+        // El domingo el lunes ya es mañana. A la noche ambas duraciones cambian de día.
+        let domingo = plazos_de_menu(PLAZOS_DE_T3, std.time.parse_rfc3339("2026-06-14T23:30:00Z")?)
+        assert [p.rotulo.clone() for p in domingo] == ["In 1 hour", "In 3 hours", "Tomorrow", "Indefinitely"]
+        assert domingo[0].detalle == "Mon 00:30" && domingo[2].detalle == "09:00"
+        let lunes = plazos_de_menu(PLAZOS_DE_T3, std.time.parse_rfc3339("2026-12-28T18:00:00Z")?)
+        assert lunes.len() == 5 && lunes[3].detalle == "Jan 4, 2027 09:00"
+        let vacia = leer_config(cur(r#"{"settings":{"snoozePresets":[]}}"#))?
+        assert vacia.plazos is .Some(ps) && plazos_de_menu(ps, std.sys.Clock.wall()).len() == 1
+        assert leer_config(cur(r#"{"settings":{"snoozePresets":[{"kind":"at","day":"today","time":"24:00"}]}}"#))?.plazos is .None
+    }
+}
+
+test "Snooze desde el reloj cuenta desde el clic y respeta la hora que mostró" {
+    provide { std.sys.Host } {
+        provide { std.sys.Clock.Test } {
+            std.sys.Clock.Test.advance(std.time.Duration { ns: std.time.parse_rfc3339("2026-06-10T16:30:24.500Z")?.ns })
+            let b = banco_de_ejemplo("")
+            b.mesa.app.ordenes.clear()
+            b.tocar(RELOJ_DE_E)
+            assert b.mesa.app.plazos[0].rotulo == "In 1 hour" && b.mesa.app.plazos[1].rotulo == "This evening"
+            assert b.rect("$MENU/plazos/p-0").y < b.rect("$MENU/plazos/p-1").y
+            std.sys.Clock.Test.advance(std.time.seconds(120))
+            b.tocar("$MENU/plazos/p-0")
+            b.envio_plazo("2026-06-10T17:32:24.500Z")
+            b.tocar(RELOJ_DE_E)
+            std.sys.Clock.Test.advance(std.time.seconds(5400))
+            b.tocar("$MENU/plazos/p-1")
+            assert b.mandado().is_empty() && !b.se_ve(MENU) && b.mesa.app.aviso.contains("time has passed")
+            b.tocar(RELOJ_DE_E)
+            assert b.mesa.app.plazos[2].rotulo == "Tomorrow"
+            std.sys.Clock.Test.advance(std.time.seconds(7 * 3600))
+            b.tocar("$MENU/plazos/p-2")
+            b.envio_plazo("2026-06-11T09:00:00.000Z")
+        }
+    }
+}
+
+test "Snooze usa las opciones del equipo y permite volver al menú de clic derecho" {
+    provide { std.sys.Host } {
+        provide { std.sys.Clock.Test } {
+            std.sys.Clock.Test.advance(std.time.Duration { ns: std.time.parse_rfc3339("2026-06-10T11:30:00Z")?.ns })
+            let b = banco_de_ejemplo("")
+            let config = leer_config(cur(r#"{"sparseSettings":{"_tag":"SparseServerSettings","settings":{"snoozePresets":[{"kind":"at","day":"friday","time":"14:20"},{"kind":"after","minutes":90},{"kind":"at","day":"today","time":"12:00"}]}}}"#))?
+            b.avisar(.Configurado { config })
+            b.mesa.app.ordenes.clear()
+            b.abrir_menu("e")
+            b.tocar("$MENU/posponer")
+            assert [p.rotulo.clone() for p in b.mesa.app.plazos] == ["This afternoon", "In 90 minutes", "Friday", "Indefinitely"]
+            b.tocar("$MENU/plazos/volver")
+            assert b.se_ve("$MENU/archivar") && !b.se_ve("$MENU/plazos")
+            b.tocar("$MENU/posponer")
+            b.tocar("$MENU/plazos/p-2")
+            b.envio_plazo("2026-06-12T14:20:00.000Z")
+        }
+    }
+}
+
+test "Custom snooze no manda nada al cerrar" {
+    provide { std.sys.Host } {
+        let b = banco_de_ejemplo("")
+        b.mesa.app.ordenes.clear()
+        b.personalizar_plazo()
+        b.tocar("$PERSONALIZADO/acciones/cancelar")
+        assert !b.se_ve(PERSONALIZADO)
+        b.abrir_menu("e")
+        b.tocar("$MENU/posponer")
+        b.tocar("$MENU/plazos/personalizado")
+        b.golpe(.Key { key: .Escape })
+        assert !b.se_ve(PERSONALIZADO) && !b.se_ve(MENU) && b.mandado().is_empty()
+    }
+}
+
+test "Custom snooze valida la fecha y la hora locales" {
+    provide { std.sys.Host } {
+        provide { std.sys.Clock.Test } {
+            std.sys.Clock.Test.advance(std.time.Duration { ns: std.time.parse_rfc3339("2026-06-10T16:30:24Z")?.ns })
+            let b = banco_de_ejemplo("")
+            b.mesa.app.ordenes.clear()
+            b.personalizar_plazo()
+            let (fecha, hora) = ("$PERSONALIZADO/campos/fecha/valor", "$PERSONALIZADO/campos/hora/valor")
+            let anterior = "17:30"
+            for invalida in ["", "24:00", "19:60", "9:00", "16:30"] {
+                b.escribir(hora, anterior, invalida)
+                b.tocar("$PERSONALIZADO/acciones/confirmar")
+                assert b.se_ve("$PERSONALIZADO/error") && b.mandado().is_empty()
+                anterior = invalida.clone()
+            }
+            b.escribir(fecha, "2026-06-10", "2026-02-30")
+            b.tocar("$PERSONALIZADO/acciones/confirmar")
+            assert b.se_ve("$PERSONALIZADO/error") && b.mandado().is_empty()
+            b.escribir(fecha, "2026-02-30", "2026-06-11")
+            assert !b.se_ve("$PERSONALIZADO/error")
+            b.escribir(hora, "16:30", "08:05")
+            b.golpe(.Key { key: .Enter })
+            b.envio_plazo("2026-06-11T08:05:00.000Z")
+        }
+    }
+}
+
+test "Custom snooze rechaza duraciones inválidas y admite decimales y las tres unidades" {
+    provide { std.sys.Host } {
+        provide { std.sys.Clock.Test } {
+            std.sys.Clock.Test.advance(std.time.Duration { ns: std.time.parse_rfc3339("2026-06-10T16:30:24.500Z")?.ns })
+            let b = banco_de_ejemplo("")
+            b.mesa.app.ordenes.clear()
+            let control = "$PERSONALIZADO/campos/cantidad"
+            for c in [("Minutes", "2026-06-10T16:31:54.500Z"), ("Hours", "2026-06-10T18:00:24.500Z"), ("Days", "2026-06-12T04:30:24.500Z")] {
+                b.personalizar_plazo()
+                b.tocar("$PERSONALIZADO/tipo/duracion")
+                assert b.mesa.app.personalizado is .Some(p) && p.unidad is .Horas && p.cantidad == "2"
+                let anterior = "2"
+                if c.0 == "Minutes" {
+                    for invalida in ["0", "-1", "texto", "", "NaN", "1e300", "0.0000001"] {
+                        b.escribir("$control/valor", anterior, invalida)
+                        b.tocar("$PERSONALIZADO/acciones/confirmar")
+                        assert b.se_ve("$PERSONALIZADO/error") && b.mesa.app.error_modal == "Enter a positive duration."
+                        assert b.mandado().is_empty()
+                        anterior = invalida.clone()
+                    }
+                }
+                b.escribir("$control/valor", anterior, if c.0 == "Hours" { "1.5" } else { "1,5" })
+                b.tocar("$PERSONALIZADO/campos/unidad/${c.0}")
+                b.tocar("$PERSONALIZADO/acciones/confirmar")
+                b.envio_plazo(c.1)
+            }
+        }
+    }
+}
+
+test "Snooze ante Woke muestra descartar primero y conserva el hilo leído" {
+    provide { std.sys.Host } {
+        let b = banco_de_ejemplo("")
+        let volvio = hace_minutos(b.mesa.app, 5)
+        b.avisar(.HiloPuesto { hilo: Hilo { id: "w", proyecto: "t4", titulo: "Volvió", cambio: volvio.clone(), pospuesto_desde: hace_minutos(b.mesa.app, 10), pospuesto_hasta: volvio.clone() } })
+        b.mesa.app.ordenes.clear()
+        let reloj = "$LISTA/hilo-s1:w/cima/mas/posponer"
+        b.tocar(reloj)
+        assert b.rect("$MENU/plazos/descartar").y < b.rect("$MENU/plazos/p-0").y
+        b.tocar("$MENU/plazos/descartar")
+        let m = b.mandado()
+        assert m.len() == 1 && m[0].contains("thread.visit") && m[0].contains(volvio) && b.mesa.app.hilo == "a"
+        b.tocar(reloj)
+        assert !b.se_ve("$MENU/plazos/descartar")
+    }
+}
+
+test "Custom snooze comprueba otra vez el permiso y la conexión antes de mandar" {
+    provide { std.sys.Host } {
+        for permiso in [false, true] {
+            let b = banco_de_ejemplo("")
+            b.personalizar_plazo()
+            if permiso {
+                b.avisar(.HiloPuesto { hilo: Hilo { id: "e", proyecto: "atlas", titulo: "Permiso", estado: .Permiso } })
+            } else { b.mesa.app.equipos[0].enlace = .SinPermiso }
+            b.mesa.app.ordenes.clear()
+            b.tocar("$PERSONALIZADO/acciones/confirmar")
+            assert b.mandado().is_empty() && b.mesa.app.hilo == "a" && b.mesa.app.modal is .Ninguno
+            if permiso { assert b.mesa.app.aviso.contains("approval") } else { assert b.mesa.app.aviso.contains("offline") && b.mesa.app.aviso.contains("Devices") }
+        }
+    }
+}
+
+/// La zona cambia en el instante indicado, sin depender del huso de la máquina de pruebas.
+priv layer CambioDeHora(cambio: std.time.Timestamp, antes: i64, despues: i64): std.sys.Clock {
+    fn now() -> u64 { 0 }
+    fn wall() -> std.time.Timestamp { cambio }
+    fn zone_offset(t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { if t < cambio { antes } else { despues } }
+    fn sleep(_d: std.time.Duration) { () }
+}
+
+test "Snooze usa el huso que rige a esa hora" {
+    let cambio = std.time.parse_rfc3339("2026-11-01T06:00:00Z")?
+    provide { CambioDeHora(cambio, -14400, -18000) } {
+        assert instante_local(std.time.parse_date("2026-10-31")?, 540) == .Some(std.time.parse_rfc3339("2026-10-31T13:00:00Z")?)
+        assert instante_local(std.time.parse_date("2026-11-01")?, 540) == .Some(std.time.parse_rfc3339("2026-11-01T14:00:00Z")?)
+    }
+}

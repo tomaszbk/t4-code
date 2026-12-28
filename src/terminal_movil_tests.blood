@@ -1,0 +1,169 @@
+namespace t4
+
+priv const TERMINAL_MOVIL: str = "cuerpo/consola"
+
+priv fn Banco.sesiones(mut b: Banco) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } {
+    b.mesa.app.ordenes.clear()
+    b.tocar("$CHAT/cabeza/terminal")
+    // Solo se consulta: la sesión que ya existe podría no llamarse term-1.
+    assert b.preguntado() == [("asomarse", "subscribeTerminalMetadata")]
+    assert b.mesa.app.pantalla() is .Terminal && b.campos_que_estan().is_empty()
+    b.avisar(.Dato { de: .Terminales { hilo: b.mesa.app.hilo.clone(), script: "" }, error: "", valor: r#"{"type":"snapshot","terminals":[
+        {"threadId":"h","terminalId":"term-3-ab12","label":"build","cwd":"/x","status":"running","hasRunningSubprocess":true},
+        {"threadId":"h","terminalId":"term-4","status":"exited"},
+        {"threadId":"c","terminalId":"term-2","status":"running"}
+    ]}"# })
+}
+
+priv fn entrada_simulada(sesion: u64, texto: str) -> EntradaTerminal {
+    EntradaTerminal { sesion, texto: texto.clone(), tecla: 0, mods: 0, pegar: false }
+}
+
+test "terminal móvil: sesiones remotas por hilo, teclado y cierre de una sola" {
+    provide { std.sys.Host } {
+        let b = celular("")
+        b.avisar(.Lista { proyectos: [Proyecto { id: "p", titulo: "T4", ruta: "/x" }], hilos: [
+            Hilo { id: "h", proyecto: "p", titulo: "Uno" }, Hilo { id: "c", proyecto: "p", titulo: "Dos", copia: "/copia" }
+        ] })
+        let lista = "$TERMINAL_MOVIL/sesiones"
+        let cabeza = "$TERMINAL_MOVIL/cabeza"
+        let teclas = "$TERMINAL_MOVIL/teclas"
+        b.tocar("$LISTA/hilo-s1:h")
+        b.sesiones()
+        assert b.entra("$lista/p-term-3-ab12") && !b.se_ve("$lista/p-term-1") && !b.se_ve("$lista/p-term-2") && !b.se_ve("$lista/p-term-4")
+        b.tocar("$lista/p-term-3-ab12")
+        let abre = b.preguntado()
+        assert abre.len() == 1 && abre[0].0 == "attach" && abre[0].1.contains("\"terminalId\":\"term-3-ab12\"")
+        b.avisar(viva("term-3-ab12"))
+        assert b.entra("$TERMINAL_MOVIL/pantalla") && b.entra("$teclas/pegar") && b.entra("$teclas/esc")
+        b.tocar("$TERMINAL_MOVIL/pantalla")
+        assert b.mesa.app.consola.movil.teclado
+        let sesion = b.mesa.app.consola.movil.sesion
+        b.mesa.app.escribir_terminal(entrada_simulada(sesion, "echo ñ"))
+        b.mesa.app.escribir_terminal(EntradaTerminal { tecla: 13, ..entrada_simulada(sesion, "") })
+        b.tocar("$teclas/ctrl")
+        b.mesa.app.escribir_terminal(entrada_simulada(sesion, "c"))
+        b.tocar("$teclas/↑")
+        b.tocar("$teclas/tab")
+        b.tocar("$teclas/esc")
+        let escritas = [txt(std.json.Cursor.new(x.1), "data") for x in b.preguntado() if x.0 == "terminal.write"]
+        assert escritas == ["echo ñ", "\r", "\x03", "\x1b[A", "\t", "\x1b"]
+        assert b.mesa.app.hilo == "h" && b.mesa.app.borrador.texto.is_empty() && !b.mesa.app.consola.movil.control
+
+        // Confirmación de pegado también si llegó por el IME.
+        b.mesa.app.escribir_terminal(entrada_simulada(sesion, "uno\ndos"))
+        b.dibujar()
+        assert b.entra("$teclas/confirmar") && b.atras() && b.preguntado().is_empty()
+        b.tocar("$cabeza/volver")
+        assert b.preguntado() == [("attach", "")] && b.mesa.app.pantalla() is .Hilo
+        assert b.atras()
+        b.tocar("$LISTA/hilo-s1:c")
+        b.sesiones()
+        assert !b.se_ve("$lista/p-term-3-ab12") && b.entra("$lista/p-term-2")
+        b.tocar("$lista/p-term-2")
+        assert b.preguntado()[0].1.contains("\"worktreePath\":\"/copia\"")
+        b.avisar(.Terminal { evento: r#"{"type":"snapshot","snapshot":{"threadId":"c","terminalId":"term-2","status":"running","history":"dos"}}"# })
+        // T3 pone los ids de la foto inicial adentro de snapshot.
+        b.avisar(.Terminal { evento: r#"{"type":"snapshot","snapshot":{"threadId":"h","terminalId":"term-2","status":"running","history":"tarde"}}"# })
+        b.mesa.app.escribir_terminal(entrada_simulada(sesion, "tarde"))
+        assert renglones(b) == ["dos"] && b.preguntado().is_empty()
+
+        b.tocar("$cabeza/sesiones")
+        b.avisar(.Dato { de: .Terminales { hilo: "c", script: "" }, error: "", valor: r#"{"terminals":[{"threadId":"c","terminalId":"term-2","status":"running"}]}"# })
+        b.tocar("$lista/nueva")
+        assert b.mesa.app.pestanas() == ["term-2", "term-1"]
+        b.avisar(.Terminal { evento: r#"{"type":"snapshot","snapshot":{"threadId":"c","terminalId":"term-1","status":"running"}}"# })
+        b.mesa.app.ordenes.clear()
+        b.tocar("$cabeza/cerrar")
+        assert b.mesa.app.modal is .CerrarTerminal && b.atras() && b.preguntado().is_empty()
+        b.tocar("$cabeza/cerrar")
+        b.tocar("cerrar-terminal/$HOJA/acciones/cerrar")
+        let cierra = [x.1.clone() for x in b.preguntado() if x.0 == "terminal.close"]
+        assert cierra.len() == 1 && cierra[0].contains("\"threadId\":\"c\",\"terminalId\":\"term-1\"")
+        assert b.mesa.app.consola.terminal == "term-2" && b.mesa.app.pestanas() == ["term-2"]
+        assert b.atras() && b.mesa.app.pantalla() is .Hilo
+    }
+}
+
+test "terminal móvil: rotar con teclado, dormir y reconectar conservan la sesión" {
+    provide { std.sys.Host } {
+        let b = celular("")
+        b.tocar("$LISTA/hilo-s1:h")
+        b.sesiones()
+        b.tocar("$TERMINAL_MOVIL/sesiones/p-term-3-ab12")
+        b.avisar(viva("term-3-ab12"))
+        b.mesa.app.ordenes.clear()
+        let id = id_de("$TERMINAL_MOVIL/pantalla")
+        for par in [(360.0f32, 800.0f32, 324.0f32), (800.0, 360.0, 215.0)] {
+            b.mesa.app.movil.margen = ui.Insets { top: 28.0, bottom: par.2 }
+            b.golpe(.Resize { width: par.0, height: par.1 })
+            let barra = if par.0 > par.1 { "teclas" } else { "cabeza" }
+            assert b.entra("$TERMINAL_MOVIL/teclas/ctrl") && b.entra("$TERMINAL_MOVIL/$barra/volver") && b.entra("$TERMINAL_MOVIL/$barra/cerrar")
+            provide { std.sys.Clock.Test } {
+                for _ in 0..3 {
+                    let _ = b.mesa.app.latir(b.escena.rect_of(id))
+                    std.sys.Clock.Test.advance(std.time.millis(60))
+                }
+            }
+            let cambios = b.preguntado()
+            assert cambios.len() == 1 && cambios[0].0 == "terminal.resize" && cambios[0].1.contains("term-3-ab12")
+        }
+        let antes = b.mesa.app.consola.movil.sesion
+        b.mesa.app.dormir()
+        assert !b.mesa.app.acepta_teclado()
+        b.mesa.app.despertar()
+        for _ in 0..2 {
+            b.avisar(.Cambio { enlace: .Cortado })
+            b.mesa.app.ordenes.clear()
+            b.mesa.app.escribir_terminal(entrada_simulada(antes, "omitido"))
+            assert b.preguntado().is_empty()
+            b.avisar(.Cambio { enlace: .EnLinea })
+            let retoma = [x.1.clone() for x in b.preguntado() if x.0 == "attach"]
+            assert retoma.len() == 1 && retoma[0].contains("term-3-ab12") && retoma[0].contains("\"resume\":true") && !retoma[0].contains("restartIfNotRunning")
+            b.avisar(viva("term-3-ab12"))
+            assert b.mesa.app.acepta_teclado() && b.mesa.app.consola.movil.sesion != antes
+        }
+        b.avisar(.Terminal { evento: r#"{"type":"exited","threadId":"h","terminalId":"term-3-ab12","exitCode":0}"# })
+        assert !b.mesa.app.acepta_teclado()
+        b.tocar("$TERMINAL_MOVIL/teclas/reabrir")
+        assert b.preguntado()[0].1.contains("restartIfNotRunning")
+    }
+}
+
+test "terminal móvil: un script busca una sesión libre y se cancela al volver" {
+    provide { std.sys.Host } {
+        let b = celular("")
+        b.tocar("$LISTA/hilo-s1:h")
+        b.avisar(.ProyectoPuesto { proyecto: Proyecto { id: "p", titulo: "T4", ruta: "/x", scripts: [
+            ScriptDeProyecto { id: "dev", nombre: "Dev", comando: "bun dev", hasta_terminar: false }
+        ] } })
+        let script = "$TERMINAL_MOVIL/sesiones/script-dev"
+        b.sesiones()
+        b.tocar(script)
+        assert b.atras() && b.mesa.app.pantalla() is .Hilo
+        b.avisar(hay_terminales("dev", []))
+        assert !b.mesa.app.consola.abierta()
+        b.sesiones()
+        b.tocar(script)
+        assert b.preguntado() == [("asomarse", "subscribeTerminalMetadata")]
+        b.avisar(hay_terminales("dev", [("term-1", true)]))
+        assert b.mesa.app.consola.terminal == "term-2" && b.preguntado()[0].0 == "attach"
+        b.avisar(viva("term-2"))
+        b.avisar(viva("term-2"))
+        let sale = b.preguntado()
+        assert sale.len() == 1 && sale[0].0 == "terminal.write" && sale[0].1.contains(" bun dev\\r")
+    }
+}
+
+test "terminal móvil: kai init y la sesión visible no se interrumpen" {
+    let s = Sesion { direccion: "http://srv", hilo: "h" }
+    s.encargar(.TerminalDeInicio { carga: "{}" })
+    let inicio = s.sub_inicio
+    s.encargar(.Terminal { carga: "{}" })
+    assert s.salidas.len() == 2 && s.sub_terminal != inicio
+    s.recibir(trozo(inicio, r#"{"type":"snapshot"}"#))?
+    s.recibir(trozo(s.sub_terminal, r#"{"type":"output","data":"hola"}"#))?
+    assert s.avisos[0] is .TerminalDeInicio { .. } && s.avisos[1] is .Terminal { .. }
+    s.encargar(.Terminal { carga: "" })
+    assert s.sub_terminal == 0 && s.sub_inicio == inicio
+}

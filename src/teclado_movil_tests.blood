@@ -1,0 +1,150 @@
+namespace t4
+
+priv fn Banco.fisica(mut b: Banco, tecla: u8, campo: Option<Campo>) -> bool
+    needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    let msg = b.mesa.app.tecla_fisica(tecla, campo)
+    let actuo = msg is .Some(_)
+    if move msg is .Some(m) { actualizar(mut b.mesa.app, move m) }
+    b.dibujar()
+    actuo
+}
+
+test "Ctrl móvil conserva el tercer hilo desde la pulsación, incluso con el mismo id en dos equipos" {
+    provide { std.sys.Host } {
+        let b = Banco.nuevo("/h", "")
+        b.en_celular()
+        b.golpe(.Resize { width: 360.0, height: 800.0 })
+        b.vincular("s1", "Mac")
+        b.vincular("s2", "PC")
+        b.avisar(.Lista { proyectos: [], hilos: [
+            Hilo { id: "h", proyecto: "p", titulo: "First", cambio: "2026-06-03" },
+            Hilo { id: "b", proyecto: "p", titulo: "Second", cambio: "2026-06-02" }
+        ] })
+        let tercero = Hilo { id: "h", proyecto: "p", titulo: "Third", cambio: "2026-06-01" }
+        b.avisar_de("s2", .Lista { proyectos: [], hilos: [tercero.clone()] })
+        assert !b.fisica(PULSAR_CTRL, .None) && !b.dice_en_pantalla("Ctrl+3")
+        // La actividad llega antes de que se dibujen los números.
+        tercero.cambio = "2026-06-04"
+        b.avisar_de("s2", .HiloPuesto { hilo: tercero })
+        assert b.mesa.app.lista_de_hilos()[0].servidor == "s2"
+        assert !b.fisica(PULSAR_CTRL, .None) && !b.fisica(MOSTRAR_CTRL, .None)
+        assert b.entra("cuerpo/barra/listas/hilo-s2:h/textos/arriba/atajo") && b.dice_en_pantalla("Ctrl+3")
+        assert b.mesa.app.numero_de_ctrl(b.mesa.app.lista_de_hilos()[0]) == .Some(3)
+        assert b.fisica(3, .None) && b.mesa.app.mirando("s2", "h")
+        actualizar(mut b.mesa.app, al_escribir(.Mensaje, "draft"))
+        assert !b.fisica(3, .Some(.Mensaje)) && b.mesa.app.borrador.texto == "draft"
+        assert b.fisica(1, .Some(.Mensaje)) && b.mesa.app.mirando("s1", "h") && b.mesa.app.borrador.vacio()
+        assert !b.fisica(SOLTAR_CTRL, .None) && !b.fisica(3, .None)
+        assert !b.fisica(PULSAR_CTRL, .None) && b.fisica(1, .None)
+        assert b.mesa.app.mirando("s2", "h") && b.mesa.app.borrador.texto == "draft"
+    }
+}
+
+test "Ctrl móvil solo cuenta las filas del proyecto y la búsqueda, sin reasignar números vacantes" {
+    let s = App.nueva("/h", "")
+    s.movil.activo = true
+    s.proyecto = "s:p"
+    s.hilos = [
+        Hilo { servidor: "s", proyecto: "p", id: "fin", titulo: "Match", terminado: true, cambio: "6" },
+        Hilo { servidor: "s", proyecto: "q", id: "otro", titulo: "Match", cambio: "5" },
+        Hilo { servidor: "s", proyecto: "p", id: "hijo", titulo: "Match", oculto: true, cambio: "4" },
+        Hilo { servidor: "s", proyecto: "p", id: "trabaja", titulo: "Match", estado: .Trabajando, cambio: "3" },
+        Hilo { servidor: "s", proyecto: "p", id: "activo", titulo: "Other", cambio: "2" },
+        Hilo { servidor: "s", proyecto: "p", id: "fijo", titulo: "Match", fijado: "1", cambio: "1" }
+    ]
+    let _ = s.tecla_fisica(PULSAR_CTRL, .None)
+    assert s.tecla_fisica(1, .None) is .Some(.ElegirHilo { servidor: "s", id: "fijo" })
+    assert s.tecla_fisica(2, .None) is .Some(.ElegirHilo { servidor: "s", id: "activo" })
+    assert s.tecla_fisica(3, .None) is .Some(.ElegirHilo { servidor: "s", id: "trabaja" })
+    assert s.tecla_fisica(4, .None) is .None
+    s.plegadas.push(.Trabajando)
+    assert s.tecla_fisica(3, .None) is .None
+    s.filtro = "match"
+    assert s.tecla_fisica(2, .Some(.Filtro)) is .None
+    let _ = s.tecla_fisica(SOLTAR_CTRL, .Some(.Filtro))
+    let _ = s.tecla_fisica(PULSAR_CTRL, .Some(.Filtro))
+    assert s.tecla_fisica(3, .Some(.Filtro)) is .Some(.ElegirHilo { servidor: "s", id: "fin" })
+    s.hilos.retain { h => h.id != "trabaja" }
+    assert s.tecla_fisica(2, .Some(.Filtro)) is .None
+    assert s.tecla_fisica(3, .Some(.Filtro)) is .Some(.ElegirHilo { servidor: "s", id: "fin" })
+}
+
+test "Ctrl móvil asigna hasta nueve, aunque después lleguen más filas" {
+    let s = App.nueva("/h", "")
+    s.movil.activo = true
+    let _ = s.tecla_fisica(PULSAR_CTRL, .None)
+    s.hilos = [Hilo { servidor: "s", proyecto: "p", id: "$i", titulo: "$i", cambio: "$i" } for i in 0..10u64]
+    assert s.tecla_fisica(1, .None) is .None
+    let _ = s.tecla_fisica(SOLTAR_CTRL, .None)
+    let _ = s.tecla_fisica(PULSAR_CTRL, .None)
+    let _ = s.tecla_fisica(MOSTRAR_CTRL, .None)
+    assert s.numero_de_ctrl(s.hilos[0]) is .None && s.numero_de_ctrl(s.hilos[1]) == .Some(9)
+    s.hilos[0].fijado = "1"
+    assert s.tecla_fisica(9, .None) is .Some(.ElegirHilo { servidor: "s", id: "1" })
+    let _ = s.tecla_fisica(SOLTAR_CTRL, .None)
+    let _ = s.tecla_fisica(MOSTRAR_CTRL, .None)
+    assert s.numero_de_ctrl(s.hilos[1]) is .None && s.tecla_fisica(9, .None) is .None
+}
+
+test "Ctrl móvil no salta ni manda desde otra capa, la terminal o un campo de respuesta" {
+    let s = App.nueva("/h", "")
+    s.servidor = "s"
+    s.hilo = "actual"
+    s.hilos = [Hilo { servidor: "s", proyecto: "p", id: "otro", titulo: "Other" }]
+    s.borrador.texto = "draft"
+    assert s.tecla_fisica(CTRL_ENTER, .Some(.Mensaje)) is .None
+    s.movil.activo = true
+    let _ = s.tecla_fisica(PULSAR_CTRL, .Some(.Mensaje))
+    s.modal = .BorrarHilo
+    assert s.tecla_fisica(1, .Some(.Mensaje)) is .None && s.tecla_fisica(CTRL_ENTER, .Some(.Mensaje)) is .None
+    s.modal = .Ninguno
+    assert s.tecla_fisica(1, .None) is .None
+    s.pasaje.abierto = true
+    let _ = s.tecla_fisica(PULSAR_CTRL, .None)
+    assert s.tecla_fisica(1, .None) is .None && s.pasaje.abierto
+    s.pasaje.abierto = false
+    s.menu = "s:actual"
+    assert s.tecla_fisica(CTRL_ENTER, .Some(.Mensaje)) is .None && s.menu == "s:actual"
+    s.menu = ""
+    s.desplegado = .Modelos
+    assert s.tecla_fisica(CTRL_ENTER, .Some(.Mensaje)) is .None
+    s.desplegado = .Nada
+    s.ampliada = "photo"
+    let _ = s.tecla_fisica(PULSAR_CTRL, .None)
+    s.ampliada = ""
+    assert s.tecla_fisica(1, .None) is .None
+    s.consola.movil.lista = "s:actual"
+    let _ = s.tecla_fisica(PULSAR_CTRL, .None)
+    assert s.pantalla() is .Terminal && s.tecla_fisica(CTRL_ENTER, .Some(.Mensaje)) is .None
+    s.consola.movil.ocultar_lista()
+    assert s.tecla_fisica(1, .None) is .None
+    assert s.tecla_fisica(CTRL_ENTER, .None) is .None && s.tecla_fisica(CTRL_ENTER, .Some(.Filtro)) is .None
+    assert s.tecla_fisica(CTRL_ENTER, .Some(.Respuesta { pregunta: "p" })) is .None
+    assert s.borrador.texto == "draft" && s.hilo == "actual"
+}
+
+test "Ctrl+Enter físico envía una vez desde el mensaje, alterna el seguimiento y conserva el hilo" {
+    provide { std.sys.Host } {
+        for modo in ["idle", "queue", "steer"] {
+            let b = Banco.nuevo("/h", "")
+            b.en_celular()
+            b.vincular("s1", "Mac")
+            b.mesa.app.prefiere.encolar = modo == "queue"
+            b.avisar(.Lista { proyectos: [], hilos: [
+                Hilo { id: "h", proyecto: "p", titulo: "Chat", corrida: if modo == "idle" { "" } else { "r" },
+                    permisos: "approval-required", modelo: .Some(Eleccion { instancia: "codex", modelo: "luna" }) },
+                Hilo { id: "otro", proyecto: "p", titulo: "Other" }
+            ] })
+            actualizar(mut b.mesa.app, .ElegirHilo { servidor: "s1", id: "h" })
+            actualizar(mut b.mesa.app, al_escribir(.Mensaje, "one\ntwo"))
+            b.mesa.app.ordenes.clear()
+            assert al_confirmar(.Mensaje) is .None && b.mesa.app.borrador.texto == "one\ntwo"
+            assert b.fisica(CTRL_ENTER, .Some(.Mensaje)) && !b.fisica(CTRL_ENTER, .Some(.Mensaje))
+            let enviados = b.mandado()
+            assert enviados.len() == 1 && enviados[0].contains("message.dispatch") && enviados[0].contains("one\\ntwo")
+            assert enviados[0].contains(if modo == "idle" { "start_immediately" } else if modo == "queue" { "\"steer\"" } else { "queue_after_active" })
+            assert enviados[0].contains("deliveryIntent") == (modo == "queue")
+            assert b.mesa.app.mirando("s1", "h") && b.mesa.app.borrador.vacio() && !b.mesa.app.nuevo
+        }
+    }
+}

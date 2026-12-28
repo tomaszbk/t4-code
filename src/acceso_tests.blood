@@ -1,0 +1,217 @@
+/// Solo Banco y tramas simuladas. Las órdenes HTTP se inspeccionan sin enviarlas.
+namespace t4
+
+priv const ACCESO_PC: str = "ajustes/centro/panel/lado/contenido-Sharing & access"
+priv const ACCESO_MOVIL: str = "cuerpo/pagina/contenido-Sharing & access"
+priv const GESTION_ACCESO: str = r#"{"authenticated":true,"sessionId":"actual","permissions":["access:read","access:write","orchestration:read","terminal:read","terminal:operate","relay:configure","review:write"]}"#
+priv const FOTO_ACCESO: str = r#"{
+    "version":1,"revision":1,"type":"snapshot","payload":{
+        "clientSessions":[
+            {"sessionId":"otra","current":false,"connected":false,"client":{"os":"Android","browser":"Web"},"scopes":["access:write"],"permissions":[]},
+            {"sessionId":"actual","current":true,"connected":true,"client":{"label":"T4"},"permissions":["access:read","access:write"]},
+            {"sessionId":"ignorar","subject":"cloud-connect","current":false}
+        ],
+        "pairingLinks":[
+            {"id":"uno","label":"Tablet","expiresAt":"2026-12-20T10:05:00Z","scopes":["orchestration:read"]},
+            {"id":"solicitud","connectDeviceRequest":{}}
+        ]
+    }
+}"#
+
+priv fn Banco.evento_acceso(mut b: Banco, valor: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    let vuelta = b.mesa.app.conf.acceso.lectura
+    b.avisar(.Dato { de: .ListaAcceso { vuelta }, valor: valor.clone(), error: "" })
+}
+
+priv fn banco_acceso(movil: bool, sesion: str) -> Banco needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } fails { std.json.Bad } {
+    let b = if movil { celular("") } else { Banco.nuevo("/h", "") }
+    if !movil { b.vincular("s1", "Mac") }
+    b.mesa.app.ahora = "2026-12-20T10:00:00Z"
+    b.avisar(.AccesoEquipos { acceso: leer_acceso_equipos(sesion) })
+    b.avisar(.Configurado { config: leer_config(cur(r#"{"directEndpoints":[{"kind":"lan","httpBaseUrl":"http://127.0.0.1:3773"},{"kind":"lan","httpBaseUrl":"http://192.168.1.2:3773/"}]}"#))? })
+    b.mesa.app.ordenes.clear()
+    if movil {
+        b.tocar("cuerpo/barra/paginas/Settings")
+        b.tocar("cuerpo/pagina/indice/grupo/Sharing & access")
+    } else { b.ajustes("Sharing & access") }
+    b
+}
+
+test "Sharing & access solo lee con permiso expreso y sigue al equipo del selector" {
+    provide { std.sys.Host } {
+        let b = banco_acceso(false, r#"{"authenticated":true,"permissions":[],"scopes":["access:read","access:write"]}"#)?
+        assert b.mesa.app.ordenes.is_empty() && !b.se_ve("$ACCESO_PC/compartir")
+        b.avisar(.AccesoEquipos { acceso: leer_acceso_equipos(r#"{"authenticated":true,"scopes":["access:read"]}"#) })
+        let lectura = b.mesa.app.conf.acceso.lectura
+        assert lectura > 0 && b.mesa.app.ordenes[0] is .A { servidor: "s1", encargo: .ObservarAcceso { vuelta } } && vuelta == lectura
+        b.evento_acceso(FOTO_ACCESO)
+        let lista = b.mesa.app.conf.acceso.lista.clone()
+        assert lista.sesiones.len() == 2 && lista.sesiones[0].actual && lista.sesiones[1].nombre == "Android · Web"
+        assert lista.sesiones[1].permisos.is_empty() && lista.enlaces.len() == 1
+        assert b.se_ve("$ACCESO_PC/sesiones/grupo/fila-otra/permisos") && !b.se_ve("$ACCESO_PC/sesiones/grupo/fila-otra/acciones")
+        assert !b.se_ve("$ACCESO_PC/compartir") && !b.se_ve("$ACCESO_PC/enlaces/grupo/fila-uno/acciones")
+        b.vincular("s2", "Torre")
+        b.avisar_de("s2", .AccesoEquipos { acceso: leer_acceso_equipos(GESTION_ACCESO) })
+        b.tocar("$ACCESO_PC/acceso/cabeza/equipo")
+        b.tocar("$SELECTOR/e-s2")
+        assert b.mesa.app.ordenes[0] is .A { servidor: "s1", encargo: .ObservarAcceso { vuelta: 0 } }
+        assert b.mesa.app.ordenes[1] is .A { servidor: "s2", encargo: .ObservarAcceso { .. } }
+        b.avisar(.Dato { de: .ListaAcceso { vuelta: lectura }, valor: FOTO_ACCESO.clone(), error: "" })
+        assert b.mesa.app.conf.acceso.lista.sesiones.is_empty()
+        b.avisar_de("s2", .Dato { de: .ListaAcceso { vuelta: b.mesa.app.conf.acceso.lectura }, valor: FOTO_ACCESO.clone(), error: "" })
+        b.tocar("$ACCESO_PC/acceso/grupo/estado/actualizar")
+        assert !b.se_ve("$ACCESO_PC/sesiones") && b.mesa.app.conf.acceso.lectura > lectura
+        b.cerrar_ajustes()
+        assert b.mesa.app.conf.acceso.vuelta == 0
+    }
+}
+
+test "Sharing & access confirma la sesión exacta, descarta bajas ajenas y protege la actual" {
+    provide { std.sys.Host } {
+        let b = banco_acceso(false, GESTION_ACCESO)?
+        b.evento_acceso(FOTO_ACCESO)
+        b.mesa.app.ordenes.clear()
+        let fila = "$ACCESO_PC/sesiones/grupo/fila-otra"
+        assert !b.se_ve("$ACCESO_PC/sesiones/grupo/fila-actual/acciones")
+        b.tocar("$fila/acciones/revocar")
+        assert b.mesa.app.ordenes.is_empty()
+        b.golpe(.Key { key: .Escape })
+        assert b.se_ve("$fila/acciones/revocar") && b.mesa.app.ordenes.is_empty()
+        b.tocar("$fila/acciones/revocar")
+        let viejo = b.mesa.app.conf.acceso.toque(.Confirmar { pregunta: b.mesa.app.conf.acceso.pregunta })
+        b.evento_acceso(r#"{"version":1,"revision":2,"type":"clientRemoved","payload":{"sessionId":"otra"}}"#)
+        actualizar(mut b.mesa.app, move viejo)
+        assert !b.se_ve(fila) && b.mesa.app.ordenes.is_empty()
+        b.evento_acceso(r#"{"version":1,"revision":3,"type":"clientUpserted","payload":{"sessionId":"otra","current":false,"client":{"label":"Tablet"},"permissions":["filesystem:read"]}}"#)
+        b.tocar("$fila/acciones/revocar")
+        b.tocar("$fila/confirmar/si")
+        let .GestionarAcceso { servidor, vuelta, cambio } = b.mesa.app.ordenes[0].clone() else { assert false; return }
+        assert servidor.id == "s1" && cambio.peticion() == ("/api/auth/clients/revoke", r#"{"sessionId":"otra"}"#)
+        b.avisar(.Dato { de: .CambioAcceso { vuelta }, valor: r#"{"revoked":true}"#, error: "" })
+        assert !b.se_ve(fila) && b.mesa.app.conf.acceso.pedido == 0
+        b.evento_acceso(FOTO_ACCESO)
+        b.evento_acceso(r#"{"version":1,"revision":2,"type":"clientRemoved","payload":{"sessionId":"actual"}}"#)
+        assert b.mesa.app.conf.acceso.lista.revocada && !b.se_ve("$ACCESO_PC/compartir") && !b.se_ve(fila)
+    }
+}
+
+test "Sharing & access en Android crea bajo pedido, copia en privado y olvida al vencer" {
+    provide { std.sys.Host } {
+        let b = banco_acceso(true, GESTION_ACCESO)?
+        b.evento_acceso(FOTO_ACCESO)
+        b.mesa.app.ordenes.clear()
+        let compartir = "$ACCESO_MOVIL/compartir/grupo"
+        let permisos = "$ACCESO_MOVIL/permisos/grupo"
+        b.tocar("$compartir/opcion/abrir")
+        assert b.mesa.app.conf.acceso.ruta == "http://192.168.1.2:3773" && !b.se_ve("$ACCESO_MOVIL/rutas/grupo/ruta-1")
+        assert !b.se_ve("$permisos/permiso-settings:write") && !b.se_ve("$permisos/permiso-relay:configure")
+        assert b.mesa.app.conf.acceso.seleccion == ["orchestration:read", "terminal:read"]
+        b.tocar("$permisos/permiso-terminal:operate/cambiar")
+        b.tocar("$permisos/permiso-terminal:read/cambiar")
+        assert b.mesa.app.conf.acceso.seleccion == ["orchestration:read"] && b.mesa.app.ordenes.is_empty()
+        b.tocar("$permisos/pie/crear")
+        let .GestionarAcceso { vuelta, cambio, .. } = b.mesa.app.ordenes[0].clone() else { assert false; return }
+        assert cambio.peticion() == ("/api/auth/pairing-token", r#"{"scopes":["orchestration:read"]}"#)
+        b.avisar(.Dato { de: .CambioAcceso { vuelta }, valor: r#"{"id":"uno","credential":"prueba+/","expiresAt":"2026-12-20T10:05:00Z"}"#, error: "" })
+        assert !b.se_ve("$compartir/nuevo/copiar") && b.mesa.app.copiar.is_empty()
+        b.evento_acceso(FOTO_ACCESO)
+        b.tocar("$compartir/nuevo/copiar")
+        assert b.mesa.app.copiar == "http://192.168.1.2:3773/pair#token=prueba%2B%2F" && b.mesa.app.copiado.is_empty()
+        b.mesa.app.copiar = ""
+        b.mesa.app.ahora = "2026-12-20T10:05:00Z"
+        assert b.mesa.app.vencer_acceso() && b.mesa.app.conf.acceso.creado is .None
+        b.dibujar()
+        assert !b.se_ve("$compartir/nuevo") && b.se_ve("$ACCESO_MOVIL/enlaces/grupo/nada")
+        b.tocar("$compartir/opcion/abrir")
+        assert b.atras() && !b.se_ve(permisos) && b.atras() && b.mesa.app.conf.acceso.vuelta == 0
+    }
+}
+
+test "Sharing & access no permite copiar un enlace usado o con más permisos de los elegidos" {
+    provide { std.sys.Host } {
+        let b = banco_acceso(false, GESTION_ACCESO)?
+        b.evento_acceso(FOTO_ACCESO)
+        let compartir = "$ACCESO_PC/compartir/grupo"
+        for permisos in ["orchestration:read", "access:write"] {
+            b.tocar("$compartir/opcion/abrir")
+            b.tocar("$ACCESO_PC/permisos/grupo/permiso-terminal:read/cambiar")
+            b.tocar("$ACCESO_PC/permisos/grupo/pie/crear")
+            let vuelta = b.mesa.app.conf.acceso.pedido
+            b.avisar(.Dato { de: .CambioAcceso { vuelta }, valor: r#"{"id":"uno","credential":"simulado","expiresAt":"2026-12-20T10:05:00Z"}"#, error: "" })
+            b.evento_acceso(FOTO_ACCESO.replace("orchestration:read", permisos))
+            if permisos == "orchestration:read" {
+                assert b.se_ve("$compartir/nuevo/copiar")
+                b.evento_acceso(r#"{"version":1,"revision":2,"type":"pairingLinkRemoved","payload":{"id":"uno"}}"#)
+            } else { assert !b.mesa.app.conf.acceso.fallo.is_empty() }
+            assert b.mesa.app.conf.acceso.creado is .None && !b.se_ve("$compartir/nuevo/copiar")
+        }
+    }
+}
+
+test "Sharing & access respeta la política y confirma la revocación de un enlace sin desconectar a nadie" {
+    provide { std.sys.Host } {
+        let b = banco_acceso(false, GESTION_ACCESO)?
+        b.evento_acceso(FOTO_ACCESO)
+        b.avisar(.Configurado { config: leer_config(cur(r#"{"managedPolicy":{"limits":{"clients":["desktop"]}},"directEndpoints":[{"kind":"lan","httpBaseUrl":"http://192.168.1.2:3773"}]}"#))? })
+        assert b.se_ve("$ACCESO_PC/compartir/grupo/bloqueo") && !b.se_ve("$ACCESO_PC/compartir/grupo/opcion")
+        b.mesa.app.ordenes.clear()
+        let fila = "$ACCESO_PC/enlaces/grupo/fila-uno"
+        b.tocar("$fila/acciones/revocar")
+        b.tocar("$fila/confirmar/no")
+        assert b.mesa.app.ordenes.is_empty()
+        b.tocar("$fila/acciones/revocar")
+        b.tocar("$fila/confirmar/si")
+        let .GestionarAcceso { vuelta, cambio, .. } = b.mesa.app.ordenes[0].clone() else { assert false; return }
+        assert cambio.peticion() == ("/api/auth/pairing-links/revoke", r#"{"id":"uno"}"#)
+        b.avisar(.Dato { de: .CambioAcceso { vuelta }, valor: "", error: "prueba-privada" })
+        assert !b.mesa.app.conf.acceso.fallo.contains("prueba-privada")
+        b.evento_acceso(FOTO_ACCESO)
+        assert b.se_ve(fila)
+        b.avisar(.Cambio { enlace: .Cortado })
+        assert b.mesa.app.conf.acceso.lectura == 0 && !b.se_ve(fila)
+    }
+}
+
+test "Sharing & access sin lectura solo ofrece el enlace propio y descarta respuestas de otra sesión" {
+    provide { std.sys.Host } {
+        let b = banco_acceso(false, r#"{"authenticated":true,"permissions":["access:write","filesystem:read"]}"#)?
+        let compartir = "$ACCESO_PC/compartir/grupo"
+        assert b.mesa.app.ordenes.is_empty() && !b.se_ve("$ACCESO_PC/sesiones")
+        b.tocar("$compartir/opcion/abrir")
+        let otra_vez = b.mesa.app.conf.acceso.toque(.Crear)
+        b.tocar("$ACCESO_PC/permisos/grupo/pie/crear")
+        actualizar(mut b.mesa.app, move otra_vez)
+        assert b.mesa.app.ordenes.len() == 1
+        let vuelta = b.mesa.app.conf.acceso.pedido
+        let respuesta = r#"{"id":"propio","credential":"simulado","expiresAt":"2026-12-20T10:03:00Z"}"#
+        b.avisar(.Dato { de: .CambioAcceso { vuelta }, valor: respuesta.clone(), error: "" })
+        assert b.se_ve("$compartir/nuevo/copiar") && b.se_ve("$compartir/fila-propio/acciones/revocar")
+        let copiar = b.mesa.app.conf.acceso.toque(.Copiar { id: "propio" })
+        b.avisar(.AccesoEquipos { acceso: leer_acceso_equipos(r#"{"authenticated":true,"permissions":["access:read"]}"#) })
+        b.avisar(.Dato { de: .CambioAcceso { vuelta }, valor: respuesta.clone(), error: "" })
+        actualizar(mut b.mesa.app, move copiar)
+        assert b.mesa.app.conf.acceso.creado is .None && b.mesa.app.copiar.is_empty()
+        assert !b.se_ve("$compartir/nuevo")
+    }
+}
+
+test "Sharing & access procesa cada evento de una trama y suelta la suscripción" {
+    provide { std.sys.Host } {
+        let b = banco_acceso(false, GESTION_ACCESO)?
+        let s = Sesion { direccion: "http://equipo.local", hilo: "" }
+        let .A { encargo, .. } = b.mesa.app.ordenes[0].clone() else { assert false; return }
+        s.encargar(move encargo)
+        let n = s.pedidos[0].numero
+        assert s.salidas.len() == 1 && s.salidas[0].contains("subscribeAuthAccess")
+        let baja = r#"{"version":1,"revision":2,"type":"pairingLinkRemoved","payload":{"id":"uno"}}"#
+        s.recibir(trozo(n, "$FOTO_ACCESO,$baja"))?
+        assert s.avisos.len() == 2
+        for aviso in move std.mem.take(mut s.avisos) { b.avisar(move aviso) }
+        assert b.mesa.app.conf.acceso.lista.revision == 2 && b.se_ve("$ACCESO_PC/enlaces/grupo/nada")
+        b.mesa.app.ordenes.clear()
+        b.cerrar_ajustes()
+        let .A { encargo: cerrar, .. } = b.mesa.app.ordenes[0].clone() else { assert false; return }
+        s.encargar(move cerrar)
+        assert s.pedidos.is_empty() && s.salidas[2].contains("Interrupt")
+    }
+}

@@ -1,0 +1,37 @@
+/// La forma del puntero según lo que tiene abajo.
+///
+/// Blood sabe pedirla (`Window.set_cursor`) pero no la elige: `on_click` no pone la manito, y un nodo no puede decir cuál
+/// quiere (anomalyco/blood#3251, sigue en la 0.0.23). La ventana le pregunta a la escena después de cada vuelta.
+namespace t4
+
+/// La manito sobre lo que se toca, la barra de escribir sobre lo que se escribe, y la flecha en el resto.
+pub fn puntero_en(escena: ui.Scene<Msg>) -> ui.PointerCursor {
+    let id = escena.hovered()
+    if id == ui.Id.none() { return .Default }
+    let raiz = ui.key("raiz")
+    // Tocar afuera cierra lo que está encima, pero no es un botón.
+    for hoja in ["nuevo-proyecto", "conectar", "reclamo", "skill", "borrar-skill", "borrar-hilo", "revertir-cambios", "paleta", "ajustes", "selector", "menu", "lista", "fuera-ficha"] { if id == raiz.child(hoja).child("afuera") { return .Default } }
+    if id == raiz.child("cuerpo").child("centro").child("consola").child("pantalla") { return .Text }
+    if id == raiz.child("cuerpo").child("centro").child("chat").child("pie").child("compositor").child("campo") { return .Text }
+    if id == campo_del_archivo() { return .Text }
+    if id == raiz.child("borde").child("agarre") { return .ResizeEW }
+    if id == raiz.child("cuerpo").child("centro").child("borde-consola") { return .ResizeNS }
+    // Una respuesta se señala para mostrar lo que tiene debajo, pero no se toca.
+    let d = escena.slab.v.decl
+    if d.find(id) is .Some(i) && d.msg[i.to_u64()] is .None && d.kind[i.to_u64()] != .Button {
+        // Las marcas de accesibilidad están ordenadas por nodo. Solo cuenta el blanco exacto:
+        // un enlace o un botón dentro de un bloque conserva su propia acción.
+        let (lo, hi) = (0u64, d.marks.len())
+        while lo < hi {
+            let medio = (lo + hi) / 2
+            if d.marks[medio].node < i { lo = medio + 1 } else { hi = medio }
+        }
+        while lo < d.marks.len() && d.marks[lo].node == i {
+            if (d.marks[lo].flags & ui.SELECTABLE) != 0 { return .Text }
+            lo += 1
+        }
+        return .Default
+    }
+    for c in escena.slab.v.fields { if c.id == id { return .Text } }
+    .Pointer
+}

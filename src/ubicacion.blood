@@ -1,0 +1,428 @@
+/// En qué computadora trabaja un hilo nuevo. Se elige en el selector de abajo del compositor, el mismo de T3: `Auto` busca
+/// la mejor con la regla de `eco.blood`, y una elegida a mano nunca se cambia por otra. Si esa computadora tiene el mismo
+/// proyecto el hilo puede nacer en su T3. En Local + Auto se conserva la carpeta elegida.
+namespace t4
+
+@derive(Eq, Show) pub enum Ubicacion { Auto, Pc { id: str } }
+
+/// El mismo proyecto en varias computadoras, a lo sumo uno por cada una. Los miembros son `servidor:proyecto`: esa clave
+/// física es la que va en todos los pedidos a T3.
+@derive(Eq, Show) pub struct ProyectoLogico { pub id: str, pub miembros: Vec<str> = [] }
+
+/// Dónde va a nacer el hilo, en qué computadora corre su agente y con qué.
+pub struct LugarElegido { pub proyecto: ProyectoLocal, pub pc: str, pub nombre: str, pub eleccion: Option<Eleccion> }
+
+// --- Proyectos lógicos ---
+
+/// Uno que se separó a mano queda solo, para que el remoto no lo vuelva a juntar.
+priv const SEPARADO: str = "solo:"
+
+/// Todos los miembros de su grupo, o él mismo.
+pub fn App.hermanos(s: App, clave: str) -> Vec<str> {
+    if s.es_clave_suelta(clave) {
+        let claves: Vec<str> = [SUELTO_LOCAL.clone()]
+        for p in s.remotos { if s.es_suelto(p) { claves.push(p.clave()) } }
+        return claves
+    }
+    for g in s.logicos { if g.miembros.contains(clave) { return g.miembros.clone() } }
+    [clave.clone()]
+}
+
+/// El mismo proyecto en las otras computadoras.
+pub fn App.equivalentes(s: App, clave: str) -> Vec<ProyectoLocal> {
+    let suyos = s.hermanos(clave)
+    [p.clone() for p in s.remotos if p.clave() != clave && suyos.contains(p.clave())]
+}
+
+/// Falso, sin tocar nada, si alguna computadora quedaría con dos.
+priv fn App.unir(mut s: App, a: str, b: str, id: str) -> bool {
+    let juntos = s.hermanos(a)
+    for x in s.hermanos(b) { if !juntos.contains(x) { juntos.push(x.clone()) } }
+    let servidores: Set<str> = Set.new()
+    for x in juntos { if !servidores.insert(cortar_en(x, ":").0.clone()) { return false } }
+    s.logicos.retain { g => !g.miembros.contains(a) && !g.miembros.contains(b) }
+    s.logicos.push(ProyectoLogico { id: id.clone(), miembros: juntos })
+    true
+}
+
+priv fn App.sacar(mut s: App, clave: str) {
+    for g in mut s.logicos { g.miembros.retain { m => m != clave } }
+    s.logicos.retain { g => g.miembros.len() > 1 || (g.miembros.len() == 1 && g.id.starts_with(SEPARADO)) }
+}
+
+/// La respuesta de un trabajo pertenece a su carpeta, aunque la persona ya esté mirando otro hilo.
+pub fn App.anotar_repo_kai(mut s: App, servidor: str, ruta: str, repo: str) needs { std.sys.Fs, std.sys.Clock } {
+    s.identidad_kai(servidor, ruta, (repo.clone(), ""))
+}
+
+pub fn App.identidad_kai(mut s: App, servidor: str, ruta: str, datos: (str, str)) needs { std.sys.Fs, std.sys.Clock } {
+    let (repo, remoto) = datos
+    if repo.is_empty() || ruta.is_empty() { return }
+    let raiz = ruta.clone()
+    for h in s.hilos {
+        if h.servidor == servidor && h.copia == ruta && s.proyecto_de(h) is .Some(p) { raiz = p.ruta.clone(); break }
+    }
+    if raiz == ruta {
+        for x in s.sesiones_kai {
+            if x.servidor == servidor && x.ruta == ruta { raiz = x.proyecto_ruta.clone(); break }
+        }
+    }
+    if servidor.is_empty() {
+        for p in mut s.proyectos { if p.ruta == raiz { p.repositorio = repo.clone(); p.remoto = remoto.clone() } }
+        return
+    }
+    for i in 0..s.remotos.len() {
+        let p = s.remotos[i]
+        if p.servidor != servidor || p.ruta != raiz || (p.repositorio == repo && p.remoto == remoto) { continue }
+        let id = p.id.clone()
+        s.remotos[i].repositorio = repo.clone()
+        s.remotos[i].remoto = remoto.clone()
+        s.tocar_proyecto(servidor, id)
+        s.agrupar_proyectos()
+        return
+    }
+}
+
+/// Junta solo copias del mismo repositorio de Git o Kai, si en cada computadora hay una sola.
+pub fn App.agrupar_proyectos(mut s: App) needs { std.sys.Fs, std.sys.Clock } {
+    let antes = s.logicos.clone()
+    let existen = [p.clave() for p in s.remotos]
+    for g in antes {
+        for m in g.miembros {
+            // Un vínculo nuevo puede cambiar la identidad de Kai. Las uniones manuales se conservan.
+            if g.id.starts_with("kai:") || g.id.starts_with("git:") {
+                for p in s.remotos {
+                    if p.clave() == m && (g.id.starts_with("kai:") || p.repositorio.starts_with("kai:")) && g.id != p.repositorio { s.sacar(m) }
+                }
+            }
+            if !existen.contains(m) && s.equipo(cortar_en(m, ":").0) is .Some(i) && s.equipos[i].lista_recibida { s.sacar(m) }
+        }
+    }
+    let separados = [g.miembros[0].clone() for g in s.logicos if g.id.starts_with(SEPARADO) && !g.miembros.is_empty()]
+    let unicos: Vec<(str, str)> = []
+    for p in s.remotos {
+        if s.clon_incompleto(p) || p.repositorio.is_empty() || s.es_suelto(p) || separados.contains(p.clave()) { continue }
+        let iguales: u64 = 0
+        for q in s.remotos { if q.servidor == p.servidor && q.repositorio == p.repositorio && !s.clon_incompleto(q) { iguales += 1 } }
+        if iguales == 1 { unicos.push((p.clave(), p.repositorio.clone())) }
+    }
+    for i in 0..unicos.len() {
+        for k in 0..i {
+            if unicos[i].1 == unicos[k].1 && !s.hermanos(unicos[k].0).contains(unicos[i].0) {
+                let repo = unicos[i].1
+                let _ = s.unir(unicos[k].0, unicos[i].0, if repo.starts_with("kai:") { repo.clone() } else { "git:$repo" })
+            }
+        }
+    }
+    if s.logicos != antes { s.guardar_logicos() }
+}
+
+/// La persona dice que son el mismo, o que dejaron de serlo.
+pub fn App.vincular_proyectos(mut s: App, a: str, b: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    if s.hermanos(a).contains(b) {
+        s.sacar(b)
+        s.logicos.push(ProyectoLogico { id: "$SEPARADO$b", miembros: [b.clone()] })
+    } else {
+        let de = cortar_en(b, ":").0
+        for x in s.hermanos(a) { if cortar_en(x, ":").0 == de { s.sacar(x) } }
+        let id = uuid()
+        if !s.unir(a, b, id) { s.sacar(b); let _ = s.unir(a, b, id) }
+    }
+    s.guardar_logicos()
+    s.repensar()
+}
+
+priv fn App.guardar_logicos(mut s: App) needs { std.sys.Fs, std.sys.Clock } {
+    if s.db_ruta.is_empty() { return }
+    try {
+        let db = s.tomar_base()?
+        errdefer Almacen.cerrar(move db)
+        db.guardar_proyectos_logicos(s.logicos)?
+        s.dejar_base(move db)
+    } catch { e => s.aviso = texto_de_error_db(e) }
+}
+
+/// Elegir entre las copias disponibles sin depender del orden de conexión.
+pub fn App.preferido(s: App, p: ProyectoLocal) -> ProyectoLocal {
+    let miembros = s.hermanos(p.clave())
+    if miembros.len() == 1 { return p.clone() }
+    let pendiente: Option<ProyectoLocal> = .None
+    for q in s.remotos {
+        if !miembros.contains(q.clave()) { continue }
+        let clave = s.clave_de_inicio(q.clave())
+        if s.hay_borrador(clave) { return q.clone() }
+        if pendiente is .None && s.conserva_destino(clave) { pendiente = .Some(q.clone()) }
+    }
+    if pendiente is .Some(q) { return q.clone() }
+    let mejor = p.clone()
+    let tope: f64 = -1.0
+    for q in s.remotos {
+        if !miembros.contains(q.clave()) { continue }
+        let k = s.equipo(q.servidor) ?? continue
+        if !(s.equipos[k].enlace is .EnLinea) {
+            if tope < 0.0 && s.es_de_aca(q.servidor) { mejor = q.clone() }
+            continue
+        }
+        if s.es_de_aca(q.servidor) { return q.clone() }
+        let fuerza = s.equipos[k].maquina().fuerza()
+        if fuerza > tope { mejor = q.clone(); tope = fuerza }
+    }
+    mejor
+}
+
+/// Una sola fila por proyecto lógico, también para los scratch de Filter.
+pub fn App.uno_por_grupo(s: App, move todos: Vec<ProyectoLocal>) -> Vec<ProyectoLocal> {
+    let vistos: Set<str> = Set.new()
+    let filas: Vec<ProyectoLocal> = []
+    for p in move todos {
+        if s.logicos.is_empty() && !s.es_suelto(p) { filas.push(move p); continue }
+        if vistos.contains(p.clave()) { continue }
+        let elegido = s.preferido(p)
+        for clave in s.hermanos(p.clave()) { let _ = vistos.insert(clave.clone()) }
+        filas.push(elegido)
+    }
+    filas.sort_by { a, b => std.text.cmp(a.titulo.lower(), b.titulo.lower()) }
+    filas
+}
+
+/// Solo los homónimos que quedaron después de buscar necesitan desambiguación.
+priv fn titulos_repetidos(titulos: [str]) -> Set<str> {
+    let vistos: Set<str> = Set.new()
+    let repetidos: Set<str> = Set.new()
+    for t in titulos { if !vistos.insert(t.lower()) { let _ = repetidos.insert(t.lower()) } }
+    repetidos
+}
+
+pub fn App.apodo_de_proyecto(s: App, p: ProyectoLocal) -> str {
+    if p.servidor.is_empty() { "Local" } else { s.nombre_de_equipo(p.servidor) }
+}
+
+// --- A dónde va ---
+
+/// Hay más de una computadora entre las que elegir.
+pub fn App.elige_equipo(s: App) -> bool { s.nuevo && s.equipos.len() > 1 && s.proyecto_elegido() is .Some(p) && s.equipo(p.servidor) is .Some(_) }
+
+priv fn Config.con_eco(c: Config, instancia: str) -> bool {
+    for i in c.instancias { if i.id == instancia { return !i.entorno_eco.is_empty() } }
+    false
+}
+
+priv fn Proveedor.deja(p: Proveedor, permisos: str) -> bool { permisos.is_empty() || p.permisos_posibles().contains(permisos) }
+
+/// Las instancias de Eco que solo repiten un agente en otra computadora vinculada: esa se elige aparte.
+pub fn App.ecos_repetidos(s: App, q: Equipo, c: Config, proyecto: str) -> Vec<str> {
+    let suyos = [p.tipo.clone() for p in c.selector(proyecto) if p.elegible()]
+    [i.id.clone() for i in c.instancias if c.lejos(i.id) is .Some(l) && l.libre && suyos.contains(l.tipo) && s.equipo(s.donde_corre(q, i.id).0) is .Some(_)]
+}
+
+/// Lo mismo sin la computadora, si es una vinculada. Una prestada se eligió por ser esa.
+pub fn App.sin_equipo(s: App, q: Equipo, c: Config, proyecto: str, e: Eleccion) -> Eleccion {
+    if c.lejos(e.instancia) is .None || s.equipo(s.donde_corre(q, e.instancia).0) is .None { return e.clone() }
+    c.en_casa(proyecto, e) ?? e.clone()
+}
+
+/// La carpeta de trabajo se puede resolver antes de conocer las ramas o los agentes.
+/// Auto puede depender de va_aparte(), así que acá solo interviene la selección manual.
+pub fn App.proyecto_destino(s: App) -> Option<ProyectoLocal> {
+    let p = s.proyecto_elegido()?
+    if s.ubicacion is .Pc { id } && id != p.servidor {
+        for q in s.equivalentes(p.clave()) { if q.servidor == id { return .Some(q.clone()) } }
+        if s.es_suelto(p) { return .None }
+    }
+    .Some(p)
+}
+
+/// Auto exige la misma cuenta. A mano también se acepta otra compatible en esa PC.
+pub fn App.directo(s: App, p: ProyectoLocal, c: Config, e: Eleccion, servidor: str, auto: bool) -> Option<LugarElegido> {
+    // El grupo y un archivo que solo está en el otro servidor no se pueden llevar.
+    if s.grupo_nuevo is .Some(_) { return .None }
+    for a in s.borrador.adjuntos { if a.ruta.is_empty() || !a.verificar_en.is_empty() { return .None } }
+    let mio = c.proveedor(e.instancia) ?? return .None
+    if auto && mio.correo.is_empty() { return .None }
+    let k = s.equipo(servidor) ?? return .None
+    if !(s.equipos[k].enlace is .EnLinea) { return .None }
+    let otra = s.equipos[k].config.clone() ?? return .None
+    let alternativa: Option<LugarElegido> = .None
+    for q in s.equivalentes(p.clave()) {
+        if q.servidor != servidor || (auto && q.vcs != p.vcs) { continue }
+        for r in otra.selector(q.id) {
+            if r.tipo != mio.tipo || !r.puede() || !r.elegible() || !r.deja(s.permisos) || otra.lejos(r.instancia) is .Some(_) { continue }
+            let misma = r.correo.lower() == mio.correo.lower()
+            if !misma && (auto || alternativa is .Some(_)) { continue }
+            // Dos agentes ACP comparten el tipo aunque no tengan nada que ver.
+            if r.tipo == "acpRegistry" && r.instancia != mio.instancia { continue }
+            if otra.con_eco(r.instancia) || (auto && c.con_eco(mio.instancia)) { continue }
+            if c.mudar(e, r, true) is .Some(x) {
+                let lugar = LugarElegido { proyecto: q.clone(), pc: servidor.clone(), nombre: s.nombre_de_equipo(servidor), eleccion: .Some(x) }
+                if misma { return .Some(lugar) }
+                alternativa = .Some(lugar)
+            }
+        }
+    }
+    alternativa
+}
+
+/// La mejor en línea. La regla de `eco.blood` elige por recursos; a igual computadora, su T3 gana a Eco.
+priv fn App.en_auto(s: App, q: Equipo, casa: LugarElegido, c: Config, e: Eleccion) -> LugarElegido {
+    let p = casa.proyecto
+    let (pc, nombre) = s.donde_corre(q, e.instancia)
+    let propio = LugarElegido { pc, nombre, eleccion: .Some(e.clone()), ..casa.clone() }
+    let mejor = propio.clone()
+    let tope: f64 = -1.0
+    if q.enlace is .EnLinea {
+        if !s.a_la_mas_potente || (!s.elegido_a_mano && c.fijado(p.id) is .Some(_)) { return mejor }
+        let (aca, otras) = s.maquinas(p.servidor)
+        let x = c.ubicar(p.id, e, aca, otras)
+        let r = c.proveedor(x.instancia) ?? return mejor
+        if !x.misma(e) && r.deja(s.permisos) {
+            let (pc, nombre) = s.donde_corre(q, x.instancia)
+            if s.equipo(pc) is .Some(i) { tope = s.equipos[i].maquina().fuerza() }
+            mejor = LugarElegido { pc, nombre, eleccion: .Some(x), ..casa.clone() }
+        } else {
+            let mio = c.proveedor(e.instancia) ?? return mejor
+            if c.lejos(e.instancia) is .Some(_) { return mejor }
+            if mio.puede() {
+                let m = aca ?? return mejor
+                if mio.tipo == "antigravity" { return mejor }
+                tope = m.fuerza() * MARGEN
+            }
+        }
+    }
+    // Local conserva tanto el staging como los archivos sin guardar de esta carpeta.
+    if q.enlace is .EnLinea && !s.va_aparte() { return mejor }
+    for otro in s.equivalentes(p.clave()) {
+        if otro.vcs != p.vcs { continue }
+        let i = s.equipo(otro.servidor) ?? continue
+        let f = s.equipos[i].maquina().fuerza()
+        if f < tope || (f == tope && mejor.pc == casa.pc) { continue }
+        if s.directo(p, c, e, otro.servidor, true) is .Some(d) { mejor = d; tope = f }
+        else if mejor.pc == otro.servidor { mejor = propio.clone(); tope = q.maquina().fuerza() * MARGEN }
+    }
+    mejor
+}
+
+pub fn Config.ofrece_eleccion(c: Config, proyecto: str, e: Eleccion) -> bool {
+    for p in c.selector(proyecto) {
+        if p.instancia == e.instancia && p.elegible() && p.modelo(e.modelo) is .Some(m) && !p.grupos_caidos.contains(m.grupo) { return true }
+    }
+    false
+}
+
+/// La que se eligió, o por qué no puede. Nunca otra.
+priv fn App.en_pc(s: App, q: Equipo, casa: LugarElegido, c: Config, e: Eleccion, id: str) -> Result<LugarElegido, str> {
+    let p = casa.proyecto
+    let nombre = s.nombre_de_equipo(id)
+    let en_linea = s.en_linea()
+    if !en_linea.contains(id) { return .Err(if s.a_la_mas_potente { "$nombre is offline. Choose another computer or Auto." } else { "$nombre is offline. Choose another computer." }) }
+    let base = s.sin_equipo(q, c, p.id, e)
+    if id == p.servidor && c.lejos(base.instancia) is .None { return .Ok(LugarElegido { eleccion: .Some(base), ..casa.clone() }) }
+    if s.directo(p, c, base, id, false) is .Some(d) { return .Ok(d) }
+    for otra in s.equivalentes(p.clave()) {
+        if otra.servidor != id { continue }
+        // La vista previa también permite cambiar a un equipo con otro agente.
+        if s.grupo_nuevo is .None && s.config_de(id) is .Some(destino) && destino.para_empezar(otra.id, s.ultima) is .Some(modelo) &&
+            destino.proveedor(modelo.instancia) is .Some(r) && r.puede() && destino.lejos(modelo.instancia) is .None && !destino.con_eco(modelo.instancia) {
+            for a in s.borrador.adjuntos {
+                if a.ruta.is_empty() || !a.verificar_en.is_empty() { return .Err("The linked project on $nombre cannot use these attachments.") }
+            }
+            return .Ok(LugarElegido { proyecto: otra.clone(), pc: id.clone(), nombre, eleccion: .Some(modelo.clone()) })
+        }
+        return .Err("The linked project on $nombre cannot use these settings or attachments.")
+    }
+    .Err("$nombre has no linked copy of this project.")
+}
+
+/// El catálogo de la copia elegida ya determinó el modelo. El origen puede estar desconectado.
+priv fn App.en_copia_elegida(s: App, destino: ProyectoLocal) -> Result<LugarElegido, str> {
+    let id = destino.servidor
+    let nombre = s.nombre_de_equipo(id)
+    if !s.en_linea().contains(id) { return .Err(if s.a_la_mas_potente { "$nombre is offline. Choose another computer or Auto." } else { "$nombre is offline. Choose another computer." }) }
+    for a in s.borrador.adjuntos {
+        if a.ruta.is_empty() || !a.verificar_en.is_empty() { return .Err("The linked project on $nombre cannot use these attachments.") }
+    }
+    if s.grupo_nuevo is .None && s.config_de(id) is .Some(c) && s.eleccion is .Some(e) && c.ofrece_eleccion(destino.id, e) &&
+        c.proveedor(e.instancia) is .Some(r) && r.puede() && r.deja(s.permisos) && c.lejos(e.instancia) is .None && !c.con_eco(e.instancia) {
+        return .Ok(LugarElegido { proyecto: destino.clone(), pc: id.clone(), nombre, eleccion: .Some(e.clone()) })
+    }
+    .Err("The linked project on $nombre cannot use these settings or attachments.")
+}
+
+/// Lo elegido, o lo que diría `cual`. Se decide al mandar, antes de subir archivos o de preparar la copia.
+pub fn App.resolver_en(s: App, cual: Ubicacion) -> Result<LugarElegido, str> {
+    let p = s.proyecto_elegido() ?? return .Err("Choose a project")
+    if cual is .Pc { id } && id != p.servidor && s.es_suelto(p) && s.en_linea().contains(id) && s.suelto_en(id) is .None {
+        return .Err(s.aviso_preparando(id))
+    }
+    if cual == s.ubicacion && cual is .Pc { id } && id != p.servidor && s.proyecto_destino() is .Some(destino) && destino.servidor == id {
+        return s.en_copia_elegida(destino)
+    }
+    let casa = LugarElegido { proyecto: p.clone(), pc: p.servidor.clone(), nombre: s.nombre_de_equipo(p.servidor), eleccion: s.eleccion.clone() }
+    if s.equipo(p.servidor) is .Some(i) && s.equipos[i].config is .Some(c) && s.eleccion is .Some(e) {
+        let q = s.equipos[i]
+        return match cual { .Auto => .Ok(s.en_auto(q, casa, c, e)), .Pc { id } => s.en_pc(q, casa, c, e, id) }
+    }
+    match cual {
+        .Auto => .Ok(casa),
+        .Pc { id } => if id == p.servidor && s.en_linea().contains(id) { .Ok(casa) } else { .Err("Still loading what ${s.nombre_de_equipo(id)} can run.") },
+    }
+}
+
+pub fn App.resolver_destino(s: App) -> Result<LugarElegido, str> { s.resolver_en(s.ubicacion) }
+
+priv fn LugarElegido.rotulo_pc(d: LugarElegido) -> str {
+    if d.pc == d.proyecto.servidor { d.nombre.clone() } else { "${d.nombre} (via Eco)" }
+}
+
+/// El mismo rótulo en el botón y al abrir el selector.
+pub fn App.rotulo_de_ubicacion(s: App) -> str {
+    if s.espera_clon() { return "Cloning to ${s.nombre_de_equipo(s.clon.servidor)}…" }
+    match s.ubicacion {
+        .Pc { id } => if s.resolver_destino() is .Ok(d) { d.rotulo_pc() } else { s.nombre_de_equipo(id) },
+        .Auto => if s.resolver_destino() is .Ok(d) { if s.a_la_mas_potente { "Auto · ${d.rotulo_pc()}" } else { d.rotulo_pc() } } else { "Auto" },
+    }
+}
+
+// --- Cómo se ve ---
+
+priv fn lista_de_equipos(s: App, e: Estilos, entra: f32, mut v: ui.View<Msg>) {
+    let p = s.proyecto_elegido() ?? return
+    let suelto = s.es_suelto(p)
+    let origen = s.proyecto_actual() ?? p.clone()
+    let clonando = s.espera_clon()
+    if s.a_la_mas_potente {
+        let auto = if s.resolver_en(.Auto) is .Ok(d) { "Best available: ${d.rotulo_pc()}" } else { "" }
+        opcion_de_lista(e, ("auto", "Auto", auto), .Destellos, !clonando && s.ubicacion is .Auto, cop(.Equipo { cual: .Auto }), mut v)
+    }
+    for q in s.equipos {
+        let cual = Ubicacion.Pc { id: q.servidor.id.clone() }
+        let destino_clon = clonando && q.servidor.id == s.clon.servidor
+        let detalle = if destino_clon { "Cloning…" }
+        else if !(q.enlace is .EnLinea) { "Offline" }
+        else if !suelto && !s.tiene_copia(p, q.servidor.id) {
+            if origen.clonable() { "Not on this PC · Clone…" }
+            else if origen.vcs is .Kai && s.consultando_kai(origen) { "Checking Kai remote…" }
+            else if origen.vcs is .Kai || origen.repositorio.starts_with("kai:") { "Kai remote unavailable" }
+            else if !s.candidatas(p, q.servidor.id).is_empty() { "No remote · Link existing project…" }
+            else if !s.equivalentes(p.clave()).is_empty() { "Not on ${q.servidor.nombre} · No remote" }
+            else { "Only on ${s.nombre_de_equipo(p.servidor)} · No remote" }
+        } else { match s.resolver_en(cual) {
+            .Err(motivo) => if suelto && s.suelto_en(q.servidor.id) is .None { "" } else { motivo },
+            .Ok(d) => if !suelto && d.proyecto.servidor != p.servidor { "Uses its own copy of ${d.proyecto.titulo}" } else { "" },
+        } }
+        let elegida = if clonando { destino_clon } else { s.ubicacion == cual || (s.ubicacion is .Auto && !s.a_la_mas_potente && q.servidor.id == p.servidor) }
+        opcion_de_lista(e, ("pc-${q.servidor.id}", q.servidor.nombre.clone(), detalle), .Equipo, elegida, cop(.Equipo { cual }), mut v)
+    }
+    if suelto { return }
+    // Decir cuál es el mismo proyecto en la computadora elegida.
+    let id = if !s.vincular_en.is_empty() { s.vincular_en.clone() } else if s.ubicacion is .Pc { id: pc } { pc.clone() } else { return }
+    if !s.en_linea().contains(id) { return }
+    let suyos = s.candidatas(p, id)
+    if suyos.is_empty() { return }
+    suyos.sort_by { a, b => std.text.cmp(a.titulo.lower(), b.titulo.lower()) }
+    let juntos = s.hermanos(p.clave())
+    raya_de_lista(e, "raya", mut v)
+    v.text_box("mismo", "Same project on ${s.nombre_de_equipo(id)}", .Fill, .Hug, v.style(ui.Style { pad: ui.Insets.xy(9.0, 4.0), ..v.lookup_style(e.tenue) }))
+    v.scroll("mismos", ui.Box { w: .Fill, h: alto_de_lista(suyos.len(), e, std.num.max(entra * 0.35, 64.0)), gap: 2.0 }) { mut v =>
+        for x in suyos { opcion_de_lista(e, ("mismo-${x.clave()}", x.titulo.clone(), ""), .Carpeta, juntos.contains(x.clave()), cop(.Vincular { a: p.clave(), con: x.clave() }), mut v) }
+    }
+}

@@ -1,0 +1,610 @@
+/// `Settings` y `Usage`: qué se está mirando, lo que se cambia y lo gastado. Cómo se ven está en `configurar` y `uso`.
+namespace t4
+
+@derive(Copy, Eq, Show) pub enum Tema { Sistema, Claro, Oscuro }
+
+/// Lo que ocupa el lugar del chat.
+@derive(Copy, Eq, Show) pub enum Pagina { Chat, Equipos, Consumo }
+
+@derive(Copy, Eq, Show) pub enum SeccionAjustes { General, Proveedores, Mcp, Skills, Automatizaciones, Equipos, Acceso, Archivados, Mantenimiento }
+
+pub const SECCIONES_DE_AJUSTES: [SeccionAjustes; 9] = [.General, .Proveedores, .Mcp, .Skills, .Automatizaciones, .Equipos, .Acceso, .Archivados, .Mantenimiento]
+
+/// La lista abierta en `Settings`, o la de los filtros de `Usage`.
+@derive(Copy, Eq, Show) pub enum Selector { Nada, Equipo, ProyectoMcp, Modelo, Permisos, EquiposDeUso, ProveedoresDeUso, Tarea { lista: ListaTarea } }
+
+/// El tamaño de la letra de toda la app; en el celular, además del que se eligió en Android.
+@derive(Copy, Eq, Show) pub enum Letra { Chica, Normal, Grande }
+
+pub const LETRAS: [Letra; 3] = [.Chica, .Normal, .Grande]
+
+pub fn Letra.nombre(l: Letra) -> str { match l { .Chica => "Small", .Normal => "Default", .Grande => "Large" } }
+
+priv fn letra_guardada(nombre: str) -> Letra { match nombre { "Small" => .Chica, "Large" => .Grande, _ => .Normal } }
+
+/// El zoom de la ventana, de a décimas: `Cmd` o `Ctrl` y `+`, `-` o `0`.
+priv const ZOOM_MINIMO: f32 = 0.75
+priv const ZOOM_MAXIMO: f32 = 1.60
+
+/// Lo guardado, si es un zoom posible.
+priv fn zoom_guardado(texto: str) -> f32 {
+    let por_ciento = std.text.parse_u64(texto) ?? 100
+    if por_ciento >= 75 && por_ciento <= 160 { por_ciento.to_f32() / 100.0 } else { 1.0 }
+}
+
+/// Un paso para arriba o para abajo; con cero, el tamaño real. Se redondea al centésimo: sumar décimas arrastra error.
+pub fn App.hacer_zoom(mut s: App, pasos: i32) needs { std.sys.Fs, std.sys.Clock } {
+    if s.movil.activo { return }
+    let nuevo = if pasos == 0 { 1.0f32 } else { std.num.max(ZOOM_MINIMO, std.num.min(ZOOM_MAXIMO, s.zoom + pasos.to_f32() * 0.10)) }
+    let por_ciento = (nuevo * 100.0 + 0.5).to_u64()
+    nuevo = por_ciento.to_f32() / 100.0
+    if nuevo == s.zoom { return }
+    s.zoom = nuevo
+    s.recordar("zoom", "$por_ciento")
+}
+
+/// Cuánto se agranda la letra.
+pub fn App.escala(s: App) -> f32 { (if s.movil.activo { s.movil.escala } else { s.zoom }) * match s.letra { .Chica => 0.92, .Normal => 1.0, .Grande => 1.12 } }
+
+/// El nombre que se le está poniendo a una computadora.
+pub struct Renombre { pub servidor: str = "", pub nombre: str = "", pub guardando: bool = false, pub vuelta: u64 = 0 }
+
+/// Lo que cuenta `Usage`.
+@derive(Copy, Eq, Show) pub enum QueMedir { Costo, Fichas, Limites }
+
+/// En el orden de T3.
+pub const MEDIDAS: [QueMedir; 3] = [.Costo, .Fichas, .Limites]
+
+pub fn QueMedir.nombre(m: QueMedir) -> str { match m { .Costo => "Cost", .Fichas => "Tokens", .Limites => "Limits" } }
+
+/// Qué se está mirando en `Usage`. Los filtros guardan lo que se saca: una computadora nueva entra sola.
+pub struct Uso {
+    pub medida: QueMedir = .Limites
+    pub detalle: DetalleCuota = DetalleCuota {}
+    /// Muestra lo usado en vez de lo que queda.
+    pub usado: bool = false
+    pub sin_equipos: Vec<str> = []
+    pub sin_proveedores: Vec<str> = []
+    /// Los días, o las horas, del último pedido; vacío si todavía no se pidió nada.
+    pub tramos: Vec<str> = []
+    /// De qué computadoras se está esperando que vuelvan a leer sus topes.
+    pub leyendo: Vec<str> = []
+    /// Los agentes que se destildaron en la pregunta de qué consumo se puede leer, y cuántas respuestas faltan guardar.
+    pub negados: Vec<str> = []
+    pub guardando: u64 = 0
+}
+
+/// `Settings`: una hoja encima del chat en la Mac, y en el celular un índice con una página por sección.
+pub struct Configurando {
+    pub abierto: bool = false
+    pub busca: str = ""
+    pub ir_a: str = ""
+    /// `None` es el índice, que solo existe en el celular.
+    pub seccion: Option<SeccionAjustes> = .None
+    /// De qué computadora son los valores de los hilos nuevos; vacío es la primera conectada.
+    pub equipo: str = ""
+    pub selector: Selector = .Nada
+    pub instancia: EdicionProveedor = EdicionProveedor {}
+    pub fuente: EdicionFuente = EdicionFuente {}
+    pub automatizaciones: PanelTareas = PanelTareas {}
+    pub acceso: PanelAcceso = PanelAcceso {}
+}
+
+pub enum ToqueAjustes {
+    /// La misma otra vez vuelve al chat.
+    Ir { pagina: Pagina }
+    Tema { cual: Tema }
+    /// Si los hilos nuevos van a la computadora más potente.
+    Eco
+    /// Abre `Settings` en esa sección, o en el índice. Sin sección y ya ahí, lo cierra.
+    Configurar { seccion: Option<SeccionAjustes> }
+    Cerrar
+    /// Abre o cierra una lista de `General`.
+    Elegir { que: Selector }
+    DeEquipo { servidor: str }
+    Acceso { vuelta: u64, toque: ToqueAcceso }
+    Modelo { servidor: str, cual: Option<Eleccion> }
+    Permisos { servidor: str, modo: str }
+    BorrarViejas { servidor: str, si: bool }
+    Medir { cual: QueMedir }
+    /// Mostrar lo usado o lo que queda de cada tope.
+    Usado { si: bool }
+    /// Saca o vuelve a poner una computadora o un agente; vacío los pone a todos.
+    FiltrarEquipo { servidor: str }
+    FiltrarProveedor { cual: str }
+    /// 1 son las últimas 24 horas.
+    Dias { cuantos: u64 }
+    Actualizar
+    Letra { cual: Letra }
+    Densa
+    Instancia { toque: ToqueProveedor }
+    Fuente { toque: ToqueFuente }
+    Cuota { toque: ToqueCuota }
+    PrenderProveedor { servidor: str, instancia: str }
+    Avanzado { servidor: str, cambio: CambioAvanzado }
+    /// Tildar o no a uno en la pregunta de qué consumo se puede leer, y contestarla.
+    ElegirAcceso { cual: str }
+    ContestarAcceso { si: bool }
+    /// Cambiar un permiso de Uso ya contestado.
+    DarAcceso { servidor: str, instancia: str }
+    BuscarArchivado { texto: str }
+    BuscarAjustes { texto: str }
+    IrAlResultado
+    TodosLosArchivados
+    Desarchivar { servidor: str, id: str }
+    Version { toque: ToqueVersion }
+}
+
+/// La salida incluye el razonamiento. Se separa solo al mostrar el desglose.
+@derive(Copy, Eq, Show) pub struct Fichas { pub entrada: u64 = 0, pub cache: u64 = 0, pub escritura: u64 = 0, pub salida: u64 = 0, pub razonamiento: u64 = 0 }
+
+pub fn Fichas.mas(a: Fichas, b: Fichas) -> Fichas { Fichas { entrada: a.entrada + b.entrada, cache: a.cache + b.cache, escritura: a.escritura + b.escritura, salida: a.salida + b.salida, razonamiento: a.razonamiento + b.razonamiento } }
+
+/// Fast y Ultrafast ya incluyen el recargo y forman parte del costo total.
+@derive(Copy) pub struct Costos {
+    pub entrada: f64 = 0.0, pub cache: f64 = 0.0, pub escritura: f64 = 0.0, pub salida: f64 = 0.0
+    pub rapido: f64 = 0.0, pub ultrarrapido: f64 = 0.0, pub recargo: f64 = 0.0
+}
+
+pub fn Costos.mas(a: Costos, b: Costos) -> Costos {
+    Costos {
+        entrada: a.entrada + b.entrada, cache: a.cache + b.cache, escritura: a.escritura + b.escritura, salida: a.salida + b.salida
+        rapido: a.rapido + b.rapido, ultrarrapido: a.ultrarrapido + b.ultrarrapido, recargo: a.recargo + b.recargo
+    }
+}
+
+pub fn Costos.otros(c: Costos, total: f64) -> f64 { std.num.max(0.0, total - (c.entrada + c.cache + c.escritura + c.salida)) }
+pub fn Costos.normal(c: Costos, total: f64) -> f64 { std.num.max(0.0, total - c.rapido - c.ultrarrapido) }
+
+/// `sin_precio` son los registros de un modelo que el servidor no sabe cuánto cuesta.
+pub struct GastoDeModelo {
+    pub modelo: str, pub proveedor: str, pub fichas: u64, pub costo: f64
+    pub partes: Fichas = Fichas {}
+    pub costos: Costos = Costos {}
+    pub ahorro: f64 = 0.0
+    pub cache_con_precio: bool = false
+    pub cache_sin_precio: bool = false
+    pub registros: u64 = 0
+    pub sin_precio: u64 = 0
+}
+
+pub fn GastoDeModelo.sumar(mut a: GastoDeModelo, b: GastoDeModelo) {
+    a.fichas += b.fichas
+    a.costo += b.costo
+    a.partes = a.partes.mas(b.partes)
+    a.costos = a.costos.mas(b.costos)
+    a.ahorro += b.ahorro
+    a.cache_con_precio = a.cache_con_precio || b.cache_con_precio
+    a.cache_sin_precio = a.cache_sin_precio || b.cache_sin_precio
+    a.registros += b.registros
+    a.sin_precio += b.sin_precio
+}
+
+/// Lo que puso un agente.
+pub struct GastoDe { pub proveedor: str, pub fichas: u64, pub costo: f64 }
+
+priv fn sumar_a(mut lista: Vec<GastoDe>, g: GastoDe) {
+    for x in mut lista { if x.proveedor == g.proveedor {
+        x.fichas += g.fichas
+        x.costo += g.costo
+        return
+    } }
+    lista.push(g.clone())
+}
+
+/// Un día, o una hora si `dia` es la hora en que empieza.
+pub struct GastoDeDia { pub dia: str, pub fichas: u64, pub costo: f64 = 0.0, pub de: Vec<GastoDe> = [] }
+
+/// Lo gastado en una computadora, del que más al que menos.
+pub struct Consumo {
+    pub cargado: bool = false
+    pub error: str = ""
+    pub fichas: u64 = 0
+    pub costo: f64 = 0.0
+    pub dias: Vec<GastoDeDia> = []
+    pub modelos: Vec<GastoDeModelo> = []
+    /// Del servidor, antes de juntar lecturas de un mismo historial.
+    leido: i64 = 0
+    filtro: str = ""
+    fuentes: Vec<FuenteDeUso> = []
+    celdas: Vec<CeldaDeUso> = []
+    /// Del total entre computadoras, en el orden de `equipos`.
+    aportes: Vec<AporteDeUso> = []
+    /// Las instancias de las que no leyó nada porque nadie le contestó si puede.
+    pub pide: Vec<str> = []
+}
+
+/// Cómo llama `Usage` a los agentes: en los ajustes el de Claude es `claudeAgent`.
+pub fn familia(tipo: str) -> str { if tipo == "claudeAgent" { "claude" } else { tipo.clone() } }
+
+pub fn nombre_de_familia(f: str) -> str {
+    match f {
+        "claude" => "Claude",
+        "codex" => "Codex",
+        "antigravity" => "Antigravity",
+        "acpRegistry" => "ACP",
+        "opencode" => "OpenCode",
+        "githubCopilot" => "GitHub Copilot",
+        "cursor" => "Grok Build",
+        "muse" => "Muse Code",
+        "fx" => "fx",
+        _ => if f.len() > 0 { "${f[0..1].upper()}${f[1..f.len()]}" } else { "Other" },
+    }
+}
+
+/// Los de `usageProviders.ts`.
+pub fn color_de_familia(oscuro: bool, f: str) -> u32 {
+    match f {
+        "claude" => 0xd97757,
+        "codex" => if oscuro { 0xe6e6e6 } else { 0x3c3c43 },
+        "antigravity" => 0x8c7bd1,
+        "opencode" => 0x5b9bbd,
+        _ => 0x8b8b8b,
+    }
+}
+
+// --- Leer ---
+
+/// `950`, `12.3K`, `4.5M`, `1.2B`.
+pub fn cantidad(n: u64) -> str {
+    let unidades: [(u64, str); 3] = [(1_000_000_000, "B"), (1_000_000, "M"), (1_000, "K")]
+    for u in unidades {
+        if n >= u.0 { return "${n / u.0}.${n % u.0 * 10 / u.0}${u.1}" }
+    }
+    "$n"
+}
+
+/// `$1,234.56`.
+pub fn dolares(x: f64) -> str {
+    let centavos = (std.num.max(x, 0.0) * 100.0 + 0.5).to_u64()
+    let enteros = "${centavos / 100}"
+    let out = "$$"
+    for i in 0..enteros.len() {
+        if i > 0 && (enteros.len() - i) % 3 == 0 { out.push(",") }
+        out.push(enteros[i..i + 1])
+    }
+    "$out.${centavos % 100 / 10}${centavos % 10}"
+}
+
+/// Los últimos `n` días, hoy incluido, como los escribe T3.
+priv fn ultimos_dias(n: u64) -> Vec<str> needs { std.sys.Clock } {
+    let ahora = std.time.Timestamp { ns: std.time.wall_ns() }
+    let hoy = (std.time.local(ahora) ?? std.time.utc(ahora)).date
+    [std.time.format_date(std.time.add_days(hoy, i.to_i64() + 1 - n.to_i64())) for i in 0..n]
+}
+
+/// Las últimas 24 horas, cada una por cuándo empieza, y el momento en que terminan.
+priv fn ultimas_horas() -> (Vec<str>, str) needs { std.sys.Clock } {
+    let hora = 60 * NS_POR_MINUTO
+    let hasta = std.time.wall_ns() / NS_POR_MINUTO * NS_POR_MINUTO
+    ([std.time.format_rfc3339(std.time.Timestamp { ns: hasta - 24 * hora + i.to_i64() * hora }) for i in 0..24u64], std.time.format_rfc3339(std.time.Timestamp { ns: hasta }))
+}
+
+/// `2026-11-25` es `Nov 25`.
+pub fn dia_corto(dia: str) -> str {
+    let partes = dia.split("-")
+    if partes.len() != 3 { return dia.clone() }
+    let meses: [str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    for i in 0..12u64 {
+        let n = i + 1
+        if partes[1] == (if n < 10 { "0$n" } else { "$n" }) { return "${meses[i]} ${if partes[2].starts_with("0") { partes[2][1..partes[2].len()].clone() } else { partes[2].clone() }}" }
+    }
+    dia.clone()
+}
+
+/// La zona horaria de esta computadora (`America/Argentina/Cordoba`).
+priv fn zona() -> str needs { std.sys.Fs } {
+    let enlace = try { std.sys.Fs.read_link("/etc/localtime")? } catch { std.sys.IoError { .. } => return "UTC" }
+    let z = cortar_en(enlace, "/zoneinfo/").1
+    if z.len() > 0 { z } else { "UTC" }
+}
+
+// --- Lo que hace ---
+
+pub fn App.aplicar_tema(mut s: App) {
+    s.oscuro = match s.tema { .Sistema => s.sistema_oscuro, .Claro => false, .Oscuro => true }
+    s.consola.poner_tema(s.oscuro)
+}
+
+pub fn App.recordar(mut s: App, clave: str, valor: str) needs { std.sys.Fs, std.sys.Clock } {
+    try {
+        let db = s.tomar_base()?
+        errdefer Almacen.cerrar(move db)
+        db.guardar_ajuste(clave, valor)?
+        s.dejar_base(move db)
+    } catch { e => s.aviso = texto_de_error_db(e) }
+}
+
+/// Cambia un ajuste del servidor. Lo que se ve sale siempre de lo que él contesta después.
+pub fn App.ajustar(mut s: App, servidor: str, parche: str) {
+    if s.conectada_a(servidor) { s.encargar(servidor, .Preguntar { de: .Guardado, metodo: "server.updateSettings", carga: "{\"patch\":{$parche}}" }) }
+}
+
+/// Pide de nuevo los topes de las que están conectadas; `fresco`, sin conformarse con lo último que leyeron.
+pub fn App.pedir_limites(mut s: App, fresco: bool) {
+    for id in s.en_linea() { s.pedir_limites_de(id, fresco) }
+}
+
+pub fn App.pedir_limites_de(mut s: App, id: str, fresco: bool) {
+    if s.uso.leyendo.contains(id) { return }
+    s.uso.leyendo.push(id.clone())
+    s.encargar(id, .Preguntar { de: .Topes, metodo: "server.refreshProviders", carga: "{\"limitsOnly\":true,\"fresh\":$fresco}" })
+}
+
+/// Que no se hayan podido leer ya lo dice cada cuenta en su lugar.
+pub fn App.llegaron_topes(mut s: App, de: str) {
+    s.uso.leyendo = [x.clone() for x in s.uso.leyendo if x != de]
+    s.encargar(de, .Conocer)
+}
+
+pub fn App.pedir_consumo(mut s: App) needs { std.sys.Fs, std.sys.Clock } {
+    let dias = ultimos_dias(if s.dias == 1 { 2 } else { s.dias })
+    let z = if s.movil.zona.len() > 0 { s.movil.zona.clone() } else { zona() }
+    let resto = "\"resolution\":\"day\""
+    s.uso.tramos = dias.clone()
+    if s.dias == 1 {
+        let (horas, hasta) = ultimas_horas()
+        resto = "\"resolution\":\"hour\",\"sinceTime\":\"${horas[0]}\",\"untilTime\":\"$hasta\""
+        s.uso.tramos = horas
+    }
+    for i in 0..s.equipos.len() {
+        s.equipos[i].consumo = Consumo {}
+        let servidor = s.equipos[i].servidor.id.clone()
+        s.encargar(servidor, .Preguntar {
+            de: .Consumo { desde: s.uso.tramos[0].clone() }
+            metodo: "server.getUsageSummary"
+            carga: "{\"sinceDay\":\"${dias[0]}\",\"untilDay\":\"${dias[dias.len() - 1]}\",\"timeZone\":${js(z)},$resto}"
+        })
+    }
+}
+
+/// Lo que puso cada agente, del que más al que menos.
+pub fn Consumo.por_agente(g: Consumo, por_costo: bool) -> Vec<GastoDe> {
+    let out: Vec<GastoDe> = []
+    for m in g.modelos { if m.fichas > 0 || m.costo > 0.0 { sumar_a(mut out, GastoDe { proveedor: m.proveedor.clone(), fichas: m.fichas, costo: m.costo }) } }
+    out.sort_by { a, b => if por_costo && a.costo != b.costo { if a.costo > b.costo { .Less } else { .Greater } } else { b.fichas.cmp(a.fichas) } }
+    out
+}
+
+/// Los agentes por los que se puede filtrar: los que hay en alguna computadora y los que gastaron algo.
+pub fn App.familias(s: App) -> Vec<str> {
+    let hay: Vec<str> = []
+    for q in s.equipos {
+        if q.config is .Some(c) {
+            for p in c.selector("") { if p.prendido && !hay.contains(familia(p.tipo)) { hay.push(familia(p.tipo)) } }
+            for f in c.lecturas_cuota {
+                if !c.muestra_cuota(f) { continue }
+                for p in f.cuentas { if !hay.contains(familia(p.tipo)) { hay.push(familia(p.tipo)) } }
+            }
+        }
+        for m in q.consumo.modelos { if !hay.contains(m.proveedor) { hay.push(m.proveedor.clone()) } }
+    }
+    // Siempre en el mismo orden, venga como venga cada servidor.
+    let out = [f.clone() for f in ["claude", "codex", "antigravity", "githubCopilot", "cursor", "opencode", "pi", "muse", "grok", "acpRegistry"] if hay.contains(f)]
+    for f in hay { if !out.contains(f) { out.push(f.clone()) } }
+    out
+}
+
+/// Saca o vuelve a poner uno. Sin ninguno no habría nada que mirar: vuelven todos.
+priv fn alternar_filtro(fuera: Vec<str>, cual: str, todos: [str]) -> Vec<str> {
+    if cual.len() == 0 { return [] }
+    let out = if fuera.contains(cual) { [x.clone() for x in fuera if x != cual] } else { [x.clone() for x in fuera] }
+    if !fuera.contains(cual) { out.push(cual.clone()) }
+    if [t.clone() for t in todos if !out.contains(t)].is_empty() { [] } else { out }
+}
+
+pub fn App.llego_consumo(mut s: App, servidor: str, desde: str, r: Contestacion) {
+    let i = s.equipo(servidor) ?? return
+    // Es de otro período: ya se pidió el de ahora.
+    if s.uso.tramos.is_empty() || s.uso.tramos[0] != desde { return }
+    let tramos = s.uso.tramos.clone()
+    s.equipos[i].consumo = if r.error.len() > 0 { Consumo { cargado: true, error: r.error.clone() } } else {
+        try { leer_consumo(r.valor, tramos)? } catch { std.json.Bad { .. } => Consumo { cargado: true, error: "The server answered something unexpected" } }
+    }
+}
+
+/// Trae lo que hace falta para lo que se mira.
+priv fn App.traer_uso(mut s: App, fresco: bool) needs { std.sys.Fs, std.sys.Clock } { if s.uso.medida is .Limites { s.pedir_limites(fresco) } else if fresco || s.uso.tramos.is_empty() { s.pedir_consumo() } }
+
+/// Se está esperando a alguna computadora.
+pub fn App.trayendo_uso(s: App) -> bool {
+    if s.uso.medida is .Limites { return !s.uso.leyendo.is_empty() }
+    for q in s.equipos { if q.enlace is .EnLinea && !q.consumo.cargado && !s.uso.sin_equipos.contains(q.servidor.id) { return true } }
+    false
+}
+
+pub fn App.hoja_abierta(s: App) -> bool { s.conf.abierto || !(s.pagina is .Chat) }
+
+pub fn App.abrir_pagina(mut s: App, pagina: Pagina) needs { std.sys.Fs, std.sys.Clock } {
+    s.uso.detalle.cerrar()
+    s.cerrar_menu()
+    s.desplegado = .Nada
+    s.elegir = .Nada
+    s.pagina = pagina
+    if !s.movil.activo { s.por_abrir = "" }
+    s.cerrar_ajustes()
+    s.aviso = ""
+    if pagina is .Equipos { s.medir_desde = 0; s.medir_equipos(std.sys.Clock.now()) }
+    if pagina is .Consumo {
+        s.uso.tramos = []
+        s.uso.leyendo = []
+        s.traer_uso(false)
+    }
+}
+
+pub fn App.cerrar_ajustes(mut s: App) {
+    s.conf.busca = ""
+    s.conf.ir_a = ""
+    s.conf.fuente = EdicionFuente {}
+    s.cerrar_automatizaciones()
+    s.conf.abierto = false
+    s.conf.selector = .Nada
+    s.base_dijo = ""
+    for q in mut s.equipos { q.reclamo_dijo = "" }
+}
+
+priv fn App.abrir_ajustes(mut s: App, seccion: Option<SeccionAjustes>) {
+    s.uso.detalle.cerrar()
+    s.conf.fuente = EdicionFuente {}
+    if !s.conf.abierto { s.aviso = "" }
+    s.cerrar_menu()
+    s.desplegado = .Nada
+    s.elegir = .Nada
+    if !s.movil.activo { s.por_abrir = ""; s.pagina = .Chat }
+    s.conf.abierto = true
+    s.conf.selector = .Nada
+    s.conf.seccion = if seccion is .None && !s.movil.activo { .Some(.General) } else { seccion }
+    s.conf.ir_a = ""
+    if !s.conf.busca.is_empty() && seccion is .Some(x) {
+        for r in s.secciones_encontradas() { if r.seccion == x { s.conf.ir_a = r.ruta.clone(); break } }
+    }
+    if seccion == .Some(.Automatizaciones) { s.abrir_automatizaciones() } else { s.cerrar_automatizaciones() }
+    if s.conf.seccion is .Some(x) && x is .Archivados {
+        s.archivados.busca = ""
+        s.archivados.todos = false
+        s.pedir_archivados()
+    }
+}
+
+pub fn App.abrir_renombre(mut s: App, servidor: str) {
+    let i = s.equipo(servidor) ?? return
+    s.renombre = Renombre { servidor: servidor.clone(), nombre: s.equipos[i].servidor.nombre.clone(), vuelta: s.renombre.vuelta + 1 }
+    s.error_modal = ""
+    s.modal = .RenombrarEquipo
+}
+
+/// Vacío, vuelve a llamarse como la máquina.
+pub fn App.guardar_renombre(mut s: App) {
+    if s.renombre.guardando { return }
+    let i = s.equipo(s.renombre.servidor) ?? return
+    let nombre = s.renombre.nombre.trim()
+    if nombre == s.equipos[i].servidor.nombre { s.modal = .Ninguno; return }
+    let largo: u64 = 0
+    for _c in nombre.chars() { largo += 1 }
+    if largo > 64 { s.error_modal = "Use at most 64 characters"; return }
+    if !(s.equipos[i].enlace is .EnLinea) { s.error_modal = "Not connected"; return }
+    s.renombre.guardando = true
+    s.error_modal = ""
+    s.encargar(s.renombre.servidor.clone(), .Preguntar { de: .Renombrado { vuelta: s.renombre.vuelta }, metodo: "server.updateSettings", carga: "{\"patch\":{\"environmentName\":${js(nombre)}}}" })
+}
+
+pub fn App.llego_renombre(mut s: App, de: str, vuelta: u64, error: str) {
+    if s.modal is .RenombrarEquipo && vuelta == s.renombre.vuelta {
+        s.renombre.guardando = false
+        if error.len() == 0 { s.modal = .Ninguno } else { s.error_modal = error.clone() }
+    } else if error.len() > 0 { s.aviso = error.clone() }
+    s.encargar(de, .Conocer)
+}
+
+/// El lugar en `equipos` de la que se está configurando.
+pub fn App.equipo_a_configurar(s: App) -> Option<u64> {
+    if s.equipo(s.conf.equipo) is .Some(i) { return .Some(i) }
+    for i in 0..s.equipos.len() { if s.equipos[i].enlace is .EnLinea { return .Some(i) } }
+    if s.equipos.is_empty() { .None } else { .Some(0) }
+}
+
+pub fn App.tocar_ajustes(mut s: App, move t: ToqueAjustes) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    match move t {
+        .Ir { pagina } => s.abrir_pagina(if s.pagina == pagina { .Chat } else { pagina }),
+        .Tema { cual } => {
+            s.tema = cual
+            s.aplicar_tema()
+            s.recordar("tema", match cual { .Sistema => "sistema", .Claro => "claro", .Oscuro => "oscuro" })
+        },
+        .Eco => {
+            s.a_la_mas_potente = !s.a_la_mas_potente
+            s.recordar("potente", if s.a_la_mas_potente { "si" } else { "no" })
+            s.repensar()
+        },
+        .Configurar { seccion } => if seccion is .None && s.conf.abierto && !(s.movil.activo && s.conf.seccion is .Some(_)) { s.cerrar_ajustes() } else { s.abrir_ajustes(seccion) },
+        .Cerrar => s.cerrar_ajustes(),
+        .Acceso { vuelta, toque } => s.tocar_acceso(vuelta, move toque),
+        .Elegir { que } => { s.conf.selector = if s.conf.selector == que { .Nada } else { que } },
+        .DeEquipo { servidor } => {
+            s.conf.fuente = EdicionFuente {}
+            s.conf.selector = .Nada
+            if s.conf.equipo != servidor { s.mcp.alcance = AlcanceMcp {} }
+            s.conf.equipo = servidor
+        },
+        .Modelo { servidor, cual } => {
+            s.conf.selector = .Nada
+            s.ajustar(servidor, "\"defaultModelSelection\":${if cual is .Some(e) { e.json() } else { "null" }}")
+        },
+        .Permisos { servidor, modo } => {
+            s.conf.selector = .Nada
+            s.ajustar(servidor, "\"defaultRuntimeMode\":${js(modo)}")
+        },
+        .BorrarViejas { servidor, si } => s.ajustar(servidor, "\"deleteOldToolCalls\":${if si { "true" } else { "false" }}"),
+        .Medir { cual } => {
+            s.uso.detalle.cerrar()
+            s.uso.medida = cual
+            s.recordar("uso-medida", cual.nombre())
+            s.traer_uso(false)
+        },
+        .Usado { si } => {
+            s.uso.usado = si
+            s.recordar("uso-usado", if si { "si" } else { "no" })
+        },
+        .FiltrarEquipo { servidor } => {
+            s.uso.detalle.cerrar()
+            s.uso.sin_equipos = alternar_filtro(s.uso.sin_equipos, servidor, [q.servidor.id.clone() for q in s.equipos])
+        },
+        .FiltrarProveedor { cual } => {
+            s.uso.detalle.cerrar()
+            s.uso.sin_proveedores = alternar_filtro(s.uso.sin_proveedores, cual, s.familias())
+            s.recordar("uso-sin", std.text.join(s.uso.sin_proveedores, " "))
+        },
+        .Dias { cuantos } => {
+            s.dias = cuantos
+            s.recordar("uso-dias", "$cuantos")
+            s.pedir_consumo()
+        },
+        .Actualizar => s.traer_uso(true),
+        .ElegirAcceso { cual } => {
+            let estaba = s.uso.negados.contains(cual)
+            s.uso.negados = [x.clone() for x in s.uso.negados if x != cual]
+            if !estaba { s.uso.negados.push(cual) }
+        },
+        .ContestarAcceso { si } => s.contestar_acceso(si),
+        .DarAcceso { servidor, instancia } => s.permitir_acceso(servidor, instancia),
+        .Letra { cual } => {
+            s.letra = cual
+            s.recordar("letra", cual.nombre())
+        },
+        .Densa => {
+            s.densa = !s.densa
+            s.recordar("densa", if s.densa { "si" } else { "no" })
+        },
+        .PrenderProveedor { servidor, instancia } => s.prender_proveedor(servidor, instancia),
+        .Avanzado { servidor, cambio } => s.cambiar_avanzado(servidor, cambio),
+        .Instancia { toque } => s.tocar_proveedor(move toque),
+        .Fuente { toque } => s.tocar_fuente_cuota(move toque),
+        .Cuota { toque } => s.tocar_cuota(move toque),
+        .BuscarArchivado { texto } => { s.archivados.busca = texto },
+        .BuscarAjustes { texto } => if s.busca_en_ajustes() {
+            s.conf.busca = texto
+            s.conf.ir_a = ""
+            s.conf.selector = .Nada
+        },
+        .IrAlResultado => if s.busca_en_ajustes() && !s.conf.busca.trim().is_empty() {
+            let filas = s.secciones_encontradas()
+            if filas.len() == 1 { s.abrir_ajustes(.Some(filas[0].seccion)) }
+        },
+        .TodosLosArchivados => { s.archivados.todos = true },
+        .Desarchivar { servidor, id } => s.desarchivar(servidor, id),
+        .Version { toque } => s.tocar_version(toque),
+    }
+}
+
+priv fn aj(move t: ToqueAjustes) -> Msg { .Ajustes { toque: t } }
+
+pub fn Equipo.como_esta(q: Equipo) -> str {
+    if q.reclamando { return "Rebuilding…" }
+    match q.enlace {
+        .Apagado => "Not connected",
+        .Conectando => "Connecting…",
+        .EnLinea => "Connected",
+        .Cortado => "Reconnecting…",
+        .SinPermiso => "Not allowed",
+    }
+}

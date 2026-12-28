@@ -1,0 +1,195 @@
+namespace t4
+
+priv const MICROFONO_MOVIL: str = "$COMP/controles/dictar"
+priv const ACCIONES_DICTADO: str = "cuerpo/dictado/acciones"
+
+priv fn Banco.evento_dictado(mut b: Banco, tipo: str, texto: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    let datos = "${b.mesa.app.movil.dictado.sesion}\n$tipo\n$texto"
+    actualizar(mut b.mesa.app, dictar(.Recibir { datos }))
+    b.dibujar()
+}
+
+test "dictado móvil: al parar entra solo en el mensaje, una vez, con lo editado y sin enviar ni tener red" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let b = celular("")
+        b.tocar("$LISTA/hilo-s1:h")
+        actualizar(mut b.mesa.app, al_escribir(.Mensaje, "Antes"))
+        b.mesa.app.ordenes.clear()
+        assert b.entra(MICROFONO_MOVIL)
+        b.tocar(MICROFONO_MOVIL)
+        let id = b.mesa.app.movil.dictado.sesion.clone()
+        assert !id.is_empty() && b.mesa.app.movil.pedidos_dictado == ["iniciar\n$id"]
+        // El micrófono queda en su lugar y pasa a ser el botón para parar, con la onda arriba del mensaje.
+        let campo = b.rect("$COMP/campo")
+        b.evento_dictado("escuchando", "")
+        for n in 0..30 { b.evento_dictado("nivel", "${n * 7 % 15}") }
+        b.vueltas(0)
+        assert b.entra(MICROFONO_MOVIL) && b.entra("onda/pildora") && !b.se_ve("cuerpo/dictado") && b.rect("$COMP/campo") == campo
+        let carpeta = std.sys.Env.var("T4_CAPTURAS") ?? ""
+        if !carpeta.is_empty() { assert b.foto("$carpeta/movil-dictado.png", 360.0, 760.0) }
+        b.tocar(MICROFONO_MOVIL)
+        assert b.mesa.app.movil.pedidos_dictado == ["iniciar\n$id", "detener\n$id"]
+        b.evento_dictado("escuchando", "")
+        assert b.mesa.app.movil.dictado.fase is .Terminando
+        b.avisar(.Cambio { enlace: .Cortado })
+        actualizar(mut b.mesa.app, al_escribir(.Mensaje, "Ahora"))
+        b.evento_dictado("texto", "  café\nmañana ")
+        b.evento_dictado("texto", "duplicado")
+        actualizar(mut b.mesa.app, dictar(.Recibir { datos: "$id\ntexto\ntarde" }))
+        assert b.mensaje() == "Ahora café\nmañana" && !b.se_ve("cuerpo/dictado")
+        assert b.mandado().is_empty() && b.mesa.app.por_enviar.is_empty()
+    }
+}
+
+test "dictado móvil: cancelar antes del permiso, y al escuchar, e ignorar callbacks viejos" {
+    provide { std.sys.Host } {
+        let b = celular("")
+        b.tocar("$LISTA/hilo-s1:h")
+        b.mesa.app.ordenes.clear()
+        b.tocar(MICROFONO_MOVIL)
+        let viejo = b.mesa.app.movil.dictado.sesion.clone()
+        b.tocar(MICROFONO_MOVIL)
+        assert b.mesa.app.movil.pedidos_dictado == ["iniciar\n$viejo", "cancelar\n$viejo"]
+        b.tocar(MICROFONO_MOVIL)
+        actualizar(mut b.mesa.app, dictar(.Recibir { datos: "$viejo\ntexto\notro" }))
+        assert b.mesa.app.movil.dictado.fase is .Preparando
+        b.evento_dictado("escuchando", "")
+        assert b.atras() && b.mesa.app.movil.dictado.fase is .Libre && b.mesa.app.mirando("s1", "h")
+        // Lo que falla se dice arriba del mensaje y el micrófono sigue ahí.
+        for error in ["On-device speech recognition is unavailable.", "Allow microphone access."] {
+            b.tocar(MICROFONO_MOVIL)
+            b.evento_dictado("error", error)
+            assert b.mesa.app.aviso == error && b.mesa.app.movil.dictado.fase is .Libre && !b.se_ve("cuerpo/dictado") && b.entra(MICROFONO_MOVIL)
+        }
+        b.tocar(MICROFONO_MOVIL)
+        b.evento_dictado("texto", " ")
+        assert b.mesa.app.aviso == "No speech detected. Try again." && b.entra(MICROFONO_MOVIL)
+        assert b.mensaje().is_empty() && b.mandado().is_empty()
+    }
+}
+
+test "dictado móvil: con el mismo id de hilo en dos equipos se agrega al borrador original" {
+    provide { std.sys.Host } {
+        let b = celular("")
+        b.vincular("s2", "Torre")
+        b.avisar_de("s2", .Lista { proyectos: [], hilos: [Hilo { id: "h", proyecto: "p", titulo: "Dos" }] })
+        b.tocar("$LISTA/hilo-s1:h")
+        actualizar(mut b.mesa.app, al_escribir(.Mensaje, "uno\n"))
+        b.tocar(MICROFONO_MOVIL)
+        actualizar(mut b.mesa.app, .ElegirHilo { servidor: "s2", id: "h" })
+        actualizar(mut b.mesa.app, al_escribir(.Mensaje, "dos"))
+        b.mesa.app.ordenes.clear()
+        b.evento_dictado("texto", "local")
+        assert b.mensaje() == "dos" && b.mandado().is_empty()
+        actualizar(mut b.mesa.app, .ElegirHilo { servidor: "s1", id: "h" })
+        assert b.mensaje() == "uno\nlocal"
+    }
+}
+
+test "dictado móvil: un cambio de cuenta en el mismo hilo deja el texto en revisión" {
+    provide { std.sys.Host } {
+        let b = banco_con_hilo()?
+        b.en_celular()
+        b.golpe(.Resize { width: 360.0, height: 780.0 })
+        b.tocar(MICROFONO_MOVIL)
+        let antes = b.mesa.app.hilos[0].clone()
+        let otro = antes.clone()
+        otro.modelo = .Some(Eleccion { instancia: "otra", modelo: "luna" })
+        b.avisar(.HiloPuesto { hilo: otro })
+        b.evento_dictado("texto", "para la cuenta original")
+        assert !b.se_ve("$ACCIONES_DICTADO/agregar") && b.se_ve("$ACCIONES_DICTADO/copiar")
+        b.mesa.app.tocar_dictado(.Agregar)
+        assert b.mensaje().is_empty()
+        b.avisar(.HiloPuesto { hilo: antes })
+        b.tocar("$ACCIONES_DICTADO/agregar")
+        assert b.mensaje() == "para la cuenta original"
+    }
+}
+
+test "dictado móvil: mensaje nuevo, micrófono horizontal, destino eliminado y teclado grande" {
+    provide { std.sys.Host } {
+        let b = celular("")
+        b.empezar_en("s1:p")
+        b.mesa.app.movil.margen = ui.Insets { left: 45.0, top: 32.0, bottom: 240.0 }
+        b.golpe(.Resize { width: 800.0, height: 360.0 })
+        assert b.entra("$COMP/dictar") && b.entra("$COMP/mandar")
+        b.tocar("$COMP/dictar")
+        b.evento_dictado("escuchando", "")
+        assert b.entra("$COMP/dictar") && b.entra("$COMP/campo") && !b.se_ve("cuerpo/dictado")
+        b.mesa.app.movil.margen = ui.Insets { top: 45.0, bottom: 24.0 }
+        b.mesa.app.movil.escala = 1.6
+        b.golpe(.Resize { width: 320.0, height: 620.0 })
+        b.avisar(.ProyectoSacado { id: "p" })
+        b.evento_dictado("texto", "largo ".repeat(150))
+        assert !b.se_ve("$ACCIONES_DICTADO/agregar") && b.entra("$ACCIONES_DICTADO/copiar")
+        b.tocar("$ACCIONES_DICTADO/cancelar")
+        assert b.mensaje().is_empty()
+    }
+}
+
+test "dictado móvil: enviar mientras se habla termina y manda lo escrito con lo dicho, sin frenar al agente" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let b = celular("")
+        b.avisar(.HiloPuesto { hilo: Hilo { id: "h", proyecto: "p", titulo: "Uno", servidor: "s1", modelo: .Some(Eleccion { instancia: "codex", modelo: "gpt-6" }), permisos: "full-access" } })
+        b.tocar("$LISTA/hilo-s1:h")
+        actualizar(mut b.mesa.app, al_escribir(.Mensaje, "Antes"))
+        b.mesa.app.ordenes.clear()
+        b.tocar(MICROFONO_MOVIL)
+        b.evento_dictado("escuchando", "")
+        b.tocar("$COMP/controles/mandar")
+        assert b.mandado().is_empty() && b.mesa.app.movil.dictado.fase is .Terminando && b.mensaje() == "Antes"
+        // Otro toque no lo manda sin lo dicho.
+        b.tocar("$COMP/controles/mandar")
+        assert b.mandado().is_empty()
+        b.evento_dictado("texto", "y después")
+        let m = b.mandado()
+        assert m.len() == 1 && m[0].contains("Antes y después") && b.mensaje().is_empty()
+        // Con el agente trabajando y nada escrito, enviar ocupa el lugar de frenar.
+        let h = b.mesa.app.hilos[0].clone()
+        h.estado = .Trabajando
+        h.corrida = "r"
+        b.avisar(.HiloPuesto { hilo: h })
+        assert b.se_ve("$COMP/controles/frenar")
+        b.tocar(MICROFONO_MOVIL)
+        b.evento_dictado("escuchando", "")
+        for n in 0..40 { b.evento_dictado("nivel", "${n * 7 % 15}") }
+        b.vueltas(0)
+        assert !b.se_ve("$COMP/controles/frenar") && b.se_ve("$COMP/controles/mandar") && b.entra(MICROFONO_MOVIL)
+        let carpeta = std.sys.Env.var("T4_CAPTURAS") ?? ""
+        if !carpeta.is_empty() { assert b.foto("$carpeta/movil-dictado-trabajando.png", 360.0, 760.0) }
+        b.tocar(MICROFONO_MOVIL)
+        b.evento_dictado("texto", "solo al campo")
+        assert b.mensaje() == "solo al campo" && b.mandado().is_empty()
+    }
+}
+
+test "dictado móvil: lo que se dejó por mandar no sale si se cambia de hilo, y el envío espera al micrófono" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let b = celular("")
+        for id in ["h", "otro"] {
+            b.avisar(.HiloPuesto { hilo: Hilo { id: id.clone(), proyecto: "p", titulo: id.clone(), servidor: "s1", modelo: .Some(Eleccion { instancia: "codex", modelo: "gpt-6" }), permisos: "full-access" } })
+        }
+        actualizar(mut b.mesa.app, .ElegirHilo { servidor: "s1", id: "h" })
+        actualizar(mut b.mesa.app, al_escribir(.Mensaje, "Antes"))
+        b.mesa.app.ordenes.clear()
+        b.dibujar()
+        b.tocar(MICROFONO_MOVIL)
+        b.tocar("$COMP/controles/mandar")
+        assert b.mandado().is_empty() && b.mensaje() == "Antes" && b.mesa.app.movil.dictado.fase is .Preparando && b.mesa.app.movil.dictado.mandar is .None
+        b.evento_dictado("escuchando", "")
+        b.tocar("$COMP/controles/mandar")
+        assert b.mesa.app.movil.dictado.mandar is .Some(_)
+        actualizar(mut b.mesa.app, .ElegirHilo { servidor: "s1", id: "otro" })
+        actualizar(mut b.mesa.app, .ElegirHilo { servidor: "s1", id: "h" })
+        b.mesa.app.ordenes.clear()
+        b.evento_dictado("texto", "y después")
+        assert b.mensaje() == "Antes y después" && b.mandado().is_empty() && b.mesa.app.por_enviar.is_empty()
+        // El fallo se dice en rojo; no haber oído nada, no.
+        b.tocar(MICROFONO_MOVIL)
+        b.evento_dictado("error", "Microphone access is off")
+        assert b.mesa.app.aviso == b.mesa.app.movil.fallo_de_voz && !b.mesa.app.aviso.is_empty()
+        b.tocar(MICROFONO_MOVIL)
+        b.evento_dictado("texto", "")
+        assert b.mesa.app.aviso.contains("No speech") && b.mesa.app.aviso != b.mesa.app.movil.fallo_de_voz
+    }
+}

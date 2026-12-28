@@ -1,0 +1,133 @@
+namespace t4
+
+priv const AVANZADOS_PC: str = "ajustes/centro/panel/lado/contenido-Providers/avanzados/grupo"
+priv const AVANZADOS_MOVIL: str = "cuerpo/pagina/contenido-Providers/avanzados/grupo"
+priv const AJUSTES_AVANZADOS: str = r#"{"settings":{
+    "autoUpdateProviders":false,"enableProviderUpdateChecks":false,
+    "backgroundActivity":{"schemaVersion":1,"profile":"custom","baseProfile":"performance","overrides":{
+        "automaticGitFetchInterval":23000,"providerHealthRefreshInterval":74500,
+        "hostPowerMonitorIdleInterval":99000,"pauseWhenHostLocked":false,"otra":7}},
+    "idleCompaction":"off","compactIdleThreads":true
+}}"#
+
+test "Providers: avanzados en escritorio y celular, solo se guarda lo elegido" {
+    provide { std.sys.Host } {
+        for movil in [false, true] {
+            let b = if movil { celular("") } else { banco_configurado()? }
+            b.avisar(.AccesoEquipos { acceso: .Some(AccesoEquipos { ajustes: true, proveedores: true }) })
+            b.avisar(.Configurado { config: leer_config(cur(AJUSTES_AVANZADOS))? })
+            let lista = if movil { AVANZADOS_MOVIL } else { AVANZADOS_PC }
+            if movil {
+                b.tocar("cuerpo/barra/paginas/Settings")
+                b.tocar("cuerpo/pagina/indice/grupo/Providers")
+            } else { b.ajustes("Providers") }
+            assert b.dice_en_pantalla("Every 75 seconds") && b.dice_en_pantalla("Never")
+            assert b.preguntado().is_empty()
+            b.tocar("$lista/actualizaciones/cambiar")
+            assert b.preguntado() == [("server.updateSettings", r#"{"patch":{"autoUpdateProviders":true}}"#)]
+            b.avisar(.Dato { de: .Guardado, valor: "", error: "Could not save" })
+            assert b.mesa.app.aviso == "Could not save" && b.preguntado() == [("conocer", "")]
+            b.tocar("$lista/estado/cual/opciones/f-0/0")
+            let envios = b.preguntado()
+            assert envios.len() == 1 && envios[0].0 == "server.updateSettings"
+            let parche = cur(envios[0].1).field("patch")?
+            let fondo = parche.field("backgroundActivity")?
+            assert txt(fondo, "profile") == "custom" && txt(fondo, "baseProfile") == "performance"
+            assert fondo.field("overrides")?.field("providerHealthRefreshInterval")?.as_u64()? == 0
+            assert hay(parche, "autoUpdateProviders") is .None && hay(parche, "idleCompaction") is .None
+            b.tocar("$lista/compactar/cual/opciones/f-0/onReturn")
+            assert b.preguntado() == [("server.updateSettings", r#"{"patch":{"idleCompaction":"onReturn"}}"#)]
+        }
+    }
+}
+
+test "Providers: avanzados conserva los cambios recientes al ajustar la frecuencia" {
+    provide { std.sys.Host } {
+        let b = banco_configurado()?
+        b.avisar(.Configurado { config: leer_config(cur(AJUSTES_AVANZADOS))? })
+        b.ajustes("Providers")
+        let toque = aj(.Avanzado { servidor: "s1", cambio: .Estado { segundos: 900 } })
+        let nuevo = AJUSTES_AVANZADOS.replace("23000", "45678").replace("99000", "87654").replace("performance", "battery-saver")
+        b.avisar(.Configurado { config: leer_config(cur(nuevo))? })
+        actualizar(mut b.mesa.app, move toque)
+        let envios = b.preguntado()
+        assert envios.len() == 1
+        let fondo = cur(envios[0].1).field("patch")?.field("backgroundActivity")?
+        assert txt(fondo, "baseProfile") == "battery-saver" && fondo.field("schemaVersion")?.as_u64()? == 1
+        let o = fondo.field("overrides")?
+        assert o.field("providerHealthRefreshInterval")?.as_u64()? == 900000
+        assert o.field("automaticGitFetchInterval")?.as_u64()? == 45678 && o.field("otra")?.as_u64()? == 7
+        assert o.field("hostPowerMonitorActiveInterval")?.as_u64()? == 60000 && o.field("hostPowerMonitorIdleInterval")?.as_u64()? == 87654
+        assert !o.field("pauseWhenHostLocked")?.as_bool()? && si(o, "pauseWhenHostLowPower") && si(o, "pauseWhenClientLowPower") && si(o, "pauseWhenOnBattery")
+        b.mesa.app.cambiar_avanzado("s1", .Estado { segundos: 75 })
+        b.mesa.app.cambiar_avanzado("s1", .Estado { segundos: 42 })
+        b.mesa.app.cambiar_avanzado("s1", .Automaticas { si: false })
+        b.mesa.app.cambiar_avanzado("s1", .Compactar { modo: .Nunca })
+        assert b.preguntado().is_empty()
+    }
+}
+
+test "Providers: avanzados según el perfil y las versiones del servidor" {
+    provide { std.sys.Host } {
+        let b = banco_configurado()?
+        b.ajustes("Providers")
+        assert !b.se_ve(AVANZADOS_PC)
+        for perfil in [("balanced", 300u64), ("performance", 60u64), ("battery-saver", 900u64)] {
+            let c = leer_config(cur("{\"settings\":{\"backgroundActivity\":{\"profile\":${js(perfil.0)}}}}"))?
+            assert c.avanzados.estado is .Some(x) && x.segundos == perfil.1
+        }
+        let abreviada = leer_config(cur(r#"{"sparseSettings":{"_tag":"SparseServerSettings","settings":{}}}"#))?
+        assert abreviada.avanzados.automaticas == .Some(false) && abreviada.avanzados.estado is .Some(x) && x.segundos == 300
+        b.avisar(.Configurado { config: abreviada })
+        assert !b.dice_en_pantalla("Never")
+        b.mesa.app.cambiar_avanzado("s1", .Compactar { modo: .Nunca })
+        assert b.preguntado().is_empty()
+        b.mesa.app.cambiar_avanzado("s1", .Compactar { modo: .Antes })
+        assert b.preguntado() == [("server.updateSettings", r#"{"patch":{"compactIdleThreads":true}}"#)]
+        b.avisar(.Configurado { config: leer_config(cur(r#"{"settings":{"compactIdleThreads":"beforeCacheExpires","providerHealthRefreshInterval":90000}}"#))? })
+        assert b.dice_en_pantalla("Never") && b.dice_en_pantalla("Every 90 seconds")
+        b.mesa.app.cambiar_avanzado("s1", .Compactar { modo: .Nunca })
+        assert b.preguntado() == [("server.updateSettings", r#"{"patch":{"compactIdleThreads":"off"}}"#)]
+        b.mesa.app.cambiar_avanzado("s1", .Estado { segundos: 60 })
+        assert b.preguntado() == [("server.updateSettings", r#"{"patch":{"providerHealthRefreshInterval":60000}}"#)]
+        b.avisar(.Configurado { config: leer_config(cur(r#"{"settings":{"compactIdleThreads":true,"idleCompaction":"onReturn"}}"#))? })
+        b.tocar("$AVANZADOS_PC/compactar/cual/opciones/f-0/off")
+        assert b.preguntado() == [("server.updateSettings", r#"{"patch":{"idleCompaction":"off"}}"#)]
+    }
+}
+
+test "Providers: avanzados vuelve a comprobar sesión, política, equipo y conexión" {
+    provide { std.sys.Host } {
+        let b = banco_configurado()?
+        b.avisar(.Configurado { config: leer_config(cur(AJUSTES_AVANZADOS))? })
+        b.ajustes("Providers")
+        b.avisar(.AccesoEquipos { acceso: .Some(AccesoEquipos { proveedores: true }) })
+        assert b.se_ve("$AVANZADOS_PC/actualizaciones/cambiar") && !b.se_ve("$AVANZADOS_PC/estado/cual") && !b.se_ve("$AVANZADOS_PC/compactar/cual")
+        b.mesa.app.cambiar_avanzado("s1", .Estado { segundos: 300 })
+        b.mesa.app.cambiar_avanzado("s1", .Compactar { modo: .Antes })
+        b.avisar(.AccesoEquipos { acceso: .Some(AccesoEquipos { ajustes: true }) })
+        assert !b.se_ve("$AVANZADOS_PC/actualizaciones/cambiar") && b.se_ve("$AVANZADOS_PC/estado/cual") && b.se_ve("$AVANZADOS_PC/compactar/cual")
+        b.mesa.app.cambiar_avanzado("s1", .Automaticas { si: true })
+        assert b.preguntado().is_empty()
+        b.avisar(.AccesoEquipos { acceso: .Some(AccesoEquipos { ajustes: true, proveedores: true }) })
+        let politica = r#""managedPolicy":{"organization":"Example","lockedSettings":["autoUpdateProviders","backgroundActivity.overrides.pauseWhenOnBattery","compactIdleThreads"]},"settings""#
+        b.avisar(.Configurado { config: leer_config(cur(AJUSTES_AVANZADOS.replace("\"settings\"", politica)))? })
+        assert b.dice_en_pantalla("Managed by Example.") && !b.se_ve("$AVANZADOS_PC/actualizaciones/cambiar")
+        assert !b.se_ve("$AVANZADOS_PC/estado/cual") && !b.se_ve("$AVANZADOS_PC/compactar/cual")
+        b.mesa.app.cambiar_avanzado("s1", .Automaticas { si: true })
+        b.mesa.app.cambiar_avanzado("s1", .Estado { segundos: 300 })
+        b.mesa.app.cambiar_avanzado("s1", .Compactar { modo: .Antes })
+        assert b.preguntado().is_empty()
+        b.avisar(.Configurado { config: leer_config(cur(AJUSTES_AVANZADOS))? })
+        b.vincular("s2", "Otra")
+        actualizar(mut b.mesa.app, aj(.DeEquipo { servidor: "s2" }))
+        b.mesa.app.cambiar_avanzado("s1", .Automaticas { si: true })
+        assert b.preguntado().is_empty()
+        actualizar(mut b.mesa.app, aj(.DeEquipo { servidor: "s1" }))
+        b.avisar(.Cambio { enlace: .Cortado })
+        assert !b.se_ve(AVANZADOS_PC)
+        b.mesa.app.ordenes.clear()
+        b.mesa.app.cambiar_avanzado("s1", .Automaticas { si: true })
+        assert b.preguntado().is_empty()
+    }
+}

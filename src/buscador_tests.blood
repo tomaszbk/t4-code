@@ -1,0 +1,117 @@
+/// Buscar en la conversación, y en la barra por lo que se conversó.
+namespace t4
+
+priv const CAJA: str = "buscador/caja"
+
+priv fn conversacion_larga() -> Vec<Item> {
+    let out: Vec<Item> = []
+    for i in 0..30u64 {
+        out.push(Item { id: "u$i", orden: 10 * i + 1, tipo: .Usuario, corrida: "r$i", mensaje: "mu$i", texto: if i == 4 { "La Sesión se cierra sola" } else { "Pregunta número $i" }, desde: "2026-06-10T12:00:00Z" })
+        out.push(Item { id: "p$i", orden: 10 * i + 2, tipo: .Asistente, corrida: "r$i", mensaje: "mp$i", texto: if i == 12 { "Miro la sesion guardada" } else { "Voy a ver" }, desde: "2026-06-10T12:00:01Z" })
+        out.push(Item { id: "a$i", orden: 10 * i + 3, tipo: .Asistente, corrida: "r$i", mensaje: "ma$i", texto: if i == 25 { "La sesión anda, y otra sesión también" } else { "Respuesta larga.\n\nCon otro párrafo.\n\nY uno más para que ocupe lugar $i." }, desde: "2026-06-10T12:00:02Z", hasta: "2026-06-10T12:00:09Z" })
+    }
+    out
+}
+
+/// Lo que se busca quedó adentro de lo que se ve.
+pub fn Banco.a_la_vista(b: Banco, item: str) -> bool {
+    let lista = id_de("$CHAT/mensajes-s1:h")
+    let caja = b.escena.rect_of(lista) ?? return false
+    let r = b.escena.rect_of(lista.child("item-$item")) ?? return false
+    r.y >= caja.y - 1.0 && r.y + r.h <= caja.y + caja.h + 1.0
+}
+
+test "Cmd F busca en el hilo, cuenta, salta de una a otra y despliega lo que está plegado" {
+    provide { std.sys.Host } {
+        let b = Banco.nuevo("/h", "")
+        b.vincular("s1", "Mac")
+        b.avisar(.Lista { hilos: [Hilo { id: "h", proyecto: "a", titulo: "Uno" }], proyectos: [Proyecto { id: "a", titulo: "Alfa", ruta: "/alfa" }] })
+        // Sin hilo abierto no hay dónde buscar.
+        b.cmd('f', false)
+        assert !b.se_ve("buscador")
+        b.tocar("$LISTA/hilo-s1:h")
+        b.avisar(.Foto { hilo: "h", items: conversacion_larga(), subagentes: [], antes: "" })
+        b.vueltas(0)
+        b.golpe(.Focus { id: id_de("$COMP/campo") })
+        b.cmd('f', false)
+        assert b.escena.focused() == id_de("$CAJA/campo") && !b.se_ve("$CAJA/cuantos")
+        b.teclear("sesion")
+        // Con y sin tilde: cuatro veces, en tres entradas. Lo que se ve es el final, y para abajo no hay: arranca de la primera.
+        assert b.mesa.app.buscador.hallados.len() == 4 && b.mesa.app.buscador.cual == 0 && b.a_la_vista("u4")
+        b.apretar_tecla(.Enter, ui.Mods {})
+        // La segunda es un paso de un turno plegado.
+        assert b.mesa.app.buscador.cual == 1 && b.mesa.app.turnos_abiertos.contains("r12") && b.a_la_vista("p12")
+        b.tocar("$CAJA/siguiente")
+        b.vueltas(0)
+        assert b.mesa.app.buscador.cual == 2 && b.a_la_vista("a25")
+        b.golpe(.Focus { id: id_de("$CAJA/campo") })
+        b.apretar_tecla(.Enter, ui.Mods { shift: true })
+        assert b.mesa.app.buscador.cual == 1 && b.a_la_vista("p12")
+        // Dan la vuelta para los dos lados.
+        for _ in 0..2u64 { b.apretar_tecla(.Enter, ui.Mods { shift: true }) }
+        assert b.mesa.app.buscador.cual == 3
+        b.apretar_tecla(.Enter, ui.Mods {})
+        assert b.mesa.app.buscador.cual == 0
+        // Algo que llega no mueve lo que se estaba mirando.
+        b.avisar(.ItemPuesto { hilo: "h", item: Item { id: "z", orden: 5000, tipo: .Asistente, corrida: "rz", texto: "una sesión más" } })
+        b.vueltas(0)
+        assert b.mesa.app.buscador.hallados.len() == 5 && b.mesa.app.buscador.cual == 0 && b.a_la_vista("u4")
+        // Otra vez Cmd F deja lo escrito elegido: lo que se escribe lo reemplaza.
+        b.cmd('f', false)
+        b.teclear("nada de esto")
+        assert b.mesa.app.buscador.texto == "nada de esto" && b.mesa.app.buscador.hallados.is_empty()
+        b.apretar_tecla(.Escape, ui.Mods {})
+        assert !b.se_ve("buscador") && b.escena.focused() == id_de("$COMP/campo")
+    }
+}
+
+test "si no está, la búsqueda trae lo anterior hasta encontrarlo" {
+    provide { std.sys.Host } {
+        let b = Banco.nuevo("/h", "")
+        b.vincular("s1", "Mac")
+        b.avisar(.Lista { hilos: [Hilo { id: "h", proyecto: "a", titulo: "Uno" }], proyectos: [Proyecto { id: "a", titulo: "Alfa", ruta: "/alfa" }] })
+        b.tocar("$LISTA/hilo-s1:h")
+        let todo = conversacion_larga()
+        b.avisar(.Foto { hilo: "h", items: [x.clone() for x in todo if x.orden > 200], subagentes: [], antes: "c1" })
+        b.vueltas(0)
+        b.mesa.app.ordenes.clear()
+        b.cmd('f', false)
+        b.teclear("se cierra")
+        assert b.mesa.app.trayendo && b.mesa.app.buscador.hallados.is_empty()
+        b.avisar(.Historia { hilo: "h", items: [x.clone() for x in todo if x.orden > 100 && x.orden < 200], subagentes: [], antes: "c2", error: "" })
+        assert b.mesa.app.trayendo
+        b.avisar(.Historia { hilo: "h", items: [x.clone() for x in todo if x.orden < 100], subagentes: [], antes: "", error: "" })
+        b.vueltas(0)
+        assert b.mesa.app.buscador.hallados.len() == 1 && b.a_la_vista("u4")
+    }
+}
+
+/// Los hilos que quedan en la barra al buscar eso.
+priv fn Banco.quedan(mut b: Banco, que: str) -> Vec<str> needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    actualizar(mut b.mesa.app, .Filtrar { texto: que.clone() })
+    [h.id.clone() for h in b.mesa.app.lista_de_hilos()]
+}
+
+test "la barra encuentra por título, proyecto, computadora y lo que se conversó" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-busca-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = tmp.join("t4.db")?
+        let b = banco_de_ejemplo(db)
+        b.avisar_de("s2", .Lista { hilos: [Hilo { id: "q", proyecto: "x", titulo: "En la otra" }], proyectos: [Proyecto { id: "x", titulo: "Relojería", ruta: "/x" }] })
+        assert b.quedan("página") == ["i"] && b.quedan("PAGINA") == ["i"]
+        assert b.quedan("relojeria") == ["q"] && b.quedan("asus") == ["q"]
+        // Las palabras pueden estar en lugares distintos, pero están todas.
+        assert b.quedan("precios web-site") == ["i"] && b.quedan("precios bench").is_empty()
+        // El hilo abierto, por lo que dice adentro.
+        assert b.quedan("filas se ven pesadas") == ["a"]
+        // Uno que se miró antes, desde la base.
+        b.mesa.app.guardar(true)
+        let otra = App.nueva("/Users/ada", db)
+        otra.cargar()
+        otra.aplicar(.Filtrar { texto: "pesadas" })
+        assert [h.id.clone() for h in otra.lista_de_hilos()] == ["a"]
+        otra.aplicar(.Filtrar { texto: "" })
+        assert otra.busqueda.textos.is_empty()
+    }
+}

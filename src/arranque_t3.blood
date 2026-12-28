@@ -1,0 +1,223 @@
+/// Abrir el servidor de T3 de esta computadora cuando está cerrado.
+///
+/// Mientras un `t3 serve` tiene tomada la carpeta, la app de T3 no arranca. Por eso T4 lo abre solo una vez por
+/// sesión y únicamente si nunca lo vio andando: si T3 se cerró después, lo cerró la persona o se está
+/// actualizando, y queda a un clic. Contra dos servidores juntos hay además un candado entre ventanas de T4, y T3
+/// tiene el suyo (`server-owner.sqlite`), que rechaza al segundo.
+namespace t4
+
+/// En qué anda el arranque.
+@derive(Eq) pub enum Arranque {
+    Quieto
+    Pidiendo
+    Instalando
+    /// Ya salió; falta que publique dónde escucha. `pid` es 0 si lo está abriendo otro.
+    Esperando { pid: u64, vueltas: u64 }
+    Fallo { motivo: str }
+}
+
+pub struct PedidoDeArranque { pub casa: str, pub hogar: str, pub candado: str, pub programas: Vec<str>, pub instalador: str = "" }
+
+@derive(Eq, Show) pub enum Arrancado { Salio { pid: u64 }, No { motivo: str } }
+
+/// Lo que se le da para publicar `server-runtime.json`, a una búsqueda por segundo.
+priv const VUELTAS_DE_ESPERA: u64 = 60
+
+/// Lo que vale la marca de T3 de que se está actualizando (`DESKTOP_UPDATE_IN_PROGRESS_TTL_MS`).
+priv const RECIEN: i64 = 60_000_000_000
+
+// --- En el taller ---
+
+/// Un proceso ajeno no deja mandarle señales, pero está vivo.
+priv fn proceso_vivo(pid: u64) -> bool needs { std.sys.Process } {
+    if pid == 0 { return false }
+    try { std.sys.Process.kill(pid, 0)?; true } catch { std.os.Errno { code } => code == std.os.EPERM }
+}
+
+/// No hay `server-runtime.json`, o quedó de un proceso que ya no está. Si no se entiende, no se afirma nada.
+priv fn t3_cerrado(casa: str) -> bool needs { std.sys.Fs, std.sys.Process } {
+    let ruta = "$casa/userdata/server-runtime.json"
+    if !existe(ruta) { return true }
+    let pid = try { std.json.Cursor.new((texto_de(ruta) ?? "")).u64_or("pid", 0)? } catch { std.json.Bad { .. } => 0 }
+    pid > 0 && !proceso_vivo(pid)
+}
+
+/// La app de T3 abierta: su servidor puede estar por publicar. Usa la carpeta de siempre, no otra.
+priv fn app_de_t3_abierta(procesos: str, programas: [str]) -> bool {
+    let exes: Vec<str> = []
+    for p in programas {
+        if !p.ends_with(".app") { continue }
+        let nombre = nombre_de(p)
+        exes.push("$p/Contents/MacOS/${nombre[0..nombre.len() - 4]}")
+    }
+    for linea in procesos.split("\n") {
+        let l = linea.trim()
+        for x in exes { if l == x || l.starts_with("$x --") { return true } }
+        if nombre_de(cortar_en(l, " ").0) == "t3code" { return true }
+    }
+    false
+}
+
+/// Si T3 se está por abrir solo, o lo acaba de abrir otra ventana de T4: el proceso, o 0 si no se sabe cuál.
+priv fn ya_viene(p: PedidoDeArranque) -> Option<u64> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let ahora = std.time.wall_ns()
+    let marca: Option<std.sys.Stat> = try { .Some(std.sys.Fs.stat("${p.casa}/runtime/desktop-update-in-progress")?) } catch { std.sys.IoError { .. } => .None }
+    if marca is .Some(m) && ahora - m.modified.ns < RECIEN { return .Some(0) }
+    let (pid, cuando) = cortar_en((texto_de("${p.candado}.pid") ?? "").trim(), " ")
+    let suyo = std.text.parse_u64(pid) ?? 0
+    if ahora - (std.text.parse_i64(cuando) ?? 0) < RECIEN && proceso_vivo(suyo) { return .Some(suyo) }
+    if p.casa != std.path.join(p.hogar, ".t3") { return .None }
+    let procesos = salida_de(["/bin/ps", "-axww", "-o", "args="], 5) ?? ""
+    if app_de_t3_abierta(procesos, p.programas) { .Some(0) } else { .None }
+}
+
+/// En una sesión propia y sin padre: cerrar T4 no lo cierra, y si termina no queda un zombi que parezca vivo.
+priv fn soltar(args: [str], hogar: str) -> Option<u64> needs { std.sys.Process } {
+    let cmd = std.sys.command("/bin/sh")
+    for a in ["-c", "\"$$@\" </dev/null >/dev/null 2>&1 & echo $$!", "sh"] { std.sys.arg(mut cmd, a) }
+    for a in args { std.sys.arg(mut cmd, a) }
+    std.sys.in_dir(mut cmd, hogar)
+    std.sys.timeout(mut cmd, 10_000_000_000)
+    let como = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true }
+    let salida = try { std.sys.IoChild.close(std.sys.spawn_io(cmd, como)?)? } catch { std.sys.IoError { .. } => return .None }
+    let pid = std.text.parse_u64(salida.stdout.trim()) ?? 0
+    if pid > 0 { .Some(pid) } else { .None }
+}
+
+/// La app de macOS puede tener un PATH mínimo. Se baja el guion entero antes de ejecutarlo:
+/// si se corta la descarga, no se corre un instalador a medias.
+priv const INSTALAR_T3: str = r#"export T3CODE_HOME="$1" T3CODE_INSTALL_BIN_DIR="$1/bin" HOME="$2" NO_COLOR=1
+export PATH="/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin${PATH:+:$PATH}"
+case "$3" in
+  /*) exec /bin/sh "$3" ;;
+  https://*|http://*)
+    if ! guion=$(curl -fsSL "$3"); then
+      command -v wget >/dev/null 2>&1 || exit 1
+      guion=$(wget -qO- "$3") || exit 1
+    fi
+    [ -n "$guion" ] || exit 1
+    printf '%s\n' "$guion" | /bin/sh ;;
+  *) exit 1 ;;
+esac"#
+
+priv const SIN_INSTALAR: str = "Could not install T3 Code."
+
+/// Si falla, la última línea del instalador suele explicar por qué.
+priv fn instalar_t3(p: PedidoDeArranque) -> Option<str> needs { std.sys.Fs, std.sys.Process } {
+    try { std.sys.Fs.make_dir_all("${p.casa}/bin")? } catch { std.sys.IoError { .. } => return .Some(SIN_INSTALAR.clone()) }
+    let cmd = std.sys.command("/bin/sh")
+    for a in ["-c", INSTALAR_T3.clone(), "t4-install", p.casa.clone(), p.hogar.clone(), p.instalador.clone()] { std.sys.arg(mut cmd, a) }
+    std.sys.timeout(mut cmd, 180_000_000_000)
+    let r = try { std.sys.Process.run_status(cmd)? } catch { std.sys.IoError { .. } => return .Some(SIN_INSTALAR.clone()) }
+    if !r.timed_out && r.status is .Code { code: 0 } { return .None }
+    let motivo = SIN_INSTALAR.clone()
+    for linea in r.stderr.split("\n") {
+        let l = linea.trim()
+        let detalle = if l.starts_with("t3 install:") { cortar_en(l, "t3 install:").1.trim() } else { l }
+        if !detalle.is_empty() { motivo = detalle.clone() }
+    }
+    .Some(motivo)
+}
+
+pub fn arrancar_t3(p: PedidoDeArranque) -> Arrancado needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    arrancar_t3_con(p) { _ => () }
+}
+
+/// Abre el servidor, o cuenta el que ya viene. El candado también cubre la instalación.
+priv fn arrancar_t3_con(p: PedidoDeArranque, progreso: |Aviso| -> ()) -> Arrancado needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let tomado = try { std.sys.Fs.try_lock_path(p.candado)? } catch { std.sys.IoError { .. } => return .No { motivo: "Could not start T3 Code." } }
+    let .Some(candado) = move tomado else { return .Salio { pid: 0 } }
+    defer std.sys.Fs.Lock.release(move candado)
+    if !t3_cerrado(p.casa) { return .Salio { pid: 0 } }
+    if ya_viene(p) is .Some(pid) { return .Salio { pid } }
+    if lanzar_t3(p) is .Some(pid) { return .Salio { pid } }
+    if p.instalador.is_empty() { return .No { motivo: "T3 Code is not installed on ${esta_computadora()}." } }
+    progreso(.InstalandoT3)
+    if instalar_t3(p) is .Some(motivo) { return .No { motivo } }
+    if !t3_cerrado(p.casa) { return .Salio { pid: 0 } }
+    if lanzar_t3(p) is .Some(pid) { return .Salio { pid } }
+    .No { motivo: SIN_INSTALAR.clone() }
+}
+
+priv fn lanzar_t3(p: PedidoDeArranque) -> Option<u64> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    for programa in programas_de_t3(p.casa, p.programas, "", []) {
+        // Un `t3` viejo o roto no contesta su versión.
+        let prueba = programa.args.clone()
+        prueba.push("--version")
+        if salida_de(prueba, 10) is .None { continue }
+        let args = programa.args.clone()
+        for a in ["serve", "--no-browser", "--base-dir", p.casa.clone()] { args.push(a.clone()) }
+        let pid = soltar(args, p.hogar) ?? continue
+        // Ya salió: si no se puede anotar, T3 igual rechaza al segundo.
+        try { std.sys.write_text("${p.candado}.pid", "$pid ${std.time.wall_ns()}")? } catch { std.sys.IoError { .. } => return .Some(pid) }
+        return .Some(pid)
+    }
+    .None
+}
+
+// --- En la app ---
+
+pub fn App.arrancando_t3(s: App) -> bool { s.t3.arranque is .Pidiendo || s.t3.arranque is .Instalando || s.t3.arranque is .Esperando { .. } }
+
+/// Cerrado y se puede abrir desde acá.
+pub fn App.puede_arrancar_t3(s: App) -> bool { s.t3.cerrado && !s.t3.candado.is_empty() && !s.movil.activo }
+
+/// `solo` es sin que nadie lo pida.
+pub fn App.arrancar_t3(mut s: App, solo: bool) needs { std.sys.Fs, std.sys.Clock } {
+    if !s.puede_arrancar_t3() || s.arrancando_t3() { return }
+    if solo {
+        if !s.prefiere.arrancar_t3 || s.t3.visto || !(s.t3.arranque is .Quieto) || s.t3.omitidos.contains(s.t3.propio) { return }
+    } else {
+        // Pedirlo a mano es querer entrar también en la que se había desconectado.
+        let propio = s.t3.propio.clone()
+        s.recordar_omitidos([x.clone() for x in s.t3.omitidos if x != propio])
+    }
+    s.t3.arranque = .Pidiendo
+    s.ordenes.push(.ArrancarT3 { cual: PedidoDeArranque { casa: s.t3.casa.clone(), hogar: s.casa.clone(), candado: s.t3.candado.clone(), programas: lugares_de_t3(std.os.linux(), s.casa), instalador: s.t3.instalador.clone() } })
+}
+
+pub fn App.arranco_t3(mut s: App, r: Arrancado) {
+    if !(s.t3.arranque is .Pidiendo || s.t3.arranque is .Instalando) { return }
+    match r {
+        .Salio { pid } => {
+            s.t3.arranque = .Esperando { pid, vueltas: 0 }
+            s.buscar_t3(false)
+        },
+        .No { motivo } => { s.t3.arranque = .Fallo { motivo: motivo.clone() } },
+    }
+}
+
+/// Lo que la búsqueda dice del arranque.
+pub fn App.seguir_arranque(mut s: App, h: Hallazgo) needs { std.sys.Fs, std.sys.Clock } {
+    s.t3.cerrado = h.cerrado
+    if !h.cerrado {
+        s.t3.visto = true
+        if h.local.len() > 0 { s.t3.arranque = .Quieto }
+        return
+    }
+    if s.t3.arranque is .Esperando { .. } && h.murio { s.t3.arranque = .Fallo { motivo: "T3 Code closed before it was ready." } }
+    s.arrancar_t3(true)
+}
+
+/// Una búsqueda por segundo hasta que publique.
+pub fn App.contar_espera(mut s: App) {
+    let .Esperando { pid, vueltas } = s.t3.arranque else { return }
+    s.t3.arranque = if vueltas < VUELTAS_DE_ESPERA { .Esperando { pid, vueltas: vueltas + 1 } } else { .Fallo { motivo: "T3 Code did not start." } }
+}
+
+pub fn App.lanzado(s: App) -> u64 { if s.t3.arranque is .Esperando { pid, .. } { pid } else { 0 } }
+
+// --- Cómo se ve ---
+
+priv fn como_esta_t3(s: App) -> str {
+    if s.t3.arranque is .Instalando { "Installing T3 Code…" } else if s.arrancando_t3() { "Starting T3 Code…" } else { "T3 Code is closed" }
+}
+
+/// En Devices y en Environments, al lado de las demás disponibles.
+priv fn fila_de_arranque(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    let detalle = if s.t3.arranque is .Fallo { motivo } { motivo.clone() } else if s.arrancando_t3() { "" } else { "T3 Code is closed" }
+    let nombre = if s.equipo(s.t3.propio) is .Some(i) { s.equipos[i].servidor.nombre.clone() } else { { let aca = esta_computadora(); "${aca[0..1].upper()}${aca[1..aca.len()]}" } }
+    fila_de_ajuste(e, FilaDeAjuste { clave: "arrancar", titulo: nombre, detalle, icono: .Some(.Equipo) }, mut v) { mut v =>
+        if s.arrancando_t3() { v.text("como", como_esta_t3(s), e.tenue) } else { v.button_styled("arrancar", "Start T3 Code", e.boton, .ArrancarT3) }
+    }
+}

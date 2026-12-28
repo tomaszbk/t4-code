@@ -1,0 +1,107 @@
+/// Los hilos que viven adentro de otro: cuáles no van en ninguna lista porque se llega a ellos desde el que los lanzó, y qué
+/// de lo que les pasa se cuenta en la fila de ese.
+namespace t4
+
+pub struct Familia {
+    /// Lo que lanzó un hilo de otra computadora que está a la vista (`delegatedUnderParentAtom` de T3).
+    adentro: Set<str> = Set.new()
+    /// Los hilos con algún hijo que espera a la persona, y qué espera: `.Permiso` o `.Pregunta`.
+    piden: Map<str, Estado> = Map.new()
+    /// Los que tienen un hijo trabajando en otra computadora conectada, y desde cuándo.
+    trabajan: Map<str, str> = Map.new()
+}
+
+/// La clave del hilo que lo lanzó, si lo lanzó uno.
+priv fn Hilo.clave_del_padre(h: Hilo) -> str {
+    if h.padre.len() == 0 { return "" }
+    clave_de(if h.servidor_padre.len() > 0 { h.servidor_padre } else { h.servidor }, h.padre)
+}
+
+/// Lo que espera de la persona, y si solo ella lo puede dar. Una pregunta de un turno que ya terminó no frena a nadie.
+priv fn Hilo.pide(h: Hilo) -> Option<(Estado, bool)> {
+    let sirve = h.vivo || h.lateral || h.solo_persona
+    match h.estado {
+        .Permiso if sirve => .Some((.Permiso, true)),
+        .Pregunta if sirve => .Some((.Pregunta, h.solo_persona)),
+        _ => {
+            for t in h.tareas { if t.espera_usuario { return .Some((.Pregunta, true)) } }
+            .None
+        },
+    }
+}
+
+pub fn App.familia(s: App) -> Familia {
+    let f = Familia {}
+    let padres: Set<str> = Set.new()
+    let hijos: Vec<u64> = []
+    for i in 0..s.hilos.len() {
+        let h = s.hilos[i]
+        if h.archivado || h.padre.len() == 0 { continue }
+        if h.servidor_padre.len() > 0 || h.pide() is .Some(_) {
+            let _ = padres.insert(h.clave_del_padre())
+            hijos.push(i)
+        }
+    }
+    if hijos.is_empty() { return f }
+    let donde: Map<str, u64> = Map.new()
+    for i in 0..s.hilos.len() {
+        let clave = s.hilos[i].clave()
+        if padres.contains(clave) { donde.insert(clave, i) }
+    }
+    for i in hijos {
+        let h = s.hilos[i]
+        let padre = h.clave_del_padre()
+        if h.servidor_padre.len() > 0 {
+            // Sin el padre, o con él archivado, la tarea conserva su fila: si no, no habría cómo llegar.
+            if donde.lookup(padre) is .Some(k) && !s.hilos[k].archivado { let _ = f.adentro.insert(h.clave()) }
+            if h.servidor_padre != h.servidor && (h.estado is .Trabajando || h.estado is .Espera) && s.equipo(h.servidor) is .Some(q) && s.equipos[q].enlace is .EnLinea { f.trabajan.insert(padre.clone(), h.empezo.clone()) }
+        }
+        if h.pide() is .Some(x) { s.subir_pedido(h, x, mut f) }
+    }
+    f
+}
+
+/// Le cuenta un pedido al que lanzó `hijo`, al que lanzó a ese, y así (`pendingSubagentRequestsByThread` de T3). Una
+/// pregunta la contesta el padre si está andando; un permiso no.
+priv fn App.subir_pedido(s: App, hijo: Hilo, pedido: (Estado, bool), mut f: Familia) {
+    let (que, solo_persona) = pedido
+    let h = hijo.clone()
+    // El tope es por si dos se nombraran padre uno al otro.
+    for salto in 0..16u64 {
+        if h.padre.len() == 0 { return }
+        let lejos = h.servidor_padre.len() > 0 && h.servidor_padre != h.servidor
+        let .Some(p) = s.hilo_de(if h.servidor_padre.len() > 0 { h.servidor_padre } else { h.servidor }, h.padre) else { return }
+        if que is .Pregunta && !solo_persona && !h.lateral {
+            if p.vivo { return }
+            // Al padre quieto el servidor lo despierta para que conteste él: se le avisa a la persona si ya tuvo su turno.
+            if salto == 0 && !lejos && despues_de(hijo.pregunto, p.fin) { return }
+        }
+        let clave = p.clave()
+        if !(f.piden.lookup(clave) is .Some(.Permiso)) { f.piden.insert(clave, que) }
+        // Lo de una pregunta aparte llega hasta su hilo y no más arriba.
+        if hijo.lateral { return }
+        h = p
+    }
+}
+
+/// No va en las listas: es de otro hilo, o está archivado.
+pub fn Familia.escondido(f: Familia, h: Hilo) -> bool { h.oculto || (h.servidor_padre.len() > 0 && f.adentro.contains(h.clave())) }
+
+/// El hilo como se lo cuenta en su fila, con lo que esperan y lo que hacen sus hijos (`scopedThread` de T3).
+pub fn Familia.fila(f: Familia, h: Hilo) -> Hilo {
+    let out = h.clone()
+    if f.piden.len() == 0 && f.trabajan.len() == 0 { return out }
+    let clave = h.clave()
+    if f.piden.lookup(clave) is .Some(que) {
+        if !(h.estado is .Permiso) { out.estado = que }
+        // Un pedido de un hijo despierta siempre al hilo pospuesto.
+        out.pospuesto_hasta = ""
+        return out
+    }
+    // Lo que hace o espera él mismo, y lo que le falló, va antes que lo que lanzó en otra computadora.
+    if h.estado is .Listo && !h.te_necesita() && !h.en_espera() && f.trabajan.lookup(clave) is .Some(desde) {
+        out.estado = .Trabajando
+        out.empezo = desde
+    }
+    out
+}

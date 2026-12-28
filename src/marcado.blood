@@ -1,0 +1,282 @@
+/// Markdown a bloques para dibujar. `pkg/ui` no mezcla estilos dentro de un párrafo: qué pedazos son código, negrita o un
+/// enlace queda en `tramos`, y lo pinta `escritura.blood`. Las imágenes van aparte.
+namespace t4
+
+@derive(Copy, Eq, Show) pub enum ClaseBloque { Parrafo, Titulo, Codigo, Cita, Raya, Tabla }
+
+pub struct Bloque {
+    pub clase: ClaseBloque
+    /// Cuántas citas del compositor preceden a este bloque del mensaje.
+    pub segmento: u64 = 0
+    pub texto: str
+    /// La viñeta o el número de una lista.
+    pub marca: str = ""
+    pub nivel: u64 = 0
+    /// El de un bloque de código, si lo dice.
+    pub lenguaje: str = ""
+    pub tabla: Option<Tabla> = .None
+    /// A dónde lleva cada enlace, en orden: los `tramos`, también los de una tabla, dicen cuál.
+    pub destinos: Vec<ADonde> = []
+    /// Las que muestra, por su dirección y en orden.
+    pub imagenes: Vec<str> = []
+    /// Los pedazos de `texto` que no van como el resto, en orden y sin encimarse.
+    pub tramos: Vec<Tramo> = []
+}
+
+@derive(Copy, Eq, Show) pub enum LetraDeTramo { Comun, Codigo, Fuerte, Cursiva, FuerteCursiva }
+
+/// De qué byte a qué byte, con qué letra y, si es parte de un enlace, de cuál de los `destinos`.
+@derive(Copy, Eq, Show) pub struct Tramo { pub desde: u64, pub hasta: u64, pub letra: LetraDeTramo = .Comun, pub enlace: Option<u64> = .None, pub tachado: bool = false }
+
+/// Un texto sin las marcas y sus tramos: un párrafo, o la celda de una tabla.
+@derive(std.Default) pub struct Prosa { pub texto: str = "", pub tramos: Vec<Tramo> = [] }
+
+priv fn crudo(b: [u8]) -> str { std.text.from_utf8_lossy(b) }
+
+/// Lo que se va leyendo de un bloque.
+priv struct Nombrado {
+    destinos: Vec<ADonde> = [], imagenes: Vec<str> = []
+    propio: bool = false, menciones: Vec<str> = [], registros: Vec<str> = [], adjuntos: Vec<Adjunto> = []
+}
+
+/// Un párrafo a medio escribir: desde dónde falta anotar el tramo y cómo viene.
+priv struct Hilera { p: Prosa = Prosa {}, desde: u64 = 0, codigo: bool = false, fuertes: u64 = 0, cursivas: u64 = 0, tachados: u64 = 0, enlace: Option<u64> = .None }
+
+/// Lo que sigue va de otra manera: anota lo escrito hasta acá.
+priv fn Hilera.cortar(mut h: Hilera) {
+    let hasta = h.p.texto.len()
+    let letra: LetraDeTramo = if h.codigo { .Codigo } else if h.cursivas > 0 { if h.fuertes > 0 { .FuerteCursiva } else { .Cursiva } } else if h.fuertes > 0 { .Fuerte } else { .Comun }
+    if hasta > h.desde && !(letra is .Comun && h.enlace is .None && h.tachados == 0) { h.p.tramos.push(Tramo { desde: h.desde, hasta, letra, enlace: h.enlace, tachado: h.tachados > 0 }) }
+    h.desde = hasta
+}
+
+/// Borra lo escrito desde `a`.
+priv fn Hilera.volver(mut h: Hilera, a: u64) {
+    h.p.texto = h.p.texto[0..a].clone()
+    h.p.tramos = [t for t in h.p.tramos if t.hasta <= a]
+    h.desde = a
+}
+
+/// Una imagen que se puede mostrar: una página o un archivo. Las que vienen escritas en el mensaje (`data:`) no.
+priv fn se_puede_mostrar(destino: str) -> bool {
+    match esquema_de(destino) {
+        "http" | "https" | "file" => true,
+        "" => es_ruta_de_imagen(destino),
+        _ => false,
+    }
+}
+
+priv fn leer_partes(mut dentro: md.Inlines, texto: [u8], celda: bool, cada_una: (md.Inline) -> ()) {
+    if celda { dentro.parse_cell(texto) { x => cada_una(x) } } else { dentro.parse(texto) { x => cada_una(x) } }
+}
+
+/// Sólo se buscan menciones y direcciones en texto libre. Las etiquetas y el código ya los delimitó Markdown.
+priv fn Hilera.texto_propio(mut h: Hilera, t: str, mut z: Nombrado) {
+    let hilos = hilos_sueltos(t)
+    let (i, desde) = (0u64, 0u64)
+    while i < t.len() {
+        if !(t.byte(i) is '@' | 't' | 'h' | 'w') { i += 1; continue }
+        let (hasta, dicho, destino) = enlace_en(t, i, z.menciones, hilos, [], []) ?? { i += 1; continue }
+        h.p.texto.push(t[desde..i])
+        h.enlazar(dicho.texto, destino, mut z.destinos)
+        desde = hasta
+        i = hasta
+    }
+    h.p.texto.push(t[desde..t.len()])
+}
+
+/// El texto de un párrafo sin las marcas; en una `celda`, `\|` es una barra.
+priv fn en_linea(mut dentro: md.Inlines, texto: [u8], celda: bool, mut z: Nombrado) -> Prosa {
+    let h = Hilera {}
+    // Dónde empezó el enlace abierto y cuántos hay, uno adentro de otro: manda el de afuera.
+    let (empieza, hondo) = (0u64, 0u64)
+    // Lo que dice una imagen que se muestra no se escribe: va en ella.
+    let muestra = false
+    leer_partes(mut dentro, texto, celda) { parte =>
+        if muestra {
+            if parte is .EndImage { muestra = false }
+            return
+        }
+        match parte {
+            .Text { text } => if z.propio && hondo == 0 { h.texto_propio(crudo(text), mut z) } else { h.p.texto.push(crudo(text)) },
+            .Code { text } => {
+                h.cortar()
+                h.codigo = true
+                h.p.texto.push(crudo(text))
+                h.cortar()
+                h.codigo = false
+            },
+            .Open { tag } => {
+                h.cortar()
+                match tag {
+                    .Strong => { h.fuertes += 1 },
+                    .Em => { h.cursivas += 1 },
+                    .Del => { h.tachados += 1 },
+                }
+            },
+            .Close { tag } => {
+                h.cortar()
+                match tag {
+                    .Strong => { h.fuertes -= 1 },
+                    .Em => { h.cursivas -= 1 },
+                    .Del => { h.tachados -= 1 },
+                }
+            },
+            .Html { text } => {
+                let t = crudo(text)
+                h.p.texto.push(if t.lower().starts_with("<br") { "\n" } else { t })
+            },
+            .Autolink { kind, text, .. } => {
+                let t = crudo(text)
+                let d: Option<ADonde> = if hondo > 0 || kind is .Email { .None } else { destino_de(if kind is .Www { "https://$t" } else { t }) }
+                if d is .Some(x) { h.enlazar(texto_del_enlace(x, t), x, mut z.destinos) } else { h.p.texto.push(t) }
+            },
+            .Image { dest, .. } => {
+                let d = crudo(dest)
+                let prefijo = REFERENCIA_IMAGEN[2..REFERENCIA_IMAGEN.len()]
+                if z.propio && hondo == 0 && d.starts_with(prefijo) && foto_propia(d[prefijo.len()..d.len()], z.registros, z.adjuntos) is .Some(foto) {
+                    h.enlazar(foto.0, foto.1, mut z.destinos)
+                    muestra = true
+                } else if !z.propio && !celda && se_puede_mostrar(d) {
+                    if !z.imagenes.contains(d) { z.imagenes.push(d) }
+                    muestra = true
+                } else {
+                    if !z.propio && hondo == 0 { empieza = h.abrir(destino_de(d), mut z.destinos) }
+                    hondo += 1
+                }
+            },
+            .Link { dest, .. } => {
+                if hondo == 0 {
+                    let d = crudo(dest)
+                    let prefijo = REFERENCIA_HILO[2..REFERENCIA_HILO.len()]
+                    let destino: Option<ADonde> = if z.propio && d.starts_with(prefijo) {
+                        let id = d[prefijo.len()..d.len()]
+                        if id_de_contexto_valido(id) { destino_del_registro(z.registros, id) } else { .None }
+                    } else { destino_de(d) }
+                    empieza = h.abrir(destino, mut z.destinos)
+                }
+                hondo += 1
+            },
+            .EndLink | .EndImage => if hondo > 0 {
+                hondo -= 1
+                if hondo == 0 && h.enlace is .Some(k) {
+                    // Sin nada escrito, o con la dirección de un hilo, dice algo que se pueda leer.
+                    let dice = h.p.texto[empieza..h.p.texto.len()].clone()
+                    let mejor = texto_del_enlace(z.destinos[k], dice)
+                    if mejor != dice {
+                        h.volver(empieza)
+                        h.p.texto.push(mejor)
+                    }
+                    h.cortar()
+                    h.enlace = .None
+                }
+            },
+            .Break { kind } => h.p.texto.push(if z.propio || kind is .Hard { "\n" } else { " " }),
+        }
+    }
+    h.cortar()
+    if z.propio { h.p } else { con_hilos_sueltos(h.p, mut z.destinos) }
+}
+
+/// Empieza un enlace, si lleva a algún lado, y dice dónde.
+priv fn Hilera.abrir(mut h: Hilera, d: Option<ADonde>, mut destinos: Vec<ADonde>) -> u64 {
+    h.cortar()
+    if d is .Some(x) {
+        h.enlace = .Some(destinos.len())
+        destinos.push(x.clone())
+    }
+    h.desde
+}
+
+/// Escribe un enlace entero.
+priv fn Hilera.enlazar(mut h: Hilera, texto: str, d: ADonde, mut destinos: Vec<ADonde>) {
+    let _ = h.abrir(.Some(d.clone()), mut destinos)
+    h.p.texto.push(texto)
+    h.cortar()
+    h.enlace = .None
+}
+
+/// Sin el aire de las puntas, con los tramos en su lugar.
+priv fn Prosa.sin_puntas(p: Prosa) -> Prosa {
+    let texto = p.texto.trim()
+    let antes = p.texto.find(texto) catch { std.NotFound => 0 }
+    let tramos: Vec<Tramo> = []
+    for t in p.tramos {
+        let (a, b) = (std.num.max(t.desde, antes) - antes, std.num.min(std.num.max(t.hasta, antes) - antes, texto.len()))
+        if a < b { tramos.push(Tramo { desde: a, hasta: b, ..t }) }
+    }
+    Prosa { texto, tramos }
+}
+
+pub fn bloques_de(texto: str) -> Vec<Bloque> {
+    let z = Nombrado {}
+    bloques_con_contexto(texto, mut z)
+}
+
+priv fn bloques_con_contexto(texto: str, mut z: Nombrado) -> Vec<Bloque> {
+    if formulas_enteras(texto) is .Some(entero) { return bloques_markdown(entero, mut z) }
+    bloques_markdown(texto, mut z)
+}
+
+priv fn bloques_markdown(texto: str, mut z: Nombrado) -> Vec<Bloque> {
+    let out: Vec<Bloque> = []
+    let nivel: u64 = 0
+    let citas: u64 = 0
+    let marca = ""
+    md.parse_events(texto, .Gfm) { lote, mut dentro =>
+        for ev in lote.events {
+            match ev {
+                .Quote { count } => { citas += count },
+                .EndQuote { count } => { citas -= count },
+                .Item { kind, position, task } => {
+                    if position is .First { .. } { nivel += 1 }
+                    marca = match kind { .Bullet => "•", .Ordered { start } => "$start." }
+                    if task is .Checked { marca = "☑" } else if task is .Unchecked { marca = "☐" }
+                },
+                .EndItem => (),
+                .EndList { count, .. } => { nivel -= count },
+                .Heading { level, text } => {
+                    let dicho = en_linea(mut dentro, text.slice(lote.text), false, mut z)
+                    out.push(Bloque { clase: .Titulo, texto: dicho.texto.clone(), nivel: level, destinos: std.mem.take(mut z.destinos), imagenes: std.mem.take(mut z.imagenes), tramos: dicho.tramos.clone() })
+                },
+                .Para { text, .. } => {
+                    let clase: ClaseBloque = if citas > 0 { .Cita } else { .Parrafo }
+                    let dicho = en_linea(mut dentro, text.slice(lote.text), false, mut z)
+                    out.push(Bloque { clase, texto: dicho.texto.clone(), marca: std.mem.take(mut marca), nivel, destinos: std.mem.take(mut z.destinos), imagenes: std.mem.take(mut z.imagenes), tramos: dicho.tramos.clone() })
+                },
+                .Rule => out.push(Bloque { clase: .Raya, texto: "" }),
+                .Code { info, text } => {
+                    let lenguaje = crudo(info.slice(lote.text)).trim()
+                    for i in 0..lenguaje.len() { if lenguaje.byte(i) == ' ' {
+                        lenguaje = lenguaje[0..i].clone()
+                        break
+                    } }
+                    out.push(Bloque { clase: .Codigo, texto: crudo(text.slice(lote.text)).trim_end(), lenguaje })
+                },
+                .Raw { text } => out.push(Bloque { clase: .Codigo, texto: crudo(text.slice(lote.text)).trim_end() }),
+                .Table { text, layout } => {
+                    let tabla = text.slice(lote.text)
+                    let t = Tabla { filas: [[]], lados: [] }
+                    for i in layout.start..layout.end {
+                        let columna = lote.columns[i]
+                        t.filas[0].push(en_linea(mut dentro, columna.cell.slice(tabla), true, mut z).sin_puntas())
+                        t.lados.push(match columna.align {
+                            .Center => .Centro,
+                            .Right => .Derecha,
+                            .None | .Left => .Izquierda,
+                        })
+                    }
+                    for renglon in crudo(tabla[layout.body..tabla.len()]).lines() {
+                        if renglon.trim().len() == 0 { continue }
+                        let celdas: Vec<md.Span> = []
+                        md.split_table_row(renglon, mut celdas)
+                        // Lo que falta va vacío y lo que sobra no se muestra, como en GitHub.
+                        t.filas.push([if c < celdas.len() { en_linea(mut dentro, celdas[c].slice(renglon), true, mut z).sin_puntas() } else { Prosa {} } for c in 0..t.lados.len()])
+                    }
+                    out.push(Bloque { clase: .Tabla, texto: "", tabla: .Some(t), destinos: std.mem.take(mut z.destinos) })
+                },
+            }
+        }
+    }
+    out
+}

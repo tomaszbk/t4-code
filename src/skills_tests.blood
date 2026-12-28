@@ -1,0 +1,534 @@
+/// Las skills globales. Todo pasa en carpetas temporales: nada de acá lee ni escribe la carpeta de la persona.
+namespace t4
+
+priv const FEA: str = "---\nname: ui-ux-adversarial\ndescription: \"Diseño y revisión: \\\"sin vueltas\\\"\"\nallowed-tools: Read\n---\n\n# Ojo\n\n$$HOME `no` 'se' \"ejecuta\"\n"
+
+priv fn skill_de_prueba(slug: str, contenido: str, cuando: i64) -> Skill { skill_de_texto(slug, contenido, cuando) }
+
+priv fn leer(casa: str, ruta: str) -> str needs { std.sys.Fs } { texto_de("$casa/$ruta") ?? "(no está)" }
+
+priv fn hay_algo(casa: str, ruta: str) -> bool needs { std.sys.Fs } { clase_de("$casa/$ruta") is .Some(_) }
+
+priv fn dejar(ruta: str, texto: str) needs { std.sys.Fs } fails { std.sys.IoError, std.NotFound } {
+    std.sys.Fs.make_dir_all(std.path.parent(ruta)?)?
+    std.sys.Fs.write_atomic(ruta, std.bytes.of_str(texto))?
+}
+
+test "el slug es un nombre de carpeta y nada más" {
+    for s in ["a", "ui-ux-adversarial", "9_b", "a".repeat(64)] { assert slug_valido(s) }
+    for s in ["", "-a", "_a", "A", "a b", "a/b", "..", ".system", "synced", "ñ", "a.b", "a\n", "$$(ls)", "a".repeat(65)] { assert !slug_valido(s) }
+    assert slug_de("UI review!") == "ui-review"
+    assert slug_de("  ¿Qué? ") == "qu"
+    assert slug_de("synced") == "" && slug_de("***") == ""
+}
+
+test "la cabecera de un SKILL.md" {
+    let (cabecera, cuerpo) = partir_skill(FEA)
+    assert "$cabecera$cuerpo" == FEA
+    assert campo_de_skill(cabecera, "name") == "ui-ux-adversarial"
+    assert campo_de_skill(cabecera, "description") == "Diseño y revisión: \"sin vueltas\""
+    // Sin cambios, byte por byte; con cambios, lo demás queda.
+    assert con_cabecera(cabecera, "ui-ux-adversarial", "Diseño y revisión: \"sin vueltas\"") == cabecera
+    let otra = con_cabecera(cabecera, "ui", "Otra: cosa")
+    assert campo_de_skill(otra, "name") == "ui" && campo_de_skill(otra, "description") == "Otra: cosa" && otra.contains("allowed-tools: Read")
+    let larga = "---\ndescription: >-\n  Una cosa\n  y otra\nname: 'don''t'\n---\nx"
+    assert campo_de_skill(partir_skill(larga).0, "description") == "Una cosa y otra"
+    assert campo_de_skill(partir_skill(larga).0, "name") == "don't"
+    assert partir_skill("# Sin cabecera\n---\n").0 == ""
+    assert partir_skill("---\nsin cerrar\n").0 == ""
+    let nueva = con_cabecera("", "true", "1: a # b")
+    assert campo_de_skill(nueva, "name") == "true" && campo_de_skill(nueva, "description") == "1: a # b"
+    assert skill_de_texto("x", "hola", 5).nombre == "x"
+}
+
+test "la huella cambia con lo que hay que volver a mandar" {
+    let k = skill_de_prueba("a", FEA, 10)
+    let igual = Skill { actualizada_en: 99, nombre: "otro", ..k.clone() }
+    assert igual.huella() == k.huella() && k.huella().len() == 64
+    let vistas: Vec<str> = [k.huella()]
+    for a in AGENTES_SKILL {
+        let x = k.clone()
+        x.alternar(a)
+        vistas.push(x.huella())
+    }
+    vistas.push(Skill { habilitada: false, ..k.clone() }.huella())
+    vistas.push(Skill { borrada: true, ..k.clone() }.huella())
+    vistas.push(Skill { contenido: "otra", ..k.clone() }.huella())
+    for i in 0..vistas.len() { for j in 0..i { assert vistas[i] != vistas[j] } }
+}
+
+test "gana la más nueva, y con la misma fecha las dos eligen igual" {
+    let (vieja, nueva) = (skill_de_prueba("a", "vieja", 1), skill_de_prueba("a", "nueva", 2))
+    let mias = [vieja.clone(), skill_de_prueba("b", "b", 1)]
+    let m: Vec<Skill> = [x.clone() for x in mias]
+    assert fusionar(mut m, [nueva.clone(), skill_de_prueba("c", "c", 1), Skill { slug: "../x" }]).len() == 2
+    assert m.len() == 3 && m[0].contenido == "nueva"
+    assert fusionar(mut m, [vieja.clone()]).is_empty()
+    // Una borrada después no vuelve.
+    let _ = fusionar(mut m, [Skill { slug: "a", borrada: true, actualizada_en: 3 }])
+    assert fusionar(mut m, [nueva.clone()]).is_empty() && m[0].borrada
+    let (p, q) = (skill_de_prueba("z", "p", 7), skill_de_prueba("z", "q", 7))
+    let uno: Vec<Skill> = [p.clone()]
+    let dos: Vec<Skill> = [q.clone()]
+    let _ = fusionar(mut uno, [q.clone()])
+    let _ = fusionar(mut dos, [p.clone()])
+    assert uno == dos
+    assert leer_manifiesto(escribir_manifiesto(m))? == m
+}
+
+test "escribe en las tres carpetas y borra solo lo suyo" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-skills-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let casa = tmp.path()
+        guion_de_carpetas(casa, "")?
+    }
+}
+
+/// Las escribe T4, o el guion de `sh` si hay un `camino` donde buscar los programas.
+priv fn replicar_en(casa: str, camino: str, cuales: [Skill], todas: [Skill]) needs { std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    if camino.len() == 0 { return escribir_en_casa(casa, cuales, todas)? }
+    let dijo = correr_guion(casa, camino, guion_de(cuales, todas), "/bin/sh")
+    if !dijo.contains(marca_de_exito("prueba", 0)) { std.r#test.fail_msg("$camino: $dijo") }
+}
+
+/// Lo que tiene que pasar en una carpeta, la escriba quien la escriba.
+priv fn guion_de_carpetas(casa: str, camino: str) needs { std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.NotFound, std.json.Bad } {
+    let k = skill_de_prueba("fea", FEA, 10)
+    dejar("$casa/.claude/skills/ajena/SKILL.md", "ajena")?
+    dejar("$casa/.codex/skills/.system/propia/SKILL.md", "de codex")?
+    dejar("$casa/.gemini/config/skills/synced/SKILL.md", "de otro")?
+    replicar_en(casa, camino, [k.clone()], [k.clone()])?
+    for a in AGENTES_SKILL {
+        assert leer(casa, "${a.carpeta()}/fea/SKILL.md") == FEA
+        assert hay_algo(casa, "${a.carpeta()}/fea/.t4-managed")
+    }
+    assert leer(casa, RUTA_MANIFIESTO) == escribir_manifiesto([k.clone()])
+    // Sacar un agente, apagarla y volver a prenderla.
+    let sin_codex = Skill { codex: false, ..k.clone() }
+    replicar_en(casa, camino, [sin_codex.clone()], [sin_codex.clone()])?
+    assert !hay_algo(casa, ".codex/skills/fea") && hay_algo(casa, ".claude/skills/fea/SKILL.md")
+    let apagada = Skill { habilitada: false, ..k.clone() }
+    replicar_en(casa, camino, [apagada.clone()], [apagada.clone()])?
+    for a in AGENTES_SKILL { assert !hay_algo(casa, "${a.carpeta()}/fea") }
+    replicar_en(casa, camino, [k.clone()], [k.clone()])?
+    // Lo que la persona dejó en la carpeta sigue ahí después de borrarla.
+    dejar("$casa/.claude/skills/fea/notas.md", "mías")?
+    let borrada = Skill { slug: "fea", borrada: true, habilitada: false, actualizada_en: 11 }
+    replicar_en(casa, camino, [borrada.clone()], [borrada.clone()])?
+    assert !hay_algo(casa, ".claude/skills/fea/SKILL.md") && leer(casa, ".claude/skills/fea/notas.md") == "mías"
+    assert !hay_algo(casa, ".codex/skills/fea") && !hay_algo(casa, ".gemini/config/skills/fea")
+    assert leer_manifiesto(leer(casa, RUTA_MANIFIESTO))? == [borrada]
+    // Una ajena con el mismo nombre no se borra; si T4 escribe la suya, la ajena queda guardada y después vuelve.
+    let ajena = Skill { slug: "ajena", borrada: true }
+    replicar_en(casa, camino, [ajena.clone()], [ajena.clone()])?
+    assert leer(casa, ".claude/skills/ajena/SKILL.md") == "ajena"
+    let propia = skill_de_prueba("ajena", "de T4", 12)
+    replicar_en(casa, camino, [propia.clone()], [propia.clone()])?
+    assert leer(casa, ".claude/skills/ajena/SKILL.md") == "de T4" && leer(casa, ".claude/skills/ajena/SKILL.md.before-t4") == "ajena"
+    replicar_en(casa, camino, [ajena.clone()], [ajena.clone()])?
+    assert leer(casa, ".claude/skills/ajena/SKILL.md") == "ajena" && !hay_algo(casa, ".claude/skills/ajena/.t4-managed")
+    // Un enlace es de la persona.
+    std.sys.Fs.make_dir_all("$casa/aparte")?
+    std.sys.Fs.symlink("$casa/aparte", "$casa/.claude/skills/enlazada")?
+    let enlazada = skill_de_prueba("enlazada", "x", 13)
+    replicar_en(casa, camino, [enlazada.clone()], [enlazada.clone()])?
+    assert !hay_algo(casa, "aparte/SKILL.md") && leer(casa, ".codex/skills/enlazada/SKILL.md") == "x"
+    assert leer(casa, ".codex/skills/.system/propia/SKILL.md") == "de codex" && leer(casa, ".gemini/config/skills/synced/SKILL.md") == "de otro"
+}
+
+/// Corre una tanda como la terminal de T3: el entorno con los datos y un solo renglón escrito.
+priv fn correr_tanda(casa: str, camino: str, entorno: [(str, str)], shell: str) -> str needs { std.sys.Process } {
+    let args = ["/usr/bin/env", "-i", "HOME=$casa", "PATH=$camino"]
+    let orden: Vec<str> = [a.clone() for a in args]
+    for v in entorno { orden.push("${v.0}=${v.1}") }
+    for a in [shell.clone(), "-c", "($RENGLON_SKILLS); true"] { orden.push(a.clone()) }
+    salida_de(orden, 60) ?? "(no corrió)"
+}
+
+priv fn correr_guion(casa: str, camino: str, guion: str, shell: str) -> str needs { std.sys.Process } {
+    let tandas = tandas_de(guion)
+    let out = ""
+    for i in 0..tandas.len() {
+        let entorno = entorno_de_tanda("prueba", i, tandas)
+        assert_entorno(entorno)
+        out = correr_tanda(casa, camino, entorno, shell)
+        if !out.contains(marca_de_exito("prueba", i)) { return out }
+    }
+    out
+}
+
+/// Los topes de `terminal.open`.
+priv fn assert_entorno(entorno: [(str, str)]) {
+    assert entorno.len() <= 128
+    for v in entorno { assert v.1.len() <= 8192 }
+}
+
+test "el guion de sh hace lo mismo, con el base64 de macOS, el de Linux o Python" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-guion-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let raiz = tmp.path()
+        // Uno que solo entiende `-D`, como los macOS viejos; uno que solo entiende `-d`, como GNU; y ninguno.
+        let bases: [(str, str); 3] = [
+            ("bsd", "#!/bin/sh\n[ \"$$1\" = -D ] || exit 1\nexec /usr/bin/base64 -d\n")
+            ("gnu", "#!/bin/sh\n[ \"$$1\" = -d ] || exit 1\nexec /usr/bin/base64 -d\n")
+            ("sin", "#!/bin/sh\nexit 127\n")
+        ]
+        for b in bases {
+            dejar("$raiz/${b.0}/base64", b.1)?
+            assert salida_de(["/bin/chmod", "755", "$raiz/${b.0}/base64"], 10) is .Some(_)
+            let casa = "$raiz/casa ${b.0}"
+            std.sys.Fs.make_dir_all(casa)?
+            guion_de_carpetas(casa, "$raiz/${b.0}:/usr/bin:/bin")?
+            // Nada de paso queda tirado.
+            assert [x.name.clone() for x in std.sys.Fs.list("$casa/.t3")?] == ["t4-skills.json"]
+        }
+        for shell in ["/bin/zsh", "/bin/bash"] {
+            if clase_de(shell) is .None { continue }
+            let casa = "$raiz/con${shell.replace("/", "-")}"
+            std.sys.Fs.make_dir_all(casa)?
+            let k = skill_de_prueba("fea", FEA, 1)
+            assert correr_guion(casa, "/usr/bin:/bin", guion_de([k.clone()], [k.clone()]), shell).contains(marca_de_exito("prueba", 0))
+            assert leer(casa, ".claude/skills/fea/SKILL.md") == FEA
+        }
+    }
+}
+
+test "una skill larga va en varias tandas, y si no se puede escribir se dice por qué" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-tandas-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let casa = tmp.path()
+        let k = skill_de_prueba("larga", "${"Un renglón con eñes y 'comillas'\n".repeat(6000)}sin fin de línea", 1)
+        let guion = guion_de([k.clone()], [k.clone()])
+        assert tandas_de(guion).len() > 1
+        let _ = correr_guion(casa, "/usr/bin:/bin", guion, "/bin/sh")
+        for a in AGENTES_SKILL { assert leer(casa, "${a.carpeta()}/larga/SKILL.md") == k.contenido }
+        assert leer(casa, RUTA_MANIFIESTO) == escribir_manifiesto([k.clone()])
+        // Donde va la carpeta hay un archivo.
+        dejar("$casa/otra/.claude", "un archivo")?
+        let corta = skill_de_prueba("corta", "x", 1)
+        let dijo = correr_guion("$casa/otra", "/usr/bin:/bin", guion_de([corta.clone()], [corta.clone()]), "/bin/sh")
+        assert dijo.contains("${marca_de_fallo("prueba", 0)}Could not create $casa/otra/.claude/skills/corta")
+        assert !hay_algo(casa, "otra/$RUTA_MANIFIESTO") && !hay_algo(casa, "otra/.t3/.t4-skills-prueba")
+    }
+}
+
+test "importa lo que hay en las carpetas de los agentes" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-importar-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let casa = tmp.path()
+        dejar("$casa/.claude/skills/fea/SKILL.md", FEA)?
+        dejar("$casa/.claude/skills/fea/referencia.md", "x")?
+        dejar("$casa/.codex/skills/.system/interna/SKILL.md", "x")?
+        dejar("$casa/.codex/skills/synced/SKILL.md", "x")?
+        dejar("$casa/.gemini/config/skills/otra/SKILL.md", "sin cabecera")?
+        dejar("$casa/.gemini/config/skills/vacia/leeme", "x")?
+        let elegida = Skill { codex: false, ..skill_de_prueba("otra", "sin cabecera", 9_000_000_000_000) }
+        dejar("$casa/$RUTA_MANIFIESTO", escribir_manifiesto([elegida]))?
+        let b = Banco.nuevo(casa, "$casa/t4.db")
+        // Sin prenderlas, la app no toca nada.
+        b.mesa.app.cargar()
+        assert b.mesa.app.skills.lista.is_empty() && b.mesa.app.skills.casa == ""
+        b.mesa.app.skills = Skills { prendidas: true, casa: casa.clone() }
+        b.mesa.app.cargar()
+        // Lo que ya eligió otra T4 vale; lo demás se trae con el botón, porque la lista no estaba vacía.
+        assert [k.slug.clone() for k in b.mesa.app.skills_a_la_vista()] == ["otra"] && !b.mesa.app.skills.lista[0].codex
+        b.mesa.app.conf = Configurando { abierto: true, seccion: .Some(.Skills) }
+        b.dibujar()
+        b.tocar("$TARJETA/cabeza/botones/importar")
+        assert [k.nombre.clone() for k in b.mesa.app.skills_a_la_vista()] == ["otra", "ui-ux-adversarial"]
+        assert b.mesa.app.aviso.contains("Imported 1 skill.") && b.mesa.app.aviso.contains("fea also has other files")
+        let fea = b.mesa.app.skills_a_la_vista()[1].clone()
+        assert fea.claude && fea.codex && fea.antigravity && fea.habilitada && fea.contenido == FEA
+        for a in AGENTES_SKILL { assert leer(casa, "${a.carpeta()}/fea/SKILL.md") == FEA }
+        assert !hay_algo(casa, ".codex/skills/otra")
+        assert b.mesa.app.estado_de_skills().0 == "Synced to 1 computer"
+        // Editada a mano con T4 abierta: tocar un interruptor no la pisa, y llega a los otros agentes.
+        let editada = FEA.replace("# Ojo", "# Ojos")
+        dejar("$casa/.claude/skills/fea/SKILL.md", editada)?
+        assert salida_de(["/usr/bin/touch", "-t", "203001010000", "$casa/.claude/skills/fea/SKILL.md"], 10) is .Some(_)
+        b.tocar("$TARJETA/grupo/skill-fea/agentes/Antigravity")
+        assert leer(casa, ".claude/skills/fea/SKILL.md") == editada && leer(casa, ".codex/skills/fea/SKILL.md") == editada
+        assert !hay_algo(casa, ".gemini/config/skills/fea")
+        // Una con el mismo nombre en un agente al que no va es otra, aunque sea más nueva.
+        dejar("$casa/.gemini/config/skills/fea/SKILL.md", "ajena")?
+        b.tocar("$TARJETA/cabeza/botones/importar")
+        assert leer(casa, ".claude/skills/fea/SKILL.md") == editada && leer(casa, ".gemini/config/skills/fea/SKILL.md") == "ajena"
+    }
+}
+
+priv const TARJETA: str = "ajustes/centro/panel/lado/contenido-Skills/skills"
+priv const HOJA_SKILL: str = "skill/centro/panel/cuerpo"
+
+/// Contesta como T3 con `casa` de carpeta de la persona, y corre de verdad lo que se pide en la terminal.
+priv fn Banco.atender_skills(mut b: Banco, servidor: str, casa: str) -> u64 needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    let ajenas: Vec<Orden> = []
+    b.atender_una((servidor.clone(), casa.clone()), mut ajenas)
+}
+
+/// Lo mismo, y lo que era para otra queda en `ajenas`.
+priv fn Banco.atender_una(mut b: Banco, donde: (str, str), mut ajenas: Vec<Orden>) -> u64 needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    let (servidor, casa) = (donde.0.clone(), donde.1.clone())
+    let terminales: u64 = 0
+    let dijo = ""
+    let cual = ""
+    while !b.mesa.app.ordenes.is_empty() {
+        for o in move std.mem.take(mut b.mesa.app.ordenes) {
+            let mia = if o is .A { servidor: a, .. } { a == servidor } else { false }
+            if !mia {
+                ajenas.push(move o)
+                continue
+            }
+            let .A { encargo, .. } = move o else { continue }
+            match encargo {
+                .Preguntar { de, metodo, carga } => {
+                    let c = std.json.Cursor.new(carga)
+                    let valor = match metodo {
+                        "filesystem.browse" => "{\"parentPath\":${js(casa)},\"entries\":[]}",
+                        "projects.readFile" => {
+                            assert txt(c, "cwd") == casa
+                            let t = texto_de("$casa/${txt(c, "relativePath")}")
+                            "{\"contents\":${js(t ?? "")},\"truncated\":false,\"exists\":${t is .Some(_)}}"
+                        },
+                        "terminal.open" => {
+                            terminales += 1
+                            cual = txt(c, "terminalId")
+                            assert cual.starts_with("t4-skills-")
+                            let .Some(env) = hay(c, "env") else { continue }
+                            let entorno: Vec<(str, str)> = [("T4_SKILLS", txt(env, "T4_SKILLS"))]
+                            while txt(env, "T4_D${entorno.len() - 1}").len() > 0 { entorno.push(("T4_D${entorno.len() - 1}", txt(env, "T4_D${entorno.len() - 1}"))) }
+                            dijo = correr_tanda(casa, "/usr/bin:/bin", entorno, "/bin/sh")
+                            "{}"
+                        },
+                        _ => continue,
+                    }
+                    b.avisar_de(servidor, .Dato { de, valor, error: "" })
+                },
+                .TerminalAparte { carga } => if carga.len() > 0 {
+                    b.avisar_de(servidor, .TerminalAparte { evento: "{\"type\":\"snapshot\",\"snapshot\":{\"terminalId\":${js(cual)},\"status\":\"running\",\"history\":\"\"}}" })
+                    // El eco de lo escrito, y lo que imprimió partido en dos.
+                    let todo = "%$RENGLON_SKILLS\r\n${dijo.replace("\n", "\r\n")}"
+                    let medio = todo.len() - 20
+                    for x in [todo[0..medio].clone(), todo[medio..todo.len()].clone()] { b.avisar_de(servidor, .TerminalAparte { evento: "{\"type\":\"output\",\"terminalId\":${js(cual)},\"data\":${js(x)}}" }) }
+                },
+                _ => (),
+            }
+        }
+    }
+    terminales
+}
+
+test "crear, editar, elegir agentes, apagar y borrar llega a todas las computadoras" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-replica-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let raiz = tmp.path()
+        let (aca, asus) = ("$raiz/aca", "$raiz/asus")
+        for c in [aca.clone(), asus.clone()] { std.sys.Fs.make_dir_all(c)? }
+        let b = Banco.nuevo(aca, "$raiz/t4.db")
+        b.mesa.app.skills = Skills { prendidas: true, casa: aca.clone() }
+        b.mesa.app.cargar()
+        b.vincular("s1", "macbook")
+        b.vincular("s2", "asus")
+        // Al conectarse se mira qué hay, y no hay nada para hacer.
+        b.mesa.app.skills.envios = []
+        b.mesa.app.conf = Configurando { abierto: true, seccion: .Some(.Skills) }
+        b.dibujar()
+        assert b.mesa.app.estado_de_skills().0 == "No skills yet"
+        b.tocar("$TARJETA/cabeza/botones/nueva")
+        assert b.mesa.app.modal is .Skill
+        // Sin un slug que ande, Save no hace nada y el porqué queda pegado al campo.
+        assert !b.mesa.app.puede_guardar_skill() && !b.se_ve("$HOJA_SKILL/quien/a/falla")
+        b.apretar("$HOJA_SKILL/acciones/guardar")
+        assert b.mesa.app.modal is .Skill && b.mesa.app.error_modal == ""
+        b.escribir("$HOJA_SKILL/quien/a/slug", "", "Muy Breve")
+        assert b.mesa.app.problema_del_slug().len() > 0 && b.se_ve("$HOJA_SKILL/quien/a/falla")
+        b.escribir("$HOJA_SKILL/quien/a/slug", "Muy Breve", "breve")
+        assert !b.se_ve("$HOJA_SKILL/quien/a/falla")
+        // Lo demás que falta se dice al guardar, en su campo.
+        b.tocar("$HOJA_SKILL/acciones/guardar")
+        assert b.mesa.app.skills.borrador.falla == .Some(.Descripcion) && b.mesa.app.modal is .Skill
+        b.escribir("$HOJA_SKILL/descripcion", "", "Contestar corto")
+        b.escribir("$HOJA_SKILL/texto", "", "Una frase.")
+        b.tocar("$HOJA_SKILL/agentes/Codex")
+        b.tocar("$HOJA_SKILL/acciones/guardar")
+        assert b.mesa.app.modal is .Ninguno
+        let texto = "---\nname: breve\ndescription: \"Contestar corto\"\n---\n\nUna frase.\n"
+        assert leer(aca, ".claude/skills/breve/SKILL.md") == texto && !hay_algo(aca, ".codex/skills/breve")
+        assert b.mesa.app.estado_de_skills().0 == "Pending on asus"
+        assert b.atender_skills("s2", asus) == 1
+        assert leer(asus, ".claude/skills/breve/SKILL.md") == texto && leer(asus, ".gemini/config/skills/breve/SKILL.md") == texto && !hay_algo(asus, ".codex/skills/breve")
+        assert leer(asus, RUTA_MANIFIESTO) == leer(aca, RUTA_MANIFIESTO)
+        assert b.mesa.app.estado_de_skills().0 == "Synced to 2 computers"
+        // Ya la tiene: conectarse de nuevo o pedirlo no abre ninguna terminal.
+        b.avisar_de("s2", .Cambio { enlace: .Cortado })
+        b.avisar_de("s2", .Cambio { enlace: .EnLinea })
+        assert b.atender_skills("s2", asus) == 0
+        b.tocar("$TARJETA/cabeza/botones/sincronizar")
+        assert b.atender_skills("s2", asus) == 0
+        // Lo mismo después de cerrar y abrir la app.
+        let otra = Banco.nuevo(aca, "$raiz/t4.db")
+        otra.mesa.app.skills = Skills { prendidas: true, casa: aca.clone() }
+        otra.mesa.app.cargar()
+        assert otra.mesa.app.skills.lista == b.mesa.app.skills.lista && otra.mesa.app.skills_que_debe("s2").is_empty() && otra.mesa.app.skills_que_debe(ESTA_PC).is_empty()
+        // Sumar un agente, apagarla y prenderla.
+        b.tocar("$TARJETA/grupo/skill-breve/agentes/Codex")
+        assert b.atender_skills("s2", asus) == 1 && leer(asus, ".codex/skills/breve/SKILL.md") == texto
+        b.tocar("$TARJETA/grupo/skill-breve/cambiar")
+        assert b.atender_skills("s2", asus) == 1 && !hay_algo(asus, ".claude/skills/breve") && !hay_algo(aca, ".claude/skills/breve")
+        assert b.mesa.app.estado_de_skills().0 == "Synced to 2 computers"
+        b.tocar("$TARJETA/grupo/skill-breve/cambiar")
+        // Editarla: el slug no cambia, y lo que no se tocó queda igual.
+        b.tocar("$TARJETA/grupo/skill-breve/botones/editar")
+        assert !b.se_ve("$HOJA_SKILL/quien/a/slug") && b.mesa.app.skills.borrador.a_mano
+        b.escribir("$HOJA_SKILL/texto", "Una frase.", "Dos frases.")
+        b.tocar("$HOJA_SKILL/acciones/guardar")
+        assert b.atender_skills("s2", asus) >= 1
+        assert leer(asus, ".codex/skills/breve/SKILL.md") == texto.replace("Una frase", "Dos frases")
+        // Borrar pregunta antes, y del otro lado también se va.
+        b.tocar("$TARJETA/grupo/skill-breve/botones/borrar")
+        assert b.mesa.app.modal is .BorrarSkill && hay_algo(aca, ".claude/skills/breve/SKILL.md")
+        b.tocar("borrar-skill/centro/panel/cuerpo/acciones/borrar")
+        assert b.atender_skills("s2", asus) == 1
+        for c in [aca.clone(), asus.clone()] { for a in AGENTES_SKILL { assert !hay_algo(c, "${a.carpeta()}/breve") } }
+        assert leer_manifiesto(leer(asus, RUTA_MANIFIESTO))?[0].borrada
+        assert b.mesa.app.skills_a_la_vista().is_empty()
+    }
+}
+
+test "lo que cambió otra T4 llega a las demás, y lo que falla queda pendiente" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-cruzadas-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let raiz = tmp.path()
+        let (asus, air) = ("$raiz/asus", "$raiz/air")
+        // Un celular: no escribe acá y todas las computadoras van por la red, también la que está en su misma dirección.
+        let b = Banco.nuevo("~", "$raiz/t4.db")
+        b.mesa.app.movil.activo = true
+        b.mesa.app.skills.prendidas = true
+        b.mesa.app.cargar()
+        let otra = skill_de_prueba("de-la-asus", FEA, 100)
+        escribir_en_casa(asus, [otra.clone()], [otra.clone()])?
+        std.sys.Fs.make_dir_all(air)?
+        b.vincular("s1", "air")
+        b.mesa.app.skills.envios = []
+        b.avisar_de("", .Vinculado { servidor: Servidor { id: "s2", direccion: "http://s2:3773", nombre: "asus" } })
+        b.avisar_de("s2", .Cambio { enlace: .EnLinea })
+        // Lo de la asus entra a la lista y sale para la otra, sin volver a la asus.
+        assert b.atender_dos(("s2", asus.clone()), ("s1", air.clone())) == (0, 1)
+        assert leer(air, ".codex/skills/fea/SKILL.md") == "(no está)" && leer(air, ".codex/skills/de-la-asus/SKILL.md") == FEA
+        assert b.mesa.app.estado_de_skills() == ("Synced to 2 computers", "")
+        // La terminal dice que no pudo.
+        actualizar(mut b.mesa.app, .Skills { toque: .Prender { slug: "de-la-asus" } })
+        let id = b.mesa.app.skills.envios[0].id.clone()
+        let de = b.mesa.app.skills.envios[0].servidor.clone()
+        b.mesa.app.ordenes.clear()
+        b.avisar_de(de, .Dato { de: .CasaDeSkills { id: id.clone() }, valor: "{\"parentPath\":\"/x\"}", error: "" })
+        b.avisar_de(de, .Dato { de: .ManifiestoDeSkills { id: id.clone() }, valor: "{\"contents\":\"\",\"exists\":false}", error: "" })
+        b.avisar_de(de, .Dato { de: .TerminalDeSkills { id: id.clone() }, valor: "{}", error: "" })
+        b.avisar_de(de, .TerminalAparte { evento: "{\"type\":\"output\",\"data\":${js("\r\n${marca_de_fallo(id, 0)}Could not write /x\r\n")}}" })
+        assert b.mesa.app.estado_de_skills().1.ends_with(": Could not write /x")
+        let cerro = false
+        for o in b.mesa.app.ordenes { if o is .A { encargo, .. } && encargo is .Suelto { metodo, .. } && metodo == "terminal.close" { cerro = true } }
+        assert cerro
+        // Se corta la conexión en el medio y al volver empieza de nuevo.
+        b.mesa.app.ordenes.clear()
+        for q in ["s1", "s2"] { b.avisar_de(q, .Cambio { enlace: .Cortado }) }
+        assert b.mesa.app.estado_de_skills().0.contains("Pending on")
+        // Una contestación de la vez anterior no cuenta.
+        for q in ["s1", "s2"] { b.avisar_de(q, .Cambio { enlace: .EnLinea }) }
+        b.avisar_de(de, .Dato { de: .CasaDeSkills { id }, valor: "", error: "tarde" })
+        assert b.mesa.app.skills.envios.len() == 2
+        assert b.atender_dos(("s2", asus.clone()), ("s1", air.clone())) == (1, 1)
+        for c in [asus.clone(), air.clone()] { assert !hay_algo(c, ".claude/skills/de-la-asus") }
+        assert b.mesa.app.estado_de_skills().0 == "Synced to 2 computers"
+    }
+}
+
+/// Las dos a la vez, hasta que ninguna pida nada.
+priv fn Banco.atender_dos(mut b: Banco, p: (str, str), q: (str, str)) -> (u64, u64) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    let (a, c) = (0u64, 0u64)
+    let quedan: Vec<Orden> = move std.mem.take(mut b.mesa.app.ordenes)
+    while !quedan.is_empty() {
+        let (de_p, de_q): (Vec<Orden>, Vec<Orden>) = ([], [])
+        for o in move quedan {
+            // Lo de vincular y lo de las listas no es de las skills.
+            let de = if o is .A { servidor, .. } { servidor.clone() } else { "" }
+            if de == q.0 { de_q.push(move o) } else if de == p.0 { de_p.push(move o) }
+        }
+        // Lo que salga para la otra mientras se atiende a una queda para la vuelta que sigue.
+        quedan = []
+        b.mesa.app.ordenes = move de_p
+        a += b.atender_una(p, mut quedan)
+        for o in move de_q { b.mesa.app.ordenes.push(move o) }
+        c += b.atender_una(q, mut quedan)
+    }
+    (a, c)
+}
+
+test "ninguna skill deja Settings cortado ni ilegible" {
+    provide { std.sys.Host } {
+        let mal: Vec<str> = []
+        for celular in [false, true] { for claro in [false, true] {
+            let b = Banco.nuevo("/x", "")
+            b.mesa.app.oscuro = !claro
+            b.mesa.app.movil.activo = celular
+            b.mesa.app.skills.prendidas = true
+            b.mesa.app.skills.casa = if celular { "" } else { "/no/existe" }
+            b.vincular("s2", "asus")
+            b.mesa.app.skills.lista = [
+                Skill { slug: "ui-ux-adversarial", nombre: "ui-ux-adversarial", descripcion: "Diseño y revisión adversarial de cualquier interfaz, con capturas de verdad y un revisor aparte que puede decir que no", contenido: FEA }
+                Skill { slug: "x".repeat(64), nombre: "x".repeat(64), descripcion: "corta", codex: false, habilitada: false }
+            ]
+            b.mesa.app.conf = Configurando { abierto: true, seccion: .Some(.Skills) }
+            let medidas: Vec<(f32, f32)> = if celular { [(411.0, 914.0), (360.0, 640.0), (640.0, 320.0)] } else { [(1440.0, 900.0), (820.0, 480.0)] }
+            for escala in if celular { [1.0f32, 1.6] } else { [1.0f32, 1.0] } {
+                b.mesa.app.movil.escala = escala
+                b.mesa.app.modal = .Ninguno
+                b.mesa.app.conf = Configurando { abierto: true, seccion: .Some(.Skills) }
+                for m in medidas { for x in move b.defectos("skills", m.0, m.1) { mal.push(x) } }
+                // Lo de abajo ya se miró: acá van las ventanas solas.
+                b.mesa.app.conf = Configurando {}
+                for largo in ["corto", FEA] {
+                    let k = BorradorSkill {}
+                    k.cargar(largo, celular)
+                    if largo == FEA { k.archivo = "/x" }
+                    b.mesa.app.skills.borrador = k
+                    b.mesa.app.error_modal = if largo == FEA { "" } else { "Write a description: agents use it to decide when to read the skill" }
+                    b.mesa.app.modal = .Skill
+                    for m in medidas { for x in move b.defectos("editar skill", m.0, m.1) { mal.push(x) } }
+                }
+                b.mesa.app.skills.por_borrar = "x".repeat(64)
+                b.mesa.app.modal = .BorrarSkill
+                for m in medidas { for x in move b.defectos("borrar skill", m.0, m.1) { mal.push(x) } }
+            }
+        } }
+        assert std.text.join(mal, "\n") == ""
+    }
+}
+
+test "la plantilla Eco solo llena un borrador vacío y respeta las skills existentes" {
+    provide { std.sys.Host } {
+        let s = App.nueva("/h", "")
+        s.tocar_skills(.Nueva)
+        assert s.ofrece_eco()
+        s.tocar_skills(.PlantillaEco)
+        assert s.skills.lista.is_empty() && s.skills.borrador.skill.slug == "t4-eco" && s.skills.borrador.texto().contains("eco --host")
+        s.tocar_skills(.Nueva)
+        s.skills.lista.push(Skill { slug: "eco", contenido: "mía" })
+        s.tocar_skills(.PlantillaEco)
+        assert s.skills.borrador.cuerpo.is_empty() && s.skills.lista[0].contenido == "mía"
+        let tmp = std.r#test.TempDir.with_prefix("t4-eco-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let k = skill_de_prueba("t4-eco", PLANTILLA_ECO, 1)
+        let archivo = ".codex/skills/t4-eco/SKILL.md"
+        dejar("${tmp.path()}/$archivo", "propia")?
+        for camino in ["", "/usr/bin:/bin"] {
+            replicar_en(tmp.path(), camino, [k.clone()], [k.clone()])?
+            assert leer(tmp.path(), archivo) == "propia" && !hay_algo(tmp.path(), ".codex/skills/t4-eco/.t4-managed")
+        }
+    }
+}

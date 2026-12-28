@@ -1,0 +1,244 @@
+/// Banco entrega la ruta a un portapapeles de prueba. No se invoca al Finder,
+/// a una sesión de escritorio ni a un servidor de verdad.
+namespace t4
+
+priv const ARCHIVO_FIRMADO: str = r#"{"relativeUrl":"/api/assets/abc.Q-x_1/dise%C3%B1o%20%231.bin"}"#
+
+priv fn Banco.copiar_del_hilo(mut b: Banco, ruta: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } {
+    let .Some(archivo) = b.mesa.app.archivo_del_hilo(ruta) else { assert false; return }
+    actualizar(mut b.mesa.app, .CopiarArchivo { archivo })
+    b.dibujar()
+}
+
+priv fn banco_de_copia(servidor: str, raiz: str, texto: str) -> Banco
+    needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } {
+    let b = Banco.nuevo(raiz, "")
+    b.vincular(servidor, "Equipo")
+    b.avisar_de(servidor, .AccesoEquipos { acceso: leer_acceso_equipos(r#"{"authenticated":true,"permissions":["filesystem:read"]}"#) })
+    b.avisar_de(servidor, .Lista {
+        proyectos: [Proyecto { id: "p", titulo: "Proyecto", ruta: raiz.clone() }]
+        hilos: [Hilo { id: "h", proyecto: "p", titulo: "Hilo" }]
+    })
+    b.tocar("$LISTA/hilo-$servidor:h")
+    b.avisar_de(servidor, .Foto { hilo: "h", subagentes: [], items: [Item { id: "a", tipo: .Asistente, texto: texto.clone(), mensaje: "m" }] })
+    b.mesa.app.ordenes.clear()
+    b
+}
+
+priv fn Banco.pedido_de_copia(mut b: Banco, ruta: str) -> u64 needs { std.r#test.Asserts } {
+    let pedidos = std.mem.take(mut b.mesa.app.ordenes)
+    assert pedidos.len() == 1
+    let .A { servidor, encargo: .Preguntar { de: .CopiarArchivo { clave }, metodo: "assets.createUrl", carga } } = pedidos[0] else { assert false; return 0 }
+    let raiz = (b.mesa.app.lugar_de_trabajo() ?? ("", "")).1
+    assert servidor == b.mesa.app.servidor
+    assert carga == "{\"resource\":{\"_tag\":\"draft-workspace-file\",\"cwd\":${js(raiz)},\"path\":${js(ruta)},\"disposition\":\"attachment\"}}"
+    clave
+}
+
+test "Copy file desde Files autoriza el original del hilo, no lo abre ni lo modifica" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-copia-local-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let raiz = tmp.join("worktrees/proyecto")?
+        std.sys.Fs.make_dir_all(raiz)?
+        let ruta = tmp.join("worktrees/proyecto/diseño #1.bin")?
+        std.sys.Fs.write_atomic(ruta, [0, 255, 10])?
+        let b = banco_de_copia("s1", raiz, "Ver [resultado](dise%C3%B1o%20%231.bin#L30)")
+        b.mesa.app.t3.casa = tmp.path().clone()
+        assert b.mesa.app.copia_archivo is .None
+        b.tocar("$CHAT/mensajes-s1:h/item-a/texto/b-0/en-0-0/toca")
+        assert b.mesa.app.copia_archivo is .None && b.mesa.app.copiar.is_empty()
+        assert b.preguntado()[1].0 == "projects.readFile"
+        b.tocar("flotante/files/cabeza/copiar-archivo")
+        let clave = b.pedido_de_copia("diseño #1.bin")
+        assert b.mesa.app.tomar_copia_archivo(true) is .None
+        b.avisar(.Dato { de: .CopiarArchivo { clave }, valor: ARCHIVO_FIRMADO, error: "" })
+        let .Some(a) = b.mesa.app.tomar_copia_archivo(true) else { assert false; return }
+        assert !a.temporal && a.ruta == std.sys.Fs.resolve(ruta)? && b.mesa.app.ordenes.is_empty()
+        b.mesa.app.copia_entregada(a, "Clipboard unavailable")
+        assert b.mesa.app.aviso == "Clipboard unavailable" && std.sys.Fs.read(ruta)? == [0u8, 255, 10]
+        assert b.mesa.app.tomar_copia_archivo(true) is .None
+        // Al cambiar el destino de un enlace simbólico, se comprueba dónde acaba al entregar.
+        let fuera = tmp.join("fuera")?
+        std.sys.write_text(fuera, "fuera")?
+        std.sys.Fs.symlink(fuera, tmp.join("worktrees/proyecto/salida.bin")?)?
+        std.sys.Fs.make_dir_all(tmp.join("worktrees/proyecto/carpeta")?)?
+        for no in ["salida.bin", "falta.bin", "carpeta"] {
+            let .Some(f) = b.mesa.app.archivo_del_hilo(no) else { assert false; return }
+            b.mesa.app.copiar_archivo(f)
+            let k = b.pedido_de_copia(no)
+            b.avisar(.Dato { de: .CopiarArchivo { clave: k }, valor: ARCHIVO_FIRMADO, error: "" })
+            assert b.mesa.app.tomar_copia_archivo(true) is .None && b.mesa.app.aviso.contains("inside the project")
+        }
+        assert std.sys.Fs.read_text(fuera)? == "fuera"
+        // La carpeta del propio estado se protege aun si el proyecto la abarca.
+        std.sys.Fs.make_dir_all(tmp.join("userdata")?)?
+        std.sys.write_text(tmp.join("userdata/privado.txt")?, "solo de prueba")?
+        let otro = banco_de_copia("s1", tmp.path(), "[archivo](userdata/privado.txt)")
+        otro.mesa.app.t3.casa = tmp.path().clone()
+        otro.copiar_del_hilo("userdata/privado.txt")
+        let k = otro.pedido_de_copia("userdata/privado.txt")
+        otro.avisar(.Dato { de: .CopiarArchivo { clave: k }, valor: ARCHIVO_FIRMADO, error: "" })
+        assert otro.mesa.app.tomar_copia_archivo(true) is .None && otro.mesa.app.aviso.contains("inside the project")
+    }
+}
+
+test "Copy file espera el foco y conserva la descarga hasta otra copia exitosa" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig {}) } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-copia-remota-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let b = banco_de_copia("s2", "/x", "[uno](a.txt), [dos](/x/dise%C3%B1o%20%231.bin:3), [igual](a.txt#L4), [web](https://x.y), [afuera](/otra/a.txt)")
+        b.mesa.app.db_ruta = tmp.join("t4.db")?
+        b.mesa.app.borradores_leidos = true
+        assert !b.se_ve("$CHAT/mensajes-s2:h/item-a/acciones/copiar-archivo")
+        b.tocar("$CHAT/mensajes-s2:h/item-a/texto/b-0/en-1-0/toca")
+        b.mesa.app.ordenes.clear()
+        b.tocar("flotante/files/cabeza/copiar-archivo")
+        let clave = b.pedido_de_copia("diseño #1.bin")
+        b.avisar(.Dato { de: .CopiarArchivo { clave }, valor: ARCHIVO_FIRMADO, error: "" })
+        assert b.mesa.app.ordenes.is_empty()
+        b.avisar_de("s2", .Dato { de: .CopiarArchivo { clave }, valor: ARCHIVO_FIRMADO, error: "" })
+        let pedidos = std.mem.take(mut b.mesa.app.ordenes)
+        let .BajarArchivo { servidor: "s2", clave: k, url } = pedidos[0] else { assert false; return }
+        let camino = "/api/assets/abc.Q-x_1/dise%C3%B1o%20%231.bin"
+        assert k == clave && url == "http://s2:3773$camino"
+        let cuerpo: Vec<u8> = [0, 10, 255, 13, 1]
+        http.ClientStubCtrl.add_route(http.StubRoute.any(.Exact { path: camino }, .Ok { status: 200, headers: http.ClientHeaders.new(), body: cuerpo.clone() }))
+        b.avisar_de("s2", bajar_para_copiar(k, url))
+        assert http.ClientStubCtrl.requests()[0].headers.get("authorization") is .None
+        assert b.mesa.app.tomar_copia_archivo(false) is .None && !std.sys.Fs.exists(tmp.join("copiados")?)?
+        let .Some(a) = b.mesa.app.tomar_copia_archivo(true) else { assert false; return }
+        assert a.temporal && a.ruta.ends_with("/diseño #1.bin") && std.sys.Fs.read(a.ruta)? == cuerpo
+        assert b.mesa.app.aviso != "File copied" && b.mesa.app.copiar.is_empty()
+        b.mesa.app.copia_entregada(a, "")
+        assert b.mesa.app.aviso == "File copied" && std.sys.Fs.read(a.ruta)? == cuerpo
+        for error in ["Clipboard unavailable", ""] {
+            b.dibujar()
+            b.copiar_del_hilo("a.txt")
+            let otra = b.pedido_de_copia("a.txt")
+            b.avisar_de("s2", .Dato { de: .CopiarArchivo { clave: otra }, valor: ARCHIVO_FIRMADO, error: "" })
+            b.mesa.app.ordenes.clear()
+            b.avisar_de("s2", .ArchivoBajado { clave: otra, bytes: [], error: "" })
+            let .Some(nuevo) = b.mesa.app.tomar_copia_archivo(true) else { assert false; return }
+            assert std.sys.Fs.read(nuevo.ruta)?.is_empty() && std.sys.Fs.exists(a.ruta)?
+            b.mesa.app.copia_entregada(nuevo, error)
+            assert std.sys.Fs.exists(nuevo.ruta)? == error.is_empty() && std.sys.Fs.exists(a.ruta)? == !error.is_empty()
+        }
+    }
+}
+
+test "Copy file informa el fallo al guardar y conserva lo que ya estaba en disco" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-copia-fallida-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let b = banco_de_copia("s2", "/x", "[archivo](a.txt)")
+        b.mesa.app.db_ruta = tmp.join("t4.db")?
+        let ocupado = tmp.join("copiados")?
+        std.sys.write_text(ocupado, "intacto")?
+        b.copiar_del_hilo("a.txt")
+        let clave = b.pedido_de_copia("a.txt")
+        b.avisar_de("s2", .Dato { de: .CopiarArchivo { clave }, valor: ARCHIVO_FIRMADO, error: "" })
+        b.mesa.app.ordenes.clear()
+        b.avisar_de("s2", .ArchivoBajado { clave, bytes: [1], error: "" })
+        assert b.mesa.app.tomar_copia_archivo(true) is .None && b.mesa.app.copia_archivo is .None
+        assert b.mesa.app.aviso.contains("private folder") && std.sys.Fs.read_text(ocupado)? == "intacto"
+    }
+}
+
+test "Copy file no acepta respuestas viejas, canceladas, de otra raíz ni sin permiso" {
+    provide { std.sys.Host } {
+        let b = banco_de_copia("s2", "/x", "Ver [archivo](src/a.txt)")
+        b.copiar_del_hilo("src/a.txt")
+        let primero = b.pedido_de_copia("src/a.txt")
+        b.copiar_del_hilo("src/a.txt")
+        let segundo = b.pedido_de_copia("src/a.txt")
+        b.avisar_de("s2", .Dato { de: .CopiarArchivo { clave: primero }, valor: ARCHIVO_FIRMADO, error: "" })
+        assert b.mesa.app.ordenes.is_empty() && b.mesa.app.copia_archivo is .Some(c) && c.clave == segundo
+        b.avisar_de("s2", .Dato { de: .CopiarArchivo { clave: segundo }, valor: ARCHIVO_FIRMADO, error: "" })
+        b.mesa.app.ordenes.clear()
+        b.tocar("$CHAT/pie/copia-archivo/cancelar")
+        b.avisar_de("s2", .ArchivoBajado { clave: segundo, bytes: [1], error: "" })
+        assert b.mesa.app.copia_archivo is .None && b.mesa.app.tomar_copia_archivo(true) is .None
+        b.copiar_del_hilo("src/a.txt")
+        let tercero = b.pedido_de_copia("src/a.txt")
+        b.mesa.app.recorte = "Ver [archivo](src/a.txt)"
+        b.mesa.app.recorte_con_fotos = "cita anterior"
+        b.tocar("$CHAT/mensajes-s2:h/item-a/acciones/copiar")
+        assert b.mesa.app.recorte.is_empty() && b.mesa.app.recorte_con_fotos.is_empty()
+        b.avisar_de("s2", .Dato { de: .CopiarArchivo { clave: tercero }, valor: ARCHIVO_FIRMADO, error: "" })
+        assert b.mesa.app.copia_archivo is .None && !b.mesa.app.copiar.is_empty()
+        b.mesa.app.copiar = ""
+        b.copiar_del_hilo("src/a.txt")
+        let cuarto = b.pedido_de_copia("src/a.txt")
+        b.avisar_de("s2", .HiloPuesto { hilo: Hilo { id: "h", proyecto: "p", titulo: "Otro", copia: "/otra" } })
+        b.avisar_de("s2", .Dato { de: .CopiarArchivo { clave: cuarto }, valor: ARCHIVO_FIRMADO, error: "" })
+        assert b.mesa.app.copia_archivo is .None && b.mesa.app.archivo_del_hilo("/x/src/a.txt") is .None
+        b.mesa.app.ordenes.clear()
+        b.copiar_del_hilo("src/a.txt")
+        let quinto = b.pedido_de_copia("src/a.txt")
+        b.avisar_de("s2", .Dato { de: .CopiarArchivo { clave: quinto }, valor: ARCHIVO_FIRMADO, error: "" })
+        b.mesa.app.ordenes.clear()
+        b.avisar_de("s2", .ArchivoBajado { clave: quinto, bytes: [1], error: "" })
+        assert b.mesa.app.tomar_copia_archivo(false) is .None && b.mesa.app.copia_archivo is .Some(_)
+        b.avisar_de("s2", .AccesoEquipos { acceso: leer_acceso_equipos(r#"{"authenticated":true,"permissions":[],"scopes":["orchestration:read"]}"#) })
+        assert b.mesa.app.aviso.contains("permission") && b.mesa.app.tomar_copia_archivo(true) is .None
+        b.mesa.app.ordenes.clear()
+        b.copiar_del_hilo("src/a.txt")
+        assert b.mesa.app.aviso.contains("permission") && b.mesa.app.ordenes.is_empty()
+        b.avisar_de("s2", .Cambio { enlace: .Cortado })
+        b.copiar_del_hilo("src/a.txt")
+        assert b.mesa.app.aviso.contains("Connect") && b.mesa.app.copia_archivo is .None
+        b.en_celular()
+        b.dibujar()
+        assert b.mesa.app.archivo_del_hilo("src/a.txt") is .None
+    }
+}
+
+test "Copy file en la foto usa el archivo del hilo y no sus píxeles reducidos" {
+    provide { std.sys.Host } {
+        let b = banco_de_copia("s2", "/x", "![foto](src/foto.png)")
+        b.avisar_de("", .Imagen { id: "media:h|/x/src/foto.png", ancho: 32, alto: 16, rgba: Vec.filled(2048, 1u8) })
+        b.tocar("$CHAT/mensajes-s2:h/item-a/texto/g-0/f-0/x-0")
+        assert b.mesa.app.copia_archivo is .None
+        b.tocar("visor/centro/acciones/copiar-archivo")
+        let clave = b.pedido_de_copia("src/foto.png")
+        b.avisar_de("s2", .Dato { de: .CopiarArchivo { clave }, valor: "", error: "Access denied" })
+        assert b.mesa.app.aviso.contains("Access denied") && b.mesa.app.tomar_copia_archivo(true) is .None
+    }
+}
+
+test "una copia rechaza rutas fuera del proyecto, URL de otro origen, HTML y respuestas parciales" {
+    for ruta in ["/otra/x", "../x", "./~/x", "/x/../y", "C:/x", "a\\b", "f\nh", "https://srv/r"] { assert ruta_de_copia("/x", ruta) is .None }
+    for ruta in ["//otro/x", "http://otro/x", "/api/assets/t/%2E%2E", "/api/assets/t/x%2Fy", "/api/assets/t/x%00y", "/api/assets/t/x?y"] {
+        assert url_de_recurso("http://srv", "{\"relativeUrl\":${js(ruta)}}") is .None
+    }
+    assert leer_acceso_equipos(r#"{"authenticated":true,"scopes":["orchestration:read"]}"#) is .Some(a) && a.leer_archivos
+    provide { http.Client.Stub(http.ClientStubConfig {}) } {
+        let h = http.ClientHeaders.new()
+        h.set("Content-Type", "TEXT/HTML; charset=utf-8")?
+        http.ClientStubCtrl.add_route(http.StubRoute.any(.Exact { path: "/html" }, .Ok { status: 200, headers: h, body: std.bytes.of_str("login") }))
+        http.ClientStubCtrl.on_get("/parcial", 206, "a")
+        http.ClientStubCtrl.on_get("/redirige", 302, "b")
+        for url in ["/html", "/parcial", "/redirige"] {
+            assert bajar_para_copiar(42, "http://srv$url") is .ArchivoBajado { bytes, error, .. } && bytes.is_empty() && !error.is_empty()
+        }
+    }
+}
+
+test "copiar en Linux ofrece text/uri-list a Wayland o X11 y propaga el fallo del programa" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-copia-linux-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let programa = tmp.join("copiar")?
+        let registro = tmp.join("pedido")?
+        let ruta = "/x/diseño #1 100% 'a'.bin"
+        programa_falso(programa, "echo \"$$@\" > '$registro'; cat >> '$registro'")?
+        for wayland in [true, false] {
+            assert poner_archivo_con(programa, ruta, wayland)
+            let args = if wayland { "--type" } else { "-selection clipboard -in -t" }
+            assert std.sys.Fs.read_text(registro)? == "$args text/uri-list\nfile:///x/dise%C3%B1o%20%231%20100%25%20%27a%27.bin\r\n"
+        }
+        programa_falso(programa, "cat >/dev/null; exit 2")?
+        assert !poner_archivo_con(programa, ruta, true) && !poner_archivo_con(tmp.join("ausente")?, ruta, false)
+    }
+}

@@ -1,0 +1,194 @@
+/// Lo que una fila de la barra cuenta además del título: sus marcas, el nombre que se edita ahí mismo y la tarjeta que sale al
+/// dejarle el mouse encima. También lo que se ofrece en el centro cuando no hay ningún hilo abierto.
+namespace t4
+
+/// Lo que espera la tarjeta para salir (`openDelay` de T3).
+priv const ESPERA_DE_TARJETA: u64 = 600_000_000
+
+/// La fila sobre la que está el mouse.
+pub struct Senal {
+    pub clave: str = ""
+    pub visible: bool = false
+    lugar: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    /// Lo que señalaba el mouse la última vez, y desde cuándo.
+    sobre: ui.Id = ui.Id.none()
+    desde: u64 = 0
+}
+
+/// Cuántos subagentes siguen trabajando, también los que mandó a otra computadora. Mientras el hilo trabaja no vienen entre
+/// sus tareas, solo contados.
+pub fn Hilo.subagentes_andando(h: Hilo) -> u64 {
+    let n: u64 = 0
+    for t in h.tareas { if t.clase is .Subagente { n += 1 } }
+    std.num.max(n, h.subagentes_activos)
+}
+
+/// Se le está cambiando el nombre en su fila. En el celular se hace en el menú.
+pub fn App.renombra(s: App, clave: str) -> bool { s.renombrando && !s.movil.activo && s.menu == clave }
+
+priv fn id_de_fila(clave: str) -> ui.Id { ui.key("raiz").child("cuerpo").child("barra").child("listas").child("hilo-$clave") }
+
+pub fn App.campo_del_titulo(s: App) -> ui.Id {
+    if s.movil.activo { return ui.key("raiz").child("menu").child("lugar").child("panel").child("titulo").child("campo") }
+    let fina = if s.del_menu() is .Some(h) { s.densa || s.familia().fila(h).seccion(s.ahora) is .Pospuesto | .Terminado } else { false }
+    let fila = id_de_fila(s.menu)
+    if fina { fila.child("nombre").child("campo") } else { fila.child("abajo").child("nombre").child("campo") }
+}
+
+priv fn App.hilo_por_clave(s: App, clave: str) -> Option<Hilo> {
+    for h in s.hilos { if h.clave() == clave { return .Some(h.clone()) } }
+    .None
+}
+
+/// El título convertido en un campo del mismo alto.
+priv fn campo_de_titulo(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    let p = paleta(s.oscuro, false)
+    let estilo = v.style(ui.Style { bg: .Some(p.fondo), border: .Some(hex(p.acento)), border_w: 1.0, radius: 5.0, pad: ui.Insets.xy(5.0, 1.0), ..v.lookup_style(e.limpio) })
+    v.row("nombre", ui.Box { w: .Fill, h: .Fixed { pt: 22.0 }, align: .Center }) { mut v =>
+        v.field("campo", "Thread name", s.titulo_nuevo, ui.FieldSpec { h: .Fixed { pt: 22.0 }, style: estilo }, { move t => .EscribirTitulo { texto: t } })
+        v.on_key(.Enter, ui.Mods {}, .Renombrar)
+        v.on_key(.Escape, ui.Mods {}, .CancelarNombre)
+    }
+}
+
+/// El cursor se fue a otro lado: lo escrito queda, como al apretar Enter.
+priv fn App.soltar_titulo(mut s: App, escena: ui.Scene<Msg>) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    if !s.renombrando || s.movil.activo || s.enfocar || s.elegir_todo || escena.focused() == s.campo_del_titulo() { return false }
+    s.aplicar(.Renombrar)
+    true
+}
+
+/// Con más de una computadora, el que no corre en esta. T3 pone siempre un ícono según el tipo de máquina; acá hay uno solo, y
+/// repetido en todas las filas no diría nada. El nombre está en la tarjeta.
+priv fn App.corre_en_otra(s: App, h: Hilo) -> bool { s.equipos.len() > 1 && !s.es_de_aca(h.servidor) }
+
+/// Lo que va al lado del título, a la derecha: los subagentes que andan, si es de otra computadora y qué agente es.
+/// Devuelve cuánto ocupa.
+priv fn ancho_de_marcas(s: App, e: Estilos, h: Hilo, mut v: ui.View<Msg>) -> f32 {
+    if e.movil { return 0.0 }
+    let out = 0.0f32
+    let n = h.subagentes_andando()
+    if n > 0 { out += 14.0 * e.k + 3.0 + v.measure_text("$n", ui.Font.sized(e.pt(12.0, 12.0), ui.FACE_REGULAR)) + 6.0 }
+    if s.corre_en_otra(h) { out += 14.0 * e.k + 6.0 }
+    if h.modelo is .Some(_) { out += 14.0 * e.k + 6.0 }
+    out
+}
+
+priv fn marcas_de_fila(s: App, e: Estilos, h: Hilo, mut v: ui.View<Msg>) {
+    let n = h.subagentes_andando()
+    if n > 0 {
+        v.row("subagentes", ui.Box { w: .Hug, gap: 3.0, align: .Center }) { mut v =>
+            icono(e, "icono", .Agente, .Apagado, 14.0, mut v)
+            v.text("cuantos", "$n", e.tenue)
+        }
+    }
+    let suave = v.style(ui.Style { opacity: 0.6, pad: ui.Insets.zero() })
+    if s.corre_en_otra(h) { v.row("equipo", ui.Box { w: .Hug, style: suave }) { mut v => icono(e, "icono", .Equipo, .Apagado, 14.0, mut v) } }
+    if h.modelo is .Some(m) { v.row("agente", ui.Box { w: .Hug, style: suave }) { mut v => icono(e, "icono", s.logo_del_agente(m.instancia), .Apagado, 14.0, mut v) } }
+}
+
+// --- La tarjeta ---
+
+/// Con algo encima, o con la fila en otra cosa, no sale.
+priv fn App.sin_tarjeta(s: App) -> bool {
+    s.movil.activo || s.sin_barra() || s.menu.len() > 0 || s.menu_de_enlace is .Some(_) || s.paleta.abierta || !(s.modal is .Ninguno) || !(s.elegir is .Nada) || s.hoja_abierta() || s.ampliada.len() > 0 || s.arrastre is .Some(_)
+}
+
+/// Mira qué fila tiene el mouse encima. Verdadero si la tarjeta sale o se va.
+pub fn App.senalar_fila(mut s: App, escena: ui.Scene<Msg>, ahora: u64) -> bool {
+    let sobre = escena.hovered()
+    let habia = s.senal.visible
+    if s.sin_tarjeta() {
+        s.senal = Senal { sobre }
+        return habia
+    }
+    if sobre != s.senal.sobre {
+        s.senal.sobre = sobre
+        let clave = ""
+        if sobre != ui.Id.none() { for h in s.hilos { let fila = id_de_fila(h.clave()); if fila == sobre || fila.child("cima").child("mas").child("acciones") == sobre { clave = h.clave() } } }
+        if clave != s.senal.clave {
+            // De una fila a la otra, con una tarjeta ya a la vista, la que sigue sale enseguida.
+            s.senal = Senal { clave, sobre, desde: if habia { 0 } else { ahora } }
+        }
+    }
+    if s.senal.clave.len() == 0 { return habia }
+    if s.senal.visible || ahora < s.senal.desde + ESPERA_DE_TARJETA { return habia != s.senal.visible }
+    s.senal.lugar = escena.rect_of(id_de_fila(s.senal.clave)) ?? return habia
+    s.senal.visible = true
+    true
+}
+
+/// Al tocar la fila la tarjeta se va, y no vuelve hasta que el mouse pase por otra.
+pub fn App.callar_tarjeta(mut s: App) {
+    s.senal.visible = false
+    s.senal.clave = ""
+}
+
+priv const ANCHO_TARJETA: f32 = 300.0
+
+priv fn tarjeta_de_fila(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    if !s.senal.visible || s.sin_tarjeta() { return }
+    let h = s.hilo_por_clave(s.senal.clave) ?? return
+    let datos: Vec<(str, Icono, str)> = []
+    if s.proyecto_de(h) is .Some(p) { datos.push(("proyecto", if s.es_suelto(p) { .Suelto } else { .Carpeta }, if s.es_suelto(p) { "No project" } else { p.titulo.clone() })) }
+    if s.apodo(h.servidor).len() > 0 { datos.push(("equipo", .Equipo, s.apodo(h.servidor))) }
+    if h.rama.len() > 0 { datos.push(("rama", .Rama, h.rama.clone())) }
+    if h.copia.len() > 0 { datos.push(("copia", .CarpetaGit, nombre_de(h.copia))) }
+    if h.modelo is .Some(m) {
+        let como = if s.config_de(h.servidor) is .Some(c) { c.rotulo(m) } else { m.modelo.clone() }
+        datos.push(("modelo", s.logo_del_agente(m.instancia), como))
+    }
+    let entra = ANCHO_TARJETA - 22.0
+    let letra = ui.Font.sized(e.pt(12.0, 12.0), ui.FACE_MEDIUM)
+    // Un título larguísimo se corta en el cuarto renglón: `ui` no tiene tope de renglones.
+    let titulo = recortar(h.titulo, e.pt(12.0, 12.0), entra * 3.6)
+    let renglones = std.f32.ceil(v.measure_text(titulo, letra) / (entra * 0.94))
+    let alto = 18.0 + renglones * 16.0 * e.k + datos.len().to_f32() * (16.0 * e.k + 4.0) + 4.0
+    let r = s.senal.lugar
+    let y = std.num.max(8.0, std.num.min(r.y, e.alto - alto - 8.0))
+    let caja = v.style(ui.Style { radius: 10.0, pad: ui.Insets.xy(11.0, 9.0), overlay: true, ..v.lookup_style(e.menu) })
+    v.col("tarjeta", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: r.x + r.w + 12.0, top: y } }) { mut v =>
+        v.col("panel", ui.Box { w: .Fixed { pt: ANCHO_TARJETA }, gap: 4.0, style: caja }) { mut v =>
+            v.text_box("titulo", titulo, .Fill, .Hug, v.style(ui.Style { font: letra, ..v.lookup_style(e.chico) }))
+            for d in datos {
+                v.row(d.0, ui.Box { w: .Fill, h: .Fixed { pt: 16.0 * e.k }, gap: 7.0, align: .Center }) { mut v =>
+                    icono(e, "icono", d.1, .Apagado, 14.0, mut v)
+                    v.text_box("texto", encajar(d.2, ui.Font.sized(e.pt(12.0, 12.0), ui.FACE_REGULAR), e.pt(12.0, 12.0), entra - 7.0 - 14.0 * e.k, mut v), .Fill, .Hug, e.tenue)
+                }
+            }
+        }
+    }
+}
+
+// --- Sin ningún hilo abierto ---
+
+/// Qué se puede hacer cuando el centro está vacío: seguir con uno, empezar otro, o conectar una computadora si no hay ninguna.
+priv fn sin_hilo(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    let conectando = s.buscando_t3()
+    for q in s.equipos { if q.enlace is .Conectando { conectando = true } }
+    let sin_conexion = s.en_linea().is_empty()
+    if sin_conexion && s.arrancando_t3() {
+        v.text("nada", como_esta_t3(s), e.apagado)
+        return
+    }
+    if sin_conexion && !conectando {
+        let abrir = s.puede_arrancar_t3()
+        let mensaje = if abrir && s.t3.arranque is .Fallo { motivo } { motivo.clone() } else if s.equipos.is_empty() { s.o_el_fallo("No computers connected") } else { "No computers online" }
+        v.text("nada", mensaje, e.apagado)
+        if abrir { v.button_styled("arrancar", "Start T3 Code", e.principal, .ArrancarT3) }
+        v.button_styled("equipos", "Open Devices", if abrir { e.boton } else { e.principal }, aj(.Ir { pagina: .Equipos }))
+        return
+    }
+    if !s.hilos.is_empty() { v.text("nada", "Pick a thread to continue", e.apagado) }
+    v.button_styled("empezar", "Start a new thread", e.boton, .Gesto { cual: .HiloNuevo })
+}
+
+// --- Una vuelta ---
+
+/// Lo que solo se sabe después de dibujar: dónde quedó cada cosa, dónde está el mouse y quién tiene el cursor.
+pub fn App.acompanar(mut s: App, mut escena: ui.Scene<Msg>, ahora: u64) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    let paleta = s.acompanar_paleta(mut escena)
+    let nombre = s.soltar_titulo(escena)
+    let tarjeta = s.senalar_fila(escena, ahora)
+    paleta || nombre || tarjeta
+}

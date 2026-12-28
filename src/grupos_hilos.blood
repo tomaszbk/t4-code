@@ -1,0 +1,223 @@
+/// Grupos de hilos de T3. El id es común a las máquinas, el nombre puede repetirse.
+/// El icono forma parte del grupo que se leyó y debe volver con él al servidor.
+namespace t4
+
+@derive(Eq, Show, std.Json) pub struct GrupoHilos {
+    pub id: str
+    pub nombre: str
+    pub icono: str = ""
+}
+
+priv fn nombre_de_grupo_valido(nombre: str) -> bool {
+    if nombre.is_empty() { return false }
+    let largo: u64 = 0
+    for c in nombre.chars() {
+        if c < 32 || (c >= 127 && c <= 159) { return false }
+        largo += if c >= 0x10000 { 2 } else { 1 }
+    }
+    largo <= 80
+}
+
+pub fn leer_grupo_hilos(c: std.json.Cursor) -> Option<GrupoHilos> fails { std.json.Bad } {
+    let g = hay(c, "group") ?? return .None
+    let id = txt(g, "id")
+    let nombre = txt(g, "name").trim()
+    if id.is_empty() || id.len() > 64 || !nombre_de_grupo_valido(nombre) { return .None }
+    for b in std.bytes.of_str(id) { if !(std.text.is_ascii_alnum(b) || b == '-' || b == '_') { return .None } }
+    let icono = ""
+    if hay(g, "icon") is .Some(i) { icono = json_de(i)? }
+    .Some(GrupoHilos { id, nombre, icono })
+}
+
+pub fn GrupoHilos.json(g: GrupoHilos) -> str {
+    let icono = if g.icono.is_empty() { "" } else { ",\"icon\":${g.icono}" }
+    "{\"id\":${js(g.id)},\"name\":${js(g.nombre)}$icono}"
+}
+
+pub fn orden_agrupar(p: Para, antes: Option<GrupoHilos>, grupo: Option<GrupoHilos>) -> str {
+    let esperado = if antes is .Some(g) { g.json() } else { "null" }
+    let nuevo = if grupo is .Some(g) { g.json() } else { "null" }
+    orden_con(p, "thread.group.set", "\"group\":$nuevo,\"expectedGroup\":$esperado")
+}
+
+pub fn App.admite_grupos(s: App, servidor: str) -> bool {
+    let i = s.equipo(servidor) ?? return false
+    s.equipos[i].enlace is .EnLinea && s.equipos[i].config is .Some(c) && c.grupos_de_hilos
+}
+
+pub fn App.puede_agrupar(s: App, h: Hilo) -> bool {
+    !h.oculto && !h.archivado && h.padre.is_empty() && h.sigue_en.is_empty() && s.admite_grupos(h.servidor)
+}
+
+/// Cada bloque ocupa el lugar de su primera fila. Los activos agrupados siguen a
+/// los fijados y preceden a los sueltos. Se conserva el orden dentro de cada bloque.
+pub fn juntar_grupos(mut filas: Vec<Hilo>, ahora: str) {
+    let lugares: Map<str, u64> = Map.new()
+    let bloques: Vec<Vec<Hilo>> = []
+    let sueltos: Vec<Hilo> = []
+    for h in move std.mem.take(mut filas) {
+        if h.grupo is .Some(g) {
+            let clave = "${h.seccion(ahora).titulo()}:${g.id}"
+            if lugares.lookup(clave) is .Some(k) { bloques[k].push(move h); continue }
+            lugares.insert(clave, bloques.len())
+        } else if h.fijado.is_empty() && h.seccion(ahora) is .Activo {
+            sueltos.push(move h)
+            continue
+        }
+        bloques.push([h])
+    }
+    for bloque in move bloques { for h in move bloque { filas.push(move h) } }
+    for h in move sueltos { filas.push(move h) }
+}
+
+/// Un miembro con icono tiene preferencia sobre uno de un cliente viejo que lo omitió.
+/// Con el mismo id, un cambio de nombre no cambia de borrador.
+pub fn App.grupo_vigente(s: App, grupo: GrupoHilos) -> GrupoHilos {
+    let copia: Option<GrupoHilos> = .None
+    for h in s.hilos {
+        let .Some(g) = h.grupo else { continue }
+        if g.id != grupo.id || !s.puede_agrupar(h) { continue }
+        if !g.icono.is_empty() { return g.clone() }
+        if copia is .None { copia = .Some(g.clone()) }
+    }
+    copia ?? grupo.clone()
+}
+
+/// Un nombre repetido se distingue por el proyecto y la computadora del primer miembro.
+pub struct GrupoDisponible { pub grupo: GrupoHilos, pub donde: str }
+
+pub fn App.grupos_disponibles(s: App) -> Vec<GrupoDisponible> {
+    let vistos: Set<str> = Set.new()
+    let out: Vec<GrupoDisponible> = []
+    for h in s.hilos {
+        let .Some(g) = h.grupo else { continue }
+        if h.terminado || !s.puede_agrupar(h) || !vistos.insert(g.id.clone()) { continue }
+        let equipo = s.nombre_de_equipo(h.servidor)
+        let donde = if s.proyecto_de(h) is .Some(p) { "${p.titulo} · $equipo" } else { equipo }
+        out.push(GrupoDisponible { grupo: s.grupo_vigente(g), donde })
+    }
+    out.sort_by { a, b => std.text.cmp(a.grupo.nombre.lower(), b.grupo.nombre.lower()) }
+    out
+}
+
+/// El filtro de la barra no recorta la lista de destinos de un grupo.
+pub fn App.proyectos_del_grupo(s: App, id: str) -> Vec<ProyectoLocal> {
+    let vistos: Set<str> = Set.new()
+    let out: Vec<ProyectoLocal> = []
+    for h in s.hilos {
+        if !(h.grupo is .Some(g) && g.id == id) || !s.puede_agrupar(h) { continue }
+        let p = s.proyecto_de(h) ?? continue
+        if !s.sin_confirmar.contains(p.clave()) && vistos.insert(p.clave()) { out.push(p) }
+    }
+    out
+}
+
+pub struct EditorGrupo {
+    /// Para editar un hilo se conserva la foto de cuando se abrió su menú.
+    pub hilo: Option<Hilo> = .None
+    pub borrador: str = ""
+    pub antes: Option<GrupoHilos> = .None
+    pub nombre: str = ""
+}
+
+pub enum ToqueGrupoHilos {
+    Editar
+    EditarBorrador
+    Nombre { texto: str }
+    Crear
+    Elegir { grupo: GrupoHilos }
+    Quitar
+    Empezar { grupo: GrupoHilos }
+    Proyecto { clave: str }
+    Retomar { clave: str }
+}
+
+pub fn gh(move toque: ToqueGrupoHilos) -> Msg { .GrupoHilos { toque } }
+
+pub fn App.tocar_grupo_hilos(mut s: App, move t: ToqueGrupoHilos) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    match move t {
+        .Editar => {
+            let hilo = s.del_menu() ?? return
+            if !s.puede_agrupar(hilo) { return }
+            s.cerrar_menu()
+            if !(s.editor_grupo.hilo is .Some(h) && h.clave() == hilo.clave()) { return }
+        },
+        .EditarBorrador => {
+            if !s.nuevo || s.grupo_nuevo is .None { return }
+            s.editor_grupo = EditorGrupo { antes: s.grupo_nuevo.clone(), borrador: s.borrador_de.clone() }
+        },
+        .Empezar { grupo } => {
+            let destinos = s.proyectos_del_grupo(grupo.id)
+            if destinos.is_empty() { s.aviso = "No project in this group is available."; return }
+            if destinos.len() == 1 { s.abrir_en_grupo(destinos[0], grupo); return }
+            s.editor_grupo = EditorGrupo { antes: .Some(grupo.clone()) }
+        },
+        .Retomar { clave } => {
+            if s.nuevo && s.borrador_de == clave {
+                s.pagina = .Chat
+                s.pedir_foco(.None, false)
+                return
+            }
+            if s.proyecto_del_inicio(clave) is .Some(p) && s.hay_borrador(clave) {
+                s.aplicar(.NuevoEn { servidor: p.servidor.clone(), id: p.id.clone() })
+                return
+            }
+            for d in s.destinos_de_grupo() {
+                if d.clave() != clave { continue }
+                if s.proyecto_para_grupo(d.proyecto) is .Some(p) { s.abrir_en_grupo(p, d.grupo) }
+                return
+            }
+            return
+        },
+        _ if !(s.modal is .GrupoHilos) => return,
+        .Proyecto { clave } => {
+            if !s.editor_grupo.elige_proyecto() { return }
+            let g = s.editor_grupo.antes.clone() ?? return
+            for p in s.proyectos_del_grupo(g.id) { if p.clave() == clave { s.abrir_en_grupo(p, g); return } }
+            s.error_modal = "This project is no longer available."
+            return
+        },
+        .Nombre { texto } => { s.editor_grupo.nombre = texto; s.error_modal = ""; return },
+        .Crear => {
+            let nombre = s.editor_grupo.nombre.trim()
+            if !nombre_de_grupo_valido(nombre) { s.error_modal = "Use 1–80 characters without line breaks or control characters."; return }
+            let iguales = [x.grupo.clone() for x in s.grupos_disponibles() if x.grupo.nombre.lower() == nombre.lower()]
+            if iguales.len() > 1 { s.error_modal = "Choose the group below by project and computer."; return }
+            let grupo = if iguales.is_empty() { GrupoHilos { id: uuid(), nombre } } else { iguales[0].clone() }
+            s.cambiar_grupo(.Some(grupo))
+            return
+        },
+        .Elegir { grupo } => {
+            for x in s.grupos_disponibles() { if x.grupo == grupo { s.cambiar_grupo(.Some(grupo)); return } }
+            s.error_modal = "This group changed. Choose it again."
+            return
+        },
+        .Quitar => { if s.editor_grupo.antes is .Some(_) { s.cambiar_grupo(.None) }; return },
+    }
+    s.error_modal = ""
+    s.modal = .GrupoHilos
+}
+
+pub fn EditorGrupo.elige_proyecto(x: EditorGrupo) -> bool { x.hilo is .None && x.borrador.is_empty() }
+
+priv fn App.cambiar_grupo(mut s: App, grupo: Option<GrupoHilos>) needs { std.sys.Random, std.sys.Clock } {
+    let x = s.editor_grupo.clone()
+    if x.elige_proyecto() { return }
+    if x.antes is .Some(a) && grupo is .Some(g) && a.id == g.id { s.error_modal = "Already in this group."; return }
+    if x.hilo is .Some(antes) {
+        let h = s.hilo_de(antes.servidor, antes.id)
+        if !(h is .Some(actual) && actual.grupo == x.antes && s.puede_agrupar(actual)) {
+            s.error_modal = "The thread or its group changed. Reopen the thread menu."
+            return
+        }
+        // La lista se actualiza solo con lo que mande el servidor. Si hubo
+        // otra modificación en tránsito, expectedGroup impide sobreescribirla.
+        let p = Para { id: uuid(), hilo: antes.id.clone() }
+        let _ = s.pedir_a(antes.servidor, orden_agrupar(p, x.antes, grupo))
+    } else {
+        if !s.nuevo || x.borrador != s.borrador_de || x.antes != s.grupo_nuevo { return }
+        if grupo is .Some(_) && !s.admite_grupos(s.servidor_actual()) { s.error_modal = GRUPO_NO_DISPONIBLE; return }
+        if !s.mover_borrador_de_grupo(grupo) { return }
+    }
+    s.modal = .Ninguno
+}

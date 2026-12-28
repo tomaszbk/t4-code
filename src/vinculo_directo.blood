@@ -1,0 +1,208 @@
+/// Responder un link_request con un enlace vigente o un código de un solo uso
+/// que la persona pega en la revisión. Nunca se pide una credencial al agente.
+namespace t4
+
+pub struct OpcionVinculo {
+    pub id: str
+    pub nombre: str
+    pub direccion: str = ""
+    pub existe: bool = false
+    pub acceso: str = ""
+}
+
+pub struct VinculoDirecto {
+    pub opciones: Vec<OpcionVinculo> = []
+    pub elegida: Option<u64> = .None
+    pub leidas: bool = false
+    pub acceso: str = ""
+    pub direccion: str = ""
+    /// Cambia con el destino para que ni un pegado tardío sirva en otro equipo.
+    pub campo: u64 = 0
+}
+
+/// El código solo viaja al origen visible. No incluir ruta, consulta, fragmento
+/// ni credenciales, y no interpretar localhost en la máquina que inicia el enlace.
+pub fn direccion_directa(texto: str) -> str {
+    let origen = base_de(texto.trim()) ?? return ""
+    if origen.contains("@") || origen.contains("\\") || origen.contains("%") { return "" }
+    let url = try { http.parse_url(origen)? } catch { http.BadUrl { .. } => return "" }
+    let host = url.host.lower()
+    if host.is_empty() || host.starts_with("127.") || host.ends_with(".localhost") || (host is "localhost" | "localhost." | "[::1]" | "0.0.0.0" | "[::]") { return "" }
+    if url.scheme is .Https {
+        if url.port == 443 { "https://$host" } else { "https://$host:${url.port}" }
+    } else {
+        if url.port == 80 { "http://$host" } else { "http://$host:${url.port}" }
+    }
+}
+
+priv fn nivel_valido(modo: str) -> bool { modo is "read-only" | "approval-required" | "auto-accept-edits" | "auto" | "full-access" }
+
+pub fn nivel_vinculo(modo: str) -> str {
+    if !nivel_valido(modo) { return "Unknown access" }
+    if modo == "read-only" { "Read only" } else { rotulo_de_permisos(modo) }
+}
+
+/// La lista es del equipo del hilo. No se usa el descubrimiento de T3 de acá,
+/// que además de consultar enlaces intenta entrar en las máquinas encontradas.
+pub fn App.vinculos_directos(s: App, p: PedidoEquipo, valor: str) -> VinculoDirecto fails { std.json.Bad } {
+    let b = VinculoDirecto { leidas: true }
+    let enlaces = std.json.Cursor.new(valor).field("links")?
+    let ids: Vec<str> = []
+    while enlaces.next_elem()? is .Some(x) {
+        let id = txt(x, "environmentId")
+        if id.is_empty() || id == s.servidor || txt(x, "status") == "expired" || ids.contains(id) { continue }
+        ids.push(id.clone())
+        let nombre = if s.equipo(id) is .Some(_) { s.nombre_de_equipo(id) } else { txt(x, "label") }
+        b.opciones.push(OpcionVinculo { id, nombre, existe: true, acceso: txt(x, "access") })
+    }
+    for equipo in s.equipos {
+        let q = equipo.servidor
+        if q.id == s.servidor || q.id.is_empty() { continue }
+        let direccion = direccion_directa(q.direccion)
+        if direccion.is_empty() && equipo.config is .Some(c) && !c.directas.is_empty() { direccion = c.directas[0].clone() }
+        if ids.contains(q.id) {
+            for op in mut b.opciones { if op.id == q.id { op.direccion = direccion.clone() } }
+        } else {
+            b.opciones.push(OpcionVinculo { id: q.id.clone(), nombre: q.nombre.clone(), direccion })
+        }
+    }
+    if p.por_url {
+        // Una dirección puede nombrar dos equipos en redes distintas. Solo
+        // reconocerla si coincide con una única dirección propia del cliente.
+        let coinciden = [op.clone() for op in b.opciones if !p.direccion.is_empty() && op.direccion == p.direccion]
+        b.opciones = if coinciden.len() == 1 { coinciden } else if p.direccion.is_empty() { [] }
+        else { [OpcionVinculo { id: "", nombre: p.direccion.clone(), direccion: p.direccion.clone() }] }
+    } else if !p.destino.is_empty() {
+        b.opciones.retain { op => op.id == p.destino }
+        if b.opciones.is_empty() && p.destino != s.servidor {
+            b.opciones.push(OpcionVinculo { id: p.destino.clone(), nombre: p.destino.clone() })
+        }
+    } else {
+        if !p.pista.trim().is_empty() {
+            let candidatas = [i for i in 0..b.opciones.len() if b.opciones[i].nombre.lower().contains(p.pista.trim().lower())]
+            if candidatas.len() == 1 { b.elegida = .Some(candidatas[0]) }
+        }
+        b.opciones.push(OpcionVinculo { id: "", nombre: "Another address…" })
+        return b
+    }
+    if b.opciones.len() == 1 { b.elegida = .Some(0) }
+    b
+}
+
+pub fn VinculoDirecto.opcion(b: VinculoDirecto) -> Option<OpcionVinculo> {
+    let i = b.elegida ?? return .None
+    if i >= b.opciones.len() { return .None }
+    .Some(b.opciones[i].clone())
+}
+
+pub fn VinculoDirecto.pide_direccion(b: VinculoDirecto) -> bool { b.opcion() is .Some(o) && !o.existe && o.direccion.is_empty() }
+
+priv fn VinculoDirecto.origen(b: VinculoDirecto) -> str {
+    let .Some(o) = b.opcion() else { return "" }
+    if o.direccion.is_empty() { direccion_directa(b.direccion) } else { o.direccion.clone() }
+}
+
+pub fn App.codigo_equipo(s: App) -> Option<LugarSecreto> {
+    if !(s.modal is .Mudanza) { return .None }
+    let .Some(r) = s.mudanza.revision else { return .None }
+    let b = r.vinculo
+    if !r.de.pedido.enlace || b.origen().is_empty() || !(b.opcion() is .Some(o) && !o.existe) { return .None }
+    // Los turnItemId nunca son vacíos. El editor de códigos no puede responder
+    // un secret_request, aunque un ítem traiga un nombre de campo idéntico.
+    .Some(LugarSecreto { item: "", campo: "codigo-${b.campo}" })
+}
+
+priv fn App.revision_vinculo(s: App, vuelta: u64) -> Option<RevisionEquipo> {
+    if !(s.modal is .Mudanza) { return .None }
+    let .Some(r) = s.mudanza.revision else { return .None }
+    if r.vuelta != vuelta || !r.de.pedido.enlace || !r.vinculo.leidas { return .None }
+    .Some(r.clone())
+}
+
+pub fn App.elegir_vinculo(mut s: App, vuelta: u64, indice: u64) {
+    let .Some(r) = s.revision_vinculo(vuelta) else { return }
+    if indice >= r.vinculo.opciones.len() || r.vinculo.elegida == .Some(indice) { return }
+    r.vinculo.elegida = .Some(indice)
+    r.vinculo.direccion = ""
+    r.vinculo.acceso = ""
+    r.vinculo.campo = s.clave_nueva()
+    s.mudanza.revision = .Some(r)
+}
+
+pub fn App.direccion_vinculo(mut s: App, vuelta: u64, texto: str) {
+    let .Some(r) = s.revision_vinculo(vuelta) else { return }
+    if !r.vinculo.pide_direccion() || r.vinculo.direccion == texto { return }
+    r.vinculo.campo = s.clave_nueva()
+    r.vinculo.direccion = texto.clone()
+    s.mudanza.revision = .Some(r)
+}
+
+pub fn App.elegir_acceso(mut s: App, vuelta: u64, modo: str) {
+    let .Some(r) = s.revision_vinculo(vuelta) else { return }
+    if !nivel_valido(modo) || !(r.vinculo.opcion() is .Some(o) && !o.existe) { return }
+    r.vinculo.acceso = modo.clone()
+    s.mudanza.revision = .Some(r)
+}
+
+pub fn App.respuesta_vinculo(s: App, r: RevisionEquipo) -> Option<str> {
+    let b = r.vinculo
+    let .Some(o) = b.opcion() else { return .None }
+    if o.id == r.de.servidor || (!r.de.pedido.destino.is_empty() && o.id != r.de.pedido.destino) { return .None }
+    if o.existe { return .Some("{\"type\":\"use-existing\",\"environmentId\":${js(o.id)}}") }
+    let url = b.origen()
+    if !nivel_valido(b.acceso) || url.is_empty() || (r.de.pedido.por_url && url != r.de.pedido.direccion) { return .None }
+    let .Some(en) = s.codigo_equipo() else { return .None }
+    let codigo = s.secreto_escrito(en).trim()
+    if codigo.is_empty() { return .None }
+    let id = if o.id.is_empty() { "" } else { ",\"environmentId\":${js(o.id)}" }
+    let nombre = if o.id.is_empty() || o.nombre.trim().is_empty() { "" } else { ",\"label\":${js(o.nombre)}" }
+    .Some("{\"type\":\"link\"$id$nombre,\"urls\":[${js(url)}],\"access\":${js(b.acceso)},\"pairingCode\":${js(codigo)}}")
+}
+
+pub fn modal_vinculo(s: App, e: Estilos, r: RevisionEquipo, mut v: ui.View<Msg>) {
+    let b = r.vinculo
+    let origen = s.nombre_de_equipo(r.de.servidor)
+    v.text_box("que", "Choose what agents on $origen can do on the other machine. You can revoke the link there under Sharing & access → Clients.", .Fill, .Hug, e.apagado)
+    if !s.mudanza.error.is_empty() { v.text_box("error", s.mudanza.error, .Fill, .Hug, e.mal) }
+    else if !b.leidas { v.text("esperando", "Checking linked machines…", e.apagado) }
+    else if b.opciones.is_empty() { v.text_box("invalida", "This destination cannot be linked. Check the address with the machine owner.", .Fill, .Hug, e.mal) }
+    else {
+        for i in 0..b.opciones.len() {
+            let o = b.opciones[i]
+            let detalle = if o.existe { "Already linked · ${nivel_vinculo(o.acceso)}" } else { o.direccion.clone() }
+            opcion_de_lista(e, ("equipo-$i", o.nombre.clone(), detalle), .Mundo, b.elegida == .Some(i), mud(.Vinculo { vuelta: r.vuelta, indice: i }), mut v)
+        }
+    }
+    let existente = b.opcion() is .Some(o) && o.existe
+    let listo = existente
+    if existente {
+        v.text_box("vigente", "Use the existing link with its current access. This will not change its permissions.", .Fill, .Hug, e.apagado)
+    } else if b.opcion() is .Some(o) {
+        if b.pide_direccion() {
+            let vuelta = r.vuelta
+            v.field("direccion", "https://machine.example", b.direccion, e.spec(b.direccion), { move texto => mud(.Direccion { vuelta, texto }) })
+        }
+        let url = b.origen()
+        if !url.is_empty() {
+            v.text("permisos", "Choose access", e.renglon)
+            opcion_de_lista(e, ("v-read-only", "Read only", "Read projects and threads without making changes"), .Candado, b.acceso == "read-only", mud(.Acceso { vuelta: r.vuelta, modo: "read-only" }), mut v)
+            filas_de_permisos(e, PERMISOS, b.acceso, mut v) { modo => mud(.Acceso { vuelta: r.vuelta, modo: modo.clone() }) }
+            if o.id.is_empty() || b.pide_direccion() {
+                v.text_box("verificar", "Check the address carefully. T4 cannot verify this machine. Your pairing code will be sent there.", .Fill, .Hug, e.aviso)
+            }
+            v.text_box("destino", "Send a one-time pairing code to $url", .Fill, .Hug, e.renglon)
+            v.text_box("instrucciones", "On the destination machine, open Settings → Sharing & access → Clients → Create link.", .Fill, .Hug, e.apagado)
+            if s.codigo_equipo() is .Some(en) {
+                campo_secreto(s, e, (en.item.clone(), false, false), CampoPedido { nombre: en.campo.clone(), rotulo: "Pairing code", ayuda: "Paste the pairing code" }, mut v)
+                listo = nivel_valido(b.acceso) && !s.secreto_escrito(en).trim().is_empty()
+            }
+            if nivel_valido(b.acceso) { v.text_box("nivel", "$origen → $url · ${nivel_vinculo(b.acceso)}", .Fill, .Hug, e.renglon) }
+        } else if !b.direccion.trim().is_empty() {
+            v.text_box("invalida", "Enter a direct HTTP or HTTPS address that the other machine can reach.", .Fill, .Hug, e.mal)
+        }
+    }
+    v.row("acciones", ui.Box { w: .Fill, gap: 8.0, justify: .End }) { mut v =>
+        v.button_styled("cancelar", "Cancel", e.boton, .Abrir { modal: .Ninguno })
+        v.button_styled("aceptar", if existente { "Use this link" } else { "Link machine" }, if listo { e.principal } else { e.boton_apagado }, mud(.Confirmar { vuelta: r.vuelta }))
+    }
+}

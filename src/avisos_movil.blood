@@ -1,0 +1,152 @@
+/// Un solo origen de avisos. Dicen de qué hilo son, como en T3, y nunca el texto del pedido.
+namespace t4
+
+@derive(std.Json) pub struct DestinoAviso { pub servidor: str, pub hilo: str }
+
+@derive(std.Json) pub struct AvisoDeHilo {
+    pub servidor: str, pub hilo: str, pub tipo: str, pub evento: str = "", pub visible: bool = false
+    pub titulo: str = ""
+}
+
+pub struct AvisosMovil {
+    pub ajustes: bool = false
+    pub atras: bool = false
+    pub salida: Vec<AvisoDeHilo> = []
+    pub destino: Option<DestinoAviso> = .None
+    vista: Option<DestinoAviso> = .None
+}
+
+pub fn AvisosMovil.tocar(mut a: AvisosMovil, datos: str) {
+    let d = std.json.decode<DestinoAviso>(datos) catch { std.json.Bad { .. } => return }
+    if !d.servidor.trim().is_empty() && !d.hilo.trim().is_empty() { a.destino = .Some(d) }
+}
+
+pub fn AvisosMovil.retirar(mut a: AvisosMovil, servidor: str, hilo: str) {
+    if a.destino is .Some(d) && d.servidor == servidor && (hilo.is_empty() || d.hilo == hilo) { a.destino = .None }
+    a.silenciar(servidor, hilo)
+}
+
+/// Dejar de mostrar el aviso no invalida un toque en curso si el hilo sigue existiendo.
+priv fn AvisosMovil.silenciar(mut a: AvisosMovil, servidor: str, hilo: str) {
+    a.salida.push(AvisoDeHilo { servidor: servidor.clone(), hilo: hilo.clone(), tipo: "retirar" })
+}
+
+/// Si cambió de estado varias veces en una tanda, entregar solo el último aviso de cada hilo.
+pub fn AvisosMovil.tomar(mut a: AvisosMovil) -> Vec<AvisoDeHilo> {
+    if a.salida.len() <= 1 { return std.mem.take(mut a.salida) }
+    let salen: Vec<AvisoDeHilo> = []
+    let ultimos: Map<str, u64> = Map.new()
+    for i in 0..a.salida.len() {
+        let x = a.salida[i]
+        let clave = "[${js(x.servidor)},${js(x.hilo)}]"
+        if ultimos.lookup(clave) is .Some(k) { salen[k] = x.clone() } else {
+            ultimos.insert(clave, salen.len())
+            salen.push(x.clone())
+        }
+    }
+    a.salida.clear()
+    salen
+}
+
+/// La fecha sirve para servidores que todavía no identificaban los pedidos. No usar updatedAt:
+/// también cambia al renombrar el hilo o actualizar la cola.
+priv fn Hilo.motivo_de_aviso(h: Hilo) -> (str, str) {
+    let turno = if h.ultima_corrida.is_empty() { h.fin.clone() } else { h.ultima_corrida.clone() }
+    if h.estado is .Pregunta | .Permiso {
+        let id = if !h.pedido_pendiente.is_empty() { h.pedido_pendiente.clone() } else if !h.pregunto.is_empty() { h.pregunto.clone() } else { turno }
+        return (if h.estado is .Pregunta { "pregunta" } else { "permiso" }, id)
+    }
+    if h.estado is .Fallo { return ("fallo", turno) }
+    if h.te_necesita() {
+        for t in h.tareas { if t.espera_usuario { return ("accion", t.id.clone()) } }
+    }
+    if h.estado is .Listo && !h.en_espera() && !h.fin.is_empty() && h.estado_corrida is "completed" | "" {
+        return ("fin", turno)
+    }
+    ("", "")
+}
+
+pub fn App.chat_a_la_vista(s: App) -> bool {
+    if s.movil.avisos.atras || s.movil.dormida || !(s.modal is .Ninguno) || !s.ampliada.is_empty() { return false }
+    if s.movil.activo { return s.pantalla() is .Hilo }
+    !s.escritorio.oculta && !s.hoja_abierta() && !s.nuevo && !s.paleta.abierta &&
+        !s.archivos_solos() && !(s.baja && s.consola.abierta())
+}
+
+/// Volver al chat también retira su aviso cuando se llegó desde la lista y no por el propio aviso.
+pub fn App.tomar_avisos(mut s: App) -> Vec<AvisoDeHilo> needs { std.sys.Random, std.sys.Clock } {
+    if s.hilo.is_empty() || !s.chat_a_la_vista() {
+        s.movil.avisos.vista = .None
+    } else if !(s.movil.avisos.vista is .Some(v) && s.mirando(v.servidor, v.hilo)) {
+        s.movil.avisos.vista = .Some(DestinoAviso { servidor: s.servidor.clone(), hilo: s.hilo.clone() })
+        s.movil.avisos.silenciar(s.servidor, s.hilo)
+        s.marcar_visto()
+    }
+    s.movil.avisos.tomar()
+}
+
+pub fn App.avisos_para_android(mut s: App) -> Vec<AvisoDeHilo> needs { std.sys.Random, std.sys.Clock } {
+    s.tomar_avisos()
+}
+
+/// La foto inicial y los cambios que preceden a synchronized son historia. Solo los cambios
+/// de la lista en vivo pueden avisar, también mientras Espera conserva la conexión.
+pub fn App.cambio_para_avisos(mut s: App, antes: Hilo, h: Hilo) {
+    if h.id.is_empty() || h.servidor.is_empty() { return }
+    let (tipo, evento) = h.motivo_de_aviso()
+    let anterior = antes.motivo_de_aviso()
+    if h.archivado || !h.sigue_en.is_empty() {
+        s.movil.avisos.retirar(h.servidor, h.id)
+        return
+    }
+    if tipo == anterior.0 && evento == anterior.1 { return }
+    let silencioso = tipo == "fin" && (h.freno_pedido || h.resultado_anterior is .Some(_) || h.pospuesto(s.ahora) || h.pospuesto(h.fin))
+    if tipo.is_empty() || silencioso {
+        if !anterior.0.is_empty() { s.movil.avisos.silenciar(h.servidor, h.id) }
+        return
+    }
+    let i = s.equipo(h.servidor) ?? return
+    if s.movil.dormida || !(s.equipos[i].enlace is .EnLinea) { return }
+    // Los subagentes (hijos delegados, locales o en otra PC) despiertan a su hilo padre al terminar o fallar;
+    // solo avisan a la persona si requieren permiso o una respuesta exclusiva del usuario.
+    let subagente = !h.padre.is_empty() && !h.lateral
+    if subagente && !(tipo is "permiso" | "accion" || (tipo == "pregunta" && h.solo_persona)) { return }
+    if h.oculto && !h.lateral && !h.solo_persona && !(h.estado is .Permiso) { return }
+    if tipo == "fin" {
+        if !antes.fin.is_empty() && !despues_de(h.fin, antes.fin) && !(antes.en_espera() || antes.te_necesita()) { return }
+    }
+    let visible = s.mirando(h.servidor, h.id) && s.chat_a_la_vista()
+    s.movil.avisos.salida.push(AvisoDeHilo { servidor: h.servidor.clone(), hilo: h.id.clone(), tipo, evento, visible, titulo: h.titulo.clone() })
+}
+
+/// En frío puede faltar SQLite o llegar primero el toque y después la lista del servidor.
+/// Nunca buscar por el id de hilo solo, ni inventar una suscripción a un hilo que no existe.
+pub fn App.abrir_aviso(mut s: App) -> Option<Msg> needs { std.sys.Fs, std.sys.Clock } {
+    if s.movil.base_ocupada || s.movil.dormida || s.movil.avisos.atras || s.escritorio.oculta { return .None }
+    let d = std.mem.take(mut s.movil.avisos.destino) ?? return .None
+    let i = s.equipo(d.servidor) ?? return .None
+    let q = s.equipos[i]
+    if q.enlace is .SinPermiso { return .None }
+    // La sincronización puede quitar una fila de la caché antes de llegar a EnLinea.
+    // Si se cortó la conexión, abrir lo que sí se conoce del hilo, como desde la barra.
+    if q.enlace is .Apagado | .Conectando {
+        s.movil.avisos.destino = .Some(d)
+        return .None
+    }
+    let .Some(h) = s.hilo_de(d.servidor, d.hilo) else {
+        if !(q.enlace is .EnLinea) || (!q.lista_recibida && q.marca.secuencia == 0) { s.movil.avisos.destino = .Some(d) }
+        return .None
+    }
+    if h.archivado || !h.sigue_en.is_empty() || s.borrandose.contains(h.clave()) { return .None }
+    s.abrir_pagina(.Chat)
+    s.modal = .Ninguno
+    s.ver_foto("")
+    s.pasaje = Pasaje {}
+    if s.movil.activo || s.archivos_solos() { s.costado = .Linaje }
+    if !s.movil.activo { s.cerrar_paleta(false); s.ficha_encima = false }
+    s.movil.linaje = false
+    s.consola.movil.ocultar_lista()
+    if s.movil.activo || s.baja { s.consolas = [x.clone() for x in s.consolas if x != h.clave()] }
+    if s.mirando(d.servidor, d.hilo) { s.al_final = true }
+    .Some(.ElegirHilo { servidor: d.servidor.clone(), id: d.hilo.clone() })
+}

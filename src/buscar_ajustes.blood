@@ -1,0 +1,130 @@
+/// Índice local de Settings. Se buscan etiquetas y sinónimos, nunca los valores
+/// escritos por el usuario, credenciales ni datos de una cuenta.
+namespace t4
+
+pub struct ResultadoAjuste {
+    pub seccion: SeccionAjustes
+    pub titulo: str = ""
+    pub ruta: str = ""
+}
+
+pub fn App.busca_en_ajustes(s: App) -> bool {
+    s.conf.abierto && s.modal is .Ninguno && (!s.movil.activo || s.conf.seccion is .None)
+}
+
+priv fn contiene_ajuste(palabras: [str], texto: str) -> bool {
+    let normal = sin_tildes(texto)
+    for p in palabras { if !normal.contains(p) { return false } }
+    true
+}
+
+priv fn nombre_de_ajuste(x: SeccionAjustes) -> str {
+    match x {
+        .General => "general preferences preferencias",
+        .Proveedores => "providers provider accounts proveedores cuentas",
+        .Mcp => "mcp servers servidores",
+        .Skills => "skills habilidades",
+        .Automatizaciones => "scheduled tasks automations tareas programadas automatizaciones",
+        .Equipos => "environments computers entornos equipos computadoras",
+        .Acceso => "sharing & access compartir acceso",
+        .Archivados => "archive archived archivados",
+        .Mantenimiento => "maintenance mantenimiento",
+    }
+}
+
+/// Una entrada por sección. La tercera columna es la ruta dentro de su panel
+/// para dejar visible la fila al abrir el resultado.
+priv fn buscar_seccion(x: SeccionAjustes, palabras: [str], movil: bool) -> Option<ResultadoAjuste> {
+    if palabras.is_empty() { return .Some(ResultadoAjuste { seccion: x }) }
+    let nombre = nombre_de_ajuste(x)
+    if contiene_ajuste(palabras, nombre) { return .Some(ResultadoAjuste { seccion: x }) }
+    let filas: Vec<(str, str, str)> = match x {
+        .General => [
+            ("Theme", "tema oscuro claro dark light system", "aca/grupo/tema"),
+            ("Text size", "tamaño letra font fuente", "aca/grupo/letra"),
+            (if movil { "Thread alerts" } else { "Desktop notifications" }, "notificaciones alertas avisos notifications thread alerts", "aca/grupo/avisos"),
+            ("Follow-up while working", "steer queue cola guiar enviar mensajes", "aca/grupo/seguimiento"),
+            ("Confirm closing terminals", "cerrar terminales confirmar", "aca/grupo/confirma-terminal"),
+            ("Default model", "new threads modelo predeterminado hilos nuevos", "nuevos/grupo/modelo"),
+            ("Default permissions", "approval permisos aprobacion", "nuevos/grupo/permisos")
+        ],
+        .Proveedores => [
+            ("Automatic updates", "advanced actualizaciones automaticas actualizar", "avanzados/grupo/actualizaciones"),
+            ("Status checks", "advanced comprobar estado verificaciones chequeos frecuencia intervalo", "avanzados/grupo/estado"),
+            ("Compact idle threads", "advanced compactar compactacion hilos inactivos claude cache", "avanzados/grupo/compactar"),
+            ("Usage sources", "usage limits http hub cuotas consumo limites fuentes", "fuentes/cabeza"),
+            ("Resume after usage limits", "advanced reanudar seguir continuar cupo limites auto-resume", "avanzados/grupo/reanudar"),
+            ("Snooze until limits reset", "advanced posponer pausar cupo limites usage", "avanzados/grupo/posponer"),
+            ("Providers", "sign in auth login sesion instalar modelos models codex copilot claude command", "proveedores/cabeza")
+        ],
+        .Mcp => [("MCP", "add edit remove project server command tools transport proyecto herramientas comandos", "")],
+        .Skills => [("Skills", "global install gallery enable sync instalar sincronizar", "")],
+        .Automatizaciones => [("Scheduled tasks", "automations schedule task run once recurring webhook programar tareas una vez recurrente", "")],
+        .Equipos => [("Computers", "connect pair link machine qr rename disconnect conectar vincular maquinas dispositivos renombrar desconectar", "conectadas/cabeza")],
+        .Acceso => [
+            ("Authorized devices", "clients sessions permissions revoke clientes dispositivos sesiones permisos revocar", "sesiones/cabeza"),
+            ("Share access", "create link pairing private network crear enlace vincular red privada", "compartir/cabeza"),
+            ("Active pairing links", "enlaces activos", "enlaces/cabeza")
+        ],
+        .Archivados => [("Archive", "archived threads archive restore search restaurar buscar hilos archivar", "")],
+        .Mantenimiento => [
+            ("Local database", "base de datos local storage space espacio almacenamiento", "aca/grupo/base"),
+            ("Delete old tool calls", "limpiar borrar herramientas llamadas antiguas", ""),
+            ("This app", "version updates check for updates actualizar aplicacion", "aca/cabeza")
+        ],
+    }
+    if x is .General && !movil {
+        filas.push(("Compact thread list", "compacta lista hilos", "aca/grupo/densa"))
+        filas.push(("Send shortcut", "atajo enviar enter", "aca/grupo/tecla-enviar"))
+        filas.push(("Start T3 Code when T4 opens", "arranque iniciar abrir", "aca/grupo/arranca-t3"))
+        filas.push(("Confirm quit", "confirmar salir", "aca/grupo/confirma-salir"))
+        filas.push(("Keep running in tray on close", "cerrar bandeja segundo plano", "aca/grupo/bandeja"))
+        filas.push(("Play a sound for thread alerts", "sonido alertas avisos", "aca/grupo/sonido"))
+    }
+    for fila in filas {
+        if contiene_ajuste(palabras, "$nombre ${fila.0} ${fila.1}") { return .Some(ResultadoAjuste { seccion: x, titulo: fila.0.clone(), ruta: fila.2.clone() }) }
+    }
+    .None
+}
+
+pub fn App.secciones_encontradas(s: App) -> Vec<ResultadoAjuste> {
+    let palabras = palabras_de(s.conf.busca)
+    let opciones: Vec<ResultadoAjuste> = []
+    for x in SECCIONES_DE_AJUSTES {
+        if buscar_seccion(x, palabras, s.movil.activo) is .Some(r) { opciones.push(r.clone()) }
+    }
+    opciones
+}
+
+priv fn buscar_en_ajustes(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    let pad = if e.movil { ui.Insets.xy(18.0, 4.0) } else { ui.Insets { left: 8.0, bottom: 5.0 } }
+    v.row("busqueda", ui.Box { w: .Fill, gap: 6.0, align: .Center, pad }) { mut v =>
+        icono(e, "icono", .Buscar, .Apagado, if e.movil { 18.0 } else { 16.0 }, mut v)
+        let spec = ui.FieldSpec { h: .Fixed { pt: if e.movil { 44.0 * e.k } else { 32.0 } }, style: if s.conf.busca.is_empty() { e.limpio_vacio } else { e.limpio } }
+        v.field("buscar", "Search", s.conf.busca, spec, { move t => aj(.BuscarAjustes { texto: t }) })
+        v.on_key(.Enter, ui.Mods {}, aj(.IrAlResultado))
+        if !s.conf.busca.is_empty() { boton_icono(e, "borrar", .Cerrar, .Apagado, "Clear search", false, aj(.BuscarAjustes { texto: "" }), mut v) }
+    }
+}
+
+/// Desplazar una sola vez al navegar. Una sección sin datos o sin permiso
+/// se abre normalmente, sin volver a desplazar al recibir información tardía.
+pub fn App.mostrar_ajuste(mut s: App, mut escena: ui.Scene<Msg>) -> bool {
+    if !s.conf.abierto || s.conf.ir_a.is_empty() { return false }
+    let .Some(x) = s.conf.seccion else { return false }
+    let lista = s.lugar_de_ajustes().child("contenido-${x.nombre()}")
+    if escena.rect_of(lista) is .None { return false }
+    let ruta = std.mem.take(mut s.conf.ir_a)
+    let fila = lista
+    for p in ruta.split("/") { fila = fila.child(p) }
+    let rango = escena.scroll_range_for(lista.bits) ?? return false
+    let caja = escena.rect_of(lista) ?? return false
+    let r = escena.rect_of(fila) ?? return false
+    // El borde inferior del scroll móvil está detrás de la barra de gestos.
+    let visible = caja.h - if s.movil.activo { s.movil.margen.bottom } else { 0.0 }
+    let y = r.y - caja.y
+    if y >= 0.0 && y + r.h <= visible { return false }
+    let falta = y - std.num.max(0.0, (visible - r.h) / 2.0)
+    let ahora = escena.now_ns
+    escena.eph.scroll_by(lista, falta, rango.most, ahora)
+}

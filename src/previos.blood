@@ -1,0 +1,94 @@
+/// Lo que ya se mandó en el hilo, con ↑ y ↓ desde el campo del mensaje.
+namespace t4
+
+@derive(std.Default) pub struct Previos {
+    /// El mensaje a la vista, y el texto que puso: si se lo toca deja de ser un recorrido.
+    priv de: str = ""
+    priv puesto: str = ""
+    /// Lo que se estaba escribiendo antes de empezar.
+    priv original: Borrador = Borrador {}
+    /// Una sola pulsación puede atravesar páginas enteras sin mensajes propios.
+    priv pedido: u64 = 0
+    priv cursores: Vec<str> = []
+}
+
+/// Los mensajes que se pueden volver a poner, del más viejo al más nuevo. Uno repetido seguido cuenta una vez.
+priv fn App.mandados(s: App) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..s.items.len() {
+        let it = s.items[i]
+        if !(it.tipo is .Usuario) || it.ajeno || it.texto.trim().len() == 0 || s.espera_turno(it) { continue }
+        let u = out.len()
+        if u > 0 && sin_firma(s.items[out[u - 1]].texto).trim() == sin_firma(it.texto).trim() { out[u - 1] = i } else { out.push(i) }
+    }
+    out
+}
+
+/// Si la flecha recorre los mensajes en vez de mover el cursor. Para atrás arranca con el campo vacío, o desde el principio de lo escrito.
+pub fn App.recorrer_previos(mut s: App, f: Forma, abajo: bool, m: ui.Mods) -> bool {
+    if m.cmd || m.shift || m.opt || m.ctrl || !s.escritura.componiendo.is_empty() { return false }
+    let b = s.borrador
+    if s.nuevo || !b.adjuntos.is_empty() || b.cita is .Some(_) || !b.citas.is_empty() || b.corrige.len() > 0 { return false }
+    let (x, y) = s.seleccion()
+    let renglon = f.renglon_de(s.escritura.cursor)
+    if x != y || (if abajo { renglon + 1 < f.renglones.len() } else { renglon > 0 }) { return false }
+    if abajo { s.cancelar_pagina_previa() }
+    if !s.mostrando_previo() && (abajo || s.escritura.cursor > 0) { return false }
+    if s.previos.pedido != 0 { return true }
+    s.paso_previo(abajo)
+}
+
+pub fn App.paso_previo(mut s: App, abajo: bool) -> bool {
+    let sigue = s.mostrando_previo()
+    let todos = s.mandados()
+    let lugar = todos.len()
+    if sigue {
+        // Si ya no está, el que diga lo mismo.
+        let hay = false
+        for k in 0..todos.len() { if s.items[todos[k]].id == s.previos.de {
+            lugar = k
+            hay = true
+        } }
+        if !hay { for k in 0..todos.len() { if nombres_de_fotos(sin_firma(s.items[todos[k]].texto).trim()) == s.previos.puesto { lugar = k } } }
+    }
+    if !abajo {
+        if lugar == 0 { return s.pedir_pagina_previa() || sigue }
+        s.poner_previo(todos[lugar - 1])
+        return true
+    }
+    if lugar + 1 < todos.len() {
+        s.poner_previo(todos[lugar + 1])
+        return true
+    }
+    s.dejar_previos()
+    let t = s.borrador.texto.clone()
+    s.escribir_en_el_mensaje(t, t.len(), t.len())
+    true
+}
+
+pub fn App.poner_previo(mut s: App, i: u64) {
+    s.cancelar_pagina_previa()
+    if !s.mostrando_previo() {
+        if !s.borrador.texto.is_empty() { s.escritura.atras.push(PasoEscrito { texto: s.borrador.texto.clone(), cursor: 0, ancla: 0 }) }
+        s.previos = Previos { original: s.borrador.clone() }
+    }
+    let it = s.items[i].clone()
+    let t = nombres_de_fotos(sin_firma(it.texto).trim())
+    s.previos.de = it.id
+    s.previos.puesto = t.clone()
+    s.borrador.menciones = it.menciones
+    s.borrador.registros = []
+    sumar_hilos(mut s.borrador.registros, it.registros)
+    for r in it.registros {
+        if txt(std.json.Cursor.new(r), "kind") == "environment" && !s.borrador.registros.contains(r) { s.borrador.registros.push(r.clone()) }
+    }
+    s.escritura.tirada = .None
+    s.escribir_en_el_mensaje(t, t.len(), t.len())
+}
+
+/// Al salir del hilo queda lo que se estaba escribiendo, no el mensaje que se miraba.
+pub fn App.dejar_previos(mut s: App) {
+    let sigue = s.mostrando_previo()
+    let p = std.mem.take(mut s.previos)
+    if sigue { s.borrador = p.original }
+}

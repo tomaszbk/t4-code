@@ -1,0 +1,56 @@
+/// Una entrada directa al emulador. No hay un EditText con una segunda copia de lo
+/// escrito: el eco y el cursor los decide el proceso del servidor.
+namespace t4
+
+priv const PEDIR_TERMINAL: i32 = 30
+priv const PEDIR_LATIDO_TERMINAL: i32 = 31
+priv const EV_TERMINAL: i32 = 30
+
+@derive(std.Json) priv struct TecladoTerminal { sesion: u64, teclado: bool, pegar: bool }
+
+pub fn Telefono.teclado_terminal(mut t: Telefono) needs { Java } {
+    let sesion = if t.mesa.app.acepta_teclado() { t.mesa.app.consola.movil.sesion } else { 0u64 }
+    let teclado = std.mem.take(mut t.mesa.app.consola.movil.teclado)
+    let pegar = std.mem.take(mut t.mesa.app.consola.pegar)
+    if sesion != t.sesion_terminal || teclado || pegar {
+        t.sesion_terminal = sesion
+        let pedido = TecladoTerminal { sesion, teclado, pegar }
+        Java.pedir(PEDIR_TERMINAL, std.bytes.of_str(std.json.encode<TecladoTerminal>(pedido)))
+    }
+}
+
+/// El marco real ya descontó las barras y el teclado. El emulador difiere el cambio
+/// de tamaño hasta que se estabilice, por eso pide otro cuadro aunque no haya tráfico.
+pub fn Telefono.acomodar_terminal(mut t: Telefono, ventana: u64) -> bool needs { Java, ui.WindowHost, std.sys.Clock } {
+    if !t.mesa.app.consola.abierta() || t.mesa.app.movil.dormida { return false }
+    let id = ui.key("raiz").child("cuerpo").child("consola").child("pantalla")
+    let lugar = t.superficie.inner.window.rect_of(id)
+    if lugar is .None { return false }
+    let letra = LETRA_TERMINAL * t.mesa.app.escala()
+    let escala = t.mesa.app.iconos.hechos
+    let densidad = if escala is .Some(x) { x.1 } else { 1.0 }
+    let m = t.mesa.app.consola.pantalla.metrics
+    if t.mesa.app.consola.pantalla.font_size_pt != letra || m.scale_factor != densidad || m.pad_x != 6.0 {
+        m.pad_x = 6.0
+        m.pad_y = 4.0
+        m.scale_factor = densidad
+        let ancho = ui.WindowHost.measure_text(ventana, std.bytes.of_str("MMMMMMMMMM"), letra, ui.FACE_MONO.to_u64(), []) / 10.0
+        m.cell_w = if ancho > 2.0 { ancho } else { letra * 0.62 }
+        let slots: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+        let n = ui.WindowHost.font_metrics(ventana, letra, ui.FACE_MONO.to_u64(), mut slots)
+        let f = ui.engine.txa_metrics_from_host(n, slots, letra)
+        m.ascent = f.ascent
+        m.descent = f.descent
+        m.cell_h = std.num.max(letra * 1.25, f.line_h() * 1.12)
+        t.mesa.app.consola.pantalla.set_metrics(m, letra)
+        t.mesa.app.consola.ancho = 0.0
+    }
+    let cambio = t.mesa.app.latir(lugar)
+    let ahora = std.sys.Clock.now()
+    if t.mesa.app.consola.pantalla.next_tick_deadline_ns(ahora) is .Some(cuando) && (cuando != t.latido_terminal || ahora >= cuando) {
+        t.latido_terminal = cuando
+        let espera = if cuando > ahora { (cuando - ahora + 999_999) / 1_000_000 } else { 0u64 }
+        Java.pedir(PEDIR_LATIDO_TERMINAL, std.bytes.of_str("$espera"))
+    }
+    cambio
+}

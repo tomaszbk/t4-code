@@ -1,0 +1,367 @@
+/// La sección de Settings sigue una sola computadora. El chat conserva su propia selección.
+namespace t4
+
+@derive(Copy, Eq, Show) pub enum ListaTarea { Equipo, Filtro, Proyecto, Frecuencia, Modo, Hilo, Envio, Espacio, Modelo, Permisos }
+@derive(Copy, Eq) pub enum AccionTarea { Nada, Guardar, Correr, Borrar, Prender, Pausar }
+
+pub struct PanelTareas {
+    pub servidor: str = ""
+    pub filtro: str = ""
+    pub zona: str = ""
+    pub lista: Vec<Automatizacion> = []
+    pub cargada: bool = false
+    pub fallo: str = ""
+    /// Se descartan emisiones, respuestas y eventos de teclado de una vista anterior.
+    pub vuelta: u64 = 0
+    pub lectura: u64 = 0
+    pub editor: u64 = 0
+    pub escritura: Escritura = Escritura {}
+    pub editando: bool = false
+    pub antes: BorradorTarea = BorradorTarea {}
+    pub borrador: BorradorTarea = BorradorTarea {}
+    pub comando: str = ""
+    pub pregunta: AccionTarea = .Nada
+    pub confirmar: str = ""
+    pub pedido: u64 = 0
+    pub accion: AccionTarea = .Nada
+    pub pendiente: str = ""
+    pub error: str = ""
+    pub mensaje: str = ""
+}
+
+pub enum ToqueAutomatizacion {
+    Actualizar
+    Nueva
+    Editar { id: str }
+    Volver
+    Elegir { lista: ListaTarea, valor: str }
+    Modelo { cual: Eleccion }
+    Escribir { campo: CampoTarea, vuelta: u64, texto: str }
+    Teclear { vuelta: u64, ev: ui.InputEvent, forma: Forma }
+    Pegar { vuelta: u64, texto: str }
+    Dia { dia: u64 }
+    Habilitar
+    DesdeOrigen
+    Guardar
+    Pedir { id: str, accion: AccionTarea }
+    Confirmar { id: str, accion: AccionTarea }
+}
+
+priv fn aut(move t: ToqueAutomatizacion) -> Msg { .Tareas { toque: .Administrar { toque: t } } }
+
+pub fn App.volver_de_tarea(s: App) -> Option<Msg> {
+    let p = s.conf.automatizaciones
+    if p.editando || !p.confirmar.is_empty() { .Some(aut(.Volver)) } else { .None }
+}
+
+pub fn PanelTareas.indice(p: PanelTareas, id: str) -> Option<u64> {
+    for i in 0..p.lista.len() { if p.lista[i].datos.id == id { return .Some(i) } }
+    .None
+}
+
+pub fn PanelTareas.zona_visible(p: PanelTareas) -> str {
+    if p.zona.is_empty() { "Computer local time · zone unavailable" } else { p.zona.clone() }
+}
+
+pub fn PanelTareas.conflicto(p: PanelTareas) -> str {
+    if !p.editando || p.antes.id.is_empty() || !p.cargada || p.accion is .Guardar { return "" }
+    let i = p.indice(p.antes.id) ?? return "This task was deleted on another device."
+    if p.lista[i].datos != p.antes { return "This task changed on another device. Reload to replace your draft with the latest version." }
+    ""
+}
+
+pub fn App.proyectos_para_tarea(s: App) -> Vec<ProyectoLocal> {
+    let lista = [p.clone() for p in s.remotos if p.servidor == s.conf.automatizaciones.servidor]
+    lista.sort_by { a, b => std.text.cmp(a.titulo.lower(), b.titulo.lower()) }
+    lista
+}
+
+pub fn App.proyecto_para_tarea(s: App, id: str) -> Option<ProyectoLocal> {
+    for p in s.remotos { if p.servidor == s.conf.automatizaciones.servidor && p.id == id { return .Some(p.clone()) } }
+    .None
+}
+
+/// La lista requiere lectura. Las acciones requieren orchestration:operate, igual que mover hilos.
+pub fn App.tareas_solo_lectura(s: App, servidor: str) -> bool {
+    s.equipo(servidor) is .Some(i) && s.equipos[i].acceso_equipos is .Some(a) && !a.mudar
+}
+
+pub fn App.abrir_automatizaciones(mut s: App) {
+    if !s.conf.automatizaciones.servidor.is_empty() { return }
+    let servidor = s.servidor_actual()
+    if s.equipo(servidor) is .None {
+        let i = s.equipo_a_configurar() ?? return
+        servidor = s.equipos[i].servidor.id.clone()
+    }
+    s.conf.automatizaciones.servidor = servidor
+    s.observar_tareas()
+}
+
+pub fn App.cerrar_automatizaciones(mut s: App) {
+    let de = s.conf.automatizaciones.servidor.clone()
+    if de.is_empty() { return }
+    if s.conf.automatizaciones.lectura > 0 { s.encargar(de, .ObservarTareas { vuelta: 0 }) }
+    s.conf.automatizaciones = PanelTareas { vuelta: s.conf.automatizaciones.vuelta }
+}
+
+pub fn App.observar_tareas(mut s: App) {
+    let de = s.conf.automatizaciones.servidor.clone()
+    if de.is_empty() || !s.en_linea().contains(de) { return }
+    s.conf.automatizaciones.vuelta += 1
+    let vuelta = s.conf.automatizaciones.vuelta
+    s.conf.automatizaciones.lectura = vuelta
+    s.conf.automatizaciones.cargada = false
+    s.conf.automatizaciones.fallo = ""
+    s.conf.automatizaciones.confirmar = ""
+    s.encargar(de, .ObservarTareas { vuelta })
+}
+
+pub fn App.actualizar_ficha_tareas(mut s: App) {
+    if s.conf.automatizaciones.servidor == s.tareas.servidor {
+        s.tareas.lista = [a.resumen.clone() for a in s.conf.automatizaciones.lista]
+    }
+}
+
+pub fn App.llego_lista_tareas(mut s: App, de: str, vuelta: u64, valor: str, error: str) {
+    if de != s.conf.automatizaciones.servidor || vuelta != s.conf.automatizaciones.lectura { return }
+    let leido: Option<(str, Vec<Automatizacion>)> = if error.is_empty() { try { .Some(leer_automatizaciones(valor)?) } catch { std.json.Bad { .. } => .None } } else { .None }
+    let .Some((zona, lista)) = leido else {
+        s.conf.automatizaciones.cargada = false
+        s.conf.automatizaciones.confirmar = ""
+        s.conf.automatizaciones.fallo = if error.is_empty() { "Could not load scheduled tasks" } else { corto(error, 200) }
+        return
+    }
+    let id = s.conf.automatizaciones.confirmar.clone()
+    if !id.is_empty() && s.conf.automatizaciones.indice(id) is .Some(i) {
+        let vigente = false
+        for a in lista {
+            if a.datos.id != id || a.datos != s.conf.automatizaciones.lista[i].datos { continue }
+            vigente = s.conf.automatizaciones.pregunta is .Borrar || a.puede_correr()
+        }
+        if !vigente { s.conf.automatizaciones.confirmar = "" }
+    }
+    s.conf.automatizaciones.zona = zona
+    s.conf.automatizaciones.lista = lista
+    s.conf.automatizaciones.cargada = true
+    s.conf.automatizaciones.fallo = ""
+    s.actualizar_ficha_tareas()
+}
+
+pub fn App.iniciar_tarea(mut s: App, id: str) needs { std.sys.Random, std.sys.Clock } {
+    if !s.conf.automatizaciones.cargada { return }
+    let b = BorradorTarea {}
+    if id.is_empty() {
+        let filtro = s.conf.automatizaciones.filtro.clone()
+        let actual = if s.proyecto_actual() is .Some(p) && p.servidor == s.conf.automatizaciones.servidor { p.id.clone() } else { "" }
+        let proyectos = s.proyectos_para_tarea()
+        if proyectos.is_empty() { s.conf.automatizaciones.error = "Add a project on this computer first"; return }
+        let proyecto = if !filtro.is_empty() { filtro.clone() } else if !actual.is_empty() { actual.clone() } else { proyectos[0].id.clone() }
+        b.origen = if s.movil.activo { "mobile" } else { "web" }
+        b.elegir_proyecto(proyecto, s.config_de(s.conf.automatizaciones.servidor) ?? Config {})
+        s.conf.automatizaciones.comando = uuid()
+    } else {
+        let i = s.conf.automatizaciones.indice(id) ?? return
+        b = s.conf.automatizaciones.lista[i].datos.clone()
+        s.conf.automatizaciones.comando = ""
+    }
+    s.conf.automatizaciones.vuelta += 1
+    s.conf.automatizaciones.editor = s.conf.automatizaciones.vuelta
+    s.conf.automatizaciones.escritura = Escritura {}
+    s.conf.automatizaciones.editando = true
+    s.conf.automatizaciones.confirmar = ""
+    s.conf.automatizaciones.antes = b.clone()
+    s.conf.automatizaciones.borrador = b
+}
+
+pub fn BorradorTarea.elegir_proyecto(mut b: BorradorTarea, proyecto: str, c: Config) {
+    if proyecto == b.proyecto { return }
+    b.proyecto = proyecto.clone()
+    b.hilo = ""
+    b.espacio = if c.va_aparte(proyecto) { "worktree" } else { "root" }
+    b.de_origen = c.va_de_origen(proyecto)
+    b.base = ""
+    b.ruta = ""
+    b.extras = []
+    b.modelo = c.para_empezar(proyecto, b.modelo)
+    if b.id.is_empty() { b.permisos = c.modo_de(proyecto) }
+    if b.modelo is .Some(m) && c.proveedor(m.instancia) is .Some(p) { b.permisos = p.permiso(b.permisos) }
+}
+
+pub fn App.elegir_para_tarea(mut s: App, lista: ListaTarea, valor: str) {
+    if lista is .Equipo {
+        if s.equipo(valor) is .None || s.conf.automatizaciones.editando || valor == s.conf.automatizaciones.servidor { return }
+        s.cerrar_automatizaciones()
+        s.conf.automatizaciones.servidor = valor.clone()
+        s.observar_tareas()
+        return
+    }
+    if lista is .Filtro {
+        s.conf.automatizaciones.filtro = valor.clone()
+        s.conf.automatizaciones.confirmar = ""
+        return
+    }
+    if !s.conf.automatizaciones.editando { return }
+    let c = s.config_de(s.conf.automatizaciones.servidor) ?? Config {}
+    let b = s.conf.automatizaciones.borrador.clone()
+    match lista {
+        .Equipo | .Filtro | .Modelo => (),
+        .Proyecto => if s.proyecto_para_tarea(valor) is .Some(_) { b.elegir_proyecto(valor, c) },
+        .Hilo => {
+            b.hilo = valor.clone()
+            if !valor.is_empty() && s.hilo_de(s.conf.automatizaciones.servidor, valor) is .Some(h) {
+                if b.modelo is .None { b.modelo = h.modelo.clone() }
+                // Al vincular un hilo se ocultan los campos de la copia. No dejar una base pendiente de completar.
+                if (b.espacio == "worktree" && b.base.trim().is_empty()) || (b.espacio == "existing_worktree" && b.ruta.trim().is_empty()) {
+                    b.espacio = if h.copia.is_empty() { "root" } else { "existing_worktree" }
+                    b.ruta = h.copia.clone()
+                    b.extras = []
+                }
+            }
+        },
+        .Modo => {
+            b.modo = valor.clone()
+            if valor == "new_thread" { b.hilo = "" }
+        },
+        .Envio => { b.envio = valor.clone() },
+        .Frecuencia => { b.frecuencia = valor.clone() },
+        .Espacio => if valor != b.espacio { b.espacio = valor.clone(); b.extras = [] },
+        .Permisos => { b.permisos = valor.clone() },
+    }
+    s.conf.automatizaciones.borrador = b
+}
+
+pub fn App.administrar_tarea(mut s: App, move t: ToqueAutomatizacion) needs { std.sys.Random, std.sys.Clock } {
+    if !s.conf.abierto || s.conf.seccion != .Some(.Automatizaciones) { return }
+    if !(t is .Teclear { .. }) { s.conf.selector = .Nada }
+    if s.conf.automatizaciones.pedido != 0 { return }
+    s.conf.automatizaciones.error = ""
+    s.conf.automatizaciones.mensaje = ""
+    match move t {
+        .Actualizar => s.observar_tareas(),
+        .Nueva => s.iniciar_tarea(""),
+        .Editar { id } => s.iniciar_tarea(id),
+        .Volver => {
+            s.conf.automatizaciones.editando = false
+            s.conf.automatizaciones.confirmar = ""
+            s.conf.automatizaciones.borrador = BorradorTarea {}
+            s.conf.automatizaciones.antes = BorradorTarea {}
+        },
+        .Elegir { lista, valor } => s.elegir_para_tarea(lista, valor),
+        .Modelo { cual } => {
+            if s.conf.automatizaciones.borrador.modelo is .Some(m) && m.instancia == cual.instancia && m.modelo == cual.modelo { return }
+            let c = s.config_de(s.conf.automatizaciones.servidor) ?? return
+            let p = c.proveedor(cual.instancia) ?? return
+            s.conf.automatizaciones.borrador.permisos = p.permiso(s.conf.automatizaciones.borrador.permisos)
+            s.conf.automatizaciones.borrador.modelo = .Some(cual)
+        },
+        .Escribir { campo, vuelta, texto } => if s.conf.automatizaciones.editando && vuelta == s.conf.automatizaciones.editor {
+            s.conf.automatizaciones.borrador.escribir(campo, texto)
+        },
+        .Teclear { vuelta, ev, forma } => if s.conf.automatizaciones.editando && vuelta == s.conf.automatizaciones.editor {
+            s.conf.automatizaciones.escritura.teclear(mut s.conf.automatizaciones.borrador.prompt, ev, forma)
+            let copiado = s.conf.automatizaciones.escritura.lo_copiado()
+            if !copiado.is_empty() { s.copiar_texto_plano(copiado) }
+        },
+        .Pegar { vuelta, texto } => if s.conf.automatizaciones.editando && vuelta == s.conf.automatizaciones.editor {
+            s.conf.automatizaciones.escritura.insertar(mut s.conf.automatizaciones.borrador.prompt, texto, .Suelta)
+        },
+        .Dia { dia } => if dia < 7 {
+            let dias = s.conf.automatizaciones.borrador.dias.clone()
+            s.conf.automatizaciones.borrador.dias = [i for i in 0..7 if dias.contains(i) != (i == dia)]
+        },
+        .Habilitar => { s.conf.automatizaciones.borrador.prendida = !s.conf.automatizaciones.borrador.prendida },
+        .DesdeOrigen => { s.conf.automatizaciones.borrador.de_origen = !s.conf.automatizaciones.borrador.de_origen },
+        .Guardar => if s.conf.automatizaciones.editando { s.guardar_tarea() },
+        .Pedir { id, accion } => if !s.conf.automatizaciones.editando {
+            let i = s.conf.automatizaciones.indice(id) ?? return
+            if accion is .Pausar | .Prender {
+                let si = accion is .Prender
+                if si == s.conf.automatizaciones.lista[i].datos.prendida { return }
+                if si && !s.conf.automatizaciones.lista[i].bloqueo.is_empty() { return }
+                s.cambiar_tarea(id, accion, "{\"id\":${js(id)},\"enabled\":$si}")
+            } else if accion is .Correr {
+                if s.conf.automatizaciones.lista[i].puede_correr() { s.cambiar_tarea(id, accion, "{\"id\":${js(id)}}") }
+            } else if accion is .Borrar {
+                s.conf.automatizaciones.pregunta = accion
+                s.conf.automatizaciones.confirmar = id
+            }
+        },
+        .Confirmar { id, accion } => {
+            if id.is_empty() || id != s.conf.automatizaciones.confirmar || accion != s.conf.automatizaciones.pregunta { return }
+            s.conf.automatizaciones.confirmar = ""
+            let _ = s.conf.automatizaciones.indice(id) ?? return
+            s.cambiar_tarea(id, accion, "{\"id\":${js(id)}}")
+        },
+    }
+}
+
+pub fn App.guardar_tarea(mut s: App) {
+    let p = s.conf.automatizaciones
+    let b = p.borrador
+    let c = s.config_de(p.servidor) ?? Config {}
+    let error = p.conflicto()
+    if error.is_empty() { error = b.problema(c) }
+    if error.is_empty() && s.proyecto_para_tarea(b.proyecto) is .None { error = "Choose an available project on this computer" }
+    if !b.hilo.is_empty() && b.hilo != p.antes.hilo {
+        let h = s.hilo_de(p.servidor, b.hilo)
+        if !(h is .Some(x) && x.proyecto == b.proyecto && !x.archivado) { error = "Choose a thread in this project" }
+    }
+    if !error.is_empty() { s.conf.automatizaciones.error = error; return }
+    let carga = b.carga(p.antes, c, p.comando)
+    let id = b.id.clone()
+    s.cambiar_tarea(id, .Guardar, carga)
+}
+
+pub fn App.cambiar_tarea(mut s: App, id: str, accion: AccionTarea, carga: str) {
+    let de = s.conf.automatizaciones.servidor.clone()
+    if !s.en_linea().contains(de) { s.conf.automatizaciones.error = "Not connected"; return }
+    if s.tareas_solo_lectura(de) { s.conf.automatizaciones.error = "This connection is read-only"; return }
+    if !s.conf.automatizaciones.cargada { s.conf.automatizaciones.error = "Refresh tasks first"; return }
+    let metodo = match accion {
+        .Guardar => "scheduledTasks.upsert",
+        .Correr => "scheduledTasks.runNow",
+        .Borrar => "scheduledTasks.delete",
+        .Prender | .Pausar => "scheduledTasks.setEnabled",
+        .Nada => return,
+    }
+    s.conf.automatizaciones.vuelta += 1
+    let vuelta = s.conf.automatizaciones.vuelta
+    s.conf.automatizaciones.pedido = vuelta
+    s.conf.automatizaciones.pendiente = id.clone()
+    s.conf.automatizaciones.accion = accion
+    s.conf.automatizaciones.confirmar = ""
+    s.encargar(de, .Preguntar { de: .CambioTarea { vuelta }, metodo, carga: carga.clone() })
+}
+
+pub fn App.llego_cambio_tarea(mut s: App, de: str, vuelta: u64, valor: str, error: str) {
+    if de != s.conf.automatizaciones.servidor || vuelta == 0 || vuelta != s.conf.automatizaciones.pedido { return }
+    let accion = s.conf.automatizaciones.accion
+    let id = s.conf.automatizaciones.pendiente.clone()
+    s.conf.automatizaciones.pedido = 0
+    s.conf.automatizaciones.accion = .Nada
+    s.conf.automatizaciones.pendiente = ""
+    if !error.is_empty() { s.conf.automatizaciones.error = corto(error, 240); return }
+    let c = std.json.Cursor.new(valor)
+    if accion is .Borrar {
+        if txt(c, "id") != id { s.conf.automatizaciones.error = "Delete was not confirmed"; return }
+        s.conf.automatizaciones.lista = [a.clone() for a in s.conf.automatizaciones.lista if a.datos.id != id]
+        s.conf.automatizaciones.mensaje = "Task deleted"
+    } else {
+        let respuesta: Option<Automatizacion> = try { .Some(leer_automatizacion(c.field("task")?)?) } catch { std.json.Bad { .. } => .None }
+        let .Some(a) = respuesta else { s.conf.automatizaciones.error = "T3 did not confirm this change"; return }
+        if a.datos.id.is_empty() || (!id.is_empty() && a.datos.id != id) { s.conf.automatizaciones.error = "Unexpected task in response"; return }
+        if accion is .Guardar {
+            s.conf.automatizaciones.editando = false
+            if !s.conf.automatizaciones.filtro.is_empty() { s.conf.automatizaciones.filtro = a.datos.proyecto.clone() }
+            s.conf.automatizaciones.mensaje = "Task saved"
+        } else if accion is .Correr {
+            if a.resumen.fallo { s.conf.automatizaciones.error = a.resultado() }
+            else { s.conf.automatizaciones.mensaje = if a.estado == "succeeded" { "Run succeeded" } else if a.estado == "queued" { "Run queued" } else { "Run requested" } }
+        }
+        // Puede haberse recibido ya el cambio por la suscripción, o incluso otro más reciente.
+        if s.conf.automatizaciones.indice(a.datos.id) is .Some(i) {
+            if !(std.text.cmp(a.actualizada, s.conf.automatizaciones.lista[i].actualizada) is .Less) { s.conf.automatizaciones.lista[i] = a.clone() }
+        } else if id.is_empty() { s.conf.automatizaciones.lista.push(a.clone()) }
+    }
+    s.actualizar_ficha_tareas()
+}

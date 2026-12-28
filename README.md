@@ -1,25 +1,54 @@
-<img src="assets/icon.svg" width="64" height="64" alt="">
+<img src="assets/t4.svg" width="64" height="64" alt="">
 
-# T4 Code
+# T4 Code 0.4.14
 
-A native client for [T3 Code](https://t3.codes), for Mac and Android, written in Rust. It connects to the T3 Code that already runs on your computer and shows the same threads.
+T4 is an unofficial native client for [T3 Code](https://t3.codes), written in [Blood](https://github.com/anomalyco/blood) for macOS, Linux and Android. It is released under the [MIT license](LICENSE). T4 is independent of T3 Tools, Inc.
 
-**Unofficial.** T4 Code is an independent project. It is not affiliated with, endorsed by or maintained by T3 Tools, Inc.
+[Download T4 and see installation instructions](https://tomaszbk.github.io/t4-code/) · [Release notes](https://github.com/tomaszbk/t4-code/releases/tag/v0.4.14)
 
-**[Download it here](https://tomaszbk.github.io/t4-code/)**, with instructions for each device, or see [every version](https://github.com/tomaszbk/t4-code/releases).
+## Connect to T3 Code
 
-## Build
+On macOS and Linux, open T4. It connects to your local T3 server or starts one for you. If T3 is missing, T4 automatically installs and starts the standalone T3 CLI. T3 Desktop is optional.
+
+On Android, open **Devices** and scan a pairing QR code or paste a pairing link from the computer running T3. Keep that computer online while you work.
+
+| Platform | Requirements |
+| --- | --- |
+| Mac | Apple silicon with macOS 14.4 or later |
+| Linux | x86_64, glibc 2.38 or later and a Vulkan driver |
+| Android | Android 12+ (API 31, arm64) |
+
+## Linux without an archive
+
+The [uncompressed Linux folder](release/linux/t4/) contains the executable, its libraries, icons and installer. Keep the directory together. To check out just this folder from the repository, use Git with sparse checkout.
 
 ```sh
-cargo run --release -p t4     # Mac
-cargo test
-tools/android.sh <folder>     # Android; needs the SDK and the NDK
+git clone --depth 1 --filter=blob:none --sparse https://github.com/tomaszbk/t4-code.git
+cd t4-code
+git sparse-checkout set release/linux/t4
+cd release/linux/t4
+./install.sh
 ```
 
-The interface uses [Rune](https://github.com/anomalyco/rune) and parts of [OpenCode](https://github.com/anomalyco/opencode). Our modified copies are in the `rune` and `opencode` branches of this repository, and Cargo downloads them by itself. The patches are in `tools/rune` and `tools/opencode`.
+To run T4 without installing it, use `./t4` in that directory.
 
-The website is in `docs`. The comments in the code are in Spanish.
+## Build and test
 
-## License
+Use Blood 0.0.25 in a full checkout. Run these commands at the project root. The full suite includes local Git and Kai integration tests.
 
-[MIT](LICENSE). T4 includes code from T3 Code, OpenCode, Rune and other open source projects: see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+```sh
+blood lint src
+blood test --all-errors
+```
+
+Run the build script for your target platform. Outputs go to `build/` by default.
+
+| Target | Command | Build environment |
+| --- | --- | --- |
+| macOS | `tools/empaquetar.sh` | A Mac with the Xcode command line tools. Produces `T4.app`. |
+| Linux | `tools/linux.sh` | Linux with Clang 19+, wgpu-native v29 and the [desktop development libraries](linux/README.md). |
+| Android | `tools/android.sh` | Java, Android SDK 35, Build Tools 35.0.1 and the NDK. Set `T4_ANDROID_ENV` to the path of a shell script that exports `ANDROID_HOME` and `ANDROID_NDK_HOME`. Produces a test APK. |
+
+The packaging scripts read the release version and Android build number from [src/feed.blood](src/feed.blood). The source comments and [technical documentation](docs/paridad-t3.md) are in Spanish.
+
+See the [third-party notices](THIRD_PARTY_NOTICES.md) for included software and licenses.

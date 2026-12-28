@@ -1,0 +1,177 @@
+namespace t4
+
+priv fn hoja_clon(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    let p = s.clon.proyecto ?? return
+    let c = s.clon
+    let ancho = std.num.min(e.ancho - 28.0, ancho_de_hoja(s.modal)) - 44.0
+    let nombre = s.nombre_de_equipo(c.servidor)
+    let pt_titulo = e.pt(17.0, 17.0)
+    let fuente = ui.Font.sized(pt_titulo, ui.FACE_MEDIUM)
+    let destino = encajar(nombre, fuente, pt_titulo, ancho * 0.48, mut v)
+    let nombre_corto = encajar(p.titulo, fuente, pt_titulo, ancho - v.measure_text("Clone  to $destino", fuente), mut v)
+    let titulo = "Clone $nombre_corto to $destino"
+    hoja(s, e, "clonar", true, titulo, mut v) { mut v =>
+        v.row("origen", ui.Box { w: .Fill, align: .Center, gap: 7.0 }) { mut v =>
+            icono(e, "vcs", if p.vcs is .Kai { .Kai } else { .Rama }, .Apagado, 16.0, mut v)
+            let pt = e.pt(14.0, 14.5)
+            let repo = if c.kai && remoto_kai_valido(c.remoto) { "Kai · Owner ${cortar_en(c.remoto, "/").0}" } else { c.remoto.clone() }
+            v.text("remoto", encajar(repo, ui.Font.sized(pt, ui.FACE_REGULAR), pt, ancho - 26.0, mut v), e.apagado)
+        }
+        entre_grupos("aire", mut v)
+        v.text("rotulo", "Destination folder", e.apagado)
+        if !carpeta_editable(c) {
+            v.row("ruta", ui.Box { w: .Fill, h: .Fixed { pt: e.pt(36.0, 44.0) }, align: .Center, style: e.campo }) { mut v =>
+                v.text("valor", recortar(c.carpeta, e.pt(14.0, 14.5), ancho - 24.0), e.chico)
+            }
+        } else {
+            v.field("carpeta", "~/code", c.carpeta, e.spec(c.carpeta), { move t => cop(.CarpetaClon { texto: t }) })
+            v.on_key(.Enter, ui.Mods {}, cop(.Clonar))
+        }
+        if c.ocupado && !c.avance.is_empty() { v.text_box("avance", c.avance, .Fill, .Hug, e.chico) }
+        archivos_ignorados(s, e, ancho, mut v)
+        if !c.error.is_empty() { v.text_box("error", c.error, .Fill, .Hug, e.mal) }
+        else if s.espera_config_clon() { v.text_box("aviso", s.aviso_config_clon(), .Fill, .Hug, e.tenue) }
+        else if c.cambios || (s.ficha is .Some(f) && (!f.limpio || f.sin_publicar)) {
+            v.text_box("aviso", "Uncommitted or unpushed changes on ${s.nombre_de_equipo(p.servidor)} won’t be included in the clone.", .Fill, .Hug, e.tenue)
+        }
+        entre_grupos("pie", mut v)
+        let vincular = carpeta_editable(c) && !s.candidatas(p, c.servidor).is_empty()
+        let separado = e.movil || ancho < 340.0 * e.k
+        if vincular && separado { v.button_styled("vincular", "Link existing project", e.plano, cop(.EnlazarClon)) }
+        v.row("acciones", ui.Box { w: .Fill, gap: 8.0, justify: .End, align: .Center }) { mut v =>
+            if vincular && !separado {
+                v.button_styled("vincular", "Link existing project", e.plano, cop(.EnlazarClon))
+                v.spacer("espacio", .Fill, .Hug)
+            }
+            if c.ocupado || c.retomar {
+                v.button_styled("cancelar", "Cancel clone", e.boton, cop(.CancelarClon))
+                v.button_styled("ocultar", "Hide", e.plano, .Abrir { modal: .Ninguno })
+            } else { v.button_styled("cancelar", "Cancel", e.boton, cop(.CancelarClon)) }
+            let texto = if c.ocupado { "Cloning…" } else if !c.error.is_empty() { "Retry" } else { "Clone" }
+            v.button_styled("clonar", texto, if c.ocupado || s.clon_por_cargar() || c.carpeta.trim().is_empty() { e.boton_apagado } else { e.principal }, cop(.Clonar))
+        }
+    }
+}
+
+priv fn estado_del_clon(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    let c = s.clon
+    if s.modal is .Clonar || c.origen.is_empty() || (!c.ocupado && c.error.is_empty()) { return }
+    let p = c.proyecto ?? return
+    let titulo = "${p.titulo} → ${s.nombre_de_equipo(c.servidor)}"
+    let texto = if !c.error.is_empty() { c.error.clone() } else if c.avance.is_empty() { "Cloning…" } else { c.avance.clone() }
+    v.row("clon", ui.Box { w: .Fill, align: .Center, gap: 6.0, pad: ui.Insets.xy(8.0, 4.0) }) { mut v =>
+        v.col("estado", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+            v.text_box("titulo", titulo, .Fill, .Hug, e.tenue)
+            v.text_box("avance", texto, .Fill, .Hug, if c.error.is_empty() { e.chico } else { e.mal })
+        }
+        if !c.cancelar_al_volver {
+            if s.nuevo && s.clave_para_escribir() == c.borrador { v.button_styled("ver", "Details", e.plano, cop(.VerClon)) }
+            if !c.ocupado { v.button_styled("reintentar", "Retry", e.boton, cop(.Clonar)) }
+            v.button_styled("cancelar", if c.ocupado || c.retomar { "Cancel clone" } else { "Dismiss" }, e.boton, cop(.CancelarClon))
+        }
+    }
+}
+
+priv fn campo_filtro_clon() -> ui.Id { ui.key("raiz").child("clonar").child("centro").child("panel").child("cuerpo").child("filtro") }
+
+/// Con pocos, buscar sobra. En lo explorado de Kai no hay más de lo que se ve.
+pub fn ArchivosClon.se_filtra(a: ArchivosClon) -> bool { a.estado is .Lista && (a.lista.len() > 10 || (a.cortada && !a.explorada)) }
+
+/// Qué falta en la lista, si falta algo.
+priv fn ArchivosClon.nota(a: ArchivosClon, busca_alla: bool) -> str {
+    if a.explorada { return if a.arriba { "Showing top folders" } else if a.cortada { "List truncated" } else { "" } }
+    if !busca_alla || a.busca.trim().is_empty() {
+        return if a.cortada { "Showing the first ${a.lista.len() - a.agregados} files.${if busca_alla { " Search to find the rest." } else { "" }}" } else { "" }
+    }
+    if a.hallo && a.hallados_cortados { "Showing the first ${a.hallados.len()} files. Search to find the rest." } else { "" }
+}
+
+/// `12 B`, `1.2 KB`, `3.4 MB`.
+priv fn medida_corta(bytes: u64) -> str {
+    if bytes < 1024 { return "$bytes B" }
+    let decimas = (bytes * 10 + 512) / 1024
+    if decimas >= 10240 { medida(std.num.max(bytes, 1_048_576)) } else { "${decimas / 10}.${decimas % 10} KB" }
+}
+
+/// Los que git ignora, para elegir cuáles van. Mientras se clona queda solo la cuenta.
+priv fn archivos_ignorados(s: App, e: Estilos, ancho: f32, mut v: ui.View<Msg>) {
+    let a = s.clon.archivos
+    if a.estado is .Buscando { v.text_box("ignorados", "Loading ignored files…", .Fill, .Hug, e.tenue); return }
+    if a.estado is .Sin { v.text_box("ignorados", "Ignored files such as .env won’t be copied.", .Fill, .Hug, e.tenue); return }
+    let editable = carpeta_editable(s.clon)
+    let copiables = hay_copiables(a.lista)
+    if a.lista.is_empty() && !a.se_filtra() {
+        if a.explorada && (a.arriba || a.cortada) && editable { v.text_box("ignorados", "No .env files found in the top folders.", .Fill, .Hug, e.tenue) }
+        return
+    }
+    if !editable && !copiables { return }
+    let lleno = a.lleno()
+    let filas = a.a_la_vista()
+    entre_grupos("aire-ignorados", mut v)
+    v.row("cuantos", ui.Box { w: .Fill, align: .Center, gap: 8.0 }) { mut v =>
+        v.text_box("rotulo", "Copy ignored files", .Fill, .Hug, e.apagado)
+        let total: u64 = 0
+        for x in a.lista { if a.elegidos.contains(x.ruta) && x.bytes is .Some(n) { total += n } }
+        let peso = if total > 0 { " · ${medida_corta(total)}" } else { "" }
+        if copiables { v.text("cuenta", "${a.elegidos.len()} of ${a.lista.len()}$peso", e.tenue) }
+        let todos = a.van_todos()
+        if editable && hay_copiables(filas) && (todos || !lleno) { v.button_styled("todos", if todos { "None" } else { "All" }, e.plano, cop(.TodosIgnorados)) }
+    }
+    if !editable { return }
+    if a.se_filtra() { v.field("filtro", "Search ignored files", a.busca, e.spec(a.busca), { move t => cop(.FiltroClon { texto: t }) }) }
+    let buscando = a.busqueda != 0
+    if filas.is_empty() {
+        let (texto, estilo) = if buscando { ("Searching…", e.tenue) } else if a.sin_buscar { (SIN_BUSCAR, e.mal) } else { ("No ignored files match.", e.tenue) }
+        v.text_box("ninguno", texto, .Fill, .Hug, estilo)
+        return
+    }
+    let alto = e.pt(26.0, 40.0)
+    // Media fila asomada dice que hay más.
+    let entran = if filas.len() > 5 { 4.5 } else { filas.len().to_f32() }
+    let marco = v.style(ui.Style { border: v.lookup_style(e.foto_vacia).border, border_w: 1.0, radius: 8.0, clip_children: true })
+    v.scroll("archivos", ui.Box { w: .Fill, h: .Fixed { pt: entran * alto + 2.0 }, style: marco }) { mut v =>
+        for x in filas { fila_ignorada(e, x, a.elegidos.contains(x.ruta), lleno, alto, ancho, mut v) }
+    }
+    if a.sin_buscar { v.text_box("cortada", SIN_BUSCAR, .Fill, .Hug, e.mal); return }
+    let alla = s.clon.proyecto is .Some(p) && s.config_de(p.servidor) is .Some(c) && c.busca_ignorados
+    let nota = if buscando { "Searching…" } else if lleno { "Up to ${TOPE_IGNORADOS} files can be copied at once." } else { a.nota(alla) }
+    if !nota.is_empty() { v.text_box("cortada", nota, .Fill, .Hug, e.tenue) }
+}
+
+priv const SIN_BUSCAR: str = "Could not search the remaining files."
+
+priv fn fila_ignorada(e: Estilos, x: ArchivoIgnorado, va: bool, lleno: bool, alto: f32, ancho: f32, mut v: ui.View<Msg>) {
+    let entra = x.entra()
+    let tope = entra && !va && lleno
+    let tocable = entra && !tope
+    v.row("f-${x.ruta}", ui.Box { w: .Fill, h: .Fixed { pt: alto }, gap: 8.0, align: .Center, style: if tocable { e.fila } else { ui.StyleId.none() }, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
+        if tocable { v.on_click(cop(.MarcarIgnorado { ruta: x.ruta.clone() })) }
+        v.describe(0, "${x.ruta}, ${if !entra { "too large" } else if tope { "limit reached" } else if va { "selected" } else { "not selected" }}")
+        if tocable { tilde(e, if va { .Si } else { .No }, mut v) } else { v.rect("sin-tilde", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, style: v.style(ui.Style { border: v.lookup_style(e.foto_vacia).border, border_w: 1.0, radius: 4.0 }) }) }
+        let peso = if x.bytes is .Some(n) { "${medida_corta(n)}${if entra { "" } else { " · Too large" }}" } else { "" }
+        let pt = e.pt(13.0, 13.5)
+        let letra = ui.Font.sized(pt, ui.FACE_REGULAR)
+        v.text_box("ruta", encajar(x.ruta, letra, pt, ancho - 52.0 * e.k - v.measure_text(peso, letra), mut v), .Fill, .Hug, if tocable { e.chico } else { e.tenue })
+        if !peso.is_empty() { v.text("peso", peso, e.tenue) }
+    }
+}
+
+/// En el compositor del proyecto recién clonado: lo que falta escribir, y después solo lo que no se pudo.
+priv fn estado_de_la_copia(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    let k = s.copia_a_la_vista() ?? return
+    let c = s.copias_clon[k]
+    let copiando = c.copiando()
+    let nombre = s.nombre_de_equipo(c.servidor)
+    v.row("copia", ui.Box { w: .Fill, align: .Center, gap: 6.0, pad: ui.Insets.xy(8.0, 4.0) }) { mut v =>
+        v.col("estado", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+            if copiando {
+                v.text_box("titulo", "${c.titulo} → $nombre", .Fill, .Hug, e.tenue)
+                v.text_box("avance", "Copying ${archivos_dichos(c.total)}…", .Fill, .Hug, e.chico)
+            } else {
+                v.text_box("titulo", "Could not copy ${archivos_dichos(c.fallas.len())} to $nombre", .Fill, .Hug, e.mal)
+                v.scroll("cuales", ui.Box { w: .Fill, max_h: 72.0 * e.k }) { mut v => v.text_box("fallas", std.text.join(c.fallas, "\n"), .Fill, .Hug, e.tenue) }
+            }
+        }
+        v.button_styled("soltar", if copiando { "Cancel" } else { "Dismiss" }, e.boton, cop(.SoltarCopia { clave: c.clave.clone() }))
+    }
+}

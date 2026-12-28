@@ -1,0 +1,369 @@
+/// Control de versiones por proyecto: Kai (mirai-engine/kai) o Git.
+namespace t4
+
+@derive(Copy, Eq, Show) pub enum Vcs { Kai, Git, Ninguno }
+
+pub fn Vcs.etiqueta(v: Vcs) -> str {
+    match v {
+        .Kai => "kai",
+        .Git => "git",
+        .Ninguno => "none",
+    }
+}
+
+pub fn Vcs.desde_texto(s: str) -> Vcs {
+    match s.trim() {
+        "kai" => .Kai,
+        "git" => .Git,
+        _ => .Ninguno,
+    }
+}
+
+pub struct EstadoVcs {
+    pub vcs: Vcs
+    pub rama: str
+    pub cambiados: u64
+    pub conflictos: u64
+    pub archivos: Vec<ArchivoCambiado> = []
+    pub repositorio: str = ""
+    pub otros_equipos: str = ""
+    pub remoto: str = ""
+    pub sin_publicar: bool = false
+}
+
+pub fn EstadoVcs.limpio(e: EstadoVcs) -> bool { e.cambiados == 0 && e.conflictos == 0 }
+
+@derive(Copy, Eq, Show) pub struct ResumenDiff {
+    pub archivos: u64
+    pub sumadas: u64
+    pub quitadas: u64
+}
+
+/// Lo que se ve de un proyecto: en qué rama está, cuánto cambió y a qué otras puede ir.
+pub struct FichaVcs {
+    pub vcs: Vcs = .Ninguno
+    pub rama: str = ""
+    /// `3 changed · +10 −2`, o `No changes`.
+    pub cambios: str = ""
+    pub limpio: bool = true
+    /// Pueden ser más que `archivos`: un servidor T3 corta la lista.
+    pub cambiados: u64 = 0
+    pub archivos: Vec<ArchivoCambiado> = []
+    pub repositorio: str = ""
+    pub otros_equipos: str = ""
+    pub remoto: str = ""
+    pub sin_publicar: bool = false
+    pub ramas: Vec<str> = []
+}
+
+pub enum AccionVcs {
+    Ver
+    CrearRama { nombre: str }
+    CambiarRama { nombre: str }
+    /// Solo de `archivos`: ver `cambios.blood`.
+    Commit { mensaje: str, archivos: Vec<str> }
+    Revertir { que: Reversion }
+    Publicar
+    Traer
+    /// Solo Kai: deshace lo último que se hizo y deja los archivos como están.
+    Deshacer
+}
+
+pub enum ErrorVcs {
+    Io { detalle: str }
+    Comando { programa: str, detalle: str }
+    /// La carpeta ya usa el otro control de versiones.
+    YaUsa { vcs: Vcs }
+    /// Lo pedido no se puede hacer.
+    Pedido { motivo: str }
+    /// El programa contestó algo que no se entiende.
+    Respuesta { programa: str }
+}
+
+pub fn ErrorVcs.texto(e: ErrorVcs) -> str {
+    match e {
+        .Io { detalle } => detalle.clone(),
+        .Comando { programa, detalle } => "$programa failed: $detalle",
+        .YaUsa { vcs } => "That folder already uses ${vcs.etiqueta()}",
+        .Pedido { motivo } => motivo.clone(),
+        .Respuesta { programa } => "Unexpected answer from $programa",
+    }
+}
+
+priv fn existe(ruta: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(ruta) ?? false }
+
+/// Kai tiene prioridad si conviven los dos.
+pub fn detectar_vcs(ruta: str) -> Vcs needs { std.sys.Fs } {
+    if existe(std.path.join(ruta, ".kai")) { return .Kai }
+    if existe(std.path.join(ruta, ".git")) { return .Git }
+    .Ninguno
+}
+
+/// Una carpeta de proyecto y con qué programa se maneja Kai.
+pub struct Repo { pub ruta: str, pub kai: str }
+
+/// Una app abierta desde el Finder no hereda el PATH de la terminal: `kai` se busca donde se instala,
+/// en la carpeta personal `casa`.
+pub fn Repo.en(ruta: str, casa: str) -> Repo needs { std.sys.Fs } {
+    let local = std.path.join(casa, ".local/bin/kai")
+    Repo { ruta: ruta.clone(), kai: if existe(local) { local } else { "kai" } }
+}
+
+pub fn Repo.correr_kai(r: Repo, args: Vec<str>) -> str needs { std.sys.Process } fails { ErrorVcs } { correr(r.kai, args, r.ruta)? }
+
+pub fn Repo.correr_git(r: Repo, args: Vec<str>) -> str needs { std.sys.Process } fails { ErrorVcs } { correr("git", args, r.ruta)? }
+
+priv fn correr(programa: str, args: Vec<str>, cwd: str) -> str needs { std.sys.Process } fails { ErrorVcs } {
+    let cmd = std.sys.command(programa)
+    for a in args { std.sys.arg(mut cmd, a) }
+    std.sys.in_dir(mut cmd, cwd)
+    std.sys.timeout(mut cmd, 60_000_000_000)
+    let nombre = std.path.file_name(programa) ?? programa.clone()
+    let out = try { std.sys.Process.run_status(cmd)? } catch {
+        std.sys.IoError { .. } => fail ErrorVcs.Io { detalle: "Could not run $nombre" }
+    }
+    if out.timed_out { fail ErrorVcs.Comando { programa: nombre, detalle: "it took too long" } }
+    if !(out.status is .Code { code: 0 }) {
+        let detalle = out.stderr.trim()
+        if detalle.len() == 0 { detalle = out.stdout.trim() }
+        fail ErrorVcs.Comando { programa: nombre, detalle }
+    }
+    out.stdout
+}
+
+/// Sin sesión, `kai push` crea una cuenta y muestra una sola vez, por stderr, el código que la recupera: desde acá se
+/// perdería. Sin comillas simples, porque también va adentro del guion de `repos.blood`.
+pub const SIN_SESION_KAI: str = "Sign in to Kai before pushing. Run kai login in a terminal on that computer, then push again."
+
+/// `kai whoami` contesta con la sesión de esa computadora aunque no haya red.
+priv fn Repo.exigir_sesion_kai(r: Repo) needs { std.sys.Process } fails { ErrorVcs } {
+    try { let _ = r.correr_kai(["whoami"])? } catch { e => {
+        if e is .Comando { detalle, .. } && detalle.contains("kai login") { fail ErrorVcs.Pedido { motivo: SIN_SESION_KAI.clone() } }
+        fail e
+    } }
+}
+
+/// Crea la carpeta si falta y la inicializa. Una que ya usa el mismo sistema queda como está.
+pub fn Repo.inicializar(r: Repo, vcs: Vcs) -> EstadoVcs needs { std.sys.Fs, std.sys.Process } fails { ErrorVcs } {
+    try { std.sys.Fs.make_dir_all(r.ruta)? } catch {
+        std.sys.IoError { .. } => fail ErrorVcs.Io { detalle: "Could not create ${r.ruta}" }
+    }
+    let actual = detectar_vcs(r.ruta)
+    if actual is .Ninguno {
+        match vcs {
+            .Kai => { let _ = r.correr_kai(["init"])? },
+            .Git => { let _ = r.correr_git(["init", "-q", "-b", "main"])? },
+            .Ninguno => (),
+        }
+    } else if actual != vcs {
+        fail ErrorVcs.YaUsa { vcs: actual }
+    }
+    r.estado()?
+}
+
+/// Hace la acción y cuenta cómo quedó todo. Si falla, `hecho` queda vacío.
+pub fn Repo.hacer(r: Repo, accion: AccionVcs) -> Aviso needs { std.sys.Fs, std.sys.Process } {
+    let (hecho, error) = ("", "")
+    try { hecho = r.aplicar(accion)? } catch { e => { error = e.texto() } }
+    let ficha = FichaVcs {}
+    try { ficha = r.ficha()? } catch { e => { if error.len() == 0 { error = e.texto() } } }
+    .Vcs { ruta: r.ruta.clone(), ficha, hecho, error }
+}
+
+pub fn Repo.ficha(r: Repo) -> FichaVcs needs { std.sys.Fs, std.sys.Process } fails { ErrorVcs } {
+    let e = r.estado()?
+    let f = e.ficha()
+    match e.vcs {
+        .Kai => f.leer_ramas_kai(r.correr_kai(["branch", "--json"])?)?,
+        .Git => {
+            let salida = r.correr_git(["branch", "--format=%(refname:short)"])?
+            // Con HEAD suelto la primera línea es `(HEAD detached at …)`.
+            f.ramas = [l.trim() for l in salida.lines() if l.trim().len() > 0 && !l.starts_with("(")]
+        },
+        .Ninguno => (),
+    }
+    if !f.limpio { f.cambios = contar_cambios(e.cambiados, e.conflictos, r.resumen()?) }
+    f
+}
+
+pub fn EstadoVcs.ficha(e: EstadoVcs) -> FichaVcs {
+    FichaVcs {
+        vcs: e.vcs, rama: e.rama.clone(), cambios: "No changes", limpio: e.limpio(), cambiados: e.cambiados
+        archivos: e.archivos.clone(), repositorio: e.repositorio.clone(), otros_equipos: e.otros_equipos.clone(), remoto: e.remoto.clone(), sin_publicar: e.sin_publicar
+    }
+}
+
+priv fn contar_cambios(cambiados: u64, conflictos: u64, d: ResumenDiff) -> str {
+    let out = "$cambiados changed"
+    if conflictos > 0 { out.push(" · $conflictos in conflict") }
+    if d.sumadas + d.quitadas > 0 { out.push(" · +${d.sumadas} −${d.quitadas}") }
+    out
+}
+
+/// Kai informa el mismo repositorio en todas las copias, incluida la de cada hilo.
+priv fn repositorio_kai(c: std.json.Cursor) -> str {
+    let id = txt(c, "repo_id").trim()
+    if id.is_empty() { return "" }
+    let servidor = txt(c, "server").trim()
+    if servidor.is_empty() { "kai:$id" } else { "kai:$servidor/$id" }
+}
+
+/// Los commits pueden repetirse entre equipos. Se muestra el primero y cuántos más tienen trabajo.
+priv fn otros_equipos_kai(c: std.json.Cursor) -> str fails { std.json.Bad } {
+    let texto = ""
+    let equipos: u64 = 0
+    cada(c, "other_devices") { x =>
+        let n = x.u64_or("commits", 0)?
+        let wip = si(x, "wip")
+        if n > 0 || wip {
+            equipos += 1
+            if equipos == 1 {
+                let nombre = primera_linea(txt(x, "device"))
+                texto = if nombre.is_empty() { "Other device" } else { corto(nombre, 16) }
+                texto.push(" · ")
+                if n > 0 { texto.push(if n == 1 { "1 unpushed commit" } else { "$n unpushed commits" }) }
+                if wip { texto.push(if n == 0 { "WIP" } else { " + WIP" }) }
+            }
+        }
+    }?
+    if equipos > 1 { texto.push(" · +${equipos - 1}") }
+    texto
+}
+
+pub struct RamaKai {
+    pub nombre: str, pub commit: str, pub revision: str, pub protegida: bool
+    pub actual: bool = false, pub carpeta: str = "", pub lados: u64 = 0
+    pub respaldo: bool = false, pub wip: bool = false, pub aqui: bool = false
+}
+
+pub struct RamasKai { pub repositorio: str = "", pub ramas: Vec<RamaKai> = [], pub compartidas: Vec<RamaKai> = [] }
+
+pub fn ramas_de_kai(json: str) -> RamasKai fails { ErrorVcs } {
+    try {
+        let c = std.json.Cursor.new(json)
+        let out = RamasKai { repositorio: repositorio_kai(c) }
+        for campo in ["branches", "shared"] {
+            if campo == "shared" && hay(c, campo) is .None { continue }
+            let it = c.field(campo)?
+            while it.next_elem()? is .Some(r) {
+                let rama = RamaKai {
+                    nombre: r.field("name")?.as_str()?, commit: txt(r, "commit"), revision: txt(r, "revision"), protegida: si(r, "protected")
+                    actual: si(r, "current"), carpeta: txt(r, "folder"), lados: r.u64_or("sides", 0)?
+                    respaldo: si(r, "backup"), wip: si(r, "wip"), aqui: si(r, "here")
+                }
+                if campo == "shared" { out.compartidas.push(rama) } else { out.ramas.push(rama) }
+            }
+        }
+        out
+    } catch { std.json.Bad { .. } => fail ErrorVcs.Respuesta { programa: "kai" } }
+}
+
+pub fn FichaVcs.leer_ramas_kai(mut f: FichaVcs, json: str) fails { ErrorVcs } {
+    let lista = ramas_de_kai(json)?
+    if !lista.repositorio.is_empty() { f.repositorio = lista.repositorio.clone(); f.remoto = remoto_kai(std.json.Cursor.new(json)) }
+    f.ramas = [r.nombre.clone() for r in lista.ramas]
+}
+
+/// Un nombre que ni Kai ni Git tomarían por una opción.
+priv fn nombre_de_rama(nombre: str) -> str fails { ErrorVcs } {
+    let n = nombre.trim()
+    if n.len() == 0 || n.starts_with("-") || n.contains(" ") { fail ErrorVcs.Pedido { motivo: "Write a branch name without spaces" } }
+    n
+}
+
+/// Contesta qué se hizo, para mostrarlo.
+priv fn Repo.aplicar(r: Repo, accion: AccionVcs) -> str needs { std.sys.Fs, std.sys.Process } fails { ErrorVcs } {
+    let vcs = detectar_vcs(r.ruta)
+    if vcs is .Ninguno { fail ErrorVcs.Pedido { motivo: "That folder has no version control" } }
+    let kai = vcs is .Kai
+    let programa = if kai { r.kai.clone() } else { "git" }
+    match accion {
+        .Ver => "",
+        .CrearRama { nombre } => {
+            let n = nombre_de_rama(nombre)?
+            // `kai branch` ya deja parado en la rama nueva.
+            let _ = correr(programa, if kai { ["branch", n.clone()] } else { ["checkout", "-q", "-b", n.clone()] }, r.ruta)?
+            "Created $n"
+        },
+        .CambiarRama { nombre } => {
+            let n = nombre_de_rama(nombre)?
+            let _ = correr(programa, ["switch", n.clone()], r.ruta)?
+            "On $n"
+        },
+        .Commit { mensaje, archivos } => {
+            r.commitear(mensaje, archivos)?
+            "Committed"
+        },
+        .Revertir { que } => { r.revertir(que)?; "Reverted" },
+        .Publicar => {
+            if kai {
+                r.exigir_sesion_kai()?
+                let _ = correr(programa, ["push"], r.ruta)?
+            } else {
+                // La primera vez la rama no tiene a dónde ir: se crea en el remoto con el mismo nombre.
+                let tiene = (try correr(programa, ["rev-parse", "-q", "--verify", "@{upstream}"], r.ruta)).is_ok()
+                let _ = correr(programa, if tiene { ["push", "-q"] } else { ["push", "-q", "-u", "origin", "HEAD"] }, r.ruta)?
+            }
+            "Pushed"
+        },
+        .Traer => {
+            let _ = correr(programa, if kai { ["pull"] } else { ["pull", "-q", "--ff-only"] }, r.ruta)?
+            "Pulled"
+        },
+        .Deshacer => {
+            if !kai { fail ErrorVcs.Pedido { motivo: "Only Kai can undo" } }
+            primera_linea(correr(programa, ["undo"], r.ruta)?)
+        },
+    }
+}
+
+/// Rama, archivos cambiados y conflictos.
+pub fn Repo.estado(r: Repo) -> EstadoVcs needs { std.sys.Fs, std.sys.Process } fails { ErrorVcs } {
+    match detectar_vcs(r.ruta) {
+        .Kai => leer_estado_kai(r.correr_kai(["status", "--json"])?)?,
+        .Git => leer_estado_git(r.correr_git(["status", "--porcelain=v1", "-b", "-z", "-uall"])?),
+        .Ninguno => EstadoVcs { vcs: .Ninguno, rama: "", cambiados: 0, conflictos: 0 },
+    }
+}
+
+/// Cuánto cambió desde el último commit.
+pub fn Repo.resumen(r: Repo) -> ResumenDiff needs { std.sys.Fs, std.sys.Process } fails { ErrorVcs } {
+    match detectar_vcs(r.ruta) {
+        .Kai => leer_diff_kai(r.correr_kai(["diff", "--stat", "--json"])?)?,
+        .Git => {
+            // Sin ningún commit todavía no hay HEAD: vale lo que esté preparado.
+            let hay_head = (try r.correr_git(["rev-parse", "-q", "--verify", "HEAD"])).is_ok()
+            let args: Vec<str> = if hay_head { ["diff", "--shortstat", "HEAD"] } else { ["diff", "--shortstat", "--cached"] }
+            leer_shortstat(r.correr_git(args)?)
+        },
+        .Ninguno => ResumenDiff { archivos: 0, sumadas: 0, quitadas: 0 },
+    }
+}
+
+pub fn leer_diff_kai(json: str) -> ResumenDiff fails { ErrorVcs } {
+    try {
+        let r = ResumenDiff { archivos: 0, sumadas: 0, quitadas: 0 }
+        let archivos = std.json.Cursor.new(json).field("files")?
+        while archivos.next_elem()? is .Some(f) {
+            r.archivos += 1
+            r.sumadas += f.u64_or("added", 0)?
+            r.quitadas += f.u64_or("removed", 0)?
+        }
+        r
+    } catch {
+        std.json.Bad { .. } => fail ErrorVcs.Respuesta { programa: "kai" }
+    }
+}
+
+/// ` 3 files changed, 10 insertions(+), 2 deletions(-)`; vacío si no cambió nada.
+pub fn leer_shortstat(texto: str) -> ResumenDiff {
+    let r = ResumenDiff { archivos: 0, sumadas: 0, quitadas: 0 }
+    for parte in texto.trim().split(",") {
+        let p = parte.trim()
+        let n = std.num.parse_u64(p[..p.find(" ") ?? 0]) ?? 0
+        if p.contains("changed") { r.archivos = n }
+        if p.contains("insertion") { r.sumadas = n }
+        if p.contains("deletion") { r.quitadas = n }
+    }
+    r
+}

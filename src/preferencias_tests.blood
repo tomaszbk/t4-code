@@ -1,0 +1,137 @@
+namespace t4
+
+priv const PIE: str = "cuerpo/centro/chat/pie"
+
+/// Lo que se ve de una ventana que pregunta.
+pub fn en_hoja(clave: str) -> str { "$clave/centro/panel/cuerpo" }
+
+/// Un hilo abierto con el agente trabajando.
+priv fn trabajando_en(db: str) -> Banco needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } {
+    let b = Banco.nuevo("/h", db)
+    b.vincular("s1", "Mac")
+    b.avisar(.Lista { proyectos: [Proyecto { id: "p", titulo: "T4", ruta: "/x" }], hilos: [Hilo { id: "h", proyecto: "p", titulo: "Uno", corrida: "r1", estado: .Trabajando }] })
+    b.tocar("cuerpo/barra/listas/hilo-s1:h")
+    b.avisar(.Foto { hilo: "h", items: [], subagentes: [], guia: .Puede })
+    b.mesa.app.ordenes.clear()
+    b
+}
+
+priv fn Banco.mandar_asi(mut b: Banco, mods: ui.Mods) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } {
+    b.mesa.app.ordenes.clear()
+    b.escribir("$PIE/compositor/campo", "", "ojo")
+    b.golpe(.Focus { id: id_de("$PIE/compositor/campo") })
+    b.golpe(.Key { key: .Enter, mods })
+    let m = b.mandado()
+    if m.is_empty() { "nada" } else if m[0].contains("queue_after_active") { "cola" } else if m[0].contains("\"steer\"") { "guiar" } else { m[0].clone() }
+}
+
+test "Enter hace lo elegido en General, y Cmd+Enter lo contrario" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-pref-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = tmp.join("t4.db")?
+        let b = trabajando_en(db)
+        let cmd = ui.Mods { cmd: !std.os.linux(), ctrl: std.os.linux() }
+        assert b.mandar_asi(ui.Mods {}) == "guiar" && b.mandar_asi(cmd) == "cola"
+        b.ajustes("General")
+        b.tocar("$GENERAL/aca/grupo/seguimiento/cual/Queue")
+        b.cerrar_ajustes()
+        assert b.mandar_asi(ui.Mods {}) == "cola" && b.mandar_asi(cmd) == "guiar"
+        // El botón de al lado también es la otra manera.
+        b.escribir("$PIE/compositor/campo", "", "ya")
+        assert !b.se_ve("$PIE/compositor/controles/encolar")
+        b.tocar("$PIE/compositor/controles/guiar")
+        assert b.mandado()[0].contains("\"steer\"")
+        // Con un permiso esperando, encolar lo dejaría trabado detrás.
+        b.avisar(.HiloPuesto { hilo: Hilo { estado: .Permiso, ..b.mesa.app.hilos[0].clone() } })
+        assert b.mandar_asi(ui.Mods {}) == "guiar"
+        b.ajustes("General")
+        let tecla = if std.os.linux() { "Ctrl+Enter" } else { "⌘+Enter" }
+        b.tocar("$GENERAL/aca/grupo/tecla-enviar/cual/$tecla")
+        b.cerrar_ajustes()
+        let otra = Banco.nuevo("/h", db)
+        otra.mesa.app.cargar()
+        assert otra.mesa.app.prefiere.encolar && otra.mesa.app.prefiere.mod_enviar
+    }
+}
+
+test "sacar de la cola es un clic y se ve en el momento; si falla, vuelve" {
+    provide { std.sys.Host } {
+        let b = trabajando_en("")
+        for n in [2u64, 3] { b.avisar(.CorridaPuesta { hilo: "h", corrida: Corrida { id: "r$n", estado: "queued", en_cola: EnCola { corrida: "r$n", mensaje: "m$n", texto: "uno $n", orden: n, posicion: n } } }) }
+        b.avisar(.ItemPuesto { hilo: "h", item: Item { id: "i2", tipo: .Usuario, texto: "uno 2", corrida: "r2", mensaje: "m2" } })
+        b.mesa.app.ordenes.clear()
+        b.tocar("cuerpo/centro/chat/mensajes-s1:h/cola/q-r2/acciones/sacar")
+        let clave = b.clave_de_la_orden()
+        assert !b.se_ve("cuerpo/centro/chat/mensajes-s1:h/cola/q-r2") && b.se_ve("cuerpo/centro/chat/mensajes-s1:h/cola/q-r3") && b.mesa.app.modal is .Ninguno && b.mandado()[0].contains("queued-run.cancel")
+        assert !b.se_ve("cuerpo/centro/chat/mensajes-s1:h/item-i2")
+        b.avisar(.Contestado { clave, error: "Nope" })
+        assert [q.corrida.clone() for q in b.mesa.app.cola] == ["r2", "r3"] && b.mesa.app.aviso == "Nope"
+    }
+}
+
+test "cerrar una terminal viva pregunta; una terminada o con la pregunta apagada, no" {
+    provide { std.sys.Host } {
+        let b = trabajando_en("")
+        let consola = "cuerpo/centro/consola"
+        let viva = r#"{"type":"snapshot","snapshot":{"status":"running","history":"$ "}}"#
+        let abrir = [(true, viva.clone(), true), (true, r#"{"type":"snapshot","snapshot":{"status":"exited","exitCode":0,"history":""}}"#, false), (false, viva, false)]
+        for c in abrir {
+            b.mesa.app.prefiere.pregunta_al_cerrar_terminal = c.0
+            actualizar(mut b.mesa.app, .Consola { toque: .Alternar })
+            b.avisar(.Terminal { evento: c.1.clone() })
+            b.mesa.app.ordenes.clear()
+            b.tocar("$consola/cabeza/p-term-1/cerrar")
+            if c.2 {
+                assert b.mesa.app.modal is .CerrarTerminal && b.mesa.app.consola.por_cerrar == "term-1" && b.mesa.app.ordenes.is_empty() && b.se_ve(consola)
+                b.tocar("${en_hoja("cerrar-terminal")}/acciones/cancelar")
+                assert b.se_ve(consola) && b.mesa.app.ordenes.is_empty()
+                b.tocar("$consola/cabeza/p-term-1/cerrar")
+                b.tocar("${en_hoja("cerrar-terminal")}/acciones/cerrar")
+            }
+            let cerro = false
+            for o in b.mesa.app.ordenes { if o is .A { encargo: .Suelto { metodo, .. }, .. } && metodo == "terminal.close" { cerro = true } }
+            assert cerro && !b.se_ve(consola) && b.mesa.app.modal is .Ninguno
+        }
+    }
+}
+
+test "desconectar una computadora pregunta antes, y dice que lo suyo queda allá" {
+    provide { std.sys.Host } {
+        let b = trabajando_en("")
+        b.ajustes("Environments")
+        let boton = "$MAC/desconectar"
+        b.tocar(boton)
+        assert b.mesa.app.equipos.len() == 1 && b.se_ve("${en_hoja("desconectar")}/que")
+        b.golpe(.Key { key: .Escape })
+        assert b.mesa.app.modal is .Ninguno && b.mesa.app.equipos.len() == 1 && b.mesa.app.conf.abierto
+        b.tocar(boton)
+        b.tocar("${en_hoja("desconectar")}/acciones/desconectar")
+        assert b.mesa.app.equipos.is_empty() && b.mesa.app.modal is .Ninguno
+    }
+}
+
+test "salir pregunta una vez, pedirlo de nuevo es contestar, y cancelar deja todo como estaba" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-pref-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let b = trabajando_en(tmp.join("t4.db")?)
+        b.pedir_proyecto_nuevo()
+        b.mesa.app.nombre = "a medio escribir"
+        let cerrar: Msg = .Ventana { toque: .Cerrar }
+        actualizar(mut b.mesa.app, cerrar.clone())
+        b.dibujar()
+        assert b.mesa.app.ventana_pide is .None && b.mesa.app.modal is .Salir
+        b.tocar("${en_hoja("salir")}/acciones/cancelar")
+        assert b.mesa.app.modal is .Proyecto && b.mesa.app.nombre == "a medio escribir" && b.mesa.app.ventana_pide is .None
+        actualizar(mut b.mesa.app, cerrar.clone())
+        actualizar(mut b.mesa.app, cerrar.clone())
+        assert b.mesa.app.ventana_pide == .Some(.Cerrar)
+
+        let c = trabajando_en(tmp.join("otra.db")?)
+        c.ajustes("General")
+        c.tocar("$GENERAL/aca/grupo/confirma-salir/cambiar")
+        actualizar(mut c.mesa.app, cerrar.clone())
+        assert c.mesa.app.ventana_pide == .Some(.Cerrar) && c.mesa.app.modal is .Ninguno
+    }
+}

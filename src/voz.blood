@@ -1,0 +1,349 @@
+/// Una sesión de voz a la vez, de dictado o de notas. El destino se fija al empezar y cada
+/// respuesta de la red y del sistema debe corresponder a la misma sesión.
+namespace t4
+
+/// `Falla` es del dictado: guarda la grabación para probar otra vez. `Revision` es de unas notas que no
+/// pudieron ir a su borrador.
+@derive(Copy, Eq) priv enum FaseVoz { Cerrada, Preparando, Modelo, Bajando, Grabando, Terminando, Falla, Revision }
+
+@derive(Copy) pub enum ToqueVoz {
+    Empezar { dictado: bool }
+    Abrir { sin_micro: bool }
+    Descargar
+    Cancelar
+    Listo
+    Reintentar
+    PermisoMicrofono
+    Agregar
+    Pausar
+}
+
+priv struct FragmentoVoz { clave: u64, ruta: str, desde: u64, hasta: u64 }
+priv struct FotoPedida { id: str, ms: u64, hasta: u64, seleccion: u64 }
+@derive(std.Default) priv struct VisionVoz {
+    pedido: str = ""
+    instruccion: str = ""
+    actuar: bool = false
+    ruta: str = ""
+    enviado: bool = false
+    hasta: u64 = 0
+}
+
+pub struct SesionVoz {
+    priv fase: FaseVoz = .Cerrada
+    priv sesion: str = ""
+    priv carpeta: str = ""
+    priv carpeta_creada: bool = false
+    priv titulo: str = ""
+    priv clave: str = ""
+    priv servidor: str = ""
+    priv hilo: str = ""
+    priv proyecto: str = ""
+    priv aparta: bool = false
+    priv instancia: str = ""
+    priv local: Option<Servidor> = .None
+    priv preparacion: u64 = 0
+    priv dictado: bool = false
+    priv comentario: Option<u64> = .None
+    priv guardar_cita: bool = false
+    /// El dictado tiene sus controles en el compositor. Las notas, en la barra flotante.
+    priv integrada: bool = false
+    priv inicio: u64 = 0
+    priv niveles: Vec<u64> = []
+    // Milisegundos del micrófono, sin la espera de permisos ni las pausas.
+    priv desde_micro: u64 = 0
+    priv antes_de_pausa: u64 = 0
+    priv grabado: u64 = 0
+    priv sin_micro: bool = false
+    priv micro: bool = false
+    priv pausa: bool = false
+    priv comparte: bool = false
+    priv comparte_desde: u64 = 0
+    priv seleccion: u64 = 0
+    /// Al terminar sólo quedan fotos ya tomadas para las últimas notas locales.
+    priv historial_hasta: Option<u64> = .None
+    priv control_desde: u64 = 0
+    priv cancelada_hasta: u64 = 0
+    /// El último dibujo que ya acompañó una pregunta.
+    priv dibujo_usado: str = ""
+    priv pendientes: Vec<str> = []
+    priv error: str = ""
+    priv aviso: str = ""
+    priv anterior: str = ""
+    priv ultima: u64 = 0
+    priv fin: u64 = 0
+    /// Los pedazos de un dictado, en orden. Se transcriben juntos al terminar.
+    priv toma: Vec<str> = []
+    /// Enter durante el dictado: cómo mandar el mensaje al recibir el texto.
+    priv mandar: Option<EnviarCon> = .None
+    priv audio: Vec<FragmentoVoz> = []
+    priv fotos: Vec<FotoPedida> = []
+    priv cuaderno: CuadernoVoz = CuadernoVoz {}
+    priv lateral: LateralVoz = LateralVoz {}
+    priv control: Freefall = Freefall {}
+    priv vision: VisionVoz = VisionVoz {}
+    priv confirmar: str = ""
+    priv cerrar: bool = false
+}
+
+pub fn SesionVoz.abierta(v: SesionVoz) -> bool { v.fase is .Grabando | .Terminando }
+
+pub fn App.pedir_voz(mut s: App, move paso: PasoVoz) -> u64 {
+    let .Some(servidor) = s.voz.local.clone() else { return 0 }
+    let clave = s.clave_nueva()
+    s.ordenes.push(.Voz { servidor, sesion: s.voz.sesion.clone(), clave, paso: move paso })
+    clave
+}
+
+/// Lo que no deja seguir. El dictado lo cuenta en el compositor, con lo grabado guardado.
+pub fn App.fallar_voz(mut s: App, motivo: str) needs { std.sys.Random, std.sys.Clock } {
+    if !s.voz.dictado {
+        s.cancelar_voz()
+        s.aviso = motivo.clone()
+        return
+    }
+    if s.voz.abierta() { s.cerrar_barra() }
+    s.voz.audio = []
+    s.voz.mandar = .None
+    s.voz.guardar_cita = false
+    s.voz.error = motivo.clone()
+    s.voz.fase = .Falla
+    if s.modal is .Voz { s.modal = .Ninguno }
+}
+
+/// El mismo botón empieza y termina, como en T3 y en Rune.
+priv fn App.empezar_voz(mut s: App, dictado: bool) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    if s.movil.activo || s.borrador_de.is_empty() { return }
+    match s.voz.fase {
+        .Cerrada => (),
+        .Modelo | .Bajando | .Revision => { s.modal = .Voz; return },
+        _ if s.voz.dictado != dictado => return,
+        .Preparando => { s.cancelar_voz(); return },
+        .Grabando => { s.terminar_voz(); return },
+        .Falla => { s.reintentar_voz(); return },
+        .Terminando => return,
+    }
+    let local: Option<Servidor> = .None
+    for equipo in s.equipos {
+        if equipo.enlace is .EnLinea && origen_voz(equipo.servidor.direccion) is .Some(_) {
+            local = .Some(equipo.servidor.clone())
+            if equipo.propio { break }
+        }
+    }
+    // T3 puede estar vinculado por su nombre de red aun en esta Mac. Resolver su
+    // puerto local sin cambiar la ruta del chat. t3_de_voz valida la identidad.
+    if local is .None && !s.t3.propio.is_empty() && !s.t3.casa.is_empty() {
+        let datos_t3 = texto_de("${s.t3.casa}/userdata/server-runtime.json") ?? ""
+        if leer_corriendo(datos_t3) is .Some(c) && s.equipo(s.t3.propio) is .Some(i) && s.equipos[i].enlace is .EnLinea {
+            local = .Some(Servidor { direccion: c.origen.clone(), ..s.equipos[i].servidor.clone() })
+        }
+    }
+    let sesion = uuid()
+    let datos = std.path.parent(s.db_ruta) ?? s.casa.clone()
+    let carpeta = std.path.join(std.path.join(datos, "pegado"), sesion)
+    let titulo = if s.nuevo { "New thread" } else { s.titulo_a_la_vista() }
+    s.voz = SesionVoz {
+        comentario: if dictado && s.desplegado is .Comentario { indice, .. } { .Some(indice) } else { .None }
+        fase: .Preparando, sesion, carpeta, dictado, integrada: dictado, local: local.clone(), titulo, clave: s.borrador_de.clone()
+        servidor: s.servidor_actual(), hilo: if s.nuevo { "" } else { s.hilo.clone() }
+        proyecto: if !s.nuevo && s.abierto() is .Some(h) { h.proyecto.clone() } else { "" }
+        aparta: !s.nuevo && s.aparta, instancia: if s.actual is .Some(e) { e.instancia.clone() } else { "" }
+    }
+    if local is .None { s.sin_voz("Connect T3 on this computer to use the microphone."); return }
+    let clave = s.pedir_voz(.Estado)
+    s.voz.preparacion = clave
+}
+
+/// Sin quien transcriba no hay dictado. Las notas se pueden dibujar y escribir.
+priv fn App.sin_voz(mut s: App, motivo: str) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    if s.voz.dictado { s.fallar_voz(motivo); return }
+    s.abrir_voz(true)
+    s.voz.aviso = motivo.clone()
+}
+
+/// Con lo grabado, vuelve a transcribirlo. Si no llegó a grabar, empieza otra vez.
+priv fn App.reintentar_voz(mut s: App) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    if !(s.voz.fase is .Falla) { return }
+    if !s.voz.toma.is_empty() { s.transcribir_toma(); return }
+    s.cancelar_voz()
+    s.empezar_voz(true)
+}
+
+priv fn App.abrir_voz(mut s: App, sin_micro: bool) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    if !(s.voz.fase is .Preparando | .Bajando | .Modelo) || (sin_micro && s.voz.dictado) { return }
+    let v = s.voz
+    let orden = "{\"tipo\":\"abrir\",\"sesion\":${js(v.sesion)},\"carpeta\":${js(v.carpeta)},\"integrada\":${v.integrada},\"oscuro\":${s.oscuro},\"dictado\":${v.dictado},\"sinMicro\":$sin_micro}"
+    let base = std.path.parent(v.carpeta) ?? ""
+    if base.is_empty() { s.fallar_voz("Invalid data folder"); return }
+    try { std.sys.Fs.make_dir_all(base)?; std.sys.Fs.create_dir_mode(v.carpeta, 0o700)? } catch { std.sys.IoError { .. } => { s.fallar_voz("Could not create the notes folder"); return } }
+    s.voz.carpeta_creada = true
+    if s.modal is .Voz { s.modal = .Ninguno }
+    s.voz.fase = .Grabando
+    s.voz.inicio = std.sys.Clock.now()
+    s.voz.sin_micro = sin_micro
+    s.voz.error = ""
+    s.barra_voz.push(orden)
+}
+
+/// Si el compositor del dictado no está a la vista, los controles pasan a la barra flotante.
+pub fn App.ubicar_voz(mut s: App, escena: ui.Scene<Msg>) {
+    if !(s.voz.fase is .Grabando) || !s.voz.dictado || s.voz.cerrar || s.voz.anterior.is_empty() { return }
+    let id = if s.voz.comentario is .Some(i) { campo_comentario(i) } else { ui.key("raiz").child("cuerpo").child("centro").child("chat").child("pie").child("compositor").child("controles").child("dictado") }
+    s.voz.integrada = !s.conf.abierto && s.ampliada.is_empty() && s.modal is .Ninguno && s.borrador_de == s.voz.clave &&
+        escena.rect_of(id) is .Some(r) && r.y >= 0.0 && r.y + r.h <= s.alto_de_ventana()
+}
+
+pub fn App.terminar_voz(mut s: App) needs { std.sys.Clock } {
+    if !(s.voz.fase is .Grabando) || s.voz.cerrar { return }
+    s.frenar_vision()
+    s.revocar_marcas()
+    s.voz.cerrar = true
+    s.voz.fin = std.sys.Clock.now() + 15 * SEGUNDO
+    s.barra_voz.push(r#"{"tipo":"terminar"}"#)
+}
+
+pub fn App.tocar_voz(mut s: App, move t: ToqueVoz) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    match move t {
+        .Empezar { dictado } => s.empezar_voz(dictado),
+        .Abrir { sin_micro } => s.abrir_voz(sin_micro),
+        .Descargar => if s.voz.fase is .Modelo {
+            let k = s.pedir_voz(.Descargar)
+            s.voz.preparacion = k
+            s.voz.fase = .Bajando
+        },
+        .Cancelar => s.cancelar_voz(),
+        .Listo => s.terminar_voz(),
+        .Reintentar => s.reintentar_voz(),
+        .PermisoMicrofono => if !std.os.linux() && !s.movil.activo && s.voz.fase is .Falla {
+            s.ordenes.push(.AbrirEnlace { url: "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Microphone" })
+        },
+        .Agregar => s.agregar_voz(),
+        .Pausar => if s.voz.fase is .Grabando && !s.voz.cerrar {
+            s.barra_voz.push("{\"tipo\":\"pausa\",\"si\":${!s.voz.pausa}}")
+        },
+    }
+}
+
+priv fn App.incluir_respuesta(mut s: App, ms: u64) {
+    let texto = s.voz.lateral.ultima.clone()
+    s.voz.cuaderno.escribir(ms, texto)
+    s.voz.lateral.ultima = ""
+    s.voz.aviso = "Answer added to notes"
+}
+
+pub fn App.transcrito(mut s: App, de: str, sesion: str, clave: u64, move resultado: ResultadoVoz) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    if sesion.is_empty() || sesion != s.voz.sesion { return }
+    let .Some(local) = s.voz.local else { return }
+    if local.id != de { return }
+    if clave == s.voz.preparacion && s.voz.fase is .Preparando | .Bajando {
+        s.voz.preparacion = 0
+        // Al volver de una consulta asíncrona nunca activar el micrófono en otro hilo.
+        if s.voz.fase is .Preparando && (!(s.modal is .Ninguno) || s.conf.abierto || !(s.pagina is .Chat) || s.borrador_de != s.voz.clave) {
+            s.cancelar_voz()
+            return
+        }
+        match move resultado {
+            .Listo => s.abrir_voz(false),
+            .Falta => { s.voz.fase = .Modelo; s.modal = .Voz },
+            .Error { motivo } => s.sin_voz(motivo),
+            .Texto { .. } => (),
+        }
+        return
+    }
+    let parte: Option<FragmentoVoz> = .None
+    for p in s.voz.audio { if p.clave == clave { parte = .Some(p.clone()) } }
+    let .Some(p) = parte else { return }
+    s.voz.audio.retain { a => a.clave != clave }
+    if s.voz.dictado {
+        match move resultado {
+            .Texto { texto } => s.poner_dictado(texto.trim()),
+            .Error { motivo } => s.fallar_voz(motivo),
+            _ => (),
+        }
+        return
+    }
+    s.borrar_archivo_voz(p.ruta)
+    // Las frases avanzan de a una. El plazo es por fragmento desde que le
+    // llega el turno, no desde el momento en que se cerró el micrófono.
+    if s.voz.fase is .Terminando && !s.voz.audio.is_empty() {
+        s.voz.fin = std.sys.Clock.now() + PLAZO_TRANSCRIPCION + 5 * SEGUNDO
+    }
+    match move resultado {
+        .Texto { texto, tiempos } => s.frase_ubicada(texto, p.desde, p.hasta, tiempos),
+        .Error { motivo } => s.voz.error = motivo,
+        _ => (),
+    }
+    s.revisar_si_listo()
+}
+
+pub fn App.frase_voz(mut s: App, frase: str, desde: u64, hasta: u64) needs { std.sys.Random, std.sys.Clock } {
+    s.frase_ubicada(frase, desde, hasta, [])
+}
+
+priv fn App.frase_ubicada(mut s: App, frase: str, desde: u64, hasta: u64, relativos: [u64]) needs { std.sys.Random, std.sys.Clock } {
+    let tiempos = [desde + t for t in relativos]
+    let texto = frase.trim()
+    if texto.is_empty() || !s.voz.abierta() { return }
+    let partes = partes_voz(texto)
+    if partes.len() == 1 { s.parte_voz(texto, desde, hasta, tiempos); return }
+    let largo = std.num.max(hasta, desde) - desde
+    let total: u64 = 0
+    for p in partes { total += palabras_voz(p).len() }
+    if total == 0 { return }
+    let (inicio, palabras) = (desde, 0u64)
+    let indice: u64 = 0
+    for p in partes {
+        palabras += palabras_voz(p).len()
+        let fin = desde + largo * palabras / total
+        let antes = indice
+        for palabra in cortes_voz(p) {
+            if !palabra.sena.is_empty() && indice < tiempos.len() { indice += 1 }
+        }
+        s.parte_voz(p, inicio, fin, tiempos[antes..indice])
+        inicio = fin
+    }
+}
+
+priv fn App.parte_voz(mut s: App, texto: str, desde: u64, hasta: u64, tiempos: [u64]) needs { std.sys.Random, std.sys.Clock } {
+    let ms = desde + (std.num.max(hasta, desde) - desde) / 2
+    s.voz.ultima = std.num.max(s.voz.ultima, hasta)
+    s.voz.aviso = ""
+    let v = s.voz
+    let intencion = intencion_voz(texto, v.control.control)
+    // Lo que no se puede hacer ahora se anota, no se pierde.
+    let puede = match intencion {
+        .Incorporar => !v.lateral.ultima.is_empty(),
+        .Guiar | .Actuar => v.fase is .Grabando && v.comparte && !v.pausa && !v.cerrar && desde >= v.comparte_desde &&
+            desde >= v.cancelada_hasta && (intencion is .Guiar || desde >= v.control_desde),
+        _ => true,
+    }
+    if !puede { intencion = .Nota }
+    match intencion {
+        .Nota => {
+            let seleccion: u64 = 0
+            if !s.voz.pausa {
+                if s.voz.comparte { seleccion = s.voz.seleccion }
+                else if s.voz.historial_hasta is .Some(_) { seleccion = std.u64.saturating_sub(s.voz.seleccion, 1) }
+            }
+            let n = nota_de_voz(texto, desde, hasta, seleccion, tiempos)
+            let inicio = std.num.max(s.voz.comparte_desde, s.voz.cancelada_hasta)
+            let fin = s.voz.historial_hasta ?? hasta
+            n.senas.retain { a => a.ms >= inicio && a.ms <= fin }
+            for a in n.senas {
+                let t = a.ms
+                if !s.voz.cuaderno.necesita_foto(t, seleccion) { continue }
+                let id = uuid()
+                s.barra_voz.push("{\"tipo\":\"foto\",\"pedido\":${js(id)},\"ms\":$t}")
+                s.voz.fotos.push(FotoPedida { id, ms: t, hasta: std.sys.Clock.now() + 4 * SEGUNDO, seleccion })
+            }
+            s.voz.cuaderno.poner_nota(move n)
+            s.voz.aviso = "Note saved"
+        },
+        .Pregunta => if desde < s.voz.cancelada_hasta || s.voz.pausa {
+            s.voz.pendientes.push(texto.clone())
+            s.voz.aviso = "Question saved in notes"
+        } else { s.preguntar_voz(texto, hasta) },
+        .Incorporar => s.incluir_respuesta(ms),
+        .Guiar | .Actuar => s.pedir_vision(texto, intencion is .Actuar, ms),
+    }
+}

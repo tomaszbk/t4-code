@@ -1,0 +1,240 @@
+/// Android reconoce en el dispositivo y lo dicho entra en el cursor, como en T3. Solo queda a la vista, para
+/// copiarlo o agregarlo después, si el borrador donde se empezó ya no lo puede recibir.
+namespace t4
+
+@derive(Copy, Eq) pub enum FaseDictado { Libre, Preparando, Escuchando, Terminando, Revision }
+pub enum ToqueDictado { Iniciar, Detener, Descartar, Agregar, Recibir { datos: str } }
+@derive(Eq) priv struct CuentaDictado { instancia: str = "", correo: str = "" }
+
+pub const MUESTRAS_DE_VOZ: u64 = 40
+
+pub struct DictadoMovil {
+    pub fase: FaseDictado = .Libre
+    pub sesion: str = ""
+    pub texto: str = ""
+    /// Se tocó enviar mientras se hablaba: sale cuando llega el texto.
+    pub mandar: Option<EnviarCon> = .None
+    /// Del más viejo al más nuevo, de 0 a 16.
+    pub niveles: Vec<u64> = []
+    servidor: str = ""
+    direccion: str = ""
+    cuenta: CuentaDictado = CuentaDictado {}
+    hilo: str = ""
+    proyecto: str = ""
+    borrador: str = ""
+    corrige: str = ""
+    destino: str = ""
+}
+
+pub fn DictadoMovil.en_curso(d: DictadoMovil) -> bool { d.fase is .Preparando | .Escuchando | .Terminando }
+
+/// Dos cuentas pueden ofrecer el mismo modelo. El correo, cuando está, también
+/// distingue un cambio de sesión en la misma instancia.
+priv fn cuenta_del_dictado(equipo: Equipo, modelo: Option<Eleccion>) -> CuentaDictado {
+    let .Some(m) = modelo else { return CuentaDictado {} }
+    if equipo.config is .Some(c) {
+        for p in c.proveedores { if p.instancia == m.instancia { return CuentaDictado { instancia: m.instancia.clone(), correo: p.correo.clone() } } }
+    }
+    CuentaDictado { instancia: m.instancia.clone() }
+}
+
+priv fn App.iniciar_dictado(mut s: App) needs { std.sys.Random, std.sys.Clock } {
+    if !s.movil.activo || !(s.movil.dictado.fase is .Libre) || !(s.pantalla() is .Hilo) { return }
+    let servidor = s.servidor_actual()
+    let i = s.equipo(servidor) ?? return
+    let equipo = s.equipos[i].servidor
+    let modelo = if s.abierto() is .Some(h) { h.modelo.clone() } else { s.eleccion.clone() }
+    let d = DictadoMovil {
+        fase: .Preparando, sesion: uuid(), servidor, direccion: equipo.direccion.clone(), hilo: s.hilo.clone()
+        cuenta: cuenta_del_dictado(s.equipos[i], modelo)
+        borrador: s.borrador_de.clone(), corrige: s.borrador.corrige.clone()
+        destino: "${s.titulo_a_la_vista()} · ${equipo.nombre}"
+    }
+    if s.nuevo {
+        let p = s.proyecto_elegido() ?? return
+        d.proyecto = p.clave()
+        d.destino = "New thread · ${p.titulo} · ${equipo.nombre}"
+        if s.grupo_nuevo is .Some(g) { d.destino.push(" · ${g.nombre}") }
+    }
+    if !d.cuenta.instancia.is_empty() { d.destino.push(" · ${d.cuenta.instancia}") }
+    let problema = s.problema_del_dictado(d)
+    if !problema.is_empty() { s.aviso = problema; return }
+    s.movil.pedidos_dictado.push("iniciar\n${d.sesion}")
+    s.movil.dictado = move d
+}
+
+/// Volver a verificar al tocar Add. Un corte de red deja intacto el borrador.
+priv fn App.problema_del_dictado(s: App, d: DictadoMovil) -> str {
+    let falta = "The original draft is no longer available."
+    let i = s.equipo(d.servidor) ?? return falta
+    if s.equipos[i].enlace is .SinPermiso { return falta }
+    if d.borrador.is_empty() || s.borrados.contains(d.borrador) || s.borrandose.contains(d.borrador) { return falta }
+    let otra_cuenta = "Switch back to the original account to add this text."
+    if d.proyecto.is_empty() {
+        let h = s.hilo_de(d.servidor, d.hilo) ?? return falta
+        if h.clave() != d.borrador || h.archivado || !h.sigue_en.is_empty() || !h.mudando.is_empty() { return falta }
+        if cuenta_del_dictado(s.equipos[i], h.modelo) != d.cuenta { return otra_cuenta }
+    } else {
+        if s.clave_para_inicio(d.proyecto, s.grupo_nuevo) != d.borrador { return falta }
+        let existe = for p in s.remotos { if p.servidor == d.servidor && p.clave() == d.proyecto { break true } } else { false }
+        if !existe { return falta }
+        if !s.nuevo || s.proyecto != d.proyecto { return "Return to the original project to add this text." }
+        if cuenta_del_dictado(s.equipos[i], s.eleccion) != d.cuenta { return otra_cuenta }
+    }
+    let corrige = ""
+    if s.borrador_de == d.borrador {
+        if s.servidor_actual() != d.servidor || s.hilo != d.hilo || s.guardando_correccion() { return falta }
+        corrige = s.borrador.corrige.clone()
+    } else {
+        for x in s.borradores { if x.clave == d.borrador { corrige = x.borrador.corrige.clone(); break } }
+    }
+    if corrige != d.corrige { falta } else { "" }
+}
+
+/// El primer separador termina el id, el segundo el tipo. El texto puede tener saltos.
+priv fn App.recibir_dictado(mut s: App, datos: str) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    let (sesion, resto) = cortar_en(datos, "\n")
+    if !s.movil.dictado.en_curso() || sesion != s.movil.dictado.sesion { return }
+    let (tipo, texto) = cortar_en(resto, "\n")
+    match tipo {
+        "cancelado" => s.movil.dictado = DictadoMovil {},
+        "escuchando" => if s.movil.dictado.fase is .Preparando { s.movil.dictado.fase = .Escuchando },
+        "nivel" => {
+            if s.movil.dictado.niveles.len() >= MUESTRAS_DE_VOZ { s.movil.dictado.niveles = [n for n in s.movil.dictado.niveles[1..s.movil.dictado.niveles.len()]] }
+            s.movil.dictado.niveles.push(std.num.min(std.text.parse_u64(texto) catch { std.Malformed | std.Overflow => 0 }, 16u64))
+        },
+        "terminando" => s.movil.dictado.fase = .Terminando,
+        "texto" => {
+            s.movil.dictado.texto = texto.trim()
+            if s.movil.dictado.texto.is_empty() {
+                s.movil.dictado = DictadoMovil {}
+                s.aviso = "No speech detected. Try again."
+            } else {
+                s.movil.dictado.fase = .Revision
+                s.agregar_dictado()
+            }
+        },
+        "error" => {
+            s.movil.dictado = DictadoMovil {}
+            s.aviso = texto
+            s.movil.fallo_de_voz = s.aviso.clone()
+        },
+        _ => (),
+    }
+}
+
+/// Usar el texto de ahora, incluidas las ediciones hechas mientras se escuchaba.
+priv fn App.agregar_dictado(mut s: App) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    let d = s.movil.dictado.clone()
+    if !(d.fase is .Revision) || !s.problema_del_dictado(d).is_empty() { return }
+    if s.borrador_de == d.borrador {
+        s.dictar_en_el_cursor(d.texto)
+        s.sugerencias = []
+        s.movil.dictado = DictadoMovil {}
+        if d.mandar is .Some(accion) { s.mandar_con(accion) }
+        return
+    } else {
+        let estaba = for x in mut s.borradores {
+            if x.clave != d.borrador { continue }
+            x.borrador.texto.push(separado(x.borrador.texto, d.texto, ""))
+            break true
+        } else { false }
+        if !estaba { s.borradores.push(BorradorDe { clave: d.borrador.clone(), borrador: Borrador { texto: d.texto.clone() } }) }
+        s.aviso = "Added to ${d.destino}"
+    }
+    s.movil.dictado = DictadoMovil {}
+}
+
+/// Enviar mientras se habla termina el dictado, y el mensaje sale con lo dicho. Contesta si se estaba hablando.
+pub fn App.mandar_dictado_movil(mut s: App, accion: EnviarCon) -> bool needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    if !s.dictado_a_la_vista() { return false }
+    // Mientras se prepara el micrófono no se manda, como en T3.
+    if s.movil.dictado.fase is .Preparando { return true }
+    s.movil.dictado.mandar = .Some(accion)
+    s.tocar_dictado(.Detener)
+    true
+}
+
+/// Lo dicho es el mensaje: enviar ocupa el lugar de frenar o de reanudar la cola.
+pub fn App.dictado_por_mandar(s: App) -> bool { s.dictado_a_la_vista() && (s.movil.dictado.fase is .Escuchando || s.movil.dictado.mandar is .Some(_)) }
+
+pub fn App.tocar_dictado(mut s: App, move toque: ToqueDictado) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    match move toque {
+        .Iniciar => s.iniciar_dictado(),
+        .Detener => if s.movil.dictado.fase is .Escuchando {
+            s.movil.dictado.fase = .Terminando
+            s.movil.pedidos_dictado.push("detener\n${s.movil.dictado.sesion}")
+        },
+        .Descartar => {
+            if s.movil.dictado.en_curso() { s.movil.pedidos_dictado.push("cancelar\n${s.movil.dictado.sesion}") }
+            s.movil.dictado = DictadoMovil {}
+        },
+        .Agregar => s.agregar_dictado(),
+        .Recibir { datos } => s.recibir_dictado(datos),
+    }
+}
+
+pub fn dictar(move toque: ToqueDictado) -> Msg { .Movil { toque: .Dictado { toque: move toque } } }
+
+/// Si el lugar donde se empezó a dictar sigue en la pantalla: ahí están el botón para parar y la onda.
+pub fn App.dictado_a_la_vista(s: App) -> bool {
+    let d = s.movil.dictado
+    if !d.en_curso() || !(s.pantalla() is .Hilo) || s.servidor_actual() != d.servidor || s.hilo != d.hilo || s.borrador_de != d.borrador { return false }
+    s.por_responder() is .None
+}
+
+pub fn App.muestra_microfono(s: App) -> bool {
+    !s.servidor_actual().is_empty() && (s.movil.dictado.fase is .Libre || s.dictado_a_la_vista())
+}
+
+/// Como en T3: el micrófono queda en su lugar y pasa a ser el botón para parar.
+pub fn boton_dictado(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    if !s.muestra_microfono() { return }
+    let (que, dice, toque): ((Icono, Tinta, f32), str, ToqueDictado) = match s.movil.dictado.fase {
+        .Escuchando => ((.Parar, .Texto, 16.0), "Stop dictation", .Detener),
+        .Preparando => ((.Trabajando, .Apagado, 14.0), "Cancel dictation", .Descartar),
+        .Terminando | .Revision => ((.Trabajando, .Apagado, 14.0), "Finishing dictation", .Detener),
+        .Libre => ((.Microfono, .Apagado, 16.0), "Start dictation", .Iniciar),
+    }
+    boton_icono_de(e, "dictar", que, 36.0, dice, e.de_icono, dictar(move toque), mut v)
+}
+
+/// La onda, flotando arriba de donde se escribe.
+pub fn onda_del_dictado(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    let y = s.movil.arriba_del_pie ?? return
+    v.col("onda", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { top: std.num.max(y - 42.0, 0.0) } }) { mut v =>
+        v.row("pildora", ui.Box { w: .Fixed { pt: 184.0 }, h: .Fixed { pt: 36.0 }, align: .Center, justify: .Center, style: v.style(ui.Style { radius: 18.0, pad: ui.Insets.xy(12.0, 0.0), ..v.lookup_style(e.caja) }) }) { mut v =>
+            onda(s.oscuro, s.movil.dictado.niveles, 1.0, MUESTRAS_DE_VOZ, mut v)
+        }
+    }
+}
+
+/// Sigue a la vista si se cambia de hilo. Solo se desplaza la transcripción, nunca los botones.
+pub fn panel_dictado(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    let d = s.movil.dictado
+    let problema = if d.fase is .Revision { s.problema_del_dictado(d) } else { "" }
+    v.col("dictado", ui.Box { w: .Fill, gap: 6.0, pad: ui.Insets.xy(12.0, 6.0), style: e.arriba }) { mut v =>
+        if d.fase is .Revision {
+            let alto = std.num.max(24.0, std.num.min(e.alto * 0.25, e.alto - 68.0))
+            v.scroll("revision", ui.Box { w: .Fill, max_h: alto, gap: 6.0 }) { mut v =>
+                if !problema.is_empty() { v.text_box("error", problema, .Fill, .Hug, e.mal) }
+                v.text_box("destino", "Message · ${d.destino}", .Fill, .Hug, e.detalle)
+                v.text_box("texto", d.texto, .Fill, .Hug, e.chico)
+            }
+        }
+        v.row("acciones", ui.Box { w: .Fill, align: .Center, justify: .End, gap: 8.0 }) { mut v =>
+            if d.en_curso() {
+                let estado = if d.fase is .Preparando { "Starting…" } else if d.fase is .Escuchando { "Listening…" } else { "Finishing…" }
+                v.text_box("estado", estado, .Fill, .Hug, e.acento)
+            }
+            v.button_styled("cancelar", if d.fase is .Revision { "Discard" } else { "Cancel" }, e.boton, dictar(.Descartar))
+            if d.fase is .Escuchando { v.button_styled("detener", "Stop", e.principal, dictar(.Detener)) }
+            if d.fase is .Revision {
+                if problema.is_empty() {
+                    let agregar = if e.ancho < 280.0 * e.k { "Add" } else { "Add to message" }
+                    v.button_styled("agregar", agregar, e.principal, dictar(.Agregar))
+                } else { v.button_styled("copiar", if e.copiado == d.texto { "Copied" } else { "Copy text" }, e.boton, .Copiar { texto: d.texto.clone() }) }
+            }
+        }
+    }
+}

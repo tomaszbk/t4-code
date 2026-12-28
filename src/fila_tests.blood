@@ -1,0 +1,268 @@
+/// Las filas de la barra: fijar, `Woke`, el nombre que se edita ahí mismo, las marcas y la tarjeta.
+namespace t4
+
+priv const EN_A: str = "cuerpo/barra/listas/hilo-s1:a"
+
+test "un hilo fijado queda arriba aunque trabaje, y se fija y se suelta desde su menú" {
+    let base = Hilo { id: "", proyecto: "", titulo: "", creado: "2026-06-01T00:00:00.000Z", cambio: "2026-06-01T00:00:00.000Z" }
+    let hilos = [
+        Hilo { id: "nuevo", cambio: "2026-06-09T00:00:00.000Z", ..base.clone() }, Hilo { id: "viejo-fijo", fijado: "2026-06-02T00:00:00.000Z", ..base.clone() }
+        Hilo { id: "fijo", fijado: "2026-06-02T00:00:00.000Z", creado: "2026-06-05T00:00:00.000Z", ..base.clone() }
+        Hilo { id: "con-lugar", fijado: "2026-06-02T00:00:00.000Z", lugar_fijado: "a1", ..base.clone() }, Hilo { id: "otro", ..base.clone() }
+    ]
+    hilos.sort_by { a, b => comparar_filas(a, b) }
+    assert [h.id.clone() for h in hilos] == ["con-lugar", "fijo", "viejo-fijo", "nuevo", "otro"]
+    assert (Hilo { fijado: "x", estado: .Trabajando, ..base.clone() }).seccion("2026-06-10T00:00:00Z") == .Activo
+    provide { std.sys.Host } {
+        let b = banco_de_ejemplo("")
+        b.mesa.app.ordenes.clear()
+        b.abrir_menu("e")
+        b.tocar("$MENU/fijar")
+        let m = b.mandado()
+        assert m.len() == 1 && m[0].contains("\"type\":\"thread.pin\"") && m[0].contains("\"threadId\":\"e\"") && b.mesa.app.menu == ""
+        let .Some(h) = b.mesa.app.hilo_de("s1", "e") else { return std.r#test.fail_msg("falta el hilo") }
+        h.fijado = "2026-06-10T00:00:00.000Z"
+        b.avisar(.HiloPuesto { hilo: h })
+        assert b.mesa.app.lista_de_hilos()[0].id == "e" && b.se_ve("$LISTA/hilo-s1:e/cima/arriba/fijado") && !b.se_ve("$LISTA/hilo-s1:b/cima/arriba/fijado")
+        b.abrir_menu("e")
+        b.tocar("$MENU/fijar")
+        assert b.mandado()[0].contains("\"type\":\"thread.unpin\"")
+    }
+}
+
+/// Su fila dice `Woke`.
+priv fn Banco.volvio(b: Banco, id: str) -> bool { b.mesa.app.hilo_de("s1", id) is .Some(h) && h.desperto(b.mesa.app.ahora) && b.se_ve("$LISTA/hilo-s1:$id/cima/arriba/como/signo") }
+
+test "uno pospuesto que volvió dice Woke hasta que se lo mira o se lo descarta" {
+    let h = Hilo { id: "w", proyecto: "", titulo: "", pospuesto_hasta: "2026-06-10T12:00:00.000Z", pospuesto_desde: "2026-06-09T12:00:00.000Z", visto: "2026-06-09T00:00:00.000Z" }
+    let (antes, despues) = ("2026-06-10T11:00:00.000Z", "2026-06-10T13:00:00.000Z")
+    assert !h.desperto(antes) && h.desperto(despues) && h.desperto_a(despues) == "2026-06-10T12:00:00.000Z"
+    assert !(Hilo { visto: "2026-06-10T12:00:00.000Z", ..h.clone() }).desperto(despues) && !(Hilo { terminado: true, ..h.clone() }).desperto(despues)
+    // Una falla nueva lo despierta antes de hora.
+    assert (Hilo { estado: .Fallo, fin: "2026-06-10T10:00:00.000Z", ..h.clone() }).desperto_a(antes) == "2026-06-10T10:00:00.000Z"
+    provide { std.sys.Host } {
+        let b = banco_de_ejemplo("")
+        let volvio = hace_minutos(b.mesa.app, 5)
+        for id in ["w1", "w2"] { b.avisar(.HiloPuesto { hilo: Hilo { id: id.clone(), proyecto: "t4", titulo: "Volvió $id", cambio: hace_minutos(b.mesa.app, 300), visto: hace_minutos(b.mesa.app, 200), pospuesto_desde: hace_minutos(b.mesa.app, 100), pospuesto_hasta: volvio.clone() } }) }
+        b.mesa.app.ordenes.clear()
+        assert b.volvio("w1") && b.volvio("w2")
+        b.abrir_menu("w1")
+        b.tocar("$MENU/descartar")
+        let m = b.mandado()
+        assert m.len() == 1 && m[0].contains("\"thread.visit\"") && m[0].contains("\"visitedAt\":\"$volvio\"") && !b.volvio("w1") && b.mesa.app.hilo == "a"
+        b.abrir_menu("w1")
+        assert !b.se_ve("$MENU/descartar")
+        b.golpe(.Key { key: .Escape })
+        // Abrirlo también lo marca.
+        b.tocar("$LISTA/hilo-s1:w2")
+        assert !b.volvio("w2") && [x.clone() for x in b.mandado() if x.contains("thread.visit")].len() == 1
+    }
+}
+
+priv fn Banco.renombrar_en_su_fila(mut b: Banco, id: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } {
+    b.abrir_menu(id)
+    b.tocar("$MENU/cambiar-nombre")
+    b.vueltas(0)
+}
+
+test "el nombre se edita en la fila: Enter lo guarda, Escape lo deja y salir lo guarda" {
+    provide { std.sys.Host } {
+        let b = banco_de_ejemplo("")
+        b.mesa.app.ordenes.clear()
+        let campo = "$EN_A/abajo/nombre/campo"
+        let alto = b.rect(EN_A).h
+        b.renombrar_en_su_fila("a")
+        // En su lugar, sin que la fila cambie de alto, y con el nombre elegido: escribir lo reemplaza.
+        assert !b.se_ve("menu") && b.escena.focused() == id_de(campo) && b.rect(EN_A).h == alto && !b.se_ve("$EN_A/cima/mas")
+        b.teclear("Nombre nuevo")
+        b.apretar_tecla(.Enter, ui.Mods {})
+        let m = b.mandado()
+        assert m.len() == 1 && m[0].contains("\"title\":\"Nombre nuevo\"") && !b.se_ve(campo)
+        b.renombrar_en_su_fila("a")
+        b.teclear("Otro")
+        b.apretar_tecla(.Escape, ui.Mods {})
+        assert b.mandado().is_empty() && !b.se_ve(campo) && b.mesa.app.menu == ""
+        // Vacío es arrepentirse.
+        b.renombrar_en_su_fila("a")
+        b.apretar_tecla(.Backspace, ui.Mods {})
+        b.apretar_tecla(.Enter, ui.Mods {})
+        assert b.mandado().is_empty() && !b.se_ve(campo)
+        b.renombrar_en_su_fila("a")
+        b.teclear("Al salir")
+        b.golpe(.Focus { id: id_de("$COMP/campo") })
+        b.vueltas(0)
+        assert b.mandado()[0].contains("\"title\":\"Al salir\"") && !b.se_ve(campo)
+        // Los de un renglón, igual.
+        b.tocar("$LISTA/seccion-Snoozed")
+        b.renombrar_en_su_fila("i")
+        assert b.escena.focused() == id_de("$LISTA/hilo-s1:i/nombre/campo")
+    }
+}
+
+test "la fila cuenta los subagentes, la computadora si es otra, el agente y el borrador" {
+    provide { std.sys.Host } {
+        let b = banco_de_ejemplo("")
+        assert b.se_ve("$EN_A/abajo/subagentes") && !b.se_ve("$EN_A/abajo/equipo") && b.se_ve("$EN_A/abajo/agente") && !b.se_ve("$LISTA/hilo-s1:b/abajo/subagentes")
+        // El título no llega a las marcas.
+        let (t, m) = (b.rect("$EN_A/abajo/titulo"), b.rect("$EN_A/abajo/subagentes"))
+        assert t.x + t.w <= m.x
+        b.golpe(.Focus { id: id_de("$COMP/campo") })
+        b.teclear("a medio escribir")
+        assert !b.se_ve("$EN_A/cima/arriba/borrador")
+        b.tocar("$LISTA/hilo-s1:b")
+        assert b.se_ve("$EN_A/cima/arriba/borrador") && !b.se_ve("$LISTA/hilo-s1:b/cima/arriba/borrador")
+        b.avisar_de("s2", .Lista { hilos: [Hilo { id: "q", proyecto: "x", titulo: "En la otra", cambio: hace_minutos(b.mesa.app, 1) }], proyectos: [Proyecto { id: "x", titulo: "Otro", ruta: "/x" }] })
+        assert b.se_ve("$LISTA/hilo-s2:q/abajo/equipo") && !b.se_ve("$LISTA/hilo-s2:q/abajo/agente")
+        // Con una sola computadora no se dice cuál es.
+        actualizar(mut b.mesa.app, .Desconectar { servidor: "s2" })
+        b.dibujar()
+        assert !b.se_ve("$EN_A/abajo/equipo") && b.se_ve("$EN_A/abajo/agente")
+    }
+}
+
+test "la tarjeta de la fila sale después de un rato y no tapa la barra" {
+    provide { std.sys.Host } {
+        let b = banco_de_ejemplo("")
+        b.senalar(EN_A)
+        b.vueltas(1000)
+        assert !b.se_ve("tarjeta")
+        b.vueltas(1000 + 599_000_000)
+        assert !b.se_ve("tarjeta")
+        b.vueltas(1000 + 600_000_000)
+        assert b.se_ve("tarjeta/panel/proyecto") && b.se_ve("tarjeta/panel/equipo") && b.se_ve("tarjeta/panel/modelo") && !b.se_ve("tarjeta/panel/rama")
+        let (panel, fila) = (b.rect("tarjeta/panel"), b.rect(EN_A))
+        assert panel.x > fila.x + fila.w && panel.y == fila.y
+        // De una fila a otra, enseguida; y tocarla la saca.
+        b.senalar("$LISTA/hilo-s1:b")
+        b.vueltas(1000 + 700_000_000)
+        assert b.se_ve("tarjeta") && b.rect("tarjeta/panel").y == b.rect("$LISTA/hilo-s1:b").y
+        b.tocar("$LISTA/hilo-s1:b")
+        assert b.mesa.app.hilo == "b"
+        b.vueltas(1000 + 5_000_000_000)
+        assert !b.se_ve("tarjeta")
+        // Con el menú abierto no sale.
+        b.abrir_menu("a")
+        b.vueltas(1000 + 9_000_000_000)
+        assert !b.se_ve("tarjeta")
+    }
+}
+
+test "sin ningún hilo abierto se puede empezar uno, o conectar una computadora" {
+    provide { std.sys.Host } {
+        let b = Banco.nuevo("/h", "")
+        b.tocar("$CHAT/vacio/equipos")
+        assert b.mesa.app.pagina is .Equipos
+        let b = banco_de_ejemplo("")
+        actualizar(mut b.mesa.app, .ElegirProyecto { servidor: "s1", id: "t4" })
+        b.mesa.app.cerrar_hilo()
+        b.dibujar()
+        b.tocar("$CHAT/vacio/empezar")
+        b.vueltas(0)
+        assert b.mesa.app.nuevo && b.mesa.app.proyecto == "s1:t4" && b.escena.focused() == id_de("$COMP/campo")
+        // Con las computadoras caídas, el botón lleva a ellas.
+        b.mesa.app.nuevo = false
+        for id in ["s1", "s2"] { b.avisar_de(id, .Cambio { enlace: .Cortado }) }
+        assert b.se_ve("$CHAT/vacio/equipos") && !b.se_ve("$CHAT/vacio/empezar")
+    }
+}
+
+priv fn Banco.es_fila_amarilla(b: Banco, ruta: str) -> bool {
+    let d = b.escena.slab.v.decl
+    let i = d.find(id_de(ruta)) ?? return false
+    let estilo = d.style_of(i.to_u64())
+    estilo.bg is .Some(c) && c.a > 0.0 && c.r > c.g && c.r > c.b && estilo.hover_bg is .Some(h) && h.r >= c.r
+}
+
+test "borradores de barra: el chat sin enviar va primero y en el existente el lápiz precede al proyecto" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-borradores-barra-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let b = banco_de_ejemplo(tmp.join("t4.db")?)
+        let dir = std.sys.Env.var("T4_FOTOS_AGENTES") ?? ""
+        let nuevo = "$LISTA/borrador-nuevo s1:atlas"
+        let texto = "quiero que veas lo que sucede con los cambios pendientes"
+        b.escribir("$COMP/campo", "", "respuesta pendiente")
+        b.empezar_en("s1:atlas")
+        b.escribir("$COMP/campo", "", texto)
+        assert !b.se_ve(nuevo)
+        b.tocar("$LISTA/hilo-s1:b")
+        assert b.es_fila_amarilla(nuevo) && b.es_fila_amarilla(EN_A)
+        assert b.rect(nuevo).y < b.rect("$LISTA/fin-borradores").y && b.rect("$LISTA/fin-borradores").y < b.rect("$LISTA/hilo-s1:b").y
+        assert b.dice_en_pantalla("quiero que veas")
+        for fila in ["$nuevo/arriba", "$EN_A/cima/arriba"] {
+            let lapiz = b.rect("$fila/borrador")
+            assert lapiz.x + lapiz.w < b.rect("$fila/insignia").x
+        }
+        assert b.se_ve("$EN_A/cima/arriba/como/estado") && b.se_ve("$EN_A/abajo/subagentes")
+        if !dir.is_empty() {
+            b.avisar(leer_foto("b", cur(r#"{"projection":{"turnItems":[
+                {"id":"u","ordinal":1,"type":"user_message","createdBy":"user","text":"Revisá los permisos antes de publicar la versión."},
+                {"id":"a","ordinal":2,"type":"assistant_message","status":"completed","text":"El instalador ya funciona sin permisos de administrador. Quedan dos nombres por actualizar en las pruebas."},
+                {"id":"m","ordinal":3,"type":"user_message","createdBy":"agent","senderThreadId":"a","inputIntent":"steer","status":"completed","text":"Autorizado: cambiá esos dos nombres y corré la última tanda sobre el código definitivo."},
+                {"id":"r","ordinal":4,"type":"assistant_message","status":"completed","text":"Cambio esos dos nombres y vuelvo a correr las pruebas."}
+            ]}}"#))?)
+            assert b.foto("$dir/borradores.png", 1190.0, 780.0)
+        }
+        b.mesa.app.densa = true
+        b.dibujar()
+        assert b.es_fila_amarilla(EN_A) && b.rect("$EN_A/borrador").x < b.rect("$EN_A/insignia").x
+        b.mesa.app.densa = false
+        b.dibujar()
+        b.tocar(nuevo)
+        assert b.mesa.app.nuevo && b.mesa.app.proyecto == "s1:atlas" && b.mensaje() == texto
+        assert b.se_ve(nuevo) && !b.es_fila_amarilla(nuevo)
+        b.escribir("$COMP/campo", texto, "")
+        b.tocar(EN_A)
+        assert !b.se_ve(nuevo) && !b.se_ve("$LISTA/fin-borradores") && b.mensaje() == "respuesta pendiente"
+        assert !b.se_ve("$EN_A/cima/arriba/borrador")
+    }
+}
+
+test "borradores de barra: el celular retoma un chat sin proyecto y un hilo existente" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-borrador-movil-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let b = celular(tmp.join("t4.db")?)
+        b.avisar(.ProyectoPuesto { proyecto: scratch_pc("s1") })
+        b.tocar("$LISTA/hilo-s1:h")
+        actualizar(mut b.mesa.app, al_escribir(.Mensaje, "pendiente"))
+        actualizar(mut b.mesa.app, mov(.Volver))
+        actualizar(mut b.mesa.app, .NuevoEn { servidor: "s1", id: "np-s1" })
+        actualizar(mut b.mesa.app, al_escribir(.Mensaje, "quiero que veas este cambio"))
+        actualizar(mut b.mesa.app, mov(.Volver))
+        b.dibujar()
+        let nueva = "$LISTA/borrador-nuevo s1:np-s1"
+        let existente = "$LISTA/hilo-s1:h"
+        assert b.es_fila_amarilla(nueva) && b.es_fila_amarilla(existente)
+        assert b.rect("$existente/textos/arriba/borrador").x < b.rect("$existente/textos/arriba/insignia").x
+        let dir = std.sys.Env.var("T4_FOTOS_AGENTES") ?? ""
+        if !dir.is_empty() { assert b.foto("$dir/borradores-movil.png", 360.0, 800.0) }
+        b.tocar(nueva)
+        assert b.mesa.app.nuevo && b.mensaje() == "quiero que veas este cambio"
+        actualizar(mut b.mesa.app, mov(.Volver))
+        b.dibujar()
+        b.tocar(existente)
+        assert b.mensaje() == "pendiente"
+    }
+}
+
+test "barra: títulos y estados en regular, dos líneas y color propio incluso en la fila activa" {
+    provide { std.sys.Host } {
+        let b = banco_de_ejemplo("")
+        for densa in [false, true] {
+            b.mesa.app.densa = densa
+            b.dibujar()
+            for id in ["a", "b", "c", "d", "e"] {
+                let fila = "$LISTA/hilo-s1:$id"
+                let ruta = if densa { "$fila/cima/nombre/titulo" } else { "$fila/abajo/titulo" }
+                let estado = if densa { "$fila/cima/nombre/como/estado" } else { "$fila/cima/arriba/como/estado" }
+                let d = b.escena.slab.v.decl
+                let titulo = d.style_of((d.find(id_de(ruta)) ?? 0).to_u64())
+                assert b.se_ve(ruta) && titulo.font.face == ui.FACE_REGULAR && titulo.font.effective_pt() == 14.0
+                assert titulo.color is .Some(c) && c.r <= hex(0xb5b6b9).r
+                assert b.se_ve(estado) && d.style_of((d.find(id_de(estado)) ?? 0).to_u64()).font.face == ui.FACE_REGULAR
+                assert b.rect(fila).h == (if densa { 36.0 } else { 58.0 })
+            }
+        }
+    }
+}

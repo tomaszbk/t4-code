@@ -1,0 +1,175 @@
+/// Solo inspeccionamos lo que sale de Banco. Ni T3 ni el navegador se ejecutan.
+namespace t4
+
+priv const SITIO_PRUEBA: str = "http://localhost:3000/app/A%20B?x=1&y=a%2Fb#parte"
+priv const HOJA_SITIO: str = "sitio/centro/panel/cuerpo"
+priv const TAB_SITIO: str = r#"{"threadId":"h","tabId":"tab","runtime":"server","navStatus":{"_tag":"Loading","url":"http://localhost:3000/app/A%20B?x=1&y=a%2Fb#parte","title":""}}"#
+
+/// El enlace entero puede saltar al segundo renglón después de «Ver ».
+priv fn Banco.tocar_sitio(mut b: Banco) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } {
+    let ruta = "$CHAT/mensajes-s2:h/item-a/texto/b-0"
+    let linea: u64 = if b.se_ve("$ruta/en-0-0/toca") { 0 } else { 1 }
+    b.tocar("$ruta/en-0-$linea/toca")
+}
+
+priv fn banco_de_sitio(movil: bool) -> Banco
+    needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } fails { std.json.Bad } {
+    let b = Banco.nuevo("/h", "")
+    b.vincular("s2", "Atlas")
+    let c = leer_config(std.json.Cursor.new(r#"{"environment":{"capabilities":{"serverBrowser":true}},"settings":{"enablePreviewTunnel":false}}"#))?
+    b.avisar_de("s2", .Configurado { config: c })
+    b.avisar_de("s2", .AccesoEquipos { acceso: leer_acceso_equipos(r#"{"authenticated":true,"permissions":["preview:operate"]}"#) })
+    b.avisar_de("s2", .Lista { proyectos: [Proyecto { id: "p", titulo: "Web", ruta: "/x" }], hilos: [Hilo { id: "h", proyecto: "p", titulo: "Sitio" }] })
+    b.tocar("$LISTA/hilo-s2:h")
+    b.avisar_de("s2", .Foto { hilo: "h", subagentes: [], items: [Item { id: "a", tipo: .Asistente, texto: "Ver $SITIO_PRUEBA", mensaje: "m" }] })
+    if movil { b.en_celular(); b.estirar(360.0, 800.0) }
+    b.mesa.app.ordenes.clear()
+    b
+}
+
+test "en escritorio y Android el mismo enlace local permite elegir una sola computadora" {
+    provide { std.sys.Host } {
+        for movil in [false, true] {
+            let b = banco_de_sitio(movil)?
+            b.tocar_sitio()
+            assert b.mesa.app.ordenes.is_empty() && b.entra("$HOJA_SITIO/equipo") && b.entra("$HOJA_SITIO/local")
+            assert b.dice_en_pantalla("Atlas") && b.campos_que_estan().is_empty()
+            if movil { assert b.atras() } else { b.tocar("$HOJA_SITIO/cerrar") }
+            assert b.mesa.app.modal is .Ninguno && b.mesa.app.ordenes.is_empty()
+            b.tocar_sitio()
+            b.tocar("$HOJA_SITIO/local")
+            let locales = std.mem.take(mut b.mesa.app.ordenes)
+            assert locales.len() == 1 && locales[0] is .AbrirEnlace { url } && url == SITIO_PRUEBA
+            b.tocar_sitio()
+            let clave = b.mesa.app.sitio.clave
+            b.tocar("$HOJA_SITIO/equipo")
+            actualizar(mut b.mesa.app, .AbrirSitio { clave, en_equipo: true })
+            let pedidos = std.mem.take(mut b.mesa.app.ordenes)
+            assert pedidos.len() == 1 && b.se_ve("$HOJA_SITIO/espera")
+            let .A { servidor, encargo: .Preguntar { de: .Sitio { clave: k }, metodo, carga } } = pedidos[0] else { assert false; return }
+            assert k == clave && servidor == "s2" && metodo == "preview.open"
+            assert carga == r#"{"threadId":"h","url":"http://localhost:3000/app/A%20B?x=1&y=a%2Fb#parte","runtime":"server","reveal":true}"#
+            b.avisar_de("s2", .Dato { de: .Sitio { clave }, valor: TAB_SITIO, error: "" })
+            assert b.se_ve("$HOJA_SITIO/cargando") && !b.se_ve("$HOJA_SITIO/lista") && b.mesa.app.ordenes.is_empty()
+        }
+    }
+}
+
+test "sólo el host local del hilo remoto ofrece la vista del proyecto" {
+    provide { std.sys.Host } {
+        let b = banco_de_sitio(false)?
+        for url in ["https://LOCALHOST.:443/?q=1", "http://127.0.0.1:5173", "https://[::1]:8443/App", "http://dev.localhost", "http://0.0.0.0:8080/"] {
+            b.mesa.app.abrir_vinculo(.Web { url: url.clone() })
+            assert b.mesa.app.modal is .Sitio && b.mesa.app.ordenes.is_empty()
+            actualizar(mut b.mesa.app, .Abrir { modal: .Ninguno })
+        }
+        for url in ["https://localhost.example.org/", "https://example.org/?next=http://localhost:3000/", "https://127.0.0.1.example.org/", "http://192.168.1.2/"] {
+            b.mesa.app.abrir_vinculo(.Web { url: url.clone() })
+            let ordenes = std.mem.take(mut b.mesa.app.ordenes)
+            assert b.mesa.app.modal is .Ninguno && ordenes.len() == 1 && ordenes[0] is .AbrirEnlace { url: u } && u == url
+        }
+        for url in ["http://name@localhost/", "http://localhost@other.example/", "http://localhost:65536/", "http://localhost\\other.example/"] {
+            b.mesa.app.abrir_vinculo(.Web { url: url.clone() })
+            assert b.mesa.app.modal is .Ninguno && b.mesa.app.ordenes.is_empty()
+        }
+        b.mesa.app.equipos[0].propio = true
+        b.mesa.app.abrir_vinculo(.Web { url: SITIO_PRUEBA })
+        assert b.mesa.app.modal is .Ninguno && b.mesa.app.ordenes[0] is .AbrirEnlace { url } && url == SITIO_PRUEBA
+    }
+}
+
+test "el permiso de vista y la capacidad se vuelven a verificar al confirmar" {
+    provide { std.sys.Host } {
+        assert leer_acceso_equipos(r#"{"authenticated":true,"scopes":["orchestration:operate"]}"#) is .Some(p) && p.abrir_sitio
+        assert leer_acceso_equipos(r#"{"authenticated":true,"permissions":[],"scopes":["orchestration:operate"]}"#) is .Some(p) && !p.abrir_sitio
+        for caso in ["permiso", "desconocido", "viejo", "sin red", "muy largo"] {
+            let b = banco_de_sitio(false)?
+            if caso == "muy largo" {
+                b.mesa.app.abrir_vinculo(.Web { url: "http://localhost:3000/${"a".repeat(2048)}" })
+                b.dibujar()
+            } else { b.tocar_sitio() }
+            let clave = b.mesa.app.sitio.clave
+            if caso == "permiso" { b.avisar_de("s2", .AccesoEquipos { acceso: leer_acceso_equipos(r#"{"authenticated":true,"permissions":["orchestration:operate"]}"#) }) }
+            if caso == "desconocido" { b.avisar_de("s2", .AccesoEquipos { acceso: .None }) }
+            if caso == "viejo" { b.avisar_de("s2", .Configurado { config: Config {} }) }
+            if caso == "sin red" { b.avisar_de("s2", .Cambio { enlace: .Cortado }) }
+            assert b.se_ve("$HOJA_SITIO/limite") && !b.se_ve("$HOJA_SITIO/equipo") && b.se_ve("$HOJA_SITIO/local")
+            b.mesa.app.ordenes.clear()
+            actualizar(mut b.mesa.app, .AbrirSitio { clave, en_equipo: true })
+            assert b.mesa.app.ordenes.is_empty()
+            b.tocar("$HOJA_SITIO/local")
+            assert b.mesa.app.ordenes.len() == 1 && b.mesa.app.ordenes[0] is .AbrirEnlace { .. }
+        }
+    }
+}
+
+test "no se confunden equipos, toques ni respuestas de otra pestaña" {
+    provide { std.sys.Host } {
+        let b = banco_de_sitio(false)?
+        b.vincular("s3", "Otra")
+        b.tocar_sitio()
+        let vieja = b.mesa.app.sitio.clave
+        b.tocar("$HOJA_SITIO/equipo")
+        b.mesa.app.ordenes.clear()
+        b.tocar("$HOJA_SITIO/cerrar")
+        b.tocar_sitio()
+        let clave = b.mesa.app.sitio.clave
+        actualizar(mut b.mesa.app, .AbrirSitio { clave: vieja, en_equipo: false })
+        assert b.mesa.app.ordenes.is_empty() && clave != vieja
+        b.tocar("$HOJA_SITIO/equipo")
+        b.mesa.app.ordenes.clear()
+        b.avisar_de("s2", .Dato { de: .Sitio { clave: vieja }, valor: TAB_SITIO, error: "" })
+        b.avisar_de("s3", .Dato { de: .Sitio { clave }, valor: TAB_SITIO, error: "" })
+        assert b.se_ve("$HOJA_SITIO/espera")
+        b.mesa.app.elegir_hilo("s3", "h", "Otro")
+        b.mesa.app.ordenes.clear()
+        b.avisar_de("s2", .Dato { de: .Sitio { clave }, valor: TAB_SITIO, error: "" })
+        actualizar(mut b.mesa.app, .AbrirVinculo { origen: ("s2", "h"), destino: .Web { url: SITIO_PRUEBA } })
+        assert b.mesa.app.modal is .Ninguno && b.mesa.app.sitio.clave == 0 && b.mesa.app.ordenes.is_empty()
+    }
+}
+
+test "la terminal ofrece la misma elección solo al tocar un enlace del hilo activo" {
+    provide { std.sys.Host } {
+        let b = banco_de_sitio(false)?
+        b.tocar("$CHAT/cabeza/terminal")
+        b.mesa.app.ordenes.clear()
+        b.mesa.app.cumplir([.OpenLink(.Url(SITIO_PRUEBA))], true)
+        assert b.mesa.app.modal is .Ninguno && b.mesa.app.ordenes.is_empty()
+        b.mesa.app.cumplir([.OpenLink(.Url(SITIO_PRUEBA))], false)
+        b.dibujar()
+        assert b.se_ve("$HOJA_SITIO/equipo") && b.se_ve("$HOJA_SITIO/local") && b.mesa.app.ordenes.is_empty()
+    }
+}
+
+test "al dormir Android descarta la elección del sitio y la respuesta pendiente" {
+    provide { std.sys.Host } {
+        let b = banco_de_sitio(true)?
+        b.tocar_sitio()
+        let clave = b.mesa.app.sitio.clave
+        b.tocar("$HOJA_SITIO/equipo")
+        b.mesa.app.ordenes.clear()
+        b.mesa.app.dormir()
+        assert b.mesa.app.sitio.clave == 0 && b.mesa.app.modal is .Ninguno
+        b.mesa.app.ordenes.clear()
+        b.avisar_de("s2", .Dato { de: .Sitio { clave }, valor: TAB_SITIO, error: "" })
+        assert b.mesa.app.modal is .Ninguno && b.mesa.app.ordenes.is_empty()
+    }
+}
+
+test "un rechazo, una pestaña incompatible o una carga fallida no abren el navegador local" {
+    provide { std.sys.Host } {
+        let b = banco_de_sitio(true)?
+        for caso in [("", "private-error", "duda"), ("{}", "", "duda"), (TAB_SITIO.replace("server", "desktop"), "", "duda"),
+            (TAB_SITIO.replace("Loading", "Success").replace("3000", "7000"), "", "duda"),
+            (TAB_SITIO.replace("Loading", "LoadFailed"), "", "fallo"), (TAB_SITIO.replace("Loading", "Success"), "", "lista")] {
+            b.tocar_sitio()
+            let clave = b.mesa.app.sitio.clave
+            b.tocar("$HOJA_SITIO/equipo")
+            b.mesa.app.ordenes.clear()
+            b.avisar_de("s2", .Dato { de: .Sitio { clave }, valor: caso.0.clone(), error: caso.1.clone() })
+            assert b.se_ve("$HOJA_SITIO/${caso.2}") && !b.dice_en_pantalla("private-error") && b.mesa.app.ordenes.is_empty()
+            b.tocar("$HOJA_SITIO/cerrar")
+        }
+    }
+}

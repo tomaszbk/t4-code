@@ -1,0 +1,511 @@
+/// Lo que T4 guarda en esta máquina, en SQLite puro (`bsqlite`): servidores, proyectos e hilos.
+///
+/// T3 nightly (#64302) devuelve el espacio libre con `auto_vacuum = INCREMENTAL`. `bsqlite` v0.0.22
+/// rechaza ese PRAGMA y no escribe en una base que lo tenga, así que acá `reclamar` hace `VACUUM`.
+namespace t4
+
+pub struct ProyectoLocal {
+    pub id: str
+    /// Vacío si solo existe acá.
+    pub servidor: str = ""
+    pub titulo: str
+    pub ruta: str
+    pub vcs: Vcs
+    pub icono: IconoElegido = IconoElegido {}
+    pub favicon: str = ""
+    pub scripts: Vec<ScriptDeProyecto> = []
+    /// El remoto de Git y la carpeta adentro, o la identidad del repositorio de Kai.
+    pub repositorio: str = ""
+    pub remoto: str = ""
+    pub raiz: str = ""
+}
+
+pub fn ProyectoLocal.clave(p: ProyectoLocal) -> str { clave_de(p.servidor, p.id) }
+
+/// Un servidor de T3 ya vinculado. Su credencial no está acá: la guarda `Llavero`.
+@derive(Eq) pub struct Servidor {
+    pub id: str
+    /// Por la que se entra ahora.
+    pub direccion: str
+    pub nombre: str
+    /// Las otras que se conocen.
+    pub rutas: Vec<Ruta> = []
+}
+
+/// La lista de un servidor tal como estaba en `marca`.
+pub struct ListaGuardada { pub marca: Marca, pub hilos: Vec<Hilo>, pub proyectos: Vec<Proyecto> }
+
+/// Un hilo abierto tal como estaba en `marca`.
+@derive(std.Json) pub struct VistaGuardada {
+    /// El formato 1 conserva la autoría incluso si el hilo no tiene origen.
+    pub formato: u64 = 1
+    pub marca: Marca
+    pub origen: Option<OrigenHilo> = .None
+    pub items: Vec<Item>
+    pub cierres: Vec<CierrePregunta> = []
+    pub subagentes: Vec<Subagente>
+    pub cola: Vec<EnCola> = []
+    pub turno: TurnoCola = TurnoCola {}
+    pub guia: Guia = .NoSeSabe
+    /// Con qué se pide lo anterior; vacío si está todo.
+    pub antes: str = ""
+    pub contexto: Contexto = Contexto {}
+}
+
+@derive(Copy, Eq, Show) pub struct AlmacenInfo {
+    pub bytes_totales: i64
+    pub bytes_recuperables: i64
+}
+
+pub linear struct Almacen {
+    priv db: bsqlite.Database
+    pub ruta: str
+}
+
+/// Cada marca se guarda en la misma transacción que los datos que describe: una sin los otros haría
+/// que el servidor mande solo lo nuevo sobre una lista vieja.
+priv const ESQUEMA: str = """
+    CREATE TABLE IF NOT EXISTS proyectos (
+        id TEXT PRIMARY KEY, titulo TEXT NOT NULL, ruta TEXT NOT NULL, vcs TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS sesiones_kai (
+        servidor TEXT NOT NULL, hilo TEXT NOT NULL, proyecto_ruta TEXT NOT NULL,
+        rama TEXT NOT NULL, ruta TEXT NOT NULL, cerrada INTEGER NOT NULL, PRIMARY KEY (servidor, hilo)
+    );
+    CREATE TABLE IF NOT EXISTS proyectos_logicos (
+        servidor TEXT NOT NULL, proyecto TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY (servidor, proyecto)
+    );
+    CREATE TABLE IF NOT EXISTS continuidad (
+        logico_id TEXT NOT NULL, generacion INTEGER NOT NULL, servidor TEXT NOT NULL, hilo TEXT NOT NULL, proyecto TEXT NOT NULL,
+        rama TEXT NOT NULL, ruta TEXT NOT NULL, maquina_kai TEXT NOT NULL, commit_wip TEXT NOT NULL, revision_wip TEXT NOT NULL,
+        padres TEXT NOT NULL, fecha TEXT NOT NULL, estado TEXT NOT NULL, revision_base TEXT NOT NULL, resumen TEXT NOT NULL,
+        PRIMARY KEY (servidor, hilo)
+    );
+    CREATE TABLE IF NOT EXISTS ajustes (clave TEXT PRIMARY KEY, valor TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS equipos (
+        id TEXT PRIMARY KEY, direccion TEXT NOT NULL, nombre TEXT NOT NULL, orden INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS rutas (
+        servidor TEXT NOT NULL, direccion TEXT NOT NULL, aprendida INTEGER NOT NULL, PRIMARY KEY (servidor, direccion)
+    );
+    CREATE TABLE IF NOT EXISTS listas (
+        servidor TEXT PRIMARY KEY, secuencia INTEGER NOT NULL, registro TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS filas (
+        servidor TEXT NOT NULL, clase TEXT NOT NULL, id TEXT NOT NULL, datos TEXT NOT NULL,
+        PRIMARY KEY (servidor, clase, id)
+    );
+    CREATE TABLE IF NOT EXISTS vistas (
+        servidor TEXT NOT NULL, hilo TEXT NOT NULL, uso INTEGER NOT NULL, datos TEXT NOT NULL,
+        PRIMARY KEY (servidor, hilo)
+    );
+    CREATE TABLE IF NOT EXISTS borradores (clave TEXT PRIMARY KEY, datos TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS skills (
+        slug TEXT PRIMARY KEY, nombre TEXT NOT NULL, descripcion TEXT NOT NULL, contenido TEXT NOT NULL,
+        habilitada INTEGER NOT NULL, claude INTEGER NOT NULL, codex INTEGER NOT NULL, antigravity INTEGER NOT NULL,
+        actualizada_en INTEGER NOT NULL, borrada INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS skills_sync (
+        servidor TEXT NOT NULL, slug TEXT NOT NULL, huella TEXT NOT NULL, PRIMARY KEY (servidor, slug)
+    );
+    """
+
+/// Cuántos hilos abiertos se recuerdan enteros.
+priv const VISTAS: i64 = 80
+
+/// Cuántas veces se prueba abrir la base que otra conexión tiene tomada, y cada cuánto: medio segundo en total.
+priv const INTENTOS: u64 = 100
+priv const ENTRE_INTENTOS_MS: i64 = 5
+
+/// La última conexión que se cierra pasa el WAL a la base con el archivo entero tomado, y `bsqlite` rechaza en el acto a
+/// quien abra en ese momento: `set_busy_timeout` recién vale con la base abierta. Eso dura milisegundos, así que se espera acá.
+pub fn Almacen.abrir(ruta: str) -> Almacen needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+    for _i in 0..INTENTOS {
+        match move (try abrir_ya(ruta)) {
+            .Ok(a) => return move a,
+            .Err(e) => if !(e is .Busy) { fail e },
+        }
+        std.sys.Clock.sleep(std.time.millis(ENTRE_INTENTOS_MS))
+    }
+    abrir_ya(ruta)?
+}
+
+priv fn abrir_ya(ruta: str) -> Almacen needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(ruta)?
+    errdefer bsqlite.Database.close(move db)
+    db.set_busy_timeout(std.time.millis(2000))
+    let _ = db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")?
+    let _ = db.exec(ESQUEMA)?
+    Almacen { db: move db, ruta: ruta.clone() }
+}
+
+pub fn Almacen.cerrar(move a: Almacen) needs { std.sys.Fs } {
+    let Almacen { db, .. } = move a
+    bsqlite.Database.close(move db)
+}
+
+/// Falso si `bsqlite` ya no deja usar esta conexión: solo queda cerrarla.
+pub fn Almacen.sirve(a: Almacen) -> bool { !a.db.is_poisoned() }
+
+pub fn Almacen.guardar_proyecto(mut a: Almacen, p: ProyectoLocal) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = a.db.exec_params(
+        """
+        INSERT INTO proyectos (id, titulo, ruta, vcs) VALUES (?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET titulo = excluded.titulo, ruta = excluded.ruta, vcs = excluded.vcs
+        """
+        [
+            bsqlite.OwnedVal.text(p.id), bsqlite.OwnedVal.text(p.titulo)
+            bsqlite.OwnedVal.text(p.ruta), bsqlite.OwnedVal.text(p.vcs.etiqueta())
+        ]
+    )?
+}
+
+pub fn Almacen.olvidar_proyecto(mut a: Almacen, id: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = a.db.exec_params("DELETE FROM proyectos WHERE id = ?", [bsqlite.OwnedVal.text(id)])?
+}
+
+pub fn Almacen.proyectos(mut a: Almacen) -> Vec<ProyectoLocal> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rs = a.db.query("SELECT id, titulo, ruta, vcs FROM proyectos ORDER BY titulo, ruta")?
+    let out: Vec<ProyectoLocal> = []
+    for i in 0..rs.len() {
+        out.push(ProyectoLocal {
+            id: celda(rs, i, 0), titulo: celda(rs, i, 1), ruta: celda(rs, i, 2), vcs: Vcs.desde_texto(celda(rs, i, 3))
+        })
+    }
+    out
+}
+
+pub fn Almacen.guardar_sesion_kai(mut a: Almacen, x: SesionKai) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = a.db.exec_params(
+        "INSERT OR REPLACE INTO sesiones_kai (servidor,hilo,proyecto_ruta,rama,ruta,cerrada) VALUES (?,?,?,?,?,?)"
+        [
+            bsqlite.OwnedVal.text(x.servidor), bsqlite.OwnedVal.text(x.hilo), bsqlite.OwnedVal.text(x.proyecto_ruta)
+            bsqlite.OwnedVal.text(x.rama), bsqlite.OwnedVal.text(x.ruta), .Int(if x.cerrada { 1 } else { 0 })
+        ]
+    )?
+}
+
+pub fn Almacen.sesiones_kai(mut a: Almacen) -> Vec<SesionKai> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rs = a.db.query("SELECT servidor,hilo,proyecto_ruta,rama,ruta,cerrada FROM sesiones_kai")?
+    let out: Vec<SesionKai> = []
+    for i in 0..rs.len() {
+        out.push(SesionKai { servidor: celda(rs, i, 0), hilo: celda(rs, i, 1), proyecto_ruta: celda(rs, i, 2), rama: celda(rs, i, 3), ruta: celda(rs, i, 4), cerrada: entero(rs, i, 5) != 0 })
+    }
+    out
+}
+
+/// Son pocos: se reescriben enteros.
+pub fn Almacen.guardar_proyectos_logicos(mut a: Almacen, xs: [ProyectoLogico]) needs { std.sys.Fs } fails { bsqlite.Error } {
+    a.db.transaction { mut db =>
+        let _ = db.exec("DELETE FROM proyectos_logicos")?
+        for x in xs {
+            for m in x.miembros {
+                let (servidor, proyecto) = cortar_en(m, ":")
+                let _ = db.exec_params("INSERT INTO proyectos_logicos (servidor,proyecto,id) VALUES (?,?,?)", [bsqlite.OwnedVal.text(servidor), bsqlite.OwnedVal.text(proyecto), bsqlite.OwnedVal.text(x.id)])?
+            }
+        }
+    }?
+}
+
+pub fn Almacen.proyectos_logicos(mut a: Almacen) -> Vec<ProyectoLogico> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rs = a.db.query("SELECT id,servidor,proyecto FROM proyectos_logicos ORDER BY id,rowid")?
+    let out: Vec<ProyectoLogico> = []
+    for i in 0..rs.len() {
+        let id = celda(rs, i, 0)
+        if out.is_empty() || out[out.len() - 1].id != id { out.push(ProyectoLogico { id }) }
+        let ultimo = out.len() - 1
+        out[ultimo].miembros.push(clave_de(celda(rs, i, 1), celda(rs, i, 2)))
+    }
+    out
+}
+
+/// En Git la base ya está en padres. La misma columna guarda la marca sin migrar las bases de Kai (revisiones hexadecimales).
+priv const GIT_SUCIO: str = "git:sucio"
+
+/// Todas juntas: un relevo cambia dos generaciones a la vez.
+pub fn Almacen.guardar_continuidades(mut a: Almacen, xs: [Continuidad]) needs { std.sys.Fs } fails { bsqlite.Error } {
+    a.db.transaction { mut db =>
+        for x in xs {
+            let valores = [
+                bsqlite.OwnedVal.text(x.logico_id), bsqlite.OwnedVal.text(x.servidor), bsqlite.OwnedVal.text(x.hilo), bsqlite.OwnedVal.text(x.proyecto)
+                bsqlite.OwnedVal.text(x.rama), bsqlite.OwnedVal.text(x.ruta), bsqlite.OwnedVal.text(x.maquina_kai), bsqlite.OwnedVal.text(x.commit_wip)
+                bsqlite.OwnedVal.text(x.revision_wip), bsqlite.OwnedVal.text(x.padres), bsqlite.OwnedVal.text(x.fecha), bsqlite.OwnedVal.text(x.estado)
+                bsqlite.OwnedVal.text(if x.git_sucio { GIT_SUCIO } else { x.revision_base.clone() }), bsqlite.OwnedVal.text(x.resumen), .Int(x.generacion.to_i64())
+            ]
+            let _ = db.exec_params("INSERT OR REPLACE INTO continuidad (logico_id,servidor,hilo,proyecto,rama,ruta,maquina_kai,commit_wip,revision_wip,padres,fecha,estado,revision_base,resumen,generacion) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", valores)?
+        }
+    }?
+}
+
+pub fn Almacen.continuidades(mut a: Almacen) -> Vec<Continuidad> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rs = a.db.query("SELECT logico_id,servidor,hilo,proyecto,rama,ruta,maquina_kai,commit_wip,revision_wip,padres,fecha,estado,revision_base,resumen,generacion FROM continuidad")?
+    [Continuidad {
+        logico_id: celda(rs, i, 0), servidor: celda(rs, i, 1), hilo: celda(rs, i, 2), proyecto: celda(rs, i, 3), rama: celda(rs, i, 4), ruta: celda(rs, i, 5)
+        maquina_kai: celda(rs, i, 6), commit_wip: celda(rs, i, 7), revision_wip: celda(rs, i, 8), padres: celda(rs, i, 9), fecha: celda(rs, i, 10)
+        estado: celda(rs, i, 11), revision_base: if celda(rs, i, 12) == GIT_SUCIO { "" } else { celda(rs, i, 12) }, resumen: celda(rs, i, 13), generacion: entero(rs, i, 14).to_u64(), git_sucio: celda(rs, i, 12) == GIT_SUCIO
+    } for i in 0..rs.len()]
+}
+
+pub fn Almacen.guardar_ajuste(mut a: Almacen, clave: str, valor: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = a.db.exec_params(
+        "INSERT INTO ajustes (clave, valor) VALUES (?, ?) ON CONFLICT(clave) DO UPDATE SET valor = excluded.valor"
+        [bsqlite.OwnedVal.text(clave), bsqlite.OwnedVal.text(valor)]
+    )?
+}
+
+pub fn Almacen.ajuste(mut a: Almacen, clave: str) -> Option<str> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rs = a.db.query_params("SELECT valor FROM ajustes WHERE clave = ?", [bsqlite.OwnedVal.text(clave)])?
+    if rs.is_empty() { .None } else { .Some(celda(rs, 0, 0)) }
+}
+
+// --- Servidores ---
+
+pub fn Almacen.guardar_servidor(mut a: Almacen, s: Servidor) needs { std.sys.Fs } fails { bsqlite.Error } {
+    // `bsqlite` no admite subconsultas dentro de VALUES: el orden se lee aparte.
+    let orden = numero(mut a.db, "SELECT coalesce(max(orden), 0) + 1 FROM equipos")?
+    a.db.transaction { mut db =>
+        let _ = db.exec_params(
+            """
+            INSERT INTO equipos (id, direccion, nombre, orden) VALUES (?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET direccion = excluded.direccion, nombre = excluded.nombre
+            """
+            [bsqlite.OwnedVal.text(s.id), bsqlite.OwnedVal.text(s.direccion), bsqlite.OwnedVal.text(s.nombre), .Int(orden)]
+        )?
+        let _ = db.exec_params("DELETE FROM rutas WHERE servidor = ?", [bsqlite.OwnedVal.text(s.id)])?
+        for r in s.rutas {
+            let _ = db.exec_params(
+                "INSERT INTO rutas (servidor, direccion, aprendida) VALUES (?, ?, ?)"
+                [bsqlite.OwnedVal.text(s.id), bsqlite.OwnedVal.text(r.direccion), .Int(if r.aprendida { 1 } else { 0 })]
+            )?
+        }
+    }?
+}
+
+/// En el orden en que se vincularon.
+pub fn Almacen.servidores(mut a: Almacen) -> Vec<Servidor> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rs = a.db.query("SELECT id, direccion, nombre FROM equipos ORDER BY orden")?
+    let todos = [Servidor { id: celda(rs, i, 0), direccion: celda(rs, i, 1), nombre: celda(rs, i, 2) } for i in 0..rs.len()]
+    let otras = a.db.query("SELECT servidor, direccion, aprendida FROM rutas ORDER BY rowid")?
+    for i in 0..otras.len() {
+        for s in mut todos { if s.id == celda(otras, i, 0) { s.rutas.push(Ruta { direccion: celda(otras, i, 1), aprendida: celda(otras, i, 2) == "1" }) } }
+    }
+    todos
+}
+
+/// Lo borra con todo lo que se guardó de él.
+pub fn Almacen.olvidar_servidor(mut a: Almacen, id: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    a.db.transaction { mut db =>
+        for tabla in ["equipos WHERE id", "rutas WHERE servidor", "listas WHERE servidor", "filas WHERE servidor", "vistas WHERE servidor", "skills_sync WHERE servidor", "proyectos_logicos WHERE servidor", "continuidad WHERE servidor"] {
+            let _ = db.exec_params("DELETE FROM $tabla = ?", [bsqlite.OwnedVal.text(id)])?
+        }
+    }?
+}
+
+// --- La lista de cada servidor ---
+
+/// Lo que cambió en la lista de un servidor desde la última vez que se guardó.
+pub struct CambiosDeLista {
+    pub marca: Marca
+    /// Llegó una lista nueva: lo anterior se tira.
+    pub entera: bool
+    pub hilos: Vec<Hilo>
+    pub hilos_sacados: Vec<str>
+    pub proyectos: Vec<Proyecto>
+    pub proyectos_sacados: Vec<str>
+}
+
+pub fn Almacen.guardar_lista(mut a: Almacen, servidor: str, c: CambiosDeLista) needs { std.sys.Fs } fails { bsqlite.Error } {
+    a.db.transaction { mut db =>
+        if c.entera { let _ = db.exec_params("DELETE FROM filas WHERE servidor = ?", [bsqlite.OwnedVal.text(servidor)])? }
+        for h in c.hilos { poner_fila(mut db, Fila { servidor: servidor.clone(), clase: "hilo", id: h.id.clone() }, std.json.encode<Hilo>(h))? }
+        for p in c.proyectos { poner_fila(mut db, Fila { servidor: servidor.clone(), clase: "proyecto", id: p.id.clone() }, std.json.encode<Proyecto>(p))? }
+        for id in c.hilos_sacados { sacar_fila(mut db, servidor, "hilo", id)? }
+        for id in c.proyectos_sacados { sacar_fila(mut db, servidor, "proyecto", id)? }
+        let _ = db.exec_params(
+            """
+            INSERT INTO listas (servidor, secuencia, registro) VALUES (?, ?, ?)
+            ON CONFLICT(servidor) DO UPDATE SET secuencia = excluded.secuencia, registro = excluded.registro
+            """
+            [bsqlite.OwnedVal.text(servidor), .Int(c.marca.secuencia.to_i64()), bsqlite.OwnedVal.text(c.marca.registro)]
+        )?
+    }?
+}
+
+priv struct Fila { servidor: str, clase: str, id: str }
+
+priv fn poner_fila(mut db: bsqlite.Database, f: Fila, datos: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec_params(
+        """
+        INSERT INTO filas (servidor, clase, id, datos) VALUES (?, ?, ?, ?)
+        ON CONFLICT(servidor, clase, id) DO UPDATE SET datos = excluded.datos
+        """
+        [bsqlite.OwnedVal.text(f.servidor), bsqlite.OwnedVal.text(f.clase), bsqlite.OwnedVal.text(f.id), bsqlite.OwnedVal.text(datos)]
+    )?
+}
+
+priv fn sacar_fila(mut db: bsqlite.Database, servidor: str, clase: str, id: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec_params(
+        "DELETE FROM filas WHERE servidor = ? AND clase = ? AND id = ?"
+        [bsqlite.OwnedVal.text(servidor), bsqlite.OwnedVal.text(clase), bsqlite.OwnedVal.text(id)]
+    )?
+}
+
+/// Lo guardado se sigue viendo, pero cada servidor manda su lista entera la próxima vez.
+pub fn Almacen.releer_listas(mut a: Almacen) needs { std.sys.Fs } fails { bsqlite.Error } { let _ = a.db.exec("UPDATE listas SET secuencia = 0, registro = ''")? }
+
+/// Lo último guardado de un servidor. Si algo no se entiende (lo escribió otra versión), la marca sale
+/// en cero y el servidor manda todo de nuevo.
+pub fn Almacen.lista(mut a: Almacen, servidor: str) -> ListaGuardada needs { std.sys.Fs } fails { bsqlite.Error } {
+    let out = ListaGuardada { marca: Marca {}, hilos: [], proyectos: [] }
+    let quien = [bsqlite.OwnedVal.text(servidor)]
+    let marcas = a.db.query_params("SELECT secuencia, registro FROM listas WHERE servidor = ?", quien)?
+    if marcas.is_empty() { return out }
+    out.marca = Marca { secuencia: entero(marcas, 0, 0).to_u64(), registro: celda(marcas, 0, 1) }
+    let rs = a.db.query_params("SELECT clase, datos FROM filas WHERE servidor = ?", quien)?
+    for i in 0..rs.len() {
+        try {
+            if celda(rs, i, 0) == "hilo" { out.hilos.push(std.json.decode<Hilo>(celda(rs, i, 1))?) } else { out.proyectos.push(std.json.decode<Proyecto>(celda(rs, i, 1))?) }
+        } catch { std.json.Bad { .. } => { out.marca = Marca {} } }
+    }
+    out
+}
+
+// --- Los hilos abiertos ---
+
+pub fn Almacen.guardar_vista(mut a: Almacen, servidor: str, hilo: str, v: VistaGuardada) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let uso = numero(mut a.db, "SELECT coalesce(max(uso), 0) + 1 FROM vistas")?
+    let _ = a.db.exec_params(
+        """
+        INSERT INTO vistas (servidor, hilo, uso, datos) VALUES (?, ?, ?, ?)
+        ON CONFLICT(servidor, hilo) DO UPDATE SET uso = excluded.uso, datos = excluded.datos
+        """
+        [bsqlite.OwnedVal.text(servidor), bsqlite.OwnedVal.text(hilo), .Int(uso), bsqlite.OwnedVal.text(std.json.encode<VistaGuardada>(v))]
+    )?
+    let _ = a.db.exec_params("DELETE FROM vistas WHERE uso <= ?", [.Int(uso - VISTAS)])?
+}
+
+pub fn Almacen.vista(mut a: Almacen, servidor: str, hilo: str) -> Option<VistaGuardada> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rs = a.db.query_params("SELECT datos FROM vistas WHERE servidor = ? AND hilo = ?", [bsqlite.OwnedVal.text(servidor), bsqlite.OwnedVal.text(hilo)])?
+    if rs.is_empty() { return .None }
+    try {
+        let datos = celda(rs, 0, 0)
+        let v = std.json.decode<VistaGuardada>(datos)?
+        // Las vistas anteriores descartaban el origen y los autores. Mostrar lo guardado
+        // mientras se pide una foto que los incluya, incluso si no hubo nuevos eventos.
+        if std.json.Cursor.new(datos).u64_or("formato", 0)? == 0 && v.origen is .None { v.marca = Marca {} }
+        // Antes del traspaso visible se guardaba sólo el título de este paso. Conservar
+        // la vista local mientras se vuelve a pedir el historial con los dos modelos.
+        for it in v.items {
+            if it.tipo is .Paso && it.accion is .Aparte && it.texto is "handoff" | "Provider handoff" | "Imported context" | "Fork context" | "Merge-back context" {
+                v.marca = Marca {}
+                break
+            }
+        }
+        .Some(v)
+    } catch { std.json.Bad { .. } => .None }
+}
+
+/// Lo conversado en cada hilo guardado, con su clave. Uno que no se entiende no se cuenta.
+pub fn Almacen.vistas(mut a: Almacen) -> Vec<(str, Vec<Item>)> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rs = a.db.query("SELECT servidor, hilo, datos FROM vistas")?
+    let out: Vec<(str, Vec<Item>)> = []
+    for i in 0..rs.len() {
+        let v = try { std.json.decode<VistaGuardada>(celda(rs, i, 2))? } catch { std.json.Bad { .. } => continue }
+        out.push((clave_de(celda(rs, i, 0), celda(rs, i, 1)), v.items.clone()))
+    }
+    out
+}
+
+// --- Las skills globales ---
+
+pub fn Almacen.guardar_skills(mut a: Almacen, cuales: [Skill]) needs { std.sys.Fs } fails { bsqlite.Error } {
+    a.db.transaction { mut db =>
+        for k in cuales {
+            let _ = db.exec_params(
+                """
+                INSERT INTO skills (slug, nombre, descripcion, contenido, habilitada, claude, codex, antigravity, actualizada_en, borrada)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(slug) DO UPDATE SET nombre = excluded.nombre, descripcion = excluded.descripcion, contenido = excluded.contenido,
+                    habilitada = excluded.habilitada, claude = excluded.claude, codex = excluded.codex, antigravity = excluded.antigravity,
+                    actualizada_en = excluded.actualizada_en, borrada = excluded.borrada
+                """
+                [
+                    bsqlite.OwnedVal.text(k.slug), bsqlite.OwnedVal.text(k.nombre), bsqlite.OwnedVal.text(k.descripcion), bsqlite.OwnedVal.text(k.contenido)
+                    en_numero(k.habilitada), en_numero(k.claude), en_numero(k.codex), en_numero(k.antigravity), .Int(k.actualizada_en), en_numero(k.borrada)
+                ]
+            )?
+        }
+    }?
+}
+
+priv fn en_numero(b: bool) -> bsqlite.OwnedVal { .Int(if b { 1 } else { 0 }) }
+
+/// Todas, también las borradas.
+pub fn Almacen.skills(mut a: Almacen) -> Vec<Skill> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rs = a.db.query("SELECT slug, nombre, descripcion, contenido, habilitada, claude, codex, antigravity, actualizada_en, borrada FROM skills ORDER BY slug")?
+    [Skill {
+        slug: celda(rs, i, 0), nombre: celda(rs, i, 1), descripcion: celda(rs, i, 2), contenido: celda(rs, i, 3)
+        habilitada: entero(rs, i, 4) != 0, claude: entero(rs, i, 5) != 0, codex: entero(rs, i, 6) != 0, antigravity: entero(rs, i, 7) != 0
+        actualizada_en: entero(rs, i, 8), borrada: entero(rs, i, 9) != 0
+    } for i in 0..rs.len()]
+}
+
+/// Lo que ya tiene cada computadora. Reemplaza todo lo que se sabía de `servidor`.
+pub fn Almacen.guardar_al_dia(mut a: Almacen, servidor: str, tiene: [AlDia]) needs { std.sys.Fs } fails { bsqlite.Error } {
+    a.db.transaction { mut db =>
+        let _ = db.exec_params("DELETE FROM skills_sync WHERE servidor = ?", [bsqlite.OwnedVal.text(servidor)])?
+        for x in tiene {
+            if x.servidor != servidor { continue }
+            let _ = db.exec_params(
+                "INSERT INTO skills_sync (servidor, slug, huella) VALUES (?, ?, ?)"
+                [bsqlite.OwnedVal.text(servidor), bsqlite.OwnedVal.text(x.slug), bsqlite.OwnedVal.text(x.huella)]
+            )?
+        }
+    }?
+}
+
+pub fn Almacen.al_dia(mut a: Almacen) -> Vec<AlDia> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rs = a.db.query("SELECT servidor, slug, huella FROM skills_sync")?
+    [AlDia { servidor: celda(rs, i, 0), slug: celda(rs, i, 1), huella: celda(rs, i, 2) } for i in 0..rs.len()]
+}
+
+// --- Mantenimiento ---
+
+/// Cuánto ocupa la base y cuánto de eso está libre adentro.
+pub fn Almacen.info(mut a: Almacen) -> AlmacenInfo needs { std.sys.Fs } fails { bsqlite.Error } {
+    let pagina = numero(mut a.db, "PRAGMA page_size")?
+    AlmacenInfo {
+        bytes_totales: numero(mut a.db, "PRAGMA page_count")? * pagina
+        bytes_recuperables: numero(mut a.db, "PRAGMA freelist_count")? * pagina
+    }
+}
+
+/// Devuelve al disco las páginas libres y vacía el WAL. Contesta los bytes ganados.
+pub fn Almacen.reclamar(mut a: Almacen) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let antes = a.info()?
+    if antes.bytes_recuperables > 0 { let _ = a.db.exec("VACUUM")? }
+    let _ = a.db.exec("PRAGMA wal_checkpoint(TRUNCATE)")?
+    antes.bytes_totales - a.info()?.bytes_totales
+}
+
+priv fn numero(mut db: bsqlite.Database, sql: str) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rs = db.query(sql)?
+    if rs.cell(0, 0) is .Some(v) && v.as_i64() is .Some(n) { n } else { fail bsqlite.Error.Corrupt }
+}
+
+priv fn entero(rs: bsqlite.RowSet, fila: u64, columna: u64) -> i64 {
+    if rs.cell(fila, columna) is .Some(v) { v.as_i64() ?? 0 } else { 0 }
+}
+
+priv fn celda(rs: bsqlite.RowSet, fila: u64, columna: u64) -> str {
+    if rs.cell(fila, columna) is .Some(v) { v.as_str() ?? "" } else { "" }
+}
+
+pub fn texto_de_error_db(e: bsqlite.Error) -> str {
+    match e {
+        .Busy => "The local database is busy",
+        .Full => "The disk is full",
+        .Corrupt | .InvalidHeader | .Truncated => "The local database is damaged",
+        _ => "The local database failed",
+    }
+}

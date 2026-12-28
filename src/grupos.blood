@@ -1,0 +1,585 @@
+/// Lo que hizo el agente entre dos mensajes: qué fue cada paso, cómo se lo nombra, cómo se cuentan varios juntos y qué
+/// imágenes abrió. Las reglas son las de T3 (`MessagesTimeline.logic.ts` y `work-log/presentation.ts`).
+namespace t4
+
+/// Qué clase de paso fue. `Nada` es uno guardado por una versión que no lo anotaba: sale de su título.
+@derive(Copy, Eq, Show, std.Json) pub enum Accion {
+    Nada, Comando, Edita, Lee, Codigo, Archivos, Web, Navegador, Aparato, Otra
+    /// Va siempre en su propio renglón: una lista de tareas, una compactación.
+    Aparte
+}
+
+/// Una imagen que abrió el agente; `falta` mientras la está leyendo, que todavía puede no existir.
+@derive(Eq, Show) pub struct FotoVista { pub ruta: str, pub falta: bool }
+
+/// Un renglón de la conversación.
+@derive(Eq, Show) pub enum Renglon {
+    Entrada { cual: u64 }
+    /// Un paso de un grupo abierto.
+    Adentro { cual: u64 }
+    /// Lo que tardó un turno que ya terminó.
+    Turno { corrida: str, segundos: i64, pasos: bool, cuando: str = "", continua: bool = false, detenido: bool = false }
+    /// Varios pasos seguidos, contados.
+    Grupo { clave: str, cuales: Vec<u64>, abierto: bool }
+    /// Los pasos con los que está ahora: lo último que pensó y lo último que hizo.
+    Vivo { clave: str, cuales: Vec<u64>, abierto: bool }
+    /// Las imágenes que abrieron esos pasos. Se ven aunque el grupo esté cerrado.
+    Fotos { clave: str, fotos: Vec<FotoVista> }
+}
+
+// --- Qué fue ---
+
+/// Por el nombre de la herramienta, sin guiones ni mayúsculas. Uno con su servidor adelante (`mcp__x__y`) no se adivina.
+pub fn accion_de_herramienta(nombre: str) -> Accion {
+    let n = nombre.lower()
+    if n.contains("t3-code") || n.contains("t3_code") {
+        if n.contains("preview_") { return .Navegador }
+        if n.contains("device_") { return .Aparato }
+    }
+    if n.contains("__") || n.contains(".") || n.contains("/") { return .Otra }
+    match n.replace("_", "").replace("-", "").replace(" ", "") {
+        "read" | "readfile" | "viewfile" | "viewimage" => .Lee,
+        "bash" | "shell" | "terminal" | "runcommand" => .Comando,
+        "find" | "grep" | "glob" | "rg" | "ls" | "grepsearch" | "codebasesearch" | "findbyname" | "listdir" => .Codigo,
+        "edit" | "write" | "multiedit" | "writefile" | "writetofile" | "replacefilecontent" | "multireplacefilecontent" => .Edita,
+        "websearch" | "searchweb" => .Web,
+        _ => .Otra,
+    }
+}
+
+/// Por cómo empieza su título.
+pub fn accion_de_titulo(titulo: str) -> Accion {
+    let t = titulo.trim().lower()
+    if t == "ran" || t == "running" || t == "run" { return .Comando }
+    if t == "changed" { return .Edita }
+    for x in [
+        ("read ", Accion.Lee), ("searched the web", .Web), ("web search", .Web), ("searched files", .Archivos), ("searched ", .Codigo), ("ran ", .Comando)
+        ("edited ", .Edita), ("created ", .Edita), ("changed ", .Edita)
+    ] { if t.starts_with(x.0) { return x.1 } }
+    accion_de_herramienta(t)
+}
+
+pub fn Item.que_hizo(it: Item) -> Accion { if it.accion is .Nada { accion_de_titulo(it.texto) } else { it.accion } }
+
+/// Un paso o algo que pensó: lo que se junta con sus vecinos.
+pub fn Item.de_trabajo(it: Item) -> bool { (it.tipo is .Paso || it.tipo is .Pienso) && !(it.accion is .Aparte) }
+
+/// Los archivos que tocó. De uno guardado antes solo queda lo que dice su título.
+pub fn Item.que_rutas(it: Item) -> Vec<str> {
+    if !it.rutas.is_empty() { return it.rutas.clone() }
+    let t = it.texto.trim()
+    if !(it.que_hizo() is .Lee) || !t.lower().starts_with("read ") { return [] }
+    let ruta = t[5..t.len()].trim()
+    if ruta.contains("/") || ruta.contains(".") { [ruta] } else { [] }
+}
+
+// --- Cómo se dice ---
+
+/// La carpeta que tiene a `raiz`, con su barra; vacía si no hay una de verdad.
+priv fn carpeta_madre(raiz: str) -> str {
+    let base = raiz.trim()
+    while base.len() > 1 && base.ends_with("/") { base = base[0..base.len() - 1].clone() }
+    let i = base.rfind("/") catch { std.NotFound => return "" }
+    if i == 0 { "" } else { base[0..i + 1].clone() }
+}
+
+/// `formatWorkspaceRelativePath` de T3: adelante va el nombre de la carpeta del hilo. Un repo que está al lado del hilo se
+/// nombra igual, por su carpeta.
+pub fn ruta_corta(ruta: str, raiz: str) -> str {
+    let r = ruta.trim()
+    if r.starts_with("file://") { r = r[7..r.len()].clone() }
+    let base = raiz.trim()
+    while base.len() > 1 && base.ends_with("/") { base = base[0..base.len() - 1].clone() }
+    let nombre = nombre_de(base)
+    if base.len() < 2 || r.len() == 0 { return r }
+    if r == base { return nombre }
+    if !r.starts_with("/") && !r.starts_with("~") {
+        let suelta = if r.starts_with("./") { r[2..r.len()].clone() } else { r }
+        return if suelta.starts_with("$nombre/") || suelta.starts_with("../") { suelta } else { "$nombre/$suelta" }
+    }
+    if r.starts_with("$base/") { return "$nombre/${r[base.len() + 1..r.len()]}" }
+    let madre = carpeta_madre(base)
+    if madre.len() == 0 || !r.starts_with(madre) { return r }
+    let resto = r[madre.len()..r.len()].clone()
+    if resto.contains("/") { resto } else { r }
+}
+
+/// Todo en un renglón, con los espacios de a uno.
+pub fn en_un_renglon(t: str) -> str {
+    let out = ""
+    let blanco = true
+    for c in t.chars() {
+        let es = c == ' ' || c == '\n' || c == '\r' || c == '\t'
+        if es && blanco { continue }
+        std.text.push_scalar(mut out, if es { 32 } else { c })
+        blanco = es
+    }
+    out.trim()
+}
+
+/// Qué programa corre un comando: el primero, después de los `cd` y de las variables.
+pub fn programa_de(comando: str) -> str {
+    let palabras = [x.clone() for x in en_un_renglon(comando).split(" ") if x.len() > 0]
+    let i: u64 = 0
+    while i < palabras.len() {
+        let p = palabras[i]
+        if p == "cd" {
+            // Hasta que termina: `cd a && b`, `cd a; b`.
+            while i < palabras.len() && palabras[i] != "&&" && palabras[i] != ";" && !palabras[i].ends_with(";") { i += 1 }
+            i += 1
+            continue
+        }
+        let nombre = nombre_de(p)
+        if p == "sudo" || p == "env" || p == "time" || p == "nohup" || p == "exec" || p == "set" || p.starts_with("-") || (p.contains("=") && !p.starts_with("=")) {
+            i += 1
+            continue
+        }
+        for c in nombre.chars() { if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '+') { return "" } }
+        return nombre
+    }
+    ""
+}
+
+/// Lo que va adentro de `zsh -lc '…'`, que es como lo manda Codex.
+pub fn sin_envoltura(comando: str) -> str {
+    let c = comando.trim()
+    for casa in ["", "/bin/", "/usr/bin/"] { for x in ["bash", "zsh", "sh"] { for o in ["-lc", "-c"] {
+        let antes = "$casa$x $o "
+        if !c.starts_with(antes) { continue }
+        let resto = c[antes.len()..c.len()].trim()
+        if resto.len() < 2 { return c }
+        let marca = resto.byte(0)
+        if (marca != '\'' && marca != '"') || resto.byte(resto.len() - 1) != marca { return c }
+        let adentro = resto[1..resto.len() - 1].clone()
+        // Con otra igual en el medio no se sabe dónde termina.
+        for i in 0..adentro.len() { if adentro.byte(i) == marca { return c } }
+        return adentro
+    } } }
+    c
+}
+
+/// Lo que dice un paso que terminó, o adentro de un grupo.
+pub fn Item.dice(it: Item, raiz: str) -> str {
+    if it.tipo is .Pienso {
+        let t = en_un_renglon(it.texto)
+        return if t.len() > 0 { t } else if it.activo { "Thinking" } else { "Thought" }
+    }
+    let rutas = it.que_rutas()
+    match it.que_hizo() {
+        .Comando => {
+            if it.nota.len() > 0 { return if it.activo { "Running · ${it.nota}" } else if it.fallo { "Failed · ${it.nota}" } else { it.nota.clone() } }
+            if it.detalle.len() > 0 { return it.detalle.clone() }
+            if accion_de_titulo(it.texto) is .Comando && it.texto.contains(" ") { return it.texto.clone() }
+            if it.activo { "Running command" } else if it.fallo { "Failed command" } else { "Ran command" }
+        },
+        .Lee => {
+            if rutas.is_empty() { return if it.detalle.len() > 0 { "Read ${ruta_corta(it.detalle, raiz)}" } else { "Read file" } }
+            let mas = if rutas.len() > 1 { " +${rutas.len() - 1} more" } else { "" }
+            "Read ${ruta_corta(rutas[0], raiz)}$mas"
+        },
+        .Edita => {
+            let cual = if rutas.is_empty() { it.detalle.clone() } else { ruta_corta(rutas[0], raiz) }
+            if cual.len() == 0 { return if it.texto.contains(" ") { it.texto.clone() } else { "Changed 1 file" } }
+            if rutas.len() > 1 { cual.push(" +${rutas.len() - 1} more") }
+            let crea = it.nota == "create"
+            let verbo = if it.fallo { if crea { "Failed to create" } else { "Failed to edit" } } else if it.activo { if crea { "Creating" } else { "Editing" } } else if crea { "Created" } else if it.nota == "edit" { "Edited" } else { "Changed" }
+            "$verbo $cual"
+        },
+        _ => {
+            let t = en_un_renglon(if it.detalle.len() > 0 { "${it.texto} ${it.detalle}" } else { it.texto })
+            let madre = carpeta_madre(raiz)
+            // Una madre corta (`/home/`) podría estar en el medio de otra cosa.
+            if madre.split("/").len() > 3 { t = t.replace(madre, "") }
+            if t.len() == 0 { "Tool" } else if t.byte(0) >= 128 { t } else { "${t[0..1].upper()}${t[1..t.len()]}" }
+        },
+    }
+}
+
+/// Lo que dice mientras lo hace: de un comando, solo el programa.
+pub fn Item.dice_ahora(it: Item, raiz: str, sigue: bool) -> str {
+    if it.tipo is .Paso && it.que_hizo() is .Comando && it.nota.len() == 0 {
+        let p = programa_de(it.detalle)
+        let verbo = if it.fallo { "Failed" } else if it.activo || sigue { "Running" } else { "Ran" }
+        return "$verbo ${if p.len() > 0 { p } else { "command" }}"
+    }
+    it.dice(raiz)
+}
+
+/// `liveThoughtLine`: el título en negrita con el que empieza, o si no la primera oración. Sin las marcas del Markdown.
+pub fn primera_idea(texto: str) -> str {
+    let t = texto.trim()
+    if t.starts_with("**") {
+        let linea = primera_linea(t)
+        if linea.len() > 4 && linea.ends_with("**") && !linea[2..linea.len() - 2].contains("**") { return linea[2..linea.len() - 2].trim() }
+    }
+    let limpio = ""
+    for b in bloques_de(t[0..t.floor_char_boundary(std.num.min(t.len(), 4000))]) {
+        if b.texto.trim().len() == 0 || b.clase is .Codigo { continue }
+        if limpio.len() > 0 { limpio.push(" ") }
+        limpio.push(b.texto)
+    }
+    let plano = en_un_renglon(limpio)
+    let bytes = std.bytes.of_str(plano)
+    for i in 0..plano.len() {
+        if bytes[i] != '.' && bytes[i] != '?' && bytes[i] != '!' { continue }
+        let fin = i + 1
+        if fin < plano.len() && (bytes[fin] == '"' || bytes[fin] == '\'' || bytes[fin] == ')') { fin += 1 }
+        if fin < plano.len() && bytes[fin] == ' ' { return plano[0..fin].clone() }
+    }
+    plano
+}
+
+// --- Varios juntos ---
+
+priv fn varios(n: u64, uno: str, muchos: str) -> str { "$n ${if n == 1 { uno } else { muchos }}" }
+
+priv fn cuenta_de(a: Accion, n: u64) -> str {
+    match a {
+        .Comando => "Ran ${varios(n, "command", "commands")}",
+        .Edita => "Changed ${varios(n, "file", "files")}",
+        .Lee => "Read ${varios(n, "file", "files")}",
+        .Codigo => "Searched code ${varios(n, "time", "times")}",
+        .Archivos => "Searched files",
+        .Web => "Searched the web ${varios(n, "time", "times")}",
+        .Navegador => "Used browser ${varios(n, "time", "times")}",
+        .Aparato => "Used device controls ${varios(n, "time", "times")}",
+        .Otra | .Nada | .Aparte => "Used ${varios(n, "tool", "tools")}",
+    }
+}
+
+/// Primero lo que cambia algo, después lo que mira, y al final el resto.
+priv fn Accion.importa(a: Accion) -> u64 { match a { .Comando | .Edita => 0, .Otra | .Nada | .Aparte => 2, _ => 1 } }
+
+priv struct Montoncito { accion: Accion, pasos: u64, sueltos: u64, rutas: Vec<str> }
+
+/// `summarizeToolGroup`: las dos clases más importantes, en el orden en que aparecieron, y cuántas cosas más.
+pub fn resumen_de(pasos: [Item]) -> str {
+    let de_veras: u64 = 0
+    let montones: Vec<Montoncito> = []
+    for it in pasos {
+        if it.tipo is .Pienso { continue }
+        de_veras += 1
+        let a = it.que_hizo()
+        let k = montones.len()
+        for i in 0..montones.len() { if montones[i].accion == a { k = i } }
+        if k == montones.len() { montones.push(Montoncito { accion: a, pasos: 0, sueltos: 0, rutas: [] }) }
+        montones[k].pasos += 1
+        let rutas = it.que_rutas()
+        if rutas.is_empty() { montones[k].sueltos += 1 }
+        for r in rutas { if !montones[k].rutas.contains(r) { montones[k].rutas.push(r.clone()) } }
+    }
+    if de_veras == 0 { return if pasos.len() < 2 { "Thought" } else { "Thought (×${pasos.len()})" } }
+    let elegidos: Vec<u64> = []
+    for prioridad in 0..3u64 { for i in 0..montones.len() { if montones[i].accion.importa() == prioridad && elegidos.len() < 2 { elegidos.push(i) } } }
+    elegidos.sort_by { x, y => x.cmp(y) }
+    let partes: Vec<str> = []
+    let quedan = de_veras
+    for i in elegidos {
+        let m = montones[i]
+        quedan -= m.pasos
+        // De lo leído y lo cambiado se cuentan los archivos, no las veces.
+        partes.push(cuenta_de(m.accion, if m.accion is .Lee || m.accion is .Edita { m.rutas.len() + m.sueltos } else { m.pasos }))
+    }
+    if quedan > 0 { partes.push("Performed ${varios(quedan, "other action", "other actions")}") }
+    for i in 1..partes.len() { partes[i] = "${partes[i][0..1].lower()}${partes[i][1..partes[i].len()]}" }
+    match partes.len() {
+        1 => partes[0].clone(),
+        2 => "${partes[0]} and ${partes[1]}",
+        _ => "${partes[0]}, ${partes[1]}, and ${partes[2]}",
+    }
+}
+
+/// El dibujo de un paso.
+pub fn icono_de_accion(a: Accion) -> Icono {
+    match a {
+        .Comando => .Consola,
+        .Edita => .Nuevo,
+        .Lee => .Ojo,
+        .Codigo | .Archivos => .Buscar,
+        .Web | .Navegador => .Mundo,
+        _ => .Llave,
+    }
+}
+
+pub fn Item.icono(it: Item) -> Icono { if it.tipo is .Pienso { .Cerebro } else { icono_de_accion(it.que_hizo()) } }
+
+/// El de varios: el suyo si son todos de lo mismo, y si no un martillo.
+pub fn icono_de_grupo(pasos: [Item]) -> Icono {
+    let una: Option<Accion> = .None
+    for it in pasos {
+        if it.tipo is .Pienso { continue }
+        let a = it.que_hizo()
+        if una is .Some(x) && x != a { return .Martillo }
+        una = .Some(a)
+    }
+    match una { .None => .Cerebro, .Some(.Otra) => .Martillo, .Some(a) => icono_de_accion(a) }
+}
+
+/// Lo último que hizo salió mal.
+pub fn termino_mal(pasos: [Item]) -> bool {
+    let mal = false
+    for it in pasos { if it.tipo is .Paso { mal = it.fallo } }
+    mal
+}
+
+// --- Las imágenes ---
+
+/// Una imagen por su nombre. Una dirección de internet no es un archivo que se haya leído.
+pub fn es_ruta_de_imagen(ruta: str) -> bool {
+    let r = ruta.trim().lower()
+    if r.len() == 0 || r.len() > 4096 || r.contains("\n") || (r.contains("://") && !r.starts_with("file://")) { return false }
+    for x in [".png", ".jpg", ".jpeg", ".jfif", ".webp", ".gif", ".bmp", ".ico", ".avif", ".apng", ".heic", ".heif", ".tif", ".tiff"] { if r.ends_with(x) { return true } }
+    false
+}
+
+/// `workEntriesViewedImages`: las que abrió, una vez cada una y en orden.
+pub fn fotos_vistas(pasos: [Item]) -> Vec<FotoVista> {
+    let out: Vec<FotoVista> = []
+    for it in pasos {
+        if !(it.tipo is .Paso) || it.fallo || !(it.que_hizo() is .Lee) { continue }
+        for r in it.que_rutas() {
+            if !es_ruta_de_imagen(r) { continue }
+            let esta = false
+            for k in 0..out.len() { if out[k].ruta == r {
+                esta = true
+                if !it.activo { out[k].falta = false }
+            } }
+            if !esta { out.push(FotoVista { ruta: r.clone(), falta: it.activo }) }
+        }
+    }
+    out
+}
+
+// --- Los renglones ---
+
+/// Ocultar la invocación solo si la propia corrida muestra al delegado. Los errores siguen visibles.
+pub fn App.corridas_con_agentes(s: App) -> Set<str> {
+    let ids: Set<str> = Set.new()
+    for i in s.primero_a_la_vista()..s.items.len() {
+        if s.items[i].tipo is .Subagente { let _ = ids.insert(s.items[i].corrida.clone()) }
+    }
+    ids
+}
+
+pub fn Item.delegacion_duplicada(it: Item, ids: Set<str>) -> bool {
+    it.tipo is .Paso && !it.fallo && ids.contains(it.corrida) &&
+        (it.uso_alguna(["delegate_task"]) || (it.accion is .Nada | .Otra && it.texto.contains("delegate_task")))
+}
+
+/// Junta los pasos seguidos de una misma corrida. Los mensajes, las preguntas, los permisos, los fallos y los subagentes
+/// quedan solos y cortan el grupo. `corre` es la corrida en curso.
+pub fn App.juntar(s: App, crudo: [Renglon], corre: str) -> Vec<Renglon> {
+    let out: Vec<Renglon> = []
+    // Un punto de guardado no se dibuja ni corta nada.
+    let xs = [r.clone() for r in crudo if !(r is .Entrada { cual } && s.items[cual].tipo is .Nada)]
+    let i: u64 = 0
+    while i < xs.len() {
+        let desde = if xs[i] is .Entrada { cual } { cual } else {
+            out.push(xs[i].clone())
+            i += 1
+            continue
+        }
+        if !s.items[desde].de_trabajo() {
+            out.push(xs[i].clone())
+            i += 1
+            continue
+        }
+        let corrida = s.items[desde].corrida
+        let cuales: Vec<u64> = []
+        while i < xs.len() {
+            let k = if xs[i] is .Entrada { cual } { cual } else { break }
+            if !s.items[k].de_trabajo() || s.items[k].corrida != corrida { break }
+            // Lo que piensa sin decir nada no ocupa lugar.
+            if !(s.items[k].tipo is .Pienso) || s.items[k].texto.trim().len() > 0 { cuales.push(k) }
+            i += 1
+        }
+        if cuales.is_empty() { continue }
+        let clave = s.items[desde].id.clone()
+        let abierto = s.grupos_abiertos.contains(clave)
+        let en_curso = corre.len() > 0 && corrida == corre
+        let anda = false
+        for k in cuales { if s.items[k].activo && s.items[k].tipo is .Paso { anda = true } }
+        let vivo = en_curso && (i == xs.len() || anda)
+        if vivo { out.push(.Vivo { clave: clave.clone(), cuales: cuales.clone(), abierto }) } else if cuales.len() == 1 { out.push(.Entrada { cual: cuales[0] }) } else { out.push(.Grupo { clave: clave.clone(), cuales: cuales.clone(), abierto }) }
+        if abierto && (vivo || cuales.len() > 1) { for k in cuales { out.push(.Adentro { cual: k }) } }
+        let fotos = fotos_vistas([s.items[k].clone() for k in cuales])
+        if !fotos.is_empty() { out.push(.Fotos { clave, fotos }) }
+    }
+    out
+}
+
+/// La clave del nodo de un renglón adentro de la conversación.
+pub fn App.nodo_de(s: App, r: Renglon) -> str {
+    match r {
+        .Entrada { cual } | .Adentro { cual } => "item-${s.items[cual].id}",
+        .Turno { corrida, .. } => "turno-$corrida",
+        .Grupo { clave, .. } => "grupo-$clave",
+        .Vivo { clave, .. } => "vivo-$clave",
+        .Fotos { clave, .. } => "fotos-$clave",
+    }
+}
+
+/// Un paso o lo que va con él: van más juntos que los mensajes.
+pub fn App.es_de_trabajo(s: App, r: Renglon) -> bool {
+    match r {
+        .Entrada { cual } => s.items[cual].de_trabajo(),
+        .Turno { .. } => false,
+        _ => true,
+    }
+}
+
+/// Lo que se separa un renglón del de arriba.
+pub fn App.aire_entre(s: App, arriba: Renglon, abajo: Renglon) -> f32 {
+    if abajo is .Adentro { .. } { return 0.0 }
+    if arriba is .Turno { .. } { return 8.0 }
+    if arriba is .Entrada { cual } && s.items[cual].tipo is .Subagente {
+        if abajo is .Entrada { cual: j } && s.items[j].tipo is .Subagente { return 0.0 }
+        return 8.0
+    }
+    if s.es_de_trabajo(arriba) || s.es_de_trabajo(abajo) { 8.0 } else { 18.0 }
+}
+
+pub fn App.alternar_grupo(mut s: App, clave: str) {
+    if s.grupos_abiertos.contains(clave) { s.grupos_abiertos = [x.clone() for x in s.grupos_abiertos if x != clave] } else { s.grupos_abiertos.push(clave.clone()) }
+}
+
+// --- Lo que queda de un turno plegado ---
+
+/// Un título, código, una tabla o una lista. Una sola viñeta todavía puede ser un cierre breve.
+priv fn tiene_estructura(t: str, minimo: u64) -> bool {
+    let puntos: u64 = 0
+    for l in t.lines() {
+        let x = l.trim()
+        if x.starts_with("#") || x.starts_with("```") || (x.starts_with("|") && x.ends_with("|")) { return true }
+        let i: u64 = 0
+        while i < x.len() && x.byte(i) >= '0' && x.byte(i) <= '9' { i += 1 }
+        if x.starts_with("- ") || x.starts_with("* ") || x.starts_with("+ ") || (i > 0 && x[i..x.len()].starts_with(". ")) {
+            puntos += 1
+            if puntos >= minimo { return true }
+        }
+    }
+    false
+}
+
+/// T3 reconoce los anuncios de progreso en inglés. La fase explícita del proveedor tiene prioridad.
+priv fn es_avance(t: str) -> bool {
+    if largo_de_respuesta(t) >= 320 || t.contains("\n\n") || tiene_estructura(t, 1) { return false }
+    let x = t.lower().replace("’", "'")
+    if x.starts_with("now ") { x = x[4..x.len()].clone() }
+    if x.starts_with("let me ") {
+        x = x[7..x.len()].clone()
+        for palabra in ["just ", "briefly ", "take a moment to ", "take a second to "] {
+            if x.starts_with(palabra) { x = x[palabra.len()..x.len()].clone() }
+        }
+        for respuesta in ["know", "be clear", "be honest", "be direct", "be upfront", "be explicit", "summarize", "summarise", "explain", "clarify", "recap", "answer", "restate", "reiterate"] {
+            if x.starts_with(respuesta) { return false }
+        }
+        return true
+    }
+    for inicio in ["i'll ", "i will ", "i am ", "i'm "] {
+        if !x.starts_with(inicio) { continue }
+        x = x[inicio.len()..x.len()].clone()
+        for adverbio in ["now ", "going to ", "still ", "currently "] {
+            if x.starts_with(adverbio) { x = x[adverbio.len()..x.len()].clone(); break }
+        }
+        let n: u64 = 0
+        while n < x.len() && x.byte(n) >= 'a' && x.byte(n) <= 'z' { n += 1 }
+        let verbo = x[0..n].clone()
+        for accion in ["check", "read", "look", "inspect", "run", "search", "edit", "update", "fix", "test", "verify", "start", "open", "create", "write", "build", "investigate", "fetch", "pull", "push", "commit", "wait", "watch", "review", "compare", "trace", "find", "grep", "scan", "query", "continue", "proceed", "try", "clean", "kill", "stop"] {
+            if verbo == accion || verbo == "${accion}ing" || (accion.ends_with("e") && verbo == "${accion[0..accion.len() - 1]}ing") { return true }
+        }
+        return verbo is "running" | "committing" | "grepping" | "scanning" | "stopping"
+    }
+    false
+}
+
+/// En las reglas de plegado todo lo que pasa de 400 unidades UTF-16 ya es largo.
+/// Un carácter ocupa a lo sumo tres bytes por unidad. El mensaje en pantalla queda entero.
+priv fn largo_de_respuesta(t: str) -> u64 { if t.len() >= 1200 { 400 } else { std.num.min(largo_utf16(t), 400) } }
+
+pub fn Item.respuesta_real(it: Item) -> bool {
+    it.tipo is .Asistente && !it.asincrono && (!it.texto.trim().is_empty() || !it.adjuntos.is_empty())
+}
+
+pub fn Item.uso_alguna(it: Item, nombres: [str]) -> bool {
+    if it.herramienta.is_empty() { return false }
+    let nombre = it.herramienta.lower()
+    for n in nombres {
+        if nombre == n { return true }
+        if !nombre.ends_with(n) { continue }
+        let c = nombre.byte(nombre.len() - n.len() - 1)
+        if c == '_' || c == '.' || c == ':' || c == '/' || c == '-' || c == ' ' { return true }
+    }
+    false
+}
+
+/// La intervención o el aviso puede llegar después de una pausa, una idea o la propia fila del delegado.
+priv fn conservar_anterior(items: [Item], desde: u64, k: u64, mut ver: Vec<bool>) {
+    let aviso = items[k].tipo is .AvisoSubagente
+    let pregunta = items[k].tipo is .Pregunta
+    let pausa = false
+    let j = k
+    while j > desde {
+        j -= 1
+        let it = items[j]
+        if it.tipo is .Pienso || it.tipo is .Nada || it.asincrono { continue }
+        if aviso && it.tipo is .Subagente { continue }
+        if !aviso && it.uso_alguna(["askuserquestion", "ask_question"]) { pausa = true; continue }
+        if !aviso && !pregunta && ((it.tipo is .Pregunta | .Permiso | .Secreto) || it.uso_alguna(["request_secret"])) { pausa = true; continue }
+        if it.respuesta_real() && it.fase != "commentary" {
+            let t = it.texto.trim()
+            if pregunta || pausa || (largo_de_respuesta(t) >= 120 && !es_avance(t)) { ver[j - desde] = true }
+        }
+        return
+    }
+}
+
+/// Todas las posiciones se refieren al turno que empieza en `desde`. Una entrega async no consume la
+/// intervención pendiente ni confirma la respuesta anterior. Tampoco puede convertirse en el cierre.
+pub fn respuestas_que_quedan(items: [Item], desde: u64, hasta: u64, ultima: u64) -> Vec<bool> {
+    let ver = std.Vec.filled<bool>(hasta - desde, false)
+    let espera = false
+    let candidata: Option<u64> = .None
+    for k in desde..hasta {
+        let it = items[k]
+        if it.tipo is .Pienso || it.tipo is .Nada { continue }
+        if it.asincrono { ver[k - desde] = true; continue }
+        let respuesta = it.respuesta_real()
+        if respuesta && candidata is .Some(i) { ver[i - desde] = true }
+        candidata = .None
+        if it.intervencion || (it.tipo is .Pregunta && it.contestada) || (it.tipo is .AvisoSubagente && k > desde && it.corrida != items[k - 1].corrida) {
+            conservar_anterior(items, desde, k, mut ver)
+        }
+        if it.tipo is .Usuario { espera = it.intervencion }
+        if respuesta {
+            if espera && it.fase != "commentary" { candidata = .Some(k) }
+            espera = false
+            if k == ultima || it.fase == "final_answer" { ver[k - desde] = true }
+        }
+    }
+    if ultima == hasta { return ver }
+    let cierre = items[ultima].texto.trim()
+    let corto = largo_de_respuesta(cierre)
+    if corto > 260 || tiene_estructura(cierre, 2) { return ver }
+    let (j, hizo, cierres) = (ultima, 0u64, 0u64)
+    while j > desde {
+        j -= 1
+        let it = items[j]
+        if (it.tipo is .Pienso | .Nada | .AvisoSubagente) || it.asincrono { continue }
+        if it.tipo is .Asistente {
+            let t = it.texto.trim()
+            let largo = largo_de_respuesta(t)
+            if largo < 180 { continue }
+            if it.fase.is_empty() && (hizo == 0 || largo >= 400) && largo * 2 >= corto * 3 && !es_avance(t) { ver[j - desde] = true }
+            break
+        }
+        if it.uso_alguna(["watch_pull_request", "unwatch_pull_request", "link_pull_request", "link_pull_requests", "link_issue", "t3_background_wait", "taskstop", "manage_task", "preview_close", "device_close", "t3_thread_organize"]) {
+            cierres += 1
+            if cierres > 4 { break }
+            continue
+        }
+        if !(it.tipo is .Paso | .Subagente | .Html | .Aviso) || hizo == 1 { break }
+        hizo += 1
+    }
+    ver
+}

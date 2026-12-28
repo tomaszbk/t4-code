@@ -1,0 +1,270 @@
+/// Seguir un hilo de Kai o Git en otra computadora cuando la suya se cae. Nace un hilo nuevo en una rama aparte con lo último que
+/// se respaldó, y en T4 sigue siendo uno solo: el anterior se esconde y, si su computadora vuelve, queda para leer. Su rama
+/// no se cierra, no se pisa y no se publica.
+namespace t4
+
+/// Cuánto se espera antes de dar por caída a una computadora.
+priv const GRACIA: u64 = 30 * SEGUNDO
+
+pub enum PasoRelevo { Pull, Ramas, Padre { wip: str }, Wip, Git }
+
+/// Lo que se ofrece en el hilo abierto.
+pub struct Relevo {
+    pub nombre: str
+    /// `Changes backed up 5m ago`, o que sigue desde el último commit.
+    pub desde: str
+    pub destinos: Vec<ProyectoLocal>
+    /// El que ya se pidió: a dónde va, si falló y si todavía se puede descartar.
+    pub en_curso: Option<(str, bool, bool)> = .None
+}
+
+// --- Las generaciones ---
+
+/// Dónde sigue un hilo que se relevó; vacío si es el que vale.
+pub fn App.sucesor(s: App, servidor: str, hilo: str) -> str {
+    let v = s.continuidad_de(servidor, hilo) ?? return ""
+    if v.estado != VIEJA { return "" }
+    for x in s.continuidades { if x.logico_id == v.logico_id && x.generacion == v.generacion + 1 { return clave_de(x.servidor, x.hilo) } }
+    ""
+}
+
+/// El servidor no sabe del relevo. Con `sigue_en` vale todo lo que ya hace T4 con un hilo que se mudó: no se lista dos
+/// veces, no se le escribe y no se le mandan mensajes en espera.
+pub fn App.marcar_viejas(mut s: App) {
+    let viejas = [(clave_de(v.servidor, v.hilo), s.sucesor(v.servidor, v.hilo)) for v in s.continuidades if v.estado == VIEJA]
+    for h in mut s.hilos { for v in viejas { if h.sigue_en.is_empty() && h.clave() == v.0 { h.sigue_en = v.1.clone() } } }
+}
+
+/// Verdadero si alguna acaba de darse por caída.
+pub fn App.vigilar_caidas(mut s: App) -> bool needs { std.sys.Clock } {
+    let ahora = std.sys.Clock.now()
+    let cambio = false
+    for q in mut s.equipos {
+        if s.movil.dormida || q.enlace is .EnLinea | .SinPermiso { q.caida = 0; q.perdida = false; continue }
+        if q.caida == 0 { q.caida = ahora }
+        if !q.perdida && ahora >= q.caida + GRACIA { q.perdida = true; cambio = true }
+    }
+    cambio
+}
+
+// --- Lo que se ofrece ---
+
+pub fn App.relevo(s: App) -> Option<Relevo> {
+    let h = s.abierto() ?? return .None
+    let vcs = s.vcs_de_respaldo(h)
+    if h.oculto || h.archivado || !h.sigue_en.is_empty() || vcs is .Ninguno || s.carpeta_de_respaldo(h).is_empty() { return .None }
+    let i = s.equipo(h.servidor) ?? return .None
+    let q = s.equipos[i]
+    let v = s.continuidad_de(h.servidor, h.id)
+    let desde = "No backup: continues from the last commit there"
+    if v is .Some(x) {
+        let hace_cuanto = hace(s.ahora, x.fecha)
+        let edad = if hace_cuanto is "" | "now" { "just now" } else { "$hace_cuanto ago" }
+        if !x.revision_wip.is_empty() {
+            desde = if vcs is .Git && !x.git_sucio { "Commits backed up $edad" } else { "Changes backed up $edad" }
+        } else if vcs is .Kai && !x.padres.is_empty() { desde = "Branch recorded $edad · checks for unpushed commits" }
+    }
+    let out = Relevo { nombre: q.servidor.nombre.clone(), desde, destinos: [] }
+    for e in s.enviados { if e.que is .Lanzado { inicio, .. } && inicio.destino is .Some(d) && d.continua == h.clave() { out.en_curso = .Some((s.nombre_de_equipo(d.servidor), false, false)) } }
+    for x in s.por_lanzar { if x.destino is .Some(d) && d.continua == h.clave() { out.en_curso = .Some((s.nombre_de_equipo(d.servidor), x.fallo, x.carga.is_empty())) } }
+    if out.en_curso is .Some(_) { return .Some(out) }
+    if !q.perdida || q.enlace is .EnLinea { return .None }
+    for p in s.equivalentes(clave_de(h.servidor, h.proyecto)) {
+        if p.vcs == vcs && s.equipo(p.servidor) is .Some(k) && s.equipos[k].enlace is .EnLinea && s.equipos[k].config_recibida { out.destinos.push(p.clone()) }
+    }
+    if out.destinos.is_empty() { .None } else { .Some(out) }
+}
+
+/// El mismo agente y modelo del otro lado; si allá no está, con el que empezaría ese proyecto.
+priv fn App.modelo_alla(s: App, h: Hilo, k: u64, c: Config, proyecto: str) -> Option<Eleccion> {
+    if h.modelo is .Some(e) && s.config_de(h.servidor) is .Some(suya) && suya.proveedor(e.instancia) is .Some(mio) {
+        let tipo = if suya.lejos(e.instancia) is .Some(l) { l.tipo } else { mio.tipo }
+        for r in c.selector(proyecto) {
+            if r.tipo == tipo && (tipo != "acpRegistry" || r.instancia == e.instancia) && r.puede() && suya.mudar(e, r, false) is .Some(x) { return .Some(x) }
+        }
+    }
+    let e = c.para_empezar(proyecto, .None) ?? return .None
+    .Some(s.sin_equipo(s.equipos[k], c, proyecto, e))
+}
+
+/// Lo que lee el agente nuevo.
+priv fn App.traspaso(s: App, h: Hilo, v: Continuidad, p: ProyectoLocal) -> str {
+    let espacio = if p.vcs is .Git { "Git worktree" } else { "Kai workspace" }
+    let partes: Vec<str> = [
+        "Continue: ${h.titulo}"
+        "This thread was running on ${s.nombre_de_equipo(h.servidor)}, which went offline. You are continuing it on ${s.nombre_de_equipo(p.servidor)}, in a new $espacio."
+        if p.vcs is .Git && !v.revision_wip.is_empty() {
+            if v.git_sucio { "The commits and unstaged changes backed up at ${v.fecha} are in this worktree." } else { "This worktree includes the commits backed up at ${v.fecha}." }
+        } else if p.vcs is .Kai && v.revision_wip.is_empty() && !v.padres.is_empty() { "The branch was last recorded at ${v.fecha}. Check for missing changes before going on." }
+        else if v.revision_wip.is_empty() { "There was no backup of uncommitted changes: this workspace starts from the last commit available here. Check what is missing before going on." }
+        else { "The uncommitted changes backed up at ${v.fecha} are already in this workspace. Anything done after that is not." }
+    ]
+    if !v.resumen.is_empty() { partes.push("Last part of the conversation:\n\n${v.resumen}") }
+    let faltan = [corto(x.borrador.texto, 1000) for x in s.por_enviar if x.servidor == h.servidor && x.hilo == h.id && !x.borrador.texto.trim().is_empty()]
+    if !faltan.is_empty() { partes.push("Not delivered yet:\n\n${std.text.join(faltan, "\n\n")}") }
+    partes.push("Check the state of the workspace and go on with the last instruction.")
+    std.text.join(partes, "\n\n")
+}
+
+pub fn App.continuar_en(mut s: App, proyecto: str) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    let r = s.relevo() ?? return
+    let h = s.abierto() ?? return
+    if r.en_curso is .Some(_) { return }
+    for p in r.destinos {
+        if p.clave() != proyecto { continue }
+        let k = s.equipo(p.servidor) ?? return
+        let c = s.equipos[k].config.clone() ?? return
+        let e = s.modelo_alla(h, k, c, p.id) ?? { s.aviso = "No agent is available on ${s.nombre_de_equipo(p.servidor)}"; return }
+        let v = s.continuidad_o_nueva(h)
+        v.resumen = s.resumen_de_hilo(h.servidor, h.id, v.resumen)
+        if !s.guardar_continuidades([v.clone()]) { return }
+        let permisos = if c.proveedor(e.instancia) is .Some(q) { q.permiso(h.permisos) } else { h.permisos.clone() }
+        let hilo = uuid()
+        let copia = if p.vcs is .Git { Copia.Git { rama: "t4-$hilo", ruta: "" } } else { Copia.CoW }
+        s.por_lanzar.push(InicioEnCola {
+            proyecto: p.clave(), borrador: Borrador { texto: s.traspaso(h, v, p) }, modelo: .Some(e), modo: Modo { permisos, plan: h.plan, copia }, hilo
+            destino: .Some(DestinoInicio { servidor: p.servidor.clone(), id: p.id.clone(), ruta: p.ruta.clone(), comando: uuid(), mensaje: uuid(), continua: h.clave() })
+        })
+        s.aviso = ""
+        if !s.guardar_inicios() { let _ = s.por_lanzar.pop() ?? return }
+        return
+    }
+}
+
+/// Reintentar o descartar el que falló. La carpeta que se haya creado queda: puede tener algo adentro.
+pub fn App.tocar_relevo(mut s: App, descartar: bool) needs { std.sys.Fs, std.sys.Clock } {
+    let clave = clave_de(s.servidor, s.hilo)
+    for i in 0..s.por_lanzar.len() {
+        let x = s.por_lanzar[i]
+        if !x.fallo || !(x.destino is .Some(d) && d.continua == clave) || (descartar && !x.carga.is_empty()) { continue }
+        s.aviso = ""
+        if descartar { let _ = s.por_lanzar.remove(i) ?? return } else { s.por_lanzar[i].fallo = false; s.por_lanzar[i].pedido = .None }
+        let _ = s.guardar_inicios()
+        return
+    }
+}
+
+// --- Traer lo respaldado ---
+
+/// El respaldo exacto. `persona@equipo` solo sería el último de esa computadora, que puede ser de otro hilo.
+pub fn objetivo_de_respaldo(ramas: RamasKai, revision: str) -> Option<str> {
+    for r in ramas.compartidas {
+        if r.respaldo && !revision.is_empty() && r.revision == revision && !r.commit.is_empty() { return .Some("${cortar_en(r.nombre, "/").0}/${r.commit}") }
+    }
+    .None
+}
+
+/// Verdadero cuando la copia ya tiene lo respaldado, o no había nada. Cualquier duda frena el relevo: nunca se mezcla a ciegas.
+pub fn App.relevo_listo(mut s: App, i: u64) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let x = s.por_lanzar[i]
+    let d = x.destino.clone() ?? return true
+    if d.continua.is_empty() || x.traido || !x.carga.is_empty() { return true }
+    let (de, hilo) = cortar_en(d.continua, ":")
+    let v = s.continuidad_de(de, hilo) ?? { s.fallar_inicio(i, "Missing handoff data"); return false }
+    if x.modo.copia is .Git { .. } {
+        if x.pedido is .None {
+            let clave = s.encolar_kai(d.servidor, d.ruta, .RelevoGit { anterior: hilo, hilo: x.hilo.clone(), sha: v.revision_wip.clone(), padre: v.padres.clone(), sucio: v.git_sucio })
+            s.por_lanzar[i].pedido = .Some((clave, .Git))
+            return false
+        }
+    } else if v.revision_wip.is_empty() && v.padres.is_empty() { return true }
+    let .Some((clave, paso)) = x.pedido.clone() else { s.pedir_relevo(i, d, .Pull, .Pull); return false }
+    let r = s.retirar_kai(clave) ?? return false
+    s.por_lanzar[i].pedido = .None
+    let c = std.json.Cursor.new(r.valor)
+    // Sin una rama principal en el servidor no hay nada que traer: decide el respaldo, que sabe sobre qué commit está.
+    let motivo = if paso is .Pull && r.error.contains("nobody pushed") { "" } else if !r.error.is_empty() { corto(r.error, 240) }
+        else if paso is .Ramas | .Git { "" } else if si(c, "offline") { "Kai could not reach its server" } else if (c.u64_or("conflicts", 0) catch { std.json.Bad { .. } => 1 }) > 0 { "the changes conflict with this computer" } else { "" }
+    if !motivo.is_empty() { s.fallar_inicio(i, "Could not bring the backup from ${s.nombre_de_equipo(de)}: $motivo"); return false }
+    match paso {
+        .Pull => { s.pedir_relevo(i, d, .Ramas, .Ramas); false },
+        .Ramas => {
+            let ramas = ramas_de_kai(r.valor) catch { e => { s.fallar_inicio(i, e.texto()); return false } }
+            let wip = if v.revision_wip.is_empty() { "" } else {
+                objetivo_de_respaldo(ramas, v.revision_wip) ?? { s.fallar_inicio(i, "The backup from ${s.nombre_de_equipo(de)} is no longer available"); return false }
+            }
+            let padre = cortar_en(v.padres, ",").0
+            let maquina = if wip.is_empty() { v.maquina_kai.clone() } else { cortar_en(wip, "/").0 }
+            for rama in ramas.compartidas {
+                if !rama.respaldo || rama.wip || padre.is_empty() || rama.revision != padre || rama.commit.is_empty() { continue }
+                let pc = cortar_en(rama.nombre, "/").0
+                if !maquina.is_empty() && pc != maquina { continue }
+                v.maquina_kai = pc.clone()
+                let _ = s.guardar_continuidades([v])
+                s.pedir_relevo(i, d, .Padre { wip }, .PullDe { objetivo: "$pc/${rama.commit}" })
+                return false
+            }
+            if wip.is_empty() {
+                s.por_lanzar[i].borrador.texto.push("\n\nNo separate commit backup was found. This workspace uses the latest available commits.")
+                s.por_lanzar[i].traido = true
+                return true
+            }
+            v.maquina_kai = maquina
+            let _ = s.guardar_continuidades([v])
+            s.pedir_relevo(i, d, .Wip, .WipPull { objetivo: wip })
+            false
+        },
+        .Padre { wip } => {
+            let nota = "\n\nThis workspace includes the backed-up branch commits, including unpushed work."
+            if !s.por_lanzar[i].borrador.texto.ends_with(nota) { s.por_lanzar[i].borrador.texto.push(nota) }
+            if wip.is_empty() { s.por_lanzar[i].traido = true; return true }
+            s.pedir_relevo(i, d, .Wip, .WipPull { objetivo: wip.clone() })
+            false
+        },
+        .Git => {
+            if !r.casa.starts_with("/") { s.fallar_inicio(i, "Could not resolve the Git worktree path"); return false }
+            let nuevo = s.por_lanzar[i].hilo.clone()
+            d.ruta_kai = ruta_cow(r.casa, "git", nuevo)
+            s.por_lanzar[i].modo.copia = .Git { rama: "t4-$nuevo", ruta: d.ruta_kai.clone() }
+            s.por_lanzar[i].destino = .Some(d)
+            s.por_lanzar[i].traido = true
+            true
+        },
+        .Wip => { s.por_lanzar[i].traido = true; true },
+    }
+}
+
+priv fn App.pedir_relevo(mut s: App, i: u64, d: DestinoInicio, move paso: PasoRelevo, move accion: OperacionKai) needs { std.sys.Clock, std.sys.Random } {
+    let clave = s.encolar_kai(d.servidor, d.ruta_kai, move accion)
+    s.por_lanzar[i].pedido = .Some((clave, paso))
+}
+
+/// El hilo nuevo ya existe: pasa a ser la generación que vale. Se puede llamar más de una vez.
+pub fn App.confirmar_relevo(mut s: App, d: DestinoInicio, hilo: str) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    if d.continua.is_empty() || s.continuidad_de(d.servidor, hilo) is .Some(_) { return }
+    let (de, anterior) = cortar_en(d.continua, ":")
+    let v = s.continuidad_de(de, anterior) ?? return
+    let nueva = Continuidad { logico_id: v.logico_id.clone(), generacion: v.generacion + 1, servidor: d.servidor.clone(), hilo: hilo.clone(), proyecto: d.id.clone(), rama: "t4-$hilo", ruta: d.ruta_kai.clone(), resumen: v.resumen.clone() }
+    v.estado = VIEJA
+    let _ = s.guardar_continuidades([v, nueva])
+    s.marcar_viejas()
+    s.cortar_salidas(de, anterior, true)
+    let titulo = if s.hilo_de(de, anterior) is .Some(h) { h.titulo.clone() } else { "" }
+    if !titulo.is_empty() { let _ = s.pedir_a(d.servidor, orden_renombrar(Para { id: uuid(), hilo: hilo.clone() }, titulo)) }
+    if !s.mirando(de, anterior) { return }
+    // Lo que se estaba escribiendo sigue en el hilo nuevo.
+    let b = if s.borrador.corrige.is_empty() { std.mem.take(mut s.borrador) } else { Borrador {} }
+    s.elegir_hilo(d.servidor, hilo, titulo)
+    s.renovar_subidas(mut b)
+    s.devolver_borrador(clave_de(d.servidor, hilo), move b)
+    s.subir_recuperados(d.servidor)
+}
+
+// --- Cómo se ve ---
+
+priv fn aviso_de_relevo(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    let r = s.relevo() ?? return
+    v.row("relevo", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+        icono(e, "icono", .Equipo, .Apagado, 14.0, mut v)
+        let (dice, detalle) = if r.en_curso is .Some((a, fallo, _)) { (if fallo { "Could not continue on $a" } else { "Continuing on $a…" }, "") } else { ("${r.nombre} is offline", r.desde.clone()) }
+        v.col("que", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+            v.text_box("dice", dice, .Fill, .Hug, e.apagado)
+            if !detalle.is_empty() { v.text_box("desde", detalle, .Fill, .Hug, e.tenue) }
+        }
+        if r.en_curso is .Some((_, true, descartable)) {
+            v.button_styled("reintentar", "Retry", e.boton, comp(.Relevo { descartar: false }))
+            if descartable { v.button_styled("descartar", "Discard", e.boton, comp(.Relevo { descartar: true })) }
+        }
+        for p in r.destinos { v.button_styled("en-${p.servidor}", "Continue on ${corto(s.nombre_de_equipo(p.servidor), 16)}", e.boton, comp(.Continuar { proyecto: p.clave() })) }
+    }
+}

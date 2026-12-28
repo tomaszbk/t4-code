@@ -1,0 +1,43 @@
+/// De qué computadora salió un mensaje que va a un hilo de otra. Va escrito al final, para que lo lea también el agente.
+namespace t4
+
+priv const FIRMA: str = "\n\nsent from "
+
+/// Dónde empieza la firma: un solo renglón al final, después de algo escrito.
+priv fn lugar_de_firma(texto: str) -> Option<u64> {
+    let i = texto.rfind(FIRMA) catch { std.NotFound => return .None }
+    let pc = texto[i + FIRMA.len()..texto.len()].trim()
+    if !admite_firma(texto[0..i]) || pc.is_empty() || pc.contains("\n") || pc.contains("\r") { .None } else { .Some(i) }
+}
+
+/// Lo que se vuelve a escribir en el campo: al mandarlo se firma de nuevo.
+pub fn sin_firma(texto: str) -> str { if lugar_de_firma(texto) is .Some(i) { texto[0..i].clone() } else { texto.clone() } }
+
+priv fn admite_firma(texto: str) -> bool {
+    let t = texto.trim_start()
+    !t.is_empty() && !t.starts_with("/") && !t.starts_with("$$")
+}
+
+/// Una orden (`/compact`) o una skill (`$revisar`) van como se escribieron: el agente lee entero lo que sigue.
+pub fn firmar(texto: str, pc: str) -> str {
+    if pc.is_empty() || !admite_firma(texto) || lugar_de_firma(texto) is .Some(_) { return texto.clone() }
+    "$texto$FIRMA$pc"
+}
+
+/// Cómo se llama este equipo: igual que en T3 si lo tiene, y si no como lo llama el sistema. Vacío si no se sabe.
+pub fn App.nombre_de_esta_pc(s: App) -> str {
+    let nombre = ""
+    if !s.movil.activo {
+        for e in s.equipos { if e.propio && nombre.is_empty() { nombre = primera_linea(e.servidor.nombre) } }
+        for e in s.equipos { if e.es_de_aca() && nombre.is_empty() { nombre = primera_linea(e.servidor.nombre) } }
+    }
+    if nombre.is_empty() { nombre = primera_linea(s.nombre_del_sistema) }
+    if nombre.ends_with(".local") { nombre = nombre[0..nombre.len() - 6].clone() }
+    corto(nombre, 60)
+}
+
+/// El mensaje como sale hacia ese servidor. Los adjuntos y los registros no se tocan.
+pub fn App.firmado(s: App, servidor: str, m: Mensaje) -> Mensaje {
+    if s.es_de_aca(servidor) || m.sin_firma { return m.clone() }
+    Mensaje { texto: firmar(m.texto, s.nombre_de_esta_pc()), ..m.clone() }
+}

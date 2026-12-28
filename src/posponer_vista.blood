@@ -1,0 +1,78 @@
+/// El reloj solo abre los plazos. Desde el menú contextual también se puede
+/// volver a las acciones del hilo sin cerrarlo ni cambiar de conversación.
+namespace t4
+
+priv fn separar_plazos(clave: str, e: Estilos, mut v: ui.View<Msg>) {
+    v.col(clave, ui.Box { w: .Fill, pad: ui.Insets.xy(8.0, 4.0) }) { mut v =>
+        v.rect("raya", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: e.raya })
+    }
+}
+
+priv fn menu_de_plazos(s: App, e: Estilos, h: Hilo, entra: f32, mut v: ui.View<Msg>) {
+    let fila = v.style(ui.Style { pad: ui.Insets.xy(8.0, 4.0), radius: 5.0, ..v.lookup_style(e.fila) })
+    let alto: ui.Sizing = .Fixed { pt: 28.0 * e.k }
+    v.scroll("plazos", ui.Box { w: .Fill, max_h: std.num.max(28.0, entra) }) { mut v =>
+        if s.menu_en is .Some(_) {
+            fila_con_icono(e, "volver", (.Atras, .Apagado, 16.0), "Snooze", fila, .AlternarPosponer, mut v)
+        } else if h.desperto(s.ahora) {
+            v.button_box("descartar", "Dismiss Woke notification", .Fill, alto, fila, .Hacer { accion: .Descartar })
+            separar_plazos("tras-descartar", e, mut v)
+        }
+        for k in 0..s.plazos.len() {
+            let p = s.plazos[k]
+            v.row(if p.plazo is .Siempre { "siempre" } else { "p-$k" }, ui.Box { w: .Fill, h: alto, align: .Center, style: fila }) { mut v =>
+                v.on_click(.Hacer { accion: .Posponer { hasta: p.plazo } })
+                v.text("rotulo", p.rotulo, e.texto)
+                if !p.detalle.is_empty() {
+                    v.spacer("aire", .Fill, .Fixed { pt: 1.0 })
+                    v.text("detalle", p.detalle, e.texto_apagado)
+                }
+            }
+        }
+        separar_plazos("separador", e, mut v)
+        v.row("personalizado", ui.Box { w: .Fill, h: alto, align: .Center, style: fila }) { mut v =>
+            v.on_click(posponer(.Abrir))
+            v.text("rotulo", "Custom…", e.texto)
+        }
+    }
+}
+
+priv fn UnidadPosponer.nombre(u: UnidadPosponer) -> str {
+    match u { .Minutos => "Minutes", .Horas => "Hours", .Dias => "Days" }
+}
+
+priv fn modal_posponer(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    let .Some(p) = s.personalizado else { return }
+    v.text_box("descripcion", "Choose when snoozed threads return to your inbox.", .Fill, .Hug, e.texto_apagado)
+    v.row("tipo", ui.Box { w: .Fill, gap: 2.0, style: e.tramos }) { mut v =>
+        for duracion in [false, true] {
+            v.button_box(if duracion { "duracion" } else { "fecha" }, if duracion { "Duration" } else { "Date and time" }, .Fill, .Hug, if p.duracion == duracion { e.tramo_elegido } else { e.tramo }, posponer(.Modo { duracion }))
+        }
+    }
+    v.row("campos", ui.Box { w: .Fill, gap: 12.0, align: .End }) { mut v =>
+        if p.duracion {
+            campo_de_posponer(e, "cantidad", "Snooze for", p.cantidad, { move texto => posponer(.Cantidad { texto }) }, mut v)
+            v.row("unidad", ui.Box { w: .Fill, gap: 2.0, style: e.tramos }) { mut v =>
+                for u in [UnidadPosponer.Minutos, .Horas, .Dias] {
+                    v.button_box(u.nombre(), u.nombre(), .Fill, .Hug, if p.unidad == u { e.tramo_elegido } else { e.tramo }, posponer(.Unidad { cual: u }))
+                }
+            }
+        } else {
+            campo_de_posponer(e, "fecha", "Date", p.fecha, { move texto => posponer(.Fecha { texto }) }, mut v)
+            campo_de_posponer(e, "hora", "Time", p.hora, { move texto => posponer(.Hora { texto }) }, mut v)
+        }
+    }
+    if !s.error_modal.is_empty() { v.text_box("error", s.error_modal, .Fill, .Hug, e.chico_mal) }
+    v.row("acciones", ui.Box { w: .Fill, gap: 8.0, justify: .End }) { mut v =>
+        v.button_styled("cancelar", "Cancel", e.boton, .Abrir { modal: .Ninguno })
+        v.button_styled("confirmar", "Snooze", e.principal, posponer(.Confirmar))
+    }
+}
+
+priv fn campo_de_posponer(e: Estilos, clave: str, rotulo: str, valor: str, al_cambiar: (move str) -> Msg, mut v: ui.View<Msg>) {
+    v.col(clave, ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+        v.text("rotulo", rotulo, e.ajuste)
+        v.field("valor", rotulo, valor, ui.FieldSpec { h: .Fixed { pt: 32.0 * e.k }, style: e.de_campo(valor) }, al_cambiar)
+        v.on_key(.Enter, ui.Mods {}, posponer(.Confirmar))
+    }
+}

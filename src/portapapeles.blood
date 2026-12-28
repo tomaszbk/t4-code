@@ -1,0 +1,232 @@
+/// Copiar el archivo que nombra el hilo. El mensaje no decide qué computadora
+/// lo tiene ni qué carpeta se puede leer. La ventana es la única que lo entrega.
+namespace t4
+
+@derive(Eq) pub struct ArchivoDelHilo {
+    servidor: str, direccion: str, hilo: str, proyecto: str, raiz: str, ruta: str, local: bool
+}
+
+priv enum PasoDeCopia { Pidiendo, Bajando, Listo { bytes: Vec<u8> } }
+
+pub struct CopiaArchivo {
+    clave: u64, archivo: ArchivoDelHilo, paso: PasoDeCopia = .Pidiendo
+}
+
+pub struct ArchivoParaPegar { pub ruta: str, pub temporal: bool }
+
+/// T3 expande "~/" en el servidor y entiende también rutas de Windows. Una
+/// relativa, después de resolver los "..", no puede volver a ser absoluta.
+pub fn ruta_de_copia(raiz: str, ruta: str) -> Option<str> {
+    if !raiz.starts_with("/") || ruta.ends_with("/") || ruta.contains("\\") || ruta.contains(":") { return .None }
+    for c in std.bytes.of_str(ruta) { if c < 32 || c == 127 { return .None } }
+    let r = adentro_de(raiz, ruta)?
+    if r.starts_with("~/") || r.trim() != r || nombre_de(r).len() > 255 { return .None }
+    .Some(r)
+}
+
+pub fn App.archivo_del_hilo(s: App, ruta: str) -> Option<ArchivoDelHilo> {
+    if s.movil.activo || s.hilo.is_empty() { return .None }
+    let h = s.abierto()?
+    let p = s.proyecto_de(h)?
+    let raiz = if h.copia.is_empty() { p.ruta } else { h.copia }
+    let i = s.equipo(h.servidor)?
+    let local = s.es_de_aca(h.servidor)
+    let entera = if ruta.starts_with("~/") && local { std.path.join(s.casa, ruta[2..ruta.len()].clone()) } else { ruta.clone() }
+    let relativa = ruta_de_copia(raiz, entera)?
+    .Some(ArchivoDelHilo {
+        servidor: h.servidor.clone(), direccion: s.equipos[i].servidor.direccion.clone(), hilo: h.id.clone()
+        proyecto: p.id.clone(), raiz: raiz.clone(), ruta: relativa, local
+    })
+}
+
+priv fn App.impedimento_de_copia(s: App, a: ArchivoDelHilo) -> str {
+    if s.archivo_del_hilo(a.ruta) != .Some(a.clone()) { return "The file no longer belongs to the open project" }
+    if !(s.enlace() is .EnLinea) { return "Connect to this computer to copy the file" }
+    if !(s.equipo(a.servidor) is .Some(i) && s.equipos[i].acceso_equipos is .Some(p) && p.leer_archivos) {
+        return "This connection needs permission to read files"
+    }
+    ""
+}
+
+/// Sólo a pedido del usuario. Aun para el original local se pide primero al
+/// servidor la autorización para descargar ese archivo concreto.
+pub fn App.copiar_archivo(mut s: App, a: ArchivoDelHilo) {
+    s.cancelar_copia_archivo()
+    s.desplegado = .Nada
+    s.ver_foto("")
+    s.aviso = ""
+    let no = s.impedimento_de_copia(a)
+    if !no.is_empty() { s.aviso = no; return }
+    let clave = s.clave_nueva()
+    let carga = "{\"resource\":{\"_tag\":\"draft-workspace-file\",\"cwd\":${js(a.raiz)},\"path\":${js(a.ruta)},\"disposition\":\"attachment\"}}"
+    s.copia_archivo = .Some(CopiaArchivo { clave, archivo: a.clone() })
+    s.encargar(a.servidor, .Preguntar { de: .CopiarArchivo { clave }, metodo: "assets.createUrl", carga })
+}
+
+pub fn App.cancelar_copia_archivo(mut s: App) {
+    if s.copia_archivo is .None { return }
+    s.copia_archivo = .None
+    s.ordenes.retain { o => !(o is .BajarArchivo { .. } | .A { encargo: .Preguntar { de: .CopiarArchivo { .. }, .. }, .. }) }
+}
+
+/// Una respuesta tardía nunca pisa una copia posterior ni sobrevive al cambio
+/// de proyecto, hilo, servidor o permisos.
+pub fn App.revisar_copia_archivo(mut s: App) {
+    let .Some(c) = s.copia_archivo else { return }
+    if s.ventana_pide is .Some(.Cerrar) || s.renovacion.salir || !s.copiar.is_empty() || !s.consola.copiar.is_empty() || !s.mirando(c.archivo.servidor, c.archivo.hilo) {
+        s.cancelar_copia_archivo()
+        return
+    }
+    let no = s.impedimento_de_copia(c.archivo)
+    if !no.is_empty() { s.cancelar_copia_archivo(); s.aviso = no }
+}
+
+pub fn App.direccion_de_copia(mut s: App, de: str, clave: u64, valor: str, error: str) {
+    s.revisar_copia_archivo()
+    let .Some(c) = s.copia_archivo else { return }
+    if c.clave != clave || de != c.archivo.servidor || !(c.paso is .Pidiendo) { return }
+    let archivo = c.archivo.clone()
+    if !error.is_empty() {
+        s.copia_archivo = .None
+        s.aviso = "Could not copy file: ${corto(error, 160)}"
+        return
+    }
+    let .Some(url) = url_de_recurso(archivo.direccion, valor) else {
+        s.copia_archivo = .None
+        s.aviso = "The server did not return a valid file link"
+        return
+    }
+    if archivo.local {
+        s.copia_archivo = .Some(CopiaArchivo { clave, archivo, paso: .Listo { bytes: [] } })
+    } else {
+        s.copia_archivo = .Some(CopiaArchivo { clave, archivo, paso: .Bajando })
+        s.ordenes.push(.BajarArchivo { servidor: de.clone(), clave, url })
+    }
+}
+
+/// El enlace firmado ya da acceso. No se agregan credenciales, no se siguen
+/// redirecciones y una página de inicio de sesión no se guarda como archivo.
+pub fn bajar_para_copiar(clave: u64, url: str) -> Aviso needs { http.Client } {
+    let r = try { http.Client.execute(http.ClientRequest.get(url).with_max_response_bytes(67_108_864))? } catch {
+        http.ClientError.Response { kind: .BodyTooLarge { .. }, .. } => return .ArchivoBajado { clave, bytes: [], error: "The file exceeds the 64 MB download limit" },
+        http.ClientError.Request { .. } | http.ClientError.Response { .. } => return .ArchivoBajado { clave, bytes: [], error: "Could not download the file. Check the connection and try again." },
+    }
+    if r.status != 200 { return .ArchivoBajado { clave, bytes: [], error: "Could not download the file (HTTP ${r.status})" } }
+    let tipo = cortar_en(r.header("content-type") ?? "", ";").0.trim().lower()
+    if tipo == "text/html" || tipo == "application/xhtml+xml" {
+        return .ArchivoBajado { clave, bytes: [], error: "The server returned a web page instead of a file" }
+    }
+    .ArchivoBajado { clave, bytes: std.mem.take(mut r.body), error: "" }
+}
+
+pub fn App.archivo_bajado(mut s: App, de: str, clave: u64, move bytes: Vec<u8>, error: str) {
+    s.revisar_copia_archivo()
+    let .Some(c) = s.copia_archivo else { return }
+    if c.clave != clave || de != c.archivo.servidor || !(c.paso is .Bajando) { return }
+    if !error.is_empty() { s.copia_archivo = .None; s.aviso = error.clone(); return }
+    s.copia_archivo = .Some(CopiaArchivo { clave, archivo: c.archivo.clone(), paso: .Listo { bytes } })
+}
+
+/// Se entrega la ruta real para no seguir un enlace al pegar. Ni las carpetas
+/// privadas de la app ni un enlace que salga del proyecto son archivos del hilo.
+priv fn App.original_de_copia(s: App, a: ArchivoDelHilo) -> Option<str> needs { std.sys.Fs } {
+    let raiz = std.sys.Fs.resolve(a.raiz) ?? return .None
+    let ruta = std.sys.Fs.resolve(std.path.join(raiz, a.ruta)) ?? return .None
+    if adentro_de(raiz, ruta) is .None { return .None }
+    // Proyectos y worktrees de T3 también viven bajo su casa, junto al estado.
+    let privadas: Vec<str> = [std.path.parent(s.db_ruta) ?? ""]
+    if !s.t3.casa.is_empty() {
+        for estado in ["userdata", "dev"] { privadas.push(std.path.join(s.t3.casa, estado)) }
+    }
+    for dir in privadas {
+        if !dir.is_empty() && adentro_de(std.sys.Fs.resolve(dir) ?? dir.clone(), ruta) is .Some(_) { return .None }
+    }
+    let st = std.sys.Fs.stat(ruta) ?? return .None
+    if st.kind != .File { return .None }
+    let f = std.sys.Fs.open(ruta, .ReadNonBlockNoFollow) ?? return .None
+    defer { let _ = try std.sys.Fs.close(move f) }
+    .Some(ruta)
+}
+
+priv fn App.carpeta_de_copias(s: App) -> Option<str> {
+    let datos = std.path.parent(s.db_ruta) ?? return .None
+    if !datos.starts_with("/") { return .None }
+    .Some(std.path.join(datos, "copiados"))
+}
+
+/// Una carpeta privada distinta por descarga. Ni el nombre de la URL ni los
+/// encabezados del servidor deciden el destino.
+priv fn App.guardar_copia(s: App, nombre: str, bytes: [u8]) -> Result<str, str> needs { std.sys.Fs, std.sys.Random } {
+    if nombre.is_empty() || nombre == "." || nombre == ".." || nombre.contains("/") || nombre.contains("\\") { return .Err("Invalid file name") }
+    let no = "Could not create a private folder for the download"
+    let base = s.carpeta_de_copias() ?? return .Err(no)
+    let id = std.Uuid.v4() ?? return .Err(no)
+    try {
+        if !std.sys.Fs.exists(base)? { std.sys.Fs.create_dir_mode(base, 0o700)? }
+        let st = std.sys.Fs.stat(base)?
+        if st.kind != .Dir || st.mode & 0o077 != 0 { return .Err(no) }
+        let dir = std.path.join(base, id.text())
+        std.sys.Fs.create_dir_mode(dir, 0o700)?
+        let ruta = std.path.join(dir, nombre)
+        if (try std.sys.Fs.write_atomic(ruta, bytes)) is .Err(_) {
+            if (try std.sys.Fs.remove_tree(dir)) is .Err(_) { return .Err("Could not save the file or remove its temporary folder") }
+            return .Err("Could not save the downloaded file on this computer")
+        }
+        .Ok(ruta)
+    } catch { std.sys.IoError { .. } => .Err(no) }
+}
+
+/// Wayland puede ignorar una escritura sin foco. Se espera sin tocar el disco
+/// y sin perder la posibilidad de cancelar.
+pub fn App.tomar_copia_archivo(mut s: App, con_foco: bool) -> Option<ArchivoParaPegar> needs { std.sys.Fs, std.sys.Random } {
+    s.revisar_copia_archivo()
+    if !con_foco || !(s.copia_archivo is .Some(c) && c.paso is .Listo { .. }) { return .None }
+    let pedido = std.mem.take(mut s.copia_archivo)?
+    let CopiaArchivo { archivo: a, paso, .. } = move pedido
+    let .Listo { bytes } = move paso else { return .None }
+    if a.local {
+        let ruta = s.original_de_copia(a) ?? { s.aviso = "Could not read this file inside the project"; return .None }
+        return .Some(ArchivoParaPegar { ruta, temporal: false })
+    }
+    match s.guardar_copia(nombre_de(a.ruta), bytes) {
+        .Ok(ruta) => .Some(ArchivoParaPegar { ruta, temporal: true }),
+        .Err(motivo) => { s.aviso = motivo; .None },
+    }
+}
+
+pub fn App.copia_entregada(mut s: App, archivo: ArchivoParaPegar, error: str) needs { std.sys.Fs } {
+    if !error.is_empty() {
+        s.aviso = error.clone()
+        if archivo.temporal {
+            let dir = std.path.parent(archivo.ruta) ?? return
+            if s.carpeta_de_copias() == .Some(std.path.parent(dir) ?? "") && (try std.Uuid.parse(nombre_de(dir))) is .Ok(_) {
+                std.sys.Fs.remove_tree(dir) catch { std.sys.IoError { .. } => s.aviso = "$error. Could not remove the temporary file." }
+            }
+        }
+        return
+    }
+    s.aviso = "File copied"
+    s.limpiar_copias(archivo.ruta)
+}
+
+/// Se conserva aun al cerrar la ventana. Sólo una escritura posterior con
+/// éxito permite retirar copias anteriores, incluidas las de otra ejecución.
+pub fn App.limpiar_copias(mut s: App, conservar: str) needs { std.sys.Fs } {
+    let base = s.carpeta_de_copias() ?? return
+    let st = std.sys.Fs.stat(base) ?? return
+    if st.kind != .Dir || st.mode & 0o077 != 0 { return }
+    s.limpiar_pegadas_salvo(base, .Some(conservar.clone())) catch {
+        std.sys.IoError { .. } => s.aviso = "Copied, but could not remove an earlier download"
+    }
+}
+
+// --- Acciones de la respuesta ---
+
+pub fn progreso_de_copia(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    let .Some(c) = s.copia_archivo else { return }
+    let accion = if c.archivo.local || c.paso is .Listo { .. } { "Copying" } else { "Downloading" }
+    v.row("copia-archivo", ui.Box { w: .Fill, align: .Center, gap: 8.0 }) { mut v =>
+        v.text_box("estado", "$accion ${corto(nombre_de(c.archivo.ruta), 36)}…", .Fill, .Hug, e.apagado)
+        v.button_styled("cancelar", "Cancel", e.enlace, .CancelarCopiaArchivo)
+    }
+}

@@ -1,0 +1,95 @@
+/// Un hilo que se cortó porque la cuenta se quedó sin cupo: cuándo vuelve, y si T3 lo sigue solo en ese momento.
+/// Mismas reglas que T3 (MIT): `limitRecoveryCommand` del servidor y `UsageLimitRecovery` de la web.
+namespace t4
+
+/// Lo que el servidor tiene anotado (`limitRecovery`). Vale solo para esa corrida y esa hora.
+@derive(Eq, Show, std.Json) pub struct ReanudarCupo { pub corrida: str, pub vuelve: str, pub sola: bool, pub posponer: bool = false }
+
+pub struct EsperaDeCupo {
+    pub corrida: str
+    /// Cuándo vuelve el cupo, como lo escribió el servidor: así hay que devolvérselo.
+    pub vuelve: str
+    /// Cuándo sigue: una pausa más larga que el cupo lo demora.
+    pub cuando: str
+    /// Sigue sin que nadie lo toque.
+    pub sola: bool
+    /// Esa hora ya pasó.
+    pub paso: bool
+}
+
+priv fn leer_reanudar(c: std.json.Cursor) -> Option<ReanudarCupo> {
+    let r = hay(c, "limitRecovery")?
+    let out = ReanudarCupo { corrida: txt(r, "runId"), vuelve: txt(r, "resetAt"), sola: si(r, "autoResume"), posponer: si(r, "snooze") }
+    if out.corrida.is_empty() || out.vuelve.is_empty() { .None } else { .Some(out) }
+}
+
+/// `None` si no se cortó por eso, si ya se dio por terminado o si no se sabe cuándo vuelve.
+pub fn Hilo.espera_de_cupo(h: Hilo, ahora: str) -> Option<EsperaDeCupo> {
+    if !(h.estado is .Fallo) || h.clase_de_fallo != "usage_limit" || h.terminado || h.archivado || h.ultima_corrida.is_empty() { return .None }
+    let vuelve = h.cupo_vuelve.clone()
+    let corte = instante(if !h.fin.is_empty() { h.fin } else if !h.solicitada.is_empty() { h.solicitada } else { h.cambio }) ?? 0
+    // En un reintento T3 puede conservar la hora nueva solo en limitRecovery.
+    if vuelve.is_empty() || (instante(vuelve) is .Some(t) && t <= corte) {
+        let .Some(r) = h.reanudar else { return .None }
+        if r.corrida != h.ultima_corrida { return .None }
+        let pausa = r.posponer && instante(h.pospuesto_hasta) == instante(r.vuelve) && instante(r.vuelve)? > (instante(ahora) ?? 0)
+        if !r.sola && !pausa { return .None }
+        vuelve = r.vuelve.clone()
+    }
+    let hora = instante(vuelve)?
+    if hora <= corte { return .None }
+    let sola = h.reanudar is .Some(r) && r.corrida == h.ultima_corrida && r.vuelve == vuelve && r.sola
+    let cuando = vuelve.clone()
+    if sola && instante(h.pospuesto_hasta) is .Some(despierta) && despierta > hora { cuando = h.pospuesto_hasta.clone() }
+    let paso = instante(ahora) is .Some(hoy) && (instante(cuando) ?? hora) <= hoy
+    .Some(EsperaDeCupo { corrida: h.ultima_corrida.clone(), vuelve, cuando, sola, paso })
+}
+
+/// `Resumes at 14:05`, `Resets tomorrow at 09:00`.
+pub fn EsperaDeCupo.dice(x: EsperaDeCupo, ahora: str, huso: i64) -> str {
+    if x.sola && x.paso { return "Resuming soon" }
+    let hora = hora_que_viene(ahora, huso, x.cuando)
+    let cuando = if hora.len() == 5 { "at $hora" } else { hora }
+    if x.sola { "Resumes $cuando" } else if x.paso { "Limits reset $cuando" } else { "Resets $cuando" }
+}
+
+/// Lo mismo para una fila de la barra, donde el día no entra.
+pub fn EsperaDeCupo.en_la_fila(x: EsperaDeCupo, ahora: str, huso: i64) -> str {
+    if x.paso || hora_que_viene(ahora, huso, x.cuando).len() == 5 { return x.dice(ahora, huso) }
+    "${if x.sola { "Resumes" } else { "Resets" }} in ${despierta(ahora, x.cuando)}"
+}
+
+pub fn orden_reanudar(p: Para, r: ReanudarCupo) -> str {
+    orden_con(p, "thread.metadata.update", "\"limitRecovery\":{\"runId\":${js(r.corrida)},\"resetAt\":${js(r.vuelve)},\"autoResume\":${r.sola}}")
+}
+
+/// El toque trae la corrida que se veía: si entretanto cambió, no se toca otra.
+pub fn App.reanudar_cupo(mut s: App, corrida: str, vuelve: str, sola: bool) needs { std.sys.Random, std.sys.Clock } {
+    let .Some(h) = s.abierto() else { return }
+    let .Some(x) = h.espera_de_cupo(s.ahora) else { return }
+    if x.corrida != corrida || x.vuelve != vuelve || x.sola == sola { return }
+    if !s.conectada() { return }
+    for e in s.enviados {
+        if e.que is .Cupo { servidor, hilo, pedido, .. } && servidor == h.servidor && hilo == h.id && pedido.corrida == corrida { return }
+    }
+    let posponer = h.reanudar is .Some(a) && a.corrida == corrida && a.vuelve == x.vuelve && a.posponer
+    let r = ReanudarCupo { corrida: x.corrida.clone(), vuelve: x.vuelve.clone(), sola, posponer }
+    let clave = s.pedir(orden_reanudar(Para { id: uuid(), hilo: s.hilo.clone() }, r))
+    s.enviados.push(Enviado { clave, que: .Cupo { servidor: h.servidor.clone(), hilo: h.id.clone(), antes: h.reanudar.clone(), pedido: r.clone() } })
+    for i in 0..s.hilos.len() {
+        if s.hilos[i].servidor == h.servidor && s.hilos[i].id == h.id { s.hilos[i].reanudar = .Some(r); break }
+    }
+}
+
+/// Arriba del campo del mensaje, mientras el hilo abierto esté cortado por eso.
+priv fn aviso_de_cupo(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    if s.nuevo { return }
+    let .Some(h) = s.abierto() else { return }
+    let .Some(x) = h.espera_de_cupo(s.ahora) else { return }
+    v.row("cupo", ui.Box { w: .Fill, gap: 8.0, align: .Center, pad: ui.Insets { left: 8.0 } }) { mut v =>
+        icono(e, "icono", .Reloj, if x.sola { .Apagado } else { .Aviso }, 14.0, mut v)
+        v.text_box("estado", "Usage limit reached · ${x.dice(s.ahora, s.huso ?? 0)}", .Fill, .Hug, e.apagado)
+        let accion = if x.sola { "Cancel auto-resume" } else if x.paso { "Resume now" } else { "Resume at reset" }
+        v.button_styled("reanudar", accion, e.boton, comp(.ReanudarCupo { corrida: x.corrida.clone(), vuelve: x.vuelve.clone(), sola: !x.sola }))
+    }
+}

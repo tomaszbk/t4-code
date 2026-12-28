@@ -1,0 +1,232 @@
+namespace t4
+
+priv const PIE_EQUIPOS: str = "cuerpo/barra/paginas/Devices"
+priv const PAGINA: str = "ajustes/centro/panel/pagina"
+priv const EQUIPOS: str = "ajustes/centro/panel/pagina/contenido-Devices"
+
+priv fn con_actividad(db: str) -> Banco needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } fails { std.json.Bad } {
+    let b = Banco.nuevo("/Users/ada", db)
+    b.vincular("s1", "MacBook Air")
+    b.vincular("s2", "Studio")
+    b.vincular("s3", "ThinkPad")
+    b.avisar(.Recursos { nucleos: 12, memoria: 32 * GIB, carga: CargaEquipo { cpu: .Some(0.42), disponible: .Some(14 * GIB), disco: "high" } })
+    b.avisar_de("s2", .Recursos { nucleos: 24, memoria: 64 * GIB, carga: CargaEquipo { cpu: .Some(0.06), disponible: .Some(53 * GIB) } })
+    b.avisar_de("s3", .Cambio { enlace: .Cortado })
+    b.avisar_de("s2", .Configurado { config: leer_config(cur(r#"{"settings":{"providerInstances":{"eco-codex":{"driver":"acpRegistry","config":{"commandArgs":["--host","macbookair","acp","codex"]}}}}}"#))? })
+    let p = Proyecto { id: "atlas", titulo: "Atlas", ruta: "/Users/ada/atlas" }
+    let a = Hilo { id: "a", titulo: "Optimizar la búsqueda", proyecto: "atlas", estado: .Trabajando, modelo: .Some(elegir("codex", "gpt")) }
+    let h = Hilo { id: "h", titulo: "Medir tiempos de respuesta", padre: "a", oculto: true, ..a.clone() }
+    let c = Hilo { id: "c", titulo: "Revisar permisos de la app", estado: .Permiso, modelo: .Some(elegir("claudeAgent", "opus")), ..a.clone() }
+    b.avisar(.Lista { proyectos: [p.clone()], hilos: [h, a.clone(), c] })
+    let t = Hilo { id: "t", titulo: "Probar el modo sin conexión", modelo: .Some(elegir("eco-codex", "gpt")), ..a.clone() }
+    b.avisar_de("s2", .Lista { proyectos: [p], hilos: [t] })
+    b.avisar_de("s3", .Lista { proyectos: [], hilos: [Hilo { oculto: true, padre: "otro", ..a }] })
+    b.mesa.app.ordenes.clear()
+    b
+}
+
+test "Devices mide al abrir, cada 15 segundos solo a la vista y solo en línea" {
+    provide { std.sys.Host } {
+        let b = con_actividad("")?
+        b.tocar(PIE_EQUIPOS)
+        let hasta = b.mesa.app.medir_desde
+        assert hasta >= 15 * SEGUNDO && b.mesa.app.ordenes.len() == 2
+        b.mesa.app.ordenes.clear()
+        b.mesa.app.medir_equipos(hasta - 1)
+        assert b.mesa.app.ordenes.is_empty()
+        b.mesa.app.medir_equipos(hasta)
+        assert b.mesa.app.ordenes.len() == 2 && b.mesa.app.ordenes[1] is .A { servidor: "s2", encargo: .Medir }
+        b.mesa.app.ordenes.clear()
+        b.tocar("$PAGINA/cabeza/gestionar")
+        assert b.mesa.app.conf.seccion == .Some(.Equipos)
+        b.mesa.app.medir_equipos(hasta + 15 * SEGUNDO)
+        assert b.mesa.app.ordenes.is_empty()
+        b.cerrar_ajustes()
+        assert !b.se_ve(PAGINA)
+        b.mesa.app.medir_equipos(hasta + 31 * SEGUNDO)
+        assert b.mesa.app.pagina is .Chat && b.mesa.app.ordenes.is_empty()
+        b.tocar(PIE_EQUIPOS)
+        assert b.mesa.app.ordenes.len() == 2
+        b.tocar("$EQUIPOS/vincular/pegar")
+        assert b.mesa.app.modal is .Conectar
+        b.golpe(.Key { key: .Escape })
+        assert b.mesa.app.modal is .Ninguno && b.se_ve(EQUIPOS)
+    }
+}
+
+test "Devices lee cpu, memoria disponible y disco y descarta la carga al cortar" {
+    provide { std.sys.Host } {
+        let b = con_actividad("")?
+        let sesion = Sesion { direccion: "http://mac", hilo: "" }
+        sesion.encargar(.Medir)
+        assert sesion.salidas.len() == 1 && sesion.salidas[0].contains("server.getHostResources")
+        sesion.recibir(r#"{"_tag":"Exit","requestId":"1","exit":{"_tag":"Success","value":{"cpuCount":12,"cpuUtilization":0.938,"totalMemoryBytes":34359738368,"availableMemoryBytes":10737418240,"diskPressure":"critical","freeDiskBytes":420}}}"#)?
+        b.avisar(sesion.avisos.pop()?)
+        let q = b.mesa.app.equipos[0]
+        assert q.lectura() == ["CPU 94%", "RAM 22/32 GB"] && q.carga.libre == .Some(420) && q.carga.disco == "critical"
+        assert q.alertas() == "High load · Low disk"
+        b.avisar(.Cambio { enlace: .Cortado })
+        let d = b.mesa.app.dispositivos()[0]
+        assert d.alerta == "Reconnecting…" && d.agentes.is_empty() && d.lectura.is_empty()
+        assert leer_carga(cur("{}")).cpu is .None
+    }
+}
+
+test "Devices agrupa por ejecución, anida y abre el hilo del proyecto desde ambas pantallas" {
+    provide { std.sys.Host } {
+        for movil in [false, true] {
+            let b = con_actividad("")?
+            if movil { b.en_celular(); b.golpe(.Resize { width: 360.0, height: 800.0 }) }
+            let d = b.mesa.app.dispositivos()
+            assert d.len() == 3 && d[1].agentes.is_empty() && d[2].agentes.is_empty()
+            let equipos = if movil { "cuerpo/pagina/contenido-Devices" } else { EQUIPOS.clone() }
+            let filas = d[0].agentes
+            assert [a.hilo.clone() for a in filas] == ["a", "h", "c", "t"]
+            assert filas[1].nivel == 1 && filas[2].necesita && filas[3].detalle == "Tools on Studio"
+            b.tocar(PIE_EQUIPOS)
+            assert b.se_ve("$equipos/s1/s1:c/pendiente") && b.se_ve("$equipos/s2/equipo/nombre/datos/estado/libre")
+            // Acá mantener apretado es lo mismo que tocar: no hay menú que abrir.
+            if movil { b.mantener("$equipos/s1/s2:t") } else { b.tocar("$equipos/s1/s2:t") }
+            assert b.mesa.app.pagina is .Chat && b.mesa.app.mirando("s2", "t") && b.mesa.app.menu.is_empty()
+            if movil { let _ = b.atras() }
+            b.tocar(PIE_EQUIPOS)
+            b.tocar("$equipos/s1/s1:h")
+            assert b.mesa.app.mirando("s1", "h")
+        }
+    }
+}
+
+test "Devices no cuenta queued ni duplica al hijo remoto de Antigravity" {
+    provide { std.sys.Host } {
+        let b = con_actividad("")?
+        let cola = leer_hilo(cur(r#"{"id":"q","status":"queued","activeRunId":"r","runningSubagentCount":2}"#))?
+        assert !(cola.estado is .Trabajando) && cola.corrida.is_empty() && cola.subagentes_activos == 0
+        let padre = leer_hilo(cur(r#"{"id":"p","status":"running","modelSelection":{"instanceId":"antigravity","model":"gemini"},"runningSubagentCount":3,"pendingBackgroundTasks":[{"kind":"subagent","remoteChild":{"threadId":"r","environmentId":"s2"}}]}"#))?
+        let hijo = leer_hilo(cur(r#"{"id":"r","status":"running","delegatedFrom":{"threadId":"p","environmentId":"s1"}}"#))?
+        b.avisar(.Lista { hilos: [padre, cola], proyectos: [] })
+        b.avisar_de("s2", .Lista { hilos: [], proyectos: [] })
+        let solo_remoto = b.mesa.app.dispositivos()
+        assert solo_remoto[1].agentes.len() == 1 && solo_remoto[1].agentes[0].detalle == "From MacBook Air"
+        b.avisar_de("s2", .Lista { hilos: [hijo], proyectos: [] })
+        let d = b.mesa.app.dispositivos()
+        assert d[0].agentes.len() == 1 && d[0].agentes[0].detalle == "2 subagents"
+        assert d[1].agentes.len() == 1 && d[1].agentes[0].detalle == "From MacBook Air"
+    }
+}
+
+test "Devices respeta ECO_T3_ENVIRONMENT y conserva el alias cuando es ambiguo" {
+    provide { std.sys.Host } {
+        assert maquina("alice MacBook Air", 1, 1, "").se_llama("macbookair")
+        assert maquina("Ada’s MacBook Air", 1, 1, "").se_llama("ada's-macbookair")
+        assert !maquina("MacBook Airplane", 1, 1, "").se_llama("macbookair")
+        let b = con_actividad("")?
+        b.vincular("s4", "alice MacBook Air")
+        let antes = b.mesa.app.dispositivos()
+        assert antes.len() == 5 && antes[4].nombre == "macbookair" && antes[4].agentes.len() == 1
+        for info in [r#""env":{"ECO_T3_ENVIRONMENT":"s4"}"#, r#""ECO_T3_ENVIRONMENT":"s4""#, r#""env":[{"name":"ECO_T3_ENVIRONMENT","value":"s4"}]"#] {
+            let c = leer_config(cur(r#"{"settings":{"providerInstances":{"eco-codex":{"driver":"acpRegistry","config":{INFO}}}}}"#.replace("INFO", info)))?
+            b.avisar_de("s2", .Configurado { config: c })
+            let d = b.mesa.app.dispositivos()
+            assert d.len() == 4 && d[3].agentes[0].detalle == "Tools on Studio"
+        }
+    }
+}
+
+priv fn sin_conexiones() -> Banco {
+    let b = Banco.nuevo("/Users/ada", "")
+    let pc = Hallada { id: "mac", nombre: "MacBook Air", direccion: "http://localhost:3773", motivo: "T3 Code issued no pairing code." }
+    b.mesa.app.t3 = T3DeAca { casa: "/Users/ada/.t3", busco: true, sabe: Hallazgo { local: "mac", fallo: 42, motivo: pc.motivo.clone(), halladas: [pc] } }
+    b.dibujar()
+    b
+}
+
+test "Devices capturas de escritorio y móvil" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let carpeta = std.sys.Env.var("T4_CAPTURAS") ?? return
+        let b = con_actividad("")?
+        actualizar(mut b.mesa.app, .ElegirHilo { servidor: "s1", id: "a" })
+        b.avisar(.Foto { hilo: "a", items: [Item { id: "u", tipo: .Usuario, corrida: "r", texto: "¿Podés medir cuánto tarda la búsqueda y revisar dónde se pierde tiempo?", mensaje: "m" }], subagentes: [] })
+        b.tocar(PIE_EQUIPOS)
+        assert b.foto("$carpeta/desktop-devices-popup.png", 1440.0, 900.0)
+        b.mesa.app.oscuro = false
+        assert b.foto("$carpeta/desktop-devices-claro.png", 1280.0, 800.0)
+        b.mesa.app.oscuro = true
+        assert b.foto_sobre("$carpeta/desktop-devices-hover.png", 820.0, 480.0, "$EQUIPOS/s1/s1:h")
+        b.mesa.app.cerrar_hilo()
+        b.en_celular()
+        assert b.foto("$carpeta/movil-devices.png", 411.0, 914.0)
+        b.mesa.app.pagina = .Chat
+        assert b.foto("$carpeta/movil-pie.png", 411.0, 914.0)
+        b.mesa.app.pagina = .Equipos
+        b.mesa.app.oscuro = false
+        assert b.foto("$carpeta/movil-devices-claro.png", 360.0, 800.0)
+        for i in 0..18u64 {
+            b.mesa.app.hilos.push(Hilo { id: "l$i", servidor: "s1", titulo: "Probar la sincronización de proyectos con varias computadoras", proyecto: "atlas", estado: .Trabajando })
+        }
+        assert b.foto("$carpeta/movil-devices-muchos.png", 360.0, 800.0)
+        let sola = sin_conexiones()
+        assert sola.foto("$carpeta/desktop-sin-equipos.png", 1280.0, 800.0)
+        sola.tocar("cuerpo/barra/cabeza/nuevo")
+        assert sola.foto("$carpeta/desktop-nuevo-hilo-sin-equipos.png", 1280.0, 800.0)
+        sola.golpe(.Key { key: .Escape })
+        sola.mesa.app.t3.sabe.halladas.push(Hallada { id: "studio", nombre: "Studio", direccion: "http://studio:3773", motivo: "Found on Tailscale" })
+        sola.tocar(PIE_EQUIPOS)
+        assert sola.foto("$carpeta/desktop-devices-sin-equipos.png", 1280.0, 800.0)
+        sola.tocar("$PAGINA/cabeza/gestionar")
+        assert sola.foto("$carpeta/desktop-environments-fallo.png", 1280.0, 800.0)
+        sola.cerrar_ajustes()
+        sola.tocar(PIE_EQUIPOS)
+        sola.tocar("$EQUIPOS/halladas/grupo/hallada-mac/conectar")
+        assert sola.foto("$carpeta/desktop-conectando.png", 1280.0, 800.0)
+        sola.tocar("$EQUIPOS/halladas/cabeza/pegar")
+        assert sola.foto("$carpeta/desktop-enlace.png", 1280.0, 800.0)
+    }
+}
+
+test "Devices entra en escritorio y móvil con ambas paletas y letra grande" {
+    provide { std.sys.Host } {
+        let b = con_actividad("")?
+        let mal: Vec<str> = []
+        b.tocar(PIE_EQUIPOS)
+        for movil in [false, true] {
+            if movil { b.en_celular() }
+            for claro in [false, true] {
+                b.mesa.app.oscuro = !claro
+                let medidas: Vec<(f32, f32, f32)> = if movil { [(411.0, 914.0, 1.0), (360.0, 640.0, 1.0), (360.0, 640.0, 1.6)] } else { [(1280.0, 800.0, 1.0), (820.0, 480.0, 1.0)] }
+                for m in medidas {
+                    b.mesa.app.movil.escala = m.2
+                    for x in move b.defectos("Devices", m.0, m.1) { mal.push(x) }
+                }
+            }
+        }
+        assert std.text.join(mal, "\n") == ""
+    }
+}
+
+test "Devices conserva el lugar de los hilos y un solo punto hasta que vuelva el último equipo" {
+    provide { std.sys.Host, ui.WindowHost } {
+        for movil in [false, true] {
+            let b = con_actividad("")?
+            if movil { b.en_celular(); b.estirar(360.0, 800.0) } else { b.estirar(1260.0, 800.0) }
+            let punto = "$PIE_EQUIPOS/aviso/punto"
+            let lista = b.rect(LISTA)
+            let boton = b.rect(PIE_EQUIPOS)
+            let estado = b.rect(punto)
+            assert estado.x > boton.x + boton.w / 2.0 && estado.y < boton.y + boton.h / 2.0
+            assert !b.se_ve("cuerpo/barra/sin-s3")
+            b.avisar_de("s2", .Cambio { enlace: .Cortado })
+            assert b.rect(punto) == estado && b.rect(LISTA) == lista && b.rect(PIE_EQUIPOS) == boton
+            if std.sys.Env.var("T4_AJUSTES") is .Some(dir) {
+                let (w, nombre) = if movil { (360.0f32, "movil") } else { (1260.0f32, "escritorio") }
+                for oscuro in [true, false] {
+                    b.mesa.app.oscuro = oscuro
+                    assert b.foto("$dir/equipos-$nombre-$oscuro.png", w, 800.0)
+                }
+            }
+            b.avisar_de("s2", .Cambio { enlace: .EnLinea })
+            assert b.se_ve(punto)
+            b.avisar_de("s3", .Cambio { enlace: .EnLinea })
+            assert !b.se_ve(punto) && b.rect(LISTA) == lista && b.rect(PIE_EQUIPOS) == boton
+        }
+    }
+}

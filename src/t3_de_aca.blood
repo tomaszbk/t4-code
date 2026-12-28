@@ -1,0 +1,594 @@
+/// El T3 Code de esta computadora: entrar solo, sin pegar ningún enlace, y de ahí a las que él ya tiene enlazadas.
+///
+/// Para encontrar servidores, de la carpeta de T3 se lee lo siguiente:
+///   - `server-runtime.json`, dónde escucha el servidor, y `environment-id`, quién tiene que contestar ahí.
+///   - `saved-environments.json`, los nombres y las direcciones que guardaba T3 antes.
+///   - `connection-catalog.json` va cifrado entero con el llavero de T3: no se intenta abrir, solo se sabe que está.
+///
+/// Para entrar hace falta un código de un solo uso, y lo da T3: se lo pide a su propio programa
+/// (`t3 auth pairing create`), que lo anota en su base igual que cuando se vincula a mano. A las demás computadoras se
+/// entra con un código que el T3 de acá les pide por el enlace que ya tiene (`peerLinks.pairClient`).
+namespace t4
+
+/// Una computadora con T3 que se conoce pero en la que no se entró.
+@derive(Eq, Show) pub struct Hallada { pub id: str, pub nombre: str, pub direccion: str, pub motivo: str = "", pub tailscale: bool = false }
+
+/// Lo que se pide buscar: qué hay ya, y qué se desconectó a mano y no se vuelve a sumar.
+pub struct Busqueda { pub casa: str, pub tengo: Vec<Servidor>, pub cortados: Vec<str> = [], pub omitidos: Vec<str>, pub afuera: bool, pub fallo: u64 = 0, pub programas: Vec<str> = [], pub lanzado: u64 = 0 }
+
+/// Lo que se encontró.
+@derive(Eq, Show) pub struct Hallazgo {
+    /// El servidor de esta computadora; vacío si no está abierto.
+    pub local: str = ""
+    pub halladas: Vec<Hallada> = []
+    /// T3 tiene computadoras guardadas que desde afuera no se pueden leer.
+    /// Por qué no se pudo entrar en el de acá, y qué proceso era: con ese mismo no se insiste.
+    pub motivo: str = ""
+    pub fallo: u64 = 0
+    /// No hay ningún T3 corriendo, y el que lanzó esta app se cayó antes de contestar.
+    pub cerrado: bool = false
+    pub murio: bool = false
+}
+
+/// Lo que la app sabe de eso.
+pub struct T3DeAca {
+    /// La carpeta de T3 (`~/.t3`). Vacía, no se busca nada: así corren las pruebas.
+    pub casa: str = ""
+    /// Quién es, según esa carpeta. Alcanza para reconocerlo aunque esté vinculado por Tailscale o por la red.
+    pub propio: str = ""
+    pub buscando: bool = false
+    pub sabe: Hallazgo = Hallazgo {}
+    /// Ya se buscó una vez: lo que sigue es cada tanto y no se cuenta.
+    pub busco: bool = false
+    pub omitidos: Vec<str> = []
+    /// Los enlaces se prueban de a uno aunque dos listas lleguen a la vez.
+    pub intentos: Vec<Intento> = []
+    pub reintentar_local: bool = false
+    /// A las que ya se les pidió entrar de nuevo desde que se abrió la app.
+    pub insistidas: Vec<str> = []
+    /// Con qué se cuida de no abrirlo dos veces. Vacío, esta app no lo abre: así corren las pruebas y el celular.
+    pub candado: str = ""
+    /// Solo el escritorio habilita la instalación cuando no se encuentra un programa que funcione.
+    pub instalador: str = ""
+    pub cerrado: bool = false
+    /// Se lo vio andando desde que se abrió la app.
+    pub visto: bool = false
+    pub arranque: Arranque = .Quieto
+}
+
+pub struct Intento { pub id: str, pub probados: Vec<str> = [], pub manual: bool, pub eco: bool = false }
+
+pub fn T3DeAca.es_propio(t: T3DeAca, servidor: str) -> bool { t.propio.len() > 0 && t.propio == servidor }
+
+pub fn App.conocer_propio(mut s: App) needs { std.sys.Fs } { if s.t3.casa.len() > 0 { s.t3.propio = (texto_de("${s.t3.casa}/userdata/environment-id") ?? "").trim() } }
+
+// --- Lo que se lee ---
+
+pub struct Corriendo { pub pid: u64, pub origen: str, pub version: str }
+
+/// `server-runtime.json`. Solo sirve si apunta a esta misma computadora.
+pub fn leer_corriendo(texto: str) -> Option<Corriendo> {
+    let c = std.json.Cursor.new(texto)
+    let pid = try { c.u64_or("pid", 0)? } catch { std.json.Bad { .. } => return .None }
+    let origen = base_de(txt(c, "origin"))?
+    if pid == 0 || !es_de_esta(origen) { return .None }
+    .Some(Corriendo { pid, origen, version: txt(c, "serverVersion") })
+}
+
+pub fn es_de_esta(direccion: str) -> bool {
+    let sin = cortar_en(direccion, "://").1
+    for x in ["127.0.0.1", "localhost", "[::1]"] { if sin == x || sin.starts_with("$x:") { return true } }
+    false
+}
+
+/// `saved-environments.json`: los nombres y las direcciones van a la vista, la credencial no.
+pub fn leer_guardadas(texto: str) -> Vec<Hallada> {
+    try {
+        let out: Vec<Hallada> = []
+        let lista = std.json.Cursor.new(texto).field("records")?
+        while lista.next_elem()? is .Some(x) {
+            // A las de SSH y a las del relevo de T3 se llega por un túnel que esta app no abre.
+            if hay(x, "desktopSsh") is .Some(_) || hay(x, "relayManaged") is .Some(_) { continue }
+            let (id, nombre) = (txt(x, "environmentId"), txt(x, "label"))
+            if id.len() == 0 { continue }
+            if base_de(txt(x, "httpBaseUrl")) is .Some(direccion) { out.push(Hallada { id, nombre, direccion, motivo: CIFRADA.clone() }) }
+        }
+        out
+    } catch { std.json.Bad { .. } => [] }
+}
+
+pub const CIFRADA: str = "T3 Code keeps this computer's key encrypted."
+
+/// Las direcciones donde podría haber un T3, según `tailscale status --json`: la red de Tailscale y su `https`.
+pub fn leer_tailscale(texto: str) -> Vec<str> {
+    try {
+        let out: Vec<str> = []
+        let c = std.json.Cursor.new(texto)
+        let .Some(otras) = hay(c, "Peer") else { return out }
+        while otras.next_field()? is .Some(f) {
+            let x = f.value
+            let sistema = txt(x, "OS")
+            if !si(x, "Online") || sistema == "android" || sistema == "iOS" || sistema == "tvOS" { continue }
+            let .Some(ips) = hay(x, "TailscaleIPs") else { continue }
+            if ips.next_elem()? is .Some(ip) { out.push("http://${ip.as_str()?}:3773") }
+            let nombre = txt(x, "DNSName")
+            if nombre.ends_with(".") { nombre = nombre[0..nombre.len() - 1].clone() }
+            if nombre.len() > 0 { out.push("https://$nombre") }
+            if out.len() >= 24 { break }
+        }
+        out
+    } catch { std.json.Bad { .. } => [] }
+}
+
+/// Lo que contesta `peerLinks.list`.
+pub fn leer_enlazadas(valor: str) -> Vec<Hallada> {
+    try {
+        let out: Vec<Hallada> = []
+        let lista = std.json.Cursor.new(valor).field("links")?
+        while lista.next_elem()? is .Some(x) {
+            let direccion = ""
+            if hay(x, "urls") is .Some(u) {
+                let urls = u
+                if urls.next_elem()? is .Some(primera) { direccion = base_de(primera.as_str()?) ?? "" }
+            }
+            let id = txt(x, "environmentId")
+            if id.len() > 0 { out.push(Hallada { id, nombre: txt(x, "label"), direccion }) }
+        }
+        out
+    } catch { std.json.Bad { .. } => [] }
+}
+
+/// Con qué entrar a una enlazada, o por qué no dio el código.
+pub enum Permiso { Codigo { codigo: str, urls: Vec<str> }, No { motivo: str } }
+
+/// Lo que contesta `peerLinks.pairClient`.
+pub fn leer_permiso(valor: str) -> Permiso {
+    let c = std.json.Cursor.new(valor)
+    if txt(c, "type") == "credential" {
+        let urls: Vec<str> = try {
+            let (lista, buenas): (std.json.Cursor, Vec<str>) = (c.field("urls")?, [])
+            while lista.next_elem()? is .Some(u) { if base_de(u.as_str()?) is .Some(d) { buenas.push(d) } }
+            buenas
+        } catch { std.json.Bad { .. } => [] }
+        let codigo = txt(c, "credential")
+        if codigo.len() > 0 && !urls.is_empty() { return .Codigo { codigo, urls } }
+    }
+    .No { motivo: match txt(c, "reason") {
+        "link_access" => "This link lacks full access.",
+        "version" => "T3 Code there is too old to let T4 in by itself.",
+        "refused" => "T3 Code there does not allow it.",
+        "unreachable" => "It does not answer right now.",
+        _ => "T3 Code could not let T4 in by itself.",
+    } }
+}
+
+// --- Buscar (en la tarea de red) ---
+
+/// Quién contesta en esta dirección. Va antes de mandar cualquier código.
+pub fn quien_es(direccion: str, conectar_ms: u64, plazo_ms: u64) -> Option<Servidor> needs { http.Client } {
+    let q = http.ClientRequest.get("$direccion/.well-known/t3/environment").with_timeout(http.ClientTimeout { connect_ms: conectar_ms, headers_ms: plazo_ms, total_ms: plazo_ms, idle_ms: plazo_ms })
+    let texto = try {
+        let r = http.Client.execute(q)?
+        if r.status != 200 { return .None }
+        std.text.from_utf8_slice(r.bytes())?
+    } catch { http.ClientError.Request { .. } | http.ClientError.Response { .. } | std.Malformed { .. } => return .None }
+    let c = std.json.Cursor.new(texto)
+    let id = txt(c, "environmentId")
+    if id.len() == 0 { .None } else { .Some(Servidor { id, direccion: direccion.clone(), nombre: txt(c, "label") }) }
+}
+
+priv fn texto_de(ruta: str) -> Option<str> needs { std.sys.Fs } {
+    try { .Some(std.sys.Fs.read_text(ruta)?) } catch { std.sys.IoError { .. } | std.Malformed { .. } => .None }
+}
+
+/// Lo que dice un programa, o `None` si no está, falla o tarda.
+priv fn salida_de(args: [str], segundos: u64) -> Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.command(args[0])
+    for i in 1..args.len() { std.sys.arg(mut cmd, args[i]) }
+    std.sys.timeout(mut cmd, segundos * 1_000_000_000)
+    let r = try { std.sys.Process.run_status(cmd)? } catch { std.sys.IoError { .. } => return .None }
+    if r.timed_out || !(r.status is .Code { code: 0 }) { .None } else { .Some(r.stdout) }
+}
+
+/// El paquete de Electron está en `T3.app/Contents` en la Mac, y en Linux en `resources`, al lado del programa.
+priv fn asar_de(exe: str) -> str {
+    let (antes, despues) = cortar_en(exe, "/Contents/MacOS/")
+    if despues.len() > 0 { return "$antes/Contents/Resources/app.asar" }
+    let carpeta = std.path.parent(exe) catch { std.NotFound => return "" }
+    if exe.starts_with("/") { "$carpeta/resources/app.asar" } else { "" }
+}
+
+/// El programa que corre con ese número. En Linux `ps` solo dice las primeras 15 letras del nombre.
+priv fn ejecutable_de(pid: u64) -> str needs { std.sys.Fs, std.sys.Process } {
+    if std.os.linux() { return std.sys.Fs.read_link("/proc/$pid/exe") ?? "" }
+    (salida_de(["/bin/ps", "-o", "comm=", "-p", "$pid"], 5) ?? "").trim()
+}
+
+/// Linux separa los argumentos con NUL. En macOS ps los une con espacios,
+/// incluso cuando esos espacios forman parte de la ruta.
+priv fn argumentos_de(pid: u64) -> Vec<str> needs { std.sys.Fs, std.sys.Process } {
+    if std.os.linux() {
+        let nul = std.text.from_utf8([0]) ?? return []
+        return (texto_de("/proc/$pid/cmdline") ?? "").split(nul)
+    }
+    let linea = salida_de(["/bin/ps", "-ww", "-o", "args=", "-p", "$pid"], 5) ?? return []
+    let rutas: Vec<str> = []
+    let ruta = ""
+    for parte in linea.trim().split(" ") {
+        if parte.starts_with("/") { ruta = parte.clone() }
+        else if !ruta.is_empty() { ruta.push(" $parte") }
+        if ruta.ends_with(".mjs") { rutas.push(ruta); ruta = "" }
+    }
+    rutas
+}
+
+@derive(Eq) priv struct ProgramaT3 { args: Vec<str>, verificar: bool = false }
+
+priv fn con_servidor(casa: str, exe: str, bin: str) -> ProgramaT3 {
+    let nombre = nombre_de(exe)
+    let args: Vec<str> = ["/usr/bin/env"]
+    if nombre != "node" && nombre != "bun" && nombre != "nodejs" { args.push("ELECTRON_RUN_AS_NODE=1") }
+    args.push("T3CODE_HOME=$casa")
+    args.push(exe.clone())
+    args.push(bin.clone())
+    ProgramaT3 { args }
+}
+
+/// Primero el servidor del proceso vivo. Los respaldos se comprueban recién
+/// cuando hacen falta, para que un wrapper roto no demore el arranque normal.
+priv fn programas_de_t3(casa: str, otros: [str], exe: str, argumentos: [str]) -> Vec<ProgramaT3> needs { std.sys.Fs } {
+    let out: Vec<ProgramaT3> = []
+    let asar = asar_de(exe)
+    if !asar.is_empty() {
+        if existe(asar) { out.push(con_servidor(casa, exe, "$asar/apps/server/dist/bin.mjs")) }
+        let app = "${asar[0..asar.len() - 5]}/apps/server/dist/bin.mjs"
+        if existe(app) { out.push(con_servidor(casa, exe, app)) }
+        // Desde MacOS, seis padres alcanzan para salir de apps/desktop/.electron-runtime.
+        let dir = std.path.parent(exe) ?? ""
+        for _ in 0..=6u64 {
+            if dir.is_empty() || dir == "/" { break }
+            let bin = "$dir/apps/server/dist/bin.mjs"
+            if existe(bin) { out.push(con_servidor(casa, exe, bin)) }
+            dir = std.path.parent(dir) ?? break
+        }
+        for bin in argumentos {
+            if !(bin.ends_with("bin.mjs") || bin.ends_with("/server/dist/index.mjs")) || !bin.starts_with("/") || !existe(bin) { continue }
+            let programa = con_servidor(casa, exe, bin)
+            if !out.contains(programa) { out.push(programa) }
+        }
+    }
+    let lugares: Vec<str> = ["$casa/bin/t3"]
+    for p in otros { lugares.push(p.clone()) }
+    for t3 in lugares {
+        if t3.starts_with("/") && !existe(t3) { continue }
+        if t3.ends_with(".app") {
+            let nombre = nombre_de(t3)
+            let programa = "$t3/Contents/MacOS/${nombre[0..nombre.len() - 4]}"
+            let paquete = asar_de(programa)
+            if !existe(programa) || !existe(paquete) { continue }
+            let candidato = con_servidor(casa, programa, "$paquete/apps/server/dist/bin.mjs")
+            if !out.contains(candidato) { candidato.verificar = true; out.push(candidato) }
+        } else { out.push(ProgramaT3 { args: ["/usr/bin/env", "T3CODE_HOME=$casa", t3.clone()], verificar: true }) }
+    }
+    out
+}
+
+priv fn pedir_codigo(casa: str, version: str, programas: [ProgramaT3]) -> Result<str, str> needs { std.sys.Process } {
+    let encontrado = false
+    for programa in programas {
+        if programa.verificar {
+            if version.is_empty() { continue }
+            let prueba = programa.args.clone()
+            prueba.push("--version")
+            let suya = (salida_de(prueba, 10) ?? continue).trim()
+            if suya != version && suya != "v$version" && !suya.ends_with(" $version") && !suya.ends_with(" v$version") { continue }
+        }
+        encontrado = true
+        let args = programa.args.clone()
+        for a in ["auth", "pairing", "create", "--base-dir", casa.clone(), "--ttl", "5m", "--label", "T4", "--json"] { args.push(a.clone()) }
+        let codigo = txt(std.json.Cursor.new(salida_de(args, 30) ?? continue), "credential")
+        if codigo.len() > 0 { return .Ok(codigo) }
+    }
+    .Err(if encontrado { "T3 Code issued no pairing code." } else { "No matching T3 CLI found." })
+}
+
+priv fn codigo_de_t3(casa: str, otros: Vec<str>, c: Corriendo) -> Result<str, str> needs { std.sys.Fs, std.sys.Process } {
+    pedir_codigo(casa, c.version, programas_de_t3(casa, otros, ejecutable_de(c.pid), argumentos_de(c.pid)))
+}
+
+/// Entra con un código en la primera dirección donde conteste quien tiene que contestar.
+pub fn entrar(id: str, urls: Vec<str>, codigo: str) -> Result<Servidor, str> needs { http.Client, Llavero } {
+    let porque = "It does not answer right now."
+    for u in urls {
+        let direccion = base_de(u) ?? continue
+        let .Some(quien) = quien_es(direccion, 3000, 6000) else { continue }
+        if quien.id != id { continue }
+        try {
+            let (servidor, ficha) = canjear(EnlaceDeVinculo { direccion, codigo: codigo.clone() })?
+            if servidor.id != id { continue }
+            if !Llavero.guardar(id, ficha) { return .Err("The credential could not be saved in ${el_llavero()}.") }
+            return .Ok(servidor)
+        } catch {
+            Corte.Rechazado => { porque = "T3 Code there did not accept the code." },
+            Corte.Red { motivo } => { porque = "$motivo." },
+        }
+    }
+    .Err(porque)
+}
+
+/// El T3 de esta computadora: lo encuentra y, si no se lo tenía, entra.
+priv fn buscar_el_de_aca(b: Busqueda, mut h: Hallazgo, avisos: std.sync.Channel<Novedad>)
+    needs { std.sys.Fs, std.sys.Process, http.Client, Llavero } {
+    let datos = "${b.casa}/userdata"
+    // El archivo queda si T3 se cerró mal: el proceso tiene que seguir vivo, y contestar ese mismo T3.
+    if t3_cerrado(b.casa) {
+        h.cerrado = true
+        h.murio = b.lanzado > 0 && !proceso_vivo(b.lanzado)
+        return
+    }
+    let .Some(c) = leer_corriendo((texto_de("$datos/server-runtime.json") ?? "")) else { return }
+    let quien = quien_es(c.origen, 1000, 6000) ?? return
+    let id = (texto_de("$datos/environment-id") ?? "").trim()
+    if id.len() > 0 && id != quien.id { return }
+    h.local = quien.id.clone()
+    if b.omitidos.contains(quien.id) {
+        h.halladas.push(Hallada { id: quien.id, nombre: quien.nombre, direccion: quien.direccion })
+        return
+    }
+    for s in b.tengo {
+        if s.id != quien.id { continue }
+        // Respetar otra dirección mientras funcione. Si se cortó, usar el puerto
+        // local solo después de comprobar la identidad en el archivo y en la red.
+        let propio = !id.is_empty() && id == s.id && b.cortados.contains(id)
+        if s.direccion != quien.direccion && (es_de_esta(s.direccion) || propio) { avisar(avisos, "", .Sumado { servidor: quien }) }
+        return
+    }
+    if b.fallo == c.pid {
+        h.fallo = c.pid
+        return
+    }
+    let entro: Result<Servidor, str> = match codigo_de_t3(b.casa, b.programas, c) {
+        .Ok(codigo) => entrar(quien.id, [c.origen.clone()], codigo),
+        .Err(motivo) => .Err(motivo),
+    }
+    match entro {
+        .Ok(servidor) => avisar(avisos, "", .Sumado { servidor }),
+        .Err(motivo) => {
+            h.motivo = motivo.clone()
+            h.fallo = c.pid
+            h.halladas.push(Hallada { id: quien.id, nombre: quien.nombre, direccion: quien.direccion, motivo })
+        },
+    }
+}
+
+/// Lo que se puede saber desde esta computadora. Avisa del T3 de acá apenas entra, y al final de todo lo demás.
+pub fn buscar_t3(b: Busqueda, avisos: std.sync.Channel<Novedad>)
+    needs { std.sys.Fs, std.sys.Process, http.Client, Llavero } {
+    let h = Hallazgo {}
+    buscar_el_de_aca(b, mut h, avisos)
+    let datos = "${b.casa}/userdata"
+    for g in leer_guardadas((texto_de("$datos/saved-environments.json") ?? "")) { h.halladas.push(g.clone()) }
+    avisar(avisos, "", .DeT3 { hallazgo: Hallazgo { ..h.clone() }, final: !b.afuera })
+    if !b.afuera { return }
+    for t in lugares_de_tailscale(std.os.linux()) {
+        if t.starts_with("/") && !existe(t) { continue }
+        let texto = salida_de(["/usr/bin/env", "TAILSCALE_BE_CLI=1", t.clone(), "status", "--json"], 5) ?? break
+        for d in leer_tailscale(texto) {
+            let .Some(q) = quien_es(d, 1500, 6000) else { continue }
+            if q.id == h.local { continue }
+            // Una ruta que acaba de contestar vale más que la de un catálogo anterior.
+            h.halladas = [x.clone() for x in h.halladas if x.id != q.id || x.motivo != CIFRADA]
+            if !conocida(h.halladas, q.id) { h.halladas.push(Hallada { id: q.id, nombre: q.nombre, direccion: q.direccion, motivo: "Found on Tailscale", tailscale: true }) }
+        }
+        break
+    }
+    avisar(avisos, "", .DeT3 { hallazgo: h, final: true })
+}
+
+/// Una app de la Mac no hereda el `PATH` de la terminal, así que se mira donde se instalan. En Linux, además, donde diga
+/// el `PATH`: cada distribución los pone en un lugar.
+priv fn lugares_de_tailscale(linux: bool) -> Vec<str> {
+    if linux { ["/usr/bin/tailscale", "/usr/local/bin/tailscale", "tailscale"] } else {
+        ["/Applications/Tailscale.app/Contents/MacOS/Tailscale", "/opt/homebrew/bin/tailscale", "/usr/local/bin/tailscale"]
+    }
+}
+
+priv fn lugares_de_t3(linux: bool, casa: str) -> Vec<str> {
+    let lugares: Vec<str> = ["$casa/.local/bin/t3", "/opt/homebrew/bin/t3", "/usr/local/bin/t3", "/usr/bin/t3", "t3"]
+    if !linux {
+        for nombre in ["T3 Code", "T3 Code (Beta)", "T3 Code (Alpha)", "T4 Code (Beta)"] { lugares.push("/Applications/$nombre.app") }
+    }
+    lugares
+}
+
+priv fn conocida(halladas: Vec<Hallada>, id: str) -> bool {
+    for h in halladas { if h.id == id { return true } }
+    false
+}
+
+// --- En la app ---
+
+/// Sale a buscar, si está permitido y no se está buscando ya. `afuera` mira también la red de Tailscale.
+pub fn App.buscar_t3(mut s: App, afuera: bool) {
+    if s.t3.casa.len() == 0 || s.t3.buscando { return }
+    s.t3.buscando = true
+    let tengo = [q.servidor.clone() for q in s.equipos if !(q.enlace is .SinPermiso)]
+    let cortados = [q.servidor.id.clone() for q in s.equipos if q.enlace is .Cortado || q.enlace is .Conectando]
+    let programas = lugares_de_t3(std.os.linux(), s.casa)
+    s.ordenes.push(.BuscarT3 { cual: Busqueda { casa: s.t3.casa.clone(), tengo, cortados, omitidos: s.t3.omitidos.clone(), afuera, fallo: s.t3.sabe.fallo, programas, lanzado: s.lanzado() } })
+}
+
+/// Cada tanto, por si se abrió T3 después que esta app.
+pub fn App.esperar_a_t3(mut s: App) {
+    s.contar_espera()
+    // Un servidor registrado puede haber reiniciado en otro puerto.
+    // La renovación de permisos tiene su propio límite de reintentos.
+    let local = s.t3.sabe.local
+    if s.t3.omitidos.contains(local) { return }
+    if s.equipo(local) is .Some(i) && (s.equipos[i].enlace is .EnLinea || s.equipos[i].enlace is .SinPermiso) { return }
+    s.buscar_t3(false)
+}
+
+pub fn App.llego_t3(mut s: App, h: Hallazgo, final: bool) needs { std.sys.Fs, std.sys.Clock } {
+    // Buscando solo acá no se olvida lo que ya se vio afuera.
+    let antes = std.mem.take(mut s.t3.sabe.halladas)
+    let motivo = s.t3.sabe.motivo.clone()
+    s.t3.sabe = h.clone()
+    if h.fallo > 0 && h.motivo.is_empty() { s.t3.sabe.motivo = motivo }
+    for x in antes {
+        if x.tailscale {
+            s.t3.sabe.halladas = [a.clone() for a in s.t3.sabe.halladas if a.id != x.id || a.motivo != CIFRADA]
+        }
+        if !conocida(s.t3.sabe.halladas, x.id) { s.t3.sabe.halladas.push(x.clone()) }
+    }
+    if final {
+        s.t3.buscando = false
+        s.t3.busco = true
+        if s.t3.reintentar_local {
+            s.t3.reintentar_local = false
+            s.reintentar_local()
+        }
+    }
+    s.seguir_arranque(h)
+}
+
+/// La primera búsqueda, que es la que se muestra.
+pub fn App.buscando_t3(s: App) -> bool { s.t3.buscando && !s.t3.busco && s.t3.sabe.halladas.is_empty() }
+
+/// Cada servidor conoce sus propios enlaces, también en Android.
+pub fn App.consultar_enlaces(mut s: App, de: str) {
+    if s.equipo(de) is .Some(i) { s.equipos[i].leyendo_enlaces = true }
+    s.encargar(de, .Preguntar { de: .Enlazadas, metodo: "peerLinks.list", carga: "{}" })
+}
+
+pub fn App.llegaron_enlazadas(mut s: App, de: str, valor: str) needs { std.sys.Fs } {
+    let i = s.equipo(de) ?? return
+    let ellas = leer_enlazadas(valor)
+    s.equipos[i].enlazadas = [h.id.clone() for h in ellas]
+    for h in ellas {
+        if h.id == de { continue }
+        if !conocida(s.t3.sabe.halladas, h.id) { s.t3.sabe.halladas.push(h.clone()) }
+        s.sumar_ruta(h.id, h.direccion)
+        let tengo = s.equipo(h.id) is .Some(k) && !(s.equipos[k].enlace is .SinPermiso)
+        if !tengo && !s.t3.omitidos.contains(h.id) && !s.conectando_a(h.id) { s.iniciar_intento(h.id, false) }
+    }
+}
+
+pub fn App.conectando_a(s: App, id: str) -> bool {
+    if id == s.t3.sabe.local && (s.t3.reintentar_local || (s.t3.buscando && s.t3.sabe.fallo == 0)) { return true }
+    for x in s.t3.intentos { if x.id == id { return true } }
+    false
+}
+
+pub fn App.terminar_intento(mut s: App, id: str) {
+    s.t3.intentos = [x.clone() for x in s.t3.intentos if x.id != id]
+}
+
+priv fn App.iniciar_intento(mut s: App, id: str, manual: bool) needs { std.sys.Fs } {
+    s.t3.intentos.push(Intento { id: id.clone(), manual })
+    s.probar_enlace(id, "")
+}
+
+priv fn App.probar_enlace(mut s: App, id: str, motivo: str) needs { std.sys.Fs } {
+    for i in 0..s.t3.intentos.len() {
+        if s.t3.intentos[i].id != id || s.t3.intentos[i].eco { continue }
+        for q in s.equipos {
+            let de = q.servidor.id.clone()
+            if !(q.enlace is .EnLinea) || !q.enlazadas.contains(id) || s.t3.intentos[i].probados.contains(de) { continue }
+            s.t3.intentos[i].probados.push(de.clone())
+            s.encargar(de, .Preguntar { de: .Entrada { id: id.clone() }, metodo: "peerLinks.pairClient", carga: "{\"environmentId\":${js(id)}}" })
+            return
+        }
+        if s.t3.intentos[i].manual {
+            for h in s.halladas() {
+                if h.id != id { continue }
+                if !s.movil.activo && !s.t3.casa.is_empty() && !es_de_esta(h.direccion) && existe("${s.casa}/.eco/hosts.conf") {
+                    s.t3.intentos[i].eco = true
+                    s.ordenes.push(.PorEco { casa: s.casa.clone(), pc: h.clone() })
+                    return
+                }
+                s.pedir_enlace(h.direccion, motivo)
+                break
+            }
+        }
+        s.terminar_intento(id)
+        return
+    }
+}
+
+pub fn App.llego_permiso(mut s: App, id: str, r: Contestacion) needs { std.sys.Fs } {
+    if s.t3.omitidos.contains(id) { s.terminar_intento(id); return }
+    if r.error.len() > 0 { s.no_entro(id, "Could not get a pairing code."); return }
+    match leer_permiso(r.valor) {
+        .Codigo { codigo, urls } => {
+            for h in s.t3.sabe.halladas {
+                if h.id == id && h.tailscale && !urls.contains(h.direccion) { urls.push(h.direccion.clone()) }
+            }
+            s.ordenes.push(.Entrar { id: id.clone(), urls, codigo })
+        },
+        .No { motivo } => s.no_entro(id, motivo),
+    }
+}
+
+pub fn App.no_entro(mut s: App, id: str, motivo: str) needs { std.sys.Fs } {
+    for h in mut s.t3.sabe.halladas { if h.id == id { h.motivo = primera_linea(motivo) } }
+    s.probar_enlace(id, motivo)
+}
+
+pub fn App.fallo_eco(mut s: App, id: str, motivo: str) {
+    s.terminar_intento(id)
+    for h in s.halladas() { if h.id == id { s.pedir_enlace(h.direccion, motivo) } }
+}
+
+priv fn App.pedir_enlace(mut s: App, direccion: str, motivo: str) {
+    s.modal = .Conectar
+    s.error_modal = primera_linea(motivo)
+    s.vinculando = false
+    s.enlace_escrito = if direccion.len() > 0 { "$direccion/pair#token=" } else { "" }
+}
+
+/// Una credencial vencida se renueva una sola vez.
+pub fn App.insistir(mut s: App, id: str) -> bool needs { std.sys.Fs } {
+    if s.t3.insistidas.contains(id) { return false }
+    if id == s.t3.sabe.local {
+        s.t3.insistidas.push(id.clone())
+        s.reintentar_local()
+        return true
+    }
+    let alguna = [q.servidor.id.clone() for q in s.equipos if q.enlace is .EnLinea && q.enlazadas.contains(id)]
+    if alguna.is_empty() { return false }
+    s.t3.insistidas.push(id.clone())
+    if !s.conectando_a(id) { s.iniciar_intento(id, false) }
+    true
+}
+
+pub fn App.halladas(s: App) -> Vec<Hallada> { [h.clone() for h in s.t3.sabe.halladas if s.equipo(h.id) is .None] }
+
+pub fn App.reintentar_local(mut s: App) {
+    if s.t3.buscando { s.t3.reintentar_local = true; return }
+    s.t3.sabe.fallo = 0
+    s.t3.sabe.motivo = ""
+    for h in mut s.t3.sabe.halladas { if h.id == s.t3.sabe.local { h.motivo = "" } }
+    s.buscar_t3(false)
+}
+
+pub fn App.conectar_hallada(mut s: App, id: str) needs { std.sys.Fs, std.sys.Clock } {
+    if s.conectando_a(id) { return }
+    s.recordar_omitidos([x.clone() for x in s.t3.omitidos if x != id])
+    if id == s.t3.sabe.local { s.reintentar_local(); return }
+    s.iniciar_intento(id, true)
+}
+
+/// La que se desconecta a mano no vuelve sola.
+pub fn App.omitir(mut s: App, servidor: str) needs { std.sys.Fs, std.sys.Clock } {
+    if s.t3.omitidos.contains(servidor) { return }
+    let otros = s.t3.omitidos.clone()
+    otros.push(servidor.clone())
+    s.recordar_omitidos(otros)
+}
+
+pub fn App.recordar_omitidos(mut s: App, move cuales: Vec<str>) needs { std.sys.Fs, std.sys.Clock } {
+    if cuales == s.t3.omitidos { return }
+    s.recordar("omitidas", std.text.join(cuales, " "))
+    s.t3.omitidos = cuales
+}

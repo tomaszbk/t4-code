@@ -1,0 +1,524 @@
+/// Lo que un mensaje nombra y se puede abrir: páginas, archivos y otros hilos. Se pintan y se tocan adentro del texto
+/// (`prosa_con`, en `escritura.blood`).
+namespace t4
+
+/// A dónde lleva un enlace.
+@derive(Eq, Show) pub enum ADonde {
+    Web { url: str }
+    /// `linea` es 0 si no la dice.
+    Archivo { ruta: str, linea: u64 }
+    /// `servidor` va vacío si es de la misma computadora.
+    Hilo { servidor: str, hilo: str }
+    Foto { id: str }
+}
+
+priv fn tinta_enlace(e: Estilos, d: ADonde) -> ui.Color {
+    if d is .Hilo { .. } { hex(paleta(e.oscuro, e.movil).hilo_link) } else { e.tinta_de_enlace }
+}
+
+priv struct InsigniaEnlace {
+    destino: ADonde
+    imagen: ui.ImageId = ui.ImageId.none()
+    letras: str = ""
+    color: u64 = 0
+}
+
+/// Los títulos pueden llegar después del Markdown. Se resuelven al mostrarlo, sin modificar el original.
+pub fn App.resolver_enlaces(s: App, bloques: [Bloque], mut insignias: Vec<InsigniaEnlace>) -> Option<Vec<Bloque>> {
+    let hay = false
+    for b in bloques { for d in b.destinos { if d is .Hilo { .. } { hay = true; break } } }
+    if !hay { return .None }
+    let visibles: Vec<Bloque> = []
+    for b in bloques {
+        let titulos: Vec<str> = []
+        for d in b.destinos {
+            let titulo = ""
+            if d is .Hilo { servidor, hilo } {
+                let donde = if servidor.is_empty() { s.servidor } else { servidor }
+                // Los hijos delegados pueden no figurar en la barra. Conservan la etiqueta del enlace.
+                let proyecto: Option<ProyectoLocal> = if s.hilo_de(donde, hilo) is .Some(h) {
+                    titulo = en_un_renglon(h.titulo)
+                    s.proyecto_de(h)
+                } else if donde == s.servidor { s.proyecto_actual() } else { .None }
+                if proyecto is .Some(p) && !s.es_suelto(p) {
+                    if p.icono.texto.is_empty() && s.imagen("icono:${p.clave()}") is .Some(i)
+                        && s.imagenes[i].estado is .Lista && !s.imagenes[i].textura.is_none() {
+                        insignias.push(InsigniaEnlace { destino: d.clone(), imagen: s.imagenes[i].textura })
+                    } else {
+                        let letras = if p.icono.texto.is_empty() { sigla(p.titulo) } else { p.icono.texto.clone() }
+                        let color = color_de_proyecto(p.titulo)
+                        for j in 0..COLORES.len() { if COLORES[j].0 == p.icono.color { color = j } }
+                        insignias.push(InsigniaEnlace { destino: d.clone(), letras, color })
+                    }
+                }
+            }
+            titulos.push(titulo)
+        }
+        if titulos.is_empty() { visibles.push(b.clone()); continue }
+        if b.tabla is .Some(t) {
+            let filas = [[con_titulos(c.texto, c.tramos, titulos) for c in fila] for fila in t.filas]
+            visibles.push(Bloque { tabla: .Some(Tabla { filas, lados: t.lados.clone() }), ..b.clone() })
+        } else {
+            let p = con_titulos(b.texto, b.tramos, titulos)
+            visibles.push(Bloque { texto: p.texto, tramos: p.tramos, ..b.clone() })
+        }
+    }
+    .Some(visibles)
+}
+
+/// Une los tramos de una misma etiqueta y vuelve a contar sus bytes (también los que la siguen).
+priv fn con_titulos(texto: str, tramos: [Tramo], titulos: [str]) -> Prosa {
+    let p = Prosa {}
+    let (i, va) = (0u64, 0u64)
+    while i < tramos.len() {
+        let t = tramos[i]
+        p.texto.push(texto[va..t.desde])
+        let desde = p.texto.len()
+        va = t.hasta
+        i += 1
+        if t.enlace is .Some(k) && k < titulos.len() && !titulos[k].is_empty() && !(t.letra is .Codigo) {
+            p.texto.push(titulos[k])
+            while i < tramos.len() && tramos[i].enlace == t.enlace && tramos[i].desde == va { va = tramos[i].hasta; i += 1 }
+        } else { p.texto.push(texto[t.desde..va]) }
+        p.tramos.push(Tramo { desde, hasta: p.texto.len(), ..t })
+    }
+    p.texto.push(texto[va..texto.len()])
+    p
+}
+
+priv fn icono_del_destino(e: Estilos, destino: ADonde, cual: Icono, tinta: Tinta, mut v: ui.View<Msg>) {
+    if destino is .Hilo { .. } {
+        for x in e.insignias { if x.destino == destino {
+            let lado = 14.0 * e.k
+            if !x.imagen.is_none() { v.image("icono", ui.Size { w: lado, h: lado }, x.imagen) }
+            else {
+                let c = hex(if e.oscuro { COLORES[x.color].2 } else { COLORES[x.color].1 })
+                let fondo = v.style(ui.Style { bg: .Some(c.with_alpha(if e.oscuro { 0.13 } else { 0.1 })), radius: lado * 0.26 })
+                let estilo = v.style(ui.Style { color: .Some(c), font: ui.Font.sized(lado * 0.5, ui.FACE_BOLD), text_trim: .Cap })
+                v.row("icono", ui.Box { w: .Fixed { pt: lado }, h: .Fixed { pt: lado }, align: .Center, justify: .Center, style: fondo }) { mut v =>
+                    v.text("sigla", x.letras, estilo)
+                }
+            }
+            v.decorative()
+            return
+        } }
+    }
+    icono(e, "icono", cual, tinta, 14.0, mut v)
+}
+
+priv fn icono_enlace(d: ADonde) -> (Icono, Tinta) {
+    match d {
+        .Hilo { .. } => (.Hilos, .Apagado),
+        .Archivo { .. } => (.Archivo, .Info),
+        .Foto { .. } => (.Imagen, .Texto),
+        .Web { url } => {
+            let github = try {
+                let host = http.parse_url(url)?.host.lower()
+                host == "github.com" || host.ends_with(".github.com")
+            } catch { http.BadUrl { .. } => false }
+            if github { (.GitHub, .Texto) } else { (.Mundo, .Info) }
+        },
+    }
+}
+
+priv const DE_HILO: str = "t3-thread://"
+priv const HILO_EN_LA_WEB: str = "https://app.t3.codes/threads/"
+
+/// Un número entero y nada más.
+priv fn cifras(t: str) -> Option<u64> {
+    if t.len() == 0 || t.len() > 9 { return .None }
+    let out: u64 = 0
+    for i in 0..t.len() {
+        let c = t.byte(i)
+        if c < '0' || c > '9' { return .None }
+        out = out * 10 + (c - '0').to_u64()
+    }
+    .Some(out)
+}
+
+/// `ruta:42`, `ruta:42:7`, `ruta:42-50` y las anclas de GitHub, `ruta#L42`, `ruta#L42C3-L50C1`: la ruta sola y el primer
+/// renglón.
+priv fn sin_renglon(t: str) -> (str, u64) {
+    let i = t.rfind("#L") catch { std.NotFound => t.rfind("#l") catch { std.NotFound => t.len() } }
+    if i < t.len() {
+        let (desde, hasta) = cortar_en(t[i + 2..t.len()].clone(), "-")
+        if con_columna(desde) is .Some(n) {
+            let fin = if hasta.lower().starts_with("l") { hasta[1..hasta.len()].clone() } else { hasta.clone() }
+            if !t.ends_with("-") && (hasta.len() == 0 || con_columna(fin) is .Some(_)) { return (t[0..i].clone(), n) }
+        }
+    }
+    // De atrás para adelante: `42`, o `42-50`, y si antes hay otro número, ese es el renglón.
+    let i = t.rfind(":") catch { std.NotFound => return (t.clone(), 0) }
+    let ultimo = t[i + 1..t.len()].clone()
+    let ruta = t[0..i].clone()
+    if i == 0 { return (t.clone(), 0) }
+    let .Some(n) = cifras(ultimo) else {
+        let (desde, hasta) = cortar_en(ultimo, "-")
+        return if cifras(desde) is .Some(n) && cifras(hasta) is .Some(_) { (ruta, n) } else { (t.clone(), 0) }
+    }
+    let j = ruta.rfind(":") catch { std.NotFound => 0 }
+    if j > 0 && cifras(ruta[j + 1..ruta.len()].clone()) is .Some(m) { return (ruta[0..j].clone(), m) }
+    (ruta, n)
+}
+
+/// `42` o `42C7`: el renglón.
+priv fn con_columna(t: str) -> Option<u64> {
+    let (renglon, columna) = cortar_en(t.lower(), "c")
+    if t.lower().contains("c") && cifras(columna) is .None { return .None }
+    cifras(renglon)
+}
+
+/// `env/hilo` o `hilo`, cada parte con sus `%XX`.
+priv fn hilo_en(partes: str, con_servidor: bool) -> Option<ADonde> {
+    let limpio = cortar_en(cortar_en(partes, "?").0, "#").0
+    let xs = [descifrar(x) for x in limpio.split("/") if x.len() > 0]
+    if xs.len() != if con_servidor { 2 } else { 1 } { return .None }
+    .Some(if con_servidor { .Hilo { servidor: xs[0].clone(), hilo: xs[1].clone() } } else { .Hilo { servidor: "", hilo: xs[0].clone() } })
+}
+
+/// La dirección de un hilo, para pegarla en otro. La lee `destino_de`, acá y en T3.
+pub fn enlace_de_hilo(servidor: str, hilo: str) -> str { "${DE_HILO}v2/${porciento(servidor)}/${porciento(hilo)}" }
+
+/// El esquema de una dirección, en minúsculas; vacío si es una ruta.
+priv fn esquema_de(t: str) -> str {
+    for i in 0..t.len() {
+        let c = t.byte(i)
+        if c == ':' {
+            // `main.blood:42` es un archivo y su renglón.
+            let resto = cortar_en(cortar_en(t[i + 1..t.len()].clone(), ":").0, "-").0
+            return if i < 2 || cifras(resto) is .Some(_) { "" } else { t[0..i].lower() }
+        }
+        let letra = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+        if !letra && (i == 0 || !((c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.')) { return "" }
+    }
+    ""
+}
+
+/// Qué abre esa dirección; `None` si no es algo que T4 sepa abrir.
+pub fn destino_de(direccion: str) -> Option<ADonde> {
+    let t = direccion.trim()
+    if t.len() == 0 || t.starts_with("#") || t.starts_with("//") || t.contains("\n") { return .None }
+    let bajo = t.lower()
+    if bajo.starts_with("${DE_HILO}v2/") { return hilo_en(t[DE_HILO.len() + 3..t.len()].clone(), true) }
+    if bajo.starts_with("${DE_HILO}v1/") { return hilo_en(t[DE_HILO.len() + 3..t.len()].clone(), false) }
+    if bajo.starts_with(HILO_EN_LA_WEB) && hilo_en(t[HILO_EN_LA_WEB.len()..t.len()].clone(), true) is .Some(h) { return .Some(h) }
+    match esquema_de(t) {
+        "http" | "https" => {
+            let i = t.find("://") catch { std.NotFound => return .None }
+            let casa = t[i + 3..t.len()]
+            if casa.len() == 0 || casa.starts_with("/") { .None } else { .Some(.Web { url: t.clone() }) }
+        },
+        "file" => {
+            let resto = t[5..t.len()].clone()
+            if bajo.starts_with("file://localhost/") { resto = t[16..t.len()].clone() } else if resto.starts_with("//") { resto = resto[2..resto.len()].clone() }
+            if !resto.starts_with("/") { return .None }
+            a_un_archivo(resto)
+        },
+        "" => a_un_archivo(t),
+        _ => .None,
+    }
+}
+
+priv fn a_un_archivo(t: str) -> Option<ADonde> {
+    let (ruta, linea) = sin_renglon(t)
+    // Una ruta de unidad de Windows no es un archivo relativo al proyecto.
+    if ruta.len() >= 3 && ruta.byte(1) == ':' && (ruta.byte(2) == '/' || ruta.byte(2) == 92) {
+        let c = ruta.byte(0)
+        if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') { return .None }
+    }
+    // Una palabra suelta no es un archivo: `[1](x)`.
+    if ruta.len() == 0 || !(ruta.contains("/") || ruta.contains(".")) { return .None }
+    .Some(.Archivo { ruta: descifrar(ruta), linea })
+}
+
+/// Las direcciones de hilos escritas a secas, y dónde están: el Markdown solo reconoce las de páginas.
+priv fn hilos_sueltos(texto: str) -> Vec<(u64, u64, ADonde)> {
+    let out: Vec<(u64, u64, ADonde)> = []
+    let desde: u64 = 0
+    while desde < texto.len() {
+        let i = desde + (texto[desde..texto.len()].find(DE_HILO) catch { std.NotFound => return out })
+        let j = i + DE_HILO.len()
+        while j < texto.len() {
+            let c = texto.byte(j)
+            if c <= 32 || c >= 128 || c == ')' || c == ']' || c == '>' || c == '"' || c == '`' || c == ',' || c == '|' { break }
+            j += 1
+        }
+        while j > i && (texto.byte(j - 1) == '.' || texto.byte(j - 1) == ':' || texto.byte(j - 1) == ';') { j -= 1 }
+        if destino_de(texto[i..j]) is .Some(d) { out.push((i, j, d)) }
+        desde = std.num.max(j, i + 1)
+    }
+    out
+}
+
+/// El mismo texto con esas direcciones enlazadas. La dirección no se puede leer, así que no se la escribe; adentro de
+/// código queda como está.
+priv fn con_hilos_sueltos(p: Prosa, mut destinos: Vec<ADonde>) -> Prosa {
+    let hallados = hilos_sueltos(p.texto)
+    if hallados.is_empty() { return p.clone() }
+    let out = Prosa {}
+    let va: u64 = 0
+    for x in hallados {
+        let debajo = Tramo { desde: x.0, hasta: x.1 }
+        let ocupado = false
+        for t in p.tramos { if t.desde < x.1 && t.hasta > x.0 {
+            if t.enlace is .Some(_) { ocupado = true }
+            debajo = t
+        } }
+        if ocupado { continue }
+        out.sumar(p, va, x.0)
+        let desde = out.texto.len()
+        out.texto.push(if debajo.letra is .Codigo { p.texto[x.0..x.1].clone() } else { texto_del_enlace(x.2, "") })
+        out.tramos.push(Tramo { desde, hasta: out.texto.len(), enlace: .Some(destinos.len()), ..debajo })
+        destinos.push(x.2.clone())
+        va = x.1
+    }
+    out.sumar(p, va, p.texto.len())
+    out
+}
+
+/// Agrega un pedazo de otro texto, con sus tramos.
+priv fn Prosa.sumar(mut out: Prosa, p: Prosa, desde: u64, hasta: u64) {
+    let base = out.texto.len()
+    for t in p.tramos {
+        let (a, b) = (std.num.max(t.desde, desde), std.num.min(t.hasta, hasta))
+        if a < b { out.tramos.push(Tramo { desde: base + a - desde, hasta: base + b - desde, ..t }) }
+    }
+    out.texto.push(p.texto[desde..hasta])
+}
+
+/// Un mensaje propio va como se escribió, con lo que enlaza pintado: enlaces de Markdown, direcciones a secas y los archivos
+/// elegidos con `@`. Lo que está entre comillas de código no enlaza. `None` si no hay nada que tocar.
+pub fn con_enlaces_propios(texto: str, menciones: [str]) -> Option<Bloque> { con_contexto_propio(texto, menciones, [], []) }
+
+priv fn con_contexto_propio(texto: str, menciones: [str], registros: [str], adjuntos: [Adjunto]) -> Option<Bloque> {
+    let destinos: Vec<ADonde> = []
+    let out = Prosa {}
+    let hilos = hilos_sueltos(texto)
+    let (i, va) = (0u64, 0u64)
+    while i < texto.len() {
+        if texto.byte(i) == '`' {
+            i = fin_del_codigo(texto, i)
+            continue
+        }
+        let (hasta, dicho, d) = enlace_en(texto, i, menciones, hilos, registros, adjuntos) ?? { i += 1; continue }
+        out.texto.push(texto[va..i])
+        let base = out.texto.len()
+        out.texto.push(dicho.texto)
+        for t in dicho.tramos { out.tramos.push(Tramo { desde: base + t.desde, hasta: base + t.hasta, enlace: .Some(destinos.len()), ..t }) }
+        destinos.push(d)
+        i = hasta
+        va = hasta
+    }
+    if destinos.is_empty() { return .None }
+    out.texto.push(texto[va..texto.len()])
+    .Some(Bloque { clase: .Parrafo, texto: out.texto.clone(), tramos: out.tramos.clone(), destinos })
+}
+
+priv fn foto_propia(contexto: str, registros: [str], adjuntos: [Adjunto]) -> Option<(str, ADonde)> {
+    if !id_de_contexto_valido(contexto) { return .None }
+    let id = id_foto_de_registro(registros, contexto)?
+    for a in adjuntos {
+        if a.imagen && a.id == id { return .Some((etiqueta_imagen(a.nombre), .Foto { id })) }
+    }
+    .None
+}
+
+/// El enlace que empieza en `i`: hasta dónde llega, qué se lee y a dónde lleva.
+priv fn enlace_en(texto: str, i: u64, menciones: [str], hilos: [(u64, u64, ADonde)], registros: [str], adjuntos: [Adjunto]) -> Option<(u64, Prosa, ADonde)> {
+    match texto.byte(i) {
+        '!' => {
+            let x = imagen_en(texto, i)?
+            let (nombre, destino) = foto_propia(x.2, registros, adjuntos)?
+            .Some((x.0, todo_enlazado(nombre), destino))
+        },
+        '[' => if i > 0 && texto.byte(i - 1) == '!' { .None }
+        else if !registros.is_empty() && referencia_en(texto, i) is .Some(x) {
+            let d = destino_del_registro(registros, x.2)?
+            .Some((x.0, todo_enlazado(x.1), d))
+        } else { enlace_escrito(texto, i) },
+        '@' => {
+            // La más larga: `src/a` es el principio de `src/a.ts`.
+            let ruta = ""
+            for m in menciones { if m.len() > ruta.len() && texto[i + 1..texto.len()].starts_with(m) { ruta = m.clone() } }
+            if ruta.len() == 0 { return .None }
+            // De un pedazo de respuesta pegado viene con su renglón: `[app.blood:42](src/app.blood:42)`.
+            let (sola, linea) = sin_renglon(ruta)
+            .Some((i + 1 + ruta.len(), todo_enlazado("@$ruta"), .Archivo { ruta: sola, linea }))
+        },
+        't' => {
+            for x in hilos { if x.0 == i { return .Some((x.1, todo_enlazado(texto_del_enlace(x.2, "")), x.2.clone())) } }
+            .None
+        },
+        'h' | 'w' => {
+            let largo = direccion_en(texto, i)
+            if largo == 0 { return .None }
+            let t = texto[i..i + largo].clone()
+            let d = destino_de(if t.starts_with("www.") { "https://$t" } else { t })?
+            .Some((i + largo, todo_enlazado(texto_del_enlace(d, t)), d))
+        },
+        _ => .None,
+    }
+}
+
+priv fn todo_enlazado(dice: str) -> Prosa { Prosa { texto: dice.clone(), tramos: [Tramo { desde: 0, hasta: dice.len() }] } }
+
+/// `[la guía](https://x.y)`: dónde termina lo buscan los corchetes y los paréntesis, y lo lee el Markdown de siempre.
+priv fn enlace_escrito(texto: str, i: u64) -> Option<(u64, Prosa, ADonde)> {
+    let medio = cierre_de(texto, i, '[', ']')?
+    if medio + 1 >= texto.len() || texto.byte(medio + 1) != '(' { return .None }
+    let hasta = cierre_de(texto, medio + 1, '(', ')')? + 1
+    let bs = bloques_de(texto[i..hasta])
+    if bs.len() != 1 || !(bs[0].clase is .Parrafo) || bs[0].destinos.len() != 1 || !bs[0].imagenes.is_empty() { return .None }
+    for t in bs[0].tramos { if t.enlace is .None { return .None } }
+    .Some((hasta, Prosa { texto: bs[0].texto.clone(), tramos: bs[0].tramos.clone() }, bs[0].destinos[0].clone()))
+}
+
+/// Lo más largo que se busca un cierre: una salida pegada puede traer miles de corchetes sin cerrar.
+priv const TOPE_DE_ENLACE: u64 = 2000
+
+/// Dónde se cierra lo que se abre en `i`, en el mismo párrafo.
+priv fn cierre_de(texto: str, i: u64, abre: u8, cierra: u8) -> Option<u64> {
+    let (n, hondo) = (i, 0u64)
+    while n < std.num.min(texto.len(), i + TOPE_DE_ENLACE) {
+        let c = texto.byte(n)
+        if c == 10 && n + 1 < texto.len() && texto.byte(n + 1) == 10 { return .None }
+        if c == 92 { n += 1 } else if c == abre { hondo += 1 } else if c == cierra {
+            hondo -= 1
+            if hondo == 0 { return .Some(n) }
+        }
+        n += 1
+    }
+    .None
+}
+
+/// Después del código que se abre en `i`; si no se cierra, después de sus comillas.
+priv fn fin_del_codigo(texto: str, i: u64) -> u64 {
+    let n = i
+    while n < texto.len() && texto.byte(n) == '`' { n += 1 }
+    let (abre, k) = (n - i, n)
+    while k < texto.len() {
+        let j = k
+        while j < texto.len() && texto.byte(j) == '`' { j += 1 }
+        if j - k == abre { return j }
+        k = std.num.max(j, k + 1)
+    }
+    n
+}
+
+/// Cuánto mide la dirección de una página que empieza en `i`; 0 si no hay.
+priv fn direccion_en(texto: str, i: u64) -> u64 {
+    let c = texto.byte(i)
+    if c != 'h' && c != 'w' { return 0 }
+    // No en el medio de una palabra.
+    if i > 0 {
+        let a = texto.byte(i - 1)
+        if (a >= 'a' && a <= 'z') || (a >= 'A' && a <= 'Z') || (a >= '0' && a <= '9') || a == '/' || a == '.' || a == '@' { return 0 }
+    }
+    let resto = texto[i..texto.len()]
+    let cabeza: u64 = if resto.starts_with("https://") { 8 } else if resto.starts_with("http://") { 7 } else if resto.starts_with("www.") { 4 } else { return 0 }
+    let (n, abiertos, corchetes) = (cabeza, 0u64, 0u64)
+    while n < resto.len() {
+        let x = resto.byte(n)
+        if x <= 32 || x == '<' || x == '>' || x == '"' || x == '`' { break }
+        // Un paréntesis que cierra uno de afuera no es de la dirección: `(https://x.y)`.
+        if x == '(' { abiertos += 1 } else if x == ')' {
+            if abiertos == 0 { break }
+            abiertos -= 1
+        } else if x == '[' { corchetes += 1 } else if x == ']' {
+            if corchetes == 0 { break }
+            corchetes -= 1
+        }
+        n += 1
+    }
+    // Lo que cierra la frase no es de la dirección. Se mira de a byte: antes de `n` puede haber media letra.
+    while n > cabeza {
+        let u = resto.byte(n - 1)
+        let largo: u64 = if u == '.' || u == ',' || u == ':' || u == ';' || u == '!' || u == '?' || u == '\'' || u == '*' { 1 } else { 0 }
+        for c in ["”", "“", "’", "»", "…"] { if resto[0..n].ends_with(c) { largo = c.len() } }
+        if largo == 0 { break }
+        n = std.num.max(n - largo, cabeza)
+    }
+    if n == cabeza { 0 } else { n }
+}
+
+/// Lo que se lee en un enlace: lo que escribió quien lo puso. Si no escribió nada, o puso la dirección de un hilo o de un
+/// archivo, lo que la distingue.
+priv fn texto_del_enlace(d: ADonde, escrito: str) -> str {
+    let t = escrito.trim()
+    let vacio = t.len() == 0
+    match d {
+        .Foto { .. } => escrito.clone(),
+        .Hilo { .. } => if vacio || t.starts_with(DE_HILO) || t.starts_with(HILO_EN_LA_WEB) { "Thread" } else { escrito.clone() },
+        .Archivo { ruta, linea } => {
+            if !vacio && !t.lower().starts_with("file:") { return escrito.clone() }
+            let nombre = nombre_de(ruta)
+            if linea > 0 { "$nombre:$linea" } else { nombre }
+        },
+        .Web { url } => {
+            if !vacio { return escrito.clone() }
+            let out = url.clone()
+            for p in ["https://", "http://", "www."] { if out.starts_with(p) { out = out[p.len()..out.len()].clone() } }
+            if out.ends_with("/") { out[0..out.len() - 1].clone() } else { out }
+        },
+    }
+}
+
+/// Lo que oye quien usa un lector de pantalla.
+pub fn ADonde.para_el_lector(d: ADonde, dice: str) -> str {
+    match d {
+        .Web { url } => url.clone(),
+        .Archivo { ruta, linea } => if linea > 0 { "$ruta:$linea" } else { ruta.clone() },
+        .Foto { .. } => "Open image $dice",
+        .Hilo { .. } => "Open thread $dice",
+    }
+}
+
+// --- Lo que hace ---
+
+/// La ruta adentro de `raiz`, o `None` si queda afuera. Los `..` se resuelven: no pueden salir de la carpeta.
+pub fn adentro_de(raiz: str, ruta: str) -> Option<str> {
+    let resto = ruta.clone()
+    if ruta.starts_with("/") {
+        let base = if raiz.ends_with("/") { raiz.clone() } else { "$raiz/" }
+        if raiz.len() == 0 || !ruta.starts_with(base) { return .None }
+        resto = ruta[base.len()..ruta.len()].clone()
+    }
+    let partes: Vec<str> = []
+    for p in resto.split("/") {
+        if p.len() == 0 || p == "." { continue }
+        if p == ".." { let _ = partes.pop() ?? return .None } else { partes.push(p.clone()) }
+    }
+    if partes.is_empty() { .None } else { .Some(std.text.join(partes, "/")) }
+}
+
+pub fn App.abrir_vinculo(mut s: App, d: ADonde) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    match d {
+        .Foto { id } => {
+            if s.imagen(id) is .Some(i) && s.imagenes[i].estado is .Lista { s.ver_foto(id) }
+        },
+        .Web { url } => s.abrir_web(url),
+        .Hilo { servidor, hilo } => {
+            let donde = if servidor.len() > 0 { servidor.clone() } else { s.servidor.clone() }
+            if s.mirando(donde, hilo) { return }
+            if !(s.equipo(donde) is .Some(i) && !(s.equipos[i].enlace is .SinPermiso)) {
+                s.aviso = "Connect to the computer that has this thread to open it"
+                return
+            }
+            s.abrir_hijo(Lugar { servidor: donde, hilo: hilo.clone(), titulo: "" }, "")
+        },
+        .Archivo { ruta, .. } => {
+            let (servidor, raiz) = s.lugar_de_trabajo() ?? ("", "")
+            let entera = if ruta.starts_with("~/") && s.es_de_aca(servidor) { std.path.join(s.casa, ruta[2..ruta.len()].clone()) } else { ruta.clone() }
+            if raiz.len() > 0 && adentro_de(raiz, entera) is .Some(suya) {
+                s.costado = .Archivos
+                s.acomodar_archivos()
+                s.abrir_archivo(suya)
+                return
+            }
+            // De afuera del proyecto se muestra dónde está. No se lo abre: podría ser un programa.
+            if s.es_de_aca(servidor) && entera.starts_with("/") {
+                if !mostrar_en_carpeta(entera) { s.aviso = "Could not find ${nombre_de(entera)}" }
+            } else { s.aviso = "${nombre_de(entera)} is outside this project" }
+        },
+    }
+}

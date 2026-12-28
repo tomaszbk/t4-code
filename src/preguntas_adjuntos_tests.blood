@@ -1,0 +1,258 @@
+namespace t4
+
+priv fn archivo_de_respuesta(clave: u64) -> Pendiente {
+    let adjunto = Adjunto { id: "id-$clave", nombre: "$clave.txt", mime: "text/plain", bytes: 1, imagen: false }
+    Pendiente { clave, ruta: "", adjunto, carga: .Lista }
+}
+
+test "preguntas: marcar devuelve texto y archivos, mantiene la subida y manda solo las opciones en orden" {
+    provide { std.sys.Host } {
+        for movil in [false, true] {
+            let b = if movil { celular("") } else { banco_con_hilo()? }
+            if movil { b.tocar("$LISTA/hilo-s1:h") }
+            b.avisar(.Configurado { config: Config { adjunta_archivos: true, adjunta_respuestas: true } })
+            b.avisar(.Foto { hilo: "h", items: [leer_item(cur(TARJETA_DIAS))?], subagentes: [] })
+            let q = b.mesa.app.clave_pregunta("p", "q")
+            let m = b.mesa.app.clave_pregunta("p", "m")
+            b.mesa.app.borrador = Borrador { texto: "borrador  ", adjuntos: [archivo_de_respuesta(11)] }
+            actualizar(mut b.mesa.app, .EscribirRespuesta { pregunta: q.clone(), texto: " lunes " })
+            let i = b.mesa.app.en_curso_de(q)
+            let j = b.mesa.app.en_curso_de(m)
+            let subiendo = archivo_de_respuesta(12)
+            subiendo.carga = .Subiendo
+            b.mesa.app.en_curso[i].adjuntos = [subiendo]
+            b.mesa.app.en_curso[j].adjuntos = [archivo_de_respuesta(13)]
+            b.dibujar()
+            b.tocar("${fila_de_opcion(movil, "q", 1)}")
+            assert b.mensaje() == "borrador\n\nlunes" && b.mesa.app.en_curso[i].adjuntos.is_empty()
+            assert b.mesa.app.borrador.adjuntos[1].carga is .Subiendo && b.mesa.app.en_curso[j].adjuntos.len() == 1
+            // La segunda respuesta solo tenía adjuntos. Desmarcar y marcar de nuevo cambia el orden.
+            if !movil { b.tocar(SEGUIR) }
+            for k in [0u64, 1, 0, 0] { b.tocar(fila_de_opcion(movil, "m", k)) }
+            assert b.mesa.app.valores_de(m) == ["b", "a"] && b.mesa.app.en_curso[j].adjuntos.is_empty()
+            assert [p.clave for p in b.mesa.app.borrador.adjuntos] == [11, 12, 13]
+            b.mesa.app.ordenes.clear()
+            b.tocar(if movil { "$TARJETA_MOVIL/pie/responder" } else { SEGUIR })
+            let envio = b.clave_de_la_orden()
+            let orden = b.mandado()
+            assert orden.len() == 1 && orden[0].contains(r#""answers":{"q":"next","m":["b","a"]}"#)
+            assert !orden[0].contains("attachmentsByQuestionId")
+            b.avisar_de("", .Subido { clave: 12, error: "" })
+            b.avisar(.Contestado { clave: envio, error: "Retry" })
+            assert b.mesa.app.borrador.adjuntos[1].carga is .Lista && b.mesa.app.valores_de(m) == ["b", "a"]
+            assert b.mesa.app.en_curso[0].adjuntos.is_empty() && b.mesa.app.en_curso[1].adjuntos.is_empty()
+        }
+    }
+}
+
+test "preguntas: ni copiar ni exceder el cupo permite una selección parcial, cancelar recupera todo una vez" {
+    provide { std.sys.Host } {
+        let b = celular("")
+        b.tocar("$LISTA/hilo-s1:h")
+        b.avisar(.Configurado { config: Config { adjunta_archivos: true, adjunta_respuestas: true } })
+        b.avisar(.Foto { hilo: "h", items: [pedido_repetido("p")], subagentes: [] })
+        let q = b.mesa.app.clave_pregunta("p", "q")
+        actualizar(mut b.mesa.app, .EscribirRespuesta { pregunta: q.clone(), texto: " todavía " })
+        b.mesa.app.borrador.texto = "antes"
+        b.mesa.app.movil.copiando = b.mesa.app.destino_de_adjuntos(q)
+        b.dibujar()
+        b.tocar("$TARJETA_MOVIL/cuerpo/q-q/opciones/op-0")
+        assert b.mesa.app.aviso.contains("copying") && b.mensaje() == "antes"
+        assert b.mesa.app.valores_de(q) == ["todavía"]
+        b.mesa.app.recibir_adjuntos("[]")
+        for k in 1..TOPE_ADJUNTOS { b.mesa.app.borrador.adjuntos.push(archivo_de_respuesta(k)) }
+        b.mesa.app.en_curso[0].adjuntos = [archivo_de_respuesta(100), archivo_de_respuesta(101)]
+        b.mesa.app.marcar_respuesta(q, "red")
+        assert b.mesa.app.aviso.contains("100") && b.mensaje() == "antes" && b.mesa.app.borrador.adjuntos.len() == 99
+        assert b.mesa.app.en_curso[0].adjuntos.len() == 2 && b.mesa.app.valores_de(q) == ["todavía"]
+        for _ in 0..2u64 {
+            b.avisar(.PreguntaCerrada { hilo: "h", cierre: CierrePregunta { pedido: "p" } })
+        }
+        assert b.mesa.app.en_curso.is_empty() && b.mensaje() == "antes\n\ntodavía"
+        assert b.mesa.app.borrador.adjuntos.len() == 101 && b.mesa.app.borrador.adjuntos[100].clave == 101
+        b.mesa.app.aviso = ""
+        b.mesa.app.ordenes.clear()
+        b.mesa.app.mandar(false)
+        assert b.mesa.app.aviso.contains("100") && b.mandado().is_empty() && b.mesa.app.por_enviar.is_empty()
+    }
+}
+
+test "preguntas: un cierre con el envío en viaje respeta el servidor, el hilo y las respuestas confirmadas" {
+    provide { std.sys.Host } {
+        for confirmada in [false, true] {
+            let b = abierto_con("", true)
+            b.vincular("s2", "Linux")
+            b.avisar_de("s2", .Lista { proyectos: [], hilos: [Hilo { id: "h", proyecto: "p", titulo: "Otro" }] })
+            b.tocar("$LISTA/hilo-s1:h")
+            b.avisar(.Foto { hilo: "h", items: [pedido_repetido("p")], subagentes: [] })
+            b.mesa.app.borrador.texto = "Mac"
+            b.escribir("$COMP/respuesta-q/campo", "", "respuesta")
+            b.mesa.app.en_curso[0].adjuntos = [archivo_de_respuesta(74)]
+            b.mesa.app.ordenes.clear()
+            b.dibujar()
+            b.tocar(SEGUIR)
+            let envio = b.clave_de_la_orden()
+            assert envio > 0 && b.mandado()[0].contains("id-74") && b.mesa.app.en_curso.is_empty()
+            actualizar(mut b.mesa.app, .ElegirHilo { servidor: "s2", id: "h" })
+            b.avisar_de("s2", .Foto { hilo: "h", items: [pedido_repetido("p")], subagentes: [] })
+            let otra = b.mesa.app.clave_pregunta("p", "q")
+            actualizar(mut b.mesa.app, .EscribirRespuesta { pregunta: otra.clone(), texto: "Linux" })
+            b.mesa.app.en_curso[0].adjuntos = [archivo_de_respuesta(75)]
+            let datos = if confirmada { r#"{"answers":{"q":"respuesta"}}"# } else { "" }
+            b.avisar(.PreguntaCerrada { hilo: "h", cierre: CierrePregunta { pedido: "p", datos } })
+            b.avisar(.Contestado { clave: envio, error: "Connection lost" })
+            b.avisar(.PreguntaCerrada { hilo: "h", cierre: CierrePregunta { pedido: "p" } })
+            assert b.mesa.app.borrador.vacio() && b.mesa.app.valores_de(otra) == ["Linux"]
+            assert b.mesa.app.en_curso.len() == 1 && b.mesa.app.en_curso[0].adjuntos[0].clave == 75
+            actualizar(mut b.mesa.app, .ElegirHilo { servidor: "s1", id: "h" })
+            assert !b.mesa.app.items[0].activo && b.mesa.app.recuperables.is_empty()
+            if confirmada {
+                assert b.mensaje() == "Mac" && b.mesa.app.borrador.adjuntos.is_empty()
+            } else {
+                assert b.mensaje() == "Mac\n\nrespuesta" && [p.clave for p in b.mesa.app.borrador.adjuntos] == [74]
+            }
+        }
+    }
+}
+
+test "preguntas: una foto de vencimiento recupera la respuesta tras reiniciar sin acuse y continúa la carga en su hilo" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-pregunta-pendiente-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = tmp.join("t4.db")?
+        let ruta = tmp.join("pregunta.txt")?
+        std.sys.write_text(ruta, "uno")?
+        let b = abierto_con(db, true)
+        b.tocar("$LISTA/hilo-s1:h")
+        b.avisar(.Foto { hilo: "h", items: [pedido_repetido("p")], subagentes: [] })
+        b.escribir("$COMP/respuesta-q/campo", "", "sin acuse")
+        let q = b.mesa.app.clave_pregunta("p", "q")
+        actualizar(mut b.mesa.app, .AdjuntarRespuesta { pregunta: q })
+        actualizar(mut b.mesa.app, comp(.Elegidos { rutas: [ruta.clone()] }))
+        let k = b.mesa.app.en_curso[0].adjuntos[0].clave
+        b.avisar(.Dato { de: .Subida { clave: k }, valor: r#"{"attachmentId":"previa","relativeUrl":"/1"}"#, error: "" })
+        b.avisar_de("", .Subido { clave: k, error: "" })
+        b.mesa.app.ordenes.clear()
+        b.tocar(SEGUIR)
+        assert b.clave_de_la_orden() > 0 && b.mesa.app.en_curso.is_empty()
+        b.mesa.app.guardar(true)
+
+        let c = abierto_con(db, false)
+        assert [p.0.clone() for p in c.preguntado() if p.0 == "attachments.createUploadUrl"].len() == 1
+        let nueva = c.mesa.app.en_curso[0].adjuntos[0].clave
+        c.tocar("$LISTA/hilo-s1:h")
+        c.mesa.app.borrador.texto = "antes"
+        let vencida = r#"{"projection":{"turnItems":[],"runtimeRequests":[{"id":"p","kind":"user_input","status":"expired"}]}}"#
+        for _ in 0..2u64 { c.avisar(leer_foto("h", cur(vencida))?) }
+        assert c.mesa.app.en_curso.is_empty() && c.mesa.app.borrador.adjuntos.len() == 1
+        assert c.mesa.app.borrador.adjuntos[0].clave == nueva && c.mesa.app.borrador.adjuntos[0].carga is .Subiendo
+        assert c.mensaje() == "antes\n\nsin acuse"
+        c.tocar("$LISTA/hilo-s1:h2")
+        c.avisar(.Dato { de: .Subida { clave: nueva }, valor: r#"{"attachmentId":"nueva","relativeUrl":"/2"}"#, error: "" })
+        c.avisar_de("", .Subido { clave: nueva, error: "" })
+        assert c.mesa.app.borrador.vacio()
+        c.tocar("$LISTA/hilo-s1:h")
+        assert c.mesa.app.borrador.adjuntos[0].adjunto.id == "nueva" && c.mesa.app.borrador.adjuntos[0].carga is .Lista
+        c.mesa.app.guardar(true)
+        let filas = guardados(db)?
+        assert filas.len() == 1 && filas[0].clave == "s1:h" && filas[0].datos.contains("pregunta.txt")
+    }
+}
+
+test "preguntas: Android devuelve una copia aceptada al equipo de origen y descarta la de una respuesta confirmada" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-pregunta-copia-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let ruta = tmp.join("nota")?
+        std.sys.write_text(ruta, "hola")?
+        let elegidos = std.json.encode<Vec<ElegidoMovil>>([ElegidoMovil { ruta: ruta.clone(), mime: "text/plain" }])
+        let b = celular("")
+        b.vincular("s2", "Linux")
+        b.avisar_de("s2", .Lista { proyectos: [], hilos: [Hilo { id: "h", proyecto: "p", titulo: "Otro" }] })
+        b.avisar_de("s2", .Configurado { config: Config {} })
+        b.avisar(.Configurado { config: Config { adjunta_archivos: true, adjunta_respuestas: true } })
+        actualizar(mut b.mesa.app, .ElegirHilo { servidor: "s1", id: "h" })
+        b.avisar(.Foto { hilo: "h", items: [pedido_repetido("p")], subagentes: [] })
+        let q = b.mesa.app.clave_pregunta("p", "q")
+        b.mesa.app.movil.copiando = b.mesa.app.destino_de_adjuntos(q)
+        assert b.mesa.app.copiando_para(q) && b.mesa.app.en_curso.is_empty()
+        b.avisar(leer_foto("h", cur(r#"{"projection":{"turnItems":[],"runtimeRequests":[{"id":"p","kind":"user_input","status":"cancelled"}]}}"#))?)
+        assert b.mesa.app.copiando_para("")
+        actualizar(mut b.mesa.app, .ElegirHilo { servidor: "s2", id: "h" })
+        b.avisar_de("s2", .Foto { hilo: "h", items: [pedido_repetido("p")], subagentes: [] })
+        assert !b.mesa.app.copiando_para("")
+        b.mesa.app.ordenes.clear()
+        b.mesa.app.recibir_adjuntos(elegidos)
+        b.mesa.app.recibir_adjuntos(elegidos)
+        assert b.mandado() == ["s1 otro"] && b.mesa.app.borrador.vacio() && b.mesa.app.en_curso.is_empty()
+        actualizar(mut b.mesa.app, .ElegirHilo { servidor: "s1", id: "h" })
+        let adjuntos = b.mesa.app.borrador.adjuntos.clone()
+        assert adjuntos.len() == 1 && adjuntos[0].ruta == ruta && adjuntos[0].adjunto.mime == "text/plain"
+        b.avisar(.Foto { hilo: "h", items: [pedido_repetido("otro")], subagentes: [] })
+        let otra = b.mesa.app.clave_pregunta("otro", "q")
+        b.mesa.app.movil.copiando = b.mesa.app.destino_de_adjuntos(otra)
+        b.avisar(.PreguntaCerrada { hilo: "h", cierre: CierrePregunta { pedido: "otro", datos: r#"{"answers":{"q":"red"}}"# } })
+        b.mesa.app.ordenes.clear()
+        b.mesa.app.recibir_adjuntos(elegidos)
+        assert b.mandado().is_empty() && b.mesa.app.borrador.adjuntos.len() == 1
+    }
+}
+
+test "preguntas: el borrador reservado recupera el archivo fallido sin alterar la corrección ni duplicar adjuntos" {
+    provide { std.sys.Host } {
+        let b = banco_con_hilo()?
+        let cola = EnCola { corrida: "r", mensaje: "m", texto: "editar" }
+        b.avisar(.Foto { hilo: "h", items: [pedido_repetido("p")], subagentes: [], cola: [cola] })
+        b.mesa.app.borrador = Borrador { texto: "original", adjuntos: [archivo_de_respuesta(41)] }
+        b.dibujar()
+        // Con una pregunta abierta no se ofrece, pero la corrección pudo empezar antes de que llegara.
+        assert !b.se_ve("$CHAT/mensajes-s1:h/cola/q-r/acciones/corregir")
+        actualizar(mut b.mesa.app, comp(.Corregir { corrida: "r" }))
+        b.dibujar()
+        let q = b.mesa.app.clave_pregunta("p", "q")
+        let i = b.mesa.app.en_curso_de(q)
+        let fallido = archivo_de_respuesta(42)
+        fallido.carga = .Fallo { motivo: "Connection lost" }
+        fallido.ruta = "/nota.txt"
+        b.mesa.app.en_curso[i].adjuntos = [archivo_de_respuesta(41), fallido]
+        let cerrada = pedido_repetido("p")
+        cerrada.activo = false
+        b.avisar(.ItemPuesto { hilo: "h", item: cerrada })
+        assert b.mensaje() == "editar" && b.mesa.app.borrador.adjuntos.is_empty()
+        b.tocar("$CHAT/mensajes-s1:h/cola/q-r/acciones/dejar")
+        assert b.mensaje() == "original" && [p.clave for p in b.mesa.app.borrador.adjuntos] == [41, 42]
+        assert b.mesa.app.borrador.adjuntos[1].carga is .Fallo { .. }
+    }
+}
+
+test "preguntas: si la copia termina antes del cierre en segundo plano conserva la propuesta y el estado de carga" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-pregunta-fondo-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let ruta = tmp.join("nota.txt")?
+        std.sys.write_text(ruta, "nota")?
+        let b = abierto_con("", true)
+        b.mesa.app.movil.activo = true
+        b.avisar(.Configurado { config: Config { adjunta_archivos: true, adjunta_respuestas: true } })
+        actualizar(mut b.mesa.app, .ElegirHilo { servidor: "s1", id: "h" })
+        b.avisar(.Foto { hilo: "h", items: [leer_item(cur(TARJETA_EDITAR))?], subagentes: [] })
+        let q = b.mesa.app.clave_pregunta("p", "q")
+        b.mesa.app.movil.copiando = b.mesa.app.destino_de_adjuntos(q)
+        actualizar(mut b.mesa.app, .ElegirHilo { servidor: "s1", id: "h2" })
+        b.avisar(.Foto { hilo: "h2", items: [leer_item(cur(TARJETA_EDITAR))?], subagentes: [] })
+        b.avisar(.Cambio { enlace: .Cortado })
+        b.mesa.app.recibir_adjuntos(std.json.encode<Vec<ElegidoMovil>>([ElegidoMovil { ruta, mime: "text/plain" }]))
+        assert b.mesa.app.en_curso.len() == 1 && b.mesa.app.en_curso[0].pregunta == q
+        assert b.mesa.app.en_curso[0].libre == "  uno\n\ndos  " && b.mesa.app.en_curso[0].adjuntos[0].por_subir
+        let item = leer_item(cur(TARJETA_EDITAR))?
+        item.activo = false
+        b.avisar(.ItemPuesto { hilo: "h", item })
+        assert b.mesa.app.en_curso.is_empty() && b.mesa.app.borrador.vacio() && b.mesa.app.items[0].activo
+        b.mesa.app.ordenes.clear()
+        b.avisar(.Cambio { enlace: .EnLinea })
+        assert [p.0.clone() for p in b.preguntado() if p.0 == "attachments.createUploadUrl"].len() == 1
+        actualizar(mut b.mesa.app, .ElegirHilo { servidor: "s1", id: "h" })
+        assert b.mensaje() == "uno\n\ndos" && b.mesa.app.borrador.adjuntos.len() == 1
+        assert !b.mesa.app.borrador.adjuntos[0].por_subir && b.mesa.app.borrador.adjuntos[0].carga is .Subiendo
+    }
+}

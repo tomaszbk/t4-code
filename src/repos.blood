@@ -1,0 +1,418 @@
+/// El control de versiones de un proyecto que está en otra computadora. A Git lo maneja su servidor T3. A Kai T3 no lo
+/// conoce: se lo corre en una terminal de esa computadora que no se ve.
+namespace t4
+
+/// En qué va lo que se pidió. Después de una acción se lee cómo quedó todo.
+@derive(Copy, Eq) pub enum PasoRemoto { Accion, Estado, Ramas }
+
+pub struct RepoRemoto {
+    pub servidor: str = ""
+    pub ruta: str = ""
+    /// Cambia con cada pedido: lo que conteste uno anterior no cuenta.
+    priv turno: u64 = 0
+    /// Qué decir si la acción sale bien.
+    priv hecho: str = ""
+    priv ficha: FichaVcs = FichaVcs {}
+    /// Solo mira: se la puede cortar.
+    priv mira: bool = true
+}
+
+/// La carpeta del hilo abierto en otra computadora, y con qué se la versiona.
+pub fn App.repo_de_lejos(s: App) -> Option<(str, str, Vcs)> {
+    let .Some(p) = s.proyecto_actual() else { return .None }
+    if s.movil.activo || p.ruta.len() == 0 || s.es_de_aca(p.servidor) { return .None }
+    if s.abierto() is .Some(h) && !h.copia.is_empty() {
+        if s.es_copia_kai(h) { return .Some((p.servidor.clone(), h.copia.clone(), .Kai)) }
+        if p.vcs is .Git { return .Some((p.servidor.clone(), h.copia.clone(), .Git)) }
+    }
+    if p.vcs is .Ninguno { return .None }
+    .Some((p.servidor.clone(), p.ruta.clone(), p.vcs))
+}
+
+/// Empieza de nuevo: cambió qué se mira. Una acción que ya salió sigue sola en la otra computadora.
+pub fn App.soltar_repo(mut s: App) needs { std.sys.Clock } {
+    if s.repo.mira { s.soltar_lectura_kai() }
+    s.repo.turno += 1
+    s.vcs_ocupado = false
+}
+
+pub fn App.pedir_vcs_lejos(mut s: App, move accion: AccionVcs) needs { std.sys.Random, std.sys.Clock } {
+    let .Some((servidor, ruta, vcs)) = s.repo_de_lejos() else { return }
+    if s.vcs_ocupado { return }
+    if accion is .Ver {
+        if !(s.equipo(servidor) is .Some(i) && s.equipos[i].enlace is .EnLinea) { return }
+    } else if !s.conectada_a(servidor) { return }
+    // Lo mismo que se mira antes de correr algo en esta computadora.
+    let con = ""
+    let rutas: Vec<str> = []
+    try {
+        con = match accion {
+            .CrearRama { nombre } | .CambiarRama { nombre } => nombre_de_rama(nombre)?,
+            .Commit { mensaje, .. } => mensaje.trim(),
+            _ => "",
+        }
+        if accion is .Commit { archivos, .. } {
+            if con.len() == 0 { fail ErrorVcs.Pedido { motivo: "Write a commit message" } }
+            rutas = s.rutas_de_lejos(archivos, vcs)?
+        }
+        if accion is .Revertir { que } {
+            if que.vcs != vcs { fail ErrorVcs.Pedido { motivo: "Check the current branch before reverting" } }
+            con = que.rama.clone()
+            rutas = que.rutas()?
+        }
+        if accion is .Deshacer && !(vcs is .Kai) { fail ErrorVcs.Pedido { motivo: "Only Kai can undo" } }
+    } catch {
+        e => {
+            s.aviso = e.texto()
+            return
+        }
+    }
+    s.vcs_ocupado = true
+    s.repo = RepoRemoto { servidor: servidor.clone(), ruta: ruta.clone(), turno: s.repo.turno + 1, ficha: FichaVcs { vcs }, mira: accion is .Ver }
+    if vcs is .Kai || accion is .Revertir { .. } { return s.abrir_kai(accion, con, rutas) }
+    let donde = "\"cwd\":${js(ruta)}"
+    match accion {
+        .Ver | .Deshacer | .Revertir { .. } => s.ver_repo(),
+        .CrearRama { .. } => {
+            s.repo.hecho = "Created $con"
+            s.preguntar_repo(.Accion, "vcs.createRef", "{$donde,\"refName\":${js(con)},\"switchRef\":true}")
+        },
+        .CambiarRama { .. } => {
+            s.repo.hecho = "On $con"
+            s.preguntar_repo(.Accion, "vcs.switchRef", "{$donde,\"refName\":${js(con)}}")
+        },
+        .Commit { .. } => {
+            s.repo.hecho = "Committed"
+            s.preguntar_repo(.Accion, "git.runStackedAction", "{\"actionId\":${js(uuid())},$donde,\"action\":\"commit\",\"commitMessage\":${js(con)},\"filePaths\":[${std.text.join([js(x) for x in rutas], ",")}]}")
+        },
+        .Publicar => {
+            s.repo.hecho = "Pushed"
+            s.preguntar_repo(.Accion, "git.runStackedAction", "{\"actionId\":${js(uuid())},$donde,\"action\":\"push\"}")
+        },
+        .Traer => {
+            s.repo.hecho = "Pulled"
+            s.preguntar_repo(.Accion, "vcs.pull", "{$donde}")
+        },
+    }
+}
+
+/// Las que entran al commit, de lo que se vio en la tarjeta. Vacías quiere decir todo, y solo pasa con Kai.
+priv fn App.rutas_de_lejos(s: App, elegidas: Vec<str>, vcs: Vcs) -> Vec<str> fails { ErrorVcs } {
+    let f = s.ficha ?? FichaVcs {}
+    let van = [a.clone() for a in f.archivos if elegidas.contains(a.ruta)]
+    if van.is_empty() { fail ErrorVcs.Pedido { motivo: if f.limpio { "Nothing to commit" } else { "Select at least one file" } } }
+    if !(vcs is .Kai) { return [a.ruta.clone() for a in van] }
+    let out: Vec<str> = []
+    for a in van { for ruta in move a.rutas_para_kai() {
+        // Kai la tomaría por una opción, y al guion las rutas le llegan una por renglón.
+        if ruta.starts_with("-") || ruta.contains("\n") {
+            if van.len() == f.archivos.len() { return [] }
+            fail ErrorVcs.Pedido { motivo: "Kai can only commit ${primera_linea(ruta)} together with everything else" }
+        }
+        out.push(move ruta)
+    } }
+    out
+}
+
+/// Las rutas en pedazos que entren en una variable del entorno: T3 admite 8192 letras en cada una.
+priv fn rutas_en_partes(rutas: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for r in rutas {
+        let n = out.len()
+        if n > 0 && out[n - 1].len() + r.len() < 8000 { out[n - 1].push("\n$r") } else { out.push(r.clone()) }
+    }
+    out
+}
+
+priv fn App.preguntar_repo(mut s: App, paso: PasoRemoto, metodo: str, carga: str) {
+    let servidor = s.repo.servidor.clone()
+    s.encargar(servidor, .Preguntar { de: .Repo { ruta: s.repo.ruta.clone(), turno: s.repo.turno, paso }, metodo: metodo.clone(), carga: carga.clone() })
+}
+
+priv fn App.ver_repo(mut s: App) { s.preguntar_repo(.Estado, "vcs.refreshStatus", "{\"cwd\":${js(s.repo.ruta)},\"localOnly\":true}") }
+
+/// Contestó el servidor un paso de Git.
+pub fn App.llego_repo(mut s: App, servidor: str, ruta: str, turno: u64, paso: PasoRemoto, r: Contestacion) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    if turno != s.repo.turno {
+        // Terminó algo que se había pedido antes de ir a otro hilo y volver: lo que se leyó en el medio quedó viejo.
+        if paso is .Accion && s.repo_de_lejos() is .Some(x) && x.0 == servidor && x.1 == ruta {
+            s.soltar_repo()
+            s.pedir_vcs(.Ver)
+        }
+        return
+    }
+    if r.error.len() > 0 { return s.fallo_repo(r.error) }
+    let c = std.json.Cursor.new(r.valor)
+    match paso {
+        .Accion => {
+            if txt(c, "status") == "skipped_up_to_date" { s.repo.hecho = "Already up to date" }
+            if hay(c, "result") is .Some(x) {
+                if hay(x, "commit") is .Some(k) && txt(k, "status") == "skipped_no_changes" { return s.fallo_repo("Nothing to commit") }
+                if hay(x, "push") is .Some(k) && txt(k, "status") == "skipped_up_to_date" { s.repo.hecho = "Already up to date" }
+            }
+            s.ver_repo()
+        },
+        .Estado => {
+            s.repo.ficha = try { ficha_de_estado(r.valor)? } catch { std.json.Bad { .. } => return s.fallo_repo("Unexpected answer from the server") }
+            if s.repo.ficha.vcs is .Ninguno { s.termino_repo() } else {
+                s.preguntar_repo(.Ramas, "vcs.listRefs", "{\"cwd\":${js(s.repo.ruta)},\"refKind\":\"local\",\"limit\":200}")
+            }
+        },
+        .Ramas => {
+            let ramas: Vec<str> = []
+            try { cada(c, "refs") { x => ramas.push(txt(x, "name")) }? } catch { std.json.Bad { .. } => return s.fallo_repo("Unexpected answer from the server") }
+            s.repo.ficha.ramas = [x.clone() for x in ramas if x.len() > 0]
+            s.termino_repo()
+        },
+    }
+}
+
+/// Lo que cuenta `vcs.refreshStatus`.
+pub fn ficha_de_estado(valor: str) -> FichaVcs fails { std.json.Bad } {
+    let c = std.json.Cursor.new(valor)
+    if !c.field("isRepo")?.as_bool()? { return FichaVcs {} }
+    let rama = txt(c, "refName")
+    let f = FichaVcs { vcs: .Git, rama: if rama.len() > 0 { rama } else { "HEAD" }, cambios: "No changes", limpio: !si(c, "hasWorkingTreeChanges") }
+    f.sin_publicar = c.u64_or("aheadCount", 0)? > 0
+    if f.limpio { return f }
+    let r = ResumenDiff { archivos: 0, sumadas: 0, quitadas: 0 }
+    if hay(c, "workingTree") is .Some(x) {
+        // Dice cuáles cambiaron, pero no qué les pasó.
+        cada(x, "files") { y => f.archivos.push(ArchivoCambiado { ruta: txt(y, "path"), clase: .SinDecir }) }?
+        r.archivos = f.archivos.len()
+        // La lista de archivos puede venir cortada.
+        r.archivos = x.u64_or("fileCount", r.archivos)?
+        r.sumadas = x.u64_or("insertions", 0)?
+        r.quitadas = x.u64_or("deletions", 0)?
+    }
+    f.cambiados = r.archivos
+    f.cambios = contar_cambios(r.archivos, 0, r)
+    f
+}
+
+priv fn App.termino_repo(mut s: App) { s.oir_vcs(s.repo.ficha.clone(), s.repo.hecho.clone(), "") }
+
+/// No salió: lo que se sabía de la carpeta sigue valiendo.
+pub fn App.fallo_repo(mut s: App, motivo: str) {
+    s.vcs_ocupado = false
+    // Al volver la conexión se lee de nuevo.
+    if s.repo.mira && corte_de_red(motivo) { return }
+    s.aviso = corto(if motivo.len() > 0 { motivo } else { "The server did not say why" }, 200)
+}
+
+// --- Kai, en una terminal ---
+
+/// Lo único que se escribe en la terminal. Sirve en `sh`, `bash`, `zsh` y `fish`, y al terminar se cierra sola.
+pub const RENGLON_KAI: str = " exec /bin/sh -c 'eval \"$$T4_KAI\"'"
+
+/// Hace lo pedido y cuenta cómo quedó todo. Lo que dice Kai va en base64, para que la terminal no lo toque, y lo que
+/// escribió la persona llega por el entorno: nunca es parte del guion.
+priv const INICIO_TERMINAL: str = r#"
+NO_COLOR=1; PAGER=cat; export NO_COLOR PAGER
+di() { printf '\n%s %s %s.\n' "$T4_MARCA" "$1" "$(printf %s "$2" | base64 | tr -d '\r\n')"; }
+listo() { di fin ''; exit 0; }
+cd "$T4_EN" 2>/dev/null || { di no "Could not open $T4_EN"; listo; }
+"#
+
+priv const BUSCAR_KAI: str = r#"
+k="$HOME/.local/bin/kai"; [ -x "$k" ] || k=kai
+command -v "$k" >/dev/null 2>&1 || { di no 'Kai is not installed on that computer'; listo; }
+"#
+
+priv const INICIO_KAI: str = "${INICIO_TERMINAL}${BUSCAR_KAI}"
+
+priv const FICHA_KAI: str = r#"
+accion() {
+  case "$T4_QUE" in
+    crear) "$k" branch "$T4_CON" ;;
+    cambiar) "$k" switch "$T4_CON" ;;
+    revertir) rutas_revertir ;;
+    commit) case "$("$k" status --json)" in *'"files":[]'*) echo 'Nothing to commit'; return 1 ;; esac
+      set -f; IFS='
+'; set --; n=0
+      while eval "r=\$T4_RUTAS_$n"; [ -n "$r" ]; do set -- "$@" $r; n=$((n + 1)); done
+      unset IFS; "$k" commit -m "$T4_CON" "$@" ;;
+    publicar) s=$("$k" whoami 2>&1) || {
+        case "$s" in *"kai login"*) echo "$SIN_SESION" ;; *) echo "$s" ;; esac
+        return 1
+      }
+      "$k" push ;;
+    traer) "$k" pull ;;
+    deshacer) "$k" undo ;;
+  esac
+}
+r=$(accion </dev/null 2>&1) && di hecho "$r" || di no "$r"
+for q in "estado status --json" "diff diff --stat --json" "ramas branch --json"; do
+  set -- $q; n=$1; shift
+  r=$("$k" "$@" </dev/null 2>/dev/null) && di "$n" "$r" || di no "Could not read what Kai says"
+done
+listo
+"#
+
+/// Local y remoto corren el mismo guion con las rutas como argumentos. Si un archivo
+/// se convirtió en carpeta, tanto Kai como Git restaurarían también sus hijos.
+priv const VALIDAR_REVERSION: str = r#"
+set -eu
+fallar() { echo "$1" >&2; exit 1; }
+rama=$1; k=$2; shift 2
+[ "$#" -gt 0 ] || fallar "Nothing to revert"
+for ruta do
+  [ ! -d "$ruta" ] || fallar "Cannot revert a directory: $ruta"
+  padre=$ruta
+  while [ "${padre%/*}" != "$padre" ]; do
+    padre=${padre%/*}
+    [ ! -L "$padre" ] || fallar "Path contains a symlink: $ruta"
+  done
+done
+"#
+
+priv const RESTAURAR_KAI: str = r#"
+[ -d .kai ] || fallar "Not a Kai workspace"
+estado=$("$k" status --json)
+case "$estado" in *'"branch":"'"$rama"'"'*) ;; *) fallar "Branch changed" ;; esac
+if printf '%s\n' "$estado" | grep -Eq '"conflicts":[1-9]'; then fallar "Resolve conflicts before reverting"; fi
+for ruta do
+  nombre=${ruta#./}
+  case "$estado" in
+    *'"path":"'"$nombre"'/'*|*'"from":"'"$nombre"'/'*) fallar "Cannot revert a directory: $nombre" ;;
+    *'"path":"'"$nombre"'"'*|*'"from":"'"$nombre"'"'*) ;;
+    *) fallar "Changes have moved. Review the list again." ;;
+  esac
+done
+"$k" restore @- "$@"
+"#
+priv const REVERTIR_KAI: str = "${VALIDAR_REVERSION}${RESTAURAR_KAI}"
+
+/// stash push con rutas incluye en el respaldo todo el índice y falla con bajas
+/// preparadas. Construimos los dos árboles del stash en un índice temporal.
+priv const RESTAURAR_GIT: str = r#"
+unset GIT_INDEX_FILE
+export GIT_LITERAL_PATHSPECS=1
+[ -e .git ] || fallar "Not a Git workspace"
+[ "$(git symbolic-ref -q HEAD)" = "refs/heads/$rama" ] || fallar "Branch changed"
+base=$(git rev-parse --verify HEAD) || fallar "Make a first commit before reverting"
+indice=$(git write-tree)
+for arbol in "$base" "$indice"; do
+  entradas=$(git ls-tree "$arbol" -- "$@")
+  if printf '%s\n' "$entradas" | grep -Eq '^(040000|160000) '; then fallar "Cannot revert directories or submodules"; fi
+done
+tmp=$(mktemp -d "$(git rev-parse --absolute-git-dir)/t4.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+export GIT_INDEX_FILE="$tmp/index"
+git read-tree "$base"
+git reset -q "$indice" -- "$@"
+preparado=$(git write-tree)
+git update-index --add --remove -- "$@"
+disco=$(git write-tree)
+original=$(git rev-parse "$base^{tree}")
+[ "$preparado" != "$original" ] || [ "$disco" != "$original" ] || fallar "Nothing to revert"
+guardar() { git -c user.name=T4 -c user.email=t4@localhost commit-tree "$@" -m "T4 Revert"; }
+i=$(guardar "$preparado" -p "$base")
+w=$(guardar "$disco" -p "$base" -p "$i")
+[ "$(git rev-parse HEAD)" = "$base" ] || fallar "Branch changed"
+git stash store -m "T4 Revert" "$w"
+git diff --cached --name-only --no-renames -z "$base" -- "$@" >"$tmp/rutas"
+if [ -s "$tmp/rutas" ]; then
+  git restore --source="$base" --worktree --pathspec-from-file="$tmp/rutas" --pathspec-file-nul
+fi
+unset GIT_INDEX_FILE
+git reset -q "$base" -- "$@"
+"#
+priv const REVERTIR_GIT: str = "${VALIDAR_REVERSION}${RESTAURAR_GIT}"
+
+priv const RUTAS_REVERTIR: str = r#"
+rutas_revertir() {
+  set -f; IFS='
+'; n=0
+  while eval "r=\$T4_RUTAS_$n"; [ -n "$r" ]; do set -- "$@" $r; n=$((n + 1)); done
+  unset IFS
+  /bin/sh -s -- "$T4_CON" "$k" "$@" <<'T4_FIN'
+"#
+priv const FIN_REVERTIR: str = r#"
+T4_FIN
+}
+"#
+pub const GUION_KAI: str = "${INICIO_KAI}SIN_SESION='$SIN_SESION_KAI'\n${RUTAS_REVERTIR}${REVERTIR_KAI}${FIN_REVERTIR}${FICHA_KAI}"
+priv const FIN_GIT: str = r#"
+r=$(rutas_revertir </dev/null 2>&1) && di hecho "$r" || di no "$r"
+listo
+"#
+pub const GUION_REVERTIR_GIT: str = "${INICIO_TERMINAL}${RUTAS_REVERTIR}${REVERTIR_GIT}${FIN_REVERTIR}${FIN_GIT}"
+
+pub fn RepoRemoto.turno_de_ahora(r: RepoRemoto) -> u64 { r.turno }
+
+priv fn App.abrir_kai(mut s: App, accion: AccionVcs, con: str, rutas: [str]) needs { std.sys.Random, std.sys.Clock } {
+    let (que, hecho) = match accion {
+        .Ver => ("ver", ""),
+        .CrearRama { .. } => ("crear", "Created $con"),
+        .CambiarRama { .. } => ("cambiar", "On $con"),
+        .Commit { .. } => ("commit", "Committed"),
+        .Revertir { .. } => ("revertir", "Reverted"),
+        .Publicar => ("publicar", "Pushed"),
+        .Traer => ("traer", "Pulled"),
+        .Deshacer => ("deshacer", "Undone"),
+    }
+    s.repo.hecho = hecho
+    let entorno: Vec<(str, str)> = [("T4_QUE", que), ("T4_CON", con.clone())]
+    if s.repo.ficha.vcs is .Git { entorno.push(("T4_GIT", "1")) }
+    let partes = rutas_en_partes(rutas)
+    // T3 no admite más variables que estas.
+    if partes.len() > 100 {
+        s.vcs_ocupado = false
+        s.aviso = if accion is .Revertir { .. } { "Too many files to revert at once" } else { "Too many files to commit at once" }
+        return
+    }
+    for i in 0..partes.len() { entorno.push(("T4_RUTAS_$i", partes[i].clone())) }
+    if accion is .Revertir { .. } { entorno.push(("T4_RUTAS_${partes.len()}", "")) }
+    let (servidor, ruta) = (s.repo.servidor.clone(), s.repo.ruta.clone())
+    s.poner_kai(servidor, ruta, .Ficha { entorno }, .Ficha { turno: s.repo.turno })
+}
+
+/// Cada parte de lo que contestó el guion, en el orden en que llegó.
+pub fn partes_de_kai(salida: str, marca: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for l in salida.lines() {
+        let t = l.trim()
+        if !t.starts_with("$marca ") || !t.ends_with(".") { continue }
+        let (que, resto) = cortar_en(t[marca.len() + 1..t.len() - 1].clone(), " ")
+        try {
+            let bytes = std.enc.base64_decode_vec(std.bytes.of_str(resto), .Standard)?
+            out.push((que, std.text.from_utf8(bytes)?))
+        } catch { std.Malformed { .. } => out.push(("no", "Kai sent an answer that can't be read")) }
+    }
+    out
+}
+
+pub fn App.termino_kai(mut s: App, partes: [(str, str)]) needs { std.sys.Fs, std.sys.Clock } {
+    if s.repo.ficha.vcs is .Git {
+        for x in partes {
+            if x.0 == "no" { return s.fallo_repo(x.1) }
+            if x.0 == "hecho" { return s.ver_repo() }
+        }
+        return s.fallo_repo("Git did not return a result")
+    }
+    let (error, f, leido) = ("", FichaVcs { vcs: .Kai, cambios: "No changes" }, false)
+    let (conflictos, cambiados) = (0u64, 0u64)
+    try {
+        for x in partes {
+            match x.0 {
+                "no" => if error.len() == 0 { error = if x.1.trim().is_empty() { "Kai failed" } else { x.1.trim() } },
+                "hecho" => if s.repo.hecho == "Undone" && x.1.trim().len() > 0 { s.repo.hecho = primera_linea(x.1) },
+                "estado" => {
+                    let e = leer_estado_kai(x.1)?
+                    f = e.ficha()
+                    cambiados = e.cambiados
+                    conflictos = e.conflictos
+                    leido = true
+                },
+                "diff" => if !f.limpio { f.cambios = contar_cambios(cambiados, conflictos, leer_diff_kai(x.1)?) },
+                "ramas" => { f.leer_ramas_kai(x.1)? },
+                _ => (),
+            }
+        }
+    } catch { e => { if error.len() == 0 { error = e.texto() } } }
+    if !f.repositorio.is_empty() { s.identidad_kai(s.repo.servidor, s.repo.ruta, (f.repositorio.clone(), f.remoto.clone())) }
+    if leido { s.ficha = .Some(f.clone()) }
+    if error.len() > 0 { return s.fallo_repo(error) }
+    s.oir_vcs(f, s.repo.hecho.clone(), "")
+}

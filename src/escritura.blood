@@ -1,0 +1,1152 @@
+/// El campo del mensaje en la computadora: varios renglones que se parten solos, cursor, selección y deshacer.
+///
+/// Es propio porque en `ui` 0.0.22 el teclado, el mouse y el portapapeles de escritorio solo llegan a un campo de un
+/// renglón (anomalyco/blood#2249). El celular usa el editor de Android.
+namespace t4
+
+/// Las medidas del campo de T3: letra de 14, renglones de 1,625, dos a la vista aunque esté vacío y hasta 200 puntos.
+priv const LETRA_MENSAJE: f32 = 14.0
+priv const RENGLON: f32 = 22.75
+priv const TOPE_MENSAJE: f32 = 200.0
+priv const ORILLA_X: f32 = 8.0
+priv const ORILLA_Y: f32 = 5.0
+
+/// Cuántas veces se puede volver atrás.
+priv const PASOS: u64 = 60
+
+@derive(Copy, Eq) enum Tirada { Suelta, Escribe, Borra }
+
+struct PasoEscrito { texto: str, cursor: u64, ancla: u64 }
+
+/// El cursor y lo que lo rodea. El texto es de otro: el borrador del mensaje, o el archivo que se edita en `Files`.
+@derive(std.Default) pub struct Escritura {
+    /// El texto que conoce el cursor: si el borrador cambió por otro lado, el cursor va al final.
+    priv visto: str = ""
+    pub cursor: u64 = 0
+    /// La otra punta de lo seleccionado.
+    pub ancla: u64 = 0
+    /// Lo que todavía se está componiendo con el teclado, como un acento.
+    pub componiendo: str = ""
+    priv corrido: f32 = 0.0
+    /// La vista acompaña al cursor, hasta que se la mueve con la rueda.
+    priv suelta: bool = false
+    /// A qué altura del renglón vuelve el cursor al subir y bajar.
+    priv lugar: Option<f32> = .None
+    pub foco: bool = false
+    priv arrastra: bool = false
+    priv cita_pulsada: Option<(u64, f32, f32)> = .None
+    priv atras: Vec<PasoEscrito> = []
+    priv adelante: Vec<PasoEscrito> = []
+    priv tirada: Option<Tirada> = .None
+    /// Se pidió pegar: el portapapeles lo lee la ventana.
+    pub pegar: bool = false
+    /// Lo que se copió o cortó, para el portapapeles.
+    priv copiar: str = ""
+    /// Lo mismo con los enlaces completos a fotos y citas.
+    priv recorte: str = ""
+}
+
+/// De qué byte a qué byte va un renglón, y cuánto mide. `escala` corrige la suma de las letras con lo que mide entero.
+@derive(Copy) pub struct RenglonEscrito { pub desde: u64, pub hasta: u64, pub ancho: f32, pub escala: f32 = 1.0, pub sangria: f32 = 0.0 }
+
+/// El ícono y la primera letra se miden juntos, aun al seleccionar o partir el enlace.
+priv fn empieza_enlace(tramos: [Tramo], i: u64, byte: u64) -> bool {
+    tramos[i].desde == byte && tramos[i].enlace is .Some(_) && (i == 0 || tramos[i - 1].enlace != tramos[i].enlace)
+}
+
+priv fn ancho_icono_enlace(letra: ui.Font) -> f32 { letra.effective_pt() + 4.0 }
+
+/// Orden común de los dos tipos de referencias para medir y copiar rangos mixtos.
+@derive(Copy) priv struct ChipEscrito { desde: u64, hasta: u64, ancho: f32, indice: u64, foto: bool }
+
+/// Cómo quedó partido el texto que se ve.
+pub struct Forma {
+    pub renglones: Vec<RenglonEscrito>
+    /// Dónde cae cada byte adentro de su renglón.
+    priv x: Vec<f32>
+    pub fotos: Vec<FotoEnTexto> = []
+    pub citas: Vec<CitaEnTexto> = []
+    priv chips: Vec<ChipEscrito> = []
+    /// Cuánto quedó escondido arriba y cuánto se ve.
+    pub corrido: f32 = 0.0
+    pub alto: f32 = 0.0
+    /// Lo que mide de alto cada renglón.
+    pub renglon: f32 = RENGLON
+}
+
+/// El cursor no se detiene dentro de un enlace de foto o cita.
+priv fn Forma.borde(f: Forma, donde: u64, derecha: bool) -> u64 {
+    for x in f.chips {
+        if donde <= x.desde { break }
+        if donde < x.hasta { return if derecha { x.hasta } else { x.desde } }
+    }
+    donde
+}
+
+pub fn Forma.entero(f: Forma) -> f32 { f.renglones.len().to_f32() * f.renglon }
+
+/// En qué renglón está un byte; en el corte entre dos, el de abajo.
+pub fn Forma.renglon_de(f: Forma, donde: u64) -> u64 {
+    let out: u64 = 0
+    for i in 0..f.renglones.len() { if f.renglones[i].desde <= donde { out = i } }
+    out
+}
+
+fn Forma.x_en(f: Forma, renglon: u64, donde: u64) -> f32 {
+    let r = f.renglones[renglon]
+    r.sangria + if donde >= r.hasta { r.ancho * r.escala } else if donde <= r.desde { 0.0 } else { f.x[donde] * r.escala }
+}
+
+/// El último lugar del renglón donde se para el cursor: antes del espacio en que se cortó.
+fn Forma.punta(f: Forma, texto: str, renglon: u64) -> u64 {
+    let r = f.renglones[renglon]
+    if renglon + 1 < f.renglones.len() && f.renglones[renglon + 1].desde == r.hasta && r.hasta > r.desde { f.borde(ui.prev_utf8_cluster(std.bytes.of_str(texto), r.desde, r.hasta), false) } else { r.hasta }
+}
+
+/// El byte más cercano a `x` en ese renglón.
+fn Forma.byte_en(f: Forma, texto: str, renglon: u64, x: f32) -> u64 {
+    let r = f.renglones[renglon]
+    let punta = f.punta(texto, renglon)
+    // Si el último elemento envuelve justo antes de la palabra siguiente,
+    // la mitad derecha del chip sigue apuntando al final del enlace.
+    for chip in f.chips { if chip.desde == punta && chip.hasta == r.hasta { punta = r.hasta; break } }
+    let bytes = std.bytes.of_str(texto)
+    let p = r.desde
+    while p < punta {
+        let q = f.borde(ui.next_utf8_cluster(bytes, p, punta), true)
+        if x < (f.x_en(renglon, p) + f.x_en(renglon, q)) / 2.0 { return p }
+        p = q
+    }
+    punta
+}
+
+/// El byte bajo un punto del campo.
+fn Forma.byte_bajo(f: Forma, texto: str, x: f32, y: f32) -> u64 {
+    let cual = (y - ORILLA_Y + f.corrido) / f.renglon
+    let renglon = if cual <= 0.0 { 0u64 } else { std.num.min(cual.to_u64(), f.renglones.len() - 1) }
+    f.byte_en(texto, renglon, x - ORILLA_X)
+}
+
+/// Lo que se ve de un renglón: una tabulación ocupa cuatro espacios.
+priv fn a_la_vista(t: str) -> str { t.replace("\t", "    ") }
+
+/// Lo que mide cada letra simple. Casi todo lo que se escribe son esas: se miden una vez por cuadro.
+priv fn letras_de(letra: ui.Font, mut v: ui.View<Msg>) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for c in 0..128u32 {
+        let t = ""
+        std.text.push_scalar(mut t, c)
+        out.push(if c == 9 { 4.0 * v.measure_text(" ", letra) } else if c < 32 { 0.0 } else { v.measure_text(t, letra) })
+    }
+    out
+}
+
+/// Lo que separa al código de la orilla de su fondo, por punto de letra.
+priv const AIRE_DE_CODIGO: f32 = 0.38
+
+/// Parte el texto en renglones de hasta `ancho`: en los espacios, y si una palabra sola no entra, donde llegue.
+priv fn partir(texto: str, ancho: f32, letra: ui.Font, letras: [f32], mut v: ui.View<Msg>) -> Forma { partir_con(texto, [], ancho, [LetraMedida { letra, letras: letras.to_vec() }], mut v) }
+
+/// Cuál de las `medidas` es.
+priv fn LetraDeTramo.cual(l: LetraDeTramo) -> u64 { match l { .Comun => 0, .Codigo => 1, .Fuerte => 2, .Cursiva => 3, .FuerteCursiva => 4 } }
+
+/// Una letra y lo que mide cada una de las simples.
+priv struct LetraMedida { letra: ui.Font, letras: Vec<f32> }
+
+/// Lo mismo con pedazos en otra letra. `medidas`: la común, la del código y la de la negrita. El código lleva aire a los
+/// costados, también donde se corta: va contado en su primera y en su última letra, y en las puntas del renglón.
+priv fn partir_con(texto: str, tramos: [Tramo], ancho: f32, medidas: [LetraMedida], mut v: ui.View<Msg>) -> Forma {
+    partir_con_chips(texto, tramos, [], [], ancho, medidas, mut v)
+}
+
+priv fn letra_de_foto(letra: ui.Font) -> ui.Font { ui.Font.sized(letra.effective_pt(), ui.FACE_MEDIUM) }
+
+/// El icono y el nombre se miden juntos y, si no entran, pasan al renglón siguiente.
+priv fn partir_con_chips(texto: str, tramos: [Tramo], move fotos: Vec<FotoEnTexto>, move citas: Vec<CitaEnTexto>, ancho: f32, medidas: [LetraMedida], mut v: ui.View<Msg>) -> Forma {
+    let tramo: u64 = 0
+    let chip: u64 = 0
+    let comun = letra_de_foto(medidas[0].letra)
+    for x in mut fotos {
+        let pt = comun.effective_pt()
+        let disponible = std.num.max(1.0, ancho - pt - 4.0)
+        if v.measure_text(x.nombre, comun) > disponible {
+            x.completo = x.nombre.clone()
+            x.nombre = encajar(x.nombre, comun, pt, disponible, mut v)
+        }
+        x.ancho = pt + 4.0 + v.measure_text(x.nombre, comun)
+    }
+    let pt = comun.effective_pt()
+    let extra = 34.0 * pt / LETRA_MENSAJE
+    let maximo = std.num.max(1.0, std.num.min(16.0 * pt, ancho - extra))
+    for x in mut citas {
+        x.rotulo = encajar(x.rotulo, comun, pt, maximo, mut v)
+        x.ancho = extra + v.measure_text(x.rotulo, comun)
+    }
+    let chips: Vec<ChipEscrito> = []
+    for i in 0..fotos.len() {
+        let x = fotos[i]
+        chips.push(ChipEscrito { desde: x.desde, hasta: x.hasta, ancho: x.ancho, indice: i, foto: true })
+    }
+    for x in citas { chips.push(ChipEscrito { desde: x.desde, hasta: x.hasta, ancho: x.ancho, indice: x.indice, foto: false }) }
+    if !fotos.is_empty() && !citas.is_empty() { chips.sort_by { a, b => a.desde.cmp(b.desde) } }
+    let bytes = std.bytes.of_str(texto)
+    let n = texto.len()
+    let f = Forma { renglones: [], x: Vec.with_capacity(n + 1), fotos: move fotos, citas: move citas, chips }
+    let desde: u64 = 0
+    let corte: u64 = 0
+    let x: f32 = 0.0
+    let i: u64 = 0
+    let aire = if tramos.is_empty() { 0.0 } else { AIRE_DE_CODIGO * medidas[1].letra.effective_pt() }
+    while i < n {
+        let b = bytes[i]
+        if b == 10 {
+            f.x.push(x)
+            f.renglones.push(RenglonEscrito { desde, hasta: i, ancho: x })
+            i += 1
+            desde = i
+            corte = i
+            x = 0.0
+            continue
+        }
+        let solo = b < 128 && (i + 1 >= n || bytes[i + 1] < 128)
+        let atomico = chip < f.chips.len() && f.chips[chip].desde == i
+        let sigue = if atomico { f.chips[chip].hasta } else if solo { i + 1 } else { ui.next_utf8_cluster(bytes, i, n) }
+        while tramo < tramos.len() && tramos[tramo].hasta <= i { tramo += 1 }
+        let adentro = tramo < tramos.len() && tramos[tramo].desde <= i
+        let cual: u64 = if adentro { tramos[tramo].letra.cual() } else { 0 }
+        let mide: f32 = if atomico { f.chips[chip].ancho } else if solo && !medidas[cual].letras.is_empty() { medidas[cual].letras[b.to_u64()] } else { v.measure_text(texto[i..sigue], medidas[cual].letra) }
+        if adentro && !atomico && empieza_enlace(tramos, tramo, i) { mide += ancho_icono_enlace(medidas[0].letra) }
+        // Lo que hay que dejar por si el código se corta acá.
+        let reserva: f32 = if cual == 1 && sigue < tramos[tramo].hasta { aire } else { 0.0 }
+        if cual == 1 {
+            if i == tramos[tramo].desde { mide += aire }
+            if sigue >= tramos[tramo].hasta { mide += aire }
+        }
+        let espacio = b == 32 || b == 9
+        if x + mide + reserva > ancho && !espacio && i > desde {
+            // La palabra que no entró baja entera; si ocupa todo el renglón, se parte acá.
+            let en = if corte > desde && !atomico { corte } else { i }
+            let base = if en == i { x } else { f.x[en] }
+            let orilla: f32 = 0.0
+            for t in tramos { if t.letra is .Codigo && t.desde < en && en < t.hasta { orilla = aire } }
+            f.renglones.push(RenglonEscrito { desde, hasta: en, ancho: base + orilla })
+            for k in en..i { f.x[k] -= base - orilla }
+            x -= base - orilla
+            desde = en
+            corte = en
+        }
+        for _ in i..sigue { f.x.push(x) }
+        x += mide
+        if espacio || atomico { corte = sigue }
+        if atomico { chip += 1 }
+        i = sigue
+    }
+    f.x.push(x)
+    f.renglones.push(RenglonEscrito { desde, hasta: n, ancho: x })
+    f
+}
+
+/// Para un texto recién abierto, con el cursor arriba.
+pub fn Escritura.al_principio(t: str) -> Escritura { Escritura { visto: t.clone() } }
+
+/// Lo que hay que llevar al portapapeles, una vez.
+pub fn Escritura.lo_copiado(mut w: Escritura) -> str { std.mem.take(mut w.copiar) }
+
+/// Dónde está el cursor en ese texto.
+pub fn Escritura.cursor_en(w: Escritura, t: str) -> u64 { if w.visto == t { w.cursor } else { t.len() } }
+
+/// Lo seleccionado, de menor a mayor.
+pub fn Escritura.seleccion_en(w: Escritura, t: str) -> (u64, u64) {
+    let c = w.cursor_en(t)
+    let a = if w.visto == t { w.ancla } else { c }
+    (std.num.min(a, c), std.num.max(a, c))
+}
+
+/// El texto con lo que se está componiendo adentro.
+pub fn Escritura.a_la_vista(w: Escritura, t: str) -> str {
+    if w.componiendo.len() == 0 { return t.clone() }
+    let c = w.cursor_en(t)
+    "${t[0..c]}${w.componiendo}${t[c..t.len()]}"
+}
+
+pub fn App.texto_a_la_vista(s: App) -> str { s.escritura.a_la_vista(s.borrador.texto) }
+
+pub fn App.cursor_del_mensaje(s: App) -> u64 { s.escritura.cursor_en(s.borrador.texto) }
+
+pub fn App.seleccion(s: App) -> (u64, u64) { s.escritura.seleccion_en(s.borrador.texto) }
+
+/// Cómo es un campo: el ancho del texto, entre qué alturas, y con qué letra.
+priv struct Campito { citas: Vec<CitaEnTexto> = [], ancho: f32, minimo: f32, tope: f32, renglon: f32, letra: ui.Font, letras: Vec<f32>, tinta: ui.Color, acento: ui.Color, ayuda: str = "", fotos: Vec<FotoEnTexto> = [], icono: Option<ui.ImageId> = .None, sobre: ui.StyleId = ui.StyleId.none() }
+
+/// Cómo se ve el texto en ese campo, con el cursor a la vista. `cursor` cuenta lo que se está componiendo.
+priv fn formar(w: Escritura, texto: str, cursor: u64, c: Campito, mut v: ui.View<Msg>) -> Forma {
+    let f = partir_con_chips(texto, [], c.fotos.clone(), c.citas.clone(), c.ancho, [LetraMedida { letra: c.letra, letras: c.letras.clone() }], mut v)
+    f.renglon = c.renglon
+    f.alto = std.num.min(std.num.max(f.entero(), c.minimo), c.tope)
+    let corrido = w.corrido
+    if !w.suelta {
+        let y = f.renglon_de(cursor).to_f32() * f.renglon
+        if y < corrido { corrido = y } else if y + f.renglon > corrido + f.alto { corrido = y + f.renglon - f.alto }
+    }
+    f.corrido = std.num.max(0.0, std.num.min(corrido, f.entero() - f.alto))
+    // Los que se ven, y uno de cada lado para llegar con las flechas.
+    let primero = (f.corrido / f.renglon).to_u64()
+    for i in (if primero > 0 { primero - 1 } else { 0 })..std.num.min(primero + (f.alto / f.renglon).to_u64() + 3, f.renglones.len()) {
+        let r = f.renglones[i]
+        if f.con_fotos(r) { f.ajustar_fotos(texto, i, c.letra, mut v) }
+        else if r.ancho > 0.0 && r.hasta - r.desde < 2000 { f.renglones[i].escala = v.measure_text(a_la_vista(texto[r.desde..r.hasta].clone()), c.letra) / r.ancho }
+    }
+    f
+}
+
+/// Lo que el campo hace con un evento; lo demás sigue de largo.
+priv fn le_toca(w: Escritura, f: Forma, ev: ui.InputEvent) -> bool {
+    match ev.kind {
+        .Down { button, .. } => button is .Left,
+        .Move | .Up { .. } | .Cancel => w.arrastra,
+        .Wheel { .. } => f.entero() > f.alto,
+        .Text { .. } | .Composing { .. } | .Focus | .Blur => true,
+        .Key { key, .. } => {
+            let m = ev.mods
+            // Los atajos andan también mientras se escribe.
+            if gesto_de(key, m, std.os.linux()) is .Some(_) { return false }
+            if key is .Enter { return !m.cmd && !m.ctrl }
+            if key is .Space { return !m.cmd && !m.ctrl }
+            if key is .Up || key is .Down { return !m.ctrl }
+            !(ui.edit_key(key, m) is .Pass)
+        },
+        _ => false,
+    }
+}
+
+/// El campo del mensaje, del ancho de la caja.
+priv fn campo_de_escribir(s: App, e: Estilos, ayuda: str, mut v: ui.View<Msg>) {
+    let escrito = s.borrador.con_pasajes(s.borrador.texto)
+    let visible = s.escritura.a_la_vista(escrito)
+    let estilo = v.lookup_style(if escrito.len() == 0 { e.limpio_vacio } else { e.limpio })
+    let tinta = estilo.color ?? ui.Color.clear()
+    // La caja deja 8 a cada lado y su borde.
+    let c = Campito {
+        citas: citas_en_texto(visible)
+        ancho: std.num.max(e.columna - 18.0 - 2.0 * ORILLA_X, 40.0), minimo: 2.0 * RENGLON * e.k, tope: TOPE_MENSAJE * e.k, renglon: RENGLON * e.k
+        letra: ui.Font.sized(LETRA_MENSAJE * e.k, ui.FACE_REGULAR), letras: e.letras.clone(), tinta, acento: estilo.caret_ink ?? tinta, ayuda: ayuda.clone()
+    }
+    if !s.borrador.adjuntos.is_empty() {
+        c.fotos = s.borrador.fotos_en_texto(visible)
+        if !c.fotos.is_empty() {
+            c.icono = e.icono_de_foto()
+            c.sobre = e.sobre_enlace
+            for foto in mut c.fotos {
+                if s.imagen(foto.id) is .Some(j) && s.imagenes[j].estado is .Lista { foto.ampliable = true }
+            }
+        }
+    }
+    let f = campo_con_chips(s.escritura, escrito, c, mut v) { f, mut v =>
+        pintar_citas(f, e, s.borrador.citas.len(), mut v)
+    }
+    v.on_input { move ev =>
+        if ev.kind is .Up { button: .Left } && s.escritura.cita_pulsada is .Some(p) &&
+            s.escritura.cursor == s.escritura.ancla && cerca_del_click(p, ev) &&
+            f.cita_bajo(ev.x, ev.y) is .Some(x) && x.0 == p.0 {
+            let chip = s.campo_del_mensaje().child("citas").child("fila-${x.1}").child("pasaje-${x.0}")
+            return .Send(comp(.EditarCita { indice: x.0, chip }))
+        }
+        if atajo_de_prompts(ev, std.os.linux()) {
+            if ev.kind is .Key { repeat: true, .. } { .Take } else { .Send(comp(.Prompt { accion: .Atajo })) }
+        } else if le_toca(s.escritura, f, ev) { .Send(comp(.Teclear { ev, forma: f.clone() })) } else { .Pass }
+    }
+}
+
+priv fn cerca_del_click(p: (u64, f32, f32), ev: ui.InputEvent) -> bool {
+    std.f32.abs(ev.x - p.1) < 4.0 && std.f32.abs(ev.y - p.2) < 4.0
+}
+
+priv fn Forma.cita_bajo(f: Forma, x: f32, y: f32) -> Option<(u64, u64)> {
+    let local = y + f.corrido - ORILLA_Y
+    if local < 0.0 || y < 0.0 || y >= f.alto + 2.0 * ORILLA_Y { return .None }
+    let i = (local / f.renglon).to_u64()
+    if i >= f.renglones.len() { return .None }
+    let r = f.renglones[i]
+    for c in f.citas {
+        if c.desde < r.desde || c.desde >= r.hasta { continue }
+        let desde = ORILLA_X + f.x_en(i, c.desde)
+        if x >= desde && x < desde + c.ancho { return .Some((c.indice, i)) }
+    }
+    .None
+}
+
+/// La fila termina en y + alto. Alinearla abajo permite que el borde superior
+/// quede fuera del campo, incluso cuando ui limita el padding a valores positivos.
+priv fn pintar_citas(f: Forma, e: Estilos, heredadas: u64, mut v: ui.View<Msg>) {
+    if f.citas.is_empty() { return }
+    let estilo = v.style(letra(hex(paleta(e.oscuro, false).cita), LETRA_MENSAJE * e.k, ui.FACE_MEDIUM))
+    v.stack("citas", ui.Box.fill()) { mut v =>
+        let primero = (f.corrido / f.renglon).to_u64()
+        for i in (if primero > 0 { primero - 1 } else { 0 })..f.renglones.len() {
+            let r = f.renglones[i]
+            let y = ORILLA_Y + i.to_f32() * f.renglon - f.corrido
+            if y + f.renglon <= 0.0 { continue }
+            if y >= f.alto + 2.0 * ORILLA_Y { break }
+            let hay = for c in f.citas { if c.desde >= r.desde && c.desde < r.hasta { break true } } else { false }
+            if !hay { continue }
+            v.row("fila-$i", ui.Box { h: .Fixed { pt: y + f.renglon }, align: .End }) { mut v =>
+                let x = 0.0f32
+                for c in f.citas {
+                    if c.desde < r.desde || c.desde >= r.hasta { continue }
+                    let indice = c.indice
+                    let izquierda = ORILLA_X + f.x_en(i, c.desde)
+                    v.spacer("antes-$indice", .Fixed { pt: std.num.max(0.0, izquierda - x) }, .Fixed { pt: 1.0 })
+                    v.row("pasaje-$indice", ui.Box { w: .Fixed { pt: c.ancho }, h: .Fixed { pt: f.renglon }, gap: 3.0 * e.k, align: .Center }) { mut v =>
+                        if indice < heredadas { v.on_click(comp(.EditarCita { indice, chip: v.scope_id() })) }
+                        icono(e, "comillas", .Citar, .Cita, 14.0, mut v)
+                        v.text("que", c.rotulo, estilo)
+                        icono(e, "editar", .Lapiz, .Cita, 14.0, mut v)
+                    }
+                    x = izquierda + c.ancho
+                }
+            }
+        }
+    }
+}
+
+/// Pinta el texto, lo seleccionado y el cursor. Quien lo llama le engancha el teclado y el mouse.
+priv fn campo_pintado(w: Escritura, escrito: str, c: Campito, mut v: ui.View<Msg>) -> Forma {
+    campo_con_chips(w, escrito, c, mut v) { _f, mut _v => () }
+}
+
+priv fn campo_con_chips(w: Escritura, escrito: str, c: Campito, mut v: ui.View<Msg>, chips: |Forma, mut ui.View<Msg>| -> ()) -> Forma {
+    let texto = w.a_la_vista(escrito)
+    let (letra, tinta, acento, ancho) = (c.letra, c.tinta, c.acento, c.ancho)
+    let compone = w.componiendo.len()
+    let (a, b) = w.seleccion_en(escrito)
+    let cursor = w.cursor_en(escrito) + compone
+    let f = formar(w, texto, cursor, c, mut v)
+    let renglon = f.renglon
+    v.stack("campo", ui.Box { w: .Fill, h: .Fixed { pt: f.alto + 2.0 * ORILLA_Y }, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        let primero = std.num.min((f.corrido / renglon).to_u64(), f.renglones.len())
+        for i in (if primero > 0 { primero - 1 } else { 0 })..f.renglones.len() {
+            let r = f.renglones[i]
+            let y = ORILLA_Y + i.to_f32() * renglon - f.corrido
+            if y + renglon < 0.0 { continue }
+            if y > f.alto + 2.0 * ORILLA_Y { break }
+            if b > a && compone == 0 && r.hasta > 0 && a <= r.hasta && b > r.desde {
+                let (x0, x1) = (f.x_en(i, a), f.x_en(i, b))
+                // Un salto de línea seleccionado se ve como un pedacito.
+                let cola: f32 = if b > r.hasta { 5.0 } else { 0.0 }
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(ORILLA_X + x0, y + 1.0, x1 - x0 + cola, renglon - 2.0), fill: ui.Color { a: 0.32, ..acento }, radius: 2.0 })
+            }
+            if compone > 0 && cursor > r.desde && cursor - compone < r.hasta {
+                let (x0, x1) = (f.x_en(i, cursor - compone), f.x_en(i, cursor))
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(ORILLA_X + x0, y + renglon - 4.0, x1 - x0, 1.0), fill: tinta })
+            }
+            if r.hasta > r.desde { pintar_escrito(texto, f, i, y, c, mut v) }
+        }
+        // Pasado el tope, qué parte se está viendo.
+        if f.entero() > f.alto + 0.5 {
+            let (via, parte) = (f.alto + 2.0 * ORILLA_Y - 4.0, f.alto / f.entero())
+            let largo = std.num.max(via * parte, 24.0)
+            let y = 2.0 + (via - largo) * f.corrido / (f.entero() - f.alto)
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(ancho + 2.0 * ORILLA_X - 4.0, y, 4.0, largo), fill: ui.Color { a: 0.25, ..tinta }, radius: 2.0 })
+        }
+        if texto.len() == 0 && c.ayuda.len() > 0 { let _ = v.paint_text(c.ayuda, ui.PaintText { at: ui.Rect.new(ORILLA_X, ORILLA_Y, ancho, renglon), color: tinta, font: letra }) }
+        chips(f, mut v)
+        for foto in f.fotos {
+            let i = f.renglon_de(foto.desde)
+            let y = ORILLA_Y + i.to_f32() * renglon - f.corrido
+            if y + renglon <= 0.0 || y > f.alto + ORILLA_Y { continue }
+            let x = ORILLA_X + f.x_en(i, foto.desde)
+            if c.icono is .Some(icono) { dibujar_icono_foto(foto.desde, icono, x, y, renglon, letra.effective_pt(), mut v) }
+            if foto.ampliable {
+                v.col("ampliar-${foto.desde}", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x, top: std.num.max(y, 0.0) } }) { mut v =>
+                    v.rect("toca", ui.Box { w: .Fixed { pt: foto.ancho }, h: .Fixed { pt: std.num.min(renglon, y + renglon) }, style: c.sobre })
+                    v.on_click(.Ampliar { id: foto.id.clone() })
+                    v.describe(0, "Preview ${if foto.completo.is_empty() { foto.nombre } else { foto.completo }}")
+                }
+            }
+        }
+        if w.foco {
+            // El cursor es un nodo para que la ventana sepa dónde está: ahí se abre la lista de acentos.
+            let i = f.renglon_de(cursor)
+            let (x, y) = (ORILLA_X + f.x_en(i, cursor), ORILLA_Y + i.to_f32() * renglon - f.corrido + 2.5)
+            if y > -renglon && y < f.alto + ORILLA_Y {
+                v.col("lugar", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x, top: std.num.max(y, 0.0) } }) { mut v =>
+                    v.rect("cursor", ui.Box { w: .Fixed { pt: 1.5 }, h: .Fixed { pt: renglon - 5.0 }, style: v.style(ui.Style { bg: .Some(if b > a { ui.Color.clear() } else { acento }), radius: 0.75 }) })
+                }
+            }
+        }
+    }
+    v.describe(0, if texto.len() == 0 { c.ayuda } else if f.chips.is_empty() { texto } else { f.texto_legible(texto, 0, texto.len()) })
+    f
+}
+
+/// Un texto corrido con el aire de T3 entre renglones: `leading-relaxed` en la computadora, 16/23 en el celular.
+/// Se parte y se pinta renglón por renglón. La v0.0.23 trae `ui.Font.line_height` (anomalyco/blood#3433), que puede
+/// reemplazarlo si queda igual. `justo` lo deja del ancho que ocupa, con cada renglón a la izquierda.
+priv fn prosa(e: Estilos, clave: str, texto: str, ancho: f32, justo: bool, estilo: ui.StyleId, mut v: ui.View<Msg>) {
+    let pt = v.lookup_style(estilo).font.effective_pt()
+    // La tabla es de la letra del chat: otro tamaño mide en proporción.
+    let k = pt / e.pt(14.0, 14.5)
+    let alto = if e.movil { pt * 23.0 / 16.0 } else { pt * RENGLON / LETRA_MENSAJE }
+    if k == 1.0 { renglones_pintados(clave, texto, ancho, (justo, 0.0), estilo, e.letras, alto, mut v) } else { renglones_pintados(clave, texto, ancho, (justo, 0.0), estilo, [x * k for x in e.letras], alto, mut v) }
+}
+
+/// `como`: si queda del ancho que ocupa, y qué parte de lo que le sobra a cada renglón va a su izquierda.
+priv fn renglones_pintados(clave: str, texto: str, ancho: f32, como: (bool, f32), estilo: ui.StyleId, letras: [f32], alto: f32, mut v: ui.View<Msg>) {
+    let st = v.lookup_style(estilo)
+    let tinta = st.color ?? ui.Color.clear()
+    let f = partir(texto, ancho, st.font, letras, mut v)
+    let w: f32 = 1.0
+    for r in f.renglones { w = std.num.max(w, r.ancho) }
+    let caja = if como.0 { std.num.min(w + 1.0, ancho) } else { ancho }
+    v.col(clave, ui.Box { w: .Fixed { pt: caja }, h: .Fixed { pt: std.f32.round(f.renglones.len().to_f32() * alto) } }) { mut v =>
+        for i in 0..f.renglones.len() {
+            let r = f.renglones[i]
+            // El espacio donde se partió no cuenta: lo que va a la derecha termina en la última letra.
+            let hasta = r.hasta
+            while hasta > r.desde && texto.byte(hasta - 1) == ' ' { hasta -= 1 }
+            let ocupa = if hasta == r.hasta { r.ancho } else { f.x[hasta] - f.x[r.desde] }
+            if r.hasta > r.desde { let _ = v.paint_text(a_la_vista(texto[r.desde..r.hasta].clone()), ui.PaintText { at: ui.Rect.new(std.num.max(caja - ocupa, 0.0) * como.1, i.to_f32() * alto, ancho + 24.0, alto), color: tinta, font: st.font }) }
+        }
+    }
+    v.describe(0, texto)
+}
+
+/// Con qué se pinta un texto con tramos: la tinta, lo que mide cada letra y lo que ocupa cada renglón.
+// Las mismas dos caras registradas en la ventana y en el adaptador de Android.
+// FACE_USER está reservada para Menlo.
+priv const CURSIVA: u8 = ui.FACE_USER + 1
+priv const FUERTE_CURSIVA: u8 = ui.FACE_USER + 2
+
+priv struct Pluma { tinta: ui.Color, medidas: Vec<LetraMedida>, alto: f32 }
+
+priv fn pluma(e: Estilos, estilo: ui.StyleId, mut v: ui.View<Msg>) -> Pluma {
+    let st = v.lookup_style(estilo)
+    let pt = st.font.effective_pt()
+    let k = pt / e.pt(14.0, 14.5)
+    let fija = ui.Font.sized(pt * 0.85, v.lookup_style(e.codigo).font.face)
+    let mide = v.measure_text("0", fija)
+    // Las tablas del cuadro son del tamaño del chat; un título más grande se mide aparte.
+    let letras = if st.font.face == ui.FACE_BOLD { [x * k for x in e.letras_fuertes] } else if st.font.face == ui.FACE_SEMIBOLD { letras_de(st.font, mut v) } else { [x * k for x in e.letras] }
+    Pluma {
+        tinta: st.color ?? ui.Color.clear()
+        alto: if e.movil { pt * 23.0 / 16.0 } else { pt * RENGLON / LETRA_MENSAJE }
+        medidas: [
+            LetraMedida { letra: st.font, letras },
+            LetraMedida { letra: fija, letras: [if c < 32 { 0.0 } else { mide } for c in 0..128u32] },
+            LetraMedida { letra: ui.Font.sized(pt, ui.FACE_BOLD), letras: [x * k for x in e.letras_fuertes] },
+            // Se miden a demanda para no precalcular dos alfabetos más en cada cuadro.
+            LetraMedida { letra: ui.Font.sized(pt, if st.font.face == ui.FACE_SEMIBOLD || st.font.face == ui.FACE_BOLD { FUERTE_CURSIVA } else { CURSIVA }), letras: [] },
+            LetraMedida { letra: ui.Font.sized(pt, FUERTE_CURSIVA), letras: [] },
+        ]
+    }
+}
+
+/// Lo que va de un tramo en un renglón: entre qué puntos, y hasta dónde sin el espacio donde se partió.
+@derive(Copy) priv struct Pedazo { desde: u64, hasta: u64, renglon: u64, x0: f32, x1: f32, fin: f32, tramo: Option<u64> }
+
+/// Lo que ocupa un enlace en un renglón: ahí se toca.
+@derive(Copy) priv struct Tocable { enlace: u64, renglon: u64, x0: f32, x1: f32 }
+
+/// Dónde va cada pedazo. Con `exacto` se mide entero: letra por letra se corre un poco, y se nota donde empieza el que
+/// sigue. El código no lo necesita, que tiene todas las letras iguales.
+priv fn pedazos(f: Forma, p: Prosa, medidas: [LetraMedida], exacto: bool, mut v: ui.View<Msg>) -> Vec<Pedazo> {
+    let out: Vec<Pedazo> = []
+    let tramos = p.tramos
+    let t: u64 = 0
+    for n in 0..f.renglones.len() {
+        let r = f.renglones[n]
+        let i = r.desde
+        let x: f32 = 0.0
+        while i < r.hasta {
+            while t < tramos.len() && tramos[t].hasta <= i { t += 1 }
+            let adentro = t < tramos.len() && tramos[t].desde <= i
+            let hasta = std.num.min(r.hasta, if t >= tramos.len() { r.hasta } else if adentro { tramos[t].hasta } else { tramos[t].desde })
+            let m = if adentro { medidas[tramos[t].letra.cual()] } else { medidas[0] }
+            let suma = if hasta == r.hasta { r.ancho } else { f.x[hasta] } - if i == r.desde { 0.0 } else { f.x[i] }
+            let mide = if exacto && !(adentro && tramos[t].letra is .Codigo) && f.foto_en(i) is .None { v.measure_text(a_la_vista(p.texto[i..hasta].clone()), m.letra) } else { suma }
+            if exacto && adentro && !(tramos[t].letra is .Codigo) && f.foto_en(i) is .None && empieza_enlace(tramos, t, i) { mide += ancho_icono_enlace(medidas[0].letra) }
+            let fin = x + mide
+            let k = hasta
+            while hasta == r.hasta && k > i && p.texto.byte(k - 1) == ' ' {
+                k -= 1
+                fin -= if m.letras.is_empty() { v.measure_text(" ", m.letra) } else { m.letras[32] }
+            }
+            out.push(Pedazo { desde: i, hasta, renglon: n, x0: x, x1: x + mide, fin, tramo: if adentro { .Some(t) } else { .None } })
+            x += mide
+            i = hasta
+        }
+    }
+    out
+}
+
+/// Un enlace por renglón, aunque adentro cambie de letra.
+priv fn tocables(p: Prosa, ps: [Pedazo]) -> Vec<Tocable> {
+    let out: Vec<Tocable> = []
+    for x in ps {
+        let .Some(t) = x.tramo else { continue }
+        let .Some(enlace) = p.tramos[t].enlace else { continue }
+        if x.fin <= x.x0 { continue }
+        let n = out.len()
+        if n > 0 && out[n - 1].enlace == enlace && out[n - 1].renglon == x.renglon { out[n - 1].x1 = x.fin } else { out.push(Tocable { enlace, renglon: x.renglon, x0: x.x0, x1: x.fin }) }
+    }
+    out
+}
+
+/// Un texto con código, negritas y enlaces, pintado de a pedazos: cada uno con su letra, y el código sobre su fondo.
+/// `como` es el de `renglones_pintados`.
+///
+/// Los enlaces se ven como en T3: en la computadora, del color de `--info-foreground` y con una raya de puntos al señalarlos;
+/// en el celular, donde no se señala, subrayados. `ui` todavía no atiende clics adentro de un párrafo (anomalyco/blood#3273):
+/// sobre cada pedazo va un nodo que no se ve.
+priv fn prosa_con(e: Estilos, clave: str, p: Prosa, destinos: [ADonde], ancho: f32, como: (bool, f32), con: Pluma, mut v: ui.View<Msg>) {
+    let m = medir_prosa(e, p, destinos, ancho, como, con, mut v)
+    pintar_prosa(e, clave, p, destinos, con, m, 0.0, false, mut v)
+}
+
+priv struct ProsaMedida { f: Forma, ps: Vec<Pedazo>, caja: f32, corre: Vec<f32> }
+
+priv fn medir_prosa(e: Estilos, p: Prosa, destinos: [ADonde], ancho: f32, como: (bool, f32), con: Pluma, mut v: ui.View<Msg>) -> ProsaMedida {
+    let fotos: Vec<FotoEnTexto> = []
+    for t in p.tramos {
+        if t.enlace is .Some(k) && k < destinos.len() && destinos[k] is .Foto { id } {
+            fotos.push(FotoEnTexto { desde: t.desde, hasta: t.hasta, nombre: p.texto[t.desde..t.hasta].clone(), id: id.clone() })
+        }
+    }
+    let f = partir_con_chips(p.texto, p.tramos, move fotos, [], ancho, con.medidas, mut v)
+    let ps = pedazos(f, p, con.medidas, e.exacto, mut v)
+    let fines = [0.0f32 for _ in 0..f.renglones.len()]
+    let w: f32 = 1.0
+    for x in ps {
+        fines[x.renglon] = x.fin
+        w = std.num.max(w, x.fin)
+    }
+    let caja = if como.0 { std.num.min(w + 1.0, ancho) } else { ancho }
+    // Lo que se corre cada renglón que no va a la izquierda.
+    let corre = [std.num.max(caja - x, 0.0) * como.1 for x in fines]
+    f.renglon = con.alto
+    ProsaMedida { f, ps, caja, corre }
+}
+
+/// La primera celda visible puede empezar a la izquierda del recorte.
+/// Se desplazan juntos la tinta, los adornos y las zonas de los enlaces.
+priv fn pintar_prosa(e: Estilos, clave: str, p: Prosa, destinos: [ADonde], con: Pluma, m: ProsaMedida, oculto: f32, deslizable: bool, mut v: ui.View<Msg>) {
+    let f = m.f
+    let ps = m.ps
+    let ancho = m.caja
+    let caja = std.num.max(1.0, ancho - oculto)
+    let corre = [x - oculto for x in m.corre]
+    let toca = if e.seleccionando || destinos.is_empty() { [] } else { tocables(p, ps) }
+    let (alto, fija) = (con.alto, con.medidas[1].letra)
+    let aire = AIRE_DE_CODIGO * fija.effective_pt()
+    let chapa = fija.effective_pt() * 1.46
+    v.stack(clave, ui.Box { w: .Fixed { pt: caja }, h: .Fixed { pt: std.f32.round(f.renglones.len().to_f32() * alto) } }) { mut v =>
+        // Un enlace partido en dos renglones se señala entero.
+        let senalado: Option<u64> = .None
+        if !e.movil && !toca.is_empty() {
+            let sobre = v.hovered()
+            for x in toca { if sobre == v.scope_id().child("en-${x.enlace}-${x.renglon}").child("toca") { senalado = .Some(x.enlace) } }
+        }
+        // Primero todos los fondos: las letras van encima.
+        for x in ps {
+            if x.tramo is .Some(t) && p.tramos[t].letra is .Codigo { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(corre[x.renglon] + x.x0, x.renglon.to_f32() * alto + (alto - chapa) / 2.0, x.fin - x.x0, chapa), fill: e.chapa, radius: 4.0 }) }
+        }
+        for x in ps {
+            let t = if x.tramo is .Some(i) { p.tramos[i] } else { Tramo { desde: x.desde, hasta: x.hasta } }
+            if f.foto_en(x.desde) is .Some(k) {
+                let margen = con.medidas[0].letra.effective_pt() + 4.0
+                let _ = v.paint_text(f.fotos[k].nombre, ui.PaintText { at: ui.Rect.new(corre[x.renglon] + x.x0 + margen, x.renglon.to_f32() * alto, ancho, alto), color: con.tinta, font: letra_de_foto(con.medidas[0].letra) })
+                continue
+            }
+            let empuja = if t.letra is .Codigo { aire } else { 0.0 }
+            if x.tramo is .Some(i) && empieza_enlace(p.tramos, i, x.desde) { empuja += ancho_icono_enlace(con.medidas[0].letra) }
+            let color = if t.enlace is .Some(k) && k < destinos.len() { tinta_enlace(e, destinos[k]) } else if t.letra is .Fuerte | .FuerteCursiva { hex(paleta(e.oscuro, e.movil).texto) } else { con.tinta }
+            if t.tachado {
+                let desde = x.x0 + empuja
+                let hasta = x.fin - if t.letra is .Codigo { aire } else { 0.0 }
+                if hasta > desde {
+                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(corre[x.renglon] + desde, (x.renglon.to_f32() + 0.5) * alto, hasta - desde, e.k), fill: color })
+                }
+            }
+            if e.movil && t.enlace is .Some(_) {
+                // Debajo de las letras; en el código, sin salirse de ellas ni tocar el borde de su fondo.
+                let (codigo, pt) = (t.letra is .Codigo, con.medidas[0].letra.effective_pt())
+                let atras = if codigo { aire } else { 0.0 }
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(corre[x.renglon] + x.x0 + empuja, x.renglon.to_f32() * alto + alto / 2.0 + pt * if codigo { 0.4 } else { 0.47 }, x.fin - x.x0 - empuja - atras, 1.0), fill: color })
+            }
+            let _ = v.paint_text(a_la_vista(p.texto[x.desde..x.hasta].clone()), ui.PaintText { at: ui.Rect.new(corre[x.renglon] + x.x0 + empuja, x.renglon.to_f32() * alto, ancho + 24.0, alto), color, font: con.medidas[t.letra.cual()].letra })
+        }
+        for x in toca {
+            let (x0, y) = (corre[x.renglon] + x.x0, x.renglon.to_f32() * alto)
+            let pt = con.medidas[0].letra.effective_pt()
+            if senalado == .Some(x.enlace) {
+                // El `radial-gradient` de T3: un punto de 1,5 cada 4, contra el borde de abajo de la letra.
+                let q = x0 + 1.25
+                while q + 1.5 <= x0 + x.x1 - x.x0 {
+                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(q, y + alto / 2.0 + pt * 0.6 - 1.75, 1.5, 1.5), fill: tinta_enlace(e, destinos[x.enlace]), radius: 0.75 })
+                    q += 4.0
+                }
+            }
+        }
+        // Los nodos van después de todo lo pintado: `ui` no pinta lo que viene detrás de un hijo.
+        if !f.fotos.is_empty() && e.icono_de_foto() is .Some(icono) {
+            for x in ps { if f.foto_en(x.desde) is .Some(_) {
+                dibujar_icono_foto(x.desde, icono, corre[x.renglon] + x.x0, x.renglon.to_f32() * alto, alto, con.medidas[0].letra.effective_pt(), mut v)
+            } }
+        }
+        for x in ps {
+            let .Some(i) = x.tramo else { continue }
+            if !empieza_enlace(p.tramos, i, x.desde) { continue }
+            let .Some(k) = p.tramos[i].enlace else { continue }
+            if k >= destinos.len() || destinos[k] is .Foto { .. } { continue }
+            let (cual, tinta) = icono_enlace(destinos[k])
+            let x0 = corre[x.renglon] + x.x0 + if p.tramos[i].letra is .Codigo { aire } else { 0.0 }
+            if x0 < 0.0 { continue }
+            let y = x.renglon.to_f32() * alto + (alto - 14.0 * e.k) / 2.0
+            v.col("marca-$k", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x0, top: y } }) { mut v =>
+                icono_del_destino(e, destinos[k], cual, tinta, mut v)
+            }
+        }
+        for x in toca {
+            let (x0, y) = (corre[x.renglon] + x.x0, x.renglon.to_f32() * alto)
+            let visible = x.x1 - x.x0 + std.num.min(x0, 0.0)
+            if visible <= 0.0 { continue }
+            v.col("en-${x.enlace}-${x.renglon}", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: std.num.max(x0, 0.0), top: y } }) { mut v =>
+                v.rect("toca", ui.Box { w: .Fixed { pt: visible }, h: .Fixed { pt: alto }, style: e.sobre_enlace })
+                if !deslizable || !e.movil { v.on_click(.AbrirVinculo { origen: e.origen_enlaces.clone(), destino: destinos[x.enlace].clone() }) }
+                v.describe(0, destinos[x.enlace].para_el_lector(p.dice_el_enlace(x.enlace)))
+            }
+        }
+    }
+    v.describe(0, p.texto)
+}
+
+priv fn Prosa.dice_el_enlace(p: Prosa, cual: u64) -> str {
+    let out = ""
+    for t in p.tramos { if t.enlace == .Some(cual) { out.push(p.texto[t.desde..t.hasta]) } }
+    out
+}
+
+/// Lo que dice un bloque, a lo ancho.
+priv fn prosa_de(e: Estilos, clave: str, b: Bloque, ancho: f32, estilo: ui.StyleId, mut v: ui.View<Msg>) {
+    if b.tramos.is_empty() { prosa(e, clave, b.texto, ancho, false, estilo, mut v) } else { prosa_con(e, clave, Prosa { texto: b.texto.clone(), tramos: b.tramos.clone() }, b.destinos, ancho, (false, 0.0), pluma(e, estilo, mut v), mut v) }
+}
+
+// --- Lo que mira la ventana ---
+
+priv fn campo_de_terminal() -> ui.Id { ui.key("raiz").child("cuerpo").child("centro").child("consola").child("pantalla") }
+
+/// Si ningún campo tiene el teclado: ahí `Cmd+V` es del mensaje.
+pub fn App.mirar_foco(mut s: App, escena: ui.Scene<Msg>) -> bool {
+    let foco = escena.focused()
+    let nadie = foco != s.campo_del_mensaje() && foco != campo_del_archivo() && foco != campo_de_terminal()
+    if foco != ui.Id.none() && foco == s.editor_respuesta.campo { nadie = false }
+    if s.desplegado is .Comentario { indice, .. } && foco == campo_comentario(indice) { nadie = false }
+    // La pregunta que llega mientras se escribe se queda con el cursor: si no, un número suelto la contestaría.
+    if s.campo_de_respuesta() is .Some(c) && foco != c && s.foco_visto == s.campo_del_mensaje() { nadie = false; s.pedir_foco(.None, false) }
+    if s.conf.automatizaciones.editando && foco == s.campo_del_prompt() { nadie = false }
+    for c in escena.slab.v.fields { if c.id == foco && foco != ui.Id.none() { nadie = false } }
+    for id in s.campos_de_secreto() { if id.0 == foco { nadie = false } }
+    let cambio = nadie != s.nadie_escribe || (!s.cola.is_empty() && foco != s.foco_visto)
+    s.nadie_escribe = nadie
+    s.foco_visto = foco
+    cambio
+}
+
+/// Dónde está el cursor de lo que se escribe, para el teclado del sistema.
+pub fn App.lugar_del_cursor(s: App, escena: ui.Scene<Msg>) -> Option<ui.ImeCursor> {
+    let foco = escena.focused()
+    if s.desplegado is .Comentario { indice, cita } && foco == campo_comentario(indice) { return ime_de(s.pasaje.editor, cita.comentario, escena, foco) }
+    if foco == s.campo_del_mensaje() { return ime_de(s.escritura, s.borrador.texto, escena, foco) }
+    if s.conf.automatizaciones.editando && foco == s.campo_del_prompt() { return ime_de(s.conf.automatizaciones.escritura, s.conf.automatizaciones.borrador.prompt, escena, foco) }
+    if foco != ui.Id.none() && foco == s.editor_respuesta.campo {
+        let clave = s.editor_respuesta.pregunta
+        let q = s.pregunta_vigente(clave)?
+        return ime_de(s.editor_respuesta.escritura, s.edicion_pregunta(clave, q).libre, escena, foco)
+    }
+    if foco == campo_del_archivo() && s.explorador.editando() is .Some(i) && s.explorador.archivos[i].edicion is .Some(x) { return ime_de(x.escritura, x.texto, escena, foco) }
+    .None
+}
+
+priv fn ime_de(w: Escritura, texto: str, escena: ui.Scene<Msg>, campo: ui.Id) -> Option<ui.ImeCursor> {
+    let r = escena.rect_of(campo.child("lugar").child("cursor")) ?? escena.rect_of(campo)?
+    let (a, b) = w.seleccion_en(texto)
+    let (bytes, n) = (std.bytes.of_str(texto), texto.len())
+    .Some(ui.ImeCursor.at(r, ui.edit_utf16(bytes, 0, n, a), ui.edit_utf16(bytes, 0, n, b)))
+}
+
+// --- Lo que hace ---
+
+/// Cambia un pedazo del mensaje y deja el cursor después de lo nuevo.
+pub fn App.reemplazar(mut s: App, desde: u64, hasta: u64, con: str, tirada: Tirada) {
+    let _ = s.en_el_mensaje { mut w, mut t => w.reemplazar(mut t, desde, hasta, con, tirada) }
+    s.sugerir()
+}
+
+/// Los espacios van fuera del enlace. El cursor queda justo antes del
+/// separador derecho para que Retroceso pueda quitar la cita recién puesta.
+pub fn App.insertar_pasaje(mut s: App, enlace: str) {
+    let p = s.cursor_del_mensaje()
+    let t = s.borrador.texto
+    let bytes = std.bytes.of_str(t)
+    let izq = if p > 0 && !es_blanco(ui.utf8_scalar(bytes, ui.prev_utf8_cluster(bytes, 0, p), p).0) { " " } else { "" }
+    let der = if p < t.len() && !es_blanco(ui.utf8_scalar(bytes, p, t.len()).0) { " " } else { "" }
+    let fin = p + izq.len() + enlace.len()
+    s.reemplazar(p, p, "$izq$enlace$der", .Suelta)
+    s.escritura.llevar(fin, false)
+}
+
+/// Pega o escribe en el mensaje, en el lugar del cursor.
+pub fn App.insertar(mut s: App, texto: str, tirada: Tirada) {
+    let cambio = s.en_el_mensaje { mut w, mut t => w.insertar(mut t, texto, tirada) }
+    if cambio { s.sugerir() }
+}
+
+pub fn App.teclear(mut s: App, ev: ui.InputEvent, f: Forma) {
+    // La forma ya incluye las citas heredadas que se ven en el campo.
+    if !s.borrador.citas.is_empty() && !(ev.kind is .Blur) { s.borrador.integrar_citas(false) }
+    // Las flechas pueden recorrer lo que ya se mandó, en vez de mover el cursor.
+    if ev.kind is .Key { key, .. } && (key is .Up || key is .Down) {
+        s.escritura.alinear(s.borrador.texto)
+        s.escritura.corrido = f.corrido
+        if f.citas.is_empty() && s.recorrer_previos(f, key is .Down, ev.mods) { return }
+    }
+    // Una página tardía tampoco debe mover el cursor o la selección recién elegidos.
+    if s.previos.pedido != 0 && (ev.kind is .Blur | .Down { .. } | .Composing { .. } | .Key { .. }) {
+        s.cancelar_pagina_previa()
+    }
+    let cambio = s.en_el_mensaje { mut w, mut t => w.teclear(mut t, ev, f) }
+    if cambio { s.sugerir() }
+    let copiado = s.escritura.lo_copiado()
+    if copiado.len() > 0 {
+        let recorte = std.mem.take(mut s.escritura.recorte)
+        if recorte != copiado {
+            s.recorte_cambio = 0
+            s.recorte = copiado.clone()
+            s.recorte_con_fotos = recorte
+            s.copiar = copiado
+        } else { s.copiar_texto_plano(copiado) }
+    }
+}
+
+/// El cursor y el texto del mensaje, para cambiarlos. Verdadero si el texto cambió.
+priv fn App.en_el_mensaje(mut s: App, hacer: (mut Escritura, mut str) -> ()) -> bool {
+    let (w, t) = (std.mem.take(mut s.escritura), std.mem.take(mut s.borrador.texto))
+    let antes = t.clone()
+    hacer(mut w, mut t)
+    let cambio = t != antes
+    s.escritura = w
+    s.borrador.texto = t
+    cambio
+}
+
+/// El cursor se acomoda al texto si lo cambió otro.
+priv fn Escritura.alinear(mut w: Escritura, t: str) {
+    if w.visto == t { return }
+    let n = t.len()
+    w = Escritura { visto: t.clone(), cursor: n, ancla: n, foco: w.foco, componiendo: w.componiendo.clone() }
+}
+
+/// Cambia un pedazo del texto y deja el cursor después de lo nuevo.
+pub fn Escritura.reemplazar(mut w: Escritura, mut texto: str, desde: u64, hasta: u64, con: str, tirada: Tirada) {
+    w.alinear(texto)
+    let t = texto.clone()
+    let sigue = !(tirada is .Suelta) && w.tirada == .Some(tirada)
+    if !sigue {
+        w.atras.push(PasoEscrito { texto: t.clone(), cursor: w.cursor, ancla: w.ancla })
+        if w.atras.len() > PASOS { let _ = w.atras.remove(0) ?? return }
+    }
+    w.adelante = []
+    // Cada palabra se deshace aparte.
+    w.tirada = if con == " " || con == "\n" { .None } else { .Some(tirada) }
+    texto = "${t[0..desde]}$con${t[hasta..t.len()]}"
+    w.quedar(texto, desde + con.len(), desde + con.len())
+}
+
+priv fn Escritura.quedar(mut w: Escritura, texto: str, cursor: u64, ancla: u64) {
+    w.visto = texto.clone()
+    w.cursor = cursor
+    w.ancla = ancla
+    w.suelta = false
+    w.lugar = .None
+}
+
+/// Cambia el mensaje entero, con el cursor donde se dice.
+pub fn App.escribir_en_el_mensaje(mut s: App, texto: str, cursor: u64, ancla: u64) {
+    s.borrador.texto = texto.clone()
+    s.escritura.quedar(texto, cursor, ancla)
+}
+
+/// Mueve el cursor; `extiende` deja la selección armada desde donde estaba.
+priv fn Escritura.llevar(mut w: Escritura, a: u64, extiende: bool) {
+    w.cursor = a
+    if !extiende { w.ancla = a }
+    w.suelta = false
+    w.tirada = .None
+}
+
+/// Lo que llega de afuera, sin lo que no se puede ver.
+priv fn limpiar(texto: str) -> str {
+    let out: Vec<u8> = []
+    for c in std.bytes.of_str(texto.replace("\r\n", "\n").replace("\r", "\n")) { if (c >= 32 && c != 127) || c == 10 || c == 9 { out.push(c) } }
+    std.text.from_utf8(out) ?? ""
+}
+
+/// Pega o escribe en el lugar del cursor, sobre lo seleccionado.
+pub fn Escritura.insertar(mut w: Escritura, mut en: str, texto: str, tirada: Tirada) {
+    let t = limpiar(texto)
+    let (a, b) = w.seleccion_en(en)
+    if t.len() > 0 || b > a { w.reemplazar(mut en, a, b, t, if b > a { .Suelta } else { tirada }) }
+}
+
+pub fn Escritura.teclear(mut w: Escritura, mut en: str, ev: ui.InputEvent, f: Forma) {
+    w.alinear(en)
+    w.corrido = f.corrido
+    let t = en.clone()
+    let bytes = std.bytes.of_str(t)
+    let c = w.cursor
+    let (a, b) = w.seleccion_en(en)
+    match ev.kind {
+        .Focus => { w.foco = true },
+        .Blur => {
+            w.foco = false
+            w.arrastra = false
+            w.cita_pulsada = .None
+            w.componiendo = ""
+        },
+        .Text { text } => {
+            w.componiendo = ""
+            w.insertar(mut en, text, .Escribe)
+        },
+        .Composing { text, .. } => {
+            if text.len() > 0 && b > a { w.reemplazar(mut en, a, b, "", .Suelta) }
+            w.componiendo = limpiar(text)
+            w.suelta = false
+        },
+        .Down { clicks, .. } => {
+            w.arrastra = true
+            w.cita_pulsada = .None
+            w.lugar = .None
+            // Lo que se componía no cuenta como texto.
+            let p = std.num.min(f.byte_bajo(w.a_la_vista(t), ev.x, ev.y), t.len())
+            if clicks == 2 {
+                let (x, y) = ui.edit_run(bytes, 0, t.len(), p)
+                w.ancla = f.borde(x, false)
+                w.llevar(f.borde(y, true), true)
+            } else if clicks > 2 {
+                let (x, y) = parrafo(t, p)
+                w.ancla = f.borde(x, false)
+                w.llevar(f.borde(y, true), true)
+            } else {
+                w.llevar(p, ev.mods.shift)
+                if !ev.mods.shift && f.cita_bajo(ev.x, ev.y) is .Some(x) {
+                    w.cita_pulsada = .Some((x.0, ev.x, ev.y))
+                    w.suelta = true
+                }
+            }
+        },
+        .Move => {
+            if w.cita_pulsada is .Some(p) && !cerca_del_click(p, ev) { w.cita_pulsada = .None }
+            w.llevar(std.num.min(f.byte_bajo(w.a_la_vista(t), ev.x, ev.y), t.len()), true)
+        },
+        .Up { .. } | .Cancel => { w.arrastra = false; w.cita_pulsada = .None },
+        .Wheel { dy, .. } => {
+            w.corrido = std.num.max(0.0, std.num.min(f.corrido + dy, f.entero() - f.alto))
+            w.suelta = true
+        },
+        .Key { key: .Space, .. } => w.insertar(mut en, " ", .Escribe),
+        .Key { key: .Enter, .. } => w.insertar(mut en, "\n", .Escribe),
+        .Key { key, .. } => {
+            if key is .Up || key is .Down {
+                w.saltar_renglon(t, f, key is .Down, ev.mods)
+                return
+            }
+            match ui.edit_key(key, ev.mods) {
+                .Move { unit, right, extend } => {
+                    w.lugar = .None
+                    if b > a && !extend && unit is .Grapheme { w.llevar(if right { b } else { a }, false) } else { w.llevar(paso(t, f, c, right, unit), extend) }
+                },
+                .Delete { unit, right } => {
+                    if b > a { w.reemplazar(mut en, a, b, "", .Suelta) } else {
+                        let p = paso(t, f, c, right, unit)
+                        if p != c {
+                            let (inicio, fin) = (std.num.min(p, c), std.num.max(p, c))
+                            let cita = for x in f.citas { if inicio <= x.desde && fin >= x.hasta { break true } } else { false }
+                            w.reemplazar(mut en, inicio, fin, "", if cita { .Suelta } else { .Borra })
+                        }
+                    }
+                },
+                .SelectAll => {
+                    w.ancla = 0
+                    w.cursor = t.len()
+                    w.tirada = .None
+                },
+                .Copy => if b > a { w.copiar_seleccion(t, f, a, b) },
+                .Cut => if b > a {
+                    w.copiar_seleccion(t, f, a, b)
+                    w.reemplazar(mut en, a, b, "", .Suelta)
+                },
+                .Paste => { w.pegar = true },
+                .Undo => w.volver(mut en, true),
+                .Redo => w.volver(mut en, false),
+                .Pass => (),
+            }
+        },
+        _ => (),
+    }
+}
+
+/// Afuera se pega la etiqueta. T4 conserva además el enlace completo.
+priv fn Escritura.copiar_seleccion(mut w: Escritura, t: str, f: Forma, a: u64, b: u64) {
+    w.copiar = f.texto_legible(t, a, b)
+    w.recorte = t[a..b].clone()
+}
+
+/// Hasta dónde llega un paso del cursor. Las puntas son las del renglón que se ve.
+priv fn paso(texto: str, f: Forma, desde: u64, derecha: bool, unidad: ui.CaretUnit) -> u64 {
+    if !(unidad is .Line) { return f.borde(ui.edit_step(std.bytes.of_str(texto), 0, texto.len(), desde, derecha, unidad), derecha) }
+    let i = f.renglon_de(desde)
+    if derecha { f.punta(texto, i) } else { f.renglones[i].desde }
+}
+
+/// El párrafo donde está `p`.
+priv fn parrafo(texto: str, p: u64) -> (u64, u64) {
+    let (a, b) = (p, p)
+    while a > 0 && texto.byte(a - 1) != 10 { a -= 1 }
+    while b < texto.len() && texto.byte(b) != 10 { b += 1 }
+    (a, b)
+}
+
+/// Sube o baja un renglón; con Cmd (o Ctrl), hasta la punta del texto.
+priv fn Escritura.saltar_renglon(mut w: Escritura, t: str, f: Forma, abajo: bool, m: ui.Mods) {
+    let i = f.renglon_de(w.cursor)
+    let x = w.lugar ?? f.x_en(i, w.cursor)
+    let a = if m.cmd || (abajo && i + 1 >= f.renglones.len()) || (!abajo && i == 0) { if abajo { t.len() } else { 0 } } else { f.byte_en(t, if abajo { i + 1 } else { i - 1 }, x) }
+    w.llevar(a, m.shift)
+    w.lugar = .Some(x)
+}
+
+/// Deshace, o rehace lo deshecho.
+priv fn Escritura.volver(mut w: Escritura, mut en: str, atras: bool) {
+    let ahora = PasoEscrito { texto: en.clone(), cursor: w.cursor, ancla: w.ancla }
+    let p = if atras { w.atras.pop() ?? return } else { w.adelante.pop() ?? return }
+    if atras { w.adelante.push(ahora) } else { w.atras.push(ahora) }
+    w.tirada = .None
+    en = p.texto.clone()
+    w.quedar(en, p.cursor, p.ancla)
+}
+
+priv fn sin_referencia_de_foto(t: str, ids: Vec<str>, cursor: u64, ancla: u64) -> (str, u64, u64) {
+    let (out, desde, c, a) = ("", 0u64, cursor, ancla)
+    for x in referencias_de_contexto(t, true) {
+        if !ids.contains(x.2) { continue }
+        out.push(t[desde..x.0])
+        if cursor > x.0 { c -= std.num.min(cursor, x.1) - x.0 }
+        if ancla > x.0 { a -= std.num.min(ancla, x.1) - x.0 }
+        desde = x.1
+    }
+    out.push(t[desde..t.len()])
+    (out, c, a)
+}
+
+/// La cruz quita la foto y sus referencias, también de los pasos de deshacer.
+/// Borrar el nombre en el texto, en cambio, deja la miniatura adjunta.
+pub fn App.quitar_imagen_del_texto(mut s: App, p: Pendiente) {
+    let ids: Vec<str> = []
+    if !p.contexto.is_empty() { ids.push(p.contexto.clone()) }
+    if !p.adjunto.id.is_empty() {
+        s.borrador.registros.retain { registro =>
+            let r = std.json.Cursor.new(registro)
+            if txt(r, "kind") != "image" || txt(r, "attachmentId") != p.adjunto.id { true }
+            else { ids.push(txt(r, "contextId")); false }
+        }
+    }
+    if ids.is_empty() { return }
+    let t = s.borrador.texto.clone()
+    let w = std.mem.take(mut s.escritura)
+    w.alinear(t)
+    let (texto, c, a) = sin_referencia_de_foto(t, ids, w.cursor, w.ancla)
+    for paso in mut w.atras { paso.sacar_fotos(ids) }
+    for paso in mut w.adelante { paso.sacar_fotos(ids) }
+    w.quedar(texto, c, a)
+    w.tirada = .None
+    s.borrador.texto = texto
+    s.escritura = w
+    s.sugerir()
+}
+
+priv fn PasoEscrito.sacar_fotos(mut p: PasoEscrito, ids: Vec<str>) {
+    let (t, c, a) = sin_referencia_de_foto(p.texto, ids, p.cursor, p.ancla)
+    p.texto = t
+    p.cursor = c
+    p.ancla = a
+}
+
+priv fn Forma.foto_en(f: Forma, desde: u64) -> Option<u64> {
+    for i in 0..f.fotos.len() { if f.fotos[i].desde == desde { return .Some(i) } }
+    .None
+}
+
+pub fn Forma.con_fotos(f: Forma, r: RenglonEscrito) -> bool {
+    for x in f.chips { if x.desde >= r.desde && x.desde < r.hasta { return true } }
+    false
+}
+
+/// En una línea con imágenes o citas se mide por separado el texto de cada lado
+/// para que el ajuste de la tipografía no desplace el icono ni el cursor.
+pub fn Forma.ajustar_fotos(mut f: Forma, t: str, n: u64, letra: ui.Font, mut v: ui.View<Msg>) {
+    let r = f.renglones[n]
+    let desde = r.desde
+    let x = 0.0f32
+    for j in 0..(f.chips.len() + 1) {
+        let fin = j == f.chips.len()
+        if !fin && (f.chips[j].desde < r.desde || f.chips[j].desde >= r.hasta) { continue }
+        let hasta = if fin { r.hasta } else { f.chips[j].desde }
+        if desde < hasta {
+            let base = f.x[desde]
+            let suma = (if fin { r.ancho } else { f.x[hasta] }) - base
+            let real = if hasta - desde < 2000 { v.measure_text(a_la_vista(t[desde..hasta].clone()), letra) } else { suma }
+            let escala = if suma > 0.0 { real / suma } else { 1.0f32 }
+            for k in desde..hasta { f.x[k] = x + (f.x[k] - base) * escala }
+            x += real
+        }
+        if !fin {
+            for k in hasta..f.chips[j].hasta { f.x[k] = x }
+            x += f.chips[j].ancho
+            desde = f.chips[j].hasta
+        }
+    }
+    f.renglones[n].ancho = x
+}
+
+pub fn Forma.texto_legible(f: Forma, t: str, a: u64, b: u64) -> str {
+    if f.chips.is_empty() { return t[a..b].clone() }
+    let (out, desde) = ("", a)
+    for x in f.chips {
+        if x.desde < desde || x.hasta > b { continue }
+        out.push(t[desde..x.desde])
+        if x.foto {
+            let foto = f.fotos[x.indice]
+            if foto.completo.is_empty() { out.push(foto.nombre) } else { out.push(foto.completo) }
+        } else { out.push(f.citas[x.indice].cita.rotulo()) }
+        desde = x.hasta
+    }
+    out.push(t[desde..b])
+    out
+}
+
+priv fn pintar_escrito(t: str, f: Forma, n: u64, y: f32, c: Campito, mut v: ui.View<Msg>) {
+    let r = f.renglones[n]
+    let desde = r.desde
+    let estilo = ui.PaintText { at: ui.Rect.new(ORILLA_X + r.sangria, y, c.ancho + 24.0, f.renglon), color: c.tinta, font: c.letra }
+    for x in f.chips {
+        if x.desde < r.desde || x.desde >= r.hasta { continue }
+        if desde < x.desde { let _ = v.paint_text(a_la_vista(t[desde..x.desde].clone()), estilo) }
+        if x.foto {
+            estilo.at.x = ORILLA_X + f.x_en(n, x.desde) + c.letra.effective_pt() + 4.0
+            let _ = v.paint_text(f.fotos[x.indice].nombre, ui.PaintText { font: letra_de_foto(c.letra), ..estilo })
+        }
+        desde = x.hasta
+        estilo.at.x = ORILLA_X + f.x_en(n, desde)
+    }
+    if desde < r.hasta { let _ = v.paint_text(a_la_vista(t[desde..r.hasta].clone()), estilo) }
+}

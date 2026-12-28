@@ -1,0 +1,109 @@
+/// Resumen del hilo o proyecto. En Settings se administra la lista completa de cada computadora.
+namespace t4
+
+pub struct Tareas {
+    pub servidor: str = ""
+    pub lista: Vec<TareaProgramada> = []
+    /// La que se está por borrar, que primero pregunta.
+    pub por_borrar: str = ""
+    /// Las que esperan que conteste el servidor.
+    pub ocupadas: Vec<str> = []
+}
+
+pub enum ToqueTareas {
+    Administrar { toque: ToqueAutomatizacion }
+    Prender { id: str, si: bool }
+    PedirBorrar { id: str }
+    Borrar { id: str }
+    NoBorrar
+}
+
+/// Las del hilo abierto o, sin ninguno, las del proyecto elegido.
+pub fn App.tareas_a_la_vista(s: App) -> Vec<TareaProgramada> {
+    if s.tareas.servidor != s.servidor_actual() { return [] }
+    if s.hilo.len() > 0 { return [t.clone() for t in s.tareas.lista if t.hilo == s.hilo] }
+    let .Some(p) = s.proyecto_actual() else { return [] }
+    [t.clone() for t in s.tareas.lista if t.proyecto == p.id]
+}
+
+/// La ficha del escritorio solo necesita una foto. Settings escucha los cambios también en el celular.
+pub fn App.pedir_tareas(mut s: App) {
+    let servidor = s.servidor_actual()
+    if servidor != s.tareas.servidor { s.tareas = Tareas { servidor: servidor.clone() } }
+    s.tareas.por_borrar = ""
+    if s.movil.activo || s.proyecto_actual() is .None || servidor == s.conf.automatizaciones.servidor { return }
+    if s.equipo(servidor) is .Some(i) && s.equipos[i].enlace is .EnLinea { s.encargar(servidor, .Asomarse { de: .Tareas, metodo: "scheduledTasks.subscribe", carga: "{}" }) }
+}
+
+/// Un servidor viejo no las conoce: es como si no hubiera.
+pub fn App.llegaron_tareas(mut s: App, servidor: str, r: Contestacion) {
+    if servidor == s.conf.automatizaciones.servidor && s.conf.automatizaciones.cargada { return }
+    if servidor == s.tareas.servidor && r.error.len() == 0 { s.tareas.lista = leer_programadas(r.valor) }
+}
+
+pub fn App.tocar_tareas(mut s: App, move t: ToqueTareas) needs { std.sys.Random, std.sys.Clock } {
+    let servidor = s.tareas.servidor.clone()
+    if !(t is .Administrar { .. }) && s.tareas_solo_lectura(servidor) { s.tareas.por_borrar = ""; return }
+    match move t {
+        .Administrar { toque } => s.administrar_tarea(move toque),
+        .Prender { id, si } => if !s.tareas.ocupadas.contains(id) && s.conectada_a(servidor) {
+            s.tareas.ocupadas.push(id.clone())
+            s.encargar(servidor, .Preguntar { de: .TareaTocada { id: id.clone() }, metodo: "scheduledTasks.setEnabled", carga: "{\"id\":${js(id)},\"enabled\":$si}" })
+        },
+        .PedirBorrar { id } => { s.tareas.por_borrar = id },
+        .NoBorrar => { s.tareas.por_borrar = "" },
+        .Borrar { id } => {
+            s.tareas.por_borrar = ""
+            if s.tareas.ocupadas.contains(id) || !s.conectada_a(servidor) { return }
+            s.tareas.ocupadas.push(id.clone())
+            s.encargar(servidor, .Preguntar { de: .TareaTocada { id: id.clone() }, metodo: "scheduledTasks.delete", carga: "{\"id\":${js(id)}}" })
+        },
+    }
+}
+
+/// Salió o no: se leen todas de nuevo, que es lo que vale.
+pub fn App.llego_tarea_tocada(mut s: App, servidor: str, id: str, error: str) {
+    if servidor != s.tareas.servidor { return }
+    s.tareas.ocupadas = [x.clone() for x in s.tareas.ocupadas if x != id]
+    if error.len() > 0 { s.aviso = corto(error, 200) }
+    s.pedir_tareas()
+}
+
+priv fn cuando_corre(t: TareaProgramada, ahora: str) -> str {
+    if !t.prendida { return "${t.cada} · Paused" }
+    let sigue = if t.proxima.len() > 0 && t.cada != "On webhook" { " · next in ${despierta(ahora, t.proxima)}" } else { "" }
+    if sigue.ends_with(" now") { sigue = " · due now" }
+    "${t.cada}$sigue"
+}
+
+priv fn tareas(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    let todas = s.tareas_a_la_vista()
+    if todas.is_empty() { return }
+    corte(e, "corte-tareas", mut v)
+    v.text_box("titulo-tareas", "Automations", .Fill, .Hug, v.style(ui.Style { pad: ui.Insets { left: 9.0, top: 5.0, bottom: 5.0 }, ..v.lookup_style(e.tenue) }))
+    v.on_click(aj(.Configurar { seccion: .Some(.Automatizaciones) }))
+    for t in todas { tarea(s, e, t, mut v) }
+}
+
+priv fn tarea(s: App, e: Estilos, t: TareaProgramada, mut v: ui.View<Msg>) {
+    let fila = ui.Box { w: .Fill, h: .Fixed { pt: 44.0 }, gap: 4.0, align: .Center, pad: ui.Insets { left: 9.0, right: 4.0 } }
+    v.row("tarea-${t.id}", fila) { mut v =>
+        if s.tareas.por_borrar == t.id {
+            v.col("pregunta", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                v.text("titulo", recortar(t.titulo, e.pt(14.0, 14.0), 112.0), e.renglon)
+                v.text("que", "Delete this?", e.tenue)
+            }
+            v.button_styled("no", "Cancel", e.boton, .Tareas { toque: .NoBorrar })
+            v.button_styled("si", "Delete", e.peligro, .Tareas { toque: .Borrar { id: t.id.clone() } })
+            return
+        }
+        icono(e, "icono", .Automatica, .Apagado, 16.0, mut v)
+        v.col("que", ui.Box { w: .Fill, gap: 2.0, pad: ui.Insets { left: 6.0 } }) { mut v =>
+            v.text("titulo", recortar(t.titulo, 14.0, 160.0), if t.prendida { e.renglon } else { e.apagado })
+            v.text("cuando", recortar(if t.fallo { "Failed · ${cuando_corre(t, s.ahora)}" } else { cuando_corre(t, s.ahora) }, 12.0, 165.0), if t.fallo { e.mal } else { e.tenue })
+        }
+        if s.tareas_solo_lectura(s.tareas.servidor) { return }
+        boton_icono(e, "prender", if t.prendida { .Detener } else { .Seguir }, .Apagado, "${if t.prendida { "Pause" } else { "Resume" }} ${t.titulo}", false, .Tareas { toque: .Prender { id: t.id.clone(), si: !t.prendida } }, mut v)
+        boton_icono(e, "borrar", .Borrar, .Apagado, "Delete ${t.titulo}", false, .Tareas { toque: .PedirBorrar { id: t.id.clone() } }, mut v)
+    }
+}

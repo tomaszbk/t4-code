@@ -1,0 +1,696 @@
+namespace t4
+
+/// Un servidor con dos proveedores: uno con esfuerzo, velocidad y comandos, y otro que solo corre supervisado.
+priv fn config_de_compositor() -> Config fails { std.json.Bad } {
+    leer_config(std.json.Cursor.new(r#"{
+        "environment": {"label": "Mac", "serverVersion": "0.9.1", "capabilities": {"deleteOldToolCalls": true}},
+        "providers": [
+            {"instanceId":"codex","driver":"codex","displayName":"Codex","enabled":true,"status":"ready","auth":{"status":"ok","label":"Plus"},
+             "slashCommands":[{"name":"compact","description":"Shrink the conversation"},{"name":"clear"}],
+             "skills":[{"name":"revisar","shortDescription":"Review","enabled":true},{"name":"apagada","enabled":false},{"name":"interna","enabled":true,"userInvocable":false}],
+             "workspaceSnapshots":[{"cwd":"/otra","slashCommands":[],"skills":[]}],
+             "usageLimits":{"windows":[{"id":"5h","label":"5-hour limit","usedPercent":42.5,"resetsAt":"2026-06-10T15:00:00.000Z"}]},
+             "models":[{"slug":"luna","name":"GPT Luna","isDefault":true,"capabilities":{"optionDescriptors":[
+                {"id":"effort","label":"Effort","role":"reasoning","type":"select","currentValue":"medium","options":[{"id":"low","label":"Low"},{"id":"medium","label":"Medium"},{"id":"high","label":"High"}]},
+                {"id":"fast","label":"Fast","type":"boolean"}]}}]},
+            {"instanceId":"claudeAgent","driver":"claudeAgent","displayName":"Claude","enabled":true,"status":"ready","supportedRuntimeModes":["approval-required"],
+             "usageLimits":{"needsUsageAccess":true},
+             "models":[{"slug":"haiku","name":"Claude Haiku","isDefault":true,"capabilities":{"optionDescriptors":[
+                {"id":"effort","label":"Effort","type":"select","options":[{"id":"high","label":"High"},{"id":"max","label":"Max"}]}]}}]}
+        ],
+        "settings": {"defaultRuntimeMode":"auto","deleteOldToolCalls":false}
+    }"#))?
+}
+
+priv const COMP: str = "$CHAT/pie/compositor"
+
+/// Un hilo abierto que ya trabaja con Luna en `/x`.
+pub fn banco_con_hilo() -> Banco needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } fails { std.json.Bad } {
+    banco_con_hilo_en("")?
+}
+
+priv fn banco_con_hilo_en(db: str) -> Banco needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } fails { std.json.Bad } {
+    let b = Banco.nuevo("/h", db)
+    b.vincular("s1", "Mac")
+    b.avisar(.Configurado { config: config_de_compositor()? })
+    b.avisar(.Lista {
+        proyectos: [Proyecto { id: "p", titulo: "T4", ruta: "/x" }]
+        hilos: [Hilo { id: "h", proyecto: "p", titulo: "Uno", permisos: "auto", modelo: .Some(Eleccion { instancia: "codex", modelo: "luna" }) }]
+    })
+    b.tocar("$LISTA/hilo-s1:h")
+    b.avisar(.Foto { hilo: "h", items: [], subagentes: [] })
+    b.mesa.app.ordenes.clear()
+    b
+}
+
+pub fn hilo_con(b: Banco, corrida: str) -> Hilo { Hilo { corrida: corrida.clone(), estado: if corrida.len() > 0 { .Trabajando } else { .Listo }, ..b.mesa.app.hilos[0].clone() } }
+
+/// La clave de lo último que espera respuesta.
+pub fn Banco.clave_de_la_orden(b: Banco) -> u64 {
+    for o in b.mesa.app.ordenes { if o is .A { encargo: .Mandar { clave, .. }, .. } { return clave } }
+    0
+}
+
+test "qué se completa según lo que se está escribiendo" {
+    let casos = [
+        ("", Disparo.Nada), ("hola", Disparo.Nada), ("¿@x", Disparo.Nada), ("@", Disparo.Archivo { busca: "" }), ("mirá @src/ap", Disparo.Archivo { busca: "src/ap" })
+        ("/com", Disparo.Comando { busca: "com" }), ("hola /com", Disparo.Nada), ("/usr/bin", Disparo.Nada), ("usá $$rev", Disparo.Skill { busca: "rev" }), ("@listo ", Disparo.Nada)
+    ]
+    for c in casos { assert disparo(c.0) == c.1 }
+}
+
+test "modelo, esfuerzo, permisos y Plan de un hilo que ya existe" {
+    provide { std.sys.Host } {
+        let b = banco_con_hilo()?
+        let op = "$COMP/controles"
+        assert b.mesa.app.permisos == "auto" && b.se_ve("$op/selector/detalle") && !b.se_ve("$op/op-fast")
+
+        b.elegir_nivel("effort", "high")
+        let m = b.mandado()
+        assert m.len() == 1 && m[0].contains("thread.model-selection.set") && m[0].contains("\"options\":[{\"id\":\"effort\",\"value\":\"high\"}]") && !b.se_ve(FLOTA)
+        // Un interruptor va en la lista de modelos.
+        b.tocar("$op/selector")
+        b.tocar("$NIVELES/op-fast/cambiar")
+        assert b.mandado()[0].contains("{\"id\":\"effort\",\"value\":\"high\"},{\"id\":\"fast\",\"value\":true}")
+
+        // Al cambiar de modelo queda lo que el otro también entiende.
+        b.tocar("$PROVEEDORES/p-claudeAgent")
+        b.tocar("$CATALOGO/modelos-claudeAgent/m-claudeAgent-haiku")
+        assert b.mandado()[0].contains("\"instanceId\":\"claudeAgent\",\"model\":\"haiku\",\"options\":[{\"id\":\"effort\",\"value\":\"high\"}]}")
+        // Ese agente solo corre supervisado.
+        assert b.mesa.app.permisos == "approval-required" && b.mesa.app.permisos_posibles.len() == 1 && !b.se_ve("$op/op-fast")
+        b.tocar("$PROVEEDORES/p-codex")
+        b.tocar("$CATALOGO/modelos-codex/m-codex-luna")
+        b.golpe(.Key { key: .Escape })
+
+        b.mesa.app.ordenes.clear()
+        // Los de siempre no ocupan lugar en la caja: se cambian al pie de los modelos.
+        assert !b.se_ve("$op/permisos") && b.mesa.app.permisos_de_fabrica() == "auto"
+        b.tocar("$op/selector")
+        let cerrada = b.rect(FLOTA)
+        assert b.se_ve("$COL_MODELO/permisos/icono") && !b.se_ve("$COL_MODELO/modos")
+        b.tocar("$COL_MODELO/permisos")
+        let abierta = b.rect(FLOTA)
+        // La columna cambia de contenido sin mover el catálogo.
+        assert b.se_ve("$COL_MODELO/modos/v-approval-required") && b.se_ve("$CATALOGO/modelos-codex/m-codex-luna") && b.se_ve("$COL_MODELO/modos/v-auto/esta")
+        assert abierta == cerrada && b.rect("$COL_MODELO/permisos").x == b.rect(COL_MODELO).x
+        b.tocar("$COL_MODELO/modos/v-full-access")
+        // La lista de modelos sigue ahí, con lo elegido al pie, y la caja lo muestra porque ya no es el de siempre.
+        assert b.se_ve("$CATALOGO/modelos-codex") && !b.se_ve("$COL_MODELO/modos") && b.se_ve("$op/permisos/logo")
+        b.golpe(.Key { key: .Escape })
+        assert !b.se_ve(FLOTA)
+        b.tocar("$op/permisos")
+        assert b.se_ve("$FLOTA/v-full-access/esta")
+        b.golpe(.Key { key: .Escape })
+        // El botón de Plan está solo para sacarlo; se entra con `/plan`.
+        assert !b.se_ve("$op/plan")
+        actualizar(mut b.mesa.app, comp(.Plan))
+        b.dibujar()
+        assert b.mesa.app.permisos == "full-access" && b.mesa.app.plan
+        let p = b.mandado()
+        assert p.len() == 2 && p[0].contains("\"runtimeMode\":\"full-access\"") && p[1].contains("\"interactionMode\":\"plan\"")
+
+        // Si el servidor no lo acepta, vuelve a como estaba.
+        b.tocar("$op/plan")
+        assert !b.mesa.app.plan
+        b.avisar(.Contestado { clave: b.clave_de_la_orden(), error: "Nope" })
+        assert b.mesa.app.plan && b.mesa.app.aviso == "Nope"
+    }
+}
+
+test "los permisos entran en la lista de modelos en cualquier pantalla" {
+    provide { std.sys.Host } {
+        for movil in [false, true] {
+            let b = banco_con_hilo()?
+            if movil { b.en_celular() }
+            let medidas: Vec<(f32, f32, f32)> = if movil { [(411.0, 914.0, 1.0), (360.0, 640.0, 1.0), (360.0, 640.0, 1.6), (411.0, 480.0, 1.0)] } else { [(1440.0, 900.0, 1.0), (820.0, 480.0, 1.0)] }
+            for m in medidas {
+                if movil { b.mesa.app.movil.escala = m.2 }
+                b.golpe(.Resize { width: m.0, height: m.1 })
+                b.dibujar()
+                b.tocar("$COMP/controles/selector")
+                b.dibujar()
+                let boton = if movil { "$FLOTA/pie/permisos" } else { "$COL_MODELO/permisos" }
+                let modos = if movil { "$FLOTA/permisos" } else { "$COL_MODELO/modos" }
+                b.tocar(boton)
+                b.dibujar()
+                let (caja, pie) = (b.rect(FLOTA), b.rect(boton))
+                assert caja.x >= 0.0 && caja.y >= 0.0 && caja.x + caja.w <= m.0 && caja.y + caja.h <= m.1
+                assert pie.y >= caja.y && pie.y + pie.h <= caja.y + caja.h && b.se_ve("$modos/v-full-access")
+                // El último se puede elegir, aunque haya que correr la lista.
+                b.tocar("$modos/v-full-access")
+                assert b.mesa.app.permisos == "full-access" && !b.se_ve("$modos")
+                b.golpe(.Key { key: .Escape })
+                actualizar(mut b.mesa.app, comp(.Permisos { modo: "auto" }))
+                b.dibujar()
+            }
+        }
+    }
+}
+
+test "un hilo nuevo sale con el esfuerzo, los permisos y el Plan elegidos" {
+    provide { std.sys.Host } {
+        let b = banco_con_hilo()?
+        b.empezar_en("s1:p")
+        let op = "$COMP/controles"
+        assert b.mesa.app.permisos == "auto" && !b.mesa.app.plan
+        b.elegir_nivel("effort", "low")
+        assert !b.se_ve("$op/permisos")
+        b.tocar("$op/selector")
+        b.tocar("$COL_MODELO/permisos")
+        b.tocar("$COL_MODELO/modos/v-auto-accept-edits")
+        b.golpe(.Key { key: .Escape })
+        assert b.se_ve("$op/permisos")
+        // Vuelto al de siempre, se va de la caja.
+        b.tocar("$op/permisos")
+        b.tocar("$FLOTA/v-auto")
+        assert !b.se_ve("$op/permisos") && !b.se_ve(FLOTA)
+        actualizar(mut b.mesa.app, comp(.Permisos { modo: "auto-accept-edits" }))
+        b.dibujar()
+        actualizar(mut b.mesa.app, comp(.Plan))
+        b.mesa.app.ordenes.clear()
+        b.escribir("$COMP/campo", "", "Hacelo")
+        b.tocar("$COMP/controles/mandar")
+        let m = b.mandado()
+        assert m[0].starts_with("s1 lanzar") && m[0].contains("\"value\":\"low\"") && m[0].contains("\"runtimeMode\":\"auto-accept-edits\"") && m[0].contains("\"interactionMode\":\"plan\"")
+    }
+}
+
+test "mientras trabaja: guiar, encolar y manejar la cola" {
+    provide { std.sys.Host } {
+        let b = banco_con_hilo()?
+        assert !b.se_ve("$COMP/controles/encolar")
+        b.avisar(.HiloPuesto { hilo: hilo_con(b, "r1") })
+        b.mesa.app.ordenes.clear()
+        // Enter entra en el turno de ahora; Cmd+Enter o el botón, a la cola.
+        b.escribir("$COMP/campo", "", "ojo con eso")
+        b.golpe(.Focus { id: id_de("$COMP/campo") })
+        b.golpe(.Key { key: .Enter })
+        assert b.mandado()[0].contains("\"deliveryIntent\":\"steer\"")
+        b.escribir("$COMP/campo", "", "y después esto")
+        b.golpe(.Key { key: .Enter, mods: ui.Mods { cmd: !std.os.linux(), ctrl: std.os.linux() } })
+        assert b.mandado()[0].contains("queue_after_active")
+        // A un agente que no se puede guiar solo le queda la cola.
+        b.avisar(.GuiaPuesta { hilo: "h", guia: .NoPuede })
+        assert !b.se_ve("$COMP/controles/encolar")
+        b.escribir("$COMP/campo", "", "tercero")
+        b.tocar("$COMP/controles/mandar")
+        assert b.mandado()[0].contains("queue_after_active")
+        b.avisar(.GuiaPuesta { hilo: "h", guia: .Puede })
+
+        b.avisar(.CorridaPuesta { hilo: "h", corrida: Corrida { id: "r1", estado: "starting", en_cola: EnCola { corrida: "r1", mensaje: "m1" } } })
+        // El mensaje puede llegar antes o después que su corrida, y no se repite en la conversación.
+        b.avisar(.MensajePuesto { hilo: "h", mensaje: EnCola { corrida: "", mensaje: "m2", texto: "mirá [a.ts](src/a.ts)" } })
+        for n in [2u64, 3, 4, 5] { b.avisar(.CorridaPuesta { hilo: "h", corrida: Corrida { id: "r$n", estado: "queued", en_cola: EnCola { corrida: "r$n", mensaje: "m$n", orden: n, posicion: n } } }) }
+        b.avisar(.MensajePuesto { hilo: "h", mensaje: EnCola { corrida: "", mensaje: "m3", texto: "tres", automatico: true } })
+        b.avisar(.ItemPuesto { hilo: "h", item: Item { id: "i2", tipo: .Usuario, texto: "mirá", corrida: "r2", mensaje: "m2" } })
+        assert [q.texto.clone() for q in b.mesa.app.cola] == ["mirá [a.ts](src/a.ts)", "tres", "", ""] && !b.se_ve("$CHAT/mensajes-s1:h/item-i2")
+        // Antes de conocer el mensaje no se puede quitar lo que podría ser un aviso.
+        assert b.mesa.app.cola_de_usuario() == [0u64]
+        for n in [4u64, 5, 6] { b.avisar(.MensajePuesto { hilo: "h", mensaje: EnCola { corrida: "", mensaje: "m$n", texto: "Texto $n" } }) }
+        b.avisar(.CorridaPuesta { hilo: "h", corrida: Corrida { id: "r6", estado: "queued", en_cola: EnCola { corrida: "r6", mensaje: "m6", posicion: 6 } } })
+        // Con más de tres se ven dos y el botón del resto. El aviso automático no cuenta.
+        let cola = "$CHAT/mensajes-s1:h/cola"
+        assert b.se_ve("$cola/q-r4") && !b.se_ve("$cola/q-r5") && !b.se_ve("$cola/q-r6") && !b.se_ve("$cola/q-r3")
+        b.tocar("$cola/todos")
+        assert b.se_ve("$cola/q-r6")
+
+        b.mesa.app.ordenes.clear()
+        b.tocar("$cola/q-r4/acciones/subir")
+        b.tocar("$cola/q-r2/acciones/bajar")
+        b.tocar("$cola/q-r5/acciones/sacar")
+        b.tocar("$cola/q-r4/acciones/ya")
+        for e in b.mesa.app.enviados.clone() { if e.que is .Adelantado { .. } { b.avisar(.Contestado { clave: e.clave, error: "" }) } }
+        let m = b.mandado()
+        assert m.len() == 4 && m[0].contains("\"runId\":\"r4\",\"beforeRunId\":\"r2\"") && m[1].contains("\"runId\":\"r2\",\"beforeRunId\":\"r5\"")
+        assert m[2].contains("queued-run.cancel") && m[3].contains("promote-to-steer") && m[3].contains("\"targetRunId\":\"r1\"")
+
+        // Corregir lo trae al campo con sus archivos, y lo guarda en su lugar.
+        b.tocar("$cola/q-r2/acciones/corregir")
+        assert b.mesa.app.borrador.texto == "mirá @src/a.ts" && b.se_ve("$cola/q-r2/acciones/editando") && !b.se_ve("$COMP/corrige")
+        b.escribir("$COMP/campo", "mirá @src/a.ts", "leé @src/a.ts")
+        b.mesa.app.ordenes.clear()
+        b.tocar("$COMP/controles/mandar")
+        let guardando = b.clave_de_la_orden()
+        let c = b.mandado()[0].clone()
+        assert b.se_ve("$cola/q-r2/acciones/editando")
+        b.avisar(.Contestado { clave: guardando, error: "" })
+        assert c.contains("queued-run.edit") && c.contains("\"runId\":\"r2\"") && c.contains("leé [a.ts](src/a.ts)") && !b.se_ve("$cola/q-r2/acciones/editando")
+
+        // Al empezar sale de la cola y aparece en la conversación. La cancelada ya no estaba.
+        b.avisar(.CorridaPuesta { hilo: "h", corrida: Corrida { id: "r2", estado: "running", en_cola: EnCola { corrida: "r2", mensaje: "m2" } } })
+        assert [q.corrida.clone() for q in b.mesa.app.cola] == ["r3", "r4", "r6"] && b.se_ve("$CHAT/mensajes-s1:h/item-i2")
+
+        b.avisar(.CorridaPuesta { hilo: "h", corrida: Corrida { id: "r2", estado: "completed", en_cola: EnCola { corrida: "r2", mensaje: "m2" } } })
+        // Frenada queda retenida hasta que se la sigue.
+        b.avisar(.HiloPuesto { hilo: hilo_con(b, "") })
+        b.avisar(.CorridaPuesta { hilo: "h", corrida: Corrida { id: "r3", estado: "queued", en_cola: EnCola { corrida: "r3", mensaje: "m3", posicion: 3, retenida: true } } })
+        assert b.mesa.app.cola[0].texto == "tres"
+        b.mesa.app.ordenes.clear()
+        b.tocar("$COMP/controles/seguir-cola")
+        b.tocar("$cola/q-r4/acciones/ya")
+        let f = b.mandado()
+        assert f[0].contains("queue.resume") && f[1].contains("queued-run.start")
+    }
+}
+
+test "completar archivos con @ y comandos con /" {
+    provide { std.sys.Host } {
+        let b = banco_con_hilo()?
+        b.escribir("$COMP/campo", "", "mirá @app")
+        let .A { encargo: .Preguntar { de, metodo, carga }, .. } = b.mesa.app.ordenes[0] else { assert false; return }
+        assert metodo == "projects.searchEntries" && carga.contains("\"cwd\":\"/x\"") && de == .Buscar { texto: "app" }
+        // Una respuesta a otra búsqueda no se muestra.
+        b.avisar(.Dato { de: .Buscar { texto: "ap" }, valor: "{\"entries\":[{\"path\":\"viejo\",\"kind\":\"file\"}]}", error: "" })
+        assert !b.se_ve("$CHAT/pie/sugerencias")
+        b.avisar(.Dato { de: .Buscar { texto: "app" }, valor: "{\"entries\":[{\"path\":\"src/app.ts\",\"kind\":\"file\"},{\"path\":\"app\",\"kind\":\"directory\"}]}", error: "" })
+        assert b.se_ve("$CHAT/pie/sugerencias/s-1")
+        // Flechas y Enter eligen; Enter no manda.
+        b.golpe(.Focus { id: id_de("$COMP/campo") })
+        b.golpe(.Key { key: .Down })
+        b.golpe(.Key { key: .Up })
+        b.mesa.app.ordenes.clear()
+        b.golpe(.Key { key: .Enter })
+        assert b.mesa.app.borrador.texto == "mirá @src/app.ts " && b.mesa.app.ordenes.is_empty() && !b.se_ve("$CHAT/pie/sugerencias")
+        b.golpe(.Key { key: .Enter })
+        assert b.mandado()[0].contains("mirá [app.ts](src/app.ts)")
+
+        // `clear` es de T3; lo apagado y lo interno tampoco se ofrece.
+        b.escribir("$COMP/campo", "", "/")
+        assert [g.texto.clone() for g in b.mesa.app.sugerencias] == ["/model", "/plan", "/default", "/usage-limits", "/compact", "$$revisar"]
+        b.escribir("$COMP/campo", "/", "/com")
+        b.tocar("$CHAT/pie/sugerencias/s-0")
+        assert b.mesa.app.borrador.texto == "/compact "
+        b.escribir("$COMP/campo", "/compact ", "/mod")
+        b.tocar("$CHAT/pie/sugerencias/s-0")
+        assert b.mesa.app.borrador.texto == "" && b.se_ve(FLOTA)
+        b.golpe(.Key { key: .Escape })
+        b.escribir("$COMP/campo", "", "/x")
+        b.escribir("$COMP/campo", "/x", "/pl")
+        b.golpe(.Key { key: .Escape })
+        assert !b.se_ve("$CHAT/pie/sugerencias")
+    }
+}
+
+test "contestar citando una respuesta, y cada hilo con su borrador" {
+    provide { std.sys.Host } {
+        let b = banco_con_hilo()?
+        b.avisar(.ItemPuesto { hilo: "h", item: Item { id: "i", tipo: .Asistente, texto: "Listo, quedó andando", mensaje: "m1" } })
+        actualizar(mut b.mesa.app, comp(.ResponderEntera { item: "i" }))
+        b.dibujar()
+        assert b.se_ve("$COMP/cita/que")
+        b.escribir("$COMP/campo", "", "¿seguro?")
+
+        // Ir y volver no lo pierde.
+        b.avisar(.HiloPuesto { hilo: Hilo { id: "h2", proyecto: "p", titulo: "Dos" } })
+        b.tocar("$LISTA/hilo-s1:h2")
+        assert b.mesa.app.borrador.vacio() && !b.se_ve("$COMP/cita")
+        b.tocar("$LISTA/hilo-s1:h")
+        assert b.mesa.app.borrador.texto == "¿seguro?" && b.se_ve("$COMP/cita")
+
+        b.mesa.app.ordenes.clear()
+        b.tocar("$COMP/controles/mandar")
+        let m = b.mandado()[0].clone()
+        assert m.contains("[Listo, quedó andando](t3-context://v1/response/response_m1)\\n\\n¿seguro?") && m.contains("\"kind\":\"response\"") && m.contains("\"messageId\":\"m1\"")
+        // Como se ve del otro lado.
+        let it = leer_item(std.json.Cursor.new(r#"{"id":"u","type":"user_message","text":"[Listo](t3-context://v1/response/response_m1)\n\nmirá [a.ts](src/a.ts)"}"#))?
+        assert it.cita == "Listo" && it.texto == "mirá @src/a.ts"
+        b.avisar(.Foto { hilo: "h", items: [it], subagentes: [] })
+        assert b.se_ve("$CHAT/mensajes-s1:h/item-u/burbuja/cita")
+    }
+}
+
+/// Un PNG de 2 por 1: rojo y azul.
+priv fn png_chico() -> Vec<u8> fails { image.Error } { image.png.encode(image.Image { w: 2, h: 1, pixels: [255, 0, 0, 255, 0, 0, 255, 255] })? }
+
+test "adjuntar una imagen y un archivo, y mandarlos cuando terminan de subir" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-adj-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (foto, nota, vacio) = (tmp.join("foto.png")?, tmp.join("nota.txt")?, tmp.join("vacio")?)
+        std.sys.Fs.write(foto, png_chico()?)?
+        std.sys.write_text(nota, "hola")?
+        std.sys.write_text(vacio, "")?
+        let b = banco_con_hilo()?
+        b.tocar("$COMP/controles/adjuntar")
+        assert b.mesa.app.ordenes.len() == 1 && b.mesa.app.ordenes[0] is .ElegirArchivos
+        b.mesa.app.ordenes.clear()
+        actualizar(mut b.mesa.app, .Compositor { toque: .Elegidos { rutas: [vacio.clone(), foto.clone(), nota.clone()] } })
+        b.dibujar()
+        assert b.mesa.app.aviso == "vacio is empty" && b.mesa.app.borrador.adjuntos.len() == 2
+        let a = b.mesa.app.borrador.adjuntos.clone()
+        assert a[0].adjunto.imagen && a[0].adjunto.mime == "image/png" && !a[1].adjunto.imagen && a[1].adjunto.bytes == 4
+
+        // Mientras sube no se manda.
+        b.mesa.app.ordenes.clear()
+        b.tocar("$COMP/controles/mandar")
+        assert b.mesa.app.ordenes.is_empty() && b.mesa.app.aviso == "Wait until foto.png is uploaded"
+        for i in 0..2 {
+            b.avisar(.Dato { de: .Subida { clave: a[i].clave }, valor: "{\"attachmentId\":\"id-$i\",\"relativeUrl\":\"/subir/$i\"}", error: "" })
+            let .Subir { url, ruta, .. } = b.mesa.app.ordenes[i] else { assert false; return }
+            assert url == "http://127.0.0.1:3773/subir/$i" && ruta == a[i].ruta
+        }
+        b.avisar_de("", .Subido { clave: a[0].clave, error: "" })
+        b.avisar_de("", .Subido { clave: a[1].clave, error: "The server answered 413" })
+        assert b.se_ve("$COMP/adjuntos/a-${a[1].clave}/estado")
+        // Se puede volver a subir sin elegirlo de nuevo.
+        b.mesa.app.ordenes.clear()
+        b.tocar("$COMP/adjuntos/a-${a[1].clave}/otra-vez")
+        assert b.mesa.app.borrador.adjuntos[1].carga is .Subiendo
+        let .A { encargo: .Preguntar { metodo: otra, .. }, .. } = b.mesa.app.ordenes[0] else { assert false; return }
+        assert otra == "attachments.createUploadUrl"
+        b.avisar(.Dato { de: .Subida { clave: a[1].clave }, valor: r#"{"attachmentId":"id-1","relativeUrl":"/subir/1"}"#, error: "" })
+        assert b.mesa.app.ordenes[1] is .Subir { .. }
+        b.avisar_de("", .Subido { clave: a[1].clave, error: "The server answered 413" })
+        b.mesa.app.ordenes.clear()
+        b.tocar("$COMP/adjuntos/a-${a[1].clave}/quitar")
+        let .A { encargo: .Suelto { metodo, carga }, .. } = b.mesa.app.ordenes[0] else { assert false; return }
+        assert metodo == "attachments.delete" && carga.contains("id-1")
+        b.mesa.app.ordenes.clear()
+        // Una imagen sola también es un mensaje.
+        b.tocar("$COMP/controles/mandar")
+        assert b.mandado()[0].contains("\"attachments\":[{\"type\":\"image\",\"id\":\"id-0\",\"name\":\"foto.png\",\"mimeType\":\"image/png\"")
+    }
+}
+
+test "pegar una foto conserva la miniatura e inserta una referencia de T3 en el cursor" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-pega-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let foto = tmp.join("image.png")?
+        std.sys.Fs.write(foto, png_chico()?)?
+        let b = banco_con_hilo()?
+        // Sin el cursor en ningún lado, `Cmd+V` también es del mensaje, y lo lleva ahí.
+        assert b.mesa.app.nadie_escribe
+        b.golpe(.Key { key: .Char { ch: 'v' }, mods: ui.Mods { cmd: true } })
+        assert b.mesa.app.escritura.pegar && b.mesa.app.enfocar
+        b.mesa.app.escritura.pegar = false
+        b.escribir("$COMP/campo", "", "mirá ")
+        b.mesa.app.ordenes.clear()
+        // Lo que hace la ventana al encontrar una imagen en el portapapeles.
+        actualizar(mut b.mesa.app, .Compositor { toque: .Pegar { rutas: [foto.clone()], texto: "" } })
+        b.dibujar()
+        assert b.mesa.app.borrador.adjuntos.len() == 1
+        let a = b.mesa.app.borrador.adjuntos[0].clone()
+        let ref = a.referencia_imagen()
+        assert a.contexto.starts_with("image_") && b.mensaje() == "mirá $ref "
+        assert a.adjunto.imagen && a.adjunto.mime == "image/png" && a.adjunto.nombre == "image.png" && b.se_ve("$COMP/adjuntos/fotos-0/a-${a.clave}/esquina/quitar")
+        b.avisar(.Dato { de: .Subida { clave: a.clave }, valor: r#"{"attachmentId":"id-0","relativeUrl":"/subir/0"}"#, error: "" })
+        b.avisar_de("", .Subido { clave: a.clave, error: "" })
+        // Y un texto se suma donde está el cursor.
+        actualizar(mut b.mesa.app, .Compositor { toque: .Pegar { rutas: [], texto: "esto" } })
+        assert b.mesa.app.borrador.texto == "mirá $ref esto" && b.mesa.app.borrador.adjuntos.len() == 1
+        b.mesa.app.ordenes.clear()
+        b.golpe(.Key { key: .Enter })
+        let m = b.mandado()[0].clone()
+        a.adjunto.id = "id-0"
+        assert m.contains("mirá $ref esto") && m.contains("\"id\":\"id-0\"") && m.contains(a.registro_imagen())
+        // Con un campo propio en uso, pegar es de ese campo.
+        b.golpe(.Focus { id: id_de("cuerpo/barra/cabeza/buscar/filtro") })
+        b.golpe(.Key { key: .Char { ch: 'v' }, mods: ui.Mods { cmd: true } })
+        assert !b.mesa.app.nadie_escribe && !b.mesa.app.escritura.pegar
+    }
+}
+
+test "las imágenes del chat se piden, se dibujan y se amplían" {
+    provide { std.sys.Host } {
+        let b = banco_con_hilo()?
+        let foto = Adjunto { id: "a1", nombre: "foto.png", mime: "image/png", bytes: 80, imagen: true }
+        b.avisar(.ItemPuesto { hilo: "h", item: Item { id: "u", tipo: .Usuario, texto: "mirá", adjuntos: [foto, Adjunto { id: "a2", nombre: "nota.txt", mime: "text/plain", bytes: 4, imagen: false }] } })
+        let .A { encargo: .Preguntar { metodo, .. }, .. } = b.mesa.app.ordenes[0] else { assert false; return }
+        assert metodo == "assets.createUrl" && b.mandado() == ["s1 otro"]
+        b.mesa.app.ordenes.clear()
+        b.avisar(.Dato { de: .Imagen { id: "a1" }, valor: "{\"relativeUrl\":\"/foto\"}", error: "" })
+        let .Bajar { url, .. } = b.mesa.app.ordenes[0] else { assert false; return }
+        assert url == "http://127.0.0.1:3773/foto"
+        b.avisar_de("", preparar_imagen("a1", png_chico()?))
+        let .Some(n) = b.mesa.app.imagen("a1") else { assert false; return }
+        assert b.mesa.app.imagenes[n].ancho == 2 && b.mesa.app.imagenes[n].rgba.len() == 8
+        let donde = "$CHAT/mensajes-s1:h/item-u/burbuja/adjuntos"
+        assert b.se_ve("$donde/a-a2/abrir")
+        b.tocar("$donde/fotos/f-0/x-0")
+        assert b.mesa.app.ampliada == "a1" && b.se_ve("visor/centro/foto/imagen")
+        b.tocar("visor/centro/acciones/cerrar")
+        assert !b.se_ve("visor")
+        b.tocar("$donde/fotos/f-0/x-0")
+        b.golpe(.Key { key: .Escape })
+        assert !b.se_ve("visor")
+        // Lo que no es una imagen se dice.
+        b.avisar_de("", preparar_imagen("a1", [1, 2, 3]))
+        assert b.mesa.app.imagenes[n].estado == .Rota
+    }
+}
+
+test "una imagen grande se achica sin deformarse" {
+    let t = que_entre(4000, 1000, 400.0, 400.0)
+    assert t.w == 400.0 && t.h == 100.0
+    assert que_entre(20, 10, 400.0, 400.0).w == 20.0
+    assert tipo_de_imagen(png_chico()?) == .Some("image/png") && tipo_de_imagen([0xff, 0xd8, 0xff]) == .Some("image/jpeg") && tipo_de_imagen([1]) is .None
+}
+
+test "sin ningún agente el mensaje no se puede mandar, y no se pierde" {
+    provide { std.sys.Host } {
+        let b = Banco.nuevo("/u", "")
+        b.vincular("s1", "asus")
+        b.avisar(.Configurado { config: Config { nombre: "asus" } })
+        b.avisar(.ProyectoPuesto { proyecto: Proyecto { id: "p", titulo: "faro", ruta: "/u/faro" } })
+        b.empezar_en("s1:p")
+        b.escribir("$COMP/campo", "", "hola")
+        b.mesa.app.ordenes.clear()
+        assert b.mesa.app.nuevo && b.mesa.app.sin_agente()
+        b.tocar("$COMP/controles/mandar")
+        assert b.mandado().is_empty() && b.mesa.app.borrador.texto == "hola" && !b.mesa.app.aviso.contains("agent")
+    }
+}
+
+test "compositor con citas: conservar Reply, editar la cola y validar el comentario sin truncarlo" {
+    provide { std.sys.Host } {
+        let b = banco_con_hilo()?
+        let reply = "[Anterior](t3-context://v1/response/response_m0)"
+        let a = cita_de_prueba("Una", "¿Qué significa?")
+        let z = CitaPasaje { mensaje: "m2", ..cita_de_prueba("Dos", "") }
+        let texto = "$reply\n\n${a.enlace()} ver [a.ts](src/a.ts) ${z.enlace()} después"
+        let q = EnCola { corrida: "r", mensaje: "m", texto: texto.clone() }
+        b.mesa.app.cola = [q.clone()]
+        b.mesa.app.corregir(q)
+        assert b.mensaje() == "${a.enlace()} ver @src/a.ts ${z.enlace()} después" && b.mesa.app.borrador.citas.is_empty()
+        assert b.mesa.app.borrador.mensaje("", .Ya).texto == texto
+        b.dibujar()
+        b.tocar("$COMP/cita/quitar")
+        assert b.mesa.app.borrador.cuantas_citas() == 2 && b.mesa.app.borrador.cita is .None
+        b.apretar("$COMP/campo/citas/fila-0/pasaje-1")
+        let campo = Campo.ComentarioCita { indice: 1 }
+        let largo = "🌎".repeat(4000)
+        actualizar(mut b.mesa.app, al_escribir(campo, "${largo}x"))
+        actualizar(mut b.mesa.app, comp(.Mandar))
+        b.dibujar()
+        assert b.mandado().is_empty() && b.se_ve("$EDITOR_CITA/cita-1/largo") && b.mesa.app.escrito(campo) == "${largo}x"
+        assert citas_en_texto(b.mensaje())[1].cita.comentario.is_empty()
+        actualizar(mut b.mesa.app, al_escribir(campo, largo))
+        actualizar(mut b.mesa.app, comp(.Mandar))
+        let orden = b.mandado()
+        assert orden.len() == 1 && orden[0].contains("queued-run.edit") && orden[0].contains("comment=%F0%9F%8C%8E") && !orden[0].contains("response_m0")
+    }
+}
+
+test "citas en la burbuja del usuario y el compositor de escritorio y móvil" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let carpeta = std.sys.Env.var("T4_FOTOS_CITAS") ?? ""
+        let a = CitaPasaje { prefijo: "You can ", sufijo: " before publishing.", inicio: 8, fin: 21, ..cita_de_prueba("run the tests", "Which tests should I run?") }
+        let z = CitaPasaje { mensaje: "m2", ..cita_de_prueba("All files are saved locally.", "Where are they saved?") }
+        let t = "${a.enlace()} ${z.enlace()}"
+        let it = leer_item(std.json.Cursor.new("{\"id\":\"u\",\"type\":\"user_message\",\"text\":${js(t)}}"))?
+        assert it.citas == [a.clone(), z.clone()] && it.texto.is_empty()
+        for movil in [true, false] {
+            let b = banco_con_hilo()?
+            b.mesa.app.movil.activo = movil
+            let (w, h) = if movil { (360.0f32, 800.0f32) } else { (1200.0f32, 780.0f32) }
+            b.estirar(w, h)
+            b.avisar(.Foto { hilo: "h", items: [Item { id: "a", tipo: .Asistente, texto: "You can run the tests before publishing.", mensaje: "m1" }, it.clone()], subagentes: [] })
+            b.mesa.app.aviso = ""
+            b.mesa.app.borrador.citas = [CitaPasaje { comentario: "hola", ..a.clone() }, CitaPasaje { comentario: "ok", ..z.clone() }]
+            b.dibujar()
+            let burbuja = "$CHAT/mensajes-s1:h/item-u/burbuja"
+            let chips = if movil { "$COMP/citas" } else { "$COMP/campo/citas" }
+            for i in 0..2u64 {
+                assert b.entra("$burbuja/pasaje-$i/cita") && b.entra("$burbuja/pasaje-$i/comentario")
+                let chip = "$chips/fila-0/pasaje-$i"
+                assert b.entra("$chip/comillas") && b.entra("$chip/que") && b.entra("$chip/editar")
+                assert !b.se_ve("$chip/comentario") && !b.se_ve("$COMP/citas/pasaje-$i/comentario")
+            }
+            assert !b.se_ve("$burbuja/texto") && b.entra("$COMP/controles/mandar")
+            assert b.mesa.app.borrador.citas[0].rotulo() == "hola" && !b.se_ve(EDITOR_CITA)
+            assert b.rect("$chips/fila-0/pasaje-0").h <= (if movil { 36.0 } else { 23.0 })
+            if !carpeta.is_empty() {
+                let nombre = if movil { "movil" } else { "escritorio" }
+                for oscuro in [false, true] {
+                    b.mesa.app.oscuro = oscuro
+                    let tema = if oscuro { "oscuro" } else { "claro" }
+                    assert b.foto("$carpeta/$nombre-$tema.png", w, h)
+                    b.dibujar()
+                    b.tocar("$chips/fila-0/pasaje-0")
+                    b.vueltas(0)
+                    assert b.foto("$carpeta/$nombre-$tema-editar.png", w, h)
+                    b.dibujar()
+                    b.tocar("$EDITOR_CITA/cita-0/acciones/cancelar")
+                }
+            }
+        }
+    }
+}
+
+test "citas intercaladas de Desktop: respetar el orden, las menciones y el salto a la respuesta" {
+    provide { std.sys.Host } {
+        let b = banco_con_hilo()?
+        let c = cita_de_prueba("Texto", "Primera")
+        let otro = cita_de_prueba("Otra", "")
+        let t = "Ver [a.ts](src/a.ts) ${c.enlace()} y también ${otro.enlace()} gracias"
+        let it = leer_item(std.json.Cursor.new("{\"id\":\"u\",\"type\":\"user_message\",\"text\":${js(t)}}"))?
+        assert it.texto == "Ver @src/a.ts y también gracias" && it.menciones == ["src/a.ts"]
+        b.avisar(.Foto { hilo: "h", items: [Item { id: "a", tipo: .Asistente, texto: "Texto", mensaje: "m1" }, it], subagentes: [] })
+        let ruta = "$CHAT/mensajes-s1:h/item-u/burbuja"
+        assert b.rect("$ruta/antes-0").y < b.rect("$ruta/pasaje-0").y && b.rect("$ruta/antes-1").y > b.rect("$ruta/pasaje-0").y
+        assert b.rect("$ruta/texto").y > b.rect("$ruta/pasaje-1").y && !b.se_ve("$ruta/pasaje-1/comentario")
+        b.tocar("$ruta/pasaje-0/cita")
+        assert b.mesa.app.buscador.salto is .Some(x) && x.mensaje == "m1"
+    }
+}
+
+test "compositor de citas: seleccionar, guardar, tocar el lápiz, cancelar y editar sin cambiar el pasaje" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let carpeta = std.sys.Env.var("T4_FOTOS_CITAS") ?? ""
+        let b = con_pasaje(false, "You can run the tests before publishing.\n\nAll files are saved locally.")?
+        b.estirar(1200.0, 780.0)
+        b.mesa.app.aviso = ""
+        for i in 0..2u64 {
+            let r = b.rect("$RESPUESTA_ELEGIBLE/texto/b-$i")
+            b.golpe(.Down { x: r.x + 0.5, y: r.y + 6.0 })
+            b.golpe(.Move { x: r.x + 410.0, y: r.y + 6.0 })
+            b.golpe(.Up { x: r.x + 410.0, y: r.y + 6.0 })
+            b.tocar("$BARRA_PASAJE/citar")
+            b.vueltas(0)
+            assert b.escena.focused() == campo_comentario(i) && b.mesa.app.borrador.cuantas_citas() == i
+            let panel = b.rect(EDITOR_CITA)
+            assert panel.x <= r.x + 410.0 && panel.x + panel.w >= r.x + 410.0
+            assert !b.se_ve("$EDITOR_CITA/cita-$i/pasaje") && !b.se_ve("$EDITOR_CITA/cita-$i/acciones/quitar")
+            assert b.entra("$EDITOR_CITA/cita-$i/acciones/dictado") && b.dice_en_pantalla("Send")
+            if i == 0 && !carpeta.is_empty() {
+                for oscuro in [true, false] {
+                    b.mesa.app.oscuro = oscuro
+                    let tema = if oscuro { "oscuro" } else { "claro" }
+                    assert b.foto("$carpeta/escritorio-$tema-citar.png", 1200.0, 780.0)
+                }
+                b.dibujar()
+            }
+            b.teclear(if i == 0 { "hola" } else { "ok" })
+            b.tocar("$EDITOR_CITA/cita-$i/acciones/guardar")
+            b.vueltas(0)
+            assert b.escena.focused() == b.mesa.app.campo_del_mensaje() && !b.se_ve(EDITOR_CITA)
+        }
+        let antes = separar_pasajes(b.mensaje()).0
+        assert antes.len() == 2 && antes[0].rotulo() == "hola" && antes[1].rotulo() == "ok"
+        let lapiz = b.rect("$CHIP_ESCRITORIO/editar")
+        let (x, y) = (lapiz.x + lapiz.w / 2.0, lapiz.y + lapiz.h / 2.0)
+        b.golpe(.Down { x, y })
+        b.golpe(.Up { x, y })
+        b.vueltas(0)
+        assert b.escena.focused() == campo_comentario(0) && b.mesa.app.escrito(.ComentarioCita { indice: 0 }) == "hola"
+        assert b.rect(EDITOR_CITA).y < b.rect(CHIP_ESCRITORIO).y
+        b.teclear(" cancelado")
+        b.apretar_tecla(.Escape, ui.Mods {})
+        assert !b.se_ve(EDITOR_CITA) && separar_pasajes(b.mensaje()).0 == antes
+        b.apretar(CHIP_ESCRITORIO)
+        b.vueltas(0)
+        b.apretar_tecla(.Enter, ui.Mods { shift: true })
+        b.teclear("mundo")
+        b.apretar_tecla(.Enter, ui.Mods {})
+        assert citas_en_texto(b.mensaje())[0].cita.comentario == "hola\nmundo"
+        assert citas_en_texto(b.mensaje())[0].rotulo == "hola mundo" && citas_en_texto(b.mensaje())[1].cita == antes[1]
+        b.apretar(CHIP_ESCRITORIO)
+        b.tocar("$EDITOR_CITA/cita-0/acciones/quitar")
+        assert separar_pasajes(b.mensaje()).0 == [antes[1].clone()] && b.mandado().is_empty()
+    }
+}
+
+test "Cite en línea ocupa el comienzo del campo y el cursor queda detrás del lápiz" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let dir = std.sys.Env.var("T4_FOTOS_CITAS") ?? ""
+        let texto = "Ya podés abrir https://kai.mirai.net.ar y probar Continuar con Google."
+        let b = con_pasaje(false, "Para continuar con tu cuenta, abrí el panel.\n\n$texto")?
+        b.estirar(1280.0, 780.0)
+        b.mesa.app.aviso = ""
+        b.mesa.app.borrador.citas = [cita_de_prueba("Continuar con Google", "bar Continuar con"), cita_de_prueba(texto, ""), cita_de_prueba(texto, "")]
+        b.dibujar()
+        b.golpe(.Focus { id: b.mesa.app.campo_del_mensaje() })
+        let ultimo = "$COMP/campo/citas/fila-0/pasaje-2"
+        let lapiz = b.rect("$ultimo/editar")
+        let cursor = b.rect("$COMP/campo/lugar/cursor")
+        assert cursor.x >= lapiz.x + lapiz.w && cursor.y < lapiz.y + lapiz.h
+        if !dir.is_empty() { assert b.foto("$dir/inline.png", 1280.0, 780.0) }
+        b.teclear("hola")
+        assert separar_pasajes(b.mensaje()).1 == "hola"
+        b.apretar(ultimo)
+        b.vueltas(0)
+        assert b.se_ve("$EDITOR_CITA/cita-2/acciones/quitar/icono") && !b.dice_en_pantalla("Remove")
+        if !dir.is_empty() { assert b.foto("$dir/lapiz.png", 1280.0, 780.0) }
+        b.tocar("$EDITOR_CITA/cita-2/acciones/quitar")
+        assert b.mesa.app.borrador.cuantas_citas() == 2 && separar_pasajes(b.mensaje()).1 == "hola"
+        b.estirar(820.0, 640.0)
+        b.mesa.app.zoom = 1.6
+        b.dibujar()
+        b.apretar(CHIP_ESCRITORIO)
+        assert b.entra(EDITOR_CITA) && b.entra("$EDITOR_CITA/cita-0/acciones/enviar")
+        if !dir.is_empty() { assert b.foto("$dir/zoom.png", 820.0, 640.0) }
+    }
+}
+
+test "citas inline: guardar al principio, en el cursor y al final, editar y quitar el enlace exacto" {
+    provide { std.sys.Host } {
+        let b = banco_escribiendo()
+        let c = cita_de_prueba("Pasaje", "nota")
+        let ref = c.enlace()
+        for caso in [("", ""), ("", "fin"), ("año", "dos"), ("antes", ""), ("a\t", "\nb"), ("a\u{a0}", " b")] {
+            let (a, z) = caso.clone()
+            let t = "$a$z"
+            b.mesa.app.escribir_en_el_mensaje(t, a.len(), a.len())
+            b.mesa.app.desplegado = .Comentario { indice: 0, cita: c.clone() }
+            b.mesa.app.tocar(.ConfirmarComentarioCita)
+            let izq = if a == "año" || a == "antes" { "$a " } else { a.clone() }
+            let der = if z == "dos" || z == "fin" { " $z" } else { z.clone() }
+            assert b.mensaje() == "$izq$ref$der" && b.mesa.app.borrador.citas.is_empty()
+            assert b.mesa.app.cursor_del_mensaje() == izq.len() + ref.len()
+            assert b.mesa.app.borrador.mensaje("", .Ya).texto == "$izq$ref$der".trim()
+            b.mesa.app.tocar(.EditarCita { indice: 0, chip: ui.Id.none() })
+            b.mesa.app.tocar(.EscribirComentarioCita { indice: 0, texto: "otra" })
+            b.mesa.app.tocar(.ConfirmarComentarioCita)
+            let editada = CitaPasaje { comentario: "otra", ..c.clone() }
+            assert b.mensaje() == "$izq${editada.enlace()}$der"
+            b.mesa.app.tocar(.EditarCita { indice: 0, chip: ui.Id.none() })
+            b.mesa.app.tocar(.QuitarCita { indice: 0 })
+            assert b.mensaje() == "$izq$der" && b.mesa.app.borrador.cuantas_citas() == 0
+        }
+    }
+}
+
+test "recorte del compositor: copiar el mismo rótulo como texto descarta la cita" {
+    provide { std.sys.Host } {
+        let b = banco_escribiendo()
+        let enlace = cita_de_prueba("pasaje", "nota").enlace()
+        b.mesa.app.escribir_en_el_mensaje(enlace, enlace.len(), 0)
+        b.dibujar()
+        b.cmd('c', false)
+        let rotulo = std.mem.take(mut b.mesa.app.copiar)
+        assert rotulo == "nota"
+        b.mesa.app.escribir_en_el_mensaje("", 0, 0)
+        b.mesa.app.tocar(.Pegar { rutas: [], texto: rotulo.clone() })
+        assert b.mensaje() == enlace && b.mesa.app.borrador.cuantas_citas() == 1
+
+        b.mesa.app.escribir_en_el_mensaje(rotulo, rotulo.len(), 0)
+        b.dibujar()
+        b.cmd('c', false)
+        assert b.mesa.app.copiar == rotulo && b.mesa.app.recorte.is_empty() && b.mesa.app.recorte_con_fotos.is_empty()
+        b.mesa.app.escribir_en_el_mensaje("", 0, 0)
+        b.mesa.app.tocar(.Pegar { rutas: [], texto: rotulo })
+        assert b.mensaje() == "nota" && b.mesa.app.borrador.cuantas_citas() == 0
+    }
+}

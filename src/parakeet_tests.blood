@@ -1,0 +1,500 @@
+namespace t4
+
+priv const VOZ_LOCAL: str = "http://127.0.0.1:3721"
+priv const TOMA_VOZ: str = "/prueba/s1/001.pcm"
+priv const VOZ_LISTA: str = r#"{"supported":true,"state":"ready","modelId":"handy-computer/parakeet-ultra-gguf"}"#
+priv const VOZ_TRANSCRIBIENDO: str = r#"{"supported":true,"state":"transcribing","modelId":"handy-computer/parakeet-ultra-gguf"}"#
+priv const VOZ_BUSY: str = r#"{"code":"invalid_request","reason":"speech_busy"}"#
+priv const VOZ_OTRA: str = r#"{"supported":true,"state":"ready","modelId":"otra"}"#
+priv const VOZ_SIN_MODELO: str = r#"{"supported":true,"state":"missing-model","modelId":"otra"}"#
+priv const SIN_PARAKEET: str = r#"{"models":[{"id":"handy-computer/parakeet-ultra-gguf","state":"downloadable","active":false}]}"#
+priv const CON_PARAKEET: str = r#"{"models":[{"id":"handy-computer/parakeet-ultra-gguf","state":"installed","active":false}]}"#
+priv const PARAKEET_ACTIVO: str = r#"{"models":[{"id":"handy-computer/parakeet-ultra-gguf","state":"installed","active":true}]}"#
+
+priv fn voz_ficticia(estado: str) needs { http.ClientStubCtrl, Llavero } {
+    let _ = Llavero.guardar("local", "ficha-prueba")
+    http.ClientStubCtrl.on_get("/.well-known/t3/environment", 200, r#"{"environmentId":"local","capabilities":{"voiceTranscription":true,"voicePcm16":true}}"#)
+    http.ClientStubCtrl.on_get("/api/voice/status", 200, estado)
+}
+
+priv fn pedido_voz_prueba(sesion: str, clave: u64, move paso: PasoVoz) -> PedidoVoz {
+    PedidoVoz { servidor: Servidor { id: "local", direccion: VOZ_LOCAL.clone(), nombre: "Local" }, sesion: sesion.clone(), clave, paso: move paso }
+}
+
+priv fn paso_de_prueba(move paso: PasoVoz) -> ResultadoVoz needs { std.sys.Fs, http.Client, Llavero } {
+    let d = std.sync.Mutex.new<Option<T3Voz>>(.None)
+    let resultado = provide { std.sys.Clock.Test } { procesar_voz(pedido_voz_prueba("s1", 1, move paso), d) }
+    let _ = std.sync.Mutex.into_inner(move d)
+    resultado
+}
+
+test "Parakeet admite solo orígenes locales, sin detalles que cambien el destino" {
+    assert origen_voz("http://localhost:3773") == .Some("http://127.0.0.1:3773")
+    assert origen_voz("http://[::1]:3773") == .Some("http://[::1]:3773")
+    assert origen_voz("https://127.0.0.1") == .Some("https://127.0.0.1:443")
+    for d in ["http://servidor", "http://192.168.1.1", "http://127.0.0.1.example", "http://localhost:3773@otro", "http://localhost:0", "http://localhost/ruta", "http://localhost#x", "http://localhost?x", "file://localhost"] {
+        assert origen_voz(d) is .None
+    }
+}
+
+test "Parakeet comprueba la identidad sin entregar la clave ni aceptar redirecciones" {
+    for estado in [200u16, 307, 403] {
+        provide { std.sys.MemFs, http.Client.Stub(http.ClientStubConfig {}), LlaveroMemoria } {
+            let _ = Llavero.guardar("local", "privado")
+            http.ClientStubCtrl.on_get("/.well-known/t3/environment", estado, r#"{"environmentId":"otra","reason":"privado"}"#)
+            assert paso_de_prueba(.Estado) is .Error { motivo } && !motivo.contains("privado")
+            let solicitudes = http.ClientStubCtrl.requests()
+            assert solicitudes.len() == 1 && !solicitudes[0].headers.contains("Authorization")
+        }
+    }
+}
+
+test "Parakeet usa el modelo que ya está elegido en T3 y no baja ninguno al consultar" {
+    provide { std.sys.MemFs, http.Client.Stub(http.ClientStubConfig {}), LlaveroMemoria } {
+        voz_ficticia(VOZ_OTRA)
+        http.ClientStubCtrl.on_post("/api/voice/models/prepare", 204, "")
+        assert paso_de_prueba(.Estado) is .Listo
+        for q in http.ClientStubCtrl.requests() { assert q.method is .Get || q.url.ends_with("/prepare") }
+    }
+    provide { std.sys.MemFs, http.Client.Stub(http.ClientStubConfig {}), LlaveroMemoria } {
+        voz_ficticia(VOZ_SIN_MODELO)
+        http.ClientStubCtrl.on_get("/api/voice/models", 200, SIN_PARAKEET)
+        assert paso_de_prueba(.Estado) is .Falta
+        assert paso_de_prueba(.Transcribir { rutas: [TOMA_VOZ.clone()] }) is .Error { .. }
+        for q in http.ClientStubCtrl.requests() { assert q.method is .Get }
+    }
+}
+
+test "Parakeet diferencia equipo incompatible, ocupado y respuesta ilegible" {
+    for caso in [(r#"{"supported":false,"reason":"no mostrar"}"#, VOZ_NO_DISPONIBLE.clone()), (r#"{"supported":true,"state":"transcribing","modelId":"otro"}"#, VOZ_OCUPADA.clone()), ("{}", VOZ_INESPERADA.clone())] {
+        provide { std.sys.MemFs, http.Client.Stub(http.ClientStubConfig {}), LlaveroMemoria } {
+            voz_ficticia(caso.0)
+            assert paso_de_prueba(.Estado) == ResultadoVoz.Error { motivo: caso.1.clone() }
+            assert http.ClientStubCtrl.request_count() == if caso.1 == VOZ_OCUPADA { 6 } else { 2 }
+        }
+    }
+    assert error_voz(400, VOZ_BUSY).ocupada
+    assert error_voz(401, "no mostrar").motivo == VOZ_SIN_ACCESO
+}
+
+/// Tras elegir el modelo, el siguiente status ya ve el cambio en T3.
+priv layer ParakeetElegido(cambio: bool): http.Client needs { http.Client, http.ClientStubCtrl } {
+    fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
+        let resp = http.Client.open(req)?
+        if cambio && req.url.ends_with("/models/download") {
+            http.ClientStubCtrl.clear_routes()
+            http.ClientStubCtrl.on_get("/api/voice/status", 200, r#"{"supported":true,"state":"missing-model","modelId":"tercera"}"#)
+        } else if req.url.ends_with("/models/select") {
+            http.ClientStubCtrl.clear_routes()
+            http.ClientStubCtrl.on_get("/api/voice/status", 200, VOZ_LISTA)
+            http.ClientStubCtrl.on_post("/api/voice/models/prepare", 204, "")
+        }
+        resp
+    }
+    ..
+}
+
+test "Parakeet con consentimiento instala si falta, selecciona, verifica y precarga" {
+    for catalogo in [SIN_PARAKEET.clone(), CON_PARAKEET.clone()] {
+        provide { std.sys.MemFs, http.Client.Stub(http.ClientStubConfig {}), LlaveroMemoria, ParakeetElegido(false) } {
+            voz_ficticia(VOZ_SIN_MODELO)
+            http.ClientStubCtrl.on_get("/api/voice/models", 200, catalogo)
+            http.ClientStubCtrl.on_post("/api/voice/models/download", 200, CON_PARAKEET)
+            http.ClientStubCtrl.on_post("/api/voice/models/select", 200, PARAKEET_ACTIVO)
+            assert paso_de_prueba(.Descargar) is .Listo
+            let cambios: Vec<str> = []
+            for q in http.ClientStubCtrl.requests() {
+                if !(q.method is .Post) { continue }
+                assert q.headers.get("Authorization") == .Some("Bearer ficha-prueba")
+                cambios.push(nombre_de(q.url))
+                if q.url.ends_with("/prepare") { assert q.body.is_empty(); continue }
+                let .Json(cuerpo) = q.body else { assert false; return }
+                assert std.json.Cursor.new(cuerpo).field("modelId")?.as_str()? == PARAKEET
+            }
+            if catalogo == SIN_PARAKEET { assert cambios == ["download", "select", "prepare"] } else { assert cambios == ["select", "prepare"] }
+        }
+    }
+}
+
+test "Parakeet respeta un cambio de modelo durante la descarga" {
+    provide { std.sys.MemFs, http.Client.Stub(http.ClientStubConfig {}), LlaveroMemoria, ParakeetElegido(true) } {
+        voz_ficticia(VOZ_SIN_MODELO)
+        http.ClientStubCtrl.on_get("/api/voice/models", 200, SIN_PARAKEET)
+        http.ClientStubCtrl.on_post("/api/voice/models/download", 200, CON_PARAKEET)
+        assert paso_de_prueba(.Descargar) is .Error { motivo } && motivo.contains("changed")
+        for q in http.ClientStubCtrl.requests() { assert !q.url.ends_with("/models/select") }
+    }
+}
+
+test "Parakeet no adopta ni cancela una descarga ajena, ni selecciona una incompleta" {
+    for caso in [("downloading", 3u64), ("verifying", 3u64), ("downloadable", 4u64)] {
+        provide { std.sys.MemFs, http.Client.Stub(http.ClientStubConfig {}), LlaveroMemoria } {
+            voz_ficticia(VOZ_SIN_MODELO)
+            http.ClientStubCtrl.on_get("/api/voice/models", 200, "{\"models\":[{\"id\":${js(PARAKEET)},\"state\":${js(caso.0)}}]}")
+            http.ClientStubCtrl.on_post("/api/voice/models/download", 200, r#"{"cancelled":true,"models":[]}"#)
+            assert paso_de_prueba(.Descargar) is .Error { .. }
+            assert http.ClientStubCtrl.request_count() == caso.1
+        }
+    }
+}
+
+test "Parakeet prepara sin cuerpo y transcribe PCM16 con el encabezado de T3" {
+    provide { std.sys.MemFs, http.Client.Stub(http.ClientStubConfig {}), LlaveroMemoria } {
+        voz_ficticia(VOZ_LISTA)
+        http.ClientStubCtrl.on_post("/api/voice/models/prepare", 204, "")
+        http.ClientStubCtrl.on_post("/api/voice/transcribe", 200, r#"{"text":"  ¿cómo estás?  "}"#)
+        std.sys.Fs.make_dir_all("/prueba/s1")?
+        let pcm: Vec<u8> = [0, 0, 0, 128, 255, 127]
+        std.sys.Fs.write(TOMA_VOZ, pcm)?
+        assert paso_de_prueba(.Estado) is .Listo
+        assert paso_de_prueba(.Transcribir { rutas: [TOMA_VOZ.clone()] }) is .Texto { texto: "¿cómo estás?", .. }
+        let pedidos = http.ClientStubCtrl.requests()
+        assert pedidos.len() == 6 && pedidos[2].url.ends_with("/models/prepare")
+        assert pedidos[5].url == "$VOZ_LOCAL/api/voice/transcribe"
+        let .Bytes(datos) = pedidos[5].body else { assert false; return }
+        let n = std.bytes.load_u32_le(datos, 0)
+        assert n == 0x8000_0000u32 + OPCIONES_VOZ.len().to_u32()
+        let fin = 4 + OPCIONES_VOZ.len()
+        let opciones = std.json.Cursor.new(datos[4..fin])
+        assert opciones.field("speechLanguage")?.as_str()? == "auto"
+        assert !opciones.field("speechTranslateToEnglish")?.as_bool()?
+        assert opciones.field("speechSilenceFiltering")?.as_bool()?
+        assert datos[fin..].to_vec() == pcm
+        assert std.sys.Fs.read(TOMA_VOZ)? == pcm
+    }
+}
+
+test "Parakeet transcribe los pedazos de un dictado en una sola vez y en orden" {
+    provide { std.sys.MemFs, http.Client.Stub(http.ClientStubConfig {}), LlaveroMemoria } {
+        voz_ficticia(VOZ_LISTA)
+        http.ClientStubCtrl.on_post("/api/voice/transcribe", 200, r#"{"text":"todo junto"}"#)
+        std.sys.Fs.make_dir_all("/prueba/s1")?
+        std.sys.Fs.write(TOMA_VOZ, [1, 0, 2, 0])?
+        std.sys.Fs.write("/prueba/s1/002.pcm", [3, 0])?
+        assert paso_de_prueba(.Transcribir { rutas: [TOMA_VOZ.clone(), "/prueba/s1/002.pcm"] }) is .Texto { texto: "todo junto", .. }
+        let pedidos = http.ClientStubCtrl.requests()
+        let .Bytes(datos) = pedidos[pedidos.len() - 1].body else { assert false; return }
+        assert pedidos.len() == 3 && datos[(4 + OPCIONES_VOZ.len())..].to_vec() == [1u8, 0, 2, 0, 3, 0]
+    }
+}
+
+test "Parakeet usa Float32 cuando solo el WebSocket anuncia PCM16" {
+    provide { std.sys.MemFs, http.Client.Stub(http.ClientStubConfig {}), LlaveroMemoria } {
+        let _ = Llavero.guardar("local", "ficha-prueba")
+        http.ClientStubCtrl.on_get("/.well-known/t3/environment", 200, r#"{"environmentId":"local"}"#)
+        http.ClientStubCtrl.on_get("/api/voice/status", 200, r#"{"supported":true,"modelId":"handy-computer/parakeet-ultra-gguf","state":"ready","supportsStreamPcm16":true}"#)
+        http.ClientStubCtrl.on_post("/api/voice/transcribe", 200, r#"{"text":""}"#)
+        std.sys.Fs.make_dir_all("/prueba/s1")?
+        std.sys.Fs.write(TOMA_VOZ, [0, 0, 0, 128, 0, 64, 255, 127])?
+        assert paso_de_prueba(.Transcribir { rutas: [TOMA_VOZ.clone()] }) is .Texto { texto: "", .. }
+        let pedidos = http.ClientStubCtrl.requests()
+        let .Bytes(datos) = pedidos[2].body else { assert false; return }
+        assert std.bytes.load_u32_le(datos, 0) == OPCIONES_VOZ.len().to_u32()
+        let muestras = std.bytes.Reader.new(datos[4 + OPCIONES_VOZ.len()..])
+        for f in [0.0f32, -1.0, 0.5, 32767.0 / 32768.0] { assert muestras.u32_le() == .Some(f.to_bits()) }
+        assert muestras.remaining() == 0
+    }
+}
+
+test "Parakeet rechaza rutas ajenas, enlaces, audio vacío, impar y más de diez segundos" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/prueba/s1")?
+        std.sys.Fs.write(TOMA_VOZ, [0, 0])?
+        assert (try leer_pcm("s2", TOMA_VOZ)) is .Err(_)
+        assert (try leer_pcm("s1", "/prueba/s1/../s1/001.pcm")) is .Err(_)
+        std.sys.Fs.symlink(TOMA_VOZ, "/prueba/s1/002.pcm")?
+        assert (try leer_pcm("s1", "/prueba/s1/002.pcm")) is .Err(_)
+        for n in [0u64, 3, TOPE_PCM + 2, TOPE_PCM] {
+            std.sys.Fs.write(TOMA_VOZ, std.bytes.Bytes.zeroed(n).into_vec())?
+            assert ((try leer_pcm("s1", TOMA_VOZ)) is .Ok(_)) == (n == TOPE_PCM)
+        }
+    }
+}
+
+/// Primero T3 transcribe otra frase. Al quedar libre, otra operación se adelanta
+/// entre status y el POST. El segundo envío de la misma toma ya puede entrar.
+priv layer ParakeetEnUso: http.Client needs { http.Client, http.ClientStubCtrl, Llavero } {
+    fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
+        let resp = http.Client.open(req)?
+        let n = http.ClientStubCtrl.request_count()
+        if n == 2 || n == 4 || n == 6 {
+            http.ClientStubCtrl.clear_routes()
+            voz_ficticia(VOZ_LISTA)
+            if n == 2 { http.ClientStubCtrl.on_post("/api/voice/transcribe", 400, VOZ_BUSY) }
+            else if n == 4 { http.ClientStubCtrl.on_post("/api/voice/transcribe", 200, r#"{"text":"uno"}"#) }
+            else { http.ClientStubCtrl.on_post("/api/voice/transcribe", 200, r#"{"text":"dos"}"#) }
+        }
+        resp
+    }
+    ..
+}
+
+test "Parakeet reintenta transcribing y speech_busy sin adelantar ni duplicar frases" {
+    let canal = std.sync.Channel.unbounded<RecadoVoz>()
+    let avisos = std.sync.Channel.unbounded<Novedad>()
+    defer std.sync.Channel.release(move canal)
+    defer std.sync.Channel.release(move avisos)
+    provide { std.tasks.PoolTasks, std.sys.Clock.Test, std.sys.MemFs, LlaveroMemoria, http.Client.Stub(http.ClientStubConfig {}), ParakeetEnUso } {
+        voz_ficticia(VOZ_TRANSCRIBIENDO)
+        std.sys.Fs.make_dir_all("/prueba/s1")?
+        std.sys.Fs.write(TOMA_VOZ, [1, 0])?
+        std.sys.Fs.write("/prueba/s1/002.pcm", [2, 0])?
+        let _ = canal.send(.Pedido { cual: pedido_voz_prueba("s1", 1, .Transcribir { rutas: [TOMA_VOZ.clone()] }) })
+        let _ = canal.send(.Pedido { cual: pedido_voz_prueba("s1", 2, .Transcribir { rutas: ["/prueba/s1/002.pcm"] }) })
+        scope {
+            let tarea = fork { atender_voz(canal, avisos) }
+            let primero = avisos.recv_timeout(3 * SEGUNDO)
+            let segundo = avisos.recv_timeout(3 * SEGUNDO)
+            let _ = canal.send(.Cerrar)
+            std.tasks.Task.join_ok(move tarea)
+            assert primero is .Ok(a) && a.aviso is .Voz { sesion: "s1", clave: 1, resultado: .Texto { texto: "uno", .. } }
+            assert segundo is .Ok(b) && b.aviso is .Voz { sesion: "s1", clave: 2, resultado: .Texto { texto: "dos", .. } }
+            assert avisos.try_recv() is .Err(.Empty)
+        }
+        let q = http.ClientStubCtrl.requests()
+        assert q.len() == 9 && q[1].url.ends_with("/status") && q[2].url.ends_with("/status") && q[4].url.ends_with("/status")
+        assert q[3].body == q[5].body && q[5].body != q[8].body
+        assert q[3].timeout.total_ms == 119_900 && q[5].timeout.total_ms == 119_700 && q[8].timeout.total_ms == 120_000
+        assert std.sys.Fs.exists(TOMA_VOZ)? && http.ClientStubCtrl.open_body_count() == 0
+    }
+}
+
+test "Parakeet corta la espera por cantidad de intentos o por plazo de la grabación" {
+    provide { std.sys.Clock.Test, std.sys.MemFs, http.Client.Stub(http.ClientStubConfig {}), LlaveroMemoria } {
+        voz_ficticia(VOZ_LISTA)
+        http.ClientStubCtrl.on_post("/api/voice/transcribe", 400, VOZ_BUSY)
+        std.sys.Fs.make_dir_all("/prueba/s1")?
+        std.sys.Fs.write(TOMA_VOZ, [1, 0])?
+        let t = T3Voz { origen: VOZ_LOCAL.clone(), ficha: "prueba", pcm16: true }
+        assert (try transcribir_voz(t, "s1", [TOMA_VOZ], 120 * SEGUNDO, false)) is .Err(e) && e.motivo == VOZ_OCUPADA
+        assert http.ClientStubCtrl.request_count() == 14 && std.sys.Clock.now() == 3_100_000_000
+        http.ClientStubCtrl.clear_requests()
+        let vence = std.sys.Clock.now() + 100_000_000
+        assert (try transcribir_voz(t, "s1", [TOMA_VOZ], vence, false)) is .Err(f) && f.motivo == VOZ_TIEMPO
+        let q = http.ClientStubCtrl.requests()
+        assert q.len() == 2 && q[0].timeout.total_ms == 100 && q[1].timeout.total_ms == 100
+        assert std.sys.Clock.now() < vence && http.ClientStubCtrl.open_body_count() == 0
+    }
+}
+
+test "Parakeet no repite un POST con rechazo permanente, error ambiguo o respuesta ilegible" {
+    for caso in [(400u16, r#"{"code":"invalid_request","reason":"invalid_audio"}"#), (400, r#"{"reason":"speech_unavailable"}"#),
+        (401, VOZ_BUSY.clone()), (409, "{}"), (429, "{}"), (500, VOZ_BUSY.clone()), (200, "{}")] {
+        provide { std.sys.MemFs, http.Client.Stub(http.ClientStubConfig {}), LlaveroMemoria } {
+            voz_ficticia(VOZ_LISTA)
+            http.ClientStubCtrl.on_post("/api/voice/transcribe", caso.0, caso.1)
+            std.sys.Fs.make_dir_all("/prueba/s1")?
+            std.sys.Fs.write(TOMA_VOZ, [1, 0])?
+            assert paso_de_prueba(.Transcribir { rutas: [TOMA_VOZ.clone()] }) is .Error { .. }
+            assert http.ClientStubCtrl.request_count() == 3 && http.ClientStubCtrl.open_body_count() == 0
+        }
+    }
+}
+
+/// Hacer coincidir la cancelación con la primera espera sin depender del reloj real.
+priv layer PausaVoz(empezo: std.sync.Channel<bool>, espera: std.sync.Channel<bool>): std.sys.Clock {
+    fn now() -> u64 { 0 }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: 0 } }
+    fn zone_offset(_t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
+    fn sleep(_d: std.time.Duration) {
+        let _ = empezo.send(true)
+        let _ = espera.recv_timeout(10 * SEGUNDO)
+    }
+}
+
+test "Parakeet cancela durante la espera sin reenviar la toma ni publicar un error tardío" {
+    let canal = std.sync.Channel.unbounded<RecadoVoz>()
+    let avisos = std.sync.Channel.unbounded<Novedad>()
+    let empezo = std.sync.Channel.unbounded<bool>()
+    let espera = std.sync.Channel.unbounded<bool>()
+    defer std.sync.Channel.release(move canal)
+    defer std.sync.Channel.release(move avisos)
+    defer std.sync.Channel.release(move empezo)
+    defer std.sync.Channel.release(move espera)
+    provide { std.tasks.PoolTasks, PausaVoz(empezo, espera), std.sys.MemFs, LlaveroMemoria, http.Client.Stub(http.ClientStubConfig {}) } {
+        voz_ficticia(VOZ_LISTA)
+        http.ClientStubCtrl.on_post("/api/voice/transcribe", 400, VOZ_BUSY)
+        http.ClientStubCtrl.on_post("/api/voice/models/prepare", 204, "")
+        std.sys.Fs.make_dir_all("/prueba/s1")?
+        std.sys.Fs.write(TOMA_VOZ, [1, 0])?
+        scope {
+            let tarea = fork { atender_voz(canal, avisos) }
+            let _ = canal.send(.Pedido { cual: pedido_voz_prueba("s1", 1, .Transcribir { rutas: [TOMA_VOZ.clone()] }) })
+            let inicio = empezo.recv_timeout(3 * SEGUNDO)
+            let _ = canal.send(.Pedido { cual: pedido_voz_prueba("s1", 2, .Cancelar) })
+            let _ = canal.send(.Pedido { cual: pedido_voz_prueba("s2", 3, .Estado) })
+            let final = avisos.recv_timeout(3 * SEGUNDO)
+            let _ = espera.send(true)
+            let _ = canal.send(.Cerrar)
+            std.tasks.Task.join_ok(move tarea)
+            assert inicio is .Ok(true)
+            assert final is .Ok(n) && n.aviso is .Voz { sesion: "s2", clave: 3, resultado: .Listo }
+            assert avisos.try_recv() is .Err(.Empty)
+        }
+        assert http.ClientStubCtrl.request_count() == 6 && http.ClientStubCtrl.open_body_count() == 0
+    }
+}
+
+/// Detener la respuesta de T3 hasta que la tarea reciba la cancelación.
+priv layer DescargaLenta(empezo: std.sync.Channel<bool>, espera: std.sync.Channel<bool>): http.Client needs { http.Client } {
+    fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
+        let resp = http.Client.open(req)?
+        if req.url.ends_with("/models/download") {
+            let _ = empezo.send(true)
+            let _ = espera.recv_timeout(10_000_000_000)
+        }
+        resp
+    }
+    ..
+}
+
+test "Parakeet interrumpe el pedido activo, descarta lo pendiente y conserva la sesión siguiente" {
+    let canal = std.sync.Channel.unbounded<RecadoVoz>()
+    let avisos = std.sync.Channel.unbounded<Novedad>()
+    let empezo = std.sync.Channel.unbounded<bool>()
+    let espera = std.sync.Channel.unbounded<bool>()
+    provide { std.tasks.PoolTasks, std.sys.Clock.Test, std.sys.MemFs, LlaveroMemoria, http.Client.Stub(http.ClientStubConfig {}), DescargaLenta(empezo, espera) } {
+        voz_ficticia(VOZ_SIN_MODELO)
+        http.ClientStubCtrl.on_get("/api/voice/models", 200, SIN_PARAKEET)
+        http.ClientStubCtrl.on_post("/api/voice/models/download", 200, CON_PARAKEET)
+        http.ClientStubCtrl.on_post("/api/voice/models/cancel", 200, SIN_PARAKEET)
+        scope {
+            let tarea = fork { atender_voz(canal, avisos) }
+            let _ = canal.send(.Pedido { cual: pedido_voz_prueba("s1", 1, .Descargar) })
+            let inicio = empezo.recv_timeout(3_000_000_000)
+            let _ = canal.send(.Pedido { cual: pedido_voz_prueba("s1", 2, .Transcribir { rutas: [TOMA_VOZ.clone()] }) })
+            let _ = canal.send(.Pedido { cual: pedido_voz_prueba("s2", 3, .Estado) })
+            let _ = canal.send(.Pedido { cual: pedido_voz_prueba("s1", 4, .Cancelar) })
+            let final = avisos.recv_timeout(3_000_000_000)
+            let _ = espera.send(true)
+            let _ = canal.send(.Cerrar)
+            std.tasks.Task.join_ok(move tarea)
+            assert inicio is .Ok(true)
+            assert final is .Ok(n) && n.de == "local" && n.aviso is .Voz { sesion: "s2", clave: 3, resultado: .Falta }
+            assert avisos.try_recv() is .Err(.Empty)
+        }
+        let pedidos = http.ClientStubCtrl.requests()
+        assert pedidos.len() == 8 && pedidos[4].url.ends_with("/models/cancel")
+        assert http.ClientStubCtrl.open_body_count() == 0
+    }
+    std.sync.Channel.release(move canal)
+    std.sync.Channel.release(move avisos)
+    std.sync.Channel.release(move empezo)
+    std.sync.Channel.release(move espera)
+}
+
+/// Opcional. T4_PARAKEET apunta a una carpeta privada con "enlace" de un T3 local de
+/// prueba recién creado, sin modelos. No instala nada, no usa el micrófono ni el llavero real.
+test "Parakeet en vivo consulta el catálogo de un T3 local nuevo sin descargar" {
+    provide { std.sys.Host, std.tasks.PoolTasks, LlaveroMemoria, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+        let casa = std.sys.Env.var("T4_PARAKEET") ?? return
+        if casa.is_empty() { return }
+        let .Some(e) = leer_enlace(std.sys.Fs.read_text("$casa/enlace")?) else { assert false; return }
+        let .Some(origen) = origen_voz(e.direccion) else { assert false; return }
+        let (servidor, ficha) = canjear(EnlaceDeVinculo { direccion: origen, codigo: e.codigo })?
+        assert Llavero.guardar(servidor.id, ficha)
+        let d = std.sync.Mutex.new<Option<T3Voz>>(.None)
+        let resultado = procesar_voz(PedidoVoz { servidor, sesion: "s1", clave: 1, paso: .Estado }, d)
+        let _ = std.sync.Mutex.into_inner(move d)
+        if resultado is .Error { motivo } { std.r#test.fail_msg(motivo) }
+        assert resultado is .Falta
+        std.sys.Stdio.eprintln("T3 local confirmó que ofrece Parakeet Ultra y todavía no está instalado.")
+    }
+}
+
+/// Simular «acá» al final de un segundo de audio. La frase entera dura
+/// 1,6 s; en los prefijos de 0,8 y 0,9 s todavía no está la palabra.
+priv layer HablaPorPartes: http.Client needs { http.Client, http.ClientStubCtrl, Llavero } {
+    fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
+        let resp = http.Client.open(req)?
+        let n = http.ClientStubCtrl.request_count()
+        if n == 3 || n == 5 || n == 7 {
+            http.ClientStubCtrl.clear_routes()
+            voz_ficticia(VOZ_LISTA)
+            if n == 3 { http.ClientStubCtrl.on_post("/api/voice/transcribe", 200, r#"{"text":"Cambialo"}"#) }
+            else { http.ClientStubCtrl.on_post("/api/voice/transcribe", 200, r#"{"text":"Cambialo acá"}"#) }
+        }
+        resp
+    }
+    ..
+}
+
+test "Parakeet solo vuelve a oír prefijos locales para ubicar una seña si se comparte ventana" {
+    for activo in [false, true] {
+        provide { std.sys.MemFs, http.Client.Stub(http.ClientStubConfig {}), LlaveroMemoria, HablaPorPartes } {
+            voz_ficticia(VOZ_LISTA)
+            http.ClientStubCtrl.on_post("/api/voice/transcribe", 200, r#"{"text":"Cambialo acá por otro color"}"#)
+            std.sys.Fs.make_dir_all("/prueba/s1")?
+            let pcm = [0u8 for _ in 0..51200u64]
+            std.sys.Fs.write(TOMA_VOZ, pcm)?
+            let .Texto { texto, tiempos } = paso_de_prueba(.Transcribir { rutas: [TOMA_VOZ.clone()], ubicar: activo }) else { assert false; return }
+            assert texto == "Cambialo acá por otro color"
+            let peticiones = http.ClientStubCtrl.requests()
+            if !activo {
+                assert tiempos.is_empty() && peticiones.len() == 3
+                continue
+            }
+            assert tiempos == [1000u64] && peticiones.len() == 9
+            let largos = [1600u64, 800, 1200, 1000]
+            for i in 0..largos.len() {
+                let q = peticiones[2 + i * 2]
+                assert q.url == "$VOZ_LOCAL/api/voice/transcribe"
+                let .Bytes(datos) = q.body else { assert false; return }
+                assert datos.len() == 4 + OPCIONES_VOZ.len() + largos[i] * 32
+                if i > 0 { assert q.timeout.total_ms <= 1500 }
+            }
+            let nota = nota_de_voz(texto, 3000, 4600, 7, [3000 + tiempos[0]])
+            assert nota.senas.len() == 1 && nota.senas[0].ms == 4000
+        }
+    }
+}
+
+test "Parakeet no relee una pregunta aunque la frase contenga acá" {
+    provide { std.sys.MemFs, http.Client.Stub(http.ClientStubConfig {}), LlaveroMemoria } {
+        voz_ficticia(VOZ_LISTA)
+        http.ClientStubCtrl.on_post("/api/voice/transcribe", 200, r#"{"text":"¿Qué hace acá?"}"#)
+        std.sys.Fs.make_dir_all("/prueba/s1")?
+        std.sys.Fs.write(TOMA_VOZ, [0u8 for _ in 0..25600u64])?
+        assert paso_de_prueba(.Transcribir { rutas: [TOMA_VOZ.clone()], ubicar: true }) is .Texto { texto: "¿Qué hace acá?", tiempos } && tiempos.is_empty()
+        assert http.ClientStubCtrl.request_count() == 3
+    }
+}
+
+/// En este audio de prueba se pronuncia «acá» cada cuatro décimas de segundo.
+priv layer SenasPorTiempo: http.Client needs { http.Client, http.ClientStubCtrl, Llavero } {
+    fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
+        if req.url.ends_with("/api/voice/transcribe") && req.body is .Bytes(pcm) {
+            let ms = (pcm.len() - 4 - OPCIONES_VOZ.len()) / 32
+            let t = "Poné"
+            for _ in 0..(ms / 400) { t.push(" acá") }
+            http.ClientStubCtrl.clear_routes()
+            voz_ficticia(VOZ_LISTA)
+            http.ClientStubCtrl.on_post("/api/voice/transcribe", 200, "{\"text\":${js(t)}}")
+        }
+        http.Client.open(req)?
+    }
+    ..
+}
+
+test "Parakeet busca también la sexta y la séptima repetición de acá" {
+    provide { std.sys.MemFs, http.Client.Stub(http.ClientStubConfig {}), LlaveroMemoria, SenasPorTiempo } {
+        voz_ficticia(VOZ_LISTA)
+        std.sys.Fs.make_dir_all("/prueba/s1")?
+        std.sys.Fs.write(TOMA_VOZ, [0u8 for _ in 0..102400u64])?
+        let .Texto { texto, tiempos } = paso_de_prueba(.Transcribir { rutas: [TOMA_VOZ.clone()], ubicar: true }) else { assert false; return }
+        assert texto == "Poné acá acá acá acá acá acá acá acá"
+        assert tiempos.len() == 8
+        for i in 0..tiempos.len() {
+            let ms = (i + 1) * 400
+            assert tiempos[i] >= ms && tiempos[i] <= ms + 200
+        }
+    }
+}
+
+test "Parakeet espera al dictado anterior al preparar la siguiente toma" {
+    provide { std.sys.Clock.Test, std.sys.MemFs, LlaveroMemoria, http.Client.Stub(http.ClientStubConfig {}), ParakeetEnUso } {
+        voz_ficticia(VOZ_TRANSCRIBIENDO)
+        let t = t3_de_voz(pedido_voz_prueba("p", 1, .Estado).servidor)?
+        assert estado_para_dictar(t)?.listo && http.ClientStubCtrl.request_count() == 3
+    }
+}

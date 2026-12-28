@@ -1,0 +1,324 @@
+namespace t4
+
+priv fn cur(s: str) -> std.json.Cursor { std.json.Cursor.new(s) }
+
+test "un hilo: estado, tareas de fondo y los que no van en la lista" {
+    let h = leer_hilo(cur("""
+        {"id":"h1","projectId":"p1","title":"Blood","status":"completed","activeRunId":null,
+         "latestRunCompletedAt":"2026-07-02T10:00:00Z","lastVisitedAt":"2026-07-01T10:00:00Z",
+         "lineage":{"relationshipToParent":null},
+         "pendingBackgroundTasks":[{"taskId":"t1","kind":"subagent","description":"Tune code","childThreadId":"h9"}]}
+        """))?
+    assert h.estado == .Listo && h.nuevo() && !h.oculto
+    assert h.tareas.len() == 1 && h.tareas[0].hijo == "h9"
+    let ocultos = [
+        r#"{"id":"a","lineage":{"relationshipToParent":"subagent"}}"#
+        r#"{"id":"b","lineage":{"sideChat":true}}"#
+        r#"{"id":"c","lineage":{"workflowStep":true}}"#
+        r#"{"id":"d","archivedAt":"2026-07-01T10:00:00Z"}"#
+    ]
+    for o in ocultos { assert leer_hilo(cur(o))?.oculto }
+    assert leer_hilo(cur(r#"{"id":"e","status":"running","pendingRuntimeRequest":{"kind":"user_input"}}"#))?.estado == .Pregunta
+    assert leer_hilo(cur(r#"{"id":"f","status":"running","pendingRuntimeRequest":{"kind":"command"}}"#))?.estado == .Permiso
+    assert leer_hilo(cur(r#"{"id":"g","status":"idle","activeRunId":"r1"}"#))?.estado == .Trabajando
+}
+
+test "la barra de espera dice lo mismo que T3" {
+    let casos = [
+        ("[]", "")
+        (r#"[{"taskId":"1","kind":"subagent","description":"Tune code"}]"#, "Waiting · Tune code")
+        (r#"[{"taskId":"1","kind":"subagent"}]"#, "Waiting on a subagent")
+        (r#"[{"taskId":"1","kind":"command","description":"npm run dev"}]"#, "Running · npm run dev")
+        (r#"[{"taskId":"1","kind":"command","description":"cargo test","awaited":true}]"#, "Waiting · cargo test")
+        (r#"[{"taskId":"1","kind":"subagent"},{"taskId":"2","kind":"command"},{"taskId":"3","kind":"subagent"}]"#, "Waiting on 2 subagents and 1 command")
+        (r#"[{"taskId":"1","kind":"monitor"},{"taskId":"2","kind":"command"}]"#, "Running 1 command and 1 monitor")
+        (r#"[{"taskId":"1","kind":"command","description":"Unlock phone","needsUserAction":true}]"#, "Waiting on you · Unlock phone")
+    ]
+    for c in casos {
+        let ts = leer_tareas(cur("{\"pendingBackgroundTasks\":${c.0}}"))?
+        assert texto_de_espera(ts) == c.1
+    }
+}
+
+test "el aviso de un subagente encuentra su agente y su título" {
+    let tabla = [
+        leer_subagente(cur(r#"{"id":"s1","childThreadId":"h9","title":"Nexus","driver":"codex","status":"completed","result":"ok"}"#))
+        leer_subagente(cur(r#"{"id":"s2","childThreadId":null,"title":null,"prompt":"\nReview it\nmore","driver":"remote","providerInstanceId":"claudeAgent","status":"idle","parked":true}"#))
+    ]
+    assert !tabla[0].corriendo() && tabla[1].corriendo()
+    assert tabla[1].titulo == "Review it" && tabla[1].proveedor == "claudeAgent"
+
+    let por_hilo = leer_item(cur(r#"{"id":"n1","ordinal":2,"type":"notification","status":"completed","summary":"Done","outcome":"completed","source":{"kind":"delegated_task","childThreadId":"h9","taskIds":["x"]}}"#))?
+    assert por_hilo.tipo == .AvisoSubagente
+    let Some(a) = subagente_de(por_hilo, tabla) else { assert false; return }
+    assert a.titulo == "Nexus" && a.proveedor == "codex"
+
+    // Sin hilo hijo: se cruza por la tarea.
+    let por_tarea = leer_item(cur(r#"{"id":"n2","type":"notification","status":"completed","summary":"Done","source":{"kind":"background_task","work":"subagent","taskIds":["s2"]}}"#))?
+    assert por_tarea.tipo == .AvisoSubagente
+    let Some(b) = subagente_de(por_tarea, tabla) else { assert false; return }
+    assert b.titulo == "Review it"
+
+    let otro = leer_item(cur(r#"{"id":"n3","type":"notification","status":"completed","summary":"CI passed","source":{"kind":"scheduled_task"}}"#))?
+    assert otro.tipo == .Aviso && otro.texto == "CI passed"
+    assert subagente_de(otro, tabla) is .None
+}
+
+test "html_render: dónde viene y cuánto mide" {
+    let r = "{\"htmlRender\":{\"attachmentId\":\"a1\",\"title\":\"Demo\",\"height\":900,\"heights\":[[720,380],[360,540]]}}"
+    let formas = [r.clone(), "{\"structuredContent\":$r}", "{\"content\":[{\"type\":\"text\",\"text\":${js(r)}}]}"]
+    for salida in formas {
+        let it = leer_item(cur("{\"id\":\"i\",\"type\":\"dynamic_tool\",\"status\":\"completed\",\"toolName\":\"mcp__t3-code__html_render\",\"output\":$salida}"))?
+        assert it.tipo == .Html && it.texto == "Demo"
+    }
+    let Some(h) = leer_html(cur(r)) else { assert false; return }
+    // Entre dos medidas gana la más alta; más ancho que todas, la última; más angosto, la primera.
+    assert h.alto_para(500) == 540 && h.alto_para(720) == 380 && h.alto_para(2000) == 380 && h.alto_para(100) == 540
+
+    // Pidió menos de lo que mide a 728: se respeta lo pedido.
+    let Some(corto) = leer_html(cur(r#"{"htmlRender":{"attachmentId":"a","height":300,"heights":[[360,900],[728,600]]}}"#)) else { assert false; return }
+    assert corto.titulo == "HTML" && corto.alto_para(360) == 300
+
+    // Un par inválido descarta la tabla; sin tabla queda el alto pedido, entre 80 y 2000.
+    let Some(mala) = leer_html(cur(r#"{"htmlRender":{"attachmentId":"a","height":5000,"heights":[[360,900],[0,600]]}}"#)) else { assert false; return }
+    assert mala.alturas.is_empty() && mala.alto_para(360) == 2000
+    assert leer_html(cur(r#"{"isError":true,"htmlRender":{"attachmentId":"a"}}"#)) is .None
+}
+
+test "permisos y preguntas, ida y vuelta" {
+    let solo = leer_item(cur(r#"{"id":"i0","type":"approval_request","status":"waiting","requestId":"q0","prompt":"git push"}"#))?
+    assert solo.opciones.len() == 4 && solo.opciones[0].valor == "accept" && solo.opciones[2].valor == "decline"
+    let p = leer_item(cur(r#"{"id":"i1","type":"approval_request","status":"waiting","requestId":"q1","prompt":"Run rm?","options":[{"decision":"accept","label":"Allow"},{"decision":"decline","label":"Deny"}]}"#))?
+    assert p.tipo == .Permiso && p.activo && p.opciones.len() == 2 && p.opciones[1].valor == "decline"
+    let c = cur(orden_permiso(Para { id: "c1", hilo: "h1" }, p.pedido, p.opciones[0].valor))
+    assert c.field("decision")?.as_str()? == "accept" && c.field("requestId")?.as_str()? == "q1"
+
+    let q = leer_item(cur(r#"{"id":"i2","type":"user_input_request","status":"waiting","requestId":"q2","questions":[{"id":"color","header":"Color","question":"Which?","options":[{"label":"Red","description":"Red"},{"label":"Blue","value":"b"}],"multiSelect":true}]}"#))?
+    assert q.preguntas.len() == 1 && q.preguntas[0].varias && q.preguntas[0].libre
+    assert q.preguntas[0].opciones[1].valor == "b" && q.preguntas[0].opciones[0].detalle == ""
+    let resp = [
+        Respuesta { pregunta: "color", valores: ["Red", "b"], varias: true }
+        Respuesta { pregunta: "di \"hola\"", valores: ["a\nb"], varias: false }
+    ]
+    let o = cur(orden_respuestas(Para { id: "c2", hilo: "h1" }, q.pedido, resp)).field("answers")?
+    assert o.field("color")?.kind()? is .Array
+    assert o.field("di \"hola\"")?.as_str()? == "a\nb"
+}
+
+test "un trozo de texto entra donde dice, en unidades UTF-16" {
+    assert con_trozo("", 0, "Hola") == .Some("Hola")
+    assert con_trozo("ñ😀", 3, "!") == .Some("ñ😀!")
+    // Si se repite desde antes, pisa; si falta algo en el medio, no encaja.
+    assert con_trozo("Hola", 2, "la, vos") == .Some("Hola, vos")
+    assert con_trozo("Hola", 9, "x") is .None
+    assert con_trozo("😀", 1, "x") is .None
+}
+
+test "las órdenes son JSON válido aunque el texto traiga de todo" {
+    let raro = "comillas \" barra \\ salto\n ñ 😀"
+    let c = cur(orden_mensaje(Para { id: "c", hilo: "h" }, Mensaje { id: "m", texto: raro.clone() }))
+    assert c.field("text")?.as_str()? == raro && c.field("type")?.as_str()? == "message.dispatch"
+    assert c.field("dispatchMode")?.field("type")?.as_str()? == "start_immediately"
+    assert cur(orden_frenar(Para { id: "c", hilo: "h" }, "r")).field("runId")?.as_str()? == "r"
+    assert cur(orden_parar(Para { id: "c", hilo: "h" })).field("type")?.as_str()? == "thread.stop"
+}
+
+test "las secciones de la barra, leídas del servidor" {
+    let ahora = "2026-07-02T10:00:00Z"
+    let casos = [
+        (r#"{"id":"a","status":"running","activeRunId":"r"}"#, Seccion.Trabajando), (r#"{"id":"b","status":"completed"}"#, Seccion.Activo)
+        (r#"{"id":"c","status":"completed","snoozedUntil":"2026-07-03T10:00:00.000Z","snoozedAt":"2026-07-01T10:00:00.000Z"}"#, Seccion.Pospuesto)
+        (r#"{"id":"d","status":"completed","snoozedUntil":"2026-07-02T09:00:00.000Z","snoozedAt":"2026-07-01T10:00:00.000Z"}"#, Seccion.Activo)
+        // Lo que espera a otro agente también trabaja; un servidor de desarrollo, o algo que tiene que hacer la persona, no.
+        (r#"{"id":"w","status":"waiting"}"#, Seccion.Trabajando), (r#"{"id":"w1","status":"completed","pendingBackgroundTasks":[{"taskId":"t","kind":"subagent"}]}"#, Seccion.Trabajando)
+        (r#"{"id":"w2","status":"completed","pendingBackgroundTasks":[{"taskId":"t","kind":"command","awaited":true}]}"#, Seccion.Trabajando)
+        (r#"{"id":"w3","status":"completed","pendingBackgroundTasks":[{"taskId":"t","kind":"command"}]}"#, Seccion.Activo)
+        (r#"{"id":"w4","status":"completed","pendingBackgroundTasks":[{"taskId":"t","kind":"subagent","needsUserAction":true}]}"#, Seccion.Activo)
+        (r#"{"id":"w5","status":"completed","pendingRuntimeRequest":{"kind":"user_input"},"pendingBackgroundTasks":[{"taskId":"t","kind":"subagent"}]}"#, Seccion.Activo)
+        (r#"{"id":"w6","status":"completed","pendingRuntimeRequest":{"kind":"command"},"pendingBackgroundTasks":[{"taskId":"t","kind":"subagent"}]}"#, Seccion.Activo)
+        (r#"{"id":"w7","status":"completed","settledOverride":"settled","pendingBackgroundTasks":[{"taskId":"t","kind":"subagent"}]}"#, Seccion.Terminado)
+        (r#"{"id":"e","status":"completed","settledOverride":"settled","settledAt":"2026-07-01T10:00:00.000Z"}"#, Seccion.Terminado)
+    ]
+    for c in casos { assert leer_hilo(cur(c.0))?.seccion(ahora) == c.1 }
+}
+
+test "retrocede lo que trabaja y lo ya leído, no lo que tiene algo para la persona" {
+    let (antes, luego) = ("2026-07-01T10:00:00.000Z", "2026-07-01T11:00:00.000Z")
+    let h = Hilo { id: "h", proyecto: "", titulo: "", fin: antes.clone(), visto: luego.clone() }
+    let sin_ver = Hilo { fin: luego, visto: antes, ..h.clone() }
+    for c in [(h.clone(), true), (Hilo { estado: .Trabajando, ..h.clone() }, true), (Hilo { estado: .Espera, ..sin_ver.clone() }, true), (Hilo { estado: .Permiso, ..h.clone() }, true), (Hilo { estado: .Fallo, ..h.clone() }, true)
+        (sin_ver.clone(), false), (Hilo { estado: .Pregunta, ..h.clone() }, false), (Hilo { estado: .Permiso, ..sin_ver.clone() }, false), (Hilo { estado: .Fallo, ..sin_ver.clone() }, false)
+        (Hilo { estado: .Fallo, visto: "", ..h.clone() }, false)] { assert c.0.retrocede() == c.1 }
+}
+
+test "un hilo que se pasó a otra computadora dice dónde sigue, y solo si ya se fue" {
+    let casos = [
+        (r#"{"id":"a","handoff":{"state":"departed","handoffId":"x","environmentId":"s2","label":"asus","threadId":"thread:import:1"}}"#, "s2:thread:import:1")
+        (r#"{"id":"a","handoff":{"state":"departing","handoffId":"x","environmentId":"s2","label":"asus"}}"#, ""), (r#"{"id":"a","handoff":{"state":"pending","handoffId":"x","environmentId":"s2","label":"asus"}}"#, "")
+        (r#"{"id":"a","handoff":{"state":"failed","handoffId":"x","environmentId":"s2","label":"asus","lastError":"no"}}"#, ""), (r#"{"id":"a"}"#, "")
+    ]
+    for c in casos { assert leer_hilo(cur(c.0))?.sigue_en == c.1 }
+}
+
+test "la salida de una herramienta: entera, omitida, vencida o ninguna" {
+    let casos = [
+        (r#""output":"hola""#, Salida.Entera), (r#""outputOmitted":true"#, Salida.Omitida)
+        (r#""outputExpired":true,"outputOmitted":true"#, Salida.Vencida), (r#""status":"completed""#, Salida.SinSalida)
+    ]
+    for c in casos { assert leer_item(cur("{\"id\":\"i\",\"type\":\"command_execution\",\"input\":\"ls\",${c.0}}"))?.salida == c.1 }
+}
+
+test "qué subagente se puede frenar" {
+    let casos = [
+        (r#""origin":"app_owned","runId":"r","childThreadId":"h","status":"running""#, true)
+        (r#""origin":"app_owned","runId":"r","childThreadId":"h","status":"completed""#, false)
+        (r#""origin":"provider_native","runId":"r","status":"running""#, false)
+        (r#""origin":"provider_native","nativeTaskRef":{"strength":"strong","nativeId":"task"},"runId":"r","status":"running""#, true)
+        (r#""origin":"provider_native","nativeTaskRef":{"strength":"strong","nativeId":null},"runId":"r","status":"running""#, false)
+        (r#""origin":"provider_native","nativeTaskRef":{"strength":"weak","nativeId":"task"},"runId":"r","status":"running""#, false)
+        (r#""origin":"provider_native","nativeTaskRef":{"strength":"strong","nativeId":"task"},"runId":null,"status":"running""#, false)
+    ]
+    for tipo in ["claudeAgent", "githubCopilot"] {
+        for c in casos { assert leer_subagente(cur("{\"id\":\"s\",\"driver\":\"$tipo\",${c.0}}")).frenable() == c.1 }
+    }
+    assert !leer_subagente(cur(r#"{"driver":"remote","providerInstanceId":"githubCopilot","origin":"provider_native","nativeTaskRef":{"strength":"strong","nativeId":"t"},"status":"running","runId":"r"}"#)).frenable()
+    let r = leer_subagente(cur(r#"{"id":"s","driver":"codex","status":"running","childThreadId":null,"remoteChild":{"environmentId":"e2","threadId":"h7","label":"asus"}}"#))
+    assert r.servidor_hijo == "e2" && r.hijo == "h7" && r.nombre_servidor == "asus"
+}
+
+test "las órdenes de un hilo y el lanzamiento" {
+    let p = Para { id: "c", hilo: "h" }
+    for t in ["thread.settle", "thread.archive", "thread.delete"] { assert cur(orden_simple(p, t)).field("type")?.as_str()? == t }
+    assert cur(orden_volver(p, "thread.unsnooze")).field("reason")?.as_str()? == "user"
+    assert cur(orden_posponer(p, "2026-07-02T10:00:00Z")).field("snoozedUntil")?.as_str()? == "2026-07-02T10:00:00Z"
+    assert cur(orden_renombrar(p, "a \"b\"")).field("title")?.as_str()? == "a \"b\""
+    let f = cur(orden_frenar_subagente(p, "r", "s"))
+    assert f.field("runId")?.as_str()? == "r" && f.field("subagentId")?.as_str()? == "s"
+    let l = cur(orden_lanzar(p, "p", Eleccion { instancia: "codex", modelo: "luna" }, Modo { permisos: "auto", plan: true }, Mensaje { id: "m", texto: "Una línea\notra" }))
+    assert l.field("title")?.as_str()? == "Una línea" && l.field("modelSelection")?.field("instanceId")?.as_str()? == "codex"
+    assert l.field("initialMessage")?.field("text")?.as_str()? == "Una línea\notra"
+    assert cur(orden_proyecto("c", Proyecto { id: "p", titulo: "T4", ruta: "/x" })).field("workspaceRoot")?.as_str()? == "/x"
+}
+
+test "un mensaje con adjuntos y contexto, y las tres formas de entregarlo" {
+    let p = Para { id: "c", hilo: "h" }
+    let foto = Adjunto { id: "a1", nombre: "x \"y\".png", mime: "image/png", bytes: 12, imagen: true }
+    let m = Mensaje { id: "m", texto: "mirá", adjuntos: [foto], registros: ["{\"kind\":\"response\"}"] }
+    let c = cur(orden_mensaje(p, Mensaje { entrega: .Guiar, ..m.clone() }))
+    assert c.field("deliveryIntent")?.as_str()? == "steer" && c.field("context")?.field("records")?.index(0)?.field("kind")?.as_str()? == "response"
+    let a = c.field("attachments")?.index(0)?
+    assert a.field("type")?.as_str()? == "image" && a.field("name")?.as_str()? == "x \"y\".png" && a.field("sizeBytes")?.as_u64()? == 12
+    // Lo que se escribe es lo que se lee.
+    assert leer_adjuntos(c)?[0] == Adjunto { id: "a1", nombre: "x \"y\".png", mime: "image/png", bytes: 12, imagen: true }
+    let q = cur(orden_mensaje(p, Mensaje { entrega: .Cola, ..m.clone() }))
+    assert q.field("dispatchMode")?.field("type")?.as_str()? == "queue_after_active" && hay(q, "deliveryIntent") is .None
+}
+
+test "las órdenes de la cola y de los ajustes de un hilo" {
+    let p = Para { id: "c", hilo: "h" }
+    assert cur(orden_adelantar(p, "r2", "")).field("type")?.as_str()? == "queued-run.start"
+    assert cur(orden_adelantar(p, "r2", "r1")).field("targetRunId")?.as_str()? == "r1"
+    assert cur(orden_mover(p, "r2", .None)).field("beforeRunId")?.kind()? is .Null
+    assert cur(orden_mover(p, "r2", .Some("r1"))).field("beforeRunId")?.as_str()? == "r1"
+    assert cur(orden_sacar(p, "r2")).field("type")?.as_str()? == "queued-run.cancel"
+    assert cur(orden_editar(p, "r2", Mensaje { id: "", texto: "b" })).field("text")?.as_str()? == "b"
+    let e = Eleccion { instancia: "codex", modelo: "luna" }.con_valor("effort", .Texto { texto: "high" }).con_valor("fast", .Prendido { si: true }).con_valor("effort", .Texto { texto: "low" })
+    let opciones = cur(orden_modelo(p, e)).field("modelSelection")?.field("options")?
+    assert opciones.index(0)?.field("value")?.as_bool()? && opciones.index(1)?.field("value")?.as_str()? == "low"
+    assert cur(orden_permisos(p, "auto")).field("runtimeMode")?.as_str()? == "auto"
+    assert cur(orden_plan(p, true)).field("interactionMode")?.as_str()? == "plan"
+}
+
+test "un mensaje en cola sale de su corrida y su mensaje" {
+    let r = leer_corrida(cur(r#"{"id":"r2","ordinal":7,"status":"queued","queuePosition":2,"queueHeld":true,"userMessageId":"m2","outputSchema":null}"#))?
+    assert r.estado == "queued" && r.en_cola.posicion == 2 && r.en_cola.orden == 7 && r.en_cola.retenida && !r.en_cola.aparte
+    let q = r.en_cola.clone()
+    q.leer_mensaje(cur(r#"{"id":"m2","text":"después","attachments":[],"context":{"version":1,"records":[{"a":1}]}}"#))?
+    assert q.texto == "después" && q.registros == ["{\"a\":1}"] && !q.automatico
+    q.leer_mensaje(cur(r#"{"id":"m2","text":"x","notification":{"kind":"y"}}"#))?
+    assert q.automatico
+    let casos = [
+        (r#"{"supportsActiveSteering":true}"#, Guia.Puede), (r#"{"supportsInterrupt":true,"supportsSteeringByInterruptRestart":true}"#, Guia.Puede)
+        (r#"{"supportsInterrupt":true}"#, Guia.NoPuede)
+    ]
+    for c in casos { assert leer_guia(cur("{\"status\":\"ready\",\"capabilities\":{\"turns\":${c.0}}}")) == .Some(c.1) }
+    assert leer_guia(cur(r#"{"status":"stopped"}"#)) is .None
+}
+
+test "cuánto ocupa la conversación: vale lo último que se midió en la que está activa" {
+    let foto = leer_contexto(cur("""
+        {"thread":{"activeProviderThreadId":"pt"},
+         "providerThreads":[{"id":"viejo","contextUsage":{"usedTokens":999,"maxTokens":1000},"updatedAt":"2026-12-25T12:00:00Z"},
+                            {"id":"pt","contextUsage":{"usedTokens":10,"maxTokens":200000},"updatedAt":"2026-12-25T09:00:00Z"}],
+         "providerTurns":[{"providerThreadId":"pt","tokenUsage":{"usedTokens":50000,"maxTokens":200000,"updatedAt":"2026-12-25T10:00:00Z"}},
+                          {"providerThreadId":"pt","tokenUsage":null}],
+         "turnItems":[{"type":"compaction","status":"completed","providerThreadId":"pt","afterTokenCount":8000,"completedAt":"2026-12-25T11:00:00Z"},{"type":"assistant_message"}]}
+        """))?
+    assert foto.usado == 8000 && foto.tope == 200_000 && foto.de == "pt" && foto.medido
+    // Lo que sigue llega de a uno.
+    let turno = contexto_de_evento(cur(r#"{"type":"provider-turn.updated","payload":{"providerThreadId":"pt","tokenUsage":{"usedTokens":9000,"maxTokens":200000,"updatedAt":"2026-12-25T11:05:00Z"}}}"#))? ?? Contexto {}
+    assert foto.con(turno).usado == 9000
+    // Uno atrasado, o lo que quedó anotado en la conversación, no pisa lo medido.
+    assert foto.con(Contexto { cuando: "2026-12-25T10:30:00Z", ..turno.clone() }).usado == 8000
+    assert foto.con(Contexto { medido: false, ..turno.clone() }).usado == 8000
+    // Otra conversación del proveedor empieza de cero.
+    let otra = contexto_de_evento(cur(r#"{"type":"provider-thread.updated","payload":{"id":"pt2","ownerNodeId":null,"updatedAt":"2026-12-25T12:00:00Z"}}"#))? ?? Contexto {}
+    assert foto.con(otra) == Contexto { de: "pt2", cuando: "2026-12-25T12:00:00Z" }
+    // La de un subagente no cuenta, y un servidor que no lo dice deja todo en cero.
+    assert contexto_de_evento(cur(r#"{"type":"provider-thread.updated","payload":{"id":"s","ownerNodeId":"n","contextUsage":{"usedTokens":1}}}"#))? is .None
+    assert contexto_de_evento(cur(r#"{"type":"message.updated","payload":{}}"#))? is .None && leer_contexto(cur("{}"))?.usado == 0
+    assert [fichas_cortas(n) for n in [0u64, 999, 1000, 82_400, 999_499, 999_500, 1_000_000, 1_250_000]] == ["0", "999", "1k", "82k", "999k", "1M", "1M", "1.3M"]
+}
+
+test "las tareas programadas, y cada cuánto corren" {
+    let cada_una = [
+        (r#"{"type":"interval","everyMs":1800000}"#, "Every 30m"), (r#"{"type":"interval","everyMs":7200000}"#, "Every 2h"), (r#"{"type":"interval","everyMs":86400000}"#, "Every 1d")
+        (r#"{"type":"fixed_time","timeOfDay":"09:30"}"#, "Daily at 09:30"), (r#"{"type":"fixed_time","timeOfDay":"09:30","weekdays":[1,5]}"#, "Mon, Fri at 09:30")
+        (r#"{"type":"webhook"}"#, "On webhook"), (r#"{"type":"once"}"#, "Once")
+    ]
+    for x in cada_una {
+        let t = leer_programadas("{\"tasks\":[{\"id\":\"t\",\"title\":\"T\",\"projectId\":\"p\",\"threadId\":null,\"enabled\":true,\"schedule\":${x.0}}]}")
+        assert t.len() == 1 && t[0].cada == x.1 && t[0].hilo == "" && t[0].prendida
+    }
+    assert leer_programadas("no es json").is_empty() && leer_programadas("{}").is_empty()
+}
+
+test "los scripts de un proyecto: los suyos, los del servidor o los que se le pusieron aparte" {
+    let p = leer_proyecto(cur(r#"{"id":"p","title":"T4","workspaceRoot":"/x","scripts":[{"id":"dev","name":"Dev","command":"bun dev","icon":"play","runOnWorktreeCreate":false,"stopOnSettle":true},{"id":"nada","name":"Nada","command":"  "}]}"#))?
+    assert p.scripts == [ScriptDeProyecto { id: "dev", nombre: "Dev", comando: "bun dev", hasta_terminar: true }]
+    let suyo = ProyectoLocal { id: "p", titulo: "T4", ruta: "/x", vcs: .Git, scripts: p.scripts.clone() }
+    let vacio = ProyectoLocal { scripts: [], ..suyo.clone() }
+    let general = leer_config(cur(r#"{"settings":{"defaultProjectScripts":[{"id":"g","name":"Test","command":"t"}]}}"#))?
+    assert [x.id.clone() for x in general.scripts_de(suyo)] == ["dev"] && [x.id.clone() for x in general.scripts_de(vacio)] == ["g"]
+    let aparte = leer_config(cur(r#"{"settings":{"defaultProjectScripts":[{"id":"g","name":"Test","command":"t"}],"projectScriptOverrides":{"p":[{"id":"o","name":"O","command":"o"}]}}}"#))?
+    assert [x.id.clone() for x in aparte.scripts_de(suyo)] == ["o"]
+}
+
+test "lanzamiento con solo una foto, varias o archivos tiene un título sin inventar texto de usuario" {
+    let p = Para { id: "c", hilo: "h" }
+    let e = Eleccion { instancia: "codex", modelo: "luna" }
+    let modo = Modo { permisos: "auto", plan: false }
+    let foto = Adjunto { id: "f", nombre: "photo.jpg", mime: "image/jpeg", imagen: true, bytes: 100 }
+    let pdf = Adjunto { id: "a", nombre: "Guía.pdf", mime: "application/pdf", imagen: false, bytes: 50 }
+    let voz = Adjunto { id: "b", nombre: "Voice.wav", mime: "audio/wav", imagen: false, bytes: 512 }
+    let casos: Vec<(Vec<Adjunto>, str)> = [
+        ([foto.clone()], "Attached image"), ([pdf.clone(), foto.clone(), foto], "Attached images"), ([pdf], "File: Guía.pdf"), ([voz], "Voice"), ([], "New thread")
+    ]
+    for caso in casos {
+        let m = Mensaje { id: "m", texto: "  \n", adjuntos: caso.0.clone() }
+        let orden = cur(orden_lanzar(p, "p", e, modo, m))
+        assert orden.field("title")?.as_str()? == caso.1
+        assert orden.field("initialMessage")?.field("text")?.as_str()? == "  \n"
+    }
+}
+
+test "chat T3: los mensajes históricos propios abren turno, los ajenos y las intervenciones no" {
+    let propio = leer_item(cur(r#"{"type":"user_message","id":"u","runId":"r","text":"Pedido"}"#))?
+    assert propio.abre_turno && !propio.intervencion
+    let ajeno = leer_item(cur(r#"{"type":"user_message","id":"a","runId":"r","createdBy":"agent"}"#))?
+    assert !ajeno.abre_turno && ajeno.ajeno
+    for intento in ["steer", "promoted_queued_to_steer", "queued_turn", "turn_start"] {
+        let it = leer_item(cur("{\"id\":\"u\",\"type\":\"user_message\",\"inputIntent\":${js(intento)}}"))?
+        assert it.abre_turno == !it.intervencion
+    }
+}

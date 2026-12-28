@@ -1,0 +1,347 @@
+/// Selección de un mensaje. Las puntas son bytes del texto visible, nunca posiciones en el Markdown.
+namespace t4
+
+/// Como en readAssistantText de T3: un salto entre bloques (también entre celdas),
+/// sin las viñetas, las marcas del texto ni los controles que acompañan al código.
+pub struct TextoRespuesta {
+    pub texto: str = ""
+    pub inicios: Vec<u64> = []
+}
+
+priv fn TextoRespuesta.agregar(mut r: TextoRespuesta, texto: str) {
+    if texto.len() == 0 { return }
+    if r.texto.len() > 0 { r.texto.push("\n") }
+    r.texto.push(texto)
+}
+
+pub fn texto_de_respuesta(bloques: [Bloque]) -> TextoRespuesta {
+    let r = TextoRespuesta {}
+    for b in bloques {
+        let n = r.texto.len()
+        if b.tabla is .Some(t) {
+            for fila in t.filas { for celda in fila { r.agregar(celda.texto) } }
+        } else if b.texto.trim().len() > 0 || b.imagenes.is_empty() { r.agregar(b.texto) }
+        r.inicios.push(if n > 0 && r.texto.len() > n { n + 1 } else { n })
+    }
+    r
+}
+
+/// Junto a dónde va la barra: un punto de un bloque, y si ahí se soltó un arrastre.
+@derive(Copy) pub struct PuntaPasaje { pub bloque: u64 = 0, pub x: f32 = 0.0, pub y: f32 = 0.0, pub suelta: bool = false }
+
+/// Lo que se apoyó con el dedo antes de saber si será desplazamiento, toque corto o pulsación larga.
+pub struct PulsadoPasaje { pub item: str, pub bloque: u64, pub local: u64, pub x: f32, pub y: f32, pub cuando: u64 }
+
+/// Posición en pantalla de los extremos y del bloque de referencia, actualizada por `anclarse`.
+@derive(Eq) pub struct VistaPasaje {
+    pub inicio: Option<ui.Rect> = .None
+    pub fin: Option<ui.Rect> = .None
+    pub marco: Option<ui.Rect> = .None
+    pub bloque_ref: u64 = 0
+    pub rect_ref: Option<ui.Rect> = .None
+}
+
+/// El texto original sirve para detectar si cambió la respuesta mientras se elegía.
+@derive(std.Default) pub struct Pasaje {
+    pub item: str = ""
+    pub mensaje: str = ""
+    pub original: str = ""
+    pub fuente: TextoRespuesta = TextoRespuesta {}
+    pub propio: bool = false
+    pub citas: Vec<CitaPasaje> = []
+    pub ancla: u64 = 0
+    pub cursor: u64 = 0
+    /// Palabra inicial de una pulsación larga en el celular; mientras sigue el arrastre, extiende por palabras.
+    pub primera: Option<(u64, u64)> = .None
+    pub abierto: bool = false
+    pub pulsado: Option<PulsadoPasaje> = .None
+    pub arrastra: bool = false
+    pub punta: PuntaPasaje = PuntaPasaje {}
+    pub vista: VistaPasaje = VistaPasaje {}
+    /// Al editar una cita guardada, la ventana sigue al chip en lugar de la selección.
+    pub chip: Option<ui.Id> = .None
+    pub editor: Escritura = Escritura {}
+}
+
+pub fn Pasaje.puntas(p: Pasaje) -> (u64, u64) { (std.num.min(p.ancla, p.cursor), std.num.max(p.ancla, p.cursor)) }
+
+/// Qué bloque contiene el inicio (`fin = false`) o el final (`fin = true`) del tramo elegido.
+pub fn Pasaje.bloque_de(p: Pasaje, byte: u64, fin: bool) -> u64 {
+    let n = p.fuente.inicios.len()
+    if n == 0 { return 0 }
+    let k: u64 = 0
+    if fin {
+        for i in 0..n {
+            if p.fuente.inicios[i] < byte { k = i }
+        }
+    } else {
+        for i in 0..n {
+            if p.fuente.inicios[i] <= byte { k = i }
+        }
+    }
+    k
+}
+
+pub fn Pasaje.elegido(p: Pasaje) -> str {
+    let (a, b) = p.puntas()
+    p.fuente.texto[a..b].clone()
+}
+
+priv fn Pasaje.de(p: Pasaje, it: Item) -> bool { p.item.len() > 0 && p.item == it.id && p.mensaje == it.mensaje && p.original == it.texto && p.propio == (it.tipo is .Usuario) && p.citas == it.citas }
+
+pub fn App.respuesta(s: App, item: str) -> Option<u64> {
+    for i in 0..s.items.len() { if s.items[i].id == item && (s.items[i].tipo is .Asistente | .Usuario) { return .Some(i) } }
+    .None
+}
+
+priv fn App.fuente_del_pasaje(s: App, item: str) -> Option<Item> {
+    let i = s.respuesta(item)?
+    let p = s.pasaje
+    if !(s.items[i].tipo is .Asistente) || !p.abierto || !p.de(s.items[i]) { return .None }
+    .Some(Item { id: item.clone(), tipo: .Asistente, mensaje: p.mensaje.clone(), texto: p.fuente.texto.clone() })
+}
+
+pub fn App.pasaje_elegido(s: App, item: str) -> Option<CitaPasaje> {
+    cita_pasaje(s.servidor, s.hilo, s.fuente_del_pasaje(item)?, s.pasaje.ancla, s.pasaje.cursor)
+}
+
+/// Sin selección, «Reply» lleva solo el comienzo. Si hay una selección inválida, no la reemplaza por otra.
+pub fn App.cita_de(s: App, item: str) -> Option<Cita> {
+    let p = s.pasaje
+    if p.abierto && p.item == item {
+        return citar_tramo(s.servidor, s.hilo, s.fuente_del_pasaje(item)?, p.ancla, p.cursor)
+    }
+    let i = s.respuesta(item)?
+    let it = s.items[i]
+    if !(it.tipo is .Asistente) { return .None }
+    let texto = s.texto_visible(i).texto
+    if texto.trim().len() == 0 { return citar(s.servidor, s.hilo, it) }
+    citar(s.servidor, s.hilo, Item { id: it.id.clone(), tipo: .Asistente, mensaje: it.mensaje.clone(), texto })
+}
+
+pub enum ToquePasaje {
+    Pulsar { item: str, bloque: u64, local: u64, x: f32, y: f32, cuando: u64 }
+    Mantener
+    Agarrar { inicio: bool }
+    Palabra { item: str, bloque: u64, local: u64, x: f32, y: f32, cuando: u64 }
+    Apretar { item: str, bloque: u64, local: u64, veces: u32, extender: bool }
+    Mover { byte: u64 }
+    Soltar { bloque: u64, byte: u64, x: f32, y: f32 }
+    Cancelar
+    Todo
+    Extender { derecha: bool }
+    Cerrar
+}
+
+priv fn pas(move toque: ToquePasaje) -> Msg { .Pasaje { toque } }
+
+/// Desde cuándo un toque es largo, en nanosegundos.
+priv const TOQUE_LARGO: u64 = 400_000_000
+
+pub fn Pasaje.largo(p: Pasaje, cuando: u64) -> bool {
+    let .Some(q) = p.pulsado else { return false }
+    cuando >= q.cuando && cuando - q.cuando >= TOQUE_LARGO
+}
+
+priv fn Pasaje.posicion(p: Pasaje, bloque: u64, local: u64) -> Option<u64> {
+    if bloque >= p.fuente.inicios.len() || local > p.fuente.texto.len() - p.fuente.inicios[bloque] { return .None }
+    .Some(p.fuente.inicios[bloque] + local)
+}
+
+/// Se descarta al salir del hilo o cuando el servidor sustituye la respuesta.
+pub fn App.revisar_pasaje(mut s: App) {
+    if s.pasaje.item.len() == 0 { return }
+    if s.respuesta(s.pasaje.item) is .Some(i) && s.pasaje.de(s.items[i]) {
+        // Un título resuelto puede cambiar aunque no cambie el Markdown original.
+        if !s.items[i].texto.contains("t3-thread://") && !s.items[i].texto.contains(HILO_EN_LA_WEB) { return }
+        if s.texto_visible(i).texto == s.pasaje.fuente.texto { return }
+    }
+    // La respuesta puede actualizarse mientras se escribe. Solo pierde el ancla, no el cursor ni la edición.
+    s.pasaje = Pasaje { editor: std.mem.take(mut s.pasaje.editor) }
+}
+
+/// La selección usa los mismos títulos resueltos que la vista.
+pub fn App.bloques_del_mensaje(s: App, i: u64, mut insignias: Vec<InsigniaEnlace>) -> Option<Vec<Bloque>> {
+    s.resolver_enlaces(s.bloques[i], mut insignias)
+}
+
+pub fn App.texto_visible(s: App, i: u64) -> TextoRespuesta {
+    let insignias: Vec<InsigniaEnlace> = []
+    if s.bloques_del_mensaje(i, mut insignias) is .Some(bs) { texto_de_respuesta(bs) } else { texto_de_respuesta(s.bloques[i]) }
+}
+
+priv fn App.elegir_respuesta(mut s: App, item: str) {
+    let .Some(i) = s.respuesta(item) else { s.pasaje = Pasaje {}; return }
+    let it = s.items[i]
+    if s.pasaje.de(it) { return }
+    s.pasaje = Pasaje { item: item.clone(), mensaje: it.mensaje.clone(), original: it.texto.clone(), fuente: s.texto_visible(i), propio: it.tipo is .Usuario, citas: it.citas.clone() }
+}
+
+priv fn Pasaje.palabra(mut p: Pasaje, byte: u64, extender: bool) {
+    let t = p.fuente.texto
+    let (a, b) = ui.edit_run(std.bytes.of_str(t), 0, t.len(), byte)
+    if extender && p.primera is .Some((x, y)) {
+        p.ancla = std.num.min(x, a)
+        p.cursor = std.num.max(y, b)
+        p.primera = .None
+    } else {
+        p.ancla = a
+        p.cursor = b
+        p.primera = .Some((a, b))
+    }
+    p.abierto = true
+}
+
+pub fn App.tocar_pasaje(mut s: App, move toque: ToquePasaje) {
+    match toque {
+        // Desplazarse sobre otra respuesta no debe borrar la selección ni reconstruir
+        // todo su texto. Al mantenerse apoyado (`Mantener`) se activa en el acto.
+        .Pulsar { item, bloque, local, x, y, cuando } => {
+            s.pasaje.pulsado = .Some(PulsadoPasaje { item: item.clone(), bloque, local, x, y, cuando })
+            return
+        },
+        .Mantener => {
+            s.tablas.dedo = .None
+            let .Some(q) = std.mem.take(mut s.pasaje.pulsado) else { return }
+            s.elegir_respuesta(q.item)
+            if s.pasaje.posicion(q.bloque, q.local) is .Some(byte) {
+                s.pasaje.punta = PuntaPasaje { bloque: q.bloque, x: q.x, y: q.y }
+                s.pasaje.palabra(byte, false)
+                if s.pasaje.ancla != s.pasaje.cursor {
+                    s.pasaje.arrastra = true
+                } else {
+                    s.pasaje = Pasaje {}
+                }
+            }
+            return
+        },
+        .Palabra { item, bloque, local, x, y, cuando } => {
+            if s.pasaje.arrastra {
+                s.pasaje.pulsado = .None
+                s.pasaje.arrastra = false
+                s.pasaje.primera = .None
+                if s.pasaje.ancla == s.pasaje.cursor { s.pasaje = Pasaje {} }
+                return
+            }
+            if s.pasaje.pulsado is .None { return }
+            let largo = s.pasaje.largo(cuando)
+            s.pasaje.pulsado = .None
+            if !largo {
+                if s.pasaje.abierto { s.pasaje = Pasaje {} }
+                return
+            }
+            s.elegir_respuesta(item)
+            if s.pasaje.posicion(bloque, local) is .Some(byte) {
+                s.pasaje.punta = PuntaPasaje { bloque, x, y }
+                s.pasaje.palabra(byte, false)
+                s.pasaje.primera = .None
+                if s.pasaje.ancla == s.pasaje.cursor { s.pasaje = Pasaje {} }
+            }
+            return
+        },
+        .Apretar { item, .. } => s.elegir_respuesta(item),
+        _ => (),
+    }
+    let p = std.mem.take(mut s.pasaje)
+    if p.item.len() == 0 || p.fuente.texto.len() == 0 { return }
+    let n = p.fuente.texto.len()
+    match toque {
+        .Cerrar | .Pulsar { .. } | .Mantener | .Palabra { .. } => return,
+        .Agarrar { inicio } => {
+            if !p.abierto || p.ancla == p.cursor { return }
+            let (a, b) = p.puntas()
+            if inicio {
+                p.ancla = b
+                p.cursor = a
+            } else {
+                p.ancla = a
+                p.cursor = b
+            }
+            p.primera = .None
+            p.pulsado = .None
+            p.arrastra = true
+        },
+        .Apretar { bloque, local, veces, extender, .. } => {
+            let byte = p.posicion(bloque, local) ?? return
+            p.arrastra = veces == 1
+            if veces == 2 { p.palabra(byte, false) } else if veces > 2 {
+                let (a, b) = parrafo(p.fuente.texto, byte)
+                p.ancla = a
+                p.cursor = b
+            } else {
+                if !extender { p.ancla = byte }
+                p.cursor = byte
+            }
+        },
+        .Mover { byte } => if p.arrastra {
+            let b = std.num.min(byte, n)
+            if s.movil.activo && p.primera is .Some((wa, wb)) {
+                let bytes = std.bytes.of_str(p.fuente.texto)
+                if b < wa {
+                    let (x, _) = ui.edit_run(bytes, 0, n, b)
+                    p.ancla = wb
+                    p.cursor = x
+                } else if b > wb {
+                    let (_, y) = ui.edit_run(bytes, 0, n, b)
+                    p.ancla = wa
+                    p.cursor = y
+                } else {
+                    p.ancla = wa
+                    p.cursor = wb
+                }
+            } else if s.movil.activo && p.abierto {
+                if b == p.ancla {
+                    let derecha = p.cursor > p.ancla
+                    let paso = ui.edit_step(std.bytes.of_str(p.fuente.texto), 0, n, p.ancla, derecha, .Grapheme)
+                    if paso != p.ancla { p.cursor = paso }
+                } else {
+                    p.cursor = b
+                }
+            } else {
+                p.cursor = b
+            }
+        },
+        .Soltar { bloque, byte, x, y } => {
+            if s.movil.activo {
+                if p.arrastra && p.primera is .None {
+                    let b = std.num.min(byte, n)
+                    if b != p.ancla { p.cursor = b }
+                }
+                p.arrastra = false
+                p.primera = .None
+                p.pulsado = .None
+                if p.ancla == p.cursor { return }
+                p.abierto = true
+                p.punta = PuntaPasaje { bloque: p.bloque_de(p.puntas().0, false), x: 0.0, y: 0.0, suelta: false }
+            } else {
+                if p.arrastra { p.cursor = std.num.min(byte, n) }
+                // En la burbuja un clic deja el punto inicial para Mayús y para seleccionar todo.
+                if p.ancla == p.cursor && !p.propio { return }
+                p.punta = PuntaPasaje { bloque, x: if p.arrastra { x } else { 0.0 }, y, suelta: p.arrastra }
+                p.abierto = true
+                p.arrastra = false
+            }
+        },
+        .Cancelar => {
+            if !p.abierto { return }
+            p.pulsado = .None
+            p.arrastra = false
+            p.primera = .None
+        },
+        .Todo => {
+            p.ancla = 0
+            p.cursor = n
+            p.primera = .None
+            p.arrastra = false
+            // Si la burbuja empieza con una cita, el primer bloque puede no tener nodo.
+            p.punta.bloque = p.bloque_de(0, false)
+            p.abierto = true
+        },
+        .Extender { derecha } => {
+            // Mayús mueve la punta libre, aun cuando cruza el comienzo del arrastre.
+            p.cursor = ui.edit_step(std.bytes.of_str(p.fuente.texto), 0, n, p.cursor, derecha, .Grapheme)
+            p.primera = .None
+        },
+    }
+    s.pasaje = move p
+}

@@ -1,0 +1,419 @@
+/// Lo que un mensaje nombra adentro del texto: la respuesta que contesta y los archivos con `@`.
+/// Mismo formato que T3 (MIT): `composerContextReferences.ts` y `assistantCitations.ts`.
+namespace t4
+
+priv const RESPUESTA: str = "](t3-context://v1/response/"
+/// T3 limita la cita elegida a 8.000 unidades UTF-16. Los 300 son solo para «Reply».
+pub const TOPE_CITA: u64 = 8_000
+
+pub const TOPE_COMENTARIO_CITA: u64 = 8_000
+priv const ENLACE_CITA: str = "[Assistant quote](t3-citation://v1/"
+priv const TOPE_HREF_CITA: u64 = 9 * (TOPE_CITA + TOPE_COMENTARIO_CITA + 3 * 4096 + 2 * 32) + 1000
+
+/// Un pasaje es autónomo. A diferencia de Reply, no necesita ningún registro de contexto.
+@derive(std.Json, Eq) pub struct CitaPasaje {
+    pub servidor: str, pub hilo: str, pub mensaje: str
+    pub texto: str, pub inicio: u64, pub fin: u64
+    pub prefijo: str, pub sufijo: str
+    pub comentario: str = ""
+}
+
+/// JS trim incluye, entre otros, el espacio inseparable y el BOM.
+priv fn recortar_blancos(s: str) -> str {
+    let inicio = s.len()
+    let fin: u64 = 0
+    let i: u64 = 0
+    let bytes = std.bytes.of_str(s)
+    while i < s.len() {
+        let (c, n) = ui.utf8_scalar(bytes, i, s.len())
+        if !es_blanco(c) { inicio = std.num.min(inicio, i); fin = i + n }
+        i += n
+    }
+    if fin == 0 { "" } else { s[inicio..fin].clone() }
+}
+
+/// encodePathPart conserva ~, URLSearchParams conserva * y escribe los espacios como +.
+priv fn codificar_cita(s: str, consulta: bool) -> str {
+    let out = ""
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if std.text.is_ascii_alnum(b) || b == '-' || b == '.' || b == '_' || (if consulta { b == '*' } else { b == '~' }) {
+            std.text.push_scalar(mut out, b.to_u32())
+        } else if consulta && b == ' ' { out.push("+") } else {
+            out.push("%")
+            std.text.push_hex_u64_upper(mut out, b.to_u64(), 2)
+        }
+    }
+    out
+}
+
+pub fn CitaPasaje.enlace(c: CitaPasaje) -> str {
+    let ruta = "${codificar_cita(c.servidor, false)}/${codificar_cita(c.hilo, false)}/${codificar_cita(c.mensaje, false)}"
+    let datos = "text=${codificar_cita(c.texto, true)}&start=${c.inicio}&end=${c.fin}&prefix=${codificar_cita(c.prefijo, true)}&suffix=${codificar_cita(c.sufijo, true)}"
+    let comentario = recortar_blancos(c.comentario)
+    if !comentario.is_empty() { datos.push("&comment=${codificar_cita(comentario, true)}") }
+    "$ENLACE_CITA$ruta?$datos)"
+}
+
+priv fn posicion_de_cita(s: str) -> Option<u64> {
+    if s.is_empty() || s.len() > 16 { return .None }
+    let n: u64 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < '0' || b > '9' { return .None }
+        n = n * 10 + (b - '0').to_u64()
+    }
+    if n > 9_007_199_254_740_991 { .None } else { .Some(n) }
+}
+
+priv fn id_de_cita(s: str) -> Option<str> {
+    let bytes: Vec<u8> = []
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) == '%' { bytes.push(cifrado_en(s, i)?); i += 3 }
+        else { bytes.push(s.byte(i)); i += 1 }
+    }
+    let id = std.text.from_utf8(bytes) catch { std.Malformed { .. } => return .None }
+    .Some(recortar_blancos(id))
+}
+
+priv fn leer_cita_pasaje(s: str) -> Option<CitaPasaje> {
+    if largo_utf16(s) + "t3-citation://v1/".len() > TOPE_HREF_CITA || s.contains("#") { return .None }
+    for c in s.chars() { if es_blanco(c) { return .None } }
+    let (ruta, consulta) = cortar_en(s, "?")
+    let ids = ruta.split("/")
+    if ids.len() != 3 { return .None }
+    let (servidor, hilo, mensaje) = (id_de_cita(ids[0])?, id_de_cita(ids[1])?, id_de_cita(ids[2])?)
+    if !origen_de_cita(servidor, hilo, mensaje) { return .None }
+    let cita = CitaPasaje { servidor, hilo, mensaje, texto: "", inicio: 0, fin: 0, prefijo: "", sufijo: "" }
+    let vistas: Vec<str> = []
+    for par in consulta.split("&") {
+        if par.is_empty() { continue }
+        let (k, v) = cortar_en(par, "=")
+        let clave = descifrar(k.replace("+", " "))
+        if vistas.contains(clave) { return .None }
+        let valor = std.text.from_utf8_lossy(bytes_de_url(v.replace("+", " ")))
+        match clave {
+            "text" => cita.texto = valor,
+            "start" => cita.inicio = posicion_de_cita(valor)?,
+            "end" => cita.fin = posicion_de_cita(valor)?,
+            "prefix" => cita.prefijo = valor,
+            "suffix" => cita.sufijo = valor,
+            "comment" => cita.comentario = valor,
+            _ => return .None,
+        }
+        vistas.push(clave)
+    }
+    if vistas.len() != (if vistas.contains("comment") { 6 } else { 5 }) || cita.fin <= cita.inicio ||
+        largo_utf16(cita.texto) > TOPE_CITA || recortar_blancos(cita.texto).is_empty() ||
+        largo_utf16(cita.comentario) > TOPE_COMENTARIO_CITA || largo_utf16(cita.prefijo) > 32 || largo_utf16(cita.sufijo) > 32 { return .None }
+    .Some(cita)
+}
+
+/// Los límites en bytes incluyen el enlace completo y nunca sus espacios vecinos.
+pub struct CitaEnTexto {
+    pub desde: u64, pub hasta: u64, pub indice: u64
+    pub rotulo: str, pub ancho: f32 = 0.0, pub cita: CitaPasaje
+}
+
+/// El compositor y el lector reconocen exactamente los mismos enlaces de T3.
+pub fn citas_en_texto(texto: str) -> Vec<CitaEnTexto> {
+    let citas: Vec<CitaEnTexto> = []
+    let busca: u64 = 0
+    while busca < texto.len() {
+        let i = texto[busca..texto.len()].find(ENLACE_CITA) catch { std.NotFound => break }
+        let desde = busca + i
+        busca = desde + ENLACE_CITA.len()
+        let n = texto[busca..texto.len()].find(")") catch { std.NotFound => break }
+        let fin = busca + n
+        if leer_cita_pasaje(texto[busca..fin]) is .Some(c) {
+            let indice = citas.len()
+            busca = fin + 1
+            citas.push(CitaEnTexto { desde, hasta: busca, indice, rotulo: c.rotulo(), cita: move c })
+        }
+    }
+    citas
+}
+
+/// Solo al leer la conversación se absorbe un espacio separador.
+priv fn partes_de_pasajes(texto: str) -> (Vec<CitaPasaje>, Vec<str>) {
+    let citas: Vec<CitaPasaje> = []
+    let partes: Vec<str> = []
+    let desde: u64 = 0
+    for x in move citas_en_texto(texto) {
+        let parte = texto[desde..x.desde]
+        desde = x.hasta
+        if desde < texto.len() && texto.byte(desde) == ' ' && (parte.is_empty() || parte.ends_with(" ")) { desde += 1 }
+        partes.push(parte.clone())
+        citas.push(move x.cita)
+    }
+    partes.push(texto[desde..texto.len()].clone())
+    (citas, partes)
+}
+
+pub fn separar_pasajes(texto: str) -> (Vec<CitaPasaje>, str) {
+    let (citas, partes) = partes_de_pasajes(texto)
+    (citas, std.text.join(partes, ""))
+}
+
+/// Una respuesta citada, lista para mandar.
+@derive(std.Json) pub struct Cita {
+    /// Cómo se la nombra al principio del texto.
+    pub referencia: str
+    /// El registro que la describe, como JSON.
+    pub registro: str
+    /// Lo que se muestra.
+    pub muestra: str
+}
+
+/// Cuántas unidades UTF-16 mide, como cuenta T3.
+pub fn largo_utf16(s: str) -> u64 {
+    let n: u64 = 0
+    for c in s.chars() { n += if c > 0xffff { 2 } else { 1 } }
+    n
+}
+
+/// Las primeras `n` unidades UTF-16, sin partir un carácter.
+priv fn principio(s: str, n: u64) -> str {
+    let out = ""
+    let van: u64 = 0
+    for c in s.chars() {
+        van += if c > 0xffff { 2 } else { 1 }
+        if van > n { break }
+        std.text.push_scalar(mut out, c)
+    }
+    out
+}
+
+/// Las últimas `n` unidades UTF-16.
+priv fn final_de(s: str, n: u64) -> str {
+    let sobran = largo_utf16(s)
+    let out = ""
+    for c in s.chars() {
+        if sobran <= n { std.text.push_scalar(mut out, c) }
+        sobran -= if c > 0xffff { 2 } else { 1 }
+    }
+    out
+}
+
+/// Los espacios de `\s` en JavaScript, incluido el BOM.
+priv fn es_blanco(c: u32) -> bool {
+    (c >= 9 && c <= 13) || c == 32 || c == 0xa0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200a)
+        || c == 0x2028 || c == 0x2029 || c == 0x202f || c == 0x205f || c == 0x3000 || c == 0xfeff
+}
+
+/// Cada tramo de espacios como uno solo: así cuenta T3 las posiciones.
+priv fn plegar(s: str) -> str {
+    let out = ""
+    let blanco = false
+    for c in s.chars() {
+        if !es_blanco(c) { std.text.push_scalar(mut out, c) } else if !blanco { out.push(" ") }
+        blanco = es_blanco(c)
+    }
+    out
+}
+
+/// Sin corchetes ni barras, en un renglón: es el texto de un enlace.
+priv fn etiqueta(s: str) -> str {
+    let limpia = plegar(s.replace("[", " ").replace("]", " ").replace("\\", " ")).trim()
+    if limpia.len() == 0 { return "response" }
+    if largo_utf16(limpia) <= 64 { return limpia }
+    let corte = ui.snap_utf8_cluster(std.bytes.of_str(limpia), 0, limpia.len(), principio(limpia, 64).len())
+    "${limpia[0..corte].trim_end()}…"
+}
+
+priv fn origen_de_cita(servidor: str, hilo: str, mensaje: str) -> bool {
+    for id in [servidor.clone(), hilo.clone(), mensaje.clone()] {
+        if id.len() == 0 || id.trim() != id || largo_utf16(id) > 4096 { return false }
+    }
+    true
+}
+
+/// Cita el principio de una respuesta. `None` si todavía no dice nada.
+pub fn citar(servidor: str, hilo: str, it: Item) -> Option<Cita> {
+    let bytes = std.bytes.of_str(it.texto)
+    let desde: u64 = 0
+    while desde < it.texto.len() {
+        let (c, n) = ui.utf8_scalar(bytes, desde, it.texto.len())
+        if !es_blanco(c) { break }
+        desde += n
+    }
+    let fin = it.texto.len()
+    while fin > desde {
+        let p = ui.prev_utf8_cluster(bytes, desde, fin)
+        if !es_blanco(ui.utf8_scalar(bytes, p, fin).0) { break }
+        fin = p
+    }
+    let hasta = desde + principio(it.texto[desde..fin], 300).len()
+    citar_tramo(servidor, hilo, it, desde, ui.snap_utf8_cluster(bytes, desde, fin, hasta))
+}
+
+/// Las dos puntas son bytes del texto que se lee. El registro conserva el tramo tal cual,
+/// pero las posiciones y las pistas para volver a encontrarlo se cuentan con espacios plegados.
+pub fn cita_pasaje(servidor: str, hilo: str, it: Item, inicio: u64, fin: u64) -> Option<CitaPasaje> {
+    let (desde, hasta) = (std.num.min(inicio, fin), std.num.max(inicio, fin))
+    if desde == hasta || hasta > it.texto.len() || !origen_de_cita(servidor, hilo, it.mensaje) { return .None }
+    let bytes = std.bytes.of_str(it.texto)
+    if ui.snap_utf8_cluster(bytes, 0, it.texto.len(), desde) != desde || ui.snap_utf8_cluster(bytes, 0, it.texto.len(), hasta) != hasta { return .None }
+    let citado = it.texto[desde..hasta]
+    if largo_utf16(citado) > TOPE_CITA { return .None }
+    let parte = plegar(citado)
+    if parte == " " { return .None }
+    let antes = plegar(it.texto[0..desde])
+    let despues = plegar(it.texto[hasta..it.texto.len()])
+    // Al cortar dentro de una serie de blancos, el único espacio le pertenece a la cita.
+    if parte.starts_with(" ") && antes.ends_with(" ") { antes = antes[0..antes.len() - 1].clone() }
+    if parte.ends_with(" ") && despues.starts_with(" ") { despues = despues[1..despues.len()].clone() }
+    let empieza = largo_utf16(antes)
+    .Some(CitaPasaje {
+        servidor: servidor.clone(), hilo: hilo.clone(), mensaje: it.mensaje.clone()
+        texto: citado.clone(), inicio: empieza, fin: empieza + largo_utf16(parte)
+        prefijo: final_de(antes, 32), sufijo: principio(despues, 32)
+    })
+}
+
+/// Reply y Ask in side chat conservan el registro de respuesta.
+pub fn citar_tramo(servidor: str, hilo: str, it: Item, inicio: u64, fin: u64) -> Option<Cita> {
+    let c = cita_pasaje(servidor, hilo, it, inicio, fin)?
+    let id = ""
+    for i in 0..std.num.min(110u64, it.mensaje.len()) {
+        let b = it.mensaje.byte(i)
+        let sirve = std.text.is_ascii_alnum(b) || b == '-' || b == '_'
+        std.text.push_scalar(mut id, if sirve { b.to_u32() } else { 45 })
+    }
+    let rotulo = etiqueta(c.texto)
+    let donde = "\"environmentId\":${js(servidor)},\"threadId\":${js(hilo)},\"messageId\":${js(it.mensaje)}"
+    let que = "\"text\":${js(c.texto)},\"start\":${c.inicio},\"end\":${c.fin}"
+    let alrededor = "\"prefix\":${js(c.prefijo)},\"suffix\":${js(c.sufijo)}"
+    .Some(Cita {
+        referencia: "[$rotulo${RESPUESTA}response_$id)"
+        registro: "{\"version\":1,\"kind\":\"response\",\"contextId\":\"response_$id\",\"label\":${js(rotulo)},\"itemId\":${js(it.id)},\"citation\":{\"version\":1,$donde,$que,$alrededor}}"
+        muestra: rotulo
+    })
+}
+
+/// La cita de un mensaje en cola ya tiene su registro. Al cambiarla o quitarla, no
+/// se deben mandar dos registros para la misma referencia ni perder los de otro tipo.
+pub fn Borrador.sacar_cita(mut b: Borrador) {
+    if b.cita is .Some(c) && c.registro.len() == 0 {
+        let quedan: Vec<str> = []
+        for registro in b.registros {
+            let r = std.json.Cursor.new(registro)
+            if txt(r, "kind") == "response" && c.referencia.ends_with("$RESPUESTA${txt(r, "contextId")})") { continue }
+            quedan.push(registro.clone())
+        }
+        b.registros = quedan
+    }
+    b.cita = .None
+}
+
+pub fn Borrador.poner_cita(mut b: Borrador, move cita: Cita) {
+    b.sacar_cita()
+    b.cita = .Some(cita)
+}
+
+/// De un mensaje ya mandado: a qué respuesta contesta, y lo que dice.
+pub fn separar_cita(texto: str) -> (str, str) {
+    let (_, muestra, resto) = partir_cita(texto)
+    (muestra, resto)
+}
+
+/// Igual, con la referencia tal como está escrita adelante.
+pub fn partir_cita(texto: str) -> (str, str, str) {
+    let nada = ("", "", texto.clone())
+    if !texto.starts_with("[") { return nada }
+    let fin = texto.find(RESPUESTA) catch { std.NotFound => return nada }
+    let rotulo = texto[1..fin]
+    let resto = texto[fin + RESPUESTA.len()..texto.len()]
+    let cierra = resto.find(")") catch { std.NotFound => return nada }
+    if rotulo.contains("]") || rotulo.contains("\n") { return nada }
+    (texto[0..fin + RESPUESTA.len() + cierra + 1].clone(), rotulo.clone(), resto[cierra + 1..resto.len()].trim_start())
+}
+
+/// Lo que no hace falta escapar en la dirección de un enlace.
+priv fn limpio_en_ruta(b: u8) -> bool {
+    if std.text.is_ascii_alnum(b) { return true }
+    let signos = r#"-_.!~*';/:@+$,="#
+    for i in 0..signos.len() { if signos.byte(i) == b { return true } }
+    false
+}
+
+/// `[app.ts](src/app.ts)`, como nombra T3 un archivo.
+pub fn enlace_de_archivo(ruta: str) -> str {
+    let nombre = ""
+    for c in nombre_de(ruta).chars() {
+        match c {
+            '[' => nombre.push("&#91;"),
+            ']' => nombre.push("&#93;"),
+            '\\' | '*' | '_' | '~' | '&' | '`' | '<' => {
+                nombre.push("\\")
+                std.text.push_scalar(mut nombre, c)
+            },
+            _ => std.text.push_scalar(mut nombre, c),
+        }
+    }
+    let a = ""
+    for i in 0..ruta.len() {
+        let b = ruta.byte(i)
+        if limpio_en_ruta(b) { std.text.push_scalar(mut a, b.to_u32()) } else {
+            a.push("%")
+            std.text.push_hex_u64_upper(mut a, b.to_u64(), 2)
+        }
+    }
+    // Sin barra ni punto parecería un dominio o una palabra.
+    "[$nombre](${if ruta.contains("/") { "" } else { "./" }}$a)"
+}
+
+/// Los archivos nombrados en un mensaje, de vuelta como `@src/app.ts`.
+pub fn legible(texto: str) -> str { nombres_de_fotos(leer_menciones(texto).0) }
+
+/// Lo mismo, y qué archivos nombra.
+pub fn leer_menciones(texto: str) -> (str, Vec<str>) {
+    let out = ""
+    let menciones: Vec<str> = []
+    let resto = texto.clone()
+    while true {
+        let medio = resto.find("](") catch { std.NotFound => break }
+        let abre = resto[0..medio].rfind("[") catch { std.NotFound => medio }
+        let fin = resto[medio..resto.len()].find(")") catch { std.NotFound => break }
+        let cierra = medio + fin
+        let a = resto[medio + 2..cierra]
+        let nombre = resto[std.num.min(abre + 1, medio)..medio].clone().replace("\\", "")
+        let ruta = descifrar(if a.starts_with("./") { a[2..a.len()].clone() } else { a.clone() })
+        let archivo = abre < medio && !a.contains(" ") && !a.starts_with("#") && !a.starts_with("www.") && esquema_de(a).len() == 0 && nombre_de(ruta) == nombre
+        if archivo {
+            out.push(resto[0..abre])
+            out.push("@$ruta")
+            menciones.push(ruta)
+        } else { out.push(resto[0..cierra + 1]) }
+        resto = resto[cierra + 1..resto.len()].clone()
+    }
+    out.push(resto)
+    (out, menciones)
+}
+
+/// Lo escrito con `@ruta`, como lo lee el agente. Solo toca las que se eligieron de la lista.
+pub fn con_enlaces(texto: str, menciones: [str]) -> str {
+    let out = texto.clone()
+    let largas = [m.clone() for m in menciones]
+    // Las largas primero: `src/a` es el principio de `src/a.ts`.
+    largas.sort_by { a, b => b.len().cmp(a.len()) }
+    for i in 0..largas.len() { out = out.replace("@${largas[i]}", "\u{1}$i\u{2}") }
+    for i in 0..largas.len() { out = out.replace("\u{1}$i\u{2}", enlace_de_archivo(largas[i])) }
+    out
+}
+
+priv fn muestra_corta(s: str) -> str {
+    let texto = plegar(s).trim()
+    if largo_utf16(texto) <= 64 { return texto }
+    let fin = ui.snap_utf8_cluster(std.bytes.of_str(texto), 0, texto.len(), principio(texto, 64).len())
+    "${texto[0..fin]}…"
+}
+
+pub fn CitaPasaje.muestra(c: CitaPasaje) -> str { muestra_corta(c.texto) }
+
+/// assistantCitationLabel de T3. En la burbuja del mensaje siempre se ve el pasaje.
+pub fn CitaPasaje.rotulo(c: CitaPasaje) -> str {
+    let comentario = recortar_blancos(c.comentario)
+    if comentario.is_empty() { c.muestra() } else { muestra_corta(comentario) }
+}

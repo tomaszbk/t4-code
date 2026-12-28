@@ -1,0 +1,350 @@
+namespace t4
+
+priv fn web(url: str) -> Option<ADonde> { .Some(.Web { url: url.clone() }) }
+
+priv fn suma(xs: [f32]) -> f32 {
+    let t: f32 = 0.0
+    for x in xs { t += x }
+    t
+}
+
+test "a dónde lleva cada dirección" {
+    assert destino_de("https://x.y/a?b=1#c") == web("https://x.y/a?b=1#c") && destino_de(" HTTP://x.y ") == web("HTTP://x.y")
+    for c in [
+        ("/r/a.blood", "/r/a.blood", 0u64), ("/r/a.blood:42", "/r/a.blood", 42), ("/r/a.blood:42:7", "/r/a.blood", 42), ("/r/a.blood#L9-L12", "/r/a.blood", 9)
+        ("src/a.blood:42-50", "src/a.blood", 42), ("main.blood:42-50", "main.blood", 42), ("/r/a.blood#L42C3", "/r/a.blood", 42), ("/r/a.blood#l42C3-L50C1", "/r/a.blood", 42), ("file:///r/a.md#L4-9", "/r/a.md", 4), ("/r/a:b-c.md", "/r/a:b-c.md", 0), ("/r/a.md:4-", "/r/a.md:4-", 0)
+        ("file:///r/con%20aire.md", "/r/con aire.md", 0), ("file://localhost/r/a.md:3", "/r/a.md", 3), ("src/a.blood:5", "src/a.blood", 5), ("main.blood:5", "main.blood", 5), ("~/a.md", "~/a.md", 0)
+    ] { assert destino_de(c.0) == .Some(.Archivo { ruta: c.1.clone(), linea: c.2 }) }
+    assert destino_de("t3-thread://v2/e%3A1/h%2F2") == .Some(.Hilo { servidor: "e:1", hilo: "h/2" })
+    assert destino_de("t3-thread://v1/h") == .Some(.Hilo { servidor: "", hilo: "h" })
+    assert destino_de("https://app.t3.codes/threads/e/h?x=1") == .Some(.Hilo { servidor: "e", hilo: "h" })
+    assert destino_de("https://app.t3.codes/threads/") == web("https://app.t3.codes/threads/")
+    for no in ["", "#ancla", "mailto:a@b.c", "javascript:alert(1)", "vscode://x/y", "t3-context://v1/thread", "t3-thread://v2/solo", "t3-thread://v9/a/b", "//x.y/z", "palabra", "https://", "file://otra/r/a"] { assert destino_de(no) is .None }
+}
+
+test "el enlace a un hilo se lee de vuelta, con lo que traiga el identificador" {
+    assert enlace_de_hilo("2a94bc84-88d7", "37035c8a-0b39") == "t3-thread://v2/2a94bc84-88d7/37035c8a-0b39"
+    assert enlace_de_hilo("s1", "thread:delegated-task:a%3Ab") == "t3-thread://v2/s1/thread%3Adelegated-task%3Aa%253Ab"
+    for x in [("s1", "thread:delegated-task:a%3Ab"), ("s1", "h"), ("e:1", "h/2"), ("a b", "ñ%20?#"), ("x)y", "[z]|\"")] {
+        let enlace = enlace_de_hilo(x.0, x.1)
+        assert destino_de(enlace) == .Some(.Hilo { servidor: x.0.clone(), hilo: x.1.clone() })
+        // Pegado en una frase se reconoce entero.
+        assert hilos_sueltos("mirá ($enlace).") == [("mirá (".len(), "mirá (".len() + enlace.len(), ADonde.Hilo { servidor: x.0.clone(), hilo: x.1.clone() })]
+    }
+}
+
+test "una ruta no sale de la carpeta del proyecto" {
+    assert adentro_de("/r", "/r/src/a.blood") == .Some("src/a.blood") && adentro_de("/r/", "src/./b/../a.blood") == .Some("src/a.blood")
+    for no in ["/r2/a", "/r", "/otra/a", "../a", "src/../../a", "/r/../etc/x"] { assert adentro_de("/r", no) is .None }
+}
+
+/// Un hilo de `s1` con esa respuesta.
+priv fn con_respuesta(texto: str) -> Banco needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } {
+    let b = Banco.nuevo("/h", "")
+    b.vincular("s1", "Mac")
+    b.vincular("s2", "asus")
+    b.avisar(.Lista { proyectos: [Proyecto { id: "p", titulo: "T4", ruta: "/x" }], hilos: [Hilo { id: "h", proyecto: "p", titulo: "Uno" }, Hilo { id: "k", proyecto: "p", titulo: "Otro" }] })
+    b.tocar("$LISTA/hilo-s1:h")
+    b.avisar(.Foto { hilo: "h", subagentes: [], items: [Item { id: "a", tipo: .Asistente, texto: texto.clone(), mensaje: "m" }] })
+    b.mesa.app.ordenes.clear()
+    b
+}
+
+/// Las páginas que se pidió abrir.
+pub fn Banco.abiertas(mut b: Banco) -> Vec<str> {
+    let out: Vec<str> = []
+    for o in b.mesa.app.ordenes { if o is .AbrirEnlace { url } { out.push(url.clone()) } }
+    b.mesa.app.ordenes.clear()
+    out
+}
+
+pub fn Banco.clic_en(mut b: Banco, x: f32, y: f32) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    b.golpe(.Move { x, y })
+    b.golpe(.Down { x, y })
+    b.golpe(.Up { x, y })
+}
+
+test "lo que nombra una respuesta se abre con un clic" {
+    provide { std.sys.Host } {
+        let b = con_respuesta("Está en [la página](https://x.y/z), en [app](/x/src/app.blood:12) y en [afuera](/otro/a.sh).\n\nSigue en [ese hilo](t3-thread://v2/s1/k), [aquel](t3-thread://v2/s2/w) y [ninguno](t3-thread://v2/s9/w).")
+        let t = "$CHAT/mensajes-s1:h/item-a/texto"
+        b.tocar("$t/b-0/en-0-0/toca")
+        assert b.mesa.app.ordenes.len() == 1 && b.mesa.app.ordenes[0] is .AbrirEnlace { url } && url == "https://x.y/z"
+        b.mesa.app.ordenes.clear()
+        // Uno del proyecto, en Files.
+        b.tocar("$t/b-0/en-1-0/toca")
+        let pedidos = b.preguntado()
+        assert pedidos.len() == 2 && pedidos[1].0 == "projects.readFile" && pedidos[1].1 == r#"{"cwd":"/x","relativePath":"src/app.blood"}"#
+        assert b.mesa.app.costado is .Archivos
+        b.mesa.app.costado = .Linaje
+        b.dibujar()
+        // Uno de una computadora sin vincular lo dice y no se va de acá.
+        b.tocar("$t/b-1/en-2-0/toca")
+        assert b.mesa.app.hilo == "h" && b.mesa.app.aviso.starts_with("Connect to the computer")
+        b.tocar("$t/b-1/en-0-0/toca")
+        assert b.mesa.app.hilo == "k" && b.mesa.app.servidor == "s1"
+        // Y se vuelve con la flecha.
+        b.tocar("$CHAT/cabeza/volver")
+        assert b.mesa.app.hilo == "h"
+    }
+}
+
+test "se tocan en un título, una lista, una cita y una tabla, sin nada debajo" {
+    provide { std.sys.Host } {
+        let b = con_respuesta("# Ver [uno](https://x.y/1)\n\n- con [dos](https://x.y/2)\n- [ ] y [tres](https://x.y/3)\n\n> de [cuatro](https://x.y/4)\n\n| a | [cinco](https://x.y/5) |\n|---|---:|\n| [`seis`](https://x.y/6) | n [**siete**](https://x.y/7) |")
+        let t = "$CHAT/mensajes-s1:h/item-a/texto"
+        for w in [1440.0f32, 411.0] {
+            if w < 500.0 { b.en_celular() }
+            b.golpe(.Resize { width: w, height: 900.0 })
+            b.dibujar()
+            let caminos = ["b-0/texto/en-0-0", "l-1/b-1/texto/en-0-0", "l-1/b-2/texto/en-0-0", "b-3/texto/en-0-0", "b-4/fila-0/c-1/texto/en-0-0", "b-4/fila-1/c-0/texto/en-1-0", "b-4/fila-1/c-1/texto/en-2-0"]
+            for i in 0..caminos.len() {
+                b.tocar("$t/${caminos[i]}/toca")
+                assert b.abiertas() == ["https://x.y/${i + 1}"]
+            }
+            // Lo que va a la derecha se toca donde se ve.
+            let (celda, enlace) = (b.rect("$t/b-4/fila-0/c-1"), b.rect("$t/b-4/fila-0/c-1/texto/en-0-0/toca"))
+            assert std.f32.abs(celda.x + celda.w - AIRE_DE_CELDA - enlace.x - enlace.w) < 1.5
+            // La fila de fichas ya no está: el mensaje son sus bloques y nada más.
+            for i in 0..5u64 { assert !b.se_ve("$t/v-$i") }
+            let (hoja, ultimo) = (b.rect(t), b.rect("$t/b-4"))
+            assert std.f32.abs(hoja.y + hoja.h - ultimo.y - ultimo.h) < 0.6
+        }
+    }
+}
+
+test "un enlace partido en renglones se toca en todos, y al lado no" {
+    provide { std.sys.Host } {
+        let b = con_respuesta("Antes de todo esto hay [un enlace con un nombre muy pero muy largo que **de ninguna manera** entra en un solo renglón de la conversación, ni en la computadora ni mucho menos en el celular](https://x.y/largo) y después sigue el texto.")
+        let t = "$CHAT/mensajes-s1:h/item-a/texto/b-0"
+        for w in [1440.0f32, 900.0, 360.0] {
+            if w < 400.0 { b.en_celular() }
+            b.golpe(.Resize { width: w, height: 800.0 })
+            b.dibujar()
+            let hoja = b.rect(t)
+            let partes: Vec<ui.Rect> = []
+            for n in 0..30u64 { if b.se_ve("$t/en-0-$n") { partes.push(b.rect("$t/en-0-$n/toca")) } }
+            assert partes.len() >= 2
+            for r in partes {
+                assert r.x >= hoja.x - 0.01 && r.x + r.w <= hoja.x + hoja.w + 0.5 && r.w > 5.0
+                // En las dos puntas y en el medio.
+                for x in [r.x + 2.0, r.x + r.w / 2.0, r.x + r.w - 2.0] {
+                    b.clic_en(x, r.y + r.h / 2.0)
+                    assert b.abiertas() == ["https://x.y/largo"]
+                }
+            }
+            // Antes de donde empieza y después de donde termina es texto, y no hace nada.
+            let (primero, ultimo) = (partes[0], partes[partes.len() - 1])
+            assert primero.x > hoja.x + 10.0 && ultimo.x < hoja.x + 0.01
+            for p in [(primero.x - 6.0, primero.y + 8.0), (hoja.x + 4.0, primero.y + 8.0), (ultimo.x + ultimo.w + 6.0, ultimo.y + 8.0)] {
+                b.clic_en(p.0, p.1)
+                assert b.mesa.app.ordenes.is_empty()
+            }
+            // Un renglón arranca donde termina el otro: no queda franja muerta en el medio.
+            assert std.f32.abs(primero.y + primero.h - partes[1].y) < 0.6
+        }
+    }
+}
+
+test "sobre un enlace va la manito, y la respuesta sigue mostrando lo que se puede hacer" {
+    provide { std.sys.Host } {
+        let b = con_respuesta("Texto antes de [la página](https://x.y/z) y después.")
+        b.mesa.app.items[0].corrida = ""
+        b.golpe(.Resize { width: 1440.0, height: 800.0 })
+        b.dibujar()
+        let item = "$CHAT/mensajes-s1:h/item-a"
+        let r = b.rect("$item/texto/b-0/en-0-0/toca")
+        let y = r.y + r.h / 2.0
+        b.golpe(.Move { x: 5.0, y: 795.0 })
+        assert b.se_nota("$item/acciones") == 0.0
+        b.golpe(.Move { x: r.x + r.w / 2.0, y })
+        assert puntero_en(b.escena) == .Pointer && b.se_nota("$item/acciones") == 1.0
+        for x in [r.x - 8.0, r.x + r.w + 8.0] {
+            b.golpe(.Move { x, y })
+            assert puntero_en(b.escena) == .Text && b.se_nota("$item/acciones") == 1.0
+        }
+        // El que escucha la pantalla sabe a dónde va.
+        assert b.dice_en_pantalla("https://x.y/z")
+    }
+}
+
+test "chat T3: el formato del usuario conserva enlaces, menciones y citas intercaladas" {
+    let registro = r#"{"version":1,"kind":"thread","contextId":"ref_2","environmentId":"s2","threadId":"h","title":"La guía"}"#
+    let it = Item {
+        id: "u", tipo: .Usuario, menciones: ["src/a.b"], registros: [registro]
+        texto: "Probá `0.4.14` y **esto** en @src/a.b.\n[La guía](t3-context://v1/thread/ref_2) *dice* ~~antes~~ https://x.y/z y [acá](https://x.y/g)."
+    }
+    let b = bloques_del(it)[0]
+    assert b.texto == "Probá 0.4.14 y esto en @src/a.b.\nLa guía dice antes https://x.y/z y acá."
+    assert b.destinos == [ADonde.Archivo { ruta: "src/a.b", linea: 0 }, .Hilo { servidor: "s2", hilo: "h" }, .Web { url: "https://x.y/z" }, .Web { url: "https://x.y/g" }]
+    assert [(b.texto[t.desde..t.hasta].clone(), t.letra, t.tachado) for t in b.tramos if t.enlace is .None] == [
+        ("0.4.14", LetraDeTramo.Codigo, false), ("esto", .Fuerte, false), ("dice", .Cursiva, false), ("antes", .Comun, true)
+    ]
+    let bs = bloques_del(Item { entre_citas: ["`Shift + ruedita`", "", "**I-beam** y `@src/a.b https://x.y/z`"], ..it.clone() })
+    assert bs.len() == 3 && bs[0].texto == "Shift + ruedita" && bs[0].tramos[0].letra is .Codigo
+    assert bs[1].texto.is_empty() && bs[2].texto == "I-beam y @src/a.b https://x.y/z"
+    assert bs[2].destinos.is_empty() && bs[2].tramos[0].letra is .Fuerte && bs[2].tramos[1].letra is .Codigo
+}
+
+test "las direcciones de un mensaje propio también se tocan" {
+    provide { std.sys.Host } {
+        let b = con_respuesta("Listo.")
+        b.avisar(.Foto { hilo: "h", subagentes: [], items: [Item { id: "u", tipo: .Usuario, texto: "Mirá **esto** https://x.y/z y decime", mensaje: "m" }] })
+        b.mesa.app.ordenes.clear()
+        for w in [1440.0f32, 411.0] {
+            if w < 500.0 { b.en_celular() }
+            b.golpe(.Resize { width: w, height: 800.0 })
+            b.dibujar()
+            b.tocar("$CHAT/mensajes-s1:h/item-u/burbuja/texto/en-0-0/toca")
+            assert b.abiertas() == ["https://x.y/z"]
+            // La burbuja sigue midiendo lo que ocupa el texto.
+            let caja = b.rect("$CHAT/mensajes-s1:h/item-u/burbuja")
+            let icono = b.rect("$CHAT/mensajes-s1:h/item-u/burbuja/texto/marca-0/icono")
+            assert icono.w > 0.0 && caja.w - icono.w - 4.0 < 340.0 && caja.w <= w * 0.84
+        }
+        assert b.dice_en_pantalla("Mirá esto https://x.y/z y decime")
+        assert b.mesa.app.texto_visible(0).texto == "Mirá esto https://x.y/z y decime"
+        // Los de Markdown y los archivos elegidos con `@`, también.
+        b.avisar(.Foto { hilo: "h", subagentes: [], items: [Item { id: "u", tipo: .Usuario, texto: "Leé [la guía](https://x.y/g) y @src/a.b", menciones: ["src/a.b"], mensaje: "m" }] })
+        b.mesa.app.ordenes.clear()
+        b.dibujar()
+        assert b.dice_en_pantalla("Leé la guía y @src/a.b") && b.dice_en_pantalla("src/a.b")
+        b.tocar("$CHAT/mensajes-s1:h/item-u/burbuja/texto/en-0-0/toca")
+        assert b.abiertas() == ["https://x.y/g"]
+    }
+}
+
+test "el código que se parte lleva aire en las dos puntas de cada renglón" {
+    provide { std.sys.Host } {
+        let b = con_respuesta("Ver [`${"abcdefghij".repeat(30)}`](https://x.y/z)")
+        for w in [1440.0f32, 700.0] {
+            b.golpe(.Resize { width: w, height: 900.0 })
+            b.dibujar()
+            let caja = b.rect("$CHAT/mensajes-s1:h/item-a/texto/b-0")
+            // Los del medio van de punta a punta: lo que sobra es menos que una letra, y nada se sale.
+            let x = b.rect("$CHAT/mensajes-s1:h/item-a/texto/b-0/en-0-1/toca")
+            assert std.f32.abs(x.x - caja.x) < 0.1 && x.w <= caja.w && x.w > caja.w - 9.0
+        }
+    }
+}
+
+test "las columnas de una tabla suman el ancho y respetan las palabras" {
+    let a = repartir_columnas([Pide { todo: 40.0, palabra: 20.0 }, Pide { todo: 60.0, palabra: 30.0 }], 200.0)
+    assert std.f32.abs(suma(a) - 200.0) < 0.1 && a[1] > a[0]
+    let b = repartir_columnas([Pide { todo: 50.0, palabra: 50.0 }, Pide { todo: 900.0, palabra: 60.0 }], 300.0)
+    assert std.f32.abs(suma(b) - 300.0) < 0.1 && b[0] >= 50.0 && b[1] > 200.0
+    // La corta entra entera y se parte la larga.
+    let corta = repartir_columnas([Pide { todo: 70.0, palabra: 40.0 }, Pide { todo: 900.0, palabra: 60.0 }], 300.0)
+    assert std.f32.abs(suma(corta) - 300.0) < 0.1 && std.f32.abs(corta[0] - 70.0) < 0.1
+    // Un número con su unidad no se parte mientras la larga pueda ceder.
+    let varias = repartir_columnas([Pide { todo: 85.0, palabra: 65.0 }, Pide { todo: 72.0, palabra: 48.0 }, Pide { todo: 90.0, palabra: 76.0 }, Pide { todo: 396.0, palabra: 70.0 }], 379.0)
+    assert std.f32.abs(suma(varias) - 379.0) < 0.1 && varias[0] > 84.9 && varias[1] > 71.9 && varias[2] > 89.9
+    let c = repartir_columnas([Pide { todo: 500.0, palabra: 400.0 }, Pide { todo: 500.0, palabra: 200.0 }], 300.0)
+    assert c == [500.0f32, 500.0]
+}
+
+test "las celdas de una tabla quedan alineadas entre filas" {
+    provide { std.sys.Host } {
+        let b = con_respuesta("| Nombre | Cuánto | Nota |\n|---|---:|:-:|\n| uno | 1 | corta |\n| otro más largo | 1000 | una nota bastante larga que en una ventana angosta se tiene que partir en más de un renglón para entrar |")
+        let t = "$CHAT/mensajes-s1:h/item-a/texto/b-0"
+        for w in [1440.0f32, 760.0] {
+            b.golpe(.Resize { width: w, height: 800.0 })
+            for c in 0..3u64 { for f in 1..3u64 {
+                let (cabeza, celda) = (b.rect("$t/fila-0/c-$c"), b.rect("$t/fila-$f/c-$c"))
+                assert std.f32.abs(cabeza.x - celda.x) < 0.5 && std.f32.abs(cabeza.w - celda.w) < 0.5
+            } }
+            let (x, y) = (b.rect("$t/fila-1/c-1/texto"), b.rect("$t/fila-2/c-1/texto"))
+            // Los números terminan en el mismo lugar.
+            assert std.f32.abs(x.x + x.w - y.x - y.w) < 1.0 && x.w < y.w
+            let (hoja, ultima) = (b.rect(t), b.rect("$t/fila-2/c-2"))
+            assert ultima.x + ultima.w <= hoja.x + hoja.w + 0.5
+        }
+        assert b.rect("$t/fila-2").h > b.rect("$t/fila-1").h
+    }
+}
+
+test "en una conversación larguísima se mide entero solo lo último" {
+    provide { std.sys.Host } {
+        let b = con_respuesta("Listo.")
+        assert b.mesa.app.exactos_desde() == 0
+        let muchos = std.text.join(["- ver [el número $n](https://x.y/$n), `código` y **más**" for n in 0..20u64], "\n")
+        b.avisar(.Foto { hilo: "h", subagentes: [], items: [Item { id: "a$i", orden: i, tipo: .Asistente, texto: muchos.clone(), mensaje: "m$i" } for i in 0..30u64] })
+        b.mesa.app.ordenes.clear()
+        // Cada una tiene 20 renglones con tres tramos: entran dos.
+        assert b.mesa.app.exactos_desde() == 28
+        // Con 600 enlaces a la vista se dibuja, y se tocan los de una punta y los de la otra.
+        for i in [0u64, 29] {
+            b.tocar("$CHAT/mensajes-s1:h/item-a$i/texto/l-0/b-19/texto/en-0-0/toca")
+            assert b.abiertas() == ["https://x.y/19"]
+        }
+    }
+}
+
+test "las marcas de enlaces identifican el destino sin cambiar el texto" {
+    assert icono_enlace(.Web { url: "https://github.com/tomaszbk/t4-code" }) == (.GitHub, .Texto)
+    assert icono_enlace(.Web { url: "https://github.com.example.org" }) == (.Mundo, .Info)
+    assert icono_enlace(.Hilo { servidor: "", hilo: "h" }) == (.Hilos, .Apagado)
+    assert icono_enlace(.Archivo { ruta: "src/app.blood", linea: 12 }) == (.Archivo, .Info)
+    provide { std.sys.Host } {
+        let b = con_respuesta("[**T4** release](https://github.com/tomaszbk/t4-code) y [Astra](t3-thread://v2/s1/k)")
+        let t = "$CHAT/mensajes-s1:h/item-a/texto/b-0"
+        assert b.se_ve("$t/marca-0/icono") && b.se_ve("$t/marca-1/icono")
+        let r = b.rect("$t/marca-1/icono")
+        b.clic_en(r.x + 3.0, r.y + 3.0)
+        assert b.mesa.app.hilo == "k"
+    }
+}
+
+test "chat T3: un hilo conocido usa su título real en pantalla y en la selección" {
+    provide { std.sys.Host } {
+        let b = banco_con_hilo()?
+        b.avisar(.HiloPuesto { hilo: Hilo { id: "otro", proyecto: "p", titulo: "Revisión del núcleo" } })
+        let t = "Ver [asesor](t3-thread://v2/s1/otro) y [sitio](https://t3.codes)."
+        b.avisar(.Foto { hilo: "h", subagentes: [], items: [Item { id: "a", tipo: .Asistente, texto: t }] })
+        let insignias: Vec<InsigniaEnlace> = []
+        let _ = b.mesa.app.resolver_enlaces(b.mesa.app.bloques[0], mut insignias)
+        assert insignias.len() == 1 && insignias[0].letras == "T4"
+        assert b.dice_en_pantalla("Revisión del núcleo")
+        assert b.mesa.app.texto_visible(0).texto == "Ver Revisión del núcleo y sitio."
+        b.tocar("$CHARLA/item-a/texto/b-0/en-1-0/toca")
+        assert b.abiertas() == ["https://t3.codes"]
+    }
+}
+
+test "enlace a un hijo delegado fuera de la barra conserva el rótulo y la insignia del proyecto" {
+    provide { std.sys.Host } {
+        let b = banco_con_hilo()?
+        let hijo = "thread:delegated-task:revision"
+        assert b.mesa.app.hilo_de("s1", hijo) is .None
+        let bs = bloques_de("[Revisión](t3-thread://v2/s1/$hijo) y [otro](t3-thread://v2/s2/$hijo)")
+        let insignias: Vec<InsigniaEnlace> = []
+        let visibles = b.mesa.app.resolver_enlaces(bs, mut insignias) ?? []
+        assert visibles[0].texto == "Revisión y otro"
+        assert insignias.len() == 1 && insignias[0].letras == "T4"
+        assert insignias[0].destino == bs[0].destinos[0]
+        let imagen = ui.ImageId { raw: 901 }
+        b.mesa.app.imagenes = [Imagen { id: "icono:s1:p", estado: .Lista, textura: imagen }]
+        insignias.clear()
+        let _ = b.mesa.app.resolver_enlaces(bs, mut insignias)
+        assert insignias.len() == 1 && insignias[0].imagen == imagen
+    }
+}
+
+test "marcado del usuario: enlaces en títulos, listas, citas y tablas, código literal" {
+    let hilo = r#"{"kind":"thread","contextId":"ref","environmentId":"s1","threadId":"h"}"#
+    let foto = r#"{"kind":"image","contextId":"img","attachmentId":"a"}"#
+    let bs = bloques_del(Item {
+        id: "u", tipo: .Usuario, menciones: ["src/a.b"], registros: [hilo, foto]
+        adjuntos: [Adjunto { id: "a", imagen: true, nombre: "foto.png", mime: "image/png", bytes: 12 }]
+        texto: "## Ver **@src/a.b**\n\n- Usá `run`\n\n1. https://x.y/z\n\n> [Guía](t3-context://v1/thread/ref)\n\n| Archivo | Foto |\n|---|---|\n| @src/a.b | ![vista](t3-context://v1/image/img) |\n\n```sh\n@src/a.b https://x.y\n```"
+    })
+    assert bs.len() == 6 && bs[0].clase is .Titulo && bs[0].texto == "Ver @src/a.b"
+    let archivo = ADonde.Archivo { ruta: "src/a.b", linea: 0 }
+    assert bs[0].destinos == [archivo.clone()] && bs[0].tramos[0].letra is .Fuerte
+    assert bs[1].marca == "•" && bs[1].texto == "Usá run" && bs[1].tramos[0].letra is .Codigo
+    assert bs[2].marca == "1." && bs[2].destinos == [ADonde.Web { url: "https://x.y/z" }]
+    assert bs[3].clase is .Cita && bs[3].destinos == [ADonde.Hilo { servidor: "s1", hilo: "h" }]
+    assert bs[4].destinos == [archivo, .Foto { id: "a" }]
+    assert bs[4].tabla is .Some(t) && t.filas[1][1].texto == "foto.png" && t.filas[1][1].tramos[0].enlace == .Some(1)
+    assert bs[5].clase is .Codigo && bs[5].lenguaje == "sh" && bs[5].texto == "@src/a.b https://x.y" && bs[5].destinos.is_empty()
+}

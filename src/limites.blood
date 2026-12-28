@@ -1,0 +1,515 @@
+/// Los topes de las suscripciones: qué cuentas hay, cuánto queda entre todas y si se gasta más rápido que el tiempo.
+/// Mismas reglas que T3 (MIT): `usageLimits.ts` y `UsageLimitsPooled.tsx`.
+namespace t4
+
+/// Una cuenta y con qué nombre se la distingue de las otras del mismo agente.
+pub struct CuentaConTopes {
+    pub p: Proveedor
+    pub nombre: str
+    /// De dónde salió: una por computadora o hub con esta misma cuenta.
+    pub informes: Vec<InformeCuota> = []
+}
+
+/// Si ocupa un lugar en las barras. Una que no se pudo leer va aparte, con su motivo.
+priv fn CuentaConTopes.con_datos(c: CuentaConTopes) -> bool { !c.p.limites.topes.is_empty() || c.p.limites.sin_gasto }
+
+/// Lo que una cuenta tiene en un tope, y cuánto recupera cuando vuelve.
+pub struct ParteDeTope { pub tope: Tope, pub repone: f64 }
+
+@derive(Copy, Eq, Show) pub enum Ritmo { Adelantado, Parejo, Holgado }
+
+/// El mismo tope de todas las cuentas de un agente.
+pub struct TopeEntreTodas {
+    pub clave: str
+    pub clase: str
+    pub nombre: str
+    /// A la par de las cuentas; una que no tiene este tope deja su lugar vacío.
+    pub partes: Vec<Option<ParteDeTope>>
+    /// De 0 a 100.
+    pub usado: u64 = 0
+    pub ritmo: Option<Ritmo> = .None
+    /// Lo que se recupera la próxima vez, en centésimos del total, y cuándo.
+    pub repone: u64 = 0
+    pub vuelve: str = ""
+}
+
+/// Un agente con todas sus cuentas.
+pub struct AgenteConTopes { pub tipo: str, pub cuentas: Vec<CuentaConTopes>, pub topes: Vec<TopeEntreTodas> }
+
+/// Las que ocupan un lugar en las barras; son las primeras.
+priv fn AgenteConTopes.columnas(a: AgenteConTopes) -> u64 { [i for i in 0..a.cuentas.len() if a.cuentas[i].con_datos()].len() }
+
+pub fn instante(texto: str) -> Option<i64> {
+    if texto.len() == 0 { return .None }
+    try { .Some(std.time.parse_rfc3339(texto)?.ns) } catch { std.Malformed { .. } => .None }
+}
+
+priv const NS_POR_MINUTO: i64 = 60_000_000_000
+
+priv fn entre_cero_y_cien(x: f64) -> f64 { std.num.max(std.num.min(x, 100.0), 0.0) }
+
+/// De 0 a 100, redondeado como en T3: lo que queda se redondea, y lo usado es el resto.
+pub fn Tope.queda(t: Tope) -> u64 { (100.0 - entre_cero_y_cien(t.usado) + 0.5).to_u64() }
+
+/// Qué parte del plazo ya pasó; `None` si no se sabe cuándo empezó.
+pub fn Tope.transcurrido(t: Tope, ahora: str) -> Option<f64> {
+    let (vuelve, hoy) = (instante(t.vuelve)?, instante(ahora)?)
+    if t.minutos == 0 { return .None }
+    let largo = (t.minutos.to_i64() * NS_POR_MINUTO).to_f64()
+    .Some(std.num.max(std.num.min((largo - (vuelve - hoy).to_f64()) / largo, 1.0), 0.0))
+}
+
+/// Dónde va la rayita: lo que quedaría gastando parejo.
+pub fn Tope.parejo(t: Tope, ahora: str) -> Option<u64> {
+    let pasado = t.transcurrido(ahora)?
+    .Some(((1.0 - pasado) * 100.0 + 0.5).to_u64())
+}
+
+pub fn ritmo_de(usado: f64, transcurrido: f64) -> Ritmo {
+    let ventaja = usado - transcurrido * 100.0
+    if ventaja > 5.0 { .Adelantado } else if ventaja < -5.0 { .Holgado } else { .Parejo }
+}
+
+/// `46m`, `2h 7m`, `1d 21h`; vacío si no se sabe o ya pasó.
+pub fn cuanto_falta(hasta: str, ahora: str) -> str {
+    let (.Some(a), .Some(b)) = (instante(ahora), instante(hasta)) else { return "" }
+    if b <= a { return "" }
+    let minutos = (b - a) / NS_POR_MINUTO
+    if minutos >= 1440 { return "${minutos / 1440}d ${minutos % 1440 / 60}h" }
+    if minutos >= 60 { return "${minutos / 60}h ${minutos % 60}m" }
+    "${std.num.max(minutos, 1)}m"
+}
+
+/// `poolKey`: en Codex los ids nombran lugares y no topes, salvo el de los créditos.
+priv fn clave_de_tope(tipo: str, t: Tope) -> str { if tipo == "codex" && t.id != "individual" { t.clase.clone() } else { "${t.clase}:${t.id}" } }
+
+/// Cuánto rinde un plan frente a otro (`planCapacity`); 0 si no se sabe.
+priv fn peso_del_plan(p: Proveedor, clase: str) -> f64 {
+    if p.tipo == "codex" && (clase == "session" || clase == "weekly") {
+        return match p.plan { "ChatGPT Plus Subscription" => 1.0, "ChatGPT Pro 100 Subscription" => 5.0, "ChatGPT Pro 200 Subscription" => 20.0, _ => 0.0 }
+    }
+    if p.tipo == "claudeAgent" && clase == "session" { return match p.plan { "Pro" => 1.0, "Max" => 5.0, "Ultra" => 20.0, _ => 0.0 } }
+    0.0
+}
+
+/// Con la semana agotada la sesión no sirve, aunque diga que le queda (`poolMember`).
+priv fn parte_de(p: Proveedor, t: Tope, ahora: str) -> ParteDeTope {
+    let parte = ParteDeTope { tope: t.clone(), repone: entre_cero_y_cien(t.usado) }
+    if t.clase != "session" { return parte }
+    for semana in p.limites.topes {
+        if !semana.impide_seguir(ahora) || !semana.modelos.is_empty() || !semana.proveedores.is_empty() { continue }
+        if !(if p.tipo == "claudeAgent" { semana.id == "seven_day" } else { p.tipo == "codex" && semana.clase == "weekly" }) { continue }
+        parte.tope.usado = 100.0
+        parte.tope.minutos = 0
+        parte.tope.vuelve = ""
+        parte.repone = 0.0
+        if instante(semana.vuelve) is .Some(ws) && instante(t.vuelve) is .Some(ss) && instante(ahora) is .Some(hoy) && ws > hoy && ss > hoy {
+            if ss <= ws { parte.tope.vuelve = semana.vuelve.clone(); parte.repone = 100.0 }
+            else if t.impide_seguir(ahora) { parte.tope.vuelve = t.vuelve.clone(); parte.repone = 100.0 }
+            else { parte.tope.vuelve = semana.vuelve.clone(); parte.repone = 100.0 - entre_cero_y_cien(t.usado) }
+        }
+        break
+    }
+    parte
+}
+
+priv fn orden_de_clase(clase: str) -> u64 { match clase { "session" => 0, "weekly" => 1, "monthly" => 2, _ => 3 } }
+
+/// Antigravity separa los topes por familia de modelos: primero los de Gemini, después los de los demás.
+priv fn familia_de_tope(clave: str, nombre: str) -> u64 {
+    let n = nombre.lower()
+    if clave.contains(":gemini") || n == "session" || n == "weekly" || n.starts_with("gemini") { return 0 }
+    if clave.contains(":3p") || n.contains("claude") || n.contains("gpt") { 1 } else { 2 }
+}
+
+/// Junta los topes de las cuentas de un agente (`poolWindows`).
+pub fn juntar_topes(tipo: str, cuentas: [CuentaConTopes], ahora: str) -> Vec<TopeEntreTodas> {
+    let out: Vec<TopeEntreTodas> = []
+    for i in 0..cuentas.len() {
+        for t in cuentas[i].p.limites.topes {
+            let clave = clave_de_tope(tipo, t)
+            let lugar: u64 = 0
+            while lugar < out.len() && out[lugar].clave != clave { lugar += 1 }
+            // Dos en el mismo lugar de la misma cuenta son dos topes distintos.
+            if lugar < out.len() && out[lugar].partes[i] is .Some(_) {
+                clave = "${t.clase}:${t.id}"
+                lugar = 0
+                while lugar < out.len() && out[lugar].clave != clave { lugar += 1 }
+            }
+            if lugar == out.len() {
+                let vacias: Vec<Option<ParteDeTope>> = [.None for _k in 0..cuentas.len()]
+                out.push(TopeEntreTodas { clave, clase: t.clase.clone(), nombre: t.nombre.clone(), partes: vacias })
+            }
+            out[lugar].partes[i] = .Some(parte_de(cuentas[i].p, t, ahora))
+        }
+    }
+    for x in mut out {
+        let pesos = [if x.partes[i] is .Some(_) { peso_del_plan(cuentas[i].p, x.clase) } else { -1.0 } for i in 0..cuentas.len()]
+        // Con un plan que no se conoce, todas pesan lo mismo.
+        if [p for p in pesos if p == 0.0].len() > 0 { pesos = [if p < 0.0 { p } else { 1.0 } for p in pesos] }
+        let (total, usado, con_plazo, su_usado, pasado): (f64, f64, f64, f64, f64) = (0.0, 0.0, 0.0, 0.0, 0.0)
+        for i in 0..cuentas.len() {
+            let .Some(parte) = x.partes[i].clone() else { continue }
+            total += pesos[i]
+            usado += entre_cero_y_cien(parte.tope.usado) * pesos[i]
+            if parte.tope.transcurrido(ahora) is .Some(t) {
+                con_plazo += pesos[i]
+                su_usado += parte.tope.usado * pesos[i]
+                pasado += t * pesos[i]
+            }
+        }
+        x.usado = 100 - (100.0 - entre_cero_y_cien(usado / total) + 0.5).to_u64()
+        if con_plazo > 0.0 { x.ritmo = .Some(ritmo_de(su_usado / con_plazo, pasado / con_plazo)) }
+        for i in 0..cuentas.len() {
+            let .Some(parte) = x.partes[i].clone() else { continue }
+            let repone = (parte.repone * pesos[i] / total + 0.5).to_u64()
+            let .Some(cuando) = instante(parte.tope.vuelve) else { continue }
+            if repone == 0 || cuando <= (instante(ahora) ?? cuando) { continue }
+            if instante(x.vuelve) is .Some(otra) && otra <= cuando { continue }
+            x.repone = repone
+            x.vuelve = parte.tope.vuelve.clone()
+        }
+    }
+    out.sort_by { a, b =>
+        let (x, y) = (orden_de_clase(a.clase), orden_de_clase(b.clase))
+        if tipo == "antigravity" { (familia_de_tope(a.clave, a.nombre) * 10 + x).cmp(familia_de_tope(b.clave, b.nombre) * 10 + y) } else { x.cmp(y) }
+    }
+    out
+}
+
+/// La identidad para abrir o reponer siempre incluye el entorno y la instancia o la cuenta del hub.
+/// La identidad para sumar puede ser común a varias de ellas.
+@derive(Eq) pub struct DestinoCuota {
+    pub servidor: str, pub fuente: str, pub instancia: str, pub tipo: str, pub correo: str, pub espacio: str, pub huella: str, pub destino: str
+}
+
+pub struct InformeCuota {
+    pub de: DestinoCuota, pub equipo: str, pub origen: str, pub p: Proveedor, pub permite: bool
+}
+
+priv fn informe_cuota(q: Equipo, p: Proveedor, fuente: str, origen: str, destino: str, permite: bool) -> InformeCuota {
+    let de = DestinoCuota {
+        servidor: q.servidor.id.clone(), fuente: fuente.clone(), instancia: p.instancia.clone(), tipo: p.tipo.clone()
+        correo: p.correo.clone(), espacio: p.espacio.clone(), huella: p.limites.huella.clone(), destino: destino.clone()
+    }
+    InformeCuota { de, equipo: q.servidor.nombre.clone(), origen: origen.clone(), p: p.clone(), permite: permite && q.administra_cuotas() && !p.limites.incompleto }
+}
+
+pub fn App.informes_cuota(s: App) -> Vec<InformeCuota> {
+    let out: Vec<InformeCuota> = []
+    for q in s.equipos {
+        if s.uso.sin_equipos.contains(q.servidor.id) { continue }
+        let .Some(c) = q.config else { continue }
+        for p in c.selector("") {
+            if !p.prendido || !p.instalado || !p.disponible || s.uso.sin_proveedores.contains(familia(p.tipo)) { continue }
+            let permite = p.sesion != "unauthenticated" && c.acceso_de(p.instancia) != "denied"
+            out.push(informe_cuota(q, p, "", "", "", permite))
+        }
+        for f in c.lecturas_cuota {
+            if f.tipo != "cliproxy" || !c.muestra_cuota(f) { continue }
+            for p in f.cuentas {
+                if s.uso.sin_proveedores.contains(familia(p.tipo)) { continue }
+                out.push(informe_cuota(q, p, f.id, f.nombre, f.destino, f.error.is_empty() && !c.fallo_cuotas))
+            }
+        }
+    }
+    out
+}
+
+pub fn DestinoCuota.identidad(d: DestinoCuota) -> str {
+    let correo = d.correo.trim().lower()
+    if !correo.is_empty() { return "${js(d.tipo)}:${js(correo)}" }
+    if !d.huella.is_empty() { return "${js(d.tipo)}:cred:${js(d.huella)}" }
+    ""
+}
+
+priv fn identidad_para_sumar(x: InformeCuota, todas: [InformeCuota]) -> str {
+    let d = x.de
+    let base = d.identidad()
+    let espacio = d.espacio.clone()
+    if !base.is_empty() {
+        if espacio.is_empty() {
+            // El mismo correo puede pertenecer a varias organizaciones.
+            for otra in todas {
+                if otra.de.espacio.is_empty() || otra.de.identidad() != base { continue }
+                if !espacio.is_empty() && espacio != otra.de.espacio { return "" }
+                espacio = otra.de.espacio.clone()
+            }
+        }
+        return "$base:${js(espacio)}"
+    }
+    if !d.fuente.is_empty() && !direccion_directa(d.destino).is_empty() {
+        return "hub:${js(d.destino)}:${js(d.instancia)}:${js(espacio)}"
+    }
+    // Los T3 viejos no identifican la cuenta ni fechan la lectura. Conservar su comparación anterior.
+    if d.fuente.is_empty() && x.p.limites.leido.is_empty() { return "viejo:${js(d.instancia)}:${js(x.p.nombre)}" }
+    ""
+}
+
+pub fn lectura_mas_nueva(a: str, b: str) -> bool { (instante(a) ?? 0) > (instante(b) ?? 0) }
+
+/// Una cuenta con todos los lugares que la informan.
+pub struct CuentaUnida { pub p: Proveedor, pub equipo: str, pub informes: Vec<InformeCuota> }
+
+/// Para el total gana la última lectura con datos. Los informes conservan cada instancia, incluso las fallidas.
+pub fn unir_cuentas(todas: [InformeCuota]) -> Vec<CuentaUnida> {
+    let out: Vec<CuentaUnida> = []
+    let claves: Vec<str> = []
+    for x in todas {
+        let clave = identidad_para_sumar(x, todas)
+        let p = x.p
+        let i: u64 = 0
+        while i < out.len() {
+            if !clave.is_empty() && claves[i] == clave && out[i].p.tipo == p.tipo && (!clave.starts_with("viejo:") || p.limites.topes == out[i].p.limites.topes) { break }
+            i += 1
+        }
+        if i == out.len() { out.push(CuentaUnida { p: p.clone(), equipo: x.equipo.clone(), informes: [x.clone()] }); claves.push(clave); continue }
+        out[i].informes.push(x.clone())
+        let anterior = out[i].p.clone()
+        let tiene = !p.limites.topes.is_empty() || p.limites.sin_gasto
+        let tenia = !anterior.limites.topes.is_empty() || anterior.limites.sin_gasto
+        if (tiene && !tenia) || (tiene == tenia && lectura_mas_nueva(p.limites.leido, anterior.limites.leido)) {
+            out[i].p = p.clone()
+            out[i].equipo = x.equipo.clone()
+            if p.plan.is_empty() { out[i].p.plan = anterior.plan.clone() }
+        } else if anterior.plan.is_empty() { out[i].p.plan = p.plan.clone() }
+    }
+    out
+}
+
+pub fn App.cuentas(s: App) -> Vec<(Proveedor, str)> { [(c.p.clone(), c.equipo.clone()) for c in unir_cuentas(s.informes_cuota())] }
+
+/// Los agentes con sus cuentas, la que vuelve antes primero.
+pub fn App.agentes_con_topes(s: App) -> Vec<AgenteConTopes> { agentes_de_cuota(unir_cuentas(s.informes_cuota()), s.ahora) }
+
+/// Dos con el mismo nombre se distinguen por el correo y, si también es el mismo, por la computadora.
+priv fn nombre_entre(todas: [CuentaUnida], i: u64) -> str {
+    let c = todas[i]
+    let nombre = c.p.rotulo_de_cuota()
+    let (repetida, mismo_correo) = (false, c.p.correo.is_empty())
+    for k in 0..todas.len() {
+        let otra = todas[k].p
+        if k == i || otra.tipo != c.p.tipo || otra.rotulo_de_cuota() != nombre { continue }
+        repetida = true
+        if otra.correo.trim().lower() == c.p.correo.trim().lower() { mismo_correo = true }
+    }
+    if !repetida { nombre } else if mismo_correo { c.equipo.clone() } else { c.p.correo.clone() }
+}
+
+priv fn agentes_de_cuota(todas: [CuentaUnida], ahora: str) -> Vec<AgenteConTopes> {
+    let out: Vec<AgenteConTopes> = []
+    for i in 0..todas.len() {
+        let p = todas[i].p
+        let c = CuentaConTopes { p: p.clone(), nombre: nombre_entre(todas, i), informes: todas[i].informes.clone() }
+        let k: u64 = 0
+        while k < out.len() && out[k].tipo != p.tipo { k += 1 }
+        if k == out.len() { out.push(AgenteConTopes { tipo: p.tipo.clone(), cuentas: [], topes: [] }) }
+        out[k].cuentas.push(c)
+    }
+    for a in mut out {
+        a.cuentas.sort_by { x, y =>
+            let (de_x, de_y) = (x.vuelve_primero(), y.vuelve_primero())
+            if x.con_datos() != y.con_datos() { if x.con_datos() { .Less } else { .Greater } }
+            else if de_x == de_y { std.text.cmp(x.nombre.lower(), y.nombre.lower()) } else { de_x.cmp(de_y) }
+        }
+        a.topes = juntar_topes(a.tipo, a.cuentas, ahora)
+    }
+    out
+}
+
+priv fn CuentaConTopes.vuelve_primero(c: CuentaConTopes) -> i64 { if c.p.limites.topes.is_empty() { 9_223_372_036_854_775_807 } else { instante(c.p.limites.topes[0].vuelve) ?? 9_223_372_036_854_775_807 } }
+
+// --- Cómo se ve ---
+
+/// Lo que mide la columna del número, y el alto de la barra.
+priv const ANCHO_DEL_TOPE: f32 = 176.0
+
+priv fn por_ciento(s: App, queda: u64) -> u64 { if s.uso.usado { 100 - std.num.min(queda, 100) } else { queda } }
+
+priv fn limites_de_uso(s: App, e: Estilos, ancho: f32, mut v: ui.View<Msg>) {
+    let agentes = s.agentes_con_topes()
+    let fuentes = mostrar_fuentes_cuota(s, e, mut v)
+    if agentes.is_empty() && !fuentes {
+        let leyendo = false
+        for q in s.equipos { if q.config is .None && !s.uso.sin_equipos.contains(q.servidor.id) && !(q.enlace is .SinPermiso) { leyendo = true } }
+        v.text_box("sin-topes", if leyendo { "Reading limits…" } else { "No provider on the selected environments reports subscription limits." }, .Fill, .Hug, e.apagado)
+    }
+    for a in agentes {
+        v.col("de-${a.tipo}", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
+            v.row("quien", ui.Box { w: .Fill, gap: 10.0, align: .Center, pad: ui.Insets.xy(2.0, 0.0) }) { mut v =>
+                icono(e, "logo", logo_de("${a.tipo} ${a.cuentas[0].p.nombre}"), .Apagado, 16.0, mut v)
+                v.text("nombre", nombre_de_familia(familia(a.tipo)), e.titulo)
+                if a.cuentas.len() == 1 && a.cuentas[0].p.plan.len() > 0 { v.text("plan", a.cuentas[0].p.plan, e.tenue) }
+            }
+            for i in 0..a.topes.len() { tarjeta_de_tope(s, e, ancho, "tope-$i", a, a.topes[i], mut v) }
+            let por_mes = ![t.clave.clone() for t in a.topes if t.clase == "monthly"].is_empty()
+            for i in 0..a.cuentas.len() {
+                let c = a.cuentas[i]
+                // La que puso $0 por mes ya lo dice en la barra del mes, si hay una.
+                if !c.p.limites.topes.is_empty() || (c.p.limites.sin_gasto && por_mes) { continue }
+                let motivo = if c.p.limites.sin_gasto { "Monthly spend is capped at $$0." } else if c.p.limites.motivo.len() > 0 { c.p.limites.motivo.clone() } else { "No limits reported." }
+                v.row("motivo-$i", ui.Box { w: .Fill, gap: 8.0, align: .Center, min_h: if e.movil { 44.0 } else { 28.0 }, style: tocable(e, e.control, mut v) }) { mut v =>
+                    v.on_click(c.al_tocar(s))
+                    v.text_box("texto", if a.cuentas.len() > 1 { "${c.nombre}: $motivo" } else { motivo }, .Fill, .Hug, e.tenue)
+                    flecha_de_cuenta(s, e, c, mut v)
+                }
+            }
+            for i in 0..a.cuentas.len() { if a.cuentas[i].abierta(s) { detalle_cuota(s, e, "cuenta-$i", a.cuentas[i], mut v) } }
+        }
+    }
+    if s.puede_configurar_fuentes() {
+        v.button_styled("fuentes", "Manage usage sources", e.boton, aj(.Configurar { seccion: .Some(.Proveedores) }))
+    }
+}
+
+priv fn dibujo_de_ritmo(r: Ritmo) -> (Icono, str) {
+    match r {
+        .Adelantado => (.Sube, "Ahead of pace: spending faster than the window elapses"),
+        .Parejo => (.Aguja, "On pace with the window"),
+        .Holgado => (.Baja, "Under pace: headroom left for the rest of the window"),
+    }
+}
+
+/// Lo que responde al toque: con el mouse avisa al pasar; en el celular, al apretar.
+priv fn tocable(e: Estilos, base: ui.StyleId, mut v: ui.View<Msg>) -> ui.StyleId {
+    let encima = v.lookup_style(e.fila).pressed_bg
+    v.style(ui.Style { hover_bg: if e.movil { .None } else { encima }, pressed_bg: encima, ..v.lookup_style(base) })
+}
+
+priv fn flecha_de_cuenta(s: App, e: Estilos, c: CuentaConTopes, mut v: ui.View<Msg>) {
+    icono(e, "flecha", if c.abierta(s) { .Abajo } else { .Derecha }, .Apagado, 14.0, mut v)
+}
+
+/// Con una sola cuenta se toca la tarjeta entera; con varias, el tramo o el renglón de cada una.
+priv fn tarjeta_de_tope(s: App, e: Estilos, ancho: f32, clave: str, a: AgenteConTopes, t: TopeEntreTodas, mut v: ui.View<Msg>) {
+    let angosta = ancho < 560.0 * e.k
+    let tarjeta = v.lookup_style(e.tarjeta)
+    let adentro = ancho - 2.0 * tarjeta.pad.left - 2.0
+    let sola = a.columnas() == 1
+    let caja = ui.Box { w: .Fill, gap: if angosta { 12.0 } else { 24.0 }, align: if angosta { .Start } else { .Center }, style: if sola { tocable(e, e.tarjeta, mut v) } else { e.tarjeta } }
+    if angosta { v.col(clave, caja) { mut v =>
+        if sola { v.on_click(a.cuentas[0].al_tocar(s)) }
+        numero_de_tope(s, e, angosta, a, t, mut v)
+        barra_de_tope(s, e, adentro, true, a, t, mut v)
+    } } else { v.row(clave, caja) { mut v =>
+        if sola { v.on_click(a.cuentas[0].al_tocar(s)) }
+        numero_de_tope(s, e, angosta, a, t, mut v)
+        barra_de_tope(s, e, adentro - ANCHO_DEL_TOPE * e.k - 24.0 - (if sola { 38.0 } else { 0.0 }), false, a, t, mut v)
+        if sola { flecha_de_cuenta(s, e, a.cuentas[0], mut v) }
+    } }
+}
+
+priv fn numero_de_tope(s: App, e: Estilos, angosta: bool, a: AgenteConTopes, t: TopeEntreTodas, mut v: ui.View<Msg>) {
+    v.col("cuanto", ui.Box { w: if angosta { .Fill } else { .Fixed { pt: ANCHO_DEL_TOPE * e.k } }, gap: 4.0 }) { mut v =>
+        if angosta && a.columnas() == 1 {
+            v.row("cabeza", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                v.text_box("nombre", t.nombre, .Fill, .Hug, e.ajuste)
+                flecha_de_cuenta(s, e, a.cuentas[0], mut v)
+            }
+        } else { v.text("nombre", t.nombre, e.ajuste) }
+        v.row("numero", ui.Box { w: .Fill, gap: 8.0, align: .End }) { mut v =>
+            v.text("n", "${if s.uso.usado { t.usado } else { 100 - t.usado }}%", e.numero)
+            // Las dos letras se apoyan en el mismo renglón.
+            v.row("de-que", ui.Box { w: .Hug, gap: 8.0, align: .Center, pad: ui.Insets { bottom: 3.0 } }) { mut v =>
+                v.text("que", if s.uso.usado { "used" } else { "left" }, e.apagado)
+                if t.ritmo is .Some(r) {
+                    let (cual, dice) = dibujo_de_ritmo(r)
+                    v.row("ritmo", ui.Box { w: .Hug, align: .Center }) { mut v =>
+                        v.describe(0, dice)
+                        icono(e, "icono", cual, .Apagado, 14.0, mut v)
+                    }
+                }
+            }
+        }
+        if a.columnas() > 1 && t.repone > 0 { v.text("repone", "+${t.repone}% in ${cuanto_falta(t.vuelve, s.ahora)}", e.tenue) }
+    }
+}
+
+/// Un tramo por cuenta. En el celular, con más de una, el tramo lleva un número y abajo dice de quién es cada uno.
+priv fn barra_de_tope(s: App, e: Estilos, ancho: f32, angosta: bool, a: AgenteConTopes, t: TopeEntreTodas, mut v: ui.View<Msg>) {
+    let n = a.columnas()
+    let cada_uno = (ancho - 4.0 * (n - 1).to_f32()) / n.to_f32()
+    let varias = n > 1
+    v.col("barra", ui.Box { w: .Fixed { pt: ancho }, gap: 8.0 }) { mut v =>
+        v.row("tramos", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+            for i in 0..n {
+                let c = a.cuentas[i]
+                if t.partes[i] is .Some(parte) { tramo_de_tope(s, e, "t-$i", (cada_uno, angosta), if !varias { "" } else if angosta { "${i + 1}" } else { c.nombre.clone() }, c, parte, mut v) }
+                else if t.clase == "monthly" && c.p.limites.sin_gasto {
+                    v.row("t-$i", ui.Box { w: .Fixed { pt: cada_uno }, h: .Fixed { pt: alto_de_tramo(e, angosta) }, gap: 6.0, align: .Center, justify: if angosta { .Center } else { .Start }, style: v.style(ui.Style { border: v.lookup_style(e.tarjeta).border, border_w: 1.0, radius: 6.0, pad: ui.Insets.xy(8.0, 0.0) }) }) { mut v =>
+                        if varias { v.on_click(c.al_tocar(s)) }
+                        v.text("tope", "$$0 cap", e.tenue)
+                    }
+                } else { v.spacer("t-$i", .Fixed { pt: cada_uno }, .Fixed { pt: alto_de_tramo(e, angosta) }) }
+            }
+        }
+        if !angosta || !varias { return }
+        v.col("leyenda", ui.Box { w: .Fill }) { mut v =>
+            // Alineada con la barra.
+            let renglon = v.style(ui.Style { pad: ui.Insets.zero(), ..v.lookup_style(tocable(e, e.control, mut v)) })
+            for i in 0..n {
+                let .Some(parte) = t.partes[i] else { continue }
+                let c = a.cuentas[i]
+                v.row("de-$i", ui.Box { w: .Fill, gap: 8.0, align: .Center, min_h: 44.0, style: renglon }) { mut v =>
+                    v.on_click(c.al_tocar(s))
+                    v.text("n", "${i + 1}", e.tenue)
+                    v.text_box("nombre", c.nombre, .Fill, .Hug, e.chico)
+                    v.text("cuanto", "${por_ciento(s, parte.tope.queda())}%", e.chico)
+                    let falta = cuanto_falta(parte.tope.vuelve, s.ahora)
+                    if falta.len() > 0 { v.text("vuelve", falta, e.tenue) }
+                    flecha_de_cuenta(s, e, c, mut v)
+                }
+            }
+        }
+    }
+}
+
+priv fn alto_de_tramo(e: Estilos, angosta: bool) -> f32 { if angosta { 26.0 * e.k } else { 32.0 * e.k } }
+
+/// Lo que queda, o lo usado, con la rayita de adónde se llegaría gastando parejo.
+priv fn tramo_de_tope(s: App, e: Estilos, clave: str, medidas: (f32, bool), nombre: str, c: CuentaConTopes, parte: ParteDeTope, mut v: ui.View<Msg>) {
+    let (ancho, angosta) = medidas
+    let alto = alto_de_tramo(e, angosta)
+    let muestra = por_ciento(s, parte.tope.queda())
+    let falta = cuanto_falta(parte.tope.vuelve, s.ahora)
+    let p = paleta(s.oscuro, e.movil)
+    let pista: u32 = if s.oscuro { 0x23262e } else { 0xe9ebf0 }
+    // Con varias, un filo marca la que está abierta.
+    let marcada = nombre.len() > 0 && c.abierta(s)
+    let via = v.style(ui.Style { bg: .Some(hex(pista)), border: .Some(hex(p.apagado)), border_w: if marcada { 1.0 } else { 0.0 }, radius: 6.0, clip_children: true })
+    let lleno = v.style(ui.Style { bg: .Some(hex(encima_de(pista, color_de_familia(s.oscuro, familia(c.p.tipo)), 0.4))), radius: 6.0 })
+    v.stack(clave, ui.Box { w: .Fixed { pt: ancho }, h: .Fixed { pt: alto }, style: via }) { mut v =>
+        let como = if s.uso.usado { "used" } else { "left" }
+        if nombre.len() > 0 { v.on_click(c.al_tocar(s)) }
+        v.describe(0, "${c.nombre}: $muestra% $como${if falta.len() > 0 { ", resets in $falta" } else { "" }}")
+        if muestra > 0 { v.rect("lleno", ui.Box { w: .Fixed { pt: std.num.max(ancho * muestra.to_f32() / 100.0, 6.0) }, h: .Fill, style: lleno }) }
+        let quien = if angosta || nombre.len() == 0 { nombre.clone() } else { recortar(nombre, e.pt(12.0, 12.5), ancho - 140.0 * e.k) }
+        let sangria: f32 = 8.0
+        if parte.tope.parejo(s.ahora) is .Some(resto) {
+            let donde = std.num.max(std.num.min(ancho * por_ciento(s, resto).to_f32() / 100.0, ancho - 3.0), 3.0)
+            // La raya va en un hueco del color de la tarjeta: se distingue sobre cualquier relleno. El texto que partiría va
+            // después de ella; si ahí no entra, la raya es corta y va abajo.
+            let escrito = if nombre.len() == 0 || angosta { 0.0 } else { 8.0 + v.measure_text("$quien$muestra%", ui.Font.sized(e.pt(12.0, 12.5), ui.FACE_MEDIUM)) + 6.0 }
+            let pisa = donde - 6.0 < escrito
+            let corta = pisa && donde + 9.0 + escrito + 84.0 * e.k > ancho
+            if pisa && !corta { sangria = donde + 9.0 }
+            v.row("ritmo", ui.Box { w: .Fill, h: .Fill, align: .End, pad: ui.Insets { left: donde - 3.0 } }) { mut v =>
+                v.row("hueco", ui.Box { w: .Fixed { pt: 6.0 }, h: if corta { .Fixed { pt: 10.0 } } else { .Fill }, pad: ui.Insets.xy(2.0, 2.0), style: v.style(ui.Style { bg: .Some(p.tarjeta) }) }) { mut v =>
+                    v.rect("raya", ui.Box { w: .Fixed { pt: 2.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(hex(p.texto)), radius: 1.0 }) })
+                }
+            }
+        }
+        v.row("dice", ui.Box { w: .Fill, h: .Fill, gap: 6.0, align: .Center, justify: if angosta && nombre.len() > 0 { .Center } else { .Start }, pad: ui.Insets { left: sangria, right: 8.0 } }) { mut v =>
+            if nombre.len() > 0 { v.text("quien", quien, e.sobre_barra) }
+            if angosta && nombre.len() > 0 { return }
+            if nombre.len() > 0 { v.text("cuanto", "$muestra%", e.sobre_barra) }
+            v.spacer("aire", .Fill, .Fixed { pt: 1.0 })
+            if falta.len() > 0 {
+                v.row("vuelve", ui.Box { w: .Hug, h: .Fixed { pt: 20.0 * e.k }, gap: 5.0, align: .Center, style: v.style(ui.Style { bg: .Some(p.fondo), radius: 4.0, pad: ui.Insets.xy(6.0, 0.0) }) }) { mut v =>
+                    icono(e, "icono", .Vuelve, .Apagado, 12.0, mut v)
+                    v.text("cuando", falta, e.sobre_barra)
+                }
+            }
+        }
+    }
+}

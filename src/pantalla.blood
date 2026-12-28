@@ -1,0 +1,719 @@
+/// Lo que se ve. Solo lee `App`; cada toque sale como un `Msg`. Acá están los colores, los estilos, cómo se
+/// reparte la ventana y lo que va encima; cada parte tiene su archivo (`barra`, `chat`, `ficha`, `compositor`).
+namespace t4
+
+/// Superficies y tintas del chat de T3.
+priv struct Paleta {
+    fondo: ui.Color, barra: ui.Color, encabezado: ui.Color, raya: ui.Color
+    tarjeta: ui.Color, borde: ui.Color, encima: ui.Color, elegida: ui.Color
+    burbuja: ui.Color, compositor: ui.Color, compositor_borde: ui.Color, codigo: ui.Color
+    error: u32, peligro: ui.Color
+    // Los de las letras y los íconos. `inerte` es `apagado` al 64 % sobre la barra: lo que T3 atenúa un botón que no hace
+    // nada. Va mezclado acá porque la opacidad de `ui` da más claro que la de un navegador.
+    texto: u32, texto_asistente: u32, suave: u32, apagado: u32, tenue: u32, inerte: u32, acento: u32, sobre_acento: u32
+    // `enlace` es el `--info-foreground` de T3: `blue-400` y `blue-700` de Tailwind.
+    enlace: u32, hilo_link: u32, info: u32, cita: u32, bien: u32, aviso: u32, mal: u32, indigo: u32
+}
+
+priv fn hex(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
+
+/// `color` con esa opacidad encima de `fondo`, como lo haría un navegador: la mezcla de `ui` da más clara.
+priv fn encima_de(fondo: u32, color: u32, cuanto: f32) -> u32 {
+    let out: u32 = 0
+    for corre in [16u32, 8, 0] {
+        let (a, b) = (((fondo >> corre) & 255).to_f32(), ((color >> corre) & 255).to_f32())
+        out = (out << 8) | (a + (b - a) * cuanto + 0.5).to_u32()
+    }
+    out
+}
+
+/// StopGenerationButton de T3 mezcla el rojo de error al 90 % sobre el
+/// compositor. Mezclar en sRGB evita que la composición lineal lo aclare.
+priv fn estilo_frenar(p: Paleta) -> ui.Style {
+    let base = (ui.linear_to_srgb_u8(p.compositor.r).to_u32() << 16) | (ui.linear_to_srgb_u8(p.compositor.g).to_u32() << 8) | ui.linear_to_srgb_u8(p.compositor.b).to_u32()
+    ui.Style {
+        bg: .Some(hex(encima_de(base, p.error, 0.90))), hover_bg: .Some(hex(p.error)), pressed_bg: .Some(hex(encima_de(0, p.error, 0.90)))
+        radius: 40.0, pad: ui.Insets.zero(), shadow_alpha: 0.18, shadow_blur: 2.0, shadow_dy: 1.0
+    }
+}
+
+/// Para las dos paletas, `cita` se precalcula con contextChipVariables de T3.
+/// OKLCH(0.62 0.16 259), ajustando L para 5:1 en fondo, tarjeta, compositor y burbuja.
+priv fn paleta(oscuro: bool, movil: bool) -> Paleta {
+    let p = if oscuro {
+        Paleta {
+            fondo: hex(0x111216), barra: hex(0x16181e), encabezado: hex(0x111216), raya: hex(0x202229)
+            tarjeta: hex(0x181a1f), borde: hex(0x262830), encima: hex(0x1e2027), elegida: hex(0x262932)
+            burbuja: hex(0x1e2027), compositor: hex(0x181a1f), compositor_borde: hex(0x24262d), codigo: hex(0x15171c)
+            texto: 0xdfe2e8, texto_asistente: 0xd1d5de, suave: 0xb0b3bb, apagado: 0x9a9eaa, tenue: 0x8d919d, inerte: 0x6a6e78, acento: 0x346bf1, sobre_acento: 0xffffff
+            enlace: 0x51a2ff, hilo_link: 0x00a8a0, info: 0x669fe8, cita: 0x4f8ef0, bien: 0x4cc38a, aviso: 0xdfb055, mal: 0xe57a7c, indigo: 0x9dabea
+            error: 0xff414a, peligro: hex(0xb4474a)
+        }
+    } else {
+        Paleta {
+            fondo: hex(0xf7f7f9), barra: hex(0xf3f4f6), encabezado: hex(0xf7f7f9), raya: hex(0xe6e8ec)
+            tarjeta: hex(0xfcfcfd), borde: hex(0xe0e2e8), encima: hex(0xeeeff2), elegida: hex(0xe7e9ee)
+            burbuja: hex(0xebedf2), compositor: hex(0xfcfcfd), compositor_borde: hex(0xe0e2e8), codigo: hex(0xf1f2f5)
+            texto: 0x23252b, texto_asistente: 0x2b2b2f, suave: 0x4b4e57, apagado: 0x5f636e, tenue: 0x62666f, inerte: 0x94979f, acento: 0x1b4ed8, sobre_acento: 0xffffff
+            enlace: 0x1447e6, hilo_link: 0x006f6b, info: 0x2f62c4, cita: 0x2460bc, bien: 0x1f7a56, aviso: 0x96590f, mal: 0xb93a3a, indigo: 0x5a50c8
+            error: 0xfb2c36, peligro: hex(0xb93a3a)
+        }
+    }
+    // En el celular la barra de arriba y la caja de escribir se despegan del fondo.
+    if movil {
+        p.barra = p.fondo
+        p.encabezado = hex(if oscuro { 0x191b20 } else { 0xeeeff3 })
+        p.raya = hex(if oscuro { 0x25272e } else { 0xe0e2e7 })
+        p.compositor = hex(if oscuro { 0x1c1e24 } else { 0xefeff2 })
+        p.compositor_borde = hex(if oscuro { 0x292c34 } else { 0xdfe1e6 })
+    }
+    p
+}
+
+/// Para el editor de Android, que dibuja encima del campo.
+pub fn tinta_del_texto(oscuro: bool) -> u32 { paleta(oscuro, true).texto }
+
+/// La de lo que se lee en un campo vacío.
+pub fn tinta_de_la_ayuda(oscuro: bool) -> u32 { paleta(oscuro, true).apagado }
+
+/// Los estilos de un cuadro: los ids de `v.style` valen solo mientras se dibuja.
+pub struct Estilos {
+    // Fondos.
+    raiz: ui.StyleId, barra: ui.StyleId, arriba: ui.StyleId, tarjeta: ui.StyleId, menu: ui.StyleId, ficha: ui.StyleId, archivos: ui.StyleId, burbuja: ui.StyleId
+    caja_codigo: ui.StyleId, cabeza_codigo: ui.StyleId, caja: ui.StyleId, raya: ui.StyleId, punto: ui.StyleId, barra_dia: ui.StyleId
+    grupo: ui.StyleId, fila_de_grupo: ui.StyleId, fila_de_grupo_tocable: ui.StyleId, fila_de_grupo_baja: ui.StyleId, fila_de_skill: ui.StyleId
+    chico_mal: ui.StyleId, hilo_abierto: ui.StyleId, accion_de_hilo: ui.StyleId, settle_activo: ui.StyleId, via: ui.StyleId
+    agente: ui.StyleId, agente_elegido: ui.StyleId, agente_chico: ui.StyleId, agente_chico_elegido: ui.StyleId, nitido: ui.StyleId, borroso: ui.StyleId
+    // Letras.
+    encabezado: ui.StyleId, marca: ui.StyleId, titulo: ui.StyleId, subtitulo: ui.StyleId, texto: ui.StyleId, texto_asistente: ui.StyleId, texto_apagado: ui.StyleId
+    hilo_suave: ui.StyleId, hilo_apagado: ui.StyleId, hilo_fino: ui.StyleId, hilo_activo: ui.StyleId, seccion: ui.StyleId, detalle: ui.StyleId
+    renglon: ui.StyleId, chico: ui.StyleId, apagado: ui.StyleId, tenue: ui.StyleId, codigo: ui.StyleId, sobre_acento: ui.StyleId
+    espera: ui.StyleId, info: ui.StyleId, vuelve: ui.StyleId, bien: ui.StyleId, aviso: ui.StyleId, mal: ui.StyleId, indigo: ui.StyleId, acento: ui.StyleId
+    rotulo: ui.StyleId, sobre_barra: ui.StyleId, ajuste: ui.StyleId, ajuste_apagado: ui.StyleId, numero: ui.StyleId, boton_apagado_texto: ui.StyleId
+    // Lo que se toca.
+    boton: ui.StyleId, boton_abierto: ui.StyleId, principal: ui.StyleId, peligro: ui.StyleId, boton_apagado: ui.StyleId, plano: ui.StyleId, paso: ui.StyleId, trabajo: ui.StyleId, foto: ui.StyleId, foto_vacia: ui.StyleId, enlace: ui.StyleId
+    sobre_enlace: ui.StyleId, fila: ui.StyleId, fila_elegida: ui.StyleId, hilo: ui.StyleId, hilo_borrador: ui.StyleId, hilo_atenuado: ui.StyleId, hilo_elegido: ui.StyleId, al_pasar: ui.StyleId, al_pasar_suelto: ui.StyleId
+    pestana: ui.StyleId, pestana_elegida: ui.StyleId, pestana_texto: ui.StyleId, pestana_apagada: ui.StyleId
+    acciones: ui.StyleId, se_corre: ui.StyleId, asoma: ui.StyleId, actualizar: ui.StyleId, actualizando: ui.StyleId, borde_de_barra: ui.StyleId, borde_agarrado: ui.StyleId
+    opcion: ui.StyleId, opcion_elegida: ui.StyleId, campo: ui.StyleId, campo_vacio: ui.StyleId, limpio: ui.StyleId, limpio_vacio: ui.StyleId
+    tramos: ui.StyleId, tramo: ui.StyleId, tramo_elegido: ui.StyleId
+    llave_si: ui.StyleId, llave_no: ui.StyleId, perilla: ui.StyleId
+    capsula: ui.StyleId, de_icono: ui.StyleId, de_icono_suelto: ui.StyleId, de_icono_prendido: ui.StyleId, control: ui.StyleId, control_abierto: ui.StyleId
+    redondo_flotante: ui.StyleId, mandar: ui.StyleId, mandar_apagado: ui.StyleId, frenar: ui.StyleId
+    iconos: Iconos
+    insignias: Vec<InsigniaEnlace> = []
+    /// Lo último que se copió, mientras se ve su tilde.
+    copiado: str
+    /// El hilo que pintó los enlaces, aun si cambia antes de procesar el toque.
+    origen_enlaces: (str, str)
+    sin_ajuste: Vec<SinAjuste>
+    h1: ui.StyleId, h2: ui.StyleId, h3: ui.StyleId
+    /// Lo que mide cada letra simple del texto corrido, para partirlo en renglones.
+    letras: Vec<f32>
+    letras_fuertes: Vec<f32>
+    /// El fondo del código adentro de un párrafo.
+    chapa: ui.Color
+    /// El de un enlace adentro de un texto.
+    seleccionando: bool = false
+    tinta_de_enlace: ui.Color
+    /// Los pedazos de un texto con tramos se miden enteros. Ver `App.exactos_desde`.
+    exacto: bool
+    /// Cuánto agranda la letra quien la usa.
+    movil: bool, k: f32
+    oscuro: bool
+    /// Las filas de la barra en un solo renglón.
+    densa: bool
+    /// Lo que queda para dibujar sin lo que tapa el sistema.
+    ancho: f32, alto: f32
+    /// Sin la raya, que en T3 va adentro del ancho de la barra.
+    ancho_barra: f32
+    /// Dónde va la conversación: cuánto se deja a cada lado y cuánto mide.
+    izquierda: f32, derecha: f32, columna: f32
+}
+
+priv fn letra(c: ui.Color, pt: f32, cara: u8) -> ui.Style {
+    ui.Style { color: .Some(c), font: ui.Font.sized(pt, cara), pad: ui.Insets.zero() }
+}
+
+/// Los de `threadSidebarWidth.ts` de T3: el de fábrica, el mínimo, y lo que siempre le queda al centro.
+pub const ANCHO_BARRA: f32 = 256.0
+pub const ANCHO_MINIMO: f32 = 208.0
+pub const CENTRO_MINIMO: f32 = 640.0
+
+/// Lo que ocupan plegar la barra, la marca y las flechas, con el aire de la derecha.
+pub const ENCABEZADO_DE_BARRA: f32 = 28.0 + 34.0 + 56.0 + 12.0
+
+/// El ancho de la tarjeta de la derecha (`--thread-details-panel-width`) y lo que la separa del borde.
+priv const ANCHO_FICHA: f32 = 280.0
+priv const ORILLA: f32 = 12.0
+
+/// Los 46 rem de --chat-content-max-width, a 16 puntos.
+priv const COLUMNA: f32 = 736.0
+
+/// Como en T3 (`chatCanvasLayout.ts` y `threadDetailsCardLayout.ts`): lo que se deja libre a los costados de la
+/// conversación, lo que la separa de la tarjeta y lo mínimo que tiene que quedarle para que la tarjeta entre al lado.
+priv const AIRE: f32 = 48.0
+priv const AIRE_FICHA: f32 = 32.0
+priv const COLUMNA_MINIMA: f32 = 640.0
+
+/// El de la franja del semáforo con `toolbar: .Unified`: los botones del encabezado quedan a su misma altura.
+priv const ALTO_ENCABEZADO: f32 = 52.0
+
+/// Dónde puede empezar algo sin que lo tape el semáforo, que en macOS 27 va de 19 a 79.
+priv const DESPUES_DEL_SEMAFORO: f32 = 86.0
+
+pub fn App.ancho_de_archivos(s: App) -> f32 { if !(s.costado is .Archivos) { 0.0 } else if !s.explorador.archivos.is_empty() { 460.0 } else { ANCHO_FICHA } }
+
+/// Si no entran las dos vistas, al cerrar Files se vuelve al chat intacto.
+pub fn App.archivos_solos(s: App) -> bool {
+    if !(s.costado is .Archivos) { return false }
+    if s.angosta || (s.baja && s.consola.abierta()) { return true }
+    if s.ventana is .Some(r) { return r.w - s.desde_la_barra() < s.ancho_de_archivos() + ORILLA + AIRE_FICHA + AIRE + 420.0 }
+    false
+}
+
+/// La barra de la izquierda está plegada. En el celular es una pantalla, no una barra.
+pub fn App.sin_barra(s: App) -> bool { s.barra_plegada && !s.movil.activo }
+
+/// Dónde arranca un encabezado que toca el borde izquierdo de la ventana. En pantalla completa no hay semáforo, y en
+/// Linux nunca: ahí los botones van a la derecha.
+pub fn App.borde_de_ventana(s: App) -> f32 { if s.movil.activo || s.pantalla_completa || !s.semaforo { 12.0 } else { DESPUES_DEL_SEMAFORO } }
+
+/// Los botones de la ventana los dibuja T4 y están a la vista.
+pub fn App.con_botones(s: App) -> bool { s.botones && !s.movil.activo && !s.pantalla_completa }
+
+/// Lo mismo a la derecha: dónde termina un encabezado que toca ese borde.
+pub fn App.borde_derecho(s: App) -> f32 { if s.con_botones() { 12.0 + 3.0 * 28.0 + 2.0 * 4.0 + 10.0 } else { 12.0 } }
+
+/// Dónde arranca lo que está a la derecha de la barra y de su raya.
+pub fn App.desde_la_barra(s: App) -> f32 { if s.sin_barra() { 0.0 } else { s.ancho_de_barra() } }
+
+/// Si en un centro de este ancho la tarjeta entra al lado de la conversación.
+pub fn cabe_la_ficha(centro: f32) -> bool { centro - ANCHO_FICHA - ORILLA - AIRE_FICHA - AIRE >= COLUMNA_MINIMA }
+
+/// Dónde va la conversación en un centro de este ancho: lo que queda a cada lado y lo que mide. Va en el medio, y se
+/// corre a la izquierda solo lo que pida la tarjeta.
+pub fn repartir(centro: f32, con_ficha: bool) -> (f32, f32, f32) {
+    repartir_con_tarjeta(centro, if con_ficha { ANCHO_FICHA } else { 0.0 })
+}
+
+priv fn repartir_con_tarjeta(centro: f32, tarjeta: f32) -> (f32, f32, f32) {
+    // En una ventana angosta el aire se achica antes que el texto.
+    let aire = std.num.min(AIRE, std.num.max(16.0, (centro - 500.0) / 2.0))
+    let borde = centro - if tarjeta > 0.0 { tarjeta + ORILLA + AIRE_FICHA } else { aire }
+    let columna = std.num.max(0.0, std.num.min(COLUMNA, std.num.min(centro - aire * 2.0, borde - aire)))
+    let izquierda = std.num.max(aire, std.num.min((centro - columna) / 2.0, borde - columna))
+    (izquierda, centro - izquierda - columna, columna)
+}
+
+/// La tarjeta de la derecha está al lado de la conversación.
+pub fn App.ficha_al_costado(s: App) -> bool { s.ficha_cabe && !s.sin_ficha && !(s.costado is .Archivos) && (s.hilo.len() > 0 || s.proyecto_actual() is .Some(_)) }
+
+pub fn App.ficha_superpuesta(s: App) -> bool { !s.ficha_cabe && s.ficha_encima && !(s.costado is .Archivos) }
+pub fn App.ficha_a_la_vista(s: App) -> bool { s.ficha_al_costado() || s.ficha_superpuesta() }
+
+/// El tamaño de una letra en la Mac y en el celular.
+priv fn tam(movil: bool, k: f32, mac: f32, celular: f32) -> f32 { k * if movil { celular } else { mac } }
+
+priv fn estilos(s: App, mut v: ui.View<Msg>) -> Estilos {
+    let m = s.movil.activo
+    let k = s.escala()
+    let p = paleta(s.oscuro, m)
+    // El tamaño en la Mac y en el celular.
+    let nada = ui.Color.clear()
+    let boton = ui.Style {
+        bg: .Some(p.tarjeta), hover_bg: .Some(p.borde), pressed_bg: .Some(p.borde), border: .Some(p.borde), border_w: 1.0, radius: if m { 10.0 } else { 8.0 }
+        color: .Some(hex(p.texto)), font: ui.Font.sized(tam(m, k, 14.0, 13.5), ui.FACE_MEDIUM), pad: if m { ui.Insets.xy(14.0, 10.0) } else { ui.Insets.xy(10.0, 5.0) }
+    }
+    // Las filas de la barra: `rounded-md`, y la elegida en claro es blanca con un filo.
+    let redondez: f32 = if m { 10.0 } else { 6.0 }
+    // T3: warning al 4 % sobre la barra, 8 % al pasar el puntero.
+    let base_barra: u32 = if s.oscuro { 0x16181e } else { 0xf3f4f6 }
+    let amarillo: u32 = 0xfe9a00
+    let borrador = hex(encima_de(base_barra, amarillo, 0.04))
+    let encima_borrador = hex(encima_de(base_barra, amarillo, 0.08))
+    let elegido = if m || s.oscuro { p.elegida } else { hex(0xffffff) }
+    let fila = ui.Style {
+        // El dedo no pasa por encima: con `hover`, la fila donde empezó un deslizamiento quedaba pintada.
+        bg: .Some(nada), hover_bg: .Some(if m { nada } else { p.encima }), pressed_bg: .Some(p.encima), radius: if m { 10.0 } else { 7.0 }, color: .Some(hex(p.texto))
+        pad: if m { ui.Insets.xy(10.0, 12.0) } else { ui.Insets.xy(9.0, 6.0) }, font: ui.Font.sized(tam(m, k, 14.0, 14.0), ui.FACE_REGULAR)
+    }
+    let campo = ui.Style {
+        bg: .Some(p.codigo), border: .Some(p.borde), border_w: 1.0, radius: if m { 10.0 } else { 8.0 }, color: .Some(hex(p.texto))
+        caret_ink: .Some(hex(p.acento)), pad: if m { ui.Insets.xy(12.0, 10.0) } else { ui.Insets.xy(10.0, 7.0) }, font: ui.Font.sized(tam(m, k, 14.0, 14.0), ui.FACE_REGULAR)
+    }
+    let tramo = ui.Style { bg: .Some(nada), border: .Some(nada), border_w: 0.0, radius: 7.0, color: .Some(hex(p.apagado)), pad: if m { ui.Insets.xy(12.0, 8.0) } else { ui.Insets.xy(10.0, 4.0) }, ..boton }
+    // Sin marco: el de buscar y el del mensaje, que van adentro de otra cosa.
+    let limpio = ui.Style { bg: .Some(nada), border: .Some(nada), border_w: 0.0, radius: 0.0, pad: if m { ui.Insets.xy(12.0, 10.0) } else { ui.Insets.xy(4.0, 7.0) }, font: ui.Font.sized(14.0 * k, ui.FACE_REGULAR), ..campo }
+    let icono = ui.Style { bg: .Some(nada), hover_bg: .Some(p.encima), pressed_bg: .Some(p.elegida), radius: if m { 22.0 } else { 8.0 }, pad: ui.Insets.zero() }
+    let control = ui.Style { radius: if m { 10.0 } else { 8.0 }, pad: ui.Insets.xy(if m { 6.0 } else { 8.0 }, 0.0), ..icono }
+    let redondo = ui.Style { bg: .Some(hex(p.acento)), hover_bg: .Some(hex(p.acento)), pressed_bg: .Some(hex(p.acento)), hover_opacity: if m { .None } else { .Some(0.82) }, radius: 40.0, pad: ui.Insets.zero() }
+    let hoja = ui.Style { bg: .Some(p.tarjeta), border: .Some(p.borde), border_w: 1.0, radius: 14.0, pad: if m { ui.Insets.all(14.0) } else { ui.Insets.xy(14.0, 12.0) } }
+    let de_grupo = ui.Style { bg: .Some(p.tarjeta), pad: if m { ui.Insets.xy(14.0, 12.0) } else { ui.Insets.xy(16.0, 12.0) } }
+    let agente = ui.Style { bg: .Some(nada), hover_bg: .Some(p.elegida), pressed_bg: .Some(p.elegida), border: .Some(p.raya), border_w: 1.0, radius: if m { 9.0 } else { 7.0 }, pad: ui.Insets.xy(9.0, 0.0) }
+    let (sombra, tamano): (f32, f32) = if s.oscuro { (0.5, 24.0) } else { (0.1, 18.0) }
+    let ficha = ui.Style { radius: 16.0, pad: ui.Insets.zero(), ..hoja }
+    let margen = s.movil.margen
+    let ancho = if m { std.num.max(v.vp().w - margen.left - margen.right, 200.0) } else { v.vp().w }
+    let (izquierda, derecha, columna) = if m { (16.0f32, 16.0f32, ancho - 32.0) } else {
+        let centro = ancho - s.desde_la_barra()
+        if s.costado is .Archivos && !s.archivos_solos() { repartir_con_tarjeta(centro, s.ancho_de_archivos()) }
+        else { repartir(centro, s.ficha_al_costado()) }
+    }
+    // En el celular no hay «encima»: el título donde empezó un deslizamiento quedaba resaltado.
+    // La barra tiene su propia escala de grises. El estado y el fondo identifican la selección.
+    let sobre_hilo: Option<ui.Color> = if m { .None } else { .Some(hex(if s.oscuro { 0xc3c4c7 } else { p.texto })) }
+    let sobre_texto: Option<ui.Color> = if m { .None } else { .Some(hex(p.texto)) }
+    Estilos {
+        origen_enlaces: (s.servidor.clone(), s.hilo.clone())
+        raiz: v.style(ui.Style { bg: .Some(p.fondo) })
+        barra: v.style(ui.Style { bg: .Some(p.barra) })
+        arriba: v.style(ui.Style { bg: .Some(p.encabezado) })
+        tarjeta: v.style(hoja)
+        menu: v.style(ui.Style { radius: 12.0, pad: ui.Insets.all(6.0), shadow_blur: tamano, shadow_dy: 6.0, shadow_alpha: sombra, ..hoja })
+        ficha: v.style(ficha)
+        archivos: v.style(ui.Style { shadow_blur: tamano, shadow_dy: 6.0, shadow_alpha: sombra, ..ficha })
+        burbuja: v.style(ui.Style { bg: .Some(p.burbuja), radius: 16.0, pad: ui.Insets.xy(12.0, 12.0) })
+        caja_codigo: v.style(ui.Style { bg: .Some(p.codigo), border: .Some(p.raya), border_w: 1.0, radius: 10.0, clip_children: true })
+        cabeza_codigo: v.style(ui.Style { pad: ui.Insets { left: 14.0, right: 8.0, top: 0.0, bottom: 0.0 } })
+        caja: v.style(ui.Style { bg: .Some(p.compositor), border: .Some(p.compositor_borde), border_w: 1.0, radius: 16.0, pad: ui.Insets.xy(8.0, 8.0) })
+        raya: v.style(ui.Style { bg: .Some(p.raya) })
+        punto: v.style(ui.Style { bg: .Some(hex(p.suave)), radius: 2.0 })
+        via: v.style(ui.Style { bg: .Some(hex(if s.oscuro { 0x33363f } else { 0xe1e4ea })) })
+        barra_dia: v.style(ui.Style { bg: .Some(hex(p.acento)), radius: 2.0 })
+        grupo: v.style(ui.Style { bg: .Some(p.raya), border: .Some(p.raya), border_w: 1.0, radius: 12.0, clip_children: true })
+        fila_de_grupo: v.style(de_grupo)
+        fila_de_grupo_tocable: v.style(ui.Style { hover_bg: .Some(if m { p.tarjeta } else { p.encima }), pressed_bg: .Some(p.encima), ..de_grupo })
+        fila_de_grupo_baja: v.style(ui.Style { pad: ui.Insets.xy(de_grupo.pad.left, if m { 11.0 } else { 8.0 }), ..de_grupo })
+        fila_de_skill: v.style(ui.Style { hover_bg: .Some(p.encima), pressed_bg: .Some(p.encima), pad: ui.Insets.xy(16.0, 9.0), ..de_grupo })
+        agente: v.style(agente)
+        agente_elegido: v.style(ui.Style { bg: .Some(p.elegida), border: .Some(p.borde), ..agente })
+        agente_chico: v.style(ui.Style { border: .Some(nada), border_w: 0.0, pad: ui.Insets.zero(), ..agente })
+        agente_chico_elegido: v.style(ui.Style { bg: .Some(hex(if s.oscuro { 0x2f323d } else { 0xdfe2e9 })), border: .Some(nada), border_w: 0.0, pad: ui.Insets.zero(), ..agente })
+        nitido: v.style(ui.Style { opacity: 1.0 })
+        borroso: v.style(ui.Style { opacity: if s.oscuro { 0.35 } else { 0.5 } })
+        boton_apagado_texto: v.style(letra(hex(p.tenue), tam(m, k, 14.0, 13.5), ui.FACE_MEDIUM))
+        ajuste_apagado: v.style(letra(hex(p.apagado), tam(m, k, 14.0, 14.5), ui.FACE_MEDIUM))
+        rotulo: v.style(letra(hex(p.texto), tam(m, k, 14.0, 14.5), ui.FACE_SEMIBOLD))
+        // Sobre el color de una barra.
+        sobre_barra: v.style(letra(hex(p.texto), tam(m, k, 12.0, 12.5), ui.FACE_MEDIUM))
+        ajuste: v.style(letra(hex(p.texto), tam(m, k, 14.0, 14.5), ui.FACE_MEDIUM))
+        numero: v.style(letra(hex(p.texto), tam(m, k, 26.0, 26.0), ui.FACE_SEMIBOLD))
+        encabezado: v.style(letra(hex(p.texto), tam(m, k, 15.5, 16.0), ui.FACE_SEMIBOLD))
+        h1: v.style(letra(hex(p.texto), tam(m, k, 20.0, 16.0), ui.FACE_SEMIBOLD))
+        h2: v.style(letra(hex(p.texto), tam(m, k, 18.0, 16.0), ui.FACE_SEMIBOLD))
+        h3: v.style(letra(hex(p.texto), tam(m, k, 16.0, 14.5), ui.FACE_SEMIBOLD))
+        letras: letras_de(ui.Font.sized(tam(m, k, 14.0, 14.5), ui.FACE_REGULAR), mut v)
+        letras_fuertes: letras_de(ui.Font.sized(tam(m, k, 14.0, 14.5), ui.FACE_BOLD), mut v)
+        chapa: hex(encima_de(if s.oscuro { 0x111216 } else { 0xf7f7f9 }, p.texto, if s.oscuro { 0.10 } else { 0.08 }))
+        marca: v.style(letra(hex(p.texto), tam(m, k, 14.0, 15.0), ui.FACE_SEMIBOLD))
+        titulo: v.style(letra(hex(p.texto), tam(m, k, 14.0, 14.5), ui.FACE_MEDIUM))
+        subtitulo: v.style(letra(hex(p.texto), tam(m, k, 14.0, 14.5), ui.FACE_SEMIBOLD))
+        texto: v.style(letra(hex(p.texto), tam(m, k, 14.0, 14.5), ui.FACE_REGULAR))
+        texto_asistente: v.style(letra(hex(p.texto_asistente), tam(m, k, 14.0, 14.5), ui.FACE_REGULAR))
+        texto_apagado: v.style(letra(hex(p.apagado), tam(m, k, 14.0, 14.5), ui.FACE_REGULAR))
+        // `text-sidebar-foreground/75`, mezclado sobre la barra.
+        hilo_suave: v.style(ui.Style { hover_color: sobre_hilo, inherit_hover: true, ..letra(hex(if m { p.suave } else if s.oscuro { 0xadb0b6 } else { 0x57595e }), tam(m, k, 14.0, 14.5), ui.FACE_REGULAR) })
+        hilo_apagado: v.style(ui.Style { hover_color: sobre_hilo, inherit_hover: true, ..letra(hex(p.apagado), tam(m, k, 14.0, 14.5), ui.FACE_REGULAR) })
+        hilo_fino: v.style(ui.Style { hover_color: sobre_hilo, inherit_hover: true, ..letra(hex(p.tenue), 14.0 * k, ui.FACE_REGULAR) })
+        hilo_activo: v.style(ui.Style { hover_color: sobre_hilo, inherit_hover: true, ..letra(hex(if s.oscuro { 0xb5b6b9 } else { p.texto }), tam(m, k, 14.0, 14.5), ui.FACE_REGULAR) })
+        seccion: v.style(letra(hex(p.apagado), tam(m, k, 14.0, 13.5), ui.FACE_MEDIUM))
+        detalle: v.style(letra(hex(p.apagado), 12.0 * k, ui.FACE_REGULAR))
+        renglon: v.style(letra(hex(p.texto), tam(m, k, 14.0, 14.0), ui.FACE_MEDIUM))
+        chico_mal: v.style(letra(hex(p.mal), tam(m, k, 14.0, 13.5), ui.FACE_REGULAR))
+        chico: v.style(letra(hex(p.texto), tam(m, k, 14.0, 13.5), ui.FACE_REGULAR))
+        apagado: v.style(letra(hex(p.apagado), tam(m, k, 14.0, 13.5), ui.FACE_REGULAR))
+        tenue: v.style(letra(hex(p.tenue), tam(m, k, 12.0, 12.5), ui.FACE_REGULAR))
+        codigo: v.style(letra(hex(p.texto), tam(m, k, 13.0, 12.5), if s.iconos.menlo ?? false { ui.FACE_USER } else { ui.FACE_MONO }))
+        sobre_acento: v.style(letra(hex(p.sobre_acento), tam(m, k, 14.0, 13.5), ui.FACE_MEDIUM))
+        espera: v.style(letra(hex(p.apagado), tam(m, k, 12.0, 12.5), ui.FACE_MEDIUM))
+        info: v.style(letra(hex(p.info), tam(m, k, 12.0, 12.5), ui.FACE_MEDIUM))
+        vuelve: v.style(letra(hex(p.info), tam(m, k, 12.0, 12.5), ui.FACE_REGULAR))
+        bien: v.style(letra(hex(p.bien), tam(m, k, 12.0, 12.5), ui.FACE_MEDIUM))
+        aviso: v.style(letra(hex(p.aviso), tam(m, k, 12.0, 12.5), ui.FACE_MEDIUM))
+        mal: v.style(letra(hex(p.mal), tam(m, k, 12.0, 12.5), ui.FACE_MEDIUM))
+        indigo: v.style(letra(hex(p.indigo), tam(m, k, 12.0, 12.5), ui.FACE_MEDIUM))
+        acento: v.style(letra(hex(p.info), tam(m, k, 14.0, 13.5), ui.FACE_MEDIUM))
+        boton: v.style(boton)
+        boton_abierto: v.style(ui.Style { bg: .Some(p.borde), ..boton })
+        tramos: v.style(ui.Style { bg: .Some(p.codigo), border: .Some(p.raya), border_w: 1.0, radius: 9.0, pad: ui.Insets.all(2.0) })
+        tramo: v.style(tramo)
+        tramo_elegido: v.style(ui.Style { bg: .Some(p.elegida), hover_bg: .Some(p.elegida), color: .Some(hex(p.texto)), ..tramo })
+        llave_si: v.style(ui.Style { bg: .Some(hex(p.acento)), radius: 14.0 })
+        llave_no: v.style(ui.Style { bg: .Some(hex(if s.oscuro { 0x3c3f4a } else { 0xc4c8d1 })), radius: 14.0 })
+        perilla: v.style(ui.Style { bg: .Some(hex(0xffffff)), radius: 12.0 })
+        principal: v.style(ui.Style { bg: .Some(hex(p.acento)), hover_bg: .Some(hex(p.acento)), pressed_bg: .Some(hex(p.acento)), border: .Some(hex(p.acento)), color: .Some(hex(p.sobre_acento)), ..boton })
+        // Lo que se pierde para siempre.
+        peligro: v.style(ui.Style { bg: .Some(p.peligro), hover_bg: .Some(p.peligro), pressed_bg: .Some(p.peligro), border: .Some(p.peligro), color: .Some(hex(p.sobre_acento)), ..boton })
+        // Lo que todavía no se puede tocar: sin color, como el fondo.
+        boton_apagado: v.style(ui.Style { bg: .Some(p.encima), hover_bg: .Some(p.encima), pressed_bg: .Some(p.encima), border: .Some(p.encima), color: .Some(hex(p.tenue)), ..boton })
+        plano: v.style(ui.Style { color: .Some(hex(p.apagado)), font: ui.Font.sized(tam(m, k, 14.0, 13.5), ui.FACE_REGULAR), pad: ui.Insets.xy(0.0, if m { 10.0 } else { 4.0 }), hover_color: .Some(hex(p.texto)), hover_bg: .Some(nada), pressed_bg: .Some(nada), ..fila })
+        paso: v.style(ui.Style { color: .Some(hex(p.apagado)), font: ui.Font.sized(tam(m, k, 14.0, 13.5), ui.FACE_REGULAR), pad: ui.Insets {}, hover_color: .Some(hex(p.texto)), hover_bg: .Some(nada), pressed_bg: .Some(nada), ..fila })
+        // Lo que hizo el agente: más apagado que lo que dijo.
+        trabajo: v.style(ui.Style { hover_color: sobre_texto, inherit_hover: true, ..letra(hex(p.tenue), tam(m, k, 14.0, 13.5), ui.FACE_REGULAR) })
+        // Una imagen de la conversación, y su lugar mientras llega.
+        foto: v.style(ui.Style { bg: .Some(p.codigo), border: .Some(p.raya), border_w: 1.0, radius: 8.0, clip_children: true, pad: ui.Insets.zero() })
+        foto_vacia: v.style(ui.Style { bg: .Some(p.encima), border: .Some(p.raya), border_w: 1.0, radius: 8.0, pad: ui.Insets.zero() })
+        enlace: v.style(ui.Style { font: ui.Font.sized(tam(m, k, 14.0, 13.5), ui.FACE_MEDIUM), pad: if m { ui.Insets.xy(5.0, 9.0) } else { ui.Insets.xy(4.0, 4.0) }, ..fila })
+        // Lo que se toca de un enlace, encima de sus letras: al apretarlo, o al llegar con el teclado, se tiñe.
+        sobre_enlace: v.style(ui.Style { bg: .Some(nada), hover_bg: .Some(nada), pressed_bg: .Some(ui.Color { a: 0.16, ..hex(p.enlace) }), radius: 3.0, pad: ui.Insets.zero() })
+        tinta_de_enlace: hex(p.enlace)
+        exacto: true
+        fila: v.style(fila)
+        fila_elegida: v.style(ui.Style { bg: .Some(p.elegida), hover_bg: .Some(if m { p.elegida } else { p.encima }), ..fila })
+        hilo: v.style(ui.Style { radius: redondez, pad: ui.Insets.xy(10.0, 0.0), ..fila })
+        hilo_borrador: v.style(ui.Style { radius: redondez, pad: ui.Insets.xy(10.0, 0.0), bg: .Some(borrador), hover_bg: .Some(if m { borrador } else { encima_borrador }), pressed_bg: .Some(encima_borrador), ..fila })
+        // Lo que trabaja se atenúa entero, con su ícono y su estado, hasta pasarle por encima: el `opacity-70` de T3. La
+        // cuenta de `ui` es otra que la del navegador, y así quedan los mismos colores sin que lo chico se pierda.
+        hilo_atenuado: v.style(ui.Style { radius: redondez, pad: ui.Insets.xy(10.0, 0.0), opacity: if m { if s.oscuro { 0.75 } else { 0.97 } } else if s.oscuro { 0.51 } else { 0.92 }, hover_opacity: if m { .None } else { .Some(1.0) }, ..fila })
+        // Los controles se iluminan sin tapar el fondo de la fila.
+        accion_de_hilo: v.style(ui.Style { pad: ui.Insets.zero(), opacity: 0.0, hover_opacity: .Some(1.0), pressed_opacity: .Some(1.0), inherit_hover: true, bg: .Some(nada), hover_bg: .Some(nada), pressed_bg: .Some(nada) })
+        settle_activo: v.style(letra(hex(p.texto), tam(m, k, 12.0, 12.5), ui.FACE_REGULAR))
+        hilo_abierto: v.style(ui.Style { radius: redondez, pad: ui.Insets.xy(10.0, 0.0), bg: .Some(p.encima), hover_bg: .Some(p.encima), ..fila })
+        hilo_elegido: v.style(ui.Style { radius: redondez, pad: ui.Insets.xy(10.0, 0.0), bg: .Some(elegido), hover_bg: .Some(elegido), pressed_bg: .Some(elegido), border: if m || s.oscuro { .None } else { .Some(p.raya) }, border_w: if m || s.oscuro { 0.0 } else { 1.0 }, ..fila })
+        al_pasar: v.style(ui.Style { bg: .Some(p.elegida), opacity: 0.0, hover_opacity: .Some(1.0), inherit_hover: true, ..icono })
+        // Igual, en una fila que no cambia de fondo. Con el teclado también aparece: `pressed` es además el foco.
+        al_pasar_suelto: v.style(ui.Style { opacity: 0.0, hover_opacity: .Some(1.0), pressed_opacity: .Some(1.0), inherit_hover: true, ..icono })
+        pestana: v.style(ui.Style { radius: 7.0, pad: ui.Insets.zero(), ..icono })
+        pestana_elegida: v.style(ui.Style { bg: .Some(p.elegida), hover_bg: .Some(p.elegida), radius: 7.0, pad: ui.Insets.zero(), ..icono })
+        pestana_texto: v.style(letra(hex(p.texto), 13.0 * k, ui.FACE_MEDIUM))
+        pestana_apagada: v.style(ui.Style { hover_color: .Some(hex(p.texto)), inherit_hover: true, ..letra(hex(p.apagado), 13.0 * k, ui.FACE_REGULAR) })
+        // Lo que va debajo de una respuesta aparece al pasarle por encima. En el celular no hay con qué: se ve siempre.
+        acciones: v.style(if m { ui.Style {} } else { ui.Style { opacity: 0.0, hover_opacity: .Some(1.0), pressed_opacity: .Some(1.0), inherit_hover: true } })
+        // Al revés: deja el lugar a las acciones de la fila.
+        se_corre: v.style(ui.Style { hover_opacity: .Some(0.0), inherit_hover: true })
+        asoma: v.style(ui.Style { opacity: 0.0, hover_opacity: .Some(1.0), inherit_hover: true })
+        actualizar: v.style(ui.Style { bg: .Some(p.encima), hover_bg: .Some(p.elegida), radius: 16.0, ..icono })
+        actualizando: v.style(ui.Style { bg: .Some(p.encima), hover_bg: .Some(p.encima), pressed_bg: .Some(p.encima), opacity: 0.6, radius: 16.0, ..icono })
+        borde_de_barra: v.style(ui.Style { hover_bg: .Some(p.borde), pressed_bg: .Some(p.borde), bg: .Some(nada), inherit_hover: true })
+        borde_agarrado: v.style(ui.Style { bg: .Some(p.borde) })
+        opcion: v.style(ui.Style { font: ui.Font.sized(tam(m, k, 14.0, 14.0), ui.FACE_REGULAR), pad: ui.Insets.xy(14.0, 10.0), ..boton })
+        opcion_elegida: v.style(ui.Style { bg: .Some(p.elegida), hover_bg: .Some(p.elegida), pressed_bg: .Some(p.elegida), border: .Some(hex(p.acento)), pad: ui.Insets.xy(14.0, 10.0), ..boton })
+        campo: v.style(campo)
+        // Vacío muestra la ayuda, que `pkg/ui` pinta con la tinta del campo.
+        campo_vacio: v.style(ui.Style { color: .Some(hex(p.apagado)), ..campo })
+        limpio: v.style(limpio)
+        limpio_vacio: v.style(ui.Style { color: .Some(hex(p.apagado)), ..limpio })
+        capsula: v.style(ui.Style { radius: 20.0, pad: ui.Insets.xy(12.0, 0.0), ..boton })
+        de_icono: v.style(icono)
+        // Alineado con el texto de arriba: un fondo quedaría corrido, así que se aclara.
+        de_icono_suelto: v.style(ui.Style { hover_bg: .Some(nada), pressed_bg: .Some(nada), opacity: 0.85, hover_opacity: .Some(1.0), ..icono })
+        de_icono_prendido: v.style(ui.Style { bg: .Some(p.elegida), ..icono })
+        control: v.style(control)
+        control_abierto: v.style(ui.Style { bg: .Some(p.elegida), ..control })
+        redondo_flotante: v.style(ui.Style { bg: .Some(p.tarjeta), hover_bg: .Some(p.borde), pressed_bg: .Some(p.borde), border: .Some(p.borde), border_w: 1.0, radius: 40.0, pad: ui.Insets.zero(), overlay: true, shadow_blur: 10.0, shadow_dy: 2.0, shadow_alpha: sombra })
+        mandar: v.style(redondo)
+        mandar_apagado: v.style(ui.Style { bg: .Some(p.elegida), hover_bg: .Some(p.elegida), pressed_bg: .Some(p.elegida), ..redondo })
+        frenar: v.style(estilo_frenar(p))
+        iconos: Iconos { listos: s.iconos.listos.clone() }
+        copiado: s.copiado.clone()
+        sin_ajuste: s.sin_ajuste.clone()
+        movil: m
+        k
+        oscuro: s.oscuro
+        densa: s.densa
+        ancho
+        alto: if m { std.num.max(v.vp().h - margen.top - margen.bottom, 0.0) } else { v.vp().h }
+        ancho_barra: s.ancho_de_barra() - 1.0
+        izquierda
+        derecha
+        columna
+    }
+}
+
+pub fn Estilos.de_campo(e: Estilos, valor: str) -> ui.StyleId { if valor.len() == 0 { e.campo_vacio } else { e.campo } }
+
+/// Un campo de un renglón.
+pub fn Estilos.spec(e: Estilos, valor: str) -> ui.FieldSpec {
+    let style = e.de_campo(valor)
+    if e.movil { ui.FieldSpec { h: .Fixed { pt: 44.0 * e.k }, style } } else { ui.FieldSpec { style } }
+}
+
+/// El botón de algo que se despliega.
+pub fn Estilos.de_lista(e: Estilos, abierta: bool) -> ui.StyleId { if abierta { e.boton_abierto } else { e.boton } }
+
+/// Cuánto mide la letra de los renglones de menú.
+pub fn Estilos.pt(e: Estilos, mac: f32, movil: f32) -> f32 { tam(e.movil, e.k, mac, movil) }
+
+/// Un título en un renglón de hasta `n` letras.
+priv fn corto(s: str, n: u64) -> str {
+    let out = ""
+    let i: u64 = 0
+    for c in s.trim().chars() {
+        if i == n {
+            out.push("…")
+            return out
+        }
+        std.text.push_scalar(mut out, if c == 10 || c == 13 || c == 9 { 32 } else { c })
+        i += 1
+    }
+    out
+}
+
+pub fn nombre_de_agente(proveedor: str) -> str {
+    match proveedor {
+        "claudeAgent" | "codex" | "antigravity" | "githubCopilot" | "cursor" | "opencode" | "kiro" | "muse" | "pi" | "fx" | "grok" | "acpRegistry" => nombre_de_familia(familia(proveedor)),
+        "" => "Agent",
+        _ => proveedor.clone(),
+    }
+}
+
+pub fn draw(s: App, mut v: ui.View<Msg>) {
+    let e = estilos(s, mut v)
+    if s.movil.activo {
+        draw_movil(s, e, mut v)
+        return
+    }
+    v.stack("raiz", ui.Box { w: .Fill, h: .Fill, style: e.raiz }) { mut v =>
+        // En la terminal Ctrl es de lo que corre adentro, y ella se lo queda.
+        atajos(s, mut v)
+        if s.nadie_escribe && s.modal is .Ninguno && !s.hoja_abierta() { v.key(.Char { ch: 'v' }, ui.Mods { cmd: true }, comp(.PedirPegar)) }
+        v.row("cuerpo", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            if !s.sin_barra() {
+                barra(s, e, mut v)
+                v.rect("div-1", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: e.raya })
+            }
+            if s.archivos_solos() { return }
+            v.col("centro", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                if !(s.baja && s.consola.abierta()) { conversacion(s, e, mut v) }
+                consola(s, e, mut v)
+            }
+        }
+        let hay_chat = !s.archivos_solos() && !(s.baja && s.consola.abierta())
+        if hay_chat && s.hilo.len() > 0 {
+            velo(s, e, mut v)
+            boton_al_final(s, e, mut v)
+            dibujar_barra_scroll(s.scroll_chat.barra, s.oscuro, e.movil, enviar_scroll, mut v)
+        }
+        if hay_chat && s.ficha_superpuesta() {
+            // Dejar libre el encabezado para volver a pulsar el botón de detalles.
+            v.col("fuera-ficha", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { top: ALTO_ENCABEZADO } }) { mut v =>
+                v.rect("afuera", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
+                v.on_click(.CerrarFicha)
+                v.decorative()
+            }
+        }
+        if s.costado is .Archivos || (s.ficha_a_la_vista() && hay_chat) { ficha_flotante(s, e, mut v) }
+        if hay_chat { barra_de_buscar(s, e, mut v) }
+        if !s.sin_barra() { borde_de_barra(s, e, mut v) }
+        hoja_de_escritorio(s, e, mut v)
+        selector_de_ajustes(s, e, mut v)
+        flotantes(s, e, mut v)
+        tarjeta_de_fila(s, e, mut v)
+        ventanas(s, e, mut v)
+        ventana_de_mandos(s, e, mut v)
+        if s.con_botones() { botones_de_ventana(s, e, mut v) }
+        s.ayuda_boton.dibujar(e, mut v)
+    }
+}
+
+/// De acá se agarra la raya que separa la barra. Dos clics la vuelven a su ancho de fábrica.
+priv fn borde_de_barra(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    v.row("borde", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: e.ancho_barra + 0.5 - AGARRE / 2.0 } }) { mut v =>
+        v.row("agarre", ui.Box { w: .Fixed { pt: AGARRE }, h: .Fill, justify: .Center }) { mut v =>
+            v.rect("raya", ui.Box { w: .Fixed { pt: 2.0 }, h: .Fill, style: if s.arrastre is .Some(_) { e.borde_agarrado } else { e.borde_de_barra } })
+        }
+        let agarrada = s.arrastre is .Some(_)
+        v.on_input { move ev =>
+            let x = ev.rect.x + ev.x
+            match ev.kind {
+                .Down { button, clicks } => if !(button is .Left) { .Pass } else { .Send(.AnchoDeBarra { toque: if clicks == 2 { .DeFabrica } else { .Agarrar { x } } }) },
+                .Move => if agarrada { .Send(.AnchoDeBarra { toque: .Llevar { x } }) } else { .Pass },
+                .Up { .. } => .Send(.AnchoDeBarra { toque: .Soltar }),
+                .Cancel => .Send(.AnchoDeBarra { toque: .Cancelar }),
+                _ => .Pass,
+            }
+        }
+    }
+}
+
+/// Lo que se puede agarrar, con la raya en el medio.
+priv const AGARRE: f32 = 8.0
+
+/// Minimizar, agrandar y cerrar. Van por encima de todo: la ventana se cierra también con algo abierto.
+priv fn botones_de_ventana(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    // Solo el grupo va encima: una franja de lado a lado taparía el encabezado.
+    v.row("ventana", ui.Box { w: .Fill, h: .Fixed { pt: ALTO_ENCABEZADO }, align: .Center, justify: .End, pad: ui.Insets { right: 12.0 } }) { mut v =>
+        v.row("botones", ui.Box { w: .Hug, gap: 4.0, align: .Center, style: v.style(ui.Style { overlay: true }) }) { mut v =>
+            boton_icono(e, "minimizar", .Minimizar, .Apagado, "Minimize", false, .Ventana { toque: .Minimizar }, mut v)
+            boton_icono(e, "agrandar", if s.agrandada { .Achicar } else { .Agrandar }, .Apagado, if s.agrandada { "Restore" } else { "Maximize" }, false, .Ventana { toque: .Agrandar }, mut v)
+            boton_icono(e, "cerrar", .Cerrar, .Apagado, "Close window", false, .Ventana { toque: .Cerrar }, mut v)
+        }
+    }
+}
+
+/// Lo que pasa por debajo del encabezado se desvanece, con la curva de T3 (`index.css`, 1.5rem). `ui.Style` no tiene
+/// degradado: son renglones de un punto, cada uno más transparente.
+priv fn velo(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    let curva: [(f32, f32); 7] = [(0.0, 0.0), (0.1, 0.1), (0.24, 0.3), (0.42, 0.58), (0.62, 0.82), (0.82, 0.96), (1.0, 1.0)]
+    let fondo: u32 = if s.oscuro { 0x111216 } else { 0xf7f7f9 }
+    v.col("velo", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: s.desde_la_barra() + e.izquierda, top: ALTO_ENCABEZADO } }) { mut v =>
+        for i in 0..24u64 {
+            let x = (i.to_f32() + 0.5) / 24.0
+            let se_ve: f32 = 1.0
+            for k in 1..curva.len() {
+                let (desde, hasta) = (curva[k - 1], curva[k])
+                if x >= desde.0 && x < hasta.0 { se_ve = desde.1 + (hasta.1 - desde.1) * (x - desde.0) / (hasta.0 - desde.0) }
+            }
+            v.rect("r$i", ui.Box { w: .Fixed { pt: e.columna }, h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(fondo, 1.0 - se_ve)) }) })
+        }
+    }
+}
+
+// --- Ventanas encima ---
+
+/// Todo lo que tapa la app: las mismas en la Mac y en el celular.
+priv fn ventanas(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    hoja(s, e, "posponer", s.modal is .Posponer, "Custom snooze", mut v) { mut v => modal_posponer(s, e, mut v) }
+    if !e.movil { hoja(s, e, "voz", s.modal is .Voz, titulo_voz(s.voz), mut v) { mut v => modal_voz(s, e, mut v) } }
+    if s.modal is .Clonar { hoja_clon(s, e, mut v) }
+    hoja(s, e, "nuevo-proyecto", s.modal is .Proyecto, "New project", mut v) { mut v => modal_proyecto(s, e, mut v) }
+    hoja(s, e, "conectar", s.modal is .Conectar, if e.movil { "Connect a computer" } else { "Paste a pairing link" }, mut v) { mut v => modal_conectar(s, e, mut v) }
+    hoja(s, e, "reclamo", s.modal is .Reclamo, s.titulo_de_reclamo(), mut v) { mut v => modal_reclamo(s, e, mut v) }
+    hoja(s, e, "skill", s.modal is .Skill, if s.skills.borrador.de.len() > 0 { "Edit ${corto(s.skills.borrador.de, 40)}" } else { "New skill" }, mut v) { mut v => modal_skill(s, e, mut v) }
+    hoja(s, e, "borrar-skill", s.modal is .BorrarSkill, "Delete ${corto(s.skills.por_borrar, 40)}?", mut v) { mut v => modal_borrar_skill(s, e, mut v) }
+    hoja(s, e, "borrar-hilo", s.modal is .BorrarHilo, "Delete this thread?", mut v) { mut v => modal_borrar_hilo(s, e, mut v) }
+    if s.modal is .GrupoHilos { hoja(s, e, "grupo-hilos", true, s.editor_grupo.titulo(), mut v) { mut v => modal_grupo_hilos(s, e, mut v) } }
+    confirmar_reversion(s, e, mut v)
+    ventanas_que_preguntan(s, e, mut v)
+    hoja(s, e, "sitio", s.modal is .Sitio, "Open local site", mut v) { mut v => modal_sitio(s, e, mut v) }
+    hoja(s, e, "proveedor", s.modal is .Proveedor, if s.conf.instancia.paso is .Modelos { "Models" } else if s.conf.instancia.nueva { "Add provider" } else { "Edit provider" }, mut v) { mut v => modal_proveedor(s, e, mut v) }
+    hoja(s, e, "mcp", s.modal is .Mcp, if s.mcp.borrador.de.len() > 0 { "Edit ${corto(s.mcp.borrador.de, 40)}" } else { "Add an MCP server" }, mut v) { mut v => modal_mcp(s, e, mut v) }
+    hoja(s, e, "borrar-mcp", s.modal is .BorrarMcp, "Remove ${corto(s.mcp.por_borrar, 40)}?", mut v) { mut v => modal_borrar_mcp(s, e, mut v) }
+    hoja(s, e, "renombrar", s.modal is .RenombrarEquipo, "Rename environment", mut v) { mut v => modal_renombrar(s, e, mut v) }
+    hoja(s, e, "rehacer", s.modal is .Rehacer, "Edit from here?", mut v) { mut v => modal_rehacer(s, e, mut v) }
+    hoja(s, e, "mudanza", s.modal is .Mudanza, if s.mudanza.revision is .Some(r) && r.de.pedido.enlace { "Review link" } else { "Continue on another machine" }, mut v) { mut v => modal_mudanza(s, e, mut v) }
+    hoja(s, e, "secreto-adjunto", s.modal is .SecretoAdjunto, "Add a secret", mut v) { mut v => modal_secreto_adjunto(s, e, mut v) }
+    visor(s, e, mut v)
+}
+
+/// Lo ancho de una ventana: la que solo pregunta es chica.
+priv fn ancho_de_hoja(m: Modal) -> f32 { match m { .Clonar => 520.0, .Skill | .Mcp | .Proveedor => ANCHO_HOJA_SKILL, .BorrarHilo | .BorrarSkill | .BorrarMcp | .CerrarTerminal | .Desconectar | .Salir => 320.0, _ => 440.0 } }
+
+priv fn modal_borrar_hilo(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    let .Some(h) = s.por_borrar else { return }
+    v.text_box("que", "“${corto(h.titulo, 60)}” can't be recovered.", .Fill, .Hug, e.apagado)
+    borrar_o_no(e, "Delete", .Hacer { accion: .Borrar }, mut v)
+}
+
+priv fn borrar_o_no(e: Estilos, dice: str, move borrar: Msg, mut v: ui.View<Msg>) {
+    v.row("acciones", ui.Box { w: .Fill, gap: 8.0, justify: .End }) { mut v =>
+        v.button_styled("cancelar", "Cancel", e.boton, .Abrir { modal: .Ninguno })
+        v.button_styled("borrar", dice, e.peligro, move borrar)
+    }
+}
+
+/// Una ventana con sus colores, que entra en el celular y queda arriba del teclado: la de `ui.kit` mide siempre
+/// 420 y trae los suyos.
+priv fn hoja(s: App, e: Estilos, clave: str, abierta: bool, titulo: str, mut v: ui.View<Msg>, cuerpo: |mut ui.View<Msg>| -> ()) {
+    if !abierta { return }
+    let p = paleta(s.oscuro, e.movil)
+    let telon = v.style(ui.Style { bg: .Some(ui.Color.srgb(0, 0, 0, if s.oscuro { 0.6 } else { 0.35 })), overlay: true, blocks_input: true })
+    let nada = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+    // Apaisado y con el teclado abierto, cada punto cuenta.
+    let (borde, relleno): (f32, f32) = if e.apretado() { (4.0, 8.0) } else { (14.0, 20.0) }
+    let panel = v.style(ui.Style {
+        bg: .Some(p.tarjeta), border: .Some(p.borde), border_w: 1.0, radius: 18.0, pad: ui.Insets.all(relleno), overlay: true, blocks_input: true
+        shadow_blur: 40.0, shadow_dy: 12.0, shadow_alpha: 0.4
+    })
+    let m = s.movil.margen
+    v.stack(clave, ui.Box { w: .Fill, h: .Fill, style: telon }) { mut v =>
+        v.key(.Escape, ui.Mods {}, .Abrir { modal: .Ninguno })
+        v.rect("afuera", ui.Box { w: .Fill, h: .Fill, style: nada })
+        v.on_click(.Abrir { modal: .Ninguno })
+        v.decorative()
+        let pad = ui.Insets { left: m.left + borde, right: m.right + borde, top: m.top + borde, bottom: m.bottom + borde }
+        v.col("centro", ui.Box { w: .Fill, h: .Fill, pad, align: .Center, justify: .Center }) { mut v =>
+            v.col("panel", ui.Box { w: .Fixed { pt: std.num.min(e.ancho - 28.0, ancho_de_hoja(s.modal)) }, gap: 14.0, style: panel }) { mut v =>
+                if !e.apretado() { v.text("titulo", titulo, e.encabezado) }
+                // Con el teclado abierto puede no entrar todo.
+                let entra = std.num.max(e.alto - 2.0 * (borde + relleno) - if e.apretado() { 0.0 } else { 24.0 * e.k + 14.0 }, 46.0 * e.k)
+                // En los que tienen varios campos cada rótulo va pegado a su campo, y los grupos los separa `entre_grupos`.
+                v.scroll("cuerpo", ui.Box { w: .Fill, gap: if s.modal is .Proyecto | .Clonar | .Skill | .Mcp | .Proveedor { 6.0 } else { 12.0 }, max_h: entra }) { mut v => cuerpo(mut v) }
+            }
+        }
+    }
+}
+
+/// Con los 6 de cada lado, 16 entre un grupo y el que sigue.
+priv fn entre_grupos(clave: str, mut v: ui.View<Msg>) { v.spacer(clave, .Fill, .Fixed { pt: 4.0 }) }
+
+priv fn modal_proyecto(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    if !e.apretado() { v.text("rotulo-nombre", "Name", e.apagado) }
+    v.field("nombre", "my-app", s.nombre, e.spec(s.nombre), { move t => .EscribirNombre { texto: t } })
+    v.on_key(.Enter, ui.Mods {}, .CrearProyecto)
+    entre_grupos("aire-carpeta", mut v)
+    v.text("rotulo-carpeta", "Folder", e.apagado)
+    v.field("carpeta", "~/code", s.carpeta, e.spec(s.carpeta), { move t => .EscribirCarpeta { texto: t } })
+    v.on_key(.Enter, ui.Mods {}, .CrearProyecto)
+    if s.crea_lejos() && s.equipos.len() > 1 {
+        let piezas = [Pieza { clave: "en-${q.servidor.id}", texto: q.servidor.nombre.clone(), estilo: if q.servidor.id == s.donde_crear() { e.tramo_elegido } else { e.tramo }, msg: mov(.CrearEn { servidor: q.servidor.id.clone() }) } for q in s.equipos]
+        entre_grupos("aire-equipos", mut v)
+        v.text("en", "Computer", e.apagado)
+        v.col("cuales", ui.Box { w: .Hug, style: e.tramos }) { mut v => tira(e, "equipos", piezas, 74.0, mut v) }
+    }
+    entre_grupos("aire-vcs", mut v)
+    v.text("cual", "Version control", e.apagado)
+    v.row("vcs", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
+        let cuales: [(str, Vcs, Icono, str); 2] = [("kai", .Kai, .Kai, "Kai"), ("git", .Git, .Rama, "Git")]
+        for c in cuales {
+            let elegido = s.vcs == c.1
+            v.row(c.0, ui.Box { w: .Fill, gap: 10.0, align: .Center, style: if elegido { e.opcion_elegida } else { e.opcion } }) { mut v =>
+                v.on_click(.ElegirVcs { vcs: c.1 })
+                icono(e, "icono", c.2, if elegido { .Texto } else { .Apagado }, 16.0, mut v)
+                v.text_box("nombre", c.3, .Fill, .Hug, e.renglon)
+            }
+        }
+    }
+    if s.error_modal.len() > 0 {
+        entre_grupos("aire-error", mut v)
+        v.text("error", s.error_modal, e.mal)
+    } else if s.crea_lejos() && s.destino() is .Ok(d) && s.equipo(s.donde_crear()) is .Some(i) {
+        // Se espera que sea en esta computadora: si va a otra, se dice cuál.
+        entre_grupos("aire-destino", mut v)
+        v.text_box("destino", "Will be created in $d on ${corto(s.equipos[i].servidor.nombre, 24)}", .Fill, .Hug, e.tenue)
+    }
+    entre_grupos("aire-acciones", mut v)
+    v.row("acciones", ui.Box { w: .Fill, gap: 8.0, justify: .End }) { mut v =>
+        v.button_styled("cancelar", "Cancel", e.boton, .Abrir { modal: .Ninguno })
+        v.button_styled("crear", "Create project", if s.nombre.trim().len() == 0 { e.boton_apagado } else { e.principal }, .CrearProyecto)
+    }
+}
+
+priv fn modal_conectar(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    v.text("como", if e.movil { "Run t3 pair on the computer you want to connect, then scan its QR code or paste its link." } else { "Run t3 pair on the computer you want to connect." }, e.apagado)
+    if e.movil {
+        boton_con_icono(e, "escanear", (.Escanear, .Texto, 16.0), "Scan QR code", e.renglon, e.boton, .Escanear, mut v)
+    }
+    v.field("enlace", "http://127.0.0.1:3773/pair#token=…", s.enlace_escrito, e.spec(s.enlace_escrito), { move t => .EscribirEnlace { texto: t } })
+    v.on_key(.Enter, ui.Mods {}, .Vincular)
+    if s.error_modal.len() > 0 { v.text("error", s.error_modal, e.mal) }
+    v.row("acciones", ui.Box { w: .Fill, gap: 8.0, justify: .End }) { mut v =>
+        v.button_styled("cancelar", "Cancel", e.boton, .Abrir { modal: .Ninguno })
+        v.button_styled("vincular", if s.vinculando { "Connecting…" } else { "Connect" }, if s.enlace_escrito.trim().len() == 0 { e.boton_apagado } else { e.principal }, .Vincular)
+    }
+}
+
+priv fn App.titulo_de_reclamo(s: App) -> str {
+    if s.equipo(s.reclamo) is .Some(i) && s.equipos[i].base is .Some(b) { "Reclaim ${medida(b.recuperables)} on ${corto(s.equipos[i].servidor.nombre, 24)}?" } else { "Reclaim" }
+}
+
+priv fn modal_reclamo(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    for q in s.equipos {
+        if q.servidor.id != s.reclamo { continue }
+        let .Some(b) = q.base else { continue }
+        let nombre = q.servidor.nombre
+        if b.puede {
+            let m = b.minutos()
+            v.text("que", "Running agents stop, and T3 Code is offline for about $m minute${if m == 1 { "" } else { "s" }}.", e.apagado)
+        } else {
+            v.text("que", "With T3 Code stopped, run this on $nombre:", e.apagado)
+            codigo(e, "comando", "sh", b.comando, std.num.min(e.ancho - 28.0, ancho_de_hoja(s.modal)) - 42.0, mut v)
+        }
+        if b.fallo.len() > 0 { v.text("fallo", "The last attempt failed: ${b.fallo}", e.mal) }
+        v.row("acciones", ui.Box { w: .Fill, gap: 8.0, justify: .End }) { mut v =>
+            v.button_styled("cancelar", if b.puede { "Cancel" } else { "Close" }, e.boton, .Abrir { modal: .Ninguno })
+            if b.puede { v.button_styled("reiniciar", "Restart and reclaim", e.principal, .ReclamarServidor) }
+        }
+    }
+}

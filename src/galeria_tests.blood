@@ -1,0 +1,834 @@
+/// Fotos de la app con datos de ejemplo, para mirarlas. Solo corre con `T4_CAPTURAS` apuntando a una carpeta.
+namespace t4
+
+priv fn hace_minutos(s: App, minutos: i64) -> str { std.time.format_rfc3339(std.time.Timestamp { ns: (segundos_de(s.ahora) - minutos * 60) * 1_000_000_000 }) }
+
+priv fn proveedor_de_ejemplo(s: App, tipo: str, nombre: str, modelos: [(str, str)]) -> Proveedor {
+    let esfuerzo = OpcionModelo { id: "effort", nombre: "Effort", rol: "effort", valores: ["medium", "high", "xhigh"], rotulos: ["Medium", "High", "Extra high"], interruptor: false, actual: .Some(.Texto { texto: "high" }) }
+    let rapido = OpcionModelo { id: "fast", nombre: "Fast mode", rol: "", valores: [], interruptor: true, actual: .Some(.Prendido { si: false }) }
+    Proveedor {
+        instancia: tipo.clone(), tipo: tipo.clone(), nombre: nombre.clone(), prendido: true, disponible: true, estado: "ready", sesion: "authenticated", correo: "ada@example.com", grupos_usables: []
+        modelos: [Modelo { slug: m.0.clone(), nombre: m.1.clone(), grupo: "", de_fabrica: true, viejo: false, propio: false, opciones: [esfuerzo.clone(), rapido.clone()] } for m in modelos]
+        plan: if tipo == "claudeAgent" { "Max" } else { "Plus" }
+        limites: Limites { topes: [Tope { nombre: "Session", usado: 34.0, vuelve: hace_minutos(s, -190), id: "session", clase: "session", minutos: 300 }, Tope { nombre: "Weekly", usado: if tipo == "codex" { 92.0 } else { 41.0 }, vuelve: hace_minutos(s, -2740), id: "weekly", clase: "weekly", minutos: 10_080 }] }
+    }
+}
+
+/// Un hilo que terminó, uno que espera, los que trabajan y los de siempre.
+pub fn banco_de_ejemplo(db: str) -> Banco needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    let b = Banco.nuevo("/Users/ada", db)
+    // La galería muestra también el contenido de Detalles.
+    b.mesa.app.sin_ficha = false
+    let _ = b.mesa.app.reloj()
+    b.vincular("s1", "macbook")
+    b.vincular("s2", "asus")
+    let opus = Eleccion { instancia: "claudeAgent", modelo: "claude-opus-5-6" }
+    let luna = Eleccion { instancia: "codex", modelo: "gpt-5.6-luna" }
+    let config = Config {
+        nombre: "macbook"
+        proveedores: [
+            proveedor_de_ejemplo(b.mesa.app, "claudeAgent", "Claude", [("claude-opus-5-6", "Opus 5.6"), ("claude-haiku-5-5", "Haiku 5.5")])
+            proveedor_de_ejemplo(b.mesa.app, "codex", "Codex", [("gpt-5.6-luna", "Luna"), ("gpt-5.6-sol", "Sol")])
+            proveedor_de_ejemplo(b.mesa.app, "antigravity", "Antigravity", [("gemini-3.8-flash", "Gemini 3.8 Flash")])
+        ]
+        version: "0.0.45"
+        modo: "full-access"
+        modelo: .Some(opus.clone())
+        borra_viejas: .Some(true)
+        laterales: true
+        enlaza: true
+        adjunta_respuestas: true
+    }
+    b.avisar(.Configurado { config: config.clone() })
+    b.avisar(.Recursos { nucleos: 12, memoria: 34_359_738_368, carga: CargaEquipo {} })
+    let proyectos: Vec<Proyecto> = [Proyecto { id: "t4", titulo: "t4-blood", ruta: "/Users/ada/code/t4-blood" }]
+    for n in ["atlas", "bench", "web-site"] { proyectos.push(Proyecto { id: n.clone(), titulo: n.clone(), ruta: "/Users/ada/code/$n" }) }
+    let hilos: Vec<Hilo> = []
+    let filas: [(str, str, str, i64, u64); 9] = [
+        ("a", "t4", "Llevar los íconos y la barra lateral al diseño nuevo", 1, 0)
+        ("b", "atlas", "Revisar los permisos antes de publicar la versión", 6, 1)
+        ("c", "bench", "Elegir el formato del informe semanal", 14, 2)
+        ("d", "web-site", "Corregir el formulario de contacto", 52, 3)
+        ("e", "atlas", "Medir cuánto tarda en abrir con mil hilos", 95, 4)
+        ("f", "t4", "Pasar las pruebas del teclado en Android", 3, 5)
+        ("g", "bench", "Comparar los tiempos de la base con y sin índice", 9, 5)
+        ("i", "web-site", "Página de precios", 700, 6)
+        ("j", "atlas", "Mapa sin conexión", 2900, 6)
+    ]
+    for f in filas {
+        let antes = hace_minutos(b.mesa.app, f.3)
+        let x = Hilo { id: f.0.clone(), proyecto: f.1.clone(), titulo: f.2.clone(), cambio: antes.clone(), empezo: antes.clone(), modelo: .Some(if f.4 == 5 { luna.clone() } else { opus.clone() }), permisos: "full-access" }
+        match f.4 {
+            1 => { x.estado = .Permiso },
+            2 => { x.estado = .Pregunta },
+            3 => { x.estado = .Fallo },
+            4 => {
+                x.fin = antes.clone()
+                x.visto = hace_minutos(b.mesa.app, f.3 + 5)
+            },
+            5 => {
+                x.estado = .Trabajando
+                x.corrida = "r-${f.0}"
+            },
+            6 => { x.pospuesto_hasta = hace_minutos(b.mesa.app, 0 - f.3) },
+            _ => {
+                x.tareas = [TareaFondo { id: "t1", clase: .Subagente, descripcion: "Revisar el contraste en claro y oscuro", hijo: "x1", esperada: true, espera_usuario: false }]
+                x.estado = .Espera
+            },
+        }
+        hilos.push(x)
+    }
+    for i in 0..41u64 { hilos.push(Hilo { id: "z$i", proyecto: if i % 3 == 0 { "atlas" } else if i % 3 == 1 { "t4" } else { "bench" }, titulo: "Tarea terminada número ${i + 1}", terminado: true, cambio: hace_minutos(b.mesa.app, 1500 + i.to_i64() * 700) }) }
+    b.avisar(.Lista { hilos, proyectos })
+    // De quién es cada carpeta se mira en el disco, y estas no existen.
+    for i in 0..b.mesa.app.remotos.len() { b.mesa.app.remotos[i].vcs = if b.mesa.app.remotos[i].id == "t4" { .Kai } else if b.mesa.app.remotos[i].id == "web-site" { .Ninguno } else { .Git } }
+    // El favicon de uno, como lo manda el servidor; los demás no tienen.
+    let logo = preparar_favicon(std.bytes.of_str(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#0f766e"/><path d="M8 22 16 8l8 14z" fill="#fff"/></svg>"##))
+    b.avisar(.Imagen { id: "icono:s1:atlas", ancho: LADO_FAVICON, alto: LADO_FAVICON, rgba: logo })
+    actualizar(mut b.mesa.app, .ElegirHilo { servidor: "s1", id: "a" })
+    let cuando = [hace_minutos(b.mesa.app, n) for n in [0i64, 4, 6, 9, 11]]
+    b.avisar(.Foto {
+        hilo: "a"
+        items: [
+            Item { id: "u1", tipo: .Usuario, corrida: "r1", texto: "La barra lateral quedó sin íconos y las filas se ven pesadas. ¿Las dejás como en T3, con el ícono del proyecto y el estado a la derecha?", mensaje: "m1", abre_turno: true, desde: cuando[4].clone() }
+            Item { id: "p1", tipo: .Pienso, corrida: "r1", texto: "Primero miro cómo se dibuja hoy cada fila.", desde: cuando[4].clone(), hasta: cuando[4].clone() }
+            Item { id: "p2", tipo: .Paso, corrida: "r1", texto: "Read", detalle: "src/barra.blood", salida: .Omitida, desde: cuando[4].clone(), hasta: cuando[3].clone() }
+            Item { id: "s1", tipo: .Subagente, corrida: "r1", texto: "Revisar el contraste en claro y oscuro", detalle: "Leyendo la paleta", proveedor: "codex", hijo: "x1", activo: true, desde: cuando[3].clone() }
+            Item { id: "a1", tipo: .Asistente, corrida: "r1", texto: "Listo. Cada fila tiene ahora dos renglones:\n\n- arriba, el ícono del proyecto, su nombre y el estado\n- abajo, el título del hilo\n\nLos íconos se dibujan una sola vez, al abrir la app:\n\n```blood\nfor x in juego() {\n    let lado = std.f32.round(x.pt * densidad).to_u64()\n    s.iconos.nuevos.push(dibujar(x, lado))\n}\n```", mensaje: "m2", desde: cuando[3].clone(), hasta: cuando[2].clone() }
+            Item { id: "v1", tipo: .AvisoSubagente, corrida: "r2", texto: "Subagent finished", detalle: "completed", hijo: "x2", desde: cuando[1].clone(), hasta: cuando[1].clone() }
+            Item { id: "p3", tipo: .Paso, corrida: "r2", texto: "Bash", detalle: "blood test", salida: .Omitida, desde: cuando[1].clone(), hasta: cuando[1].clone() }
+            Item { id: "a2", tipo: .Asistente, corrida: "r2", texto: "Las pruebas pasan. Queda esperar la revisión de colores.", mensaje: "m3", desde: cuando[1].clone(), hasta: cuando[0].clone() }
+        ]
+        subagentes: [
+            Subagente { id: "g1", hijo: "x1", titulo: "Revisar el contraste en claro y oscuro", proveedor: "codex", estado: "running", progreso: "Leyendo la paleta", resultado: "", propio: true }
+            Subagente { id: "g3", hijo: "x3", titulo: "Probar la lista en Android", proveedor: "claudeAgent", estado: "running", progreso: "", resultado: "", propio: true, servidor_hijo: "s2", nombre_servidor: "asus" }
+            Subagente { id: "g2", hijo: "x2", titulo: "Correr las pruebas de la barra", proveedor: "claudeAgent", estado: "completed", progreso: "", resultado: "Pasaron las 38 pruebas de la barra lateral. Todo en verde también a 820 de ancho.", propio: true }
+        ]
+    })
+    b.mesa.app.ficha = .Some(FichaVcs { vcs: .Kai, rama: "main", cambios: "3 changed · +214 −87", limpio: false, ramas: ["main", "barra-nueva"] })
+    b.mesa.app.vcs_ocupado = false
+    b.mesa.app.ordenes.clear()
+    b
+}
+
+/// Lo que hace falta para que ninguna pantalla de `Settings` ni `Usage` salga vacía.
+pub fn Banco.completar(mut b: Banco) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    let .Some(config) = b.mesa.app.equipos[0].config.clone() else { return }
+    config.nombre = "asus"
+    config.mcp = .Some([
+        ServidorMcp { nombre: "github", programa: "npx", argumentos: ["-y", "@modelcontextprotocol/server-github"], variables: [VariableMcp { nombre: "GITHUB_TOKEN", guardada: "GITHUB_TOKEN" }] }
+        ServidorMcp { nombre: "linear", por_red: true, direccion: "https://mcp.linear.app/mcp" }
+        ServidorMcp { nombre: "postgres", prendido: false, programa: "uvx", argumentos: ["postgres-mcp"] }
+    ])
+    config.se_renombra = true
+    let del_primero = config.clone()
+    del_primero.nombre = "macbook"
+    b.avisar(.Configurado { config: del_primero })
+    // Claude tiene otra cuenta en la otra computadora, y a Codex le falta entrar.
+    config.proveedores[0].correo = "ada@work.example.com"
+    config.proveedores[0].nombre = "Claude Work"
+    config.proveedores[0].limites.topes[0].usado = 72.0
+    config.proveedores[0].limites.topes[1].usado = 15.0
+    config.proveedores[0].limites.topes.push(Tope { nombre: "Monthly spend", usado: 22.0, vuelve: hace_minutos(b.mesa.app, -20_000), id: "spend", clase: "monthly" })
+    config.proveedores[1].sesion = "unauthenticated"
+    config.proveedores[1].dice = "Run `codex login` on this computer."
+    config.proveedores[2].prendido = false
+    b.avisar_de("s2", .Configurado { config })
+    for q in mut b.mesa.app.equipos { q.acceso_equipos = .Some(AccesoEquipos { ajustes: true, proveedores: true }) }
+    b.avisar_de("s2", .Recursos { nucleos: 24, memoria: 68_719_476_736, carga: CargaEquipo {} })
+    b.avisar(.Base { base: .Some(BaseRemota { bytes: 9 * GIB, recuperables: 3 * GIB, incremental: false, puede: true, comando: "t3 compact", fallo: "" }) })
+    b.avisar_de("s2", .Base { base: .Some(BaseRemota { bytes: 412_000_000, recuperables: 0, incremental: false, puede: true, comando: "t3 compact", fallo: "" }) })
+    b.mesa.app.db_info = "1.2 MB"
+    b.mesa.app.renovacion.lugar = .Some(LugarDeVersiones { feed: "http://x", llave: llave_de_prueba(), carpeta: "/u", app: "/Applications/T4.app" })
+    b.mesa.app.renovacion.estado = .AlDia
+    b.mesa.app.renovacion.anterior = "0.2.2"
+    // Un mes de gasto, distinto en cada computadora.
+    let dias = ultimos_dias(30)
+    for i in 0..b.mesa.app.equipos.len() {
+        let g = Consumo { cargado: true }
+        for d in 0..dias.len() {
+            let n = (d * 7 + i * 5) % 11
+            let fichas = if d % 7 > 4 { n * 90_000 } else { 1_400_000 + n * 610_000 }
+            g.fichas += fichas
+            let costo = fichas.to_f64() / 1_000_000.0 * 0.62
+            let de = [GastoDe { proveedor: x.0.clone(), fichas: fichas * x.1 / 100, costo: costo * x.1.to_f64() / 100.0 } for x in [("claude", 66u64), ("codex", 31u64), ("antigravity", 3u64)] if fichas > 0]
+            g.dias.push(GastoDeDia { dia: dias[d].clone(), fichas, costo, de })
+        }
+        g.costo = g.fichas.to_f64() / 1_000_000.0 * 0.62
+        let partes: [(str, str, u64); 5] = [("claude-opus-5-6", "claude", 52), ("gpt-5.6-luna", "codex", 23), ("claude-haiku-5-5", "claude", 14), ("gpt-5.6-sol", "codex", 8), ("gemini-3.8-flash", "antigravity", 3)]
+        for x in partes {
+            let (n, c) = (g.fichas * x.2 / 100, g.costo * x.2.to_f64() / 100.0)
+            g.modelos.push(GastoDeModelo {
+                modelo: x.0.clone(), proveedor: x.1.clone(), fichas: n, costo: c, partes: Fichas { entrada: n / 10, cache: n * 7 / 10, escritura: n / 10, salida: n / 10 }
+                costos: Costos { entrada: c * 0.2, cache: c * 0.2, escritura: c * 0.25, salida: c * 0.35 }, ahorro: c * 1.4, registros: 40, sin_precio: if x.2 == 3 { 4 } else { 0 }
+            })
+        }
+        b.mesa.app.equipos[i].consumo = g
+        for k in 0..3u64 { b.mesa.app.archivados.lista.push(HiloArchivado { servidor: b.mesa.app.equipos[i].servidor.id.clone(), id: "a$k", titulo: ["Migrar la base a la versión nueva", "Primer intento del buscador", "Pruebas de la cola de mensajes"][k].clone(), proyecto: ["atlas", "bench", "t4-blood"][k].clone(), cuando: hace_minutos(b.mesa.app, 3000 + k.to_i64() * 9000) }) }
+    }
+    b.mesa.app.skills = Skills { prendidas: true, casa: "/no/existe", lista: skills_de_ejemplo() }
+    b.repartidas()
+    b.mesa.app.ordenes.clear()
+    b.dibujar()
+}
+
+/// El bloque de código de la respuesta de ejemplo.
+priv const CODIGO: str = "for x in juego() {\n    let lado = std.f32.round(x.pt * densidad).to_u64()\n    s.iconos.nuevos.push(dibujar(x, lado))\n}"
+
+priv const REVISAR: str = "---\nname: code-review\ndescription: Review a diff for bugs before it is merged, with a file and a line for each finding\n---\n\n# Code review\n\nRead the whole diff before writing anything.\n\n1. Look for behavior that changed and nobody asked for.\n2. For each finding, give the file, the line and an input that breaks it.\n3. Leave style out: the formatter already takes care of it.\n\n## When there is nothing to report\n\nSay so in one line.\n"
+
+priv fn skills_de_ejemplo() -> Vec<Skill> {
+    let lista: Vec<Skill> = [skill_de_texto("code-review", REVISAR, 1)]
+    let otras: [(str, str); 4] = [
+        ("release-notes", "Write the notes of a version from its commits"), ("sql-tuning", "Read a query plan and propose the index that is missing")
+        ("test-writer", "Write the tests that fail before the fix and pass after it")
+        ("ui-ux-adversarial", "Diseño UI/UX y revisión adversarial visual según el gusto del usuario. Usar siempre antes de diseñar o revisar una interfaz")
+    ]
+    for o in otras { lista.push(skill_de_texto(o.0, "---\nname: ${o.0}\ndescription: ${o.1}\n---\nx\n", 1)) }
+    lista[1].antigravity = false
+    lista[1].nombre = "What changed"
+    lista[3].codex = false
+    lista[4].habilitada = false
+    lista
+}
+
+/// Todas las computadoras las tienen.
+priv fn Banco.repartidas(mut b: Banco) {
+    b.mesa.app.skills.al_dia = []
+    for q in [ESTA_PC, "s1", "s2"] { for k in b.mesa.app.skills.lista.clone() { b.mesa.app.skills.al_dia.push(AlDia { servidor: q.clone(), slug: k.slug.clone(), huella: k.huella() }) } }
+}
+
+priv fn Banco.en(mut b: Banco, seccion: Option<SeccionAjustes>, selector: Selector) { b.mesa.app.conf = Configurando { abierto: true, seccion, selector } }
+
+/// Las medidas y las barras del sistema de un celular común.
+pub fn Banco.en_celular(mut b: Banco) {
+    b.mesa.app.movil.activo = true
+    b.mesa.app.movil.margen = ui.Insets { top: 24.0, bottom: 16.0 }
+    b.mesa.app.skills.casa = ""
+    b.mesa.app.renovacion.anterior = ""
+}
+
+test "fotos de escritorio con datos de ejemplo" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let carpeta = std.sys.Env.var("T4_CAPTURAS") ?? ""
+        if carpeta.len() == 0 { return }
+        let tmp = std.r#test.TempDir.with_prefix("t4-fotos-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let b = banco_de_ejemplo(tmp.join("t4.db")?)
+        b.completar()
+        // Se llegó desde otro hilo: hay adónde volver y no hay nada adelante.
+        b.mesa.app.historial.antes.push(Parada { destino: .Hilo { servidor: "s1", id: "b" } })
+        for claro in [false, true] {
+            b.mesa.app.oscuro = !claro
+            let de = if claro { "-claro" } else { "" }
+            b.en(.Some(.General), .Nada)
+            assert b.foto("$carpeta/desktop-settings-general$de.png", 1440.0, 900.0)
+            b.en(.Some(.General), .Modelo)
+            assert b.foto("$carpeta/desktop-settings-modelo$de.png", 1440.0, 900.0)
+            b.en(.Some(.General), .Permisos)
+            assert b.foto("$carpeta/desktop-settings-permisos$de.png", 1440.0, 900.0)
+            // Con el mouse sobre una fila, que es cuando aparecen el lápiz y el tacho.
+            b.en(.Some(.Skills), .Nada)
+            assert b.foto_sobre("$carpeta/desktop-settings-skills$de.png", 1440.0, 900.0, "$TARJETA/grupo/skill-release-notes/que")
+            b.en(.Some(.Equipos), .Nada)
+            b.mesa.app.t3.sabe.halladas = [Hallada { id: "x", nombre: "torre", direccion: "https://torre.red.ts.net", motivo: "Not linked to the T3 Code on ${esta_computadora()}." }]
+            assert b.foto("$carpeta/desktop-settings-environments$de.png", 1440.0, 900.0)
+            b.mesa.app.t3.sabe.halladas = []
+            for x in [(SeccionAjustes.Proveedores, "providers"), (SeccionAjustes.Mcp, "mcp"), (SeccionAjustes.Archivados, "archived")] {
+                b.en(.Some(x.0), .Nada)
+                b.mesa.app.conf.equipo = "s2"
+                assert b.foto("$carpeta/desktop-settings-${x.1}$de.png", 1440.0, 900.0)
+            }
+            actualizar(mut b.mesa.app, mc(.Editar { alcance: AlcanceMcp { servidor: "s2" }, nombre: "github" }))
+            assert b.foto("$carpeta/desktop-settings-mcp-editar$de.png", 1440.0, 900.0)
+            b.mesa.app.modal = .Ninguno
+            b.en(.Some(.Mantenimiento), .Nada)
+            b.mesa.app.base_dijo = "Reclaimed 340 KB"
+            assert b.foto("$carpeta/desktop-settings-maintenance$de.png", 1440.0, 900.0)
+            b.mesa.app.base_dijo = ""
+            b.mesa.app.conf = Configurando {}
+            b.mesa.app.pagina = .Consumo
+            for m in MEDIDAS {
+                b.mesa.app.uso.medida = m
+                assert b.foto("$carpeta/desktop-usage-${m.nombre()}$de.png", 1440.0, 900.0)
+            }
+            b.mesa.app.conf.selector = .ProveedoresDeUso
+            b.mesa.app.uso.usado = true
+            assert b.foto("$carpeta/desktop-usage-filtro$de.png", 1000.0, 760.0)
+            b.mesa.app.uso.usado = false
+            b.mesa.app.conf.selector = .Nada
+            b.mesa.app.pagina = .Chat
+            b.mesa.app.por_borrar = b.mesa.app.abierto()
+            b.mesa.app.modal = .BorrarHilo
+            assert b.foto("$carpeta/desktop-borrar-hilo$de.png", 1440.0, 900.0)
+            b.mesa.app.modal = .Ninguno
+            b.tocar("$COMP/controles/selector")
+            assert b.foto("$carpeta/desktop-compositor-listas$de.png", 1440.0, 900.0)
+            b.tocar("$COL_MODELO/permisos")
+            assert b.foto("$carpeta/desktop-compositor-permisos$de.png", 1440.0, 900.0)
+            b.mesa.app.eligiendo_permisos = false
+            b.mesa.app.desplegado = .Nada
+            b.mesa.app.menu = "s1:c"
+            assert b.foto("$carpeta/desktop-acciones$de.png", 1440.0, 900.0)
+            b.mesa.app.menu = ""
+        }
+        b.mesa.app.oscuro = true
+        b.mesa.app.copiado = b.mesa.app.items[7].texto.clone()
+        assert b.foto_sobre("$carpeta/desktop-copiado.png", 1440.0, 900.0, "$CHAT/mensajes-s1:a/item-a2")
+        b.mesa.app.copiado = CODIGO
+        assert b.foto("$carpeta/desktop-copiado-codigo.png", 1440.0, 900.0)
+        b.mesa.app.copiado = ""
+        // La tecla va a lo último que se dibujó, que todavía tenía el menú encima.
+        b.dibujar()
+        b.plegar()
+        assert b.mesa.app.barra_plegada
+        assert b.foto("$carpeta/desktop-barra-plegada.png", 1440.0, 900.0)
+        b.plegar()
+        b.mesa.app.nombre = "faro"
+        b.mesa.app.modal = .Proyecto
+        assert b.foto("$carpeta/desktop-new-project.png", 1440.0, 900.0)
+        b.mesa.app.modal = .Conectar
+        assert b.foto("$carpeta/desktop-conectar.png", 1440.0, 900.0)
+        b.en(.Some(.Mantenimiento), .Nada)
+        actualizar(mut b.mesa.app, .PedirReclamo { servidor: "s1" })
+        assert b.foto("$carpeta/desktop-reclamo.png", 1440.0, 900.0)
+        b.mesa.app.conf = Configurando {}
+        b.mesa.app.modal = .Proyecto
+        // El proyecto se crea acá aunque solo esté conectada otra computadora.
+        b.mesa.app.equipos[0].enlace = .Cortado
+        assert b.foto("$carpeta/desktop-new-project-local.png", 1440.0, 900.0)
+        b.mesa.app.equipos[0].enlace = .EnLinea
+        b.mesa.app.modal = .Ninguno
+        assert b.foto("$carpeta/desktop-1280.png", 1280.0, 800.0)
+        b.en(.Some(.General), .Nada)
+        assert b.foto("$carpeta/desktop-settings-chica.png", 820.0, 480.0)
+    }
+}
+
+/// Una foto de mentira: un cielo que se aclara y un cerro.
+priv fn paisaje(w: u64, h: u64) -> image.Image {
+    let px: Vec<u8> = Vec.with_capacity(w * h * 4)
+    for y in 0..h { for x in 0..w {
+        let cerro = y * 2 > h + (if x * 2 > w { x * 2 - w } else { w - x * 2 }) * h / w / 2
+        let k = (y * 90 / h).to_u8()
+        if cerro { px.push(38); px.push(70 + k / 3); px.push(62) } else { px.push(70 + k); px.push(110 + k); px.push(190) }
+        px.push(255)
+    } }
+    image.Image { w: w.to_u32(), h: h.to_u32(), pixels: px }
+}
+
+test "fotos del mensaje: largo, con una foto pegada, y pasado del tope" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let carpeta = std.sys.Env.var("T4_CAPTURAS") ?? ""
+        if carpeta.len() == 0 { return }
+        let tmp = std.r#test.TempDir.with_prefix("t4-fotos-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let foto = tmp.join("image.png")?
+        std.sys.Fs.write(foto, image.png.encode(paisaje(320, 220))?)?
+        let b = banco_de_ejemplo(tmp.join("t4.db")?)
+        b.completar()
+        b.dibujar()
+        b.golpe(.Focus { id: id_de("$COMP/campo") })
+        b.golpe(.Commit { text: "Fijate en esta captura: el encabezado queda pegado al borde cuando la ventana es angosta, y el botón de archivos se corre. Quiero que se vea igual que en la otra app, con el mismo aire a los costados y sin cortar el título del hilo." })
+        b.golpe(.Key { key: .Enter, mods: ui.Mods { shift: true } })
+        b.golpe(.Commit { text: "Después corré las pruebas." })
+        actualizar(mut b.mesa.app, .Compositor { toque: .Pegar { rutas: [foto.clone()], texto: "" } })
+        let a = b.mesa.app.borrador.adjuntos[0].clone()
+        b.avisar_de("", preparar_imagen("local:${a.clave}", std.sys.Fs.read(foto)?))
+        b.avisar(.Dato { de: .Subida { clave: a.clave }, valor: r#"{"attachmentId":"id-0","relativeUrl":"/subir/0"}"#, error: "" })
+        b.avisar_de("", .Subido { clave: a.clave, error: "" })
+        for claro in [false, true] {
+            b.mesa.app.oscuro = !claro
+            assert b.foto("$carpeta/desktop-mensaje-largo-y-foto-${if claro { "claro" } else { "oscuro" }}.png", 1440.0, 900.0)
+        }
+        b.mesa.app.oscuro = true
+        // Una palabra elegida con el teclado.
+        b.golpe(.Key { key: .Left, mods: ui.Mods { opt: true, shift: true } })
+        b.golpe(.Key { key: .Left, mods: ui.Mods { opt: true, shift: true } })
+        assert b.foto("$carpeta/desktop-mensaje-seleccion.png", 1440.0, 900.0)
+        b.golpe(.Key { key: .Right })
+        for i in 0..14u64 { b.golpe(.Key { key: .Enter, mods: ui.Mods { shift: true } }); b.golpe(.Commit { text: "Punto ${i + 1} de la lista" }) }
+        assert b.foto("$carpeta/desktop-mensaje-con-tope.png", 1440.0, 900.0)
+        // Una que sube, una que no pudo y un archivo.
+        for n in ["informe.pdf", "notas de la reunión del martes.md"] { std.sys.write_text(tmp.join(n)?, "hola")? }
+        actualizar(mut b.mesa.app, .Compositor { toque: .Pegar { rutas: [foto.clone(), foto.clone(), tmp.join("informe.pdf")?, tmp.join("notas de la reunión del martes.md")?], texto: "" } })
+        let otros = b.mesa.app.borrador.adjuntos.clone()
+        for i in 1..3u64 { b.avisar_de("", preparar_imagen("local:${otros[i].clave}", std.sys.Fs.read(foto)?)) }
+        b.avisar_de("", .Subido { clave: otros[2].clave, error: "The server answered 413" })
+        assert b.foto("$carpeta/desktop-mensaje-adjuntos.png", 1440.0, 900.0)
+        assert b.foto("$carpeta/desktop-mensaje-adjuntos-angosta.png", 820.0, 700.0)
+    }
+}
+
+test "fotos de la barra y del chat en cada ventana" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let carpeta = std.sys.Env.var("T4_CAPTURAS") ?? ""
+        if carpeta.len() == 0 { return }
+        let tmp = std.r#test.TempDir.with_prefix("t4-fotos-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let b = banco_de_ejemplo(tmp.join("t4.db")?)
+        b.completar()
+        // Otro que espera, además del que se mira.
+        let espera = b.mesa.app.hilos[0].clone()
+        espera.id = "h"
+        espera.proyecto = "atlas"
+        espera.titulo = "Repartir las pruebas entre dos agentes"
+        espera.empezo = hace_minutos(b.mesa.app, 14)
+        b.avisar(.HiloPuesto { hilo: espera })
+        b.mesa.app.renovacion.cual = .Some(anunciada("0.3.2"))
+        b.mesa.app.renovacion.estado = .Hay
+        let respuesta = "$CHAT/mensajes-s1:a/item-a2"
+        for claro in [false, true] {
+            b.mesa.app.oscuro = !claro
+            let de = if claro { "claro" } else { "oscuro" }
+            assert b.foto("$carpeta/desktop-chat-$de.png", 1440.0, 900.0)
+            assert b.foto("$carpeta/desktop-chat-$de-1280.png", 1280.0, 800.0)
+            b.mesa.app.plegadas = []
+            assert b.foto("$carpeta/desktop-estantes-$de.png", 1440.0, 1100.0)
+            b.mesa.app.plegadas = [.Pospuesto, .Terminado]
+        }
+        b.mesa.app.oscuro = true
+        assert b.foto("$carpeta/desktop-chat-oscuro-1470.png", 1470.0, 923.0)
+        b.mesa.app.sin_ficha = true
+        assert b.foto("$carpeta/desktop-chat-oscuro-1470-sin-ficha.png", 1470.0, 923.0)
+        b.mesa.app.sin_ficha = false
+        assert b.foto_sobre("$carpeta/desktop-hover-mensaje.png", 1440.0, 900.0, respuesta)
+        assert b.foto_sobre("$carpeta/desktop-hover-mensaje-propio.png", 1440.0, 1100.0, "$CHAT/mensajes-s1:a/item-u1/burbuja")
+        assert b.foto_sobre("$carpeta/desktop-hover-trabajando.png", 1440.0, 900.0, "$LISTA/hilo-s1:f")
+        assert b.foto_sobre("$carpeta/desktop-hover-borde.png", 1440.0, 900.0, "borde/agarre")
+        b.mesa.app.plegadas = []
+        assert b.foto_sobre("$carpeta/desktop-hover-pospuesto.png", 1440.0, 1100.0, "$LISTA/hilo-s1:i")
+        b.mesa.app.plegadas = [.Pospuesto, .Terminado]
+        b.mesa.app.ancho_elegido = 380.0
+        b.mesa.app.renovacion.estado = .Bajando { porciento: 45 }
+        assert b.foto("$carpeta/desktop-barra-ancha.png", 1512.0, 945.0)
+        b.mesa.app.ancho_elegido = ANCHO_MINIMO
+        b.mesa.app.renovacion.estado = .Lista
+        assert b.foto("$carpeta/desktop-barra-angosta.png", 1440.0, 900.0)
+        b.en_celular()
+        b.en(.None, .Nada)
+        b.mesa.app.cerrar_hilo()
+        b.mesa.app.conf = Configurando {}
+        assert b.foto("$carpeta/movil-pie-actualizacion.png", 411.0, 914.0)
+    }
+}
+
+test "fotos del celular con datos de ejemplo" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let carpeta = std.sys.Env.var("T4_CAPTURAS") ?? ""
+        if carpeta.len() == 0 { return }
+        let tmp = std.r#test.TempDir.with_prefix("t4-fotos-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let foto = tmp.join("image.png")?
+        std.sys.Fs.write(foto, image.png.encode(paisaje(320, 220))?)?
+        let b = banco_de_ejemplo(tmp.join("t4.db")?)
+        b.completar()
+        b.en_celular()
+        let (w, h): (f32, f32) = (411.0, 914.0)
+        for claro in [false, true] {
+            b.mesa.app.oscuro = !claro
+            let de = if claro { "-claro" } else { "" }
+            assert b.foto("$carpeta/movil-chat$de.png", w, h)
+            assert b.foto("$carpeta/movil-chat-entero$de.png", w, 1500.0)
+            b.mesa.app.borrador.texto = "Fijate en esta captura: el encabezado queda pegado al borde. Quiero que se vea igual que en la otra app, con el mismo aire a los costados."
+            actualizar(mut b.mesa.app, .Compositor { toque: .Pegar { rutas: [foto.clone()], texto: "" } })
+            let p = b.mesa.app.borrador.adjuntos[0].clone()
+            b.avisar_de("", preparar_imagen("local:${p.clave}", std.sys.Fs.read(foto)?))
+            b.avisar_de("", .Subido { clave: p.clave, error: "" })
+            assert b.foto("$carpeta/movil-mensaje-largo-y-foto$de.png", w, h)
+            b.mesa.app.borrador.texto = "Primer punto del pedido\nSegundo punto, bastante más largo para que tenga que bajar de renglón solo\nTercer punto\nCuarto punto"
+            b.avisar_de("", .Subido { clave: p.clave, error: "The server answered 413" })
+            assert b.foto("$carpeta/movil-mensaje-y-foto-fallida$de.png", w, h)
+            b.mesa.app.borrador = Borrador {}
+            b.mesa.app.menu = "s1:a"
+            assert b.foto("$carpeta/movil-acciones$de.png", w, h)
+            b.mesa.app.menu = ""
+            b.mesa.app.desplegado = .Modelos
+            assert b.foto("$carpeta/movil-modelos$de.png", w, h)
+            b.mesa.app.desplegado = .Nada
+            b.mesa.app.por_borrar = b.mesa.app.abierto()
+            b.mesa.app.modal = .BorrarHilo
+            assert b.foto("$carpeta/movil-borrar-hilo$de.png", w, h)
+            b.mesa.app.modal = .Ninguno
+            b.en(.None, .Nada)
+            assert b.foto("$carpeta/movil-settings-index$de.png", w, h)
+            let secciones: [(SeccionAjustes, str); 7] = [(.General, "general"), (.Proveedores, "providers"), (.Mcp, "mcp"), (.Skills, "skills"), (.Equipos, "environments"), (.Archivados, "archived"), (.Mantenimiento, "maintenance")]
+            for x in secciones {
+                b.en(.Some(x.0), .Nada)
+                assert b.foto("$carpeta/movil-settings-${x.1}$de.png", w, h)
+            }
+            b.en(.Some(.General), .Modelo)
+            assert b.foto("$carpeta/movil-settings-modelo$de.png", w, h)
+            b.mesa.app.conf = Configurando {}
+            b.mesa.app.pagina = .Consumo
+            for m in MEDIDAS {
+                b.mesa.app.uso.medida = m
+                assert b.foto("$carpeta/movil-usage-${m.nombre()}$de.png", w, h)
+            }
+            b.mesa.app.conf.selector = .EquiposDeUso
+            assert b.foto("$carpeta/movil-usage-filtro$de.png", w, h)
+            b.mesa.app.conf.selector = .Nada
+            b.mesa.app.pagina = .Chat
+        }
+    }
+}
+
+test "fotos de los demás estados, en la Mac y con las medidas de un celular" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let carpeta = std.sys.Env.var("T4_GALERIA") ?? ""
+        if carpeta.len() == 0 { return }
+        let tmp = std.r#test.TempDir.with_prefix("t4-fotos-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let b = banco_de_ejemplo(tmp.join("t4.db")?)
+        b.completar()
+        b.tocar("cuerpo/barra/cabeza/nuevo")
+        assert b.foto("$carpeta/mac-nuevo.png", 1440.0, 900.0)
+        b.golpe(.Key { key: .Escape })
+        b.tocar("cuerpo/barra/cabeza/filtrar")
+        assert b.foto("$carpeta/mac-filtrar.png", 1440.0, 900.0)
+        b.golpe(.Key { key: .Escape })
+        b.mesa.app.turnos_abiertos = ["r1", "r2"]
+        assert b.foto("$carpeta/mac-turnos.png", 1440.0, 900.0)
+        b.mesa.app.turnos_abiertos = []
+        // Las tres caras del menú de un hilo.
+        b.mesa.app.menu = "s1:c"
+        b.mesa.app.titulo_nuevo = "Elegir el formato del informe semanal"
+        b.mesa.app.renombrando = true
+        b.mesa.app.pedir_foco(.Some(b.mesa.app.campo_del_titulo()), true)
+        b.vueltas(0)
+        assert b.foto("$carpeta/mac-renombrar.png", 1440.0, 900.0)
+        actualizar(mut b.mesa.app, .Rapida { clave: "s1:c", cual: .Plazos })
+        b.dibujar()
+        assert b.foto("$carpeta/mac-posponer.png", 1440.0, 900.0)
+        b.mesa.app.cerrar_menu()
+        b.ver_archivos()
+        b.avisar(.Dato { de: .Carpeta { raiz: "/Users/ada/code/t4-blood", ruta: "" }, valor: r#"{"entries":[{"path":"src","kind":"directory"},{"path":"android","kind":"directory"},{"path":"package.blood","kind":"file"},{"path":"README.md","kind":"file"}]}"#, error: "" })
+        assert b.foto("$carpeta/mac-files.png", 1440.0, 900.0)
+        b.tocar("flotante/files/cabeza/cerrar")
+        // La barra mientras busca y cuando no hay nada.
+        let sola = Banco.nuevo("/Users/ada", "")
+        sola.mesa.app.oscuro = true
+        sola.mesa.app.t3 = T3DeAca { casa: "/Users/ada/.t3", buscando: true }
+        assert sola.foto("$carpeta/mac-buscando.png", 1280.0, 800.0)
+        let torre = Hallada { id: "x", nombre: "torre", direccion: "https://torre.red.ts.net", motivo: "Not linked to the T3 Code on ${esta_computadora()}." }
+        sola.mesa.app.t3 = T3DeAca { casa: "/Users/ada/.t3", sabe: Hallazgo { halladas: [torre] } }
+        assert sola.foto("$carpeta/mac-sin-t3.png", 1280.0, 800.0)
+        for x in [(SeccionAjustes.General, "general"), (SeccionAjustes.Equipos, "environments")] {
+            sola.en(.Some(x.0), .Nada)
+            assert sola.foto("$carpeta/mac-settings-vacio-${x.1}.png", 1280.0, 800.0)
+        }
+        // Con una sola computadora, una que no contesta, y lo que tarda.
+        b.mesa.app.equipos[1].enlace = .Cortado
+        b.en(.Some(.Equipos), .Nada)
+        assert b.foto("$carpeta/mac-settings-cortada.png", 1280.0, 800.0)
+        b.mesa.app.conf = Configurando {}
+        assert b.foto("$carpeta/mac-cortada.png", 1280.0, 800.0)
+        b.mesa.app.equipos[1].enlace = .EnLinea
+        b.mesa.app.pagina = .Consumo
+        b.mesa.app.uso.medida = .Fichas
+        b.mesa.app.equipos[1].consumo = Consumo { cargado: true, error: "Not connected" }
+        assert b.foto("$carpeta/mac-usage-error.png", 1280.0, 800.0)
+        for i in 0..2u64 { b.mesa.app.equipos[i].consumo = Consumo {} }
+        assert b.foto("$carpeta/mac-usage-cargando.png", 1280.0, 800.0)
+        b.mesa.app.pagina = .Chat
+
+        b.en_celular()
+        b.mesa.app.movil.linaje = true
+        assert b.foto("$carpeta/movil-lineage.png", 411.0, 914.0)
+        actualizar(mut b.mesa.app, .Movil { toque: .Volver })
+        b.mesa.app.aviso = ""
+        assert b.foto("$carpeta/movil-lista.png", 411.0, 914.0)
+        b.mesa.app.elegir = .Nuevo
+        assert b.foto("$carpeta/movil-nuevo.png", 411.0, 914.0)
+        b.mesa.app.elegir = .Nada
+        b.mesa.app.nombre = "faro"
+        b.mesa.app.modal = .Proyecto
+        assert b.foto("$carpeta/movil-new-project.png", 411.0, 914.0)
+        b.mesa.app.modal = .Ninguno
+        // La letra del sistema bien grande.
+        b.mesa.app.movil.escala = 1.4
+        b.en(.None, .Nada)
+        assert b.foto("$carpeta/movil-settings-letra-grande.png", 411.0, 914.0)
+        b.en(.Some(.Skills), .Nada)
+        assert b.foto("$carpeta/movil-skills-letra-grande.png", 411.0, 914.0)
+    }
+}
+
+test "fotos de la paleta, el buscador y las filas" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let carpeta = std.sys.Env.var("T4_GALERIA") ?? ""
+        if carpeta.len() == 0 { return }
+        for claro in [false, true] {
+            let b = banco_de_ejemplo("")
+            b.mesa.app.oscuro = !claro
+            let de = if claro { "-claro" } else { "" }
+            if b.mesa.app.hilo_de("s1", "e") is .Some(h) {
+                b.avisar(.HiloPuesto { hilo: Hilo { fijado: "2026-06-10T00:00:00.000Z", rama: "medir-arranque", copia: "/Users/ada/.t3/worktrees/atlas/medir-arranque", ..h } })
+            }
+            b.avisar(.HiloPuesto { hilo: Hilo { id: "w", proyecto: "bench", titulo: "Volver a correr la comparación", cambio: hace_minutos(b.mesa.app, 300), visto: hace_minutos(b.mesa.app, 200), pospuesto_desde: hace_minutos(b.mesa.app, 100), pospuesto_hasta: hace_minutos(b.mesa.app, 5), modelo: .Some(Eleccion { instancia: "codex", modelo: "gpt-5.6-sol" }) } })
+            b.avisar_de("s2", .Lista { hilos: [Hilo { id: "q", proyecto: "x", titulo: "Entrenar con los datos nuevos", cambio: hace_minutos(b.mesa.app, 30), modelo: .Some(Eleccion { instancia: "claudeAgent", modelo: "claude-opus-5-6" }) }], proyectos: [Proyecto { id: "x", titulo: "modelos", ruta: "/x" }] })
+            b.tocar("$LISTA/hilo-s1:c")
+            b.golpe(.Focus { id: id_de("$COMP/campo") })
+            b.teclear("Probemos con una tabla")
+            b.tocar("$LISTA/hilo-s1:a")
+            b.golpe(.Move { x: 700.0, y: 500.0 })
+            assert b.foto("$carpeta/mac-filas$de.png", 1280.0, 800.0)
+            b.senalar("$LISTA/hilo-s1:e")
+            b.vueltas(1)
+            b.vueltas(700_000_000)
+            assert b.foto("$carpeta/mac-tarjeta$de.png", 1280.0, 800.0)
+            b.golpe(.Move { x: 700.0, y: 500.0 })
+            b.cmd('k', false)
+            assert b.foto("$carpeta/mac-paleta$de.png", 1280.0, 800.0)
+            b.teclear("at")
+            assert b.foto("$carpeta/mac-paleta-busca$de.png", 1280.0, 800.0)
+            b.golpe(.Key { key: .Escape })
+            b.cmd('k', false)
+            b.teclear("settings")
+            assert b.foto("$carpeta/mac-paleta-mandos$de.png", 1280.0, 800.0)
+            b.golpe(.Key { key: .Escape })
+            b.vueltas(0)
+            b.cmd('f', false)
+            b.teclear("pesadas")
+            // Cada foto es otra ventana: hay que ir de nuevo.
+            b.mesa.app.buscador.faltan = 6
+            assert b.foto("$carpeta/mac-buscador$de.png", 1280.0, 800.0)
+            b.teclear(" zzz")
+            assert b.foto("$carpeta/mac-buscador-nada$de.png", 820.0, 600.0)
+            b.apretar_tecla(.Escape, ui.Mods {})
+            b.mesa.app.cerrar_hilo()
+            assert b.foto("$carpeta/mac-vacio$de.png", 1280.0, 800.0)
+            for id in ["s1", "s2"] { b.avisar_de(id, .Cambio { enlace: .Cortado }) }
+            assert b.foto("$carpeta/mac-vacio-sin-equipos$de.png", 1280.0, 800.0)
+        }
+    }
+}
+
+test "fotos de las skills" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let carpeta = std.sys.Env.var("T4_GALERIA") ?? ""
+        if carpeta.len() == 0 { return }
+        let tmp = std.r#test.TempDir.with_prefix("t4-fotos-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let b = banco_de_ejemplo(tmp.join("t4.db")?)
+        b.completar()
+        let larga = "$REVISAR${"- One more rule\n".repeat(60)}"
+        for celular in [false, true] {
+            let (que, w, h): (str, f32, f32) = if celular { ("movil", 411.0, 914.0) } else { ("mac", 1280.0, 800.0) }
+            if celular { b.en_celular() }
+            b.en(.Some(.Skills), .Nada)
+            for claro in [true, false] {
+                b.mesa.app.oscuro = !claro
+                let k = BorradorSkill { de: "code-review", skill: b.mesa.app.skills.lista[0].clone() }
+                // En oscuro, una larga: en el celular la corta se escribe ahí mismo.
+                if claro { k.cargar(REVISAR, celular) } else { k.cargar(larga, celular) }
+                b.mesa.app.skills.borrador = k
+                b.mesa.app.modal = .Skill
+                assert b.foto("$carpeta/$que-skills-editar${if claro { "-claro" } else { "" }}.png", w, h)
+            }
+            b.mesa.app.skills.borrador = BorradorSkill {}
+            assert b.foto("$carpeta/$que-skills-nueva.png", w, h)
+            b.mesa.app.skills.borrador.skill.slug = "Mi skill"
+            assert b.foto("$carpeta/$que-skills-nueva-slug.png", w, h)
+            b.mesa.app.skills.borrador.skill.slug = "mi-skill"
+            actualizar(mut b.mesa.app, .Skills { toque: .Guardar })
+            assert b.foto("$carpeta/$que-skills-nueva-error.png", w, h)
+            b.mesa.app.error_modal = ""
+            b.mesa.app.skills.por_borrar = "code-review"
+            b.mesa.app.modal = .BorrarSkill
+            assert b.foto("$carpeta/$que-skills-borrar.png", w, h)
+            b.mesa.app.modal = .Ninguno
+            b.mesa.app.skills.al_dia = [x.clone() for x in b.mesa.app.skills.al_dia if x.servidor != "s2"]
+            assert b.foto("$carpeta/$que-skills-pendiente.png", w, h)
+            b.mesa.app.skills.envios.push(EnvioSkills { servidor: "s2", id: "x", fase: .Fallo { motivo: "Could not create /home/ada/.codex/skills/code-review" } })
+            assert b.foto("$carpeta/$que-skills-error.png", w, h)
+            b.mesa.app.skills.envios = []
+            let todas = [x.clone() for x in b.mesa.app.skills.lista]
+            b.mesa.app.skills.lista = []
+            assert b.foto("$carpeta/$que-skills-vacia.png", w, h)
+            b.mesa.app.skills.lista = todas
+            b.repartidas()
+        }
+    }
+}
+
+/// Details con todo lo que puede mostrar, para las fotos y para ver que nada se corte.
+pub fn Banco.con_detalles(mut b: Banco) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    b.mesa.app.editores = [Editor { id: "cursor", nombre: "Cursor", donde: "/no" }, Editor { id: "vscode", nombre: "VS Code", donde: "/no" }, Editor { id: "zed", nombre: "Zed", donde: "/no" }]
+    b.mesa.app.contexto = Contexto { usado: 82_400, tope: 200_000, medido: true }
+    let scripts: Vec<ScriptDeProyecto> = [
+        ScriptDeProyecto { id: "dev", nombre: "Dev server", comando: "bun dev", hasta_terminar: false }
+        ScriptDeProyecto { id: "test", nombre: "Run every test", comando: "blood test", hasta_terminar: false }
+    ]
+    for i in 0..b.mesa.app.remotos.len() { b.mesa.app.remotos[i].scripts = scripts.clone() }
+    let archivos: Vec<ArchivoCambiado> = [ArchivoCambiado { ruta: x.0.clone(), clase: x.1 } for x in [("src/consola.blood", ClaseDeCambio.Cambiado), ("src/paleta.blood", .Cambiado), ("src/cambios.blood", .Nuevo), ("docs/notas-de-la-reunion.md", .Nuevo), ("src/vieja.blood", .Borrado)]]
+    if b.mesa.app.ficha is .Some(f) { b.mesa.app.ficha = .Some(FichaVcs { cambios: "5 changed · +214 −87", cambiados: archivos.len(), archivos, ..f.clone() }) }
+    b.mesa.app.tocar_cambios(.Marcar { ruta: "docs/notas-de-la-reunion.md" })
+    let hilo = b.mesa.app.hilo.clone()
+    let proxima = hace_minutos(b.mesa.app, -35)
+    b.mesa.app.tareas = Tareas { servidor: "s1", lista: [
+        TareaProgramada { id: "t1", titulo: "Revisar las pruebas de la rama", proyecto: "t4", hilo: hilo.clone(), prendida: true, cada: "Every 2h", proxima: proxima.clone(), fallo: false }
+        TareaProgramada { id: "t2", titulo: "Resumen del día", proyecto: "t4", hilo: hilo.clone(), prendida: false, cada: "Mon, Fri at 09:30", proxima: "", fallo: true }
+    ] }
+}
+
+priv const ARCHIVO_DE_MUESTRA: str = r#"/// La altura de la terminal en esta ventana.
+pub fn App.alto_de_consola(s: App) -> f32 {
+    s.acotar_consola(if s.consola.arrastre is .Some(a) { a.crudo } else { s.consola.alto_elegido })
+}
+
+/// Esconde el cajón; el proceso sigue.
+pub fn App.cerrar_consola(mut s: App) {
+	let clave = clave_de(s.consola.servidor, s.consola.hilo)
+	s.consolas = [x.clone() for x in s.consolas if x != clave]
+	s.acomodar_consola()
+}
+"#
+
+test "fotos de Details, de los archivos y de la terminal" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let carpeta = std.sys.Env.var("T4_CAPTURAS") ?? ""
+        if carpeta.len() == 0 { return }
+        let tmp = std.r#test.TempDir.with_prefix("t4-fotos-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let b = banco_de_ejemplo(tmp.join("t4.db")?)
+        b.completar()
+        b.con_detalles()
+        let raiz = b.mesa.app.lugar_de_trabajo() ?? ("", "")
+        for claro in [false, true] {
+            b.mesa.app.oscuro = !claro
+            let de = if claro { "-claro" } else { "" }
+            assert b.foto("$carpeta/desktop-details$de.png", 1440.0, 900.0)
+            b.mesa.app.editores_abiertos = true
+            b.mesa.app.tareas.por_borrar = "t2"
+            b.mesa.app.contexto.usado = 186_000
+            assert b.foto("$carpeta/desktop-details-abierto$de.png", 1440.0, 900.0)
+            b.mesa.app.editores_abiertos = false
+            b.mesa.app.tareas.por_borrar = ""
+            b.mesa.app.contexto.usado = 82_400
+
+            b.mesa.app.costado = .Archivos
+            b.mesa.app.explorador = Explorador { servidor: raiz.0.clone(), raiz: raiz.1.clone(), carpetas: [Carpeta { ruta: "", cargada: true, entradas: [Entrada { ruta: "src", carpeta: true }, Entrada { ruta: "README.md", carpeta: false }, Entrada { ruta: "blood.toml", carpeta: false }] }] }
+            assert b.foto("$carpeta/desktop-files-arbol$de.png", 1440.0, 900.0)
+            b.mesa.app.explorador.buscado = "consola"
+            b.mesa.app.explorador.hallados = .Some([Entrada { ruta: "src/consola.blood", carpeta: false }, Entrada { ruta: "android/src/consola.blood", carpeta: false }, Entrada { ruta: "src/consola_tests.blood", carpeta: false }])
+            assert b.foto("$carpeta/desktop-files-buscar$de.png", 1440.0, 900.0)
+            b.mesa.app.explorador.buscado = ""
+            let largo = std.text.join([ARCHIVO_DE_MUESTRA.clone() for _ in 0..400u64], "")
+            for x in [("src/consola.blood", ARCHIVO_DE_MUESTRA.clone()), ("src/app.blood", largo), ("README.md", "# T4")] { b.mesa.app.explorador.archivos.push(leer_archivo(x.0, "{\"contents\":${js(x.1)}}", "")) }
+            b.mesa.app.explorador.mirado = "src/app.blood"
+            assert b.foto("$carpeta/desktop-files-leer$de.png", 1440.0, 900.0)
+            b.mesa.app.explorador.mirado = "src/consola.blood"
+            b.dibujar()
+            b.tocar("flotante/files/cabeza/editar")
+            let r = b.rect("flotante/files/editor/campo")
+            b.golpe(.Down { x: r.x + 120.0, y: r.y + 90.0 })
+            b.golpe(.Up { x: r.x + 120.0, y: r.y + 90.0 })
+            b.golpe(.Commit { text: " nuevo" })
+            assert b.foto("$carpeta/desktop-files-editar$de.png", 1440.0, 900.0)
+            b.tocar("flotante/files/edicion/cancelar")
+            assert b.foto("$carpeta/desktop-files-descartar$de.png", 1440.0, 900.0)
+            b.mesa.app.costado = .Linaje
+            b.mesa.app.explorador = Explorador {}
+
+            b.dibujar()
+            b.tocar("$CHAT/cabeza/terminal")
+            b.tocar("$CONSOLA/cabeza/nueva")
+            b.tocar("$CONSOLA/cabeza/nueva")
+            b.avisar(.Terminal { evento: r#"{"type":"snapshot","snapshot":{"status":"running","history":"$ blood test\r\nok listed=0 picked=221 passed=221\r\n$ "}}"# })
+            assert b.foto("$carpeta/desktop-terminal$de.png", 1440.0, 900.0)
+            b.dibujar()
+            b.tocar("$CONSOLA/cabeza/p-term-3/cerrar")
+            assert b.mesa.app.modal is .CerrarTerminal
+            assert b.foto("$carpeta/desktop-terminal-cerrar$de.png", 1440.0, 900.0)
+            b.mesa.app.modal = .Ninguno
+            b.avisar(.Terminal { evento: r#"{"type":"exited","exitCode":1}"# })
+            b.mesa.app.consola.alto_elegido = 460.0
+            assert b.foto_sobre("$carpeta/desktop-terminal-alta$de.png", 1440.0, 900.0, "$CONSOLA/cabeza/p-term-1")
+            b.mesa.app.consola.alto_elegido = 260.0
+            b.dibujar()
+            for i in 1..4u64 { b.cerrar_terminal("term-$i") }
+        }
+    }
+}
+
+test "se suben solo los íconos que se ven, y queda lugar para las fotos" {
+    provide { std.sys.Host } {
+        let b = banco_de_ejemplo("")
+        b.completar()
+        b.mesa.app.preparar_iconos(2.0)
+        assert b.mesa.app.iconos.subidos() == 0 && b.mesa.app.iconos.nuevos.is_empty()
+        // Una ventana de mentira, con la cuenta de lo que tiene.
+        let (proxima, tiene): (u32, u64) = (1, 0)
+        let rutas: [(bool, SeccionAjustes); 7] = [(true, .General), (true, .Proveedores), (true, .Mcp), (true, .Skills), (true, .Equipos), (true, .Mantenimiento), (false, .General)]
+        for oscuro in [true, false, true] { for x in rutas {
+            b.mesa.app.oscuro = oscuro
+            if x.0 { b.en(.Some(x.1), .Nada) } else { b.mesa.app.conf = Configurando {} }
+            for vuelta in 0..3u64 {
+                b.mesa.app.preparar_iconos(2.0)
+                tiene -= std.mem.take(mut b.mesa.app.texturas_viejas).len()
+                for n in move std.mem.take(mut b.mesa.app.iconos.nuevos) {
+                    b.mesa.app.iconos.poner(n.clave, ui.ImageId { raw: proxima })
+                    proxima += 1
+                    tiene += 1
+                }
+                b.dibujar()
+                let pidio = b.mesa.app.mirar_iconos(b.escena)
+                assert vuelta < 2 || !pidio
+            }
+            assert tiene == b.mesa.app.iconos.subidos() && tiene > 10 && tiene <= ICONOS_A_LA_VEZ
+        } }
+    }
+}
+
+test "fotos de las acciones y de voz integrada en el compositor" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let carpeta = std.sys.Env.var("T4_GALERIA_VOZ") ?? ""
+        if carpeta.is_empty() { return }
+        let tmp = std.r#test.TempDir.with_prefix("t4-voz-galeria-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let b = banco_de_ejemplo(tmp.join("t4.db")?)
+        b.mesa.app.sin_ficha = true
+        b.mesa.app.oscuro = true
+        b.estirar(1280.0, 800.0)
+        let clave = b.mesa.app.borrador_de.clone()
+        assert b.foto("$carpeta/reposo.png", 1280.0, 800.0)
+        b.mesa.app.voz = SesionVoz { fase: .Modelo, dictado: true, clave: clave.clone() }
+        b.mesa.app.modal = .Voz
+        assert b.foto("$carpeta/modelo.png", 1280.0, 800.0)
+        b.mesa.app.modal = .Ninguno
+        b.mesa.app.voz = SesionVoz { fase: .Falla, dictado: true, clave: clave.clone(), toma: ["001.pcm"], error: "Local speech recognition timed out." }
+        assert b.foto("$carpeta/falla.png", 1280.0, 800.0)
+        assert b.foto("$carpeta/falla-chica.png", 820.0, 660.0)
+        b.mesa.app.voz.toma = []
+        assert b.foto("$carpeta/sin-micro.png", 1280.0, 800.0)
+        b.mesa.app.voz = SesionVoz { fase: .Grabando, clave, aparta: true, dictado: true, micro: true, grabado: 8050, niveles: [2, 3, 7, 5, 2, 1, 1, 2, 3, 6, 12, 9, 6, 10, 7, 4, 2, 1, 4, 7, 9, 14, 16, 12, 6, 3, 2, 1] }
+        assert b.foto_sobre("$carpeta/dictado.png", 1280.0, 800.0, "$LISTA/hilo-s1:e")
+        b.mesa.app.voz.cerrar = true
+        assert b.foto("$carpeta/transcribiendo.png", 1280.0, 800.0)
+        b.mesa.app.voz.cerrar = false
+        assert b.foto("$carpeta/chico.png", 820.0, 660.0)
+        b.mesa.app.sin_ficha = false
+        b.mesa.app.aparta = true
+        b.mesa.app.equipos[0].servidor.nombre = "Ada’s MacBook Pro"
+        assert b.foto("$carpeta/detalles.png", 1440.0, 900.0)
+        b.estirar(1440.0, 900.0)
+        b.dibujar()
+        b.ver_archivos()
+        b.avisar(.Dato { de: .Carpeta { raiz: "/Users/ada/code/t4-blood", ruta: "" }, valor: r#"{"entries":[{"path":"src","kind":"directory"},{"path":"mac","kind":"directory"},{"path":"linux","kind":"directory"},{"path":"android","kind":"directory"},{"path":"package.blood","kind":"file"}]}"#, error: "" })
+        assert b.foto("$carpeta/files.png", 1440.0, 900.0)
+        b.tocar("flotante/files/cabeza/cerrar")
+        b.mesa.app.sin_ficha = true
+        b.mesa.app.voz.dictado = false
+        b.mesa.app.densa = true
+        b.mesa.app.oscuro = false
+        b.mesa.app.sin_ficha = false
+        assert b.foto_sobre("$carpeta/compacta.png", 1440.0, 900.0, "$LISTA/hilo-s1:e")
+        b.mesa.app.densa = false
+        b.mesa.app.ancho_elegido = ANCHO_MINIMO
+        if b.mesa.app.hilo_de("s1", "e") is .Some(h) {
+            b.avisar(.HiloPuesto { hilo: Hilo { proyecto: "", fijado: "2026-06-10T00:00:00.000Z", ..h } })
+        }
+        assert b.foto_sobre("$carpeta/angosta.png", 820.0, 650.0, "$LISTA/hilo-s1:e")
+    }
+}

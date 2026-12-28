@@ -1,0 +1,87 @@
+namespace t4
+
+/// Un hilo con esas entradas, abierto.
+priv fn con_items(items: Vec<Item>) -> Banco needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } {
+    let b = Banco.nuevo("/h", "")
+    let _ = b.mesa.app.reloj()
+    b.vincular("s1", "Mac")
+    b.avisar(.Lista { proyectos: [], hilos: [Hilo { id: "h", proyecto: "p", titulo: "Uno" }] })
+    b.tocar("$LISTA/hilo-s1:h")
+    b.avisar(.Foto { hilo: "h", subagentes: [], items: items.clone() })
+    b
+}
+
+test "un bloque con renglones largos se parte o se corre" {
+    provide { std.sys.Host } {
+        let largo = "    let nombre = una_funcion_larga(con, muchos, argumentos, que, no, entran, en, el, ancho, de, la, conversación, aunque, la, ventana, sea, grande, y, sigue)"
+        let b = con_items([Item { id: "a", tipo: .Asistente, mensaje: "m", texto: "```rust\nfn a() {\n$largo\n}\n```\n\n```rust\nfn b() {}\n```" }])
+        let t = "$CHAT/mensajes-s1:h/item-a/texto"
+        // El que entra no lleva el botón.
+        assert b.se_ve("$t/b-0/cabeza/ajustar") && !b.se_ve("$t/b-1/cabeza/ajustar") && b.se_ve("$t/b-1/cabeza/copiar")
+        let partido = b.rect("$t/b-0/cuerpo/codigo").h
+        b.tocar("$t/b-0/cabeza/ajustar")
+        let cuerpo = "$t/b-0/cuerpo"
+        assert b.rect("$cuerpo/ventana/codigo").h < partido && b.se_ve("$cuerpo/via") && b.mesa.app.sin_ajuste.len() == 1
+        // De costado se corre, hasta donde termina; para abajo sigue siendo de la conversación.
+        let r = b.rect(cuerpo)
+        let (x, y) = (r.x + 50.0, r.y + 10.0)
+        b.golpe(.Wheel { x, y, dx: 40.0, dy: 0.0, precise: true })
+        assert b.mesa.app.sin_ajuste[0].corrido == 40.0
+        b.golpe(.Wheel { x, y, dx: 0.0, dy: 30.0, precise: true })
+        assert b.mesa.app.sin_ajuste[0].corrido == 40.0
+        b.golpe(.Wheel { x, y, dx: 90_000.0, dy: 0.0, precise: true })
+        let fin = b.mesa.app.sin_ajuste[0].corrido
+        assert fin > 40.0 && fin < 3000.0
+        b.golpe(.Wheel { x, y, dx: -90_000.0, dy: 0.0, precise: true })
+        assert b.mesa.app.sin_ajuste[0].corrido == 0.0
+        b.tocar("$t/b-0/cabeza/ajustar")
+        assert b.rect("$cuerpo/codigo").h == partido && b.mesa.app.sin_ajuste.is_empty()
+    }
+}
+
+test "lo que sigue de un renglón largo guarda su sangría" {
+    let escena = ui.Scene.open<Msg>(256, 800.0, 600.0)
+    let vistos: Vec<(u64, u64, f32)> = []
+    let casco = ui.FakeShell {}
+    let _ = escena.step_outline_with(0u64, mut casco, ui.OutlineText {}) { _n, mut v =>
+        let letra = ui.Font.sized(13.0, ui.FACE_MONO)
+        let letras: Vec<f32> = [if c == 9 { 40.0f32 } else if c < 32 { 0.0 } else { 10.0 } for c in 0..128u32]
+        let rs = partir_codigo("ab\n    uno dos tres cuatro\nfin", 120.0, letra, letras, mut v)
+        vistos = [(r.desde, r.hasta, r.x) for r in rs]
+    }
+    assert vistos == [(0u64, 2u64, 0.0f32), (3, 15, 0.0), (15, 20, 40.0), (20, 26, 40.0), (27, 30, 0.0)]
+}
+
+test "lo que pensó se ve en un renglón y se abre entero" {
+    provide { std.sys.Host } {
+        let largo = "**Mirar la barra**\n\nPrimero hay que ver cómo se dibuja cada fila, después comparar con la de T3, y recién ahí decidir si el ícono va a la izquierda o a la derecha del nombre del proyecto."
+        let b = con_items([
+            Item { id: "p", tipo: .Pienso, texto: largo, corrida: "r", orden: 1, activo: true }
+            Item { id: "m", tipo: .Asistente, texto: "Voy.", mensaje: "m", corrida: "r", orden: 2 }
+            Item { id: "q", tipo: .Pienso, texto: "Algo corto.", corrida: "r", orden: 3 }
+        ])
+        let t = "$CHAT/mensajes-s1:h"
+        assert b.rect("$t/item-p").h < 30.0 && b.rect("$t/item-q").h < 30.0 && b.se_ve("$t/item-p/paso/flecha") && !b.se_ve("$t/item-q/paso/flecha")
+        b.tocar("$t/item-p/paso")
+        assert b.se_ve("$t/item-p/mas/texto/b-1") && b.rect("$t/item-p").h > 60.0
+        b.tocar("$t/item-p/paso")
+        assert !b.se_ve("$t/item-p/mas")
+    }
+}
+
+test "la hora va con las acciones de cada mensaje" {
+    provide { std.sys.Host } {
+        let b = con_items([
+            Item { id: "u", tipo: .Usuario, texto: "Hola", mensaje: "m1", orden: 1, desde: "2026-12-24T11:59:15Z" }
+            Item { id: "a", tipo: .Asistente, texto: "Buenas", mensaje: "m2", orden: 2, desde: "2026-12-24T11:59:20Z" }
+            Item { id: "s", tipo: .Usuario, texto: "Sin fecha", mensaje: "m3", orden: 3 }
+        ])
+        let t = "$CHAT/mensajes-s1:h"
+        assert b.se_ve("$t/item-u/acciones/hora") && b.se_ve("$t/item-a/acciones/hora") && !b.se_ve("$t/item-s/acciones/hora")
+        // En una computadora que no sabe su hora, no se inventa.
+        b.mesa.app.huso = .None
+        b.dibujar()
+        assert !b.se_ve("$t/item-u/acciones/hora")
+        assert huso_escrito("-10800") == .Some(-10_800) && huso_escrito("3600") == .Some(3600) && huso_escrito("") is .None && huso_escrito("x") is .None && huso_escrito("999999") is .None
+    }
+}

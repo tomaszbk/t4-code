@@ -1,0 +1,199 @@
+/// Las skills globales en `Settings`: la lista, la ventana donde se escribe una y la que pregunta antes de borrar.
+namespace t4
+
+/// Cuántos renglones se muestran del `SKILL.md`, contando los que ocupa uno largo.
+priv const RENGLONES_A_LA_VISTA: u64 = 10
+
+pub const ANCHO_HOJA_SKILL: f32 = 560.0
+
+priv fn sk(move t: ToqueSkills) -> Msg { .Skills { toque: t } }
+
+priv fn skills_globales(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    let (estado, error) = s.estado_de_skills()
+    let todas = s.skills_a_la_vista()
+    // Lo que trajo `Import` reemplaza un rato al estado.
+    seccion(e, Rotulo { clave: "skills", titulo: "Global skills", dice: if s.aviso.len() > 0 { s.aviso.clone() } else { estado }, mal: error }, mut v, { mut v => botones_de_skills(s, e, mut v) }) { mut v => for k in todas { fila_de_skill(s, e, k, mut v) } }
+}
+
+priv fn botones_de_skills(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    v.row("botones", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
+        if s.skills.casa.len() > 0 { v.button_styled("importar", "Import", e.enlace, sk(.Importar)) }
+        if !s.skills_a_la_vista().is_empty() { v.button_styled("sincronizar", "Sync now", e.enlace, sk(.Sincronizar)) }
+        v.spacer("aire", .Fixed { pt: 4.0 }, .Fixed { pt: 1.0 })
+        v.button_styled("nueva", "New skill", e.principal, sk(.Nueva))
+    }
+}
+
+/// El ancho de un agente en una fila.
+priv fn Estilos.ancho_de_destino(e: Estilos) -> f32 { if e.movil { 34.0 } else { 26.0 } }
+
+priv fn fila_de_skill(s: App, e: Estilos, k: Skill, mut v: ui.View<Msg>) {
+    let llave = if e.movil { 46.0 } else { 34.0 }
+    let botones = if e.movil { 0.0 } else { 28.0 * 2.0 + 2.0 + 8.0 }
+    // Con la letra muy grande los agentes quedan en la ventana de la skill: al lado del nombre no entran.
+    let caben = !e.movil || e.k <= 1.2
+    let agentes = if caben { 3.0 * e.ancho_de_destino() + 2.0 * 2.0 + 10.0 } else { 0.0 }
+    let total = if e.movil { e.ancho - 28.0 } else { std.num.min(v.vp().w - 40.0, ANCHO_AJUSTES) - ANCHO_SECCIONES - 1.0 - 48.0 }
+    let ancho = total - 2.0 - 2.0 * e.orilla_de_fila() - botones - agentes - llave - 10.0
+    v.row("skill-${k.slug}", ui.Box { w: .Fill, min_h: if e.movil { 60.0 } else { 54.0 }, gap: 10.0, align: .Center, style: if e.movil { e.fila_de_grupo_tocable } else { e.fila_de_skill } }) { mut v =>
+        // En el celular la fila entera abre la skill, y desde ahí se borra.
+        v.on_click(sk(.Editar { slug: k.slug.clone() }))
+        v.describe(0, "Edit ${k.nombre}")
+        v.col("que", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+            // El slug se dice solo si no se adivina por el nombre.
+            let quien = if slug_de(k.nombre) == k.slug { k.nombre.clone() } else { "${k.nombre} · ${k.slug}" }
+            v.text_box("nombre", encajar(quien, ui.Font.sized(e.pt(14.0, 14.5), ui.FACE_MEDIUM), e.pt(14.0, 14.5), ancho, mut v), .Fill, .Hug, if k.habilitada { e.ajuste } else { e.ajuste_apagado })
+            if k.descripcion.len() > 0 { v.text_box("detalle", encajar(k.descripcion, ui.Font.sized(e.pt(12.0, 12.5), ui.FACE_REGULAR), e.pt(12.0, 12.5), ancho, mut v), .Fill, .Hug, e.tenue) }
+        }
+        if !e.movil {
+            v.row("botones", ui.Box { w: .Hug, gap: 2.0, align: .Center }) { mut v =>
+                boton_icono_de(e, "editar", (.Lapiz, .Apagado, 16.0), 28.0, "Edit ${k.nombre}", e.al_pasar_suelto, sk(.Editar { slug: k.slug.clone() }), mut v)
+                boton_icono_de(e, "borrar", (.Borrar, .Mal, 16.0), 28.0, "Delete ${k.nombre}", e.al_pasar_suelto, sk(.PedirBorrar { slug: k.slug.clone() }), mut v)
+            }
+        }
+        if caben { v.row("agentes", ui.Box { w: .Hug, gap: 2.0, align: .Center }) { mut v => for a in AGENTES_SKILL { destino(e, a, (k.elegido(a), k.habilitada, false), sk(.Agente { slug: k.slug.clone(), cual: a }), mut v) } } }
+        interruptor(k.habilitada, sk(.Prender { slug: k.slug.clone() }), e, mut v)
+    }
+}
+
+/// Un agente al que va, o no, la skill. `como` es si está elegido, si la skill está prendida, que apagada no va a
+/// ninguno, y si se dice el nombre: en la lista alcanza con el logo.
+priv fn destino(e: Estilos, a: AgenteSkill, como: (bool, bool, bool), move msg: Msg, mut v: ui.View<Msg>) {
+    let (si, prendida, con_nombre) = como
+    let va = si && prendida
+    let lado = if con_nombre { ui.Sizing.Hug } else { ui.Sizing.Fixed { pt: e.ancho_de_destino() } }
+    v.row(a.nombre(), ui.Box { w: lado, h: .Fixed { pt: if e.movil { 38.0 } else if con_nombre { 28.0 } else { 26.0 } }, gap: 6.0, align: .Center, justify: .Center, style: if con_nombre { if va { e.agente_elegido } else { e.agente } } else if va { e.agente_chico_elegido } else { e.agente_chico } }) { mut v =>
+        v.on_click(msg)
+        v.describe(0, a.nombre())
+        v.row("marca", ui.Box { w: .Hug, style: if va { e.nitido } else { e.borroso } }) { mut v => icono(e, "logo", match a { .Claude => .Claude, .Codex => .Codex, .Antigravity => .Antigravity }, .Texto, 14.0, mut v) }
+        // Con la letra muy grande los tres nombres no entran en un celular: queda el logo.
+        if con_nombre && e.k <= 1.2 { v.text("nombre", a.nombre(), if va { e.chico } else { e.apagado }) }
+    }
+    v.describe_switch(si)
+}
+
+/// Un campo con su nombre arriba.
+priv fn campo_de_ventana(s: App, e: Estilos, campo: CampoSkill, valor: str, mut v: ui.View<Msg>) {
+    let (clave, rotulo, ayuda) = match campo {
+        .Slug => ("slug", "Slug", "code-review"),
+        .Nombre => ("nombre", "Name", "Code review"),
+        .Descripcion => ("descripcion", "Description", "When an agent should use it"),
+        .Cuerpo => ("texto", "Instructions", ""),
+    }
+    if !e.apretado() { v.text("rotulo-$clave", rotulo, e.apagado) }
+    v.field(clave, ayuda, valor, e.spec(valor), { move t => sk(.Escribir { campo, texto: t }) })
+    v.on_key(.Enter, ui.Mods {}, sk(.Guardar))
+    falla_de(s, e, campo, mut v)
+}
+
+/// Lo que está mal en un campo, pegado abajo de él.
+priv fn falla_de(s: App, e: Estilos, campo: CampoSkill, mut v: ui.View<Msg>) {
+    let que = if campo is .Slug { s.problema_del_slug() } else if s.skills.borrador.falla == .Some(campo) { s.error_modal.clone() } else { "" }
+    if que.len() > 0 { v.text_box("falla", que, .Fill, .Hug, e.mal) }
+}
+
+priv fn modal_skill(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    let b = s.skills.borrador
+    // El slug es el nombre de la carpeta: el de una que ya existe no cambia.
+    if b.de.len() > 0 { campo_de_ventana(s, e, .Nombre, b.skill.nombre, mut v) } else if e.movil {
+        campo_de_ventana(s, e, .Slug, b.skill.slug, mut v)
+        entre_grupos("aire-nombre", mut v)
+        campo_de_ventana(s, e, .Nombre, b.skill.nombre, mut v)
+    } else {
+        v.row("quien", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
+            v.col("a", ui.Box { w: .Fill, gap: 6.0 }) { mut v => campo_de_ventana(s, e, .Slug, b.skill.slug, mut v) }
+            v.col("b", ui.Box { w: .Fill, gap: 6.0 }) { mut v => campo_de_ventana(s, e, .Nombre, b.skill.nombre, mut v) }
+        }
+    }
+    entre_grupos("aire-descripcion", mut v)
+    campo_de_ventana(s, e, .Descripcion, b.skill.descripcion, mut v)
+    entre_grupos("aire-agentes", mut v)
+    v.text("rotulo-agentes", "Agents", e.apagado)
+    v.row("agentes", ui.Box { w: .Fill, gap: 6.0 }) { mut v => for a in AGENTES_SKILL { destino(e, a, (b.skill.elegido(a), true, true), sk(.Destino { cual: a }), mut v) } }
+    entre_grupos("aire-texto", mut v)
+    if b.a_mano && !e.movil { campo_de_ventana(s, e, .Cuerpo, b.cuerpo, mut v) } else {
+        v.text("rotulo-texto", "Instructions", e.apagado)
+        if b.a_mano {
+            v.text_field("texto", "", ui.TextField { value: b.cuerpo.clone() }, ui.FieldSpec { h: .Fixed { pt: 120.0 * e.k }, style: e.de_campo(b.cuerpo) }, { move _c => comp(.SinSugerencias) })
+            de_varios_renglones(mut v)
+        } else { principio_de_skill(s, e, b.cuerpo, mut v) }
+        falla_de(s, e, .Cuerpo, mut v)
+    }
+    let botones: Vec<Pieza> = [Pieza { clave: "pegar", texto: "Paste SKILL.md", estilo: e.boton, msg: sk(.Pegar) }]
+    if s.ofrece_eco() { botones.push(Pieza { clave: "eco", texto: "Eco template", estilo: e.boton, msg: sk(.PlantillaEco) }) }
+    if !e.movil {
+        botones.push(Pieza { clave: "editor", texto: "Edit in editor", estilo: e.boton, msg: sk(.AbrirEditor) })
+        if b.archivo.len() > 0 { botones.push(Pieza { clave: "recargar", texto: "Reload", estilo: e.boton, msg: sk(.Recargar) }) }
+    }
+    v.row("traer", ui.Box { w: .Fill, gap: 6.0 }) { mut v => for p in botones { v.button_styled(p.clave, p.texto, p.estilo, p.msg.clone()) } }
+    if s.error_modal.len() > 0 && b.falla is .None {
+        entre_grupos("aire-error", mut v)
+        v.text("error", s.error_modal, e.mal)
+    }
+    entre_grupos("aire-acciones", mut v)
+    v.row("acciones", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+        if e.movil && b.de.len() > 0 {
+            // El dibujo empieza donde empiezan los campos.
+            v.row("borrar", ui.Box { w: .Fixed { pt: 40.0 }, h: .Fixed { pt: 40.0 }, align: .Center, style: e.nitido }) { mut v =>
+                v.on_click(sk(.PedirBorrar { slug: b.de.clone() }))
+                v.describe(0, "Delete ${b.skill.nombre}")
+                icono(e, "icono", .Borrar, .Mal, 18.0, mut v)
+            }
+        }
+        v.spacer("aire", .Fill, .Fixed { pt: 1.0 })
+        v.button_styled("cancelar", "Cancel", e.boton, .Abrir { modal: .Ninguno })
+        if s.puede_guardar_skill() { v.button_styled("guardar", "Save", e.principal, sk(.Guardar)) } else {
+            v.row("guardar", ui.Box { w: .Hug, style: e.boton_apagado }) { mut v =>
+                v.describe(ui.DISABLED, "Save")
+                v.text("texto", "Save", e.boton_apagado_texto)
+            }
+        }
+    }
+}
+
+/// Cuántos renglones más se muestran antes que esconderlos.
+priv const RENGLONES_DE_YAPA: u64 = 4
+
+/// El principio, para reconocerla: lo largo se lee en un editor, que en la Mac se abre tocándolo. No es un campo, y por eso
+/// no tiene borde.
+priv fn principio_de_skill(s: App, e: Estilos, cuerpo: str, mut v: ui.View<Msg>) {
+    let entra = (if e.movil { e.ancho - 28.0 } else { ANCHO_HOJA_SKILL }) - 40.0 - 24.0
+    // La letra fija mide 0.6 de su tamaño, y al bajar de renglón una palabra deja un hueco.
+    let letras = (entra / (12.5 * e.k * 0.66)).to_u64()
+    let lineas = cuerpo.trim_end().split("\n")
+    let i: u64 = 0
+    while i + 1 < lineas.len() && lineas[i].trim().len() == 0 { i += 1 }
+    let total: u64 = 0
+    for k in i..lineas.len() {
+        let largo: u64 = 0
+        for _c in lineas[k].chars() { largo += 1 }
+        total += std.num.max((largo + letras - 1) / letras, 1)
+    }
+    let (quedan, desde) = (if total <= RENGLONES_A_LA_VISTA + RENGLONES_DE_YAPA { total } else { RENGLONES_A_LA_VISTA }, i)
+    let p = paleta(s.oscuro, e.movil)
+    let papel = ui.Style { bg: .Some(p.encima), radius: 8.0, pad: ui.Insets.xy(12.0, 10.0) }
+    v.col("principio", ui.Box { w: .Fill, gap: 3.0, style: v.style(if e.movil { papel } else { ui.Style { hover_bg: .Some(p.elegida), pressed_bg: .Some(p.elegida), ..papel } }) }) { mut v =>
+        if !e.movil {
+            v.on_click(sk(.AbrirEditor))
+            v.describe(0, "Edit in editor")
+        }
+        while i < lineas.len() && quedan > 0 {
+            let texto = corto(lineas[i], letras * quedan)
+            let largo: u64 = 0
+            for _c in texto.chars() { largo += 1 }
+            let ocupa = std.num.max((largo + letras - 1) / letras, 1)
+            // El que no entra entero no va, salvo que sea el único.
+            if i > desde && ocupa >= quedan && i + 1 < lineas.len() { break }
+            v.text_box("r-$i", if largo == 0 { " " } else { texto }, .Fill, .Hug, e.codigo)
+            quedan -= std.num.min(ocupa, quedan)
+            i += 1
+        }
+        if i < lineas.len() { v.text("mas", "${lineas.len() - i} more line${if lineas.len() - i == 1 { "" } else { "s" }}", e.tenue) }
+    }
+}
+
+priv fn modal_borrar_skill(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    let _ = s
+    v.text_box("que", "It is removed from every computer.", .Fill, .Hug, e.apagado)
+    borrar_o_no(e, "Delete", sk(.Borrar), mut v)
+}

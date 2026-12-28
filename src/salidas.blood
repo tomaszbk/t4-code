@@ -1,0 +1,528 @@
+/// Mensajes de Android para hilos conocidos. El orden en el vector es el de los toques.
+/// `desde` se escribe ANTES de despachar. Si queda en disco, hay que averiguar si llegó.
+namespace t4
+
+priv const FILA_SALIDAS: str = "salidas"
+
+/// Lo que se veía al tocar Enviar, incluso si al reconectar ya se mira otro hilo.
+@derive(std.Json) priv struct AjustesSalida {
+    modelo: Eleccion, permisos: str, plan: bool
+    pedido: Option<str> = .None
+}
+
+@derive(Copy) priv enum PasoSalida { Permisos, Plan, Mensaje }
+
+@derive(std.Json) priv struct SalidaGuardada {
+    servidor: str, hilo: str, mensaje: str, comando: str, entrega: Entrega
+    borrador: BorradorGuardado, desde: Option<Marca>, pausada: bool
+    /// Las filas anteriores no saben con qué se pidió enviar.
+    ajustes: Option<AjustesSalida> = .None, motivo: str = ""
+}
+
+priv struct SalidaLocal {
+    servidor: str, hilo: str, mensaje: str, comando: str, entrega: Entrega
+    borrador: Borrador, desde: Option<Marca> = .None
+    ajustes: Option<AjustesSalida> = .None, motivo: str = ""
+    /// Desvincular el equipo o retirar el hilo impide enviar si reaparece.
+    pausada: bool = false
+    /// Solo valen en esta conexión.
+    enviando: u64 = 0, comprobando: u64 = 0, revisar: bool = false
+    paso: PasoSalida = .Mensaje
+}
+
+priv fn salida_guardada(x: SalidaLocal) -> SalidaGuardada {
+    SalidaGuardada {
+        servidor: x.servidor.clone(), hilo: x.hilo.clone(), mensaje: x.mensaje.clone(), comando: x.comando.clone()
+        entrega: x.entrega, borrador: para_guardar(x.borrador), desde: x.desde.clone(), pausada: x.pausada
+        ajustes: x.ajustes.clone(), motivo: x.motivo.clone()
+    }
+}
+
+pub fn App.leer_salidas(mut s: App, datos: str) needs { std.sys.Fs } {
+    // No reemplazar una fila de otra versión ni adelantar un mensaje a uno ilegible.
+    let xs = try { std.json.decode<Vec<SalidaGuardada>>(datos)? } catch { std.json.Bad { .. } => {
+        s.salidas_sin_leer = .Some(datos.clone())
+        s.aviso = "Could not read messages queued on this device"
+        return
+    } }
+    let vistos: Vec<str> = []
+    for x in xs {
+        if x.servidor.is_empty() || x.hilo.is_empty() || x.mensaje.is_empty() || x.comando.is_empty() || vistos.contains(x.mensaje) {
+            s.salidas_sin_leer = .Some(datos.clone())
+            s.aviso = "Could not read messages queued on this device"
+            return
+        }
+        vistos.push(x.mensaje.clone())
+    }
+    for x in xs {
+        // Un archivo local faltante no invalida un mensaje que el servidor ya recibió.
+        let b = s.recuperar_borrador(x.borrador, false)
+        if x.desde is .None { s.renovar_subidas(mut b) }
+        s.por_enviar.push(SalidaLocal {
+            servidor: x.servidor.clone(), hilo: x.hilo.clone(), mensaje: x.mensaje.clone(), comando: x.comando.clone()
+            entrega: x.entrega, borrador: b, desde: x.desde.clone(), pausada: x.pausada
+            ajustes: x.ajustes.clone(), motivo: x.motivo.clone()
+        })
+    }
+}
+
+pub fn App.admite_salida(s: App) -> bool {
+    if !s.movil.activo || s.nuevo || s.hilo.is_empty() || !s.borrador.corrige.is_empty() || s.equipo(s.servidor) is .None { return false }
+    if s.borrador_de != clave_de(s.servidor, s.hilo) || s.borrandose.contains(s.borrador_de) || s.enlace() is .SinPermiso { return false }
+    s.abierto() is .Some(h) && !h.archivado && h.sigue_en.is_empty() && h.mudando.is_empty()
+}
+
+/// Un token de carga puede vencer. Se conserva el archivo y se ignoran respuestas
+/// de las subidas anteriores. Los adjuntos sin ruta ya pertenecen al servidor.
+pub fn App.renovar_subidas(mut s: App, mut b: Borrador) {
+    for p in mut b.adjuntos {
+        if p.ruta.is_empty() { continue }
+        if p.carga is .Subiendo && !p.por_subir {
+            let nueva = s.clave_nueva()
+            if p.adjunto.imagen && s.imagen("local:${p.clave}") is .Some(i) {
+                s.imagenes[i].id = "local:$nueva"
+                if s.imagenes[i].estado is .Bajando { s.ordenes.push(.LeerImagen { id: "local:$nueva", ruta: p.ruta.clone() }) }
+            }
+            p.clave = nueva
+        }
+        p.adjunto.id = ""
+        p.por_subir = true
+        p.carga = .Subiendo
+    }
+}
+
+/// El compositor muestra los cambios enseguida, antes de saber si T3 los aceptó.
+priv fn App.ajustes_pendientes(s: App, h: Hilo) -> bool {
+    for e in s.enviados {
+        if e.que is .Cambio { antes } && antes.servidor == h.servidor && antes.id == h.id { return true }
+    }
+    false
+}
+
+/// Orden de RuntimeMode en providerPolicy.ts. Ningún valor desconocido es seguro.
+priv fn permite_sin_ampliar(actual: str, elegido: str) -> bool {
+    let permitido = false
+    for m in PERMISOS {
+        if m == elegido { permitido = true }
+        if m == actual { return permitido }
+    }
+    false
+}
+
+pub fn App.poner_en_salidas(mut s: App, entrega: Entrega) needs { std.sys.Clock, std.sys.Random } {
+    if s.salidas_sin_leer is .Some(_) || (!s.db_ruta.is_empty() && !s.borradores_leidos) {
+        s.aviso = "Could not read queued messages. Your draft is still here."
+        return
+    }
+    let h = s.abierto() ?? return
+    if s.ajustes_pendientes(h) {
+        s.aviso = "Wait for this computer to confirm the thread settings."
+        return
+    }
+    // Al reiniciar sin conexión aún no hay catálogo, pero la lista conserva la selección.
+    let seleccion = if s.actual is .Some(_) { s.actual.clone() } else { h.modelo.clone() }
+    let .Some(modelo) = seleccion else { s.aviso = "Check the thread model before sending."; return }
+    if modelo.instancia.is_empty() || modelo.modelo.is_empty() || !permite_sin_ampliar(h.permisos, s.permisos) {
+        s.aviso = "Check the model and permissions before sending."
+        return
+    }
+    let ajustes = AjustesSalida {
+        modelo, permisos: s.permisos.clone(), plan: h.plan
+        pedido: if h.estado is .Permiso { .Some(h.pedido_pendiente.clone()) } else { .None }
+    }
+    let b = std.mem.take(mut s.borrador)
+    if !(s.enlace() is .EnLinea) { s.renovar_subidas(mut b) }
+    s.por_enviar.push(SalidaLocal {
+        servidor: s.servidor.clone(), hilo: s.hilo.clone(), mensaje: uuid(), comando: uuid(), entrega, borrador: b, ajustes: .Some(ajustes)
+    })
+    s.salidas_sucias = true
+    s.aviso = ""
+    s.sugerencias = []
+}
+
+/// Cancelar nunca emite una orden contra la cola del servidor. Si pudo salir,
+/// solo se deja de seguir el envío, sin crear un duplicado listo para mandar.
+priv fn App.retirar_salida(mut s: App, i: u64, devolver: bool) {
+    let x = s.por_enviar.remove(i) ?? return
+    s.salidas_sucias = true
+    if devolver {
+        s.devolver_borrador(clave_de(x.servidor, x.hilo), x.borrador)
+        if s.equipo(x.servidor) is .Some(k) && s.equipos[k].enlace is .EnLinea { s.subir_recuperados(x.servidor) }
+    }
+}
+
+pub fn App.tocar_salida(mut s: App, id: str, comprobar: bool) {
+    for i in 0..s.por_enviar.len() {
+        let x = s.por_enviar[i]
+        if x.mensaje != id || !s.mirando(x.servidor, x.hilo) || x.enviando != 0 { continue }
+        if comprobar {
+            if x.desde is .None {
+                if x.ajustes is .None { return }
+                let b = std.mem.take(mut s.por_enviar[i].borrador)
+                s.renovar_subidas(mut b)
+                s.por_enviar[i].borrador = b
+            }
+            s.por_enviar[i].pausada = false
+            s.por_enviar[i].motivo = ""
+            s.por_enviar[i].revisar = false
+            s.salidas_sucias = true
+        } else {
+            let dudosa = x.desde is .Some(_)
+            s.retirar_salida(i, !dudosa)
+            if dudosa { s.aviso = "Stopped checking. The message may already have arrived." }
+        }
+        return
+    }
+}
+
+/// También al dormir: puede no llegar nunca la respuesta del socket que se cerró.
+pub fn App.cortar_salidas(mut s: App, servidor: str, hilo: str, pausar: bool) {
+    for x in move std.mem.take(mut s.por_enviar) {
+        if (servidor.is_empty() || x.servidor == servidor) && (hilo.is_empty() || x.hilo == hilo) {
+            if pausar { x.pausada = true; s.salidas_sucias = true }
+            x.enviando = 0
+            x.paso = .Mensaje
+            x.comprobando = 0
+            x.revisar = false
+            if x.desde is .None { s.renovar_subidas(mut x.borrador) }
+        }
+        s.por_enviar.push(move x)
+    }
+}
+
+/// La confirmación por la suscripción vale incluso si ya se abrió otro hilo.
+priv fn SalidaLocal.aparecio(x: SalidaLocal, a: Aviso) -> bool {
+    match a {
+        .MensajePuesto { hilo, mensaje } => hilo == x.hilo && mensaje.mensaje == x.mensaje,
+        .ItemPuesto { hilo, item } => hilo == x.hilo && item.tipo is .Usuario && item.mensaje == x.mensaje,
+        .CorridaPuesta { hilo, corrida } => hilo == x.hilo && corrida.en_cola.mensaje == x.mensaje,
+        .Foto { hilo, items, cola, turno, .. } => {
+            if hilo != x.hilo { return false }
+            for q in cola { if q.mensaje == x.mensaje { return true } }
+            for it in items { if it.tipo is .Usuario && it.mensaje == x.mensaje { return true } }
+            turno.mensaje == x.mensaje
+        },
+        _ => false,
+    }
+}
+
+/// No perder la posición, los identificadores ni el borrador al pedir una revisión.
+priv fn App.pausar_salida(mut s: App, i: u64, motivo: str) {
+    s.por_enviar[i].pausada = true
+    s.por_enviar[i].motivo = motivo.clone()
+    s.por_enviar[i].paso = .Mensaje
+    s.salidas_sucias = true
+    s.aviso = "$motivo. Edit the queued message to review its settings."
+}
+
+pub fn App.oir_salidas(mut s: App, de: str, a: Aviso) -> bool {
+    if s.por_enviar.is_empty() { return false }
+    for i in 0..s.por_enviar.len() {
+        let x = s.por_enviar[i]
+        if x.servidor != de { continue }
+        if x.desde is .Some(_) && x.aparecio(a) {
+            s.retirar_salida(i, false)
+            return false
+        }
+        if a is .Contestado { clave, error } && clave > 0 && clave == x.enviando {
+            let ajuste = x.desde is .None
+            s.por_enviar[i].enviando = 0
+            if corte_de_red(error) {
+                // Solo se comprueba entrega si ya salió message.dispatch.
+                s.por_enviar[i].paso = .Mensaje
+                s.esperar_reconexion(de)
+            } else if ajuste {
+                // Un acuse del cambio no reemplaza la confirmación de la lista.
+                if !error.is_empty() {
+                    s.pausar_salida(i, "Settings rejected")
+                    s.aviso = error.clone()
+                }
+            } else {
+                if !error.is_empty() { s.aviso = error.clone() }
+                s.retirar_salida(i, !error.is_empty())
+            }
+            return true
+        }
+    }
+    false
+}
+
+pub fn App.comprobada_salida(mut s: App, de: str, clave: u64, valor: str, error: str) {
+    for i in 0..s.por_enviar.len() {
+        if s.por_enviar[i].servidor != de || clave == 0 || s.por_enviar[i].comprobando != clave { continue }
+        s.por_enviar[i].comprobando = 0
+        if corte_de_red(error) { s.esperar_reconexion(de); return }
+        if error.is_empty() && valor == RECIBIDO { s.retirar_salida(i, false); return }
+        if !error.is_empty() || valor != AUSENTE {
+            s.por_enviar[i].revisar = true
+            return
+        }
+        // Una nueva tentativa usa los mismos commandId y messageId. T3 conserva
+        // el recibo de la orden incluso si el primer pedido terminó durante la consulta.
+        let b = std.mem.take(mut s.por_enviar[i].borrador)
+        s.renovar_subidas(mut b)
+        s.por_enviar[i].borrador = b
+        s.por_enviar[i].desde = .None
+        s.salidas_sucias = true
+        return
+    }
+}
+
+priv fn App.comprobar_salida(mut s: App, i: u64, desde: Marca) {
+    let clave = s.clave_nueva()
+    let hilo = s.por_enviar[i].hilo.clone()
+    let servidor = s.por_enviar[i].servidor.clone()
+    let mensaje = s.por_enviar[i].mensaje.clone()
+    let carga = "{\"threadId\":${js(hilo)},${desde.campos()}\"requestCompletionMarker\":true,\"acceptBoundedSnapshot\":true}"
+    s.por_enviar[i].comprobando = clave
+    s.encargar(servidor, .Asomarse { de: .ComprobarSalida { clave, hilo, mensaje, desde: desde.clone() }, metodo: "orchestration.subscribeThread", carga })
+}
+
+/// Un modo propio del agente puede saltarse aprobaciones. No tiene un orden
+/// común entre modelos, por lo que no podemos restaurarlo a ciegas.
+priv fn cambio_de_modo_propio(c: Config, antes: Eleccion, ahora: Eleccion) -> bool {
+    let mismo = antes.instancia == ahora.instancia && antes.modelo == ahora.modelo
+    for e in [antes.clone(), ahora.clone()] {
+        let p = c.proveedor(e.instancia) ?? return true
+        let m = p.modelo(e.modelo) ?? return true
+        for o in m.opciones {
+            if o.rol == "mode" && (!mismo || antes.valor_de(o) != ahora.valor_de(o)) { return true }
+        }
+        if mismo { break }
+    }
+    false
+}
+
+/// Para cambiar el modelo o fijar un modo distinto de Supervised hay que
+/// conocer también las restricciones de los proveedores involucrados.
+priv fn AjustesSalida.necesita_catalogo(a: AjustesSalida, h: Hilo) -> bool {
+    if h.permisos != a.permisos && a.permisos != "approval-required" { return true }
+    h.modelo is .Some(actual) && !actual.misma(a.modelo)
+}
+
+/// Volver a comprobar antes de cada orden y al terminar las subidas. Salir de
+/// Plan también daría más libertad que la que tiene ahora el hilo en la PC.
+priv fn AjustesSalida.impedimento(a: AjustesSalida, h: Hilo, entrega: Entrega, equipo: Equipo) -> str {
+    if !permite_sin_ampliar(h.permisos, a.permisos) || (h.plan && !a.plan) { return "Permissions changed" }
+    if h.estado is .Permiso && (h.permisos != a.permisos || h.plan != a.plan) { return "Approval pending" }
+    // Una guía puede ser la respuesta a un permiso. No contestar otro pedido.
+    if entrega is .Guiar && (h.estado is .Permiso || a.pedido is .Some(_)) {
+        if !(h.estado is .Permiso) || h.pedido_pendiente.is_empty() || a.pedido != .Some(h.pedido_pendiente.clone()) { return "Approval changed" }
+    }
+    let .Some(actual) = h.modelo else { return "Check model" }
+    if a.modelo.instancia.is_empty() || a.modelo.modelo.is_empty() { return "Check model" }
+    if equipo.config_recibida && equipo.config is .Some(c) && (!c.proveedores.is_empty() || a.necesita_catalogo(h)) {
+        // RuntimePolicy.providerRuntimeMode de T3 usa Supervised si el proveedor
+        // de la PC no admite el modo guardado en el hilo.
+        if a.permisos != "approval-required" {
+            let vigente = c.proveedor(actual.instancia) ?? return "Check permissions"
+            if !vigente.permisos_posibles().contains(h.permisos) { return "Check permissions" }
+        }
+        if !actual.misma(a.modelo) && cambio_de_modo_propio(c, a.modelo, actual) { return "Check model permissions" }
+        for p in c.selector(h.proyecto) {
+            if p.instancia != a.modelo.instancia { continue }
+            if !p.elegible() { return "Check model" }
+            if !p.permisos_posibles().contains(a.permisos) { return "Check permissions" }
+            return ""
+        }
+        return "Check model"
+    }
+    ""
+}
+
+/// T3 aplica permisos y Plan al hilo, no al mensaje. La respuesta y la
+/// actualización del hilo pueden llegar en cualquier orden. Esperar ambas.
+priv fn App.paso_salida(mut s: App, i: u64, k: u64, h: Hilo) -> Option<PasoSalida> {
+    let x = s.por_enviar[i]
+    let .Some(a) = x.ajustes else { s.pausar_salida(i, "Review settings"); return .None }
+    if s.ajustes_pendientes(h) { return .None }
+    let motivo = a.impedimento(h, x.entrega, s.equipos[k])
+    if !motivo.is_empty() { s.pausar_salida(i, motivo); return .None }
+    // La lista puede sincronizarse antes de que llegue el catálogo de los dos modelos.
+    if !s.equipos[k].config_recibida && a.necesita_catalogo(h) { return .None }
+    if h.permisos != a.permisos {
+        if x.paso is .Plan { s.pausar_salida(i, "Permissions changed"); return .None }
+        if x.paso is .Permisos { return .None }
+        return .Some(.Permisos)
+    }
+    if h.plan != a.plan {
+        if x.paso is .Plan { return .None }
+        return .Some(.Plan)
+    }
+    .Some(.Mensaje)
+}
+
+/// Solo hay salidas en Android, así que el hilo siempre está en otra computadora.
+priv fn SalidaLocal.orden(x: SalidaLocal, a: AjustesSalida, pc: str) -> str {
+    let p = Para { id: x.comando.clone(), hilo: x.hilo.clone() }
+    match x.paso {
+        .Permisos => orden_permisos(Para { id: "${x.comando}:runtime-mode", ..p }, a.permisos),
+        .Plan => orden_plan(Para { id: "${x.comando}:interaction-mode", ..p }, a.plan),
+        .Mensaje => {
+            let m = x.borrador.mensaje(x.mensaje, x.entrega)
+            if !m.sin_firma { m.texto = firmar(m.texto, pc) }
+            m.modelo = .Some(a.modelo.clone())
+            orden_mensaje_de(p, m, "mobile")
+        },
+    }
+}
+
+/// Se comprueba el cupo del equipo de destino, aunque en pantalla haya otro.
+priv fn App.preparar_salida(mut s: App, i: u64, k: u64) -> Option<str> needs { std.sys.Fs } {
+    let servidor = s.por_enviar[i].servidor.clone()
+    let b = s.por_enviar[i].borrador
+    if s.equipos[k].config is .None && (b.sesion_nueva || !ids_de_hilos(b.texto).is_empty()) { return .None }
+    if b.sesion_nueva && !s.admite_sesion_nueva(servidor) { return .Some("This computer does not support a fresh session") }
+    let referencias = s.error_de_menciones(b, servidor)
+    if referencias == ESPERA_ENLACES { return .None }
+    if !referencias.is_empty() { return .Some(referencias) }
+    let cupo = CupoAdjuntos {}
+    let faltan = false
+    let por_subir: Vec<(u64, Adjunto)> = []
+    for j in 0..s.por_enviar[i].borrador.adjuntos.len() {
+        let p = s.por_enviar[i].borrador.adjuntos[j]
+        if !p.adjunto.imagen {
+            let .Some(c) = s.equipos[k].config else { return .None }
+            cupo.archivo = if c.adjunta_archivos { c.tope_archivo } else { 0 }
+        }
+        let motivo = cupo.error(p.adjunto)
+        if !motivo.is_empty() { return .Some(motivo) }
+        cupo.contar(p.adjunto)
+        if p.carga is .Fallo { motivo: error } {
+            if corte_de_red(error) || error == "Could not upload the file" {
+                s.por_enviar[i].revisar = true
+                return .None
+            }
+            return .Some(error.clone())
+        }
+        if p.por_subir {
+            let largo = medir_archivo(p.ruta) catch { std.sys.IoError { .. } => 0 }
+            if largo != p.adjunto.bytes {
+                return .Some("Missing or changed file: ${p.adjunto.nombre}")
+            }
+            por_subir.push((p.clave, p.adjunto.clone()))
+        }
+        if p.carga is .Subiendo { faltan = true }
+        else if p.adjunto.id.is_empty() { return .Some("Missing attachment") }
+    }
+    // Antes de subir el primero deben ser válidos todos los archivos del mensaje.
+    for a in por_subir {
+        s.con_pendiente(a.0) { mut p => p.por_subir = false }
+        s.pedir_lugar(servidor, a.0, a.1)
+    }
+    if faltan { .None } else { .Some("") }
+}
+
+/// Un solo mensaje en vuelo por (servidor, hilo). No se adelanta B al reintentar A.
+/// Un equipo desconectado no impide entregar los mensajes de otro.
+pub fn App.despachar_salidas(mut s: App) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    if !s.movil.activo || s.movil.dormida || (s.por_enviar.is_empty() && !s.salidas_sucias) { return }
+    let destinos: Vec<(str, str)> = []
+    let listos: Vec<str> = []
+    let i = 0u64
+    while i < s.por_enviar.len() {
+        let n = i
+        i += 1
+        let x = s.por_enviar[n]
+        let destino = (x.servidor.clone(), x.hilo.clone())
+        if destinos.contains(destino) { continue }
+        destinos.push(destino)
+        if x.pausada || x.revisar || x.enviando != 0 || x.comprobando != 0 { continue }
+        let k = s.equipo(x.servidor) ?? continue
+        if !(s.equipos[k].enlace is .EnLinea) { continue }
+        let h = s.hilo_de(x.servidor, x.hilo) ?? continue
+        if h.archivado || !h.mudando.is_empty() || !h.sigue_en.is_empty() || s.borrandose.contains(h.clave()) { continue }
+        if x.desde.clone() is .Some(desde) { s.comprobar_salida(n, desde); continue }
+        if !s.cow_disponible(h) { continue }
+        let paso = s.paso_salida(n, k, h) ?? continue
+        if !(paso is .Mensaje) {
+            s.por_enviar[n].paso = paso
+            listos.push(s.por_enviar[n].mensaje.clone())
+            s.salidas_sucias = true
+            continue
+        }
+        let error = s.preparar_salida(n, k) ?? continue
+        if !error.is_empty() {
+            for p in mut s.por_enviar[n].borrador.adjuntos {
+                if !p.por_subir { continue }
+                p.por_subir = false
+                p.carga = .Fallo { motivo: error.clone() }
+            }
+            s.aviso = error
+            s.retirar_salida(n, true)
+            i -= 1
+            let _ = destinos.pop() ?? break
+            continue
+        }
+        let marca = if s.mirando(h.servidor, h.id) && s.vista.secuencia > 0 { s.vista.clone() } else { s.equipos[k].marca.clone() }
+        s.por_enviar[n].paso = .Mensaje
+        s.por_enviar[n].desde = .Some(marca)
+        listos.push(s.por_enviar[n].mensaje.clone())
+        s.salidas_sucias = true
+    }
+    if !s.salidas_sucias { return }
+    // La baja del borrador y el alta de la salida comparten una transacción.
+    // No entregar si la base no alcanzó a anotar los identificadores.
+    // Si no se configuró una base (Banco), toda la sesión es en memoria.
+    if !s.db_ruta.is_empty() {
+        s.guardar(false)
+        if s.borradores_guardados != s.borradores_de_ahora() {
+            for x in mut s.por_enviar { if listos.contains(x.mensaje) { x.desde = .None; x.paso = .Mensaje } }
+            return
+        }
+    }
+    s.salidas_sucias = false
+    for n in 0..s.por_enviar.len() {
+        let x = s.por_enviar[n]
+        if !listos.contains(x.mensaje) { continue }
+        let .Some(a) = x.ajustes else { continue }
+        let orden = x.orden(a, s.nombre_de_esta_pc())
+        let servidor = x.servidor.clone()
+        let clave = s.pedir_a(servidor, orden)
+        s.por_enviar[n].enviando = clave
+    }
+}
+
+/// Lista acotada, separada de los turnos ya aceptados por T3.
+priv fn salidas_del_hilo(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    if s.por_enviar.is_empty() || s.nuevo { return }
+    let indices = [i for i in 0..s.por_enviar.len() if s.mirando(s.por_enviar[i].servidor, s.por_enviar[i].hilo)]
+    if indices.is_empty() { return }
+    let alto = if e.apretado() || indices.len() == 1 { 48.0f32 } else { 96.0f32 }
+    v.scroll("salidas", ui.Box { w: .Fill, h: .Fixed { pt: alto } }) { mut v =>
+        for i in indices {
+            let x = s.por_enviar[i]
+            let dudosa = x.desde is .Some(_)
+            let subiendo = false
+            for p in x.borrador.adjuntos { if p.carga is .Subiendo && !p.por_subir { subiendo = true } }
+            let ajuste = !(x.paso is .Mensaje)
+            let estado = if s.salidas_sucias { "Not saved" } else if ajuste { "Checking settings…" } else if x.enviando > 0 { "Sending…" }
+                else if x.comprobando > 0 { "Checking delivery…" } else if dudosa { "Delivery unknown" }
+                else if !x.motivo.is_empty() { x.motivo.clone() } else if x.ajustes is .None { "Review settings" }
+                else if x.pausada { "Paused on device" } else if x.revisar { "Upload failed" }
+                else if !(s.enlace() is .EnLinea) { "Queued offline" } else if subiendo { "Uploading…" } else { "Queued on device" }
+            let muestra = primera_linea(x.borrador.texto)
+            if muestra.is_empty() && !x.borrador.adjuntos.is_empty() { muestra = x.borrador.adjuntos[0].adjunto.nombre.clone() }
+            if muestra.is_empty() && !x.borrador.citas.is_empty() { muestra = x.borrador.citas[0].muestra() }
+            if muestra.is_empty() && x.borrador.cita is .Some(c) { muestra = c.muestra.clone() }
+            v.row(x.mensaje, ui.Box { w: .Fill, h: .Fixed { pt: 48.0 }, align: .Center, gap: 4.0 }) { mut v =>
+                v.col("detalle", ui.Box { w: .Fill }) { mut v =>
+                    v.text("estado", estado, e.apagado)
+                    v.text("mensaje", recortar(muestra, e.pt(14.0, 13.5), e.ancho - 190.0), e.chico)
+                }
+                if (x.pausada || x.revisar) && (dudosa || x.ajustes is .Some(_)) {
+                    v.button_styled("reintentar", if dudosa { "Check" } else { "Retry" }, e.boton, comp(.SalidaLocal { id: x.mensaje.clone(), comprobar: true }))
+                }
+                if x.enviando == 0 {
+                    let editar = ajuste || !x.motivo.is_empty() || x.ajustes is .None
+                    v.button_styled("cancelar", if dudosa { "Dismiss" } else if editar { "Edit" } else { "Cancel" }, e.boton, comp(.SalidaLocal { id: x.mensaje.clone(), comprobar: false }))
+                }
+            }
+        }
+    }
+}
+
+pub fn Pendiente.puede_esperar(p: Pendiente) -> bool {
+    if p.ruta.is_empty() { return false }
+    p.carga is .Subiendo || (p.carga is .Fallo { motivo } && (corte_de_red(motivo) || motivo == "Could not upload the file"))
+}

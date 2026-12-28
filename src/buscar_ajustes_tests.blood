@@ -1,0 +1,77 @@
+namespace t4
+
+test "buscar ajustes: en Android los tres términos avanzados llevan a Providers y vuelven al resultado" {
+    provide { std.sys.Host } {
+        let b = celular("")
+        b.tocar("cuerpo/barra/paginas/Settings")
+        assert b.campos_que_estan() == [Campo.BuscarAjustes]
+        let lista = "cuerpo/pagina/indice/grupo"
+        for q in ["Automatic updates", "status CHECKS", "  compact idle threads ", "actualizaciones automáticas", "estado comprobar", "compactar hilos"] {
+            actualizar(mut b.mesa.app, al_escribir(.BuscarAjustes, q))
+            b.dibujar()
+            assert b.mesa.app.escrito(.BuscarAjustes) == q && b.mesa.app.secciones_encontradas().len() == 1
+            assert b.entra("$lista/Providers") && !b.se_ve("$lista/General")
+            b.tocar("$lista/Providers")
+            assert b.mesa.app.conf.seccion == .Some(.Proveedores) && !b.campos_que_estan().contains(.BuscarAjustes)
+            assert b.atras() && b.mesa.app.conf.busca == q && b.entra("$lista/Providers")
+        }
+        actualizar(mut b.mesa.app, al_escribir(.BuscarAjustes, "mantenimiento"))
+        let .Some(ir) = al_confirmar(.BuscarAjustes) else { assert false; return }
+        actualizar(mut b.mesa.app, move ir)
+        assert b.mesa.app.conf.seccion == .Some(.Mantenimiento)
+        assert b.atras() && b.atras() && b.mesa.app.conf.busca.is_empty()
+        actualizar(mut b.mesa.app, al_escribir(.BuscarAjustes, "respuesta tardía"))
+        assert b.mesa.app.conf.busca.is_empty() && b.mesa.app.filtro.is_empty()
+    }
+}
+
+test "buscar ajustes: sin resultados, espacios y opciones propias de cada sistema" {
+    provide { std.sys.Host } {
+        let b = celular("")
+        b.tocar("cuerpo/barra/paginas/Settings")
+        actualizar(mut b.mesa.app, al_escribir(.BuscarAjustes, "keep running in tray"))
+        b.dibujar()
+        assert b.entra("cuerpo/pagina/indice/nada") && b.mesa.app.secciones_encontradas().is_empty()
+        b.tocar("cuerpo/pagina/busqueda/borrar")
+        assert b.mesa.app.secciones_encontradas().len() == SECCIONES_DE_AJUSTES.len()
+        actualizar(mut b.mesa.app, al_escribir(.BuscarAjustes, "   "))
+        assert b.mesa.app.secciones_encontradas().len() == SECCIONES_DE_AJUSTES.len()
+        actualizar(mut b.mesa.app, al_escribir(.BuscarAjustes, "permisos"))
+        actualizar(mut b.mesa.app, aj(.IrAlResultado))
+        assert b.mesa.app.conf.seccion is .None && b.mesa.app.secciones_encontradas().len() == 2
+    }
+}
+
+test "buscar ajustes: el campo de escritorio abre la fila sin filtrar los hilos" {
+    provide { std.sys.Host } {
+        let b = banco_con_hilo()?
+        b.ajustes("Providers")
+        let lado = "ajustes/centro/panel/secciones"
+        b.escribir("$lado/busqueda/buscar", "", "bandeja")
+        assert b.se_ve("$lado/General") && !b.se_ve("$lado/Providers")
+        b.tocar("$lado/General")
+        assert b.mesa.app.conf.seccion == .Some(.General) && b.mesa.app.conf.ir_a.is_empty()
+        assert b.entra("$AJUSTES/contenido-General/aca/grupo/bandeja") && b.mesa.app.filtro.is_empty()
+        b.tocar("$lado/busqueda/borrar")
+        b.escribir("$lado/busqueda/buscar", "", "Clients")
+        assert b.se_ve("$lado/Sharing & access") && !b.se_ve("$lado/General")
+        b.cerrar_ajustes()
+        assert b.mesa.app.conf.busca.is_empty()
+    }
+}
+
+test "buscar ajustes: deja a la vista la fila al abrir desde una pantalla pequeña, y Read aloud ya no está" {
+    provide { std.sys.Host } {
+        let b = celular("")
+        b.estirar(360.0, 500.0)
+        b.tocar("cuerpo/barra/paginas/Settings")
+        for q in ["velocidad lectura", "read aloud"] {
+            actualizar(mut b.mesa.app, al_escribir(.BuscarAjustes, q))
+            assert b.mesa.app.secciones_encontradas().is_empty()
+        }
+        actualizar(mut b.mesa.app, al_escribir(.BuscarAjustes, "cerrar terminales"))
+        b.dibujar()
+        b.tocar("cuerpo/pagina/indice/grupo/General")
+        assert b.entra("cuerpo/pagina/contenido-General/aca/grupo/confirma-terminal")
+    }
+}

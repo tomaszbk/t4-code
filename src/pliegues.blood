@@ -1,0 +1,193 @@
+/// Estado de las filas que se abren al interrumpir el turno a la vista.
+namespace t4
+
+pub struct UltimoTurno {
+    pub corrida: str = ""
+    pub estado: str = ""
+    pub automatico: bool = false
+}
+
+pub fn App.observar_turno(mut s: App, h: Hilo) {
+    if h.estado_corrida == "queued" { return }
+    let id = h.ultima_corrida.clone()
+    if id.is_empty() { id = if !h.corrida.is_empty() { h.corrida.clone() } else { s.ultimo_turno.corrida.clone() } }
+    let estado = h.estado_corrida.clone()
+    if estado.is_empty() || estado == "idle" { estado = if !h.corrida.is_empty() { "running" } else { "completed" } }
+    s.cambiar_ultimo_turno(id, estado)
+}
+
+/// Los eventos de corrida y de lista llegan por suscripciones distintas.
+pub fn App.corrida_en_chat(s: App) -> str {
+    if s.ultimo_turno.corrida.is_empty() { return s.trabajando() }
+    if s.ultimo_turno.estado is "preparing" | "starting" | "running" { s.ultimo_turno.corrida.clone() } else { "" }
+}
+
+pub fn App.observar_corrida(mut s: App, id: str, estado: str) {
+    // Una actualización de la cola o de una corrida vieja no cambia el turno que se está leyendo.
+    if estado == "queued" || (id != s.ultimo_turno.corrida && !(estado is "preparing" | "starting" | "running" | "waiting")) { return }
+    s.cambiar_ultimo_turno(id, estado)
+}
+
+priv fn App.cambiar_ultimo_turno(mut s: App, id: str, estado: str) {
+    if id.is_empty() { return }
+    if s.ultimo_turno.corrida != id {
+        if s.ultimo_turno.automatico {
+            let anterior = s.ultimo_turno.corrida.clone()
+            s.turnos_abiertos.retain { x => x != anterior }
+        }
+        s.ultimo_turno = UltimoTurno { corrida: id.clone(), estado: estado.clone() }
+        return
+    }
+    if s.ultimo_turno.estado == "running" && estado == "interrupted" && !s.turnos_abiertos.contains(id) {
+        s.turnos_abiertos.push(id.clone())
+        s.ultimo_turno.automatico = true
+    }
+    s.ultimo_turno.estado = estado.clone()
+}
+
+pub fn App.alternar_turno(mut s: App, clave: str) {
+    if clave == s.ultimo_turno.corrida { s.ultimo_turno.automatico = false }
+    if s.turnos_abiertos.contains(clave) { s.turnos_abiertos.retain { x => x != clave } } else { s.turnos_abiertos.push(clave.clone()) }
+}
+
+/// Se usa tanto al dibujar como al revelar un resultado de búsqueda dentro del turno.
+pub struct Pliegue {
+    pub inicio: u64
+    pub fin: u64
+    pub clave: str
+    pub segundos: i64
+    pub ocultos: Vec<u64> = []
+    pub continua: bool = false
+    pub detenido: bool = false
+}
+
+/// Solo se une un despertar si todas las tareas pertenecen al turno inmediatamente anterior.
+priv fn App.despierta_al_turno(s: App, inicio: u64, indice: u64) -> bool {
+    let aviso = s.items[indice]
+    if !(aviso.tipo is .AvisoSubagente) || (aviso.detalle is "updated" | "unknown") { return false }
+    if aviso.corrida.is_empty() || s.turnos_abiertos.contains(aviso.corrida) { return false }
+    if aviso.corrida == s.ultimo_turno.corrida && !(s.ultimo_turno.estado is "completed" | "idle") { return false }
+    if aviso.origen_aviso == "subagent" {
+        if !aviso.corrida_origen.is_empty() { return aviso.corrida_origen == s.items[inicio].corrida }
+        if aviso.hijo.is_empty() { return false }
+        for i in inicio..indice { if s.items[i].tipo is .Subagente && s.items[i].hijo == aviso.hijo { return true } }
+        return false
+    }
+    if aviso.origen_aviso != "delegated_task" || aviso.claves.is_empty() { return false }
+    for tarea in aviso.claves {
+        let esta = for i in inicio..indice {
+            if s.items[i].tipo is .Subagente && s.items[i].claves.contains(tarea) { break true }
+        } else { false }
+        if !esta { return false }
+    }
+    true
+}
+
+/// La espera entre la entrega del informe y el despertar no cuenta como tiempo trabajado.
+priv fn segundos_trabajados(items: [Item], inicio: u64, fin: u64, ultima: u64) -> i64 {
+    let (total, desde, hasta) = (0i64, 0i64, 0i64)
+    for i in inicio..fin {
+        let it = items[i]
+        if i > inicio && it.corrida != items[i - 1].corrida {
+            if desde > 0 { total += hasta - desde }
+            desde = 0
+            hasta = 0
+        }
+        if i > ultima && it.tipo is .Subagente { continue }
+        let a = segundos_de(it.desde)
+        if a > 0 && (desde == 0 || a < desde) { desde = a }
+        // Una tarea de fondo puede terminar mucho después del turno que la lanzó.
+        let z = if it.tipo is .Subagente { a } else { segundos_de(it.hasta) }
+        hasta = std.num.max(hasta, std.num.max(a, z))
+    }
+    if desde > 0 { total += hasta - desde }
+    total
+}
+
+priv fn App.fin_de_corrida(s: App, inicio: u64) -> u64 {
+    let fin = inicio + 1
+    while fin < s.items.len() && s.items[fin].corrida == s.items[inicio].corrida { fin += 1 }
+    fin
+}
+
+priv fn App.sigue_en_chat(s: App, inicio: u64, fin: u64, corre: str) -> bool {
+    let id = s.items[inicio].corrida
+    if id.is_empty() || id == corre { return true }
+    for i in inicio..fin {
+        let it = s.items[i]
+        if it.activo && it.es_paso() && !(it.tipo is .Subagente) && !it.uso_alguna(["delegate_task"]) { return true }
+    }
+    false
+}
+
+pub fn App.pliegues(s: App) -> Vec<Pliegue> { s.pliegues_con(s.corridas_con_agentes()) }
+
+pub fn App.pliegues_con(s: App, delegadas: Set<str>) -> Vec<Pliegue> {
+    let out: Vec<Pliegue> = []
+    let corre = s.corrida_en_chat()
+    let inicio = s.primero_a_la_vista()
+    while inicio < s.items.len() {
+        let id = s.items[inicio].corrida
+        let fin = s.fin_de_corrida(inicio)
+        if id.is_empty() { inicio = fin; continue }
+        let limite = fin
+        let espera = (id == s.ultimo_turno.corrida && s.ultimo_turno.estado == "waiting" && delegadas.contains(id))
+            || (fin == s.items.len() && s.abierto() is .Some(h) && h.corrida.is_empty() && h.subagentes_andando() > 0)
+        let vivo = s.sigue_en_chat(inicio, fin, corre)
+        if vivo {
+            // El tramo que sigue a la última intervención queda vivo. Los anteriores ya terminaron.
+            fin = inicio
+            for i in inicio..limite {
+                let it = s.items[i]
+                if it.intervencion { fin = i }
+                if it.respuesta_real() && !it.activo && it.fase == "final_answer" { fin = i + 1 }
+            }
+            if fin == inicio { inicio = limite; continue }
+        }
+        let detenido = id == s.ultimo_turno.corrida && (s.ultimo_turno.estado is "interrupted" | "cancelled")
+        let con_interrupcion = for i in inicio..fin { if s.items[i].interrumpida { break true } } else { false }
+        detenido = detenido || con_interrupcion
+        while !vivo && !detenido && fin < s.items.len() && s.despierta_al_turno(inicio, fin) {
+            let siguiente = s.fin_de_corrida(fin)
+            if s.sigue_en_chat(fin, siguiente, corre) { break }
+            fin = siguiente
+        }
+        // Al reabrir un hilo ya detenido tampoco se pierde el último paso.
+        if con_interrupcion && (id == s.ultimo_turno.corrida || (s.ultimo_turno.corrida.is_empty() && fin == s.items.len())) { inicio = fin; continue }
+        let ultima = fin
+        for i in inicio..fin { if s.items[i].respuesta_real() { ultima = i } }
+        // Todavía no hay respuesta. Un aviso async por sí solo no tapa el trabajo en curso.
+        if ultima == fin && !detenido && !espera && !vivo { inicio = fin; continue }
+        let ver = respuestas_que_quedan(s.items, inicio, fin, ultima)
+        let cuerpo = inicio
+        while cuerpo < fin && (s.items[cuerpo].tipo is .Usuario | .AvisoSubagente | .Traspaso | .Nada) { cuerpo += 1 }
+        let p = Pliegue { inicio: cuerpo, fin, clave: id.clone(), segundos: segundos_trabajados(s.items, inicio, fin, ultima), detenido }
+        for i in cuerpo..fin {
+            let it = s.items[i]
+            if it.intervencion && !detenido {
+                p.fin = i
+                if !p.ocultos.is_empty() || (!p.continua && p.segundos > 0) { out.push(p.clone()) }
+                p = Pliegue { inicio: i + 1, fin, clave: "$id:steer:${it.id}", segundos: 0, continua: true }
+                continue
+            }
+            if ver[i - inicio] || it.activo || it.fallo || it.interrumpida { continue }
+            if it.delegacion_duplicada(delegadas) { continue }
+            if it.tipo is .Subagente && (i >= ultima || ultima == fin || s.items[ultima].corrida == it.corrida) { continue }
+            // El despertar se pliega con el trabajo salvo que traiga un informe propio.
+            if it.tipo is .AvisoSubagente && it.corrida != id && it.resultado.is_empty() {
+                if subagente_de(it, s.subagentes) is .Some(sub) && !sub.resultado.is_empty() { continue }
+                p.ocultos.push(i)
+            } else if it.es_paso() { p.ocultos.push(i) }
+        }
+        if !p.ocultos.is_empty() || (!p.continua && p.segundos > 0) { out.push(p) }
+        inicio = std.num.max(fin, limite)
+    }
+    for p in mut out { if p.continua { p.segundos = segundos_trabajados(s.items, p.inicio - 1, p.fin, p.fin) } }
+    out
+}
+
+pub fn App.desplegar_para_ver(mut s: App, i: u64) {
+    for p in s.pliegues() {
+        if p.ocultos.contains(i) && !s.turnos_abiertos.contains(p.clave) { s.turnos_abiertos.push(p.clave.clone()); return }
+    }
+}

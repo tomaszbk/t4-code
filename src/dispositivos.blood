@@ -1,0 +1,269 @@
+/// Devices. Los recursos pertenecen al equipo, los hilos siempre se abren en el servidor del proyecto.
+namespace t4
+
+pub struct CargaEquipo {
+    pub cpu: Option<f64> = .None
+    pub disponible: Option<u64> = .None
+    pub disco: str = ""
+    pub libre: Option<u64> = .None
+}
+
+priv fn bytes_de(c: std.json.Cursor, claves: [str]) -> Option<u64> {
+    for k in claves { if hay(c, k) is .Some(x) && (try x.as_u64()) is .Ok(n) { return .Some(n) } }
+    .None
+}
+
+pub fn leer_carga(c: std.json.Cursor) -> CargaEquipo {
+    let r = CargaEquipo {
+        disponible: bytes_de(c, ["availableMemoryBytes", "freeMemoryBytes"])
+        libre: bytes_de(c, ["freeDiskBytes", "diskFreeBytes", "availableDiskBytes"])
+        disco: txt(c, "diskPressure")
+    }
+    if hay(c, "cpuUtilization") is .Some(x) {
+        let n = x.as_f64() ?? -1.0
+        if n >= 0.0 && n <= 1.0 { r.cpu = .Some(n) }
+    }
+    if si(c, "diskPressure") { r.disco = "high" }
+    r
+}
+
+pub fn App.medir_equipos(mut s: App, ahora: u64) {
+    if !(s.pagina is .Equipos) || s.conf.abierto || ahora < s.medir_desde { return }
+    s.medir_desde = ahora + 15 * SEGUNDO
+    for id in s.en_linea() { s.encargar(id, .Medir) }
+}
+
+priv fn gb_redondos(n: u64) -> u64 { n / GIB + (n % GIB + GIB / 2) / GIB }
+
+pub fn Equipo.lectura(q: Equipo) -> Vec<str> {
+    if !(q.enlace is .EnLinea) { return [] }
+    let partes: Vec<str> = []
+    if q.carga.cpu is .Some(cpu) { partes.push("CPU ${(cpu * 100.0 + 0.5).to_u64()}%") }
+    if q.carga.disponible is .Some(n) && n <= q.memoria && q.memoria >= GIB {
+        partes.push("RAM ${gb_redondos(q.memoria - n)}/${gb_redondos(q.memoria)} GB")
+    }
+    partes
+}
+
+pub fn Equipo.alertas(q: Equipo) -> str {
+    if q.reclamando || !(q.enlace is .EnLinea) { return q.como_esta() }
+    let partes: Vec<str> = []
+    if q.carga.cpu is .Some(cpu) && cpu >= 0.9 { partes.push("High load") }
+    let d = q.carga.disco
+    if d == "low" || d == "high" || d == "critical" || d == "warning" || d == "low-disk" || (q.carga.libre is .Some(n) && n < GIB) { partes.push("Low disk") }
+    std.text.join(partes, " · ")
+}
+
+pub struct Actividad {
+    pub servidor: str
+    pub hilo: str
+    pub titulo: str
+    pub padre: str = ""
+    pub nivel: u64 = 0
+    pub icono: Icono
+    pub detalle: str = ""
+    /// De qué proyecto es y hace cuánto trabaja: con el título cortado, varios hilos parecen el mismo.
+    pub donde: str = ""
+    pub necesita: bool = false
+}
+
+pub struct Dispositivo {
+    pub clave: str
+    pub nombre: str
+    pub lectura: Vec<str> = []
+    pub alerta: str = ""
+    pub agentes: Vec<Actividad> = []
+}
+
+/// El identificador explícito de Eco tiene prioridad sobre una inferencia por el nombre.
+pub fn App.donde_corre(s: App, q: Equipo, instancia: str) -> (str, str) {
+    let aca = (q.servidor.id.clone(), q.servidor.nombre.clone())
+    let .Some(c) = q.config else { return aca }
+    let alias = if c.lejos(instancia) is .Some(l) { l.maquina.clone() } else { "" }
+    for i in c.instancias {
+        if i.id != instancia || i.entorno_eco.is_empty() { continue }
+        if s.equipo(i.entorno_eco) is .Some(k) { return (i.entorno_eco.clone(), s.equipos[k].servidor.nombre.clone()) }
+        if alias.is_empty() { alias = i.entorno_eco.clone() }
+    }
+    if alias.is_empty() { return aca }
+    let candidatas = [e.servidor.id.clone() for e in s.equipos if e.maquina().se_llama(alias)]
+    if candidatas.len() == 1 { return (candidatas[0].clone(), s.nombre_de_equipo(candidatas[0])) }
+    ("eco:$alias", alias)
+}
+
+/// Recorre en profundidad solo los hijos de la misma máquina. Un padre inactivo no oculta al hijo.
+priv fn Dispositivo.ordenar(mut d: Dispositivo) {
+    let filas = std.mem.take(mut d.agentes)
+    let vistos: Set<str> = Set.new()
+    let presentes = [clave_de(a.servidor, a.hilo) for a in filas]
+    for raiz in filas {
+        if raiz.padre.len() > 0 && presentes.contains(raiz.padre) { continue }
+        let pendientes: Vec<(Actividad, u64)> = [(raiz.clone(), 0u64)]
+        while !pendientes.is_empty() {
+            let (a, nivel) = pendientes.pop() ?? break
+            let id = clave_de(a.servidor, a.hilo)
+            if !vistos.insert(id.clone()) { continue }
+            a.nivel = nivel
+            d.agentes.push(a)
+            for k in 0..filas.len() {
+                let hija = filas[filas.len() - 1 - k]
+                if hija.padre == id { pendientes.push((hija.clone(), nivel + 1)) }
+            }
+        }
+    }
+}
+
+/// La lista del destino manda, incluso si el padre aún dice que el hijo corre.
+/// Si el hijo todavía no llegó, una tarea pendiente o la proyección abierta dan su dirección.
+priv fn App.actividad(s: App) -> Vec<Hilo> {
+    let activos: Vec<Hilo> = []
+    let hijos: Vec<Hilo> = []
+    for h in s.hilos {
+        if h.oculto && h.padre.is_empty() { continue }
+        let activo = h.estado is .Trabajando || h.estado is .Permiso || h.estado is .Pregunta
+        if activo || h.subagentes_activos > 0 { activos.push(h.clone()) }
+        if h.tareas.is_empty() && !s.mirando(h.servidor, h.id) { continue }
+        if s.equipo(h.servidor) is .Some(i) && !(s.equipos[i].enlace is .EnLinea) { continue }
+        for t in h.tareas {
+            if !(t.clase is .Subagente) || t.hijo.is_empty() { continue }
+            hijos.push(Hilo { id: t.hijo.clone(), servidor: if t.servidor_hijo.is_empty() { h.servidor.clone() } else { t.servidor_hijo.clone() }, padre: h.id.clone(), servidor_padre: h.servidor.clone(), titulo: t.descripcion.clone(), proyecto: h.proyecto.clone(), estado: if t.espera_usuario { .Pregunta } else { .Trabajando } })
+        }
+        if !s.mirando(h.servidor, h.id) { continue }
+        for a in s.subagentes {
+            if a.hijo.is_empty() || a.estado != "running" { continue }
+            hijos.push(Hilo { id: a.hijo.clone(), servidor: if a.servidor_hijo.is_empty() { h.servidor.clone() } else { a.servidor_hijo.clone() }, padre: h.id.clone(), servidor_padre: h.servidor.clone(), titulo: a.titulo.clone(), proyecto: h.proyecto.clone(), estado: .Trabajando, modelo: .Some(Eleccion { instancia: a.proveedor.clone(), modelo: "" }) })
+        }
+    }
+    for hijo in hijos {
+        let ya = false
+        for a in mut activos {
+            if a.servidor != hijo.servidor || a.id != hijo.id { continue }
+            ya = true
+            if a.padre.is_empty() { a.padre = hijo.padre.clone(); a.servidor_padre = hijo.servidor_padre.clone() }
+        }
+        if !ya && s.hilo_de(hijo.servidor, hijo.id) is .None { activos.push(hijo.clone()) }
+    }
+    activos
+}
+
+priv fn App.donde_trabaja(s: App, h: Hilo) -> str {
+    let lleva = trabajo(s.ahora, h.empezo)
+    std.text.join([x.clone() for x in [if s.proyecto_de(h) is .Some(p) { corto(p.titulo, 24) } else { "" }, if h.estado is .Trabajando && lleva.len() > 0 { "Working $lleva" } else { "" }] if x.len() > 0], " · ")
+}
+
+pub fn App.dispositivos(s: App) -> Vec<Dispositivo> {
+    let out = [Dispositivo { clave: q.servidor.id.clone(), nombre: q.servidor.nombre.clone(), lectura: q.lectura(), alerta: q.alertas() } for q in s.equipos]
+    let activos = s.actividad()
+    for h in activos {
+        let necesita = h.estado is .Permiso || h.estado is .Pregunta
+        let i = s.equipo(h.servidor) ?? continue
+        let q = s.equipos[i]
+        if !(q.enlace is .EnLinea) { continue }
+        let instancia = if h.modelo is .Some(m) { m.instancia.clone() } else { "" }
+        let (donde, nombre) = s.donde_corre(q, instancia)
+        let destino = s.equipo(donde)
+        if destino is .Some(k) && !(s.equipos[k].enlace is .EnLinea) { continue }
+        let notas: Vec<str> = []
+        let padre = ""
+        if h.servidor_padre.len() > 0 && h.servidor_padre != h.servidor {
+            notas.push("From ${s.nombre_de_equipo(h.servidor_padre)}")
+        } else if h.padre.len() > 0 { padre = clave_de(h.servidor, h.padre) }
+        if donde != h.servidor { notas.push("Tools on ${q.servidor.nombre}") }
+        let icono = s.logo_del_agente(instancia)
+        let solo_hijos = !necesita && !(h.estado is .Trabajando)
+        if solo_hijos && !(icono is .Antigravity) { continue }
+        if icono is .Antigravity && h.subagentes_activos > 0 {
+            let remotos = [x.id.clone() for x in activos if x.servidor_padre == h.servidor && x.servidor != h.servidor && x.padre == h.id]
+            if solo_hijos && h.subagentes_activos <= remotos.len() { continue }
+            if h.subagentes_activos > remotos.len() {
+                let n = h.subagentes_activos - remotos.len()
+                notas.push(if n == 1 { "1 subagent" } else { "$n subagents" })
+            }
+        }
+        let a = Actividad { servidor: h.servidor.clone(), hilo: h.id.clone(), titulo: h.titulo.clone(), padre, icono, necesita, detalle: std.text.join(notas, " · "), donde: s.donde_trabaja(h) }
+        if destino is .None {
+            for k in s.equipos.len()..out.len() { if out[k].clave == donde { destino = .Some(k) } }
+            if destino is .None { destino = .Some(out.len()); out.push(Dispositivo { clave: donde, nombre }) }
+        }
+        if destino is .Some(k) { out[k].agentes.push(a) }
+    }
+    for d in mut out { d.ordenar() }
+    out
+}
+
+priv fn administrar(e: Estilos, mut v: ui.View<Msg>) {
+    v.button_styled("gestionar", "Manage", e.boton, aj(.Configurar { seccion: .Some(.Equipos) }))
+}
+
+priv fn dispositivos(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    let orilla = if e.movil { 14.0 } else { ORILLA_DE_USO }
+    let ancho = if e.movil { e.ancho - 28.0 } else { ancho_de_uso(v.vp().w) }
+    v.col("pagina", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        if e.movil {
+            arriba(s, e, aj(.Ir { pagina: .Equipos }), "Devices", "", 3, mut v) { mut v => administrar(e, mut v) }
+        } else {
+            v.row("cabeza", ui.Box { w: .Fill, h: .Fixed { pt: ALTO_ENCABEZADO }, gap: 8.0, align: .Center, pad: ui.Insets { left: ORILLA_DE_USO, right: 12.0 } }) { mut v =>
+                v.text_box("titulo", "Devices", .Fill, .Hug, e.titulo)
+                administrar(e, mut v)
+                boton_icono(e, "volver", .Cerrar, .Apagado, "Close", false, aj(.Ir { pagina: .Equipos }), mut v)
+            }
+        }
+        v.scroll("contenido-Devices", ui.Box { w: .Fill, h: .Fill, gap: 16.0, pad: ui.Insets { left: orilla, right: orilla, top: 16.0, bottom: 24.0 + s.movil.margen.bottom } }) { mut v =>
+            if e.movil {
+                if s.equipos.is_empty() { v.text("nada", s.o_el_fallo("No computers connected"), e.apagado) }
+            } else if s.en_linea().is_empty() || !s.halladas().is_empty() || s.puede_arrancar_t3() { disponibles(s, e, true, mut v) }
+            for d in s.dispositivos() {
+                v.col(d.clave, ui.Box { w: .Fill, gap: 1.0, style: e.grupo }) { mut v =>
+                    v.row("equipo", ui.Box { w: .Fill, gap: 10.0, align: .Center, min_h: 44.0, style: e.fila_de_grupo }) { mut v =>
+                        icono(e, "icono", .Equipo, .Apagado, 16.0, mut v)
+                        v.col("nombre", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+                            v.row("datos", ui.Box { w: .Fill, gap: 12.0, align: .Center }) { mut v =>
+                                v.text_box("titulo", d.nombre, .Fill, .Hug, e.rotulo)
+                                if ancho >= 540.0 { metricas(d.lectura, e.apagado, mut v) }
+                                if !d.alerta.is_empty() || d.agentes.is_empty() || ancho >= 540.0 {
+                                    v.row("estado", ui.Box { w: .Hug, min_w: if ancho >= 540.0 { 72.0 } else { 0.0 }, justify: .End }) { mut v =>
+                                        if !d.alerta.is_empty() { v.text("alerta", d.alerta, if d.alerta == "Not allowed" { e.mal } else { e.aviso }) }
+                                        else if d.agentes.is_empty() { v.text("libre", "Idle", e.tenue) }
+                                    }
+                                }
+                            }
+                            if ancho < 540.0 && !d.lectura.is_empty() {
+                                if ancho - 64.0 < 185.0 * e.k { metricas(d.lectura, e.tenue, mut v) }
+                                else { v.row("carga", ui.Box { w: .Fill, gap: 14.0 }) { mut v => metricas(d.lectura, e.tenue, mut v) } }
+                            }
+                        }
+                    }
+                    for a in d.agentes { fila_de_actividad(e, ancho, a, mut v) }
+                }
+            }
+            if !e.movil && !s.en_linea().is_empty() && s.halladas().is_empty() && !s.puede_arrancar_t3() {
+                v.row("vincular", ui.Box { w: .Fill, justify: .End }) { mut v =>
+                    v.button_styled("pegar", "Paste a pairing link", e.boton, .Abrir { modal: .Conectar })
+                }
+            }
+        }
+    }
+}
+
+priv fn metricas(partes: [str], estilo: ui.StyleId, mut v: ui.View<Msg>) {
+    for i in 0..partes.len() { v.text("valor-$i", partes[i], estilo) }
+}
+
+priv fn fila_de_actividad(e: Estilos, ancho: f32, a: Actividad, mut v: ui.View<Msg>) {
+    let sangria = 24.0 * std.num.min(a.nivel, 3).to_f32()
+    let estilo = v.style(ui.Style { pad: ui.Insets { left: e.orilla_de_fila() + sangria, right: e.orilla_de_fila(), top: 8.0, bottom: 8.0 }, ..v.lookup_style(e.fila_de_grupo_tocable) })
+    let angosta = ancho < 540.0
+    v.row(clave_de(a.servidor, a.hilo), ui.Box { w: .Fill, gap: 10.0, align: .Center, min_h: if e.movil { 48.0 } else { 38.0 }, style: estilo }) { mut v =>
+        v.on_click(.ElegirHilo { servidor: a.servidor.clone(), id: a.hilo.clone() })
+        icono(e, "logo", a.icono, .Apagado, 16.0, mut v)
+        v.col("agente", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+            let pt = e.pt(14.0, 13.5)
+            let espacio = ancho - sangria - 66.0 - (if a.necesita { 84.0 * e.k } else { 0.0 }) - (if !angosta && a.detalle.len() > 0 { 202.0 } else { 0.0 })
+            v.text_box("titulo", encajar(if a.titulo.is_empty() { "Untitled thread" } else { a.titulo.clone() }, ui.Font.sized(pt, ui.FACE_REGULAR), pt, espacio, mut v), .Fill, .Hug, e.chico)
+            let detalle = std.text.join([x.clone() for x in [a.donde.clone(), a.detalle.clone()] if x.len() > 0], " · ")
+            if angosta && detalle.len() > 0 { v.text_box("detalle", detalle, .Fill, .Hug, e.tenue) }
+        }
+        if !angosta && a.detalle.len() > 0 { v.text("detalle", recortar(a.detalle, e.pt(12.0, 12.0), 190.0), e.tenue) }
+        if a.necesita { v.text("pendiente", "Needs you", e.aviso) }
+    }
+}

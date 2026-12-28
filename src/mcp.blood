@@ -1,0 +1,689 @@
+/// Los servidores MCP del equipo y de cada proyecto, según `projectSettings.ts`,
+/// `toolsMatrix.ts`, `mcpServerForm.ts` y `mcpServerSecrets.ts` de T3 (MIT).
+namespace t4
+
+/// El proyecto vacío corresponde a «All projects». Nunca se deduce del hilo abierto.
+@derive(Eq) pub struct AlcanceMcp { pub servidor: str = "", pub proyecto: str = "" }
+
+/// Una variable de entorno o una cabecera. El valor de una secreta ya guardada no sale del servidor: `guardada` es el
+/// nombre que tenía, y si no se escribe otro valor se le pide que la conserve.
+pub struct VariableMcp {
+    /// La identifica mientras se edita; el nombre cambia.
+    pub clave: u64 = 0
+    pub nombre: str = ""
+    pub valor: str = ""
+    pub secreta: bool = true
+    pub guardada: str = ""
+}
+
+pub struct ServidorMcp {
+    pub nombre: str
+    pub prendido: bool = true
+    /// Sin transporte el proyecto solo cambia si se usa el del equipo.
+    pub solo_interruptor: bool = false
+    /// Solo para la lista efectiva. Nunca se manda el transporte heredado al proyecto.
+    pub heredado: bool = false
+    /// Los comandos sin preferencia propia siguen la del mismo nombre en el equipo.
+    pub inicio: Option<bool> = .None
+    /// Se llega por una dirección; si no, es un programa.
+    pub por_red: bool = false
+    pub programa: str = ""
+    pub argumentos: Vec<str> = []
+    pub direccion: str = ""
+    pub variables: Vec<VariableMcp> = []
+    /// Como lo mandó el servidor, para devolverle igual lo que acá no se muestra.
+    pub crudo: str = ""
+}
+
+priv fn leer_mcp(nombre: str, c: std.json.Cursor) -> ServidorMcp fails { std.json.Bad } {
+    let m = ServidorMcp { nombre: nombre.clone(), prendido: c.opt_bool("enabled")? ?? true, inicio: c.opt_bool("eager")?, crudo: crudo_de(c)? }
+    let .Some(t) = hay(c, "transport") else { m.solo_interruptor = true; return m }
+    m.por_red = txt(t, "type") == "http"
+    m.programa = txt(t, "command")
+    m.direccion = txt(t, "url")
+    cada(t, "args") { a => m.argumentos.push(a.as_str()?) }?
+    cada(t, if m.por_red { "headers" } else { "env" }) { x =>
+        let secreta = si(x, "sensitive")
+        m.variables.push(VariableMcp {
+            clave: m.variables.len(), nombre: txt(x, "name"), valor: if secreta { "" } else { txt(x, "value") }, secreta, guardada: if secreta { txt(x, "name") } else { "" }
+        })
+    }?
+    m
+}
+
+pub fn leer_servidores_mcp(c: std.json.Cursor) -> Vec<ServidorMcp> fails { std.json.Bad } {
+    let todos: Vec<ServidorMcp> = []
+    cada_clave(c, "mcpServers") { nombre, m => todos.push(leer_mcp(nombre, m)?) }?
+    todos.sort_by { a, b => std.text.cmp(a.nombre, b.nombre) }
+    todos
+}
+
+pub fn leer_inicio_mcp(c: std.json.Cursor, ajustes: std.json.Cursor, politica: PoliticaProveedores) -> Option<Vec<str>> fails { std.json.Bad } {
+    if politica.fijo("eagerMcpServers") { return .None }
+    if hay(c, "managedPolicy") is .Some(m) && hay(m, "limits") is .Some(l) && !(l.opt_bool("mcpGateway")? ?? true) { return .None }
+    let nombres: Vec<str> = []
+    cada(ajustes, "eagerMcpServers") { n => nombres.push(n.as_str()?) }?
+    .Some(nombres)
+}
+
+/// Lo que dice su fila.
+pub fn ServidorMcp.resumen(m: ServidorMcp) -> str { if m.por_red { m.direccion.clone() } else { renglon_de_comando(m.programa, m.argumentos) } }
+
+/// Un programa y lo que recibe, en un renglón. Lo que tiene espacios o comillas va entre comillas.
+pub fn renglon_de_comando(programa: str, argumentos: [str]) -> str {
+    let partes: Vec<str> = [a_un_renglon(programa)]
+    for a in argumentos { partes.push(a_un_renglon(a)) }
+    std.text.join(partes, " ")
+}
+
+priv fn a_un_renglon(s: str) -> str {
+    let suelto = s.len() > 0
+    for b in std.bytes.of_str(s) { if b <= 32 || b == '"' || b == 39 { suelto = false } }
+    if suelto { s.clone() } else { "\"${s.replace("\\", "\\\\").replace("\"", "\\\"")}\"" }
+}
+
+/// Al revés. La barra invertida sola es una letra más: en Windows separa carpetas.
+pub fn partir_comando(renglon: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let actual = ""
+    let hay_algo = false
+    let comilla: u32 = 0
+    let escapada = false
+    for ch in renglon.trim().chars() {
+        if escapada {
+            if ch != 34 && ch != 92 { actual.push("\\") }
+            std.text.push_scalar(mut actual, ch)
+            escapada = false
+        } else if comilla > 0 {
+            if ch == comilla { comilla = 0 } else if ch == 92 && comilla == 34 { escapada = true } else { std.text.push_scalar(mut actual, ch) }
+        } else if ch == 34 || ch == 39 {
+            comilla = ch + 0
+            hay_algo = true
+        } else if ch <= 32 {
+            if hay_algo { out.push(std.mem.take(mut actual)) }
+            hay_algo = false
+        } else {
+            std.text.push_scalar(mut actual, ch)
+            hay_algo = true
+        }
+    }
+    if escapada { actual.push("\\") }
+    if hay_algo { out.push(actual) }
+    out
+}
+
+// --- La ventana donde se escribe uno ---
+
+@derive(Copy, Eq, Show) pub enum CampoMcp { Nombre, Comando, Direccion, Variable { clave: u64 }, Valor { clave: u64 } }
+
+pub struct BorradorMcp {
+    /// Queda fijo aunque cambien el selector, los permisos o la lista de proyectos.
+    pub alcance: AlcanceMcp = AlcanceMcp {}
+    /// El nombre del que se edita; vacío si es nuevo.
+    pub de: str = ""
+    pub nombre: str = ""
+    pub por_red: bool = false
+    pub inicio: Option<bool> = .None
+    pub comando: str = ""
+    pub direccion: str = ""
+    pub variables: Vec<VariableMcp> = []
+    pub proxima: u64 = 0
+    /// El campo que tiene mal lo que dice `error_modal`.
+    pub falla: Option<CampoMcp> = .None
+    antes: Option<ServidorMcp> = .None
+}
+
+pub struct EdicionMcp {
+    pub alcance: AlcanceMcp = AlcanceMcp {}
+    pub borrador: BorradorMcp = BorradorMcp {}
+    pub por_borrar: str = ""
+    /// Se mandó y todavía no contestó.
+    pub guardando: bool = false
+    saliendo: bool = false
+    /// Cuál ventana es: una respuesta que llega tarde no cierra la siguiente.
+    vuelta: u64 = 0
+}
+
+pub enum ToqueMcp {
+    Elegir { alcance: AlcanceMcp }
+    Nuevo { alcance: AlcanceMcp }
+    Editar { alcance: AlcanceMcp, nombre: str }
+    Prender { alcance: AlcanceMcp, nombre: str }
+    PedirBorrar { alcance: AlcanceMcp, nombre: str }
+    Borrar
+    PorRed { si: bool }
+    Inicio { si: bool }
+    Escribir { campo: CampoMcp, texto: str }
+    SumarVariable
+    SacarVariable { clave: u64 }
+    Guardar
+}
+
+pub fn BorradorMcp.escrito(b: BorradorMcp, c: CampoMcp) -> str {
+    match c {
+        .Nombre => b.nombre.clone(),
+        .Comando => b.comando.clone(),
+        .Direccion => b.direccion.clone(),
+        .Variable { clave } => {
+            for x in b.variables { if x.clave == clave { return x.nombre.clone() } }
+            ""
+        },
+        .Valor { clave } => {
+            for x in b.variables { if x.clave == clave { return x.valor.clone() } }
+            ""
+        },
+    }
+}
+
+pub fn BorradorMcp.escribir(mut b: BorradorMcp, c: CampoMcp, texto: str) {
+    match c {
+        .Nombre => { b.nombre = texto.clone() },
+        .Comando => { b.comando = texto.clone() },
+        .Direccion => { b.direccion = texto.clone() },
+        .Variable { clave } => for x in mut b.variables { if x.clave == clave { x.nombre = texto.clone() } },
+        .Valor { clave } => for x in mut b.variables { if x.clave == clave { x.valor = texto.clone() } },
+    }
+}
+
+/// `McpServerName`: letras minúsculas, números, `-` y `_`, y empieza con una letra.
+priv fn es_nombre_de_mcp(s: str) -> bool {
+    if s.len() == 0 || s.len() > 48 || (s is "t3-code" | "t3-code-direct") || !(s.byte(0) >= 'a' && s.byte(0) <= 'z') { return false }
+    for b in std.bytes.of_str(s) { if !((b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '_') { return false } }
+    true
+}
+
+/// `http://` o `https://` con algo después. El servidor completa `${NOMBRE}` al empezar la sesión, y puede traer el esquema.
+priv fn es_direccion(url: str) -> bool {
+    if url.starts_with("$${") { return url.contains("}") }
+    let baja = url.lower()
+    let resto = if baja.starts_with("https://") { url[8..url.len()].clone() } else if baja.starts_with("http://") { url[7..url.len()].clone() } else { return false }
+    for b in std.bytes.of_str(url) { if b <= 32 { return false } }
+    resto.len() > 0 && !resto.starts_with("/") && !resto.starts_with(":") && !resto.starts_with("?")
+}
+
+/// Lo primero que no deja guardarlo. `ocupados` son los nombres de los demás.
+pub fn BorradorMcp.problema(b: BorradorMcp, ocupados: Vec<str>) -> Option<(CampoMcp, str)> {
+    let nombre = b.nombre.trim()
+    if b.de.len() == 0 {
+        if nombre is "t3-code" | "t3-code-direct" { return .Some((.Nombre, "T3 Code uses that name for its own tools.")) }
+        if !es_nombre_de_mcp(nombre) { return .Some((.Nombre, "Use lowercase letters, digits, - and _, starting with a letter.")) }
+        if ocupados.contains(nombre) { return .Some((.Nombre, "T3 Code already has a server with this name.")) }
+    }
+    if b.por_red {
+        let url = b.direccion.trim()
+        if url.len() == 0 { return .Some((.Direccion, "Enter the server's URL.")) }
+        if !es_direccion(url) { return .Some((.Direccion, "Enter an http:// or https:// URL.")) }
+    } else {
+        let partes = partir_comando(b.comando)
+        if partes.is_empty() || partes[0].len() == 0 { return .Some((.Comando, "Enter the command that starts the server.")) }
+    }
+    let vistos: Vec<str> = []
+    for x in b.variables {
+        let n = x.nombre.trim()
+        let sirve = n.len() > 0
+        for c in std.bytes.of_str(n) { if c <= 32 || c == '=' || c == ':' { sirve = false } }
+        if !sirve { return .Some((.Variable { clave: x.clave }, "Give it a name without spaces.")) }
+        let cual = if b.por_red { n.lower() } else { n }
+        if vistos.contains(cual) { return .Some((.Variable { clave: x.clave }, "This name is already used above.")) }
+        vistos.push(cual)
+        if x.valor.len() == 0 && x.secreta && x.guardada.len() == 0 { return .Some((.Valor { clave: x.clave }, "Enter a value, or remove it.")) }
+    }
+    .None
+}
+
+/// Una secreta que no se volvió a escribir se pide conservar; con otro nombre, hay que decir dónde estaba para que la mude.
+priv fn VariableMcp.json(x: VariableMcp, servidor: str) -> str {
+    let nombre = js(x.nombre.trim())
+    if x.valor.len() > 0 || x.guardada.len() == 0 { return "{\"name\":$nombre,\"value\":${js(x.valor)},\"sensitive\":${x.secreta}}" }
+    let estaba = if x.guardada == x.nombre.trim() { "" } else { ",\"storedAs\":{\"server\":${js(servidor)},\"variable\":${js(x.guardada)}}" }
+    "{\"name\":$nombre,\"value\":\"\",\"sensitive\":true,\"valueRedacted\":true$estaba}"
+}
+
+/// Lo que se guarda (`McpServerConfig`).
+pub fn BorradorMcp.json(b: BorradorMcp) -> str fails { std.json.Bad } {
+    let nombre = b.nombre.trim()
+    let variables = [x.json(nombre) for x in b.variables]
+    let lista = "[${std.text.join(variables, ",")}]"
+    let (prendido, crudo) = if b.antes is .Some(m) { (m.prendido, m.crudo.clone()) } else { (true, "") }
+    // Lo que T4 no muestra, como el cliente de OAuth, queda como estaba.
+    let transporte: Vec<(str, str)> = []
+    if crudo.len() > 0 && hay(std.json.Cursor.new(crudo), "transport") is .Some(t) { transporte = campos_sin(crudo_de(t)?, ["type", "command", "args", "env", "url", "headers"])? }
+    if b.por_red {
+        for c in [("type", "\"http\""), ("url", js(b.direccion.trim())), ("headers", lista)] { transporte.push(c.clone()) }
+    } else {
+        let partes = partir_comando(b.comando)
+        // Sin tocar el renglón, los argumentos son los mismos aunque tengan algo que en un renglón no se puede escribir.
+        let argumentos = [js(partes[i]) for i in 1..partes.len()]
+        if b.antes is .Some(m) && m.resumen() == b.comando { argumentos = [js(a) for a in m.argumentos] }
+        for c in [("type", "\"stdio\""), ("command", js(partes[0])), ("args", "[${std.text.join(argumentos, ",")}]"), ("env", lista)] { transporte.push(c.clone()) }
+    }
+    let campos = campos_sin(crudo, ["enabled", "transport", "eager"])?
+    campos.push(("enabled", "$prendido"))
+    campos.push(("transport", objeto(transporte)))
+    // T3 conserva el inicio actual si no se le manda. Nunca cambia el del equipo.
+    if !b.alcance.proyecto.is_empty() && !b.por_red && b.inicio is .Some(si) { campos.push(("eager", "$si")) }
+    objeto(campos)
+}
+
+// --- Lo que hace ---
+
+pub fn parche_de_mcp(nombre: str, valor: str) -> str { "{\"patch\":{\"mcpServers\":{${js(nombre)}:$valor}}}" }
+
+/// Cambia una sola entrada bajo el bloqueo de escritura de T3.
+priv fn AlcanceMcp.parche(a: AlcanceMcp, nombre: str, valor: str) -> str {
+    if a.proyecto.is_empty() { return parche_de_mcp(nombre, valor) }
+    let cual = "\"projectId\":${js(a.proyecto)},\"name\":${js(nombre)}"
+    if valor == "null" { "{\"patch\":{\"removeProjectMcpServer\":{$cual}}}" } else { "{\"patch\":{\"setProjectMcpServer\":{$cual,\"server\":$valor}}}" }
+}
+
+priv fn App.alcance_mcp(s: App) -> AlcanceMcp {
+    if !s.mcp.alcance.proyecto.is_empty() { return s.mcp.alcance.clone() }
+    if s.equipo_a_configurar() is .Some(i) { AlcanceMcp { servidor: s.equipos[i].servidor.id.clone() } } else { AlcanceMcp {} }
+}
+
+priv fn App.proyecto_mcp(s: App, a: AlcanceMcp) -> Option<ProyectoLocal> {
+    if a.proyecto.is_empty() { return .None }
+    for p in s.remotos {
+        if p.servidor == a.servidor && p.id == a.proyecto && !s.es_suelto(p) && !s.sin_confirmar.contains(p.clave()) { return .Some(p.clone()) }
+    }
+    .None
+}
+
+priv fn Config.excepciones_mcp(c: Config, proyecto: str) -> Vec<ServidorMcp> {
+    for p in c.proyectos { if p.id == proyecto { return p.mcp.clone() } }
+    []
+}
+
+/// La lista efectiva. Un interruptor huérfano no agrega un servidor.
+pub fn App.mcp_a_la_vista(s: App) -> Option<Vec<ServidorMcp>> {
+    let a = s.alcance_mcp()
+    let i = s.equipo_a_configurar()?
+    if s.equipos[i].servidor.id != a.servidor { return .None }
+    let .Some(c) = s.equipos[i].config else { return .None }
+    let .Some(todos) = c.mcp else { return .None }
+    if a.proyecto.is_empty() { return .Some(todos.clone()) }
+    if s.proyecto_mcp(a) is .None { return .None }
+    let propios = c.excepciones_mcp(a.proyecto)
+    let lista = [m.clone() for m in propios if !m.solo_interruptor]
+    for m in todos {
+        let heredado = ServidorMcp { heredado: true, ..m.clone() }
+        let reemplazado = false
+        for x in propios {
+            if x.nombre != m.nombre { continue }
+            reemplazado = !x.solo_interruptor
+            heredado.solo_interruptor = x.solo_interruptor
+            heredado.prendido = x.prendido
+            break
+        }
+        if !reemplazado { lista.push(heredado) }
+    }
+    .Some(lista)
+}
+
+/// Para editar, borrar o validar se busca solo en el alcance elegido. Nunca en la lista efectiva.
+priv fn App.mcp_de(s: App, a: AlcanceMcp, nombre: str) -> Option<ServidorMcp> {
+    let i = s.equipo(a.servidor)?
+    let .Some(c) = s.equipos[i].config else { return .None }
+    if a.proyecto.is_empty() {
+        if c.mcp is .Some(todos) { for m in todos { if m.nombre == nombre { return .Some(m.clone()) } } }
+    } else {
+        for p in c.proyectos { if p.id == a.proyecto { for m in p.mcp { if m.nombre == nombre { return .Some(m.clone()) } } } }
+    }
+    .None
+}
+
+/// Al agregar aún no hay nombre. El bloqueo de una entrada no bloquea a sus hermanas.
+priv fn PoliticaProveedores.fija_mcp(p: PoliticaProveedores, ruta: str, nombre: str) -> bool {
+    if !nombre.is_empty() { return p.fijo("${ruta}.$nombre") }
+    for fija in p.fijos { if ruta == fija || ruta.starts_with("$fija.") { return true } }
+    false
+}
+
+/// También se comprueba antes de cerrar una sesión y al volver del cierre.
+priv fn App.bloqueo_mcp(s: App, a: AlcanceMcp, nombre: str, quitar: bool) -> str {
+    let .Some(i) = s.equipo_a_configurar() else { return "Not connected" }
+    let q = s.equipos[i]
+    if !(q.enlace is .EnLinea) || s.movil.dormida { return "Not connected" }
+    if q.servidor.id != a.servidor || a != s.alcance_mcp() { return "The selected scope changed. Reopen the server." }
+    if !a.proyecto.is_empty() && s.proyecto_mcp(a) is .None { return "This project is no longer available." }
+    let .Some(c) = q.config else { return "Reading settings…" }
+    if c.mcp is .None { return "MCP settings are unavailable." }
+    if !(q.acceso_equipos is .Some(acceso) && acceso.ajustes && acceso.proveedores) { return "This connection needs permission to manage providers and change settings." }
+    // Antes de projectMcpServerEdits T3 ya permitía quitar una excepción existente.
+    if !a.proyecto.is_empty() && !quitar && !c.edita_mcp_de_proyecto { return "Update T3 Code to add or edit project servers." }
+    if c.politica.fija_mcp("mcpServers", nombre) || (!a.proyecto.is_empty() && c.politica.fija_mcp("projectSettingsOverrides.${a.proyecto}.mcpServers", nombre)) { return "Managed by your organization." }
+    ""
+}
+
+priv fn App.abrir_mcp(mut s: App, move b: BorradorMcp) {
+    s.mcp.borrador = b
+    s.mcp.guardando = false
+    s.mcp.saliendo = false
+    s.mcp.vuelta += 1
+    s.error_modal = ""
+    s.modal = .Mcp
+}
+
+priv fn App.inicio_mcp(s: App, b: BorradorMcp) -> Option<bool> {
+    if b.alcance.proyecto.is_empty() || b.por_red { return .None }
+    let i = s.equipo(b.alcance.servidor)?
+    let .Some(c) = s.equipos[i].config else { return .None }
+    let .Some(nombres) = c.inicio_mcp else { return .None }
+    if b.antes is .Some(m) && m.inicio is .Some(si) { return .Some(si) }
+    .Some(nombres.contains(b.nombre.trim()))
+}
+
+pub fn App.tocar_mcp(mut s: App, move t: ToqueMcp) {
+    if s.mcp.guardando && (s.modal is .Mcp | .BorrarMcp) { return }
+    match move t {
+        .Elegir { alcance } => {
+            s.conf.selector = .Nada
+            let i = s.equipo_a_configurar() ?? return
+            if s.equipos[i].servidor.id != alcance.servidor || !(s.modal is .Ninguno) { return }
+            if !alcance.proyecto.is_empty() && s.proyecto_mcp(alcance) is .None { return }
+            s.conf.equipo = alcance.servidor.clone()
+            s.mcp.alcance = alcance
+        },
+        .Nuevo { alcance } => if s.bloqueo_mcp(alcance, "", false).is_empty() { s.abrir_mcp(BorradorMcp { alcance }) },
+        .Editar { alcance, nombre } => if s.bloqueo_mcp(alcance, nombre, false).is_empty() && s.mcp_de(alcance, nombre) is .Some(m) && !m.solo_interruptor {
+            s.abrir_mcp(BorradorMcp {
+                alcance, de: nombre.clone(), nombre, por_red: m.por_red, comando: if m.por_red { "" } else { m.resumen() }, direccion: m.direccion.clone()
+                variables: m.variables.clone(), proxima: m.variables.len(), antes: .Some(m.clone())
+            })
+        },
+        .Prender { alcance, nombre } => if s.bloqueo_mcp(alcance, nombre, false).is_empty() && s.mcp_de(alcance, nombre) is .Some(m) && !m.solo_interruptor {
+            let campos = try { campos_sin(m.crudo, ["enabled"])? } catch { std.json.Bad { .. } => return }
+            campos.push(("enabled", "${!m.prendido}"))
+            let carga = alcance.parche(nombre, objeto(campos))
+            s.encargar(alcance.servidor, .Preguntar { de: .Guardado, metodo: "server.updateSettings", carga })
+        },
+        .PedirBorrar { alcance, nombre } => if s.bloqueo_mcp(alcance, nombre, true).is_empty() && s.mcp_de(alcance, nombre) is .Some(m) {
+            s.mcp.por_borrar = nombre.clone()
+            s.abrir_mcp(BorradorMcp { alcance, de: nombre.clone(), nombre, antes: .Some(m.clone()) })
+            s.modal = .BorrarMcp
+        },
+        .Borrar => if s.modal is .BorrarMcp {
+            let b = s.mcp.borrador.clone()
+            let .Some(m) = b.antes else { return }
+            s.mandar_mcp(b, m.por_red, "null")
+        },
+        .Inicio { si } => { s.mcp.borrador.inicio = .Some(si) },
+        .PorRed { si } => {
+            s.mcp.borrador.por_red = si
+            s.mcp.borrador.falla = .None
+            s.error_modal = ""
+        },
+        .Escribir { campo, texto } => {
+            s.mcp.borrador.escribir(campo, texto)
+            s.mcp.borrador.falla = .None
+            s.error_modal = ""
+        },
+        .SumarVariable => {
+            s.mcp.borrador.variables.push(VariableMcp { clave: s.mcp.borrador.proxima })
+            s.mcp.borrador.proxima += 1
+        },
+        .SacarVariable { clave } => {
+            s.mcp.borrador.variables = [x.clone() for x in s.mcp.borrador.variables if x.clave != clave]
+            s.mcp.borrador.falla = .None
+            s.error_modal = ""
+        },
+        .Guardar => if s.modal is .Mcp { s.guardar_mcp() },
+    }
+}
+
+priv fn App.guardar_mcp(mut s: App) {
+    let b = s.mcp.borrador.clone()
+    let nombre = b.nombre.trim()
+    // Una definición nueva puede reemplazar al homónimo heredado. No toma sus secretos.
+    let ocupados: Vec<str> = []
+    if s.mcp_de(b.alcance, nombre) is .Some(m) && !m.solo_interruptor { ocupados.push(nombre.clone()) }
+    if b.problema(ocupados) is .Some(p) {
+        s.mcp.borrador.falla = .Some(p.0)
+        s.error_modal = p.1.clone()
+        return
+    }
+    let inicio = s.inicio_mcp(b)
+    if inicio is .None || inicio == b.inicio { b.inicio = .None }
+    let valor = try { b.json()? } catch { std.json.Bad { .. } => return }
+    let se_mudo = if b.antes is .Some(m) { m.por_red && (!b.por_red || m.direccion != b.direccion.trim()) } else { false }
+    s.mandar_mcp(b, se_mudo, valor)
+}
+
+/// Al borrarse una excepción puede quedar a la vista un homónimo. No lo edita ni lo desconecta.
+priv fn App.impedimento_mcp(s: App, b: BorradorMcp) -> str {
+    let nombre = b.nombre.trim()
+    let motivo = s.bloqueo_mcp(b.alcance, nombre, s.modal is .BorrarMcp)
+    if !motivo.is_empty() { return motivo }
+    if b.antes is .Some(anterior) {
+        let .Some(actual) = s.mcp_de(b.alcance, b.de) else { return "${b.de} was removed. Reopen the list." }
+        if nombre != b.de || actual.crudo != anterior.crudo { return "${b.de} changed. Reopen it to see the latest settings." }
+    }
+    ""
+}
+
+priv fn App.mandar_mcp(mut s: App, b: BorradorMcp, salir: bool, valor: str) {
+    if s.mcp.guardando { return }
+    s.mcp.borrador.falla = .None
+    s.error_modal = s.impedimento_mcp(b)
+    if !s.error_modal.is_empty() { return }
+    s.mcp.guardando = true
+    s.mcp.saliendo = salir
+    s.mcp.vuelta += 1
+    let vuelta = s.mcp.vuelta
+    let nombre = b.nombre.trim()
+    let carga = b.alcance.parche(nombre, valor)
+    // Al cambiar la dirección o quitar un servidor HTTP, T3 conserva las sesiones compartidas.
+    if salir {
+        let desde = if !b.alcance.proyecto.is_empty() { ",\"removingFrom\":${js(b.alcance.proyecto)}" } else if valor == "null" { ",\"removingFrom\":null" } else { "" }
+        s.encargar(b.alcance.servidor, .Preguntar { de: .SalidaMcp { vuelta, carga }, metodo: "mcpGateway.signOut", carga: "{\"server\":${js(nombre)}$desde}" })
+    } else {
+        s.encargar(b.alcance.servidor, .Preguntar { de: .McpGuardado { vuelta }, metodo: "server.updateSettings", carga })
+    }
+}
+
+pub fn App.llego_salida_mcp(mut s: App, de: str, vuelta: u64, carga: str, error: str) {
+    if !s.mcp.saliendo || vuelta != s.mcp.vuelta || de != s.mcp.borrador.alcance.servidor || !(s.modal is .Mcp | .BorrarMcp) { return }
+    s.mcp.saliendo = false
+    let motivo = if error.is_empty() { s.impedimento_mcp(s.mcp.borrador) } else { error.clone() }
+    if !motivo.is_empty() { s.llego_mcp(de, vuelta, motivo); return }
+    s.encargar(de, .Preguntar { de: .McpGuardado { vuelta }, metodo: "server.updateSettings", carga: carga.clone() })
+}
+
+pub fn App.llego_mcp(mut s: App, de: str, vuelta: u64, error: str) {
+    if vuelta == s.mcp.vuelta && de == s.mcp.borrador.alcance.servidor && (s.modal is .Mcp | .BorrarMcp) {
+        s.mcp.guardando = false
+        if error.is_empty() { s.modal = .Ninguno; s.mcp.borrador = BorradorMcp {} } else { s.error_modal = error.clone() }
+    } else if !error.is_empty() { s.aviso = error.clone() }
+    s.encargar(de, .Conocer)
+}
+
+// --- Cómo se ve ---
+
+pub fn mc(move t: ToqueMcp) -> Msg { .Mcp { toque: t } }
+
+/// De qué computadora es lo que se muestra, si hay más de una.
+priv fn cual_equipo(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    if s.equipos.len() > 1 && s.equipo_a_configurar() is .Some(i) {
+        boton_de_lista(e, "equipo", (.Some(.Equipo), s.equipos[i].servidor.nombre.clone(), s.conf.selector is .Equipo), aj(.Elegir { que: .Equipo }), mut v)
+    }
+}
+
+/// Por qué todavía no hay nada que mostrar de esa computadora.
+priv fn sin_config(e: Estilos, q: Equipo, mut v: ui.View<Msg>) { fila_de_ajuste(e, FilaDeAjuste { clave: "nada", titulo: if q.enlace is .EnLinea { "Reading settings…" } else { q.como_esta() } }, mut v) { _v => () } }
+
+/// Las copias del mismo proyecto se distinguen por su carpeta y su id de servidor.
+pub fn proyectos_mcp(s: App, e: Estilos, servidor: str, entra: f32, mut v: ui.View<Msg>) {
+    let proyectos = [p.clone() for p in s.remotos if p.servidor == servidor && !p.id.is_empty() && !s.es_suelto(p) && !s.sin_confirmar.contains(p.clave())]
+    proyectos.sort_by { a, b => std.text.cmp(a.titulo, b.titulo) }
+    let a = s.alcance_mcp()
+    v.scroll("proyectos", ui.Box { w: .Fill, h: alto_de_lista(proyectos.len() * 2 + 1, e, entra), gap: 2.0 }) { mut v =>
+        opcion_de_lista(e, ("todos", "All projects", ""), .Equipo, a.proyecto.is_empty(), mc(.Elegir { alcance: AlcanceMcp { servidor: servidor.clone() } }), mut v)
+        for p in proyectos {
+            let alcance = AlcanceMcp { servidor: servidor.clone(), proyecto: p.id.clone() }
+            opcion_de_lista(e, ("p-${p.id}", p.titulo.clone(), p.ruta.clone()), .Carpeta, a == alcance, mc(.Elegir { alcance }), mut v)
+        }
+    }
+}
+
+priv fn App.nombre_alcance_mcp(s: App, a: AlcanceMcp) -> str {
+    if a.proyecto.is_empty() { return "All projects" }
+    if s.proyecto_mcp(a) is .Some(p) { p.titulo.clone() } else { "Unavailable project" }
+}
+
+priv fn App.destino_mcp(s: App, a: AlcanceMcp) -> str {
+    let equipo = if s.equipo(a.servidor) is .Some(i) { s.equipos[i].servidor.nombre.clone() } else { a.servidor.clone() }
+    if s.proyecto_mcp(a) is .Some(p) { "${p.titulo} only · $equipo\n${p.ruta}" } else { "${s.nombre_alcance_mcp(a)} · $equipo" }
+}
+
+pub fn servidores_mcp(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    let .Some(i) = s.equipo_a_configurar() else {
+        seccion(e, Rotulo { clave: "servidores", titulo: "MCP servers" }, mut v, { _v => () }) { mut v => fila_de_ajuste(e, FilaDeAjuste { clave: "nada", titulo: s.o_el_fallo("No computers connected yet") }, mut v) { _v => () } }
+        return
+    }
+    let q = s.equipos[i]
+    let a = s.alcance_mcp()
+    let todos = s.mcp_a_la_vista()
+    let motivo = s.bloqueo_mcp(a, "", false)
+    seccion(e, Rotulo { clave: "servidores", titulo: "MCP servers" }, mut v, { mut v =>
+        v.row("botones", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            cual_equipo(s, e, mut v)
+            if todos is .Some(_) && motivo.is_empty() {
+                let nuevo = mc(.Nuevo { alcance: a.clone() })
+                if e.movil { boton_icono(e, "nuevo", .Mas, .Texto, "Add server", false, nuevo, mut v) } else { v.button_styled("nuevo", "Add server", e.principal, nuevo) }
+            }
+        }
+    }) { mut v =>
+        if q.config is .None { sin_config(e, q, mut v); return }
+        if todos is .Some(_) || !a.proyecto.is_empty() {
+            let detalle = if s.proyecto_mcp(a) is .Some(p) { p.ruta.clone() } else { "" }
+            fila_de_ajuste(e, FilaDeAjuste { clave: "alcance", titulo: "Scope", detalle, ancho: true }, mut v) { mut v =>
+                boton_de_lista(e, "elegir", (.None, s.nombre_alcance_mcp(a), s.conf.selector is .ProyectoMcp), aj(.Elegir { que: .ProyectoMcp }), mut v)
+            }
+        }
+        let .Some(lista) = todos else {
+            let titulo = if a.proyecto.is_empty() { "Update T3 Code on ${q.servidor.nombre} to manage MCP servers" } else { motivo.clone() }
+            fila_de_ajuste(e, FilaDeAjuste { clave: "nada", titulo }, mut v) { _v => () }
+            return
+        }
+        if !motivo.is_empty() { fila_de_ajuste(e, FilaDeAjuste { clave: "bloqueo", titulo: motivo.clone() }, mut v) { _v => () } }
+        if lista.is_empty() { fila_de_ajuste(e, FilaDeAjuste { clave: "nada", titulo: "No MCP servers" }, mut v) { _v => () } }
+        for m in lista { fila_de_mcp(s, e, a, m, mut v) }
+    }
+}
+
+/// Lo que mide una fila de Settings de lado a lado.
+priv fn Estilos.ancho_de_fila(e: Estilos, ventana: f32) -> f32 { if e.movil { e.ancho - 28.0 } else { ancho_de_panel(ventana) - ANCHO_SECCIONES - 1.0 - 48.0 } }
+
+priv fn fila_de_mcp(s: App, e: Estilos, a: AlcanceMcp, m: ServidorMcp, mut v: ui.View<Msg>) {
+    let editar = !m.heredado && !m.solo_interruptor && s.bloqueo_mcp(a, m.nombre, false).is_empty()
+    let quitar = (!m.heredado || m.solo_interruptor) && s.bloqueo_mcp(a, m.nombre, true).is_empty()
+    let ancho = e.ancho_de_fila(v.vp().w) - 2.0 - 2.0 * e.orilla_de_fila() - 10.0 - if e.movil { 46.0 } else { 34.0 + 28.0 * 2.0 + 2.0 + 10.0 }
+    let estilo = if !editar { e.fila_de_grupo } else if e.movil { e.fila_de_grupo_tocable } else { e.fila_de_skill }
+    v.row("mcp-${m.nombre}", ui.Box { w: .Fill, min_h: if e.movil { 60.0 } else { 54.0 }, gap: 10.0, align: .Center, style: estilo }) { mut v =>
+        if editar {
+            v.on_click(mc(.Editar { alcance: a.clone(), nombre: m.nombre.clone() }))
+            v.describe(0, "Edit ${m.nombre}")
+        }
+        v.col("que", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+            v.text_box("nombre", encajar(m.nombre, ui.Font.sized(e.pt(14.0, 14.5), ui.FACE_MEDIUM), e.pt(14.0, 14.5), ancho, mut v), .Fill, .Hug, if m.prendido { e.ajuste } else { e.ajuste_apagado })
+            if !a.proyecto.is_empty() {
+                let origen = if !m.heredado { "This project only" } else if m.solo_interruptor { if m.prendido { "Inherited · enabled here" } else { "Inherited · disabled here" } } else { "Inherited from all projects" }
+                v.text_box("origen", origen, .Fill, .Hug, e.tenue)
+            }
+            v.text_box("detalle", encajar(m.resumen(), ui.Font.sized(e.pt(12.0, 12.5), ui.FACE_REGULAR), e.pt(12.0, 12.5), ancho, mut v), .Fill, .Hug, e.tenue)
+        }
+        if !editar { v.text("estado", if m.prendido { "On" } else { "Off" }, e.apagado) }
+        if quitar && (!e.movil || !editar) { v.row("botones", ui.Box { w: .Hug, gap: 2.0, align: .Center }) { mut v =>
+            let borrar = mc(.PedirBorrar { alcance: a.clone(), nombre: m.nombre.clone() })
+            if editar {
+                boton_icono_de(e, "editar", (.Lapiz, .Apagado, 16.0), 28.0, "Edit ${m.nombre}", e.al_pasar_suelto, mc(.Editar { alcance: a.clone(), nombre: m.nombre.clone() }), mut v)
+                boton_icono_de(e, "borrar", (.Borrar, .Mal, 16.0), 28.0, "Remove ${m.nombre}", e.al_pasar_suelto, borrar, mut v)
+            } else if m.solo_interruptor {
+                boton_icono(e, "borrar", .Deshacer, .Apagado, "Use the default for ${m.nombre}", false, borrar, mut v)
+            } else {
+                boton_icono(e, "borrar", .Borrar, .Mal, "Remove ${m.nombre}", false, borrar, mut v)
+            }
+        } }
+        if editar { interruptor(m.prendido, mc(.Prender { alcance: a.clone(), nombre: m.nombre.clone() }), e, mut v) }
+    }
+}
+
+/// Lo que está mal en un campo, pegado abajo de él.
+priv fn falla_de_mcp(s: App, e: Estilos, campo: CampoMcp, mut v: ui.View<Msg>) { if s.mcp.borrador.falla == .Some(campo) { v.text_box("falla", s.error_modal, .Fill, .Hug, e.mal) } }
+
+priv fn campo_de_mcp(s: App, e: Estilos, que: (str, str, str), campo: CampoMcp, mut v: ui.View<Msg>) {
+    let valor = s.mcp.borrador.escrito(campo)
+    if que.1.len() > 0 && !e.apretado() { v.text("rotulo-${que.0}", que.1, e.apagado) }
+    v.field(que.0, que.2, valor, e.spec(valor), { move t => mc(.Escribir { campo, texto: t }) })
+    v.on_key(.Enter, ui.Mods {}, mc(.Guardar))
+}
+
+pub fn modal_mcp(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    let b = s.mcp.borrador
+    v.text_box("alcance", s.destino_mcp(b.alcance), .Fill, .Hug, e.tenue)
+    if b.de.len() == 0 {
+        campo_de_mcp(s, e, ("nombre", "Name", "github"), .Nombre, mut v)
+        falla_de_mcp(s, e, .Nombre, mut v)
+        if !b.alcance.proyecto.is_empty() && s.mcp_de(AlcanceMcp { servidor: b.alcance.servidor.clone() }, b.nombre.trim()) is .Some(_) {
+            v.text_box("reemplaza", "Replaces the inherited server in this project only. Enter any secrets again.", .Fill, .Hug, e.tenue)
+        }
+        entre_grupos("aire-clase", mut v)
+        // Uno que ya existe no cambia de clase.
+        let clases: [(str, Msg); 2] = [("Command", mc(.PorRed { si: false })), ("URL", mc(.PorRed { si: true }))]
+        segmentado(e, "clase", if b.por_red { "URL" } else { "Command" }, clases, mut v)
+    }
+    let donde: CampoMcp = if b.por_red { .Direccion } else { .Comando }
+    campo_de_mcp(s, e, if b.por_red { ("direccion", if b.de.len() > 0 { "URL" } else { "" }, "https://") } else { ("comando", if b.de.len() > 0 { "Command" } else { "" }, "npx -y @modelcontextprotocol/server-github") }, donde, mut v)
+    falla_de_mcp(s, e, donde, mut v)
+    if s.inicio_mcp(b) is .Some(inicio) {
+        let elegido = b.inicio ?? inicio
+        v.row("inicio", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+            v.text_box("titulo", "Start with every session", .Fill, .Hug, e.apagado)
+            interruptor(elegido, mc(.Inicio { si: !elegido }), e, mut v)
+        }
+    }
+    entre_grupos("aire-variables", mut v)
+    v.row("cabeza-variables", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+        v.text_box("rotulo", if b.por_red { "Headers" } else { "Environment variables" }, .Fill, .Hug, e.apagado)
+        v.button_styled("sumar", "Add", e.boton, mc(.SumarVariable))
+    }
+    for x in b.variables {
+        v.col("var-${x.clave}", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+            v.row("datos", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                campo_de_mcp(s, e, ("nombre", "", if b.por_red { "Authorization" } else { "API_KEY" }), .Variable { clave: x.clave }, mut v)
+                campo_de_mcp(s, e, ("valor", "", if x.guardada.len() > 0 { "Saved secret" } else { "Value" }), .Valor { clave: x.clave }, mut v)
+                boton_icono(e, "sacar", .Cerrar, .Apagado, "Remove ${if x.nombre.len() > 0 { x.nombre.clone() } else { "this one" }}", false, mc(.SacarVariable { clave: x.clave }), mut v)
+            }
+            for c in [CampoMcp.Variable { clave: x.clave }, CampoMcp.Valor { clave: x.clave }] { falla_de_mcp(s, e, c, mut v) }
+        }
+    }
+    if s.error_modal.len() > 0 && b.falla is .None {
+        entre_grupos("aire-error", mut v)
+        v.text_box("error", s.error_modal, .Fill, .Hug, e.mal)
+    }
+    entre_grupos("aire-acciones", mut v)
+    v.row("acciones", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+        if e.movil && b.de.len() > 0 && s.bloqueo_mcp(b.alcance, b.de, true).is_empty() {
+            v.row("borrar", ui.Box { w: .Fixed { pt: 40.0 }, h: .Fixed { pt: 40.0 }, align: .Center, style: e.nitido }) { mut v =>
+                v.on_click(mc(.PedirBorrar { alcance: b.alcance.clone(), nombre: b.de.clone() }))
+                v.describe(0, "Remove ${b.de}")
+                icono(e, "icono", .Borrar, .Mal, 18.0, mut v)
+            }
+        }
+        v.spacer("aire", .Fill, .Fixed { pt: 1.0 })
+        v.button_styled("cancelar", "Cancel", e.boton, .Abrir { modal: .Ninguno })
+        v.button_styled("guardar", if s.mcp.guardando { "Saving…" } else if b.de.len() > 0 { "Save" } else { "Add server" }, e.principal, mc(.Guardar))
+    }
+}
+
+pub fn modal_borrar_mcp(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    let b = s.mcp.borrador
+    let a = b.alcance
+    v.text_box("alcance", s.destino_mcp(a), .Fill, .Hug, e.tenue)
+    let hereda = !a.proyecto.is_empty() && s.mcp_de(AlcanceMcp { servidor: a.servidor.clone() }, b.de) is .Some(_)
+    let que = if hereda { "This project will inherit the server and its settings from All projects again." } else if !a.proyecto.is_empty() { "Only this project will lose the server." } else { "Projects that inherit this server will lose it." }
+    v.text_box("que", que, .Fill, .Hug, e.apagado)
+    if b.antes is .Some(m) && m.por_red { v.text_box("salir", "T3 Code signs out unless another configuration uses this sign-in.", .Fill, .Hug, e.apagado) }
+    if s.error_modal.len() > 0 { v.text_box("error", s.error_modal, .Fill, .Hug, e.mal) }
+    borrar_o_no(e, if s.mcp.guardando { "Removing…" } else { "Remove" }, mc(.Borrar), mut v)
+}

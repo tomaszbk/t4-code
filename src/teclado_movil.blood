@@ -1,0 +1,94 @@
+/// Ctrl del teclado físico de Android. El editor del sistema conserva Enter y la selección.
+namespace t4
+
+/// Un byte de TecladoFisico. Los valores 1 a 9 son los números de las filas.
+pub const SOLTAR_CTRL: u8 = 0
+pub const PULSAR_CTRL: u8 = 10
+pub const MOSTRAR_CTRL: u8 = 11
+pub const CTRL_ENTER: u8 = 13
+
+pub struct CtrlMovil {
+    orden: Option<Vec<(str, str)>> = .None
+    mostrar: bool = false
+}
+
+priv fn App.admite_ctrl(s: App) -> bool {
+    s.movil.activo && !s.movil.dormida && !s.movil.avisos.atras && !s.movil.base_ocupada
+        && (s.pantalla() is .Lista | .Hilo) && s.modal is .Ninguno && s.ampliada.is_empty()
+        && s.menu.is_empty() && !s.renombrando && s.elegir is .Nada
+        && (s.desplegado is .Nada | .Comentario { .. })
+        && s.movil.dictado.fase is .Libre && !s.pasaje.abierto && !s.paleta.abierta && !s.buscador.abierto
+}
+
+/// La etiqueta viaja con el hilo, aunque pase a otra sección o salga de los primeros nueve.
+pub fn App.numero_de_ctrl(s: App, h: Hilo) -> Option<u64> {
+    if !s.movil.ctrl.mostrar || !s.admite_ctrl() { return .None }
+    let .Some(orden) = s.movil.ctrl.orden else { return .None }
+    for i in 0..orden.len() {
+        if orden[i].0 == h.servidor && orden[i].1 == h.id { return .Some(i + 1) }
+    }
+    .None
+}
+
+priv fn App.capturar_filas(s: App) -> Vec<(str, str)> {
+    let todos = s.lista_de_hilos()
+    let (grupos, _, cuantos) = s.filas_de_barra(todos, !s.filtro.trim().is_empty())
+    let orden: Vec<(str, str)> = []
+    for i in 0..grupos.len() {
+        for k in 0..cuantos[i] {
+            let h = todos[grupos[i][k]]
+            orden.push((h.servidor.clone(), h.id.clone()))
+            if orden.len() == 9 { return orden }
+        }
+    }
+    orden
+}
+
+/// Si desapareció la fila, su número queda libre hasta soltar Ctrl. Volver a elegir
+/// el mismo hilo tampoco debe tocar el editor, el historial ni el salto a un mensaje.
+priv fn App.saltar_con_ctrl(s: App, numero: u64) -> Option<Msg> {
+    let .Some(orden) = s.movil.ctrl.orden else { return .None }
+    if numero == 0 || numero > orden.len() { return .None }
+    let destino = orden[numero - 1]
+    if s.mirando(destino.0, destino.1) { return .None }
+    let todos = s.lista_de_hilos()
+    let busca = !s.filtro.trim().is_empty()
+    let (grupos, _, cuantos) = s.filas_de_barra(todos, busca)
+    for i in 0..grupos.len() {
+        for k in 0..cuantos[i] {
+            let h = todos[grupos[i][k]]
+            if h.servidor != destino.0 || h.id != destino.1 { continue }
+            if h.archivado || s.borrandose.contains(h.clave()) { return .None }
+            return .Some(al_elegir_fila(h, if busca { s.fragmento_de(h) } else { .None }))
+        }
+    }
+    .None
+}
+
+pub fn App.tecla_fisica(mut s: App, tecla: u8, campo: Option<Campo>) -> Option<Msg> {
+    if tecla == SOLTAR_CTRL || !s.admite_ctrl() || (campo is .Some(c) && !(c is .Mensaje | .ComentarioCita { .. } | .Filtro)) {
+        s.movil.ctrl = CtrlMovil {}
+        return .None
+    }
+    if !(s.desplegado is .Nada) && tecla != CTRL_ENTER {
+        s.movil.ctrl = CtrlMovil {}
+        return .None
+    }
+    if tecla == PULSAR_CTRL {
+        if s.movil.ctrl.orden is .None { s.movil.ctrl.orden = .Some(s.capturar_filas()) }
+    } else if tecla == MOSTRAR_CTRL {
+        s.movil.ctrl.mostrar = s.movil.ctrl.orden is .Some(_)
+    } else if tecla == CTRL_ENTER {
+        let comentario = match (s.desplegado, campo) {
+            (.Comentario { indice, .. }, .Some(.ComentarioCita { indice: cual })) => indice == cual,
+            _ => false,
+        }
+        if !comentario && (!(s.desplegado is .Nada) || !(campo is .Some(.Mensaje)) || s.borrador.vacio()) { return .None }
+        if !(s.pantalla() is .Hilo) || s.lanzando
+            || !s.sugerencias.is_empty() || !s.escritura.componiendo.is_empty() { return .None }
+        // Los mismos dos botones del compositor. Nunca adelantar la cola ni cambiar de hilo al enviar.
+        let alterno = !comentario && s.puede_alternar_envio() && s.comando_local() is .Nada
+        return .Some(.Compositor { toque: if alterno { .AlReves } else { .Mandar } })
+    } else if tecla >= 1 && tecla <= 9 { return s.saltar_con_ctrl(tecla.to_u64()) }
+    .None
+}

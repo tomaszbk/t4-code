@@ -1,0 +1,64 @@
+/// La misma orden que t4-eco. El alias y la URL nunca se interpolan en el programa remoto.
+namespace t4
+
+priv const T3_REMOTO: str = r#"h=${T3CODE_HOME:-$HOME/.t3}
+f="$h/userdata/server-runtime.json"
+[ -f "$f" ] || { echo "T3 Code is not open there." >&2; exit 3; }
+cat "$f"; echo
+[ "$1" = code ] || exit 0
+set -- auth pairing create --base-dir "$h" --ttl 5m --label T4 --json
+PATH="$h/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+command -v t3 >/dev/null && t3 "$@" 2>/dev/null && exit 0
+p=$(sed -n 's/.*"pid": *\([0-9][0-9]*\).*/\1/p' "$f")
+e=$(readlink "/proc/$p/exe" 2>/dev/null || ps -o comm= -p "$p" 2>/dev/null)
+d=$(dirname "$e")
+for r in "$d/../Resources" "$d/resources"; do
+  [ -f "$r/app.asar" ] || continue
+  ELECTRON_RUN_AS_NODE=1 T3CODE_HOME="$h" exec "$e" "$r/app.asar/apps/server/dist/bin.mjs" "$@"
+done
+echo "T3 Code there could not let this computer in. Open it there and try again." >&2; exit 3"#
+
+/// Eco lee hosts.conf y da los alias en la primera columna de host list.
+priv fn alias_eco(pc: Hallada, lista: str) -> Option<str> {
+    let host = cortar_en(cortar_en(pc.direccion, "://").1, ":").0
+    let m = Maquina { nombres: [pc.nombre.clone(), cortar_en(host, ".").0.clone()], en_linea: true, nucleos: 0, memoria: 0, cuentas: [] }
+    let alias = ""
+    for fila in lista.lines() {
+        let a = fila.split("\t")[0].trim()
+        if a.is_empty() || a.starts_with("-") || !m.se_llama(a) { continue }
+        if !alias.is_empty() && alias != a { return .None }
+        alias = a
+    }
+    if alias.is_empty() { .None } else { .Some(alias) }
+}
+
+priv fn correr_eco(casa: str, programa: str, args: [str]) -> Option<str> needs { std.sys.Process } {
+    let orden: Vec<str> = ["/usr/bin/env"]
+    for k in ["HOST", "SHARE", "ADDR", "KEY", "SOCKET", "PEER", "CAPABILITY"] {
+        orden.push("-u")
+        orden.push("ECO_$k")
+    }
+    orden.push("ECO_HOME=$casa/.eco")
+    orden.push(programa.clone())
+    for a in args { orden.push(a.clone()) }
+    salida_de(orden, 18)
+}
+
+pub fn entrar_por_eco(casa: str, pc: Hallada) -> Result<Servidor, str>
+    needs { std.sys.Process, std.sys.Fs, http.Client, Llavero } {
+    if !existe("$casa/.eco/hosts.conf") || es_de_esta(pc.direccion) { return .Err("") }
+    let rutas = ["$casa/.local/bin/eco", "$casa/Applications/Eco.app/Contents/MacOS/eco", "/Applications/Eco.app/Contents/MacOS/eco", "/opt/homebrew/bin/eco", "/usr/local/bin/eco", "/usr/bin/eco", "eco"]
+    for ruta in rutas {
+        if ruta.starts_with("/") && !existe(ruta) { continue }
+        let lista = correr_eco(casa, ruta, ["host", "list"]) ?? return .Err("")
+        let alias = alias_eco(pc, lista) ?? return .Err("")
+        let fallo = "Eco could not get a pairing code."
+        let salida = correr_eco(casa, ruta, ["--host", alias, "--pc", "run", "--no-stdin", "--sh", "--", T3_REMOTO.clone(), "code"]) ?? return .Err(fallo)
+        let (_, respuesta) = cortar_en(salida.trim(), "\n")
+        let codigo = txt(std.json.Cursor.new(respuesta.trim()), "credential")
+        if codigo.is_empty() { return .Err(fallo) }
+        // Se usa la dirección descubierta, nunca el localhost que informa la otra máquina.
+        return entrar(pc.id, [pc.direccion.clone()], codigo)
+    }
+    .Err("")
+}

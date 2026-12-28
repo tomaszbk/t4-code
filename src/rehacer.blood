@@ -1,0 +1,162 @@
+/// «Edit from here»: el hilo vuelve a como estaba antes de un mensaje, y el mensaje queda para escribirlo de nuevo.
+namespace t4
+
+/// Hasta dónde se vuelve. `archivos`: también se pueden dejar como estaban.
+@derive(Eq, Show) pub struct PuntoDeVuelta { pub id: str, pub ambito: str, pub archivos: bool }
+
+@derive(std.Default) pub struct Rehacer {
+    /// El mensaje, y la clave de su hilo.
+    pub item: Option<Item> = .None
+    priv de: str = ""
+    pub punto: Option<PuntoDeVuelta> = .None
+    /// La orden que se mandó: el servidor la termina después, y la nombra si algo sale mal.
+    priv pedido: str = ""
+}
+
+priv fn Rehacer.en_curso(r: Rehacer) -> bool { r.item is .Some(_) && !r.pedido.is_empty() }
+
+pub enum ToqueRehacer { DesdeAca { item: str }, Confirmar { archivos: bool } }
+
+pub fn reh(move t: ToqueRehacer) -> Msg { .Rehacer { toque: t } }
+
+/// El lápiz se mantiene visible durante la corrida. Las tareas de fondo sin turno activo no lo bloquean.
+pub fn App.muestra_rehacer(s: App, it: Item) -> bool {
+    if !s.rehace || s.movil.activo || !(it.tipo is .Usuario) || it.ajeno || it.intervencion || it.corrida.is_empty() { return false }
+    if it.abre_turno { return true }
+    if !it.sin_intencion { return false }
+    // El caché antiguo no guardaba la intención. Solo el primer mensaje propio puede abrir esa corrida.
+    for otro in s.items {
+        if otro.corrida == it.corrida && otro.tipo is .Usuario && !otro.ajeno { return otro.id == it.id }
+    }
+    false
+}
+
+pub fn App.puede_rehacer(s: App, it: Item) -> bool { s.muestra_rehacer(it) && s.trabajando().is_empty() && !s.rehacer.en_curso() }
+
+pub fn App.tocar_rehacer(mut s: App, t: ToqueRehacer) needs { std.sys.Random, std.sys.Clock } {
+    match t {
+        .DesdeAca { item } => {
+            if s.trabajando().len() > 0 {
+                s.aviso = "Interrupt the current turn before reverting checkpoints."
+                return
+            }
+            if s.rehacer.en_curso() { return }
+            if !s.borrador.vacio() {
+                s.aviso = "Send or clear what you are writing first"
+                return
+            }
+            if !s.conectada() { return }
+            let i = s.respuesta(item) ?? return
+            if !s.puede_rehacer(s.items[i]) { return }
+            s.rehacer = Rehacer { item: .Some(s.items[i].clone()), de: clave_de(s.servidor, s.hilo) }
+            let (servidor, hilo) = (s.servidor.clone(), s.hilo.clone())
+            s.encargar(servidor, .Preguntar { de: .Vueltas { hilo: hilo.clone() }, metodo: "orchestration.getThreadProjection", carga: "{\"threadId\":${js(hilo)},\"fields\":[\"runs\",\"checkpoints\",\"checkpointScopes\"],\"omitCheckpointFiles\":true}" })
+        },
+        .Confirmar { archivos } => {
+            s.modal = .Ninguno
+            let .Some(p) = s.rehacer.punto.clone() else { return }
+            if s.rehacer.de != clave_de(s.servidor, s.hilo) || !s.conectada() || !s.trabajando().is_empty() || s.rehacer.en_curso() { return }
+            let para = Para { id: uuid(), hilo: s.hilo.clone() }
+            s.rehacer.pedido = para.id.clone()
+            let kai = s.abierto() is .Some(h) && s.es_copia_kai(h)
+            let clave = s.pedir(orden_rehacer(para, p, archivos && p.archivos && !kai))
+            s.enviados.push(Enviado { clave, que: .Vuelta })
+        },
+    }
+}
+
+/// Contestó hasta dónde se puede volver: con eso se pregunta.
+pub fn App.llegaron_vueltas(mut s: App, de: str, hilo: str, r: Contestacion) {
+    if !s.mirando(de, hilo) || s.rehacer.de != clave_de(de, hilo) || s.rehacer.pedido.len() > 0 { return }
+    let .Some(it) = s.rehacer.item.clone() else { return }
+    if r.error.len() > 0 {
+        s.aviso = r.error.clone()
+        return
+    }
+    s.rehacer.punto = punto_antes_de(r.valor, it.corrida) catch { std.json.Bad { .. } => .None }
+    if s.abierto() is .Some(h) && s.es_copia_kai(h) && s.rehacer.punto is .Some(p) { s.rehacer.punto = .Some(PuntoDeVuelta { archivos: false, ..p.clone() }) }
+    if s.rehacer.punto is .Some(_) { s.modal = .Rehacer } else { s.aviso = "The thread has changed. Select a message to rewind again." }
+}
+
+/// `findRevertCheckpoint` de T3: el último punto guardado de lo que había antes de esa corrida.
+pub fn punto_antes_de(valor: str, corrida: str) -> Option<PuntoDeVuelta> fails { std.json.Bad } {
+    let c = std.json.Cursor.new(valor)
+    let corridas: Vec<(str, u64)> = []
+    cada(c, "runs") { r =>
+        let estado = txt(r, "status")
+        if estado != "rolled_back" && estado != "queued" { corridas.push((txt(r, "id"), r.u64_or("ordinal", 0)?)) }
+    }?
+    let suya: Option<u64> = .None
+    for r in corridas { if r.0 == corrida { suya = .Some(r.1) } }
+    let .Some(orden) = suya else { return .None }
+    let van: u64 = 0
+    for r in corridas { if r.1 < orden { van = std.num.max(van, r.1) } }
+    // Los de otros repositorios que toca el hilo no dicen dónde está la conversación.
+    let ajenos: Vec<str> = []
+    cada(c, "checkpointScopes") { a => if txt(a, "repositoryPath").len() > 0 { ajenos.push(txt(a, "id")) } }?
+    let punto: Option<PuntoDeVuelta> = .None
+    cada(c, "checkpoints") { k =>
+        let (ambito, estado, sin_archivos) = (txt(k, "scopeId"), txt(k, "status"), si(k, "conversationOnly"))
+        let es = if hay(k, "appRunOrdinal") is .Some(n) { n.as_u64()? == van } else { k.u64_or("ordinalWithinScope", 0)? == van && (van == 0 || sin_archivos) }
+        if es && estado != "stale" && !ajenos.contains(ambito) { punto = .Some(PuntoDeVuelta { id: txt(k, "id"), ambito, archivos: estado == "ready" && !sin_archivos }) }
+    }?
+    punto
+}
+
+/// La corrida se deshizo: se va lo que dijo.
+pub fn App.sacar_corrida(mut s: App, corrida: str) {
+    if corrida.len() == 0 { return }
+    let (items, bloques): (Vec<Item>, Vec<Vec<Bloque>>) = ([], [])
+    for i in 0..s.items.len() {
+        if s.items[i].corrida == corrida { continue }
+        items.push(s.items[i].clone())
+        bloques.push(s.bloques[i].clone())
+    }
+    s.items = items
+    s.bloques = bloques
+    s.subagentes = [a.clone() for a in s.subagentes if a.corrida != corrida]
+    s.volver_a_escribir()
+}
+
+/// Si ya no está el mensaje que se quería rehacer, vuelve al compositor con lo que traía.
+pub fn App.volver_a_escribir(mut s: App) {
+    if s.rehacer.pedido.len() == 0 || s.rehacer.de != s.borrador_de || s.rehacer.de != clave_de(s.servidor, s.hilo) { return }
+    let .Some(it) = s.rehacer.item.clone() else { return }
+    for x in s.items { if x.id == it.id { return } }
+    // Puede faltar porque quedó en una página anterior.
+    if s.antes.len() > 0 && !s.items.is_empty() && s.items[0].orden > it.orden { return }
+    s.rehacer.item = .None
+    let adjuntos: Vec<Pendiente> = []
+    for a in it.adjuntos { adjuntos.push(Pendiente { clave: s.clave_nueva(), ruta: "", adjunto: a.clone(), carga: .Lista }) }
+    // Lo que se haya escrito mientras tanto queda abajo.
+    for p in s.borrador.adjuntos { adjuntos.push(p.clone()) }
+    let seguido = if s.borrador.texto.trim().len() > 0 { "\n\n${s.borrador.texto}" } else { "" }
+    let menciones = it.menciones.clone()
+    for m in s.borrador.menciones { if !menciones.contains(m) { menciones.push(m.clone()) } }
+    let cita: Option<Cita> = if it.cita.len() > 0 { .Some(Cita { referencia: it.referencia.clone(), registro: "", muestra: it.cita.clone() }) } else { s.borrador.cita.clone() }
+    let citas = it.citas.clone()
+    for c in s.borrador.citas { citas.push(c.clone()) }
+    let registros = it.registros.clone()
+    sumar_hilos(mut registros, s.borrador.registros)
+    s.borrador = Borrador { texto: "${sin_firma(it.texto)}$seguido", adjuntos, cita, citas, menciones, registros, sesion_nueva: s.borrador.sesion_nueva }
+    s.enfocar = !s.movil.activo
+}
+
+/// El servidor contó cómo terminó: qué falló, o qué repositorios no tenían a dónde volver.
+pub fn App.oir_vuelta(mut s: App, pedido: str, error: str, quedaron: Vec<str>) {
+    if s.rehacer.pedido.len() == 0 || s.rehacer.pedido != pedido { return }
+    if error.len() > 0 {
+        s.aviso = error.clone()
+        s.rehacer = Rehacer {}
+    } else if !quedaron.is_empty() { s.aviso = "Some repositories were not rewound: ${std.text.join(quedaron, ", ")}" }
+}
+
+priv fn modal_rehacer(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    let .Some(p) = s.rehacer.punto else { return }
+    v.text_box("que", "Rewind chat to before this message. Your prompt and attachments return to the composer. “Revert files too” also undoes your own edits.", .Fill, .Hug, e.apagado)
+    v.row("acciones", ui.Box { w: .Fill, gap: 8.0, justify: .End }) { mut v =>
+        v.button_styled("cancelar", "Cancel", e.boton, .Abrir { modal: .Ninguno })
+        v.button_styled("archivos", "Revert files too", if p.archivos { e.peligro } else { e.boton_apagado }, if p.archivos { reh(.Confirmar { archivos: true }) } else { .Abrir { modal: .Rehacer } })
+        v.button_styled("volver", "Revert and keep changes", e.principal, reh(.Confirmar { archivos: false }))
+    }
+}

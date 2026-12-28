@@ -1,0 +1,273 @@
+/// Los atajos de teclado de la app, en un solo lugar: los registra la ventana, los deja pasar el campo del mensaje y los
+/// nombra la paleta. En la Mac van con Cmd; en Linux, con Ctrl, salvo en la terminal, que se los queda.
+namespace t4
+
+/// Lo que se puede pedir desde cualquier lado.
+@derive(Copy, Eq, Show) pub enum Gesto {
+    Paleta, HiloNuevo, BuscarEnHilo, BuscarHilos, Terminal, Archivos, Detalles, Barra, Atras, Adelante, Ajustes, Equipos, Consumo, Dictar, Anotar, Modelos
+    Acercar, Alejar, TamanoReal
+}
+
+/// La tecla, si va con Shift, y qué hace. Son los de T3, menos los que ahí no tienen.
+priv const ATAJOS: [(u32, bool, Gesto); 24] = [
+    ('k', false, .Paleta), ('n', false, .HiloNuevo), ('f', false, .BuscarEnHilo), ('f', true, .BuscarHilos), ('j', false, .Terminal), ('e', true, .Archivos)
+    ('b', true, .Detalles), ('b', false, .Barra), ('[', false, .Atras), (']', false, .Adelante), (',', false, .Ajustes), ('u', false, .Consumo)
+    ('m', true, .Modelos), ('d', true, .Dictar), ('a', true, .Anotar)
+    // Según el teclado, el más y el menos van con Shift o sin él, y llega un signo o el otro.
+    ('+', false, .Acercar), ('+', true, .Acercar), ('=', false, .Acercar), ('=', true, .Acercar)
+    ('-', false, .Alejar), ('-', true, .Alejar), ('_', false, .Alejar), ('_', true, .Alejar), ('0', false, .TamanoReal)
+]
+
+/// Agranda o achica todo: anda tape lo que tape a la ventana.
+priv fn Gesto.de_zoom(g: Gesto) -> bool { g is .Acercar | .Alejar | .TamanoReal }
+
+/// Cómo se escribe el de ese gesto; vacío si no tiene.
+pub fn Gesto.tecla(g: Gesto, linux: bool) -> str {
+    for a in ATAJOS { if a.2 == g {
+        let letra = ""
+        std.text.push_scalar(mut letra, a.0)
+        return if linux { "Ctrl+${if a.1 { "Shift+" } else { "" }}${letra.upper()}" } else { "${if a.1 { "⇧" } else { "" }}⌘${letra.upper()}" }
+    } }
+    ""
+}
+
+/// Con Shift la letra puede llegar grande.
+priv fn misma_tecla(a: u32, b: u32) -> bool { a == b || (a >= 'a' && a <= 'z' && b + 32 == a) }
+
+/// Qué pide esa tecla. Plegar la barra y el zoom andan con las dos en todos lados.
+pub fn gesto_de(tecla: ui.KeyIn, m: ui.Mods, linux: bool) -> Option<Gesto> {
+    let .Char { ch } = tecla else { return .None }
+    if m.opt || m.cmd == m.ctrl { return .None }
+    for a in ATAJOS { if misma_tecla(a.0, ch) && a.1 == m.shift && (m.cmd || linux || a.2 is .Barra || a.2.de_zoom()) { return .Some(a.2) } }
+    .None
+}
+
+/// Los pone en la ventana y en cada capa que la tapa: `ui` solo mira las teclas de la de más arriba. Con una ventanita, una foto o la paleta encima quedan los que no la dejan atrás.
+priv fn atajos(s: App, mut v: ui.View<Msg>) {
+    let tapado = !(s.modal is .Ninguno) || s.ampliada.len() > 0
+    if !tapado { atajos_de_cola(s, mut v) }
+    if !tapado && !s.paleta.abierta && !s.hoja_abierta() && s.voz.dictado && (s.voz.fase is .Preparando | .Falla || s.voz.abierta()) {
+        v.key(.Escape, ui.Mods {}, voz(.Cancelar))
+    } else if !tapado && !s.paleta.abierta && !s.hoja_abierta() && s.ficha_superpuesta() {
+        v.key(.Escape, ui.Mods {}, .CerrarFicha)
+    }
+    for a in ATAJOS {
+        if s.paleta.abierta && !(a.2 is .Paleta) && !a.2.de_zoom() { continue }
+        if tapado && !(a.2 is .Barra || a.2 is .Atras || a.2 is .Adelante) && !a.2.de_zoom() { continue }
+        for m in [ui.Mods { cmd: true, shift: a.1 }, ui.Mods { ctrl: true, shift: a.1 }] {
+            if gesto_de(.Char { ch: a.0 }, m, std.os.linux()) is .None { continue }
+            v.key(.Char { ch: a.0 }, m, .Gesto { cual: a.2 })
+            if a.1 && a.0 >= 'a' && a.0 <= 'z' { v.key(.Char { ch: a.0 - 32 }, m, .Gesto { cual: a.2 }) }
+        }
+    }
+}
+
+pub fn App.gesto(mut s: App, cual: Gesto) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    if s.movil.activo { return }
+    match cual {
+        .Paleta => s.alternar_paleta(),
+        .Acercar => s.hacer_zoom(1),
+        .Alejar => s.hacer_zoom(-1),
+        .TamanoReal => s.hacer_zoom(0),
+        .Barra => {
+            s.cerrar_menu()
+            s.elegir = .Nada
+            s.aplicar(.PlegarBarra)
+        },
+        .Atras => s.recorrer(true),
+        .Adelante => s.recorrer(false),
+        .Ajustes => s.aplicar(aj(.Configurar { seccion: .None })),
+        .Equipos => s.aplicar(aj(.Ir { pagina: .Equipos })),
+        .Consumo => s.aplicar(aj(.Ir { pagina: .Consumo })),
+        .Dictar | .Anotar => if s.pagina is .Chat && !s.conf.abierto && !s.borrador_de.is_empty() {
+            s.tocar_voz(.Empezar { dictado: cual is .Dictar })
+        },
+        .Modelos => if s.pagina is .Chat && !s.conf.abierto && !s.borrador_de.is_empty() { s.aplicar(comp(.Desplegar { que: .Modelos })) },
+        .HiloNuevo => {
+            s.destapar_chat()
+            s.empezar_hilo()
+        },
+        .BuscarEnHilo => if s.hilo.len() > 0 {
+            s.destapar_chat()
+            s.ficha_encima = false
+            s.abrir_buscador()
+        },
+        .BuscarHilos => {
+            s.destapar_chat()
+            if s.barra_plegada { s.aplicar(.PlegarBarra) }
+            s.pedir_foco(.Some(campo_del_filtro()), true)
+        },
+        .Terminal => {
+            s.destapar_chat()
+            s.ficha_encima = false
+            s.aplicar(term(.Alternar))
+        },
+        .Archivos => if s.lugar_de_trabajo() is .Some(_) {
+            s.destapar_chat()
+            s.aplicar(arch(.Alternar))
+        },
+        .Detalles => if s.hilo.len() > 0 || s.proyecto_actual() is .Some(_) {
+            s.destapar_chat()
+            s.aplicar(.AlternarFicha)
+        },
+    }
+}
+
+/// Saca la hoja que esté encima: lo que se pidió es de lo de abajo.
+pub fn App.destapar_chat(mut s: App) {
+    s.cerrar_menu()
+    s.desplegado = .Nada
+    s.elegir = .Nada
+    s.pagina = .Chat
+    s.cerrar_ajustes()
+}
+
+/// Un hilo nuevo donde se está trabajando: en el proyecto que se mira o, si no hay, en el del último hilo que se movió.
+pub fn App.empezar_hilo(mut s: App) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    // Si ya se está escribiendo uno, empezarlo de nuevo perdería el modelo elegido.
+    if s.nuevo {
+        s.pedir_foco(.None, false)
+        return
+    }
+    let donde = s.proyecto_actual()
+    let ultimo = ""
+    let familia = s.familia()
+    if donde is .None { for h in s.hilos { if !familia.escondido(h) && std.text.cmp(h.cambio, ultimo) is .Greater && s.proyecto_de(h) is .Some(p) {
+        ultimo = h.cambio.clone()
+        donde = .Some(p)
+    } } }
+    if donde is .None && s.para_empezar().len() > 0 { donde = .Some(s.para_empezar()[0].clone()) }
+    if donde is .Some(p) && !s.es_suelto(p) {
+        let destino = s.preferido(p)
+        s.aplicar(.NuevoEn { servidor: destino.servidor.clone(), id: destino.id.clone() })
+    } else { s.sin_proyecto() }
+}
+
+// --- El cursor ---
+
+/// El de buscar en la barra.
+priv fn campo_del_filtro() -> ui.Id { ui.key("raiz").child("cuerpo").child("barra").child("cabeza").child("buscar").child("filtro") }
+
+/// Pide dejar el cursor en ese campo; sin ninguno, en el del mensaje. `todo`: con lo que haya escrito elegido.
+pub fn App.pedir_foco(mut s: App, campo: Option<ui.Id>, todo: bool) {
+    s.enfocar = !s.movil.activo
+    s.enfocar_en = campo
+    s.elegir_todo = todo
+}
+
+/// El campo al que falta llevarle el cursor, si ya se dibujó. Con algo encima, espera.
+pub fn App.falta_enfocar(mut s: App, escena: ui.Scene<Msg>) -> Option<ui.Id> {
+    if !s.enfocar { return .None }
+    let campo = s.campo_por_enfocar()
+    let privado = s.modal is .SecretoAdjunto && campo == campo_valor_adjunto()
+    let clon = s.modal is .Clonar && campo == campo_clon()
+    if !privado && !clon && !s.paleta.abierta && (!(s.modal is .Ninguno) || s.hoja_abierta()) { return .None }
+    if escena.rect_of(campo) is .None { return .None }
+    if escena.focused() != campo { return .Some(campo) }
+    s.enfocar = false
+    s.enfocar_en = .None
+    .None
+}
+
+/// Con el cursor ya en su campo, elige todo lo que tiene escrito, si se pidió.
+pub fn App.elegir_el_texto(mut s: App, mut escena: ui.Scene<Msg>) -> bool {
+    if s.enfocar || !s.elegir_todo { return false }
+    s.elegir_todo = false
+    let campo = escena.focused()
+    let largo = if campo == s.campo_del_titulo() { s.titulo_nuevo.len() } else if campo == s.campo_de_buscar() { s.buscador.texto.len() } else if campo == campo_del_filtro() { s.filtro.len() } else { 0 }
+    if largo == 0 { return false }
+    escena.edit_field_with(mut s, campo, ui.FieldChange { operation: .Select, selection: ui.FieldSelection { anchor: 0, caret: largo } }, draw, { mut _s, move _m, move c => c })
+}
+
+/// Acción que comparte Enter con la cola y el compositor.
+@derive(Copy, Eq, Show) pub enum EnviarCon { Normal, Alterno, Primero, Siguiente, Fondo }
+
+/// Ctrl es una tecla distinta de Cmd en la Mac. En Linux, si se está escribiendo, sigue siendo Mod.
+pub fn App.accion_de_enter(s: App, m: ui.Mods, linux: bool) -> Option<EnviarCon> {
+    if m.ctrl && m.cmd { return .None }
+    let mod = if linux { m.ctrl } else { m.cmd }
+    let con_mod = s.prefiere.mod_enviar
+    if m.opt { return if mod && !m.shift { .Some(.Fondo) } else { .None } }
+    if !m.cmd && !m.ctrl { return if !m.shift && !con_mod { .Some(.Normal) } else { .None } }
+    let cola = !s.nuevo && !s.cola_de_usuario().is_empty()
+    if cola {
+        if (mod && m.shift) || (m.ctrl && !m.shift && (!linux || s.borrador.vacio())) { return .Some(.Primero) }
+    }
+    if !mod { return if m.ctrl && !m.shift { .Some(.Normal) } else { .None } }
+    if !m.shift && con_mod { return .Some(.Normal) }
+    if m.shift != con_mod { return .None }
+    if s.nuevo { return .Some(.Fondo) }
+    if !s.corrida_de_envio().is_empty() { return .Some(.Alterno) }
+    if !s.borrador.corrige.is_empty() { return .Some(.Normal) }
+    if linux && !con_mod && cola { return .Some(.Primero) }
+    if s.borrador.durante_turno || cola { return .Some(.Normal) }
+    if s.abierto() is .Some(h) && (h.en_espera() || h.te_necesita() || h.subagentes_activos > 0 || h.vivo) { return .Some(.Normal) }
+    .Some(.Siguiente)
+}
+
+priv fn atajos_del_mensaje(s: App, mut v: ui.View<Msg>) {
+    if !(s.modal is .Ninguno) || !s.escritura.componiendo.is_empty() { return }
+    let linux = std.os.linux()
+    for m in [ui.Mods {}, ui.Mods { ctrl: true }, ui.Mods { cmd: true }, ui.Mods { cmd: !linux, ctrl: linux, shift: true }, ui.Mods { cmd: !linux, ctrl: linux, opt: true }] {
+        if s.accion_de_enter(m, linux) is .Some(accion) && (s.sugerencias.is_empty() || accion is .Primero) {
+            v.on_key(.Enter, m, comp(.AtajoEnvio { accion }))
+        }
+    }
+    if !s.nuevo && s.borrador.corrige.is_empty() && s.seleccion().1 == 0 {
+        let visibles = s.cola_de_usuario()
+        if !visibles.is_empty() {
+            let q = s.cola[visibles[visibles.len() - 1]]
+            v.on_key(.Up, ui.Mods { opt: true }, comp(.Corregir { corrida: q.corrida.clone() }))
+        }
+    }
+}
+
+/// La terminal conserva todas sus teclas. Ctrl+Enter tampoco se toma de otros campos.
+priv fn atajos_de_cola(s: App, mut v: ui.View<Msg>) {
+    if s.movil.activo || s.hoja_abierta() || s.nuevo || s.paleta.abierta || !(s.desplegado is .Nada) || !(s.elegir is .Nada) || s.cola.is_empty() { return }
+    if s.foco_visto == s.campo_del_mensaje() || s.foco_visto == campo_de_terminal() || s.cola_de_usuario().is_empty() { return }
+    if s.nadie_escribe { v.key(.Enter, ui.Mods { ctrl: true }, comp(.AtajoEnvio { accion: .Primero })) }
+    let linux = std.os.linux()
+    v.key(.Enter, ui.Mods { cmd: !linux, ctrl: linux, shift: true }, comp(.AtajoEnvio { accion: .Primero }))
+}
+
+/// Se toma el orden de la barra antes de enviar. Al empezar el turno el hilo puede cambiar de sección.
+pub fn App.siguientes_visibles(s: App) -> Vec<Lugar> {
+    let siguientes: Vec<Lugar> = []
+    let todos = s.lista_de_hilos()
+    let busca = !s.filtro.trim().is_empty()
+    let encontrado = false
+    for seccion in [Seccion.Activo, Seccion.Trabajando] {
+        if !busca && !(seccion is .Activo) && s.plegadas.contains(seccion) { continue }
+        for h in todos {
+            if h.seccion(s.ahora) != seccion { continue }
+            if encontrado { siguientes.push(Lugar { servidor: h.servidor.clone(), hilo: h.id.clone(), titulo: h.titulo.clone() }) }
+            if s.mirando(h.servidor, h.id) { encontrado = true }
+        }
+    }
+    siguientes
+}
+
+pub fn App.atajo_envio(mut s: App, accion: EnviarCon) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    if s.movil.activo || !s.escritura.componiendo.is_empty() { return }
+    if accion is .Primero {
+        let visibles = s.cola_de_usuario()
+        if visibles.is_empty() { return }
+        let corrida = s.cola[visibles[0]].corrida.clone()
+        s.en_la_cola(corrida, .Adelantar { corrida: corrida.clone() })
+        return
+    }
+    s.mandar_con(accion)
+}
+
+pub fn App.avanzar_al_enviar(mut s: App, origen: str, destinos: [Lugar]) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    if s.borrador_de != origen || s.borrador.guardable() || s.hoja_abierta() || !(s.modal is .Ninguno) { return }
+    for d in destinos {
+        let h = s.hilo_de(d.servidor, d.hilo) ?? continue
+        if h.archivado || h.terminado || h.pospuesto(s.ahora) { continue }
+        s.aplicar(.ElegirHilo { servidor: d.servidor.clone(), id: d.hilo.clone() })
+        s.pedir_foco(.None, false)
+        return
+    }
+    s.empezar_hilo()
+}

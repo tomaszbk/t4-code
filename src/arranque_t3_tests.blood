@@ -1,0 +1,299 @@
+namespace t4
+
+/// Un `t3` de mentira: `serve` anota con qué lo llamaron, publica dónde escucha y queda vivo como el de verdad.
+/// Nada de esto toca el T3 de la persona: la carpeta y el candado son temporales.
+priv fn guion_de_t3(casa: str, publica: bool) -> str {
+    let sirve = if publica { "echo \"{\\\"version\\\":1,\\\"pid\\\":$$$$,\\\"origin\\\":\\\"http://127.0.0.1:3999\\\",\\\"serverVersion\\\":\\\"0.1.17\\\"}\" > '$casa/userdata/server-runtime.json'; exec sleep 60" } else { "exit 1" }
+    "#!/bin/sh\nif [ \"$$1\" = --version ]; then echo 't3 v0.1.17'; exit; fi\nif [ \"$$1\" = serve ]; then echo \"$$T3CODE_HOME $$*\" >> '$casa/arranques'; $sirve; fi\necho '{\"credential\":\"un-solo-uso\"}'\n"
+}
+
+priv fn t3_que_arranca(casa: str, publica: bool) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    std.sys.Fs.make_dir_all("$casa/userdata")?
+    std.sys.Fs.make_dir_all("$casa/bin")?
+    std.sys.write_text("$casa/bin/t3", guion_de_t3(casa, publica))?
+    let cmd = std.sys.command("/bin/chmod")
+    for a in ["755", "$casa/bin/t3"] { std.sys.arg(mut cmd, a) }
+    let _ = std.sys.Process.run(cmd)?
+}
+
+priv fn pedido_en(base: str) -> PedidoDeArranque {
+    PedidoDeArranque { casa: "$base/t3", hogar: base.clone(), candado: "$base/t3.lock", programas: [] }
+}
+
+priv fn buscando_en(casa: str) -> Busqueda { Busqueda { casa: casa.clone(), tengo: [], omitidos: [], afuera: false } }
+
+/// Una app que puede abrir el T3 de esa carpeta.
+priv fn app_en(base: str) -> App needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    let s = App.nueva(base, "$base/t4.db")
+    s.t3.casa = "$base/t3"
+    s.t3.candado = "$base/t3.lock"
+    s.cargar()
+    s
+}
+
+priv fn piden_arrancar(s: App) -> u64 { [1u64 for o in s.ordenes if o is .ArrancarT3 { .. }].len() }
+
+/// Hasta 10 segundos a que eso sea cierto.
+priv fn esperar_que(eso: str) needs { std.sys.Process, std.r#test.Asserts } {
+    assert salida_de(["/bin/sh", "-c", "until $eso 2>/dev/null; do sleep 0.05; done"], 10) is .Some(_)
+}
+
+/// Los procesos que dejó el `t3` de mentira, para no dejar ninguno.
+priv fn matar(pid: u64) needs { std.sys.Process } { if pid > 0 { let _ = try std.sys.Process.kill(pid, 9) } }
+
+@timeout(ms: 60_000)
+test "arranque sin T3: lo instala en su carpeta, lo abre y entra solo" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig {}), LlaveroMemoria } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-arranque-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let base = tmp.path().clone()
+        let p = pedido_en(base)
+        p.instalador = "$base/fake-install.sh"
+        std.sys.write_text(p.instalador, r#"set -e
+[ "$HOME" = "$(dirname "$0")" ]
+[ "$T3CODE_HOME" = "$HOME/t3" ]
+[ "$T3CODE_INSTALL_BIN_DIR" = "$T3CODE_HOME/bin" ]
+[ -d "$T3CODE_INSTALL_BIN_DIR" ]
+[ "$NO_COLOR" = 1 ]
+case "$PATH" in *"/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin"*) ;; *) exit 1 ;; esac
+mkdir -p "$T3CODE_HOME/userdata"
+cat > "$T3CODE_INSTALL_BIN_DIR/t3" <<'FIN'
+GUION
+FIN
+chmod 755 "$T3CODE_INSTALL_BIN_DIR/t3"
+"#.replace("GUION", guion_de_t3(p.casa, true)))?
+        http.ClientStubCtrl.on_get("/.well-known/t3/environment", 200, QUIEN)
+        http.ClientStubCtrl.on_post("/oauth/token", 200, r#"{"access_token":"ficha-1"}"#)
+
+        let s = app_en(base)
+        assert s.t3.instalador.is_empty()
+        s.t3.instalador = p.instalador.clone()
+        s.ordenes.clear()
+        for a in move lo_que_avisa(buscando_en(p.casa)) { s.recibir("", a) }
+        assert s.ordenes[0] is .ArrancarT3 { cual } && cual.instalador == p.instalador
+        // Solo se busca en la carpeta temporal, aunque en la máquina de pruebas ya haya otro T3.
+        let avisos: Vec<Aviso> = []
+        let r = arrancar_t3_con(p) { a => avisos.push(a.clone()) }
+        let .Salio { pid } = r else { assert false; return }
+        defer matar(pid)
+        assert pid > 0 && std.sys.Fs.read_text("${p.candado}.pid")?.starts_with("$pid ")
+        assert avisos.len() == 1 && avisos[0] is .InstalandoT3
+        for a in move avisos { s.recibir("", a) }
+        assert s.t3.arranque is .Instalando && s.arrancando_t3()
+        s.recibir("", .ArrancoT3 { como: r })
+        assert s.lanzado() == pid && s.t3.buscando
+        esperar_que("[ -s '${p.casa}/userdata/server-runtime.json' ]")
+        assert std.sys.Fs.read_text("${p.casa}/arranques")? == "${p.casa} serve --no-browser --base-dir ${p.casa}\n"
+        for a in move lo_que_avisa(buscando_en(p.casa)) { s.recibir("", a) }
+        assert s.t3.arranque is .Quieto && !s.t3.cerrado && s.equipo("env-1") is .Some(_)
+        assert [servidor.id.clone() for o in s.ordenes if o is .Conectar { servidor, .. }] == ["env-1"]
+    }
+}
+
+test "arranque de T3: muestra el error de instalación y permite reintentar desde el chat" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-arranque-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let base = tmp.path().clone()
+        let p = pedido_en(base)
+        p.instalador = "$base/fake-install.sh"
+        std.sys.write_text(p.instalador, "echo 'preparing' >&2\necho 't3 install: unsupported platform' >&2\necho '  ' >&2\nexit 1\n")?
+        let b = Banco.nuevo(base, "")
+        b.mesa.app.t3.casa = p.casa.clone()
+        b.mesa.app.t3.candado = p.candado.clone()
+        b.mesa.app.t3.instalador = p.instalador.clone()
+        b.avisar_de("", .DeT3 { hallazgo: Hallazgo { cerrado: true }, final: true })
+        assert b.dice_en_pantalla("Starting T3 Code…")
+        b.avisar_de("", .InstalandoT3)
+        let r = arrancar_t3(p)
+        assert r == .No { motivo: "unsupported platform" }
+        b.avisar_de("", .ArrancoT3 { como: r })
+        assert b.mesa.app.t3.arranque is .Fallo { .. } && b.dice_en_pantalla("unsupported platform")
+        assert b.se_ve("$CHAT/vacio/equipos") && b.dice_en_pantalla("Start T3 Code")
+        b.mesa.app.ordenes.clear()
+        b.tocar("$CHAT/vacio/arrancar")
+        assert b.mesa.app.t3.arranque is .Pidiendo && piden_arrancar(b.mesa.app) == 1
+        assert !b.se_ve("$CHAT/vacio/arrancar") && b.dice_en_pantalla("Starting T3 Code…")
+    }
+}
+
+test "arranque de T3: se ve la instalación en el chat y en Devices" {
+    provide { std.sys.Host } {
+        let b = Banco.nuevo("/h", "")
+        b.mesa.app.t3.casa = "/h/t3"
+        b.mesa.app.t3.candado = "/h/t3.lock"
+        b.mesa.app.prefiere.arrancar_t3 = false
+        b.avisar_de("", .DeT3 { hallazgo: Hallazgo { cerrado: true }, final: true })
+        assert b.se_ve("$CHAT/vacio/equipos") && b.se_ve("$CHAT/vacio/arrancar")
+        b.tocar("$CHAT/vacio/arrancar")
+        b.avisar_de("", .InstalandoT3)
+        assert b.se_ve("$CHAT/vacio/nada") && b.dice_en_pantalla("Installing T3 Code…")
+        assert !b.se_ve("$CHAT/vacio/empezar") && !b.se_ve("$CHAT/vacio/arrancar")
+        b.tocar("cuerpo/barra/paginas/Devices")
+        let fila = "$PAGINA/contenido-Devices/halladas/grupo/arrancar"
+        assert b.se_ve("$fila/como") && b.dice_en_pantalla("Installing T3 Code…") && !b.se_ve("$fila/arrancar")
+    }
+}
+
+@timeout(ms: 60_000)
+test "con T3 cerrado lo abre una sola vez, queda suelto y entra solo cuando publica" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig {}), LlaveroMemoria } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-arranque-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let base = tmp.path().clone()
+        let casa = "$base/t3"
+        t3_que_arranca(casa, true)?
+        http.ClientStubCtrl.on_get("/.well-known/t3/environment", 200, r#"{"environmentId":"env-1","label":"MacBook"}"#)
+        http.ClientStubCtrl.on_post("/oauth/token", 200, r#"{"access_token":"ficha-1"}"#)
+
+        let s = app_en(base)
+        s.buscar_t3(false)
+        s.ordenes.clear()
+        for a in move lo_que_avisa(buscando_en(casa)) { s.recibir("", a) }
+        assert s.t3.cerrado && s.arrancando_t3() && piden_arrancar(s) == 1
+        let r = arrancar_t3(pedido_en(base))
+        let .Salio { pid } = r else { assert false; return }
+        defer matar(pid)
+        assert pid > 0 && proceso_vivo(pid)
+        // Otra ventana de T4 en el mismo momento, aunque todavía no haya publicado, espera a ese mismo.
+        let otra = arrancar_t3(pedido_en(base))
+        assert otra is .Salio { pid: suyo } && (suyo == pid || suyo == 0)
+        s.recibir("", .ArrancoT3 { como: r })
+        esperar_que("[ -s '$casa/userdata/server-runtime.json' ]")
+        assert !t3_cerrado(casa)
+        for a in move lo_que_avisa(buscando_en(casa)) { s.recibir("", a) }
+        assert !s.arrancando_t3() && !s.t3.cerrado && [q.servidor.id.clone() for q in s.equipos] == ["env-1"]
+        // Ya abierto no se lanza otro, ni con la anotación borrada.
+        std.sys.Fs.remove("$base/t3.lock.pid")?
+        assert arrancar_t3(pedido_en(base)) == .Salio { pid: 0 }
+        assert std.sys.Fs.read_text("$casa/arranques")? == "$casa serve --no-browser --base-dir $casa\n"
+
+        // Si después se cierra, lo cerró alguien: no vuelve solo, queda a un clic.
+        matar(pid)
+        esperar_que("! kill -0 $pid")
+        s.ordenes.clear()
+        for a in move lo_que_avisa(buscando_en(casa)) { s.recibir("", a) }
+        assert s.t3.cerrado && !s.arrancando_t3() && piden_arrancar(s) == 0
+        actualizar(mut s, .ArrancarT3)
+        actualizar(mut s, .ArrancarT3)
+        assert s.arrancando_t3() && piden_arrancar(s) == 1
+    }
+}
+
+@timeout(ms: 60_000)
+test "no abre T3 si otro lo está abriendo, si se actualiza o si no se entiende lo publicado" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-arranque-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let base = tmp.path().clone()
+        let casa = "$base/t3"
+        t3_que_arranca(casa, true)?
+        let tomado = std.sys.Fs.lock_path("$base/t3.lock")?
+        assert arrancar_t3(pedido_en(base)) == .Salio { pid: 0 }
+        std.sys.Fs.Lock.release(move tomado)
+        std.sys.Fs.make_dir_all("$casa/runtime")?
+        std.sys.write_text("$casa/runtime/desktop-update-in-progress", "1")?
+        assert arrancar_t3(pedido_en(base)) == .Salio { pid: 0 }
+        std.sys.Fs.remove("$casa/runtime/desktop-update-in-progress")?
+        std.sys.write_text("$casa/userdata/server-runtime.json", "a medio escri")?
+        assert !t3_cerrado(casa) && arrancar_t3(pedido_en(base)) == .Salio { pid: 0 }
+        // El proceso 1 es de otro usuario: no se le puede mandar una señal, y está vivo.
+        std.sys.write_text("$casa/userdata/server-runtime.json", r#"{"pid":1}"#)?
+        assert !t3_cerrado(casa) && arrancar_t3(pedido_en(base)) == .Salio { pid: 0 }
+        assert !existe("$casa/arranques")
+
+        // La app de T3 abierta cuenta; sus ayudantes y otras apps, no.
+        let programas: Vec<str> = ["/Applications/T3 Code (Beta).app", "t3"]
+        assert app_de_t3_abierta("/sbin/launchd\n/Applications/T3 Code (Beta).app/Contents/MacOS/T3 Code (Beta)\n", programas)
+        assert app_de_t3_abierta("/tmp/.mount_x/t3code --no-sandbox", programas)
+        assert !app_de_t3_abierta("/Applications/T3 Code (Beta).app/Contents/Frameworks/Helper --type=gpu\n/Applications/T4.app/Contents/MacOS/T4", programas)
+    }
+}
+
+@timeout(ms: 60_000)
+test "si T3 no está o se cae al abrir, lo dice y deja insistir" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig {}), LlaveroMemoria } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-arranque-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let base = tmp.path().clone()
+        let casa = "$base/t3"
+        assert arrancar_t3(pedido_en(base)) is .No { .. }
+        t3_que_arranca(casa, false)?
+        let r = arrancar_t3(pedido_en(base))
+        let .Salio { pid } = r else { assert false; return }
+        esperar_que("! kill -0 $pid")
+        let s = app_en(base)
+        s.t3.cerrado = true
+        s.arrancar_t3(true)
+        s.recibir("", .ArrancoT3 { como: r })
+        s.t3.buscando = false
+        s.ordenes.clear()
+        s.buscar_t3(false)
+        let .BuscarT3 { cual } = s.ordenes[0] else { assert false; return }
+        assert cual.lanzado == pid
+        for a in move lo_que_avisa(Busqueda { lanzado: pid, ..buscando_en(casa) }) { s.recibir("", a) }
+        // Falló: no insiste sola en cada búsqueda.
+        assert s.t3.arranque is .Fallo { .. } && piden_arrancar(s) == 0
+        actualizar(mut s, .ArrancarT3)
+        assert piden_arrancar(s) == 1
+        // Y si nunca publica, deja de esperar.
+        s.recibir("", .ArrancoT3 { como: .Salio { pid: 0 } })
+        for _ in 0..70u64 { s.esperar_a_t3() }
+        assert s.t3.arranque is .Fallo { .. }
+    }
+}
+
+test "abrir T3 solo se apaga en General, respeta el desconectado a mano y se ve en la barra y en Environments" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-arranque-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let base = tmp.path().clone()
+        std.sys.Fs.make_dir_all("$base/t3/userdata")?
+        std.sys.write_text("$base/t3/userdata/environment-id", "env-1")?
+        let cerrado: Aviso = .DeT3 { hallazgo: Hallazgo { cerrado: true }, final: true }
+
+        let s = app_en(base)
+        s.t3.omitidos = ["env-1"]
+        s.recibir("", cerrado.clone())
+        assert piden_arrancar(s) == 0
+        actualizar(mut s, .ArrancarT3)
+        assert piden_arrancar(s) == 1 && s.t3.omitidos.is_empty()
+
+        let b = Banco.nuevo(base, "$base/otra.db")
+        b.ajustes("General")
+        b.tocar("$GENERAL/aca/grupo/arranca-t3/cambiar")
+        b.cerrar_ajustes()
+        b.mesa.app.t3.casa = "$base/t3"
+        b.mesa.app.t3.candado = "$base/t3.lock"
+        b.avisar_de("", cerrado.clone())
+        assert piden_arrancar(b.mesa.app) == 0 && b.se_ve("cuerpo/barra/paginas/Devices/aviso/punto")
+        b.tocar("cuerpo/barra/paginas/Devices")
+        let fila = "$PAGINA/contenido-Devices/halladas/grupo/arrancar"
+        b.tocar("$fila/arrancar")
+        assert piden_arrancar(b.mesa.app) == 1 && b.se_ve("$fila/como") && !b.se_ve("$fila/arrancar")
+        let otra = Banco.nuevo(base, "$base/otra.db")
+        otra.mesa.app.cargar()
+        assert !otra.mesa.app.prefiere.arrancar_t3
+    }
+}
+
+/// Con `T4_CAPTURAS`, deja las fotos ahí.
+test "fotos de T3 cerrado" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let carpeta = std.sys.Env.var("T4_CAPTURAS") ?? ""
+        if carpeta.len() == 0 { return }
+        let b = Banco.nuevo("/Users/ada", "")
+        b.mesa.app.t3.casa = "/no/existe"
+        b.mesa.app.t3.candado = "/no/existe/t3.lock"
+        b.avisar_de("", .DeT3 { hallazgo: Hallazgo { cerrado: true }, final: true })
+        for (arranque, como) in [(Arranque.Pidiendo, "abriendo"), (.Fallo { motivo: "T3 Code did not start." }, "fallo")] {
+            b.mesa.app.t3.arranque = arranque.clone()
+            b.mesa.app.conf = Configurando {}
+            assert b.foto("$carpeta/t3-$como-barra.png", 1000.0, 600.0)
+            b.mesa.app.conf = Configurando { abierto: true, seccion: .Some(.Equipos) }
+            assert b.foto("$carpeta/t3-$como-ajustes.png", 1000.0, 600.0)
+        }
+        b.mesa.app.conf = Configurando { abierto: true, seccion: .Some(.General) }
+        assert b.foto("$carpeta/t3-general.png", 1000.0, 700.0)
+    }
+}

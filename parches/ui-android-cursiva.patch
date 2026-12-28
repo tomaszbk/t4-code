@@ -1,0 +1,39 @@
+--- a/host/text_android.c
++++ b/host/text_android.c
+@@ -25,7 +25,7 @@
+ #endif
+ 
+ #define BLOOD_TEXT_LOG_TAG             "BloodAndroid"
+-#define BLOOD_TEXT_FACE_SLOTS          7u
++#define BLOOD_TEXT_FACE_SLOTS          9u
+ #define BLOOD_TEXT_MAX_BYTES           1048576u
+ #define BLOOD_TEXT_MAX_FAMILY_BYTES    4096u
+ #define BLOOD_TEXT_STACK_UTF16         256u
+@@ -40,7 +40,7 @@
+ #define BLOOD_PAINT_LINEAR_TEXT_FLAG   64
+ #define BLOOD_PAINT_SUBPIXEL_TEXT_FLAG 128
+ 
+-static const jint k_face_weights[BLOOD_TEXT_FACE_SLOTS] = { 400, 500, 600, 700, 400, 300, 400 };
++static const jint k_face_weights[BLOOD_TEXT_FACE_SLOTS] = { 400, 500, 600, 700, 400, 300, 400, 400, 600 };
+ 
+ // Widths that Android measured before. Every presented frame measures each visible line again, and
+ // each of those is a call into Java. A full slot is replaced.
+@@ -466,7 +466,7 @@
+     for (uint32_t i = 0u; i < BLOOD_TEXT_FACE_SLOTS; ++i) {
+         jobject base = (i == 4u || i == 6u) ? mono : sans;
+         jobject tf = (*env)->CallStaticObjectMethod(
+-            env, t->cls_typeface, t->tf_create_weight, base, k_face_weights[i], (jint)JNI_FALSE);
++            env, t->cls_typeface, t->tf_create_weight, base, k_face_weights[i], (jint)(i >= 7u));
+         if (!(t->typefaces[i] = jni_take_global(env, tf))) goto done;
+     }
+     ok = true;
+@@ -675,7 +675,8 @@
+     float em = (float)magnitude / 4096.0f;
+     (*env)->CallVoidMethod(env, t->paint, t->paint_set_spacing, (spacing & 1024u) ? -em : em);
+     if (jni_clear_exc(env)) return false;
+-    uint32_t slot = face < BLOOD_TEXT_FACE_SLOTS ? face : 0u;
++    // T4 registers the two Markdown italics at FACE_USER + 1 and FACE_USER + 2.
++    uint32_t slot = face == 17u ? 7u : face == 18u ? 8u : face < 7u ? face : 0u;
+     (*env)->CallVoidMethod(env, t->paint, t->paint_set_text_size, (jfloat)size);
+     if (jni_clear_exc(env)) return false;
+ 

@@ -1,0 +1,118 @@
+/// GTK tiene su propio bucle de mensajes. Mientras se elige, T4 sigue recibiendo
+/// eventos y cancelaciones. Un cambio de hilo o de pregunta invalida el destino.
+namespace t4
+
+pub struct SelectorDeArchivos {
+    proceso: Option<std.sys.IoChild> = .None
+    destino: str = ""
+    pregunta: str = ""
+    carpeta: Option<PedidoCarpeta> = .None
+    salida: std.bytes.Bytes = std.bytes.Bytes.new()
+}
+
+priv fn programa_del_selector(inicio: Option<str>) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
+    let yo = std.sys.Process.self_path()?
+    let dir = std.path.parent(yo) ?? ""
+    let cmd = std.sys.command(std.path.join(dir, "lib/t4-voz"))
+    if inicio is .Some(ruta) {
+        std.sys.arg(mut cmd, "--carpeta")
+        std.sys.arg(mut cmd, ruta)
+    } else { std.sys.arg(mut cmd, "--archivos") }
+    std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true })?
+}
+
+pub fn SelectorDeArchivos.preparar(mut x: SelectorDeArchivos, mut s: App, pregunta: str) -> bool {
+    let carpeta = std.mem.take(mut s.carpeta_adjunta)
+    if !x.destino.is_empty() {
+        s.aviso = "Finish choosing in the open dialog"
+        return false
+    }
+    if carpeta is .Some(p) {
+        if carpeta != s.pedido_de_carpeta(p.pregunta) { return false }
+        x.destino = p.destino.clone()
+        x.pregunta = p.pregunta.clone()
+        x.carpeta = move carpeta
+    } else {
+        x.destino = s.destino_de_adjuntos(pregunta)
+        if x.destino.is_empty() { return false }
+        x.pregunta = pregunta.clone()
+    }
+    true
+}
+
+pub fn SelectorDeArchivos.abrir(mut x: SelectorDeArchivos, mut s: App, pregunta: str) -> bool needs { std.sys.Process } {
+    if !x.preparar(mut s, pregunta) { return false }
+    let inicio: Option<str> = if x.carpeta is .Some(_) { .Some(s.inicio_de_carpeta()) } else { .None }
+    let p = try { programa_del_selector(inicio)? } catch {
+        std.sys.IoError { .. } => {
+            s.aviso = if inicio is .Some(_) { "Could not open the folder picker" } else { "Could not open the file picker. Check the T4 installation." }
+            x.cerrar()
+            return false
+        },
+    }
+    let anterior = std.mem.replace(mut x.proceso, .Some(move p))
+    if move anterior is .Some(viejo) { std.sys.IoChild.abort(move viejo) }
+    true
+}
+
+pub fn SelectorDeArchivos.terminar(move x: SelectorDeArchivos) needs { std.sys.Process } {
+    let SelectorDeArchivos { proceso, .. } = move x
+    if move proceso is .Some(p) { std.sys.IoChild.abort(move p) }
+}
+
+pub fn SelectorDeArchivos.cerrar(mut x: SelectorDeArchivos) needs { std.sys.Process } {
+    let anterior = std.mem.take(mut x.proceso)
+    if move anterior is .Some(p) { std.sys.IoChild.abort(move p) }
+    x.destino = ""
+    x.pregunta = ""
+    x.carpeta = .None
+    x.salida = std.bytes.Bytes.new()
+}
+
+priv fn seleccion_de_archivos(datos: [u8]) -> Option<Vec<str>> {
+    let json = std.text.from_utf8_slice(datos) ?? return .None
+    let rutas = std.json.decode<Vec<str>>(json) ?? return .None
+    for ruta in rutas { if !ruta_local_valida(ruta) { return .None } }
+    .Some(rutas)
+}
+
+pub fn SelectorDeArchivos.vigente(x: SelectorDeArchivos, s: App) -> bool {
+    if x.carpeta is .Some(_) { return x.carpeta == s.pedido_de_carpeta(x.pregunta) }
+    !x.destino.is_empty() && x.destino == s.destino_de_adjuntos(x.pregunta)
+}
+
+/// Los dos selectores devuelven [] al cancelar. Una carpeta nunca pasa por la
+/// preparación de archivos, ni siquiera si la respuesta nativa es inválida.
+pub fn SelectorDeArchivos.entregar(mut x: SelectorDeArchivos, mut s: App, rutas: Option<Vec<str>>) needs { std.sys.Fs, std.sys.Process } {
+    if x.destino.is_empty() { return }
+    let vigente = x.vigente(s)
+    let pregunta = x.pregunta.clone()
+    let carpeta = x.carpeta is .Some(_)
+    x.cerrar()
+    if !vigente {
+        s.aviso = if carpeta { "The draft changed. Choose the folder again." } else { "The destination changed. Choose the files again." }
+        return
+    }
+    if rutas is .Some(elegidas) {
+        if elegidas.is_empty() { return }
+        if !carpeta { adjuntar_con_tipos(mut s, pregunta, elegidas, []); return }
+        if elegidas.len() == 1 { s.mencionar_carpeta(pregunta, elegidas[0]); return }
+    }
+    s.aviso = if carpeta { "Could not read the selected folder" } else { "Could not read the selected files. Check the T4 desktop dependencies." }
+}
+
+pub fn SelectorDeArchivos.atender(mut x: SelectorDeArchivos, mut s: App) -> bool needs { std.sys.Fs, std.sys.Process } {
+    if x.destino.is_empty() { return false }
+    if !x.vigente(s) { x.entregar(mut s, .None); return true }
+    let .Some(p) = move x.proceso else { x.proceso = .None; x.entregar(mut s, .None); return true }
+    let leidos = try { p.read_stdout_within(mut x.salida, 500_000)? } catch {
+        std.sys.IoError { kind: .TimedOut, .. } => 1u64,
+        std.sys.IoError { .. } => { x.proceso = .Some(move p); x.entregar(mut s, .None); return true },
+    }
+    x.proceso = .Some(move p)
+    let datos = x.salida.view_of()
+    if leidos > 0 && datos.len() < 1024 * 1024 { return false }
+    let rutas: Option<Vec<str>> = if leidos > 0 { .None } else { seleccion_de_archivos(datos) }
+    x.entregar(mut s, rutas)
+    true
+}

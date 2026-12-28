@@ -1,0 +1,441 @@
+/// Las imágenes del chat y las que se van a mandar: de bytes a algo que se pueda dibujar.
+namespace t4
+
+/// Qué imagen es, por cómo empieza. `None` si no es una que T3 muestre.
+pub fn tipo_de_imagen(b: [u8]) -> Option<str> {
+    if b.len() >= 8 && b[0] == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G' { return .Some("image/png") }
+    if b.len() >= 3 && b[0] == 0xff && b[1] == 0xd8 && b[2] == 0xff { return .Some("image/jpeg") }
+    if b.len() >= 6 && b[0] == 'G' && b[1] == 'I' && b[2] == 'F' && b[3] == '8' { return .Some("image/gif") }
+    if b.len() >= 12 && b[0] == 'R' && b[1] == 'I' && b[2] == 'F' && b[3] == 'F' && b[8] == 'W' && b[9] == 'E' && b[10] == 'B' && b[11] == 'P' { return .Some("image/webp") }
+    .None
+}
+
+/// `ancho` por `alto`, achicado para que entre en `tope_ancho` por `tope_alto` sin deformarse.
+pub fn que_entre(ancho: u64, alto: u64, tope_ancho: f32, tope_alto: f32) -> ui.Size {
+    let (w, h) = (std.num.max(ancho, 1).to_f32(), std.num.max(alto, 1).to_f32())
+    let k = std.num.min(1.0, std.num.min(tope_ancho / w, tope_alto / h))
+    ui.Size { w: w * k, h: h * k }
+}
+
+/// El ícono de un proyecto, centrado en un cuadrado de `LADO_FAVICON`. Vacío si no se sabe dibujar: queda la sigla.
+priv fn preparar_favicon(bytes: [u8]) -> Vec<u8> {
+    try {
+        let texto = if tipo_de_imagen(bytes) is .None { std.text.from_utf8_lossy(bytes) } else { "" }
+        if texto.contains("<svg") {
+            // `pkg/svg` no escribe letras: sin ellas el dibujo no se entiende.
+            if texto.contains("<text") { return [] }
+            return try { (move svg.render(bytes, LADO_FAVICON, LADO_FAVICON)?).pixels } catch { svg.Error.CanvasTooLarge { .. } | svg.Error.InvalidDimension | svg.Error.LimitExceeded => [] }
+        }
+        let i = image.decode(png_de_ico(bytes), image.Caps.default())?
+        let t = que_entre(i.w.to_u64(), i.h.to_u64(), LADO_FAVICON.to_f32(), LADO_FAVICON.to_f32())
+        let (w, h) = (std.num.max(t.w.to_u32(), 1), std.num.max(t.h.to_u32(), 1))
+        if w != i.w || h != i.h { i = image.resize(i, w, h)? }
+        let out = std.Vec.filled<u8>(LADO_FAVICON * LADO_FAVICON * 4, 0)
+        let (dx, dy) = ((LADO_FAVICON - w.to_u64()) / 2, (LADO_FAVICON - h.to_u64()) / 2)
+        for y in 0..h.to_u64() { for x in 0..w.to_u64() * 4 { out[((y + dy) * LADO_FAVICON + dx) * 4 + x] = i.pixels[y * w.to_u64() * 4 + x] } }
+        out
+    } catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => [] }
+}
+
+/// Un `.ico` es una caja con varios tamaños: el PNG más grande que tenga. Lo que no es un `.ico` queda igual.
+pub fn png_de_ico(b: [u8]) -> [u8] {
+    if b.len() < 22 || b[0] != 0 || b[1] != 0 || b[2] != 1 || b[3] != 0 { return b }
+    let (desde, largo) = (0u64, 0u64)
+    for k in 0..b[4].to_u64() {
+        let e = 6 + k * 16
+        if e + 16 > b.len() { break }
+        let tam = entero_de(b, e + 8)
+        let lugar = entero_de(b, e + 12)
+        if lugar + tam <= b.len() && tam > largo && tipo_de_imagen(b[lugar..lugar + tam]) == .Some("image/png") {
+            desde = lugar
+            largo = tam
+        }
+    }
+    b[desde..desde + largo]
+}
+
+priv fn entero_de(b: [u8], i: u64) -> u64 { b[i].to_u64() + b[i + 1].to_u64() * 256 + b[i + 2].to_u64() * 65_536 + b[i + 3].to_u64() * 16_777_216 }
+
+priv fn preparar_imagen(id: str, bytes: [u8]) -> Aviso {
+    if id.starts_with("icono:") { return .Imagen { id: id.clone(), ancho: LADO_FAVICON, alto: LADO_FAVICON, rgba: preparar_favicon(bytes) } }
+    try {
+        let i = image.decode(bytes, image.Caps.default())?
+        let t = que_entre(i.w.to_u64(), i.h.to_u64(), LADO_IMAGEN.to_f32(), LADO_IMAGEN.to_f32())
+        let (w, h) = (std.num.max(t.w.to_u32(), 1), std.num.max(t.h.to_u32(), 1))
+        if w < i.w || h < i.h { i = image.resize(i, w, h)? }
+        .Imagen { id: id.clone(), ancho: i.w.to_u64(), alto: i.h.to_u64(), rgba: i.pixels.clone() }
+    } catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => .Imagen { id: id.clone(), ancho: 0, alto: 0, rgba: [] } }
+}
+
+// --- Las que se están mirando ---
+
+@derive(Copy, Eq) pub enum EstadoImagen { Bajando, Lista, Rota }
+
+/// Una imagen del chat (por su id de adjunto) o de lo que se va a mandar (`local:…`).
+pub struct Imagen {
+    pub id: str
+    pub estado: EstadoImagen
+    pub ancho: u64 = 0
+    pub alto: u64 = 0
+    /// Lo que falta pasarle a la ventana; queda vacío cuando ya lo tiene.
+    pub rgba: Vec<u8> = []
+    pub original: Vec<u8> = []
+    pub textura: ui.ImageId = ui.ImageId.none()
+    /// El ícono de un proyecto, además, sin color: para los hilos pospuestos y terminados.
+    pub gris: ui.ImageId = ui.ImageId.none()
+    /// Y ya apagado sobre la barra de la Mac, la oscura y la clara.
+    pub apagada_oscura: ui.ImageId = ui.ImageId.none()
+    pub apagada_clara: ui.ImageId = ui.ImageId.none()
+}
+
+/// La misma imagen sin color.
+pub fn en_grises(rgba: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(rgba.len())
+    for i in 0..rgba.len() / 4 {
+        let (r, g, b) = (rgba[i * 4].to_u32(), rgba[i * 4 + 1].to_u32(), rgba[i * 4 + 2].to_u32())
+        let y = ((r * 54 + g * 183 + b * 19) / 256).to_u8()
+        out.push(y)
+        out.push(y)
+        out.push(y)
+        out.push(rgba[i * 4 + 3])
+    }
+    out
+}
+
+/// El `opacity-40 grayscale` de T3 sobre un fondo. Va mezclado de antes porque `ui` suma la luz y no los números del color:
+/// con una opacidad sola, lo claro del dibujo queda mucho más claro que en un navegador.
+pub fn apagada(rgba: [u8], fondo: [u32; 3]) -> Vec<u8> {
+    let out = en_grises(rgba)
+    for i in 0..out.len() / 4 { for c in 0..3 { out[i * 4 + c] = ((out[i * 4 + c].to_u32() * 2 + fondo[c] * 3) / 5).to_u8() } }
+    out
+}
+
+pub fn App.imagen(s: App, id: str) -> Option<u64> {
+    for i in 0..s.imagenes.len() { if s.imagenes[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// Cuántas de la conversación se tienen a la vez. Una ventana admite 256 texturas contando los íconos, y pasadas esas `ui` no
+/// dibuja las nuevas ni avisa (anomalyco/blood#2078). En el celular además pesan.
+pub fn App.tope_de_fotos(s: App) -> u64 { if s.movil.activo { 24 } else { 40 } }
+
+/// Una imagen que está en la computadora del hilo. El hilo va en la clave: dos pueden nombrar la misma ruta.
+pub fn App.id_de_archivo(s: App, ruta: str, raiz: str) -> str {
+    let r = ruta.trim()
+    if r.starts_with("file://") { r = r[7..r.len()].clone() }
+    if raiz.len() > 0 && !r.starts_with("/") && !r.starts_with("~") { r = std.path.join(raiz, if r.starts_with("./") { r[2..r.len()].clone() } else { r }) }
+    "media:${s.hilo}|$r"
+}
+
+/// La de un `![…](destino)`: una página, o un archivo del hilo.
+pub fn App.id_de_imagen_de_texto(s: App, destino: str) -> str {
+    let bajo = destino.lower()
+    if bajo.starts_with("http://") || bajo.starts_with("https://") { return "web:$destino" }
+    s.id_de_archivo(descifrar(destino), if s.lugar_de_trabajo() is .Some(l) { l.1.clone() } else { "" })
+}
+
+/// Las de un renglón de la conversación. Las que se están leyendo todavía no se piden.
+priv fn App.fotos_de(s: App, r: Renglon, raiz: str) -> Vec<str> {
+    match r {
+        .Fotos { fotos, .. } => [s.id_de_archivo(f.ruta, raiz) for f in fotos if !f.falta],
+        .Entrada { cual } | .Adentro { cual } => {
+            let out = [a.id.clone() for a in s.items[cual].adjuntos if a.imagen]
+            for q in s.items[cual].preguntas {
+                for a in q.adjuntos { if a.imagen { out.push(a.id.clone()) } }
+                if s.items[cual].activo { for o in q.opciones { if !o.previa.is_empty() {
+                    for b in bloques_de(o.previa) { for x in b.imagenes { out.push(s.id_de_imagen_de_texto(x)) } }
+                } } }
+            }
+            if cual < s.bloques.len() { for b in s.bloques[cual] { for x in b.imagenes { out.push(s.id_de_imagen_de_texto(x)) } } }
+            out
+        },
+        _ => [],
+    }
+}
+
+/// Las que hacen falta, hasta el tope: primero las que se están viendo y después de la más nueva a la más vieja.
+pub fn App.fotos_que_van(s: App) -> Vec<str> {
+    let raiz = if s.lugar_de_trabajo() is .Some(l) { l.1.clone() } else { "" }
+    let out: Vec<str> = []
+    let tope = s.tope_de_fotos()
+    for q in s.cola { for f in q.adjuntos { if f.imagen && out.len() < tope { out.push(f.id.clone()) } } }
+    for id in s.fotos_a_la_vista { if out.len() < tope && !out.contains(id) { out.push(id.clone()) } }
+    let filas = s.renglones()
+    for i in 0..filas.len() {
+        let suyas = s.fotos_de(filas[filas.len() - 1 - i], raiz)
+        for k in 0..suyas.len() {
+            let id = suyas[suyas.len() - 1 - k]
+            if out.len() < tope && !out.contains(id) { out.push(id.clone()) }
+        }
+    }
+    out
+}
+
+/// Una de la conversación: las que se van a mandar y los íconos no cuentan ni se sueltan.
+priv fn Imagen.del_chat(i: Imagen) -> bool { !i.id.starts_with("local:") && !i.id.starts_with("icono:") }
+
+/// Pide las que faltan, una vez cada una, y suelta las que no entran: se vuelven a pedir si se llega hasta ellas.
+pub fn App.pedir_imagenes(mut s: App) {
+    if s.hilo.len() == 0 || !(s.enlace() is .EnLinea) { return }
+    let van = s.fotos_que_van()
+    let faltan = [id.clone() for id in van if s.imagen(id) is .None]
+    let hay = faltan.len()
+    for i in s.imagenes { if i.del_chat() && !(i.estado is .Rota) { hay += 1 } }
+    for i in move std.mem.take(mut s.imagenes) {
+        if hay > s.tope_de_fotos() && i.del_chat() && !(i.estado is .Rota) && i.id != s.ampliada && !van.contains(i.id) {
+            hay -= 1
+            if !i.textura.is_none() { s.texturas_viejas.push(i.textura) }
+        } else { s.imagenes.push(move i) }
+    }
+    for id in faltan {
+        s.imagenes.push(Imagen { id: id.clone(), estado: .Bajando })
+        s.pedir_foto(id, id)
+    }
+}
+
+pub fn App.pedir_foto(mut s: App, id: str, pedido: str) {
+    if id.starts_with("web:") {
+        s.ordenes.push(.Bajar { id: pedido.clone(), servidor: s.servidor.clone(), url: id[4..id.len()].clone() })
+        return
+    }
+    let servidor = s.servidor.clone()
+    let recurso = if id.starts_with("media:") {
+        let (hilo, ruta) = cortar_en(id[6..id.len()].clone(), "|")
+        "{\"_tag\":\"media-file\",\"threadId\":${js(hilo)},\"path\":${js(ruta)}}"
+    } else { "{\"_tag\":\"attachment\",\"attachmentId\":${js(id)}}" }
+    s.encargar(servidor, .Preguntar { de: .Imagen { id: pedido.clone() }, metodo: "assets.createUrl", carga: "{\"resource\":$recurso}" })
+}
+
+/// Con más imágenes que lugar, tiene las que se están viendo. Verdadero si pidió alguna.
+pub fn App.mirar_fotos(mut s: App, escena: ui.Scene<Msg>, lista: ui.Id) -> bool {
+    let hay: u64 = 0
+    for i in s.imagenes { if i.del_chat() { hay += 1 } }
+    if hay < s.tope_de_fotos() || s.hilo.len() == 0 { return false }
+    let caja = escena.rect_of(lista) ?? return false
+    let raiz = if s.lugar_de_trabajo() is .Some(l) { l.1.clone() } else { "" }
+    let ven: Vec<str> = []
+    for r in s.renglones() {
+        let suyas = s.fotos_de(r, raiz)
+        if suyas.is_empty() { continue }
+        let donde = escena.rect_of(lista.child(s.nodo_de(r))) ?? continue
+        if donde.y + donde.h < caja.y || donde.y > caja.y + caja.h { continue }
+        for id in suyas { if !ven.contains(id) { ven.push(id.clone()) } }
+    }
+    if ven == s.fotos_a_la_vista { return false }
+    s.fotos_a_la_vista = ven
+    s.pedir_imagenes()
+    true
+}
+
+/// Pide los íconos de los proyectos, una vez por cada uno.
+pub fn App.pedir_iconos(mut s: App) {
+    for q in s.equipos.clone() {
+        if !(q.enlace is .EnLinea) { continue }
+        for p in s.remotos.clone() {
+            let id = "icono:${p.clave()}"
+            if p.servidor != q.servidor.id || p.icono.texto.len() > 0 || s.imagen(id) is .Some(_) { continue }
+            s.imagenes.push(Imagen { id: id.clone(), estado: .Bajando })
+            let cual = if p.favicon.len() > 0 { ",\"path\":${js(p.favicon)}" } else { "" }
+            s.encargar(p.servidor, .Preguntar { de: .Imagen { id }, metodo: "assets.createUrl", carga: "{\"resource\":{\"_tag\":\"project-favicon\",\"cwd\":${js(p.ruta)}$cual}}" })
+        }
+    }
+}
+
+/// El servidor dijo de dónde bajarla. `dijo` es el valor y el error.
+pub fn App.lugar_de_imagen(mut s: App, servidor: str, id: str, dijo: (str, str)) {
+    let (valor, error) = dijo
+    if !s.lupa.pedido.is_empty() && id == s.lupa.pedido {
+        let url = txt(std.json.Cursor.new(valor), "relativeUrl")
+        if !error.is_empty() || url.is_empty() || servidor != s.servidor || s.equipo(servidor) is .None {
+            s.lupa.error = "Could not load the image"
+            s.lupa.pedido = ""
+        } else if s.equipo(servidor) is .Some(k) {
+            s.ordenes.push(.Bajar { id: id.clone(), servidor: servidor.clone(), url: "${s.equipos[k].servidor.direccion}$url" })
+        }
+        return
+    }
+    let i = s.imagen(id) ?? return
+    if s.imagenes[i].del_chat() && servidor != s.servidor { return }
+    // Se cortó antes de preguntar: no es que falte, y al volver se pide de nuevo.
+    if error == "Not connected" && s.imagenes[i].del_chat() {
+        let _ = s.imagenes.remove(i) ?? return
+        return
+    }
+    let k = s.equipo(servidor) ?? return
+    try {
+        let c = std.json.Cursor.new(valor)
+        let url = c.field("relativeUrl")?.as_str()?
+        // Con la medida, su lugar ya queda del tamaño que va a tener.
+        if hay(c, "imageDimensions") is .Some(m) {
+            s.imagenes[i].ancho = m.u64_or("width", 0)?
+            s.imagenes[i].alto = m.u64_or("height", 0)?
+        }
+        if url.ends_with("project-favicon-missing") {
+            s.imagenes[i].estado = .Rota
+            return
+        }
+        s.ordenes.push(.Bajar { id: id.clone(), servidor: servidor.clone(), url: "${s.equipos[k].servidor.direccion}$url" })
+    } catch { std.json.Bad { .. } => s.imagenes[i].estado = .Rota }
+}
+
+/// Conserva adjuntos inmutables del mismo servidor. Los archivos del proyecto y las URL pueden cambiar.
+pub fn App.soltar_imagenes(mut s: App) {
+    s.ver_foto("")
+    s.fotos_a_la_vista = []
+    let quedan: u64 = if s.movil.activo { 16 * 1024 * 1024 } else { 48 * 1024 * 1024 }
+    let mismo = !s.servidor.is_empty() && s.servidor_fotos == s.servidor
+    s.servidor_fotos = s.servidor.clone()
+    // Los últimos adjuntos se agregan al final. Si se llena el cupo, liberar primero los viejos.
+    let guardadas: Vec<Imagen> = []
+    while !s.imagenes.is_empty() {
+        let i = s.imagenes.pop() ?? break
+        if !i.del_chat() { guardadas.push(move i); continue }
+        let peso = if i.estado is .Lista { i.ancho * i.alto * 4 } else { 0u64 }
+        if mismo && i.estado is .Lista && !i.id.starts_with("media:") && !i.id.starts_with("web:") && peso <= quedan {
+            quedan -= peso
+            guardadas.push(move i)
+        } else if !i.textura.is_none() { s.texturas_viejas.push(i.textura) }
+    }
+    while !guardadas.is_empty() { s.imagenes.push(guardadas.pop() ?? break) }
+}
+
+/// No duplicar en RAM las 40 texturas. Conservamos sólo los últimos píxeles para el zoom y el lápiz.
+pub fn App.retener_pixeles(mut s: App, i: u64, move rgba: Vec<u8>) {
+    if s.imagenes[i].id == RECORTE_VISOR || s.imagenes[i].id.starts_with("icono:") { return }
+    let quedan: u64 = if s.movil.activo { 10 * 1024 * 1024 } else { 24 * 1024 * 1024 }
+    if rgba.len() > quedan { return }
+    quedan -= rgba.len()
+    for n in 0..s.imagenes.len() {
+        let j = s.imagenes.len() - 1 - n
+        if i == j { continue }
+        let peso = s.imagenes[j].original.len()
+        if peso <= quedan { quedan -= peso } else { s.imagenes[j].original = [] }
+    }
+    s.imagenes[i].original = rgba
+}
+
+pub fn App.cargando_fotos(s: App) -> bool {
+    for i in s.imagenes { if i.estado is .Bajando && i.del_chat() { return true } }
+    !s.lupa.pedido.is_empty()
+}
+
+/// Le pasa a la ventana las imágenes nuevas y le devuelve las que ya no se usan. Verdadero si hay que
+/// dibujar.
+pub fn App.acomodar_texturas(mut s: App, mut sh: ui.Window) -> bool needs { ui.WindowHost } {
+    // Todas las Mac de hoy tienen dos píxeles por punto; en una pantalla vieja se achican.
+    s.preparar_iconos(2.0)
+    for t in std.mem.take(mut s.texturas_viejas) { sh.release_image(t) }
+    let hubo = !s.iconos.nuevos.is_empty()
+    // La letra del código de T3: pide SF Mono, que en una Mac común no está instalada para las apps, y cae en Menlo.
+    if s.iconos.menlo is .None { s.iconos.menlo = .Some(!std.os.linux() && sh.font(ui.FACE_USER, "Menlo", 0)) }
+    for n in move std.mem.take(mut s.iconos.nuevos) { s.iconos.poner(n.clave, sh.upload_image(n.rgba, n.lado, n.lado)) }
+    for i in 0..s.imagenes.len() {
+        if s.imagenes[i].rgba.is_empty() { continue }
+        let rgba = std.mem.take(mut s.imagenes[i].rgba)
+        if s.imagenes[i].id.starts_with("icono:") {
+            let (w, h) = (s.imagenes[i].ancho, s.imagenes[i].alto)
+            if s.movil.activo { s.imagenes[i].gris = sh.upload_image(en_grises(rgba), w, h) } else {
+                s.imagenes[i].apagada_oscura = sh.upload_image(apagada(rgba, [0x16, 0x18, 0x1e]), w, h)
+                s.imagenes[i].apagada_clara = sh.upload_image(apagada(rgba, [0xf3, 0xf4, 0xf6]), w, h)
+            }
+        }
+        s.imagenes[i].textura = sh.upload_image(rgba, s.imagenes[i].ancho, s.imagenes[i].alto)
+        s.retener_pixeles(i, move rgba)
+        hubo = true
+    }
+    hubo
+}
+
+/// El nombre del archivo de una imagen.
+priv fn nombre_de_foto(id: str) -> str {
+    let i = id.find("|") catch { std.NotFound => return nombre_de(cortar_en(id, "?").0) }
+    nombre_de(id[i + 1..id.len()].clone())
+}
+
+/// Imágenes una al lado de la otra, en los renglones que hagan falta; cada una de hasta `alto` y del ancho que le toque. Un id
+/// vacío es una que todavía se está leyendo. En el celular, de a dos por renglón como en T3.
+priv fn galeria(s: App, e: Estilos, clave: str, ids: [str], alto: f32, ancho: f32, mut v: ui.View<Msg>) {
+    let entra = if e.movil && alto <= 160.0 { (ancho - 8.0) / 2.0 - 2.0 } else { ancho - 2.0 }
+    if !e.movil && alto == 160.0 && ids.len() > 1 && clave == "fotos" {
+        let columnas = std.num.min(ids.len(), if ancho > 460.0 { 3u64 } else { 2u64 })
+        entra = (ancho + 8.0) / columnas.to_f32() - 10.0
+    }
+    let medidas: Vec<ui.Size> = []
+    let filas: Vec<Vec<u64>> = []
+    let usado: f32 = 0.0
+    for k in 0..ids.len() {
+        let im = s.imagen(ids[k])
+        let (w, h): (u64, u64) = if im is .Some(i) && s.imagenes[i].ancho > 0 { (s.imagenes[i].ancho, s.imagenes[i].alto) } else { (1600, 900) }
+        let m = que_entre(w, h, entra, alto)
+        // En píxeles enteros, para que el borde quede parejo.
+        m = ui.Size { w: std.f32.floor(m.w * 2.0) / 2.0, h: std.f32.floor(m.h * 2.0) / 2.0 }
+        if im is .Some(i) && s.imagenes[i].estado is .Rota { m = ui.Size { w: std.num.min(entra, 240.0 * e.k), h: 32.0 * e.k } }
+        if filas.is_empty() || usado + 10.0 + m.w > ancho {
+            filas.push([])
+            usado = m.w + 2.0
+        } else { usado += 10.0 + m.w }
+        filas[filas.len() - 1].push(k)
+        medidas.push(m)
+    }
+    v.col(clave, ui.Box { w: .Hug, max_w: ancho, gap: 8.0 }) { mut v =>
+        for n in 0..filas.len() {
+            v.row("f-$n", ui.Box { w: .Hug, gap: 8.0 }) { mut v =>
+                for k in filas[n] {
+                    let m = medidas[k]
+                    let caja = ui.Box { w: .Fixed { pt: m.w + 2.0 }, h: .Fixed { pt: m.h + 2.0 }, align: .Center, gap: 6.0, style: e.foto }
+                    let im = s.imagen(ids[k])
+                    let i = if im is .Some(i) && !(s.imagenes[i].estado is .Bajando) { i } else {
+                        v.rect("x-$k", ui.Box { style: e.foto_vacia, ..caja })
+                        continue
+                    }
+                    let nombre = nombre_de_foto(ids[k])
+                    if s.imagenes[i].estado is .Rota {
+                        v.row("x-$k", ui.Box { style: e.foto_vacia, pad: ui.Insets.xy(8.0, 0.0), ..caja }) { mut v =>
+                            v.describe(0, "$nombre could not be loaded")
+                            icono(e, "icono", .Imagen, .Tenue, 16.0, mut v)
+                            v.text("nombre", recortar(nombre, e.pt(12.0, 12.5), m.w - 16.0 - 24.0 * e.k), e.tenue)
+                        }
+                        continue
+                    }
+                    v.col("x-$k", ui.Box { justify: .Center, ..caja }) { mut v =>
+                        v.on_click(.Ampliar { id: ids[k].clone() })
+                        v.describe(0, "Open $nombre")
+                        v.image("imagen", m, s.imagenes[i].textura)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// La galería recibe el ancho interior real, que en una burbuja es menor al del chat.
+priv fn traidos_de(s: App, e: Estilos, archivos: [Adjunto], ancho: f32, mut v: ui.View<Msg>) {
+    if archivos.is_empty() { return }
+    let fotos = [a.id.clone() for a in archivos if a.imagen]
+    v.col("adjuntos", ui.Box { w: .Hug, max_w: ancho, gap: 8.0 }) { mut v =>
+        if !fotos.is_empty() { galeria(s, e, "fotos", fotos, 160.0, ancho, mut v) }
+        for a in archivos {
+            if a.imagen { continue }
+            v.col("a-${a.id}", ui.Box { w: .Hug, max_w: ancho }) { mut v =>
+                let letra = v.lookup_style(e.boton).font
+                let nombre = encajar("${a.nombre} · ${medida(a.bytes)}", letra, letra.effective_pt(), ancho - 32.0, mut v)
+                v.button_styled("abrir", nombre, e.boton, .VerHtml { id: a.id.clone() })
+            }
+        }
+    }
+}
+
+/// `820 KB`, `3.4 MB`, `1.2 GB`.
+pub fn medida(bytes: u64) -> str {
+    if bytes >= GIB { return gib(bytes) }
+    if bytes < 1_048_576 { return "${(bytes + 1023) / 1024} KB" }
+    let decimas = bytes * 10 / 1_048_576
+    "${decimas / 10}.${decimas % 10} MB"
+}
+
+test "un ícono sin color conserva su forma" {
+    let g = en_grises([255, 0, 0, 255, 0, 0, 255, 128, 90, 90, 90, 0])
+    assert g[0] == g[1] && g[1] == g[2] && g[3] == 255 && g[7] == 128 && g[8] == 90
+    let a = apagada([255, 255, 255, 255, 0, 0, 0, 0], [22, 24, 30])
+    assert a[0] == 115 && a[1] == 116 && a[2] == 120 && a[3] == 255 && a[7] == 0
+}

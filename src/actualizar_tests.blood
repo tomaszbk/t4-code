@@ -1,0 +1,691 @@
+namespace t4
+
+/// Una llave de prueba: la de verdad no aparece en ninguna.
+priv fn semilla_de_prueba() -> [u8; 32] { [7u8; 32] }
+priv fn llave_de_prueba() -> [u8; 32] { std.crypto.ed25519_public(semilla_de_prueba()) }
+
+/// El `latest.json` de la 0.1.205, tal como está publicado, sin sus notas.
+priv const PUBLICADA_ANTES: str = r#"{"version":"0.1.205","file":"T4-mac.zip","sha256":"42cc145af69fa54828f5408f1110db25ecdef18331dfeb31f09724b9c97f20e8","size":35671738,"android":{"file":"T4-android.apk","sha256":"1f36d835ccf495e3e1605f08ebb6eab20c1f1ded965bdbed2501edc99d201180","size":34416153},"notes":["Una \"nota\"","ñandú"]}"#
+
+priv fn firmado(release: str) -> str {
+    let firma = std.enc.hex_str(std.crypto.ed25519_sign_bytes(semilla_de_prueba(), std.bytes.of_str(release)))
+    "{\"release\":${js(release)},\"signature\":\"$firma\"}"
+}
+
+priv fn anunciada(version: str) -> Publicada {
+    let huella = huella_de(std.bytes.of_str("abc"))
+    Publicada {
+        version: version.clone(), mac: Paquete { archivo: "T4-mac.zip", sha256: huella.clone(), peso: 3 }
+        android: .Some(Paquete { archivo: "T4-android.apk", sha256: huella, peso: 3 }), notas: ["Una \"nota\"", "ñandú"]
+    }
+}
+
+test "las versiones se comparan por número" {
+    assert mas_nueva("0.2.0", "0.1.205") && mas_nueva("0.2.1", "0.2.0") && mas_nueva("0.10.0", "0.9.9") && mas_nueva("1.0.0", "0.99.99")
+    assert !mas_nueva("0.2.0", "0.2.0") && !mas_nueva("0.1.205", "0.2.0") && !mas_nueva("0.2.0", "0.2.1")
+    for mala in ["", "0.2", "0.2.0.1", "v0.3.0", "0.3.0-beta", "0..3", "0.3.x", "0.3.-1", "9999999999.0.0"] { assert numeros(mala) is .None && !mas_nueva(mala, "0.0.1") }
+    assert numeros(VERSION) is .Some(_) && mas_nueva(VERSION, "0.1.205") && llave_de(LLAVE_PUBLICA) is .Some(_)
+}
+
+test "latest.json: solo el firmado, y con el formato de la 0.1.205" {
+    let p = anunciada("0.2.1")
+    let bueno = armar_feed(p, semilla_de_prueba())
+    assert leer_feed(bueno, llave_de_prueba())? == p
+    // Lo mismo que se publicaba antes, campo por campo y en el mismo orden.
+    let r = std.json.Cursor.new(bueno).field("release")?.as_str()?
+    let h = p.mac.sha256
+    assert r == "{\"version\":\"0.2.1\",\"file\":\"T4-mac.zip\",\"sha256\":\"$h\",\"size\":3,\"android\":{\"file\":\"T4-android.apk\",\"sha256\":\"$h\",\"size\":3},\"notes\":[\"Una \\\"nota\\\"\",\"ñandú\"]}"
+    let vieja = leer_feed(firmado(PUBLICADA_ANTES), llave_de_prueba())?
+    assert vieja.version == "0.1.205" && vieja.mac.peso == 35671738 && vieja.notas == ["Una \"nota\"", "ñandú"]
+    assert vieja.android is .Some(a) && a.archivo == "T4-android.apk" && a.peso == 34416153
+
+    // Un byte distinto, otra llave u otra firma.
+    for malo in [bueno.replace("0.2.1", "0.2.2"), bueno.replace("\\\"size\\\":3", "\\\"size\\\":4"), firmado(PUBLICADA_ANTES).replace("\"signature\":\"", "\"signature\":\"00")] {
+        assert (try { leer_feed(malo, llave_de_prueba())? }) is .Err(FeedMalo.Firma)
+    }
+    assert (try { leer_feed(bueno, std.crypto.ed25519_public([8u8; 32]))? }) is .Err(FeedMalo.Firma)
+    // Los de verdad no aceptan lo que firma la llave de prueba.
+    assert (try { leer_feed(bueno, llave_de(LLAVE_PUBLICA) ?? [0u8; 32])? }) is .Err(FeedMalo.Firma)
+}
+
+/// El `latest.json` de la 0.2.1, tal como se publicó, con una sola nota.
+priv const PUBLICADA_SIN_LINUX: str = r#"{"version":"0.2.1","file":"T4-mac.zip","sha256":"9cdd1136cdcda8f37f87a04f3118c5a53cd8a27df80bc7a16ced3bd2fa1d9f93","size":7349847,"android":{"file":"T4-android.apk","sha256":"45df253c254936fe6111ee84dd646646c2f7ddcf598352834d63788bdc3ce0cb","size":5825998},"notes":["Una nota"]}"#
+
+priv fn de_linux(archivo: str, sha256: str, peso: u64) -> Paquete { Paquete { archivo: archivo.clone(), sha256: sha256.clone(), peso } }
+
+/// Lo que leen de `release` la 0.1.205, la 0.2.0 y la 0.2.1, con sus mismas llamadas: todo por nombre.
+priv fn leer_como_antes(release: str) -> (str, Paquete, Option<Paquete>, Vec<str>) fails { FeedMalo, std.json.Bad } {
+    let r = std.json.Cursor.new(release)
+    let version = r.field("version")?.as_str()?
+    let android: Option<Paquete> = .None
+    if r.opt_field("android")? is .Some(a) && !(a.kind()? is .Null) { android = .Some(leer_paquete(a)?) }
+    let notas: Vec<str> = []
+    if r.opt_field("notes")? is .Some(lista) {
+        let ns = lista
+        while ns.next_elem()? is .Some(n) { notas.push(n.as_str()?) }
+    }
+    (version, leer_paquete(r)?, android, notas)
+}
+
+test "latest.json con Linux: lo de antes lo lee igual, y lo de antes se sigue leyendo" {
+    let sin = leer_feed(firmado(PUBLICADA_SIN_LINUX), llave_de_prueba())?
+    assert sin.linux is .None && sin.version == "0.2.1" && sin.mac.peso == 7349847
+    let con = sin.clone()
+    con.linux = .Some(de_linux("T4-linux-x86_64.tar.gz", huella_de(std.bytes.of_str("abc")), 9000001))
+    let feed = armar_feed(con, semilla_de_prueba())
+    assert leer_feed(feed, llave_de_prueba())? == con
+    // Lo publicado no cambia ni una letra: solo se suma el bloque, antes de las notas.
+    let release = std.json.Cursor.new(feed).field("release")?.as_str()?
+    let bloque = "\"linux\":{\"file\":\"T4-linux-x86_64.tar.gz\",\"sha256\":\"${huella_de(std.bytes.of_str("abc"))}\",\"size\":9000001},"
+    assert release.replace(bloque, "") == PUBLICADA_SIN_LINUX && release.contains("},$bloque\"notes\"")
+    let (version, mac, android, notas) = leer_como_antes(release)?
+    assert version == "0.2.1" && mac == sin.mac && android == sin.android && notas == ["Una nota"]
+    // El bloque también va firmado, y uno roto no se usa.
+    assert (try { leer_feed(feed.replace("9000001", "9000002"), llave_de_prueba())? }) is .Err(FeedMalo.Firma)
+    for r in [release.replace("T4-linux-x86_64.tar.gz", "../t4.tar.gz"), release.replace("9000001", "0"), release.replace("\"file\":\"T4-linux-x86_64.tar.gz\",", "")] {
+        assert (try { leer_feed(firmado(r), llave_de_prueba())? }) is .Err(FeedMalo.Forma)
+    }
+    assert leer_feed(firmado(release.replace(bloque, "\"linux\":null,")), llave_de_prueba())?.linux is .None
+
+    // A cada uno, lo suyo: un procesador para el que no hay paquete no baja el de otro.
+    let lugar = LugarDeVersiones { feed: "", llave: llave_de_prueba(), carpeta: "/u" }
+    assert lugar.paquete(con) == con.android
+    assert LugarDeVersiones { app: "/Applications/T4.app", ..lugar.clone() }.paquete(con) == .Some(con.mac.clone())
+    assert LugarDeVersiones { app: "/o/t4", linux: "x86_64", ..lugar.clone() }.paquete(con) == con.linux
+    assert LugarDeVersiones { app: "/o/t4", linux: "arm64", ..lugar.clone() }.paquete(con) is .None && LugarDeVersiones { app: "/o/t4", linux: "x86_64", ..lugar.clone() }.paquete(sin) is .None
+}
+
+test "un latest.json roto no se usa aunque esté firmado" {
+    for malo in ["", "hola", "{}", "[]", "{\"release\":\"{}\"}", "{\"release\":\"{}\",\"signature\":\"zz\"}"] {
+        assert (try { leer_feed(malo, llave_de_prueba())? }) is .Err(FeedMalo.Forma)
+    }
+    let raros = [
+        "", "{}", PUBLICADA_ANTES.replace("0.1.205", "nueva"), PUBLICADA_ANTES.replace("T4-mac.zip", "../T4-mac.zip"), PUBLICADA_ANTES.replace("T4-android.apk", "a/b.apk")
+        PUBLICADA_ANTES.replace("42cc145a", "42cc"), PUBLICADA_ANTES.replace("35671738", "0"), PUBLICADA_ANTES.replace("35671738", "99999999999"), PUBLICADA_ANTES.replace("\"file\":\"T4-mac.zip\",", "")
+    ]
+    for r in raros { assert (try { leer_feed(firmado(r), llave_de_prueba())? }) is .Err(FeedMalo.Forma) }
+}
+
+// --- Contra un servidor de verdad, en esta computadora ---
+
+/// Sirve la carpeta en un puerto libre, que dice por la salida. `/r/x` reenvía a `/x`, como GitHub.
+priv const SERVIDOR: str = """
+    import http.server, functools, sys
+    class S(http.server.SimpleHTTPRequestHandler):
+        def do_GET(self):
+            if self.path.startswith("/r/"):
+                self.send_response(302); self.send_header("Location", self.path[2:]); self.send_header("Content-Length", "0"); self.end_headers()
+            else: super().do_GET()
+        def log_message(self, *a): pass
+    s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(S, directory=sys.argv[1]))
+    print(s.server_address[1], flush=True)
+    s.serve_forever()
+    """
+
+priv fn servir(carpeta: str) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command("/usr/bin/python3")
+    for a in ["-I", "-c", SERVIDOR.clone(), carpeta.clone()] { std.sys.arg(mut cmd, a) }
+    std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true })?
+}
+
+/// Le encarga algo a la tarea de las versiones y espera lo último que cuenta.
+priv fn encargar_version(lugar: LugarDeVersiones, move paso: PasoVersion, mut partes: Vec<u64>) -> CuentoVersion
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Process, std.tasks.Tasks, http.HostLookup } {
+    let canal = std.sync.Channel.unbounded<Option<(LugarDeVersiones, PasoVersion)>>()
+    let avisos = std.sync.Channel.unbounded<Novedad>()
+    let _ = canal.send(.Some((lugar.clone(), move paso)))
+    let _ = canal.send(.None)
+    renovador(canal, avisos)
+    let fin: CuentoVersion = .Fallo { motivo: "no contó nada" }
+    while avisos.try_recv() is .Ok(n) {
+        if n.aviso is .Version { cuento } { if cuento is .Parte { porciento } { partes.push(porciento) } else { fin = cuento.clone() } }
+    }
+    std.sync.Channel.release(move canal)
+    std.sync.Channel.release(move avisos)
+    fin
+}
+
+/// Un paquete firmado con lo justo para ser T4: su nombre y su versión.
+priv fn app_de_prueba(ruta: str, version: str, quien: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, ErrorVcs } {
+    std.sys.Fs.make_dir_all("$ruta/Contents/MacOS")?
+    std.sys.write_text("$ruta/Contents/Info.plist", """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <plist version="1.0"><dict>
+        <key>CFBundleIdentifier</key><string>$quien</string><key>CFBundleExecutable</key><string>t4</string>
+        <key>CFBundlePackageType</key><string>APPL</string><key>CFBundleShortVersionString</key><string>$version</string>
+        </dict></plist>
+        """)?
+    let _ = correr("/bin/cp", ["/usr/bin/true", "$ruta/Contents/MacOS/t4"], "/")?
+    let _ = correr("/usr/bin/codesign", ["--force", "--sign", "-", ruta.clone()], "/")?
+}
+
+/// Publica en `en` la app de `app`, con esa versión anunciada.
+priv fn publicar_de_prueba(app: str, en: str, version: str) -> Publicada needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, ErrorVcs } {
+    std.sys.Fs.make_dir_all(en)?
+    let _ = correr("/usr/bin/ditto", ["-c", "-k", "--keepParent", app.clone(), "$en/T4-mac.zip"], "/")?
+    std.sys.write_text("$en/T4-android.apk", "abc")?
+    let bytes = std.sys.Fs.read("$en/T4-mac.zip")?
+    let p = anunciada(version)
+    p.mac.sha256 = huella_de(bytes)
+    p.mac.peso = bytes.len()
+    std.sys.write_text("$en/latest.json", armar_feed(p, semilla_de_prueba()))?
+    p
+}
+
+test "busca, baja, comprueba, reemplaza la app y vuelve atrás" {
+    // El paquete de la Mac se arma con `ditto` y `codesign`.
+    if std.os.linux() { return }
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-version-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let base = tmp.path().clone()
+        let (app, feed) = ("$base/aplicaciones/T4.app", "$base/feed")
+        app_de_prueba(app, VERSION, "local.t4")?
+        app_de_prueba("$base/nueva/T4.app", "9.0.1", "local.t4")?
+        let p = publicar_de_prueba("$base/nueva/T4.app", feed, "9.0.1")?
+        let servidor = servir(feed)?
+        defer std.sys.IoChild.abort(move servidor)
+        let dijo = std.bytes.Bytes.new()
+        while !dijo.to_str()?.contains("\n") { let _ = servidor.read_stdout_some(mut dijo)? }
+        // Por `/r` todo pasa por un reenvío, como en GitHub.
+        let lugar = LugarDeVersiones { feed: "http://127.0.0.1:${dijo.to_str()?.trim()}/r", llave: llave_de_prueba(), carpeta: "$base/datos/update", app: app.clone() }
+        let partes: Vec<u64> = []
+
+        assert encargar_version(lugar, .Empezar, mut partes) is .Anterior { version: "" }
+        assert encargar_version(lugar, .Buscar, mut partes) is .Encontrada { cual } && cual == p
+        let bajada = encargar_version(lugar, .Bajar { cual: p.clone() }, mut partes)
+        assert bajada is .Lista { ruta } && ruta == "$base/datos/update/next/T4.app" && version_de(ruta)? == "9.0.1"
+        assert partes.len() > 0 && partes[partes.len() - 1] == 100
+        assert encargar_version(lugar, .Poner { version: "9.0.1" }, mut partes) is .Puesta
+        assert version_de(app)? == "9.0.1" && version_de("$base/datos/update/previous/T4.app")? == VERSION
+        revisar(app, "9.0.1")?
+        // No queda nada a medio hacer al lado de la app ni de los datos.
+        assert std.sys.Fs.list("$base/aplicaciones")?.len() == 1 && !std.sys.Fs.exists("$base/datos/update/previous/T4.new")?
+
+        // Volver es lo mismo al revés, y se puede volver a ir.
+        assert encargar_version(lugar, .Volver, mut partes) is .Puesta
+        assert version_de(app)? == VERSION && version_de("$base/datos/update/previous/T4.app")? == "9.0.1"
+        assert encargar_version(lugar, .Empezar, mut partes) is .Anterior { version: "9.0.1" } && !std.sys.Fs.exists("$base/datos/update/next")?
+
+        // El celular baja el suyo y no lo desempaca.
+        let movil = LugarDeVersiones { feed: lugar.feed.clone(), llave: lugar.llave, carpeta: "$base/movil/update" }
+        assert encargar_version(movil, .Bajar { cual: p.clone() }, mut partes) is .Lista { ruta } && std.sys.Fs.read_text(ruta)? == "abc"
+        std.sys.Fs.make_dir_all("$base/movil/T4/update/next")?
+        assert encargar_version(movil, .Empezar, mut partes) is .Anterior { version: "" }
+        // Lo que ya se bajó no se tira al abrir.
+        assert std.sys.Fs.exists("$base/movil/update/next/T4-android.apk")? && !std.sys.Fs.exists("$base/movil/T4/update")? && std.sys.Fs.exists("$base/movil/T4")?
+
+        // Nada de lo que sigue deja un paquete bajado ni toca la app.
+        let otra_huella = p.clone()
+        otra_huella.mac.sha256 = huella_de(std.bytes.of_str("otra cosa"))
+        let otro_peso = p.clone()
+        otro_peso.mac.peso += 1
+        let otra_version = p.clone()
+        otra_version.version = "9.0.2"
+        let no_esta = p.clone()
+        no_esta.mac.archivo = "no-esta.zip"
+        for malo in [otra_huella, otro_peso, otra_version, no_esta] {
+            assert encargar_version(lugar, .Bajar { cual: malo.clone() }, mut partes) is .Fallo { .. }
+            assert !std.sys.Fs.exists("$base/datos/update/next")? && version_de(app)? == VERSION
+        }
+        // Otra app, o una que se tocó después de firmarla.
+        app_de_prueba("$base/ajena/T4.app", "9.0.3", "local.otra")?
+        let ajena = publicar_de_prueba("$base/ajena/T4.app", feed, "9.0.3")?
+        assert encargar_version(lugar, .Bajar { cual: ajena }, mut partes) is .Fallo { motivo: "The update is not T4." }
+        std.sys.write_text("$base/nueva/T4.app/Contents/MacOS/t4", "otra cosa")?
+        let tocada = publicar_de_prueba("$base/nueva/T4.app", feed, "9.0.1")?
+        assert encargar_version(lugar, .Bajar { cual: tocada }, mut partes) is .Fallo { motivo: "The app inside the update is damaged." }
+
+        // La lista: firmada por otro, rota, vieja y sin servidor.
+        std.sys.write_text("$feed/latest.json", armar_feed(p, [9u8; 32]))?
+        assert encargar_version(lugar, .Buscar, mut partes) is .Fallo { motivo } && motivo.contains("not signed")
+        std.sys.write_text("$feed/latest.json", "<html>")?
+        assert encargar_version(lugar, .Buscar, mut partes) is .Fallo { motivo } && motivo.contains("damaged")
+        for v in [VERSION, "0.1.205"] {
+            std.sys.write_text("$feed/latest.json", armar_feed(anunciada(v), semilla_de_prueba()))?
+            assert encargar_version(lugar, .Buscar, mut partes) is .AlDia
+        }
+        std.sys.Fs.remove("$feed/latest.json")?
+        assert encargar_version(lugar, .Buscar, mut partes) is .Fallo { .. }
+        assert version_de(app)? == VERSION
+    }
+}
+
+/// La carpeta que arma `tools/linux.sh`, con un `t4` que dice ser `dice`.
+priv fn carpeta_de_prueba(ruta: str, version: str, dice: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, ErrorVcs } {
+    std.sys.Fs.make_dir_all("$ruta/lib")?
+    std.sys.write_text("$ruta/VERSION", "$version\n")?
+    std.sys.write_text("$ruta/lib/libwgpu_native.so", "biblioteca $version")?
+    programa_falso("$ruta/t4", "[ \"$$1\" = --version ] || { echo \"$$T4_DATA\" > \"$$(dirname \"$$0\")/../abierta-$version\"; exit; }; echo 'T4 $dice'")?
+}
+
+/// Publica en `en` la carpeta `t4` que está en `de`, con esa versión anunciada.
+priv fn publicar_linux(de: str, en: str, version: str) -> Publicada needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, ErrorVcs } {
+    std.sys.Fs.make_dir_all(en)?
+    let archivo = "T4-linux-x86_64.tar.gz"
+    let _ = correr("tar", ["-czf", "$en/$archivo", "-C", de.clone(), "t4"], "/")?
+    let bytes = std.sys.Fs.read("$en/$archivo")?
+    let p = anunciada(version)
+    p.linux = .Some(de_linux(archivo, huella_de(bytes), bytes.len()))
+    std.sys.write_text("$en/latest.json", armar_feed(p, semilla_de_prueba()))?
+    p
+}
+
+test "en Linux busca, baja, comprueba, reemplaza la carpeta y vuelve atrás" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-linux-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let base = tmp.path().clone()
+        let (app, feed, datos) = ("$base/opt/t4", "$base/feed", "$base/datos/update")
+        carpeta_de_prueba(app, VERSION, VERSION)?
+        carpeta_de_prueba("$base/nueva/t4", "9.0.1", "9.0.1")?
+        let p = publicar_linux("$base/nueva", feed, "9.0.1")?
+        let servidor = servir(feed)?
+        defer std.sys.IoChild.abort(move servidor)
+        let dijo = std.bytes.Bytes.new()
+        while !dijo.to_str()?.contains("\n") { let _ = servidor.read_stdout_some(mut dijo)? }
+        let lugar = LugarDeVersiones { feed: "http://127.0.0.1:${dijo.to_str()?.trim()}/r", llave: llave_de_prueba(), carpeta: datos.clone(), app: app.clone(), linux: "x86_64" }
+        let partes: Vec<u64> = []
+
+        assert encargar_version(lugar, .Empezar, mut partes) is .Anterior { version: "" }
+        assert encargar_version(lugar, .Buscar, mut partes) is .Encontrada { cual } && cual == p
+        assert encargar_version(LugarDeVersiones { linux: "arm64", ..lugar.clone() }, .Buscar, mut partes) is .AlDia
+        assert encargar_version(lugar, .Bajar { cual: p.clone() }, mut partes) is .Lista { ruta } && ruta == "$datos/next/t4"
+        assert partes.len() > 0 && partes[partes.len() - 1] == 100 && std.sys.Fs.list("$datos/next")?.len() == 1
+        assert version_de(app)? == VERSION
+        assert encargar_version(lugar, .Poner { version: "9.0.1" }, mut partes) is .Puesta
+        assert version_de(app)? == "9.0.1" && version_de("$datos/previous/t4")? == VERSION
+        // La carpeta cambió entera, y no queda nada a medio hacer al lado.
+        assert std.sys.Fs.read_text("$app/lib/libwgpu_native.so")? == "biblioteca 9.0.1" && std.sys.Fs.read_text("$datos/previous/t4/lib/libwgpu_native.so")? == "biblioteca $VERSION"
+        assert std.sys.Fs.list("$base/opt")?.len() == 1 && std.sys.Fs.list("$datos/previous")?.len() == 1
+
+        assert encargar_version(lugar, .Volver, mut partes) is .Puesta
+        assert version_de(app)? == VERSION && version_de("$datos/previous/t4")? == "9.0.1"
+        assert encargar_version(lugar, .Empezar, mut partes) is .Anterior { version: "9.0.1" } && !std.sys.Fs.exists("$datos/next")?
+
+        // Nada de lo que sigue deja un paquete bajado ni toca la app.
+        let suyo = p.linux.clone() ?? fail std.NotFound {}
+        let otra_huella = p.clone()
+        otra_huella.linux = .Some(de_linux(suyo.archivo, huella_de(std.bytes.of_str("otra cosa")), suyo.peso))
+        let mas = p.clone()
+        mas.linux = .Some(de_linux(suyo.archivo, suyo.sha256, suyo.peso + 1))
+        let menos = p.clone()
+        menos.linux = .Some(de_linux(suyo.archivo, suyo.sha256, suyo.peso - 1))
+        let otra_version = p.clone()
+        otra_version.version = "9.0.2"
+        let sin_paquete = p.clone()
+        sin_paquete.linux = .None
+        for malo in [otra_huella, mas, menos, otra_version, sin_paquete] {
+            assert encargar_version(lugar, .Bajar { cual: malo.clone() }, mut partes) is .Fallo { .. }
+            assert !std.sys.Fs.exists("$datos/next")? && version_de(app)? == VERSION
+        }
+        // Uno que dice ser otra versión, uno que no arranca en esta computadora y uno sin programa.
+        carpeta_de_prueba("$base/miente/t4", "9.0.1", "9.0.0")?
+        let miente = publicar_linux("$base/miente", feed, "9.0.1")?
+        assert encargar_version(lugar, .Bajar { cual: miente }, mut partes) is .Fallo { motivo: "The update is not the version it says." }
+        programa_falso("$base/miente/t4/t4", "echo 'version GLIBC_2.99 not found' >&2; exit 1")?
+        let no_arranca = publicar_linux("$base/miente", feed, "9.0.1")?
+        assert encargar_version(lugar, .Bajar { cual: no_arranca }, mut partes) is .Fallo { motivo: "This version of T4 does not run on this computer." }
+        std.sys.Fs.remove("$base/miente/t4/t4")?
+        let sin_programa = publicar_linux("$base/miente", feed, "9.0.1")?
+        assert encargar_version(lugar, .Bajar { cual: sin_programa }, mut partes) is .Fallo { .. }
+        assert version_de(app)? == VERSION && version_de("$datos/previous/t4")? == "9.0.1"
+    }
+}
+
+test "en Linux, un corte a la mitad se ordena, y se vuelve a abrir la que quedó" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-linux-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let base = tmp.path().clone()
+        let (app, nueva, guardada) = ("$base/opt/t4", "$base/n/t4", "$base/datos/update/previous/t4")
+        carpeta_de_prueba(app, "1.0.1", "1.0.1")?
+        carpeta_de_prueba(nueva, "1.0.2", "1.0.2")?
+        carpeta_de_prueba(guardada, "1.0.1", "1.0.1")?
+        carpeta_de_prueba("$guardada.new", "1.0.0", "1.0.0")?
+        assert empezar(LugarDeVersiones { feed: "", llave: llave_de_prueba(), carpeta: "$base/datos/update", app: app.clone(), linux: "x86_64" })? == "1.0.0"
+        assert (try { poner(Cambio { app: app.clone(), nueva: nueva.clone(), guardada: guardada.clone(), version: "1.0.3" })? }) is .Err(_)
+        assert version_de(app)? == "1.0.1" && version_de(guardada)? == "1.0.0"
+        // Por un enlace se cambia la carpeta, no el enlace.
+        std.sys.Fs.symlink(app, "$base/enlace")?
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } {
+            poner(Cambio { app: "$base/enlace", nueva: nueva.clone(), guardada: guardada.clone(), version: "1.0.2" })?
+        }
+        assert version_de(app)? == "1.0.2" && version_de(guardada)? == "1.0.1" && std.sys.Fs.read_link("$base/enlace")? == app
+        // Con el proceso de antes ya terminado, arranca la nueva.
+        reabrir_tras(2_000_000_000, app)?
+        for _ in 0..50 { if !existe("$base/opt/abierta-1.0.2") { let _ = correr("/bin/sleep", ["0.1"], "/")? } }
+        assert existe("$base/opt/abierta-1.0.2")
+    }
+}
+
+test "en Linux solo se actualiza una carpeta que es toda de T4" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-linux-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = tmp.join("t4")?
+        carpeta_de_prueba(app, "1.0.1", "1.0.1")?
+        for x in piezas_de_linux() { if !existe("$app/$x") { std.sys.write_text("$app/$x", "")? } }
+        assert carpeta_de_linux("$app/t4") == app && carpeta_de_linux("$app/otro") == "" && carpeta_de_linux("$app/lib/t4") == "" && carpeta_de_linux("t4") == ""
+        // Desempacado suelto en una carpeta con cosas de la persona: cambiarla entera se las llevaría.
+        std.sys.write_text("$app/tesis.odt", "")?
+        assert carpeta_de_linux("$app/t4") == ""
+        std.sys.Fs.remove("$app/tesis.odt")?
+        std.sys.write_text("$app/VERSION", "nueva")?
+        assert carpeta_de_linux("$app/t4") == ""
+        // El que se está compilando.
+        std.sys.Fs.remove("$app/VERSION")?
+        assert carpeta_de_linux("$app/t4") == ""
+    }
+}
+
+test "dos T4 no cambian la app a la vez, y un corte a la mitad se ordena" {
+    if std.os.linux() { return }
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-candado-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let base = tmp.path().clone()
+        let (app, nueva, guardada) = ("$base/a/T4.app", "$base/n/T4.app", "$base/datos/update/previous/T4.app")
+        app_de_prueba(app, "1.0.1", "local.t4")?
+        app_de_prueba(nueva, "1.0.2", "local.t4")?
+        {
+            let otro = tomar(guardada)?
+            defer { let _ = try std.sys.Fs.close(move otro) }
+            assert (try { poner(Cambio { app: app.clone(), nueva: nueva.clone(), guardada: guardada.clone(), version: "1.0.2" })? }) is .Err(Traba { motivo: "Another T4 is already being updated." })
+        }
+        // Se cortó con la 1.0.1 ya guardada y la app sin cambiar: la que había antes vuelve a su lugar.
+        app_de_prueba(guardada, "1.0.1", "local.t4")?
+        app_de_prueba("$base/datos/update/previous/T4.new", "1.0.0", "local.t4")?
+        assert empezar(LugarDeVersiones { feed: "", llave: llave_de_prueba(), carpeta: "$base/datos/update", app: app.clone() })? == "1.0.0"
+        // Si la nueva no es la que se dijo, todo queda como estaba.
+        assert (try { poner(Cambio { app: app.clone(), nueva: nueva.clone(), guardada: guardada.clone(), version: "1.0.3" })? }) is .Err(_)
+        assert version_de(app)? == "1.0.1" && version_de(guardada)? == "1.0.0"
+        poner(Cambio { app: app.clone(), nueva: nueva.clone(), guardada: guardada.clone(), version: "1.0.2" })?
+        assert version_de(app)? == "1.0.2" && version_de(guardada)? == "1.0.1"
+    }
+    assert app_de("/Applications/T4.app/Contents/MacOS/t4") == "/Applications/T4.app" && app_de("/x/build/t4-blood") == ""
+}
+
+test "en GitHub se baja de la versión anunciada, y de otro lado como está" {
+    assert url_de_paquete(FEED, "0.3.2", "T4-android.apk") == "https://github.com/tomaszbk/t4-code/releases/download/v0.3.2/T4-android.apk"
+    assert url_de_paquete("http://127.0.0.1:81/r", "0.3.2", "T4-mac.zip") == "http://127.0.0.1:81/r/T4-mac.zip"
+    assert url_de_paquete("https://x.y/releases/latest/download/z", "0.3.2", "a") == "https://x.y/releases/latest/download/z/a"
+}
+
+test "el celular no vuelve a bajar lo que ya bajó, y no guarda lo que no sirve" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-apk-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let base = tmp.path().clone()
+        let (feed, datos) = ("$base/feed", "$base/datos/update")
+        let (next, apk) = ("$datos/next", "$datos/next/T4-android.apk")
+        let p = anunciada("9.0.1")
+        std.sys.Fs.make_dir_all(feed)?
+        std.sys.write_text("$feed/latest.json", armar_feed(p, semilla_de_prueba()))?
+        std.sys.write_text("$feed/T4-android.apk", "abc")?
+        let servidor = servir(feed)?
+        defer std.sys.IoChild.abort(move servidor)
+        let dijo = std.bytes.Bytes.new()
+        while !dijo.to_str()?.contains("\n") { let _ = servidor.read_stdout_some(mut dijo)? }
+        let lugar = LugarDeVersiones { feed: "http://127.0.0.1:${dijo.to_str()?.trim()}", llave: llave_de_prueba(), carpeta: datos.clone() }
+        let partes: Vec<u64> = []
+
+        assert encargar_version(lugar, .Buscar, mut partes) is .Encontrada { cual } && cual == p
+        assert encargar_version(lugar, .Bajar { cual: p.clone() }, mut partes) is .Lista { ruta } && ruta == apk
+        // Android cerró la app: al abrirla de nuevo sigue estando, y se ofrece instalarla.
+        assert encargar_version(lugar, .Empezar, mut partes) is .Anterior { version: "" } && std.sys.Fs.read_text(apk)? == "abc"
+        assert encargar_version(lugar, .Buscar, mut partes) is .YaLista { cual, ruta } && cual == p && ruta == apk
+
+        // Sin el paquete en el servidor, y sin servidor: no hace falta ninguno de los dos.
+        std.sys.Fs.remove("$feed/T4-android.apk")?
+        partes.clear()
+        assert encargar_version(lugar, .Bajar { cual: p.clone() }, mut partes) is .Lista { ruta } && ruta == apk && partes == [100]
+        let sin_red = LugarDeVersiones { feed: "http://127.0.0.1:1", ..lugar.clone() }
+        assert encargar_version(sin_red, .Bajar { cual: p.clone() }, mut partes) is .Lista { ruta } && ruta == apk
+        // Que falle la búsqueda no lo borra.
+        assert encargar_version(sin_red, .Buscar, mut partes) is .Fallo { .. } && std.sys.Fs.exists(apk)?
+
+        // A medias, con el mismo peso y otra huella, o más largo: se tira y se baja de nuevo.
+        for malo in ["ab", "abd", "abcd"] {
+            std.sys.Fs.make_dir_all(next)?
+            std.sys.write_text(apk, malo)?
+            assert encargar_version(lugar, .Buscar, mut partes) is .Encontrada { .. } && !std.sys.Fs.exists(next)?
+            std.sys.Fs.make_dir_all(next)?
+            std.sys.write_text(apk, malo)?
+            assert encargar_version(lugar, .Bajar { cual: p.clone() }, mut partes) is .Fallo { .. } && !std.sys.Fs.exists(next)?
+        }
+
+        // Más grande que un pedazo.
+        let largo = std.Vec.filled<u8>(PEDAZO * 2 + 7, 'x')
+        let grande = anunciada("9.0.2")
+        grande.android = .Some(Paquete { archivo: "T4-android.apk", sha256: huella_de(largo), peso: largo.len() })
+        std.sys.Fs.make_dir_all(next)?
+        std.sys.Fs.write(apk, largo)?
+        std.sys.write_text("$feed/latest.json", armar_feed(grande, semilla_de_prueba()))?
+        assert encargar_version(lugar, .Buscar, mut partes) is .YaLista { cual, .. } && cual == grande
+
+        // Ya instalada: no queda ocupando lugar.
+        std.sys.write_text("$feed/latest.json", armar_feed(anunciada(VERSION), semilla_de_prueba()))?
+        assert encargar_version(lugar, .Buscar, mut partes) is .AlDia && !std.sys.Fs.exists(next)?
+    }
+}
+
+test "si salió otra después de la anunciada, se baja la última" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-ultima-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let base = tmp.path().clone()
+        let feed = "$base/feed"
+        std.sys.Fs.make_dir_all(feed)?
+        // Lo publicado es la 9.0.2, y su paquete no es el de la 9.0.1 que se había anunciado.
+        let nueva = anunciada("9.0.2")
+        nueva.android = .Some(Paquete { archivo: "T4-android.apk", sha256: huella_de(std.bytes.of_str("abcdef")), peso: 6 })
+        std.sys.write_text("$feed/latest.json", armar_feed(nueva, semilla_de_prueba()))?
+        std.sys.write_text("$feed/T4-android.apk", "abcdef")?
+        let servidor = servir(feed)?
+        defer std.sys.IoChild.abort(move servidor)
+        let dijo = std.bytes.Bytes.new()
+        while !dijo.to_str()?.contains("\n") { let _ = servidor.read_stdout_some(mut dijo)? }
+        let lugar = LugarDeVersiones { feed: "http://127.0.0.1:${dijo.to_str()?.trim()}", llave: llave_de_prueba(), carpeta: "$base/datos/update" }
+        let partes: Vec<u64> = []
+        assert encargar_version(lugar, .Bajar { cual: anunciada("9.0.1") }, mut partes) is .Lista { ruta } && std.sys.Fs.read_text(ruta)? == "abcdef"
+        // Una más vieja que la anunciada no la reemplaza.
+        std.sys.write_text("$feed/T4-android.apk", "abc")?
+        assert encargar_version(lugar, .Bajar { cual: anunciada("9.0.3") }, mut partes) is .Lista { ruta } && std.sys.Fs.read_text(ruta)? == "abc"
+    }
+}
+
+// --- La pantalla ---
+
+priv const CAPSULA: str = "cuerpo/barra/version/capsula"
+priv const BOTON: str = "cuerpo/barra/paginas/version"
+priv const VERSIONES: str = "ajustes/centro/panel/lado/contenido-Maintenance/aca/grupo"
+
+priv fn de_version(move cuento: CuentoVersion) -> Msg { .Red { novedad: Novedad { de: "", aviso: .Version { cuento } } } }
+
+/// Los pasos que se le pidieron a la tarea, y vacía las órdenes.
+priv fn Banco.pasos(mut b: Banco) -> Vec<str> {
+    let out: Vec<str> = []
+    for o in move std.mem.take(mut b.mesa.app.ordenes) {
+        match o {
+            .Version { paso, .. } => out.push(match paso { .Empezar => "empezar", .Buscar => "buscar", .Bajar { cual } => "bajar ${cual.version}", .Poner { version } => "poner $version", .Volver => "volver" }),
+            .InstalarApk { ruta } => out.push("instalar $ruta"),
+            _ => (),
+        }
+    }
+    out
+}
+
+priv fn Banco.contar(mut b: Banco, move c: CuentoVersion) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    actualizar(mut b.mesa.app, de_version(move c))
+    b.dibujar()
+}
+
+test "el botón de actualizar aparece solo cuando hay algo, y lleva hasta reiniciar" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-capsula-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = tmp.join("t4.db")?
+        let b = Banco.nuevo("/h", db)
+        b.vincular("s1", "Mac")
+        let _ = b.pasos()
+        // Un binario suelto no se actualiza.
+        b.mesa.app.mirar_versiones(1)
+        assert b.pasos().is_empty()
+        b.ajustes("Maintenance")
+        // Lo que no se puede hacer no se explica: no está el botón.
+        assert b.se_ve("$VERSIONES/version") && !b.se_ve("$VERSIONES/version/botones/buscar") && b.mesa.app.estado_de_version() == ""
+
+        b.mesa.app.renovacion.lugar = .Some(LugarDeVersiones { feed: "http://x", llave: llave_de_prueba(), carpeta: "/u", app: "/Applications/T4.app" })
+        b.mesa.app.mirar_versiones(1)
+        assert b.pasos() == ["empezar", "buscar"]
+        b.mesa.app.mirar_versiones(CADA_BUSQUEDA / 2)
+        assert b.pasos().is_empty()
+        b.mesa.app.mirar_versiones(CADA_BUSQUEDA + 1)
+        assert b.pasos() == ["buscar"]
+        // Lo que falla solo no molesta; lo que se pidió se explica.
+        b.contar(.Fallo { motivo: "Sin red" })
+        assert b.mesa.app.renovacion.estado == .Nada && !b.se_ve(BOTON)
+        b.tocar("$VERSIONES/version/botones/buscar")
+        assert b.pasos() == ["buscar"]
+        b.contar(.Fallo { motivo: "Sin red" })
+        assert b.mesa.app.estado_de_version() == "Sin red" && !b.se_ve(BOTON)
+        b.tocar("$VERSIONES/version/botones/buscar")
+        b.contar(.AlDia)
+        assert b.mesa.app.renovacion.estado == .AlDia && !b.se_ve(BOTON)
+
+        b.contar(.Encontrada { cual: anunciada("9.0.1") })
+        assert b.mesa.app.capsula() == .Some("Update 9.0.1") && b.se_ve("ajustes/barra/paginas/version") && b.se_ve("$VERSIONES/notas/nota-0")
+        let _ = b.pasos()
+        b.cerrar_ajustes()
+        // En la misma fila que Settings, contra la derecha, y nada más arriba.
+        let (boton, ajustes, barra) = (b.rect(BOTON), b.rect("cuerpo/barra/paginas/Settings"), b.rect("cuerpo/barra"))
+        assert boton.y == ajustes.y && boton.h == ajustes.h && boton.x + boton.w == barra.w - 8.0 && !b.se_ve(CAPSULA)
+        b.tocar(BOTON)
+        assert b.pasos() == ["bajar 9.0.1"] && b.mesa.app.capsula() == .Some("Downloading 0%")
+        b.contar(.Parte { porciento: 45 })
+        assert b.mesa.app.capsula() == .Some("Downloading 45%")
+        assert b.se_ve("$BOTON/anillo")
+        // Mientras baja no se toca, ni se vuelve a buscar.
+        let medio = b.rect(BOTON)
+        b.golpe(.Down { x: medio.x + 14.0, y: medio.y + 14.0 })
+        b.golpe(.Up { x: medio.x + 14.0, y: medio.y + 14.0 })
+        b.mesa.app.mirar_versiones(CADA_BUSQUEDA * 9)
+        assert b.pasos().is_empty()
+        b.contar(.Fallo { motivo: "The download was cut." })
+        assert b.mesa.app.capsula() == .Some("Update failed. Try again")
+        b.tocar(BOTON)
+        assert b.pasos() == ["bajar 9.0.1"]
+        b.contar(.Lista { ruta: "/u/next/T4.app" })
+        assert b.mesa.app.capsula() == .Some("Restart to update")
+        b.tocar(BOTON)
+        assert b.pasos() == ["poner 9.0.1"] && !b.mesa.app.renovacion.salir
+        b.contar(.Puesta)
+        assert b.mesa.app.renovacion.salir
+
+        // Volver atrás: esa no se ofrece más sola, ni al abrir de nuevo, pero sí si se la busca.
+        b.mesa.app.renovacion = Renovacion { lugar: b.mesa.app.renovacion.lugar.clone(), anterior: "0.1.205" }
+        b.dibujar()
+        b.ajustes("Maintenance")
+        b.tocar("$VERSIONES/version/botones/volver")
+        assert b.pasos() == ["volver"]
+        let otra = Banco.nuevo("/h", db)
+        otra.mesa.app.cargar()
+        assert otra.mesa.app.renovacion.omitida == VERSION
+        otra.contar(.Encontrada { cual: anunciada(VERSION) })
+        assert otra.mesa.app.capsula() is .None
+        otra.mesa.app.renovacion.lugar = b.mesa.app.renovacion.lugar.clone()
+        otra.mesa.app.tocar_version(.Buscar)
+        otra.contar(.Encontrada { cual: anunciada(VERSION) })
+        assert otra.mesa.app.capsula() is .Some(_)
+    }
+}
+
+test "en el celular la cápsula entra, y el paquete se lo pasa a Android" {
+    provide { std.sys.Host } {
+        let b = celular("")
+        b.mesa.app.renovacion.lugar = .Some(LugarDeVersiones { feed: "http://x", llave: llave_de_prueba(), carpeta: "/u" })
+        b.contar(.Encontrada { cual: anunciada("9.0.1") })
+        assert b.entra(CAPSULA) && b.entra("cuerpo/barra/paginas/Settings")
+        b.tocar(CAPSULA)
+        assert b.pasos() == ["bajar 9.0.1"]
+        // Mientras bajaba salió otra: es esa.
+        b.contar(.Cambiada { cual: anunciada("9.0.2") })
+        assert b.mesa.app.estado_de_version() == "Downloading T4 9.0.2 (0%)"
+        // Al terminar se abre sola, una vez.
+        b.contar(.Lista { ruta: "/u/next/T4-android.apk" })
+        assert b.mesa.app.capsula() == .Some("Tap to install") && b.pasos() == ["instalar /u/next/T4-android.apk"]
+        b.contar(.Lista { ruta: "/u/next/T4-android.apk" })
+        assert b.pasos().is_empty()
+        b.tocar(CAPSULA)
+        // Si se cancela en Android, se puede volver a tocar.
+        b.tocar(CAPSULA)
+        assert b.pasos() == ["instalar /u/next/T4-android.apk", "instalar /u/next/T4-android.apk"]
+        b.tocar("cuerpo/barra/paginas/Settings")
+        b.tocar("cuerpo/pagina/indice/grupo/Maintenance")
+        assert b.entra("cuerpo/pagina/contenido-Maintenance/aca/grupo/version/botones/seguir")
+    }
+}
+
+test "en el celular, lo que ya estaba bajado al abrir espera un toque" {
+    provide { std.sys.Host } {
+        let b = celular("")
+        b.mesa.app.renovacion.lugar = .Some(LugarDeVersiones { feed: "http://x", llave: llave_de_prueba(), carpeta: "/u" })
+        // Terminó de bajar para una pantalla que Android ya cerró: esta todavía no sabe cuál es.
+        b.contar(.Lista { ruta: "/u/next/T4-android.apk" })
+        assert b.mesa.app.renovacion.estado == .Nada && b.pasos().is_empty()
+        b.contar(.YaLista { cual: anunciada("9.0.1"), ruta: "/u/next/T4-android.apk" })
+        assert b.mesa.app.capsula() == .Some("Tap to install") && b.pasos().is_empty()
+        assert b.mesa.app.estado_de_version() == "T4 9.0.1 is ready to install"
+        b.tocar(CAPSULA)
+        assert b.pasos() == ["instalar /u/next/T4-android.apk"] && b.mesa.app.renovacion.estado == .Lista
+    }
+}
+
+test "actualizar el escritorio de Linux reemplaza el lanzador viejo y los dos íconos" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-escritorio-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (app, datos) = (tmp.join("opt/t4")?, tmp.join("datos")?)
+        let ruta = "$datos/applications/t4.desktop"
+        let iconos = "$datos/icons/hicolor"
+        std.sys.Fs.make_dir_all(app)?
+        std.sys.Fs.make_dir_all("$datos/applications")?
+        std.sys.write_text(ruta, "[Desktop Entry]\nExec=\"$app/t4\"\nIcon=t4\n")?
+        assert lanzador_viejo(app, datos) && !lanzador_viejo("$app-otra", datos)
+        std.sys.Fs.make_dir_all("$iconos/scalable/apps")?
+        std.sys.write_text("$iconos/scalable/apps/t4.svg", "viejo")?
+        std.sys.Fs.make_dir_all("$iconos/512x512/apps")?
+        std.sys.write_text("$iconos/512x512/apps/t4.png", "viejo")?
+        std.sys.write_text("$app/t4.svg", "<svg/>")?
+        std.sys.Fs.write("$app/t4.png", [137, 80, 78, 71, 0, 255])?
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", tmp.path().clone()), ("XDG_DATA_HOME", datos.clone())])?) } {
+            assert datos_del_escritorio() == .Some(datos.clone())
+            refrescar_escritorio_linux(app, datos)
+        }
+        let entrada = std.sys.Fs.read_text(ruta)?
+        assert !lanzador_viejo(app, datos)
+        assert entrada.contains("Exec=$app/t4 %U\n") && entrada.contains("Icon=$app/t4.png\n") && !entrada.contains("Icon=t4\n")
+        assert entrada.contains("StartupWMClass=t4\n") && entrada.contains("MimeType=x-scheme-handler/t4;") && entrada.contains("Categories=Development;")
+        assert std.sys.Fs.read_text("$iconos/scalable/apps/t4.svg")? == "<svg/>"
+        assert std.sys.Fs.read("$iconos/512x512/apps/t4.png")? == [137, 80, 78, 71, 0, 255]
+    }
+}
+
+test "escritorio de Linux: crea el lanzador solo para la instalación del usuario" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-escritorio-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (app, datos) = (tmp.join(".local/opt/t4")?, tmp.join(".local/share")?)
+        std.sys.Fs.make_dir_all(app)?
+        std.sys.write_text("$app/t4.svg", "<svg/>")?
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", tmp.path().clone()), ("XDG_DATA_HOME", "relativa")])?) } {
+            assert datos_del_escritorio() == .Some(datos.clone())
+            refrescar_escritorio_linux("$app-otra", datos)
+            assert !existe("$datos/applications/t4.desktop")
+            refrescar_escritorio_linux(app, datos)
+            assert existe("$datos/applications/t4.desktop") && existe("$datos/icons/hicolor/scalable/apps/t4.svg")
+            assert !existe("$datos/icons/hicolor/512x512/apps/t4.png")
+        }
+    }
+}

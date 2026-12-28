@@ -1,0 +1,190 @@
+/// La rueda y el carril de la conversación de escritorio. Las distancias se miden en puntos.
+namespace t4
+
+priv const CARRIL_SCROLL: f32 = 14.0
+priv const ANCHO_PULGAR: f32 = 6.0
+priv const MARGEN_PULGAR: f32 = 2.0
+priv const DESVANECER_NS: u64 = 250_000_000
+
+@derive(Copy) pub struct RuedaSuave {
+    pub objetivo: f32 = 0.0
+    pub activo: bool = false
+    pub ultimo_ns: u64 = 0
+}
+
+@derive(Copy, Eq) pub struct ArrastreScroll { pub desde_arriba: f32 }
+
+@derive(Copy, Eq) pub struct BarraScroll {
+    pub rect: ui.Rect = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    pub y: f32 = 0.0
+    pub most: f32 = 0.0
+    pub visible_desde_ns: u64 = 0
+    pub opacidad: f32 = 0.0
+    pub encima: bool = false
+    pub arrastra: Option<ArrastreScroll> = .None
+}
+
+/// Las coordenadas del puntero son locales al carril, incluso al arrastrar fuera de él.
+@derive(Copy) pub enum ToqueScroll {
+    Rueda { dy: f32, precise: bool }
+    Pulsar { y: f32 }
+    Mover { y: f32, dentro: bool }
+    Soltar { y: f32, dentro: bool }
+    Salir
+    Cancelar
+}
+
+/// La vista lee el último cuadro publicado. Puede haber varias muescas o movimientos entre cuadros.
+pub struct ScrollChat {
+    pub barra: BarraScroll = BarraScroll {}
+    pub pendientes: Vec<ToqueScroll> = []
+}
+
+pub fn es_rueda_bloqueada_shift(ev: ui.InputEvent) -> bool { ev.mods.shift && ev.kind is .Wheel { .. } }
+
+priv fn respuesta_rueda(ev: ui.InputEvent, enviar: fn(ToqueScroll) -> Msg) -> ui.Reply<Msg> {
+    if es_rueda_bloqueada_shift(ev) { return .Take }
+    if ev.kind is .Wheel { dy, precise, .. } && dy != 0.0 { return .Send(enviar(.Rueda { dy, precise })) }
+    .Pass
+}
+
+/// Rodea la columna del chat sin agregar nodos ni cambiar la clave de la lista.
+/// Blood no admite on_input directamente sobre Scroll. Además, el Pass de un hijo va al
+/// desplazamiento nativo sin visitar al padre. Sólo recuperamos esos Pass dentro de la lista.
+pub fn rueda_chat_procesar(b: BarraScroll, enviar: fn(ToqueScroll) -> Msg, mut v: ui.View<Msg>, chat: |mut ui.View<Msg>| -> ()) {
+    if b.rect.h <= 0.0 { chat(mut v); return }
+    let rueda: Option<ui.InputEvent> = .None
+    if v.input_request is .Some(q) && q.event.kind is .Wheel { .. } && b.rect.contains(q.event.rect.x + q.event.x, q.event.rect.y + q.event.y) {
+        rueda = .Some(q.event.clone())
+    }
+    chat(mut v)
+    v.on_input { move ev =>
+        if b.rect.contains(ev.rect.x + ev.x, ev.rect.y + ev.y) { respuesta_rueda(ev, enviar) } else { .Pass }
+    }
+    if rueda is .Some(ev) && v.request_consumed && v.input_reply == ui.engine.INPUT_REPLY_PASS {
+        match respuesta_rueda(ev, enviar) {
+            .Take => { v.input_reply = ui.engine.INPUT_REPLY_TAKE },
+            .Send(msg) => { v.input_reply = ui.engine.INPUT_REPLY_SEND; v.reply = .Some(move msg) },
+            .Pass => (),
+        }
+    }
+}
+
+priv fn acotar_scroll(y: f32, most: f32) -> f32 { std.num.max(0.0, std.num.min(y, most)) }
+
+@derive(Copy) pub struct ImpulsoRueda { pub dy: f32, pub precise: bool, pub linux: bool }
+
+/// Wayland también entrega deltas finos sin marcar el dispositivo como preciso.
+pub fn RuedaSuave.impulsar(mut r: RuedaSuave, y: f32, most: f32, ev: ImpulsoRueda, ahora_ns: u64) -> f32 {
+    if ev.dy == 0.0 || !std.f32.is_finite(ev.dy) { return y }
+    if ev.precise || (ev.linux && std.f32.abs(ev.dy) < 16.0) {
+        r.activo = false
+        return acotar_scroll(y + ev.dy, most)
+    }
+    if !r.activo || (r.objetivo - y) * ev.dy <= 0.0 {
+        r.objetivo = y
+        r.ultimo_ns = ahora_ns
+    }
+    let paso = ev.dy * (if ev.linux { 3.2 } else { 2.5 })
+    r.objetivo = acotar_scroll(r.objetivo + std.num.max(-320.0, std.num.min(paso, 320.0)), most)
+    r.activo = r.objetivo != y
+    y
+}
+
+pub fn paso_suave(mut r: RuedaSuave, y: f32, most: f32, ahora_ns: u64) -> f32 {
+    if !r.activo || ahora_ns <= r.ultimo_ns { return y }
+    let dt_s = (ahora_ns - r.ultimo_ns).to_f32() / 1_000_000_000.0
+    r.ultimo_ns = ahora_ns
+    r.objetivo = acotar_scroll(r.objetivo, most)
+    let alpha = 1.0 - std.f32.exp(-dt_s * 18.0)
+    let a = y + (r.objetivo - y) * alpha
+    if std.f32.abs(r.objetivo - a) < 0.5 {
+        r.activo = false
+        return r.objetivo
+    }
+    a
+}
+
+/// Rectángulo absoluto. El pulgar y el arrastre usan el mismo recorrido, aun con el mínimo de 32 pt.
+pub fn geometria_pulgar(rect: ui.Rect, y: f32, most: f32) -> ui.Rect {
+    let alto = if most <= 0.5 { rect.h } else { std.num.min(rect.h, std.num.max(32.0, rect.h * rect.h / (rect.h + most))) }
+    let arriba = if most <= 0.5 { 0.0 } else { (rect.h - alto) * (acotar_scroll(y, most) / most) }
+    ui.Rect.new(rect.x + rect.w - ANCHO_PULGAR - MARGEN_PULGAR, rect.y + arriba, ANCHO_PULGAR, alto)
+}
+
+pub fn BarraScroll.mostrar(mut b: BarraScroll, ahora_ns: u64) {
+    if b.most <= 0.5 { return }
+    b.visible_desde_ns = ahora_ns
+    b.opacidad = 1.0
+}
+
+pub fn BarraScroll.desvanecer(mut b: BarraScroll, ahora_ns: u64) {
+    if b.encima || b.arrastra is .Some(_) { b.mostrar(ahora_ns); return }
+    if b.opacidad <= 0.0 || ahora_ns <= b.visible_desde_ns + SEGUNDO { return }
+    let t = std.num.min(1.0, (ahora_ns - b.visible_desde_ns - SEGUNDO).to_f32() / DESVANECER_NS.to_f32())
+    b.opacidad = 1.0 - t * t * (3.0 - 2.0 * t)
+}
+
+priv fn BarraScroll.arrastrar(b: BarraScroll, y: f32) -> Option<f32> {
+    let agarre = b.arrastra?
+    let recorrido = b.rect.h - geometria_pulgar(b.rect, b.y, b.most).h
+    if recorrido <= 0.0 { return .None }
+    .Some(b.most * (acotar_scroll(y - agarre.desde_arriba, recorrido) / recorrido))
+}
+
+/// Al pulsar la pista se centra el pulgar bajo el puntero. Al tomarlo se conserva el punto de agarre.
+pub fn BarraScroll.tocar(mut b: BarraScroll, toque: ToqueScroll, ahora_ns: u64) -> Option<f32> {
+    if b.most <= 0.5 { return .None }
+    b.mostrar(ahora_ns)
+    match toque {
+        .Pulsar { y } => {
+            b.encima = true
+            let p = geometria_pulgar(b.rect, b.y, b.most)
+            let desde = y - (p.y - b.rect.y)
+            let sobre = desde >= 0.0 && desde <= p.h
+            b.arrastra = .Some(ArrastreScroll { desde_arriba: if sobre { desde } else { p.h / 2.0 } })
+            if sobre { .None } else { b.arrastrar(y) }
+        },
+        .Mover { y, dentro } => { b.encima = dentro; b.arrastrar(y) },
+        .Soltar { y, dentro } => {
+            let a = b.arrastrar(y)
+            b.encima = dentro
+            b.arrastra = .None
+            a
+        },
+        .Salir => { b.encima = false; .None },
+        .Cancelar => { b.encima = false; b.arrastra = .None; .None },
+        .Rueda { .. } => .None,
+    }
+}
+
+priv fn dibujar_barra_scroll(b: BarraScroll, oscuro: bool, movil: bool, enviar: fn(ToqueScroll) -> Msg, mut v: ui.View<Msg>) {
+    if movil || b.most <= 0.5 || b.rect.h <= 0.0 { return }
+    let x = b.rect.x + b.rect.w - CARRIL_SCROLL
+    let pad = ui.Insets { left: x, top: b.rect.y }
+    v.col("barra-scroll", ui.Box { w: .Fill, h: .Fill, pad }) { mut v =>
+        v.stack("carril", ui.Box { w: .Fixed { pt: CARRIL_SCROLL }, h: .Fixed { pt: b.rect.h } }) { mut v =>
+            if b.opacidad <= 0.0 { return }
+            let activo = b.encima || b.arrastra is .Some(_)
+            // En sRGB sobre #000000, rgb(255 255 255 / 36%) = #5c5c5c y 45% = #737373.
+            let tinta = if oscuro { ui.Color.from_rgb(if activo { 0x737373 } else { 0x5c5c5c }, 1.0) } else { ui.Color.from_rgb(if activo { 0xbfbfbf } else { 0xd9d9d9 }, 1.0) }
+            let p = geometria_pulgar(b.rect, b.y, b.most)
+            let at = ui.Rect.new(p.x - x, p.y - b.rect.y, p.w, p.h)
+            let _ = v.paint_rect(ui.PaintRect { at, radius: 3.0, fill: tinta.scale_alpha(b.opacidad) })
+        }
+        // El carril transparente sigue recibiendo el puntero aunque la tinta haya desaparecido.
+        v.on_input { move ev =>
+            let y = ev.y
+            let dentro = ev.rect.contains(ev.rect.x + ev.x, ev.rect.y + y)
+            match ev.kind {
+                .Wheel { .. } => respuesta_rueda(ev, enviar),
+                .Down { button: .Left, .. } => .Send(enviar(.Pulsar { y })),
+                .Move => .Send(enviar(.Mover { y, dentro })),
+                .Up { button: .Left } => .Send(enviar(.Soltar { y, dentro })),
+                .Leave => .Send(enviar(.Salir)),
+                .Cancel => .Send(enviar(.Cancelar)),
+                _ => .Pass,
+            }
+        }
+    }
+}

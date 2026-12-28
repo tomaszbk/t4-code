@@ -1,0 +1,754 @@
+/// Las versiones nuevas de T4: buscarlas, bajarlas y ponerlas en el lugar de esta.
+///
+/// En la Mac se reemplaza la app mientras está abierta y se vuelve a abrir al salir; la que estaba queda
+/// en `update/previous`, para volver. En Linux es igual, con la carpeta que arma `tools/linux.sh` en el lugar de la
+/// app. En el celular el paquete se lo pasa a Android, que pregunta. Nada
+/// de lo bajado se usa sin comprobar: la firma de `latest.json`, el tamaño y la huella del paquete y,
+/// en la Mac y en Linux, que la app esté entera y sea la versión que se anunció.
+namespace t4
+
+/// Cada cuánto se busca, además de al abrir.
+priv const CADA_BUSQUEDA: u64 = 3600 * SEGUNDO
+
+/// De dónde se bajan y dónde se guardan.
+@derive(Eq) pub struct LugarDeVersiones {
+    pub feed: str
+    pub llave: [u8; 32]
+    /// `update`, adentro de los datos de T4.
+    pub carpeta: str
+    /// El paquete desde el que corre esta T4. Vacío en el celular.
+    pub app: str = ""
+    /// En Linux, el procesador, como lo dice `uname -m` en el nombre del paquete (`x86_64`, `arm64`). Vacío en lo demás.
+    pub linux: str = ""
+    /// La tarea de versiones no hereda el entorno de la ventana.
+    priv entorno_linux: Vec<(str, str)> = []
+}
+
+/// Cómo se llama la app adentro de `next` y de `previous`.
+priv fn LugarDeVersiones.nombre(l: LugarDeVersiones) -> str { if l.linux.len() > 0 { "t4" } else { "T4.app" } }
+
+priv fn LugarDeVersiones.guardada(l: LugarDeVersiones) -> str { "${l.carpeta}/previous/${l.nombre()}" }
+
+/// El paquete de `cual` que sirve en esta computadora, si lo hay.
+pub fn LugarDeVersiones.paquete(l: LugarDeVersiones, cual: Publicada) -> Option<Paquete> {
+    if l.app.len() == 0 { return cual.android.clone() }
+    if l.linux.len() == 0 { return .Some(cual.mac.clone()) }
+    let p = cual.linux.clone()?
+    if p.archivo == "T4-linux-${l.linux}.tar.gz" { .Some(p) } else { .None }
+}
+
+/// Dónde queda lo que se baja.
+priv fn LugarDeVersiones.bajadas(l: LugarDeVersiones) -> str { "${l.carpeta}/next" }
+
+/// De dónde se baja `archivo`. En GitHub, de la versión que se anunció y no de la última: si en el medio salió otra,
+/// `latest` ya da un paquete que no es el de la huella.
+pub fn url_de_paquete(feed: str, version: str, archivo: str) -> str {
+    let ultima = "/releases/latest/download"
+    if !feed.ends_with(ultima) { return "$feed/$archivo" }
+    "${feed[0..feed.len() - ultima.len()]}/releases/download/v$version/$archivo"
+}
+
+/// Lo que se le encarga a la tarea de las versiones.
+pub enum PasoVersion {
+    /// Al abrir: ordena lo que haya quedado de la vez anterior y cuenta a cuál se puede volver.
+    Empezar
+    Buscar
+    /// Baja `cual`, o la que haya salido después de que se la anunció.
+    Bajar { cual: Publicada }
+    /// Reemplaza la app por la que se bajó.
+    Poner { version: str }
+    /// La reemplaza por la que estaba antes.
+    Volver
+}
+
+pub enum CuentoVersion {
+    /// La que se puede recuperar; vacío si ninguna.
+    Anterior { version: str }
+    Encontrada { cual: Publicada }
+    /// En el celular: hay una más nueva, y ya se había bajado.
+    YaLista { cual: Publicada, ruta: str }
+    /// La que se está bajando es esta, que salió después de la que se pidió.
+    Cambiada { cual: Publicada }
+    /// No hay ninguna más nueva.
+    AlDia
+    Parte { porciento: u64 }
+    /// Bajada y comprobada, en `ruta`.
+    Lista { ruta: str }
+    /// La app ya es la otra: falta volver a abrirla.
+    Puesta
+    Fallo { motivo: str }
+}
+
+@derive(Eq, Show) pub enum EstadoVersion {
+    Nada
+    Buscando
+    AlDia
+    /// Hay una más nueva, en `Renovacion.cual`.
+    Hay
+    Bajando { porciento: u64 }
+    Lista
+    Poniendo
+    Fallo { motivo: str }
+}
+
+@derive(Copy) pub enum ToqueVersion {
+    Buscar
+    /// Lo que sigue: bajarla, o ponerla si ya está.
+    Seguir
+    Volver
+}
+
+/// Cómo viene la próxima versión.
+pub struct Renovacion {
+    /// Sin lugar no se actualiza: es un binario suelto o una prueba.
+    pub lugar: Option<LugarDeVersiones> = .None
+    pub estado: EstadoVersion = .Nada
+    pub cual: Option<Publicada> = .None
+    pub anterior: str = ""
+    /// Se volvió atrás desde esta: no se ofrece sola.
+    pub omitida: str = ""
+    /// Se está esperando que termine para volver a abrir la app.
+    pub salir: bool = false
+    priv ruta: str = ""
+    /// La pidió la persona: si falla hay que decirlo.
+    priv a_mano: bool = false
+    priv busco: u64 = 0
+}
+
+/// Por qué no se pudo.
+pub struct Traba { pub motivo: str }
+
+// --- La app ---
+
+priv fn App.a_versiones(mut s: App, move paso: PasoVersion) {
+    if s.renovacion.lugar is .Some(lugar) { s.ordenes.push(.Version { lugar: lugar.clone(), paso }) }
+}
+
+/// Al abrir y cada tanto. Mientras se baja o espera para instalarse, no se busca otra.
+pub fn App.mirar_versiones(mut s: App, ahora: u64) {
+    if s.renovacion.lugar is .None { return }
+    let primera = s.renovacion.busco == 0
+    if primera { s.a_versiones(.Empezar) }
+    if !primera && ahora - s.renovacion.busco < CADA_BUSQUEDA { return }
+    s.renovacion.busco = std.num.max(ahora, 1)
+    match s.renovacion.estado {
+        .Nada | .AlDia | .Hay => s.a_versiones(.Buscar),
+        .Buscando | .Bajando { .. } | .Lista | .Poniendo | .Fallo { .. } => (),
+    }
+}
+
+pub fn App.tocar_version(mut s: App, t: ToqueVersion) needs { std.sys.Fs, std.sys.Clock } {
+    match t {
+        .Buscar => {
+            if s.renovacion.estado is .Bajando { .. } | .Poniendo | .Buscando | .Lista { return }
+            s.renovacion.estado = .Buscando
+            s.renovacion.a_mano = true
+            s.a_versiones(.Buscar)
+        },
+        .Seguir => {
+            let .Some(cual) = s.renovacion.cual.clone() else { return }
+            match s.renovacion.estado {
+                .Hay | .Fallo { .. } => {
+                    s.renovacion.estado = .Bajando { porciento: 0 }
+                    s.a_versiones(.Bajar { cual })
+                },
+                .Lista => if s.movil.activo { s.ordenes.push(.InstalarApk { ruta: s.renovacion.ruta.clone() }) } else {
+                    s.renovacion.estado = .Poniendo
+                    s.a_versiones(.Poner { version: cual.version })
+                },
+                .Nada | .Buscando | .AlDia | .Bajando { .. } | .Poniendo => (),
+            }
+        },
+        .Volver => {
+            if s.renovacion.anterior.len() == 0 || s.renovacion.estado is .Poniendo { return }
+            s.renovacion.estado = .Poniendo
+            s.renovacion.cual = .None
+            s.renovacion.omitida = VERSION.clone()
+            s.recordar("omitida", VERSION)
+            s.a_versiones(.Volver)
+        },
+    }
+}
+
+pub fn App.oir_version(mut s: App, move c: CuentoVersion) {
+    match move c {
+        .Anterior { version } => { s.renovacion.anterior = version },
+        .Encontrada { cual } => {
+            if s.renovacion.estado is .Bajando { .. } | .Lista | .Poniendo { return }
+            // La que se dejó atrás solo se ofrece si la persona la busca.
+            s.renovacion.estado = if cual.version == s.renovacion.omitida && !s.renovacion.a_mano { .Nada } else { .Hay }
+            s.renovacion.cual = .Some(cual)
+            s.renovacion.a_mano = false
+        },
+        // Se ofrece, pero no se abre sola: acá nadie tocó nada.
+        .YaLista { cual, ruta } => {
+            if s.renovacion.estado is .Bajando { .. } | .Lista | .Poniendo { return }
+            s.renovacion.estado = .Lista
+            s.renovacion.cual = .Some(cual)
+            s.renovacion.ruta = ruta
+            s.renovacion.a_mano = false
+        },
+        .Cambiada { cual } => if s.renovacion.estado is .Bajando { .. } { s.renovacion.cual = .Some(cual) },
+        .AlDia => {
+            s.renovacion.estado = .AlDia
+            s.renovacion.cual = .None
+            s.renovacion.a_mano = false
+        },
+        .Parte { porciento } => if s.renovacion.estado is .Bajando { .. } { s.renovacion.estado = .Bajando { porciento } },
+        .Lista { ruta } => {
+            // La pidió una pantalla que Android ya cerró: la de ahora se entera cuando busca.
+            if !(s.renovacion.estado is .Bajando { .. }) { return }
+            s.renovacion.estado = .Lista
+            // Se acaba de pedir: Android pregunta sin otro toque. Si se cancela queda en `Lista`, para volver a tocar.
+            if s.movil.activo { s.ordenes.push(.InstalarApk { ruta: ruta.clone() }) }
+            s.renovacion.ruta = ruta
+        },
+        .Puesta => { s.renovacion.salir = true },
+        .Fallo { motivo } => {
+            // Sin conexión no hay nada que contar, salvo que se haya pedido.
+            let busqueda = s.renovacion.estado is .Nada | .AlDia | .Hay
+            if !busqueda { s.renovacion.estado = .Fallo { motivo } }
+            s.renovacion.a_mano = false
+        },
+    }
+}
+
+/// Lo que dice de la próxima versión la barra, si hay algo que decir: con letras en el celular, y al lector de pantalla en la Mac.
+pub fn App.capsula(s: App) -> Option<str> {
+    let .Some(cual) = s.renovacion.cual else { return .None }
+    match s.renovacion.estado {
+        .Hay => .Some("Update ${cual.version}"),
+        .Bajando { porciento } => .Some("Downloading $porciento%"),
+        .Lista => .Some(if s.movil.activo { "Tap to install" } else { "Restart to update" }),
+        .Poniendo => .Some("Updating…"),
+        .Fallo { .. } => .Some("Update failed. Try again"),
+        .Nada | .Buscando | .AlDia => .None,
+    }
+}
+
+/// Lo que dice Settings; vacío si no hay nada que contar.
+pub fn App.estado_de_version(s: App) -> str {
+    if s.renovacion.lugar is .None { return "" }
+    let nueva = if s.renovacion.cual is .Some(c) { c.version.clone() } else { "" }
+    match s.renovacion.estado {
+        .Nada => if nueva.len() > 0 { "T4 $nueva is available" } else { "" },
+        .Buscando => "Checking…",
+        .AlDia => "Up to date",
+        .Hay => "T4 $nueva is available",
+        .Bajando { porciento } => "Downloading T4 $nueva ($porciento%)",
+        .Lista => "T4 $nueva is ready to install",
+        .Poniendo => "Updating…",
+        .Fallo { motivo } => motivo.clone(),
+    }
+}
+
+/// En la Mac va en la fila de Settings, contra la derecha, y sin letras: el `DesktopUpdateStatusIcon` de T3. La descarga con
+/// un punto si hay una nueva, adentro de un anillo mientras baja, y la vuelta con un tilde cuando falta reiniciar.
+priv fn boton_de_version(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    let .Some(dice) = s.capsula() else { return }
+    let estado = s.renovacion.estado
+    let ocupado = estado is .Bajando { .. } | .Poniendo
+    v.stack("version", ui.Box { w: .Fixed { pt: 36.0 }, h: .Fixed { pt: 36.0 }, style: if estado is .Poniendo { e.actualizando } else { e.actualizar } }) { mut v =>
+        if ocupado { v.describe(ui.DISABLED, dice) } else {
+            v.on_click(aj(.Version { toque: .Seguir }))
+            v.describe(0, dice)
+        }
+        if estado is .Bajando { porciento } {
+            v.row("anillo", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                icono(e, "progreso", .Anillo { partes: (std.num.min(porciento, 100) * PARTES_DE_ANILLO / 100).to_u8() }, .Texto, 32.0, mut v)
+            }
+        }
+        v.row("medio", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            match estado {
+                .Bajando { .. } => icono(e, "icono", .Bajar, .Texto, 16.0, mut v),
+                .Lista | .Poniendo => icono(e, "icono", .PorReiniciar, .Texto, 24.0, mut v),
+                _ => icono(e, "icono", .HayVersion, .Texto, 24.0, mut v),
+            }
+        }
+    }
+}
+
+pub fn Estilos.alto_de_capsula(e: Estilos) -> f32 { 20.0 + 24.0 * e.k }
+
+/// En el celular hay lugar para decirlo.
+priv fn capsula(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    let .Some(texto) = s.capsula() else { return }
+    v.row("version", ui.Box { w: .Fill, h: .Fixed { pt: e.alto_de_capsula() }, align: .Center, pad: ui.Insets { left: 14.0, right: 14.0, bottom: 4.0 } }) { mut v =>
+        v.row("capsula", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, style: e.capsula }) { mut v =>
+            v.on_click(aj(.Version { toque: .Seguir }))
+            icono(e, "icono", if s.renovacion.estado is .Lista { .Recargar } else { .Bajar }, .Apagado, 16.0, mut v)
+            v.text_box("texto", texto, .Fill, .Hug, e.chico)
+        }
+    }
+}
+
+priv fn botones_de_version(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    let n = s.renovacion
+    v.row("botones", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        if n.anterior.len() > 0 { v.button_styled("volver", "Revert to ${n.anterior}", e.boton, aj(.Version { toque: .Volver })) }
+        if n.lugar is .None { return }
+        match n.estado {
+            .Hay => v.button_styled("seguir", "Download", e.principal, aj(.Version { toque: .Seguir })),
+            .Lista => v.button_styled("seguir", if e.movil { "Install" } else { "Restart to update" }, e.principal, aj(.Version { toque: .Seguir })),
+            .Fallo { .. } => if n.cual is .Some(_) { v.button_styled("seguir", "Try again", e.boton, aj(.Version { toque: .Seguir })) } else {
+                v.button_styled("buscar", "Check for updates", e.boton, aj(.Version { toque: .Buscar }))
+            },
+            .Nada | .AlDia => v.button_styled("buscar", "Check for updates", e.boton, aj(.Version { toque: .Buscar })),
+            .Buscando | .Bajando { .. } | .Poniendo => (),
+        }
+    }
+}
+
+/// La versión puesta y qué hacer con la que sigue y la de antes.
+priv fn filas_de_version(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    let n = s.renovacion
+    fila_de_ajuste(e, FilaDeAjuste { clave: "version", titulo: "T4 $VERSION", detalle: s.estado_de_version() }, mut v) { mut v =>
+        botones_de_version(s, e, mut v)
+    }
+    if n.cual is .Some(c) && !c.notas.is_empty() {
+        v.col("notas", ui.Box { w: .Fill, gap: 4.0, style: e.fila_de_grupo }) { mut v => for i in 0..std.num.min(c.notas.len(), 8) { v.text_box("nota-$i", "• ${c.notas[i]}", .Fill, .Hug, e.apagado) } }
+    }
+}
+
+// --- La tarea ---
+
+/// Atiende de a un encargo hasta que se cierra el canal. `None` es que hay que terminar.
+///
+/// El cliente sigue los reenvíos de GitHub y entrega de a pedazos. Por `http` a secas solo se baja si la
+/// dirección de las versiones ya era así: las de prueba, en esta misma computadora.
+priv fn renovador(canal: std.sync.Channel<Option<(LugarDeVersiones, PasoVersion)>>, avisos: std.sync.Channel<Novedad>)
+    needs {
+        std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Process
+        std.tasks.Tasks, http.HostLookup
+    } {
+    while true {
+        let que = try { canal.recv()? } catch { std.sync.ChannelClosed => return }
+        let .Some((lugar, paso)) = move que else { return }
+        let prueba = lugar.feed.starts_with("http://")
+        let entorno = std.sys.EnvMap.from(lugar.entorno_linux) ?? std.sys.EnvMap.empty()
+        provide { std.sys.Env.Fixed(move entorno), http.Client.Reactor(http.ClientReactorConfig.default().with_allow_http(prueba).with_allow_private_ips(prueba)) } {
+            provide { http.Client.Redirects(http.RedirectConfig {}) } {
+                let cuento = try { dar_paso(lugar, paso, avisos)? } catch { Traba { motivo } => .Fallo { motivo } }
+                avisar(avisos, "", .Version { cuento })
+            }
+        }
+    }
+}
+
+priv fn dar_paso(lugar: LugarDeVersiones, paso: PasoVersion, avisos: std.sync.Channel<Novedad>) -> CuentoVersion
+    needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env } fails { Traba } {
+    match paso {
+        // Si no se puede mirar, no se ofrece volver.
+        .Empezar => {
+            // Al pasar desde la 0.4.13, el intercambio lo hizo el actualizador anterior.
+            if !lugar.linux.is_empty() && datos_del_escritorio() is .Some(datos) && lanzador_viejo(lugar.app, datos) {
+                actualizar_escritorio_linux(lugar.app, datos)
+            }
+            .Anterior { version: empezar(lugar) ?? "" }
+        },
+        .Buscar => buscar(lugar)?,
+        .Bajar { cual } => {
+            // La que se anunció puede ser de hace rato. Sin respuesta se baja esa, que sigue publicada.
+            let esta = cual.clone()
+            if (ultima(lugar) ?? .None) is .Some(otra) && mas_nueva(otra.version, cual.version) {
+                avisar(avisos, "", .Version { cuento: .Cambiada { cual: otra.clone() } })
+                esta = otra.clone()
+            }
+            .Lista { ruta: bajar_version(lugar, esta) { n => avisar(avisos, "", .Version { cuento: .Parte { porciento: n } }) }? }
+        },
+        .Poner { version } => {
+            poner(Cambio { app: lugar.app.clone(), nueva: "${lugar.bajadas()}/${lugar.nombre()}", guardada: lugar.guardada(), version: version.clone() })?
+            .Puesta
+        },
+        .Volver => {
+            let antes = lugar.guardada()
+            let version = version_de(antes)?
+            poner(Cambio { app: lugar.app.clone(), nueva: antes.clone(), guardada: antes, version })?
+            .Puesta
+        },
+    }
+}
+
+pub fn buscar(lugar: LugarDeVersiones) -> CuentoVersion needs { http.Client, std.sys.Fs } fails { Traba } {
+    let hay = ultima(lugar)?
+    if lugar.app.len() == 0 {
+        if hay is .Some(cual) && lugar.paquete(cual) is .Some(p) && apk_listo(lugar, p) is .Some(ruta) { return .YaLista { cual: cual.clone(), ruta } }
+        // Lo que haya ya se instaló, quedó a medias o es de otra versión.
+        let _ = borrar(lugar.bajadas())
+    }
+    if hay is .Some(cual) { .Encontrada { cual: cual.clone() } } else { .AlDia }
+}
+
+/// La publicada, si es más nueva que esta T4 y tiene paquete para acá.
+priv fn ultima(lugar: LugarDeVersiones) -> Option<Publicada> needs { http.Client } fails { Traba } {
+    try {
+        let q = http.ClientRequest.get("${lugar.feed}/latest.json").with_max_response_bytes(TOPE_FEED)
+        let resp = http.Client.execute(q)?
+        if resp.status != 200 { fail Traba { motivo: "Could not check for updates: the server answered ${resp.status}." } }
+        let cual = leer_feed(std.text.from_utf8_slice(resp.bytes())?, lugar.llave)?
+        if mas_nueva(cual.version, VERSION) && lugar.paquete(cual) is .Some(_) { .Some(cual) } else { .None }
+    } catch {
+        Traba { motivo } => fail Traba { motivo },
+        FeedMalo.Firma => fail Traba { motivo: "The list of versions is not signed by whoever publishes T4." },
+        FeedMalo.Forma | std.Malformed { .. } => fail Traba { motivo: "The list of versions is damaged." },
+        http.ClientError.Request { .. } | http.ClientError.Response { .. } => fail Traba { motivo: "Could not check for updates." },
+    }
+}
+
+/// El paquete `p` del celular, si ya está bajado entero y es exactamente ese.
+priv fn apk_listo(lugar: LugarDeVersiones, p: Paquete) -> Option<str> needs { std.sys.Fs } {
+    let ruta = "${lugar.bajadas()}/${p.archivo}"
+    try {
+        let st = std.sys.Fs.stat(ruta)?
+        if st.kind != .File || st.len != p.peso { return .None }
+        let archivo = std.sys.Fs.open(ruta, .Read)?
+        defer { let _ = try std.sys.Fs.close(move archivo) }
+        let h = std.crypto.Sha256.new()
+        let trozo = std.bytes.Bytes.with_capacity(PEDAZO)
+        let van: u64 = 0
+        while van < p.peso {
+            trozo.clear()
+            let n = std.sys.Fs.read_at(archivo, van, PEDAZO, mut trozo)?
+            if n == 0 { return .None }
+            h.update(trozo.view_of())
+            van += n
+        }
+        if van == p.peso && std.enc.hex_str(h.finish()) == p.sha256 { .Some(ruta) } else { .None }
+    } catch { std.sys.IoError { .. } => .None }
+}
+
+/// La baja a `next`, que se vacía antes, y la comprueba. Contesta dónde quedó. En el celular, si ya estaba no se baja.
+pub fn bajar_version(lugar: LugarDeVersiones, cual: Publicada, parte: |u64| -> ()) -> str
+    needs { http.Client, std.sys.Fs, std.sys.Process } fails { Traba } {
+    let en = lugar.bajadas()
+    let paquete = lugar.paquete(cual) ?? fail Traba { motivo: "This version is not available for ${if lugar.linux.len() > 0 { "this computer" } else { "Android" }}." }
+    if lugar.app.len() == 0 && apk_listo(lugar, paquete) is .Some(ya) {
+        parte(100)
+        return ya.clone()
+    }
+    let ruta = "$en/${paquete.archivo}"
+    try {
+        std.sys.Fs.remove_tree(en)?
+        std.sys.Fs.make_dir_all(en)?
+    } catch { std.sys.IoError { .. } => fail Traba { motivo: "Could not save the update." } }
+    errdefer { let _ = borrar(en) }
+    bajar_a(url_de_paquete(lugar.feed, cual.version, paquete.archivo), paquete, ruta, parte)?
+    if lugar.app.len() == 0 { return ruta }
+    let no = "Could not unpack the update."
+    let _ = if lugar.linux.len() > 0 { usar("tar", ["-xzf", ruta.clone(), "-C", en.clone()], no)? } else { usar("/usr/bin/ditto", ["-x", "-k", ruta.clone(), en.clone()], no)? }
+    let _ = borrar(ruta)
+    let nueva = "$en/${lugar.nombre()}"
+    revisar(nueva, cual.version)?
+    nueva
+}
+
+priv const PEDAZO: u64 = 262_144
+
+/// Un archivo de a pedazos, con su tamaño y su huella exactos.
+priv fn bajar_a(url: str, p: Paquete, ruta: str, parte: |u64| -> ()) needs { http.Client, std.sys.Fs } fails { Traba } {
+    let q = http.ClientRequest.get(url).with_max_response_bytes(p.peso)
+        .with_timeout(http.ClientTimeout { connect_ms: 15_000, headers_ms: 30_000, total_ms: 0, idle_ms: 60_000 })
+    let abierta = try { http.Client.open(q)? } catch { _ => fail Traba { motivo: "Could not download the update." } }
+    let (estado, _, cuerpo) = http.OpenedResponse.into_parts(move abierta)
+    defer http.Client.close_body_quiet(move cuerpo)
+    if estado != 200 { fail Traba { motivo: "Could not download the update: the server answered $estado." } }
+    let archivo = try { std.sys.Fs.open(ruta, .Truncate)? } catch { std.sys.IoError { .. } => fail Traba { motivo: "Could not save the update." } }
+    defer { let _ = try std.sys.Fs.close(move archivo) }
+    let h = std.crypto.Sha256.new()
+    let van: u64 = 0
+    let dicho: u64 = 0
+    while true {
+        let trozo = try { http.Client.read_body(mut cuerpo, PEDAZO)? } catch { _ => fail Traba { motivo: "The download was cut." } }
+        van += trozo.data.len()
+        if van > p.peso { break }
+        h.update(trozo.data)
+        std.sys.Fs.write_all(archivo, trozo.data) catch { std.sys.IoError { .. } => fail Traba { motivo: "Could not save the update." } }
+        let n = van * 100 / p.peso
+        if n != dicho {
+            dicho = n
+            parte(n)
+        }
+        if trozo.done { break }
+    }
+    if van != p.peso || std.enc.hex_str(h.finish()) != p.sha256 { fail Traba { motivo: "The download is incomplete or was changed." } }
+}
+
+// --- La app en el disco (Mac y Linux) ---
+
+/// El paquete desde el que corre `ejecutable`; vacío si no está en ninguno.
+pub fn app_de(ejecutable: str) -> str {
+    let i = ejecutable.find(".app/Contents/MacOS/") catch { std.NotFound => return "" }
+    ejecutable[0..i + 4].clone()
+}
+
+/// Lo que hay en la carpeta que arma `tools/linux.sh`.
+priv fn piezas_de_linux() -> Vec<str> { ["t4", "lib", "VERSION", "LICENSES.txt", "t4.svg", "t4.png", "t4.desktop", "install.sh"] }
+
+/// La carpeta desde la que corre `ejecutable` en Linux; vacío si no es la de un paquete. Al actualizar se cambia entera:
+/// si tiene algo más que T4, porque se lo desempacó suelto entre otras cosas, no se toca.
+pub fn carpeta_de_linux(ejecutable: str) -> str needs { std.sys.Fs } {
+    if !ejecutable.ends_with("/t4") { return "" }
+    let carpeta = ejecutable[0..ejecutable.len() - 3].clone()
+    if carpeta.len() == 0 || !es_de_linux(carpeta) { return "" }
+    try {
+        let piezas = piezas_de_linux()
+        for x in std.sys.Fs.list(carpeta)? { if !piezas.contains(x.name) { return "" } }
+        if numeros(std.sys.Fs.read_text("$carpeta/VERSION")?.trim()) is .None { return "" }
+    } catch { std.sys.IoError { .. } | std.Malformed { .. } => return "" }
+    carpeta
+}
+
+/// Una app de la Mac lleva todo en `Contents`; la de Linux es una carpeta con su `VERSION`.
+priv fn es_de_linux(app: str) -> bool needs { std.sys.Fs } { existe("$app/VERSION") && !existe("$app/Contents") }
+
+/// Corre un programa; contesta lo que escribió.
+priv fn usar(programa: str, args: Vec<str>, si_no: str) -> str needs { std.sys.Process } fails { Traba } {
+    let cmd = std.sys.command(programa)
+    for a in args { std.sys.arg(mut cmd, a) }
+    let out = try { std.sys.Process.run_status(cmd)? } catch { std.sys.IoError { .. } => fail Traba { motivo: si_no.clone() } }
+    if !(out.status is .Code { code: 0 }) { fail Traba { motivo: si_no.clone() } }
+    out.stdout.trim().clone()
+}
+
+priv fn dato_de(app: str, clave: str) -> str needs { std.sys.Process } fails { Traba } {
+    usar("/usr/bin/plutil", ["-extract", clave.clone(), "raw", "-o", "-", "$app/Contents/Info.plist"], "The update is damaged.")?
+}
+
+pub fn version_de(app: str) -> str needs { std.sys.Fs, std.sys.Process } fails { Traba } {
+    if !es_de_linux(app) { return dato_de(app, "CFBundleShortVersionString")? }
+    try { std.sys.Fs.read_text("$app/VERSION")?.trim() } catch { std.sys.IoError { .. } | std.Malformed { .. } => fail Traba { motivo: "The update is damaged." } }
+}
+
+/// Entera, sin tocar desde que se firmó, y la versión de T4 que tiene que ser.
+///
+/// La de Linux no lleva firma propia, y a la que se baja ya se le miró la huella: alcanza con que arranque en esta
+/// computadora, que puede ser más vieja que lo que pide, y diga qué versión es.
+pub fn revisar(app: str, version: str) needs { std.sys.Fs, std.sys.Process } fails { Traba } {
+    if es_de_linux(app) {
+        if version_de(app)? != version { fail Traba { motivo: "The update is not the version it says." } }
+        let dice = usar("$app/t4", ["--version"], "This version of T4 does not run on this computer.")?
+        if dice != "T4 $version" { fail Traba { motivo: "The update is not the version it says." } }
+        return
+    }
+    let _ = usar("/usr/bin/codesign", ["--verify", "--strict", app.clone()], "The app inside the update is damaged.")?
+    if dato_de(app, "CFBundleIdentifier")? != "local.t4" { fail Traba { motivo: "The update is not T4." } }
+    if version_de(app)? != version { fail Traba { motivo: "The update is not the version it says." } }
+}
+
+priv fn copiar_app(de: str, a: str) needs { std.sys.Fs, std.sys.Process } fails { Traba } {
+    if es_de_linux(de) {
+        let _ = usar("cp", ["-a", de.clone(), a.clone()], "Could not copy the app. The disk may be full.")?
+        return
+    }
+    let _ = usar("/usr/bin/ditto", ["--clone", de.clone(), a.clone()], "Could not copy the app.")?
+    // Sin lugar en el disco `ditto` copia lo que entra y dice que salió bien.
+    let _ = usar("/usr/bin/diff", ["-rq", de.clone(), a.clone()], "Could not copy the app. The disk may be full.")?
+}
+
+/// `de` pasa a llamarse `a`, sin un momento en el que falte la que estaba.
+priv fn colocar(de: str, a: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.exists(a)? { std.sys.Fs.exchange(de, a)? } else { std.sys.Fs.rename(de, a)? }
+}
+
+/// Un cambio de app: cuál está puesta, cuál la reemplaza, dónde se guarda la que sale y qué versión entra.
+pub struct Cambio { pub app: str, pub nueva: str, pub guardada: str, pub version: str }
+
+/// Pone `nueva` en el lugar de `app` y deja la que estaba en `guardada`. `nueva` puede ser la misma
+/// `guardada`: así se vuelve atrás. Si algo falla, las dos quedan como estaban; aunque se corte la luz
+/// en el medio, siempre hay una app entera, porque el cambio es un solo paso para el disco.
+pub fn poner(move c: Cambio) needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Traba } {
+    let Cambio { app: puesta, nueva, guardada, version } = move c
+    let linux = es_de_linux(puesta)
+    let no = if linux { "Could not replace T4. Check that you can write to the folder it is in." } else { "Could not replace T4. Check that it is in your Applications folder." }
+    // Si se llegó por un enlace, lo que se cambia es la app.
+    let app = try { std.sys.Fs.resolve(puesta)? } catch { std.sys.IoError { .. } => fail Traba { motivo: no } }
+    let candado = tomar(guardada)?
+    defer { let _ = try std.sys.Fs.close(move candado) }
+    let _ = ordenar(app, guardada)
+    revisar(nueva, version)?
+    let carpeta = std.path.parent(app) catch { std.NotFound => fail Traba { motivo: no } }
+    let (entra, sale) = (if linux { "$carpeta/.t4-new" } else { "$carpeta/.T4-new.app" }, saliente(guardada))
+    try {
+        std.sys.Fs.remove_tree(entra)?
+        std.sys.Fs.remove_tree(sale)?
+        std.sys.Fs.make_dir_all(std.path.parent(guardada)?)?
+    } catch { std.sys.IoError { .. } | std.NotFound => fail Traba { motivo: no } }
+    defer {
+        let _ = borrar(entra)
+        let _ = borrar(sale)
+    }
+    copiar_app(nueva, entra)?
+    // Otra T4 puede haber empezado a bajar encima mientras se copiaba.
+    revisar(entra, version)?
+    copiar_app(app, sale)?
+    // Poner la misma otra vez no borra la anterior.
+    let otra = version_de(app)? != version
+    try {
+        let habia = std.sys.Fs.exists(guardada)?
+        if otra { colocar(sale, guardada)? }
+        let cambio = try std.sys.Fs.exchange(entra, app)
+        if cambio is .Err(e) {
+            if otra { if habia { std.sys.Fs.exchange(sale, guardada)? } else { std.sys.Fs.remove_tree(guardada)? } }
+            fail e
+        }
+    } catch { std.sys.IoError { .. } => fail Traba { motivo: no } }
+    if linux && datos_del_escritorio() is .Some(datos) { actualizar_escritorio_linux(app, datos) }
+}
+
+/// Al arrancar, sólo migrar el lanzador de esta instalación.
+priv fn lanzador_viejo(app: str, datos: str) -> bool needs { std.sys.Fs } {
+    let entrada = std.sys.Fs.read_text("$datos/applications/t4.desktop") ?? return false
+    let (propio, viejo) = (false, false)
+    for linea in entrada.split("\n") {
+        let t = linea.trim()
+        if t == "Icon=t4" { viejo = true }
+        if t == "Exec=\"$app/t4\"" || t == "Exec=$app/t4" || t == "Exec=\"$app/t4\" %U" || t == "Exec=$app/t4 %U" { propio = true }
+    }
+    propio && viejo
+}
+
+priv fn actualizar_escritorio_linux(app: str, datos: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    refrescar_escritorio_linux(app, datos)
+    // El cambio ya se hizo. Un programa ausente, fallido o colgado no lo deshace.
+    let _ = salida_de(["gtk-update-icon-cache", "-f", "-t", "$datos/icons/hicolor"], 5)
+    let _ = salida_de(["update-desktop-database", "$datos/applications"], 5)
+    let _ = salida_de(["kbuildsycoca6", "--noincremental"], 5)
+}
+
+/// Como install.sh, también cuando T4_DATA apunta a otra carpeta.
+priv fn datos_del_escritorio() -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var("XDG_DATA_HOME") is .Some(x) && x.starts_with("/") { return .Some(x.clone()) }
+    let casa = std.sys.Env.var_non_empty("HOME")?
+    if casa.starts_with("/") { .Some(std.path.join(casa, ".local/share")) } else { .None }
+}
+
+/// Los íconos y el lanzador quedan fuera de la carpeta que se intercambió.
+priv fn refrescar_escritorio_linux(app: str, datos: str) needs { std.sys.Fs, std.sys.Env } {
+    for (nombre, tamano) in [("t4.svg", "scalable"), ("t4.png", "512x512")] {
+        let destino = "$datos/icons/hicolor/$tamano/apps"
+        try {
+            let icono = std.sys.Fs.read("$app/$nombre")?
+            std.sys.Fs.make_dir_all(destino)?
+            std.sys.Fs.write_atomic("$destino/$nombre", icono)?
+        } catch { std.sys.IoError { .. } => continue }
+    }
+    let ruta = "$datos/applications/t4.desktop"
+    if !existe(ruta) {
+        let .Some(casa) = std.sys.Env.var_non_empty("HOME") else { return }
+        let instalada = std.path.join(casa, ".local/opt/t4")
+        if app != instalada && !app.starts_with("$instalada/") { return }
+    }
+    let ejecutable = if app.contains(" ") { "\"$app/t4\"" } else { "$app/t4" }
+    let entrada = """
+        [Desktop Entry]
+        Type=Application
+        Name=T4
+        Comment=Client for T3 Code
+        Exec=$ejecutable %U
+        Icon=$app/t4.png
+        Terminal=false
+        Categories=Development;
+        StartupWMClass=t4
+        MimeType=x-scheme-handler/t4;
+        """
+    try {
+        std.sys.Fs.make_dir_all("$datos/applications")?
+        std.sys.Fs.write_atomic(ruta, std.bytes.of_str(entrada))?
+    } catch { std.sys.IoError { .. } => return }
+}
+
+/// Dónde espera la app que se va mientras no llega a `guardada`.
+priv fn saliente(guardada: str) -> str { "${if guardada.ends_with(".app") { guardada[0..guardada.len() - 4].clone() } else { guardada }}.new" }
+
+/// Dos T4 abiertas no cambian la app a la vez. Se suelta al cerrarlo.
+priv fn tomar(guardada: str) -> std.os.Fd needs { std.sys.Fs } fails { Traba } {
+    let datos = std.path.parent(std.path.parent(guardada) ?? "/") ?? "/"
+    try {
+        std.sys.Fs.make_dir_all(datos)?
+        let f = std.sys.Fs.open("$datos.lock", .ReadWriteCreate)?
+        errdefer { let _ = try std.sys.Fs.close(move f) }
+        std.sys.Fs.lock(f, .ExclusiveNonBlocking)?
+        move f
+    } catch { std.sys.IoError { .. } => fail Traba { motivo: "Another T4 is already being updated." } }
+}
+
+/// Falso si no se pudo borrar. Se usa con lo que sobra: si queda, se borra la próxima vez.
+priv fn borrar(ruta: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.remove_tree(ruta)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+/// Si la vez anterior se cortó justo después de guardar la que estaba y antes de poner la nueva, la
+/// guardada quedó igual a la app: vuelve la que había. Falso si no había nada que ordenar.
+priv fn ordenar(app: str, guardada: str) -> bool needs { std.sys.Fs, std.sys.Process } {
+    let sale = saliente(guardada)
+    try {
+        if !std.sys.Fs.exists(sale)? { return false }
+        let (esta, espera) = (version_de(app)?, version_de(sale)?)
+        if version_de(guardada)? != esta || espera == esta { return false }
+        revisar(sale, espera)?
+        std.sys.Fs.exchange(sale, guardada)?
+        true
+    } catch { std.sys.IoError { .. } | Traba { .. } => false }
+}
+
+/// Lo de la vez anterior: contesta a qué versión se puede volver, vacío si a ninguna.
+priv fn empezar(lugar: LugarDeVersiones) -> str needs { std.sys.Fs, std.sys.Process } fails { Traba } {
+    if lugar.app.len() == 0 {
+        // Lo que haya dejado la T4 de antes de la 0.2. Lo bajado se queda hasta que `buscar` diga si sirve: Android
+        // reinicia la app al darle permiso para instalar.
+        let _ = borrar("${std.path.parent(lugar.carpeta) ?? "/"}/T4/update")
+        return ""
+    }
+    let guardada = lugar.guardada()
+    let candado = tomar(guardada)?
+    defer { let _ = try std.sys.Fs.close(move candado) }
+    let _ = ordenar(lugar.app, guardada)
+    let _ = borrar(lugar.bajadas())
+    let v = version_de(guardada) ?? VERSION
+    if v == VERSION { "" } else { v }
+}
+
+/// Abre `app` cuando termine este proceso, con lo que se le haya cambiado por el entorno. No espera.
+pub fn reabrir(app: str) needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } { reabrir_tras(std.sys.Process.pid().to_u64(), app)? }
+
+/// En la Mac la abre el sistema, y el entorno hay que pasárselo; en Linux es un programa más, que lo hereda.
+priv fn reabrir_tras(proceso: u64, app: str) needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    let cmd = std.sys.command("/bin/sh")
+    let guion = "p=$$1; shift; while kill -0 \"$$p\" 2>/dev/null; do sleep 0.1; done; exec \"$$@\""
+    for a in ["-c", guion, "t4-update", "$proceso"] { std.sys.arg(mut cmd, a) }
+    if es_de_linux(app) { std.sys.arg(mut cmd, "$app/t4") } else {
+        for a in ["/usr/bin/open", "-n", app.clone()] { std.sys.arg(mut cmd, a) }
+        for n in ["T4_DATA", "T4_FEED", "T4_FEED_KEY"] {
+            if std.sys.Env.var(n) is .Some(x) {
+                std.sys.arg(mut cmd, "--env")
+                std.sys.arg(mut cmd, "$n=$x")
+            }
+        }
+    }
+    let hijo = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true })?
+    match std.sys.IoChild.detach(move hijo) {
+        .Ok(_) => (),
+        .Err(e) => {
+            let std.sys.IoDetachError { child, error } = move e
+            std.sys.IoChild.abort(move child)
+            fail error
+        },
+    }
+}
+
+/// De dónde salen las versiones de esta T4. `T4_FEED` y `T4_FEED_KEY` son para probar.
+pub fn lugar_de_versiones(datos: str, app: str) -> Option<LugarDeVersiones> needs { std.sys.Env } {
+    let llave = llave_de(std.sys.Env.var("T4_FEED_KEY") ?? LLAVE_PUBLICA)?
+    // Un Android también es un Linux: lo que lo distingue es que no tiene paquete.
+    let linux = if !std.os.linux() || app.len() == 0 { "" } else { match std.os.host_arch() { .Some(.X86_64) => "x86_64", .Some(.Aarch64) => "arm64", .None => return .None } }
+    let entorno_linux: Vec<(str, str)> = []
+    if !linux.is_empty() {
+        for nombre in ["HOME", "XDG_DATA_HOME"] {
+            if std.sys.Env.var_non_empty(nombre) is .Some(valor) { entorno_linux.push((nombre.clone(), valor)) }
+        }
+    }
+    .Some(LugarDeVersiones { feed: std.sys.Env.var("T4_FEED") ?? FEED, llave, carpeta: std.path.join(datos, "update"), app: app.clone(), linux, entorno_linux })
+}

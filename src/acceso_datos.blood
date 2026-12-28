@@ -1,0 +1,176 @@
+/// El contrato de Sharing & access de T3. Los permisos para operar agentes no
+/// sustituyen a access:read o access:write, ni se delegan permisos inferidos.
+namespace t4
+
+pub const PERMISOS_DE_ENLACE: [str; 14] = [
+    "orchestration:read", "orchestration:operate", "settings:write", "providers:manage",
+    "environment:maintain", "preview:operate", "diagnostics:read", "terminal:read",
+    "terminal:operate", "source-control:write", "filesystem:read", "filesystem:write",
+    "access:read", "access:write"
+]
+
+pub fn AccesoEquipos.delegables(a: AccesoEquipos, lectura: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    if !a.vincular { return out }
+    for permiso in PERMISOS_DE_ENLACE {
+        if !a.permisos.contains(permiso) { continue }
+        if lectura && !(permiso is "orchestration:read" | "filesystem:read" | "terminal:read" | "diagnostics:read") { continue }
+        if permiso == "terminal:operate" && !a.permisos.contains("terminal:read") { continue }
+        out.push(permiso.clone())
+    }
+    out
+}
+
+/// Para un enlace directo solo se ofrecen direcciones de la red privada del
+/// equipo seleccionado. La dirección local del escritorio no sirve en otro equipo.
+pub fn Equipo.rutas_para_compartir(q: Equipo) -> Vec<str> {
+    let .Some(c) = q.config else { return [] }
+    if !c.admite_remotos { return [] }
+    let rutas = c.directas.clone()
+    let base = direccion_directa(q.servidor.direccion)
+    if !base.is_empty() && !rutas.contains(base) { rutas.push(base) }
+    let out: Vec<str> = []
+    for ruta in rutas {
+        let url = try { http.parse_url(ruta)? } catch { http.BadUrl { .. } => continue }
+        let host = url.host
+        let ip = if host.starts_with("[") && host.ends_with("]") { host[1..host.len() - 1].clone() } else { host.clone() }
+        if host.ends_with(".local") || host.ends_with(".ts.net") || http.is_private(ip) {
+            if direccion_directa(ruta) == ruta && !ip.starts_with("::ffff:") { out.push(ruta.clone()) }
+        }
+    }
+    out
+}
+
+/// Sesiones y enlaces tienen identificadores de espacios distintos.
+@derive(Eq) pub struct DestinoAcceso { pub id: str, pub enlace: bool }
+
+@derive(Eq) pub struct EntradaAcceso {
+    pub destino: DestinoAcceso
+    pub nombre: str
+    pub detalle: str = ""
+    pub permisos: Vec<str> = []
+    pub actual: bool = false
+    pub conectada: bool = false
+    pub emitida: str = ""
+    pub ultima: str = ""
+    pub vence: str
+}
+
+pub struct ListaAcceso {
+    pub revision: u64 = 0
+    pub sesiones: Vec<EntradaAcceso> = []
+    pub enlaces: Vec<EntradaAcceso> = []
+    pub propia: str = ""
+    pub revocada: bool = false
+}
+
+priv fn permisos_de_entrada(c: std.json.Cursor) -> Vec<str> fails { std.json.Bad } {
+    let lista = c.opt_field("permissions")? ?? c.field("scopes")?
+    let out: Vec<str> = []
+    while lista.next_elem()? is .Some(x) {
+        let nombre = x.as_str()?
+        if !out.contains(nombre) { out.push(nombre) }
+    }
+    out
+}
+
+priv fn ListaAcceso.poner_cliente(mut l: ListaAcceso, c: std.json.Cursor) fails { std.json.Bad } {
+    let id = c.field("sessionId")?.as_str()?
+    l.sesiones.retain { x => x.destino.id != id }
+    if id.is_empty() || txt(c, "subject") == "cloud-connect" { return }
+    let cliente = c.field("client")?
+    let nombre = txt(cliente, "label")
+    let plataforma = std.text.join([t.clone() for t in [txt(cliente, "os"), txt(cliente, "browser")] if !t.is_empty()], " · ")
+    if nombre.is_empty() { nombre = plataforma.clone() }
+    if nombre.is_empty() { nombre = txt(c, "subject") }
+    let detalle = std.text.join([t.clone() for t in [plataforma, txt(cliente, "ipAddress")] if !t.is_empty() && t != nombre], " · ")
+    let actual = c.field("current")?.as_bool()? || id == l.propia
+    if actual { l.propia = id.clone() }
+    l.sesiones.push(EntradaAcceso {
+        destino: DestinoAcceso { id, enlace: false }, nombre, detalle, actual
+        conectada: si(c, "connected"), ultima: txt(c, "lastConnectedAt")
+        emitida: txt(c, "issuedAt"), vence: txt(c, "expiresAt"), permisos: permisos_de_entrada(c)?
+    })
+}
+
+priv fn ListaAcceso.poner_enlace(mut l: ListaAcceso, c: std.json.Cursor) fails { std.json.Bad } {
+    let id = c.field("id")?.as_str()?
+    l.enlaces.retain { x => x.destino.id != id }
+    if id.is_empty() || hay(c, "connectDeviceRequest") is .Some(_) || txt(c, "subject") == "cloud-connect" { return }
+    let nombre = txt(c, "label")
+    l.enlaces.push(EntradaAcceso {
+        destino: DestinoAcceso { id, enlace: true }, nombre: if nombre.is_empty() { "Pairing link" } else { nombre }
+        emitida: txt(c, "createdAt"), vence: txt(c, "expiresAt"), permisos: permisos_de_entrada(c)?
+    })
+}
+
+/// Las revisiones empiezan de nuevo en cada suscripción. Una foto reemplaza
+/// la anterior. Si falta una baja no se puede seguir ofreciendo revocar.
+pub fn ListaAcceso.aplicar_evento(mut l: ListaAcceso, valor: str) -> bool fails { std.json.Bad } {
+    let c = std.json.Cursor.new(valor)
+    let revision = c.field("revision")?.as_u64()?
+    if c.field("version")?.as_u64()? != 1 || revision == 0 { return false }
+    if revision <= l.revision { return true }
+    let clase = txt(c, "type")
+    if clase != "snapshot" && (l.revision == 0 || revision != l.revision + 1) { return false }
+    let p = c.field("payload")?
+    match clase {
+        "snapshot" => {
+            l.sesiones.clear()
+            l.enlaces.clear()
+            let clientes = p.field("clientSessions")?
+            while clientes.next_elem()? is .Some(x) { l.poner_cliente(x)? }
+            let enlaces = p.field("pairingLinks")?
+            while enlaces.next_elem()? is .Some(x) { l.poner_enlace(x)? }
+        },
+        "clientUpserted" => l.poner_cliente(p)?,
+        "pairingLinkUpserted" => l.poner_enlace(p)?,
+        "clientRemoved" => {
+            let id = p.field("sessionId")?.as_str()?
+            if !id.is_empty() && id == l.propia { l.revocada = true }
+            l.sesiones.retain { x => x.destino.id != id }
+        },
+        "pairingLinkRemoved" => {
+            let id = p.field("id")?.as_str()?
+            l.enlaces.retain { x => x.destino.id != id }
+        },
+        _ => return false,
+    }
+    l.revision = revision
+    l.sesiones.sort_by { a, b =>
+        if a.actual != b.actual { if a.actual { .Less } else { .Greater } }
+        else if a.conectada != b.conectada { if a.conectada { .Less } else { .Greater } }
+        else { std.text.cmp(b.emitida, a.emitida) }
+    }
+    l.enlaces.sort_by { a, b => std.text.cmp(b.emitida, a.emitida) }
+    true
+}
+
+/// Solo las tres operaciones de la API HTTP de acceso. La URL de la
+/// invitación no interviene en la elección del servidor que recibe el POST.
+pub enum CambioAcceso {
+    Crear { permisos: Vec<str> }
+    Revocar { destino: DestinoAcceso }
+}
+
+pub fn CambioAcceso.peticion(c: CambioAcceso) -> (str, str) {
+    match c {
+        .Crear { permisos } => ("/api/auth/pairing-token", "{\"scopes\":${std.json.encode<Vec<str>>(permisos)}}"),
+        .Revocar { destino } => if destino.enlace {
+            ("/api/auth/pairing-links/revoke", "{\"id\":${js(destino.id)}}")
+        } else { ("/api/auth/clients/revoke", "{\"sessionId\":${js(destino.id)}}") },
+    }
+}
+
+pub fn gestionar_acceso(servidor: Servidor, vuelta: u64, cambio: CambioAcceso) -> Aviso needs { http.Client, Llavero } {
+    let de = Consulta.CambioAcceso { vuelta }
+    let ficha = Llavero.leer(servidor.id) ?? return .Dato { de, valor: "", error: "Not connected" }
+    let (ruta, texto) = cambio.peticion()
+    try {
+        let valor = pedir("${servidor.direccion}$ruta", ficha, .Json { texto })?
+        .Dato { de: de.clone(), valor, error: "" }
+    } catch {
+        Corte.Rechazado => .Dato { de: de.clone(), valor: "", error: "Not authorized" },
+        Corte.Red { .. } => .Dato { de: de.clone(), valor: "", error: "Access request failed" },
+    }
+}

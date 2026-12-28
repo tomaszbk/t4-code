@@ -1,0 +1,71 @@
+/// El nombre del botón de ícono al dejarle el mouse encima en el escritorio.
+namespace t4
+
+priv const ESPERA_DE_AYUDA: u64 = 400_000_000
+
+@derive(Copy) pub struct AyudaBoton {
+    sobre: ui.Id = ui.Id.none()
+    mostrar_en: Option<u64> = .None
+    lugar: Option<ui.Rect> = .None
+}
+
+/// La misma descripción que recibe el lector de pantalla. No repetir el texto de
+/// un botón con letras ni mostrar los valores de los campos de escritura.
+priv fn nombre_del_boton(d: ui.engine.Decl, id: ui.Id) -> Option<ui.engine.Mark> {
+    for marca in d.marks {
+        let i = marca.node.to_u64()
+        if marca.value_len == 0 || d.id[i] != id { continue }
+        if d.msg[i] is .None || d.kind[i] is .Button { return .None }
+        for j in i + 1..d.end[i].to_u64() {
+            if d.kind[j] is .Text && d.text_len[j] > 0 { return .None }
+        }
+        return .Some(marca)
+    }
+    .None
+}
+
+/// El reloj de la ventana sigue corriendo aunque el mouse no se mueva.
+/// Al apretar, la ayuda se va hasta volver a entrar al botón.
+pub fn AyudaBoton.seguir(mut a: AyudaBoton, escena: ui.Scene<Msg>, ahora: u64, enfocada: bool) -> bool {
+    let sobre = if enfocada { escena.hovered() } else { ui.Id.none() }
+    let antes = a.lugar
+    if !escena.pressed().is_none() {
+        a = AyudaBoton { sobre }
+    } else if sobre != a.sobre {
+        a = AyudaBoton { sobre }
+        if !sobre.is_none() && nombre_del_boton(escena.slab.v.decl, sobre) is .Some(_) {
+            a.mostrar_en = .Some(ahora + ESPERA_DE_AYUDA)
+        }
+    } else if a.mostrar_en is .Some(cuando) && ahora >= cuando {
+        a.lugar = escena.rect_of(sobre)
+    }
+    antes != a.lugar
+}
+
+pub fn AyudaBoton.dibujar(a: AyudaBoton, e: Estilos, mut v: ui.View<Msg>) {
+    let r = a.lugar ?? return
+    if !v.is_hovered(a.sobre) { return }
+    // El botón puede haber cambiado de acción sin que se moviera el mouse.
+    let marca = nombre_del_boton(v.decl, a.sobre) ?? return
+    let desde = marca.value_at.to_u64()
+    let dice = std.text.from_utf8_lossy(v.decl.bytes[desde..desde + marca.value_len.to_u64()])
+    let pt = 12.0 * e.k
+    let fuente = ui.Font.sized(pt, ui.FACE_MEDIUM)
+    let limite = std.num.min(360.0 * e.k, e.ancho - 32.0)
+    let alto = std.f32.ceil(16.0 * e.k) + 10.0
+    if limite < pt || e.alto < alto + 16.0 { return }
+    let texto = encajar(corto(dice, 120), fuente, pt, limite, mut v)
+    let ancho = std.num.min(std.f32.ceil(v.measure_text(texto, fuente)), limite) + 16.0
+    let x = std.num.max(8.0, std.num.min(r.x + (r.w - ancho) / 2.0, e.ancho - ancho - 8.0))
+    let arriba = r.y - alto - 6.0
+    let y = std.num.max(8.0, std.num.min(if arriba >= 8.0 { arriba } else { r.y + r.h + 6.0 }, e.alto - alto - 8.0))
+    let p = paleta(e.oscuro, false)
+    let caja = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(hex(p.texto)), radius: 6.0, shadow_blur: 8.0, shadow_dy: 2.0, shadow_alpha: 0.16 })
+    let letras = v.style(letra(p.fondo, pt, ui.FACE_MEDIUM))
+    v.col("ayuda-boton", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x, top: y } }) { mut v =>
+        v.row("caja", ui.Box { w: .Fixed { pt: ancho }, h: .Fixed { pt: alto }, align: .Center, justify: .Center, style: caja }) { mut v =>
+            v.text("nombre", texto, letras)
+        }
+    }
+    v.decorative()
+}

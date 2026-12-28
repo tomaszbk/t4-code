@@ -1,0 +1,95 @@
+/// `t4-publicador`: la firma de las versiones.
+///
+///   llave LLAVE                                la llave pública, en hexadecimal
+///   comprobar latest.json PUBLICA [CARPETA]    la versión que anuncia; con CARPETA, además los paquetes
+///   firmar LLAVE T4-mac.zip T4-android.apk NOTAS [T4-linux-ARQ.tar.gz]     el latest.json de esta versión, por la salida
+///   sumar-linux LLAVE latest.json T4-linux-ARQ.tar.gz     el mismo latest.json, con el paquete de Linux agregado
+///
+/// La llave privada se lee del archivo y no sale de acá.
+namespace t4
+
+/// Lo que va antes de la semilla en una llave Ed25519 guardada como PKCS#8.
+priv const ANTES_DE_LA_SEMILLA: [u8; 9] = [0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20]
+
+priv fn semilla_de(bytes: [u8]) -> Option<[u8; 32]> {
+    let i: u64 = 0
+    while i + 9 + 32 <= bytes.len() {
+        let igual = true
+        for k in 0..9 { if bytes[i + k] != ANTES_DE_LA_SEMILLA[k] { igual = false } }
+        if igual {
+            let out: [u8; 32] = [0u8; 32]
+            for k in 0..32 { out[k] = bytes[i + 9 + k] }
+            return .Some(out)
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn paquete_de(ruta: str) -> Paquete needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = std.sys.Fs.read(ruta)?
+    let partes = ruta.split("/")
+    Paquete { archivo: partes[partes.len() - 1].clone(), sha256: huella_de(bytes), peso: bytes.len() }
+}
+
+/// El `latest.json` firmado, si la app lo va a leer igual: si no la convence, no sale.
+priv fn firmar(p: Publicada, semilla: [u8; 32]) -> Result<str, str> fails { FeedMalo } {
+    let texto = armar_feed(p, semilla)
+    if leer_feed(texto, std.crypto.ed25519_public(semilla))? != p { return .Err("lo firmado no se lee igual") }
+    .Ok(texto)
+}
+
+/// Lo que hay que escribir, o por qué no se pudo.
+priv fn hacer(a: Vec<str>) -> Result<str, str> needs { std.sys.Fs } {
+    try {
+        if a.len() == 2 && a[0] == "llave" {
+            let .Some(s) = semilla_de(std.sys.Fs.read(a[1])?) else { return .Err("esa llave no es Ed25519 en PKCS#8") }
+            return .Ok("${std.enc.hex_str(std.crypto.ed25519_public(s))}\n")
+        }
+        if a.len() >= 3 && a[0] == "comprobar" {
+            let .Some(publica) = llave_de(a[2]) else { return .Err("esa llave pública no son 32 bytes") }
+            let p = leer_feed(std.sys.Fs.read_text(a[1])?, publica)?
+            if a.len() == 4 {
+                let todos: Vec<Paquete> = [p.mac.clone()]
+                if p.android is .Some(x) { todos.push(x.clone()) }
+                if p.linux is .Some(x) { todos.push(x.clone()) }
+                for x in todos { if paquete_de(std.path.join(a[3], x.archivo))? != x { return .Err("${x.archivo} no es el que se anuncia") } }
+            }
+            return .Ok("${p.version}\n")
+        }
+        if (a.len() == 5 || a.len() == 6) && a[0] == "firmar" {
+            let .Some(s) = semilla_de(std.sys.Fs.read(a[1])?) else { return .Err("esa llave no es Ed25519 en PKCS#8") }
+            let notas = [n.trim().clone() for n in std.sys.Fs.read_text(a[4])?.lines() if n.trim().len() > 0]
+            let p = Publicada { version: VERSION.clone(), mac: paquete_de(a[2])?, android: .Some(paquete_de(a[3])?), notas }
+            if a.len() == 6 { p.linux = .Some(paquete_de(a[5])?) }
+            return firmar(p, s)?
+        }
+        if a.len() == 4 && a[0] == "sumar-linux" {
+            let .Some(s) = semilla_de(std.sys.Fs.read(a[1])?) else { return .Err("esa llave no es Ed25519 en PKCS#8") }
+            let p = leer_feed(std.sys.Fs.read_text(a[2])?, std.crypto.ed25519_public(s))?
+            p.linux = .Some(paquete_de(a[3])?)
+            return firmar(p, s)?
+        }
+        .Err("uso: llave LLAVE | comprobar latest.json PUBLICA [CARPETA] | firmar LLAVE T4-mac.zip T4-android.apk NOTAS [LINUX] | sumar-linux LLAVE latest.json LINUX")
+    } catch {
+        std.sys.IoError { path, .. } => .Err("no se pudo leer $path"),
+        std.Malformed { .. } => .Err("no es texto"),
+        FeedMalo.Firma => .Err("la firma no es de esa llave"),
+        FeedMalo.Forma => .Err("latest.json no tiene la forma que tiene que tener"),
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        match hacer(std.os.args()) {
+            .Ok(s) => {
+                std.sys.Stdio.write_out(std.bytes.of_str(s)) catch { std.sys.IoError { .. } => return 1 }
+                0
+            },
+            .Err(e) => {
+                std.sys.Stdio.eprintln("publicador: $e")
+                1
+            },
+        }
+    }
+}

@@ -1,0 +1,159 @@
+/// Como addFolderPaths de T3, una carpeta se nombra al final del texto.
+/// La elección no crea ningún adjunto ni necesita acceso al sistema de archivos.
+namespace t4
+
+/// Además de equipo, hilo, corrección o pregunta, recordar qué se estaba
+/// escribiendo. Mientras el diálogo está abierto se puede enviar o recuperar
+/// otro borrador en el mismo hilo. Una subida en curso sí puede terminar.
+@derive(Eq) pub struct PedidoCarpeta {
+    destino: str
+    pregunta: str
+    texto: str
+    adjuntos: Vec<u64>
+    cita: str = ""
+    citas: Vec<CitaPasaje> = []
+    opciones: Vec<str> = []
+}
+
+pub fn App.admite_carpeta(s: App) -> bool { s.admite_carpeta_para("") }
+
+pub fn App.admite_carpeta_para(s: App, pregunta: str) -> bool {
+    if s.movil.activo || s.lanzando || s.borrador_de.is_empty() || s.borrador_de != s.clave_para_escribir() { return false }
+    if s.nuevo {
+        if !pregunta.is_empty() || s.proyecto_elegido() is .None { return false }
+    } else if s.hilo.is_empty() || s.borrados.contains(s.borrador_de) { return false }
+    // Una dirección de loopback también puede ser un túnel a otra máquina.
+    // propio compara el id del servidor con el del T3 de esta computadora.
+    let i = s.equipo(s.servidor_actual()) ?? return false
+    if !s.equipos[i].propio || !(s.equipos[i].enlace is .EnLinea) { return false }
+    if pregunta.is_empty() { return true }
+    if !(s.equipos[i].config is .Some(c) && c.adjunta_respuestas) { return false }
+    let q = s.pregunta_vigente(pregunta) ?? return false
+    q.libre && !(q.varias && q.obligatoria == .Some(true) && q.minimo > 0)
+}
+
+pub fn App.pedido_de_carpeta(s: App, pregunta: str) -> Option<PedidoCarpeta> {
+    if !s.admite_carpeta_para(pregunta) { return .None }
+    let destino = s.destino_de_adjuntos(pregunta)
+    if destino.is_empty() { return .None }
+    if !pregunta.is_empty() {
+        let q = s.pregunta_vigente(pregunta)?
+        let x = s.edicion_pregunta(pregunta, q)
+        return .Some(PedidoCarpeta {
+            destino, pregunta: pregunta.clone(), texto: x.libre.clone()
+            adjuntos: [p.clave for p in x.adjuntos], opciones: x.valores.clone()
+        })
+    }
+    .Some(PedidoCarpeta {
+        destino, pregunta: "", texto: s.borrador.texto.clone(), adjuntos: [p.clave for p in s.borrador.adjuntos]
+        citas: s.borrador.citas.clone()
+        cita: if s.borrador.cita is .Some(c) { c.referencia.clone() } else { "" }
+    })
+}
+
+pub fn App.elegir_carpeta(mut s: App) { s.elegir_carpeta_para("") }
+
+pub fn App.elegir_carpeta_para(mut s: App, pregunta: str) {
+    if s.carpeta_adjunta is .Some(_) { return }
+    s.carpeta_adjunta = s.pedido_de_carpeta(pregunta)
+}
+
+pub fn App.inicio_de_carpeta(s: App) -> str {
+    if s.lugar_de_trabajo() is .Some((de, ruta)) && de == s.servidor_actual() && ruta_local_valida(ruta) { return ruta.clone() }
+    ""
+}
+
+priv fn ruta_local_valida(ruta: str) -> bool {
+    ruta.starts_with("/") && !ruta.starts_with("//") && !ruta.contains("\u{0}")
+}
+
+priv fn separador_de_carpeta(texto: str) -> str {
+    if texto.is_empty() || texto.trim_end().len() < texto.len() { "" } else { " " }
+}
+
+pub fn App.mencionar_carpeta(mut s: App, pregunta: str, ruta: str) {
+    if !ruta_local_valida(ruta) { s.aviso = "Could not read the folder path"; return }
+    if !s.admite_carpeta_para(pregunta) {
+        s.aviso = "Folders can only be referenced on a server running on this computer"
+        return
+    }
+    if pregunta.is_empty() {
+        let n = s.borrador.texto.len()
+        let antes = separador_de_carpeta(s.borrador.texto)
+        // Como las demás menciones de T4, se convierte en enlace al enviar.
+        s.reemplazar(n, n, "$antes@$ruta ", .Suelta)
+        if !s.borrador.menciones.contains(ruta) { s.borrador.menciones.push(ruta.clone()) }
+        s.pedir_foco(.None, false)
+        return
+    }
+    // Las respuestas se envían directamente, sin pasar por Borrador.mensaje.
+    let i = s.en_curso_de(pregunta)
+    let n = s.en_curso[i].libre.len()
+    let antes = separador_de_carpeta(s.en_curso[i].libre)
+    let texto = "$antes${enlace_de_archivo(ruta)} "
+    if s.editor_respuesta.pregunta == pregunta {
+        s.editor_respuesta.escritura.reemplazar(mut s.en_curso[i].libre, n, n, texto, .Suelta)
+    } else { s.en_curso[i].libre.push(texto) }
+    s.en_curso[i].valores.clear()
+    for c in s.campos() {
+        if c.cual is .Respuesta { pregunta: clave } && clave == pregunta { s.pedir_foco(.Some(c.id), false); break }
+    }
+}
+
+/// Finder y los gestores de Linux pueden entregar archivos y carpetas juntos.
+/// Distinguirlos por sus metadatos antes de abrir un archivo, incluso si es un enlace.
+pub fn App.pegar_rutas(mut s: App, pregunta: str, rutas: [str]) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    if s.movil.activo { s.adjuntar(rutas); return }
+    let archivos: Vec<str> = []
+    for ruta in rutas {
+        if !ruta_local_valida(ruta) { s.aviso = "Invalid local path"; continue }
+        let real = std.sys.Fs.resolve(ruta) ?? { s.aviso = "Could not read ${nombre_de(ruta)}"; continue }
+        let st = std.sys.Fs.stat(real) ?? { s.aviso = "Could not read ${nombre_de(ruta)}"; continue }
+        if st.kind is .Dir { s.mencionar_carpeta(pregunta, ruta) }
+        else if st.kind is .File { archivos.push(ruta.clone()) }
+        else { s.aviso = "Could not read ${nombre_de(ruta)}" }
+    }
+    if archivos.is_empty() { return }
+    let primero = s.borrador.adjuntos.len()
+    adjuntar_con_tipos(mut s, pregunta, archivos, [])
+    if !pregunta.is_empty() { return }
+    // Como en T3, la foto se nombra en el texto solo si ya hay algo escrito. Si no, alcanza con la miniatura.
+    if sin_referencias_de_fotos(s.borrador.texto).trim().is_empty() { return }
+    let referencias: Vec<str> = []
+    for k in primero..s.borrador.adjuntos.len() {
+        if !s.borrador.adjuntos[k].adjunto.imagen { continue }
+        s.borrador.adjuntos[k].contexto = "image_${uuid()}"
+        referencias.push(s.borrador.adjuntos[k].referencia_imagen())
+    }
+    if referencias.is_empty() { return }
+    let (a, b) = s.seleccion()
+    let espacio = if a > 0 && !std.text.is_ascii_space(s.borrador.texto.byte(a - 1)) { " " } else { "" }
+    let fin = if b < s.borrador.texto.len() && s.borrador.texto.byte(b) == ' ' { b + 1 } else { b }
+    s.reemplazar(a, fin, "$espacio${std.text.join(referencias, " ")} ", .Suelta)
+}
+
+/// Lo que se suelta en cualquier lugar de la ventana va a lo que se está escribiendo: el mensaje o, si el
+/// agente preguntó algo, la respuesta. Con otra cosa encima no hay dónde ponerlo.
+pub fn App.soltar_rutas(mut s: App, rutas: [str]) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    if rutas.is_empty() { return }
+    if !(s.modal is .Ninguno) || s.hoja_abierta() || s.paleta.abierta || (s.hilo.is_empty() && !s.nuevo) {
+        s.aviso = "Open a chat to attach files"
+        return
+    }
+    let pregunta = ""
+    if s.por_responder() is .Some(i) {
+        let it = s.items[i]
+        let q = it.preguntas[s.paso_de(it).cual]
+        if !q.libre || !s.adjunta_respuestas() {
+            s.aviso = "This question does not accept files"
+            return
+        }
+        pregunta = s.clave_pregunta(it.pedido, q.id)
+    }
+    if !(s.conectada_a(s.servidor_actual()) || (pregunta.is_empty() && (s.admite_salida() || s.admite_inicio()))) {
+        s.aviso = "Attachments need a connection to that computer"
+        return
+    }
+    s.pegar_rutas(pregunta, rutas)
+    if pregunta.is_empty() { s.pedir_foco(.None, false) }
+}

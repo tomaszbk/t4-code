@@ -1,0 +1,184 @@
+namespace t4
+
+test "salidas móviles, A y B guardan sus opciones y arrancan turnos separados después de confirmar permisos y Plan" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-salidas-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = tmp.join("t4.db")?
+        let b = banco_de_salidas(db, true)
+        let modelo = Eleccion { instancia: "codex", modelo: "luna", ajustes: [
+            Ajuste { id: "effort", valor: .Texto { texto: "high" } }, Ajuste { id: "fast", valor: .Prendido { si: true } }
+        ] }
+        let otro = modelo.con_valor("effort", .Texto { texto: "low" })
+        let h = Hilo { id: "h", proyecto: "p", titulo: "Uno", modelo: .Some(modelo.clone()), permisos: "approval-required", plan: true }
+        b.avisar(.HiloPuesto { hilo: h.clone() })
+        b.escribir_y_encolar("A")
+        b.avisar(.HiloPuesto { hilo: Hilo { modelo: .Some(otro.clone()), ..h.clone() } })
+        b.escribir_y_encolar("B")
+        let a = b.mesa.app.por_enviar[0].clone()
+        let segundo = b.mesa.app.por_enviar[1].mensaje.clone()
+        let c = banco_de_salidas(db, false)
+        c.avisar(.Configurado { config: config_de_compositor()? })
+        c.avisar(.HiloPuesto { hilo: Hilo { id: "otro", titulo: "Otro", proyecto: "p", permisos: "auto" } })
+        actualizar(mut c.mesa.app, .ElegirHilo { servidor: "s1", id: "otro" })
+        let pc = Hilo { modelo: .Some(Eleccion { instancia: "claudeAgent", modelo: "haiku" }), permisos: "full-access", plan: false, ..h.clone() }
+        c.avisar(.HiloPuesto { hilo: pc.clone() })
+        c.avisar(.Cambio { enlace: .EnLinea })
+        let permisos = c.despachos()
+        assert permisos.len() == 1 && permisos[0].0 == "s1" && permisos[0].2 == orden_permisos(Para { id: "${a.comando}:runtime-mode", hilo: "h" }, "approval-required")
+        assert c.mesa.app.por_enviar[0].desde is .None
+        // Primero el acuse, después la lista. Para Plan llegan al revés.
+        c.avisar(.Contestado { clave: permisos[0].1, error: "" })
+        assert c.despachos().is_empty()
+        pc.permisos = "approval-required"
+        c.avisar(.HiloPuesto { hilo: pc.clone() })
+        let plan = c.despachos()
+        assert plan.len() == 1 && plan[0].2 == orden_plan(Para { id: "${a.comando}:interaction-mode", hilo: "h" }, true)
+        pc.plan = true
+        c.avisar(.HiloPuesto { hilo: pc.clone() })
+        assert c.despachos().is_empty()
+        c.avisar(.Contestado { clave: plan[0].1, error: "" })
+        let uno = c.despachos()
+        assert uno.len() == 1 && uno[0].0 == "s1"
+        let primero = cur(uno[0].2)
+        assert txt(primero, "threadId") == "h" && txt(primero, "commandId") == a.comando && txt(primero, "messageId") == a.mensaje
+        assert leer_eleccion(primero.field("modelSelection")?)? == .Some(modelo.clone())
+        assert hay(primero, "runtimeMode") is .None && hay(primero, "interactionMode") is .None
+        assert txt(primero.field("dispatchMode")?, "type") == "start_immediately" && hay(primero, "deliveryIntent") is .None
+        pc.corrida = "turno-A"
+        pc.estado = .Trabajando
+        c.avisar(.HiloPuesto { hilo: pc })
+        assert c.despachos().is_empty()
+        c.avisar(.Contestado { clave: uno[0].1, error: "" })
+        let dos = c.despachos()
+        assert dos.len() == 1
+        let siguiente = cur(dos[0].2)
+        assert txt(siguiente, "messageId") == segundo && leer_eleccion(siguiente.field("modelSelection")?)? == .Some(otro.clone())
+        assert txt(siguiente.field("dispatchMode")?, "type") == "start_immediately" && hay(siguiente, "deliveryIntent") is .None
+        c.avisar(.Contestado { clave: dos[0].1, error: "" })
+        assert c.mesa.app.por_enviar.is_empty() && c.despachos().is_empty()
+    }
+}
+
+test "salidas móviles, una restricción nueva en la PC pausa la cola y Edit recupera el borrador" {
+    provide { std.sys.Host } {
+        for modo in ["approval-required", "auto-accept-edits", "desconocido", "plan", "proveedor", "agente"] {
+            let b = banco_con_hilo()?
+            b.en_celular()
+            if modo == "agente" {
+                let config = config_de_compositor()?
+                config.proveedores[0].modelos[0].opciones.push(OpcionModelo {
+                    id: "session", rol: "mode", valores: ["ask", "auto"], interruptor: false, actual: .Some(.Texto { texto: "ask" })
+                })
+                b.avisar(.Configurado { config })
+                let e = Eleccion { instancia: "codex", modelo: "luna" }
+                b.avisar(.HiloPuesto { hilo: Hilo { modelo: .Some(e.con_valor("session", .Texto { texto: "auto" })), ..hilo_con(b, "") } })
+            }
+            let .Some(catalogo) = b.mesa.app.equipos[0].config.clone() else { assert false; return }
+            b.avisar(.Cambio { enlace: .Cortado })
+            b.escribir_y_encolar("primero")
+            let id = b.mesa.app.por_enviar[0].mensaje.clone()
+            actualizar(mut b.mesa.app, al_escribir(.Mensaje, "en edición"))
+            let h = hilo_con(b, "")
+            match modo {
+                "plan" => h.plan = true,
+                "proveedor" => h.modelo = .Some(Eleccion { instancia: "claudeAgent", modelo: "haiku" }),
+                "agente" => h.modelo = .Some(Eleccion { instancia: "codex", modelo: "luna" }),
+                _ => h.permisos = modo.clone(),
+            }
+            b.avisar(.HiloPuesto { hilo: h })
+            b.avisar(.Configurado { config: catalogo })
+            b.avisar(.Cambio { enlace: .EnLinea })
+            assert b.despachos().is_empty() && b.mesa.app.por_enviar[0].pausada && !b.mesa.app.aviso.is_empty()
+            b.tocar("$CHAT/pie/salidas/$id/reintentar")
+            assert b.despachos().is_empty() && b.mesa.app.por_enviar[0].desde is .None
+            b.tocar("$CHAT/pie/salidas/$id/cancelar")
+            assert b.mesa.app.borrador.texto == "en edición" && b.mesa.app.recuperables[0].borrador.texto == "primero"
+        }
+    }
+}
+
+test "salidas móviles, un cambio sin confirmar deja el texto en el editor y una guía no responde otro permiso" {
+    provide { std.sys.Host } {
+        let b = banco_con_hilo()?
+        b.en_celular()
+        actualizar(mut b.mesa.app, comp(.Permisos { modo: "full-access" }))
+        let cambio = b.despachos()
+        assert cambio.len() == 1
+        actualizar(mut b.mesa.app, al_escribir(.Mensaje, "esperá"))
+        actualizar(mut b.mesa.app, comp(.Mandar))
+        assert b.despachos().is_empty() && b.mesa.app.por_enviar.is_empty() && b.mesa.app.borrador.texto == "esperá"
+        b.avisar(.Contestado { clave: cambio[0].1, error: "Denied" })
+        b.avisar(.Cambio { enlace: .Cortado })
+        let h = Hilo { estado: .Permiso, pedido_pendiente: "p1", ..hilo_con(b, "r") }
+        b.avisar(.HiloPuesto { hilo: h.clone() })
+        actualizar(mut b.mesa.app, comp(.Mandar))
+        assert b.mesa.app.por_enviar.len() == 1 && b.mesa.app.por_enviar[0].entrega is .Guiar
+        b.avisar(.HiloPuesto { hilo: Hilo { pedido_pendiente: "p2", ..h } })
+        b.avisar(.Cambio { enlace: .EnLinea })
+        assert b.despachos().is_empty() && b.mesa.app.por_enviar[0].pausada
+    }
+}
+
+test "salidas móviles, al reconectar solo el catálogo nuevo confirma los permisos efectivos de la PC" {
+    provide { std.sys.Host } {
+        let b = banco_con_hilo()?
+        b.en_celular()
+        b.avisar(.Cambio { enlace: .Cortado })
+        b.escribir_y_encolar("A")
+        b.avisar(.Cambio { enlace: .Conectando })
+        b.avisar(.HiloPuesto { hilo: Hilo { permisos: "full-access", ..hilo_con(b, "") } })
+        b.avisar(.Cambio { enlace: .EnLinea })
+        assert b.mesa.app.equipos[0].config is .Some(_) && !b.mesa.app.equipos[0].config_recibida
+        assert b.despachos().is_empty() && !b.mesa.app.por_enviar[0].pausada
+        let config = config_de_compositor()?
+        config.proveedores[0].permisos = ["approval-required", "auto"]
+        b.avisar(.Configurado { config })
+        assert b.despachos().is_empty() && b.mesa.app.por_enviar[0].pausada
+    }
+}
+
+test "salidas móviles, perder o rechazar el cambio de permisos no confirma el mensaje ni adelanta el siguiente" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-salidas-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = tmp.join("t4.db")?
+        let b = banco_de_salidas(db, true)
+        b.escribir_y_encolar("A")
+        b.escribir_y_encolar("B")
+        b.avisar(.HiloPuesto { hilo: Hilo { permisos: "full-access", ..hilo_con(b, "") } })
+        b.avisar(.Cambio { enlace: .EnLinea })
+        let uno = b.despachos()
+        assert uno.len() == 1 && uno[0].2.contains("thread.runtime-mode.set")
+        b.avisar(.Contestado { clave: uno[0].1, error: "Connection lost" })
+        b.avisar(.Cambio { enlace: .EnLinea })
+        let dos = b.despachos()
+        assert dos.len() == 1 && dos[0].1 != uno[0].1 && dos[0].2 == uno[0].2
+        b.avisar(.Contestado { clave: uno[0].1, error: "" })
+        b.avisar(.Contestado { clave: dos[0].1, error: "Denied" })
+        assert b.despachos().is_empty() && b.mesa.app.aviso == "Denied"
+        let c = banco_de_salidas(db, false)
+        c.avisar(.Cambio { enlace: .EnLinea })
+        assert c.despachos().is_empty() && c.mesa.app.por_enviar.len() == 2
+        let x = c.mesa.app.por_enviar[0]
+        assert x.desde is .None && x.pausada && x.borrador.texto == "A" && x.mensaje == b.mesa.app.por_enviar[0].mensaje
+    }
+}
+
+test "salidas móviles anteriores, comprobar lo dudoso antes de pedir revisión y conservar los identificadores" {
+    provide { std.sys.Host } {
+        let b = banco_con_hilo()?
+        b.en_celular()
+        let entrega = std.json.encode<Entrega>(Entrega.Ya)
+        let datos = "[{\"servidor\":\"s1\",\"hilo\":\"h\",\"mensaje\":\"m\",\"comando\":\"c\",\"entrega\":$entrega,\"borrador\":{\"texto\":\"guardado\"},\"desde\":{\"secuencia\":9,\"registro\":\"log\"},\"pausada\":false}]"
+        b.mesa.app.leer_salidas(datos)
+        b.avisar(.Cambio { enlace: .EnLinea })
+        assert b.mesa.app.salidas_sin_leer is .None && b.mesa.app.por_enviar.len() == 1
+        let x = b.mesa.app.por_enviar[0].clone()
+        assert x.comprobando > 0 && b.despachos().is_empty()
+        b.avisar(.Dato { de: .ComprobarSalida { clave: x.comprobando, hilo: "h", mensaje: "m", desde: Marca {} }, valor: AUSENTE, error: "" })
+        assert b.despachos().is_empty() && b.mesa.app.por_enviar[0].pausada && b.mesa.app.por_enviar[0].comando == "c"
+        b.tocar("$CHAT/pie/salidas/m/cancelar")
+        assert b.mesa.app.por_enviar.is_empty() && b.mesa.app.borrador.texto == "guardado"
+    }
+}

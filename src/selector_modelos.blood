@@ -1,0 +1,470 @@
+/// El selector del chat tiene dos listas independientes. La primera cambia
+/// lo que se ve en la segunda. Solo una fila de la segunda elige el modelo.
+namespace t4
+
+pub struct FilaModelo { pub cual: Eleccion, pub rotulo: str, pub alias_elegido: str = "", pub nuevo: bool = false }
+
+pub struct ModelosDeProveedor {
+    pub instancia: str
+    pub nombre: str
+    pub logo: Icono
+    pub marca: str = ""
+    pub filas: Vec<FilaModelo>
+    /// Los anteriores no están en la lista: solo aparecen al buscarlos.
+    pub viejas: Vec<FilaModelo> = []
+}
+
+pub fn ModelosDeProveedor.todas(g: ModelosDeProveedor) -> Vec<FilaModelo> {
+    let out = g.filas.clone()
+    for m in g.viejas { out.push(m.clone()) }
+    out
+}
+
+/// Conserva el orden del servidor y la configuración del proyecto. Dos cuentas
+/// del mismo proveedor pueden tener los mismos modelos, incluso con el mismo id. `sin`: las que no se ofrecen.
+priv fn modelos_por_proveedor(c: Config, proyecto: str, actual: Option<Eleccion>, sin: Vec<str>) -> Vec<ModelosDeProveedor> {
+    let grupos: Vec<ModelosDeProveedor> = []
+    for p in c.selector(proyecto) {
+        if !p.elegible() || (sin.contains(p.instancia) && !(actual is .Some(x) && x.instancia == p.instancia)) { continue }
+        let filas: Vec<FilaModelo> = []
+        let viejas: Vec<FilaModelo> = []
+        let elegido = if actual is .Some(x) && x.instancia == p.instancia { x.modelo.clone() } else { "" }
+        let slug = if p.modelo(elegido) is .Some(m) { m.slug.clone() } else { "" }
+        for i in p.orden_de_modelos() {
+            let m = p.modelos[i]
+            let anterior = p.ofrece_anterior(m)
+            if !p.ofrece(m) && !anterior && (m.slug != slug || slug.is_empty() || p.grupos_caidos.contains(m.grupo)) { continue }
+            let cual = Eleccion { instancia: p.instancia.clone(), modelo: m.slug.clone() }
+            let fila = FilaModelo { cual, rotulo: sin_familia(m.nombre), alias_elegido: if slug == m.slug { elegido.clone() } else { "" }, nuevo: m.nuevo }
+            if anterior && (m.slug != slug || slug.is_empty()) { viejas.push(move fila) } else { filas.push(move fila) }
+        }
+        if filas.is_empty() { continue }
+        let nombre = p.nombre_de_cuenta()
+        let lejos = c.lejos(p.instancia)
+        let logo = p.logo()
+        if lejos is .Some(l) {
+            nombre = "${nombre_de_agente(l.tipo)} · ${l.maquina}"
+            logo = logo_de(l.tipo)
+        }
+        let marca = if p.instancia == p.tipo && logo != .Agente { "" } else {
+            let propia = if lejos is .Some(l) { l.maquina.clone() } else { nombre.clone() }
+            marca_de_cuenta(propia, [g.marca.clone() for g in grupos if g.logo == logo])
+        }
+        if [g.nombre.clone() for g in grupos].contains(nombre) { nombre = "$nombre · ${p.instancia}" }
+        grupos.push(ModelosDeProveedor { instancia: p.instancia.clone(), nombre, logo, marca, filas: move filas, viejas: move viejas })
+    }
+    grupos
+}
+
+/// Dos letras de la cuenta o el número que lleva en el nombre. La cuenta
+/// original queda sin marca. Que dos logos iguales no lleven la misma inicial.
+priv fn marca_de_cuenta(nombre: str, usadas: Vec<str>) -> str {
+    let letras = ""
+    let iniciales = ""
+    let palabras = 0u64
+    for palabra in nombre.split(" ") {
+        if palabra.lower() is "claude" | "codex" | "antigravity" | "github" | "copilot" | "·" | "-" | "" { continue }
+        if palabra.len() <= 2 && (std.num.parse_u64(palabra) ?? 0) > 0 && !usadas.contains(palabra) { return palabra.clone() }
+        if palabras < 2 {
+            let i = 0u64
+            for ch in palabra.chars() {
+                if i == 0 { std.text.push_scalar(mut iniciales, ch) }
+                if palabras == 0 { std.text.push_scalar(mut letras, ch) }
+                i += 1
+                if i == 2 { break }
+            }
+        }
+        palabras += 1
+    }
+    if palabras > 1 && !usadas.contains(iniciales.upper()) { return iniciales.upper() }
+    letras = letras.upper()
+    if !letras.is_empty() && !usadas.contains(letras) { return letras }
+    let n = 1u64
+    while usadas.contains("$n") { n += 1 }
+    "$n"
+}
+
+pub fn FilaModelo.es(m: FilaModelo, actual: Option<Eleccion>) -> bool {
+    actual is .Some(x) && x.instancia == m.cual.instancia && (x.modelo == m.cual.modelo || !m.alias_elegido.is_empty() && x.modelo == m.alias_elegido)
+}
+
+pub fn FilaModelo.clave(m: FilaModelo) -> str { "m-${m.cual.instancia}-${m.cual.modelo}" }
+
+pub fn App.abrir_modelos(mut s: App) {
+    s.desplegado = .Modelos
+    s.eligiendo_permisos = false
+    s.viendo_proveedor = ""
+    s.busca_modelo = ""
+    s.traer_eleccion = true
+    s.pedir_foco(.Some(campo_de_modelos()), false)
+}
+
+pub fn campo_de_modelos() -> ui.Id { ui.key("raiz").child("lista").child("lugar").child("panel").child("catalogo").child("opciones").child("buscar") }
+
+/// Los de todas las cuentas que tienen lo escrito, con el índice de la suya. Primero el que se llama igual.
+pub fn App.modelos_buscados(s: App) -> Vec<(u64, FilaModelo)> {
+    let palabras = palabras_de(s.busca_modelo)
+    let hallados: Vec<Vec<(u64, FilaModelo)>> = [[] for _ in 0..5u64]
+    let entero = sin_tildes(s.busca_modelo.trim())
+    for i in 0..s.modelos.len() {
+        let g = s.modelos[i]
+        for m in g.todas() {
+            let dice = sin_tildes(m.rotulo)
+            let puesto = if entero == dice || entero == sin_tildes(m.cual.modelo) { 0u64 } else {
+                1 + (parecido(dice, sin_tildes("${g.nombre} ${m.cual.instancia} ${m.cual.modelo}"), palabras) ?? continue)
+            }
+            hallados[puesto].push((i, m.clone()))
+        }
+    }
+    let out: Vec<(u64, FilaModelo)> = []
+    for x in hallados { for y in x { out.push(y.clone()) } }
+    out
+}
+
+/// Si la configuración cambió con el menú abierto, se vuelve al del hilo o al primero disponible.
+pub fn App.proveedor_en_lista(s: App) -> Option<u64> {
+    let actual: u64 = 0
+    for i in 0..s.modelos.len() {
+        let id = s.modelos[i].instancia
+        if id == s.viendo_proveedor { return .Some(i) }
+        if s.actual is .Some(x) && id == x.instancia { actual = i }
+    }
+    if s.modelos.is_empty() { .None } else { .Some(actual) }
+}
+
+pub fn App.logo_del_modelo(s: App) -> Icono {
+    if s.actual is .Some(x) {
+        for g in s.modelos { if g.instancia == x.instancia { return g.logo } }
+    }
+    if s.proveedor_actual() is .Some(p) { p.logo() } else { .Agente }
+}
+
+priv fn boton_proveedor(e: Estilos, g: ModelosDeProveedor, lado: f32, elegido: bool, mut v: ui.View<Msg>) {
+    v.stack("p-${g.instancia}", ui.Box { w: .Fill, h: .Fixed { pt: lado }, style: if elegido { e.pestana_elegida } else { e.pestana } }) { mut v =>
+        v.on_click(comp(.VerProveedor { instancia: g.instancia.clone() }))
+        v.describe(0, if elegido { "${g.nombre}, selected" } else { g.nombre.clone() })
+        v.row("logo", ui.Box { w: .Fill, h: .Fill, justify: .Center, align: .Center }) { mut v =>
+            icono(e, "icono", g.logo, .Apagado, 20.0, mut v)
+        }
+        if elegido {
+            v.row("seleccion", ui.Box { w: .Fill, h: .Fill, justify: .End, align: .Center }) { mut v =>
+                v.rect("marca", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fixed { pt: 20.0 }, style: e.barra_dia })
+            }
+        }
+        if g.marca.len() > 0 {
+            let fondo = v.style(ui.Style { radius: 8.0, ..v.lookup_style(e.via) })
+            let letra = v.style(ui.Style { font: ui.Font.sized(10.0, ui.FACE_SEMIBOLD), ..v.lookup_style(e.chico) })
+            v.col("cuenta", ui.Box { w: .Fill, h: .Fill, justify: .End, align: .End, pad: ui.Insets { bottom: 1.0, right: 2.0 } }) { mut v =>
+                v.row("fondo", ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 14.0 }, style: fondo, justify: .Center, align: .Center }) { mut v =>
+                    v.text("inicial", g.marca, letra)
+                    v.decorative()
+                }
+            }
+        }
+    }
+}
+
+/// Todas las filas llevan el logo del proveedor. Al buscar se distingue también la cuenta.
+priv fn fila_de_modelo(s: App, e: Estilos, m: FilaModelo, g: ModelosDeProveedor, medidas: (f32, f32), mut v: ui.View<Msg>) {
+    let fuente = v.lookup_style(e.chico).font
+    let elegido = m.es(s.actual)
+    let nuevo = v.style(ui.Style { font: ui.Font.sized(10.0 * e.k, ui.FACE_SEMIBOLD), ..v.lookup_style(e.info) })
+    let otros = if elegido { 8.0 + 14.0 * e.k } else { 0.0 } + if m.nuevo { 8.0 + 26.0 * e.k } else { 0.0 } + 8.0 + 16.0 * e.k
+    let nombre = if !s.busca_modelo.trim().is_empty() && !g.marca.is_empty() { "${m.rotulo} · ${g.nombre}" } else { m.rotulo.clone() }
+    let texto = encajar(nombre, fuente, fuente.effective_pt(), medidas.1 - otros, mut v)
+    v.row(m.clave(), ui.Box { w: .Fill, h: .Fixed { pt: medidas.0 }, gap: 8.0, align: .Center, style: if elegido { e.fila_elegida } else { e.fila } }) { mut v =>
+        v.on_click(comp(.Modelo { cual: m.cual.clone() }))
+        v.describe(0, if elegido { "$nombre, selected" } else { nombre.clone() })
+        icono(e, "logo", g.logo, .Apagado, 16.0, mut v)
+        v.text("texto", texto, e.chico)
+        if m.nuevo { v.text("nuevo", "NEW", nuevo) }
+        v.row("aire", ui.Box { w: .Fill }) { mut _v => () }
+        if elegido { icono(e, "esta", .Tilde, .Apagado, 14.0, mut v) }
+    }
+}
+
+/// Se calcula para el catálogo más largo, así los íconos no se mueven bajo el dedo
+/// al pasar de un proveedor con un solo modelo a uno con muchos.
+priv fn selector_de_modelos(s: App, e: Estilos, grupo: Option<u64>, entra: f32, extra: f32, mut v: ui.View<Msg>, controles: |f32, mut ui.View<Msg>| -> ()) {
+    let .Some(i) = grupo else {
+        v.text_box("sin-modelos", "No models available", .Fill, .Hug, v.style(ui.Style { pad: ui.Insets.all(10.0), ..v.lookup_style(e.apagado) }))
+        return
+    }
+    let lado: f32 = if e.movil { 44.0 } else { 36.0 }
+    let fila: f32 = if e.movil { 24.0 + 20.0 * e.k } else { 30.0 }
+    let titulo: f32 = if e.movil { 44.0 * e.k } else { 32.0 }
+    let cantidad = 0u64
+    for g in s.modelos { cantidad = std.num.max(cantidad, g.filas.len()) }
+    let piden = std.num.max((lado + 4.0) * s.modelos.len().to_f32(), titulo + 2.0 + (fila + 2.0) * cantidad.to_f32()) - 2.0
+    let alto = std.num.max(lado, std.num.min(std.num.min(if e.movil { piden } else { ALTO_DEL_MENU }, ALTO_DEL_MENU), entra)) + extra
+    let buscando = !s.busca_modelo.trim().is_empty()
+    let ancho = std.num.min(ANCHO_LISTA, e.ancho - 2.0 * e.al_costado()) - 12.0 - if buscando { 0.0 } else { lado + 13.0 }
+    if !e.movil { ancho = ancho_del_menu(e) - 12.0 - ANCHO_DE_NIVELES - 13.0 - if buscando { 0.0 } else { lado + 13.0 } }
+    let g = s.modelos[i]
+    v.row("catalogo", ui.Box { w: .Fill, h: .Fixed { pt: alto }, gap: 6.0 }) { mut v =>
+        if !buscando {
+            v.scroll("proveedores", ui.Box { w: .Fixed { pt: lado }, h: .Fill, gap: 4.0 }) { mut v =>
+                for j in 0..s.modelos.len() { boton_proveedor(e, s.modelos[j], lado, j == i, mut v) }
+            }
+            v.rect("division", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: e.raya })
+        }
+        v.col("opciones", ui.Box { w: .Fill, h: .Fill, gap: 2.0 }) { mut v =>
+            let hallados = if buscando { s.modelos_buscados() } else { [] }
+            // Con el teclado del celular abierto queda poco alto: lo que se está escribiendo no se va.
+            if buscando || alto - extra >= titulo + fila + 2.0 {
+                v.field("buscar", "Search models...", s.busca_modelo, ui.FieldSpec { h: .Fixed { pt: titulo }, style: if s.busca_modelo.is_empty() { e.limpio_vacio } else { e.limpio } }, { move t => comp(.BuscarModelo { texto: t }) })
+                if !hallados.is_empty() { v.on_key(.Enter, ui.Mods {}, comp(.Modelo { cual: hallados[0].1.cual.clone() })) }
+            }
+            if buscando {
+                if hallados.is_empty() { v.text_box("ninguno", "No models found", .Fill, .Hug, v.style(ui.Style { pad: ui.Insets.all(10.0), ..v.lookup_style(e.apagado) })) }
+                v.scroll("hallados", ui.Box { w: .Fill, h: .Fill, gap: 2.0 }) { mut v =>
+                    for x in hallados { fila_de_modelo(s, e, x.1, s.modelos[x.0], (fila, ancho - 22.0), mut v) }
+                }
+                return
+            }
+            v.scroll("modelos-${g.instancia}", ui.Box { w: .Fill, h: .Fill, gap: 2.0 }) { mut v =>
+                for m in g.filas { fila_de_modelo(s, e, m, g, (fila, ancho - 22.0), mut v) }
+            }
+            // La barra sigue midiendo lo mismo aunque se oculten los controles
+            // del modelo actual mientras se recorre otra cuenta.
+            controles(lado + 13.0, mut v)
+            if !e.movil { velocidad(s, e, mut v) }
+        }
+        if !e.movil {
+            v.rect("division-niveles", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: e.raya })
+            v.col("niveles", ui.Box { w: .Fixed { pt: ANCHO_DE_NIVELES }, h: .Fill, gap: 2.0 }) { mut v => niveles(s, e, mut v) }
+        }
+    }
+}
+
+/// Al abrir o cambiar de cuenta, deja a la vista tanto su ícono como el modelo
+/// elegido. Después las dos listas se pueden desplazar sin que vuelvan solas.
+pub fn App.acomodar_selector(mut s: App, mut escena: ui.Scene<Msg>) -> bool {
+    if !s.traer_eleccion { return false }
+    let menu = ui.key("raiz").child("lista").child("lugar").child("panel")
+    if s.desplegado is .Opcion { id } {
+        if escena.rect_of(menu.child("titulo")) is .None { return false }
+        s.traer_eleccion = false
+        let lista = menu.child("valores-$id")
+        for o in s.opciones {
+            if o.id == id && s.valor_de(o) is .Some(.Texto { texto }) { return traer_a_la_vista(mut escena, lista, lista.child("v-$texto")) }
+        }
+        return false
+    }
+    if !(s.desplegado is .Modelos) { return false }
+    let .Some(i) = s.proveedor_en_lista() else { return false }
+    let g = s.modelos[i]
+    let panel = menu.child("catalogo")
+    let barra = panel.child("proveedores")
+    let lista = panel.child("opciones").child("modelos-${g.instancia}")
+    if escena.rect_of(lista) is .None { return false }
+    s.traer_eleccion = false
+    let movio = traer_a_la_vista(mut escena, barra, barra.child("p-${g.instancia}"))
+    for m in g.filas {
+        if m.es(s.actual) { return traer_a_la_vista(mut escena, lista, lista.child(m.clave())) || movio }
+    }
+    movio
+}
+
+priv fn traer_a_la_vista(mut escena: ui.Scene<Msg>, lista: ui.Id, fila: ui.Id) -> bool {
+    let rango = escena.scroll_range_for(lista.bits) ?? return false
+    let caja = escena.rect_of(lista) ?? return false
+    let r = escena.rect_of(fila) ?? return false
+    let falta = if r.y < caja.y { r.y - caja.y } else { std.num.max(0.0, r.y + r.h - caja.y - caja.h) }
+    if std.f32.abs(falta) < 0.5 { return false }
+    let ahora = escena.now_ns
+    escena.eph.scroll_by(lista, falta, rango.most, ahora)
+}
+
+/// Una comprobación tardía puede dejar el catálogo anterior disponible.
+pub fn Proveedor.elegible(p: Proveedor) -> bool {
+    p.prendido && p.disponible && p.instalado && p.sesion != "unauthenticated" && (p.estado != "error" || p.retenidos)
+}
+
+pub fn Proveedor.ofrece(p: Proveedor, m: Modelo) -> bool {
+    !m.slug.is_empty() && !p.grupos_caidos.contains(m.grupo) && (m.propio || !m.viejo && !p.ocultos.contains(m.slug))
+}
+
+/// Uno anterior se puede elegir a mano, pero nunca sale solo.
+pub fn Proveedor.ofrece_anterior(p: Proveedor, m: Modelo) -> bool {
+    m.viejo && !m.propio && !m.slug.is_empty() && !p.grupos_caidos.contains(m.grupo) && !p.ocultos.contains(m.slug)
+}
+
+pub fn Proveedor.nombre_de_cuenta(p: Proveedor) -> str {
+    let agente = nombre_de_agente(p.tipo)
+    if !p.nombre.is_empty() && p.nombre != p.tipo && p.nombre != agente { return p.nombre.clone() }
+    if p.instancia == p.tipo { return agente }
+    if p.correo.is_empty() { p.instancia.clone() } else { p.correo.clone() }
+}
+
+pub fn Proveedor.logo(p: Proveedor) -> Icono {
+    if p.tipo == "acpRegistry" && logo_de(p.nombre) != .Agente { logo_de(p.nombre) } else { logo_de(p.tipo) }
+}
+
+/// Primero lo ordenado por esa cuenta. Los modelos nuevos conservan el orden del servidor.
+pub fn Proveedor.orden_de_modelos(p: Proveedor) -> Vec<u64> {
+    if p.orden.is_empty() { return [i for i in 0..p.modelos.len()] }
+    let indices: Map<str, u64> = Map.new()
+    for i in 0..p.modelos.len() { indices.insert(p.modelos[i].slug.clone(), i) }
+    let out: Vec<u64> = []
+    let vistos: Set<u64> = Set.new()
+    for slug in p.orden { if indices.lookup(slug) is .Some(i) && vistos.insert(i) { out.push(i) } }
+    for i in 0..p.modelos.len() { if !vistos.contains(i) { out.push(i) } }
+    out
+}
+
+/// Identificador de Fast en este catálogo. Otros niveles, como Ultrafast, son opciones distintas.
+priv fn OpcionModelo.rapido(o: OpcionModelo) -> Option<str> {
+    if o.id != "serviceTier" || o.interruptor { return .None }
+    for id in o.valores { if id is "fast" | "priority" { return .Some(id.clone()) } }
+    for i in 0..o.rotulos.len() { if o.rotulos[i] == "Fast" && o.valores[i] != "default" { return .Some(o.valores[i].clone()) } }
+    .None
+}
+
+/// Una cuenta de Codex puede haber guardado fastMode o el nombre anterior de la tarifa.
+pub fn Eleccion.con_tarifa(e: Eleccion, tipo: str, opciones: [OpcionModelo]) -> Eleccion {
+    if tipo != "codex" || e.ajustes.is_empty() { return e.clone() }
+    let tarifa = ""
+    let rapido = false
+    for a in e.ajustes {
+        if a.id == "serviceTier" && a.valor is .Texto { texto } { tarifa = texto.clone() }
+        if a.id == "fastMode" && a.valor is .Prendido { si } { rapido = si }
+    }
+    let pide_rapido = tarifa is "priority" | "fast" || (tarifa.is_empty() && rapido)
+    for o in opciones {
+        if o.rapido() is .Some(id) {
+            let out = Eleccion { instancia: e.instancia.clone(), modelo: e.modelo.clone(), ajustes: [a.clone() for a in e.ajustes if a.id != "fastMode"] }
+            if !pide_rapido || o.valores.contains(tarifa) { return out }
+            return out.con_valor(o.id, .Texto { texto: id })
+        }
+    }
+    e.clone()
+}
+
+/// El esfuerzo se ve junto al modelo. En el celular tiene su propio botón y los demás controles viven en el catálogo.
+pub fn App.esfuerzo_visible(s: App) -> str {
+    for o in s.opciones { if o.rol == "reasoning" && o.es_esfuerzo() { return o.id.clone() } }
+    for o in s.opciones { if o.es_esfuerzo() { return o.id.clone() } }
+    ""
+}
+
+/// En la Mac el modelo y su razonamiento se eligen en el mismo menú, que mide siempre lo mismo.
+priv const ALTO_DEL_MENU: f32 = 320.0
+priv const ANCHO_DE_NIVELES: f32 = 180.0
+
+pub fn ancho_del_menu(e: Estilos) -> f32 {
+    if e.movil { std.num.min(ANCHO_LISTA, e.ancho - 2.0 * e.al_costado()) } else { std.num.min(ANCHO_LISTA + ANCHO_DE_NIVELES + 13.0, e.ancho - 2.0 * e.al_costado()) }
+}
+
+/// La velocidad va al pie, como en T3.
+pub fn OpcionModelo.de_velocidad(o: OpcionModelo) -> bool { o.id is "serviceTier" | "fastMode" }
+
+/// Los niveles de razonamiento del modelo elegido y, debajo, sus otras opciones.
+priv fn niveles(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    let esfuerzo = s.esfuerzo_visible()
+    let permisos = s.actual is .Some(_) && !s.permisos_posibles.is_empty()
+    let elige = permisos && s.eligiendo_permisos
+    v.row("cabeza", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
+        v.text("que", if elige { "Permissions" } else { "Effort" }, e.apagado)
+    }
+    if elige {
+        v.scroll("modos", ui.Box { w: .Fill, h: .Fill, gap: 2.0 }) { mut v => permisos_del_pie(s, e, mut v) }
+    } else {
+        v.scroll("valores", ui.Box { w: .Fill, h: .Fill, gap: 2.0 }) { mut v =>
+            for o in s.opciones { if o.id == esfuerzo { valores_de_opcion(s, e, o, 30.0, ANCHO_DE_NIVELES - 18.0, mut v) } }
+            let otras = [o.clone() for o in s.opciones if o.id != esfuerzo && !o.de_velocidad()]
+            if esfuerzo.is_empty() && otras.is_empty() { v.text_box("ninguno", "No effort levels", .Fill, .Hug, v.style(ui.Style { pad: ui.Insets.xy(9.0, 6.0), ..v.lookup_style(e.apagado) })) }
+            if !esfuerzo.is_empty() && !otras.is_empty() { raya_de_lista(e, "raya", mut v) }
+            for o in otras { opcion_del_catalogo(s, e, o, 32.0, ANCHO_DE_NIVELES - 28.0, mut v) }
+        }
+    }
+    if permisos {
+        raya_de_lista(e, "raya-permisos", mut v)
+        boton_de_permisos(s, e, 30.0, mut v)
+    }
+}
+
+pub fn App.rapido_activo(s: App) -> bool {
+    for o in s.opciones {
+        let valor = s.valor_de(o)
+        if o.id is "fastMode" | "fast" && valor is .Some(.Prendido { si: true }) { return true }
+        if o.id == "serviceTier" && valor is .Some(.Texto { texto }) && (texto is "fast" | "priority" | "ultrafast" || o.rapido() == .Some(texto)) { return true }
+    }
+    false
+}
+
+/// `Standard` y `Fast`, o las tarifas que tenga el modelo.
+priv fn velocidad(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    for o in s.opciones {
+        if !o.de_velocidad() { continue }
+        let actual = s.valor_de(o)
+        v.row("op-${o.id}", ui.Box { w: .Hug, gap: 2.0, style: e.tramos }) { mut v =>
+            if o.interruptor {
+                let si = actual == .Some(.Prendido { si: true })
+                v.button_styled("v-no", "Standard", if si { e.tramo } else { e.tramo_elegido }, comp(.Opcion { id: o.id.clone(), valor: .Prendido { si: false } }))
+                v.button_styled("v-si", "Fast", if si { e.tramo_elegido } else { e.tramo }, comp(.Opcion { id: o.id.clone(), valor: .Prendido { si: true } }))
+            } else {
+                for i in 0..o.valores.len() {
+                    let valor = Valor.Texto { texto: o.valores[i].clone() }
+                    v.button_styled("v-${o.valores[i]}", o.rotulos[i], if actual == .Some(valor.clone()) { e.tramo_elegido } else { e.tramo }, comp(.Opcion { id: o.id.clone(), valor }))
+                }
+            }
+        }
+        return
+    }
+}
+
+/// `entra` es lo que hay para el nombre y su control.
+priv fn opcion_del_catalogo(s: App, e: Estilos, o: OpcionModelo, fila: f32, entra: f32, mut v: ui.View<Msg>) {
+    let letra = v.lookup_style(e.chico).font
+    let actual = s.valor_de(o)
+    let rapido = o.rapido()
+    let tarifa = rapido is .Some(_) && o.valores.len() == 2 && o.valores.contains("default")
+    let llave = o.interruptor || tarifa
+    let nombre = if tarifa || o.id == "fastMode" { "Fast" } else { o.rotulo(.None) }
+    let titulo = if llave || actual is .None { nombre } else { "$nombre · ${o.rotulo(actual)}" }
+    let texto = encajar(titulo, letra, letra.effective_pt(), entra - if llave { 46.0 } else { 14.0 * e.k }, mut v)
+    v.row("op-${o.id}", ui.Box { w: .Fill, h: .Fixed { pt: fila }, gap: 10.0, align: .Center, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
+        if !llave { v.on_click(comp(.Desplegar { que: .Opcion { id: o.id.clone() } })); v.describe(0, titulo) }
+        v.text_box("texto", texto, .Fill, .Hug, e.chico)
+        if tarifa && rapido is .Some(id) {
+            let si = actual == .Some(.Texto { texto: id.clone() })
+            interruptor(si, comp(.Opcion { id: o.id.clone(), valor: .Texto { texto: if si { "default" } else { id.clone() } } }), e, mut v)
+        } else if o.interruptor {
+            let si = actual == .Some(.Prendido { si: true })
+            interruptor(si, comp(.Opcion { id: o.id.clone(), valor: .Prendido { si: !si } }), e, mut v)
+        } else { icono(e, "flecha", .Derecha, .Apagado, 14.0, mut v) }
+    }
+}
+
+/// Se recuerda la última elección explícita de cada modelo. Un mismo ID puede nombrar cuentas distintas en dos computadoras.
+@derive(std.Json) pub struct OpcionesGuardadas { pub servidor: str, pub eleccion: Eleccion }
+
+pub fn App.guardar_opciones(mut s: App, e: Eleccion) needs { std.sys.Fs, std.sys.Clock } {
+    let servidor = s.servidor_actual()
+    let .Some(p) = s.proveedor_actual() else { return }
+    let .Some(m) = p.modelo(e.modelo) else { return }
+    let guardadas = Eleccion { instancia: e.instancia.clone(), modelo: m.slug.clone() }
+    for o in m.opciones {
+        if o.rol == "mode" { continue }
+        for a in e.ajustes { if o.id == a.id && o.acepta(a.valor) { guardadas.ajustes.push(a.clone()) } }
+    }
+    if guardadas.ajustes.is_empty() { return }
+    s.opciones_guardadas = [x.clone() for x in s.opciones_guardadas if x.servidor != servidor || x.eleccion.instancia != e.instancia || x.eleccion.modelo != m.slug]
+    s.opciones_guardadas.push(OpcionesGuardadas { servidor, eleccion: move guardadas })
+    if !s.db_ruta.is_empty() { s.recordar("opciones-modelos", std.json.encode<Vec<OpcionesGuardadas>>(s.opciones_guardadas)) }
+}
+
+pub fn App.recordadas(s: App, p: Proveedor, m: Modelo) -> Option<Eleccion> {
+    let servidor = s.servidor_actual()
+    for x in s.opciones_guardadas {
+        if x.servidor != servidor || x.eleccion.instancia != p.instancia || x.eleccion.modelo != m.slug { continue }
+        let e = x.eleccion.con_tarifa(p.tipo, m.opciones)
+        let out = Eleccion { instancia: p.instancia.clone(), modelo: m.slug.clone() }
+        for a in e.ajustes {
+            for o in m.opciones { if o.id == a.id && o.rol != "mode" && o.acepta(a.valor) { out.ajustes.push(a.clone()) } }
+        }
+        return .Some(out)
+    }
+    .None
+}

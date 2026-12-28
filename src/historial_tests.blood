@@ -1,0 +1,309 @@
+/// La barra plegada, y atrás y adelante por los hilos y las páginas.
+namespace t4
+
+priv const FLECHAS: str = "cuerpo/barra/titulo/flechas"
+
+/// Con el teclado, como la persona.
+pub fn Banco.plegar(mut b: Banco) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } { b.golpe(.Key { key: .Char { ch: 'b' }, mods: ui.Mods { cmd: true } }) }
+
+priv fn Banco.abrir(mut b: Banco, id: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } { b.tocar("$LISTA/hilo-s1:$id") }
+
+priv fn Banco.puede(b: Banco) -> (bool, bool) { (b.mesa.app.historial.puede(true), b.mesa.app.historial.puede(false)) }
+
+/// Aprieta en ese lugar sin exigir que sea un botón.
+priv fn Banco.clic(mut b: Banco, camino: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } {
+    let r = b.rect(camino)
+    let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0)
+    b.golpe(.Move { x, y })
+    b.golpe(.Down { x, y })
+    b.golpe(.Up { x, y })
+}
+
+test "la barra se pliega y se abre, y el chat queda en el medio de toda la ventana" {
+    provide { std.sys.Host } {
+        let b = banco_de_ejemplo("")
+        let abierta = b.medir(1440.0, 900.0)
+        assert abierta.al_costado && cerca(abierta, 124.0, 736.0, 32.0)
+        let cerrar = b.rect("cuerpo/barra/titulo/plegar/icono")
+        b.tocar("cuerpo/barra/titulo/plegar")
+        assert !b.se_ve("cuerpo/barra") && !b.se_ve("cuerpo/div-1")
+        let centro = b.rect("cuerpo/centro")
+        assert centro.x == 0.0 && centro.w == 1440.0
+        // El de abrirla queda justo donde estaba el de cerrarla.
+        let abrir = b.rect("$CHAT/cabeza/navegacion/abrir-barra/icono")
+        assert std.f32.abs(abrir.x - cerrar.x) < 0.6 && std.f32.abs(abrir.y - cerrar.y) < 0.6
+        // Con la tarjeta: 1440 - 280 - 12 - 32 - 736 a la izquierda, que es más que el medio exacto.
+        let plegada = b.medir(1440.0, 900.0)
+        assert plegada.al_costado && cerca(plegada, 352.0, 736.0, 60.0)
+        let velo = b.rect("velo/r0")
+        assert std.f32.abs(velo.x - 352.0) < 0.6
+        b.tocar("$CHAT/cabeza/ficha")
+        assert cerca(b.medir(1440.0, 900.0), 352.0, 736.0, 352.0)
+        b.tocar("$CHAT/cabeza/ficha")
+        b.tocar("$CHAT/cabeza/navegacion/abrir-barra")
+        assert b.se_ve("cuerpo/barra") && !b.se_ve("$CHAT/cabeza/navegacion")
+        assert cerca(b.medir(1440.0, 900.0), 124.0, 736.0, 32.0)
+    }
+}
+
+test "plegar la barra le hace lugar a la tarjeta en el mismo momento" {
+    provide { std.sys.Host } {
+        let b = banco_de_ejemplo("")
+        // Con la barra entra desde 1269 de ventana; sin ella, desde 1012.
+        assert !b.medir(1100.0, 800.0).al_costado
+        b.plegar()
+        assert b.mesa.app.ficha_cabe && b.se_ve("flotante/ficha")
+        assert b.medir(1012.0, 800.0).al_costado && !b.medir(1011.0, 800.0).al_costado
+        let _ = b.medir(1100.0, 800.0)
+        b.plegar()
+        assert !b.mesa.app.ficha_cabe && !b.se_ve("flotante/ficha")
+    }
+}
+
+test "Cmd+B y Ctrl+B pliegan la barra, también mientras se escribe, y la app se acuerda" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-barra-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let ruta = tmp.join("t4.db")?
+        let b = banco_de_ejemplo(ruta)
+        b.golpe(.Focus { id: id_de("$COMP/campo") })
+        b.golpe(.Key { key: .Char { ch: 'b' }, mods: ui.Mods { ctrl: true } })
+        assert !b.se_ve("cuerpo/barra") && b.mesa.app.borrador.texto == ""
+        b.plegar()
+        assert b.se_ve("cuerpo/barra")
+        b.plegar()
+        let otra = App.nueva("/Users/ada", ruta)
+        otra.cargar()
+        assert otra.barra_plegada && otra.sin_barra()
+        // En el celular la lista es una pantalla entera: no cuenta.
+        otra.movil.activo = true
+        assert !otra.sin_barra()
+        actualizar(mut otra, .PlegarBarra)
+        assert otra.barra_plegada
+    }
+}
+
+test "sin la barra, en cada pantalla se la puede volver a abrir" {
+    provide { std.sys.Host } {
+        let b = banco_de_ejemplo("")
+        b.plegar()
+        actualizar(mut b.mesa.app, aj(.Ir { pagina: .Consumo }))
+        b.dibujar()
+        let fila = b.rect("$PAGINA/contenido-Usage/de-codex")
+        assert std.f32.abs(fila.x - (1440.0 - fila.x - fila.w)) < 0.6
+        b.tocar("$PAGINA/cabeza/volver")
+        b.tocar("$CHAT/cabeza/navegacion/abrir-barra")
+        assert b.se_ve("cuerpo/barra")
+        b.abrir("a")
+        b.plegar()
+        // En una ventana chica los archivos y la terminal tapan el chat con su encabezado.
+        let _ = b.medir(700.0, 480.0)
+        b.tocar("$CHAT/cabeza/terminal")
+        assert !b.se_ve(CHAT) && b.se_ve("$CONSOLA/cabeza/navegacion/abrir-barra")
+        b.cerrar_terminal("term-1")
+        b.ver_archivos()
+        assert !b.se_ve(CHAT)
+        b.tocar("flotante/files/cabeza/navegacion/abrir-barra")
+        assert b.se_ve("cuerpo/barra")
+    }
+}
+
+test "atrás y adelante recorren hilos sin anotar las hojas" {
+    provide { std.sys.Host } {
+        let b = banco_de_ejemplo("")
+        // En las puntas la flecha está, pero no hace nada.
+        assert b.puede() == (false, false)
+        for lado in ["atras", "adelante"] {
+            b.clic("$FLECHAS/$lado")
+            assert b.mesa.app.hilo == "a"
+        }
+        b.abrir("b")
+        b.abrir("b")
+        b.tocar("cuerpo/barra/paginas/Usage")
+        b.golpe(.Key { key: .Char { ch: '[' }, mods: ui.Mods { cmd: true } })
+        assert b.mesa.app.hilo == "b"
+        b.golpe(.Key { key: .Escape })
+        b.abrir("c")
+        assert b.puede() == (true, false)
+        b.tocar("$FLECHAS/atras")
+        assert b.mesa.app.pagina is .Chat && b.mesa.app.hilo == "b"
+        b.golpe(.Key { key: .Char { ch: '[' }, mods: ui.Mods { cmd: true } })
+        assert b.mesa.app.hilo == "a" && b.puede() == (false, true)
+        b.golpe(.Key { key: .Char { ch: '[' }, mods: ui.Mods { cmd: true } })
+        assert b.mesa.app.hilo == "a"
+        b.golpe(.Key { key: .Char { ch: ']' }, mods: ui.Mods { cmd: true } })
+        assert b.mesa.app.hilo == "b"
+        // Con la barra plegada, las mismas flechas en el encabezado.
+        b.plegar()
+        b.tocar("$CHAT/cabeza/navegacion/flechas/adelante")
+        assert b.mesa.app.pagina is .Chat && b.mesa.app.hilo == "c" && b.puede() == (true, false)
+        b.clic("$CHAT/cabeza/navegacion/flechas/adelante")
+        assert b.mesa.app.hilo == "c"
+        // Lo que manda el servidor no es navegar.
+        b.avisar(.Recursos { nucleos: 8, memoria: 1, carga: CargaEquipo {} })
+        b.tocar("$CHAT/cabeza/navegacion/flechas/atras")
+        assert b.mesa.app.hilo == "b" && b.puede() == (true, true)
+    }
+}
+
+test "ir a otro lado después de volver corta lo que había adelante" {
+    provide { std.sys.Host } {
+        let b = banco_de_ejemplo("")
+        for id in ["b", "c", "d"] { b.abrir(id) }
+        for _ in 0..2u64 { b.tocar("$FLECHAS/atras") }
+        assert b.mesa.app.hilo == "b" && b.puede() == (true, true)
+        b.tocar("cuerpo/barra/paginas/Usage")
+        b.golpe(.Key { key: .Escape })
+        assert b.puede() == (true, true)
+        b.abrir("d")
+        assert b.puede() == (true, false)
+        b.tocar("$FLECHAS/atras")
+        assert b.mesa.app.hilo == "b"
+        b.tocar("$FLECHAS/atras")
+        assert b.mesa.app.hilo == "a" && b.puede() == (false, true)
+    }
+}
+
+test "un subagente y su padre quedan en el historial, con el camino de vuelta" {
+    provide { std.sys.Host } {
+        let b = banco_de_ejemplo("")
+        actualizar(mut b.mesa.app, .AbrirHijo { hijo: Lugar { servidor: "", hilo: "x1", titulo: "Revisar el contraste" }, nombre: "" })
+        b.dibujar()
+        assert b.mesa.app.hilo == "x1"
+        b.tocar("$FLECHAS/atras")
+        assert b.mesa.app.hilo == "a" && b.mesa.app.camino.is_empty()
+        b.tocar("$FLECHAS/adelante")
+        // No está en la lista, así que el título y el padre salen del historial.
+        assert b.mesa.app.hilo == "x1" && b.mesa.app.titulo_a_la_vista() == "Revisar el contraste"
+        assert b.mesa.app.padre() is .Some(p) && p.hilo == "a"
+        b.tocar("$CHAT/cabeza/volver")
+        assert b.mesa.app.hilo == "a" && b.puede() == (true, false)
+        b.tocar("$FLECHAS/atras")
+        assert b.mesa.app.hilo == "x1"
+    }
+}
+
+test "un hilo borrado se saltea, esté atrás, adelante o a la vista" {
+    provide { std.sys.Host } {
+        let b = banco_de_ejemplo("")
+        for id in ["b", "c", "d"] { b.abrir(id) }
+        b.avisar(.HiloSacado { id: "c" })
+        b.tocar("$FLECHAS/atras")
+        assert b.mesa.app.hilo == "b"
+        // El que se mira: no queda nada abierto, y se puede ir para los dos lados.
+        b.avisar(.HiloSacado { id: "b" })
+        assert b.mesa.app.hilo == "" && b.puede() == (true, true)
+        b.tocar("$FLECHAS/adelante")
+        assert b.mesa.app.hilo == "d" && b.puede() == (true, false)
+        b.tocar("$FLECHAS/atras")
+        assert b.mesa.app.hilo == "a" && b.puede() == (false, true)
+        // La lista entera otra vez, ya sin `d`.
+        let quedan = [h.clone() for h in b.mesa.app.hilos if h.servidor == "s1" && h.id != "d"]
+        b.avisar(.Lista { hilos: quedan, proyectos: [] })
+        assert b.mesa.app.hilo == "a" && b.puede() == (false, false)
+        // Sin el servidor no queda ningún hilo; las páginas siguen.
+        b.tocar("cuerpo/barra/paginas/Usage")
+        actualizar(mut b.mesa.app, .Desconectar { servidor: "s1" })
+        assert b.puede() == (false, false) && b.mesa.app.pagina is .Consumo
+    }
+}
+
+priv fn parada_en(id: str) -> Option<Parada> { .Some(Parada { destino: .Hilo { servidor: "s", id: id.clone() } }) }
+
+test "sacar uno del medio no deja el mismo destino dos veces seguidas" {
+    let h = Historial {}
+    for id in ["a", "b", "a", "b", "a"] { h.anotar(parada_en(id)) }
+    let _ = h.mover(true)
+    let _ = h.mover(true)
+    let b = Destino.Hilo { servidor: "s", id: "b" }
+    h.podar { d => d != b }
+    assert !h.puede(true) && !h.puede(false) && es(h.actual, .Hilo { servidor: "s", id: "a" })
+    // Y se recuerdan los últimos, no todos.
+    for i in 0..200u64 { h.anotar(parada_en("h$i")) }
+    let pasos: u64 = 0
+    while h.mover(true) is .Some(_) { pasos += 1 }
+    assert pasos == RECUERDA - 1 && es(h.actual, .Hilo { servidor: "s", id: "h${200 - RECUERDA}" })
+}
+
+test "el hilo nuevo también es un destino, y al mandarlo queda el hilo en su lugar" {
+    provide { std.sys.Host } {
+        let b = banco_de_ejemplo("")
+        b.empezar_en("s1:bench")
+        assert b.mesa.app.nuevo && b.puede() == (true, false)
+        b.tocar("cuerpo/barra/paginas/Usage")
+        b.golpe(.Key { key: .Escape })
+        assert b.mesa.app.nuevo && b.mesa.app.pagina is .Chat
+        b.tocar("$FLECHAS/atras")
+        assert !b.mesa.app.nuevo && b.mesa.app.hilo == "a"
+        b.tocar("$FLECHAS/adelante")
+        assert b.mesa.app.nuevo && b.mesa.app.proyecto == "s1:bench"
+        b.escribir("$COMP/campo", "", "hola")
+        b.mesa.app.ordenes.clear()
+        b.tocar("$COMP/controles/mandar")
+        let clave: u64 = 0
+        for o in b.mesa.app.ordenes { if o is .A { encargo: .Lanzar { clave: c, .. }, .. } { clave = c } }
+        b.avisar(.Contestado { clave, error: "" })
+        assert b.mesa.app.hilo.len() > 0 && !b.mesa.app.nuevo && b.puede() == (true, false)
+        b.tocar("$FLECHAS/atras")
+        assert b.mesa.app.hilo == "a"
+    }
+}
+
+test "la lista queda donde estaba después de plegar y abrir la barra" {
+    provide { std.sys.Host } {
+        let b = banco_de_ejemplo("")
+        let _ = b.medir(1440.0, 480.0)
+        let lista = b.rect(LISTA)
+        b.golpe(.Wheel { x: lista.x + 50.0, y: lista.y + 50.0, dy: 80.0, precise: true })
+        let antes = b.escena.scroll_of(id_de(LISTA))
+        assert antes > 40.0
+        b.plegar()
+        b.plegar()
+        assert std.f32.abs(b.escena.scroll_of(id_de(LISTA)) - antes) < 0.6
+    }
+}
+
+test "un hilo que siguió en otra computadora se lista una sola vez, donde sigue" {
+    provide { std.sys.Host } {
+        let b = Banco.nuevo("/h", "")
+        b.vincular("s1", "macbook")
+        b.vincular("s2", "asus")
+        b.avisar(.Lista { proyectos: [], hilos: [Hilo { id: "viejo", proyecto: "", titulo: "Comparar", cambio: "2026-12-22T10:00:00Z", sigue_en: "s2:nuevo" }, Hilo { id: "otro", proyecto: "", titulo: "Otro", cambio: "2026-12-21T10:00:00Z" }] })
+        // Sin saber de la otra, la copia queda: es la única forma de llegar.
+        assert [h.clave() for h in b.mesa.app.lista_de_hilos()] == ["s1:viejo", "s1:otro"] && b.se_ve("$LISTA/hilo-s1:viejo")
+        // La continuación está pospuesta: la copia tampoco va entre los activos.
+        let sigue = Hilo { id: "nuevo", proyecto: "", titulo: "Comparar", cambio: "2026-12-22T11:00:00Z", pospuesto_hasta: "2126-12-28T10:00:00Z", pospuesto_desde: "2026-12-22T11:00:00Z" }
+        b.avisar_de("s2", .Lista { proyectos: [], hilos: [sigue.clone()] })
+        assert [h.clave() for h in b.mesa.app.lista_de_hilos()] == ["s2:nuevo", "s1:otro"] && !b.se_ve("$LISTA/hilo-s1:viejo")
+        // Archivada o borrada allá, tampoco vuelve acá; si la traen de vuelta, sigue siendo una.
+        b.avisar_de("s2", .HiloSacado { id: "nuevo" })
+        assert [h.clave() for h in b.mesa.app.lista_de_hilos()] == ["s1:otro"]
+        b.avisar_de("s2", .HiloPuesto { hilo: sigue })
+        assert [h.clave() for h in b.mesa.app.lista_de_hilos()] == ["s2:nuevo", "s1:otro"]
+    }
+}
+
+test "lo guardado por una versión anterior se pide entero una vez" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-filas-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let ruta = tmp.join("t4.db")?
+        {
+            let db = Almacen.abrir(ruta)?
+            defer Almacen.cerrar(move db)
+            db.guardar_servidor(Servidor { id: "s1", direccion: "http://127.0.0.1:1", nombre: "macbook" })?
+            db.guardar_lista("s1", CambiosDeLista { marca: Marca { secuencia: 40, registro: "r" }, entera: true, hilos: [Hilo { id: "a", proyecto: "", titulo: "A" }], hilos_sacados: [], proyectos: [], proyectos_sacados: [] })?
+        }
+        for espera in [0u64, 40] {
+            let app = App.nueva("/h", ruta)
+            app.cargar()
+            assert app.hilos.len() == 1
+            let .Conectar { marca, .. } = app.ordenes[0] else { assert false; return }
+            assert marca.secuencia == espera
+            // El servidor contesta y queda la marca nueva.
+            let db = Almacen.abrir(ruta)?
+            defer Almacen.cerrar(move db)
+            db.guardar_lista("s1", CambiosDeLista { marca: Marca { secuencia: 40, registro: "r" }, entera: false, hilos: [], hilos_sacados: [], proyectos: [], proyectos_sacados: [] })?
+        }
+    }
+}

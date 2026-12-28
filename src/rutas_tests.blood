@@ -1,0 +1,221 @@
+/// Varias direcciones para la misma computadora.
+namespace t4
+
+/// Tres que contestan como `mac`, dos de ellas tarde, una que contesta como otra, una que atiende y no habla, y una cerrada. Dice los puertos.
+priv const VARIOS: str = """
+    import http.server, json, socket, threading
+    def quien(id, espera):
+        class S(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                if espera: __import__("time").sleep(espera)
+                b = json.dumps({"environmentId": id, "label": "Mac"}).encode()
+                self.send_response(200); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+            def log_message(self, *a): pass
+        s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), S)
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+        return s.server_address[1]
+    muda = socket.socket(); muda.bind(("127.0.0.1", 0)); muda.listen()
+    cerrada = socket.socket(); cerrada.bind(("127.0.0.1", 0)); puerto = cerrada.getsockname()[1]; cerrada.close()
+    print(quien("mac", 0), quien("mac", 0.2), quien("otra", 0), quien("mac", 3), muda.getsockname()[1], puerto, flush=True)
+    threading.Event().wait()
+    """
+
+priv fn con(direccion: str, rutas: [str]) -> Servidor {
+    Servidor { id: "mac", direccion: direccion.clone(), nombre: "Mac", rutas: [Ruta { direccion: d.clone() } for d in rutas] }
+}
+
+test "las direcciones van de la más directa a la que más vueltas da" {
+    let casos: Vec<(str, u64)> = [
+        ("http://127.0.0.1:3773", 0), ("http://192.168.1.11:3773", 1), ("http://10.0.0.4:3773", 1), ("http://mac.local:3773", 1), ("http://mac.lan", 1)
+        ("http://100.64.0.5:3773", 2), ("https://mac.red.ts.net", 2), ("https://100.128.0.1", 3), ("https://t3.ejemplo.com", 3), ("https://prod-1.t3coderelay.com", 4)
+    ]
+    for c in casos { assert lejania(c.0) == c.1 }
+    let s = con("https://prod-1.t3coderelay.com", ["https://mac.red.ts.net", "http://192.168.1.10:3773"])
+    assert s.direcciones() == ["http://192.168.1.10:3773", "https://mac.red.ts.net", "https://prod-1.t3coderelay.com"]
+    // Entrar por otra no pierde la que se deja.
+    let otra = s.por("https://mac.red.ts.net")
+    assert otra.direccion == "https://mac.red.ts.net" && otra.direcciones() == s.direcciones() && otra.por(s.direccion).direcciones() == s.direcciones()
+}
+
+test "lo que informa la computadora reemplaza lo aprendido y nunca saca la credencial a una red común" {
+    let informadas: Vec<str> = ["http://192.168.1.11:3773", "http://100.64.0.5:3773", "https://mac.red.ts.net"]
+    let tailscale: Vec<str> = ["http://100.64.0.5:3773", "https://mac.red.ts.net"]
+    // Vinculada por el relay: por `http` solo Tailscale, que ya va cifrado.
+    let relay = con("https://prod-1.t3coderelay.com", [])
+    relay.rutas = relay.aprender(informadas, tailscale)
+    assert relay.direcciones() == ["http://100.64.0.5:3773", "https://mac.red.ts.net", "https://prod-1.t3coderelay.com"]
+    // Una 100.64 que no es de Tailscale es la red de otro.
+    assert con("https://prod-1.t3coderelay.com", []).aprender(["http://100.64.0.5:3773"], []).len() == 1
+    // Vinculada por la red local, que ya era `http`.
+    let casa = con("http://192.168.1.10:3773", [])
+    casa.rutas = casa.aprender(informadas, tailscale)
+    assert casa.direcciones().len() == 4 && casa.rutas[0] == Ruta { direccion: "http://192.168.1.10:3773" }
+    // Vinculada de nuevo por `https`, la credencial nueva no vuelve a salir a la vista.
+    assert casa.revinculado("https://mac.red.ts.net").direcciones() == ["https://mac.red.ts.net", "http://100.64.0.5:3773"]
+    // Cambió de red: se va lo que ya no informa y queda la del vínculo.
+    casa = casa.por("https://mac.red.ts.net")
+    casa.rutas = casa.aprender(["http://10.0.0.9:3773"], [])
+    assert casa.direcciones() == ["http://192.168.1.10:3773", "http://10.0.0.9:3773", "https://mac.red.ts.net"]
+}
+
+test "entra por la primera que conteste ser esa computadora" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let cmd = std.sys.command("/usr/bin/python3")
+        for a in ["-I", "-c", VARIOS.clone()] { std.sys.arg(mut cmd, a) }
+        let hijo = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true })?
+        defer std.sys.IoChild.abort(move hijo)
+        let dijo = std.bytes.Bytes.new()
+        while !dijo.to_str()?.contains("\n") { let _ = hijo.read_stdout_some(mut dijo)? }
+        let p = ["http://127.0.0.1:$x" for x in dijo.to_str()?.trim().split(" ")]
+        assert p.len() == 6
+        let (buena, lenta, ajena, tarda, muda, cerrada) = (p[0].clone(), p[1].clone(), p[2].clone(), p[3].clone(), p[4].clone(), p[5].clone())
+        provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+            let desde = std.sys.Clock.now()
+            assert elegir_ruta(con(cerrada, [ajena.clone(), buena.clone()]), []) == .Some(buena.clone())
+            // Gana la primera que contesta.
+            assert elegir_ruta(con(lenta, [buena.clone()]), []) == .Some(buena.clone())
+            // La que falló recién se saltea.
+            assert elegir_ruta(con(lenta, [buena.clone(), cerrada.clone()]), [lenta.clone()]) == .Some(buena.clone())
+            // Una sola por `https` no se pregunta; las demás sí. Si nadie dice ser esa computadora no se entra.
+            assert elegir_ruta(con("https://mac.red.ts.net", []), []) == .Some("https://mac.red.ts.net")
+            assert elegir_ruta(con(cerrada, [ajena.clone()]), []) is .None && elegir_ruta(con(cerrada, [ajena.clone()]), [cerrada.clone()]) is .None
+            assert std.sys.Clock.now() - desde < SEGUNDO
+            // Una muda no frena.
+            desde = std.sys.Clock.now()
+            assert elegir_ruta(con(muda, [buena.clone()]), []) == .Some(buena.clone())
+            assert std.sys.Clock.now() - desde < 2 * SEGUNDO
+            // A la que tarda se la espera si las demás están muertas.
+            assert elegir_ruta(con(cerrada, [ajena.clone(), tarda.clone()]), []) == .Some(tarda.clone())
+            // Y también si es la única: la red lenta del celular.
+            assert elegir_ruta(con(tarda, []), []) == .Some(tarda.clone())
+        }
+    }
+}
+
+/// Contesta como otra computadora a quien pregunte, con 401 a lo demás, y anota lo que le mandan.
+priv const AJENA: str = """
+    import http.server, socketserver, sys
+    class S(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            open(sys.argv[1], "a").write(self.path + " " + str(self.headers.get("Authorization")) + chr(10))
+            es = "well-known" in self.path
+            b = b'{"environmentId":"otra","label":"x"}' if es else b"{}"
+            self.send_response(200 if es else 401); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+        do_POST = do_GET
+        def log_message(self, *a): pass
+    s = socketserver.ThreadingTCPServer(("127.0.0.1", 0), S)
+    print(s.server_address[1], flush=True)
+    s.serve_forever()
+    """
+
+test "a otra computadora en la misma dirección no se le manda la credencial ni se le cree que no deja entrar" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-ajena-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let anota = tmp.join("pedidos")?
+        let cmd = std.sys.command("/usr/bin/python3")
+        for a in ["-I", "-c", AJENA.clone(), anota.clone()] { std.sys.arg(mut cmd, a) }
+        let hijo = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true })?
+        defer std.sys.IoChild.abort(move hijo)
+        let dijo = std.bytes.Bytes.new()
+        while !dijo.to_str()?.contains("\n") { let _ = hijo.read_stdout_some(mut dijo)? }
+        let direccion = "http://127.0.0.1:${dijo.to_str()?.trim()}"
+        let ordenes = std.sync.Channel.unbounded<Orden>()
+        let avisos = std.sync.Channel.unbounded<Novedad>()
+        scope {
+            let tarea = fork {
+                provide { LlaveroMemoria, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+                    assert Llavero.guardar("mac", "secreta")
+                    red(ordenes, avisos)
+                }
+            }
+            defer { let _ = ordenes.send(.Salir) }
+            let _ = ordenes.send(.Conectar { servidor: con(direccion, []), marca: Marca {} })
+            let fin: Option<Enlace> = .None
+            while fin is .None {
+                let .Ok(n) = avisos.recv_timeout(10 * SEGUNDO) else { break }
+                if n.aviso is .Cambio { enlace } { if !(enlace is .Conectando) { fin = .Some(enlace) } }
+            }
+            assert fin is .Some(.Cortado)
+            let _ = ordenes.send(.Salir)
+            std.tasks.Task.join_ok(move tarea)
+        }
+        std.sync.Channel.release(move ordenes)
+        std.sync.Channel.release(move avisos)
+        let texto = std.sys.Fs.read_text(anota)?
+        assert texto.contains("well-known") && !texto.contains("secreta")
+    }
+}
+
+test "las direcciones aprendidas quedan guardadas y llegan a la conexión" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-rutas-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let ruta = tmp.join("t4.db")?
+        let b = Banco.nuevo("/h", ruta)
+        b.mesa.app.t3.casa = "/no/existe"
+        for (id, d) in [("mac", "http://192.168.1.10:3773"), ("asus", "https://prod-1.t3coderelay.com")] {
+            b.avisar_de("", .Sumado { servidor: Servidor { id: id.clone(), direccion: d.clone(), nombre: id.clone() } })
+        }
+        b.mesa.app.ordenes.clear()
+        // El caso del celular: la Mac cambió de IP y la otra computadora sabe su nombre de Tailscale.
+        b.avisar_de("asus", .Dato { de: .Enlazadas, valor: r#"{"links":[{"environmentId":"mac","label":"Mac","urls":["https://mac.red.ts.net/"]}]}"#, error: "" })
+        let hubo = false
+        for o in b.mesa.app.ordenes { if o is .A { servidor, encargo } && servidor == "mac" && encargo is .Rutas { rutas } { hubo = rutas == [Ruta { direccion: "https://mac.red.ts.net" }] } }
+        assert hubo
+        // De una dirección que cualquiera puede ocupar no se fía.
+        for mala in ["http://192.168.1.9:3773", "http://mac.red.ts.net", "https://mac.ejemplo.com"] { b.mesa.app.sumar_ruta("mac", mala) }
+        assert b.mesa.app.equipos[0].servidor.rutas.len() == 1
+        // A la de acá se entra siempre por acá.
+        b.avisar_de("", .Sumado { servidor: Servidor { id: "aca", direccion: "http://127.0.0.1:3773", nombre: "Aca" } })
+        b.mesa.app.sumar_ruta("aca", "https://aca.red.ts.net")
+        assert b.mesa.app.equipos[2].servidor.rutas.is_empty()
+        b.avisar_de("mac", .Entro { direccion: "https://mac.red.ts.net" })
+        b.avisar_de("mac", .Configurado { config: leer_config(cur(r#"{"directEndpoints":[{"kind":"lan","httpBaseUrl":"http://192.168.1.11:3773/"}]}"#))? })
+        // Un servidor viejo no las informa: no se olvida nada.
+        b.avisar_de("mac", .Configurado { config: leer_config(cur("{}"))? })
+        b.mesa.app.guardar(false)
+        let db = Almacen.abrir(ruta)?
+        defer Almacen.cerrar(move db)
+        let mac = db.servidores()?[0].clone()
+        assert mac.direccion == "https://mac.red.ts.net" && mac.direcciones() == ["http://192.168.1.10:3773", "http://192.168.1.11:3773", "https://mac.red.ts.net"]
+        db.olvidar_servidor("mac")?
+        db.guardar_servidor(Servidor { id: "mac", direccion: "http://x", nombre: "Mac" })?
+        assert db.servidores()?[1].rutas.is_empty()
+    }
+}
+
+/// Solo corre con `T4_VIVO_RUTAS`: una carpeta con `enlace` a un T3 de prueba por la red local.
+test "en vivo: si la dirección del vínculo deja de contestar, entra por otra" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let casa = std.sys.Env.var("T4_VIVO_RUTAS") ?? ""
+        if casa.len() == 0 { return }
+        let enlace = std.sys.Fs.read_text("$casa/enlace")?.trim()
+        let ordenes = std.sync.Channel.unbounded<Orden>()
+        let avisos = std.sync.Channel.unbounded<Novedad>()
+        scope {
+            let tarea = fork {
+                provide { LlaveroMemoria, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } { red(ordenes, avisos) }
+            }
+            defer { let _ = ordenes.send(.Salir) }
+            let b = Banco.nuevo(casa, "$casa/rutas.db")
+            let _ = ordenes.send(.Vincular { enlace })
+            b.esperar(ordenes, avisos, "vincular y aprender") { s => s.equipos.len() == 1 && s.equipos[0].enlace == .EnLinea && s.equipos[0].servidor.rutas.len() > 1 }
+            for d in b.mesa.app.equipos[0].servidor.direcciones() { std.sys.Stdio.eprintln("  $d") }
+            // La computadora cambió de IP mientras el celular dormía.
+            let vieja = "http://192.168.1.250:3931"
+            let s = b.mesa.app.equipos[0].servidor.clone()
+            s.direccion = vieja.clone()
+            s.rutas = [r.clone() for r in s.rutas if r.aprendida]
+            b.mesa.app.equipos[0].servidor = s
+            b.mesa.app.dormir()
+            b.mesa.app.despertar()
+            b.esperar(ordenes, avisos, "entrar por otra") { s => s.equipos[0].enlace == .EnLinea && s.equipos[0].servidor.direccion != "http://192.168.1.250:3931" }
+            assert b.mesa.app.equipos[0].servidor.direcciones().contains(vieja)
+            let _ = ordenes.send(.Salir)
+            std.tasks.Task.join_ok(move tarea)
+        }
+        std.sync.Channel.release(move ordenes)
+        std.sync.Channel.release(move avisos)
+    }
+}

@@ -1,0 +1,280 @@
+/// Sharing & access sigue al equipo de Ajustes, independientemente del chat.
+/// Ningún código de un solo uso se guarda en la base ni en los mensajes de UI.
+namespace t4
+
+pub struct EnlaceCreado {
+    pub entrada: EntradaAcceso
+    pub ruta: str
+    pub codigo: str
+    pub copiado: bool = false
+}
+
+/// El orden de los permisos lo elige el servidor. Nunca se ofrece copiar un
+/// enlace si lo que terminó otorgando no coincide con lo que se confirmó.
+priv fn EnlaceCreado.coincide(c: EnlaceCreado, x: EntradaAcceso) -> bool {
+    if c.entrada.permisos.len() != x.permisos.len() { return false }
+    for permiso in x.permisos { if !c.entrada.permisos.contains(permiso) { return false } }
+    true
+}
+
+pub struct PanelAcceso {
+    pub servidor: str = ""
+    pub derechos: AccesoEquipos = AccesoEquipos {}
+    pub vuelta: u64 = 0
+    pub lectura: u64 = 0
+    pub lista: ListaAcceso = ListaAcceso {}
+    pub fallo: str = ""
+    pub mensaje: str = ""
+    pub preparando: bool = false
+    pub ruta: str = ""
+    pub seleccion: Vec<str> = []
+    pub creado: Option<EnlaceCreado> = .None
+    pub confirmar: Option<EntradaAcceso> = .None
+    pub pregunta: u64 = 0
+    pub pedido: u64 = 0
+    pub pendiente: Option<CambioAcceso> = .None
+}
+
+pub enum ToqueAcceso {
+    Actualizar
+    Compartir
+    Ruta { direccion: str }
+    Preajuste { lectura: bool }
+    Permiso { cual: str }
+    Crear
+    Copiar { id: str }
+    Ocultar
+    Revocar { destino: DestinoAcceso }
+    Confirmar { pregunta: u64 }
+    Cancelar
+}
+
+pub fn PanelAcceso.toque(p: PanelAcceso, move t: ToqueAcceso) -> Msg { aj(.Acceso { vuelta: p.vuelta, toque: move t }) }
+
+pub fn App.volver_de_acceso(s: App) -> Option<Msg> {
+    let p = s.conf.acceso
+    if p.pedido == 0 && (p.preparando || p.confirmar is .Some(_)) { .Some(p.toque(.Cancelar)) } else { .None }
+}
+
+pub fn PanelAcceso.listo(p: PanelAcceso) -> bool {
+    p.vuelta > 0 && !p.lista.revocada && (!p.derechos.ver_acceso || p.lista.revision > 0)
+}
+
+priv fn PanelAcceso.revocable(p: PanelAcceso, destino: DestinoAcceso) -> Option<EntradaAcceso> {
+    if !p.listo() || !p.derechos.vincular || destino.id.is_empty() { return .None }
+    if destino.enlace {
+        for x in p.lista.enlaces { if x.destino == destino { return .Some(x.clone()) } }
+        if !p.derechos.ver_acceso && p.creado is .Some(c) && c.entrada.destino == destino { return .Some(c.entrada.clone()) }
+    } else {
+        for x in p.lista.sesiones { if x.destino == destino && !x.actual && destino.id != p.lista.propia { return .Some(x.clone()) } }
+    }
+    .None
+}
+
+priv fn App.leer_lista_acceso(mut s: App) {
+    if !s.conf.acceso.derechos.ver_acceso { return }
+    let vuelta = s.clave_nueva()
+    s.conf.acceso.lectura = vuelta
+    s.conf.acceso.lista = ListaAcceso { propia: s.conf.acceso.derechos.sesion.clone() }
+    s.conf.acceso.confirmar = .None
+    s.encargar(s.conf.acceso.servidor.clone(), .ObservarAcceso { vuelta })
+}
+
+/// Reinicia también al cambiar los permisos de la sesión o al dormir el teléfono.
+pub fn App.acomodar_acceso(mut s: App) {
+    let abierta = s.conf.abierto && s.conf.seccion == .Some(.Acceso) && !s.movil.dormida
+    if !abierta && s.conf.acceso.vuelta == 0 { return }
+    let equipo: Option<u64> = if abierta { s.equipo_a_configurar() } else { .None }
+    let anterior = s.conf.acceso.servidor.clone()
+    if equipo is .Some(i) {
+        let q = s.equipos[i]
+        if q.enlace is .EnLinea && q.servidor.id == anterior && q.acceso_equipos == .Some(s.conf.acceso.derechos.clone()) {
+            if s.conf.acceso.preparando || s.conf.acceso.creado is .Some(_) {
+                if !q.rutas_para_compartir().contains(s.conf.acceso.ruta) {
+                    s.conf.acceso.creado = .None
+                    s.conf.acceso.preparando = false
+                    s.conf.acceso.ruta = ""
+                    s.conf.acceso.confirmar = .None
+                }
+            }
+            return
+        }
+    }
+    if s.conf.acceso.lectura > 0 && s.en_linea().contains(anterior) { s.encargar(anterior, .ObservarAcceso { vuelta: 0 }) }
+    s.conf.acceso = PanelAcceso {}
+    let i = equipo ?? return
+    // Una desconexión no debe seleccionar en silencio otra computadora.
+    s.conf.equipo = s.equipos[i].servidor.id.clone()
+    if !(s.equipos[i].enlace is .EnLinea) { return }
+    let .Some(derechos) = s.equipos[i].acceso_equipos.clone() else { return }
+    let vuelta = s.clave_nueva()
+    s.conf.acceso = PanelAcceso { servidor: s.conf.equipo.clone(), derechos, vuelta }
+    s.leer_lista_acceso()
+}
+
+pub fn App.vencer_acceso(mut s: App) -> bool {
+    if s.conf.acceso.vuelta == 0 { return false }
+    let ahora = segundos_de(s.ahora)
+    let cuantos = s.conf.acceso.lista.enlaces.len()
+    s.conf.acceso.lista.enlaces.retain { x => segundos_de(x.vence) > ahora }
+    let cambio = cuantos != s.conf.acceso.lista.enlaces.len()
+    if s.conf.acceso.creado is .Some(c) && segundos_de(c.entrada.vence) <= ahora {
+        s.conf.acceso.creado = .None
+        s.conf.acceso.mensaje = "Pairing link expired."
+        cambio = true
+    }
+    if cambio && s.conf.acceso.confirmar is .Some(x) && x.destino.enlace && s.conf.acceso.revocable(x.destino) is .None {
+        s.conf.acceso.confirmar = .None
+    }
+    cambio
+}
+
+pub fn App.llego_lista_acceso(mut s: App, de: str, vuelta: u64, valor: str, error: str) {
+    if vuelta == 0 || de != s.conf.acceso.servidor || vuelta != s.conf.acceso.lectura { return }
+    let bien = error.is_empty() && (s.conf.acceso.lista.aplicar_evento(valor) ?? false)
+    if !bien || s.conf.acceso.lista.revocada {
+        let revocada = s.conf.acceso.lista.revocada
+        s.encargar(de, .ObservarAcceso { vuelta: 0 })
+        s.conf.acceso = PanelAcceso {
+            servidor: de.clone(), vuelta: s.conf.acceso.vuelta, derechos: s.conf.acceso.derechos.clone()
+            lista: ListaAcceso { revocada }
+            fallo: if revocada { "This app’s session ended. Connect again to manage access." } else { "Could not read access. Refresh to try again." }
+        }
+        return
+    }
+    let _ = s.vencer_acceso()
+    if s.conf.acceso.confirmar is .Some(x) && s.conf.acceso.revocable(x.destino) != .Some(x.clone()) { s.conf.acceso.confirmar = .None }
+    if s.conf.acceso.creado is .Some(c) {
+        let .Some(x) = s.conf.acceso.revocable(c.entrada.destino) else {
+            s.conf.acceso.creado = .None
+            s.conf.acceso.mensaje = "Pairing link used, revoked or expired."
+            return
+        }
+        if !c.coincide(x) {
+            s.conf.acceso.creado = .None
+            s.conf.acceso.fallo = "The link has different permissions. Review the active links before sharing."
+        }
+    }
+}
+
+priv fn PanelAcceso.alternar_permiso(mut p: PanelAcceso, cual: str) {
+    if !p.preparando || !p.derechos.delegables(false).contains(cual) { return }
+    if p.seleccion.contains(cual) {
+        p.seleccion.retain { x => x != cual && !(cual == "terminal:read" && x == "terminal:operate") }
+    } else {
+        if cual == "terminal:operate" && !p.seleccion.contains("terminal:read") { p.seleccion.push("terminal:read") }
+        p.seleccion.push(cual.clone())
+    }
+}
+
+priv fn App.pedir_cambio_acceso(mut s: App, i: u64, move cambio: CambioAcceso) {
+    let vuelta = s.clave_nueva()
+    s.conf.acceso.pedido = vuelta
+    s.conf.acceso.confirmar = .None
+    s.conf.acceso.pendiente = .Some(cambio.clone())
+    s.conf.acceso.fallo = ""
+    s.conf.acceso.mensaje = ""
+    s.ordenes.push(.GestionarAcceso { servidor: s.equipos[i].servidor.clone(), vuelta, cambio })
+}
+
+pub fn App.tocar_acceso(mut s: App, vuelta: u64, move toque: ToqueAcceso) {
+    s.acomodar_acceso()
+    let _ = s.vencer_acceso()
+    let p = s.conf.acceso
+    if vuelta == 0 || p.vuelta != vuelta || p.pedido != 0 || p.lista.revocada { return }
+    if toque is .Actualizar && p.derechos.ver_acceso {
+        s.conf.acceso.fallo = ""
+        s.conf.acceso.mensaje = ""
+        s.leer_lista_acceso()
+        return
+    }
+    if !p.listo() || !p.derechos.vincular { return }
+    let i = s.equipo(p.servidor) ?? return
+    let rutas = s.equipos[i].rutas_para_compartir()
+    match move toque {
+        .Actualizar => (),
+        .Cancelar => {
+            s.conf.acceso.confirmar = .None
+            s.conf.acceso.preparando = false
+        },
+        .Compartir => {
+            if rutas.is_empty() || p.creado is .Some(_) || p.derechos.delegables(false).is_empty() { return }
+            let seleccion = p.derechos.delegables(true)
+            s.conf.acceso.confirmar = .None
+            s.conf.acceso.preparando = true
+            s.conf.acceso.ruta = rutas[0].clone()
+            s.conf.acceso.seleccion = seleccion
+            s.conf.acceso.fallo = ""
+            s.conf.acceso.mensaje = ""
+        },
+        .Ruta { direccion } => if p.preparando && rutas.contains(direccion) { s.conf.acceso.ruta = direccion },
+        .Preajuste { lectura } => if p.preparando {
+            let seleccion = p.derechos.delegables(lectura)
+            s.conf.acceso.seleccion = seleccion
+        },
+        .Permiso { cual } => s.conf.acceso.alternar_permiso(cual),
+        .Crear => {
+            if !p.preparando || !rutas.contains(p.ruta) || p.seleccion.is_empty() { return }
+            let permisos = [x.clone() for x in p.derechos.delegables(false) if p.seleccion.contains(x)]
+            if permisos.len() != p.seleccion.len() || (permisos.contains("terminal:operate") && !permisos.contains("terminal:read")) { return }
+            s.pedir_cambio_acceso(i, .Crear { permisos })
+        },
+        .Copiar { id } => {
+            let .Some(c) = p.creado.clone() else { return }
+            if c.entrada.destino.id != id || !rutas.contains(c.ruta) || p.revocable(c.entrada.destino) is .None { return }
+            // No dejar una segunda copia en App.copiado ni el código en un callback.
+            s.copiar_texto_plano("${c.ruta}/pair#token=${porciento(c.codigo)}")
+            c.copiado = true
+            s.conf.acceso.creado = .Some(c)
+        },
+        .Ocultar => { s.conf.acceso.creado = .None; s.conf.acceso.confirmar = .None },
+        .Revocar { destino } => {
+            let x = p.revocable(destino) ?? return
+            let pregunta = s.clave_nueva()
+            s.conf.acceso.preparando = false
+            s.conf.acceso.pregunta = pregunta
+            s.conf.acceso.confirmar = .Some(x)
+        },
+        .Confirmar { pregunta } => {
+            let .Some(x) = p.confirmar.clone() else { return }
+            if pregunta != p.pregunta || p.revocable(x.destino) != .Some(x.clone()) { return }
+            s.pedir_cambio_acceso(i, .Revocar { destino: x.destino })
+        },
+    }
+}
+
+pub fn App.llego_cambio_acceso(mut s: App, de: str, vuelta: u64, valor: str, error: str) {
+    if vuelta == 0 || de != s.conf.acceso.servidor || vuelta != s.conf.acceso.pedido { return }
+    let .Some(cambio) = std.mem.take(mut s.conf.acceso.pendiente) else { return }
+    s.conf.acceso.pedido = 0
+    // Un error de transporte puede repetir el contenido de una respuesta.
+    if !error.is_empty() {
+        s.conf.acceso.fallo = "Could not confirm the change. Check access before trying again."
+        s.leer_lista_acceso()
+        return
+    }
+    let c = std.json.Cursor.new(valor)
+    match cambio {
+        .Crear { permisos } => {
+            let id = txt(c, "id")
+            let codigo = txt(c, "credential")
+            let vence = txt(c, "expiresAt")
+            if !s.conf.acceso.preparando || id.is_empty() || codigo.is_empty() || segundos_de(vence) <= segundos_de(s.ahora) || hay(c, "purpose") is .Some(_) || hay(c, "access") is .Some(_) {
+                s.conf.acceso.fallo = "No usable pairing link was returned. Check active links."
+            } else {
+                let entrada = EntradaAcceso { destino: DestinoAcceso { id, enlace: true }, nombre: "New pairing link", permisos: permisos.clone(), vence }
+                s.conf.acceso.creado = .Some(EnlaceCreado { entrada, ruta: s.conf.acceso.ruta.clone(), codigo })
+            }
+            s.conf.acceso.preparando = false
+        },
+        .Revocar { destino } => {
+            if (c.opt_bool("revoked") ?? .None) is .Some(revocada) {
+                if destino.enlace && s.conf.acceso.creado is .Some(x) && x.entrada.destino == destino { s.conf.acceso.creado = .None }
+                s.conf.acceso.mensaje = if !revocada { "Access had already ended." } else if destino.enlace { "Pairing link revoked." } else { "Session revoked." }
+            } else { s.conf.acceso.fallo = "Could not confirm revocation. Check access again." }
+        },
+    }
+    // La foto anterior puede ser anterior al alta o a la baja. Solo la nueva
+    // puede habilitar la copia del enlace o una segunda revocación.
+    s.leer_lista_acceso()
+}

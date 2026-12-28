@@ -1,0 +1,106 @@
+/// Los menús comparten la lista flotante y el ancla del resto de Settings.
+namespace t4
+
+priv fn ListaTarea.fila(l: ListaTarea) -> (str, str, str) {
+    match l {
+        .Equipo => ("filtros", "equipo", "Computer"),
+        .Filtro => ("filtros", "filtro", "Project"),
+        .Frecuencia => ("horario", "frecuencia", "Repeat"),
+        .Proyecto => ("destino", "proyecto", "Project"),
+        .Modo => ("destino", "modo", "Conversation"),
+        .Hilo => ("destino", "hilo", "Thread"),
+        .Envio => ("destino", "envio", "If busy"),
+        .Espacio => ("destino", "espacio", "Workspace"),
+        .Modelo => ("destino", "modelo", "Model"),
+        .Permisos => ("destino", "permisos", "Permissions"),
+    }
+}
+
+pub fn App.ancla_de_tarea(s: App, lista: ListaTarea) -> ui.Id {
+    let (grupo, clave, _titulo) = lista.fila()
+    let pagina = if s.conf.automatizaciones.editando { "editor-tarea" } else { "contenido-Scheduled tasks" }
+    s.lugar_de_ajustes().child(pagina).child(grupo).child("grupo").child(clave).child("elegir")
+}
+
+pub fn selector_de_tarea(s: App, e: Estilos, lista: ListaTarea, valor: str, mut v: ui.View<Msg>) {
+    let fila = lista.fila()
+    let que = Selector.Tarea { lista }
+    fila_de_ajuste(e, FilaDeAjuste { clave: fila.1.clone(), titulo: fila.2.clone(), ancho: true }, mut v) { mut v =>
+        boton_de_lista(e, "elegir", (.None, valor.clone(), s.conf.selector == que), aj(.Elegir { que }), mut v)
+    }
+}
+
+priv struct AlternativaTarea { clave: str, valor: str, nombre: str, detalle: str = "", icono: Icono, modelo: Option<Eleccion> = .None }
+
+pub fn opciones_de_tarea(s: App, e: Estilos, lista: ListaTarea, entra: f32, mut v: ui.View<Msg>) {
+    let p = s.conf.automatizaciones
+    let b = p.borrador
+    let c = s.config_de(p.servidor) ?? Config {}
+    let elegida = ""
+    let filas: Vec<AlternativaTarea> = []
+    match lista {
+        .Equipo => {
+            elegida = p.servidor.clone()
+            for q in s.equipos {
+                filas.push(AlternativaTarea { clave: "e-${q.servidor.id}", valor: q.servidor.id.clone(), nombre: q.servidor.nombre.clone(), detalle: if q.enlace is .EnLinea { "" } else { q.como_esta() }, icono: .Equipo })
+            }
+        },
+        .Proyecto | .Filtro => {
+            elegida = if lista is .Filtro { p.filtro.clone() } else { b.proyecto.clone() }
+            if lista is .Filtro { filas.push(AlternativaTarea { clave: "todos", valor: "", nombre: "All projects", icono: .Equipo }) }
+            for x in s.proyectos_para_tarea() {
+                filas.push(AlternativaTarea { clave: "p-${x.id}", valor: x.id.clone(), nombre: x.titulo.clone(), detalle: x.ruta.clone(), icono: .Carpeta })
+            }
+        },
+        .Frecuencia => {
+            elegida = b.frecuencia.clone()
+            let tipos: Vec<str> = ["fixed_time", "interval"]
+            if c.tareas_una_vez || p.antes.frecuencia == "once" { tipos.push("once") }
+            if !p.antes.webhook.is_empty() { tipos.push("webhook") }
+            for x in tipos { filas.push(AlternativaTarea { clave: x.clone(), valor: x.clone(), nombre: nombre_de_frecuencia(x), icono: .Automatica }) }
+        },
+        .Modo => {
+            elegida = b.modo.clone()
+            for x in ["new_thread", "continue", "fresh_session"] {
+                if x == "fresh_session" && !c.tareas_modos { continue }
+                filas.push(AlternativaTarea { clave: x.clone(), valor: x.clone(), nombre: modo_de_tarea(x), icono: .Hilos })
+            }
+        },
+        .Hilo => {
+            elegida = b.hilo.clone()
+            if c.tareas_modos { filas.push(AlternativaTarea { clave: "crear", valor: "", nombre: nombre_hilo_tarea(s, ""), icono: .Nuevo }) }
+            for h in s.hilos {
+                if h.servidor != p.servidor || h.proyecto != b.proyecto || h.oculto || h.archivado || h.lateral { continue }
+                filas.push(AlternativaTarea { clave: "h-${h.id}", valor: h.id.clone(), nombre: h.titulo.clone(), icono: .Hilos })
+            }
+        },
+        .Envio => {
+            elegida = b.envio.clone()
+            filas.push(AlternativaTarea { clave: "queue", valor: "queue", nombre: "Queue", detalle: "Wait until the current turn ends", icono: .ALaCola })
+            filas.push(AlternativaTarea { clave: "auto", valor: "auto", nombre: "Auto", detalle: "Join the current turn when possible", icono: .Redirigir })
+        },
+        .Espacio => {
+            elegida = b.espacio.clone()
+            for x in ["root", "worktree", "existing_worktree"] { filas.push(AlternativaTarea { clave: x.clone(), valor: x.clone(), nombre: espacio_de_tarea(x), icono: .CarpetaGit }) }
+        },
+        .Modelo => {
+            for g in modelos_por_proveedor(c, b.proyecto, b.modelo, []) { for m in g.filas {
+                if m.es(b.modelo) { elegida = m.clave() }
+                filas.push(AlternativaTarea { clave: m.clave(), valor: m.clave(), nombre: "${m.rotulo} · ${g.nombre}", icono: g.logo, modelo: .Some(m.cual.clone()) })
+            } }
+        },
+        .Permisos => {
+            elegida = b.permisos.clone()
+            let posibles = if b.modelo is .Some(m) && c.proveedor(m.instancia) is .Some(q) { q.permisos_posibles() } else { [x.clone() for x in PERMISOS] }
+            for x in posibles { filas.push(AlternativaTarea { clave: x.clone(), valor: x.clone(), nombre: rotulo_de_permisos(x), detalle: que_hacen_los_permisos(x), icono: icono_de_permisos(x) }) }
+        },
+    }
+    if filas.is_empty() { v.text_box("nada", "No options available", .Fill, .Hug, e.apagado); return }
+    let alto = filas.len() + [x.clave.clone() for x in filas if !x.detalle.is_empty()].len()
+    v.scroll("opciones", ui.Box { w: .Fill, h: alto_de_lista(alto, e, entra), gap: 2.0 }) { mut v =>
+        for x in filas {
+            let toque = if x.modelo is .Some(m) { aut(.Modelo { cual: m.clone() }) } else { aut(.Elegir { lista, valor: x.valor.clone() }) }
+            opcion_de_lista(e, (x.clave.clone(), x.nombre.clone(), x.detalle.clone()), x.icono, elegida == x.valor, toque, mut v)
+        }
+    }
+}

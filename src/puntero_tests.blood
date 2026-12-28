@@ -1,0 +1,71 @@
+/// La manito, la barra de escribir y la flecha.
+namespace t4
+
+/// Lleva el mouse al medio de `camino` y contesta qué puntero queda en la ventana.
+pub fn Banco.puntero_sobre(mut b: Banco, camino: str) -> ui.PointerCursor
+    needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } {
+    b.traer(camino)
+    let r = b.rect(camino)
+    b.golpe(.Move { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 })
+    b.casco.set_cursor(puntero_en(b.escena))
+    b.casco.cursor
+}
+
+test "manito sobre lo que se toca, barra sobre lo que se escribe, flecha en el resto" {
+    provide { std.sys.Host } {
+        let b = banco_de_ejemplo("")
+        let _ = b.medir(1440.0, 900.0)
+        // Los mensajes van de punta a punta: a la izquierda de ellos no hay nada.
+        let vacio = b.rect("$CHAT/cabeza/titulo")
+        let tocables = [
+            "cuerpo/barra/titulo/plegar", "cuerpo/barra/cabeza/nuevo", "cuerpo/barra/cabeza/filtrar"
+            "$LISTA/hilo-s1:b", "cuerpo/barra/paginas/Settings", "$CHAT/cabeza/ficha", "$CHAT/cabeza/archivos", "$COMP/controles/selector"
+        ]
+        for t in tocables {
+            assert b.puntero_sobre(t) == .Pointer
+            b.golpe(.Move { x: vacio.x + vacio.w - 30.0, y: vacio.y + 4.0 })
+            b.casco.set_cursor(puntero_en(b.escena))
+            assert b.casco.cursor == .Default
+        }
+        for c in ["cuerpo/barra/cabeza/buscar/filtro", "$COMP/campo"] { assert b.puntero_sobre(c) == .Text }
+
+        // Los renglones de una lista abierta.
+        b.tocar("$COMP/controles/selector")
+        b.tocar("$COL_MODELO/permisos")
+        assert b.puntero_sobre("$COL_MODELO/modos/v-full-access") == .Pointer
+        b.golpe(.Key { key: .Escape })
+
+        // Settings: un interruptor.
+        b.ajustes("General")
+        assert b.puntero_sobre("$GENERAL/aca/grupo/potente/cambiar") == .Pointer
+        assert b.puntero_sobre("$AJUSTES/cabeza/titulo") == .Default
+        b.golpe(.Move { x: 5.0, y: 890.0 })
+        assert puntero_en(b.escena) == .Default
+
+        // Una ventanita: el campo y los botones sí, lo de afuera no.
+        b.ajustes("Environments")
+        b.tocar("$AJUSTES/contenido-Environments/conectadas/cabeza/vincular")
+        let panel = "conectar/centro/panel/cuerpo"
+        assert b.puntero_sobre("$panel/enlace") == .Text
+        b.golpe(.Move { x: 5.0, y: 890.0 })
+        assert puntero_en(b.escena) == .Default
+    }
+}
+
+test "chat T3: cursor sobre mensajes, enlaces, acciones y aire" {
+    provide { std.sys.Host } {
+        let b = banco_con_turnos()?
+        let ruta = "$CHARLA/item-u1"
+        assert b.puntero_sobre("$ruta/burbuja/texto") == .Text
+        assert b.puntero_sobre("$ruta/acciones/rehacer") == .Pointer
+        assert b.puntero_sobre("$ruta/acciones/copiar") == .Pointer
+        assert b.puntero_sobre("$CHARLA/item-a1/texto/b-0") == .Text
+        assert b.puntero_sobre("$CHARLA/item-a1/acciones/copiar") == .Pointer
+        assert b.puntero_sobre("$CHARLA/aire-1") == .Default
+        assert b.puntero_sobre("$CHARLA/item-u2/burbuja/texto/en-0-0/toca") == .Pointer
+        b.avisar(.Foto { hilo: "h", subagentes: [], items: [
+            Item { id: "md", tipo: .Asistente, texto: "# Título\n\n1. Lista\n\n> Cita\n\n```\ncódigo\n```\n\n| A | B |\n|---|---|\n| C | D |" }
+        ] })
+        for clave in ["b-0", "l-1/b-1", "b-2", "b-3", "b-4"] { assert b.puntero_sobre("$CHARLA/item-md/texto/$clave") == .Text }
+    }
+}

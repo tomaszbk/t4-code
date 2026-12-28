@@ -1,0 +1,129 @@
+/// Se abre desde el compositor de la misma forma en los dos escritorios.
+namespace t4
+
+priv fn voz(move toque: ToqueVoz) -> Msg { .Voz { toque: move toque } }
+
+priv fn botones_voz(s: App, e: Estilos, ancho: f32, mut v: ui.View<Msg>) {
+    let a = s.voz
+    let tecla = Gesto.Dictar.tecla(std.os.linux())
+    if a.dictado && a.fase is .Falla { dictado_fallido(s, e, ancho, mut v) }
+    else if a.dictado && (a.abierta() || a.fase is .Preparando) {
+        if a.abierta() && ancho >= 42.0 { medidor_dictado(s, e, ancho - 4.0, mut v) }
+        let espera = a.fase is .Preparando | .Terminando || a.cerrar
+        let estado = if a.fase is .Preparando { "Preparing dictation" } else if espera { "Transcribing…" } else { "Finish dictation · $tecla" }
+        v.row("dictado", ui.Box { w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center, style: e.de_icono }) { mut v =>
+            if espera {
+                if a.fase is .Preparando { v.on_click(voz(.Cancelar)) }
+                icono(e, "esperando", .Trabajando, .Apagado, 14.0, mut v)
+            } else {
+                v.on_click(voz(.Listo))
+                v.rect("detener", ui.Box { w: .Fixed { pt: 11.0 }, h: .Fixed { pt: 11.0 }, style: v.style(ui.Style { bg: .Some(hex(if s.oscuro { 0xff414b } else { 0xe52532 })), radius: 2.0 }) })
+            }
+            v.describe(0, "$estado · Esc to discard")
+        }
+    } else {
+        boton_icono(e, "dictado", .Microfono, .Apagado, "Dictate into draft · $tecla", false, voz(.Empezar { dictado: true }), mut v)
+    }
+}
+
+priv fn boton_de_notas(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    let a = s.voz
+    // Mientras se dicta el micrófono está ocupado y el ancho es de la onda.
+    if (!a.dictado || a.fase is .Cerrada) && s.pregunta_del_campo() is .None {
+        let activa = !(a.fase is .Cerrada)
+        let dice = if activa { "Finish voice notes" } else { "Voice notes and drawing" }
+        boton_icono(e, "anotar", .Lapiz, if activa { .Texto } else { .Apagado }, "$dice · ${Gesto.Anotar.tecla(std.os.linux())}", activa, voz(.Empezar { dictado: false }), mut v)
+    }
+}
+
+priv fn error_dictado(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    if !s.voz.dictado || s.voz.comentario is .Some(_) || !(s.voz.fase is .Falla) { return }
+    v.row("error-dictado", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+        v.text_box("motivo", s.voz.error, .Fill, .Hug, e.mal)
+        if !std.os.linux() && s.voz.error.contains("Privacy & Security") {
+            v.button_styled("permiso", "Open Settings", e.boton, voz(.PermisoMicrofono))
+        }
+    }
+}
+
+/// `VoiceInputErrorPill` de T3: cerrar, qué pasó y probar otra vez. La grabación sigue guardada.
+priv fn dictado_fallido(s: App, e: Estilos, ancho: f32, mut v: ui.View<Msg>) {
+    let grabado = !s.voz.toma.is_empty()
+    let accion = if grabado || ancho < 130.0 { "Retry" } else { "Record again" }
+    boton_icono(e, "dictado", .Cerrar, .Apagado, "Dismiss", false, voz(.Cancelar), mut v)
+    v.row("falla", ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center }) { mut v =>
+        v.button_styled("reintentar", accion, e.boton, voz(.Reintentar))
+        v.describe(0, s.voz.error)
+    }
+}
+
+priv fn reloj_dictado(ms: u64) -> str {
+    let segundos = ms / 1000
+    let resto = segundos % 60
+    if resto < 10 { "${segundos / 60}:0$resto" } else { "${segundos / 60}:$resto" }
+}
+
+priv fn medidor_dictado(s: App, e: Estilos, ancho: f32, mut v: ui.View<Msg>) {
+    let a = s.voz
+    let tiempo = reloj_dictado(a.grabado)
+    let estado = a.estado_micro()
+    let titulo = if a.clave == s.borrador_de { estado.clone() } else { "$estado · Draft for ${a.titulo}" }
+    let cabe = if a.grabado >= 6_000_000 { 46.0f32 } else { 34.0f32 }
+    v.row("voz", ui.Box { w: .Fixed { pt: ancho }, h: .Fixed { pt: 22.0 }, gap: 6.0, align: .Center }) { mut v =>
+        v.describe(0, "$titulo · $tiempo")
+        if a.pausa {
+            v.text("aviso", "Paused", e.tenue)
+            if ancho >= 80.0 { boton_icono(e, "seguir", .Seguir, .Apagado, "Resume", false, voz(.Pausar), mut v) }
+            return
+        }
+        if ancho >= cabe + 22.0 {
+            let cantidad = std.num.min(((ancho - cabe - 4.0) / 4.0).to_u64(), 28u64)
+            onda(s.oscuro, a.niveles, if a.cerrar { 0.5 } else { 1.0 }, cantidad, mut v)
+        }
+        v.text("tiempo", tiempo, e.tenue)
+    }
+}
+
+pub fn onda(oscuro: bool, niveles: [u64], fuerza: f32, cantidad: u64, mut v: ui.View<Msg>) {
+    let color = hex(paleta(oscuro, false).texto)
+    v.row("nivel", ui.Box { w: .Hug, h: .Fixed { pt: 18.0 }, gap: 2.0, align: .Center }) { mut v =>
+        for i in 0..cantidad {
+            let indice = i + niveles.len()
+            let nivel = if indice >= cantidad { niveles[indice - cantidad].to_f32() } else { 0.0f32 }
+            let borde = std.num.min(1.0, std.num.min(i + 1, cantidad - i).to_f32() / 4.0)
+            let luz = (0.28 + nivel * 0.044) * borde * fuerza
+            let barra = v.style(ui.Style { bg: .Some(color), opacity: luz, radius: 1.0 })
+            v.rect("n-$i", ui.Box { w: .Fixed { pt: 2.0 }, h: .Fixed { pt: 2.0 + nivel * borde }, style: barra })
+        }
+    }
+}
+
+priv fn titulo_voz(s: SesionVoz) -> str { if s.fase is .Revision { "Voice notes" } else { "Set up voice input" } }
+
+/// Solo si falta el modelo, o si unas notas ya no tienen a dónde ir.
+priv fn modal_voz(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    let a = s.voz
+    let perdidas = std.text.join([n.texto.clone() for n in a.cuaderno.notas], "\n")
+    if a.fase is .Revision {
+        v.text_box("error", a.error, .Fill, .Hug, e.mal)
+        v.text_box("notas", perdidas, .Fill, .Hug, e.apagado)
+    } else if a.fase is .Bajando {
+        v.text_box("estado", "Downloading Parakeet Ultra…", .Fill, .Hug, e.apagado)
+    } else {
+        v.text_box("modelo", "Download a speech model once (740 MB). Your audio is transcribed on this computer.", .Fill, .Hug, e.apagado)
+    }
+    v.row("acciones", ui.Box { w: .Fill, gap: 8.0, justify: .End, align: .Center }) { mut v =>
+        v.button_styled("cancelar", if a.fase is .Revision { "Discard" } else { "Cancel" }, e.boton, voz(.Cancelar))
+        match a.fase {
+            .Modelo => {
+                if !a.dictado { v.button_styled("sin-micro", "Continue without microphone", e.boton, voz(.Abrir { sin_micro: true })) }
+                v.button_styled("descargar", "Download", e.principal, voz(.Descargar))
+            },
+            .Revision => {
+                v.button_styled("copiar", "Copy text", e.boton, .Copiar { texto: perdidas })
+                v.button_styled("agregar", "Add to draft", e.principal, voz(.Agregar))
+            },
+            _ => (),
+        }
+    }
+}

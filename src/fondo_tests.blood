@@ -1,0 +1,210 @@
+namespace t4
+
+/// Dos hilos largos, con el primero abierto y al final.
+priv fn dos_largos(mut f: Fondo) -> Banco needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } {
+    let b = Banco.nuevo("/h", "")
+    b.vincular("s1", "Mac")
+    b.avisar(.Lista { proyectos: [], hilos: [Hilo { id: "a", proyecto: "p", titulo: "Uno" }, Hilo { id: "b", proyecto: "p", titulo: "Dos" }] })
+    for h in ["a", "b"] {
+        b.tocar("$LISTA/hilo-s1:$h")
+        b.avisar(.Foto { hilo: h.clone(), subagentes: [], items: [Item { id: "$h$n", orden: n, tipo: .Usuario, texto: "Mensaje $n" } for n in 0..100] })
+        b.asentar(mut f)
+    }
+    b.tocar("$LISTA/hilo-s1:a")
+    b.asentar(mut f)
+    b
+}
+
+/// Dibuja hasta que `Fondo` no tenga más que mover, como la ventana.
+priv fn Banco.asentar(mut b: Banco, mut f: Fondo) needs { std.r#test.Asserts } {
+    for _ in 0..6u64 {
+        if !f.acompanar(mut b.escena, mut b.mesa.app) { return }
+        b.dibujar()
+    }
+    std.r#test.fail_msg("la conversación no se queda quieta")
+}
+
+priv fn Banco.rueda(mut b: Banco, mut f: Fondo, camino: str, dy: f32) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } {
+    let r = b.rect(camino)
+    b.golpe(.Wheel { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0, dy, precise: true })
+    b.asentar(mut f)
+}
+
+priv fn Banco.al_final(b: Banco, camino: str) -> bool {
+    let id = id_de(camino)
+    if b.escena.scroll_range_for(id.bits) is .Some(r) { r.most - b.escena.scroll_of(id) < 1.0 } else { false }
+}
+
+test "lejos del final hay un botón para volver" {
+    provide { std.sys.Host } {
+        let f = Fondo {}
+        let b = dos_largos(mut f)
+        let (lista, boton) = ("$CHAT/mensajes-s1:a", "volver-al-final/fila/boton")
+        assert b.al_final(lista) && !b.se_ve(boton)
+        // Un poquito no alcanza.
+        b.rueda(mut f, lista, -60.0)
+        assert !b.se_ve(boton)
+        b.rueda(mut f, lista, -900.0)
+        let (r, l) = (b.rect(boton), b.rect(lista))
+        assert r.w > r.h && r.y + r.h <= l.y + l.h && r.y > l.y + l.h - 60.0
+        let c = b.rect(COMP)
+        assert std.f32.abs(r.x + r.w / 2.0 - c.x - c.w / 2.0) < 1.0
+        // Lo que llega no mueve lo que se lee, y el botón sigue.
+        b.avisar(.ItemPuesto { hilo: "a", item: Item { id: "nuevo", orden: 200, tipo: .Usuario, texto: "Otro" } })
+        b.asentar(mut f)
+        assert !b.al_final(lista) && b.se_ve(boton)
+        b.tocar(boton)
+        b.asentar(mut f)
+        assert b.al_final(lista) && !b.se_ve(boton)
+        // De nuevo pegado: lo que llega se sigue.
+        b.avisar(.ItemPuesto { hilo: "a", item: Item { id: "otro", orden: 201, tipo: .Usuario, texto: "Uno\nmás" } })
+        b.asentar(mut f)
+        assert b.al_final(lista)
+    }
+}
+
+test "un trackpad que sube de a poco desde el final despega la conversación" {
+    provide { std.sys.Host } {
+        for paso in [8.0f32, 1.0, 0.3] {
+            let f = Fondo {}
+            let b = dos_largos(mut f)
+            let lista = "$CHAT/mensajes-s1:a"
+            let id = id_de(lista)
+            let desde = b.escena.scroll_of(id)
+            assert b.al_final(lista) && f.pegado
+            for n in 1..11 {
+                b.rueda(mut f, lista, -paso)
+                assert std.f32.abs(desde - b.escena.scroll_of(id) - n.to_f32() * paso) < 0.05
+            }
+            assert !f.pegado
+            // Quieta, o con algo nuevo abajo, se queda donde se la dejó.
+            let quedo = b.escena.scroll_of(id)
+            b.avisar(.ItemPuesto { hilo: "a", item: Item { id: "nuevo", orden: 200, tipo: .Usuario, texto: "Otro" } })
+            b.asentar(mut f)
+            assert std.f32.abs(b.escena.scroll_of(id) - quedo) < 0.05 && !b.al_final(lista)
+            // Al bajar hasta cerca del final se vuelve a pegar.
+            b.rueda(mut f, lista, 400.0)
+            assert b.al_final(lista) && f.pegado
+        }
+    }
+}
+
+test "al volver a un hilo se lo ve donde se lo dejó" {
+    provide { std.sys.Host } {
+        let f = Fondo {}
+        let b = dos_largos(mut f)
+        let (a, otro) = ("$CHAT/mensajes-s1:a", "$CHAT/mensajes-s1:b")
+        b.rueda(mut f, a, -1200.0)
+        // Más arriba de los sesenta que se dibujan al abrir.
+        b.tocar("$a/anteriores")
+        b.asentar(mut f)
+        b.rueda(mut f, a, -900.0)
+        let id = id_de(a)
+        let visto = f.leyendo[0].clave.clone()
+        let antes = b.rect("$a/$visto").y
+        b.tocar("$LISTA/hilo-s1:b")
+        b.asentar(mut f)
+        // El otro se había dejado al final.
+        assert b.al_final(otro) && !b.se_ve("volver-al-final/fila/boton")
+        b.tocar("$LISTA/hilo-s1:a")
+        b.asentar(mut f)
+        assert std.f32.abs(b.rect("$a/$visto").y - antes) < 1.0 && b.se_ve("volver-al-final/fila/boton") && b.escena.scroll_of(id) > 0.0
+
+        // Si lo que se leía ya no está, va al final.
+        b.tocar("$LISTA/hilo-s1:b")
+        b.asentar(mut f)
+        b.tocar("$LISTA/hilo-s1:a")
+        b.avisar(.Foto { hilo: "a", subagentes: [], items: [Item { id: "z$n", orden: n, tipo: .Usuario, texto: "Mensaje $n" } for n in 0..100] })
+        b.asentar(mut f)
+        assert b.al_final(a)
+    }
+}
+
+test "necesita_medir pide medir fuera de pantalla al cambiar de hilo o llegar la foto, y no al leer arriba" {
+    provide { std.sys.Host } {
+        let f = Fondo {}
+        let b = dos_largos(mut f)
+        let a = "$CHAT/mensajes-s1:a"
+        // Ya asentado y sin cambios nuevos: no vuelve a medir.
+        assert !f.necesita_medir(b.escena, b.mesa.app, false)
+        // Con novedad nueva estando pegado al final: mide antes de mostrar.
+        assert f.necesita_medir(b.escena, b.mesa.app, true)
+        // Al despegarse hacia arriba, tampoco remide en cada cuadro ni al llegar algo abajo.
+        b.rueda(mut f, a, -300.0)
+        assert !f.pegado && !f.necesita_medir(b.escena, b.mesa.app, false) && !f.necesita_medir(b.escena, b.mesa.app, true)
+        // Al cambiar a un hilo cacheado ya cargado, pide medir antes de presentar.
+        b.mesa.app.elegir_hilo("s1", "b", "Hilo b")
+        assert b.mesa.app.cargado && f.necesita_medir(b.escena, b.mesa.app, false)
+        // Al cambiar a un hilo nunca abierto, espera a que llegue la foto y ahí pide medir.
+        b.mesa.app.elegir_hilo("s1", "c", "Hilo c")
+        assert !b.mesa.app.cargado && !f.necesita_medir(b.escena, b.mesa.app, true)
+        b.avisar(.Foto { hilo: "c", subagentes: [], items: [Item { id: "c$n", orden: n, tipo: .Usuario, texto: "Mensaje $n" } for n in 0..100] })
+        assert b.mesa.app.cargado && f.necesita_medir(b.escena, b.mesa.app, true)
+    }
+}
+
+test "scroll: Fondo interpola, despega, acepta el trackpad y se vuelve a pegar" {
+    provide { std.sys.Host } {
+        let f = Fondo {}
+        let b = dos_largos(mut f)
+        let hilo = "s1:a"
+        let id = lista_de(hilo)
+        let fin = b.escena.scroll_of(id)
+        assert f.impulsar_rueda(mut b.escena, hilo, -0.25, true, 0)
+        b.asentar(mut f)
+        assert !f.pegado && b.escena.scroll_of(id) == fin - 0.25
+        assert f.impulsar_rueda(mut b.escena, hilo, 0.25, true, 0)
+        let _ = f.impulsar_rueda(mut b.escena, hilo, -40.0, false, 0)
+        assert !f.pegado && f.animando() && b.escena.scroll_of(id) == fin
+        b.asentar(mut f)
+        assert f.avanzar_animacion(mut b.escena, hilo, 16_000_000)
+        let y = b.escena.scroll_of(id)
+        assert y < fin && y > fin - 40.0
+        b.asentar(mut f)
+        assert !f.pegado && b.escena.scroll_of(id) == y
+        assert f.impulsar_rueda(mut b.escena, hilo, -7.5, true, 20_000_000)
+        assert b.escena.scroll_of(id) == y - 7.5 && !f.animando()
+        let _ = f.avanzar_animacion(mut b.escena, hilo, 80_000_000)
+        assert b.escena.scroll_of(id) == y - 7.5
+        let _ = f.impulsar_rueda(mut b.escena, hilo, 40.0, false, 90_000_000)
+        assert f.avanzar_animacion(mut b.escena, hilo, 500_000_000)
+        assert b.escena.scroll_of(id) == fin && f.pegado && !f.animando()
+        assert f.avanzar_animacion(mut b.escena, hilo, 1_625_000_000)
+        assert f.barra.opacidad == 0.5 && f.animando()
+        assert f.avanzar_animacion(mut b.escena, hilo, 1_750_000_000)
+        assert !f.animando() && f.barra.opacidad == 0.0
+    }
+}
+
+test "scroll: Fondo cancela la rueda al arrastrar, al mover por teclado y al cambiar de hilo" {
+    provide { std.sys.Host } {
+        let f = Fondo {}
+        let b = dos_largos(mut f)
+        let hilo = "s1:a"
+        let id = lista_de(hilo)
+        let c = ScrollChat {}
+        assert f.cuadro_scroll(mut b.escena, hilo, 0, mut c)
+        let fin = c.barra.most
+        let h = c.barra.rect.h
+        c.pendientes = [.Rueda { dy: -40.0, precise: false }, .Pulsar { y: h / 2.0 }]
+        assert f.cuadro_scroll(mut b.escena, hilo, 1, mut c)
+        assert !f.pegado && !f.rueda.activo && c.barra.arrastra is .Some(_)
+        assert std.f32.abs(b.escena.scroll_of(id) - fin / 2.0) < 0.01
+        c.pendientes = [.Mover { y: 0.0, dentro: true }]
+        assert f.cuadro_scroll(mut b.escena, hilo, 2, mut c) && b.escena.scroll_of(id) == 0.0
+        c.pendientes = [.Soltar { y: h, dentro: false }]
+        assert f.cuadro_scroll(mut b.escena, hilo, 3, mut c) && f.pegado
+        let _ = f.impulsar_rueda(mut b.escena, hilo, -40.0, false, 4)
+        let ahora = b.escena.now_ns
+        assert b.escena.eph.scroll_by(id, -300.0, fin, ahora)
+        assert f.cuadro_scroll(mut b.escena, hilo, 10_000_000, mut c)
+        assert !f.rueda.activo && c.barra.y == fin - 300.0 && c.barra.opacidad == 1.0
+        let _ = f.impulsar_rueda(mut b.escena, hilo, -40.0, false, 11_000_000)
+        b.tocar("$LISTA/hilo-s1:b")
+        b.asentar(mut f)
+        assert !f.animando() && f.barra.opacidad == 0.0 && f.pegado
+        c.pendientes = [.Rueda { dy: -40.0, precise: false }]
+        let _ = f.cuadro_scroll(mut b.escena, "s1:b", 20_000_000, mut c)
+        assert !f.animando() && b.al_final("$CHAT/mensajes-s1:b")
+    }
+}

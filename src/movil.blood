@@ -1,0 +1,837 @@
+/// T4 en el celular: una pantalla por vez, letras y botones para el dedo, y el botón Atrás. Lo que se ve
+/// en cada una sale de las mismas funciones que en la Mac; acá está cómo se acomoda.
+namespace t4
+
+@derive(Copy, Eq, Show) pub enum Pantalla { Lista, Hilo, Terminal, Linaje, Archivos, Pagina, Ajustes }
+
+/// Un proyecto recién creado en un servidor, al que le falta el control de versiones.
+pub struct Inicio { pub servidor: str, pub proyecto: str, pub vcs: Vcs, pub salida: str = "" }
+
+/// Lo que solo tiene sentido en el celular.
+pub struct Movil {
+    pub activo: bool = false
+    pub ctrl: CtrlMovil = CtrlMovil {}
+    pub arriba_del_pie: Option<f32> = .None
+    pub dictado: DictadoMovil = DictadoMovil {}
+    pub pedidos_dictado: Vec<str> = []
+    pub avisos: AvisosMovil = AvisosMovil {}
+    /// Lo que tapan las barras del sistema, la cámara y el teclado.
+    pub margen: ui.Insets = ui.Insets.zero()
+    /// Cuánto agranda la letra quien usa el celular.
+    pub escala: f32 = 1.0
+    /// Se cortaron las conexiones porque la app quedó atrás.
+    pub dormida: bool = false
+    /// Todavía no se leyó nada: se puede repetir la apertura sin duplicar hilos ni conexiones.
+    pub base_ocupada: bool = false
+    /// Por qué no se pudo dictar. En T3 los fallos van en rojo, y no haber oído nada en gris.
+    pub fallo_de_voz: str = ""
+    pub linaje: bool = false
+    /// Lo que mide el campo del mensaje, que crece con lo escrito.
+    pub alto_mensaje: f32 = 44.0
+    /// El editor de Android está puesto encima del campo del mensaje: el texto lo muestra él.
+    pub editando: bool = false
+    pub foco_cita: Option<ui.Id> = .None
+    /// Mientras Android prepara la selección, no se puede mandar ese borrador sin ella.
+    pub copiando: str = ""
+    /// El servidor donde se va a crear el proyecto; vacío si es el primero.
+    pub crear_en: str = ""
+    pub inicios: Vec<Inicio> = []
+    /// La zona horaria, que Android no deja en `/etc/localtime`.
+    pub zona: str = ""
+    /// Cuántos segundos la separan de la hora universal, por lo mismo.
+    pub huso: Option<i64> = .None
+}
+
+pub enum ToqueMovil { Volver, Linaje, AjustarAvisos, CrearEn { servidor: str }, Dictado { toque: ToqueDictado } }
+
+/// Un campo de texto. Mientras se escribe lo maneja el teclado del sistema, que necesita saber cuál es.
+@derive(Eq, Show) pub enum Campo { Nombre, Carpeta, CarpetaClon, FiltroClon, Enlace, Filtro, BuscarProyecto, Titulo, Mensaje, ComentarioCita { indice: u64 }, Respuesta { pregunta: str }, Secreto { en: LugarSecreto }, Skill { cual: CampoSkill }, Mcp { cual: CampoMcp }, Proveedor { clave: str }, Equipo, Archivado, BuscarAjustes, RamaBase, Modelo, DireccionVinculo { vuelta: u64 }, GrupoHilos, Tarea { cual: CampoTarea, vuelta: u64 }, Fuente { campo: CampoFuente, vuelta: u64 } }
+
+pub struct CampoALaVista { pub id: ui.Id, pub cual: Campo }
+
+/// La cámara y el teclado pueden terminar de copiar después de cambiar de hilo o de pregunta.
+@derive(std.Json) priv struct DestinoAdjuntos { servidor: str, borrador: str, corrige: str, item: str, pedido: str, pregunta: str, devuelta: bool = false }
+@derive(std.Json) priv struct SelectorAdjuntos { destino: str, lugares: u64, archivo: u64, oscuro: bool, secreto: bool = false }
+@derive(std.Json) priv struct ElegidoMovil { ruta: str, mime: str }
+
+pub fn App.destino_de_adjuntos(s: App, pregunta: str) -> str {
+    let destino = DestinoAdjuntos { servidor: s.servidor_actual(), borrador: s.borrador_de.clone(), corrige: "", item: "", pedido: "", pregunta: pregunta.clone() }
+    if pregunta.is_empty() {
+        destino.corrige = s.borrador.corrige.clone()
+    } else {
+        let i = pedido_de_pregunta(s, pregunta) ?? return ""
+        destino.item = s.items[i].id.clone()
+        destino.pedido = s.items[i].pedido.clone()
+    }
+    std.json.encode<DestinoAdjuntos>(destino)
+}
+
+pub fn App.selector_de_adjuntos(s: App, pregunta: str) -> str {
+    let destino = s.destino_de_adjuntos(pregunta)
+    if destino.is_empty() { return "" }
+    let cupo = cupo_de_adjuntos(s, pregunta)
+    std.json.encode<SelectorAdjuntos>(SelectorAdjuntos { destino, lugares: cupo.lugares, archivo: cupo.archivo, oscuro: s.oscuro, secreto: pregunta.is_empty() && s.admite_secreto_adjunto() })
+}
+
+pub fn App.selector_del_editor(s: App, campo: Campo) -> str {
+    let servidor = s.servidor_actual()
+    let i = s.equipo(servidor) ?? return ""
+    if !(s.equipos[i].enlace is .EnLinea) && !(campo is .Mensaje && (s.admite_salida() || s.admite_inicio())) { return "" }
+    match campo {
+        .Mensaje => s.selector_de_adjuntos(""),
+        .Respuesta { pregunta } => if s.equipos[i].config is .Some(c) && c.adjunta_respuestas { s.selector_de_adjuntos(pregunta) } else { "" },
+        _ => "",
+    }
+}
+
+pub fn App.copiando_para(s: App, pregunta: str) -> bool {
+    if s.movil.copiando.is_empty() { return false }
+    if s.movil.copiando == s.destino_de_adjuntos(pregunta) { return true }
+    if !pregunta.is_empty() || !s.borrador.corrige.is_empty() { return false }
+    let d = std.json.decode<DestinoAdjuntos>(s.movil.copiando) ?? return false
+    d.devuelta && d.borrador == s.borrador_de && d.servidor == s.servidor_actual()
+}
+
+pub fn App.recibir_adjuntos(mut s: App, recibidos: str) needs { std.sys.Fs } {
+    let id = std.mem.take(mut s.movil.copiando)
+    if s.aviso == "Wait for attachments to finish copying" { s.aviso = "" }
+    if id.is_empty() { return }
+    try {
+        let d = std.json.decode<DestinoAdjuntos>(id)?
+        if d.devuelta || (!d.pregunta.is_empty() && d.borrador != s.borrador_de) {
+            s.recibir_copia_de_fondo(d, std.json.decode<Vec<ElegidoMovil>>(recibidos)?)
+            return
+        }
+        if id != s.destino_de_adjuntos(d.pregunta) { return }
+        let elegidos = std.json.decode<Vec<ElegidoMovil>>(recibidos)?
+        adjuntar_con_tipos(mut s, d.pregunta, [e.ruta.clone() for e in elegidos], [e.mime.clone() for e in elegidos])
+    } catch { std.json.Bad { .. } => s.aviso = "Could not read attachments" }
+}
+
+/// En Android la T4 anterior guardaba las conexiones en T4/servers.json. Si el archivo
+/// de SQLite está ocupado también hay que repetir ese paso, antes de leer los equipos.
+pub fn App.cargar_celular(mut s: App) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let carpeta = std.path.parent(s.db_ruta) ?? "."
+    provide { LlaveroArchivo(std.path.join(carpeta, "credenciales")) } {
+        s.heredar(std.path.join(carpeta, "T4/servers.json"))
+    }
+    if s.movil.base_ocupada { return }
+    s.skills.prendidas = true
+    s.cargar()
+}
+
+pub fn App.esperar_base(mut s: App) {
+    s.movil.base_ocupada = true
+    s.skills.prendidas = false
+    s.db_fallo = "Waiting for local storage…"
+}
+
+pub fn App.reintentar_base(mut s: App) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    if !s.movil.base_ocupada || s.movil.dormida { return }
+    s.movil.base_ocupada = false
+    s.db_fallo = ""
+    s.herencia = ""
+    s.cargar_celular()
+}
+
+// --- Mantener apretado ---
+
+/// Lo que abre mantener apretado ese control, como en T3, mientras el dedo sigue apoyado.
+/// Los hilos, solo en la lista: en las demás pantallas el menú no tiene fila de la que salir.
+pub fn App.al_mantener(s: App, id: ui.Id) -> Option<Msg> {
+    if !(s.modal is .Ninguno) { return .None }
+    if s.pantalla() is .Lista {
+        for h in s.hilos { if id == id_de_fila(h.clave()) { return .Some(.Acciones { servidor: h.servidor.clone(), id: h.id.clone() }) } }
+    }
+    if s.pantalla() is .Linaje {
+        let agentes = ui.key("raiz").child("cuerpo").child("lineage").child("agentes")
+        for a in s.subagentes { if id == agentes.child("agente-${a.id}").child("abrir") { return s.menu_de_linaje(id, s.enlace_del_subagente(a)) } }
+        if id == agentes.child("padre") { return s.menu_de_linaje(id, s.enlace_del_padre()) }
+    }
+    let mensajes = ui.key("raiz").child("lista").child("lugar").child("panel").child("mensajes")
+    for q in s.cola { if id == mensajes.child("q-${q.corrida}").child("fila").child("corregir") { return .Some(comp(.AccionesDeCola { corrida: q.corrida.clone() })) } }
+    .None
+}
+
+/// Deslizar un hilo hacia la izquierda muestra sus acciones, como en T3. Acá salen en el menú. `datos` es lo que
+/// manda `EV_SWIPE`: cuánto se movió el dedo, en dieciseisavos de dp, y a qué velocidad.
+pub fn App.al_deslizar(s: App, id: ui.Id, datos: [u8]) -> Option<Msg> {
+    if !(s.pantalla() is .Lista) || datos.len() != 16 || std.bytes.load_u32_le(datos, 0).to_i32() >= 0 { return .None }
+    s.al_mantener(id)
+}
+
+// --- Qué se está mirando ---
+
+pub fn App.pantalla(s: App) -> Pantalla {
+    if s.conf.abierto { return .Ajustes }
+    if !(s.pagina is .Chat) { return .Pagina }
+    if s.costado is .Archivos { return .Archivos }
+    if s.hilo.len() == 0 && !s.nuevo { return .Lista }
+    if s.consola.abierta() || s.eligiendo_terminal() { return .Terminal }
+    if s.movil.linaje && s.hay_linaje() { .Linaje } else { .Hilo }
+}
+
+/// Lo que haría el botón Atrás; `None` si no queda nada por cerrar y hay que salir de la app.
+pub fn App.atras(s: App) -> Option<Msg> {
+    if s.movil.dictado.en_curso() { return .Some(mov(.Dictado { toque: .Descartar })) }
+    if s.ampliada.len() > 0 { return .Some(.Ampliar { id: "" }) }
+    if s.modal is .Proveedor && s.conf.instancia.paso is .Modelos | .Quitar { return .Some(prov(.Ir { paso: .Datos })) }
+    if !(s.modal is .Ninguno) { return .Some(.Abrir { modal: .Ninguno }) }
+    match s.pantalla() {
+        // La lista abierta, la sección, el índice.
+        .Ajustes => {
+            if !(s.conf.selector is .Nada) { return .Some(aj(.Elegir { que: s.conf.selector })) }
+            if s.volver_de_tarea() is .Some(m) { return .Some(m) }
+            if s.volver_de_acceso() is .Some(m) { return .Some(m) }
+            if s.volver_de_fuente() is .Some(m) { return .Some(m) }
+            .Some(aj(if s.conf.seccion is .Some(_) { .Configurar { seccion: .None } } else { .Cerrar }))
+        },
+        .Pagina => {
+            if !(s.conf.selector is .Nada) { return .Some(aj(.Elegir { que: s.conf.selector })) }
+            if s.pagina is .Consumo && s.uso.detalle.revisando is .Some(_) { return .Some(cuo(.Cancelar)) }
+            .Some(aj(.Ir { pagina: s.pagina }))
+        },
+        .Archivos => .Some(arch(if s.explorador.leyendo() is .Some(_) { .Volver } else { .Alternar })),
+        .Linaje => .Some(if s.menu_de_enlace is .Some(_) { .CerrarMenuDeEnlace } else { mov(.Linaje) }),
+        .Terminal => .Some(s.volver_de_terminal()),
+        .Hilo => {
+            if s.menu.len() > 0 && s.abierto() is .Some(h) && h.clave() == s.menu { return .Some(.Acciones { servidor: h.servidor.clone(), id: h.id.clone() }) }
+            if s.desplegado is .Comentario { .. } { return .Some(comp(.CancelarCita)) }
+            if !(s.desplegado is .Nada) { return .Some(comp(.Desplegar { que: s.desplegado.clone() })) }
+            if !s.sugerencias.is_empty() { return .Some(comp(.SinSugerencias)) }
+            if !s.camino.is_empty() { return .Some(.VolverAlPadre) }
+            .Some(mov(.Volver))
+        },
+        .Lista => {
+            if s.del_menu() is .Some(h) { return .Some(.Acciones { servidor: h.servidor.clone(), id: h.id.clone() }) }
+            if !(s.elegir is .Nada) { return .Some(.Elegir { que: s.elegir }) }
+            if s.filtra() && s.proyecto_elegido() is .Some(p) { return .Some(.ElegirProyecto { servidor: p.servidor.clone(), id: p.id.clone() }) }
+            .None
+        },
+    }
+}
+
+/// Los campos donde ahora se puede escribir. Los de abajo de una ventana no cuentan.
+pub fn App.campos(s: App) -> Vec<CampoALaVista> {
+    if s.ampliada.len() > 0 { return [] }
+    let raiz = ui.key("raiz")
+    let out: Vec<CampoALaVista> = []
+    match s.modal {
+        .Clonar => {
+            if carpeta_editable(s.clon) {
+                out.push(CampoALaVista { id: campo_clon(), cual: .CarpetaClon })
+                if s.clon.archivos.se_filtra() { out.push(CampoALaVista { id: campo_filtro_clon(), cual: .FiltroClon }) }
+            }
+            return out
+        },
+        .Proyecto => {
+            let panel = raiz.child("nuevo-proyecto").child("centro").child("panel").child("cuerpo")
+            out.push(CampoALaVista { id: panel.child("nombre"), cual: .Nombre })
+            out.push(CampoALaVista { id: panel.child("carpeta"), cual: .Carpeta })
+            return out
+        },
+        .Conectar => {
+            out.push(CampoALaVista { id: raiz.child("conectar").child("centro").child("panel").child("cuerpo").child("enlace"), cual: .Enlace })
+            return out
+        },
+        .Skill => {
+            let panel = raiz.child("skill").child("centro").child("panel").child("cuerpo")
+            if s.skills.borrador.de.len() == 0 { out.push(CampoALaVista { id: panel.child("slug"), cual: .Skill { cual: .Slug } }) }
+            out.push(CampoALaVista { id: panel.child("nombre"), cual: .Skill { cual: .Nombre } })
+            out.push(CampoALaVista { id: panel.child("descripcion"), cual: .Skill { cual: .Descripcion } })
+            if s.skills.borrador.a_mano { out.push(CampoALaVista { id: panel.child("texto"), cual: .Skill { cual: .Cuerpo } }) }
+            return out
+        },
+        .Proveedor => {
+            let panel = raiz.child("proveedor").child("centro").child("panel").child("cuerpo")
+            if s.conf.instancia.paso is .Datos {
+                for d in s.conf.instancia.campos {
+                    out.push(CampoALaVista { id: panel.child(d.clave), cual: .Proveedor { clave: d.clave.clone() } })
+                }
+            }
+            return out
+        },
+        .Mcp => {
+            let panel = raiz.child("mcp").child("centro").child("panel").child("cuerpo")
+            let b = s.mcp.borrador
+            if b.de.len() == 0 { out.push(CampoALaVista { id: panel.child("nombre"), cual: .Mcp { cual: .Nombre } }) }
+            out.push(if b.por_red { CampoALaVista { id: panel.child("direccion"), cual: .Mcp { cual: .Direccion } } } else { CampoALaVista { id: panel.child("comando"), cual: .Mcp { cual: .Comando } } })
+            for x in b.variables {
+                let datos = panel.child("var-${x.clave}").child("datos")
+                out.push(CampoALaVista { id: datos.child("nombre"), cual: .Mcp { cual: .Variable { clave: x.clave } } })
+                out.push(CampoALaVista { id: datos.child("valor"), cual: .Mcp { cual: .Valor { clave: x.clave } } })
+            }
+            return out
+        },
+        .RenombrarEquipo => {
+            out.push(CampoALaVista { id: raiz.child("renombrar").child("centro").child("panel").child("cuerpo").child("nombre"), cual: .Equipo })
+            return out
+        },
+        .GrupoHilos => {
+            if s.puede_elegir_grupo() { out.push(CampoALaVista { id: raiz.child("grupo-hilos").child("centro").child("panel").child("cuerpo").child("nombre"), cual: .GrupoHilos }) }
+            return out
+        },
+        .SecretoAdjunto => {
+            for x in s.campos_de_secreto() { out.push(CampoALaVista { id: x.0, cual: .Secreto { en: x.1.clone() } }) }
+            return out
+        },
+        .Mudanza => {
+            let panel = raiz.child("mudanza").child("centro").child("panel").child("cuerpo")
+            if s.mudanza.revision is .Some(r) && r.vinculo.pide_direccion() {
+                out.push(CampoALaVista { id: panel.child("direccion"), cual: .DireccionVinculo { vuelta: r.vuelta } })
+            }
+            for x in s.campos_de_secreto() { out.push(CampoALaVista { id: x.0, cual: .Secreto { en: x.1.clone() } }) }
+            return out
+        },
+        .Reclamo | .BorrarSkill | .BorrarHilo | .RevertirCambios | .BorrarMcp | .CerrarTerminal | .Desconectar | .Salir | .Rehacer | .Voz | .Sitio | .Posponer => return out,
+        .Ninguno => (),
+    }
+    match s.pantalla() {
+        .Lista => {
+            if s.renombrando {
+                out.push(CampoALaVista { id: s.campo_por_enfocar(), cual: .Titulo })
+                return out
+            }
+            if s.elegir is .Nuevo { return [CampoALaVista { id: campo_de_proyectos(), cual: .BuscarProyecto }] }
+            let barra = raiz.child("cuerpo").child("barra")
+            out.push(CampoALaVista { id: barra.child("cabeza").child("buscar").child("filtro"), cual: .Filtro })
+        },
+        .Hilo => {
+            if s.renombrando {
+                out.push(CampoALaVista { id: s.campo_por_enfocar(), cual: .Titulo })
+                return out
+            }
+            if s.desplegado is .Comentario { indice, .. } {
+                return [CampoALaVista { id: campo_comentario(indice), cual: .ComentarioCita { indice } }]
+            }
+            if s.desplegado is .Base {
+                out.push(CampoALaVista { id: raiz.child("lista").child("lugar").child("panel").child("buscar"), cual: .RamaBase })
+                return out
+            }
+            if s.desplegado is .Modelos {
+                out.push(CampoALaVista { id: campo_de_modelos(), cual: .Modelo })
+                return out
+            }
+            let chat = raiz.child("cuerpo").child("centro").child("chat")
+            for x in s.campos_de_secreto() { out.push(CampoALaVista { id: x.0, cual: .Secreto { en: x.1.clone() } }) }
+            if s.por_responder() is .Some(i) {
+                let it = s.items[i]
+                if !s.paso_de(it).plegada {
+                    for q in it.preguntas {
+                        if q.libre { out.push(CampoALaVista { id: chat.child("pie").child("pregunta").child("cuerpo").child("q-${q.id}").child("propia").child("libre"), cual: .Respuesta { pregunta: s.clave_pregunta(it.pedido, q.id) } }) }
+                    }
+                }
+                return out
+            }
+            out.push(CampoALaVista { id: s.campo_del_mensaje(), cual: .Mensaje })
+        },
+        .Ajustes => if s.conf.seccion is .None {
+            out.push(CampoALaVista { id: s.lugar_de_ajustes().child("busqueda").child("buscar"), cual: .BuscarAjustes })
+        } else if s.conf.seccion == .Some(.Archivados) && !s.archivados.lista.is_empty() {
+            out.push(CampoALaVista { id: s.lugar_de_ajustes().child("contenido-Archive").child("buscar"), cual: .Archivado })
+        } else if s.conf.seccion == .Some(.Automatizaciones) { return s.campos_de_tarea() }
+        else if s.conf.seccion == .Some(.Proveedores) { return s.campos_de_fuente() },
+        .Terminal | .Linaje | .Archivos | .Pagina => (),
+    }
+    out
+}
+
+pub fn App.escrito(s: App, c: Campo) -> str {
+    match c {
+        .Nombre => s.nombre.clone(),
+        .CarpetaClon => s.clon.carpeta.clone(),
+        .FiltroClon => s.clon.archivos.busca.clone(),
+        .Carpeta => s.carpeta.clone(),
+        .Enlace => s.enlace_escrito.clone(),
+        .DireccionVinculo { vuelta } => if s.mudanza.revision is .Some(r) && r.vuelta == vuelta { r.vinculo.direccion.clone() } else { "" },
+        .Filtro => s.filtro.clone(),
+        .BuscarProyecto => s.busca_proyecto.clone(),
+        .Titulo => s.titulo_nuevo.clone(),
+        .GrupoHilos => s.editor_grupo.nombre.clone(),
+        .Mensaje => s.borrador.texto.clone(),
+        .ComentarioCita { indice } => if s.desplegado is .Comentario { indice: i, cita } && i == indice { cita.comentario.clone() } else { "" },
+        .RamaBase => s.copias.busca.clone(),
+        .Modelo => s.busca_modelo.clone(),
+        .Skill { cual } => match cual {
+            .Slug => s.skills.borrador.skill.slug.clone(),
+            .Nombre => s.skills.borrador.skill.nombre.clone(),
+            .Descripcion => s.skills.borrador.skill.descripcion.clone(),
+            .Cuerpo => s.skills.borrador.cuerpo.clone(),
+        },
+        .Secreto { en } => s.secreto_escrito(en),
+        .Proveedor { clave } => s.conf.instancia.escrito(clave),
+        .Fuente { campo, vuelta } => s.conf.fuente.escrito(campo, vuelta),
+        .Mcp { cual } => s.mcp.borrador.escrito(cual),
+        .Equipo => s.renombre.nombre.clone(),
+        .BuscarAjustes => s.conf.busca.clone(),
+        .Archivado => s.archivados.busca.clone(),
+        .Tarea { cual, vuelta } => if vuelta == s.conf.automatizaciones.editor { s.conf.automatizaciones.borrador.escrito(cual) } else { "" },
+        .Respuesta { pregunta } => {
+            let q = s.pregunta_vigente(pregunta) ?? return ""
+            s.edicion_pregunta(pregunta, q).libre
+        },
+    }
+}
+
+pub fn al_escribir(c: Campo, texto: str) -> Msg {
+    match c {
+        .Nombre => .EscribirNombre { texto: texto.clone() },
+        .CarpetaClon => cop(.CarpetaClon { texto: texto.clone() }),
+        .FiltroClon => cop(.FiltroClon { texto: texto.clone() }),
+        .Carpeta => .EscribirCarpeta { texto: texto.clone() },
+        .Enlace => .EscribirEnlace { texto: texto.clone() },
+        .DireccionVinculo { vuelta } => mud(.Direccion { vuelta, texto: texto.clone() }),
+        .Filtro => .Filtrar { texto: texto.clone() },
+        .BuscarProyecto => .BuscarProyecto { texto: texto.clone() },
+        .Titulo => .EscribirTitulo { texto: texto.clone() },
+        .GrupoHilos => gh(.Nombre { texto: texto.clone() }),
+        .Mensaje => comp(.Escribir { texto: texto.clone() }),
+        .ComentarioCita { indice } => comp(.EscribirComentarioCita { indice, texto: texto.clone() }),
+        .RamaBase => cop(.Buscar { texto: texto.clone() }),
+        .Modelo => comp(.BuscarModelo { texto: texto.clone() }),
+        .Skill { cual } => sk(.Escribir { campo: cual, texto: texto.clone() }),
+        .Secreto { en } => .Secreto { toque: .Escribir { en: en.clone(), texto: texto.clone() } },
+        .Proveedor { clave } => prov(.Escribir { clave: clave.clone(), texto: texto.clone() }),
+        .Fuente { campo, vuelta } => fcu(.Escribir { vuelta, campo, texto: texto.clone() }),
+        .Mcp { cual } => mc(.Escribir { campo: cual, texto: texto.clone() }),
+        .Equipo => .EscribirNombreDeEquipo { texto: texto.clone() },
+        .BuscarAjustes => aj(.BuscarAjustes { texto: texto.clone() }),
+        .Archivado => aj(.BuscarArchivado { texto: texto.clone() }),
+        .Tarea { cual, vuelta } => aut(.Escribir { campo: cual, vuelta, texto: texto.clone() }),
+        .Respuesta { pregunta } => .EscribirRespuesta { pregunta: pregunta.clone(), texto: texto.clone() },
+    }
+}
+
+/// En el mensaje, Enter agrega un renglón. Ctrl+Enter físico llega por separado.
+pub fn al_confirmar(c: Campo) -> Option<Msg> {
+    match c {
+        .ComentarioCita { .. } => .Some(comp(.ConfirmarComentarioCita)),
+        .CarpetaClon => .Some(cop(.Clonar)),
+        .Carpeta => .Some(.CrearProyecto),
+        .Enlace => .Some(.Vincular),
+        .DireccionVinculo { .. } => .None,
+        .Tarea { .. } | .Fuente { .. } => .None,
+        .Titulo => .Some(.Renombrar),
+        .BuscarAjustes => .Some(aj(.IrAlResultado)),
+        .BuscarProyecto => .Some(.ElegirPrimerProyecto),
+        .GrupoHilos => .Some(gh(.Crear)),
+        .Secreto { en } => if en.item.is_empty() { confirmar_secreto_adjunto(en) } else { .Some(.Secreto { toque: .Guardar { item: en.item.clone() } }) },
+        .Equipo => .Some(.GuardarNombreDeEquipo),
+        // "Siguiente" en el nombre pasa a la carpeta: confirmar ahí crearía el proyecto sin haberla mirado.
+        .Nombre | .Filtro | .FiltroClon | .Mensaje | .RamaBase | .Modelo | .Respuesta { .. } | .Skill { .. } | .Mcp { .. } | .Proveedor { .. } | .Archivado => .None,
+    }
+}
+
+// --- Lo que hace ---
+
+pub fn App.tocar_movil(mut s: App, move t: ToqueMovil) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    match move t {
+        .Dictado { toque } => s.tocar_dictado(move toque),
+        .Volver => {
+            s.nuevo = false
+            s.movil.linaje = false
+            s.cerrar_hilo()
+        },
+        .Linaje => { s.movil.linaje = !s.movil.linaje },
+        .AjustarAvisos => { s.movil.avisos.ajustes = true },
+        .CrearEn { servidor } => {
+            s.movil.crear_en = servidor
+            s.error_modal = ""
+        },
+    }
+}
+
+/// Lo que decía el QR. Si es de T3 se conecta, sin otro toque: para eso se lo apuntó.
+pub fn App.escaneado(mut s: App, enlace: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    if s.vinculando { return }
+    s.modal = .Conectar
+    s.enlace_escrito = enlace.trim()
+    if leer_enlace(enlace) is .None {
+        s.error_modal = "That QR code is not from t3 pair"
+        return
+    }
+    s.aplicar(.Vincular)
+}
+
+/// Cuántos hilos trabajan: los de las computadoras conectadas, y los de las que se cortaron y se están reintentando.
+/// Con eso Android decide si deja a la app despierta al bloquear la pantalla.
+pub fn App.hilos_andando(s: App) -> (u64, u64) {
+    let (en_linea, cortados) = (0u64, 0u64)
+    let familia = s.familia()
+    for h in s.hilos {
+        if familia.escondido(h) { continue }
+        let como = familia.fila(h)
+        if !(como.estado is .Trabajando || como.en_espera()) { continue }
+        let .Some(i) = s.equipo(h.servidor) else { continue }
+        match s.equipos[i].enlace {
+            .EnLinea => { en_linea += 1 },
+            .Conectando | .Cortado => { cortados += 1 },
+            .Apagado | .SinPermiso => (),
+        }
+    }
+    (en_linea, cortados)
+}
+
+/// La app quedó atrás: se guarda todo y se sueltan las conexiones.
+pub fn App.dormir(mut s: App) needs { std.sys.Fs, std.sys.Clock } {
+    s.movil.dormida = true
+    s.revisar_sitio()
+    s.acomodar_acceso()
+    s.acomodar_pedidos_equipo()
+    s.cerrar_secreto_adjunto()
+    s.soltar_secretos()
+    s.guardar(true)
+    s.cortar_salidas("", "", false)
+    s.cortar_inicios("", false)
+    s.ordenes.push(.Dormir)
+    for i in 0..s.equipos.len() { if !(s.equipos[i].enlace is .SinPermiso) { s.equipos[i].enlace = .Apagado } }
+    s.acotar_busqueda(0)
+    s.recordar_para_buscar()
+    s.cancelar_salto()
+}
+
+/// En segundo plano con `Espera` activa: deja de bajar deltas del hilo abierto y espacia los latidos
+/// para ahorrar batería y datos móviles, manteniendo solo la lista liviana para los avisos.
+pub fn App.fondo_movil(mut s: App, atras: bool) {
+    if s.movil.avisos.atras == atras { return }
+    s.movil.avisos.atras = atras
+    s.ordenes.push(.Ahorro { si: atras })
+    if s.movil.dormida || s.servidor.is_empty() || s.hilo.is_empty() { return }
+    if atras {
+        s.encargar(s.servidor, .Mirar { hilo: "", marca: Marca {} })
+    } else {
+        s.encargar(s.servidor, .Mirar { hilo: s.hilo.clone(), marca: s.vista.clone() })
+    }
+}
+
+/// Volvió: se conecta de nuevo con todas, y cada servidor manda solo lo que cambió. También con la que no dejaba entrar:
+/// si fue algo del momento, no hace falta vincularla otra vez.
+pub fn App.despertar(mut s: App) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    if !s.movil.dormida { return }
+    s.movil.dormida = false
+    s.movil.avisos.atras = false
+    let _ = s.reloj()
+    for i in 0..s.equipos.len() {
+        s.equipos[i].enlace = .Conectando
+        let q = s.equipos[i].clone()
+        s.ordenes.push(.Conectar { servidor: q.servidor.clone(), marca: q.marca.clone() })
+        if q.servidor.id == s.servidor && s.hilo.len() > 0 { s.encargar(q.servidor.id, .Mirar { hilo: s.hilo.clone(), marca: s.vista.clone() }) }
+    }
+}
+
+/// El servidor donde se crea el proyecto.
+pub fn App.donde_crear(s: App) -> str {
+    if s.equipo(s.movil.crear_en) is .Some(_) { return s.movil.crear_en.clone() }
+    for q in s.equipos { if q.enlace is .EnLinea { return q.servidor.id.clone() } }
+    if s.equipos.is_empty() { "" } else { s.equipos[0].servidor.id.clone() }
+}
+
+/// La carpeta está en el servidor: él la crea, y `~` es su casa.
+pub fn App.crear_en_servidor(mut s: App) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    let destino = match s.destino() {
+        .Ok(d) => d.clone(),
+        .Err(motivo) => {
+            s.error_modal = motivo.clone()
+            return
+        },
+    }
+    let servidor = s.donde_crear()
+    if servidor.len() == 0 || !s.conectada_a(servidor) {
+        s.error_modal = "Not connected"
+        return
+    }
+    for p in s.remotos {
+        if p.servidor == servidor && p.ruta == destino {
+            s.error_modal = "That folder is already a project"
+            return
+        }
+    }
+    let p = Proyecto { id: uuid(), titulo: s.nombre.trim(), ruta: destino.clone() }
+    let clave = s.clave_nueva()
+    s.esperar_proyecto(clave, ProyectoLocal { id: p.id.clone(), servidor: servidor.clone(), titulo: p.titulo.clone(), ruta: destino.clone(), vcs: s.vcs }, orden_proyecto_nuevo(uuid(), p))
+    s.movil.inicios.push(Inicio { servidor: servidor.clone(), proyecto: p.id.clone(), vcs: s.vcs })
+    s.modal = .Ninguno
+    s.nombre = ""
+    s.aplicar(.NuevoEn { servidor, id: p.id.clone() })
+    s.aviso = "Creating $destino…"
+}
+
+/// El servidor ya tiene el proyecto y dijo dónde quedó: falta el control de versiones. T3 sabe poner Git;
+/// a Kai no lo conoce, así que se lo corre en una terminal de ese servidor.
+pub fn App.iniciar_vcs(mut s: App, servidor: str, p: Proyecto) {
+    for x in s.movil.inicios.clone() {
+        if x.proyecto != p.id || x.servidor != servidor { continue }
+        if x.vcs is .Git {
+            s.encargar(servidor, .Preguntar { de: .Iniciado { proyecto: p.id.clone() }, metodo: "vcs.init", carga: "{\"cwd\":${js(p.ruta)},\"kind\":\"git\"}" })
+        } else {
+            s.encargar(servidor, .TerminalDeInicio { carga: "{\"threadId\":${js("t4-${p.id}")},\"terminalId\":\"term-1\",\"cwd\":${js(p.ruta)},\"cols\":80,\"rows\":24}" })
+        }
+    }
+}
+
+/// Terminó de ponerse el control de versiones, bien o mal.
+pub fn App.termino_inicio(mut s: App, servidor: str, proyecto: str, error: str) {
+    let quedan: Vec<Inicio> = []
+    for x in s.movil.inicios {
+        if x.proyecto != proyecto || x.servidor != servidor {
+            quedan.push(x.clone())
+            continue
+        }
+        let titulo = ""
+        for p in s.remotos { if p.id == proyecto && p.servidor == servidor { titulo = p.titulo.clone() } }
+        s.aviso = if error.len() > 0 { "The project was created, but ${x.vcs.etiqueta()} could not start: ${corto(error, 160)}" } else { "Created $titulo with ${x.vcs.etiqueta()}" }
+    }
+    s.movil.inicios = quedan
+    s.mirar_vcs_de(servidor)
+}
+
+/// Lo que cuenta la terminal donde se corre `kai init`.
+pub fn App.oir_inicio(mut s: App, servidor: str, evento: str, error: str) {
+    let k: u64 = 0
+    while k < s.movil.inicios.len() && !(s.movil.inicios[k].servidor == servidor && s.movil.inicios[k].vcs is .Kai) { k += 1 }
+    if k == s.movil.inicios.len() { return }
+    let c = std.json.Cursor.new(evento)
+    let proyecto = s.movil.inicios[k].proyecto.clone()
+    if evento.is_empty() { return s.termino_inicio(servidor, proyecto, if error.is_empty() { "The terminal was closed" } else { error }) }
+    let cual = "\"threadId\":${js("t4-$proyecto")},\"terminalId\":\"term-1\""
+    match txt(c, "type") {
+        // Con `exit`, el código de la terminal es el de Kai.
+        "snapshot" => s.encargar(servidor, .Suelto { metodo: "terminal.write", carga: "{$cual,\"data\":\"kai init && exit 0 || exit 1\\r\"}" }),
+        "output" => { s.movil.inicios[k].salida = "${s.movil.inicios[k].salida}${txt(c, "data")}" },
+        "exited" => {
+            let bien = if hay(c, "exitCode") is .Some(n) { (try n.as_i64()) is .Ok(0) } else { false }
+            let salida = s.movil.inicios[k].salida.clone()
+            s.encargar(servidor, .Suelto { metodo: "terminal.close", carga: "{$cual,\"deleteHistory\":true}" })
+            s.encargar(servidor, .TerminalDeInicio { carga: "" })
+            s.termino_inicio(servidor, proyecto, if bien { "" } else { ultimo_renglon(salida) })
+        },
+        "error" => {
+            s.encargar(servidor, .TerminalDeInicio { carga: "" })
+            s.termino_inicio(servidor, proyecto, txt(c, "message"))
+        },
+        _ => (),
+    }
+}
+
+/// El último renglón con algo escrito, sin los códigos de color de la terminal.
+pub fn ultimo_renglon(salida: str) -> str {
+    let limpia = ""
+    let escape = false
+    for ch in salida.chars() {
+        if ch == 27 {
+            escape = true
+        } else if escape {
+            // `ESC [ … letra` y `ESC letra`.
+            if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') { escape = false }
+        } else if ch == 10 || ch >= 32 { std.text.push_scalar(mut limpia, ch) }
+    }
+    let ultimo = "kai did not answer"
+    for l in limpia.lines() { if l.trim().len() > 0 { ultimo = l.trim() } }
+    ultimo
+}
+
+// --- Cómo se ve ---
+
+priv fn mov(move t: ToqueMovil) -> Msg { .Movil { toque: t } }
+
+/// Apaisado y con el teclado abierto queda lugar para un renglón y poco más.
+pub fn Estilos.apretado(e: Estilos) -> bool { e.alto < 220.0 }
+
+/// Un botón de una tira que se acomoda sola.
+pub struct Pieza { pub clave: str, pub texto: str, pub estilo: ui.StyleId, pub msg: Msg }
+
+/// Los botones uno al lado del otro, en tantas filas como hagan falta. `resta` es lo que se comen de cada
+/// fila los márgenes de donde está la tira.
+priv fn tira(e: Estilos, clave: str, piezas: [Pieza], resta: f32, mut v: ui.View<Msg>) {
+    let cabe = e.ancho - resta
+    let filas: Vec<Vec<u64>> = []
+    let usado: f32 = 0.0
+    for i in 0..piezas.len() {
+        let w = std.num.min(v.measure_text(piezas[i].texto, ui.Font.sized(13.5 * e.k, ui.FACE_MEDIUM)) + 30.0, cabe)
+        if filas.is_empty() || usado + 8.0 + w > cabe {
+            filas.push([])
+            usado = w
+        } else { usado += 8.0 + w }
+        filas[filas.len() - 1].push(i)
+    }
+    v.col(clave, ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+        for k in 0..filas.len() {
+            v.row("f-$k", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                for i in filas[k] {
+                    let p = piezas[i]
+                    // Uno solo puede ser más largo que la pantalla.
+                    if filas[k].len() == 1 && v.measure_text(p.texto, ui.Font.sized(13.5 * e.k, ui.FACE_MEDIUM)) + 30.0 > cabe {
+                        v.button_box(p.clave, p.texto, .Fill, .Hug, p.estilo, p.msg.clone())
+                    } else { v.button_styled(p.clave, p.texto, p.estilo, p.msg.clone()) }
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_movil(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    let m = s.movil.margen
+    v.stack("raiz", ui.Box { w: .Fill, h: .Fill, style: e.raiz }) { mut v =>
+        // Lo que tapa el sistema arriba lo pinta la barra de cada pantalla. Abajo, lo que se desliza llega hasta el borde.
+        // Mientras se ve dónde se dicta, alcanza con el botón de ahí y la onda.
+        let dictando = !(s.movil.dictado.fase is .Libre) && !s.dictado_a_la_vista()
+        let hasta_abajo = !dictando && (s.pantalla() is .Pagina | .Ajustes)
+        v.col("cuerpo", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: m.left, right: m.right, bottom: if hasta_abajo { 0.0 } else { m.bottom }, top: if e.apretado() { m.top } else { 0.0 } } }) { mut v =>
+            if dictando && e.apretado() { panel_dictado(s, e, mut v); return }
+            match s.pantalla() {
+                .Lista => barra(s, e, mut v),
+                .Hilo => v.col("centro", ui.Box { w: .Fill, h: .Fill }) { mut v => conversacion_movil(s, e, mut v) },
+                .Terminal => terminal_movil(s, e, mut v),
+                .Linaje => linaje(s, e, mut v),
+                .Archivos => archivos(s, e, mut v),
+                .Pagina => pagina(s, e, mut v),
+                .Ajustes => ajustes_en_celular(s, e, mut v),
+            }
+            if dictando { panel_dictado(s, e, mut v) }
+        }
+        if s.pantalla() is .Hilo { boton_al_final(s, e, mut v) }
+        if s.dictado_a_la_vista() && !e.apretado() { onda_del_dictado(s, e, mut v) }
+        selector_de_ajustes(s, e, mut v)
+        flotantes(s, e, mut v)
+        ventanas(s, e, mut v)
+    }
+}
+
+/// La barra de arriba de una pantalla: volver, el título con lo que lo aclara, y sus botones.
+priv fn arriba(s: App, e: Estilos, move volver: Msg, titulo: str, detalle: str, cuantos: u64, mut v: ui.View<Msg>, botones: (mut ui.View<Msg>) -> ()) {
+    let tope = if e.apretado() { 0.0 } else { s.movil.margen.top }
+    // Lo que queda entre la flecha y los botones de la derecha, que son `cuantos`.
+    let lugar = e.ancho - 52.0 - 36.0 * cuantos.to_f32()
+    v.row("cabeza", ui.Box { w: .Fill, h: .Fixed { pt: 56.0 + tope }, align: .Center, style: e.arriba, pad: ui.Insets { left: 6.0, right: 4.0, top: tope } }) { mut v =>
+        boton_icono(e, "volver", .Atras, .Texto, "Back", false, volver, mut v)
+        v.col("que", ui.Box { w: .Fill, gap: 3.0, pad: ui.Insets { left: 2.0 } }) { mut v =>
+            v.text_box("titulo", encajar(titulo, ui.Font.sized(14.5 * e.k, ui.FACE_MEDIUM), 14.5 * e.k, lugar - 2.0, mut v), .Fill, .Hug, e.titulo)
+            if detalle.len() > 0 { v.text_box("donde", encajar(detalle, ui.Font.sized(12.0 * e.k, ui.FACE_REGULAR), 12.0 * e.k, lugar - 2.0, mut v), .Fill, .Hug, e.detalle) }
+        }
+        botones(mut v)
+    }
+    v.rect("filo-de-arriba", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: e.raya })
+}
+
+/// Los de la derecha son más angostos que altos: así el título del hilo tiene lugar.
+priv fn boton_de_cabeza(e: Estilos, clave: str, cual: Icono, dice: str, prendido: bool, move msg: Msg, mut v: ui.View<Msg>) {
+    v.row(clave, ui.Box { w: .Fixed { pt: 36.0 }, h: .Fixed { pt: 40.0 }, align: .Center, justify: .Center, style: if prendido { e.de_icono_prendido } else { e.de_icono } }) { mut v =>
+        v.on_click(msg)
+        v.describe(0, dice)
+        icono(e, "icono", cual, .Texto, 18.0, mut v)
+    }
+}
+
+// El hilo
+
+priv fn conversacion_movil(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    v.col("chat", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        let hilo = s.abierto()
+        if !e.apretado() {
+            let terminal = hilo is .Some(_) && s.lugar_de_trabajo() is .Some(_)
+            let cuantos: u64 = if s.hay_linaje() { 3 } else { 2 }
+            if terminal { cuantos += 1 }
+            arriba(s, e, if s.camino.is_empty() { mov(.Volver) } else { .VolverAlPadre }, s.titulo_a_la_vista(), s.donde_estoy(), cuantos, mut v) { mut v =>
+                if s.hay_linaje() { boton_de_cabeza(e, "lineage", .Hilos, "Lineage", false, mov(.Linaje), mut v) }
+                if terminal { boton_de_cabeza(e, "terminal", .Terminal, "Terminal", false, term(.Lista), mut v) }
+                if hilo is .Some(h) { boton_de_cabeza(e, "opciones", .Opciones, "Thread actions", s.menu.len() > 0, .Acciones { servidor: h.servidor.clone(), id: h.id.clone() }, mut v) }
+                if s.lugar_de_trabajo() is .Some(_) { boton_de_cabeza(e, "archivos", .Carpeta, "Files", false, arch(.Alternar), mut v) }
+            }
+        }
+        cuerpo_del_chat(s, e, mut v)
+        let m: f32 = if e.apretado() { 6.0 } else { 10.0 }
+        v.col("pie", ui.Box { w: .Fill, gap: 8.0, pad: ui.Insets { left: m, right: m, top: 4.0, bottom: m } }) { mut v =>
+            if !e.apretado() {
+                if s.aviso.len() > 0 { v.text_box("aviso", s.aviso, .Fill, .Hug, if s.aviso == s.movil.fallo_de_voz { e.chico_mal } else { e.apagado }) }
+                if hilo is .Some(h) { espera(s, e, h, mut v) }
+            }
+            aviso_de_relevo(s, e, mut v)
+            salidas_del_hilo(s, e, mut v)
+            inicios_del_proyecto(s, e, mut v)
+            compositor_movil(s, e, mut v)
+            if !e.apretado() { donde_trabaja(s, e, mut v) }
+        }
+    }
+}
+
+/// `atlas · asus`, y cómo está la conexión si no anda.
+pub fn App.donde_estoy(s: App) -> str {
+    let partes: Vec<str> = []
+    let servidor = s.servidor_actual()
+    if s.proyecto_actual() is .Some(p) { partes.push(p.titulo.clone()) }
+    if s.equipo(servidor) is .Some(i) {
+        partes.push(s.equipos[i].servidor.nombre.clone())
+        if !(s.equipos[i].enlace is .EnLinea) { partes.push(s.equipos[i].como_esta()) }
+    }
+    std.text.join(partes, " · ")
+}
+
+/// La letra del mensaje en el celular y su renglón, en la proporción 16/23 de T3.
+pub const LETRA_MOVIL: f32 = 14.0
+pub const RENGLON_MOVIL: f32 = 20.125
+/// Desde acá se desplaza.
+pub const RENGLONES_MOVIL: u64 = 6
+
+/// Vacío es de un renglón. Lleno, lo que ocupan sus renglones; mientras se escribe manda lo que midió el editor de Android.
+pub fn App.alto_del_mensaje(s: App, k: f32, renglones: u64) -> f32 {
+    let uno = 44.0f32
+    if s.borrador.texto.len() == 0 { return std.num.max(uno, RENGLON_MOVIL * k + 20.0) }
+    let cuenta = std.num.max(uno, RENGLON_MOVIL * k * std.num.min(renglones, RENGLONES_MOVIL).to_f32() + 20.0)
+    if s.movil.editando { std.num.max(s.movil.alto_mensaje, cuenta) } else { cuenta }
+}
+
+/// El campo del mensaje. Va siempre en el mismo lugar del árbol: si cambiara de id, perdería el foco.
+priv fn campo_del_mensaje(s: App, e: Estilos, alto: f32, pintado: bool, mut v: ui.View<Msg>) {
+    let b = s.borrador
+    let lleno = if pintado { v.style(ui.Style { color: .Some(ui.Color.clear()), ..v.lookup_style(e.limpio) }) } else { e.limpio }
+    v.text_field("campo", ayuda_del_mensaje(s), ui.TextField { value: b.texto.clone() }, ui.FieldSpec { h: .Fixed { pt: alto }, style: if b.texto.len() == 0 { e.limpio_vacio } else { lleno } }, { move _c => comp(.SinSugerencias) })
+    de_varios_renglones(mut v)
+}
+
+/// Un `text_field` es de un renglón: este, el último que se puso, se dibuja partido en varios.
+priv fn de_varios_renglones(mut v: ui.View<Msg>) {
+    if v.fields.len() > 0 && v.decl.marks.len() > 0 {
+        v.fields[v.fields.len() - 1].kind = .MultiLine
+        v.decl.marks[v.decl.marks.len() - 1].multiline_field = true
+    }
+}
+
+priv fn compositor_movil(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    if s.por_responder() is .Some(i) { preguntas_movil(s, e, s.items[i], mut v); return }
+    let letra = v.lookup_style(e.limpio).font
+    // Los 10 de cada costado, los 8 de la caja con su borde y los 12 del campo.
+    let ancho = e.ancho - 62.0
+    let proporcion = letra.effective_pt() / e.pt(14.0, 14.5)
+    let f = partir(s.borrador.texto, ancho, letra, [x * proporcion for x in e.letras], mut v)
+    let alto = s.alto_del_mensaje(e.k, f.renglones.len())
+    if e.apretado() && s.borrador.citas.is_empty() {
+        v.row("compositor", ui.Box { w: .Fill, gap: 8.0, align: .Center, style: e.caja }) { mut v =>
+            boton_adjuntar(e, 44.0, comp(.Adjuntar), mut v)
+            if !s.borrador.adjuntos.is_empty() { v.text("cantidad", "${s.borrador.adjuntos.len()}", e.chico) }
+            campo_del_mensaje(s, e, std.num.max(std.num.min(alto, e.alto - 40.0), 44.0), false, mut v)
+            envio_alternativo(s, e, mut v)
+            boton_dictado(s, e, mut v)
+            mandar_o_frenar(s, e, mut v)
+        }
+        return
+    }
+    alrededor(s, e, mut v)
+    v.col("compositor", ui.Box { w: .Fill, gap: 2.0, style: e.caja }) { mut v =>
+        acompana(s, e, mut v)
+        // Sin el editor de Android encima, el texto se pinta acá con su aire: el campo lo dibujaría apretado (ver `prosa`).
+        // Ocupa un punto, porque un nodo sin alto no se dibuja, y cae sobre el campo, que queda en el mismo sitio del árbol.
+        let pintado = !s.movil.editando && f.renglones.len() > 1
+        v.stack("leido", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 } }) { mut v =>
+            if pintado {
+                let tinta = v.lookup_style(e.limpio).color ?? ui.Color.clear()
+                let alto = RENGLON_MOVIL * e.k
+                for i in 0..std.num.min(f.renglones.len(), RENGLONES_MOVIL) {
+                    let r = f.renglones[i]
+                    let _ = v.paint_text(a_la_vista(s.borrador.texto[r.desde..r.hasta].clone()), ui.PaintText { at: ui.Rect.new(12.0, 13.0 + i.to_f32() * alto, ancho + 16.0, alto), color: tinta, font: letra })
+                }
+            }
+        }
+        campo_del_mensaje(s, e, alto, pintado, mut v)
+        controles(s, e, mut v)
+    }
+}

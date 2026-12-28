@@ -1,0 +1,169 @@
+/// Un clic del sistema sólo trae una clave opaca. El destino queda en el almacén
+/// de T4 para que un aviso de la última sesión también se pueda abrir en frío.
+namespace t4
+
+@derive(std.Json) pub struct AvisoPublicado { pub clave: str, pub destino: DestinoAviso, pub fin: bool }
+
+@derive(std.Json) pub struct RegistroEscritorio {
+    pub publicados: Vec<AvisoPublicado> = []
+    pub vistos: Vec<str> = []
+}
+
+pub struct AvisosEscritorio {
+    pub bandeja: bool = false
+    pub oculta: bool = false
+    pub confirma_ocultar: bool = false
+    pub pedir_permiso: bool = false
+    pub sin_avisos: bool = false
+    pub denegado: bool = false
+    pub registro: RegistroEscritorio = RegistroEscritorio {}
+}
+
+/// Título vacío retira un aviso. Clave vacía pide únicamente el sonido.
+pub struct AvisoNativo { pub clave: str = "", pub titulo: str = "", pub texto: str = "", pub sonido: bool = false }
+
+pub fn AvisosEscritorio.leer_avisos(mut a: AvisosEscritorio, datos: str) {
+    let r = std.json.decode<RegistroEscritorio>(datos) catch { std.json.Bad { .. } => return }
+    if r.publicados.len() <= 64 && r.vistos.len() <= 64 { a.registro = move r }
+}
+
+pub fn App.cerrar_ventana(mut s: App) needs { std.sys.Random, std.sys.Clock } {
+    if !s.prefiere.bandeja || !s.escritorio.bandeja || (s.modal is .Salir && !s.escritorio.confirma_ocultar) {
+        s.pedir_salir()
+        return
+    }
+    if s.voz.carpeta_creada && !(s.modal is .Salir) {
+        s.modal_tapado = s.modal
+        s.modal = .Salir
+        s.escritorio.confirma_ocultar = true
+        return
+    }
+    if s.modal is .Salir { s.no_salir() }
+    s.cerrar_secreto_adjunto()
+    // No ejecutar una apertura, una captura o una confirmación pendiente al ocultar.
+    if s.voz.abierta() { s.barra_voz.clear() }
+    s.cancelar_voz()
+    s.escritorio.oculta = true
+    s.movil.avisos.atras = true
+}
+
+pub fn App.mostrar_ventana(mut s: App) {
+    s.escritorio.oculta = false
+    s.movil.avisos.atras = false
+}
+
+/// Entradas y salidas de t4_mac_escritorio en avisos.h. Pedir permiso sólo
+/// por un toque expreso en Ajustes, nunca por abrir T4 o recibir un evento.
+pub fn App.modo_escritorio(mut s: App) -> i32 {
+    let modo = 0i32
+    if s.prefiere.bandeja { modo += 1 }
+    if s.prefiere.avisos { modo += 2 }
+    if std.mem.take(mut s.escritorio.pedir_permiso) && s.prefiere.avisos { modo += 4 }
+    if s.prefiere.sonido { modo += 8 }
+    modo
+}
+
+pub fn App.estado_escritorio(mut s: App, estado: i32, foco: bool) -> bool {
+    let bandeja = s.prefiere.bandeja && estado & 1 != 0
+    let sin_avisos = estado & 8 != 0
+    let denegado = estado & 16 != 0
+    let cambio = bandeja != s.escritorio.bandeja || sin_avisos != s.escritorio.sin_avisos || denegado != s.escritorio.denegado
+    s.escritorio.bandeja = bandeja
+    s.escritorio.sin_avisos = sin_avisos
+    s.escritorio.denegado = denegado
+    s.movil.avisos.atras = !foco || s.escritorio.oculta
+    if s.movil.avisos.atras && s.secreto_adjunto.vuelta != 0 { s.cerrar_secreto_adjunto(); cambio = true }
+    if !bandeja && s.escritorio.confirma_ocultar { s.no_salir() }
+    // Si el panel desaparece no dejar una ventana que nadie pueda recuperar.
+    if estado & 6 != 0 || (s.escritorio.oculta && !bandeja) {
+        s.mostrar_ventana()
+        if estado & 4 != 0 {
+            if s.escritorio.confirma_ocultar { s.no_salir() }
+            s.pedir_salir()
+        }
+        return true
+    }
+    cambio
+}
+
+pub fn App.tocar_aviso_escritorio(mut s: App, clave: str) -> bool {
+    if !s.prefiere.avisos || s.escritorio.denegado || clave.is_empty() { return false }
+    for x in s.escritorio.registro.publicados {
+        if x.clave == clave && !(x.fin && s.prefiere.solo_pedidos) {
+            s.movil.avisos.destino = .Some(x.destino.clone())
+            s.mostrar_ventana()
+            return true
+        }
+    }
+    false
+}
+
+/// Los mismos títulos que T3. Debajo va el del hilo.
+pub fn titulo_aviso(tipo: str) -> str {
+    match tipo {
+        "pregunta" | "accion" => "Input needed",
+        "permiso" => "Approval needed",
+        "fallo" => "Thread failed",
+        "fin" => "Thread completed",
+        _ => "",
+    }
+}
+
+pub fn App.avisos_para_escritorio(mut s: App) -> Vec<AvisoNativo> needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let tanda: Vec<AvisoDeHilo> = []
+    let guardar = false
+    for a in move s.tomar_avisos() {
+        // Una repetición tras reconectar no debe sonar otra vez, ni siquiera
+        // después de consumir el clic. Nunca guardar el id de un pedido.
+        if a.tipo != "retirar" && !a.evento.is_empty() {
+            let huella = huella_de(std.bytes.of_str("[${js(a.servidor)},${js(a.hilo)},${js(a.tipo)},${js(a.evento)}]"))
+            if s.escritorio.registro.vistos.contains(huella) { continue }
+            if s.escritorio.registro.vistos.len() >= 64 { s.escritorio.registro.vistos.drop_front(1) }
+            s.escritorio.registro.vistos.push(huella)
+            guardar = true
+        }
+        tanda.push(move a)
+    }
+    let salen: Vec<AvisoNativo> = []
+    let p = s.prefiere
+    let publicar = p.avisos && !s.escritorio.denegado && !s.escritorio.sin_avisos
+    // Una clave por hilo y por equipo. El clic de un aviso reemplazado ya no sirve.
+    if !tanda.is_empty() || !publicar || p.solo_pedidos {
+        s.escritorio.registro.publicados.retain { x =>
+            let retirar = !publicar || (p.solo_pedidos && x.fin)
+            for a in tanda {
+                if a.servidor == x.destino.servidor && (a.hilo.is_empty() || a.hilo == x.destino.hilo) { retirar = true; break }
+            }
+            if retirar { salen.push(AvisoNativo { clave: x.clave.clone() }) }
+            !retirar
+        }
+    }
+    if !salen.is_empty() { guardar = true }
+    let sonar = p.sonido
+    for a in tanda {
+        if a.visible || (s.mirando(a.servidor, a.hilo) && s.chat_a_la_vista()) || (a.tipo == "fin" && p.solo_pedidos) { continue }
+        let titulo = titulo_aviso(a.tipo)
+        if titulo.is_empty() || s.borrandose.contains(clave_de(a.servidor, a.hilo)) { continue }
+        let i = s.equipo(a.servidor) ?? continue
+        if !(s.equipos[i].enlace is .EnLinea) { continue }
+        let h = s.hilo_de(a.servidor, a.hilo) ?? continue
+        if h.archivado || !h.sigue_en.is_empty() { continue }
+        if !publicar {
+            if !p.avisos && sonar { salen.push(AvisoNativo { sonido: true }); sonar = false }
+            continue
+        }
+        if s.escritorio.registro.publicados.len() >= 64 {
+            salen.push(AvisoNativo { clave: s.escritorio.registro.publicados[0].clave.clone() })
+            s.escritorio.registro.publicados.drop_front(1)
+        }
+        let clave = uuid()
+        s.escritorio.registro.publicados.push(AvisoPublicado {
+            clave: clave.clone(), destino: DestinoAviso { servidor: a.servidor.clone(), hilo: a.hilo.clone() }, fin: a.tipo == "fin"
+        })
+        salen.push(AvisoNativo { clave, titulo, texto: h.titulo.clone(), sonido: sonar })
+        sonar = false
+        guardar = true
+    }
+    if guardar && !s.db_ruta.is_empty() { s.recordar("avisos-publicados", std.json.encode<RegistroEscritorio>(s.escritorio.registro)) }
+    salen
+}

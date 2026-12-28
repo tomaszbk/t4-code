@@ -1,0 +1,154 @@
+/// Fotos de la app con Metal, en memoria o en una ventana nativa.
+namespace t4
+
+/// Dibuja el estado tal como está, a tamaño de ventana, y lo guarda. Falso si acá no se puede dibujar.
+pub fn Banco.foto(mut b: Banco, ruta: str, w: f32, h: f32) -> bool needs { ui.WindowHost } { b.foto_sobre(ruta, w, h, "") }
+
+/// Lo mismo, con el mouse encima de `sobre`, y ahí la rueda corrida `b.rueda`.
+pub fn Banco.foto_sobre(mut b: Banco, ruta: str, w: f32, h: f32, sobre: str) -> bool needs { ui.WindowHost } {
+    let r = if b.foto_en_ventana { ui.app.Runner.open<ui.app.Main, Msg>() } else { ui.app.Runner.open_headless<ui.app.Main, Msg>(.Retina2x) }
+    defer r.close()
+    r.set_idle_wait_ms(5)
+    let _ = b.mesa.app.medirse(.Some(ui.Rect { x: 0.0, y: 0.0, w, h }))
+    let vueltas: u64 = 0
+    let fondo = Fondo {}
+    // Los íconos son de la ventana anterior: acá se suben de nuevo.
+    b.mesa.app.iconos = Iconos {}
+    // La ventana se lleva los píxeles al subirlos: la próxima foto los necesita de nuevo.
+    let pixeles: Vec<Vec<u8>> = [i.rgba.clone() for i in b.mesa.app.imagenes]
+    let bien = false
+    while r.next(
+        mut b.mesa.app
+        { s, mut sh =>
+            sh.window_with(ui.app.MAIN, "T4", ui.app.WindowSpec {
+                kind: .Standard { initial_size: ui.app.Size { w, h }, min: .None }
+                theme: if s.oscuro { .Dark } else { .Light }
+            })
+        }
+        { _w, s, mut v => draw(s, mut v) }
+        { mut s, move m, mut _c => if m is .ScrollChat { toque } { s.scroll_chat.pendientes.push(toque) } }
+    ) {
+        if !r.is_open(ui.app.MAIN) { return false }
+        vueltas += 1
+        let _ = r.with_window(ui.app.MAIN) { mut sh =>
+            if vueltas == 1 {
+                registrar_cursivas(mut sh)
+                b.mesa.app.consola.pantalla.set_metrics(medir_letra(sh), LETRA_TERMINAL)
+            }
+            let _ = b.mesa.app.acomodar_texturas(mut sh)
+            if vueltas == 8 { bien = sh.screenshot(ruta) }
+        }
+        if r.find_slot(ui.app.MAIN) is .Some(ix) && r.take_slot(ix) is .Some(lugar) {
+            let l = lugar
+            let _ = fondo.acompanar(mut l.session.scene, mut b.mesa.app)
+            let _ = fondo.cuadro_scroll(mut l.session.scene, clave_de(b.mesa.app.servidor, b.mesa.app.hilo), vueltas * 16_000_000, mut b.mesa.app.scroll_chat)
+            // Con las letras de verdad, ningún título de la lista baja a un segundo renglón.
+            let _ = b.mesa.app.anclarse(l.session.scene)
+            let _ = b.mesa.app.acomodar_selector(mut l.session.scene)
+            let _ = b.mesa.app.mirar_iconos(l.session.scene)
+            if vueltas == 8 && !b.mesa.app.iconos.nuevos.is_empty() { bien = false }
+            if vueltas == 3 && sobre.len() > 0 && l.session.scene.rect_of(id_de(sobre)) is .Some(q) {
+                l.session.scene.input_with(mut b.mesa.app, .Move { x: q.x + q.w / 2.0, y: q.y + q.h / 2.0 }, { s, mut v => draw(s, mut v) }, { mut s, move m, move c => if m is .ScrollChat { toque } { s.scroll_chat.pendientes.push(toque) }; c })
+                if b.rueda != 0.0 { l.session.scene.input_with(mut b.mesa.app, .Wheel { x: q.x + q.w / 2.0, y: q.y + q.h / 2.0, dy: b.rueda, precise: true }, { s, mut v => draw(s, mut v) }, { mut s, move m, move c => if m is .ScrollChat { toque } { s.scroll_chat.pendientes.push(toque) }; c }) }
+            }
+            if vueltas == 8 { for x in b.mesa.app.hilos { if l.session.scene.rect_of(id_de("$LISTA/hilo-${x.clave()}/abajo/titulo")) is .Some(t) && t.h > 26.0 * b.mesa.app.escala() { bien = false } } }
+            r.restore_slot(ix, move l)
+        }
+        if vueltas >= 8 { r.request_quit() } else { r.invalidate(ui.app.MAIN) }
+    }
+    for i in 0..pixeles.len() { b.mesa.app.imagenes[i].rgba = pixeles[i].clone() }
+    bien
+}
+
+/// Lo que el revisor de `ui` encuentra mal en lo que se está mostrando: cortado, encimado, afuera o ilegible.
+pub fn Banco.defectos(mut b: Banco, donde: str, w: f32, h: f32) -> Vec<str> {
+    b.escena.input_with(mut b.mesa, .Resize { width: w, height: h }, pintar, anotar)
+    b.dibujar()
+    if b.mesa.app.medirse(b.escena.rect_of(ui.key("raiz"))) { b.dibujar() }
+    b.dibujar()
+    let tema: ui.tokens.Theme = if b.mesa.app.oscuro { .Dark } else { .Light }
+    let out: Vec<str> = []
+    let hallazgos = ui.lint_layout(b.escena, ui.LayoutLintConfig { viewport: ui.Rect { x: 0.0, y: 0.0, w, h }, theme: tema, check_text_below_6pt: true })
+    ui.lint_contrast(b.escena, ui.ContrastConfig { theme: tema }, mut hallazgos)
+    // Las filas van alineadas a la izquierda a propósito: no son píldoras torcidas.
+    for f in hallazgos {
+        if f.rule is .PillPadAsymmetry { continue }
+        out.push("$donde ${w}x$h ${f.rule.slug()}: ${f.detail} en ${f.rect.x},${f.rect.y} ${f.rect.w}x${f.rect.h}")
+    }
+    // Los controles de siempre, enteros adentro de la ventana.
+    for c in ["cuerpo/barra/paginas/Settings", "flotante/ficha/commit/fila/hacer", "$COMP/controles/mandar", "$COMP/campo", "$COMP/controles/permisos", "$COL_MODELO/permisos", "$COL_MODELO/modos/v-approval-required", "$CHAT/cabeza/archivos", "$CHAT/cabeza/aparte", "$CHAT/cabeza/terminal", "$CHAT/cabeza/buscar", "$CHAT/cabeza/ficha", "$AJUSTES/cabeza/cerrar", "flotante/files/cabeza/cerrar", "$CONSOLA/cabeza/p-term-1/cerrar", "$PAGINA/cabeza/volver", "cuerpo/barra/titulo/plegar", "cuerpo/barra/titulo/flechas/adelante", "$CHAT/cabeza/navegacion/abrir-barra", "$CHAT/cabeza/navegacion/flechas/adelante", "$PAGINA/cabeza/actualizar"] {
+        let .Some(r) = b.escena.rect_of(id_de(c)) else { continue }
+        if r.x < 0.0 || r.y < 0.0 || r.x + r.w > w + 0.5 || r.y + r.h > h + 0.5 || r.w < 16.0 || r.h < 16.0 { out.push("$donde ${w}x$h $c queda afuera: ${r.x},${r.y} ${r.w}x${r.h}") }
+    }
+    out
+}
+
+test "ninguna pantalla queda cortada, encimada ni ilegible" {
+    provide { std.sys.Host } {
+        let mal: Vec<str> = []
+        for claro in [false, true] {
+            let b = banco_con_hilo()?
+            b.mesa.app.oscuro = !claro
+            b.avisar(.Recursos { nucleos: 12, memoria: 34_359_738_368, carga: CargaEquipo {} })
+            b.avisar(.Foto {
+                hilo: "h"
+                items: [
+                    Item { id: "u", tipo: .Usuario, texto: "Un pedido bastante largo para que ocupe más de un renglón y se vea cómo corta en una ventana angosta", cita: "Listo", adjuntos: [Adjunto { id: "a", nombre: "nota.txt", mime: "text/plain", bytes: 900, imagen: false }] }
+                    Item { id: "i", tipo: .Asistente, texto: "Listo, **quedó** andando:\n\n- uno\n- dos\n\n```sh\nls -la\n```", mensaje: "m1" }
+                ]
+                subagentes: []
+            })
+            b.avisar(.HiloPuesto { hilo: hilo_con(b, "r1") })
+            for n in [2u64, 3] { b.avisar(.CorridaPuesta { hilo: "h", corrida: Corrida { id: "r$n", estado: "queued", en_cola: EnCola { corrida: "r$n", mensaje: "m$n", texto: "algo para después", orden: n, posicion: n } } }) }
+            let medidas: [(f32, f32); 3] = [(1440.0, 900.0), (1180.0, 760.0), (820.0, 480.0)]
+            for m in medidas { for x in move b.defectos("chat", m.0, m.1) { mal.push(x) } }
+            b.tocar("$COMP/controles/selector")
+            for m in medidas { for x in move b.defectos("modelos", m.0, m.1) { mal.push(x) } }
+            b.tocar("$COL_MODELO/permisos")
+            for m in medidas { for x in move b.defectos("permisos", m.0, m.1) { mal.push(x) } }
+            b.golpe(.Key { key: .Escape })
+            b.ver_archivos()
+            b.avisar(.Dato { de: .Carpeta { raiz: "/x", ruta: "" }, valor: r#"{"entries":[{"path":"src","kind":"directory"},{"path":"un-nombre-de-archivo-larguisimo-que-no-entra-en-la-columna.config.ts","kind":"file"}]}"#, error: "" })
+            for m in medidas { for x in move b.defectos("files", m.0, m.1) { mal.push(x) } }
+            b.tocar("flotante/files/cabeza/cerrar")
+            b.tocar("$CHAT/cabeza/terminal")
+            b.avisar(.Terminal { evento: r#"{"type":"snapshot","snapshot":{"status":"running","history":"$ ls\r\n"}}"# })
+            for m in medidas { for x in move b.defectos("terminal", m.0, m.1) { mal.push(x) } }
+            b.cerrar_terminal("term-1")
+            b.avisar(.SubagentePuesto { hilo: "h", subagente: Subagente { id: "s", titulo: "Revisar los permisos", estado: "running", proveedor: "codex", hijo: "", progreso: "", resultado: "" } })
+            for m in medidas { for x in move b.defectos("subagentes", m.0, m.1) { mal.push(x) } }
+            for x in SECCIONES_DE_AJUSTES {
+                b.ajustes(x.nombre())
+                for m in medidas { for y in move b.defectos(x.nombre(), m.0, m.1) { mal.push(y) } }
+            }
+            b.ajustes("General")
+            for que in [Selector.Modelo, Selector.Permisos] {
+                b.mesa.app.conf.selector = que
+                for m in medidas { for y in move b.defectos("selector", m.0, m.1) { mal.push(y) } }
+            }
+            b.mesa.app.conf.selector = .Nada
+            b.dibujar()
+            b.cerrar_ajustes()
+            b.abrir_menu("h")
+            for m in medidas { for y in move b.defectos("acciones", m.0, m.1) { mal.push(y) } }
+            b.tocar("$MENU/borrar")
+            for m in medidas { for y in move b.defectos("borrar", m.0, m.1) { mal.push(y) } }
+            b.golpe(.Key { key: .Escape })
+            b.tocar("cuerpo/barra/paginas/Usage")
+            for m in medidas { for y in move b.defectos("Usage", m.0, m.1) { mal.push(y) } }
+            // Lo mismo sin la barra, en cada pantalla.
+            b.tocar("$PAGINA/cabeza/volver")
+            b.plegar()
+            actualizar(mut b.mesa.app, aj(.Ir { pagina: .Consumo }))
+            for m in medidas { for x in move b.defectos("Usage sin barra", m.0, m.1) { mal.push(x) } }
+            b.tocar("$PAGINA/cabeza/volver")
+            for m in medidas { for x in move b.defectos("chat sin barra", m.0, m.1) { mal.push(x) } }
+            b.ver_archivos()
+            for m in medidas { for x in move b.defectos("files sin barra", m.0, m.1) { mal.push(x) } }
+            b.tocar("flotante/files/cabeza/cerrar")
+            b.tocar("$CHAT/cabeza/terminal")
+            for m in medidas { for x in move b.defectos("terminal sin barra", m.0, m.1) { mal.push(x) } }
+        }
+        if !mal.is_empty() { std.r#test.fail_msg(std.text.join(mal, "\n")) }
+    }
+}

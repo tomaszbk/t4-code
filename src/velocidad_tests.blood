@@ -1,0 +1,194 @@
+/// Cuánto tarda abrir un hilo grande. Los tiempos salen con `T4_MEDIR=1`; lo que se afirma siempre es qué trabajo se hace.
+namespace t4
+
+/// Un hilo largo como los de verdad: mensajes con adjuntos, respuestas en Markdown, comandos con su salida y archivos tocados.
+/// Desde la entrada `desde`: con 0 es la proyección entera, con las repeticiones que manda el servidor; si no, la foto acotada.
+pub fn proyeccion_grande(id: str, desde: u64, items: u64) -> str {
+    let parrafo = "The thread list keeps the selected session bright and everything else quieter, so it reads at a glance. See `src/barra.blood` for the rule and **pantalla.blood** for the palette.\\n\\n"
+    let respuesta = "## What changed\\n\\n${parrafo.repeat(4)}- first point with `code`\\n- second point\\n- third point\\n\\n```blood\\nfn hilo(s: App) -> bool { s.hilo.len() > 0 }\\n```\\n\\n${parrafo.repeat(3)}"
+    let salida = "src/app.blood:740: pub fn App.elegir_hilo(mut s: App, servidor: str, id: str)\\n".repeat(120)
+    let turnos: Vec<str> = []
+    let mensajes: Vec<str> = []
+    let corridas: Vec<str> = []
+    for i in desde..items {
+        let corrida = "run-${i / 8}"
+        let base = "\"id\":\"$id-item-$i\",\"ordinal\":$i,\"threadId\":\"$id\",\"runId\":\"$corrida\",\"status\":\"completed\",\"startedAt\":\"2026-12-24T10:00:00.000Z\",\"completedAt\":\"2026-12-24T10:00:05.000Z\""
+        match i % 8 {
+            0 => {
+                let adjuntos = if i % 16 == 0 { "{\"type\":\"image\",\"id\":\"$id-foto-$i\",\"name\":\"captura-$i.png\",\"mimeType\":\"image/png\",\"sizeBytes\":240000}" } else { "" }
+                turnos.push("{$base,\"type\":\"user_message\",\"messageId\":\"$id-m-$i\",\"text\":\"Fix the list, please. $parrafo\",\"attachments\":[$adjuntos]}")
+                mensajes.push("{\"id\":\"$id-m-$i\",\"role\":\"user\",\"text\":\"Fix the list, please. $parrafo\",\"attachments\":[$adjuntos]}")
+                corridas.push("{\"id\":\"$corrida\",\"status\":\"completed\",\"ordinal\":${i / 8},\"userMessageId\":\"$id-m-$i\"}")
+            },
+            3 | 7 => {
+                turnos.push("{$base,\"type\":\"assistant_message\",\"messageId\":\"$id-m-$i\",\"text\":\"$respuesta\"}")
+                mensajes.push("{\"id\":\"$id-m-$i\",\"role\":\"assistant\",\"text\":\"$respuesta\"}")
+            },
+            1 => turnos.push("{$base,\"type\":\"reasoning\",\"text\":\"$parrafo\"}"),
+            5 => turnos.push("{$base,\"type\":\"file_change\",\"fileName\":\"/Users/ada/code/t4/src/file-$i.blood\",\"diff\":\"$salida\"}"),
+            _ => turnos.push("{$base,\"type\":\"command_execution\",\"input\":\"rg -n elegir_hilo src\",\"output\":\"$salida\"}"),
+        }
+    }
+    let visibles = ["{\"id\":\"v\",\"visibility\":\"local\",\"sourceThreadId\":\"$id\",\"item\":$t}" for t in turnos]
+    let (propias, extra) = if desde == 0 { (std.text.join(turnos, ","), "") } else { ("", ",\"turnItemsOmitLocalVisible\":true,\"hasMoreHistory\":true,\"historyCursor\":\"c-$desde\"") }
+    "{\"kind\":\"snapshot\",\"snapshotSequence\":900$extra,\"projection\":{\"thread\":{\"id\":\"$id\"},\"turnItems\":[$propias],\"visibleTurnItems\":[${std.text.join(visibles, ",")}],\"messages\":[${std.text.join(mensajes, ",")}],\"runs\":[${std.text.join(corridas, ",")}],\"subagents\":[],\"providerSessions\":[]}}"
+}
+
+priv fn anotar_tiempo(que: str, ns: u64) needs { std.sys.Stdio, std.sys.Env } {
+    if std.sys.Env.var("T4_MEDIR") is .Some(_) { std.sys.Stdio.eprintln("MEDIDA $que: ${ns / 1000} us") }
+}
+
+test "abrir un hilo grande" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-velocidad-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let b = banco_de_ejemplo(tmp.join("t4.db")?)
+        let entera = proyeccion_grande("x", 0, 240)
+        let acotada = proyeccion_grande("x", 165, 240)
+        let t = std.sys.Clock.now()
+        let foto = leer_foto("x", std.json.Cursor.new(entera))?
+        anotar_tiempo("leer la proyección entera (${entera.len() / 1024} KB)", std.sys.Clock.now() - t)
+        t = std.sys.Clock.now()
+        let corta = leer_foto("x", std.json.Cursor.new(acotada))?
+        anotar_tiempo("leer la foto acotada (${acotada.len() / 1024} KB)", std.sys.Clock.now() - t)
+        // Trae lo mismo del final, sin repetir nada, en menos de la cuarta parte.
+        let .Foto { items: todas, .. } = foto else { assert false; return }
+        let .Foto { items: ultimas, antes, .. } = corta else { assert false; return }
+        assert todas.len() == 240 && ultimas.len() == 75 && antes == "c-165" && acotada.len() * 4 < entera.len()
+        assert [x.id.clone() for x in ultimas] == [x.id.clone() for x in todas.slice(165, 240)]
+
+        for id in ["a", "b", "c"] {
+            b.mesa.app.elegir_hilo("s1", id, id)
+            t = std.sys.Clock.now()
+            actualizar(mut b.mesa.app, .Red { novedad: Novedad { de: "s1", aviso: .Foto { hilo: id.clone(), items: todas.clone(), subagentes: [] } } })
+            anotar_tiempo("poner la foto en la pantalla", std.sys.Clock.now() - t)
+            actualizar(mut b.mesa.app, .Red { novedad: Novedad { de: "s1", aviso: .MarcaHilo { hilo: id.clone(), marca: Marca { secuencia: 900, registro: "r" } } } })
+        }
+        // Se lee el Markdown de lo que se ve, y lo demás cuando haga falta.
+        let leidos = b.mesa.app.leidos()
+        let visibles = b.mesa.app.items.len() - b.mesa.app.primero_a_la_vista()
+        assert leidos > 0 && leidos < visibles && b.mesa.app.bloques[3].is_empty()
+        // Volver a uno de los últimos no lee ni escribe el disco: anda aunque la base no se pueda abrir.
+        let base = std.mem.replace(mut b.mesa.app.db_ruta, "/no/existe/t4.db")
+        for id in ["a", "b", "a", "c"] {
+            t = std.sys.Clock.now()
+            b.mesa.app.elegir_hilo("s1", id, id)
+            anotar_tiempo("clic en un hilo ya visto", std.sys.Clock.now() - t)
+            assert b.mesa.app.cargado && b.mesa.app.items.len() == 240 && b.mesa.app.bloques.len() == 240 && b.mesa.app.aviso.is_empty()
+            t = std.sys.Clock.now()
+            b.dibujar()
+            anotar_tiempo("  y dibujarlo", std.sys.Clock.now() - t)
+        }
+        b.mesa.app.db_ruta = base
+        t = std.sys.Clock.now()
+        b.mesa.app.guardar(true)
+        anotar_tiempo("guardar los tres, ya sin nadie esperando", std.sys.Clock.now() - t)
+        // Al abrir la app de nuevo, el hilo sale de la base con todo lo que tenía.
+        let otra = App.nueva("/Users/ada", b.mesa.app.db_ruta)
+        otra.cargar()
+        t = std.sys.Clock.now()
+        otra.elegir_hilo("s1", "a", "a")
+        anotar_tiempo("primer clic después de abrir la app", std.sys.Clock.now() - t)
+        assert otra.cargado && otra.items.len() == 240
+        let pidio = false
+        for o in otra.ordenes { if o is .A { encargo: .Mirar { hilo, marca }, .. } && hilo == "a" { pidio = marca == Marca { secuencia: 900, registro: "r" } } }
+        assert pidio
+    }
+}
+
+/// De cuántas entradas ya se leyó el Markdown.
+priv fn App.leidos(s: App) -> u64 {
+    let n: u64 = 0
+    for b in s.bloques { if !b.is_empty() { n += 1 } }
+    n
+}
+
+test "el Markdown de un hilo largo se lee a medida que se ve" {
+    provide { std.sys.Host } {
+        let b = Banco.nuevo("/h", "")
+        b.vincular("s1", "Mac")
+        b.avisar(.Lista { proyectos: [], hilos: [Hilo { id: "h", proyecto: "p", titulo: "Largo" }] })
+        b.tocar("$LISTA/hilo-s1:h")
+        // Cada corrida: pide, piensa, corre algo, cuenta algo en el camino, vuelve a pensar y contesta.
+        let items: Vec<Item> = []
+        for n in 0..240u64 {
+            let (id, corrida) = ("i$n", "r${n / 6}")
+            items.push(match n % 6 {
+                0 => Item { id, corrida, orden: n, tipo: .Usuario, texto: "Dale" },
+                1 | 4 => Item { id, corrida, orden: n, tipo: .Pienso, texto: "**Miro**\n\nLa parte $n" },
+                2 => Item { id, corrida, orden: n, tipo: .Paso, texto: "Ran" },
+                3 => Item { id: id.clone(), corrida, orden: n, tipo: .Asistente, mensaje: id, texto: "En el *camino* $n" },
+                _ => Item { id: id.clone(), corrida, orden: n, tipo: .Asistente, mensaje: id, texto: "## Listo\n\nVa la $n" },
+            })
+        }
+        b.avisar(.Foto { hilo: "h", items, subagentes: [] })
+        let s = "$CHAT/mensajes-s1:h"
+        assert !b.mesa.app.bloques[239].is_empty() && b.mesa.app.bloques[237].is_empty() && b.mesa.app.bloques[235].is_empty() && b.mesa.app.bloques[5].is_empty()
+        // Lo que se despliega de un turno; lo que piensa sigue cerrado en su grupo hasta que se abra.
+        b.tocar("$s/turno-r39/fila")
+        assert !b.mesa.app.bloques[237].is_empty() && b.se_ve("$s/item-i237/texto/b-0") && b.mesa.app.bloques[235].is_empty()
+        b.tocar("$s/grupo-i235")
+        assert !b.mesa.app.bloques[235].is_empty() && b.se_ve("$s/item-i235")
+        // Yéndose y volviendo, lo que faltaba leer sigue pendiente.
+        actualizar(mut b.mesa.app, .NuevoHilo)
+        actualizar(mut b.mesa.app, .ElegirHilo { servidor: "s1", id: "h" })
+        assert b.mesa.app.cargado && b.mesa.app.bloques[5].is_empty()
+        // Lo de antes, al pedirlo.
+        actualizar(mut b.mesa.app, .VerAnteriores)
+        b.dibujar()
+        assert !b.mesa.app.bloques[5].is_empty() && b.se_ve("$s/item-i5/texto/b-0") && b.mesa.app.bloques[3].is_empty()
+        // El buscador despliega el turno donde está lo hallado, ya leído.
+        actualizar(mut b.mesa.app, .Gesto { cual: .BuscarEnHilo })
+        actualizar(mut b.mesa.app, .Buscador { toque: .Escribir { texto: "camino* 9" } })
+        assert b.mesa.app.buscador.hallados.len() == 3 && !b.mesa.app.bloques[9].is_empty()
+    }
+}
+
+/// Las páginas que se pidieron.
+pub fn Banco.pedidas(b: Banco) -> Vec<str> {
+    let out: Vec<str> = []
+    for o in b.mesa.app.ordenes { if o is .Historia { hilo, antes, .. } { out.push("$hilo $antes") } }
+    out
+}
+
+test "lo anterior de un hilo largo llega por páginas" {
+    provide { std.sys.Host } {
+        let b = Banco.nuevo("/h", "")
+        b.vincular("s1", "Mac")
+        b.avisar(.Lista { proyectos: [], hilos: [Hilo { id: "h", proyecto: "p", titulo: "Largo" }] })
+        b.tocar("$LISTA/hilo-s1:h")
+        b.avisar(leer_foto("h", std.json.Cursor.new(proyeccion_grande("h", 120, 240)))?)
+        b.mesa.app.ordenes.clear()
+        let donde = "$CHAT/mensajes-s1:h"
+        let f = Fondo {}
+        let _ = f.acompanar(mut b.escena, mut b.mesa.app)
+        b.dibujar()
+        // Primero muestra lo que ya está acá; recién después lo pide.
+        b.tocar("$donde/anteriores")
+        assert b.pedidas().is_empty() && !b.mesa.app.trayendo
+        let _ = f.acompanar(mut b.escena, mut b.mesa.app)
+        b.dibujar()
+        b.tocar("$donde/anteriores")
+        assert b.mesa.app.trayendo && b.pedidas() == ["h c-120"]
+        assert direccion_de_historia("http://x:1", "thread:a b", "c+1/") == "http://x:1/api/orchestration/threads/thread%3Aa%20b/history?cursor=c%2B1%2F"
+
+        // Algo de más atrás que lo traído no se cuela arriba de todo: viene con su página.
+        b.avisar(.ItemPuesto { hilo: "h", item: Item { id: "h-item-3", orden: 3, tipo: .Asistente, texto: "viejo" } })
+        assert b.mesa.app.items.len() == 120
+        let _ = f.acompanar(mut b.escena, mut b.mesa.app)
+        let id = id_de(donde)
+        let falta = f.largo - b.escena.scroll_of(id)
+        let texto = proyeccion_grande("h", 90, 121).replace("\"visibleTurnItems\"", "\"items\"")
+        let pagina = std.json.Cursor.new(texto).field("projection")?
+        let json = std.text.from_utf8_slice(pagina.raw()?)?
+        b.avisar(leer_historia("h", "${json[0..json.len() - 1]},\"hasMoreHistory\":true,\"nextCursor\":\"c-90\"}")?)
+        // La 120 venía en las dos y no se repite.
+        assert b.mesa.app.items.len() == 150 && b.mesa.app.bloques.len() == 150 && b.mesa.app.antes == "c-90" && !b.mesa.app.trayendo
+        for i in 1..150 { assert b.mesa.app.items[i].orden == b.mesa.app.items[i - 1].orden + 1 }
+        // Lo que se estaba leyendo queda en el mismo lugar.
+        assert f.acompanar(mut b.escena, mut b.mesa.app)
+        assert std.f32.abs(f.largo - b.escena.scroll_of(id) - falta) < 1.0
+        b.avisar(.Historia { hilo: "h", items: [], subagentes: [], antes: "", error: "tarde" })
+        assert b.mesa.app.antes == "c-90" && b.mesa.app.aviso != "tarde"
+    }
+}

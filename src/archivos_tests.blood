@@ -1,0 +1,290 @@
+namespace t4
+
+priv const FILES: str = "flotante/files"
+
+/// El panel `Files` abierto en `/x`, con lo que ya se mandó borrado.
+priv fn banco_en_archivos() -> Banco needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } {
+    let b = banco_en_hilo()
+    b.estirar(1440.0, 900.0)
+    b.ver_archivos()
+    b.avisar(.Dato { de: .Carpeta { raiz: "/x", ruta: "" }, valor: r#"{"entries":[{"path":"a.ts","kind":"file"},{"path":"b.ts","kind":"file"},{"path":"c.ts","kind":"file"},{"path":"d.ts","kind":"file"},{"path":"e.ts","kind":"file"},{"path":"f.ts","kind":"file"}]}"#, error: "" })
+    b.mesa.app.ordenes.clear()
+    b
+}
+
+priv fn Banco.leer(mut b: Banco, ruta: str, texto: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } { b.avisar(.Dato { de: .Archivo { raiz: "/x", ruta: ruta.clone() }, valor: "{\"relativePath\":${js(ruta)},\"contents\":${js(texto)},\"truncated\":false}", error: "" }) }
+
+/// Abre uno desde el árbol y le contesta con ese texto.
+priv fn Banco.abrir_uno(mut b: Banco, ruta: str, texto: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } {
+    if b.mesa.app.explorador.mirado.len() > 0 { b.tocar("$FILES/cabeza/volver") }
+    b.tocar("$FILES/arbol/f-$ruta")
+    b.leer(ruta, texto)
+}
+
+priv fn Banco.escrito(mut b: Banco, error: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } { b.avisar(.Dato { de: .Escrito { raiz: "/x", ruta: b.mesa.app.explorador.mirado.clone() }, valor: "{}", error: error.clone() }) }
+
+priv fn Banco.edicion(b: Banco) -> Edicion {
+    if b.mesa.app.explorador.editando() is .Some(i) && b.mesa.app.explorador.archivos[i].edicion is .Some(x) { return x.clone() }
+    Edicion { texto: "no se edita", base: "" }
+}
+
+test "buscar un archivo por nombre" {
+    provide { std.sys.Host } {
+        let b = banco_en_archivos()
+        b.escribir("$FILES/buscar/campo", "", "uno")
+        assert b.preguntado()[0] == ("projects.searchEntries", "{\"cwd\":\"/x\",\"query\":\"uno\",\"limit\":50,\"kind\":\"file\"}") && b.se_ve("$FILES/hallados/buscando") && !b.se_ve("$FILES/arbol")
+        // Lo que se contesta de algo que ya no se busca no se muestra.
+        b.avisar(.Dato { de: .PorNombre { raiz: "/x", texto: "un" }, valor: r#"{"entries":[{"path":"viejo","kind":"file"}]}"#, error: "" })
+        assert b.se_ve("$FILES/hallados/buscando")
+        b.avisar(.Dato { de: .PorNombre { raiz: "/x", texto: "uno" }, valor: r#"{"entries":[{"path":"src/uno.ts","kind":"file"},{"path":"uno","kind":"directory"}]}"#, error: "" })
+        assert b.se_ve("$FILES/hallados/h-src~uno.ts") && !b.se_ve("$FILES/hallados/h-uno")
+        // Enter abre el primero; al volver, la búsqueda sigue.
+        b.golpe(.Key { key: .Enter })
+        assert b.mesa.app.explorador.mirado == "src/uno.ts" && b.preguntado()[0].0 == "projects.readFile"
+        b.tocar("$FILES/cabeza/volver")
+        assert b.se_ve("$FILES/hallados/h-src~uno.ts/donde")
+        b.escribir("$FILES/buscar/campo", "uno", "zzz")
+        b.avisar(.Dato { de: .PorNombre { raiz: "/x", texto: "zzz" }, valor: "{\"entries\":[]}", error: "" })
+        assert b.se_ve("$FILES/hallados/nada")
+        b.avisar(.Dato { de: .PorNombre { raiz: "/x", texto: "zzz" }, valor: "", error: "The index is not ready" })
+        assert b.se_ve("$FILES/hallados/error") && !b.se_ve("$FILES/hallados/nada")
+        b.tocar("$FILES/buscar/borrar")
+        assert b.se_ve("$FILES/arbol/f-a.ts")
+    }
+}
+
+test "un archivo largo se lee entero, de a partes" {
+    provide { std.sys.Host } {
+        let b = banco_en_archivos()
+        let largo = std.text.join(["renglon $n" for n in 0..7050u64], "\n")
+        b.abrir_uno("a.ts", largo)
+        let texto = "$FILES/texto-a.ts"
+        assert b.se_ve("$texto/t-29") && !b.se_ve("$texto/t-30") && b.mesa.app.explorador.archivos[0].renglones == 7050
+        b.tocar("$texto/mas/cargar")
+        assert b.se_ve("$texto/t-59") && !b.se_ve("$texto/t-60")
+        b.tocar("$texto/mas/cargar")
+        assert b.se_ve("$texto/t-70") && !b.se_ve("$texto/mas") && !b.se_ve("$texto/fin")
+        // Actualizarlo no lo vuelve a cortar.
+        b.leer("a.ts", largo)
+        assert b.se_ve("$texto/t-70")
+        // El servidor manda hasta 1 MB, y eso no se puede editar.
+        b.avisar(.Dato { de: .Archivo { raiz: "/x", ruta: "a.ts" }, valor: "{\"contents\":\"x\",\"truncated\":true}", error: "" })
+        assert b.se_ve("$texto/fin/cortado") && !b.se_ve("$FILES/cabeza/editar")
+        assert miles(999) == "999" && miles(7050) == "7,050" && miles(12_400) == "12,400"
+    }
+}
+
+test "varios archivos abiertos, cada uno donde se lo dejó" {
+    provide { std.sys.Host } {
+        let b = banco_en_archivos()
+        let largo = std.text.join(["renglon $n" for n in 0..400u64], "\n")
+        b.abrir_uno("a.ts", largo)
+        // Con uno solo el título alcanza.
+        assert !b.se_ve("$FILES/pestanas")
+        let lista = b.rect("$FILES/texto-a.ts")
+        b.golpe(.Wheel { x: lista.x + 50.0, y: lista.y + 50.0, dy: 700.0, precise: true })
+        let bajo = b.escena.scroll_of(id_de("$FILES/texto-a.ts"))
+        assert bajo > 600.0
+        b.abrir_uno("b.ts", "b")
+        assert b.se_ve("$FILES/pestanas/p-a.ts") && b.mesa.app.explorador.mirado == "b.ts"
+        b.mesa.app.ordenes.clear()
+        b.tocar("$FILES/pestanas/p-a.ts")
+        // Está a la vista al instante, en el mismo lugar, y se vuelve a leer por si cambió.
+        assert b.se_ve("$FILES/texto-a.ts/t-0") && b.escena.scroll_of(id_de("$FILES/texto-a.ts")) == bajo && b.preguntado()[0].1.contains("a.ts")
+        // Entran cinco: el sexto saca al más viejo.
+        for x in ["c.ts", "d.ts", "e.ts", "f.ts"] { b.abrir_uno(x, x) }
+        assert [a.ruta.clone() for a in b.mesa.app.explorador.archivos] == ["b.ts", "c.ts", "d.ts", "e.ts", "f.ts"]
+        let r = b.rect("$FILES/pestanas/p-f.ts")
+        assert r.x + r.w <= 1440.0
+        b.tocar("$FILES/pestanas/p-f.ts/cerrar")
+        assert b.mesa.app.explorador.mirado == "e.ts"
+        b.tocar("$FILES/pestanas/p-c.ts/cerrar")
+        assert b.mesa.app.explorador.mirado == "e.ts" && b.mesa.app.explorador.archivos.len() == 3
+        // En el árbol siguen a mano.
+        b.tocar("$FILES/cabeza/volver")
+        assert b.se_ve("$FILES/pestanas/p-b.ts") && b.se_ve("$FILES/arbol")
+        // Otra carpeta tiene los suyos, y al volver están estos. Cerrar el panel tampoco los pierde.
+        b.tocar("$FILES/pestanas/p-b.ts")
+        b.tocar("$LISTA/hilo-s1:c")
+        assert b.mesa.app.explorador.raiz == "/copia" && b.mesa.app.explorador.archivos.is_empty()
+        // Lo que llega para la que no se mira queda en ella.
+        b.leer("b.ts", "nuevo")
+        b.tocar("$LISTA/hilo-s1:h")
+        assert b.mesa.app.explorador.mirado == "b.ts" && b.mesa.app.explorador.archivos[0].tramos == ["nuevo"]
+        b.tocar("$FILES/cabeza/cerrar")
+        b.ver_archivos()
+        assert b.mesa.app.explorador.mirado == "b.ts" && b.mesa.app.explorador.archivos.len() == 3
+        // El mismo camino en otra computadora es otro archivo.
+        b.avisar_de("s9", .Dato { de: .Archivo { raiz: "/x", ruta: "b.ts" }, valor: "{\"contents\":\"ajeno\"}", error: "" })
+        assert b.mesa.app.explorador.archivos[0].tramos == ["nuevo"]
+    }
+}
+
+test "editar un archivo y guardarlo" {
+    provide { std.sys.Host } {
+        let b = banco_en_archivos()
+        b.abrir_uno("a.ts", "uno\ndos\n")
+        b.mesa.app.ordenes.clear()
+        b.tocar("$FILES/cabeza/editar")
+        let campo = "$FILES/editor/campo"
+        assert b.se_ve(campo) && !b.se_ve("$FILES/texto-a.ts") && b.mesa.app.enfocar && b.mesa.app.campo_por_enfocar() == id_de(campo)
+        // Al tocarlo recibe el teclado, y Cmd+V deja de ser del mensaje.
+        let r = b.rect(campo)
+        b.golpe(.Down { x: r.x + 12.0, y: r.y + 14.0 })
+        b.golpe(.Up { x: r.x + 12.0, y: r.y + 14.0 })
+        assert !b.mesa.app.nadie_escribe && b.mesa.app.lugar_del_cursor(b.escena) is .Some(_) && puntero_en(b.escena) == .Text
+        b.golpe(.Key { key: .Up, mods: ui.Mods { cmd: true } })
+        b.golpe(.Commit { text: "ñ" })
+        b.golpe(.Key { key: .Enter })
+        b.golpe(.Key { key: .Tab })
+        assert b.edicion().texto == "ñ\n    uno\ndos\n" && b.edicion().cambio() && b.mesa.app.borrador.texto == ""
+        // Deshacer es del archivo, copiar va al portapapeles y pegar le pregunta a la ventana.
+        b.golpe(.Key { key: .Char { ch: 'z' }, mods: ui.Mods { cmd: true } })
+        assert b.edicion().texto == "ñ\nuno\ndos\n"
+        b.golpe(.Key { key: .Char { ch: 'a' }, mods: ui.Mods { cmd: true } })
+        b.golpe(.Key { key: .Char { ch: 'c' }, mods: ui.Mods { cmd: true } })
+        assert b.mesa.app.copiar == "ñ\nuno\ndos\n"
+        b.golpe(.Key { key: .Char { ch: 'v' }, mods: ui.Mods { cmd: true } })
+        assert !b.mesa.app.escritura.pegar && b.mesa.app.archivo_pide_pegar() && !b.mesa.app.archivo_pide_pegar()
+        actualizar(mut b.mesa.app, .Archivos { toque: .Pegado { texto: "tres\r\n" } })
+        b.dibujar()
+        assert b.edicion().texto == "tres\n"
+
+        // Cmd+S guarda, y solo si en el disco sigue lo que se leyó.
+        b.golpe(.Key { key: .Char { ch: 's' }, mods: ui.Mods { cmd: true } })
+        b.golpe(.Key { key: .Char { ch: 's' }, mods: ui.Mods { cmd: true } })
+        assert b.preguntado() == [("projects.writeFile", "{\"cwd\":\"/x\",\"relativePath\":\"a.ts\",\"contents\":\"tres\\n\",\"ifRevisions\":[\"8:${huella_de(std.bytes.of_str("uno\ndos\n"))}\"]}")]
+        // Falló: se dice y no se pierde nada.
+        b.escrito("Permission denied")
+        assert b.edicion().error == "Permission denied" && b.edicion().texto == "tres\n"
+        b.tocar("$FILES/edicion/guardar")
+        assert b.preguntado().len() == 1
+        b.escrito("")
+        assert b.mesa.app.explorador.editando() is .None && b.mesa.app.explorador.archivos[0].tramos == ["tres"] && b.se_ve("$FILES/cabeza/editar")
+    }
+}
+
+test "lo que no se guardó no se pierde sin preguntar" {
+    provide { std.sys.Host } {
+        let b = banco_en_archivos()
+        b.abrir_uno("a.ts", "uno")
+        b.abrir_uno("b.ts", "dos")
+        b.tocar("$FILES/pestanas/p-a.ts")
+        b.tocar("$FILES/cabeza/editar")
+        // Sin cambios, Cancel sale derecho.
+        b.tocar("$FILES/edicion/cancelar")
+        assert b.mesa.app.explorador.editando() is .None
+        b.tocar("$FILES/cabeza/editar")
+        actualizar(mut b.mesa.app, .Archivos { toque: .Pegado { texto: "x" } })
+        b.dibujar()
+        assert b.edicion().texto == "xuno" && b.se_ve("$FILES/pestanas/p-a.ts/sin-guardar")
+        // Releer del disco no lo pisa.
+        b.leer("a.ts", "otra cosa")
+        assert b.edicion().texto == "xuno"
+        b.tocar("$FILES/edicion/cancelar")
+        assert b.se_ve("$FILES/edicion/descartar")
+        b.tocar("$FILES/edicion/seguir")
+        assert b.edicion().texto == "xuno"
+        // Mirar otro archivo u otro hilo no lo descarta.
+        b.tocar("$FILES/pestanas/p-b.ts")
+        b.tocar("$LISTA/hilo-s1:c")
+        b.tocar("$LISTA/hilo-s1:h")
+        assert b.mesa.app.explorador.mirado == "b.ts" && b.mesa.app.explorador.archivos[0].sin_guardar()
+        // Cerrar la pestaña lo trae y pregunta.
+        b.tocar("$FILES/pestanas/p-a.ts/cerrar")
+        assert b.mesa.app.explorador.mirado == "a.ts" && b.se_ve("$FILES/edicion/descartar")
+        b.tocar("$FILES/edicion/descartar")
+        assert [a.ruta.clone() for a in b.mesa.app.explorador.archivos] == ["b.ts"]
+        // Con cinco sin guardar no se abre otro en su lugar.
+        for x in ["a.ts", "b.ts", "c.ts", "d.ts", "e.ts"] {
+            b.abrir_uno(x, x)
+            b.tocar("$FILES/cabeza/editar")
+            actualizar(mut b.mesa.app, .Archivos { toque: .Pegado { texto: "!" } })
+            b.dibujar()
+        }
+        b.tocar("$FILES/cabeza/volver")
+        b.tocar("$FILES/arbol/f-f.ts")
+        assert b.mesa.app.aviso == "Save or close a file first" && b.mesa.app.explorador.archivos.len() == 5
+    }
+}
+
+test "si el archivo cambió en el disco, se elige con cuál quedarse" {
+    provide { std.sys.Host } {
+        let b = banco_en_archivos()
+        b.abrir_uno("a.ts", "uno\r\ndos\r\n")
+        b.tocar("$FILES/cabeza/editar")
+        actualizar(mut b.mesa.app, .Archivos { toque: .Pegado { texto: "cero\n" } })
+        b.dibujar()
+        b.mesa.app.ordenes.clear()
+        b.tocar("$FILES/edicion/guardar")
+        // Los renglones de Windows se guardan como estaban.
+        assert b.preguntado()[0].1.contains("\"contents\":\"cero\\r\\nuno\\r\\ndos\\r\\n\"")
+        b.escrito("changed_on_disk")
+        assert b.se_ve("$FILES/edicion/encima") && !b.se_ve("$FILES/edicion/guardar")
+        b.tocar("$FILES/edicion/encima")
+        let sale = b.preguntado()
+        assert sale.len() == 1 && !sale[0].1.contains("ifRevisions")
+        b.escrito("changed_on_disk")
+        b.tocar("$FILES/edicion/recargar")
+        assert b.mesa.app.explorador.editando() is .None && b.preguntado()[0].0 == "projects.readFile"
+        // Sin conexión no se pierde lo escrito.
+        b.tocar("$FILES/cabeza/editar")
+        actualizar(mut b.mesa.app, .Archivos { toque: .Pegado { texto: "y" } })
+        b.avisar(.Cambio { enlace: .Cortado })
+        b.tocar("$FILES/edicion/guardar")
+        assert b.mesa.app.aviso == "Not connected" && b.edicion().texto.starts_with("y")
+    }
+}
+
+test "qué archivos se pueden editar, y la revisión de T3" {
+    let leer = ["uno\ndos", "uno\r\ndos\r\n", "", "sin fin"]
+    for t in leer { assert leer_archivo("x", "{\"contents\":${js(t)}}", "").entero == .Some(t.clone()) }
+    for t in ["uno\r\ndos\n", "uno\rdos", "mal \u{FFFD}"] { assert leer_archivo("x", "{\"contents\":${js(t)}}", "").entero is .None }
+    assert leer_archivo("x", "{\"contents\":\"a\",\"readOnly\":true}", "").entero is .None && leer_archivo("x", "", "Cannot read binary_file").entero is .None
+    // UTF-16: un emoji cuenta dos.
+    assert revision_de("a😀ñ").starts_with("4:") && revision_de("") == "0:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+}
+
+pub fn Banco.ver_archivos(mut b: Banco)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } {
+    b.tocar("$CHAT/cabeza/archivos")
+}
+
+test "Detalles del hilo: archivos usa la tarjeta sin sumar un panel ni mover el chat" {
+    provide { std.sys.Host } {
+        let b = banco_en_hilo()
+        b.estirar(1440.0, 900.0)
+        if !b.se_ve("flotante/ficha") { b.tocar("$CHAT/cabeza/ficha") }
+        let ficha = b.rect("flotante/ficha")
+        let comp = b.rect(COMP)
+        assert b.se_ve("$CHAT/cabeza/archivos") && !b.se_ve("flotante/ficha/accesos")
+        assert b.se_ve("$CHAT/cabeza/terminal") && b.se_ve("$CHAT/cabeza/buscar")
+        b.ver_archivos()
+        let archivos = b.rect(FILES)
+        assert archivos.x == ficha.x && archivos.w == ficha.w && archivos.y == ficha.y
+        assert b.rect(COMP) == comp && !b.se_ve("cuerpo/div-2") && !b.se_ve("flotante/ficha")
+        b.tocar("$CHAT/cabeza/ficha")
+        assert b.se_ve("flotante/ficha") && !b.se_ve(FILES)
+        b.tocar("$CHAT/cabeza/buscar")
+        assert b.se_ve("buscador/caja/campo")
+    }
+}
+
+
+test "Detalles del hilo: una carpeta chica se ajusta y una larga se desplaza dentro de la tarjeta" {
+    provide { std.sys.Host } {
+        let b = banco_en_archivos()
+        let corta = b.rect(FILES)
+        let buscar = b.rect("$FILES/buscar/campo")
+        assert corta.h < 380.0 && b.rect("$FILES/arbol/f-f.ts").y + 24.0 <= corta.y + corta.h
+        b.mesa.app.explorador.carpetas = [Carpeta { ruta: "", cargada: true, entradas: [Entrada { ruta: "ejemplo-$n", carpeta: false } for n in 0..60u64] }]
+        b.dibujar()
+        let larga = b.rect(FILES)
+        assert larga.h > corta.h && larga.y + larga.h <= 900.0 - ORILLA + 1.0
+        b.traer("$FILES/arbol/f-ejemplo-59")
+        assert b.rect("$FILES/buscar/campo") == buscar
+        assert b.rect("$FILES/arbol/f-ejemplo-59").y < larga.y + larga.h
+        b.tocar("$FILES/arbol/f-ejemplo-59")
+        assert b.mesa.app.explorador.mirado == "ejemplo-59"
+    }
+}

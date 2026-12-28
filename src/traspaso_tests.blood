@@ -1,0 +1,81 @@
+namespace t4
+
+priv const TRASPASO_T3: str = r#"{"id":"cambio","type":"handoff","ordinal":1,"runId":"r","status":"completed","fromProviderInstanceIds":["codex"],"fromModelSelections":[{"instanceId":"codex","model":"gpt-6.3-astra"}],"toProviderInstanceId":"antigravity","toModel":"gemini-neon","summary":"Internal summary"}"#
+
+test "Context handoff queda visible antes del mensaje con el turno plegado" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let it = leer_item(cur(TRASPASO_T3))?
+        assert it.tipo is .Traspaso && !it.es_paso() && !it.de_trabajo()
+        assert !std.json.encode<Item>(it).contains("Internal summary")
+        let b = banco_con_pasos([it.clone(), Item { id: "u", tipo: .Usuario, texto: "¿Coincidís, Neon?", corrida: "r" }, penso("p", "Revisando"), dijo("fin", "Listo.")], false)
+        let fila = "$M/item-cambio"
+        assert b.dice_en_pantalla("Context handoff") && b.dice_en_pantalla("6.3 Astra") && b.dice_en_pantalla("Neon")
+        assert b.se_ve("$fila/fila/icono") && b.se_ve("$fila/fila/proveedor-0") && b.se_ve("$fila/fila/proveedor-1") && b.se_ve("$fila/fila/flecha")
+        assert b.rect(fila).y < b.rect("$M/item-u").y && !b.se_ve("$M/item-p")
+        let dir = std.sys.Env.var("T4_FOTOS_CITAS") ?? ""
+        b.mesa.app.aviso = ""
+        if !dir.is_empty() { assert b.foto("$dir/handoff.png", 1200.0, 720.0) }
+        b.en_celular()
+        b.estirar(360.0, 740.0)
+        assert b.entra(fila) && b.dice_en_pantalla("Neon")
+        if !dir.is_empty() { assert b.foto("$dir/handoff-movil.png", 360.0, 740.0) }
+    }
+}
+
+test "Context handoff usa modelos históricos y admite actualizaciones y varios orígenes" {
+    let foto = r#"{"projection":{"turnItems":[{"id":"v","type":"handoff","runId":"r","fromProviderInstanceIds":["codex","claudeAgent"],"toProviderInstanceId":"antigravity"}],"runs":[{"id":"posterior","ordinal":5,"providerInstanceId":"codex","modelSelection":{"model":"otra"}},{"id":"r","ordinal":4,"providerInstanceId":"antigravity","modelSelection":{"model":"neon"}},{"id":"r3","ordinal":3,"providerInstanceId":"codex","modelSelection":{"model":"astra"}},{"id":"r2","ordinal":2,"providerInstanceId":"codex","modelSelection":{"model":"vieja"}}]}}"#
+    let .Foto { items, .. } = leer_foto("h", cur(foto))? else { assert false; return }
+    assert items[0].traspaso is .Some(t) && t.de.len() == 2 && t.de[0].modelo == "astra" && t.de[1].modelo == "" && t.a.modelo == "neon"
+    let evento = cambio_de_hilo("h", cur("{\"type\":\"turn-item.updated\",\"payload\":$TRASPASO_T3}"))?
+    assert evento is .Some(.ItemPuesto { item, .. }) && item.traspaso is .Some(x) && x.a.modelo == "gemini-neon"
+}
+
+test "Context handoff recupera los extremos al reabrir una vista antigua y los guarda" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-traspaso-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = Almacen.abrir(tmp.join("t4.db")?)?
+        defer Almacen.cerrar(move db)
+        let marca = Marca { secuencia: 12, registro: "r" }
+        let v = VistaGuardada { marca, subagentes: [], items: [Item { id: "cambio", tipo: .Paso, accion: .Aparte, texto: "Provider handoff" }] }
+        db.guardar_vista("s1", "h", v)?
+        assert db.vista("s1", "h")? is .Some(anterior) && anterior.marca == Marca {} && anterior.items.len() == 1
+        v.items = [leer_item(cur(TRASPASO_T3))?]
+        db.guardar_vista("s1", "h", v)?
+        assert db.vista("s1", "h")? is .Some(nueva) && nueva.marca == v.marca && nueva.items[0].traspaso is .Some(t) && t.a.modelo == "gemini-neon"
+    }
+}
+
+test "modelSwitch muestra solo lo que cambió debajo del mensaje del usuario" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let solo_esfuerzo = r#"{"id":"u1","type":"user_message","ordinal":1,"runId":"r1","text":"si","modelSwitch":{"from":{"instanceId":"antigravity","model":"gemini-neon","options":{"thought_level":"high"}},"to":{"instanceId":"antigravity","model":"gemini-neon","options":{"thought_level":"medium"}}}}"#
+        let solo_modelo = r#"{"id":"u2","type":"user_message","ordinal":2,"runId":"r2","text":"seguí","modelSwitch":{"from":{"instanceId":"claudeAgent","model":"claude-sonnet-5-6","options":{"effort":"high"}},"to":{"instanceId":"claudeAgent","model":"claude-opus-5-6","options":{"effort":"high"}}}}"#
+        let ambos = r#"{"id":"u3","type":"user_message","ordinal":3,"runId":"r3","text":"otra","modelSwitch":{"from":{"instanceId":"claudeAgent","model":"claude-sonnet-5-6","options":{"effort":"high"}},"to":{"instanceId":"claudeAgent","model":"claude-opus-5-6","options":{"effort":"medium"}}}}"#
+        let sin_cambio = r#"{"id":"u4","type":"user_message","ordinal":4,"runId":"r4","text":"igual","modelSwitch":{"from":{"instanceId":"antigravity","model":"gemini-neon","options":{"thought_level":"high"}},"to":{"instanceId":"antigravity","model":"gemini-neon","options":{"thought_level":"high"}}}}"#
+        let items = [leer_item(cur(solo_esfuerzo))?, leer_item(cur(solo_modelo))?, leer_item(cur(ambos))?, leer_item(cur(sin_cambio))?]
+        let b = banco_con_pasos(items, false)
+        assert b.se_ve("$M/item-u1/cambio-modelo") && b.dice_en_pantalla("High → Medium")
+        assert b.se_ve("$M/item-u2/cambio-modelo") && b.dice_en_pantalla("Sonnet 5.6 → Opus 5.6")
+        assert b.se_ve("$M/item-u3/cambio-modelo") && b.dice_en_pantalla("Sonnet 5.6 High → Opus 5.6 Medium")
+        assert !b.se_ve("$M/item-u4/cambio-modelo")
+        let dir = std.sys.Env.var("T4_FOTOS_ENV") ?? ""
+        if !dir.is_empty() { assert b.foto("$dir/model-switch-dark.png", 1160.0, 720.0) }
+    }
+}
+
+test "modelSwitch reconoce effort y reasoningEffort en catálogos sin rol reasoning" {
+    provide { std.sys.Host } {
+        let cfg = r#"{"providers":[{"instanceId":"codex","provider":"codex","name":"Codex","status":"ready","models":[{"slug":"gpt-6.3-astra","name":"GPT-6.3 Astra","capabilities":{"optionDescriptors":[{"id":"reasoningEffort","label":"Reasoning","type":"select","options":[{"id":"medium","label":"Medium","isDefault":true},{"id":"high","label":"High"},{"id":"xhigh","label":"Extra High"}]}]}}]},{"instanceId":"claudeAgent","provider":"claudeAgent","name":"Claude","status":"ready","models":[{"slug":"claude-sonnet-5-6","name":"Claude Sonnet 5.6","capabilities":{"optionDescriptors":[{"id":"effort","label":"Effort","type":"select","options":[{"id":"medium","label":"Medium"},{"id":"high","label":"High","isDefault":true}]}]}},{"slug":"claude-opus-5-6","name":"Claude Opus 5.6","capabilities":{"optionDescriptors":[{"id":"effort","label":"Effort","type":"select","options":[{"id":"medium","label":"Medium"},{"id":"high","label":"High","isDefault":true}]}]}}]}]}"#
+        let solo_codex = r#"{"id":"u1","type":"user_message","ordinal":1,"runId":"r1","text":"si","modelSwitch":{"from":{"instanceId":"codex","model":"gpt-6.3-astra","options":{}},"to":{"instanceId":"codex","model":"gpt-6.3-astra","options":{"reasoningEffort":"xhigh"}}}}"#
+        let solo_claude = r#"{"id":"u2","type":"user_message","ordinal":2,"runId":"r2","text":"bajá","modelSwitch":{"from":{"instanceId":"claudeAgent","model":"claude-sonnet-5-6","options":{"effort":"high"}},"to":{"instanceId":"claudeAgent","model":"claude-sonnet-5-6","options":{"effort":"medium"}}}}"#
+        let ambos_claude = r#"{"id":"u3","type":"user_message","ordinal":3,"runId":"r3","text":"cambiá","modelSwitch":{"from":{"instanceId":"claudeAgent","model":"claude-sonnet-5-6","options":{"effort":"high"}},"to":{"instanceId":"claudeAgent","model":"claude-opus-5-6","options":{"effort":"medium"}}}}"#
+        let fallback_thinking = r#"{"id":"u4","type":"user_message","ordinal":4,"runId":"r4","text":"piensa","modelSwitch":{"from":{"instanceId":"custom","model":"m1","options":{"thinking_level":"low"}},"to":{"instanceId":"custom","model":"m1","options":{"thinking_level":"high"}}}}"#
+        let items = [leer_item(cur(solo_codex))?, leer_item(cur(solo_claude))?, leer_item(cur(ambos_claude))?, leer_item(cur(fallback_thinking))?]
+        let b = banco_con_pasos(items, false)
+        b.avisar(.Configurado { config: leer_config(cur(cfg))? })
+        assert b.se_ve("$M/item-u1/cambio-modelo") && b.dice_en_pantalla("Medium → Extra High")
+        assert b.se_ve("$M/item-u2/cambio-modelo") && b.dice_en_pantalla("High → Medium")
+        assert b.se_ve("$M/item-u3/cambio-modelo") && b.dice_en_pantalla("Sonnet 5.6 High → Opus 5.6 Medium")
+        assert b.se_ve("$M/item-u4/cambio-modelo") && b.dice_en_pantalla("Low → High")
+    }
+}

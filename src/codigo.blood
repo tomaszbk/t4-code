@@ -1,0 +1,128 @@
+/// Los bloques de código: la letra de ancho fijo, los renglones largos partidos o enteros, y el botón para copiarlos.
+namespace t4
+
+/// Un bloque con los renglones enteros. `corrido` es lo que quedó escondido a la izquierda.
+pub struct SinAjuste { pub texto: str, pub corrido: f32 = 0.0 }
+
+/// Una salida larguísima va de un tirón: ahí importa más que sea rápida.
+priv const CODIGO_LARGO: u64 = 20_000
+
+/// De qué byte a qué byte va un renglón y desde dónde se pinta.
+@derive(Copy) pub struct RenglonDeCodigo { pub desde: u64, pub hasta: u64, pub x: f32, pub ancho: f32 }
+
+/// Parte el código en renglones de hasta `ancho`. Lo que sigue de uno largo va con la misma sangría.
+priv fn partir_codigo(texto: str, ancho: f32, letra: ui.Font, letras: [f32], mut v: ui.View<Msg>) -> Vec<RenglonDeCodigo> {
+    let out: Vec<RenglonDeCodigo> = []
+    let f = partir(texto, ancho, letra, letras, mut v)
+    let i: u64 = 0
+    while i < f.renglones.len() {
+        let r = f.renglones[i]
+        out.push(RenglonDeCodigo { desde: r.desde, hasta: r.hasta, x: 0.0, ancho: r.ancho })
+        let j = i + 1
+        // Sin un salto en el medio, es el mismo renglón que sigue.
+        while j < f.renglones.len() && f.renglones[j].desde == f.renglones[j - 1].hasta { j += 1 }
+        if j > i + 1 {
+            let sangria: f32 = 0.0
+            for k in r.desde..r.hasta {
+                let c = texto.byte(k)
+                if c != ' ' && c != '\t' { break }
+                sangria += letras[c.to_u64()]
+            }
+            // Con muy poco lugar no se la guarda.
+            if sangria > ancho * 0.5 { sangria = 0.0 }
+            let (a, b) = (r.hasta, f.renglones[j - 1].hasta)
+            for q in partir(texto[a..b], ancho - sangria, letra, letras, mut v).renglones { out.push(RenglonDeCodigo { desde: a + q.desde, hasta: a + q.hasta, x: sangria, ancho: q.ancho }) }
+        }
+        i = j
+    }
+    out
+}
+
+/// Un texto con la letra de ancho fijo, partido para que entre.
+priv fn prosa_de_codigo(e: Estilos, clave: str, texto: str, ancho: f32, mut v: ui.View<Msg>) {
+    if texto.len() > CODIGO_LARGO {
+        v.text(clave, texto, e.codigo)
+        return
+    }
+    let visto = sin_salto_final(texto)
+    let letras = letras_fijas(e, mut v)
+    let letra = v.lookup_style(e.codigo).font
+    let renglones = partir_codigo(visto, ancho, letra, letras, mut v)
+    pintar_codigo(e, clave, visto, renglones, ancho, 0.0, mut v)
+}
+
+priv fn sin_salto_final(texto: str) -> str { if texto.ends_with("\n") { texto[0..texto.len() - 1].clone() } else { texto.clone() } }
+
+priv fn letras_fijas(e: Estilos, mut v: ui.View<Msg>) -> Vec<f32> {
+    let mide = v.measure_text("0", v.lookup_style(e.codigo).font)
+    [if c == 9 { 4.0 * mide } else if c < 32 { 0.0 } else { mide } for c in 0..128u32]
+}
+
+priv fn pintar_codigo(e: Estilos, clave: str, texto: str, renglones: [RenglonDeCodigo], ancho: f32, corrido: f32, mut v: ui.View<Msg>) {
+    let st = v.lookup_style(e.codigo)
+    let tinta = st.color ?? ui.Color.clear()
+    let alto = st.font.effective_pt() * RENGLON / LETRA_MENSAJE
+    v.col(clave, ui.Box { w: .Fixed { pt: ancho }, h: .Fixed { pt: renglones.len().to_f32() * alto } }) { mut v =>
+        for i in 0..renglones.len() {
+            let r = renglones[i]
+            if r.hasta > r.desde { let _ = v.paint_text(a_la_vista(texto[r.desde..r.hasta].clone()), ui.PaintText { at: ui.Rect.new(r.x - corrido, i.to_f32() * alto, r.ancho + 24.0, alto), color: tinta, font: st.font }) }
+        }
+    }
+    v.describe(0, texto)
+}
+
+/// Un bloque de código con su lenguaje, el botón para copiarlo y, si tiene renglones que no entran, el que los parte.
+priv fn codigo(e: Estilos, clave: str, lenguaje: str, texto: str, ancho: f32, mut v: ui.View<Msg>) {
+    let entra = ancho - 30.0
+    let visto = sin_salto_final(texto)
+    let largo = visto.len() > CODIGO_LARGO
+    let letra = v.lookup_style(e.codigo).font
+    let letras = letras_fijas(e, mut v)
+    let entero: Option<f32> = .None
+    for x in e.sin_ajuste { if x.texto == texto { entero = .Some(x.corrido) } }
+    let renglones = if largo { [] } else { partir_codigo(visto, if entero is .Some(_) { 1_000_000.0 } else { entra }, letra, letras, mut v) }
+    let mayor: f32 = 0.0
+    let partidos = entero is .Some(_)
+    for i in 0..renglones.len() {
+        mayor = std.num.max(mayor, renglones[i].ancho)
+        if i > 0 && renglones[i].desde == renglones[i - 1].hasta { partidos = true }
+    }
+    v.col(clave, ui.Box { w: .Fill, style: e.caja_codigo }) { mut v =>
+        let lado: f32 = if e.movil { 38.0 } else { 26.0 }
+        v.row("cabeza", ui.Box { w: .Fill, h: .Fixed { pt: lado + 4.0 }, gap: 2.0, align: .Center, style: e.cabeza_codigo }) { mut v =>
+            if lenguaje.len() > 0 { v.text_box("lenguaje", lenguaje, .Fill, .Hug, e.tenue) } else { v.spacer("lenguaje", .Fill, .Fixed { pt: 1.0 }) }
+            // En el celular T3 no lo tiene: ahí siempre se parten.
+            if partidos && !e.movil { boton_icono_de(e, "ajustar", (.Ajustar, .Apagado, 14.0), lado, if entero is .None { "Disable line wrap" } else { "Wrap lines" }, if entero is .None { e.de_icono_prendido } else { e.de_icono }, .AlternarAjuste { texto: texto.clone() }, mut v) }
+            let (cual, tinta) = al_copiar(e, texto)
+            boton_icono_de(e, "copiar", (cual, tinta, 14.0), lado, "Copy code", e.de_icono, .Copiar { texto: texto.clone() }, mut v)
+        }
+        v.col("cuerpo", ui.Box { w: .Fill, pad: ui.Insets { left: 14.0, right: 14.0, top: 2.0, bottom: 13.0 } }) { mut v =>
+            if largo {
+                v.text("codigo", visto, e.codigo)
+                return
+            }
+            let .Some(c) = entero else {
+                pintar_codigo(e, "codigo", visto, renglones, entra, 0.0, mut v)
+                return
+            }
+            let tope = std.num.max(mayor - entra, 0.0)
+            let corrido = std.num.max(0.0, std.num.min(c, tope))
+            v.col("ventana", ui.Box { w: .Fixed { pt: entra }, style: v.style(ui.Style { clip_children: true }) }) { mut v => pintar_codigo(e, "codigo", visto, renglones, entra, corrido, mut v) }
+            v.on_input { move ev =>
+                if ev.kind is .Wheel { dx, dy, .. } {
+                    // Un mouse común corre de costado con Shift.
+                    let mueve = if ev.mods.shift && dx == 0.0 { dy } else { dx }
+                    let sigue = std.num.max(0.0, std.num.min(corrido + mueve, tope))
+                    if std.f32.abs(mueve) >= std.f32.abs(dy) && mueve != 0.0 && sigue != corrido { .Send(.CorrerCodigo { texto: texto.clone(), a: sigue }) } else { .Pass }
+                } else { .Pass }
+            }
+            if tope <= 0.5 { return }
+            // Qué parte se está viendo.
+            v.stack("via", ui.Box { w: .Fixed { pt: entra }, h: .Fixed { pt: 8.0 } }) { mut v =>
+                let w = std.num.max(entra * entra / mayor, 24.0)
+                let gris = v.lookup_style(e.codigo).color ?? ui.Color.clear()
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new((entra - w) * corrido / tope, 5.0, w, 4.0), fill: ui.Color { a: 0.25, ..gris }, radius: 2.0 })
+            }
+        }
+    }
+}

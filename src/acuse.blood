@@ -1,0 +1,80 @@
+/// Si se perdió el acuse, escuchar ese hilo aparte de la pantalla. El historial corto
+/// no prueba que falte el mensaje. Solo vale el final de una repetición o una foto completa.
+namespace t4
+
+priv const RECIBIDO: str = "received"
+priv const AUSENTE: str = "absent"
+priv const INCIERTO: str = "unknown"
+
+priv fn acuse_en_foto(v: std.json.Cursor, hilo: str, mensaje: str) -> str fails { std.json.Bad } {
+    let p = v.field("projection")?
+    if p.field("thread")?.field("id")?.as_str()? != hilo { return INCIERTO }
+    let mensajes = p.field("messages")?
+    while mensajes.next_elem()? is .Some(m) {
+        if m.field("id")?.as_str()? == mensaje { return RECIBIDO }
+    }
+    let corridas = p.field("runs")?
+    while corridas.next_elem()? is .Some(r) {
+        if r.field("userMessageId")?.as_str()? == mensaje { return RECIBIDO }
+    }
+    let items = p.field("turnItems")?
+    while items.next_elem()? is .Some(it) { if txt(it, "messageId") == mensaje { return RECIBIDO } }
+    if v.opt_bool("hasMoreHistory")? == .Some(false) && hay(v, "historyGapCursor") is .None { AUSENTE } else { INCIERTO }
+}
+
+/// El servidor puede repartir la repetición entre varias tramas. Nunca se interpreta
+/// un Exit, un corte o un evento ilegible como una confirmación de ausencia.
+priv fn leer_acuse(mut estado: str, valores: std.json.Cursor, consulta: Consulta) -> bool fails { std.json.Bad } {
+    let .ComprobarSalida { hilo, mensaje, desde, .. } = consulta else { return false }
+    let vs = valores
+    while vs.next_elem()? is .Some(v) {
+        match v.field("kind")?.as_str()? {
+            "snapshot" => { estado = acuse_en_foto(v, hilo, mensaje)? },
+            "event" => {
+                let ev = v.field("event")?
+                let p = ev.field("payload")?
+                match ev.field("type")?.as_str()? {
+                    "message.updated" => if p.field("id")?.as_str()? == mensaje { estado = RECIBIDO },
+                    "run.created" | "run.updated" => if txt(p, "userMessageId") == mensaje { estado = RECIBIDO },
+                    "turn-item.updated" => if txt(p, "messageId") == mensaje { estado = RECIBIDO },
+                    "thread.deleted" => { estado = INCIERTO },
+                    _ => (),
+                }
+            },
+            "synchronized" => {
+                let registro = txt(v, "eventLogId")
+                if !registro.is_empty() && !desde.registro.is_empty() && registro != desde.registro { estado = INCIERTO }
+                if estado.is_empty() {
+                    estado = if desde.secuencia > 0 && !desde.registro.is_empty() { AUSENTE } else { INCIERTO }
+                }
+                return true
+            },
+            _ => { estado = INCIERTO },
+        }
+        if estado == RECIBIDO { return true }
+    }
+    false
+}
+
+/// Se corta solo esta suscripción, sin alterar la que se mira ni su cursor.
+pub fn Sesion.acuse_de_salida(mut s: Sesion, n: u64, vs: std.json.Cursor) -> bool {
+    for i in 0..s.pedidos.len() {
+        if s.pedidos[i].numero != n { continue }
+        let .Asomo { de } = s.pedidos[i].clase.clone() else { return false }
+        if !(de is .ComprobarSalida { .. }) { return false }
+        let estado = s.pedidos[i].parte.clone()
+        let termino = try { leer_acuse(mut estado, vs, de)? } catch { std.json.Bad { .. } => {
+            estado = INCIERTO
+            true
+        } }
+        if !termino {
+            s.pedidos[i].parte = estado
+            return true
+        }
+        let _ = s.pedidos.remove(i) ?? return true
+        s.avisos.push(.Dato { de, valor: estado, error: "" })
+        s.salidas.push("{\"_tag\":\"Interrupt\",\"requestId\":\"$n\"}")
+        return true
+    }
+    false
+}

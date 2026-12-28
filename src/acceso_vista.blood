@@ -1,0 +1,187 @@
+/// La misma página de Ajustes en escritorio y Android. Los permisos de la
+/// sesión actual y las invitaciones se leen siempre en el equipo del encabezado.
+namespace t4
+
+priv fn nombre_permiso_acceso(cual: str) -> str {
+    match cual {
+        "orchestration:read" => "View threads and settings",
+        "orchestration:operate" => "Run agents",
+        "settings:write" => "Change settings",
+        "providers:manage" => "Manage providers",
+        "environment:maintain" => "Maintain the server",
+        "preview:operate" => "Control previews",
+        "diagnostics:read" => "View diagnostics and usage",
+        "terminal:read" => "View terminals",
+        "terminal:operate" => "Run terminal commands",
+        "source-control:write" => "Change source control",
+        "filesystem:read" => "Read files",
+        "filesystem:write" => "Write files",
+        "access:read" => "View access",
+        "access:write" => "Manage access",
+        _ => cual.clone(),
+    }
+}
+
+priv fn permisos_visibles(permisos: [str]) -> str {
+    if permisos.is_empty() { "No permissions" } else { std.text.join([nombre_permiso_acceso(x) for x in permisos], " · ") }
+}
+
+priv fn estado_acceso(q: Equipo) -> str {
+    if q.enlace is .SinPermiso { return "This app’s access was revoked. Reconnect in Environments." }
+    if !(q.enlace is .EnLinea) { return "Connect this computer to see who has access." }
+    let .Some(a) = q.acceso_equipos else { return "Could not verify this app’s permissions. Reconnect to try again." }
+    if !a.ver_acceso && !a.vincular { return "This app doesn’t have permission to view or manage access." }
+    if !a.ver_acceso { return "This app can create links but can’t list devices or existing links." }
+    if !a.vincular { return "View only. This app can’t create links or revoke access." }
+    "To change a device’s permissions, revoke its session and pair it again."
+}
+
+priv fn vencimiento_enlace(ahora: str, vence: str) -> str {
+    let falta = segundos_de(vence) - segundos_de(ahora)
+    if falta <= 0 { "Expired" } else if falta < 60 { "Expires in less than a minute" } else { "Expires in ${duracion(falta / 60 * 60)}" }
+}
+
+pub fn ajustes_de_acceso(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    let .Some(i) = s.equipo_a_configurar() else {
+        v.text_box("nada", "Connect a computer in Environments to manage access.", .Fill, .Hug, e.apagado)
+        return
+    }
+    let q = s.equipos[i]
+    let p = s.conf.acceso
+    let puede_leer = p.derechos.ver_acceso && !p.lista.revocada
+    let titulo = if s.equipos.len() > 1 { "Computer" } else { q.servidor.nombre.clone() }
+    seccion(e, Rotulo { clave: "acceso", titulo, mal: p.fallo.clone() }, mut v, { mut v =>
+        cual_equipo(s, e, mut v)
+    }) { mut v =>
+        if !p.lista.revocada {
+            fila_de_ajuste(e, FilaDeAjuste { clave: "estado", titulo: estado_acceso(q), detalle: p.mensaje.clone() }, mut v) { mut v =>
+                if puede_leer && p.pedido == 0 && !p.preparando {
+                    boton_icono(e, "actualizar", .Recargar, .Apagado, "Refresh access", false, p.toque(.Actualizar), mut v)
+                }
+            }
+        }
+        if p.pedido != 0 {
+            let texto = if p.pendiente is .Some(.Crear { .. }) { "Creating pairing link…" } else { "Revoking access…" }
+            fila_de_ajuste(e, FilaDeAjuste { clave: "pedido", titulo: texto }, mut v) { _v => () }
+        } else if puede_leer && !p.listo() && p.fallo.is_empty() {
+            fila_de_ajuste(e, FilaDeAjuste { clave: "leyendo", titulo: "Reading access…" }, mut v) { _v => () }
+        }
+    }
+    if !p.listo() { return }
+    if p.derechos.vincular {
+        compartir_acceso(s, e, q, mut v)
+        if p.preparando { return }
+    }
+    if !puede_leer { return }
+    seccion(e, Rotulo { clave: "sesiones", titulo: "Authorized devices" }, mut v, { _v => () }) { mut v =>
+        if p.lista.sesiones.is_empty() { fila_de_ajuste(e, FilaDeAjuste { clave: "nada", titulo: "No authorized devices" }, mut v) { _v => () } }
+        for x in p.lista.sesiones { fila_de_acceso(s, e, x, mut v) }
+    }
+    seccion(e, Rotulo { clave: "enlaces", titulo: "Active pairing links" }, mut v, { _v => () }) { mut v =>
+        if p.lista.enlaces.is_empty() { fila_de_ajuste(e, FilaDeAjuste { clave: "nada", titulo: "No active links" }, mut v) { _v => () } }
+        for x in p.lista.enlaces { fila_de_acceso(s, e, x, mut v) }
+    }
+}
+
+priv fn fila_de_acceso(s: App, e: Estilos, x: EntradaAcceso, mut v: ui.View<Msg>) {
+    let p = s.conf.acceso
+    let enlace = x.destino.enlace
+    let nombre = if x.nombre.is_empty() { "Device" } else { x.nombre.clone() }
+    let estado = if enlace { vencimiento_enlace(s.ahora, x.vence) }
+        else if x.actual { "This app · Disconnect in Environments" }
+        else if x.conectada { "Connected" }
+        else if !x.ultima.is_empty() { "Last connected ${hora_de(s.ahora, s.huso ?? 0, x.ultima)}" }
+        else { "Not connected" }
+    v.col("fila-${x.destino.id}", ui.Box { w: .Fill, gap: 6.0, style: e.fila_de_grupo }) { mut v =>
+        v.text_box("nombre", nombre, .Fill, .Hug, e.ajuste)
+        if !x.detalle.is_empty() { v.text_box("detalle", x.detalle, .Fill, .Hug, e.tenue) }
+        v.text_box("estado", estado, .Fill, .Hug, if x.actual || x.conectada { e.bien } else { e.apagado })
+        v.text_box("permisos", permisos_visibles(x.permisos), .Fill, .Hug, e.tenue)
+        if x.actual || !p.derechos.vincular || p.pedido != 0 { return }
+        if p.confirmar is .Some(objetivo) && objetivo.destino == x.destino {
+            let equipo = s.nombre_de_equipo(p.servidor)
+            let pregunta = if enlace { "Revoke this link to $equipo? Devices already paired will keep their access." }
+                else { "Revoke $nombre on $equipo? Other sessions on that device may end too. It will need a new link." }
+            v.text_box("pregunta", pregunta, .Fill, .Hug, e.ajuste)
+            v.row("confirmar", ui.Box { w: .Fill, gap: 8.0, justify: .End }) { mut v =>
+                v.button_styled("no", "Cancel", e.boton, p.toque(.Cancelar))
+                v.button_styled("si", "Revoke", e.peligro, p.toque(.Confirmar { pregunta: p.pregunta }))
+            }
+        } else if p.confirmar is .None {
+            v.row("acciones", ui.Box { w: .Fill, justify: .End }) { mut v =>
+                v.button_styled("revocar", if enlace { "Revoke link…" } else { "Revoke session…" }, e.boton, p.toque(.Revocar { destino: x.destino.clone() }))
+            }
+        }
+    }
+}
+
+priv fn compartir_acceso(s: App, e: Estilos, q: Equipo, mut v: ui.View<Msg>) {
+    let p = s.conf.acceso
+    let rutas = q.rutas_para_compartir()
+    if p.preparando && p.pedido == 0 { editor_de_acceso(p, e, rutas, mut v); return }
+    seccion(e, Rotulo { clave: "compartir", titulo: "Share access" }, mut v, { _v => () }) { mut v =>
+        if p.creado is .Some(c) {
+            v.col("nuevo", ui.Box { w: .Fill, gap: 8.0, style: e.fila_de_grupo }) { mut v =>
+                v.text_box("ruta", c.ruta, .Fill, .Hug, e.ajuste)
+                v.text_box("vence", "${vencimiento_enlace(s.ahora, c.entrada.vence)} · Anyone with this link can pair once. Copy it before leaving this page.", .Fill, .Hug, e.apagado)
+                v.text_box("permisos", permisos_visibles(c.entrada.permisos), .Fill, .Hug, e.tenue)
+                if p.pedido == 0 && p.confirmar is .None {
+                    v.button_styled("copiar", if c.copiado { "Copy again" } else { "Copy link" }, e.principal, p.toque(.Copiar { id: c.entrada.destino.id.clone() }))
+                    v.button_styled("ocultar", "Done", e.boton, p.toque(.Ocultar))
+                }
+            }
+            if !p.derechos.ver_acceso { fila_de_acceso(s, e, c.entrada, mut v) }
+            return
+        }
+        let bloqueo = if q.config is .None { "Reading settings…" }
+            else if q.config is .Some(config) && !config.admite_remotos { "This computer’s policy blocks pairing other devices." }
+            else if rutas.is_empty() { "No private network address available for this computer." }
+            else if p.derechos.delegables(false).is_empty() { "This app can’t grant any permissions." }
+            else { "" }
+        if !bloqueo.is_empty() { fila_de_ajuste(e, FilaDeAjuste { clave: "bloqueo", titulo: bloqueo }, mut v) { _v => () }; return }
+        v.col("opcion", ui.Box { w: .Fill, gap: 8.0, style: e.fila_de_grupo }) { mut v =>
+            v.text_box("detalle", "Pair another device with ${q.servidor.nombre} on your private network.", .Fill, .Hug, e.ajuste)
+            if p.pedido == 0 && p.confirmar is .None { v.button_styled("abrir", "Choose permissions…", e.boton, p.toque(.Compartir)) }
+        }
+    }
+}
+
+priv fn editor_de_acceso(p: PanelAcceso, e: Estilos, rutas: [str], mut v: ui.View<Msg>) {
+    seccion(e, Rotulo { clave: "rutas", titulo: "Private network address" }, mut v, { mut v =>
+        v.button_styled("cancelar", "Cancel", e.boton, p.toque(.Cancelar))
+    }) { mut v =>
+        for i in 0..rutas.len() {
+            v.row("ruta-$i", ui.Box { w: .Fill, min_h: 46.0, gap: 10.0, align: .Center, style: e.fila_de_grupo_tocable }) { mut v =>
+                v.on_click(p.toque(.Ruta { direccion: rutas[i].clone() }))
+                v.text_box("direccion", rutas[i], .Fill, .Hug, e.ajuste)
+                if rutas[i] == p.ruta { icono(e, "marca", .Tilde, .Apagado, 16.0, mut v) }
+            }
+        }
+    }
+    let lectura = p.derechos.delegables(true)
+    let todos = p.derechos.delegables(false)
+    seccion(e, Rotulo { clave: "permisos", titulo: "New device permissions" }, mut v, { _v => () }) { mut v =>
+        if !lectura.is_empty() && lectura != todos {
+            v.row("preset", ui.Box { w: .Fill, gap: 8.0, style: e.fila_de_grupo }) { mut v =>
+                let opciones: [(str, Msg); 2] = [("Read only", p.toque(.Preajuste { lectura: true })), ("Standard", p.toque(.Preajuste { lectura: false }))]
+                let elegido = if p.seleccion == lectura { "Read only" } else if p.seleccion == todos { "Standard" } else { "" }
+                segmentado(e, "cual", elegido, opciones, mut v)
+            }
+        }
+        for x in todos {
+            let detalle = match x {
+                "terminal:operate" => "Commands can read and change files.",
+                "access:write" => "Can let other devices in and revoke their access.",
+                _ => "",
+            }
+            fila_de_ajuste(e, FilaDeAjuste { clave: "permiso-$x", titulo: nombre_permiso_acceso(x), detalle }, mut v) { mut v =>
+                interruptor(p.seleccion.contains(x), p.toque(.Permiso { cual: x.clone() }), e, mut v)
+            }
+        }
+        v.col("pie", ui.Box { w: .Fill, gap: 8.0, style: e.fila_de_grupo }) { mut v =>
+            if p.seleccion.is_empty() { v.text_box("nada", "Choose at least one permission.", .Fill, .Hug, e.aviso); return }
+            v.text_box("detalle", "Anyone with this single-use link can connect to ${p.ruta} with the selected permissions. Share it only with a trusted device.", .Fill, .Hug, e.apagado)
+            v.button_styled("crear", "Create pairing link", e.principal, p.toque(.Crear))
+        }
+    }
+}

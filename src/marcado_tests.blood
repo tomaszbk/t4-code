@@ -1,0 +1,188 @@
+namespace t4
+
+test "Markdown a bloques" {
+    let bs = bloques_de("## Un **título**\n\nCon `código` y [enlace](https://x.y).\n\n1. a\n   - b\n2. c\n\n> cita\n\n---\n\n| x | y |\n|---|---|\n| 1 | **2** |\n\n```rust\nfn a() {}\n```\n")
+    let vistos = [("${b.clase}", b.texto.clone(), "${b.marca}${b.nivel}") for b in bs]
+    assert vistos == [
+        ("ClaseBloque.Titulo", "Un título", "2")
+        ("ClaseBloque.Parrafo", "Con código y enlace.", "0")
+        ("ClaseBloque.Parrafo", "a", "1.1")
+        ("ClaseBloque.Parrafo", "b", "•2")
+        ("ClaseBloque.Parrafo", "c", "2.1")
+        ("ClaseBloque.Cita", "cita", "0")
+        ("ClaseBloque.Raya", "", "0")
+        ("ClaseBloque.Tabla", "", "0")
+        ("ClaseBloque.Codigo", "fn a() {}", "0")
+    ]
+}
+
+test "una tabla guarda sus celdas y cómo va cada columna" {
+    let bs = bloques_de("| Nombre | Cuánto | Medio | Otra |\n|:---|---:|:-:|---|\n| `a \\| b` | **1** | x<br>y |\n| solo |\n| 1 | 2 | 3 | 4 | 5 |\n\nfin")
+    assert bs.len() == 2 && bs[1].texto == "fin"
+    let t = bs[0].tabla ?? Tabla { filas: [], lados: [] }
+    assert t.lados == [Lado.Izquierda, .Derecha, .Centro, .Izquierda]
+    assert [[x.texto.clone() for x in f] for f in t.filas] == [
+        ["Nombre", "Cuánto", "Medio", "Otra"]
+        ["a | b", "1", "x\ny", ""]
+        ["solo", "", "", ""]
+        ["1", "2", "3", "4"]
+    ]
+    assert t.filas[1][0].tramos == [Tramo { desde: 0, hasta: 5, letra: .Codigo }] && t.filas[1][1].tramos == [Tramo { desde: 0, hasta: 1, letra: .Fuerte }]
+    // Lo que solo parece una tabla sigue siendo texto.
+    assert bloques_de("| a | b |\nsin separador")[0].clase is .Parrafo
+}
+
+/// Cada enlace de un texto: lo que dice, su letra y a dónde lleva. Uno que cambia de letra sale en partes.
+priv fn enlazado(p: Prosa, destinos: [ADonde]) -> Vec<(str, LetraDeTramo, ADonde)> {
+    let out: Vec<(str, LetraDeTramo, ADonde)> = []
+    for t in p.tramos { if t.enlace is .Some(k) { out.push((p.texto[t.desde..t.hasta].clone(), t.letra, destinos[k].clone())) } }
+    out
+}
+
+priv fn enlazado_en(b: Bloque) -> Vec<(str, LetraDeTramo, ADonde)> { enlazado(Prosa { texto: b.texto.clone(), tramos: b.tramos.clone() }, b.destinos) }
+
+test "los enlaces quedan adentro del texto, todos y en su lugar" {
+    let bs = bloques_de("## Ver [la guía](https://x.y/a)\n\nMirá [la guía](https://x.y/a) y https://x.y/b, y www.z.w.\n\n- [main](/r/src/main.blood:42)\n- otra vez [la guía](https://x.y/a)\n- [x] [hecho](file:///r/a.md)\n\n> de [acá](https://q.w)\n\n| [t](https://t.t) | b |\n|---|---|\n|   [Hilo](t3-thread://v2/e%31/h)  | y https://c.d |\n\n[mail](mailto:a@b.c) [ancla](#x) a@b.c\n\n```\nhttps://no.va\n```\n")
+    let guia = ADonde.Web { url: "https://x.y/a" }
+    assert [b.texto.clone() for b in bs] == ["Ver la guía", "Mirá la guía y https://x.y/b, y www.z.w.", "main", "otra vez la guía", "hecho", "de acá", "", "mail ancla a@b.c", "https://no.va"]
+    assert enlazado_en(bs[0]) == [("la guía", LetraDeTramo.Comun, guia.clone())] && bs[0].clase is .Titulo
+    assert enlazado_en(bs[1]) == [("la guía", LetraDeTramo.Comun, guia.clone()), ("https://x.y/b", .Comun, .Web { url: "https://x.y/b" }), ("www.z.w", .Comun, .Web { url: "https://www.z.w" })]
+    assert enlazado_en(bs[2]) == [("main", LetraDeTramo.Comun, ADonde.Archivo { ruta: "/r/src/main.blood", linea: 42 })]
+    // Nombrada otra vez, se enlaza otra vez.
+    assert enlazado_en(bs[3]) == [("la guía", LetraDeTramo.Comun, guia.clone())]
+    assert enlazado_en(bs[4]) == [("hecho", LetraDeTramo.Comun, ADonde.Archivo { ruta: "/r/a.md", linea: 0 })] && bs[4].marca == "☑"
+    assert enlazado_en(bs[5]) == [("acá", LetraDeTramo.Comun, ADonde.Web { url: "https://q.w" })] && bs[5].clase is .Cita
+    let t = bs[6].tabla ?? Tabla { filas: [], lados: [] }
+    assert enlazado(t.filas[0][0], bs[6].destinos) == [("t", LetraDeTramo.Comun, ADonde.Web { url: "https://t.t" })]
+    assert enlazado(t.filas[1][0], bs[6].destinos) == [("Hilo", LetraDeTramo.Comun, ADonde.Hilo { servidor: "e1", hilo: "h" })]
+    assert enlazado(t.filas[1][1], bs[6].destinos) == [("https://c.d", LetraDeTramo.Comun, ADonde.Web { url: "https://c.d" })]
+    // Lo que T4 no sabe abrir y el código no se enlazan.
+    assert bs[7].destinos.is_empty() && bs[7].tramos.is_empty() && bs[8].destinos.is_empty()
+}
+
+test "un enlace puede llevar código y negrita" {
+    let b = bloques_de("Está en [`chat.blood`](file:///r/chat.blood), [**la guía**](https://x.y), **[la otra](https://z.w)** y [una *con* `x` y **más** cosas](https://q.q) fin **ya**.")[0]
+    assert b.texto == "Está en chat.blood, la guía, la otra y una con x y más cosas fin ya."
+    let q = ADonde.Web { url: "https://q.q" }
+    assert enlazado_en(b) == [
+        ("chat.blood", LetraDeTramo.Codigo, ADonde.Archivo { ruta: "/r/chat.blood", linea: 0 })
+        ("la guía", .Fuerte, .Web { url: "https://x.y" })
+        ("la otra", .Fuerte, .Web { url: "https://z.w" })
+        ("una ", .Comun, q.clone()), ("con", .Cursiva, q.clone()), (" ", .Comun, q.clone()), ("x", .Codigo, q.clone()), (" y ", .Comun, q.clone()), ("más", .Fuerte, q.clone()), (" cosas", .Comun, q.clone())
+    ]
+    // Lo que sigue no se enlaza, y los tramos no se encima.
+    let ultimo = b.tramos[b.tramos.len() - 1]
+    assert ultimo.enlace is .None && b.texto[ultimo.desde..ultimo.hasta] == "ya"
+    for i in 1..b.tramos.len() { assert b.tramos[i].desde >= b.tramos[i - 1].hasta }
+}
+
+test "un enlace sin texto, o con una dirección ilegible, dice algo" {
+    for c in [
+        ("a [](https://x.y/z/) b", "a x.y/z b"), ("a [ ](/r/src/main.blood:42) b", "a main.blood:42 b"), ("a [](t3-thread://v1/h) b", "a Thread b")
+        ("a t3-thread://v2/e/h_1. Y b", "a Thread. Y b"), ("a <t3-thread://v2/e/h> b", "a Thread b"), ("a [t3-thread://v2/e/h](t3-thread://v2/e/h) b", "a Thread b")
+        ("a https://app.t3.codes/threads/e/h b", "a Thread b"), ("a **t3-thread://v1/h** b", "a Thread b"), ("a <file:///r/a.md> b", "a a.md b")
+        ("a `t3-thread://v1/h` b", "a t3-thread://v1/h b"), ("a [`t3-thread://v1/h`](https://x.y) b", "a t3-thread://v1/h b"), ("a [![](/r/uno.png)](https://x.y/z) b", "a x.y/z b")
+    ] {
+        let b = bloques_de(c.0)[0]
+        assert b.texto == c.1 && b.destinos.len() == 1
+        // Lo enlazado es todo menos las puntas.
+        let xs = enlazado_en(b)
+        assert xs.len() == 1 && b.texto.starts_with("a ${xs[0].0}")
+    }
+    let dos = bloques_de("**Ver t3-thread://v1/uno** y t3-thread://v1/dos, `x`")[0]
+    assert dos.texto == "Ver Thread y Thread, x"
+    assert enlazado_en(dos) == [("Thread", LetraDeTramo.Fuerte, ADonde.Hilo { servidor: "", hilo: "uno" }), ("Thread", .Comun, .Hilo { servidor: "", hilo: "dos" })]
+    assert [(dos.texto[t.desde..t.hasta].clone(), t.letra) for t in dos.tramos] == [("Ver ", LetraDeTramo.Fuerte), ("Thread", .Fuerte), ("Thread", .Comun), ("x", .Codigo)]
+}
+
+test "de un mensaje propio se pintan los enlaces y el resto va como se escribió" {
+    let nada = Bloque { clase: .Raya, texto: "" }
+    let b = con_enlaces_propios("Mirá **esto**: (https://x.y/a_(b)), http://z.w/?q=1. www.a.b\ny t3-thread://v1/h; nohttps://no.va https:// www.", []) ?? nada
+    assert b.texto == "Mirá **esto**: (https://x.y/a_(b)), http://z.w/?q=1. www.a.b\ny Thread; nohttps://no.va https:// www."
+    assert [x.0.clone() for x in enlazado_en(b)] == ["https://x.y/a_(b)", "http://z.w/?q=1", "www.a.b", "Thread"]
+    assert b.destinos[2] == .Web { url: "https://www.a.b" }
+    // Los de Markdown, con su letra, y los archivos elegidos con `@`: el más largo de los que empiezan igual.
+    let c = con_enlaces_propios("* Leé [la *guía*](https://x.y/g_(1)), [`a.b`](src/a.b:7) y [**Ese**](t3-thread://v1/h).\n@src/a.ts, @src/a y @otro", ["src/a", "src/a.ts"]) ?? nada
+    assert c.texto == "* Leé la guía, a.b y Ese.\n@src/a.ts, @src/a y @otro"
+    assert enlazado_en(c) == [
+        ("la ", LetraDeTramo.Comun, ADonde.Web { url: "https://x.y/g_(1)" }), ("guía", .Cursiva, .Web { url: "https://x.y/g_(1)" }), ("a.b", .Codigo, .Archivo { ruta: "src/a.b", linea: 7 }), ("Ese", .Fuerte, .Hilo { servidor: "", hilo: "h" })
+        ("@src/a.ts", .Comun, .Archivo { ruta: "src/a.ts", linea: 0 }), ("@src/a", .Comun, .Archivo { ruta: "src/a", linea: 0 })
+    ]
+    // Lo que se pega de una respuesta llega como mención y trae el renglón, que no es parte del nombre.
+    let (dicho, nombra) = leer_menciones("Mirá [app.blood:42](src/app.blood:42) y [a.ts#L7](/x/y%20z/a.ts#L7)")
+    let r = con_enlaces_propios(dicho, nombra) ?? nada
+    assert r.texto == "Mirá @src/app.blood:42 y @/x/y z/a.ts#L7"
+    assert r.destinos == [ADonde.Archivo { ruta: "src/app.blood", linea: 42 }, .Archivo { ruta: "/x/y z/a.ts", linea: 7 }]
+    // Ni un ancla ni un correo son archivos.
+    assert leer_menciones("[#a](#a) [mailto:a@b.c](mailto:a@b.c) [www.x.y](www.x.y) [Makefile](./Makefile)") == ("[#a](#a) [mailto:a@b.c](mailto:a@b.c) [www.x.y](www.x.y) @Makefile", ["Makefile"])
+    // Los corchetes de adentro son de la dirección, y una etiqueta puede seguir en el renglón de abajo.
+    let q = con_enlaces_propios("[ver https://x.y/?q=[1]] y [un\nenlace](https://x.y/2)", []) ?? nada
+    assert q.texto == "[ver https://x.y/?q=[1]] y un enlace" && q.destinos == [ADonde.Web { url: "https://x.y/?q=[1]" }, .Web { url: "https://x.y/2" }]
+    // Una etiqueta vacía dice algo.
+    let d = con_enlaces_propios("[](https://www.x.y/z/)", []) ?? nada
+    assert d.texto == "x.y/z"
+    // Lo que no lleva a ningún lado, lo que está a medio escribir, el código y las imágenes quedan como están.
+    for t in ["", "Sin nada, ni [esto](x).", "[a](https", "[a] (b.c)", "[a", "`https://x.y` y ``[a](b.c) ` ``", "![a](b.png)", "alguien@src/b"] { assert con_enlaces_propios(t, ["src/a"]) is .None }
+    // Una dirección puede terminar en una letra de varios bytes; lo que cierra la frase no es parte de ella.
+    for c in [("https://x.y/Perú", ""), ("https://x.y/a", "”"), ("https://x.y/a", "…"), ("https://x.y/a", "’."), ("https://x.y/a", "».”"), ("https://x.y/a👍", ""), ("https://x.y/日本", "?")] {
+        assert (con_enlaces_propios("Mirá “${c.0}${c.1} y contame", []) ?? nada).destinos == [ADonde.Web { url: c.0.clone() }]
+    }
+    // Una comilla suelta no tapa lo que sigue.
+    assert (con_enlaces_propios("un ` y https://x.y", []) ?? nada).destinos.len() == 1
+}
+
+test "un porcentaje suelto en un enlace no corta la lectura" {
+    assert bloques_de("Ver [x](docs/50%→.md)")[0].destinos == [ADonde.Archivo { ruta: "docs/50%→.md", linea: 0 }]
+    assert leer_menciones("La [nota](el 50% óptimo)") == ("La [nota](el 50% óptimo)", [])
+    for c in [("100%", "100%"), ("%4", "%4"), ("%zz%41", "%zzA"), ("con%20aire%C3%BA", "con aireú"), ("%+1", "%+1"), ("%ñ", "%ñ")] { assert descifrar(c.0) == c.1 }
+}
+
+test "ningún mensaje corta la lectura de sus enlaces" {
+    let pedazos = ["%", "%4", "%C3", "[", "](", ")", "`", "\\", "@", "ú", "👍", "→", "”", "İ", "https://", "www.", "t3-thread://v1/", "#L", ":4", "-", "a.b", "\n", " "]
+    let n: u64 = 0
+    for a in pedazos { for b in pedazos { for c in pedazos {
+        for t in ["$a$b$c", "https://x.y/$a$b$c", "[$a$b](c.d$c)", "[é]($a$b$c)"] {
+            let (dicho, nombra) = leer_menciones(t)
+            for x in [t.clone(), dicho] { if con_enlaces_propios(x, nombra) is .Some(p) {
+                n += 1
+                for r in p.tramos { assert r.desde < r.hasta && r.hasta <= p.texto.len() && p.texto[r.desde..r.hasta].len() > 0 }
+            } }
+            let _ = bloques_de(t)
+        }
+    } } }
+    assert n > 1000
+    // Miles de corchetes sin cerrar no la hacen eterna.
+    assert con_enlaces_propios("\u{1b}[32mlisto\u{1b}[0m, y lo que sigue\n".repeat(4000), []) is .None
+}
+
+test "Markdown conserva una fórmula completa cuando un operador queda solo en su renglón" {
+    let signo = r#"$$"#
+    for (fuente, entero) in [
+        ("$signo\nx_a\n=\ny_b\n$signo", "$signo\nx_a =\ny_b\n$signo"),
+        ("Donde \\[ x\n-\ny \\] vale.", "Donde \\[ x -\ny \\] vale."),
+        ("$signo\r\nü\r\n=\r\nñ\r\n$signo", "$signo\r\nü  =\r\nñ\r\n$signo"),
+        ("- Entonces\n  $signo\n  x\n  =\n  y\n  $signo", "- Entonces\n  $signo\n  x   =\n  y\n  $signo"),
+    ] {
+        assert formulas_enteras(fuente) == .Some(entero.clone()) && fuente.len() == entero.len()
+        let bs = bloques_de(fuente)
+        for b in bs { assert !(b.clase is .Titulo) }
+    }
+    let bs = bloques_de("$signo\nx\n=\ny\n$signo\n\n## Fin")
+    assert bs.len() == 2 && bs[0].clase is .Parrafo && bs[1].clase is .Titulo
+    for t in [
+        "Donde \\[ x\n-\ny", "literal \\\\[x\n=\ny\\]", "# Título \\[ x\n=\ny \\]",
+        "$signo\nx % nota\n=\ny\n$signo", "$signo\n\nTítulo\n=\n\n$signo", "Shell $signo\n=\nPID $signo",
+        "$signo\nx\n===\ny\n$signo", "$signo\n- a\n=\n- b\n$signo", "$signo\n> x\n=\ny\n$signo",
+        "$signo\n1. x\n=\ny\n$signo", "~~~tex\n$signo\nx\n=\ny\n$signo\n~~~",
+        "```tex\n$signo\nx\n=\ny\n$signo\n```", "\\[x\n=\ny `\\]`",
+    ] { assert formulas_enteras(t) is .None }
+}
+
+test "Markdown conserva como texto las rutas de unidad en sistemas que no las pueden abrir" {
+    for t in ["C:\\work\\main.ts:19", "d:/work/a.txt"] {
+        assert destino_de(t) is .None
+        let bs = bloques_de("Leé $t en el equipo.")
+        assert bs.len() == 1 && bs[0].destinos.is_empty() && bs[0].texto.contains(t)
+    }
+    assert hallar([Item { id: "i", tipo: .Asistente, texto: "Dos palabras" }], " \t  ").is_empty()
+}

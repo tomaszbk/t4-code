@@ -1,0 +1,154 @@
+/// Un vínculo al hilo de otro agente no implica que el hilo actual dependa de él.
+namespace t4
+
+@derive(Copy, Eq, Show, std.Json) pub enum ClaseOrigen { Lateral, Subagente, Bifurcacion, Lanzamiento }
+@derive(std.Json) pub struct OrigenHilo { pub clase: ClaseOrigen, pub lugar: Lugar }
+
+/// En una referencia local el equipo se completa al mostrarla. Un destino remoto incompleto
+/// conserva el título, pero nunca se interpreta como un hilo local con el mismo identificador.
+pub fn referencia_de_hilo(c: std.json.Cursor, campo: str) -> Option<Lugar> {
+    let r = hay(c, campo)?
+    let servidor = txt(r, "environmentId")
+    let hilo = txt(r, "threadId")
+    let titulo = txt(r, "title").trim()
+    let remoto = (campo is "linkedSender" | "delegatedFrom") || hay(r, "environmentId") is .Some(_)
+    if hilo.trim().is_empty() || (remoto && servidor.trim().is_empty()) {
+        if titulo.is_empty() { return .None }
+        return .Some(Lugar { servidor, hilo: "", titulo })
+    }
+    .Some(Lugar { servidor, hilo, titulo })
+}
+
+priv fn origen_local(clase: ClaseOrigen, hilo: str) -> Option<OrigenHilo> {
+    if hilo.trim().is_empty() { return .None }
+    .Some(OrigenHilo { clase, lugar: Lugar { servidor: "", hilo: hilo.clone(), titulo: "" } })
+}
+
+/// La misma precedencia que resolveThreadOrigin. Una bifurcación de una pregunta aparte
+/// vuelve a la conversación que le dio contexto. Un paso de workflow lleva a la ejecución.
+pub fn leer_origen_hilo(c: std.json.Cursor) -> Option<OrigenHilo> {
+    let padre = ""
+    if hay(c, "lineage") is .Some(l) {
+        padre = txt(l, "parentThreadId")
+        let contexto = if si(l, "sideChat") { padre.clone() } else { txt(l, "sideChatContextThreadId") }
+        if !contexto.is_empty() { return origen_local(.Lateral, contexto) }
+        if txt(l, "relationshipToParent") == "subagent" && !padre.is_empty() { return origen_local(.Subagente, padre) }
+    }
+    if hay(c, "workflowRun") is .Some(_) { return .None }
+    if referencia_de_hilo(c, "delegatedFrom") is .Some(lugar) { return .Some(OrigenHilo { clase: .Subagente, lugar }) }
+    if hay(c, "forkedFrom") is .Some(f) && txt(f, "type") == "run" { padre = txt(f, "threadId") }
+    if !padre.is_empty() { return origen_local(.Bifurcacion, padre) }
+    let lugar = referencia_de_hilo(c, "launchedFrom")?
+    .Some(OrigenHilo { clase: .Lanzamiento, lugar })
+}
+
+/// Tanto el mensaje en cola como su entrada en la conversación traen los mismos campos.
+pub fn autor_de_mensaje(c: std.json.Cursor) -> Option<Lugar> {
+    let tarea = !txt(c, "scheduledTaskId").is_empty()
+    let actor = txt(c, "createdBy")
+    if !tarea && (actor == "agent" || actor.is_empty()) && txt(c, "creationSource") != "server" {
+        if hay(c, "linkedSender") is .Some(_) {
+            if referencia_de_hilo(c, "linkedSender") is .Some(r) { return .Some(r) }
+        } else {
+            let hilo = txt(c, "senderThreadId")
+            if !hilo.trim().is_empty() { return .Some(Lugar { servidor: "", hilo, titulo: "" }) }
+        }
+    }
+    if actor != "agent" && !tarea { return .None }
+    let titulo = if tarea { "Scheduled task" } else if txt(c, "creationSource") == "server" { "T3 Code" } else { "Agent" }
+    .Some(Lugar { servidor: "", hilo: "", titulo })
+}
+
+/// Las entradas guardadas antes de tener el pliegue también traen el remitente.
+pub fn Item.mensaje_de_agente(it: Item) -> bool {
+    if !(it.tipo is .Usuario) { return false }
+    let .Some(a) = it.autor else { return false }
+    !a.hilo.is_empty() || !(a.titulo is "Scheduled task" | "T3 Code")
+}
+
+/// El resultado de la interrupción no trae al autor. Lo pide el último intento de ese turno.
+pub fn App.quien_freno(s: App, corrida: str) -> Option<Lugar> {
+    if corrida.is_empty() { return .None }
+    let i = s.items.len()
+    while i > 0 {
+        i -= 1
+        let it = s.items[i]
+        if it.corrida == corrida && it.freno { return it.autor.clone() }
+    }
+    .None
+}
+
+/// El permiso es el de esta app para leer en el equipo de destino. El vínculo entre
+/// servidores que usa un agente para mandar mensajes no concede ese acceso.
+pub fn App.puede_ver_origen(s: App, servidor: str) -> bool {
+    let i = s.equipo(servidor) ?? return false
+    !(s.equipos[i].enlace is .SinPermiso)
+}
+
+pub fn App.resolver_lugar(s: App, r: Lugar) -> Lugar {
+    let lugar = r.clone()
+    if lugar.servidor.is_empty() { lugar.servidor = s.servidor.clone() }
+    if s.puede_ver_origen(lugar.servidor) && s.hilo_de(lugar.servidor, lugar.hilo) is .Some(h) && !h.titulo.trim().is_empty() {
+        lugar.titulo = h.titulo.trim()
+    }
+    lugar
+}
+
+pub fn App.origen_del_hilo(s: App) -> Option<OrigenHilo> {
+    if s.hilo.is_empty() { return .None }
+    if s.abierto() is .Some(h) {
+        if h.origen is .Some(o) { return .Some(o.clone()) }
+        // Una fila guardada por una versión anterior solo conoce al padre.
+        if !h.padre.is_empty() && s.origen_vista is .None {
+            return .Some(OrigenHilo { clase: if h.lateral { .Lateral } else { .Subagente }, lugar: Lugar { servidor: h.servidor_padre.clone(), hilo: h.padre.clone(), titulo: "" } })
+        }
+    }
+    s.origen_vista.clone()
+}
+
+/// Al volver de un enlace manda el recorrido, aunque el hilo visitado tenga su propio origen.
+pub fn App.padre(s: App) -> Option<Lugar> {
+    if !s.camino.is_empty() { return .Some(s.camino[s.camino.len() - 1].clone()) }
+    let origen = s.origen_del_hilo()?
+    .Some(s.resolver_lugar(origen.lugar))
+}
+
+priv fn App.es_el_anterior(s: App, lugar: Lugar) -> bool {
+    if s.camino.is_empty() { return false }
+    let p = s.camino[s.camino.len() - 1]
+    p.servidor == lugar.servidor && p.hilo == lugar.hilo
+}
+
+pub fn App.abrir_remitente(s: App, lugar: Lugar) -> Option<Msg> {
+    if lugar.hilo.is_empty() || !s.puede_ver_origen(lugar.servidor) || s.mirando(lugar.servidor, lugar.hilo) { return .None }
+    if s.es_el_anterior(lugar) { return .Some(.VolverAlPadre) }
+    .Some(.AbrirHijo { hijo: lugar.clone(), nombre: "" })
+}
+
+/// La referencia ya lleva el equipo cuando se arma el toque. No se resuelve de nuevo
+/// contra otro hilo si la vista cambia antes de procesarlo.
+pub fn enlace_de_agente(s: App, e: Estilos, clave: str, prefijo: str, r: Lugar, ancho: f32, mut v: ui.View<Msg>) {
+    let lugar = s.resolver_lugar(r)
+    let accion = s.abrir_remitente(lugar)
+    let puede = accion is .Some(_)
+    let nombre = if lugar.titulo.is_empty() { lugar.hilo.clone() } else { lugar.titulo.clone() }
+    let equipo = if lugar.servidor == s.servidor { "" } else if s.equipo(lugar.servidor) is .Some(i) { " · ${s.equipos[i].servidor.nombre}" } else { " · ${lugar.servidor}" }
+    let dice = en_un_renglon("$prefijo $nombre$equipo")
+    let estilo = if puede { v.style(ui.Style { color: .Some(hex(paleta(e.oscuro, e.movil).bien)), ..v.lookup_style(e.enlace) }) } else { e.tenue }
+    let texto = encajar(dice, v.lookup_style(estilo).font, e.pt(14.0, 13.5), ancho - 12.0 - if puede { 20.0 * e.k } else { 0.0 }, mut v)
+    let .Some(toque) = accion else { v.text(clave, texto, estilo); return }
+    boton_con_icono(e, clave, (.Hilos, .Bien, 14.0), texto, v.style(ui.Style { pad: ui.Insets.zero(), ..v.lookup_style(estilo) }), e.enlace, toque, mut v)
+}
+
+pub fn origen_del_chat(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    let .Some(o) = s.origen_del_hilo() else { return }
+    let prefijo = match o.clase {
+        .Lateral => "Side chat of",
+        .Subagente => return,
+        .Bifurcacion => "Forked from",
+        .Lanzamiento => "Launched by",
+    }
+    v.row("origen", ui.Box { w: .Fill, pad: ui.Insets { left: e.izquierda, right: e.derecha } }) { mut v =>
+        enlace_de_agente(s, e, "hilo", prefijo, o.lugar, e.columna, mut v)
+    }
+}

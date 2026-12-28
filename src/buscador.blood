@@ -1,0 +1,274 @@
+/// Buscar en la conversación abierta (`Cmd+F`): cuántas veces está, y pasar de una a otra.
+namespace t4
+
+/// Un lugar donde está lo buscado: la entrada, y a qué altura de su texto.
+@derive(Eq, Show) pub struct Hallado { pub item: str, pub parte: f32 }
+
+pub struct Buscador {
+    pub abierto: bool = false
+    /// Una fila de la barra pidió mostrar este mensaje, sin buscar por texto.
+    salto: Option<SaltoAMensaje> = .None
+    pub texto: str = ""
+    pub hallados: Vec<Hallado> = []
+    pub cual: u64 = 0
+    /// En qué hilo y con qué se hizo `hallados`: mientras no cambie, no se busca de nuevo.
+    hilo: str = ""
+    hecho: str = ""
+    /// Cuántas vueltas le quedan para acomodar la conversación. Las alturas de lo que no se dibujó son una cuenta: hace falta
+    /// más de una.
+    faltan: u8 = 0
+    /// Lo primero que se ve de la conversación: una búsqueda nueva arranca de ahí.
+    desde: Option<Hallado> = .None
+    /// Se pidió lo anterior para ir más atrás de la primera.
+    hacia_atras: bool = false
+    /// Quién tenía el cursor.
+    vuelve: ui.Id = ui.Id.none()
+}
+
+pub enum ToqueBuscador { Escribir { texto: str }, Paso { atras: bool }, Cerrar }
+
+/// Lo que se separa del encabezado y lo que mide.
+pub const ALTO_BUSCADOR: f32 = 40.0
+
+priv const VUELTAS: u8 = 6
+
+priv fn enc(move t: ToqueBuscador) -> Msg { .Buscador { toque: t } }
+
+priv fn App.lugar_del_buscador(_s: App) -> ui.Id { ui.key("raiz").child("buscador").child("caja") }
+
+pub fn App.campo_de_buscar(s: App) -> ui.Id { s.lugar_del_buscador().child("campo") }
+
+/// Lo que se lee de una entrada, si es de las que se buscan.
+priv fn Item.buscable(it: Item) -> str {
+    match it.tipo {
+        .Usuario | .Asistente | .Plan | .Pienso | .Aviso | .Fallo => it.texto.clone(),
+        .AvisoSubagente => if it.resultado.len() > 0 { it.resultado.clone() } else { it.texto.clone() },
+        _ => "",
+    }
+}
+
+/// Dónde está `buscado` en lo conversado, de arriba a abajo.
+pub fn hallar(items: [Item], buscado: str) -> Vec<Hallado> {
+    let que = sin_tildes(buscado.trim())
+    let out: Vec<Hallado> = []
+    if que.len() == 0 { return out }
+    for it in items {
+        let texto = sin_tildes(it.buscable())
+        if !texto.contains(que) { continue }
+        let (van, total) = (0.0f32, std.num.max(texto.len(), 1).to_f32())
+        let partes = [p.len() for p in texto.split(que)]
+        for i in 0..partes.len() - 1 {
+            van += partes[i].to_f32()
+            out.push(Hallado { item: it.id.clone(), parte: van / total })
+            van += que.len().to_f32()
+        }
+    }
+    out
+}
+
+/// Abre el campo o, si ya estaba, vuelve a él con lo escrito elegido.
+pub fn App.abrir_buscador(mut s: App) {
+    s.cancelar_salto()
+    if !s.buscador.abierto {
+        s.buscador.abierto = true
+        s.buscador.vuelve = s.foco_visto
+    }
+    let campo = s.campo_de_buscar()
+    s.pedir_foco(.Some(campo), true)
+}
+
+pub fn App.tocar_buscador(mut s: App, move t: ToqueBuscador) {
+    match move t {
+        .Escribir { texto } => {
+            s.buscador.texto = texto
+            s.buscador.hacia_atras = false
+        },
+        .Paso { atras } => s.pasar(atras),
+        .Cerrar => {
+            let vuelve = s.buscador.vuelve
+            s.buscador = Buscador {}
+            s.pedir_foco(if vuelve == ui.Id.none() { .None } else { .Some(vuelve) }, false)
+        },
+    }
+}
+
+priv fn App.pasar(mut s: App, atras: bool) {
+    let n = s.buscador.hallados.len()
+    if n == 0 { return }
+    // Antes de dar la vuelta, puede haber más en lo que todavía no se trajo.
+    if atras && s.buscador.cual == 0 && s.antes.len() > 0 {
+        s.buscador.hacia_atras = true
+        s.pedir_mas_atras()
+        if s.trayendo { return }
+        s.buscador.hacia_atras = false
+    }
+    s.buscador.cual = if atras { (s.buscador.cual + n - 1) % n } else { (s.buscador.cual + 1) % n }
+    s.mostrar_hallado()
+}
+
+pub fn App.pedir_mas_atras(mut s: App) {
+    s.todos = true
+    s.ver_anteriores()
+}
+
+/// Después de cada cambio, si está abierto: la conversación crece mientras se busca.
+pub fn App.acomodar_buscador(mut s: App) {
+    if !s.buscador.abierto { return }
+    if s.hilo.len() == 0 {
+        s.buscador = Buscador {}
+        return
+    }
+    let letras: u64 = 0
+    for it in s.items { letras += it.texto.len() + it.resultado.len() }
+    let hilo = clave_de(s.servidor, s.hilo)
+    let hecho = "$hilo ${s.items.len()} $letras ${s.buscador.texto}"
+    if hecho == s.buscador.hecho { return }
+    if hilo != s.buscador.hilo {
+        s.buscador.hilo = hilo
+        s.buscador.hallados = []
+        s.buscador.desde = .None
+    }
+    s.buscador.hecho = hecho
+    s.rehallar()
+}
+
+priv fn App.rehallar(mut s: App) {
+    let habia = s.buscador.hallados.len()
+    let (texto, cual) = (s.buscador.texto.clone(), s.buscador.cual)
+    let actual: Option<Hallado> = if cual < habia { .Some(s.buscador.hallados[cual].clone()) } else { .None }
+    let visibles = [it.clone() for it in s.items if !s.espera_turno(it)]
+    // El resultado de un subagente a veces está solo en la lista de ellos, y se dibuja de ahí.
+    for it in mut visibles { if it.tipo is .AvisoSubagente && it.resultado.len() == 0 && subagente_de(it, s.subagentes) is .Some(x) { it.resultado = x.resultado.clone() } }
+    s.buscador.hallados = hallar(visibles, texto)
+    let n = s.buscador.hallados.len()
+    if n == 0 {
+        s.buscador.cual = 0
+        s.buscador.hacia_atras = false
+        if texto.trim().len() > 0 && s.antes.len() > 0 { s.pedir_mas_atras() }
+        return
+    }
+    // Sigue en la misma aunque haya aparecido algo antes. Una búsqueda nueva empieza por lo que se está viendo.
+    let queda: Option<u64> = .None
+    if actual is .Some(a) { for i in 0..n { if s.buscador.hallados[i] == a { queda = .Some(i) } } }
+    match queda {
+        .Some(i) => {
+            s.buscador.cual = i
+            if !s.buscador.hacia_atras { return }
+            if i == 0 && s.antes.len() > 0 {
+                s.pedir_mas_atras()
+                if s.trayendo { return }
+            }
+            s.buscador.hacia_atras = false
+            s.buscador.cual = if i > 0 { i - 1 } else { n - 1 }
+            s.mostrar_hallado()
+        },
+        .None => {
+            s.buscador.cual = s.primero_desde_lo_visible()
+            s.mostrar_hallado()
+        },
+    }
+}
+
+/// `readThreadFindPosition`: el primero de lo que se ve para abajo; si no hay, el primero de todos.
+priv fn App.primero_desde_lo_visible(s: App) -> u64 {
+    let .Some(d) = s.buscador.desde else { return 0 }
+    let llego = false
+    let k: u64 = 0
+    for it in s.items {
+        let este = it.id == d.item
+        if este { llego = true }
+        while k < s.buscador.hallados.len() && s.buscador.hallados[k].item == it.id {
+            if llego && (!este || s.buscador.hallados[k].parte >= d.parte) { return k }
+            k += 1
+        }
+    }
+    0
+}
+
+/// Deja a la vista la entrada donde está: si es de las viejas o quedó plegada en su turno, la despliega.
+pub fn App.mostrar_hallado(mut s: App) {
+    let id = s.buscador.hallados[s.buscador.cual].item.clone()
+    for i in 0..s.items.len() {
+        if s.items[i].id != id { continue }
+        if i < s.primero_a_la_vista() { s.todos = true }
+        s.desplegar_para_ver(i)
+        if (s.items[i].tipo is .AvisoSubagente || s.items[i].mensaje_de_agente()) && !s.pasos_abiertos.contains(id) { s.pasos_abiertos.push(id.clone()) }
+        if s.donde_se_dibuja(i) is .Some(grupo) && grupo.len() > 0 { s.grupos_abiertos.push(grupo) }
+    }
+    s.buscador.faltan = VUELTAS
+}
+
+/// Vacío si esa entrada tiene su renglón; si no, el grupo cerrado donde está. `None` si quedó plegada con su turno.
+priv fn App.donde_se_dibuja(s: App, i: u64) -> Option<str> {
+    for r in s.renglones() {
+        match r {
+            .Entrada { cual } | .Adentro { cual } => if cual == i { return .Some("") },
+            .Grupo { clave, cuales, abierto } | .Vivo { clave, cuales, abierto } => if !abierto && cuales.contains(i) { return .Some(clave.clone()) },
+            _ => (),
+        }
+    }
+    .None
+}
+
+/// Es la entrada en la que está parada la búsqueda.
+pub fn App.es_el_hallado(s: App, it: Item) -> bool { s.buscador.cual < s.buscador.hallados.len() && s.buscador.hallados[s.buscador.cual].item == it.id }
+
+priv fn App.lo_primero_que_se_ve(s: App, escena: ui.Scene<Msg>, id: ui.Id) -> Option<Hallado> {
+    let caja = escena.rect_of(id) ?? return .None
+    for i in s.primero_a_la_vista()..s.items.len() {
+        let r = escena.rect_of(id.child("item-${s.items[i].id}")) ?? continue
+        if r.y + r.h > caja.y { return .Some(Hallado { item: s.items[i].id.clone(), parte: std.num.max(0.0, (caja.y - r.y) / std.num.max(r.h, 1.0)) }) }
+    }
+    .None
+}
+
+/// Lleva la conversación hasta lo hallado, a un tercio de la altura. Verdadero si la movió.
+pub fn Fondo.ir_al_hallado(mut f: Fondo, mut escena: ui.Scene<Msg>, mut s: App, id: ui.Id) -> bool {
+    if s.buscador.faltan == 0 || s.buscador.cual >= s.buscador.hallados.len() {
+        if s.buscador.abierto { s.buscador.desde = s.lo_primero_que_se_ve(escena, id) }
+        return false
+    }
+    let x = s.buscador.hallados[s.buscador.cual].clone()
+    let rango = escena.scroll_range_for(id.bits) ?? return false
+    let caja = escena.rect_of(id) ?? return false
+    s.buscador.faltan -= 1
+    let r = escena.rect_of(id.child("item-${x.item}")) ?? return false
+    let y = escena.scroll_of(id)
+    let destino = std.num.max(0.0, std.num.min(rango.most, y + r.y + r.h * x.parte - caja.y - caja.h / 3.0))
+    // Sin esto, en un hilo recién abierto `seguir` la llevaría de vuelta al final.
+    f.hilo = clave_de(s.servidor, s.hilo)
+    f.pegado = false
+    f.y = y
+    f.largo = rango.most
+    if std.f32.abs(destino - y) < 1.0 {
+        s.buscador.faltan = 0
+        return false
+    }
+    let ahora = escena.now_ns
+    let movio = escena.eph.scroll_by(id, destino - y, rango.most, ahora)
+    f.y = escena.scroll_of(id)
+    movio
+}
+
+/// Arriba a la derecha de la conversación, donde empieza la tarjeta de detalles.
+priv fn barra_de_buscar(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    if !s.buscador.abierto || s.hilo.len() == 0 { return }
+    let b = s.buscador
+    let n = b.hallados.len()
+    let escrito = b.texto.trim().len() > 0
+    let pad = ui.Insets { top: ALTO_ENCABEZADO + 4.0, right: ORILLA }
+    let caja = v.style(ui.Style { pad: ui.Insets { left: 6.0, right: 4.0 }, overlay: true, blocks_input: true, ..v.lookup_style(e.menu) })
+    v.col("buscador", ui.Box { w: .Fill, h: .Fill, align: .End, pad }) { mut v =>
+        v.row("caja", ui.Box { w: .Fixed { pt: ANCHO_FICHA }, h: .Fixed { pt: ALTO_BUSCADOR }, gap: 1.0, align: .Center, style: caja }) { mut v =>
+            v.field("campo", "Find in thread", b.texto, ui.FieldSpec { h: .Fixed { pt: 32.0 }, style: if b.texto.len() == 0 { e.limpio_vacio } else { e.limpio } }, { move t => enc(.Escribir { texto: t }) })
+            v.on_key(.Enter, ui.Mods {}, enc(.Paso { atras: false }))
+            v.on_key(.Enter, ui.Mods { shift: true }, enc(.Paso { atras: true }))
+            v.on_key(.Escape, ui.Mods {}, enc(.Cerrar))
+            if escrito { v.text("cuantos", if n == 0 && s.trayendo { "Searching…" } else if n == 0 { "0/0" } else { "${b.cual + 1}/$n" }, if n == 0 && !s.trayendo { e.mal } else { e.tenue }) }
+            v.spacer("aire", .Fixed { pt: 4.0 }, .Fixed { pt: 1.0 })
+            boton_icono_de(e, "anterior", (.Arriba, .Apagado, 16.0), 26.0, "Previous match", e.de_icono, enc(.Paso { atras: true }), mut v)
+            boton_icono_de(e, "siguiente", (.Abajo, .Apagado, 16.0), 26.0, "Next match", e.de_icono, enc(.Paso { atras: false }), mut v)
+            boton_icono_de(e, "cerrar", (.Cerrar, .Apagado, 16.0), 26.0, "Close find", e.de_icono, enc(.Cerrar), mut v)
+        }
+    }
+}

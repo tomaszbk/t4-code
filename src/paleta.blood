@@ -1,0 +1,350 @@
+/// La paleta de comandos (`Cmd+K`): un campo, y abajo lo que se puede hacer y adónde se puede ir.
+namespace t4
+
+/// La paleta abierta: lo que se escribió y cuál quedó elegida.
+pub struct Mandos {
+    pub abierta: bool = false
+    pub texto: str = ""
+    pub elegida: u64 = 0
+    /// Quién tenía el cursor, para devolvérselo si se cierra sin elegir.
+    vuelve: ui.Id = ui.Id.none()
+    /// Falta traer a la vista la elegida.
+    traer: bool = false
+    /// Lo que estaba bajo el mouse: si no cambió, el mouse está quieto y manda el teclado.
+    bajo: ui.Id = ui.Id.none()
+}
+
+pub enum ToqueMandos {
+    Escribir { texto: str }
+    Mover { abajo: bool }
+    /// La que está elegida.
+    Aceptar
+    Hacer { cual: Mando }
+    Cerrar
+}
+
+/// Lo que hace una fila.
+pub enum Mando {
+    Gesto { cual: Gesto }
+    ProyectoNuevo
+    Hilo { servidor: str, id: str }
+    /// El último hilo de ese proyecto o, si no tiene, uno nuevo.
+    Proyecto { servidor: str, id: str }
+    /// Otra pestaña en la terminal del hilo, abriéndola si hace falta.
+    TerminalNueva
+    /// Seguir el hilo en otra computadora.
+    Mudar
+    /// Sobre el hilo abierto.
+    AlHilo { accion: AccionHilo }
+    Seccion { cual: SeccionAjustes }
+    Tema { cual: Tema }
+}
+
+@derive(Copy, Eq, Show) pub enum GrupoDeMandos { Acciones, Recientes, Hilos, Proyectos, Ajustes }
+
+pub fn GrupoDeMandos.titulo(g: GrupoDeMandos) -> str {
+    match g { .Acciones => "Actions", .Recientes => "Recent threads", .Hilos => "Threads", .Proyectos => "Projects", .Ajustes => "Settings" }
+}
+
+pub struct FilaDeMando {
+    pub clave: str
+    pub grupo: GrupoDeMandos
+    pub icono: Icono
+    pub dice: str
+    /// Lo que va apagado a la derecha: el proyecto, la computadora o el atajo.
+    pub detalle: str = ""
+    /// Con qué otras palabras se la busca.
+    pub alias: str = ""
+    pub mando: Mando
+}
+
+/// Los hilos que se ofrecen sin haber escrito nada, y los que se listan al buscar.
+priv const RECIENTES: u64 = 12
+priv const HILOS_HALLADOS: u64 = 30
+
+/// Cuánto se parece `dice` a lo buscado: 0 si empieza así, 1 si alguna palabra empieza así, 2 si está en el medio y 3 si solo
+/// lo dice el resto. `None` si falta alguna palabra. Todo viene ya sin tildes.
+priv fn parecido(dice: str, resto: str, palabras: [str]) -> Option<u64> {
+    for p in palabras { if !dice.contains(p) && !resto.contains(p) { return .None } }
+    let primera = if palabras.is_empty() { return .Some(0) } else { palabras[0] }
+    .Some(if dice.starts_with(primera) { 0 } else if dice.contains(" $primera") { 1 } else if dice.contains(primera) { 2 } else { 3 })
+}
+
+/// Lo que se puede pedir ahora, ya filtrado por lo escrito y en el orden en que se ve.
+pub fn App.mandos(s: App) -> Vec<FilaDeMando> {
+    let palabras = palabras_de(s.paleta.texto)
+    let busca = !palabras.is_empty()
+    let todas: Vec<FilaDeMando> = []
+    let hay_hilo = s.hilo.len() > 0
+    let acciones: [(Mando, Icono, str, bool); 13] = [
+        (.Gesto { cual: .HiloNuevo }, .Nuevo, "New thread", true), (.ProyectoNuevo, .CarpetaNueva, "New project", true)
+        (.Gesto { cual: .BuscarEnHilo }, .Buscar, "Find in thread", hay_hilo), (.Gesto { cual: .BuscarHilos }, .Hilos, "Search threads", true)
+        (.Gesto { cual: .Terminal }, .PanelAbajo, "Toggle terminal", s.abierto() is .Some(_)), (.Gesto { cual: .Archivos }, .Carpeta, "Toggle files", s.lugar_de_trabajo() is .Some(_))
+        (.Gesto { cual: .Detalles }, .Detalles, "Toggle details", hay_hilo || s.proyecto_actual() is .Some(_)), (.Gesto { cual: .Barra }, .BarraCerrar, "Toggle sidebar", true)
+        (.Gesto { cual: .Ajustes }, .Engranaje, "Settings", true), (.Gesto { cual: .Equipos }, .Equipos, "Devices", true), (.Gesto { cual: .Consumo }, .Consumo, "Usage", true)
+        (.Gesto { cual: .Atras }, .Atras, "Back", busca && s.historial.puede(true)), (.Gesto { cual: .Adelante }, .Adelante, "Forward", busca && s.historial.puede(false))
+    ]
+    for a in acciones {
+        if !a.3 { continue }
+        let detalle = if a.0 is .Gesto { cual } { cual.tecla(std.os.linux()) } else { "" }
+        todas.push(FilaDeMando { clave: a.2.clone(), grupo: .Acciones, icono: a.1, dice: a.2.clone(), detalle, mando: a.0.clone() })
+        // Junto a la de la terminal; sin buscarla, solo si ya está abierta.
+        if a.0 is .Gesto { cual: .Terminal } && (busca || s.consola.abierta()) && s.entra_otra_terminal() { todas.push(FilaDeMando { clave: "terminal-nueva", grupo: .Acciones, icono: .Terminal, dice: "New terminal tab", alias: "shell", mando: .TerminalNueva }) }
+    }
+    if busca && !s.movil.activo && !s.conf.abierto && s.pagina is .Chat && !s.borrador_de.is_empty() {
+        if s.voz.fase is .Cerrada || s.voz.dictado {
+            let que = if s.voz.fase is .Grabando { "Finish dictation" } else { "Dictate into draft" }
+            todas.push(FilaDeMando { clave: "dictado", grupo: .Acciones, icono: .Microfono, dice: que, alias: "voice microphone dictation", detalle: Gesto.Dictar.tecla(std.os.linux()), mando: .Gesto { cual: .Dictar } })
+        }
+        if !s.voz.dictado {
+            todas.push(FilaDeMando { clave: "anotar", grupo: .Acciones, icono: .Lapiz, dice: "Voice notes and drawing", alias: "hex freefall annotate screen desktop", detalle: Gesto.Anotar.tecla(std.os.linux()), mando: .Gesto { cual: .Anotar } })
+        }
+    }
+    if busca && s.abierto() is .Some(h) {
+        let fijo = h.fijado.len() > 0
+        todas.push(FilaDeMando { clave: "fijar", grupo: .Acciones, icono: if fijo { .Soltar } else { .Fijar }, dice: if fijo { "Unpin thread" } else { "Pin thread" }, mando: .AlHilo { accion: if fijo { .Soltar } else { .Fijar } } })
+        todas.push(FilaDeMando { clave: "terminar", grupo: .Acciones, icono: if h.terminado { .Deshacer } else { .Tilde }, dice: if h.terminado { "Unsettle thread" } else { "Settle thread" }, mando: .AlHilo { accion: if h.terminado { .Reabrir } else { .Terminar } } })
+        todas.push(FilaDeMando { clave: "archivar", grupo: .Acciones, icono: .Guardar, dice: "Archive thread", mando: .AlHilo { accion: .Archivar } })
+        if s.puede_mudarse(h) && h.corrida.len() == 0 { todas.push(FilaDeMando { clave: "mudar", grupo: .Acciones, icono: .Equipos, dice: "Continue on another machine…", alias: "handoff hand off move thread", mando: .Mudar }) }
+    }
+    for h in s.hilos_recientes() {
+        if !busca && h.terminado { continue }
+        let proyecto = if s.proyecto_de(h) is .Some(p) { p.titulo.clone() } else { "" }
+        let donde = s.apodo(h.servidor)
+        let detalle = if proyecto.len() > 0 && donde.len() > 0 { "$proyecto · $donde" } else { "$proyecto$donde" }
+        todas.push(FilaDeMando { clave: "hilo-${h.clave()}", grupo: if busca { .Hilos } else { .Recientes }, icono: .Suelto, dice: h.titulo.clone(), detalle, mando: .Hilo { servidor: h.servidor.clone(), id: h.id.clone() } })
+    }
+    if busca {
+        for p in s.uno_por_grupo(s.lista_de_proyectos()) {
+            if s.es_suelto(p) { continue }
+            todas.push(FilaDeMando { clave: "proyecto-${p.clave()}", grupo: .Proyectos, icono: .Carpeta, dice: p.titulo.clone(), detalle: s.apodo_de_proyecto(p), mando: .Proyecto { servidor: p.servidor.clone(), id: p.id.clone() } })
+        }
+        for x in SECCIONES_DE_AJUSTES { todas.push(FilaDeMando { clave: "ajustes-${x.nombre()}", grupo: .Ajustes, icono: x.icono(), dice: x.nombre(), alias: "settings ${nombre_de_ajuste(x)}", mando: .Seccion { cual: x } }) }
+        let temas: [(Tema, Icono, str); 3] = [(.Sistema, .Equipo, "Theme: System"), (.Claro, .Sol, "Theme: Light"), (.Oscuro, .Luna, "Theme: Dark")]
+        for t in temas { todas.push(FilaDeMando { clave: t.2.clone(), grupo: .Ajustes, icono: t.1, dice: t.2.clone(), mando: .Tema { cual: t.0 } }) }
+    }
+    let out: Vec<FilaDeMando> = []
+    for g in [GrupoDeMandos.Acciones, .Recientes, .Hilos, .Proyectos, .Ajustes] {
+        let tope = if g is .Recientes { RECIENTES } else if g is .Hilos { HILOS_HALLADOS } else { 1000u64 }
+        let grados: [Vec<FilaDeMando>; 4] = [[], [], [], []]
+        for f in todas {
+            if f.grupo != g { continue }
+            // Un atajo no se busca por sus letras.
+            let resto = if f.grupo is .Acciones || f.grupo is .Ajustes { f.alias } else { sin_tildes(f.detalle) }
+            if parecido(sin_tildes(f.dice), resto, palabras) is .Some(k) { grados[k].push(f.clone()) }
+        }
+        let van: u64 = 0
+        for grado in grados { for f in grado { if van < tope {
+            out.push(f.clone())
+            van += 1
+        } } }
+    }
+    let repetidos = titulos_repetidos([f.dice.clone() for f in out if f.grupo is .Proyectos])
+    for f in mut out { if f.grupo is .Proyectos && !repetidos.contains(f.dice.lower()) { f.detalle = "" } }
+    out
+}
+
+/// Los hilos a los que se puede ir, el último que se movió primero, sin contar el filtro de la barra.
+priv fn App.hilos_recientes(s: App) -> Vec<Hilo> {
+    let mudados = s.mudados()
+    let familia = s.familia()
+    let out = [h.clone() for h in s.hilos if !familia.escondido(h) && !(h.sigue_en.len() > 0 && mudados.contains(h.clave()))]
+    out.sort_by { a, b => std.text.cmp(b.cambio, a.cambio) }
+    out
+}
+
+priv fn man(move t: ToqueMandos) -> Msg { .Mandos { toque: t } }
+
+pub fn App.alternar_paleta(mut s: App) {
+    if s.paleta.abierta {
+        s.cerrar_paleta(true)
+        return
+    }
+    s.cerrar_menu()
+    s.desplegado = .Nada
+    s.elegir = .Nada
+    s.conf.selector = .Nada
+    s.paleta = Mandos { abierta: true, traer: true, vuelve: s.foco_visto }
+    s.pedir_foco(.Some(campo_de_la_paleta()), false)
+}
+
+priv fn campo_de_la_paleta() -> ui.Id { ui.key("raiz").child("paleta").child("lugar").child("panel").child("arriba").child("campo") }
+
+/// `devolver`: el cursor vuelve a quien lo tenía.
+pub fn App.cerrar_paleta(mut s: App, devolver: bool) {
+    let vuelve = s.paleta.vuelve
+    s.paleta = Mandos {}
+    s.enfocar = false
+    s.enfocar_en = .None
+    if devolver && vuelve != ui.Id.none() { s.pedir_foco(.Some(vuelve), false) }
+}
+
+pub fn App.tocar_paleta(mut s: App, move t: ToqueMandos) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    if !s.paleta.abierta { return }
+    match move t {
+        .Escribir { texto } => {
+            s.paleta.texto = texto
+            s.paleta.elegida = 0
+            s.paleta.traer = true
+        },
+        .Mover { abajo } => {
+            let n = s.mandos().len()
+            if n == 0 { return }
+            let i = std.num.min(s.paleta.elegida, n - 1)
+            s.paleta.elegida = if abajo { (i + 1) % n } else { (i + n - 1) % n }
+            s.paleta.traer = true
+        },
+        .Aceptar => {
+            let filas = s.mandos()
+            if s.paleta.elegida < filas.len() { s.hacer_mando(filas[s.paleta.elegida].mando.clone()) }
+        },
+        .Hacer { cual } => s.hacer_mando(cual),
+        .Cerrar => s.cerrar_paleta(true),
+    }
+}
+
+priv fn App.hacer_mando(mut s: App, m: Mando) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    let vuelve = s.paleta.vuelve
+    s.cerrar_paleta(false)
+    match m {
+        // Desde acá se va a la página: si ya es la que se ve, no se cierra.
+        .Gesto { cual } => {
+            let ya = !s.conf.abierto && ((cual is .Equipos && s.pagina is .Equipos) || (cual is .Consumo && s.pagina is .Consumo)) || (cual is .Ajustes && s.conf.abierto)
+            if !ya { s.gesto(cual) }
+            // Lo que solo muestra o esconde algo deja el cursor donde estaba.
+            if (cual is .Barra || cual is .Detalles) && vuelve != ui.Id.none() { s.pedir_foco(.Some(vuelve), false) }
+        },
+        .ProyectoNuevo => s.aplicar(.Abrir { modal: .Proyecto }),
+        .TerminalNueva => {
+            s.destapar_chat()
+            s.abrir_otra_terminal()
+        },
+        .Mudar => if s.abierto() is .Some(h) {
+            s.destapar_chat()
+            s.menu = h.clave()
+            s.aplicar(mud(.Preguntar))
+        },
+        .Hilo { servidor, id } => s.ir_al_hilo(servidor, id),
+        .Proyecto { servidor, id } => {
+            s.destapar_chat()
+            for h in s.hilos_recientes() {
+                if h.servidor != servidor || h.proyecto != id || h.terminado || h.pospuesto(s.ahora) { continue }
+                s.ir_al_hilo(h.servidor, h.id)
+                return
+            }
+            s.aplicar(.NuevoEn { servidor: servidor.clone(), id: id.clone() })
+        },
+        .AlHilo { accion } => if s.abierto() is .Some(h) {
+            s.menu = h.clave()
+            s.hacer(accion)
+            s.cerrar_menu()
+        },
+        .Seccion { cual } => s.aplicar(aj(.Configurar { seccion: .Some(cual) })),
+        .Tema { cual } => s.aplicar(aj(.Tema { cual })),
+    }
+}
+
+priv fn App.ir_al_hilo(mut s: App, servidor: str, id: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    s.destapar_chat()
+    s.aplicar(.ElegirHilo { servidor: servidor.clone(), id: id.clone() })
+    s.pedir_foco(.None, false)
+}
+
+// --- Cómo se ve ---
+
+priv const ANCHO_PALETA: f32 = 576.0
+priv const ALTO_PALETA: f32 = 420.0
+
+priv fn ventana_de_mandos(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    if !s.paleta.abierta { return }
+    let p = paleta(s.oscuro, false)
+    let telon = v.style(ui.Style { bg: .Some(ui.Color.srgb(0, 0, 0, if s.oscuro { 0.45 } else { 0.25 })), overlay: true, blocks_input: true })
+    let nada = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+    let panel = v.style(ui.Style { bg: .Some(p.tarjeta), border: .Some(p.borde), border_w: 1.0, radius: 16.0, overlay: true, blocks_input: true, clip_children: true, shadow_blur: 40.0, shadow_dy: 12.0, shadow_alpha: 0.4 })
+    v.stack("paleta", ui.Box { w: .Fill, h: .Fill, style: telon }) { mut v =>
+        atajos(s, mut v)
+        v.key(.Escape, ui.Mods {}, man(.Cerrar))
+        v.rect("afuera", ui.Box { w: .Fill, h: .Fill, style: nada })
+        v.on_click(man(.Cerrar))
+        v.decorative()
+        let arriba = std.num.max(std.num.min(e.alto * 0.25, e.alto * 0.9 - ALTO_PALETA), e.alto * 0.1)
+        v.col("lugar", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { top: arriba } }) { mut v =>
+            v.col("panel", ui.Box { w: .Fixed { pt: std.num.min(ANCHO_PALETA, e.ancho - 28.0) }, style: panel }) { mut v =>
+                v.row("arriba", ui.Box { w: .Fill, h: .Fixed { pt: 46.0 }, gap: 6.0, align: .Center, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+                    icono(e, "icono", .Buscar, .Apagado, 16.0, mut v)
+                    v.field("campo", "Search commands, projects, and threads", s.paleta.texto, ui.FieldSpec { h: .Fixed { pt: 34.0 }, style: if s.paleta.texto.len() == 0 { e.limpio_vacio } else { e.limpio } }, { move t => man(.Escribir { texto: t }) })
+                    v.on_key(.Down, ui.Mods {}, man(.Mover { abajo: true }))
+                    v.on_key(.Up, ui.Mods {}, man(.Mover { abajo: false }))
+                    v.on_key(.Enter, ui.Mods {}, man(.Aceptar))
+                }
+                v.rect("filo", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: e.raya })
+                let filas = s.mandos()
+                v.scroll("filas", ui.Box { w: .Fill, gap: 1.0, max_h: std.num.min(ALTO_PALETA - 47.0, e.alto - arriba - 60.0), pad: ui.Insets.all(6.0) }) { mut v => filas_de_mandos(s, e, filas, mut v) }
+            }
+        }
+    }
+}
+
+/// De qué proyecto es la fila, para mostrar su ícono.
+priv fn App.proyecto_del_mando(s: App, m: Mando) -> Option<ProyectoLocal> {
+    match m {
+        .Hilo { servidor, id } => if s.hilo_de(servidor, id) is .Some(h) { s.proyecto_de(h) } else { .None },
+        .Proyecto { servidor, id } => {
+            for p in s.lista_de_proyectos() { if p.servidor == servidor && p.id == id { return .Some(p.clone()) } }
+            .None
+        },
+        _ => .None,
+    }
+}
+
+priv fn filas_de_mandos(s: App, e: Estilos, filas: [FilaDeMando], mut v: ui.View<Msg>) {
+    if filas.is_empty() { v.text_box("nada", "No matching commands, projects, or threads.", .Fill, .Hug, v.style(ui.Style { pad: ui.Insets.xy(10.0, 14.0), ..v.lookup_style(e.apagado) })) }
+    let titulo = v.style(ui.Style { pad: ui.Insets { left: 10.0, top: 8.0, bottom: 4.0 }, ..v.lookup_style(e.tenue) })
+    let entra = std.num.min(ANCHO_PALETA, e.ancho - 28.0) - 12.0 - 18.0 - 26.0
+    for i in 0..filas.len() {
+        let f = filas[i]
+        if i == 0 || filas[i - 1].grupo != f.grupo { v.text_box("grupo-${f.grupo.titulo()}", f.grupo.titulo(), .Fill, .Hug, titulo) }
+        v.row("m-${f.clave}", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, gap: 10.0, align: .Center, style: if i == s.paleta.elegida { e.fila_elegida } else { e.fila } }) { mut v =>
+            v.on_click(man(.Hacer { cual: f.mando.clone() }))
+            if s.proyecto_del_mando(f.mando) is .Some(p) { insignia(s, e, "icono", p, 16.0, mut v) } else { icono(e, "icono", f.icono, .Apagado, 16.0, mut v) }
+            let detalle = recortar(f.detalle, e.pt(12.0, 12.0), entra * 0.4)
+            let ocupa = if detalle.len() > 0 { v.measure_text(detalle, ui.Font.sized(e.pt(12.0, 12.0), ui.FACE_REGULAR)) + 12.0 } else { 0.0 }
+            v.text_box("texto", encajar(f.dice, ui.Font.sized(e.pt(14.0, 14.0), ui.FACE_REGULAR), e.pt(14.0, 14.0), entra - ocupa, mut v), .Fill, .Hug, e.chico)
+            if detalle.len() > 0 { v.text("detalle", detalle, e.tenue) }
+        }
+    }
+}
+
+// --- Lo que se acomoda después de dibujar ---
+
+/// Trae a la vista la elegida con el teclado, y elige la que señala el mouse cuando se mueve. Verdadero si hay que dibujar.
+pub fn App.acompanar_paleta(mut s: App, mut escena: ui.Scene<Msg>) -> bool {
+    if !s.paleta.abierta { return false }
+    let lista = ui.key("raiz").child("paleta").child("lugar").child("panel").child("filas")
+    let bajo = escena.hovered()
+    if bajo != s.paleta.bajo {
+        s.paleta.bajo = bajo
+        // Al abrirla o al escribir, la fila que quedó justo abajo del mouse no se elige sola.
+        if !s.paleta.traer && bajo != ui.Id.none() {
+            let filas = s.mandos()
+            for i in 0..filas.len() { if lista.child("m-${filas[i].clave}") == bajo && s.paleta.elegida != i {
+                s.paleta.elegida = i
+                return true
+            } }
+        }
+    }
+    if !s.paleta.traer { return false }
+    let caja = escena.rect_of(lista) ?? return false
+    s.paleta.traer = false
+    let filas = s.mandos()
+    if s.paleta.elegida >= filas.len() { return false }
+    let r = escena.rect_of(lista.child("m-${filas[s.paleta.elegida].clave}")) ?? return false
+    let rango = escena.scroll_range_for(lista.bits) ?? return false
+    // La primera se trae con el título de su grupo.
+    let falta = if s.paleta.elegida == 0 { 0.0 - escena.scroll_of(lista) } else if r.y < caja.y + 6.0 { r.y - caja.y - 6.0 } else if r.y + r.h > caja.y + caja.h - 6.0 { r.y + r.h - caja.y - caja.h + 6.0 } else { 0.0 }
+    if std.f32.abs(falta) < 0.5 { return false }
+    let ahora = escena.now_ns
+    // Lo que se deslizó abajo del mouse no lo señaló nadie.
+    s.paleta.bajo = ui.Id.none()
+    escena.eph.scroll_by(lista, falta, rango.most, ahora)
+}

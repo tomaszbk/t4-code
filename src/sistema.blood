@@ -1,0 +1,157 @@
+/// Lo que se le pide al sistema y no es igual en la Mac que en Linux.
+///
+/// En Linux todo pasa por lo que es común a cualquier distribución (freedesktop.org): `xdg-open`, las carpetas XDG y el
+/// portal del escritorio. Acá no se pregunta nunca qué distribución ni qué escritorio es.
+namespace t4
+
+/// Cómo se nombra a la computadora donde corre la app.
+pub fn esta_computadora() -> str { if std.os.linux() { "this computer" } else { "this Mac" } }
+
+/// Dónde se guardan las credenciales, dicho a la persona.
+pub fn el_llavero() -> str { if std.os.linux() { "the keyring" } else { "the Keychain" } }
+
+// --- La carpeta de los datos ---
+
+/// `T4_DATA` permite probar con otra base sin tocar la de todos los días.
+pub fn carpeta_de_datos(linux: bool, casa: str) -> str needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty("T4_DATA") is .Some(x) { return x }
+    if !linux { return std.path.join(casa, "Library/Application Support/T4") }
+    // La norma manda ignorar una ruta relativa.
+    if std.sys.Env.var("XDG_DATA_HOME") is .Some(x) && x.starts_with("/") { return std.path.join(x, "t4") }
+    std.path.join(casa, ".local/share/t4")
+}
+
+// --- Abrir afuera ---
+
+/// En un escritorio sin portal, `xdg-open` es el navegador mismo y no termina hasta que se lo cierra: se le da medio
+/// segundo para fallar y se lo deja andando.
+priv const ABRIR_SIN_ESPERAR: str = r#"command -v "$1" >/dev/null 2>&1 || exit 127
+"$1" "$2" </dev/null >/dev/null 2>&1 &
+p=$!
+for i in 1 2 3 4 5; do
+  sleep 0.1
+  kill -0 "$p" 2>/dev/null || { wait "$p"; exit $?; }
+done"#
+
+/// Abre un enlace o un archivo con el programa que la persona tiene para eso. Falso si no se pudo.
+pub fn abrir_afuera(que: str) -> bool needs { std.sys.Process } {
+    if std.os.linux() { abrir_sin_esperar("xdg-open", que) } else { salida_de(["/usr/bin/open", que.clone()], 60) is .Some(_) }
+}
+
+/// Muestra dónde está un archivo sin abrirlo. En Linux no hay un modo común de señalarlo: se abre su carpeta.
+pub fn mostrar_en_carpeta(ruta: str) -> bool needs { std.sys.Process } {
+    if !std.os.linux() { return salida_de(["/usr/bin/open", "-R", ruta.clone()], 60) is .Some(_) }
+    abrir_sin_esperar("xdg-open", std.path.parent(ruta) catch { std.NotFound => "/" })
+}
+
+priv fn abrir_sin_esperar(programa: str, que: str) -> bool needs { std.sys.Process } {
+    salida_de(["/bin/sh", "-c", ABRIR_SIN_ESPERAR.clone(), "t4-open", programa.clone(), que.clone()], 10) is .Some(_)
+}
+
+// --- Claro u oscuro ---
+
+/// Si el sistema está en oscuro, o `None` si no hay a quién preguntarle.
+pub fn oscuro_del_sistema() -> Option<bool> needs { std.sys.Process } {
+    if std.os.linux() { return oscuro_del_portal("gdbus") }
+    // En claro ese ajuste no existe, y `defaults` termina con error.
+    .Some(salida_de(["/usr/bin/defaults", "read", "-g", "AppleInterfaceStyle"], 10) is .Some(_))
+}
+
+priv fn oscuro_del_portal(gdbus: str) -> Option<bool> needs { std.sys.Process } {
+    let args = [
+        gdbus.clone(), "call", "--session", "--timeout", "1", "--dest", "org.freedesktop.portal.Desktop", "--object-path", "/org/freedesktop/portal/desktop"
+        "--method", "org.freedesktop.portal.Settings.Read", "org.freedesktop.appearance", "color-scheme"
+    ]
+    leer_esquema(salida_de(args, 2)?)
+}
+
+/// `(<<uint32 1>>,)`: 1 es oscuro y 2 claro. 0 es «sin preferencia», lo que dicen GNOME y Cinnamon cuando están en
+/// claro.
+pub fn leer_esquema(texto: str) -> Option<bool> {
+    let resto = cortar_en(texto, "uint32 ").1
+    if resto.len() == 0 { return .None }
+    // Un número de más de una cifra no es ninguno de los que hay.
+    if resto.len() > 1 && resto.byte(1) >= '0' && resto.byte(1) <= '9' { return .None }
+    match resto.byte(0) {
+        '1' => .Some(true),
+        '0' | '2' => .Some(false),
+        _ => .None,
+    }
+}
+
+// --- El portapapeles ---
+
+/// Lo copiado que va como adjunto, en Linux: los archivos, o la imagen guardada en `en`. Vacío si es texto, o si no están
+/// `wl-paste` (Wayland) ni `xclip` (X11), que Blood no trae.
+pub fn copiado_en_linux(en: str, wayland: bool) -> Vec<str> needs { std.sys.Fs, std.sys.Process } { copiado_con(if wayland { "wl-paste" } else { "xclip" }, en, wayland) }
+
+/// Los formatos que entiende el chat, del mejor al peor, y con qué terminan.
+priv const FORMATOS_DE_IMAGEN: [(str, str); 4] = [("image/png", "png"), ("image/jpeg", "jpg"), ("image/webp", "webp"), ("image/gif", "gif")]
+
+priv fn copiado_con(programa: str, en: str, wayland: bool) -> Vec<str> needs { std.sys.Fs, std.sys.Process } {
+    let tipos = [t.trim().clone() for t in leer_copiado(programa, "", wayland).split("\n")]
+    if tipos.contains("text/uri-list") {
+        let archivos = archivos_de(leer_copiado(programa, "text/uri-list", wayland))
+        if !archivos.is_empty() { return archivos }
+    }
+    for f in FORMATOS_DE_IMAGEN {
+        if !tipos.contains(f.0) { continue }
+        let ruta = "${en[0..en.len() - 3]}${f.1}"
+        try { std.sys.Fs.make_dir_all(std.path.parent(ruta) ?? "/")? } catch { std.sys.IoError { .. } => return [] }
+        // Los bytes van derecho al archivo.
+        let guion = if wayland { "exec \"$$1\" --type \"$$2\" > \"$$3\"" } else { "exec \"$$1\" -selection clipboard -t \"$$2\" -o > \"$$3\"" }
+        if salida_de(["/bin/sh", "-c", guion, "t4-paste", programa.clone(), f.0.clone(), ruta.clone()], 5) is .Some(_) && existe(ruta) { return [ruta] }
+    }
+    []
+}
+
+/// Lo copiado en ese formato, o qué formatos hay.
+priv fn leer_copiado(programa: str, tipo: str, wayland: bool) -> str needs { std.sys.Process } {
+    let args: Vec<str> = [programa.clone()]
+    if !wayland { for a in ["-selection", "clipboard", "-o"] { args.push(a.clone()) } }
+    if tipo.len() == 0 && wayland { args.push("--list-types") } else {
+        args.push(if wayland { "--type" } else { "-t" })
+        args.push(if tipo.len() == 0 { "TARGETS" } else { tipo.clone() })
+    }
+    salida_de(args, 2) ?? ""
+}
+
+/// Los archivos de una `text/uri-list`; un enlace de la web no es un archivo.
+pub fn archivos_de(lista: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for r in lista.split("\n") {
+        let t = r.trim()
+        if !t.starts_with("file://") { continue }
+        // La computadora es optativa. Algunos programas escriben `localhost`.
+        let ruta = t[7..t.len()].clone()
+        out.push(descifrar(if ruta.starts_with("localhost/") { ruta[9..ruta.len()].clone() } else { ruta }))
+    }
+    out
+}
+
+/// text/uri-list pide una URL por renglón con CRLF. Se escapa cada componente
+/// para que los espacios, #, % y las letras de varios bytes lleguen intactos.
+pub fn copiar_archivo_linux(ruta: str, wayland: bool) -> str needs { std.sys.Process } {
+    let programa = if wayland { "wl-copy" } else { "xclip" }
+    if poner_archivo_con(programa, ruta, wayland) { "" } else { "Could not put the file on the clipboard. Check that $programa is available." }
+}
+
+pub fn poner_archivo_con(programa: str, ruta: str, wayland: bool) -> bool needs { std.sys.Process } {
+    if !ruta.starts_with("/") || ruta.starts_with("//") { return false }
+    let uri = "file://${porciento(ruta).replace("%2F", "/")}\r\n"
+    try {
+        // Ambos dejan un hijo sirviendo el archivo hasta la siguiente copia.
+        // Soltar las salidas permite esperar sólo al padre. La ruta va por stdin.
+        let cmd = std.sys.command("/bin/sh")
+        for a in ["-c", r#"exec "$@" >/dev/null 2>&1"#, "t4-copy", programa.clone()] { std.sys.arg(mut cmd, a) }
+        if wayland { std.sys.arg(mut cmd, "--type") } else {
+            for a in ["-selection", "clipboard", "-in", "-t"] { std.sys.arg(mut cmd, a) }
+        }
+        std.sys.arg(mut cmd, "text/uri-list")
+        std.sys.timeout(mut cmd, 2_000_000_000)
+        let hijo = std.sys.spawn_stdin(cmd)?
+        let escrito = try std.sys.PipeChild.write_all(mut hijo, std.bytes.of_str(uri))
+        let salio = std.sys.PipeChild.close(move hijo)?
+        escrito is .Ok(_) && salio.status is .Code { code: 0 }
+    } catch { std.sys.IoError { .. } => false }
+}

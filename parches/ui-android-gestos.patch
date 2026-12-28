@@ -1,0 +1,163 @@
+diff --git a/java/org/bloodlang/ui/BloodView.java b/java/org/bloodlang/ui/BloodView.java
+index 332b713..59c26f4 100644
+--- a/java/org/bloodlang/ui/BloodView.java
++++ b/java/org/bloodlang/ui/BloodView.java
+@@ -48,7 +48,7 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
+ 
+     private static final int TICK = 1, RESIZE = 2, MOVE = 3, DOWN = 4, UP = 5, SCROLL = 6;
+     private static final int BLUR = 12, FOCUS = 13;
+-    private static final int EDGES = 257, PINCH = 259, IME = 268;
++    private static final int EDGES = 257, PINCH = 259, IME = 268, LONG_PRESS = 271, SWIPE = 272;
+     private static final int FRAME = 1, SNAPSHOT = 4, DRAGGING = 16, BACK = 32, CAPTURE = 64;
+     private static final int PREVIEW = 128, BACK_GESTURE = 267;
+     private static final int BEGAN = 2, CHANGED = 3, ENDED = 5, CANCELLED = 6;
+@@ -208,6 +208,25 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
+             }
+         });
+     }
++    // Closes still running, on the main thread's list. A recreated Activity attaches a new View, with
++    // a thread of its own, while the old one still closes the app. The new one waits for those already
++    // on the list, never for a later one, so two Views cannot wait for each other.
++    private static final ArrayDeque<CountDownLatch> closing = new ArrayDeque<>();
++    private static final long CLOSE_WAIT_MS = 5000;
++
++    private static void awaitClosed(CountDownLatch[] earlier) {
++        long end = SystemClock.uptimeMillis() + CLOSE_WAIT_MS;
++        try {
++            for (CountDownLatch closed : earlier) {
++                if (closed.await(Math.max(0, end - SystemClock.uptimeMillis()), TimeUnit.MILLISECONDS)) continue;
++                android.util.Log.w("BloodView", "opening while an earlier View is still closing");
++                return;
++            }
++        } catch (InterruptedException interrupted) {
++            Thread.currentThread().interrupt();
++        }
++    }
++
+     @Override protected void onAttachedToWindow() {
+         super.onAttachedToWindow();
+         getContext().getSystemService(DisplayManager.class).registerDisplayListener(this, main);
+@@ -218,7 +237,9 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
+         refreshRate();
+         Context appContext = getContext().getApplicationContext();
+         Handler owner = new Handler(thread.getLooper());
++        CountDownLatch[] earlier = closing.toArray(new CountDownLatch[0]);
+         owner.post(() -> {
++            awaitClosed(earlier);
+             // Keep default priority during open() so native worker threads
+             // spawned there do not inherit URGENT_DISPLAY and contend with
+             // the render thread (including on quick reattach).
+@@ -355,16 +376,23 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
+         stopFrames();
+         Handler owner = worker;
+         worker = null;
++        CountDownLatch closed = new CountDownLatch(1);
++        closing.add(closed);
+         owner.post(() -> {
+-            cancelReaderFlush(owner);
+-            lastReaderSyncMs = 0;
+-            readerUrgent = false;
+-            closeHintSession();
+-            snapshot();
+-            if (token != 0) close(token);
++            try {
++                cancelReaderFlush(owner);
++                lastReaderSyncMs = 0;
++                readerUrgent = false;
++                closeHintSession();
++                snapshot();
++                if (token != 0) close(token);
++            } finally {
++                closed.countDown();
++            }
+             token = 0;
+             requestedBack = 0;
+             main.post(() -> {
++                closing.remove(closed);
+                 // A quick reattach queues open behind close on this same thread.
+                 if (worker == null && thread == owner.getLooper().getThread()) {
+                     thread.quitSafely();
+@@ -1277,8 +1305,10 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
+ 
+     private VelocityTracker velocity;
+ 
+-    private float x, y;
++    private float x, y, downX, downY;
+     private boolean scrolling, scrubbing, scrolledSinceTick;
++    private Handler holding;
++    private final Runnable held = this::longPress;
+     private int flingX, flingY;
+ 
+     private void stopTouch() {
+@@ -1293,7 +1323,22 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
+         if (worker != null) worker.post(() -> cancelTouch(ns));
+     }
+ 
++    private void endHold() {
++        if (holding != null) holding.removeCallbacks(held);
++        holding = null;
++    }
++
++    // The finger is still down. A CAPTURE reply keeps its later movement with the control.
++    private void longPress() {
++        Handler owner = holding;
++        holding = null;
++        if (owner == null || velocity == null || scrolling || scrubbing) return;
++        int flags = dispatch(owner, LONG_PRESS, 0, dp(downX), dp(downY), System.nanoTime(), null);
++        if ((flags & CAPTURE) != 0) scrubbing = true;
++    }
++
+     private void cancelTouch(long ns) {
++        endHold();
+         if (coasting()) {
+             horizontal.finish();
+             vertical.finish();
+@@ -1635,6 +1680,7 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
+             int slop = config.getScaledTouchSlop();
+             double dist = Math.hypot(dx, dy);
+             if (dist <= slop) return;
++            endHold();
+             scrubbing = dragging && Math.abs(dx) >= Math.abs(dy);
+             if (dragging && !scrubbing) send(BLUR, 0, 0, 0, ns, null);
+             if (!scrubbing) {
+@@ -1660,14 +1706,16 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
+         int action = e.getActionMasked();
+         if (action == MotionEvent.ACTION_DOWN) {
+             cancelTouch(ns);
+-            x = e.getX();
+-            y = e.getY();
++            x = downX = e.getX();
++            y = downY = e.getY();
+             velocity = VelocityTracker.obtain();
+             send(DOWN, 0, dp(x), dp(y), ns, null);
+             if (fromEditor && !dragging) {
+                 cancelTouch(ns);
+                 return;
+             }
++            holding = owner;
++            owner.postDelayed(held, ViewConfiguration.getLongPressTimeout());
+         }
+         if (action == MotionEvent.ACTION_POINTER_DOWN) cancelTouch(ns);
+         if (e.getPointerCount() > 1) {
+@@ -1679,6 +1727,7 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
+         if (action == MotionEvent.ACTION_CANCEL) cancelTouch(ns);
+         else if (action == MotionEvent.ACTION_MOVE) moveTouch(e, ns);
+         else if (action == MotionEvent.ACTION_UP) {
++            endHold();
+             // A quick swipe may arrive as just DOWN and UP.
+             if (!scrubbing && (e.getX() != x || e.getY() != y)) moveTouch(e, ns);
+             if (scrolling) {
+@@ -1686,6 +1735,13 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
+                 int vx = (int)velocity.getXVelocity(), vy = (int)velocity.getYVelocity();
+                 byte[] speed = speeds(-vx, -vy);
+                 int flags = dispatch(owner, SCROLL, PRECISE | ENDED << 16, 0, 0, ns, speed);
++                if (Math.abs(vx) >= config.getScaledMinimumFlingVelocity() && Math.abs(vx) > Math.abs(vy)
++                        && Math.abs(e.getX() - downX) > Math.abs(e.getY() - downY)) {
++                    byte[] path = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN)
++                            .putInt(dp(e.getX()) - dp(downX)).putInt(dp(e.getY()) - dp(downY))
++                            .putFloat(vx / density).putFloat(vy / density).array();
++                    flags |= dispatch(owner, SWIPE, 0, dp(downX), dp(downY), ns, path) & STOP_FLING;
++                }
+                 if ((flags & STOP_FLING) == 0 && Math.hypot(vx, vy) >= config.getScaledMinimumFlingVelocity()) {
+                     flingX = flingY = 0;
+                     flags = dispatch(owner, SCROLL, PRECISE | BEGAN << 19, 0, 0, ns, speed);

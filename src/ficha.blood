@@ -1,0 +1,322 @@
+/// La tarjeta que flota a la derecha: dónde trabaja el hilo, su rama y sus cambios, y los subagentes que lanzó.
+namespace t4
+
+pub fn App.margen_de_ficha(s: App) -> ui.Insets {
+    // Con la búsqueda abierta baja lo que ella ocupa, y la terminal queda libre: sus botones están de este lado.
+    let arriba = ALTO_ENCABEZADO + 4.0 + if s.buscador.abierto && s.hilo.len() > 0 { ALTO_BUSCADOR + 8.0 } else { 0.0 }
+    let abajo = if s.consola.abierta() && !s.baja { s.alto_de_consola() } else { 0.0 }
+    if s.archivos_solos() { ui.Insets { left: s.desde_la_barra() } }
+        else { ui.Insets { top: arriba, right: ORILLA, bottom: ORILLA + abajo } }
+}
+
+priv fn ficha_flotante(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    let pad = s.margen_de_ficha()
+    v.col("flotante", ui.Box { w: .Fill, h: .Fill, align: .End, pad }) { mut v =>
+        if s.costado is .Archivos {
+            archivos(s, e, mut v)
+            return
+        }
+        v.scroll("ficha", ui.Box { w: .Fixed { pt: ANCHO_FICHA }, max_h: std.num.max(e.alto - pad.top - pad.bottom, 60.0), pad: ui.Insets.all(6.0), style: if s.ficha_superpuesta() { v.style(ui.Style { overlay: true, blocks_input: true, ..v.lookup_style(e.ficha) }) } else { e.ficha } }) { mut v =>
+            lugar(s, e, mut v)
+            scripts(s, e, mut v)
+            tareas(s, e, mut v)
+            if s.hay_linaje() {
+                v.spacer("aire", .Fill, .Fixed { pt: 6.0 })
+                v.rect("filo", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: e.raya })
+            }
+            if !s.subagentes.is_empty() || s.hilo_iniciador() is .Some(_) {
+                v.text_box("titulo", titulo_de_linaje(s), .Fill, .Hug, v.style(ui.Style { pad: ui.Insets { left: 9.0, top: 11.0, bottom: 5.0 }, ..v.lookup_style(e.tenue) }))
+                agentes(s, e, mut v)
+            }
+            lista_de_laterales(s, e, mut v)
+        }
+    }
+}
+
+pub fn App.scripts_de(s: App, p: ProyectoLocal) -> Vec<ScriptDeProyecto> { if s.config_de(p.servidor) is .Some(c) { c.scripts_de(p) } else { p.scripts.clone() } }
+
+/// Un dato que no se toca. Los del lugar van apagados, como en T3.
+priv fn dato(e: Estilos, clave: str, cual: Icono, texto: str, letras: ui.StyleId, mut v: ui.View<Msg>, mas: (mut ui.View<Msg>) -> ()) {
+    v.row(clave, ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, gap: 10.0, align: .Center, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
+        icono(e, "icono", cual, .Apagado, 16.0, mut v)
+        v.text_box("texto", texto, .Fill, .Hug, letras)
+        mas(mut v)
+    }
+}
+
+/// La computadora, la carpeta y el control de versiones.
+priv fn lugar(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    let servidor = if s.nuevo && s.lugar_de_trabajo() is .Some((id, _)) { id.clone() } else { s.servidor_actual() }
+    let pt = e.pt(14.0, 14.0)
+    let tipo = ui.Font.sized(pt, ui.FACE_MEDIUM)
+    // Bordes, relleno e ícono. Reservar la última columna solo si tiene contenido.
+    let ancho = ANCHO_FICHA - 12.0 - 18.0 - 16.0 - 10.0 - 4.0
+    if s.equipo(servidor) is .Some(i) {
+        let q = s.equipos[i]
+        let estado = if q.enlace is .EnLinea { 0.0f32 } else { v.measure_text(q.como_esta(), ui.Font.sized(e.pt(12.0, 12.0), ui.FACE_REGULAR)) + 10.0 }
+        dato(e, "equipo", .Equipo, encajar(q.servidor.nombre, tipo, pt, ancho - estado, mut v), e.seccion, mut v) { mut v =>
+            if !(q.enlace is .EnLinea) { v.text("estado", q.como_esta(), e.tenue) }
+        }
+        v.describe(0, q.servidor.nombre)
+    }
+    let .Some(p) = s.proyecto_actual() else { return }
+    let hilo = s.abierto()
+    let copia = if hilo is .Some(h) { h.copia.clone() } else { "" }
+    let carpeta = nombre_de(if copia.len() > 0 { copia } else { p.ruta })
+    let vcs = if s.ficha is .Some(f) { f.vcs } else { p.vcs }
+    let reserva = if vcs is .Ninguno { 0.0f32 } else { 10.0 + 22.0 * e.k }
+    let local = s.carpeta_de_aca() is .Some(_)
+    v.row("carpeta", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, gap: 10.0, align: .Center, pad: ui.Insets.xy(9.0, 0.0), style: if local { e.fila } else { ui.StyleId.none() } }) { mut v =>
+        if local { v.on_click(.Editor { toque: .Carpeta }) }
+        icono(e, "icono", if copia.len() > 0 { .CarpetaGit } else { .Carpeta }, .Apagado, 16.0, mut v)
+        v.text_box("texto", encajar(carpeta, tipo, pt, ancho - reserva, mut v), .Fill, .Hug, e.seccion)
+        marca_de_vcs(e, vcs, mut v)
+    }
+    v.describe(0, if copia.is_empty() { p.ruta.clone() } else { copia.clone() })
+    if hilo is .Some(h) && s.cow_para_cerrar(h) is .Some(_) {
+        v.button_styled("cerrar-cow", "Close CoW workspace", e.boton, .CerrarCow)
+    }
+    abrir_con(s, e, mut v)
+    contexto(s, e, mut v)
+    let .Some(f) = s.ficha else {
+        // Mientras no se la leyó, la rama es la que cuenta el hilo.
+        if hilo is .Some(h) && h.rama.len() > 0 { dato(e, "rama", .Rama, recortar(h.rama, e.pt(14.0, 14.0), 200.0), e.renglon, mut v) { mut _v => () } }
+        return
+    }
+    if !(f.vcs is .Ninguno) { control_de_versiones(s, e, f, mut v) }
+}
+
+priv fn corte(e: Estilos, clave: str, mut v: ui.View<Msg>) { v.col(clave, ui.Box { w: .Fill, pad: ui.Insets.xy(0.0, 6.0) }) { mut v => v.rect("filo", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: e.raya }) } }
+
+/// Cuánto de lo que el modelo puede leer ya está ocupado. Si el servidor no lo dijo, no se muestra.
+priv fn contexto(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    let x = s.contexto
+    if x.usado == 0 { return }
+    let parte = if x.tope == 0 { 0.0 } else { std.num.min(x.usado.to_f64() / x.tope.to_f64(), 1.0) }
+    let letras = if parte >= 0.9 { e.mal } else if parte >= 0.75 { e.aviso } else { e.tenue }
+    dato(e, "contexto", .Consumo, "Context", e.seccion, mut v) { mut v =>
+        if x.tope > 0 { medidor(s, e, parte * 100.0, 56.0, mut v) }
+        v.text("numeros", if x.tope > 0 { "${fichas_cortas(x.usado)} / ${fichas_cortas(x.tope)}" } else { fichas_cortas(x.usado) }, letras)
+    }
+}
+
+priv fn medidor(s: App, e: Estilos, usado: f64, ancho: f32, mut v: ui.View<Msg>) {
+    let parte = std.num.max(std.num.min((usado / 100.0).to_f32(), 1.0), 0.0)
+    let tono: u32 = if parte >= 0.9 { if s.oscuro { 0xe57a7c } else { 0xd65a5a } } else if parte >= 0.75 { if s.oscuro { 0xdfb055 } else { 0xdc9a2e } } else if s.oscuro { 0x4cc38a } else { 0x34a876 }
+    let via = v.style(ui.Style { radius: 2.5, ..v.lookup_style(e.via) })
+    let lleno = v.style(ui.Style { bg: .Some(hex(tono)), radius: 2.5 })
+    v.row("cuanto", ui.Box { w: .Fixed { pt: ancho }, h: .Fixed { pt: 5.0 }, style: via }) { mut v =>
+        if parte > 0.0 { v.rect("lleno", ui.Box { w: .Fixed { pt: std.num.max(ancho * parte, 5.0) }, h: .Fixed { pt: 5.0 }, style: lleno }) }
+    }
+}
+
+/// Los scripts del proyecto: cada uno corre en la terminal de abajo.
+priv fn scripts(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    let .Some(p) = s.proyecto_actual() else { return }
+    // Una terminal es siempre de un hilo.
+    if s.hilo.len() == 0 { return }
+    let todos = s.scripts_de(p)
+    if todos.is_empty() { return }
+    corte(e, "corte-scripts", mut v)
+    for x in todos {
+        v.row("script-${x.id}", ui.Box { w: .Fill, h: .Fixed { pt: if e.movil { 54.0 * e.k } else { 32.0 } }, gap: 10.0, align: .Center, style: e.fila, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
+            v.on_click(.CorrerScript { id: x.id.clone() })
+            v.describe(0, "Run ${x.nombre}: ${x.comando}")
+            icono(e, "icono", .Seguir, .Apagado, 16.0, mut v)
+            if e.movil {
+                detalle_terminal(e, x.nombre, x.comando, mut v)
+            } else { v.text_box("texto", recortar(x.nombre, e.pt(14.0, 14.0), 200.0), .Fill, .Hug, e.renglon) }
+        }
+    }
+}
+
+priv fn control_de_versiones(s: App, e: Estilos, f: FichaVcs, mut v: ui.View<Msg>) {
+    corte(e, "corte", mut v)
+    v.row("rama", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, gap: 10.0, align: .Center, style: if s.ramas_abiertas { e.fila_elegida } else { e.fila }, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
+        v.on_click(.AlternarRamas)
+        icono(e, "icono", if f.vcs is .Kai { .Kai } else { .Rama }, .Apagado, 16.0, mut v)
+        v.text_box("texto", recortar(f.rama, e.pt(14.0, 14.0), 180.0), .Fill, .Hug, e.renglon)
+        icono(e, "flecha", .Abajo, .Apagado, 14.0, mut v)
+    }
+    if !f.otros_equipos.is_empty() {
+        let pt = e.pt(12.0, 12.0)
+        let texto = encajar(f.otros_equipos, ui.Font.sized(pt, ui.FACE_REGULAR), pt, ANCHO_FICHA - 34.0, mut v)
+        v.text_box("otros-equipos", texto, .Fill, .Hug, v.style(ui.Style { pad: ui.Insets.xy(9.0, 3.0), ..v.lookup_style(e.tenue) }))
+        v.describe(0, f.otros_equipos)
+    }
+    lista_de_cambios(s, e, f, mut v)
+    v.col("commit", ui.Box { w: .Fill, gap: 6.0, pad: ui.Insets { left: 6.0, right: 6.0, top: 6.0, bottom: 8.0 } }) { mut v =>
+        let bajo = v.style(ui.Style { pad: ui.Insets.xy(10.0, 5.0), ..v.lookup_style(e.de_campo(s.commit)) })
+        v.field("campo", "Commit message", s.commit, ui.FieldSpec { h: .Fixed { pt: 28.0 }, style: bajo }, { move t => .EscribirCommit { texto: t } })
+        v.on_key(.Enter, ui.Mods {}, cam(.Hacer))
+        v.row("fila", ui.Box { w: .Fill, gap: 4.0, align: .Center }) { mut v =>
+            let van = s.elegidos().len()
+            v.button_styled("hacer", if s.vcs_ocupado { "Working…" } else if van > 0 { "Commit $van" } else { "Commit" }, if s.puede_commitear() { e.boton } else { e.boton_apagado }, cam(.Hacer))
+            boton_icono(e, "traer", .Bajar, .Apagado, "Pull", false, .Vcs { accion: .Traer }, mut v)
+            boton_icono(e, "publicar", .Subir, .Apagado, "Push", false, .Vcs { accion: .Publicar }, mut v)
+            v.spacer("aire", .Fill, .Fixed { pt: 1.0 })
+            if f.vcs is .Kai { boton_icono(e, "deshacer", .Deshacer, .Apagado, "Undo the last operation", false, .Vcs { accion: .Deshacer }, mut v) }
+        }
+    }
+}
+
+// --- Lineage ---
+
+priv fn App.hilo_iniciador(s: App) -> Option<Lugar> {
+    let o = s.origen_del_hilo()?
+    if o.clase is .Subagente { .Some(s.resolver_lugar(o.lugar)) } else { .None }
+}
+
+pub fn App.hay_linaje(s: App) -> bool { !s.subagentes.is_empty() || s.hilo_iniciador() is .Some(_) || !s.laterales().is_empty() }
+
+priv fn titulo_de_linaje(s: App) -> str {
+    let corriendo = [a.id.clone() for a in s.subagentes if a.corriendo()].len()
+    if corriendo > 0 { "Lineage · $corriendo running" } else { "Lineage" }
+}
+
+/// El menú que sale sobre una fila de Lineage, donde se la tocó.
+pub struct MenuDeEnlace { pub fila: ui.Id, pub enlace: str, pub x: f32, pub y: f32 }
+
+/// Vacío mientras no se sabe en qué hilo trabaja.
+pub fn App.enlace_del_subagente(s: App, a: Subagente) -> str {
+    if a.hijo.is_empty() { return "" }
+    enlace_de_hilo(if a.servidor_hijo.is_empty() { s.servidor } else { a.servidor_hijo }, a.hijo)
+}
+
+pub fn App.enlace_del_padre(s: App) -> str {
+    let .Some(p) = s.hilo_iniciador() else { return "" }
+    if p.hilo.is_empty() || p.servidor.is_empty() { "" } else { enlace_de_hilo(p.servidor, p.hilo) }
+}
+
+/// En el celular sale al mantener apretada la fila.
+pub fn App.menu_de_linaje(_s: App, fila: ui.Id, enlace: str) -> Option<Msg> {
+    if enlace.is_empty() { .None } else { .Some(.MenuDeEnlace { menu: MenuDeEnlace { fila, enlace: enlace.clone(), x: 40.0, y: 40.0 } }) }
+}
+
+/// Se registra sobre la fila entera, como `menu_de_fila`.
+priv fn secundario_de_linaje(fila: ui.Id, enlace: str, mut v: ui.View<Msg>) {
+    if enlace.is_empty() { return }
+    v.on_input { move ev =>
+        match ev.kind {
+            .Down { button, .. } => if button is .Right || (button is .Left && ev.mods.ctrl && std.os.macos()) {
+                .Send(.MenuDeEnlace { menu: MenuDeEnlace { fila, enlace: enlace.clone(), x: ev.x, y: ev.y } })
+            } else { .Pass },
+            _ => .Pass,
+        }
+    }
+}
+
+/// Los que corren y, plegados, los que ya terminaron.
+priv fn agentes(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    if s.hilo_iniciador() is .Some(p) {
+        let nombre = if p.titulo.is_empty() { "Parent thread" } else { p.titulo.clone() }
+        let ancho = if e.movil { e.ancho - 16.0 } else { ANCHO_FICHA - 12.0 }
+        let letra = v.lookup_style(e.apagado).font
+        v.row("padre", ui.Box { w: .Fill, h: .Fixed { pt: if e.movil { 44.0 } else { 32.0 * e.k } }, gap: 8.0, align: .Center, style: e.fila }) { mut v =>
+            if s.abrir_remitente(p) is .Some(abrir) { v.on_click(abrir) }
+            v.describe(0, "Parent thread, $nombre")
+            icono(e, "icono", .Hilos, .Apagado, 16.0, mut v)
+            v.text("nombre", encajar(nombre, letra, letra.effective_pt(), ancho - 32.0 - 16.0 * e.k, mut v), e.apagado)
+        }
+        if !e.movil { secundario_de_linaje(v.scope_id().child("padre"), s.enlace_del_padre(), mut v) }
+    }
+    let previos: u64 = 0
+    for a in s.subagentes { if a.corriendo() { agente(s, e, a, mut v) } else { previos += 1 } }
+    if previos == 0 { return }
+    v.row("previos", ui.Box { w: .Fill, gap: 5.0, align: .Center, style: e.fila }) { mut v =>
+        v.on_click(.AlternarPrevios)
+        v.text("texto", "Previous agents", e.apagado)
+        v.text("cuantos", "$previos", e.tenue)
+        icono(e, "flecha", if s.previos_abiertos { .Abajo } else { .Derecha }, .Apagado, 14.0, mut v)
+    }
+    if s.previos_abiertos { for a in s.subagentes { if !a.corriendo() { agente(s, e, a, mut v) } } }
+}
+
+/// En el celular ocupa la pantalla.
+priv fn linaje(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    v.col("lineage", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        arriba(s, e, mov(.Linaje), titulo_de_linaje(s), "", 0, mut v) { mut _v => () }
+        v.scroll("agentes", ui.Box { w: .Fill, h: .Fill, gap: 4.0, pad: ui.Insets.xy(8.0, 10.0) }) { mut v =>
+            agentes(s, e, mut v)
+            lista_de_laterales(s, e, mut v)
+        }
+    }
+}
+
+/// Igual a AgentElapsed compacto de T3. Al terminar se congela la duración.
+pub fn Subagente.tiempo(a: Subagente, ahora: str) -> str {
+    let inicio = segundos_de(a.desde)
+    let fin = segundos_de(if a.corriendo() { ahora } else { a.hasta })
+    if inicio == 0 || fin == 0 { return "" }
+    let n = std.num.max(0i64, fin - inicio)
+    if n < 60 { "${n}s" } else if n < 3600 { "${n / 60}m" } else if n < 36000 { "${n / 3600}h ${dos(n / 60 % 60)}m" } else { "${n / 3600}h" }
+}
+
+priv fn agente(s: App, e: Estilos, a: Subagente, mut v: ui.View<Msg>) {
+    let tiempo = a.tiempo(s.ahora)
+    let parar = a.frenable() && (e.movil || tiempo.is_empty() || v.hover_within(v.scope_id().child("agente-${a.id}")))
+    v.row("agente-${a.id}", ui.Box { w: .Fill, gap: 4.0, align: .Center }) { mut v =>
+        let lado: f32 = if !parar { 0.0 } else if e.movil { 48.0 } else { 32.0 }
+        let reloj = if parar && !e.movil { "" } else { tiempo.clone() }
+        let reserva = if reloj.is_empty() { 0.0f32 } else { 10.0 + v.measure_text(reloj, v.lookup_style(e.tenue).font) }
+        let entra = if e.movil { e.ancho - 16.0 } else { ANCHO_FICHA - 12.0 } - 32.0 - 18.0 * e.k - lado - reserva
+        v.row("abrir", ui.Box { w: .Fill, h: .Fixed { pt: if e.movil { 44.0 } else { 30.0 * e.k } }, gap: 10.0, align: .Center, style: e.fila }) { mut v =>
+            if a.hijo.len() > 0 { v.on_click(.AbrirHijo { hijo: Lugar { servidor: a.servidor_hijo.clone(), hilo: a.hijo.clone(), titulo: a.titulo.clone() }, nombre: a.nombre_servidor.clone() }) }
+            let p = paleta(e.oscuro, e.movil)
+            let color = match a.estado {
+                "running" => p.enlace,
+                "failed" | "error" => p.mal,
+                "completed" | "succeeded" => p.bien,
+                "waiting" | "pending" => p.aviso,
+                _ => p.tenue,
+            }
+            let punto = v.style(ui.Style { bg: .Some(hex(color)), border: .Some(p.tarjeta), border_w: 1.0, radius: 5.0 * e.k })
+            v.stack("logo", ui.Box { w: .Fixed { pt: 18.0 * e.k }, h: .Fixed { pt: 18.0 * e.k } }) { mut v =>
+                icono(e, "marca", s.logo_del_agente(a.proveedor), .Apagado, 16.0, mut v)
+                v.col("esquina", ui.Box { w: .Fill, h: .Fill, align: .End, justify: .End }) { mut v =>
+                    v.rect("punto", ui.Box { w: .Fixed { pt: 8.0 * e.k }, h: .Fixed { pt: 8.0 * e.k }, style: punto })
+                }
+            }
+            let estilo = if a.corriendo() { e.renglon } else { e.apagado }
+            let letra = v.lookup_style(estilo).font
+            v.text_box("titulo", encajar(en_un_renglon(a.titulo), letra, letra.effective_pt(), entra, mut v), .Fill, .Hug, estilo)
+            if !reloj.is_empty() { v.text("tiempo", reloj, e.tenue) }
+            v.describe(0, std.text.join([x.clone() for x in [a.titulo.clone(), a.estado.clone(), a.progreso.clone(), a.nombre_servidor.clone()] if !x.is_empty()], " · "))
+        }
+        if parar { boton_icono_de(e, "frenar", (.Parar, .Apagado, 14.0), if e.movil { 44.0 } else { 28.0 }, "Stop ${a.titulo}", e.de_icono, .FrenarSubagente { id: a.id.clone() }, mut v) }
+    }
+    if !e.movil { secundario_de_linaje(v.scope_id().child("agente-${a.id}"), s.enlace_del_subagente(a), mut v) }
+}
+
+priv fn campo_rama(crear: bool) -> ui.Id {
+    ui.key("raiz").child("ramas").child("lugar").child("panel").child("entrada").child(if crear { "nombre" } else { "buscar" })
+}
+
+priv fn menu_ramas(s: App, e: Estilos, f: FichaVcs, entra: f32, mut v: ui.View<Msg>) {
+    let filtro = s.rama_nueva.trim().lower()
+    let ramas = [r.clone() for r in f.ramas if r.lower().contains(filtro)]
+    v.row("entrada", ui.Box { w: .Fill, h: .Fixed { pt: 34.0 }, align: .Center, gap: 4.0 }) { mut v =>
+        v.field(if s.creando_rama { "nombre" } else { "buscar" }, if s.creando_rama { "Branch name" } else { "Search branches..." }, s.rama_nueva, ui.FieldSpec { h: .Fixed { pt: 32.0 }, style: if s.rama_nueva.is_empty() { e.limpio_vacio } else { e.limpio } }, { move texto => .EscribirRama { texto } })
+        if s.creando_rama {
+            let crear = Msg.Vcs { accion: .CrearRama { nombre: s.rama_nueva.clone() } }
+            v.on_key(.Enter, ui.Mods {}, crear.clone())
+            boton_icono(e, "crear", .Tilde, .Apagado, "Create branch", false, crear, mut v)
+        } else if !filtro.is_empty() && !ramas.is_empty() { v.on_key(.Enter, ui.Mods {}, .Vcs { accion: .CambiarRama { nombre: ramas[0].clone() } }) }
+    }
+    if s.creando_rama { return }
+    opcion_de_lista(e, ("nueva", "New branch...", ""), .Mas, false, .NuevaRama, mut v)
+    if ramas.is_empty() { return }
+    raya_de_lista(e, "division", mut v)
+    let alto = std.num.max(30.0, std.num.min(260.0, entra - 78.0))
+    v.scroll("lista", ui.Box { w: .Fill, max_h: alto, gap: 2.0 }) { mut v =>
+        for r in ramas {
+            let aca = r == f.rama
+            v.row("r-$r", ui.Box { w: .Fill, h: .Fixed { pt: 30.0 }, gap: 6.0, align: .Center, style: if aca { e.fila_elegida } else { e.fila } }) { mut v =>
+                v.on_click(if aca { .AlternarRamas } else { .Vcs { accion: .CambiarRama { nombre: r.clone() } } })
+                let letra = v.lookup_style(e.chico).font
+                v.text_box("texto", encajar(r, letra, letra.effective_pt(), 204.0, mut v), .Fill, .Hug, e.chico)
+                if aca { icono(e, "esta", .Tilde, .Apagado, 14.0, mut v) }
+            }
+        }
+    }
+}

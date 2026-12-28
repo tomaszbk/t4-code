@@ -1,0 +1,222 @@
+/// Un cambio de proveedor dentro del mismo hilo. Sólo se guardan los extremos
+/// del traspaso, sin copiar el resumen de contexto que recibe el agente.
+namespace t4
+
+@derive(std.Json) pub struct TraspasoContexto {
+    pub de: Vec<Eleccion> = []
+    pub a: Eleccion
+}
+
+/// Cambio de modelo o de esfuerzo dentro del mismo proveedor (`modelSwitch`).
+@derive(Eq, std.Json) pub struct CambioModelo {
+    pub de: Eleccion
+    pub a: Eleccion
+}
+
+priv fn leer_cambio_modelo(c: std.json.Cursor) -> Option<CambioModelo> fails { std.json.Bad } {
+    let ms = hay(c, "modelSwitch") ?? return .None
+    let de = leer_eleccion(hay(ms, "from") ?? return .None)? ?? return .None
+    let a = leer_eleccion(hay(ms, "to") ?? return .None)? ?? return .None
+    .Some(CambioModelo { de, a })
+}
+
+priv fn texto_ajuste(e: Eleccion, id: str) -> Option<str> {
+    for a in e.ajustes {
+        if a.id == id && a.valor is .Texto { texto } && !texto.is_empty() { return .Some(texto.clone()) }
+    }
+    .None
+}
+
+priv fn rotulo_esfuerzo(valor: str) -> str {
+    match valor.lower() {
+        "default" => "Default",
+        "minimal" => "Minimal",
+        "low" => "Low",
+        "medium" => "Medium",
+        "high" => "High",
+        "xhigh" => "Extra High",
+        "max" => "Max",
+        "ultra" => "Ultra",
+        "persistent" => "Persistent",
+        _ => if valor.len() > 0 && valor.byte(0) >= 'a' && valor.byte(0) <= 'z' { "${valor[..1].upper()}${valor[1..valor.len()]}" } else { valor.clone() },
+    }
+}
+
+priv fn App.esfuerzo_de_eleccion(s: App, e: Eleccion) -> Option<(str, str)> {
+    if s.config_de(s.servidor) is .Some(c) && c.proveedor(e.instancia) is .Some(p) && p.modelo(e.modelo) is .Some(m) {
+        for o in m.opciones {
+            if !o.es_esfuerzo() { continue }
+            let val = texto_ajuste(e, o.id)
+            if val is .None && o.actual is .Some(.Texto { texto }) && !texto.is_empty() { val = .Some(texto.clone()) }
+            let v = val ?? return .None
+            for i in 0..o.valores.len() {
+                if o.valores[i] == v {
+                    let lbl = if i < o.rotulos.len() && !o.rotulos[i].trim().is_empty() { o.rotulos[i].trim() } else { rotulo_esfuerzo(v) }
+                    return .Some((v, lbl))
+                }
+            }
+            return .Some((v.clone(), rotulo_esfuerzo(v)))
+        }
+    }
+    for id in ["reasoningEffort", "effort", "thought_level", "reasoning_effort", "variant", "reasoning", "thinking_level", "thinking"] {
+        if texto_ajuste(e, id) is .Some(v) { return .Some((v.clone(), rotulo_esfuerzo(v))) }
+    }
+    .None
+}
+
+/// Lo que cambió entre un turno y el siguiente dentro del mismo proveedor (`High → Medium`, modelo o ambos).
+pub fn App.nota_cambio_modelo(s: App, cm: CambioModelo) -> str {
+    let cambio_modelo = cm.de.modelo != cm.a.modelo
+    let esf_de = s.esfuerzo_de_eleccion(cm.de)
+    let esf_a = s.esfuerzo_de_eleccion(cm.a)
+    let cambio_esfuerzo = esf_de is .Some(a) && esf_a is .Some(b) && a.0 != b.0
+    if !cambio_modelo && !cambio_esfuerzo { return "" }
+    let partes_de: Vec<str> = []
+    let partes_a: Vec<str> = []
+    if cambio_modelo {
+        let (_, n_de) = nombre_traspaso(s, cm.de)
+        let (_, n_a) = nombre_traspaso(s, cm.a)
+        partes_de.push(move n_de)
+        partes_a.push(move n_a)
+    }
+    if cambio_esfuerzo && esf_de is .Some(a) && esf_a is .Some(b) {
+        partes_de.push(a.1.clone())
+        partes_a.push(b.1.clone())
+    }
+    "${std.text.join(partes_de, " ")} → ${std.text.join(partes_a, " ")}"
+}
+
+priv fn leer_traspaso(c: std.json.Cursor) -> TraspasoContexto fails { std.json.Bad } {
+    let t = TraspasoContexto { a: Eleccion { instancia: txt(c, "toProviderInstanceId"), modelo: txt(c, "toModel") } }
+    cada(c, "fromModelSelections") { x =>
+        let instancia = txt(x, "instanceId")
+        if !instancia.is_empty() { t.de.push(Eleccion { instancia, modelo: txt(x, "model") }) }
+    }?
+    if t.de.is_empty() {
+        cada(c, "fromProviderInstanceIds") { x =>
+            let instancia = x.as_str()?
+            if !instancia.is_empty() { t.de.push(Eleccion { instancia, modelo: "" }) }
+        }?
+    }
+    t
+}
+
+/// En historiales anteriores a fromModelSelections se usa la última corrida
+/// de cada proveedor anterior al traspaso. El modelo de hoy puede ser otro.
+priv fn completar_traspasos(mut items: Vec<Item>, p: std.json.Cursor) fails { std.json.Bad } {
+    let faltan = for it in items {
+        if it.traspaso is .Some(t) {
+            if t.a.modelo.is_empty() { break true }
+            let incompleto = for a in t.de { if a.modelo.is_empty() { break true } } else { false }
+            if incompleto { break true }
+        }
+    } else { false }
+    if !faltan { return }
+    let corridas: Vec<(str, u64, str, str)> = []
+    cada(p, "runs") { r =>
+        if hay(r, "modelSelection") is .Some(m) {
+            let instancia = txt(r, "providerInstanceId")
+            if instancia.is_empty() { instancia = txt(m, "instanceId") }
+            corridas.push((txt(r, "id"), r.u64_or("ordinal", 0)?, instancia, txt(m, "model")))
+        }
+    }?
+    for it in mut items {
+        let .Some(actual) = it.traspaso else { continue }
+        let t = actual.clone()
+        let antes = std.u64.MAX
+        for r in corridas { if r.0 == it.corrida {
+            antes = r.1
+            if t.a.modelo.is_empty() && r.2 == t.a.instancia { t.a.modelo = r.3.clone() }
+            break
+        } }
+        for origen in mut t.de {
+            if !origen.modelo.is_empty() { continue }
+            let ultimo = 0u64
+            for r in corridas { if r.1 >= ultimo && r.1 < antes && r.2 == origen.instancia {
+                origen.modelo = r.3.clone()
+                ultimo = r.1
+            } }
+        }
+        it.traspaso = .Some(move t)
+    }
+}
+
+priv fn es_digito_corto(s: str) -> bool {
+    if s.is_empty() || s.len() > 2 { return false }
+    for b in std.bytes.of_str(s) { if b < '0' || b > '9' { return false } }
+    true
+}
+
+priv fn nombre_traspaso(s: App, quien: Eleccion) -> (Icono, str) {
+    let nombre = quien.modelo.trim()
+    let logo = logo_de(quien.instancia)
+    if s.equipo(s.servidor) is .Some(i) && s.equipos[i].config is .Some(c) {
+        for p in c.proveedores {
+            if p.instancia != quien.instancia { continue }
+            logo = p.logo()
+            if c.lejos(quien.instancia) is .Some(l) { logo = logo_de(l.tipo) }
+            if p.modelo(quien.modelo) is .Some(m) { nombre = m.nombre.trim() }
+            if nombre.is_empty() { nombre = p.nombre_de_cuenta() }
+            break
+        }
+    }
+    if nombre.is_empty() { nombre = nombre_de_agente(quien.instancia) }
+    for prefijo in ["gpt-", "gpt ", "gemini ", "gemini-", "claude ", "claude-"] {
+        if nombre.len() <= prefijo.len() || !nombre.lower().starts_with(prefijo) { continue }
+        nombre = nombre[prefijo.len()..nombre.len()].trim()
+        let partes = nombre.split("-")
+        let armado = ""
+        for i in 0..partes.len() {
+            let x = partes[i]
+            if !x.is_empty() && x.byte(0) >= 'a' && x.byte(0) <= 'z' { x = "${x[..1].upper()}${x[1..x.len()]}" }
+            if i > 0 { armado.push(if es_digito_corto(partes[i - 1]) && es_digito_corto(partes[i]) { "." } else { " " }) }
+            armado.push(x)
+        }
+        nombre = armado
+        break
+    }
+    (logo, nombre)
+}
+
+priv fn fila_traspaso(s: App, e: Estilos, clave: str, it: Item, mut v: ui.View<Msg>) {
+    let .Some(t) = it.traspaso else { return }
+    let letra = ui.Font.sized(14.0 * e.k, ui.FACE_MEDIUM)
+    let titulo = if it.activo { "Context handoff pending" } else { "Context handoff" }
+    let rotulo = if it.fallo { e.mal } else { e.apagado }
+    let parte = (16.0 + 10.0) * e.k + v.measure_text(titulo, v.lookup_style(rotulo).font)
+    let gap = 6.0 * e.k
+    let modelos = [nombre_traspaso(s, a) for a in t.de]
+    if !t.a.instancia.is_empty() || !t.a.modelo.is_empty() { modelos.push(nombre_traspaso(s, t.a)) }
+    v.col(clave, ui.Box { w: .Fill, gap: 3.0 * e.k }) { mut v =>
+        let fila = v.open_row("fila", ui.Box { w: .Fill, align: .Center, gap })
+        icono(e, "icono", .Traspaso, if it.fallo { .Mal } else { .Apagado }, 16.0, mut v)
+        v.text("titulo", titulo, rotulo)
+        let usado = parte
+        for i in 0..modelos.len() {
+            let (logo, nombre) = modelos[i]
+            let destino = i > 0 && i + 1 == modelos.len()
+            let separador = if i == 0 { 0.0f32 } else if destino { 14.0 * e.k + gap } else { v.measure_text(",", letra) + gap }
+            let fijo = separador + 14.0 * e.k + gap
+            let ancho = fijo + v.measure_text(nombre, letra)
+            if usado + gap + ancho > e.columna {
+                v.end(move fila)
+                fila = v.open_row("fila-$i", ui.Box { w: .Fill, align: .Center, gap })
+                usado = 0.0
+            }
+            if destino { icono(e, "flecha", .Adelante, .Tenue, 14.0, mut v) }
+            else if i > 0 && usado > 0.0 { v.text("coma-$i", ",", e.tenue) }
+            icono(e, "proveedor-$i", logo, if logo is .Codex { .Tenue } else { .Apagado }, 14.0, mut v)
+            let p = paleta(e.oscuro, e.movil)
+            let tinta = match logo {
+                .Antigravity => 0x5b87bfu32,
+                .Claude => 0xd97757u32,
+                .Codex => if e.oscuro { 0xffffffu32 } else { 0x000000u32 },
+                _ => p.texto,
+            }
+            let texto = encajar(nombre, letra, letra.effective_pt(), e.columna - usado - fijo - gap, mut v)
+            v.text("modelo-$i", texto, v.style(ui.Style { color: .Some(hex(tinta)), font: letra, opacity: 0.7 }))
+            usado += gap + ancho
+        }
+        v.end(move fila)
+    }
+}

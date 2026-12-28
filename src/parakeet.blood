@@ -1,0 +1,328 @@
+/// Dictado con el modelo de voz del T3 de esta computadora. Si no tiene ninguno se ofrece Parakeet Ultra.
+/// Protocolo de T3 Code (MIT), packages/contracts/src/speech.ts y packages/shared/src/speech.ts.
+namespace t4
+
+pub enum PasoVoz {
+    /// Consultar y precargar el modelo elegido en T3.
+    Estado
+    /// Con consentimiento para elegirlo en T3 y, si hace falta, descargarlo.
+    Descargar
+    /// Descarta toda esta sesión, sin respuesta.
+    Cancelar
+    Transcribir { rutas: Vec<str>, ubicar: bool = false }
+}
+
+@derive(Eq) pub enum ResultadoVoz {
+    Listo
+    /// T3 no tiene un modelo de voz. Al consultar no se baja ni se elige ninguno.
+    Falta
+    Texto { texto: str, tiempos: Vec<u64> = [] }
+    Error { motivo: str }
+}
+
+priv const PARAKEET: str = "handy-computer/parakeet-ultra-gguf"
+priv const TOPE_PCM: u64 = 16_000 * 2 * 10
+priv const OPCIONES_VOZ: str = r#"{"speechLanguage":"auto","speechTranslateToEnglish":false,"speechCustomWords":[],"speechRemoveFillerWords":true,"speechSilenceFiltering":true}"#
+priv const VOZ_OCUPADA: str = "Local speech recognition is busy. Try again in a moment."
+priv const VOZ_TIEMPO: str = "Local speech recognition timed out."
+priv const PLAZO_TRANSCRIPCION: u64 = 120 * SEGUNDO
+priv const VOZ_SIN_ACCESO: str = "T4 needs permission to dictate. Pair this computer with T3 Code again."
+priv const VOZ_ANTIGUA: str = "Update T3 Code on this computer to use Parakeet Ultra."
+priv const VOZ_INESPERADA: str = "T3 Code returned an invalid speech response."
+priv const VOZ_NO_DISPONIBLE: str = "Local speech recognition is unavailable on this computer."
+
+priv struct FallaVoz { motivo: str, ocupada: bool = false }
+priv struct T3Voz { origen: str, ficha: str, pcm16: bool }
+
+/// Solo un origen, sin rutas, usuario, consulta ni fragmento. Fijar localhost a una IP
+/// numérica evita que una resolución de nombres mande el audio fuera del equipo.
+pub fn origen_voz(direccion: str) -> Option<str> {
+    if base_de(direccion)? != direccion { return .None }
+    let url = try { http.parse_url(direccion)? } catch { http.BadUrl { .. } => return .None }
+    let host = match url.host {
+        "localhost" | "127.0.0.1" => "127.0.0.1",
+        "[::1]" => "[::1]",
+        _ => return .None,
+    }
+    let esquema = if url.scheme is .Https { "https" } else { "http" }
+    .Some("$esquema://$host:${url.port}")
+}
+
+/// Nunca mostrar el cuerpo, el texto de un error de transporte ni las cabeceras de T3.
+priv fn error_voz(estado: u16, cuerpo: [u8]) -> FallaVoz {
+    let motivo = match estado {
+        401 | 403 => VOZ_SIN_ACCESO.clone(),
+        404 => VOZ_ANTIGUA.clone(),
+        409 | 429 => VOZ_OCUPADA.clone(),
+        400 => match txt(std.json.Cursor.new(cuerpo), "reason") {
+            "speech_busy" => return FallaVoz { motivo: VOZ_OCUPADA.clone(), ocupada: true },
+            "speech_unavailable" => VOZ_NO_DISPONIBLE.clone(),
+            "invalid_audio" => "T3 Code could not read this recording.",
+            _ => "T3 Code rejected the speech request.",
+        },
+        _ => "Local speech recognition failed (HTTP $estado).",
+    }
+    FallaVoz { motivo }
+}
+
+priv fn enviar_voz(move q: http.ClientRequest, ficha: str, plazo: u64) -> str needs { http.Client } fails { FallaVoz } {
+    let pedido = q.with_timeout(http.ClientTimeout { connect_ms: 3000, headers_ms: plazo, total_ms: plazo, idle_ms: 5000 }).with_max_response_bytes(1_048_576)
+    if !ficha.is_empty() {
+        pedido = try { pedido.with_bearer(ficha)? } catch { _ => fail FallaVoz { motivo: VOZ_SIN_ACCESO.clone() } }
+    }
+    defer http.internal.zeroize_client_request(mut pedido)
+    if std.tasks.scope_cancelled() { fail FallaVoz { motivo: "Dictation cancelled." } }
+    let resp = try { http.Client.execute(pedido)? } catch {
+        http.ClientError.Request { kind: .Timeout { .. }, .. } => fail FallaVoz { motivo: VOZ_TIEMPO.clone() },
+        _ => fail FallaVoz { motivo: "Could not reach T3 Code on this computer." },
+    }
+    if resp.status != 200 && resp.status != 204 { fail error_voz(resp.status, resp.bytes()) }
+    try { std.text.from_utf8_slice(resp.bytes())? } catch { std.Malformed { .. } => fail FallaVoz { motivo: VOZ_INESPERADA.clone() } }
+}
+
+/// Comprobar quién escucha en el puerto antes de entregar la credencial. Para las subidas,
+/// voicePcm16 está en el descriptor. supportsStreamPcm16 corresponde al WebSocket.
+priv fn t3_de_voz(s: Servidor) -> T3Voz needs { http.Client, Llavero } fails { FallaVoz, std.json.Bad } {
+    let origen = origen_voz(s.direccion) ?? fail FallaVoz { motivo: "Dictation requires T3 Code on this computer." }
+    let json = enviar_voz(http.ClientRequest.get("$origen/.well-known/t3/environment"), "", 5000)?
+    let c = std.json.Cursor.new(json)
+    if s.id.is_empty() || c.field("environmentId")?.as_str()? != s.id { fail FallaVoz { motivo: "The local T3 Code environment changed. Reconnect and try again." } }
+    let pcm16 = false
+    if hay(c, "capabilities") is .Some(cap) {
+        if !cap.bool_or("voiceTranscription", true)? { fail FallaVoz { motivo: VOZ_NO_DISPONIBLE.clone() } }
+        pcm16 = cap.bool_or("voicePcm16", false)?
+    }
+    let ficha = Llavero.leer(s.id) ?? fail FallaVoz { motivo: VOZ_SIN_ACCESO.clone() }
+    if ficha.is_empty() { fail FallaVoz { motivo: VOZ_SIN_ACCESO.clone() } }
+    T3Voz { origen, ficha, pcm16 }
+}
+
+priv fn T3Voz.consultar(t: T3Voz, ruta: str, plazo: u64) -> str needs { http.Client } fails { FallaVoz } {
+    enviar_voz(http.ClientRequest.get("${t.origen}/api/voice/$ruta"), t.ficha, plazo)?
+}
+
+priv fn T3Voz.modelo(t: T3Voz, accion: str, plazo: u64) -> str needs { http.Client } fails { FallaVoz } {
+    let q = http.ClientRequest.post("${t.origen}/api/voice/models/$accion").with_json_body("{\"modelId\":${js(PARAKEET)}}")
+    enviar_voz(move q, t.ficha, plazo)?
+}
+
+/// La sesión ya terminó. Si se cortó el enlace tampoco queda a quién avisar.
+priv fn cancelar_descarga_voz(move t: T3Voz) needs { http.Client } {
+    defer std.text.zeroize(mut t.ficha)
+    let _ = t.modelo("cancel", 5000) ?? return
+}
+
+priv struct EstadoParakeet { modelo: str, listo: bool }
+
+priv fn T3Voz.estado(t: T3Voz, plazo: u64) -> EstadoParakeet needs { http.Client } fails { FallaVoz, std.json.Bad } {
+    let json = t.consultar("status", plazo)?
+    let c = std.json.Cursor.new(json)
+    if !c.field("supported")?.as_bool()? { fail FallaVoz { motivo: VOZ_NO_DISPONIBLE.clone() } }
+    let modelo = c.field("modelId")?.as_str()?
+    if modelo.is_empty() { fail FallaVoz { motivo: VOZ_INESPERADA.clone() } }
+    let listo = match c.field("state")?.as_str()? {
+        "ready" => true,
+        "missing-model" => false,
+        "transcribing" => fail FallaVoz { motivo: VOZ_OCUPADA.clone(), ocupada: true },
+        _ => fail FallaVoz { motivo: VOZ_INESPERADA.clone() },
+    }
+    EstadoParakeet { modelo, listo }
+}
+
+@derive(Copy) priv enum InstalacionVoz { SinInstalar, Instalado, Activo }
+
+priv fn parakeet_en(json: str) -> InstalacionVoz fails { FallaVoz, std.json.Bad } {
+    let c = std.json.Cursor.new(json)
+    if c.bool_or("cancelled", false)? { fail FallaVoz { motivo: "The Parakeet Ultra download was cancelled." } }
+    let lista = c.field("models")?
+    while lista.next_elem()? is .Some(m) {
+        if m.field("id")?.as_str()? != PARAKEET { continue }
+        return match m.field("state")?.as_str()? {
+            "downloadable" => .SinInstalar,
+            "installed" => if m.field("active")?.as_bool()? { .Activo } else { .Instalado },
+            "downloading" | "verifying" => fail FallaVoz { motivo: "T3 Code is already installing Parakeet Ultra. Try again when it finishes." },
+            _ => fail FallaVoz { motivo: VOZ_INESPERADA.clone() },
+        }
+    }
+    fail FallaVoz { motivo: VOZ_ANTIGUA.clone() }
+}
+
+priv fn T3Voz.preparar(t: T3Voz, estado: EstadoParakeet, elegir: bool, descarga: std.sync.Mutex<Option<T3Voz>>) -> ResultadoVoz
+    needs { http.Client } fails { FallaVoz, std.json.Bad } {
+    if !estado.listo {
+        let modelo = parakeet_en(t.consultar("models", 15_000)?)?
+        // Ya instalado se elige sin preguntar, como en Rune.
+        if !elegir && modelo is .SinInstalar { return .Falta }
+        if modelo is .SinInstalar {
+            descarga.with { mut d => d = .Some(t.clone()) }
+            let respuesta = try t.modelo("download", 30 * 60_000)
+            if !std.tasks.scope_cancelled() {
+                let vieja = descarga.with { mut d => std.mem.take(mut d) }
+                match move vieja { .Some(copia) => std.text.zeroize(mut copia.ficha), .None => () }
+            }
+            modelo = match move respuesta {
+                .Ok(json) => parakeet_en(json)?,
+                .Err(e) => fail FallaVoz { motivo: "Could not download Parakeet Ultra. ${e.motivo}" },
+            }
+            if modelo is .SinInstalar { fail FallaVoz { motivo: "The Parakeet Ultra download did not finish." } }
+        }
+        if modelo is .Instalado {
+            // Alguien pudo cambiar la selección durante la descarga.
+            let actual = t.estado(15_000)?
+            if !actual.listo && actual.modelo != estado.modelo { fail FallaVoz { motivo: "The speech model changed in T3 Code. Try again." } }
+            if !actual.listo && !(parakeet_en(t.modelo("select", 15_000)?)? is .Activo) { fail FallaVoz { motivo: "Could not select Parakeet Ultra in T3 Code." } }
+        }
+        if !t.estado(15_000)?.listo { fail FallaVoz { motivo: "Parakeet Ultra is not ready in T3 Code." } }
+    }
+    let _ = enviar_voz(http.ClientRequest.post("${t.origen}/api/voice/models/prepare"), t.ficha, 120_000)?
+    .Listo
+}
+
+/// PCM16 LE mono a 16 kHz. El bit alto del largo de las opciones indica PCM16.
+/// Los servidores anteriores leen Float32 LE, con -32768 representado como -1.
+priv fn trama_voz(pcm: [u8], pcm16: bool) -> Vec<u8> {
+    let out = std.bytes.Writer.with_capacity(4 + OPCIONES_VOZ.len() + pcm.len() * if pcm16 { 1 } else { 2 })
+    let marca = if pcm16 { 0x8000_0000u32 } else { 0u32 }
+    out.push_u32_le(OPCIONES_VOZ.len().to_u32() | marca)
+    out.push_bytes(OPCIONES_VOZ)
+    if pcm16 { out.push_bytes(pcm) } else {
+        let r = std.bytes.Reader.new(pcm)
+        while r.u16_le() is .Some(n) {
+            let muestra = (n ^ 0x8000).to_i32() - 32768
+            out.push_u32_le((muestra.to_f32() / 32768.0).to_bits())
+        }
+    }
+    out.into_vec()
+}
+
+/// La app decide cuándo borrar la toma. Solo leer un archivo privado directamente en la
+/// carpeta de la sesión. El tamaño se comprueba y limita sobre el mismo descriptor.
+priv fn leer_pcm(sesion: str, ruta: str) -> Vec<u8> needs { std.sys.Fs } fails { FallaVoz } {
+    let no = FallaVoz { motivo: "Could not read this private recording." }
+    if sesion.is_empty() || !ruta.starts_with("/") || !ruta.ends_with(".pcm") || ruta.contains("\u{0}") || std.path.normalize(ruta) != ruta { fail no }
+    let carpeta = std.path.parent(ruta) ?? fail no
+    if nombre_de(carpeta) != sesion { fail no }
+    try {
+        let dir = std.sys.Fs.stat(carpeta)?
+        if dir.kind != .Dir || (dir.mode & 0o077) != 0 { fail no }
+        let archivo = std.sys.Fs.open(ruta, .ReadNonBlockNoFollow)?
+        defer { let _ = try std.sys.Fs.close(move archivo) }
+        let st = std.sys.Fs.stat_fd(archivo)?
+        if st.kind != .File || (st.mode & 0o077) != 0 || st.nlink != 1 || st.len == 0 || st.len > TOPE_PCM || st.len % 2 != 0 { fail no }
+        let datos = std.bytes.Bytes.with_capacity(st.len)
+        if std.sys.Fs.read_at(archivo, 0, st.len, mut datos)? != st.len { fail no }
+        datos.into_vec()
+    } catch {
+        std.sys.IoError { .. } => fail no,
+        FallaVoz { motivo, .. } => fail FallaVoz { motivo },
+    }
+}
+
+/// El transporte interpreta cero como "sin límite".
+priv fn plazo_audio(vence: u64) -> u64 needs { std.sys.Clock } fails { FallaVoz } {
+    if std.tasks.scope_cancelled() { fail FallaVoz { motivo: "Dictation cancelled." } }
+    let ms = std.u64.saturating_sub(vence, std.sys.Clock.now()) / 1_000_000
+    if ms == 0 { fail FallaVoz { motivo: VOZ_TIEMPO.clone() } }
+    ms
+}
+
+/// Mantener el turno y la misma grabación hasta obtener un resultado definitivo.
+/// T3 puede ocuparse entre status y transcribe. Volver a validar el modelo antes
+/// de cada envío y descontar tanto las esperas como el HTTP del mismo plazo.
+priv fn transcribir_pcm(t: T3Voz, pcm: [u8], vence: u64, parcial: bool) -> str
+    needs { std.sys.Clock, http.Client } fails { FallaVoz } {
+    let trama = trama_voz(pcm, t.pcm16)
+    defer std.crypto.Wipe.wipe_in_place(mut trama)
+    for pausa in [0u64, 100, 200, 400, 800, 800, 800] {
+        if parcial && pausa > 0 { break }
+        // La cancelación de la sesión también interrumpe la espera entre intentos.
+        if plazo_audio(vence)? <= pausa { fail FallaVoz { motivo: VOZ_TIEMPO.clone() } }
+        for _ in 0..(pausa / 25) {
+            std.sys.Clock.sleep(std.time.millis(25))
+            let _ = plazo_audio(vence)?
+        }
+        try {
+            let estado = t.estado(std.num.min(plazo_audio(vence)?, 15_000))?
+            if !estado.listo { fail FallaVoz { motivo: "Set up a speech model in T3 Code before dictating." } }
+            let plazo = plazo_audio(vence)?
+            let q = http.ClientRequest.post("${t.origen}/api/voice/transcribe").with_bytes_body(trama.clone())
+            let json = enviar_voz(move q, t.ficha, plazo)?
+            return std.json.Cursor.new(json).field("text")?.as_str()?.trim()
+        } catch {
+            FallaVoz { motivo, ocupada } => if !ocupada { fail FallaVoz { motivo } },
+            std.json.Bad { .. } => fail FallaVoz { motivo: VOZ_INESPERADA.clone() },
+        }
+    }
+    fail FallaVoz { motivo: VOZ_OCUPADA.clone() }
+}
+
+/// Como en Rune, buscar en prefijos del audio cuándo terminó cada «acá».
+/// Solo al anotar con una ventana compartida, con el mismo modelo local. Si
+/// Parakeet se ocupa o vence el margen se conserva la frase completa.
+priv fn ubicar_senas(t: T3Voz, texto: str, pcm: [u8], vence: u64) -> Vec<u64> needs { std.sys.Clock, http.Client } {
+    let tiempos: Vec<u64> = []
+    let senas = [p.sena.clone() for p in cortes_voz(texto) if !p.sena.is_empty()]
+    let desde: u64 = 0
+    for i in 0..senas.len() {
+        let van: u64 = 0
+        for j in 0..i { if senas[j] == senas[i] { van += 1 } }
+        let (menos, mas) = (desde, pcm.len() / 2)
+        // 3200 muestras son 200 ms a 16 kHz.
+        while mas - menos > 3200 {
+            let medio = (menos + mas) / 2
+            let parte = transcribir_pcm(t, pcm[0..(2 * medio)], vence, true) ?? return tiempos
+            let oidas: u64 = 0
+            for p in cortes_voz(parte) { if p.sena == senas[i] { oidas += 1 } }
+            if oidas > van { mas = medio } else { menos = medio }
+        }
+        tiempos.push(mas / 16)
+        desde = menos
+    }
+    tiempos
+}
+
+priv fn transcribir_voz(t: T3Voz, sesion: str, rutas: [str], vence: u64, ubicar: bool) -> ResultadoVoz
+    needs { std.sys.Clock, std.sys.Fs, http.Client } fails { FallaVoz } {
+    let pcm: Vec<u8> = []
+    defer std.crypto.Wipe.wipe_in_place(mut pcm)
+    // Un dictado llega en varios archivos y se transcribe de una sola vez.
+    for ruta in rutas { pcm.push_bytes(leer_pcm(sesion, ruta)?) }
+    let texto = transcribir_pcm(t, pcm, vence, false)?
+    if !ubicar || !(intencion_voz(texto, false) is .Nota) { return .Texto { texto } }
+    let fin = std.num.min(vence, std.sys.Clock.now() + 1_500_000_000)
+    let tiempos = ubicar_senas(t, texto, pcm, fin)
+    .Texto { texto, tiempos }
+}
+
+/// No cortar el dictado al arrancar si T3 todavía termina la frase anterior.
+/// Sólo se repite el GET de estado, nunca una descarga ni la selección del modelo.
+priv fn estado_para_dictar(t: T3Voz) -> EstadoParakeet needs { http.Client, std.sys.Clock } fails { FallaVoz } {
+    for espera in [0u64, 100, 200, 400, 800] {
+        for _ in 0..espera / 25 {
+            if std.tasks.scope_cancelled() { fail FallaVoz { motivo: "Dictation cancelled." } }
+            std.sys.Clock.sleep(std.time.millis(25))
+        }
+        try { return t.estado(15_000)? } catch {
+            FallaVoz { motivo, ocupada } => if !ocupada { fail FallaVoz { motivo } },
+            std.json.Bad { .. } => fail FallaVoz { motivo: VOZ_INESPERADA.clone() },
+        }
+    }
+    fail FallaVoz { motivo: VOZ_OCUPADA.clone() }
+}
+
+priv fn procesar_voz(p: PedidoVoz, descarga: std.sync.Mutex<Option<T3Voz>>) -> ResultadoVoz
+    needs { http.Client, Llavero, std.sys.Fs, std.sys.Clock } {
+    try {
+        let vence = std.sys.Clock.now() + PLAZO_TRANSCRIPCION
+        let t = t3_de_voz(p.servidor)?
+        defer std.text.zeroize(mut t.ficha)
+        match p.paso {
+            .Estado | .Descargar => t.preparar(estado_para_dictar(t)?, p.paso is .Descargar, descarga)?,
+            .Cancelar => fail FallaVoz { motivo: "Dictation cancelled." },
+            .Transcribir { rutas, ubicar } => transcribir_voz(t, p.sesion, rutas, vence, ubicar)?,
+        }
+    } catch {
+        FallaVoz { motivo, .. } => .Error { motivo },
+        std.json.Bad { .. } => .Error { motivo: VOZ_INESPERADA.clone() },
+    }
+}

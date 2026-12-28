@@ -1,0 +1,415 @@
+/// Los íconos: de SVG a imágenes del color y el tamaño exactos con que se dibujan. `ui` no tiñe imágenes, así
+/// que hay una por cada tinta. Cada uno se arma la primera vez que se ve, y de nuevo si cambia el tema o el tamaño de la letra.
+namespace t4
+
+/// De qué color va un ícono. `Propia` deja los suyos.
+@derive(Copy, Eq, Show) pub enum Tinta { Texto, Apagado, Tenue, Inerte, Sobre, Acento, Info, Cita, Bien, Aviso, Mal, Indigo, Parar, Propia }
+
+/// Cuál, de qué color y de cuántos puntos.
+@derive(Copy, Eq) pub struct ClaveIcono { pub cual: Icono, pub tinta: Tinta, pub pt: f32 }
+
+/// Un ícono dibujado que la ventana todavía no tiene.
+pub struct IconoNuevo { pub clave: ClaveIcono, pub lado: u64, pub rgba: Vec<u8> }
+
+pub struct Iconos {
+    pub listos: Vec<(ClaveIcono, ui.ImageId)> = []
+    pub nuevos: Vec<IconoNuevo> = []
+    /// Si la ventana ya tiene a Menlo en `FACE_USER`; `None`, si todavía no se le pidió.
+    pub menlo: Option<bool> = .None
+    /// Para qué tema, densidad y tamaño de letra son.
+    priv hechos: Option<(bool, f32, f32)> = .None
+}
+
+priv fn sumar(mut out: Vec<ClaveIcono>, cuales: [Icono], tintas: [Tinta], pt: f32) {
+    for i in cuales { for t in tintas { out.push(ClaveIcono { cual: i, tinta: t, pt }) } }
+}
+
+/// Todos los que se usan en alguna pantalla. Uno que falte acá se ve como un `?`.
+priv fn juego() -> Vec<ClaveIcono> {
+    let out: Vec<ClaveIcono> = []
+    sumar(mut out, [
+        .Buscar, .Filtrar, .Nuevo, .Engranaje, .Equipo, .Equipos, .Consumo, .Rama, .Cambios, .Carpeta, .CarpetaNueva, .CarpetaGit, .Archivo
+        .Detalles, .PanelAbajo, .Terminal, .Adjuntar, .Microfono, .Mas, .Cerrar, .Agente, .Hilos, .Opciones, .Recargar, .Abajo, .Derecha
+        .Atras, .Candado, .Edita, .Escudo, .SinEscudo, .Plan, .Kai, .ALaCola, .Commit, .Bajar, .Subir, .Deshacer, .Tilde, .Suelto, .Afuera
+        .Arriba, .Redirigir, .Lapiz, .Pausa, .Guardar, .Borrar, .Sol, .Luna, .Mundo, .Destellos, .Llave, .Ojo, .OjoCerrado, .Enchufe, .Escanear, .Fijar, .Soltar, .Desperto
+    ], [.Texto, .Apagado], 16.0)
+    sumar(mut out, [.Consola, .Nuevo, .Ojo, .Buscar, .Mundo, .Llave, .Martillo, .Cerebro], [.Tenue, .Mal], 16.0)
+    sumar(mut out, [.Imagen], [.Tenue, .Texto, .Apagado], 16.0)
+    sumar(mut out, [.Imagen, .GitHub], [.Texto], 14.0)
+    sumar(mut out, [.Engranaje, .Equipos, .Consumo], [.Apagado], 20.0)
+    sumar(mut out, [.Traspaso], [.Apagado, .Mal], 16.0)
+    sumar(mut out, [.Codex, .Adelante], [.Tenue], 14.0)
+    sumar(mut out, [.Rayo], [.Aviso], 14.0)
+    sumar(mut out, [.Hilos], [.Bien], 14.0)
+    sumar(mut out, [.Archivo, .Mundo], [.Info], 14.0)
+    sumar(mut out, [.Seguir, .Detener, .Responder], [.Apagado], 16.0)
+    sumar(mut out, [.Automatica], [.Apagado, .Texto], 16.0)
+    sumar(mut out, [.Automatica, .Candado], [.Apagado], 18.0)
+    sumar(mut out, [.Atras, .Adelante], [.Inerte], 14.0)
+    sumar(mut out, [.BarraCerrar, .BarraAbrir, .Minimizar, .Agrandar, .Achicar, .Adelante], [.Apagado], 16.0)
+    sumar(mut out, [.Atras, .Adelante, .Copiar, .Bifurcar, .Responder, .Abajo, .Derecha, .Esperando, .Pausa, .Agente, .Tilde, .Archivo, .Buscar, .Lapiz, .Terminal, .Mundo, .Engranaje, .Sube, .Baja, .Aguja, .Hilos, .Ajustar, .Cerebro, .Carpeta, .CarpetaGit, .Rama], [.Apagado], 14.0)
+    sumar(mut out, [.Abajo, .Arriba, .Derecha, .Vuelve, .Cerrar, .Tilde, .Redirigir], [.Apagado], 12.0)
+    sumar(mut out, [.Arriba], [.Apagado], 14.0)
+    sumar(mut out, [.Tilde], [.Acento], 18.0)
+    sumar(mut out, [.Candado, .Edita, .Escudo, .SinEscudo], [.Apagado], 14.0)
+    sumar(mut out, [.Trabajando], [.Info, .Apagado], 14.0)
+    for cuadro in 0..8u8 { sumar(mut out, [.Giro { cuadro }], [.Info, .Apagado], 14.0) }
+    sumar(mut out, [.Hecho, .Tilde], [.Bien], 14.0)
+    sumar(mut out, [.Fallo], [.Mal], 14.0)
+    sumar(mut out, [.Permiso, .Clave, .Alerta], [.Aviso], 14.0)
+    sumar(mut out, [.Cerrar], [.Apagado, .Mal], 14.0)
+    sumar(mut out, [.Pregunta], [.Indigo], 14.0)
+    sumar(mut out, [.SinConexion], [.Apagado], 14.0)
+    sumar(mut out, [.Alerta], [.Mal], 14.0)
+    sumar(mut out, [.Agente], [.Apagado], 20.0)
+    sumar(mut out, [.Mas], [.Acento], 20.0)
+    sumar(mut out, [.Microfono], [.Apagado], 18.0)
+    sumar(mut out, [.Plan], [.Acento], 16.0)
+    sumar(mut out, [.Enviar], [.Sobre, .Tenue], 16.0)
+    sumar(mut out, [.Enviar], [.Tenue, .Apagado], 14.0)
+    sumar(mut out, [.ALaCola, .Tilde, .Seguir], [.Sobre], 16.0)
+    sumar(mut out, [.SinAlarma, .Deshacer, .Citar], [.Apagado], 14.0)
+    sumar(mut out, [.Citar, .Lapiz], [.Cita], 14.0)
+    sumar(mut out, [.Borrar, .Microfono], [.Apagado], 14.0)
+    sumar(mut out, [.Citar, .Lapiz], [.Info], 12.0)
+    sumar(mut out, [.Pausa], [.Info], 12.0)
+    sumar(mut out, [.Reloj], [.Apagado, .Texto], 12.0)
+    sumar(mut out, [.Desperto], [.Info], 12.0)
+    sumar(mut out, [.Reloj, .Copiar], [.Apagado], 16.0)
+    sumar(mut out, [.Reloj], [.Apagado, .Aviso], 14.0)
+    sumar(mut out, [.Desperto], [.Info], 14.0)
+    sumar(mut out, [.Fijar], [.Apagado], 12.0)
+    sumar(mut out, [.Nuevo], [.Aviso], 12.0)
+    sumar(mut out, [.Equipo, .Rama, .Carpeta, .CarpetaGit, .Suelto], [.Apagado], 14.0)
+    sumar(mut out, [.HayVersion, .PorReiniciar], [.Texto], 24.0)
+    sumar(mut out, [.Copiar, .Bifurcar, .Responder, .Lapiz, .Hilos], [.Apagado], 12.0)
+    sumar(mut out, [.Tilde], [.Bien, .Sobre, .Texto], 12.0)
+    sumar(mut out, [.Tilde], [.Texto], 14.0)
+    for i in 0..PARTES_DE_ANILLO + 1 { sumar(mut out, [.Anillo { partes: i.to_u8() }], [.Texto], 32.0) }
+    sumar(mut out, [.Cerrar, .Recargar, .Enviar], [.Sobre], 14.0)
+    sumar(mut out, [.Parar], [.Texto], 16.0)
+    sumar(mut out, [.Parar], [.Apagado], 14.0)
+    sumar(mut out, [.Parar], [.Parar], 12.0)
+    sumar(mut out, [.Borrar], [.Mal], 16.0)
+    sumar(mut out, [.Borrar], [.Mal], 18.0)
+    sumar(mut out, [.Atras, .Carpeta, .Hilos, .Terminal, .Opciones, .Mas, .Recargar, .Cerrar, .Tilde, .Afuera, .Responder, .Lapiz, .Borrar, .Filtrar], [.Texto, .Apagado], 18.0)
+    sumar(mut out, [.Buscar, .Nuevo, .Engranaje, .Equipos, .Consumo, .Deshacer, .Destellos, .Llave, .Derecha, .Arriba, .Ojo, .OjoCerrado, .Enchufe, .Guardar, .Agente], [.Apagado], 18.0)
+    for i in [Icono.Claude, .Antigravity, .Kiro, .Muse] { for pt in [14.0f32, 16.0, 18.0, 20.0] { out.push(ClaveIcono { cual: i, tinta: .Propia, pt }) } }
+    for pt in [14.0f32, 16.0, 18.0, 20.0] { sumar(mut out, [.Codex, .Copilot, .Cursor, .Grok, .Pi, .OpenCode, .Fx, .Acp], [.Texto], pt) }
+    for pt in [20.0f32, 64.0] { out.push(ClaveIcono { cual: .T4, tinta: .Propia, pt }) }
+    out
+}
+
+priv fn color_de_tinta(p: Paleta, t: Tinta) -> u32 {
+    match t {
+        .Texto | .Propia => p.texto,
+        .Apagado => p.apagado,
+        .Tenue => p.tenue,
+        .Inerte => p.inerte,
+        .Sobre => p.sobre_acento,
+        .Acento => p.acento,
+        .Info => p.info,
+        .Cita => p.cita,
+        .Bien => p.bien,
+        .Aviso => p.aviso,
+        .Mal => p.mal,
+        .Indigo => p.indigo,
+        .Parar => 0xffffff,
+    }
+}
+
+/// Las tres manchas de color de Antigravity: `pkg/svg` no sabe de degradés radiales. Centro, radio y color
+/// sobre un cuadro de 24, y cuánto tapa hasta la mitad.
+priv const MANCHAS: [[f32; 8]; 3] = [
+    [3.0, 9.0, 10.0, 31.0, 184.0, 106.0, 0.95, 0.45], [7.5, 3.0, 7.0, 245.0, 185.0, 33.0, 1.0, 0.35], [16.0, 3.0, 9.5, 252.0, 65.0, 61.0, 1.0, 0.4]
+]
+
+priv fn manchar(mut rgba: [u8], lado: u64) {
+    for y in 0..lado { for x in 0..lado {
+        let k = (y * lado + x) * 4
+        let (px, py) = ((x.to_f32() + 0.5) * 24.0 / lado.to_f32(), (y.to_f32() + 0.5) * 24.0 / lado.to_f32())
+        for m in MANCHAS {
+            let d = std.f32.sqrt((px - m[0]) * (px - m[0]) + (py - m[1]) * (py - m[1])) / m[2]
+            if d >= 1.0 { continue }
+            let a = if d < m[7] { m[6] - (m[6] - 0.8 * m[6]) * d / m[7] } else { 0.8 * m[6] * (1.0 - d) / (1.0 - m[7]) }
+            for c in 0..3u64 { rgba[k + c] = (rgba[k + c].to_f32() * (1.0 - a) + m[3 + c] * a).to_u8() }
+        }
+    } }
+}
+
+/// Un ícono de `lado` por `lado` píxeles; vacío si no se pudo dibujar.
+priv fn dibujar_icono(cual: Icono, tinta: Tinta, color: u32, lado: u64) -> Vec<u8> {
+    // La pista del anillo es la tinta al 22 %. `ui` suma la luz y no los números del color, así que lo que da ese tono cambia
+    // si la tinta es clara o es oscura.
+    let cuerpo = if cual is .Anillo { .. } { cual.cuerpo().replace("#383838", if color & 255 > 127 { "#121212" } else { "#626262" }) } else { cual.cuerpo() }
+    let doc = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"${cual.vista()}\" color=\"#fff\">$cuerpo</svg>"
+    let rgba = try { (move svg.render(std.bytes.of_str(doc), lado, lado)?).pixels } catch { svg.Error.CanvasTooLarge { .. } | svg.Error.InvalidDimension | svg.Error.LimitExceeded => return [] }
+    if tinta is .Propia {
+        if cual is .Antigravity { manchar(mut rgba, lado) }
+        return rgba
+    }
+    for i in 0..rgba.len() / 4 {
+        let k = i * 4
+        rgba[k + 3] = (rgba[k + 3].to_u32() * rgba[k].to_u32() / 255).to_u8()
+        rgba[k] = (color >> 16).to_u8()
+        rgba[k + 1] = ((color >> 8) & 255).to_u8()
+        rgba[k + 2] = (color & 255).to_u8()
+    }
+    rgba
+}
+
+/// Una ventana admite 256 imágenes, y ahí también van los logos de los proyectos y las fotos: hay más íconos que lugar. Por
+/// eso cada uno arranca como un pedido, `PEDIDO` más su puesto en `juego`, que ninguna ventana conoce y no dibuja nada.
+priv const PEDIDO: u32 = 0x10000
+
+/// Pasados estos, se sueltan los que no se están viendo.
+pub const ICONOS_A_LA_VEZ: u64 = 120
+
+priv fn esperando(id: ui.ImageId) -> bool { id.raw >= PEDIDO }
+
+/// Los que la ventana tiene.
+pub fn Iconos.subidos(i: Iconos) -> u64 {
+    let n: u64 = 0
+    for x in i.listos { if !x.1.is_none() && !esperando(x.1) { n += 1 } }
+    n
+}
+
+/// Empieza de nuevo si cambió algo desde la última vez: los que ya se usaban se rehacen enseguida, y los demás cuando
+/// aparezcan. `densidad` es cuántos píxeles tiene un punto.
+pub fn App.preparar_iconos(mut s: App, densidad: f32) {
+    let k = s.escala()
+    if s.iconos.hechos == .Some((s.oscuro, densidad, k)) { return }
+    s.iconos.hechos = .Some((s.oscuro, densidad, k))
+    let antes = std.mem.take(mut s.iconos.listos)
+    s.iconos.nuevos = []
+    let lugar: u32 = 0
+    for x in juego() {
+        s.iconos.listos.push((x, ui.ImageId { raw: PEDIDO + lugar }))
+        lugar += 1
+    }
+    for i in 0..antes.len() {
+        if esperando(antes[i].1) { continue }
+        if !antes[i].1.is_none() { s.texturas_viejas.push(antes[i].1) }
+        s.armar_icono(i)
+    }
+}
+
+/// Dibuja el que está en ese puesto. Hasta que la ventana lo tenga no hay nada, y no se vuelve a pedir.
+priv fn App.armar_icono(mut s: App, i: u64) {
+    let .Some((oscuro, densidad, k)) = s.iconos.hechos else { return }
+    let x = s.iconos.listos[i].0
+    s.iconos.listos[i].1 = ui.ImageId.none()
+    let lado = std.f32.round(x.pt * k * densidad).to_u64()
+    let color = if x.cual is .Nuevo && x.tinta is .Aviso { if oscuro { 0xffb900u32 } else { 0xbb4d00u32 } } else { color_de_tinta(paleta(oscuro, s.movil.activo), x.tinta) }
+    let rgba = dibujar_icono(x.cual, x.tinta, color, lado)
+    if !rgba.is_empty() { s.iconos.nuevos.push(IconoNuevo { clave: x, lado, rgba }) }
+}
+
+/// Arma los que se acaban de dibujar y la ventana no tiene. Verdadero si hay que pasárselos.
+pub fn App.mirar_iconos(mut s: App, escena: ui.Scene<Msg>) -> bool {
+    let faltan: Vec<u64> = []
+    for x in escena.slab.v.decl.images {
+        if !esperando(x.image) { continue }
+        let i = (x.image.raw - PEDIDO).to_u64()
+        if i < s.iconos.listos.len() && s.iconos.listos[i].1 == x.image {
+            s.armar_icono(i)
+            faltan.push(i)
+        }
+    }
+    if faltan.is_empty() { return false }
+    if s.iconos.subidos() + s.iconos.nuevos.len() > ICONOS_A_LA_VEZ {
+        for i in 0..s.iconos.listos.len() {
+            let id = s.iconos.listos[i].1
+            if id.is_none() || esperando(id) { continue }
+            let se_ve = false
+            for x in escena.slab.v.decl.images { if x.image == id { se_ve = true } }
+            if se_ve { continue }
+            s.texturas_viejas.push(id)
+            s.iconos.listos[i].1 = ui.ImageId { raw: PEDIDO + i.to_u32() }
+        }
+    }
+    true
+}
+
+/// La ventana ya tiene ese ícono.
+pub fn Iconos.poner(mut i: Iconos, clave: ClaveIcono, textura: ui.ImageId) {
+    for k in 0..i.listos.len() { if i.listos[k].0 == clave {
+        i.listos[k].1 = textura
+        return
+    } }
+}
+
+// --- Cómo se ponen ---
+
+/// Un ícono solo de adorno: el nombre lo tiene el botón o el texto de al lado.
+priv fn icono(e: Estilos, clave: str, cual: Icono, tinta: Tinta, pt: f32, mut v: ui.View<Msg>) {
+    let lado = pt * e.k
+    // Los logos llevan sus colores, y el de Codex el del texto.
+    let de = if cual is .Codex && tinta is .Tenue { Tinta.Tenue } else if cual is .Claude | .Antigravity | .T4 | .Muse | .Kiro { Tinta.Propia } else if cual is .Codex | .Copilot | .Cursor | .Grok | .Pi | .OpenCode | .Fx | .Acp { Tinta.Texto } else { tinta }
+    for x in e.iconos.listos { if x.0 == (ClaveIcono { cual, tinta: de, pt }) {
+        v.image(clave, ui.Size { w: lado, h: lado }, x.1)
+        v.decorative()
+        return
+    } }
+    // Antes de tener ventana no hay ninguno; después, es uno que falta en `juego`.
+    if e.iconos.listos.is_empty() { v.spacer(clave, .Fixed { pt: lado }, .Fixed { pt: lado }) } else { v.text(clave, "?", e.mal) }
+}
+
+/// El logo del agente.
+priv fn logo_de(proveedor: str) -> Icono {
+    let p = proveedor.lower()
+    let tipo = cortar_en(p, " ").0
+    let logo: Icono = match tipo {
+        "codex" => .Codex,
+        "claudeagent" => .Claude,
+        "antigravity" => .Antigravity,
+        "githubcopilot" => .Copilot,
+        "cursor" => .Cursor,
+        "grok" => .Grok,
+        "pi" => .Pi,
+        "muse" => .Muse,
+        "kiro" => .Kiro,
+        "opencode" => .OpenCode,
+        "fx" => .Fx,
+        "acpregistry" => .Acp,
+        "copilot" => .Copilot,
+        _ => .Agente,
+    }
+    if logo != .Agente { return logo }
+    if p.contains("copilot") { .Copilot } else if p.contains("claude") { .Claude } else if p.contains("codex") || p.contains("openai") { .Codex } else if p.contains("antigravity") || p.contains("gemini") { .Antigravity } else { .Agente }
+}
+
+/// El logo de un agente por cómo lo llama el servidor: puede ser un nombre propio.
+pub fn App.logo_del_agente(s: App, instancia: str) -> Icono {
+    for q in s.equipos { if q.config is .Some(c) { for p in c.proveedores { if p.instancia == instancia { return logo_de("${p.tipo} ${p.nombre}") } } } }
+    logo_de(instancia)
+}
+
+/// Un botón cuadrado con un ícono y sin letras. El lector de pantalla y la ayuda al pasar el mouse usan `dice`.
+priv fn boton_icono(e: Estilos, clave: str, cual: Icono, tinta: Tinta, dice: str, prendido: bool, move msg: Msg, mut v: ui.View<Msg>) {
+    let (lado, pt): (f32, f32) = if e.movil { (40.0, 18.0) } else { (28.0, 16.0) }
+    boton_icono_de(e, clave, (cual, tinta, pt), lado, dice, if prendido { e.de_icono_prendido } else { e.de_icono }, move msg, mut v)
+}
+
+priv fn boton_icono_de(e: Estilos, clave: str, que: (Icono, Tinta, f32), lado: f32, dice: str, estilo: ui.StyleId, move msg: Msg, mut v: ui.View<Msg>) {
+    v.row(clave, ui.Box { w: .Fixed { pt: lado }, h: .Fixed { pt: lado }, align: .Center, justify: .Center, style: estilo }) { mut v =>
+        v.on_click(msg)
+        v.describe(0, dice)
+        icono(e, "icono", que.0, que.1, que.2, mut v)
+    }
+}
+
+/// Un botón con ícono y letras.
+priv fn boton_con_icono(e: Estilos, clave: str, que: (Icono, Tinta, f32), dice: str, letras: ui.StyleId, estilo: ui.StyleId, move msg: Msg, mut v: ui.View<Msg>) {
+    v.row(clave, ui.Box { w: .Hug, align: .Center, gap: 6.0 * e.k, style: estilo }) { mut v =>
+        v.on_click(msg)
+        icono(e, "icono", que.0, que.1, que.2, mut v)
+        v.text("texto", dice, letras)
+    }
+}
+
+/// Una fila de menú: ícono, texto y lo que vaya a la derecha.
+priv fn fila_con_icono(e: Estilos, clave: str, que: (Icono, Tinta, f32), dice: str, estilo: ui.StyleId, move msg: Msg, mut v: ui.View<Msg>) {
+    v.row(clave, ui.Box { w: .Fill, align: .Center, gap: 10.0, style: estilo }) { mut v =>
+        v.on_click(msg)
+        icono(e, "icono", que.0, que.1, que.2, mut v)
+        v.text_box("texto", dice, .Fill, .Hug, if que.1 is .Mal { e.chico_mal } else { e.chico })
+    }
+}
+
+// --- El ícono de un proyecto ---
+
+/// `projectMonogram` de T3: dos letras que dicen de qué proyecto es.
+pub fn sigla(proyecto: str) -> str {
+    let palabras: Vec<Vec<u32>> = [[]]
+    for c in proyecto.chars() {
+        let letra = c >= 128 || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+        if letra { palabras[palabras.len() - 1].push(c + 0) } else if !palabras[palabras.len() - 1].is_empty() { palabras.push([]) }
+    }
+    palabras = [p.clone() for p in palabras if !p.is_empty()]
+    if palabras.is_empty() { return "PR" }
+    let primera = palabras[0]
+    let out = ""
+    std.text.push_scalar(mut out, primera[0])
+    if primera[0] >= 0x3040 && primera[0] <= 0xd7a3 { return out }
+    let segunda = if palabras.len() > 1 { palabras[palabras.len() - 1][0] } else { primera[primera.len() - 1] }
+    for i in 1..primera.len() { if primera[i] >= '0' && primera[i] <= '9' {
+        segunda = primera[i]
+        break
+    } }
+    std.text.push_scalar(mut out, segunda)
+    out.upper()
+}
+
+/// Los dieciocho de T3 (Tailwind), claros y oscuros.
+priv const COLORES: [(str, u32, u32); 18] = [
+    ("gray", 0x4a5565, 0x99a1af), ("red", 0xe7000b, 0xff6467), ("orange", 0xf54900, 0xff8904), ("amber", 0xe17100, 0xffb900), ("yellow", 0xd08700, 0xfdc700)
+    ("lime", 0x5ea500, 0x9ae600), ("green", 0x00a63e, 0x05df72), ("emerald", 0x009966, 0x00d492), ("teal", 0x009689, 0x00d5be), ("cyan", 0x0092b8, 0x00d3f2)
+    ("sky", 0x0084d1, 0x00bcff), ("blue", 0x155dfc, 0x51a2ff), ("indigo", 0x4f39f6, 0x7c86ff), ("violet", 0x7f22fe, 0xa684ff), ("purple", 0x9810fa, 0xc27aff)
+    ("fuchsia", 0xc800de, 0xed6aff), ("pink", 0xe60076, 0xfb64b6), ("rose", 0xec003f, 0xff637e)
+]
+
+/// El lugar del color de un proyecto en `COLORES`, igual que en T3.
+pub fn color_de_proyecto(nombre: str) -> u64 {
+    let semilla = nombre.trim().lower()
+    if semilla.len() == 0 { semilla = "project" }
+    let i: u64 = 0
+    for c in semilla.chars() { i = (i * 31 + c.to_u64()) % COLORES.len() }
+    i
+}
+
+/// Lo que eligió la persona en T3 en vez del favicon.
+@derive(Eq, std.Json) pub struct IconoElegido { pub texto: str = "", pub color: str = "" }
+
+/// El ícono de un proyecto: el suyo si el servidor lo mandó, o el cuadradito con su sigla.
+priv fn insignia(s: App, e: Estilos, clave: str, p: ProyectoLocal, pt: f32, mut v: ui.View<Msg>) { insignia_de(s, e, clave, p, pt, false, mut v) }
+
+/// `gris`: sin color y a medias hasta pasarle por encima, como en lo que T3 da por terminado.
+priv fn insignia_de(s: App, e: Estilos, clave: str, p: ProyectoLocal, pt: f32, gris: bool, mut v: ui.View<Msg>) {
+    if s.es_suelto(p) {
+        icono(e, clave, .Suelto, .Apagado, pt, mut v)
+        return
+    }
+    let lado = pt * e.k
+    if p.icono.texto.len() == 0 && s.imagen("icono:${p.clave()}") is .Some(i) && s.imagenes[i].estado is .Lista && !s.imagenes[i].textura.is_none() {
+        if gris && !e.movil {
+            // Con el mouse encima vuelve el de siempre.
+            v.stack(clave, ui.Box { w: .Fixed { pt: lado }, h: .Fixed { pt: lado } }) { mut v =>
+                v.image_styled("quieto", ui.Size { w: lado, h: lado }, if s.oscuro { s.imagenes[i].apagada_oscura } else { s.imagenes[i].apagada_clara }, e.se_corre)
+                v.decorative()
+                v.image_styled("vivo", ui.Size { w: lado, h: lado }, s.imagenes[i].textura, e.asoma)
+                v.decorative()
+            }
+            return
+        }
+        if gris { v.image_styled(clave, ui.Size { w: lado, h: lado }, if s.imagenes[i].gris.is_none() { s.imagenes[i].textura } else { s.imagenes[i].gris }, v.style(ui.Style { opacity: 0.5, hover_opacity: .Some(1.0), inherit_hover: true })) } else { v.image(clave, ui.Size { w: lado, h: lado }, s.imagenes[i].textura) }
+        v.decorative()
+        return
+    }
+    let cual = color_de_proyecto(p.titulo)
+    for i in 0..COLORES.len() { if COLORES[i].0 == p.icono.color { cual = i } }
+    let c = hex(if s.oscuro { COLORES[cual].2 } else { COLORES[cual].1 })
+    let fondo = c.with_alpha(if s.oscuro { 0.13 } else { 0.1 })
+    let quieta = if gris { v.lookup_style(e.tenue).color ?? c } else { c }
+    let caja = v.style(ui.Style { bg: .Some(if gris { quieta.with_alpha(0.13) } else { fondo }), hover_bg: .Some(fondo), opacity: if gris { 0.6 } else { 1.0 }, hover_opacity: .Some(1.0), inherit_hover: true, radius: lado * 0.26 })
+    let letras = v.style(ui.Style { color: .Some(quieta), hover_color: .Some(c), inherit_hover: true, font: ui.Font.sized(lado * 0.5, ui.FACE_BOLD), pad: ui.Insets.zero(), text_trim: .Cap })
+    v.row(clave, ui.Box { w: .Fixed { pt: lado }, h: .Fixed { pt: lado }, align: .Center, justify: .Center, style: caja }) { mut v =>
+        v.text("sigla", if p.icono.texto.len() > 0 { p.icono.texto } else { sigla(p.titulo) }, letras)
+    }
+    v.decorative()
+}
+
+test "la sigla y el color de un proyecto son los de T3" {
+    for c in [("bench", "BH"), ("t4", "T4"), ("Mi App", "MA"), ("x", "XX"), ("", "PR"), ("web-site v2", "WV"), ("漢字", "漢")] { assert sigla(c.0) == c.1 }
+    assert color_de_proyecto("bench") == 8
+}
+
+test "se pueden dibujar todos los íconos" {
+    for x in juego() {
+        let rgba = dibujar_icono(x.cual, x.tinta, 0xffffff, 32)
+        let pintados: u64 = 0
+        // La pista del anillo vacío es lo más tenue.
+        for i in 0..rgba.len() / 4 { if rgba[i * 4 + 3] > 12 { pintados += 1 } }
+        assert pintados > 12
+    }
+}

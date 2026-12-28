@@ -1,0 +1,91 @@
+/// T3 admite una sola transcripción local a la vez. Se encolan rutas, nunca muestras.
+namespace t4
+
+priv struct PedidoVoz { servidor: Servidor, sesion: str, clave: u64, paso: PasoVoz }
+
+priv enum RecadoVoz {
+    Pedido { cual: PedidoVoz }
+    Termino { turno: u64 }
+    Olvidar { servidor: str }
+    Dormir
+    Cerrar
+}
+
+priv struct ColaVoz {
+    pendientes: std.VecDeque<PedidoVoz> = std.VecDeque.new<PedidoVoz>()
+    salir: bool = false
+}
+
+priv fn ColaVoz.descartar(mut c: ColaVoz, servidor: str, sesion: Option<str>) {
+    let n = c.pendientes.len()
+    for _ in 0..n {
+        let .Some(p) = c.pendientes.pop_front() else { break }
+        if p.servidor.id != servidor || (sesion is .Some(id) && p.sesion != id) { c.pendientes.push_back(move p) }
+    }
+}
+
+priv fn PedidoVoz.contar(p: PedidoVoz, avisos: std.sync.Channel<Novedad>, move resultado: ResultadoVoz) {
+    avisar(avisos, p.servidor.id, .Voz { sesion: p.sesion.clone(), clave: p.clave, resultado: move resultado })
+}
+
+/// Falso si también hay que interrumpir el pedido en curso.
+priv fn ColaVoz.recibir(mut c: ColaVoz, move r: RecadoVoz, servidor: str, sesion: str, avisos: std.sync.Channel<Novedad>) -> bool {
+    match move r {
+        .Pedido { cual } => {
+            if cual.paso is .Cancelar {
+                c.descartar(cual.servidor.id, .Some(cual.sesion.clone()))
+                return servidor != cual.servidor.id || sesion != cual.sesion
+            }
+            c.pendientes.push_back(move cual)
+        },
+        .Olvidar { servidor: id } => {
+            c.descartar(id, .None)
+            return servidor != id
+        },
+        .Cerrar => { c.salir = true; return false },
+        .Dormir => { c.pendientes.clear(); return false },
+        // El final de una tarea cancelada pudo cruzarse con la cancelación.
+        .Termino { .. } => (),
+    }
+    true
+}
+
+priv fn recibir_voz(canal: std.sync.Channel<RecadoVoz>) -> RecadoVoz {
+    try { canal.recv()? } catch { std.sync.ChannelClosed => .Cerrar }
+}
+
+/// Cada pedido tiene su propio ámbito de cancelación. Mientras espera el HTTP, esta tarea puede
+/// cortar la conexión, retirar las frases restantes y descartar una respuesta tardía.
+priv fn atender_voz(canal: std.sync.Channel<RecadoVoz>, avisos: std.sync.Channel<Novedad>)
+    needs { std.tasks.Tasks, std.sys.Clock, std.sys.Fs, http.Client, Llavero } {
+    let c = ColaVoz {}
+    let turno = 0u64
+    while !c.salir {
+        let .Some(p) = c.pendientes.pop_front() else {
+            let _ = c.recibir(recibir_voz(canal), "", "", avisos)
+            continue
+        }
+        turno += 1
+        let actual = turno
+        let descarga = std.sync.Mutex.new<Option<T3Voz>>(.None)
+        scope {
+            let t = fork {
+                let resultado = procesar_voz(p, descarga)
+                let _ = canal.send(.Termino { turno: actual })
+                resultado
+            }
+            let termino = false
+            while true {
+                let r = recibir_voz(canal)
+                if r is .Termino { turno: n } && n == actual { termino = true; break }
+                if !c.recibir(move r, p.servidor.id, p.sesion, avisos) { break }
+            }
+            if termino { p.contar(avisos, std.tasks.Task.join_ok(move t)) } else { std.tasks.Task.cancel(move t) }
+        }
+        // La descarga de T3 vive más que la conexión que la inició. Cancelarla fuera del ámbito
+        // interrumpido, antes de que pueda empezar la siguiente.
+        let pendiente = std.sync.Mutex.into_inner(move descarga)
+        let .Some(t3) = move pendiente else { continue }
+        cancelar_descarga_voz(move t3)
+    }
+}

@@ -1,0 +1,170 @@
+/// Los tiempos como los escribe T3. Las fechas del servidor llegan como texto.
+namespace t4
+
+/// Los segundos desde 1970; 0 si no es una fecha.
+pub fn segundos_de(fecha: str) -> i64 {
+    try { std.time.parse_rfc3339(fecha)?.ns / 1_000_000_000 } catch { std.Malformed { .. } => 0 }
+}
+
+/// `now`, `5m`, `3h`, `2d`: hace cuánto fue.
+pub fn hace(ahora: str, cuando: str) -> str {
+    let (a, b) = (segundos_de(ahora), segundos_de(cuando))
+    if a == 0 || b == 0 { return "" }
+    let minutos = std.num.max(a - b, 0) / 60
+    if minutos == 0 { "now" } else if minutos < 60 { "${minutos}m" } else if minutos < 1440 { "${minutos / 60}h" } else { "${minutos / 1440}d" }
+}
+
+/// `45s`, `12m`, `1h 5m`: cuánto hace que trabaja. Vacío si no se sabe.
+pub fn trabajo(ahora: str, desde: str) -> str {
+    let (a, b) = (segundos_de(ahora), segundos_de(desde))
+    if a == 0 || b == 0 { return "" }
+    let s = std.num.max(a - b, 0)
+    if s < 60 { "${s}s" } else if s < 3600 { "${s / 60}m" } else { "${s / 3600}h ${s / 60 % 60}m" }
+}
+
+/// `48s`, `2m 5s`, `1h 3m`: cuánto duró un turno.
+pub fn duracion(segundos: i64) -> str {
+    if segundos < 60 { return "${segundos}s" }
+    if segundos < 3600 { return if segundos % 60 == 0 { "${segundos / 60}m" } else { "${segundos / 60}m ${segundos % 60}s" } }
+    "${segundos / 3600}h ${segundos / 60 % 60}m"
+}
+
+/// Cuántos segundos hay que sumarle a la hora universal para tener la de acá.
+pub fn huso_de_aca(ahora: std.time.Timestamp) -> Option<i64> needs { std.sys.Clock } {
+    try { .Some(std.sys.Clock.zone_offset(ahora)?) } catch { std.sys.IoError { .. } => .None }
+}
+
+/// El huso como lo manda Android: `-10800`.
+pub fn huso_escrito(t: str) -> Option<i64> {
+    let resta = t.starts_with("-")
+    let n = std.text.parse_u64(if resta { t[1..t.len()] } else { t }) catch { std.Malformed | std.Overflow => return .None }
+    if n > 86_400 { return .None }
+    .Some(if resta { 0 - n.to_i64() } else { n.to_i64() })
+}
+
+priv fn dos(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// Cuándo se dijo algo, como `formatDayAwareTimestamp` de T3: la hora si fue hoy, y si no también el día.
+pub fn hora_de(ahora: str, huso: i64, cuando: str) -> str {
+    let (a, b) = (segundos_de(ahora), segundos_de(cuando))
+    if a == 0 || b == 0 { return "" }
+    let segundo: i64 = 1_000_000_000
+    let (hoy, d) = (std.time.at_offset(std.time.Timestamp { ns: a * segundo }, huso), std.time.at_offset(std.time.Timestamp { ns: b * segundo }, huso))
+    let hora = "${dos(d.time.hour.to_i64())}:${dos(d.time.minute.to_i64())}"
+    let dias = (a + huso) / 86_400 - (b + huso) / 86_400
+    if dias <= 0 { return hora }
+    if dias == 1 { return "yesterday at $hora" }
+    let dia = "${std.time.month_short(d.date.month)} ${d.date.day.to_i64()}"
+    if d.date.year == hoy.date.year { "$dia, $hora" } else { "$dia, ${d.date.year}, $hora" }
+}
+
+/// Cuándo va a pasar algo, como `formatUpcomingTimestamp` de T3: la hora si es hoy, y si no también el día.
+/// Lo que ya pasó se dice como en `hora_de`; lo que no es una fecha se deja como vino.
+pub fn hora_que_viene(ahora: str, huso: i64, cuando: str) -> str {
+    let (a, b) = (segundos_de(ahora), segundos_de(cuando))
+    if a == 0 || b == 0 { return cuando.clone() }
+    let dias = (b + huso) / 86_400 - (a + huso) / 86_400
+    if dias <= 0 { return hora_de(ahora, huso, cuando) }
+    let segundo: i64 = 1_000_000_000
+    let (hoy, d) = (std.time.at_offset(std.time.Timestamp { ns: a * segundo }, huso), std.time.at_offset(std.time.Timestamp { ns: b * segundo }, huso))
+    let hora = "${dos(d.time.hour.to_i64())}:${dos(d.time.minute.to_i64())}"
+    if dias == 1 { return "tomorrow at $hora" }
+    let dia = "${std.time.month_short(d.date.month)} ${d.date.day.to_i64()}"
+    if d.date.year == hoy.date.year { "$dia, $hora" } else { "$dia, ${d.date.year}, $hora" }
+}
+
+/// En cuánto vuelve un hilo pospuesto. Una pausa sin fin llega con el año 9999.
+pub fn despierta(ahora: str, cuando: str) -> str {
+    if cuando.starts_with("9999") { return "∞" }
+    let (a, b) = (segundos_de(ahora), segundos_de(cuando))
+    if b <= a { return "now" }
+    let m = std.num.max(b / 60 - a / 60, 1)
+    if m < 60 { "${m}m" } else if m < 1440 { "${(m + 59) / 60}h" } else { "${(m + 1439) / 1440}d" }
+}
+
+/// Cuántas veces el tamaño de la letra ocupa cada carácter, tirando a de más.
+priv fn ancho_de(c: u32) -> f32 {
+    if c >= 0x2e80 { return 1.05 }
+    if c >= 128 { return 0.58 }
+    if c == 'i' || c == 'l' || c == 'j' || c == '.' || c == ',' || c == ':' || c == ';' || c == '\'' || c == '|' || c == '!' || c == 'I' { return 0.27 }
+    if c == 'f' || c == 't' || c == 'r' || c == ' ' || c == '(' || c == ')' || c == '-' || c == '/' || c == '`' { return 0.34 }
+    if c == 'm' || c == 'w' || c == 'M' || c == 'W' || c == '@' || c == '%' { return 0.85 }
+    if c >= 'A' && c <= 'Z' { return 0.66 }
+    if c >= '0' && c <= '9' { return 0.63 }
+    0.545
+}
+
+/// Lo que entra de `texto` en un renglón de `ancho` puntos con letra de `pt`, con `…` si se corta. Es una
+/// cuenta y no una medida: medir cada fila en cada cuadro cuesta más que dibujarla.
+priv fn recortar(texto: str, pt: f32, ancho: f32) -> str {
+    let hasta = ancho / pt
+    let (usado, out) = (0.0f32, "")
+    let blanco = true
+    let entero = texto.trim()
+    let total = 0.0f32
+    for c in entero.chars() { total += ancho_de(c) }
+    let corta = total > hasta
+    for c in entero.chars() {
+        let c: u32 = if c < 32 { 32 } else { c }
+        if c == ' ' && blanco { continue }
+        blanco = c == ' '
+        usado += ancho_de(c)
+        if corta && usado > hasta - 0.95 { return "${out.trim_end()}…" }
+        std.text.push_scalar(mut out, c)
+    }
+    out
+}
+
+/// Como `recortar`, pero mide lo que se corta: el renglón usa todo su lugar. Lo que la cuenta ya dice que entra no se mide.
+priv fn encajar(texto: str, letra: ui.Font, pt: f32, ancho: f32, mut v: ui.View<Msg>) -> str {
+    let corto = recortar(texto, pt, ancho)
+    // Con letras anchas la cuenta se queda corta: si anda cerca, se mide.
+    let aprieta = pt
+    while corto.len().to_f32() * pt * 0.6 > ancho && aprieta < pt * 2.0 && v.measure_text(corto, letra) > ancho {
+        aprieta *= 1.06
+        corto = recortar(texto, aprieta, ancho)
+    }
+    if aprieta > pt || !corto.ends_with("…") { return corto }
+    let entero = recortar(texto, 1.0, 1000000.0)
+    if v.measure_text(entero, letra) <= ancho { return entero }
+    let letras = [c for c in entero.chars()]
+    let base = ""
+    let k: u64 = 0
+    for _c in corto.chars() { k += 1 }
+    k -= 1
+    for i in 0..std.num.min(k, letras.len()) { std.text.push_scalar(mut base, letras[i]) }
+    let mejor = corto
+    while k < letras.len() {
+        std.text.push_scalar(mut base, letras[k])
+        k += 1
+        let prueba = "${base.trim_end()}…"
+        if v.measure_text(prueba, letra) > ancho { break }
+        mejor = prueba
+    }
+    mejor
+}
+
+test "los tiempos se escriben como en T3" {
+    let ahora = "2026-12-24T12:00:00.500Z"
+    for c in [("2026-12-24T11:59:30Z", "now"), ("2026-12-24T11:20:00.000Z", "40m"), ("2026-12-24T01:00:00Z", "11h"), ("2026-12-20T12:00:00Z", "4d"), ("", ""), ("2027-01-01T00:00:00Z", "now")] { assert hace(ahora, c.0) == c.1 }
+    for c in [("2026-12-24T11:59:15Z", "45s"), ("2026-12-24T11:48:00Z", "12m"), ("2026-12-24T10:55:00Z", "1h 5m"), ("no", "")] { assert trabajo(ahora, c.0) == c.1 }
+    for c in [(48i64, "48s"), (60, "1m"), (662, "11m 2s"), (3800, "1h 3m")] { assert duracion(c.0) == c.1 }
+    for c in [("9999-12-31T23:59:59Z", "∞"), ("2026-12-24T12:10:00Z", "10m"), ("2026-12-24T13:01:00Z", "2h"), ("2026-12-26T12:00:00Z", "2d"), ("2026-12-24T11:00:00Z", "now")] { assert despierta(ahora, c.0) == c.1 }
+}
+
+test "la hora de un mensaje dice el día si no fue hoy" {
+    let ahora = "2026-12-24T12:00:00.500Z"
+    // Con tres horas menos, las 2 de la mañana todavía son del día anterior.
+    for c in [("2026-12-24T11:05:30Z", "08:05"), ("2026-12-24T02:00:00Z", "yesterday at 23:00"), ("2026-12-10T15:30:00.000Z", "Dec 10, 12:30"), ("2025-06-01T15:00:00Z", "Jun 1, 2025, 12:00"), ("2026-12-24T12:01:00Z", "09:01"), ("", ""), ("no", "")] { assert hora_de(ahora, -10_800, c.0) == c.1 }
+}
+
+test "lo que todavía no pasó dice el día si no es hoy" {
+    let ahora = "2026-12-24T12:00:00.500Z"
+    for c in [("2026-12-24T15:05:00Z", "12:05"), ("2026-12-25T02:00:00Z", "23:00"), ("2026-12-25T15:00:00Z", "tomorrow at 12:00"), ("2026-12-30T15:30:00Z", "Dec 30, 12:30"), ("2027-01-02T15:00:00Z", "Jan 2, 2027, 12:00"), ("2026-12-23T15:00:00Z", "yesterday at 12:00"), ("soon", "soon")] { assert hora_que_viene(ahora, -10_800, c.0) == c.1 }
+}
+
+test "un título largo se corta con puntos suspensivos" {
+    assert recortar("Uno", 13.0, 200.0) == "Uno" && recortar("  a\n\n b ", 13.0, 200.0) == "a b"
+    let t = recortar("Un título larguísimo que no entra de ninguna manera", 13.0, 120.0)
+    assert t.ends_with("…") && t.len() < 30 && t.starts_with("Un título")
+}

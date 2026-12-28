@@ -1,0 +1,88 @@
+/// Freefall comparte la selección de ventana de Hex. Sólo la foto pedida en
+/// este instante puede salir hacia Terra. No se reproduce una acción anterior.
+namespace t4
+
+pub fn App.pedir_vision(mut s: App, texto: str, actuar: bool, ms: u64) needs { std.sys.Random, std.sys.Clock } {
+    let v = s.voz
+    if v.dictado || !v.comparte || v.pausa || v.cerrar || !(v.fase is .Grabando) {
+        s.voz.aviso = "Share a window to use Freefall"
+        return
+    }
+    if v.control.activo || !v.vision.pedido.is_empty() {
+        s.voz.aviso = "Finish or stop the current desktop request first"
+        return
+    }
+    if actuar && !v.control.control { s.voz.aviso = "Enable Control first"; return }
+    let pedido = "ff-${uuid()}"
+    s.voz.vision = VisionVoz {
+        pedido: pedido.clone(), instruccion: texto.clone(), actuar, hasta: std.sys.Clock.now() + 5 * SEGUNDO
+    }
+    s.voz.aviso = "Capturing the shared window…"
+    s.barra_voz.push("{\"tipo\":\"foto\",\"pedido\":${js(pedido)},\"ms\":$ms}")
+}
+
+pub fn App.frenar_vision(mut s: App) {
+    if s.voz.control.control || s.voz.control.activo || !s.voz.vision.pedido.is_empty() || !s.voz.confirmar.is_empty() {
+        s.voz.control.interrumpir()
+        s.revocar_control = true
+        s.voz.aviso = "Desktop control off"
+        s.olvidar_vision()
+    }
+}
+
+priv fn App.olvidar_vision(mut s: App) {
+    let v = std.mem.take(mut s.voz.vision)
+    if v.enviado { s.ordenes.push(.PararTerra { pedido: v.pedido.clone() }) }
+    if !v.ruta.is_empty() { s.retirar_voz.push(RestosVoz { archivo: v.ruta.clone() }) }
+    if !s.voz.confirmar.is_empty() {
+        s.barra_voz.push(r#"{"tipo":"confirmar","texto":"","pedido":""}"#)
+        s.voz.confirmar = ""
+    }
+}
+
+pub fn App.foto_vision(mut s: App, c: std.json.Cursor, pedido: str, ruta: str) needs { std.sys.Clock } {
+    if pedido != s.voz.vision.pedido || pedido.is_empty() || !s.voz.vision.ruta.is_empty() { return }
+    if ruta.is_empty() || !s.voz.comparte || s.voz.pausa || s.voz.cerrar ||
+        !(s.voz.fase is .Grabando) || std.sys.Clock.now() >= s.voz.vision.hasta {
+        s.frenar_vision()
+        s.voz.aviso = "Could not verify the shared window"
+        return
+    }
+    s.voz.vision.ruta = ruta.clone()
+    let actuar = s.voz.vision.actuar
+    s.voz.control.iniciar(pedido, actuar, numero_voz(c, "ventana"), numero_voz(c, "ancho"), numero_voz(c, "alto"), numero_voz(c, "barra"))
+}
+
+pub fn App.respondio_terra(mut s: App, pedido: str, texto: str, error: str) {
+    if !s.voz.vision.enviado || s.voz.vision.pedido != pedido || s.voz.control.pedido != pedido || !s.voz.control.esperando { return }
+    s.voz.vision.enviado = false
+    if !error.is_empty() {
+        s.frenar_vision()
+        s.voz.aviso = error.clone()
+        return
+    }
+    s.voz.control.responder(pedido, texto)
+}
+
+/// Se llama después de aplicar la respuesta del adaptador nativo. Una aprobación
+/// siempre pertenece al pedido mostrado, nunca al texto interpretado.
+pub fn App.conciliar_vision(mut s: App) {
+    let f = s.voz.control
+    let v = s.voz.vision
+    if !f.activo && (!v.ruta.is_empty() || (v.actuar && !f.control)) {
+        let aviso = f.aviso.clone()
+        s.olvidar_vision()
+        s.voz.aviso = aviso
+        return
+    }
+    if f.esperando && !v.enviado && f.pedido == v.pedido && !v.ruta.is_empty() {
+        s.ordenes.push(.Terra { pedido: v.pedido.clone(), ruta: v.ruta.clone(), texto: prompt_freefall(v.instruccion, v.actuar) })
+        s.voz.vision.enviado = true
+        s.voz.aviso = "Asking Terra 6.1 · Low · Fast…"
+    }
+    if !f.confirmacion.is_empty() && s.voz.confirmar != f.pedido {
+        s.barra_voz.push("{\"tipo\":\"confirmar\",\"texto\":${js(f.confirmacion)},\"pedido\":${js(f.pedido)}}")
+        s.voz.confirmar = f.pedido.clone()
+    }
+}
+

@@ -1,0 +1,205 @@
+/// Los agentes que tiene cada computadora, en `Settings`: cómo están, y prenderlos o apagarlos. Los textos son los de T3
+/// (MIT): `providerStatus.ts`.
+namespace t4
+
+/// Cómo está, y si es algo por arreglar.
+pub fn Proveedor.como_esta(p: Proveedor) -> (str, bool) {
+    if !p.prendido { return ("Disabled", false) }
+    if !p.instalado { return ("Not found", true) }
+    if p.sesion == "unauthenticated" { return ("Not authenticated", true) }
+    if p.estado == "error" || !p.disponible { return ("Unavailable", true) }
+    if p.estado == "warning" { return if p.tipo == "antigravity" && p.sesion != "authenticated" { ("Installed · Sign-in not checked", false) } else { ("Needs attention", true) } }
+    if p.sesion == "authenticated" { return (if p.plan.len() > 0 { "Authenticated · ${p.plan}" } else { "Authenticated" }, false) }
+    ("Available", false)
+}
+
+/// Lo que el servidor cuenta de uno que no anda.
+priv fn Proveedor.motivo(p: Proveedor) -> str {
+    if !p.como_esta().1 { return "" }
+    if p.dice.len() > 0 { p.dice.replace("`", "") } else if !p.instalado { "CLI not detected on PATH." } else { "" }
+}
+
+pub fn App.prender_proveedor(mut s: App, servidor: str, instancia: str) {
+    let i = s.equipo(servidor) ?? return
+    let .Some(c) = s.equipos[i].config.clone() else { return }
+    if !s.conectada_a(servidor) { return }
+    let suya = c.instancia_de(instancia) ?? return
+    if !c.puede_prender(suya) { return }
+    let valor = try { suya.json(!suya.prendida)? } catch { std.json.Bad { .. } => return }
+    s.encargar(servidor, .Preguntar {
+        de: .Guardado, metodo: "server.updateSettings"
+        carga: "{\"patch\":{},\"providerInstanceMutation\":{\"operation\":\"upsert\",\"instanceId\":${js(instancia)},\"instance\":$valor}}"
+    })
+}
+
+/// Alguien a quien hay que preguntarle si se puede leer su consumo.
+pub struct PideAcceso { pub servidor: str, pub equipo: str, pub proveedor: Proveedor }
+
+pub fn PideAcceso.clave(p: PideAcceso) -> str { "${p.servidor} ${p.proveedor.instancia}" }
+
+/// `usageAccessReadsLabel`: qué va a leer.
+priv fn que_lee(tipo: str) -> str {
+    match tipo {
+        "claudeAgent" | "antigravity" | "grok" => "Session history and sign-in",
+        "opencode" => "Usage database and Go key",
+        "cursor" => "Account usage from Grok Build",
+        _ => "Session history",
+    }
+}
+
+/// Los que todavía esperan respuesta: si se contestó desde otro lado, lo dicen los ajustes antes que el consumo.
+pub fn App.piden_acceso(s: App) -> Vec<PideAcceso> {
+    let out: Vec<PideAcceso> = []
+    for q in s.equipos {
+        if s.uso.sin_equipos.contains(q.servidor.id) || !(q.enlace is .EnLinea) { continue }
+        let .Some(c) = q.config else { continue }
+        for p in c.proveedores {
+            if !p.prendido || !q.consumo.pide.contains(p.instancia) { continue }
+            if c.acceso_de(p.instancia).len() > 0 || !c.puede_cambiar_uso(p.tipo, p.instancia) { continue }
+            out.push(PideAcceso { servidor: q.servidor.id.clone(), equipo: q.servidor.nombre.clone(), proveedor: p.clone() })
+        }
+    }
+    out
+}
+
+pub fn Config.puede_cambiar_uso(c: Config, tipo: str, instancia: str) -> bool {
+    c.politica.permite(tipo) && !c.politica.fijo("providerInstances.${instancia}.usageAccess") && !c.politica.campos.contains((tipo.clone(), "usageAccess"))
+}
+
+pub fn Config.acceso_de(c: Config, instancia: str) -> str {
+    for i in c.instancias { if i.id == instancia { return i.acceso.clone() } }
+    ""
+}
+
+pub fn App.contestar_acceso(mut s: App, si: bool) {
+    if s.uso.guardando > 0 { return }
+    for p in s.piden_acceso() { s.dar_acceso(p.servidor, p.proveedor.instancia, si && !s.uso.negados.contains(p.clave())) }
+}
+
+pub fn App.dar_acceso(mut s: App, servidor: str, instancia: str, si: bool) {
+    let i = s.equipo(servidor) ?? return
+    let .Some(c) = s.equipos[i].config.clone() else { return }
+    if !s.conectada_a(servidor) { return }
+    for p in c.proveedores {
+        if p.instancia != instancia || !p.prendido || !c.puede_cambiar_uso(p.tipo, instancia) { continue }
+        let suya = Instancia { id: p.instancia.clone(), tipo: p.tipo.clone(), prendida: p.prendido, argumentos: [] }
+        for x in c.instancias { if x.id == instancia { suya = x.clone() } }
+        let valor = try { suya.con_acceso(si)? } catch { std.json.Bad { .. } => return }
+        s.uso.guardando += 1
+        s.encargar(servidor, .Preguntar {
+            de: .AccesoDeUso, metodo: "server.updateSettings"
+            carga: "{\"patch\":{},\"providerInstanceMutation\":{\"operation\":\"upsert\",\"instanceId\":${js(instancia)},\"instance\":$valor}}"
+        })
+    }
+}
+
+/// Con todas guardadas se lee de nuevo lo gastado.
+pub fn App.llego_acceso(mut s: App, de: str, error: str) needs { std.sys.Fs, std.sys.Clock } {
+    if error.len() > 0 { s.aviso = error.clone() }
+    s.encargar(de, .Conocer)
+    if s.uso.guardando > 0 { s.uso.guardando -= 1 }
+    if s.uso.guardando > 0 { return }
+    s.uso.negados = []
+    if !s.uso.tramos.is_empty() { s.pedir_consumo() }
+}
+
+/// Lo que ocupa el lugar del consumo hasta que se contesta por cada agente.
+priv fn pregunta_de_acceso(s: App, e: Estilos, piden: Vec<PideAcceso>, mut v: ui.View<Msg>) {
+    let varias = s.equipos.len() > 1
+    let ninguno = true
+    for p in piden { if !s.uso.negados.contains(p.clave()) { ninguno = false } }
+    v.col("acceso", ui.Box { w: .Fill, gap: 14.0 }) { mut v =>
+        v.col("que", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+            v.text_box("titulo", "Show agent usage?", .Fill, .Hug, e.titulo)
+            v.text_box("detalle", "T3 Code reads these from each agent, system-wide. Pick which agents to allow.", .Fill, .Hug, e.apagado)
+        }
+        v.col("grupo", ui.Box { w: .Fill, gap: 1.0, style: e.grupo }) { mut v =>
+            for p in piden {
+                let lee = que_lee(p.proveedor.tipo)
+                fila_de_ajuste(e, FilaDeAjuste { clave: "a-${p.clave()}", titulo: p.proveedor.nombre.clone(), detalle: if varias { "${p.equipo} · $lee" } else { lee }, icono: .Some(logo_de("${p.proveedor.tipo} ${p.proveedor.nombre}")) }, mut v) { mut v =>
+                    interruptor(!s.uso.negados.contains(p.clave()), aj(.ElegirAcceso { cual: p.clave() }), e, mut v)
+                }
+            }
+        }
+        v.row("acciones", ui.Box { w: .Fill, gap: 8.0, justify: .End }) { mut v =>
+            v.button_styled("no", "Don't allow", e.boton, aj(.ContestarAcceso { si: false }))
+            v.button_styled("si", if s.uso.guardando > 0 { "Saving…" } else { "Allow" }, if ninguno { e.boton_apagado } else { e.principal }, aj(.ContestarAcceso { si: true }))
+        }
+    }
+}
+
+priv fn proveedores(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    let cual = s.equipo_a_configurar()
+    seccion(e, Rotulo { clave: "proveedores", titulo: "Providers" }, mut v, { mut v =>
+        cual_equipo(s, e, mut v)
+        if cual is .Some(j) && s.equipos[j].config is .Some(_) && s.equipos[j].enlace is .EnLinea {
+            if e.movil { boton_icono(e, "nuevo", .Mas, .Texto, "Add provider", false, prov(.Nuevo), mut v) } else { v.button_styled("nuevo", "Add provider", e.principal, prov(.Nuevo)) }
+        }
+    }) { mut v =>
+        let .Some(i) = cual else {
+            fila_de_ajuste(e, FilaDeAjuste { clave: "nada", titulo: "No computers connected yet" }, mut v) { _v => () }
+            return
+        }
+        let q = s.equipos[i]
+        let .Some(c) = q.config else { sin_config(e, q, mut v); return }
+        let suyos = c.para_ajustar()
+        if suyos.is_empty() { fila_de_ajuste(e, FilaDeAjuste { clave: "nada", titulo: "No providers" }, mut v) { _v => () } }
+        for p in suyos {
+            let (como, mal) = p.como_esta()
+            // Se negó en `Usage`: acá se cambia de idea.
+            let negado = p.prendido && c.acceso_de(p.instancia) == "denied" && c.puede_cambiar_uso(p.tipo, p.instancia)
+            let dar = aj(.DarAcceso { servidor: q.servidor.id.clone(), instancia: p.instancia.clone() })
+            v.row("p-${p.instancia}", ui.Box { w: .Fill, min_h: if e.movil { 60.0 } else { 54.0 }, gap: 16.0, align: .Center, style: e.fila_de_grupo_tocable }) { mut v =>
+                v.on_click(prov(.Editar { id: p.instancia.clone() }))
+                v.describe(0, "Edit ${p.nombre}")
+                icono(e, "logo", p.logo(), .Apagado, 16.0, mut v)
+                v.col("que", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+                    v.text_box("nombre", p.nombre, .Fill, .Hug, if p.prendido { e.ajuste } else { e.ajuste_apagado })
+                    v.text_box("estado", como, .Fill, .Hug, if mal { e.aviso } else { e.tenue })
+                    if !p.correo.is_empty() || p.instancia != p.tipo { v.text_box("cuenta", if p.correo.is_empty() { p.instancia.clone() } else { p.correo.clone() }, .Fill, .Hug, e.tenue) }
+                    let motivo = p.motivo()
+                    if motivo.len() > 0 { v.text_box("motivo", motivo, .Fill, .Hug, e.tenue) }
+                    if negado && e.movil { v.button_styled("uso", "Allow usage", e.boton, dar.clone()) }
+                }
+                if negado && !e.movil { v.button_styled("uso", "Allow usage", e.boton, dar) }
+                if c.instancia_de(p.instancia) is .Some(i) && c.puede_prender(i) {
+                    interruptor(p.prendido, aj(.PrenderProveedor { servidor: q.servidor.id.clone(), instancia: p.instancia.clone() }), e, mut v)
+                }
+                icono(e, "editar", .Derecha, .Apagado, 14.0, mut v)
+            }
+        }
+    }
+    if cual is .Some(i) { avanzados_de_proveedores(s.equipos[i], e, mut v) }
+}
+
+/// Límites del servidor. También se revisan al guardar porque pueden cambiar con el editor abierto.
+pub struct PoliticaProveedores {
+    pub organizacion: str = ""
+    pub permitidos: Vec<str> = []
+    pub fijos: Vec<str> = []
+    pub campos: Vec<(str, str)> = []
+}
+
+priv fn politica_proveedores(c: std.json.Cursor) -> PoliticaProveedores fails { std.json.Bad } {
+    let out = PoliticaProveedores {}
+    let .Some(m) = hay(c, "managedPolicy") else { return out }
+    out.organizacion = txt(m, "organization")
+    cada(m, "lockedSettings") { k => out.fijos.push(k.as_str()?) }?
+    if hay(m, "limits") is .Some(l) && hay(l, "providers") is .Some(p) {
+        cada(p, "allowedDrivers") { t => out.permitidos.push(t.as_str()?) }?
+        cada_clave(p, "lockedInstanceFields") { tipo, lista =>
+            let v = lista
+            while v.next_elem()? is .Some(k) { out.campos.push((tipo.clone(), k.as_str()?)) }
+        }?
+    }
+    out
+}
+
+pub fn PoliticaProveedores.permite(p: PoliticaProveedores, tipo: str) -> bool {
+    p.permitidos.is_empty() || p.permitidos.contains(tipo)
+}
+
+pub fn PoliticaProveedores.fijo(p: PoliticaProveedores, ruta: str) -> bool {
+    for f in p.fijos { if f == ruta || f.starts_with("$ruta.") || ruta.starts_with("$f.") { return true } }
+    false
+}

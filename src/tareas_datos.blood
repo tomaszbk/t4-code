@@ -1,0 +1,238 @@
+/// ScheduledTask y ScheduledTaskUpsertInput. La zona horaria pertenece a la computadora,
+/// no a cada tarea. Los horarios fijos se mandan en la hora local de esa computadora.
+namespace t4
+
+@derive(Copy, Eq, Show) pub enum CampoTarea { Nombre, Prompt, Hora, Minutos, Fecha, Base, Ruta, Condicion }
+
+@derive(Eq) pub struct BorradorTarea {
+    pub id: str = ""
+    pub titulo: str = ""
+    pub prompt: str = ""
+    pub prendida: bool = false
+    pub proyecto: str = ""
+    pub hilo: str = ""
+    pub modo: str = "new_thread"
+    pub envio: str = "queue"
+    pub espacio: str = "root"
+    pub base: str = ""
+    pub de_origen: bool = false
+    pub ruta: str = ""
+    /// La rama y la lista de repositorios elegidos en otro cliente.
+    pub extras: Vec<(str, str)> = []
+    pub modelo: Option<Eleccion> = .None
+    pub permisos: str = "approval-required"
+    pub interaccion: str = "default"
+    pub origen: str = ""
+    pub condicion: str = ""
+    pub frecuencia: str = "fixed_time"
+    pub dias: Vec<u64> = [1, 2, 3, 4, 5]
+    pub hora: str = "09:00"
+    pub minutos: str = "15"
+    pub fecha: str = ""
+    pub webhook: str = ""
+}
+
+pub struct Automatizacion {
+    pub resumen: TareaProgramada
+    pub datos: BorradorTarea
+    pub actualizada: str
+    pub estado: str
+    pub error: str
+    pub bloqueo: str
+}
+
+pub fn Automatizacion.puede_correr(t: Automatizacion) -> bool {
+    t.datos.frecuencia is "fixed_time" | "once" | "interval" && t.bloqueo.is_empty() && !(t.estado is "running" | "queued")
+}
+
+pub fn Automatizacion.resultado(t: Automatizacion) -> str {
+    match t.estado {
+        "failed" => if t.error.is_empty() { "Run failed" } else { "Run failed · ${corto(t.error, 220)}" },
+        "running" => "Running",
+        "queued" => "Queued",
+        "succeeded" => "Last run succeeded",
+        _ => "",
+    }
+}
+
+pub fn BorradorTarea.escrito(b: BorradorTarea, campo: CampoTarea) -> str {
+    match campo {
+        .Nombre => b.titulo.clone(), .Prompt => b.prompt.clone(), .Hora => b.hora.clone(),
+        .Minutos => b.minutos.clone(), .Fecha => b.fecha.clone(), .Base => b.base.clone(),
+        .Ruta => b.ruta.clone(), .Condicion => b.condicion.clone(),
+    }
+}
+
+pub fn BorradorTarea.escribir(mut b: BorradorTarea, campo: CampoTarea, texto: str) {
+    match campo {
+        .Nombre => { b.titulo = texto.clone() }, .Prompt => { b.prompt = texto.clone() },
+        .Hora => { b.hora = texto.clone() }, .Minutos => { b.minutos = texto.clone() },
+        .Fecha => { b.fecha = texto.clone() }, .Base => { b.base = texto.clone() },
+        .Ruta => { b.ruta = texto.clone() }, .Condicion => { b.condicion = texto.clone() },
+    }
+}
+
+/// Seis decimales alcanzan para volver al milisegundo exacto al editar un intervalo.
+priv fn minutos_de_tarea(ms: u64) -> str {
+    if ms % 60_000 == 0 { return "${ms / 60_000}" }
+    let parte = "${1_000_000 + (ms % 60_000 * 1_000_000 + 30_000) / 60_000}"
+    let fin = parte.len()
+    while fin > 1 && parte.byte(fin - 1) == '0' { fin -= 1 }
+    "${ms / 60_000}.${parte[1..fin]}"
+}
+
+priv fn intervalo_de_tarea(texto: str) -> u64 {
+    for c in texto.trim().chars() { if c != '.' && c != ',' && (c < '0' || c > '9') { return 0 } }
+    let partes = texto.trim().replace(",", ".").split(".")
+    if partes.is_empty() || partes.len() > 2 { return 0 }
+    let minutos = std.num.parse_u64(partes[0]) ?? 0
+    if minutos == 0 || minutos > 9_007_199_254_740_991 / 60_000 { return 0 }
+    let ms = minutos * 60_000
+    if partes.len() == 2 {
+        if partes[1].is_empty() || partes[1].len() > 6 { return 0 }
+        let fraccion = "${partes[1]}000000"
+        let n = std.num.parse_u64(fraccion[0..6]) ?? return 0
+        ms += (n * 60_000 + 500_000) / 1_000_000
+    }
+    if ms > 9_007_199_254_740_991 { 0 } else { ms }
+}
+
+priv fn hora_de_tarea_valida(texto: str) -> bool {
+    let h = texto.trim().split(":")
+    if h.len() != 2 || h[0].is_empty() || h[0].len() > 2 || h[1].len() != 2 { return false }
+    for c in texto.trim().chars() { if c != ':' && (c < '0' || c > '9') { return false } }
+    (std.num.parse_u64(h[0]) ?? 24) < 24 && (std.num.parse_u64(h[1]) ?? 60) < 60
+}
+
+/// T3 acepta también ISO sin segundos. La zona debe ser Z o un desplazamiento explícito.
+priv fn fecha_de_tarea_valida(texto: str) -> bool {
+    let f = texto.trim()
+    for c in f.chars() { if c > 127 { return false } }
+    if f.len() < 17 || f.byte(10) != 'T' { return false }
+    let zona = if f.ends_with("Z") { f.len() - 1 } else { f.len() - 6 }
+    if zona < 16 || (f.byte(zona) != 'Z' && f.byte(zona) != '+' && f.byte(zona) != '-') { return false }
+    let con_segundos = if zona == 16 { "${f[0..16]}:00${f[16..f.len()]}" } else { f.clone() }
+    let _ = std.time.parse_rfc3339(con_segundos) catch { std.Malformed { .. } => return false }
+    true
+}
+
+priv fn leer_automatizacion(t: std.json.Cursor) -> Automatizacion fails { std.json.Bad } {
+    let resumen = leer_programada(t)?
+    let h = t.field("schedule")?
+    let b = BorradorTarea {
+        id: resumen.id.clone(), proyecto: resumen.proyecto.clone(), titulo: resumen.titulo.clone()
+        prompt: txt(t, "prompt"), prendida: resumen.prendida, hilo: resumen.hilo.clone()
+        modo: txt(t, "threadMode"), envio: txt(t, "sendMode"), modelo: eleccion_en(t, "modelSelection")?
+        permisos: txt(t, "runtimeMode"), interaccion: txt(t, "interactionMode"), origen: txt(t, "creationSource")
+        frecuencia: txt(h, "type"), condicion: txt(t, "gateScript")
+    }
+    if b.modo.is_empty() { b.modo = if b.hilo.is_empty() { "new_thread" } else { "continue" } }
+    if b.envio.is_empty() { b.envio = "queue" }
+    if b.interaccion.is_empty() { b.interaccion = "default" }
+    if hay(t, "workspaceStrategy") is .Some(w) {
+        b.espacio = txt(w, "type")
+        b.base = txt(w, "baseRef")
+        b.de_origen = si(w, "startFromOrigin")
+        b.ruta = txt(w, "worktreePath")
+        b.extras = campos_sin(crudo_de(w)?, ["type", "baseRef", "startFromOrigin", "worktreePath"])?
+    }
+    match b.frecuencia {
+        "fixed_time" => {
+            b.hora = txt(h, "timeOfDay")
+            b.dias = []
+            cada(h, "weekdays") { d => b.dias.push(d.as_u64()?) }?
+            if b.dias.is_empty() { b.dias = [0, 1, 2, 3, 4, 5, 6] }
+        },
+        "interval" => { b.minutos = minutos_de_tarea(h.u64_or("everyMs", 0)?) },
+        "once" => { b.fecha = txt(h, "runAt") },
+        // El servidor conserva filtros, deduplicación y secreto si se omiten. No se copia la URL.
+        "webhook" => { b.webhook = objeto(campos_sin(crudo_de(h)?, ["filters", "dedupe"])?) },
+        _ => (),
+    }
+    let estado = txt(t, "lastRunStatus")
+    if estado == "succeeded" {
+        if si(t, "lastRunQueued") { estado = "queued" } else if si(t, "lastRunInProgress") { estado = "running" }
+    }
+    Automatizacion { resumen, datos: b, actualizada: txt(t, "updatedAt"), estado, error: txt(t, "lastRunError"), bloqueo: txt(t, "blockedByPolicy") }
+}
+
+priv fn leer_automatizaciones(valor: str) -> (str, Vec<Automatizacion>) fails { std.json.Bad } {
+    let c = std.json.Cursor.new(valor)
+    let filas = c.field("tasks")?
+    let lista: Vec<Automatizacion> = []
+    while filas.next_elem()? is .Some(t) {
+        // Una variante futura no debe ocultar las demás.
+        let a = leer_automatizacion(t) catch { std.json.Bad { .. } => continue }
+        if !a.datos.id.is_empty() { lista.push(a) }
+    }
+    (txt(c, "timeZone"), lista)
+}
+
+pub fn BorradorTarea.problema(b: BorradorTarea, c: Config) -> str {
+    if b.titulo.trim().is_empty() { return "Enter a name" }
+    if b.prompt.trim().is_empty() { return "Enter a prompt" }
+    if b.proyecto.is_empty() { return "Choose a project" }
+    if b.modelo is .None { return "Choose a model" }
+    if b.permisos.is_empty() { return "Choose permissions" }
+    if b.espacio == "worktree" && b.base.trim().is_empty() { return "Enter a base branch" }
+    if b.espacio == "existing_worktree" && b.ruta.trim().is_empty() { return "Enter the worktree path" }
+    if !(b.espacio is "root" | "worktree" | "existing_worktree") { return "Choose a workspace" }
+    if !c.tareas_modos && b.modo != "new_thread" && b.hilo.is_empty() { return "Choose a thread to continue" }
+    match b.frecuencia {
+        "fixed_time" => {
+            if !hora_de_tarea_valida(b.hora) { return "Use a time from 00:00 to 23:59" }
+            if b.dias.is_empty() { return "Choose at least one day" }
+        },
+        "interval" => if intervalo_de_tarea(b.minutos) == 0 { return "Enter an interval of at least one minute" },
+        "once" => if !fecha_de_tarea_valida(b.fecha) { return "Include the date, time and offset, for example 2027-01-15T09:00-03:00" },
+        "webhook" => if b.webhook.is_empty() { return "Webhook settings are missing" },
+        _ => return "Choose a supported schedule",
+    }
+    ""
+}
+
+priv fn BorradorTarea.horario(b: BorradorTarea) -> str {
+    match b.frecuencia {
+        "fixed_time" => {
+            let dias = ["$i" for i in 0..7 if b.dias.contains(i)]
+            let semana = if dias.len() == 7 { "" } else { ",\"weekdays\":[${std.text.join(dias, ",")}]" }
+            "{\"type\":\"fixed_time\",\"timeOfDay\":${js(b.hora.trim())}$semana}"
+        },
+        "interval" => "{\"type\":\"interval\",\"everyMs\":${intervalo_de_tarea(b.minutos)}}",
+        "once" => "{\"type\":\"once\",\"runAt\":${js(b.fecha.trim())}}",
+        _ => b.webhook.clone(),
+    }
+}
+
+priv fn BorradorTarea.estrategia(b: BorradorTarea) -> str {
+    let campos = b.extras.clone()
+    campos.push(("type", js(b.espacio)))
+    if b.espacio == "worktree" {
+        campos.push(("baseRef", js(b.base.trim())))
+        campos.push(("startFromOrigin", "${b.de_origen}"))
+    } else if b.espacio == "existing_worktree" { campos.push(("worktreePath", js(b.ruta.trim()))) }
+    objeto(campos)
+}
+
+/// El mismo commandId en cada reintento evita duplicar un alta si se perdió la respuesta.
+pub fn BorradorTarea.carga(b: BorradorTarea, antes: BorradorTarea, c: Config, comando: str) -> str {
+    let .Some(m) = b.modelo else { return "" }
+    let campos: Vec<(str, str)> = [
+        ("title", js(b.titulo.trim())), ("prompt", js(b.prompt.trim())), ("enabled", "${b.prendida}")
+        ("schedule", b.horario()), ("projectId", js(b.proyecto)), ("threadId", if b.hilo.is_empty() { "null" } else { js(b.hilo) })
+        ("workspaceStrategy", b.estrategia()), ("modelSelection", m.json())
+        ("runtimeMode", js(b.permisos)), ("interactionMode", js(b.interaccion))
+    ]
+    if b.id.is_empty() { campos.push(("commandId", js(comando))) } else {
+        campos.push(("id", js(b.id)))
+        campos.push(("requireExisting", "true"))
+        if b.hilo.is_empty() && !antes.hilo.is_empty() { campos.push(("unbindThread", "true")) }
+    }
+    if !b.origen.is_empty() { campos.push(("creationSource", js(b.origen))) }
+    if c.tareas_modos { campos.push(("threadMode", js(b.modo))) }
+    if b.envio != antes.envio { campos.push(("sendMode", js(b.envio))) }
+    if c.tareas_condicion && b.condicion != antes.condicion {
+        campos.push(("gateScript", if b.condicion.trim().is_empty() { "null" } else { js(b.condicion.trim()) }))
+    }
+    objeto(campos)
+}

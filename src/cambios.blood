@@ -1,0 +1,339 @@
+/// Los archivos que cambiaron y cuáles entran al commit. Nunca se agrega "todo": lo que se commitea es la lista que
+/// la persona vio, archivo por archivo.
+namespace t4
+
+@derive(Copy, Eq, Show) pub enum ClaseDeCambio { Nuevo, Cambiado, Borrado, Movido, EnConflicto, SinDecir }
+
+@derive(Eq, Show) pub struct ArchivoCambiado {
+    pub ruta: str
+    pub clase: ClaseDeCambio = .Cambiado
+    /// Cómo se llamaba, si se movió.
+    pub antes: str = ""
+    /// Git: tiene algo que todavía no está preparado.
+    pub suelto: bool = false
+}
+
+/// Kai necesita los dos nombres para confirmar un archivo movido.
+pub fn ArchivoCambiado.rutas_para_kai(a: ArchivoCambiado) -> Vec<str> {
+    let rutas: Vec<str> = []
+    if !a.ruta.is_empty() { rutas.push(a.ruta.clone()) }
+    if !a.antes.is_empty() { rutas.push(a.antes.clone()) }
+    rutas
+}
+
+/// Qué se eligió. Se anota lo que se sacó: un archivo que aparece después entra a la vista, tildado.
+@derive(std.Default) pub struct Seleccion {
+    pub sacados: Vec<str> = []
+    /// De qué carpeta son.
+    pub de: str = ""
+    pub plegada: bool = true
+    pub revertir: Option<Reversion> = .None
+}
+
+pub struct Reversion { rama: str, vcs: Vcs, archivos: Vec<ArchivoCambiado>, todos: bool = false }
+
+pub enum ToqueCambios { Plegar, Marcar { ruta: str }, Todos, Hacer, Revisar { ruta: str }, Revertir }
+
+/// Más renglones que estos no se dibujan; los demás siguen lo que diga la casilla de todos.
+priv const ARCHIVOS_A_LA_VISTA: u64 = 200
+
+// --- Lo que dice cada programa ---
+
+priv fn nulo() -> str { std.text.from_utf8([0]) ?? "" }
+
+/// `git status --porcelain=v1 -b -z -uall`: sin comillas ni escapes, y un renombre trae después cómo se llamaba.
+pub fn leer_estado_git(texto: str) -> EstadoVcs {
+    let e = EstadoVcs { vcs: .Git, rama: "", cambiados: 0, conflictos: 0 }
+    let partes = texto.split(nulo())
+    let i: u64 = 0
+    while i < partes.len() {
+        let linea = partes[i].clone()
+        i += 1
+        if linea.starts_with("## ") {
+            e.rama = rama_de_git(linea)
+            e.sin_publicar = linea.contains("[ahead ")
+            continue
+        }
+        if linea.len() < 4 { continue }
+        let (x, y) = (linea.byte(0), linea.byte(1))
+        let a = ArchivoCambiado { ruta: linea[3..linea.len()].clone(), suelto: y != ' ' }
+        if (x == 'R' || x == 'C' || y == 'R' || y == 'C') && i < partes.len() {
+            // Una copia deja el original donde estaba: ese no cambió.
+            if x == 'R' || y == 'R' { a.antes = partes[i].clone() }
+            i += 1
+        }
+        a.clase = if x == 'U' || y == 'U' || (x == y && (x == 'A' || x == 'D')) { .EnConflicto } else if x == '?' || x == 'A' || x == 'C' { .Nuevo } else if x == 'D' || y == 'D' { .Borrado } else if a.antes.len() > 0 { .Movido } else { .Cambiado }
+        if a.clase is .EnConflicto { e.conflictos += 1 }
+        e.cambiados += 1
+        e.archivos.push(a)
+    }
+    e
+}
+
+priv fn rama_de_git(linea: str) -> str {
+    let resto = linea[3..linea.len()].clone()
+    for antes in ["No commits yet on ", "Initial commit on "] {
+        if resto.starts_with(antes) { resto = resto[antes.len()..resto.len()].clone() }
+    }
+    if resto.starts_with("HEAD (no branch)") { return "HEAD" }
+    resto[..resto.find("...") ?? resto.len()].clone()
+}
+
+/// `kai status --json`.
+pub fn leer_estado_kai(json: str) -> EstadoVcs fails { ErrorVcs } {
+    try {
+        let c = std.json.Cursor.new(json)
+        let e = EstadoVcs { vcs: .Kai, rama: c.field("branch")?.as_str()?, cambiados: 0, conflictos: c.u64_or("conflicts", 0)? }
+        e.repositorio = repositorio_kai(c)
+        e.remoto = remoto_kai(c)
+        e.sin_publicar = txt(c, "sync") is "ahead" | "diverged" | "unpushed"
+        e.otros_equipos = otros_equipos_kai(c)?
+        let archivos = c.field("files")?
+        while archivos.next_elem()? is .Some(f) {
+            e.archivos.push(ArchivoCambiado { ruta: f.field("path")?.as_str()?, antes: txt(f, "from"), clase: match txt(f, "change") {
+                "added" => .Nuevo,
+                "removed" => .Borrado,
+                "moved" => .Movido,
+                _ => .Cambiado,
+            } })
+        }
+        e.cambiados = e.archivos.len()
+        e
+    } catch { std.json.Bad { .. } => fail ErrorVcs.Respuesta { programa: "kai" } }
+}
+
+// --- El commit ---
+
+/// Commitea solo `rutas`. Se vuelve a mirar qué cambió: entre que se vio la lista y se apretó el botón pudo cambiar.
+pub fn Repo.commitear(r: Repo, mensaje: str, rutas: Vec<str>) needs { std.sys.Fs, std.sys.Process } fails { ErrorVcs } {
+    let m = mensaje.trim()
+    if m.len() == 0 { fail ErrorVcs.Pedido { motivo: "Write a commit message" } }
+    let e = r.estado()?
+    if e.limpio() { fail ErrorVcs.Pedido { motivo: "Nothing to commit" } }
+    let van = [a.clone() for a in e.archivos if rutas.contains(a.ruta)]
+    if van.is_empty() { fail ErrorVcs.Pedido { motivo: "Select at least one file" } }
+    let todos = van.len() == e.archivos.len()
+    if e.vcs is .Git { r.commit_de_git(m, van, todos)? } else { r.commit_de_kai(m, van, todos)? }
+}
+
+priv fn Repo.commit_de_kai(r: Repo, mensaje: str, van: [ArchivoCambiado], todos: bool) needs { std.sys.Process } fails { ErrorVcs } {
+    let args: Vec<str> = ["commit", "-m", mensaje.clone()]
+    if !todos {
+        for a in van {
+            for ruta in move a.rutas_para_kai() {
+                // Kai lo tomaría por una opción, y no tiene cómo decirle que no lo es.
+                if ruta.starts_with("-") { fail ErrorVcs.Pedido { motivo: "Kai can only commit $ruta together with everything else" } }
+                args.push(move ruta)
+            }
+        }
+    }
+    let _ = correr(r.kai, args, r.ruta)?
+}
+
+/// `git add` y `git commit` de esos archivos. Las rutas van en un archivo: pueden ser miles y tener cualquier letra.
+priv fn Repo.commit_de_git(r: Repo, mensaje: str, van: [ArchivoCambiado], todos: bool) needs { std.sys.Fs, std.sys.Process } fails { ErrorVcs } {
+    // En medio de una fusión Git no acepta una parte.
+    let fusion = false
+    for cabeza in ["MERGE_HEAD", "CHERRY_PICK_HEAD"] { if (try r.correr_git(["rev-parse", "-q", "--verify", cabeza.clone()])).is_ok() { fusion = true } }
+    if fusion && !todos { fail ErrorVcs.Pedido { motivo: "To finish the merge, select every file" } }
+    let de_git = r.correr_git(["rev-parse", "--git-path", "t4-commit"])?.trim()
+    let lista = if de_git.starts_with("/") { de_git } else { std.path.join(r.ruta, de_git) }
+    defer { let _ = try std.sys.Fs.remove(lista) }
+    let de_la_lista: [str; 2] = ["--pathspec-from-file=$lista", "--pathspec-file-nul"]
+    let sueltos = [a.ruta.clone() for a in van if a.suelto]
+    if !sueltos.is_empty() {
+        anotar_rutas(lista, sueltos)?
+        let _ = r.correr_git(["--literal-pathspecs", "add", "-A", de_la_lista[0].clone(), de_la_lista[1].clone()])?
+    }
+    let args: Vec<str> = ["--literal-pathspecs", "commit", "-q", "-m", mensaje.clone()]
+    if !fusion {
+        let rutas = [a.ruta.clone() for a in van]
+        for a in van { if a.antes.len() > 0 { rutas.push(a.antes.clone()) } }
+        anotar_rutas(lista, rutas)?
+        for x in de_la_lista { args.push(x.clone()) }
+    }
+    let _ = r.correr_git(args)?
+}
+
+priv fn anotar_rutas(lista: str, rutas: Vec<str>) needs { std.sys.Fs } fails { ErrorVcs } {
+    try { std.sys.write_text(lista, "${std.text.join(rutas, nulo())}${nulo()}")? } catch { std.sys.IoError { .. } => fail ErrorVcs.Io { detalle: "Could not prepare the commit" } }
+}
+
+// --- En la app ---
+
+pub fn App.va_al_commit(s: App, ruta: str) -> bool { !s.seleccion.sacados.contains(ruta) }
+
+/// Las rutas tildadas de lo que cambió.
+pub fn App.elegidos(s: App) -> Vec<str> { if s.ficha is .Some(f) { [a.ruta.clone() for a in f.archivos if s.va_al_commit(a.ruta)] } else { [] } }
+
+pub fn App.puede_commitear(s: App) -> bool { !s.vcs_ocupado && s.commit.trim().len() > 0 && !s.elegidos().is_empty() }
+
+/// Lo sacado es de una carpeta: en otra no quiere decir nada.
+pub fn App.acomodar_seleccion(mut s: App) {
+    let de = s.repo_actual() ?? ""
+    if de.len() == 0 && s.repo_de_lejos() is .Some(x) { de = clave_de(x.0, x.1) }
+    if s.seleccion.de != de { s.seleccion = Seleccion { de } }
+}
+
+pub fn App.tocar_cambios(mut s: App, move t: ToqueCambios) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    match move t {
+        .Plegar => { s.seleccion.plegada = !s.seleccion.plegada; s.seleccion.revertir = .None },
+        .Revisar { ruta } => {
+            if s.vcs_ocupado { return }
+            let .Some(f) = s.ficha else { return }
+            if ruta.is_empty() && f.cambiados > f.archivos.len() { s.aviso = "The file list is incomplete"; return }
+            let archivos = [a.clone() for a in f.archivos if ruta.is_empty() || a.ruta == ruta]
+            if archivos.is_empty() || !(s.modal is .Ninguno) { return }
+            s.seleccion.revertir = .Some(Reversion { rama: f.rama.clone(), vcs: f.vcs, archivos, todos: ruta.is_empty() })
+            s.modal = .RevertirCambios
+        },
+        .Revertir => {
+            if s.vcs_ocupado || !(s.modal is .RevertirCambios) { return }
+            s.modal = .Ninguno
+            let .Some(r) = std.mem.take(mut s.seleccion.revertir) else { return }
+            let .Some(f) = s.ficha else { return }
+            if f.vcs != r.vcs || f.rama != r.rama || !r.vigente(f.archivos) { s.aviso = "Changes have moved. Review the list again."; return }
+            s.pedir_vcs(.Revertir { que: r })
+        },
+        .Marcar { ruta } => if s.va_al_commit(ruta) { s.seleccion.sacados.push(ruta) } else { s.seleccion.sacados = [x.clone() for x in s.seleccion.sacados if x != ruta] },
+        .Todos => {
+            let .Some(f) = s.ficha else { return }
+            let todos = [a.ruta.clone() for a in f.archivos]
+            s.seleccion.sacados = if s.elegidos().len() == todos.len() { todos } else { [] }
+        },
+        .Hacer => {
+            let archivos = s.elegidos()
+            // Sin nada que commitear lo dice el repositorio.
+            if archivos.is_empty() && s.ficha is .Some(f) && !f.archivos.is_empty() {
+                s.aviso = "Select at least one file"
+                return
+            }
+            s.pedir_vcs(.Commit { mensaje: s.commit.clone(), archivos })
+        },
+    }
+}
+
+// --- Cómo se ve ---
+
+priv fn cam(move t: ToqueCambios) -> Msg { .Cambios { toque: t } }
+
+/// Los dos botones sólo abren este diálogo. El nombre y la cantidad corresponden
+/// a las rutas que se van a revertir, incluso si hay archivos sin tildar para el commit.
+priv fn confirmar_reversion(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    if !(s.modal is .RevertirCambios) { return }
+    let .Some(r) = s.seleccion.revertir else { return }
+    let titulo = if r.todos { "Revert all changes?" } else { "Revert file changes?" }
+    hoja(s, e, "revertir-cambios", true, titulo, mut v) { mut v =>
+        let n = r.archivos.len()
+        let destino = if n == 1 { "“${r.archivos[0].ruta}”" } else { "all $n files" }
+        v.text_box("texto", "Revert changes to $destino on ${r.rama}?", .Fill, .Hug, e.renglon)
+        let aviso = if r.vcs is .Git { "Git will save these changes in a stash before reverting them." }
+            else if n > 1 { "Kai will discard local edits and remove new files. This can’t be undone here." }
+            else if r.archivos[0].clase is .Nuevo { "Kai will remove this new file. This can’t be undone here." }
+            else { "Kai will restore this file to its last committed state. Local changes will be lost." }
+        v.text_box("aviso", aviso, .Fill, .Hug, e.apagado)
+        borrar_o_no(e, if r.todos { "Revert all" } else { "Revert file" }, cam(.Revertir), mut v)
+    }
+}
+
+/// Cuántos cambiaron, o cuántos de ellos entran, con lo sumado y lo quitado a la derecha. Se toca para ver cuáles.
+priv fn lista_de_cambios(s: App, e: Estilos, f: FichaVcs, mut v: ui.View<Msg>) {
+    let (que, lineas) = cortar_en(f.cambios, " · +")
+    let (sumadas, quitadas) = cortar_en(lineas, " −")
+    let van = s.elegidos().len()
+    let total = std.num.max(f.cambiados, f.archivos.len())
+    let dice = if van == total { que } else { "$van of $total selected" }
+    // Las líneas son las de todos: con una parte elegida dirían otra cosa.
+    if van != total { lineas = "" }
+    let hay = !f.archivos.is_empty()
+    v.row("cambios", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, gap: 6.0, align: .Center, style: if hay { e.fila } else { ui.StyleId.none() }, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
+        if hay { v.on_click(cam(.Plegar)) }
+        icono(e, "icono", .Cambios, .Apagado, 16.0, mut v)
+        v.text_box("texto", recortar(dice, e.pt(14.0, 14.0), if lineas.len() > 0 { 100.0 } else { 190.0 }), .Fill, .Hug, e.renglon)
+        if lineas.len() > 0 {
+            v.text("sumadas", "+$sumadas", e.bien)
+            v.text("quitadas", "−$quitadas", e.mal)
+        }
+        if hay && !s.vcs_ocupado && f.cambiados <= f.archivos.len() {
+            boton_icono_de(e, "revertir", (.Deshacer, .Apagado, 16.0), 24.0, "Revert all changes", e.de_icono, cam(.Revisar { ruta: "" }), mut v)
+        }
+        if hay { icono(e, "flecha", if s.seleccion.plegada { .Derecha } else { .Abajo }, .Apagado, 14.0, mut v) }
+    }
+    if !hay || s.seleccion.plegada { return }
+    v.scroll("archivos", ui.Box { w: .Fill, max_h: 172.0 }) { mut v =>
+        if f.archivos.len() > 1 {
+            casilla(e, "todos", if van == 0 { .No } else if van == f.archivos.len() { .Si } else { .Algunos }, "Select all files", cam(.Todos), mut v) { mut v => v.text_box("texto", "All files", .Fill, .Hug, e.apagado) }
+        }
+        for i in 0..std.num.min(f.archivos.len(), ARCHIVOS_A_LA_VISTA) {
+            let a = f.archivos[i]
+            casilla(e, "a-${a.ruta}", if s.va_al_commit(a.ruta) { .Si } else { .No }, a.ruta, cam(.Marcar { ruta: a.ruta.clone() }), mut v) { mut v =>
+                let nombre = recortar(nombre_de(a.ruta), e.pt(14.0, 14.0), 150.0)
+                v.text("nombre", nombre, if s.va_al_commit(a.ruta) { e.chico } else { e.apagado })
+                let carpeta = std.path.parent(a.ruta) ?? ""
+                let queda = 170.0 - v.measure_text(nombre, ui.Font.sized(e.pt(14.0, 14.0), ui.FACE_REGULAR))
+                v.text_box("carpeta", if queda < 24.0 { "" } else { recortar(carpeta, e.pt(12.0, 12.0), queda) }, .Fill, .Hug, e.tenue)
+                let (letra, tinta) = match a.clase { .Nuevo => ("A", e.bien), .Borrado => ("D", e.mal), .Movido => ("R", e.tenue), .EnConflicto => ("!", e.aviso), .SinDecir => ("", e.tenue), .Cambiado => ("M", e.tenue) }
+                if !s.vcs_ocupado && !a.ruta.is_empty() && v.hover_within(v.scope_id()) {
+                    boton_icono_de(e, "revertir", (.Deshacer, .Apagado, 16.0), 24.0, "Revert ${a.ruta}", e.de_icono, cam(.Revisar { ruta: a.ruta.clone() }), mut v)
+                } else { v.text("clase", letra, tinta) }
+            }
+        }
+        if f.archivos.len() > ARCHIVOS_A_LA_VISTA { v.text("mas", "${f.archivos.len() - ARCHIVOS_A_LA_VISTA} more files", v.style(ui.Style { pad: ui.Insets.xy(9.0, 5.0), ..v.lookup_style(e.tenue) })) }
+    }
+}
+
+@derive(Copy, Eq) priv enum Tildada { Si, No, Algunos }
+
+/// Un renglón que se tilda.
+priv fn casilla(e: Estilos, clave: str, como: Tildada, dice: str, move msg: Msg, mut v: ui.View<Msg>, que: (mut ui.View<Msg>) -> ()) {
+    v.row(clave, ui.Box { w: .Fill, h: .Fixed { pt: 26.0 }, gap: 8.0, align: .Center, style: e.fila, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
+        v.on_click(msg)
+        v.describe(0, "$dice, ${match como { .Si => "selected", .No => "not selected", .Algunos => "partly selected" }}")
+        tilde(e, como, mut v)
+        que(mut v)
+    }
+}
+
+priv fn tilde(e: Estilos, como: Tildada, mut v: ui.View<Msg>) {
+    let marco = v.lookup_style(e.opcion)
+    let lleno = v.lookup_style(e.llave_si).bg
+    v.row("tilde", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, align: .Center, justify: .Center, style: v.style(ui.Style { bg: if como is .No { marco.bg } else { lleno }, border: if como is .No { v.lookup_style(e.apagado).color } else { lleno }, border_w: 1.0, radius: 4.0 }) }) { mut v =>
+        match como {
+            .Si => icono(e, "si", .Tilde, .Sobre, 12.0, mut v),
+            .Algunos => v.rect("algunos", ui.Box { w: .Fixed { pt: 8.0 }, h: .Fixed { pt: 2.0 }, style: v.style(ui.Style { bg: v.lookup_style(e.sobre_acento).color, radius: 1.0 }) }),
+            .No => (),
+        }
+    }
+}
+
+pub fn Reversion.vigente(r: Reversion, actuales: Vec<ArchivoCambiado>) -> bool {
+    if r.archivos.is_empty() { return false }
+    for a in r.archivos { if !actuales.contains(a) { return false } }
+    true
+}
+
+/// Nunca pasar un comodín, una carpeta o una selección vacía como «todo».
+pub fn Reversion.rutas(r: Reversion) -> Vec<str> fails { ErrorVcs } {
+    if r.vcs is .Ninguno || r.rama.is_empty() || r.rama == "HEAD" { fail ErrorVcs.Pedido { motivo: "Check the current branch before reverting" } }
+    let out: Vec<str> = []
+    for a in r.archivos {
+        if a.clase is .EnConflicto || a.ruta.is_empty() { fail ErrorVcs.Pedido { motivo: "Resolve conflicts before reverting" } }
+        for ruta in move a.rutas_para_kai() {
+            let partes = ruta.split("/")
+            if ruta.starts_with("/") || ruta.contains(nulo()) || ruta.contains("\n") || ruta.contains("\r") || partes.contains("..") || partes.contains(".") || partes.contains("") || partes.contains(".git") || partes.contains(".kai") {
+                fail ErrorVcs.Pedido { motivo: "Cannot revert this path" }
+            }
+            out.push(if r.vcs is .Kai && ruta.starts_with("-") { "./$ruta" } else { ruta.clone() })
+        }
+    }
+    if out.is_empty() { fail ErrorVcs.Pedido { motivo: "Nothing to revert" } }
+    out
+}
+
+pub fn Repo.revertir(r: Repo, que: Reversion) needs { std.sys.Fs, std.sys.Process } fails { ErrorVcs } {
+    let e = r.estado()?
+    if e.vcs != que.vcs || e.rama != que.rama || !que.vigente(e.archivos) { fail ErrorVcs.Pedido { motivo: "Changes have moved. Review the list again." } }
+    let args: Vec<str> = ["-c", if e.vcs is .Git { REVERTIR_GIT } else { REVERTIR_KAI }, "t4", que.rama.clone(), r.kai.clone()]
+    for ruta in move que.rutas()? { args.push(move ruta) }
+    let _ = correr("/bin/sh", args, r.ruta)?
+}

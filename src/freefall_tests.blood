@@ -1,0 +1,192 @@
+/// Sin servidor, permisos ni escritorio. Cada prueba responde al adaptador simulado.
+namespace t4
+
+priv fn ff_paso(mut f: Freefall, op: i32, resultado: i32) -> OrdenFreefall {
+    let o = f.tomar_orden() ?? OrdenFreefall {}
+    assert o.op == op
+    assert f.tomar_orden() is .None
+    f.resultado(resultado)
+    o
+}
+
+priv fn ff_detenido(mut f: Freefall) {
+    assert !f.control && !f.activo && !f.esperando && f.pedido.is_empty() && f.confirmacion.is_empty()
+    let _ = ff_paso(mut f, FF_PARAR, 1)
+    f.latir()
+    assert f.tomar_orden() is .None
+}
+
+priv fn ff_listo(actuar: bool) -> Freefall {
+    let f = Freefall {}
+    if actuar {
+        f.habilitar(true)
+        assert !f.control
+        let _ = ff_paso(mut f, FF_HABILITAR, 1)
+        assert f.control
+    }
+    f.iniciar("ff-123", actuar, 91, 872, 576, 92)
+    assert !f.esperando
+    let o = ff_paso(mut f, if actuar { FF_CONTROL } else { FF_GUIA }, 1)
+    assert o.ventana == 91 && o.ancho == 872 && o.alto == 576 && o.barra == 92
+    assert f.activo && f.esperando && f.control == actuar
+    f
+}
+
+test "Freefall empieza apagado y ni el modelo ni una aprobación lo habilitan" {
+    let f = Freefall {}
+    f.resultado(1)
+    f.responder("ff-123", "click 0 0 10")
+    f.confirmar("ff-123", true)
+    assert f.tomar_orden() is .None && !f.control
+    f.iniciar("ff-123", true, 91, 872, 576, 92)
+    ff_detenido(mut f)
+    for error in [-1i32, -8, -9, -10, 0, 2] {
+        f.habilitar(true)
+        let _ = ff_paso(mut f, FF_HABILITAR, error)
+        ff_detenido(mut f)
+    }
+}
+
+test "Freefall exige ventana completa, id de pedido y barra de autorización" {
+    for i in 0..8 {
+        let f = Freefall {}
+        f.habilitar(true)
+        let _ = ff_paso(mut f, FF_HABILITAR, 1)
+        f.iniciar(if i == 0 { "" } else if i == 1 { "nota" } else { "ff-123" }, true,
+            if i == 2 { 0 } else if i == 3 { 4294967296 } else { 91 },
+            if i == 4 { 32769 } else { 872 }, if i == 5 { 0 } else { 576 },
+            if i == 6 { 91 } else if i == 7 { 0 } else { 92 })
+        ff_detenido(mut f)
+    }
+}
+
+test "Freefall guía sin control aun después de denegar permisos" {
+    let f = Freefall {}
+    f.habilitar(true)
+    let _ = ff_paso(mut f, FF_HABILITAR, -1)
+    ff_detenido(mut f)
+    f.iniciar("ff-123", false, 91, 872, 576, 0)
+    let _ = ff_paso(mut f, FF_GUIA, 1)
+    f.responder("ff-123", "point 1000 1000\r\n")
+    let o = ff_paso(mut f, FF_PUNTO, 1)
+    assert o.x == 871 && o.y == 575 && !f.control && f.activo && !f.esperando
+    f.confirmar("ff-123", true)
+    f.latir()
+    let _ = ff_paso(mut f, FF_VIGILAR, 2)
+    ff_detenido(mut f)
+    let g = ff_listo(false)
+    g.responder("ff-123", "click 414 384 12")
+    ff_detenido(mut g)
+    assert !prompt_freefall("hola", false).contains("click X Y")
+    assert prompt_freefall("hola", true).contains("click X Y ID") && prompt_freefall("hola", true).contains("12=Zoom in")
+}
+
+test "Freefall rechaza órdenes múltiples, texto, teclas, números inválidos y prosa" {
+    for s in ["", "pass", "type hello", "open Terminal", "hold shift", "press enter", "delete 2 3", "CLICK 1 2", "shell ls",
+        "click -1 0", "click 0 +1", "click 3.0 9", "click 1001 8", "click 1 1001", "click 1 02", "click ٢ 3",
+        "click 1 2\npass", "point 0 0\nclick 2 2", "click 1 9\n\n", "click 8 9;", "click 1", "click 2  3",
+        "click 0 0", "click 0 0 1", "click 0 0 28", "click 4 5 010", "point 0 0 10", "click -1 2 10", "click 1001 0 11", " click 0 0 10", "click 0 1 ", "click 999999999999999999999 0", "click 1 0\r", "click 0 0\t",
+        "click 1 0\u{0}", "point 1 2\u{202e}", "do: click 2 1", "I think click 1 2"] {
+        let f = ff_listo(true)
+        f.responder("ff-123", s)
+        ff_detenido(mut f)
+    }
+}
+
+test "Freefall verifica el nombre nativo y aprueba una vez las mismas coordenadas" {
+    let f = ff_listo(true)
+    f.responder("ff-viejo", "click 0 0 10")
+    f.confirmar("ff-123", true)
+    assert f.tomar_orden() is .None && f.esperando
+    f.responder("ff-123", "click 414 384 12\n")
+    let o = ff_paso(mut f, FF_REVISAR, 12)
+    assert o.x == 361 && o.y == 221 && f.confirmacion.contains("Zoom in") && !f.esperando
+    f.responder("ff-123", "click 0 0 10")
+    f.confirmar("ff-viejo", true)
+    assert f.tomar_orden() is .None && !f.confirmacion.is_empty()
+    f.confirmar("ff-123", true)
+    f.confirmar("ff-123", true)
+    assert f.tomar_orden() is .None
+    f.latir()
+    let a = ff_paso(mut f, FF_APRETAR, 1)
+    assert a.ventana == o.ventana && a.x == o.x && a.y == o.y && a.barra == o.barra
+    ff_detenido(mut f)
+    f.confirmar("ff-123", true)
+    assert f.tomar_orden() is .None
+}
+
+test "Freefall nunca presenta aprobación para un control no identificado" {
+    for err in [0i32, 1, 9, 11, 27, 28, -2, -3, -4, -10] {
+        let f = ff_listo(true)
+        f.responder("ff-123", "click 0 0 10")
+        let _ = ff_paso(mut f, FF_REVISAR, err)
+        ff_detenido(mut f)
+    }
+}
+
+test "Freefall corta al intervenir, vencer, perder el destino o cancelar" {
+    for err in [-2i32, -4, -5, -6, -10] {
+        let f = ff_listo(true)
+        f.responder("ff-123", "click 0 0 10")
+        let _ = ff_paso(mut f, FF_REVISAR, 10)
+        f.latir()
+        let _ = ff_paso(mut f, FF_VIGILAR, err)
+        f.confirmar("ff-123", true)
+        ff_detenido(mut f)
+    }
+    let f = ff_listo(true)
+    f.interrumpir()
+    f.responder("ff-123", "click 0 0 10")
+    ff_detenido(mut f)
+    let g = ff_listo(true)
+    g.responder("ff-123", "click 0 0 10")
+    let _ = ff_paso(mut g, FF_REVISAR, 10)
+    g.confirmar("ff-123", false)
+    g.confirmar("ff-123", true)
+    ff_detenido(mut g)
+    let h = ff_listo(true)
+    h.responder("ff-123", "click 0 0 10")
+    let _ = ff_paso(mut h, FF_REVISAR, 10)
+    h.confirmar("ff-123", true)
+    h.interrumpir()
+    ff_detenido(mut h)
+}
+
+test "Freefall no reintenta si cambia el destino al apretar o se pierde el resultado" {
+    for err in [-2i32, -4, -5, -7, -13, 0] {
+        let f = ff_listo(true)
+        f.responder("ff-123", "click 1000 1000 27\r\n")
+        let _ = ff_paso(mut f, FF_REVISAR, 27)
+        f.confirmar("ff-123", true)
+        f.latir()
+        let _ = ff_paso(mut f, FF_APRETAR, err)
+        f.confirmar("ff-123", true)
+        f.latir()
+        ff_detenido(mut f)
+    }
+}
+
+test "Freefall vigila antes del pedido y revoca también mientras se habilita" {
+    let f = Freefall {}
+    f.habilitar(true)
+    f.interrumpir()
+    ff_detenido(mut f)
+    f.habilitar(true)
+    let _ = ff_paso(mut f, FF_HABILITAR, 1)
+    f.latir()
+    let _ = ff_paso(mut f, FF_VIGILAR, -4)
+    assert f.aviso.contains("double Escape")
+    ff_detenido(mut f)
+    f.iniciar("ff-456", true, 91, 872, 576, 92)
+    ff_detenido(mut f)
+}
+
+test "Freefall toma la cancelación de la misma tanda antes de ejecutar" {
+    let f = ff_listo(true)
+    f.responder("ff-123", "click 36 0 19")
+    let _ = ff_paso(mut f, FF_REVISAR, 19)
+    f.confirmar("ff-123", true)
+    f.confirmar("ff-123", false)
+    f.latir()
+    ff_detenido(mut f)
+}

@@ -1,0 +1,336 @@
+/// Al commit entra lo tildado y nada más.
+namespace t4
+
+priv fn plantar(r: Repo, ruta: str, texto: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let entera = std.path.join(r.ruta, ruta)
+    std.sys.Fs.make_dir_all(std.path.parent(entera) ?? r.ruta)?
+    std.sys.write_text(entera, texto)?
+}
+
+priv fn commitear_estos(r: Repo, mensaje: str, archivos: [str]) -> Result<str, str> needs { std.sys.Fs, std.sys.Process } {
+    let .Vcs { hecho, error, .. } = r.hacer(.Commit { mensaje: mensaje.clone(), archivos: [a.clone() for a in archivos] }) else { return .Err("otro aviso") }
+    if error.len() > 0 { .Err(error) } else { .Ok(hecho) }
+}
+
+priv fn que_cambio(r: Repo) -> Vec<str> needs { std.sys.Fs, std.sys.Process } fails { ErrorVcs } { [a.ruta.clone() for a in r.ficha()?.archivos] }
+
+test "se lee cada archivo de git, con cualquier nombre" {
+    let e = leer_estado_git("## main¦R  nuevo.txt¦viejo.txt¦ D borrado.txt¦?? con espacio/ñ.txt¦ M a.txt¦A  b.txt¦UU c.txt¦C  copia.txt¦a.txt¦".replace("¦", nulo()))
+    assert e.rama == "main" && e.cambiados == 7 && e.conflictos == 1
+    assert e.archivos == [
+        ArchivoCambiado { ruta: "nuevo.txt", clase: .Movido, antes: "viejo.txt" }, ArchivoCambiado { ruta: "borrado.txt", clase: .Borrado, suelto: true }
+        ArchivoCambiado { ruta: "con espacio/ñ.txt", clase: .Nuevo, suelto: true }, ArchivoCambiado { ruta: "a.txt", suelto: true }
+        ArchivoCambiado { ruta: "b.txt", clase: .Nuevo }, ArchivoCambiado { ruta: "c.txt", clase: .EnConflicto, suelto: true }
+        ArchivoCambiado { ruta: "copia.txt", clase: .Nuevo }
+    ]
+    let k = leer_estado_kai(r#"{"branch":"main","conflicts":0,"files":[{"path":"b","change":"moved","from":"a"},{"path":"c","change":"added","from":""},{"path":"d","change":"removed"},{"path":"e","change":"modified"}]}"#)?
+    assert k.cambiados == 4 && [a.clase for a in k.archivos] == [.Movido, .Nuevo, .Borrado, .Cambiado] && k.archivos[0].antes == "a"
+}
+
+test "git: solo entra lo elegido, y lo que ya estaba preparado queda afuera" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-elegir-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let r = repo(tmp.join("app")?)
+        let _ = r.inicializar(.Git)?
+        for c in [("user.name", "t4"), ("user.email", "t4@localhost"), ("commit.gpgsign", "false")] { let _ = r.correr_git(["config", c.0.clone(), c.1.clone()])? }
+        for n in ["a.txt", "b.txt", "viejo.txt", "chau.txt", "*.txt"] { plantar(r, n, "uno\n$n\n")? }
+        // El primer commit de un repositorio también se elige.
+        assert commitear_estos(r, "primero", ["a.txt", "viejo.txt", "chau.txt", "*.txt"]) == .Ok("Committed") && que_cambio(r)? == ["b.txt"]
+
+        plantar(r, "a.txt", "dos\n")?
+        plantar(r, ".env", "clave=1\n")?
+        plantar(r, "con espacio/ñ.txt", "x\n")?
+        std.sys.Fs.remove(std.path.join(r.ruta, "chau.txt"))?
+        let _ = r.correr_git(["mv", "viejo.txt", "nuevo.txt"])?
+        // Alguien ya lo había preparado: si no está tildado, tampoco va.
+        let _ = r.correr_git(["add", ".env"])?
+        assert que_cambio(r)?.len() == 6
+        assert commitear_estos(r, "nada", []) == .Err("Select at least one file") && commitear_estos(r, "nada", ["no-existe"]) == .Err("Select at least one file")
+        assert commitear_estos(r, "parte", ["nuevo.txt", "chau.txt", "con espacio/ñ.txt"]) == .Ok("Committed")
+        let subio = r.correr_git(["-c", "core.quotePath=false", "show", "--name-status", "--format=", "HEAD"])?
+        assert subio.trim().split("\n") == ["D\tchau.txt", "A\tcon espacio/ñ.txt", "R100\tviejo.txt\tnuevo.txt"]
+        let quedan = que_cambio(r)?
+        assert quedan.len() == 3 && quedan.contains(".env") && quedan.contains("a.txt") && quedan.contains("b.txt")
+        assert !std.sys.Fs.exists(std.path.join(r.ruta, ".git/t4-commit"))?
+        // Un asterisco en el nombre es una letra más.
+        plantar(r, "*.txt", "otra\n")?
+        assert commitear_estos(r, "asterisco", ["*.txt"]) == .Ok("Committed") && que_cambio(r)?.len() == 3
+    }
+}
+
+test "git: una fusión se termina con todo o no se termina" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-fusion-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let r = repo(tmp.join("app")?)
+        let _ = r.inicializar(.Git)?
+        for c in [("user.name", "t4"), ("user.email", "t4@localhost"), ("commit.gpgsign", "false")] { let _ = r.correr_git(["config", c.0.clone(), c.1.clone()])? }
+        plantar(r, "a.txt", "uno\n")?
+        assert commitear_estos(r, "base", ["a.txt"]).is_ok() && hacer(r, .CrearRama { nombre: "otra" }).is_ok()
+        plantar(r, "a.txt", "dos\n")?
+        plantar(r, "b.txt", "b\n")?
+        assert commitear_estos(r, "otra", ["a.txt", "b.txt"]).is_ok() && hacer(r, .CambiarRama { nombre: "main" }).is_ok()
+        plantar(r, "a.txt", "tres\n")?
+        assert commitear_estos(r, "main", ["a.txt"]).is_ok() && (try r.correr_git(["merge", "-q", "otra"])).is_err()
+        assert r.estado()?.conflictos == 1 && commitear_estos(r, "parte", ["a.txt"]) == .Err("To finish the merge, select every file")
+        plantar(r, "a.txt", "dos y tres\n")?
+        assert commitear_estos(r, "fusión", ["a.txt", "b.txt"]) == .Ok("Committed") && r.ficha()?.limpio
+        assert r.correr_git(["rev-list", "--parents", "-n", "1", "HEAD"])?.trim().split(" ").len() == 3
+    }
+}
+
+@timeout(ms: 120_000)
+test "kai: solo entra lo elegido" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-elegir-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let r = repo(tmp.join("app")?)
+        let _ = r.inicializar(.Kai)?
+        for n in ["a.txt", "chau.txt", "viejo.txt"] { plantar(r, n, "uno\ndos\ntres\n$n\n")? }
+        assert commitear_estos(r, "primero", que_cambio(r)?) == .Ok("Committed") && r.ficha()?.limpio
+        plantar(r, "a.txt", "dos\n")?
+        plantar(r, "con espacio/ñ.txt", "x\n")?
+        plantar(r, "-raro.txt", "x\n")?
+        std.sys.Fs.remove(std.path.join(r.ruta, "chau.txt"))?
+        std.sys.Fs.rename(std.path.join(r.ruta, "viejo.txt"), std.path.join(r.ruta, "nuevo.txt"))?
+        assert commitear_estos(r, "raro", ["-raro.txt"]) == .Err("Kai can only commit -raro.txt together with everything else")
+        assert commitear_estos(r, "parte", ["chau.txt", "con espacio/ñ.txt", "nuevo.txt"]) == .Ok("Committed") && que_cambio(r)? == ["-raro.txt", "a.txt"]
+        assert commitear_estos(r, "resto", ["-raro.txt", "a.txt"]) == .Ok("Committed") && r.ficha()?.limpio
+    }
+}
+
+test "se tilda y destilda en la tarjeta, y el botón dice cuántos van" {
+    provide { std.sys.Host } {
+        let b = banco_de_ejemplo("")
+        let _ = b.medir(1440.0, 900.0)
+        let raiz = "flotante/ficha"
+        let f = b.mesa.app.ficha ?? FichaVcs {}
+        f.archivos = [ArchivoCambiado { ruta: "src/a.blood" }, ArchivoCambiado { ruta: ".env", clase: .Nuevo }, ArchivoCambiado { ruta: "b", clase: .Borrado }]
+        b.mesa.app.ficha = .Some(f)
+        b.dibujar()
+        assert b.mesa.app.elegidos().len() == 3 && !b.mesa.app.puede_commitear() && b.se_ve("$raiz/cambios/sumadas")
+        assert !b.se_ve("$raiz/archivos")
+        b.tocar("$raiz/cambios")
+        b.tocar("$raiz/archivos/a-.env")
+        // Las líneas son las de todos: con una parte no se dicen.
+        assert !b.se_ve("$raiz/cambios/sumadas") && !b.se_ve("$raiz/cambios/quitadas")
+        b.escribir("$raiz/commit/campo", "", "listo")
+        assert b.mesa.app.elegidos() == ["src/a.blood", "b"] && b.mesa.app.puede_commitear()
+        // El filtro es de la carpeta: ir a otro hilo de la misma no lo borra, ir a otra sí.
+        b.mesa.app.seleccion.de = "/otra"
+        b.mesa.app.acomodar_seleccion()
+        b.dibujar()
+        assert b.mesa.app.elegidos().len() == 3
+        assert !b.se_ve("$raiz/archivos")
+        b.tocar("$raiz/cambios")
+        b.tocar("$raiz/archivos/a-.env")
+        b.mesa.app.acomodar_seleccion()
+        assert b.mesa.app.elegidos().len() == 2
+        // La de todos completa, y completa vacía.
+        b.tocar("$raiz/archivos/todos")
+        assert b.mesa.app.elegidos().len() == 3
+        b.tocar("$raiz/archivos/todos")
+        assert b.mesa.app.elegidos().is_empty() && !b.mesa.app.puede_commitear()
+        b.tocar("$raiz/commit/fila/hacer")
+        assert b.mesa.app.aviso == "Select at least one file" && !b.mesa.app.vcs_ocupado
+        b.tocar("$raiz/cambios")
+        assert !b.se_ve("$raiz/archivos")
+    }
+}
+
+@timeout(ms: 120_000)
+test "Revert recupera uno o todos los archivos vistos, sin afectar los cambios posteriores" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-revert-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        for vcs in [Vcs.Git, .Kai] {
+            let r = repo(tmp.join(vcs.etiqueta())?)
+            let _ = r.inicializar(vcs)?
+            if vcs is .Git {
+                let _ = r.correr_git(["config", "user.name", "t4"])?
+                let _ = r.correr_git(["config", "user.email", "t4@localhost"])?
+                let _ = r.correr_git(["config", "commit.gpgsign", "false"])?
+            }
+            plantar(r, "a b.txt", "base\n")?
+            plantar(r, "b.txt", "base\n")?
+            assert commitear_todo(r, "first") == .Ok("Committed")
+            plantar(r, "a b.txt", "uno\n")?
+            plantar(r, "b.txt", "dos\n")?
+            let f = r.ficha()?
+            assert hacer(r, .Revertir { que: Reversion { vcs, rama: f.rama.clone(), archivos: [a.clone() for a in f.archivos if a.ruta == "a b.txt"] } }) == .Ok("Reverted")
+            assert que_cambio(r)? == ["b.txt"] && std.sys.Fs.read_text("${r.ruta}/a b.txt")? == "base\n"
+            plantar(r, "nuevo.txt", "tres\n")?
+            let vistos = r.ficha()?.archivos.clone()
+            plantar(r, "despues.txt", "cuatro\n")?
+            r.revertir(Reversion { vcs, rama: f.rama.clone(), archivos: vistos })?
+            assert que_cambio(r)? == ["despues.txt"]
+        }
+    }
+}
+
+test "Revert en hover pide confirmación y se puede cancelar" {
+    provide { std.sys.Host } {
+        let b = banco_de_ejemplo("")
+        b.mesa.app.ficha = .Some(FichaVcs { vcs: .Git, rama: "main", cambios: "1 changed", cambiados: 1, archivos: [ArchivoCambiado { ruta: "uno.txt" }] })
+        b.dibujar()
+        b.tocar("$FICHA/cambios")
+        let fila = "$FICHA/archivos/a-uno.txt"
+        assert !b.se_ve("$fila/revertir")
+        let r = b.rect(fila)
+        b.golpe(.Move { x: r.x + 10.0, y: r.y + 10.0 })
+        assert b.se_ve("$fila/revertir")
+        b.golpe(.Move { x: 1.0, y: 1.0 })
+        assert !b.se_ve("$fila/revertir")
+        b.golpe(.Move { x: r.x + 10.0, y: r.y + 10.0 })
+        b.tocar("$fila/revertir")
+        assert b.mesa.app.seleccion.revertir is .Some(x) && x.archivos[0].ruta == "uno.txt"
+        b.tocar("revertir-cambios/centro/panel/cuerpo/acciones/cancelar")
+        assert !b.se_ve("revertir-cambios") && !b.mesa.app.vcs_ocupado && b.mesa.app.elegidos() == ["uno.txt"]
+        b.tocar("$FICHA/cambios/revertir")
+        assert b.se_ve("revertir-cambios") && !b.mesa.app.vcs_ocupado
+        b.mesa.app.ordenes.clear()
+        b.tocar("revertir-cambios/centro/panel/cuerpo/acciones/borrar")
+        assert !b.se_ve("revertir-cambios") && b.mesa.app.vcs_ocupado
+        assert b.mesa.app.ordenes[0] is .Vcs { accion: .Revertir { que }, .. } && que.archivos[0].ruta == "uno.txt"
+    }
+}
+
+test "Revert Git guarda solo lo pedido y conserva el índice de las otras rutas" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-revert-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let r = repo(tmp.join("git")?)
+        let _ = r.inicializar(.Git)?
+        for c in [("user.name", "t4"), ("user.email", "t4@localhost"), ("commit.gpgsign", "false")] { let _ = r.correr_git(["config", c.0.clone(), c.1.clone()])? }
+        for n in ["*.txt", "otro.txt", "antes", "baja"] { plantar(r, n, "$n\n")? }
+        assert commitear_todo(r, "base").is_ok()
+        for n in ["*.txt", "otro.txt"] { plantar(r, n, "índice\n")? }
+        let _ = r.correr_git(["add", "-A"])?
+        for n in ["*.txt", "otro.txt"] { plantar(r, n, "disco\n")? }
+        let _ = r.correr_git(["mv", "antes", "ahora"])?
+        let _ = r.correr_git(["rm", "baja"])?
+        let f = r.estado()?
+        r.revertir(Reversion { vcs: .Git, rama: "main", archivos: [a.clone() for a in f.archivos if a.ruta == "*.txt"] })?
+        assert r.correr_git(["show", ":otro.txt"])? == "índice\n" && std.sys.Fs.read_text("${r.ruta}/otro.txt")? == "disco\n"
+        assert r.correr_git(["stash", "show", "--name-only"])?.trim() == "*.txt"
+        assert r.correr_git(["show", "stash^2:*.txt"])? == "índice\n" && r.correr_git(["show", "stash:*.txt"])? == "disco\n"
+        assert std.sys.Fs.read_text("${r.ruta}/*.txt")? == "*.txt\n"
+        r.revertir(Reversion { vcs: .Git, rama: "main", archivos: [a.clone() for a in f.archivos if a.ruta == "ahora" || a.ruta == "baja"] })?
+        assert que_cambio(r)? == ["otro.txt"] && std.sys.Fs.exists("${r.ruta}/antes")? && std.sys.Fs.exists("${r.ruta}/baja")?
+        assert r.correr_git(["show", ":otro.txt"])? == "índice\n"
+    }
+}
+
+@timeout(ms: 180_000)
+test "Revert en otra computadora usa rutas exactas y no toma una carpeta ni archivos posteriores" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-revert-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let casa = std.sys.Env.var("HOME") ?? "/"
+        for vcs in [Vcs.Git, .Kai] {
+            let r = repo(tmp.join(vcs.etiqueta())?)
+            let _ = r.inicializar(vcs)?
+            if vcs is .Git {
+                for c in [("user.name", "t4"), ("user.email", "t4@localhost"), ("commit.gpgsign", "false")] { let _ = r.correr_git(["config", c.0.clone(), c.1.clone()])? }
+            }
+            let nombre = if vcs is .Git { "*.txt" } else { "-con espacio.txt" }
+            for n in [nombre.clone(), "otro.txt"] { plantar(r, n, "base\n")? }
+            assert commitear_todo(r, "base").is_ok()
+            plantar(r, nombre, "editar\n")?
+            plantar(r, "otro.txt", "preparado\n")?
+            if vcs is .Git { let _ = r.correr_git(["add", "otro.txt"])? }
+            plantar(r, "otro.txt", "después\n")?
+            let b = banco_lejos(vcs is .Kai)
+            b.mesa.app.soltar_repo()
+            b.mesa.app.ordenes.clear()
+            for i in 0..b.mesa.app.remotos.len() { b.mesa.app.remotos[i].ruta = r.ruta.clone() }
+            b.mesa.app.acomodar_seleccion()
+            b.mesa.app.ficha = .Some(r.estado()?.ficha())
+            b.mesa.app.tocar_cambios(.Revisar { ruta: nombre.clone() })
+            b.mesa.app.tocar_cambios(.Revertir)
+            let _ = b.correr_kai_de_alla(casa)
+            assert std.sys.Fs.read_text("${r.ruta}/$nombre")? == "base\n" && std.sys.Fs.read_text("${r.ruta}/otro.txt")? == "después\n"
+            if vcs is .Git {
+                assert r.correr_git(["show", ":otro.txt"])? == "preparado\n"
+                b.contesta(.Estado, TOCADO, "")
+                b.contesta(.Ramas, RAMAS_DE_ALLA, "")
+            }
+            assert !b.mesa.app.vcs_ocupado && b.mesa.app.aviso == "Reverted"
+            plantar(r, "nuevo", "nuevo\n")?
+            b.mesa.app.ficha = .Some(r.estado()?.ficha())
+            b.mesa.app.tocar_cambios(.Revisar { ruta: "" })
+            plantar(r, "posterior", "posterior\n")?
+            b.mesa.app.tocar_cambios(.Revertir)
+            let _ = b.correr_kai_de_alla(casa)
+            assert que_cambio(r)? == ["posterior"]
+            if vcs is .Git {
+                b.contesta(.Estado, TOCADO, "")
+                b.contesta(.Ramas, RAMAS_DE_ALLA, "")
+            }
+            b.mesa.app.ficha = .Some(r.estado()?.ficha())
+            b.mesa.app.tocar_cambios(.Revisar { ruta: "posterior" })
+            std.sys.Fs.remove("${r.ruta}/posterior")?
+            plantar(r, "posterior/hijo", "intacto\n")?
+            b.mesa.app.tocar_cambios(.Revertir)
+            let _ = b.correr_kai_de_alla(casa)
+            assert b.mesa.app.aviso.contains("directory") && std.sys.Fs.read_text("${r.ruta}/posterior/hijo")? == "intacto\n"
+        }
+    }
+}
+
+test "Revert rechaza rutas ambiguas y una lista incompleta o desactualizada" {
+    provide { std.sys.Host } {
+        for ruta in ["", ".", "/a", "a/", "a/../b", "a//b", ".git/index", ".kai/datos", "a\nb", "a\rb"] {
+            let r = Reversion { vcs: .Git, rama: "main", archivos: [ArchivoCambiado { ruta: ruta.clone() }] }
+            assert (try r.rutas()).is_err()
+        }
+        let b = banco_lejos(false)
+        b.contesta(.Estado, TOCADO, "")
+        b.contesta(.Ramas, RAMAS_DE_ALLA, "")
+        assert !b.se_ve("$FICHA/cambios/revertir")
+        b.mesa.app.tocar_cambios(.Revisar { ruta: "" })
+        assert b.mesa.app.seleccion.revertir is .None
+        b.mesa.app.tocar_cambios(.Revisar { ruta: "a" })
+        b.mesa.app.ficha = .Some(ficha_de_estado(TOCADO.replace("main", "otra"))?)
+        b.mesa.app.tocar_cambios(.Revertir)
+        assert !b.mesa.app.vcs_ocupado && b.mesa.app.aviso.contains("Review the list")
+    }
+}
+
+test "Revert all y Revert file requieren confirmación explícita aunque haya archivos sin marcar" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let dir = std.sys.Env.var("T4_FOTOS_REVERT") ?? ""
+        let panel = "revertir-cambios/centro/panel/cuerpo"
+        for vcs in [Vcs.Kai, .Git] {
+            let b = banco_de_ejemplo("")
+            b.estirar(1440.0, 900.0)
+            b.mesa.app.aviso = ""
+            b.mesa.app.ficha = .Some(FichaVcs { vcs, rama: "main", cambios: "2 changed", cambiados: 2, archivos: [ArchivoCambiado { ruta: "src/app.blood" }, ArchivoCambiado { ruta: "nota.txt", clase: .Nuevo }] })
+            b.dibujar()
+            b.tocar("$FICHA/cambios")
+            b.tocar("$FICHA/archivos/a-nota.txt")
+            b.mesa.app.ordenes.clear()
+            b.tocar("$FICHA/cambios/revertir")
+            assert b.dice_en_pantalla("Revert all changes?") && b.dice_en_pantalla("Revert changes to all 2 files on main?")
+            assert b.mesa.app.ordenes.is_empty()
+            if !dir.is_empty() { assert b.foto("$dir/todos-${vcs.etiqueta()}.png", 1440.0, 900.0) }
+            b.golpe(.Key { key: .Escape })
+            assert b.mesa.app.seleccion.revertir is .None && b.mesa.app.modal is .Ninguno
+            b.tocar("$FICHA/cambios/revertir")
+            b.clic_en(10.0, 10.0)
+            b.mesa.app.tocar_cambios(.Revertir)
+            assert b.mesa.app.ordenes.is_empty() && !b.mesa.app.vcs_ocupado
+            let fila = "$FICHA/archivos/a-src~app.blood"
+            let r = b.rect(fila)
+            b.golpe(.Move { x: r.x + 10.0, y: r.y + 10.0 })
+            b.tocar("$fila/revertir")
+            assert b.dice_en_pantalla("Revert file changes?") && b.dice_en_pantalla("Revert changes to “src/app.blood” on main?")
+            assert b.mesa.app.ordenes.is_empty()
+            if !dir.is_empty() { assert b.foto("$dir/archivo-${vcs.etiqueta()}.png", 1440.0, 900.0) }
+            b.tocar("$panel/acciones/borrar")
+            b.mesa.app.tocar_cambios(.Revertir)
+            assert b.mesa.app.ordenes.len() == 1 && b.mesa.app.ordenes[0] is .Vcs { accion: .Revertir { que }, .. } && que.archivos.len() == 1 && que.archivos[0].ruta == "src/app.blood"
+        }
+    }
+}

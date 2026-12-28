@@ -1,0 +1,237 @@
+/// El mismo protocolo local en ambos escritorios. Los ids salen de Blood, nunca
+/// de la transcripción ni de un mensaje de otro hilo.
+namespace t4
+
+priv fn numero_voz(c: std.json.Cursor, clave: str) -> u64 {
+    try { c.u64_or(clave, 0)? } catch { std.json.Bad { .. } => 0 }
+}
+
+/// El adaptador sólo crea archivos regulares privados bajo .../pegado/<sesión>.
+priv fn archivo_voz(carpeta: str, ruta: str, sufijo: str) -> str needs { std.sys.Fs } {
+    if !carpeta.starts_with("/") || !ruta.ends_with(sufijo) || ruta.contains("\u{0}") ||
+        !ruta.starts_with("$carpeta/") || std.path.normalize(ruta) != ruta || (std.path.parent(ruta) ?? "") != carpeta { return "" }
+    try {
+        let st = std.sys.Fs.stat(ruta)?
+        if st.kind != .File || st.nlink != 1 || (st.mode & 0o077) != 0 || st.len == 0 || st.len > 16_777_216 { return "" }
+    } catch { std.sys.IoError { .. } => return "" }
+    ruta.clone()
+}
+
+/// Lo mismo que T3 y Rune.
+priv const TOPE_DICTADO: u64 = 300_000
+
+priv fn App.recibir_audio(mut s: App, c: std.json.Cursor, ms: u64) needs { std.sys.Fs, std.sys.Clock } {
+    if s.voz.sin_micro || !(s.voz.fase is .Grabando) { return }
+    let ruta = archivo_voz(s.voz.carpeta, txt(c, "ruta"), ".pcm")
+    if ruta.is_empty() { s.voz.error = "Could not read this recording"; return }
+    for p in s.voz.audio { if p.ruta == ruta { return } }
+    if s.voz.dictado {
+        if s.voz.toma.contains(ruta) { return }
+        s.voz.toma.push(ruta)
+        if s.voz.antes_de_pausa + ms >= s.voz.desde_micro + TOPE_DICTADO { s.terminar_voz() }
+        return
+    }
+    // El corte del micrófono recorta el silencio final. Usar la duración real
+    // de PCM16 a 16 kHz evita desplazar «acá» hasta la entrega de la frase.
+    let desde = std.num.min(ms, numero_voz(c, "desde"))
+    let st = std.sys.Fs.stat(ruta) ?? return
+    let hasta = std.num.min(ms, desde + st.len / 32)
+    let ubicar = !s.voz.pausa && (s.voz.comparte || s.voz.historial_hasta is .Some(_))
+    let clave = s.pedir_voz(.Transcribir { rutas: [ruta.clone()], ubicar })
+    if clave == 0 { s.borrar_archivo_voz(ruta); s.voz.error = "Local speech unavailable"; return }
+    s.voz.audio.push(FragmentoVoz { clave, ruta, desde, hasta })
+}
+
+priv fn App.recibir_foto(mut s: App, c: std.json.Cursor, ms: u64) needs { std.sys.Fs, std.sys.Clock } {
+    if s.voz.dictado { return }
+    let id = txt(c, "pedido")
+    let ruta = archivo_voz(s.voz.carpeta, txt(c, "ruta"), ".png")
+    if id.starts_with("ff-") {
+        s.foto_vision(c, id, ruta)
+        return
+    }
+    let manual = id.is_empty()
+    let seleccion: u64 = if manual && s.voz.comparte && !si(c, "otraFuente") { s.voz.seleccion } else { 0 }
+    let cuando = ms
+    if !manual {
+        let vale = false
+        for p in s.voz.fotos { if p.id == id { vale = true; cuando = p.ms; seleccion = p.seleccion } }
+        if !vale { return }
+        s.voz.fotos.retain { p => p.id != id }
+    }
+    if ruta.is_empty() {
+        if manual { s.voz.error = "Could not capture the selected window" }
+        return
+    }
+    if s.voz.cuaderno.fotos.len() >= TOPE_ADJUNTOS {
+        s.voz.error = "Up to $TOPE_ADJUNTOS images per draft"
+        return
+    }
+    s.voz.cuaderno.marcar(MarcaVoz { ms: cuando, ruta, manual, seleccion })
+    if manual { s.voz.aviso = "Screenshot added" }
+}
+
+/// Un cambio de ventana, una pausa o el fin del audio revocan la aprobación.
+/// Se conservan los tiempos de capturas anteriores para el último fragmento.
+pub fn App.evento_voz(mut s: App, json: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let c = std.json.Cursor.new(json)
+    if !s.voz.abierta() || txt(c, "sesion") != s.voz.sesion || s.voz.sesion.is_empty() { return }
+    let ms = numero_voz(c, "ms")
+    if ms > 86_400_000 { return }
+    if txt(c, "tipo") == "nivel" {
+        if s.voz.micro && !s.voz.pausa && !s.voz.cerrar && s.voz.fase is .Grabando {
+            s.voz.grabado = s.voz.antes_de_pausa + std.num.max(ms, s.voz.desde_micro) - s.voz.desde_micro
+            if s.voz.niveles.len() >= 28 && (try s.voz.niveles.remove(0)) is .Err(_) { return }
+            s.voz.niveles.push(std.num.min(numero_voz(c, "valor"), 16u64))
+        }
+        return
+    }
+    s.voz.ultima = std.num.max(ms, s.voz.ultima)
+    let inicio = s.voz.fase is .Grabando && !s.voz.cerrar && !s.voz.dictado
+    match txt(c, "tipo") {
+        "listoMicro" => if !s.voz.sin_micro && !s.voz.micro && !s.voz.pausa && !s.voz.cerrar {
+            s.voz.micro = true
+            s.voz.desde_micro = ms
+        },
+        "audio" => s.recibir_audio(c, ms),
+        "foto" => s.recibir_foto(c, ms),
+        "nota" => if s.voz.fase is .Grabando && !s.voz.dictado { s.frase_voz(txt(c, "texto"), ms, ms) },
+        "pantalla" => {
+            s.frenar_vision()
+            s.revocar_marcas()
+            let ultimo = si(c, "alTerminar") && !si(c, "si") && s.voz.comparte && !s.voz.pausa
+            s.voz.historial_hasta = if ultimo { .Some(ms) } else { .None }
+            s.voz.comparte = inicio && !s.voz.pausa && si(c, "si")
+            if !ultimo { s.voz.comparte_desde = ms } else {
+                s.voz.cerrar = true
+                s.voz.fin = std.sys.Clock.now() + 15 * SEGUNDO
+            }
+        },
+        "pausa" => {
+            s.voz.pausa = si(c, "si")
+            if s.voz.pausa {
+                s.voz.cancelada_hasta = ms + 1
+                s.frenar_vision()
+                s.revocar_marcas()
+                s.voz.micro = false
+                s.voz.antes_de_pausa = s.voz.grabado
+                s.voz.niveles.clear()
+                s.voz.comparte = false
+                s.voz.historial_hasta = .None
+            }
+        },
+        "control" => {
+            if inicio && !s.voz.pausa && s.voz.comparte && s.voz.vision.pedido.is_empty() && si(c, "si") {
+                s.voz.aviso = ""
+                s.voz.control_desde = ms
+                s.voz.control.habilitar(true)
+            } else { s.frenar_vision() }
+        },
+        "confirmado" => if inicio && s.voz.comparte && !s.voz.pausa && !s.voz.confirmar.is_empty() {
+            let id = txt(c, "pedido")
+            if s.voz.confirmar == id { s.voz.control.confirmar(id, si(c, "si")) }
+        },
+        "parar" => {
+            s.voz.cancelada_hasta = ms + 1
+            s.frenar_vision()
+            s.frenar_lateral()
+            s.voz.aviso = "Stopped"
+        },
+        "fin" => if s.voz.fase is .Grabando {
+            s.frenar_vision()
+            s.revocar_marcas()
+            s.voz.comparte = false
+            s.voz.fase = .Terminando
+            s.voz.cerrar = true
+            s.voz.micro = false
+            s.voz.fin = std.sys.Clock.now() + PLAZO_TRANSCRIPCION + 5 * SEGUNDO
+        },
+        "cancelar" => { s.cancelar_voz(); return },
+        // Lo que llegó a oírse queda en la toma y se puede transcribir.
+        "error" | "fatal" if s.voz.dictado => { s.fallar_voz(txt(c, "texto")); return },
+        "error" => { s.frenar_vision(); s.voz.error = txt(c, "texto") },
+        "fatal" => {
+            s.voz.error = txt(c, "texto")
+            s.voz.comparte = false
+            s.voz.historial_hasta = .None
+            s.frenar_vision()
+            s.revocar_marcas()
+            s.voz.fase = .Terminando
+            s.voz.cerrar = true
+            s.voz.fin = std.sys.Clock.now() + 15 * SEGUNDO
+        },
+        _ => (),
+    }
+    s.revisar_si_listo()
+}
+
+/// MAX_ORDEN de Linux se aplica a todo el JSON, incluidos los escapes.
+/// El recorte es sólo para la barra. Las notas pueden usar la respuesta entera.
+priv fn respuesta_para_barra(texto: str, resto: u64) -> str {
+    let tope: u64 = 131_072
+    if texto.len() + resto <= tope {
+        let completa = js(texto)
+        if completa.len() + resto <= tope { return completa }
+    }
+    let fin = ui.snap_utf8_cluster(std.bytes.of_str(texto), 0, texto.len(), principio(texto, 2800).len())
+    js("${texto[0..fin].trim_end()}…\n\nContinue reading in the side chat.")
+}
+
+pub fn SesionVoz.estado_micro(v: SesionVoz) -> str {
+    if v.dictado && v.cerrar { "Transcribing…" } else if v.cerrar && !v.audio.is_empty() { "Transcribing… · ${v.audio.len()} left" }
+        else if v.cerrar { "Finishing…" } else if v.pausa { "Paused" } else if v.sin_micro { "Mic off" }
+        else if !v.audio.is_empty() { "Transcribing…" } else if !v.micro { "Starting microphone…" } else { "Listening" }
+}
+
+priv fn SesionVoz.indicaciones(v: SesionVoz, oscuro: bool) -> str {
+    let micro = v.estado_micro()
+    let l = v.lateral
+    let estados: Vec<str> = []
+    if !v.error.is_empty() { estados.push(corto(v.error, 160)) }
+    if v.control.activo || v.control.control {
+        if !v.control.aviso.is_empty() { estados.push(v.control.aviso.clone()) }
+    }
+    if !v.aviso.is_empty() && (!(v.control.activo || v.control.control) || v.aviso != v.control.aviso) { estados.push(v.aviso.clone()) }
+    if !l.estado.is_empty() { estados.push(l.estado.clone()) }
+    if !l.cola.is_empty() { estados.push("${l.cola.len()} queued") }
+    let agente = std.text.join(estados, " · ")
+    let inicio = "{\"tipo\":\"estado\",\"micro\":${js(micro)},\"agente\":${js(agente)},\"respuesta\":"
+    let fin = ",\"notas\":${v.cuaderno.notas.len()},\"fotos\":${v.cuaderno.fotos.len()},\"control\":${v.control.control},\"integrada\":${v.integrada},\"oscuro\":$oscuro}"
+    let respuesta = if !l.respuesta.is_empty() { respuesta_para_barra(l.respuesta, inicio.len() + fin.len()) }
+        else if l.etapa is .Fallo { js(corto(l.pregunta, 360)) }
+        else if !v.cuaderno.notas.is_empty() { js(corto(v.cuaderno.notas[v.cuaderno.notas.len() - 1].texto, 360)) }
+        else { js("") }
+    "$inicio$respuesta$fin"
+}
+
+pub fn App.tiempo_voz(mut s: App, ahora: u64) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    if !s.voz.abierta() { return }
+    if !s.voz.vision.pedido.is_empty() && s.voz.vision.ruta.is_empty() && ahora >= s.voz.vision.hasta {
+        s.frenar_vision()
+        s.voz.aviso = "Screen request expired"
+    }
+    s.voz.fotos.retain { p => p.hasta > ahora }
+    if s.voz.lateral.vence > 0 && ahora >= s.voz.lateral.vence {
+        s.voz.lateral.fallar("Side chat timed out. Check it before retrying.")
+    }
+    if s.voz.lateral.etapa is .Libre && !s.voz.lateral.cola.is_empty() && s.voz.fase is .Grabando && !s.voz.pausa && !s.voz.cerrar {
+        if (try s.voz.lateral.cola.remove(0)) is .Ok(consulta) { s.consultar_voz(move consulta) }
+    }
+    if s.voz.lateral.etapa is .Subiendo { s.enviar_pregunta_voz() }
+    if s.voz.cerrar && ahora >= s.voz.fin {
+        if s.voz.dictado { s.fallar_voz(VOZ_TIEMPO); return }
+        s.voz.fase = .Terminando
+        s.voz.error = "Could not finish recording"
+        s.voz.audio = []
+        s.voz.fotos = []
+    }
+    s.revisar_si_listo()
+    if s.voz.abierta() {
+        let estado = s.voz.indicaciones(s.oscuro)
+        if estado != s.voz.anterior {
+            s.voz.anterior = estado.clone()
+            s.barra_voz.push(estado)
+        }
+    }
+}
+

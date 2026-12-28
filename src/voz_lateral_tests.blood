@@ -1,0 +1,194 @@
+/// Tramas de T3 sobre el lateral real de Banco, sin abrir una conexión.
+namespace t4
+
+priv fn Banco.corrida_de_voz(mut b: Banco, id: str, estado: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    let mensaje = b.mesa.app.voz.lateral.mensaje.clone()
+    b.recibir_lateral("{\"kind\":\"event\",\"event\":{\"type\":\"run.updated\",\"payload\":{\"id\":${js(id)},\"userMessageId\":${js(mensaje)},\"status\":${js(estado)}}}}")
+}
+
+test "Voz encola con Astra explícito y sólo frena la corrida identificada por su mensaje" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-voz-turno-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        for caso in ["ajena", "queued", "running", "waiting", "completed"] {
+            let b = banco_voz(tmp.join("t4.db")?, false)?
+            b.decir_en_barra(100, "¿Cómo se usa?")
+            let hilo = b.preparar_pregunta(true)
+            b.recibir_lateral(r#"{"kind":"event","event":{"type":"run.created","payload":{"id":"ajena","userMessageId":"otro","status":"running"}}}"#)
+            assert b.mesa.app.voz.lateral.corrida.is_empty()
+            if caso != "ajena" { b.corrida_de_voz("propia", "queued") }
+            let envio = cur(b.siguiente_paso_voz())
+            assert txt(envio, "type") == "message.dispatch" && txt(envio, "threadId") == hilo
+            assert txt(envio, "messageId") == b.mesa.app.voz.lateral.mensaje
+            assert txt(envio.field("dispatchMode")?, "type") == "queue_after_active" && hay(envio, "deliveryIntent") is .None
+            let esperado = Eleccion { instancia: "codex", modelo: "gpt-6.3-astra", ajustes: [
+                Ajuste { id: "reasoningEffort", valor: .Texto { texto: "medium" } }
+                Ajuste { id: "serviceTier", valor: .Texto { texto: "priority" } }
+            ] }
+            assert leer_eleccion(envio.field("modelSelection")?)? is .Some(e) && e.misma(esperado)
+            if caso != "ajena" && caso != "queued" { b.corrida_de_voz("propia", caso) }
+            b.recibir_lateral(r#"{"kind":"event","event":{"type":"run.updated","payload":{"id":"ajena","userMessageId":"otro","status":"running"}}}"#)
+            b.desde_barra(200, r#""tipo":"parar""#)
+            let m = b.mandado()
+            if caso is "ajena" | "completed" {
+                assert m == ["s1 otro"]
+            } else {
+                let orden = if caso == "queued" { "queued-run.cancel" } else { "run.interrupt" }
+                assert m.len() == 2 && m[1].contains(orden) && m[1].contains(hilo)
+                assert m[1].contains(r#""runId":"propia""#) && !m[1].contains("holdQueue")
+            }
+            assert b.mesa.app.hilo == "h" && b.mesa.app.permisos == "auto"
+            assert b.mesa.app.actual is .Some(e) && e.modelo == "luna"
+        }
+    }
+}
+
+test "Voz reintenta el mismo fork si se pierde el acuse, incluso tras parar una apertura" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-voz-fork-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let b = banco_voz(tmp.join("t4.db")?, false)?
+        b.decir_en_barra(100, "¿Dónde queda?")
+        let inicial = b.mandado()
+        assert inicial.len() == 1 && inicial[0].contains("thread.fork")
+        let hilo = b.mesa.app.voz.lateral.hilo.clone()
+        let clave = b.mesa.app.voz.lateral.clave
+        assert !hilo.is_empty() && !b.mesa.app.voz.lateral.orden_crear.is_empty()
+        b.avisar(.Contestado { clave, error: "Connection lost" })
+        b.avisar(.Cambio { enlace: .Cortado })
+        b.avisar(.Cambio { enlace: .EnLinea })
+        assert b.mesa.app.voz.lateral.etapa is .Fallo
+        for o in b.mesa.app.ordenes { assert !(o is .A { encargo: .Mandar { .. }, .. }) }
+        b.mesa.app.ordenes.clear()
+        b.decir_en_barra(150, "¿Dónde queda?")
+        let reintento = b.mesa.app.voz.lateral.clave
+        assert reintento != clave && b.mandado() == inicial
+        b.avisar(.Contestado { clave, error: "" })
+        assert b.mesa.app.voz.lateral.etapa is .Creando && b.mesa.app.ordenes.is_empty()
+        b.desde_barra(200, r#""tipo":"parar""#)
+        b.decir_en_barra(300, "¿Cómo llego?")
+        assert b.mandado() == inicial
+        let ultima = b.mesa.app.voz.lateral.clave
+        assert ultima != reintento
+        b.avisar(.Contestado { clave: ultima, error: "" })
+        assert b.preparar_pregunta(false) == hilo
+        assert b.siguiente_paso_voz().contains("¿Cómo llego?")
+    }
+}
+
+test "Voz conserva el proyecto de origen al cambiar de hilo y usa la instancia habilitada allí" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-voz-proyecto-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let b = banco_voz(tmp.join("t4.db")?, false)?
+        let c = leer_config(cur(CONFIG_VOZ))?
+        let original = c.proveedores[0].clone()
+        c.proveedores.push(Proveedor { instancia: "trabajo", prendido: false, ..original.clone() })
+        c.proyectos.push(AjustesDeProyecto { id: "p", modelo: .None, modo: "", prendidas: ["trabajo"], apagadas: ["codex"] })
+        b.avisar(.Configurado { config: c })
+        b.vincular("s2", "Linux")
+        b.avisar_de("s2", .Lista { proyectos: [], hilos: [Hilo { id: "otro", proyecto: "q", titulo: "Otro" }] })
+        actualizar(mut b.mesa.app, .ElegirHilo { servidor: "s2", id: "otro" })
+        b.avisar_de("s2", .Foto { hilo: "otro", items: [], subagentes: [] })
+        b.mesa.app.ordenes.clear()
+        b.decir_en_barra(100, "¿Qué modelo?")
+        let _ = b.preparar_pregunta(true)
+        let envio = cur(b.siguiente_paso_voz())
+        assert txt(envio.field("modelSelection")?, "instanceId") == "trabajo"
+        assert b.mesa.app.servidor == "s2" && b.mesa.app.hilo == "otro"
+        assert b.mesa.app.hilo_de("s1", "h") is .Some(h) && h.permisos == "auto" && h.modelo is .Some(e) && e.modelo == "luna"
+    }
+}
+
+test "Voz no abre el lateral con Astra deshabilitado por proyecto, política o catálogo" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-voz-restricciones-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let b = banco_voz(tmp.join("t4.db")?, false)?
+        for caso in ["proyecto", "política", "oculto", "grupo", "instalación"] {
+            let c = leer_config(cur(CONFIG_VOZ))?
+            match caso {
+                "proyecto" => c.proyectos.push(AjustesDeProyecto { id: "p", modelo: .None, modo: "", prendidas: [], apagadas: ["codex"] }),
+                "política" => c.politica.permitidos = ["claudeAgent"],
+                "oculto" => c.proveedores[0].ocultos = ["gpt-6.3-astra"],
+                "grupo" => {
+                    c.proveedores[0].modelos[1].grupo = "sin acceso"
+                    c.proveedores[0].grupos_caidos = ["sin acceso"]
+                },
+                _ => c.proveedores[0].instalado = false,
+            }
+            b.avisar(.Configurado { config: c })
+            b.mesa.app.ordenes.clear()
+            b.decir_en_barra(100, "¿Qué modelo?")
+            assert b.mesa.app.voz.lateral.etapa is .Fallo && b.mesa.app.ordenes.is_empty()
+            assert b.mesa.app.actual is .Some(e) && e.modelo == "luna" && b.mesa.app.permisos == "auto"
+        }
+    }
+}
+
+test "Voz conserva la respuesta completa hasta el primer texto propio de la siguiente consulta" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-voz-respuesta-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        for caso in ["delta", "item", "sin texto"] {
+            let b = banco_voz(tmp.join("t4.db")?, false)?
+            b.decir_en_barra(100, "¿Dónde?")
+            let hilo = b.preparar_pregunta(true)
+            let _ = b.siguiente_paso_voz()
+            b.corrida_de_voz("r1", "running")
+            b.decir_en_barra(200, "¿Y en Linux?")
+            b.recibir_lateral(r#"{"kind":"event","event":{"type":"turn-item.updated","payload":{"type":"assistant_message","runId":"r1","id":"i1","text":"En ajustes."}}}"#)
+            b.corrida_de_voz("r1", "completed")
+            b.mesa.app.tiempo_voz(std.sys.Clock.now())
+            assert txt(cur(b.mesa.app.voz.anterior), "respuesta") == "En ajustes."
+            assert b.preparar_pregunta(false) == hilo
+            let _ = b.siguiente_paso_voz()
+            b.corrida_de_voz("r2", "running")
+            b.recibir_lateral(r#"{"kind":"event","event":{"type":"turn-item.updated","payload":{"type":"assistant_message","runId":"r2","id":"i2","text":""}}}"#)
+            b.recibir_lateral(r#"{"kind":"text-delta","id":"i1","offset":0,"chunk":"de antes"}"#)
+            b.recibir_lateral(r#"{"kind":"text-delta","id":"i2","offset":2,"chunk":"sin inicio"}"#)
+            assert b.mesa.app.voz.lateral.respuesta == "En ajustes."
+            b.mesa.app.tiempo_voz(std.sys.Clock.now())
+            assert txt(cur(b.mesa.app.voz.anterior), "respuesta") == "En ajustes."
+            b.decir_en_barra(250, "Agregá esa respuesta")
+            assert b.mesa.app.voz.cuaderno.texto() == "En ajustes."
+            if caso == "delta" {
+                b.recibir_lateral(r#"{"kind":"text-delta","id":"i2","offset":0,"chunk":"En casa."}"#)
+            } else if caso == "item" {
+                b.recibir_lateral(r#"{"kind":"event","event":{"type":"turn-item.updated","payload":{"type":"assistant_message","runId":"r2","id":"i2","text":"En casa."}}}"#)
+            }
+            let visible = if caso == "sin texto" { "En ajustes." } else { "En casa." }
+            b.mesa.app.tiempo_voz(std.sys.Clock.now())
+            assert txt(cur(b.mesa.app.voz.anterior), "respuesta") == visible
+            b.corrida_de_voz("r2", "completed")
+            if caso == "sin texto" {
+                assert b.mesa.app.voz.lateral.ultima.is_empty() && b.mesa.app.voz.lateral.estado == "No answer received"
+            } else { assert b.mesa.app.voz.lateral.ultima == "En casa." }
+        }
+    }
+}
+
+test "Voz muestra los saltos de línea y avisa cuando el JSON de la respuesta no entra en la barra" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-voz-larga-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let b = banco_voz(tmp.join("t4.db")?, false)?
+        b.decir_en_barra(100, "¿Qué pasos sigo?")
+        let _ = b.preparar_pregunta(true)
+        let _ = b.siguiente_paso_voz()
+        b.corrida_de_voz("r", "running")
+        let primera = "Inicio\n\n${"Línea completa.\n".repeat(220)}Fin."
+        let larga = "$primera${"\n\"".repeat(33_000)}"
+        for texto in [primera.clone(), larga.clone()] {
+            b.recibir_lateral("{\"kind\":\"event\",\"event\":{\"type\":\"turn-item.updated\",\"payload\":{\"type\":\"assistant_message\",\"runId\":\"r\",\"id\":\"i\",\"text\":${js(texto)}}}}")
+            b.mesa.app.tiempo_voz(std.sys.Clock.now())
+            let estado = b.mesa.app.voz.anterior
+            assert estado.len() <= 131_072
+            let visible = txt(cur(estado), "respuesta")
+            if texto == primera { assert visible == primera }
+            else { assert visible.starts_with("Inicio\n\n") && visible.ends_with("Continue reading in the side chat.") }
+        }
+        b.corrida_de_voz("r", "completed")
+        assert b.mesa.app.voz.lateral.ultima == larga
+    }
+}

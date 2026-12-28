@@ -1,0 +1,432 @@
+/// `Usage`: lo gastado, los topes entre cuentas y los filtros.
+namespace t4
+
+priv const USO: str = "$PAGINA/contenido-Usage"
+priv const AHORA: str = "2026-06-10T12:00:00Z"
+
+priv fn cuenta(tipo: str, nombre: str, plan: str, topes: Vec<Tope>) -> CuentaConTopes {
+    let p = Proveedor { instancia: nombre.clone(), tipo: tipo.clone(), nombre: nombre.clone(), prendido: true, disponible: true, estado: "ready", sesion: "", correo: "", modelos: [], grupos_usables: [], plan: plan.clone(), limites: Limites { topes: topes.clone() } }
+    CuentaConTopes { p, nombre: nombre.clone() }
+}
+
+test "el ritmo compara lo usado con el tiempo que pasó" {
+    // Una semana que vuelve en un día y medio: ya pasó el 79 %.
+    let t = Tope { nombre: "Weekly", usado: 92.0, vuelve: "2026-06-12T00:00:00Z", clase: "weekly", minutos: 10_080 }
+    let pasado = t.transcurrido(AHORA) ?? 0.0
+    assert pasado > 0.78 && pasado < 0.79 && t.parejo(AHORA) == .Some(21) && t.queda() == 8
+    assert ritmo_de(92.0, pasado) == .Adelantado && ritmo_de(75.0, pasado) == .Parejo && ritmo_de(40.0, pasado) == .Holgado
+    // Sin saber cuánto dura no hay ritmo, y pasado el plazo no queda nada por esperar.
+    assert Tope { minutos: 0, ..t.clone() }.parejo(AHORA) is .None && Tope { vuelve: "", ..t.clone() }.parejo(AHORA) is .None
+    assert Tope { vuelve: "2026-06-01T00:00:00Z", ..t.clone() }.parejo(AHORA) == .Some(0) && Tope { usado: 140.0, ..t }.queda() == 0
+}
+
+test "las cuentas de un agente se juntan por tope, pesadas por su plan" {
+    let sesion = Tope { nombre: "Session", usado: 60.0, vuelve: "2026-06-10T14:00:00Z", id: "five_hour", clase: "session", minutos: 300 }
+    let semana = Tope { nombre: "Weekly", usado: 20.0, vuelve: "2026-06-14T12:00:00Z", id: "seven_day", clase: "weekly", minutos: 10_080 }
+    let una = cuenta("claudeAgent", "Personal", "Max", [sesion.clone(), semana.clone()])
+    let otra = cuenta("claudeAgent", "Work", "Pro", [Tope { usado: 0.0, ..sesion.clone() }])
+    let juntos = juntar_topes("claudeAgent", [una.clone(), otra.clone()], AHORA)
+    assert juntos.len() == 2 && juntos[0].nombre == "Session"
+    // Max rinde cinco veces Pro: (60×5 + 0×1) / 6. Cuando vuelva recupera esos 50.
+    assert juntos[0].usado == 50 && juntos[0].repone == 50 && juntos[0].vuelve == sesion.vuelve
+    // A la que le falta un tope queda con su lugar vacío.
+    assert juntos[1].usado == 20 && juntos[1].partes.len() == 2 && juntos[1].partes[1] is .None
+    // Con un plan que no se conoce, pesan lo mismo.
+    let rara = cuenta("claudeAgent", "Work", "Team", [Tope { usado: 0.0, ..sesion.clone() }])
+    assert juntar_topes("claudeAgent", [una.clone(), rara], AHORA)[0].usado == 30
+    // Con la semana agotada, la sesión no sirve aunque le quede, y vuelve cuando vuelva la semana.
+    let seca = cuenta("claudeAgent", "Personal", "Max", [sesion.clone(), Tope { usado: 100.0, ..semana.clone() }])
+    let s = juntar_topes("claudeAgent", [seca], AHORA)
+    assert s[0].usado == 100 && s[0].vuelve == semana.vuelve && s[0].ritmo is .None
+    // En Codex el mismo tope puede venir con otro id.
+    let c = juntar_topes("codex", [cuenta("codex", "A", "", [Tope { id: "primary", ..semana.clone() }]), cuenta("codex", "B", "", [Tope { id: "secondary", ..semana.clone() }])], AHORA)
+    assert c.len() == 1 && c[0].partes[1] is .Some(_)
+    // Los de Antigravity van por familia: primero los de Gemini.
+    let g = juntar_topes("antigravity", [cuenta("antigravity", "A", "", [Tope { id: "3p-5h", nombre: "Claude", ..sesion.clone() }, Tope { id: "gemini-weekly", nombre: "Gemini weekly", ..semana }])], AHORA)
+    assert [x.nombre.clone() for x in g] == ["Gemini weekly", "Claude"]
+}
+
+test "los topes que manda T3 se leen en orden, con el gasto del mes" {
+    let leidos = try { leer_limites(std.json.Cursor.new(r#"{"windows":[
+        {"id":"spend","kind":"monthly","label":"Monthly spend","usedPercent":12,"resetsAt":"2026-07-01T00:00:00Z"},
+        {"id":"secondary","kind":"weekly","label":"Weekly","usedPercent":40,"windowDurationMins":10080},
+        {"id":"primary","kind":"session","label":"Session","usedPercent":10,"windowDurationMins":300},
+        {"id":"individual","kind":"monthly","label":"Credits","usedPercent":1}]}"#), "codex")? } catch { std.json.Bad { .. } => Limites {} }
+    // Con un plan, los créditos no cuentan.
+    assert [t.nombre.clone() for t in leidos.topes] == ["Session", "Weekly", "Monthly spend"] && leidos.topes[0].minutos == 300
+}
+
+priv fn gasto_de_ejemplo(donde: str, valor: str) -> str {
+    "{\"buckets\":[{$donde,\"provider\":\"codex\",\"model\":\"luna\",\"totals\":{\"uncachedInputTokens\":1000,\"cachedInputTokens\":200,\"cacheCreationTokens\":0,\"outputTokens\":300,\"reasoningTokens\":100},\"costUsd\":1.255,\"categoryCostUsd\":{\"input\":1,\"output\":0.255},\"cacheSavingsUsd\":0.5,\"records\":2}$valor]}"
+}
+
+test "Usage: lo gastado entre todas, con sus partes, y los filtros" {
+    provide { std.sys.Host } {
+        let b = Banco.nuevo("/h", "")
+        b.vincular("s1", "Mac")
+        b.avisar(.Configurado { config: config_de_compositor()? })
+        b.mesa.app.ordenes.clear()
+        b.tocar("cuerpo/barra/paginas/Usage")
+        // Abre en los topes: de lo gastado no se pide nada hasta mirarlo.
+        assert b.mesa.app.uso.medida == .Limites
+        let q = b.preguntado()
+        assert q.len() == 1 && q[0].0 == "server.refreshProviders" && q[0].1 == "{\"limitsOnly\":true,\"fresh\":false}" && b.mesa.app.trayendo_uso()
+        b.avisar(.Dato { de: .Topes, valor: "{}", error: "" })
+        assert !b.mesa.app.trayendo_uso() && b.preguntado() == [("conocer", "")]
+        assert b.se_ve("$USO/de-codex/tope-0/barra/tramos/t-0") && b.se_ve("$USO/de-claudeAgent/motivo-0")
+        let cuentas = b.mesa.app.cuentas().len()
+
+        b.tocar("$PAGINA/cabeza/medida/Tokens")
+        let pedido = b.preguntado()
+        assert pedido.len() == 1 && pedido[0].0 == "server.getUsageSummary" && pedido[0].1.contains("\"resolution\":\"day\"") && b.se_ve("$USO/total/grupo/falta-s1")
+        // Lo mismo en dólares sale de lo que ya se pidió.
+        b.tocar("$PAGINA/cabeza/medida/Cost")
+        assert b.preguntado().is_empty()
+        b.tocar("$PAGINA/cabeza/medida/Tokens")
+        let dias = ultimos_dias(30)
+        let mas = ",{\"day\":\"${dias[29]}\",\"provider\":\"claude\",\"model\":\"haiku\",\"totals\":{\"uncachedInputTokens\":9000,\"outputTokens\":0},\"costUsd\":0,\"records\":1,\"unpricedRecords\":1},{\"day\":\"${dias[28]}\",\"provider\":\"codex\",\"model\":\"luna\",\"totals\":{\"uncachedInputTokens\":500,\"outputTokens\":0},\"costUsd\":0.5,\"records\":1}"
+        let valor = gasto_de_ejemplo("\"day\":\"${dias[29]}\"", mas)
+        // Una respuesta de otro período no cuenta.
+        b.avisar(.Dato { de: .Consumo { desde: "2020-01-01" }, valor: valor.clone(), error: "" })
+        assert !b.mesa.app.equipos[0].consumo.cargado
+        b.avisar(.Dato { de: .Consumo { desde: dias[0].clone() }, valor: valor.clone(), error: "" })
+        let g = b.mesa.app.equipos[0].consumo.clone()
+        assert g.fichas == 11_000 && g.dias[29].fichas == 10_500 && g.dias[28].fichas == 500 && g.dias[0].fichas == 0 && g.dias[29].de.len() == 2
+        assert [m.modelo.clone() for m in g.modelos] == ["haiku", "luna"] && dolares(g.costo) == "$$1.76"
+        assert g.modelos[1].partes == Fichas { entrada: 1500, cache: 200, salida: 300, razonamiento: 100 } && g.modelos[0].precio() == "Unpriced"
+        // Con una sola computadora no hay entre cuáles filtrar ni desglose.
+        assert b.se_ve("$USO/total/en-el-tiempo/dias/d-28/de-codex") && b.se_ve("$USO/modelos/grupo/modelo-1/c-4") && b.se_ve("$USO/clases/grupo/fila/barra/cache") && !b.se_ve("$USO/equipos") && !b.se_ve("$PAGINA/cabeza/donde/equipos")
+
+        // Otra con lo mismo: se suma, y la cuenta no se repite.
+        b.vincular("s2", "asus")
+        b.avisar_de("s2", .Configurado { config: config_de_compositor()? })
+        b.avisar_de("s2", .Dato { de: .Consumo { desde: dias[0].clone() }, valor, error: "" })
+        let total = b.mesa.app.consumo_total()
+        assert total.fichas == 22_000 && total.dias.len() == 30 && total.dias[29].fichas == 21_000 && total.modelos.len() == 2 && total.modelos[0].fichas == 18_000
+        assert !b.se_ve("$USO/equipos") && !b.se_ve("$USO/notas") && b.mesa.app.cuentas().len() == cuentas
+        // En dólares el primero es el que más costó.
+        b.tocar("$PAGINA/cabeza/medida/Cost")
+        assert b.mesa.app.consumo_total().modelos[0].modelo == "luna"
+
+        // Los filtros quedan abiertos mientras se marcan. Sacar la última las trae a todas.
+        b.tocar("$PAGINA/cabeza/donde/equipos")
+        b.tocar("$SELECTOR/filtros/e-s2")
+        assert b.se_ve("$SELECTOR/filtros") && b.mesa.app.consumo_total().fichas == 11_000 && b.mesa.app.rotulo_de_equipos() == "Mac"
+        b.tocar("$SELECTOR/filtros/e-s1")
+        assert b.mesa.app.rotulo_de_equipos() == "All environments"
+        // Escape cierra primero la lista.
+        b.golpe(.Key { key: .Escape })
+        assert !b.se_ve(SELECTOR) && b.mesa.app.pagina == .Consumo
+        b.tocar("$PAGINA/cabeza/donde/proveedores")
+        b.tocar("$SELECTOR/filtros/p-codex")
+        assert b.mesa.app.rotulo_de_proveedores() == "Claude" && b.mesa.app.consumo_total().fichas == 18_000 && b.mesa.app.consumo_total().dias[28].fichas == 0
+        assert [familia(c.0.tipo) for c in b.mesa.app.cuentas()] == ["claude"]
+        b.tocar("$SELECTOR/filtros/todos")
+        b.golpe(.Key { key: .Escape })
+
+        b.mesa.app.ordenes.clear()
+        b.tocar("$PAGINA/cabeza/dias/7d")
+        assert b.preguntado()[0].1.contains("\"sinceDay\":\"${ultimos_dias(7)[0]}\"") && !b.mesa.app.equipos[0].consumo.cargado
+        b.avisar(.Dato { de: .Consumo { desde: ultimos_dias(7)[0].clone() }, valor: "", error: "Not connected" })
+        assert b.mesa.app.equipos[0].consumo.error == "Not connected" && !b.mesa.app.consumo_total().cargado
+        b.tocar("$PAGINA/cabeza/actualizar")
+        assert [x.0.clone() for x in b.preguntado()] == ["server.getUsageSummary", "server.getUsageSummary"]
+        b.tocar("$PAGINA/cabeza/medida/Limits")
+        b.avisar(.Dato { de: .Topes, valor: "{}", error: "" })
+        b.avisar_de("s2", .Dato { de: .Topes, valor: "", error: "Nope" })
+        b.mesa.app.ordenes.clear()
+        b.tocar("$PAGINA/cabeza/actualizar")
+        assert [x.1.clone() for x in b.preguntado()] == ["{\"limitsOnly\":true,\"fresh\":true}", "{\"limitsOnly\":true,\"fresh\":true}"]
+        b.tocar("$PAGINA/cabeza/volver")
+        assert b.se_ve("cuerpo/centro")
+    }
+}
+
+test "las últimas 24 horas van por hora" {
+    provide { std.sys.Host } {
+        let b = Banco.nuevo("/h", "")
+        b.vincular("s1", "Mac")
+        b.tocar("cuerpo/barra/paginas/Usage")
+        b.tocar("$PAGINA/cabeza/medida/Tokens")
+        b.mesa.app.ordenes.clear()
+        b.tocar("$PAGINA/cabeza/dias/24h")
+        let tramos = b.mesa.app.uso.tramos.clone()
+        let carga = b.preguntado()[0].1
+        assert tramos.len() == 24 && carga.contains("\"resolution\":\"hour\"") && carga.contains("\"sinceTime\":\"${tramos[0]}\"")
+        // El servidor escribe la hora con milésimas.
+        let hora = tramos[5].replace("Z", ".000Z")
+        b.avisar(.Dato { de: .Consumo { desde: tramos[0].clone() }, valor: gasto_de_ejemplo("\"day\":\"x\",\"hourStart\":\"$hora\"", ""), error: "" })
+        let g = b.mesa.app.consumo_total()
+        assert g.dias.len() == 24 && g.dias[5].fichas == 1500 && g.dias[4].fichas == 0 && b.se_ve("$USO/total/en-el-tiempo/dias/d-5/de-codex")
+        // Uno viejo no dice la hora: el total está igual y en vez de barras lo explica.
+        b.avisar(.Dato { de: .Consumo { desde: tramos[0].clone() }, valor: gasto_de_ejemplo("\"day\":\"x\"", ""), error: "" })
+        assert b.mesa.app.consumo_total().fichas == 1500 && b.se_ve("$USO/total/en-el-tiempo/nada") && !b.se_ve("$USO/total/en-el-tiempo/dias")
+    }
+}
+
+test "lo que se elige en Usage queda para la próxima vez" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-uso-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = tmp.join("t4.db")?
+        let b = Banco.nuevo("/h", db)
+        b.vincular("s1", "Mac")
+        b.avisar(.Configurado { config: config_de_compositor()? })
+        b.tocar("cuerpo/barra/paginas/Usage")
+        b.tocar("$PAGINA/cabeza/queda/Used")
+        b.tocar("$PAGINA/cabeza/medida/Cost")
+        b.tocar("$PAGINA/cabeza/dias/90d")
+        b.tocar("$PAGINA/cabeza/donde/proveedores")
+        b.tocar("$SELECTOR/filtros/p-codex")
+        let otra = App.nueva("/h", db)
+        otra.cargar()
+        assert otra.uso.usado && otra.uso.medida == .Costo && otra.dias == 90 && otra.uso.sin_proveedores == ["codex"]
+    }
+}
+
+test "en el celular Usage arranca en los topes, y Atrás cierra primero el filtro" {
+    provide { std.sys.Host } {
+        let b = celular("")
+        b.avisar(.Configurado { config: config_de_compositor()? })
+        b.tocar("cuerpo/barra/paginas/Usage")
+        let p = "cuerpo/pagina"
+        assert b.entra("$p/contenido-Usage/de-codex/tope-0") && b.entra("$p/que/junto/queda") && b.entra("$p/que/junto/medida")
+        b.tocar("$p/cabeza/filtrar")
+        assert b.entra(SELECTOR) && b.atras() && !b.se_ve(SELECTOR) && b.mesa.app.pantalla() == .Pagina
+        b.tocar("$p/que/junto/medida/Cost")
+        assert b.entra("$p/que/dias") && b.atras() && b.mesa.app.pantalla() == .Lista
+    }
+}
+
+test "Usage: el servidor pregunta antes de leer lo de cada agente" {
+    provide { std.sys.Host } {
+        let b = Banco.nuevo("/h", "")
+        b.vincular("s1", "Mac")
+        b.avisar(.Configurado { config: config_completa()? })
+        b.tocar("cuerpo/barra/paginas/Usage")
+        b.tocar("$PAGINA/cabeza/medida/Tokens")
+        let dias = ultimos_dias(30)
+        // Cada cuenta habilitada que figura en el pedido puede contestar.
+        let pide = "{\"buckets\":[],\"accessRequests\":[{\"instanceId\":\"claudeAgent\",\"driver\":\"claudeAgent\",\"provider\":\"claude\",\"paths\":[]},{\"instanceId\":\"codex\",\"driver\":\"codex\",\"provider\":\"codex\",\"paths\":[]},{\"instanceId\":\"cursor\",\"driver\":\"cursor\",\"provider\":\"cursor\",\"paths\":[]}]}"
+        b.avisar(.Dato { de: .Consumo { desde: dias[0].clone() }, valor: pide, error: "" })
+        assert [p.clave() for p in b.mesa.app.piden_acceso()] == ["s1 claudeAgent", "s1 codex", "s1 cursor"]
+        // Decir que no hubo actividad sería mentira.
+        assert b.se_ve("$USO/acceso/grupo/a-s1 codex") && !b.se_ve("$USO/total")
+        b.mesa.app.ordenes.clear()
+        b.tocar("$USO/acceso/grupo/a-s1 claudeAgent/cambiar")
+        b.tocar("$USO/acceso/acciones/si")
+        let q = b.preguntado()
+        assert q.len() == 3 && q[2].1.contains("cursor") && q[0].0 == "server.updateSettings" && q[0].1.contains("\"instance\":{\"driver\":\"claudeAgent\",\"usageAccess\":\"denied\"}")
+        // Lo demás de la instancia queda como estaba.
+        assert q[1].1.contains("\"displayName\":\"Mío\"") && q[1].1.contains("\"commandArgs\":[\"-x\"]") && q[1].1.contains("\"usageAccess\":\"allowed\"")
+        // Mientras guarda no se manda dos veces; con todo guardado se vuelve a leer.
+        b.tocar("$USO/acceso/acciones/si")
+        assert b.preguntado().is_empty()
+        b.avisar(.Dato { de: .AccesoDeUso, valor: "{}", error: "" })
+        assert b.preguntado() == [("conocer", "")]
+        b.avisar(.Dato { de: .AccesoDeUso, valor: "{}", error: "" })
+        assert b.preguntado() == [("conocer", "")]
+        b.avisar(.Dato { de: .AccesoDeUso, valor: "{}", error: "" })
+        assert b.preguntado()[1].0 == "server.getUsageSummary"
+
+        // El que se negó se puede dejar después.
+        let .Some(c) = b.mesa.app.equipos[0].config.clone() else { assert false; return }
+        c.instancias.push(Instancia { id: "claudeAgent", tipo: "claudeAgent", prendida: true, argumentos: [], acceso: "denied", crudo: "{\"driver\":\"claudeAgent\",\"usageAccess\":\"denied\"}" })
+        b.avisar(.Configurado { config: c })
+        b.avisar(.Dato { de: .Consumo { desde: dias[0].clone() }, valor: "{\"buckets\":[]}", error: "" })
+        assert b.mesa.app.piden_acceso().is_empty() && b.se_ve("$USO/total") && !b.se_ve("$USO/acceso")
+        b.tocar("$PAGINA/cabeza/volver")
+        b.ajustes("Providers")
+        b.mesa.app.ordenes.clear()
+        b.tocar("ajustes/centro/panel/lado/contenido-Providers/proveedores/grupo/p-claudeAgent/uso")
+        assert b.preguntado()[0].1.contains("\"instance\":{\"driver\":\"claudeAgent\",\"usageAccess\":\"allowed\"}")
+    }
+}
+
+priv fn fuente_de_prueba(ruta: str, volumen: str, fisica: str, estado: str) -> str {
+    let id = if fisica.is_empty() { "" } else { ",\"physicalSourceId\":${js(fisica)}" }
+    "{\"fingerprint\":{\"provider\":\"codex\",\"hostId\":\"host\",\"resolvedHomePath\":${js(ruta)},\"volumeId\":${js(volumen)}$id},\"status\":${js(estado)}}"
+}
+
+priv fn celda_de_prueba(dia: str, ruta: str, n: u64, costo: u64) -> str {
+    let origen = if ruta.is_empty() { "" } else { ",\"sourcePath\":${js(ruta)}" }
+    "{\"day\":${js(dia)},\"provider\":\"codex\",\"model\":\"luna\"$origen,\"totals\":{\"outputTokens\":$n},\"costUsd\":$costo,\"records\":1}"
+}
+
+priv fn resumen_de_prueba(hora: str, fuentes: str, celdas: str) -> str {
+    "{\"readAt\":\"2026-06-11T${hora}:00:00Z\",\"sources\":[$fuentes],\"buckets\":[$celdas]}"
+}
+
+test "Usage: se filtra antes de elegir cada historial y sus aportes en escritorio y celular" {
+    provide { std.sys.Host } {
+        for movil in [false, true] {
+            let b = if movil { celular("") } else { banco_configurado()? }
+            b.vincular("s2", "PC")
+            b.tocar("cuerpo/barra/paginas/Usage")
+            let pagina = if movil { "cuerpo/pagina" } else { PAGINA }
+            let uso = "$pagina/contenido-Usage"
+            b.tocar(if movil { "$pagina/que/junto/medida/Tokens" } else { "$pagina/cabeza/medida/Tokens" })
+            let dias = b.mesa.app.uso.tramos.clone()
+            let fuente = fuente_de_prueba("/a", "1", "", "ok")
+            let otra = fuente_de_prueba("/b", "2", "", "ok")
+            let cien = celda_de_prueba(dias[29], "/a", 100, 10)
+            let veinte = celda_de_prueba(dias[29], "/b", 20, 2)
+            b.avisar_de("s2", .Dato { de: .Consumo { desde: dias[0].clone() }, valor: resumen_de_prueba("09", "$fuente,$otra", "$cien,$veinte"), error: "" })
+            b.avisar(.Dato { de: .Consumo { desde: dias[0].clone() }, valor: resumen_de_prueba("10", fuente, cien), error: "" })
+            let g = b.mesa.app.consumo_total()
+            assert g.fichas == 120 && g.costo == 12.0 && g.modelos.len() == 1 && g.modelos[0].registros == 2
+            assert g.dias[29].fichas == 120 && g.dias[29].de[0].costo == 12.0 && g.por_agente(false)[0].fichas == 120
+            assert g.aportes[0].fichas == 100 && g.aportes[1].fichas == 20 && g.aportes[1].compartido
+            assert b.se_ve("$uso/notas") && b.dice_en_pantalla("Shared histories")
+            b.tocar(if movil { "$pagina/cabeza/filtrar" } else { "$pagina/cabeza/donde/equipos" })
+            b.tocar("$SELECTOR/filtros/e-s2")
+            assert b.mesa.app.consumo_total().fichas == 100
+            b.tocar("$SELECTOR/filtros/todas")
+            b.tocar("$SELECTOR/filtros/e-s1")
+            let sola = b.mesa.app.consumo_total()
+            assert sola.fichas == 120 && sola.aportes[1].fichas == 120 && !sola.aportes[1].compartido
+        }
+    }
+}
+
+test "Usage: la completa gana y la parcial más nueva solo aporta celdas nuevas del mismo filtro" {
+    provide { std.sys.Host } {
+        let b = Banco.nuevo("/h", "")
+        b.vincular("s1", "Windows")
+        b.vincular("s2", "WSL")
+        let dias: [str; 2] = ["2026-06-09", "2026-06-10"]
+        let nativa = fuente_de_prueba("C:/a", "1", "fisica", "ok")
+        let montaje = fuente_de_prueba("/mnt/a", "2", "fisica", "partial")
+        let cien = celda_de_prueba(dias[0], "C:/a", 100, 10)
+        let cuarenta = celda_de_prueba(dias[0], "/mnt/a", 40, 4)
+        let veinte = celda_de_prueba(dias[1], "/mnt/a", 20, 2)
+        b.mesa.app.equipos[0].consumo = leer_consumo(resumen_de_prueba("10", nativa, cien), dias)?
+        b.mesa.app.equipos[1].consumo = leer_consumo(resumen_de_prueba("11", montaje, "$cuarenta,$veinte"), dias)?
+        let g = b.mesa.app.consumo_total()
+        assert g.fichas == 120 && g.costo == 12.0 && g.dias[0].fichas == 100 && g.dias[1].fichas == 20
+        b.mesa.app.uso.sin_proveedores = ["codex"]
+        assert b.mesa.app.consumo_total().modelos.is_empty() && b.mesa.app.consumo_total().fichas == 0
+        b.mesa.app.uso.sin_proveedores.clear()
+        b.mesa.app.equipos[0].consumo.filtro = "{}"
+        assert b.mesa.app.consumo_total().fichas == 100
+        b.mesa.app.equipos[0].consumo.filtro = ""
+        b.mesa.app.equipos[1].consumo = leer_consumo(resumen_de_prueba("09", montaje, veinte), dias)?
+        assert b.mesa.app.consumo_total().fichas == 100
+        b.mesa.app.uso.sin_equipos = ["s1"]
+        assert b.mesa.app.consumo_total().fichas == 20
+        b.mesa.app.uso.sin_equipos.clear()
+        // La ruta y el nombre del host coinciden, pero son dos volúmenes diferentes.
+        let distinto = fuente_de_prueba("C:/a", "3", "", "ok")
+        b.mesa.app.equipos[1].consumo = leer_consumo(resumen_de_prueba("12", distinto, cien), dias)?
+        assert b.mesa.app.consumo_total().fichas == 200
+        // Ambos montajes en una sola respuesta, enlazados con una lectura vieja sin identidad física.
+        let alias = fuente_de_prueba("/mnt/a", "2", "fisica", "ok")
+        let vieja = fuente_de_prueba("/mnt/a", "2", "", "ok")
+        b.mesa.app.equipos[0].consumo = leer_consumo(resumen_de_prueba("10", "$nativa,$alias", "$cien,$cuarenta"), dias)?
+        b.mesa.app.equipos[1].consumo = leer_consumo(resumen_de_prueba("12", vieja, celda_de_prueba(dias[0], "", 80, 8)), dias)?
+        assert b.mesa.app.consumo_total().fichas == 80
+        b.mesa.app.uso.sin_equipos = ["s2"]
+        assert b.mesa.app.consumo_total().fichas == 100
+    }
+}
+
+test "Usage: Thinking es parte de Output y Premium es parte del costo en escritorio y celular" {
+    provide { std.sys.Host } {
+        for movil in [false, true] {
+            let b = if movil { celular("") } else { banco_configurado()? }
+            b.tocar("cuerpo/barra/paginas/Usage")
+            let pagina = if movil { "cuerpo/pagina" } else { PAGINA }
+            let uso = "$pagina/contenido-Usage"
+            let clases = "$uso/clases/grupo/fila"
+            let velocidad = "$uso/velocidad/grupo/fila"
+            b.tocar(if movil { "$pagina/que/junto/medida/Tokens" } else { "$pagina/cabeza/medida/Tokens" })
+            let desde = b.mesa.app.uso.tramos[0].clone()
+            let valor = r#"{"buckets":[{"provider":"codex","model":"luna","totals":{"outputTokens":100,"reasoningTokens":70},"records":1,
+                "costUsd":10,"categoryCostUsd":{"output":6},"fastCostUsd":3,"ultrafastCostUsd":2,"speedPremiumUsd":1.5}]}"#
+            b.avisar(.Dato { de: .Consumo { desde: desde.clone() }, valor, error: "" })
+            let g = b.mesa.app.consumo_total()
+            assert g.fichas == 100 && g.modelos[0].partes.razonamiento == 70 && b.dice_en_pantalla("70%") && b.dice_en_pantalla("30%")
+            assert b.se_ve("$clases/barra/pensado") && b.dice_en_pantalla("Other output") && !b.se_ve("$uso/velocidad")
+            let c = g.modelos[0].costos
+            assert g.costo == 10.0 && c.otros(g.costo) == 4.0 && c.normal(g.costo) == 5.0
+            assert c.rapido == 3.0 && c.ultrarrapido == 2.0 && c.recargo == 1.5
+            b.tocar(if movil { "$pagina/que/medida/Cost" } else { "$pagina/cabeza/medida/Cost" })
+            assert b.se_ve("$clases/barra/otros") && !b.se_ve("$clases/barra/pensado") && b.dice_en_pantalla("$$4.00")
+            for tramo in ["normal", "rapido", "ultrarrapido"] { assert b.se_ve("$velocidad/cuales/$tramo") }
+            assert b.dice_en_pantalla("Premium · $$1.50") && b.dice_en_pantalla("$$10.00")
+            b.traer("$velocidad/recargo")
+            assert b.entra("$velocidad/recargo")
+
+            // Sin separación de categorías se sigue mostrando el total y el ahorro parcial.
+            let parcial = r#"{"buckets":[{"provider":"codex","model":"luna","totals":{"cachedInputTokens":100},"records":2,
+                "costUsd":7,"cacheSavingsUsd":2,"pricedCachedInputTokens":60,"costSource":"providerReported"}]}"#
+            b.avisar(.Dato { de: .Consumo { desde: desde.clone() }, valor: parcial, error: "" })
+            assert b.se_ve("$clases/barra/otros") && !b.se_ve("$uso/velocidad") && b.dice_en_pantalla("$$2.00 (partial)")
+            let sin_precio = r#"{"buckets":[{"provider":"codex","model":"luna","totals":{"cachedInputTokens":50},"costUsd":0,"unpricedRecords":1,"records":1}]}"#
+            b.avisar(.Dato { de: .Consumo { desde }, valor: sin_precio, error: "" })
+            assert b.se_ve("$clases/sin-precio") && b.dice_en_pantalla("Cache savings unavailable") && b.dice_en_pantalla("Unpriced")
+        }
+    }
+}
+
+test "Usage: el ahorro se calcula por celda también con tarifas antiguas" {
+    let pagada = leer_gasto(cur(r#"{"records":1,"totals":{"cachedInputTokens":5,"outputTokens":3,"reasoningTokens":7},"costUsd":2,"categoryCostUsd":{"output":2},"cacheSavingsUsd":1}"#))?
+    assert pagada.fichas == 8 && pagada.partes.razonamiento == 3 && pagada.ahorro_de_cache() == "Cache savings · $$1.00"
+    let vieja = leer_gasto(cur(r#"{"records":1,"totals":{"cachedInputTokens":6},"costUsd":3,"categoryCostUsd":{"cacheRead":1}}"#))?
+    assert vieja.ahorro_de_cache() == "Cache savings unavailable"
+    pagada.sumar(vieja)
+    assert pagada.ahorro_de_cache() == "Cache savings · $$1.00 (partial)"
+    let declarada = leer_gasto(cur(r#"{"records":2,"totals":{"cachedInputTokens":5},"pricedCachedInputTokens":5,"costSource":"providerReported","cacheSavingsUsd":0}"#))?
+    assert declarada.ahorro_de_cache() == "Cache savings · $$0.00"
+}
+
+priv fn config_de_uso(acceso: str) -> Config fails { std.json.Bad } {
+    let valor = r#"{
+        "providers":[{"driver":"codex","instanceId":"work","enabled":true},{"driver":"codex","instanceId":"home","enabled":true},{"driver":"codex","instanceId":"old","enabled":true}],
+        "settings":{"providerInstances":{
+            "work":{"driver":"codex","displayName":"Work","usageAccess":"PERMISO","config":{"homePath":"/work"}},
+            "home":{"driver":"codex","displayName":"Home","usageAccess":"allowed"},
+            "old":{"driver":"codex"}
+        }}
+    }"#
+    leer_config(cur(valor.replace("PERMISO", acceso)))?
+}
+
+test "Usage: volver a permitir solo la cuenta elegida, respetar política y volver a leer" {
+    provide { std.sys.Host } {
+        for movil in [false, true] {
+            let b = if movil { celular("") } else { banco_configurado()? }
+            b.vincular("s2", "PC")
+            b.avisar(.Configurado { config: config_de_uso("allowed")? })
+            b.avisar_de("s2", .Configurado { config: config_de_uso("denied")? })
+            b.tocar("cuerpo/barra/paginas/Usage")
+            b.tocar(if movil { "cuerpo/pagina/que/junto/medida/Tokens" } else { "$PAGINA/cabeza/medida/Tokens" })
+            // Como en T3, el permiso se cambia en la cuenta y no en `Usage`.
+            assert !b.se_ve(if movil { "cuerpo/pagina/contenido-Usage/permisos" } else { "$PAGINA/contenido-Usage/permisos" })
+            b.mesa.app.ordenes.clear()
+            let dar = aj(.DarAcceso { servidor: "s2", instancia: "work" })
+            actualizar(mut b.mesa.app, dar.clone())
+            actualizar(mut b.mesa.app, dar.clone())
+            assert b.mesa.app.ordenes.len() == 1
+            let .A { servidor: "s2", encargo: .Preguntar { de: .AccesoDeUso, metodo: "server.updateSettings", carga } } = b.mesa.app.ordenes[0] else { assert false; return }
+            let cambio = cur(carga).field("providerInstanceMutation")?
+            assert txt(cambio, "instanceId") == "work" && txt(cambio.field("instance")?, "usageAccess") == "allowed"
+            assert carga.contains(r#""homePath":"/work""#) && !carga.contains(r#""instanceId":"home""#)
+            b.mesa.app.ordenes.clear()
+            b.avisar_de("s2", .Dato { de: .AccesoDeUso, valor: "", error: "Rejected" })
+            assert b.mesa.app.aviso == "Rejected" && b.mesa.app.uso.guardando == 0
+            b.mesa.app.ordenes.clear()
+            actualizar(mut b.mesa.app, dar.clone())
+            b.avisar_de("s2", .Dato { de: .AccesoDeUso, valor: "{}", error: "" })
+            let pedido = [x.0.clone() for x in b.preguntado()]
+            assert pedido.contains("conocer") && pedido.contains("server.getUsageSummary")
+            // Un bloqueo llegado entre el dibujo y el toque se vuelve a comprobar al aplicar.
+            let fija = config_de_uso("denied")?
+            fija.politica.fijos = ["providerInstances.work.usageAccess"]
+            b.avisar_de("s2", .Configurado { config: fija })
+            b.mesa.app.ordenes.clear()
+            actualizar(mut b.mesa.app, dar)
+            assert b.preguntado().is_empty()
+        }
+    }
+}

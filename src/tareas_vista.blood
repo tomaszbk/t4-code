@@ -1,0 +1,231 @@
+/// La misma lista y el mismo editor en ambas pantallas. En el celular los menús quedan
+/// sobre la página y el editor usa el teclado del sistema.
+namespace t4
+
+priv fn nombre_de_frecuencia(tipo: str) -> str {
+    match tipo { "fixed_time" => "Weekly", "interval" => "Interval", "once" => "Once", "webhook" => "Webhook", _ => "Choose schedule" }
+}
+
+priv fn modo_de_tarea(modo: str) -> str {
+    match modo { "new_thread" => "New thread each run", "fresh_session" => "Fresh session", _ => "Continue thread" }
+}
+
+priv fn espacio_de_tarea(espacio: str) -> str {
+    match espacio { "root" => "Project folder", "worktree" => "New worktree", "existing_worktree" => "Existing worktree", _ => "Choose workspace" }
+}
+
+priv fn nombre_proyecto_tarea(s: App, id: str) -> str {
+    if id.is_empty() { return "All projects" }
+    if s.proyecto_para_tarea(id) is .Some(p) { p.titulo.clone() } else { "Unavailable project · $id" }
+}
+
+priv fn nombre_hilo_tarea(s: App, id: str) -> str {
+    if id.is_empty() { return "Create on first run" }
+    if s.hilo_de(s.conf.automatizaciones.servidor, id) is .Some(h) { h.titulo.clone() } else { id.clone() }
+}
+
+priv fn destino_tarea(s: App, b: BorradorTarea) -> str {
+    let donde = if b.hilo.is_empty() { modo_de_tarea(b.modo) } else { nombre_hilo_tarea(s, b.hilo) }
+    "${nombre_proyecto_tarea(s, b.proyecto)} · $donde"
+}
+
+pub fn automatizaciones(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    let p = s.conf.automatizaciones
+    if s.equipos.is_empty() { v.text_box("nada", "No computers connected yet", .Fill, .Hug, e.apagado); return }
+    let en_linea = s.en_linea().contains(p.servidor)
+    let lectura = s.tareas_solo_lectura(p.servidor)
+    let error = if !en_linea { "Not connected" } else if lectura { "This connection is read-only" } else { p.fallo.clone() }
+    if p.editando { editor_de_tarea(s, e, error, mut v); return }
+    seccion(e, Rotulo { clave: "filtros", titulo: "Runs on", dice: if p.cargada { p.zona_visible() } else { "" }, mal: error }, mut v, { mut v =>
+        boton_icono(e, "recargar", .Recargar, .Apagado, "Refresh tasks", false, aut(.Actualizar), mut v)
+    }) { mut v =>
+        selector_de_tarea(s, e, .Equipo, s.nombre_de_equipo(p.servidor), mut v)
+        selector_de_tarea(s, e, .Filtro, nombre_proyecto_tarea(s, p.filtro), mut v)
+    }
+    let visibles = [i for i in 0..p.lista.len() if p.filtro.is_empty() || p.lista[i].datos.proyecto == p.filtro]
+    seccion(e, Rotulo { clave: "tareas", titulo: "Tasks", dice: p.mensaje.clone(), mal: p.error.clone() }, mut v, { mut v =>
+        if p.cargada && en_linea && !lectura && p.pedido == 0 { v.button_styled("nueva", "New task", e.principal, aut(.Nueva)) }
+    }) { mut v =>
+        if visibles.is_empty() {
+            let estado = if !en_linea || !p.fallo.is_empty() { "Could not load scheduled tasks" } else if !p.cargada { "Loading scheduled tasks…" } else if p.filtro.is_empty() { "No scheduled tasks yet" } else { "No scheduled tasks for this project" }
+            fila_de_ajuste(e, FilaDeAjuste { clave: "nada", titulo: estado }, mut v) { _v => () }
+        }
+        for i in visibles { fila_de_tarea(s, e, p.lista[i], en_linea && p.cargada && !lectura, mut v) }
+    }
+}
+
+priv fn fila_de_tarea(s: App, e: Estilos, a: Automatizacion, disponible: bool, mut v: ui.View<Msg>) {
+    let p = s.conf.automatizaciones
+    let b = a.datos
+    let id = b.id.clone()
+    let puede = disponible && p.pedido == 0
+    v.col("t-$id", ui.Box { w: .Fill, gap: 6.0, style: e.fila_de_grupo }) { mut v =>
+        v.row("nombre", ui.Box { w: .Fill, gap: 12.0, align: .Center }) { mut v =>
+            v.text_box("titulo", b.titulo, .Fill, .Hug, e.ajuste)
+            if puede && (a.bloqueo.is_empty() || b.prendida) && p.confirmar != id {
+                interruptor(b.prendida, aut(.Pedir { id: id.clone(), accion: if b.prendida { .Pausar } else { .Prender } }), e, mut v)
+            }
+        }
+        v.text_box("destino", destino_tarea(s, b), .Fill, .Hug, e.chico)
+        let cuando = cuando_corre(a.resumen, s.ahora)
+        if b.frecuencia == "fixed_time" { cuando = "$cuando · ${p.zona_visible()}" }
+        if b.frecuencia == "once" { cuando = "$cuando · ${hora_que_viene(s.ahora, s.huso ?? 0, b.fecha)}" }
+        v.text_box("cuando", cuando, .Fill, .Hug, e.tenue)
+        if !a.resultado().is_empty() { v.text_box("resultado", a.resultado(), .Fill, .Hug, if a.resumen.fallo { e.mal } else { e.tenue }) }
+        if !a.bloqueo.is_empty() { v.text_box("bloqueo", a.bloqueo, .Fill, .Hug, e.mal) }
+        if p.pendiente == id { v.text("pendiente", if p.accion is .Correr { "Requesting run…" } else { "Updating…" }, e.tenue) }
+        if !puede { return }
+        if p.confirmar == id {
+            v.text_box("pregunta", "Delete this task?", .Fill, .Hug, e.ajuste)
+            v.row("confirmacion", ui.Box { w: .Fill, gap: 8.0, justify: .End }) { mut v =>
+                v.button_styled("no", "Cancel", e.boton, aut(.Volver))
+                v.button_styled("si", "Delete", e.peligro, aut(.Confirmar { id: id.clone(), accion: p.pregunta }))
+            }
+            return
+        }
+        v.row("acciones", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+            if e.movil && e.k > 1.3 {
+                boton_icono(e, "editar", .Lapiz, .Apagado, "Edit ${b.titulo}", false, aut(.Editar { id: id.clone() }), mut v)
+            } else { v.button_styled("editar", "Edit", e.boton, aut(.Editar { id: id.clone() })) }
+            if a.puede_correr() { v.button_styled("correr", "Run now", e.boton, aut(.Pedir { id: id.clone(), accion: .Correr })) }
+            v.spacer("aire", .Fill, .Fixed { pt: 1.0 })
+            boton_icono(e, "borrar", .Borrar, .Mal, "Delete ${b.titulo}", false, aut(.Pedir { id: id.clone(), accion: .Borrar }), mut v)
+        }
+    }
+}
+
+priv fn editor_de_tarea(s: App, e: Estilos, error: str, mut v: ui.View<Msg>) {
+    let p = s.conf.automatizaciones
+    let b = p.borrador
+    let c = s.config_de(p.servidor) ?? Config {}
+    seccion(e, Rotulo { clave: "datos", titulo: if b.id.is_empty() { "New task" } else { "Edit task" }, dice: s.nombre_de_equipo(p.servidor), mal: error.clone() }, mut v, { mut v =>
+        if !p.fallo.is_empty() { boton_icono(e, "recargar", .Recargar, .Apagado, "Refresh tasks", false, aut(.Actualizar), mut v) }
+    }) { mut v =>
+        entrada_tarea(p, e, .Nombre, "Name", "Weekly update", mut v)
+        entrada_tarea(p, e, .Prompt, "Prompt", "What should the agent do?", mut v)
+        fila_de_ajuste(e, FilaDeAjuste { clave: "estado", titulo: "Enabled", detalle: if b.prendida { "Runs on schedule" } else { "Paused" } }, mut v) { mut v =>
+            interruptor(b.prendida, aut(.Habilitar), e, mut v)
+        }
+    }
+    seccion(e, Rotulo { clave: "horario", titulo: "Schedule", dice: if b.frecuencia == "fixed_time" { p.zona_visible() } else { "" } }, mut v, { _v => () }) { mut v =>
+        selector_de_tarea(s, e, .Frecuencia, nombre_de_frecuencia(b.frecuencia), mut v)
+        match b.frecuencia {
+            "fixed_time" => {
+                entrada_tarea(p, e, .Hora, "Local time (24h)", "09:00", mut v)
+                v.col("semana", ui.Box { w: .Fill, gap: 8.0, style: e.fila_de_grupo }) { mut v =>
+                    v.text("rotulo", if b.dias.len() == 7 { "Every day" } else { "Repeat on" }, e.ajuste)
+                    v.row("dias", ui.Box { w: .Fill, gap: 2.0, style: e.tramos }) { mut v =>
+                        for i in 0..7 {
+                            let dia = DIAS_CORTOS[i]
+                            let estilo = v.style(ui.Style { pad: ui.Insets.zero(), ..v.lookup_style(if b.dias.contains(i) { e.tramo_elegido } else { e.tramo }) })
+                            v.button_box("d-$i", if e.movil { if e.k > 1.3 { dia[0..1] } else { dia[0..2] } } else { dia }, .Fill, .Fixed { pt: if e.movil { 42.0 } else { 32.0 } }, estilo, aut(.Dia { dia: i }))
+                            v.describe(0, dia)
+                            v.describe_switch(b.dias.contains(i))
+                        }
+                    }
+                }
+            },
+            "interval" => entrada_tarea(p, e, .Minutos, "Minutes between runs", "15", mut v),
+            "once" => entrada_tarea(p, e, .Fecha, "Date and time with UTC offset", "2027-01-15T09:00-03:00", mut v),
+            "webhook" => fila_de_ajuste(e, FilaDeAjuste { clave: "webhook", titulo: "On webhook", detalle: "The saved signature and delivery rules are kept." }, mut v) { _v => () },
+            _ => (),
+        }
+        if c.tareas_condicion { entrada_tarea(p, e, .Condicion, "Gate command (optional)", "Run only if this command succeeds", mut v) }
+        else if !b.condicion.is_empty() { fila_de_ajuste(e, FilaDeAjuste { clave: "condicion", titulo: "Gate command", detalle: b.condicion.clone() }, mut v) { _v => () } }
+    }
+    seccion(e, Rotulo { clave: "destino", titulo: "Destination" }, mut v, { _v => () }) { mut v =>
+        selector_de_tarea(s, e, .Proyecto, nombre_proyecto_tarea(s, b.proyecto), mut v)
+        selector_de_tarea(s, e, .Modo, modo_de_tarea(b.modo), mut v)
+        if b.modo != "new_thread" {
+            selector_de_tarea(s, e, .Hilo, if b.hilo.is_empty() && !c.tareas_modos { "Choose thread" } else { nombre_hilo_tarea(s, b.hilo) }, mut v)
+        }
+        if b.modo == "continue" { selector_de_tarea(s, e, .Envio, if b.envio == "auto" { "Auto" } else { "Queue" }, mut v) }
+        if b.hilo.is_empty() {
+            selector_de_tarea(s, e, .Espacio, espacio_de_tarea(b.espacio), mut v)
+            if b.espacio == "worktree" {
+                entrada_tarea(p, e, .Base, "Base branch", "main", mut v)
+                fila_de_ajuste(e, FilaDeAjuste { clave: "origen", titulo: "Start from origin" }, mut v) { mut v => interruptor(b.de_origen, aut(.DesdeOrigen), e, mut v) }
+            }
+            if b.espacio == "existing_worktree" { entrada_tarea(p, e, .Ruta, "Worktree path", "/path/to/worktree", mut v) }
+        } else {
+            fila_de_ajuste(e, FilaDeAjuste { clave: "vinculado", titulo: "Uses the thread’s workspace, model and permissions" }, mut v) { _v => () }
+        }
+        if b.hilo.is_empty() || b.modelo is .None {
+            selector_de_tarea(s, e, .Modelo, if b.modelo is .Some(m) { c.rotulo(m) } else { "Choose model" }, mut v)
+            selector_de_tarea(s, e, .Permisos, rotulo_de_permisos(b.permisos), mut v)
+        }
+    }
+    v.col("pie", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
+        let conflicto = p.conflicto()
+        let aviso = if !conflicto.is_empty() { conflicto.clone() } else if !p.error.is_empty() { p.error.clone() } else { error.clone() }
+        if !aviso.is_empty() { v.text_box("error", aviso, .Fill, .Hug, e.mal) }
+        v.row("acciones", ui.Box { w: .Fill, gap: 8.0, justify: .End, align: .Center }) { mut v =>
+            v.button_styled("cancelar", "Cancel", e.boton, aut(.Volver))
+            if !conflicto.is_empty() {
+                if p.indice(b.id) is .Some(_) { v.button_styled("recargar", "Reload", e.principal, aut(.Editar { id: b.id.clone() })) }
+            } else {
+                v.button_styled("guardar", if p.pedido > 0 { "Saving…" } else { "Save" }, if p.pedido > 0 || !p.cargada || !error.is_empty() { e.boton_apagado } else { e.principal }, aut(.Guardar))
+            }
+        }
+    }
+}
+
+// --- Campos del editor ---
+
+priv fn CampoTarea.lugar(c: CampoTarea) -> (str, str) {
+    match c {
+        .Nombre => ("datos", "nombre"), .Prompt => ("datos", "prompt"), .Hora => ("horario", "hora"),
+        .Fecha => ("horario", "fecha"), .Minutos => ("horario", "minutos"), .Condicion => ("horario", "condicion"),
+        .Base => ("destino", "base"), .Ruta => ("destino", "ruta"),
+    }
+}
+
+pub fn App.entrada_de_tarea(s: App, campo: CampoTarea) -> ui.Id {
+    let (grupo, clave) = campo.lugar()
+    s.lugar_de_ajustes().child("editor-tarea").child(grupo).child("grupo").child(clave).child("entrada")
+}
+
+pub fn App.campo_del_prompt(s: App) -> ui.Id { s.entrada_de_tarea(.Prompt).child("campo") }
+
+pub fn App.campos_de_tarea(s: App) -> Vec<CampoALaVista> {
+    let p = s.conf.automatizaciones
+    if !p.editando || p.pedido > 0 { return [] }
+    let b = p.borrador
+    let campos: Vec<CampoTarea> = [.Nombre, .Prompt]
+    match b.frecuencia {
+        "fixed_time" => campos.push(.Hora), "interval" => campos.push(.Minutos), "once" => campos.push(.Fecha), _ => (),
+    }
+    if s.config_de(p.servidor) is .Some(c) && c.tareas_condicion { campos.push(.Condicion) }
+    if b.hilo.is_empty() && b.espacio == "worktree" { campos.push(.Base) }
+    if b.hilo.is_empty() && b.espacio == "existing_worktree" { campos.push(.Ruta) }
+    [CampoALaVista { id: s.entrada_de_tarea(c), cual: .Tarea { cual: c, vuelta: p.editor } } for c in campos]
+}
+
+priv fn entrada_tarea(p: PanelTareas, e: Estilos, campo: CampoTarea, nombre: str, ayuda: str, mut v: ui.View<Msg>) {
+    let valor = p.borrador.escrito(campo)
+    let vuelta = p.editor
+    v.col(campo.lugar().1, ui.Box { w: .Fill, gap: 6.0, style: e.fila_de_grupo }) { mut v =>
+        v.text_box("nombre", nombre, .Fill, .Hug, e.ajuste)
+        if !(campo is .Prompt) {
+            v.field("entrada", ayuda, valor, e.spec(valor), { move t => aut(.Escribir { campo, vuelta, texto: t }) })
+        } else if e.movil {
+            v.text_field("entrada", ayuda, ui.TextField { value: valor.clone() }, ui.FieldSpec { h: .Fixed { pt: 108.0 * e.k }, style: e.de_campo(valor) }, { move _c => comp(.SinSugerencias) })
+            de_varios_renglones(mut v)
+        } else {
+            let estilo = v.lookup_style(if valor.is_empty() { e.limpio_vacio } else { e.limpio })
+            let tinta = estilo.color ?? ui.Color.clear()
+            let ancho = ancho_de_panel(v.vp().w) - ANCHO_SECCIONES - 1.0 - 48.0 - 2.0 * e.orilla_de_fila() - 20.0 - 2.0 * ORILLA_X
+            let c = Campito {
+                ancho: std.num.max(ancho, 40.0), minimo: 3.0 * RENGLON * e.k, tope: TOPE_MENSAJE * e.k, renglon: RENGLON * e.k
+                letra: ui.Font.sized(LETRA_MENSAJE * e.k, ui.FACE_REGULAR), letras: e.letras.clone(), tinta, acento: estilo.caret_ink ?? tinta, ayuda: ayuda.clone()
+            }
+            let w = p.escritura
+            v.col("entrada", ui.Box { w: .Fill, style: e.campo }) { mut v =>
+                let f = campo_pintado(w, valor, c, mut v)
+                v.on_input { move ev =>
+                    if le_toca(w, f, ev) { .Send(aut(.Teclear { vuelta, ev, forma: f.clone() })) } else { .Pass }
+                }
+            }
+        }
+    }
+}

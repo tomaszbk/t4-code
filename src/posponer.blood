@@ -1,0 +1,170 @@
+/// Snooze de T3. Los plazos se resuelven al abrir el menú. Solo las duraciones
+/// vuelven a calcularse al elegir, para que empiecen en el momento del clic.
+namespace t4
+
+@derive(Copy, Eq, Show) pub enum DiaDePlazo { Hoy, Manana, Proximo { dia: std.time.Weekday } }
+
+@derive(Copy, Eq, Show) pub enum Plazo {
+    En { minutos: i64 }
+    A { dia: DiaDePlazo, minuto: i64 }
+    Fijo { cuando: std.time.Timestamp }
+    Siempre
+}
+
+priv const PLAZOS_DE_T3: [Plazo; 5] = [
+    .En { minutos: 60 }, .En { minutos: 180 }, .A { dia: .Hoy, minuto: 1080 },
+    .A { dia: .Manana, minuto: 540 }, .A { dia: .Proximo { dia: .Mon }, minuto: 540 }
+]
+
+pub struct OpcionPosponer { plazo: Plazo, rotulo: str, detalle: str, minuto: i64 }
+
+priv fn minuto_de_reloj(hora: str) -> Option<i64> {
+    if hora.len() != 5 || !std.text.is_ascii(hora) || hora[2..3] != ":" { return .None }
+    let h = std.num.parse_u64(hora[0..2]) ?? return .None
+    let m = std.num.parse_u64(hora[3..5]) ?? return .None
+    if h >= 24 || m >= 60 || hora != "${dos(h.to_i64())}:${dos(m.to_i64())}" { return .None }
+    .Some(h.to_i64() * 60 + m.to_i64())
+}
+
+priv fn dia_de_plazo(dia: str) -> Option<DiaDePlazo> {
+    if dia == "today" { return .Some(.Hoy) }
+    if dia == "tomorrow" { return .Some(.Manana) }
+    let dias: [std.time.Weekday; 7] = [.Mon, .Tue, .Wed, .Thu, .Fri, .Sat, .Sun]
+    for d in dias {
+        if std.text.ascii_lower_str(std.time.weekday_long(d)) == dia { return .Some(.Proximo { dia: d }) }
+    }
+    .None
+}
+
+/// Una lista vacía es una preferencia explícita. Si no vino, se usan las de fábrica.
+priv fn leer_plazos(ajustes: std.json.Cursor) -> Option<Vec<Plazo>> fails { std.json.Bad } {
+    let .Some(lista) = hay(ajustes, "snoozePresets") else { return .None }
+    if !(lista.kind()? is .Array) { return .None }
+    let out: Vec<Plazo> = []
+    while lista.next_elem()? is .Some(p) {
+        if out.len() == 8 { return .None }
+        match txt(p, "kind") {
+            "after" => {
+                let .Some(n) = hay(p, "minutes") else { return .None }
+                let minutos = n.as_i64() ?? return .None
+                if minutos < 1 || minutos > 43_200 { return .None }
+                out.push(.En { minutos })
+            },
+            "at" => {
+                let dia = dia_de_plazo(txt(p, "day")) ?? return .None
+                let minuto = minuto_de_reloj(txt(p, "time")) ?? return .None
+                out.push(.A { dia, minuto })
+            },
+            _ => return .None,
+        }
+    }
+    .Some(out)
+}
+
+priv fn local_de_plazo(t: std.time.Timestamp) -> std.time.DateTime needs { std.sys.Clock } {
+    std.time.local(t) ?? std.time.utc(t)
+}
+
+priv fn hora_de_plazo(t: std.time.DateTime) -> str { "${dos(t.time.hour.to_i64())}:${dos(t.time.minute.to_i64())}" }
+
+/// Cuándo es esa hora en esta computadora. Si el reloj cambia en el medio, vale el huso de ese momento.
+priv fn instante_local(fecha: std.time.Date, minuto: i64) -> Option<std.time.Timestamp> needs { std.sys.Clock } {
+    let base = std.time.parse_rfc3339("${std.time.format_date(fecha)}T${dos(minuto / 60)}:${dos(minuto % 60)}:00Z") ?? return .None
+    let cerca = std.time.add(base, std.time.seconds(0 - (std.sys.Clock.zone_offset(base) ?? 0))) ?? return .None
+    .Some(std.time.add(base, std.time.seconds(0 - (std.sys.Clock.zone_offset(cerca) ?? 0))) ?? return .None)
+}
+
+priv fn dias_hasta(dia: DiaDePlazo, hoy: std.time.Date) -> i64 {
+    match dia {
+        .Hoy => 0,
+        .Manana => 1,
+        .Proximo { dia: cual } => {
+            for i in 1..7i64 { if std.time.weekday(std.time.add_days(hoy, i)) == cual { return i } }
+            7
+        },
+    }
+}
+
+priv fn instante_del_plazo(p: Plazo, ahora: std.time.Timestamp) -> Option<std.time.Timestamp> needs { std.sys.Clock } {
+    match p {
+        .Siempre => .None,
+        .En { minutos } => {
+            if minutos < 1 || minutos > 43_200 { return .None }
+            .Some(std.time.add(ahora, std.time.seconds(minutos * 60)) ?? return .None)
+        },
+        .A { dia, minuto } => {
+            let hoy = local_de_plazo(ahora).date
+            let cuando = instante_local(std.time.add_days(hoy, dias_hasta(dia, hoy)), minuto)?
+            if cuando > ahora { .Some(cuando) } else { .None }
+        },
+        .Fijo { cuando } => if cuando > ahora { .Some(cuando) } else { .None },
+    }
+}
+
+/// El formato de Date.toISOString, con milisegundos aun a la hora en punto.
+pub fn hasta_cuando(p: Plazo, ahora: std.time.Timestamp) -> str needs { std.sys.Clock } {
+    if p is .Siempre { return "9999-12-31T23:59:59.000Z" }
+    let t = instante_del_plazo(p, ahora) ?? return ""
+    let utc = std.time.utc(t)
+    let ms = utc.time.nano.to_i64() / 1_000_000
+    "${std.time.format_date(utc.date)}T${std.time.format_time(utc.time)}.${ms / 100}${dos(ms % 100)}Z"
+}
+
+priv fn rotulo_de_plazo(p: Plazo, dias: i64) -> str {
+    match p {
+        .En { minutos } => {
+            let (n, unidad) = if minutos % 1440 == 0 { (minutos / 1440, "day") } else if minutos % 60 == 0 { (minutos / 60, "hour") } else { (minutos, "minute") }
+            "In $n $unidad${if n == 1 { "" } else { "s" }}"
+        },
+        .A { dia, minuto } => {
+            if dias == 0 { return if minuto < 720 { "This morning" } else if minuto < 1020 { "This afternoon" } else { "This evening" } }
+            if dias == 1 { return "Tomorrow" }
+            let .Proximo { dia: d } = dia else { return "" }
+            if d is .Mon { return "Next week" }
+            let nombre = std.time.weekday_long(d)
+            if dias == 7 { "Next $nombre" } else { nombre }
+        },
+        .Siempre => "Indefinitely",
+        .Fijo { .. } => "",
+    }
+}
+
+priv fn detalle_de_plazo(p: Plazo, hoy: std.time.Date, vuelta: std.time.DateTime, dias: i64) -> str {
+    let hora = hora_de_plazo(vuelta)
+    if dias == 0 || (p is .A { .. } && (dias == 1 || !(std.time.weekday(vuelta.date) is .Mon))) { return hora }
+    if dias < 7 { return "${std.time.weekday_short(std.time.weekday(vuelta.date))} $hora" }
+    let fecha = "${std.time.month_short(vuelta.date.month)} ${vuelta.date.day.to_i64()}"
+    if vuelta.date.year == hoy.year { "$fecha $hora" } else { "$fecha, ${vuelta.date.year} $hora" }
+}
+
+priv fn plazos_de_menu(ajustes: [Plazo], ahora: std.time.Timestamp) -> Vec<OpcionPosponer> needs { std.sys.Clock } {
+    let out: Vec<OpcionPosponer> = []
+    let hoy = local_de_plazo(ahora).date
+    for p in ajustes {
+        let cuando = instante_del_plazo(p, ahora) ?? continue
+        // Primero se descartan los repetidos, así gana el primero de ajustes.
+        let minuto = cuando.ns / NS_POR_MINUTO
+        let repetido = for x in out { if x.minuto == minuto { break true } } else { false }
+        if repetido { continue }
+        let vuelta = local_de_plazo(cuando)
+        let dias = std.time.days_from_civil(vuelta.date) - std.time.days_from_civil(hoy)
+        let plazo: Plazo = if p is .En { .. } { p } else { .Fijo { cuando } }
+        out.push(OpcionPosponer { plazo, minuto, rotulo: rotulo_de_plazo(p, dias), detalle: detalle_de_plazo(p, hoy, vuelta, dias) })
+    }
+    out.sort_by({ a, b => a.minuto.cmp(b.minuto) })
+    out.push(OpcionPosponer { plazo: .Siempre, minuto: std.i64.MAX, rotulo: rotulo_de_plazo(.Siempre, 0), detalle: "" })
+    out
+}
+
+pub fn App.abrir_plazos(mut s: App) needs { std.sys.Clock } {
+    let .Some(h) = s.del_menu() else { return }
+    if h.estado is .Permiso { s.cerrar_menu(); return }
+    s.posponiendo = true
+    if s.movil.activo { return }
+    let ahora = std.sys.Clock.wall()
+    if s.equipo(h.servidor) is .Some(i) && s.equipos[i].config is .Some(c) && c.plazos is .Some(ps) {
+        s.plazos = plazos_de_menu(ps, ahora)
+    } else {
+        s.plazos = plazos_de_menu(PLAZOS_DE_T3, ahora)
+    }
+}

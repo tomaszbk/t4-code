@@ -1,0 +1,69 @@
+/// El botón + abre el menú de Android. En escritorio, el clip ofrece lo que
+/// admite este destino y va directo al selector si sólo hay archivos.
+namespace t4
+
+@derive(Copy, Eq) pub enum OpcionAdjunto { Archivos, Carpeta, Secreto }
+
+pub fn App.menu_de_adjuntos(mut s: App, pregunta: str) {
+    if !(s.modal is .Ninguno) { return }
+    let destino = s.destino_de_adjuntos(pregunta)
+    if destino.is_empty() { return }
+    if !s.movil.activo && (s.admite_carpeta_para(pregunta) || (pregunta.is_empty() && s.admite_secreto_adjunto())) {
+        s.desplegado = .Adjuntar { destino, pregunta: pregunta.clone() }
+        return
+    }
+    s.adjunta_a = pregunta.clone()
+    s.ordenes.push(.ElegirArchivos)
+}
+
+pub fn App.revisar_menu_adjuntos(mut s: App) {
+    if s.desplegado is .Adjuntar { destino, pregunta } {
+        if !(s.modal is .Ninguno) || s.hoja_abierta() || destino != s.destino_de_adjuntos(pregunta) ||
+            !(s.admite_carpeta_para(pregunta) || (pregunta.is_empty() && s.admite_secreto_adjunto())) { s.desplegado = .Nada }
+    }
+}
+
+/// El mensaje de la fila puede llegar cuando ya se está viendo otro hilo o pedido.
+pub fn App.usar_menu_adjuntos(mut s: App, opcion: OpcionAdjunto, destino: str) {
+    if !(s.modal is .Ninguno) || s.hoja_abierta() || destino.is_empty() { return }
+    let para = ""
+    if s.movil.activo {
+        if !(opcion is .Secreto) { return }
+    } else {
+        let .Adjuntar { destino: abierto, pregunta } = s.desplegado else { return }
+        if abierto != destino { return }
+        para = pregunta.clone()
+        s.desplegado = .Nada
+    }
+    if destino != s.destino_de_adjuntos(para) { return }
+    match opcion {
+        .Archivos => {
+            if !s.conectada_a(s.servidor_actual()) { return }
+            s.adjunta_a = para
+            s.ordenes.push(.ElegirArchivos)
+        },
+        .Carpeta => if para.is_empty() { s.elegir_carpeta() } else { s.elegir_carpeta_para(para) },
+        .Secreto => if para.is_empty() { s.abrir_secreto_adjunto() },
+    }
+}
+
+pub fn App.ancla_adjuntos(s: App, chat: ui.Id, pregunta: str) -> Option<ui.Id> {
+    let i = pedido_de_pregunta(s, pregunta)?
+    let it = s.items[i]
+    for q in it.preguntas {
+        if s.clave_pregunta(it.pedido, q.id) != pregunta { continue }
+        let pie = chat.child("pie")
+        return .Some(if s.movil.activo { pie.child("pregunta").child("cuerpo").child("q-${q.id}").child("propia").child("adjuntar") } else { pie.child("compositor").child("controles").child("adjuntar") })
+    }
+    .None
+}
+
+priv fn opciones_adjuntos(s: App, e: Estilos, destino: str, pregunta: str, mut v: ui.View<Msg>) {
+    opcion_de_lista(e, ("archivos", "Files…", ""), .Adjuntar, false, comp(.DesdeAdjuntos { opcion: .Archivos, destino: destino.clone() }), mut v)
+    if s.admite_carpeta_para(pregunta) {
+        opcion_de_lista(e, ("carpeta", "Folder…", ""), .Carpeta, false, comp(.DesdeAdjuntos { opcion: .Carpeta, destino: destino.clone() }), mut v)
+    }
+    if pregunta.is_empty() && s.admite_secreto_adjunto() {
+        opcion_de_lista(e, ("secreto", "Secret…", ""), .Candado, false, comp(.DesdeAdjuntos { opcion: .Secreto, destino: destino.clone() }), mut v)
+    }
+}

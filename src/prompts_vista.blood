@@ -1,0 +1,61 @@
+/// El atajo del mensaje también funciona sin un campo enfocado. Archivos,
+/// terminal y demás editores conservan sus propios atajos.
+namespace t4
+
+priv fn atajo_de_prompts(ev: ui.InputEvent, linux: bool) -> bool {
+    let .Key { key: .Char { ch }, .. } = ev.kind else { return false }
+    let m = ev.mods
+    (ch == 's' || ch == 'S') && !m.shift && !m.opt && m.cmd != m.ctrl && (if linux { m.ctrl } else { m.cmd })
+}
+
+priv fn boton_de_prompts(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    let n = s.prompts.len()
+    if n == 0 { return }
+    let tecla = if std.os.linux() { "Ctrl+S" } else { "⌘S" }
+    let abierto = s.desplegado is .Prompts
+    control(e, "prompts", .Some(.Guardar), "$n", "", "Stashed prompts ($tecla)", abierto, comp(.Desplegar { que: .Prompts }), mut v)
+}
+
+priv fn muestra_de_prompt(b: BorradorGuardado) -> str {
+    let linea = nombres_de_fotos(primera_linea(b.texto.trim()))
+    if !linea.is_empty() { return linea }
+    if !b.adjuntos.is_empty() { return b.adjuntos[0].adjunto.nombre.clone() }
+    if !b.citas.is_empty() { return b.citas[0].muestra() }
+    if b.cita is .Some(c) { return c.muestra.clone() }
+    if !b.corrige.is_empty() { return "Queued message" }
+    "New session"
+}
+
+/// La última arriba. Un clic la trae al mensaje y la cruz la borra.
+priv fn lista_de_prompts(s: App, e: Estilos, entra: f32, mut v: ui.View<Msg>) {
+    let n = s.prompts.len()
+    let ancho = std.num.min(ANCHO_LISTA, e.ancho - 2.0 * e.al_costado())
+    v.row("cabecera", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+        v.text_box("titulo", "Stash", .Fill, .Hug, e.chico)
+        v.text("cuantos", "$n", e.tenue)
+    }
+    v.scroll("prompts", ui.Box { w: .Fill, h: alto_de_lista(n, e, entra - 34.0), gap: 2.0 }) { mut v =>
+        for k in 0..n {
+            let x = s.prompts[n - k - 1]
+            let muestra = muestra_de_prompt(x.borrador)
+            let tiempo = if x.creado.is_empty() { "" } else { hace(s.ahora, x.creado) }
+            let letra = v.lookup_style(e.tenue).font
+            let archivos = if x.borrador.adjuntos.is_empty() { "" } else { "${x.borrador.adjuntos.len()}" }
+            let ocupa = v.measure_text(tiempo, letra) + if archivos.is_empty() { 0.0 } else { v.measure_text(archivos, letra) + 26.0 }
+            v.row("p-${x.id}", ui.Box { w: .Fill, h: .Fixed { pt: 30.0 }, gap: 4.0, align: .Center }) { mut v =>
+                v.row("restaurar", ui.Box { w: .Fill, h: .Fill, gap: 6.0, align: .Center, style: e.fila }) { mut v =>
+                    v.on_click(comp(.Prompt { accion: .Restaurar { id: x.id.clone() } }))
+                    v.describe(0, "Restore stashed prompt: $muestra")
+                    icono(e, "tipo", .Archivo, .Apagado, 16.0, mut v)
+                    v.text_box("texto", recortar(muestra, 14.0, ancho - 104.0 - ocupa), .Fill, .Hug, e.chico)
+                    if !archivos.is_empty() {
+                        icono(e, "clip", .Adjuntar, .Apagado, 16.0, mut v)
+                        v.text("archivos", archivos, e.tenue)
+                    }
+                    if !tiempo.is_empty() { v.text("tiempo", tiempo, e.tenue) }
+                }
+                boton_icono_de(e, "borrar", (.Cerrar, .Apagado, 14.0), 28.0, "Delete stashed prompt", e.de_icono, comp(.Prompt { accion: .Borrar { id: x.id.clone() } }), mut v)
+            }
+        }
+    }
+}

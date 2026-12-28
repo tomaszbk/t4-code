@@ -1,0 +1,353 @@
+/// Fuentes y reposiciones con una Sesion sin red y cuentas de prueba.
+namespace t4
+
+priv const FUENTES_DE_PRUEBA: str = r#"{
+    "environment":{"capabilities":{"usageLimitSources":true}},
+    "settings":{"usageLimitSources":{
+        "http-quota.example":{"kind":"http","url":"https://quota.example/a","label":"First","managementKey":"••••••"},
+        "hub":{"kind":"cliproxy","url":"https://hub.example","managementKey":"••••••"}
+    }}
+}"#
+
+priv const LECTURAS_DE_PRUEBA: str = r#"{"sources":[
+    {"id":"http-quota.example","kind":"http","label":"First","checkedAt":"2026-12-01T12:00:00Z","quotaAccounts":[
+        {"id":"a","label":"Account A","providerInstanceId":"office","windows":[
+            {"id":"week","kind":"weekly","label":"Week","usedPercent":65},
+            {"id":"bad","label":"Bad","usedPercent":"?"}
+        ]},
+        {"id":"b","label":"Account B","windows":[]}
+    ]},
+    {"id":"hub","kind":"cliproxy","label":"Hub","endpoint":"https://hub.example","checkedAt":"2026-12-01T12:00:00Z",
+     "unreadProviders":["future"],"accounts":[
+        {"id":"a.json","driver":"claudeAgent","email":"hub@example.test","usageLimits":{
+            "checkedAt":"2026-12-01T12:00:00Z","windows":[{"id":"five_hour","kind":"session","label":"Session","usedPercent":72}],
+            "resetCredits":{"availableCount":1,"nextCreditId":"credit-1"}
+        }},
+        {"id":"b.json","driver":"codex","usageLimits":{"windows":[],"unavailable":{"reason":"probeFailed"}}}
+    ]},
+    {"id":"other","kind":"http","label":"Other","error":"Could not read the HTTP quota source.","accounts":[]}
+]}"#
+
+priv fn cuenta_con_credito(cuando: str, usado: u64, espacio: str) -> Config fails { std.json.Bad } {
+    let origen = r#"{
+        "providers":[{"instanceId":"office","driver":"claudeAgent","enabled":true,"displayName":"Office","status":"ready",
+            "auth":{"email":"example@example.test","workspaceId":"ESPACIO","status":"authenticated"},
+            "usageLimits":{"checkedAt":"CUANDO","windows":[
+                {"id":"five_hour","kind":"session","label":"Session","usedPercent":USADO},
+                {"id":"seven_day","kind":"weekly","label":"Week","usedPercent":100,"overageAllowed":true}
+            ],"resetCredits":{"availableCount":1,"options":[
+                {"creditId":"weekly","label":"Weekly reset","description":"Refills the weekly allowance.","availableCount":1}
+            ]}}
+        }],"settings":{"providerInstances":{"office":{"driver":"claudeAgent","enabled":true,"usageAccess":"allowed"}}}
+    }"#
+    leer_config(cur(origen.replace("CUANDO", cuando).replace("USADO", "$usado").replace("ESPACIO", espacio)))?
+}
+
+test "Cuotas: la suscripción optativa recibe lecturas parciales y conserva las válidas al releer la configuración" {
+    let s = Sesion { direccion: "https://server.example", hilo: "" }
+    s.conocer()
+    s.recibir("{\"_tag\":\"Exit\",\"requestId\":\"1\",\"exit\":{\"_tag\":\"Success\",\"value\":$FUENTES_DE_PRUEBA}}")?
+    assert s.salidas.len() == 3 && s.salidas[2].contains("subscribeServerConfig") && s.salidas[2].contains(r#""usageLimitSources":true"#)
+    s.recibir(trozo(3, "{\"type\":\"snapshot\",\"config\":{}},{\"type\":\"usageLimitSourcesUpdated\",\"payload\":$LECTURAS_DE_PRUEBA}"))?
+    assert s.avisos.len() == 2
+    let .Cuotas { lecturas, fallo } = s.avisos[1] else { assert false; return }
+    assert !fallo && lecturas.len() == 3 && lecturas[0].parcial
+    assert lecturas[0].cuotas.len() == 2 && lecturas[0].cuotas[0].topes.len() == 1 && lecturas[0].cuotas[0].instancia == "office"
+    assert lecturas[1].cuentas.len() == 2 && lecturas[1].sin_leer == ["future"] && lecturas[1].cuentas[1].limites.incompleto
+    assert lecturas[2].error == "Could not read the HTTP quota source."
+    provide { std.sys.Host } {
+        let b = banco_configurado()?
+        b.avisar(.Configurado { config: leer_config(cur(FUENTES_DE_PRUEBA))? })
+        b.avisar(.Cuotas { lecturas: lecturas.clone(), fallo: false })
+        b.avisar(.Configurado { config: leer_config(cur(FUENTES_DE_PRUEBA))? })
+        b.tocar("cuerpo/barra/paginas/Usage")
+        assert b.se_ve("$USO/fuente-s1-http-quota.example/cuenta-0/tope-0") && b.dice_en_pantalla("35% left")
+        assert b.dice_en_pantalla("office") && b.dice_en_pantalla("Unread providers") && b.dice_en_pantalla("Could not read the HTTP quota source.")
+        assert b.se_ve("$USO/de-claudeAgent/tope-0") && !b.se_ve("$USO/de-claudeAgent/cuenta-0") && b.se_ve("$USO/de-codex/motivo-0")
+        // La que no se pudo leer también dice de dónde viene.
+        b.tocar("$USO/de-codex/motivo-0")
+        assert b.se_ve("$USO/de-codex/cuenta-0/parcial") && b.dice_en_pantalla("Via · Hub")
+        b.tocar("$USO/de-codex/motivo-0")
+        assert !b.se_ve("$USO/de-codex/cuenta-0")
+        b.avisar(.Cuotas { lecturas: [], fallo: true })
+        assert b.se_ve("$USO/fallo-s1") && !b.se_ve("$USO/de-claudeAgent")
+    }
+}
+
+test "Cuotas: la misma cuenta en tres computadoras es un solo gráfico, y su panel repone una vez en la que puede" {
+    provide { std.sys.Host } {
+        for movil in [false, true] {
+            let b = if movil { celular("") } else { banco_configurado()? }
+            b.vincular("s2", "PC")
+            b.vincular("s3", "asus")
+            // La más nueva es una que no puede administrar cuentas; de las dos que pueden, PC leyó después.
+            b.avisar(.AccesoEquipos { acceso: .Some(AccesoEquipos { proveedores: true }) })
+            b.avisar(.Configurado { config: cuenta_con_credito("2026-12-01T12:00:00Z", 40, "one")? })
+            b.avisar_de("s2", .Configurado { config: cuenta_con_credito("2026-12-01T13:00:00Z", 30, "one")? })
+            b.avisar_de("s2", .AccesoEquipos { acceso: .Some(AccesoEquipos { proveedores: true }) })
+            b.avisar_de("s3", .AccesoEquipos { acceso: leer_acceso_equipos(r#"{"authenticated":true,"permissions":["orchestration:read"]}"#) })
+            b.avisar_de("s3", .Configurado { config: cuenta_con_credito("2026-12-01T13:30:00Z", 25, "one")? })
+            b.tocar("cuerpo/barra/paginas/Usage")
+            b.avisar_de("s2", .Dato { de: .Topes, valor: "{}", error: "" })
+            let filas = if movil { "cuerpo/pagina/contenido-Usage/de-claudeAgent" } else { "$USO/de-claudeAgent" }
+            let cuentas = b.mesa.app.cuentas()
+            assert cuentas.len() == 1 && cuentas[0].1 == "asus" && cuentas[0].0.limites.topes[0].usado == 25.0
+            assert !cuentas[0].0.limites.topes[1].impide_seguir(AHORA)
+            assert b.mesa.app.agentes_con_topes()[0].topes[0].usado == 25
+            // En reposo, un tramo por tope y ninguna computadora nombrada.
+            assert b.se_ve("$filas/tope-0/barra/tramos/t-0") && !b.se_ve("$filas/tope-0/barra/tramos/t-1") && b.se_ve("$filas/tope-1") && !b.se_ve("$filas/tope-2")
+            for i in 0..3u64 { assert !b.se_ve("$filas/cuenta-$i") && !b.se_ve("$filas/motivo-$i") }
+            assert !b.dice_en_pantalla("asus") && !b.dice_en_pantalla("Signed in")
+            b.mesa.app.ordenes.clear()
+            b.tocar("$filas/tope-1")
+            let credito = "$filas/cuenta-0/credito-0"
+            assert b.dice_en_pantalla("Signed in · Mac, PC, asus") && b.dice_en_pantalla("Office") && !b.se_ve("$filas/cuenta-1")
+            assert b.se_ve("$filas/cuenta-0/tope-1/exceso") && b.se_ve("$credito/saldo") && !b.se_ve("$filas/cuenta-0/credito-1")
+            // Cualquiera de sus tarjetas lo cierra.
+            b.tocar("$filas/tope-0")
+            assert !b.se_ve("$filas/cuenta-0")
+            b.tocar("$filas/tope-0")
+            b.tocar("$credito/revisar")
+            let vieja = b.mesa.app.uso.detalle.vuelta
+            assert b.dice_en_pantalla("PC · Office") && b.dice_en_pantalla("Refills the weekly allowance.") && b.dice_en_pantalla("cannot be undone")
+            b.tocar("$credito/acciones/cancelar")
+            actualizar(mut b.mesa.app, cuo(.Confirmar { vuelta: vieja }))
+            assert b.preguntado().is_empty()
+            b.tocar("$credito/revisar")
+            let vuelta = b.mesa.app.uso.detalle.vuelta
+            actualizar(mut b.mesa.app, cuo(.Confirmar { vuelta: vieja }))
+            assert b.preguntado().is_empty()
+            b.tocar("$credito/acciones/confirmar")
+            actualizar(mut b.mesa.app, cuo(.Confirmar { vuelta }))
+            assert b.mesa.app.ordenes.len() == 1
+            let .A { servidor: "s2", encargo: .Preguntar { de: .Reposicion { .. }, metodo: "provider.consumeResetCredit", carga } } = b.mesa.app.ordenes[0] else { assert false; return }
+            assert carga == r#"{"instanceId":"office","creditId":"weekly"}"#
+            b.mesa.app.ordenes.clear()
+            b.avisar(.Dato { de: .Reposicion { vuelta }, valor: "{}", error: "" })
+            assert b.mesa.app.uso.detalle.pendiente is .Some(_) && b.preguntado().is_empty()
+            b.avisar_de("s2", .Dato { de: .Reposicion { vuelta }, valor: r#"{"outcome":"reset","warning":"Refresh pending"}"#, error: "" })
+            // Mac tiene el mismo crédito con una lectura anterior: tampoco lo vuelve a ofrecer.
+            b.avisar_de("s2", .AccesoEquipos { acceso: .None })
+            assert b.se_ve("$credito/saldo") && !b.se_ve("$credito/revisar")
+            b.avisar_de("s2", .AccesoEquipos { acceso: .Some(AccesoEquipos { proveedores: true }) })
+            assert b.dice_en_pantalla("One reset credit used.") && b.dice_en_pantalla("Refresh pending") && !b.se_ve("$credito/revisar")
+            assert b.preguntado() == [("server.refreshProviders", r#"{"limitsOnly":true,"fresh":true}"#)]
+            b.avisar_de("s2", .Configurado { config: cuenta_con_credito("2026-12-01T14:00:00Z", 0, "two")? })
+            assert b.mesa.app.cuentas().len() == 2
+        }
+    }
+}
+
+test "Cuotas: revisar un crédito no cambia de computadora, y se cancela si otra dice que ya no queda" {
+    provide { std.sys.Host } {
+        let b = banco_configurado()?
+        b.vincular("s2", "PC")
+        b.avisar_de("s2", .AccesoEquipos { acceso: .Some(AccesoEquipos { proveedores: true }) })
+        b.avisar(.Configurado { config: cuenta_con_credito("2026-12-01T12:00:00Z", 40, "one")? })
+        b.avisar_de("s2", .Configurado { config: cuenta_con_credito("2026-12-01T11:00:00Z", 30, "one")? })
+        b.tocar("cuerpo/barra/paginas/Usage")
+        let credito = "$USO/de-claudeAgent/cuenta-0/credito-0"
+        b.tocar("$USO/de-claudeAgent/tope-0")
+        b.tocar("$credito/revisar")
+        b.avisar_de("s2", .Configurado { config: cuenta_con_credito("2026-12-01T13:00:00Z", 30, "one")? })
+        assert b.dice_en_pantalla("Mac · Office") && b.se_ve("$credito/acciones/confirmar")
+        let vuelta = b.mesa.app.uso.detalle.vuelta
+        let gastada = cuenta_con_credito("2026-12-01T14:00:00Z", 30, "one")?
+        for p in mut gastada.proveedores { for c in mut p.limites.creditos { c.quedan = 0 } }
+        b.avisar_de("s2", .Configurado { config: gastada })
+        b.mesa.app.ordenes.clear()
+        assert b.mesa.app.uso.detalle.revisando is .None && b.se_ve("$credito/saldo") && !b.se_ve("$credito/revisar")
+        actualizar(mut b.mesa.app, cuo(.Confirmar { vuelta }))
+        assert b.preguntado().is_empty()
+    }
+}
+
+priv const DOS_CUENTAS: str = r#"{
+    "providers":[
+        {"instanceId":"codex","driver":"codex","enabled":true,"displayName":"Codex","status":"ready",
+            "auth":{"email":"first@example.test","label":"ChatGPT Plus Subscription","status":"authenticated"},
+            "usageLimits":{"checkedAt":"2026-12-01T12:00:00Z","windows":[{"id":"weekly","kind":"weekly","label":"Weekly","usedPercent":34}]}},
+        {"instanceId":"other","driver":"codex","enabled":true,"displayName":"Codex","status":"ready",
+            "auth":{"email":"second@example.test","label":"ChatGPT Plus Subscription","status":"authenticated"},
+            "usageLimits":{"checkedAt":"2026-12-01T12:00:00Z","windows":[{"id":"weekly","kind":"weekly","label":"Weekly","usedPercent":80}],
+                "resetCredits":{"availableCount":2}}},
+        {"instanceId":"broken","driver":"codex","enabled":true,"displayName":"Broken","status":"ready",
+            "auth":{"email":"third@example.test","status":"authenticated"},
+            "usageLimits":{"checkedAt":"2026-12-01T12:00:00Z","windows":[],"unavailable":{"reason":"probeFailed","message":"Could not read limits."}}}
+    ]
+}"#
+
+test "Cuotas: dos cuentas del mismo agente parten la barra, y cada tramo o renglón abre la suya" {
+    provide { std.sys.Host } {
+        for movil in [false, true] {
+            let b = if movil { celular("") } else { banco_configurado()? }
+            b.vincular("s2", "PC")
+            b.avisar_de("s2", .AccesoEquipos { acceso: .Some(AccesoEquipos { proveedores: true }) })
+            for de in ["s1", "s2"] { b.avisar_de(de, .Configurado { config: leer_config(cur(DOS_CUENTAS))? }) }
+            b.tocar("cuerpo/barra/paginas/Usage")
+            let filas = if movil { "cuerpo/pagina/contenido-Usage/de-codex" } else { "$USO/de-codex" }
+            let barra = "$filas/tope-0/barra"
+            // La que no se pudo leer no deja un hueco en la barra: tiene su renglón.
+            assert b.se_ve("$barra/tramos/t-1") && !b.se_ve("$barra/tramos/t-2") && b.se_ve("$filas/motivo-2") && !b.se_ve("$filas/tope-1")
+            assert b.se_ve("$barra/leyenda/de-1") == movil && !b.dice_en_pantalla("PC")
+            // Se llaman igual: se distinguen por el correo y no por la computadora.
+            assert [c.nombre.clone() for c in b.mesa.app.agentes_con_topes()[0].cuentas] == ["first@example.test", "second@example.test", "Broken"]
+            b.tocar(if movil { "$barra/leyenda/de-1" } else { "$barra/tramos/t-1" })
+            assert b.se_ve("$filas/cuenta-1/credito-0/saldo") && !b.se_ve("$filas/cuenta-0") && b.dice_en_pantalla("Signed in · Mac, PC")
+            b.tocar("$barra/tramos/t-0")
+            assert b.se_ve("$filas/cuenta-0/quien/plan") && !b.se_ve("$filas/cuenta-0/credito-0") && !b.se_ve("$filas/cuenta-1")
+            b.tocar("$barra/tramos/t-0")
+            assert !b.se_ve("$filas/cuenta-0")
+            b.tocar("$filas/motivo-2")
+            assert b.se_ve("$filas/cuenta-2/motivo")
+        }
+    }
+}
+
+test "Cuotas: la reposición del hub queda fijada al crédito mostrado y caduca al cambiar el saldo" {
+    provide { std.sys.Host } {
+        let b = banco_configurado()?
+        b.avisar(.Configurado { config: leer_config(cur(FUENTES_DE_PRUEBA))? })
+        b.avisar(.AccesoEquipos { acceso: .Some(AccesoEquipos { proveedores: true }) })
+        b.avisar(.Cuotas { lecturas: leer_cuotas(cur(LECTURAS_DE_PRUEBA), "sources")?, fallo: false })
+        b.tocar("cuerpo/barra/paginas/Usage")
+        b.mesa.app.ordenes.clear()
+        let credito = "$USO/de-claudeAgent/cuenta-0/credito-0"
+        b.tocar("$USO/de-claudeAgent/tope-0")
+        b.tocar("$credito/revisar")
+        let vuelta = b.mesa.app.uso.detalle.vuelta
+        b.avisar(.Cuotas { lecturas: leer_cuotas(cur(LECTURAS_DE_PRUEBA.replace("credit-1", "")), "sources")?, fallo: false })
+        actualizar(mut b.mesa.app, cuo(.Confirmar { vuelta }))
+        assert b.preguntado().is_empty() && !b.se_ve("$credito/revisar")
+        b.avisar(.Cuotas { lecturas: leer_cuotas(cur(LECTURAS_DE_PRUEBA.replace("credit-1", "credit-2")), "sources")?, fallo: false })
+        b.tocar("$credito/revisar")
+        b.tocar("$credito/acciones/confirmar")
+        assert b.preguntado() == [("provider.consumeResetCredit", r#"{"sourceId":"hub","accountId":"a.json","creditId":"credit-2"}"#)]
+    }
+}
+
+test "Fuentes de cuotas: validar URL e ID, crear HTTP y hub sin trasladar credenciales en ambas pantallas" {
+    provide { std.sys.Host } {
+        for movil in [false, true] {
+            let b = if movil { celular("") } else { banco_configurado()? }
+            b.avisar(.Configurado { config: leer_config(cur(FUENTES_DE_PRUEBA))? })
+            b.avisar(.AccesoEquipos { acceso: .Some(AccesoEquipos { proveedores: true }) })
+            let lista = if movil { "cuerpo/pagina/contenido-Providers/fuentes" } else { "ajustes/centro/panel/lado/contenido-Providers/fuentes" }
+            let editor = "$lista/grupo/editor"
+            if movil {
+                b.tocar("cuerpo/barra/paginas/Settings")
+                b.tocar("cuerpo/pagina/indice/grupo/Providers")
+            } else { b.ajustes("Providers") }
+            b.mesa.app.ordenes.clear()
+            b.tocar("$lista/cabeza/nueva")
+            let vuelta = b.mesa.app.conf.fuente.vuelta
+            if movil {
+                let campos = b.campos_que_estan()
+                assert campos.len() == 3 && campos[0] is .Fuente { campo: .Nombre, .. } && campos[2] is .Secreto { .. }
+            }
+            for url in ["ftp://example.test", "https://name@quota.example", "https://quota.example/a"] {
+                actualizar(mut b.mesa.app, al_escribir(.Fuente { campo: .Url, vuelta }, url))
+                b.dibujar()
+                b.tocar("$editor/acciones/guardar")
+                assert b.se_ve("$editor/error") && b.preguntado().is_empty()
+            }
+            actualizar(mut b.mesa.app, al_escribir(.Fuente { campo: .Url, vuelta }, "https://quota.example/b"))
+            actualizar(mut b.mesa.app, al_escribir(.Fuente { campo: .Nombre, vuelta }, " Second "))
+            b.dibujar()
+            b.tocar("$editor/acciones/guardar")
+            actualizar(mut b.mesa.app, fcu(.Guardar { vuelta, quitar: false }))
+            let envios = b.preguntado()
+            assert envios.len() == 1 && envios[0].0 == "server.updateSettings"
+            let fuente = cur(envios[0].1).field("patch")?.field("usageLimitSources")?.field("http-quota.example-2")?
+            assert txt(fuente, "kind") == "http" && txt(fuente, "label") == "Second" && txt(fuente, "url") == "https://quota.example/b" && si(fuente, "enabled")
+            b.avisar(.Dato { de: .FuenteGuardada { vuelta }, valor: "{}", error: "" })
+            assert b.preguntado() == [("conocer", "")]
+            b.tocar("$lista/cabeza/nueva")
+            b.tocar("$editor/tipo/CLIProxyAPI hub")
+            let otra = b.mesa.app.conf.fuente.vuelta
+            actualizar(mut b.mesa.app, al_escribir(.Fuente { campo: .Url, vuelta: otra }, "https://other.example"))
+            b.dibujar()
+            b.tocar("$editor/acciones/guardar")
+            assert b.preguntado().is_empty() && b.se_ve("$editor/error")
+            let .Some(en) = b.mesa.app.clave_de_fuente() else { assert false; return }
+            actualizar(mut b.mesa.app, al_escribir(.Secreto { en: en.clone() }, "synthetic-test-value"))
+            b.dibujar()
+            assert !b.dice_en_pantalla("synthetic-test-value")
+            actualizar(mut b.mesa.app, al_escribir(.Fuente { campo: .Url, vuelta: otra }, "https://new.example"))
+            assert b.mesa.app.secreto_escrito(en).is_empty()
+            let .Some(nueva) = b.mesa.app.clave_de_fuente() else { assert false; return }
+            actualizar(mut b.mesa.app, al_escribir(.Secreto { en: nueva.clone() }, "synthetic-for-new"))
+            b.dibujar()
+            b.tocar("$editor/acciones/guardar")
+            assert b.mesa.app.secreto_escrito(nueva).is_empty()
+            let pedido = b.preguntado()
+            assert pedido.len() == 1 && pedido[0].1.contains(r#""kind":"cliproxy""#) && pedido[0].1.contains("synthetic-for-new") && !pedido[0].1.contains("synthetic-test-value")
+            b.avisar(.Dato { de: .FuenteGuardada { vuelta: otra }, valor: "", error: "synthetic-for-new" })
+            assert b.se_ve("$editor/error") && !b.dice_en_pantalla("synthetic-for-new")
+        }
+    }
+}
+
+test "Fuentes de cuotas: conservar solo en la misma URL, quitar con confirmación y respetar el bloqueo tardío" {
+    provide { std.sys.Host } {
+        let b = banco_configurado()?
+        b.avisar(.AccesoEquipos { acceso: leer_acceso_equipos(r#"{"authenticated":true,"permissions":["settings:write"]}"#) })
+        b.avisar(.Configurado { config: leer_config(cur(FUENTES_DE_PRUEBA))? })
+        b.ajustes("Providers")
+        let grupo = "ajustes/centro/panel/lado/contenido-Providers/fuentes/grupo"
+        let fila = "$grupo/fuente-http-quota.example"
+        let editor = "$grupo/editor"
+        assert b.se_ve("$fila/datos/nombre") && !b.se_ve("$fila/cambiar")
+        b.avisar(.AccesoEquipos { acceso: .Some(AccesoEquipos { proveedores: true }) })
+        b.mesa.app.ordenes.clear()
+        b.tocar("$fila/cambiar")
+        let envio = b.preguntado()
+        assert envio.len() == 1 && envio[0].1.contains(r#""enabled":false"#) && envio[0].1.contains("••••••")
+        b.avisar(.Dato { de: .FuenteGuardada { vuelta: b.mesa.app.conf.fuente.vuelta }, valor: "{}", error: "" })
+        b.mesa.app.ordenes.clear()
+        b.tocar(fila)
+        b.escribir("$editor/url", "https://quota.example/a", "https://another.example")
+        b.tocar("$editor/acciones/guardar")
+        let cambio = b.preguntado()
+        assert cambio.len() == 1 && cambio[0].1.contains(r#""managementKey":"""#) && !cambio[0].1.contains("••••••")
+        b.avisar(.Dato { de: .FuenteGuardada { vuelta: b.mesa.app.conf.fuente.vuelta }, valor: "{}", error: "" })
+        b.mesa.app.ordenes.clear()
+        b.tocar(fila)
+        b.tocar("$editor/quitar")
+        b.tocar("$editor/acciones/cancelar")
+        assert b.preguntado().is_empty()
+        b.tocar(fila)
+        b.tocar("$editor/quitar")
+        let c = leer_config(cur(FUENTES_DE_PRUEBA))?
+        c.politica.fijos.push("usageLimitSources.http-quota.example")
+        b.avisar(.Configurado { config: c })
+        b.tocar("$editor/acciones/guardar")
+        assert b.preguntado().is_empty() && b.se_ve("$editor/error")
+        b.tocar("$editor/acciones/cancelar")
+        b.tocar("$grupo/fuente-hub")
+        b.tocar("$editor/quitar")
+        b.tocar("$editor/acciones/guardar")
+        assert b.preguntado() == [("server.updateSettings", r#"{"patch":{"usageLimitSources":{"hub":null}}}"#)]
+    }
+}
+
+test "Cuotas: el panel de una cuenta omite UUIDs de workspace y nombres repetidos del proveedor" {
+    provide { std.sys.Host } {
+        let cfg = r#"{
+            "providers":[{"instanceId":"codex","driver":"codex","enabled":true,"displayName":"Codex","status":"ready",
+                "auth":{"email":"user@example.test","workspaceId":"11111111-2222-4333-8444-555555555555","status":"authenticated"},
+                "usageLimits":{"checkedAt":"2026-12-01T12:00:00Z","windows":[
+                    {"id":"weekly","kind":"weekly","label":"Weekly","usedPercent":34}
+                ]}
+            }]
+        }"#
+        let b = celular("")
+        b.avisar(.Configurado { config: leer_config(cur(cfg))? })
+        b.tocar("cuerpo/barra/paginas/Usage")
+        assert !b.dice_en_pantalla("Mac") && !b.dice_en_pantalla("user@example.test")
+        b.tocar("cuerpo/pagina/contenido-Usage/de-codex/tope-0")
+        assert b.dice_en_pantalla("user@example.test") && b.dice_en_pantalla("Signed in · Mac")
+        assert !b.dice_en_pantalla("11111111-2222-4333-8444-555555555555")
+        assert !b.dice_en_pantalla("Mac · Codex")
+    }
+}

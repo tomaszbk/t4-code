@@ -1,0 +1,237 @@
+/// Lo que hace falta para seguir un hilo de Kai o Git si su computadora se apaga: un respaldo de lo que quedó sin subir y un
+/// resumen de la conversación. Se hace cuando el hilo descansa, por la misma cola que lo demás de Kai, y nunca avisa ni
+/// frena nada: lo que no se puede ahora se deja para después.
+namespace t4
+
+/// Una computadora por la que pasó el hilo. Las de un mismo hilo comparten `logico_id` y la última `generacion` es la que vale.
+@derive(Eq, Show) pub struct Continuidad {
+    pub logico_id: str, pub generacion: u64 = 1
+    pub servidor: str, pub hilo: str, pub proyecto: str
+    pub rama: str = "", pub ruta: str = ""
+    /// Quién lo guardó según Kai (`persona@equipo`), cuando se lo encontró para traerlo.
+    pub maquina_kai: str = ""
+    /// El respaldo en el team. Vacíos si no hay ninguno.
+    pub commit_wip: str = "", pub revision_wip: str = "", pub padres: str = "", pub fecha: str = ""
+    pub git_sucio: bool = false
+    pub estado: str = ACTIVA
+    /// Lo que tenía la carpeta al respaldar: `revision_wip` es de lo guardado y no coincide con la de `kai status`.
+    pub revision_base: str = ""
+    pub resumen: str = ""
+}
+
+pub const ACTIVA: str = "activa"
+/// Otra computadora siguió este hilo. Acá queda solo para leer.
+pub const VIEJA: str = "vieja"
+
+@derive(Copy, Eq) priv enum PasoRespaldo { Estado, Subir, Git }
+
+priv struct Respaldo {
+    servidor: str, hilo: str, cuando: u64
+    paso: PasoRespaldo = .Estado
+    /// La clave de lo que se le pidió a Kai; 0 si nada.
+    pedido: u64 = 0
+    /// Terminó otro turno mientras tanto.
+    otra: bool = false
+    demora: u64 = REINTENTO
+    base: str = "", padres: str = ""
+}
+
+/// Varios turnos seguidos hacen un solo respaldo.
+priv const CALMA: u64 = 20 * SEGUNDO
+priv const REINTENTO: u64 = 60 * SEGUNDO
+priv const REINTENTO_MAXIMO: u64 = 600 * SEGUNDO
+
+priv const TOPE_RESUMEN: u64 = 6000
+
+@derive(Copy, Eq) priv enum Reposo { Libre, Espera, Turno }
+
+// --- La continuidad de un hilo ---
+
+pub fn App.continuidad_de(s: App, servidor: str, hilo: str) -> Option<Continuidad> {
+    for x in s.continuidades { if x.servidor == servidor && x.hilo == hilo { return .Some(x.clone()) } }
+    .None
+}
+
+pub fn App.continuidad_o_nueva(s: App, h: Hilo) -> Continuidad {
+    let x = s.continuidad_de(h.servidor, h.id) ?? Continuidad { logico_id: h.clave(), servidor: h.servidor.clone(), hilo: h.id.clone(), proyecto: h.proyecto.clone() }
+    if s.sesion_kai(h.servidor, h.id) is .Some(k) { x.rama = k.rama }
+    x.ruta = s.carpeta_de_respaldo(h)
+    x
+}
+
+/// Falso si no quedaron en disco. En memoria valen igual: un relevo ya hecho no se puede desconocer.
+pub fn App.guardar_continuidades(mut s: App, xs: [Continuidad]) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    for x in xs {
+        s.continuidades.retain { y => y.servidor != x.servidor || y.hilo != x.hilo }
+        s.continuidades.push(x.clone())
+    }
+    if !s.db_ruta.is_empty() {
+        try {
+            let db = s.tomar_base()?
+            errdefer Almacen.cerrar(move db)
+            db.guardar_continuidades(xs)?
+            s.dejar_base(move db)
+        } catch { e => { s.aviso = texto_de_error_db(e); return false } }
+    }
+    true
+}
+
+/// Solo repositorios conocidos. Una sesión de Kai puede conocerse antes de recibir la lista.
+pub fn App.vcs_de_respaldo(s: App, h: Hilo) -> Vcs {
+    if s.es_copia_kai(h) { return .Kai }
+    if s.proyecto_de(h) is .Some(p) { p.vcs } else { .Ninguno }
+}
+
+pub fn App.carpeta_de_respaldo(s: App, h: Hilo) -> str {
+    if !h.copia.is_empty() { return h.copia.clone() }
+    if s.proyecto_de(h) is .Some(p) { p.ruta.clone() } else { "" }
+}
+
+/// Las últimas instrucciones y respuestas, de la más vieja a la más nueva.
+pub fn resumen_de_items(items: [Item]) -> str {
+    let partes: Vec<str> = []
+    let largo: u64 = 0
+    let i = items.len()
+    while i > 0 {
+        i -= 1
+        let x = items[i]
+        if !(x.tipo is .Usuario | .Asistente) || x.texto.trim().is_empty() { continue }
+        let parte = "${if x.tipo is .Usuario { "User" } else { "Assistant" }}: ${corto(x.texto, 1500)}"
+        largo += parte.len()
+        if largo > TOPE_RESUMEN { break }
+        partes.push(parte)
+    }
+    std.text.join([partes[partes.len() - 1 - k].clone() for k in 0..partes.len()], "\n\n")
+}
+
+/// Lo último que se sabe de la conversación. Si ya no está entre las vistas guardadas, vale el resumen anterior.
+pub fn App.resumen_de_hilo(mut s: App, servidor: str, hilo: str, anterior: str) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let nuevo = ""
+    if s.mirando(servidor, hilo) { nuevo = resumen_de_items(s.items) }
+    for v in s.vivas { if nuevo.is_empty() && v.servidor == servidor && v.hilo == hilo { nuevo = resumen_de_items(v.guardada.items) } }
+    if nuevo.is_empty() && !s.db_ruta.is_empty() {
+        try {
+            let db = s.tomar_base()?
+            errdefer Almacen.cerrar(move db)
+            if db.vista(servidor, hilo)? is .Some(v) { nuevo = resumen_de_items(v.items) }
+            s.dejar_base(move db)
+        } catch { e => s.aviso = texto_de_error_db(e) }
+    }
+    if nuevo.is_empty() { anterior.clone() } else { nuevo }
+}
+
+// --- El respaldo ---
+
+/// El hilo dejó de trabajar. El VCS se mira después: al reconectar, eso todavía no se sabe.
+pub fn App.programar_respaldo(mut s: App, h: Hilo) needs { std.sys.Clock } {
+    if h.oculto || !h.sigue_en.is_empty() { return }
+    let cuando = std.sys.Clock.now() + CALMA
+    for r in mut s.respaldos {
+        if r.servidor != h.servidor || r.hilo != h.id { continue }
+        if r.pedido != 0 { r.otra = true } else { r.cuando = cuando }
+        return
+    }
+    s.respaldos.push(Respaldo { servidor: h.servidor.clone(), hilo: h.id.clone(), cuando })
+}
+
+/// Nadie trabaja en esa carpeta ni está por hacerlo.
+priv fn App.reposo_de_respaldo(s: App, h: Hilo) -> Reposo {
+    if h.usa_cow() { return .Turno }
+    for x in s.hilos {
+        if x.servidor == h.servidor && x.id != h.id && x.copia == h.copia && (!h.copia.is_empty() || x.proyecto == h.proyecto) && x.usa_cow() { return .Espera }
+    }
+    for e in s.enviados { if e.que is .Mensaje { hilo, .. } && hilo == h.clave() { return .Espera } }
+    for a in s.por_enviar { if a.servidor == h.servidor && a.hilo == h.id && !a.pausada { return .Espera } }
+    if s.ocupada_kai(h.servidor, h.id) || (s.vcs_ocupado && s.servidor_actual() == h.servidor) || !s.en_linea().contains(h.servidor) { .Espera } else { .Libre }
+}
+
+/// Se llama con cada cambio y con el reloj de la app: no hay una consulta que se repita.
+pub fn App.avanzar_respaldos(mut s: App) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    if s.respaldos.is_empty() || s.movil.dormida { return }
+    let ahora = std.sys.Clock.now()
+    for r in move std.mem.take(mut s.respaldos) {
+        if s.avanzar_respaldo(mut r, ahora) { s.respaldos.push(move r) }
+        else if r.otra { s.respaldos.push(Respaldo { servidor: r.servidor.clone(), hilo: r.hilo.clone(), cuando: ahora + CALMA }) }
+    }
+}
+
+/// Falso cuando ya no queda nada por hacer.
+priv fn App.avanzar_respaldo(mut s: App, mut r: Respaldo, ahora: u64) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let dicho: Option<ResultadoKai> = .None
+    if r.pedido != 0 {
+        dicho = .Some(s.retirar_kai(r.pedido) ?? return true)
+        r.pedido = 0
+    } else if ahora < r.cuando { return true }
+    let h = s.hilo_de(r.servidor, r.hilo) ?? return false
+    let vcs = s.vcs_de_respaldo(h)
+    if h.archivado || !h.sigue_en.is_empty() || vcs is .Ninguno || s.carpeta_de_respaldo(h).is_empty() { return false }
+    if dicho is .Some(x) && r.paso is .Git {
+        if x.error.is_empty() { s.anotar_git(h, x.valor) }
+        return false
+    }
+    if dicho is .Some(x) && r.paso is .Subir && x.error.is_empty() { s.anotar_respaldo(r, h, x.valor); return false }
+    match s.reposo_de_respaldo(h) {
+        // Al terminar ese turno se programa de nuevo.
+        .Turno => return false,
+        .Espera => { r.paso = .Estado; r.cuando = ahora + REINTENTO; return true },
+        .Libre => (),
+    }
+    if dicho is .Some(x) {
+        if x.fallo() is .Locked | .Busy | .Timeout || corte_de_red(x.error) {
+            r.paso = .Estado
+            r.cuando = ahora + r.demora
+            r.demora = std.num.min(r.demora * 2, REINTENTO_MAXIMO)
+            return true
+        }
+        return x.error.is_empty() && s.subir_si_cambio(mut r, h, x.valor)
+    }
+    // El resumen sirve aunque el repositorio no tenga con quién compartir.
+    let v = s.continuidad_o_nueva(h)
+    let resumen = s.resumen_de_hilo(h.servidor, h.id, v.resumen)
+    if resumen != v.resumen { v.resumen = resumen; let _ = s.guardar_continuidades([v]) }
+    r.paso = if vcs is .Git { .Git } else { .Estado }
+    let accion = if vcs is .Git { OperacionKai.RespaldoGit { hilo: h.id.clone() } } else { OperacionKai.Estado }
+    r.pedido = s.encolar_kai(h.servidor, s.carpeta_de_respaldo(h), move accion)
+    true
+}
+
+/// Lee `kai status`. Solo se respalda con permiso de escritura y vínculo previo: `push --wip` puede crear el remoto.
+priv fn App.subir_si_cambio(mut s: App, mut r: Respaldo, h: Hilo, estado: str) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let hay_wip = s.continuidad_de(h.servidor, h.id) is .Some(v) && !v.revision_wip.is_empty()
+    try {
+        let c = std.json.Cursor.new(estado)
+        if txt(c, "sync") is "unlinked" | "" || !si(c, "can_push") || c.u64_or("conflicts", 0)? > 0 { return false }
+        let archivos = c.field("files")?
+        let cambios = archivos.next_elem()? is .Some(_)
+        let w = c.field("working")?
+        r.base = if cambios { txt(w, "revision") } else { "" }
+        let padres: Vec<str> = []
+        cada(w, "parents") { p => padres.push(p.as_str()?) }?
+        r.padres = std.text.join(padres, ",")
+        // El commit puede estar solo en el respaldo automático de Kai.
+        // Si había WIP, todavía hay que retirarlo con `push --wip`.
+        if !cambios && !hay_wip {
+            if !r.padres.is_empty() { s.anotar_respaldo(r, h, "{}") }
+            return false
+        }
+    } catch { std.json.Bad { .. } => return false }
+    if hay_wip && !r.base.is_empty() && s.continuidad_de(h.servidor, h.id) is .Some(v) && v.revision_base == r.base { return false }
+    r.paso = .Subir
+    r.pedido = s.encolar_kai(h.servidor, s.carpeta_de_respaldo(h), .WipPush)
+    true
+}
+
+priv fn App.anotar_respaldo(mut s: App, r: Respaldo, h: Hilo, valor: str) needs { std.sys.Fs, std.sys.Clock } {
+    let c = std.json.Cursor.new(valor)
+    let v = s.continuidad_o_nueva(h)
+    v.revision_wip = txt(c, "revision")
+    let hay = !v.revision_wip.is_empty()
+    v.commit_wip = if hay { txt(c, "commit") } else { "" }
+    v.revision_base = if hay { r.base.clone() } else { "" }
+    v.padres = r.padres.clone()
+    v.fecha = if hay || !v.padres.is_empty() { s.ahora.clone() } else { "" }
+    // Los hilos que comparten la carpeta comparten el respaldo: retirarlo para uno lo retira para todos.
+    let todas = [Continuidad { commit_wip: v.commit_wip.clone(), revision_wip: v.revision_wip.clone(), revision_base: v.revision_base.clone(), padres: v.padres.clone(), fecha: v.fecha.clone(), ..x.clone() } for x in s.continuidades if x.servidor == v.servidor && x.ruta == v.ruta && x.hilo != v.hilo && x.estado == ACTIVA]
+    todas.push(v)
+    let _ = s.guardar_continuidades(todas)
+}

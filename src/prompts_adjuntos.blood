@@ -1,0 +1,58 @@
+/// Las cargas sin enviar pueden vencer a las 24 horas. Como T3, se comprueba
+/// el identificador con assets.createUrl. No se sube por sorpresa otra versión
+/// del archivo que pudiera ocupar hoy la misma ruta.
+namespace t4
+
+/// Las miniaturas locales no se sueltan al cerrar el hilo. Restaurar muchas
+/// veces una foto no debe acumular texturas bajo claves que ya no se usan.
+pub fn App.soltar_miniaturas_de_prompt(mut s: App, adjuntos: [Pendiente]) {
+    for p in adjuntos {
+        if !p.adjunto.imagen || p.ruta.is_empty() { continue }
+        let id = "local:${p.clave}"
+        let i = s.imagen(id) ?? continue
+        let im = s.imagenes.remove(i) ?? continue
+        if !im.textura.is_none() { s.texturas_viejas.push(im.textura) }
+        s.ordenes.retain { o => !(o is .LeerImagen { id: otra, .. } && otra == id) }
+    }
+}
+
+pub fn App.comprobar_adjunto_de_prompt(mut s: App, servidor: str, clave: u64, adjunto: str) {
+    let carga = "{\"resource\":{\"_tag\":\"attachment\",\"attachmentId\":${js(adjunto)}}}"
+    s.encargar(servidor, .Preguntar { de: .AdjuntoDePrompt { clave }, metodo: "assets.createUrl", carga })
+}
+
+/// La clave es nueva en cada restauración. Si se quitó el archivo o se cambió
+/// de hilo, la respuesta no se le puede aplicar a otro adjunto con el mismo id.
+pub fn App.adjunto_de_prompt_comprobado(mut s: App, servidor: str, clave: u64, valor: str, error: str) {
+    let existe = error.is_empty() && !txt(std.json.Cursor.new(valor), "relativeUrl").is_empty()
+    s.con_pendiente(clave) { mut p =>
+        if p.verificar_en == servidor && !servidor.is_empty() && p.carga is .Subiendo && !p.por_subir {
+            p.carga = if existe { .Lista } else { .Fallo { motivo: "This upload may have expired. Attach the file again or remove it." } }
+        }
+    }
+}
+
+/// Reintentar con la copia local es una acción explícita. Si cambió de tipo
+/// o tamaño hay que volver a elegirla, con los límites de la cuenta actual.
+pub fn App.reintentar_adjunto_de_prompt(mut s: App, p: Pendiente, servidor: str) needs { std.sys.Fs } {
+    if servidor != p.verificar_en { s.aviso = "This attachment belongs to another computer."; return }
+    if p.ruta.is_empty() {
+        s.con_pendiente(p.clave) { mut q => q.carga = .Subiendo }
+        s.comprobar_adjunto_de_prompt(servidor, p.clave, p.adjunto.id)
+        return
+    }
+    let a = try { datos_del_adjunto(p.ruta, p.adjunto.mime)? } catch { std.sys.IoError { .. } => {
+        s.aviso = "Could not read ${p.adjunto.nombre}. Remove it and attach it again."
+        return
+    } }
+    if a.bytes != p.adjunto.bytes || a.mime != p.adjunto.mime || a.imagen != p.adjunto.imagen {
+        s.aviso = "${p.adjunto.nombre} has changed. Remove it and attach it again."
+        return
+    }
+    s.con_pendiente(p.clave) { mut q =>
+        q.verificar_en = ""
+        q.adjunto.id = ""
+        q.carga = .Subiendo
+    }
+    s.pedir_lugar(servidor, p.clave, a)
+}

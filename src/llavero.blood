@@ -1,0 +1,200 @@
+/// Las credenciales de los servidores, fuera de la base de datos.
+namespace t4
+
+pub const SERVICIO_LLAVERO: str = "local.t4"
+
+/// Una credencial por servidor: `cuenta` es el id del servidor.
+pub shareable service Llavero {
+    /// Falso si no quedó guardada tal cual.
+    fn guardar(cuenta: str, ficha: str) -> bool;
+    fn leer(cuenta: str) -> Option<str>;
+    fn borrar(cuenta: str);
+}
+
+/// El llavero de macOS, por medio de `/usr/bin/security`.
+pub layer LlaveroMac(programa: str): Llavero needs { std.sys.Process } {
+    fn guardar(cuenta: str, ficha: str) -> bool { guardar_en_mac(programa, cuenta, ficha) }
+    fn leer(cuenta: str) -> Option<str> { leer_de_mac(programa, cuenta) }
+    fn borrar(cuenta: str) {
+        let _ = correr_llavero(programa, ["delete-generic-password", "-s", SERVICIO_LLAVERO.clone(), "-a", cuenta.clone()])
+    }
+}
+
+/// Para las pruebas: vive lo que vive el `provide`.
+pub layer LlaveroMemoria: Llavero {
+    let datos: std.sync.Mutex<Map<str, str>> = std.sync.Mutex.new<Map<str, str>>(Map.new<str, str>())
+    defer soltar_memoria(move datos)
+    fn guardar(cuenta: str, ficha: str) -> bool {
+        datos.with { mut d => d.insert(cuenta.clone(), ficha.clone()) }
+        true
+    }
+    fn leer(cuenta: str) -> Option<str> { datos.with { mut d => d.lookup(cuenta) } }
+    fn borrar(cuenta: str) { datos.with { mut d => { let _ = d.remove(cuenta) } } }
+}
+
+priv fn soltar_memoria(move m: std.sync.Mutex<Map<str, str>>) { let _ = std.sync.Mutex.into_inner(move m) }
+
+/// Lo que entra entre comillas en una orden de `security -i` sin tener que escaparlo.
+priv fn sin_escapes(s: str) -> bool {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b <= ' ' || b > '~' || b == '"' || b == '\\' { return false }
+    }
+    s.len() > 0
+}
+
+/// La credencial va por la entrada estándar: en los argumentos la vería cualquiera con `ps`.
+priv fn guardar_en_mac(programa: str, cuenta: str, ficha: str) -> bool needs { std.sys.Process } {
+    let orden = "add-generic-password -U -s \"$SERVICIO_LLAVERO\" -a \"$cuenta\" -w \"$ficha\"\n"
+    // `security -i` parte las líneas de más de 4096 bytes.
+    if !sin_escapes(cuenta) || !sin_escapes(ficha) || orden.len() > 4000 { return false }
+    try {
+        let cmd = std.sys.command(programa)
+        std.sys.arg(mut cmd, "-i")
+        let hijo = std.sys.spawn_stdin(cmd)?
+        let escrito = try std.sys.PipeChild.write_all(mut hijo, std.bytes.of_str(orden))
+        let _ = std.sys.PipeChild.close(move hijo)?
+        if escrito is .Err(_) { return false }
+    } catch { std.sys.IoError { .. } => return false }
+    leer_de_mac(programa, cuenta) == .Some(ficha.clone())
+}
+
+priv fn leer_de_mac(programa: str, cuenta: str) -> Option<str> needs { std.sys.Process } {
+    let salida = correr_llavero(programa, ["find-generic-password", "-s", SERVICIO_LLAVERO.clone(), "-a", cuenta.clone(), "-w"])?
+    let ficha = salida.trim()
+    if ficha.len() > 0 { .Some(ficha) } else { .None }
+}
+
+priv fn correr_llavero(programa: str, args: Vec<str>) -> Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.command(programa)
+    for a in args { std.sys.arg(mut cmd, a) }
+    // Con el llavero cerrado, macOS pide la contraseña: hay que dar tiempo a escribirla.
+    std.sys.timeout(mut cmd, 60_000_000_000)
+    let out = try { std.sys.Process.run_status(cmd)? } catch { std.sys.IoError { .. } => return .None }
+    if out.timed_out || !(out.status is .Code { code: 0 }) { return .None }
+    .Some(out.stdout)
+}
+
+/// Un archivo por servidor en la carpeta privada de la app, para donde no hay llavero que un programa sin
+/// Java pueda usar. En Android nadie más que la app puede leer esa carpeta.
+pub layer LlaveroArchivo(carpeta: str): Llavero needs { std.sys.Fs } {
+    fn guardar(cuenta: str, ficha: str) -> bool { guardar_en_archivo(carpeta, cuenta, ficha) }
+    fn leer(cuenta: str) -> Option<str> { leer_de_archivo(carpeta, cuenta) }
+    fn borrar(cuenta: str) { borrar_archivo(carpeta, cuenta) }
+}
+
+priv fn guardar_en_archivo(carpeta: str, cuenta: str, ficha: str) -> bool needs { std.sys.Fs } {
+    let ruta = archivo_de(carpeta, cuenta) ?? return false
+    try {
+        std.sys.Fs.make_dir_all(carpeta)?
+    } catch { std.sys.IoError { .. } => return false }
+    escribir_ficha(ruta, ficha)
+}
+
+priv fn leer_de_archivo(carpeta: str, cuenta: str) -> Option<str> needs { std.sys.Fs } {
+    let ruta = archivo_de(carpeta, cuenta)?
+    try {
+        let ficha = std.sys.Fs.read_text(ruta)?.trim()
+        if ficha.len() > 0 { .Some(ficha) } else { .None }
+    } catch { std.sys.IoError { .. } | std.Malformed { .. } => .None }
+}
+
+priv fn borrar_archivo(carpeta: str, cuenta: str) needs { std.sys.Fs } {
+    let ruta = archivo_de(carpeta, cuenta) ?? return
+    // Si no se puede borrar, que al menos no quede la credencial. Una vacía se lee como que no hay.
+    if (try std.sys.Fs.remove(ruta)) is .Err(_) && (try std.sys.Fs.read(ruta)) is .Ok(_) { let _ = escribir_ficha(ruta, "") }
+}
+
+/// Nace con 0600: en ningún momento la puede leer otro.
+priv fn escribir_ficha(ruta: str, ficha: str) -> bool needs { std.sys.Fs } {
+    try {
+        let f = std.sys.AtomicFile.create(ruta, 0o600)?
+        if (try std.sys.AtomicFile.write_all(f, std.bytes.of_str(ficha))) is .Err(_) {
+            std.sys.AtomicFile.abort(move f)
+            return false
+        }
+        std.sys.AtomicFile.commit(move f)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+/// `None` si el id no sirve de nombre de archivo.
+priv fn archivo_de(carpeta: str, cuenta: str) -> Option<str> {
+    if cuenta.len() == 0 { return .None }
+    for i in 0..cuenta.len() {
+        let b = cuenta.byte(i)
+        if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '-' || b == '_') { return .None }
+    }
+    .Some(std.path.join(carpeta, "$cuenta.ficha"))
+}
+
+/// El de Linux: el Secret Service de freedesktop (GNOME Keyring, KWallet, KeePassXC…), por medio de `secret-tool`. Donde
+/// no hay ninguno, o no contesta, un archivo que solo puede leer la persona, en `carpeta`.
+///
+/// Lo que está en el archivo es siempre lo último: al guardar en el llavero, el archivo se borra.
+pub layer LlaveroLinux(programa: str, carpeta: str): Llavero needs { std.sys.Process, std.sys.Fs } {
+    fn guardar(cuenta: str, ficha: str) -> bool {
+        // Se lee sin los espacios de los costados: una así volvería distinta.
+        if cuenta.len() == 0 || ficha.len() == 0 || ficha.trim() != ficha { return false }
+        if guardar_en_secretos(programa, cuenta, ficha) {
+            borrar_archivo(carpeta, cuenta)
+            return true
+        }
+        cerrar_carpeta(carpeta) && guardar_en_archivo(carpeta, cuenta, ficha)
+    }
+    fn leer(cuenta: str) -> Option<str> {
+        if leer_de_archivo(carpeta, cuenta) is .Some(f) { return .Some(f) }
+        leer_de_secretos(programa, cuenta)
+    }
+    fn borrar(cuenta: str) {
+        borrar_archivo(carpeta, cuenta)
+        let _ = correr_llavero(programa, ["clear", "service", SERVICIO_LLAVERO.clone(), "account", cuenta.clone()])
+    }
+}
+
+/// `secret-tool` lee la credencial de la entrada estándar hasta el final, tal cual: sin un salto de línea de más.
+priv fn guardar_en_secretos(programa: str, cuenta: str, ficha: str) -> bool needs { std.sys.Process } {
+    try {
+        let cmd = std.sys.command(programa)
+        for a in ["store", "--label=T4", "service", SERVICIO_LLAVERO.clone(), "account", cuenta.clone()] { std.sys.arg(mut cmd, a) }
+        // Con el llavero cerrado, el escritorio pide la contraseña.
+        std.sys.timeout(mut cmd, 60_000_000_000)
+        let hijo = std.sys.spawn_stdin(cmd)?
+        let escrito = try std.sys.PipeChild.write_all(mut hijo, std.bytes.of_str(ficha))
+        let salio = std.sys.PipeChild.close(move hijo)?
+        if escrito is .Err(_) || !(salio.status is .Code { code: 0 }) { return false }
+    } catch { std.sys.IoError { .. } => return false }
+    leer_de_secretos(programa, cuenta) == .Some(ficha.clone())
+}
+
+priv fn leer_de_secretos(programa: str, cuenta: str) -> Option<str> needs { std.sys.Process } {
+    let ficha = correr_llavero(programa, ["lookup", "service", SERVICIO_LLAVERO.clone(), "account", cuenta.clone()])?.trim()
+    if ficha.len() > 0 { .Some(ficha) } else { .None }
+}
+
+/// La carpeta de las credenciales, con 0700 aunque ya estuviera de otra forma.
+priv fn cerrar_carpeta(carpeta: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(carpeta)?)?
+        if !std.sys.Fs.exists(carpeta)? { std.sys.Fs.create_dir_mode(carpeta, 0o700)? }
+        let d = std.sys.Fs.open(carpeta, .Read)?
+        defer { let _ = try std.sys.Fs.close(move d) }
+        std.sys.set_file_mode(d, 0o700)?
+        true
+    } catch { std.sys.IoError { .. } | std.NotFound => false }
+}
+
+/// El de la computadora donde corre la app de escritorio.
+pub layer LlaveroDeAca(carpeta: str): Llavero needs { std.sys.Process, std.sys.Fs } {
+    fn guardar(cuenta: str, ficha: str) -> bool {
+        if std.os.linux() { provide { LlaveroLinux("secret-tool", carpeta) } { Llavero.guardar(cuenta, ficha) } } else { guardar_en_mac(SECURITY, cuenta, ficha) }
+    }
+    fn leer(cuenta: str) -> Option<str> {
+        if std.os.linux() { provide { LlaveroLinux("secret-tool", carpeta) } { Llavero.leer(cuenta) } } else { leer_de_mac(SECURITY, cuenta) }
+    }
+    fn borrar(cuenta: str) {
+        if std.os.linux() { provide { LlaveroLinux("secret-tool", carpeta) } { Llavero.borrar(cuenta) } } else { provide { LlaveroMac(SECURITY) } { Llavero.borrar(cuenta) } }
+    }
+}
+
+priv const SECURITY: str = "/usr/bin/security"

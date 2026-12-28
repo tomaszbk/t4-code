@@ -1,0 +1,149 @@
+namespace t4
+
+priv fn hilo_de_prueba(id: str, cambio: str) -> Hilo {
+    Hilo { id: id.clone(), proyecto: "p1", titulo: "Hilo $id", estado: .Trabajando, cambio: cambio.clone() }
+}
+
+priv fn cambios(marca: Marca, entera: bool, hilos: Vec<Hilo>, sacados: Vec<str>) -> CambiosDeLista {
+    CambiosDeLista { marca: marca.clone(), entera, hilos: hilos.clone(), hilos_sacados: sacados.clone(), proyectos: [], proyectos_sacados: [] }
+}
+
+test "lo guardado sigue ahí al volver a abrir" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-db-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let ruta = tmp.join("t4.db")?
+        let uno = Servidor { id: "s1", direccion: "http://uno", nombre: "Uno" }
+        {
+            let db = Almacen.abrir(ruta)?
+            defer Almacen.cerrar(move db)
+            assert db.proyectos()?.is_empty() && db.servidores()?.is_empty() && db.ajuste("modelo")? is .None
+            db.guardar_proyecto(ProyectoLocal { id: "p1", titulo: "alfa", ruta: "/tmp/a", vcs: .Kai })?
+            db.guardar_proyecto(ProyectoLocal { id: "p2", titulo: "beta", ruta: "/tmp/b", vcs: .Git })?
+            // Guardar dos veces el mismo lo cambia, no lo repite.
+            db.guardar_proyecto(ProyectoLocal { id: "p2", titulo: "beta 'dos' ñ", ruta: "/tmp/b", vcs: .Git })?
+            db.guardar_ajuste("modelo", "a")?
+            db.guardar_ajuste("modelo", "b")?
+            db.guardar_servidor(uno)?
+            db.guardar_servidor(Servidor { id: "s2", direccion: "http://dos", nombre: "Dos" })?
+            db.guardar_servidor(Servidor { id: "s1", direccion: "http://uno:2", nombre: "Uno nuevo" })?
+        }
+        let db = Almacen.abrir(ruta)?
+        defer Almacen.cerrar(move db)
+        let ps = db.proyectos()?
+        assert ps.len() == 2
+        assert ps[0].titulo == "alfa" && ps[0].vcs == .Kai
+        assert ps[1].titulo == "beta 'dos' ñ" && ps[1].vcs == .Git && ps[1].ruta == "/tmp/b"
+        assert db.ajuste("modelo")? == .Some("b")
+        // En el orden en que se vincularon, con lo último que se supo.
+        assert db.servidores()? == [Servidor { id: "s1", direccion: "http://uno:2", nombre: "Uno nuevo" }, Servidor { id: "s2", direccion: "http://dos", nombre: "Dos" }]
+    }
+}
+
+test "cada servidor guarda su lista junto con su marca" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-listas-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = Almacen.abrir(tmp.join("t4.db")?)?
+        defer Almacen.cerrar(move db)
+        assert db.lista("s1")?.marca == Marca {}
+        let m = Marca { secuencia: 40, registro: "reg-a" }
+        db.guardar_lista("s1", cambios(m, true, [hilo_de_prueba("a", "1"), hilo_de_prueba("b", "2")], []))?
+        // El mismo id en otro servidor es otro hilo.
+        db.guardar_lista("s2", cambios(Marca { secuencia: 7, registro: "reg-z" }, true, [hilo_de_prueba("a", "9")], []))?
+        let l = db.lista("s1")?
+        assert l.marca == m && l.hilos.len() == 2 && l.hilos[0].estado == .Trabajando && db.lista("s2")?.hilos[0].cambio == "9"
+        // Solo lo que cambió.
+        db.guardar_lista("s1", cambios(Marca { secuencia: 42, registro: "reg-a" }, false, [hilo_de_prueba("c", "3")], ["a"]))?
+        let otra = db.lista("s1")?
+        assert otra.marca.secuencia == 42 && [h.id.clone() for h in otra.hilos] == ["b", "c"]
+        // Una lista nueva, de otro registro, tira todo lo anterior.
+        db.guardar_lista("s1", cambios(Marca { secuencia: 5, registro: "reg-b" }, true, [hilo_de_prueba("n", "1")], []))?
+        let nueva = db.lista("s1")?
+        assert nueva.marca == Marca { secuencia: 5, registro: "reg-b" } && [h.id.clone() for h in nueva.hilos] == ["n"]
+        // Lo que no se entiende obliga a pedir todo de nuevo.
+        let _ = db.db.exec("UPDATE filas SET datos = 'roto' WHERE servidor = 's1'")?
+        assert db.lista("s1")?.marca == Marca {}
+        db.olvidar_servidor("s1")?
+        assert db.lista("s1")?.hilos.is_empty() && db.lista("s2")?.hilos.len() == 1
+    }
+}
+
+test "los últimos hilos abiertos se recuerdan enteros" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-vistas-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = Almacen.abrir(tmp.join("t4.db")?)?
+        defer Almacen.cerrar(move db)
+        let v = VistaGuardada {
+            marca: Marca { secuencia: 9, registro: "r" }, subagentes: []
+            items: [Item { id: "i", tipo: .Html, texto: "ñ \"x\"", html: .Some(HtmlRender { id: "h", titulo: "V", alto: 80, alturas: [AlturaHtml { ancho: 1, alto: 2 }] }), salida: .Vencida }]
+        }
+        for i in 0..83 { db.guardar_vista("s1", "h$i", v)? }
+        assert db.vista("s1", "h0")? is .None && db.vista("s1", "h2")? is .None && db.vista("s2", "h9")? is .None
+        let .Some(x) = db.vista("s1", "h82")? else { assert false; return }
+        assert x.marca == v.marca && x.items[0].texto == "ñ \"x\"" && x.items[0].salida == .Vencida
+        let .Some(h) = x.items[0].html else { assert false; return }
+        assert h.alturas == [AlturaHtml { ancho: 1, alto: 2 }]
+    }
+}
+
+test "reclamar achica el archivo y no pierde datos" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-reclaim-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let ruta = tmp.join("t4.db")?
+        let db = Almacen.abrir(ruta)?
+        defer Almacen.cerrar(move db)
+        db.guardar_proyecto(ProyectoLocal { id: "p1", titulo: "alfa", ruta: "/tmp/a", vcs: .Kai })?
+        let hilos: Vec<Hilo> = []
+        for i in 0..2000 { hilos.push(hilo_de_prueba("hilo-$i-con-un-nombre-largo-para-ocupar-lugar", "2026")) }
+        db.guardar_lista("s1", cambios(Marca {}, true, hilos, []))?
+        db.guardar_lista("s1", cambios(Marca {}, true, [], []))?
+
+        let antes = db.info()?
+        assert antes.bytes_recuperables > 100_000
+        let _ = db.db.exec("PRAGMA wal_checkpoint(TRUNCATE)")?
+        let en_disco = std.sys.Fs.read(ruta)?.len()
+        let ganados = db.reclamar()?
+        let despues = db.info()?
+        assert ganados > 100_000 && ganados == antes.bytes_totales - despues.bytes_totales
+        assert despues.bytes_recuperables == 0
+        // El archivo mismo, no solo lo que dice la base.
+        let ahora = std.sys.Fs.read(ruta)?.len()
+        assert ahora < en_disco && ahora == despues.bytes_totales.to_u64()
+        assert db.proyectos()?.len() == 1
+        assert db.reclamar()? == 0
+    }
+}
+
+test "los proyectos lógicos y las generaciones de un hilo se guardan, y se olvidan con su computadora" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-continuidad-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = Almacen.abrir(tmp.join("t4.db")?)?
+        defer Almacen.cerrar(move db)
+        let grupos = [ProyectoLogico { id: "a", miembros: ["s1:p", "s2:q"] }, ProyectoLogico { id: "b", miembros: ["s2:p", "s1:q"] }]
+        db.guardar_proyectos_logicos(grupos)?
+        assert db.proyectos_logicos()? == grupos
+        let uno = Continuidad { logico_id: "s1:h", servidor: "s1", hilo: "h", proyecto: "p", rama: "t4-h", ruta: "/w", maquina_kai: "yo@mac", commit_wip: "c", revision_wip: "r", padres: "p1,p2", fecha: "2026", revision_base: "b", resumen: "User: 'hola' ñ" }
+        let dos = Continuidad { logico_id: "s1:h", generacion: 2, servidor: "s2", hilo: "i", proyecto: "q" }
+        db.guardar_continuidades([uno.clone()])?
+        let vieja = Continuidad { estado: VIEJA, ..uno.clone() }
+        db.guardar_continuidades([vieja.clone(), dos.clone()])?
+        let xs = db.continuidades()?
+        assert xs.len() == 2 && xs.contains(vieja) && xs.contains(dos)
+        db.olvidar_servidor("s1")?
+        assert db.continuidades()? == [dos] && db.proyectos_logicos()? == [ProyectoLogico { id: "a", miembros: ["s2:q"] }, ProyectoLogico { id: "b", miembros: ["s2:p"] }]
+    }
+}
+
+/// Si esto empieza a fallar, `bsqlite` ya sabe hacerlo y `reclamar` puede ser como el de T3.
+test "bsqlite todavía no acepta auto_vacuum" {
+    provide { std.sys.MemFs } {
+        let db = bsqlite.Database.open_rw("/v.db")?
+        defer bsqlite.Database.close(move db)
+        assert (try db.exec("PRAGMA auto_vacuum = INCREMENTAL")) is .Err(.Unsupported)
+        assert (try db.exec("PRAGMA incremental_vacuum(4)")) is .Err(.Unsupported)
+    }
+}

@@ -1,0 +1,294 @@
+namespace t4
+
+/// Todo es sintético, incluso HOME. Nunca buscar el Codex de la persona ni
+/// invocar un proveedor. Este programa sólo intercambia NDJSON por tuberías.
+priv const CODEX_DE_PRUEBA: str = r##"set -eu
+[ "$1" = app-server ] && [ "$2" = --stdio ] || exit 2
+[ -z "${OPENAI_API_KEY-}${CODEX_API_KEY-}${T3_THREAD_ID-}${NODE_OPTIONS-}" ] || exit 3
+[ "$CODEX_HOME" = "$HOME/codex-home" ] || exit 4
+[ -z "$(ls -A)" ] || exit 5
+printf '%s\n' "$*" > "$HOME/argv"
+printf '%s\n' "$PWD" > "$HOME/cwd"
+modo=$(cat "$HOME/modo")
+leer() { IFS= read -r l; printf '%s\n' "$l" >> "$HOME/entrada"; }
+decir() { printf '%s\n' "$1"; }
+esperar() {
+    sleep 20 &
+    printf '%s %s\n' "$$" "$!" > "$HOME/esperando"
+    wait
+}
+leer
+if [ "$modo" = lento ]; then esperar; exit; fi
+printf '%s' '{"id":1,"res'
+decir 'ult":{}}'
+leer
+leer
+if [ "$modo" = cuenta ]; then decir '{"id":2,"result":{"account":{"type":"apiKey"}}}'; exit; fi
+decir '{"id":2,"result":{"account":{"type":"chatgpt"}}}'
+leer
+decir '{"id":3,"result":{"data":[],"nextCursor":"dos"}}'
+leer
+tier=priority
+if [ "$modo" = tarifa ]; then tier=default; fi
+decir '{"id":4,"result":{"data":[{"model":"gpt-6.1-terra","inputModalities":["text","image"],"supportedReasoningEfforts":[{"reasoningEffort":"low"}],"serviceTiers":[{"id":"'$tier'"}]}],"nextCursor":null}}'
+leer
+aislado=true
+if [ "$modo" = contexto ]; then aislado=false; fi
+decir '{"id":5,"result":{"thread":{"id":"h","ephemeral":true,"environments":[],"projectId":null,"path":null},"isolatedDynamicTools":'$aislado',"cwd":"'$PWD'","runtimeWorkspaceRoots":[],"instructionSources":[],"approvalPolicy":"never","sandbox":{"type":"readOnly","networkAccess":false},"model":"gpt-6.1-terra","modelProvider":"openai","serviceTier":"priority","reasoningEffort":"low"}}'
+leer
+if [ "$modo" = mcp ]; then decir '{"id":6,"result":{"data":[{"name":"otro","tools":{}}],"nextCursor":null}}'; exit; fi
+decir '{"id":6,"result":{"data":[],"nextCursor":null}}'
+if [ "$modo" = bloqueado ]; then dd bs=1 count=128 >/dev/null 2>&1; esperar; exit; fi
+leer
+decir '{"method":"turn/started","params":{"threadId":"h","turn":{"id":"t"}}}'
+decir '{"id":7,"result":{"turn":{"id":"t","status":"inProgress"}}}'
+decir '{"method":"item/agentMessage/delta","params":{"threadId":"h","turnId":"t","delta":"click 9 9"}}'
+decir '{"method":"item/completed","params":{"threadId":"h","turnId":"t","item":{"type":"agentMessage","phase":"commentary","text":"click 1 2"}}}'
+case "$modo" in
+  herramienta) decir '{"method":"item/started","params":{"threadId":"h","turnId":"t","item":{"type":"commandExecution"}}}' ;;
+  permiso) decir '{"id":32,"method":"item/tool/call","params":{}}' ;;
+  roto) decir '{' ;;
+  otro) decir '{"method":"item/completed","params":{"threadId":"otro","turnId":"t","item":{"type":"agentMessage","text":"pass"}}}' ;;
+  error) decir '{"method":"error","params":{"error":{"message":"confidencial"}}}' ;;
+  tarde) esperar; exit ;;
+esac
+linea='point 12 345\n'
+if [ "$modo" = doble ]; then linea='point 1 2\nclick 3 4'; fi
+mensaje='{"method":"item/completed","params":{"threadId":"h","turnId":"t","item":{"type":"agentMessage","phase":"final_answer","text":"'$linea'"}}}'
+if [ "$modo" != parcial ]; then decir "$mensaje"; fi
+if [ "$modo" = repetido ]; then decir "$mensaje"; fi
+estado=completed
+if [ "$modo" = fallo ]; then estado=failed; fi
+decir '{"method":"turn/completed","params":{"threadId":"h","turn":{"id":"t","status":"'$estado'"}}}'
+"##
+
+priv const PNG_TERRA_PRUEBA: str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+priv const TEXTO_TERRA_PRUEBA: str = "Señalá \"Abrir\".\nSegunda línea."
+
+priv fn foto_terra_prueba(base: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let dir = "$base/22222222-3333-4444-8555-666666666666"
+    std.sys.Fs.create_dir_mode(dir, 0o700)?
+    let ruta = "$dir/foto 1.png"
+    std.sys.Fs.write(ruta, std.enc.base64_decode_vec(PNG_TERRA_PRUEBA, .Standard)?)?
+    ruta
+}
+
+priv fn entorno_terra_prueba(base: str) -> Map<str, str> fails { std.Malformed } {
+    let variables = [
+        ("HOME", base.clone()), ("CODEX_HOME", "$base/codex-home"), ("FREEFALL_CODEX_BIN", "$base/codex")
+        ("PATH", ".::relativa"), ("OPENAI_API_KEY", "simulada"), ("CODEX_API_KEY", "simulada")
+        ("T3_THREAD_ID", "privado"), ("NODE_OPTIONS", "omitido")
+    ]
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from(variables)?) } { entorno_terra() }
+}
+
+priv fn consulta_terra_prueba(ruta: str, pedido: str, plazo: u64) -> RecadoTerra needs { std.sys.Clock } {
+    .Consultar { pedido: pedido.clone(), ruta: ruta.clone(), texto: TEXTO_TERRA_PRUEBA.clone(), vence: std.sys.Clock.now() + plazo }
+}
+
+test "Terra usa solo la sesión ChatGPT y envía una foto y texto al hilo aislado" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-terra-prueba-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let base = tmp.path().clone()
+        programa_falso("$base/codex", CODEX_DE_PRUEBA)?
+        let ruta = foto_terra_prueba(base)?
+        let env = entorno_terra_prueba(base)?
+        std.sys.write_text("$base/modo", "bien")?
+        let canal = std.sync.Channel.unbounded<RecadoTerra>()
+        let avisos = std.sync.Channel.unbounded<Novedad>()
+        defer std.sync.Channel.release(move canal)
+        defer std.sync.Channel.release(move avisos)
+        scope {
+            let tarea = fork { atender_terra(canal, avisos, env) }
+            let _ = canal.send(consulta_terra_prueba(ruta, "ff-1", 4 * SEGUNDO))
+            let r = avisos.recv_timeout(5 * SEGUNDO)
+            let _ = canal.send(.Cerrar)
+            std.tasks.Task.join_ok(move tarea)
+            assert r is .Ok(n) && n.de == "" && n.aviso is .Terra { pedido: "ff-1", texto: "point 12 345", error: "" }
+        }
+        let args = std.sys.Fs.read_text("$base/argv")?
+        assert !args.contains(ruta) && !args.contains("Abrir") && !args.contains("simulada")
+        for f in ["shell_tool", "unified_exec", "hooks", "memories", "apps", "plugins", "multi_agent", "computer_use"] { assert args.contains("--disable $f") }
+        let dir = std.sys.Fs.read_text("$base/cwd")?.trim()
+        assert dir.ends_with("/work") && !std.sys.Fs.exists(dir)? && std.sys.Fs.exists(ruta)?
+        let llamadas = std.sys.Fs.read_text("$base/entrada")?.trim().split("\n")
+        assert llamadas.len() == 8
+        for i in 0..7u64 { assert !llamadas[i].contains("Abrir") && !llamadas[i].contains("image/png") && !llamadas[i].contains(base) }
+        assert llamadas[4].contains("\"cursor\":\"dos\"")
+        let hilo = std.json.Cursor.new(llamadas[5]).field("params")?
+        assert si(hilo, "ephemeral") && si(hilo, "isolatedDynamicTools") && txt(hilo, "cwd") == dir
+        assert txt(hilo, "sandbox") == "read-only" && txt(hilo, "approvalPolicy") == "never"
+        assert vacio_terra(hilo, "dynamicTools")? && vacio_terra(hilo, "environments")?
+        assert llamadas[6].contains("\"threadId\":\"h\"") && llamadas[6].contains("mcpServerStatus/list")
+        let turno = std.json.Cursor.new(llamadas[7]).field("params")?
+        assert txt(turno, "threadId") == "h" && txt(turno, "model") == MODELO_TERRA
+        assert txt(turno, "effort") == "low" && txt(turno, "serviceTier") == "priority"
+        let entrada = turno.field("input")?
+        assert txt(entrada.index(0)?, "url") == "data:image/png;base64,$PNG_TERRA_PRUEBA"
+        assert txt(entrada.index(1)?, "text") == TEXTO_TERRA_PRUEBA
+    }
+}
+
+test "Terra impide el envío si falla el aislamiento o falta el modelo y nunca acepta respuestas ambiguas" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-terra-fallos-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let base = tmp.path().clone()
+        programa_falso("$base/codex", CODEX_DE_PRUEBA)?
+        let ruta = foto_terra_prueba(base)?
+        let env = entorno_terra_prueba(base)?
+        let canal = std.sync.Channel.unbounded<RecadoTerra>()
+        let avisos = std.sync.Channel.unbounded<Novedad>()
+        defer std.sync.Channel.release(move canal)
+        defer std.sync.Channel.release(move avisos)
+        scope {
+            let tarea = fork { atender_terra(canal, avisos, env) }
+            defer { let _ = canal.send(.Cerrar); std.tasks.Task.join_ok(move tarea) }
+            for modo in ["cuenta", "tarifa", "contexto", "mcp", "herramienta", "permiso", "roto", "otro", "error", "doble", "repetido", "parcial", "fallo"] {
+                std.sys.write_text("$base/modo", modo)?
+                std.sys.write_text("$base/entrada", "")?
+                let _ = canal.send(consulta_terra_prueba(ruta, modo, 3 * SEGUNDO))
+                let r = avisos.recv_timeout(4 * SEGUNDO)
+                assert r is .Ok(n) && n.aviso is .Terra { pedido, texto: "", error } && pedido == modo && !error.is_empty() && !error.contains("confidencial")
+                let enviado = std.sys.Fs.read_text("$base/entrada")?.contains("turn/start")
+                assert enviado == (modo != "cuenta" && modo != "tarifa" && modo != "contexto" && modo != "mcp")
+            }
+        }
+    }
+}
+
+priv fn espera_terra_prueba(base: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    for _ in 0..250 {
+        if !(std.sys.Fs.read_text("$base/esperando") ?? "").trim().is_empty() { return true }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    false
+}
+
+priv fn recogio_terra_prueba(base: str) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let dir = (std.sys.Fs.read_text("$base/cwd") ?? "").trim()
+    if dir.is_empty() || (std.sys.Fs.exists(dir) ?? true) { return false }
+    let pids = (std.sys.Fs.read_text("$base/esperando") ?? "").trim().split(" ")
+    if pids.len() != 2 { return false }
+    for p in pids {
+        let pid = std.text.parse_u64(p) ?? return false
+        for _ in 0..100 {
+            if (try std.sys.Process.kill(pid, 0)) is .Err(_) { break }
+            std.sys.Clock.sleep(std.time.millis(5))
+        }
+        if (try std.sys.Process.kill(pid, 0)) is .Ok(_) { return false }
+    }
+    true
+}
+
+@timeout(ms: 20_000)
+test "Terra cancela durante una escritura bloqueada, vence sin respuesta y recoge el grupo al cerrar" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-terra-parar-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let base = tmp.path().clone()
+        programa_falso("$base/codex", CODEX_DE_PRUEBA)?
+        let ruta = foto_terra_prueba(base)?
+        let png = std.sys.Fs.read(ruta)?
+        let env = entorno_terra_prueba(base)?
+        let canal = std.sync.Channel.unbounded<RecadoTerra>()
+        let avisos = std.sync.Channel.unbounded<Novedad>()
+        defer std.sync.Channel.release(move canal)
+        defer std.sync.Channel.release(move avisos)
+        scope {
+            let tarea = fork { atender_terra(canal, avisos, env) }
+            defer { let _ = canal.send(.Cerrar); std.tasks.Task.join_ok(move tarea) }
+            std.sys.write_text("$base/modo", "lento")?
+            let _ = canal.send(consulta_terra_prueba(ruta, "ff-vence", 500_000_000))
+            let r = avisos.recv_timeout(3 * SEGUNDO)
+            assert r is .Ok(n) && n.aviso is .Terra { pedido: "ff-vence", texto: "", error } && error == TERRA_TIEMPO
+            assert recogio_terra_prueba(base)
+            for modo in ["bloqueado", "tarde"] {
+                std.sys.Fs.remove("$base/esperando")?
+                std.sys.write_text("$base/modo", modo)?
+                // Más que la capacidad de la tubería. El receptor sólo lee el comienzo.
+                let datos = png.clone()
+                if modo == "bloqueado" { for _ in 0..262144 { datos.push(0) } }
+                std.sys.Fs.write(ruta, datos)?
+                let _ = canal.send(consulta_terra_prueba(ruta, modo, PLAZO_TERRA))
+                assert espera_terra_prueba(base)
+                let _ = canal.send(.Parar { pedido: modo.clone() })
+                // El vencimiento inmediato actúa como barrera sin abrir otro CLI.
+                let _ = canal.send(consulta_terra_prueba(ruta, "ff-barrera", 0))
+                let final = avisos.recv_timeout(2 * SEGUNDO)
+                assert final is .Ok(n) && n.aviso is .Terra { pedido: "ff-barrera", error, .. } && error == TERRA_TIEMPO
+                assert recogio_terra_prueba(base)
+            }
+            std.sys.Fs.remove("$base/esperando")?
+            std.sys.write_text("$base/modo", "lento")?
+            let _ = canal.send(consulta_terra_prueba(ruta, "ff-cerrar", PLAZO_TERRA))
+            assert espera_terra_prueba(base)
+        }
+        assert recogio_terra_prueba(base) && avisos.try_recv() is .Err(.Empty)
+    }
+}
+
+test "Terra rechaza rutas inseguras y la configuración explícita nunca recurre al PATH" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-terra-privado-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let base = tmp.path().clone()
+        let ruta = foto_terra_prueba(base)?
+        let enlace = ruta.replace("foto 1.png", "otro.png")
+        std.sys.Fs.symlink(ruta, enlace)?
+        assert (try leer_png_terra(enlace)) is .Err(_)
+        assert (try leer_png_terra(ruta.replace("/foto", "/./foto"))) is .Err(_)
+        assert (try leer_png_terra("foto.png")) is .Err(_)
+        std.sys.write_text(ruta, "not a PNG")?
+        assert (try leer_png_terra(ruta)) is .Err(_)
+        let env = entorno_terra_prueba(base)?
+        env.insert("FREEFALL_CODEX_BIN", "codex")
+        assert buscar_terra(env) is .None
+        env.insert("FREEFALL_CODEX_BIN", "$base/codex")
+        assert buscar_terra(env) is .None
+        programa_falso("$base/codex", "exit 1")?
+        assert buscar_terra(env) == .Some("$base/codex")
+        let cmd = std.sys.command("/bin/chmod")
+        std.sys.arg(mut cmd, "777")
+        std.sys.arg(mut cmd, "$base/codex")
+        let _ = std.sys.Process.run(cmd)?
+        assert buscar_terra(env) is .None
+    }
+}
+
+/// El aviso Abrir se entrega a esta prueba. No hay ventana ni se abre un navegador.
+@timeout(ms: 15_000)
+test "Terra no bloquea el reparto de Red y una cancelación vieja no alcanza al pedido siguiente" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-terra-red-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let base = tmp.path().clone()
+        programa_falso("$base/codex", CODEX_DE_PRUEBA)?
+        let ruta = foto_terra_prueba(base)?
+        let env = entorno_terra_prueba(base)?
+        let ordenes = std.sync.Channel.unbounded<Orden>()
+        let avisos = std.sync.Channel.unbounded<Novedad>()
+        defer std.sync.Channel.release(move ordenes)
+        defer std.sync.Channel.release(move avisos)
+        scope {
+            let tarea = fork {
+                provide { LlaveroMemoria, http.DnsLookup, http.Client.Stub(http.ClientStubConfig {}) } {
+                    red_con_terra(ordenes, avisos, env)
+                }
+            }
+            defer { let _ = ordenes.send(.Salir); std.tasks.Task.join_ok(move tarea) }
+            std.sys.write_text("$base/modo", "tarde")?
+            let _ = ordenes.send(.Terra { pedido: "ff-viejo", ruta: ruta.clone(), texto: "primera" })
+            assert espera_terra_prueba(base)
+            let _ = ordenes.send(.AbrirEnlace { url: "prueba" })
+            assert avisos.recv_timeout(SEGUNDO) is .Ok(a) && a.aviso is .Abrir { url: "prueba" }
+            std.sys.write_text("$base/modo", "bien")?
+            let _ = ordenes.send(.Terra { pedido: "ff-nuevo", ruta, texto: "segunda" })
+            let _ = ordenes.send(.PararTerra { pedido: "ff-viejo" })
+            let final = avisos.recv_timeout(4 * SEGUNDO)
+            assert final is .Ok(n) && n.aviso is .Terra { pedido: "ff-nuevo", texto: "point 12 345", error: "" }
+        }
+        assert avisos.try_recv() is .Err(.Empty)
+    }
+}

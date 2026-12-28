@@ -1,0 +1,154 @@
+/// Las pruebas usan las filas de General, la red simulada de Banco y los
+/// mensajes que cruzarían la FFI. No solicitan permisos del equipo.
+namespace t4
+
+test "avisos de escritorio: preferencias locales, clave opaca, clic en frío y retiro por equipo" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-avisos-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = tmp.join("t4.db")?
+        let b = banco_con_hilo_en(db)?
+        assert b.mesa.app.modo_escritorio() == 0
+        b.ajustes("General")
+        b.tocar("$GENERAL/aca/grupo/bandeja/cambiar")
+        b.tocar("$GENERAL/aca/grupo/avisos/cambiar")
+        b.tocar("$GENERAL/aca/grupo/sonido/cambiar")
+        b.tocar("$GENERAL/aca/grupo/solo-pedidos/cambiar")
+        assert b.mesa.app.modo_escritorio() == 15 && b.mesa.app.modo_escritorio() == 11
+        b.cerrar_ajustes()
+        b.vincular("s2", "Privado")
+        let h = Hilo { id: "h", proyecto: "p", titulo: "Confidencial", estado: .Trabajando }
+        b.avisar_de("s2", .Lista { hilos: [h.clone()], proyectos: [] })
+        assert b.mesa.app.avisos_para_escritorio().is_empty()
+        h.estado = .Pregunta
+        h.pedido_pendiente = "pedido-privado"
+        b.avisar_de("s2", .HiloPuesto { hilo: h.clone() })
+        b.avisar_de("s2", .HiloPuesto { hilo: h.clone() })
+        let tanda = b.mesa.app.avisos_para_escritorio()
+        assert tanda.len() == 1 && tanda[0].titulo == "Input needed" && tanda[0].texto == "Confidencial" && tanda[0].sonido
+        let clave = tanda[0].clave.clone()
+        assert !clave.is_empty() && !clave.contains("privado") && !clave.contains("Confidencial") && !clave.contains("s2")
+        assert !b.mesa.app.tocar_aviso_escritorio("s2:h")
+        let c = Banco.nuevo("/h", db)
+        c.mesa.app.cargar()
+        assert c.mesa.app.modo_escritorio() == 11 && c.mesa.app.prefiere.solo_pedidos
+        assert c.mesa.app.tocar_aviso_escritorio(clave)
+        assert c.mesa.app.abrir_aviso() is .None && c.mesa.app.movil.avisos.destino is .Some(_)
+        c.avisar_de("s2", .Lista { proyectos: [], hilos: [h.clone()] })
+        c.avisar_de("s2", .Cambio { enlace: .EnLinea })
+        assert c.mesa.app.abrir_aviso() is .Some(.ElegirHilo { servidor: "s2", id: "h" })
+        actualizar(mut b.mesa.app, al_escribir(.Mensaje, "borrador local"))
+        assert b.mesa.app.tocar_aviso_escritorio(clave)
+        if b.mesa.app.abrir_aviso() is .Some(msg) { actualizar(mut b.mesa.app, move msg) }
+        assert b.mesa.app.mirando("s2", "h") && b.mesa.app.borrador.texto.is_empty()
+        actualizar(mut b.mesa.app, .ElegirHilo { servidor: "s1", id: "h" })
+        assert b.mesa.app.borrador.texto == "borrador local"
+        b.avisar_de("s2", .HiloSacado { id: "h" })
+        let retiro = b.mesa.app.avisos_para_escritorio()
+        assert retiro.len() == 1 && retiro[0].clave == clave && retiro[0].titulo.is_empty() && !retiro[0].sonido
+        assert !b.mesa.app.tocar_aviso_escritorio(clave) && b.mesa.app.mirando("s1", "h")
+    }
+}
+
+test "avisos de escritorio: foco, cambios en bandeja, permisos, clic al hilo y sonido independiente" {
+    provide { std.sys.Host } {
+        let b = banco_con_hilo()?
+        b.mesa.app.prefiere.avisos = true
+        b.mesa.app.prefiere.bandeja = true
+        assert b.mesa.app.estado_escritorio(1, true)
+        let h = Hilo { id: "h", proyecto: "p", titulo: "Uno", estado: .Pregunta, pedido_pendiente: "q1" }
+        b.avisar(.HiloPuesto { hilo: h.clone() })
+        assert b.mesa.app.avisos_para_escritorio().is_empty()
+        actualizar(mut b.mesa.app, .Ventana { toque: .Cerrar })
+        assert b.mesa.app.escritorio.oculta && !b.mesa.app.movil.dormida && !b.mesa.app.chat_a_la_vista()
+        let _ = b.mesa.app.avisos_para_escritorio()
+        h.estado = .Permiso
+        b.avisar(.HiloPuesto { hilo: h.clone() })
+        let permiso = b.mesa.app.avisos_para_escritorio()
+        assert permiso.len() == 1 && !permiso[0].sonido && permiso[0].titulo == "Approval needed"
+        assert b.mesa.app.tocar_aviso_escritorio(permiso[0].clave) && !b.mesa.app.escritorio.oculta
+        assert b.mesa.app.abrir_aviso() is .Some(.ElegirHilo { servidor: "s1", id: "h" })
+        let retiro = b.mesa.app.avisos_para_escritorio()
+        assert retiro.len() == 1 && retiro[0].titulo.is_empty()
+        let _ = b.mesa.app.estado_escritorio(1, false)
+        h.estado = .Listo
+        h.fin = "2026-01-02T00:00:00Z"
+        h.visto = "2026-01-01T00:00:00Z"
+        b.avisar(.HiloPuesto { hilo: h.clone() })
+        let fin = b.mesa.app.avisos_para_escritorio()
+        assert fin.len() == 1 && fin[0].titulo == "Thread completed" && b.mesa.app.hilos[0].nuevo()
+        b.mesa.app.prefiere.solo_pedidos = true
+        assert b.mesa.app.avisos_para_escritorio()[0].titulo.is_empty()
+        h.fin = "2026-01-03T00:00:00Z"
+        b.avisar(.HiloPuesto { hilo: h.clone() })
+        assert b.mesa.app.avisos_para_escritorio().is_empty()
+        b.mesa.app.prefiere.sonido = true
+        let _ = b.mesa.app.estado_escritorio(17, false)
+        h.estado = .Pregunta
+        h.pedido_pendiente = "q2"
+        b.avisar(.HiloPuesto { hilo: h.clone() })
+        assert b.mesa.app.avisos_para_escritorio().is_empty()
+        b.mesa.app.prefiere.avisos = false
+        h.pedido_pendiente = "q3"
+        b.avisar(.HiloPuesto { hilo: h.clone() })
+        let sonido = b.mesa.app.avisos_para_escritorio()
+        assert sonido.len() == 1 && sonido[0].sonido && sonido[0].clave.is_empty() && sonido[0].titulo.is_empty()
+        h.estado = .Trabajando
+        b.avisar(.HiloPuesto { hilo: h.clone() })
+        let _ = b.mesa.app.avisos_para_escritorio()
+        h.estado = .Pregunta
+        b.avisar(.HiloPuesto { hilo: h })
+        assert b.mesa.app.avisos_para_escritorio().is_empty()
+    }
+}
+
+test "bandeja: opción voluntaria, falta o pérdida del panel, volver y salir explícitamente" {
+    provide { std.sys.Host } {
+        let b = banco_con_hilo()?
+        let cerrar: Msg = .Ventana { toque: .Cerrar }
+        let _ = b.mesa.app.estado_escritorio(1, true)
+        actualizar(mut b.mesa.app, cerrar.clone())
+        assert b.mesa.app.modal is .Salir && !b.mesa.app.escritorio.oculta
+        b.mesa.app.no_salir()
+        b.mesa.app.prefiere.bandeja = true
+        let _ = b.mesa.app.estado_escritorio(0, true)
+        actualizar(mut b.mesa.app, cerrar.clone())
+        assert b.mesa.app.modal is .Salir && !b.mesa.app.escritorio.oculta
+        b.mesa.app.no_salir()
+        let _ = b.mesa.app.estado_escritorio(1, true)
+        actualizar(mut b.mesa.app, al_escribir(.Mensaje, "mi borrador"))
+        for estado in [3i32, 0, 5] {
+            let _ = b.mesa.app.estado_escritorio(1, true)
+            actualizar(mut b.mesa.app, cerrar.clone())
+            assert b.mesa.app.escritorio.oculta && b.mesa.app.ventana_pide is .None
+            assert b.mesa.app.estado_escritorio(estado, false) && !b.mesa.app.escritorio.oculta
+            assert b.mesa.app.borrador.texto == "mi borrador" && b.mesa.app.mirando("s1", "h")
+        }
+        assert b.mesa.app.modal is .Salir && !b.mesa.app.escritorio.confirma_ocultar
+        b.dibujar()
+        b.tocar("${en_hoja("salir")}/acciones/salir")
+        assert b.mesa.app.ventana_pide == .Some(.Cerrar)
+    }
+}
+
+test "bandeja: confirmar antes de descartar la voz, detener micrófono y control" {
+    provide { std.sys.Host } {
+        let b = banco_con_hilo()?
+        b.mesa.app.prefiere.bandeja = true
+        let _ = b.mesa.app.estado_escritorio(1, true)
+        b.mesa.app.voz.fase = .Grabando
+        b.mesa.app.voz.control.control = true
+        b.mesa.app.voz.carpeta_creada = true
+        b.mesa.app.voz.micro = true
+        b.mesa.app.barra_voz.push(r#"{"tipo":"abrir"}"#)
+        b.mesa.app.cerrar_ventana()
+        assert b.mesa.app.modal is .Salir && b.mesa.app.escritorio.confirma_ocultar && !b.mesa.app.escritorio.oculta
+        b.mesa.app.no_salir()
+        assert b.mesa.app.voz.micro && !b.mesa.app.escritorio.confirma_ocultar
+        b.mesa.app.cerrar_ventana()
+        b.mesa.app.cerrar_ventana()
+        assert b.mesa.app.escritorio.oculta && !b.mesa.app.voz.abierta() && !b.mesa.app.voz.micro
+        assert b.mesa.app.revocar_control && b.mesa.app.barra_voz == [r#"{"tipo":"cerrar"}"#]
+        assert b.mesa.app.retirar_voz.len() == 1
+    }
+}

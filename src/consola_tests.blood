@@ -1,0 +1,209 @@
+namespace t4
+
+/// Cierra una pestaña y, si pregunta, contesta que sí.
+pub fn Banco.cerrar_terminal(mut b: Banco, id: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } {
+    b.tocar("$CONSOLA/cabeza/p-$id/cerrar")
+    if b.mesa.app.modal is .CerrarTerminal { b.tocar("${en_hoja("cerrar-terminal")}/acciones/cerrar") }
+}
+
+priv fn viva(id: str) -> Aviso { .Terminal { evento: "{\"type\":\"snapshot\",\"threadId\":\"h\",\"terminalId\":\"$id\",\"snapshot\":{\"status\":\"running\",\"history\":\"en $id\\r\\n\"}}" } }
+
+/// Lo que contesta `subscribeTerminalMetadata`: id, y si corre algo.
+priv fn hay_terminales(script: str, cuales: [(str, bool)]) -> Aviso {
+    let partes = ["{\"threadId\":\"h\",\"terminalId\":${js(x.0)},\"status\":\"running\",\"hasRunningSubprocess\":${x.1}}" for x in cuales]
+    .Dato { de: .Terminales { hilo: "h", script: script.clone() }, valor: "{\"type\":\"snapshot\",\"terminals\":[${std.text.join(partes, ",")}]}", error: "" }
+}
+
+test "varias terminales por hilo: abrir, cambiar y cerrar cada una" {
+    provide { std.sys.Host } {
+        let b = banco_en_hilo()
+        b.tocar("$CHAT/cabeza/terminal")
+        b.avisar(viva("term-1"))
+        b.mesa.app.ordenes.clear()
+        b.tocar("$CONSOLA/cabeza/nueva")
+        let abre = b.preguntado()
+        // Se deja de mirar una y se abre la otra; ninguna se mata.
+        assert abre.len() == 2 && abre[0] == ("attach", "") && abre[1].1.contains("\"terminalId\":\"term-2\"")
+        assert b.mesa.app.pestanas() == ["term-1", "term-2"] && b.mesa.app.consola.terminal == "term-2"
+        b.avisar(viva("term-2"))
+        assert renglones(b) == ["en term-2"]
+        // Lo que llega tarde de la otra no se mezcla.
+        b.avisar(.Terminal { evento: r#"{"type":"output","threadId":"h","terminalId":"term-1","data":"tarde"}"# })
+        assert renglones(b) == ["en term-2"]
+
+        b.tocar("$CONSOLA/cabeza/p-term-1")
+        assert b.mesa.app.consola.terminal == "term-1" && b.preguntado()[1].1.contains("\"terminalId\":\"term-1\"")
+        // Cerrar la que no se mira pregunta por esa, y no cambia lo que se ve.
+        b.tocar("$CONSOLA/cabeza/p-term-2/cerrar")
+        assert b.mesa.app.modal is .CerrarTerminal && b.mesa.app.consola.por_cerrar == "term-2" && b.preguntado().is_empty()
+        b.tocar("${en_hoja("cerrar-terminal")}/acciones/cerrar")
+        let cierra = b.preguntado()
+        assert cierra.len() == 1 && cierra[0].0 == "terminal.close" && cierra[0].1.contains("term-2") && cierra[0].1.contains("\"deleteHistory\":true")
+        assert b.mesa.app.pestanas() == ["term-1"] && b.mesa.app.consola.terminal == "term-1"
+
+        // La siguiente toma el primer número libre, y al cerrar la que se mira se pasa a la de al lado.
+        b.tocar("$CONSOLA/cabeza/nueva")
+        b.tocar("$CONSOLA/cabeza/nueva")
+        assert b.mesa.app.pestanas() == ["term-1", "term-2", "term-3"]
+        b.cerrar_terminal("term-3")
+        assert b.mesa.app.consola.terminal == "term-2" && b.se_ve(CONSOLA)
+        // Con la última se cierra el cajón.
+        b.cerrar_terminal("term-2")
+        b.cerrar_terminal("term-1")
+        assert !b.se_ve(CONSOLA)
+        b.tocar("$CHAT/cabeza/terminal")
+        assert b.mesa.app.pestanas() == ["term-1"]
+        // Escondida, sigue: no se mata nada.
+        b.mesa.app.ordenes.clear()
+        b.tocar("$CONSOLA/cabeza/esconder")
+        assert b.preguntado() == [("attach", "")] && !b.se_ve(CONSOLA)
+    }
+}
+
+test "las terminales que ya tenía el hilo aparecen solas, y hay un tope" {
+    provide { std.sys.Host } {
+        let b = banco_en_hilo()
+        b.tocar("$CHAT/cabeza/terminal")
+        b.avisar(hay_terminales("", [("term-3", false), ("term-1", true), ("t4-kai-x", true)]))
+        assert b.mesa.app.pestanas() == ["term-1", "term-3"] && b.mesa.app.consola.terminal == "term-1"
+        // La respuesta que no se entiende, o un error, deja lo que había.
+        b.avisar(.Dato { de: .Terminales { hilo: "h", script: "" }, valor: "", error: "No such method" })
+        assert b.mesa.app.pestanas() == ["term-1", "term-3"]
+        for _ in 0..6u64 { b.tocar("$CONSOLA/cabeza/nueva") }
+        assert b.mesa.app.pestanas().len() == 8 && !b.se_ve("$CONSOLA/cabeza/nueva")
+        assert b.escena.rect_of(id_de("$CONSOLA/cabeza/p-term-8")) is .Some(r) && b.escena.rect_of(id_de("$CONSOLA/cabeza/esconder")) is .Some(q) && r.x + r.w <= q.x
+        // Son de ese hilo: el otro empieza con una.
+        b.tocar("$LISTA/hilo-s1:c")
+        b.tocar("$CHAT/cabeza/terminal")
+        assert b.mesa.app.pestanas() == ["term-1"]
+        b.tocar("$LISTA/hilo-s1:h")
+        assert b.mesa.app.pestanas().len() == 8
+        // Terminada desde otra app: se va la pestaña.
+        let cual = b.mesa.app.consola.terminal.clone()
+        b.avisar(.Terminal { evento: "{\"type\":\"closed\",\"threadId\":\"h\",\"terminalId\":\"$cual\"}" })
+        assert b.mesa.app.pestanas().len() == 7 && !b.mesa.app.pestanas().contains(cual)
+    }
+}
+
+test "los nombres de las terminales de T3" {
+    assert nombre_de_terminal("term-2") == "Shell 2" && nombre_de_terminal("terminal-4") == "Shell 4" && nombre_de_terminal("term-3-ab12") == "Shell 3" && nombre_de_terminal("build") == "build"
+    assert terminal_nueva(["term-1", "terminal-2", "term-4"]) == "term-3" && terminal_nueva([]) == "term-1"
+}
+
+priv const BORDE_CONSOLA: str = "cuerpo/centro/borde-consola"
+
+/// Lleva el borde de arriba con el mouse, esa cantidad para abajo.
+priv fn Banco.llevar(mut b: Banco, cuanto: f32) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } {
+    let r = b.rect(BORDE_CONSOLA)
+    let (x, y) = (r.x + 300.0, r.y + r.h / 2.0)
+    b.golpe(.Down { x, y })
+    b.golpe(.Move { x, y: y + cuanto })
+    b.golpe(.Up { x, y: y + cuanto })
+}
+
+test "la altura de la terminal: se arrastra, tiene topes y se recuerda" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-alto-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = tmp.join("t4.db")?
+        let b = Banco.nuevo("/h", db)
+        b.vincular("s1", "Mac")
+        b.avisar(.Lista { proyectos: [Proyecto { id: "p", titulo: "T4", ruta: "/x" }], hilos: [Hilo { id: "h", proyecto: "p", titulo: "Uno" }] })
+        b.tocar("$LISTA/hilo-s1:h")
+        b.estirar(1440.0, 900.0)
+        b.tocar("$CHAT/cabeza/terminal")
+        assert b.mesa.app.alto_de_consola() == 260.0
+        b.golpe(.Move { x: b.rect(BORDE_CONSOLA).x + 300.0, y: b.rect(BORDE_CONSOLA).y + 4.0 })
+        assert puntero_en(b.escena) == .ResizeNS
+        let antes = b.rect("$CONSOLA/pantalla").h
+        b.llevar(-120.0)
+        assert b.mesa.app.alto_de_consola() == 380.0 && std.f32.abs(b.rect("$CONSOLA/pantalla").h - antes - 120.0) < 1.0
+        // Ni tan baja que no se lea, ni tan alta que tape el chat.
+        b.llevar(700.0)
+        assert b.mesa.app.alto_de_consola() == 180.0
+        b.llevar(-800.0)
+        assert b.mesa.app.alto_de_consola() == 675.0
+        b.llevar(175.0)
+        assert b.mesa.app.alto_de_consola() == 500.0
+        let otra = App.nueva("/h", db)
+        otra.cargar()
+        assert otra.alto_de_consola() == 500.0
+        // En una ventana más baja entra igual, y al agrandarla vuelve a la elegida.
+        b.estirar(1440.0, 620.0)
+        assert b.mesa.app.alto_de_consola() == 465.0
+        b.estirar(1440.0, 900.0)
+        assert b.mesa.app.alto_de_consola() == 500.0
+        // Un clic solo no la mueve; dos la vuelven a la de fábrica.
+        b.llevar(0.0)
+        assert b.mesa.app.alto_de_consola() == 500.0
+        b.llevar(0.0)
+        b.llevar(0.0)
+        assert b.mesa.app.alto_de_consola() == 260.0
+        let c = Consola.nueva()
+        c.recordar_alto("cualquiera")
+        assert c.alto_elegido == 260.0
+    }
+}
+
+test "un script del proyecto corre en una terminal libre" {
+    provide { std.sys.Host } {
+        let b = banco_en_hilo()
+        b.avisar(.ProyectoPuesto { proyecto: Proyecto { id: "p", titulo: "T4", ruta: "/x", scripts: [
+            ScriptDeProyecto { id: "dev", nombre: "Dev", comando: "bun dev", hasta_terminar: false }
+            ScriptDeProyecto { id: "srv", nombre: "Server", comando: "a\nb", hasta_terminar: true }
+        ] } })
+        b.estirar(1440.0, 900.0)
+        b.tocar("$CHAT/cabeza/ficha")
+        b.mesa.app.ordenes.clear()
+        b.tocar("flotante/ficha/script-dev")
+        assert b.preguntado() == [("asomarse", "subscribeTerminalMetadata")]
+        b.avisar(hay_terminales("dev", []))
+        // El cajón se abre solo. El comando sale recién cuando la terminal contesta, y una sola vez.
+        let abre = b.preguntado()
+        assert b.se_ve(CONSOLA) && abre[0].0 == "attach" && abre[0].1.contains("\"terminalId\":\"term-1\"") && abre[0].1.contains("\"restartIfNotRunning\":true")
+        b.avisar(viva("term-1"))
+        let escrito = b.preguntado()
+        assert escrito.len() == 1 && escrito[0].0 == "terminal.write" && escrito[0].1.contains("\"data\":\" bun dev\\r\"")
+        b.avisar(viva("term-1"))
+        assert b.preguntado().is_empty()
+
+        // Con esa ocupada, en otra.
+        b.tocar("flotante/ficha/script-dev")
+        b.avisar(hay_terminales("dev", [("term-1", true)]))
+        assert b.mesa.app.consola.terminal == "term-2"
+        b.avisar(viva("term-2"))
+        b.mesa.app.ordenes.clear()
+        // El que T3 corta cuando el hilo termina va siempre aparte.
+        b.tocar("flotante/ficha/script-srv")
+        b.avisar(hay_terminales("srv", [("term-1", false), ("term-2", false)]))
+        let aparte = [x.clone() for x in b.preguntado() if x.0 == "attach" && x.1.len() > 0]
+        assert aparte.len() == 1 && aparte[0].1.contains("\"terminalId\":\"term-3\"") && aparte[0].1.contains("\"stopOnSettle\":true")
+        // Si antes de contestar se pasa a otra, el comando no se escribe ahí.
+        b.tocar("$CONSOLA/cabeza/p-term-1")
+        b.avisar(viva("term-1"))
+        assert [x.1.clone() for x in b.preguntado() if x.0 == "terminal.write"].is_empty()
+        // Sin conexión lo dice.
+        b.avisar(.Cambio { enlace: .Cortado })
+        b.tocar("flotante/ficha/script-dev")
+        assert b.mesa.app.aviso == "Not connected"
+    }
+}
+
+test "la tarjeta de Details no tapa la terminal" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-tapa-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let b = banco_de_ejemplo(tmp.join("t4.db")?)
+        b.con_detalles()
+        b.estirar(1440.0, 900.0)
+        b.tocar("$CHAT/cabeza/terminal")
+        for alto in [260.0f32, 460.0, 675.0] {
+            b.mesa.app.consola.alto_elegido = alto
+            b.dibujar()
+            let r = b.rect("flotante/ficha")
+            assert r.y + r.h <= b.rect(BORDE_CONSOLA).y
+        }
+        b.tocar("$CONSOLA/cabeza/esconder")
+        assert !b.se_ve(CONSOLA)
+    }
+}

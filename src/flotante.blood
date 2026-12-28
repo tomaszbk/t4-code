@@ -1,0 +1,301 @@
+/// Las listas que se abren pegadas al control que las llamó, por encima de todo: nada de lo que ya se veía se corre.
+///
+/// `ui` dibuja capas pero no sabe dónde quedó un control: quien tiene la escena lo mide después de dibujar (`anclarse`) y
+/// la lista aparece en el cuadro siguiente.
+namespace t4
+
+/// El ancho de una lista de modelos o de permisos.
+pub const ANCHO_LISTA: f32 = 348.0
+
+/// Lo que se separa de su control y del borde de la ventana.
+priv const JUNTO: f32 = 6.0
+priv const BORDE: f32 = 8.0
+
+/// En el celular, a los costados, lo mismo que la caja de escribir.
+pub fn Estilos.al_costado(e: Estilos) -> f32 { if e.movil { 10.0 } else { BORDE } }
+
+/// El `ui.Id` del bloque `k` dentro de una respuesta, respetando el contenedor `l-$i` si forma parte de una lista.
+priv fn App.id_bloque_pasaje(s: App, chat: ui.Id, item: str, k: u64) -> ui.Id {
+    let fila = chat.child("mensajes-${clave_de(s.servidor, s.hilo)}").child("item-$item")
+    let texto = fila.child("texto")
+    if s.respuesta(item) is .Some(i) && k < s.bloques[i].len() {
+        let bs = s.bloques[i]
+        if s.items[i].tipo is .Usuario {
+            texto = fila.child("burbuja").child(clave_texto_propio(s.items[i].citas.len() + 1, bs[k].segmento))
+            if parrafo_solo(bs, k) { return texto }
+        }
+        if bs[k].de_lista() {
+            let j = k
+            while j > 0 && bs[j - 1].segmento == bs[k].segmento && bs[j - 1].de_lista() { j -= 1 }
+            texto = texto.child("l-$j")
+        }
+    }
+    texto.child("b-$k")
+}
+
+/// De qué control cuelga lo que está abierto.
+pub fn App.ancla(s: App) -> Option<ui.Id> {
+    let raiz = ui.key("raiz")
+    if !(s.modal is .Ninguno) || s.ampliada.len() > 0 { return .None }
+    if s.ramas_abiertas && s.ficha_a_la_vista() && !s.hoja_abierta() { return .Some(raiz.child("flotante").child("ficha").child("rama")) }
+    if s.conf.abierto {
+        let general = s.lugar_de_ajustes().child("contenido-General").child("nuevos")
+        return match s.conf.selector {
+            .Nada => .None,
+            .Equipo => .Some(match s.conf.seccion ?? .General {
+                .Proveedores => s.lugar_de_ajustes().child("contenido-Providers").child("proveedores").child("cabeza").child("equipo"),
+                .Acceso => s.lugar_de_ajustes().child("contenido-Sharing & access").child("acceso").child("cabeza").child("equipo"),
+                .Mcp => s.lugar_de_ajustes().child("contenido-MCP").child("servidores").child("cabeza").child("botones").child("equipo"),
+                _ => general.child("cabeza").child("equipo"),
+            }),
+            .Modelo => .Some(general.child("grupo").child("modelo").child("elegir")),
+            .Tarea { lista } => .Some(s.ancla_de_tarea(lista)),
+            .ProyectoMcp => .Some(s.lugar_de_ajustes().child("contenido-MCP").child("servidores").child("grupo").child("alcance").child("elegir")),
+            .Permisos => .Some(general.child("grupo").child("permisos").child("elegir")),
+            .EquiposDeUso | .ProveedoresDeUso => .None,
+        }
+    }
+    if s.pagina is .Consumo {
+        if s.movil.activo { return if s.conf.selector is .Nada { .None } else { .Some(raiz.child("cuerpo").child("pagina").child("cabeza").child("filtrar")) } }
+        let donde = raiz.child("ajustes").child("centro").child("panel").child("pagina").child("cabeza").child("donde")
+        return match s.conf.selector { .EquiposDeUso => .Some(donde.child("equipos")), .ProveedoresDeUso => .Some(donde.child("proveedores")), _ => .None }
+    }
+    if s.menu_de_enlace is .Some(m) { return .Some(m.fila) }
+    let chat = raiz.child("cuerpo").child("centro").child("chat")
+    if s.menu.len() > 0 {
+        // El nombre se edita en la fila.
+        if s.renombra(s.menu) { return .None }
+        let listas = raiz.child("cuerpo").child("barra").child("listas").child("hilo-${s.menu}")
+        let reloj = s.menu_en is .None && s.posponiendo && s.del_menu() is .Some(h) && !(h.seccion(s.ahora) is .Pospuesto | .Terminado) && !(h.estado is .Permiso)
+        return .Some(if s.movil.activo { if s.pantalla() is .Lista { listas } else { chat.child("cabeza").child("opciones") } } else if reloj { listas.child("cima").child("mas").child("posponer") } else { listas })
+    }
+    if !(s.elegir is .Nada) { return .Some(raiz.child("cuerpo").child("barra").child("cabeza").child(if s.elegir is .Nuevo { "nuevo" } else { "filtrar" })) }
+    if !(s.pagina is .Chat) { return .None }
+    let controles = chat.child("pie").child("compositor").child("controles")
+    match s.desplegado {
+        .Nada => if s.pasaje.abierto { .Some(s.id_bloque_pasaje(chat, s.pasaje.item, s.pasaje.punta.bloque)) } else { .None },
+        .Comentario { .. } => if s.movil.activo { .Some(chat.child("pie").child("compositor")) }
+            else if s.pasaje.chip is .Some(id) { .Some(id) }
+            else if s.pasaje.abierto { .Some(s.id_bloque_pasaje(chat, s.pasaje.item, s.pasaje.punta.bloque)) }
+            else { .Some(s.campo_del_mensaje()) },
+        .Modelos => .Some(controles.child("selector")),
+        .Adjuntar { pregunta, .. } => if pregunta.is_empty() { .Some(controles.child("adjuntar")) } else { s.ancla_adjuntos(chat, pregunta) },
+        .Prompts => .Some(controles.child("prompts")),
+        .Cola => .Some(chat.child("pie").child("cola")),
+        .Opcion { id } => .Some(controles.child(if s.movil.activo && id == s.esfuerzo_visible() { "op-$id" } else { "selector" })),
+        .Permisos => .Some(controles.child("permisos")),
+        .Equipo => .Some(chat.child("pie").child("donde").child("equipo")),
+        .Donde => .Some(chat.child("pie").child("donde").child("modo")),
+        .Base => .Some(chat.child("pie").child("donde").child("base")),
+    }
+}
+
+/// Anota dónde quedó ese control. Verdadero si cambió y hay que dibujar de nuevo.
+pub fn App.anclarse(mut s: App, escena: ui.Scene<Msg>) -> bool {
+    let nuevo: Option<(ui.Id, ui.Rect)> = .None
+    if s.desplegado is .Cola && s.cola_de_usuario().is_empty() { s.desplegado = .Nada }
+    // La fila se fue: terminó el agente, o se plegó la lista.
+    if s.menu_de_enlace is .Some(m) && escena.rect_of(m.fila) is .None { s.menu_de_enlace = .None }
+    if s.ancla() is .Some(id) && escena.rect_of(id) is .Some(r) {
+        let ancla = if s.menu_de_enlace is .Some(m) {
+            ui.Rect.new(r.x + std.num.min(m.x, r.w), r.y + std.num.min(m.y, r.h), 0.0, 0.0)
+        } else if !s.menu.is_empty() && s.menu_en is .Some(p) {
+            ui.Rect.new(r.x + std.num.min(p.0, r.w), r.y + std.num.min(p.1, r.h), 0.0, 0.0)
+        } else if s.pasaje.abierto && (s.desplegado is .Nada || (!s.movil.activo && s.desplegado is .Comentario { .. })) {
+            ui.Rect.new(r.x + s.pasaje.punta.x, r.y + s.pasaje.punta.y, 0.0, 0.0)
+        } else { r }
+        nuevo = .Some((id, ancla))
+    }
+    if !s.movil.activo && s.desplegado is .Comentario { .. } && s.anclado is .Some((id, _)) && s.ancla() == .Some(id) { nuevo = s.anclado }
+    let vista = VistaPasaje {}
+    if s.movil.activo && s.pasaje.abierto && s.desplegado is .Nada && s.pagina is .Chat {
+        let chat = ui.key("raiz").child("cuerpo").child("centro").child("chat")
+        let mensajes = chat.child("mensajes-${clave_de(s.servidor, s.hilo)}")
+        let (a, b) = s.pasaje.puntas()
+        let ka = s.pasaje.bloque_de(a, false)
+        let kb = s.pasaje.bloque_de(b, true)
+        let id_a = s.id_bloque_pasaje(chat, s.pasaje.item, ka)
+        let id_b = s.id_bloque_pasaje(chat, s.pasaje.item, kb)
+        vista = VistaPasaje {
+            inicio: escena.rect_of(id_a.child("tinta").child("punta-inicio").child("p"))
+            fin: escena.rect_of(id_b.child("tinta").child("punta-fin").child("p"))
+            marco: escena.rect_of(mensajes)
+            bloque_ref: ka
+            rect_ref: escena.rect_of(id_a)
+        }
+    }
+    let pie: Option<f32> = if s.dictado_a_la_vista() && escena.rect_of(ui.key("raiz").child("cuerpo").child("centro").child("chat").child("pie")) is .Some(r) { .Some(r.y) } else { .None }
+    let cambio = nuevo != s.anclado || pie != s.movil.arriba_del_pie || vista != s.pasaje.vista
+    s.anclado = nuevo
+    s.movil.arriba_del_pie = pie
+    s.pasaje.vista = vista
+    if cambio { s.traer_eleccion = s.desplegado is .Modelos | .Opcion { .. } }
+    cambio
+}
+
+/// El campo que tiene que quedar con el cursor.
+pub fn App.campo_por_enfocar(s: App) -> ui.Id {
+    if s.enfocar_en is .Some(id) { return id }
+    if s.renombrando { return s.campo_del_titulo() }
+    if s.campo_de_respuesta() is .Some(id) { return id }
+    s.campo_del_mensaje()
+}
+
+pub fn App.campo_del_mensaje(_s: App) -> ui.Id { ui.key("raiz").child("cuerpo").child("centro").child("chat").child("pie").child("compositor").child("campo") }
+
+/// Lo más alto que llega a ser una lista.
+priv const ALTO_LISTA: f32 = 334.0
+
+/// Cuánto entra entre el control y el borde, y si es para arriba: abajo si alcanza, y si no donde haya más lugar.
+priv fn lugar_libre(s: App, e: Estilos, r: ui.Rect) -> (f32, bool) {
+    let m = s.movil.margen
+    let hasta = e.alto + if e.movil { m.top } else { 0.0 }
+    let (arriba, abajo) = (r.y - m.top, hasta - r.y - r.h)
+    if abajo < ALTO_LISTA + JUNTO + BORDE && arriba > abajo { (arriba - JUNTO - BORDE, true) } else { (abajo - JUNTO - BORDE, false) }
+}
+
+/// `como` es la clave, el ancho y si se alinea con el borde derecho del control. `cuerpo` recibe cuánto alto tiene.
+priv fn flotar(s: App, e: Estilos, como: (str, f32, bool), move cerrar: Msg, mut v: ui.View<Msg>, cuerpo: |f32, mut ui.View<Msg>| -> ()) {
+    let .Some((id, r)) = s.anclado else { return }
+    if s.ancla() != .Some(id) { return }
+    flotar_en(s, e, como, r, move cerrar, mut v, cuerpo)
+}
+
+/// La cita también puede abrirse sin ancla medida. Android pide el foco en ese primer cuadro.
+priv fn ancla_del_comentario(s: App, e: Estilos, ancho: f32) -> ui.Rect {
+    let m = s.movil.margen
+    if s.anclado is .Some((id, r)) && s.ancla() == .Some(id) {
+        if e.movil {
+            // Dejar visibles los chips si queda sitio sobre el teclado. Con poca altura el panel ocupa su lugar.
+            if r.y - m.top >= 190.0 * e.k && r.y < m.top + e.alto { return r }
+        } else if r.y >= 0.0 && r.y < e.alto {
+            if s.pasaje.abierto {
+                // Centrar el panel donde se soltó la selección y dejar libre ese renglón.
+                let x = std.num.min(r.x - ancho / 2.0, e.ancho - ancho - BORDE)
+                return ui.Rect.new(x, r.y - 10.0, 0.0, 22.0)
+            }
+            return r
+        }
+    }
+    // La respuesta original puede haber salido de la vista durante la edición.
+    if e.movil { ui.Rect.new(m.left + e.al_costado(), m.top + e.alto, 0.0, 0.0) }
+    else { ui.Rect.new(e.izquierda, e.alto - 96.0, 0.0, 0.0) }
+}
+
+priv fn flotar_en(s: App, e: Estilos, como: (str, f32, bool), r: ui.Rect, move cerrar: Msg, mut v: ui.View<Msg>, cuerpo: |f32, mut ui.View<Msg>| -> ()) {
+    let m = s.movil.margen
+    let ancho = std.num.min(como.1, e.ancho - 2.0 * e.al_costado())
+    let desde = if como.2 || r.x + ancho > m.left + e.ancho - e.al_costado() { r.x + r.w - ancho } else { r.x }
+    let x = std.num.max(m.left + e.al_costado(), std.num.min(desde, m.left + e.ancho - e.al_costado() - ancho))
+    let (entra, arriba) = lugar_libre(s, e, r)
+    let cita = !e.movil && s.desplegado is .Comentario { .. }
+    if cita && r.y >= 128.0 * e.k + BORDE && r.y > e.alto * 0.35 {
+        arriba = true
+        entra = r.y - BORDE - JUNTO
+    }
+    let capa = v.style(ui.Style { bg: .Some(ui.Color.clear()), overlay: true, blocks_input: !(s.desplegado is .Comentario { .. }) })
+    let nada = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+    let menu = v.lookup_style(e.menu)
+    if cita {
+        menu.pad = ui.Insets.xy(8.0 * e.k, 8.0 * e.k)
+        menu.radius = 8.0 * e.k
+    }
+    let panel = v.style(ui.Style { overlay: true, blocks_input: true, fade_enter: true, ..menu })
+    v.stack(como.0, ui.Box { w: .Fill, h: .Fill, style: capa }) { mut v =>
+        if !(s.desplegado is .Comentario { .. }) { atajos(s, mut v) }
+        v.key(.Escape, ui.Mods {}, cerrar.clone())
+        v.rect("afuera", ui.Box { w: .Fill, h: .Fill, style: nada })
+        v.on_click(cerrar.clone())
+        v.decorative()
+        let pad = if arriba { ui.Insets { left: x, bottom: std.num.max(v.vp().h - r.y + JUNTO, 0.0) } } else { ui.Insets { left: x, top: r.y + r.h + JUNTO } }
+        v.col("lugar", ui.Box { w: .Fill, h: .Fill, pad, justify: if arriba { .End } else { .Start } }) { mut v =>
+            v.col("panel", ui.Box { w: .Fixed { pt: ancho }, gap: 2.0, style: panel }) { mut v => cuerpo(entra - 12.0, mut v) }
+        }
+    }
+}
+
+/// Lo que esté abierto encima del chat.
+priv fn flotantes(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    if s.hoja_abierta() { return }
+    if s.desplegado is .Comentario { indice, cita } {
+        if !(s.modal is .Ninguno) || !s.ampliada.is_empty() || (e.movil && !(s.pantalla() is .Hilo)) { return }
+        let ancho = std.num.min(if e.movil { 384.0 } else { 320.0 * e.k }, e.ancho - 2.0 * e.al_costado())
+        flotar_en(s, e, ("comentario", ancho, false), ancla_del_comentario(s, e, ancho), comp(.CancelarCita), mut v) { entra, mut v =>
+            editor_de_cita(s, e, indice, cita, ancho, entra, mut v)
+        }
+        return
+    }
+    if s.anclado is .None { return }
+    if s.ramas_abiertas && s.ficha_a_la_vista() && s.ficha is .Some(f) {
+        flotar(s, e, ("ramas", 266.0, true), .AlternarRamas, mut v) { entra, mut v => menu_ramas(s, e, f, entra, mut v) }
+        return
+    }
+    if s.menu_de_enlace is .Some(m) {
+        flotar(s, e, ("menu-enlace", 200.0 * std.num.max(e.k, 1.0), false), .CerrarMenuDeEnlace, mut v) { _entra, mut v => fila_con_icono(e, "copiar-enlace", (.Copiar, .Apagado, 16.0), "Copy link", e.fila, .Copiar { texto: m.enlace.clone() }, mut v) }
+        return
+    }
+    if s.menu.len() > 0 {
+        if s.del_menu() is .Some(h) {
+            let plazos = !e.movil && s.posponiendo
+            flotar(s, e, ("menu", if e.movil { 260.0 * std.num.max(e.k, 1.0) } else { 236.0 }, e.movil || (plazos && s.menu_en is .None)), .Acciones { servidor: h.servidor.clone(), id: h.id.clone() }, mut v) { entra, mut v => if plazos { menu_de_plazos(s, e, h, entra, mut v) } else { acciones(s, e, h, mut v) } }
+        }
+        return
+    }
+    if !(s.elegir is .Nada) {
+        flotar(s, e, ("elegir", e.ancho_de_elegir(), false), .Elegir { que: s.elegir }, mut v) { entra, mut v => elegir_proyecto(s, e, entra, mut v) }
+        return
+    }
+    if s.desplegado is .Nada {
+        if s.pasaje.abierto { barra_del_pasaje(s, e, mut v) }
+        return
+    }
+    let cerrar = comp(.Desplegar { que: s.desplegado.clone() })
+    let ancho = if s.desplegado is .Opcion { .. } | .Donde | .Adjuntar { .. } { 200.0 * e.k } else if s.desplegado is .Modelos { ancho_del_menu(e) } else { ANCHO_LISTA }
+    flotar(s, e, ("lista", ancho, !(s.desplegado is .Equipo | .Donde | .Base | .Prompts | .Cola | .Adjuntar { .. })), cerrar, mut v) { entra, mut v => desplegado(s, e, entra, mut v) }
+}
+
+/// Lo que entra de alto en una lista: un `scroll` no se ajusta a lo que tiene.
+priv fn alto_de_lista(filas: u64, e: Estilos, tope: f32) -> ui.Sizing {
+    let fila = if e.movil { 26.0 + 20.0 * e.k } else { 32.0 }
+    .Fixed { pt: std.num.max(std.num.min(fila * filas.to_f32() - 2.0, std.num.min(tope, 320.0)), fila) }
+}
+
+/// Una fila de una lista para elegir, con un tilde en la elegida. `que` es la clave, lo que dice y lo que lo aclara.
+priv fn opcion_de_lista(e: Estilos, que: (str, str, str), cual: Icono, elegida: bool, move msg: Msg, mut v: ui.View<Msg>) { opcion_marcada(e, que, cual, (elegida, if elegida { e.fila_elegida } else { e.fila }), move msg, mut v) }
+
+/// Una de las que se pueden marcar varias lleva solo el tilde.
+priv fn opcion_marcada(e: Estilos, que: (str, str, str), cual: Icono, como: (bool, ui.StyleId), move msg: Msg, mut v: ui.View<Msg>) {
+    let ancho = std.num.min(ANCHO_LISTA, e.ancho - 2.0 * e.al_costado()) - 14.0 - 18.0 - 26.0 * e.k - 26.0 * e.k
+    v.row(que.0, ui.Box { w: .Fill, h: if e.movil && que.2.len() == 0 { .Fixed { pt: 24.0 + 20.0 * e.k } } else if que.2.len() == 0 { .Fixed { pt: 30.0 } } else { .Hug }, gap: 10.0, align: .Center, style: como.1 }) { mut v =>
+        v.on_click(msg)
+        icono(e, "icono", cual, .Apagado, 16.0, mut v)
+        v.col("que", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+            v.text_box("texto", recortar(que.1, e.pt(14.0, 14.0), ancho), .Fill, .Hug, e.chico)
+            if que.2.len() > 0 { v.text_box("detalle", que.2, .Fill, .Hug, e.tenue) }
+        }
+        if como.0 { icono(e, "esta", .Tilde, .Apagado, 14.0, mut v) }
+    }
+}
+
+/// Las filas de los permisos, con lo que explica T3 de cada uno.
+priv fn filas_de_permisos(e: Estilos, posibles: [str], actual: str, mut v: ui.View<Msg>, al_elegir: (str) -> Msg) {
+    for m in posibles { opcion_de_lista(e, ("v-$m", rotulo_de_permisos(m), que_hacen_los_permisos(m)), icono_de_permisos(m), m == actual, al_elegir(m), mut v) }
+}
+
+pub fn que_hacen_los_permisos(modo: str) -> str {
+    match modo {
+        "approval-required" => "Ask before commands and file changes",
+        "auto-accept-edits" => "Auto-approve edits, ask before other actions",
+        "auto" => "The provider approves routine actions",
+        _ => "Allow commands and edits without prompts",
+    }
+}
+
+pub fn icono_de_permisos(modo: str) -> Icono {
+    match modo {
+        "approval-required" => .Candado,
+        "auto-accept-edits" => .Edita,
+        "auto" => .Escudo,
+        _ => .SinEscudo,
+    }
+}

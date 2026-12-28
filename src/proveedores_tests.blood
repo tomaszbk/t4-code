@@ -1,0 +1,189 @@
+namespace t4
+
+priv const EDITOR_PROV: str = "proveedor/centro/panel/cuerpo"
+priv const LISTA_PROV: str = "ajustes/centro/panel/lado/contenido-Providers/proveedores"
+
+priv fn configuracion_copilot() -> Config fails { std.json.Bad } {
+    leer_config(cur(r#"{
+        "providers":[{"driver":"githubCopilot","instanceId":"work","enabled":true,"displayName":"Work","auth":{"status":"authenticated","email":"a@example.com"},"status":"ready",
+          "models":[{"slug":"auto","name":"Copilot Fusion"},{"slug":"m1","name":"Model 1"},{"slug":"custom","isCustom":true}]}],
+        "settings":{"providerInstances":{
+          "work":{"driver":"githubCopilot","enabled":true,"displayName":"Work","usageAccess":"allowed","environment":[{"name":"SECRET","value":"","sensitive":true,"valueRedacted":true}],"config":{"binaryPath":"cp","other":42,"customModels":[{"slug":"custom","name":"My model"}]}},
+          "other":{"driver":"pi","enabled":false,"config":{"launchArgs":"--foo"}}
+        }}
+    }"#))?
+}
+
+test "Providers: editar una cuenta, los modelos y el acceso desde escritorio o celular" {
+    provide { std.sys.Host } {
+        for movil in [false, true] {
+            let b = if movil { celular("") } else { banco_configurado()? }
+            let copilot = configuracion_copilot()?
+            assert copilot.rotulo(elegir("work", "m1")) == "Model 1 · Work"
+            b.avisar(.Configurado { config: copilot })
+            let lista = if movil { "cuerpo/pagina/contenido-Providers/proveedores" } else { LISTA_PROV }
+            if movil {
+                b.tocar("cuerpo/barra/paginas/Settings")
+                b.tocar("cuerpo/pagina/indice/grupo/Providers")
+            } else { b.ajustes("Providers") }
+            assert b.se_ve("$lista/grupo/p-other") && b.se_ve("$lista/grupo/p-work/que/cuenta")
+            b.mesa.app.ordenes.clear()
+            b.tocar("$lista/grupo/p-work")
+            assert b.mesa.app.modal == .Proveedor && !b.se_ve("$EDITOR_PROV/id")
+            if movil {
+                assert b.campos_que_estan() == [Campo.Proveedor { clave: "displayName" }, Campo.Proveedor { clave: "binaryPath" }, Campo.Proveedor { clave: "customModels" }]
+            }
+            for par in [("displayName", "Company"), ("binaryPath", "/opt/bin/copilot"), ("customModels", "custom, second, second")] {
+                actualizar(mut b.mesa.app, al_escribir(.Proveedor { clave: par.0.clone() }, par.1))
+            }
+            b.dibujar()
+            b.tocar("$EDITOR_PROV/uso/cambiar")
+            b.tocar("$EDITOR_PROV/modelos")
+            b.tocar("$EDITOR_PROV/m-auto/cambiar")
+            b.tocar("$EDITOR_PROV/m-m1/subir")
+            b.tocar("$EDITOR_PROV/volver/listo")
+            let c = configuracion_copilot()?
+            c.instancias[0].crudo = c.instancias[0].crudo.replace("42", "43")
+            b.avisar(.Configurado { config: c })
+            b.tocar("$EDITOR_PROV/acciones/guardar")
+            b.tocar("$EDITOR_PROV/acciones/guardar")
+            let enviados = b.preguntado()
+            assert enviados.len() == 1 && enviados[0].0 == "server.updateSettings"
+            let carga = enviados[0].1
+            let mutacion = cur(carga).field("providerInstanceMutation")?
+            let instancia = mutacion.field("instance")?
+            assert txt(mutacion, "operation") == "upsert" && txt(mutacion, "instanceId") == "work"
+            assert txt(instancia, "displayName") == "Company" && txt(instancia, "usageAccess") == "denied"
+            assert txt(instancia.field("config")?, "binaryPath") == "/opt/bin/copilot"
+            assert carga.contains(r#""valueRedacted":true"#) && carga.contains(r#""other":43"#)
+            assert carga.contains(r#""customModels":[{"slug":"custom","name":"My model"},"second"]"#)
+            assert carga.contains(r#""setModelsHidden":[{"provider":"work","model":"auto","hidden":true}]"#)
+            assert carga.contains(r#""setProviderModelOrder":{"provider":"work","modelOrder":["m1","auto","custom"]}"#)
+            let vuelta = b.mesa.app.conf.instancia.vuelta
+            b.avisar(.Dato { de: .ProveedorGuardado { vuelta }, valor: "", error: "Failed" })
+            assert b.se_ve("$EDITOR_PROV/error") && b.mesa.app.conf.instancia.escrito("displayName") == "Company"
+            b.tocar("$EDITOR_PROV/acciones/guardar")
+            b.avisar(.Dato { de: .ProveedorGuardado { vuelta }, valor: "{}", error: "" })
+            assert b.mesa.app.modal == .Ninguno
+        }
+    }
+}
+
+test "Providers: crear otra cuenta, validar el ID y confirmar antes de quitarla" {
+    provide { std.sys.Host } {
+        let b = banco_configurado()?
+        b.ajustes("Providers")
+        b.tocar("$LISTA_PROV/cabeza/nuevo")
+        b.tocar("$EDITOR_PROV/codex")
+        assert b.mesa.app.conf.instancia.escrito("id") == "codex-2" && b.se_ve("$EDITOR_PROV/shadowHomePath")
+        for id in ["9wrong", "with spaces", "codex", "claudeAgent"] {
+            actualizar(mut b.mesa.app, prov(.Escribir { clave: "id", texto: id.clone() }))
+            b.tocar("$EDITOR_PROV/acciones/guardar")
+            assert b.se_ve("$EDITOR_PROV/error") && b.preguntado().is_empty()
+        }
+        for x in [("id", "office"), ("displayName", "Office"), ("shadowHomePath", "~/.office"), ("launchArgs", "--arg")] {
+            actualizar(mut b.mesa.app, prov(.Escribir { clave: x.0.clone(), texto: x.1.clone() }))
+        }
+        b.dibujar()
+        b.tocar("$EDITOR_PROV/acciones/guardar")
+        let carga = b.preguntado()[0].1.clone()
+        assert carga.contains(r#""operation":"create","instanceId":"office""#) && carga.contains(r#""driver":"codex","enabled":true"#)
+        assert carga.contains(r#""setupMode":"existing""#) && carga.contains(r#""shadowHomePath":"~/.office""#) && carga.contains(r#""launchArgs":"--arg""#)
+        let vuelta = b.mesa.app.conf.instancia.vuelta
+        b.golpe(.Key { key: .Escape })
+        b.avisar(.Configurado { config: configuracion_copilot()? })
+        b.tocar("$LISTA_PROV/grupo/p-other")
+        b.avisar(.Dato { de: .ProveedorGuardado { vuelta }, valor: "{}", error: "" })
+        assert b.mesa.app.modal == .Proveedor && b.mesa.app.conf.instancia.escrito("launchArgs") == "--foo"
+        b.mesa.app.ordenes.clear()
+        b.tocar("$EDITOR_PROV/quitar")
+        assert b.preguntado().is_empty()
+        b.tocar("$EDITOR_PROV/acciones/guardar")
+        assert b.preguntado()[0].1 == r#"{"patch":{},"providerInstanceMutation":{"operation":"remove","instanceId":"other"}}"#
+    }
+}
+
+test "Providers: respetar límites, cambios de otra sesión y cuentas retiradas" {
+    provide { std.sys.Host } {
+        let b = banco_configurado()?
+        let c = leer_config(cur(r#"{"managedPolicy":{"limits":{"providers":{"allowedDrivers":["codex"],"lockedInstanceFields":{"codex":["config.binaryPath","usageAccess"]}}},"lockedSettings":["providerInstances.pi"]},
+            "settings":{"providerInstances":{"pi":{"driver":"pi"},"mine":{"driver":"codex","enabled":true,"config":{"binaryPath":"managed"}}}}}"#))?
+        b.avisar(.Configurado { config: c.clone() })
+        b.ajustes("Providers")
+        assert !b.se_ve("$LISTA_PROV/grupo/p-pi/cambiar")
+        b.tocar("$LISTA_PROV/grupo/p-mine")
+        assert !b.se_ve("$EDITOR_PROV/binaryPath") && b.se_ve("$EDITOR_PROV/homePath") && !b.se_ve("$EDITOR_PROV/uso")
+        c.instancias.clear()
+        b.avisar(.Configurado { config: c })
+        b.tocar("$EDITOR_PROV/acciones/guardar")
+        assert b.se_ve("$EDITOR_PROV/error") && b.preguntado().is_empty()
+    }
+}
+
+test "Providers: abrir el inicio de sesión es explícito y se puede cancelar" {
+    provide { std.sys.Host } {
+        let b = banco_configurado()?
+        let c = configuracion_copilot()?
+        c.proveedores[0].programa = ProgramaProveedor { autenticar: true, ultima: "2.0" }
+        b.avisar(.Configurado { config: c })
+        b.ajustes("Providers")
+        b.mesa.app.ordenes.clear()
+        b.tocar("$LISTA_PROV/grupo/p-work")
+        b.tocar("$EDITOR_PROV/cuenta")
+        let vuelta = b.mesa.app.conf.instancia.vuelta
+        let de = Consulta.PrepararProveedor { vuelta, instalacion: false, actualizar: false }
+        assert b.preguntado() == [("asomarse", "provider.auth.subscribe")]
+        b.avisar(.Dato { de: de.clone(), valor: r#"{"instanceId":"work","phase":"idle","methods":[{"id":"device","name":"Use a browser"}]}"#, error: "" })
+        b.tocar("$EDITOR_PROV/metodo-device")
+        assert b.preguntado() == [("provider.auth.start", r#"{"instanceId":"work","methodId":"device"}"#)]
+        b.avisar(.Dato { de: de.clone(), valor: r#"{"instanceId":"work","phase":"waiting","flowId":"f","interaction":{"type":"deviceCode","id":"d","url":"https://example.com/login","userCode":"1234"}}"#, error: "" })
+        assert b.se_ve("$EDITOR_PROV/codigo") && b.se_ve("$EDITOR_PROV/abrir") && b.mesa.app.ordenes.is_empty()
+        b.tocar("$EDITOR_PROV/ver")
+        assert b.preguntado() == [("asomarse", "provider.auth.subscribe")]
+        b.avisar(.Dato { de: de.clone(), valor: r#"{"instanceId":"work","phase":"waiting","flowId":"f","interaction":{"type":"browser","id":"x","url":"file:///local","requiresConsent":true}}"#, error: "" })
+        assert !b.se_ve("$EDITOR_PROV/abrir")
+        b.tocar("$EDITOR_PROV/parar")
+        assert b.preguntado() == [("provider.auth.cancel", r#"{"instanceId":"work","flowId":"f"}"#)]
+        b.avisar(.Dato { de, valor: r#"{"instanceId":"work","phase":"cancelled"}"#, error: "" })
+        assert b.preguntado() == [("conocer", "")]
+        b.tocar("$EDITOR_PROV/actualizar")
+        assert b.preguntado() == [("server.updateProvider", r#"{"instanceId":"work","provider":"githubCopilot"}"#)]
+    }
+}
+
+test "Providers: instalar sólo el programa que admite el servidor" {
+    provide { std.sys.Host } {
+        let b = banco_configurado()?
+        let c = leer_config(cur(r#"{"providers":[{"driver":"githubCopilot","instanceId":"work","enabled":true,"installed":false,"setup":{"canInstall":true}}],"settings":{"providerInstances":{"work":{"driver":"githubCopilot","enabled":true}}}}"#))?
+        b.avisar(.Configurado { config: c })
+        b.ajustes("Providers")
+        b.mesa.app.ordenes.clear()
+        b.tocar("$LISTA_PROV/grupo/p-work")
+        b.tocar("$EDITOR_PROV/instalar")
+        assert b.preguntado() == [("provider.install.start", r#"{"instanceId":"work"}"#)]
+        let de = Consulta.PrepararProveedor { vuelta: b.mesa.app.conf.instancia.vuelta, instalacion: true, actualizar: false }
+        b.avisar(.Dato { de, valor: r#"{"driver":"githubCopilot","phase":"downloading","operationId":"a"}"#, error: "" })
+        b.tocar("$EDITOR_PROV/parar")
+        assert b.preguntado() == [("provider.install.cancel", r#"{"instanceId":"work","operationId":"a"}"#)]
+    }
+}
+
+test "Providers: ChatGPT crea una cuenta separada y Codex conserva su carpeta" {
+    provide { std.sys.Host } {
+        let b = banco_configurado()?
+        b.ajustes("Providers")
+        b.tocar("$LISTA_PROV/cabeza/nuevo")
+        b.tocar("$EDITOR_PROV/chatgpt")
+        let id = b.mesa.app.conf.instancia.id.clone()
+        assert id.starts_with("codex_") && !b.se_ve("$EDITOR_PROV/id") && !b.se_ve("$EDITOR_PROV/homePath")
+        actualizar(mut b.mesa.app, prov(.Escribir { clave: "displayName", texto: "Work" }))
+        b.dibujar()
+        b.tocar("$EDITOR_PROV/acciones/guardar")
+        let carga = b.preguntado()[0].1.clone()
+        let mutacion = cur(carga).field("providerInstanceMutation")?
+        assert txt(mutacion, "operation") == "create" && txt(mutacion, "instanceId") == id
+        let instancia = mutacion.field("instance")?
+        assert txt(instancia, "driver") == "codex" && txt(instancia, "displayName") == "ChatGPT - Work"
+        assert txt(instancia.field("config")?, "setupMode") == "managed" && si(instancia.field("config")?, "enabled")
+    }
+}

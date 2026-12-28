@@ -1,0 +1,281 @@
+/// El campo del mensaje de la computadora: que parta los renglones, crezca, y se escriba como en cualquier otro.
+namespace t4
+
+pub fn Banco.tecla(mut b: Banco, key: ui.KeyIn, mods: ui.Mods) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } { b.golpe(.Key { key, mods }) }
+
+pub fn Banco.poner(mut b: Banco, texto: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } { b.golpe(.Commit { text: texto.clone() }) }
+
+pub fn Banco.mensaje(b: Banco) -> str { b.mesa.app.borrador.texto.clone() }
+
+/// Un hilo abierto y el cursor en el mensaje.
+pub fn banco_escribiendo() -> Banco needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } {
+    let b = banco_de_ejemplo("")
+    let _ = b.medir(1440.0, 900.0)
+    b.golpe(.Focus { id: id_de("$COMP/campo") })
+    b
+}
+
+priv const CMD: ui.Mods = ui.Mods { cmd: true }
+priv const SHIFT: ui.Mods = ui.Mods { shift: true }
+
+test "un mensaje largo baja de renglón, crece hasta un tope y después se desplaza" {
+    provide { std.sys.Host } {
+        let b = banco_escribiendo()
+        let vacio = b.rect("$COMP/campo").h
+        // Vacío entran dos renglones, como en T3.
+        assert vacio == 55.5
+        b.poner("Una línea corta")
+        assert b.rect("$COMP/campo").h == vacio
+        b.poner(" que sigue y sigue con muchas palabras más para que no entre en el ancho de la caja, así baja sola al renglón de abajo sin cortar ninguna palabra por la mitad, y después baja otra vez")
+        let crecido = b.rect("$COMP/campo").h
+        assert crecido > vacio
+        // El cursor queda en el último renglón, adentro del campo.
+        let (campo, cursor) = (b.rect("$COMP/campo"), b.rect("$COMP/campo/lugar/cursor"))
+        assert cursor.y > campo.y + 40.0 && cursor.y + cursor.h <= campo.y + campo.h && cursor.x < campo.x + campo.w
+        for _ in 0..30u64 { b.tecla(.Enter, SHIFT) }
+        b.poner("fin")
+        campo = b.rect("$COMP/campo")
+        assert campo.h == 210.0
+        cursor = b.rect("$COMP/campo/lugar/cursor")
+        assert cursor.y >= campo.y && cursor.y + cursor.h <= campo.y + campo.h
+        // Con la rueda se vuelve arriba sin mover el cursor; al escribir, la vista vuelve a él.
+        b.golpe(.Wheel { x: campo.x + 50.0, y: campo.y + 50.0, dy: -4000.0, precise: true })
+        assert !b.se_ve("$COMP/campo/lugar/cursor")
+        b.poner("!")
+        assert b.se_ve("$COMP/campo/lugar/cursor") && b.mensaje().ends_with("fin!")
+        // Vacío otra vez, vuelve a su tamaño.
+        b.tecla(.Char { ch: 'a' }, CMD)
+        b.tecla(.Backspace, ui.Mods {})
+        assert b.mensaje() == "" && b.rect("$COMP/campo").h == vacio
+    }
+}
+
+test "partir: en los espacios, sin perder nada, y una palabra enorme donde llegue" {
+    provide { std.sys.Host } {
+        let v = ui.View.new<Msg>(16, 800.0, 600.0)
+        let letra = ui.Font.sized(14.0, ui.FACE_REGULAR)
+        let letras = letras_de(letra, mut v)
+        let casos = ["", "hola", "uno dos tres cuatro cinco seis siete ocho nueve diez", "a\n\nb\n", "palabralarguisimaquenoentraenningunrenglondeestos y otra", "ñandú 日本語日本語日本語日本語 👩‍👩‍👧‍👦👩‍👩‍👧‍👦👩‍👩‍👧‍👦👩‍👩‍👧‍👦", "\tcon tabulación"]
+        for t in casos {
+            let f = partir(t, 120.0, letra, letras, mut v)
+            let junto = ""
+            for i in 0..f.renglones.len() {
+                let r = f.renglones[i]
+                junto = "$junto${t[r.desde..r.hasta]}"
+                if i + 1 < f.renglones.len() && f.renglones[i + 1].desde > r.hasta { junto = "$junto\n" }
+                // Lo que se pasa del ancho es solo el espacio del final.
+                let visto = partir(t[r.desde..r.hasta].trim(), 100000.0, letra, letras, mut v)
+                assert visto.renglones[0].ancho <= 120.0
+            }
+            assert junto == t
+        }
+        let f = partir("uno dos tres cuatro cinco", 60.0, letra, letras, mut v)
+        assert f.renglones.len() > 2 && "uno dos tres cuatro cinco".byte(f.renglones[1].desde - 1) == 32
+    }
+}
+
+test "Enter manda, Shift+Enter baja de renglón" {
+    provide { std.sys.Host } {
+        let b = banco_escribiendo()
+        b.mesa.app.ordenes.clear()
+        b.poner("uno")
+        b.tecla(.Enter, SHIFT)
+        b.poner("dos")
+        assert b.mensaje() == "uno\ndos" && b.mandado().is_empty()
+        b.tecla(.Enter, ui.Mods {})
+        assert b.mensaje() == ""
+        let mandado = b.mandado()
+        assert mandado.len() > 0 && mandado[0].contains(r#"uno\ndos"#)
+    }
+}
+
+test "se edita en el medio: flechas, palabras, selección, borrar y deshacer" {
+    provide { std.sys.Host } {
+        let b = banco_escribiendo()
+        b.poner("hola mundo cruel")
+        b.tecla(.Left, ui.Mods { opt: true })
+        assert b.mesa.app.escritura.cursor == 11
+        b.poner("tan ")
+        assert b.mensaje() == "hola mundo tan cruel"
+        b.tecla(.Backspace, ui.Mods { opt: true })
+        assert b.mensaje() == "hola mundo cruel"
+        // Seleccionar y escribir encima.
+        b.tecla(.Left, ui.Mods { opt: true, shift: true })
+        assert b.mesa.app.seleccion() == (5u64, 11u64)
+        b.poner("gente ")
+        assert b.mensaje() == "hola gente cruel"
+        b.tecla(.Char { ch: 'z' }, CMD)
+        assert b.mensaje() == "hola mundo cruel"
+        b.tecla(.Char { ch: 'z' }, ui.Mods { cmd: true, shift: true })
+        assert b.mensaje() == "hola gente cruel"
+        // Un espacio llega como tecla.
+        b.tecla(.Space, ui.Mods {})
+        assert b.mensaje() == "hola gente  cruel"
+        b.tecla(.Char { ch: 'a' }, CMD)
+        b.tecla(.Char { ch: 'x' }, CMD)
+        assert b.mensaje() == "" && b.mesa.app.copiar == "hola gente  cruel"
+        // Pegar se lo pide a la ventana.
+        b.tecla(.Char { ch: 'v' }, CMD)
+        assert b.mesa.app.escritura.pegar
+        b.mesa.app.escritura.pegar = false
+        b.golpe(.Focus { id: id_de("$COMP/campo") })
+        actualizar(mut b.mesa.app, .Compositor { toque: .Pegar { rutas: [], texto: "uno\r\ndos" } })
+        assert b.mensaje() == "uno\ndos"
+        // Si el texto lo cambia otro, el cursor va al final.
+        b.mesa.app.borrador.texto = "otro texto"
+        b.poner("!")
+        assert b.mensaje() == "otro texto!"
+    }
+}
+
+test "arriba y abajo van por los renglones que se ven" {
+    provide { std.sys.Host } {
+        let b = banco_escribiendo()
+        b.poner("primero largo\nsi\ntercero largo")
+        b.tecla(.Up, ui.Mods {})
+        assert b.mesa.app.escritura.cursor == 16
+        // Pasa por el corto y vuelve a la altura de antes.
+        b.tecla(.Up, ui.Mods {})
+        assert b.mesa.app.escritura.cursor == 13
+        b.tecla(.Up, ui.Mods {})
+        assert b.mesa.app.escritura.cursor == 0
+        b.tecla(.Down, ui.Mods { cmd: true, shift: true })
+        assert b.mesa.app.seleccion() == (0u64, 30u64)
+        b.tecla(.Home, ui.Mods {})
+        assert b.mesa.app.escritura.cursor == 17
+        b.tecla(.End, ui.Mods {})
+        assert b.mesa.app.escritura.cursor == 30
+    }
+}
+
+test "el mouse pone el cursor, arrastra, y con dos toques elige la palabra" {
+    provide { std.sys.Host } {
+        let b = banco_escribiendo()
+        b.poner("primero segundo\ntercero")
+        let r = b.rect("$COMP/campo")
+        b.golpe(.Down { x: r.x + 9.0, y: r.y + 12.0 })
+        assert b.mesa.app.escritura.cursor == 0
+        // Hasta el final del segundo renglón.
+        b.golpe(.Move { x: r.x + 400.0, y: r.y + 40.0 })
+        assert b.mesa.app.seleccion() == (0u64, 23u64)
+        b.golpe(.Up { x: r.x + 400.0, y: r.y + 40.0 })
+        b.golpe(.Move { x: r.x + 20.0, y: r.y + 12.0 })
+        assert b.mesa.app.seleccion() == (0u64, 23u64)
+        b.tecla(.Right, ui.Mods {})
+        assert b.mesa.app.seleccion() == (23u64, 23u64)
+    }
+}
+
+test "un acento se ve mientras se compone y entra una sola vez" {
+    provide { std.sys.Host } {
+        let b = banco_escribiendo()
+        b.poner("caf")
+        b.golpe(.Preedit { text: "´", cursor_start: 2, cursor_end: 2 })
+        assert b.mensaje() == "caf" && b.mesa.app.texto_a_la_vista() == "caf´"
+        b.golpe(.Commit { text: "é", composed: true })
+        assert b.mensaje() == "café" && b.mesa.app.texto_a_la_vista() == "café"
+    }
+}
+
+test "lo que se completa va donde está el cursor" {
+    provide { std.sys.Host } {
+        let b = banco_escribiendo()
+        b.poner("mirá  por favor")
+        for _ in 0..10u64 { b.tecla(.Left, ui.Mods {}) }
+        b.poner("@app")
+        b.mesa.app.llegaron_archivos("app", r#"{"entries":[{"path":"src/app.ts","kind":"file"}]}"#)
+        b.dibujar()
+        assert b.mesa.app.sugerencias.len() == 1
+        b.tecla(.Enter, ui.Mods {})
+        assert b.mensaje() == "mirá @src/app.ts  por favor" && b.mesa.app.sugerencias.is_empty()
+    }
+}
+
+test "citas inline: un paso por flecha, Backspace, Delete y deshacer y rehacer" {
+    provide { std.sys.Host } {
+        let b = banco_escribiendo()
+        let ref = cita_de_prueba("pasaje", "nota").enlace()
+        b.poner("uno")
+        b.mesa.app.desplegado = .Comentario { indice: 0, cita: cita_de_prueba("pasaje", "nota") }
+        b.mesa.app.tocar(.ConfirmarComentarioCita)
+        b.dibujar()
+        let t = "uno $ref"
+        assert b.mensaje() == t && b.mesa.app.cursor_del_mensaje() == t.len()
+        b.cmd('z', false)
+        assert b.mensaje() == "uno"
+        b.cmd('z', true)
+        assert b.mensaje() == t
+        b.tecla(.Left, ui.Mods {})
+        assert b.mesa.app.cursor_del_mensaje() == 4
+        b.tecla(.Right, ui.Mods {})
+        assert b.mesa.app.cursor_del_mensaje() == t.len()
+        b.tecla(.Backspace, ui.Mods {})
+        assert b.mensaje() == "uno "
+        b.cmd('z', false)
+        assert b.mensaje() == t && b.mesa.app.cursor_del_mensaje() == t.len()
+        b.tecla(.Left, ui.Mods {})
+        b.tecla(.Delete, ui.Mods {})
+        assert b.mensaje() == "uno "
+        b.cmd('z', false)
+        assert b.mensaje() == t && b.mesa.app.cursor_del_mensaje() == 4
+        b.cmd('z', true)
+        assert b.mensaje() == "uno "
+    }
+}
+
+test "citas inline: copiar y cortar con texto limpio, pegar el enlace y seleccionar arrastrando" {
+    provide { std.sys.Host } {
+        let b = banco_escribiendo()
+        let ref = cita_de_prueba("pasaje", "nota").enlace()
+        let t = "antes $ref después"
+        b.mesa.app.tocar(.Pegar { rutas: [], texto: t.clone() })
+        b.dibujar()
+        let r = b.rect(CHIP_ESCRITORIO)
+        let y = r.y + r.h / 2.0
+        b.golpe(.Down { x: r.x + 1.0, y })
+        assert b.mesa.app.cursor_del_mensaje() == 6
+        b.golpe(.Move { x: r.x + r.w - 1.0, y })
+        b.golpe(.Up { x: r.x + r.w - 1.0, y })
+        assert b.mesa.app.seleccion() == (6, 6 + ref.len()) && !b.se_ve(EDITOR_CITA)
+        b.cmd('c', false)
+        assert b.mesa.app.copiar == "nota" && b.mesa.app.con_fotos_copiadas("nota") == ref
+        b.mesa.app.tocar(.Pegar { rutas: [], texto: "nota" })
+        assert b.mensaje() == t
+        b.dibujar()
+        b.cmd('a', false)
+        b.cmd('x', false)
+        assert b.mensaje().is_empty() && b.mesa.app.copiar == "antes nota después"
+        b.mesa.app.tocar(.Pegar { rutas: [], texto: "antes nota después" })
+        assert b.mensaje() == t && b.mesa.app.borrador.mensaje("", .Ya).texto == t
+        b.dibujar()
+        b.golpe(.Down { x: r.x + r.w - 1.0, y })
+        assert b.mesa.app.cursor_del_mensaje() == 6 + ref.len()
+        b.golpe(.Up { x: r.x + r.w - 1.0, y })
+        assert b.mesa.app.desplegado is .Comentario { indice: 0, .. }
+    }
+}
+
+test "citas inline: el chip y sus iconos se recortan con el primer renglón al desplazar" {
+    provide { std.sys.Host } {
+        let b = banco_escribiendo()
+        let ref = cita_de_prueba("pasaje", "nota").enlace()
+        b.poner("$ref resto${"\ntexto".repeat(20)}")
+        let campo = b.rect("$COMP/campo")
+        let (x, y) = (campo.x + 100.0, campo.y + 40.0)
+        b.golpe(.Wheel { x, y, dy: -4000.0, precise: true })
+        let inicio = b.rect(CHIP_ESCRITORIO)
+        assert inicio.y == campo.y + ORILLA_Y
+        for dy in [6.0f32, 12.0f32] {
+            b.golpe(.Wheel { x, y, dy, precise: true })
+            let r = b.rect(CHIP_ESCRITORIO)
+            assert r.y < campo.y && r.y + r.h > campo.y
+            assert std.f32.abs(r.y - inicio.y + b.mesa.app.escritura.corrido) < 0.1
+            for pieza in ["comillas", "que", "editar"] {
+                let p = b.rect("$CHIP_ESCRITORIO/$pieza")
+                assert p.y + p.h > campo.y && p.y < campo.y + campo.h
+            }
+        }
+        b.golpe(.Wheel { x, y, dy: 12.0, precise: true })
+        assert !b.se_ve(CHIP_ESCRITORIO)
+    }
+}

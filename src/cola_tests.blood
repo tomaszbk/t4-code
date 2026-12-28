@@ -1,0 +1,279 @@
+namespace t4
+
+priv const PIE_COLA: str = "$CHAT/mensajes-s1:h/cola"
+
+/// Como en la conexión real, las novedades actualizan la misma escena que recibe los clics.
+priv fn Banco.trama_cola(mut b: Banco, mut s: Sesion, valores: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } fails { Corte, std.json.Bad } {
+    s.recibir("{\"_tag\":\"Chunk\",\"requestId\":\"2\",\"values\":[$valores]}")?
+    for a in move std.mem.take(mut s.avisos) { b.avisar(move a) }
+}
+
+test "cola de usuario entre avisos, foto y eventos en ambos órdenes después de reconectar" {
+    provide { std.sys.Host } {
+        let b = banco_con_hilo()?
+        let s = Sesion { direccion: "http://srv", hilo: "h" }
+        s.empezar()
+        b.trama_cola(mut s, r#"{"kind":"snapshot","sequence":2,"projection":{"turnItems":[],"runs":[
+            {"id":"rA","userMessageId":"a","ordinal":1,"status":"queued"},
+            {"id":"aviso","userMessageId":"m","ordinal":2,"status":"queued"},
+            {"id":"rB","userMessageId":"b","ordinal":3,"status":"queued"}],
+            "messages":[{"id":"a","role":"user","text":"A"},{"id":"m","role":"user","delegatedCompletion":{}},{"id":"b","role":"user","text":"B"}]}}"#)?
+        assert b.mesa.app.cola_de_usuario() == [0u64, 2] && !b.se_ve("$PIE_COLA/q-aviso")
+        b.mesa.app.ordenes.clear()
+        b.tocar("$PIE_COLA/q-rA/acciones/bajar")
+        let mover = b.mandado()
+        assert mover.len() == 1 && mover[0].contains(r#""runId":"rA","beforeRunId":null"#)
+        b.avisar(.Cambio { enlace: .Cortado })
+        let otra = Sesion { direccion: "http://srv", hilo: "h", vista: b.mesa.app.vista.clone() }
+        otra.empezar()
+        b.avisar(.Cambio { enlace: .EnLinea })
+        b.trama_cola(mut otra, r#"{"kind":"event","sequence":3,"event":{"type":"message.updated","payload":{"id":"n","role":"user","notification":{},"text":"hidden"}}},
+            {"kind":"event","sequence":4,"event":{"type":"run.created","payload":{"id":"aviso2","status":"queued","userMessageId":"n","ordinal":4}}},
+            {"kind":"event","sequence":5,"event":{"type":"run.created","payload":{"id":"aviso3","status":"queued","userMessageId":"o","ordinal":5}}}"#)?
+        assert !b.se_ve("$PIE_COLA/q-aviso2") && !b.se_ve("$PIE_COLA/q-aviso3")
+        b.trama_cola(mut otra, r#"{"kind":"event","sequence":6,"event":{"type":"message.updated","payload":{"id":"o","role":"user","delegatedCompletion":{},"text":"hidden"}}},
+            {"kind":"event","sequence":7,"event":{"type":"run.updated","payload":{"id":"rA","status":"cancelled","userMessageId":"a"}}},
+            {"kind":"event","sequence":8,"event":{"type":"run.updated","payload":{"id":"rB","status":"running","userMessageId":"b"}}}"#)?
+        assert b.mesa.app.cola_de_usuario().is_empty() && !b.se_ve(PIE_COLA)
+        b.mesa.app.ordenes.clear()
+        for id in ["aviso", "aviso2", "aviso3"] {
+            actualizar(mut b.mesa.app, comp(.Sacar { corrida: id.clone() }))
+            actualizar(mut b.mesa.app, comp(.Adelantar { corrida: id.clone() }))
+            actualizar(mut b.mesa.app, comp(.Corregir { corrida: id.clone() }))
+            actualizar(mut b.mesa.app, comp(.Ordenar { corrida: id.clone(), hacia: .Arriba }))
+        }
+        actualizar(mut b.mesa.app, comp(.Seguir))
+        assert b.mandado().is_empty() && b.mesa.app.borrador.corrige.is_empty()
+    }
+}
+
+test "cola y guía durante Stop, su cancelación y las dos compactaciones" {
+    provide { std.sys.Host } {
+        let b = banco_con_hilo()?
+        let s = Sesion { direccion: "http://srv", hilo: "h" }
+        s.empezar()
+        b.trama_cola(mut s, r#"{"kind":"snapshot","projection":{"turnItems":[],"runs":[
+            {"id":"r","userMessageId":"a","status":"running","activeAttemptId":"i","providerThreadId":"pt"},
+            {"id":"q","userMessageId":"b","ordinal":1,"status":"queued"},
+            {"id":"orden","userMessageId":"c","ordinal":2,"status":"queued"},
+            {"id":"aparte","userMessageId":"d","ordinal":3,"status":"queued","freshContext":true}],
+            "messages":[{"id":"a","role":"user","text":"go"},{"id":"b","role":"user","text":"B"},{"id":"c","role":"user","text":"/context all"},{"id":"d","role":"user","text":"D"}],
+            "providerThreads":[{"id":"pt","providerSessionId":"s"}],
+            "providerTurns":[{"id":"pt1","runAttemptId":"i","status":"running"}],
+            "providerSessions":[{"id":"s","capabilities":{"turns":{"supportsActiveSteering":true}}},{"id":"other","capabilities":{"turns":{"supportsActiveSteering":false}}}]}}"#)?
+        assert b.se_ve("$PIE_COLA/q-q/acciones/ya") && !b.se_ve("$PIE_COLA/q-aparte/acciones/ya")
+        b.mesa.app.ordenes.clear()
+        b.tocar("$COMP/controles/frenar")
+        let clave = b.clave_de_la_orden()
+        assert clave > 0 && !b.se_ve("$PIE_COLA/q-q/acciones/ya") && b.se_ve("$PIE_COLA/q-orden/acciones/ya")
+        b.avisar(.Contestado { clave, error: "Rejected" })
+        assert b.se_ve("$PIE_COLA/q-q/acciones/ya")
+        b.tocar("$COMP/controles/frenar")
+        b.mesa.app.ordenes.clear()
+        b.escribir("$COMP/campo", "", "text")
+        assert !b.se_ve("$COMP/controles/encolar") && !b.se_ve("$COMP/controles/guiar")
+        actualizar(mut b.mesa.app, comp(.Adelantar { corrida: "q" }))
+        assert b.mandado().is_empty()
+        b.tecla(.Enter, ui.Mods {})
+        assert b.mandado()[0].contains("queue_after_active")
+        b.trama_cola(mut s, r#"{"kind":"event","event":{"type":"turn-item.updated","payload":{"id":"stop","type":"run_interrupt_request","runId":"r","status":"pending"}}}"#)?
+        assert b.mesa.app.entrega(false) is .Cola
+        b.trama_cola(mut s, r#"{"kind":"event","event":{"type":"turn-item.updated","payload":{"id":"stop","type":"run_interrupt_request","runId":"r","status":"cancelled"}}}"#)?
+        assert b.mesa.app.entrega(false) is .Guiar
+        b.trama_cola(mut s, r#"{"kind":"event","event":{"type":"turn-item.updated","payload":{"id":"compact","type":"compaction","runId":"r","status":"running"}}}"#)?
+        assert b.mesa.app.entrega(false) is .Cola && !b.se_ve("$PIE_COLA/q-q/acciones/ya")
+        b.trama_cola(mut s, r#"{"kind":"event","event":{"type":"provider-session.updated","payload":{"id":"s","capabilities":{"turns":{"supportsActiveSteering":true,"activeSteeringDuringCompaction":true}}}}}"#)?
+        assert b.mesa.app.entrega(false) is .Guiar && b.se_ve("$PIE_COLA/q-q/acciones/ya")
+        b.trama_cola(mut s, r#"{"kind":"event","event":{"type":"provider-turn.updated","payload":{"id":"pt1","runAttemptId":"i","status":"completed"}}}"#)?
+        assert !b.se_ve("$PIE_COLA/q-q/acciones/ya")
+        b.trama_cola(mut s, r#"{"kind":"event","event":{"type":"message.updated","payload":{"id":"a","role":"user","text":" /COMPACT "}}}"#)?
+        assert b.mesa.app.entrega(false) is .Cola && b.se_ve("$PIE_COLA/q-aparte/acciones/ya")
+        b.mesa.app.ordenes.clear()
+        b.tocar("$PIE_COLA/q-aparte/acciones/ya")
+        let orden = b.mandado()
+        assert orden.len() == 1 && orden[0].contains("queued-message.promote-to-steer") && orden[0].contains(r#""targetRunId":"r""#)
+        b.trama_cola(mut s, r#"{"kind":"event","event":{"type":"message.updated","payload":{"id":"a","role":"user","text":"go"}}}"#)?
+        b.escribir("$COMP/campo", "", "/context all")
+        assert b.mesa.app.entrega(false) is .Cola && b.mesa.app.entrega(true) is .Cola
+        b.escribir("$COMP/campo", "/context all", "/src/a.ts")
+        assert b.mesa.app.entrega(false) is .Guiar
+    }
+}
+
+test "atajos de cola respetan foco, plataforma, selección y borrador" {
+    provide { std.sys.Host } {
+        let b = banco_con_hilo()?
+        let cola: Vec<EnCola> = [
+            EnCola { corrida: "aviso", mensaje: "m", automatico: true, texto: "hidden" }
+            EnCola { corrida: "a", mensaje: "a", posicion: 1, texto: "A" }
+            EnCola { corrida: "b", mensaje: "b", posicion: 2, texto: "B" }
+        ]
+        b.avisar(.Foto { hilo: "h", items: [], subagentes: [], cola })
+        let ctrl = ui.Mods { ctrl: true }
+        let mod_shift = ui.Mods { cmd: !std.os.linux(), ctrl: std.os.linux(), shift: true }
+        b.mesa.app.ordenes.clear()
+        b.tecla(.Enter, ctrl)
+        let primera = b.clave_de_la_orden()
+        b.tecla(.Enter, ctrl)
+        let enviadas = b.mandado()
+        assert enviadas.len() == 1 && enviadas[0].contains(r#""runId":"a""#)
+        b.avisar(.Contestado { clave: primera, error: "" })
+        b.golpe(.Focus { id: id_de("$COMP/campo") })
+        assert b.mesa.app.accion_de_enter(ctrl, true) == .Some(.Primero)
+        b.tecla(.Enter, ctrl)
+        b.avisar(.Contestado { clave: b.clave_de_la_orden(), error: "" })
+        assert b.mandado()[0].contains("queued-run.start")
+        b.escribir("$COMP/campo", "", "draft")
+        assert b.mesa.app.accion_de_enter(ctrl, false) == .Some(.Primero)
+        assert b.mesa.app.accion_de_enter(ctrl, true) == .Some(.Primero)
+        assert b.mesa.app.accion_de_enter(ui.Mods { cmd: true }, false) == .Some(.Normal)
+        assert b.mesa.app.accion_de_enter(ui.Mods { ctrl: true, shift: true }, true) == .Some(.Primero)
+        if !std.os.linux() {
+            b.tecla(.Enter, ctrl)
+            b.avisar(.Contestado { clave: b.clave_de_la_orden(), error: "" })
+            assert b.mandado()[0].contains("queued-run.start") && b.mesa.app.borrador.texto == "draft"
+        }
+        b.tecla(.Enter, mod_shift)
+        b.avisar(.Contestado { clave: b.clave_de_la_orden(), error: "" })
+        assert b.mandado()[0].contains(r#""runId":"a""#) && b.mesa.app.borrador.texto == "draft"
+        b.tecla(.Up, ui.Mods { opt: true })
+        assert b.mesa.app.borrador.corrige.is_empty()
+        b.mesa.app.escribir_en_el_mensaje("draft", 0, 0)
+        b.dibujar()
+        b.tecla(.Up, ui.Mods { opt: true })
+        assert b.mesa.app.borrador.corrige == "b" && b.mesa.app.borrador.texto == "B"
+        b.tocar("$PIE_COLA/q-b/acciones/dejar")
+        assert b.mesa.app.borrador.texto == "draft"
+        b.golpe(.Focus { id: id_de("cuerpo/barra/cabeza/buscar/filtro") })
+        b.tecla(.Enter, ctrl)
+        assert b.mandado().is_empty() && b.mesa.app.borrador.texto == "draft"
+        b.tocar("$CHAT/cabeza/terminal")
+        b.avisar(.Terminal { evento: r#"{"type":"snapshot","threadId":"h","terminalId":"term-1","snapshot":{"status":"running","history":""}}"# })
+        b.golpe(.Focus { id: campo_de_terminal() })
+        b.mesa.app.ordenes.clear()
+        b.tecla(.Enter, ctrl)
+        b.tecla(.Enter, mod_shift)
+        for m in b.mandado() { assert !m.contains("queued-run") && !m.contains("message.send") }
+        assert b.mesa.app.borrador.texto == "draft"
+    }
+}
+
+test "atajos de cola avanzan solo cuando se acepta el envío y no queda trabajo" {
+    provide { std.sys.Host } {
+        let b = banco_con_hilo()?
+        let mod = ui.Mods { cmd: !std.os.linux(), ctrl: std.os.linux() }
+        b.avisar(.HiloPuesto { hilo: Hilo { id: "h2", proyecto: "p", titulo: "Dos", cambio: "2026-01-01" } })
+        b.avisar(.HiloPuesto { hilo: Hilo { cambio: "2026-02-01", ..hilo_con(b, "r") } })
+        b.escribir("$COMP/campo", "", "follow-up")
+        assert b.mesa.app.accion_de_enter(ui.Mods { ctrl: true }, true) == .Some(.Alterno)
+        b.avisar(.HiloPuesto { hilo: hilo_con(b, "") })
+        b.mesa.app.ordenes.clear()
+        b.tecla(.Enter, mod)
+        let primera = b.clave_de_la_orden()
+        assert b.mandado()[0].contains("follow-up")
+        b.avisar(.Contestado { clave: primera, error: "" })
+        assert b.mesa.app.hilo == "h"
+        b.escribir("$COMP/campo", "", "send")
+        b.avisar(.HiloPuesto { hilo: Hilo { estado: .Espera, ..hilo_con(b, "") } })
+        assert b.mesa.app.accion_de_enter(mod, std.os.linux()) == .Some(.Normal)
+        b.avisar(.HiloPuesto { hilo: hilo_con(b, "") })
+        b.mesa.app.ordenes.clear()
+        b.tecla(.Enter, mod)
+        let rechazo = b.clave_de_la_orden()
+        b.avisar(.Contestado { clave: rechazo, error: "Rejected" })
+        assert b.mesa.app.hilo == "h" && b.mesa.app.borrador.texto == "send"
+        b.mesa.app.ordenes.clear()
+        b.tecla(.Enter, mod)
+        let aceptada = b.clave_de_la_orden()
+        assert aceptada > 0 && b.mesa.app.hilo == "h"
+        b.avisar(.HiloPuesto { hilo: hilo_con(b, "nueva") })
+        b.avisar(.Contestado { clave: aceptada, error: "" })
+        assert b.mesa.app.hilo == "h2"
+        b.empezar_en("s1:p")
+        b.escribir("$COMP/campo", "", "background")
+        b.mesa.app.ordenes.clear()
+        b.tecla(.Enter, mod)
+        let inicio: u64 = 0
+        for o in b.mesa.app.ordenes { if o is .A { encargo: .Lanzar { clave, .. }, .. } { inicio = clave } }
+        assert inicio > 0 && b.mesa.app.borrador.vacio()
+        b.avisar(.Contestado { clave: inicio, error: "" })
+        assert b.mesa.app.nuevo && b.mesa.app.hilo.is_empty()
+    }
+}
+
+test "atajos de cola dejan Enter para un salto cuando enviar necesita Mod" {
+    provide { std.sys.Host } {
+        let b = banco_con_hilo()?
+        b.mesa.app.prefiere.mod_enviar = true
+        b.avisar(.HiloPuesto { hilo: hilo_con(b, "r") })
+        b.escribir("$COMP/campo", "", "line")
+        b.mesa.app.ordenes.clear()
+        b.tecla(.Enter, ui.Mods {})
+        assert b.mesa.app.borrador.texto == "line\n" && b.mandado().is_empty()
+        b.tecla(.Enter, ui.Mods { cmd: !std.os.linux(), ctrl: std.os.linux(), shift: true })
+        assert b.mandado()[0].contains("queue_after_active")
+    }
+}
+
+test "la cola se lee entera al final del chat en la Mac y se abre desde su botón en el celular" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let carpeta = std.sys.Env.var("T4_CAPTURAS") ?? ""
+        for movil in [false, true] {
+            let b = if movil { celular("") } else { banco_con_hilo()? }
+            if movil { b.tocar("$LISTA/hilo-s1:h") }
+            let (w, h) = if movil { (360.0f32, 760.0f32) } else { (1100.0f32, 760.0f32) }
+            b.estirar(w, h)
+            let largo = "After that, check that the migration keeps the old rows and write down what changed so I can read it later without opening the diff."
+            b.avisar(.Foto { hilo: "h", subagentes: [], items: [
+                Item { id: "u", tipo: .Usuario, texto: "Run the migration", mensaje: "u" }, Item { id: "x", tipo: .Asistente, texto: "Running it now.", mensaje: "m1" }
+            ], cola: [EnCola { corrida: "a", mensaje: "a", posicion: 1, texto: largo, retenida: true }, EnCola { corrida: "b", mensaje: "b", posicion: 2, texto: "Then push it" }] })
+            b.vueltas(0)
+            if movil {
+                if !carpeta.is_empty() { assert b.foto("$carpeta/movil-cola-cerrada.png", w, h) }
+                b.tocar("$CHAT/pie/cola")
+                assert b.se_ve("$FLOTA/mensajes/q-a/fila/ya") && !b.se_ve("$FLOTA/mensajes/q-a/acciones") && b.se_ve("$COMP/controles/seguir-cola") && b.se_ve("$FLOTA/pausa/seguir") && b.entra(FLOTA)
+                assert b.rect("$FLOTA/mensajes/q-a/fila/ya").h >= 32.0 && b.rect("$FLOTA/mensajes/q-a/fila/corregir").h >= 44.0
+                if !carpeta.is_empty() { assert b.foto("$carpeta/movil-cola.png", w, h) }
+                b.mantener("$FLOTA/mensajes/q-b/fila/corregir")
+                assert b.se_ve("$FLOTA/mensajes/q-b/acciones/subir") && b.se_ve("$FLOTA/mensajes/q-b/acciones/sacar") && b.entra(FLOTA)
+                if !carpeta.is_empty() { assert b.foto("$carpeta/movil-cola-acciones.png", w, h) }
+                b.tocar("$FLOTA/mensajes/q-b/fila/corregir")
+                assert !b.se_ve(FLOTA) && b.mensaje() == "Then push it" && b.se_ve("$COMP/corrige")
+                if !carpeta.is_empty() { assert b.foto("$carpeta/movil-cola-editando.png", w, h) }
+                continue
+            }
+            let cola = "$CHAT/mensajes-s1:h/cola"
+            // Parada, se sigue con el botón del mensaje, como en T3.
+            assert b.se_ve("$COMP/controles/seguir-cola") && !b.se_ve("$cola/pausa") && !b.se_ve("$CHAT/pie/cola") && b.rect("$cola/q-a/burbuja").h > b.rect("$cola/q-b/burbuja").h + 10.0
+            b.golpe(.Move { x: b.rect("$cola/q-a").x + b.rect("$cola/q-a").w - 60.0, y: b.rect("$cola/q-a").y + 10.0 })
+            if !carpeta.is_empty() { assert b.foto("$carpeta/desktop-cola.png", w, h) }
+            b.tocar("$cola/q-b/acciones/corregir")
+            assert b.mensaje() == "Then push it" && b.se_ve("$cola/q-b/acciones/editando") && !b.se_ve("$cola/q-b/acciones/sacar")
+            if !carpeta.is_empty() { assert b.foto("$carpeta/desktop-cola-editando.png", w, h) }
+            b.tocar("$cola/q-b/acciones/dejar")
+            assert b.mensaje().is_empty() && b.se_ve("$cola/q-b/acciones/sacar")
+        }
+    }
+}
+
+test "Stop usa un fondo rojo y un cuadrado blanco en ambos temas de escritorio" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let dir = std.sys.Env.var("T4_FOTOS_CITAS") ?? ""
+        let b = banco_con_hilo()?
+        b.avisar(.HiloPuesto { hilo: hilo_con(b, "r1") })
+        b.mesa.app.aviso = ""
+        b.estirar(1180.0, 720.0)
+        for oscuro in [true, false] {
+            b.mesa.app.oscuro = oscuro
+            b.dibujar()
+            let r = b.rect("$COMP/controles/frenar")
+            let icono = b.rect("$COMP/controles/frenar/icono")
+            assert r.w == 32.0 && r.h == 32.0 && icono.w == 12.0 && icono.h == 12.0
+            let p = paleta(oscuro, false)
+            let estilo = estilo_frenar(p)
+            assert color_de_tinta(p, .Parar) == 0xffffff
+            assert estilo.bg is .Some(t) && t.r > 0.7 && t.g < 0.15 && t.b < 0.15 && estilo.hover_bg == .Some(hex(p.error))
+            if !dir.is_empty() { assert b.foto("$dir/stop-$oscuro.png", 1180.0, 720.0) }
+        }
+    }
+}

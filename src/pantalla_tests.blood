@@ -1,0 +1,357 @@
+/// Dónde queda la conversación: en el medio, como en T3, y sin chocar con la tarjeta.
+namespace t4
+
+/// Lo que se ve en una ventana de esta medida: el aire entre la barra y el chat, y entre el chat y lo que sigue.
+@derive(Copy)
+priv struct Medida { izquierda: f32, columna: f32, derecha: f32, al_costado: bool }
+
+/// Cambia la ventana de tamaño como la de verdad (`main.blood`): `ui` acomoda lo ya dibujado, y se dibuja de nuevo solo si
+/// `medirse` lo pide.
+pub fn Banco.estirar(mut b: Banco, w: f32, h: f32) {
+    b.escena.input_with(mut b.mesa, .Resize { width: w, height: h }, pintar, anotar)
+    let _ = b.escena.step_outline_with(b.mesa, mut b.casco, ui.OutlineText {}, pintar)
+    if b.mesa.app.medirse(b.escena.rect_of(ui.key("raiz"))) { b.dibujar() }
+}
+
+pub fn Banco.medir(mut b: Banco, w: f32, h: f32) -> Medida needs { std.r#test.Asserts } {
+    b.estirar(w, h)
+    let caja = b.rect(COMP)
+    let plegada = !b.se_ve("cuerpo/barra")
+    let desde = if plegada { 0.0f32 } else { b.rect("cuerpo/barra").w + 1.0 }
+    let ficha = b.escena.rect_of(id_de("flotante/ficha"))
+    // Los mensajes, la espera y el compositor van en la misma columna.
+    let turno = b.rect("$CHAT/mensajes-s1:a/turno-r1")
+    assert std.f32.abs(turno.x - caja.x) < 0.6 && std.f32.abs(turno.w - caja.w) < 0.6
+    let espera = b.rect("$CHAT/pie/espera")
+    assert std.f32.abs(espera.x - caja.x) < 0.6 && std.f32.abs(espera.w - caja.w) < 0.6
+    // El encabezado sigue a la izquierda, contra la barra o contra los botones que la abren.
+    let proyecto = b.rect("$CHAT/cabeza/insignia")
+    assert std.f32.abs(proyecto.x - desde - if plegada { 182.0 } else { 18.0 }) < 0.6
+    let hasta = if ficha is .Some(f) { f.x } else { w }
+    Medida { izquierda: caja.x - desde, columna: caja.w, derecha: hasta - caja.x - caja.w, al_costado: ficha is .Some(_) }
+}
+
+pub fn Banco.rect(b: Banco, camino: str) -> ui.Rect needs { std.r#test.Asserts } {
+    let .Some(r) = b.escena.rect_of(id_de(camino)) else {
+        std.r#test.fail_msg("no se ve $camino")
+        return ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    }
+    r
+}
+
+priv fn cerca(m: Medida, izquierda: f32, columna: f32, derecha: f32) -> bool {
+    std.f32.abs(m.izquierda - izquierda) < 0.6 && std.f32.abs(m.columna - columna) < 0.6 && std.f32.abs(m.derecha - derecha) < 0.6
+}
+
+test "la conversación queda en el medio, separada de la barra y de la tarjeta" {
+    provide { std.sys.Host } {
+        let b = banco_de_ejemplo("")
+        // Con la tarjeta al costado: 32 hasta ella, y el resto entre la barra y el chat.
+        let casos: [(f32, f32, f32, f32); 3] = [(1512.0, 945.0, 196.0, 736.0), (1440.0, 900.0, 124.0, 736.0), (1280.0, 800.0, 48.0, 652.0)]
+        for c in casos {
+            let m = b.medir(c.0, c.1)
+            assert m.al_costado && cerca(m, c.2, c.3, 32.0)
+        }
+        // Donde no entra, el chat vuelve al medio y la tarjeta se abre encima al tocar el botón.
+        let chica = b.medir(820.0, 480.0)
+        assert !chica.al_costado && cerca(chica, 48.0, 508.0, 48.0)
+        let justo = b.medir(1267.0, 800.0)
+        assert !justo.al_costado && cerca(justo, 137.5, 736.0, 137.5)
+        assert b.medir(1268.0, 800.0).al_costado
+        let _ = b.medir(1267.0, 800.0)
+        b.tocar("$CHAT/cabeza/ficha")
+        assert b.se_ve("flotante/ficha") && !b.mesa.app.sin_ficha
+        let encima = b.rect(COMP)
+        assert std.f32.abs(encima.w - 736.0) < 0.6
+        b.tocar("$CHAT/cabeza/ficha")
+        // Cerrada a mano, el chat queda en el centro exacto.
+        let _ = b.medir(1440.0, 900.0)
+        b.tocar("$CHAT/cabeza/ficha")
+        assert cerca(b.medir(1440.0, 900.0), 223.5, 736.0, 223.5)
+    }
+}
+
+test "al agrandar o achicar la ventana el chat se vuelve a centrar en ese momento, con cualquier ancho de barra" {
+    provide { std.sys.Host } {
+        let b = banco_de_ejemplo("")
+        for con_ficha in [true, false] {
+            b.mesa.app.sin_ficha = !con_ficha
+            for barra in [216.0f32, 256.0, 330.0, 480.0] {
+                b.mesa.app.ancho_elegido = barra
+                b.dibujar()
+                // Sin redibujar a mano entre una medida y la otra: así se ve en una MacBook al agrandarla.
+                for w in [1280.0f32, 1440.0, 1470.0, 1512.0, 1280.0, 1470.0] {
+                    let m = b.medir(w, 900.0)
+                    let centro = w - barra
+                    let ficha = con_ficha && centro >= 1012.0
+                    let (izquierda, _, columna) = repartir(centro, ficha)
+                    assert b.rect("cuerpo/barra").w == barra - 1.0 && m.al_costado == ficha
+                    assert std.f32.abs(m.izquierda - izquierda) < 0.6 && std.f32.abs(m.columna - columna) < 0.6
+                    // El texto llega tan lejos como el compositor.
+                    let respuesta = b.rect("$CHAT/mensajes-s1:a/item-a1")
+                    assert std.f32.abs(respuesta.w - m.columna) < 0.6
+                    if !ficha { assert std.f32.abs(m.izquierda - m.derecha) < 0.6 }
+                }
+            }
+        }
+    }
+}
+
+test "el reparto nunca se pasa del centro ni pisa la tarjeta" {
+    for paso in 0..300u64 {
+        let centro = 240.0 + paso.to_f32() * 7.0
+        for con_ficha in [false, true] {
+            let ficha = con_ficha && cabe_la_ficha(centro)
+            let (izquierda, derecha, columna) = repartir(centro, ficha)
+            // Sin tarjeta, lo mismo de los dos lados.
+            let (minima, hasta) = if ficha { (COLUMNA_MINIMA, ANCHO_FICHA + ORILLA + AIRE_FICHA) } else { (1.0f32, izquierda) }
+            assert izquierda >= 16.0 && columna >= minima && columna <= COLUMNA && derecha > hasta - 0.01
+            assert std.f32.abs(izquierda + columna + derecha - centro) < 0.01
+        }
+    }
+}
+
+test "lo que se desvanece debajo del encabezado se puede tocar igual" {
+    provide { std.sys.Host } {
+        let b = banco_de_ejemplo("")
+        let hoy = b.mesa.app.ahora.clone()
+        b.avisar(.Foto {
+            hilo: "a"
+            items: [
+                Item { id: "p", tipo: .Paso, corrida: "r1", texto: "Read", detalle: "a", salida: .Omitida, desde: hoy.clone(), hasta: hoy.clone() }
+                Item { id: "x", tipo: .Asistente, corrida: "r1", texto: "Listo", mensaje: "m", desde: hoy.clone(), hasta: hoy.clone() }
+            ]
+            subagentes: []
+        })
+        let fila = b.rect("$CHAT/mensajes-s1:a/turno-r1/fila")
+        let velo = b.rect("velo/r23")
+        assert velo.w > 700.0
+        let (x, y) = (fila.x + 10.0, fila.y + 2.0)
+        assert y < velo.y
+        b.golpe(.Move { x, y })
+        b.golpe(.Down { x, y })
+        b.golpe(.Up { x, y })
+        assert b.mesa.app.turnos_abiertos == ["r1"]
+    }
+}
+
+test "en la Mac la marca va sobre buscar, y en el celular en el mismo renglón" {
+    provide { std.sys.Host } {
+        let b = banco_de_ejemplo("")
+        let _ = b.medir(1440.0, 900.0)
+        // La marca queda a la altura del encabezado del chat.
+        let (marca, titulo) = (b.rect("cuerpo/barra/titulo/nombre/marca"), b.rect("$CHAT/cabeza/titulo"))
+        assert std.f32.abs(marca.y + marca.h / 2.0 - titulo.y - titulo.h / 2.0) < 1.0
+        let buscar = b.rect("cuerpo/barra/cabeza/buscar")
+        assert buscar.y >= ALTO_ENCABEZADO && buscar.w > 160.0
+        b.mesa.app.movil.activo = true
+        b.mesa.app.hilo = ""
+        b.golpe(.Resize { width: 411.0, height: 914.0 })
+        let (logo, campo, nuevo) = (b.rect("cuerpo/barra/cabeza/marca"), b.rect("cuerpo/barra/cabeza/buscar"), b.rect("cuerpo/barra/cabeza/nuevo"))
+        assert !b.se_ve("cuerpo/barra/titulo") && logo.x < campo.x && campo.x < nuevo.x
+        assert logo.y < campo.y + campo.h && campo.y < logo.y + logo.h
+    }
+}
+
+test "el estado de cada hilo termina contra el borde derecho, en un solo renglón" {
+    provide { std.sys.Host } {
+        let b = banco_de_ejemplo("")
+        let _ = b.medir(1440.0, 900.0)
+        for id in ["a", "b", "c", "d", "e", "f", "g"] {
+            let (fila, estado) = (b.rect("$LISTA/hilo-s1:$id"), b.rect("$LISTA/hilo-s1:$id/cima/arriba/como/estado"))
+            assert std.f32.abs(fila.x + fila.w - 10.0 - estado.x - estado.w) < 0.6 && estado.h < 20.0
+        }
+    }
+}
+
+/// Lo primero de un encabezado no toca el semáforo (de 19 a 79, con el centro a 26) y queda a su altura.
+priv fn Banco.libra_el_semaforo(b: Banco, fila: str, primero: str) needs { std.r#test.Asserts } {
+    let (r, boton) = (b.rect(fila), b.rect("$fila/$primero"))
+    if boton.x < 82.0 || boton.x > 90.0 { std.r#test.fail_msg("$fila/$primero arranca en ${boton.x}") }
+    if std.f32.abs(boton.y + boton.h / 2.0 - 26.0) > 1.0 { std.r#test.fail_msg("$fila/$primero tiene el centro en ${boton.y + boton.h / 2.0}") }
+    assert r.y <= 1.0
+}
+
+test "en la Mac nada queda abajo del semáforo, con la barra o sin ella" {
+    provide { std.sys.Host } {
+        let b = banco_de_ejemplo("")
+        let _ = b.medir(1440.0, 900.0)
+        b.libra_el_semaforo("cuerpo/barra/titulo", "plegar")
+        // La marca y las flechas entran enteras en la barra, sin tocarse.
+        let (plegar, marca, atras, adelante) = (b.rect("cuerpo/barra/titulo/plegar"), b.rect("cuerpo/barra/titulo/nombre/marca"), b.rect("$FLECHAS/atras"), b.rect("$FLECHAS/adelante"))
+        assert marca.x >= plegar.x + plegar.w + 4.0 && atras.x >= marca.x + marca.w + 4.0 && adelante.x + adelante.w <= ANCHO_BARRA - 12.0
+        b.tocar("cuerpo/barra/titulo/plegar")
+        b.libra_el_semaforo("$CHAT/cabeza", "navegacion/abrir-barra")
+        b.tocar("$CHAT/cabeza/navegacion/abrir-barra")
+        b.tocar("cuerpo/barra/paginas/Usage")
+        assert b.rect("$PAGINA/cabeza/donde/titulo").y >= ALTO_ENCABEZADO
+        b.tocar("$PAGINA/cabeza/volver")
+        b.tocar("cuerpo/barra/titulo/plegar")
+        // Los archivos en una ventana angosta y la terminal en una baja tapan el chat.
+        let _ = b.medir(700.0, 480.0)
+        b.ver_archivos()
+        b.libra_el_semaforo("flotante/files/cabeza", "navegacion/abrir-barra")
+        b.tocar("flotante/files/cabeza/cerrar")
+        b.tocar("$CHAT/cabeza/terminal")
+        b.libra_el_semaforo("$CONSOLA/cabeza", "navegacion/abrir-barra")
+        b.cerrar_terminal("term-1")
+        // En pantalla completa no hay semáforo, y en el celular tampoco.
+        b.mesa.app.pantalla_completa = true
+        b.dibujar()
+        assert b.rect("$CHAT/cabeza/navegacion/abrir-barra").x == 12.0
+        b.mesa.app.pantalla_completa = false
+        // En Linux los botones de la ventana están afuera: el encabezado arranca en el borde, con la barra o sin ella.
+        b.mesa.app.semaforo = false
+        b.dibujar()
+        assert b.rect("$CHAT/cabeza/navegacion/abrir-barra").x == 12.0
+        b.tocar("$CHAT/cabeza/navegacion/abrir-barra")
+        assert b.rect("cuerpo/barra/titulo/plegar").x == 12.0
+        b.tocar("cuerpo/barra/titulo/plegar")
+        b.mesa.app.movil.activo = true
+        b.mesa.app.hilo = ""
+        b.golpe(.Resize { width: 411.0, height: 914.0 })
+        assert b.rect("cuerpo/barra/cabeza/logo").x == 18.0
+    }
+}
+
+priv fn libra(ultimo: ui.Rect, minimizar: ui.Rect) -> bool { ultimo.x + ultimo.w <= minimizar.x - 4.0 }
+
+test "en Linux los botones de la ventana van arriba a la derecha y nada queda abajo" {
+    provide { std.sys.Host } {
+        let b = banco_de_ejemplo("")
+        b.mesa.app.semaforo = false
+        b.mesa.app.botones = true
+        let _ = b.medir(1440.0, 900.0)
+        let cerrar = b.rect("ventana/botones/cerrar")
+        assert std.f32.abs(cerrar.x + cerrar.w - 1428.0) < 0.6 && std.f32.abs(cerrar.y + cerrar.h / 2.0 - 26.0) < 1.0
+        assert libra(b.rect("$CHAT/cabeza/ficha"), b.rect("ventana/botones/minimizar"))
+        b.ver_archivos()
+        assert b.rect("flotante/files/cabeza/cerrar").y >= ALTO_ENCABEZADO
+        b.tocar("flotante/files/cabeza/cerrar")
+        let _ = b.medir(700.0, 480.0)
+        b.ver_archivos()
+        assert libra(b.rect("flotante/files/cabeza/cerrar"), b.rect("ventana/botones/minimizar"))
+        b.tocar("flotante/files/cabeza/cerrar")
+        b.tocar("$CHAT/cabeza/terminal")
+        assert libra(b.rect("$CONSOLA/cabeza/esconder"), b.rect("ventana/botones/minimizar"))
+        b.cerrar_terminal("term-1")
+        b.tocar("cuerpo/barra/paginas/Usage")
+        assert b.rect("$PAGINA/cabeza/volver").y >= ALTO_ENCABEZADO
+        // La hoja de Settings entra abajo de ellos.
+        b.ajustes("General")
+        let (cerrar_ajustes, botones) = (b.rect("$AJUSTES/cabeza/cerrar"), b.rect("ventana/botones/cerrar"))
+        assert cerrar_ajustes.y >= botones.y + botones.h
+        b.cerrar_ajustes()
+        b.tocar("ventana/botones/minimizar")
+        assert b.mesa.app.ventana_pide == .Some(.Minimizar)
+        // Con algo abierto encima también se tocan.
+        b.mesa.app.modal = .Conectar
+        b.dibujar()
+        b.tocar("ventana/botones/agrandar")
+        assert b.mesa.app.ventana_pide == .Some(.Agrandar) && b.mesa.app.modal is .Conectar
+        b.mesa.app.prefiere.pregunta_al_salir = false
+        b.tocar("ventana/botones/cerrar")
+        assert b.mesa.app.ventana_pide == .Some(.Cerrar)
+        b.mesa.app.modal = .Ninguno
+        b.mesa.app.pantalla_completa = true
+        b.dibujar()
+        assert !b.se_ve("ventana")
+    }
+}
+
+test "los accesos del hilo entran junto al panel derecho aun con la ventana angosta" {
+    provide { std.sys.Host } {
+        let b = banco_que_enlaza()?
+        b.mesa.app.semaforo = false
+        b.mesa.app.botones = true
+        b.avisar(.HiloPuesto { hilo: Hilo { titulo: "Un título largo para comprobar que deja lugar a todos los botones del encabezado", ..hilo_con(b, "") } })
+        for ancho in [1440.0f32, 700.0, 500.0] {
+            b.estirar(ancho, 700.0)
+            let anterior = b.rect("$CHAT/cabeza/titulo")
+            for nombre in ["archivos", "aparte", "terminal", "buscar", "ficha"] {
+                let boton = b.rect("$CHAT/cabeza/$nombre")
+                assert boton.x >= anterior.x + anterior.w && boton.w == 28.0
+                anterior = boton
+            }
+            assert libra(anterior, b.rect("ventana/botones/minimizar"))
+        }
+        b.tocar("$CHAT/cabeza/buscar")
+        assert b.se_ve("buscador/caja/campo")
+    }
+}
+
+test "Detalles se abre a pedido y recuerda la elección en escritorio" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-detalles-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = tmp.join("t4.db")?
+        let b = Banco.nuevo("/h", db)
+        b.mesa.app.cargar()
+        b.vincular("s1", "Mac")
+        b.avisar(.Lista { proyectos: [], hilos: [Hilo { id: "h", proyecto: "p", titulo: "Prueba" }] })
+        b.estirar(1512.0, 945.0)
+        b.tocar("$LISTA/hilo-s1:h")
+        assert b.mesa.app.ficha_cabe && !b.se_ve("flotante/ficha")
+        b.tocar("$CHAT/cabeza/ficha")
+        assert b.se_ve("flotante/ficha")
+        let otra = App.nueva("/h", db)
+        otra.cargar()
+        assert !otra.sin_ficha
+        b.tocar("$CHAT/cabeza/ficha")
+        otra.cargar()
+        assert otra.sin_ficha && !b.se_ve("flotante/ficha")
+    }
+}
+
+test "Thread details al flotar se cierra con Escape o clic afuera sin desactivar la ficha fija" {
+    provide { std.sys.Host } {
+        let b = banco_de_ejemplo("")
+        b.mesa.app.sin_ficha = false
+        let _ = b.medir(845.0, 650.0)
+        let boton = "$CHAT/cabeza/ficha"
+        assert !b.mesa.app.ficha_cabe
+        b.tocar(boton)
+        assert b.se_ve("flotante/ficha")
+        let tarjeta = b.rect("flotante/ficha")
+        b.golpe(.Down { x: tarjeta.x + 3.0, y: tarjeta.y + 24.0 })
+        b.golpe(.Up { x: tarjeta.x + 3.0, y: tarjeta.y + 24.0 })
+        assert b.se_ve("flotante/ficha")
+        b.golpe(.Key { key: .Escape })
+        assert !b.se_ve("flotante/ficha") && !b.mesa.app.sin_ficha
+        b.tocar(boton)
+        let (x, y) = (410.0f32, 150.0f32)
+        b.golpe(.Move { x, y })
+        b.golpe(.Down { x, y })
+        b.golpe(.Up { x, y })
+        assert !b.se_ve("flotante/ficha") && !b.mesa.app.sin_ficha
+        b.tocar(boton)
+        b.tocar("$CHAT/cabeza/buscar")
+        assert b.se_ve("buscador/caja/campo")
+        b.golpe(.Key { key: .Escape })
+        let _ = b.medir(1440.0, 900.0)
+        b.golpe(.Key { key: .Escape })
+        assert b.se_ve("flotante/ficha") && b.mesa.app.ficha_cabe
+    }
+}
+
+test "chat T3: superficies y contraste de enlaces en las dos paletas" {
+    let p = paleta(true, false)
+    assert p.fondo == hex(0x111216) && p.barra == hex(0x16181e) && p.encabezado == p.fondo
+    assert p.burbuja == hex(0x1e2027) && p.compositor == hex(0x181a1f) && p.raya == hex(0x202229)
+    assert p.texto == 0xdfe2e8 && p.apagado == 0x9a9eaa && p.tenue == 0x8d919d
+    let claro = paleta(false, false)
+    assert claro.fondo == hex(0xf7f7f9) && claro.burbuja == hex(0xebedf2) && claro.texto == 0x23252b
+    for oscuro in [true, false] {
+        let tema = paleta(oscuro, false)
+        assert tema.hilo_link != tema.bien
+        let (cita, fondo_cita) = (luz_cita(hex(tema.cita)), luz_cita(tema.compositor))
+        assert (std.num.max(cita, fondo_cita) + 0.05) / (std.num.min(cita, fondo_cita) + 0.05) >= 5.0
+        assert tema.texto_asistente == if oscuro { 0xd1d5de } else { 0x2b2b2f }
+        let (texto, fondo) = (luz_cita(hex(tema.texto_asistente)), luz_cita(tema.fondo))
+        assert (std.num.max(texto, fondo) + 0.05) / (std.num.min(texto, fondo) + 0.05) >= 4.5
+        for superficie in [tema.fondo, tema.burbuja] {
+            let (a, b) = (luz_cita(hex(tema.hilo_link)), luz_cita(superficie))
+            assert (std.num.max(a, b) + 0.05) / (std.num.min(a, b) + 0.05) >= 5.0
+        }
+    }
+}

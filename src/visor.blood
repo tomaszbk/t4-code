@@ -1,0 +1,261 @@
+/// El visor usa la textura del chat. Sólo al acercar o marcar pide los píxeles
+/// para trabajar con una imagen a la vez. Las marcas siempre van sobre una copia.
+namespace t4
+
+priv const RECORTE_VISOR: str = "local:visor"
+
+pub struct Lupa {
+    nombre: str = ""
+    w: u64 = 0, h: u64 = 0
+    pedido: str = "", error: str = ""
+    base: Vec<u8> = []
+    zoom: bool = false
+    centro: ui.canvas.Pt = ui.canvas.Pt.new(0.5, 0.5)
+    inicio: Option<ui.canvas.Pt> = .None
+    arrastro: bool = false
+    editando: bool = false
+    trazos: Vec<Vec<ui.canvas.Pt>> = []
+}
+
+@derive(Copy) pub enum ToqueVisor {
+    Pulsar { p: ui.canvas.Pt }
+    Mover { p: ui.canvas.Pt }
+    Soltar { p: ui.canvas.Pt }
+    Cancelar
+    Lapiz
+    Deshacer
+    Adjuntar
+}
+
+priv fn ver(t: ToqueVisor) -> Msg { .Visor { toque: t } }
+
+priv fn App.nombre_en_visor(s: App, id: str) -> str {
+    for p in s.borrador.adjuntos { if id == "local:${p.clave}" || id == p.adjunto.id { return p.adjunto.nombre.clone() } }
+    for q in s.en_curso { for p in q.adjuntos { if id == "local:${p.clave}" || id == p.adjunto.id { return p.adjunto.nombre.clone() } } }
+    for it in s.items {
+        for a in it.adjuntos { if a.id == id { return a.nombre.clone() } }
+        for q in it.preguntas { for a in q.adjuntos { if a.id == id { return a.nombre.clone() } } }
+    }
+    for q in s.cola { for a in q.adjuntos { if a.id == id { return a.nombre.clone() } } }
+    nombre_de_foto(id)
+}
+
+priv fn App.soltar_recorte(mut s: App) {
+    let i = s.imagen(RECORTE_VISOR) ?? return
+    let im = s.imagenes.remove(i) ?? return
+    if !im.textura.is_none() { s.texturas_viejas.push(im.textura) }
+}
+
+pub fn App.ver_foto(mut s: App, id: str) {
+    s.soltar_recorte()
+    s.lupa = Lupa {}
+    s.ampliada = ""
+    if id.is_empty() { return }
+    let i = s.imagen(id) ?? return
+    if !(s.imagenes[i].estado is .Lista) { return }
+    s.ampliada = id.clone()
+    s.lupa.nombre = s.nombre_en_visor(id)
+    s.lupa.w = s.imagenes[i].ancho
+    s.lupa.h = s.imagenes[i].alto
+}
+
+priv fn App.pixeles_visor(mut s: App) {
+    if !s.lupa.base.is_empty() || !s.lupa.pedido.is_empty() { return }
+    let id = s.ampliada.clone()
+    let i = s.imagen(id) ?? return
+    s.lupa.error = ""
+    if !s.imagenes[i].original.is_empty() { s.lupa.base = s.imagenes[i].original.clone(); return }
+    if !s.imagenes[i].rgba.is_empty() { s.lupa.base = s.imagenes[i].rgba.clone(); return }
+    let pedido = "visor:${s.clave_nueva()}"
+    s.lupa.pedido = pedido.clone()
+    if !id.starts_with("local:") {
+        if id.starts_with("web:") || s.enlace() is .EnLinea { s.pedir_foto(id, pedido); return }
+    } else {
+        for p in s.borrador.adjuntos { if "local:${p.clave}" == id { s.ordenes.push(.LeerImagen { id: pedido, ruta: p.ruta.clone() }); return } }
+        for q in s.en_curso { for p in q.adjuntos { if "local:${p.clave}" == id { s.ordenes.push(.LeerImagen { id: pedido, ruta: p.ruta.clone() }); return } } }
+    }
+    s.lupa.pedido = ""
+    s.lupa.error = "Image unavailable"
+}
+
+/// Dos veces el tamaño en torno al punto pulsado. Arrastrar desplaza el recorte.
+pub fn App.recortar_foto(mut s: App) {
+    if s.lupa.base.is_empty() { return }
+    let (w, h) = (s.lupa.w, s.lupa.h)
+    if w == 0 || h == 0 || s.lupa.base.len() != 4 * w * h { return }
+    let (a, b) = (std.num.max(1u64, w / 2), std.num.max(1u64, h / 2))
+    let centro = s.lupa.centro
+    let x = std.num.min(w - a, ((centro.x - 0.25) * w.to_f32()).to_u64())
+    let y = std.num.min(h - b, ((centro.y - 0.25) * h.to_f32()).to_u64())
+    let datos = std.bytes.Writer.with_capacity(a * b * 4)
+    for j in y..y + b {
+        let desde = 4 * (j * w + x)
+        datos.push_bytes(s.lupa.base[desde..desde + 4 * a])
+    }
+    s.soltar_recorte()
+    s.imagenes.push(Imagen { id: RECORTE_VISOR.clone(), estado: .Lista, ancho: a, alto: b, rgba: datos.into_vec() })
+}
+
+priv fn centro_visor(x: f32) -> f32 { std.num.max(0.25, std.num.min(0.75, x)) }
+
+pub fn App.tocar_visor(mut s: App, t: ToqueVisor) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    if s.ampliada.is_empty() { return }
+    match t {
+        .Lapiz => {
+            s.soltar_recorte()
+            s.lupa.zoom = false
+            s.lupa.inicio = .None
+            s.lupa.editando = !s.lupa.editando
+            if s.lupa.editando { s.pixeles_visor() } else { s.lupa.trazos = [] }
+        },
+        .Deshacer => if !s.lupa.trazos.is_empty() { let _ = s.lupa.trazos.pop() ?? return },
+        .Adjuntar => if s.lupa.editando && !s.lupa.trazos.is_empty() { s.adjuntar_marcas() },
+        .Pulsar { p } => {
+            s.lupa.inicio = .Some(p)
+            s.lupa.arrastro = false
+            if s.lupa.editando { s.lupa.trazos.push([p]) }
+        },
+        .Mover { p } | .Soltar { p } => {
+            let anterior = s.lupa.inicio ?? return
+            if s.lupa.editando {
+                let n = s.lupa.trazos.len()
+                if n > 0 && anterior.dist(p) > 0.0005 { s.lupa.trazos[n - 1].push(p); s.lupa.inicio = .Some(p) }
+            } else if anterior.dist(p) > 0.006 || s.lupa.arrastro {
+                s.lupa.arrastro = true
+                if s.lupa.zoom {
+                    let c = s.lupa.centro
+                    s.lupa.centro = ui.canvas.Pt.new(centro_visor(c.x + (anterior.x - p.x) / 2.0), centro_visor(c.y + (anterior.y - p.y) / 2.0))
+                    s.lupa.inicio = .Some(p)
+                    s.recortar_foto()
+                }
+            } else if t is .Soltar { .. } {
+                s.lupa.zoom = !s.lupa.zoom
+                if s.lupa.zoom {
+                    s.lupa.centro = ui.canvas.Pt.new(centro_visor(p.x), centro_visor(p.y))
+                    s.pixeles_visor()
+                    s.recortar_foto()
+                } else { s.soltar_recorte() }
+            }
+            if t is .Soltar { .. } { s.lupa.inicio = .None }
+        },
+        .Cancelar => { s.lupa.inicio = .None },
+    }
+}
+
+priv fn punto_foto(p: ui.canvas.Pt, tam: ui.Size) -> ui.canvas.Pt { ui.canvas.Pt.new(p.x * tam.w, p.y * tam.h) }
+
+priv fn grosor_foto(tam: ui.Size) -> f32 { std.num.max(2.0, std.num.max(tam.w, tam.h) * 0.004) }
+
+/// Exporta sobre la misma resolución que se está inspeccionando.
+priv fn con_marcas(l: Lupa) -> Vec<u8> {
+    let tam = ui.Size { w: l.w.to_f32(), h: l.h.to_f32() }
+    let radio = std.f32.round(grosor_foto(tam) / 2.0).to_i64()
+    let px = l.base.clone()
+    for trazo in l.trazos {
+        for i in 0..trazo.len() {
+            let a = punto_foto(trazo[if i == 0 { 0 } else { i - 1 }], tam)
+            let b = punto_foto(trazo[i], tam)
+            let pasos = 1 + a.dist(b).to_u64()
+            for k in 0..pasos + 1 {
+                let t = k.to_f32() / pasos.to_f32()
+                let x = (a.x + (b.x - a.x) * t).to_i64()
+                let y = (a.y + (b.y - a.y) * t).to_i64()
+                for j in std.num.max(0i64, y - radio)..std.num.min(l.h.to_i64(), y + radio + 1) {
+                    for u in std.num.max(0i64, x - radio)..std.num.min(l.w.to_i64(), x + radio + 1) {
+                        if (u - x) * (u - x) + (j - y) * (j - y) > radio * radio { continue }
+                        let n = 4 * (j.to_u64() * l.w + u.to_u64())
+                        px[n] = 255; px[n + 1] = 69; px[n + 2] = 58; px[n + 3] = 255
+                    }
+                }
+            }
+        }
+    }
+    image.png.encode(image.Image { w: l.w.to_u32(), h: l.h.to_u32(), pixels: px }) ?? []
+}
+
+priv fn App.adjuntar_marcas(mut s: App) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    if s.lupa.base.is_empty() { s.pixeles_visor(); return }
+    let datos = con_marcas(s.lupa)
+    let base = std.path.parent(s.db_ruta) ?? return
+    let dir = std.path.join(std.path.join(base, "pegado"), uuid())
+    let ruta = std.path.join(dir, "annotated.png")
+    s.lupa.error = "Could not attach the annotated image"
+    if datos.is_empty() { return }
+    try {
+        std.sys.Fs.make_dir_all(std.path.join(base, "pegado"))?
+        std.sys.Fs.create_dir_mode(dir, 0o700)?
+        std.sys.Fs.write_atomic(ruta, datos)?
+    } catch { std.sys.IoError { .. } => return }
+    let antes = s.borrador.adjuntos.len()
+    adjuntar_con_tipos(mut s, "", [ruta], [])
+    if s.borrador.adjuntos.len() > antes { s.ver_foto("") }
+    else if (try std.sys.Fs.remove_tree(dir)) is .Err(_) { s.lupa.error = "Could not remove temporary image" }
+}
+
+priv fn visor(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    if s.ampliada.is_empty() { return }
+    let i = s.imagen(s.ampliada) ?? return
+    let im = s.imagenes[i]
+    let l = s.lupa
+    let arrastrando = l.inicio is .Some(_)
+    let vp = v.vp()
+    let m = s.movil.margen
+    let borde = if e.movil { 16.0f32 } else { 64.0f32 }
+    let ancho = std.num.max(1.0, vp.w - borde - m.left - m.right)
+    let alto = std.num.max(1.0, vp.h - borde - m.top - m.bottom - 50.0)
+    let tam = que_entre(im.ancho, im.alto, ancho, alto)
+    let barra = std.num.min(ancho, std.num.max(tam.w, 320.0))
+    let telon = v.style(ui.Style { bg: .Some(ui.Color.srgb(0, 0, 0, 0.86)), overlay: true, blocks_input: true })
+    let color = v.style(letra(hex(0xe9eaed), 14.0 * e.k, ui.FACE_MEDIUM))
+    let cerrar = Msg.Ampliar { id: "" }
+    v.stack("visor", ui.Box { w: .Fill, h: .Fill, style: telon }) { mut v =>
+        v.key(.Escape, ui.Mods {}, if l.editando { ver(.Lapiz) } else { cerrar.clone() })
+        v.rect("fondo", ui.Box { w: .Fill, h: .Fill })
+        if !l.editando { v.on_click(cerrar.clone()) }
+        v.col("centro", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 8.0, pad: m }) { mut v =>
+            v.row("acciones", ui.Box { w: .Fixed { pt: barra }, h: .Fixed { pt: 40.0 }, gap: 4.0, align: .Center }) { mut v =>
+                let prefijo = "media:${s.hilo}|"
+                let archivo: Option<ArchivoDelHilo> = if !e.movil && !l.editando && im.id.starts_with(prefijo) { s.archivo_del_hilo(im.id[prefijo.len()..im.id.len()]) } else { .None }
+                let fuente = v.lookup_style(color).font
+                let queda = barra - (if e.movil { 44.0 } else { 32.0 }) * if l.editando { 3.0 } else { 2.0 } - if archivo is .Some(_) { 104.0 } else { 4.0 }
+                let texto = if !l.error.is_empty() { l.error.clone() } else if !l.pedido.is_empty() { "Loading…" } else { l.nombre.clone() }
+                v.text_box("nombre", encajar(texto, fuente, fuente.effective_pt(), queda, mut v), .Fill, .Hug, color)
+                if archivo is .Some(a) { v.button_styled("copiar-archivo", "Copy file", e.boton, .CopiarArchivo { archivo: a.clone() }) }
+                if l.editando {
+                    boton_icono(e, "deshacer", .Deshacer, .Apagado, "Undo", false, ver(.Deshacer), mut v)
+                    if !l.trazos.is_empty() { boton_icono(e, "adjuntar", .Tilde, .Apagado, "Attach annotated copy", false, ver(.Adjuntar), mut v) }
+                } else { boton_icono(e, "editar", .Lapiz, .Apagado, "Annotate", false, ver(.Lapiz), mut v) }
+                boton_icono(e, "cerrar", .Cerrar, .Apagado, if l.editando { "Cancel" } else { "Close" }, false, if l.editando { ver(.Lapiz) } else { cerrar.clone() }, mut v)
+            }
+            v.stack("foto", ui.Box { w: .Fixed { pt: tam.w }, h: .Fixed { pt: tam.h }, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+                let textura = if l.zoom && s.imagen(RECORTE_VISOR) is .Some(j) { s.imagenes[j].textura } else { im.textura }
+                v.image("imagen", tam, textura)
+                if l.editando {
+                    for n in 0..l.trazos.len() {
+                        let trazo = l.trazos[n]
+                        for lote in 0..(trazo.len() + 255) / 256 {
+                            v.canvas_static("trazo-$n-$lote", tam) { mut c =>
+                                let estilo = ui.canvas.StrokeStyle { width: grosor_foto(tam), ink: hex(0xff453a) }
+                                for k in lote * 256..std.num.min(trazo.len(), (lote + 1) * 256) {
+                                    let z = punto_foto(trazo[k], tam)
+                                    let a = if k == 0 { z.translate(0.1, 0.0) } else { punto_foto(trazo[k - 1], tam) }
+                                    c.line(a, z, estilo)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            v.on_input { move ev =>
+                let p = ui.canvas.Pt.new(std.num.max(0.0, std.num.min(1.0, ev.x / tam.w)), std.num.max(0.0, std.num.min(1.0, ev.y / tam.h)))
+                match ev.kind {
+                    .Down { button: .Left, .. } => .Send(ver(.Pulsar { p })),
+                    .Move if arrastrando => .Send(ver(.Mover { p })),
+                    .Up { button: .Left } => .Send(ver(.Soltar { p })),
+                    .Cancel => .Send(ver(.Cancelar)),
+                    _ => .Pass,
+                }
+            }
+        }
+    }
+}

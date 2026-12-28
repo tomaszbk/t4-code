@@ -1,0 +1,727 @@
+namespace t4
+
+priv const HOJA: str = "centro/panel/cuerpo"
+
+/// La app de siempre, en un celular de 360 por 800 y con un servidor en línea.
+priv fn celular(db: str) -> Banco needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    let b = Banco.nuevo("/h", db)
+    b.mesa.app.movil.activo = true
+    b.mesa.app.movil.margen = ui.Insets { left: 0.0, top: 45.0, right: 0.0, bottom: 24.0 }
+    b.golpe(.Resize { width: 360.0, height: 800.0 })
+    b.vincular("s1", "Mac")
+    b.avisar(.Lista { proyectos: [Proyecto { id: "p", titulo: "T4", ruta: "/x" }], hilos: [Hilo { id: "h", proyecto: "p", titulo: "Uno" }] })
+    b.mesa.app.ordenes.clear()
+    b
+}
+
+/// Que lo nombrado se vea entero entre los márgenes.
+pub fn Banco.entra(b: Banco, camino: str) -> bool {
+    let .Some(r) = b.escena.rect_of(id_de(camino)) else { return false }
+    let m = b.mesa.app.movil.margen
+    let .Some(v) = b.escena.rect_of(ui.key("raiz")) else { return false }
+    r.x >= m.left && r.y >= m.top && r.x + r.w <= v.w - m.right && r.y + r.h <= v.h - m.bottom
+}
+
+/// Lo que se desliza sigue por debajo de la barra del sistema, hasta el borde.
+priv fn Banco.llega_abajo(b: Banco, camino: str) -> bool {
+    let .Some(r) = b.escena.rect_of(id_de(camino)) else { return false }
+    let .Some(v) = b.escena.rect_of(ui.key("raiz")) else { return false }
+    r.y >= b.mesa.app.movil.margen.top && r.w <= v.w && r.y + r.h == v.h
+}
+
+priv fn Banco.alto_de(b: Banco, camino: str) -> f32 { if b.escena.rect_of(id_de(camino)) is .Some(r) { r.h } else { 0.0 } }
+
+/// El teclado del sistema se pone donde dice `campos`: si un id no es el de lo que se dibuja, no se puede escribir.
+pub fn Banco.campos_que_estan(b: Banco) -> Vec<Campo> { [c.cual.clone() for c in b.mesa.app.campos() if b.escena.rect_of(c.id) is .Some(_)] }
+
+/// El botón Atrás. Falso si no quedaba nada por cerrar.
+pub fn Banco.atras(mut b: Banco) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    let .Some(m) = b.mesa.app.atras() else { return false }
+    actualizar(mut b.mesa.app, move m)
+    b.dibujar()
+    true
+}
+
+test "en el celular cada pantalla entra y Atrás las cierra de a una" {
+    provide { std.sys.Host } {
+        let b = celular("")
+        assert b.mesa.app.pantalla() == .Lista && b.entra("cuerpo/barra/paginas/Settings") && b.campos_que_estan() == [Campo.Filtro]
+        b.tocar("cuerpo/barra/paginas/Usage")
+        assert b.mesa.app.pantalla() == .Pagina && b.llega_abajo("cuerpo/pagina/contenido-Usage") && b.atras() && b.mesa.app.pantalla() == .Lista
+        // Settings es un índice, y cada sección una página. Atrás va de a una.
+        b.tocar("cuerpo/barra/paginas/Settings")
+        assert b.mesa.app.pantalla() == .Ajustes && b.llega_abajo("cuerpo/pagina/indice")
+        for x in SECCIONES_DE_AJUSTES {
+            b.tocar("cuerpo/pagina/indice/grupo/${x.nombre()}")
+            assert b.llega_abajo("cuerpo/pagina/contenido-${x.nombre()}") && !b.se_ve("cuerpo/pagina/indice")
+            b.tocar("cuerpo/pagina/cabeza/volver")
+            assert b.mesa.app.pantalla() == .Ajustes && b.se_ve("cuerpo/pagina/indice")
+        }
+        b.tocar("cuerpo/pagina/indice/grupo/General")
+        assert b.atras() && b.se_ve("cuerpo/pagina/indice") && b.atras() && b.mesa.app.pantalla() == .Lista
+        b.tocar("$LISTA/hilo-s1:h")
+        assert b.mesa.app.pantalla() == .Hilo && b.campos_que_estan() == [Campo.Mensaje]
+        assert b.entra("$COMP/campo") && b.entra("$COMP/controles/mandar") && b.entra("$CHAT/cabeza/archivos")
+        assert b.entra("$CHAT/cabeza/terminal")
+        b.tocar("$CHAT/cabeza/archivos")
+        assert b.mesa.app.pantalla() == .Archivos && b.atras() && b.mesa.app.pantalla() == .Hilo
+        // Las acciones flotan. El campo del nombre está recién al tocar Rename, y borrar pregunta en una ventana.
+        b.tocar("$CHAT/cabeza/opciones")
+        assert b.entra(MENU) && b.campos_que_estan() == [Campo.Mensaje]
+        b.tocar("$MENU/cambiar-nombre")
+        assert b.campos_que_estan() == [Campo.Titulo] && b.atras() && !b.se_ve(MENU)
+        b.tocar("$CHAT/cabeza/opciones")
+        b.tocar("$MENU/borrar")
+        assert b.mesa.app.modal is .BorrarHilo && b.entra("borrar-hilo/$HOJA/acciones/borrar") && b.atras() && b.mesa.app.modal is .Ninguno
+        assert b.atras() && b.mesa.app.pantalla() == .Lista && !b.atras()
+        // Las ventanas de arriba se cierran primero, y sus campos son los que se escriben.
+        actualizar(mut b.mesa.app, .Abrir { modal: .Proyecto })
+        b.dibujar()
+        assert b.campos_que_estan() == [Campo.Nombre, Campo.Carpeta] && b.entra("nuevo-proyecto/$HOJA/acciones/crear")
+        actualizar(mut b.mesa.app, .Abrir { modal: .Conectar })
+        b.dibujar()
+        assert b.campos_que_estan() == [Campo.Enlace] && b.entra("conectar/$HOJA/acciones/vincular")
+        assert b.atras() && b.mesa.app.modal is .Ninguno
+    }
+}
+
+test "con el teclado abierto se sigue viendo lo que se escribe" {
+    provide { std.sys.Host } {
+        let b = celular("")
+        b.tocar("$LISTA/hilo-s1:h")
+        b.mesa.app.movil.margen.bottom = 300.0
+        b.dibujar()
+        assert b.entra("$COMP/campo") && b.entra("$COMP/controles")
+        // Apaisado queda un renglón y Send, en el mismo campo: con otro id perdería el foco.
+        b.mesa.app.movil.margen = ui.Insets { left: 45.0, top: 32.0, right: 0.0, bottom: 240.0 }
+        b.golpe(.Resize { width: 800.0, height: 360.0 })
+        assert b.entra("$COMP/campo") && b.entra("$COMP/mandar") && b.campos_que_estan() == [Campo.Mensaje]
+        assert b.entra("$COMP/adjuntar") && b.alto_de("$COMP/adjuntar") == 44.0
+        b.mesa.app.ordenes.clear()
+        b.tocar("$COMP/adjuntar")
+        assert b.mesa.app.ordenes.len() == 1 && b.mesa.app.ordenes[0] is .ElegirArchivos
+        b.atras()
+        actualizar(mut b.mesa.app, .Abrir { modal: .Proyecto })
+        b.dibujar()
+        assert b.entra("nuevo-proyecto/$HOJA/nombre")
+    }
+}
+
+test "el campo del mensaje crece con lo escrito y se achica al mandar" {
+    provide { std.sys.Host } {
+        let b = celular("")
+        b.tocar("$LISTA/hilo-s1:h")
+        let uno = b.alto_de("$COMP/campo")
+        actualizar(mut b.mesa.app, al_escribir(.Mensaje, "a\nb\nc"))
+        b.dibujar()
+        assert b.alto_de("$COMP/campo") > uno + 30.0
+        // Sin saltos de línea también baja de renglón.
+        let tres = b.alto_de("$COMP/campo")
+        actualizar(mut b.mesa.app, al_escribir(.Mensaje, "palabra ".repeat(40)))
+        b.dibujar()
+        assert b.alto_de("$COMP/campo") > tres
+        // Lo que midió el editor vale mientras se escribe, y no queda para el mensaje siguiente.
+        b.mesa.app.movil.alto_mensaje = 130.0
+        b.mesa.app.movil.editando = true
+        actualizar(mut b.mesa.app, al_escribir(.Mensaje, "a"))
+        b.dibujar()
+        assert b.alto_de("$COMP/campo") == 130.0
+        b.mesa.app.movil.editando = false
+        b.dibujar()
+        assert b.alto_de("$COMP/campo") == uno
+        actualizar(mut b.mesa.app, al_escribir(.Mensaje, ""))
+        b.dibujar()
+        assert b.alto_de("$COMP/campo") == uno
+    }
+}
+
+test "un proyecto nuevo se crea en el servidor, con Git o con Kai" {
+    provide { std.sys.Host } {
+        let b = celular("")
+        // "Siguiente" en el nombre pasa a la carpeta; recién ahí confirmar crea.
+        assert al_confirmar(.Nombre) is .None && al_confirmar(.Carpeta) is .Some(.CrearProyecto)
+        for (vcs, nombre) in [("git", "uno"), ("kai", "dos")] {
+            b.pedir_proyecto_nuevo()
+            actualizar(mut b.mesa.app, al_escribir(.Nombre, nombre))
+            actualizar(mut b.mesa.app, al_escribir(.Carpeta, "~/codigo"))
+            b.dibujar()
+            b.tocar("nuevo-proyecto/$HOJA/vcs/$vcs")
+            b.tocar("nuevo-proyecto/$HOJA/acciones/crear")
+            let (_, clave, carga) = b.creado()
+            assert carga.contains("\"~/codigo/$nombre\"") && carga.contains("\"createWorkspaceRootIfMissing\":true")
+            let id = b.mesa.app.movil.inicios[0].proyecto.clone()
+            // Ya se puede escribir en él, sin esperar al servidor.
+            assert b.mesa.app.pantalla() is .Hilo && b.mesa.app.nuevo && b.mesa.app.donde_estoy() == "$nombre · Mac" && b.entra("$COMP/campo")
+            b.mesa.app.ordenes.clear()
+            // El servidor dice dónde quedó: recién ahí se pone el control de versiones.
+            b.avisar(.ProyectoPuesto { proyecto: Proyecto { id: id.clone(), titulo: nombre.clone(), ruta: "/casa/codigo/$nombre" } })
+            if vcs == "git" {
+                let .A { encargo: .Preguntar { metodo, carga, .. }, .. } = b.mesa.app.ordenes[0] else { assert false; return }
+                assert metodo == "vcs.init" && carga == "{\"cwd\":\"/casa/codigo/uno\",\"kind\":\"git\"}"
+                b.avisar(.Dato { de: .Iniciado { proyecto: id.clone() }, valor: "{}", error: "" })
+                assert b.mesa.app.aviso == "Created uno with git"
+            } else {
+                let .A { encargo: .TerminalDeInicio { carga }, .. } = b.mesa.app.ordenes[0] else { assert false; return }
+                assert carga.contains("\"cwd\":\"/casa/codigo/dos\"")
+                b.mesa.app.ordenes.clear()
+                b.avisar(.TerminalDeInicio { evento: r#"{"type":"snapshot"}"# })
+                let .A { encargo: .Suelto { metodo, carga }, .. } = b.mesa.app.ordenes[0] else { assert false; return }
+                assert metodo == "terminal.write" && carga.contains("kai init")
+                b.avisar(.TerminalDeInicio { evento: r#"{"type":"output","data":"\u001b[31mkai: no se puede\u001b[0m\r\n"}"# })
+                b.avisar(.TerminalDeInicio { evento: r#"{"type":"exited","exitCode":1}"# })
+                assert b.mesa.app.aviso == "The project was created, but kai could not start: kai: no se puede"
+            }
+            assert b.mesa.app.movil.inicios.is_empty()
+            b.avisar(.Contestado { clave, error: "" })
+            assert b.mesa.app.nuevo && b.mesa.app.proyecto == "s1:$id" && b.atras()
+            b.tocar("cuerpo/barra/cabeza/nuevo")
+            assert b.se_ve("$PALETA/filas/proyecto-s1:$id")
+            b.golpe(.Key { key: .Escape })
+            b.mesa.app.ordenes.clear()
+            b.dibujar()
+        }
+    }
+}
+
+test "el tema sigue al sistema salvo que se elija otro, y se recuerda" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-movil-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let b = celular(tmp.join("t4.db")?)
+        b.mesa.app.sistema_oscuro = false
+        b.mesa.app.aplicar_tema()
+        assert !b.mesa.app.oscuro
+        actualizar(mut b.mesa.app, .Ajustes { toque: .Tema { cual: .Oscuro } })
+        assert b.mesa.app.oscuro
+        b.mesa.app.sistema_oscuro = true
+        actualizar(mut b.mesa.app, .Ajustes { toque: .Tema { cual: .Claro } })
+        assert !b.mesa.app.oscuro
+        actualizar(mut b.mesa.app, .Ajustes { toque: .Tema { cual: .Sistema } })
+        assert b.mesa.app.oscuro
+    }
+}
+
+test "al guardar la app se cortan las conexiones y al volver se retoman donde estaban" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-siesta-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let foto = tmp.join("video.MP4")?
+        std.sys.write_text(foto, "hola")?
+        let b = celular("")
+        b.tocar("$LISTA/hilo-s1:h")
+        b.mesa.app.ordenes.clear()
+        let mas = "$COMP/controles/adjuntar"
+        assert b.entra(mas) && b.alto_de(mas) == 44.0
+        b.tocar(mas)
+        assert b.mesa.app.ordenes.len() == 1 && b.mesa.app.ordenes[0] is .ElegirArchivos
+        b.mesa.app.ordenes.clear()
+        b.mesa.app.dormir()
+        assert b.mesa.app.ordenes[0] is .Dormir && b.mesa.app.equipos[0].enlace is .Apagado
+        b.mesa.app.ordenes.clear()
+        b.mesa.app.despertar()
+        assert b.mesa.app.equipos[0].enlace is .Conectando
+        let mandado = b.mandado()
+        assert mandado.len() == 2 && mandado[0].starts_with("conectar s1") && mandado[1].starts_with("s1 mirar h")
+        // Lo que se eligió afuera llega antes que la conexión, y no se pierde.
+        actualizar(mut b.mesa.app, comp(.Elegidos { rutas: [foto] }))
+        assert b.mesa.app.borrador.adjuntos.len() == 1 && b.mandado() == ["s1 otro"]
+        assert b.mesa.app.borrador.adjuntos[0].adjunto.mime == "video/mp4" && !b.mesa.app.borrador.adjuntos[0].adjunto.imagen
+        // Si no llegó a dormirse, no hay nada que retomar.
+        b.mesa.app.despertar()
+        assert b.mandado().is_empty()
+    }
+}
+
+test "lo que cuenta un intento de antes de dormir no deja a ninguna computadora sin reconectar" {
+    provide { std.sys.Host } {
+        for tarde in [Enlace.Cortado, .Conectando, .EnLinea, .SinPermiso] {
+            let b = celular("")
+            b.vincular("s2", "Torre")
+            b.tocar("$LISTA/hilo-s1:h")
+            b.mesa.app.dormir()
+            for id in ["s1", "s2"] {
+                b.avisar_de(id, .Corte { motivo: "Could not reach the server" })
+                b.avisar_de(id, .Cambio { enlace: tarde })
+            }
+            for q in b.mesa.app.equipos { assert q.enlace is .Apagado && q.por_que.is_empty() }
+            b.mesa.app.ordenes.clear()
+            b.mesa.app.despertar()
+            for q in b.mesa.app.equipos { assert q.enlace is .Conectando }
+            let mandado = b.mandado()
+            assert mandado.len() == 3 && mandado[0].starts_with("conectar s1") && mandado[1].starts_with("s1 mirar h") && mandado[2].starts_with("conectar s2")
+            // Ya despierta, lo que cuentan vale de nuevo.
+            b.avisar(.Cambio { enlace: tarde })
+            assert b.mesa.app.equipos[0].enlace == tarde
+        }
+    }
+}
+
+test "al volver se intenta también con la computadora que no dejaba entrar" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-siesta-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let b = celular(tmp.join("t4.db")?)
+        b.avisar(.Cambio { enlace: .SinPermiso })
+        b.mesa.app.dormir()
+        assert b.mesa.app.equipos[0].enlace is .SinPermiso
+        b.mesa.app.ordenes.clear()
+        b.mesa.app.despertar()
+        assert b.mesa.app.equipos[0].enlace is .Conectando
+        let mandado = b.mandado()
+        assert mandado.len() == 1 && mandado[0].starts_with("conectar s1")
+        // Si esta vez entró, el cartel de antes ya no es cierto.
+        assert b.mesa.app.aviso.contains("no longer lets this app in")
+        b.avisar(.Cambio { enlace: .EnLinea })
+        assert b.mesa.app.aviso.is_empty()
+    }
+}
+
+test "despertar sin haberse dormido no toca nada, esté como esté la conexión" {
+    provide { std.sys.Host } {
+        for como in [Enlace.EnLinea, .Conectando, .Cortado, .SinPermiso, .Apagado] {
+            let b = celular("")
+            b.avisar(.Cambio { enlace: como })
+            b.mesa.app.ordenes.clear()
+            b.mesa.app.despertar()
+            assert b.mandado().is_empty() && b.mesa.app.equipos[0].enlace == como
+        }
+    }
+}
+
+/// La app recién abierta en el celular, con lo que haya en `db`.
+priv fn recien_abierta(db: str) -> Banco needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    let b = Banco.nuevo("/h", db)
+    b.mesa.app.movil.activo = true
+    b.mesa.app.cargar_celular()
+    b.golpe(.Resize { width: 360.0, height: 800.0 })
+    b
+}
+
+test "si la base no se puede leer se dice eso, y no que no hay computadoras" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-rota-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let vacio = "cuerpo/barra/vacio"
+        let sana = recien_abierta(tmp.join("sana.db")?)
+        assert sana.mesa.app.db_fallo.is_empty() && sana.se_ve("$vacio/que") && !sana.se_ve("$vacio/fallo")
+        let rota = tmp.join("rota.db")?
+        std.sys.write_text(rota, "esto no es una base ".repeat(400))?
+        let b = recien_abierta(rota)
+        assert b.mesa.app.equipos.is_empty() && !b.mesa.app.db_fallo.is_empty() && b.mesa.app.aviso == b.mesa.app.db_fallo
+        assert b.se_ve("$vacio/fallo") && !b.se_ve("$vacio/que") && b.se_ve("$vacio/conectar-a")
+        assert b.mesa.app.o_el_fallo("No computers connected") == b.mesa.app.db_fallo
+        // Abre, pero no se puede leer cuáles hay.
+        let sin_tabla = tmp.join("sin.db")?
+        {
+            let a = Almacen.abrir(sin_tabla)?
+            defer Almacen.cerrar(move a)
+            let _ = a.db.exec("DROP TABLE equipos; CREATE TABLE equipos (otra TEXT)")?
+        }
+        let c = recien_abierta(sin_tabla)
+        assert c.se_ve("$vacio/fallo") && !c.se_ve("$vacio/que")
+    }
+}
+
+test "lo que no se puede leer de la base no se lleva a las computadoras" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-parcial-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        // La lista guardada (y con ella el pase de versión), y cada una de las otras.
+        for tabla in ["listas", "filas", "ajustes", "proyectos", "skills", "skills_sync", "borradores"] {
+            let db = tmp.join("$tabla.db")?
+            {
+                let a = Almacen.abrir(db)?
+                defer Almacen.cerrar(move a)
+                for id in ["s1", "s2"] {
+                    a.guardar_servidor(Servidor { id: id.clone(), direccion: "http://$id:3773", nombre: id.clone() })?
+                    a.guardar_lista(id, CambiosDeLista { marca: Marca { secuencia: 7, registro: "r" }, entera: true, hilos: [], hilos_sacados: [], proyectos: [], proyectos_sacados: [] })?
+                }
+                a.guardar_ajuste("filas", "7")?
+                let _ = a.db.exec("DROP TABLE $tabla; CREATE TABLE $tabla (otra TEXT)")?
+            }
+            let s = App.nueva("/h", db)
+            s.cargar()
+            assert [q.servidor.id.clone() for q in s.equipos] == ["s1", "s2"] && s.db_fallo.is_empty() && !s.aviso.is_empty()
+            let marcas = [marca.clone() for o in s.ordenes if o is .Conectar { marca, .. }]
+            // Sin saber qué hay guardado se pide la lista entera; si lo que falló es otra cosa, se sigue desde donde quedó.
+            let desde = if tabla == "listas" || tabla == "filas" || tabla == "ajustes" { Marca {} } else { Marca { secuencia: 7, registro: "r" } }
+            assert marcas == [desde.clone(), desde]
+        }
+    }
+}
+
+test "en el celular la credencial va a un archivo de la app" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-fichas-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        provide { LlaveroArchivo(tmp.join("credenciales")?) } {
+            assert Llavero.leer("srv-1") is .None
+            assert Llavero.guardar("srv-1", "una") && Llavero.guardar("srv-2", "otra") && Llavero.leer("srv-1") == .Some("una")
+            Llavero.borrar("srv-1")
+            assert Llavero.leer("srv-1") is .None && Llavero.leer("srv-2") == .Some("otra")
+            // Un id no puede salirse de la carpeta.
+            for malo in ["", "../afuera", "a/b"] { assert !Llavero.guardar(malo, "x") && Llavero.leer(malo) is .None }
+        }
+    }
+}
+
+test "el QR de t3 pair conecta sin otro toque, y otro código no" {
+    provide { std.sys.Host } {
+        let b = celular("")
+        actualizar(mut b.mesa.app, .Abrir { modal: .Conectar })
+        b.dibujar()
+        b.mesa.app.ordenes.clear()
+        b.tocar("conectar/$HOJA/escanear")
+        assert b.mesa.app.ordenes.len() == 1 && b.mesa.app.ordenes[0] is .EscanearQr
+        b.mesa.app.ordenes.clear()
+        actualizar(mut b.mesa.app, .Escaneado { enlace: "https://example.com/menu" })
+        assert !b.mesa.app.vinculando && b.mesa.app.ordenes.is_empty() && b.mesa.app.error_modal == "That QR code is not from t3 pair"
+        b.dibujar()
+        assert b.entra("conectar/$HOJA/error")
+        actualizar(mut b.mesa.app, .Escaneado { enlace: "http://pc:3773/pair#token=A" })
+        assert b.mesa.app.vinculando && b.mesa.app.error_modal.is_empty() && b.mesa.app.ordenes.len() == 1
+        assert b.mesa.app.ordenes[0] is .Vincular { enlace } && enlace == "http://pc:3773/pair#token=A"
+        // Mientras se conecta, otra foto no lo cambia.
+        actualizar(mut b.mesa.app, .Escaneado { enlace: "http://otra:3773/pair#token=B" })
+        assert b.mesa.app.enlace_escrito == "http://pc:3773/pair#token=A" && b.mesa.app.ordenes.len() == 1
+    }
+}
+
+test "en la Mac no se ofrece la cámara" {
+    provide { std.sys.Host } {
+        let b = celular("")
+        b.mesa.app.movil.activo = false
+        b.golpe(.Resize { width: 1200.0, height: 800.0 })
+        actualizar(mut b.mesa.app, .Abrir { modal: .Conectar })
+        b.dibujar()
+        assert b.se_ve("conectar/$HOJA/enlace") && !b.se_ve("conectar/$HOJA/escanear")
+    }
+}
+
+test "Android sigue despierto por lo que trabaja en una computadora conectada" {
+    provide { std.sys.Host } {
+        let b = celular("")
+        b.mesa.app.equipos[0].enlace = .EnLinea
+        for i in 0..b.mesa.app.hilos.len() { b.mesa.app.hilos[i].estado = .Listo }
+        assert b.mesa.app.hilos_andando() == (0, 0)
+        b.mesa.app.hilos[0].estado = .Trabajando
+        assert b.mesa.app.hilos_andando() == (1, 0)
+        // Cortada se la espera un rato; sin permiso no va a volver sola.
+        b.mesa.app.equipos[0].enlace = .Cortado
+        assert b.mesa.app.hilos_andando() == (0, 1)
+        b.mesa.app.equipos[0].enlace = .SinPermiso
+        assert b.mesa.app.hilos_andando() == (0, 0)
+        // Lo que espera a la persona no gasta batería, y un subagente ya lo cuenta su padre.
+        b.mesa.app.equipos[0].enlace = .EnLinea
+        b.mesa.app.hilos[0].estado = .Permiso
+        assert b.mesa.app.hilos_andando() == (0, 0)
+        b.mesa.app.hilos[0].estado = .Trabajando
+        b.mesa.app.hilos[0].oculto = true
+        assert b.mesa.app.hilos_andando() == (0, 0)
+    }
+}
+
+test "el cursor y la ayuda que dibuja Android se distinguen del fondo en los dos temas" {
+    for oscuro in [false, true] {
+        let p = paleta(oscuro, true)
+        assert tinta_del_texto(oscuro) == p.texto && tinta_de_la_ayuda(oscuro) == p.apagado
+        assert tinta_del_texto(oscuro) != tinta_del_texto(!oscuro) && tinta_de_la_ayuda(oscuro) != tinta_de_la_ayuda(!oscuro)
+    }
+}
+
+test "Android reintenta una base ocupada y al liberarse carga cada equipo una sola vez" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-ocupada-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let ruta = tmp.join("t4.db")?
+        let anterior = tmp.join("anterior.db")?
+        {
+            let db = Almacen.abrir(anterior)?
+            defer Almacen.cerrar(move db)
+            db.guardar_ajuste("tema", "oscuro")?
+            for id in ["uno", "dos"] {
+                db.guardar_servidor(Servidor { id: id.clone(), direccion: "http://$id", nombre: id.clone() })?
+                db.guardar_lista(id, CambiosDeLista {
+                    marca: Marca {}, entera: true, hilos: [Hilo { id: "h", proyecto: "p", titulo: "Hola", servidor: id.clone() }]
+                    proyectos: [], hilos_sacados: [], proyectos_sacados: []
+                })?
+            }
+        }
+        // bsqlite devuelve Busy si ve el índice antes de que aparezca la base.
+        std.sys.write_text("${ruta}-shm", "")?
+        let b = recien_abierta(ruta)
+        let v = "cuerpo/barra/vacio"
+        assert b.mesa.app.movil.base_ocupada && b.se_ve("$v/reintentar") && !b.se_ve("$v/conectar-a") && !b.se_ve("$v/que")
+        b.tocar("$v/reintentar")
+        assert b.mesa.app.movil.base_ocupada && b.mesa.app.equipos.is_empty() && !b.mesa.app.skills.prendidas
+        b.mesa.app.enlace_escrito = "enlace"
+        actualizar(mut b.mesa.app, .Vincular)
+        assert !b.mesa.app.vinculando && b.mesa.app.ordenes.is_empty()
+        b.mesa.app.dormir()
+        std.sys.Fs.remove("${ruta}-shm")?
+        std.sys.Fs.rename(anterior, ruta)?
+        b.mesa.app.reintentar_base()
+        assert b.mesa.app.movil.base_ocupada
+        b.mesa.app.despertar()
+        b.tocar("$v/reintentar")
+        b.mesa.app.reintentar_base()
+        assert !b.mesa.app.movil.base_ocupada && b.mesa.app.db_fallo.is_empty() && !b.se_ve("$v/reintentar")
+        assert b.mesa.app.skills.prendidas && b.mesa.app.oscuro && b.mesa.app.hilos.len() == 2
+        assert [q.servidor.id.clone() for q in b.mesa.app.equipos] == ["uno", "dos"]
+        assert [servidor.id.clone() for o in b.mesa.app.ordenes if o is .Conectar { servidor, .. }] == ["uno", "dos"]
+    }
+}
+
+/// El candado que deja una conexión de `bsqlite` mientras se cierra.
+priv fn tomar_base(ruta: str) -> std.os.Fd needs { std.sys.Fs } fails { std.sys.IoError } {
+    let candado = std.sys.Fs.open(ruta, .ReadWrite)?
+    errdefer std.sys.Fs.close_quiet(move candado)
+    std.sys.Fs.lock(candado, .RangeExclusive { start: 0x4000_0000, len: 512 })?
+    candado
+}
+
+/// La otra conexión termina de cerrarse la primera vez que se la espera.
+priv layer SueltaAlEsperar(candado: std.sync.Channel<i32>): std.sys.Clock needs { std.sys.Fs } {
+    fn now() -> u64 { 0 }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: 0 } }
+    fn zone_offset(_t: std.time.Timestamp) -> i64 { 0 }
+    fn sleep(_d: std.time.Duration) { if candado.try_recv() is .Ok(fd) { std.sys.Fs.close_quiet(std.os.from_raw(fd)) } }
+}
+
+test "si otra conexión se está cerrando la espera, y si no suelta la base no se pierde ni se borra nada" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-tomada-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let ruta = tmp.join("t4.db")?
+        {
+            let db = Almacen.abrir(ruta)?
+            defer Almacen.cerrar(move db)
+            db.guardar_ajuste("tema", "oscuro")?
+            db.guardar_servidor(Servidor { id: "uno", direccion: "http://uno", nombre: "uno" })?
+            db.guardar_lista("uno", CambiosDeLista {
+                marca: Marca {}, entera: true, hilos: [Hilo { id: "h", proyecto: "p", titulo: "Hola", servidor: "uno" }]
+                proyectos: [], hilos_sacados: [], proyectos_sacados: []
+            })?
+        }
+        let pegado = tmp.join("pegado")?
+        let foto = "$pegado/${uuid()}"
+        std.sys.Fs.make_dir_all(foto)?
+        for celular in [true, false] {
+            let s = App.nueva("/h", ruta)
+            s.movil.activo = celular
+            let otra = std.sync.Channel.unbounded<i32>()
+            defer std.sync.Channel.release(move otra)
+            let _ = otra.send(std.os.into_raw(tomar_base(ruta)?))
+            provide { SueltaAlEsperar(otra) } { if celular { s.cargar_celular() } else { s.cargar() } }
+            assert !s.movil.base_ocupada && s.db_fallo.is_empty() && s.aviso.is_empty() && s.oscuro
+            assert [q.servidor.id.clone() for q in s.equipos] == ["uno"] && s.hilos.len() == 1
+
+            s.hilos[0].titulo = "Nuevo $celular"
+            s.equipos[0].sucio = true
+            s.equipos[0].hilos_tocados = ["h"]
+            {
+                let trabada = tomar_base(ruta)?
+                defer std.sys.Fs.close_quiet(move trabada)
+                s.guardar(true)
+                assert !s.aviso.is_empty() && s.equipos[0].sucio
+                // Sin haber leído los borradores no se sabe qué fotos usan.
+                let sin = App.nueva("/h", ruta)
+                sin.movil.activo = celular
+                if celular { sin.cargar_celular() } else { sin.cargar() }
+                assert sin.movil.base_ocupada == celular && !sin.db_fallo.is_empty()
+                sin.limpiar_pegadas(pegado)?
+                assert std.sys.Fs.exists(foto)?
+            }
+            s.guardar(true)
+            assert !s.equipos[0].sucio
+            let db = Almacen.abrir(ruta)?
+            defer Almacen.cerrar(move db)
+            assert [h.titulo.clone() for h in db.lista("uno")?.hilos] == ["Nuevo $celular"]
+        }
+    }
+}
+
+test "Android distingue la base ocupada de una vacía o dañada al reabrir" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-reabrir-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        for rota in [false, true] {
+            let ruta = tmp.join(if rota { "rota.db" } else { "vacia.db" })?
+            std.sys.write_text("${ruta}-shm", "")?
+            let b = recien_abierta(ruta)
+            assert b.mesa.app.movil.base_ocupada
+            std.sys.Fs.remove("${ruta}-shm")?
+            if rota { std.sys.write_text(ruta, "no es una base ".repeat(400))? }
+            b.mesa.app.reintentar_base()
+            b.dibujar()
+            assert !b.mesa.app.movil.base_ocupada && b.mesa.app.equipos.is_empty()
+            assert b.se_ve("cuerpo/barra/vacio/que") != rota && b.se_ve("cuerpo/barra/vacio/fallo") == rota
+        }
+    }
+}
+
+test "el menú de adjuntos distingue servidores con archivos de los que solo reciben imágenes" {
+    let solo = leer_config(std.json.Cursor.new(r#"{"environment":{"capabilities":{"questionAttachments":true}}}"#))?
+    let todos = leer_config(std.json.Cursor.new(r#"{"environment":{"capabilities":{"fileAttachments":{"maxUploadBytes":52428800}}}}"#))?
+    assert solo.adjunta_respuestas && !solo.adjunta_archivos
+    assert !todos.adjunta_respuestas && todos.adjunta_archivos
+}
+
+test "Android respeta el límite del servidor y conserva el MIME de un documento sin extensión" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-mime-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let nota = tmp.join("nota")?
+        std.sys.write_text(nota, "hola")?
+        let b = celular("")
+        b.tocar("$LISTA/hilo-s1:h")
+        let elegidos = std.json.encode<Vec<ElegidoMovil>>([ElegidoMovil { ruta: nota, mime: "text/plain" }])
+        for n in [0u64, 3, 4, 2_147_483_648] {
+            b.avisar(.Configurado { config: leer_config(std.json.Cursor.new("{\"environment\":{\"capabilities\":{\"fileAttachments\":{\"maxUploadBytes\":$n}}}}"))? })
+            let selector = std.json.decode<SelectorAdjuntos>(b.mesa.app.selector_del_editor(.Mensaje))?
+            assert selector.archivo == std.num.min(n, TOPE_ARCHIVO)
+            assert b.mesa.app.selector_del_editor(.Filtro).is_empty()
+            b.mesa.app.ordenes.clear()
+            b.mesa.app.movil.copiando = selector.destino
+            b.mesa.app.recibir_adjuntos(elegidos)
+            assert b.mesa.app.movil.copiando.is_empty()
+            if n < 4 {
+                assert b.mesa.app.borrador.adjuntos.is_empty() && b.mandado().is_empty()
+            } else {
+                let p = b.mesa.app.borrador.adjuntos[0]
+                assert p.adjunto.mime == "text/plain" && p.adjunto.bytes == 4 && !p.adjunto.imagen
+                assert b.mandado() == ["s1 otro"]
+            }
+        }
+    }
+}
+
+test "el cupo de adjuntos se comparte entre preguntas de un pedido y queda separado del chat" {
+    provide { std.sys.Host } {
+        let b = celular("")
+        b.tocar("$LISTA/hilo-s1:h")
+        b.avisar(.Configurado { config: Config { adjunta_archivos: true, adjunta_respuestas: true } })
+        let qs = [Pregunta { id: id.clone(), titulo: "", texto: "¿Cuál?", opciones: [], varias: false, libre: true } for id in ["a", "b"]]
+        b.avisar(.Foto { hilo: "h", subagentes: [], items: [Item { id: "i", tipo: .Pregunta, activo: true, pedido: "uno", preguntas: qs.clone() }, Item { id: "j", tipo: .Pregunta, activo: true, pedido: "dos", preguntas: qs }] })
+        let a = b.mesa.app.clave_pregunta("uno", "a")
+        let otra = b.mesa.app.clave_pregunta("uno", "b")
+        let distinta = b.mesa.app.clave_pregunta("dos", "a")
+        let archivo = Adjunto { id: "", nombre: "doc", mime: "text/plain", bytes: 1, imagen: false }
+        let foto = Adjunto { id: "", nombre: "foto", mime: "image/png", bytes: TOPE_IMAGEN, imagen: true }
+        let i = b.mesa.app.en_curso_de(a)
+        for k in 0..8 {
+            b.mesa.app.en_curso[i].adjuntos.push(Pendiente { clave: k, ruta: "", adjunto: foto.clone() })
+        }
+        assert b.mesa.app.error_de_adjunto(otra, foto).contains("80 MiB")
+        assert b.mesa.app.error_de_adjunto(otra, archivo).is_empty()
+        assert b.mesa.app.error_de_adjunto(distinta, foto).is_empty() && b.mesa.app.error_de_adjunto("", foto).is_empty()
+        for k in 8..99 { b.mesa.app.en_curso[i].adjuntos.push(Pendiente { clave: k, ruta: "", adjunto: archivo.clone() }) }
+        let selector = std.json.decode<SelectorAdjuntos>(b.mesa.app.selector_del_editor(.Respuesta { pregunta: otra.clone() }))?
+        assert selector.lugares == 1 && b.mesa.app.error_de_adjunto(otra, archivo).is_empty()
+        b.mesa.app.en_curso[i].adjuntos.push(Pendiente { clave: 99, ruta: "", adjunto: archivo.clone() })
+        assert b.mesa.app.error_de_adjunto(otra, archivo).contains("100")
+        assert b.mesa.app.error_de_adjunto("", archivo).is_empty()
+    }
+}
+
+test "una copia del teclado no adelanta el envío ni se filtra a otra pregunta o hilo" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-destino-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let ruta = tmp.join("foto.png")?
+        std.sys.Fs.write(ruta, png_chico()?)?
+        let elegidos = std.json.encode<Vec<ElegidoMovil>>([ElegidoMovil { ruta, mime: "" }])
+        let b = celular("")
+        b.tocar("$LISTA/hilo-s1:h")
+        let q = Pregunta { id: "misma", titulo: "", texto: "Adjuntá una imagen", opciones: [], varias: false, libre: true }
+        b.avisar(.Foto { hilo: "h", subagentes: [], items: [Item { id: "id", tipo: .Pregunta, activo: true, pedido: "pedido", preguntas: [q] }] })
+        let clave = b.mesa.app.clave_pregunta("pedido", "misma")
+        let campo = Campo.Respuesta { pregunta: clave.clone() }
+        assert b.mesa.app.selector_del_editor(campo).is_empty()
+        b.avisar(.Configurado { config: Config { adjunta_respuestas: true } })
+        let selector = std.json.decode<SelectorAdjuntos>(b.mesa.app.selector_del_editor(campo))?
+        assert selector.archivo == 0
+        actualizar(mut b.mesa.app, al_escribir(campo, "respuesta"))
+        b.mesa.app.ordenes.clear()
+        b.mesa.app.movil.copiando = selector.destino
+        b.mesa.app.responder(0)
+        assert b.mandado().is_empty() && !b.mesa.app.respondido(b.mesa.app.items[0])
+        b.mesa.app.items[0].pedido = "otro"
+        b.mesa.app.recibir_adjuntos(elegidos)
+        assert b.mandado().is_empty() && b.mesa.app.borrador.adjuntos.is_empty() && b.mesa.app.en_curso[0].adjuntos.is_empty()
+        actualizar(mut b.mesa.app, al_escribir(.Mensaje, "mensaje"))
+        b.mesa.app.movil.copiando = std.json.decode<SelectorAdjuntos>(b.mesa.app.selector_del_editor(.Mensaje))?.destino
+        b.mesa.app.mandar(false)
+        assert b.mandado().is_empty() && b.mesa.app.borrador.texto == "mensaje"
+        b.mesa.app.elegir_hilo("s1", "otro", "Otro")
+        b.mesa.app.acomodar_borrador()
+        b.mesa.app.recibir_adjuntos(elegidos)
+        assert b.mesa.app.borrador.adjuntos.is_empty() && !b.mesa.app.copiando_para("")
+    }
+}
+
+test "en segundo plano suelta la suscripción del hilo abierto y activa ahorro de red" {
+    provide { std.sys.Host } {
+        let b = celular("")
+        b.tocar("$LISTA/hilo-s1:h")
+        b.mesa.app.vista = Marca { secuencia: 7, registro: "log-1" }
+        b.mesa.app.ordenes.clear()
+        b.mesa.app.fondo_movil(true)
+        assert b.mesa.app.movil.avisos.atras
+        assert b.mesa.app.ordenes.len() == 2
+        assert b.mesa.app.ordenes[0] is .Ahorro { si: true }
+        assert b.mesa.app.ordenes[1] is .A { servidor: "s1", encargo: .Mirar { hilo: "", .. } }
+        b.mesa.app.ordenes.clear()
+        b.mesa.app.fondo_movil(true)
+        assert b.mesa.app.ordenes.is_empty()
+        b.mesa.app.fondo_movil(false)
+        assert !b.mesa.app.movil.avisos.atras
+        assert b.mesa.app.ordenes.len() == 2
+        assert b.mesa.app.ordenes[0] is .Ahorro { si: false }
+        assert b.mesa.app.ordenes[1] is .A { servidor: "s1", encargo: .Mirar { hilo: "h", marca } } && marca.secuencia == 7
+    }
+}
+
+test "abrir secciones plegadas en el celular avanza con EV_TICK en un solo toque" {
+    provide { std.sys.Host } {
+        let b = celular("")
+        let hilos: Vec<Hilo> = [Hilo { id: "a", proyecto: "p", titulo: "Activo" }]
+        for i in 0..30u64 { hilos.push(Hilo { id: "t$i", proyecto: "p", titulo: "Terminado $i", terminado: true }) }
+        b.avisar(.Lista {
+            proyectos: [Proyecto { id: "p", titulo: "T4", ruta: "/x" }]
+            hilos
+        })
+        assert !b.se_ve("$LISTA/hilo-s1:t0")
+        b.escena.prefer(.Full)
+        b.tocar("$LISTA/seccion-Settled")
+        // Simula los cuadros de Android (`EV_TICK` ruteado como en `puente.blood`): abrir y cerrar animan suavemente.
+        let t = b.escena.now_ns
+        let cuadros_abriendo: u64 = 0
+        for k in 1..40u64 {
+            let ev = ui.engine.HostEvent { kind: ui.engine.EV_TICK, mods: 0, a: 0, b: 0, t_ns: t + k * 16_000_000 }
+            ui.ios.route_with(mut b.escena, mut b.mesa, ev, pintar, anotar)
+            for m in move std.mem.take(mut b.mesa.toques) { actualizar(mut b.mesa.app, move m) }
+            b.dibujar()
+            let h = b.alto_de("$LISTA/abriendo-Settled")
+            if h > 10.0 && h < 650.0 { cuadros_abriendo += 1 }
+        }
+        assert cuadros_abriendo >= 4
+        assert b.se_ve("$LISTA/hilo-s1:t0")
+        assert !b.escena.wants_frame()
+        // Al cerrar también recorre varios cuadros intermedios antes de desaparecer.
+        b.tocar("$LISTA/seccion-Settled")
+        let t2 = b.escena.now_ns
+        let cuadros_cerrando: u64 = 0
+        for k in 1..40u64 {
+            let ev = ui.engine.HostEvent { kind: ui.engine.EV_TICK, mods: 0, a: 0, b: 0, t_ns: t2 + k * 16_000_000 }
+            ui.ios.route_with(mut b.escena, mut b.mesa, ev, pintar, anotar)
+            for m in move std.mem.take(mut b.mesa.toques) { actualizar(mut b.mesa.app, move m) }
+            b.dibujar()
+            let h = b.alto_de("$LISTA/abriendo-Settled")
+            if h > 10.0 && h < 650.0 { cuadros_cerrando += 1 }
+        }
+        assert cuadros_cerrando >= 4
+        assert !b.se_ve("$LISTA/hilo-s1:t0")
+        assert !b.escena.wants_frame()
+    }
+}

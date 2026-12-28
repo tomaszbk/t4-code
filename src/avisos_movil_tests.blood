@@ -1,0 +1,199 @@
+namespace t4
+
+priv fn Banco.abrir_el_aviso(mut b: Banco) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    let .Some(m) = b.mesa.app.abrir_aviso() else { return false }
+    actualizar(mut b.mesa.app, move m)
+    b.dibujar()
+    true
+}
+
+test "avisos móviles: pedido, permiso y fin en otro equipo, incluso con el mismo id de hilo" {
+    provide { std.sys.Host } {
+        let b = celular("")
+        b.vincular("s2", "Torre")
+        b.tocar("$LISTA/hilo-s1:h")
+        let _ = b.mesa.app.avisos_para_android()
+        let trabajando = leer_hilo(cur(r#"{"id":"h","projectId":"p","title":"privado","status":"running","activeRunId":"r"}"#))?
+        b.avisar_de("s2", .Lista { proyectos: [], hilos: [trabajando] })
+        assert b.mesa.app.avisos_para_android().is_empty()
+        let pregunta = leer_hilo(cur(r#"{"id":"h","projectId":"p","title":"privado","status":"running","pendingRuntimeRequest":{"kind":"user_input","id":"q","createdAt":"2026-01-01T00:00:00Z"}}"#))?
+        b.avisar_de("s2", .HiloPuesto { hilo: pregunta.clone() })
+        let avisos = b.mesa.app.avisos_para_android()
+        assert avisos.len() == 1 && avisos[0].servidor == "s2" && avisos[0].hilo == "h"
+        assert avisos[0].tipo == "pregunta" && avisos[0].evento == "q" && !avisos[0].visible
+        assert avisos[0].titulo == "privado"
+        pregunta.ultima_corrida = "otro"
+        b.avisar_de("s2", .HiloPuesto { hilo: pregunta.clone() })
+        assert b.mesa.app.avisos_para_android().is_empty()
+        pregunta.pedido_pendiente = "q2"
+        b.avisar_de("s2", .HiloPuesto { hilo: pregunta.clone() })
+        assert b.mesa.app.avisos_para_android()[0].evento == "q2"
+        pregunta.estado = .Permiso
+        b.avisar_de("s2", .HiloPuesto { hilo: pregunta })
+        assert b.mesa.app.avisos_para_android()[0].tipo == "permiso"
+        let final = leer_hilo(cur(r#"{"id":"h","projectId":"p","status":"completed","latestRunId":"r","latestRunCompletedAt":"2026-01-01T00:02:00Z"}"#))?
+        b.avisar_de("s2", .HiloPuesto { hilo: final.clone() })
+        b.avisar_de("s2", .HiloPuesto { hilo: final })
+        let fin = b.mesa.app.avisos_para_android()
+        assert fin.len() == 1 && fin[0].tipo == "fin" && fin[0].evento == "r"
+        actualizar(mut b.mesa.app, al_escribir(.Mensaje, "mi borrador"))
+        b.mesa.app.movil.avisos.tocar(r#"{"servidor":"s2","hilo":"h"}"#)
+        assert b.abrir_el_aviso() && b.mesa.app.mirando("s2", "h") && b.mesa.app.pantalla() is .Hilo
+        assert !b.abrir_el_aviso() && b.mesa.app.borrador.texto.is_empty()
+        actualizar(mut b.mesa.app, .ElegirHilo { servidor: "s1", id: "h" })
+        assert b.mesa.app.borrador.texto == "mi borrador"
+    }
+}
+
+test "avisos móviles: el hilo visible, tapado o detrás, y lo que llegó sin conexión" {
+    provide { std.sys.Host } {
+        let b = celular("")
+        b.tocar("$LISTA/hilo-s1:h")
+        let _ = b.mesa.app.avisos_para_android()
+        let h = Hilo { id: "h", proyecto: "p", titulo: "titulo", estado: .Pregunta, pedido_pendiente: "q" }
+        b.avisar(.HiloPuesto { hilo: h.clone() })
+        assert b.mesa.app.avisos_para_android()[0].visible
+        b.mesa.app.movil.avisos.atras = true
+        let _ = b.mesa.app.avisos_para_android()
+        b.avisar(.HiloPuesto { hilo: h.clone() })
+        assert b.mesa.app.avisos_para_android().is_empty()
+        h.estado = .Permiso
+        b.avisar(.HiloPuesto { hilo: h.clone() })
+        let permisos = b.mesa.app.avisos_para_android()
+        assert permisos.len() == 1 && !permisos[0].visible && permisos[0].tipo == "permiso"
+        b.mesa.app.movil.avisos.atras = false
+        assert b.mesa.app.avisos_para_android()[0].tipo == "retirar"
+        b.tocar("$CHAT/cabeza/terminal")
+        h.pedido_pendiente = "p2"
+        b.avisar(.HiloPuesto { hilo: h.clone() })
+        assert !b.mesa.app.avisos_para_android()[0].visible
+        b.mesa.app.movil.avisos.tocar(r#"{"servidor":"s1","hilo":"h"}"#)
+        assert b.abrir_el_aviso() && b.mesa.app.pantalla() is .Hilo
+        let _ = b.mesa.app.avisos_para_android()
+        b.avisar(.Cambio { enlace: .Conectando })
+        h.pedido_pendiente = "p3"
+        b.avisar(.HiloPuesto { hilo: h.clone() })
+        b.avisar(.Cambio { enlace: .EnLinea })
+        b.avisar(.HiloPuesto { hilo: h })
+        assert b.mesa.app.avisos_para_android().is_empty()
+    }
+}
+
+test "avisos móviles: toque en frío, base ocupada, lista por llegar y destinos eliminados" {
+    provide { std.sys.Host } {
+        let b = celular("")
+        let destino = r#"{"servidor":"s2","hilo":"h"}"#
+        b.mesa.app.movil.base_ocupada = true
+        b.mesa.app.movil.avisos.tocar(destino)
+        assert !b.abrir_el_aviso() && b.mesa.app.movil.avisos.destino is .Some(_)
+        b.mesa.app.movil.base_ocupada = false
+        b.vincular("s2", "Dos")
+        assert !b.abrir_el_aviso() && b.mesa.app.movil.avisos.destino is .Some(_)
+        let h = Hilo { id: "h", proyecto: "p", titulo: "Dos", estado: .Permiso }
+        b.avisar_de("s2", .Lista { proyectos: [], hilos: [h.clone()] })
+        assert b.mesa.app.avisos_para_android().is_empty()
+        assert b.abrir_el_aviso() && b.mesa.app.mirando("s2", "h") && !b.abrir_el_aviso()
+        b.avisar_de("s2", .HiloSacado { id: "h" })
+        b.mesa.app.movil.avisos.tocar(destino)
+        assert !b.abrir_el_aviso() && b.mesa.app.movil.avisos.destino is .None
+        b.avisar_de("s2", .HiloPuesto { hilo: h.clone() })
+        assert !b.abrir_el_aviso()
+        h.archivado = true
+        b.avisar_de("s2", .HiloPuesto { hilo: h })
+        for datos in [destino, "no es JSON", r#"{"servidor":"s1","hilo":""}"#, r#"{"servidor":"quitado","hilo":"h"}"#] {
+            b.mesa.app.movil.avisos.tocar(datos)
+            assert !b.abrir_el_aviso() && b.mesa.app.movil.avisos.destino is .None
+        }
+    }
+}
+
+test "avisos móviles: volver con dos hilos activos, uno borrado mientras no había red" {
+    provide { std.sys.Host } {
+        let b = celular("")
+        let a = Hilo { id: "a", proyecto: "p", titulo: "A", estado: .Trabajando, ultima_corrida: "r" }
+        let otro = Hilo { id: "b", proyecto: "p", titulo: "B", estado: .Trabajando }
+        b.avisar(.Lista { proyectos: [], hilos: [a.clone(), otro] })
+        actualizar(mut b.mesa.app, .ElegirHilo { servidor: "s1", id: "b" })
+        let _ = b.mesa.app.avisos_para_android()
+        assert b.mesa.app.hilos_andando() == (2u64, 0u64)
+        b.mesa.app.movil.avisos.atras = true
+        a.estado = .Pregunta
+        a.pedido_pendiente = "q"
+        b.avisar(.HiloPuesto { hilo: a })
+        let salen = b.mesa.app.avisos_para_android()
+        assert salen.len() == 1 && salen[0].hilo == "a" && !salen[0].visible
+        assert b.mesa.app.hilos_andando() == (1u64, 0u64)
+        b.mesa.app.dormir()
+        b.mesa.app.movil.avisos.tocar(r#"{"servidor":"s1","hilo":"a"}"#)
+        assert !b.abrir_el_aviso()
+        b.mesa.app.despertar()
+        b.mesa.app.movil.avisos.atras = false
+        assert !b.abrir_el_aviso() && b.mesa.app.movil.avisos.destino is .Some(_)
+        b.avisar(.HiloSacado { id: "a" })
+        b.avisar(.Cambio { enlace: .EnLinea })
+        assert !b.abrir_el_aviso() && b.mesa.app.movil.avisos.destino is .None && b.mesa.app.mirando("s1", "b")
+    }
+}
+
+test "avisos móviles: una tanda por hilo, turnos silenciosos y ajustes solo al tocar" {
+    provide { std.sys.Host } {
+        let b = celular("")
+        let h = Hilo { id: "h", proyecto: "p", titulo: "Uno", estado: .Pregunta, pedido_pendiente: "1" }
+        b.avisar(.HiloPuesto { hilo: h.clone() })
+        h.estado = .Permiso
+        b.avisar(.HiloPuesto { hilo: h.clone() })
+        let salen = b.mesa.app.avisos_para_android()
+        assert salen.len() == 1 && salen[0].tipo == "permiso"
+        h.estado = .Trabajando
+        b.avisar(.HiloPuesto { hilo: h })
+        assert b.mesa.app.avisos_para_android()[0].tipo == "retirar"
+        let fin = leer_hilo(cur(r#"{"id":"h","status":"completed","latestRunId":"r","latestRunStopRequested":true,"latestRunCompletedAt":"2026-01-01T00:02:00Z"}"#))?
+        b.avisar(.HiloPuesto { hilo: fin.clone() })
+        fin.freno_pedido = false
+        fin.resultado_anterior = .Some("")
+        fin.ultima_corrida = "s"
+        fin.fin = "2026-01-02T00:02:00Z"
+        b.avisar(.HiloPuesto { hilo: fin })
+        for x in b.mesa.app.avisos_para_android() { assert x.tipo == "retirar" }
+        assert !b.mesa.app.movil.avisos.ajustes
+        b.tocar("cuerpo/barra/paginas/Settings")
+        b.tocar("cuerpo/pagina/indice/grupo/General")
+        b.tocar("cuerpo/pagina/contenido-General/aca/grupo/avisos/ajustar")
+        assert b.mesa.app.movil.avisos.ajustes
+    }
+}
+
+test "avisos móviles: los subagentes no avisan al terminar ni al fallar, solo si piden permiso o respuesta exclusiva" {
+    provide { std.sys.Host } {
+        let b = celular("")
+        let hijo = Hilo { id: "sub", proyecto: "p", titulo: "Subagente", padre: "h", servidor_padre: "s1", estado: .Trabajando, ultima_corrida: "r1" }
+        b.avisar(.Lista { proyectos: [], hilos: [Hilo { id: "h", proyecto: "p", titulo: "Padre" }, hijo.clone()] })
+        let _ = b.mesa.app.avisos_para_android()
+        // Terminar o fallar un subagente (incluso sin `oculto`) no dispara aviso.
+        hijo.estado = .Listo
+        hijo.fin = "2026-01-01T00:02:00Z"
+        hijo.estado_corrida = "completed"
+        b.avisar(.HiloPuesto { hilo: hijo.clone() })
+        assert b.mesa.app.avisos_para_android().is_empty()
+        hijo.estado = .Fallo
+        hijo.ultima_corrida = "r2"
+        b.avisar(.HiloPuesto { hilo: hijo.clone() })
+        assert b.mesa.app.avisos_para_android().is_empty()
+        // Una pregunta común tampoco avisa (la responde el padre), pero un permiso o pregunta exclusiva sí.
+        hijo.estado = .Pregunta
+        hijo.pedido_pendiente = "q1"
+        hijo.solo_persona = false
+        b.avisar(.HiloPuesto { hilo: hijo.clone() })
+        assert b.mesa.app.avisos_para_android().is_empty()
+        hijo.solo_persona = true
+        hijo.pedido_pendiente = "q2"
+        b.avisar(.HiloPuesto { hilo: hijo.clone() })
+        let q = b.mesa.app.avisos_para_android()
+        assert q.len() == 1 && q[0].tipo == "pregunta"
+        hijo.estado = .Permiso
+        hijo.pedido_pendiente = "p1"
+        b.avisar(.HiloPuesto { hilo: hijo })
+        let p = b.mesa.app.avisos_para_android()
+        assert p.len() == 1 && p[0].tipo == "permiso"
+    }
+}

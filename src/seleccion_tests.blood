@@ -1,0 +1,697 @@
+namespace t4
+
+priv const RESPUESTA_ELEGIBLE: str = "$CHAT/mensajes-s1:h/item-a1"
+priv const BARRA_PASAJE: str = "seleccion/barra"
+priv const EDITOR_CITA: str = "comentario/lugar/panel"
+priv const CHIP_ESCRITORIO: str = "$COMP/campo/citas/fila-0/pasaje-0"
+priv const PRIMER_CHIP: str = "$COMP/citas/fila-0/pasaje-0"
+
+priv fn con_pasaje(movil: bool, texto: str) -> Banco needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } fails { std.json.Bad } {
+    let b = banco_con_hilo()?
+    if movil {
+        b.mesa.app.movil.activo = true
+        b.mesa.app.movil.margen = ui.Insets { top: 44.0, bottom: 24.0 }
+        b.golpe(.Resize { width: 360.0, height: 800.0 })
+    }
+    if b.mesa.app.equipos[0].config is .Some(suya) {
+        let c = suya.clone()
+        c.laterales = true
+        b.avisar(.Configurado { config: c })
+    }
+    b.avisar(.Foto { hilo: "h", subagentes: [], items: [Item { id: "a1", tipo: .Asistente, texto: texto.clone(), mensaje: "m1", corrida: "r1" }] })
+    b.mesa.app.ordenes.clear()
+    b
+}
+
+priv fn Banco.tocar_palabra(mut b: Banco, bloque: str, x: f32, largo: bool) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } {
+    b.traer("$RESPUESTA_ELEGIBLE/texto/$bloque")
+    let r = b.rect("$RESPUESTA_ELEGIBLE/texto/$bloque")
+    let y = r.y + 8.0
+    b.golpe(.Down { x: r.x + x, y })
+    if largo {
+        b.golpe(.Tick { now_ns: b.escena.now_ns + 520_000_000 })
+        actualizar(mut b.mesa.app, pas(.Mantener))
+        b.dibujar()
+    }
+    b.golpe(.Up { x: r.x + x, y })
+}
+
+/// Arrastra uno de los tiradores nativos (inicio o fin) hasta el punto `(x, y)` relativo a `bloque`.
+priv fn Banco.arrastrar_tirador(mut b: Banco, inicio: bool, bloque: str, x: f32) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } {
+    let dest = b.rect("$RESPUESTA_ELEGIBLE/texto/$bloque")
+    b.arrastrar_tirador_hasta(inicio, dest, x)
+}
+
+priv fn Banco.arrastrar_tirador_hasta(mut b: Banco, inicio: bool, dest: ui.Rect, x: f32) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } {
+    let cual = if inicio { "tirador-inicio" } else { "tirador-fin" }
+    let r_tir = b.rect("tiradores/caja-$cual/$cual")
+    let punta_h = if inicio { if b.mesa.app.pasaje.vista.inicio is .Some(a) { a.h } else { 20.0 } } else if b.mesa.app.pasaje.vista.fin is .Some(f) { f.h } else { 20.0 }
+    let dx_punta = if inicio { 7.0f32 } else { -7.0f32 }
+    let dy_punta = 9.0 + punta_h * 0.5
+    let mx = dest.x + x - dx_punta
+    let my = dest.y + 8.0 + dy_punta
+    b.golpe(.Down { x: r_tir.x + 22.0, y: r_tir.y + 22.0 })
+    assert b.mesa.app.pasaje.arrastra && !b.se_ve(BARRA_PASAJE)
+    b.golpe(.Move { x: mx, y: my })
+    b.golpe(.Up { x: mx, y: my })
+}
+
+/// Como lo haría una persona: doble clic o mantener una palabra, y después todo.
+priv fn Banco.elegir_todo(mut b: Banco) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } {
+    if b.mesa.app.movil.activo {
+        b.tocar_palabra("b-0", 4.0, true)
+        b.tocar("$BARRA_PASAJE/todo")
+        return
+    }
+    let r = b.rect("$RESPUESTA_ELEGIBLE/texto/b-0")
+    for _ in 0..2u64 {
+        b.golpe(.Down { x: r.x + 4.0, y: r.y + 6.0 })
+        b.golpe(.Up { x: r.x + 4.0, y: r.y + 6.0 })
+    }
+    b.cmd('a', false)
+}
+
+/// En Blood 0.0.23 ui.android.route_with delega en esta misma superficie.
+pub fn Banco.dedo(mut b: Banco, kind: u32, x: f32, y: f32, t_ns: u64) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    let ev = ui.engine.HostEvent { kind, mods: 0, a: (x * 16.0).to_i32(), b: (y * 16.0).to_i32(), t_ns }
+    ui.ios.route_with(mut b.escena, mut b.mesa, ev, pintar, anotar)
+    for m in move std.mem.take(mut b.mesa.toques) { actualizar(mut b.mesa.app, move m) }
+    b.dibujar()
+}
+
+test "selección del chat móvil: eventos de Android, deslizar cancela y mantener elige" {
+    provide { std.sys.Host } {
+        let b = con_pasaje(true, "Inicio de la respuesta.")?
+        let r = b.rect("$RESPUESTA_ELEGIBLE/texto/b-0")
+        let (x, y, t) = (r.x + 4.0, r.y + 7.0, b.escena.now_ns + 1_000_000)
+        b.dedo(ui.engine.EV_DOWN, x, y, t)
+        b.dedo(ui.engine.EV_SCROLL, 0.0, 18.0, t + 80_000_000)
+        b.dedo(ui.engine.EV_UP, x, y, t + 530_000_000)
+        assert !b.mesa.app.pasaje.abierto
+        b.dedo(ui.engine.EV_DOWN, x, y, t + 900_000_000)
+        b.dedo(ui.engine.EV_UP, x, y, t + 1_450_000_000)
+        assert b.mesa.app.pasaje.elegido() == "Inicio" && b.entra(BARRA_PASAJE)
+        b.avisar(.ItemPuesto { hilo: "h", item: Item { id: "a2", tipo: .Asistente, mensaje: "m2", texto: "Otra respuesta." } })
+        let otra = b.rect("$CHAT/mensajes-s1:h/item-a2/texto/b-0")
+        b.dedo(ui.engine.EV_DOWN, otra.x + 6.0, otra.y + 5.0, t + 1_600_000_000)
+        b.dedo(ui.engine.EV_SCROLL, 0.0, 12.0, t + 1_780_000_000)
+        assert b.mesa.app.pasaje.elegido() == "Inicio" && b.mesa.app.pasaje.pulsado is .None
+    }
+}
+
+test "selección del chat móvil: elige con pulsación larga, ajusta con tiradores, copia y cita" {
+    provide { std.sys.Host } {
+        let b = con_pasaje(true, "Antes.\n\n**Opción** 👨‍👩‍👧‍👦\n\nElegi\u{301} ahora.")?
+        assert !b.se_ve("$RESPUESTA_ELEGIBLE/acciones/seleccionar") && !b.se_ve("$RESPUESTA_ELEGIBLE/acciones/aparte")
+        b.tocar_palabra("b-1", 3.0, true)
+        assert b.entra("$BARRA_PASAJE/todo") && b.entra("$BARRA_PASAJE/citar") && b.entra("$BARRA_PASAJE/copiar")
+        assert b.se_ve("tiradores/caja-tirador-inicio/tirador-inicio") && b.se_ve("tiradores/caja-tirador-fin/tirador-fin")
+        assert b.mesa.app.pasaje.elegido() == "Opción"
+        b.arrastrar_tirador(false, "b-2", 52.0)
+        assert b.mesa.app.pasaje.elegido() == "Opción 👨‍👩‍👧‍👦\nElegi\u{301}"
+        b.tocar("$BARRA_PASAJE/copiar")
+        assert b.mesa.app.copiar == "Opción 👨‍👩‍👧‍👦\nElegi\u{301}"
+        assert !b.se_ve("$BARRA_PASAJE/aparte")
+        b.tocar("$BARRA_PASAJE/citar")
+        assert !b.se_ve(BARRA_PASAJE) && b.entra("$EDITOR_CITA/cita-0/campo") && b.mesa.app.borrador.citas.is_empty()
+        b.tocar("$EDITOR_CITA/cita-0/acciones/guardar")
+        assert !b.se_ve(EDITOR_CITA) && b.entra("$PRIMER_CHIP/que")
+        assert b.mesa.app.borrador.cita is .None && b.mesa.app.borrador.citas.len() == 1
+        let c = b.mesa.app.borrador.citas[0]
+        assert c.texto == b.mesa.app.copiar && c.inicio == 7 && c.prefijo == "Antes. " && c.sufijo == " ahora."
+        assert b.mandado().is_empty()
+    }
+}
+
+test "selección del chat móvil: pulsación larga en vivo, arrastre directo, cruzar tiradores, Atrás y pregunta aparte" {
+    provide { std.sys.Host } {
+        let b = con_pasaje(true, "Uno.\n\nTexto para elegir.\n\nFin.")?
+        b.tocar_palabra("b-1", 4.0, false)
+        assert !b.mesa.app.pasaje.abierto
+        // Mantener apretado activa la selección con el dedo aún apoyado y permite deslizar sin levantar.
+        let r1 = b.rect("$RESPUESTA_ELEGIBLE/texto/b-1")
+        let r2 = b.rect("$RESPUESTA_ELEGIBLE/texto/b-2")
+        b.golpe(.Down { x: r1.x + 4.0, y: r1.y + 8.0 })
+        actualizar(mut b.mesa.app, pas(.Mantener))
+        b.dibujar()
+        assert b.mesa.app.pasaje.abierto && b.mesa.app.pasaje.arrastra && b.mesa.app.pasaje.elegido() == "Texto"
+        b.golpe(.Move { x: r1.x + 84.0, y: r1.y + 8.0 })
+        assert b.mesa.app.pasaje.elegido() == "Texto para"
+        b.golpe(.Up { x: r1.x + 84.0, y: r1.y + 8.0 })
+        assert !b.mesa.app.pasaje.arrastra && b.se_ve(BARRA_PASAJE)
+        // Cruzar el tirador izquierdo más allá del derecho invierte limpiamente el rango.
+        b.arrastrar_tirador(true, "b-2", 26.0)
+        assert b.mesa.app.pasaje.elegido() == " elegir.\nFin"
+        let r0 = b.rect("$RESPUESTA_ELEGIBLE/texto/b-0")
+        b.golpe(.Down { x: r0.x + 2.0, y: r0.y + 5.0 })
+        b.golpe(.Cancel)
+        assert b.mesa.app.pasaje.abierto
+        assert b.atras() && !b.se_ve(BARRA_PASAJE) && b.mesa.app.hilo == "h"
+        // Un toque corto fuera de los tiradores y la barra cierra la selección.
+        b.tocar_palabra("b-1", 4.0, true)
+        assert b.se_ve(BARRA_PASAJE)
+        b.tocar_palabra("b-1", 140.0, false)
+        assert !b.mesa.app.pasaje.abierto
+        b.mesa.app.borrador.texto = "Del padre"
+        b.golpe(.Down { x: r1.x + 5.0, y: r1.y + 8.0 })
+        actualizar(mut b.mesa.app, pas(.Mantener))
+        b.dibujar()
+        b.golpe(.Move { x: r2.x + 5.0, y: r2.y + 8.0 })
+        b.golpe(.Up { x: r2.x + 5.0, y: r2.y + 8.0 })
+        actualizar(mut b.mesa.app, .Aparte { item: "a1" })
+        b.dibujar()
+        let clave = b.clave_de_la_orden()
+        let mandado = b.mandado()
+        assert mandado.len() == 1 && mandado[0].contains("\"sideChat\":true") && !b.mesa.app.pasaje.abierto
+        b.avisar(.Contestado { clave, error: "" })
+        let .Some(c) = b.mesa.app.borrador.cita else { assert false; return }
+        let q = std.json.Cursor.new(c.registro).field("citation")?
+        assert q.field("text")?.as_str()? == "Texto para elegir.\nFin" && q.field("threadId")?.as_str()? == "h"
+        assert q.field("messageId")?.as_str()? == "m1" && q.field("environmentId")?.as_str()? == "s1"
+        assert b.mesa.app.hilo != "h" && b.mesa.app.borrador.texto == "" && b.mesa.app.hay_borrador("s1:h")
+    }
+}
+
+test "selección del chat de escritorio: arrastrar entre bloques, copiar con teclado y salir" {
+    provide { std.sys.Host } {
+        let b = con_pasaje(false, "Primero\n\nSegundo\n\nTercero")?
+        let a = b.rect("$RESPUESTA_ELEGIBLE/texto/b-0")
+        let z = b.rect("$RESPUESTA_ELEGIBLE/texto/b-1")
+        b.golpe(.Down { x: a.x + 0.5, y: a.y + 4.0 })
+        b.golpe(.Move { x: z.x + 130.0, y: z.y + 4.0 })
+        assert b.mesa.app.pasaje.elegido() == "Primero\nSegundo"
+        b.golpe(.Up { x: z.x + 130.0, y: z.y + 4.0 })
+        assert b.se_ve("$BARRA_PASAJE/aparte")
+        b.cmd('c', false)
+        assert b.mesa.app.copiar == "Primero\nSegundo"
+        b.cmd('a', false)
+        assert b.mesa.app.pasaje.elegido() == "Primero\nSegundo\nTercero"
+        b.golpe(.Key { key: .Escape })
+        assert !b.se_ve(BARRA_PASAJE) && b.mesa.app.borrador.vacio()
+    }
+}
+
+test "selección del chat de escritorio: arrastre inverso y Mayús mantienen el ancla y los grafemas" {
+    provide { std.sys.Host } {
+        let b = con_pasaje(false, "a\u{301}👨‍👩‍👧‍👦de")?
+        let r = b.rect("$RESPUESTA_ELEGIBLE/texto/b-0")
+        let y = r.y + 6.0
+        b.golpe(.Down { x: r.x + 154.0, y })
+        b.golpe(.Move { x: r.x + 0.5, y })
+        b.golpe(.Up { x: r.x + 0.5, y })
+        assert b.mesa.app.pasaje.elegido() == "a\u{301}👨‍👩‍👧‍👦de"
+        b.apretar_tecla(.Right, ui.Mods { shift: true })
+        assert b.mesa.app.pasaje.elegido() == "👨‍👩‍👧‍👦de"
+        b.apretar_tecla(.Right, ui.Mods { shift: true })
+        b.apretar_tecla(.Char { ch: 'c' }, ui.Mods { ctrl: true })
+        assert b.mesa.app.copiar == "de"
+    }
+}
+
+test "selección del chat: los bloques se leen sin mandos, viñetas ni destinos" {
+    let t = texto_de_respuesta(bloques_de("## Título\n\n- **primero**\n- [enlace](https://example.org/sitio)\n\n```sh\necho sí\n```\n\n| A | B |\n|---|---|\n| 1 | 2 |"))
+    assert t.texto == "Título\nprimero\nenlace\necho sí\nA\nB\n1\n2"
+    assert t.inicios.len() == 5
+}
+
+test "selección del chat: una cita de la cola se reemplaza sin duplicarla ni perder otros registros" {
+    let it = Item { id: "i", tipo: .Asistente, mensaje: "m", texto: "un texto para citar" }
+    let .Some(c) = citar("s", "h", it) else { assert false; return }
+    let otro = r#"{"kind":"file","contextId":"f"}"#
+    let b = Borrador { texto: "Hola", cita: .Some(Cita { registro: "", ..c.clone() }), registros: [c.registro.clone(), otro.clone()] }
+    let .Some(nueva) = citar_tramo("s", "h", it, 3, 8) else { assert false; return }
+    b.poner_cita(nueva.clone())
+    let m = b.mensaje("x", .Ya)
+    assert m.registros == [otro.clone(), nueva.registro.clone()] && m.texto == "${nueva.referencia}\n\nHola"
+    b.sacar_cita()
+    assert b.mensaje("x", .Ya).registros == [otro.clone()]
+}
+
+test "selección del chat: dos extremos alejados, sin truncar y sin confundirse si se actualiza" {
+    provide { std.sys.Host } {
+        let antes = "Inicio del hilo. ".repeat(84)
+        let centro = "Un párrafo largo para copiar. ".repeat(21)
+        let b = con_pasaje(true, "$antes\n\nPrimero\n\n$centro\n\nFinal de todo.")?
+        b.mesa.app.borrador.texto = "Check this"
+        b.tocar_palabra("b-1", 12.0, true)
+        b.arrastrar_tirador(false, "b-3", 44.0)
+        let elegido = "Primero\n${centro.trim_end()}\nFinal"
+        assert b.mesa.app.pasaje.elegido() == elegido
+        b.tocar("$BARRA_PASAJE/citar")
+        b.tocar("$EDITOR_CITA/cita-0/acciones/guardar")
+        let c = b.mesa.app.borrador.citas[0]
+        assert c.texto == elegido && c.inicio == largo_utf16(antes)
+        let referencia = c.enlace()
+        assert b.mandado().is_empty()
+        b.tocar("$CHAT/pie/compositor/controles/mandar")
+        let enviado = b.mandado()[0].clone()
+        assert enviado.starts_with("s1 mandar ")
+        let orden = std.json.Cursor.new(enviado["s1 mandar ".len()..enviado.len()])
+        assert orden.field("text")?.as_str()? == "$referencia Check this"
+        assert !enviado.contains("response_m1") && b.mesa.app.borrador.citas.is_empty()
+        b.tocar_palabra("b-3", 12.0, true)
+        assert b.se_ve(BARRA_PASAJE)
+        b.avisar(.ItemPuesto { hilo: "h", item: Item { id: "a1", tipo: .Asistente, mensaje: "m1", texto: "Otra respuesta" } })
+        assert !b.se_ve(BARRA_PASAJE) && b.mesa.app.pasaje.item.len() == 0
+    }
+}
+
+test "selección del chat: el límite para citar no recorta la copia" {
+    provide { std.sys.Host } {
+        let texto = "🐱".repeat(4001)
+        let b = con_pasaje(false, texto)?
+        b.elegir_todo()
+        assert b.se_ve("$BARRA_PASAJE/citar") && !b.se_ve("$BARRA_PASAJE/aparte") && !b.se_ve("$BARRA_PASAJE/copiar")
+        b.cmd('c', false)
+        assert b.mesa.app.copiar == texto && b.mesa.app.cita_de("a1") is .None
+        actualizar(mut b.mesa.app, .Aparte { item: "a1" })
+        assert b.mandado().is_empty()
+    }
+}
+
+test "selección del chat: los botones entran también con letra grande" {
+    provide { std.sys.Host } {
+        let b = con_pasaje(true, "Dos palabras juntas.")?
+        b.mesa.app.items[0].desde = "2024-10-16T11:59:00Z"
+        b.mesa.app.ahora = "2026-12-24T11:59:15Z"
+        b.mesa.app.huso = .Some(0)
+        for k in [1.0f32, 1.6] {
+            b.mesa.app.movil.escala = k
+            b.estirar(320.0, 660.0)
+            assert b.entra("$RESPUESTA_ELEGIBLE/hora") || b.entra("$RESPUESTA_ELEGIBLE/acciones/hora")
+            b.elegir_todo()
+            for id in ["copiar", "todo", "citar"] {
+                if !b.entra("$BARRA_PASAJE/$id") { std.r#test.fail_msg("No entra $id a $k") }
+            }
+            b.mesa.app.pasaje = Pasaje {}
+        }
+    }
+}
+
+test "selección del chat: copiar desde un enlace hasta una tabla sin abrir el enlace" {
+    provide { std.sys.Host } {
+        let b = con_pasaje(true, "[Link](https://example.org/) here\n\n| A | B |\n|---|---|\n| x | y |")?
+        let link = b.rect("$RESPUESTA_ELEGIBLE/texto/b-0/en-0-0/toca")
+        let aqui = link.w + 12.0
+        b.tocar_palabra("b-0", aqui, true)
+        assert b.mesa.app.pasaje.elegido() == "here"
+        b.arrastrar_tirador(false, "b-1", 23.0)
+        b.tocar("$BARRA_PASAJE/copiar")
+        assert b.mesa.app.copiar == "here\nA"
+        b.tocar_palabra("b-0", aqui, true)
+        b.arrastrar_tirador(true, "b-0", 1.0)
+        assert b.mesa.app.pasaje.elegido() == "Link here" && b.mandado().is_empty()
+        b.tocar("$BARRA_PASAJE/todo")
+        assert b.mesa.app.pasaje.elegido() == "Link here\nA\nB\nx\ny"
+    }
+}
+
+test "fotos de la selección del chat" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let carpeta = std.sys.Env.var("T4_CAPTURAS") ?? ""
+        if carpeta.len() == 0 { return }
+        let t = "## Summary\n\nThe changes are ready.\n\n**Open the project** and choose `Review` to see the changes.\n\nRun the tests before publishing.\n\nAll files are saved locally."
+        for movil in [true, false] {
+            let b = con_pasaje(movil, t)?
+            let (w, h) = if movil { (360.0f32, 800.0f32) } else { (1200.0f32, 780.0f32) }
+            b.mesa.app.aviso = ""
+            b.estirar(w, h)
+            let nombre = if movil { "movil" } else { "escritorio" }
+            assert b.foto_sobre("$carpeta/$nombre-chat.png", w, h, RESPUESTA_ELEGIBLE)
+            b.dibujar()
+            b.elegir_todo()
+            assert b.foto("$carpeta/$nombre-todo.png", w, h)
+            if movil {
+                b.tocar_palabra("b-2", 10.0, true)
+                b.arrastrar_tirador(false, "b-3", 66.0)
+                assert b.foto("$carpeta/$nombre-tramo.png", w, h)
+            } else {
+                let r = b.rect("$RESPUESTA_ELEGIBLE/texto/b-2")
+                b.golpe(.Down { x: r.x + 0.5, y: r.y + 6.0 })
+                b.golpe(.Move { x: r.x + 210.0, y: r.y + 6.0 })
+                b.golpe(.Up { x: r.x + 210.0, y: r.y + 6.0 })
+                assert b.mesa.app.pasaje.elegido().starts_with("Open the project") && b.entra("$BARRA_PASAJE/citar")
+                assert b.foto("$carpeta/$nombre-tramo.png", w, h)
+            }
+        }
+    }
+}
+
+test "selección del chat: en el código los botones siguen siendo botones y la sangría se conserva" {
+    provide { std.sys.Host } {
+        let t = "Antes\n\n```blood\nlet x = 1\n    texto\n```\n\nDespués"
+        let b = con_pasaje(true, t)?
+        let codigo = "$RESPUESTA_ELEGIBLE/texto/b-1"
+        b.tocar("$codigo/cabeza/copiar")
+        assert b.mesa.app.copiar == "let x = 1\n    texto" && !b.mesa.app.pasaje.abierto
+        let r = b.rect("$codigo/cuerpo/codigo")
+        let (x, y) = (r.x + 3.0, r.y + 4.0)
+        b.golpe(.Down { x, y })
+        b.golpe(.Tick { now_ns: b.escena.now_ns + 500_000_000 })
+        b.golpe(.Up { x, y })
+        assert b.mesa.app.pasaje.elegido() == "let"
+        b.arrastrar_tirador(false, "b-2", 62.0)
+        assert b.mesa.app.pasaje.elegido() == "let x = 1\n    texto\nDespués"
+    }
+}
+
+test "selección móvil: el teclado edita solo el comentario abierto, cancelar, quitar y enviar" {
+    provide { std.sys.Host } {
+        let b = con_pasaje(true, "Primero aquí.\n\nSegundo allá.")?
+        let uno = Campo.ComentarioCita { indice: 0 }
+        let dos = Campo.ComentarioCita { indice: 1 }
+        b.tocar_palabra("b-0", 4.0, true)
+        b.tocar("$BARRA_PASAJE/citar")
+        assert b.campos_que_estan() == [uno.clone()] && b.mesa.app.borrador.citas.is_empty()
+        assert b.mesa.app.movil.foco_cita == .Some(campo_comentario(0))
+        b.mesa.app.movil.margen.bottom = 330.0
+        b.dibujar()
+        assert b.entra(EDITOR_CITA) && b.entra("$EDITOR_CITA/cita-0/campo")
+        actualizar(mut b.mesa.app, al_escribir(uno, "hola"))
+        let .Some(confirmar) = al_confirmar(uno) else { assert false; return }
+        actualizar(mut b.mesa.app, move confirmar)
+        b.dibujar()
+        assert b.campos_que_estan() == [Campo.Mensaje] && b.mesa.app.movil.foco_cita == .Some(b.mesa.app.campo_del_mensaje())
+        assert b.mesa.app.borrador.citas[0].rotulo() == "hola"
+        b.tocar_palabra("b-1", 4.0, true)
+        b.tocar("$BARRA_PASAJE/citar")
+        assert b.campos_que_estan() == [dos.clone()] && b.mesa.app.movil.foco_cita == .Some(campo_comentario(1))
+        actualizar(mut b.mesa.app, al_escribir(dos, "Otra cosa"))
+        b.dibujar()
+        b.tocar("$EDITOR_CITA/cita-1/acciones/guardar")
+        assert b.mesa.app.borrador.citas.len() == 2 && b.campos_que_estan() == [Campo.Mensaje]
+        assert b.rect(PRIMER_CHIP).y == b.rect("$COMP/citas/fila-0/pasaje-1").y
+        b.tocar(PRIMER_CHIP)
+        assert b.mesa.app.escrito(uno) == "hola" && b.campos_que_estan() == [uno.clone()]
+        actualizar(mut b.mesa.app, al_escribir(uno, "cancelado"))
+        assert b.atras() && b.mesa.app.borrador.citas[0].comentario == "hola"
+        b.tocar(PRIMER_CHIP)
+        b.tocar("$EDITOR_CITA/cita-0/acciones/quitar")
+        actualizar(mut b.mesa.app, al_escribir(dos, "tardío"))
+        assert b.mesa.app.borrador.citas.len() == 1 && b.mesa.app.borrador.citas[0].texto == "Segundo"
+        assert b.campos_que_estan() == [Campo.Mensaje] && b.mesa.app.escrito(dos).is_empty()
+        b.tocar(PRIMER_CHIP)
+        assert b.mesa.app.escrito(uno) == "Otra cosa"
+        actualizar(mut b.mesa.app, al_escribir(uno, "editado"))
+        b.dibujar()
+        b.tocar("$EDITOR_CITA/cita-0/acciones/enviar")
+        let orden = b.mandado()
+        assert orden.len() == 1 && orden[0].starts_with("s1 mandar ")
+        let mensaje = std.json.Cursor.new(orden[0]["s1 mandar ".len()..orden[0].len()]).field("text")?.as_str()?
+        let (citas, resto) = separar_pasajes(mensaje)
+        assert resto.is_empty() && citas.len() == 1 && citas[0].texto == "Segundo" && citas[0].comentario == "editado"
+        assert b.mesa.app.borrador.vacio() && b.campos_que_estan() == [Campo.Mensaje]
+    }
+}
+
+test "selección en escritorio: foco, Enter y Cmd o Ctrl+Enter con dos citas sin texto principal" {
+    provide { std.sys.Host } {
+        for mods in [ui.Mods { cmd: true }, ui.Mods { ctrl: true }] {
+            let b = con_pasaje(false, "Un pasaje.\n\nOtro pasaje.")?
+            for i in 0..2u64 {
+                let r = b.rect("$RESPUESTA_ELEGIBLE/texto/b-$i")
+                b.golpe(.Down { x: r.x + 0.5, y: r.y + 6.0 })
+                b.golpe(.Move { x: r.x + 152.0, y: r.y + 6.0 })
+                b.golpe(.Up { x: r.x + 152.0, y: r.y + 6.0 })
+                b.tocar("$BARRA_PASAJE/citar")
+                b.vueltas(0)
+                assert b.escena.focused() == campo_comentario(i)
+                b.teclear("Nota $i")
+                if i == 0 {
+                    b.apretar_tecla(.Enter, ui.Mods {})
+                    assert b.escena.focused() == b.mesa.app.campo_del_mensaje() && b.mandado().is_empty()
+                }
+            }
+            let (guardadas, resto) = separar_pasajes(b.mesa.app.borrador.texto)
+            assert guardadas.len() == 1 && guardadas[0].comentario == "Nota 0" && resto.is_empty()
+            b.apretar_tecla(.Enter, mods)
+            let orden = b.mandado()
+            assert orden.len() == 1 && orden[0].contains("comment=Nota+0) [Assistant quote]") && orden[0].contains("comment=Nota+1)")
+            assert b.mesa.app.borrador.vacio()
+        }
+    }
+}
+
+test "selección: citar en distintas respuestas, mantener Reply y ajustar filas de chips al ancho" {
+    provide { std.sys.Host } {
+        for movil in [true, false] {
+            let b = con_pasaje(movil, "Primero aquí.")?
+            b.avisar(.ItemPuesto { hilo: "h", item: Item { id: "a2", tipo: .Asistente, texto: "Segundo allá.", mensaje: "m2", corrida: "r2", orden: 2 } })
+            for i in 0..6u64 {
+                let item = if i % 2 == 0 { "a1" } else { "a2" }
+                actualizar(mut b.mesa.app, pas(.Apretar { item: item.clone(), bloque: 0, local: 1, veces: 2, extender: false }))
+                actualizar(mut b.mesa.app, pas(.Soltar { bloque: 0, byte: 1, x: 0.0, y: 0.0 }))
+                actualizar(mut b.mesa.app, comp(.Citar { item: item.clone() }))
+                assert b.mesa.app.borrador.cuantas_citas() == i
+                actualizar(mut b.mesa.app, comp(.ConfirmarComentarioCita))
+                assert b.mesa.app.borrador.cuantas_citas() == i + 1
+            }
+            let citas = separar_pasajes(b.mesa.app.borrador.con_pasajes(b.mesa.app.borrador.texto)).0
+            assert citas[0].mensaje == "m1" && citas[1].mensaje == "m2"
+            if movil { b.mesa.app.movil.margen.bottom = 330.0 }
+            b.dibujar()
+            let chips = if movil { "$COMP/citas" } else { "$COMP/campo/citas" }
+            assert !b.se_ve(EDITOR_CITA) && b.entra("$chips/fila-0/pasaje-0")
+            assert b.rect("$chips/fila-0/pasaje-0").y == b.rect("$chips/fila-0/pasaje-1").y
+            if movil { assert b.rect("$COMP/citas/fila-1").y > b.rect(PRIMER_CHIP).y }
+            assert b.entra("$COMP/controles/mandar") && b.entra("$COMP/campo")
+            actualizar(mut b.mesa.app, comp(.ResponderEntera { item: "a1" }))
+            assert b.mesa.app.borrador.cita is .Some(r) && r.muestra == "Primero aquí."
+            assert b.mesa.app.borrador.cuantas_citas() == 6
+        }
+    }
+}
+
+test "compositor de citas móvil: Cite, cancelar y reabrir con el teclado a la vista" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let carpeta = std.sys.Env.var("T4_FOTOS_CITAS") ?? ""
+        let b = con_pasaje(true, "Review the last change before publishing.")?
+        b.mesa.app.oscuro = true
+        b.mesa.app.aviso = ""
+        b.tocar_palabra("b-0", 4.0, true)
+        b.tocar("$BARRA_PASAJE/todo")
+        b.tocar("$BARRA_PASAJE/citar")
+        assert b.entra(EDITOR_CITA) && b.mesa.app.borrador.vacio()
+        if !carpeta.is_empty() { assert b.foto("$carpeta/movil-oscuro-citar.png", 360.0, 800.0) }
+        b.dibujar()
+        b.tocar("$EDITOR_CITA/cita-0/acciones/cancelar")
+        assert !b.se_ve(EDITOR_CITA) && b.mesa.app.borrador.vacio() && b.campos_que_estan() == [Campo.Mensaje]
+        b.tocar_palabra("b-0", 4.0, true)
+        b.tocar("$BARRA_PASAJE/citar")
+        b.mesa.app.movil.margen.bottom = 330.0
+        b.dibujar()
+        assert b.entra(EDITOR_CITA) && b.entra("$EDITOR_CITA/cita-0/acciones/enviar")
+        b.tocar("$EDITOR_CITA/cita-0/acciones/guardar")
+        assert b.mesa.app.borrador.citas[0].rotulo() == "Review"
+    }
+}
+
+test "Cite permite desplazar el hilo sin perder el foco ni el comentario" {
+    provide { std.sys.Host } {
+        let b = con_pasaje(false, "Una respuesta para citar.\n\n".repeat(80))?
+        b.vueltas(0)
+        let r = b.rect("$RESPUESTA_ELEGIBLE/texto/b-78")
+        b.golpe(.Down { x: r.x + 0.5, y: r.y + 6.0 })
+        b.golpe(.Move { x: r.x + 130.0, y: r.y + 6.0 })
+        b.golpe(.Up { x: r.x + 130.0, y: r.y + 6.0 })
+        b.tocar("$BARRA_PASAJE/citar")
+        b.vueltas(0)
+        b.teclear("comentario")
+        let panel = b.rect(EDITOR_CITA)
+        let lista = id_de("$CHAT/mensajes-s1:h")
+        let antes = b.escena.scroll_of(lista)
+        b.golpe(.Wheel { x: r.x + 10.0, y: r.y - 410.0, dy: -290.0, precise: true })
+        assert b.escena.scroll_of(lista) < antes
+        assert b.rect(EDITOR_CITA) == panel && b.escena.focused() == campo_comentario(0)
+        b.golpe(.Key { key: .Enter })
+        let citas = citas_en_texto(b.mesa.app.borrador.texto)
+        assert citas.len() == 1 && citas[0].cita.comentario == "comentario"
+    }
+}
+
+test "chat T3: seleccionar y copiar texto propio sin opciones de citar" {
+    provide { std.sys.Host } {
+        for movil in [false, true] {
+            let b = con_pasaje(movil, "Primer mensaje.")?
+            b.avisar(.Foto { hilo: "h", subagentes: [], items: [Item { id: "u", tipo: .Usuario, mensaje: "m", texto: "Uno dos tres" }] })
+            let texto = "$CHAT/mensajes-s1:h/item-u/burbuja/texto"
+            let r = b.rect(texto)
+            let (x, y) = (r.x + 4.0, r.y + 7.0)
+            if movil {
+                b.golpe(.Down { x, y })
+                b.golpe(.Tick { now_ns: b.escena.now_ns + 510_000_000 })
+                actualizar(mut b.mesa.app, pas(.Mantener))
+                b.dibujar()
+                b.golpe(.Up { x, y })
+                assert b.entra("$BARRA_PASAJE/copiar") && b.entra("$BARRA_PASAJE/todo")
+            } else {
+                for _ in 0..2u64 { b.golpe(.Down { x, y }); b.golpe(.Up { x, y }) }
+                assert !b.se_ve(BARRA_PASAJE)
+            }
+            assert b.mesa.app.pasaje.elegido() == "Uno" && b.se_ve("$texto/tinta")
+            assert !b.se_ve("$BARRA_PASAJE/citar") && !b.se_ve("$BARRA_PASAJE/aparte")
+            assert b.mesa.app.cita_de("u") is .None && b.mesa.app.pasaje_elegido("u") is .None
+            if movil {
+                b.tocar("$BARRA_PASAJE/todo")
+                b.tocar("$BARRA_PASAJE/copiar")
+            } else {
+                b.golpe(.Key { key: .Right, mods: ui.Mods { shift: true } })
+                assert b.mesa.app.pasaje.elegido() == "Uno "
+                b.cmd('a', false)
+                b.cmd('c', false)
+            }
+            assert b.mesa.app.copiar == "Uno dos tres"
+        }
+    }
+}
+
+test "chat T3: arrastrar de un lado a otro de una cita propia" {
+    provide { std.sys.Host } {
+        let b = con_pasaje(false, "Texto")?
+        let c = cita_de_prueba("Texto citado", "Comentario")
+        b.avisar(.Foto { hilo: "h", subagentes: [], items: [Item { id: "u", tipo: .Usuario, texto: "Antes Después", citas: [c], entre_citas: ["Antes", "Después"] }] })
+        let caja = "$CHAT/mensajes-s1:h/item-u/burbuja"
+        let (a, z) = (b.rect("$caja/antes-0"), b.rect("$caja/texto"))
+        b.golpe(.Down { x: a.x, y: a.y + 7.0 })
+        b.golpe(.Move { x: z.x + z.w, y: z.y + 7.0 })
+        b.golpe(.Up { x: z.x + z.w, y: z.y + 7.0 })
+        assert b.mesa.app.pasaje.elegido() == "Antes\nDespués"
+        assert b.se_ve("$caja/antes-0/tinta") && b.se_ve("$caja/texto/tinta")
+        b.golpe(.Key { key: .Char { ch: 'c' }, mods: ui.Mods { ctrl: true } })
+        assert b.mesa.app.copiar == "Antes\nDespués"
+        assert b.puntero_sobre("$caja/pasaje-0/cita") == .Pointer
+        b.tocar("$caja/pasaje-0/cita")
+    }
+}
+
+test "chat T3: Mayús con clic y triple clic en un mensaje enviado" {
+    provide { std.sys.Host } {
+        let b = banco_con_hilo()?
+        b.avisar(.Foto { hilo: "h", subagentes: [], items: [
+            Item { id: "u", tipo: .Usuario, texto: "Uno dos tres\nSegundo" }
+        ] })
+        let r = b.rect("$CHARLA/item-u/burbuja/texto")
+        let y = r.y + 7.0
+        b.clic_en(r.x + 0.5, y)
+        b.secundario(r.x + r.w - 0.5, y, ui.engine.mac_mod_bits(ui.Mods { shift: true }))
+        assert b.mesa.app.pasaje.elegido() == "Uno dos tres"
+        for _ in 0..3u64 { b.clic_en(r.x + 8.0, r.y + r.h - 7.0) }
+        assert b.mesa.app.pasaje.elegido() == "Segundo"
+        b.apretar_tecla(.Char { ch: 'a' }, ui.Mods { ctrl: true })
+        assert b.mesa.app.pasaje.elegido() == "Uno dos tres\nSegundo"
+    }
+}
+
+test "chat T3: seleccionar todo después de una cita inicial conserva el menú de copia móvil" {
+    provide { std.sys.Host } {
+        let b = con_pasaje(true, "Texto")?
+        let c = cita_de_prueba("Pasaje", "")
+        b.avisar(.Foto { hilo: "h", subagentes: [], items: [
+            Item { id: "u", tipo: .Usuario, texto: "Uno dos", citas: [c], entre_citas: ["", "Uno dos"] }
+        ] })
+        let r = b.rect("$CHARLA/item-u/burbuja/texto")
+        let (x, y) = (r.x + 4.0, r.y + 7.0)
+        b.golpe(.Down { x, y })
+        b.golpe(.Tick { now_ns: b.escena.now_ns + 520_000_000 })
+        b.golpe(.Up { x, y })
+        b.tocar("$BARRA_PASAJE/todo")
+        assert b.entra("$BARRA_PASAJE/copiar") && !b.se_ve("$BARRA_PASAJE/citar")
+        b.tocar("$BARRA_PASAJE/copiar")
+        assert b.mesa.app.copiar == "Uno dos"
+    }
+}
+
+test "selección del chat: copiar el rótulo con teclado o botón no recupera la cita del compositor" {
+    provide { std.sys.Host } {
+        for movil in [false, true] {
+            let b = con_pasaje(false, "nota")?
+            let enlace = cita_de_prueba("pasaje", "nota").enlace()
+            b.golpe(.Focus { id: b.mesa.app.campo_del_mensaje() })
+            b.mesa.app.escribir_en_el_mensaje(enlace, enlace.len(), 0)
+            b.dibujar()
+            b.cmd('c', false)
+            let rotulo = std.mem.take(mut b.mesa.app.copiar)
+            assert rotulo == "nota" && b.mesa.app.con_fotos_copiadas(rotulo) == enlace
+
+            b.mesa.app.escribir_en_el_mensaje("", 0, 0)
+            b.golpe(.Focus { id: ui.Id.none() })
+            if movil {
+                b.mesa.app.movil.activo = true
+                b.golpe(.Resize { width: 360.0, height: 800.0 })
+            }
+            b.elegir_todo()
+            if movil { b.tocar("$BARRA_PASAJE/copiar") } else { b.cmd('c', false) }
+            assert b.mesa.app.copiar == rotulo && b.mesa.app.recorte.is_empty() && b.mesa.app.recorte_con_fotos.is_empty()
+            b.mesa.app.tocar(.Pegar { rutas: [], texto: rotulo })
+            assert b.mensaje() == "nota" && b.mesa.app.borrador.cuantas_citas() == 0
+        }
+    }
+}
+
+test "recorte de cita: copiar el mismo rótulo en otra aplicación lo convierte en texto plano" {
+    provide { std.sys.Host } {
+        let b = banco_con_hilo()?
+        let enlace = cita_de_prueba("Capturas regeneradas", "Capturas regenerad").enlace()
+        b.golpe(.Focus { id: b.mesa.app.campo_del_mensaje() })
+        b.mesa.app.escribir_en_el_mensaje(enlace, enlace.len(), 0)
+        b.dibujar()
+        b.cmd('c', false)
+        let rotulo = std.mem.take(mut b.mesa.app.copiar)
+        b.mesa.app.recorte_cambio = 42
+        b.mesa.app.escribir_en_el_mensaje("", 0, 0)
+        b.mesa.app.validar_recorte(42)
+        assert b.mesa.app.con_fotos_copiadas(rotulo) == enlace
+        b.mesa.app.validar_recorte(43)
+        assert b.mesa.app.recorte.is_empty() && b.mesa.app.recorte_con_fotos.is_empty() && b.mesa.app.recorte_cambio == 0
+        b.mesa.app.tocar(.Pegar { rutas: [], texto: rotulo })
+        assert b.mensaje() == "Capturas regenerad" && b.mesa.app.borrador.cuantas_citas() == 0
+    }
+}
+
+test "selección de marcado propio: título, lista, mención y código a través de una cita" {
+    provide { std.sys.Host } {
+        for movil in [false, true] {
+            for intercalada in [false, true] {
+                let b = con_pasaje(movil, "Texto")?
+                let a = "## Uno\n\n- Usá `run`"
+                let z = "1. Leé @src/a.b\n\n```sh\necho fin\n```"
+                let it = Item { id: "u", tipo: .Usuario, texto: "$a\n\n$z", menciones: ["src/a.b"] }
+                if intercalada {
+                    it.citas = [cita_de_prueba("Pasaje", "Comentario")]
+                    it.entre_citas = [a, z]
+                }
+                b.avisar(.Foto { hilo: "h", subagentes: [], items: [it] })
+                let caja = "$CHARLA/item-u/burbuja"
+                let primero = if intercalada { "$caja/antes-0" } else { "$caja/texto" }
+                let lista = if intercalada { "$caja/texto/l-2" } else { "$caja/texto/l-1" }
+                let encabezado = b.rect("$primero/b-0")
+                let codigo = b.rect("$caja/texto/b-3/cuerpo/codigo")
+                if intercalada {
+                    let chip = b.rect("$caja/pasaje-0/cita")
+                    assert b.rect("$primero/l-1/b-1").y < chip.y && chip.y < b.rect("$lista/b-2").y
+                }
+                let (x, y) = (encabezado.x + 0.5, encabezado.y + 7.0)
+                if movil {
+                    b.golpe(.Down { x, y })
+                    b.golpe(.Tick { now_ns: b.escena.now_ns + 520_000_000 })
+                    b.golpe(.Up { x, y })
+                    assert b.mesa.app.pasaje.elegido() == "Uno"
+                    let segundo = b.rect("$lista/b-2")
+                    b.arrastrar_tirador_hasta(false, segundo, 170.0)
+                    assert b.mesa.app.pasaje.elegido() == "Uno\nUsá run\nLeé @src/a.b"
+                    assert b.mesa.app.pasaje.vista.fin is .Some(_)
+                    b.arrastrar_tirador_hasta(false, codigo, 130.0)
+                    assert b.mesa.app.pasaje.vista.inicio is .Some(_) && b.mesa.app.pasaje.vista.fin is .Some(_)
+                } else {
+                    b.golpe(.Move { x, y })
+                    assert puntero_en(b.escena) == .Text
+                    b.golpe(.Down { x, y })
+                    b.golpe(.Move { x: codigo.x + 130.0, y: codigo.y + 6.0 })
+                    b.golpe(.Up { x: codigo.x + 130.0, y: codigo.y + 6.0 })
+                }
+                assert b.mesa.app.pasaje.elegido() == "Uno\nUsá run\nLeé @src/a.b\necho fin"
+                assert b.se_ve("$primero/b-0/tinta") && b.se_ve("$lista/b-2/tinta") && b.se_ve("$caja/texto/b-3/tinta")
+            }
+        }
+    }
+}

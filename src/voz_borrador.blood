@@ -1,0 +1,206 @@
+/// Lo dicho va al borrador que estaba abierto al empezar, aun si se cambió de hilo. Nunca se manda solo.
+namespace t4
+
+pub struct RestosVoz {
+    archivo: str = ""
+    carpeta: str = ""
+    conservar: Vec<str> = []
+}
+
+pub fn App.borrar_archivo_voz(mut s: App, ruta: str) needs { std.sys.Fs } {
+    try {
+        if std.sys.Fs.exists(ruta)? { std.sys.Fs.remove(ruta)? }
+    } catch { std.sys.IoError { .. } => s.aviso = "Could not remove a temporary voice file" }
+}
+
+pub fn App.limpiar_voz(mut s: App) needs { std.sys.Fs } {
+    if s.retirar_voz.is_empty() { return }
+    let base = std.path.join(std.path.parent(s.db_ruta) ?? s.casa.clone(), "pegado")
+    for r in move std.mem.take(mut s.retirar_voz) {
+        if !r.archivo.is_empty() { s.borrar_archivo_voz(r.archivo); continue }
+        if r.carpeta.is_empty() { continue }
+        if (std.path.parent(r.carpeta) ?? "") != base { continue }
+        try {
+            if !std.sys.Fs.exists(r.carpeta)? { continue }
+            let st = std.sys.Fs.stat(r.carpeta)?
+            if st.kind != .Dir || (st.mode & 0o077) != 0 { continue }
+            for x in std.sys.Fs.list(r.carpeta)? {
+                let ruta = std.path.join(r.carpeta, x.name)
+                if !r.conservar.contains(ruta) { s.borrar_archivo_voz(ruta) }
+            }
+            if r.conservar.is_empty() && std.sys.Fs.list(r.carpeta)?.is_empty() { std.sys.Fs.remove_tree(r.carpeta)? }
+        } catch { std.sys.IoError { .. } => s.aviso = "Could not clear the temporary voice folder" }
+    }
+}
+
+pub fn App.cerrar_barra(mut s: App) needs { std.sys.Clock, std.sys.Random } {
+    s.frenar_vision()
+    if s.voz.lateral.creado || !(s.voz.lateral.etapa is .Libre) { s.frenar_lateral() }
+    if s.voz.local is .Some(_) { let _ = s.pedir_voz(.Cancelar) }
+    if s.voz.abierta() { s.barra_voz.push(r#"{"tipo":"cerrar"}"#) }
+}
+
+pub fn App.cancelar_voz(mut s: App) needs { std.sys.Random, std.sys.Clock } {
+    if s.voz.fase is .Cerrada { return }
+    s.cerrar_barra()
+    let anterior = s.voz.clone()
+    if anterior.carpeta_creada { s.retirar_voz.push(RestosVoz { carpeta: anterior.carpeta.clone() }) }
+    s.voz = SesionVoz {}
+    if s.modal is .Voz { s.modal = .Ninguno }
+}
+
+pub fn App.revisar_si_listo(mut s: App) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    if !(s.voz.fase is .Terminando) || !s.voz.audio.is_empty() || !s.voz.fotos.is_empty() { return }
+    if s.voz.dictado { s.transcribir_toma(); return }
+    s.cerrar_barra()
+    s.voz.fase = .Revision
+    s.agregar_voz()
+}
+
+/// Todo lo grabado de una vez, como T3: el modelo oye las frases enteras y si falla se puede repetir.
+pub fn App.transcribir_toma(mut s: App) needs { std.sys.Random, std.sys.Clock } {
+    if s.voz.toma.is_empty() {
+        s.cancelar_voz()
+        s.aviso = "No speech heard"
+        return
+    }
+    let clave = s.pedir_voz(.Transcribir { rutas: s.voz.toma.clone() })
+    if clave == 0 { s.fallar_voz("Local speech unavailable"); return }
+    s.voz.error = ""
+    s.voz.fase = .Terminando
+    s.voz.cerrar = true
+    s.voz.fin = std.sys.Clock.now() + PLAZO_TRANSCRIPCION + 5 * SEGUNDO
+    s.voz.audio = [FragmentoVoz { clave, ruta: "", desde: 0, hasta: 0 }]
+}
+
+/// Con un espacio de lo que tenga al lado, igual que Rune.
+pub fn separado(antes: str, dicho: str, despues: str) -> str {
+    let texto = dicho.clone()
+    let pegado = antes.is_empty() || for x in [" ", "\n", "\t", "(", "[", "{", "\"", "'", "¿", "¡"] { if antes.ends_with(x) { break true } } else { false }
+    if !pegado { texto = " $texto" }
+    let cierra = despues.is_empty() || for x in [" ", "\n", "\t", ".", ",", ";", ":", "!", "?", ")", "]", "}"] { if despues.starts_with(x) { break true } } else { false }
+    if !cierra { texto.push(" ") }
+    texto
+}
+
+pub fn App.dictar_en_el_cursor(mut s: App, dicho: str) {
+    let t = s.borrador.texto.clone()
+    let (a, b) = s.escritura.seleccion_en(t)
+    // Tener todo elegido suele quedar de copiar el mensaje. T3 tampoco lo reemplaza.
+    if a == 0 && b == t.len() { a = b }
+    let parte = separado(t[0..a], dicho, t[b..t.len()])
+    let fin = a + parte.len()
+    s.escribir_en_el_mensaje("${t[0..a]}$parte${t[b..t.len()]}", fin, fin)
+}
+
+/// En el cursor, y manda si se apretó Enter mientras se hablaba.
+pub fn App.poner_dictado(mut s: App, dicho: str) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    if dicho.is_empty() { s.cancelar_voz(); s.aviso = "No speech heard"; return }
+    let clave = s.voz.clave.clone()
+    if s.borrados.contains(clave) || s.equipo(s.voz.servidor) is .None { s.fallar_voz("This draft is no longer available."); return }
+    let (titulo, mandar) = (s.voz.titulo.clone(), s.voz.mandar)
+    let (comentario, guardar) = (s.voz.comentario, s.voz.guardar_cita)
+    s.cancelar_voz()
+    if comentario is .Some(i) {
+        if s.borrador_de != clave { return }
+        let .Comentario { indice, cita } = s.desplegado else { return }
+        if i != indice { return }
+        let c = cita.clone()
+        let (desde, hasta) = s.pasaje.editor.seleccion_en(c.comentario)
+        let parte = separado(c.comentario[..desde], dicho, c.comentario[hasta..c.comentario.len()])
+        s.pasaje.editor.insertar(mut c.comentario, parte, .Suelta)
+        s.desplegado = .Comentario { indice, cita: move c }
+        s.pedir_foco(.Some(campo_comentario(indice)), false)
+        if mandar is .Some(_) { s.tocar(.Mandar) }
+        else if guardar { s.tocar(.ConfirmarComentarioCita) }
+        return
+    }
+    if s.borrador_de != clave {
+        let b = s.borrador_guardado(clave)
+        b.texto = "${b.texto}${separado(b.texto, dicho, "")}"
+        s.guardar_borrador_de(clave, move b)
+        s.aviso = "Added to $titulo"
+        return
+    }
+    if s.pregunta_del_campo() is .Some((pregunta, q)) {
+        s.pegar_respuesta(pregunta, separado(s.edicion_pregunta(pregunta, q).libre, dicho, ""))
+        s.enfocar = true
+        if mandar is .Some(_) { s.tocar_pregunta(.Seguir) }
+        return
+    }
+    s.dictar_en_el_cursor(dicho)
+    s.enfocar = true
+    if mandar is .Some(accion) { s.mandar_con(accion) }
+}
+
+/// Enter mientras se dicta para este mensaje: termina, y manda al recibir el texto.
+pub fn App.mandar_dictado(mut s: App, accion: EnviarCon) -> bool needs { std.sys.Clock } {
+    if !s.voz.dictado || s.voz.clave != s.borrador_de || !(s.voz.fase is .Preparando | .Grabando | .Terminando) { return false }
+    if s.voz.abierta() { s.voz.mandar = .Some(accion) }
+    s.terminar_voz()
+    true
+}
+
+priv fn App.borrador_guardado(s: App, clave: str) -> Borrador {
+    for x in s.borradores { if x.clave == clave { return x.borrador.clone() } }
+    Borrador {}
+}
+
+priv fn App.guardar_borrador_de(mut s: App, clave: str, move borrador: Borrador) {
+    s.borradores.retain { x => x.clave != clave }
+    s.borradores.push(BorradorDe { clave: clave.clone(), borrador: move borrador })
+}
+
+/// Las notas y sus fotos, en el orden en que se dijeron. Una pregunta sin responder queda como nota.
+pub fn App.agregar_voz(mut s: App) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    if !(s.voz.fase is .Revision) { return }
+    let ultima = s.voz.ultima
+    for p in move std.mem.take(mut s.voz.pendientes) { s.voz.cuaderno.escribir(ultima, p) }
+    let clave = s.voz.clave.clone()
+    let servidor = s.voz.servidor.clone()
+    if s.borrados.contains(clave) || s.equipo(servidor) is .None {
+        s.voz.error = "The original thread is unavailable. Your notes are still here."
+        s.modal = .Voz
+        return
+    }
+    let actual = s.borrador_de == clave
+    let b = if actual { s.borrador.clone() } else { s.borrador_guardado(clave) }
+    let cupo = CupoAdjuntos {}
+    for p in b.adjuntos { cupo.contar(p.adjunto) }
+    let (fotos, referencias, perdidas): (Vec<MarcaVoz>, Vec<str>, u64) = ([], [], 0)
+    for f in move std.mem.take(mut s.voz.cuaderno.fotos) {
+        let a = datos_del_adjunto(f.ruta, "") ?? { perdidas += 1; continue }
+        if a.mime != "image/png" || !a.imagen || !cupo.error(a).is_empty() { perdidas += 1; continue }
+        cupo.contar(a)
+        a.nombre = "mark-${fotos.len() + 1}.png"
+        let k = s.clave_nueva()
+        let p = Pendiente { clave: k, ruta: f.ruta.clone(), adjunto: a, por_subir: true, contexto: "image_${uuid()}" }
+        referencias.push(p.referencia_imagen())
+        b.adjuntos.push(move p)
+        s.imagenes.push(Imagen { id: "local:$k", estado: .Bajando })
+        s.ordenes.push(.LeerImagen { id: "local:$k", ruta: f.ruta.clone() })
+        fotos.push(move f)
+    }
+    s.voz.cuaderno.fotos = move fotos
+    let conservar = [f.ruta.clone() for f in s.voz.cuaderno.fotos]
+    s.retirar_voz.push(RestosVoz { carpeta: s.voz.carpeta.clone(), conservar: move conservar })
+    let texto = s.voz.cuaderno.texto_con_marcas(referencias)
+    if texto.is_empty() { s.aviso = "No notes to add" } else {
+        if !b.texto.is_empty() && !b.texto.ends_with("\n") { b.texto.push("\n") }
+        b.texto.push(texto)
+        if actual {
+            s.borrador = move b
+            let t = s.borrador.texto.clone()
+            s.escribir_en_el_mensaje(t, t.len(), t.len())
+            s.enfocar = true
+        } else {
+            s.guardar_borrador_de(clave, move b)
+            s.aviso = "Added to ${s.voz.titulo}"
+        }
+    }
+    if !s.voz.error.is_empty() { s.aviso = "Part of what you said could not be turned into text" }
+    else if perdidas > 0 { s.aviso = "$perdidas screenshots could not be added" }
+    if s.equipo(servidor) is .Some(i) && s.equipos[i].enlace is .EnLinea { s.subir_recuperados(servidor) }
+    if s.modal is .Voz { s.modal = .Ninguno }
+    s.voz = SesionVoz {}
+}

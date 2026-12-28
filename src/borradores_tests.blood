@@ -1,0 +1,856 @@
+namespace t4
+
+priv const ESCRIBE: str = "cuerpo/centro/chat/pie/compositor"
+priv const BARRA_DE_HILOS: str = "cuerpo/barra/listas"
+
+/// Un T4 recién abierto con esa base, ya conectado y con dos hilos.
+priv fn abierto_con(db: str, primera: bool) -> Banco needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    let b = Banco.nuevo("/h", db)
+    b.mesa.app.cargar()
+    if primera { b.vincular("s1", "Mac") } else { b.avisar(.Cambio { enlace: .EnLinea }) }
+    b.avisar(.Lista {
+        proyectos: [Proyecto { id: "p", titulo: "T4", ruta: "/x" }]
+        hilos: [Hilo { id: "h", proyecto: "p", titulo: "Uno" }, Hilo { id: "h2", proyecto: "p", titulo: "Dos" }]
+    })
+    b
+}
+
+priv fn Banco.mirar_hilo(mut b: Banco, id: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } {
+    b.tocar("$BARRA_DE_HILOS/hilo-s1:$id")
+    b.avisar(.Foto { hilo: id.clone(), items: [Item { id: "i", tipo: .Asistente, texto: "Listo", mensaje: "m1" }], subagentes: [] })
+}
+
+priv fn guardados(db: str) -> Vec<FilaBorrador> needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+    let a = Almacen.abrir(db)?
+    defer Almacen.cerrar(move a)
+    a.borradores()?
+}
+
+/// Distintos pedidos del mismo agente suelen repetir los identificadores de las preguntas.
+priv fn pedido_repetido(id: str) -> Item {
+    Item { id: id.clone(), tipo: .Pregunta, activo: true, pedido: id.clone(), preguntas: [
+        Pregunta { id: "q", titulo: "", texto: "Which?", opciones: [Opcion { valor: "red", texto: "Red", detalle: "" }], varias: true, libre: true, obligatoria: .Some(true) }
+    ] }
+}
+
+test "las respuestas de dos pedidos con el mismo questionId no se cruzan ni al enviar ni en el teclado móvil" {
+    provide { std.sys.Host } {
+        let b = abierto_con("", true)
+        b.mirar_hilo("h")
+        b.avisar(.Foto { hilo: "h", items: [pedido_repetido("p1"), pedido_repetido("p2")], subagentes: [] })
+        let campo = "$COMP/respuesta-q/campo"
+        b.tocar("$COMP/pregunta-q/op-0")
+        b.escribir(campo, "", "first")
+        assert !b.mesa.app.respondido(b.mesa.app.items[1])
+        let campos = [Campo.Respuesta { pregunta: b.mesa.app.clave_pregunta("p1", "q") }, Campo.Respuesta { pregunta: b.mesa.app.clave_pregunta("p2", "q") }]
+        assert [c.cual.clone() for c in b.mesa.app.campos() if c.cual is .Respuesta { .. }] == [campos[0].clone()]
+        assert b.mesa.app.escrito(campos[0]) == "first" && b.mesa.app.escrito(campos[1]).is_empty()
+        actualizar(mut b.mesa.app, al_escribir(campos[1], "second"))
+        b.mesa.app.ordenes.clear()
+        b.tocar(SEGUIR)
+        let clave = b.clave_de_la_orden()
+        let orden = b.mandado()
+        assert clave > 0 && orden.len() == 1 && orden[0].contains(r#""requestId":"p1""#) && orden[0].contains(r#""answers":{"q":"first"}"#)
+        assert b.se_ve(campo) && b.mesa.app.escrito(campos[1]) == "second"
+        assert [c.cual.clone() for c in b.mesa.app.campos() if c.cual is .Respuesta { .. }] == [campos[1].clone()]
+        actualizar(mut b.mesa.app, al_escribir(campos[0], ""))
+        let repetido = b.mesa.app.prefijo_pedido("p1")
+        actualizar(mut b.mesa.app, .Responder { pedido: repetido })
+        assert b.mesa.app.en_curso.len() == 1 && b.mandado().is_empty()
+        b.escribir(campo, "second", "later")
+        b.avisar(.Contestado { clave, error: "" })
+        assert b.mesa.app.en_curso.len() == 1 && b.mesa.app.escrito(campos[1]) == "later"
+        b.tocar(SEGUIR)
+        let segunda = b.mandado()
+        assert segunda.len() == 1 && segunda[0].contains(r#""requestId":"p2""#) && segunda[0].contains(r#""answers":{"q":"later"}"#)
+    }
+}
+
+test "el error de una respuesta vuelve a su servidor aunque se vea el mismo hilo y pedido en otro" {
+    provide { std.sys.Host } {
+        let b = abierto_con("", true)
+        b.vincular("s2", "Linux")
+        b.avisar_de("s2", .Lista { proyectos: [], hilos: [Hilo { id: "h", proyecto: "p", titulo: "Otro" }] })
+        b.mirar_hilo("h")
+        b.avisar(.Foto { hilo: "h", items: [pedido_repetido("p1")], subagentes: [] })
+        b.escribir("$COMP/respuesta-q/campo", "", "Mac")
+        b.mesa.app.ordenes.clear()
+        b.tocar(SEGUIR)
+        let clave = b.clave_de_la_orden()
+        actualizar(mut b.mesa.app, .ElegirHilo { servidor: "s2", id: "h" })
+        b.avisar_de("s2", .Foto { hilo: "h", items: [pedido_repetido("p1")], subagentes: [] })
+        let otra = b.mesa.app.clave_pregunta("p1", "q")
+        assert !b.mesa.app.respondido(b.mesa.app.items[0])
+        b.escribir("$COMP/respuesta-q/campo", "", "Linux")
+        b.avisar(.Contestado { clave, error: "Nope" })
+        assert b.mesa.app.valores_de(otra) == ["Linux"]
+        b.mirar_hilo("h")
+        b.avisar(.Foto { hilo: "h", items: [pedido_repetido("p1")], subagentes: [] })
+        assert b.mesa.app.valores_de(b.mesa.app.clave_pregunta("p1", "q")) == ["Mac"]
+        assert b.mesa.app.valores_de(otra) == ["Linux"]
+    }
+}
+
+test "las respuestas con adjuntos sobreviven a cambiar de hilo, reiniciar sin confirmación y perder la conexión" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-resp-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (db, pegado) = (tmp.join("t4.db")?, tmp.join("pegado")?)
+        std.sys.Fs.make_dir_all("$pegado/uno")?
+        let ruta = "$pegado/uno/nota.txt"
+        std.sys.write_text(ruta, "hola")?
+        let b = abierto_con(db, true)
+        b.avisar(.Configurado { config: Config { nombre: "Mac", adjunta_respuestas: true } })
+        b.mirar_hilo("h")
+        b.avisar(.Foto { hilo: "h", items: [pedido_repetido("p1")], subagentes: [] })
+        b.tocar("$COMP/pregunta-q/op-0")
+        b.escribir("$COMP/respuesta-q/campo", "", "one")
+        b.tocar("$COMP/controles/adjuntar")
+        actualizar(mut b.mesa.app, comp(.Elegidos { rutas: [ruta.clone()] }))
+        let subida = b.mesa.app.en_curso[0].adjuntos[0].clave
+        b.mirar_hilo("h2")
+        b.avisar(.Foto { hilo: "h2", items: [pedido_repetido("p1")], subagentes: [] })
+        b.avisar(.Dato { de: .Subida { clave: subida }, valor: r#"{"attachmentId":"id-1","relativeUrl":"/1"}"#, error: "" })
+        b.avisar_de("", .Subido { clave: subida, error: "" })
+        assert !b.mesa.app.respondido(b.mesa.app.items[0])
+        b.escribir("$COMP/respuesta-q/campo", "", "two")
+        b.mirar_hilo("h")
+        b.avisar(.Foto { hilo: "h", items: [pedido_repetido("p1")], subagentes: [] })
+        b.mesa.app.ordenes.clear()
+        b.tocar(SEGUIR)
+        assert b.clave_de_la_orden() > 0 && b.mesa.app.en_curso.len() == 1
+        b.mesa.app.guardar(false)
+        b.mesa.app.limpiar_pegadas(pegado)?
+        assert std.sys.Fs.exists(ruta)? && guardados(db)?.len() == 2
+
+        let c = abierto_con(db, false)
+        let pedidos = [q.1.clone() for q in c.preguntado() if q.0 == "attachments.createUploadUrl"]
+        assert pedidos.len() == 1 && pedidos[0].contains("nota.txt")
+        c.mirar_hilo("h")
+        c.avisar(.Foto { hilo: "h", items: [pedido_repetido("p1")], subagentes: [] })
+        let de = c.mesa.app.clave_pregunta("p1", "q")
+        assert c.mesa.app.valores_de(de) == ["one"] && !c.mesa.app.respondido(c.mesa.app.items[0])
+        let adjuntos = c.mesa.app.en_curso[c.mesa.app.en_curso_de(de)].adjuntos.clone()
+        assert adjuntos.len() == 1 && adjuntos[0].ruta == ruta && adjuntos[0].adjunto.id.is_empty()
+        let k = adjuntos[0].clave
+        c.avisar(.Dato { de: .Subida { clave: k }, valor: r#"{"attachmentId":"id-2","relativeUrl":"/2"}"#, error: "" })
+        c.avisar_de("", .Subido { clave: k, error: "" })
+        c.mesa.app.ordenes.clear()
+        c.tocar(SEGUIR)
+        let clave = c.clave_de_la_orden()
+        let orden = c.mandado()
+        assert clave > 0 && orden.len() == 1 && orden[0].contains(r#""id":"id-2""#) && !orden[0].contains("two")
+        c.mirar_hilo("h2")
+        c.avisar(.Foto { hilo: "h2", items: [pedido_repetido("p1")], subagentes: [] })
+        c.avisar(.Contestado { clave, error: "Connection lost" })
+        c.avisar(.Cambio { enlace: .Cortado })
+        assert c.mesa.app.valores_de(c.mesa.app.clave_pregunta("p1", "q")) == ["two"]
+        c.avisar(.Cambio { enlace: .EnLinea })
+        c.mirar_hilo("h")
+        c.avisar(.Foto { hilo: "h", items: [pedido_repetido("p1")], subagentes: [] })
+        assert c.mesa.app.valores_de(de) == ["one"] && c.se_ve("$COMP/adjuntos/a-$k/quitar")
+        c.mesa.app.ordenes.clear()
+        c.tocar(SEGUIR)
+        c.avisar(.Contestado { clave: c.clave_de_la_orden(), error: "" })
+        c.mesa.app.guardar(false)
+        assert guardados(db)?.len() == 1 && guardados(db)?[0].datos.contains("two")
+        c.mesa.app.limpiar_pegadas(pegado)?
+        assert !std.sys.Fs.exists(ruta)?
+    }
+}
+
+test "al cerrar y volver a abrir, cada borrador está intacto: texto, cita y adjuntos" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-borr-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (db, nota, otra) = (tmp.join("t4.db")?, tmp.join("nota.txt")?, tmp.join("otra.txt")?)
+        std.sys.write_text(nota, "hola")?
+        std.sys.write_text(otra, "chau")?
+        let b = abierto_con(db, true)
+        b.mirar_hilo("h")
+        actualizar(mut b.mesa.app, comp(.ResponderEntera { item: "i" }))
+        b.dibujar()
+        b.escribir("$ESCRIBE/campo", "", "¿seguro \"eso\"?\ncon 'comillas'")
+        actualizar(mut b.mesa.app, .Compositor { toque: .Elegidos { rutas: [nota.clone(), otra.clone()] } })
+        let cita = b.mesa.app.borrador.cita.clone()
+        b.mirar_hilo("h2")
+        b.escribir("$ESCRIBE/campo", "", "para el dos")
+        b.empezar_en("s1:p")
+        b.escribir("$ESCRIBE/campo", "", "uno nuevo")
+        b.mesa.app.guardar(false)
+        assert [f.clave.clone() for f in guardados(db)?] == ["nuevo s1:p", "s1:h", "s1:h2"]
+        std.sys.Fs.remove(otra)?
+        std.sys.write_text(nota, "hola de nuevo")?
+
+        let c = abierto_con(db, false)
+        // Lo que se había subido puede haber vencido: se sube otra vez al conectarse, con lo que mide ahora.
+        let pedidos = [q.1.clone() for q in c.preguntado() if q.0 == "attachments.createUploadUrl"]
+        assert pedidos.len() == 1 && pedidos[0].contains("nota.txt") && pedidos[0].contains("\"sizeBytes\":13")
+        c.mirar_hilo("h")
+        let d = c.mesa.app.borrador.clone()
+        assert d.texto == "¿seguro \"eso\"?\ncon 'comillas'" && d.cita is .Some(x) && cita is .Some(y) && x.referencia == y.referencia && x.registro == y.registro
+        assert d.adjuntos.len() == 2 && d.adjuntos[0].carga is .Subiendo && d.adjuntos[0].ruta == nota && d.adjuntos[1].carga is .Fallo { .. }
+        assert c.se_ve("$ESCRIBE/cita/que") && c.se_ve("$ESCRIBE/adjuntos/a-${d.adjuntos[1].clave}/otra-vez")
+        c.mirar_hilo("h2")
+        assert c.mesa.app.borrador.texto == "para el dos"
+        c.empezar_en("s1:p")
+        assert c.mesa.app.borrador.texto == "uno nuevo"
+
+        // Vaciarlo lo saca de la base; lo de los demás queda.
+        c.escribir("$ESCRIBE/campo", "uno nuevo", "")
+        c.mesa.app.guardar(false)
+        assert [f.clave.clone() for f in guardados(db)?] == ["s1:h", "s1:h2"]
+    }
+}
+
+test "lo mandado deja de ser borrador recién cuando el servidor lo acepta" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-borr-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = tmp.join("t4.db")?
+        let b = abierto_con(db, true)
+        b.mirar_hilo("h")
+        b.escribir("$ESCRIBE/campo", "", "dale")
+        b.mesa.app.ordenes.clear()
+        b.tocar("$ESCRIBE/controles/mandar")
+        let clave = b.clave_de_la_orden()
+        // Si se cierra justo acá, no se sabe si llegó.
+        b.mesa.app.guardar(false)
+        assert b.mesa.app.borrador.vacio() && guardados(db)?.len() == 1 && guardados(db)?[0].datos.contains("dale")
+        b.avisar(.Contestado { clave, error: "" })
+        b.mesa.app.guardar(false)
+        assert guardados(db)?.is_empty()
+
+        // Borrar el hilo tira su borrador; archivarlo no.
+        b.escribir("$ESCRIBE/campo", "", "nunca")
+        b.mirar_hilo("h2")
+        b.escribir("$ESCRIBE/campo", "", "después")
+        b.abrir_menu("h")
+        actualizar(mut b.mesa.app, .PedirBorrar)
+        actualizar(mut b.mesa.app, .Hacer { accion: .Borrar })
+        b.avisar(.HiloSacado { id: "h" })
+        b.avisar(.HiloSacado { id: "h2" })
+        b.mesa.app.guardar(false)
+        assert [f.clave.clone() for f in guardados(db)?] == ["s1:h2"]
+    }
+}
+
+test "si falla A mientras se escribe B, cambiar de hilo y reiniciar conserva los dos con sus adjuntos" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-fallo-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (db, pegado) = (tmp.join("t4.db")?, tmp.join("pegado")?)
+        std.sys.Fs.make_dir_all("$pegado/uno")?
+        let ruta = "$pegado/uno/nota.txt"
+        std.sys.write_text(ruta, "hola")?
+        let b = abierto_con(db, true)
+        b.mirar_hilo("h")
+        actualizar(mut b.mesa.app, comp(.ResponderEntera { item: "i" }))
+        b.dibujar()
+        b.escribir("$ESCRIBE/campo", "", "A @nota.txt")
+        b.mesa.app.borrador.menciones = ["nota.txt"]
+        actualizar(mut b.mesa.app, comp(.Elegidos { rutas: [ruta.clone()] }))
+        let k = b.mesa.app.borrador.adjuntos[0].clave
+        b.avisar(.Dato { de: .Subida { clave: k }, valor: r#"{"attachmentId":"id-1","relativeUrl":"/1"}"#, error: "" })
+        b.avisar_de("", .Subido { clave: k, error: "" })
+        b.mesa.app.ordenes.clear()
+        b.tocar("$ESCRIBE/controles/mandar")
+        let clave = b.clave_de_la_orden()
+        assert clave > 0
+        b.escribir("$ESCRIBE/campo", "", "B")
+        b.mirar_hilo("h2")
+        b.escribir("$ESCRIBE/campo", "", "C")
+        b.avisar(.Contestado { clave, error: "Connection lost" })
+        b.avisar(.Cambio { enlace: .Cortado })
+        let boton = "$ESCRIBE/recuperable/recuperar"
+        assert b.mesa.app.borrador.texto == "C" && !b.se_ve(boton)
+        b.mesa.app.guardar(false)
+        let c = abierto_con(db, false)
+        c.mesa.app.limpiar_pegadas(pegado)?
+        assert std.sys.Fs.exists(ruta)?
+        let subidas = [x.1.clone() for x in c.preguntado() if x.0 == "attachments.createUploadUrl"]
+        assert subidas.len() == 1 && subidas[0].contains("nota.txt")
+        c.mirar_hilo("h")
+        assert c.mesa.app.borrador.texto == "B" && c.se_ve(boton) && !c.se_ve("$ESCRIBE/cita/que")
+        let nueva = c.mesa.app.recuperables[0].borrador.adjuntos[0].clave
+        c.avisar(.Dato { de: .Subida { clave: nueva }, valor: r#"{"attachmentId":"id-2","relativeUrl":"/2"}"#, error: "" })
+        c.avisar_de("", .Subido { clave: nueva, error: "" })
+        c.mesa.app.ordenes.clear()
+        c.tocar(boton)
+        let a = c.mesa.app.borrador.clone()
+        assert a.texto == "A @nota.txt" && a.cita is .Some(_) && a.menciones == ["nota.txt"]
+        assert a.adjuntos.len() == 1 && a.adjuntos[0].adjunto.id == "id-2" && a.adjuntos[0].carga is .Lista
+        assert c.mesa.app.ordenes.is_empty() && c.mesa.app.recuperables[0].borrador.texto == "B"
+        c.tocar(boton)
+        assert c.mesa.app.borrador.texto == "B" && c.mesa.app.borrador.adjuntos.is_empty() && c.mesa.app.borrador.cita is .None
+        c.tocar("$ESCRIBE/controles/mandar")
+        c.avisar(.Contestado { clave: c.clave_de_la_orden(), error: "" })
+        c.tocar(boton)
+        assert c.mesa.app.borrador.texto == "A @nota.txt" && !c.se_ve(boton)
+        c.mirar_hilo("h2")
+        assert c.mesa.app.borrador.texto == "C" && !c.se_ve(boton)
+    }
+}
+
+test "al reiniciar con dos envíos sin confirmar y otro borrador se recuperan los tres sin reenviar" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-fallo-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = tmp.join("t4.db")?
+        let b = abierto_con(db, true)
+        b.mirar_hilo("h")
+        for texto in ["A", "B"] {
+            b.escribir("$ESCRIBE/campo", "", texto)
+            b.tocar("$ESCRIBE/controles/mandar")
+        }
+        b.escribir("$ESCRIBE/campo", "", "C")
+        b.mesa.app.guardar(false)
+        let c = abierto_con(db, false)
+        c.mirar_hilo("h")
+        assert c.mesa.app.borrador.texto == "C" && c.mesa.app.recuperables.len() == 2
+        for o in c.mandado() { assert !o.starts_with("s1 mandar") }
+        c.en_celular()
+        c.golpe(.Resize { width: 360.0, height: 640.0 })
+        c.dibujar()
+        for texto in ["A", "B", "C"] {
+            c.tocar("$ESCRIBE/recuperable/recuperar")
+            assert c.mesa.app.borrador.texto == texto
+        }
+        assert c.mesa.app.recuperables.len() == 2 && c.mandado().is_empty()
+    }
+}
+
+test "un envío rechazado deja el texto nuevo y una confirmación tardía no resucita un hilo borrado" {
+    provide { std.sys.Host } {
+        let b = abierto_con("", true)
+        b.mirar_hilo("h")
+        b.mesa.app.ordenes.clear()
+        b.escribir("$ESCRIBE/campo", "", "A")
+        b.tocar("$ESCRIBE/controles/mandar")
+        b.escribir("$ESCRIBE/campo", "", "B")
+        b.avisar(.Contestado { clave: b.clave_de_la_orden(), error: "Nope" })
+        assert b.mesa.app.borrador.texto == "B" && b.se_ve("$ESCRIBE/recuperable/recuperar")
+        b.mesa.app.ordenes.clear()
+        b.tocar("$ESCRIBE/controles/mandar")
+        let pendiente = b.clave_de_la_orden()
+        b.avisar(.Foto { hilo: "h", items: [pedido_repetido("p1"), pedido_repetido("p2")], subagentes: [] })
+        b.tocar("$COMP/pregunta-q/op-0")
+        actualizar(mut b.mesa.app, .Marcar { pregunta: b.mesa.app.clave_pregunta("p2", "q"), valor: "red", varias: true })
+        b.mesa.app.ordenes.clear()
+        b.tocar(SEGUIR)
+        let respuesta = b.clave_de_la_orden()
+        b.abrir_menu("h")
+        actualizar(mut b.mesa.app, .PedirBorrar)
+        actualizar(mut b.mesa.app, .Hacer { accion: .Borrar })
+        b.avisar(.HiloSacado { id: "h" })
+        b.avisar(.Contestado { clave: pendiente, error: "Not connected" })
+        b.avisar(.Contestado { clave: respuesta, error: "Not connected" })
+        assert b.mesa.app.borradores_de_ahora().is_empty()
+    }
+}
+
+test "un hilo nuevo sin salir espera también después de cerrar, y no se crea dos veces" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-borr-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = tmp.join("t4.db")?
+        let b = abierto_con(db, true)
+        let carga = r#"{"commandId":"c1","threadId":"nuevo1"}"#
+        b.mesa.app.por_lanzar.push(InicioEnCola {
+            proyecto: "s1:p", borrador: Borrador { texto: "empezá" }, modelo: .Some(Eleccion { instancia: "codex", modelo: "luna" })
+            modo: Modo { permisos: "auto", plan: true }, hilo: "nuevo1", carga: carga.clone()
+        })
+        b.mesa.app.guardar(false)
+        assert guardados(db)?.len() == 1
+
+        let c = Banco.nuevo("/h", db)
+        c.mesa.app.cargar()
+        assert c.mesa.app.por_lanzar.len() == 1
+        let x = c.mesa.app.por_lanzar[0].clone()
+        assert x.borrador.texto == "empezá" && x.modo.plan && x.modelo is .Some(m) && m.modelo == "luna" && x.hilo == "nuevo1" && x.carga == carga && !x.fallo
+        // Había llegado: al ver el hilo en la lista no se vuelve a mandar.
+        c.avisar(.Cambio { enlace: .EnLinea })
+        c.avisar(.Lista { proyectos: [Proyecto { id: "p", titulo: "T4", ruta: "/x" }], hilos: [Hilo { id: "nuevo1", proyecto: "p", titulo: "Empezá" }] })
+        assert c.mesa.app.por_lanzar.is_empty()
+        for o in c.mandado() { assert !o.contains("lanzar") }
+        c.mesa.app.guardar(false)
+        assert guardados(db)?.is_empty()
+    }
+}
+
+test "un mensaje que ya salió de la cola requiere recuperar la edición explícitamente" {
+    provide { std.sys.Host } {
+        let b = abierto_con("", true)
+        b.mirar_hilo("h")
+        b.mesa.app.borrador = Borrador { texto: "mejor así", corrige: "r2" }
+        let espera = EnCola { corrida: "r2", mensaje: "m2" }
+        b.avisar(.Foto { hilo: "h", items: [], subagentes: [], cola: [espera] })
+        assert b.mesa.app.borrador.corrige == "r2"
+        b.avisar(.Foto { hilo: "h", items: [], subagentes: [] })
+        assert b.mesa.app.borrador.vacio() && b.se_ve("$ESCRIBE/recuperable")
+        b.mesa.app.ordenes.clear()
+        b.tocar("$ESCRIBE/controles/mandar")
+        assert b.mandado().is_empty()
+        b.tocar("$ESCRIBE/recuperable/recuperar")
+        assert b.mesa.app.borrador.corrige == "" && b.mesa.app.borrador.texto == "mejor así"
+    }
+}
+
+test "de lo pegado se borra solo lo que ningún borrador usa" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-borr-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (db, pegado) = (tmp.join("t4.db")?, tmp.join("pegado")?)
+        for d in ["usada", "vieja"] {
+            std.sys.Fs.make_dir_all("$pegado/$d")?
+            std.sys.write_text("$pegado/$d/image.png", "x")?
+        }
+        let b = abierto_con(db, true)
+        b.mirar_hilo("h")
+        actualizar(mut b.mesa.app, .Compositor { toque: .Elegidos { rutas: ["$pegado/usada/image.png"] } })
+        b.mesa.app.guardar(false)
+        let c = Banco.nuevo("/h", db)
+        // Sin haber leído la base no se toca nada.
+        c.mesa.app.limpiar_pegadas(pegado)?
+        assert std.sys.Fs.list(pegado)?.len() == 2
+        c.mesa.app.cargar()
+        c.mesa.app.limpiar_pegadas(pegado)?
+        assert std.sys.Fs.exists("$pegado/usada/image.png")? && !std.sys.Fs.exists("$pegado/vieja")?
+    }
+}
+
+test "edición de cola reserva el borrador completo al cancelar, reiniciar, rechazar o confirmar" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-cola-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = tmp.join("t4.db")?
+        let b = abierto_con(db, true)
+        b.mirar_hilo("h")
+        let archivo = Adjunto { id: "original", nombre: "B.txt", mime: "text/plain", bytes: 2, imagen: false }
+        let q = EnCola { corrida: "r", mensaje: "m", texto: "A", adjuntos: [Adjunto { id: "otro", nombre: "A.txt", ..archivo.clone() }] }
+        let foto = Aviso.Foto { hilo: "h", items: [], subagentes: [], cola: [q] }
+        b.avisar(foto.clone())
+        b.mesa.app.borrador = Borrador {
+            texto: "B @b.txt", menciones: ["b.txt"], registros: [r#"{"contextId":"ref"}"#]
+            cita: .Some(Cita { referencia: "ref", registro: "{}", muestra: "quote" })
+            adjuntos: [Pendiente { clave: 50, ruta: "", adjunto: archivo, carga: .Lista }]
+        }
+        b.dibujar()
+        b.tocar("$CHAT/mensajes-s1:h/cola/q-r/acciones/corregir")
+        assert b.mesa.app.borrador.texto == "A" && b.mesa.app.borrador.adjuntos[0].adjunto.id == "otro"
+        b.tocar("$CHAT/mensajes-s1:h/cola/q-r/acciones/dejar")
+        assert b.mesa.app.borrador.texto == "B @b.txt" && b.mesa.app.borrador.adjuntos[0].adjunto.id == "original"
+        b.tocar("$CHAT/mensajes-s1:h/cola/q-r/acciones/corregir")
+        b.escribir("$ESCRIBE/campo", "A", "A edited")
+        b.mesa.app.guardar(true)
+        let c = abierto_con(db, false)
+        c.tocar("$BARRA_DE_HILOS/hilo-s1:h")
+        c.avisar(foto.clone())
+        assert c.mesa.app.borrador.corrige == "r" && c.mesa.app.borrador.texto == "A edited"
+        c.mesa.app.ordenes.clear()
+        c.tocar("$ESCRIBE/controles/mandar")
+        let clave = c.clave_de_la_orden()
+        c.tocar("$ESCRIBE/controles/mandar")
+        let emitidas = c.mandado()
+        assert emitidas.len() == 1 && emitidas[0].contains("queued-run.edit") && emitidas[0].contains("otro") && !emitidas[0].contains("original")
+        c.avisar(.Contestado { clave, error: "Connection lost" })
+        c.avisar(.Cambio { enlace: .Cortado })
+        c.avisar(.Cambio { enlace: .EnLinea })
+        c.avisar(foto.clone())
+        assert c.mesa.app.borrador.corrige == "r" && c.mesa.app.borrador.texto == "A edited"
+        c.mesa.app.ordenes.clear()
+        c.tocar("$ESCRIBE/controles/mandar")
+        let guardando = c.clave_de_la_orden()
+        c.mirar_hilo("h2")
+        c.escribir("$ESCRIBE/campo", "", "elsewhere")
+        c.avisar(.Contestado { clave: guardando, error: "" })
+        assert c.mesa.app.borrador.texto == "elsewhere"
+        c.tocar("$BARRA_DE_HILOS/hilo-s1:h")
+        c.avisar(foto.clone())
+        let d = c.mesa.app.borrador.clone()
+        assert d.texto == "B @b.txt" && d.menciones == ["b.txt"] && d.registros == [r#"{"contextId":"ref"}"#]
+        assert d.cita is .Some(x) && x.referencia == "ref" && d.adjuntos.len() == 1 && d.adjuntos[0].adjunto.id == "original"
+        c.tocar("$CHAT/mensajes-s1:h/cola/q-r/acciones/corregir")
+        c.escribir("$ESCRIBE/campo", "A", "different")
+        c.mesa.app.ordenes.clear()
+        c.avisar(.CorridaPuesta { hilo: "h", corrida: Corrida { id: "r", estado: "running", en_cola: EnCola { corrida: "r", mensaje: "m" } } })
+        assert c.mesa.app.borrador.texto == "B @b.txt" && c.mesa.app.recuperables[0].borrador.texto == "different"
+        assert c.mandado().is_empty()
+    }
+}
+
+/// Android con base real temporal. No se abre ningún socket.
+priv fn banco_de_salidas(db: str, primera: bool) -> Banco needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } {
+    let b = Banco.nuevo("/h", db)
+    b.en_celular()
+    b.mesa.app.cargar()
+    b.golpe(.Resize { width: 360.0, height: 800.0 })
+    if primera {
+        b.vincular("s1", "Mac")
+        b.avisar(.Lista { proyectos: [Proyecto { id: "p", titulo: "T4", ruta: "/x" }], hilos: [
+            Hilo { id: "h", proyecto: "p", titulo: "Uno", permisos: "approval-required", modelo: .Some(Eleccion { instancia: "codex", modelo: "luna" }) }
+        ] })
+        b.avisar(.MarcaLista { marca: Marca { secuencia: 42, registro: "log" } })
+        b.avisar(.Cambio { enlace: .Cortado })
+    }
+    b.tocar("$LISTA/hilo-s1:h")
+    b.mesa.app.ordenes.clear()
+    b
+}
+
+pub fn Banco.despachos(mut b: Banco) -> Vec<(str, u64, str)> {
+    let out: Vec<(str, u64, str)> = []
+    for o in move std.mem.take(mut b.mesa.app.ordenes) {
+        if o is .A { servidor, encargo: .Mandar { clave, carga } } && (txt(std.json.Cursor.new(carga), "type") is "message.dispatch" | "thread.runtime-mode.set" | "thread.interaction-mode.set") {
+            out.push((servidor.clone(), clave, carga.clone()))
+        }
+    }
+    out
+}
+
+pub fn Banco.escribir_y_encolar(mut b: Banco, texto: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } {
+    actualizar(mut b.mesa.app, al_escribir(.Mensaje, texto))
+    b.dibujar()
+    b.tocar("$COMP/controles/mandar")
+    assert b.mesa.app.borrador.vacio()
+}
+
+test "modo avión, dos toques y dos reinicios, el primero llegó sin acuse y el segundo sigue en orden" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-avion-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = tmp.join("t4.db")?
+        let b = banco_de_salidas(db, true)
+        b.escribir_y_encolar("primero")
+        b.escribir_y_encolar("segundo")
+        assert b.despachos().is_empty() && b.mesa.app.por_enviar.len() == 2 && b.mesa.app.cola.is_empty()
+        let a = b.mesa.app.por_enviar[0].clone()
+        let otro = b.mesa.app.por_enviar[1].mensaje.clone()
+        assert b.entra("$CHAT/pie/salidas/${a.mensaje}/cancelar") && b.entra("$CHAT/pie/salidas/$otro/cancelar")
+        // Sin dormirse ni guardar a mano: la cola ya sobreviviría a la muerte del proceso.
+        let c = banco_de_salidas(db, false)
+        assert c.mesa.app.por_enviar.len() == 2 && c.mesa.app.borrador.vacio() && c.mesa.app.recuperables.is_empty()
+        assert c.se_ve("$COMP/controles/sin-red")
+        c.avisar(.Cambio { enlace: .Conectando })
+        assert c.despachos().is_empty()
+        c.avisar(.Cambio { enlace: .EnLinea })
+        let uno = c.despachos()
+        assert uno.len() == 1 && uno[0].0 == "s1" && uno[0].2.contains(a.mensaje) && uno[0].2.contains(a.comando) && uno[0].2.contains("primero") && uno[0].2.contains(r#""creationSource":"mobile""#)
+        c.avisar(.Contestado { clave: uno[0].1, error: "Connection lost" })
+        assert c.despachos().is_empty() && c.mesa.app.borrador.vacio()
+        let d = banco_de_salidas(db, false)
+        d.avisar(.Cambio { enlace: .EnLinea })
+        let sesion = Sesion { direccion: "http://srv", hilo: "" }
+        for o in move std.mem.take(mut d.mesa.app.ordenes) {
+            if o is .A { servidor, encargo } {
+                assert !(encargo is .Mandar { .. })
+                if encargo is .Asomarse { de: .ComprobarSalida { .. }, metodo, carga } {
+                    assert servidor == "s1" && metodo == "orchestration.subscribeThread" && carga.contains(r#""afterSequence":42"#) && carga.contains(r#""threadId":"h""#)
+                    sesion.encargar(encargo.clone())
+                }
+            }
+        }
+        assert sesion.salidas.len() == 1
+        sesion.recibir(trozo(1, "{\"kind\":\"event\",\"sequence\":43,\"event\":{\"type\":\"message.updated\",\"payload\":{\"id\":${js(a.mensaje)},\"role\":\"user\"}}}"))?
+        for aviso in move std.mem.take(mut sesion.avisos) { d.avisar(move aviso) }
+        let dos = d.despachos()
+        assert dos.len() == 1 && dos[0].2.contains(otro) && dos[0].2.contains("segundo")
+        d.avisar(.Contestado { clave: dos[0].1, error: "" })
+        assert d.mesa.app.por_enviar.is_empty() && guardados(db)?.is_empty()
+    }
+}
+
+test "modo avión, comprobar no es reenviar, conserva identificadores y entrega, recupera un rechazo" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-avion-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = tmp.join("t4.db")?
+        let b = banco_de_salidas(db, true)
+        b.avisar(.Cambio { enlace: .EnLinea })
+        b.mesa.app.turno.corrida = "activa"
+        b.mesa.app.prefiere.encolar = true
+        b.escribir_y_encolar("A")
+        let uno = b.despachos()
+        assert uno.len() == 1 && uno[0].2.contains("queue_after_active")
+        b.mesa.app.dormir()
+        b.mesa.app.despertar()
+        b.mesa.app.turno.corrida = ""
+        b.avisar(.Cambio { enlace: .EnLinea })
+        let x = b.mesa.app.por_enviar[0].clone()
+        assert x.comprobando > 0 && b.despachos().is_empty()
+        let q = Consulta.ComprobarSalida { clave: x.comprobando, hilo: x.hilo.clone(), mensaje: x.mensaje.clone(), desde: Marca {} }
+        b.avisar(.Dato { de: q.clone(), valor: INCIERTO, error: "" })
+        b.avisar(.Foto { hilo: "h", items: [], subagentes: [] })
+        assert b.despachos().is_empty() && b.mesa.app.por_enviar[0].revisar
+        b.tocar("$CHAT/pie/salidas/${x.mensaje}/reintentar")
+        let nueva = b.mesa.app.por_enviar[0].comprobando
+        assert nueva != x.comprobando && nueva > 0 && b.despachos().is_empty()
+        b.avisar(.Dato { de: q, valor: AUSENTE, error: "" })
+        assert b.despachos().is_empty()
+        b.avisar(.Dato { de: .ComprobarSalida { clave: nueva, hilo: x.hilo.clone(), mensaje: x.mensaje.clone(), desde: Marca {} }, valor: AUSENTE, error: "" })
+        let dos = b.despachos()
+        assert dos.len() == 1 && dos[0].2 == uno[0].2 && dos[0].1 != uno[0].1
+        actualizar(mut b.mesa.app, al_escribir(.Mensaje, "B"))
+        b.avisar(.Contestado { clave: dos[0].1, error: "Thread is archived" })
+        b.avisar(.Cambio { enlace: .Cortado })
+        b.avisar(.Cambio { enlace: .EnLinea })
+        assert b.mesa.app.borrador.texto == "B" && b.mesa.app.recuperables.len() == 1 && b.mesa.app.recuperables[0].borrador.texto == "A"
+        assert b.mesa.app.por_enviar.is_empty() && b.despachos().is_empty()
+    }
+}
+
+test "modo avión, dos equipos con el mismo hilo, cancelar solo el elegido y no mezclar el borrador" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-avion-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = tmp.join("t4.db")?
+        let b = banco_de_salidas(db, true)
+        b.escribir_y_encolar("A")
+        b.escribir_y_encolar("cancelar")
+        let id = b.mesa.app.por_enviar[1].mensaje.clone()
+        actualizar(mut b.mesa.app, al_escribir(.Mensaje, "borrador"))
+        b.dibujar()
+        b.tocar("$CHAT/pie/salidas/$id/cancelar")
+        assert b.mesa.app.borrador.texto == "borrador" && b.mesa.app.recuperables[0].borrador.texto == "cancelar"
+        b.vincular("s2", "Otra")
+        b.avisar_de("s2", .Lista { proyectos: [], hilos: [
+            Hilo { id: "h", proyecto: "p", titulo: "Otro", permisos: "auto", modelo: .Some(Eleccion { instancia: "codex", modelo: "sol" }) }
+        ] })
+        b.avisar_de("s2", .Cambio { enlace: .Cortado })
+        actualizar(mut b.mesa.app, .ElegirHilo { servidor: "s2", id: "h" })
+        b.escribir_y_encolar("de la otra")
+        b.avisar_de("s2", .Cambio { enlace: .EnLinea })
+        let otra = b.despachos()
+        assert otra.len() == 1 && otra[0].0 == "s2" && otra[0].2.contains("de la otra")
+        b.avisar(.Contestado { clave: otra[0].1, error: "" })
+        assert b.mesa.app.por_enviar.len() == 2
+        b.avisar(.Cambio { enlace: .EnLinea })
+        let uno = b.despachos()
+        assert uno.len() == 1 && uno[0].0 == "s1" && uno[0].2.contains(r#""text":"A""#)
+        b.avisar_de("s2", .Contestado { clave: otra[0].1, error: "" })
+        b.avisar(.Contestado { clave: uno[0].1, error: "" })
+        assert b.mesa.app.por_enviar.is_empty() && b.despachos().is_empty()
+        let c = banco_de_salidas(db, false)
+        assert c.mesa.app.por_enviar.is_empty() && c.mesa.app.borrador.texto == "borrador" && c.mesa.app.recuperables[0].borrador.texto == "cancelar"
+    }
+}
+
+test "modo avión, adjunto local y cita sobreviven al cierre, se suben antes de enviar y se confirman por la cola remota" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-avion-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = tmp.join("t4.db")?
+        let pegado = tmp.join("pegado")?
+        std.sys.Fs.make_dir_all("$pegado/uno")?
+        let ruta = "$pegado/uno/nota"
+        std.sys.write_text(ruta, "hola")?
+        let b = banco_de_salidas(db, true)
+        let selector = std.json.decode<SelectorAdjuntos>(b.mesa.app.selector_del_editor(.Mensaje))?
+        b.mesa.app.movil.copiando = selector.destino
+        b.mesa.app.recibir_adjuntos(std.json.encode<Vec<ElegidoMovil>>([ElegidoMovil { ruta: ruta.clone(), mime: "text/plain" }]))
+        b.mesa.app.borrador.cita = .Some(Cita { referencia: "ref", registro: "{}", muestra: "quote" })
+        b.mesa.app.borrador.menciones = ["nota"]
+        b.escribir_y_encolar("lee @nota")
+        assert b.preguntado().is_empty()
+        b.mesa.app.dormir()
+        let c = banco_de_salidas(db, false)
+        c.mesa.app.limpiar_pegadas(pegado)?
+        assert std.sys.Fs.exists(ruta)?
+        c.avisar(.Cambio { enlace: .EnLinea })
+        assert c.despachos().is_empty()
+        c.avisar(.Configurado { config: Config { adjunta_archivos: true } })
+        let preguntas = [p.1.clone() for p in c.preguntado() if p.0 == "attachments.createUploadUrl"]
+        assert preguntas.len() == 1 && preguntas[0].contains("text/plain")
+        let k = c.mesa.app.por_enviar[0].borrador.adjuntos[0].clave
+        c.avisar(.Dato { de: .Subida { clave: k }, valor: r#"{"attachmentId":"foto1","relativeUrl":"/upload"}"#, error: "" })
+        assert c.mesa.app.ordenes.len() == 1 && c.mesa.app.ordenes[0] is .Subir { ruta: archivo, .. } && archivo == ruta
+        c.mesa.app.ordenes.clear()
+        c.avisar(.Cambio { enlace: .Cortado })
+        c.avisar(.Cambio { enlace: .EnLinea })
+        let nueva = c.mesa.app.por_enviar[0].borrador.adjuntos[0].clave
+        assert nueva != k
+        c.avisar_de("", .Subido { clave: k, error: "" })
+        assert c.despachos().is_empty()
+        c.avisar(.Dato { de: .Subida { clave: nueva }, valor: r#"{"attachmentId":"foto2","relativeUrl":"/upload"}"#, error: "" })
+        c.avisar_de("", .Subido { clave: nueva, error: "" })
+        let sale = c.despachos()
+        assert sale.len() == 1 && sale[0].2.contains("foto2") && !sale[0].2.contains("foto1") && sale[0].2.contains("ref") && sale[0].2.contains("[nota](./nota)")
+        let id = c.mesa.app.por_enviar[0].mensaje.clone()
+        c.avisar(.Contestado { clave: sale[0].1, error: "Connection lost" })
+        c.avisar(.Foto { hilo: "h", items: [], subagentes: [], cola: [EnCola { corrida: "r", mensaje: id, texto: "lee" }] })
+        c.avisar(.Cambio { enlace: .EnLinea })
+        assert c.mesa.app.por_enviar.is_empty() && c.mesa.app.cola.len() == 1 && c.despachos().is_empty()
+        c.mesa.app.limpiar_pegadas(pegado)?
+        assert !std.sys.Fs.exists(ruta)?
+    }
+}
+
+test "modo avión, no se manda sin el archivo perdido ni se resucita una salida al desvincular" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-avion-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = tmp.join("t4.db")?
+        let ruta = tmp.join("nota")?
+        std.sys.write_text(ruta, "nota")?
+        let b = banco_de_salidas(db, true)
+        actualizar(mut b.mesa.app, comp(.Elegidos { rutas: [ruta.clone()] }))
+        b.escribir_y_encolar("con archivo")
+        std.sys.Fs.remove(ruta)?
+        let c = banco_de_salidas(db, false)
+        c.avisar(.Configurado { config: Config { adjunta_archivos: true } })
+        c.avisar(.Cambio { enlace: .EnLinea })
+        assert c.despachos().is_empty() && c.mesa.app.por_enviar.is_empty()
+        assert c.mesa.app.borrador.texto == "con archivo" && c.mesa.app.borrador.adjuntos[0].carga is .Fallo { .. }
+        c.avisar(.Cambio { enlace: .Cortado })
+        actualizar(mut c.mesa.app, comp(.Quitar { clave: c.mesa.app.borrador.adjuntos[0].clave }))
+        c.escribir_y_encolar("pausado")
+        actualizar(mut c.mesa.app, .Desconectar { servidor: "s1" })
+        c.vincular("s1", "Mac")
+        c.avisar(.Lista { proyectos: [], hilos: [Hilo { id: "h", proyecto: "p", titulo: "Uno" }] })
+        assert c.mesa.app.por_enviar[0].pausada && c.despachos().is_empty()
+    }
+}
+
+test "modo avión, descartar una entrega dudosa no cancela el turno ni la deja como borrador" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-avion-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = tmp.join("t4.db")?
+        let b = banco_de_salidas(db, true)
+        b.avisar(.Cambio { enlace: .EnLinea })
+        b.escribir_y_encolar("¿llegó?")
+        let pedido = b.despachos()
+        assert pedido.len() == 1
+        b.avisar(.Contestado { clave: pedido[0].1, error: "Connection lost" })
+        b.avisar(.Cambio { enlace: .EnLinea })
+        let x = b.mesa.app.por_enviar[0].clone()
+        assert x.comprobando > 0
+        b.mesa.app.ordenes.clear()
+        b.tocar("$CHAT/pie/salidas/${x.mensaje}/cancelar")
+        assert b.mandado().is_empty() && b.mesa.app.por_enviar.is_empty() && b.mesa.app.borrador.vacio()
+        b.avisar(.Dato { de: .ComprobarSalida { clave: x.comprobando, hilo: x.hilo, mensaje: x.mensaje, desde: Marca {} }, valor: AUSENTE, error: "" })
+        assert b.despachos().is_empty() && guardados(db)?.is_empty()
+    }
+}
+
+test "modo avión, un fallo de escritura bloquea el despacho hasta guardar los identificadores" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-avion-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = tmp.join("t4.db")?
+        let b = banco_de_salidas(db, true)
+        b.avisar(.Cambio { enlace: .EnLinea })
+        let carpeta = tmp.join("carpeta")?
+        std.sys.Fs.make_dir_all(carpeta)?
+        b.mesa.app.db_ruta = carpeta
+        b.escribir_y_encolar("primero guardar")
+        assert b.despachos().is_empty() && b.mesa.app.salidas_sucias
+        let x = b.mesa.app.por_enviar[0].clone()
+        assert x.desde is .None && x.enviando == 0
+        b.mesa.app.db_ruta = db.clone()
+        b.avisar(.Cambio { enlace: .EnLinea })
+        let sale = b.despachos()
+        assert sale.len() == 1 && sale[0].2.contains(x.mensaje) && sale[0].2.contains(x.comando)
+        let c = banco_de_salidas(db, false)
+        assert c.mesa.app.por_enviar[0].desde is .Some(_) && c.mesa.app.por_enviar[0].comando == x.comando
+    }
+}
+
+test "modo avión, una cola ilegible queda intacta junto con sus archivos y el siguiente borrador" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-avion-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = tmp.join("t4.db")?
+        let carpeta = tmp.join("pegado")?
+        std.sys.Fs.make_dir_all("$carpeta/uno")?
+        std.sys.write_text("$carpeta/uno/nota", "nota")?
+        let b = banco_de_salidas(db, true)
+        let fila = FilaBorrador { clave: FILA_SALIDAS, datos: r#"{"version":99}"# }
+        b.mesa.app.guardar(false)
+        let a = Almacen.abrir(db)?
+        defer Almacen.cerrar(move a)
+        a.guardar_borradores([], [fila.clone()])?
+        let c = banco_de_salidas(db, false)
+        c.mesa.app.limpiar_pegadas(carpeta)?
+        assert std.sys.Fs.exists("$carpeta/uno/nota")?
+        c.avisar(.Cambio { enlace: .EnLinea })
+        actualizar(mut c.mesa.app, al_escribir(.Mensaje, "siguiente"))
+        c.dibujar()
+        c.tocar("$COMP/controles/mandar")
+        assert c.despachos().is_empty() && c.mesa.app.borrador.texto == "siguiente"
+        c.mesa.app.guardar(false)
+        assert guardados(db)?.contains(fila)
+    }
+}
+
+test "borradores con citas: SQLite anterior, cambiar de hilo, reiniciar, apartar y restaurar un prompt" {
+    provide { std.sys.Host } {
+        let viejo = std.json.decode<BorradorGuardado>(r#"{"texto":"anterior"}"#)?
+        assert viejo.citas.is_empty() && viejo.texto == "anterior"
+        let tmp = std.r#test.TempDir.with_prefix("t4-citas-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = tmp.join("t4.db")?
+        let b = abierto_con(db, true)
+        b.mirar_hilo("h")
+        let citas: Vec<CitaPasaje> = [cita_de_prueba("A", " primera "), cita_de_prueba("B", "segunda 😺")]
+        let guardado = "${citas[0].enlace()} ${citas[1].enlace()}"
+        b.mesa.app.borrador.citas = citas.clone()
+        b.dibujar()
+        b.mirar_hilo("h2")
+        assert b.mesa.app.borrador.vacio()
+        b.mirar_hilo("h")
+        assert b.mesa.app.borrador.citas.is_empty() && b.mensaje() == guardado
+        b.mesa.app.guardar(false)
+        let c = abierto_con(db, false)
+        c.mirar_hilo("h")
+        assert c.mesa.app.borrador.citas.is_empty() && c.mensaje() == guardado
+        c.golpe(.Focus { id: campo_comentario(1) })
+        c.apretar_tecla(.Char { ch: 's' }, ui.Mods { cmd: !std.os.linux(), ctrl: std.os.linux() })
+        assert c.mesa.app.borrador.vacio() && c.mesa.app.prompts.len() == 1
+        let d = abierto_con(db, false)
+        d.mirar_hilo("h")
+        actualizar(mut d.mesa.app, comp(.Prompt { accion: .Atajo }))
+        assert d.mesa.app.borrador.citas.is_empty() && d.mensaje() == guardado && d.mesa.app.prompts.is_empty()
+        d.mesa.app.ordenes.clear()
+        d.dibujar()
+        d.tocar("$ESCRIBE/controles/mandar")
+        let clave = d.clave_de_la_orden()
+        assert clave > 0 && d.mesa.app.borrador.vacio()
+        d.avisar(.Contestado { clave, error: "" })
+        d.mesa.app.guardar(false)
+        assert guardados(db)?.is_empty()
+    }
+}
+
+test "citas inline: de SQLite anterior al campo y de un hilo a otro con el portapapeles" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-cita-inline-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = tmp.join("t4.db")?
+        let b = abierto_con(db, true)
+        b.mirar_hilo("h")
+        let a = cita_de_prueba("uno", "ver")
+        let z = cita_de_prueba("dos", "")
+        let t = "antes ${z.enlace()} después"
+        let g = BorradorGuardado { citas: [a.clone()], texto: t.clone() }
+        let recuperado = b.mesa.app.recuperar_borrador(g, true)
+        let entero = "${a.enlace()} $t"
+        assert recuperado.citas.is_empty() && recuperado.texto == entero && recuperado.mensaje("", .Ya).texto == entero
+        b.mesa.app.borrador = recuperado
+        b.dibujar()
+        b.golpe(.Focus { id: b.mesa.app.campo_del_mensaje() })
+        b.cmd('a', false)
+        b.cmd('c', false)
+        assert b.mesa.app.copiar == "ver antes dos después"
+        b.mirar_hilo("h2")
+        b.mesa.app.tocar(.Pegar { rutas: [], texto: "ver antes dos después" })
+        assert b.mensaje() == entero && b.mesa.app.borrador.mensaje("", .Ya).texto == entero
+        b.mesa.app.guardar(false)
+        let c = abierto_con(db, false)
+        c.mirar_hilo("h2")
+        assert c.mensaje() == entero && c.mesa.app.borrador.cuantas_citas() == 2
+        c.mesa.app.movil.activo = true
+        let movil = c.mesa.app.recuperar_borrador(g, true)
+        assert movil.citas == [a, z] && movil.texto == "antes después"
+    }
+}

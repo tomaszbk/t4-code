@@ -1,0 +1,606 @@
+/// El destino es una carpeta de la otra PC. Ni la ruta ni el remoto forman parte de un guion.
+namespace t4
+
+priv fn campo_clon() -> ui.Id { ui.key("raiz").child("clonar").child("centro").child("panel").child("cuerpo").child("carpeta") }
+
+priv fn tramo_clon(x: str) -> bool {
+    if x.is_empty() || x is "." | ".." || x.starts_with("-") { return false }
+    for b in std.bytes.of_str(x) { if !std.text.is_ascii_alnum(b) && b != '-' && b != '_' && b != '.' { return false } }
+    true
+}
+
+priv fn ruta_clon(ruta: str) -> bool {
+    if ruta.len() > 4096 || ruta.trim() != ruta { return false }
+    let relativa = if ruta.starts_with("~/") { ruta[2..ruta.len()].clone() } else if ruta.starts_with("/") { ruta[1..ruta.len()].clone() } else { return false }
+    for x in relativa.split("/") { if x.trim().is_empty() || x is "." | ".." { return false } }
+    for b in std.bytes.of_str(relativa) {
+        if b < 128 && !std.text.is_ascii_alnum(b) && b != '/' && b != '.' && b != '-' && b != '_' && b != ' ' && b != '+' && b != '@' && b != '~' { return false }
+    }
+    true
+}
+
+/// La URL puede venir con credenciales de servidores antiguos. Quitarlas antes de guardar o enviar.
+priv fn remoto_git(url: str) -> str {
+    if url.is_empty() || url.len() > 4096 || url.contains("\n") || url.contains("\r") || url.contains(nulo()) { return "" }
+    let (esquema, resto) = cortar_en(url, "://")
+    let (prefijo, destino, ruta) = ("", "", "")
+    if resto.is_empty() {
+        let (host, repo) = cortar_en(url, ":")
+        let (usuario, maquina) = cortar_en(host, "@")
+        if host.contains("@") {
+            if !tramo_clon(usuario) || maquina.is_empty() { return "" }
+            destino = maquina
+            prefijo = "$usuario@"
+        } else {
+            if host.lower() is "kai" | "file" | "ext" { return "" }
+            destino = host
+        }
+        ruta = repo
+    } else {
+        if !(esquema is "https" | "http" | "ssh" | "git") { return "" }
+        let (autoridad, repo) = cortar_en(resto, "/")
+        let partes = autoridad.split("@")
+        destino = partes[partes.len() - 1].clone()
+        prefijo = "$esquema://"
+        if esquema == "ssh" && partes.len() > 1 {
+            let usuario = cortar_en(partes[0], ":").0
+            if !tramo_clon(usuario) { return "" }
+            prefijo.push("$usuario@")
+        }
+        ruta = cortar_en(cortar_en(repo, "?").0, "#").0
+    }
+    let (host, puerto) = cortar_en(destino, ":")
+    if !tramo_clon(host) || destino.ends_with(":") { return "" }
+    for b in std.bytes.of_str(puerto) { if b < '0' || b > '9' { return "" } }
+    let relativa = ruta_git_relativa(ruta)
+    if relativa.is_empty() { return "" }
+    for x in relativa.split("/") {
+        let nombre = if x.starts_with("~") { x[1..x.len()].clone() } else { x.clone() }
+        // Solo se admite el escape de espacio. La URL enviada conserva el %20.
+        if !tramo_clon(nombre.replace("%20", "_")) { return "" }
+    }
+    "$prefijo$destino${if resto.is_empty() { ":" } else { "/" }}$ruta"
+}
+
+priv fn ruta_git_relativa(ruta: str) -> str {
+    let r = if ruta.starts_with("/") { ruta[1..ruta.len()].clone() } else { ruta.clone() }
+    if r.ends_with("/") { r[0..r.len() - 1].clone() } else { r }
+}
+
+/// Kai busca tanto por nombre como por prefijo hexadecimal. Con el dueño explícito puede
+/// resolver un repositorio que aún no conoce, incluso si la carpeta local se renombró.
+priv fn remoto_kai_valido(remoto: str) -> bool {
+    let (dueno, id) = cortar_en(remoto, "/")
+    if !tramo_clon(dueno) || id.len() != 32 { return false }
+    for b in std.bytes.of_str(id.lower()) { if !(b >= '0' && b <= '9') && !(b >= 'a' && b <= 'f') { return false } }
+    true
+}
+
+priv fn remoto_kai(c: std.json.Cursor) -> str {
+    let remoto = "${txt(c, "owner")}/${txt(c, "repo_id")}"
+    if !txt(c, "server").is_empty() && remoto_kai_valido(remoto) { remoto } else { "" }
+}
+
+pub fn ProyectoLocal.clonable(p: ProyectoLocal) -> bool {
+    if p.vcs is .Kai || p.repositorio.starts_with("kai:") {
+        return remoto_kai_valido(p.remoto) && p.repositorio.starts_with("kai:") && p.repositorio.ends_with("/${cortar_en(p.remoto, "/").1}")
+    }
+    !p.remoto.is_empty() && remoto_git(p.remoto) == p.remoto
+}
+
+pub fn ProyectoLocal.subcarpeta(p: ProyectoLocal) -> str {
+    if p.raiz.is_empty() || p.raiz == p.ruta { return "" }
+    if !p.ruta.starts_with("${p.raiz}/") { return ".." }
+    p.ruta[p.raiz.len() + 1..p.ruta.len()].clone()
+}
+
+/// Solo para URL ya saneadas.
+priv fn partes_git(url: str) -> (str, str) {
+    let resto = cortar_en(url, "://").1
+    let (autoridad, ruta) = if resto.is_empty() { cortar_en(url, ":") } else { cortar_en(resto, "/") }
+    let host = autoridad.split("@")
+    (host[host.len() - 1].clone(), ruta_git_relativa(ruta))
+}
+
+priv fn App.sugerir_carpeta(s: App, p: ProyectoLocal, pc: str) -> str {
+    let base = "~/code"
+    let ghq = false
+    if s.config_de(pc) is .Some(c) {
+        if !c.base_clon.is_empty() { base = c.base_clon.clone() }
+        ghq = c.ghq
+    }
+    while base.ends_with("/") { base = base[0..base.len() - 1].clone() }
+    let raiz = if p.raiz.is_empty() { p.ruta.clone() } else { p.raiz.clone() }
+    let nombre = std.path.file_name(raiz) ?? p.titulo.clone()
+    if !(p.vcs is .Kai) {
+        let (host, original) = partes_git(p.remoto)
+        let ruta = original.replace("%20", " ")
+        let repo = if ruta.ends_with(".git") { ruta[0..ruta.len() - 4].clone() } else { ruta.clone() }
+        nombre = if ghq { "${cortar_en(host, ":").0}/$repo" } else { std.path.file_name(repo) ?? nombre.clone() }
+    }
+    "$base/$nombre"
+}
+
+priv struct Clon {
+    origen: str = "", servidor: str = "", carpeta: str = "", remoto: str = ""
+    proyecto: Option<ProyectoLocal> = .None, borrador: str = ""
+    id: str = "", reutilizado: bool = false, vuelta: u64 = 0, trabajo: u64 = 0, ruta: str = ""
+    sigue: bool = false, reintentar: bool = false, ocupado: bool = false, cambios: bool = false, kai: bool = false
+    retomar: bool = false, esperando_lista: bool = false, cancelar_al_volver: bool = false
+    enviada: str = "", avance: str = "", error: str = ""
+    /// `leyendo`: confirmado, pero todavía no se pidió clonar. `arrancado`: la otra computadora ya lo sabe.
+    archivos: ArchivosClon = ArchivosClon {}, leyendo: bool = false, arrancado: bool = false
+    /// `visto`: T3 ya lo nombró en su lista. `sugerida`: la carpeta que se propuso, mientras nadie la cambie.
+    visto: bool = false, sugerida: str = ""
+}
+
+pub fn App.espera_clon(s: App) -> bool {
+    s.nuevo && (s.clon.ocupado || s.clon.retomar) && !s.clon.cancelar_al_volver && s.hermanos(s.proyecto).contains(s.clon.origen)
+}
+
+pub fn App.aviso_clon(s: App) -> str { "Wait for the clone to finish on ${s.nombre_de_equipo(s.clon.servidor)}" }
+
+/// Lo que la otra computadora anunció en esta conexión. Lo guardado de antes puede no valer más.
+pub fn App.config_al_dia(s: App, servidor: str) -> bool {
+    s.equipo(servidor) is .Some(i) && s.equipos[i].config_recibida && s.equipos[i].config is .Some(_)
+}
+
+/// Sin esto no se sabe si T3 avisa cuándo termina el clon, y los archivos podrían llegar antes. Kai espera a su terminal.
+pub fn App.espera_config_clon(s: App) -> bool {
+    !s.clon.kai && !s.clon.ocupado && !s.clon.retomar && s.en_linea().contains(s.clon.servidor) && !s.config_al_dia(s.clon.servidor)
+}
+
+pub fn App.aviso_config_clon(s: App) -> str { "Still loading what ${s.nombre_de_equipo(s.clon.servidor)} can run." }
+
+/// Todavía no se puede confirmar: falta la configuración, o la lista de archivos que se van a copiar.
+pub fn App.clon_por_cargar(s: App) -> bool { s.espera_config_clon() || s.clon.archivos.estado is .Buscando }
+
+/// Llegó la configuración de una de las dos computadoras con la hoja abierta.
+pub fn App.config_para_clon(mut s: App, de: str) {
+    let p = s.clon.proyecto ?? return
+    if s.clon.servidor == de && s.clon.id.is_empty() && carpeta_editable(s.clon) && s.clon.carpeta == s.clon.sugerida {
+        s.clon.sugerida = s.sugerir_carpeta(p, de)
+        s.clon.carpeta = s.clon.sugerida.clone()
+    }
+    // Se preguntó sin saber si lo conocía, y puede no contestar nunca.
+    let a = s.clon.archivos
+    if p.servidor == de && a.estado is .Buscando && a.faltan == 0 && s.config_de(de) is .Some(c) && !c.lista_ignorados { s.sin_ignorados(p) }
+}
+
+pub fn App.clon_incompleto(s: App, p: ProyectoLocal) -> bool {
+    !s.clon.id.is_empty() && s.clon.servidor == p.servidor && s.clon.id == p.id
+}
+
+priv fn carpeta_editable(c: Clon) -> bool { !c.ocupado && !c.retomar && (c.ruta.is_empty() || c.reintentar) }
+
+priv fn Clon.raiz_proyecto(c: Clon, p: ProyectoLocal) -> str {
+    let sub = p.subcarpeta()
+    if sub.is_empty() || c.ruta.is_empty() { c.ruta.clone() } else { "${c.ruta}/$sub" }
+}
+
+pub fn App.tiene_copia(s: App, p: ProyectoLocal, pc: str) -> bool {
+    if pc == p.servidor { return true }
+    for x in s.equivalentes(p.clave()) { if x.servidor == pc { return true } }
+    false
+}
+
+pub fn App.candidatas(s: App, p: ProyectoLocal, pc: str) -> Vec<ProyectoLocal> {
+    [x.clone() for x in s.remotos if x.servidor == pc && !s.clon_incompleto(x) && pc != p.servidor && x.vcs == p.vcs && !(x.vcs is .Ninguno) && !s.es_suelto(x)]
+}
+
+pub fn App.abrir_clon(mut s: App, p: ProyectoLocal, pc: str) {
+    if !s.en_linea().contains(pc) { return }
+    if s.clon.ocupado || s.clon.retomar || !s.clon.error.is_empty() {
+        s.desplegado = .Nada
+        if s.clon.origen == p.clave() && s.clon.servidor == pc {
+            s.modal = .Clonar
+            if carpeta_editable(s.clon) { s.pedir_foco(.Some(campo_clon()), false) }
+        } else { s.aviso = "Finish or dismiss the current clone first." }
+        return
+    }
+    if !p.clonable() {
+        if !s.candidatas(p, pc).is_empty() { s.vincular_en = if s.vincular_en == pc { "" } else { pc.clone() } }
+        return
+    }
+    s.desplegado = .Nada
+    let vuelta = s.clave_nueva()
+    let sugerida = s.sugerir_carpeta(p, pc)
+    s.clon = Clon { origen: p.clave(), servidor: pc.clone(), remoto: p.remoto.clone(), carpeta: sugerida.clone(), sugerida, proyecto: .Some(p.clone()), borrador: s.borrador_de.clone(), kai: p.vcs is .Kai, vuelta }
+    s.buscar_ignorados(p)
+    if !s.clon.kai && s.en_linea().contains(p.servidor) {
+        s.encargar(p.servidor, .Preguntar { de: .EstadoClon { vuelta }, metodo: "vcs.refreshStatus", carga: "{\"cwd\":${js(p.ruta)}}" })
+    }
+    s.modal = .Clonar
+    s.pedir_foco(.Some(campo_clon()), false)
+}
+
+pub fn App.confirmar_clon(mut s: App) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    if s.clon.ocupado || s.clon.origen.is_empty() || s.clon.cancelar_al_volver { return }
+    if s.clon.retomar { s.reanudar_clon(); return }
+    // Como T3: antes de la lista, los .env irían sin haberlos visto o se quedarían sin decirlo.
+    if s.clon.archivos.estado is .Buscando { return }
+    let p = s.proyecto_para_grupo(s.clon.origen) ?? return
+    let c = s.clon.clone()
+    if !s.en_linea().contains(c.servidor) { s.clon.error = "That computer is offline."; return }
+    if s.espera_config_clon() {
+        if !(s.modal is .Clonar) { s.aviso = s.aviso_config_clon() }
+        return
+    }
+    if !p.clonable() || p.clave() != c.origen || !(c.proyecto is .Some(inicial) && inicial.remoto == p.remoto) {
+        s.clon.error = "The remote changed. Choose the computer again."
+        return
+    }
+    if !ruta_clon(c.carpeta) { s.clon.error = "Use an absolute path or ~/ without parent directory segments or shell metacharacters."; return }
+    let sub = p.subcarpeta()
+    if !sub.is_empty() && !ruta_clon("/$sub") { s.clon.error = "Invalid project folder inside the repository."; return }
+    if !c.id.is_empty() && c.enviada != c.carpeta {
+        s.descartar_registro_clon()
+        c.reintentar = false
+        c.ruta = ""
+        c.id = ""
+        c.reutilizado = false
+        s.clon = c.clone()
+    }
+    if !c.reintentar && s.tiene_copia(p, c.servidor) { s.clon.error = "This computer already has the project."; return }
+    s.clon.error = ""
+    s.clon.ocupado = true
+    s.clon.visto = false
+    if s.espera_clon() { s.donde_corre_nuevo = s.rotulo_de_ubicacion() }
+    s.clon.avance = ""
+    s.clon.enviada = c.carpeta.clone()
+    s.clon.vuelta = s.clave_nueva()
+    if !c.reintentar && c.ruta.is_empty() {
+        if !s.clon.id.is_empty() { s.descartar_registro_clon() }
+        s.clon.id = uuid()
+        s.clon.reutilizado = false
+        s.clon.arrancado = false
+    }
+    s.soltar_leidos()
+    if s.clon.archivos.estado is .Lista && !s.clon.archivos.elegidos.is_empty() {
+        s.leer_archivos_clon()
+        if s.clon.archivos.leyendo() {
+            s.clon.leyendo = true
+            s.clon.avance = "Reading ${archivos_dichos(s.clon.archivos.elegidos.len())}…"
+            return
+        }
+    }
+    s.arrancar_clon()
+}
+
+priv fn archivos_dichos(n: u64) -> str { if n == 1 { "1 file" } else { "$n files" } }
+
+/// Con los archivos ya leídos, o sin ninguno, le pide el clon a la otra computadora.
+pub fn App.arrancar_clon(mut s: App) needs { std.sys.Random, std.sys.Clock } {
+    s.clon.leyendo = false
+    s.clon.avance = ""
+    let p = s.proyecto_para_grupo(s.clon.origen) ?? return s.fallo_clon("The project is no longer available.")
+    s.clon.arrancado = true
+    let c = s.clon.clone()
+    let sub = p.subcarpeta()
+    if c.kai {
+        if !c.ruta.is_empty() { return s.registrar_clon(p) }
+        let trabajo = s.encolar_kai(c.servidor, "/", .Clonar { remoto: c.remoto.clone(), destino: c.carpeta.clone() })
+        s.clon.trabajo = trabajo
+        return
+    }
+    // Ante la duda se espera a que T3 diga que terminó.
+    s.clon.sigue = if s.config_al_dia(c.servidor) && s.config_de(c.servidor) is .Some(cfg) { cfg.sigue_clones } else { true }
+    let id = js(s.clon.id)
+    let fecha = std.time.format_rfc3339(std.time.Timestamp { ns: std.time.wall_ns() })
+    let extra = if sub.is_empty() { "" } else { ",\"subdirectory\":${js(sub)}" }
+    let carga = if c.reintentar { "{\"projectId\":$id}" } else {
+        "{\"projectId\":$id,\"title\":${js(p.titulo)},\"createdAt\":${js(fecha)},\"remoteUrl\":${js(c.remoto)},\"destinationPath\":${js(c.carpeta)}$extra}"
+    }
+    s.encargar(c.servidor, .Preguntar { de: .Clonar { vuelta: s.clon.vuelta }, metodo: if c.reintentar { "projectClone.retry" } else { "projectClone.start" }, carga })
+}
+
+priv fn App.registrar_clon(mut s: App, p: ProyectoLocal) needs { std.sys.Random, std.sys.Clock } {
+    let c = s.clon.clone()
+    let carga = orden_proyecto(uuid(), Proyecto { id: c.id.clone(), titulo: p.titulo.clone(), ruta: c.raiz_proyecto(p) })
+    s.encargar(c.servidor, .Preguntar { de: .Clonar { vuelta: c.vuelta }, metodo: "projects.mutate", carga })
+}
+
+priv fn App.fallo_clon(mut s: App, motivo: str) {
+    if s.clon.sigue { s.encargar(s.clon.servidor, .ObservarClones { vuelta: 0 }) }
+    s.clon.leyendo = false
+    if !s.clon.retomar { s.soltar_leidos() }
+    s.clon.error = corto(if motivo.trim().is_empty() { "Could not clone the project." } else { motivo.trim() }, 220)
+    s.clon.ocupado = false
+    if !s.clon.retomar {
+        if s.aviso == s.aviso_clon() { s.aviso = "" }
+        if s.nuevo { s.donde_corre_nuevo = s.rotulo_de_ubicacion() }
+    }
+}
+
+pub fn App.respuesta_clon(mut s: App, de: str, vuelta: u64, valor: str, error: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    if !s.clon.ocupado || s.clon.servidor != de || s.clon.vuelta != vuelta { return }
+    if !error.is_empty() {
+        if s.clon.sigue && corte_de_red(error) { return s.corte_clon(error) }
+        return s.fallo_clon(error)
+    }
+    let r = std.json.Cursor.new(valor)
+    if s.clon.kai { return s.terminar_clon() }
+    if s.clon.reintentar {
+        if !si(r, "applied") {
+            s.corte_clon("Checking clone status…")
+            return s.reanudar_clon()
+        }
+    } else {
+        let id = txt(r, "projectId")
+        let ruta = txt(r, "cwd")
+        if id.is_empty() || ruta.is_empty() { return s.fallo_clon("The computer did not confirm projectClone.start.") }
+        // T3 puede devolver el ID de un proyecto que ya era dueño de la carpeta.
+        let era_nuestro = s.quitar_descartado(de, id)
+        s.clon.reutilizado = id != s.clon.id && !era_nuestro
+        s.clon.id = id
+        s.clon.ruta = ruta
+    }
+    s.clon.reintentar = false
+    if s.clon.sigue { s.encargar(de, .ObservarClones { vuelta }) } else { s.terminar_clon() }
+}
+
+pub fn App.progreso_clon(mut s: App, de: str, vuelta: u64, valor: str, error: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    if !s.clon.ocupado || !s.clon.sigue || s.clon.servidor != de || s.clon.vuelta != vuelta { return }
+    if !error.is_empty() { return s.corte_clon(error) }
+    try {
+        let lista = std.json.Cursor.new(valor)
+        while lista.next_elem()? is .Some(x) {
+            if txt(x, "projectId") != s.clon.id { continue }
+            s.clon.esperando_lista = false
+            s.clon.visto = true
+            let carpeta = txt(x, "destinationPath")
+            if !carpeta.is_empty() { s.clon.ruta = carpeta }
+            match txt(x, "phase") {
+                "done" => return s.terminar_clon(),
+                "failed" | "cancelled" => {
+                    s.clon.reintentar = true
+                    let motivo = if txt(x, "phase") == "cancelled" { "Clone cancelled." } else { txt(x, "error") }
+                    return s.fallo_clon(motivo)
+                },
+                "running" => { s.clon.avance = avance_clon(x); return },
+                _ => return,
+            }
+        }
+        // T3 retira los terminados y olvida el seguimiento al reiniciar.
+        if s.clon.esperando_lista { s.clon_desaparecido("Clone no longer tracked. Check the destination before starting again.") }
+        else if s.clon.visto { s.clon_desaparecido(CLON_SACADO) }
+    } catch { std.json.Bad { .. } => s.corte_clon("Could not read clone progress.") }
+}
+
+priv const CLON_SACADO: str = "Clone was removed or stopped."
+
+/// Ya no está en la lista de T3: o terminó y el proyecto tiene su repositorio, o no queda nada que esperar.
+priv fn App.clon_desaparecido(mut s: App, motivo: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    s.clon.esperando_lista = false
+    s.clon.visto = false
+    for p in s.remotos {
+        if p.servidor == s.clon.servidor && p.id == s.clon.id && !p.repositorio.is_empty() { return s.terminar_clon() }
+    }
+    s.clon.ruta = ""
+    s.clon.reintentar = false
+    s.fallo_clon(motivo)
+}
+
+/// Otro cliente borró el proyecto. Puede avisarse antes de que T3 lo nombre en la lista, y después ya no lo nombra.
+pub fn App.clon_sacado(mut s: App, de: str, id: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    if s.clon.ocupado && s.clon.arrancado && !s.clon.kai && s.clon.servidor == de && s.clon.id == id { s.clon_desaparecido(CLON_SACADO) }
+}
+
+priv fn avance_clon(x: std.json.Cursor) -> str {
+    let etapa = match txt(x, "stage") {
+        "counting" => "Counting objects",
+        "receiving" => "Receiving objects",
+        "resolving" => "Resolving deltas",
+        "checkout" => "Checking out files",
+        _ => "Connecting",
+    }
+    if hay(x, "percent") is .Some(v) && (try v.as_u64()) is .Ok(n) && n <= 100 { etapa.push(" · $n%") }
+    if si(x, "stalled") { etapa.push(" · Stalled") }
+    else if !txt(x, "detail").trim().is_empty() { etapa.push(" · ${corto(txt(x, "detail"), 200)}") }
+    etapa
+}
+
+/// Perder la suscripción no implica que el servidor haya detenido Git.
+priv fn App.corte_clon(mut s: App, error: str) {
+    s.clon.retomar = true
+    s.fallo_clon(error)
+}
+
+pub fn App.reanudar_clon(mut s: App) {
+    if !s.clon.retomar || !s.en_linea().contains(s.clon.servidor) { return }
+    s.clon.vuelta = s.clave_nueva()
+    s.clon.ocupado = true
+    s.clon.retomar = false
+    s.clon.reintentar = false
+    s.clon.esperando_lista = true
+    s.clon.avance = "Reconnecting…"
+    s.clon.error = ""
+    s.encargar(s.clon.servidor, .ObservarClones { vuelta: s.clon.vuelta })
+}
+
+/// Un registro que Cancel tiene que borrar. `proyecto` es lo que se ocultó, por si el servidor se niega.
+priv struct ClonDescartado { clave: str, registrado: bool = false, pedido: bool = false, comando: str = "", proyecto: Option<ProyectoLocal> = .None }
+
+/// Si una foto completa de la computadora ya no trae el proyecto, el borrado ya se concretó.
+pub fn App.limpiar_descartados_por_lista(mut s: App, pc: str, presentes: Vec<str>) {
+    s.clones_descartados.retain { d =>
+        let (de, id) = cortar_en(d.clave, ":")
+        de != pc || !d.registrado || presentes.contains(id)
+    }
+}
+
+priv fn App.quitar_descartado(mut s: App, pc: str, id: str) -> bool {
+    let clave = clave_de(pc, id)
+    let antes = s.clones_descartados.len()
+    s.clones_descartados.retain { d => d.clave != clave }
+    s.clones_descartados.len() != antes
+}
+
+/// Si Cancel se adelantó al alta, pedir el borrado al recibirla por evento o lista.
+pub fn App.alta_descartada(mut s: App, p: ProyectoLocal) -> bool needs { std.sys.Random, std.sys.Clock } {
+    let i = s.lugar_descartado(p.clave()) ?? return false
+    s.clones_descartados[i].registrado = true
+    s.clones_descartados[i].proyecto = .Some(p.clone())
+    if !s.clones_descartados[i].pedido { s.borrar_registro_clon(i) }
+    true
+}
+
+priv fn App.lugar_descartado(s: App, clave: str) -> Option<u64> {
+    for i in 0..s.clones_descartados.len() { if s.clones_descartados[i].clave == clave { return .Some(i) } }
+    .None
+}
+
+priv fn App.borrar_registro_clon(mut s: App, i: u64) needs { std.sys.Random, std.sys.Clock } {
+    s.clones_descartados[i].pedido = true
+    if s.clones_descartados[i].comando.is_empty() { s.clones_descartados[i].comando = uuid() }
+    let (pc, id) = cortar_en(s.clones_descartados[i].clave, ":")
+    let comando = s.clones_descartados[i].comando.clone()
+    // Sin force, igual que T3: nunca borrar hilos creados mientras tanto.
+    let carga = "{\"type\":\"project.delete\",\"commandId\":${js(comando)},\"projectId\":${js(id)}}"
+    s.encargar(pc, .Preguntar { de: .BorrarClon { id }, metodo: "projects.mutate", carga })
+}
+
+/// Los borrados que se cortaron por la red salen de nuevo al volver.
+pub fn App.repetir_borrados_clon(mut s: App, pc: str) needs { std.sys.Random, std.sys.Clock } {
+    for i in 0..s.clones_descartados.len() {
+        let d = s.clones_descartados[i]
+        if d.registrado && !d.pedido && cortar_en(d.clave, ":").0 == pc { s.borrar_registro_clon(i) }
+    }
+}
+
+/// Si salió bien se espera `ProyectoSacado`, que puede venir detrás de un alta vieja. Si T3 se negó, el proyecto existe
+/// (por ejemplo, alguien ya abrió un hilo ahí) y vuelve a la vista.
+pub fn App.contesto_borrado_clon(mut s: App, pc: str, id: str, error: str) needs { std.sys.Fs, std.sys.Clock } {
+    if error.is_empty() { return }
+    let i = s.lugar_descartado(clave_de(pc, id)) ?? return
+    if corte_de_red(error) { s.clones_descartados[i].pedido = false; return }
+    let d = s.clones_descartados.remove(i) ?? return
+    let p = d.proyecto ?? return
+    if s.proyecto_para_grupo(d.clave) is .Some(_) { return }
+    s.remotos.push(p)
+    s.tocar_proyecto(pc, id)
+    s.agrupar_proyectos()
+    s.repensar()
+}
+
+priv fn App.descartar_registro_clon(mut s: App) needs { std.sys.Clock, std.sys.Random, std.sys.Fs } {
+    let c = s.clon.clone()
+    if c.id.is_empty() || !c.arrancado || c.reutilizado || (c.kai && c.ruta.is_empty()) { return }
+    let clave = clave_de(c.servidor, c.id)
+    let proyecto = s.proyecto_para_grupo(clave)
+    let registrado = !c.ruta.is_empty() || proyecto is .Some(_)
+    s.clones_descartados.push(ClonDescartado { clave: clave.clone(), registrado, proyecto })
+    if registrado { s.borrar_registro_clon(s.clones_descartados.len() - 1) }
+    s.remotos.retain { p => p.clave() != clave }
+    s.tocar_proyecto(c.servidor, c.id)
+    s.agrupar_proyectos()
+}
+
+pub fn App.cancelar_clon(mut s: App) needs { std.sys.Clock, std.sys.Random, std.sys.Fs } {
+    let c = s.clon.clone()
+    if c.trabajo != 0 { s.cancelar_trabajo(c.trabajo) }
+    if !c.kai && c.arrancado && !s.en_linea().contains(c.servidor) {
+        s.clon.cancelar_al_volver = true
+        s.clon.leyendo = false
+        s.clon.archivos = ArchivosClon {}
+        s.clon.ocupado = false
+        s.clon.retomar = false
+        s.clon.error = "Will cancel when the computer reconnects."
+        if s.aviso == s.aviso_clon() { s.aviso = "" }
+        if s.nuevo { s.donde_corre_nuevo = s.rotulo_de_ubicacion() }
+        if s.modal is .Clonar { s.modal = .Ninguno; s.pedir_foco(.None, false) }
+        return
+    }
+    if (c.ocupado || c.retomar || c.cancelar_al_volver) && c.arrancado && !c.kai {
+        s.encargar(c.servidor, .Suelto { metodo: "projectClone.cancel", carga: "{\"projectId\":${js(c.id)}}" })
+        if c.sigue { s.encargar(c.servidor, .ObservarClones { vuelta: 0 }) }
+    }
+    s.descartar_registro_clon()
+    s.soltar_clon()
+}
+
+priv fn App.soltar_clon(mut s: App) {
+    if s.aviso == s.aviso_clon() { s.aviso = "" }
+    s.clon = Clon {}
+    if s.nuevo { s.donde_corre_nuevo = s.rotulo_de_ubicacion() }
+    if s.modal is .Clonar { s.modal = .Ninguno; s.pedir_foco(.None, false) }
+}
+
+/// La hoja se puede cerrar mientras T3 o Kai siguen trabajando para el borrador original.
+pub fn App.revisar_clon(mut s: App) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    s.revisar_archivos_clon()
+    if s.clon.origen.is_empty() { return }
+    // La computadora se desvinculó: no va a volver, y lo leído no tiene adónde ir.
+    if s.equipo(s.clon.servidor) is .None {
+        if s.clon.trabajo != 0 { s.cancelar_trabajo(s.clon.trabajo) }
+        return s.soltar_clon()
+    }
+    if !s.aviso.is_empty() && s.aviso == s.aviso_clon() && !s.espera_clon() { s.aviso = "" }
+    if s.modal is .Clonar && (!s.nuevo || s.clave_para_escribir() != s.clon.borrador) { s.modal = .Ninguno }
+    if !s.clon.ocupado {
+        if !(s.modal is .Clonar) && s.clon.id.is_empty() { s.clon = Clon {} }
+        return
+    }
+    if s.clon.leyendo {
+        if !s.en_linea().contains(s.clon.servidor) { s.fallo_clon("Connection lost before cloning.") }
+        return
+    }
+    if s.clon.trabajo != 0 {
+        let r = s.retirar_kai(s.clon.trabajo) ?? return
+        s.clon.trabajo = 0
+        if !r.error.is_empty() { return s.fallo_clon(r.error) }
+        let ruta = s.clon.carpeta.clone()
+        if ruta.starts_with("~/") {
+            if !r.casa.starts_with("/") { return s.fallo_clon("Kai did not report the home folder.") }
+            ruta = "${r.casa}${ruta[1..ruta.len()]}"
+        }
+        s.clon.ruta = ruta
+        if s.clon.proyecto is .Some(origen) { s.registrar_clon(origen) }
+        return
+    }
+    if !s.en_linea().contains(s.clon.servidor) {
+        if s.clon.sigue { return s.corte_clon("Connection lost. Waiting to reconnect…") }
+        return s.fallo_clon("Connection lost. Check the destination before retrying.")
+    }
+    // En Git el proyecto se registra antes de clonar: solo T3 sabe cuándo terminó.
+    if !s.clon.kai { return }
+    for x in s.remotos {
+        if x.servidor == s.clon.servidor && x.id == s.clon.id { return s.terminar_clon() }
+    }
+}
+
+priv fn App.terminar_clon(mut s: App) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let c = s.clon.clone()
+    let p = c.proyecto.clone() ?? return
+    let elegir = s.nuevo && s.clave_para_escribir() == c.borrador
+    if c.sigue { s.encargar(c.servidor, .ObservarClones { vuelta: 0 }) }
+    let clave = clave_de(c.servidor, c.id)
+    let existe = false
+    let sub = p.subcarpeta()
+    let ruta = c.raiz_proyecto(p)
+    for x in mut s.remotos {
+        if x.clave() != clave { continue }
+        existe = true
+        if !ruta.is_empty() { x.ruta = ruta.clone() }
+        x.vcs = p.vcs
+        x.repositorio = p.repositorio.clone()
+        x.remoto = c.remoto.clone()
+        x.raiz = if !c.ruta.is_empty() { c.ruta.clone() } else if !sub.is_empty() && x.ruta.ends_with("/$sub") { x.ruta[0..x.ruta.len() - sub.len() - 1].clone() } else { x.ruta.clone() }
+    }
+    if !existe {
+        s.remotos.push(ProyectoLocal { servidor: c.servidor.clone(), id: c.id.clone(), titulo: p.titulo.clone(), ruta, vcs: p.vcs, repositorio: p.repositorio.clone(), remoto: c.remoto.clone(), raiz: c.ruta.clone() })
+    }
+    if s.aviso == s.aviso_clon() { s.aviso = "" }
+    s.clon = Clon {}
+    s.tocar_proyecto(c.servidor, c.id)
+    s.agrupar_proyectos()
+    if !s.hermanos(c.origen).contains(clave) { s.vincular_proyectos(c.origen, clave) }
+    if s.proyecto_para_grupo(clave) is .Some(nuevo) { s.empezar_copia(c, nuevo, sub) }
+    if s.modal is .Clonar { s.modal = .Ninguno; s.pedir_foco(.None, false) }
+    if elegir { s.tocar_copias(.Equipo { cual: .Pc { id: c.servidor.clone() } }); return }
+    if s.nuevo { s.donde_corre_nuevo = s.rotulo_de_ubicacion() }
+    for x in mut s.borradores {
+        if x.clave == c.borrador { x.borrador.pc = c.servidor.clone(); return }
+    }
+    s.devolver_borrador(c.borrador, Borrador { pc: c.servidor.clone() })
+}

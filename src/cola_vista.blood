@@ -1,0 +1,170 @@
+/// Los mensajes que esperan su turno. En la Mac van al final de la conversación, enteros y sin fondo porque todavía no
+/// salieron. En el celular los abre `N queued`, arriba del mensaje.
+namespace t4
+
+/// Cuántos se ven sin pedir más. Si hay más, el último lugar es del botón que los muestra.
+priv const COLA_A_LA_VISTA: u64 = 3
+
+pub fn App.cola_retenida(s: App) -> bool {
+    for q in s.cola { if q.retenida { return true } }
+    false
+}
+
+/// En el celular lo dice la lista. En la Mac, como en T3, alcanza con el botón del mensaje.
+priv fn pausa_de_cola(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    if !s.cola_retenida() { return }
+    v.row("pausa", ui.Box { w: .Fill, gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+        v.text("dice", "Queue paused", e.tenue)
+        v.spacer("aire", .Fill, .Fixed { pt: 1.0 })
+        v.button_styled("seguir", "Resume queue", e.enlace, comp(.Seguir))
+    }
+}
+
+/// Lo que dice y trae un mensaje que espera.
+priv fn cuerpo_de_cola(s: App, e: Estilos, q: EnCola, ancho: f32, mut v: ui.View<Msg>) {
+    let (cita, resto) = separar_cita(q.texto)
+    if !cita.is_empty() { v.text("cita", "Replying to: ${corto(cita, 120)}", e.tenue) }
+    let fotos = [a.id.clone() for a in q.adjuntos if a.imagen]
+    if !fotos.is_empty() { galeria(s, e, "fotos", fotos, 32.0, ancho, mut v) }
+    for a in q.adjuntos { if !a.imagen { v.text("a-${a.id}", corto(a.nombre, 40), e.tenue) } }
+    let (citas, cuerpo) = separar_pasajes(resto)
+    for i in 0..citas.len() { pasaje_en_burbuja(e, citas[i], i, ancho, mut v) }
+    let texto = legible(cuerpo).trim()
+    if !texto.is_empty() { prosa(e, "texto", texto, ancho, true, if s.borrador.corrige == q.corrida { e.texto } else { e.apagado }, mut v) }
+}
+
+priv fn cola(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    let visibles = s.cola_de_usuario()
+    if visibles.is_empty() { return }
+    let plegable = visibles.len() > COLA_A_LA_VISTA
+    let hasta = if plegable && !s.cola_entera { COLA_A_LA_VISTA - 1 } else { visibles.len() }
+    let p = paleta(s.oscuro, false)
+    v.spacer("aire-cola", .Fill, .Fixed { pt: 18.0 })
+    v.col("cola", ui.Box { w: .Fill, gap: 12.0, align: .End }) { mut v =>
+        for k in 0..hasta {
+            let i = visibles[k]
+            let q = s.cola[i]
+            let corrige = s.borrador.corrige == q.corrida
+            v.col("q-${q.corrida}", ui.Box { w: .Fill, gap: 4.0, align: .End }) { mut v =>
+                if q.autor is .Some(a) { enlace_de_agente(s, e, "autor", if a.hilo.is_empty() { "" } else { "Agent ·" }, a, e.columna * 0.8, mut v) }
+                let caja = v.style(ui.Style { bg: .Some(ui.Color.clear()), border: .Some(hex(if corrige { p.acento } else { p.apagado }).with_alpha(if corrige { 0.6 } else { 0.4 })), border_w: 1.0, radius: 16.0, pad: ui.Insets.xy(12.0, 8.0) })
+                v.col("burbuja", ui.Box { w: .Hug, max_w: e.columna * 0.8, gap: 8.0, style: caja }) { mut v => cuerpo_de_cola(s, e, q, e.columna * 0.8 - 26.0, mut v) }
+                v.row("acciones", ui.Box { w: .Hug, h: .Fixed { pt: 26.0 }, gap: 2.0, align: .Center, pad: ui.Insets { right: 4.0 } }) { mut v => acciones_de_cola(s, e, i, corrige, mut v) }
+            }
+            // Para que `ui` sepa que el mouse está encima y muestre las flechas.
+            v.on_input { move _ev => .Pass }
+        }
+        if plegable { v.button_styled("todos", if s.cola_entera { "Show fewer" } else { "Show all ${visibles.len()} queued" }, e.enlace, comp(.ColaEntera)) }
+    }
+}
+
+priv fn acciones_de_cola(s: App, e: Estilos, i: u64, corrige: bool, mut v: ui.View<Msg>) {
+    if corrige {
+        v.text("editando", "Editing in the composer", e.chico)
+        if !s.guardando_correccion() { v.button_styled("dejar", "Cancel", e.enlace, comp(.SinCorregir)) }
+        return
+    }
+    for b in s.botones_de_cola(i) {
+        let mueve = b.0 is "subir" | "bajar"
+        if b.0 == "ya" {
+            v.row("ya", ui.Box { w: .Hug, h: .Fixed { pt: 26.0 }, gap: 4.0, align: .Center, style: e.control }) { mut v =>
+                v.on_click(comp(b.3.clone()))
+                v.describe(0, "Send now")
+                icono(e, "icono", .Enviar, .Apagado, 14.0, mut v)
+                v.text("texto", "Send now", e.tenue)
+            }
+            continue
+        }
+        boton_icono_de(e, b.0, (b.1, .Apagado, 14.0), 26.0, b.2, if mueve { e.al_pasar_suelto } else { e.de_icono }, comp(b.3.clone()), mut v)
+    }
+}
+
+/// Lo que se puede hacer con un mensaje que espera.
+pub fn App.botones_de_cola(s: App, i: u64) -> Vec<(str, Icono, str, Toque)> {
+    let out: Vec<(str, Icono, str, Toque)> = []
+    if i >= s.cola.len() || !s.cola[i].de_usuario() { return out }
+    let q = s.cola[i]
+    if s.mover_antes_de(i, .Arriba) is .Some(_) { out.push(("subir", .Arriba, "Move up", .Ordenar { corrida: q.corrida.clone(), hacia: .Arriba })) }
+    if s.mover_antes_de(i, .Abajo) is .Some(_) { out.push(("bajar", .Abajo, "Move down", .Ordenar { corrida: q.corrida.clone(), hacia: .Abajo })) }
+    if s.puede_adelantar(q) { out.push(("ya", .Enviar, "Send now", .Adelantar { corrida: q.corrida.clone() })) }
+    // Una pregunta abierta ocupa el lugar del mensaje.
+    if s.borrador.corrige.is_empty() && s.por_responder() is .None { out.push(("corregir", .Lapiz, "Edit in the composer", .Corregir { corrida: q.corrida.clone() })) }
+    if s.borrador.corrige != q.corrida { out.push(("sacar", .Cerrar, "Remove from queue", .Sacar { corrida: q.corrida.clone() })) }
+    out
+}
+
+/// En el celular, `3 queued` abre la lista.
+priv fn boton_de_cola(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    let cuantos = s.cola_de_usuario().len()
+    if cuantos == 0 { return }
+    v.row("cola", ui.Box { w: .Hug, h: .Fixed { pt: 44.0 }, gap: 8.0, align: .Center, style: if s.desplegado is .Cola { e.control_abierto } else { e.control } }) { mut v =>
+        v.on_click(comp(.Desplegar { que: .Cola }))
+        v.describe(0, "Open queue, $cuantos message${if cuantos == 1 { "" } else { "s" }}")
+        icono(e, "icono", .ALaCola, .Apagado, 16.0, mut v)
+        v.text("texto", "$cuantos queued", e.chico)
+    }
+}
+
+/// Un renglón por mensaje. Como en T3, tocarlo lo trae al compositor y mantenerlo apretado muestra mover y sacar.
+priv fn lista_de_cola(s: App, e: Estilos, entra: f32, mut v: ui.View<Msg>) {
+    let visibles = s.cola_de_usuario()
+    let fila = 52.0f32
+    let acciones = 44.0 * e.k
+    let pausa = if s.cola_retenida() { 40.0 * e.k } else { 0.0 }
+    let abierta = [i for i in visibles if s.cola[i].corrida == s.cola_abierta].len() > 0
+    pausa_de_cola(s, e, mut v)
+    let piden = (fila + 2.0) * visibles.len().to_f32() + if abierta { acciones } else { 0.0 }
+    let letra = v.lookup_style(e.chico).font
+    let suelta = v.style(ui.Style { pad: ui.Insets.xy(10.0, 0.0), ..v.lookup_style(e.fila) })
+    let elegida = v.style(ui.Style { pad: ui.Insets.xy(10.0, 0.0), ..v.lookup_style(e.fila_elegida) })
+    let pildora = v.style(ui.Style { pad: ui.Insets.xy(14.0, 0.0), radius: 18.0, ..v.lookup_style(e.principal) })
+    let ancho_ya = v.measure_text("Send now", letra) + 28.0 + 6.0 + 14.0 * e.k
+    v.scroll("mensajes", ui.Box { w: .Fill, h: .Fixed { pt: std.num.max(std.num.min(piden, entra - pausa), 60.0) }, gap: 2.0 }) { mut v =>
+        for i in visibles {
+            let q = s.cola[i]
+            let botones = s.botones_de_cola(i)
+            let corrige = s.borrador.corrige == q.corrida
+            let abre = s.cola_abierta == q.corrida
+            let ya = for b in botones { if b.0 == "ya" { break true } } else { false }
+            // Abierta, el mensaje y sus acciones comparten el fondo.
+            v.col("q-${q.corrida}", ui.Box { w: .Fill, style: if abre || corrige { v.style(ui.Style { pad: ui.Insets.zero(), ..v.lookup_style(e.fila_elegida) }) } else { v.style(ui.Style {}) } }) { mut v =>
+                v.row("fila", ui.Box { w: .Fill, h: .Fixed { pt: fila }, gap: 8.0, align: .Center, style: if abre || corrige { elegida } else { suelta } }) { mut v =>
+                    let libre = ANCHO_LISTA - 48.0 - if ya { ancho_ya + 8.0 } else { 0.0 } - if corrige { v.measure_text("Editing", letra) + 8.0 } else { 0.0 }
+                    let fotos = [a.id.clone() for a in q.adjuntos if a.imagen]
+                    if !fotos.is_empty() {
+                        v.col("foto", ui.Box { w: .Fixed { pt: 34.0 } }) { mut v => galeria(s, e, "fotos", fotos[0..1], 30.0, 32.0, mut v) }
+                        libre -= 42.0
+                    }
+                    let mas = q.adjuntos.len() - if fotos.is_empty() { 0u64 } else { 1u64 }
+                    if mas > 0 {
+                        let cuantos = if fotos.is_empty() { "$mas" } else { "+$mas" }
+                        v.text("mas", cuantos, e.tenue)
+                        libre -= v.measure_text(cuantos, letra) + 8.0
+                    }
+                    let (citas, cuerpo) = separar_pasajes(separar_cita(q.texto).1)
+                    let texto = legible(cuerpo).trim()
+                    if texto.is_empty() && !citas.is_empty() { texto = citas[0].muestra() }
+                    if texto.is_empty() { texto = if q.adjuntos.is_empty() { "Queued message" } else { "Attachments" } }
+                    v.col("corregir", ui.Box { w: .Fill, h: .Fill, gap: 2.0, justify: .Center }) { mut v =>
+                        let tocar = comp(.AccionesDeCola { corrida: q.corrida.clone() })
+                        for b in botones { if b.0 == "corregir" { tocar = comp(b.3.clone()) } }
+                        if !botones.is_empty() { v.on_click(tocar); v.describe(0, "Edit in the composer. Touch and hold for more.") }
+                        if q.autor is .Some(a) { v.text("autor", encajar("Agent · ${s.resolver_lugar(a).titulo}", letra, letra.effective_pt(), libre, mut v), e.tenue) }
+                        v.text("texto", encajar(en_un_renglon(texto), letra, letra.effective_pt(), libre, mut v), e.chico)
+                    }
+                    if corrige { v.text("editando", "Editing", e.acento) }
+                    for b in botones { if b.0 == "ya" { v.row("ya", ui.Box { w: .Hug, h: .Fixed { pt: 36.0 }, gap: 6.0, align: .Center, style: pildora }) { mut v =>
+                        v.on_click(comp(b.3.clone()))
+                        v.describe(0, "Send now")
+                        icono(e, "icono", .Enviar, .Sobre, 14.0, mut v)
+                        v.text("texto", "Send now", v.style(ui.Style { color: v.lookup_style(e.principal).color, font: v.lookup_style(e.principal).font }))
+                    } } }
+                }
+                if !abre { return }
+                v.row("acciones", ui.Box { w: .Fill, h: .Fixed { pt: acciones }, gap: 18.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                    for b in botones { if b.0 is "subir" | "bajar" | "sacar" { v.button_styled(b.0, if b.0 == "sacar" { "Remove" } else { b.2 }, e.plano, comp(b.3.clone())) } }
+                }
+            }
+        }
+    }
+}

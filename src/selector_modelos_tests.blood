@@ -1,0 +1,400 @@
+namespace t4
+
+test "el selector de modelos separa explorar, elegir y cambiar el razonamiento" {
+    provide { std.sys.Host } {
+        for movil in [true, false] {
+            let b = banco_con_hilo()?
+            if movil {
+                b.en_celular()
+                b.golpe(.Resize { width: 360.0, height: 740.0 })
+            }
+            let op = "$COMP/controles"
+            b.elegir_nivel("effort", "high")
+            assert b.mandado().len() == 1
+            let antes = b.mesa.app.actual.clone()
+            b.tocar("$op/selector")
+            assert b.se_ve("$PROVEEDORES/p-codex/seleccion") && b.se_ve("$CATALOGO/modelos-codex/m-codex-luna/esta")
+            assert !b.se_ve("$CATALOGO/modelos-claudeAgent") && b.se_ve(if movil { "$CATALOGO/op-fast" } else { "$NIVELES/op-fast" })
+            assert b.se_ve("$CATALOGO/modelos-codex/m-codex-luna/logo")
+            if !movil { assert !b.se_ve("$COL_MODELO/cabeza/de") && b.se_ve("$COL_MODELO/raya-permisos") }
+            let lugar = b.rect("$PROVEEDORES/p-claudeAgent")
+            assert lugar.x + lugar.w <= b.rect(CATALOGO).x
+            if movil { assert lugar.w >= 44.0 && lugar.h >= 44.0 }
+            b.tocar("$PROVEEDORES/p-claudeAgent")
+            assert b.rect("$PROVEEDORES/p-claudeAgent") == lugar
+            assert b.se_ve("$PROVEEDORES/p-claudeAgent/seleccion") && !b.se_ve("$PROVEEDORES/p-codex/seleccion")
+            assert !b.se_ve("$CATALOGO/modelos-codex") && !b.se_ve("$CATALOGO/op-fast")
+            assert b.se_ve("$CATALOGO/modelos-claudeAgent/m-claudeAgent-haiku") && !b.se_ve("$CATALOGO/modelos-claudeAgent/m-claudeAgent-haiku/esta")
+            if movil { assert b.atras() } else { b.golpe(.Key { key: .Escape }) }
+            assert b.mesa.app.actual == antes && !b.se_ve(FLOTA) && b.mandado().is_empty()
+            b.tocar("$op/selector")
+            assert b.se_ve("$PROVEEDORES/p-codex/seleccion")
+            b.tocar("$PROVEEDORES/p-claudeAgent")
+            b.tocar("$CATALOGO/modelos-claudeAgent/m-claudeAgent-haiku")
+            let mandado = b.mandado()
+            assert mandado.len() == 1 && mandado[0].contains(r#""instanceId":"claudeAgent","model":"haiku","options":[{"id":"effort","value":"high"}]"#)
+            if movil {
+                assert !b.se_ve(FLOTA) && b.se_ve("$op/op-effort")
+                b.tocar("$op/op-effort")
+                assert b.se_ve("$FLOTA/v-high/esta") && !b.se_ve(PROVEEDORES)
+                b.tocar("$FLOTA/v-max")
+            } else {
+                // Como en T3: elegir el modelo no cierra el menú, y a su lado están sus niveles.
+                assert !b.se_ve("$op/op-effort") && b.se_ve("$NIVELES/v-high/esta")
+                b.tocar("$NIVELES/v-max")
+                assert b.se_ve("$op/selector/detalle") && b.se_ve("$NIVELES/v-max/esta")
+                b.golpe(.Key { key: .Escape })
+                assert !b.se_ve(FLOTA)
+            }
+            assert b.mandado()[0].contains(r#""model":"haiku","options":[{"id":"effort","value":"max"}]"#)
+            b.tocar("$op/selector")
+            assert b.se_ve("$CATALOGO/modelos-claudeAgent/m-claudeAgent-haiku/esta")
+        }
+    }
+}
+
+test "el selector de modelos respeta el proyecto y distingue dos cuentas con el mismo modelo" {
+    provide { std.sys.Host } {
+        let b = banco_con_hilo()?
+        let c = config_de_compositor()?
+        let original = c.proveedores[0].clone()
+        c.proveedores.push(Proveedor { instancia: "trabajo", nombre: "Codex Trabajo", ..original.clone() })
+        c.proveedores.push(Proveedor { instancia: "ocupada", disponible: false, ..original.clone() })
+        c.proveedores.push(Proveedor { instancia: "sin-modelos", modelos: [], ..original.clone() })
+        c.proveedores.push(Proveedor { instancia: "anterior", modelos: [Modelo { viejo: true, ..original.modelos[0].clone() }], ..original.clone() })
+        c.proyectos.push(AjustesDeProyecto { id: "p", modelo: .None, modo: "auto", prendidas: ["trabajo", "ocupada", "sin-modelos", "anterior"], apagadas: ["claudeAgent"] })
+        b.avisar(.Configurado { config: c.clone() })
+        b.tocar("$COMP/controles/selector")
+        assert b.mesa.app.modelos.len() == 2 && !b.se_ve("$PROVEEDORES/p-claudeAgent")
+        assert !b.se_ve("$PROVEEDORES/p-codex/cuenta") && b.se_ve("$PROVEEDORES/p-trabajo/cuenta")
+        assert b.mesa.app.modelos[1].logo == .Codex && b.mesa.app.modelos[1].marca == "TR"
+        b.tocar("$PROVEEDORES/p-trabajo")
+        assert !b.se_ve("$CATALOGO/modelos-trabajo/m-trabajo-luna/esta")
+        b.tocar("$CATALOGO/modelos-trabajo/m-trabajo-luna")
+        assert b.mandado()[0].contains(r#""instanceId":"trabajo","model":"luna""#)
+        assert b.se_ve("$CATALOGO/modelos-trabajo/m-trabajo-luna/esta")
+        // Una actualización del servidor puede sacar la cuenta que estaba en pantalla.
+        c.proyectos[0].prendidas.clear()
+        b.avisar(.Configurado { config: c.clone() })
+        assert !b.se_ve("$PROVEEDORES/p-trabajo") && b.se_ve("$CATALOGO/modelos-codex/m-codex-luna")
+        c.proveedores.clear()
+        b.avisar(.Configurado { config: c })
+        assert !b.se_ve(PROVEEDORES) && b.se_ve("$FLOTA/sin-modelos")
+    }
+}
+
+/// Con dos listas largas, la cuenta y el modelo elegidos quedan al final de ambas.
+priv fn muchos_modelos() -> Config fails { std.json.Bad } {
+    let c = config_de_compositor()?
+    let original = c.proveedores[0].clone()
+    for i in 1..13u64 {
+        let id = "equipo-$i"
+        c.proveedores.push(Proveedor {
+            instancia: id.clone(), nombre: "Codex · Equipo $i",
+            modelos: [Modelo { slug: "modelo-$j", nombre: "Modelo $j", ..original.modelos[0].clone() } for j in 1..21u64],
+            ..original.clone()
+        })
+        c.instancias.push(Instancia { id, tipo: "codex", prendida: true, argumentos: [] })
+    }
+    c
+}
+
+test "el selector de modelos trae la cuenta y el modelo elegidos y deja desplazar cada lista" {
+    provide { std.sys.Host } {
+        let b = banco_con_hilo()?
+        b.en_celular()
+        b.golpe(.Resize { width: 360.0, height: 670.0 })
+        b.avisar(.Configurado { config: muchos_modelos()? })
+        b.avisar(.HiloPuesto { hilo: Hilo { modelo: .Some(Eleccion { instancia: "equipo-12", modelo: "modelo-19" }), ..hilo_con(b, "") } })
+        b.tocar("$COMP/controles/selector")
+        let derecha = "$CATALOGO/modelos-equipo-12"
+        let p = "$PROVEEDORES/p-equipo-12"
+        let m = "$derecha/m-equipo-12-modelo-19"
+        assert b.mesa.app.modelos[12].marca == "12" && b.se_ve("$p/seleccion") && b.se_ve("$m/esta")
+        for par in [(PROVEEDORES, p.clone()), (derecha.clone(), m.clone())] {
+            let (lista, fila) = (b.rect(par.0), b.rect(par.1))
+            assert fila.y >= lista.y && fila.y + fila.h <= lista.y + lista.h + 0.5
+            assert b.escena.scroll_of(id_de(par.0)) > 0.0
+        }
+        // Ocultar Fast no debe cambiar cuánto entra en la barra cuando está al final.
+        let otro = "$PROVEEDORES/p-claudeAgent"
+        b.traer(otro)
+        let pos = b.rect(otro)
+        b.tocar(otro)
+        assert b.rect(otro) == pos
+        b.tocar(p)
+        let y = b.rect(m).y
+        b.traer("$PROVEEDORES/p-codex")
+        assert b.rect(m).y == y && b.escena.scroll_of(id_de(PROVEEDORES)) < 1.0
+        b.traer("$derecha/m-equipo-12-modelo-1")
+        assert b.escena.scroll_of(id_de(derecha)) < 1.0 && b.escena.scroll_of(id_de(PROVEEDORES)) < 1.0
+        b.tocar("$PROVEEDORES/p-codex")
+        assert b.se_ve("$CATALOGO/modelos-codex/m-codex-luna") && !b.se_ve(derecha)
+        b.tocar(p)
+        assert b.rect(m).y + b.rect(m).h <= b.rect(derecha).y + b.rect(derecha).h + 0.5
+    }
+}
+
+test "el selector de modelos y el razonamiento se pueden usar en un celular angosto u horizontal" {
+    provide { std.sys.Host } {
+        for medida in [(320.0f32, 620.0f32), (640.0, 320.0), (360.0, 780.0)] {
+            let b = banco_con_hilo()?
+            b.en_celular()
+            b.mesa.app.movil.escala = 1.6
+            b.golpe(.Resize { width: medida.0, height: medida.1 })
+            let op = "$COMP/controles"
+            assert b.entra("$op/selector") && b.entra("$op/op-effort") && b.entra("$op/mandar")
+            b.tocar("$op/selector")
+            assert b.entra(FLOTA) && b.se_ve("$PROVEEDORES/p-codex")
+            b.tocar("$PROVEEDORES/p-claudeAgent")
+            assert b.entra(FLOTA)
+            b.tocar("$CATALOGO/modelos-claudeAgent/m-claudeAgent-haiku")
+            assert b.mesa.app.actual is .Some(x) && x.modelo == "haiku"
+            b.tocar("$op/op-effort")
+            assert b.entra(FLOTA)
+            b.tocar(if b.se_ve("$FLOTA/v-max") { "$FLOTA/v-max" } else { "$FLOTA/valores-effort/v-max" })
+            assert !b.se_ve(FLOTA) && b.mesa.app.actual is .Some(x) && x.ajustes[0].valor == .Texto { texto: "max" }
+        }
+    }
+}
+
+test "el selector de modelos en horizontal deja lugar para cambiar de cuenta y ver el esfuerzo elegido" {
+    provide { std.sys.Host } {
+        let b = banco_con_hilo()?
+        b.en_celular()
+        b.mesa.app.movil.escala = 1.6
+        b.golpe(.Resize { width: 640.0, height: 320.0 })
+        let op = "$COMP/controles"
+        b.tocar("$op/selector")
+        assert b.entra(FLOTA) && b.rect(PROVEEDORES).h >= 92.0 && b.se_ve("$FLOTA/pie/op-fast/cambiar")
+        b.tocar("$FLOTA/pie/op-fast/cambiar")
+        assert b.mandado()[0].contains(r#""id":"fast","value":true"#)
+        b.tocar("$op/selector")
+        b.tocar("$FLOTA/pie/permisos")
+        assert b.entra(FLOTA) && b.se_ve("$FLOTA/permisos/v-full-access") && !b.se_ve(PROVEEDORES)
+        b.tocar("$FLOTA/pie/permisos")
+        assert b.se_ve(PROVEEDORES)
+        assert b.atras()
+        let c = config_de_compositor()?
+        let opciones = c.proveedores[0].modelos[0].opciones.clone()
+        opciones[0].valores = ["min", "low", "medium", "high", "max"]
+        opciones[0].rotulos = ["Minimal", "Low", "Medium", "High", "Maximum"]
+        opciones[0].actual = .Some(.Texto { texto: "max" })
+        for i in 1..5u64 { opciones.push(OpcionModelo { id: "extra-$i", ..opciones[1].clone() }) }
+        c.proveedores[0].modelos[0].opciones = opciones
+        b.avisar(.Configurado { config: c })
+        b.tocar("$op/op-effort")
+        let valores = "$FLOTA/valores-effort"
+        let m = b.rect("$valores/v-max")
+        assert b.entra(FLOTA) && b.se_ve("$valores/v-max/esta")
+        assert b.escena.scroll_of(id_de(valores)) > 0.0 && m.y + m.h <= b.rect(valores).y + b.rect(valores).h + 0.5
+        b.tocar("$valores/v-low")
+        b.tocar("$op/selector")
+        assert b.entra(FLOTA) && b.se_ve("$CATALOGO/interruptores")
+        b.tocar("$CATALOGO/interruptores/op-extra-4/cambiar")
+        assert b.mandado()[1].contains(r#""id":"extra-4","value":true"#)
+    }
+}
+
+test "fotos del selector de modelos con varias cuentas" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let carpeta = std.sys.Env.var("T4_CAPTURAS") ?? ""
+        if carpeta.is_empty() { return }
+        let tmp = std.r#test.TempDir.with_prefix("t4-selector-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let b = banco_con_hilo_en(tmp.join("t4.db")?)?
+        let c = config_de_compositor()?
+        c.proveedores[0] = proveedor_de_ejemplo(b.mesa.app, "codex", "Codex", [("astra", "GPT-6.3 Astra"), ("luna", "GPT-5.6 Luna"), ("sol", "GPT-5.6 Sol")])
+        c.proveedores[1] = proveedor_de_ejemplo(b.mesa.app, "claudeAgent", "Claude", [("opus", "Opus 5.6"), ("haiku", "Haiku 5.5")])
+        c.proveedores.push(Proveedor { instancia: "trabajo", nombre: "Codex Trabajo", ..c.proveedores[0].clone() })
+        c.instancias.push(Instancia { id: "trabajo", tipo: "codex", prendida: true, argumentos: [] })
+        b.avisar(.Configurado { config: c })
+        for movil in [false, true] {
+            let (de, w, h) = if movil { ("movil", 360.0f32, 780.0f32) } else { ("desktop", 1100.0f32, 720.0f32) }
+            if movil { b.en_celular() }
+            b.golpe(.Resize { width: w, height: h })
+            for claro in [false, true] {
+                let tema = if claro { "claro" } else { "oscuro" }
+                b.mesa.app.oscuro = !claro
+                b.tocar("$COMP/controles/selector")
+                assert b.foto("$carpeta/$de-$tema-actual.png", w, h)
+                b.dibujar()
+                b.tocar("$PROVEEDORES/p-trabajo")
+                assert b.foto("$carpeta/$de-$tema-trabajo.png", w, h)
+                b.golpe(.Key { key: .Escape })
+            }
+        }
+    }
+}
+
+test "proveedores por instancia, proyecto, política y catálogo de la cuenta" {
+    let c = leer_config(cur(r#"{
+        "providers":[
+            {"driver":"githubCopilot","instanceId":"work","enabled":true,"status":"ready","auth":{"email":"work@example.org"},"models":[{"slug":"auto"},{"slug":"two","aliases":["old"]},{"slug":"one"},{"slug":"custom","isCustom":true}]},
+            {"driver":"githubCopilot","instanceId":"githubCopilot","enabled":true,"status":"ready","models":[{"slug":"auto"}]},
+            {"driver":"pi","instanceId":"pi","enabled":true,"status":"ready","models":[{"slug":"default"}]},
+            {"driver":"opencode","instanceId":"oc","enabled":true,"status":"warning","subProviders":[{"name":"paid","unavailableReason":"offline"},{"name":"free"}],"models":[{"slug":"paid/a","subProvider":"paid"},{"slug":"free/b","subProvider":"free"}]},
+            {"driver":"other","instanceId":"fork","enabled":true,"status":"ready","models":[{"slug":"a"}]}
+        ],
+        "settings":{"providerInstances":{"work":{"driver":"githubCopilot","enabled":true},"githubCopilot":{"driver":"githubCopilot","enabled":true},"pi":{"driver":"pi"},"oc":{"driver":"opencode","enabled":true},"fork":{"driver":"other"}},
+            "providerModelPreferences":{"work":{"hiddenModels":["two","custom"],"modelOrder":["one","two","one"]}},
+            "projectSettingsOverrides":{"p":{"providerInstances":{"githubCopilot":{"enabled":false},"pi":{"enabled":true}}}}
+        }
+    }"#))?
+    let g = modelos_por_proveedor(c, "", .None, [])
+    assert [x.instancia.clone() for x in g] == ["githubCopilot", "work", "oc", "fork"]
+    assert g[0].logo == .Copilot && g[0].nombre == "GitHub Copilot" && g[1].nombre == "work@example.org"
+    assert [x.cual.modelo.clone() for x in g[1].filas] == ["one", "auto", "custom"]
+    assert g[2].filas.len() == 1 && g[2].filas[0].cual.modelo == "free/b"
+    let e: Option<Eleccion> = .Some(elegir("work", "old"))
+    let proyecto = modelos_por_proveedor(c, "p", e, [])
+    assert [x.instancia.clone() for x in proyecto] == ["work", "pi", "oc", "fork"]
+    assert proyecto[0].filas[1].cual.modelo == "two" && proyecto[0].filas[1].es(e)
+    c.politica.permitidos = ["pi"]
+    assert c.para_empezar("p", e) == .Some(elegir("pi", "default")) && c.para_empezar("", .None) is .None
+}
+
+test "selector de modelos con Fast, niveles de servicio, modos y esfuerzo del agente" {
+    provide { std.sys.Host } {
+        for movil in [true, false] {
+            let b = banco_con_hilo()?
+            if movil { b.en_celular(); b.golpe(.Resize { width: 340.0, height: 740.0 }) }
+            let c = leer_config(cur(r#"{
+                "modelCapabilityProfiles":{"p":[
+                    {"id":"serviceTier","label":"Service Tier","type":"select","options":[{"id":"default","isDefault":true},{"id":"priority","label":"Fast"}]},
+                    {"id":"session","role":"mode","label":"Mode","type":"select","options":[{"id":"ask","isDefault":true},{"id":"auto"}]},
+                    {"id":"depth","role":"reasoning","type":"select","promptInjectedValues":["ultrathink"],"options":[{"id":"low"},{"id":"high"},{"id":"ultrathink"}]}
+                ]},
+                "providers":[{"instanceId":"codex","driver":"codex","enabled":true,"status":"ready","models":[
+                    {"slug":"luna","capabilities":{"optionProfileId":"p"}},
+                    {"slug":"astra","capabilities":{"optionDescriptors":[{"id":"serviceTier","label":"Speed","type":"select","options":[{"id":"default"},{"id":"fast"},{"id":"ultrafast"}]},{"id":"reasoningEffort","type":"select","options":[{"id":"low"},{"id":"high"}]},{"id":"session","role":"mode","type":"select","options":[{"id":"ask"},{"id":"auto"}]}]}}
+                ]}]
+            }"#))?
+            b.avisar(.Configurado { config: c })
+            let op = "$COMP/controles"
+            assert !b.se_ve("$op/op-session") && !b.se_ve("$op/op-serviceTier")
+            if !movil {
+                // Todo en un menú: los niveles, el modo debajo y la velocidad al pie.
+                b.tocar("$op/selector")
+                assert !b.se_ve("$NIVELES/v-ultrathink") && !b.se_ve("$NIVELES/op-serviceTier")
+                b.tocar("$NIVELES/v-high")
+                b.tocar("$CATALOGO/op-serviceTier/v-priority")
+                assert b.se_ve("$op/fast")
+                assert b.mandado()[1].contains(r#""id":"serviceTier","value":"priority""#) && b.se_ve(FLOTA)
+                b.tocar("$NIVELES/op-session")
+                b.tocar("$FLOTA/v-auto")
+                assert b.mandado()[0].contains(r#""id":"session","value":"auto""#)
+                b.tocar("$op/selector")
+                b.tocar("$CATALOGO/modelos-codex/m-codex-astra")
+                let orden = b.mandado()[0].clone()
+                assert orden.contains(r#""id":"serviceTier","value":"fast""#) && orden.contains(r#""id":"reasoningEffort","value":"high""#) && !orden.contains("session")
+                b.tocar("$CATALOGO/op-serviceTier/v-ultrafast")
+                assert b.mandado()[0].contains(r#""id":"serviceTier","value":"ultrafast""#)
+                continue
+            }
+            assert b.se_ve("$op/op-depth")
+            b.tocar("$op/op-depth")
+            assert !b.se_ve("$FLOTA/v-ultrathink")
+            b.tocar("$FLOTA/v-high")
+            b.tocar("$op/selector")
+            b.tocar("$CATALOGO/op-serviceTier/cambiar")
+            assert b.se_ve("$op/fast")
+            assert b.mandado()[1].contains(r#""id":"serviceTier","value":"priority""#)
+            b.tocar("$op/selector")
+            b.tocar("$CATALOGO/op-session")
+            b.tocar("$FLOTA/v-auto")
+            assert b.mandado()[0].contains(r#""id":"session","value":"auto""#)
+            b.tocar("$op/selector")
+            b.tocar("$CATALOGO/modelos-codex/m-codex-astra")
+            let orden = b.mandado()[0].clone()
+            assert orden.contains(r#""id":"serviceTier","value":"fast""#) && orden.contains(r#""id":"reasoningEffort","value":"high""#) && !orden.contains("session")
+            b.tocar("$op/selector")
+            b.tocar("$CATALOGO/op-serviceTier")
+            b.tocar("$FLOTA/v-ultrafast")
+            assert b.mandado()[0].contains(r#""id":"serviceTier","value":"ultrafast""#)
+        }
+    }
+}
+
+test "Fast antiguo se adapta al identificador del catálogo sin cambiar una tarifa explícita" {
+    let p = config_con([])?.proveedores[0].clone()
+    let ops = p.modelos[0].opciones
+    let .Some(viejo) = leer_eleccion(cur(r#"{"instanceId":"codex","model":"gpt","options":{"fastMode":true}}"#))? else { assert false; return }
+    assert viejo.con_tarifa(p.tipo, ops) == elegir("codex", "gpt").con_valor("serviceTier", .Texto { texto: "priority" })
+    let normal = viejo.con_valor("serviceTier", .Texto { texto: "default" })
+    assert normal.con_tarifa(p.tipo, ops) == elegir("codex", "gpt").con_valor("serviceTier", .Texto { texto: "default" })
+}
+
+test "opciones por cuenta y modelo al volver, sin copiar lo que se retiró del catálogo" {
+    provide { std.sys.Host } {
+        let b = banco_con_hilo()?
+        let c = config_de_compositor()?
+        let otra = Proveedor { instancia: "work", nombre: "Work", ..c.proveedores[0].clone() }
+        c.proveedores.push(otra)
+        c.instancias.push(Instancia { id: "work", tipo: "codex", prendida: true, argumentos: [] })
+        b.avisar(.Configurado { config: c.clone() })
+        for par in [("codex", "high"), ("work", "low")] {
+            actualizar(mut b.mesa.app, comp(.Modelo { cual: elegir(par.0, "luna") }))
+            actualizar(mut b.mesa.app, comp(.Opcion { id: "effort", valor: .Texto { texto: par.1.clone() } }))
+        }
+        actualizar(mut b.mesa.app, comp(.Modelo { cual: elegir("codex", "luna") }))
+        assert b.mesa.app.actual == .Some(elegir("codex", "luna").con_valor("effort", .Texto { texto: "high" }))
+        c.proveedores[2].modelos[0].opciones[0].valores = ["medium", "high"]
+        b.avisar(.Configurado { config: c })
+        actualizar(mut b.mesa.app, comp(.Modelo { cual: elegir("work", "luna") }))
+        assert b.mesa.app.actual == .Some(elegir("work", "luna"))
+    }
+}
+
+test "el selector de modelos busca en todas las cuentas y guarda los anteriores al final, como T3" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let carpeta = std.sys.Env.var("T4_CAPTURAS") ?? ""
+        for movil in [false, true] {
+            let b = banco_con_hilo()?
+            let (w, h) = if movil { (360.0f32, 740.0f32) } else { (1000.0f32, 700.0f32) }
+            if movil { b.en_celular() }
+            b.golpe(.Resize { width: w, height: h })
+            let c = config_de_compositor()?
+            let luna = c.proveedores[0].modelos[0].clone()
+            c.proveedores[0].modelos = [
+                Modelo { slug: "sol", nombre: "GPT Sol", de_fabrica: false, nuevo: true, ..luna.clone() }, luna.clone()
+                Modelo { slug: "vieja", nombre: "GPT Vieja", de_fabrica: false, viejo: true, ..luna.clone() }
+            ]
+            b.avisar(.Configurado { config: c })
+            let lista = "$CATALOGO/modelos-codex"
+            b.tocar("$COMP/controles/selector")
+            b.vueltas(0)
+            b.golpe(.Tick { now_ns: b.escena.now_ns })
+            assert b.se_ve("$lista/m-codex-sol/nuevo") && !b.se_ve("$lista/m-codex-luna/nuevo")
+            assert !b.se_ve("$lista/m-codex-vieja")
+            if !carpeta.is_empty() { b.foto("$carpeta/${if movil { "movil" } else { "desktop" }}-modelos.png", w, h) }
+            // Buscar mezcla las cuentas y saca la columna de proveedores.
+            if movil {
+                assert b.mesa.app.campos().len() == 1 && b.mesa.app.campos()[0].cual == .Modelo
+                actualizar(mut b.mesa.app, al_escribir(.Modelo, "haiku"))
+                b.dibujar()
+            } else {
+                assert b.escena.focused() == campo_de_modelos()
+                b.teclear("haiku")
+            }
+            assert b.se_ve("$CATALOGO/hallados/m-claudeAgent-haiku/logo") && !b.se_ve(PROVEEDORES) && !b.se_ve("$CATALOGO/hallados/m-codex-luna")
+            if !carpeta.is_empty() { b.foto("$carpeta/${if movil { "movil" } else { "desktop" }}-modelos-buscar.png", w, h) }
+            actualizar(mut b.mesa.app, comp(.BuscarModelo { texto: "nada así" }))
+            b.dibujar()
+            assert b.se_ve("$CATALOGO/ninguno")
+            actualizar(mut b.mesa.app, comp(.BuscarModelo { texto: "vieja" }))
+            b.dibujar()
+            if movil { b.tocar("$CATALOGO/hallados/m-codex-vieja") } else { b.apretar_tecla(.Enter, ui.Mods {}) }
+            assert b.mandado()[0].contains(r#""model":"vieja""#) && b.se_ve(FLOTA) != movil
+            if !movil {
+                // Al cerrar el menú se sigue escribiendo.
+                b.golpe(.Key { key: .Escape })
+                b.vueltas(0)
+                assert !b.se_ve(FLOTA) && b.escena.focused() == b.mesa.app.campo_del_mensaje()
+            }
+            // El elegido se ve aunque sea uno de los anteriores.
+            b.tocar("$COMP/controles/selector")
+            assert b.mesa.app.busca_modelo.is_empty() && b.se_ve("$lista/m-codex-vieja/esta")
+        }
+    }
+}

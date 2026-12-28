@@ -1,0 +1,1528 @@
+/// La conexión con cada servidor de T3: se suscribe, manda y vuelve a conectar sola.
+///
+/// `Sesion` es la conversación sin red (tramas que entran, tramas y avisos que salen);
+/// `atender_servidor` la une a un WebSocket, una tarea por servidor, y `red` reparte las órdenes. Con
+/// la pantalla se habla por dos canales: `Orden` y `Novedad`.
+namespace t4
+
+@derive(Copy, Eq, Show) pub enum Enlace { Apagado, Conectando, EnLinea, Cortado, SinPermiso }
+
+/// Lo que la pantalla pide.
+pub enum Orden {
+    Vincular { enlace: str }
+    /// Encontrar el T3 de esta computadora y las que se conocen desde acá.
+    BuscarT3 { cual: Busqueda }
+    ArrancarT3 { cual: PedidoDeArranque }
+    /// Entrar en una computadora con un código que dio T3.
+    Entrar { id: str, urls: Vec<str>, codigo: str }
+    PorEco { casa: str, pc: Hallada }
+    /// `marca` es hasta dónde llega la lista guardada.
+    Conectar { servidor: Servidor, marca: Marca }
+    Olvidar { servidor: str }
+    A { servidor: str, encargo: Encargo }
+    GestionarAcceso { servidor: Servidor, vuelta: u64, cambio: CambioAcceso }
+    Vcs { repo: Repo, accion: AccionVcs }
+    Kai { servidor: str, marca: str, ruta: str, casa: str, accion: OperacionKai }
+    /// Abrir la ventana del sistema para elegir archivos. La atiende la ventana, no la red.
+    ElegirArchivos
+    /// Abrir una dirección en el navegador.
+    AbrirEnlace { url: str }
+    /// Copiar un archivo de acá a la dirección que dio el servidor.
+    Subir { clave: u64, url: str, ruta: str, mime: str }
+    /// Lo anterior de un hilo largo, desde `antes`.
+    Historia { servidor: Servidor, hilo: str, antes: str, pedido: u64 }
+    /// Traer una imagen y dejarla lista para dibujar.
+    Bajar { id: str, url: str, servidor: str }
+    BajarHtml { clave: u64, url: str }
+    BajarArchivo { servidor: str, clave: u64, url: str }
+    /// Lo mismo, con una de esta computadora.
+    LeerImagen { id: str, ruta: str }
+    Voz { servidor: Servidor, sesion: str, clave: u64, paso: PasoVoz }
+    Terra { pedido: str, ruta: str, texto: str }
+    PararTerra { pedido: str }
+    /// Lo de las versiones de T4.
+    Version { lugar: LugarDeVersiones, paso: PasoVersion }
+    /// Pasarle a Android el paquete de una versión nueva. Lo atiende la pantalla.
+    InstalarApk { ruta: str }
+    /// Abrir la cámara del celular para leer un QR. También es de la pantalla.
+    EscanearQr
+    /// Corta las conexiones sin olvidar nada: el celular guardó la app. Se vuelve con `Conectar`.
+    Dormir
+    /// Reduce despertares y latidos mientras la app queda en segundo plano en Android.
+    Ahorro { si: bool }
+    Salir
+}
+
+/// Lo que se le pide a un servidor.
+pub enum Encargo {
+    Servir { servidor: Servidor, marca: Marca }
+    /// Las direcciones que se le conocen ahora. No corta la conexión.
+    Rutas { rutas: Vec<Ruta> }
+    Soltar
+    /// Corta sin borrar la credencial.
+    Dormir
+    /// Cambia el ritmo de latidos en segundo plano sin cortar la conexión.
+    Ahorro { si: bool }
+    /// El hilo que se está mirando, vacío si ninguno, y hasta dónde llega lo guardado de él.
+    Mirar { hilo: str, marca: Marca }
+    /// El chat lateral de voz sigue abierto aunque se esté leyendo otro hilo.
+    EscucharLateral { hilo: str }
+    Mandar { clave: u64, carga: str }
+    /// Un hilo nuevo.
+    Lanzar { clave: u64, carga: str }
+    /// Un proyecto nuevo.
+    Crear { clave: u64, carga: str }
+    /// La dirección para abrir un adjunto en el navegador.
+    Direccion { clave: u64, adjunto: str }
+    /// La salida que el servidor no mandó con el hilo.
+    Salida { hilo: str, item: str }
+    /// Reinicia el servidor para achicar su base.
+    Reclamar { clave: u64 }
+    /// Algo que se contesta con un `Dato`.
+    Preguntar { de: Consulta, metodo: str, carga: str }
+    /// Una suscripción de la que interesa solo cómo están las cosas ahora: se contesta con lo primero que cuente y se corta.
+    Asomarse { de: Consulta, metodo: str, carga: str }
+    /// Mientras se administra la lista en Settings. Cero deja de escuchar.
+    ObservarTareas { vuelta: u64 }
+    ObservarClones { vuelta: u64 }
+    ObservarAcceso { vuelta: u64 }
+    /// Algo de lo que no importa la respuesta.
+    Suelto { metodo: str, carga: str }
+    /// La terminal que se mira (`terminal.attach`); vacío para dejar de mirarla.
+    Terminal { carga: str }
+    /// Otra, que no se ve: la de las skills. Va aparte para no cortar la que la persona tiene abierta.
+    TerminalAparte { carga: str }
+    /// La que corre `kai` en otra computadora, que tampoco se ve.
+    TerminalDeKai { carga: str, clon: bool = false }
+    /// La que inicia el control de versiones de un proyecto nuevo en Android.
+    TerminalDeInicio { carga: str }
+    /// Volver a leer proveedores y ajustes.
+    Conocer
+    Medir
+    Salir
+}
+
+/// Para qué era lo que se preguntó: vuelve con la respuesta.
+@derive(Eq) pub enum Consulta {
+    /// Archivos que se parecen a lo escrito después de `@`.
+    Buscar { texto: str }
+    ExpandirSkill { pedido: u64 }
+    Opinion { pedido: u64, original: str }
+    /// Búsqueda de mensajes en los hilos de esta computadora.
+    Fragmentos { vuelta: u64 }
+    Carpeta { raiz: str, ruta: str }
+    Archivo { raiz: str, ruta: str }
+    /// Los que se llaman parecido a lo escrito en `Files`.
+    PorNombre { raiz: str, texto: str }
+    Escrito { raiz: str, ruta: str }
+    /// Qué terminales tiene un hilo. Con `script`, para correrlo en una que esté libre.
+    Terminales { hilo: str, script: str }
+    /// Un paso del Git de otra computadora.
+    Repo { ruta: str, turno: u64, paso: PasoRemoto }
+    /// Las tareas programadas de ese servidor, y un cambio en una.
+    Tareas
+    TareaTocada { id: str }
+    GestorTareas { vuelta: u64 }
+    Clonar { vuelta: u64 }
+    Clones { vuelta: u64 }
+    EstadoClon { vuelta: u64 }
+    BorrarClon { id: str }
+    ArchivosClon { vuelta: u64, paso: PasoArchivos }
+    CambioTarea { vuelta: u64 }
+    ListaAcceso { vuelta: u64 }
+    CambioAcceso { vuelta: u64 }
+    /// Dónde dejar un adjunto.
+    Subida { clave: u64 }
+    AdjuntoDePrompt { clave: u64 }
+    /// Una suscripción breve al hilo original tras perder la confirmación.
+    ComprobarSalida { clave: u64, hilo: str, mensaje: str, desde: Marca }
+    /// De dónde bajar una imagen del chat.
+    Imagen { id: str }
+    Html { clave: u64 }
+    Sitio { clave: u64 }
+    CopiarArchivo { clave: u64 }
+    Consumo { desde: str }
+    /// Si se guardó el secreto que pidió un agente. Lo escrito no va acá.
+    Secreto { item: str }
+    SecretoAdjunto { clave: u64 }
+    /// Las computadoras que tiene enlazadas el T3 de acá, y un código para entrar en una.
+    Enlazadas
+    Entrada { id: str }
+    /// Los topes de las cuentas, vueltos a leer.
+    Topes
+    FuenteGuardada { vuelta: u64 }
+    Reposicion { vuelta: u64 }
+    Archivados
+    /// Un ajuste del servidor, para que se vuelva a leer.
+    Guardado
+    /// Lo que se guarda desde una ventana, que espera la respuesta para cerrarse. `vuelta` es cuál de ellas.
+    Renombrado { vuelta: u64 }
+    /// Se contestó si se puede leer el consumo de un agente.
+    AccesoDeUso
+    McpGuardado { vuelta: u64 }
+    ProveedorGuardado { vuelta: u64 }
+    PrepararProveedor { vuelta: u64, instalacion: bool, actualizar: bool }
+    /// Se cerró la sesión con un servidor MCP; `carga` es el cambio que venía después.
+    SalidaMcp { vuelta: u64, carga: str }
+    /// El control de versiones de un proyecto recién creado.
+    Iniciado { proyecto: str }
+    /// Qué carpetas tienen Kai o Git: dos rutas por proyecto, en este orden.
+    Controles { proyectos: Vec<str> }
+    /// Las ramas de las que puede salir la copia de un hilo nuevo.
+    Ramas { proyecto: str, busca: str }
+    /// Hasta dónde puede volver un hilo.
+    Vueltas { hilo: str }
+    /// A qué computadoras puede ir un hilo, y que vaya a `nombre`.
+    Destinos { hilo: str }
+    Mudado { nombre: str }
+    OpcionesEquipo { vuelta: u64 }
+    DecisionEquipo { vuelta: u64 }
+    /// Cuál es el `No project` de ese servidor; si no lo tenía, lo crea.
+    SinProyecto
+    /// Lo que hace falta para copiar las skills: cuál es la carpeta de la persona, qué hay ya, y abrir la terminal.
+    CasaDeSkills { id: str }
+    ManifiestoDeSkills { id: str }
+    TerminalDeSkills { id: str }
+}
+
+/// Lo que contestó el servidor a una pregunta: el JSON, o por qué no.
+pub struct Contestacion { pub valor: str, pub error: str }
+
+/// Un aviso y el servidor del que viene; `de` vacío si no es de ninguno.
+pub struct Novedad { pub de: str, pub aviso: Aviso }
+
+/// Lo que se le cuenta a la pantalla.
+pub enum Aviso {
+    Terra { pedido: str, texto: str, error: str }
+    VistaLateral { hilo: str, datos: str, error: str = "" }
+    Cambio { enlace: Enlace }
+    /// Por qué se cortó, justo antes de contarlo.
+    Corte { motivo: str }
+    Vinculado { servidor: Servidor }
+    NoVinculado { motivo: str }
+    /// Se conectó solo: no cierra lo que la persona tenga abierto.
+    Sumado { servidor: Servidor }
+    NoEntro { id: str, motivo: str }
+    FalloEco { id: str, motivo: str }
+    DeT3 { hallazgo: Hallazgo, final: bool }
+    InstalandoT3
+    ArrancoT3 { como: Arrancado }
+    /// Reemplaza todo lo que se sabía de ese servidor.
+    Lista { hilos: Vec<Hilo>, proyectos: Vec<Proyecto> }
+    HiloPuesto { hilo: Hilo }
+    HiloSacado { id: str }
+    ProyectoPuesto { proyecto: Proyecto }
+    ProyectoSacado { id: str }
+    /// La lista está al día hasta acá.
+    MarcaLista { marca: Marca }
+    /// Reemplaza todo lo que se sabía de ese hilo.
+    /// `antes` es con qué se pide lo anterior; vacío si está todo.
+    Foto { hilo: str, items: Vec<Item>, subagentes: Vec<Subagente>, cola: Vec<EnCola> = [], turno: TurnoCola = TurnoCola {}, guia: Guia = .NoSeSabe, antes: str = "", contexto: Contexto = Contexto {}, cierres: Vec<CierrePregunta> = [], pendientes: Option<Vec<str>> = .None, origen: Option<OrigenHilo> = .None }
+    PreguntaCerrada { hilo: str, cierre: CierrePregunta }
+    /// Una página de lo anterior; con `error`, no se pudo.
+    Historia { hilo: str, items: Vec<Item>, subagentes: Vec<Subagente>, antes: str, error: str, pedido: u64 = 0 }
+    ItemPuesto { hilo: str, item: Item }
+    SubagentePuesto { hilo: str, subagente: Subagente }
+    CorridaPuesta { hilo: str, corrida: Corrida }
+    /// Lo que dice un mensaje, por si alguna corrida lo espera.
+    MensajePuesto { hilo: str, mensaje: EnCola }
+    GuiaPuesta { hilo: str, guia: Guia, sesion: str = "" }
+    IntentoPuesto { hilo: str, id: str, intento: str, corre: bool }
+    SesionPuesta { hilo: str, proveedor: str, sesion: str }
+    /// Cuánto ocupa la conversación en la memoria del modelo.
+    ContextoPuesto { hilo: str, contexto: Contexto }
+    /// Cómo terminó de volver atrás un hilo: `pedido` es la orden que lo pidió.
+    VueltaAtras { hilo: str, pedido: str, error: str, quedaron: Vec<str> }
+    Trozo { hilo: str, id: str, desde: u64, texto: str }
+    MarcaHilo { hilo: str, marca: Marca }
+    Salida { hilo: str, item: str, salida: Salida, texto: str }
+    Configurado { config: Config }
+    /// Se entró por esta dirección.
+    Entro { direccion: str }
+    Cuotas { lecturas: Vec<LecturaCuota>, fallo: bool }
+    AccesoEquipos { acceso: Option<AccesoEquipos> }
+    Recursos { nucleos: u64, memoria: u64, carga: CargaEquipo }
+    Base { base: Option<BaseRemota> }
+    /// `error` vacío si salió bien.
+    Contestado { clave: u64, error: str }
+    Abrir { url: str }
+    Vcs { ruta: str, ficha: FichaVcs, hecho: str, error: str }
+    /// La respuesta a un `Preguntar`, como JSON; `error` vacío si salió bien.
+    Dato { de: Consulta, valor: str, error: str }
+    /// Un evento de la terminal, como JSON.
+    Terminal { evento: str }
+    /// La suscripción terminó sola: con `error`, porque no se pudo.
+    TerminalCortada { error: str }
+    /// Lo mismo, de la que no se ve. Con `evento` vacío, terminó la suscripción.
+    TerminalAparte { evento: str, error: str = "" }
+    TerminalDeKai { evento: str, error: str = "", marca: str = "" }
+    Kai { marca: str, resultado: ResultadoKai }
+    TerminalDeInicio { evento: str, error: str = "" }
+    Subido { clave: u64, error: str }
+    /// RGBA, ya achicada; vacía si no se pudo.
+    Imagen { id: str, ancho: u64, alto: u64, rgba: Vec<u8> }
+    Voz { sesion: str, clave: u64, resultado: ResultadoVoz }
+    HtmlBajado { clave: u64, documento: str }
+    ArchivoBajado { clave: u64, bytes: Vec<u8>, error: str }
+    Version { cuento: CuentoVersion }
+}
+
+/// Por qué terminó una conexión.
+pub enum Corte { Red { motivo: str }, Rechazado }
+
+// --- Direcciones ---
+
+pub struct EnlaceDeVinculo { pub direccion: str, pub codigo: str }
+
+/// El valor de `clave` en `a=1&b=2`.
+priv fn parametro(s: str, clave: str) -> str {
+    for par in s.split("&") {
+        if par.starts_with("$clave=") { return descifrar(par[clave.len() + 1..par.len()].clone()) }
+    }
+    ""
+}
+
+/// El byte que escribe un `%C3` que empieza en `i`. Mira de a un byte: después de un `%` suelto puede venir una letra de varios.
+priv fn cifrado_en(s: str, i: u64) -> Option<u8> {
+    if s.byte(i) != '%' || i + 3 > s.len() { return .None }
+    let n: u8 = 0
+    for k in 1..3u64 {
+        let c = s.byte(i + k)
+        n = n * 16 + if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else { return .None }
+    }
+    .Some(n)
+}
+
+priv fn bytes_de_url(s: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < s.len() {
+        if cifrado_en(s, i) is .Some(b) {
+            out.push(b)
+            i += 3
+            continue
+        }
+        out.push(s.byte(i))
+        i += 1
+    }
+    out
+}
+
+priv fn descifrar(s: str) -> str {
+    std.text.from_utf8(bytes_de_url(s)) catch { std.Malformed { .. } => s.clone() }
+}
+
+/// Lo de antes y lo de después del primer `sep`.
+pub fn cortar_en(s: str, sep: str) -> (str, str) {
+    let i = s.find(sep) catch { std.NotFound => return (s.clone(), "") }
+    (s[0..i].clone(), s[i + sep.len()..s.len()].clone())
+}
+
+/// `http://host:puerto` sin ruta ni barra final. `None` si no es una dirección de T3.
+priv fn base_de(url: str) -> Option<str> {
+    let esquema = if url.starts_with("http://") { "http://" } else if url.starts_with("https://") { "https://" } else { return .None }
+    let resto = url[esquema.len()..url.len()]
+    let fin = resto.len()
+    for i in 0..resto.len() {
+        let b = resto.byte(i)
+        if b == '/' || b == '?' || b == '#' {
+            fin = i
+            break
+        }
+    }
+    if fin == 0 { return .None }
+    .Some("$esquema${resto[0..fin]}")
+}
+
+/// Un enlace de vinculación: `http://host:3773/pair#token=…`, o el de la web con `?host=…`.
+pub fn leer_enlace(texto: str) -> Option<EnlaceDeVinculo> {
+    let (antes, marca) = cortar_en(texto.trim(), "#")
+    let consulta = cortar_en(antes, "?").1
+    let codigo = parametro(marca, "token")
+    if codigo.len() == 0 { codigo = parametro(consulta, "token") }
+    if codigo.len() == 0 { return .None }
+    let otro = parametro(consulta, "host")
+    let direccion = base_de(if otro.len() > 0 { otro } else { antes })?
+    .Some(EnlaceDeVinculo { direccion, codigo })
+}
+
+pub fn porciento(s: str) -> str {
+    let out = ""
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let limpio = (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '-' || b == '_' || b == '.' || b == '~'
+        if limpio { std.text.push_scalar(mut out, b.to_u32()) } else {
+            out.push("%")
+            std.text.push_hex_u64_upper(mut out, b.to_u64(), 2)
+        }
+    }
+    out
+}
+
+// --- La conversación, sin red ---
+
+priv enum ClasePedido { Orden, Direccion, Reclamar, Config, Recursos, Salida { hilo: str, item: str }, Consulta { de: Consulta }, Asomo { de: Consulta } }
+
+/// `parte` es lo último que contó, si contesta de a partes.
+priv struct Pedido { numero: u64, clave: u64, clase: ClasePedido, parte: str = "" }
+
+pub struct Sesion {
+    pub direccion: str
+    pub hilo: str
+    /// Hasta dónde llega la lista, y hasta dónde el hilo que se mira.
+    pub lista: Marca = Marca {}
+    pub vista: Marca = Marca {}
+    priv al_dia: bool = false
+    priv ultimo: u64 = 0
+    priv sub_lista: u64 = 0
+    priv sub_hilo: u64 = 0
+    priv sub_lateral: u64 = 0
+    priv hilo_lateral: str = ""
+    priv sub_base: u64 = 0
+    priv sub_cuotas: u64 = 0
+    priv sub_terminal: u64 = 0
+    priv sub_aparte: u64 = 0
+    priv sub_kai: u64 = 0
+    priv marca_kai: str = ""
+    priv sub_clon_kai: u64 = 0
+    priv marca_clon_kai: str = ""
+    priv sub_inicio: u64 = 0
+    priv pedidos: Vec<Pedido> = []
+    /// Tramas listas para mandar.
+    pub salidas: Vec<str> = []
+    pub avisos: Vec<Aviso> = []
+    /// Respuestas que no se entendieron.
+    pub ilegibles: u64 = 0
+}
+
+priv fn Sesion.llamar(mut s: Sesion, metodo: str, carga: str) -> u64 {
+    s.ultimo += 1
+    s.salidas.push("{\"_tag\":\"Request\",\"id\":\"${s.ultimo}\",\"tag\":\"$metodo\",\"payload\":$carga,\"headers\":[]}")
+    s.ultimo
+}
+
+priv fn Sesion.preguntar(mut s: Sesion, metodo: str, carga: str, clave: u64, move clase: ClasePedido) {
+    let numero = s.llamar(metodo, carga)
+    s.pedidos.push(Pedido { numero, clave, clase })
+}
+
+/// Lo primero al conectar: la lista, el hilo que se estaba mirando y cómo es ese servidor.
+pub fn Sesion.empezar(mut s: Sesion) {
+    s.sub_lista = s.llamar("orchestration.subscribeShell", "{${s.lista.campos()}\"requestCompletionMarker\":true}")
+    let (hilo, vista) = (s.hilo.clone(), s.vista.clone())
+    s.mirar(hilo, vista)
+    s.sub_base = s.llamar("server.getDatabaseStorage", "{}")
+    s.conocer()
+}
+
+/// Los proveedores y los recursos de esa computadora.
+pub fn Sesion.conocer(mut s: Sesion) {
+    s.preguntar("server.getConfig", "{}", 0, .Config)
+    s.preguntar("server.getHostResources", "{}", 0, .Recursos)
+}
+
+pub fn Sesion.mirar(mut s: Sesion, hilo: str, marca: Marca) {
+    if s.sub_hilo > 0 { s.salidas.push("{\"_tag\":\"Interrupt\",\"requestId\":\"${s.sub_hilo}\"}") }
+    s.sub_hilo = 0
+    s.hilo = hilo.clone()
+    s.vista = marca.clone()
+    if hilo.len() > 0 {
+        s.sub_hilo = s.llamar(
+            "orchestration.subscribeThread"
+            // Como T3: si no alcanza con lo nuevo, la foto trae solo el final del hilo (hasta 75 entradas) y sin repetirlas.
+            "{\"threadId\":${js(hilo)},${marca.campos()}\"requestCompletionMarker\":true,\"acceptTextDeltas\":true,\"acceptBoundedSnapshot\":true,\"acceptCompactTurnItems\":true,\"acceptPrunedOffWindowMessages\":true}"
+        )
+    }
+}
+
+/// `Servir`, `Soltar`, `Dormir` y `Salir` no son de la conversación: los resuelve quien la lleva.
+pub fn Sesion.encargar(mut s: Sesion, move e: Encargo) {
+    match move e {
+        .Mirar { hilo, marca } => s.mirar(hilo, marca),
+        .EscucharLateral { hilo } => {
+            if s.sub_lateral > 0 { s.salidas.push("{\"_tag\":\"Interrupt\",\"requestId\":\"${s.sub_lateral}\"}") }
+            s.sub_lateral = 0
+            s.hilo_lateral = hilo.clone()
+            if !hilo.is_empty() {
+                s.sub_lateral = s.llamar("orchestration.subscribeThread", "{\"threadId\":${js(hilo)},\"requestCompletionMarker\":true,\"acceptTextDeltas\":true,\"acceptBoundedSnapshot\":true}")
+            }
+        },
+        .Mandar { clave, carga } => s.preguntar("orchestration.dispatchCommand", carga, clave, .Orden),
+        .Lanzar { clave, carga } => s.preguntar("orchestration.launchThread", carga, clave, .Orden),
+        .Crear { clave, carga } => s.preguntar("projects.mutate", carga, clave, .Orden),
+        .Reclamar { clave } => s.preguntar("server.reclaimDatabaseSpace", "{}", clave, .Reclamar),
+        .Direccion { clave, adjunto } => s.preguntar(
+            "assets.createUrl"
+            "{\"resource\":{\"_tag\":\"attachment\",\"attachmentId\":${js(adjunto)},\"disposition\":\"inline\"}}"
+            clave
+            .Direccion
+        ),
+        .Salida { hilo, item } => {
+            let carga = "{\"threadId\":${js(hilo)},\"itemId\":${js(item)}}"
+            s.preguntar("orchestration.getTurnItem", carga, 0, .Salida { hilo, item })
+        },
+        .Preguntar { de, metodo, carga } => s.preguntar(metodo, carga, 0, .Consulta { de }),
+        .Asomarse { de, metodo, carga } => s.preguntar(metodo, carga, 0, .Asomo { de }),
+        .ObservarAcceso { vuelta } => {
+            for p in move std.mem.take(mut s.pedidos) {
+                if p.clase is .Consulta { de: .ListaAcceso { .. } } {
+                    s.salidas.push("{\"_tag\":\"Interrupt\",\"requestId\":\"${p.numero}\"}")
+                } else { s.pedidos.push(move p) }
+            }
+            if vuelta > 0 { s.preguntar("subscribeAuthAccess", "{}", 0, .Consulta { de: .ListaAcceso { vuelta } }) }
+        },
+        .ObservarClones { vuelta } => {
+            for p in move std.mem.take(mut s.pedidos) {
+                if p.clase is .Consulta { de: .Clones { .. } } {
+                    s.salidas.push("{\"_tag\":\"Interrupt\",\"requestId\":\"${p.numero}\"}")
+                } else { s.pedidos.push(move p) }
+            }
+            if vuelta > 0 { s.preguntar("subscribeProjectClones", "{}", 0, .Consulta { de: .Clones { vuelta } }) }
+        },
+        .ObservarTareas { vuelta } => {
+            for p in move std.mem.take(mut s.pedidos) {
+                if p.clase is .Consulta { de: .GestorTareas { .. } } {
+                    s.salidas.push("{\"_tag\":\"Interrupt\",\"requestId\":\"${p.numero}\"}")
+                } else { s.pedidos.push(move p) }
+            }
+            if vuelta > 0 { s.preguntar("scheduledTasks.subscribe", "{}", 0, .Consulta { de: .GestorTareas { vuelta } }) }
+        },
+        .Suelto { metodo, carga } => { let _ = s.llamar(metodo, carga) },
+        .Terminal { carga } => {
+            if s.sub_terminal > 0 { s.salidas.push("{\"_tag\":\"Interrupt\",\"requestId\":\"${s.sub_terminal}\"}") }
+            s.sub_terminal = if carga.len() > 0 { s.llamar("terminal.attach", carga) } else { 0 }
+        },
+        .TerminalAparte { carga } => {
+            if s.sub_aparte > 0 { s.salidas.push("{\"_tag\":\"Interrupt\",\"requestId\":\"${s.sub_aparte}\"}") }
+            s.sub_aparte = if carga.len() > 0 { s.llamar("terminal.attach", carga) } else { 0 }
+        },
+        .TerminalDeKai { carga, clon } => {
+            let anterior = if clon { s.sub_clon_kai } else { s.sub_kai }
+            if anterior > 0 { s.salidas.push("{\"_tag\":\"Interrupt\",\"requestId\":\"$anterior\"}") }
+            let marca = txt(std.json.Cursor.new(carga), "threadId")
+            let sub = if carga.is_empty() { 0u64 } else { s.llamar("terminal.attach", carga) }
+            if clon { s.marca_clon_kai = marca; s.sub_clon_kai = sub }
+            else { s.marca_kai = marca; s.sub_kai = sub }
+        },
+        .TerminalDeInicio { carga } => {
+            if s.sub_inicio > 0 { s.salidas.push("{\"_tag\":\"Interrupt\",\"requestId\":\"${s.sub_inicio}\"}") }
+            s.sub_inicio = if carga.len() > 0 { s.llamar("terminal.attach", carga) } else { 0 }
+        },
+        .Conocer => s.conocer(),
+        .Medir => s.preguntar("server.getHostResources", "{}", 0, .Recursos),
+        .Servir { .. } | .Rutas { .. } | .Soltar | .Dormir | .Ahorro { .. } | .Salir => (),
+    }
+}
+
+/// Lo que quedó sin contestar cuando se cortó.
+pub fn Sesion.cortar(mut s: Sesion) {
+    for p in s.pedidos {
+        match p.clase {
+            .Orden | .Direccion => s.avisos.push(.Contestado { clave: p.clave, error: "Connection lost" }),
+            // El servidor se apaga para hacerlo: cortarse es la respuesta.
+            .Reclamar => s.avisos.push(.Contestado { clave: p.clave, error: "" }),
+            .Salida { hilo, item } => s.avisos.push(.Salida { hilo: hilo.clone(), item: item.clone(), salida: .Omitida, texto: "" }),
+            .Consulta { de } | .Asomo { de } => s.avisos.push(.Dato { de: de.clone(), valor: "", error: "Connection lost" }),
+            .Config | .Recursos => (),
+        }
+    }
+    if s.sub_clon_kai > 0 { s.avisos.push(.TerminalDeKai { marca: s.marca_clon_kai.clone(), evento: "", error: "Connection lost" }) }
+    if s.sub_kai > 0 { s.avisos.push(.TerminalDeKai { marca: s.marca_kai.clone(), evento: "", error: "Connection lost" }) }
+    if s.sub_inicio > 0 { s.avisos.push(.TerminalDeInicio { evento: "", error: "Connection lost" }) }
+    s.sub_inicio = 0
+    s.sub_cuotas = 0
+    s.sub_lateral = 0
+    s.hilo_lateral = ""
+    s.sub_terminal = 0
+    s.sub_aparte = 0
+    s.sub_kai = 0
+    s.sub_clon_kai = 0
+    s.pedidos.clear()
+    s.salidas.clear()
+}
+
+/// Lo que contestó `GET /api/orchestration/shell`: la lista entera, o que se puede retomar.
+pub fn Sesion.empezar_con(mut s: Sesion, texto: str) fails { std.json.Bad } {
+    let c = std.json.Cursor.new(texto)
+    if si(c, "resumable") { return }
+    let aviso = leer_lista(c)?
+    s.lista = marca_de(c)?
+    s.avisos.push(aviso)
+    s.avisos.push(.MarcaLista { marca: s.lista.clone() })
+}
+
+/// Un mensaje del servidor: una trama o una lista de tramas.
+pub fn Sesion.recibir(mut s: Sesion, texto: str) fails { Corte, std.json.Bad } {
+    let c = std.json.Cursor.new(texto)
+    if c.kind()? is .Array {
+        while c.next_elem()? is .Some(m) { s.trama(m)? }
+    } else {
+        s.trama(c)?
+    }
+}
+
+priv fn Sesion.trama(mut s: Sesion, m: std.json.Cursor) fails { Corte, std.json.Bad } {
+    let clase = m.str_or("_tag", "")?
+    if clase != "Chunk" && clase != "Exit" { return }
+    let id = m.field("requestId")?.as_str()?
+    let n = std.num.parse_u64(id) catch { std.Malformed { .. } | std.Overflow { .. } => 0 }
+    if clase == "Chunk" {
+        // Aunque algo no se entienda, sin confirmar el servidor no manda más.
+        s.salidas.push("{\"_tag\":\"Ack\",\"requestId\":${js(id)}}")
+        let vs = m.field("values")?
+        if n == s.sub_lista { s.de_la_lista(vs)? } else if n == s.sub_hilo && n > 0 { s.del_hilo(vs)? } else if n == s.sub_terminal && n > 0 {
+            while vs.next_elem()? is .Some(v) { s.avisos.push(.Terminal { evento: json_de(v)? }) }
+        } else if n == s.sub_lateral && n > 0 {
+            while vs.next_elem()? is .Some(v) { s.avisos.push(.VistaLateral { hilo: s.hilo_lateral.clone(), datos: json_de(v)? }) }
+        } else if n == s.sub_aparte && n > 0 {
+            while vs.next_elem()? is .Some(v) { s.avisos.push(.TerminalAparte { evento: json_de(v)? }) }
+        } else if n == s.sub_clon_kai && n > 0 {
+            while vs.next_elem()? is .Some(v) { s.avisos.push(.TerminalDeKai { marca: s.marca_clon_kai.clone(), evento: json_de(v)? }) }
+        } else if n == s.sub_kai && n > 0 {
+            while vs.next_elem()? is .Some(v) { s.avisos.push(.TerminalDeKai { marca: s.marca_kai.clone(), evento: json_de(v)? }) }
+        } else if n == s.sub_inicio && n > 0 {
+            while vs.next_elem()? is .Some(v) { s.avisos.push(.TerminalDeInicio { evento: json_de(v)? }) }
+        } else if n == s.sub_cuotas && n > 0 {
+            while vs.next_elem()? is .Some(v) {
+                if txt(v, "type") == "usageLimitSourcesUpdated" && hay(v, "payload") is .Some(datos) {
+                    s.avisos.push(.Cuotas { lecturas: leer_cuotas(datos, "sources")?, fallo: false })
+                } else if txt(v, "type") is "settingsUpdated" | "providerStatuses" {
+                    s.preguntar("server.getConfig", "{}", 0, .Config)
+                }
+            }
+        } else if n == s.sub_base {
+            while vs.next_elem()? is .Some(v) { s.avisos.push(.Base { base: if v.kind()? is .Null { .None } else { .Some(leer_base(v)?) } }) }
+        } else { s.de_un_pedido(n, vs)? }
+        return
+    }
+    let salida = m.field("exit")?
+    let bien = salida.str_or("_tag", "")? == "Success"
+    if n == s.sub_lista { fail Corte.Red { motivo: motivo_de(salida)? } }
+    if n == s.sub_cuotas && n > 0 {
+        s.sub_cuotas = 0
+        s.avisos.push(.Cuotas { lecturas: [], fallo: true })
+        return
+    }
+    if n == s.sub_lateral && n > 0 {
+        s.sub_lateral = 0
+        s.avisos.push(.VistaLateral { hilo: s.hilo_lateral.clone(), datos: "", error: if bien { "Side chat closed" } else { motivo_de(salida)? } })
+        return
+    }
+    if n == s.sub_hilo && !bien {
+        s.sub_hilo = 0
+        s.avisos.push(.Contestado { clave: 0, error: motivo_de(salida)? })
+        return
+    }
+    if n == s.sub_terminal && n > 0 {
+        s.sub_terminal = 0
+        s.avisos.push(.TerminalCortada { error: if bien { "" } else { motivo_de(salida)? } })
+        return
+    }
+    if n == s.sub_aparte && n > 0 {
+        s.sub_aparte = 0
+        s.avisos.push(.TerminalAparte { evento: "", error: if bien { "" } else { motivo_de(salida)? } })
+        return
+    }
+    if n == s.sub_clon_kai && n > 0 {
+        s.sub_clon_kai = 0
+        s.avisos.push(.TerminalDeKai { marca: s.marca_clon_kai.clone(), evento: "", error: if bien { "" } else { motivo_de(salida)? } })
+        return
+    }
+    if n == s.sub_kai && n > 0 {
+        s.sub_kai = 0
+        s.avisos.push(.TerminalDeKai { marca: s.marca_kai.clone(), evento: "", error: if bien { "" } else { motivo_de(salida)? } })
+        return
+    }
+    if n == s.sub_inicio && n > 0 {
+        s.sub_inicio = 0
+        s.avisos.push(.TerminalDeInicio { evento: "", error: if bien { "" } else { motivo_de(salida)? } })
+        return
+    }
+    for p in move std.mem.take(mut s.pedidos) {
+        if p.numero != n {
+            s.pedidos.push(move p)
+            continue
+        }
+        let valor: Option<std.json.Cursor> = if bien { hay(salida, "value") } else { .None }
+        match p.clase {
+            .Orden | .Reclamar => (),
+            .Direccion => if valor is .Some(v) { s.avisos.push(.Abrir { url: "${s.direccion}${v.field("relativeUrl")?.as_str()?}" }) },
+            // Un T3 viejo no lo sabe decir: queda sin comparar.
+            .Config => {
+                if valor is .Some(v) {
+                    let config = leer_config(v)?
+                    // getConfig trae los ajustes, pero solo esta suscripción entrega los saldos.
+                    if config.admite_fuentes && s.sub_cuotas == 0 {
+                        s.sub_cuotas = s.llamar("subscribeServerConfig", r#"{"usageLimitSources":true,"omitKeybindings":true}"#)
+                    }
+                    s.avisos.push(.Configurado { config })
+                }
+                continue
+            },
+            .Recursos => {
+                if valor is .Some(v) { s.avisos.push(.Recursos { nucleos: v.u64_or("cpuCount", 0)?, memoria: v.u64_or("totalMemoryBytes", 0)?, carga: leer_carga(v) }) }
+                continue
+            },
+            .Salida { hilo, item } => {
+                let (como, texto) = (Salida.Vencida, "")
+                if !bien { como = .Omitida } else if valor is .Some(v) && hay(v, "item") is .Some(i) {
+                    let it = leer_item(i)?
+                    como = if it.salida is .Entera { .Entera } else { .Vencida }
+                    texto = it.resultado
+                }
+                s.avisos.push(.Salida { hilo: hilo.clone(), item: item.clone(), salida: como, texto })
+                continue
+            },
+            .Consulta { de } | .Asomo { de } => {
+                if de is .SecretoAdjunto { .. } {
+                    // Acotá la respuesta antes de pasarla a la UI. Ni un error ni un eco son texto de chat.
+                    let archivo = if bien && valor is .Some(v) { txt(v, "file") } else { "" }
+                    let valido = ruta_secreto_adjunto(archivo)
+                    s.avisos.push(.Dato { de: de.clone(), valor: if valido { archivo.clone() } else { "" }, error: if valido { "" } else { "Could not store the secret." } })
+                    continue
+                }
+                // Lo que se contesta de a partes termina sin nada: vale lo último que contó.
+                // Antes de synchronized un Exit no vale como acuse, aunque haya llegado una foto.
+                let dicho = if !bien || de is .ComprobarSalida { .. } { "" } else if p.parte.len() > 0 { p.parte.clone() } else if valor is .Some(v) { json_de(v)? } else { "" }
+                s.avisos.push(.Dato { de: de.clone(), valor: dicho, error: if bien { "" } else { motivo_de(salida)? } })
+                continue
+            },
+        }
+        s.avisos.push(.Contestado { clave: p.clave, error: if bien { "" } else { motivo_de(salida)? } })
+    }
+}
+
+/// Una parte de algo que se preguntó.
+priv fn Sesion.de_un_pedido(mut s: Sesion, n: u64, vs: std.json.Cursor) fails { std.json.Bad } {
+    if s.acuse_de_salida(n, vs) { return }
+    // Una misma trama puede traer la foto y varias altas y bajas. Importan todas.
+    for p in s.pedidos {
+        if p.numero == n && p.clase is .Consulta { de: .ListaAcceso { vuelta } } {
+            let eventos = vs
+            while eventos.next_elem()? is .Some(v) {
+                s.avisos.push(.Dato { de: .ListaAcceso { vuelta }, valor: json_de(v)?, error: "" })
+            }
+            return
+        }
+    }
+    let (primera, ultima) = ("", "")
+    let partes = vs
+    while partes.next_elem()? is .Some(v) {
+        ultima = json_de(v)?
+        if primera.len() == 0 { primera = ultima.clone() }
+    }
+    if ultima.len() == 0 { return }
+    for p in move std.mem.take(mut s.pedidos) {
+        if p.numero == n && p.clase is .Asomo { de } {
+            s.avisos.push(.Dato { de: de.clone(), valor: primera.clone(), error: "" })
+            s.salidas.push("{\"_tag\":\"Interrupt\",\"requestId\":\"$n\"}")
+            continue
+        }
+        // Cada emisión es la lista completa. Se conserva el pedido para las siguientes.
+        if p.numero == n && p.clase is .Consulta { de: .GestorTareas { vuelta } } {
+            s.avisos.push(.Dato { de: .GestorTareas { vuelta }, valor: ultima.clone(), error: "" })
+        } else if p.numero == n && p.clase is .Consulta { de: .Clones { vuelta } } {
+            s.avisos.push(.Dato { de: .Clones { vuelta }, valor: ultima.clone(), error: "" })
+        } else if p.numero == n { p.parte = ultima.clone() }
+        s.pedidos.push(move p)
+    }
+}
+
+/// El JSON tal como vino.
+priv fn json_de(c: std.json.Cursor) -> str fails { std.json.Bad } { std.text.from_utf8_slice(c.raw()?) ?? "" }
+
+priv fn Sesion.en_linea(mut s: Sesion) {
+    if s.al_dia { return }
+    s.al_dia = true
+    s.avisos.push(.Cambio { enlace: .EnLinea })
+}
+
+/// La marca que trae una foto.
+priv fn marca_de(c: std.json.Cursor) -> Marca fails { std.json.Bad } {
+    Marca { secuencia: c.u64_or("snapshotSequence", 0)?, registro: txt(c, "eventLogId") }
+}
+
+priv fn Sesion.de_la_lista(mut s: Sesion, vs: std.json.Cursor) fails { Corte, std.json.Bad } {
+    let antes = s.lista.clone()
+    let it = vs
+    let sincronizada = false
+    while it.next_elem()? is .Some(v) {
+        match v.str_or("kind", "")? {
+            "snapshot-required" => {
+                s.lista = Marca {}
+                fail Corte.Red { motivo: "The server asked to start over" }
+            },
+            "snapshot" => {
+                // La segunda foto solo completa la identidad de los repositorios.
+                if hay(v, "resolvedRepositoryIdentityRoots") is .Some(_) { continue }
+                let foto = v.field("snapshot")?
+                s.avisos.push(leer_lista(foto)?)
+                s.lista = marca_de(foto)?
+                sincronizada = true
+            },
+            "synchronized" => {
+                sincronizada = true
+                s.lista.secuencia = std.num.max(s.lista.secuencia, v.u64_or("throughSequence", 0)?)
+                // Aceptó desde donde seguimos: lo que viene ya es del registro de ahora.
+                if txt(v, "eventLogId").len() > 0 { s.lista.registro = txt(v, "eventLogId") }
+            },
+            "cursor" => { s.lista.secuencia = std.num.max(s.lista.secuencia, v.u64_or("sequence", 0)?) },
+            _ => {
+                let secuencia = v.u64_or("sequence", 0)?
+                // Lo repetido entre lo guardado y lo que va llegando.
+                if secuencia > 0 && secuencia <= s.lista.secuencia { continue }
+                if cambio_de_lista(v)? is .Some(a) { s.avisos.push(a) }
+                s.lista.secuencia = std.num.max(s.lista.secuencia, secuencia)
+            },
+        }
+    }
+    if s.lista != antes { s.avisos.push(.MarcaLista { marca: s.lista.clone() }) }
+    // EnLinea libera los reintentos: la app ya debe conocer el destino y la marca de esta sesión.
+    if sincronizada { s.en_linea() }
+}
+
+priv fn Sesion.del_hilo(mut s: Sesion, vs: std.json.Cursor) fails { std.json.Bad } {
+    let antes = s.vista.clone()
+    let it = vs
+    while it.next_elem()? is .Some(v) {
+        match v.str_or("kind", "")? {
+            "snapshot" => {
+                s.avisos.push(leer_foto(s.hilo, v)?)
+                s.vista = marca_de(v)?
+            },
+            "synchronized" => if txt(v, "eventLogId").len() > 0 { s.vista.registro = txt(v, "eventLogId") },
+            "event" => {
+                let secuencia = v.u64_or("sequence", 0)?
+                if secuencia > 0 && secuencia <= s.vista.secuencia { continue }
+                if cambio_de_hilo(s.hilo, v.field("event")?)? is .Some(a) { s.avisos.push(a) }
+                if contexto_de_evento(v.field("event")?)? is .Some(x) { s.avisos.push(.ContextoPuesto { hilo: s.hilo.clone(), contexto: x }) }
+                s.vista.secuencia = std.num.max(s.vista.secuencia, secuencia)
+            },
+            // Los trozos no corren la marca: el servidor no los guarda, solo el texto entero al final.
+            "text-delta" => {
+                let id = v.str_or("mirrorItemId", "")?
+                if id.len() == 0 { id = v.str_or("id", "")? }
+                s.avisos.push(.Trozo { hilo: s.hilo.clone(), id, desde: v.u64_or("offset", 0)?, texto: v.str_or("chunk", "")? })
+            },
+            _ => (),
+        }
+    }
+    if s.vista != antes { s.avisos.push(.MarcaHilo { hilo: s.hilo.clone(), marca: s.vista.clone() }) }
+}
+
+/// El primer `message` (o `detail`, o `reason`) que traiga el fallo. De un archivo, `failure` dice más que el mensaje.
+priv fn motivo_de(salida: std.json.Cursor) -> str fails { std.json.Bad } {
+    let out = ""
+    cada(salida, "cause") { c =>
+        if out.len() == 0 && hay(c, "error") is .Some(e) {
+            out = txt(e, "failure")
+            if out != "changed_on_disk" && out != "binary_file" { out = txt(e, "message") }
+            if out.len() == 0 { out = txt(e, "detail") }
+            if out.len() == 0 { out = txt(e, "reason") }
+        }
+    }?
+    if out.len() > 0 { out } else { "The server refused" }
+}
+
+priv fn leer_lista(foto: std.json.Cursor) -> Aviso fails { std.json.Bad } {
+    let hilos: Vec<Hilo> = []
+    let proyectos: Vec<Proyecto> = []
+    let ts = foto.field("threads")?
+    while ts.next_elem()? is .Some(t) { hilos.push(leer_hilo(t)?) }
+    let ps = foto.field("projects")?
+    while ps.next_elem()? is .Some(p) { proyectos.push(leer_proyecto(p)?) }
+    .Lista { hilos, proyectos }
+}
+
+priv fn cambio_de_lista(v: std.json.Cursor) -> Option<Aviso> fails { std.json.Bad } {
+    match v.str_or("kind", "")? {
+        "thread.updated" => {
+            let h = leer_hilo(v.field("thread")?)?
+            if v.str_or("location", "active")? == "active" { .Some(.HiloPuesto { hilo: h }) } else { .Some(.HiloSacado { id: h.id }) }
+        },
+        "thread.removed" => .Some(.HiloSacado { id: v.field("threadId")?.as_str()? }),
+        "project.updated" => .Some(.ProyectoPuesto { proyecto: leer_proyecto(v.field("project")?)? }),
+        "project.removed" => .Some(.ProyectoSacado { id: v.field("projectId")?.as_str()? }),
+        _ => .None,
+    }
+}
+
+priv fn leer_foto(hilo: str, v: std.json.Cursor) -> Aviso fails { std.json.Bad } {
+    let p = v.field("projection")?
+    // Las que ya vienen en `visibleTurnItems` el servidor no las repite, y avisa que faltan.
+    let items: Vec<Item> = if si(v, "turnItemsOmitLocalVisible") { leer_propios(hilo, p, "visibleTurnItems")? } else { [] }
+    let lista = p.field("turnItems")?
+    while lista.next_elem()? is .Some(i) { items.push(leer_item(i)?) }
+    completar_traspasos(mut items, p)?
+    let subagentes: Vec<Subagente> = []
+    cada(p, "subagents") { s => subagentes.push(leer_subagente(s)) }?
+    let cola: Vec<EnCola> = []
+    let turno = TurnoCola {}
+    let deshechas: Vec<str> = []
+    cada(p, "runs") { r =>
+        let c = leer_corrida(r)?
+        if c.estado == "rolled_back" { deshechas.push(c.id.clone()) }
+        if c.estado == "queued" { cola.push(c.en_cola.clone()) } else { turno.poner_corrida(c) }
+    }?
+    if !cola.is_empty() || !turno.mensaje.is_empty() {
+        cada(p, "messages") { m =>
+            let id = txt(m, "id")
+            for i in 0..cola.len() { if cola[i].mensaje == id { cola[i].leer_mensaje(m)? } }
+            if !id.is_empty() && id == turno.mensaje { turno.leer_orden(txt(m, "text"), leer_adjuntos(m)?.is_empty()) }
+        }?
+    }
+    cada(p, "providerTurns") { t =>
+        if txt(t, "status") == "running" { turno.poner_intento(txt(t, "id"), txt(t, "runAttemptId"), true) }
+    }?
+    if turno.proveedor.is_empty() && hay(p, "thread") is .Some(h) { turno.proveedor = txt(h, "activeProviderThreadId") }
+    cada(p, "providerThreads") { t =>
+        if txt(t, "id") == turno.proveedor { turno.sesion = txt(t, "providerSessionId") }
+    }?
+    if !deshechas.is_empty() {
+        items = [i.clone() for i in items if !deshechas.contains(i.corrida)]
+        subagentes = [a.clone() for a in subagentes if !deshechas.contains(a.corrida)]
+    }
+    let guia = Guia.NoSeSabe
+    cada(p, "providerSessions") { s =>
+        if (turno.sesion.is_empty() || txt(s, "id") == turno.sesion) && leer_guia(s) is .Some(g) { guia = g }
+    }?
+    let cierres: Vec<CierrePregunta> = []
+    let esperan: Vec<str> = []
+    let preguntas = [i for i in 0..items.len() if items[i].tipo is .Pregunta]
+    cada(p, "runtimeRequests") { r =>
+        if txt(r, "status") == "pending" { esperan.push(txt(r, "id")) }
+        if cierre_pregunta(r)? is .Some(cierre) {
+            let vista = false
+            for i in preguntas {
+                if items[i].pedido != cierre.pedido { continue }
+                items[i].cerrar_pregunta(cierre)
+                vista = true
+            }
+            if !vista { cierres.push(cierre) }
+        }
+    }?
+    let pendientes: Option<Vec<str>> = if hay(p, "runtimeRequests") is .Some(r) && r.kind()? is .Array { .Some(esperan) } else { .None }
+    if pendientes is .Some(ids) {
+        for i in preguntas { if !ids.contains(items[i].pedido) { items[i].activo = false } }
+    }
+    let origen: Option<OrigenHilo> = if hay(p, "thread") is .Some(h) { leer_origen_hilo(h) } else { .None }
+    .Foto { hilo: hilo.clone(), items, subagentes, cola, turno, guia, antes: if si(v, "hasMoreHistory") { txt(v, "historyCursor") } else { "" }, contexto: leer_contexto(p)?, cierres, pendientes, origen }
+}
+
+/// Las entradas de este hilo en una lista de `ProjectedTurnItem`; las heredadas de otro no van.
+priv fn leer_propios(hilo: str, c: std.json.Cursor, clave: str) -> Vec<Item> fails { std.json.Bad } {
+    let out: Vec<Item> = []
+    cada(c, clave) { r =>
+        let visibilidad = txt(r, "visibility")
+        let origen = txt(r, "sourceThreadId")
+        if visibilidad == "local" || origen == hilo {
+            let it = leer_item(r.field("item")?)?
+            if it.equipo is .Some(p) && (visibilidad != "local" || (!origen.is_empty() && origen != hilo)) {
+                it.equipo = .Some(PedidoEquipo { heredado: true, ..p.clone() })
+            }
+            out.push(it)
+        }
+    }?
+    out
+}
+
+/// Una página de lo anterior (`GET …/threads/:id/history`).
+pub fn leer_historia(hilo: str, texto: str) -> Aviso fails { std.json.Bad } { leer_pagina_de_historia(hilo, texto, 0)? }
+
+priv fn leer_pagina_de_historia(hilo: str, texto: str, pedido: u64) -> Aviso fails { std.json.Bad } {
+    let c = std.json.Cursor.new(texto)
+    let subagentes: Vec<Subagente> = []
+    cada(c, "subagents") { s => subagentes.push(leer_subagente(s)) }?
+    let items = leer_propios(hilo, c, "items")?
+    completar_traspasos(mut items, c)?
+    .Historia { hilo: hilo.clone(), items, subagentes, antes: if si(c, "hasMoreHistory") { txt(c, "nextCursor") } else { "" }, error: "", pedido }
+}
+
+priv fn cambio_de_hilo(hilo: str, e: std.json.Cursor) -> Option<Aviso> fails { std.json.Bad } {
+    match e.str_or("type", "")? {
+        "turn-item.updated" => .Some(.ItemPuesto { hilo: hilo.clone(), item: leer_item(e.field("payload")?)? }),
+        "runtime-request.updated" => if cierre_pregunta(e.field("payload")?)? is .Some(cierre) { .Some(.PreguntaCerrada { hilo: hilo.clone(), cierre }) } else { .None },
+        "subagent.updated" => .Some(.SubagentePuesto { hilo: hilo.clone(), subagente: leer_subagente(e.field("payload")?) }),
+        "run.created" | "run.updated" => .Some(.CorridaPuesta { hilo: hilo.clone(), corrida: leer_corrida(e.field("payload")?)? }),
+        "thread.metadata-updated" => {
+            let t = e.field("payload")?
+            if hay(t, "rollbackFailure") is .Some(f) { return .Some(.VueltaAtras { hilo: hilo.clone(), pedido: txt(f, "requestId"), error: txt(f, "message"), quedaron: [] }) }
+            let .Some(q) = hay(t, "rollbackUnrestored") else { return .None }
+            let quedaron: Vec<str> = []
+            cada(q, "repositories") { r => quedaron.push(r.as_str()?) }?
+            .Some(.VueltaAtras { hilo: hilo.clone(), pedido: txt(q, "requestId"), error: "", quedaron })
+        },
+        "message.updated" => {
+            let m = e.field("payload")?
+            if txt(m, "role") == "user" { .Some(.MensajePuesto { hilo: hilo.clone(), mensaje: leer_mensaje(m)? }) } else { .None }
+        },
+        "provider-session.attached" | "provider-session.updated" => {
+            let p = e.field("payload")?
+            .Some(.GuiaPuesta { hilo: hilo.clone(), guia: leer_guia(p) ?? .NoSeSabe, sesion: txt(p, "id") })
+        },
+        "provider-turn.updated" => {
+            let p = e.field("payload")?
+            .Some(.IntentoPuesto { hilo: hilo.clone(), id: txt(p, "id"), intento: txt(p, "runAttemptId"), corre: txt(p, "status") == "running" })
+        },
+        "provider-thread.updated" => {
+            let p = e.field("payload")?
+            .Some(.SesionPuesta { hilo: hilo.clone(), proveedor: txt(p, "id"), sesion: txt(p, "providerSessionId") })
+        },
+        _ => .None,
+    }
+}
+
+// --- La red ---
+
+priv const SEGUNDO: u64 = 1_000_000_000
+
+/// Cada cuánto se miran las órdenes mientras no llega nada: es lo que puede esperar un clic antes de salir.
+priv const VUELTA: u64 = 16_000_000
+
+/// En segundo plano en el celular: menos despertares de CPU y radio.
+priv const VUELTA_AHORRO: u64 = 500_000_000
+
+/// Con una terminal abierta: lo que se escribe tiene que salir en el momento.
+priv const VUELTA_TERMINAL: u64 = 8_000_000
+
+/// Cada cuánto se vuelve a preguntar qué proveedores y recursos tiene cada computadora.
+priv const REPASO: u64 = 600 * SEGUNDO
+
+priv enum Cuerpo {
+    Nada
+    Formulario { texto: str }
+    Json { texto: str }
+}
+
+/// Un pedido HTTP; contesta el cuerpo de la respuesta. Solo un 401 dice que la credencial no sirve: un 400 o un 403 pueden
+/// ser de un proxy o de un servidor que está arrancando, y se vuelve a intentar.
+priv fn pedir(url: str, ficha: str, cuerpo: Cuerpo) -> str needs { http.Client } fails { Corte } { pedir_con(url, ficha, cuerpo, [401])? }
+
+/// `rechazos` son los estados con los que el servidor dice que no, y no hay que insistir.
+priv fn pedir_con(url: str, ficha: str, cuerpo: Cuerpo, rechazos: Vec<u16>) -> str needs { http.Client } fails { Corte } {
+    try {
+        let q = match cuerpo {
+            .Nada => http.ClientRequest.get(url),
+            .Formulario { texto } => http.ClientRequest.post(url).with_text_body(texto).with_header("content-type", "application/x-www-form-urlencoded")?,
+            .Json { texto } => http.ClientRequest.post(url).with_text_body(texto).with_header("content-type", "application/json")?,
+        }
+        // La lista de un servidor con muchos hilos pasa los 8 MiB que admite `http` por defecto.
+        q = q.with_header("x-t3-orchestration-protocol", "2")?.with_max_response_bytes(67_108_864)
+        if ficha.len() > 0 { q = q.with_bearer(ficha)? }
+        let resp = http.Client.execute(q)?
+        if rechazos.contains(resp.status) { fail Corte.Rechazado }
+        if resp.status != 200 { fail Corte.Red { motivo: "The server answered ${resp.status}" } }
+        std.text.from_utf8_slice(resp.bytes())?
+    } catch {
+        Corte.Rechazado => fail Corte.Rechazado,
+        Corte.Red { motivo } => fail Corte.Red { motivo },
+        _ => fail Corte.Red { motivo: "Could not reach the server" },
+    }
+}
+
+priv fn campo_de(json: str, clave: str) -> str fails { Corte } {
+    try { std.json.Cursor.new(json).field(clave)?.as_str()? } catch {
+        std.json.Bad { .. } => fail Corte.Red { motivo: "The server answered something unexpected" }
+    }
+}
+
+/// Cambia el código de un solo uso por la credencial de esta app, y averigua qué servidor es.
+pub fn canjear(e: EnlaceDeVinculo) -> (Servidor, str) needs { http.Client } fails { Corte } {
+    // Con un código vencido o usado, `/oauth/token` contesta 400.
+    let rechazos: Vec<u16> = [400, 401, 403]
+    let quien = pedir_con("${e.direccion}/.well-known/t3/environment", "", .Nada, rechazos)?
+    let id = campo_de(quien, "environmentId")?
+    let cuerpo = """
+        grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Atoken-exchange&subject_token=${porciento(e.codigo)}&subject_token_type=urn%3At3%3Aparams%3Aoauth%3Atoken-type%3Aenvironment-bootstrap&requested_token_type=urn%3Aietf%3Aparams%3Aoauth%3Atoken-type%3Aaccess_token&client_label=T4
+        """
+    let json = pedir_con("${e.direccion}/oauth/token", "", .Formulario { texto: cuerpo.trim() }, rechazos)?
+    (Servidor { id, direccion: e.direccion.clone(), nombre: campo_de(quien, "label")? }, campo_de(json, "access_token")?)
+}
+
+/// La dirección del WebSocket, con un vale nuevo.
+pub fn direccion_ws(direccion: str, ficha: str) -> str needs { http.Client } fails { Corte } {
+    let vale = campo_de(pedir("$direccion/api/auth/websocket-ticket", ficha, .Json { texto: "{}" })?, "ticket")?
+    // http → ws, https → wss
+    "ws${direccion[4..direccion.len()]}/ws?orchestrationProtocol=2&clientCapabilities=httpUsageLimitSources&wsTicket=${porciento(vale)}"
+}
+
+/// Dónde pedir la lista; con una marca, el servidor puede contestar que alcanza con lo nuevo.
+pub fn direccion_de_lista(direccion: str, m: Marca) -> str {
+    let base = "$direccion/api/orchestration/shell"
+    if m.secuencia == 0 { return base }
+    let registro = if m.registro.len() > 0 { "&eventLogId=${porciento(m.registro)}" } else { "" }
+    "$base?resumeFrom=${m.secuencia}$registro"
+}
+
+priv fn avisar(avisos: std.sync.Channel<Novedad>, de: str, move aviso: Aviso) { let _ = avisos.send(Novedad { de: de.clone(), aviso: move aviso }) }
+
+// --- El reparto ---
+
+/// Cuántos servidores puede haber vinculados a la vez.
+priv const LUGARES: u64 = 16
+
+/// Reparte las órdenes hasta que llega `Salir`. Cada servidor tiene su tarea: uno que no contesta no
+/// frena a los demás.
+pub fn red(ordenes: std.sync.Channel<Orden>, avisos: std.sync.Channel<Novedad>)
+    needs {
+        std.tasks.Tasks, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, std.sys.Fs, std.sys.Process
+        http.HostLookup, http.Client, Llavero
+    } {
+    red_con_terra(ordenes, avisos, Map.new<str, str>())
+}
+
+pub fn red_con_terra(ordenes: std.sync.Channel<Orden>, avisos: std.sync.Channel<Novedad>, entorno: Map<str, str>)
+    needs {
+        std.tasks.Tasks, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, std.sys.Fs, std.sys.Process
+        http.HostLookup, http.Client, Llavero
+    } {
+    let canales = Vec.new_linear<std.sync.Channel<Encargo>>()
+    for _ in 0..LUGARES { canales.push_linear(std.sync.Channel.unbounded<Encargo>()) }
+    let banco = std.sync.Channel.unbounded<Trabajo>()
+    // Los archivos van aparte: uno pesado no frena un commit.
+    let correo = std.sync.Channel.unbounded<Trabajo>()
+    let fotos = std.sync.Channel.unbounded<Trabajo>()
+    // Buscar otras computadoras espera a las que no contestan.
+    let rastreo = std.sync.Channel.unbounded<Trabajo>()
+    let versiones = std.sync.Channel.unbounded<Option<(LugarDeVersiones, PasoVersion)>>()
+    let voz = std.sync.Channel.unbounded<RecadoVoz>()
+    let terra = std.sync.Channel.unbounded<RecadoTerra>()
+    scope {
+        let tareas = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        let t = fork { taller(banco, avisos) }
+        tareas.push_linear(move t)
+        let c = fork { taller(correo, avisos) }
+        tareas.push_linear(move c)
+        // Las miniaturas avanzan de a dos sin esperar a que se termine de traer el historial.
+        for _ in 0..2u64 {
+            let foto = fork { taller(fotos, avisos) }
+            tareas.push_linear(move foto)
+        }
+        let b = fork { taller(rastreo, avisos) }
+        tareas.push_linear(move b)
+        let r = fork { renovador(versiones, avisos) }
+        tareas.push_linear(move r)
+        // Ni el audio ni las credenciales siguen redirecciones.
+        let v = fork {
+            provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } { atender_voz(voz, avisos) }
+        }
+        tareas.push_linear(move v)
+        let guia = fork { atender_terra(terra, avisos, entorno) }
+        tareas.push_linear(move guia)
+        let comunes = tareas.len()
+        // De quién es cada lugar abierto; vacío si quedó libre.
+        let lugares: Vec<str> = []
+        while true {
+            let o = try { ordenes.recv()? } catch { std.sync.ChannelClosed => break }
+            match move o {
+                .Salir => break,
+                .Vincular { enlace } => { let _ = banco.send(.Vincular { enlace }) },
+                .GestionarAcceso { servidor, vuelta, cambio } => { let _ = banco.send(.GestionarAcceso { servidor, vuelta, cambio }) },
+                .BuscarT3 { cual } => { let _ = rastreo.send(.BuscarT3 { cual }) },
+                .ArrancarT3 { cual } => { let _ = rastreo.send(.ArrancarT3 { cual }) },
+                .PorEco { casa, pc } => { let _ = banco.send(.PorEco { casa, pc }) },
+                .Entrar { id, urls, codigo } => { let _ = rastreo.send(.Entrar { id, urls, codigo }) },
+                .Kai { servidor, marca, ruta, casa, accion } => { let _ = banco.send(.Kai { servidor, marca, ruta, casa, accion }) },
+                .Vcs { repo, accion } => { let _ = banco.send(.Vcs { repo, accion }) },
+                .Subir { clave, url, ruta, mime } => { let _ = correo.send(.Subir { clave, url, ruta, mime }) },
+                .Bajar { id, url, servidor } => { let _ = fotos.send(.Bajar { id, url, servidor }) },
+                .BajarHtml { clave, url } => { let _ = correo.send(.BajarHtml { clave, url }) },
+                .BajarArchivo { servidor, clave, url } => { let _ = correo.send(.BajarArchivo { servidor, clave, url }) },
+                .Historia { servidor, hilo, antes, pedido } => { let _ = correo.send(.Historia { servidor, hilo, antes, pedido }) },
+                .LeerImagen { id, ruta } => { let _ = fotos.send(.LeerImagen { id, ruta }) },
+                .AbrirEnlace { url } => avisar(avisos, "", .Abrir { url }),
+                .Version { lugar, paso } => { let _ = versiones.send(.Some((lugar, paso))) },
+                .Voz { servidor, sesion, clave, paso } => { let _ = voz.send(.Pedido { cual: PedidoVoz { servidor, sesion, clave, paso } }) },
+                .Terra { pedido, ruta, texto } => { let _ = terra.send(.Consultar { pedido, ruta, texto, vence: std.sys.Clock.now() + PLAZO_TERRA }) },
+                .PararTerra { pedido } => { let _ = terra.send(.Parar { pedido }) },
+                .ElegirArchivos | .InstalarApk { .. } | .EscanearQr => (),
+                .Dormir => {
+                    let _ = voz.send(.Dormir)
+                    let _ = terra.send(.Dormir)
+                    for k in 0..lugares.len() { if lugares[k].len() > 0 { let _ = canales[k].send(.Dormir) } }
+                },
+                .Ahorro { si } => {
+                    for k in 0..lugares.len() { if lugares[k].len() > 0 { let _ = canales[k].send(.Ahorro { si }) } }
+                },
+                .Conectar { servidor, marca } => {
+                    let k = lugar_para(mut lugares, servidor.id)
+                    if k == LUGARES {
+                        avisar(avisos, "", .NoVinculado { motivo: "T4 can hold $LUGARES servers" })
+                        continue
+                    }
+                    if k + comunes == tareas.len() {
+                        let nueva = fork { atender_servidor(canales[k], avisos) }
+                        tareas.push_linear(move nueva)
+                    }
+                    let _ = canales[k].send(.Servir { servidor, marca })
+                },
+                .Olvidar { servidor } => {
+                    let _ = voz.send(.Olvidar { servidor: servidor.clone() })
+                    for k in 0..lugares.len() {
+                        if lugares[k] != servidor { continue }
+                        let _ = canales[k].send(.Soltar)
+                        lugares[k] = ""
+                    }
+                },
+                .A { servidor, encargo } => {
+                    let k: u64 = 0
+                    while k < lugares.len() && lugares[k] != servidor { k += 1 }
+                    if k < lugares.len() { let _ = canales[k].send(move encargo) } else { rechazar(encargo, servidor, avisos) }
+                },
+            }
+        }
+        let _ = banco.send(.Cerrar)
+        let _ = correo.send(.Cerrar)
+        for _ in 0..2u64 { let _ = fotos.send(.Cerrar) }
+        let _ = rastreo.send(.Cerrar)
+        let _ = versiones.send(.None)
+        let _ = voz.send(.Cerrar)
+        let _ = terra.send(.Cerrar)
+        for k in 0..lugares.len() { let _ = canales[k].send(.Salir) }
+        tareas.drain_with { move x => std.tasks.Task.join_ok(move x) }
+    }
+    std.sync.Channel.release(move banco)
+    std.sync.Channel.release(move correo)
+    std.sync.Channel.release(move fotos)
+    std.sync.Channel.release(move rastreo)
+    std.sync.Channel.release(move versiones)
+    std.sync.Channel.release(move voz)
+    std.sync.Channel.release(move terra)
+    canales.drain_with { move c => std.sync.Channel.release(move c) }
+}
+
+/// El lugar de ese servidor, uno que quedó libre o uno nuevo; `LUGARES` si no hay más.
+priv fn lugar_para(mut lugares: Vec<str>, id: str) -> u64 {
+    for busco in [id.clone(), ""] {
+        for k in 0..lugares.len() {
+            if lugares[k] != busco { continue }
+            lugares[k] = id.clone()
+            return k
+        }
+    }
+    if lugares.len() == LUGARES { return LUGARES }
+    lugares.push(id.clone())
+    lugares.len() - 1
+}
+
+/// Contesta que no a lo que no se puede mandar.
+priv fn rechazar(e: Encargo, de: str, avisos: std.sync.Channel<Novedad>) {
+    match e {
+        .Mandar { clave, .. } | .Lanzar { clave, .. } | .Crear { clave, .. } | .Direccion { clave, .. } | .Reclamar { clave } => {
+            avisar(avisos, de, .Contestado { clave, error: "Not connected" })
+        },
+        .Salida { hilo, item } => avisar(avisos, de, .Salida { hilo: hilo.clone(), item: item.clone(), salida: .Omitida, texto: "" }),
+        .Preguntar { de: que, .. } | .Asomarse { de: que, .. } => avisar(avisos, de, .Dato { de: que.clone(), valor: "", error: "Not connected" }),
+        .ObservarClones { vuelta } => if vuelta > 0 { avisar(avisos, de, .Dato { de: .Clones { vuelta }, valor: "", error: "Not connected" }) },
+        .ObservarTareas { vuelta } => if vuelta > 0 { avisar(avisos, de, .Dato { de: .GestorTareas { vuelta }, valor: "", error: "Not connected" }) },
+        .ObservarAcceso { vuelta } => if vuelta > 0 { avisar(avisos, de, .Dato { de: .ListaAcceso { vuelta }, valor: "", error: "Not connected" }) },
+        .EscucharLateral { hilo } => if !hilo.is_empty() { avisar(avisos, de, .VistaLateral { hilo: hilo.clone(), datos: "", error: "Not connected" }) },
+        .TerminalDeKai { carga } => if !carga.is_empty() { avisar(avisos, de, .TerminalDeKai { marca: txt(std.json.Cursor.new(carga), "threadId"), evento: "", error: "Not connected" }) },
+        .Servir { .. } | .Rutas { .. } | .Soltar | .Dormir | .Ahorro { .. } | .Mirar { .. } | .Suelto { .. } | .Terminal { .. } | .TerminalAparte { .. } | .TerminalDeInicio { .. } | .Conocer | .Medir | .Salir => (),
+    }
+}
+
+// --- El taller: lo que tarda y no es de ningún servidor ---
+
+priv enum Trabajo {
+    GestionarAcceso { servidor: Servidor, vuelta: u64, cambio: CambioAcceso }
+    Vincular { enlace: str }
+    BuscarT3 { cual: Busqueda }
+    ArrancarT3 { cual: PedidoDeArranque }
+    Entrar { id: str, urls: Vec<str>, codigo: str }
+    PorEco { casa: str, pc: Hallada }
+    Vcs { repo: Repo, accion: AccionVcs }
+    Kai { servidor: str, marca: str, ruta: str, casa: str, accion: OperacionKai }
+    Subir { clave: u64, url: str, ruta: str, mime: str }
+    Historia { servidor: Servidor, hilo: str, antes: str, pedido: u64 }
+    Bajar { id: str, url: str, servidor: str }
+    BajarHtml { clave: u64, url: str }
+    BajarArchivo { servidor: str, clave: u64, url: str }
+    LeerImagen { id: str, ruta: str }
+    Cerrar
+}
+
+priv fn taller(banco: std.sync.Channel<Trabajo>, avisos: std.sync.Channel<Novedad>)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, http.Client, Llavero } {
+    while true {
+        let t = try { banco.recv()? } catch { std.sync.ChannelClosed => return }
+        match move t {
+            .Cerrar => return,
+            .Vincular { enlace } => avisar(avisos, "", vincular(enlace)),
+            .GestionarAcceso { servidor, vuelta, cambio } => avisar(avisos, servidor.id, gestionar_acceso(servidor, vuelta, cambio)),
+            .BuscarT3 { cual } => buscar_t3(cual, avisos),
+            .ArrancarT3 { cual } => {
+                let como = arrancar_t3_con(cual) { a => avisar(avisos, "", a.clone()) }
+                avisar(avisos, "", .ArrancoT3 { como })
+            },
+            .PorEco { casa, pc } => match entrar_por_eco(casa, pc) {
+                .Ok(servidor) => avisar(avisos, "", .Sumado { servidor }),
+                .Err(motivo) => avisar(avisos, "", .FalloEco { id: pc.id, motivo }),
+            },
+            .Entrar { id, urls, codigo } => match entrar(id, urls, codigo) {
+                .Ok(servidor) => avisar(avisos, "", .Sumado { servidor }),
+                .Err(motivo) => avisar(avisos, "", .NoEntro { id, motivo }),
+            },
+            .Kai { servidor, marca, ruta, casa, accion } => avisar(avisos, servidor, .Kai { marca, resultado: ejecutar_kai(ruta, casa, accion) }),
+            .Vcs { repo, accion } => avisar(avisos, "", repo.hacer(accion)),
+            .Subir { clave, url, ruta, mime } => avisar(avisos, "", .Subido { clave, error: subir(url, ruta, mime) }),
+            .Historia { servidor, hilo, antes, pedido } => avisar(avisos, servidor.id, traer_historia(servidor, hilo, antes, pedido)),
+            .BajarHtml { clave, url } => avisar(avisos, "", .HtmlBajado { clave, documento: bajar_html(url) }),
+            .BajarArchivo { servidor, clave, url } => avisar(avisos, servidor, bajar_para_copiar(clave, url)),
+            .Bajar { id, url, servidor } => {
+                let bytes = try { bajar(url)? } catch { Corte.Red { .. } | Corte.Rechazado => [] }
+                avisar(avisos, servidor, preparar_imagen(id, bytes))
+            },
+            .LeerImagen { id, ruta } => {
+                let bytes = try { std.sys.Fs.read(ruta)? } catch { std.sys.IoError { .. } => [] }
+                avisar(avisos, "", preparar_imagen(id, bytes))
+            },
+        }
+    }
+}
+
+/// Dónde pedir lo anterior a `antes`.
+pub fn direccion_de_historia(direccion: str, hilo: str, antes: str) -> str { "$direccion/api/orchestration/threads/${porciento(hilo)}/history?cursor=${porciento(antes)}" }
+
+priv fn traer_historia(servidor: Servidor, hilo: str, antes: str, pedido: u64) -> Aviso needs { http.Client, Llavero } {
+    let no = "Could not load earlier messages"
+    let nada = Aviso.Historia { hilo: hilo.clone(), items: [], subagentes: [], antes: antes.clone(), error: no, pedido }
+    let ficha = Llavero.leer(servidor.id) ?? return nada
+    try { leer_pagina_de_historia(hilo, pedir(direccion_de_historia(servidor.direccion, hilo, antes), ficha, .Nada)?, pedido)? } catch { Corte.Rechazado | Corte.Red { .. } | std.json.Bad { .. } => nada }
+}
+
+/// Por qué no se pudo subir; vacío si está.
+priv fn subir(url: str, ruta: str, mime: str) -> str needs { std.sys.Fs, http.Client } {
+    let bytes = try { std.sys.Fs.read(ruta)? } catch { std.sys.IoError { .. } => return "Could not read the file" }
+    try {
+        let q = http.ClientRequest.post(url).with_bytes_body(move bytes).with_header("content-type", mime)?
+        let estado = http.Client.execute(q)?.status
+        if estado >= 200 && estado < 300 { "" } else { "The server answered $estado" }
+    } catch {
+        http.ClientError.Request { .. } | http.ClientError.Response { .. } => "Could not upload the file",
+        http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => {
+            "T4 does not know how to send files of type $mime"
+        },
+    }
+}
+
+priv fn bajar(url: str) -> Vec<u8> needs { http.Client } fails { Corte } {
+    try {
+        let resp = http.Client.execute(http.ClientRequest.get(url).with_max_response_bytes(67_108_864))?
+        if resp.status != 200 { fail Corte.Red { motivo: "The server answered ${resp.status}" } }
+        resp.bytes().to_vec()
+    } catch { _ => fail Corte.Red { motivo: "Could not reach the server" } }
+}
+
+pub fn vincular(enlace: str) -> Aviso needs { http.Client, Llavero } {
+    let .Some(e) = leer_enlace(enlace) else { return .NoVinculado { motivo: "That is not a pairing link" } }
+    try {
+        let (servidor, ficha) = canjear(e)?
+        if !Llavero.guardar(servidor.id, ficha) { return .NoVinculado { motivo: "The credential could not be saved in ${el_llavero()}" } }
+        .Vinculado { servidor }
+    } catch {
+        Corte.Rechazado => .NoVinculado { motivo: "That link is not valid any more" },
+        Corte.Red { motivo } => .NoVinculado { motivo },
+    }
+}
+
+// --- Un servidor ---
+
+priv struct Puesto {
+    servidor: Option<Servidor> = .None
+    ficha: str = ""
+    lista: Marca = Marca {}
+    hilo: str = ""
+    vista: Marca = Marca {}
+    /// Por las que no se pudo entrar en este intento.
+    fallaron: Vec<str> = []
+    ahorro: bool = false
+    salir: bool = false
+}
+
+/// Mantiene la conexión con el servidor que le toque, hasta que llega `Salir`.
+priv fn atender_servidor(canal: std.sync.Channel<Encargo>, avisos: std.sync.Channel<Novedad>)
+    needs { std.tasks.Tasks, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, http.HostLookup, http.Client, Llavero } {
+    let p = Puesto {}
+    let espera = SEGUNDO / 2
+    while !p.salir {
+        let .Some(servidor) = p.servidor.clone() else {
+            let e = try { canal.recv()? } catch { std.sync.ChannelClosed => return }
+            p.sin_conexion(move e, avisos)
+            // Lo que se esperaba entre intentos era de antes de quedarse sin servidor.
+            espera = SEGUNDO / 2
+            continue
+        }
+        let de = servidor.id.clone()
+        avisar(avisos, de, .Cambio { enlace: .Conectando })
+        let ruta = elegir_ruta(servidor, p.fallaron)
+        let desde = std.sys.Clock.now()
+        let fin: Result<(), Corte> = if ruta is .Some(d) {
+            p.fallaron.push(d.clone())
+            try conversar(mut p, servidor.por(d), canal, avisos)
+        } else { .Err(.Red { motivo: "Could not reach the server" }) }
+        // Como T3, la que se cae enseguida le deja el lugar a otra, hasta que se probaron todas.
+        let quedan = [d.clone() for d in servidor.direcciones() if !p.fallaron.contains(d)]
+        if quedan.is_empty() || ruta is .None || std.sys.Clock.now() - desde > 30 * SEGUNDO { p.fallaron = [] }
+        if fin is .Err(Corte.Rechazado) {
+            p.servidor = .None
+            avisar(avisos, de, .Cambio { enlace: .SinPermiso })
+            continue
+        }
+        if p.salir || p.servidor is .None { continue }
+        if fin is .Err(Corte.Red { motivo }) { avisar(avisos, de, .Corte { motivo: motivo.clone() }) }
+        avisar(avisos, de, .Cambio { enlace: .Cortado })
+        if std.sys.Clock.now() - desde > 10 * SEGUNDO { espera = SEGUNDO / 2 }
+        // Un encargo corta la espera: quien pide algo quiere que se intente ya.
+        if canal.recv_timeout(espera) is .Ok(e) { p.sin_conexion(move e, avisos) }
+        espera = std.num.min(espera * 2, 8 * SEGUNDO)
+    }
+}
+
+/// Lo que cambia de servidor o termina la tarea. Falso si el encargo es para la conversación.
+priv fn Puesto.cambiar(mut p: Puesto, e: Encargo) -> bool needs { Llavero } {
+    match e {
+        .Servir { servidor, marca } => {
+            p.servidor = .Some(servidor.clone())
+            p.ficha = ""
+            p.lista = marca.clone()
+            p.fallaron = []
+        },
+        .Rutas { rutas } => {
+            if p.servidor.clone() is .Some(s) {
+                s.rutas = rutas.clone()
+                p.servidor = .Some(s)
+            }
+            p.fallaron = []
+        },
+        .Soltar => {
+            if p.servidor is .Some(s) { Llavero.borrar(s.id) }
+            p = Puesto {}
+        },
+        .Dormir => { p.servidor = .None; p.ahorro = false },
+        .Ahorro { si } => { p.ahorro = si },
+        .Salir => { p.salir = true },
+        _ => return false,
+    }
+    true
+}
+
+priv fn Puesto.sin_conexion(mut p: Puesto, move e: Encargo, avisos: std.sync.Channel<Novedad>) needs { Llavero } {
+    let de = if p.servidor is .Some(s) { s.id.clone() } else { "" }
+    if p.cambiar(e) { return }
+    if e is .Mirar { hilo, marca } {
+        p.hilo = hilo.clone()
+        p.vista = marca.clone()
+    }
+    rechazar(e, de, avisos)
+}
+
+/// Una conexión de principio a fin. Vuelve sola si hay que salir o cambiar de servidor.
+priv fn conversar(mut p: Puesto, servidor: Servidor, canal: std.sync.Channel<Encargo>, avisos: std.sync.Channel<Novedad>)
+    needs { std.tasks.Tasks, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, http.HostLookup, http.Client, Llavero }
+    fails { Corte } {
+    if p.ficha.len() == 0 { p.ficha = Llavero.leer(servidor.id) ?? fail Corte.Rechazado }
+    let s = Sesion { direccion: servidor.direccion.clone(), hilo: p.hilo.clone(), lista: p.lista.clone(), vista: p.vista.clone() }
+    // Las tres cosas a la vez: con mala señal, cada una de más se nota.
+    let (sesion, vale, lista): (Result<str, Corte>, Result<str, Corte>, Result<str, Corte>) = scope {
+        let a = fork { try pedir("${servidor.direccion}/api/auth/session", p.ficha, .Nada) }
+        let b = fork { try pedir(direccion_de_lista(servidor.direccion, s.lista), p.ficha, .Nada) }
+        let vale = try direccion_ws(servidor.direccion, p.ficha)
+        let sesion = std.tasks.Task.join_ok(move a)
+        (move sesion, move vale, std.tasks.Task.join_ok(move b))
+    }
+    avisar(avisos, servidor.id, .AccesoEquipos { acceso: if sesion is .Ok(texto) { leer_acceso_equipos(texto) } else { .None } })
+    let url = vale?
+    // Como T3: por HTTP contesta si alcanza con lo nuevo. Uno sin esa ruta manda todo por el WebSocket.
+    try { s.empezar_con(lista?)? } catch {
+        Corte.Rechazado => fail Corte.Rechazado,
+        Corte.Red { .. } | std.json.Bad { .. } => s.ilegibles += 1,
+    }
+    for a in move std.mem.take(mut s.avisos) { avisar(avisos, servidor.id, move a) }
+    // Ya la tiene la app: si no se abre el WebSocket, no hace falta volver a bajarla entera.
+    p.lista = s.lista.clone()
+    let ws = try {
+        http.WsConn.connect(url, [], .None, http.WsDialConfig {
+            allow_insecure: true, allow_private_ips: true, connect_timeout_ms: 15_000
+            client: http.WsClientConfig { max_frame_bytes: 67_108_864, max_message_bytes: 67_108_864 }
+        })?
+    } catch { _ => fail Corte.Red { motivo: "Could not open the connection" } }
+    p.servidor = .Some(servidor.clone())
+    avisar(avisos, servidor.id, .Entro { direccion: servidor.direccion.clone() })
+    s.empezar()
+    let fin: Result<(), Corte> = try { atender(mut p, mut ws, mut s, servidor.id, canal, avisos)? }
+    http.WsConn.abort(move ws)
+    s.cortar()
+    for a in move std.mem.take(mut s.avisos) { avisar(avisos, servidor.id, move a) }
+    // Al volver se sigue desde acá, salvo que mientras tanto haya cambiado el servidor.
+    if p.servidor is .Some(q) && q.id == servidor.id {
+        p.lista = s.lista.clone()
+        p.vista = s.vista.clone()
+    }
+    if fin is .Err(e) { fail e }
+}
+
+priv fn atender(
+    mut p: Puesto, mut ws: http.WsConn, mut s: Sesion, de: str, canal: std.sync.Channel<Encargo>, avisos: std.sync.Channel<Novedad>
+) needs { std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, Llavero } fails { Corte } {
+    let oido = std.sys.Clock.now()
+    let (latido, repaso) = (oido, oido)
+    while true {
+        while canal.try_recv() is .Ok(e) {
+            let venia_ahorro = p.ahorro
+            if p.cambiar(e) {
+                if e is .Rutas { .. } { continue }
+                if e is .Ahorro { si } {
+                    if venia_ahorro && !si {
+                        oido = std.sys.Clock.now()
+                        latido = oido
+                        escribir_ws(mut ws, "{\"_tag\":\"Ping\"}")?
+                    }
+                    continue
+                }
+                return
+            }
+            if e is .Mirar { hilo, .. } { p.hilo = hilo.clone() }
+            s.encargar(move e)
+        }
+        let ahora = std.sys.Clock.now()
+        if ahora - repaso > REPASO {
+            repaso = ahora
+            s.conocer()
+        }
+        for t in std.mem.take(mut s.salidas) { escribir_ws(mut ws, t)? }
+        let vuelta = if s.sub_terminal > 0 { VUELTA_TERMINAL } else if p.ahorro { VUELTA_AHORRO } else { VUELTA }
+        let ev: Option<http.WsEvent> = try { ws.next_event(ahora + vuelta)? } catch {
+            http.WsConnError.Transport(http.FetchError.Timeout { .. }) => {
+                let silencio = if p.ahorro { 45 * SEGUNDO } else { 14 * SEGUNDO }
+                let cadencia = if p.ahorro { 30 * SEGUNDO } else { 5 * SEGUNDO }
+                if ahora - oido > silencio { fail Corte.Red { motivo: "The server went silent" } }
+                if ahora - std.num.max(oido, latido) > cadencia {
+                    latido = ahora
+                    escribir_ws(mut ws, "{\"_tag\":\"Ping\"}")?
+                }
+                continue
+            },
+            _ => fail Corte.Red { motivo: "The connection dropped" },
+        }
+        oido = std.sys.Clock.now()
+        match move ev {
+            .Some(.Message(.Text(texto))) => {
+                try { s.recibir(texto)? } catch {
+                    // Una trama que no se entiende (un campo nuevo de otra versión) no corta el resto.
+                    std.json.Bad { .. } => { s.ilegibles += 1 },
+                    Corte.Red { motivo } => fail Corte.Red { motivo },
+                    Corte.Rechazado => fail Corte.Rechazado,
+                }
+                for a in move std.mem.take(mut s.avisos) { avisar(avisos, de, move a) }
+            },
+            .None | .Some(.Closed(_)) => fail Corte.Red { motivo: "The server closed the connection" },
+            _ => (),
+        }
+    }
+}
+
+priv fn escribir_ws(mut ws: http.WsConn, texto: str)
+    needs { std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll } fails { Corte } {
+    try { ws.send_text(texto, std.sys.Clock.now() + 10 * SEGUNDO)? } catch { _ => fail Corte.Red { motivo: "The connection dropped" } }
+}
