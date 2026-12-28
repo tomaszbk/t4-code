@@ -1,0 +1,58 @@
+name: Build Linux x86_64
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang-19 lld-19 patchelf pkg-config curl unzip ca-certificates \
+            libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev \
+            libxcb-render0-dev libxcb-xinput-dev libxcb-shape0-dev \
+            libharfbuzz-dev libfontconfig1-dev libfreetype-dev libdbus-1-dev \
+            libgtk-3-dev libjson-c-dev libgstreamer1.0-dev \
+            libgstreamer-plugins-base1.0-dev libx11-dev libx11-xcb-dev \
+            libxcomposite-dev libatspi2.0-dev libwebkit2gtk-4.1-dev
+
+      - name: Install wgpu-native v29.0.1.1
+        run: |
+          curl -fsSL https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-linux-x86_64-release.zip -o /tmp/wgpu.zip
+          unzip -q /tmp/wgpu.zip -d /tmp/wgpu
+          sudo mkdir -p /usr/local/include/webgpu /usr/local/lib
+          sudo cp -r /tmp/wgpu/include/webgpu/* /usr/local/include/webgpu/
+          sudo cp /tmp/wgpu/lib/libwgpu_native.so* /usr/local/lib/
+          sudo ldconfig
+
+      - name: Install Blood v0.0.25
+        run: |
+          curl -fsSL https://github.com/anomalyco/blood/releases/download/v0.0.25/blood-0.0.25-linux-x86_64.tar.gz -o /tmp/blood.tar.gz
+          mkdir -p /tmp/blood
+          tar -xzf /tmp/blood.tar.gz -C /tmp/blood
+          BLOOD_BIN=$(find /tmp/blood -type f -name blood -executable | head -n 1)
+          test -n "$BLOOD_BIN"
+          echo "$(dirname "$BLOOD_BIN")" >> "$GITHUB_PATH"
+
+      - name: Build T4 Linux x86_64 package
+        env:
+          BLOOD_CC: clang-19
+          BLOOD_CACHE_DIR: /tmp/bcache
+          HOME: /tmp/bhome
+        run: |
+          mkdir -p /tmp/bcache /tmp/bhome /tmp/dist
+          blood --version
+          tools/linux.sh /tmp/dist
+          ls -lh /tmp/dist/T4-linux-x86_64.tar.gz
+
+      - name: Upload Linux artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: T4-linux-x86_64
+          path: /tmp/dist/T4-linux-x86_64.tar.gz
+          retention-days: 7

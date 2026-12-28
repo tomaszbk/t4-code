@@ -27,7 +27,7 @@ public class Actividad extends Activity {
      * Cuánto se espera para cortar las conexiones. Android le saca la red a una app a los pocos segundos de
      * dejarla: seguir conectado haría que la red reintente en vano y que al volver haya que esperarla.
      */
-    private static final long SIESTA_MS = 4_000, LATIDO_MS = 15_000;
+    private static final long SIESTA_MS = 4_000, LATIDO_MS = 15_000, PASO_MS = 100;
 
     /** Lo mira {@link Espera}: con la app a la vista no hace falta. */
     static boolean a_la_vista;
@@ -48,13 +48,15 @@ public class Actividad extends Activity {
     TecladoTerminal terminal;
     HtmlVivo html;
     private boolean dormida;
-    private final Runnable reabrir = () -> avisar(REINTENTO, null);
+    private final Runnable paso = () -> {
+        if (a_la_vista && !isDestroyed()) avisar(REINTENTO, null);
+    };
 
-    // Abrir la base ya espera medio segundo. Si ni así se pudo, volver a probar enseguida:
-    // espaciar los intentos dejaba la pantalla esperando varios segundos con la base ya libre.
+    // Nativo usa este mismo pedido para reintentar la base, animar y sondear proveedores.
+    // Es un solo paso. Blood pide el próximo si sigue haciendo falta y onStop lo cancela.
     void reintentarBase() {
-        if (!a_la_vista || reloj.hasCallbacks(reabrir)) return;
-        reloj.postDelayed(reabrir, 100);
+        if (!a_la_vista || isDestroyed() || reloj.hasCallbacks(paso)) return;
+        reloj.postDelayed(paso, PASO_MS);
     }
 
     @Override

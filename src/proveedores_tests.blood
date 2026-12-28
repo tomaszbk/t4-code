@@ -421,3 +421,48 @@ test "proveedor: Muse sin inicio integrado indica en qué computadora ejecutar e
         assert b.mesa.app.copiar == "muse login"
     }
 }
+
+test "el acceso al consumo sólo se ofrece y se guarda para las cuentas admitidas" {
+    provide { std.sys.Host } {
+        let b = banco_configurado()?
+        let c = catalogo_mixto()?
+        b.mesa.app.equipos[0].consumo.pide = [p.instancia.clone() for p in c.proveedores]
+        b.avisar(.Configurado { config: c })
+        assert [p.proveedor.instancia.clone() for p in b.mesa.app.piden_acceso()] == ["codex", "claudeAgent", "muse", "antigravity", "local"]
+        b.mesa.app.ordenes.clear()
+        for id in ["cursor", "catalog", "mixto", "sin-ruta", "sin-config"] { b.mesa.app.dar_acceso("s1", id, true) }
+        assert b.preguntado().is_empty()
+        b.mesa.app.contestar_acceso(true)
+        assert b.preguntado().len() == 5
+    }
+}
+
+test "cambiar de cuenta permite elegir aunque la suscripción conserve el éxito anterior" {
+    provide { std.sys.Host } {
+        for metodos in [r#"[{"id":"a","name":"Alpha"},{"id":"b","name":"Beta"}]"#, r#"[{"id":"a","name":"Alpha"}]"#, "[]"] {
+            let b = banco_configurado()?
+            let c = configuracion_muse()?
+            c.proveedores[0].programa = ProgramaProveedor { autenticar: true }
+            b.avisar(.Configurado { config: c })
+            b.ajustes("Providers")
+            b.tocar("$LISTA_PROV/grupo/p-work")
+            b.mesa.app.ordenes.clear()
+            b.tocar("$EDITOR_PROV/cuenta")
+            assert b.preguntado() == [("asomarse", "provider.auth.subscribe")]
+            let de = Consulta.PrepararProveedor { vuelta: b.mesa.app.conf.instancia.vuelta, instalacion: false, actualizar: false }
+            let valor = "{\"instanceId\":\"work\",\"phase\":\"succeeded\",\"methods\":$metodos}"
+            b.avisar(.Dato { de: de.clone(), valor: valor.clone(), error: "" })
+            let metodo = if metodos.contains("Beta") { "b" } else if metodos == "[]" { "" } else { "a" }
+            let boton = if metodo.is_empty() { "entrar" } else { "metodo-$metodo" }
+            for paso in 0..2u64 {
+                if paso > 0 { b.tocar("$EDITOR_PROV/cuenta") }
+                assert !b.se_ve("$EDITOR_PROV/cuenta") && b.se_ve("$EDITOR_PROV/$boton")
+                b.tocar("$EDITOR_PROV/$boton")
+                let q = b.preguntado()
+                assert q.len() == 1 && q[0].0 == "provider.auth.start" && txt(cur(q[0].1), "methodId") == metodo
+                b.avisar(.Dato { de: de.clone(), valor: valor.clone(), error: "" })
+                assert b.preguntado() == [("conocer", "")] && b.dice_en_pantalla("Switch account…")
+            }
+        }
+    }
+}

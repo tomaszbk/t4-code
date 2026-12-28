@@ -173,16 +173,21 @@ pub fn App.llego_repo(mut s: App, servidor: str, ruta: str, turno: u64, paso: Pa
                     }
                 }?
             } catch { std.json.Bad { .. } => return s.fallo_repo("Unexpected answer from the server") }
-            if base.is_empty() { base = if ramas.contains("main") { "main" } else { "master" } }
-            // listRefs no indica qué ramas se fusionaron ni cuántos commits las separan.
-            // Sin base de comparación, la ficha muestra sólo los nombres.
+            if base.is_empty() {
+                if ramas.contains("main") { base = "main" } else if ramas.contains("master") { base = "master" }
+            }
+            // listRefs da nombres, sin fusiones ni distancias. La base, si se conoce,
+            // encabeza el grafo y también se puede elegir para cambiar de rama.
             let grafo: Vec<RamaGrafo> = []
-            if ramas.contains(actual) || (!actual.is_empty() && actual != "HEAD") {
-                grafo.push(RamaGrafo { nombre: actual.clone(), actual: true, base: "", adelante: 0, atras: 0, resumen: "" })
+            if !base.is_empty() {
+                grafo.push(RamaGrafo { nombre: base.clone(), actual: base == actual, base: base.clone(), adelante: 0, atras: 0, resumen: "" })
+            }
+            if actual != base && !actual.is_empty() && actual != "HEAD" {
+                grafo.push(RamaGrafo { nombre: actual.clone(), actual: true, base: base.clone(), adelante: 0, atras: 0, resumen: "" })
             }
             for nombre in ramas {
                 if nombre != base && nombre != actual {
-                    grafo.push(RamaGrafo { nombre: nombre.clone(), actual: false, base: "", adelante: 0, atras: 0, resumen: "" })
+                    grafo.push(RamaGrafo { nombre: nombre.clone(), actual: false, base: base.clone(), adelante: 0, atras: 0, resumen: "" })
                 }
             }
             s.repo.ficha.rama = actual

@@ -131,3 +131,69 @@ test "Providers: avanzados vuelve a comprobar sesión, política, equipo y conex
         assert b.preguntado().is_empty()
     }
 }
+
+test "ACP espera los métodos después del primer idle y distingue una lista vacía" {
+    provide { std.sys.Host } {
+        for vacia in [false, true] {
+            let b = banco_configurado()?
+            let cuenta = r#"{"driver":"acpRegistry","enabled":true,"config":{"source":"local","commandPath":"agent"}}"#
+            b.avisar(.Configurado { config: configuracion_de_alta("acpRegistry", "work", cuenta, true)? })
+            b.ajustes("Providers")
+            b.mesa.app.ordenes.clear()
+            b.tocar("$LISTA_PROV/grupo/p-work")
+            assert b.preguntado() == [("asomarse", "provider.auth.subscribe")]
+            let de = Consulta.PrepararProveedor { vuelta: b.mesa.app.conf.instancia.vuelta, instalacion: false, actualizar: false }
+            b.avisar(.Dato { de, valor: r#"{"instanceId":"work","phase":"idle"}"#, error: "" })
+            assert b.mesa.app.preparando_proveedor() && b.se_ve("$EDITOR_PROV/espera")
+            assert !b.se_ve("$EDITOR_PROV/externo") && !b.se_ve("$EDITOR_PROV/entrar")
+            let _ = b.mesa.app.reloj()
+            let vuelta = b.mesa.app.conf.instancia.preparacion.sondeo
+            assert vuelta > 0 && b.preguntado() == [("asomarse", "provider.auth.subscribe")]
+            let metodos = if vacia { "[]" } else { r#"[{"id":"local","name":"Local login"}]"# }
+            let valor = "{\"instanceId\":\"work\",\"phase\":\"idle\",\"methods\":$metodos}"
+            b.avisar(.Dato { de: .PrepararProveedor { vuelta, instalacion: false, actualizar: false }, valor, error: "" })
+            assert !b.mesa.app.preparando_proveedor() && b.se_ve("$EDITOR_PROV/externo") == vacia
+            if !vacia {
+                b.tocar("$EDITOR_PROV/metodo-local")
+                assert b.preguntado() == [("provider.auth.start", r#"{"instanceId":"work","methodId":"local"}"#)]
+            }
+        }
+    }
+}
+
+test "ACP toma los métodos si llegan junto con el primer idle" {
+    let s = Sesion { direccion: "http://srv", hilo: "" }
+    let de = Consulta.PrepararProveedor { vuelta: 1, instalacion: false, actualizar: false }
+    s.encargar(.Asomarse { de, metodo: "provider.auth.subscribe", carga: "{}" })
+    let valor = r#"{"phase":"idle","methods":[{"id":"login"}]}"#
+    s.recibir(trozo(s.pedidos[0].numero, "{\"phase\":\"idle\"},$valor"))?
+    assert s.pedidos.is_empty() && s.avisos.len() == 1 && s.avisos[0] is .Dato { valor: v, .. } && v == valor
+}
+
+test "ACP deja de sondear si el servidor no responde con métodos y permite reintentar" {
+    provide { std.sys.Host } {
+        let b = banco_configurado()?
+        let cuenta = r#"{"driver":"acpRegistry","enabled":true,"config":{"source":"local","commandPath":"agent"}}"#
+        b.avisar(.Configurado { config: configuracion_de_alta("acpRegistry", "work", cuenta, true)? })
+        b.ajustes("Providers")
+        b.tocar("$LISTA_PROV/grupo/p-work")
+        let s = b.mesa.app.conf.instancia.vuelta
+        let vuelta = s
+        for i in 0..SONDEOS_ACP + 1 {
+            b.mesa.app.llego_preparacion("s1", vuelta, .Acceder, Contestacion { valor: r#"{"instanceId":"work","phase":"idle"}"#, error: "" })
+            if i == SONDEOS_ACP { break }
+            assert b.mesa.app.preparando_proveedor()
+            b.mesa.app.conf.instancia.preparacion.ultimo_sondeo = 0
+            b.mesa.app.vigilar_preparacion()
+            vuelta = b.mesa.app.conf.instancia.preparacion.sondeo
+            assert vuelta != 0 && vuelta != s
+        }
+        b.dibujar()
+        assert !b.mesa.app.preparando_proveedor() && b.se_ve("$EDITOR_PROV/fallo") && !b.se_ve("$EDITOR_PROV/entrar")
+        b.mesa.app.ordenes.clear()
+        b.tocar("$EDITOR_PROV/cuenta")
+        assert b.preguntado() == [("asomarse", "provider.auth.subscribe")]
+        b.avisar(.Dato { de: .PrepararProveedor { vuelta: s, instalacion: false, actualizar: false }, valor: r#"{"instanceId":"work","phase":"idle","methods":[{"id":"login","name":"Login"}]}"#, error: "" })
+        assert b.se_ve("$EDITOR_PROV/metodo-login") && !b.se_ve("$EDITOR_PROV/fallo")
+    }
+}

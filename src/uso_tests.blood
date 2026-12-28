@@ -206,24 +206,22 @@ test "Usage: el servidor pregunta antes de leer lo de cada agente" {
         b.tocar("cuerpo/barra/paginas/Usage")
         b.tocar("$PAGINA/cabeza/medida/Tokens")
         let dias = ultimos_dias(30)
-        // Cada cuenta habilitada que figura en el pedido puede contestar.
+        // Cada cuenta habilitada y admitida que figura en el pedido puede contestar; cursor queda fuera.
         let pide = "{\"buckets\":[],\"accessRequests\":[{\"instanceId\":\"claudeAgent\",\"driver\":\"claudeAgent\",\"provider\":\"claude\",\"paths\":[]},{\"instanceId\":\"codex\",\"driver\":\"codex\",\"provider\":\"codex\",\"paths\":[]},{\"instanceId\":\"cursor\",\"driver\":\"cursor\",\"provider\":\"cursor\",\"paths\":[]}]}"
         b.avisar(.Dato { de: .Consumo { desde: dias[0].clone() }, valor: pide, error: "" })
-        assert [p.clave() for p in b.mesa.app.piden_acceso()] == ["s1 claudeAgent", "s1 codex", "s1 cursor"]
+        assert [p.clave() for p in b.mesa.app.piden_acceso()] == ["s1 claudeAgent", "s1 codex"]
         // Decir que no hubo actividad sería mentira.
         assert b.se_ve("$USO/acceso/grupo/a-s1 codex") && !b.se_ve("$USO/total")
         b.mesa.app.ordenes.clear()
         b.tocar("$USO/acceso/grupo/a-s1 claudeAgent/cambiar")
         b.tocar("$USO/acceso/acciones/si")
         let q = b.preguntado()
-        assert q.len() == 3 && q[2].1.contains("cursor") && q[0].0 == "server.updateSettings" && q[0].1.contains("\"instance\":{\"driver\":\"claudeAgent\",\"usageAccess\":\"denied\"}")
+        assert q.len() == 2 && q[0].0 == "server.updateSettings" && q[0].1.contains("\"instance\":{\"driver\":\"claudeAgent\",\"usageAccess\":\"denied\"}")
         // Lo demás de la instancia queda como estaba.
         assert q[1].1.contains("\"displayName\":\"Mío\"") && q[1].1.contains("\"commandArgs\":[\"-x\"]") && q[1].1.contains("\"usageAccess\":\"allowed\"")
         // Mientras guarda no se manda dos veces; con todo guardado se vuelve a leer.
         b.tocar("$USO/acceso/acciones/si")
         assert b.preguntado().is_empty()
-        b.avisar(.Dato { de: .AccesoDeUso, valor: "{}", error: "" })
-        assert b.preguntado() == [("conocer", "")]
         b.avisar(.Dato { de: .AccesoDeUso, valor: "{}", error: "" })
         assert b.preguntado() == [("conocer", "")]
         b.avisar(.Dato { de: .AccesoDeUso, valor: "{}", error: "" })

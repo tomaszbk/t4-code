@@ -715,7 +715,9 @@ priv fn Sesion.de_un_pedido(mut s: Sesion, n: u64, vs: std.json.Cursor) fails { 
     if ultima.len() == 0 { return }
     for p in move std.mem.take(mut s.pedidos) {
         if p.numero == n && p.clase is .Asomo { de } {
-            s.avisos.push(.Dato { de: de.clone(), valor: primera.clone(), error: "" })
+            // La misma trama de auth puede traer primero idle y luego los métodos descubiertos.
+            let valor = if de is .PrepararProveedor { instalacion: false, .. } { ultima.clone() } else { primera.clone() }
+            s.avisos.push(.Dato { de: de.clone(), valor, error: "" })
             s.salidas.push("{\"_tag\":\"Interrupt\",\"requestId\":\"$n\"}")
             continue
         }

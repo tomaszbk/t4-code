@@ -33,9 +33,9 @@ priv fn servidor_de_prueba() -> str {
         ],
         "settings": {"providerInstances": {
             "antigravity": {"driver":"antigravity","enabled":true},
-            "eco-asus-claude": {"driver":"acpRegistry","config":{"commandArgs":["--host","asus","acp","claude"]}},
-            "eco-asus-codex": {"driver":"acpRegistry","config":{"commandArgs":["--host","asus","acp","codex"]}},
-            "eco-asus-agy": {"driver":"acpRegistry","config":{"commandArgs":["--host","asus","acp","agy"]}}
+            "eco-asus-claude": {"driver":"acpRegistry","config":{"source":"local","commandPath":"eco","commandArgs":["--host","asus","acp","claude"]}},
+            "eco-asus-codex": {"driver":"acpRegistry","config":{"source":"local","commandPath":"eco","commandArgs":["--host","asus","acp","codex"]}},
+            "eco-asus-agy": {"driver":"acpRegistry","config":{"source":"local","commandPath":"eco","commandArgs":["--host","asus","acp","agy"]}}
         }}
     }"#
 }
@@ -67,7 +67,7 @@ priv const ALLA: str = "eco-asus-claude opus"
 test "va a la que tiene más" {
     let c = config_con([])?
     let claude = elegir("claudeAgent", "claude-opus-5-6")
-    let grande = [maquina("demo-asus", 24, 64, "yo@casa")]
+    let grande = [maquina("linux-box", 24, 64, "yo@casa")]
     assert cae(c, claude, grande) == ALLA
     assert cae(c, elegir("codex", "gpt"), grande) == "eco-asus-codex gpt"
     // El mismo correo con otras mayúsculas es la misma cuenta.
@@ -78,7 +78,7 @@ test "va a la que tiene más" {
     // Sin saber cuánto tiene la de acá, tampoco.
     assert c.ubicar("", claude, .None, grande) == claude
     // Entre dos más grandes gana la mayor.
-    let dos = config_con([("\"providerInstances\": {", "\"providerInstances\": {\"eco-torre-claude\":{\"driver\":\"acpRegistry\",\"config\":{\"commandArgs\":[\"--host\",\"torre\",\"acp\",\"claude\"]}},")
+    let dos = config_con([("\"providerInstances\": {", "\"providerInstances\": {\"eco-torre-claude\":{\"driver\":\"acpRegistry\",\"config\":{\"source\":\"local\",\"commandPath\":\"eco\",\"commandArgs\":[\"--host\",\"torre\",\"acp\",\"claude\"]}},")
         ("\"providers\": [", "\"providers\": [{\"instanceId\":\"eco-torre-claude\",\"driver\":\"acpRegistry\",\"enabled\":true,\"status\":\"ready\",\"models\":[{\"slug\":\"opus\",\"name\":\"Opus 5.6\"}]},")])?
     assert cae(dos, claude, [maquina("asus", 24, 64, "yo@casa"), maquina("torre", 64, 128, "yo@casa")]) == "eco-torre-claude opus"
     assert cae(dos, claude, [maquina("asus", 24, 64, "yo@casa"), maquina("torre", 16, 32, "yo@casa")]) == ALLA
@@ -184,13 +184,13 @@ test "Eco repetido: se elige en el selector de computadora, y una prestada sigue
     provide { std.sys.Host } {
         let b = Banco.nuevo("/h", "")
         b.vincular("s1", "Mac")
-        let c = config_con([("\"providerInstances\": {", "\"providerInstances\": {\"eco-ajena-codex\":{\"driver\":\"acpRegistry\",\"config\":{\"commandArgs\":[\"--host\",\"ajena\",\"acp\",\"codex\"]}},")])?
+        let c = config_con([("\"providerInstances\": {", "\"providerInstances\": {\"eco-ajena-codex\":{\"driver\":\"acpRegistry\",\"config\":{\"source\":\"local\",\"commandPath\":\"eco\",\"commandArgs\":[\"--host\",\"ajena\",\"acp\",\"codex\"]}},")])?
         b.avisar(.Configurado { config: c.clone() })
         let q = b.mesa.app.equipos[0].clone()
         let opus = elegir("eco-asus-claude", "opus")
         // Mientras nadie vinculó la asus es una computadora cualquiera.
         assert b.mesa.app.ecos_repetidos(q, c, "").is_empty() && b.mesa.app.sin_equipo(q, c, "", opus) == opus
-        b.vincular("s2", "demo-asus")
+        b.vincular("s2", "linux-box")
         let xs = b.mesa.app.ecos_repetidos(q, c, "")
         assert xs.len() == 3 && !xs.contains("eco-ajena-codex") && b.mesa.app.sin_equipo(q, c, "", opus) == elegir("claudeAgent", "claude-opus-5-6")
         // El agente que solo está allá se sigue ofreciendo.
@@ -218,7 +218,7 @@ test "traduce el esfuerzo entre el proveedor y Eco" {
 
 test "reconoce los nombres" {
     let casos = [
-        ("demo-asus", "asus", true), ("MacBook Air", "macbookair", true), ("Linux Origins", "linux-origins", true), ("casa", "casa", true)
+        ("linux-box", "asus", true), ("MacBook Air", "macbookair", true), ("Linux Origins", "linux-origins", true), ("casa", "casa", true)
         ("asustado", "asus", false), ("MacBook Pro", "macbookair", false), ("mi pc", "pc", false), ("", "", false)
     ]
     for x in casos { assert maquina(x.0, 1, 1, "").se_llama(x.1) == x.2 }

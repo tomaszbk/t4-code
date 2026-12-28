@@ -230,28 +230,28 @@ test "fotos del selector de modelos con varias cuentas" {
 test "proveedores por instancia, proyecto, política y catálogo de la cuenta" {
     let c = leer_config(cur(r#"{
         "providers":[
-            {"driver":"githubCopilot","instanceId":"work","enabled":true,"status":"ready","auth":{"email":"work@example.org"},"models":[{"slug":"auto"},{"slug":"two","aliases":["old"]},{"slug":"one"},{"slug":"custom","isCustom":true}]},
-            {"driver":"githubCopilot","instanceId":"githubCopilot","enabled":true,"status":"ready","models":[{"slug":"auto"}]},
-            {"driver":"pi","instanceId":"pi","enabled":true,"status":"ready","models":[{"slug":"default"}]},
-            {"driver":"opencode","instanceId":"oc","enabled":true,"status":"warning","subProviders":[{"name":"paid","unavailableReason":"offline"},{"name":"free"}],"models":[{"slug":"paid/a","subProvider":"paid"},{"slug":"free/b","subProvider":"free"}]},
-            {"driver":"other","instanceId":"fork","enabled":true,"status":"ready","models":[{"slug":"a"}]}
+            {"driver":"codex","instanceId":"work","enabled":true,"status":"ready","auth":{"email":"work@example.org"},"models":[{"slug":"auto"},{"slug":"two","aliases":["old"]},{"slug":"one"},{"slug":"custom","isCustom":true}]},
+            {"driver":"codex","instanceId":"codex","enabled":true,"status":"ready","models":[{"slug":"auto"}]},
+            {"driver":"muse","instanceId":"muse","enabled":true,"status":"ready","models":[{"slug":"default"}]},
+            {"driver":"antigravity","instanceId":"oc","enabled":true,"status":"warning","subProviders":[{"name":"paid","unavailableReason":"offline"},{"name":"free"}],"models":[{"slug":"paid/a","subProvider":"paid"},{"slug":"free/b","subProvider":"free"}]},
+            {"driver":"claudeAgent","instanceId":"fork","enabled":true,"status":"ready","models":[{"slug":"a"}]}
         ],
-        "settings":{"providerInstances":{"work":{"driver":"githubCopilot","enabled":true},"githubCopilot":{"driver":"githubCopilot","enabled":true},"pi":{"driver":"pi"},"oc":{"driver":"opencode","enabled":true},"fork":{"driver":"other"}},
+        "settings":{"providerInstances":{"work":{"driver":"codex","enabled":true},"codex":{"driver":"codex","enabled":true},"muse":{"driver":"muse"},"oc":{"driver":"antigravity","enabled":true},"fork":{"driver":"claudeAgent"}},
             "providerModelPreferences":{"work":{"hiddenModels":["two","custom"],"modelOrder":["one","two","one"]}},
-            "projectSettingsOverrides":{"p":{"providerInstances":{"githubCopilot":{"enabled":false},"pi":{"enabled":true}}}}
+            "projectSettingsOverrides":{"p":{"providerInstances":{"codex":{"enabled":false},"muse":{"enabled":true}}}}
         }
     }"#))?
     let g = modelos_por_proveedor(c, "", .None, [])
-    assert [x.instancia.clone() for x in g] == ["githubCopilot", "work", "oc", "fork"]
-    assert g[0].logo == .Copilot && g[0].nombre == "GitHub Copilot" && g[1].nombre == "work@example.org"
+    assert [x.instancia.clone() for x in g] == ["codex", "work", "oc", "fork"]
+    assert g[0].logo == .Codex && g[0].nombre == "Codex" && g[1].nombre == "work@example.org"
     assert [x.cual.modelo.clone() for x in g[1].filas] == ["one", "auto", "custom"]
     assert g[2].filas.len() == 1 && g[2].filas[0].cual.modelo == "free/b"
     let e: Option<Eleccion> = .Some(elegir("work", "old"))
     let proyecto = modelos_por_proveedor(c, "p", e, [])
-    assert [x.instancia.clone() for x in proyecto] == ["work", "pi", "oc", "fork"]
+    assert [x.instancia.clone() for x in proyecto] == ["work", "muse", "oc", "fork"]
     assert proyecto[0].filas[1].cual.modelo == "two" && proyecto[0].filas[1].es(e)
-    c.politica.permitidos = ["pi"]
-    assert c.para_empezar("p", e) == .Some(elegir("pi", "default")) && c.para_empezar("", .None) is .None
+    c.politica.permitidos = ["muse"]
+    assert c.para_empezar("p", e) == .Some(elegir("muse", "default")) && c.para_empezar("", .None) is .None
 }
 
 test "selector de modelos con Fast, niveles de servicio, modos y esfuerzo del agente" {
@@ -396,5 +396,35 @@ test "el selector de modelos busca en todas las cuentas y guarda los anteriores 
             b.tocar("$COMP/controles/selector")
             assert b.mesa.app.busca_modelo.is_empty() && b.se_ve("$lista/m-codex-vieja/esta")
         }
+    }
+}
+
+priv fn catalogo_mixto() -> Config fails { std.json.Bad } {
+    let c = leer_config(cur(r#"{"settings":{"providerInstances":{
+        "local":{"driver":"acpRegistry","config":{"source":"local","commandPath":"agent"}},
+        "catalog":{"driver":"acpRegistry","config":{"source":"registry","agentId":"agent"}},
+        "mixto":{"driver":"acpRegistry","config":{"source":"local","commandPath":"agent","agentId":"agent"}},
+        "sin-ruta":{"driver":"acpRegistry","config":{"source":"local"}}
+    }}}"#))?
+    let base = config_de_compositor()?.proveedores[0].clone()
+    for id in ["cursor", "codex", "grok", "opencode", "pi", "kiro", "githubCopilot", "claudeAgent", "muse", "antigravity", "fx", "otro"] {
+        c.proveedores.push(Proveedor { instancia: id.clone(), tipo: id.clone(), ..base.clone() })
+    }
+    for id in ["local", "catalog", "mixto", "sin-ruta", "sin-config"] {
+        c.proveedores.push(Proveedor { instancia: id.clone(), tipo: "acpRegistry", ..base.clone() })
+    }
+    c
+}
+
+test "un modelo histórico no habilita un agente excluido ni el catálogo ACP" {
+    let c = catalogo_mixto()?
+    let ids = ["codex", "claudeAgent", "muse", "antigravity", "local"]
+    assert [p.instancia.clone() for p in c.selector("")] == ids
+    for id in ["cursor", "catalog"] {
+        let e = elegir(id, "luna")
+        c.modelo = .Some(e.clone())
+        assert c.proveedor(id) is .Some(_) && c.fijado("") is .None
+        assert [g.instancia.clone() for g in modelos_por_proveedor(c, "", .Some(e.clone()), [])] == ids
+        assert c.para_empezar("", .Some(e)) is .Some(x) && x.instancia == "codex"
     }
 }

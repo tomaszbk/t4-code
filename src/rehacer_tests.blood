@@ -5,12 +5,14 @@ priv const CHARLA: str = "$CHAT/mensajes-s1:h"
 
 /// Dos turnos terminados, y uno que se deshizo antes: su lugar no cuenta.
 priv const PUNTOS: str = r#"{"runs":[{"id":"r1","ordinal":1,"status":"completed"},{"id":"rx","ordinal":2,"status":"rolled_back"},{"id":"r2","ordinal":3,"status":"completed"}],
-    "checkpointScopes":[{"id":"s"},{"id":"otro","repositoryPath":"/y"}],
-    "checkpoints":[{"id":"c0","scopeId":"s","appRunOrdinal":null,"ordinalWithinScope":0,"status":"ready","files":[{"path":"src/a"}]},{"id":"viejo","scopeId":"s","appRunOrdinal":1,"ordinalWithinScope":1,"status":"stale"},
-        {"id":"c1","scopeId":"s","appRunOrdinal":1,"ordinalWithinScope":1,"status":"ready","files":[],"filesTotal":{"count":2}},{"id":"cy","scopeId":"otro","appRunOrdinal":1,"ordinalWithinScope":1,"status":"ready"}]}"#
+    "checkpointScopes":[{"id":"s","cwd":"/copia"},{"id":"otro","repositoryPath":"/y"}],
+    "checkpoints":[{"id":"c0","scopeId":"s","appRunOrdinal":null,"ordinalWithinScope":0,"status":"ready","files":[]},{"id":"viejo","scopeId":"s","appRunOrdinal":1,"ordinalWithinScope":1,"status":"stale","files":[{"path":"viejo"}]},
+        {"id":"c1","scopeId":"s","appRunOrdinal":1,"ordinalWithinScope":1,"status":"ready","files":[{"path":"src/a"}]},
+        {"id":"c2","scopeId":"s","appRunOrdinal":3,"ordinalWithinScope":2,"status":"ready","files":[],"filesTotal":{"count":2}},{"id":"cy","scopeId":"otro","appRunOrdinal":3,"ordinalWithinScope":2,"status":"ready","files":[{"path":"otro"}]}]}"#
 
 priv fn banco_con_turnos() -> Banco needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } fails { std.json.Bad } {
     let b = banco_con_hilo()?
+    b.avisar(.HiloPuesto { hilo: Hilo { copia: "/copia", ..hilo_con(b, "") } })
     let foto = Adjunto { id: "id-9", nombre: "nota.txt", mime: "text/plain", bytes: 4, imagen: false }
     b.avisar(.Foto { hilo: "h", subagentes: [], items: [
         Item { id: "u1", orden: 1, tipo: .Usuario, texto: "Primero", mensaje: "m1", corrida: "r1", abre_turno: true }
@@ -25,12 +27,12 @@ priv fn banco_con_turnos() -> Banco needs { std.sys.Fs, std.sys.Process, std.sys
 }
 
 test "a qué punto se vuelve: el de antes de la corrida, del hilo y que siga valiendo" {
-    assert punto_antes_de(PUNTOS, "r2")? == .Some(PuntoDeVuelta { id: "c1", ambito: "s", archivos: true })
-    assert punto_antes_de(PUNTOS, "r1")? == .Some(PuntoDeVuelta { id: "c0", ambito: "s", archivos: true })
+    assert punto_antes_de(PUNTOS, "r2")? == .Some(PuntoDeVuelta { id: "c1", ambito: "s", carpeta: "/copia", archivos: true })
+    assert punto_antes_de(PUNTOS, "r1")? == .Some(PuntoDeVuelta { id: "c0", ambito: "s", carpeta: "/copia", archivos: true })
     assert punto_antes_de(PUNTOS, "rx")? is .None && punto_antes_de(PUNTOS, "no está")? is .None
     // Sin copia de los archivos se vuelve solo en la conversación.
     let sin = PUNTOS.replace(r#""id":"c1","scopeId":"s","appRunOrdinal":1,"ordinalWithinScope":1,"status":"ready""#, r#""id":"c1","scopeId":"s","appRunOrdinal":1,"ordinalWithinScope":1,"status":"missing""#)
-    assert punto_antes_de(sin, "r2")? == .Some(PuntoDeVuelta { id: "c1", ambito: "s", archivos: false })
+    assert punto_antes_de(sin, "r2")? == .Some(PuntoDeVuelta { id: "c1", ambito: "s", carpeta: "/copia", archivos: false })
 }
 
 test "rehacer sin cambios o sin copia vuelve directo al mensaje y conserva los archivos" {
@@ -196,4 +198,43 @@ test "chat T3: recuperar el lápiz del primer mensaje de una corrida guardada si
         Item { id: "s", tipo: .Usuario, corrida: "r", texto: "Seguí", orden: 2 }
     ], [])
     assert s.muestra_rehacer(s.items[0]) && !s.muestra_rehacer(s.items[1])
+}
+
+test "rehacer sin copia aislada o con otro ámbito vuelve sólo en la conversación" {
+    provide { std.sys.Host } {
+        for ruta in ["", "/otra", "/copia"] {
+            let b = banco_con_turnos()?
+            b.mesa.app.hilos[0].copia = ruta.clone()
+            if ruta == "/copia" { b.mesa.app.hilos.push(Hilo { id: "otro", copia: "/copia/sub", ..hilo_con(b, "") }) }
+            b.tocar("$CHARLA/item-u1/acciones/rehacer")
+            assert b.preguntado().len() == 1
+            b.avisar(.Dato { de: .Vueltas { hilo: "h" }, valor: PUNTOS, error: "" })
+            assert b.mesa.app.modal is .Ninguno
+            let m = b.mandado()
+            assert m.len() == 1 && m[0].contains(r#""restoreFiles":false"#)
+        }
+    }
+}
+
+test "rehacer hasta la base vacía permite restaurar los cambios del primer turno y comprueba de nuevo el aislamiento" {
+    provide { std.sys.Host } {
+        for compartida in [false, true] {
+            let b = banco_con_turnos()?
+            b.tocar("$CHARLA/item-u1/acciones/rehacer")
+            assert b.preguntado().len() == 1
+            let valor = PUNTOS.replace(r#""count":2"#, r#""count":0"#)
+            b.avisar(.Dato { de: .Vueltas { hilo: "h" }, valor, error: "" })
+            assert b.mesa.app.modal is .Rehacer
+            if compartida { b.mesa.app.hilos.push(Hilo { id: "otro", ..hilo_con(b, "") }) }
+            b.tocar("rehacer/centro/panel/cuerpo/acciones/archivos")
+            let m = b.mandado()
+            assert m.len() == 1 && m[0].contains(r#""checkpointId":"c0""#) && m[0].contains("\"restoreFiles\":${!compartida}")
+        }
+    }
+}
+
+test "rehacer ignora cambios obsoletos, ajenos y anteriores al mensaje" {
+    let sin = PUNTOS.replace(r#""count":2"#, r#""count":0"#).replace(r#"[{"path":"src/a"}]"#, "[]")
+    assert punto_antes_de(sin, "r1")? is .Some(p) && !p.archivos
+    assert punto_antes_de(sin, "r2")? is .Some(p) && !p.archivos
 }

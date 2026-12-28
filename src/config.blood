@@ -590,17 +590,23 @@ priv fn Config.de_proyecto(c: Config, proyecto: str) -> Option<AjustesDeProyecto
     .None
 }
 
+/// La lista completa se conserva para poder leer los hilos de agentes retirados.
+pub fn Config.admite_instancia(c: Config, tipo: str, id: str) -> bool {
+    let i = c.instancia_de(id) ?? return false
+    if i.tipo != tipo || !i.admitida() { return false }
+    if tipo != "acpRegistry" { return true }
+    let k = hay(std.json.Cursor.new(i.crudo), "config") ?? return false
+    !txt(k, "commandPath").trim().is_empty() && txt(k, "agentId").trim().is_empty()
+}
+
 /// `resolveProjectProviderInstanceEnabled`.
 priv fn Config.prendido(c: Config, proyecto: str, p: Proveedor) -> bool {
     if !c.politica.permite(p.tipo) { return false }
-    // El Grok de antes solo sigue disponible si el servidor todavía lo ejecuta.
-    if p.tipo == "grok" && !(p.prendido && p.instalado && p.disponible && p.sesion != "unauthenticated") { return false }
     if c.de_proyecto(proyecto) is .Some(a) {
         if a.prendidas.contains(p.instancia) { return true }
         if a.apagadas.contains(p.instancia) { return false }
     }
     for i in c.instancias { if i.id == p.instancia { return i.prendida } }
-    if p.tipo == "grok" { return true }
     // El servidor publica también los habilitados en otro proyecto.
     for a in c.proyectos { if a.prendidas.contains(p.instancia) { return p.instancia is "codex" | "claudeAgent" } }
     if !c.con_ajustes || p.instancia == p.tipo { p.prendido } else { false }
@@ -614,7 +620,7 @@ pub fn Config.selector(c: Config, proyecto: str) -> Vec<Proveedor> {
     for t in tipos {
         for original in [true, false] {
             for p in c.proveedores {
-                if p.tipo != t || (p.instancia == p.tipo) != original { continue }
+                if p.tipo != t || (p.instancia == p.tipo) != original || !c.admite_instancia(p.tipo, p.instancia) { continue }
                 let q = p.clone()
                 q.prendido = c.prendido(proyecto, p)
                 out.push(q)
@@ -638,8 +644,9 @@ priv fn Proveedor.modelo_de_fabrica(p: Proveedor) -> Option<str> {
 pub fn Config.fijado(c: Config, proyecto: str) -> Option<Eleccion> {
     if c.de_proyecto(proyecto) is .Some(a) && a.modelo is .Some(e) {
         let .Some(p) = c.proveedor(e.instancia) else { return .Some(e.clone()) }
-        if c.prendido(proyecto, p) { return .Some(e.clone()) }
+        if c.admite_instancia(p.tipo, p.instancia) && c.prendido(proyecto, p) { return .Some(e.clone()) }
     }
+    if c.modelo is .Some(e) && c.proveedor(e.instancia) is .Some(p) && !c.admite_instancia(p.tipo, p.instancia) { return .None }
     c.modelo.clone()
 }
 

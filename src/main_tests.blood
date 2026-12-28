@@ -659,7 +659,7 @@ priv fn config_con_eco() -> Config fails { std.json.Bad } {
             {"instanceId":"claudeAgent","driver":"claudeAgent","displayName":"Claude","enabled":true,"status":"ready","auth":{"status":"ok","email":"yo@casa"},"models":[{"slug":"claude-opus-5-6","name":"Claude Opus 5.6","isDefault":true}]},
             {"instanceId":"eco","driver":"acpRegistry","enabled":true,"status":"ready","models":[{"slug":"opus","name":"Opus 5.6"}]}
         ],
-        "settings": {"defaultRuntimeMode":"auto","providerInstances":{"eco":{"driver":"acpRegistry","config":{"commandArgs":["--host","asus","acp","claude"]}}}}
+        "settings": {"defaultRuntimeMode":"auto","providerInstances":{"eco":{"driver":"acpRegistry","config":{"source":"local","commandPath":"eco","commandArgs":["--host","asus","acp","claude"]}}}}
     }"#))?
 }
 
@@ -678,14 +678,14 @@ test "al activar Auto un hilo nuevo corre en la computadora que puede más" {
         assert b.se_ve("$COMP/controles/selector") && b.mesa.app.rotulo == "Opus 5.6"
 
         // Aparece la asus, con la misma cuenta y más recursos.
-        b.vincular("s2", "demo-asus")
+        b.vincular("s2", "linux-box")
         let alla = config_con_eco()?
-        alla.nombre = "demo-asus"
+        alla.nombre = "linux-box"
         b.avisar_de("s2", .Configurado { config: alla })
         assert b.mesa.app.rotulo == "Opus 5.6"
         b.avisar_de("s2", .Recursos { nucleos: 24, memoria: 64, carga: CargaEquipo {} })
         // El modelo no cambia: dónde corre lo dice el selector de computadora.
-        assert b.mesa.app.rotulo == "Opus 5.6" && b.mesa.app.donde_corre_nuevo == "Auto · demo-asus (via Eco)"
+        assert b.mesa.app.rotulo == "Opus 5.6" && b.mesa.app.donde_corre_nuevo == "Auto · linux-box (via Eco)"
         // Se apaga y vuelve.
         b.avisar_de("s2", .Cambio { enlace: .Cortado })
         assert b.mesa.app.donde_corre_nuevo == "Auto · Mac"
@@ -701,7 +701,7 @@ test "al activar Auto un hilo nuevo corre en la computadora que puede más" {
         b.golpe(.Key { key: .Escape })
         assert !b.se_ve(FLOTA)
         // Con el modelo elegido a mano, Auto sigue buscando dónde correrlo.
-        assert b.mesa.app.donde_corre_nuevo == "Auto · demo-asus (via Eco)"
+        assert b.mesa.app.donde_corre_nuevo == "Auto · linux-box (via Eco)"
 
         // Si el servidor no lo crea, lo escrito vuelve; si lo crea, se abre.
         for error in ["Nope", ""] {

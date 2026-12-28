@@ -10,6 +10,10 @@ priv fn revisar_tema(p: Paleta) needs { std.r#test.Asserts } {
     assert contraste_tema(p.cita, p.compositor) >= 5.0
     assert contraste_tema(p.hilo_link, p.fondo) >= 5.0 && contraste_tema(p.hilo_link, p.burbuja) >= 5.0
     assert contraste_tema(p.sobre_acento, hex(p.acento)) >= 4.5
+    let frenar = estilo_frenar(p)
+    for estado in [frenar.bg, frenar.hover_bg, frenar.pressed_bg] {
+        assert estado is .Some(fondo) && contraste_tema(color_de_tinta(p, .Parar), fondo) >= 3.0
+    }
     for fondo in [p.fondo, p.barra, p.tarjeta, p.burbuja, p.compositor, p.codigo] {
         assert contraste_tema(p.texto, fondo) >= 4.5
     }
@@ -72,5 +76,29 @@ test "tema T3: un solo rol también alcanza en la variante" {
 test "tema T3: JSON truncado, versión desconocida y colores inválidos no se aplican" {
     for mal in ["", "null", "{}", "[]", "{", "$TEMA_PRUEBA extra", r##"{"colors":{"canvas":"#010203","accent":"no"}}"##, r##"{"colors":{"canvas":"#12345"}}"##, r##"{"version":2,"colors":{"canvas":"#111111"}}"##, r##"{"appearance":"other","colors":{"accent":"#111111"}}"##, r##"{"colors":{"accent":"#111111"},"variants":{"light":{}}}"##] {
         assert importar_tema(mal) is .None
+    }
+}
+
+test "tema: el dictado, las citas y Stop respetan los colores importados y el contraste" {
+    provide { std.sys.Host } {
+        let .Some(t) = importar_tema(r##"{"appearance":"dark","colors":{"canvas":"#102030","errorForeground":"#fff4df"},"variants":{"light":{"canvas":"#f1f7ff","errorForeground":"#360018"}}}"##) else { assert false; return }
+        let b = banco_con_hilo()?
+        b.mesa.app.prefiere.personal = .Some(t)
+        b.mesa.app.prefiere.esquema = .Personal
+        b.avisar(.Foto { hilo: "h", subagentes: [], items: [Item { id: "u", tipo: .Usuario, texto: "Antes", citas: [cita_de_prueba("Texto", "")], entre_citas: ["Antes", ""] }] })
+        b.mesa.app.voz = SesionVoz { fase: .Grabando, dictado: true, micro: true }
+        for oscuro in [true, false] {
+            b.mesa.app.oscuro = oscuro
+            b.dibujar()
+            let p = b.mesa.app.paleta_actual()
+            revisar_tema(p)
+            let d = b.escena.slab.v.decl
+            let parar = d.find(id_de("$COMP/controles/dictado/detener")) ?? { assert false; return }
+            assert d.style_of(parar.to_u64()).bg == .Some(hex(p.mal)) && contraste_tema(p.mal, p.compositor) >= 4.5
+            let cita = d.find(id_de("$CHAT/mensajes-s1:h/item-u/burbuja/pasaje-0/cita")) ?? { assert false; return }
+            assert d.style_of(cita.to_u64()).bg == .Some(p.fondo) && contraste_tema(p.apagado, p.fondo) >= 4.5
+            let .Some(fondo) = estilo_frenar(p).bg else { assert false; return }
+            assert contraste_tema(color_de_tinta(p, .Parar), fondo) >= 4.5
+        }
     }
 }

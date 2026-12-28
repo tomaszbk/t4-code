@@ -57,6 +57,9 @@ pub struct EntradaProveedor {
     revision: u64 = 0
 }
 
+/// A 1,5 segundos por sondeo, cubre los 30 segundos que T3 da a la detección ACP.
+priv const SONDEOS_ACP: u64 = 22
+
 pub struct PreparacionProveedor {
     pub esperando: bool = false
     pub instalacion: bool = false
@@ -82,6 +85,8 @@ pub struct PreparacionProveedor {
     priv version: str = ""
     priv instalada: str = ""
     priv metodos_conocidos: bool = false
+    priv elegir_metodo: bool = false
+    priv buscando_metodos: u64 = 0
     priv fallo: str = ""
     pub consentir: bool = false
     pub mensaje: str = ""
@@ -177,7 +182,7 @@ priv fn estado_preparacion(c: std.json.Cursor, instalacion: bool) -> Preparacion
 }
 
 pub fn App.preparando_proveedor(s: App) -> bool {
-    s.modal is .Proveedor && (s.conf.instancia.preparacion.activa() || s.conf.instancia.recien_creada || s.conf.instancia.refrescar)
+    s.modal is .Proveedor && (s.conf.instancia.preparacion.activa() || s.conf.instancia.preparacion.buscando_metodos > 0 || s.conf.instancia.recien_creada || s.conf.instancia.refrescar)
 }
 
 pub fn App.animar_instalacion(s: App) -> bool {
@@ -203,7 +208,7 @@ pub fn App.preparar_proveedor(mut s: App, a: AccionProveedor) {
     if b.preparacion.esperando && (b.preparacion.sondeo == 0 || !(a is .Abrir | .OtroEnlace { .. } | .Consentir | .Cancelar | .Responder)) { return }
     let .Some(c) = s.config_de(b.servidor) else { return }
     let .Some(p) = c.proveedor(b.id) else { return }
-    if !(c.instancia_de(b.id) is .Some(i) && i.admitida() && i.tipo == b.tipo) { return }
+    if !c.admite_instancia(b.tipo, b.id) { return }
     if p.tipo != b.tipo || !p.prendido || !c.politica.permite(p.tipo) || !s.conectada_a(b.servidor) { return }
     let prev = b.preparacion
     let campos: Vec<(str, str)> = [("instanceId", js(b.id))]
@@ -212,12 +217,17 @@ pub fn App.preparar_proveedor(mut s: App, a: AccionProveedor) {
     let metodo = match a {
         .Cuenta => {
             if !p.instalado || !p.programa.autenticar { return }
+            // T3 conserva el último éxito. Volver a elegir no exige terminar otra sesión.
+            s.conf.instancia.preparacion.elegir_metodo = true
+            if !prev.instalacion && prev.fase == "succeeded" && prev.metodos_conocidos { return }
             instalacion = false
             consulta = true
             "provider.auth.subscribe"
         },
         .Entrar { metodo } => {
             if !p.instalado || !p.programa.autenticar || prev.activa() { return }
+            if p.tipo == "acpRegistry" && prev.metodos.is_empty() { return }
+            s.conf.instancia.preparacion.elegir_metodo = false
             if !metodo.is_empty() { campos.push(("methodId", js(metodo))) }
             if !s.es_de_aca(b.servidor) { campos.push(("callbackMode", js("client"))) }
             instalacion = false
@@ -326,6 +336,7 @@ pub fn App.llego_preparacion(mut s: App, de: str, vuelta: u64, paso: PasoPrepara
     s.conf.instancia.preparacion.esperando = false
     s.conf.instancia.preparacion.sondeo = 0
     let abrir = std.mem.take(mut s.conf.instancia.preparacion.abrir_tras_consentir)
+    let buscando = std.mem.take(mut s.conf.instancia.preparacion.buscando_metodos)
     if !r.error.is_empty() {
         s.conf.instancia.preparacion.fallo = if !s.conf.instancia.preparacion.entradas.is_empty() { "Could not complete sign-in. Try again." } else { r.error.clone() }
         return
@@ -342,7 +353,13 @@ pub fn App.llego_preparacion(mut s: App, de: str, vuelta: u64, paso: PasoPrepara
     }
     let estado = try { estado_preparacion(c, instalacion)? } catch { std.json.Bad { .. } => { s.error_modal = "Could not read provider status."; return } }
     if estado.fase.is_empty() { s.error_modal = "Could not read provider status."; return }
-    if estado.fase is "succeeded" | "failed" | "cancelled" || s.conf.instancia.preparacion.confirmar_salida || s.conf.instancia.preparacion.confirmar_quitar {
+    estado.elegir_metodo = !instalacion && estado.fase == "succeeded" && s.conf.instancia.preparacion.elegir_metodo
+    // ACP publica idle antes de descubrir los métodos. [] sí es una respuesta definitiva.
+    if !instalacion && s.conf.instancia.tipo == "acpRegistry" && (estado.fase == "idle" || estado.elegir_metodo) && !estado.metodos_conocidos {
+        if buscando < SONDEOS_ACP { estado.buscando_metodos = buscando + 1 }
+        else { estado.fallo = "Could not load sign-in methods. Try again." }
+    }
+    if (!estado.elegir_metodo && estado.fase is "succeeded" | "failed" | "cancelled") || s.conf.instancia.preparacion.confirmar_salida || s.conf.instancia.preparacion.confirmar_quitar {
         s.encargar(de, .Conocer)
     }
     if !abrir.is_empty() && estado.activa() && estado.operacion == s.conf.instancia.preparacion.operacion {
@@ -469,7 +486,7 @@ priv fn controles_de_proveedor(s: App, e: Estilos, mut v: ui.View<Msg>) {
     if !programa.error.is_empty() { v.text_box("fallo-programa", programa.error, .Fill, .Hug, e.mal) }
     if !p.prendido { return }
     if !estado.fallo.is_empty() { v.text_box("fallo", estado.fallo, .Fill, .Hug, e.mal) }
-    if estado.esperando && !estado.activa() { v.text("espera", "Checking…", e.apagado); return }
+    if estado.buscando_metodos > 0 || (estado.esperando && !estado.activa()) { v.text("espera", "Checking…", e.apagado); return }
     if !estado.mensaje.is_empty() && !(estado.instalacion && estado.activa()) { v.text_box("estado", estado.mensaje, .Fill, .Hug, if estado.fase == "failed" { e.mal } else { e.apagado }) }
     if estado.activa() {
         if estado.instalacion { progreso_instalacion(s, e, mut v) }
@@ -552,7 +569,7 @@ priv fn controles_de_proveedor(s: App, e: Estilos, mut v: ui.View<Msg>) {
         if p.sesion != "authenticated" && !programa.documentacion.is_empty() { v.button_styled("docs", "Open docs", e.boton, preparar(.Documentacion)) }
         return
     }
-    if estado.fase.is_empty() || estado.instalacion || estado.fase == "succeeded" {
+    if estado.fase.is_empty() || estado.instalacion || (estado.fase == "succeeded" && !estado.elegir_metodo) || (p.tipo == "acpRegistry" && !estado.metodos_conocidos) {
         v.button_styled("cuenta", if p.sesion == "authenticated" { "Switch account…" } else { "Sign in…" }, e.boton, preparar(.Cuenta))
     } else if estado.metodos.is_empty() {
         v.button_styled("entrar", "Sign in", e.boton, preparar(.Entrar { metodo: "" }))

@@ -2,15 +2,15 @@ namespace t4
 
 priv const CLON: str = "clonar/centro/panel/cuerpo"
 priv const CONFIRMAR_CLON: str = "$CLON/acciones/clonar"
-priv const ID_KAI_CLON: str = "11112222333344445555666677778888"
-priv const GIT_CLON: str = "https://github.com/demo/t4.git"
-priv const PROYECTO_CLON: str = r#"{"id":"origen","title":"T4 Blood","workspaceRoot":"/s1/t4/apps/web","repositoryIdentity":{"canonicalKey":"github.com/demo/t4","rootPath":"/s1/t4","locator":{"remoteUrl":"git@github.com:demo/otro.git"},"origin":{"remoteUrl":"https://user:password@github.com/demo/t4.git?token=secret"}}}"#
+priv const ID_KAI_CLON: str = "ec245b03d1dd4ce98b1abce239ee2221"
+priv const GIT_CLON: str = "https://github.com/tzbk/t4.git"
+priv const PROYECTO_CLON: str = r#"{"id":"origen","title":"T4 Blood","workspaceRoot":"/s1/t4/apps/web","repositoryIdentity":{"canonicalKey":"github.com/tzbk/t4","rootPath":"/s1/t4","locator":{"remoteUrl":"git@github.com:tzbk/otro.git"},"origin":{"remoteUrl":"https://user:password@github.com/tzbk/t4.git?token=secret"}}}"#
 
 priv fn banco_clon(kai: bool, movil: bool, db: str) -> Banco needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } fails { std.json.Bad } {
     let b = tres_pcs(true, db)?
     if movil { b.en_celular(); b.estirar(390.0, 820.0) } else { b.estirar(1160.0, 740.0) }
     let p = leer_proyecto(std.json.Cursor.new(PROYECTO_CLON))?
-    if kai { p = Proyecto { id: "origen", titulo: "T4 Blood", ruta: "/s1/t4", repositorio: "kai:kai.dev/$ID_KAI_CLON", remoto: "demo/$ID_KAI_CLON" } }
+    if kai { p = Proyecto { id: "origen", titulo: "T4 Blood", ruta: "/s1/t4", repositorio: "kai:kai.dev/$ID_KAI_CLON", remoto: "tzbk/$ID_KAI_CLON" } }
     b.avisar(.Lista { proyectos: [p], hilos: [] })
     b.empezar_en("s1:origen")
     if !kai { b.avisar(.Dato { de: .Ramas { proyecto: "s1:origen", busca: "" }, valor: RAMAS, error: "" }) }
@@ -59,7 +59,7 @@ test "clonar: Git ofrece solo destino online y envía la subcarpeta al servidor 
             // T3 lo registra antes de clonar: con eso solo no terminó.
             assert b.mesa.app.modal is .Clonar && b.mesa.app.clon.ocupado
             b.avisar_de("s2", .Dato { de: .Clonar { vuelta: b.mesa.app.clon.vuelta }, valor: "{\"projectId\":\"$id\",\"cwd\":\"/home/t/code/t4\"}", error: "" })
-            assert b.mesa.app.modal is .Ninguno && b.mesa.app.donde_corre_nuevo == "demo-asus" && b.mensaje() == "Mi borrador"
+            assert b.mesa.app.modal is .Ninguno && b.mesa.app.donde_corre_nuevo == "linux-box" && b.mensaje() == "Mi borrador"
             assert b.mesa.app.hermanos("s1:origen").contains("s2:$id") && b.mesa.app.lugar_de_trabajo() == .Some(("s2", "/home/t/code/t4/apps/web"))
             let _ = b.envio_en_asus(id)
         }
@@ -74,14 +74,14 @@ test "clonar: Kai usa dueño e id, expande la carpeta en el destino y registra s
         b.sin_ignorados_en_kai()
         b.tocar(CONFIRMAR_CLON)
         assert b.llamadas_clon().is_empty()
-        assert b.kai("s2", ResultadoKai { casa: "/home/t" }) == "/ clone demo/$ID_KAI_CLON ~/code/t4"
+        assert b.kai("s2", ResultadoKai { casa: "/home/t" }) == "/ clone tzbk/$ID_KAI_CLON ~/code/t4"
         let xs = b.llamadas_clon()
         assert xs.len() == 1 && xs[0].0 == "s2" && xs[0].1 == "projects.mutate"
         let r = std.json.Cursor.new(xs[0].2)
         let id = txt(r, "projectId")
         assert txt(r, "type") == "project.create" && txt(r, "workspaceRoot") == "/home/t/code/t4"
         b.avisar_de("s2", .Dato { de: .Clonar { vuelta: b.mesa.app.clon.vuelta }, valor: "{}", error: "" })
-        assert b.mesa.app.donde_corre_nuevo == "demo-asus" && b.mensaje() == "Mi borrador"
+        assert b.mesa.app.donde_corre_nuevo == "linux-box" && b.mensaje() == "Mi borrador"
         b.avisar_de("s2", .ProyectoPuesto { proyecto: Proyecto { id: id.clone(), titulo: "T4 Blood", ruta: "/home/t/code/t4" } })
         assert b.mesa.app.proyecto_destino() is .Some(q) && q.vcs is .Kai && q.repositorio == "kai:kai.dev/$ID_KAI_CLON"
         let _ = b.envio_en_asus(id)
@@ -100,7 +100,7 @@ test "clonar: sin remoto no se cambia a Eco, y se puede vincular sin duplicar" {
         otro.tocar("$FLOTA/pc-s2")
         otro.tocar("$CLON/acciones/vincular")
         otro.tocar("$FLOTA/mismos/mismo-s2:t4-s2")
-        assert otro.mesa.app.donde_corre_nuevo == "demo-asus" && otro.llamadas_clon().is_empty()
+        assert otro.mesa.app.donde_corre_nuevo == "linux-box" && otro.llamadas_clon().is_empty()
     }
 }
 
@@ -147,7 +147,7 @@ test "clonar: el seguimiento de Git espera el checkout, informa el fallo y permi
         let otra = b.mesa.app.clon.vuelta
         b.avisar_de("s2", .Dato { de: .Clonar { vuelta: otra }, valor: r#"{"applied":true}"#, error: "" })
         b.avisar_de("s2", .Dato { de: .Clones { vuelta: otra }, valor: "[{\"projectId\":\"$id\",\"phase\":\"done\"}]", error: "" })
-        assert b.mesa.app.donde_corre_nuevo == "demo-asus" && b.mensaje() == "Mi borrador"
+        assert b.mesa.app.donde_corre_nuevo == "linux-box" && b.mensaje() == "Mi borrador"
     }
 }
 
@@ -156,18 +156,18 @@ test "clonar: no se ejecutan rutas o remotos inválidos ni se guardan credencial
         let s = App.nueva("/tmp", "")
         for x in ["", "relativo", "/", "~/", "/a/../b", "/a\nb", "/x;id", "/a/$$HOME", "--help", "/a//b"] {
             assert !ruta_clon(x)
-            let k = s.encolar_kai("s2", "/", .Clonar { remoto: "demo/$ID_KAI_CLON", destino: x.clone() })
+            let k = s.encolar_kai("s2", "/", .Clonar { remoto: "tzbk/$ID_KAI_CLON", destino: x.clone() })
             assert s.retirar_kai(k) is .Some(r) && !r.error.is_empty()
         }
         for x in ["--help", "x;id/otro", "file:///a", "ext::sh", "kai:host/id", "https://host/../x", "git@host:repo\n"] {
             assert remoto_git(x).is_empty() && !remoto_kai_valido(x)
         }
         assert s.trabajos_kai.is_empty() && s.ordenes.is_empty()
-        assert remoto_git("git@github.com:demo/t4.git") == "git@github.com:demo/t4.git"
+        assert remoto_git("git@github.com:tzbk/t4.git") == "git@github.com:tzbk/t4.git"
         assert remoto_git("ssh://git:secret@host:22/a") == "ssh://git@host:22/a"
         assert leer_estado_git("## main...origin/main [ahead 1]").ficha().sin_publicar
-        let k = leer_estado_kai("{\"branch\":\"main\",\"files\":[],\"server\":\"host\",\"repo_id\":\"$ID_KAI_CLON\",\"owner\":\"demo\",\"sync\":\"ahead\"}")?
-        assert k.sin_publicar && k.remoto == "demo/$ID_KAI_CLON"
+        let k = leer_estado_kai("{\"branch\":\"main\",\"files\":[],\"server\":\"host\",\"repo_id\":\"$ID_KAI_CLON\",\"owner\":\"tzbk\",\"sync\":\"ahead\"}")?
+        assert k.sin_publicar && k.remoto == "tzbk/$ID_KAI_CLON"
     }
 }
 
@@ -211,7 +211,7 @@ test "clonar: capturas del selector, la confirmación y el destino en ventana" {
                     b.llego_clon()
                     b.confirmacion_git()
                     b.avisar_de("s2", .Dato { de: .Ramas { proyecto: "s2:$id", busca: "" }, valor: RAMAS, error: "" })
-                    assert b.mesa.app.donde_corre_nuevo == "demo-asus" && b.mensaje() == "Mi borrador"
+                    assert b.mesa.app.donde_corre_nuevo == "linux-box" && b.mensaje() == "Mi borrador"
                 }
             }
             assert b.foto("$dir/$nombre.png", if movil { 390.0 } else { 1160.0 }, if movil { 820.0 } else { 740.0 })
@@ -231,10 +231,10 @@ printf '%s|%s' "$2" "$3"
 "#)?
         let _ = correr("/bin/chmod", ["+x", "$casa/.local/bin/kai"], casa)?
         let b = tres_pcs(true, "")?
-        let accion = OperacionKai.Clonar { remoto: "demo/$ID_KAI_CLON", destino: "~/code/T4 Blood" }
+        let accion = OperacionKai.Clonar { remoto: "tzbk/$ID_KAI_CLON", destino: "~/code/T4 Blood" }
         let k = b.mesa.app.encolar_kai("s2", "/", accion.clone())
         let _ = b.correr_kai_de_alla(casa)
-        let esperado = "demo/$ID_KAI_CLON|$casa/code/T4 Blood"
+        let esperado = "tzbk/$ID_KAI_CLON|$casa/code/T4 Blood"
         assert b.mesa.app.retirar_kai(k) is .Some(x) && x.error.is_empty() && x.valor == esperado && x.casa == casa
         let r = ejecutar_kai("/", casa, accion)
         assert r.error.is_empty() && r.valor == esperado && r.casa == casa
@@ -256,7 +256,7 @@ test "clonar: suscripción a T3 entrega cada lista hasta interrumpirla" {
 
 test "clonar: caché antigua sin remoto, y remotos nuevos en SQLite sin contraseñas" {
     provide { std.sys.Host } {
-        let viejo = std.json.decode<Proyecto>(r#"{"id":"p","titulo":"Legacy","ruta":"/x","repositorio":"github.com/demo/t4"}"#)?
+        let viejo = std.json.decode<Proyecto>(r#"{"id":"p","titulo":"Legacy","ruta":"/x","repositorio":"github.com/tzbk/t4"}"#)?
         assert viejo.remoto.is_empty() && viejo.raiz.is_empty()
         let tmp = std.r#test.TempDir.with_prefix("t4-clone-db-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
@@ -366,7 +366,7 @@ test "zz I: al fallar el clon seguido la carpeta se puede corregir" {
 test "zz J: sin conocer el remoto no dice que no tiene" {
     provide { std.sys.Host } {
         let b = tres_pcs(true, "")?
-        for p in mut b.mesa.app.remotos { if p.id == "web" && p.servidor == "s1" { p.vcs = .Kai; p.repositorio = "kai:kai.dev/11112222333344445555666677778888" } }
+        for p in mut b.mesa.app.remotos { if p.id == "web" && p.servidor == "s1" { p.vcs = .Kai; p.repositorio = "kai:kai.dev/ec245b03d1dd4ce98b1abce239ee2221" } }
         b.empezar_en("s1:web")
         b.tocar("$DONDE/equipo")
         assert !b.dice_en_pantalla("No remote")
@@ -378,11 +378,11 @@ test "zz K: carpeta con mas o arroba o dos puntos seguidos vale" {
 }
 
 test "zz L: remoto con usuario ssh distinto de git o ruta con virgulilla" {
-    assert !remoto_git("ssh://git@host/~demo/repo.git").is_empty()
+    assert !remoto_git("ssh://git@host/~tzbk/repo.git").is_empty()
 }
 
 test "zz M: remoto scp con otro usuario" {
-    assert !remoto_git("gitea@host:demo/repo.git").is_empty()
+    assert !remoto_git("gitea@host:tzbk/repo.git").is_empty()
 }
 
 priv const RECIBIENDO: str = r#""phase":"running","stage":"receiving","percent":42,"detail":"12 MiB/s""#
@@ -390,7 +390,7 @@ priv const RECIBIENDO: str = r#""phase":"running","stage":"receiving","percent":
 pub fn Banco.confirmacion_git(mut b: Banco) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
     let vuelta = b.mesa.app.clon.vuelta
     let id = b.mesa.app.clon.id.clone()
-    b.avisar_de("s2", .Dato { de: .Clonar { vuelta }, valor: "{\"projectId\":\"$id\",\"cwd\":\"/home/t/projects/github.com/demo/t4\"}", error: "" })
+    b.avisar_de("s2", .Dato { de: .Clonar { vuelta }, valor: "{\"projectId\":\"$id\",\"cwd\":\"/home/t/projects/github.com/tzbk/t4\"}", error: "" })
 }
 
 pub fn Banco.snapshot_git(mut b: Banco, campos: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
@@ -466,7 +466,7 @@ test "clonar: ghq, base del destino y rutas válidas sin selector SSH" {
         let c = leer_config(std.json.Cursor.new(r#"{"settings":{"addProjectBaseDirectory":"/mnt/src/","ghqCloneLayout":true}}"#))?
         b.avisar_de("s2", .Configurado { config: c })
         b.tocar("$FLOTA/pc-s2")
-        assert b.mesa.app.clon.carpeta == "/mnt/src/github.com/demo/t4"
+        assert b.mesa.app.clon.carpeta == "/mnt/src/github.com/tzbk/t4"
         assert !b.se_ve("$CLON/protocolo") && !b.dice_en_pantalla("Clone protocol") && !b.dice_en_pantalla("SSH")
         assert b.mesa.app.clon.remoto == GIT_CLON && b.dice_en_pantalla(".env")
         for ruta in ["~/code/c++", "~/code/my.app", "~/code/@org/repo", "/x/a..b"] { assert ruta_clon(ruta) }
@@ -477,7 +477,7 @@ test "clonar: Kai corre junto a status en otra terminal y cancelar no interrumpe
     provide { std.sys.Host } {
         let b = banco_clon(true, false, "")?
         b.tocar("$FLOTA/pc-s2")
-        assert b.dice_en_pantalla("Kai · Owner demo") && !b.dice_en_pantalla("demo/T4 Blood") && !b.dice_en_pantalla(ID_KAI_CLON)
+        assert b.dice_en_pantalla("Kai · Owner tzbk") && !b.dice_en_pantalla("tzbk/T4 Blood") && !b.dice_en_pantalla(ID_KAI_CLON)
         b.sin_ignorados_en_kai()
         b.tocar(CONFIRMAR_CLON)
         let estado = b.mesa.app.encolar_kai("s2", "/s2/otro", .Estado)
@@ -508,13 +508,13 @@ test "clonar: completar en segundo plano no cambia el borrador de otro proyecto"
         assert b.mensaje() == "Otro proyecto" && b.mesa.app.proyecto == "s2:linux" && b.mesa.app.ubicacion is .Auto
         assert b.mesa.app.hermanos("s1:origen").contains("s2:$id")
         b.empezar_en("s1:origen")
-        assert b.mensaje() == "Mi borrador" && b.mesa.app.donde_corre_nuevo == "demo-asus"
+        assert b.mensaje() == "Mi borrador" && b.mesa.app.donde_corre_nuevo == "linux-box"
         let _ = b.envio_en_asus(id)
     }
 }
 
 test "clonar: remotos Git con ruta absoluta SCP, barra final, host sin usuario y espacios" {
-    for url in ["git@host:/srv/git/repo.git", "https://github.com/demo/t4/", "host:demo/t4.git", "https://host/my%20org/my%20repo.git"] {
+    for url in ["git@host:/srv/git/repo.git", "https://github.com/tzbk/t4/", "host:tzbk/t4.git", "https://host/my%20org/my%20repo.git"] {
         assert remoto_git(url) == url
     }
     assert remoto_git("https://user:secret@host/my%20repo.git?token=secret") == "https://host/my%20repo.git"
@@ -531,7 +531,7 @@ test "clonar: T3 y Kai bloquean Send, Enter, Ctrl+Enter y lanzar mientras clonan
             b.sin_ignorados_en_kai()
             b.tocar(CONFIRMAR_CLON)
             b.apretar_tecla(.Escape, ui.Mods {})
-            assert b.dice_en_pantalla("Cloning to demo-asus…")
+            assert b.dice_en_pantalla("Cloning to linux-box…")
             b.tocar("$DONDE/equipo")
             assert b.dice_en_pantalla("Cloning…") && !b.dice_en_pantalla("Not on this PC · Clone…")
             b.apretar_tecla(.Escape, ui.Mods {})
@@ -543,7 +543,7 @@ test "clonar: T3 y Kai bloquean Send, Enter, Ctrl+Enter y lanzar mientras clonan
                     b.golpe(.Focus { id: id_de("$COMP/campo") })
                     b.apretar_tecla(.Enter, ui.Mods { ctrl: accion == "Ctrl" })
                 }
-                assert b.mesa.app.aviso == "Wait for the clone to finish on demo-asus"
+                assert b.mesa.app.aviso == "Wait for the clone to finish on linux-box"
                 assert b.mensaje() == "Mi borrador" && b.inicios_emitidos().is_empty() && b.mesa.app.por_lanzar.is_empty()
             }
             b.empezar_en("s2:linux")
@@ -614,7 +614,7 @@ test "clonar: completar en segundo plano también guarda la PC del borrador vac�
         b.empezar_en("s2:linux")
         b.snapshot_git(r#""phase":"done""#)
         b.empezar_en("s1:origen")
-        assert b.mensaje().is_empty() && b.mesa.app.donde_corre_nuevo == "demo-asus"
+        assert b.mensaje().is_empty() && b.mesa.app.donde_corre_nuevo == "linux-box"
     }
 }
 
@@ -674,7 +674,7 @@ test "clonar: tras reiniciar T3, Retry y Cancel o Dismiss no dejan proyecto fant
         let otra = b.mesa.app.clon.vuelta
         assert b.llamadas_clon()[1].1 == "projectClone.start"
         // Incluso si T3 reutiliza el ID anterior, Cancel lo borra porque era nuestro.
-        b.avisar_de("s2", .Dato { de: .Clonar { vuelta: otra }, valor: "{\"projectId\":\"$viejo\",\"cwd\":\"/home/t/projects/github.com/demo/t4\"}", error: "" })
+        b.avisar_de("s2", .Dato { de: .Clonar { vuelta: otra }, valor: "{\"projectId\":\"$viejo\",\"cwd\":\"/home/t/projects/github.com/tzbk/t4\"}", error: "" })
         b.tocar("$CLON/acciones/cancelar")
         assert b.borrados_clon().contains(viejo)
         b.sin_fantasma(viejo)
@@ -826,10 +826,10 @@ test "clonar: Git copia los .env elegidos a la subcarpeta, conserva el BOM y ret
         assert b.de_archivos("projects.writeFile").is_empty()
         b.snapshot_git(r#""phase":"done""#)
 
-        assert b.mesa.app.modal is .Ninguno && b.mesa.app.donde_corre_nuevo == "demo-asus" && b.dice_en_pantalla("Copying 3 files…")
-        let raiz = "/home/t/projects/github.com/demo/t4"
+        assert b.mesa.app.modal is .Ninguno && b.mesa.app.donde_corre_nuevo == "linux-box" && b.dice_en_pantalla("Copying 3 files…")
+        let raiz = "/home/t/projects/github.com/tzbk/t4"
         assert b.de_archivos("projects.writeFile") == [("s2", "{\"cwd\":\"$raiz\",\"relativePath\":\"apps/web/.env\",\"contents\":${js("\u{FEFF}$SECRETO")}}")]
-        b.retenido("Wait for the files to finish copying to demo-asus")
+        b.retenido("Wait for the files to finish copying to linux-box")
         b.contestar_archivo("projects.writeFile", "apps/web/.env\"", "{}", "")
         // Sin BOM: los tres bytes de más son de la letra y del espacio, que ya están en el texto.
         assert b.de_archivos("projects.writeFile") == [("s2", "{\"cwd\":\"$raiz\",\"relativePath\":\"apps/web/.env.local\",\"contents\":${js("$SECRETO á")}}")]
@@ -837,7 +837,7 @@ test "clonar: Git copia los .env elegidos a la subcarpeta, conserva el BOM y ret
         b.contestar_archivo("projects.writeFile", ".env.local", "{}", "")
         b.sin_secretos()
         assert b.mesa.app.aviso.is_empty() && b.mesa.app.motivo_de_espera().is_empty()
-        assert b.dice_en_pantalla("Could not copy 1 file to demo-asus") && b.dice_en_pantalla("dist/bundle.js: Too large to copy")
+        assert b.dice_en_pantalla("Could not copy 1 file to linux-box") && b.dice_en_pantalla("dist/bundle.js: Too large to copy")
         b.tocar("$COMP/copia/soltar")
         assert b.mesa.app.copias_clon.is_empty() && !b.dice_en_pantalla("Could not copy")
         b.mesa.app.guardar(false)
@@ -869,11 +869,11 @@ test "clonar: Kai encuentra los .env por el nombre y los copia tras registrar el
             b.tocar(CONFIRMAR_CLON)
             assert b.mesa.app.trabajos_kai.is_empty()
             b.contestar_archivo("projects.readFile", ".env", json_leido(SECRETO, SECRETO.len()), "")
-            assert b.kai("s2", ResultadoKai { casa: "/home/t" }) == "/ clone demo/$ID_KAI_CLON ~/code/t4"
+            assert b.kai("s2", ResultadoKai { casa: "/home/t" }) == "/ clone tzbk/$ID_KAI_CLON ~/code/t4"
             assert b.de_archivos("projects.writeFile").is_empty()
             b.avisar_de("s2", .Dato { de: .Clonar { vuelta: b.mesa.app.clon.vuelta }, valor: "{}", error: "" })
             assert b.dice_en_pantalla("Copying 1 file…")
-            b.retenido("Wait for the files to finish copying to demo-asus")
+            b.retenido("Wait for the files to finish copying to linux-box")
             assert b.de_archivos("projects.writeFile") == [("s2", "{\"cwd\":\"/home/t/code/t4\",\"relativePath\":\".env\",\"contents\":${js(SECRETO)}}")]
             b.contestar_archivo("projects.writeFile", ".env", "{}", "")
             assert b.mesa.app.copias_clon.is_empty() && b.mesa.app.motivo_de_espera().is_empty()
@@ -891,7 +891,7 @@ test "clonar: un archivo que no se pudo escribir se dice y no traba el proyecto"
             // El servidor repite lo que se le mandó: no se muestra.
             b.contestar_archivo("projects.writeFile", "apps/web/.env.local", "", "EACCES $SECRETO-2")
             b.contestar_archivo("projects.writeFile", ".env.local", "", "EACCES $SECRETO-2")
-            assert b.dice_en_pantalla("Could not copy 1 file to demo-asus") && b.dice_en_pantalla(".env.local: Could not write the file")
+            assert b.dice_en_pantalla("Could not copy 1 file to linux-box") && b.dice_en_pantalla(".env.local: Could not write the file")
             b.sin_secretos()
             assert b.mesa.app.motivo_de_espera().is_empty() && b.mensaje() == "Mi borrador"
             // Es del proyecto nuevo: en otro no aparece.
@@ -905,7 +905,7 @@ test "clonar: si el T3 ya mudó el proyecto a la subcarpeta, se escribe desde ah
     provide { std.sys.Host } {
         let b = copiando_env(false, "")?
         b.contestar_archivo("projects.writeFile", "apps/web/.env\"", "", "operation_failed")
-        let raiz = "/home/t/projects/github.com/demo/t4/apps/web"
+        let raiz = "/home/t/projects/github.com/tzbk/t4/apps/web"
         assert b.de_archivos("projects.writeFile") == [("s2", "{\"cwd\":\"$raiz\",\"relativePath\":\".env\",\"contents\":${js(SECRETO)}}")]
         assert !b.mesa.app.motivo_de_espera().is_empty()
         b.contestar_archivo("projects.writeFile", ".env", "{}", "")
@@ -958,7 +958,7 @@ test "clonar: cancelar o perder la conexión al leer, clonar o copiar suelta lo 
                 if etapa == "copiar" {
                     if corte {
                         // No se sabe si el que iba llegó: también se nombra.
-                        assert b.dice_en_pantalla("Could not copy 2 files to demo-asus") && b.dice_en_pantalla(".env.local: Connection lost")
+                        assert b.dice_en_pantalla("Could not copy 2 files to linux-box") && b.dice_en_pantalla(".env.local: Connection lost")
                         b.sin_secretos()
                     }
                     b.tocar("$COMP/copia/soltar")
@@ -1091,7 +1091,7 @@ test "clonar: un clon que desaparece de la lista de T3 suelta lo leído y el env
             if caso != "proyecto sin verlo" { b.snapshot_git(RECIBIENDO) }
             b.apretar_tecla(.Escape, ui.Mods {})
             assert b.mesa.app.espera_clon()
-            if caso == "terminado" { for p in mut b.mesa.app.remotos { if p.id == id { p.repositorio = "github.com/demo/t4" } } }
+            if caso == "terminado" { for p in mut b.mesa.app.remotos { if p.id == id { p.repositorio = "github.com/tzbk/t4" } } }
             if caso.starts_with("proyecto") { b.avisar_de("s2", .ProyectoSacado { id: id.clone() }) }
             else { b.avisar_de("s2", .Dato { de: .Clones { vuelta }, valor: r#"[{"projectId":"otro","phase":"running"}]"#, error: "" }) }
             if caso == "terminado" {
@@ -1136,7 +1136,7 @@ test "clonar: sin la configuración del destino no se empieza, y el alta del pro
                 if !guardada { q.config = .None }
             } }
             b.dibujar()
-            assert b.apagado(CONFIRMAR_CLON) && b.dice_en_pantalla("Still loading what demo-asus can run.")
+            assert b.apagado(CONFIRMAR_CLON) && b.dice_en_pantalla("Still loading what linux-box can run.")
             b.tocar(CONFIRMAR_CLON)
             assert !b.mesa.app.clon.ocupado && b.mesa.app.clon.error.is_empty() && b.de_archivos("projects.readFile").is_empty()
             // La carpeta propuesta usa la base que recién ahora se conoce.
@@ -1299,7 +1299,7 @@ test "clonar: el borrado de Cancel se repite tras un corte y no oculta un proyec
         for alta_antes in [true, false] {
             let b = git_seguido()?
             let id = b.mesa.app.clon.id.clone()
-            let p = Proyecto { id: id.clone(), titulo: "T4 Blood", ruta: "/home/t/projects/github.com/demo/t4" }
+            let p = Proyecto { id: id.clone(), titulo: "T4 Blood", ruta: "/home/t/projects/github.com/tzbk/t4" }
             if alta_antes { b.llego_clon() }
             b.tocar("$CLON/acciones/cancelar")
             assert b.borrados_clon() == [id.clone()]
@@ -1456,7 +1456,7 @@ test "en vivo: clonar entre dos T3 lleva los .env byte por byte" {
             b.esperar(ordenes, avisos, "remoto del proyecto") { s => for p in s.remotos { if p.ruta.ends_with("/origen/apps/web") && p.clonable() { break true } } else { false } }
             let pc = b.mesa.app.equipos[1].servidor.id.clone()
             assert b.mesa.app.equipos[0].config is .Some(c) && c.lista_ignorados
-            for p in mut b.mesa.app.remotos { if p.ruta.ends_with("/kai") { p.vcs = .Kai; p.repositorio = "kai:kai.dev/$ID_KAI_CLON"; p.remoto = "demo/$ID_KAI_CLON" } }
+            for p in mut b.mesa.app.remotos { if p.ruta.ends_with("/kai") { p.vcs = .Kai; p.repositorio = "kai:kai.dev/$ID_KAI_CLON"; p.remoto = "tzbk/$ID_KAI_CLON" } }
             let kai = [p.clone() for p in b.mesa.app.remotos if p.ruta.ends_with("/kai")]
             let git = [p.clone() for p in b.mesa.app.remotos if p.ruta.ends_with("/origen/apps/web")]
             assert kai.len() == 1 && git.len() == 1

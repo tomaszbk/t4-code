@@ -165,22 +165,35 @@ priv fn grafo_git(e: Estilos, f: FichaVcs, mut v: ui.View<Msg>) {
     let p = e.paleta
     let alto = 24.0 * e.k
     let letra = v.lookup_style(e.chico).font
-    let base = f.grafo[0].base
+    let raiz = f.grafo[0]
+    let base = raiz.base
+    // El grafo local sólo trae ramas sin fusionar. El remoto incluye la propia base.
+    let incluye_base = !base.is_empty() && raiz.nombre == base
+    let con_cuentas = !base.is_empty() && !incluye_base
+    let inicio = if incluye_base { 1u64 } else { 0u64 }
+    let actual = incluye_base && raiz.actual
+    let estilo = if actual { e.fila_elegida } else if incluye_base { e.fila } else { ui.StyleId.none() }
+    let titulo = if incluye_base { "Base · $base" } else if con_cuentas { "Unmerged into $base" } else { "Branches" }
     v.col("grafo", ui.Box { w: .Fill, pad: ui.Insets.xy(4.0, 2.0) }) { mut v =>
-        v.row("base", ui.Box { w: .Fill, h: .Fixed { pt: alto }, align: .Center, gap: 6.0 }) { mut v =>
+        v.row("base", ui.Box { w: .Fill, h: .Fixed { pt: alto }, align: .Center, gap: 6.0, style: estilo, pad: ui.Insets { right: 8.0 } }) { mut v =>
+            if incluye_base && !raiz.actual { v.on_click(.Vcs { accion: .CambiarRama { nombre: base.clone() } }) }
+            v.describe(0, titulo)
             v.stack("tronco", ui.Box { w: .Fixed { pt: 17.0 }, h: .Fill }) { mut v =>
-                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(11.0, alto / 2.0, 2.0, alto / 2.0), fill: hex(p.tenue) })
+                if inicio < f.grafo.len() { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(11.0, alto / 2.0, 2.0, alto / 2.0), fill: hex(p.tenue) }) }
                 let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(8.0, alto / 2.0 - 4.0, 8.0, 8.0), fill: hex(p.tenue), radius: 4.0 })
             }
-            v.text_box("nombre", encajar(if base.is_empty() { "Branches" } else { "Unmerged into $base" }, letra, letra.effective_pt(), ANCHO_FICHA - 60.0, mut v), .Fill, .Hug, e.chico)
+            let ancho = ANCHO_FICHA - 60.0 - if actual { v.measure_text("Current", letra) } else { 0.0 }
+            v.text_box("nombre", encajar(titulo, letra, letra.effective_pt(), ancho, mut v), .Fill, .Hug, e.chico)
+            if actual { v.text("cuenta", "Current", v.style(ui.Style { color: .Some(hex(p.bien)), ..v.lookup_style(e.chico) })) }
         }
+        if inicio == f.grafo.len() { return }
         v.scroll("ramas", ui.Box { w: .Fill, max_h: alto * 5.0 }) { mut v =>
-            for i in 0..f.grafo.len() {
+            for i in inicio..f.grafo.len() {
                 let r = f.grafo[i]
                 let color = hex(if r.actual { p.bien } else { p.enlace })
-                v.row("r-$i", ui.Box { w: .Fill, h: .Fixed { pt: alto }, align: .Center, gap: 6.0, pad: ui.Insets { right: 8.0 }, style: if r.actual { e.fila_elegida } else { e.fila } }) { mut v =>
+                v.row("r-${i - inicio}", ui.Box { w: .Fill, h: .Fixed { pt: alto }, align: .Center, gap: 6.0, pad: ui.Insets { right: 8.0 }, style: if r.actual { e.fila_elegida } else { e.fila } }) { mut v =>
                     if !r.actual { v.on_click(.Vcs { accion: .CambiarRama { nombre: r.nombre.clone() } }) }
-                    let detalle = if base.is_empty() { r.nombre.clone() } else { "${r.nombre} · ${r.adelante} ahead, ${r.atras} behind $base · ${r.resumen}" }
+                    let detalle = if con_cuentas { "${r.nombre} · ${r.adelante} ahead, ${r.atras} behind $base · ${r.resumen}" } else if incluye_base { "${r.nombre} · $titulo" } else { r.nombre.clone() }
                     v.describe(0, detalle)
                     v.stack("union", ui.Box { w: .Fixed { pt: 31.0 }, h: .Fill }) { mut v =>
                         let medio = alto / 2.0
@@ -188,7 +201,7 @@ priv fn grafo_git(e: Estilos, f: FichaVcs, mut v: ui.View<Msg>) {
                         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(13.0, medio - 1.0, 13.0, 2.0), fill: color })
                         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(22.0, medio - 4.0, 8.0, 8.0), fill: color, radius: 4.0 })
                     }
-                    let n = if base.is_empty() { if r.actual { "Current" } else { "" } } else { "+${r.adelante}" }
+                    let n = if con_cuentas { "+${r.adelante}" } else if r.actual { "Current" } else { "" }
                     let ancho = ANCHO_FICHA - 86.0 - v.measure_text(n, letra)
                     v.text_box("nombre", encajar(r.nombre, letra, letra.effective_pt(), ancho, mut v), .Fill, .Hug, e.chico)
                     if !n.is_empty() { v.text("cuenta", n, v.style(ui.Style { color: .Some(color), ..v.lookup_style(e.chico) })) }

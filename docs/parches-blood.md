@@ -1,7 +1,7 @@
 # Parches para Blood
 
 Lo que T4 agrega porque Blood 0.0.25 todavía no lo trae. Las versiones completas, para proponer en Blood, están en
-`blood-platform`. Acá va solo lo que T4 usa. Nada de esto cambia los paquetes
+[blood-platform](https://github.com/tomaszbk/blood-platform). Acá va solo lo que T4 usa. Nada de esto cambia los paquetes
 instalados ni `~/.cache/blood`.
 
 ## Activos

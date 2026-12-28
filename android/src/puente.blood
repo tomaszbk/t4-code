@@ -150,6 +150,7 @@ pub struct Telefono {
     destino_editor: str = ""
     sesion_terminal: u64 = 0
     latido_terminal: u64 = 0
+    paso_pendiente: bool = false
     fondo: Fondo = Fondo {}
     guardado: u64 = 0
     /// El control donde se apoyó el dedo. Al desplazar, `ui` lo olvida.
@@ -396,6 +397,26 @@ pub fn Telefono.soltar_campo(mut t: Telefono) {
     t.ensuciar()
 }
 
+/// El paso corto comparte el temporizador de reintento de Java. El latido de
+/// mantenimiento (disco, versiones y equipos) sigue siendo cada 15 segundos.
+priv fn Telefono.paso_corto(mut t: Telefono, avanzar: bool) needs { Java, std.sys.Clock } {
+    if t.paso_pendiente || t.mesa.app.movil.avisos.atras || t.mesa.app.movil.dormida { return }
+    let hilo = clave_de(t.mesa.app.servidor, t.mesa.app.hilo)
+    let animar = t.fondo.animando() || t.mesa.app.animar_instalacion() || t.mesa.app.giro_visible(t.superficie.inner.window, hilo)
+    if !animar && !t.mesa.app.preparando_proveedor() { return }
+    if avanzar {
+        t.mesa.app.vigilar_preparacion()
+        if animar {
+            let ahora = std.sys.Clock.now()
+            if t.fondo.animando() { let _ = t.fondo.avanzar_animacion(mut t.superficie.inner.window, hilo, ahora) }
+            t.mesa.app.cuadro_giro = (t.mesa.app.cuadro_giro + 1) % 8
+            t.ensuciar()
+        }
+    }
+    t.paso_pendiente = true
+    Java.pedir(PEDIR_REINTENTO, [])
+}
+
 /// Lo que mandó la Actividad.
 priv fn Telefono.de_java(mut t: Telefono, que: i32, datos: [u8]) needs { Java, ui.WindowHost, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
     if que == EV_REINTENTO || que == EV_DESPERTAR || que == EV_LATIDO {
@@ -405,6 +426,10 @@ priv fn Telefono.de_java(mut t: Telefono, que: i32, datos: [u8]) needs { Java, u
             if t.mesa.app.movil.base_ocupada { Java.pedir(PEDIR_REINTENTO, []) }
         }
     }
+    if que == EV_REINTENTO || que == EV_DESPERTAR {
+        t.paso_pendiente = false
+        t.paso_corto(true)
+    }
     if que == EV_NOVEDADES {
         for n in move tomar_novedades() { t.hacer(.Red { novedad: move n }) }
     } else if que == AVISO_HILO {
@@ -412,6 +437,8 @@ priv fn Telefono.de_java(mut t: Telefono, que: i32, datos: [u8]) needs { Java, u
     } else if que == EV_ATRAS {
         let atras = datos.len() > 0 && datos[0] == 1
         t.mesa.app.fondo_movil(atras)
+        t.paso_pendiente = false
+        if !atras { t.paso_corto(false) }
         if atras {
             t.mesa.app.cerrar_secreto_adjunto()
             // Android puede terminar el proceso antes del próximo latido o
@@ -559,6 +586,7 @@ priv fn Telefono.cuadro(mut t: Telefono, ventana: u64) needs { Java, ui.WindowHo
     for doc in envio.documentos { Java.pedir(PEDIR_HTML_DOCUMENTO, std.bytes.of_str(doc)) }
     if !envio.plano.is_empty() { Java.pedir(PEDIR_HTML_PLANO, std.bytes.of_str(envio.plano)) }
     if !t.mesa.app.ordenes.is_empty() { t.despachar() }
+    t.paso_corto(false)
     t.superficie.show(ventana)
 }
 

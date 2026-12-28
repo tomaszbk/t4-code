@@ -26,36 +26,36 @@ priv fn con(direccion: str, rutas: [str]) -> Servidor {
 
 test "las direcciones van de la más directa a la que más vueltas da" {
     let casos: Vec<(str, u64)> = [
-        ("http://127.0.0.1:3773", 0), ("http://192.168.1.11:3773", 1), ("http://10.0.0.4:3773", 1), ("http://mac.local:3773", 1), ("http://mac.lan", 1)
-        ("http://100.64.0.5:3773", 2), ("https://mac.red.ts.net", 2), ("https://100.128.0.1", 3), ("https://t3.ejemplo.com", 3), ("https://prod-1.t3coderelay.com", 4)
+        ("http://127.0.0.1:3773", 0), ("http://192.168.1.79:3773", 1), ("http://10.0.0.4:3773", 1), ("http://mac.local:3773", 1), ("http://mac.lan", 1)
+        ("http://100.112.36.63:3773", 2), ("https://mac.red.ts.net", 2), ("https://100.128.0.1", 3), ("https://t3.ejemplo.com", 3), ("https://prod-1.t3coderelay.com", 4)
     ]
     for c in casos { assert lejania(c.0) == c.1 }
-    let s = con("https://prod-1.t3coderelay.com", ["https://mac.red.ts.net", "http://192.168.1.10:3773"])
-    assert s.direcciones() == ["http://192.168.1.10:3773", "https://mac.red.ts.net", "https://prod-1.t3coderelay.com"]
+    let s = con("https://prod-1.t3coderelay.com", ["https://mac.red.ts.net", "http://192.168.1.78:3773"])
+    assert s.direcciones() == ["http://192.168.1.78:3773", "https://mac.red.ts.net", "https://prod-1.t3coderelay.com"]
     // Entrar por otra no pierde la que se deja.
     let otra = s.por("https://mac.red.ts.net")
     assert otra.direccion == "https://mac.red.ts.net" && otra.direcciones() == s.direcciones() && otra.por(s.direccion).direcciones() == s.direcciones()
 }
 
 test "lo que informa la computadora reemplaza lo aprendido y nunca saca la credencial a una red común" {
-    let informadas: Vec<str> = ["http://192.168.1.11:3773", "http://100.64.0.5:3773", "https://mac.red.ts.net"]
-    let tailscale: Vec<str> = ["http://100.64.0.5:3773", "https://mac.red.ts.net"]
+    let informadas: Vec<str> = ["http://192.168.1.79:3773", "http://100.112.36.63:3773", "https://mac.red.ts.net"]
+    let tailscale: Vec<str> = ["http://100.112.36.63:3773", "https://mac.red.ts.net"]
     // Vinculada por el relay: por `http` solo Tailscale, que ya va cifrado.
     let relay = con("https://prod-1.t3coderelay.com", [])
     relay.rutas = relay.aprender(informadas, tailscale)
-    assert relay.direcciones() == ["http://100.64.0.5:3773", "https://mac.red.ts.net", "https://prod-1.t3coderelay.com"]
+    assert relay.direcciones() == ["http://100.112.36.63:3773", "https://mac.red.ts.net", "https://prod-1.t3coderelay.com"]
     // Una 100.64 que no es de Tailscale es la red de otro.
-    assert con("https://prod-1.t3coderelay.com", []).aprender(["http://100.64.0.5:3773"], []).len() == 1
+    assert con("https://prod-1.t3coderelay.com", []).aprender(["http://100.112.36.63:3773"], []).len() == 1
     // Vinculada por la red local, que ya era `http`.
-    let casa = con("http://192.168.1.10:3773", [])
+    let casa = con("http://192.168.1.78:3773", [])
     casa.rutas = casa.aprender(informadas, tailscale)
-    assert casa.direcciones().len() == 4 && casa.rutas[0] == Ruta { direccion: "http://192.168.1.10:3773" }
+    assert casa.direcciones().len() == 4 && casa.rutas[0] == Ruta { direccion: "http://192.168.1.78:3773" }
     // Vinculada de nuevo por `https`, la credencial nueva no vuelve a salir a la vista.
-    assert casa.revinculado("https://mac.red.ts.net").direcciones() == ["https://mac.red.ts.net", "http://100.64.0.5:3773"]
+    assert casa.revinculado("https://mac.red.ts.net").direcciones() == ["https://mac.red.ts.net", "http://100.112.36.63:3773"]
     // Cambió de red: se va lo que ya no informa y queda la del vínculo.
     casa = casa.por("https://mac.red.ts.net")
     casa.rutas = casa.aprender(["http://10.0.0.9:3773"], [])
-    assert casa.direcciones() == ["http://192.168.1.10:3773", "http://10.0.0.9:3773", "https://mac.red.ts.net"]
+    assert casa.direcciones() == ["http://192.168.1.78:3773", "http://10.0.0.9:3773", "https://mac.red.ts.net"]
 }
 
 test "entra por la primera que conteste ser esa computadora" {
@@ -154,7 +154,7 @@ test "las direcciones aprendidas quedan guardadas y llegan a la conexión" {
         let ruta = tmp.join("t4.db")?
         let b = Banco.nuevo("/h", ruta)
         b.mesa.app.t3.casa = "/no/existe"
-        for (id, d) in [("mac", "http://192.168.1.10:3773"), ("asus", "https://prod-1.t3coderelay.com")] {
+        for (id, d) in [("mac", "http://192.168.1.78:3773"), ("asus", "https://prod-1.t3coderelay.com")] {
             b.avisar_de("", .Sumado { servidor: Servidor { id: id.clone(), direccion: d.clone(), nombre: id.clone() } })
         }
         b.mesa.app.ordenes.clear()
@@ -171,14 +171,14 @@ test "las direcciones aprendidas quedan guardadas y llegan a la conexión" {
         b.mesa.app.sumar_ruta("aca", "https://aca.red.ts.net")
         assert b.mesa.app.equipos[2].servidor.rutas.is_empty()
         b.avisar_de("mac", .Entro { direccion: "https://mac.red.ts.net" })
-        b.avisar_de("mac", .Configurado { config: leer_config(cur(r#"{"directEndpoints":[{"kind":"lan","httpBaseUrl":"http://192.168.1.11:3773/"}]}"#))? })
+        b.avisar_de("mac", .Configurado { config: leer_config(cur(r#"{"directEndpoints":[{"kind":"lan","httpBaseUrl":"http://192.168.1.79:3773/"}]}"#))? })
         // Un servidor viejo no las informa: no se olvida nada.
         b.avisar_de("mac", .Configurado { config: leer_config(cur("{}"))? })
         b.mesa.app.guardar(false)
         let db = Almacen.abrir(ruta)?
         defer Almacen.cerrar(move db)
         let mac = db.servidores()?[0].clone()
-        assert mac.direccion == "https://mac.red.ts.net" && mac.direcciones() == ["http://192.168.1.10:3773", "http://192.168.1.11:3773", "https://mac.red.ts.net"]
+        assert mac.direccion == "https://mac.red.ts.net" && mac.direcciones() == ["http://192.168.1.78:3773", "http://192.168.1.79:3773", "https://mac.red.ts.net"]
         db.olvidar_servidor("mac")?
         db.guardar_servidor(Servidor { id: "mac", direccion: "http://x", nombre: "Mac" })?
         assert db.servidores()?[1].rutas.is_empty()

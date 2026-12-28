@@ -280,7 +280,7 @@ test "los accesos del hilo entran junto al panel derecho aun con la ventana ango
     }
 }
 
-test "Detalles se abre a pedido y recuerda la elección en escritorio" {
+test "Detalles se abre por defecto y recuerda la elección en escritorio" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.with_prefix("t4-detalles-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
@@ -291,15 +291,15 @@ test "Detalles se abre a pedido y recuerda la elección en escritorio" {
         b.avisar(.Lista { proyectos: [], hilos: [Hilo { id: "h", proyecto: "p", titulo: "Prueba" }] })
         b.estirar(1512.0, 945.0)
         b.tocar("$LISTA/hilo-s1:h")
-        assert b.mesa.app.ficha_cabe && !b.se_ve("flotante/ficha")
+        assert b.mesa.app.ficha_cabe && b.se_ve("flotante/ficha") && !b.mesa.app.sin_ficha
         b.tocar("$CHAT/cabeza/ficha")
-        assert b.se_ve("flotante/ficha")
+        assert !b.se_ve("flotante/ficha") && b.mesa.app.sin_ficha
         let otra = App.nueva("/h", db)
         otra.cargar()
-        assert !otra.sin_ficha
+        assert otra.sin_ficha
         b.tocar("$CHAT/cabeza/ficha")
         otra.cargar()
-        assert otra.sin_ficha && !b.se_ve("flotante/ficha")
+        assert !otra.sin_ficha && b.se_ve("flotante/ficha")
     }
 }
 

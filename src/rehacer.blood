@@ -2,7 +2,7 @@
 namespace t4
 
 /// Hasta dónde se vuelve. `archivos`: también se pueden dejar como estaban.
-@derive(Eq, Show) pub struct PuntoDeVuelta { pub id: str, pub ambito: str, pub archivos: bool }
+@derive(Eq, Show) pub struct PuntoDeVuelta { pub id: str, pub ambito: str, pub carpeta: str = "", pub archivos: bool }
 
 @derive(std.Default) pub struct Rehacer {
     /// El mensaje, y la clave de su hilo.
@@ -58,11 +58,24 @@ pub fn App.tocar_rehacer(mut s: App, t: ToqueRehacer) needs { std.sys.Random, st
             if s.rehacer.de != clave_de(s.servidor, s.hilo) || !s.conectada() || !s.trabajando().is_empty() || s.rehacer.en_curso() { return }
             let para = Para { id: uuid(), hilo: s.hilo.clone() }
             s.rehacer.pedido = para.id.clone()
-            let kai = s.abierto() is .Some(h) && s.es_copia_kai(h)
-            let clave = s.pedir(orden_rehacer(para, p, archivos && p.archivos && !kai))
+            let restaurar = archivos && s.restaura_archivos(p)
+            let clave = s.pedir(orden_rehacer(para, p, restaurar))
             s.enviados.push(Enviado { clave, que: .Vuelta })
         },
     }
+}
+
+/// También se comprueba al confirmar: otro hilo pudo empezar a usar la copia.
+/// T3 verifica además las rutas reales, las sesiones y las excepciones de subagentes.
+priv fn App.restaura_archivos(s: App, p: PuntoDeVuelta) -> bool {
+    let h = s.abierto() ?? return false
+    if !p.archivos || h.copia.is_empty() || h.copia != p.carpeta || s.es_copia_kai(h) { return false }
+    for otro in s.hilos {
+        if otro.servidor != h.servidor || otro.id == h.id { continue }
+        let ruta = if !otro.copia.is_empty() { otro.copia.clone() } else if s.proyecto_de(otro) is .Some(q) { q.ruta.clone() } else { return false }
+        if ruta.is_empty() || ruta == h.copia || ruta.starts_with("${h.copia}/") || h.copia.starts_with("$ruta/") { return false }
+    }
+    true
 }
 
 /// Solo se pregunta si hay cambios que el punto permite restaurar.
@@ -78,8 +91,7 @@ pub fn App.llegaron_vueltas(mut s: App, de: str, hilo: str, r: Contestacion) nee
         s.aviso = "The thread has changed. Select a message to rewind again."
         return
     }
-    let kai = s.abierto() is .Some(h) && s.es_copia_kai(h)
-    if p.archivos && !kai {
+    if s.restaura_archivos(p) {
         s.modal = .Rehacer
     } else {
         s.rehacer.punto = .Some(PuntoDeVuelta { archivos: false, ..p })
@@ -102,19 +114,32 @@ pub fn punto_antes_de(valor: str, corrida: str) -> Option<PuntoDeVuelta> fails {
     for r in corridas { if r.1 < orden { van = std.num.max(van, r.1) } }
     // Los de otros repositorios que toca el hilo no dicen dónde está la conversación.
     let ajenos: Vec<str> = []
-    cada(c, "checkpointScopes") { a => if txt(a, "repositoryPath").len() > 0 { ajenos.push(txt(a, "id")) } }?
+    let carpetas: Vec<(str, str)> = []
+    cada(c, "checkpointScopes") { a =>
+        if hay(a, "repositoryPath") is .Some(_) { ajenos.push(txt(a, "id")) }
+        else { carpetas.push((txt(a, "id"), txt(a, "cwd"))) }
+    }?
     let punto: Option<PuntoDeVuelta> = .None
+    let cambios: Vec<str> = []
     cada(c, "checkpoints") { k =>
         let (ambito, estado, sin_archivos) = (txt(k, "scopeId"), txt(k, "status"), si(k, "conversationOnly"))
-        let es = if hay(k, "appRunOrdinal") is .Some(n) { n.as_u64()? == van } else { k.u64_or("ordinalWithinScope", 0)? == van && (van == 0 || sin_archivos) }
-        if es && estado != "stale" && !ajenos.contains(ambito) {
-            // T3 manda filesTotal.count cuando la lista de archivos llega recortada.
-            let tiene = hay(k, "filesTotal") is .Some(t) && t.u64_or("count", 0)? > 0
-            if !tiene && hay(k, "files") is .Some(lista) { tiene = (try lista.index(0)) is .Ok(_) }
-            punto = .Some(PuntoDeVuelta { id: txt(k, "id"), ambito, archivos: estado == "ready" && !sin_archivos && tiene })
+        if estado != "stale" && !ajenos.contains(ambito) {
+            let ordinal = hay(k, "appRunOrdinal")
+            let n = if ordinal is .Some(x) { x.as_u64()? } else { k.u64_or("ordinalWithinScope", 0)? }
+            if n == van && (ordinal is .Some(_) || van == 0 || sin_archivos) {
+                let carpeta = ""
+                for a in carpetas { if a.0 == ambito { carpeta = a.1.clone() } }
+                punto = .Some(PuntoDeVuelta { id: txt(k, "id"), ambito, carpeta, archivos: estado == "ready" && !sin_archivos })
+            } else if n > van && estado == "ready" && !sin_archivos && !cambios.contains(ambito) {
+                // Los archivos describen el turno que se deshace. La base inicial siempre trae [].
+                let tiene = hay(k, "filesTotal") is .Some(t) && t.u64_or("count", 0)? > 0
+                if !tiene && hay(k, "files") is .Some(lista) { tiene = (try lista.index(0)) is .Ok(_) }
+                if tiene { cambios.push(ambito) }
+            }
         }
     }?
-    punto
+    let p = punto ?? return .None
+    .Some(PuntoDeVuelta { archivos: p.archivos && cambios.contains(p.ambito), ..p })
 }
 
 /// La corrida se deshizo: se va lo que dijo.
