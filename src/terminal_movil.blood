@@ -1,15 +1,9 @@
-/// En el teléfono se elige primero la sesión. Consultar el listado o volver al chat
-/// no crea ni mata un proceso. La pantalla, el protocolo y los scripts son los de Consola.
+/// Compatibilidad con los eventos del puente de Android. La terminal interactiva
+/// solo está disponible en escritorio y no recibe teclado en el teléfono.
 namespace t4
-
-pub struct DatosTerminal { id: str, comando: str, carpeta: str, ocupada: bool }
 
 pub struct TerminalMovil {
     lista: str = ""
-    datos: Vec<DatosTerminal> = []
-    esperando: bool = false
-    script: str = ""
-    error: str = ""
     /// Cada attach cambia de número, incluso al volver al mismo hilo.
     sesion: u64 = 0
     teclado: bool = false
@@ -18,10 +12,6 @@ pub struct TerminalMovil {
 
 pub fn TerminalMovil.ocultar_lista(mut t: TerminalMovil) {
     t.lista = ""
-    t.esperando = false
-    t.script = ""
-    t.error = ""
-    t.datos = []
 }
 
 pub fn App.eligiendo_terminal(s: App) -> bool {
@@ -29,13 +19,8 @@ pub fn App.eligiendo_terminal(s: App) -> bool {
 }
 
 pub fn App.listar_terminales(mut s: App) {
-    if s.abierto() is .None || s.lugar_de_trabajo() is .None { return }
     s.consola.movil.ocultar_lista()
-    s.consola.movil.lista = clave_de(s.servidor, s.hilo)
-    s.consola.movil.control = false
-    if !(s.enlace() is .EnLinea) { return }
-    s.consola.movil.esperando = true
-    s.consultar_terminales("")
+    if !s.movil.activo && s.abierto() is .Some(_) && s.lugar_de_trabajo() is .Some(_) { s.consultar_terminales("") }
 }
 
 pub fn App.volver_de_terminal(s: App) -> Msg {
@@ -74,115 +59,10 @@ pub fn App.tecla_terminal(mut s: App, codigo: i32, mods: u32) needs { std.sys.Cl
 }
 
 pub fn App.evento_terminal(mut s: App, ev: ui.engine.HostEvent) needs { std.sys.Clock } {
+    if !s.acepta_teclado() { return }
     let metrica = s.consola.pantalla.metrics
     let medida = metrica.grid_for(s.consola.ancho, s.consola.alto)
     let contexto = ui.terminal.InputContext { platform: .Other }
     let entrada = ui.terminal.translate_host_event(ev, metrica, medida, 0.0, 0.0, contexto, "", mut s.consola.entrada)
     if move entrada is .Some(q) && !(q is .OpenFind) { s.a_la_consola(q) }
-}
-
-priv fn detalle_terminal(e: Estilos, nombre: str, detalle: str, mut v: ui.View<Msg>) {
-    let ancho = e.ancho - 92.0
-    v.col("datos", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
-        v.text_box("nombre", encajar(nombre, v.lookup_style(e.renglon).font, 14.0 * e.k, ancho, mut v), .Fill, .Hug, e.renglon)
-        if !detalle.is_empty() {
-            v.text_box("detalle", encajar(detalle.replace("\n", " "), v.lookup_style(e.detalle).font, 12.0 * e.k, ancho, mut v), .Fill, .Hug, e.detalle)
-        }
-    }
-}
-
-priv fn lista_de_terminales(s: App, e: Estilos, mut v: ui.View<Msg>) {
-    let lista = s.consola.movil
-    arriba(s, e, term(.Volver), "Terminal · ${s.titulo_a_la_vista()}", s.donde_estoy(), 1, mut v) { mut v =>
-        if !lista.esperando { boton_de_cabeza(e, "recargar", .Recargar, "Refresh terminals", false, term(.Lista), mut v) }
-    }
-    v.scroll("sesiones", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(12.0), gap: 4.0 }) { mut v =>
-        if !(s.enlace() is .EnLinea) { v.text("estado", "Not connected", e.apagado); return }
-        if lista.esperando { v.text("estado", "Checking terminals…", e.apagado); return }
-        if !lista.error.is_empty() { v.text_box("error", corto(lista.error, 150), .Fill, .Hug, e.chico_mal) }
-        for p in s.consola.pestanas {
-            if p.clave != lista.lista { continue }
-            for id in p.ids {
-                let nombre = nombre_de_terminal(id)
-                let detalle = ""
-                for d in lista.datos { if d.id == id {
-                    if !d.comando.is_empty() && d.comando != "Terminal ${numero_de_terminal(id)}" { nombre = "$nombre · ${d.comando}" }
-                    detalle = if d.ocupada { "Task running" } else { "Ready" }
-                    if !d.carpeta.is_empty() { detalle = "$detalle · ${d.carpeta}" }
-                } }
-                let actual = id == p.actual
-                v.row("p-$id", ui.Box { w: .Fill, h: .Fixed { pt: 54.0 * e.k }, gap: 10.0, align: .Center, style: if actual { e.fila_elegida } else { e.fila }, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
-                    v.on_click(term(.Mirar { id: id.clone() }))
-                    v.describe(0, "Resume $nombre $detalle")
-                    icono(e, "icono", .Terminal, .Texto, 16.0, mut v)
-                    detalle_terminal(e, nombre, detalle, mut v)
-                }
-            }
-        }
-        if s.entra_otra_terminal() {
-            fila_con_icono(e, "nueva", (.Mas, .Texto, 16.0), "New terminal", e.fila, term(.Abrir), mut v)
-        }
-        scripts(s, e, mut v)
-    }
-}
-
-priv fn acciones_de_terminal(c: Consola, e: Estilos, en_linea: bool, mut v: ui.View<Msg>) {
-    boton_de_cabeza(e, "sesiones", .Terminal, "Terminals and project scripts", false, term(.Lista), mut v)
-    if en_linea { boton_de_cabeza(e, "cerrar", .Borrar, "Close ${nombre_de_terminal(c.terminal)}", false, term(.Terminar { id: c.terminal.clone() }), mut v) }
-}
-
-priv fn terminal_movil(s: App, e: Estilos, mut v: ui.View<Msg>) {
-    let c = s.consola
-    v.col("consola", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-        if s.eligiendo_terminal() { return lista_de_terminales(s, e, mut v) }
-        let nombre = nombre_de_terminal(c.terminal)
-        let en_linea = s.enlace() is .EnLinea
-        let titulo = "$nombre · ${s.titulo_a_la_vista()}"
-        // En apaisado el teclado puede dejar menos de tres renglones si se conserva el encabezado.
-        let compacta = e.alto < 145.0 && e.ancho >= 480.0
-        if !compacta {
-            arriba(s, e, term(.Alternar), titulo, s.donde_estoy(), 2, mut v) { mut v =>
-                acciones_de_terminal(c, e, en_linea, mut v)
-            }
-        }
-        v.stack("pantalla", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-            v.on_click(term(.Teclado))
-            v.describe(0, "Show terminal keyboard")
-            ui.terminal.view_pane(c.pantalla, mut v)
-        }
-        v.row("teclas", ui.Box { w: .Fill, h: .Fixed { pt: 48.0 }, align: .Center, pad: ui.Insets.xy(4.0, 2.0), gap: 3.0, style: e.arriba }) { mut v =>
-            if compacta {
-                boton_de_cabeza(e, "volver", .Atras, "Back to chat", false, term(.Alternar), mut v)
-                acciones_de_terminal(c, e, en_linea, mut v)
-            }
-            if !en_linea { v.text("estado", "Not connected", e.apagado); return }
-            if !(c.estado is .Viva) {
-                let como = match c.estado {
-                    .Conectando => "Connecting…",
-                    .Terminada { codigo } => if codigo.is_empty() { "Exited" } else { "Exited with code $codigo" },
-                    .Rota { motivo } => corto(motivo, 90),
-                    .Viva => "",
-                }
-                v.text_box("estado", como, .Fill, .Hug, if c.estado is .Rota { .. } { e.chico_mal } else { e.apagado })
-                if !(c.estado is .Conectando) { v.button_styled("reabrir", "Start again", e.boton, term(.Reabrir)) }
-                return
-            }
-            if c.pantalla.overlay is .SafePaste(p) {
-                v.text_box("pregunta", "Paste ${p.line_count} lines?", .Fill, .Hug, e.chico)
-                v.button_styled("cancelar", "Cancel", e.boton, term(.NoPegar))
-                v.button_styled("confirmar", "Paste", e.principal, term(.ConfirmarPegado))
-                return
-            }
-            let estilo = v.style(ui.Style { pad: ui.Insets.zero(), font: ui.Font.sized(std.num.min(13.0 * e.k, 13.0), ui.FACE_MEDIUM), ..v.lookup_style(e.boton) })
-            let elegido = v.style(ui.Style { pad: ui.Insets.zero(), font: v.lookup_style(estilo).font, ..v.lookup_style(e.principal) })
-            let alto = ui.Sizing.Fixed { pt: 44.0 }
-            v.button_box("esc", "Esc", .Fill, alto, estilo, term(.Tecla { codigo: ui.engine.HOST_KEY_ESCAPE }))
-            v.button_box("tab", "Tab", .Fill, alto, estilo, term(.Tecla { codigo: ui.engine.HOST_KEY_TAB }))
-            v.button_box("ctrl", "Ctrl", .Fill, alto, if c.movil.control { elegido } else { estilo }, term(.Control))
-            for x in [("←", ui.engine.HOST_KEY_LEFT), ("↑", ui.engine.HOST_KEY_UP), ("↓", ui.engine.HOST_KEY_DOWN), ("→", ui.engine.HOST_KEY_RIGHT)] {
-                v.button_box(x.0, x.0, .Fill, alto, estilo, term(.Tecla { codigo: x.1 }))
-            }
-            v.button_box("pegar", "Paste", .Fixed { pt: 49.0 }, alto, estilo, term(.Portapapeles))
-        }
-    }
 }

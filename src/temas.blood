@@ -1,0 +1,308 @@
+/// El esquema de colores es independiente del modo (Sistema, Claro u Oscuro).
+namespace t4
+
+@derive(Copy, Eq, Show) pub enum Esquema { Carbon, T3, Tokyo, Catppuccin, Nord, Rose, Gruvbox, Personal }
+
+priv const TEMAS: [Esquema; 7] = [.Carbon, .T3, .Tokyo, .Catppuccin, .Nord, .Rose, .Gruvbox]
+
+pub fn Esquema.id(t: Esquema) -> str {
+    match t {
+        .Carbon => "t4-charcoal", .T3 => "t3-default", .Tokyo => "tokyo-night", .Catppuccin => "catppuccin",
+        .Nord => "nord", .Rose => "rose-pine", .Gruvbox => "gruvbox", .Personal => "custom",
+    }
+}
+
+priv struct TemaImportado { nombre: str, oscuro: Paleta, claro: Paleta }
+
+pub fn Preferencias.nombre_tema(p: Preferencias, t: Esquema, oscuro: bool) -> str {
+    match t {
+        .Carbon => "T4 Charcoal", .T3 => "T3 Default", .Tokyo => "Tokyo Night",
+        .Catppuccin => if oscuro { "Catppuccin Mocha" } else { "Catppuccin Latte" },
+        .Nord => "Nord", .Rose => if oscuro { "Rosé Pine" } else { "Rosé Pine Dawn" }, .Gruvbox => "Gruvbox",
+        .Personal => if p.personal is .Some(x) { x.nombre.clone() } else { "Custom" },
+    }
+}
+
+priv fn rgb_tema(c: ui.Color) -> u32 {
+    (ui.linear_to_srgb_u8(c.r).to_u32() << 16) | (ui.linear_to_srgb_u8(c.g).to_u32() << 8) | ui.linear_to_srgb_u8(c.b).to_u32()
+}
+
+pub fn App.paleta_actual(s: App) -> Paleta { paleta_de(s.prefiere, s.prefiere.esquema, s.oscuro, s.movil.activo) }
+
+priv fn paleta_de(p: Preferencias, t: Esquema, oscuro: bool, movil: bool) -> Paleta {
+    if t is .Carbon { return paleta(oscuro, movil) }
+    let resultado = if t is .Personal {
+        let .Some(x) = p.personal else { return paleta(oscuro, movil) }
+        if oscuro { x.oscuro.clone() } else { x.claro.clone() }
+    } else { derivar(gama(t, oscuro), oscuro) }
+    if movil {
+        resultado.barra = resultado.fondo
+        resultado.encabezado = resultado.tarjeta
+    }
+    resultado
+}
+
+/// Las bases de cada familia. Los demás roles se derivan igual que al importar.
+priv struct Gama {
+    fondo: u32, barra: u32, superficie: u32, mensaje: u32, texto: u32
+    acento: u32, azul: u32, agua: u32, violeta: u32, verde: u32, amarillo: u32, rojo: u32
+    borde: Option<u32> = .None, apagado: Option<u32> = .None, codigo: Option<u32> = .None
+    encabezado: Option<u32> = .None, encima: Option<u32> = .None, elegida: Option<u32> = .None
+    entrada: Option<u32> = .None, sobre_acento: Option<u32> = .None
+}
+
+priv fn gama(t: Esquema, oscuro: bool) -> Gama {
+    match t {
+        .Tokyo => if oscuro {
+            Gama { fondo: 0x1a1b26, barra: 0x16161e, superficie: 0x24283b, mensaje: 0x292e42, texto: 0xc0caf5, acento: 0x7aa2f7, azul: 0x7dcfff, agua: 0x2ac3de, violeta: 0xbb9af7, verde: 0x9ece6a, amarillo: 0xe0af68, rojo: 0xf7768e }
+        } else {
+            Gama { fondo: 0xe1e2e7, barra: 0xd6d8df, superficie: 0xebecef, mensaje: 0xd4d7e3, texto: 0x343b58, acento: 0x2e7de9, azul: 0x2959aa, agua: 0x007197, violeta: 0x7847bd, verde: 0x587539, amarillo: 0x8c6c3e, rojo: 0xf52a65 }
+        },
+        .Catppuccin => if oscuro {
+            Gama { fondo: 0x1e1e2e, barra: 0x181825, superficie: 0x242438, mensaje: 0x313244, texto: 0xcdd6f4, acento: 0xcba6f7, azul: 0x89b4fa, agua: 0x89dceb, violeta: 0xb4befe, verde: 0xa6e3a1, amarillo: 0xf9e2af, rojo: 0xf38ba8 }
+        } else {
+            Gama { fondo: 0xeff1f5, barra: 0xe6e9ef, superficie: 0xf7f8fc, mensaje: 0xdce0e8, texto: 0x4c4f69, acento: 0x8839ef, azul: 0x1e66f5, agua: 0x04a5e5, violeta: 0x7287fd, verde: 0x40a02b, amarillo: 0xdf8e1d, rojo: 0xd20f39 }
+        },
+        .Nord => if oscuro {
+            Gama { fondo: 0x2e3440, barra: 0x292e39, superficie: 0x373e4c, mensaje: 0x3b4252, texto: 0xeceff4, acento: 0x88c0d0, azul: 0x81a1c1, agua: 0x8fbcbb, violeta: 0xb48ead, verde: 0xa3be8c, amarillo: 0xebcb8b, rojo: 0xbf616a }
+        } else {
+            Gama { fondo: 0xeceff4, barra: 0xe5e9f0, superficie: 0xf7f9fc, mensaje: 0xd8dee9, texto: 0x2e3440, acento: 0x39778b, azul: 0x5e81ac, agua: 0x326a76, violeta: 0x885786, verde: 0x4c753f, amarillo: 0x99621d, rojo: 0xbf616a }
+        },
+        .Rose => if oscuro {
+            Gama { fondo: 0x191724, barra: 0x1f1d2e, superficie: 0x26233a, mensaje: 0x2a273f, texto: 0xe0def4, acento: 0xc4a7e7, azul: 0x9ccfd8, agua: 0x31748f, violeta: 0xebbcba, verde: 0x86c8bb, amarillo: 0xf6c177, rojo: 0xeb6f92 }
+        } else {
+            Gama { fondo: 0xfaf4ed, barra: 0xf2e9e1, superficie: 0xfffaf3, mensaje: 0xf2e9e1, texto: 0x575279, acento: 0x907aa9, azul: 0x286983, agua: 0x56949f, violeta: 0x907aa9, verde: 0x39796e, amarillo: 0xea9d34, rojo: 0xb4637a }
+        },
+        .Gruvbox => if oscuro {
+            Gama { fondo: 0x282828, barra: 0x1d2021, superficie: 0x32302f, mensaje: 0x3c3836, texto: 0xebdbb2, acento: 0xfabd2f, azul: 0x83a598, agua: 0x8ec07c, violeta: 0xd3869b, verde: 0xb8bb26, amarillo: 0xfe8019, rojo: 0xfb4934 }
+        } else {
+            Gama { fondo: 0xfbf1c7, barra: 0xf2e5bc, superficie: 0xf9f5d7, mensaje: 0xebdbb2, texto: 0x3c3836, acento: 0xb57614, azul: 0x076678, agua: 0x427b58, violeta: 0x8f3f71, verde: 0x79740e, amarillo: 0xaf3a03, rojo: 0x9d0006 }
+        },
+        _ => if oscuro {
+            Gama { fondo: 0, barra: 0, superficie: 0x111111, mensaje: 0x141414, texto: 0xf5f5f5, acento: 0x346bf1, azul: 0x51a2ff, agua: 0x00a8a0, violeta: 0x9dabea, verde: 0x4cc38a, amarillo: 0xffb900, rojo: 0xff6467, borde: .Some(0x191919), apagado: .Some(0x818181), codigo: .Some(0x111111), encabezado: .Some(0x0a0a0a), entrada: .Some(0x1e1e1e), encima: .Some(0x131313), elegida: .Some(0x111111) }
+        } else {
+            Gama { fondo: 0xfcfcfc, barra: 0xfafafa, superficie: 0xffffff, mensaje: 0xf4f4f5, texto: 0x27272a, acento: 0x1b4ed8, azul: 0x1447e6, agua: 0x006f6b, violeta: 0x5a50c8, verde: 0x1f7a56, amarillo: 0xbb4d00, rojo: 0xc10007, borde: .Some(0xe4e4e7), apagado: .Some(0x71717b), codigo: .Some(0xffffff), entrada: .Some(0xd4d4d8), encima: .Some(0xfcfcfc), elegida: .Some(0xffffff) }
+        },
+    }
+}
+
+/// ui.Color ya está en RGB lineal.
+priv fn luz_tema(c: ui.Color) -> f32 { 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b }
+
+/// Mover sólo lo necesario hacia blanco o negro. Se prueba el valor ya redondeado a 8 bits.
+priv fn acercar_tema(color: u32, blanco: bool, limite: f32) -> u32 {
+    let extremo = if blanco { 0xffffffu32 } else { 0u32 }
+    let inicial = luz_tema(hex(color))
+    if (blanco && inicial >= limite) || (!blanco && inicial <= limite) { return color }
+    let (a, b) = (0.0f32, 1.0f32)
+    for _i in 0..9 {
+        let mitad = (a + b) / 2.0
+        let luz = luz_tema(hex(encima_de(color, extremo, mitad)))
+        if (blanco && luz >= limite) || (!blanco && luz <= limite) { b = mitad } else { a = mitad }
+    }
+    encima_de(color, extremo, b)
+}
+
+/// Se acotan incluso fondos importados incoherentes con el modo, para que exista
+/// una tinta común de contraste >= 5 en todas las superficies.
+priv fn superficie_tema(c: u32, oscuro: bool) -> ui.Color {
+    hex(acercar_tema(c, !oscuro, if oscuro { 0.14 } else { 0.42 }))
+}
+
+priv fn legible_tema(c: u32, oscuro: bool, luz: f32, minimo: f32) -> u32 {
+    acercar_tema(c, oscuro, (luz + 0.05) * (if oscuro { minimo } else { 1.0 / minimo }) - 0.05)
+}
+
+priv fn derivar(g: Gama, oscuro: bool) -> Paleta {
+    let fondo = superficie_tema(g.fondo, oscuro)
+    let barra = superficie_tema(g.barra, oscuro)
+    let tarjeta = superficie_tema(g.superficie, oscuro)
+    let burbuja = superficie_tema(g.mensaje, oscuro)
+    let encabezado = superficie_tema(g.encabezado ?? g.fondo, oscuro)
+    let codigo = superficie_tema(g.codigo ?? encima_de(g.fondo, g.barra, 0.6), oscuro)
+    let encima = superficie_tema(g.encima ?? encima_de(g.barra, g.texto, 0.06), oscuro)
+    let elegida = superficie_tema(g.elegida ?? encima_de(g.barra, g.acento, 0.16), oscuro)
+    let luz = luz_tema(fondo)
+    for c in [barra, tarjeta, burbuja, encabezado, codigo, encima, elegida] {
+        luz = if oscuro { std.num.max(luz, luz_tema(c)) } else { std.num.min(luz, luz_tema(c)) }
+    }
+    let texto = legible_tema(g.texto, oscuro, luz, 5.0)
+    let base = rgb_tema(fondo)
+    let borde = g.borde ?? encima_de(base, texto, 0.16)
+    let apagado = legible_tema(g.apagado ?? encima_de(base, texto, 0.68), oscuro, luz, 4.5)
+    let acento = legible_tema(g.acento, oscuro, luz, 3.0)
+    let la = luz_tema(hex(acento))
+    let sobre = legible_tema(g.sobre_acento ?? (if la < 0.18 { 0xffffff } else { 0 }), la < 0.18, la, 4.5)
+    let peligro = legible_tema(g.rojo, la >= 0.18, luz_tema(hex(sobre)), 4.5)
+    Paleta {
+        fondo, barra, tarjeta, encabezado, codigo, encima, elegida, burbuja
+        borde: hex(borde), raya: hex(encima_de(base, borde, 0.74)), compositor: tarjeta, compositor_borde: hex(g.entrada ?? borde)
+        texto, texto_asistente: legible_tema(encima_de(base, texto, 0.94), oscuro, luz, 4.5)
+        suave: legible_tema(encima_de(base, texto, 0.8), oscuro, luz, 4.5), apagado
+        tenue: legible_tema(encima_de(base, apagado, 0.92), oscuro, luz, 4.5), inerte: encima_de(rgb_tema(barra), apagado, 0.64)
+        acento, sobre_acento: sobre, enlace: legible_tema(g.azul, oscuro, luz, 4.5)
+        hilo_link: legible_tema(g.agua, oscuro, luz, 5.0), cita: legible_tema(g.acento, oscuro, luz, 5.0)
+        info: legible_tema(encima_de(g.azul, g.acento, 0.35), oscuro, luz, 4.5)
+        bien: legible_tema(g.verde, oscuro, luz, 4.5), aviso: legible_tema(g.amarillo, oscuro, luz, 4.5)
+        mal: legible_tema(g.rojo, oscuro, luz, 4.5), indigo: legible_tema(g.violeta, oscuro, luz, 4.5)
+        error: g.rojo, peligro: hex(peligro)
+    }
+}
+
+// --- Archivo exportado por T3 (ThemeFile v1) o ThemeDefinition de su biblioteca ---
+
+/// T3 guarda el OKLCH canónico en componentes normalizados y grados.
+priv fn cubo_tema(x: f32) -> f32 { x * x * x }
+
+priv fn oklch_tema(l: f32, c: f32, h: f32) -> u32 {
+    let a = c * std.f32.cos(h * 0.017453293)
+    let b = c * std.f32.sin(h * 0.017453293)
+    let x = cubo_tema(l + 0.39633778 * a + 0.21580376 * b)
+    let y = cubo_tema(l - 0.10556135 * a - 0.06385417 * b)
+    let z = cubo_tema(l - 0.08948418 * a - 1.29148555 * b)
+    rgb_tema(ui.Color {
+        r: 4.07674166 * x - 3.30771159 * y + 0.23096993 * z
+        g: -1.26843800 * x + 2.60975740 * y - 0.34131940 * z
+        b: -0.00419609 * x - 0.70341861 * y + 1.70761470 * z
+        a: 1.0
+    })
+}
+
+priv fn color_t3(valor: str, base: u32) -> Option<u32> {
+    let s = valor.trim()
+    if s.starts_with("#") {
+        let digitos = s[1..s.len()].clone()
+        let v = std.text.from_hex(if digitos.len() == 3 { "0$digitos" } else { digitos }) catch { std.Malformed { .. } => return .None }
+        if digitos.len() == 3 {
+            let (r, gb) = (v[0].to_u32(), v[1].to_u32())
+            return .Some(((r << 16) | ((gb >> 4) << 8) | (gb & 15)) * 17)
+        }
+        if v.len() != 3 && v.len() != 4 { return .None }
+        let rgb = (v[0].to_u32() << 16) | (v[1].to_u32() << 8) | v[2].to_u32()
+        return .Some(if v.len() == 4 { encima_de(base, rgb, v[3].to_f32() / 255.0) } else { rgb })
+    }
+    if !s.starts_with("oklch(") || !s.ends_with(")") { return .None }
+    let partes = s[6..s.len() - 1].clone().split("/")
+    if partes.is_empty() || partes.len() > 2 { return .None }
+    let componentes = [x.clone() for x in partes[0].trim().split(" ") if !x.is_empty()]
+    if componentes.len() != 3 { return .None }
+    let l = (std.num.parse_f64(componentes[0]) ?? return .None).to_f32()
+    let c = (std.num.parse_f64(componentes[1]) ?? return .None).to_f32()
+    let h = (std.num.parse_f64(componentes[2]) ?? return .None).to_f32()
+    let opacidad = if partes.len() == 2 { (std.num.parse_f64(partes[1].trim()) ?? return .None).to_f32() } else { 1.0 }
+    if !(l >= 0.0 && l <= 1.0 && c >= 0.0 && c <= 1.0 && h >= -360.0 && h <= 360.0 && opacidad >= 0.0 && opacidad <= 1.0) { return .None }
+    .Some(encima_de(base, oklch_tema(l, c, h), opacidad))
+}
+
+/// El formato web distingue "muted" (fondo) de "mutedForeground" (texto).
+/// También se admiten los nombres background/foreground de paletas simples.
+priv fn variante_t3(c: std.json.Cursor, oscuro: bool, semilla: std.json.Cursor) -> Option<Paleta> {
+    let g = gama(.T3, oscuro)
+    // Sólo el par de semillas del archivo genera una base nueva. Los roles
+    // parciales (también los de cada variante) se aplican sobre la base de T3.
+    if hay(semilla, "colors") is .Some(_) && hay(semilla, "canvas") is .Some(_) && hay(semilla, "accent") is .Some(_) {
+        g.fondo = color_t3(txt(semilla, "canvas"), g.fondo)?
+        g.acento = color_t3(txt(semilla, "accent"), g.fondo)?
+        g.superficie = encima_de(g.fondo, g.texto, 0.045)
+        g.barra = encima_de(g.fondo, g.texto, 0.025)
+        g.mensaje = encima_de(g.fondo, g.acento, 0.12)
+        g.azul = g.acento
+        g.agua = encima_de(g.agua, g.acento, 0.35)
+        g.violeta = encima_de(g.violeta, g.acento, 0.5)
+        g.encabezado = .None
+        g.borde = .None
+        g.entrada = .None
+        g.codigo = .None
+        g.encima = .None
+        g.elegida = .None
+        g.apagado = .None
+    }
+    // Los colores con alfa se componen sobre el lienzo, sin depender del orden del JSON.
+    let fondo = txt(c, "canvas")
+    if fondo.is_empty() { fondo = txt(c, "background") }
+    if !fondo.is_empty() { g.fondo = color_t3(fondo, g.fondo)? }
+    let hay_color = false
+    let campos = c
+    while (campos.next_field() ?? return .None) is .Some(f) {
+        let clave = std.text.from_utf8_slice(f.key_raw) ?? return .None
+        if clave == "id" || clave == "version" || clave == "appearance" || clave == "label" || clave == "name" || clave == "variants" { continue }
+        let valor = f.value.as_str() ?? return .None
+        let rgb = color_t3(valor, g.fondo)?
+        match clave {
+            "canvas" | "background" => (),
+            "accent" => g.acento = rgb,
+            "text" => g.texto = rgb,
+            "foreground" => if hay(c, "text") is .None { g.texto = rgb },
+            "surface" => g.superficie = rgb,
+            "toolbar" => g.encabezado = .Some(rgb),
+            "sidebar" => g.barra = rgb,
+            "border" => g.borde = .Some(rgb),
+            "input" => g.entrada = .Some(rgb),
+            "muted" => if hay(c, "textMuted") is .None && hay(c, "mutedForeground") is .None { g.apagado = .Some(rgb) },
+            "textMuted" => g.apagado = .Some(rgb),
+            "mutedForeground" => if hay(c, "textMuted") is .None { g.apagado = .Some(rgb) },
+            "accentForeground" => g.sobre_acento = .Some(rgb),
+            "sidebarRowHover" => g.encima = .Some(rgb),
+            "sidebarRowSelected" => g.elegida = .Some(rgb),
+            "messageSurface" => g.mensaje = rgb,
+            "message" => if hay(c, "messageSurface") is .None { g.mensaje = rgb },
+            "codeBackground" => g.codigo = .Some(rgb),
+            "updateForeground" => g.azul = rgb,
+            "errorForeground" => g.rojo = rgb,
+            "warningForeground" => g.amarillo = rgb,
+            "success" => g.verde = rgb,
+            // Roles válidos de T3 sin tinta independiente en Paleta.
+            "chrome" | "toolbarForeground" | "toolbarBorder" | "toolbarControl" | "toolbarControlForeground" | "toolbarControlHover"
+            | "surfaceRaised" | "surfaceOverlay" | "focus" | "secondary" | "secondaryForeground" | "placeholder" | "secondaryLabel" | "iconMuted"
+            | "error" | "errorSurface" | "warning" | "warningSurface" | "update" | "updateSurface" | "accentSurface" | "accentSurfaceForeground"
+            | "messageForeground" | "messageAction" | "messageActionForeground" | "messageActionHover" | "codeForeground"
+            | "searchMatchBackground" | "searchMatchForeground" | "searchMatchActiveBackground" | "searchMatchActiveForeground"
+            | "sidebarForeground" | "sidebarMutedForeground" | "sidebarControlSurface" | "sidebarRowActive" | "sidebarBorder"
+            | "terminalBackground" | "terminalForeground" | "terminalCursor" | "terminalSelection" | "terminalScrollbar" | "terminalScrollbarHover" => (),
+            _ => return .None,
+        }
+        hay_color = true
+    }
+    if !hay_color { return .None }
+    .Some(derivar(g, oscuro))
+}
+
+priv fn importar_tema(json: str) -> Option<TemaImportado> {
+    if json.is_empty() || json.len() > 262144 { return .None }
+    let lector = std.json.Cursor.new(json)
+    lector.skip_value() ?? return .None
+    if !lector.at_end() { return .None }
+    let c = std.json.Cursor.new(json)
+    if hay(c, "version") is .Some(v) && (v.as_u64() ?? 0) != 1 { return .None }
+    let nombre = txt(c, "name")
+    if nombre.is_empty() { nombre = txt(c, "label") }
+    nombre = nombre.trim()
+    if nombre.is_empty() { nombre = "Custom" }
+    if nombre.contains("\n") || nombre.contains("\r") { return .None }
+    let colores = hay(c, "colors") ?? c
+    let apariencia = txt(c, "appearance")
+    let oscuro = match apariencia {
+        "dark" => true, "light" => false,
+        "" => luz_tema(hex(color_t3(txt(colores, "canvas"), 0) ?? (color_t3(txt(colores, "background"), 0) ?? 0))) < 0.18,
+        _ => return .None,
+    }
+    let principal = variante_t3(colores, oscuro, c)?
+    // Si el archivo trae un solo modo, conservar el acento sobre la base de T3 para el otro.
+    let otra = gama(.T3, !oscuro)
+    otra.acento = principal.acento
+    let alternativa = derivar(otra, !oscuro)
+    if hay(c, "variants") is .Some(variantes) {
+        let lista = variantes
+        while (lista.next_field() ?? return .None) is .Some(f) {
+            let modo = std.text.from_utf8_slice(f.key_raw) ?? return .None
+            if modo != (if oscuro { "light" } else { "dark" }) { return .None }
+            alternativa = variante_t3(f.value, !oscuro, f.value)?
+        }
+    }
+    let nombre_corto = corto(nombre, 48)
+    if oscuro {
+        .Some(TemaImportado { nombre: nombre_corto, oscuro: principal, claro: alternativa })
+    } else {
+        .Some(TemaImportado { nombre: nombre_corto, oscuro: alternativa, claro: principal })
+    }
+}

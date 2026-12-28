@@ -75,7 +75,14 @@ pub struct Uso {
 }
 
 /// `Settings`: una hoja encima del chat en la Mac, y en el celular un índice con una página por sección.
+priv struct SelectorTema {
+    abierto: bool = false
+    json: str = ""
+    error: bool = false
+}
+
 pub struct Configurando {
+    priv temas: SelectorTema = SelectorTema {}
     pub abierto: bool = false
     pub busca: str = ""
     pub ir_a: str = ""
@@ -94,6 +101,9 @@ pub enum ToqueAjustes {
     /// La misma otra vez vuelve al chat.
     Ir { pagina: Pagina }
     Tema { cual: Tema }
+    VerTemas
+    EscribirTema { texto: str }
+    ImportarTema
     /// Si los hilos nuevos van a la computadora más potente.
     Eco
     /// Abre `Settings` en esa sección, o en el índice. Sin sección y ya ahí, lo cierra.
@@ -436,6 +446,7 @@ pub fn App.cerrar_ajustes(mut s: App) {
     s.conf.busca = ""
     s.conf.ir_a = ""
     s.conf.fuente = EdicionFuente {}
+    s.conf.temas = SelectorTema {}
     s.cerrar_automatizaciones()
     s.conf.abierto = false
     s.conf.selector = .Nada
@@ -445,6 +456,7 @@ pub fn App.cerrar_ajustes(mut s: App) {
 
 priv fn App.abrir_ajustes(mut s: App, seccion: Option<SeccionAjustes>) {
     s.uso.detalle.cerrar()
+    s.conf.temas = SelectorTema {}
     s.conf.fuente = EdicionFuente {}
     if !s.conf.abierto { s.aviso = "" }
     s.cerrar_menu()
@@ -506,6 +518,18 @@ pub fn App.equipo_a_configurar(s: App) -> Option<u64> {
 pub fn App.tocar_ajustes(mut s: App, move t: ToqueAjustes) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
     match move t {
         .Ir { pagina } => s.abrir_pagina(if s.pagina == pagina { .Chat } else { pagina }),
+        .VerTemas => s.conf.temas = SelectorTema { abierto: !s.conf.temas.abierto },
+        .EscribirTema { texto } => if s.conf.temas.abierto {
+            s.conf.temas.json = texto
+            s.conf.temas.error = false
+        },
+        .ImportarTema => if s.conf.temas.abierto {
+            let .Some(tema) = importar_tema(s.conf.temas.json) else { s.conf.temas.error = true; return }
+            let json = std.mem.take(mut s.conf.temas.json)
+            s.recordar("tema-json", json)
+            s.prefiere.personal = .Some(tema)
+            s.preferir(.Colores { cual: .Personal })
+        },
         .Tema { cual } => {
             s.tema = cual
             s.aplicar_tema()

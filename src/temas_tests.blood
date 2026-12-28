@@ -1,0 +1,76 @@
+namespace t4
+
+priv fn contraste_tema(tinta: u32, superficie: ui.Color) -> f32 {
+    let (a, b) = (luz_cita(hex(tinta)), luz_cita(superficie))
+    (std.num.max(a, b) + 0.05) / (std.num.min(a, b) + 0.05)
+}
+
+priv fn revisar_tema(p: Paleta) needs { std.r#test.Asserts } {
+    assert contraste_tema(p.texto_asistente, p.fondo) >= 4.5
+    assert contraste_tema(p.cita, p.compositor) >= 5.0
+    assert contraste_tema(p.hilo_link, p.fondo) >= 5.0 && contraste_tema(p.hilo_link, p.burbuja) >= 5.0
+    assert contraste_tema(p.sobre_acento, hex(p.acento)) >= 4.5
+    for fondo in [p.fondo, p.barra, p.tarjeta, p.burbuja, p.compositor, p.codigo] {
+        assert contraste_tema(p.texto, fondo) >= 4.5
+    }
+}
+
+test "temas: cada familia cumple el contraste en cada modo y tamaño" {
+    let prefs = Preferencias {}
+    assert prefs.esquema == .Carbon && TEMAS.len() == 7
+    for oscuro in [true, false] {
+        for movil in [true, false] {
+            let fondos: Vec<ui.Color> = []
+            for t in TEMAS {
+                let p = paleta_de(prefs, t, oscuro, movil)
+                revisar_tema(p)
+                assert !fondos.contains(p.fondo)
+                fondos.push(p.fondo)
+                if t is .T3 { assert p.fondo == hex(if oscuro { 0 } else { 0xfcfcfc }) }
+            }
+        }
+    }
+}
+
+priv const TEMA_PRUEBA: str = r##"{"version":1,"name":"Mar","id":"mar","appearance":"dark","colors":{"canvas":"#101827","surface":"#202839","text":"#f0f2f6","accent":"oklch(0.8 0.1 200)","messageSurface":"#273043","border":"#30384a","sidebar":"#141c2b"},"variants":{"light":{"canvas":"#edf4ff","surface":"#ffffff","accent":"#194695"}}}"##
+
+test "tema T3: exportación v1, definición guardada, OKLCH, variantes y contraste automático" {
+    let .Some(t) = importar_tema(TEMA_PRUEBA) else { assert false; return }
+    assert t.nombre == "Mar" && t.oscuro.fondo == hex(0x101827) && t.oscuro.barra == hex(0x141c2b)
+    assert t.oscuro.compositor == hex(0x202839) && t.oscuro.burbuja == hex(0x273043) && t.oscuro.borde == hex(0x30384a)
+    assert t.claro.fondo == hex(0xedf4ff) && t.claro.acento == 0x194695
+    assert color_t3("oklch(1 0 0 / 0.5)", 0) == .Some(0x808080)
+    assert color_t3("oklch(0.627955 0.257683 29.234)", 0) == .Some(0xff0000)
+    revisar_tema(t.oscuro)
+    revisar_tema(t.claro)
+    let .Some(x) = importar_tema(r##"{"id":"mio","label":"Niebla","appearance":"light","colors":{"background":"#eee","surface":"#333333","foreground":"#eeeeee","muted":"#eeeeee","accent":"#eeeeee"}}"##) else { assert false; return }
+    assert x.nombre == "Niebla" && x.claro.fondo == hex(0xeeeeee)
+    revisar_tema(x.claro)
+    revisar_tema(x.oscuro)
+    let .Some(y) = importar_tema(r##"{"background":"#121212","accent":"#121212","foreground":"#121212"}"##) else { assert false; return }
+    revisar_tema(y.oscuro)
+}
+
+test "tema T3: sidebar solo cambia la barra y conserva la base" {
+    let .Some(t) = importar_tema(r##"{"version":1,"name":"Barra","appearance":"dark","colors":{"sidebar":"#141c2b"}}"##) else { assert false; return }
+    let p = t.oscuro
+    let base = paleta_de(Preferencias {}, .T3, true, false)
+    assert p.barra == hex(0x141c2b) && p.barra != base.barra
+    assert p.fondo == base.fondo && p.tarjeta == base.tarjeta && p.burbuja == base.burbuja
+    assert p.borde == base.borde && p.texto == base.texto && p.acento == base.acento
+    revisar_tema(p)
+}
+
+test "tema T3: un solo rol también alcanza en la variante" {
+    let .Some(t) = importar_tema(r##"{"appearance":"light","colors":{"border":"#abc"},"variants":{"dark":{"message":"#203040"}}}"##) else { assert false; return }
+    assert t.claro.borde == hex(0xaabbcc) && t.oscuro.burbuja == hex(0x203040)
+    assert importar_tema(r##"{"colors":{"terminalCursor":"#abc"}}"##) is .Some(_)
+    assert importar_tema(r##"{"colors":{"desconocido":"#abc"}}"##) is .None
+    assert importar_tema(r##"{"colors":{"sidebar":"no"}}"##) is .None
+}
+
+test "tema T3: JSON truncado, versión desconocida y colores inválidos no se aplican" {
+    for mal in ["", "null", "{}", "[]", "{", "$TEMA_PRUEBA extra", r##"{"colors":{"canvas":"#010203","accent":"no"}}"##, r##"{"colors":{"canvas":"#12345"}}"##, r##"{"version":2,"colors":{"canvas":"#111111"}}"##, r##"{"appearance":"other","colors":{"accent":"#111111"}}"##, r##"{"colors":{"accent":"#111111"},"variants":{"light":{}}}"##] {
+        assert importar_tema(mal) is .None
+    }
+}

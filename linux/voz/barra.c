@@ -422,6 +422,7 @@ static void abrir(json_object *j) {
     sesion = g_strdup(texto(j, "sesion"));
     carpeta = g_strdup(texto(j, "carpeta"));
     voz.dictado = json_object_get_boolean(json_object_object_get(j, "dictado"));
+    voz.reunion = json_object_get_boolean(json_object_object_get(j, "reunion"));
     if (mkdir(carpeta, 0700) && errno != EEXIST) {
         fatal("Cannot create the private recording folder.");
         return;

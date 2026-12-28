@@ -4,6 +4,7 @@ namespace t4
 priv fn voz(move toque: ToqueVoz) -> Msg { .Voz { toque: move toque } }
 
 priv fn botones_voz(s: App, e: Estilos, ancho: f32, mut v: ui.View<Msg>) {
+    if !s.reunion.sesion.is_empty() { return }
     let a = s.voz
     let tecla = Gesto.Dictar.tecla(std.os.linux())
     if a.dictado && a.fase is .Falla { dictado_fallido(s, e, ancho, mut v) }
@@ -27,6 +28,7 @@ priv fn botones_voz(s: App, e: Estilos, ancho: f32, mut v: ui.View<Msg>) {
 }
 
 priv fn boton_de_notas(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    if !s.reunion.sesion.is_empty() { return }
     let a = s.voz
     // Mientras se dicta el micrófono está ocupado y el ancho es de la onda.
     if (!a.dictado || a.fase is .Cerrada) && s.pregunta_del_campo() is .None {
@@ -78,14 +80,19 @@ priv fn medidor_dictado(s: App, e: Estilos, ancho: f32, mut v: ui.View<Msg>) {
         }
         if ancho >= cabe + 22.0 {
             let cantidad = std.num.min(((ancho - cabe - 4.0) / 4.0).to_u64(), 28u64)
-            onda(s.oscuro, a.niveles, if a.cerrar { 0.5 } else { 1.0 }, cantidad, mut v)
+            onda_con_tinta(hex(e.paleta.texto), a.niveles, if a.cerrar { 0.5 } else { 1.0 }, cantidad, mut v)
         }
         v.text("tiempo", tiempo, e.tenue)
     }
 }
 
 pub fn onda(oscuro: bool, niveles: [u64], fuerza: f32, cantidad: u64, mut v: ui.View<Msg>) {
-    let color = hex(paleta(oscuro, false).texto)
+    // En el móvil la píldora hereda la tinta de e.caja.
+    let tinta: Option<ui.Color> = if v.open.is_empty() { .None } else { v.decl.style_of(v.open[v.open.len() - 1].to_u64()).color }
+    onda_con_tinta(tinta ?? hex(tinta_del_texto(oscuro)), niveles, fuerza, cantidad, mut v)
+}
+
+priv fn onda_con_tinta(color: ui.Color, niveles: [u64], fuerza: f32, cantidad: u64, mut v: ui.View<Msg>) {
     v.row("nivel", ui.Box { w: .Hug, h: .Fixed { pt: 18.0 }, gap: 2.0, align: .Center }) { mut v =>
         for i in 0..cantidad {
             let indice = i + niveles.len()

@@ -238,3 +238,28 @@ test "Kai identifica el servidor y resume el trabajo de otras computadoras en un
     assert ramas_de_kai(r#"{"branches":[],"server":"host","repo_id":""}"#)?.repositorio.is_empty()
     assert ramas_de_kai(r#"{"branches":[],"server":"","repo_id":"abc"}"#)?.repositorio == "kai:abc"
 }
+
+test "vcs: el grafo compara ramas locales con main y descarta las integradas" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-grafo-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let r = repo(tmp.join("app")?)
+        let _ = r.inicializar(.Git)?
+        let _ = r.correr_git(["-c", "user.name=T4", "-c", "user.email=t4@localhost", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "base"])?
+        assert r.ficha()?.grafo.is_empty()
+        let _ = r.correr_git(["branch", "vieja"])?
+        let _ = r.correr_git(["switch", "-qc", "tema/árbol"])?
+        for titulo in ["primero", "segundo"] {
+            let _ = r.correr_git(["-c", "user.name=T4", "-c", "user.email=t4@localhost", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", titulo.clone()])?
+        }
+        let f = r.ficha()?
+        assert f.grafo.len() == 1 && f.grafo[0].actual && f.grafo[0].base == "main"
+        assert f.grafo[0].nombre == "tema/árbol" && f.grafo[0].adelante == 2 && f.grafo[0].atras == 0 && f.grafo[0].resumen == "segundo"
+        let _ = r.correr_git(["switch", "-q", "main"])?
+        let _ = r.correr_git(["-c", "user.name=T4", "-c", "user.email=t4@localhost", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "paralelo"])?
+        let g = r.ficha()?.grafo
+        assert g.len() == 1 && !g[0].actual && g[0].atras == 1 && g[0].adelante == 2
+        let _ = r.correr_git(["-c", "user.name=T4", "-c", "user.email=t4@localhost", "-c", "commit.gpgsign=false", "merge", "-qm", "integrar", "tema/árbol"])?
+        assert r.ficha()?.grafo.is_empty()
+    }
+}

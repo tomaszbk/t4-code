@@ -3,24 +3,24 @@ namespace t4
 priv const EDITOR_PROV: str = "proveedor/centro/panel/cuerpo"
 priv const LISTA_PROV: str = "ajustes/centro/panel/lado/contenido-Providers/proveedores"
 
-priv fn configuracion_copilot() -> Config fails { std.json.Bad } {
+priv fn configuracion_muse() -> Config fails { std.json.Bad } {
     leer_config(cur(r#"{
-        "providers":[{"driver":"githubCopilot","instanceId":"work","enabled":true,"displayName":"Work","auth":{"status":"authenticated","email":"a@example.com"},"status":"ready",
-          "models":[{"slug":"auto","name":"Copilot Fusion"},{"slug":"m1","name":"Model 1"},{"slug":"custom","isCustom":true}]}],
+        "providers":[{"driver":"muse","instanceId":"work","enabled":true,"displayName":"Work","auth":{"status":"authenticated","email":"a@example.com"},"status":"ready",
+          "models":[{"slug":"auto","name":"Muse Auto"},{"slug":"m1","name":"Model 1"},{"slug":"custom","isCustom":true}]}],
         "settings":{"providerInstances":{
-          "work":{"driver":"githubCopilot","enabled":true,"displayName":"Work","usageAccess":"allowed","environment":[{"name":"SECRET","value":"","sensitive":true,"valueRedacted":true}],"config":{"binaryPath":"cp","other":42,"customModels":[{"slug":"custom","name":"My model"}]}},
-          "other":{"driver":"pi","enabled":false,"config":{"launchArgs":"--foo"}}
+          "work":{"driver":"muse","enabled":true,"displayName":"Work","usageAccess":"allowed","environment":[{"name":"SECRET","value":"","sensitive":true,"valueRedacted":true}],"config":{"binaryPath":"cp","other":42,"customModels":[{"slug":"custom","name":"My model"}]}},
+          "other":{"driver":"claudeAgent","enabled":false,"config":{"launchArgs":"--foo"}}
         }}
     }"#))?
 }
 
-test "Providers: editar una cuenta, los modelos y el acceso desde escritorio o celular" {
+test "proveedor: editar una cuenta, los modelos y el acceso desde escritorio o celular" {
     provide { std.sys.Host } {
         for movil in [false, true] {
             let b = if movil { celular("") } else { banco_configurado()? }
-            let copilot = configuracion_copilot()?
-            assert copilot.rotulo(elegir("work", "m1")) == "Model 1 · Work"
-            b.avisar(.Configurado { config: copilot })
+            let muse = configuracion_muse()?
+            assert muse.rotulo(elegir("work", "m1")) == "Model 1 · Work"
+            b.avisar(.Configurado { config: muse })
             let lista = if movil { "cuerpo/pagina/contenido-Providers/proveedores" } else { LISTA_PROV }
             if movil {
                 b.tocar("cuerpo/barra/paginas/Settings")
@@ -42,7 +42,7 @@ test "Providers: editar una cuenta, los modelos y el acceso desde escritorio o c
             b.tocar("$EDITOR_PROV/m-auto/cambiar")
             b.tocar("$EDITOR_PROV/m-m1/subir")
             b.tocar("$EDITOR_PROV/volver/listo")
-            let c = configuracion_copilot()?
+            let c = configuracion_muse()?
             c.instancias[0].crudo = c.instancias[0].crudo.replace("42", "43")
             b.avisar(.Configurado { config: c })
             b.tocar("$EDITOR_PROV/acciones/guardar")
@@ -69,7 +69,7 @@ test "Providers: editar una cuenta, los modelos y el acceso desde escritorio o c
     }
 }
 
-test "Providers: crear otra cuenta, validar el ID y confirmar antes de quitarla" {
+test "proveedor: crear otra cuenta, validar el ID y confirmar antes de quitarla" {
     provide { std.sys.Host } {
         let b = banco_configurado()?
         b.ajustes("Providers")
@@ -91,7 +91,7 @@ test "Providers: crear otra cuenta, validar el ID y confirmar antes de quitarla"
         assert carga.contains(r#""setupMode":"existing""#) && carga.contains(r#""shadowHomePath":"~/.office""#) && carga.contains(r#""launchArgs":"--arg""#)
         let vuelta = b.mesa.app.conf.instancia.vuelta
         b.golpe(.Key { key: .Escape })
-        b.avisar(.Configurado { config: configuracion_copilot()? })
+        b.avisar(.Configurado { config: configuracion_muse()? })
         b.tocar("$LISTA_PROV/grupo/p-other")
         b.avisar(.Dato { de: .ProveedorGuardado { vuelta }, valor: "{}", error: "" })
         assert b.mesa.app.modal == .Proveedor && b.mesa.app.conf.instancia.escrito("launchArgs") == "--foo"
@@ -103,7 +103,7 @@ test "Providers: crear otra cuenta, validar el ID y confirmar antes de quitarla"
     }
 }
 
-test "Providers: respetar límites, cambios de otra sesión y cuentas retiradas" {
+test "proveedor: respetar límites, cambios de otra sesión y cuentas retiradas" {
     provide { std.sys.Host } {
         let b = banco_configurado()?
         let c = leer_config(cur(r#"{"managedPolicy":{"limits":{"providers":{"allowedDrivers":["codex"],"lockedInstanceFields":{"codex":["config.binaryPath","usageAccess"]}}},"lockedSettings":["providerInstances.pi"]},
@@ -120,10 +120,10 @@ test "Providers: respetar límites, cambios de otra sesión y cuentas retiradas"
     }
 }
 
-test "Providers: abrir el inicio de sesión es explícito y se puede cancelar" {
+test "proveedor: abrir el inicio de sesión es explícito y se puede cancelar" {
     provide { std.sys.Host } {
         let b = banco_configurado()?
-        let c = configuracion_copilot()?
+        let c = configuracion_muse()?
         c.proveedores[0].programa = ProgramaProveedor { autenticar: true, ultima: "2.0" }
         b.avisar(.Configurado { config: c })
         b.ajustes("Providers")
@@ -137,38 +137,74 @@ test "Providers: abrir el inicio de sesión es explícito y se puede cancelar" {
         b.tocar("$EDITOR_PROV/metodo-device")
         assert b.preguntado() == [("provider.auth.start", r#"{"instanceId":"work","methodId":"device"}"#)]
         b.avisar(.Dato { de: de.clone(), valor: r#"{"instanceId":"work","phase":"waiting","flowId":"f","interaction":{"type":"deviceCode","id":"d","url":"https://example.com/login","userCode":"1234"}}"#, error: "" })
-        assert b.se_ve("$EDITOR_PROV/codigo") && b.se_ve("$EDITOR_PROV/abrir") && b.mesa.app.ordenes.is_empty()
-        b.tocar("$EDITOR_PROV/ver")
-        assert b.preguntado() == [("asomarse", "provider.auth.subscribe")]
-        b.avisar(.Dato { de: de.clone(), valor: r#"{"instanceId":"work","phase":"waiting","flowId":"f","interaction":{"type":"browser","id":"x","url":"file:///local","requiresConsent":true}}"#, error: "" })
-        assert !b.se_ve("$EDITOR_PROV/abrir")
+        assert b.mesa.app.preparando_proveedor() && b.mesa.app.ordenes.is_empty()
+        let _ = b.mesa.app.reloj()
+        let _ = b.mesa.app.reloj()
+        let sondeo = b.mesa.app.conf.instancia.preparacion.sondeo
+        assert sondeo > 0 && b.preguntado() == [("asomarse", "provider.auth.subscribe")]
+        b.dibujar()
+        assert b.se_ve("$EDITOR_PROV/codigo/valor") && !b.se_ve("$EDITOR_PROV/espera")
+        assert b.dice_en_pantalla("Copy code") && b.dice_en_pantalla("Copy link")
+        b.tocar("$EDITOR_PROV/codigo/copiar")
+        assert b.mesa.app.copiar == "1234" && b.dice_en_pantalla("Copied")
+        b.tocar("$EDITOR_PROV/enlace/copiar")
+        assert b.mesa.app.copiar == "https://example.com/login" && b.dice_en_pantalla("Copied")
+        b.tocar("$EDITOR_PROV/enlace/abrir")
+        assert b.mesa.app.ordenes.len() == 1 && b.mesa.app.ordenes[0] is .AbrirEnlace { url } && url == "https://example.com/login"
+        b.mesa.app.ordenes.clear()
+        let consulta = Consulta.PrepararProveedor { vuelta: sondeo, instalacion: false, actualizar: false }
+        b.avisar(.Dato { de: consulta, valor: r#"{"instanceId":"work","phase":"waiting","flowId":"f","interaction":{"type":"browser","id":"x","url":"file:///local","requiresConsent":true}}"#, error: "" })
+        let _ = b.mesa.app.reloj()
+        assert !b.se_ve("$EDITOR_PROV/enlace/abrir") && b.preguntado().is_empty()
         b.tocar("$EDITOR_PROV/parar")
         assert b.preguntado() == [("provider.auth.cancel", r#"{"instanceId":"work","flowId":"f"}"#)]
         b.avisar(.Dato { de, valor: r#"{"instanceId":"work","phase":"cancelled"}"#, error: "" })
         assert b.preguntado() == [("conocer", "")]
         b.tocar("$EDITOR_PROV/actualizar")
-        assert b.preguntado() == [("server.updateProvider", r#"{"instanceId":"work","provider":"githubCopilot"}"#)]
+        assert b.preguntado() == [("server.updateProvider", r#"{"instanceId":"work","provider":"muse"}"#)]
     }
 }
 
-test "Providers: instalar sólo el programa que admite el servidor" {
+test "proveedor: instalar sólo el programa que admite el servidor" {
     provide { std.sys.Host } {
         let b = banco_configurado()?
-        let c = leer_config(cur(r#"{"providers":[{"driver":"githubCopilot","instanceId":"work","enabled":true,"installed":false,"setup":{"canInstall":true}}],"settings":{"providerInstances":{"work":{"driver":"githubCopilot","enabled":true}}}}"#))?
+        let c = leer_config(cur(r#"{"providers":[{"driver":"muse","instanceId":"work","enabled":true,"installed":false,"setup":{"canInstall":true}}],"settings":{"providerInstances":{"work":{"driver":"muse","enabled":true}}}}"#))?
         b.avisar(.Configurado { config: c })
         b.ajustes("Providers")
         b.mesa.app.ordenes.clear()
         b.tocar("$LISTA_PROV/grupo/p-work")
+        assert b.preguntado() == [("asomarse", "provider.install.subscribe")]
+        let inicial = Consulta.PrepararProveedor { vuelta: b.mesa.app.conf.instancia.vuelta, instalacion: true, actualizar: false }
+        b.avisar(.Dato { de: inicial, valor: r#"{"driver":"muse","phase":"idle","totalBytes":null}"#, error: "" })
         b.tocar("$EDITOR_PROV/instalar")
         assert b.preguntado() == [("provider.install.start", r#"{"instanceId":"work"}"#)]
         let de = Consulta.PrepararProveedor { vuelta: b.mesa.app.conf.instancia.vuelta, instalacion: true, actualizar: false }
-        b.avisar(.Dato { de, valor: r#"{"driver":"githubCopilot","phase":"downloading","operationId":"a"}"#, error: "" })
+        b.avisar(.Dato { de: de.clone(), valor: r#"{"driver":"muse","phase":"downloading","operationId":"a","downloadedBytes":12400000,"totalBytes":29500000}"#, error: "" })
+        assert b.mesa.app.conf.instancia.preparacion.bajados == 12400000 && b.mesa.app.conf.instancia.preparacion.total == 29500000
+        let _ = b.mesa.app.reloj()
+        b.dibujar()
+        assert b.preguntado() == [("asomarse", "provider.install.subscribe")]
+        assert b.dice_en_pantalla("Downloading… 42% (12.4 / 29.5 MB)") && !b.se_ve("$EDITOR_PROV/espera")
+        let parte = b.rect("$EDITOR_PROV/descarga/lleno").w / b.rect("$EDITOR_PROV/descarga").w
+        assert parte > 0.41 && parte < 0.43
+        let consulta = Consulta.PrepararProveedor { vuelta: b.mesa.app.conf.instancia.preparacion.sondeo, instalacion: true, actualizar: false }
+        b.avisar(.Dato { de: consulta, valor: r#"{"driver":"muse","phase":"extracting","operationId":"a","totalBytes":null}"#, error: "" })
+        assert b.mesa.app.animar_instalacion() && b.dice_en_pantalla("Extracting…")
+        let antes = b.rect("$EDITOR_PROV/descarga/lleno").x
+        b.mesa.app.cuadro_giro = 4
+        b.dibujar()
+        assert b.rect("$EDITOR_PROV/descarga/lleno").x > antes
         b.tocar("$EDITOR_PROV/parar")
         assert b.preguntado() == [("provider.install.cancel", r#"{"instanceId":"work","operationId":"a"}"#)]
+        // La instalación terminó antes de que llegara la cancelación.
+        b.avisar(.Dato { de, valor: r#"{"driver":"muse","phase":"succeeded"}"#, error: "" })
+        let _ = b.mesa.app.reloj()
+        assert !b.mesa.app.preparando_proveedor() && !b.se_ve("$EDITOR_PROV/descarga")
+        assert b.preguntado() == [("conocer", "")]
     }
 }
 
-test "Providers: ChatGPT crea una cuenta separada y Codex conserva su carpeta" {
+test "proveedor: ChatGPT crea una cuenta separada y Codex conserva su carpeta" {
     provide { std.sys.Host } {
         let b = banco_configurado()?
         b.ajustes("Providers")
@@ -185,5 +221,203 @@ test "Providers: ChatGPT crea una cuenta separada y Codex conserva su carpeta" {
         let instancia = mutacion.field("instance")?
         assert txt(instancia, "driver") == "codex" && txt(instancia, "displayName") == "ChatGPT - Work"
         assert txt(instancia.field("config")?, "setupMode") == "managed" && si(instancia.field("config")?, "enabled")
+    }
+}
+
+test "proveedor: solo Codex, Claude, Antigravity, Muse y ACP local se pueden agregar o configurar" {
+    provide { std.sys.Host } {
+        let b = banco_configurado()?
+        let c = leer_config(cur(r#"{"settings":{"providerInstances":{"cursor":{"driver":"cursor"},"catalog":{"driver":"acpRegistry","config":{"source":"registry"}},"custom":{"driver":"acpRegistry","config":{"source":"local","commandPath":"custom"}},"pi":{"driver":"pi"}}}}"#))?
+        b.avisar(.Configurado { config: c })
+        b.ajustes("Providers")
+        b.mesa.app.ordenes.clear()
+        assert b.se_ve("$LISTA_PROV/grupo/p-custom")
+        for id in ["cursor", "catalog", "pi"] {
+            assert !b.se_ve("$LISTA_PROV/grupo/p-$id")
+            b.mesa.app.prender_proveedor("s1", id)
+            b.mesa.app.tocar_proveedor(.Editar { id: id.clone() })
+            assert b.mesa.app.modal is .Ninguno && b.mesa.app.ordenes.is_empty()
+        }
+        b.tocar("$LISTA_PROV/cabeza/nuevo")
+        for id in ["chatgpt", "codex", "claudeAgent", "antigravity", "muse", "local"] { assert b.se_ve("$EDITOR_PROV/$id") }
+        for id in ["cursor", "acpRegistry", "pi", "githubCopilot"] {
+            assert !b.se_ve("$EDITOR_PROV/$id")
+            b.mesa.app.tocar_proveedor(.Elegir { tipo: id.clone(), local: false, gestionada: false })
+            assert b.mesa.app.conf.instancia.paso is .Tipo
+        }
+        b.tocar("$EDITOR_PROV/local")
+        assert b.se_ve("$EDITOR_PROV/commandPath") && !b.se_ve("$EDITOR_PROV/agentId")
+    }
+}
+
+priv fn configuracion_de_alta(tipo: str, id: str, instancia: str, instalado: bool) -> Config fails { std.json.Bad } {
+    let proveedor = "{\"driver\":${js(tipo)},\"instanceId\":${js(id)},\"enabled\":true,\"installed\":$instalado,\"auth\":{\"status\":\"unauthenticated\"},\"setup\":{\"canInstall\":true,\"canAuthenticate\":true}}"
+    leer_config(cur("{\"providers\":[$proveedor],\"settings\":{\"providerInstances\":{${js(id)}:$instancia}}}"))?
+}
+
+test "proveedor: agregar, instalar e iniciar sesión en los cinco agentes y ChatGPT" {
+    provide { std.sys.Host } {
+        for opcion in ["codex", "chatgpt", "antigravity", "claudeAgent", "muse", "local"] {
+            let b = banco_configurado()?
+            b.ajustes("Providers")
+            b.tocar("$LISTA_PROV/cabeza/nuevo")
+            b.tocar("$EDITOR_PROV/$opcion")
+            let tipo = b.mesa.app.conf.instancia.tipo.clone()
+            let id = b.mesa.app.conf.instancia.id.clone()
+            if opcion == "claudeAgent" { assert b.se_ve("$EDITOR_PROV/idleCompaction-default") && b.se_ve("$EDITOR_PROV/homePath") }
+            if opcion == "antigravity" { assert b.se_ve("$EDITOR_PROV/authMethod-oauth-personal") && !b.se_ve("$EDITOR_PROV/apiKey") }
+            if opcion == "local" {
+                b.escribir("$EDITOR_PROV/commandPath", "", "custom-agent")
+                b.escribir("$EDITOR_PROV/commandArgs", "", "--acp")
+            }
+            b.escribir("$EDITOR_PROV/displayName", "", "Workspace")
+            b.mesa.app.ordenes.clear()
+            b.tocar("$EDITOR_PROV/acciones/guardar")
+            let alta = b.preguntado()
+            assert alta.len() == 1 && alta[0].0 == "server.updateSettings"
+            let cambio = cur(alta[0].1).field("providerInstanceMutation")?
+            assert txt(cambio, "operation") == "create" && txt(cambio, "instanceId") == id
+            let instancia = crudo_de(cambio.field("instance")?)?
+            assert txt(cur(instancia), "driver") == tipo && si(cur(instancia), "enabled")
+            if opcion == "local" { assert instancia.contains(r#""source":"local""#) && instancia.contains(r#""commandArgs":["--acp"]"#) }
+            if opcion == "chatgpt" { assert tipo == "codex" && instancia.contains(r#""setupMode":"managed""#) }
+            let vuelta = b.mesa.app.conf.instancia.vuelta
+            b.avisar(.Dato { de: .ProveedorGuardado { vuelta }, valor: "{}", error: "" })
+            assert b.se_ve("$EDITOR_PROV/configurando") && b.preguntado() == [("conocer", "")]
+            let instalado = opcion == "local" || opcion == "muse"
+            b.avisar(.Configurado { config: configuracion_de_alta(tipo, id, instancia, instalado)? })
+            let editor = b.mesa.app.conf.instancia.vuelta
+            if !instalado {
+                assert b.preguntado() == [("asomarse", "provider.install.subscribe")]
+                let de = Consulta.PrepararProveedor { vuelta: editor, instalacion: true, actualizar: false }
+                b.avisar(.Dato { de: de.clone(), valor: "{\"driver\":\"$tipo\",\"phase\":\"idle\"}", error: "" })
+                b.tocar("$EDITOR_PROV/instalar")
+                assert b.preguntado()[0].0 == "provider.install.start"
+                b.avisar(.Dato { de, valor: "{\"driver\":\"$tipo\",\"phase\":\"succeeded\"}", error: "" })
+                assert b.preguntado() == [("conocer", "")] && !b.se_ve("$EDITOR_PROV/instalar")
+                b.avisar(.Configurado { config: configuracion_de_alta(tipo, id, instancia, false)? })
+                b.mesa.app.conf.instancia.preparacion.ultimo_sondeo = 0
+                let _ = b.mesa.app.reloj()
+                assert b.preguntado() == [("conocer", "")]
+                b.avisar(.Configurado { config: configuracion_de_alta(tipo, id, instancia, true)? })
+            }
+            assert b.preguntado() == [("asomarse", "provider.auth.subscribe")]
+            let de = Consulta.PrepararProveedor { vuelta: editor, instalacion: false, actualizar: false }
+            b.avisar(.Dato { de: de.clone(), valor: "{\"instanceId\":\"$id\",\"phase\":\"idle\",\"methods\":[{\"id\":\"login\",\"name\":\"Sign in\"}]}", error: "" })
+            b.tocar("$EDITOR_PROV/metodo-login")
+            assert b.preguntado() == [("provider.auth.start", "{\"instanceId\":\"$id\",\"methodId\":\"login\"}")]
+            b.avisar(.Dato { de, valor: "{\"instanceId\":\"$id\",\"phase\":\"succeeded\"}", error: "" })
+            assert b.preguntado() == [("conocer", "")] && b.dice_en_pantalla("Signed in")
+        }
+    }
+}
+
+priv fn banco_de_acceso(interaccion: str) -> Banco needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } fails { std.json.Bad } {
+    let b = banco_configurado()?
+    b.avisar(.Configurado { config: configuracion_de_alta("codex", "work", r#"{"driver":"codex","enabled":true}"#, true)? })
+    b.ajustes("Providers")
+    b.tocar("$LISTA_PROV/grupo/p-work")
+    let de = Consulta.PrepararProveedor { vuelta: b.mesa.app.conf.instancia.vuelta, instalacion: false, actualizar: false }
+    b.mesa.app.ordenes.clear()
+    b.avisar(.Dato { de, valor: "{\"instanceId\":\"work\",\"phase\":\"waiting\",\"flowId\":\"f\",\"interaction\":$interaccion}", error: "" })
+    b
+}
+
+test "proveedor: código y redirección usan auth.complete sin revelar ni guardar lo pegado" {
+    provide { std.sys.Host } {
+        for tipo in ["url", "code"] {
+            let b = banco_de_acceso("{\"type\":\"browser\",\"id\":\"i\",\"url\":\"https://example.org/\",\"acceptsCallback\":true,\"callbackKind\":\"$tipo\"}")?
+            let valor = if tipo == "url" { "http://localhost:1234/return?code=example" } else { "demo-code" }
+            assert b.dice_en_pantalla(if tipo == "url" { "Paste the full redirect URL" } else { "Paste the one-time code" })
+            b.escribir("$EDITOR_PROV/acceso-0", "", valor)
+            assert !b.dice_en_pantalla(valor)
+            b.tocar("$EDITOR_PROV/responder")
+            assert b.preguntado() == [("provider.auth.complete", "{\"instanceId\":\"work\",\"flowId\":\"f\",\"callbackUrl\":${js(valor)}}")]
+            b.golpe(.Key { key: .Escape })
+            assert b.mesa.app.conf.instancia.preparacion.entradas.is_empty()
+        }
+    }
+}
+
+test "proveedor: las credenciales sobreviven al sondeo de la misma interacción y solo van a auth.respond" {
+    provide { std.sys.Host } {
+        let interaccion = r#"{"type":"credentials","id":"cred","fields":[{"name":"user","label":"User","secret":false},{"name":"key","label":"Key","secret":true}]}"#
+        let b = banco_de_acceso(interaccion)?
+        b.escribir("$EDITOR_PROV/acceso-0", "", "demo")
+        let _ = b.mesa.app.reloj()
+        let de = Consulta.PrepararProveedor { vuelta: b.mesa.app.conf.instancia.preparacion.sondeo, instalacion: false, actualizar: false }
+        assert b.preguntado() == [("asomarse", "provider.auth.subscribe")]
+        b.escribir("$EDITOR_PROV/acceso-1", "", "hidden-example")
+        b.avisar(.Dato { de, valor: "{\"instanceId\":\"work\",\"phase\":\"waiting\",\"flowId\":\"f\",\"interaction\":$interaccion}", error: "" })
+        assert b.dice_en_pantalla("demo") && !b.dice_en_pantalla("hidden-example")
+        b.tocar("$EDITOR_PROV/responder")
+        assert b.preguntado() == [("provider.auth.respond", r#"{"instanceId":"work","flowId":"f","interactionId":"cred","response":{"type":"credentials","values":{"user":"demo","key":"hidden-example"}}}"#)]
+    }
+}
+
+test "proveedor: la terminal presenta texto limpio, copia la salida, abre el enlace y envía una línea" {
+    provide { std.sys.Host } {
+        let b = banco_de_acceso(r#"{"type":"terminal","id":"t","output":"\u001b[32mVisit https://example.org/login\u001b[0m\r\n"}"#)?
+        assert b.dice_en_pantalla("Visit https://example.org/login") && !b.dice_en_pantalla("[32m")
+        b.tocar("$EDITOR_PROV/copiar-salida")
+        assert b.mesa.app.copiar == "Visit https://example.org/login"
+        b.tocar("$EDITOR_PROV/enlace/abrir")
+        assert b.mesa.app.ordenes[0] is .AbrirEnlace { url } && url == "https://example.org/login"
+        b.mesa.app.ordenes.clear()
+        b.escribir("$EDITOR_PROV/acceso-0", "", "continue")
+        b.tocar("$EDITOR_PROV/responder")
+        let pedidos = b.preguntado()
+        assert pedidos.len() == 1 && pedidos[0].0 == "provider.auth.respond"
+        let respuesta = cur(pedidos[0].1).field("response")?
+        assert txt(respuesta, "type") == "terminal" && respuesta.field("data")?.as_str()? == "continue\r"
+    }
+}
+
+test "proveedor: Antigravity muestra los campos de cada método y oculta la clave" {
+    provide { std.sys.Host } {
+        let b = banco_configurado()?
+        b.ajustes("Providers")
+        b.tocar("$LISTA_PROV/cabeza/nuevo")
+        b.tocar("$EDITOR_PROV/antigravity")
+        b.tocar("$EDITOR_PROV/authMethod-oauth-business")
+        assert b.se_ve("$EDITOR_PROV/gcpProject") && b.se_ve("$EDITOR_PROV/gcpLocation") && !b.se_ve("$EDITOR_PROV/apiKey")
+        b.tocar("$EDITOR_PROV/authMethod-gemini-api-key")
+        b.escribir("$EDITOR_PROV/apiKey", "", "example-only")
+        assert !b.dice_en_pantalla("example-only")
+        b.mesa.app.ordenes.clear()
+        b.tocar("$EDITOR_PROV/acciones/guardar")
+        let alta = b.preguntado()
+        assert alta.len() == 1 && alta[0].1.contains(r#""authMethod":"gemini-api-key""#) && alta[0].1.contains(r#""apiKey":"example-only""#)
+    }
+}
+
+test "proveedor: consentimiento durante el sondeo y respuesta tardía sin reabrir el navegador" {
+    provide { std.sys.Host } {
+        let b = banco_de_acceso(r#"{"type":"browser","id":"i","url":"https://example.org/login","requiresConsent":true}"#)?
+        let _ = b.mesa.app.reloj()
+        let sondeo = b.mesa.app.conf.instancia.preparacion.sondeo
+        assert b.preguntado() == [("asomarse", "provider.auth.subscribe")]
+        b.tocar("$EDITOR_PROV/enlace/abrir")
+        assert b.preguntado() == [("provider.auth.respond", r#"{"instanceId":"work","flowId":"f","interactionId":"i","response":{"type":"browser","action":"accept"}}"#)]
+        let de = Consulta.PrepararProveedor { vuelta: b.mesa.app.conf.instancia.vuelta, instalacion: false, actualizar: false }
+        b.avisar(.Dato { de, valor: r#"{"instanceId":"work","phase":"verifying","flowId":"f"}"#, error: "" })
+        assert b.mesa.app.ordenes.len() == 1 && b.mesa.app.ordenes[0] is .AbrirEnlace { url } && url == "https://example.org/login"
+        let viejo = Consulta.PrepararProveedor { vuelta: sondeo, instalacion: false, actualizar: false }
+        b.avisar(.Dato { de: viejo, valor: r#"{"instanceId":"work","phase":"waiting","flowId":"f"}"#, error: "" })
+        assert b.mesa.app.conf.instancia.preparacion.fase == "verifying"
+    }
+}
+
+test "proveedor: Muse sin inicio integrado indica en qué computadora ejecutar el comando" {
+    provide { std.sys.Host } {
+        let b = banco_configurado()?
+        let c = configuracion_muse()?
+        c.proveedores[0].sesion = "unauthenticated"
+        b.avisar(.Configurado { config: c })
+        b.ajustes("Providers")
+        b.tocar("$LISTA_PROV/grupo/p-work")
+        assert b.dice_en_pantalla("Run muse login on Mac") && !b.se_ve("$EDITOR_PROV/cuenta")
+        b.tocar("$EDITOR_PROV/copiar-comando")
+        assert b.mesa.app.copiar == "muse login"
     }
 }

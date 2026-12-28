@@ -167,7 +167,7 @@ pub fn App.pantalla(s: App) -> Pantalla {
     if !(s.pagina is .Chat) { return .Pagina }
     if s.costado is .Archivos { return .Archivos }
     if s.hilo.len() == 0 && !s.nuevo { return .Lista }
-    if s.consola.abierta() || s.eligiendo_terminal() { return .Terminal }
+    if !s.movil.activo && s.consola.abierta() { return .Terminal }
     if s.movil.linaje && s.hay_linaje() { .Linaje } else { .Hilo }
 }
 
@@ -680,8 +680,7 @@ priv fn draw_movil(s: App, e: Estilos, mut v: ui.View<Msg>) {
             if dictando && e.apretado() { panel_dictado(s, e, mut v); return }
             match s.pantalla() {
                 .Lista => barra(s, e, mut v),
-                .Hilo => v.col("centro", ui.Box { w: .Fill, h: .Fill }) { mut v => conversacion_movil(s, e, mut v) },
-                .Terminal => terminal_movil(s, e, mut v),
+                .Hilo | .Terminal => v.col("centro", ui.Box { w: .Fill, h: .Fill }) { mut v => conversacion_movil(s, e, mut v) },
                 .Linaje => linaje(s, e, mut v),
                 .Archivos => archivos(s, e, mut v),
                 .Pagina => pagina(s, e, mut v),
@@ -728,12 +727,9 @@ priv fn conversacion_movil(s: App, e: Estilos, mut v: ui.View<Msg>) {
     v.col("chat", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         let hilo = s.abierto()
         if !e.apretado() {
-            let terminal = hilo is .Some(_) && s.lugar_de_trabajo() is .Some(_)
             let cuantos: u64 = if s.hay_linaje() { 3 } else { 2 }
-            if terminal { cuantos += 1 }
             arriba(s, e, if s.camino.is_empty() { mov(.Volver) } else { .VolverAlPadre }, s.titulo_a_la_vista(), s.donde_estoy(), cuantos, mut v) { mut v =>
                 if s.hay_linaje() { boton_de_cabeza(e, "lineage", .Hilos, "Lineage", false, mov(.Linaje), mut v) }
-                if terminal { boton_de_cabeza(e, "terminal", .Terminal, "Terminal", false, term(.Lista), mut v) }
                 if hilo is .Some(h) { boton_de_cabeza(e, "opciones", .Opciones, "Thread actions", s.menu.len() > 0, .Acciones { servidor: h.servidor.clone(), id: h.id.clone() }, mut v) }
                 if s.lugar_de_trabajo() is .Some(_) { boton_de_cabeza(e, "archivos", .Carpeta, "Files", false, arch(.Alternar), mut v) }
             }

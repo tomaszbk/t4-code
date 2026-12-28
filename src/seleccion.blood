@@ -177,9 +177,35 @@ priv fn App.elegir_respuesta(mut s: App, item: str) {
     s.pasaje = Pasaje { item: item.clone(), mensaje: it.mensaje.clone(), original: it.texto.clone(), fuente: s.texto_visible(i), propio: it.tipo is .Usuario, citas: it.citas.clone() }
 }
 
+priv fn parte_de_palabra(c: u32) -> bool { c == '_' || std.text.is_alphanumeric(std.text.Char(c)) }
+
+/// Un guion entre letras o cifras une los dos tramos. Los de «--flag» quedan fuera.
+priv fn guion_interno(bytes: [u8], i: u64) -> bool {
+    if i == 0 || i + 1 >= bytes.len || bytes[i] != '-' { return false }
+    let anterior = ui.prev_utf8_cluster(bytes, 0, i)
+    parte_de_palabra(ui.utf8_scalar(bytes, anterior, i).0) && parte_de_palabra(ui.utf8_scalar(bytes, i + 1, bytes.len).0)
+}
+
+/// El chat y el compositor comparten los límites de Blood, salvo los guiones y los blancos.
+pub fn limites_de_palabra(texto: str, byte: u64) -> (u64, u64) {
+    let bytes = std.bytes.of_str(texto)
+    let n = texto.len()
+    let (a, b) = ui.edit_run(bytes, 0, n, byte)
+    if a == b || std.text.is_whitespace(std.text.Char(ui.utf8_scalar(bytes, a, n).0)) {
+        let p = ui.edit_snap(bytes, 0, n, byte)
+        return (p, p)
+    }
+    // Si se pulsó el propio guion, arrancar por la palabra de la izquierda.
+    if guion_interno(bytes, a) { b = a; a = ui.edit_run(bytes, 0, n, a - 1).0 }
+    while a > 0 && guion_interno(bytes, a - 1) {
+        a = ui.edit_run(bytes, 0, n, a - 2).0
+    }
+    while guion_interno(bytes, b) { b = ui.edit_run(bytes, 0, n, b + 1).1 }
+    (a, b)
+}
+
 priv fn Pasaje.palabra(mut p: Pasaje, byte: u64, extender: bool) {
-    let t = p.fuente.texto
-    let (a, b) = ui.edit_run(std.bytes.of_str(t), 0, t.len(), byte)
+    let (a, b) = limites_de_palabra(p.fuente.texto, byte)
     if extender && p.primera is .Some((x, y)) {
         p.ancla = std.num.min(x, a)
         p.cursor = std.num.max(y, b)
@@ -276,13 +302,12 @@ pub fn App.tocar_pasaje(mut s: App, move toque: ToquePasaje) {
         .Mover { byte } => if p.arrastra {
             let b = std.num.min(byte, n)
             if s.movil.activo && p.primera is .Some((wa, wb)) {
-                let bytes = std.bytes.of_str(p.fuente.texto)
                 if b < wa {
-                    let (x, _) = ui.edit_run(bytes, 0, n, b)
+                    let (x, _) = limites_de_palabra(p.fuente.texto, b)
                     p.ancla = wb
                     p.cursor = x
                 } else if b > wb {
-                    let (_, y) = ui.edit_run(bytes, 0, n, b)
+                    let (_, y) = limites_de_palabra(p.fuente.texto, b)
                     p.ancla = wa
                     p.cursor = y
                 } else {

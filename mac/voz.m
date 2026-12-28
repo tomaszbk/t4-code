@@ -780,7 +780,11 @@ static BOOL encolar(NSString *sesion, int64_t ms, NSDictionary *campos) {
 }
 
 enum { ANCHO = 496 };
-@interface T4Voz : NSObject {
+@interface T4Voz : NSObject <SCStreamOutput, SCStreamDelegate> {
+    BOOL _reunion, _sistemaListo;
+    SCStream *_sistema;
+    T4Micro *_convertirSistema;
+    T4Frases *_frasesSistema;
     NSString *_sesion;
     int64_t _inicio;
     BOOL _dictado, _sinMicro, _cerrada, _pausa, _terminando, _finMicro, _fin, _control, _listoMicro, _falloMicro;
@@ -826,6 +830,7 @@ enum { ANCHO = 496 };
         _inicio = reloj();
         _sesion = cadena(d[@"sesion"]);
         _dictado = [d[@"dictado"] boolValue];
+        _reunion = [d[@"reunion"] boolValue];
         _sinMicro = [d[@"sinMicro"] boolValue];
         _integrada = [d[@"integrada"] boolValue];
         _oscuro = !d[@"oscuro"] || [d[@"oscuro"] boolValue];
@@ -1028,12 +1033,76 @@ enum { ANCHO = 496 };
     }
 }
 
+- (void)iniciarSistema {
+    if (@available(macOS 13.0, *)) {
+        __weak T4Voz *debil = self;
+        [SCShareableContent getShareableContentExcludingDesktopWindows:YES onScreenWindowsOnly:YES
+            completionHandler:^(SCShareableContent *contenido, NSError *fallo) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                T4Voz *v = debil;
+                if (!v || v->_cerrada || v->_terminando || v->_sistema) return;
+                SCDisplay *pantalla = contenido.displays.firstObject;
+                if (fallo || !pantalla) { [v error:@"System audio unavailable. Check Screen & System Audio Recording permission."]; return; }
+                SCStreamConfiguration *c = [SCStreamConfiguration new];
+                c.capturesAudio = YES;
+                c.excludesCurrentProcessAudio = YES;
+                c.channelCount = 1;
+                c.sampleRate = 16000;
+                SCContentFilter *f = [[SCContentFilter alloc] initWithDisplay:pantalla excludingWindows:@[]];
+                SCStream *flujo = [[SCStream alloc] initWithFilter:f configuration:c delegate:v];
+                if (![flujo addStreamOutput:v type:SCStreamOutputTypeAudio sampleHandlerQueue:dispatch_get_main_queue() error:nil]) {
+                    [v error:@"Cannot attach system audio."]; return;
+                }
+                v->_convertirSistema = [T4Micro new];
+                v->_frasesSistema = [T4Frases new];
+                v->_frasesSistema.frase = ^(NSData *pcm, int64_t desde) {
+                    T4Voz *activo = debil;
+                    if (!activo || activo->_cerrada) return;
+                    NSString *ruta = [activo->_carpeta guardar:pcm extension:@"pcm"];
+                    if (ruta) [activo emitir:@{@"tipo":@"audio", @"canal":@"sistema", @"desde":@(desde), @"ruta":ruta}];
+                    else [activo error:@"Cannot save system audio."];
+                };
+                v->_sistema = flujo;
+                [flujo startCaptureWithCompletionHandler:^(NSError *error) {
+                    if (error) dispatch_async(dispatch_get_main_queue(), ^{
+                        T4Voz *activo = debil;
+                        if (activo && activo->_sistema == flujo) [activo error:@"Cannot start system audio."];
+                    });
+                }];
+            });
+        }];
+    } else [self error:@"System audio requires macOS 13 or later."];
+}
+- (void)stream:(SCStream *)stream didOutputSampleBuffer:(CMSampleBufferRef)buffer ofType:(SCStreamOutputType)tipo API_AVAILABLE(macos(13.0)) {
+    if (stream != _sistema || tipo != SCStreamOutputTypeAudio || !CMSampleBufferDataIsReady(buffer)) return;
+    CMAudioFormatDescriptionRef formato = CMSampleBufferGetFormatDescription(buffer);
+    NSData *pcm = formato ? [_convertirSistema pcm16:buffer formato:formato] : nil;
+    if (!pcm.length) return;
+    if (!_sistemaListo) { _sistemaListo = YES; [self emitir:@{@"tipo":@"listoSistema"}]; }
+    int64_t n = (int64_t)pcm.length / 2;
+    [_frasesSistema recibir:pcm.bytes cantidad:n desde:MAX(0, reloj() - _inicio - n)];
+}
+- (void)stream:(SCStream *)stream didStopWithError:(NSError *)error {
+    (void)error;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (self->_sistema == stream) [self error:@"System audio stopped."];
+    });
+}
+- (void)pararSistema:(BOOL)guardar {
+    SCStream *flujo = _sistema;
+    _sistema = nil;
+    if (guardar) [_frasesSistema vaciar];
+    _frasesSistema = nil;
+    _convertirSistema = nil;
+    [flujo stopCaptureWithCompletionHandler:nil];
+}
 - (void)recibirMicro:(NSDictionary *)d {
     if (_cerrada) return;
     if ([d[@"tipo"] isEqual:@"listoMicro"]) {
         if (_pausa || _terminando) return;
         _falloMicro = NO;
         _listoMicro = YES;
+        if (_reunion && !_sistema) [self iniciarSistema];
         _estadoMicro.stringValue = @"Listening";
         _estadoMicro.textColor = colorVoz(_oscuro ? 0x4cc38a : 0x1f7a56);
     } else if ([d[@"tipo"] isEqual:@"error"]) {
@@ -1533,6 +1602,7 @@ enum { ANCHO = 496 };
     (void)sender;
     if (_terminando || ![self enviarTexto]) return;
     _terminando = YES;
+    [self pararSistema:YES];
     [_medir invalidate];
     [self guardarTinta];
     [self soltarPantalla:NO];
@@ -1563,6 +1633,7 @@ enum { ANCHO = 496 };
     [self soltarPantalla:YES];
     [_barra close];
     _barra = nil;
+    [self pararSistema:NO];
     [_micro detener:NO alTerminar:nil];
     _micro = nil;
     _carpeta = nil;

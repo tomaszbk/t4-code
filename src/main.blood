@@ -238,7 +238,7 @@ priv fn ventana(mut app: App, mut otra: bool, pegadas: str, ordenes: std.sync.Ch
             let instante = std.sys.Clock.now()
             if instante >= proximo_giro {
                 proximo_giro = instante - instante % PASO_GIRO + PASO_GIRO
-                giro_visible = app.giro_visible(l.session.scene, hilo)
+                giro_visible = app.giro_visible(l.session.scene, hilo) || (!app.escritorio.oculta && app.animar_instalacion())
                 if giro_visible {
                     app.cuadro_giro = cuadro_de_giro(instante)
                     movio = true
@@ -349,6 +349,8 @@ priv fn ventana(mut app: App, mut otra: bool, pegadas: str, ordenes: std.sync.Ch
         if app.vencer_copiado() || app.avanzar_sola() { r.invalidate(ui.app.MAIN) }
         let ahora = std.sys.Clock.now()
         app.medir_equipos(ahora)
+        // Entre dos pulsos de un segundo puede vencer el intervalo de 1,5 s del proveedor.
+        if app.preparando_proveedor() { app.vigilar_preparacion() }
         // La lista cambia seguido mientras trabaja un agente: se guarda de a ratos. El hilo abierto es
         // más grande y se guarda menos.
         if ahora - guardado > 2 * SEGUNDO {
@@ -357,8 +359,8 @@ priv fn ventana(mut app: App, mut otra: bool, pegadas: str, ordenes: std.sync.Ch
             guardado = std.sys.Clock.now()
             if con_vista { vista_guardada = guardado }
         }
-        let agente_activo = giro_visible || app.ficha_a_la_vista() && (for a in app.subagentes { if a.corriendo() && !a.desde.is_empty() { break true } } else { false })
-        if ahora - miro_la_hora > if agente_activo || app.trabajando().len() > 0 || app.arrancando_t3() { SEGUNDO } else { 15 * SEGUNDO } {
+        let agente_activo = !app.comandos_vivos.is_empty() || giro_visible || app.ficha_a_la_vista() && (for a in app.subagentes { if a.corriendo() && !a.desde.is_empty() { break true } } else { false })
+        if ahora - miro_la_hora > if agente_activo || app.preparando_proveedor() || app.trabajando().len() > 0 || app.arrancando_t3() { SEGUNDO } else { 15 * SEGUNDO } {
             miro_la_hora = ahora
             if app.tema is .Sistema && ahora >= mira_el_tema {
                 match oscuro_del_sistema() {
@@ -525,7 +527,7 @@ priv fn App.actualizar_voz(mut s: App, mut sale: Vec<u8>) -> bool needs { Mac, s
         let n = Mac.voz_evento(mut sale)
         if n == 0 || n > sale.len() { break }
         if (try std.text.from_utf8(sale[0..n].to_vec())) is .Ok(t) {
-            s.evento_voz(t)
+            s.evento_hex(t)
             s.atender_control()
             cambio = true
             if !s.voz.abierta() { break }
@@ -533,7 +535,7 @@ priv fn App.actualizar_voz(mut s: App, mut sale: Vec<u8>) -> bool needs { Mac, s
     }
     s.voz.control.latir()
     s.atender_control()
-    s.tiempo_voz(std.sys.Clock.now())
+    if s.tiempo_hex(std.sys.Clock.now()) { cambio = true }
     if !s.barra_voz.is_empty() { cambio = true }
     s.servir_barra()
     cambio

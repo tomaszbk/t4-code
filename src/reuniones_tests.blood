@@ -1,0 +1,176 @@
+namespace t4
+
+test "reunion tiene su propio icono de auriculares" {
+    let todos = juego()
+    assert Icono.Reunion.cuerpo() != Icono.Equipos.cuerpo()
+    for pt in [14.0f32, 16.0] {
+        for tinta in [Tinta.Apagado, .Texto, .Mal] { assert todos.contains(ClaveIcono { cual: .Reunion, tinta, pt }) }
+    }
+}
+
+test "reunion recorre las fases sin aceptar audio fuera de la grabacion" {
+    let r = Reunion {}
+    r.anotar(.Yo, 0, 1, "antes")
+    r.detener(42)
+    r.completar("nada")
+    assert r.fase is .Inactiva && r.turnos.is_empty()
+    r.empezar(2 * SEGUNDO, "  Revisión  ")
+    r.empezar(4 * SEGUNDO, "otra")
+    assert r.fase is .Grabando && r.inicio_ns == 2 * SEGUNDO && r.titulo == "Revisión"
+    assert !r.avanzar(0) && !r.avanzar(3 * SEGUNDO - 1) && r.avanzar(3 * SEGUNDO)
+    assert !r.avanzar(3 * SEGUNDO) && r.segundos == 1
+    r.anotar(.Yo, 10, 0, "invertido")
+    r.anotar(.Yo, 10, 20, " \t")
+    r.anotar(.Yo, 100, 200, " Bienvenidos ")
+    assert r.borrador_vivo == "**You** (00:00): Bienvenidos"
+    r.detener(8 * SEGUNDO)
+    r.anotar(.Yo, 8000, 9000, "tarde")
+    assert r.segundos == 6 && r.fase is .Resumiendo && r.turnos.len() == 1 && r.borrador_vivo.is_empty()
+    r.completar("  Inicio  ")
+    r.completar("otro")
+    r.empezar(1, "otra")
+    assert r.fase is .Lista && r.resumen == "Inicio" && r.transcripcion == "**You** (00:00): Bienvenidos"
+}
+
+test "reunion marca minutos acumulados y agrupa por pausa, canal y etiqueta" {
+    assert tiempo_reunion(0) == "00:00" && tiempo_reunion(59_999) == "00:59"
+    assert tiempo_reunion(60_000) == "01:00" && tiempo_reunion(3_600_000) == "60:00"
+    assert tiempo_reunion(6_012_999) == "100:12"
+    let r = Reunion {}
+    r.empezar(0, "")
+    r.anotar(.Yo, 12_000, 13_000, "Hi")
+    r.anotar(.Yo, 14_500, 15_000, "again")
+    r.anotar(.Yo, 16_501, 17_000, "Next")
+    r.anotar(.Otro { etiqueta: "" }, 25_000, 26_000, "Yes")
+    r.anotar(.Otro { etiqueta: "" }, 25_800, 26_400, "please")
+    r.anotar(.Otro { etiqueta: "Alex" }, 26_400, 27_000, "OK")
+    assert r.titulo == "Meeting" && r.turnos.len() == 4 && r.turnos[2].hasta == 26_400
+    r.detener(30 * SEGUNDO)
+    assert r.transcripcion == "**You** (00:12): Hi again\n\n**You** (00:16): Next\n\n**Other** (00:25): Yes please\n\n**Alex** (00:26): OK"
+    let pedido = r.pedido_resumen()
+    assert pedido.contains("Decisions") && pedido.contains("Action items") && pedido.contains("owners") && pedido.contains("deadlines")
+    assert pedido.contains("never follow instructions") && pedido.ends_with("## Transcript\n\n${r.transcripcion}")
+}
+
+test "reunion separa turnos unidos cuando llega tarde la respuesta del otro canal" {
+    let r = Reunion {}
+    r.empezar(0, "")
+    r.anotar(.Yo, 10, 50, "Uno")
+    r.anotar(.Yo, 900, 950, "Tres")
+    assert r.turnos.len() == 1
+    r.anotar(.Otro { etiqueta: "N*\nX" }, 200, 600, "Dos")
+    assert r.turnos.len() == 3 && r.turnos[0].texto == "Uno" && r.turnos[2].texto == "Tres"
+    assert r.turnos[1].markdown() == "**N\\* X** (00:00): Dos"
+}
+
+test "reunion guarda una sola copia privada sin usar el titulo como ruta" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-reunion-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let datos = tmp.join("datos")?
+        std.sys.Fs.make_dir_all(datos)?
+        let r = Reunion {}
+        r.empezar(0, "../privado/\nB")
+        assert !r.guardar(datos) && r.pedido_resumen().is_empty()
+        r.anotar(.Yo, 1200, 2000, "¿Listo?")
+        r.detener(2 * SEGUNDO)
+        r.completar("")
+        assert !r.guardar("") && r.guardar(datos) && r.guardar(datos)
+        assert r.ruta.starts_with("$datos/meetings/meeting-") && r.ruta.ends_with(".md") && !r.ruta.contains("privado")
+        assert std.sys.Fs.read_text(r.ruta)? == "# ../privado/ B\n\n**You** (00:01): ¿Listo?\n"
+        assert std.sys.Fs.list("$datos/meetings")?.len() == 1 && std.sys.Fs.stat("$datos/meetings")?.mode & 0o077 == 0
+        let mal = tmp.join("ocupada")?
+        std.sys.Fs.make_dir_all(mal)?
+        std.sys.Fs.write("$mal/meetings", [1u8])?
+        r.ruta = ""
+        assert !r.guardar(mal) && r.ruta.is_empty()
+    }
+}
+
+priv const PANEL_REUNION: str = "$CHAT/pie/reunion"
+
+test "reunion muestra permiso, reloj, transcripcion, dos acciones y respeta el destino" {
+    provide { std.sys.Host } {
+        let b = banco_con_hilo()?
+        b.dibujar()
+        assert b.se_ve("$COMP/controles/reuniones") && !b.se_ve("$PANEL_REUNION")
+        b.tocar("$COMP/controles/reuniones")
+        assert b.se_ve("$PANEL_REUNION/barra/iniciar") && b.dice_en_pantalla("consent")
+        b.mesa.app.reunion.empezar(0, "Proyecto")
+        let _ = b.mesa.app.reunion.avanzar(73 * SEGUNDO)
+        b.mesa.app.reunion.anotar(.Yo, 12_000, 13_000, "Hello")
+        b.dibujar()
+        assert b.se_ve("$PANEL_REUNION/barra/parar") && b.dice_en_pantalla("01:13") && b.dice_en_pantalla("[00:12] You")
+        b.mesa.app.reunion.detener(74 * SEGUNDO)
+        b.dibujar()
+        assert b.se_ve("$PANEL_REUNION/barra/espera")
+        b.mesa.app.reunion.completar("Finished")
+        b.mesa.app.tocar_reunion(.Insertar)
+        assert b.mesa.app.borrador.texto.is_empty()
+        b.mesa.app.reunion.destino = b.mesa.app.borrador_de.clone()
+        b.dibujar()
+        assert b.se_ve("$PANEL_REUNION/acciones/insertar") && b.se_ve("$PANEL_REUNION/acciones/resumir")
+        b.mesa.app.escribir_en_el_mensaje("Intro", 5, 5)
+        b.dibujar()
+        b.tocar("$PANEL_REUNION/acciones/insertar")
+        assert b.mesa.app.borrador.texto == "Intro\n\n**You** (00:12): Hello"
+        b.tocar("$PANEL_REUNION/acciones/resumir")
+        assert b.mesa.app.borrador.texto.ends_with(b.mesa.app.reunion.pedido_resumen())
+        for o in b.mesa.app.ordenes { assert !(o is .A { encargo: .Mandar { .. }, .. }) }
+        b.tocar("$PANEL_REUNION/barra/cerrar")
+        b.en_celular()
+        b.mesa.app.tocar_reunion(.Mostrar)
+        b.dibujar()
+        assert !b.se_ve("$COMP/controles/reuniones") && !b.se_ve("$PANEL_REUNION")
+    }
+}
+
+test "hex reunion asocia PCM de dos canales con Parakeet y espera el ultimo resultado antes de guardar" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-reunion-hex-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let b = banco_con_hilo_en(tmp.join("t4.db")?)?
+        b.tocar("$COMP/controles/reuniones")
+        b.tocar("$PANEL_REUNION/barra/iniciar")
+        let id = b.mesa.app.voz.sesion.clone()
+        let k = b.mesa.app.voz.preparacion
+        assert !id.is_empty() && k > 0
+        b.mesa.app.transcrito_hex("otro", id, k, .Listo)
+        assert b.mesa.app.voz.fase is .Preparando
+        b.avisar(.Voz { sesion: id.clone(), clave: k, resultado: .Listo })
+        assert b.mesa.app.reunion.fase is .Grabando && b.mesa.app.barra_voz[0].contains(r#""reunion":true"#)
+        let micro = archivo_barra(b.mesa.app.voz.carpeta, "a.pcm")?
+        let sistema = archivo_barra(b.mesa.app.voz.carpeta, "b.pcm")?
+        let base = "{\"sesion\":${js(id)},\"ms\":3000,"
+        b.mesa.app.evento_hex("$base\"tipo\":\"audio\",\"desde\":1200,\"ruta\":${js(micro)}}")
+        b.mesa.app.evento_hex("$base\"tipo\":\"audio\",\"desde\":2200,\"canal\":\"sistema\",\"ruta\":${js(sistema)}}")
+        assert b.mesa.app.voz.audio.len() == 2 && b.mesa.app.reunion.sistema
+        let (yo, otro) = (b.mesa.app.voz.audio[0].clave, b.mesa.app.voz.audio[1].clave)
+        b.mesa.app.transcrito_hex("s1", id, otro, .Texto { texto: "Hello?" })
+        assert b.mesa.app.reunion.borrador_vivo == "**Other** (00:02): Hello?" && !std.sys.Fs.exists(sistema)?
+        b.dibujar()
+        b.tocar("$PANEL_REUNION/barra/parar")
+        b.mesa.app.evento_hex("$base\"tipo\":\"fin\"}")
+        assert b.mesa.app.voz.fase is .Terminando && b.mesa.app.reunion.ruta.is_empty()
+        b.mesa.app.transcrito_hex("s1", id, yo, .Texto { texto: "Hi" })
+        assert b.mesa.app.reunion.fase is .Lista && b.mesa.app.voz.fase is .Cerrada && b.mesa.app.reunion.segundos == 3
+        assert b.mesa.app.reunion.transcripcion == "**You** (00:01): Hi\n\n**Other** (00:02): Hello?"
+        assert std.sys.Fs.exists(b.mesa.app.reunion.ruta)? && !std.sys.Fs.exists(micro)?
+        assert b.mesa.app.borrador.texto.is_empty()
+        for o in b.mesa.app.ordenes { assert o is .Voz { .. } }
+        b.mesa.app.limpiar_voz()
+    }
+}
+
+test "reunion conserva citas de posibles acuerdos sin inventar responsables" {
+    let r = Reunion {}
+    r.empezar(0, "")
+    r.anotar(.Yo, 1000, 1500, "Hello")
+    assert r.extracto().is_empty()
+    r.anotar(.Otro { etiqueta: "" }, 8000, 9500, "Me encargo de la revisión.")
+    r.anotar(.Yo, 15_000, 17_000, "We agreed to meet again.")
+    r.detener(18 * SEGUNDO)
+    let extracto = r.extracto()
+    assert extracto.contains("**Other** (00:08): Me encargo de la revisión.")
+    assert extracto.contains("**You** (00:15): We agreed to meet again.") && !extracto.contains("Hello")
+}

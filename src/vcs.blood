@@ -54,6 +54,17 @@ pub struct FichaVcs {
     pub remoto: str = ""
     pub sin_publicar: bool = false
     pub ramas: Vec<str> = []
+    pub grafo: Vec<RamaGrafo> = []
+}
+
+/// Sólo las puntas locales con trabajo que todavía no está en la base.
+pub struct RamaGrafo {
+    pub nombre: str
+    pub base: str
+    pub actual: bool
+    pub adelante: u64
+    pub atras: u64
+    pub resumen: str
 }
 
 pub enum AccionVcs {
@@ -176,14 +187,41 @@ pub fn Repo.ficha(r: Repo) -> FichaVcs needs { std.sys.Fs, std.sys.Process } fai
     match e.vcs {
         .Kai => f.leer_ramas_kai(r.correr_kai(["branch", "--json"])?)?,
         .Git => {
-            let salida = r.correr_git(["branch", "--format=%(refname:short)"])?
-            // Con HEAD suelto la primera línea es `(HEAD detached at …)`.
-            f.ramas = [l.trim() for l in salida.lines() if l.trim().len() > 0 && !l.starts_with("(")]
+            let salida = r.correr_git(["for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads/"])?
+            f.ramas = [l.trim() for l in salida.lines() if !l.is_empty()]
+            // Corre en el taller de VCS. Un fallo del grafo no impide trabajar con el repositorio.
+            if f.ramas.len() > 1 || e.rama == "HEAD" { f.grafo = r.grafo_git(f.ramas, e.rama) ?? [] }
         },
         .Ninguno => (),
     }
     if !f.limpio { f.cambios = contar_cambios(e.cambiados, e.conflictos, r.resumen()?) }
     f
+}
+
+/// Una sola caminata para todas las ramas. En Git anterior a 2.41 se cuentan de a una.
+priv fn Repo.grafo_git(r: Repo, ramas: Vec<str>, actual: str) -> Vec<RamaGrafo> needs { std.sys.Process } fails { ErrorVcs } {
+    let base = if ramas.contains("main") { "main" } else if ramas.contains("master") { "master" } else { actual.clone() }
+    let ref_base = if base == "HEAD" { "HEAD" } else { "refs/heads/$base" }
+    let formato = "--format=%(refname:lstrip=2)%09%(ahead-behind:$ref_base)%09%(subject)"
+    let lista = try r.correr_git(["for-each-ref", "--no-merged=$ref_base", "--sort=-committerdate", formato, "refs/heads/"])
+    let lineas = if lista is .Ok(t) { t.clone() } else {
+        r.correr_git(["for-each-ref", "--no-merged=$ref_base", "--sort=-committerdate", "--format=%(refname:lstrip=2)%09%09%(subject)", "refs/heads/"])?
+    }
+    let grafo: Vec<RamaGrafo> = []
+    for linea in lineas.lines() {
+        let (nombre, resto) = cortar_en(linea, "\t")
+        if nombre.is_empty() || nombre == base { continue }
+        let (cuenta, resumen) = cortar_en(resto, "\t")
+        if cuenta.is_empty() {
+            let salida = r.correr_git(["rev-list", "--left-right", "--count", "refs/heads/$nombre...$ref_base", "--"]) ?? continue
+            cuenta = salida.trim().replace("\t", " ")
+        }
+        let (a, b) = cortar_en(cuenta, " ")
+        let adelante = std.num.parse_u64(a) ?? continue
+        let atras = std.num.parse_u64(b) ?? continue
+        if adelante > 0 { grafo.push(RamaGrafo { actual: nombre == actual, nombre, base: base.clone(), adelante, atras, resumen }) }
+    }
+    grafo
 }
 
 pub fn EstadoVcs.ficha(e: EstadoVcs) -> FichaVcs {

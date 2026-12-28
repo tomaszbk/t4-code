@@ -104,7 +104,7 @@ fn Forma.punta(f: Forma, texto: str, renglon: u64) -> u64 {
 }
 
 /// El byte más cercano a `x` en ese renglón.
-fn Forma.byte_en(f: Forma, texto: str, renglon: u64, x: f32) -> u64 {
+fn Forma.byte_en(f: Forma, texto: str, renglon: u64, x: f32, palabra: bool) -> u64 {
     let r = f.renglones[renglon]
     let punta = f.punta(texto, renglon)
     // Si el último elemento envuelve justo antes de la palabra siguiente,
@@ -114,17 +114,18 @@ fn Forma.byte_en(f: Forma, texto: str, renglon: u64, x: f32) -> u64 {
     let p = r.desde
     while p < punta {
         let q = f.borde(ui.next_utf8_cluster(bytes, p, punta), true)
-        if x < (f.x_en(renglon, p) + f.x_en(renglon, q)) / 2.0 { return p }
+        let borde = if palabra { f.x_en(renglon, q) } else { (f.x_en(renglon, p) + f.x_en(renglon, q)) / 2.0 }
+        if x < borde { return p }
         p = q
     }
     punta
 }
 
 /// El byte bajo un punto del campo.
-fn Forma.byte_bajo(f: Forma, texto: str, x: f32, y: f32) -> u64 {
+fn Forma.byte_bajo(f: Forma, texto: str, x: f32, y: f32, palabra: bool) -> u64 {
     let cual = (y - ORILLA_Y + f.corrido) / f.renglon
     let renglon = if cual <= 0.0 { 0u64 } else { std.num.min(cual.to_u64(), f.renglones.len() - 1) }
-    f.byte_en(texto, renglon, x - ORILLA_X)
+    f.byte_en(texto, renglon, x - ORILLA_X, palabra)
 }
 
 /// Lo que se ve de un renglón: una tabulación ocupa cuatro espacios.
@@ -379,7 +380,7 @@ priv fn Forma.cita_bajo(f: Forma, x: f32, y: f32) -> Option<(u64, u64)> {
 /// quede fuera del campo, incluso cuando ui limita el padding a valores positivos.
 priv fn pintar_citas(f: Forma, e: Estilos, heredadas: u64, mut v: ui.View<Msg>) {
     if f.citas.is_empty() { return }
-    let estilo = v.style(letra(hex(paleta(e.oscuro, false).cita), LETRA_MENSAJE * e.k, ui.FACE_MEDIUM))
+    let estilo = v.style(letra(hex(e.paleta.cita), LETRA_MENSAJE * e.k, ui.FACE_MEDIUM))
     v.stack("citas", ui.Box.fill()) { mut v =>
         let primero = (f.corrido / f.renglon).to_u64()
         for i in (if primero > 0 { primero - 1 } else { 0 })..f.renglones.len() {
@@ -659,7 +660,7 @@ priv fn pintar_prosa(e: Estilos, clave: str, p: Prosa, destinos: [ADonde], con: 
             }
             let empuja = if t.letra is .Codigo { aire } else { 0.0 }
             if x.tramo is .Some(i) && empieza_enlace(p.tramos, i, x.desde) { empuja += ancho_icono_enlace(con.medidas[0].letra) }
-            let color = if t.enlace is .Some(k) && k < destinos.len() { tinta_enlace(e, destinos[k]) } else if t.letra is .Fuerte | .FuerteCursiva { hex(paleta(e.oscuro, e.movil).texto) } else { con.tinta }
+            let color = if t.enlace is .Some(k) && k < destinos.len() { tinta_enlace(e, destinos[k]) } else if t.letra is .Fuerte | .FuerteCursiva { hex(e.paleta.texto) } else { con.tinta }
             if t.tachado {
                 let desde = x.x0 + empuja
                 let hasta = x.fin - if t.letra is .Codigo { aire } else { 0.0 }
@@ -902,7 +903,6 @@ pub fn Escritura.teclear(mut w: Escritura, mut en: str, ev: ui.InputEvent, f: Fo
     w.alinear(en)
     w.corrido = f.corrido
     let t = en.clone()
-    let bytes = std.bytes.of_str(t)
     let c = w.cursor
     let (a, b) = w.seleccion_en(en)
     match ev.kind {
@@ -927,9 +927,9 @@ pub fn Escritura.teclear(mut w: Escritura, mut en: str, ev: ui.InputEvent, f: Fo
             w.cita_pulsada = .None
             w.lugar = .None
             // Lo que se componía no cuenta como texto.
-            let p = std.num.min(f.byte_bajo(w.a_la_vista(t), ev.x, ev.y), t.len())
+            let p = std.num.min(f.byte_bajo(w.a_la_vista(t), ev.x, ev.y, clicks == 2), t.len())
             if clicks == 2 {
-                let (x, y) = ui.edit_run(bytes, 0, t.len(), p)
+                let (x, y) = limites_de_palabra(t, p)
                 w.ancla = f.borde(x, false)
                 w.llevar(f.borde(y, true), true)
             } else if clicks > 2 {
@@ -946,7 +946,7 @@ pub fn Escritura.teclear(mut w: Escritura, mut en: str, ev: ui.InputEvent, f: Fo
         },
         .Move => {
             if w.cita_pulsada is .Some(p) && !cerca_del_click(p, ev) { w.cita_pulsada = .None }
-            w.llevar(std.num.min(f.byte_bajo(w.a_la_vista(t), ev.x, ev.y), t.len()), true)
+            w.llevar(std.num.min(f.byte_bajo(w.a_la_vista(t), ev.x, ev.y, false), t.len()), true)
         },
         .Up { .. } | .Cancel => { w.arrastra = false; w.cita_pulsada = .None },
         .Wheel { dy, .. } => {
@@ -1020,7 +1020,7 @@ priv fn parrafo(texto: str, p: u64) -> (u64, u64) {
 priv fn Escritura.saltar_renglon(mut w: Escritura, t: str, f: Forma, abajo: bool, m: ui.Mods) {
     let i = f.renglon_de(w.cursor)
     let x = w.lugar ?? f.x_en(i, w.cursor)
-    let a = if m.cmd || (abajo && i + 1 >= f.renglones.len()) || (!abajo && i == 0) { if abajo { t.len() } else { 0 } } else { f.byte_en(t, if abajo { i + 1 } else { i - 1 }, x) }
+    let a = if m.cmd || (abajo && i + 1 >= f.renglones.len()) || (!abajo && i == 0) { if abajo { t.len() } else { 0 } } else { f.byte_en(t, if abajo { i + 1 } else { i - 1 }, x, false) }
     w.llevar(a, m.shift)
     w.lugar = .Some(x)
 }

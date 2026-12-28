@@ -8,7 +8,7 @@
 
 typedef struct {
     GtkWidget *barra;
-    gboolean dictado, pausa, fin, compartiendo, control;
+    gboolean dictado, reunion, pausa, fin, compartiendo, control;
     int64_t inicio;
 } Sesion;
 extern Sesion voz;

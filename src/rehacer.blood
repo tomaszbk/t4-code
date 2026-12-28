@@ -50,10 +50,10 @@ pub fn App.tocar_rehacer(mut s: App, t: ToqueRehacer) needs { std.sys.Random, st
             if !s.puede_rehacer(s.items[i]) { return }
             s.rehacer = Rehacer { item: .Some(s.items[i].clone()), de: clave_de(s.servidor, s.hilo) }
             let (servidor, hilo) = (s.servidor.clone(), s.hilo.clone())
-            s.encargar(servidor, .Preguntar { de: .Vueltas { hilo: hilo.clone() }, metodo: "orchestration.getThreadProjection", carga: "{\"threadId\":${js(hilo)},\"fields\":[\"runs\",\"checkpoints\",\"checkpointScopes\"],\"omitCheckpointFiles\":true}" })
+            s.encargar(servidor, .Preguntar { de: .Vueltas { hilo: hilo.clone() }, metodo: "orchestration.getThreadProjection", carga: "{\"threadId\":${js(hilo)},\"fields\":[\"runs\",\"checkpoints\",\"checkpointScopes\"]}" })
         },
         .Confirmar { archivos } => {
-            s.modal = .Ninguno
+            if s.modal is .Rehacer { s.modal = .Ninguno }
             let .Some(p) = s.rehacer.punto.clone() else { return }
             if s.rehacer.de != clave_de(s.servidor, s.hilo) || !s.conectada() || !s.trabajando().is_empty() || s.rehacer.en_curso() { return }
             let para = Para { id: uuid(), hilo: s.hilo.clone() }
@@ -65,8 +65,8 @@ pub fn App.tocar_rehacer(mut s: App, t: ToqueRehacer) needs { std.sys.Random, st
     }
 }
 
-/// Contestó hasta dónde se puede volver: con eso se pregunta.
-pub fn App.llegaron_vueltas(mut s: App, de: str, hilo: str, r: Contestacion) {
+/// Solo se pregunta si hay cambios que el punto permite restaurar.
+pub fn App.llegaron_vueltas(mut s: App, de: str, hilo: str, r: Contestacion) needs { std.sys.Random, std.sys.Clock } {
     if !s.mirando(de, hilo) || s.rehacer.de != clave_de(de, hilo) || s.rehacer.pedido.len() > 0 { return }
     let .Some(it) = s.rehacer.item.clone() else { return }
     if r.error.len() > 0 {
@@ -74,8 +74,17 @@ pub fn App.llegaron_vueltas(mut s: App, de: str, hilo: str, r: Contestacion) {
         return
     }
     s.rehacer.punto = punto_antes_de(r.valor, it.corrida) catch { std.json.Bad { .. } => .None }
-    if s.abierto() is .Some(h) && s.es_copia_kai(h) && s.rehacer.punto is .Some(p) { s.rehacer.punto = .Some(PuntoDeVuelta { archivos: false, ..p.clone() }) }
-    if s.rehacer.punto is .Some(_) { s.modal = .Rehacer } else { s.aviso = "The thread has changed. Select a message to rewind again." }
+    let .Some(p) = s.rehacer.punto.clone() else {
+        s.aviso = "The thread has changed. Select a message to rewind again."
+        return
+    }
+    let kai = s.abierto() is .Some(h) && s.es_copia_kai(h)
+    if p.archivos && !kai {
+        s.modal = .Rehacer
+    } else {
+        s.rehacer.punto = .Some(PuntoDeVuelta { archivos: false, ..p })
+        s.tocar_rehacer(.Confirmar { archivos: false })
+    }
 }
 
 /// `findRevertCheckpoint` de T3: el último punto guardado de lo que había antes de esa corrida.
@@ -98,7 +107,12 @@ pub fn punto_antes_de(valor: str, corrida: str) -> Option<PuntoDeVuelta> fails {
     cada(c, "checkpoints") { k =>
         let (ambito, estado, sin_archivos) = (txt(k, "scopeId"), txt(k, "status"), si(k, "conversationOnly"))
         let es = if hay(k, "appRunOrdinal") is .Some(n) { n.as_u64()? == van } else { k.u64_or("ordinalWithinScope", 0)? == van && (van == 0 || sin_archivos) }
-        if es && estado != "stale" && !ajenos.contains(ambito) { punto = .Some(PuntoDeVuelta { id: txt(k, "id"), ambito, archivos: estado == "ready" && !sin_archivos }) }
+        if es && estado != "stale" && !ajenos.contains(ambito) {
+            // T3 manda filesTotal.count cuando la lista de archivos llega recortada.
+            let tiene = hay(k, "filesTotal") is .Some(t) && t.u64_or("count", 0)? > 0
+            if !tiene && hay(k, "files") is .Some(lista) { tiene = (try lista.index(0)) is .Ok(_) }
+            punto = .Some(PuntoDeVuelta { id: txt(k, "id"), ambito, archivos: estado == "ready" && !sin_archivos && tiene })
+        }
     }?
     punto
 }
@@ -152,11 +166,11 @@ pub fn App.oir_vuelta(mut s: App, pedido: str, error: str, quedaron: Vec<str>) {
 }
 
 priv fn modal_rehacer(s: App, e: Estilos, mut v: ui.View<Msg>) {
-    let .Some(p) = s.rehacer.punto else { return }
+    if !(s.rehacer.punto is .Some(p) && p.archivos) { return }
     v.text_box("que", "Rewind chat to before this message. Your prompt and attachments return to the composer. “Revert files too” also undoes your own edits.", .Fill, .Hug, e.apagado)
     v.row("acciones", ui.Box { w: .Fill, gap: 8.0, justify: .End }) { mut v =>
         v.button_styled("cancelar", "Cancel", e.boton, .Abrir { modal: .Ninguno })
-        v.button_styled("archivos", "Revert files too", if p.archivos { e.peligro } else { e.boton_apagado }, if p.archivos { reh(.Confirmar { archivos: true }) } else { .Abrir { modal: .Rehacer } })
+        v.button_styled("archivos", "Revert files too", e.peligro, reh(.Confirmar { archivos: true }))
         v.button_styled("volver", "Revert and keep changes", e.principal, reh(.Confirmar { archivos: false }))
     }
 }

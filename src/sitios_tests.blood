@@ -64,7 +64,7 @@ test "sólo el host local del hilo remoto ofrece la vista del proyecto" {
             actualizar(mut b.mesa.app, .Abrir { modal: .Ninguno })
         }
         for url in ["https://localhost.example.org/", "https://example.org/?next=http://localhost:3000/", "https://127.0.0.1.example.org/", "http://192.168.1.2/"] {
-            b.mesa.app.abrir_vinculo(.Web { url: url.clone() })
+            actualizar(mut b.mesa.app, .AbrirVinculo { origen: ("s2", "h"), destino: .Web { url: url.clone() } })
             let ordenes = std.mem.take(mut b.mesa.app.ordenes)
             assert b.mesa.app.modal is .Ninguno && ordenes.len() == 1 && ordenes[0] is .AbrirEnlace { url: u } && u == url
         }
@@ -171,5 +171,101 @@ test "un rechazo, una pestaña incompatible o una carga fallida no abren el nave
             assert b.se_ve("$HOJA_SITIO/${caso.2}") && !b.dice_en_pantalla("private-error") && b.mesa.app.ordenes.is_empty()
             b.tocar("$HOJA_SITIO/cerrar")
         }
+    }
+}
+
+priv fn estado_sitio(base: str, json: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(base)?
+    std.sys.Fs.write("$base/Local State", std.bytes.of_str(json))?
+}
+
+priv const PERFILES_SITIO: str = r#"{"profile":{"info_cache":{"Default":{"name":"Main","user_name":"ignored"},"Profile 2":{"name":"Work 🌎"},"Profile 3":{},"System Profile":{},"Guest Profile":{},"../bad":{},"Profile 1/../../bad":{},"--help":{},"Profile 0x10":{},"Profile 4":false}}}"#
+
+test "sitio descubre los perfiles de macOS y Linux sin leer el contenido de sus carpetas" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-sitio-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let casa = tmp.join("home")?
+        assert perfiles_locales(casa, false).is_empty() && perfiles_locales(casa, true).is_empty()
+        for linux in [false, true] {
+            let raiz = if linux { "$casa/.config" } else { "$casa/Library/Application Support" }
+            let chrome = if linux { "google-chrome" } else { "Google/Chrome" }
+            let chromium = if linux { "chromium" } else { "Chromium" }
+            let edge = if linux { "microsoft-edge" } else { "Microsoft Edge" }
+            for dir in [chrome.clone(), chromium.clone(), "BraveSoftware/Brave-Browser", edge, "Arc/User Data"] {
+                estado_sitio("$raiz/$dir", PERFILES_SITIO)?
+            }
+            let perfiles = perfiles_locales(casa, linux)
+            assert perfiles.len() == (if linux { 12u64 } else { 15u64 })
+            assert rotulo_de_perfil(perfiles[0]) == "Google Chrome · Main · Default"
+            assert perfiles[1].nombre == "Work 🌎" && rotulo_de_perfil(perfiles[2]) == "Google Chrome · Profile 3"
+            assert perfiles[3].navegador == "Chromium" && perfiles[6].navegador == "Brave Browser" && perfiles[9].navegador == "Microsoft Edge"
+            if linux {
+                assert argumentos_de_perfil(perfiles[1], true, SITIO_PRUEBA) == ["google-chrome", "--profile-directory=Profile 2", SITIO_PRUEBA]
+                assert perfiles[6].programa == "brave-browser" && perfiles[9].programa == "microsoft-edge"
+            } else {
+                assert perfiles[12].navegador == "Arc"
+                assert argumentos_de_perfil(perfiles[1], false, SITIO_PRUEBA) == ["/usr/bin/open", "-na", "Google Chrome", "--args", "--profile-directory=Profile 2", SITIO_PRUEBA]
+            }
+            estado_sitio("$raiz/BraveSoftware/Brave-Browser", "$PERFILES_SITIO extra")?
+            estado_sitio("$raiz/$chrome", "{")?
+            estado_sitio("$raiz/$chromium", r#"{"profile":{"info_cache":[]}}"#)?
+            let quedan = perfiles_locales(casa, linux)
+            assert quedan.len() == (if linux { 3u64 } else { 6u64 }) && quedan[0].navegador == "Microsoft Edge"
+        }
+    }
+}
+
+test "sitio solo ofrece perfiles en escritorio y requiere una selección vigente" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-sitio-modal-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let casa = tmp.join("home")?
+        let carpeta = if std.os.linux() { ".config/chromium" } else { "Library/Application Support/Chromium" }
+        estado_sitio("$casa/$carpeta", PERFILES_SITIO)?
+        for movil in [false, true] {
+            let b = banco_de_sitio(movil)?
+            b.mesa.app.casa = casa.clone()
+            b.tocar_sitio()
+            let clave = b.mesa.app.sitio.clave
+            let boton = "$HOJA_SITIO/navegador/sesiones"
+            assert b.se_ve(boton) == !movil && !b.se_ve("$HOJA_SITIO/perfil-0")
+            actualizar(mut b.mesa.app, .ImportarSesiones { clave, perfil: .Some(0) })
+            assert !b.mesa.app.sitio.eligiendo && b.mesa.app.sitio.error_local.is_empty()
+            if movil { assert b.mesa.app.sitio.perfiles is .None; continue }
+            assert b.dice_en_pantalla("Open in profile…")
+            b.tocar(boton)
+            assert b.se_ve("$HOJA_SITIO/perfil-0") && b.dice_en_pantalla("Nothing is copied")
+            actualizar(mut b.mesa.app, .ImportarSesiones { clave: clave + 1, perfil: .Some(0) })
+            actualizar(mut b.mesa.app, .ImportarSesiones { clave, perfil: .Some(99) })
+            assert b.mesa.app.sitio.error_local.is_empty()
+            // Sin directorio real, no se lanza ningún proceso.
+            b.tocar("$HOJA_SITIO/perfil-0")
+            assert b.se_ve("$HOJA_SITIO/error-local") && b.mesa.app.ordenes.is_empty()
+            b.tocar(boton)
+            assert !b.se_ve("$HOJA_SITIO/perfil-0") && b.mesa.app.modal is .Sitio
+        }
+    }
+}
+
+test "sitio público permite elegir un perfil local sin ofrecer ni pedir una pestaña remota" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-sitio-publico-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let casa = tmp.join("home")?
+        let carpeta = if std.os.linux() { ".config/chromium" } else { "Library/Application Support/Chromium" }
+        estado_sitio("$casa/$carpeta", PERFILES_SITIO)?
+        let b = banco_de_sitio(false)?
+        b.mesa.app.casa = casa
+        let link = "https://example.org/doc?a=1#parte"
+        actualizar(mut b.mesa.app, .AbrirVinculo { origen: ("s2", "h"), destino: .Web { url: link.clone() } })
+        b.dibujar()
+        assert b.dice_en_pantalla("Open in profile…") && !b.se_ve("$HOJA_SITIO/equipo") && !b.se_ve("$HOJA_SITIO/aviso")
+        b.tocar("$HOJA_SITIO/navegador/sesiones")
+        assert b.se_ve("$HOJA_SITIO/perfil-0")
+        b.mesa.app.abrir_sitio(b.mesa.app.sitio.clave, true)
+        assert b.mesa.app.ordenes.is_empty()
+        b.tocar("$HOJA_SITIO/navegador/local")
+        assert b.mesa.app.ordenes.len() == 1 && b.mesa.app.ordenes[0] is .AbrirEnlace { url } && url == link
     }
 }

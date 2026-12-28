@@ -322,3 +322,14 @@ test "chat T3: los mensajes históricos propios abren turno, los ajenos y las in
         assert it.abre_turno == !it.intervencion
     }
 }
+
+test "protocolo: la cancelación de un steer usa el runId en cola del mismo messageId" {
+    let it = leer_item(cur(r#"{"id":"i","type":"user_message","inputIntent":"promoted_queued_to_steer","status":"pending","messageId":"m","runId":"activo"}"#))?
+    let q = EnCola { corrida: "espera", mensaje: "m", texto: "uno" }
+    assert it.sin_leer_por_agente && q.corresponde_al_steer(it)
+    assert !EnCola { corrida: "activo", mensaje: "otro", texto: "dos" }.corresponde_al_steer(it)
+    let orden = cur(orden_sacar(Para { id: "c", hilo: "h" }, q.corrida))
+    assert txt(orden, "type") == "queued-run.cancel" && txt(orden, "runId") == "espera" && txt(orden, "threadId") == "h"
+    let leido = leer_item(cur(r#"{"id":"i","type":"user_message","inputIntent":"steer","status":"completed","messageId":"m"}"#))?
+    assert !q.corresponde_al_steer(leido)
+}

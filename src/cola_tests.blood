@@ -277,3 +277,33 @@ test "Stop usa un fondo rojo y un cuadrado blanco en ambos temas de escritorio" 
         }
     }
 }
+
+test "cola: cancelar un steer reubicado sólo saca su mensaje y un rechazo lo devuelve" {
+    provide { std.sys.Host } {
+        let b = banco_en_hilo()
+        let it = leer_item(cur(r#"{"id":"i","type":"user_message","text":"uno","inputIntent":"steer","status":"pending","runId":"activo","messageId":"m"}"#))?
+        let q = EnCola { corrida: "q", mensaje: "m", texto: "uno" }
+        b.avisar(.Foto { hilo: "h", subagentes: [], items: [it.clone()], cola: [q] })
+        assert b.mesa.app.puede_cancelar_steer(it)
+        b.mesa.app.turno.corrida = "q"
+        assert !b.mesa.app.puede_cancelar_steer(it)
+        b.mesa.app.turno.corrida = "activo"
+        b.mesa.app.borrador.corrige = "q"
+        assert !b.mesa.app.puede_cancelar_steer(it)
+        b.mesa.app.borrador.corrige = ""
+        b.mesa.app.ordenes.clear()
+        b.tocar("$CHAT/mensajes-s1:h/item-i/steer/cancelar")
+        assert b.mesa.app.cola.is_empty() && b.mesa.app.ordenes.len() == 1
+        let .A { encargo: .Mandar { clave, carga }, .. } = b.mesa.app.ordenes[0] else { assert false; return }
+        assert txt(cur(carga), "type") == "queued-run.cancel" && txt(cur(carga), "runId") == "q"
+        let k = clave
+        b.avisar(.Contestado { clave: k, error: "Run q is not queued" })
+        assert b.mesa.app.cola.len() == 1 && b.mesa.app.aviso.contains("not queued")
+        b.mesa.app.ordenes.clear()
+        b.tocar("$CHAT/mensajes-s1:h/item-i/steer/cancelar")
+        let .A { encargo: .Mandar { clave: nueva, .. }, .. } = b.mesa.app.ordenes[0] else { assert false; return }
+        let otra = nueva
+        b.avisar(.Contestado { clave: otra, error: "" })
+        assert b.mesa.app.cola.is_empty() && !b.se_ve("$CHAT/mensajes-s1:h/item-i/steer/cancelar")
+    }
+}

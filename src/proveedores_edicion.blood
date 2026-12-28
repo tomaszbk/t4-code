@@ -4,8 +4,19 @@ namespace t4
 
 priv const TIPOS_PROVEEDOR: [str; 11] = ["codex", "claudeAgent", "githubCopilot", "opencode", "cursor", "fx", "antigravity", "kiro", "muse", "pi", "acpRegistry"]
 
-/// Los que se ofrecen al agregar una cuenta. Los demás que ya estén puestos se siguen viendo y editando.
-priv const TIPOS_QUE_SE_AGREGAN: [str; 4] = ["codex", "claudeAgent", "antigravity", "acpRegistry"]
+/// Los otros identificadores de T3 siguen reservados, aunque no se ofrezcan acá.
+pub const TIPOS_QUE_SE_AGREGAN: [str; 4] = ["codex", "claudeAgent", "antigravity", "muse"]
+
+priv fn admite_proveedor(tipo: str, local: bool) -> bool {
+    if tipo == "acpRegistry" { return local }
+    for t in TIPOS_QUE_SE_AGREGAN { if tipo == t { return true } }
+    false
+}
+
+pub fn Instancia.admitida(i: Instancia) -> bool {
+    let local = i.tipo == "acpRegistry" && hay(std.json.Cursor.new(i.crudo), "config") is .Some(k) && txt(k, "source") == "local"
+    admite_proveedor(i.tipo, local)
+}
 
 priv fn es_tipo_conocido(tipo: str) -> bool {
     for t in TIPOS_PROVEEDOR { if t == tipo { return true } }
@@ -43,6 +54,10 @@ pub struct EdicionProveedor {
     pub modelos: Vec<ModeloEnAjustes> = []
     pub reordeno: bool = false
     pub guardando: bool = false
+    pub recien_creada: bool = false
+    pub refrescar: bool = false
+    pub api: EntradaProveedor = EntradaProveedor { nombre: "apiKey", titulo: "API key", oculta: true }
+    pub api_guardada: bool = false
     pub preparacion: PreparacionProveedor = PreparacionProveedor {}
     pub local: bool = false
     pub gestionada: bool = false
@@ -62,6 +77,8 @@ pub enum ToqueProveedor {
     Ocultar { cual: u64 }
     Subir { cual: u64 }
     Preparar { accion: AccionProveedor }
+    Entrada { indice: u64, cambio: ui.FieldChange }
+    ClaveApi { cambio: ui.FieldChange }
     Guardar
 }
 
@@ -84,7 +101,7 @@ pub fn Config.para_ajustar(c: Config) -> Vec<Proveedor> {
             prendido: i.prendida, disponible: false, estado: "", sesion: "", correo: "", modelos: [], grupos_usables: []
         })
     }
-    lista
+    [p.clone() for p in lista if c.instancia_de(p.instancia) is .Some(i) && i.tipo == p.tipo && i.admitida()]
 }
 
 pub fn Config.instancia_de(c: Config, id: str) -> Option<Instancia> {
@@ -94,14 +111,18 @@ pub fn Config.instancia_de(c: Config, id: str) -> Option<Instancia> {
 }
 
 pub fn Config.puede_prender(c: Config, i: Instancia) -> bool {
-    i.tipo != "grok" && (i.prendida || c.politica.permite(i.tipo)) && !c.politica.fijo("providerInstances.${i.id}.enabled") && !c.politica.campos.contains((i.tipo.clone(), "enabled"))
+    i.admitida() && (i.prendida || c.politica.permite(i.tipo)) && !c.politica.fijo("providerInstances.${i.id}.enabled") && !c.politica.campos.contains((i.tipo.clone(), "enabled"))
 }
 
-priv fn EdicionProveedor.dato(mut b: EdicionProveedor, campo: (str, str, str), texto: str) {
+pub fn EdicionProveedor.dato(mut b: EdicionProveedor, campo: (str, str, str), texto: str) {
     b.campos.push(DatoProveedor { clave: campo.0.clone(), titulo: campo.1.clone(), ayuda: campo.2.clone(), antes: texto.clone(), texto: texto.clone() })
 }
 
 pub fn EdicionProveedor.escrito(b: EdicionProveedor, clave: str) -> str {
+    if clave == "apiKey" { return b.api.visible() }
+    for i in 0..b.preparacion.entradas.len() {
+        if clave == "acceso-$i" { return b.preparacion.entradas[i].visible() }
+    }
     for d in b.campos { if d.clave == clave { return d.texto.clone() } }
     ""
 }
@@ -118,20 +139,26 @@ priv fn modelos_propios(k: std.json.Cursor) -> Vec<(str, str)> fails { std.json.
 
 priv fn campos_del_agente(tipo: str, local: bool, gestionado: bool) -> Vec<(str, str, str)> {
     let out: Vec<(str, str, str)> = []
-    if !es_tipo_conocido(tipo) { return out }
+    if !admite_proveedor(tipo, local) { return out }
     if tipo == "acpRegistry" {
-        if !local { out.push(("agentId", "ACP Registry agent ID", "devin")) }
-        out.push(("commandPath", "Command", if local { "Path to the program" } else { "Registry default" }))
+        out.push(("commandPath", "Executable", "Executable name or path on this computer"))
         out.push(("commandArgs", "Command arguments", "Quote arguments that contain spaces"))
-        out.push(("authMethodId", "Sign-in method ID", "Automatic"))
-    } else if tipo != "cursor" && !gestionado {
-        let programa = match tipo { "claudeAgent" => "claude", "githubCopilot" => "copilot", "antigravity" => "Automatic", "kiro" => "kiro-cli", "muse" => "muse", _ => tipo.clone() }
+    } else if !gestionado {
+        if tipo == "antigravity" {
+            out.push(("authMethod", "Sign-in method", "Google account"))
+            out.push(("apiKey", "API key", "Gemini or Vertex AI express key"))
+            out.push(("gcpProject", "GCP project", "my-project-id"))
+            out.push(("gcpLocation", "GCP location", "us-central1"))
+        }
+        let programa = match tipo { "claudeAgent" => "claude", "antigravity" => "Automatic", _ => tipo.clone() }
         out.push(("binaryPath", "Command", programa))
         if tipo is "codex" | "claudeAgent" { out.push(("homePath", "Config folder", if tipo == "codex" { "~/.codex" } else { "~/.claude" })) }
         if tipo == "codex" { out.push(("shadowHomePath", "Account folder", "Separate sign-in for another account")) }
-        if tipo is "codex" | "claudeAgent" | "pi" { out.push(("launchArgs", "Launch arguments", "Optional")) }
-        if tipo == "claudeAgent" { out.push(("autoCompactWindow", "Auto-compact after", "100,000 to 1,000,000 tokens")) }
-        if tipo == "opencode" { out.push(("serverUrl", "Server URL", "http://127.0.0.1:4096")) }
+        if tipo is "codex" | "claudeAgent" { out.push(("launchArgs", "Launch arguments", "Optional")) }
+        if tipo == "claudeAgent" {
+            out.push(("autoCompactWindow", "Auto-compact after", "100,000 to 1,000,000 tokens"))
+            out.push(("idleCompaction", "Compact idle threads", "Use default"))
+        }
     }
     out.push(("customModels", "Custom model IDs", "Separate IDs with commas"))
     out
@@ -150,6 +177,7 @@ priv fn EdicionProveedor.cargar(mut b: EdicionProveedor, c: Config, i: Instancia
     let raiz = std.json.Cursor.new(if b.explicita { i.crudo.clone() } else { "{}" })
     let k = hay(raiz, "config") ?? std.json.Cursor.new("{}")
     b.local = b.local || txt(k, "source") == "local"
+    if i.tipo == "antigravity" && hay(k, "apiKey") is .Some(x) { b.api_guardada = x.kind()? is .Object || !txt(k, "apiKey").is_empty() }
     if !b.nueva { b.gestionada = i.tipo == "codex" && txt(k, "setupMode") == "managed" }
     if b.nueva && !b.gestionada { b.dato(("id", "Instance ID", i.id.clone()), i.id) }
     if b.editable {
@@ -161,10 +189,13 @@ priv fn EdicionProveedor.cargar(mut b: EdicionProveedor, c: Config, i: Instancia
                 if b.nueva && b.gestionada { continue }
                 if c.politica.campos.contains((i.tipo.clone(), "config.${d.0}")) { continue }
                 let texto = match d.0 {
+                    "apiKey" => "",
                     "commandArgs" => std.text.join([a_un_renglon(a) for a in i.argumentos], " "),
                     "customModels" => std.text.join([m.0.clone() for m in modelos_propios(k)?], ", "),
                     _ => txt(k, d.0),
                 }
+                if d.0 == "authMethod" && texto.is_empty() { texto = "oauth-personal" }
+                if d.0 == "idleCompaction" && texto.is_empty() { texto = "default" }
                 b.dato(d, texto)
             }
         }
@@ -190,12 +221,13 @@ priv fn id_de_instancia(id: str) -> bool {
 
 priv fn EdicionProveedor.problema(b: EdicionProveedor, c: Config, id: str) -> str {
     let actual = c.instancia_de(id)
+    if !admite_proveedor(b.tipo, b.local) { return "This provider is unavailable." }
     if b.nueva {
         if !id_de_instancia(id) { return "Use up to 64 letters, digits, - or _, starting with a letter." }
         if actual is .Some(_) || id != b.tipo && es_tipo_conocido(id) { return "Choose a different ID. This one is already in use." }
         let nombre = b.escrito("displayName").trim()
-        if id != b.tipo && (nombre.is_empty() || nombre == nombre_de_agente(b.tipo)) { return "Give this account a distinct display name." }
-    } else if !(actual is .Some(i) && i.tipo == b.tipo && (!b.explicita || !i.crudo.is_empty())) { return "This account was removed. Reopen Providers." }
+        if id != b.tipo && !b.gestionada && (nombre.is_empty() || nombre == nombre_de_agente(b.tipo)) { return "Give this account a distinct display name." }
+    } else if !(actual is .Some(i) && i.admitida() && i.tipo == b.tipo && (!b.explicita || !i.crudo.is_empty())) { return "This account was removed. Reopen Providers." }
     if !c.politica.permite(b.tipo) || c.politica.fijo("providerInstances.$id") || b.tipo == "grok" { return "Managed by your organization." }
     if b.paso is .Quitar { return "" }
     if b.acceso != b.acceso_antes && !c.puede_cambiar_uso(b.tipo, id) { return "Usage access is managed." }
@@ -204,16 +236,21 @@ priv fn EdicionProveedor.problema(b: EdicionProveedor, c: Config, id: str) -> st
         let campo = if d.clave == "displayName" { d.clave.clone() } else { "config.${d.clave}" }
         if c.politica.campos.contains((b.tipo.clone(), campo)) { return "This setting is now managed. Reopen Providers." }
         let t = d.texto.trim()
-        if d.clave == "serverUrl" && !t.is_empty() && !es_direccion(t) { return "Enter an http:// or https:// URL." }
         if d.clave == "autoCompactWindow" && !t.is_empty() {
             let n = std.num.parse_u64(t) ?? 0
             if n < 100000 || n > 1000000 || "$n" != t { return "Enter a whole number from 100000 to 1000000." }
         }
     }
-    if b.tipo == "acpRegistry" {
-        if b.local && b.escrito("commandPath").trim().is_empty() { return "Enter a command." }
-        if !b.local && b.escrito("agentId").trim().is_empty() && b.escrito("commandPath").trim().is_empty() { return "Enter the registry agent ID." }
+    if b.tipo == "antigravity" {
+        let metodo = b.escrito("authMethod")
+        let gcp = !b.escrito("gcpProject").trim().is_empty() && !b.escrito("gcpLocation").trim().is_empty()
+        let api = b.api_guardada || !b.api.texto.trim().is_empty()
+        if metodo == "oauth-business" && !gcp { return "Enter the GCP project and location for Gemini Enterprise." }
+        if metodo == "gemini-api-key" && !api { return "Enter your Gemini API key." }
+        if metodo == "agent-platform" && !api && !gcp { return "Enter an API key or a GCP project and location." }
+        if !b.api.texto.is_empty() && c.politica.campos.contains((b.tipo.clone(), "config.apiKey")) { return "The API key is managed." }
     }
+    if b.tipo == "acpRegistry" && b.escrito("commandPath").trim().is_empty() { return "Enter an executable." }
     ""
 }
 
@@ -230,7 +267,11 @@ priv fn EdicionProveedor.instancia(b: EdicionProveedor, crudo: str) -> str fails
             if b.gestionada { config.push(("enabled", "true")) }
             config.push(("setupMode", js(if b.gestionada { "managed" } else { "existing" })))
         }
-        if b.tipo == "acpRegistry" { config.push(("source", js(if b.local { "local" } else { "registry" }))) }
+        if b.tipo == "acpRegistry" { config.push(("source", js("local"))) }
+    }
+    if b.tipo == "antigravity" && b.escrito("authMethod") is "gemini-api-key" | "agent-platform" && !b.api.texto.trim().is_empty() {
+        interior.push("apiKey")
+        config.push(("apiKey", js(b.api.texto.trim())))
     }
     if b.acceso != b.acceso_antes {
         exterior.push("usageAccess")
@@ -287,7 +328,8 @@ priv fn EdicionProveedor.parche(b: EdicionProveedor) -> str {
 
 /// La primera instalación toma el ID del agente. Las demás se pueden nombrar sin tocar la anterior.
 priv fn Config.id_nuevo(c: Config, tipo: str) -> str {
-    if tipo != "acpRegistry" && c.instancia_de(tipo) is .None { return tipo.clone() }
+    if tipo == "acpRegistry" && c.instancia_de("acpRegistry_custom") is .None { return "acpRegistry_custom" }
+    if !(tipo is "acpRegistry" | "codex" | "claudeAgent") && c.instancia_de(tipo) is .None { return tipo.clone() }
     let n = 2u64
     while c.instancia_de("$tipo-$n") is .Some(_) { n += 1 }
     "$tipo-$n"
@@ -302,11 +344,13 @@ pub fn App.tocar_proveedor(mut s: App, move t: ToqueProveedor) needs { std.sys.C
         let b = EdicionProveedor { servidor, vuelta: s.clave_nueva(), nueva: t is .Nuevo }
         if t is .Editar { id } {
             let i = c.instancia_de(id) ?? return
+            if !i.admitida() { return }
             try { b.cargar(c, i)? } catch { std.json.Bad { .. } => { s.aviso = "Could not read this provider."; return } }
         }
         s.conf.instancia = move b
         s.modal = .Proveedor
         s.error_modal = ""
+        if t is .Editar { .. } { s.descubrir_preparacion() }
         return
     }
     if !(s.modal is .Proveedor) || s.conf.instancia.guardando { return }
@@ -316,7 +360,7 @@ pub fn App.tocar_proveedor(mut s: App, move t: ToqueProveedor) needs { std.sys.C
         .Elegir { tipo, local, gestionada } => {
             let servidor = s.conf.instancia.servidor.clone()
             let c = s.config_de(servidor) ?? return
-            if !c.politica.permite(tipo) || !es_tipo_conocido(tipo) { return }
+            if !c.politica.permite(tipo) || !admite_proveedor(tipo, local) || (gestionada && tipo != "codex") { return }
             let b = EdicionProveedor { servidor, vuelta: s.clave_nueva(), nueva: true, local, gestionada }
             let id = if gestionada { "codex_${uuid()}" } else { c.id_nuevo(tipo) }
             let i = Instancia { id, tipo: tipo.clone(), prendida: true, argumentos: [] }
@@ -324,7 +368,19 @@ pub fn App.tocar_proveedor(mut s: App, move t: ToqueProveedor) needs { std.sys.C
             s.conf.instancia = move b
         },
         .Ir { paso } => { s.conf.instancia.paso = paso },
-        .Escribir { clave, texto } => for d in mut s.conf.instancia.campos { if d.clave == clave { d.texto = texto.clone() } },
+        .ClaveApi { cambio } => if s.conf.instancia.tipo == "antigravity" {
+            s.error_modal = s.conf.instancia.api.editar(cambio)
+        },
+        .Entrada { indice, cambio } => s.conf.instancia.preparacion.editar_entrada(indice, cambio),
+        .Escribir { clave, texto } => {
+            if clave == "apiKey" {
+                let cambio = s.conf.instancia.api.cambio_movil(texto)
+                s.error_modal = s.conf.instancia.api.editar(cambio)
+                return
+            }
+            if clave.starts_with("acceso-") { s.conf.instancia.preparacion.editar_movil(clave, texto); return }
+            for d in mut s.conf.instancia.campos { if d.clave == clave { d.texto = texto.clone() } }
+        },
         .Acceso => { s.conf.instancia.acceso = if s.conf.instancia.acceso == "allowed" { "denied" } else { "allowed" } },
         .Ocultar { cual } => if cual < s.conf.instancia.modelos.len() && !s.conf.instancia.modelos[cual].propio {
             s.conf.instancia.modelos[cual].oculto = !s.conf.instancia.modelos[cual].oculto
@@ -340,7 +396,7 @@ pub fn App.tocar_proveedor(mut s: App, move t: ToqueProveedor) needs { std.sys.C
 
 priv fn App.guardar_proveedor(mut s: App) {
     let b = s.conf.instancia.clone()
-    if b.paso is .Tipo { return }
+    if b.paso is .Tipo || b.recien_creada { return }
     let id = if b.nueva && !b.gestionada { b.escrito("id").trim() } else { b.id.clone() }
     let .Some(c) = s.config_de(b.servidor) else { s.error_modal = "Not connected"; return }
     if !s.conectada_a(b.servidor) { s.error_modal = "Not connected"; return }
@@ -348,7 +404,7 @@ priv fn App.guardar_proveedor(mut s: App) {
     if !s.error_modal.is_empty() { return }
     let parche = if b.paso is .Quitar { "{}" } else { b.parche() }
     if parche != "{}" && c.politica.fijo("providerModelPreferences.$id") { s.error_modal = "Model preferences are managed."; return }
-    let cambia = b.nueva || b.acceso != b.acceso_antes
+    let cambia = b.nueva || !b.api.texto.is_empty() || b.acceso != b.acceso_antes
     for d in b.campos { if d.texto != d.antes { cambia = true } }
     let mutacion = ""
     if b.paso is .Quitar {
@@ -363,6 +419,7 @@ priv fn App.guardar_proveedor(mut s: App) {
         s.modal = .Ninguno
         return
     }
+    if b.nueva { s.conf.instancia.id = id.clone() }
     s.conf.instancia.guardando = true
     s.encargar(b.servidor, .Preguntar { de: .ProveedorGuardado { vuelta: b.vuelta }, metodo: "server.updateSettings", carga: "{\"patch\":$parche$mutacion}" })
 }
@@ -371,15 +428,51 @@ pub fn App.llego_proveedor(mut s: App, de: str, vuelta: u64, error: str) needs {
     if s.modal is .Proveedor && vuelta == s.conf.instancia.vuelta && de == s.conf.instancia.servidor {
         s.conf.instancia.guardando = false
         if error.is_empty() {
-            s.modal = .Ninguno
+            if s.conf.instancia.nueva {
+                s.conf.instancia.recien_creada = true
+                s.conf.instancia.nueva = false
+                s.conf.instancia.campos.clear()
+                std.text.zeroize(mut s.conf.instancia.api.texto)
+                s.conf.instancia.preparacion.ultimo_sondeo = std.sys.Clock.now()
+            } else { s.modal = .Ninguno }
             if s.conf.instancia.acceso != s.conf.instancia.acceso_antes && !s.uso.tramos.is_empty() { s.pedir_consumo() }
         } else { s.error_modal = error.clone() }
     } else if !error.is_empty() { s.aviso = error.clone() }
     s.encargar(de, .Conocer)
 }
 
+/// La instancia creada puede tardar una lectura más que el guardado en aparecer en el diagnóstico.
+pub fn App.continuar_preparacion(mut s: App, de: str) {
+    if !(s.modal is .Proveedor) || s.conf.instancia.servidor != de { return }
+    let b = s.conf.instancia
+    let c = s.config_de(de) ?? return
+    let p = c.proveedor(b.id) ?? return
+    if p.tipo != b.tipo { return }
+    if b.recien_creada {
+        let i = c.instancia_de(b.id) ?? return
+        if !i.admitida() { return }
+        let editor = EdicionProveedor { servidor: de.clone(), vuelta: s.clave_nueva() }
+        try { editor.cargar(c, i)? } catch { std.json.Bad { .. } => { s.error_modal = "Could not read this provider."; return } }
+        s.conf.instancia = move editor
+        s.descubrir_preparacion()
+    } else if b.preparacion.instalacion && b.preparacion.fase == "succeeded" {
+        // El inventario del servidor puede tardar más que la instalación.
+        s.conf.instancia.refrescar = !p.instalado
+        if p.instalado && p.programa.autenticar && p.sesion != "authenticated" { s.preparar_proveedor(.Cuenta) }
+    }
+}
+
+priv fn App.descubrir_preparacion(mut s: App) {
+    let b = s.conf.instancia
+    let c = s.config_de(b.servidor) ?? return
+    let p = c.proveedor(b.id) ?? return
+    if !p.prendido || !b.editable { return }
+    if p.instalado && p.programa.autenticar && p.sesion != "authenticated" { s.preparar_proveedor(.Cuenta) }
+    else if p.programa.instalar { s.preparar_proveedor(.VerInstalacion) }
+}
+
 priv fn ofrece_uso(tipo: str) -> bool {
-    tipo is "codex" | "claudeAgent" | "githubCopilot" | "pi" | "cursor" | "opencode" | "antigravity" | "muse" | "grok"
+    tipo is "codex" | "claudeAgent" | "antigravity" | "muse"
 }
 
 priv fn elegir_tipo(s: App, e: Estilos, mut v: ui.View<Msg>) {
@@ -388,7 +481,7 @@ priv fn elegir_tipo(s: App, e: Estilos, mut v: ui.View<Msg>) {
     for tipo in TIPOS_QUE_SE_AGREGAN {
         if !c.politica.permite(tipo) { continue }
         if tipo == "codex" { opcion_de_lista(e, ("chatgpt", "ChatGPT", "Codex with your ChatGPT subscription"), .Codex, false, prov(.Elegir { tipo: "codex", local: false, gestionada: true }), mut v) }
-        opcion_de_lista(e, (tipo.clone(), nombre_de_agente(tipo), ""), logo_de(tipo), false, prov(.Elegir { tipo: tipo.clone(), local: false, gestionada: false }), mut v)
+        opcion_de_lista(e, (tipo.clone(), nombre_de_agente(tipo), if tipo == "muse" { "Meta" } else { "" }), logo_de(tipo), false, prov(.Elegir { tipo: tipo.clone(), local: false, gestionada: false }), mut v)
     }
     if c.politica.permite("acpRegistry") { opcion_de_lista(e, ("local", "Local ACP command", ""), .Terminal, false, prov(.Elegir { tipo: "acpRegistry", local: true, gestionada: false }), mut v) }
 }
@@ -408,9 +501,22 @@ priv fn editar_modelos(b: EdicionProveedor, e: Estilos, mut v: ui.View<Msg>) {
     }
 }
 
+priv fn opciones_de_instancia(clave: str) -> Vec<(str, str)> {
+    match clave {
+        "authMethod" => [("oauth-personal", "Google account"), ("oauth-business", "Gemini Enterprise"), ("gemini-api-key", "Gemini API key"), ("agent-platform", "Agent Platform (Vertex AI)")],
+        "idleCompaction" => [("default", "Use default"), ("onReturn", "When you return"), ("beforeCacheExpires", "Before the cache expires"), ("off", "Never")],
+        _ => [],
+    }
+}
+
 priv fn modal_proveedor(s: App, e: Estilos, mut v: ui.View<Msg>) {
     let b = s.conf.instancia
     if b.paso is .Tipo { elegir_tipo(s, e, mut v); return }
+    if b.recien_creada {
+        v.text_box("configurando", "Checking ${nombre_de_agente(b.tipo)} on ${s.nombre_de_equipo(b.servidor)}…", .Fill, .Hug, e.apagado)
+        v.button_styled("cerrar", "Finish later", e.boton, .Abrir { modal: .Ninguno })
+        return
+    }
     if b.paso is .Modelos { editar_modelos(b, e, mut v); return }
     let reset = b.id == b.tipo
     let quitar = if reset { "Reset" } else { "Remove" }
@@ -422,8 +528,25 @@ priv fn modal_proveedor(s: App, e: Estilos, mut v: ui.View<Msg>) {
         if !b.editable { v.text_box("bloqueado", "This provider is read-only.", .Fill, .Hug, e.apagado) }
         if b.editable && !b.nueva { controles_de_proveedor(s, e, mut v) }
         for d in b.campos {
+            if d.clave.starts_with("acceso-") { continue }
             let clave = d.clave.clone()
+            let metodo = b.escrito("authMethod")
+            if clave == "apiKey" && !(metodo is "gemini-api-key" | "agent-platform") { continue }
+            if clave is "gcpProject" | "gcpLocation" && d.texto.is_empty() && !(metodo is "oauth-business" | "agent-platform") { continue }
             v.text_box("rotulo-$clave", d.titulo, .Fill, .Hug, e.apagado)
+            if clave == "apiKey" {
+                let valor = b.api.visible()
+                let campo = ui.TextField { value: valor.clone(), selection: b.api.seleccion, rev: b.api.revision }
+                v.text_field(clave, if b.api_guardada { "Saved · enter a replacement" } else { d.ayuda }, campo, e.spec(valor), { move cambio => prov(.ClaveApi { cambio }) })
+                continue
+            }
+            let opciones = opciones_de_instancia(clave)
+            if !opciones.is_empty() {
+                for o in opciones {
+                    v.button_styled("$clave-${o.0}", o.1, if d.texto == o.0 { e.principal } else { e.boton }, prov(.Escribir { clave: clave.clone(), texto: o.0.clone() }))
+                }
+                continue
+            }
             v.field(d.clave, d.ayuda, d.texto, e.spec(d.texto), { move t => prov(.Escribir { clave: clave.clone(), texto: t }) })
         }
         if b.editable && b.puede_usar {

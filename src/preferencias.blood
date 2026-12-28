@@ -1,7 +1,9 @@
 /// Lo que se elige en `General` sobre cómo se porta esta app, y lo que pregunta antes de cortar algo.
 namespace t4
 
-@derive(Copy) pub struct Preferencias {
+pub struct Preferencias {
+    pub esquema: Esquema = .Carbon
+    priv personal: Option<TemaImportado> = .None
     /// Con el agente trabajando, Enter pone en la cola en vez de entrar en el turno de ahora.
     pub encolar: bool = false
     pub mod_enviar: bool = false
@@ -15,10 +17,15 @@ namespace t4
     pub arrancar_t3: bool = true
 }
 
-@derive(Copy) pub enum ToquePreferencia { Encolar { si: bool }, ModEnviar { si: bool }, CerrarTerminal, Salir, ArrancarT3, Bandeja, Avisos, Sonido, SoloPedidos }
+@derive(Copy) pub enum ToquePreferencia { Colores { cual: Esquema }, Encolar { si: bool }, ModEnviar { si: bool }, CerrarTerminal, Salir, ArrancarT3, Bandeja, Avisos, Sonido, SoloPedidos }
 
 pub fn Almacen.preferencias(mut a: Almacen) -> Preferencias needs { std.sys.Fs } fails { bsqlite.Error } {
+    let personal = importar_tema(a.ajuste("tema-json")? ?? "")
+    let id = a.ajuste("tema-colores")? ?? ""
+    let esquema = if id == Esquema.Personal.id() && personal is .Some(_) { Esquema.Personal } else { Esquema.Carbon }
+    for t in TEMAS { if id == t.id() { esquema = t } }
     Preferencias {
+        esquema, personal
         encolar: a.ajuste("seguimiento")? == .Some("cola")
         mod_enviar: a.ajuste("tecla-enviar")? == .Some("mod")
         pregunta_al_cerrar_terminal: a.ajuste("confirma-terminal")? != .Some("no")
@@ -33,6 +40,13 @@ pub fn Almacen.preferencias(mut a: Almacen) -> Preferencias needs { std.sys.Fs }
 
 pub fn App.preferir(mut s: App, t: ToquePreferencia) needs { std.sys.Fs, std.sys.Clock } {
     match t {
+        .Colores { cual } => {
+            if cual is .Personal && s.prefiere.personal is .None { return }
+            s.prefiere.esquema = cual
+            s.iconos.hechos = .None
+            s.conf.temas = SelectorTema {}
+            s.recordar("tema-colores", cual.id())
+        },
         .Encolar { si } => {
             s.prefiere.encolar = si
             s.recordar("seguimiento", if si { "cola" } else { "guiar" })

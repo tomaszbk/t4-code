@@ -355,3 +355,52 @@ test "chat T3: superficies y contraste de enlaces en las dos paletas" {
         }
     }
 }
+
+test "temas: la pantalla y las muestras de General usan la paleta activa en ambos modos" {
+    provide { std.sys.Host } {
+        let b = banco_con_hilo()?
+        let mal: Vec<str> = []
+        for oscuro in [true, false] {
+            for t in TEMAS {
+                b.mesa.app.oscuro = oscuro
+                b.mesa.app.prefiere.esquema = t
+                let p = b.mesa.app.paleta_actual()
+                let nombre = b.mesa.app.prefiere.nombre_tema(t, oscuro)
+                for x in move b.defectos(nombre, 1180.0, 760.0) { mal.push(x) }
+                let d = b.escena.slab.v.decl
+                let raiz = d.find(ui.key("raiz")) ?? { assert false; return }
+                assert d.style_of(raiz.to_u64()).bg == .Some(p.fondo)
+                b.ajustes("General")
+                b.tocar("$GENERAL/aca/grupo/colores/elegir")
+                for x in move b.defectos(nombre, 1180.0, 760.0) { mal.push(x) }
+                let lista = b.escena.slab.v.decl
+                let muestra = lista.find(id_de("$GENERAL/aca/grupo/colores/elegir/muestras/p2")) ?? { assert false; return }
+                assert lista.style_of(muestra.to_u64()).bg == .Some(hex(p.acento))
+                b.cerrar_ajustes()
+            }
+        }
+        if !mal.is_empty() { std.r#test.fail_msg(std.text.join(mal, "\n")) }
+    }
+}
+
+test "tema: la onda de dictado usa el texto del tema en escritorio y móvil" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let escritorio = banco_con_hilo()?
+        escritorio.mesa.app.voz = SesionVoz { fase: .Grabando, dictado: true, micro: true }
+        escritorio.mesa.app.prefiere.esquema = .Nord
+        escritorio.dibujar()
+        let d = escritorio.escena.slab.v.decl
+        let barra = d.find(id_de("$COMP/controles/voz/nivel/n-0")) ?? { assert false; return }
+        assert d.style_of(barra.to_u64()).bg == .Some(hex(escritorio.mesa.app.paleta_actual().texto))
+
+        let movil = celular("")
+        movil.mesa.app.prefiere.esquema = .Nord
+        movil.tocar("$LISTA/hilo-s1:h")
+        movil.tocar(MICROFONO_MOVIL)
+        movil.mesa.app.movil.dictado.fase = .Escuchando
+        movil.vueltas(0)
+        let m = movil.escena.slab.v.decl
+        let nivel = m.find(id_de("onda/pildora/nivel/n-0")) ?? { assert false; return }
+        assert m.style_of(nivel.to_u64()).bg == .Some(hex(movil.mesa.app.paleta_actual().texto))
+    }
+}

@@ -1,4 +1,4 @@
-/// Los bloques de código: la letra de ancho fijo, los renglones largos partidos o enteros, y el botón para copiarlos.
+/// Los bloques de código con copia, ejecución y desplazamiento horizontal.
 namespace t4
 
 /// Un bloque con los renglones enteros. `corrido` es lo que quedó escondido a la izquierda.
@@ -71,28 +71,57 @@ priv fn pintar_codigo(e: Estilos, clave: str, texto: str, renglones: [RenglonDeC
     v.describe(0, texto)
 }
 
-/// Un bloque de código con su lenguaje, el botón para copiarlo y, si tiene renglones que no entran, el que los parte.
+/// Se guarda el desplazamiento sólo después de mover la rueda.
+pub fn App.desplazar_codigo(mut s: App, texto: str, a: f32) {
+    for x in mut s.sin_ajuste { if x.texto == texto { x.corrido = a; return } }
+    if a > 0.0 { s.sin_ajuste.push(SinAjuste { texto: texto.clone(), corrido: a }) }
+}
+
+/// Las transcripciones de consola pueden incluir la salida. Sólo se ejecutan las órdenes del prompt.
+priv fn orden_de_codigo(lenguaje: str, texto: str) -> Option<(str, str)> {
+    let lang = cortar_en(lenguaje.trim().lower(), " ").0
+    if !(lang is "" | "console" | "shell" | "sh" | "bash" | "zsh" | "fish") || texto.is_empty() || texto.contains(nulo()) { return .None }
+    let comando = texto.replace("\r\n", "\n")
+    let inicio = comando.trim()
+    if inicio.is_empty() { return .None }
+    if inicio.starts_with("$$ ") || inicio.starts_with("% ") {
+        let lineas: Vec<str> = []
+        for l in inicio.lines() {
+            let t = l.trim()
+            if t.starts_with("$$ ") || t.starts_with("% ") { lineas.push(t[2..t.len()].clone()) }
+        }
+        comando = std.text.join(lineas, "\n")
+    } else if lang.is_empty() {
+        let nombre = cortar_en(inicio, " ").0
+        if !nombre.starts_with("./") && !nombre.starts_with("/") && !(nombre is "git" | "cd" | "ls" | "pwd" | "cat" | "echo" | "printf" | "grep" | "rg" | "find" | "mkdir" | "cp" | "mv" | "curl" | "wget" | "npm" | "npx" | "pnpm" | "yarn" | "bun" | "node" | "python" | "python3" | "pip" | "uv" | "go" | "cargo" | "make" | "docker" | "kubectl" | "blood" | "sh" | "bash" | "zsh" | "fish" | "sleep") { return .None }
+    }
+    .Some((if lang is "bash" | "zsh" | "fish" { lang } else { "sh" }, comando))
+}
+
+/// Fuera de una conversación, por ejemplo en un diálogo, el código sólo se copia.
 priv fn codigo(e: Estilos, clave: str, lenguaje: str, texto: str, ancho: f32, mut v: ui.View<Msg>) {
-    let entra = ancho - 30.0
+    bloque_de_codigo(e, clave, lenguaje, texto, ancho, false, mut v)
+}
+
+priv fn bloque_de_codigo(e: Estilos, clave: str, lenguaje: str, texto: str, ancho: f32, ejecutar: bool, mut v: ui.View<Msg>) {
+    let entra = std.num.max(1.0, ancho - 30.0)
     let visto = sin_salto_final(texto)
     let largo = visto.len() > CODIGO_LARGO
     let letra = v.lookup_style(e.codigo).font
     let letras = letras_fijas(e, mut v)
-    let entero: Option<f32> = .None
-    for x in e.sin_ajuste { if x.texto == texto { entero = .Some(x.corrido) } }
-    let renglones = if largo { [] } else { partir_codigo(visto, if entero is .Some(_) { 1_000_000.0 } else { entra }, letra, letras, mut v) }
+    let renglones = if largo { [] } else { partir_codigo(visto, if e.movil { entra } else { 1_000_000.0 }, letra, letras, mut v) }
     let mayor: f32 = 0.0
-    let partidos = entero is .Some(_)
-    for i in 0..renglones.len() {
-        mayor = std.num.max(mayor, renglones[i].ancho)
-        if i > 0 && renglones[i].desde == renglones[i - 1].hasta { partidos = true }
-    }
+    for r in renglones { mayor = std.num.max(mayor, r.ancho) }
+    let c: f32 = 0.0
+    for x in e.sin_ajuste { if x.texto == texto { c = x.corrido; break } }
     v.col(clave, ui.Box { w: .Fill, style: e.caja_codigo }) { mut v =>
         let lado: f32 = if e.movil { 38.0 } else { 26.0 }
         v.row("cabeza", ui.Box { w: .Fill, h: .Fixed { pt: lado + 4.0 }, gap: 2.0, align: .Center, style: e.cabeza_codigo }) { mut v =>
             if lenguaje.len() > 0 { v.text_box("lenguaje", lenguaje, .Fill, .Hug, e.tenue) } else { v.spacer("lenguaje", .Fill, .Fixed { pt: 1.0 }) }
-            // En el celular T3 no lo tiene: ahí siempre se parten.
-            if partidos && !e.movil { boton_icono_de(e, "ajustar", (.Ajustar, .Apagado, 14.0), lado, if entero is .None { "Disable line wrap" } else { "Wrap lines" }, if entero is .None { e.de_icono_prendido } else { e.de_icono }, .AlternarAjuste { texto: texto.clone() }, mut v) }
+            if ejecutar && !e.movil && orden_de_codigo(lenguaje, visto) is .Some((shell, comando)) {
+                boton_icono_de(e, "ejecutar", (.Seguir, .Apagado, 16.0), lado, "Run command", e.de_icono, .EjecutarCodigo { comando: comando.clone(), shell: shell.clone(), local: false }, mut v)
+                if e.codigo_remoto { boton_icono_de(e, "ejecutar-aca", (.Equipo, .Apagado, 14.0), lado, "Run on this PC", e.de_icono, .EjecutarCodigo { comando: comando.clone(), shell: shell.clone(), local: true }, mut v) }
+            }
             let (cual, tinta) = al_copiar(e, texto)
             boton_icono_de(e, "copiar", (cual, tinta, 14.0), lado, "Copy code", e.de_icono, .Copiar { texto: texto.clone() }, mut v)
         }
@@ -101,7 +130,7 @@ priv fn codigo(e: Estilos, clave: str, lenguaje: str, texto: str, ancho: f32, mu
                 v.text("codigo", visto, e.codigo)
                 return
             }
-            let .Some(c) = entero else {
+            if e.movil || mayor <= entra + 0.5 {
                 pintar_codigo(e, "codigo", visto, renglones, entra, 0.0, mut v)
                 return
             }
@@ -116,7 +145,6 @@ priv fn codigo(e: Estilos, clave: str, lenguaje: str, texto: str, ancho: f32, mu
                     if std.f32.abs(mueve) >= std.f32.abs(dy) && mueve != 0.0 && sigue != corrido { .Send(.CorrerCodigo { texto: texto.clone(), a: sigue }) } else { .Pass }
                 } else { .Pass }
             }
-            if tope <= 0.5 { return }
             // Qué parte se está viendo.
             v.stack("via", ui.Box { w: .Fixed { pt: entra }, h: .Fixed { pt: 8.0 } }) { mut v =>
                 let w = std.num.max(entra * entra / mayor, 24.0)
@@ -124,5 +152,169 @@ priv fn codigo(e: Estilos, clave: str, lenguaje: str, texto: str, ancho: f32, mu
                 let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new((entra - w) * corrido / tope, 5.0, w, 4.0), fill: ui.Color { a: 0.25, ..gris }, radius: 2.0 })
             }
         }
+    }
+}
+
+/// Cada ejecución tiene su propia terminal, incluso si ya hay una abierta en el hilo.
+/// El servidor de destino puede ser distinto del que aloja la conversación.
+@derive(Copy, Eq, Show) pub enum PasoComando { Abrir, Escribir, Estado, Cerrar }
+
+pub struct ComandoVivo {
+    pub id: str
+    pub origen: str
+    pub hilo: str
+    pub servidor: str
+    pub terminal_de: str
+    pub comando: str
+    pub desde: str
+    pub paso: PasoComando = .Abrir
+    pub parar: bool = false
+    priv entrada: str
+    priv consultando: bool = false
+}
+
+priv fn ComandoVivo.cual(c: ComandoVivo) -> str { cual_consola(c.terminal_de, c.id) }
+
+/// El texto no pasa por el editor de la terminal: ni escapes, ni prompts ni saltos pueden
+/// disparar teclas. T3 limita cada variable a 8192 caracteres.
+priv fn entorno_de_codigo(shell: str, comando: str) -> (str, str) {
+    let partes: Vec<str> = []
+    let entrada = " exec $shell -c \""
+    let i = 0u64
+    while i < comando.len() {
+        let fin = comando.floor_char_boundary(std.num.min(i + 8192, comando.len()))
+        let nombre = "T4_CODE_${partes.len()}"
+        partes.push("${js(nombre)}:${js(comando[i..fin])}")
+        entrada.push("$$${nombre}")
+        i = fin
+    }
+    entrada.push("\"\r")
+    (std.text.join(partes, ","), entrada)
+}
+
+pub fn App.ejecutar_codigo(mut s: App, comando: str, shell: str, local: bool) needs { std.sys.Random, std.sys.Clock } {
+    if s.movil.activo || s.abierto() is .None || comando.trim().is_empty() || !(shell is "sh" | "bash" | "fish" | "zsh") { return }
+    if comando.len() > 65_536 || comando.contains(nulo()) { s.aviso = "This command is too large or contains a NUL byte"; return }
+    let destino = if local { s.local_en_linea() } else { s.servidor.clone() }
+    if destino.is_empty() { s.aviso = "Connect T3 on this PC to run the command here"; return }
+    if !s.conectada_a(destino) { return }
+    let ruta = ""
+    if local && !s.es_de_aca(s.servidor) {
+        // Una ruta de la otra PC no identifica una carpeta de ésta.
+        if s.proyecto_actual() is .Some(p) {
+            for q in s.equivalentes(p.clave()) {
+                if q.servidor == destino && !q.ruta.is_empty() && !s.clon_incompleto(q) { ruta = q.ruta.clone(); break }
+            }
+        }
+        if ruta.is_empty() { s.aviso = "Clone this project on this PC to run commands locally."; return }
+    } else if s.lugar_de_trabajo() is .Some((servidor, carpeta)) && servidor == destino { ruta = carpeta.clone() }
+    if ruta.is_empty() { s.aviso = "This thread has no folder"; return }
+    let id = "t4-code-${uuid()}"
+    let (env, entrada) = entorno_de_codigo(shell, comando)
+    let c = ComandoVivo {
+        id: id.clone(), origen: s.servidor.clone(), hilo: s.hilo.clone(), servidor: destino.clone()
+        terminal_de: if local { id.clone() } else { s.hilo.clone() }, comando: comando.clone(), desde: s.ahora.clone(), entrada
+    }
+    let raiz = if !local && s.proyecto_actual() is .Some(p) { p.ruta.clone() } else { ruta.clone() }
+    let copia = if !local && s.abierto() is .Some(h) && !h.copia.is_empty() { ",\"worktreePath\":${js(h.copia)}" } else { "" }
+    let carga = "{${c.cual()},\"cwd\":${js(ruta)}$copia,\"cols\":120,\"rows\":32,\"env\":{\"T3CODE_PROJECT_ROOT\":${js(raiz)},$env}}"
+    s.comandos_vivos.push(c)
+    s.encargar(destino, .Preguntar { de: .Comando { id, paso: .Abrir }, metodo: "terminal.open", carga })
+}
+
+/// Si todavía se está creando la terminal se espera la respuesta y se cierra sin escribir.
+pub fn App.frenar_comando(mut s: App, id: str) {
+    for i in 0..s.comandos_vivos.len() {
+        if s.comandos_vivos[i].id != id || s.comandos_vivos[i].paso is .Cerrar { continue }
+        s.comandos_vivos[i].parar = true
+        if !(s.comandos_vivos[i].paso is .Abrir) { s.cerrar_comando(i) }
+        return
+    }
+}
+
+priv fn App.cerrar_comando(mut s: App, i: u64) {
+    s.comandos_vivos[i].paso = .Cerrar
+    let c = s.comandos_vivos[i].clone()
+    s.encargar(c.servidor, .Preguntar { de: .Comando { id: c.id.clone(), paso: .Cerrar }, metodo: "terminal.close", carga: "{${c.cual()},\"deleteHistory\":true}" })
+}
+
+/// Una foto por servidor y por pulso aunque haya varias órdenes en marcha.
+/// No se usa la suscripción de la terminal visible ni se descarga su historial.
+pub fn App.vigilar_comandos(mut s: App) {
+    let pedir: Vec<(str, str)> = []
+    for q in s.equipos {
+        if !(q.enlace is .EnLinea) { continue }
+        let id = ""
+        for c in s.comandos_vivos {
+            if c.servidor != q.servidor.id { continue }
+            if c.consultando { id = ""; break }
+            if c.paso is .Estado { id = c.id.clone() }
+        }
+        if !id.is_empty() { pedir.push((q.servidor.id.clone(), id)) }
+    }
+    for (de, id) in pedir {
+        for c in mut s.comandos_vivos { if c.servidor == de && c.paso is .Estado { c.consultando = true } }
+        s.encargar(de, .Asomarse { de: .Comando { id: id.clone(), paso: .Estado }, metodo: "subscribeTerminalMetadata", carga: "{}" })
+    }
+}
+
+priv fn App.estado_comandos(mut s: App, de: str, r: Contestacion) {
+    let terminales: Vec<(str, str, str, str)> = []
+    let valida = r.error.is_empty()
+    if valida {
+        try {
+            let lista = std.json.Cursor.new(r.valor).field("terminals")?
+            while lista.next_elem()? is .Some(t) {
+                terminales.push((txt(t, "threadId"), txt(t, "terminalId"), txt(t, "status"), codigo_de(t)))
+            }
+        } catch { std.json.Bad { .. } => { valida = false } }
+    }
+    let quitar: Vec<str> = []
+    for i in 0..s.comandos_vivos.len() {
+        if s.comandos_vivos[i].servidor != de || !s.comandos_vivos[i].consultando { continue }
+        s.comandos_vivos[i].consultando = false
+        let c = s.comandos_vivos[i]
+        if !valida || !(c.paso is .Estado) { continue }
+        let estado = ""
+        let codigo = ""
+        for t in terminales {
+            if t.0 == c.terminal_de && t.1 == c.id { estado = t.2.clone(); codigo = t.3.clone(); break }
+        }
+        if estado.is_empty() { quitar.push(c.id.clone()); continue }
+        if estado is "exited" | "error" {
+            if s.mirando(c.origen, c.hilo) {
+                s.aviso = if codigo == "0" { "Command finished" } else if codigo.is_empty() { "Command stopped" } else { "Command exited with code $codigo" }
+            }
+            s.cerrar_comando(i)
+        }
+    }
+    s.comandos_vivos.retain { c => !quitar.contains(c.id) }
+}
+
+pub fn App.respuesta_comando(mut s: App, de: str, id: str, paso: PasoComando, r: Contestacion) {
+    if paso is .Estado { s.estado_comandos(de, r); return }
+    for i in 0..s.comandos_vivos.len() {
+        if s.comandos_vivos[i].servidor != de || s.comandos_vivos[i].id != id || s.comandos_vivos[i].paso != paso { continue }
+        let c = s.comandos_vivos[i].clone()
+        if !r.error.is_empty() { s.aviso = "Command: ${r.error}" }
+        if paso is .Cerrar {
+            if r.error.is_empty() { let _ = s.comandos_vivos.remove(i) ?? return } else {
+                // La conexión se pudo cortar con el proceso vivo. Volver a consultar y permitir reintentar.
+                s.comandos_vivos[i].paso = .Estado
+                s.comandos_vivos[i].parar = false
+            }
+        } else if paso is .Abrir && !r.error.is_empty() { let _ = s.comandos_vivos.remove(i) ?? return }
+        else if c.parar || !r.error.is_empty() { s.cerrar_comando(i) }
+        else if paso is .Abrir {
+            let foto = std.json.Cursor.new(r.valor)
+            if txt(foto, "status") is "error" | "exited" {
+                s.aviso = "Could not start the command terminal"
+                s.cerrar_comando(i)
+                return
+            }
+            s.comandos_vivos[i].paso = .Escribir
+            s.encargar(de, .Preguntar { de: .Comando { id: id.clone(), paso: .Escribir }, metodo: "terminal.write", carga: "{${c.cual()},\"data\":${js(c.entrada)}}" })
+        } else { s.comandos_vivos[i].paso = .Estado }
+        return
     }
 }

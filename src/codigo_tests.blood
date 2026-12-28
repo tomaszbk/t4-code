@@ -1,5 +1,16 @@
 namespace t4
 
+test "codigo: Play on this PC sin clon nunca abre una terminal en casa" {
+    provide { std.sys.Host } {
+        let b = banco_lejos(false)
+        b.vincular("s1", "Mac")
+        b.mesa.app.ordenes.clear()
+        actualizar(mut b.mesa.app, .EjecutarCodigo { comando: "pwd", shell: "sh", local: true })
+        assert b.mesa.app.aviso == "Clone this project on this PC to run commands locally."
+        assert b.mesa.app.comandos_vivos.is_empty() && b.preguntado().is_empty()
+    }
+}
+
 /// Un hilo con esas entradas, abierto.
 priv fn con_items(items: Vec<Item>) -> Banco needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } {
     let b = Banco.nuevo("/h", "")
@@ -11,17 +22,15 @@ priv fn con_items(items: Vec<Item>) -> Banco needs { std.sys.Fs, std.sys.Process
     b
 }
 
-test "un bloque con renglones largos se parte o se corre" {
+test "un bloque con renglones largos se corre sin botón de ajuste" {
     provide { std.sys.Host } {
         let largo = "    let nombre = una_funcion_larga(con, muchos, argumentos, que, no, entran, en, el, ancho, de, la, conversación, aunque, la, ventana, sea, grande, y, sigue)"
         let b = con_items([Item { id: "a", tipo: .Asistente, mensaje: "m", texto: "```rust\nfn a() {\n$largo\n}\n```\n\n```rust\nfn b() {}\n```" }])
         let t = "$CHAT/mensajes-s1:h/item-a/texto"
-        // El que entra no lleva el botón.
-        assert b.se_ve("$t/b-0/cabeza/ajustar") && !b.se_ve("$t/b-1/cabeza/ajustar") && b.se_ve("$t/b-1/cabeza/copiar")
-        let partido = b.rect("$t/b-0/cuerpo/codigo").h
-        b.tocar("$t/b-0/cabeza/ajustar")
+        // Ningún bloque lleva botón de wrap.
+        assert !b.se_ve("$t/b-0/cabeza/ajustar") && !b.se_ve("$t/b-1/cabeza/ajustar") && b.se_ve("$t/b-1/cabeza/copiar")
         let cuerpo = "$t/b-0/cuerpo"
-        assert b.rect("$cuerpo/ventana/codigo").h < partido && b.se_ve("$cuerpo/via") && b.mesa.app.sin_ajuste.len() == 1
+        assert b.se_ve("$cuerpo/ventana/codigo") && b.se_ve("$cuerpo/via") && b.mesa.app.sin_ajuste.is_empty()
         // De costado se corre, hasta donde termina; para abajo sigue siendo de la conversación.
         let r = b.rect(cuerpo)
         let (x, y) = (r.x + 50.0, r.y + 10.0)
@@ -34,8 +43,6 @@ test "un bloque con renglones largos se parte o se corre" {
         assert fin > 40.0 && fin < 3000.0
         b.golpe(.Wheel { x, y, dx: -90_000.0, dy: 0.0, precise: true })
         assert b.mesa.app.sin_ajuste[0].corrido == 0.0
-        b.tocar("$t/b-0/cabeza/ajustar")
-        assert b.rect("$cuerpo/codigo").h == partido && b.mesa.app.sin_ajuste.is_empty()
     }
 }
 

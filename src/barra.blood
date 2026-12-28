@@ -302,7 +302,7 @@ priv fn contenido_de_estante(s: App, e: Estilos, todos: [Hilo], indices: [u64], 
         if e.es_fina(cual) && fragmento is .None { fila_fina(s, e, h, cual, mut v) }
         else { fila_de_hilo(s, e, h, cual, fragmento, mut v) }
     }
-    if estante.mas {
+    if e.movil && estante.mas {
         v.button_box("mas-${cual.titulo()}", if s.todos_los_terminados { "Show fewer" } else { "Show all ${indices.len()}" }, .Fill, .Fixed { pt: e.alto_de_seccion() }, e.fila, .VerTerminados)
     }
 }
@@ -335,7 +335,7 @@ priv fn hilos(s: App, e: Estilos, mut v: ui.View<Msg>) {
         for k in 0..filas {
             if cambia_grupo(todos, grupos[i], k) { cuerpo += ENTRE_FILAS + if todos[grupos[i][k]].grupo is .Some(_) { e.alto_de_seccion() } else { 1.0 } }
         }
-        if mas { cuerpo += e.alto_de_seccion() + ENTRE_FILAS }
+        if e.movil && mas { cuerpo += e.alto_de_seccion() + ENTRE_FILAS }
         // Con muchos hilos (p. ej. 30 en Settled), animar toda la altura fuera de pantalla hace que abrir
         // salte el alto visible en 1-2 cuadros. Animar hasta el alto de la pantalla mantiene ambos sentidos suaves.
         let tope = if e.alto > 0.0 { std.num.min(cuerpo, e.alto) } else { cuerpo }
@@ -362,6 +362,10 @@ priv fn hilos(s: App, e: Estilos, mut v: ui.View<Msg>) {
                 v.text("titulo", cual.titulo(), if e.movil { e.seccion } else { e.espera })
                 if e.movil { icono(e, "flecha", if abierta[i] { .Abajo } else { .Derecha }, .Apagado, 14.0, mut v) }
                 v.spacer("aire", .Fill, .Fixed { pt: 1.0 })
+                if !e.movil && abierta[i] && estantes[i].mas && v.hover_within(v.scope_id()) {
+                    let accion = v.style(ui.Style { pad: ui.Insets.xy(5.0, 0.0), ..v.lookup_style(e.tenue) })
+                    v.button_box("mas", if s.todos_los_terminados { "Show fewer" } else { "Show all" }, .Hug, .Fill, accion, .VerTerminados)
+                }
                 v.text("cuantos", "${grupos[i].len()}", e.tenue)
                 if !e.movil { icono(e, "flecha", if abierta[i] { .Abajo } else { .Derecha }, .Apagado, 12.0, mut v) }
             }

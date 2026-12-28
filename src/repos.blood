@@ -160,8 +160,34 @@ pub fn App.llego_repo(mut s: App, servidor: str, ruta: str, turno: u64, paso: Pa
         },
         .Ramas => {
             let ramas: Vec<str> = []
-            try { cada(c, "refs") { x => ramas.push(txt(x, "name")) }? } catch { std.json.Bad { .. } => return s.fallo_repo("Unexpected answer from the server") }
-            s.repo.ficha.ramas = [x.clone() for x in ramas if x.len() > 0]
+            let base = ""
+            let actual = s.repo.ficha.rama.clone()
+            try {
+                cada(c, "refs") { x =>
+                    let nombre = txt(x, "name")
+                    if !nombre.is_empty() && !si(x, "isRemote") {
+                        if si(x, "isDefault") { base = nombre.clone() }
+                        // listRefs puede llegar atrasado después de switchRef. El estado ya refleja el cambio.
+                        if actual == "HEAD" && si(x, "current") { actual = nombre.clone() }
+                        ramas.push(nombre)
+                    }
+                }?
+            } catch { std.json.Bad { .. } => return s.fallo_repo("Unexpected answer from the server") }
+            if base.is_empty() { base = if ramas.contains("main") { "main" } else { "master" } }
+            // listRefs no indica qué ramas se fusionaron ni cuántos commits las separan.
+            // Sin base de comparación, la ficha muestra sólo los nombres.
+            let grafo: Vec<RamaGrafo> = []
+            if ramas.contains(actual) || (!actual.is_empty() && actual != "HEAD") {
+                grafo.push(RamaGrafo { nombre: actual.clone(), actual: true, base: "", adelante: 0, atras: 0, resumen: "" })
+            }
+            for nombre in ramas {
+                if nombre != base && nombre != actual {
+                    grafo.push(RamaGrafo { nombre: nombre.clone(), actual: false, base: "", adelante: 0, atras: 0, resumen: "" })
+                }
+            }
+            s.repo.ficha.rama = actual
+            s.repo.ficha.ramas = ramas
+            s.repo.ficha.grafo = grafo
             s.termino_repo()
         },
     }

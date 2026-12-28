@@ -394,3 +394,20 @@ test "chat T3: la espera de fondo pliega el trabajo y deja la hora a la derecha"
         assert b.se_ve("$MENSAJES_INFORME/item-q") && !b.se_ve("$MENSAJES_INFORME/item-p")
     }
 }
+
+test "chat: un steer sin leer que ya salió de la cola no ofrece cancelar" {
+    provide { std.sys.Host } {
+        let b = banco_de_informes(false)
+        let leido = leer_item(cur(r#"{"id":"a","ordinal":1,"type":"user_message","text":"uno","inputIntent":"steer","status":"completed","runId":"activo","messageId":"m1"}"#))?
+        let espera = leer_item(cur(r#"{"id":"b","ordinal":2,"type":"user_message","text":"dos","inputIntent":"steer","status":"pending","runId":"activo","messageId":"m2"}"#))?
+        b.avisar(.Foto { hilo: "h", subagentes: [], items: [leido, espera.clone()] })
+        let cancelar = "$MENSAJES_INFORME/item-b/steer/cancelar"
+        assert !b.se_ve("$MENSAJES_INFORME/item-a/steer/cancelar") && !b.se_ve(cancelar)
+        assert b.dice_en_pantalla("Steer · waiting to be read")
+        b.mesa.app.ordenes.clear()
+        actualizar(mut b.mesa.app, .CancelarSteer { item: "b" })
+        assert b.mandado().is_empty() && b.mesa.app.aviso.contains("can’t withdraw")
+        b.avisar(.ItemPuesto { hilo: "h", item: Item { sin_leer_por_agente: false, ..espera } })
+        assert !b.se_ve(cancelar)
+    }
+}

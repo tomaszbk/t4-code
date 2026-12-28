@@ -150,3 +150,53 @@ pub fn App.mover_antes_de(s: App, i: u64, hacia: Movida) -> Option<str> {
     }
     .None
 }
+
+/// Un steer que vuelve a la cola conserva su rótulo y se puede retirar ahí mismo.
+/// Mientras se espera el acuse de cancelación, espera_turno lo oculta como a la cola.
+pub fn App.mostrar_en_chat(s: App, it: Item) -> bool {
+    if !s.espera_turno(it) { return true }
+    if it.sin_leer_por_agente { for q in s.cola { if q.corresponde_al_steer(it) { return true } } }
+    false
+}
+
+/// Al pasar de la cola al turno, el runId del ítem puede ser el del turno activo.
+/// T3 sólo permite cancelar la corrida que *sigue* en cola y corresponde a ese mensaje.
+priv fn App.cola_del_steer(s: App, it: Item) -> Option<str> {
+    if !it.intervencion || !it.sin_leer_por_agente || !(s.enlace() is .EnLinea) { return .None }
+    let activa = s.corrida_de_envio()
+    for q in s.cola {
+        if q.corrida != activa && q.corresponde_al_steer(it) { return .Some(q.corrida.clone()) }
+    }
+    .None
+}
+
+pub fn App.puede_cancelar_steer(s: App, it: Item) -> bool {
+    s.cola_del_steer(it) is .Some(corrida) && corrida != s.borrador.corrige
+}
+
+pub fn App.cancelar_steer(mut s: App, item: str) needs { std.sys.Random, std.sys.Clock } {
+    for it in s.items {
+        if it.id != item || !it.sin_leer_por_agente || !it.intervencion { continue }
+        if s.cola_del_steer(it) is .Some(corrida) {
+            if corrida == s.borrador.corrige { s.aviso = "Finish editing the queued message first"; return }
+            s.en_la_cola(corrida, .Sacar { corrida: corrida.clone() })
+            return
+        }
+        s.aviso = "T3 can’t withdraw a steer already sent to the agent. The turn is still running."
+        return
+    }
+    s.aviso = "This steer is no longer pending"
+}
+
+/// T3 cancela la corrida sin republicar el ítem retenido. Ocultarlo recién al confirmar,
+/// y sólo si no llegó entre tanto el acuse de lectura del agente.
+pub fn App.steer_retirado(mut s: App, q: EnCola) {
+    for i in 0..s.items.len() {
+        if !q.corresponde_al_steer(s.items[i]) { continue }
+        s.items[i].tipo = .Nada
+        s.items[i].activo = false
+        s.items[i].sin_leer_por_agente = false
+        s.vista_sucia = true
+        return
+    }
+}

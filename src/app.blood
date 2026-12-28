@@ -17,6 +17,8 @@ pub const SECCIONES: [Seccion; 4] = [.Activo, .Trabajando, .Pospuesto, .Terminad
 
 pub enum Msg {
     Voz { toque: ToqueVoz }
+    Reuniones { toque: ToqueReunion }
+    ImportarSesiones { clave: u64, perfil: Option<u64> }
     Abrir { modal: Modal }
     ElegirVcs { vcs: Vcs }
     EscribirNombre { texto: str }
@@ -64,8 +66,9 @@ pub enum Msg {
     CopiarArchivo { archivo: ArchivoDelHilo }
     CancelarCopiaArchivo
     Pasaje { toque: ToquePasaje }
-    /// Parte los renglones largos de un bloque de código, o los deja enteros.
-    AlternarAjuste { texto: str }
+    EjecutarCodigo { comando: str, shell: str, local: bool }
+    FrenarComando { id: str }
+    CancelarSteer { item: str }
     CorrerCodigo { texto: str, a: f32 }
     DeslizarTabla { toque: ToqueTabla }
     ScrollChat { toque: ToqueScroll }
@@ -273,6 +276,8 @@ priv const VISTAS_VIVAS: u64 = 32
 
 pub struct App {
     pub voz: SesionVoz = SesionVoz {}
+    pub reunion: Reunion = Reunion {}
+    pub comandos_vivos: Vec<ComandoVivo> = []
     /// Se vacía en el hilo de la ventana, aun al cancelar o cambiar de sesión.
     pub barra_voz: Vec<str> = []
     pub revocar_control: bool = false
@@ -907,6 +912,8 @@ pub fn App.reloj(mut s: App) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.
     s.ahora = std.time.format_rfc3339(t)
     s.huso = if s.movil.activo { s.movil.huso } else { huso_de_aca(t) }
     s.vigilar_skills()
+    s.vigilar_comandos()
+    s.vigilar_preparacion()
     s.avanzar_respaldos()
     let vencio = s.vencer_acceso()
     if s.vigilar_caidas() { vencio = true }
@@ -1365,6 +1372,32 @@ pub fn App.mirar_repo(mut s: App) needs { std.sys.Fs, std.sys.Random, std.sys.Cl
     s.pedir_vcs(.Ver)
 }
 
+pub fn App.abrir_borrador_nuevo(mut s: App, grupo: Option<GrupoHilos>) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    if s.proyecto_elegido() is .None { return }
+    s.movil.avisos.destino = .None
+    // Cerrar un hilo ya vuelve a leer la rama; sin ninguno abierto hay que pedirlo.
+    let habia = s.hilo.len() > 0
+    s.cerrar_hilo()
+    s.por_abrir = ""
+    s.pedir_foco(.None, false)
+    s.nuevo = true
+    s.grupo_nuevo = grupo.clone()
+    s.acomodar_borrador()
+    s.ubicacion = if !s.borrador.pc.is_empty() { .Pc { id: s.borrador.pc.clone() } } else { .Auto }
+    if !habia || s.ubicacion is .Pc { .. } { s.mirar_repo() }
+    if s.proyecto == SUELTO_LOCAL {
+        let local = s.local_en_linea()
+        if !local.is_empty() { s.registrar_locales(local) }
+    }
+    s.pagina = .Chat
+    s.elegido_a_mano = false
+    s.eleccion = .None
+    s.permisos = ""
+    s.plan = false
+    s.copias = Copias {}
+    s.repensar()
+}
+
 pub fn App.cerrar_hilo(mut s: App) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
     let servidor = s.servidor.clone()
     s.camino = []
@@ -1694,6 +1727,7 @@ pub fn App.pedir_vcs(mut s: App, move accion: AccionVcs) needs { std.sys.Fs, std
 pub fn actualizar(mut s: App, move msg: Msg)
     needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
     s.aplicar(move msg)
+    if !(s.modal is .Proveedor) && !(s.modal_tapado is .Proveedor) && s.conf.instancia.vuelta != 0 { s.conf.instancia = EdicionProveedor {} }
     if !(s.elegir is .Nuevo) && s.enfocar_en == .Some(campo_de_proyectos()) {
         s.enfocar_en = .None
         s.enfocar = false
@@ -1742,6 +1776,8 @@ pub fn App.aplicar(mut s: App, move msg: Msg)
     }
     match move msg {
         .Voz { toque } => s.tocar_voz(move toque),
+        .Reuniones { toque } => s.tocar_reunion(toque),
+        .ImportarSesiones { clave, perfil } => s.importar_sesiones(clave, perfil),
         .Pasaje { toque } => s.tocar_pasaje(move toque),
         .Compositor { toque } => s.tocar(move toque),
         .Archivos { toque } => s.tocar_archivos(move toque),
@@ -1905,20 +1941,21 @@ pub fn App.aplicar(mut s: App, move msg: Msg)
             s.copiar_texto_plano(texto)
             s.copiado = texto
             s.copiado_desde = std.sys.Clock.now()
+            if s.modal is .Proveedor && s.conf.instancia.preparacion.consentir && s.copiado == s.conf.instancia.preparacion.enlace {
+                s.preparar_proveedor(.Consentir)
+            }
             // Desde un menú solo se copian enlaces. Al renombrar en la fila no hay ninguno abierto.
             if s.menu_de_enlace is .Some(_) || (!s.menu.is_empty() && !s.renombrando) {
                 s.cerrar_menu()
                 s.aviso = "Link copied"
             }
         },
-        .AlternarAjuste { texto } => {
-            let habia = s.sin_ajuste.len()
-            s.sin_ajuste = [x.clone() for x in s.sin_ajuste if x.texto != texto]
-            if s.sin_ajuste.len() == habia { s.sin_ajuste.push(SinAjuste { texto }) }
-        },
+        .EjecutarCodigo { comando, shell, local } => if !s.movil.activo { s.ejecutar_codigo(comando, shell, local) },
+        .FrenarComando { id } => s.frenar_comando(id),
+        .CancelarSteer { item } => s.cancelar_steer(item),
         .DeslizarTabla { toque } => s.deslizar_tabla(move toque),
         .ScrollChat { toque } => s.scroll_chat.pendientes.push(toque),
-        .CorrerCodigo { texto, a } => for i in 0..s.sin_ajuste.len() { if s.sin_ajuste[i].texto == texto { s.sin_ajuste[i].corrido = a } },
+        .CorrerCodigo { texto, a } => s.desplazar_codigo(texto, a),
         .Bifurcar { item } => s.bifurcar(item),
         .ElegirProyecto { servidor, id } => {
             s.cancelar_salto()
@@ -1942,31 +1979,7 @@ pub fn App.aplicar(mut s: App, move msg: Msg)
             s.camino = []
             s.elegir_hilo(servidor, id, "")
         },
-        .NuevoHilo => {
-            if s.proyecto_elegido() is .None { return }
-            s.movil.avisos.destino = .None
-            // Cerrar un hilo ya vuelve a leer la rama; sin ninguno abierto hay que pedirlo.
-            let habia = s.hilo.len() > 0
-            s.cerrar_hilo()
-            s.por_abrir = ""
-            s.pedir_foco(.None, false)
-            s.nuevo = true
-            s.grupo_nuevo = .None
-            s.acomodar_borrador()
-            s.ubicacion = if !s.borrador.pc.is_empty() { .Pc { id: s.borrador.pc.clone() } } else { .Auto }
-            if !habia || s.ubicacion is .Pc { .. } { s.mirar_repo() }
-            if s.proyecto == SUELTO_LOCAL {
-                let local = s.local_en_linea()
-                if !local.is_empty() { s.registrar_locales(local) }
-            }
-            s.pagina = .Chat
-            s.elegido_a_mano = false
-            s.eleccion = .None
-            s.permisos = ""
-            s.plan = false
-            s.copias = Copias {}
-            s.repensar()
-        },
+        .NuevoHilo => s.abrir_borrador_nuevo(.None),
         .Acciones { servidor, id } => {
             let clave = clave_de(servidor, id)
             if s.menu == clave { s.cerrar_menu() } else { s.abrir_menu(clave) }
@@ -2232,7 +2245,7 @@ pub fn App.recibir(mut s: App, de: str, move a: Aviso) needs { std.sys.Fs, std.s
         .HtmlBajado { clave, documento } => s.html.recibir(clave, move documento),
         .ArchivoBajado { clave, bytes, error } => s.archivo_bajado(de, clave, move bytes, error),
         .Version { cuento } => s.oir_version(move cuento),
-        .Voz { sesion, clave, resultado } => s.transcrito(de, sesion, clave, move resultado),
+        .Voz { sesion, clave, resultado } => s.transcrito_hex(de, sesion, clave, move resultado),
         .Terra { pedido, texto, error } => s.respondio_terra(pedido, texto, error),
         .VistaLateral { hilo, datos, error } => s.vista_lateral(de, hilo, Contestacion { valor: datos, error }),
         .Contestado { clave, error } => {
@@ -2557,6 +2570,7 @@ pub fn App.recibir_de_equipo(mut s: App, de: str, move a: Aviso) needs { std.sys
             if config.nombre.len() > 0 { s.equipos[i].servidor.nombre = config.nombre.clone() }
             s.aprender_rutas(i, config)
             s.equipos[i].config_con_cuotas(move config)
+            s.continuar_preparacion(de)
             s.config_para_clon(de)
             s.revisar_reposicion(de)
             s.repensar()
@@ -2649,9 +2663,12 @@ pub fn App.contestado(mut s: App, clave: u64, error: str) needs { std.sys.Fs, st
                     }
                 }
             },
-            .Sacado { servidor, hilo, mensaje } => if error.len() > 0 && s.mirando(servidor, hilo) && s.lugar_en_cola(mensaje.corrida) is .None {
-                s.cola.push(mensaje.clone())
-                s.ordenar_cola()
+            .Sacado { servidor, hilo, mensaje } => if s.mirando(servidor, hilo) {
+                if error.is_empty() { s.steer_retirado(mensaje) }
+                else if s.lugar_en_cola(mensaje.corrida) is .None {
+                    s.cola.push(mensaje.clone())
+                    s.ordenar_cola()
+                }
             },
             .Lanzado { servidor, inicio } => {
                 s.lanzando = false
@@ -2718,6 +2735,7 @@ pub fn App.contestaron(mut s: App, de: str, que: Consulta, valor: str, error: st
         .Opinion { pedido, original } => s.llego_opinion(pedido, original, Contestacion { valor: valor.clone(), error: error.clone() }),
         .Fragmentos { vuelta } => s.busqueda.remota.recibir(de, vuelta, valor, error),
         .Terminales { hilo, script } => s.llegaron_terminales(de, hilo, script, Contestacion { valor: valor.clone(), error: error.clone() }),
+        .Comando { id, paso } => s.respuesta_comando(de, id, paso, Contestacion { valor: valor.clone(), error: error.clone() }),
         .Carpeta { raiz, ruta } => s.llego_carpeta(de, raiz, ruta, Contestacion { valor: valor.clone(), error: error.clone() }),
         .Archivo { raiz, ruta } => s.llego_archivo(de, raiz, ruta, Contestacion { valor: valor.clone(), error: error.clone() }),
         .Subida { clave } => s.lugar_para_subir(de, clave, valor, error),

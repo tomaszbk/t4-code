@@ -11,6 +11,7 @@ priv fn config_completa() -> Config fails { std.json.Bad } {
         "providers": [
             {"instanceId":"claudeAgent","driver":"claudeAgent","displayName":"Claude","enabled":true,"installed":true,"status":"ready","auth":{"status":"authenticated","label":"Max"},"models":[]},
             {"instanceId":"codex","driver":"codex","displayName":"Codex","enabled":true,"installed":false,"status":"error","models":[]},
+            {"instanceId":"muse","driver":"muse","displayName":"Muse","enabled":true,"installed":true,"status":"ready","models":[]},
             {"instanceId":"cursor","driver":"cursor","displayName":"Cursor","enabled":true,"status":"ready","models":[]}
         ],
         "settings": {
@@ -37,8 +38,8 @@ test "Providers: cómo está cada agente, y prenderlo o apagarlo" {
         let b = banco_configurado()?
         b.ajustes("Providers")
         let p = "ajustes/centro/panel/lado/contenido-Providers/proveedores/grupo"
-        // También se puede configurar un agente sin modelos disponibles.
-        assert b.se_ve("$p/p-claudeAgent") && b.se_ve("$p/p-codex/que/motivo") && !b.se_ve("$p/p-claudeAgent/que/motivo") && b.se_ve("$p/p-cursor")
+        // También se puede configurar un agente permitido sin modelos disponibles; los no permitidos (como Cursor) se ocultan.
+        assert b.se_ve("$p/p-claudeAgent") && b.se_ve("$p/p-codex/que/motivo") && !b.se_ve("$p/p-claudeAgent/que/motivo") && b.se_ve("$p/p-muse") && !b.se_ve("$p/p-cursor")
         let .Some(c) = b.mesa.app.equipos[0].config.clone() else { return }
         assert c.proveedores[0].como_esta() == ("Authenticated · Max", false) && c.proveedores[1].como_esta() == ("Not found", true)
         // Apagarlo conserva lo demás de esa instancia, y saca el `enabled` viejo de adentro.

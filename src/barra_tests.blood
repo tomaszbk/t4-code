@@ -333,6 +333,35 @@ test "acciones al pasar: despertar o reabrir desde el estante" {
     }
 }
 
+test "barra: Settled muestra el control al pasar por el título y conserva la fila táctil en el celular" {
+    provide { std.sys.Host } {
+        let cabecera = "$LISTA/seccion-Settled"
+        for movil in [false, true] {
+            let b = banco_de_ejemplo("")
+            if movil { b.en_celular(); b.mesa.app.cerrar_hilo() }
+            b.estirar(if movil { 411.0 } else { 1440.0 }, 900.0)
+            b.tocar(cabecera)
+            b.golpe(.Move { x: 700.0, y: 300.0 })
+            assert !b.se_ve("$cabecera/mas") && b.se_ve("$LISTA/mas-Settled") == movil
+            assert b.se_ve("$LISTA/hilo-s1:z29") && !b.se_ve("$LISTA/hilo-s1:z30")
+            let accion = if movil { "$LISTA/mas-Settled" } else { "$cabecera/mas" }
+            if !movil { b.senalar(cabecera) }
+            assert b.se_ve(accion)
+            b.tocar(accion)
+            assert b.mesa.app.todos_los_terminados && b.se_ve("$LISTA/hilo-s1:z40")
+            if !movil {
+                b.golpe(.Move { x: 700.0, y: 300.0 })
+                assert !b.se_ve(accion)
+                b.senalar(cabecera)
+                assert b.dice_en_pantalla("Show fewer")
+            }
+            b.tocar(accion)
+            assert !b.mesa.app.todos_los_terminados && !b.se_ve("$LISTA/hilo-s1:z30")
+            assert b.se_ve("$LISTA/hilo-s1:z0")
+        }
+    }
+}
+
 test "plegado corto: mueve la lista, admite invertir y respeta reducir movimiento" {
     provide { std.sys.Host } {
         let b = banco_de_ejemplo("")

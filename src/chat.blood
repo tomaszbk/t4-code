@@ -16,7 +16,7 @@ priv fn App.sin_juntar(s: App) -> Vec<Renglon> {
     let delegadas = s.corridas_con_agentes()
     for p in s.pliegues_con(delegadas) {
         while i < p.inicio {
-            if !s.espera_turno(s.items[i]) { out.push(.Entrada { cual: i }) }
+            if s.mostrar_en_chat(s.items[i]) { out.push(.Entrada { cual: i }) }
             i += 1
         }
         let ancla = if p.ocultos.is_empty() { p.inicio } else { p.ocultos[0] }
@@ -27,12 +27,12 @@ priv fn App.sin_juntar(s: App) -> Vec<Renglon> {
         while i < p.fin {
             let oculto = k < p.ocultos.len() && p.ocultos[k] == i
             if oculto { k += 1 }
-            if (abierto || !oculto) && !s.espera_turno(s.items[i]) { out.push(.Entrada { cual: i }) }
+            if (abierto || !oculto) && s.mostrar_en_chat(s.items[i]) { out.push(.Entrada { cual: i }) }
             i += 1
         }
     }
     while i < s.items.len() {
-        if !s.espera_turno(s.items[i]) { out.push(.Entrada { cual: i }) }
+        if s.mostrar_en_chat(s.items[i]) { out.push(.Entrada { cual: i }) }
         i += 1
     }
     // Lo que falta contestar está donde se escribe.
@@ -259,9 +259,9 @@ priv fn accion_del_texto(e: Estilos, clave: str, cual: (Icono, Tinta), dice: str
 }
 
 /// El de la entrada en la que está parada la búsqueda; las demás no llevan.
-priv fn fondo_del_hallado(s: App, it: Item, mut v: ui.View<Msg>) -> ui.StyleId {
+priv fn fondo_del_hallado(s: App, e: Estilos, it: Item, mut v: ui.View<Msg>) -> ui.StyleId {
     if !s.es_el_hallado(it) { return ui.StyleId.none() }
-    v.style(ui.Style { bg: .Some(hex(if s.oscuro { 0x1b2234 } else { 0xe4ebfb })), radius: 10.0, pad: ui.Insets.zero() })
+    v.style(ui.Style { bg: .Some(hex(encima_de(rgb_tema(e.paleta.fondo), e.paleta.acento, 0.13))), radius: 10.0, pad: ui.Insets.zero() })
 }
 
 /// Los botones corresponden a la última respuesta de la corrida, aunque después llegue un aviso.
@@ -322,7 +322,7 @@ priv fn renglon_de_paso(s: App, e: Estilos, i: u64, raiz: str, sangria: f32, mut
     let corto = encajar(dice, ui.Font.sized(e.pt(14.0, 13.5), ui.FACE_REGULAR), e.pt(14.0, 13.5), e.texto_de_paso() - sangria, mut v)
     let hay_mas = if piensa { corto.ends_with("…") || s.bloques[i].len() > 1 } else { !(it.salida is .SinSalida) }
     if corto.len() == 0 || (piensa && hay_mas && abierto) { corto = if it.activo { "Thinking" } else { "Thought" } }
-    v.col("item-${it.id}", ui.Box { w: .Fill, pad: ui.Insets { left: sangria }, style: fondo_del_hallado(s, it, mut v) }) { mut v =>
+    v.col("item-${it.id}", ui.Box { w: .Fill, pad: ui.Insets { left: sangria }, style: fondo_del_hallado(s, e, it, mut v) }) { mut v =>
         v.row("paso", ui.Box { w: .Fill, h: .Fixed { pt: e.alto_de_paso() }, gap: 4.0, align: .Center, style: if hay_mas { e.paso } else { e.raiz } }) { mut v =>
             if hay_mas { v.on_click(.AlternarPaso { id: it.id.clone() }) }
             icono_de_paso(e, it.icono(), it.fallo, mut v)
@@ -461,7 +461,7 @@ priv fn entrada_con_bloques(s: App, e: Estilos, i: u64, continua: bool, bloques:
     let it = s.items[i]
     let clave = "item-${it.id}"
     // Lo que encontró la búsqueda va sobre un fondo suave.
-    let fondo = fondo_del_hallado(s, it, mut v)
+    let fondo = fondo_del_hallado(s, e, it, mut v)
     match it.tipo {
         .Nada => (),
         .Usuario => {
@@ -471,22 +471,25 @@ priv fn entrada_con_bloques(s: App, e: Estilos, i: u64, continua: bool, bloques:
             let entra = ancho - 24.0
             v.col(clave, ui.Box { w: .Fill, gap: if it.intervencion || agente { 4.0 } else if e.movil { 2.0 } else { 6.0 }, align: .End }) { mut v =>
                 if !agente && it.autor is .Some(a) { v.text("autor", if a.titulo == "T3 Code" { "Sent by T3 Code" } else { a.titulo.clone() }, e.tenue) }
-                if it.intervencion && !continua {
+                if it.intervencion && (!continua || it.sin_leer_por_agente) {
                     v.row("steer", ui.Box { w: .Hug, align: .Center, gap: 4.0, pad: ui.Insets { right: 4.0 } }) { mut v =>
                         icono(e, "icono", .Redirigir, .Apagado, 12.0, mut v)
                         v.text("texto", if it.sin_leer_por_agente { "Steer · waiting to be read" } else { "Steer" }, e.tenue)
+                        if s.puede_cancelar_steer(it) {
+                            boton_icono_de(e, "cancelar", (.Cerrar, .Apagado, 12.0), if e.movil { 32.0 } else { 20.0 }, "Cancel steer", e.de_icono, .CancelarSteer { item: it.id.clone() }, mut v)
+                        }
                     }
                 }
                 let estilo = v.lookup_style(e.burbuja)
                 if agente { estilo.pad = ui.Insets.xy(12.0, if e.movil { 10.0 } else { 8.0 }) }
-                if s.es_el_hallado(it) { estilo.bg = .Some(hex(if s.oscuro { 0x24304e } else { 0xd6e2fb })) }
+                if s.es_el_hallado(it) { estilo.bg = .Some(hex(encima_de(rgb_tema(e.paleta.burbuja), e.paleta.acento, 0.22))) }
                 v.col("burbuja", ui.Box { w: if agente && abierto { .Fixed { pt: ancho } } else { .Hug }, max_w: ancho, gap: 8.0, style: if agente || s.es_el_hallado(it) { v.style(estilo) } else { e.burbuja } }) { mut v =>
                     if agente { cabecera_de_agente(s, e, it, entra, abierto, mut v) }
                     if !abierto { return }
                     if it.sesion_nueva { v.text("sesion-nueva", "New session", e.tenue) }
                     if it.cita.len() > 0 { v.text("cita", "Replying to: ${corto(it.cita, 120)}", e.apagado) }
                     traidos_de(s, e, it.adjuntos, entra, mut v)
-                    let propio = Estilos { chapa: hex(if e.oscuro { 0x353537 } else { 0xd6d6db }), ..e.clone() }
+                    let propio = Estilos { chapa: hex(encima_de(rgb_tema(e.paleta.burbuja), e.paleta.texto, 0.08)), ..e.clone() }
                     let desde = 0u64
                     for j in 0..it.citas.len() + 1 {
                         let fin = desde
@@ -661,7 +664,7 @@ priv fn aviso_de_subagente(s: App, e: Estilos, i: u64, mut v: ui.View<Msg>) {
     // Lo que queda para el título: sin el logo, el estado, la flecha y lo que los separa.
     let sangria = 16.0 * e.k + 10.0
     let entra = e.columna - sangria - v.measure_text(cuando, ui.Font.sized(e.pt(12.0, 12.5), ui.FACE_REGULAR)) - 40.0 * e.k
-    v.col("item-${it.id}", ui.Box { w: .Fill, style: fondo_del_hallado(s, it, mut v) }) { mut v =>
+    v.col("item-${it.id}", ui.Box { w: .Fill, style: fondo_del_hallado(s, e, it, mut v) }) { mut v =>
         v.row("fila", ui.Box { w: .Fill, h: .Fixed { pt: e.alto_de_paso() }, gap: 10.0, align: .Center, style: if hay_mas { e.paso } else { e.raiz } }) { mut v =>
             if hay_mas { v.on_click(.AlternarPaso { id: it.id.clone() }) }
             icono(e, "logo", s.logo_del_agente(proveedor), .Apagado, 16.0, mut v)
@@ -747,7 +750,7 @@ priv fn bloque(b: Bloque, clave: str, e: Estilos, ancho: f32, mut v: ui.View<Msg
             con.alto = con.medidas[0].letra.effective_pt() * RENGLON_DE_TITULO
             v.col(clave, ui.Box { w: .Fill, pad: ui.Insets { top: arriba } }) { mut v => prosa_con(e, "texto", Prosa { texto: b.texto.clone(), tramos: b.tramos.clone() }, b.destinos, ancho, (false, 0.0), con, mut v) }
         },
-        .Codigo => codigo(e, clave, b.lenguaje, b.texto, ancho, mut v),
+        .Codigo => bloque_de_codigo(e, clave, b.lenguaje, b.texto, ancho, true, mut v),
         .Tabla => (), // La tabla se mide y se pinta en bloque_elegible.
         .Cita => v.row(clave, ui.Box { w: .Fill, gap: 12.0 }) { mut v =>
             v.rect("borde", ui.Box { w: .Fixed { pt: 2.0 }, h: .Fill, style: e.raya })

@@ -23,6 +23,29 @@ priv fn con_pasaje(movil: bool, texto: str) -> Banco needs { std.sys.Fs, std.sys
     b
 }
 
+test "selección: el doble clic une guiones internos y deja fuera los signos y espacios" {
+    for palabra in ["algo-asi", "foo_bar-123", "t4-blood", "Shift-wheel", "un-dos-tres", "áé-ñandú", "año-2026", "á-2_3-好"] {
+        let t = "($palabra),"
+        for i in 1..palabra.len() + 1 { assert limites_de_palabra(t, i) == (1u64, palabra.len() + 1) }
+    }
+    assert limites_de_palabra("--flag-", 2) == (2u64, 6u64)
+    assert limites_de_palabra("uno--dos", 1) == (0u64, 3u64)
+    assert limites_de_palabra("uno- dos", 5) == (5u64, 8u64)
+    assert limites_de_palabra("uno.dos", 3) == (3u64, 4u64)
+    assert limites_de_palabra("", 0) == (0u64, 0u64)
+    for i in 0..5u64 { assert limites_de_palabra(" \t \n", i) == (i, i) }
+}
+
+test "selección del chat: el guion elige el término entero y el blanco deja el cursor" {
+    provide { std.sys.Host } {
+        let b = con_pasaje(false, "(algo-asi),   foo_bar-123.")?
+        for caso in [(5u64, "algo-asi"), (11, ""), (12, ""), (21, "foo_bar-123")] {
+            b.mesa.app.tocar_pasaje(.Apretar { item: "a1", bloque: 0, local: caso.0, veces: 2, extender: false })
+            assert b.mesa.app.pasaje.elegido() == caso.1
+        }
+    }
+}
+
 priv fn Banco.tocar_palabra(mut b: Banco, bloque: str, x: f32, largo: bool) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } {
     b.traer("$RESPUESTA_ELEGIBLE/texto/$bloque")
     let r = b.rect("$RESPUESTA_ELEGIBLE/texto/$bloque")

@@ -264,3 +264,155 @@ pub fn CuadernoVoz.texto_con_marcas(c: CuadernoVoz, referencias: [str]) -> str {
     }
     std.text.join(lineas, "\n")
 }
+
+/// Una reunión comparte el micrófono, Parakeet y la limpieza de archivos con
+/// las notas. Ninguna de sus frases pasa por la detección de órdenes de voz.
+pub fn App.tocar_reunion(mut s: App, toque: ToqueReunion) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    if s.movil.activo { return }
+    match toque {
+        .Mostrar => s.reunion.visible = true,
+        .Cerrar => if s.reunion.sesion.is_empty() { s.reunion = Reunion {} },
+        .Empezar => {
+            if !(s.voz.fase is .Cerrada) || !(s.reunion.fase is .Inactiva) || s.borrador_de.is_empty() ||
+                !(s.modal is .Ninguno) || s.pregunta_del_campo() is .Some(_) { return }
+            // La preparación del dictado exige un micrófono y T3 local. Nunca
+            // abrir la barra de dibujo como alternativa si faltan.
+            s.tocar_voz(.Empezar { dictado: true })
+            if !(s.voz.fase is .Preparando) {
+                let error = s.voz.error.clone()
+                s.cancelar_voz()
+                s.reunion.error = error
+                return
+            }
+            s.voz.dictado = false
+            s.reunion = Reunion { visible: true, sesion: s.voz.sesion.clone(), destino: s.borrador_de.clone() }
+        },
+        .Terminar => if !s.reunion.sesion.is_empty() && s.voz.sesion == s.reunion.sesion {
+            if s.voz.fase is .Preparando { s.cancelar_voz(); s.reunion = Reunion {} }
+            else { s.terminar_voz() }
+        },
+        .Insertar | .Resumir => {
+            if !(s.reunion.fase is .Lista) || s.reunion.transcripcion.is_empty() || s.borrador_de.is_empty() ||
+                s.pregunta_del_campo() is .Some(_) || !(s.modal is .Ninguno) { return }
+            if s.borrador_de != s.reunion.destino { s.aviso = "Return to the original thread to insert this meeting."; return }
+            let parte = if toque is .Resumir { s.reunion.pedido_resumen() } else { s.reunion.transcripcion.clone() }
+            let texto = if s.borrador.texto.is_empty() { parte } else { "${s.borrador.texto}\n\n$parte" }
+            let fin = texto.len()
+            s.escribir_en_el_mensaje(texto, fin, fin)
+            s.enfocar = true
+            s.aviso = "Added to draft. Review before sending."
+        },
+    }
+}
+
+priv fn App.finalizar_reunion(mut s: App) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    if !(s.voz.fase is .Terminando) || !s.voz.audio.is_empty() { return }
+    // El último resultado puede demorar minutos. La duración es la del audio.
+    s.reunion.detener(s.reunion.inicio_ns + s.voz.ultima * 1_000_000)
+    s.reunion.sesion = ""
+    s.reunion.error = s.voz.error.clone()
+    s.cancelar_voz()
+    let n = s.reunion.turnos.len()
+    let extracto = s.reunion.extracto()
+    s.reunion.completar(extracto)
+    if n > 0 && !s.reunion.guardar(std.path.parent(s.db_ruta) ?? s.casa.clone()) {
+        s.reunion.error = "Could not save the transcript. Insert it into the draft before closing."
+    }
+}
+
+pub fn App.transcrito_hex(mut s: App, de: str, sesion: str, clave: u64, move resultado: ResultadoVoz)
+    needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    if s.reunion.sesion.is_empty() || s.reunion.sesion != sesion {
+        s.transcrito(de, sesion, clave, move resultado)
+        return
+    }
+    if s.voz.sesion != sesion || !(s.voz.local is .Some(l) && l.id == de) { return }
+    if s.voz.fase is .Preparando && clave == s.voz.preparacion {
+        if !(resultado is .Listo) {
+            let aviso = if resultado is .Error { motivo } { motivo.clone() } else { "Set up speech recognition with Dictate before starting a meeting." }
+            s.cancelar_voz()
+            s.reunion = Reunion { visible: true, error: aviso }
+            return
+        }
+        s.transcrito(de, sesion, clave, move resultado)
+        if !(s.voz.fase is .Grabando) {
+            s.reunion = Reunion { visible: true, error: "Meeting could not start." }
+            return
+        }
+        s.reunion.empezar(s.voz.inicio, s.voz.titulo)
+        let i = s.barra_voz.len() - 1
+        s.barra_voz[i] = s.barra_voz[i].replace(r#""tipo":"abrir""#, r#""tipo":"abrir","reunion":true"#)
+        return
+    }
+    for i in 0..s.voz.audio.len() {
+        if s.voz.audio[i].clave != clave { continue }
+        let p = s.voz.audio[i].clone()
+        let canal = for c in s.reunion.canales { if c.0 == clave { break c.1.clone() } } else { return }
+        s.reunion.canales.retain { c => c.0 != clave }
+        s.voz.audio.retain { f => f.clave != clave }
+        s.borrar_archivo_voz(p.ruta)
+        match resultado {
+            .Texto { texto, .. } => s.reunion.anotar(canal, p.desde, p.hasta, texto),
+            .Error { motivo } => s.voz.error = motivo.clone(),
+            _ => s.voz.error = "A recording could not be transcribed.",
+        }
+        if s.voz.fase is .Terminando { s.voz.fin = std.sys.Clock.now() + PLAZO_TRANSCRIPCION + 5 * SEGUNDO }
+        s.finalizar_reunion()
+        return
+    }
+}
+
+/// Los dos cortadores entregan PCM16 mono de 16 kHz con el mismo origen de
+/// tiempos. El canal se asocia al id de la petición, nunca al orden de llegada.
+pub fn App.evento_hex(mut s: App, json: str) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    if s.reunion.sesion.is_empty() { s.evento_voz(json); return }
+    let c = std.json.Cursor.new(json)
+    let ms = numero_voz(c, "ms")
+    if !(s.voz.fase is .Grabando) || ms > 86_400_000 || txt(c, "sesion") != s.reunion.sesion || s.voz.sesion != s.reunion.sesion { return }
+    match txt(c, "tipo") {
+        "listoMicro" => s.voz.micro = true,
+        "listoSistema" => s.reunion.sistema = true,
+        "audio" => {
+            let quien: Participante = match txt(c, "canal") {
+                "" | "micro" => .Yo,
+                "sistema" => .Otro { etiqueta: txt(c, "etiqueta") },
+                _ => return,
+            }
+            let n = s.voz.audio.len()
+            s.evento_voz(json)
+            if s.voz.audio.len() > n {
+                if quien is .Otro { .. } { s.reunion.sistema = true }
+                s.reunion.canales.push((s.voz.audio[n].clave, quien))
+            }
+        },
+        "error" => s.voz.error = txt(c, "texto"),
+        "fin" | "fatal" | "cancelar" => {
+            if txt(c, "tipo") == "fatal" { s.voz.error = txt(c, "texto") }
+            s.voz.ultima = ms
+            s.voz.cerrar = true
+            s.voz.fase = .Terminando
+            s.voz.fin = std.sys.Clock.now() + PLAZO_TRANSCRIPCION + 5 * SEGUNDO
+            s.finalizar_reunion()
+        },
+        _ => (),
+    }
+}
+
+pub fn App.tiempo_hex(mut s: App, ahora: u64) -> bool needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    if s.reunion.sesion.is_empty() { s.tiempo_voz(ahora); return false }
+    if s.voz.sesion != s.reunion.sesion { s.reunion = Reunion {}; return true }
+    if s.voz.fase is .Terminando && !s.voz.cerrar {
+        s.voz.cerrar = true
+        s.voz.fin = ahora + PLAZO_TRANSCRIPCION
+        s.finalizar_reunion()
+        return true
+    }
+    if s.voz.cerrar && ahora >= s.voz.fin {
+        s.voz.error = "Recording stopped before all audio could be transcribed."
+        s.voz.fase = .Terminando
+        s.voz.audio.clear()
+        s.finalizar_reunion()
+        return true
+    }
+    !s.voz.cerrar && s.reunion.avanzar(ahora)
+}

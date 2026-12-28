@@ -42,6 +42,22 @@ pub fn Banco.atras(mut b: Banco) -> bool needs { std.sys.Fs, std.sys.Process, st
     true
 }
 
+test "movil: el chat no ofrece ni permite abrir una terminal" {
+    provide { std.sys.Host } {
+        let b = celular("")
+        b.tocar("$LISTA/hilo-s1:h")
+        b.mesa.app.ordenes.clear()
+        assert !b.se_ve("$CHAT/cabeza/terminal") && !b.mesa.app.entra_otra_terminal()
+        for m in [term(.Lista), term(.Alternar), term(.Abrir), term(.Mirar { id: "term-1" }), term(.Reabrir), term(.Pegar { texto: "hola" })] {
+            actualizar(mut b.mesa.app, m.clone())
+            assert !b.mesa.app.consola.abierta() && !b.mesa.app.eligiendo_terminal()
+            assert b.mesa.app.pantalla() is .Hilo && b.preguntado().is_empty()
+        }
+        b.dibujar()
+        assert !b.se_ve("cuerpo/consola") && b.entra("$COMP/campo")
+    }
+}
+
 test "en el celular cada pantalla entra y Atrás las cierra de a una" {
     provide { std.sys.Host } {
         let b = celular("")
@@ -62,7 +78,7 @@ test "en el celular cada pantalla entra y Atrás las cierra de a una" {
         b.tocar("$LISTA/hilo-s1:h")
         assert b.mesa.app.pantalla() == .Hilo && b.campos_que_estan() == [Campo.Mensaje]
         assert b.entra("$COMP/campo") && b.entra("$COMP/controles/mandar") && b.entra("$CHAT/cabeza/archivos")
-        assert b.entra("$CHAT/cabeza/terminal")
+        assert !b.se_ve("$CHAT/cabeza/terminal") && b.entra("$CHAT/cabeza/opciones")
         b.tocar("$CHAT/cabeza/archivos")
         assert b.mesa.app.pantalla() == .Archivos && b.atras() && b.mesa.app.pantalla() == .Hilo
         // Las acciones flotan. El campo del nombre está recién al tocar Rename, y borrar pregunta en una ventana.

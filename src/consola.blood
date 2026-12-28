@@ -164,7 +164,7 @@ pub fn App.pestanas(s: App) -> Vec<str> {
 
 /// Todavía entra una más en el hilo que se mira.
 pub fn App.entra_otra_terminal(s: App) -> bool {
-    if s.abierto() is .None { return false }
+    if s.movil.activo || s.abierto() is .None { return false }
     let clave = clave_de(s.servidor, s.hilo)
     for p in s.consola.pestanas { if p.clave == clave { return p.ids.len() < PESTANAS } }
     true
@@ -186,8 +186,8 @@ pub fn App.abrir_otra_terminal(mut s: App) needs { std.sys.Fs, std.sys.Clock } {
 /// Abre, cierra o cambia la terminal según el hilo y la pestaña que se miran.
 pub fn App.acomodar_consola(mut s: App) {
     let clave = clave_de(s.servidor, s.hilo)
-    if s.movil.activo && !s.consola.movil.lista.is_empty() && s.consola.movil.lista != clave { s.consola.movil.ocultar_lista() }
-    let toca = s.hilo.len() > 0 && s.consolas.contains(clave)
+    if s.movil.activo { s.consola.movil.ocultar_lista() }
+    let toca = !s.movil.activo && s.hilo.len() > 0 && s.consolas.contains(clave)
     let actual = ""
     if toca {
         let i = s.pestanas_de(clave)
@@ -228,17 +228,17 @@ priv fn App.contar_terminales(mut s: App) {
 }
 
 pub fn App.consultar_terminales(mut s: App, script: str) {
+    if s.movil.activo { return }
     let (servidor, hilo) = (s.servidor.clone(), s.hilo.clone())
     s.encargar(servidor, .Asomarse { de: .Terminales { hilo, script: script.clone() }, metodo: "subscribeTerminalMetadata", carga: "{}" })
 }
 
 /// `subscribeTerminalMetadata`: las de ese hilo, y con un script, en cuál correrlo.
 pub fn App.llegaron_terminales(mut s: App, servidor: str, hilo: str, script: str, r: Contestacion) {
+    if s.movil.activo { return }
     let clave = clave_de(servidor, hilo)
-    if s.movil.activo && (!s.mirando(servidor, hilo) || !s.eligiendo_terminal() || s.consola.movil.script != script) { return }
-    let i = if s.movil.activo { s.indice_de_terminales(clave) } else { s.pestanas_de(clave) }
+    let i = s.pestanas_de(clave)
     let ocupadas: Vec<str> = []
-    let datos: Vec<DatosTerminal> = []
     let hay_lista = r.error.is_empty() && hay(std.json.Cursor.new(r.valor), "terminals") is .Some(lista) && (try lista.kind()) is .Ok(.Array)
     if hay_lista {
         let vivas: Vec<str> = []
@@ -249,25 +249,10 @@ pub fn App.llegaron_terminales(mut s: App, servidor: str, hilo: str, script: str
             let estado = txt(t, "status")
             if estado != "running" && estado != "starting" { return }
             vivas.push(id.clone())
-            if s.movil.activo { datos.push(DatosTerminal { id: id.clone(), comando: txt(t, "label"), carpeta: txt(t, "cwd"), ocupada: si(t, "hasRunningSubprocess") }) }
             if si(t, "hasRunningSubprocess") { ocupadas.push(id) }
         }? } catch { std.json.Bad { .. } => { hay_lista = false } }
-        if s.movil.activo && hay_lista {
-            let actual = s.consola.terminal.clone()
-            s.consola.pestanas[i].ids = if s.consola.abierta() { [actual] } else { [] }
-            s.consola.movil.datos = datos
-        }
         for id in vivas { if !s.consola.pestanas[i].ids.contains(id) && s.consola.pestanas[i].ids.len() < PESTANAS { s.consola.pestanas[i].ids.push(id.clone()) } }
         s.consola.pestanas[i].ids.sort_by { a, b => numero_de_terminal(a).cmp(numero_de_terminal(b)) }
-    }
-    if s.movil.activo {
-        s.consola.movil.esperando = false
-        s.consola.movil.script = ""
-        s.consola.pestanas[i].contadas = true
-        if !hay_lista {
-            s.consola.movil.error = if r.error.is_empty() { "Could not list terminals" } else { r.error.clone() }
-            if script.len() > 0 { return }
-        }
     }
     if !s.consola.pestanas[i].ids.contains(s.consola.pestanas[i].actual) {
         let primera = if s.consola.pestanas[i].ids.is_empty() { "" } else { s.consola.pestanas[i].ids[0].clone() }
@@ -293,7 +278,6 @@ priv fn App.correr_en_una_libre(mut s: App, i: u64, script: str, ocupadas: Vec<s
     if donde.len() == 0 {
         if q.ids.len() >= PESTANAS {
             s.aviso = "Close a terminal to run ${x.nombre}"
-            if s.movil.activo { s.consola.movil.error = s.aviso.clone() }
             return
         }
         donde = terminal_nueva(q.ids)
@@ -312,13 +296,9 @@ priv fn App.correr_en_una_libre(mut s: App, i: u64, script: str, ocupadas: Vec<s
 
 /// Corre un script del proyecto en la terminal del hilo.
 pub fn App.correr_script(mut s: App, id: str) {
+    if s.movil.activo { return }
     let (servidor, hilo) = (s.servidor.clone(), s.hilo.clone())
     if hilo.len() == 0 || !s.conectada_a(servidor) { return }
-    if s.movil.activo {
-        if !s.eligiendo_terminal() || s.consola.movil.esperando { return }
-        s.consola.movil.esperando = true
-        s.consola.movil.script = id.clone()
-    }
     s.consultar_terminales(id)
 }
 
@@ -328,6 +308,7 @@ priv fn entrada_de_script(comando: str) -> str { " ${comando.replace("\r\n", "\n
 
 /// Se suscribe a la terminal. `otra_vez` si el proceso ya había terminado y se quiere uno nuevo.
 pub fn App.enganchar(mut s: App, otra_vez: bool) {
+    if s.movil.activo { return }
     let .Some((servidor, carpeta)) = s.lugar_de_trabajo() else {
         s.consola.estado = .Rota { motivo: "This thread has no folder" }
         return
@@ -354,6 +335,7 @@ pub fn App.enganchar(mut s: App, otra_vez: bool) {
 /// Hace lo que pidió el emulador. `respuesta`: contesta algo que preguntó el programa, y T3 deja pasar la
 /// de una sola pantalla.
 pub fn App.cumplir(mut s: App, move acciones: Vec<ui.terminal.PaneAction>, respuesta: bool) {
+    if s.movil.activo { return }
     let servidor = s.consola.servidor.clone()
     let cual = s.consola.cual()
     for a in move acciones {
@@ -391,7 +373,7 @@ pub fn App.a_la_consola(mut s: App, que: ui.terminal.PaneInput) needs { std.sys.
 
 /// Un evento de `terminal.attach`.
 pub fn App.oir_terminal(mut s: App, evento: str) needs { std.sys.Clock } {
-    if !s.consola.abierta() { return }
+    if s.movil.activo || !s.consola.abierta() { return }
     let c = std.json.Cursor.new(evento)
     // Lo último que contó la pestaña que se miraba antes puede llegar tarde.
     if !s.consola.corresponde(c) { return }
@@ -496,6 +478,7 @@ pub fn App.cerrar_consola(mut s: App) {
 }
 
 pub fn App.tocar_consola(mut s: App, move t: ToqueConsola) needs { std.sys.Fs, std.sys.Clock } {
+    if s.movil.activo { return }
     match move t {
         .Lista => s.listar_terminales(),
         .Volver => s.consola.movil.ocultar_lista(),
@@ -511,29 +494,26 @@ pub fn App.tocar_consola(mut s: App, move t: ToqueConsola) needs { std.sys.Fs, s
                 s.acomodar_consola()
             }
         },
-        .Abrir => if s.consola.abierta() || s.eligiendo_terminal() {
-            if s.movil.activo && (s.consola.movil.esperando || !s.conectada()) { return }
+        .Abrir => if s.consola.abierta() {
             let i = s.indice_de_terminales(clave_de(s.servidor, s.hilo))
             if s.consola.pestanas[i].ids.len() >= PESTANAS { return }
             let id = terminal_nueva(s.consola.pestanas[i].ids)
             s.consola.pestanas[i].ids.push(id.clone())
             s.mostrar_terminal(i, id)
         },
-        .Mirar { id } => if s.consola.abierta() || s.eligiendo_terminal() {
-            if s.movil.activo && (s.consola.movil.esperando || !s.conectada()) { return }
+        .Mirar { id } => if s.consola.abierta() {
             let i = s.indice_de_terminales(clave_de(s.servidor, s.hilo))
             if s.consola.pestanas[i].ids.contains(id) { s.mostrar_terminal(i, id) }
         },
         // La que ya terminó se cierra sin preguntar. De una que no se mira no se sabe: se pregunta.
         .Terminar { id } => if s.consola.abierta() {
-            let terminada = id == s.consola.terminal && (s.consola.estado is .Terminada { .. } || (!s.movil.activo && s.consola.estado is .Rota { .. }))
+            let terminada = id == s.consola.terminal && (s.consola.estado is .Terminada { .. } || s.consola.estado is .Rota { .. })
             if terminada || !s.prefiere.pregunta_al_cerrar_terminal { return s.tocar_consola(.CerrarYa { id }) }
             s.consola.por_cerrar = id
             s.modal = .CerrarTerminal
         },
         .CerrarYa { id } => if s.consola.abierta() {
             if s.modal is .CerrarTerminal { s.modal = .Ninguno }
-            if s.movil.activo && !s.conectada() { return }
             // Pudo terminar sola mientras se preguntaba.
             if !s.pestanas().contains(id) { return }
             let servidor = s.consola.servidor.clone()
@@ -541,7 +521,7 @@ pub fn App.tocar_consola(mut s: App, move t: ToqueConsola) needs { std.sys.Fs, s
             s.sacar_pestana(id)
         },
         .Borde { toque } => s.mover_consola(toque),
-        .Reabrir => if s.consola.abierta() && (!s.movil.activo || s.conectada()) { s.enganchar(true) },
+        .Reabrir => if s.consola.abierta() { s.enganchar(true) },
         .Entrada { ev } => {
             if !s.consola.abierta() { return }
             s.consola.x = ev.x - ev.rect.x

@@ -158,7 +158,13 @@ pub fn BarraScroll.tocar(mut b: BarraScroll, toque: ToqueScroll, ahora_ns: u64) 
     }
 }
 
-priv fn dibujar_barra_scroll(b: BarraScroll, oscuro: bool, movil: bool, enviar: fn(ToqueScroll) -> Msg, mut v: ui.View<Msg>) {
+priv fn tinta_pulgar(p: Paleta, activo: bool) -> ui.Color {
+    let oscuro = luz_tema(p.fondo) < luz_tema(hex(p.texto))
+    let fuerza: f32 = if oscuro { if activo { 0.45 } else { 0.36 } } else { if activo { 0.25 } else { 0.15 } }
+    hex(encima_de(rgb_tema(p.fondo), p.texto, fuerza))
+}
+
+priv fn dibujar_barra_scroll(b: BarraScroll, paleta: Paleta, movil: bool, enviar: fn(ToqueScroll) -> Msg, mut v: ui.View<Msg>) {
     if movil || b.most <= 0.5 || b.rect.h <= 0.0 { return }
     let x = b.rect.x + b.rect.w - CARRIL_SCROLL
     let pad = ui.Insets { left: x, top: b.rect.y }
@@ -166,8 +172,7 @@ priv fn dibujar_barra_scroll(b: BarraScroll, oscuro: bool, movil: bool, enviar: 
         v.stack("carril", ui.Box { w: .Fixed { pt: CARRIL_SCROLL }, h: .Fixed { pt: b.rect.h } }) { mut v =>
             if b.opacidad <= 0.0 { return }
             let activo = b.encima || b.arrastra is .Some(_)
-            // En sRGB sobre #000000, rgb(255 255 255 / 36%) = #5c5c5c y 45% = #737373.
-            let tinta = if oscuro { ui.Color.from_rgb(if activo { 0x737373 } else { 0x5c5c5c }, 1.0) } else { ui.Color.from_rgb(if activo { 0xbfbfbf } else { 0xd9d9d9 }, 1.0) }
+            let tinta = tinta_pulgar(paleta, activo)
             let p = geometria_pulgar(b.rect, b.y, b.most)
             let at = ui.Rect.new(p.x - x, p.y - b.rect.y, p.w, p.h)
             let _ = v.paint_rect(ui.PaintRect { at, radius: 3.0, fill: tinta.scale_alpha(b.opacidad) })

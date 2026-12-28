@@ -162,7 +162,27 @@ test "Voz separa lo dictado de lo que tiene al lado" {
     assert separado("(", "hola", ")") == "hola" && separado("¿", "qué", "?") == "qué" && separado("a\n", "hola", ", sí") == "hola"
 }
 
-test "Voz termina después de la captura demorada y suma solo al borrador de origen" {
+test "voz: Show and tell vuelve al proyecto del hilo nuevo y enfoca su borrador" {
+    provide { std.sys.Host } {
+        let b = banco_en_hilo()
+        actualizar(mut b.mesa.app, .NuevoEn { servidor: "s1", id: "p" })
+        let clave = b.mesa.app.borrador_de.clone()
+        b.mesa.app.borrador.texto = "Antes"
+        b.mesa.app.voz = SesionVoz { fase: .Revision, clave: clave.clone(), servidor: "s1", titulo: "New thread" }
+        b.mesa.app.voz.cuaderno.escribir(1000, "Una nota")
+        actualizar(mut b.mesa.app, .ElegirHilo { servidor: "s1", id: "h" })
+        b.mesa.app.borrador.texto = "Otro hilo"
+        b.mesa.app.proyecto = ""
+        b.mesa.app.agregar_voz()
+        assert b.mesa.app.nuevo && b.mesa.app.hilo.is_empty() && b.mesa.app.proyecto == "s1:p"
+        assert b.mesa.app.borrador_de == clave && b.mensaje() == "Antes\nUna nota"
+        assert b.mesa.app.enfocar && b.mesa.app.enfocar_en == .Some(b.mesa.app.campo_del_mensaje())
+        actualizar(mut b.mesa.app, .ElegirHilo { servidor: "s1", id: "h" })
+        assert b.mensaje() == "Otro hilo"
+    }
+}
+
+test "Voz termina después de la captura demorada, vuelve al hilo de origen y enfoca su compositor" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.with_prefix("t4-notas-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
@@ -188,18 +208,24 @@ test "Voz termina después de la captura demorada y suma solo al borrador de ori
         b.desde_barra(2100, "\"tipo\":\"foto\",\"ruta\":${js(foto)},\"pedido\":${js(pedido)}")
         b.mesa.app.limpiar_voz()
         assert !std.sys.Fs.exists(libre)? && std.sys.Fs.exists(foto)?
-        assert b.mesa.app.borrador.texto == "De otro hilo" && b.mesa.app.borrador.adjuntos.is_empty()
+        assert b.mesa.app.mirando("s1", "h") && b.mesa.app.pagina is .Chat
+        assert b.mesa.app.enfocar && b.mesa.app.enfocar_en == .Some(id_de("$COMP/campo"))
+        assert b.mesa.app.cursor_del_mensaje() == b.mensaje().len()
         assert b.mesa.app.voz.fase is .Cerrada
         let pedidos: Vec<str> = []
         for o in b.mesa.app.ordenes {
-            if o is .A { servidor, encargo: .Preguntar { metodo, .. } } { pedidos.push("$servidor $metodo") }
+            if o is .A { servidor, encargo: .Preguntar { metodo, .. } } && metodo == "attachments.createUploadUrl" { pedidos.push(servidor.clone()) }
             assert !(o is .A { encargo: .Mandar { .. }, .. })
         }
-        assert pedidos == ["s1 attachments.createUploadUrl"]
-        actualizar(mut b.mesa.app, .ElegirHilo { servidor: "s1", id: "h" })
+        assert pedidos == ["s1"]
         assert b.mesa.app.borrador.adjuntos.len() == 1 && b.mesa.app.borrador.adjuntos[0].ruta == foto
         assert b.mesa.app.borrador.texto == "Antes\nAchicá esto ${b.mesa.app.borrador.adjuntos[0].referencia_imagen()}\notra nota"
         assert b.mesa.app.borrador.adjuntos[0].adjunto.nombre == "mark-1.png" && std.sys.Fs.exists(foto)?
+        b.dibujar()
+        b.vueltas(0)
+        assert b.escena.focused() == id_de("$COMP/campo")
+        actualizar(mut b.mesa.app, .ElegirHilo { servidor: "s2", id: "h" })
+        assert b.mesa.app.borrador.texto == "De otro hilo" && b.mesa.app.borrador.adjuntos.is_empty()
     }
 }
 

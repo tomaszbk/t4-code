@@ -135,3 +135,87 @@ test "salir pregunta una vez, pedirlo de nuevo es contestar, y cancelar deja tod
         assert c.mesa.app.ventana_pide == .Some(.Cerrar) && c.mesa.app.modal is .Ninguno
     }
 }
+
+test "preferencias: tema y modo independientes, importación y reapertura de t4.db" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-tema-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = tmp.join("t4.db")?
+        let b = Banco.nuevo("/h", db)
+        let grupo = "$GENERAL/aca/grupo"
+        b.ajustes("General")
+        b.tocar("$grupo/colores/elegir")
+        b.tocar("$grupo/temas/fila2/nord")
+        assert b.mesa.app.prefiere.esquema == .Nord && b.mesa.app.tema == .Sistema
+        b.mesa.app.sistema_oscuro = false
+        b.mesa.app.aplicar_tema()
+        assert b.mesa.app.paleta_actual().fondo == hex(0xeceff4)
+        b.mesa.app.sistema_oscuro = true
+        b.mesa.app.aplicar_tema()
+        assert b.mesa.app.paleta_actual().fondo == hex(0x2e3440)
+        b.tocar("$grupo/tema/cual/Light")
+        assert b.mesa.app.paleta_actual().fondo == hex(0xeceff4)
+        let otra = Banco.nuevo("/h", db)
+        otra.mesa.app.cargar()
+        assert otra.mesa.app.prefiere.esquema == .Nord && otra.mesa.app.tema == .Claro
+        b.tocar("$grupo/colores/elegir")
+        b.escribir("$grupo/temas/importar/json", "", "no")
+        b.tocar("$grupo/temas/importar/aplicar")
+        assert b.se_ve("$grupo/temas/error") && b.mesa.app.prefiere.esquema == .Nord
+        b.escribir("$grupo/temas/importar/json", "no", TEMA_PRUEBA)
+        b.tocar("$grupo/temas/importar/aplicar")
+        assert b.mesa.app.prefiere.esquema == .Personal && b.mesa.app.paleta_actual().fondo == hex(0xedf4ff)
+        b.tocar("$grupo/tema/cual/Dark")
+        let c = Banco.nuevo("/h", db)
+        c.mesa.app.cargar()
+        assert c.mesa.app.tema == .Oscuro && c.mesa.app.prefiere.esquema == .Personal
+        assert c.mesa.app.paleta_actual().fondo == hex(0x101827) && c.mesa.app.tinta_del_texto() == 0xf0f2f6
+        c.mesa.app.recordar("tema-json", "incompleto")
+        let d = Banco.nuevo("/h", db)
+        d.mesa.app.cargar()
+        assert d.mesa.app.prefiere.esquema == .Carbon && d.mesa.app.paleta_actual().fondo == hex(0x111216)
+    }
+}
+
+test "ajustes: buscar tema y elegirlo en el celular" {
+    provide { std.sys.Host } {
+        let b = celular("")
+        b.estirar(360.0, 600.0)
+        b.tocar("cuerpo/barra/paginas/Settings")
+        actualizar(mut b.mesa.app, al_escribir(.BuscarAjustes, "theme tema colores apariencia"))
+        let opciones = b.mesa.app.secciones_encontradas()
+        assert opciones.len() == 1 && opciones[0].ruta == "aca/grupo/colores"
+        actualizar(mut b.mesa.app, aj(.IrAlResultado))
+        b.dibujar()
+        let grupo = "cuerpo/pagina/contenido-General/aca/grupo"
+        b.tocar("$grupo/colores/elegir")
+        b.tocar("$grupo/temas/fila1/t3-default")
+        assert b.mesa.app.prefiere.esquema == .T3
+    }
+}
+
+test "preferencias de tema: todos los ids sobreviven en la base y una clave desconocida usa T4" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-colores-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let ruta = tmp.join("t4.db")?
+        {
+            let db = Almacen.abrir(ruta)?
+            defer Almacen.cerrar(move db)
+            assert db.preferencias()?.esquema == .Carbon
+            db.guardar_ajuste("tema-colores", "desconocido")?
+            assert db.preferencias()?.esquema == .Carbon
+            db.guardar_ajuste("tema-json", TEMA_PRUEBA)?
+            db.guardar_ajuste("tema-colores", "custom")?
+        }
+        let db = Almacen.abrir(ruta)?
+        defer Almacen.cerrar(move db)
+        let p = db.preferencias()?
+        assert p.esquema == .Personal && p.nombre_tema(p.esquema, false) == "Mar"
+        for t in TEMAS {
+            db.guardar_ajuste("tema-colores", t.id())?
+            let otra = db.preferencias()?
+            assert otra.esquema == t && paleta_de(otra, .Personal, true, false).fondo == hex(0x101827)
+        }
+    }
+}

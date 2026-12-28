@@ -103,7 +103,7 @@ priv fn hoja_de_escritorio(s: App, e: Estilos, mut v: ui.View<Msg>) {
     if !s.hoja_abierta() { return }
     let cerrar = if s.conf.abierto { aj(.Cerrar) } else { aj(.Ir { pagina: s.pagina }) }
     let cual = s.conf.seccion ?? .General
-    let p = paleta(s.oscuro, false)
+    let p = e.paleta
     let telon = v.style(ui.Style { bg: .Some(ui.Color.srgb(0, 0, 0, if s.oscuro { 0.6 } else { 0.35 })), overlay: true, blocks_input: true })
     let nada = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
     let panel = v.style(ui.Style {
@@ -265,10 +265,67 @@ priv fn contenido_de_ajustes(s: App, e: Estilos, cual: SeccionAjustes, mut v: ui
     }
 }
 
+/// Tres muestras del modo actual. El filo deja ver también los fondos que coinciden.
+priv fn muestras_tema(p: Paleta, e: Estilos, mut v: ui.View<Msg>) {
+    v.row("muestras", ui.Box { w: .Hug, gap: 2.0, align: .Center }) { mut v =>
+        let colores = [p.fondo, p.tarjeta, hex(p.acento)]
+        for i in 0..colores.len() {
+            let estilo = v.style(ui.Style { bg: .Some(colores[i]), radius: 7.0, border: .Some(e.paleta.borde), border_w: 1.0 })
+            v.rect("p$i", ui.Box { w: .Fixed { pt: 14.0 }, h: .Fixed { pt: 14.0 }, style: estilo })
+        }
+    }
+}
+
+priv fn selector_de_tema(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    let abierto = s.conf.temas.abierto
+    let actual = s.prefiere.esquema
+    fila_de_ajuste(e, FilaDeAjuste { clave: "colores", titulo: "Theme", ancho: true }, mut v) { mut v =>
+        v.row("elegir", ui.Box { w: .Hug, min_h: if e.movil { 44.0 } else { 30.0 }, gap: 8.0, align: .Center, style: e.de_lista(abierto) }) { mut v =>
+            v.on_click(aj(.VerTemas))
+            muestras_tema(e.paleta, e, mut v)
+            let ancho = if e.movil { e.ancho * 0.36 } else { 210.0 }
+            v.text("nombre", recortar(s.prefiere.nombre_tema(actual, s.oscuro), e.pt(14.0, 13.5), ancho), e.chico)
+            icono(e, "flecha", if abierto { .Arriba } else { .Abajo }, .Apagado, 12.0, mut v)
+        }
+    }
+    if !abierto { return }
+    v.col("temas", ui.Box { w: .Fill, gap: 8.0, style: e.fila_de_grupo }) { mut v =>
+        let opciones: Vec<Esquema> = [t for t in TEMAS]
+        if s.prefiere.personal is .Some(_) { opciones.push(.Personal) }
+        let columnas = if !e.movil && ancho_de_panel(e.ancho) - ANCHO_SECCIONES > 560.0 * e.k { 2u64 } else { 1u64 }
+        for i in 0..((opciones.len() + columnas - 1) / columnas) {
+            v.row("fila$i", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+                for j in 0..columnas {
+                    let n = i * columnas + j
+                    if n >= opciones.len() { v.spacer("aire", .Fill, .Hug); continue }
+                    let t = opciones[n]
+                    v.row(t.id(), ui.Box { w: .Fill, gap: 8.0, min_h: if e.movil { 44.0 } else { 36.0 }, align: .Center, style: if t == actual { e.opcion_elegida } else { e.opcion } }) { mut v =>
+                        v.on_click(pref(.Colores { cual: t }))
+                        muestras_tema(paleta_de(s.prefiere, t, s.oscuro, e.movil), e, mut v)
+                        v.text_box("nombre", s.prefiere.nombre_tema(t, s.oscuro), .Fill, .Hug, e.chico)
+                        if t == actual { icono(e, "marca", .Tilde, .Texto, 14.0, mut v) }
+                    }
+                }
+            }
+        }
+        // En Android los campos nuevos necesitan un editor nativo en el puente.
+        if !e.movil {
+            let json = s.conf.temas.json
+            v.row("importar", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                v.field("json", "Paste T3 theme JSON", json, e.spec(json), { move t => aj(.EscribirTema { texto: t }) })
+                v.on_key(.Enter, ui.Mods {}, aj(.ImportarTema))
+                v.button_styled("aplicar", if s.prefiere.personal is .Some(_) { "Replace custom" } else { "Import" }, if json.is_empty() { e.boton_apagado } else { e.boton }, aj(.ImportarTema))
+            }
+            if s.conf.temas.error { v.text_box("error", "Invalid theme. Paste a T3 theme with hex or OKLCH colors.", .Fill, .Hug, e.mal) }
+        }
+    }
+}
+
 priv fn generales(s: App, e: Estilos, mut v: ui.View<Msg>) {
     seccion(e, Rotulo { clave: "aca", titulo: "This app" }, mut v, { _v => () }) { mut v =>
         let temas: [(str, Msg); 3] = [("System", aj(.Tema { cual: .Sistema })), ("Light", aj(.Tema { cual: .Claro })), ("Dark", aj(.Tema { cual: .Oscuro }))]
-        fila_de_ajuste(e, FilaDeAjuste { clave: "tema", titulo: "Theme", ancho: true }, mut v) { mut v => segmentado(e, "cual", match s.tema { .Sistema => "System", .Claro => "Light", .Oscuro => "Dark" }, temas, mut v) }
+        fila_de_ajuste(e, FilaDeAjuste { clave: "tema", titulo: "Appearance", ancho: true }, mut v) { mut v => segmentado(e, "cual", match s.tema { .Sistema => "System", .Claro => "Light", .Oscuro => "Dark" }, temas, mut v) }
+        selector_de_tema(s, e, mut v)
         let letras: [(str, Msg)] = [(l.nombre(), aj(.Letra { cual: l })) for l in LETRAS]
         fila_de_ajuste(e, FilaDeAjuste { clave: "letra", titulo: "Text size", ancho: true }, mut v) { mut v => segmentado(e, "cual", s.letra.nombre(), letras, mut v) }
         if !e.movil { fila_de_ajuste(e, FilaDeAjuste { clave: "densa", titulo: "Compact thread list", detalle: "One line per thread" }, mut v) { mut v => interruptor(s.densa, aj(.Densa), e, mut v) } }

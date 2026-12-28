@@ -166,6 +166,24 @@ test "el mouse pone el cursor, arrastra, y con dos toques elige la palabra" {
     }
 }
 
+test "escritura: doble clic en cada letra, guion o espacio del compositor" {
+    let w = Escritura {}
+    for palabra in ["algo-asi", "foo_bar-123", "t4-blood", "Shift-wheel"] {
+        let t = "($palabra),  \t "
+        let n = t.len()
+        let f = Forma { renglones: [RenglonEscrito { desde: 0, hasta: n, ancho: n.to_f32() * 10.0 }], x: [i.to_f32() * 10.0 for i in 0..n] }
+        for i in 1..n {
+            // Incluso en la mitad derecha de la última letra, antes de la puntuación.
+            let ev = ui.InputEvent { kind: .Down { button: .Left, clicks: 2 }, x: ORILLA_X + i.to_f32() * 10.0 + 8.0, y: ORILLA_Y + 4.0, rect: ui.Rect.zero(), mods: ui.Mods {}, time_ns: 0 }
+            w.teclear(mut t, ev, f)
+            let (a, b) = w.seleccion_en(t)
+            if i <= palabra.len() { assert t[a..b] == palabra }
+            else if i <= palabra.len() + 2 { assert t[a..b] == ")," }
+            else { assert a == i && b == i }
+        }
+    }
+}
+
 test "un acento se ve mientras se compone y entra una sola vez" {
     provide { std.sys.Host } {
         let b = banco_escribiendo()

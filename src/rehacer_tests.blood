@@ -6,8 +6,8 @@ priv const CHARLA: str = "$CHAT/mensajes-s1:h"
 /// Dos turnos terminados, y uno que se deshizo antes: su lugar no cuenta.
 priv const PUNTOS: str = r#"{"runs":[{"id":"r1","ordinal":1,"status":"completed"},{"id":"rx","ordinal":2,"status":"rolled_back"},{"id":"r2","ordinal":3,"status":"completed"}],
     "checkpointScopes":[{"id":"s"},{"id":"otro","repositoryPath":"/y"}],
-    "checkpoints":[{"id":"c0","scopeId":"s","appRunOrdinal":null,"ordinalWithinScope":0,"status":"ready"},{"id":"viejo","scopeId":"s","appRunOrdinal":1,"ordinalWithinScope":1,"status":"stale"},
-        {"id":"c1","scopeId":"s","appRunOrdinal":1,"ordinalWithinScope":1,"status":"ready"},{"id":"cy","scopeId":"otro","appRunOrdinal":1,"ordinalWithinScope":1,"status":"ready"}]}"#
+    "checkpoints":[{"id":"c0","scopeId":"s","appRunOrdinal":null,"ordinalWithinScope":0,"status":"ready","files":[{"path":"src/a"}]},{"id":"viejo","scopeId":"s","appRunOrdinal":1,"ordinalWithinScope":1,"status":"stale"},
+        {"id":"c1","scopeId":"s","appRunOrdinal":1,"ordinalWithinScope":1,"status":"ready","files":[],"filesTotal":{"count":2}},{"id":"cy","scopeId":"otro","appRunOrdinal":1,"ordinalWithinScope":1,"status":"ready"}]}"#
 
 priv fn banco_con_turnos() -> Banco needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } fails { std.json.Bad } {
     let b = banco_con_hilo()?
@@ -20,6 +20,7 @@ priv fn banco_con_turnos() -> Banco needs { std.sys.Fs, std.sys.Process, std.sys
         Item { id: "a2", orden: 5, tipo: .Asistente, texto: "Hecho", mensaje: "m5", corrida: "r2" }
     ] })
     b.mesa.app.ordenes.clear()
+    b.mesa.app.ficha = .Some(FichaVcs { vcs: .Git, limpio: false, cambiados: 1 })
     b
 }
 
@@ -32,14 +33,32 @@ test "a qué punto se vuelve: el de antes de la corrida, del hilo y que siga val
     assert punto_antes_de(sin, "r2")? == .Some(PuntoDeVuelta { id: "c1", ambito: "s", archivos: false })
 }
 
-test "Edit from here: pregunta, vuelve atrás y deja el mensaje para escribirlo de nuevo" {
+test "rehacer sin cambios o sin copia vuelve directo al mensaje y conserva los archivos" {
+    provide { std.sys.Host } {
+        for vacio in [true, false] {
+            let b = banco_con_turnos()?
+            let valor = if vacio { PUNTOS.replace(r#""count":2"#, r#""count":0"#) } else { PUNTOS.replace(r#""id":"c1""#, r#""id":"c1","conversationOnly":true"#) }
+            b.tocar("$CHARLA/item-u2/acciones/rehacer")
+            assert b.preguntado().len() == 1
+            b.avisar(.Dato { de: .Vueltas { hilo: "h" }, valor, error: "" })
+            assert b.mesa.app.modal is .Ninguno
+            let m = b.mandado()
+            assert m.len() == 1 && m[0].contains("checkpoint.rollback") && m[0].contains(r#""restoreFiles":false"#)
+            b.avisar(.CorridaPuesta { hilo: "h", corrida: Corrida { id: "r2", estado: "rolled_back", en_cola: EnCola { corrida: "r2", mensaje: "m3" } } })
+            assert b.mensaje() == "Mirá @src/a.blood"
+        }
+    }
+}
+
+test "rehacer con cambios: pregunta, vuelve atrás y deja el mensaje para escribirlo de nuevo" {
     provide { std.sys.Host } {
         let b = banco_con_turnos()?
+        b.mesa.app.ficha = .None
         // Lo que se dijo en medio de un turno no lo abre.
         assert b.se_ve("$CHARLA/item-u2/acciones/rehacer") && !b.se_ve("$CHARLA/item-g2/acciones/rehacer")
         b.tocar("$CHARLA/item-u2/acciones/rehacer")
         let p = b.preguntado()
-        assert p.len() == 1 && p[0].0 == "orchestration.getThreadProjection" && p[0].1.contains(r#""fields":["runs","checkpoints","checkpointScopes"]"#)
+        assert p.len() == 1 && !p[0].1.contains("omitCheckpointFiles") && p[0].0 == "orchestration.getThreadProjection" && p[0].1.contains(r#""fields":["runs","checkpoints","checkpointScopes"]"#)
         assert b.mesa.app.modal is .Ninguno
         b.mesa.app.ordenes.clear()
         b.avisar(.Dato { de: .Vueltas { hilo: "h" }, valor: PUNTOS, error: "" })

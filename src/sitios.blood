@@ -8,7 +8,13 @@ pub struct SitioDelHilo {
     pub clave: u64 = 0
     servidor: str = "", hilo: str = "", url: str = ""
     paso: PasoSitio = .Elegir
+    publica: bool = false
+    perfiles: Option<Vec<PerfilLocal>> = .None
+    eligiendo: bool = false
+    error_local: str = ""
 }
+
+pub fn SitioDelHilo.titulo(x: SitioDelHilo) -> str { if x.publica { "Open link" } else { "Open local site" } }
 
 /// Solo el origen decide dónde abrir. El resto, incluidos consulta y fragmento,
 /// se entrega tal cual. Se descartan autoridades ambiguas o con credenciales.
@@ -47,13 +53,14 @@ priv fn es_host_de_desarrollo(host: str) -> bool {
 
 pub fn App.abrir_web(mut s: App, url: str) {
     let .Some(host) = host_del_sitio(url) else { s.aviso = "Invalid web address or embedded credentials"; return }
-    if !es_host_de_desarrollo(host) || s.es_de_aca(s.servidor) || s.hilo.is_empty() {
+    let publica = !es_host_de_desarrollo(host)
+    if s.hilo.is_empty() || (publica && (s.movil.activo || !(s.modal is .Ninguno))) || (!publica && s.es_de_aca(s.servidor)) {
         s.ordenes.push(.AbrirEnlace { url: url.clone() })
         return
     }
     if !(s.modal is .Ninguno) { return }
     let clave = s.clave_nueva()
-    s.sitio = SitioDelHilo { clave, servidor: s.servidor.clone(), hilo: s.hilo.clone(), url: url.clone() }
+    s.sitio = SitioDelHilo { clave, publica, servidor: s.servidor.clone(), hilo: s.hilo.clone(), url: url.clone() }
     s.modal = .Sitio
 }
 
@@ -73,7 +80,7 @@ priv fn App.impedimento_sitio(s: App) -> str {
 }
 
 /// Un cambio de hilo invalida también los botones que todavía estén en la cola de la ventana.
-pub fn App.revisar_sitio(mut s: App) {
+pub fn App.revisar_sitio(mut s: App) needs { std.sys.Fs } {
     if s.sitio.clave == 0 { return }
     if !s.mirando(s.sitio.servidor, s.sitio.hilo) || s.movil.dormida || (!(s.modal is .Sitio) && !(s.modal_tapado is .Sitio)) {
         if s.modal is .Sitio { s.modal = .Ninguno }
@@ -81,6 +88,13 @@ pub fn App.revisar_sitio(mut s: App) {
         s.sitio = SitioDelHilo {}
     } else if s.sitio.paso is .Pidiendo && !s.impedimento_sitio().is_empty() {
         s.sitio.paso = .SinConfirmar
+    } else if !s.movil.activo && s.modal is .Sitio && s.sitio.perfiles is .None {
+        let perfiles = perfiles_locales(s.casa, std.os.linux())
+        if s.sitio.publica && perfiles.is_empty() {
+            s.ordenes.push(.AbrirEnlace { url: s.sitio.url.clone() })
+            s.modal = .Ninguno
+            s.sitio = SitioDelHilo {}
+        } else { s.sitio.perfiles = .Some(perfiles) }
     }
 }
 
@@ -93,7 +107,7 @@ pub fn App.abrir_sitio(mut s: App, clave: u64, en_equipo: bool) {
         s.modal = .Ninguno
         return
     }
-    if !(a.paso is .Elegir) || !s.impedimento_sitio().is_empty() { return }
+    if a.publica || !(a.paso is .Elegir) || !s.impedimento_sitio().is_empty() { return }
     let carga = "{\"threadId\":${js(a.hilo)},\"url\":${js(a.url)},\"runtime\":\"server\",\"reveal\":true}"
     let servidor = a.servidor.clone()
     s.sitio.paso = .Pidiendo
@@ -124,6 +138,7 @@ pub fn modal_sitio(s: App, e: Estilos, mut v: ui.View<Msg>) {
     let nombre = corto(s.nombre_de_equipo(a.servidor), 36)
     v.text_box("url", corto(a.url, 120), .Fill, .Hug, e.renglon)
     match a.paso {
+        .Elegir if a.publica => (),
         .Elegir => {
             let no = s.impedimento_sitio()
             if no.is_empty() {
@@ -138,8 +153,113 @@ pub fn modal_sitio(s: App, e: Estilos, mut v: ui.View<Msg>) {
         .SinConfirmar => v.text_box("duda", "Could not confirm the tab on $nombre. Check this thread in T3 Code before trying again.", .Fill, .Hug, e.aviso),
     }
     if a.paso is .Elegir | .Fallo | .SinConfirmar {
-        v.text_box("aviso", "This device uses its own local server.", .Fill, .Hug, e.apagado)
-        v.button_styled("local", "Open on this device", e.boton, .AbrirSitio { clave: a.clave, en_equipo: false })
+        if !a.publica { v.text_box("aviso", "This device uses its own local server.", .Fill, .Hug, e.apagado) }
+        let local = Msg.AbrirSitio { clave: a.clave, en_equipo: false }
+        if !e.movil && a.perfiles is .Some(perfiles) && !perfiles.is_empty() {
+            v.row("navegador", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                v.button_styled("local", "Open on this device", e.boton, local.clone())
+                v.button_styled("sesiones", if a.eligiendo { "Hide profiles" } else { "Open in profile…" }, e.boton,
+                    .ImportarSesiones { clave: a.clave, perfil: .None })
+            }
+            if a.eligiendo {
+                v.text_box("explicacion", "Open this URL in a local browser profile to use its sign-ins. Nothing is copied to T3. Check the profile in the browser.", .Fill, .Hug, e.apagado)
+                for i in 0..perfiles.len() {
+                    v.button_styled("perfil-$i", rotulo_de_perfil(perfiles[i]), e.boton, .ImportarSesiones { clave: a.clave, perfil: .Some(i) })
+                }
+                if !a.error_local.is_empty() { v.text_box("error-local", a.error_local, .Fill, .Hug, e.mal) }
+            }
+        } else { v.button_styled("local", "Open on this device", e.boton, move local) }
     }
     v.button_styled("cerrar", if a.paso is .Elegir { "Cancel" } else { "Close" }, e.plano, .Abrir { modal: .Ninguno })
+}
+
+/// preview.open acepta un profileId de T3. Cada uno tiene un directorio propio
+/// en el servidor. Nunca se le envían ni nombres ni rutas de los perfiles locales.
+priv struct PerfilLocal {
+    navegador: str, programa: str, base: str, directorio: str = "", nombre: str = ""
+}
+
+priv fn rotulo_de_perfil(p: PerfilLocal) -> str {
+    let nombre = if p.nombre.is_empty() || p.nombre == p.directorio { "" } else { "${corto(p.nombre, 24)} · " }
+    "${p.navegador} · $nombre${p.directorio}"
+}
+
+priv fn directorio_de_perfil(dir: str) -> bool {
+    if dir == "Default" { return true }
+    if !dir.starts_with("Profile ") || dir.len() > 18 { return false }
+    let n = std.num.parse_u64(dir[8..dir.len()]) ?? return false
+    dir == "Profile $n"
+}
+
+priv fn perfiles_de_estado(datos: str, origen: PerfilLocal) -> Vec<PerfilLocal> fails { std.json.Bad } {
+    let c = std.json.Cursor.new(datos)
+    c.skip_value()?
+    if !c.at_end() { return [] }
+    let perfil = hay(std.json.Cursor.new(datos), "profile") ?? return []
+    let lista: Vec<PerfilLocal> = []
+    cada_clave(perfil, "info_cache") { dir, ficha =>
+        if directorio_de_perfil(dir) && ficha.kind()? is .Object {
+            let nombre = txt(ficha, "name").replace("\n", " ").replace("\r", " ").replace("\t", " ").trim()
+            lista.push(PerfilLocal { directorio: dir.clone(), nombre, ..origen.clone() })
+        }
+    }?
+    lista
+}
+
+priv fn perfiles_locales(casa: str, linux: bool) -> Vec<PerfilLocal> needs { std.sys.Fs } {
+    let lista: Vec<PerfilLocal> = []
+    if !casa.starts_with("/") { return lista }
+    let raiz = if linux { "$casa/.config" } else { "$casa/Library/Application Support" }
+    for n in [("Google Chrome", "Google/Chrome", "google-chrome", "google-chrome"),
+              ("Chromium", "Chromium", "chromium", "chromium"),
+              ("Brave Browser", "BraveSoftware/Brave-Browser", "BraveSoftware/Brave-Browser", "brave-browser"),
+              ("Microsoft Edge", "Microsoft Edge", "microsoft-edge", "microsoft-edge"),
+              ("Arc", "Arc/User Data", "", "")] {
+        if linux && n.2.is_empty() { continue }
+        let base = std.path.join(raiz, if linux { n.2.clone() } else { n.1.clone() })
+        let ruta = "$base/Local State"
+        let st = std.sys.Fs.stat(ruta) ?? continue
+        if st.kind != .File || st.len > 8_388_608 { continue }
+        let datos = texto_de(ruta) ?? continue
+        let origen = PerfilLocal { navegador: n.0.clone(), programa: if linux { n.3.clone() } else { n.0.clone() }, base }
+        let perfiles = perfiles_de_estado(datos, origen) ?? continue
+        for p in move perfiles { lista.push(move p) }
+    }
+    lista
+}
+
+priv fn argumentos_de_perfil(p: PerfilLocal, linux: bool, url: str) -> Vec<str> {
+    let perfil = "--profile-directory=${p.directorio}"
+    if linux { [p.programa.clone(), perfil, url.clone()] }
+    else { ["/usr/bin/open", "-na", p.programa.clone(), "--args", perfil, url.clone()] }
+}
+
+priv fn abrir_perfil(args: [str], linux: bool) -> bool needs { std.sys.Process } {
+    if !linux { return salida_de(args, 3) is .Some(_) }
+    let cmd = std.sys.command(args[0])
+    for i in 1..args.len() { std.sys.arg(mut cmd, args[i]) }
+    let opciones = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true }
+    let hijo = std.sys.spawn_io(cmd, opciones) ?? return false
+    match std.sys.IoChild.detach(move hijo) {
+        .Ok(_) => true,
+        .Err(e) => { let std.sys.IoDetachError { child, .. } = move e; std.sys.IoChild.abort(move child); false },
+    }
+}
+
+pub fn App.importar_sesiones(mut s: App, clave: u64, perfil: Option<u64>) needs { std.sys.Fs, std.sys.Process } {
+    let a = s.sitio
+    if s.movil.activo || !(s.modal is .Sitio) || clave == 0 || clave != a.clave || !s.mirando(a.servidor, a.hilo)
+        || !(a.paso is .Elegir | .Fallo | .SinConfirmar) || host_del_sitio(a.url) is .None { return }
+    let .Some(perfiles) = a.perfiles else { return }
+    let .Some(i) = perfil else { s.sitio.eligiendo = !a.eligiendo; return }
+    if !a.eligiendo || i >= perfiles.len() { return }
+    let p = perfiles[i]
+    let linux = std.os.linux()
+    if !((try std.sys.Fs.stat("${p.base}/${p.directorio}")) is .Ok(st) && st.kind == .Dir) ||
+        !abrir_perfil(argumentos_de_perfil(p, linux, a.url), linux) {
+        s.sitio.error_local = "Could not open ${rotulo_de_perfil(p)}. Check the browser installation and profile."
+        return
+    }
+    s.aviso = "Requested ${rotulo_de_perfil(p)} on this device. No sessions copied to T3."
+    s.modal = .Ninguno
 }

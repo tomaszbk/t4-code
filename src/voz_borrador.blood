@@ -151,6 +151,25 @@ priv fn App.guardar_borrador_de(mut s: App, clave: str, move borrador: Borrador)
     s.borradores.push(BorradorDe { clave: clave.clone(), borrador: move borrador })
 }
 
+/// La clave de la grabación identifica el proyecto original, incluso para un borrador de grupo.
+priv fn App.volver_al_borrador_de_voz(mut s: App, clave: str) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    if s.nuevo && s.borrador_de == clave { s.destapar_chat(); return }
+    let proyecto = s.proyecto_del_inicio(clave)
+    let grupo: Option<GrupoHilos> = .None
+    for d in s.borradores_en_grupo {
+        if d.clave() == clave {
+            proyecto = s.proyecto_para_grupo(d.proyecto)
+            grupo = .Some(s.grupo_vigente(d.grupo))
+            break
+        }
+    }
+    let .Some(p) = proyecto else { return }
+    s.destapar_chat()
+    if s.proyecto != p.clave() { s.proyecto = p.clave(); s.suelto = true }
+    s.abrir_borrador_nuevo(grupo)
+    s.anotar_destino()
+}
+
 /// Las notas y sus fotos, en el orden en que se dijeron. Una pregunta sin responder queda como nota.
 pub fn App.agregar_voz(mut s: App) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
     if !(s.voz.fase is .Revision) { return }
@@ -188,11 +207,20 @@ pub fn App.agregar_voz(mut s: App) needs { std.sys.Fs, std.sys.Clock, std.sys.Ra
     if texto.is_empty() { s.aviso = "No notes to add" } else {
         if !b.texto.is_empty() && !b.texto.ends_with("\n") { b.texto.push("\n") }
         b.texto.push(texto)
-        if actual {
+        let hilo = s.voz.hilo.clone()
+        if hilo.is_empty() { s.volver_al_borrador_de_voz(clave) }
+        else if !s.mirando(servidor, hilo) || !(s.pagina is .Chat) || s.conf.abierto {
+            s.destapar_chat()
+            s.camino = []
+            s.elegir_hilo(servidor, hilo, s.voz.titulo.clone())
+            s.acomodar_borrador()
+            s.anotar_destino()
+        }
+        if s.borrador_de == clave {
             s.borrador = move b
             let t = s.borrador.texto.clone()
             s.escribir_en_el_mensaje(t, t.len(), t.len())
-            s.enfocar = true
+            s.pedir_foco(.Some(s.campo_del_mensaje()), false)
         } else {
             s.guardar_borrador_de(clave, move b)
             s.aviso = "Added to ${s.voz.titulo}"

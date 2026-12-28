@@ -128,11 +128,16 @@ priv fn pregunta_de_acceso(s: App, e: Estilos, piden: Vec<PideAcceso>, mut v: ui
     }
 }
 
+priv fn Config.admite_altas(c: Config) -> bool {
+    for tipo in TIPOS_QUE_SE_AGREGAN { if c.politica.permite(tipo) { return true } }
+    c.politica.permite("acpRegistry")
+}
+
 priv fn proveedores(s: App, e: Estilos, mut v: ui.View<Msg>) {
     let cual = s.equipo_a_configurar()
     seccion(e, Rotulo { clave: "proveedores", titulo: "Providers" }, mut v, { mut v =>
         cual_equipo(s, e, mut v)
-        if cual is .Some(j) && s.equipos[j].config is .Some(_) && s.equipos[j].enlace is .EnLinea {
+        if cual is .Some(j) && s.equipos[j].config is .Some(config) && config.admite_altas() && s.equipos[j].enlace is .EnLinea {
             if e.movil { boton_icono(e, "nuevo", .Mas, .Texto, "Add provider", false, prov(.Nuevo), mut v) } else { v.button_styled("nuevo", "Add provider", e.principal, prov(.Nuevo)) }
         }
     }) { mut v =>
