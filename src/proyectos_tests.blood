@@ -117,6 +117,7 @@ test "un proyecto creado con el T3 de acá se abre ya, y el mensaje espera a que
         let casa = tmp.join("casa")?
         std.sys.Fs.make_dir_all("$casa/.t3/userdata")?
         std.sys.write_text("$casa/.t3/userdata/environment-id", "s9\n")?
+        aislar_kai(casa)?
         let b = Banco.nuevo(casa, tmp.join("t4.db")?)
         // Vinculado por Tailscale: lo reconoce por su identidad y no por la dirección.
         b.mesa.app.t3.casa = "$casa/.t3"
@@ -157,6 +158,7 @@ test "si T3 rechaza la carpeta se conserva localmente y se puede reintentar el e
         defer std.r#test.TempDir.close_quiet(move tmp)
         let casa = tmp.join("casa")?
         std.sys.Fs.make_dir_all(casa)?
+        aislar_kai(casa)?
         let b = Banco.nuevo(casa, tmp.join("t4.db")?)
         b.vincular("s1", "Mac")
         b.crear("alfa", "~/", "kai")
@@ -206,6 +208,7 @@ test "aunque solo haya otro servidor en línea, New project se crea acá" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.with_prefix("t4-crear-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
+        aislar_kai(tmp.path())?
         let b = Banco.nuevo(tmp.path(), tmp.join("app.db")?)
         b.vincular("s2", "asus")
         b.crear("alfa", "~/code", "kai")
@@ -279,6 +282,7 @@ test "New project desde Nuevo hilo sin equipos conserva la carpeta y manda al ll
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.with_prefix("t4-sin-equipo-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
+        aislar_kai(tmp.path())?
         let b = Banco.nuevo(tmp.path(), tmp.join("t4.db")?)
         b.tocar("cuerpo/barra/cabeza/nuevo")
         b.tocar("$PALETA/proyecto-nuevo")
@@ -318,14 +322,7 @@ test "una carpeta con otro ID conserva envío y borrador aunque se rechace el al
                 for tardia in [false, true] {
                     let tmp = std.r#test.TempDir.with_prefix("t4-id-")?
                     defer std.r#test.TempDir.close_quiet(move tmp)
-                    // Las ocho altas usan el Kai real sin abrir el almacén personal en cada init y status.
-                    let bin = tmp.join(".local/bin")?
-                    std.sys.Fs.make_dir_all(bin)?
-                    std.sys.write_text("$bin/kai", r#"#!/bin/sh
-k="$HOME/.local/bin/kai"; [ -x "$k" ] || k=kai
-exec "$k" "$@" --store "$PWD/../../store"
-"#)?
-                    let _ = correr("/bin/chmod", ["+x", "$bin/kai"], tmp.path())?
+                    aislar_kai(tmp.path())?
                     let b = Banco.nuevo(tmp.path(), tmp.join("t4.db")?)
                     b.vincular("s1", "Mac")
                     if !tardia { b.avisar(.Configurado { config: config_con_eco()? }) }

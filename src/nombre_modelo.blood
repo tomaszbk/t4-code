@@ -1,0 +1,78 @@
+/// Nombres del catálogo de T3 (MIT): modelShortName.ts y resolveModelShortName.
+namespace t4
+
+priv fn familias_del_proveedor(tipo: str) -> Vec<str> {
+    match tipo {
+        "codex" => ["GPT-", "GPT "],
+        "claudeAgent" => ["Claude "],
+        "antigravity" => ["Gemini "],
+        "muse" => ["Muse "],
+        _ => [],
+    }
+}
+
+priv fn sin_marca_modelo(nombre: str) -> str {
+    if nombre.is_empty() || nombre.byte(0) < 'A' || nombre.byte(0) > 'Z' { return nombre.clone() }
+    for i in 1..std.num.min(26u64, nombre.len()) {
+        let c = nombre.byte(i)
+        if c == ':' && i + 2 < nombre.len() && nombre.byte(i + 1) == ' ' {
+            let resto = nombre[i + 2..nombre.len()]
+            for ch in resto.chars() { if !es_blanco(ch) { return resto.clone() }; break }
+        }
+        if !(std.text.is_ascii_alnum(c) || c is '_' | '.' | '&' | '-' | ' ') { break }
+    }
+    nombre.clone()
+}
+
+/// Una versión es un número con puntos, una v inicial opcional y a lo sumo una letra final.
+priv fn es_version_modelo(palabra: str) -> bool {
+    let i = if palabra.starts_with("v") || palabra.starts_with("V") { 1u64 } else { 0u64 }
+    let cifra = false
+    while i < palabra.len() {
+        let c = palabra.byte(i)
+        if c >= '0' && c <= '9' { cifra = true }
+        else if c == '.' && cifra { cifra = false }
+        else { return cifra && i + 1 == palabra.len() && std.text.is_ascii_alnum(c) }
+        i += 1
+    }
+    cifra
+}
+
+priv fn variante_modelo(palabra: str) -> bool {
+    palabra.lower() is "pro" | "flash" | "mini" | "max" | "lite" | "nano" | "ultra" | "plus" | "fast" | "turbo"
+        | "preview" | "latest" | "thinking" | "reasoning" | "build" | "code" | "image" | "vision" | "audio" | "live"
+        | "custom" | "tools" | "exp" | "experimental" | "chat" | "tts" | "stt" | "non" | "transcribe"
+}
+
+/// Ignorar los paréntesis cerrados en la misma línea. Sólo en la familia nativa alcanza una variante.
+priv fn nombra_modelo(texto: str, nativa: bool) -> bool {
+    let palabras = ""
+    let parentesis: Option<u64> = .None
+    for ch in texto.chars() {
+        if ch is '\r' | '\n' | 0x2028 | 0x2029 { parentesis = .None }
+        if ch == '(' && parentesis is .None { parentesis = .Some(palabras.len()) }
+        if ch == ')' && parentesis is .Some(i) {
+            palabras = palabras[0..i].clone()
+            parentesis = .None
+            palabras.push(" ")
+        } else if es_blanco(ch) || ch == '-' { palabras.push(" ") }
+        else { std.text.push_scalar(mut palabras, ch) }
+    }
+    for p in palabras.split(" ") {
+        if !p.is_empty() && !es_version_modelo(p) && (nativa || !variante_modelo(p)) { return true }
+    }
+    false
+}
+
+pub fn nombre_corto_modelo(m: Modelo, tipo: str) -> str {
+    if !m.corto.is_empty() { return m.corto.clone() }
+    let nombre = sin_marca_modelo(m.nombre)
+    for prefijo in ["Claude ", "GPT-", "GPT ", "Gemini ", "Muse ", "Grok "] {
+        if !nombre.starts_with(prefijo) { continue }
+        let resto = recortar_blancos(nombre[prefijo.len()..nombre.len()])
+        if !nombra_modelo(resto, familias_del_proveedor(tipo).contains(prefijo)) { break }
+        for ch in resto.chars() { if es_blanco(ch) { return resto } }
+        return resto.replace("-", " ")
+    }
+    if nombre != m.nombre && nombra_modelo(nombre, false) { nombre } else { m.nombre.clone() }
+}

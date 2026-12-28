@@ -305,6 +305,8 @@ priv const CON_RESPALDO: str = r#"{"branches":[{"name":"main","current":true,"fo
 /// El hilo de la Mac abierto, con respaldo, y la Mac caída.
 priv fn banco_caido(db: str) -> Banco needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } fails { std.json.Bad } {
     let b = banco_doble(db, (REPO, REPO))?
+    let h = leer_hilo(cur(r#"{"id":"hs1","projectId":"p","title":"Uno","runtimeMode":"auto","interactionMode":"plan","modelSelection":{"instanceId":"claudeAgent","model":"claude-opus-5-6"}}"#))?
+    b.avisar(.HiloPuesto { hilo: h })
     b.tocar("$LISTA/hilo-s1:hs1")
     b.avisar(.Foto { hilo: "hs1", items: [Item { id: "u", tipo: .Usuario, texto: "Arreglá la barra" }, Item { id: "a", orden: 1, tipo: .Asistente, texto: "Falta el borde" }], subagentes: [] })
     let _ = b.mesa.app.guardar_continuidades([Continuidad { logico_id: "s1:hs1", servidor: "s1", hilo: "hs1", proyecto: "p", revision_wip: "rw", commit_wip: "cw", fecha: "2026-12-26T10:00:00Z", resumen: "viejo" }])
@@ -340,6 +342,7 @@ test "relevo: trae el respaldo exacto, lanza en la otra y queda un solo hilo" {
         let c = cur(xs[0].2)
         let texto = txt(c.field("initialMessage")?, "text")
         assert texto.contains("User: Arreglá la barra") && texto.contains("Assistant: Falta el borde") && texto.contains("2026-12-26T10:00:00Z")
+        assert txt(c, "interactionMode") == "default"
         assert txt(c, "runtimeMode") == "auto" && txt(c.field("workspaceStrategy")?, "worktreePath") == w
 
         // La lista lo confirma, aunque la respuesta se pierda.

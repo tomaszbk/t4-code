@@ -2,7 +2,7 @@
 /// sección. Todas se arman con lo mismo: un título afuera, un grupo de filas y, a la derecha de cada una, un solo control.
 namespace t4
 
-priv const ANCHO_AJUSTES: f32 = 920.0
+priv const ANCHO_AJUSTES: f32 = 1040.0
 priv const ALTO_AJUSTES: f32 = 640.0
 priv const ANCHO_SECCIONES: f32 = 216.0
 
@@ -72,9 +72,13 @@ priv fn fila_de_ajuste(e: Estilos, f: FilaDeAjuste, mut v: ui.View<Msg>, control
 
 /// Prendido o apagado, con los colores de la app: el de `ui.kit` trae los suyos.
 priv fn interruptor(si: bool, move msg: Msg, e: Estilos, mut v: ui.View<Msg>) {
+    interruptor_habilitado(si, .Some(move msg), e, mut v)
+}
+
+priv fn interruptor_habilitado(si: bool, move msg: Option<Msg>, e: Estilos, mut v: ui.View<Msg>) {
     let (ancho, alto): (f32, f32) = if e.movil { (46.0, 28.0) } else { (34.0, 20.0) }
-    v.row("cambiar", ui.Box { w: .Fixed { pt: ancho }, h: .Fixed { pt: alto }, align: .Center, justify: if si { .End } else { .Start }, pad: ui.Insets.xy(2.0, 2.0), style: if si { e.llave_si } else { e.llave_no } }) { mut v =>
-        v.on_click(msg)
+    v.row("cambiar", ui.Box { w: .Fixed { pt: ancho }, h: .Fixed { pt: alto }, align: .Center, justify: if si { .End } else { .Start }, pad: ui.Insets.xy(2.0, 2.0), style: if msg is .None { e.tramos } else if si { e.llave_si } else { e.llave_no } }) { mut v =>
+        if msg is .Some(m) { v.on_click(m.clone()) }
         v.rect("perilla", ui.Box { w: .Fixed { pt: alto - 4.0 }, h: .Fixed { pt: alto - 4.0 }, style: e.perilla })
     }
     v.describe_switch(si)
@@ -113,7 +117,7 @@ priv fn hoja_de_escritorio(s: App, e: Estilos, mut v: ui.View<Msg>) {
     v.stack("ajustes", ui.Box { w: .Fill, h: .Fill, style: telon }) { mut v =>
         atajos(s, mut v)
         // Con otra ventana o una lista encima, Escape es de ella.
-        if s.modal is .Ninguno && s.conf.selector is .Nada { v.key(.Escape, ui.Mods {}, s.volver_de_acceso() ?? (s.volver_de_fuente() ?? (s.volver_de_tarea() ?? cerrar.clone()))) }
+        if s.modal is .Ninguno && s.conf.selector is .Nada { v.key(.Escape, ui.Mods {}, s.volver_de_acceso() ?? (s.volver_de_fuente() ?? (s.volver_de_tarea() ?? (s.volver_de_proveedor() ?? cerrar.clone())))) }
         v.rect("afuera", ui.Box { w: .Fill, h: .Fill, style: nada })
         v.on_click(cerrar)
         v.decorative()
@@ -208,8 +212,20 @@ priv fn App.resumen_de(s: App, x: SeccionAjustes) -> str {
 priv fn ajustes_en_celular(s: App, e: Estilos, mut v: ui.View<Msg>) {
     v.col("pagina", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         if s.conf.seccion is .Some(x) {
-            arriba(s, e, s.volver_de_acceso() ?? (s.volver_de_fuente() ?? (s.volver_de_tarea() ?? aj(.Configurar { seccion: .None }))), x.nombre(), "", 0, mut v) { _v => () }
-            contenido_de_ajustes(s, e, x, mut v)
+            let volver = s.volver_de_acceso() ?? (s.volver_de_fuente() ?? (s.volver_de_tarea() ?? (s.volver_de_proveedor() ?? aj(.Configurar { seccion: .None }))))
+            let lista = x is .Proveedores && !s.editando_proveedor()
+            arriba(s, e, volver, x.nombre(), "", if lista { 2 } else { 0 }, mut v) { mut v =>
+                if !lista { return }
+                let i = s.equipo_a_configurar() ?? return
+                let q = s.equipos[i]
+                if !(q.enlace is .EnLinea) { return }
+                if q.administra_proveedores() && q.config is .Some(c) && c.admite_altas() { boton_de_cabeza(e, "nuevo", .Mas, "Add provider", false, prov(.Nuevo), mut v) }
+                if q.consultando_proveedores { v.text("consultando", "Refreshing…", e.tenue) }
+                else if q.puede_refrescar() { boton_de_cabeza(e, "actualizar", .Recargar, "Refresh provider status", false, prov(.Refrescar), mut v) }
+            }
+            if s.editando_proveedor() {
+                editor_proveedor(s, e, mut v)
+            } else { contenido_de_ajustes(s, e, x, mut v) }
             return
         }
         arriba(s, e, aj(.Cerrar), "Settings", "", 0, mut v) { _v => () }

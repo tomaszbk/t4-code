@@ -181,7 +181,7 @@ priv fn T3Voz.preparar(t: T3Voz, estado: EstadoParakeet, elegir: bool, descarga:
 /// PCM16 LE mono a 16 kHz. El bit alto del largo de las opciones indica PCM16.
 /// Los servidores anteriores leen Float32 LE, con -32768 representado como -1.
 priv fn trama_voz(pcm: [u8], pcm16: bool) -> Vec<u8> {
-    let out = std.bytes.Writer.with_capacity(4 + OPCIONES_VOZ.len() + pcm.len() * if pcm16 { 1 } else { 2 })
+    let out = Vec.with_capacity<u8>(4 + OPCIONES_VOZ.len() + pcm.len() * if pcm16 { 1 } else { 2 })
     let marca = if pcm16 { 0x8000_0000u32 } else { 0u32 }
     out.push_u32_le(OPCIONES_VOZ.len().to_u32() | marca)
     out.push_bytes(OPCIONES_VOZ)
@@ -192,7 +192,7 @@ priv fn trama_voz(pcm: [u8], pcm16: bool) -> Vec<u8> {
             out.push_u32_le((muestra.to_f32() / 32768.0).to_bits())
         }
     }
-    out.into_vec()
+    out
 }
 
 /// La app decide cuándo borrar la toma. Solo leer un archivo privado directamente en la

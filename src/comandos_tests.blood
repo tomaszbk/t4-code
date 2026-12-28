@@ -2,6 +2,23 @@ namespace t4
 
 priv fn respuesta_completa() -> Item { Item { id: "lista", tipo: .Asistente, texto: "Listo", corrida: "terminada", mensaje: "m", orden: 1 } }
 
+test "ni el catálogo del servidor ni los comandos locales ofrecen /plan o /default" {
+    provide { std.sys.Host } {
+        let b = banco_con_hilo()?
+        let config = config_de_compositor()?
+        for nombre in ["plan", "default"] {
+            config.proveedores[0].comandos.push(Comando { nombre: nombre.clone(), detalle: "", skill: false })
+        }
+        b.avisar(.Configurado { config })
+        b.mesa.app.ordenes.clear()
+        for texto in ["/plan", "/default", "/PLAN", "/DEFAULT"] {
+            b.mesa.app.tocar(.Escribir { texto: texto.clone() })
+            assert b.mesa.app.sugerencias.is_empty() && b.mesa.app.comando_local() is .Nada
+            assert !b.mesa.app.resolver_antes_de_mandar() && b.mensaje() == texto && b.mandado().is_empty()
+        }
+    }
+}
+
 test "comandos locales: cupo desde el menú y pegado con turno activo, sin guiar ni encolar" {
     provide { std.sys.Host } {
         for movil in [false, true] {
@@ -40,6 +57,7 @@ test "comandos locales: fork elige la respuesta terminada, sin respuesta conserv
         b.mesa.app.tocar(.Sugerida { cual: 0 })
         let enviados = b.mandado()
         assert b.mensaje().is_empty() && enviados.len() == 1 && enviados[0].contains("thread.fork")
+        assert enviados[0].contains(r#""interactionMode":"default""#)
         assert enviados[0].contains(r#""sourceThreadId":"h""#) && enviados[0].contains(r#""runId":"terminada""#) && !enviados[0].contains("message.dispatch")
     }
 }
@@ -99,6 +117,7 @@ test "comandos locales: la pregunta lateral solo sale al hijo confirmado y el re
             let .A { encargo: .Mandar { carga, .. }, .. } = b.mesa.app.ordenes[0] else { assert false; return }
             let hijo = txt(std.json.Cursor.new(carga), "targetThreadId")
             assert !hijo.is_empty() && carga.contains("sideChat") && !carga.contains("ayudame")
+            assert txt(cur(carga), "interactionMode") == "default"
             b.mesa.app.ordenes.clear()
             b.mesa.app.contestado(clave, error)
             if error.is_empty() {

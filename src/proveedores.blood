@@ -14,15 +14,32 @@ pub fn Proveedor.como_esta(p: Proveedor) -> (str, bool) {
 }
 
 /// Lo que el servidor cuenta de uno que no anda.
-priv fn Proveedor.motivo(p: Proveedor) -> str {
+pub fn Proveedor.motivo(p: Proveedor) -> str {
     if !p.como_esta().1 { return "" }
-    if p.dice.len() > 0 { p.dice.replace("`", "") } else if !p.instalado { "CLI not detected on PATH." } else { "" }
+    if !p.dice.is_empty() { return p.dice.replace("`", "") }
+    if !p.instalado { return "CLI not detected on PATH." }
+    if p.estado == "warning" { return "The server could not fully verify this provider." }
+    if p.estado == "error" { return "The provider failed its startup checks." }
+    ""
+}
+
+pub fn Equipo.administra_proveedores(q: Equipo) -> bool {
+    q.enlace is .EnLinea && q.acceso_equipos is .Some(a) && a.proveedores
+}
+
+pub fn Equipo.preferencias_modelos(q: Equipo) -> bool {
+    q.acceso_equipos is .Some(a) && a.ajustes
+}
+
+pub fn Equipo.puede_refrescar(q: Equipo) -> bool {
+    q.enlace is .EnLinea && q.acceso_equipos is .Some(a) && a.permisos.contains("orchestration:read")
 }
 
 pub fn App.prender_proveedor(mut s: App, servidor: str, instancia: str) {
     let i = s.equipo(servidor) ?? return
     let .Some(c) = s.equipos[i].config.clone() else { return }
-    if !s.conectada_a(servidor) { return }
+    if !s.conectada_a(servidor) || !s.equipos[i].administra_proveedores() { return }
+    if s.conf.instancia.id == instancia && s.conf.instancia.servidor == servidor && s.retiene_proveedor() { return }
     let suya = c.instancia_de(instancia) ?? return
     if !c.puede_prender(suya) { return }
     let valor = try { suya.json(!suya.prendida)? } catch { std.json.Bad { .. } => return }
@@ -49,7 +66,7 @@ priv fn que_lee(tipo: str) -> str {
 pub fn App.piden_acceso(s: App) -> Vec<PideAcceso> {
     let out: Vec<PideAcceso> = []
     for q in s.equipos {
-        if s.uso.sin_equipos.contains(q.servidor.id) || !(q.enlace is .EnLinea) { continue }
+        if s.uso.sin_equipos.contains(q.servidor.id) || !q.administra_proveedores() { continue }
         let .Some(c) = q.config else { continue }
         for p in c.proveedores {
             if !p.prendido || !q.consumo.pide.contains(p.instancia) { continue }
@@ -77,7 +94,7 @@ pub fn App.contestar_acceso(mut s: App, si: bool) {
 pub fn App.dar_acceso(mut s: App, servidor: str, instancia: str, si: bool) {
     let i = s.equipo(servidor) ?? return
     let .Some(c) = s.equipos[i].config.clone() else { return }
-    if !s.conectada_a(servidor) { return }
+    if !s.conectada_a(servidor) || !s.equipos[i].administra_proveedores() { return }
     for p in c.proveedores {
         if p.instancia != instancia || !p.prendido || !c.puede_cambiar_uso(p.tipo, instancia) { continue }
         let suya = Instancia { id: p.instancia.clone(), tipo: p.tipo.clone(), prendida: p.prendido, argumentos: [] }
@@ -126,58 +143,221 @@ priv fn pregunta_de_acceso(s: App, e: Estilos, piden: Vec<PideAcceso>, mut v: ui
     }
 }
 
-priv fn Config.admite_altas(c: Config) -> bool {
+pub fn Config.admite_altas(c: Config) -> bool {
     for tipo in TIPOS_QUE_SE_AGREGAN { if c.politica.permite(tipo) { return true } }
     c.politica.permite("acpRegistry")
 }
 
+priv const ANCHO_PROVEEDORES: f32 = 236.0
+
+priv fn Estilos.ancho_panel_proveedores(e: Estilos) -> f32 {
+    if e.movil { e.ancho - 28.0 } else { ancho_de_panel(e.ancho) - ANCHO_SECCIONES - 49.0 }
+}
+
+priv fn Estilos.apilar_proveedores(e: Estilos) -> bool { e.movil || e.ancho_panel_proveedores() < 720.0 }
+
+priv fn Estilos.ancho_lista_proveedores(e: Estilos) -> f32 {
+    let disponible = e.ancho_panel_proveedores()
+    if e.apilar_proveedores() { disponible } else { std.num.min(ANCHO_PROVEEDORES, disponible * 0.41) }
+}
+
+pub fn Estilos.ancho_detalle(e: Estilos) -> f32 {
+    if e.movil { e.ancho } else if e.apilar_proveedores() { e.ancho_panel_proveedores() } else { e.ancho_panel_proveedores() - e.ancho_lista_proveedores() - 1.0 }
+}
+
+priv fn version_proveedor(version: str) -> str {
+    if version.is_empty() { return "" }
+    if version.byte(0) >= '0' && version.byte(0) <= '9' { return "v$version" }
+    let prefijo = "agy_acp_server_"
+    let n = prefijo.len()
+    if !version.starts_with(prefijo) || version.len() <= n + 9 || version.byte(n + 8) != '_' { return version.clone() }
+    for i in n..n + 8 { if version.byte(i) < '0' || version.byte(i) > '9' { return version.clone() } }
+    let j = n + 9
+    while j < version.len() && version.byte(j) >= '0' && version.byte(j) <= '9' { j += 1 }
+    if j == n + 9 { return version.clone() }
+    let fecha = "${version[n..n + 4]}-${version[n + 4..n + 6]}-${version[n + 6..n + 8]}"
+    if j == version.len() { return fecha }
+    if version.byte(j) != '_' || j + 1 == version.len() { return version.clone() }
+    for k in j + 1..version.len() {
+        let c = version.byte(k)
+        if !(letra_variable(c) || (c >= '0' && c <= '9')) { return version.clone() }
+    }
+    "$fecha ${version[j + 1..version.len()]}"
+}
+
+priv fn Equipo.ultima_comprobacion(q: Equipo, ahora: str) -> str {
+    if q.consultando_proveedores { return "Refreshing…" }
+    let marca = q.proveedores_comprobados.clone()
+    if q.config is .Some(c) {
+        for p in c.proveedores { if segundos_de(p.programa.comprobado) > segundos_de(marca) { marca = p.programa.comprobado.clone() } }
+    }
+    let tiempo = hace(ahora, marca)
+    if tiempo.is_empty() { "Refresh" } else if tiempo == "now" { "Checked just now" } else { "Checked $tiempo ago" }
+}
+
+priv fn punto_estado(e: Estilos, error: bool, mut v: ui.View<Msg>) {
+    let estilo = v.style(ui.Style { bg: .Some(hex(if error { e.paleta.mal } else { e.paleta.aviso })), radius: 3.0 })
+    v.rect("punto", ui.Box { w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 }, style: estilo })
+}
+
+priv fn equipos_proveedores(s: App, e: Estilos, actual: str, mut v: ui.View<Msg>) {
+    if s.equipos.len() < 2 { return }
+    let ancho = e.ancho_panel_proveedores() - 2.0 * e.orilla_de_fila()
+    let total = s.equipos.len()
+    let caben = std.num.max(1u64, (ancho / (136.0 * e.k)).to_u64())
+    let desplazar = total > caben
+    let cuantos = if desplazar { std.num.max(1u64, ((ancho - 64.0) / (110.0 * e.k)).to_u64()) } else { total }
+    let tope = total - cuantos
+    let desde = std.num.min(s.conf.primer_equipo, tope)
+    let limite = std.num.min(160.0 * e.k, (ancho - if desplazar { 64.0 } else { 0.0 }) / cuantos.to_f32() - 54.0)
+    let anterior = if desde > 0 { desde - 1 } else { 0 }
+    let siguiente = std.num.min(tope, desde + 1)
+    v.row("equipos", ui.Box { w: .Fill, align: .Center, gap: 2.0, pad: ui.Insets.xy(e.orilla_de_fila(), 0.0) }) { mut v =>
+        if desplazar { v.button_styled("anterior", "‹", if desde > 0 { e.tramo } else { e.boton_apagado }, prov(.Deslizar { desde: anterior })) }
+        v.row("fila-0", ui.Box { w: .Hug, align: .Center, gap: 2.0, style: e.tramos }) { mut v =>
+            for j in desde..desde + cuantos {
+                let q = s.equipos[j]
+                let id = q.servidor.id
+                let elegido = id == actual
+                v.row("e-$id", ui.Box { w: .Hug, min_h: if e.movil { 40.0 } else { 26.0 }, align: .Center, gap: 6.0, style: if elegido { e.tramo_elegido } else { e.tramo } }) { mut v =>
+                    v.on_click(prov(.Equipo { servidor: id.clone() }))
+                    v.describe(0, "${q.servidor.nombre} · ${q.como_esta()}")
+                    icono(e, "equipo", .Equipo, .Apagado, 14.0, mut v)
+                    v.text("nombre", encajar(q.servidor.nombre, ui.Font.sized(e.pt(14.0, 14.0), ui.FACE_REGULAR), e.pt(14.0, 14.0), limite, mut v), if elegido { e.chico } else { e.apagado })
+                    if !(q.enlace is .EnLinea) { punto_estado(e, q.enlace is .SinPermiso, mut v) }
+                }
+            }
+        }
+        if desplazar { v.button_styled("siguiente", "›", if desde < tope { e.tramo } else { e.boton_apagado }, prov(.Deslizar { desde: siguiente })) }
+    }
+    if desplazar {
+        v.on_drag { ev =>
+            if ev.kind is .End && std.f32.abs(ev.dx) > std.num.max(12.0, std.f32.abs(ev.dy)) {
+                return .Some(prov(.Deslizar { desde: if ev.dx < 0.0 { siguiente } else { anterior } }))
+            }
+            .None
+        }
+        v.on_input { move ev =>
+            if ev.kind is .Wheel { dx, dy, .. } && (ev.mods.shift || std.f32.abs(dx) > std.f32.abs(dy)) {
+                return .Send(prov(.Deslizar { desde: if (if dx == 0.0 { dy } else { dx }) > 0.0 { siguiente } else { anterior } }))
+            }
+            .Pass
+        }
+    }
+}
+
+priv fn filas_proveedores(s: App, e: Estilos, c: Config, servidor: str, mut v: ui.View<Msg>) {
+    let base = if e.movil { e.paleta.tarjeta } else { e.paleta.barra }
+    let fila = v.style(ui.Style { bg: .Some(base), pad: ui.Insets.xy(12.0, 10.0), ..v.lookup_style(e.fila_de_grupo_tocable) })
+    let elegido = hex(encima_de(rgb_tema(base), e.paleta.texto, 0.06))
+    let activa = v.style(ui.Style { bg: .Some(elegido), hover_bg: .Some(elegido), ..v.lookup_style(fila) })
+    let escritura = s.equipo(servidor) is .Some(i) && s.equipos[i].administra_proveedores()
+    let mono = v.style(ui.Style { font: ui.Font.sized(e.pt(12.0, 12.5), ui.FACE_MONO), ..v.lookup_style(e.tenue) })
+    let suyos = c.para_ajustar()
+    for p in suyos {
+        let (como, mal) = p.como_esta()
+        let marcado = !e.movil && p.instancia == (if s.conf.instancia.nueva { s.conf.instancia.anterior } else { s.conf.instancia.id })
+        let version = version_proveedor(p.programa.version)
+        let pt = e.pt(14.0, 14.5)
+        let espacio = e.ancho_lista_proveedores() - if e.movil { 132.0 } else { 94.0 }
+        let fuente = ui.Font.sized(e.pt(12.0, 12.5), ui.FACE_MONO)
+        let codigo = encajar(version, fuente, fuente.effective_pt(), espacio, mut v)
+        let reserva = if codigo.is_empty() { 0.0 } else { v.measure_text(codigo, fuente) + 6.0 }
+        let debajo = reserva > espacio * 0.46
+        v.row("p-${p.instancia}", ui.Box { w: .Fill, min_h: 72.0, gap: 10.0, align: .Start, style: if marcado { activa } else { fila } }) { mut v =>
+            v.on_click(prov(.Editar { id: p.instancia.clone() }))
+            v.describe(0, "Select ${p.nombre}")
+            icono(e, "logo", p.logo(), if p.prendido || marcado { .Texto } else { .Apagado }, 16.0, mut v)
+            v.col("que", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+                v.row("titulo", ui.Box { w: .Fill, align: .Center, gap: 6.0 }) { mut v =>
+                    let nombre = encajar(p.nombre, ui.Font.sized(pt, ui.FACE_MEDIUM), pt, if debajo { espacio } else { espacio - reserva }, mut v)
+                    v.text("nombre", nombre, if p.prendido || marcado { e.ajuste } else { e.ajuste_apagado })
+                    if !debajo && !codigo.is_empty() { v.text("version", codigo, mono) }
+                }
+                if debajo { v.text("version", codigo, mono) }
+                v.row("estado", ui.Box { w: .Fill, align: .Center, gap: 6.0 }) { mut v =>
+                    if mal { punto_estado(e, p.estado == "error", mut v) }
+                    let motivo = p.motivo()
+                    let resumen = if p.programa.actualizando { "Updating…" } else if motivo.is_empty() { como } else { "$como · $motivo" }
+                    v.text_box("texto", corto(resumen, std.num.max(36u64, (espacio / (3.3 * e.k)).to_u64())), .Fill, .Hug, e.tenue)
+                }
+                if !p.programa.compatibilidad.is_empty() { v.text_box("compatibilidad", p.programa.compatibilidad, .Fill, .Hug, e.aviso) }
+            }
+            if c.instancia_de(p.instancia) is .Some(i) && c.puede_prender(i) {
+                let accion = aj(.PrenderProveedor { servidor: servidor.clone(), instancia: p.instancia.clone() })
+                interruptor_habilitado(p.prendido, if escritura { .Some(move accion) } else { .None }, e, mut v)
+            }
+            if e.movil { icono(e, "editar", .Derecha, .Apagado, 14.0, mut v) }
+        }
+    }
+    if escritura && c.admite_altas() {
+        v.row("agregar", ui.Box { w: .Fill, min_h: 46.0, gap: 10.0, align: .Center, style: fila }) { mut v =>
+            v.on_click(prov(.Nuevo))
+            icono(e, "mas", .Mas, .Apagado, 16.0, mut v)
+            v.text("texto", "Add provider", e.apagado)
+        }
+    }
+}
+
 priv fn proveedores(s: App, e: Estilos, mut v: ui.View<Msg>) {
     let cual = s.equipo_a_configurar()
-    seccion(e, Rotulo { clave: "proveedores", titulo: "Providers" }, mut v, { mut v =>
-        cual_equipo(s, e, mut v)
-        if cual is .Some(j) && s.equipos[j].config is .Some(config) && config.admite_altas() && s.equipos[j].enlace is .EnLinea {
-            if e.movil { boton_icono(e, "nuevo", .Mas, .Texto, "Add provider", false, prov(.Nuevo), mut v) } else { v.button_styled("nuevo", "Add provider", e.principal, prov(.Nuevo)) }
+    let en_linea = cual is .Some(i) && s.equipos[i].enlace is .EnLinea
+    v.col("proveedores", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+        if !e.movil {
+            v.row("cabeza", ui.Box { w: .Fill, gap: 4.0, align: .Center, pad: ui.Insets.xy(e.orilla_de_fila(), 0.0) }) { mut v =>
+                v.text("titulo", "Providers", e.rotulo)
+                if en_linea && cual is .Some(i) && s.equipos[i].administra_proveedores() && s.equipos[i].config is .Some(c) && c.admite_altas() {
+                    boton_icono(e, "nuevo", .Mas, .Apagado, "Add provider", false, prov(.Nuevo), mut v)
+                }
+                v.spacer("aire", .Fill, .Hug)
+                if cual is .Some(j) && s.equipos[j].puede_refrescar() {
+                    v.row("actualizar", ui.Box { w: .Hug, min_h: 28.0, gap: 6.0, align: .Center, style: e.de_icono }) { mut v =>
+                        v.on_click(prov(.Refrescar))
+                        v.describe(0, "Refresh provider status")
+                        icono(e, "icono", .Recargar, .Apagado, 16.0, mut v)
+                        v.text("texto", s.equipos[j].ultima_comprobacion(s.ahora), e.apagado)
+                    }
+                }
+            }
         }
-    }) { mut v =>
         let .Some(i) = cual else {
             fila_de_ajuste(e, FilaDeAjuste { clave: "nada", titulo: "No computers connected yet" }, mut v) { _v => () }
             return
         }
         let q = s.equipos[i]
+        equipos_proveedores(s, e, q.servidor.id, mut v)
+        if !en_linea && !s.editando_proveedor() { sin_config(e, q, mut v); return }
+        if !q.administra_proveedores() {
+            fila_de_ajuste(e, FilaDeAjuste { clave: "limitado", titulo: "Limited permissions", detalle: "This session can view ${q.servidor.nombre}'s providers but can't change their settings." }, mut v) { _v => () }
+        }
         let .Some(c) = q.config else { sin_config(e, q, mut v); return }
-        let suyos = c.para_ajustar()
-        if suyos.is_empty() { fila_de_ajuste(e, FilaDeAjuste { clave: "nada", titulo: "No providers" }, mut v) { _v => () } }
-        for p in suyos {
-            let (como, mal) = p.como_esta()
-            // Se negó en `Usage`: acá se cambia de idea.
-            let negado = p.prendido && c.acceso_de(p.instancia) == "denied" && c.puede_cambiar_uso(p.tipo, p.instancia)
-            let dar = aj(.DarAcceso { servidor: q.servidor.id.clone(), instancia: p.instancia.clone() })
-            v.row("p-${p.instancia}", ui.Box { w: .Fill, min_h: if e.movil { 60.0 } else { 54.0 }, gap: 16.0, align: .Center, style: e.fila_de_grupo_tocable }) { mut v =>
-                v.on_click(prov(.Editar { id: p.instancia.clone() }))
-                v.describe(0, "Edit ${p.nombre}")
-                icono(e, "logo", p.logo(), .Apagado, 16.0, mut v)
-                v.col("que", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
-                    v.text_box("nombre", p.nombre, .Fill, .Hug, if p.prendido { e.ajuste } else { e.ajuste_apagado })
-                    v.text_box("estado", como, .Fill, .Hug, if mal { e.aviso } else { e.tenue })
-                    if !p.correo.is_empty() || p.instancia != p.tipo { v.text_box("cuenta", if p.correo.is_empty() { p.instancia.clone() } else { p.correo.clone() }, .Fill, .Hug, e.tenue) }
-                    let motivo = p.motivo()
-                    if motivo.len() > 0 { v.text_box("motivo", motivo, .Fill, .Hug, e.tenue) }
-                    if negado && e.movil { v.button_styled("uso", "Allow usage", e.boton, dar.clone()) }
-                }
-                if negado && !e.movil { v.button_styled("uso", "Allow usage", e.boton, dar) }
-                if c.instancia_de(p.instancia) is .Some(i) && c.puede_prender(i) {
-                    interruptor(p.prendido, aj(.PrenderProveedor { servidor: q.servidor.id.clone(), instancia: p.instancia.clone() }), e, mut v)
-                }
-                icono(e, "editar", .Derecha, .Apagado, 14.0, mut v)
+        if e.movil {
+            v.col("grupo", ui.Box { w: .Fill, gap: 1.0, style: e.grupo }) { mut v => filas_proveedores(s, e, c, q.servidor.id, mut v) }
+            return
+        }
+        let alto = std.num.min(490.0f32, std.num.max(300.0f32, v.vp().h - 236.0))
+        if e.apilar_proveedores() {
+            v.col("grupo", ui.Box { w: .Fill, gap: 1.0, style: e.grupo }) { mut v =>
+                filas_proveedores(s, e, c, q.servidor.id, mut v)
+                v.col("seleccion", ui.Box { w: .Fill, h: .Fixed { pt: alto } }) { mut v => editor_proveedor(s, e, mut v) }
             }
+            return
+        }
+        v.row("grupo", ui.Box { w: .Fill, h: .Fixed { pt: alto }, style: e.grupo }) { mut v =>
+            v.col("izquierda", ui.Box { w: .Fixed { pt: e.ancho_lista_proveedores() }, h: .Fill, style: e.barra }) { mut v =>
+                v.scroll("lista", ui.Box { w: .Fill, max_h: alto, gap: 1.0, style: e.raya }) { mut v => filas_proveedores(s, e, c, q.servidor.id, mut v) }
+            }
+            v.rect("division", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: e.raya })
+            editor_proveedor(s, e, mut v)
         }
     }
-    if cual is .Some(i) { avanzados_de_proveedores(s.equipos[i], e, mut v) }
+    if cual is .Some(i) { avanzados_de_proveedores(s, s.equipos[i], e, mut v) }
 }
 
 /// Límites del servidor. También se revisan al guardar porque pueden cambiar con el editor abierto.
 pub struct PoliticaProveedores {
     pub organizacion: str = ""
+    pub limita_tipos: bool = false
     pub permitidos: Vec<str> = []
     pub fijos: Vec<str> = []
     pub campos: Vec<(str, str)> = []
@@ -189,6 +369,7 @@ priv fn politica_proveedores(c: std.json.Cursor) -> PoliticaProveedores fails { 
     out.organizacion = txt(m, "organization")
     cada(m, "lockedSettings") { k => out.fijos.push(k.as_str()?) }?
     if hay(m, "limits") is .Some(l) && hay(l, "providers") is .Some(p) {
+        out.limita_tipos = p.opt_field("allowedDrivers")? is .Some(_)
         cada(p, "allowedDrivers") { t => out.permitidos.push(t.as_str()?) }?
         cada_clave(p, "lockedInstanceFields") { tipo, lista =>
             let v = lista
@@ -199,7 +380,7 @@ priv fn politica_proveedores(c: std.json.Cursor) -> PoliticaProveedores fails { 
 }
 
 pub fn PoliticaProveedores.permite(p: PoliticaProveedores, tipo: str) -> bool {
-    p.permitidos.is_empty() || p.permitidos.contains(tipo)
+    !p.limita_tipos || p.permitidos.contains(tipo)
 }
 
 pub fn PoliticaProveedores.fijo(p: PoliticaProveedores, ruta: str) -> bool {

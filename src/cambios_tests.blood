@@ -85,6 +85,7 @@ test "kai: solo entra lo elegido" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.with_prefix("t4-elegir-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
+        aislar_kai(tmp.path())?
         let r = repo(tmp.join("app")?)
         let _ = r.inicializar(.Kai)?
         for n in ["a.txt", "chau.txt", "viejo.txt"] { plantar(r, n, "uno\ndos\ntres\n$n\n")? }
@@ -144,6 +145,7 @@ test "Revert recupera uno o todos los archivos vistos, sin afectar los cambios p
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.with_prefix("t4-revert-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
+        aislar_kai(tmp.path())?
         for vcs in [Vcs.Git, .Kai] {
             let r = repo(tmp.join(vcs.etiqueta())?)
             let _ = r.inicializar(vcs)?
@@ -227,7 +229,8 @@ test "Revert en otra computadora usa rutas exactas y no toma una carpeta ni arch
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.with_prefix("t4-revert-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
-        let casa = std.sys.Env.var("HOME") ?? "/"
+        let casa = tmp.path().clone()
+        aislar_kai(casa)?
         for vcs in [Vcs.Git, .Kai] {
             let r = repo(tmp.join(vcs.etiqueta())?)
             let _ = r.inicializar(vcs)?

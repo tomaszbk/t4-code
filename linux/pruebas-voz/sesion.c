@@ -205,6 +205,8 @@ int main(void) {
         "\"carpeta\":\"%s/test\",\"titulo\":\"Voice annotations\",\"dictado\":false}", getenv("HOME"));
     enviar(j);
     assert(!terminado && !generador);
+    procesar(50);
+    probar_capa(entrada);
     probar_barra();
     probar_audio();
     probar_x11();

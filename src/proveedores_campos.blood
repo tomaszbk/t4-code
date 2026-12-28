@@ -1,0 +1,127 @@
+/// Campos de la instancia. Los secretos ya guardados no se copian al campo de texto.
+namespace t4
+
+pub struct VariableProveedor {
+    pub nombre: str = ""
+    pub original: str = ""
+    pub guardada: bool = false
+    pub sensible: bool = false
+    pub antes: str = ""
+    pub valor: EntradaProveedor = EntradaProveedor { nombre: "value", titulo: "Value", oculta: false }
+}
+
+priv fn letra_variable(c: u8) -> bool { c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
+
+priv fn nombre_variable_valido(nombre: str) -> bool {
+    if nombre.is_empty() || nombre.len() > 128 || !letra_variable(nombre.byte(0)) { return false }
+    for c in std.bytes.of_str(nombre) { if !letra_variable(c) && !(c >= '0' && c <= '9') { return false } }
+    true
+}
+
+priv fn variable_proveedor(x: std.json.Cursor) -> VariableProveedor fails { std.json.Bad } {
+    let nombre = txt(x, "name")
+    let guardada = si(x, "valueRedacted") || hay(x, "secret") is .Some(_) || (hay(x, "value") is .Some(v) && v.kind()? is .Object)
+    let sensible = si(x, "sensitive") || guardada
+    let antes = if guardada { "" } else { txt(x, "value") }
+    VariableProveedor { nombre: nombre.clone(), original: nombre, guardada, sensible, antes: antes.clone(),
+        valor: EntradaProveedor { nombre: "value", titulo: "Value", texto: antes, oculta: sensible } }
+}
+
+priv fn VariableProveedor.cambio(x: VariableProveedor) -> bool {
+    x.original.is_empty() || x.nombre != x.original || x.valor.texto != x.antes || x.valor.oculta != x.sensible
+}
+
+pub fn EdicionProveedor.cambio_entorno(b: EdicionProveedor) -> bool {
+    if b.nombres.len() != b.entorno.len() { return true }
+    for x in b.entorno { if x.cambio() { return true } }
+    false
+}
+
+pub fn EdicionProveedor.validar_entorno(b: EdicionProveedor) -> str {
+    let vistos: Set<str> = Set.new()
+    for x in b.entorno {
+        if !nombre_variable_valido(x.nombre) { return "Use letters, digits and underscores. Start with a letter or underscore." }
+        if !vistos.insert(x.nombre.clone()) { return "Variable names must be unique." }
+        if x.guardada && x.cambio() && x.valor.texto.is_empty() { return "Enter a replacement value before changing a saved secret." }
+    }
+    ""
+}
+
+/// Releer las entradas intactas, incluso referencias a secretos y variables agregadas por otra sesión.
+pub fn EdicionProveedor.entorno_json(b: EdicionProveedor, crudo: str) -> str fails { std.json.Bad } {
+    let anteriores: Vec<(str, str)> = []
+    if !crudo.is_empty() {
+        cada(std.json.Cursor.new(crudo), "environment") { x => anteriores.push((txt(x, "name"), crudo_de(x)?)) }?
+    }
+    let lista: Vec<str> = []
+    for x in b.entorno {
+        if !x.cambio() {
+            for par in anteriores { if par.0 == x.original { lista.push(par.1.clone()) } }
+            continue
+        }
+        lista.push(objeto([("name", js(x.nombre)), ("value", js(x.valor.texto)), ("sensitive", "${x.valor.oculta}")]))
+    }
+    for par in anteriores { if !b.nombres.contains(par.0) { lista.push(par.1.clone()) } }
+    "[${std.text.join(lista, ",")}]"
+}
+
+pub fn EdicionProveedor.aceptar_campos(mut b: EdicionProveedor) {
+    b.color_antes = b.color.clone()
+    b.originales = b.propios.clone()
+    b.nombres = [x.nombre.clone() for x in b.entorno]
+    for x in mut b.entorno {
+        x.original = x.nombre.clone()
+        x.sensible = x.valor.oculta
+        x.guardada = x.sensible
+        if x.sensible { std.text.zeroize(mut x.valor.texto); x.valor = EntradaProveedor { nombre: "value", titulo: "Value", oculta: true } }
+        x.antes = x.valor.texto.clone()
+    }
+}
+
+priv fn editar_entorno(b: EdicionProveedor, e: Estilos, mut v: ui.View<Msg>) {
+    titulo_proveedor(e, "Environment", mut v)
+    let habilitado = b.editable && b.admite_entorno
+    for j in 0..b.entorno.len() {
+        let x = b.entorno[j]
+        v.row("variable-$j", ui.Box { w: .Fill, align: .Center, gap: 5.0, pad: ui.Insets.xy(e.orilla_de_fila(), 4.0) }) { mut v =>
+            if !habilitado {
+                v.text_box("nombre", x.nombre, .Fill, .Hug, e.chico)
+                v.text_box("valor", if x.valor.oculta { "Sensitive" } else { x.valor.texto }, .Fill, .Hug, e.tenue)
+                return
+            }
+            v.field("nombre", "VARIABLE_NAME", x.nombre, e.spec(x.nombre), { move texto => prov(.Escribir { clave: "nombre-$j", texto }) })
+            let valor = x.valor.visible()
+            let campo = ui.TextField { value: valor.clone(), selection: x.valor.seleccion, rev: x.valor.revision, read_only: b.guardando }
+            v.text_field("valor", if x.guardada { "Saved secret" } else { "Value" }, campo, e.spec(valor), { move cambio => prov(.Valor { cual: j, cambio }) })
+            boton_icono(e, "sensible", .Candado, if x.valor.oculta { .Texto } else { .Apagado }, if x.valor.oculta { "Make visible" } else { "Mark sensitive" }, x.valor.oculta, prov(.Sensible { cual: j }), mut v)
+            boton_icono(e, "quitar", .Cerrar, .Apagado, "Remove variable", false, prov(.QuitarVariable { cual: j }), mut v)
+        }
+    }
+    if habilitado {
+        v.row("entorno", ui.Box { w: .Fill, pad: ui.Insets.xy(e.orilla_de_fila(), 6.0) }) { mut v =>
+            v.button_styled("agregar", "+ Add variable", e.boton, prov(.AgregarVariable))
+        }
+    } else if b.entorno.is_empty() { v.text_box("sin-entorno", "None", .Fill, .Hug, e.tenue) }
+}
+
+priv fn muestra_color(b: EdicionProveedor, e: Estilos, mut v: ui.View<Msg>) {
+    let color = color_t3(b.color, e.paleta.texto) ?? e.paleta.tenue
+    let estilo = v.style(ui.Style { bg: .Some(hex(color)), radius: 10.0, border: .Some(e.paleta.borde), border_w: 1.0 })
+    v.rect("color", ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 20.0 }, style: estilo })
+    v.describe(0, "Accent color")
+    if b.admite_color && b.editable { v.on_click(prov(.Desplegar { clave: "accentColor" })) }
+}
+
+priv fn colores_proveedor(b: EdicionProveedor, e: Estilos, mut v: ui.View<Msg>) {
+    if !b.editable || !b.admite_color || (!b.nueva && b.desplegado != "accentColor") { return }
+    if b.nueva { v.text("titulo-color", "Accent color (optional)", e.ajuste) }
+    v.row("colores", ui.Box { w: .Fill, align: .Center, gap: 8.0, pad: ui.Insets.xy(if b.nueva { 0.0 } else { e.orilla_de_fila() }, 5.0) }) { mut v =>
+        for valor in ["#ef4444", "#f59e0b", "#22c55e", "#06b6d4", "#3b82f6", "#8b5cf6", "#ec4899"] {
+            let estilo = v.style(ui.Style { bg: .Some(hex(color_t3(valor, 0) ?? 0)), radius: 10.0, border: .Some(hex(e.paleta.texto)), border_w: if valor == b.color { 2.0 } else { 0.0 } })
+            v.rect(valor, ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 20.0 }, style: estilo })
+            v.on_click(prov(.Color { valor: valor.clone() }))
+            v.describe(0, "Accent color $valor")
+        }
+        v.button_styled("limpiar", "Clear", e.tramo, prov(.Color { valor: "" }))
+    }
+}

@@ -27,7 +27,9 @@ test "Providers: avanzados en escritorio y celular, solo se guarda lo elegido" {
             assert b.preguntado() == [("server.updateSettings", r#"{"patch":{"autoUpdateProviders":true}}"#)]
             b.avisar(.Dato { de: .Guardado, valor: "", error: "Could not save" })
             assert b.mesa.app.aviso == "Could not save" && b.preguntado() == [("conocer", "")]
-            b.tocar("$lista/estado/cual/opciones/f-0/0")
+            b.traer("$lista/estado/cual/entrada/segundos")
+            b.escribir("$lista/estado/cual/entrada/segundos", "75", "0")
+            b.tocar("$lista/estado/cual/aplicar")
             let envios = b.preguntado()
             assert envios.len() == 1 && envios[0].0 == "server.updateSettings"
             let parche = cur(envios[0].1).field("patch")?
@@ -60,7 +62,7 @@ test "Providers: avanzados conserva los cambios recientes al ajustar la frecuenc
         assert o.field("hostPowerMonitorActiveInterval")?.as_u64()? == 60000 && o.field("hostPowerMonitorIdleInterval")?.as_u64()? == 87654
         assert !o.field("pauseWhenHostLocked")?.as_bool()? && si(o, "pauseWhenHostLowPower") && si(o, "pauseWhenClientLowPower") && si(o, "pauseWhenOnBattery")
         b.mesa.app.cambiar_avanzado("s1", .Estado { segundos: 75 })
-        b.mesa.app.cambiar_avanzado("s1", .Estado { segundos: 42 })
+        b.mesa.app.cambiar_avanzado("s1", .Estado { segundos: MAX_INTERVALO + 1 })
         b.mesa.app.cambiar_avanzado("s1", .Automaticas { si: false })
         b.mesa.app.cambiar_avanzado("s1", .Compactar { modo: .Nunca })
         assert b.preguntado().is_empty()
@@ -139,8 +141,7 @@ test "ACP espera los métodos después del primer idle y distingue una lista vac
             let cuenta = r#"{"driver":"acpRegistry","enabled":true,"config":{"source":"local","commandPath":"agent"}}"#
             b.avisar(.Configurado { config: configuracion_de_alta("acpRegistry", "work", cuenta, true)? })
             b.ajustes("Providers")
-            b.mesa.app.ordenes.clear()
-            b.tocar("$LISTA_PROV/grupo/p-work")
+            assert b.mesa.app.conf.instancia.id == "work"
             assert b.preguntado() == [("asomarse", "provider.auth.subscribe")]
             let de = Consulta.PrepararProveedor { vuelta: b.mesa.app.conf.instancia.vuelta, instalacion: false, actualizar: false }
             b.avisar(.Dato { de, valor: r#"{"instanceId":"work","phase":"idle"}"#, error: "" })
@@ -176,7 +177,7 @@ test "ACP deja de sondear si el servidor no responde con métodos y permite rein
         let cuenta = r#"{"driver":"acpRegistry","enabled":true,"config":{"source":"local","commandPath":"agent"}}"#
         b.avisar(.Configurado { config: configuracion_de_alta("acpRegistry", "work", cuenta, true)? })
         b.ajustes("Providers")
-        b.tocar("$LISTA_PROV/grupo/p-work")
+        assert b.mesa.app.conf.instancia.id == "work"
         let s = b.mesa.app.conf.instancia.vuelta
         let vuelta = s
         for i in 0..SONDEOS_ACP + 1 {
@@ -191,9 +192,28 @@ test "ACP deja de sondear si el servidor no responde con métodos y permite rein
         b.dibujar()
         assert !b.mesa.app.preparando_proveedor() && b.se_ve("$EDITOR_PROV/fallo") && !b.se_ve("$EDITOR_PROV/entrar")
         b.mesa.app.ordenes.clear()
-        b.tocar("$EDITOR_PROV/cuenta")
+        b.tocar("$EDITOR_PROV/cuenta/cambiar")
         assert b.preguntado() == [("asomarse", "provider.auth.subscribe")]
         b.avisar(.Dato { de: .PrepararProveedor { vuelta: s, instalacion: false, actualizar: false }, valor: r#"{"instanceId":"work","phase":"idle","methods":[{"id":"login","name":"Login"}]}"#, error: "" })
         assert b.se_ve("$EDITOR_PROV/metodo-login") && !b.se_ve("$EDITOR_PROV/fallo")
+    }
+}
+
+test "Providers: intervalo en segundos, incremento, decremento y valor del perfil" {
+    provide { std.sys.Host } {
+        let b = banco_configurado()?
+        b.avisar(.Configurado { config: leer_config(cur(AJUSTES_AVANZADOS))? })
+        b.ajustes("Providers")
+        let ruta = "$AVANZADOS_PC/estado/cual"
+        b.traer("$ruta/entrada/segundos")
+        b.escribir("$ruta/entrada/segundos", "75", "137")
+        b.golpe(.Key { key: .Enter })
+        for par in [("", 137000u64), ("mas", 105000u64), ("menos", 45000u64), ("reset", 60000u64)] {
+            if !par.0.is_empty() { b.tocar("$ruta/${par.0}") }
+            let ordenes = b.preguntado()
+            assert ordenes.len() == 1
+            let fondo = cur(ordenes[0].1).field("patch")?.field("backgroundActivity")?
+            assert fondo.field("overrides")?.field("providerHealthRefreshInterval")?.as_u64()? == par.1
+        }
     }
 }

@@ -1,6 +1,28 @@
 namespace t4
 
-priv fn repo(ruta: str) -> Repo needs { std.sys.Fs, std.sys.Env } { Repo.en(ruta, std.sys.Env.var("HOME") ?? "/") }
+/// El almacén de las pruebas, adentro de la carpeta temporal que hace de casa.
+priv const ALMACEN_DE_PRUEBA: str = ".kai-de-prueba"
+
+/// Deja en `casa`, una carpeta temporal, un `kai` que corre el de verdad con su propio `KAI_HOME`: ninguna prueba abre
+/// `~/.kai/store`. La ruta del de verdad queda escrita porque el guion también corre con otro HOME.
+pub fn aislar_kai(casa: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError, ErrorVcs } {
+    let real = Repo.en(casa, std.sys.Env.var("HOME") ?? "/").kai
+    std.sys.Fs.make_dir_all("$casa/.local/bin")?
+    std.sys.Fs.make_dir_all("$casa/$ALMACEN_DE_PRUEBA")?
+    let guion = "$casa/.local/bin/kai"
+    std.sys.write_text(guion, "#!/bin/sh\nKAI_HOME=${entre_comillas("$casa/$ALMACEN_DE_PRUEBA")} exec ${entre_comillas(real)} \"$$@\"\n")?
+    let _ = correr("/bin/chmod", ["+x", guion.clone()], casa)?
+}
+
+priv fn entre_comillas(x: str) -> str { "'${x.replace("'", "'\\''")}'" }
+
+pub fn kai_aislado(casa: str) -> bool needs { std.sys.Fs } { existe("$casa/$ALMACEN_DE_PRUEBA") && existe("$casa/.local/bin/kai") }
+
+/// El repositorio de una prueba. Sin `aislar_kai` en la carpeta que lo contiene, su `kai` no existe y falla: nunca usa el de la persona.
+priv fn repo(ruta: str) -> Repo needs { std.sys.Fs } {
+    let casa = std.path.parent(ruta) ?? "/"
+    Repo { ruta: ruta.clone(), kai: if kai_aislado(casa) { "$casa/.local/bin/kai" } else { "/kai-sin-aislar" } }
+}
 
 priv fn escribir(ruta: str, texto: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.write_text(ruta, texto)?
@@ -10,6 +32,7 @@ test "kai: init, status y diff de verdad" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.with_prefix("t4-kai-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
+        aislar_kai(tmp.path())?
         let ruta = tmp.join("mi-app")?
         assert detectar_vcs(ruta) == .Ninguno
 
@@ -32,6 +55,20 @@ test "kai: init, status y diff de verdad" {
         assert repo(ruta).inicializar(.Kai)?.cambiados == antes + 1
         let otro = try repo(ruta).inicializar(.Git)
         assert otro is .Err(.YaUsa { vcs: .Kai })
+    }
+}
+
+test "kai: el de las pruebas usa su propio almacén, y sin aislar no corre" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-kai-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let casa = tmp.join("ca'sa")?
+        std.sys.Fs.make_dir_all(casa)?
+        let r = repo("$casa/app")
+        assert !kai_aislado(casa) && (try r.inicializar(.Kai)) is .Err(.Io { .. }) && detectar_vcs(r.ruta) == .Ninguno
+        aislar_kai(casa)?
+        assert repo("$casa/app").inicializar(.Kai)?.vcs == .Kai
+        assert std.sys.Fs.exists("$casa/$ALMACEN_DE_PRUEBA/store/packs")?
     }
 }
 
@@ -104,6 +141,7 @@ test "kai: rama y commit de verdad" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.with_prefix("t4-kai-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
+        aislar_kai(tmp.path())?
         let r = repo(tmp.join("app")?)
         let _ = r.inicializar(.Kai)?
         let a = std.path.join(r.ruta, "a.txt")
@@ -124,6 +162,7 @@ test "kai: deshacer y cambiar de rama de verdad" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.with_prefix("t4-kai-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
+        aislar_kai(tmp.path())?
         let r = repo(tmp.join("app")?)
         let _ = r.inicializar(.Kai)?
         let a = std.path.join(r.ruta, "a.txt")

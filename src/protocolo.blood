@@ -70,9 +70,8 @@ pub fn Seccion.titulo(s: Seccion) -> str {
     pub pedido_pendiente: str = ""
     pub freno_pedido: bool = false
     pub modelo: Option<Eleccion> = .None
-    /// Los permisos (`RuntimeMode`) y si está en modo Plan.
+    /// Los permisos (`RuntimeMode`).
     pub permisos: str = ""
-    pub plan: bool = false
     /// Su copia de trabajo, si no usa la carpeta del proyecto, y en qué rama está.
     pub copia: str = ""
     pub rama: str = ""
@@ -466,7 +465,7 @@ pub fn leer_hilo(c: std.json.Cursor) -> Hilo fails { std.json.Bad } {
         fin: txt(c, "latestRunCompletedAt"), visto: txt(c, "lastVisitedAt"), cambio: txt(c, "updatedAt")
         archivado: txt(c, "archivedAt").len() > 0 || txt(c, "deletedAt").len() > 0, tareas: leer_tareas(c)?
         vivo: txt(c, "activityRunStatus").len() > 0 || estado is .Trabajando || estado is .Espera
-        permisos: txt(c, "runtimeMode"), plan: txt(c, "interactionMode") == "plan", copia: txt(c, "worktreePath"), rama: txt(c, "branch")
+        permisos: txt(c, "runtimeMode"), copia: txt(c, "worktreePath"), rama: txt(c, "branch")
         terminado: txt(c, "settledOverride") == "settled", pospuesto_hasta: txt(c, "snoozedUntil"), pospuesto_desde: txt(c, "snoozedAt")
         creado: txt(c, "createdAt"), fijado: txt(c, "pinnedAt"), lugar_fijado: txt(c, "pinOrderKey")
         grupo: leer_grupo_hilos(c)?
@@ -1294,7 +1293,7 @@ priv fn orden_mensaje_de(p: Para, m: Mensaje, origen: str) -> str {
     let cabeza = "{\"type\":\"message.dispatch\",\"commandId\":${js(p.id)},\"threadId\":${js(p.hilo)},\"messageId\":${js(m.id)}"
     let sesion = if m.sesion_nueva { ",\"freshContext\":true" } else { "" }
     let modelo = if m.modelo is .Some(e) { ",\"modelSelection\":${e.json()}" } else { "" }
-    "$cabeza,\"createdBy\":\"user\",\"creationSource\":${js(origen)},${m.cuerpo()}$modelo$sesion,$como}"
+    "$cabeza,\"createdBy\":\"user\",\"interactionMode\":\"default\",\"creationSource\":${js(origen)},${m.cuerpo()}$modelo$sesion,$como}"
 }
 
 // --- Lo que espera en la cola ---
@@ -1324,15 +1323,13 @@ pub fn orden_modelo(p: Para, e: Eleccion) -> str { orden_con(p, "thread.model-se
 
 pub fn orden_permisos(p: Para, modo: str) -> str { orden_con(p, "thread.runtime-mode.set", "\"runtimeMode\":${js(modo)}") }
 
-pub fn orden_plan(p: Para, plan: bool) -> str { orden_con(p, "thread.interaction-mode.set", "\"interactionMode\":\"${if plan { "plan" } else { "default" }}\"") }
-
 priv fn orden_con(p: Para, tipo: str, campos: str) -> str {
     "{\"type\":\"$tipo\",\"commandId\":${js(p.id)},\"threadId\":${js(p.hilo)},$campos}"
 }
 
 /// Un hilo nuevo que sigue desde una respuesta de otro (`forkThreadFromRun` de T3).
 pub fn orden_bifurcar(p: Para, desde: str, corrida: str, titulo: str) -> str {
-    "{\"type\":\"thread.fork\",\"commandId\":${js(p.id)},\"createdBy\":\"user\",\"creationSource\":\"web\",\"sourceThreadId\":${js(desde)},\"targetThreadId\":${js(p.hilo)},\"sourcePoint\":{\"type\":\"run\",\"runId\":${js(corrida)}},\"title\":${js(titulo)}}"
+    "{\"type\":\"thread.fork\",\"commandId\":${js(p.id)},\"createdBy\":\"user\",\"creationSource\":\"web\",\"interactionMode\":\"default\",\"sourceThreadId\":${js(desde)},\"targetThreadId\":${js(p.hilo)},\"sourcePoint\":{\"type\":\"run\",\"runId\":${js(corrida)}},\"title\":${js(titulo)}}"
 }
 
 /// Una orden sin más datos que el hilo: `thread.settle`, `thread.archive`…
@@ -1356,7 +1353,7 @@ pub fn orden_frenar_subagente(p: Para, corrida: str, subagente: str) -> str {
 }
 
 /// Opciones de lanzamiento. También se guardan si queda en espera al cerrar la app.
-@derive(std.Json) pub struct Modo { pub permisos: str, pub plan: bool, pub copia: Copia = .Misma, pub grupo: Option<GrupoHilos> = .None }
+@derive(std.Json) pub struct Modo { pub permisos: str, pub copia: Copia = .Misma, pub grupo: Option<GrupoHilos> = .None }
 
 /// Un mensaje puede empezar con una foto o un archivo sin tener texto. T3
 /// exige un título no vacío aunque después lo vaya a generar el servidor.
@@ -1376,6 +1373,15 @@ priv fn titulo_provisorio(m: Mensaje) -> str {
     "New thread"
 }
 
+/// Los inicios guardados por versiones anteriores pueden traer la orden ya armada.
+/// Conservar los identificadores del reintento y el contenido del primer mensaje.
+priv fn normalizar_interaccion(carga: str) -> str {
+    if txt(std.json.Cursor.new(carga), "interactionMode") == "default" { return carga.clone() }
+    let campos = try { campos_sin(carga, ["interactionMode"])? } catch { std.json.Bad { .. } => return carga.clone() }
+    campos.push(("interactionMode", js("default")))
+    objeto(campos)
+}
+
 /// Un hilo nuevo con su primer mensaje (`orchestration.launchThread`).
 pub fn orden_lanzar(p: Para, proyecto: str, e: Eleccion, modo: Modo, m: Mensaje) -> str {
     orden_lanzar_de(p, proyecto, e, modo, m, "web", "")
@@ -1391,7 +1397,7 @@ priv fn orden_lanzar_de(p: Para, proyecto: str, e: Eleccion, modo: Modo, m: Mens
         n += 1
     }
     let cabeza = "{\"commandId\":${js(p.id)},\"creationSource\":${js(origen)},\"threadId\":${js(p.hilo)},\"projectId\":${js(proyecto)},\"title\":${js(titulo.trim())},\"generateTitle\":true"
-    let como = "\"modelSelection\":${e.json()},\"runtimeMode\":${js(modo.permisos)},\"interactionMode\":\"${if modo.plan { "plan" } else { "default" }}\",\"workspaceStrategy\":${modo.copia.json()}"
+    let como = "\"modelSelection\":${e.json()},\"runtimeMode\":${js(modo.permisos)},\"interactionMode\":\"default\",\"workspaceStrategy\":${modo.copia.json()}"
     let grupo = if modo.grupo is .Some(g) { ",\"group\":${g.json()}" } else { "" }
     // El destino es contexto del primer turno, no del título ni del texto editable.
     let cuerpo = if nombre_eco_valido(eco) {

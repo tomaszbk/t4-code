@@ -59,7 +59,7 @@ test "qué se completa según lo que se está escribiendo" {
     for c in casos { assert disparo(c.0) == c.1 }
 }
 
-test "modelo, esfuerzo, permisos y Plan de un hilo que ya existe" {
+test "modelo, esfuerzo y permisos de un hilo que ya existe" {
     provide { std.sys.Host } {
         let b = banco_con_hilo()?
         let op = "$COMP/controles"
@@ -102,19 +102,31 @@ test "modelo, esfuerzo, permisos y Plan de un hilo que ya existe" {
         b.tocar("$op/permisos")
         assert b.se_ve("$FLOTA/v-full-access/esta")
         b.golpe(.Key { key: .Escape })
-        // El botón de Plan está solo para sacarlo; se entra con `/plan`.
-        assert !b.se_ve("$op/plan")
-        actualizar(mut b.mesa.app, comp(.Plan))
-        b.dibujar()
-        assert b.mesa.app.permisos == "full-access" && b.mesa.app.plan
+        assert b.mesa.app.permisos == "full-access" && !b.se_ve("$op/plan")
+        let clave = b.clave_de_la_orden()
         let p = b.mandado()
-        assert p.len() == 2 && p[0].contains("\"runtimeMode\":\"full-access\"") && p[1].contains("\"interactionMode\":\"plan\"")
+        assert p.len() == 1 && p[0].contains("\"runtimeMode\":\"full-access\"")
+        b.avisar(.Contestado { clave, error: "Nope" })
+        assert b.mesa.app.permisos == "auto" && b.mesa.app.aviso == "Nope"
+    }
+}
 
-        // Si el servidor no lo acepta, vuelve a como estaba.
-        b.tocar("$op/plan")
-        assert !b.mesa.app.plan
-        b.avisar(.Contestado { clave: b.clave_de_la_orden(), error: "Nope" })
-        assert b.mesa.app.plan && b.mesa.app.aviso == "Nope"
+test "un hilo antiguo en Plan no ofrece cambiar de modo y continúa en default" {
+    provide { std.sys.Host } {
+        for movil in [false, true] {
+            let b = banco_con_hilo()?
+            if movil { b.en_celular() }
+            let h = leer_hilo(cur(r#"{"id":"h","projectId":"p","title":"Uno","runtimeMode":"auto","interactionMode":"plan","modelSelection":{"instanceId":"codex","model":"luna"}}"#))?
+            b.avisar(.HiloPuesto { hilo: h })
+            b.dibujar()
+            let op = "$COMP/controles"
+            assert b.se_ve("$op/selector") && !b.se_ve("$op/plan")
+            b.escribir_y_encolar("seguí")
+            let enviados = b.despachos()
+            assert enviados.len() == 1
+            let c = cur(enviados[0].2)
+            assert txt(c, "type") == "message.dispatch" && txt(c, "interactionMode") == "default"
+        }
     }
 }
 
@@ -148,12 +160,12 @@ test "los permisos entran en la lista de modelos en cualquier pantalla" {
     }
 }
 
-test "un hilo nuevo sale con el esfuerzo, los permisos y el Plan elegidos" {
+test "un hilo nuevo sale con el esfuerzo y los permisos elegidos" {
     provide { std.sys.Host } {
         let b = banco_con_hilo()?
         b.empezar_en("s1:p")
         let op = "$COMP/controles"
-        assert b.mesa.app.permisos == "auto" && !b.mesa.app.plan
+        assert b.mesa.app.permisos == "auto" && !b.se_ve("$op/plan")
         b.elegir_nivel("effort", "low")
         assert !b.se_ve("$op/permisos")
         b.tocar("$op/selector")
@@ -167,12 +179,11 @@ test "un hilo nuevo sale con el esfuerzo, los permisos y el Plan elegidos" {
         assert !b.se_ve("$op/permisos") && !b.se_ve(FLOTA)
         actualizar(mut b.mesa.app, comp(.Permisos { modo: "auto-accept-edits" }))
         b.dibujar()
-        actualizar(mut b.mesa.app, comp(.Plan))
         b.mesa.app.ordenes.clear()
         b.escribir("$COMP/campo", "", "Hacelo")
         b.tocar("$COMP/controles/mandar")
         let m = b.mandado()
-        assert m[0].starts_with("s1 lanzar") && m[0].contains("\"value\":\"low\"") && m[0].contains("\"runtimeMode\":\"auto-accept-edits\"") && m[0].contains("\"interactionMode\":\"plan\"")
+        assert m[0].starts_with("s1 lanzar") && m[0].contains("\"value\":\"low\"") && m[0].contains("\"runtimeMode\":\"auto-accept-edits\"") && m[0].contains("\"interactionMode\":\"default\"")
     }
 }
 
@@ -277,7 +288,7 @@ test "completar archivos con @ y comandos con /" {
 
         // `clear` es de T3; lo apagado y lo interno tampoco se ofrece.
         b.escribir("$COMP/campo", "", "/")
-        assert [g.texto.clone() for g in b.mesa.app.sugerencias] == ["/model", "/plan", "/default", "/usage-limits", "/compact", "$$revisar"]
+        assert [g.texto.clone() for g in b.mesa.app.sugerencias] == ["/model", "/usage-limits", "/compact", "$$revisar"]
         b.escribir("$COMP/campo", "/", "/com")
         b.tocar("$CHAT/pie/sugerencias/s-0")
         assert b.mesa.app.borrador.texto == "/compact "
@@ -286,7 +297,8 @@ test "completar archivos con @ y comandos con /" {
         assert b.mesa.app.borrador.texto == "" && b.se_ve(FLOTA)
         b.golpe(.Key { key: .Escape })
         b.escribir("$COMP/campo", "", "/x")
-        b.escribir("$COMP/campo", "/x", "/pl")
+        b.escribir("$COMP/campo", "/x", "/mod")
+        assert b.se_ve("$CHAT/pie/sugerencias")
         b.golpe(.Key { key: .Escape })
         assert !b.se_ve("$CHAT/pie/sugerencias")
     }

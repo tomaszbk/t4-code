@@ -122,7 +122,7 @@ test "Scheduled tasks en escritorio: cambios en vivo, edición multilínea y des
         let c = cur(pedido[0].1)
         assert txt(c, "prompt") == "Primera\nSegunda"
         assert txt(c, "id") == "t1" && si(c, "requireExisting") && si(c, "unbindThread") && c.field("threadId")?.kind()? is .Null
-        assert txt(c, "interactionMode") == "plan" && txt(c, "runtimeMode") == "auto" && txt(c, "creationSource") == "mobile"
+        assert txt(c, "interactionMode") == "default" && txt(c, "runtimeMode") == "auto" && txt(c, "creationSource") == "mobile"
         assert txt(c.field("workspaceStrategy")?, "baseRef") == "stable" && pedido[0].1.contains(r#""repositories":[{"path":"app"}]"#)
         assert pedido[0].1.contains(r#""options":[{"id":"effort","value":"high"}]"#) && hay(c, "gateScript") is .None
         b.contestar_tarea("", "No longer exists")
@@ -243,5 +243,20 @@ test "Scheduled tasks: validar intervalo y fecha con desplazamiento, y respetar 
         assert b.se_ve(fila) && !b.se_ve("$fila/acciones") && !b.se_ve("$AUTOMATIZACIONES_MOVIL/tareas/cabeza/nueva")
         actualizar(mut b.mesa.app, aut(.Pedir { id: "t1", accion: .Prender }))
         assert b.preguntado().is_empty()
+    }
+}
+
+test "Scheduled tasks: renombrar una tarea antigua elimina plan en la orden real" {
+    provide { std.sys.Host } {
+        let b = banco_de_tareas(false)?
+        b.mesa.app.ordenes.clear()
+        b.lista_tareas(TAREA_BANCO)
+        b.tocar("$AUTOMATIZACIONES_MAC/tareas/grupo/t-t1/acciones/editar")
+        b.escribir("$EDITOR_TAREA_MAC/datos/grupo/nombre/entrada", "Resumen", "Informe")
+        b.tocar("$EDITOR_TAREA_MAC/pie/acciones/guardar")
+        let ordenes = b.preguntado()
+        assert ordenes.len() == 1 && ordenes[0].0 == "scheduledTasks.upsert"
+        let datos = cur(ordenes[0].1)
+        assert txt(datos, "title") == "Informe" && txt(datos, "interactionMode") == "default"
     }
 }

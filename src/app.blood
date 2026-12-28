@@ -230,6 +230,8 @@ pub struct Equipo {
     pub propio: bool = false
     pub enlazadas: Vec<str> = []
     pub leyendo_enlaces: bool = false
+    pub consultando_proveedores: bool = false
+    pub proveedores_comprobados: str = ""
     pub acceso_equipos: Option<AccesoEquipos> = .None
     pub consumo: Consumo = Consumo {}
     /// Cómo salió el último `Reclaim` de su base.
@@ -499,7 +501,6 @@ pub struct App {
     pub opciones: Vec<OpcionModelo> = []
     pub permisos: str = ""
     pub permisos_posibles: Vec<str> = []
-    pub plan: bool = false
     /// Los proyectos que son el mismo en varias computadoras, y en cuál trabaja el hilo nuevo.
     pub logicos: Vec<ProyectoLogico> = []
     pub ubicacion: Ubicacion = .Auto
@@ -1092,7 +1093,6 @@ pub fn App.repensar(mut s: App) {
     if !s.nuevo {
         let .Some(h) = s.abierto() else { return }
         s.permisos = h.permisos.clone()
-        s.plan = h.plan
         let .Some(c) = s.config_de(h.servidor) else { return }
         s.actual = h.modelo.clone()
         if h.modelo is .Some(m) { s.rotulo = c.rotulo(m) }
@@ -1396,7 +1396,6 @@ pub fn App.abrir_borrador_nuevo(mut s: App, grupo: Option<GrupoHilos>) needs { s
     s.elegido_a_mano = false
     s.eleccion = .None
     s.permisos = ""
-    s.plan = false
     s.copias = Copias {}
     s.repensar()
 }
@@ -1625,7 +1624,7 @@ pub fn App.lanzar(mut s: App, fondo: bool) needs { std.sys.Fs, std.sys.Random, s
     }
     let sin_red = conocido && !s.en_linea().contains(p.servidor)
     if !sin_red && s.grupo_nuevo is .Some(_) && !s.admite_grupos(p.servidor) { s.aviso = GRUPO_NO_DISPONIBLE; return }
-    let modo = Modo { permisos: s.permisos.clone(), plan: s.plan, copia, grupo: s.grupo_nuevo.clone() }
+    let modo = Modo { permisos: s.permisos.clone(), copia, grupo: s.grupo_nuevo.clone() }
     let x = InicioEnCola { proyecto: p.clave(), borrador: std.mem.take(mut s.borrador), modelo: d.eleccion.clone(), modo, fondo, base: s.eleccion.clone() }
     if conocido {
         x.hilo = uuid()
@@ -1719,6 +1718,7 @@ pub fn App.lanzar_pendiente(mut s: App) needs { std.sys.Fs, std.sys.Random, std.
                 let (aca, otras) = s.maquinas(p.servidor)
                 s.ultima = .Some(s.por_lanzar[i].base.clone() ?? c.sin_lugar(p.id, e, aca, otras))
             }
+            s.por_lanzar[i].carga = normalizar_interaccion(s.por_lanzar[i].carga)
             if s.por_lanzar[i].destino is .Some(_) && !s.guardar_inicios() { return }
             let inicio = s.por_lanzar.remove(i) ?? return
             let clave = s.clave_nueva()
@@ -1741,7 +1741,7 @@ pub fn App.pedir_vcs(mut s: App, move accion: AccionVcs) needs { std.sys.Fs, std
 pub fn actualizar(mut s: App, move msg: Msg)
     needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
     s.aplicar(move msg)
-    if !(s.modal is .Proveedor) && !(s.modal_tapado is .Proveedor) && s.conf.instancia.vuelta != 0 { s.conf.instancia = EdicionProveedor {} }
+    s.asegurar_proveedor_elegido()
     if !(s.elegir is .Nuevo) && s.enfocar_en == .Some(campo_de_proyectos()) {
         s.enfocar_en = .None
         s.enfocar = false
@@ -1815,6 +1815,7 @@ pub fn App.aplicar(mut s: App, move msg: Msg)
         .Ampliar { id } => s.ver_foto(id),
         .Visor { toque } => s.tocar_visor(toque),
         .Abrir { modal } => {
+            if s.modal is .Proveedor && s.conf.instancia.nueva && s.retiene_proveedor() { return }
             if s.modal is .Posponer { s.personalizado = .None }
             if modal is .Ninguno && s.modal is .Voz && s.voz.fase is .Modelo | .Bajando {
                 s.cancelar_voz()
@@ -1955,7 +1956,7 @@ pub fn App.aplicar(mut s: App, move msg: Msg)
             s.copiar_texto_plano(texto)
             s.copiado = texto
             s.copiado_desde = std.sys.Clock.now()
-            if s.modal is .Proveedor && s.conf.instancia.preparacion.consentir && s.copiado == s.conf.instancia.preparacion.enlace {
+            if s.editando_proveedor() && s.conf.instancia.preparacion.consentir && s.copiado == s.conf.instancia.preparacion.enlace {
                 s.preparar_proveedor(.Consentir)
             }
             // Desde un menú solo se copian enlaces. Al renombrar en la fila no hay ninguno abierto.
@@ -2434,6 +2435,11 @@ pub fn App.recibir_de_equipo(mut s: App, de: str, move a: Aviso) needs { std.sys
             if !(enlace is .EnLinea) {
                 s.equipos[i].config_recibida = false
                 s.equipos[i].acceso_equipos = .None
+                s.equipos[i].consultando_proveedores = false
+                if s.conf.instancia.servidor == de && s.conf.instancia.guardando {
+                    s.conf.instancia.guardando = false
+                    s.error_modal = "Connection lost. Check your changes before saving again."
+                }
                 s.revisar_reposicion(de)
                 s.cortar_salidas(de, "", enlace is .SinPermiso)
                 s.cortar_inicios(de, enlace is .SinPermiso)
@@ -2668,7 +2674,6 @@ pub fn App.contestado(mut s: App, clave: u64, error: str) needs { std.sys.Fs, st
                     if s.hilos[i].id != antes.id || s.hilos[i].servidor != antes.servidor { continue }
                     s.hilos[i].modelo = antes.modelo.clone()
                     s.hilos[i].permisos = antes.permisos.clone()
-                    s.hilos[i].plan = antes.plan
                 }
                 s.repensar()
             },
@@ -2773,6 +2778,15 @@ pub fn App.contestaron(mut s: App, de: str, que: Consulta, valor: str, error: st
         .Renombrado { vuelta } => s.llego_renombre(de, vuelta, error),
         .SalidaMcp { vuelta, carga } => s.llego_salida_mcp(de, vuelta, carga, error),
         .McpGuardado { vuelta } => s.llego_mcp(de, vuelta, error),
+        .ProveedoresActualizados => {
+            if s.equipo(de) is .Some(j) {
+                s.equipos[j].consultando_proveedores = false
+                if error.is_empty() {
+                    s.equipos[j].proveedores_comprobados = std.time.format_rfc3339(std.sys.Clock.wall())
+                    s.encargar(de, .Conocer)
+                } else { s.aviso = error.clone() }
+            }
+        },
         .ProveedorGuardado { vuelta } => s.llego_proveedor(de, vuelta, error),
         .PrepararProveedor { vuelta, instalacion, actualizar } => s.llego_preparacion(de, vuelta, if actualizar { .Actualizar } else if instalacion { .Instalar } else { .Acceder }, Contestacion { valor: valor.clone(), error: error.clone() }),
         .Guardado => {

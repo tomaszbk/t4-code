@@ -202,6 +202,7 @@ test "Usage: el servidor pregunta antes de leer lo de cada agente" {
     provide { std.sys.Host } {
         let b = Banco.nuevo("/h", "")
         b.vincular("s1", "Mac")
+        b.avisar(.AccesoEquipos { acceso: .Some(AccesoEquipos { proveedores: true }) })
         b.avisar(.Configurado { config: config_completa()? })
         b.tocar("cuerpo/barra/paginas/Usage")
         b.tocar("$PAGINA/cabeza/medida/Tokens")
@@ -236,7 +237,8 @@ test "Usage: el servidor pregunta antes de leer lo de cada agente" {
         b.tocar("$PAGINA/cabeza/volver")
         b.ajustes("Providers")
         b.mesa.app.ordenes.clear()
-        b.tocar("ajustes/centro/panel/lado/contenido-Providers/proveedores/grupo/p-claudeAgent/uso")
+        b.tocar("$LISTA_PROV/grupo/editor/detalle-claudeAgent/uso/cambiar")
+        b.tocar("$LISTA_PROV/grupo/editor/acciones/guardar")
         assert b.preguntado()[0].1.contains("\"instance\":{\"driver\":\"claudeAgent\",\"usageAccess\":\"allowed\"}")
     }
 }
@@ -396,6 +398,7 @@ test "Usage: volver a permitir solo la cuenta elegida, respetar política y volv
             let b = if movil { celular("") } else { banco_configurado()? }
             b.vincular("s2", "PC")
             b.avisar(.Configurado { config: config_de_uso("allowed")? })
+            b.avisar_de("s2", .AccesoEquipos { acceso: .Some(AccesoEquipos { proveedores: true }) })
             b.avisar_de("s2", .Configurado { config: config_de_uso("denied")? })
             b.tocar("cuerpo/barra/paginas/Usage")
             b.tocar(if movil { "cuerpo/pagina/que/junto/medida/Tokens" } else { "$PAGINA/cabeza/medida/Tokens" })

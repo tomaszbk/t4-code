@@ -5,6 +5,7 @@ void probar_tinta(void) {
     anotar();
     procesar(100);
     assert(tinta.ventana && tinta.escala > 0);
+    probar_flotante(tinta.ventana);
     for (int i = 0; i < 3; i++) {
         tinta.tipo = i;
         GdkEvent e = {.button = {.type = GDK_BUTTON_PRESS, .button = 1,

@@ -249,8 +249,11 @@ test "proveedores por instancia, proyecto, política y catálogo de la cuenta" {
     let e: Option<Eleccion> = .Some(elegir("work", "old"))
     let proyecto = modelos_por_proveedor(c, "p", e, [])
     assert [x.instancia.clone() for x in proyecto] == ["work", "muse", "oc", "fork"]
-    assert proyecto[0].filas[1].cual.modelo == "two" && proyecto[0].filas[1].es(e)
-    c.politica.permitidos = ["muse"]
+    assert [x.cual.modelo.clone() for x in proyecto[0].filas] == ["one", "auto", "custom"]
+    c.proveedores[0].ocultos.clear()
+    let visibles = modelos_por_proveedor(c, "p", e, [])
+    assert visibles[0].filas[1].cual.modelo == "two" && visibles[0].filas[1].es(e)
+    c.politica = PoliticaProveedores { limita_tipos: true, permitidos: ["muse"] }
     assert c.para_empezar("p", e) == .Some(elegir("muse", "default")) && c.para_empezar("", .None) is .None
 }
 
@@ -426,5 +429,25 @@ test "un modelo histórico no habilita un agente excluido ni el catálogo ACP" {
         assert c.proveedor(id) is .Some(_) && c.fijado("") is .None
         assert [g.instancia.clone() for g in modelos_por_proveedor(c, "", .Some(e.clone()), [])] == ids
         assert c.para_empezar("", .Some(e)) is .Some(x) && x.instancia == "codex"
+    }
+}
+
+test "el nombre corto del servidor prevalece en el compositor, el selector y los ajustes" {
+    provide { std.sys.Host } {
+        let b = banco_con_hilo()?
+        let c = leer_config(cur(r#"{"providers":[{"driver":"antigravity","instanceId":"antigravity","enabled":true,"status":"ready",
+            "models":[{"slug":"one","name":"Gemini 4 Neon","shortName":"Neon"},{"slug":"two","name":"Gemini Neon","shortName":"",
+            "capabilities":{"optionDescriptors":[{"id":"thought_level","role":"reasoning","type":"select","currentValue":"high","options":[{"id":"medium","label":"Medium"},{"id":"high","label":"High"}]}]}}]}],
+            "settings":{"providerInstances":{"antigravity":{"driver":"antigravity","enabled":true}}}}"#))?
+        b.avisar(.Configurado { config: c.clone() })
+        b.mesa.app.fijar_modelo(elegir("antigravity", "two"))
+        b.dibujar()
+        assert b.mesa.app.rotulo == "Neon" && b.se_ve("$COMP/controles/selector/detalle") && b.dice_en_pantalla("High")
+        b.avisar(.AccesoEquipos { acceso: .Some(AccesoEquipos { ajustes: true, proveedores: true }) })
+        b.ajustes("Providers")
+        for i in 0..2u64 {
+            assert c.rotulo(elegir("antigravity", c.proveedores[0].modelos[i].slug)) == "Neon"
+            assert b.mesa.app.modelos[0].filas[i].rotulo == "Neon" && b.mesa.app.conf.instancia.modelos[i].nombre == "Neon"
+        }
     }
 }

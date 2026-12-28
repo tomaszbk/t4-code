@@ -34,9 +34,9 @@ priv const EV_HTML_FALLO: i32 = 20
 priv const EV_TECLA_FISICA: i32 = 70
 priv const DICTADO: i32 = 50
 
-/// Los gestos que agrega `parches/ui-android-gestos.patch`; `ui.android` todavía no los nombra.
-priv const EV_LONG_PRESS: u32 = 271
-priv const EV_SWIPE: u32 = 272
+/// Códigos propios de EV_EXTERNAL en `parches/ui-android-gestos.patch`.
+priv const EV_LONG_PRESS: i32 = 80
+priv const EV_SWIPE: i32 = 81
 
 priv const CAJA_ORDENES: u32 = 0
 priv const CAJA_NOVEDADES: u32 = 1
@@ -182,7 +182,9 @@ pub fn al_abrir(guardado: [u8]) -> u64 {
         app.cargar_celular()
         // Cada selección deja una copia privada. Conservar las de borradores y respuestas.
         if std.sys.Env.var("TMPDIR") is .Some(cache) && !cache.is_empty() {
-            let _ = try app.limpiar_pegadas(std.path.join(cache, "adjuntos"))
+            app.limpiar_pegadas(std.path.join(cache, "adjuntos")) catch {
+                std.sys.IoError { .. } => std.sys.Stdio.eprintln("T4 could not clear cached attachments")
+            }
         }
         if app.movil.base_ocupada { Java.pedir(PEDIR_REINTENTO, []) }
         app.renovacion.lugar = lugar_de_versiones(carpeta, "")
@@ -286,20 +288,6 @@ priv fn Telefono.atender(mut t: Telefono, ev: ui.engine.HostEvent, datos: [u8])
             if !(m is .SecretoAdjunto { .. } | .Compositor { toque: .ConfirmarComentarioCita }) || (datos.len() >= 16 && std.bytes.load_u64_le(datos, 0) == t.id_campo.bits && std.bytes.load_u64_le(datos, 8) == t.editor.revision) {
                 t.hacer(move m)
             }
-        }
-    } else if ev.kind == EV_LONG_PRESS || ev.kind == EV_SWIPE {
-        let accion = if ev.kind == EV_SWIPE { t.mesa.app.al_deslizar(t.apretado, datos) } else { t.mesa.app.al_mantener(t.superficie.inner.window.pressed()) }
-        if move accion is .Some(m) {
-            // Sin esto, al levantar el dedo también se abriría el hilo.
-            ui.android.cancel(mut t.superficie.inner.window)
-            t.capturado = true
-            if ev.kind == EV_LONG_PRESS { Java.pedir(PEDIR_VIBRAR, []) }
-            t.hacer(move m)
-        } else if ev.kind == EV_LONG_PRESS && t.mesa.app.pasaje.pulsado is .Some(_) {
-            // Selección nativa en vivo: vibra suave y captura el dedo para extender el rango sin levantar.
-            t.capturado = true
-            Java.pedir(PEDIR_VIBRAR, [])
-            t.hacer(.Pasaje { toque: .Mantener })
         }
     } else if ev.kind == ui.engine.EV_KEY && ev.a == ui.engine.HOST_KEY_TAB && t.mesa.app.acepta_teclado() {
         // BloodView captura Tab antes de que llegue al editor, incluso con teclado físico.
@@ -432,6 +420,20 @@ priv fn Telefono.de_java(mut t: Telefono, que: i32, datos: [u8]) needs { Java, u
     }
     if que == EV_NOVEDADES {
         for n in move tomar_novedades() { t.hacer(.Red { novedad: move n }) }
+    } else if que == EV_LONG_PRESS || que == EV_SWIPE {
+        let accion = if que == EV_SWIPE { t.mesa.app.al_deslizar(t.apretado, datos) } else { t.mesa.app.al_mantener(t.superficie.inner.window.pressed()) }
+        if move accion is .Some(m) {
+            // Sin esto, al levantar el dedo también se abriría el hilo.
+            ui.android.cancel(mut t.superficie.inner.window)
+            t.capturado = true
+            if que == EV_LONG_PRESS { Java.pedir(PEDIR_VIBRAR, []) }
+            t.hacer(move m)
+        } else if que == EV_LONG_PRESS && t.mesa.app.pasaje.pulsado is .Some(_) {
+            // Selección nativa en vivo: vibra suave y captura el dedo para extender el rango sin levantar.
+            t.capturado = true
+            Java.pedir(PEDIR_VIBRAR, [])
+            t.hacer(.Pasaje { toque: .Mantener })
+        }
     } else if que == AVISO_HILO {
         t.mesa.app.movil.avisos.tocar(std.text.from_utf8_lossy(datos))
     } else if que == EV_ATRAS {

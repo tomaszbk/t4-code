@@ -14,7 +14,7 @@ priv fn admite_proveedor(tipo: str, local: bool) -> bool {
 }
 
 pub fn Instancia.admitida(i: Instancia) -> bool {
-    let local = i.tipo == "acpRegistry" && hay(std.json.Cursor.new(i.crudo), "config") is .Some(k) && txt(k, "source") == "local"
+    let local = i.tipo == "acpRegistry" && hay(std.json.Cursor.new(i.crudo), "config") is .Some(k) && txt(k, "source") == "local" && txt(k, "agentId").trim().is_empty()
     admite_proveedor(i.tipo, local)
 }
 
@@ -36,10 +36,9 @@ pub struct ModeloEnAjustes {
     pub nombre: str
     pub propio: bool
     pub oculto: bool
-    pub antes: bool
 }
 
-@derive(Copy, Eq) pub enum PasoProveedor { Tipo, Datos, Modelos, Quitar }
+@derive(Copy, Eq) pub enum PasoProveedor { Tipo, Datos, Quitar }
 
 pub struct EdicionProveedor {
     pub vuelta: u64 = 0
@@ -49,13 +48,25 @@ pub struct EdicionProveedor {
     pub nueva: bool = false
     pub paso: PasoProveedor = .Tipo
     pub campos: Vec<DatoProveedor> = []
+    pub color: str = ""
+    pub color_antes: str = ""
+    pub admite_color: bool = false
+    pub runtime: bool = false
+    pub filtro: str = ""
+    pub propios: Vec<str> = []
+    pub originales: Vec<str> = []
+    pub personalizados: bool = false
+    pub entorno: Vec<VariableProveedor> = []
+    pub nombres: Vec<str> = []
+    pub admite_entorno: bool = false
     pub acceso: str = ""
     pub acceso_antes: str = ""
     pub modelos: Vec<ModeloEnAjustes> = []
-    pub reordeno: bool = false
     pub guardando: bool = false
     pub recien_creada: bool = false
     pub refrescar: bool = false
+    pub anterior: str = ""
+    pub desplegado: str = ""
     pub api: EntradaProveedor = EntradaProveedor { nombre: "apiKey", titulo: "API key", oculta: true }
     pub api_guardada: bool = false
     pub preparacion: PreparacionProveedor = PreparacionProveedor {}
@@ -69,11 +80,29 @@ pub struct EdicionProveedor {
 
 pub enum ToqueProveedor {
     Nuevo
+    Refrescar
+    Deslizar { desde: u64 }
+    Equipo { servidor: str }
+    Volver
+    Descartar
+    DescartarAlta
+    Desplegar { clave: str }
+    CancelarConfirmacion
     Elegir { tipo: str, local: bool, gestionada: bool }
     Editar { id: str }
     Ir { paso: PasoProveedor }
     Escribir { clave: str, texto: str }
     Acceso
+    Color { valor: str }
+    Runtime
+    Filtrar { texto: str }
+    Todos { mostrar: bool }
+    AgregarModelo
+    QuitarModelo { cual: u64 }
+    AgregarVariable
+    QuitarVariable { cual: u64 }
+    Sensible { cual: u64 }
+    Valor { cual: u64, cambio: ui.FieldChange }
     Ocultar { cual: u64 }
     Subir { cual: u64 }
     Preparar { accion: AccionProveedor }
@@ -120,6 +149,12 @@ pub fn EdicionProveedor.dato(mut b: EdicionProveedor, campo: (str, str, str), te
 
 pub fn EdicionProveedor.escrito(b: EdicionProveedor, clave: str) -> str {
     if clave == "apiKey" { return b.api.visible() }
+    if clave == "filtro" { return b.filtro.clone() }
+    for i in 0..b.propios.len() { if clave == "propio-$i" { return b.propios[i].clone() } }
+    for i in 0..b.entorno.len() {
+        if clave == "nombre-$i" { return b.entorno[i].nombre.clone() }
+        if clave == "valor-$i" { return b.entorno[i].valor.visible() }
+    }
     for i in 0..b.preparacion.entradas.len() {
         if clave == "acceso-$i" { return b.preparacion.entradas[i].visible() }
     }
@@ -160,7 +195,6 @@ priv fn campos_del_agente(tipo: str, local: bool, gestionado: bool) -> Vec<(str,
             out.push(("idleCompaction", "Compact idle threads", "Use default"))
         }
     }
-    out.push(("customModels", "Custom model IDs", "Separate IDs with commas"))
     out
 }
 
@@ -170,7 +204,6 @@ priv fn EdicionProveedor.cargar(mut b: EdicionProveedor, c: Config, i: Instancia
     b.tipo = i.tipo.clone()
     b.explicita = !i.crudo.is_empty()
     b.editable = !c.politica.fijo("providerInstances.${i.id}") && c.politica.permite(i.tipo) && i.tipo != "grok"
-    b.puede_ordenar = !c.politica.fijo("providerModelPreferences.${i.id}")
     b.puede_usar = c.puede_cambiar_uso(i.tipo, i.id) && (ofrece_uso(i.tipo) || !i.acceso.is_empty())
     b.acceso = i.acceso.clone()
     b.acceso_antes = i.acceso.clone()
@@ -184,14 +217,27 @@ priv fn EdicionProveedor.cargar(mut b: EdicionProveedor, c: Config, i: Instancia
         if !c.politica.campos.contains((i.tipo.clone(), "displayName")) {
             b.dato(("displayName", if b.nueva && b.gestionada { "Account name" } else { "Display name" }, if b.gestionada { "Work" } else { nombre_de_agente(i.tipo) }), txt(raiz, "displayName"))
         }
+        b.admite_color = !c.politica.campos.contains((i.tipo.clone(), "accentColor"))
+        b.color = txt(raiz, "accentColor")
+        b.color_antes = b.color.clone()
+        b.admite_entorno = !c.politica.campos.contains((i.tipo.clone(), "environment"))
+        cada(raiz, "environment") { x =>
+            let variable = variable_proveedor(x)?
+            b.nombres.push(variable.nombre.clone())
+            b.entorno.push(variable)
+        }?
         if k.kind()? is .Object {
-            for d in campos_del_agente(i.tipo, b.local, b.gestionada) {
+            if i.tipo != "antigravity" {
+                b.personalizados = !c.politica.campos.contains((i.tipo.clone(), "config.customModels"))
+                b.propios = [m.0.clone() for m in modelos_propios(k)?]
+                b.originales = b.propios.clone()
+            }
+            for d in campos_del_agente(i.tipo, b.local, b.nueva && b.gestionada) {
                 if b.nueva && b.gestionada { continue }
                 if c.politica.campos.contains((i.tipo.clone(), "config.${d.0}")) { continue }
                 let texto = match d.0 {
                     "apiKey" => "",
                     "commandArgs" => std.text.join([a_un_renglon(a) for a in i.argumentos], " "),
-                    "customModels" => std.text.join([m.0.clone() for m in modelos_propios(k)?], ", "),
                     _ => txt(k, d.0),
                 }
                 if d.0 == "authMethod" && texto.is_empty() { texto = "oauth-personal" }
@@ -200,11 +246,17 @@ priv fn EdicionProveedor.cargar(mut b: EdicionProveedor, c: Config, i: Instancia
             }
         }
     }
-    if c.proveedor(i.id) is .Some(p) {
+    b.cargar_modelos(c)
+}
+
+priv fn EdicionProveedor.cargar_modelos(mut b: EdicionProveedor, c: Config) {
+    b.puede_ordenar = !c.politica.fijo("providerModelPreferences.${b.id}")
+    b.modelos.clear()
+    if c.proveedor(b.id) is .Some(p) {
         for j in p.orden_de_modelos() {
             let m = p.modelos[j]
             let oculto = p.ocultos.contains(m.slug)
-            b.modelos.push(ModeloEnAjustes { slug: m.slug.clone(), nombre: m.nombre.clone(), propio: m.propio, antes: oculto, oculto })
+            b.modelos.push(ModeloEnAjustes { slug: m.slug.clone(), nombre: nombre_corto_modelo(m, p.tipo), propio: m.propio, oculto })
         }
     }
 }
@@ -230,6 +282,21 @@ priv fn EdicionProveedor.problema(b: EdicionProveedor, c: Config, id: str) -> st
     } else if !(actual is .Some(i) && i.admitida() && i.tipo == b.tipo && (!b.explicita || !i.crudo.is_empty())) { return "This account was removed. Reopen Providers." }
     if !c.politica.permite(b.tipo) || c.politica.fijo("providerInstances.$id") || b.tipo == "grok" { return "Managed by your organization." }
     if b.paso is .Quitar { return "" }
+    if b.color != b.color_antes && c.politica.campos.contains((b.tipo.clone(), "accentColor")) { return "Accent color is managed." }
+    if b.cambio_entorno() {
+        if c.politica.campos.contains((b.tipo.clone(), "environment")) { return "Environment is managed." }
+        let error = b.validar_entorno()
+        if !error.is_empty() { return error }
+    }
+    if b.propios != b.originales {
+        if b.tipo == "antigravity" { return "Antigravity does not support custom models." }
+        if c.politica.campos.contains((b.tipo.clone(), "config.customModels")) { return "Custom models are managed." }
+        let vistos: Set<str> = Set.new()
+        for slug in b.propios {
+            if slug.trim().is_empty() || !vistos.insert(slug.trim()) { return "Enter a unique ID for each custom model." }
+            for m in b.modelos { if !m.propio && m.slug == slug.trim() { return "This model already exists." } }
+        }
+    }
     if b.acceso != b.acceso_antes && !c.puede_cambiar_uso(b.tipo, id) { return "Usage access is managed." }
     for d in b.campos {
         if d.texto == d.antes { continue }
@@ -277,7 +344,27 @@ priv fn EdicionProveedor.instancia(b: EdicionProveedor, crudo: str) -> str fails
         exterior.push("usageAccess")
         cambios.push(("usageAccess", js(b.acceso)))
     }
+    if b.color != b.color_antes {
+        exterior.push("accentColor")
+        if !b.color.is_empty() { cambios.push(("accentColor", js(b.color))) }
+    }
+    if b.cambio_entorno() {
+        exterior.push("environment")
+        cambios.push(("environment", b.entorno_json(crudo)?))
+    }
     let k = hay(std.json.Cursor.new(crudo), "config") ?? std.json.Cursor.new("{}")
+    if b.propios != b.originales {
+        let antes = modelos_propios(k)?
+        let lista: Vec<str> = []
+        for parte in b.propios {
+            let slug = parte.trim()
+            let valor = js(slug)
+            for m in antes { if m.0 == slug { valor = m.1.clone() } }
+            lista.push(valor)
+        }
+        interior.push("customModels")
+        config.push(("customModels", "[${std.text.join(lista, ",")}]"))
+    }
     for d in b.campos {
         let t = d.texto.trim()
         if d.clave == "id" || d.texto == d.antes { continue }
@@ -289,18 +376,6 @@ priv fn EdicionProveedor.instancia(b: EdicionProveedor, crudo: str) -> str fails
         interior.push(d.clave.clone())
         if d.clave == "commandArgs" {
             config.push(("commandArgs", "[${std.text.join([js(x) for x in partir_comando(t)], ",")}]"))
-        } else if d.clave == "customModels" {
-            let antes = modelos_propios(k)?
-            let lista: Vec<str> = []
-            let vistos: Set<str> = Set.new()
-            for parte in t.split(",") {
-                let slug = parte.trim()
-                if slug.is_empty() || !vistos.insert(slug.clone()) { continue }
-                let valor = js(slug)
-                for m in antes { if m.0 == slug { valor = m.1.clone() } }
-                lista.push(valor)
-            }
-            config.push(("customModels", "[${std.text.join(lista, ",")}]"))
         } else if !t.is_empty() { config.push((d.clave.clone(), js(t))) }
     }
     if !interior.is_empty() || !config.is_empty() {
@@ -314,16 +389,51 @@ priv fn EdicionProveedor.instancia(b: EdicionProveedor, crudo: str) -> str fails
     objeto(campos)
 }
 
-priv fn EdicionProveedor.parche(b: EdicionProveedor) -> str {
-    let campos: Vec<(str, str)> = []
+/// El catálogo se guarda por separado, aunque haya campos de la cuenta sin confirmar.
+priv fn EdicionProveedor.actualizar_modelos(mut b: EdicionProveedor, mut p: Proveedor, t: ToqueProveedor) -> str {
     let id = js(b.id)
-    let cambios = ["{\"provider\":$id,\"model\":${js(m.slug)},\"hidden\":${m.oculto}}" for m in b.modelos if m.antes != m.oculto]
-    if !cambios.is_empty() { campos.push(("setModelsHidden", "[${std.text.join(cambios, ",")}]")) }
-    if b.reordeno {
-        let orden = std.text.join([js(m.slug) for m in b.modelos], ",")
-        campos.push(("setProviderModelOrder", "{\"provider\":$id,\"modelOrder\":[$orden]}"))
+    if t is .Subir { cual } {
+        if cual == 0 || cual >= b.modelos.len() { return "" }
+        b.modelos.swap(cual, cual - 1)
+        p.orden = [m.slug.clone() for m in b.modelos]
+        let orden = std.text.join([js(slug) for slug in p.orden], ",")
+        return objeto([("setProviderModelOrder", "{\"provider\":$id,\"modelOrder\":[$orden]}")])
     }
-    objeto(campos)
+    let cambios: Vec<str> = []
+    for i in 0..b.modelos.len() {
+        let m = b.modelos[i]
+        if m.propio { continue }
+        let oculto = match t {
+            .Todos { mostrar } => !mostrar,
+            .Ocultar { cual } if cual == i => !m.oculto,
+            _ => continue,
+        }
+        if oculto == m.oculto { continue }
+        if oculto { p.ocultos.push(m.slug.clone()) } else { p.ocultos.retain { slug => slug != m.slug } }
+        cambios.push("{\"provider\":$id,\"model\":${js(m.slug)},\"hidden\":$oculto}")
+        b.modelos[i].oculto = oculto
+    }
+    if cambios.is_empty() { return "" }
+    objeto([("setModelsHidden", "[${std.text.join(cambios, ",")}]")])
+}
+
+priv fn App.guardar_modelos(mut s: App, equipo: u64, t: ToqueProveedor) {
+    let b = s.conf.instancia
+    let q = s.equipos[equipo]
+    if b.nueva || !(b.paso is .Datos) || !b.puede_ordenar || !q.preferencias_modelos() { return }
+    let .Some(c) = q.config.clone() else { return }
+    let id = b.id.clone()
+    if !c.admite_instancia(b.tipo, id) || !c.politica.permite(b.tipo) || c.politica.fijo("providerInstances.$id") || c.politica.fijo("providerModelPreferences.$id") { return }
+    let servidor = b.servidor.clone()
+    for p in mut c.proveedores {
+        if p.instancia != id || p.tipo != b.tipo { continue }
+        let parche = s.conf.instancia.actualizar_modelos(mut p, t)
+        if parche.is_empty() { return }
+        s.equipos[equipo].config = .Some(move c)
+        s.repensar()
+        s.encargar(servidor, .Preguntar { de: .Guardado, metodo: "server.updateSettings", carga: "{\"patch\":$parche}" })
+        return
+    }
 }
 
 /// La primera instalación toma el ID del agente. Las demás se pueden nombrar sin tocar la anterior.
@@ -335,33 +445,183 @@ priv fn Config.id_nuevo(c: Config, tipo: str) -> str {
     "$tipo-$n"
 }
 
-pub fn App.tocar_proveedor(mut s: App, move t: ToqueProveedor) needs { std.sys.Clock, std.sys.Random } {
-    if t is .Nuevo | .Editar { .. } {
+priv fn EdicionProveedor.cambio_datos(b: EdicionProveedor) -> bool {
+    if b.color != b.color_antes || b.cambio_entorno() || b.propios != b.originales { return true }
+    if !b.api.texto.is_empty() || b.acceso != b.acceso_antes { return true }
+    for d in b.campos { if d.texto != d.antes { return true } }
+    false
+}
+
+priv fn EdicionProveedor.cambio(b: EdicionProveedor) -> bool { b.nueva || b.cambio_datos() }
+
+pub fn App.editando_proveedor(s: App) -> bool {
+    s.conf.abierto && s.conf.seccion == .Some(.Proveedores) && !s.conf.instancia.nueva && !s.conf.instancia.id.is_empty()
+}
+
+priv const AVISO_PROVEEDOR: str = "Save or discard your changes before leaving this provider."
+
+pub fn App.alta_con_cambios(s: App) -> bool {
+    if !s.conf.instancia.nueva { return false }
+    if s.conf.instancia.cambio_datos() { return true }
+    for b in s.conf.altas { if b.cambio_datos() { return true } }
+    false
+}
+
+pub fn App.retiene_proveedor(mut s: App) -> bool {
+    if s.modal is .Proveedor && s.conf.instancia.nueva && (s.conf.instancia.guardando || s.alta_con_cambios()) {
+        s.error_modal = AVISO_PROVEEDOR
+        return true
+    }
+    if !s.editando_proveedor() || (!s.conf.instancia.guardando && !s.conf.instancia.cambio()) { return false }
+    s.error_modal = AVISO_PROVEEDOR
+    true
+}
+
+pub fn App.volver_de_proveedor(s: App) -> Option<Msg> {
+    if !s.editando_proveedor() { return .None }
+    let b = s.conf.instancia
+    if !b.desplegado.is_empty() { return .Some(prov(.Desplegar { clave: "" })) }
+    if b.paso is .Quitar || b.preparacion.confirmar_salida || b.preparacion.confirmar_quitar { return .Some(prov(.CancelarConfirmacion)) }
+    if s.movil.activo { .Some(prov(.Volver)) } else { .None }
+}
+
+pub fn App.campos_de_proveedores(s: App) -> Vec<CampoALaVista> {
+    if !s.editando_proveedor() {
+        let campos = s.campos_de_fuente()
+        let id = s.lugar_de_ajustes().child("contenido-Providers").child("avanzados").child("grupo").child("estado").child("cual").child("entrada").child("segundos")
+        campos.push(CampoALaVista { id, cual: .Proveedor { clave: "intervalo" } })
+        return campos
+    }
+    let b = s.conf.instancia
+    let panel = s.lugar_de_ajustes().child("editor").child("detalle-${b.id}")
+    let out: Vec<CampoALaVista> = []
+    out.push(CampoALaVista { id: panel.child("buscar").child("filtro"), cual: .Proveedor { clave: "filtro" } })
+    for j in 0..b.propios.len() { out.push(CampoALaVista { id: panel.child("personalizado-$j").child("modelo"), cual: .Proveedor { clave: "propio-$j" } }) }
+    for j in 0..b.entorno.len() {
+        for clave in ["nombre", "valor"] { out.push(CampoALaVista { id: panel.child("variable-$j").child(clave), cual: .Proveedor { clave: "$clave-$j" } }) }
+    }
+    for d in b.campos {
+        if !b.mostrar_campo(d) || !opciones_de_instancia(d.clave).is_empty() { continue }
+        let padre = if d.clave.starts_with("acceso-") { "preparacion" } else { "campo-${d.clave}" }
+        out.push(CampoALaVista { id: panel.child(padre).child(d.clave), cual: .Proveedor { clave: d.clave.clone() } })
+    }
+    out
+}
+
+priv fn App.seleccionar_proveedor(mut s: App, servidor: str, c: Config, id: str) {
+    let i = c.instancia_de(id) ?? return
+    if !i.admitida() { return }
+    let b = EdicionProveedor { servidor: servidor.clone(), vuelta: s.clave_nueva() }
+    try { b.cargar(c, i)? } catch { std.json.Bad { .. } => { s.aviso = "Could not read this provider."; return } }
+    s.conf.instancia = move b
+    s.error_modal = ""
+    s.descubrir_preparacion()
+}
+
+/// Una lectura tardía o un cambio de computadora no deben llevar el borrador a otra cuenta.
+pub fn App.asegurar_proveedor_elegido(mut s: App) {
+    if s.modal is .Proveedor || s.modal_tapado is .Proveedor { return }
+    let en_panel = s.conf.abierto && s.conf.seccion == .Some(.Proveedores)
+    if en_panel && s.editando_proveedor() && (s.conf.instancia.guardando || s.conf.instancia.cambio()) {
+        s.conf.equipo = s.conf.instancia.servidor.clone()
+        return
+    }
+    s.conf.altas.clear()
+    if !en_panel && s.conf.instancia.servidor.is_empty() { return }
+    let equipo: Option<u64> = if en_panel { s.equipo_a_configurar() } else { .None }
+    let servidor = if equipo is .Some(i) && s.equipos[i].enlace is .EnLinea { s.equipos[i].servidor.id.clone() } else { "" }
+    let misma = servidor == s.conf.instancia.servidor
+    if misma && !s.conf.instancia.nueva && (!s.conf.instancia.id.is_empty() || s.movil.activo) { return }
+    let anterior = if misma { s.conf.instancia.anterior.clone() } else { "" }
+    if !misma || s.conf.instancia.nueva {
+        s.conf.instancia = EdicionProveedor { servidor: servidor.clone() }
+        if s.modal is .Ninguno { s.error_modal = "" }
+    }
+    if servidor.is_empty() || s.movil.activo { return }
+    let j = equipo ?? return
+    let .Some(c) = s.equipos[j].config else { return }
+    for p in c.para_ajustar() {
+        let id = if !anterior.is_empty() && c.instancia_de(anterior) is .Some(i) && i.admitida() { anterior.clone() } else { p.instancia.clone() }
+        s.seleccionar_proveedor(servidor, c, id)
+        break
+    }
+}
+
+pub fn App.tocar_proveedor(mut s: App, move t: ToqueProveedor) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    if !s.conf.abierto || s.conf.seccion != .Some(.Proveedores) { return }
+    if t is .Escribir { clave: "intervalo", texto } { s.editar_intervalo(texto); return }
+    if t is .Deslizar { desde } { s.conf.primer_equipo = desde; return }
+    if t is .Refrescar {
+        let j = s.equipo_a_configurar() ?? return
+        if !s.equipos[j].puede_refrescar() || s.equipos[j].consultando_proveedores { return }
+        s.equipos[j].consultando_proveedores = true
+        s.encargar(s.equipos[j].servidor.id.clone(), .Preguntar {
+            de: .ProveedoresActualizados, metodo: "server.refreshProviders", carga: r#"{"refreshModels":true,"reloadSecrets":true}"#
+        })
+        return
+    }
+    if s.conf.instancia.guardando { return }
+    if t is .Nuevo | .Editar { .. } | .Volver | .Equipo { .. } {
+        if !(s.modal is .Ninguno) { return }
+        if t is .Editar { id } && s.conf.instancia.id == id { return }
+        if s.retiene_proveedor() { return }
+        if t is .Equipo { servidor } { s.tocar_ajustes(.DeEquipo { servidor: servidor.clone() }); return }
         let j = s.equipo_a_configurar() ?? return
         let servidor = s.equipos[j].servidor.id.clone()
         if !s.conectada_a(servidor) { return }
-        let .Some(c) = s.equipos[j].config.clone() else { return }
-        let b = EdicionProveedor { servidor, vuelta: s.clave_nueva(), nueva: t is .Nuevo }
-        if t is .Editar { id } {
-            let i = c.instancia_de(id) ?? return
-            if !i.admitida() { return }
-            try { b.cargar(c, i)? } catch { std.json.Bad { .. } => { s.aviso = "Could not read this provider."; return } }
+        let .Some(c) = s.equipos[j].config else { return }
+        if t is .Editar { id } { s.seleccionar_proveedor(servidor, c, id); return }
+        if t is .Volver {
+            s.conf.instancia = EdicionProveedor { servidor }
+        } else {
+            if !s.equipos[j].administra_proveedores() || !c.admite_altas() { return }
+            s.conf.instancia = EdicionProveedor { servidor, vuelta: s.clave_nueva(), nueva: true, anterior: s.conf.instancia.id.clone() }
+            s.modal = .Proveedor
         }
-        s.conf.instancia = move b
-        s.modal = .Proveedor
         s.error_modal = ""
-        if t is .Editar { .. } { s.descubrir_preparacion() }
         return
     }
-    if !(s.modal is .Proveedor) || s.conf.instancia.guardando { return }
+    if !(s.modal is .Proveedor) && !s.editando_proveedor() { return }
+    let equipo = s.equipo(s.conf.instancia.servidor) ?? return
+    let q = s.equipos[equipo]
+    if !(t is .Descartar | .DescartarAlta | .CancelarConfirmacion | .Filtrar { .. } | .Runtime) && (!q.administra_proveedores() || !s.conf.instancia.editable) { return }
+    if t is .Acceso && !s.conf.instancia.puede_usar { return }
+    if t is .Ir { paso: .Quitar } && s.retiene_proveedor() { return }
     s.error_modal = ""
+    if t is .Todos { .. } | .Ocultar { .. } | .Subir { .. } { s.guardar_modelos(equipo, t); return }
     match move t {
-        .Nuevo | .Editar { .. } => (),
+        .Nuevo | .Editar { .. } | .Volver | .Refrescar | .Deslizar { .. } | .Equipo { .. } => (),
+        .DescartarAlta => if s.modal is .Proveedor && s.conf.instancia.nueva {
+            s.modal = .Ninguno
+            s.conf.altas.clear()
+        },
+        .Descartar => {
+            let b = s.conf.instancia
+            if s.config_de(b.servidor) is .Some(c) && c.instancia_de(b.id) is .Some(i) && i.tipo == b.tipo && i.admitida() { s.recargar_proveedor(c) }
+            else { s.conf.instancia = EdicionProveedor {} }
+        },
+        .Desplegar { clave } => { s.conf.instancia.desplegado = if s.conf.instancia.desplegado == clave { "" } else { clave } },
+        .CancelarConfirmacion => {
+            s.conf.instancia.paso = .Datos
+            s.conf.instancia.preparacion.confirmar_salida = false
+            s.conf.instancia.preparacion.confirmar_quitar = false
+        },
         .Elegir { tipo, local, gestionada } => {
             let servidor = s.conf.instancia.servidor.clone()
             let c = s.config_de(servidor) ?? return
-            if !c.politica.permite(tipo) || !admite_proveedor(tipo, local) || (gestionada && tipo != "codex") { return }
-            let b = EdicionProveedor { servidor, vuelta: s.clave_nueva(), nueva: true, local, gestionada }
+            if !s.conf.instancia.nueva || !c.politica.permite(tipo) || !admite_proveedor(tipo, local) || (gestionada && tipo != "codex") { return }
+            if !s.conf.instancia.tipo.is_empty() {
+                s.conf.altas.retain { x => x.tipo != s.conf.instancia.tipo || x.gestionada != s.conf.instancia.gestionada }
+                s.conf.altas.push(s.conf.instancia.clone())
+            }
+            for j in 0..s.conf.altas.len() {
+                if s.conf.altas[j].tipo == tipo && s.conf.altas[j].gestionada == gestionada {
+                    let borrador = s.conf.altas.remove(j) ?? return
+                    s.conf.instancia = EdicionProveedor { paso: .Datos, desplegado: "", ..borrador }
+                    return
+                }
+            }
+            let b = EdicionProveedor { servidor, vuelta: s.clave_nueva(), nueva: true, local, gestionada, anterior: s.conf.instancia.anterior.clone() }
             let id = if gestionada { "codex_${uuid()}" } else { c.id_nuevo(tipo) }
             let i = Instancia { id, tipo: tipo.clone(), prendida: true, argumentos: [] }
             try { b.cargar(c, i)? } catch { std.json.Bad { .. } => return }
@@ -372,7 +632,38 @@ pub fn App.tocar_proveedor(mut s: App, move t: ToqueProveedor) needs { std.sys.C
             s.error_modal = s.conf.instancia.api.editar(cambio)
         },
         .Entrada { indice, cambio } => s.conf.instancia.preparacion.editar_entrada(indice, cambio),
+        .Runtime => { s.conf.instancia.runtime = !s.conf.instancia.runtime },
+        .Color { valor } => if s.conf.instancia.admite_color { s.conf.instancia.color = valor },
+        .Filtrar { texto } => { s.conf.instancia.filtro = texto },
+        .Todos { .. } | .Ocultar { .. } | .Subir { .. } => (),
+        .AgregarModelo => if s.conf.instancia.personalizados { s.conf.instancia.filtro = ""; s.conf.instancia.propios.push("") },
+        .QuitarModelo { cual } => if s.conf.instancia.personalizados { let _ = s.conf.instancia.propios.remove(cual) ?? return },
+        .AgregarVariable => if s.conf.instancia.admite_entorno { s.conf.instancia.entorno.push(VariableProveedor {}) },
+        .QuitarVariable { cual } => if s.conf.instancia.admite_entorno { let _ = s.conf.instancia.entorno.remove(cual) ?? return },
+        .Sensible { cual } => if s.conf.instancia.admite_entorno && cual < s.conf.instancia.entorno.len() {
+            s.conf.instancia.entorno[cual].valor.oculta = !s.conf.instancia.entorno[cual].valor.oculta
+        },
+        .Valor { cual, cambio } => if s.conf.instancia.admite_entorno && cual < s.conf.instancia.entorno.len() {
+            s.error_modal = s.conf.instancia.entorno[cual].valor.editar(cambio)
+        },
         .Escribir { clave, texto } => {
+            if clave == "filtro" { s.conf.instancia.filtro = texto; return }
+            if s.conf.instancia.personalizados {
+                for i in 0..s.conf.instancia.propios.len() {
+                    if clave == "propio-$i" { s.conf.instancia.propios[i] = texto; return }
+                }
+            }
+            if s.conf.instancia.admite_entorno {
+                for i in 0..s.conf.instancia.entorno.len() {
+                    if clave == "nombre-$i" { s.conf.instancia.entorno[i].nombre = texto; return }
+                    if clave == "valor-$i" {
+                        let cambio = s.conf.instancia.entorno[i].valor.cambio_movil(texto)
+                        s.error_modal = s.conf.instancia.entorno[i].valor.editar(cambio)
+                        return
+                    }
+                }
+            }
+            s.conf.instancia.desplegado = ""
             if clave == "apiKey" {
                 let cambio = s.conf.instancia.api.cambio_movil(texto)
                 s.error_modal = s.conf.instancia.api.editar(cambio)
@@ -382,13 +673,6 @@ pub fn App.tocar_proveedor(mut s: App, move t: ToqueProveedor) needs { std.sys.C
             for d in mut s.conf.instancia.campos { if d.clave == clave { d.texto = texto.clone() } }
         },
         .Acceso => { s.conf.instancia.acceso = if s.conf.instancia.acceso == "allowed" { "denied" } else { "allowed" } },
-        .Ocultar { cual } => if cual < s.conf.instancia.modelos.len() && !s.conf.instancia.modelos[cual].propio {
-            s.conf.instancia.modelos[cual].oculto = !s.conf.instancia.modelos[cual].oculto
-        },
-        .Subir { cual } => if cual > 0 && cual < s.conf.instancia.modelos.len() {
-            s.conf.instancia.modelos.swap(cual, cual - 1)
-            s.conf.instancia.reordeno = true
-        },
         .Preparar { accion } => s.preparar_proveedor(accion),
         .Guardar => s.guardar_proveedor(),
     }
@@ -402,10 +686,9 @@ priv fn App.guardar_proveedor(mut s: App) {
     if !s.conectada_a(b.servidor) { s.error_modal = "Not connected"; return }
     s.error_modal = b.problema(c, id)
     if !s.error_modal.is_empty() { return }
-    let parche = if b.paso is .Quitar { "{}" } else { b.parche() }
-    if parche != "{}" && c.politica.fijo("providerModelPreferences.$id") { s.error_modal = "Model preferences are managed."; return }
-    let cambia = b.nueva || !b.api.texto.is_empty() || b.acceso != b.acceso_antes
-    for d in b.campos { if d.texto != d.antes { cambia = true } }
+    let j = s.equipo(b.servidor) ?? return
+    if !s.equipos[j].administra_proveedores() { return }
+    let cambia = b.nueva || b.cambio_datos()
     let mutacion = ""
     if b.paso is .Quitar {
         if b.nueva || !b.explicita { return }
@@ -415,48 +698,75 @@ priv fn App.guardar_proveedor(mut s: App) {
         let valor = try { b.instancia(crudo)? } catch { std.json.Bad { .. } => { s.error_modal = "Could not update this provider."; return } }
         let operacion = if b.nueva { "create" } else { "upsert" }
         mutacion = ",\"providerInstanceMutation\":{\"operation\":\"$operacion\",\"instanceId\":${js(id)},\"instance\":$valor}"
-    } else if parche == "{}" {
-        s.modal = .Ninguno
-        return
-    }
+    } else { return }
     if b.nueva { s.conf.instancia.id = id.clone() }
     s.conf.instancia.guardando = true
-    s.encargar(b.servidor, .Preguntar { de: .ProveedorGuardado { vuelta: b.vuelta }, metodo: "server.updateSettings", carga: "{\"patch\":$parche$mutacion}" })
+    s.encargar(b.servidor, .Preguntar { de: .ProveedorGuardado { vuelta: b.vuelta }, metodo: "server.updateSettings", carga: "{\"patch\":{}$mutacion}" })
 }
 
 pub fn App.llego_proveedor(mut s: App, de: str, vuelta: u64, error: str) needs { std.sys.Fs, std.sys.Clock } {
-    if s.modal is .Proveedor && vuelta == s.conf.instancia.vuelta && de == s.conf.instancia.servidor {
+    if s.conf.instancia.guardando && (s.modal is .Proveedor || s.editando_proveedor()) && vuelta == s.conf.instancia.vuelta && de == s.conf.instancia.servidor {
         s.conf.instancia.guardando = false
         if error.is_empty() {
+            if s.conf.instancia.acceso != s.conf.instancia.acceso_antes && !s.uso.tramos.is_empty() { s.pedir_consumo() }
+            s.error_modal = ""
             if s.conf.instancia.nueva {
+                s.conf.altas.clear()
+                s.conf.instancia.aceptar_campos()
                 s.conf.instancia.recien_creada = true
                 s.conf.instancia.nueva = false
                 s.conf.instancia.campos.clear()
                 std.text.zeroize(mut s.conf.instancia.api.texto)
                 s.conf.instancia.preparacion.ultimo_sondeo = std.sys.Clock.now()
-            } else { s.modal = .Ninguno }
-            if s.conf.instancia.acceso != s.conf.instancia.acceso_antes && !s.uso.tramos.is_empty() { s.pedir_consumo() }
+            } else {
+                s.conf.instancia.paso = .Datos
+                for d in mut s.conf.instancia.campos { d.antes = d.texto.clone() }
+                s.conf.instancia.aceptar_campos()
+                s.conf.instancia.acceso_antes = s.conf.instancia.acceso.clone()
+                std.text.zeroize(mut s.conf.instancia.api.texto)
+                s.conf.instancia.api = EntradaProveedor { nombre: "apiKey", titulo: "API key", oculta: true }
+            }
         } else { s.error_modal = error.clone() }
     } else if !error.is_empty() { s.aviso = error.clone() }
     s.encargar(de, .Conocer)
 }
 
+/// Leer ajustes o descartar un borrador no interrumpe una descarga ni borra la respuesta de autenticación.
+priv fn App.recargar_proveedor(mut s: App, c: Config) {
+    let b = s.conf.instancia
+    let i = c.instancia_de(b.id) ?? return
+    if !i.admitida() || b.tipo != i.tipo { return }
+    let editor = EdicionProveedor { servidor: b.servidor.clone(), vuelta: b.vuelta, refrescar: b.refrescar }
+    try { editor.cargar(c, i)? } catch { std.json.Bad { .. } => { s.error_modal = "Could not read this provider."; return } }
+    editor.runtime = b.runtime
+    editor.filtro = b.filtro.clone()
+    editor.preparacion = b.preparacion.clone()
+    editor.registrar_entradas()
+    s.conf.instancia = move editor
+}
+
 /// La instancia creada puede tardar una lectura más que el guardado en aparecer en el diagnóstico.
 pub fn App.continuar_preparacion(mut s: App, de: str) {
-    if !(s.modal is .Proveedor) || s.conf.instancia.servidor != de { return }
+    if s.conf.instancia.servidor != de { return }
+    if !s.editando_proveedor() { return }
     let b = s.conf.instancia
     let c = s.config_de(de) ?? return
-    let p = c.proveedor(b.id) ?? return
-    if p.tipo != b.tipo { return }
     if b.recien_creada {
-        let i = c.instancia_de(b.id) ?? return
-        if !i.admitida() { return }
-        let editor = EdicionProveedor { servidor: de.clone(), vuelta: s.clave_nueva() }
-        try { editor.cargar(c, i)? } catch { std.json.Bad { .. } => { s.error_modal = "Could not read this provider."; return } }
-        s.conf.instancia = move editor
-        s.descubrir_preparacion()
-    } else if b.preparacion.instalacion && b.preparacion.fase == "succeeded" {
-        // El inventario del servidor puede tardar más que la instalación.
+        if c.proveedor(b.id) is .Some(p) && p.tipo == b.tipo {
+            let id = b.id.clone()
+            s.seleccionar_proveedor(de, c, id)
+        }
+        return
+    }
+    if !(c.instancia_de(b.id) is .Some(i) && i.tipo == b.tipo && i.admitida()) {
+        if b.cambio() || b.guardando { s.error_modal = "This provider is no longer available. Discard to continue."; return }
+        s.conf.instancia = EdicionProveedor { servidor: de.clone() }
+        return
+    }
+    if !b.guardando && !b.cambio() && b.paso is .Datos && b.desplegado.is_empty() { s.recargar_proveedor(c) }
+    else { s.conf.instancia.cargar_modelos(c) }
+    let p = c.proveedor(s.conf.instancia.id) ?? return
+    if s.conf.instancia.preparacion.instalacion && s.conf.instancia.preparacion.fase == "succeeded" {
         s.conf.instancia.refrescar = !p.instalado
         if p.instalado && p.programa.autenticar && p.sesion != "authenticated" { s.preparar_proveedor(.Cuenta) }
     }
@@ -475,32 +785,6 @@ priv fn ofrece_uso(tipo: str) -> bool {
     tipo is "codex" | "claudeAgent" | "antigravity" | "muse"
 }
 
-priv fn elegir_tipo(s: App, e: Estilos, mut v: ui.View<Msg>) {
-    let i = s.equipo(s.conf.instancia.servidor) ?? return
-    let .Some(c) = s.equipos[i].config else { return }
-    for tipo in TIPOS_QUE_SE_AGREGAN {
-        if !c.politica.permite(tipo) { continue }
-        if tipo == "codex" { opcion_de_lista(e, ("chatgpt", "ChatGPT", "Codex with your ChatGPT subscription"), .Codex, false, prov(.Elegir { tipo: "codex", local: false, gestionada: true }), mut v) }
-        opcion_de_lista(e, (tipo.clone(), nombre_de_agente(tipo), if tipo == "muse" { "Meta" } else { "" }), logo_de(tipo), false, prov(.Elegir { tipo: tipo.clone(), local: false, gestionada: false }), mut v)
-    }
-    if c.politica.permite("acpRegistry") { opcion_de_lista(e, ("local", "Local ACP command", ""), .Terminal, false, prov(.Elegir { tipo: "acpRegistry", local: true, gestionada: false }), mut v) }
-}
-
-priv fn editar_modelos(b: EdicionProveedor, e: Estilos, mut v: ui.View<Msg>) {
-    v.row("volver", ui.Box { w: .Fill, align: .Center, gap: 8.0 }) { mut v =>
-        v.text_box("titulo", "Show in the model picker", .Fill, .Hug, e.apagado)
-        v.button_styled("listo", "Done", e.boton, prov(.Ir { paso: .Datos }))
-    }
-    for j in 0..b.modelos.len() {
-        let m = b.modelos[j]
-        v.row("m-${m.slug}", ui.Box { w: .Fill, min_h: if e.movil { 44.0 } else { 32.0 }, align: .Center, gap: 8.0 }) { mut v =>
-            v.text_box("nombre", m.nombre, .Fill, .Hug, e.chico)
-            if j > 0 { boton_icono(e, "subir", .Arriba, .Apagado, "Move up", false, prov(.Subir { cual: j }), mut v) }
-            if m.propio { v.text("propio", "Custom", e.tenue) } else { interruptor(!m.oculto, prov(.Ocultar { cual: j }), e, mut v) }
-        }
-    }
-}
-
 priv fn opciones_de_instancia(clave: str) -> Vec<(str, str)> {
     match clave {
         "authMethod" => [("oauth-personal", "Google account"), ("oauth-business", "Gemini Enterprise"), ("gemini-api-key", "Gemini API key"), ("agent-platform", "Agent Platform (Vertex AI)")],
@@ -509,61 +793,336 @@ priv fn opciones_de_instancia(clave: str) -> Vec<(str, str)> {
     }
 }
 
-priv fn modal_proveedor(s: App, e: Estilos, mut v: ui.View<Msg>) {
-    let b = s.conf.instancia
-    if b.paso is .Tipo { elegir_tipo(s, e, mut v); return }
-    if b.recien_creada {
-        v.text_box("configurando", "Checking ${nombre_de_agente(b.tipo)} on ${s.nombre_de_equipo(b.servidor)}…", .Fill, .Hug, e.apagado)
-        v.button_styled("cerrar", "Finish later", e.boton, .Abrir { modal: .Ninguno })
+priv fn EdicionProveedor.mostrar_campo(b: EdicionProveedor, d: DatoProveedor) -> bool {
+    if b.tipo != "antigravity" { return true }
+    let metodo = b.escrito("authMethod")
+    if d.clave == "apiKey" { return metodo is "gemini-api-key" | "agent-platform" }
+    if d.clave is "gcpProject" | "gcpLocation" && d.texto.is_empty() { return metodo is "oauth-business" | "agent-platform" }
+    true
+}
+
+priv fn entrada_de_proveedor(b: EdicionProveedor, e: Estilos, d: DatoProveedor, mut v: ui.View<Msg>) {
+    let clave = d.clave.clone()
+    if !b.editable {
+        v.text_box(clave, if d.texto.is_empty() { d.ayuda } else { d.texto }, .Fill, .Hug, e.tenue)
         return
     }
-    if b.paso is .Modelos { editar_modelos(b, e, mut v); return }
+    if clave == "apiKey" {
+        let valor = b.api.visible()
+        let campo = ui.TextField { value: valor.clone(), selection: b.api.seleccion, rev: b.api.revision, read_only: b.guardando }
+        v.text_field(clave, if b.api_guardada { "Saved · enter a replacement" } else { d.ayuda }, campo, e.spec(valor), { move cambio => prov(.ClaveApi { cambio }) })
+        return
+    }
+    let opciones = opciones_de_instancia(clave)
+    if !opciones.is_empty() {
+        let nombre = d.ayuda.clone()
+        for o in opciones { if o.0 == d.texto { nombre = o.1.clone() } }
+        boton_de_lista(e, clave, (.None, nombre, b.desplegado == clave), prov(.Desplegar { clave: clave.clone() }), mut v)
+        return
+    }
+    v.field(d.clave, d.ayuda, d.texto, e.spec(d.texto), { move t => prov(.Escribir { clave: clave.clone(), texto: t }) })
+}
+
+priv fn campo_proveedor(b: EdicionProveedor, e: Estilos, d: DatoProveedor, mut v: ui.View<Msg>) {
+    if !b.mostrar_campo(d) || d.clave.starts_with("acceso-") { return }
+    let clave = d.clave
+    if b.nueva {
+        v.text_box("rotulo-$clave", d.titulo, .Fill, .Hug, e.ajuste)
+        entrada_de_proveedor(b, e, d, mut v)
+    } else {
+        let pad = ui.Insets.xy(e.orilla_de_fila(), 10.0)
+        if clave == "displayName" {
+            v.row("campo-$clave", ui.Box { w: .Fill, align: .Center, gap: 8.0, pad }) { mut v =>
+                v.text("titulo", d.titulo, e.ajuste)
+                muestra_color(b, e, mut v)
+                entrada_de_proveedor(b, e, d, mut v)
+            }
+            colores_proveedor(b, e, mut v)
+        } else if e.ancho_detalle() < 410.0 * e.k {
+            v.col("campo-$clave", ui.Box { w: .Fill, gap: 6.0, pad }) { mut v =>
+                v.text("titulo", d.titulo, e.ajuste)
+                entrada_de_proveedor(b, e, d, mut v)
+            }
+        } else {
+            v.row("campo-$clave", ui.Box { w: .Fill, align: .Center, gap: 12.0, pad }) { mut v =>
+                v.text_box("titulo", d.titulo, .Fixed { pt: e.ancho_detalle() * 0.4 }, .Hug, e.ajuste)
+                entrada_de_proveedor(b, e, d, mut v)
+            }
+        }
+    }
+    if b.editable && b.desplegado == clave {
+        v.col("opciones-$clave", ui.Box { w: .Fill, gap: 2.0, pad: ui.Insets.xy(e.orilla_de_fila(), 4.0) }) { mut v =>
+            for o in opciones_de_instancia(clave) {
+                v.row(o.0, ui.Box { w: .Fill, min_h: if e.movil { 44.0 } else { 30.0 }, align: .Center, style: if d.texto == o.0 { e.fila_elegida } else { e.fila } }) { mut v =>
+                    v.on_click(prov(.Escribir { clave: clave.clone(), texto: o.0.clone() }))
+                    v.text_box("nombre", o.1, .Fill, .Hug, e.chico)
+                    if d.texto == o.0 { icono(e, "marca", .Tilde, .Texto, 14.0, mut v) }
+                }
+            }
+        }
+    }
+}
+
+priv fn dividir_proveedor(e: Estilos, clave: str, mut v: ui.View<Msg>) {
+    v.rect("raya-$clave", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: e.raya })
+}
+
+priv fn titulo_proveedor(e: Estilos, titulo: str, mut v: ui.View<Msg>) {
+    dividir_proveedor(e, titulo, mut v)
+    let estilo = v.style(ui.Style { pad: ui.Insets { left: e.orilla_de_fila(), top: 18.0, bottom: 6.0 }, ..v.lookup_style(e.rotulo) })
+    v.text_box(titulo, titulo, .Fill, .Hug, estilo)
+}
+
+priv fn editar_modelos(b: EdicionProveedor, e: Estilos, mut v: ui.View<Msg>) {
+    if !b.personalizados && b.modelos.is_empty() && b.propios.is_empty() { return }
+    titulo_proveedor(e, "Models", mut v)
+    let pad = ui.Insets.xy(e.orilla_de_fila(), 5.0)
+    let filtro = b.filtro.trim().lower()
+    if !b.modelos.is_empty() || !b.propios.is_empty() {
+        v.row("buscar", ui.Box { w: .Fill, gap: 6.0, align: .Center, pad }) { mut v =>
+            v.field("filtro", "Filter models…", b.filtro, e.spec(b.filtro), { move texto => prov(.Filtrar { texto }) })
+            if !filtro.is_empty() { v.on_key(.Escape, ui.Mods {}, prov(.Filtrar { texto: "" })) }
+            if b.puede_ordenar && b.editable && !b.modelos.is_empty() {
+                v.button_styled("mostrar", "Show all", e.tramo, prov(.Todos { mostrar: true }))
+                v.button_styled("ocultar", "Hide all", e.tramo, prov(.Todos { mostrar: false }))
+            }
+        }
+    }
+    for j in 0..b.modelos.len() {
+        let m = b.modelos[j]
+        if m.propio && b.originales.contains(m.slug) { continue }
+        if !m.nombre.lower().contains(filtro) && !m.slug.lower().contains(filtro) { continue }
+        v.row("m-${m.slug}", ui.Box { w: .Fill, min_h: if e.movil { 48.0 } else { 32.0 }, align: .Center, gap: 8.0, pad }) { mut v =>
+            v.text_box("nombre", m.nombre, .Fill, .Hug, if m.oculto { e.tenue } else { e.chico })
+            let habilitado = b.puede_ordenar && b.editable
+            if habilitado && j > 0 && filtro.is_empty() { boton_icono(e, "subir", .Arriba, .Apagado, "Move up", false, prov(.Subir { cual: j }), mut v) }
+            if m.propio { v.text("propio", "Custom", e.tenue) }
+            else { interruptor_habilitado(!m.oculto, if habilitado { .Some(prov(.Ocultar { cual: j })) } else { .None }, e, mut v) }
+        }
+    }
+    for j in 0..b.propios.len() {
+        let slug = b.propios[j]
+        if !slug.lower().contains(filtro) { continue }
+        v.row("personalizado-$j", ui.Box { w: .Fill, align: .Center, gap: 8.0, pad }) { mut v =>
+            if !b.editable || !b.personalizados { v.text_box("nombre", slug, .Fill, .Hug, e.chico); return }
+            v.field("modelo", "Model ID", slug, e.spec(slug), { move texto => prov(.Escribir { clave: "propio-$j", texto }) })
+            boton_icono(e, "quitar", .Cerrar, .Apagado, "Remove custom model", false, prov(.QuitarModelo { cual: j }), mut v)
+        }
+    }
+    if b.editable && b.personalizados {
+        v.row("personalizados", ui.Box { w: .Fill, pad }) { mut v => v.button_styled("agregar", "+ Add custom model", e.boton, prov(.AgregarModelo)) }
+    }
+}
+
+priv fn estado_proveedor(b: EdicionProveedor, p: Proveedor, e: Estilos, mut v: ui.View<Msg>) {
+    let (estado, mal) = p.como_esta()
+    let texto = if !mal && p.prendido && p.sesion == "authenticated" && !p.correo.is_empty() {
+        "Authenticated as ${p.correo}${if p.plan.is_empty() { "" } else { " · ${p.plan}" }}"
+    } else { estado }
+    let programa = p.programa
+    v.row("estado", ui.Box { w: .Fill, min_h: 48.0, gap: 12.0, align: .Center, pad: ui.Insets.xy(e.orilla_de_fila(), 10.0) }) { mut v =>
+        v.text("titulo", "Status", e.ajuste)
+        v.col("como", ui.Box { w: .Fill, align: .End, gap: 5.0 }) { mut v =>
+            v.row("resumen", ui.Box { w: .Fill, align: .Center, justify: .End, gap: 6.0 }) { mut v =>
+                if mal { punto_estado(e, p.estado == "error", mut v) }
+                v.text_box("texto", texto, .Hug, .Hug, e.apagado)
+            }
+            let motivo = p.motivo()
+            if !motivo.is_empty() { v.text_box("motivo", motivo, .Fill, .Hug, e.tenue) }
+            if !programa.compatibilidad.is_empty() {
+                v.text_box("compatibilidad", if programa.detalle.is_empty() { programa.compatibilidad } else { "${programa.compatibilidad} · ${programa.detalle}" }, .Fill, .Hug, e.aviso)
+            }
+            if !programa.error.is_empty() { v.text_box("error", programa.error, .Fill, .Hug, e.mal) }
+            if programa.actualizando { v.text("actualizando", "Updating…", e.apagado) }
+            else if b.editable && p.prendido && !programa.ultima.is_empty() && !b.preparacion.activa() {
+                v.button_styled("actualizar", "Update to ${version_proveedor(programa.ultima)}", e.boton, preparar(.Actualizar))
+            }
+        }
+    }
+}
+
+priv fn detalle_proveedor(s: App, b: EdicionProveedor, p: Proveedor, detectado: bool, e: Estilos, mut v: ui.View<Msg>) {
     let reset = b.id == b.tipo
     let quitar = if reset { "Reset" } else { "Remove" }
-    if b.paso is .Quitar {
-        v.text_box("que", "$quitar ${b.id}? Its saved settings, including any custom command, will be removed.", .Fill, .Hug, e.apagado)
-        if reset && apagado_de_fabrica(b.tipo) { v.text_box("apagar", "This also turns the provider off.", .Fill, .Hug, e.aviso) }
-    } else {
-        v.text_box("tipo", if b.nueva && b.gestionada { "ChatGPT" } else if b.nueva { nombre_de_agente(b.tipo) } else { "${nombre_de_agente(b.tipo)} · ${b.id}" }, .Fill, .Hug, e.rotulo)
-        if !b.editable { v.text_box("bloqueado", "This provider is read-only.", .Fill, .Hug, e.apagado) }
-        if b.editable && !b.nueva { controles_de_proveedor(s, e, mut v) }
-        for d in b.campos {
-            if d.clave.starts_with("acceso-") { continue }
-            let clave = d.clave.clone()
-            let metodo = b.escrito("authMethod")
-            if clave == "apiKey" && !(metodo is "gemini-api-key" | "agent-platform") { continue }
-            if clave is "gcpProject" | "gcpLocation" && d.texto.is_empty() && !(metodo is "oauth-business" | "agent-platform") { continue }
-            v.text_box("rotulo-$clave", d.titulo, .Fill, .Hug, e.apagado)
-            if clave == "apiKey" {
-                let valor = b.api.visible()
-                let campo = ui.TextField { value: valor.clone(), selection: b.api.seleccion, rev: b.api.revision }
-                v.text_field(clave, if b.api_guardada { "Saved · enter a replacement" } else { d.ayuda }, campo, e.spec(valor), { move cambio => prov(.ClaveApi { cambio }) })
-                continue
-            }
-            let opciones = opciones_de_instancia(clave)
-            if !opciones.is_empty() {
-                for o in opciones {
-                    v.button_styled("$clave-${o.0}", o.1, if d.texto == o.0 { e.principal } else { e.boton }, prov(.Escribir { clave: clave.clone(), texto: o.0.clone() }))
-                }
-                continue
-            }
-            v.field(d.clave, d.ayuda, d.texto, e.spec(d.texto), { move t => prov(.Escribir { clave: clave.clone(), texto: t }) })
+    let orilla = e.orilla_de_fila()
+    v.row("cabecera", ui.Box { w: .Fill, min_h: 44.0, align: .Center, gap: 8.0, pad: ui.Insets.xy(orilla, 4.0) }) { mut v =>
+        icono(e, "logo", p.logo(), .Texto, 16.0, mut v)
+        v.text_box("nombre", p.nombre, .Fill, .Hug, e.rotulo)
+        if !p.programa.version.is_empty() { v.text("version", recortar(version_proveedor(p.programa.version), 12.0 * e.k, 144.0 * e.k), e.tenue) }
+        if b.editable && b.explicita {
+            boton_icono(e, "quitar", if reset { .Deshacer } else { .Borrar }, .Apagado, "$quitar ${p.nombre}", false, prov(.Ir { paso: .Quitar }), mut v)
         }
-        if b.editable && b.puede_usar {
-            v.row("uso", ui.Box { w: .Fill, min_h: 44.0, gap: 10.0, align: .Center }) { mut v =>
-                v.col("texto", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
-                    v.text_box("titulo", "Usage access", .Fill, .Hug, e.chico)
-                    v.text_box("lee", que_lee(b.tipo), .Fill, .Hug, e.tenue)
-                }
-                interruptor(b.acceso == "allowed", prov(.Acceso), e, mut v)
+    }
+    if b.paso is .Quitar && b.editable {
+        v.col("confirmar", ui.Box { w: .Fill, gap: 8.0, pad: ui.Insets.xy(orilla, 10.0) }) { mut v =>
+            v.text_box("que", "$quitar ${p.nombre}? Its saved settings, including any custom command, will be removed.", .Fill, .Hug, e.apagado)
+            if reset && apagado_de_fabrica(b.tipo) { v.text_box("apagar", "This also turns the provider off.", .Fill, .Hug, e.aviso) }
+            v.row("acciones", ui.Box { w: .Fill, gap: 8.0, justify: .End }) { mut v =>
+                v.button_styled("cancelar", "Cancel", e.boton, prov(.CancelarConfirmacion))
+                v.button_styled("guardar", if b.guardando { "Saving…" } else { quitar }, e.peligro, prov(.Guardar))
             }
         }
-        if b.editable && b.puede_ordenar && !b.modelos.is_empty() { v.button_styled("modelos", "Models (${b.modelos.len()})", e.boton, prov(.Ir { paso: .Modelos })) }
-        if b.editable && b.explicita { v.button_styled("quitar", "$quitar…", e.boton, prov(.Ir { paso: .Quitar })) }
+    }
+    estado_proveedor(b, p, e, mut v)
+    if !b.editable { fila_de_ajuste(e, FilaDeAjuste { clave: "bloqueado", titulo: "This provider is read-only." }, mut v) { _v => () } }
+    for d in b.campos {
+        if d.clave != "displayName" { continue }
+        dividir_proveedor(e, d.clave, mut v)
+        campo_proveedor(b, e, d, mut v)
+    }
+    if b.puede_usar {
+        dividir_proveedor(e, "uso", mut v)
+        fila_de_ajuste(e, FilaDeAjuste { clave: "uso", titulo: "Usage access", detalle: que_lee(b.tipo) }, mut v) { mut v =>
+            interruptor_habilitado(b.acceso == "allowed", if b.editable { .Some(prov(.Acceso)) } else { .None }, e, mut v)
+        }
+    }
+    if b.editable && detectado && p.prendido && (p.programa.autenticar || p.programa.instalar || p.programa.salir || p.sesion != "authenticated") {
+        titulo_proveedor(e, "Setup", mut v)
+        v.col("preparacion", ui.Box { w: .Fill, gap: 8.0, pad: ui.Insets.xy(orilla, 10.0) }) { mut v => controles_de_proveedor(s, b, p, e, mut v) }
+    }
+    if b.gestionada {
+        dividir_proveedor(e, "runtime", mut v)
+        v.row("runtime", ui.Box { w: .Fill, min_h: 44.0, gap: 8.0, align: .Center, pad: ui.Insets.xy(orilla, 6.0), style: e.fila }) { mut v =>
+            v.on_click(prov(.Runtime))
+            icono(e, "flecha", if b.runtime { .Abajo } else { .Derecha }, .Apagado, 14.0, mut v)
+            v.text("titulo", "Runtime", e.rotulo)
+        }
+    }
+    let primero = !b.gestionada
+    for d in b.campos {
+        if b.gestionada && !b.runtime { break }
+        if d.clave is "displayName" | "customModels" || d.clave.starts_with("acceso-") || !b.mostrar_campo(d) { continue }
+        if primero { titulo_proveedor(e, "Runtime", mut v); primero = false } else { dividir_proveedor(e, d.clave, mut v) }
+        campo_proveedor(b, e, d, mut v)
+    }
+    editar_entorno(b, e, mut v)
+    editar_modelos(b, e, mut v)
+}
+
+priv fn editor_proveedor(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    // La hoja de alta no vacía la columna que queda detrás.
+    if s.conf.instancia.nueva && !s.conf.instancia.anterior.is_empty() {
+        let alta = s.conf.instancia
+        if s.equipo(alta.servidor) is .Some(j) && s.equipos[j].config is .Some(c) && c.instancia_de(alta.anterior) is .Some(i) && i.admitida() {
+            let anterior = EdicionProveedor { servidor: alta.servidor.clone() }
+            try { anterior.cargar(c, i)? } catch { std.json.Bad { .. } => return }
+            columna_proveedor(s, anterior, e, mut v)
+            return
+        }
+    }
+    columna_proveedor(s, s.conf.instancia, e, mut v)
+}
+
+priv fn columna_proveedor(s: App, b: EdicionProveedor, e: Estilos, mut v: ui.View<Msg>) {
+    let fondo = v.style(ui.Style { bg: .Some(e.paleta.tarjeta) })
+    let pie = if e.movil { s.movil.margen.bottom } else { 0.0 }
+    v.col("editor", ui.Box { w: .Fill, h: .Fill, style: fondo, pad: ui.Insets { bottom: pie } }) { mut v =>
+        if b.id.is_empty() || b.nueva || b.recien_creada {
+            let mensaje = if b.recien_creada { "Checking ${nombre_de_agente(b.tipo)} on ${s.nombre_de_equipo(b.servidor)}…" } else { "No providers configured." }
+            v.col("vacio", ui.Box { w: .Fill, pad: ui.Insets.all(20.0) }) { mut v => v.text_box("configurando", mensaje, .Fill, .Hug, e.apagado) }
+            return
+        }
+        let i = s.equipo(b.servidor) ?? return
+        let .Some(c) = s.equipos[i].config else { return }
+        let lectura = !s.equipos[i].administra_proveedores()
+        let vista = EdicionProveedor { editable: b.editable && !lectura, puede_ordenar: b.puede_ordenar && s.equipos[i].preferencias_modelos(), ..b.clone() }
+        v.scroll("detalle-${b.id}", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { top: 8.0, bottom: 16.0 } }) { mut v =>
+            let instancia = c.instancia_de(b.id) ?? return
+            if !instancia.admitida() || instancia.tipo != b.tipo { return }
+            if c.proveedor(b.id) is .Some(p) && p.tipo == b.tipo {
+                let actual = Proveedor { prendido: instancia.prendida, ..p.clone() }
+                detalle_proveedor(s, vista, actual, true, e, mut v)
+            } else {
+                for p in c.para_ajustar() { if p.instancia == b.id { detalle_proveedor(s, vista, p, false, e, mut v); break } }
+            }
+        }
+        if !s.error_modal.is_empty() && s.modal is .Ninguno {
+            let estilo = v.style(ui.Style { pad: ui.Insets.xy(e.orilla_de_fila(), 8.0), ..v.lookup_style(e.mal) })
+            v.text_box("error", s.error_modal, .Fill, .Hug, estilo)
+        }
+        if b.cambio() && !(b.paso is .Quitar) {
+            dividir_proveedor(e, "guardar", mut v)
+            v.row("acciones", ui.Box { w: .Fill, gap: 8.0, justify: .End, pad: ui.Insets.xy(e.orilla_de_fila(), 10.0) }) { mut v =>
+                v.button_styled("descartar", "Discard", e.boton, prov(.Descartar))
+                if vista.editable { v.button_styled("guardar", if b.guardando { "Saving…" } else { "Save changes" }, if b.guardando { e.boton_apagado } else { e.principal }, prov(.Guardar)) }
+            }
+        }
+    }
+}
+
+/// Al crear la cuenta, la hoja comparte la preparación con el detalle seleccionado.
+priv fn modal_proveedor(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    let b = s.conf.instancia
+    let i = s.equipo(b.servidor) ?? return
+    let .Some(c) = s.equipos[i].config else { return }
+    if !s.equipos[i].administra_proveedores() {
+        v.text("limitado", "Limited permissions", e.apagado)
+        if b.nueva { v.button_styled("descartar", "Discard", e.boton, prov(.DescartarAlta)) }
+        return
+    }
+    if !b.nueva {
+        v.text_box("titulo", "Set up ${nombre_de_agente(b.tipo)}", .Fill, .Hug, e.rotulo)
+        let listo = false
+        if !b.recien_creada && c.proveedor(b.id) is .Some(p) {
+            listo = p.sesion == "authenticated" || (!b.preparacion.instalacion && b.preparacion.fase == "succeeded")
+            v.col("preparacion", ui.Box { w: .Fill, gap: 8.0 }) { mut v => controles_de_proveedor(s, b, p, e, mut v) }
+        } else { v.text_box("comprobando", "Checking ${nombre_de_agente(b.tipo)} on ${s.nombre_de_equipo(b.servidor)}…", .Fill, .Hug, e.apagado) }
+        if !s.error_modal.is_empty() { v.text_box("error", s.error_modal, .Fill, .Hug, e.mal) }
+        v.row("acciones", ui.Box { w: .Fill, justify: .End }) { mut v =>
+            v.button_styled("terminar", if listo { "Done" } else { "Finish later" }, if listo { e.principal } else { e.boton }, .Abrir { modal: .Ninguno })
+        }
+        return
+    }
+    if b.paso is .Tipo {
+        v.text_box("equipo", "Add an account or configure a provider on ${s.nombre_de_equipo(b.servidor)}.", .Fill, .Hug, e.apagado)
+        let tipos = [tipo.clone() for tipo in TIPOS_QUE_SE_AGREGAN if c.politica.permite(tipo)]
+        if c.politica.permite("acpRegistry") { tipos.push("acpRegistry") }
+        let columnas = if e.movil { 1u64 } else { 2u64 }
+        for fila in 0..((tipos.len() + columnas - 1) / columnas) {
+            v.row("fila-$fila", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+                for j in 0..columnas {
+                    let n = fila * columnas + j
+                    if n >= tipos.len() { v.spacer("aire", .Fill, .Hug); continue }
+                    let tipo = tipos[n]
+                    let local = tipo == "acpRegistry"
+                    let nombre = match tipo { "codex" => "ChatGPT / Codex", "muse" => "Meta (Muse)", "acpRegistry" => "Local ACP command", _ => nombre_de_agente(tipo) }
+                    v.row(tipo, ui.Box { w: .Fill, min_h: 48.0, gap: 10.0, align: .Center, style: e.boton }) { mut v =>
+                        v.on_click(prov(.Elegir { tipo: tipo.clone(), local, gestionada: tipo == "codex" }))
+                        icono(e, "logo", if local { .Terminal } else { logo_de(tipo) }, .Texto, 16.0, mut v)
+                        let resumen = match tipo {
+                            "codex" => "Sign in with ChatGPT or use an existing Codex CLI.",
+                            "claudeAgent" => "Connect Claude Code with your Anthropic account.",
+                            "antigravity" => "Use Google sign-in or a Gemini API key.",
+                            "muse" => "Connect Meta’s Muse CLI on this computer.",
+                            _ => "Run an ACP agent from a local executable.",
+                        }
+                        v.col("opcion", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+                            v.text_box("nombre", nombre, .Fill, .Hug, e.ajuste)
+                            v.text_box("resumen", resumen, .Fill, .Hug, e.tenue)
+                        }
+                    }
+                }
+            }
+        }
+        v.row("pie", ui.Box { w: .Fill, justify: .End, pad: ui.Insets { top: 8.0 } }) { mut v =>
+            if !s.error_modal.is_empty() { v.text_box("error", s.error_modal, .Fill, .Hug, e.mal) }
+            v.button_styled("cancelar", if s.alta_con_cambios() { "Discard" } else { "Cancel" }, e.tramo, prov(.DescartarAlta))
+        }
+        return
+    }
+    v.row("tipo", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+        icono(e, "logo", if b.local { .Terminal } else { logo_de(b.tipo) }, .Texto, 16.0, mut v)
+        v.text_box("nombre", if b.gestionada { "ChatGPT" } else if b.local { "Local ACP command" } else { nombre_de_agente(b.tipo) }, .Fill, .Hug, e.rotulo)
+        if b.gestionada { v.button_styled("manual", "Configure manually", e.boton, prov(.Elegir { tipo: "codex", local: false, gestionada: false })) }
+    }
+    for d in b.campos {
+        campo_proveedor(b, e, d, mut v)
+        if d.clave == "displayName" { colores_proveedor(b, e, mut v) }
     }
     if !s.error_modal.is_empty() { v.text_box("error", s.error_modal, .Fill, .Hug, e.mal) }
     v.row("acciones", ui.Box { w: .Fill, gap: 8.0, justify: .End }) { mut v =>
-        v.button_styled("cancelar", if b.editable { "Cancel" } else { "Close" }, e.boton, if b.paso is .Quitar { prov(.Ir { paso: .Datos }) } else { .Abrir { modal: .Ninguno } })
-        if b.editable { v.button_styled("guardar", if b.guardando { "Saving…" } else if b.paso is .Quitar { quitar } else if b.nueva { "Add" } else { "Save" }, if b.paso is .Quitar { e.peligro } else { e.principal }, prov(.Guardar)) }
+        if s.alta_con_cambios() && !b.guardando { v.button_styled("descartar", "Discard", e.tramo, prov(.DescartarAlta)) }
+        v.button_styled("volver", "Back", e.boton, prov(.Ir { paso: .Tipo }))
+        v.button_styled("guardar", if b.guardando { "Adding…" } else { "Add provider" }, if b.guardando { e.boton_apagado } else { e.principal }, prov(.Guardar))
     }
 }

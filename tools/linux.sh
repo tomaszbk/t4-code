@@ -50,6 +50,18 @@ mkdir -p "$app/lib"
 BLOOD_CC="$clang" "$root/linux/voz-compilar.sh" "$tmp/t4-voz"
 strip -o "$app/lib/t4-voz" "$tmp/t4-voz"
 chmod 755 "$app/lib/t4-voz"
+# La barra busca primero esta copia y después la del sistema. También sirve
+# el paquete de ejecución sin encabezados ni archivo .pc.
+capa=libgtk-layer-shell.so.0
+dir_capa=$(pkg-config --variable=libdir gtk-layer-shell-0 2>/dev/null || :)
+for origen_capa in "${dir_capa:-/usr/local/lib}/$capa" "$("$clang" -print-file-name="$capa")" "/usr/lib/$capa" "/usr/lib64/$capa"; do
+  case "$origen_capa" in /*) ;; *) continue ;; esac
+  [ -f "$origen_capa" ] || continue
+  strip --strip-unneeded -o "$app/lib/$capa" "$origen_capa"
+  chmod 755 "$app/lib/$capa"
+  break
+done
+[ -f "$app/lib/$capa" ] || basta "falta $capa: instalá libgtk-layer-shell0 o libgtk-layer-shell-dev"
 # GIO y GdkPixbuf ya vienen con los encabezados de GTK de la barra. El
 # ejecutable sólo intenta cargar este módulo cuando se activan los avisos o la bandeja.
 "$clang" -std=gnu17 -Wall -Wextra -O2 -fPIC -shared -Wl,-z,defs -fstack-protector-strong \
@@ -116,6 +128,7 @@ mkdir "$tmp/revisar"
 tar -xzf "$tmp/$archivo" -C "$tmp/revisar"
 if grep -rlaiE "$HOME|$(id -un)@|$(uname -n)" "$tmp/revisar"; then basta "lo de arriba lleva datos de esta computadora"; fi
 [ "$(env -i HOME=/ "$tmp/revisar/t4/t4" --version)" = "T4 $version" ] || basta "el programa empaquetado no arranca"
+[ -f "$tmp/revisar/t4/lib/$capa" ] || basta "al paquete de Linux le falta $capa"
 env -i "$(command -v ldd)" "$tmp/revisar/t4/t4" | grep -F "$wgpu" | grep -qF "$tmp/revisar/t4/lib/" || basta "no usa la $wgpu que lleva adentro"
 mv "$tmp/$archivo" "$to/$archivo"
 echo "glibc $pide, $(wc -c < "$to/$archivo" | tr -d ' ') bytes" >&2

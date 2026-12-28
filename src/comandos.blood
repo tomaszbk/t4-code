@@ -20,8 +20,6 @@ pub fn App.comando_local(s: App) -> AccionPropia {
     if !t.starts_with("/") { return .Nada }
     match t.lower() {
         "/model" => .Modelo,
-        "/plan" => .Plan,
-        "/default" => .SinPlan,
         "/usage-limits" => .Limites,
         "/fork" => .Bifurcar,
         "/clear" => .NuevaSesion,
@@ -57,8 +55,6 @@ pub fn App.sugerir_comandos(mut s: App, busca: str) {
     let catalogo = s.catalogo()
     let locales = [
         ("model", "Switch the model of this thread", AccionPropia.Modelo),
-        ("plan", "Plan first, without changing anything", AccionPropia.Plan),
-        ("default", "Leave Plan mode", AccionPropia.SinPlan),
         ("usage-limits", "Show this account's usage limits", AccionPropia.Limites),
         ("fork", "Fork from the last response", AccionPropia.Bifurcar),
         ("clear", "Start a new session with the next message", AccionPropia.NuevaSesion),
@@ -74,7 +70,7 @@ pub fn App.sugerir_comandos(mut s: App, busca: str) {
         if c.2 is .Aparte && !s.aparta { continue }
         if c.2 is .Secreto && !s.admite_secreto_adjunto() { continue }
         if c.2 is .Limites && s.actual is .None { continue }
-        if !s.borrador.corrige.is_empty() && !(c.2 is .Modelo | .Plan | .SinPlan) { continue }
+        if !s.borrador.corrige.is_empty() && !(c.2 is .Modelo) { continue }
         // Elegir /side permite escribir la pregunta antes de crear la conversación.
         let pone = if c.2 is .Aparte { "/${c.0} " } else { "" }
         s.sugerencias.push(Sugerencia { texto: "/${c.0}", detalle: c.1.clone(), hace: if c.2 is .Aparte { .Nada } else { c.2 }, pone })
@@ -195,10 +191,6 @@ pub fn App.resolver_comando(mut s: App, accion: AccionPropia) needs { std.sys.Ra
     }
     match accion {
         .Modelo => s.abrir_modelos(),
-        .Plan | .SinPlan => {
-            if !s.nuevo && !s.conectada() { return }
-            if s.plan != (accion is .Plan) { s.alternar_plan() }
-        },
         .Limites => {
             let .Some(actual) = s.actual.clone() else { s.aviso = "Choose an account to see its usage limits."; return }
             let servidor = s.servidor_actual()

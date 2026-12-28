@@ -91,8 +91,8 @@ test "en vivo: la app entera contra un servidor de prueba" {
             b.golpe(.Key { key: .Escape })
             b.decir("guion\ndi Hola desde el guion\nfin", "mandar")
             b.esperar(ordenes, avisos, "hilo nuevo y su respuesta") { s => dice(s, "Hola desde el guion") && quieto(s) }
-            for h in b.mesa.app.hilos { std.sys.Stdio.eprintln("hilo ${h.id} ${h.permisos} plan=${h.plan} modelo=${if h.modelo is .Some(m) { m.modelo.clone() } else { "" }}") }
-            assert tiene(b.mesa.app, "full-access", false, "guion-2")
+            for h in b.mesa.app.hilos { std.sys.Stdio.eprintln("hilo ${h.id} ${h.permisos} modelo=${if h.modelo is .Some(m) { m.modelo.clone() } else { "" }}") }
+            assert tiene(b.mesa.app, "full-access", "guion-2")
 
             // Adjuntos: suben, viajan con el mensaje y la imagen vuelve a bajar.
             actualizar(mut b.mesa.app, .Compositor { toque: .Elegidos { rutas: ["$casa/foto.png", "$casa/nota.txt"] } })
@@ -121,7 +121,7 @@ test "en vivo: la app entera contra un servidor de prueba" {
             b.esperar(ordenes, avisos, "que se vacíe la cola") { s => quieto(s) && dice(s, "tercero corregido") }
             assert !dice(b.mesa.app, "segundo")
 
-            // Modelo, permisos y Plan del hilo que ya existe, y una cita.
+            // Modelo y permisos del hilo que ya existe, y una cita.
             b.toco("$op/selector")
             b.toco("$PROVEEDORES/p-guion")
             b.toco("$CATALOGO/modelos-guion/m-guion-guion")
@@ -129,8 +129,7 @@ test "en vivo: la app entera contra un servidor de prueba" {
             b.toco("$COL_MODELO/permisos")
             b.toco("$COL_MODELO/modos/v-auto-accept-edits")
             b.golpe(.Key { key: .Escape })
-            b.toco("$op/plan")
-            b.esperar(ordenes, avisos, "modelo, permisos y Plan guardados en el servidor") { s => tiene(s, "auto-accept-edits", true, "guion") }
+            b.esperar(ordenes, avisos, "modelo y permisos guardados en el servidor") { s => tiene(s, "auto-accept-edits", "guion") }
             let ultimo = ""
             for it in b.mesa.app.items { if it.tipo == .Asistente { ultimo = it.id.clone() } }
             actualizar(mut b.mesa.app, .Compositor { toque: .Citar { item: ultimo } })
@@ -295,9 +294,9 @@ priv fn baje(s: App) -> bool {
 }
 
 /// Cómo quedó el hilo abierto según el servidor.
-priv fn tiene(s: App, permisos: str, plan: bool, modelo: str) -> bool {
+priv fn tiene(s: App, permisos: str, modelo: str) -> bool {
     let .Some(h) = s.abierto() else { return false }
-    h.permisos == permisos && h.plan == plan && h.modelo is .Some(m) && m.modelo == modelo
+    h.permisos == permisos && h.modelo is .Some(m) && m.modelo == modelo
 }
 
 /// Con `T4_VIVO_T3` apuntando a la carpeta de un T3 de prueba abierto: entra solo, y también en las que ese T3 tiene

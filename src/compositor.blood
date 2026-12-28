@@ -1,4 +1,4 @@
-/// Todo lo que rodea al campo donde se escribe: modelo, permisos y Plan, la cola, los adjuntos, la cita
+/// Todo lo que rodea al campo donde se escribe: modelo y permisos, la cola, los adjuntos, la cita
 /// y lo que se completa con `@`, `/` y `$`. Primero lo que hace y después cómo se ve.
 namespace t4
 
@@ -52,7 +52,7 @@ pub struct Sugerencia {
 }
 
 /// Los comandos que resuelve T4 y no el agente.
-@derive(Copy, Eq) pub enum AccionPropia { Nada, Modelo, Plan, SinPlan, Limites, Bifurcar, NuevaSesion, Aparte, Opinar, Secreto }
+@derive(Copy, Eq) pub enum AccionPropia { Nada, Modelo, Limites, Bifurcar, NuevaSesion, Aparte, Opinar, Secreto }
 
 /// Lo último escrito, si pide completarse.
 @derive(Eq, Show) pub enum Disparo { Nada, Archivo { busca: str }, Comando { busca: str }, Skill { busca: str }, Expandir { busca: str }, Modelo }
@@ -95,7 +95,6 @@ pub enum Toque {
     /// Los que hay para elegir, al pie de la lista de modelos.
     VerPermisos
     Permisos { modo: str }
-    Plan
     Adjuntar
     DesdeAdjuntos { opcion: OpcionAdjunto, destino: str }
     Elegidos { rutas: Vec<str> }
@@ -798,17 +797,7 @@ pub fn App.elegir_sugerencia(mut s: App, cual: u64) needs { std.sys.Random, std.
     match g.hace {
         .Modelo => s.abrir_modelos(),
         .Secreto => s.abrir_secreto_adjunto(),
-        .Plan => if !s.plan { s.alternar_plan() },
-        .SinPlan => if s.plan { s.alternar_plan() },
         _ => (),
-    }
-}
-
-pub fn App.alternar_plan(mut s: App) needs { std.sys.Random, std.sys.Clock } {
-    let plan = !s.plan
-    if s.nuevo { s.plan = plan } else if s.cambiar_hilo(orden_plan(Para { id: uuid(), hilo: s.hilo.clone() }, plan)) is .Some(i) {
-        s.hilos[i].plan = plan
-        s.repensar()
     }
 }
 
@@ -1014,7 +1003,6 @@ pub fn App.tocar(mut s: App, move t: Toque) needs { std.sys.Fs, std.sys.Random, 
                 s.repensar()
             }
         },
-        .Plan => s.alternar_plan(),
         .Adjuntar => if s.admite_salida() || s.admite_inicio() || s.conectada_a(s.servidor_actual()) {
             s.menu_de_adjuntos("")
         },
@@ -1327,7 +1315,6 @@ priv fn controles(s: App, e: Estilos, mut v: ui.View<Msg>) {
             entra = e.ancho - de_rayo - 38.0 - 44.0 - lado - 8.0
             if s.muestra_microfono() { entra -= 42.0 }
             if otros_permisos { entra -= lado + 2.0 }
-            if s.plan { entra -= lado + 2.0 }
             if s.puede_alternar_envio() { entra -= lado + 2.0 }
             if !valores.is_empty() {
                 let por_opcion = (entra - lado) / valores.len().to_f32() - 15.0
@@ -1343,7 +1330,6 @@ priv fn controles(s: App, e: Estilos, mut v: ui.View<Msg>) {
             let libre = e.columna - de_rayo - 18.0 - 34.0 - 32.0 - 32.0 - 34.0 - 8.0
             if !s.prompts.is_empty() { libre -= 66.0 }
             if otros_permisos { libre -= if e.columna < 560.0 { 34.0 } else { 42.0 + v.measure_text(rotulo_de_permisos(s.permisos), letra) } }
-            if s.plan { libre -= 34.0 }
             if s.puede_alternar_envio() { libre -= 34.0 }
             for o in valores { libre -= v.measure_text(o.1, letra) + 20.0 }
             let pide = if !s.voz.dictado || s.voz.comentario is .Some(_) { 0.0f32 } else if s.voz.fase is .Falla { 236.0 } else if s.voz.abierta() { 156.0 } else { 0.0 }
@@ -1380,8 +1366,6 @@ priv fn controles(s: App, e: Estilos, mut v: ui.View<Msg>) {
                 let que = icono_de_permisos(s.permisos)
                 if e.columna < 560.0 { boton_icono_de(e, "permisos", (que, .Texto, 16.0), lado, "Permissions: ${rotulo_de_permisos(s.permisos)}", if s.desplegado is .Permisos { e.control_abierto } else { e.control }, comp(.Desplegar { que: .Permisos }), mut v) } else { control(e, "permisos", .Some(que), rotulo_de_permisos(s.permisos), "", "Permissions", s.desplegado is .Permisos, comp(.Desplegar { que: .Permisos }), mut v) }
             }
-            // Como T3, no ofrece empezar a planificar; un hilo que ya planifica se tiene que poder sacar.
-            if s.plan { boton_icono_de(e, "plan", (.Plan, .Acento, 16.0), lado, "Plan mode is on", e.control_abierto, comp(.Plan), mut v) }
         }
         envio_alternativo(s, e, mut v)
         if e.movil { boton_dictado(s, e, mut v) }

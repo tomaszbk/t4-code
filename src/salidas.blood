@@ -6,11 +6,11 @@ priv const FILA_SALIDAS: str = "salidas"
 
 /// Lo que se veía al tocar Enviar, incluso si al reconectar ya se mira otro hilo.
 @derive(std.Json) priv struct AjustesSalida {
-    modelo: Eleccion, permisos: str, plan: bool
+    modelo: Eleccion, permisos: str
     pedido: Option<str> = .None
 }
 
-@derive(Copy) priv enum PasoSalida { Permisos, Plan, Mensaje }
+@derive(Copy) priv enum PasoSalida { Permisos, Mensaje }
 
 @derive(std.Json) priv struct SalidaGuardada {
     servidor: str, hilo: str, mensaje: str, comando: str, entrega: Entrega
@@ -127,7 +127,7 @@ pub fn App.poner_en_salidas(mut s: App, entrega: Entrega) needs { std.sys.Clock,
         return
     }
     let ajustes = AjustesSalida {
-        modelo, permisos: s.permisos.clone(), plan: h.plan
+        modelo, permisos: s.permisos.clone()
         pedido: if h.estado is .Permiso { .Some(h.pedido_pendiente.clone()) } else { .None }
     }
     let b = std.mem.take(mut s.borrador)
@@ -300,11 +300,10 @@ priv fn AjustesSalida.necesita_catalogo(a: AjustesSalida, h: Hilo) -> bool {
     h.modelo is .Some(actual) && !actual.misma(a.modelo)
 }
 
-/// Volver a comprobar antes de cada orden y al terminar las subidas. Salir de
-/// Plan también daría más libertad que la que tiene ahora el hilo en la PC.
+/// Volver a comprobar antes de cada orden y al terminar las subidas.
 priv fn AjustesSalida.impedimento(a: AjustesSalida, h: Hilo, entrega: Entrega, equipo: Equipo) -> str {
-    if !permite_sin_ampliar(h.permisos, a.permisos) || (h.plan && !a.plan) { return "Permissions changed" }
-    if h.estado is .Permiso && (h.permisos != a.permisos || h.plan != a.plan) { return "Approval pending" }
+    if !permite_sin_ampliar(h.permisos, a.permisos) { return "Permissions changed" }
+    if h.estado is .Permiso && h.permisos != a.permisos { return "Approval pending" }
     // Una guía puede ser la respuesta a un permiso. No contestar otro pedido.
     if entrega is .Guiar && (h.estado is .Permiso || a.pedido is .Some(_)) {
         if !(h.estado is .Permiso) || h.pedido_pendiente.is_empty() || a.pedido != .Some(h.pedido_pendiente.clone()) { return "Approval changed" }
@@ -330,7 +329,7 @@ priv fn AjustesSalida.impedimento(a: AjustesSalida, h: Hilo, entrega: Entrega, e
     ""
 }
 
-/// T3 aplica permisos y Plan al hilo, no al mensaje. La respuesta y la
+/// T3 aplica los permisos al hilo. La respuesta y la
 /// actualización del hilo pueden llegar en cualquier orden. Esperar ambas.
 priv fn App.paso_salida(mut s: App, i: u64, k: u64, h: Hilo) -> Option<PasoSalida> {
     let x = s.por_enviar[i]
@@ -341,13 +340,8 @@ priv fn App.paso_salida(mut s: App, i: u64, k: u64, h: Hilo) -> Option<PasoSalid
     // La lista puede sincronizarse antes de que llegue el catálogo de los dos modelos.
     if !s.equipos[k].config_recibida && a.necesita_catalogo(h) { return .None }
     if h.permisos != a.permisos {
-        if x.paso is .Plan { s.pausar_salida(i, "Permissions changed"); return .None }
         if x.paso is .Permisos { return .None }
         return .Some(.Permisos)
-    }
-    if h.plan != a.plan {
-        if x.paso is .Plan { return .None }
-        return .Some(.Plan)
     }
     .Some(.Mensaje)
 }
@@ -357,7 +351,6 @@ priv fn SalidaLocal.orden(x: SalidaLocal, a: AjustesSalida, pc: str) -> str {
     let p = Para { id: x.comando.clone(), hilo: x.hilo.clone() }
     match x.paso {
         .Permisos => orden_permisos(Para { id: "${x.comando}:runtime-mode", ..p }, a.permisos),
-        .Plan => orden_plan(Para { id: "${x.comando}:interaction-mode", ..p }, a.plan),
         .Mensaje => {
             let m = x.borrador.mensaje(x.mensaje, x.entrega)
             if !m.sin_firma { m.texto = firmar(m.texto, pc) }

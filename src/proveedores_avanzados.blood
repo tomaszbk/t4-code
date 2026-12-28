@@ -30,7 +30,8 @@ pub struct ControlEstado {
     PosponerSinCupo { si: bool }
 }
 
-priv const INTERVALOS_ESTADO: [u64; 6] = [0, 60, 300, 900, 1800, 3600]
+// Máximo en segundos que sigue siendo exacto en milisegundos en el servidor.
+priv const MAX_INTERVALO: u64 = 9007199254740
 priv const MODOS_COMPACTAR: [ModoCompactar; 3] = [.AlVolver, .Antes, .Nunca]
 
 /// Los campos ausentes de una respuesta abreviada tienen los valores de fábrica.
@@ -166,7 +167,9 @@ pub fn App.cambiar_avanzado(mut s: App, servidor: str, cambio: CambioAvanzado) {
         },
         .Estado { segundos } => {
             let .Some(x) = a.estado else { return }
-            if x.segundos == segundos || !x.opciones().contains(segundos) || !q.limite_avanzado(c, "backgroundActivity").is_empty() { return }
+            if segundos > MAX_INTERVALO || !q.limite_avanzado(c, "backgroundActivity").is_empty() { return }
+            s.conf.intervalo = .None
+            if x.segundos == segundos { return }
             x.parche(segundos)
         },
         .Compactar { modo } => {
@@ -196,13 +199,49 @@ priv fn intervalo_estado(segundos: u64) -> str {
     if segundos == 1 { "Every second" } else { "Every $segundos seconds" }
 }
 
-priv fn ControlEstado.opciones(c: ControlEstado) -> Vec<u64> {
-    let lista = [n for n in INTERVALOS_ESTADO]
-    if !lista.contains(c.segundos) {
-        lista.push(c.segundos)
-        lista.sort_by { a, b => a.cmp(b) }
+priv fn ControlEstado.predeterminado(c: ControlEstado) -> u64 {
+    match c.perfil { "performance" => 60, "battery-saver" => 900, _ => 300 }
+}
+
+pub fn App.texto_intervalo(s: App) -> str {
+    if s.conf.intervalo is .Some(t) { return t.clone() }
+    let j = s.equipo_a_configurar() ?? return ""
+    if s.equipos[j].config is .Some(c) && c.avanzados.estado is .Some(x) { "${x.segundos}" } else { "" }
+}
+
+pub fn App.editar_intervalo(mut s: App, texto: str) {
+    let j = s.equipo_a_configurar() ?? return
+    let q = s.equipos[j]
+    let .Some(c) = q.config else { return }
+    if !(q.enlace is .EnLinea) || !q.limite_avanzado(c, "backgroundActivity").is_empty() { return }
+    for d in std.bytes.of_str(texto) { if d < '0' || d > '9' { return } }
+    if !texto.is_empty() && (std.num.parse_u64(texto) ?? MAX_INTERVALO + 1) > MAX_INTERVALO { return }
+    s.conf.intervalo = .Some(texto.clone())
+}
+
+priv fn intervalo_de_proveedores(s: App, q: Equipo, x: ControlEstado, limite: str, e: Estilos, mut v: ui.View<Msg>) {
+    let servidor = q.servidor.id
+    let texto = s.texto_intervalo()
+    let segundos = std.num.parse_u64(texto) ?? x.segundos
+    let base = x.predeterminado()
+    let aplicar = aj(.Avanzado { servidor: servidor.clone(), cambio: .Estado { segundos } })
+    v.col("estado", ui.Box { w: .Fill, gap: 6.0, style: e.fila_de_grupo }) { mut v =>
+        v.text_box("titulo", "Provider health check interval", .Fill, .Hug, e.ajuste)
+        let actual = intervalo_estado(x.segundos)
+        v.text_box("detalle", if limite.is_empty() { "$actual · Set to 0 to disable." } else { "$actual · $limite" }, .Fill, .Hug, e.tenue)
+        if !limite.is_empty() { return }
+        v.row("cual", ui.Box { w: .Fill, gap: 5.0, align: .Center }) { mut v =>
+            v.button_styled("menos", "−", e.boton, aj(.Avanzado { servidor: servidor.clone(), cambio: .Estado { segundos: if segundos > 30 { segundos - 30 } else { 0 } } }))
+            v.col("entrada", ui.Box { w: .Fixed { pt: 80.0 } }) { mut v =>
+                v.field("segundos", "0", texto, e.spec(texto), { move t => prov(.Escribir { clave: "intervalo", texto: t }) })
+                v.on_key(.Enter, ui.Mods {}, aplicar.clone())
+            }
+            v.button_styled("mas", "+", e.boton, aj(.Avanzado { servidor: servidor.clone(), cambio: .Estado { segundos: std.num.min(segundos + 30, MAX_INTERVALO) } }))
+            v.text("unidad", if e.movil { "s" } else { "seconds" }, e.apagado)
+            if segundos != x.segundos { v.button_styled("aplicar", "Apply", e.boton, aplicar.clone()) }
+            if segundos != base || x.segundos != base { v.button_styled("reset", "Reset", e.tramo, aj(.Avanzado { servidor: servidor.clone(), cambio: .Estado { segundos: base } })) }
+        }
     }
-    lista
 }
 
 /// Una tira con el valor actual marcado, que baja de línea en una pantalla angosta.
@@ -212,7 +251,6 @@ priv fn opciones_avanzadas(e: Estilos, fila: FilaDeAjuste, limite: str, piezas: 
         if !limite.is_empty() {
             v.text_box("limite", "${fila.detalle} · $limite", .Fill, .Hug, e.tenue)
         } else {
-            if fila.clave == "estado" { v.text_box("detalle", fila.detalle, .Fill, .Hug, e.tenue) }
             let resta = if e.movil { 60.0 } else { e.ancho - ancho_de_panel(e.ancho) + ANCHO_SECCIONES + 85.0 }
             v.col("cual", ui.Box { w: .Hug, style: e.tramos }) { mut v => tira(e, "opciones", piezas, resta, mut v) }
         }
@@ -228,31 +266,23 @@ priv fn interruptor_avanzado(e: Estilos, servidor: str, que: (str, str, str), li
     }
 }
 
-priv fn avanzados_de_proveedores(q: Equipo, e: Estilos, mut v: ui.View<Msg>) {
+priv fn avanzados_de_proveedores(s: App, q: Equipo, e: Estilos, mut v: ui.View<Msg>) {
     if !(q.enlace is .EnLinea) || !q.config_recibida { return }
     let .Some(c) = q.config else { return }
     let a = c.avanzados
     if a.automaticas is .None && a.estado is .None && a.compactar is .None && a.reanudar is .None && a.posponer is .None { return }
     let servidor = q.servidor.id
-    seccion(e, Rotulo { clave: "avanzados", titulo: "Advanced", dice: q.servidor.nombre.clone() }, mut v, { _v => () }) { mut v =>
+    seccion(e, Rotulo { clave: "avanzados", titulo: "Advanced" }, mut v, { _v => () }) { mut v =>
         if a.automaticas is .Some(si) {
-            interruptor_avanzado(e, servidor, ("actualizaciones", "Automatic updates", "While no agent is working"), q.limite_avanzado(c, "autoUpdateProviders"), si, .Automaticas { si: !si }, mut v)
+            interruptor_avanzado(e, servidor, ("actualizaciones", "Auto-update provider CLIs", "Install newer provider CLIs when no agent is working."), q.limite_avanzado(c, "autoUpdateProviders"), si, .Automaticas { si: !si }, mut v)
         }
         if a.reanudar is .Some(si) {
-            interruptor_avanzado(e, servidor, ("reanudar", "Resume after usage limits", "Continue threads when their limits reset"), q.limite_avanzado(c, "autoResumeLimitedThreads"), si, .Reanudar { si: !si }, mut v)
+            interruptor_avanzado(e, servidor, ("reanudar", "Auto-resume limited threads", "Continue threads when their limits reset"), q.limite_avanzado(c, "autoResumeLimitedThreads"), si, .Reanudar { si: !si }, mut v)
         }
         if a.posponer is .Some(si) {
-            interruptor_avanzado(e, servidor, ("posponer", "Snooze until limits reset", "Hide threads that ran out until then"), q.limite_avanzado(c, "snoozeLimitedThreads"), si, .PosponerSinCupo { si: !si }, mut v)
+            interruptor_avanzado(e, servidor, ("posponer", "Snooze limited threads", "Hide threads that ran out until then"), q.limite_avanzado(c, "snoozeLimitedThreads"), si, .PosponerSinCupo { si: !si }, mut v)
         }
-        if a.estado is .Some(x) {
-            let piezas: Vec<Pieza> = []
-            for segundos in x.opciones() {
-                let texto = if segundos == 0 { "Off" } else if segundos % 60 == 0 { "${segundos / 60} min" } else { "$segundos s" }
-                let msg = aj(.Avanzado { servidor: servidor.clone(), cambio: .Estado { segundos } })
-                piezas.push(Pieza { clave: "$segundos", texto, estilo: if segundos == x.segundos { e.tramo_elegido } else { e.tramo }, msg })
-            }
-            opciones_avanzadas(e, FilaDeAjuste { clave: "estado", titulo: "Status checks", detalle: intervalo_estado(x.segundos) }, q.limite_avanzado(c, "backgroundActivity"), piezas, mut v)
-        }
+        if a.estado is .Some(x) { intervalo_de_proveedores(s, q, x, q.limite_avanzado(c, "backgroundActivity"), e, mut v) }
         if a.compactar is .Some(x) {
             let piezas: Vec<Pieza> = []
             for modo in MODOS_COMPACTAR {

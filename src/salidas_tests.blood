@@ -1,6 +1,6 @@
 namespace t4
 
-test "salidas móviles, A y B guardan sus opciones y arrancan turnos separados después de confirmar permisos y Plan" {
+test "salidas móviles, A y B guardan sus opciones y arrancan turnos separados después de confirmar permisos" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.with_prefix("t4-salidas-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
@@ -10,7 +10,7 @@ test "salidas móviles, A y B guardan sus opciones y arrancan turnos separados d
             Ajuste { id: "effort", valor: .Texto { texto: "high" } }, Ajuste { id: "fast", valor: .Prendido { si: true } }
         ] }
         let otro = modelo.con_valor("effort", .Texto { texto: "low" })
-        let h = Hilo { id: "h", proyecto: "p", titulo: "Uno", modelo: .Some(modelo.clone()), permisos: "approval-required", plan: true }
+        let h = Hilo { id: "h", proyecto: "p", titulo: "Uno", modelo: .Some(modelo.clone()), permisos: "approval-required" }
         b.avisar(.HiloPuesto { hilo: h.clone() })
         b.escribir_y_encolar("A")
         b.avisar(.HiloPuesto { hilo: Hilo { modelo: .Some(otro.clone()), ..h.clone() } })
@@ -21,29 +21,23 @@ test "salidas móviles, A y B guardan sus opciones y arrancan turnos separados d
         c.avisar(.Configurado { config: config_de_compositor()? })
         c.avisar(.HiloPuesto { hilo: Hilo { id: "otro", titulo: "Otro", proyecto: "p", permisos: "auto" } })
         actualizar(mut c.mesa.app, .ElegirHilo { servidor: "s1", id: "otro" })
-        let pc = Hilo { modelo: .Some(Eleccion { instancia: "claudeAgent", modelo: "haiku" }), permisos: "full-access", plan: false, ..h.clone() }
+        let pc = Hilo { modelo: .Some(Eleccion { instancia: "claudeAgent", modelo: "haiku" }), permisos: "full-access", ..h.clone() }
         c.avisar(.HiloPuesto { hilo: pc.clone() })
         c.avisar(.Cambio { enlace: .EnLinea })
         let permisos = c.despachos()
         assert permisos.len() == 1 && permisos[0].0 == "s1" && permisos[0].2 == orden_permisos(Para { id: "${a.comando}:runtime-mode", hilo: "h" }, "approval-required")
         assert c.mesa.app.por_enviar[0].desde is .None
-        // Primero el acuse, después la lista. Para Plan llegan al revés.
+        // Primero el acuse, después la lista.
         c.avisar(.Contestado { clave: permisos[0].1, error: "" })
         assert c.despachos().is_empty()
         pc.permisos = "approval-required"
         c.avisar(.HiloPuesto { hilo: pc.clone() })
-        let plan = c.despachos()
-        assert plan.len() == 1 && plan[0].2 == orden_plan(Para { id: "${a.comando}:interaction-mode", hilo: "h" }, true)
-        pc.plan = true
-        c.avisar(.HiloPuesto { hilo: pc.clone() })
-        assert c.despachos().is_empty()
-        c.avisar(.Contestado { clave: plan[0].1, error: "" })
         let uno = c.despachos()
         assert uno.len() == 1 && uno[0].0 == "s1"
         let primero = cur(uno[0].2)
         assert txt(primero, "threadId") == "h" && txt(primero, "commandId") == a.comando && txt(primero, "messageId") == a.mensaje
         assert leer_eleccion(primero.field("modelSelection")?)? == .Some(modelo.clone())
-        assert hay(primero, "runtimeMode") is .None && hay(primero, "interactionMode") is .None
+        assert hay(primero, "runtimeMode") is .None && txt(primero, "interactionMode") == "default"
         assert txt(primero.field("dispatchMode")?, "type") == "start_immediately" && hay(primero, "deliveryIntent") is .None
         pc.corrida = "turno-A"
         pc.estado = .Trabajando
@@ -53,6 +47,7 @@ test "salidas móviles, A y B guardan sus opciones y arrancan turnos separados d
         let dos = c.despachos()
         assert dos.len() == 1
         let siguiente = cur(dos[0].2)
+        assert txt(siguiente, "interactionMode") == "default"
         assert txt(siguiente, "messageId") == segundo && leer_eleccion(siguiente.field("modelSelection")?)? == .Some(otro.clone())
         assert txt(siguiente.field("dispatchMode")?, "type") == "start_immediately" && hay(siguiente, "deliveryIntent") is .None
         c.avisar(.Contestado { clave: dos[0].1, error: "" })
@@ -60,9 +55,28 @@ test "salidas móviles, A y B guardan sus opciones y arrancan turnos separados d
     }
 }
 
+test "salidas móviles, un hilo que pasó a Plan en la PC no pausa la cola ni cambia los permisos" {
+    provide { std.sys.Host } {
+        for pendiente in [false, true] {
+            let b = banco_con_hilo()?
+            b.en_celular()
+            b.avisar(.Cambio { enlace: .Cortado })
+            b.escribir_y_encolar("seguí")
+            let h = leer_hilo(cur(r#"{"id":"h","projectId":"p","runtimeMode":"auto","interactionMode":"plan","modelSelection":{"instanceId":"codex","model":"luna"}}"#))?
+            if pendiente { h.estado = .Permiso; h.pedido_pendiente = "p1" }
+            b.avisar(.HiloPuesto { hilo: h })
+            b.avisar(.Cambio { enlace: .EnLinea })
+            let enviados = b.despachos()
+            assert enviados.len() == 1 && !b.mesa.app.por_enviar[0].pausada
+            let c = cur(enviados[0].2)
+            assert txt(c, "type") == "message.dispatch" && txt(c, "interactionMode") == "default"
+        }
+    }
+}
+
 test "salidas móviles, una restricción nueva en la PC pausa la cola y Edit recupera el borrador" {
     provide { std.sys.Host } {
-        for modo in ["approval-required", "auto-accept-edits", "desconocido", "plan", "proveedor", "agente"] {
+        for modo in ["approval-required", "auto-accept-edits", "desconocido", "proveedor", "agente"] {
             let b = banco_con_hilo()?
             b.en_celular()
             if modo == "agente" {
@@ -81,7 +95,6 @@ test "salidas móviles, una restricción nueva en la PC pausa la cola y Edit rec
             actualizar(mut b.mesa.app, al_escribir(.Mensaje, "en edición"))
             let h = hilo_con(b, "")
             match modo {
-                "plan" => h.plan = true,
                 "proveedor" => h.modelo = .Some(Eleccion { instancia: "claudeAgent", modelo: "haiku" }),
                 "agente" => h.modelo = .Some(Eleccion { instancia: "codex", modelo: "luna" }),
                 _ => h.permisos = modo.clone(),

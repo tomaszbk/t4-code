@@ -175,12 +175,12 @@ pub fn App.pantalla(s: App) -> Pantalla {
 pub fn App.atras(s: App) -> Option<Msg> {
     if s.movil.dictado.en_curso() { return .Some(mov(.Dictado { toque: .Descartar })) }
     if s.ampliada.len() > 0 { return .Some(.Ampliar { id: "" }) }
-    if s.modal is .Proveedor && s.conf.instancia.paso is .Modelos | .Quitar { return .Some(prov(.Ir { paso: .Datos })) }
     if !(s.modal is .Ninguno) { return .Some(.Abrir { modal: .Ninguno }) }
     match s.pantalla() {
         // La lista abierta, la sección, el índice.
         .Ajustes => {
             if !(s.conf.selector is .Nada) { return .Some(aj(.Elegir { que: s.conf.selector })) }
+            if s.volver_de_proveedor() is .Some(m) { return .Some(m) }
             if s.volver_de_tarea() is .Some(m) { return .Some(m) }
             if s.volver_de_acceso() is .Some(m) { return .Some(m) }
             if s.volver_de_fuente() is .Some(m) { return .Some(m) }
@@ -246,7 +246,8 @@ pub fn App.campos(s: App) -> Vec<CampoALaVista> {
             let panel = raiz.child("proveedor").child("centro").child("panel").child("cuerpo")
             if s.conf.instancia.paso is .Datos {
                 for d in s.conf.instancia.campos {
-                    out.push(CampoALaVista { id: panel.child(d.clave), cual: .Proveedor { clave: d.clave.clone() } })
+                    let padre = if d.clave.starts_with("acceso-") { panel.child("preparacion") } else { panel }
+                    out.push(CampoALaVista { id: padre.child(d.clave), cual: .Proveedor { clave: d.clave.clone() } })
                 }
             }
             return out
@@ -330,7 +331,7 @@ pub fn App.campos(s: App) -> Vec<CampoALaVista> {
         } else if s.conf.seccion == .Some(.Archivados) && !s.archivados.lista.is_empty() {
             out.push(CampoALaVista { id: s.lugar_de_ajustes().child("contenido-Archive").child("buscar"), cual: .Archivado })
         } else if s.conf.seccion == .Some(.Automatizaciones) { return s.campos_de_tarea() }
-        else if s.conf.seccion == .Some(.Proveedores) { return s.campos_de_fuente() },
+        else if s.conf.seccion == .Some(.Proveedores) { return s.campos_de_proveedores() },
         .Terminal | .Linaje | .Archivos | .Pagina => (),
     }
     out
@@ -359,7 +360,7 @@ pub fn App.escrito(s: App, c: Campo) -> str {
             .Cuerpo => s.skills.borrador.cuerpo.clone(),
         },
         .Secreto { en } => s.secreto_escrito(en),
-        .Proveedor { clave } => s.conf.instancia.escrito(clave),
+        .Proveedor { clave } => if clave == "intervalo" { s.texto_intervalo() } else { s.conf.instancia.escrito(clave) },
         .Fuente { campo, vuelta } => s.conf.fuente.escrito(campo, vuelta),
         .Mcp { cual } => s.mcp.borrador.escrito(cual),
         .Equipo => s.renombre.nombre.clone(),

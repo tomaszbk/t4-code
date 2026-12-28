@@ -78,7 +78,15 @@ void probar_x11(void) {
     foto("ff-dudoso", ms);
     verificar_foto(w, FALSE, 0);
     leer_evento("error");
+    // La revisión de campos sólo se hace para control. Una ventana
+    // sensible bloquea esa foto; perder la ventana sí termina la captura.
     simulado = SENSIBLE;
+    foto("ff-sensible", ms);
+    verificar_foto(w, FALSE, 0);
+    leer_evento("error");
+    assert(voz.compartiendo);
+    XUnmapWindow(x, w);
+    XSync(x, False);
     x11_capturar(NULL);
     leer_evento("pantalla");
     leer_evento("error");

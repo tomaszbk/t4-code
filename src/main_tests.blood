@@ -16,7 +16,11 @@ priv fn anotar(mut m: Mesa, move msg: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg>
 /// Un golpe de mouse o de teclado, con lo que la app hace al recibirlo.
 pub fn Banco.golpe(mut b: Banco, ev: ui.Input) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
     b.escena.input_with(mut b.mesa, ev, pintar, anotar)
-    for m in move std.mem.take(mut b.mesa.toques) { actualizar(mut b.mesa.app, move m) }
+    for m in move std.mem.take(mut b.mesa.toques) {
+        // Crear un proyecto Kai corre `kai init` de verdad: solo en una casa con `aislar_kai`.
+        if m is .CrearProyecto && b.mesa.app.vcs is .Kai && !b.mesa.app.crea_lejos() && b.mesa.app.destino().is_ok() { assert kai_aislado(b.mesa.app.casa) }
+        actualizar(mut b.mesa.app, move m)
+    }
     b.dibujar()
 }
 
@@ -197,7 +201,7 @@ pub fn Banco.escribir(mut b: Banco, camino: str, antes: str, texto: str)
         return
     }
     let operacion: ui.FieldOperation = if texto.len() == 0 { .Backspace } else { .Paste }
-    let cambio = ui.FieldChange { operation: operacion, text: texto.clone(), selection: ui.FieldSelection { anchor: 0, caret: antes.len() } }
+    let cambio = ui.FieldChange { operation: operacion, text: texto.clone(), selection: ui.doc.Selection { anchor: 0, caret: antes.len() } }
     let bien = b.escena.edit_field_with(mut b.mesa, id_de(camino), cambio, pintar, anotar)
     if !bien { std.r#test.fail_msg("no se pudo escribir en $camino") }
     for m in move std.mem.take(mut b.mesa.toques) { actualizar(mut b.mesa.app, move m) }
@@ -225,7 +229,10 @@ pub fn Banco.vincular(mut b: Banco, id: str, nombre: str) needs { std.sys.Fs, st
 /// Hace lo que se le pidió al taller, como la tarea de verdad.
 pub fn Banco.trabajar(mut b: Banco) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
     for o in move std.mem.take(mut b.mesa.app.ordenes) {
-        if o is .Vcs { repo, accion } { b.avisar_de("", repo.hacer(accion)) } else { b.mesa.app.ordenes.push(move o) }
+        if o is .Vcs { repo, accion } {
+            if detectar_vcs(repo.ruta) is .Kai { assert kai_aislado(b.mesa.app.casa) }
+            b.avisar_de("", repo.hacer(accion))
+        } else { b.mesa.app.ordenes.push(move o) }
     }
 }
 
@@ -293,6 +300,7 @@ test "crear un proyecto Kai y uno Git tocando la interfaz" {
         defer std.r#test.TempDir.close_quiet(move tmp)
         let casa = tmp.join("casa")?
         std.sys.Fs.make_dir_all(casa)?
+        aislar_kai(casa)?
         let db = tmp.join("t4.db")?
         let b = Banco.nuevo(casa, db)
 

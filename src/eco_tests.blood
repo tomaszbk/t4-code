@@ -352,3 +352,20 @@ test "Eco: si se quitó el host, se conserva el texto y se puede quitar el desti
         assert !b.se_ve(DONDE) && b.mesa.app.aviso.is_empty() && b.mensaje() == "Revisar"
     }
 }
+
+test "modelShortName de T3 distingue versiones, variantes, familias y nombres propios" {
+    for caso in [
+        ("Claude Opus 5.5", "claudeAgent", "Opus 5.5"), ("GPT-6.1-Sol", "codex", "6.1 Sol"),
+        ("Grok 4 Pro", "", "Grok 4 Pro"), ("GPT-5.5", "codex", "GPT-5.5"),
+        ("Gemini Neon", "antigravity", "Neon"), ("Gemini 4 Neon", "antigravity", "4 Neon"),
+        ("GPT-6.3-Astra", "codex", "6.3 Astra"), ("Claude Opus 5.6", "claudeAgent", "Opus 5.6"),
+        ("GPT 5 Mini", "codex", "5 Mini"), ("Gemini 4 Pro", "antigravity", "4 Pro"),
+        ("Gemini 4 Pro", "codex", "Gemini 4 Pro"), ("Muse V3.2A-preview", "muse", "V3.2A preview"),
+        ("Acme & Co.: GPT-5.5", "codex", "GPT-5.5"), ("Acme: 4 Pro", "", "Acme: 4 Pro"),
+        ("Acme: Gemini 4 Neon (fast)", "", "4 Neon (fast)"), ("Claude v5.6b (1M)", "claudeAgent", "Claude v5.6b (1M)"),
+        ("GPT-A-B (fast)", "codex", "A-B (fast)"), ("lower: Gemini Neon", "", "lower: Gemini Neon"),
+    ] {
+        let m = Modelo { slug: "x", nombre: caso.0.clone(), grupo: "", de_fabrica: false, viejo: false, propio: false, opciones: [] }
+        assert nombre_corto_modelo(m, caso.1) == caso.2
+    }
+}

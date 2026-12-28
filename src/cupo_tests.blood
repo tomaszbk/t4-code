@@ -147,14 +147,14 @@ test "cupo: una respuesta tardía no deshace otro ajuste ni otra corrida" {
         let b = banco_en_hilo()
         b.avisar(.HiloPuesto { hilo: sin_cupo("")? })
         b.mesa.app.ahora = HOY
-        let _ = b.mesa.app.cambiar_hilo(orden_plan(Para { id: "c", hilo: "h" }, true))
-        let plan = b.mesa.app.enviados[b.mesa.app.enviados.len() - 1].clave
+        let _ = b.mesa.app.cambiar_hilo(orden_permisos(Para { id: "c", hilo: "h" }, "auto"))
+        let otro = b.mesa.app.enviados[b.mesa.app.enviados.len() - 1].clave
         b.mesa.app.reanudar_cupo("r1", "2026-12-25T13:30:00.000Z", true)
-        assert b.mesa.app.enviados[b.mesa.app.enviados.len() - 1].clave == plan
+        assert b.mesa.app.enviados[b.mesa.app.enviados.len() - 1].clave == otro
         b.mesa.app.reanudar_cupo("r1", "2026-12-25T15:30:00.000Z", true)
         let clave = b.mesa.app.enviados[b.mesa.app.enviados.len() - 1].clave
-        assert clave != plan
-        b.avisar(.Contestado { clave: plan, error: "plan" })
+        assert clave != otro
+        b.avisar(.Contestado { clave: otro, error: "permisos" })
         assert b.mesa.app.abierto() is .Some(h) && h.reanudar is .Some(r) && r.sola
         b.avisar(.HiloPuesto { hilo: Hilo { ultima_corrida: "r2", ..sin_cupo(anotado("r2", "2026-12-25T15:30:00.000Z", true))? } })
         b.avisar(.Contestado { clave, error: "cupo" })

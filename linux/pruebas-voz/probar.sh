@@ -18,10 +18,10 @@ aislado() {
 }
 aislado ./puente
 pruebas=$raiz/linux/pruebas-voz
-"$cc" -std=gnu17 -Wall -Wextra -Werror "$pruebas/sesion.c" "$pruebas/x11.c" "$pruebas/tinta.c" \
+"$cc" -std=gnu17 -Wall -Wextra -Werror "$pruebas/sesion.c" "$pruebas/capa.c" "$pruebas/x11.c" "$pruebas/tinta.c" \
     "$pruebas/portal.c" "$raiz/linux/voz/pantalla.c" "$raiz/linux/voz/micro.c" "$raiz/linux/voz/archivos.c" -Wl,--wrap=gst_parse_launch \
     $(pkg-config --cflags --libs gtk+-3.0 gio-unix-2.0 \
-    json-c gstreamer-app-1.0 gstreamer-video-1.0 x11 x11-xcb xcb xcomposite) -lm -o sesion
+    json-c gstreamer-app-1.0 gstreamer-video-1.0 x11 x11-xcb xcb xcomposite) -lm -ldl -o sesion
 cat > bus.conf <<P
 <busconfig>
   <type>session</type>

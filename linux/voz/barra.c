@@ -137,13 +137,6 @@ static GtkWidget *boton(GtkWidget *caja, const char *et, const char *ayuda, GCal
     return w;
 }
 
-static gboolean mover(GtkWidget *w, GdkEventButton *e, void *dato) {
-    (void)w; (void)dato;
-    if (e->button != 1) return FALSE;
-    gtk_window_begin_move_drag(GTK_WINDOW(voz.barra), 1, e->x_root, e->y_root, e->time);
-    return TRUE;
-}
-
 void nivel(double amplitud) {
     gtk_level_bar_set_value(GTK_LEVEL_BAR(medidor), amplitud);
     int64_t ms = ahora();
@@ -165,7 +158,6 @@ void micro_estado(const char *s) {
 
 void mostrar_barra(void) {
     gtk_widget_show(voz.barra);
-    gtk_window_present(GTK_WINDOW(voz.barra));
 }
 
 void barra_control(gboolean activar) {
@@ -208,6 +200,7 @@ static void pedir_control(void) { si_no("control", !voz.control); }
 static void capturar(void) { foto("", ahora()); }
 
 static void nota(void) {
+    capa_soltar_foco(GTK_WINDOW(voz.barra));
     g_autofree char *s = g_strdup(gtk_entry_get_text(GTK_ENTRY(entrada)));
     if (*g_strstrip(s)) {
         con_texto("nota", s);
@@ -268,6 +261,7 @@ static gboolean cerrar_ventana(GtkWidget *w, GdkEvent *e, void *d) {
 static void estilos(void) {
     static const char css[] =
         "#voz, #tinta, #selector, #selector > box { background: #181a1f; color: #dfe2e8; }"
+        "label#aviso-tinta { background: #181a1f; border-radius: 8px; padding: 5px 9px; }"
         "#tarjeta { padding: 8px 10px; border: 1px solid #262830; }"
         "label { color: #dfe2e8; font-size: 13px; }"
         "label#fuente { font-weight: 600; }"
@@ -306,7 +300,7 @@ static void seguir(GtkAdjustment *a, void *datos) {
     if (siguiendo) gtk_adjustment_set_value(a, gtk_adjustment_get_upper(a) - gtk_adjustment_get_page_size(a));
 }
 
-// Solo X11 permite recolocar la barra. En Wayland la mueve el compositor.
+// En X11 las coordenadas del escritorio incluyen el origen del monitor.
 static void reubicar_barra(GdkScreen *pantalla_anterior, GtkWindow *w) {
     (void)pantalla_anterior;
     GdkWindow *ventana = gtk_widget_get_window(GTK_WIDGET(w));
@@ -329,9 +323,6 @@ static void crear_barra(void) {
     GtkWindow *w = GTK_WINDOW(voz.barra);
     gtk_widget_set_name(voz.barra, "voz");
     gtk_window_set_title(w, "T4 Voice");
-    gtk_window_set_keep_above(w, TRUE);
-    gtk_window_set_focus_on_map(w, FALSE);
-    gtk_window_set_decorated(w, FALSE);
     gtk_window_set_resizable(w, FALSE);
     if (GDK_IS_X11_DISPLAY(gdk_display_get_default())) {
         g_signal_connect_object(gtk_window_get_screen(w), "monitors-changed", G_CALLBACK(reubicar_barra), w, 0);
@@ -343,7 +334,6 @@ static void crear_barra(void) {
             gtk_window_move(w, r.x + MAX(0, (r.width - 502) / 2), r.y + 28);
         }
     }
-    gtk_window_set_type_hint(w, GDK_WINDOW_TYPE_HINT_UTILITY);
     g_signal_connect(w, "delete-event", G_CALLBACK(cerrar_ventana), NULL);
     GtkWidget *caja = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
     gtk_container_add(GTK_CONTAINER(w), caja);
@@ -352,7 +342,6 @@ static void crear_barra(void) {
     GtkWidget *asa = gtk_event_box_new();
     gtk_event_box_set_visible_window(GTK_EVENT_BOX(asa), FALSE);
     gtk_box_pack_start(GTK_BOX(caja), asa, FALSE, FALSE, 0);
-    g_signal_connect(asa, "button-press-event", G_CALLBACK(mover), NULL);
     gtk_widget_set_tooltip_text(asa, "Drag to move");
     GtkWidget *cabecera = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
     gtk_container_add(GTK_CONTAINER(asa), cabecera);
@@ -408,8 +397,8 @@ static void crear_barra(void) {
     gtk_widget_set_name(boton(pie, "Cancel", "Discard this session", G_CALLBACK(cancelar)), "peligro");
     listo = boton(pie, "Done", "Finish and add to draft", G_CALLBACK(finalizar));
     gtk_widget_set_name(listo, "primario");
+    capa_barra(w, asa, entrada);
     gtk_widget_show_all(caja);
-    gtk_window_set_focus(w, entrada);
     gtk_widget_hide(mensaje);
     gtk_widget_hide(confirmacion);
     gtk_widget_hide(scroll);

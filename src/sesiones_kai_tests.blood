@@ -175,12 +175,7 @@ test "CoW Kai local sin team crea y cierra una rama real sin borrarla" {
         let raiz = correr("/bin/pwd", ["-P"], tmp.path())?.trim()
         // El cierre comprueba las demás copias del almacén. Usar solo las de esta prueba.
         let casa = raiz.clone()
-        std.sys.Fs.make_dir_all("$casa/.local/bin")?
-        std.sys.write_text("$casa/.local/bin/kai", r#"#!/bin/sh
-k="$HOME/.local/bin/kai"; [ -x "$k" ] || k=kai
-exec "$k" "$@" --store "$PWD/../store"
-"#)?
-        let _ = correr("/bin/chmod", ["+x", "$casa/.local/bin/kai"], casa)?
+        aislar_kai(casa)?
         let repo = Repo.en("$raiz/proyecto", casa)
         let _ = repo.inicializar(.Kai)?
         let ruta = ruta_cow(raiz, "local", "prueba")

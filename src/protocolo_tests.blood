@@ -23,6 +23,24 @@ test "un hilo: estado, tareas de fondo y los que no van en la lista" {
     assert leer_hilo(cur(r#"{"id":"g","status":"idle","activeRunId":"r1"}"#))?.estado == .Trabajando
 }
 
+test "los planes propuestos en conversaciones anteriores siguen siendo legibles" {
+    let it = leer_item(cur(r#"{"id":"i","type":"proposed_plan","markdown":"**Pasos**"}"#))?
+    assert it.tipo is .Plan && it.texto == "**Pasos**"
+    assert hallar([it.clone()], "pasos").len() == 1 && conversado([it]).contains("pasos")
+}
+
+test "un inicio guardado con Plan conserva los identificadores y el mensaje al volver a enviarse" {
+    let modo = std.json.decode<Modo>(r#"{"permisos":"auto","plan":true}"#)?
+    assert modo.permisos == "auto"
+    let vieja = r#"{"threadId":"h","commandId":"c","interactionMode":"plan","initialMessage":{"messageId":"m","text":"plan","context":{"interactionMode":"plan"}}}"#
+    let nueva = normalizar_interaccion(vieja)
+    let c = cur(nueva)
+    assert txt(c, "interactionMode") == "default" && txt(c, "commandId") == "c" && txt(c, "threadId") == "h"
+    let m = c.field("initialMessage")?
+    assert txt(m, "messageId") == "m" && txt(m, "text") == "plan" && txt(m.field("context")?, "interactionMode") == "plan"
+    assert normalizar_interaccion(nueva) == nueva
+}
+
 test "la barra de espera dice lo mismo que T3" {
     let casos = [
         ("[]", "")
@@ -118,6 +136,7 @@ test "las órdenes son JSON válido aunque el texto traiga de todo" {
     let raro = "comillas \" barra \\ salto\n ñ 😀"
     let c = cur(orden_mensaje(Para { id: "c", hilo: "h" }, Mensaje { id: "m", texto: raro.clone() }))
     assert c.field("text")?.as_str()? == raro && c.field("type")?.as_str()? == "message.dispatch"
+    assert txt(c, "interactionMode") == "default"
     assert c.field("dispatchMode")?.field("type")?.as_str()? == "start_immediately"
     assert cur(orden_frenar(Para { id: "c", hilo: "h" }, "r")).field("runId")?.as_str()? == "r"
     assert cur(orden_parar(Para { id: "c", hilo: "h" })).field("type")?.as_str()? == "thread.stop"
@@ -194,7 +213,8 @@ test "las órdenes de un hilo y el lanzamiento" {
     assert cur(orden_renombrar(p, "a \"b\"")).field("title")?.as_str()? == "a \"b\""
     let f = cur(orden_frenar_subagente(p, "r", "s"))
     assert f.field("runId")?.as_str()? == "r" && f.field("subagentId")?.as_str()? == "s"
-    let l = cur(orden_lanzar(p, "p", Eleccion { instancia: "codex", modelo: "luna" }, Modo { permisos: "auto", plan: true }, Mensaje { id: "m", texto: "Una línea\notra" }))
+    let l = cur(orden_lanzar(p, "p", Eleccion { instancia: "codex", modelo: "luna" }, Modo { permisos: "auto" }, Mensaje { id: "m", texto: "Una línea\notra" }))
+    assert txt(l, "interactionMode") == "default"
     assert l.field("title")?.as_str()? == "Una línea" && l.field("modelSelection")?.field("instanceId")?.as_str()? == "codex"
     assert l.field("initialMessage")?.field("text")?.as_str()? == "Una línea\notra"
     assert cur(orden_proyecto("c", Proyecto { id: "p", titulo: "T4", ruta: "/x" })).field("workspaceRoot")?.as_str()? == "/x"
@@ -211,6 +231,7 @@ test "un mensaje con adjuntos y contexto, y las tres formas de entregarlo" {
     // Lo que se escribe es lo que se lee.
     assert leer_adjuntos(c)?[0] == Adjunto { id: "a1", nombre: "x \"y\".png", mime: "image/png", bytes: 12, imagen: true }
     let q = cur(orden_mensaje(p, Mensaje { entrega: .Cola, ..m.clone() }))
+    assert txt(c, "interactionMode") == "default" && txt(q, "interactionMode") == "default"
     assert q.field("dispatchMode")?.field("type")?.as_str()? == "queue_after_active" && hay(q, "deliveryIntent") is .None
 }
 
@@ -226,7 +247,6 @@ test "las órdenes de la cola y de los ajustes de un hilo" {
     let opciones = cur(orden_modelo(p, e)).field("modelSelection")?.field("options")?
     assert opciones.index(0)?.field("value")?.as_bool()? && opciones.index(1)?.field("value")?.as_str()? == "low"
     assert cur(orden_permisos(p, "auto")).field("runtimeMode")?.as_str()? == "auto"
-    assert cur(orden_plan(p, true)).field("interactionMode")?.as_str()? == "plan"
 }
 
 test "un mensaje en cola sale de su corrida y su mensaje" {
@@ -297,7 +317,7 @@ test "los scripts de un proyecto: los suyos, los del servidor o los que se le pu
 test "lanzamiento con solo una foto, varias o archivos tiene un título sin inventar texto de usuario" {
     let p = Para { id: "c", hilo: "h" }
     let e = Eleccion { instancia: "codex", modelo: "luna" }
-    let modo = Modo { permisos: "auto", plan: false }
+    let modo = Modo { permisos: "auto" }
     let foto = Adjunto { id: "f", nombre: "photo.jpg", mime: "image/jpeg", imagen: true, bytes: 100 }
     let pdf = Adjunto { id: "a", nombre: "Guía.pdf", mime: "application/pdf", imagen: false, bytes: 50 }
     let voz = Adjunto { id: "b", nombre: "Voice.wav", mime: "audio/wav", imagen: false, bytes: 512 }

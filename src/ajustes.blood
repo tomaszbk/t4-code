@@ -91,6 +91,9 @@ pub struct Configurando {
     /// De qué computadora son los valores de los hilos nuevos; vacío es la primera conectada.
     pub equipo: str = ""
     pub selector: Selector = .Nada
+    pub altas: Vec<EdicionProveedor> = []
+    pub primer_equipo: u64 = 0
+    pub intervalo: Option<str> = .None
     pub instancia: EdicionProveedor = EdicionProveedor {}
     pub fuente: EdicionFuente = EdicionFuente {}
     pub automatizaciones: PanelTareas = PanelTareas {}
@@ -426,6 +429,7 @@ pub fn App.trayendo_uso(s: App) -> bool {
 pub fn App.hoja_abierta(s: App) -> bool { s.conf.abierto || !(s.pagina is .Chat) }
 
 pub fn App.abrir_pagina(mut s: App, pagina: Pagina) needs { std.sys.Fs, std.sys.Clock } {
+    if s.retiene_proveedor() { return }
     s.uso.detalle.cerrar()
     s.cerrar_menu()
     s.desplegado = .Nada
@@ -443,11 +447,13 @@ pub fn App.abrir_pagina(mut s: App, pagina: Pagina) needs { std.sys.Fs, std.sys.
 }
 
 pub fn App.cerrar_ajustes(mut s: App) {
+    if s.retiene_proveedor() { return }
     s.conf.busca = ""
     s.conf.ir_a = ""
     s.conf.fuente = EdicionFuente {}
     s.conf.temas = SelectorTema {}
     s.cerrar_automatizaciones()
+    s.conf.intervalo = .None
     s.conf.abierto = false
     s.conf.selector = .Nada
     s.base_dijo = ""
@@ -455,6 +461,7 @@ pub fn App.cerrar_ajustes(mut s: App) {
 }
 
 priv fn App.abrir_ajustes(mut s: App, seccion: Option<SeccionAjustes>) {
+    if s.retiene_proveedor() { return }
     s.uso.detalle.cerrar()
     s.conf.temas = SelectorTema {}
     s.conf.fuente = EdicionFuente {}
@@ -545,6 +552,8 @@ pub fn App.tocar_ajustes(mut s: App, move t: ToqueAjustes) needs { std.sys.Fs, s
         .Acceso { vuelta, toque } => s.tocar_acceso(vuelta, move toque),
         .Elegir { que } => { s.conf.selector = if s.conf.selector == que { .Nada } else { que } },
         .DeEquipo { servidor } => {
+            if s.retiene_proveedor() { return }
+            s.conf.intervalo = .None
             s.conf.fuente = EdicionFuente {}
             s.conf.selector = .Nada
             if s.conf.equipo != servidor { s.mcp.alcance = AlcanceMcp {} }
