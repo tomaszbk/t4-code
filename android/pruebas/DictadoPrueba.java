@@ -78,7 +78,39 @@ public final class DictadoPrueba extends Dictado {
         exige(vigente("f") && !listo("e") && paradas == 1);
         silencio("f");
         resultado("f", "   ");
-        exige(eventos.equals(List.of("e/cancelado/", "f/terminando/", "f/texto/   ")));
+        exige(eventos.equals(List.of("e/cancelado/", "f/error/" + SIN_TEXTO)));
+
+        eventos.clear();
+        pedido("iniciar\nlargo");
+        StringBuilder esperado = new StringBuilder();
+        for (int i = 0; i < 40; i++) {
+            exige(listo("largo"));
+            parcial("largo", "hipótesis");
+            silencio("largo");
+            resultado("largo", "frase " + i);
+            esperado.append("frase ").append(i).append(' ');
+        }
+        silencio("largo");
+        pedido("detener\nlargo");
+        resultado("largo", "fin");
+        exige(eventos.get(eventos.size() - 1).equals("largo/texto/" + esperado + "fin"));
+        exige(paradas == 1 && grabando == null);
+
+        for (String causa : List.of("vacío", "timeout", "fondo")) {
+            eventos.clear();
+            pedido("iniciar\n" + causa);
+            resultado(causa, "inicio");
+            parcial(causa, "otra");
+            parcial(causa, "otra frase");
+            parcial(causa, "");
+            pedido("detener\n" + causa);
+            if (causa.equals("vacío")) resultado(causa, null);
+            else if (causa.equals("fondo")) interrumpir();
+            else fallo(causa, "Timed out");
+            resultado(causa, "tarde");
+            exige(eventos.size() == 2 && eventos.get(1).startsWith(causa + "/recuperado/")
+                    && eventos.get(1).endsWith("\ninicio otra frase"));
+        }
 
         eventos.clear();
         fallaAlIniciar = true;

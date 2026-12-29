@@ -6,6 +6,7 @@ import android.content.pm.PackageManager;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
@@ -17,6 +18,8 @@ final class DictadoAndroid extends Dictado {
     private final Actividad actividad;
     private final Handler reloj = new Handler(Looper.getMainLooper());
     private SpeechRecognizer motor;
+    private String sesion;
+    private long limite;
     private static final long ESPERA_MS = 15_000, MAXIMO_MS = 5 * 60_000, PAUSA_MS = 4_000;
 
     DictadoAndroid(Actividad actividad) {
@@ -49,27 +52,38 @@ final class DictadoAndroid extends Dictado {
     @Override void escuchar(String id) {
         // EXTRA_PREFER_OFFLINE por sí solo no garantiza reconocimiento local.
         motor = SpeechRecognizer.createOnDeviceSpeechRecognizer(actividad);
+        if (!id.equals(sesion)) {
+            sesion = id;
+            limite = SystemClock.elapsedRealtime() + MAXIMO_MS;
+        }
+        // Las frases comparten id. Ignorar callbacks del motor de la frase anterior.
+        SpeechRecognizer propio = motor;
         motor.setRecognitionListener(new RecognitionListener() {
             @Override public void onReadyForSpeech(Bundle datos) {
-                if (!listo(id)) return;
+                if (motor != propio || !listo(id)) return;
                 reloj.removeCallbacksAndMessages(null);
-                reloj.postDelayed(() -> pedido("detener\n" + id), MAXIMO_MS);
+                reloj.postDelayed(() -> pedido("detener\n" + id), Math.max(0, limite - SystemClock.elapsedRealtime()));
             }
 
             @Override public void onEndOfSpeech() {
-                if (!vigente(id)) return;
+                if (motor != propio || !vigente(id)) return;
                 silencio(id);
                 esperar(id);
             }
 
-            @Override public void onResults(Bundle datos) {
+            private String mejor(Bundle datos) {
                 List<String> opciones = datos == null ? null : datos.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
-                resultado(id, opciones == null || opciones.isEmpty() ? null : opciones.get(0));
+                return opciones == null || opciones.isEmpty() ? null : opciones.get(0);
+            }
+
+            @Override public void onResults(Bundle datos) {
+                if (motor == propio) resultado(id, mejor(datos));
             }
 
             @Override public void onError(int codigo) {
+                if (motor != propio) return;
                 if (codigo == SpeechRecognizer.ERROR_NO_MATCH || codigo == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
-                    resultado(id, null);
+                    fallo(id, SIN_TEXTO);
                     return;
                 }
                 fallo(id, switch (codigo) {
@@ -85,14 +99,15 @@ final class DictadoAndroid extends Dictado {
             }
 
             @Override public void onBeginningOfSpeech() {}
-            @Override public void onRmsChanged(float volumen) { nivel(id, volumen); }
+            @Override public void onRmsChanged(float volumen) { if (motor == propio) nivel(id, volumen); }
             @Override public void onBufferReceived(byte[] datos) {}
-            @Override public void onPartialResults(Bundle datos) {}
+            @Override public void onPartialResults(Bundle datos) { if (motor == propio) parcial(id, mejor(datos)); }
             @Override public void onEvent(int tipo, Bundle datos) {}
         });
         Intent intento = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
                 .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+                .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
                 // Que una pausa para pensar no corte el dictado. Cada reconocedor decide si lo respeta.
                 .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, PAUSA_MS)

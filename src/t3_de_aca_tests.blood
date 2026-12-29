@@ -134,11 +134,11 @@ test "las enlazadas entran solas con el código que da T3, y el resto queda a un
         assert preguntas(b.mesa.app, "peerLinks.list").len() == 1
         b.mesa.app.ordenes.clear()
         b.avisar_de("env-1", .Dato { de: .Enlazadas, valor: r#"{"links":[
-            {"environmentId":"env-2","label":"asus","urls":["https://asus.red.ts.net/"],"access":"full-access","status":"reachable"},
+            {"environmentId":"env-2","label":"asus","urls":["http://127.0.0.1:13774","http://LOCALHOST:123","http://[::1]:123","https://asus.red.ts.net/"],"access":"full-access","status":"reachable"},
             {"environmentId":"env-3","label":"torre","urls":["http://100.64.0.3:3773"],"access":"read-only","status":"unreachable"}]}"#, error: "" })
         assert preguntas(b.mesa.app, "peerLinks.pairClient") == [r#"{"environmentId":"env-2"}"#, r#"{"environmentId":"env-3"}"#]
         b.mesa.app.ordenes.clear()
-        b.avisar_de("env-1", .Dato { de: .Entrada { id: "env-2" }, valor: r#"{"type":"credential","environmentId":"env-2","label":"asus","urls":["https://asus.red.ts.net/"],"credential":"c-2","expiresAt":"x"}"#, error: "" })
+        b.avisar_de("env-1", .Dato { de: .Entrada { id: "env-2" }, valor: r#"{"type":"credential","environmentId":"env-2","label":"asus","urls":["http://127.0.0.1:13774","http://LOCALHOST:123","http://[::1]:123","https://asus.red.ts.net/"],"credential":"c-2","expiresAt":"x"}"#, error: "" })
         assert b.mesa.app.ordenes[0] is .Entrar { id, urls, codigo } && id == "env-2" && urls == ["https://asus.red.ts.net"] && codigo == "c-2"
         b.avisar_de("env-1", .Dato { de: .Entrada { id: "env-3" }, valor: r#"{"type":"unsupported","environmentId":"env-3","label":"torre","urls":[],"reason":"link_access"}"#, error: "" })
 
@@ -154,15 +154,23 @@ test "las enlazadas entran solas con el código que da T3, y el resto queda a un
         b.avisar_de("", .Sumado { servidor })
         assert b.mesa.app.equipos.len() == 2 && Llavero.leer("env-2") == .Some("ficha-2")
 
-        // En Environments queda la otra, con la dirección ya puesta.
+        // En Environments queda la otra, sin inventar un enlace.
         b.ajustes("Environments")
         let cerca = "$AJUSTES/contenido-Environments/halladas/grupo"
         let fila = "$cerca/hallada-env-3"
         assert !b.se_ve("$cerca/hallada-env-2") && b.se_ve("$fila/que/detalle")
         b.tocar("$fila/conectar")
         assert preguntas(b.mesa.app, "peerLinks.pairClient").len() == 1
-        b.avisar_de("env-1", .Dato { de: .Entrada { id: "env-3" }, valor: "{}", error: "" })
-        assert b.mesa.app.modal is .Conectar && b.mesa.app.enlace_escrito == "http://100.64.0.3:3773/pair#token="
+        b.mesa.app.enlace_escrito = "http://old/pair#token=old"
+        b.avisar_de("env-1", .Dato { de: .Entrada { id: "env-3" }, valor: r#"{"type":"unsupported","reason":"link_access"}"#, error: "" })
+        assert b.mesa.app.modal is .Conectar && b.mesa.app.enlace_escrito == ""
+        assert b.mesa.app.error_modal == "This link lacks full access."
+        b.mesa.app.ordenes.clear()
+        actualizar(mut b.mesa.app, .Vincular)
+        assert b.mesa.app.ordenes.is_empty() && !b.mesa.app.vinculando
+        actualizar(mut b.mesa.app, .EscribirEnlace { texto: "http://pc/pair#token=real" })
+        actualizar(mut b.mesa.app, .Vincular)
+        assert b.mesa.app.ordenes[0] is .Vincular { enlace } && enlace == "http://pc/pair#token=real"
 
         // Una credencial vencida se renueva sola una vez; la segunda se avisa.
         b.mesa.app.ordenes.clear()
@@ -342,7 +350,7 @@ echo '{"credential":"solo-una-vez"}'
         std.sys.write_text("$casa/.eco/hosts.conf", "otra\t0")?
         assert entrar_por_eco(casa, pc) is .Err(_)
         b.avisar_de("", .FalloEco { id: pc.id.clone(), motivo: "" })
-        assert b.mesa.app.modal is .Conectar && b.mesa.app.enlace_escrito == "${pc.direccion}/pair#token="
+        assert b.mesa.app.modal is .Conectar && b.mesa.app.enlace_escrito == "" && b.mesa.app.error_modal.contains("automatically")
     }
 }
 
@@ -617,5 +625,27 @@ test "con solo la remota en línea se puede elegir No project local y reintentar
         assert b.se_ve("$COMP/pendiente-0") && !b.se_ve("$COMP/pendiente-0/reintentar") && ultimo_inicio(b).0 == 0
         b.avisar(.Cambio { enlace: .EnLinea })
         assert ultimo_inicio(b).1 == carga && b.mesa.app.borrador.texto == "dos"
+    }
+}
+
+test "Android nunca canjea una credencial remota en su propio loopback" {
+    provide { std.sys.Host } {
+        let b = Banco.nuevo("/h", "")
+        b.en_celular()
+        b.vincular("x", "X")
+        b.avisar_de("x", .Dato { de: .Enlazadas, valor: r#"{"links":[{"environmentId":"z","label":"Z","urls":["http://127.0.0.1:13774","https://z.ts.net"]}]}"#, error: "" })
+        assert b.mesa.app.halladas()[0].direccion == "https://z.ts.net"
+        let respuesta = r#"{"type":"credential","urls":["http://127.0.0.1:13774","http://localhost","http://[::1]"],"credential":"real"}"#
+        b.avisar_de("x", .Dato { de: .Entrada { id: "z" }, valor: respuesta.clone(), error: "" })
+        assert b.mesa.app.modal is .Ninguno
+        b.mesa.app.conectar_hallada("z")
+        b.mesa.app.ordenes.clear()
+        b.avisar_de("x", .Dato { de: .Entrada { id: "z" }, valor: respuesta, error: "" })
+        assert b.mesa.app.ordenes.is_empty() && b.mesa.app.modal is .Conectar
+        assert b.mesa.app.enlace_escrito.is_empty() && b.mesa.app.error_modal.contains("local address")
+        actualizar(mut b.mesa.app, .Abrir { modal: .Ninguno })
+        b.mesa.app.conectar_hallada("z")
+        b.avisar_de("x", .Dato { de: .Entrada { id: "z" }, valor: "", error: "Peer offline.\nDetails" })
+        assert b.mesa.app.modal is .Conectar && b.mesa.app.error_modal == "Could not get a pairing code. Peer offline."
     }
 }

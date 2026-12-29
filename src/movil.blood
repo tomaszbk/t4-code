@@ -173,7 +173,10 @@ pub fn App.pantalla(s: App) -> Pantalla {
 
 /// Lo que haría el botón Atrás; `None` si no queda nada por cerrar y hay que salir de la app.
 pub fn App.atras(s: App) -> Option<Msg> {
-    if s.movil.dictado.en_curso() { return .Some(mov(.Dictado { toque: .Descartar })) }
+    if s.movil.dictado.en_curso() {
+        let toque: ToqueDictado = if s.movil.dictado.fase is .Preparando { .Descartar } else { .Detener }
+        return .Some(dictar(move toque))
+    }
     if s.ampliada.len() > 0 { return .Some(.Ampliar { id: "" }) }
     if !(s.modal is .Ninguno) { return .Some(.Abrir { modal: .Ninguno }) }
     match s.pantalla() {
@@ -738,8 +741,9 @@ priv fn conversacion_movil(s: App, e: Estilos, mut v: ui.View<Msg>) {
         cuerpo_del_chat(s, e, mut v)
         let m: f32 = if e.apretado() { 6.0 } else { 10.0 }
         v.col("pie", ui.Box { w: .Fill, gap: 8.0, pad: ui.Insets { left: m, right: m, top: 4.0, bottom: m } }) { mut v =>
+            let fallo = s.aviso == s.movil.fallo_de_voz
+            if !s.aviso.is_empty() && (fallo || !e.apretado()) { v.text_box("aviso", s.aviso, .Fill, .Hug, if fallo { e.chico_mal } else { e.apagado }) }
             if !e.apretado() {
-                if s.aviso.len() > 0 { v.text_box("aviso", s.aviso, .Fill, .Hug, if s.aviso == s.movil.fallo_de_voz { e.chico_mal } else { e.apagado }) }
                 if hilo is .Some(h) { espera(s, e, h, mut v) }
             }
             aviso_de_relevo(s, e, mut v)

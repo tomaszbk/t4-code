@@ -54,7 +54,8 @@ test "dictado móvil: cancelar antes del permiso, y al escuchar, e ignorar callb
         actualizar(mut b.mesa.app, dictar(.Recibir { datos: "$viejo\ntexto\notro" }))
         assert b.mesa.app.movil.dictado.fase is .Preparando
         b.evento_dictado("escuchando", "")
-        assert b.atras() && b.mesa.app.movil.dictado.fase is .Libre && b.mesa.app.mirando("s1", "h")
+        assert b.atras() && b.mesa.app.movil.dictado.fase is .Terminando && b.mesa.app.mirando("s1", "h")
+        b.evento_dictado("texto", "")
         // Lo que falla se dice arriba del mensaje y el micrófono sigue ahí.
         for error in ["On-device speech recognition is unavailable.", "Allow microphone access."] {
             b.tocar(MICROFONO_MOVIL)
@@ -191,5 +192,22 @@ test "dictado móvil: lo que se dejó por mandar no sale si se cambia de hilo, y
         b.tocar(MICROFONO_MOVIL)
         b.evento_dictado("texto", "")
         assert b.mesa.app.aviso.contains("No speech") && b.mesa.app.aviso != b.mesa.app.movil.fallo_de_voz
+    }
+}
+
+test "dictado móvil: al fallar después de enviar recupera las frases y el parcial sin mandarlos" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let b = celular("")
+        b.tocar("$LISTA/hilo-s1:h")
+        actualizar(mut b.mesa.app, al_escribir(.Mensaje, "Antes"))
+        b.mesa.app.ordenes.clear()
+        b.tocar(MICROFONO_MOVIL)
+        b.evento_dictado("escuchando", "")
+        b.tocar("$COMP/controles/mandar")
+        assert b.mesa.app.movil.dictado.mandar is .Some(_)
+        b.evento_dictado("recuperado", "Timed out. Try again.\nprimera frase segunda\nlínea")
+        assert b.mensaje() == "Antes primera frase segunda\nlínea"
+        assert b.mesa.app.aviso.contains("Timed out") && b.mesa.app.movil.fallo_de_voz == b.mesa.app.aviso
+        assert b.mandado().is_empty() && b.mesa.app.por_enviar.is_empty()
     }
 }

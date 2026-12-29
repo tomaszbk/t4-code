@@ -138,7 +138,7 @@ public class Actividad extends Activity {
     @Override
     protected void onStop() {
         fisico.perderFoco();
-        dictado.cancelar();
+        dictado.interrumpir();
         super.onStop();
         reloj.removeCallbacksAndMessages(null);
         a_la_vista = false;
@@ -164,7 +164,7 @@ public class Actividad extends Activity {
 
     @Override
     protected void onDestroy() {
-        dictado.cancelar();
+        dictado.interrumpir();
         terminal.cerrar();
         terminal = null;
         reloj.removeCallbacksAndMessages(null);

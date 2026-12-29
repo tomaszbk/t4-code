@@ -59,6 +59,8 @@ priv fn App.iniciar_dictado(mut s: App) needs { std.sys.Random, std.sys.Clock } 
     if !d.cuenta.instancia.is_empty() { d.destino.push(" · ${d.cuenta.instancia}") }
     let problema = s.problema_del_dictado(d)
     if !problema.is_empty() { s.aviso = problema; return }
+    if s.aviso == s.movil.fallo_de_voz { s.aviso = "" }
+    s.movil.fallo_de_voz = ""
     s.movil.pedidos_dictado.push("iniciar\n${d.sesion}")
     s.movil.dictado = move d
 }
@@ -104,14 +106,21 @@ priv fn App.recibir_dictado(mut s: App, datos: str) needs { std.sys.Fs, std.sys.
             s.movil.dictado.niveles.push(std.num.min(std.text.parse_u64(texto) catch { std.Malformed | std.Overflow => 0 }, 16u64))
         },
         "terminando" => s.movil.dictado.fase = .Terminando,
-        "texto" => {
-            s.movil.dictado.texto = texto.trim()
+        "texto" | "recuperado" => {
+            let (motivo, dicho) = if tipo == "recuperado" { cortar_en(texto, "\n") } else { ("", texto) }
+            // Una hipótesis incompleta siempre queda para revisar, nunca sale sola.
+            if tipo == "recuperado" { s.movil.dictado.mandar = .None }
+            s.movil.dictado.texto = dicho.trim()
             if s.movil.dictado.texto.is_empty() {
                 s.movil.dictado = DictadoMovil {}
                 s.aviso = "No speech detected. Try again."
             } else {
                 s.movil.dictado.fase = .Revision
                 s.agregar_dictado()
+                if tipo == "recuperado" {
+                    s.aviso = "$motivo Review the recovered text."
+                    s.movil.fallo_de_voz = s.aviso.clone()
+                }
             }
         },
         "error" => {

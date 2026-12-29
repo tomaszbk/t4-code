@@ -471,7 +471,13 @@ priv fn Telefono.de_java(mut t: Telefono, que: i32, datos: [u8]) needs { Java, u
     } else if que == EV_HTML_FALLO {
         if t.mesa.app.html.fallo(std.text.parse_u64(std.text.from_utf8_lossy(datos)) ?? 0) { t.ensuciar() }
     } else if que == DICTADO {
+        let en_curso = t.mesa.app.movil.dictado.en_curso()
         t.hacer(dictar(.Recibir { datos: std.text.from_utf8_lossy(datos) }))
+        // Invalidar ya la revisión anterior: puede llegar otro EV_EDIT antes del próximo cuadro.
+        if en_curso && !t.mesa.app.movil.dictado.en_curso() && t.campo is .Some(.Mensaje) && t.editor.value != t.mesa.app.borrador.texto {
+            let cursor = t.mesa.app.cursor_del_mensaje()
+            t.editor.set(t.mesa.app.borrador.texto.clone(), cursor, cursor)
+        }
     } else if que == EV_SECRETO_ADJUNTO {
         t.hacer(comp(.DesdeAdjuntos { opcion: .Secreto, destino: std.text.from_utf8_lossy(datos) }))
     } else if que == EV_COPIANDO {

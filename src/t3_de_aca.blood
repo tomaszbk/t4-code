@@ -76,7 +76,7 @@ pub fn leer_corriendo(texto: str) -> Option<Corriendo> {
 }
 
 pub fn es_de_esta(direccion: str) -> bool {
-    let sin = cortar_en(direccion, "://").1
+    let sin = cortar_en(direccion, "://").1.lower()
     for x in ["127.0.0.1", "localhost", "[::1]"] { if sin == x || sin.starts_with("$x:") { return true } }
     false
 }
@@ -129,7 +129,9 @@ pub fn leer_enlazadas(valor: str) -> Vec<Hallada> {
             let direccion = ""
             if hay(x, "urls") is .Some(u) {
                 let urls = u
-                if urls.next_elem()? is .Some(primera) { direccion = base_de(primera.as_str()?) ?? "" }
+                while urls.next_elem()? is .Some(u) {
+                    if base_de(u.as_str()?) is .Some(d) && !es_de_esta(d) { direccion = d; break }
+                }
             }
             let id = txt(x, "environmentId")
             if id.len() > 0 { out.push(Hallada { id, nombre: txt(x, "label"), direccion }) }
@@ -150,7 +152,7 @@ pub fn leer_permiso(valor: str) -> Permiso {
             while lista.next_elem()? is .Some(u) { if base_de(u.as_str()?) is .Some(d) { buenas.push(d) } }
             buenas
         } catch { std.json.Bad { .. } => [] }
-        let codigo = txt(c, "credential")
+        let codigo = txt(c, "credential").trim()
         if codigo.len() > 0 && !urls.is_empty() { return .Codigo { codigo, urls } }
     }
     .No { motivo: match txt(c, "reason") {
@@ -507,7 +509,7 @@ priv fn App.probar_enlace(mut s: App, id: str, motivo: str) needs { std.sys.Fs }
                     s.ordenes.push(.PorEco { casa: s.casa.clone(), pc: h.clone() })
                     return
                 }
-                s.pedir_enlace(h.direccion, motivo)
+                s.pedir_enlace(motivo)
                 break
             }
         }
@@ -518,12 +520,17 @@ priv fn App.probar_enlace(mut s: App, id: str, motivo: str) needs { std.sys.Fs }
 
 pub fn App.llego_permiso(mut s: App, id: str, r: Contestacion) needs { std.sys.Fs } {
     if s.t3.omitidos.contains(id) { s.terminar_intento(id); return }
-    if r.error.len() > 0 { s.no_entro(id, "Could not get a pairing code."); return }
+    if r.error.len() > 0 { s.no_entro(id, "Could not get a pairing code. ${corto(primera_linea(r.error), 160)}"); return }
     match leer_permiso(r.valor) {
         .Codigo { codigo, urls } => {
             for h in s.t3.sabe.halladas {
                 if h.id == id && h.tailscale && !urls.contains(h.direccion) { urls.push(h.direccion.clone()) }
             }
+            // El loopback anunciado por otro T3 apunta a ese equipo, no al teléfono.
+            if s.movil.activo || !s.t3.es_propio(id) {
+                urls = [u.clone() for u in urls if !es_de_esta(u)]
+            }
+            if urls.is_empty() { s.no_entro(id, "T3 Code only advertised a local address."); return }
             s.ordenes.push(.Entrar { id: id.clone(), urls, codigo })
         },
         .No { motivo } => s.no_entro(id, motivo),
@@ -537,14 +544,14 @@ pub fn App.no_entro(mut s: App, id: str, motivo: str) needs { std.sys.Fs } {
 
 pub fn App.fallo_eco(mut s: App, id: str, motivo: str) {
     s.terminar_intento(id)
-    for h in s.halladas() { if h.id == id { s.pedir_enlace(h.direccion, motivo) } }
+    for h in s.halladas() { if h.id == id { s.pedir_enlace(motivo) } }
 }
 
-priv fn App.pedir_enlace(mut s: App, direccion: str, motivo: str) {
+priv fn App.pedir_enlace(mut s: App, motivo: str) {
     s.modal = .Conectar
-    s.error_modal = primera_linea(motivo)
+    s.error_modal = if motivo.trim().is_empty() { "Could not connect automatically. Paste a link from t3 pair." } else { primera_linea(motivo) }
     s.vinculando = false
-    s.enlace_escrito = if direccion.len() > 0 { "$direccion/pair#token=" } else { "" }
+    s.enlace_escrito = ""
 }
 
 /// Una credencial vencida se renueva una sola vez.
