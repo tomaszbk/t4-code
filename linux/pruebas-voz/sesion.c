@@ -109,6 +109,12 @@ static void probar_audio(void) {
     puts("OK · PCM16, silencio, ataque, marcas, 10 segundos, último bloque parcial");
 }
 
+void pulsar_captura(gboolean dibujo) {
+    assert(!voz.compartiendo && gtk_widget_is_sensitive(camara) && gtk_widget_is_sensitive(lapiz));
+    assert(!strcmp(gtk_button_get_label(GTK_BUTTON(pantalla)), "Share screen"));
+    gtk_button_clicked(GTK_BUTTON(dibujo ? lapiz : camara));
+}
+
 static void probar_barra(void) {
     enviar("{\"tipo\":\"estado\",\"integrada\":true}");
     assert(!gtk_widget_get_visible(voz.barra));
@@ -180,8 +186,12 @@ static void probar_fin(void) {
     int64_t ms = ahora();
     recibir((Cuadro){lienzo(80, 40), 80, 40, 0, ms}, "Synthetic", NULL);
     leer_evento("pantalla");
-    enviar("{\"tipo\":\"terminar\"}");
+    anotar();
+    iniciar_trazo();
+    pulsar_en_dibujo("Done");
     tamano_audio();
+    json_object *dibujo = leer_evento("foto");
+    assert(!*texto(dibujo, "pedido") && *texto(dibujo, "ruta"));
     assert(json_object_get_boolean(json_object_object_get(leer_evento("pantalla"), "alTerminar")));
     leer_evento("fin");
     enviar("{\"tipo\":\"terminar\"}");

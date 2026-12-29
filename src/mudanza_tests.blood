@@ -109,6 +109,7 @@ test "preguntar aparte abre un hilo escondido con la respuesta citada, y queda a
 }
 
 priv const TARJETA_EQUIPO: str = "$CHAT/mensajes-s1:h/item-solicitud"
+priv const PANEL_MUDANZA: str = "$TARJETA_EQUIPO/panel"
 priv const TRASLADO: str = r#"{"id":"solicitud","threadId":"h","type":"handoff_request","handoffStatus":"pending","environmentId":"s2","label":"asus","projectId":"original","continuationPrompt":"Check the build"}"#
 priv const VINCULO: str = r#"{"id":"solicitud","threadId":"h","type":"link_request","linkStatus":"pending","reason":"Run the build","hint":"asus","requestedAccess":"full-access"}"#
 priv const ALTERNATIVAS: str = r#"{"options":[{"environmentId":"s2","label":"asus","reason":null},{"environmentId":"s3","label":"vps","reason":"Pick a project","projectSelectionRequired":true,"projectChoices":[{"id":"otro","title":"infra"}]}]}"#
@@ -117,18 +118,54 @@ priv fn banco_con_pedido_equipo(json: str) -> Banco needs { std.sys.Fs, std.sys.
     let b = banco_que_enlaza()?
     b.avisar(.AccesoEquipos { acceso: leer_acceso_equipos(r#"{"authenticated":true,"permissions":["orchestration:operate","access:write"]}"#) })
     b.avisar(.Foto { hilo: "h", items: [leer_item(std.json.Cursor.new(json))?], subagentes: [] })
+    if json.contains("handoff_request") {
+        assert b.preguntado() == [("threadHandoff.options", r#"{"threadId":"h"}"#)]
+        b.avisar(.Foto { hilo: "h", items: [leer_item(std.json.Cursor.new(json))?], subagentes: [] })
+    }
     assert b.preguntado().is_empty()
     b
 }
 
 priv fn Banco.revisar_pedido(mut b: Banco, opciones: str) -> u64 needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } {
-    b.tocar("$TARJETA_EQUIPO/acciones/revisar")
-    let .Some(r) = b.mesa.app.mudanza.revision.clone() else { assert false; return 0 }
-    if r.de.pedido.enlace { assert b.preguntado() == [("peerLinks.list", "{}")] }
-    else { assert b.preguntado() == [("threadHandoff.options", r#"{"threadId":"h"}"#)] }
+    let revision = if b.mesa.app.traslados.is_empty() {
+        b.tocar("$TARJETA_EQUIPO/acciones/revisar")
+        assert b.preguntado() == [("peerLinks.list", "{}")]
+        b.mesa.app.mudanza.revision.clone()
+    } else { b.mesa.app.traslados[0].revision.clone() }
+    let .Some(r) = revision else { assert false; return 0 }
     b.avisar(.Dato { de: .OpcionesEquipo { vuelta: r.vuelta }, valor: opciones.clone(), error: "" })
     assert b.preguntado().is_empty()
     r.vuelta
+}
+
+test "la tarjeta de mudanza explica el traslado sin mostrar el prompt de continuación" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let prompt = "Check the build\n".repeat(40)
+        let json = TRASLADO.replace("asus", "Alex’s MacBook Pro").replace(js("Check the build"), js(prompt))
+        let b = banco_con_pedido_equipo(json)?
+        let _ = b.revisar_pedido(ALTERNATIVAS.replace("asus", "Alex’s MacBook Pro"))
+        b.mesa.app.barra_plegada = true
+        b.mesa.app.aviso = ""
+        b.estirar(716.0, 478.0)
+        assert b.mesa.app.items[0].equipo is .Some(p) && p.motivo == prompt
+        assert b.dice_en_pantalla("Move this thread to another machine?")
+        assert b.dice_en_pantalla("It moves with its conversation and its code, uncommitted changes included. This copy becomes read-only.")
+        assert b.dice_en_pantalla("Alex’s MacBook Pro") && !b.dice_en_pantalla("Check the build")
+        assert b.dice_en_pantalla("Not now") && b.dice_en_pantalla("Move") && !b.dice_en_pantalla("Review move…")
+        if std.sys.Env.var("T4_FOTOS_MUDANZA") is .Some(dir) { assert b.foto("$dir/move-card-v2.png", 716.0, 478.0) }
+    }
+}
+
+test "la tarjeta de enlace acorta el motivo y la sugerencia" {
+    provide { std.sys.Host } {
+        let motivo = "${"Run the build\n".repeat(40)}fin del motivo"
+        let destino = "${"asus\n".repeat(40)}fin del destino"
+        let json = VINCULO.replace(js("Run the build"), js(motivo)).replace(js("asus"), js(destino))
+        let b = banco_con_pedido_equipo(json)?
+        assert b.dice_en_pantalla("Run the build Run the build") && !b.dice_en_pantalla("fin del motivo")
+        assert b.dice_en_pantalla("Suggested destination · asus asus") && !b.dice_en_pantalla("fin del destino")
+        assert b.dice_en_pantalla("Decline") && b.dice_en_pantalla("Review link…")
+    }
 }
 
 test "el pedido de mudanza permite cambiar de destino y no arrastra el proyecto sugerido" {
@@ -137,17 +174,19 @@ test "el pedido de mudanza permite cambiar de destino y no arrastra el proyecto 
             let b = banco_con_pedido_equipo(TRASLADO)?
             if movil { b.en_celular(); b.estirar(390.0, 844.0) }
             let vuelta = b.revisar_pedido(ALTERNATIVAS)
-            assert b.mesa.app.mudanza.a_donde() is .Some(d) && d.id == "s2" && b.dice_en_pantalla("original")
-            b.tocar("$VENTANA/d-s3")
-            b.tocar("$VENTANA/acciones/mudar")
-            assert b.preguntado().is_empty() && b.mesa.app.modal is .Mudanza
-            b.tocar("$VENTANA/proyectos/p-otro")
-            b.tocar("$VENTANA/acciones/mudar")
+            assert b.mesa.app.traslados[0].a_donde() is .Some(d) && d.id == "s2" && b.dice_en_pantalla("asus")
+            b.tocar("$PANEL_MUDANZA/destino")
+            b.tocar("$PANEL_MUDANZA/destinos/d-s3")
+            b.tocar("$PANEL_MUDANZA/acciones/mudar")
+            assert b.preguntado().is_empty() && b.mesa.app.modal is .Ninguno
+            b.tocar("$PANEL_MUDANZA/proyecto")
+            b.tocar("$PANEL_MUDANZA/proyectos/p-otro")
+            b.tocar("$PANEL_MUDANZA/acciones/mudar")
             actualizar(mut b.mesa.app, mud(.Confirmar { vuelta }))
             assert b.preguntado() == [("threadHandoff.start", r#"{"threadId":"h","turnItemId":"solicitud","environmentId":"s3","projectId":"otro"}"#)]
             let clave = b.mesa.app.decisiones_equipo[0].vuelta
             b.avisar(.Dato { de: .DecisionEquipo { vuelta: clave }, valor: "{}", error: "" })
-            assert b.se_ve("$TARJETA_EQUIPO/enviando") && !b.se_ve("$TARJETA_EQUIPO/acciones")
+            assert b.se_ve("$PANEL_MUDANZA/enviando") && !b.se_ve("$PANEL_MUDANZA/acciones")
             let resuelto = r#"{"id":"solicitud","type":"handoff_request","handoffStatus":"accepted","acceptedLabel":"vps","failure":"No space"}"#
             b.avisar(.ItemPuesto { hilo: "h", item: leer_item(std.json.Cursor.new(resuelto))? })
             assert b.dice_en_pantalla("Move failed") && b.dice_en_pantalla("No space") && b.mesa.app.decisiones_equipo.is_empty()
@@ -163,8 +202,8 @@ test "mudanza pendiente en el dispositivo o resuelta en otro no se confirma con 
         let vuelta = b.revisar_pedido(ALTERNATIVAS)
         b.mesa.app.por_enviar.push(SalidaLocal { servidor: "s1", hilo: "h", mensaje: "m", comando: "c", entrega: .Ya, borrador: Borrador { texto: "later" }, pausada: true })
         b.dibujar()
-        b.tocar("$VENTANA/acciones/mudar")
-        assert b.se_ve("$VENTANA/pendiente") && b.preguntado().is_empty()
+        b.tocar("$PANEL_MUDANZA/acciones/mudar")
+        assert b.se_ve("$PANEL_MUDANZA/pendiente") && b.preguntado().is_empty()
         b.mesa.app.por_enviar.clear()
         b.avisar(.Foto { hilo: "h", items: [leer_item(std.json.Cursor.new(TRASLADO.replace("pending", "declined")))?], subagentes: [] })
         actualizar(mut b.mesa.app, mud(.Confirmar { vuelta }))
@@ -180,21 +219,22 @@ test "los permisos de sesión y el hilo de origen condicionan también el rechaz
         for json in [TRASLADO, VINCULO] {
             let b = banco_con_pedido_equipo(json)?
             let .Some(p) = b.mesa.app.items[0].equipo.clone() else { assert false; return }
+            let tarjeta = if p.enlace { TARJETA_EQUIPO } else { PANEL_MUDANZA }
             let de = PedidoEnHilo { servidor: "s1", hilo: "h", item: "solicitud", pedido: p.clone() }
             b.avisar(.AccesoEquipos { acceso: .Some(AccesoEquipos { mudar: p.enlace, vincular: !p.enlace }) })
             actualizar(mut b.mesa.app, mud(.Declinar { de: de.clone() }))
             actualizar(mut b.mesa.app, mud(.Revisar { de: de.clone() }))
-            assert b.se_ve("$TARJETA_EQUIPO/bloqueo") && !b.se_ve("$TARJETA_EQUIPO/acciones") && b.preguntado().is_empty()
+            assert b.se_ve("$tarjeta/bloqueo") && !b.se_ve("$tarjeta/acciones") && b.preguntado().is_empty()
             b.avisar(.AccesoEquipos { acceso: .Some(AccesoEquipos { mudar: !p.enlace, vincular: p.enlace }) })
-            b.tocar("$TARJETA_EQUIPO/acciones/declinar")
+            b.tocar("$tarjeta/acciones/declinar")
             actualizar(mut b.mesa.app, mud(.Declinar { de }))
             if p.enlace { assert b.preguntado() == [("peerLinks.answerRequest", r#"{"threadId":"h","turnItemId":"solicitud","answer":{"type":"decline"}}"#)] }
             else { assert b.preguntado() == [("threadHandoff.cancel", r#"{"threadId":"h","turnItemId":"solicitud"}"#)] }
             let vuelta = b.mesa.app.decisiones_equipo[0].vuelta
             b.avisar(.Dato { de: .DecisionEquipo { vuelta }, valor: "", error: "Connection lost" })
-            assert b.se_ve("$TARJETA_EQUIPO/error") && b.se_ve("$TARJETA_EQUIPO/acciones")
+            assert b.se_ve("$tarjeta/error") && b.se_ve("$tarjeta/acciones")
             b.avisar(.ItemPuesto { hilo: "h", item: leer_item(std.json.Cursor.new(json.replace(r#""threadId":"h""#, r#""threadId":"padre""#)))? })
-            assert !b.se_ve("$TARJETA_EQUIPO/acciones") && b.dice_en_pantalla("Waiting in the original thread")
+            assert !b.se_ve("$tarjeta/acciones") && b.dice_en_pantalla("Waiting in the original thread")
         }
     }
 }
@@ -319,3 +359,29 @@ test "Detalles del hilo: el chat lateral se abre sin enviar ni copiar el borrado
     }
 }
 
+
+test "Move confirma la sugerencia directamente sin abrir el diálogo del menú" {
+    provide { std.sys.Host } {
+        let b = banco_con_pedido_equipo(TRASLADO)?
+        let _ = b.revisar_pedido(ALTERNATIVAS)
+        b.tocar("$PANEL_MUDANZA/acciones/mudar")
+        assert b.mesa.app.modal is .Ninguno
+        assert b.preguntado() == [("threadHandoff.start", r#"{"threadId":"h","turnItemId":"solicitud","environmentId":"s2","projectId":"original"}"#)]
+    }
+}
+
+test "un aviso terminado abre el chat hijo del agente o del ítem sin desplegar el resultado" {
+    provide { std.sys.Host } {
+        for tabla in [false, true] {
+            let b = banco_con_hilo()?
+            let it = Item { id: "fin", tipo: .AvisoSubagente, detalle: "completed", hijo: if tabla { "" } else { "hijo" }, claves: ["review"], resultado: "Informe" }
+            let agentes: Vec<Subagente> = []
+            if tabla { agentes.push(leer_subagente(std.json.Cursor.new(r#"{"id":"review","childThreadId":"hijo","title":"Review","status":"completed"}"#))) }
+            b.avisar(.Foto { hilo: "h", items: [it], subagentes: agentes })
+            let fila = "$CHAT/mensajes-s1:h/item-fin/fila"
+            assert b.se_ve("$fila/fin") && !b.se_ve("$fila/flecha")
+            b.tocar(fila)
+            assert b.mesa.app.mirando("s1", "hijo") && !b.mesa.app.pasos_abiertos.contains("fin")
+        }
+    }
+}

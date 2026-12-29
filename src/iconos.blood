@@ -6,7 +6,7 @@ namespace t4
 @derive(Copy, Eq, Show) pub enum Tinta { Texto, Apagado, Tenue, Inerte, Sobre, Acento, Info, Cita, Bien, Aviso, Mal, Indigo, Parar, Propia }
 
 /// Cuál, de qué color y de cuántos puntos.
-@derive(Copy, Eq) pub struct ClaveIcono { pub cual: Icono, pub tinta: Tinta, pub pt: f32 }
+@derive(Copy, Eq) pub struct ClaveIcono { pub cual: Icono, pub tinta: Tinta, pub pt: f32, monitor: bool = false }
 
 /// Un ícono dibujado que la ventana todavía no tiene.
 pub struct IconoNuevo { pub clave: ClaveIcono, pub lado: u64, pub rgba: Vec<u8> }
@@ -38,6 +38,7 @@ priv fn juego() -> Vec<ClaveIcono> {
     for pt in [14.0f32, 16.0] { sumar(mut out, [.Reunion], [.Apagado, .Texto, .Mal], pt) }
     sumar(mut out, [.Imagen, .GitHub], [.Texto], 14.0)
     sumar(mut out, [.Engranaje, .Equipos, .Consumo], [.Apagado], 20.0)
+    out.push(MONITOR_MUDANZA)
     sumar(mut out, [.Traspaso], [.Apagado, .Mal], 16.0)
     sumar(mut out, [.Codex, .Adelante], [.Tenue], 14.0)
     sumar(mut out, [.Rayo], [.Apagado], 12.0)
@@ -141,11 +142,20 @@ priv fn manchar(mut rgba: [u8], lado: u64) {
     } }
 }
 
+priv const MONITOR_MUDANZA: ClaveIcono = ClaveIcono { cual: .Equipo, tinta: .Apagado, pt: 16.0, monitor: true }
+
 /// Un ícono de `lado` por `lado` píxeles; vacío si no se pudo dibujar.
 priv fn dibujar_icono(cual: Icono, tinta: Tinta, color: u32, lado: u64) -> Vec<u8> {
+    dibujar_clave(ClaveIcono { cual, tinta, pt: 16.0 }, color, lado)
+}
+
+priv fn dibujar_clave(x: ClaveIcono, color: u32, lado: u64) -> Vec<u8> {
+    let (cual, tinta) = (x.cual, x.tinta)
     // La pista del anillo es la tinta al 22 %. `ui` suma la luz y no los números del color, así que lo que da ese tono cambia
     // si la tinta es clara o es oscura.
-    let cuerpo = if cual is .Anillo { .. } { cual.cuerpo().replace("#383838", if color & 255 > 127 { "#121212" } else { "#626262" }) } else { cual.cuerpo() }
+    let cuerpo = if x.monitor {
+        trazo(r#"<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8m-4-4v4M9 10l3-3 3 3m-3-3v6"/>"#)
+    } else if cual is .Anillo { .. } { cual.cuerpo().replace("#383838", if color & 255 > 127 { "#121212" } else { "#626262" }) } else { cual.cuerpo() }
     let doc = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"${cual.vista()}\" color=\"#fff\">$cuerpo</svg>"
     let rgba = try { (move svg.render(std.bytes.of_str(doc), lado, lado)?).pixels } catch { svg.Error.CanvasTooLarge { .. } | svg.Error.InvalidDimension | svg.Error.LimitExceeded => return [] }
     if tinta is .Propia {
@@ -205,7 +215,7 @@ priv fn App.armar_icono(mut s: App, i: u64) {
     s.iconos.listos[i].1 = ui.ImageId.none()
     let lado = std.f32.round(x.pt * k * densidad).to_u64()
     let color = color_de_tinta(s.paleta_actual(), x.tinta)
-    let rgba = dibujar_icono(x.cual, x.tinta, color, lado)
+    let rgba = dibujar_clave(x, color, lado)
     if !rgba.is_empty() { s.iconos.nuevos.push(IconoNuevo { clave: x, lado, rgba }) }
 }
 
@@ -247,10 +257,14 @@ pub fn Iconos.poner(mut i: Iconos, clave: ClaveIcono, textura: ui.ImageId) {
 
 /// Un ícono solo de adorno: el nombre lo tiene el botón o el texto de al lado.
 priv fn icono(e: Estilos, clave: str, cual: Icono, tinta: Tinta, pt: f32, mut v: ui.View<Msg>) {
-    let lado = pt * e.k
     // Los logos llevan sus colores, y el de Codex el del texto.
     let de = if cual is .Codex && tinta is .Tenue { Tinta.Tenue } else if cual is .Claude | .Antigravity | .T4 | .Muse | .Kiro { Tinta.Propia } else if cual is .Codex | .Copilot | .Cursor | .Grok | .Pi | .OpenCode | .Fx | .Acp { Tinta.Texto } else { tinta }
-    for x in e.iconos.listos { if x.0 == (ClaveIcono { cual, tinta: de, pt }) {
+    icono_con_clave(e, clave, ClaveIcono { cual, tinta: de, pt }, mut v)
+}
+
+priv fn icono_con_clave(e: Estilos, clave: str, dibujo: ClaveIcono, mut v: ui.View<Msg>) {
+    let lado = dibujo.pt * e.k
+    for x in e.iconos.listos { if x.0 == dibujo {
         v.image(clave, ui.Size { w: lado, h: lado }, x.1)
         v.decorative()
         return
@@ -410,7 +424,7 @@ test "la sigla y el color de un proyecto son los de T3" {
 
 test "se pueden dibujar todos los íconos" {
     for x in juego() {
-        let rgba = dibujar_icono(x.cual, x.tinta, 0xffffff, 32)
+        let rgba = dibujar_clave(x, 0xffffff, 32)
         let pintados: u64 = 0
         // La pista del anillo vacío es lo más tenue.
         for i in 0..rgba.len() / 4 { if rgba[i * 4 + 3] > 12 { pintados += 1 } }

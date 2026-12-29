@@ -166,7 +166,7 @@ priv fn punto_en_superficie(m: SuperficiePasaje, local: u64) -> (f32, f32) {
 }
 
 priv fn resaltar_pasaje(m: SuperficiePasaje, k: u64, base: u64, p: Pasaje, e: Estilos, comentando: bool, mut v: ui.View<Msg>) {
-    let (a, b) = p.puntas()
+    let (a, b) = if p.todo_el_chat { (0u64, m.texto.len()) } else { p.puntas() }
     if a == b { return }
     let tinta = e.tinta_de_enlace
     let fondo = if comentando { (v.lookup_style(e.principal).bg ?? tinta).with_alpha(0.45) } else { tinta.with_alpha(0.26) }
@@ -183,7 +183,7 @@ priv fn resaltar_pasaje(m: SuperficiePasaje, k: u64, base: u64, p: Pasaje, e: Es
             let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x0, y, x1 - x0 + cola, f.renglon), fill: fondo, radius: 2.0 })
         }
     }
-    if !e.movil { return }
+    if !e.movil || p.todo_el_chat { return }
     let es_inicio = k == p.bloque_de(a, false)
     let es_fin = k == p.bloque_de(b, true)
     if es_inicio {
@@ -213,26 +213,44 @@ priv fn parrafo_solo(bs: [Bloque], k: u64) -> bool {
 
 priv fn clave_texto_propio(n: u64, k: u64) -> str { if k + 1 >= n { "texto" } else { "antes-$k" } }
 
+priv fn Pasaje.resalta(p: Pasaje, item: str, k: u64) -> bool {
+    p.todo_el_chat || (p.item == item && k < p.fuente.inicios.len() && (p.abierto || (p.arrastra && p.cursor != p.ancla)))
+}
+
+priv fn tinta_del_pasaje(m: SuperficiePasaje, k: u64, p: Pasaje, e: Estilos, comentando: bool, mut v: ui.View<Msg>) {
+    let base = if p.todo_el_chat { 0u64 } else { p.fuente.inicios[k] }
+    v.stack("tinta", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        resaltar_pasaje(m, k, base, p, e, comentando, mut v)
+    }
+}
+
 priv fn bloque_elegible(s: App, item: str, bloques: [Bloque], k: u64, e: Estilos, ancho: f32, mut v: ui.View<Msg>) {
     let b = bloques[k]
     let clave = "b-$k"
     if b.tabla is .Some(t) {
+        // La rueda sigue en tabla_elegible, con el mismo id y desplazamiento horizontal.
+        let rueda = v.input_request is .Some(q) && q.event.kind is .Wheel { .. }
+        if s.pasaje.todo_el_chat && !item.is_empty() && !t.lados.is_empty() && !t.filas.is_empty() && !rueda {
+            let m = medir_tabla(t, b.destinos, ui.key(item).child(clave), s.tablas, e, ancho, mut v)
+            v.stack(clave, ui.Box { w: .Fill, h: .Fixed { pt: m.alto } }) { mut v =>
+                tabla(Estilos { seleccionando: true, ..e.clone() }, "lectura", t, b.destinos, m, mut v)
+                tinta_del_pasaje(superficie_tabla(t, m), k, s.pasaje, e, false, mut v)
+            }
+            escuchar_pasaje(s, item, bloques, k, clave, e, ancho, mut v)
+            return
+        }
         tabla_elegible(s, item, bloques, k, t, clave, e, ancho, mut v)
         if !item.is_empty() && !t.lados.is_empty() && !t.filas.is_empty() { v.describe(ui.SELECTABLE | ui.READ_ONLY, b.texto) }
         return
     }
     if item.len() == 0 || b.clase is .Raya { bloque(b, clave, e, ancho, mut v); return }
-    let elegido = s.pasaje.item == item
-    let activo = elegido && (s.pasaje.abierto || (s.pasaje.arrastra && s.pasaje.cursor != s.pasaje.ancla))
-    if activo {
+    if s.pasaje.resalta(item, k) {
         let m = superficie_pasaje(b, k, e, ancho, item, s.tablas, mut v)
         v.stack(clave, ui.Box { w: .Fill, h: .Fixed { pt: m.alto } }) { mut v =>
             if b.clase is .Codigo && b.texto.len() > CODIGO_LARGO { prosa(e, "lectura", m.texto, ancho, false, e.texto, mut v) } else {
                 bloque(b, if k == 0 { "b-0" } else { "lectura" }, Estilos { seleccionando: true, ..e.clone() }, ancho, mut v)
             }
-            v.stack("tinta", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
-                resaltar_pasaje(m, k, s.pasaje.fuente.inicios[k], s.pasaje, e, s.desplegado is .Comentario { .. }, mut v)
-            }
+            tinta_del_pasaje(m, k, s.pasaje, e, s.desplegado is .Comentario { .. }, mut v)
         }
     } else {
         bloque(b, clave, e, ancho, mut v)
@@ -246,7 +264,7 @@ priv fn texto_propio_elegible(s: App, it: Item, bloques: [Bloque], k: u64, e: Es
     let b = bloques[k]
     let clave = clave_texto_propio(it.citas.len() + 1, b.segmento)
     let p = s.pasaje
-    let activo = p.item == it.id && (p.abierto || (p.arrastra && p.cursor != p.ancla))
+    let activo = p.resalta(it.id, k)
     if !activo && b.tramos.is_empty() {
         prosa(e, clave, b.texto, ancho, true, e.texto, mut v)
         escuchar_pasaje(s, it.id, bloques, k, clave, e, ancho, mut v)
@@ -254,7 +272,7 @@ priv fn texto_propio_elegible(s: App, it: Item, bloques: [Bloque], k: u64, e: Es
     }
     let texto = Prosa { texto: b.texto.clone(), tramos: b.tramos.clone() }
     let con = pluma(e, e.texto, mut v)
-    if activo && k < p.fuente.inicios.len() {
+    if activo {
         let medida = medir_prosa(e, texto, b.destinos, ancho, (true, 0.0), con, mut v)
         let alto = std.f32.round(medida.f.entero())
         v.stack(clave, ui.Box { w: .Fixed { pt: medida.caja }, h: .Fixed { pt: alto } }) { mut v =>
@@ -262,9 +280,7 @@ priv fn texto_propio_elegible(s: App, it: Item, bloques: [Bloque], k: u64, e: Es
             let f = medida.f.clone()
             if !b.tramos.is_empty() { ajustar_tramos(mut f, medida.ps) }
             let m = SuperficiePasaje { f, x: 0.0, y: 0.0, alto, texto: b.texto.clone() }
-            v.stack("tinta", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
-                resaltar_pasaje(m, k, p.fuente.inicios[k], p, e, false, mut v)
-            }
+            tinta_del_pasaje(m, k, p, e, false, mut v)
         }
     } else { prosa_con(e, clave, texto, b.destinos, ancho, (true, 0.0), con, mut v) }
     escuchar_pasaje(s, it.id, bloques, k, clave, e, ancho, mut v)
@@ -354,16 +370,36 @@ priv fn tirador_pasaje(s: App, e: Estilos, inicio: bool, punta: ui.Rect, mut v: 
     }
 }
 
+/// Sin un pasaje elegido, el borrador tiene prioridad sobre la conversación.
+priv fn atajos_de_seleccion(s: App, mut v: ui.View<Msg>) {
+    if !s.nadie_escribe || !(s.modal is .Ninguno) || s.hoja_abierta() || s.buscador.abierto || s.paleta.abierta || !s.ampliada.is_empty() { return }
+    let p = s.pasaje
+    let borrador = !p.abierto && !p.todo_el_chat && (!s.borrador.texto.is_empty() || !s.borrador.citas.is_empty()) && s.por_responder() is .None
+    if s.hilo.is_empty() && !(s.nuevo && borrador) { return }
+    let parcial = p.abierto && p.puntas() != (0u64, p.fuente.texto.len())
+    for mods in [ui.Mods { cmd: true }, ui.Mods { ctrl: true }] {
+        v.key(.Char { ch: 'a' }, mods, if borrador { comp(.SeleccionarTodo) } else { pas(if parcial { .Todo } else { .TodoElChat }) })
+        if p.todo_el_chat { v.key(.Char { ch: 'c' }, mods, pas(.CopiarChat)) }
+    }
+    if p.todo_el_chat { v.key(.Escape, ui.Mods {}, pas(.Cerrar)) }
+}
+
+priv fn fondo_del_pasaje(p: Pasaje, mut v: ui.View<Msg>) {
+    v.on_input { move ev =>
+        if p.todo_el_chat && ev.kind is .Down { button: .Left, .. } { .Send(pas(.Cerrar)) } else { .Pass }
+    }
+}
+
 /// Como en T3, junto al texto elegido y sin tapar lo demás. En el celular suma lo que ahí pone el sistema.
 priv fn barra_del_pasaje(s: App, e: Estilos, mut v: ui.View<Msg>) {
     let p = s.pasaje
     let texto = p.elegido()
     let largo = largo_utf16(texto)
-    v.key(.Escape, ui.Mods {}, pas(.Cerrar))
+    if !p.todo_el_chat { v.key(.Escape, ui.Mods {}, pas(.Cerrar)) }
     if s.nadie_escribe {
         for mods in [ui.Mods { cmd: true }, ui.Mods { ctrl: true }] {
-            v.key(.Char { ch: 'a' }, mods, pas(.Todo))
-            if largo > 0 { v.key(.Char { ch: 'c' }, mods, .Copiar { texto: texto.clone() }) }
+            if e.movil { v.key(.Char { ch: 'a' }, mods, pas(.Todo)) }
+            if !p.todo_el_chat && largo > 0 { v.key(.Char { ch: 'c' }, mods, .Copiar { texto: texto.clone() }) }
         }
         v.key(.Left, ui.Mods { shift: true }, pas(.Extender { derecha: false }))
         v.key(.Right, ui.Mods { shift: true }, pas(.Extender { derecha: true }))

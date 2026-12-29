@@ -11,12 +11,14 @@ pub fn DestinoDeMudanza.sirve(d: DestinoDeMudanza) -> bool { d.motivo.len() == 0
     /// `None` hasta que contesta.
     pub destinos: Option<Vec<DestinoDeMudanza>> = .None
     priv error: str = ""
+    priv selector: str = ""
     priv elegido: str = ""
     priv proyecto: str = ""
     pub revision: Option<RevisionEquipo> = .None
 }
 
 pub enum ToqueMudanza {
+    Desplegar { vuelta: u64, selector: str }, Elegir { vuelta: u64, selector: str, id: str }
     Preguntar, Destino { id: str }, Proyecto { id: str }, Mudar
     Revisar { de: PedidoEnHilo }, Declinar { de: PedidoEnHilo }, Confirmar { vuelta: u64 }
     Vinculo { vuelta: u64, indice: u64 }, Acceso { vuelta: u64, modo: str }, Direccion { vuelta: u64, texto: str }
@@ -55,7 +57,7 @@ pub fn Mudanza.a_donde(m: Mudanza) -> Option<DestinoDeMudanza> {
 /// Falta elegir a dónde, o en qué proyecto.
 pub fn Mudanza.lista(m: Mudanza) -> bool {
     let .Some(d) = m.a_donde() else { return false }
-    if !d.pide_proyecto { return true }
+    if !d.pide_proyecto && (m.revision is .None || d.proyectos.len() < 2) { return true }
     if m.proyecto.is_empty() { return false }
     for p in d.proyectos { if p.0 == m.proyecto { return true } }
     d.proyectos.is_empty() && m.revision is .Some(r) && r.de.pedido.destino == d.id && r.de.pedido.proyecto == m.proyecto
@@ -87,6 +89,8 @@ pub fn App.tocar_mudanza(mut s: App, t: ToqueMudanza) {
             s.modal = .Mudanza
             s.encargar(h.servidor, .Preguntar { de: .Destinos { hilo: h.id.clone() }, metodo: "threadHandoff.options", carga: "{\"threadId\":${js(h.id)}}" })
         },
+        .Desplegar { vuelta, selector } => s.selector_mudanza(vuelta, selector, ""),
+        .Elegir { vuelta, selector, id } => s.selector_mudanza(vuelta, selector, id),
         .Revisar { de } => s.revisar_equipo(de),
         .Declinar { de } => s.declinar_equipo(de),
         .Confirmar { vuelta } => s.confirmar_equipo(vuelta),
@@ -139,7 +143,7 @@ pub fn App.seguir_mudanza(mut s: App, antes: Hilo, h: Hilo) needs { std.sys.Fs, 
 
 priv fn modal_mudanza(s: App, e: Estilos, mut v: ui.View<Msg>) {
     let m = s.mudanza
-    if m.revision is .Some(r) && r.de.pedido.enlace { modal_vinculo(s, e, r, mut v); return }
+    if m.revision is .Some(r) { modal_vinculo(s, e, r, mut v); return }
     v.text_box("que", "The thread moves with its conversation and its code, including commits you have not pushed and uncommitted changes. This copy becomes read-only.", .Fill, .Hug, e.apagado)
     let elegida = m.a_donde()
     match m.destinos {
@@ -169,8 +173,7 @@ priv fn modal_mudanza(s: App, e: Estilos, mut v: ui.View<Msg>) {
     if espera { v.text_box("pendiente", MENSAJE_PENDIENTE, .Fill, .Hug, e.aviso) }
     v.row("acciones", ui.Box { w: .Fill, gap: 8.0, justify: .End }) { mut v =>
         v.button_styled("cancelar", "Cancel", e.boton, .Abrir { modal: .Ninguno })
-        let accion = if m.revision is .Some(r) { mud(.Confirmar { vuelta: r.vuelta }) } else { mud(.Mudar) }
-        v.button_styled("mudar", if elegida is .Some(d) { "Move to ${corto(d.nombre, if e.movil { 13 } else { 24 })}" } else { "Move thread" }, if m.lista() && !espera { e.principal } else { e.boton_apagado }, move accion)
+        v.button_styled("mudar", if elegida is .Some(d) { "Move to ${corto(d.nombre, if e.movil { 13 } else { 24 })}" } else { "Move thread" }, if m.lista() && !espera { e.principal } else { e.boton_apagado }, mud(.Mudar))
     }
 }
 

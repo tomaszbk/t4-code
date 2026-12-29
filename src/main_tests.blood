@@ -347,7 +347,11 @@ test "crear un proyecto Kai y uno Git tocando la interfaz" {
             b.trabajar()
             if !b.se_ve("flotante/ficha") { b.tocar("$CHAT/cabeza/ficha") }
             assert b.se_ve("flotante/ficha/rama") && b.se_ve("flotante/ficha/cambios")
-            assert b.se_ve("flotante/ficha/commit/fila/deshacer") == (p.vcs is .Kai)
+            assert !b.se_ve("flotante/ficha/commit")
+            if p.vcs is .Git {
+                b.tocar("flotante/ficha/cambios")
+                assert b.se_ve("flotante/ficha/commit") && !b.se_ve("flotante/ficha/commit/fila/deshacer")
+            }
         }
         let .Some(f) = b.mesa.app.ficha else { assert false; return }
         assert f.vcs == .Git && f.rama == "main" && f.cambios == "1 changed"
@@ -356,6 +360,10 @@ test "crear un proyecto Kai y uno Git tocando la interfaz" {
         for p in b.mesa.app.proyectos.clone() { if p.vcs is .Kai { b.elegir_proyecto("${p.id}") } }
         b.trabajar()
         std.sys.write_text("$casa/alfa/a.txt", "uno\n")?
+        b.mesa.app.pedir_vcs(.Ver)
+        b.trabajar()
+        b.tocar("flotante/ficha/cambios")
+        assert b.se_ve("flotante/ficha/commit/fila/deshacer")
         b.escribir("flotante/ficha/commit/campo", "", "primero")
         b.tocar("flotante/ficha/commit/fila/hacer")
         assert b.mesa.app.vcs_ocupado
@@ -374,9 +382,10 @@ test "crear un proyecto Kai y uno Git tocando la interfaz" {
         b.tocar("ramas/lugar/panel/lista/r-main")
         b.trabajar()
         assert repo("$casa/alfa").estado()?.rama == "main" && b.mesa.app.aviso == "On main"
-        // Lo que falla se dice y no borra lo escrito.
-        b.escribir("flotante/ficha/commit/campo", "", "nada")
-        b.tocar("flotante/ficha/commit/fila/hacer")
+        // Sin cambios no se muestran los controles de commit; si llega un pedido igual, falla sin borrar el texto.
+        assert !b.se_ve("flotante/ficha/commit")
+        b.mesa.app.commit = "nada"
+        b.mesa.app.pedir_vcs(.Commit { mensaje: "nada", archivos: [] })
         b.trabajar()
         assert b.mesa.app.aviso == "Nothing to commit" && b.mesa.app.commit == "nada"
 
@@ -451,10 +460,26 @@ test "leer un hilo, contestarle y ver sus agentes" {
         let chat = "$CHAT/mensajes-s1:h1"
         assert [i.id.clone() for i in b.mesa.app.items] == ["i1", "i2", "i3", "i4"]
         assert b.mesa.app.bloques[1].len() == 4 && b.se_ve("$chat/item-i2/texto/b-0") && b.se_ve("$chat/item-i2/texto/b-3/cuerpo/codigo")
-        // El aviso encontró a su agente: muestra su resultado y no el resumen suelto.
+        // El aviso del subagente finalizado abre su hilo hijo al tocarlo (sin desplegar el resultado inline).
         assert b.se_ve("$chat/item-i3/fila/quien") && !b.se_ve("$chat/item-i3/mas")
         b.tocar("$chat/item-i3/fila")
-        assert b.dice_en_pantalla("Bien") && !b.dice_en_pantalla("Done")
+        assert b.mesa.app.hilo == "h8" && !b.se_ve("$chat/item-i3/mas")
+        // Volver al hilo padre para seguir comprobando Lineage y el resto de la pantalla.
+        b.tocar("$LISTA/hilo-s1:h1")
+        b.avisar(.Foto {
+            hilo: "h1"
+            items: [
+                Item { id: "i3", orden: 3, tipo: .AvisoSubagente, texto: "Done", hijo: "h8", detalle: "completed" }
+                Item { id: "i1", orden: 1, tipo: .Usuario, texto: "Hola" }
+                Item { id: "i2", orden: 2, tipo: .Asistente, texto: "# Título\n\n- uno\n- dos\n\n```sh\nls\n```" }
+                Item { id: "i4", orden: 4, tipo: .Permiso, texto: "rm x", activo: true, pedido: "q1", opciones: [Opcion { valor: "accept", texto: "Allow", detalle: "" }, Opcion { valor: "decline", texto: "Deny", detalle: "" }] }
+            ]
+            subagentes: [
+                Subagente { id: "s1", hijo: "h9", titulo: "Nexus", proveedor: "codex", estado: "running", progreso: "", resultado: "" }
+                Subagente { id: "s2", hijo: "h8", titulo: "Revisar", proveedor: "claudeAgent", estado: "completed", progreso: "", resultado: "Bien" }
+            ]
+        })
+        b.mesa.app.ordenes.clear()
 
         // Lineage: el que corre a la vista, el que terminó dentro de Previous agents.
         assert b.se_ve("flotante/ficha/agente-s1") && !b.se_ve("flotante/ficha/agente-s2")

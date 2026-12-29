@@ -169,10 +169,12 @@ void barra_control(gboolean activar) {
 
 void barra_pantalla(const char *nombre, const char *aviso) {
     if (!pantalla) return;
-    gtk_button_set_label(GTK_BUTTON(pantalla), voz.compartiendo ? "Stop sharing" : "Share window");
+    gtk_button_set_label(GTK_BUTTON(pantalla), voz.compartiendo ? "Stop sharing" : "Share screen");
     gtk_widget_set_name(pantalla, voz.compartiendo ? "activo" : "compartir");
-    gtk_widget_set_sensitive(camara, voz.compartiendo);
-    gtk_widget_set_sensitive(lapiz, voz.compartiendo);
+    gboolean disponible = voz.compartiendo || !nombre;
+    gtk_widget_set_sensitive(pantalla, disponible);
+    gtk_widget_set_sensitive(camara, disponible);
+    gtk_widget_set_sensitive(lapiz, disponible);
     gtk_widget_set_sensitive(control, voz.compartiendo && (!aviso || voz.control));
     gtk_widget_set_tooltip_text(control, !voz.compartiendo ? "Share a window first" :
         aviso && !voz.control ? "Cannot verify this window" : "Request or stop desktop control");
@@ -198,6 +200,8 @@ static void rechazar(void) { resolver(FALSE); }
 static void parar(void) { rechazar(); emitir(evento("parar")); }
 static void pedir_control(void) { si_no("control", !voz.control); }
 static void capturar(void) { foto("", ahora()); }
+static void elegir_captura(void) { compartir_para(capturar); }
+static void elegir_dibujo(void) { compartir_para(anotar); }
 
 static void nota(void) {
     capa_soltar_foco(GTK_WINDOW(voz.barra));
@@ -227,7 +231,7 @@ static void pausar(gboolean si) {
 
 static void alternar(void) { pausar(!voz.pausa); }
 
-static void finalizar(void) {
+void finalizar(void) {
     if (voz.fin) return;
     nota();
     rechazar();
@@ -377,9 +381,9 @@ static void crear_barra(void) {
     gtk_widget_set_name(boton(opciones, "Approve", "Approve this action once", G_CALLBACK(aprobar)), "primario");
     acciones = fila(caja, 6);
     if (!voz.dictado) {
-        pantalla = boton(acciones, "Share window", "Choose one window to share", G_CALLBACK(compartir));
-        camara = boton(acciones, "Capture", "Attach a screenshot", G_CALLBACK(capturar));
-        lapiz = boton(acciones, "Draw", "Mark a screenshot with a pen, arrow or box", G_CALLBACK(anotar));
+        pantalla = boton(acciones, "Share screen", "Choose what to share", G_CALLBACK(compartir));
+        camara = boton(acciones, "Capture", "Share and attach a screenshot", G_CALLBACK(elegir_captura));
+        lapiz = boton(acciones, "Draw", "Share and mark a screenshot with a pen, arrow or box", G_CALLBACK(elegir_dibujo));
         control = boton(acciones, "Control off", "Request or stop desktop control", G_CALLBACK(pedir_control));
         fuente = etiqueta(caja, "fuente", "", 52);
         advertencia = etiqueta(caja, "aviso", "", 0);

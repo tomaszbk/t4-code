@@ -1,69 +1,58 @@
 namespace t4
 
-priv fn Banco.rotulo_grafo(b: Banco, ruta: str) -> str {
-    let d = b.escena.slab.v.decl
-    let i = (d.find(id_de("$FICHA/grafo/$ruta")) ?? return "").to_u64()
-    let desde = d.text_at[i].to_u64()
-    std.text.from_utf8_lossy(d.bytes[desde..desde + d.text_len[i].to_u64()])
-}
-
-test "ficha: el grafo remoto distingue la rama actual sin inventar commits" {
+test "ficha: Git remoto ofrece las referencias al desplegar sin inventar commits" {
     provide { std.sys.Host } {
         let b = banco_lejos(false)
         b.contesta(.Estado, LIMPIO.replace("main", "tema"), "")
         b.contesta(.Ramas, r#"{"refs":[{"name":"trunk","isDefault":true},{"name":"otra"},{"name":"tema","current":true}]}"#, "")
         let .Some(f) = b.mesa.app.ficha else { assert false; return }
-        assert f.rama == "tema" && f.grafo.len() == 3 && f.grafo[0].nombre == "trunk"
-        assert f.grafo[1].actual && f.grafo[1].nombre == "tema" && f.grafo[1].base == "trunk"
-        assert f.grafo[2].nombre == "otra" && !f.grafo[2].actual && b.dice_en_pantalla("Base · trunk")
-        assert b.se_ve("$FICHA/grafo/ramas/r-0/union") && b.dice_en_pantalla("Current") && !b.dice_en_pantalla("+0")
-        b.tocar("$FICHA/grafo/ramas/r-1")
+        assert f.rama == "tema" && f.grafo.is_empty() && f.referencias == ["trunk", "tema", "otra"]
+        assert !b.se_ve("$FICHA/referencias") && !b.se_ve("$FICHA/commit")
+        b.tocar("$FICHA/rama/grafo")
+        assert b.dice_en_pantalla("Base · trunk") && b.dice_en_pantalla("Current") && !b.se_ve("$FICHA/grafo-lista")
+        b.tocar("$FICHA/referencias/r-2")
         let cambio = b.preguntado()
         assert cambio.len() == 1 && cambio[0].1.contains("otra")
     }
 }
 
-test "ficha: la rama activa cuelga de la base remota y se puede volver a ella" {
+test "ficha: la base remota permite volver a main y se actualiza después del cambio" {
     provide { std.sys.Host } {
         let b = banco_lejos(false)
         b.contesta(.Estado, LIMPIO.replace("main", "feature"), "")
         b.contesta(.Ramas, r#"{"refs":[{"name":"feature","current":true},{"name":"main","isDefault":true}]}"#, "")
-        let .Some(f) = b.mesa.app.ficha else { assert false; return }
-        assert f.grafo.len() == 2 && f.grafo[0].nombre == "main" && !f.grafo[0].actual
-        assert f.grafo[1].nombre == "feature" && f.grafo[1].actual && f.grafo[1].base == "main"
-        assert b.rotulo_grafo("base/nombre") == "Base · main" && b.rotulo_grafo("ramas/r-0/nombre") == "feature"
-        assert b.rotulo_grafo("ramas/r-0/cuenta") == "Current" && b.se_ve("$FICHA/grafo/ramas/r-0/union")
+        b.tocar("$FICHA/rama/grafo")
+        assert b.dice_en_pantalla("Base · main") && b.se_ve("$FICHA/referencias/r-1/actual")
         assert !b.dice_en_pantalla("Unmerged") && !b.dice_en_pantalla("ahead") && !b.dice_en_pantalla("+0")
-        b.tocar("$FICHA/grafo/base")
+        b.tocar("$FICHA/referencias/r-0")
         assert b.preguntado() == [("vcs.switchRef", r#"{"cwd":"/lejos","refName":"main"}"#)]
         b.avisar_de("s2", .Dato { de: .Repo { ruta: "/lejos", turno: b.mesa.app.repo.turno_de_ahora(), paso: .Accion }, valor: "{}", error: "" })
         b.contesta(.Estado, LIMPIO, "")
         b.contesta(.Ramas, RAMAS_DE_ALLA, "")
-        assert b.rotulo_grafo("base/nombre") == "Base · main" && b.rotulo_grafo("base/cuenta") == "Current"
-        assert b.rotulo_grafo("ramas/r-0/nombre") == "otra" && !b.se_ve("$FICHA/grafo/ramas/r-1")
+        assert b.se_ve("$FICHA/referencias/r-0/actual") && !b.se_ve("$FICHA/referencias/r-1/actual")
     }
 }
 
-test "ficha: el grafo aparece sólo con ramas abiertas y permite cambiar de rama" {
+test "ficha: sin historial ni cambios sólo se ofrece el selector de rama, sin Context" {
     provide { std.sys.Host } {
         let b = banco_en_hilo()
         b.estirar(1440.0, 900.0)
-        if !b.se_ve(FICHA) { b.tocar("$CHAT/cabeza/ficha") }
-        b.mesa.app.remotos[0].vcs = .Git
-        let f = FichaVcs { vcs: .Git, rama: "main", ramas: ["main", "tema"] }
-        b.mesa.app.ficha = .Some(f.clone())
+        b.mesa.app.contexto = Contexto { usado: 82_400, tope: 100_000 }
+        b.mesa.app.ficha = .Some(FichaVcs { vcs: .Git, rama: "main", ramas: ["main", "tema"] })
         b.dibujar()
-        assert !b.se_ve("$FICHA/grafo")
-        f.grafo = [RamaGrafo { nombre: "tema", base: "main", actual: false, adelante: 3, atras: 1, resumen: "último" }]
-        b.mesa.app.ficha = .Some(f)
-        b.mesa.app.vcs_ocupado = false
-        b.dibujar()
-        let fila = "$FICHA/grafo/ramas/r-0"
-        assert b.se_ve("$FICHA/grafo/base/tronco") && b.se_ve("$fila/union") && b.se_ve("$fila/cuenta")
-        assert b.dice_en_pantalla("Unmerged into main") && b.dice_en_pantalla("+3")
-        b.mesa.app.ordenes.clear()
-        b.tocar(fila)
-        assert b.mesa.app.ordenes.len() == 1 && b.mesa.app.ordenes[0] is .Vcs { accion: .CambiarRama { nombre: "tema" }, .. }
+        assert b.se_ve("$FICHA/rama") && !b.se_ve("$FICHA/rama/grafo") && !b.se_ve("$FICHA/contexto")
+        assert b.dice_en_pantalla("No changes") && !b.se_ve("$FICHA/cambios/flecha") && !b.se_ve("$FICHA/commit")
+        b.clic_en(b.rect("$FICHA/cambios").x + 22.0, b.rect("$FICHA/cambios").y + 12.0)
+        assert b.mesa.app.seleccion.plegada && !b.se_ve("$FICHA/archivos")
+        b.tocar("$FICHA/rama")
+        assert b.se_ve("ramas") && !b.mesa.app.grafo_abierto
+        b.golpe(.Key { key: .Escape })
+        let m = celular("")
+        m.tocar("$LISTA/hilo-s1:h")
+        m.avisar(.Foto { hilo: "h", items: [], subagentes: [Subagente { id: "a", titulo: "Revisar", estado: "running", proveedor: "codex", hijo: "x1", progreso: "", resultado: "" }] })
+        m.mesa.app.contexto = Contexto { usado: 900, tope: 0 }
+        m.tocar("$CHAT/cabeza/lineage")
+        assert m.se_ve("cuerpo/lineage") && !m.dice_en_pantalla("Context")
     }
 }
 

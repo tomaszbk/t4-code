@@ -60,6 +60,9 @@ pub struct SesionVoz {
     priv comparte: bool = false
     priv comparte_desde: u64 = 0
     priv seleccion: u64 = 0
+    /// Identidad de la fuente del borrador. Revocar permisos al terminar
+    /// no cambia la asociación entre el último audio y sus dibujos.
+    priv seleccion_notas: u64 = 0
     /// Al terminar sólo quedan fotos ya tomadas para las últimas notas locales.
     priv historial_hasta: Option<u64> = .None
     priv control_desde: u64 = 0
@@ -320,11 +323,7 @@ priv fn App.parte_voz(mut s: App, texto: str, desde: u64, hasta: u64, tiempos: [
     if !puede { intencion = .Nota }
     match intencion {
         .Nota => {
-            let seleccion: u64 = 0
-            if !s.voz.pausa {
-                if s.voz.comparte { seleccion = s.voz.seleccion }
-                else if s.voz.historial_hasta is .Some(_) { seleccion = std.u64.saturating_sub(s.voz.seleccion, 1) }
-            }
+            let seleccion = s.voz.fuente_de_notas()
             let n = nota_de_voz(texto, desde, hasta, seleccion, tiempos)
             let inicio = std.num.max(s.voz.comparte_desde, s.voz.cancelada_hasta)
             let fin = s.voz.historial_hasta ?? hasta

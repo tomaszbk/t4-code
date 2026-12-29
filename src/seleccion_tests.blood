@@ -214,6 +214,166 @@ test "selección del chat de escritorio: arrastrar entre bloques, copiar con tec
     }
 }
 
+priv fn chat_para_seleccionar() -> Banco needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } fails { std.json.Bad } {
+    let b = banco_con_hilo()?
+    b.avisar(.Foto { hilo: "h", subagentes: [], items: [
+        Item { id: "u1", tipo: .Usuario, mensaje: "p1", texto: "¿Qué opciones hay para exportar el informe?" }
+        Item { id: "oculto", tipo: .Asistente, corrida: "r1", fase: "commentary", texto: "Reviso las opciones." }
+        Item { id: "a1", tipo: .Asistente, mensaje: "m1", corrida: "r1", texto: "Podés elegir entre **dos formatos**.\n\n| Formato | Uso recomendado |\n|---|---|\n| PDF | Imprimir |\n| CSV | Editar los datos |" }
+        Item { id: "u2", tipo: .Usuario, mensaje: "p2", texto: "¿Cómo lo abro en una hoja de cálculo?" }
+        Item { id: "a2", tipo: .Asistente, mensaje: "m2", texto: "Elegí **Exportar** y descargá el archivo CSV.\n\nAl importarlo, usá la codificación `UTF-8` para conservar los acentos." }
+    ] })
+    b.mesa.app.aviso = ""
+    b.dibujar()
+    b
+}
+
+test "selección del chat: Ctrl+A resalta y copia solo los mensajes visibles, Escape y clic la cierran" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let b = chat_para_seleccionar()?
+        b.estirar(1200.0, 820.0)
+        let ctrl = ui.Mods { ctrl: true }
+        assert b.mesa.app.nadie_escribe && !b.mesa.app.pasaje.abierto && b.mesa.app.borrador.vacio()
+        b.tecla(.Char { ch: 'a' }, ctrl)
+        assert b.mesa.app.pasaje.todo_el_chat && !b.se_ve(BARRA_PASAJE)
+        assert !b.se_ve("$CHARLA/item-oculto")
+        for bloque in ["u1/burbuja/texto", "a1/texto/b-0", "a1/texto/b-1", "u2/burbuja/texto", "a2/texto/b-0", "a2/texto/b-1"] {
+            assert b.se_ve("$CHARLA/item-$bloque/tinta")
+        }
+        let carpeta = std.sys.Env.var("T4_CAPTURAS") ?? ""
+        if !carpeta.is_empty() { assert b.foto("$carpeta/chat-ctrl-a-selected.png", 1200.0, 820.0) }
+        b.tecla(.Char { ch: 'c' }, ctrl)
+        assert b.mesa.app.copiar == "¿Qué opciones hay para exportar el informe?\n\nPodés elegir entre dos formatos.\nFormato\nUso recomendado\nPDF\nImprimir\nCSV\nEditar los datos\n\n¿Cómo lo abro en una hoja de cálculo?\n\nElegí Exportar y descargá el archivo CSV.\nAl importarlo, usá la codificación UTF-8 para conservar los acentos."
+        assert b.mesa.app.copiado == b.mesa.app.copiar && b.se_ve("$CHAT/pie/chat-copiado")
+        b.golpe(.Key { key: .Escape })
+        assert !b.mesa.app.pasaje.todo_el_chat && !b.se_ve("$RESPUESTA_ELEGIBLE/texto/b-0/tinta")
+        b.tecla(.Char { ch: 'a' }, ctrl)
+        let lista = b.rect(CHARLA)
+        b.clic_en(lista.x + 5.0, lista.y + 5.0)
+        assert !b.mesa.app.pasaje.todo_el_chat
+    }
+}
+
+test "selección del chat: Ctrl+A y Cmd+A recuperan el foco y eligen el borrador, incluso si solo tiene citas" {
+    provide { std.sys.Host } {
+        for mods in [ui.Mods { ctrl: true }, CMD] {
+            for solo_cita in [false, true] {
+                let b = chat_para_seleccionar()?
+                let cita = cita_de_prueba("texto citado", "nota")
+                let texto = if solo_cita { cita.enlace() } else { "Borrador\nsegunda línea" }
+                if solo_cita { b.mesa.app.borrador.citas = [cita.clone()] }
+                else { b.mesa.app.borrador.texto = texto.clone() }
+                b.dibujar()
+                assert b.mesa.app.nadie_escribe && !b.mesa.app.pasaje.abierto
+                b.apretar_tecla(.Char { ch: 'a' }, mods)
+                assert b.escena.focused() == b.mesa.app.campo_del_mensaje() && !b.mesa.app.nadie_escribe
+                assert !b.mesa.app.pasaje.todo_el_chat && b.mensaje() == texto
+                assert b.mesa.app.seleccion() == (0u64, texto.len())
+                b.poner("Otro")
+                assert b.mensaje() == "Otro"
+            }
+        }
+    }
+}
+
+test "selección del chat: Cmd+A completa el mensaje y después el chat, otro arrastre empieza de cero" {
+    provide { std.sys.Host } {
+        let b = chat_para_seleccionar()?
+        b.mesa.app.borrador.texto = "Borrador"
+        b.dibujar()
+        let r = b.rect("$CHARLA/item-u1/burbuja/texto")
+        for _ in 0..2u64 { b.clic_en(r.x + 18.0, r.y + 6.0) }
+        assert b.mesa.app.pasaje.elegido() == "¿Qué"
+        b.cmd('a', false)
+        assert b.mesa.app.pasaje.elegido() == "¿Qué opciones hay para exportar el informe?"
+        b.cmd('a', false)
+        assert b.mesa.app.pasaje.todo_el_chat && b.se_ve("$CHARLA/item-a2/texto/b-0/tinta")
+        b.cmd('c', false)
+        assert b.mesa.app.copiar.starts_with("¿Qué opciones") && b.mesa.app.copiar.ends_with("los acentos.")
+        let a = b.rect("$RESPUESTA_ELEGIBLE/texto/b-0")
+        b.golpe(.Down { x: a.x, y: a.y + 5.0 })
+        assert !b.mesa.app.pasaje.todo_el_chat && !b.se_ve("$CHARLA/item-u1/burbuja/texto/tinta")
+        b.golpe(.Up { x: a.x + a.w, y: a.y + 5.0 })
+        assert b.mesa.app.pasaje.elegido() == "Podés elegir entre dos formatos."
+    }
+}
+
+test "selección del chat: copiar incluye el texto recién llegado y se desmarca al tocar un botón o cambiar de hilo" {
+    provide { std.sys.Host } {
+        let b = con_pasaje(false, "Inicio")?
+        b.tecla(.Char { ch: 'a' }, CMD)
+        b.avisar(.ItemPuesto { hilo: "h", item: Item { id: "a2", tipo: .Asistente, mensaje: "m2", texto: "Final" } })
+        b.tecla(.Char { ch: 'c' }, CMD)
+        assert b.mesa.app.copiar == "Inicio\n\nFinal"
+        b.tocar("$CHARLA/item-a2/acciones/copiar")
+        assert b.mesa.app.copiar == "Final" && !b.mesa.app.pasaje.todo_el_chat
+        b.tecla(.Char { ch: 'a' }, CMD)
+        assert b.mesa.app.pasaje.todo_el_chat
+        b.avisar(.HiloPuesto { hilo: Hilo { id: "h2", proyecto: "p", titulo: "Dos" } })
+        b.tocar("$LISTA/hilo-s1:h2")
+        assert b.mesa.app.hilo == "h2" && !b.mesa.app.pasaje.todo_el_chat
+    }
+}
+
+test "selección del chat: la tabla conserva la rueda lateral y el compositor sigue recibiendo clics" {
+    provide { std.sys.Host } {
+        let b = banco_tabla(MINI_PC, false, 1180.0)
+        let _ = b.fondo.cuadro_scroll(mut b.escena, "s1:h", 0, mut b.mesa.app.scroll_chat)
+        b.dibujar()
+        b.tecla(.Char { ch: 'a' }, CMD)
+        let r = b.rect(RUTA_TABLA)
+        b.golpe(.Wheel { x: r.x + 60.0, y: r.y + 12.0, dx: 62.0, dy: 1.0, precise: true })
+        assert b.mesa.app.pasaje.todo_el_chat && !b.mesa.app.tablas.posiciones.is_empty()
+        assert b.mesa.app.tablas.posiciones[0].1 == 62.0
+        b.apretar("$COMP/campo")
+        assert !b.mesa.app.nadie_escribe && !b.mesa.app.pasaje.todo_el_chat
+    }
+}
+
+test "selección del chat: los atajos respetan el compositor, la búsqueda y la terminal" {
+    provide { std.sys.Host } {
+        let b = chat_para_seleccionar()?
+        b.tecla(.Char { ch: 'a' }, CMD)
+        assert b.mesa.app.pasaje.todo_el_chat
+        b.apretar("$COMP/campo")
+        assert b.escena.focused() == b.mesa.app.campo_del_mensaje()
+        assert !b.mesa.app.nadie_escribe
+        assert !b.mesa.app.pasaje.todo_el_chat
+        b.poner("Borrador")
+        assert b.mensaje() == "Borrador"
+        b.tecla(.Char { ch: 'a' }, CMD)
+        assert b.mesa.app.seleccion() == (0u64, 8u64)
+        assert !b.mesa.app.pasaje.todo_el_chat
+        b.tecla(.Char { ch: 'c' }, CMD)
+        assert b.mesa.app.copiar == "Borrador"
+        b.tecla(.Char { ch: 'a' }, ui.Mods { ctrl: true })
+        assert !b.mesa.app.pasaje.todo_el_chat
+        b.tocar("$CHAT/cabeza/buscar")
+        b.tecla(.Char { ch: 'a' }, CMD)
+        assert b.mesa.app.buscador.abierto && !b.mesa.app.pasaje.todo_el_chat
+        b.golpe(.Key { key: .Escape })
+        b.tocar("$CHAT/cabeza/terminal")
+        b.avisar(viva("term-1"))
+        b.golpe(.Focus { id: campo_de_terminal() })
+        b.tecla(.Char { ch: 'a' }, ui.Mods { ctrl: true })
+        assert b.escena.focused() == campo_de_terminal() && !b.mesa.app.pasaje.todo_el_chat
+    }
+}
+
+test "selección del chat: seleccionar todo en el campo de commit solo reemplaza su texto" {
+    provide { std.sys.Host } {
+        let b = banco_lejos(false)
+        b.contesta(.Estado, TOCADO, "")
+        b.contesta(.Ramas, RAMAS_DE_ALLA, "")
+        b.tocar("$FICHA/cambios")
+        b.escribir("$FICHA/commit/campo", "", "Antes")
+        b.tecla(.Char { ch: 'a' }, CMD)
+        assert !b.mesa.app.pasaje.todo_el_chat && !b.mesa.app.nadie_escribe
+        b.poner("Después")
+        assert b.mesa.app.commit == "Después"
+    }
+}
+
 test "selección del chat de escritorio: arrastre inverso y Mayús mantienen el ancla y los grafemas" {
     provide { std.sys.Host } {
         let b = con_pasaje(false, "a\u{301}👨‍👩‍👧‍👦de")?

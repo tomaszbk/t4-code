@@ -168,16 +168,47 @@ priv fn con_columna(t: str) -> Option<u64> {
     cifras(renglon)
 }
 
-/// `env/hilo` o `hilo`, cada parte con sus `%XX`.
-priv fn hilo_en(partes: str, con_servidor: bool) -> Option<ADonde> {
-    let limpio = cortar_en(cortar_en(partes, "?").0, "#").0
-    let xs = [descifrar(x) for x in limpio.split("/") if x.len() > 0]
-    if xs.len() != if con_servidor { 2 } else { 1 } { return .None }
-    .Some(if con_servidor { .Hilo { servidor: xs[0].clone(), hilo: xs[1].clone() } } else { .Hilo { servidor: "", hilo: xs[0].clone() } })
+/// Sólo los enlaces antiguos de T4 codificaban el prefijo `thread:`.
+/// En los demás enlaces de esquema propio los escapes forman parte del ID.
+priv fn decodificar_segmento_hilo(s: str) -> str {
+    if s.lower().starts_with("thread%3a") { descifrar(s) } else { s.clone() }
 }
 
-/// La dirección de un hilo, para pegarla en otro. La lee `destino_de`, acá y en T3.
-pub fn enlace_de_hilo(servidor: str, hilo: str) -> str { "${DE_HILO}v2/${porciento(servidor)}/${porciento(hilo)}" }
+priv fn hilo_en(partes: str, con_servidor: bool, decodificar: bool) -> Option<ADonde> {
+    let limpio = cortar_en(cortar_en(partes, "?").0, "#").0
+    if !con_servidor {
+        if limpio.is_empty() || limpio.contains("/") { return .None }
+        let hilo = if decodificar { descifrar(limpio) } else { decodificar_segmento_hilo(limpio) }
+        return .Some(.Hilo { servidor: "", hilo })
+    }
+    if decodificar {
+        let xs = [descifrar(x) for x in limpio.split("/") if x.len() > 0]
+        if xs.len() != 2 { return .None }
+        return .Some(.Hilo { servidor: xs[0].clone(), hilo: xs[1].clone() })
+    }
+    let slash = limpio.find("/") catch { std.NotFound => return .None }
+    let env = limpio[0..slash].clone()
+    let hilo = limpio[slash + 1..limpio.len()].clone()
+    if env.is_empty() || hilo.is_empty() || hilo.contains("/") { return .None }
+    .Some(.Hilo { servidor: env, hilo: decodificar_segmento_hilo(hilo) })
+}
+
+priv fn seguro_en_hilo(s: str) -> bool {
+    for c in s.chars() {
+        if c <= 32 || c >= 127 || c == '<' || c == '>' || c == 92 || c == '"' || c == '|' || c == '(' || c == ')' || c == '[' || c == ']' || c == '?' || c == '#' { return false }
+    }
+    true
+}
+
+/// La dirección de un hilo, para pegarla en otro. Coincide con `threadLinkHref` de T3:
+/// `t3-thread://v2/` escribe los IDs tal cual, y si llevan espacios o puntuación insegura usa el enlace web.
+pub fn enlace_de_hilo(servidor: str, hilo: str) -> str {
+    if !hilo.lower().starts_with("thread%3a") && !servidor.contains("/") && !hilo.contains("/") && seguro_en_hilo(servidor) && seguro_en_hilo(hilo) {
+        "${DE_HILO}v2/$servidor/$hilo"
+    } else {
+        "${HILO_EN_LA_WEB}${porciento(servidor)}/${porciento(hilo)}"
+    }
+}
 
 /// El esquema de una dirección, en minúsculas; vacío si es una ruta.
 priv fn esquema_de(t: str) -> str {
@@ -199,9 +230,9 @@ pub fn destino_de(direccion: str) -> Option<ADonde> {
     let t = direccion.trim()
     if t.len() == 0 || t.starts_with("#") || t.starts_with("//") || t.contains("\n") { return .None }
     let bajo = t.lower()
-    if bajo.starts_with("${DE_HILO}v2/") { return hilo_en(t[DE_HILO.len() + 3..t.len()].clone(), true) }
-    if bajo.starts_with("${DE_HILO}v1/") { return hilo_en(t[DE_HILO.len() + 3..t.len()].clone(), false) }
-    if bajo.starts_with(HILO_EN_LA_WEB) && hilo_en(t[HILO_EN_LA_WEB.len()..t.len()].clone(), true) is .Some(h) { return .Some(h) }
+    if bajo.starts_with("${DE_HILO}v2/") { return hilo_en(t[DE_HILO.len() + 3..t.len()].clone(), true, false) }
+    if bajo.starts_with("${DE_HILO}v1/") { return hilo_en(t[DE_HILO.len() + 3..t.len()].clone(), false, false) }
+    if bajo.starts_with(HILO_EN_LA_WEB) && hilo_en(t[HILO_EN_LA_WEB.len()..t.len()].clone(), true, true) is .Some(h) { return .Some(h) }
     match esquema_de(t) {
         "http" | "https" => {
             let i = t.find("://") catch { std.NotFound => return .None }

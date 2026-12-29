@@ -40,6 +40,8 @@ test "Git en otra computadora: ver, cambiar de rama, confirmar, traer y publicar
         b.contesta(.Ramas, RAMAS_DE_ALLA, "")
         let .Some(f) = b.mesa.app.ficha else { assert false; return }
         assert f.vcs is .Git && f.rama == "main" && f.cambios == "3 changed · +10 −2" && !f.limpio && f.ramas == ["main", "otra"]
+        assert !b.se_ve("$FICHA/commit")
+        b.tocar("$FICHA/cambios")
         assert b.se_ve("$FICHA/commit") && !b.se_ve("$FICHA/commit/fila/deshacer")
 
         // Cambiar de rama.
@@ -85,16 +87,22 @@ test "Git en otra computadora: ver, cambiar de rama, confirmar, traer y publicar
         b.avisar_de("s2", .Dato { de: .Repo { ruta: "/lejos", turno, paso: .Accion }, valor: r#"{"kind":"action_finished","result":{"commit":{"status":"created"}}}"#, error: "" })
         b.contesta(.Estado, LIMPIO, "")
         b.contesta(.Ramas, RAMAS_DE_ALLA, "")
-        assert b.mesa.app.aviso == "Committed" && b.mesa.app.commit == ""
+        assert b.mesa.app.aviso == "Committed" && b.mesa.app.commit == "" && !b.se_ve("$FICHA/commit")
 
+        // Con cambios y Changes abierto, Push y Pull aparecen dentro de la sección.
+        b.mesa.app.mirar_repo()
+        b.contesta(.Estado, TOCADO, "")
+        b.contesta(.Ramas, RAMAS_DE_ALLA, "")
+        if !b.se_ve("$FICHA/commit") { b.tocar("$FICHA/cambios") }
+        assert b.se_ve("$FICHA/commit")
         b.tocar("$FICHA/commit/fila/publicar")
         b.contesta(.Accion, r#"{"result":{"commit":{"status":"skipped_not_requested"},"push":{"status":"pushed"}}}"#, "")
-        b.contesta(.Estado, LIMPIO, "")
+        b.contesta(.Estado, TOCADO, "")
         b.contesta(.Ramas, RAMAS_DE_ALLA, "")
         assert b.mesa.app.aviso == "Pushed"
         b.tocar("$FICHA/commit/fila/traer")
         b.contesta(.Accion, r#"{"status":"skipped_up_to_date"}"#, "")
-        b.contesta(.Estado, LIMPIO, "")
+        b.contesta(.Estado, TOCADO, "")
         b.contesta(.Ramas, RAMAS_DE_ALLA, "")
         assert b.mesa.app.aviso == "Already up to date"
 
@@ -217,6 +225,8 @@ test "Kai en otra computadora corre en una terminal que no se ve" {
         // Al terminar no queda ninguna terminal.
         let fin = b.preguntado()
         assert fin.len() == 2 && fin[1].0 == "terminal.close" && fin[1].1.contains("\"deleteHistory\":true")
+        assert !b.se_ve("$FICHA/commit")
+        b.tocar("$FICHA/cambios")
         assert b.se_ve("$FICHA/commit/fila/deshacer")
 
         // Lo que escribe la persona llega entero y no se ejecuta.
@@ -293,26 +303,26 @@ test "un Kai que no contesta no se espera para siempre, y uno que está haciendo
     }
 }
 
-test "cuánto ocupa la conversación se ve en Details, y sin ese dato no hay renglón" {
+test "el dato de contexto se guarda por hilo pero no se muestra en Details" {
     provide { std.sys.Host } {
         let b = banco_en_hilo()
         b.estirar(1440.0, 900.0)
         assert b.se_ve("$FICHA/carpeta") && !b.se_ve("$FICHA/contexto")
         b.avisar(.Foto { hilo: "h", items: [], subagentes: [], contexto: Contexto { usado: 60_000, tope: 200_000, de: "pt", cuando: "2026-12-25T09:00:00Z", medido: true } })
-        assert b.mesa.app.contexto.usado == 60_000
+        assert b.mesa.app.contexto.usado == 60_000 && !b.se_ve("$FICHA/contexto")
         b.avisar(.ContextoPuesto { hilo: "h", contexto: Contexto { usado: 82_400, tope: 200_000, de: "pt", cuando: "2026-12-25T10:00:00Z", medido: true } })
-        assert b.se_ve("$FICHA/contexto/cuanto") && fichas_cortas(b.mesa.app.contexto.usado) == "82k"
+        assert !b.se_ve("$FICHA/contexto") && fichas_cortas(b.mesa.app.contexto.usado) == "82k"
         // El de otro hilo no cuenta, y cada hilo conserva el suyo.
         b.avisar(.ContextoPuesto { hilo: "c", contexto: Contexto { usado: 1, tope: 2, de: "x", medido: true } })
         assert b.mesa.app.contexto.usado == 82_400
         b.tocar("$LISTA/hilo-s1:c")
         assert !b.se_ve("$FICHA/contexto")
         b.tocar("$LISTA/hilo-s1:h")
-        assert b.mesa.app.contexto.usado == 82_400
-        // Sin el tope no se inventa una barra.
+        assert b.mesa.app.contexto.usado == 82_400 && !b.se_ve("$FICHA/contexto")
+        // Tampoco sin tope se muestra Context en Details.
         b.mesa.app.contexto = Contexto { usado: 900, tope: 0 }
         b.dibujar()
-        assert b.se_ve("$FICHA/contexto/numeros") && !b.se_ve("$FICHA/contexto/cuanto")
+        assert !b.se_ve("$FICHA/contexto")
     }
 }
 

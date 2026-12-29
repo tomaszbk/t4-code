@@ -36,10 +36,14 @@ priv fn App.recibir_audio(mut s: App, c: std.json.Cursor, ms: u64) needs { std.s
     let desde = std.num.min(ms, numero_voz(c, "desde"))
     let st = std.sys.Fs.stat(ruta) ?? return
     let hasta = std.num.min(ms, desde + st.len / 32)
-    let ubicar = !s.voz.pausa && (s.voz.comparte || s.voz.historial_hasta is .Some(_))
+    let ubicar = s.voz.fuente_de_notas() != 0
     let clave = s.pedir_voz(.Transcribir { rutas: [ruta.clone()], ubicar })
     if clave == 0 { s.borrar_archivo_voz(ruta); s.voz.error = "Local speech unavailable"; return }
     s.voz.audio.push(FragmentoVoz { clave, ruta, desde, hasta })
+}
+
+pub fn SesionVoz.fuente_de_notas(v: SesionVoz) -> u64 {
+    if !v.pausa && (v.comparte || v.historial_hasta is .Some(_)) { v.seleccion_notas } else { 0 }
 }
 
 priv fn App.recibir_foto(mut s: App, c: std.json.Cursor, ms: u64) needs { std.sys.Fs, std.sys.Clock } {
@@ -51,7 +55,7 @@ priv fn App.recibir_foto(mut s: App, c: std.json.Cursor, ms: u64) needs { std.sy
         return
     }
     let manual = id.is_empty()
-    let seleccion: u64 = if manual && s.voz.comparte && !si(c, "otraFuente") { s.voz.seleccion } else { 0 }
+    let seleccion: u64 = if manual && !si(c, "otraFuente") { s.voz.fuente_de_notas() } else { 0 }
     let cuando = ms
     if !manual {
         let vale = false
@@ -60,7 +64,7 @@ priv fn App.recibir_foto(mut s: App, c: std.json.Cursor, ms: u64) needs { std.sy
         s.voz.fotos.retain { p => p.id != id }
     }
     if ruta.is_empty() {
-        if manual { s.voz.error = "Could not capture the selected window" }
+        if manual { s.voz.error = "Could not capture the selection" }
         return
     }
     if s.voz.cuaderno.fotos.len() >= TOPE_ADJUNTOS {
@@ -102,6 +106,7 @@ pub fn App.evento_voz(mut s: App, json: str) needs { std.sys.Fs, std.sys.Clock, 
             let ultimo = si(c, "alTerminar") && !si(c, "si") && s.voz.comparte && !s.voz.pausa
             s.voz.historial_hasta = if ultimo { .Some(ms) } else { .None }
             s.voz.comparte = inicio && !s.voz.pausa && si(c, "si")
+            if s.voz.comparte { s.voz.seleccion_notas = s.voz.seleccion }
             if !ultimo { s.voz.comparte_desde = ms } else {
                 s.voz.cerrar = true
                 s.voz.fin = std.sys.Clock.now() + 15 * SEGUNDO

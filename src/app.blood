@@ -155,6 +155,7 @@ pub enum Msg {
     PedirReclamo { servidor: str }
     ReclamarServidor
     AlternarRamas
+    AlternarGrafo
     NuevaRama
     EscribirRama { texto: str }
     EscribirCommit { texto: str }
@@ -353,6 +354,7 @@ pub struct App {
     pub editores_abiertos: bool = false
     pub vcs_ocupado: bool = false
     pub ramas_abiertas: bool = false
+    pub grafo_abierto: bool = false
     pub creando_rama: bool = false
     pub rama_nueva: str = ""
     pub commit: str = ""
@@ -469,6 +471,7 @@ pub struct App {
     pub previos: Previos = Previos {}
     pub rehacer: Rehacer = Rehacer {}
     pub mudanza: Mudanza = Mudanza {}
+    priv traslados: Vec<Mudanza> = []
     priv decisiones_equipo: Vec<DecisionEquipo> = []
     /// El agente del hilo abierto sabe volver atrás, y a su servidor se le puede preguntar aparte.
     pub rehace: bool = false
@@ -1367,6 +1370,7 @@ pub fn App.mirar_repo(mut s: App) needs { std.sys.Fs, std.sys.Random, std.sys.Cl
     s.pedir_tareas()
     s.editores_abiertos = false
     s.ramas_abiertas = false
+    s.grafo_abierto = false
     s.seleccion.plegada = true
     s.seleccion.revertir = .None
     s.commit = ""
@@ -2120,6 +2124,7 @@ pub fn App.aplicar(mut s: App, move msg: Msg)
             s.enviados.push(Enviado { clave, que: .Reclamo { servidor: servidor.clone() } })
             s.encargar(servidor, .Reclamar { clave })
         },
+        .AlternarGrafo => { s.grafo_abierto = !s.grafo_abierto },
         .AlternarRamas => {
             s.ramas_abiertas = !s.ramas_abiertas
             s.creando_rama = false

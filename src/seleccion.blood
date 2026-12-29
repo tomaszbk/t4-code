@@ -54,6 +54,10 @@ pub struct PulsadoPasaje { pub item: str, pub bloque: u64, pub local: u64, pub x
     /// Palabra inicial de una pulsación larga en el celular; mientras sigue el arrastre, extiende por palabras.
     pub primera: Option<(u64, u64)> = .None
     pub abierto: bool = false
+    /// El texto de la conversación se reúne al copiar, por si siguió llegando.
+    pub todo_el_chat: bool = false
+    pub foco_del_chat: ui.Id = ui.Id.none()
+    pub copia_del_chat: u64 = 0
     pub pulsado: Option<PulsadoPasaje> = .None
     pub arrastra: bool = false
     pub punta: PuntaPasaje = PuntaPasaje {}
@@ -129,6 +133,8 @@ pub enum ToquePasaje {
     Soltar { bloque: u64, byte: u64, x: f32, y: f32 }
     Cancelar
     Todo
+    TodoElChat
+    CopiarChat
     Extender { derecha: bool }
     Cerrar
 }
@@ -150,14 +156,23 @@ priv fn Pasaje.posicion(p: Pasaje, bloque: u64, local: u64) -> Option<u64> {
 
 /// Se descarta al salir del hilo o cuando el servidor sustituye la respuesta.
 pub fn App.revisar_pasaje(mut s: App) {
+    if s.pasaje.todo_el_chat {
+        // Los botones reciben el foco al apretarlos y despachan su propia acción al soltar.
+        if s.foco_visto != s.pasaje.foco_del_chat || !s.nadie_escribe || s.escritura.foco || s.buscador.abierto || s.hoja_abierta() || s.hilo.is_empty() {
+            s.pasaje = Pasaje {}
+        }
+    }
     if s.pasaje.item.len() == 0 { return }
-    if s.respuesta(s.pasaje.item) is .Some(i) && s.pasaje.de(s.items[i]) {
+    if (!s.pasaje.todo_el_chat || s.items.len() == 1) && s.respuesta(s.pasaje.item) is .Some(i) && s.pasaje.de(s.items[i]) {
         // Un título resuelto puede cambiar aunque no cambie el Markdown original.
         if !s.items[i].texto.contains("t3-thread://") && !s.items[i].texto.contains(HILO_EN_LA_WEB) { return }
         if s.texto_visible(i).texto == s.pasaje.fuente.texto { return }
     }
     // La respuesta puede actualizarse mientras se escribe. Solo pierde el ancla, no el cursor ni la edición.
-    s.pasaje = Pasaje { editor: std.mem.take(mut s.pasaje.editor) }
+    s.pasaje = Pasaje {
+        editor: std.mem.take(mut s.pasaje.editor)
+        todo_el_chat: s.pasaje.todo_el_chat, foco_del_chat: s.pasaje.foco_del_chat, copia_del_chat: s.pasaje.copia_del_chat
+    }
 }
 
 /// La selección usa los mismos títulos resueltos que la vista.
@@ -168,6 +183,22 @@ pub fn App.bloques_del_mensaje(s: App, i: u64, mut insignias: Vec<InsigniaEnlace
 pub fn App.texto_visible(s: App, i: u64) -> TextoRespuesta {
     let insignias: Vec<InsigniaEnlace> = []
     if s.bloques_del_mensaje(i, mut insignias) is .Some(bs) { texto_de_respuesta(bs) } else { texto_de_respuesta(s.bloques[i]) }
+}
+
+/// El mismo orden y los mismos pliegues que en mensajes, sin controles ni pasos.
+priv fn App.texto_del_chat(s: App) -> str {
+    let texto = ""
+    for r in s.renglones() {
+        let .Entrada { cual } = r else { continue }
+        let it = s.items[cual]
+        if !(it.tipo is .Usuario | .Asistente) { continue }
+        if it.tipo is .Usuario && it.mensaje_de_agente() && !s.pasos_abiertos.contains(it.id) { continue }
+        let visible = s.texto_visible(cual)
+        if visible.texto.is_empty() { continue }
+        if !texto.is_empty() { texto.push("\n\n") }
+        texto.push(visible.texto)
+    }
+    texto
 }
 
 priv fn App.elegir_respuesta(mut s: App, item: str) {
@@ -218,11 +249,29 @@ priv fn Pasaje.palabra(mut p: Pasaje, byte: u64, extender: bool) {
     p.abierto = true
 }
 
-pub fn App.tocar_pasaje(mut s: App, move toque: ToquePasaje) {
+pub fn App.tocar_pasaje(mut s: App, move toque: ToquePasaje) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
     match toque {
+        .TodoElChat => {
+            if s.pasaje.todo_el_chat { return }
+            // Si ya se había elegido el único mensaje, todavía se puede citar.
+            if !s.pasaje.abierto || s.items.len() != 1 { s.pasaje = Pasaje {} }
+            s.pasaje.todo_el_chat = true
+            s.pasaje.foco_del_chat = s.foco_visto
+            return
+        },
+        .CopiarChat => {
+            if !s.pasaje.todo_el_chat { return }
+            let texto = s.texto_del_chat()
+            if !texto.is_empty() {
+                s.aplicar(.Copiar { texto })
+                s.pasaje.copia_del_chat = s.copiado_desde
+            }
+            return
+        },
         // Desplazarse sobre otra respuesta no debe borrar la selección ni reconstruir
         // todo su texto. Al mantenerse apoyado (`Mantener`) se activa en el acto.
         .Pulsar { item, bloque, local, x, y, cuando } => {
+            if s.pasaje.todo_el_chat { s.pasaje = Pasaje {} }
             s.pasaje.pulsado = .Some(PulsadoPasaje { item: item.clone(), bloque, local, x, y, cuando })
             return
         },
@@ -265,14 +314,17 @@ pub fn App.tocar_pasaje(mut s: App, move toque: ToquePasaje) {
             }
             return
         },
-        .Apretar { item, .. } => s.elegir_respuesta(item),
+        .Apretar { item, .. } => {
+            if s.pasaje.todo_el_chat { s.pasaje = Pasaje {} }
+            s.elegir_respuesta(item)
+        },
         _ => (),
     }
     let p = std.mem.take(mut s.pasaje)
     if p.item.len() == 0 || p.fuente.texto.len() == 0 { return }
     let n = p.fuente.texto.len()
     match toque {
-        .Cerrar | .Pulsar { .. } | .Mantener | .Palabra { .. } => return,
+        .Cerrar | .TodoElChat | .CopiarChat | .Pulsar { .. } | .Mantener | .Palabra { .. } => return,
         .Agarrar { inicio } => {
             if !p.abierto || p.ancla == p.cursor { return }
             let (a, b) = p.puntas()
@@ -364,6 +416,7 @@ pub fn App.tocar_pasaje(mut s: App, move toque: ToquePasaje) {
         },
         .Extender { derecha } => {
             // Mayús mueve la punta libre, aun cuando cruza el comienzo del arrastre.
+            p.todo_el_chat = false
             p.cursor = ui.edit_step(std.bytes.of_str(p.fuente.texto), 0, n, p.cursor, derecha, .Grapheme)
             p.primera = .None
         },

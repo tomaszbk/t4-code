@@ -1,0 +1,193 @@
+namespace t4
+
+test "grafo: Git conserva el mensaje completo, HEAD suelto y decoraciones" {
+    let sep = std.text.from_utf8([31]) ?? ""
+    let a = std.text.join(["a", "b", "HEAD -> main, tag: v1, origin/HEAD, origin/main", "Ada", "1798517326", "Título", "Título\n\nDetalle"], sep)
+    let b = std.text.join(["b", "", "HEAD", "Lucas", "1798510000", "Base"], sep)
+    let g = grafo_git("$a${nulo()}$b${nulo()}")
+    assert g.len() == 2 && g[0].ramas == ["main", "origin/main"] && g[0].actual
+    assert g[0].asunto == "Título" && detalle_de_commit(g[0]).contains("Título\n\nDetalle") && detalle_de_commit(g[0]).contains("Ada")
+    assert g[1].actual && g[1].ramas.is_empty() && g[1].entran == [0u64] && g[1].salen.is_empty()
+    assert grafo_git("").is_empty() && grafo_git("incompleto").is_empty()
+}
+
+test "grafo: Kai enlaza revisiones, identifica la copia de trabajo y vuelve a unir las ramas" {
+    let g = grafo_kai(r#"[
+        {"revision":"w","working":true,"commit":"c0","author":"Ana","created":1798517326225,"description":"","parents":["m"],"branches":[]},
+        {"revision":"m","commit":"c1","written":1798510000111,"description":"Integrar\n\nCambios","parents":["a","b"],"branches":["main"]},
+        {"revision":"b","parents":["r"],"branches":["tema"]},
+        {"revision":"a","parents":["r"]},
+        {"revision":"r","parents":[]}
+    ]"#)?
+    assert g.len() == 5 && g[0].actual && g[0].asunto == "Working copy" && g[0].fecha == 1798517326
+    assert g[1].commit == "c1" && g[1].id == "m" && g[1].asunto == "Integrar" && g[1].fecha == 1798510000
+    assert detalle_de_commit(g[1]).contains("Cambios") && g[1].ramas == ["main"] && g[1].salen == [0u64, 1]
+    assert g[2].col == 1 && g[2].pasan == [0u64] && g[3].col == 0 && g[3].pasan == [1u64]
+    assert g[4].col == 0 && g[4].entran == [0u64, 1] && g[4].salen.is_empty()
+    assert grafo_kai("[]")?.is_empty() && (try grafo_kai("no es json")).is_err()
+}
+
+test "grafo: un segundo padre ya en curso usa su carril y las puntas nuevas reutilizan huecos" {
+    let g: Vec<CommitGrafo> = [
+        CommitGrafo { id: "m", padres: ["a", "b", "c"] },
+        CommitGrafo { id: "b", padres: ["r", "c"] },
+        CommitGrafo { id: "a", padres: ["r"] },
+        CommitGrafo { id: "r" },
+        CommitGrafo { id: "d", padres: ["c"] },
+        CommitGrafo { id: "c" }
+    ]
+    carriles(mut g)
+    assert g[0].salen == [0u64, 1, 2] && g[1].salen == [1u64, 2] && g[1].pasan == [0u64, 2]
+    assert g[3].entran == [0u64, 1] && g[4].col == 0 && g[5].entran == [0u64, 2]
+    let paso = paso_grafo(35)
+    assert x_carril(35, paso) <= 105.0
+    for i in 1..36u64 { assert x_carril(i, paso) > x_carril(i - 1, paso) }
+}
+
+test "grafo: la fecha respeta la hora del equipo y el cambio de año" {
+    let hoy = segundos_de("2026-12-29T12:00:00Z")
+    assert fecha_grafo(0, hoy, 0) == "" && fecha_grafo(hoy, hoy, 0) == "now"
+    assert fecha_grafo(hoy - 150, hoy, 0) == "2m ago" && fecha_grafo(hoy - 7200, hoy, 0) == "2h ago"
+    assert fecha_grafo(segundos_de("2026-12-27T01:00:00Z"), hoy, -10800) == "Dec 26"
+    assert fecha_grafo(segundos_de("2025-12-27T01:00:00Z"), hoy, 0) == "Dec 27, 2025"
+}
+
+test "grafo: el icono, la rueda, Changes y el selector de rama son independientes" {
+    provide { std.sys.Host } {
+        for vcs in [Vcs.Git, .Kai] {
+            let b = banco_de_ejemplo("")
+            b.estirar(1440.0, 900.0)
+            let g = [CommitGrafo { id: "$i", padres: ["${i + 1}"], autor: "Ana", fecha: segundos_de(b.mesa.app.ahora) - 120, asunto: "Cambio $i" } for i in 0..60u64]
+            carriles(mut g)
+            b.mesa.app.ficha = .Some(FichaVcs { vcs, rama: "main", ramas: ["main", "preview"], grafo: g, cambios: "1 changed", cambiados: 1, archivos: [ArchivoCambiado { ruta: "src/app.blood" }] })
+            b.dibujar()
+            let lista = "$FICHA/grafo-lista"
+            let _ = b.fondo.cuadro_scroll(mut b.escena, clave_de(b.mesa.app.servidor, b.mesa.app.hilo), 16_000_000, mut b.mesa.app.scroll_chat)
+            b.dibujar()
+            assert !b.se_ve(lista) && !b.se_ve("$FICHA/commit") && !b.se_ve("$FICHA/cambios/revertir")
+            b.tocar("$FICHA/rama/grafo")
+            assert b.se_ve(lista) && !b.se_ve("ramas") && b.dice_en_pantalla("Ana · 2m ago")
+            let r = b.rect(lista)
+            assert r.h <= 260.5
+            b.golpe(.Move { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 })
+            b.golpe(.Wheel { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0, dy: 4000.0, precise: true })
+            assert b.mesa.app.scroll_chat.pendientes.is_empty()
+            assert b.escena.scroll_of(id_de(lista)) > 1800.0 && b.rect("$lista/c-59").y < r.y + r.h
+            b.tocar("$FICHA/cambios")
+            assert b.se_ve(lista) && b.se_ve("$FICHA/archivos") && b.se_ve("$FICHA/commit/campo")
+            for accion in ["hacer", "traer", "publicar", "revertir"] { assert b.se_ve("$FICHA/commit/fila/$accion") }
+            assert b.se_ve("$FICHA/commit/fila/deshacer") == (vcs is .Kai)
+            b.tocar("$FICHA/cambios")
+            assert !b.se_ve("$FICHA/commit") && b.se_ve(lista)
+            b.tocar("$FICHA/rama/grafo")
+            assert !b.se_ve(lista) && !b.se_ve("ramas")
+            b.tocar("$FICHA/rama")
+            assert b.se_ve("ramas") && !b.se_ve(lista)
+            b.golpe(.Key { key: .Escape })
+            b.tocar("$FICHA/rama/grafo")
+            b.mesa.app.mirar_repo()
+            assert !b.mesa.app.grafo_abierto && b.mesa.app.seleccion.plegada
+        }
+    }
+}
+
+test "grafo: la terminal de Kai entrega el historial sin que un log inválido impida leer el estado" {
+    provide { std.sys.Host } {
+        let b = banco_lejos(true)
+        let estado = r#"{"branch":"main","files":[]}"#
+        let valido = r#"[{"revision":"a","parents":[],"author":"Ana","branches":["main"]}]"#
+        for log in [valido.clone(), "truncado"] {
+            b.mesa.app.termino_kai([("estado", estado.clone()), ("grafo", log.clone())])
+            let .Some(f) = b.mesa.app.ficha else { assert false; return }
+            assert f.rama == "main" && f.limpio && f.grafo.is_empty() == (log != valido)
+        }
+    }
+}
+
+/// Para las fotos se usan dos salidas de log locales en la carpeta de destino.
+test "grafo: capturas headless de Details" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let dir = std.sys.Env.var("T4_FOTOS_GRAFO") ?? return
+        let b = banco_de_ejemplo("")
+        b.estirar(1440.0, 900.0)
+        b.mesa.app.aviso = ""
+        b.mesa.app.contexto = Contexto { usado: 82_400, tope: 100_000 }
+        let f = FichaVcs { vcs: .Git, rama: "main", ramas: ["main", "preview"], cambios: "No changes", grafo: grafo_git(std.sys.Fs.read_text("$dir/git.log")?) }
+        assert f.grafo.len() > 7
+        b.mesa.app.ficha = .Some(f.clone())
+        b.dibujar()
+        assert b.foto("$dir/details-clean-collapsed.png", 1440.0, 900.0)
+        f.archivos = [ArchivoCambiado { ruta: "src/ficha.blood" }, ArchivoCambiado { ruta: "src/grafo.blood", clase: .Nuevo }, ArchivoCambiado { ruta: "src/vcs.blood" }]
+        f.cambiados = 3
+        f.limpio = false
+        f.cambios = "3 changed · +214 −87"
+        b.mesa.app.ficha = .Some(f.clone())
+        b.dibujar()
+        assert b.foto("$dir/details-changes-collapsed.png", 1440.0, 900.0)
+        b.tocar("$FICHA/cambios")
+        assert b.foto("$dir/details-changes-expanded.png", 1440.0, 900.0)
+        b.tocar("$FICHA/cambios")
+        b.tocar("$FICHA/rama/grafo")
+        assert b.foto("$dir/details-graph-expanded-git.png", 1440.0, 900.0)
+        b.rueda = 6000.0
+        assert b.foto_sobre("$dir/details-graph-end.png", 1440.0, 900.0, "$FICHA/grafo-lista")
+        f.vcs = .Kai
+        f.grafo = grafo_kai(std.sys.Fs.read_text("$dir/kai.json")?)?
+        b.mesa.app.ficha = .Some(f)
+        b.mesa.app.oscuro = false
+        b.dibujar()
+        assert b.foto("$dir/details-graph-expanded-kai.png", 1440.0, 900.0)
+        b.tocar("$FICHA/cambios")
+        assert b.foto("$dir/details-kai-changes.png", 1440.0, 900.0)
+    }
+}
+
+test "grafo: una fusión de ocho padres conserva las siete vías de paso" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let g: Vec<CommitGrafo> = [CommitGrafo { id: "merge", padres: ["$i" for i in 1..9u64], actual: true, ramas: ["main"], autor: "Ana Martínez", asunto: "Merge eight branches" }]
+        for i in 1..9u64 { g.push(CommitGrafo { id: "$i", padres: ["base"], autor: "Ana Martínez", asunto: "Branch $i" }) }
+        g.push(CommitGrafo { id: "base", asunto: "Base" })
+        carriles(mut g)
+        assert g[0].salen == [0u64, 1, 2, 3, 4, 5, 6, 7]
+        assert g[1].pasan == [1u64, 2, 3, 4, 5, 6, 7]
+        let b = banco_de_ejemplo("")
+        b.estirar(1440.0, 900.0)
+        b.mesa.app.aviso = ""
+        b.mesa.app.ficha = .Some(FichaVcs { vcs: .Git, rama: "main", grafo: g, cambios: "No changes" })
+        b.mesa.app.grafo_abierto = true
+        b.dibujar()
+        let fila = "$FICHA/grafo-lista/c-1"
+        let alto = b.rect("$fila/vias").h
+        let d = b.escena.slab.v.decl
+        let nodo = d.find(id_de("$fila/vias")) ?? 0
+        let lineas = [x.mark.at for x in d.paints if x.node == nodo && x.mark.at.h == alto]
+        assert lineas.len() == 7 && b.rect("$fila/datos").w >= 130.0
+        let paso = paso_grafo(7)
+        for i in 1..8u64 {
+            assert x_carril(i, paso) > x_carril(i - 1, paso)
+            assert lineas[i - 1].x + 1.0 == x_carril(i, paso)
+        }
+        if std.sys.Env.var("T4_FOTO_OCHO") is .Some(ruta) { assert b.foto(ruta, 1440.0, 900.0) }
+    }
+}
+
+test "grafo: Kai remoto ofrece otra página sólo cuando queda historial" {
+    provide { std.sys.Host } {
+        let b = banco_lejos(true)
+        let estado = r#"{"branch":"main","files":[]}"#
+        let lista = "$FICHA/grafo-lista"
+        for n in [60u64, 61, 65] {
+            let filas = ["{\"revision\":\"$i\",\"description\":\"Commit $i\"}" for i in 0..n]
+            b.mesa.app.termino_kai([("estado", estado.clone()), ("grafo", "[${std.text.join(filas, ",")}]")])
+            b.mesa.app.grafo_abierto = true
+            b.dibujar()
+            let .Some(f) = b.mesa.app.ficha else { assert false; return }
+            assert f.grafo.len() == if n == 65 { 65u64 } else { 60u64 }
+            assert f.grafo_hay_mas == (n == 61) && b.se_ve("$lista/mas") == (n == 61)
+            if n == 61 {
+                b.tocar("$lista/mas")
+                assert b.mesa.app.vcs_ocupado && b.mesa.app.repo.limite_grafo == 120
+            }
+        }
+    }
+}

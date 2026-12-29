@@ -90,7 +90,10 @@ void anotar_cerrar(gboolean enviar) {
     memset(&tinta, 0, sizeof tinta);
 }
 
-static void adjuntar(void) { anotar_cerrar(TRUE); }
+static void adjuntar(void) {
+    if (!tinta.trazos->len && !tinta.actual) guardar_dibujo(tinta.fondo);
+    anotar_cerrar(TRUE);
+}
 static void cancelar(void) { anotar_cerrar(FALSE); }
 static gboolean terminado(void *d) { (void)d; tinta.reloj = 0; adjuntar(); return G_SOURCE_REMOVE; }
 
@@ -172,10 +175,10 @@ void anotar(void) {
     gtk_widget_set_halign(fila, GTK_ALIGN_CENTER);
     gtk_widget_set_valign(fila, GTK_ALIGN_START);
     gtk_overlay_add_overlay(GTK_OVERLAY(caja), fila);
-    const char *nombres[] = {"Pen", "Arrow", "Box", "Undo", "Cancel", "Capture"};
-    GCallback funciones[] = {G_CALLBACK(deshacer), G_CALLBACK(cancelar), G_CALLBACK(adjuntar)};
+    const char *nombres[] = {"Pen", "Arrow", "Box", "Undo", "Cancel", "Capture", "Done"};
+    GCallback funciones[] = {G_CALLBACK(deshacer), G_CALLBACK(cancelar), G_CALLBACK(adjuntar), G_CALLBACK(finalizar)};
     GtkRadioButton *grupo = NULL;
-    for (int i = 0; i < 6; i++) {
+    for (unsigned i = 0; i < G_N_ELEMENTS(nombres); i++) {
         GtkWidget *b;
         if (i <= CAJA) {
             b = gtk_radio_button_new_with_label_from_widget(grupo, nombres[i]);

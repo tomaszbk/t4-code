@@ -245,10 +245,10 @@ static gboolean actualizar(void *datos) {
 static void elegir(GtkDialog *dialogo, gint respuesta, void *datos) {
     (void)dialogo; (void)datos;
     int i = gtk_combo_box_get_active(GTK_COMBO_BOX(fuente.lista));
-    if (respuesta != GTK_RESPONSE_ACCEPT || i < 0) { cerrar_selector(); return; }
+    if (respuesta != GTK_RESPONSE_ACCEPT || i < 0) { dejar_pantalla(FALSE); return; }
     Opcion o = g_array_index(fuente.opciones, Opcion, i);
     g_autofree char *titulo = g_strdup(o.titulo);
-    dejar_pantalla(FALSE);
+    cerrar_selector();
     GdkDisplay *d = gdk_display_get_default();
     gdk_x11_display_error_trap_push(d);
     XWindowAttributes a;

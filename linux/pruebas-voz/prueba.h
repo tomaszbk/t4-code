@@ -11,3 +11,7 @@ void probar_x11(void);
 void probar_tinta(void);
 void probar_flotante(GtkWidget *ventana);
 void probar_capa(GtkWidget *entrada);
+void pulsar_captura(gboolean dibujo);
+void iniciar_trazo(void);
+void simular_capa(gboolean si);
+void pulsar_en_dibujo(const char *etiqueta);

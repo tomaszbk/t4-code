@@ -862,3 +862,54 @@ test "Cite de escritorio dicta sólo en la cita y respeta Save, Send y Cancel" {
         }
     }
 }
+
+test "Voz conserva el dibujo de Done y ubica la captura de una frase transcrita después" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-marcas-fin-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        for cerrar_desde_app in [false, true] {
+            let b = banco_voz(tmp.join("t4.db")?, false)?
+            b.desde_barra(100, r#""tipo":"pantalla","si":true"#)
+            let dir = b.mesa.app.voz.carpeta.clone()
+            let audio = archivo_barra(dir, "ultima.pcm")?
+            std.sys.Fs.write(audio, Vec.filled(160000, 0u8))?
+            let dibujo = archivo_barra(dir, "flecha.png")?
+            let captura = archivo_barra(dir, "pantalla.png")?
+            if cerrar_desde_app { b.mesa.app.terminar_voz() }
+            b.desde_barra(5200, "\"tipo\":\"audio\",\"desde\":200,\"ruta\":${js(audio)}")
+            b.desde_barra(5201, "\"tipo\":\"foto\",\"pedido\":\"\",\"ruta\":${js(dibujo)}")
+            b.desde_barra(5202, r#""tipo":"pantalla","si":false,"alTerminar":true"#)
+            b.desde_barra(5203, r#""tipo":"fin""#)
+            b.transcribir(.Texto { texto: "Acá va el gráfico y esto sobra", tiempos: [100, 4800] })
+            assert b.mesa.app.voz.fase is .Terminando && b.mesa.app.voz.fotos.len() == 1
+            assert b.mesa.app.voz.fotos[0].ms == 300
+            let id = b.mesa.app.voz.fotos[0].id.clone()
+            b.desde_barra(5300, "\"tipo\":\"foto\",\"pedido\":${js(id)},\"ruta\":${js(captura)}")
+            b.mesa.app.limpiar_voz()
+            assert b.mesa.app.voz.fase is .Cerrada
+            let fotos = b.mesa.app.borrador.adjuntos
+            assert fotos.len() == 2
+            assert fotos[0].ruta == captura && fotos[0].adjunto.nombre == "mark-1.png"
+            assert fotos[1].ruta == dibujo && fotos[1].adjunto.nombre == "mark-2.png"
+            assert b.mesa.app.borrador.texto == "Acá ${fotos[0].referencia_imagen()} va el gráfico y esto ${fotos[1].referencia_imagen()} sobra"
+            assert std.sys.Fs.exists(captura)? && std.sys.Fs.exists(dibujo)?
+        }
+    }
+}
+
+test "Voz agrega el dibujo sin dictado al terminar" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-dibujo-fin-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let b = banco_voz(tmp.join("t4.db")?, false)?
+        b.desde_barra(100, r#""tipo":"pantalla","si":true"#)
+        let ruta = archivo_barra(b.mesa.app.voz.carpeta, "caja.png")?
+        b.desde_barra(10000, "\"tipo\":\"foto\",\"ruta\":${js(ruta)}")
+        b.desde_barra(10001, r#""tipo":"pantalla","si":false,"alTerminar":true"#)
+        b.desde_barra(10002, r#""tipo":"fin""#)
+        assert b.mesa.app.borrador.adjuntos.len() == 1
+        let foto = b.mesa.app.borrador.adjuntos[0]
+        assert foto.ruta == ruta && foto.adjunto.nombre == "mark-1.png"
+        assert b.mesa.app.borrador.texto == foto.referencia_imagen()
+    }
+}

@@ -54,7 +54,7 @@ test "los enlaces quedan adentro del texto, todos y en su lugar" {
     assert enlazado_en(bs[5]) == [("acá", LetraDeTramo.Comun, ADonde.Web { url: "https://q.w" })] && bs[5].clase is .Cita
     let t = bs[6].tabla ?? Tabla { filas: [], lados: [] }
     assert enlazado(t.filas[0][0], bs[6].destinos) == [("t", LetraDeTramo.Comun, ADonde.Web { url: "https://t.t" })]
-    assert enlazado(t.filas[1][0], bs[6].destinos) == [("Hilo", LetraDeTramo.Comun, ADonde.Hilo { servidor: "e1", hilo: "h" })]
+    assert enlazado(t.filas[1][0], bs[6].destinos) == [("Hilo", LetraDeTramo.Comun, ADonde.Hilo { servidor: "e%31", hilo: "h" })]
     assert enlazado(t.filas[1][1], bs[6].destinos) == [("https://c.d", LetraDeTramo.Comun, ADonde.Web { url: "https://c.d" })]
     // Lo que T4 no sabe abrir y el código no se enlazan.
     assert bs[7].destinos.is_empty() && bs[7].tramos.is_empty() && bs[8].destinos.is_empty()
@@ -185,4 +185,57 @@ test "Markdown conserva como texto las rutas de unidad en sistemas que no las pu
         assert bs.len() == 1 && bs[0].destinos.is_empty() && bs[0].texto.contains(t)
     }
     assert hallar([Item { id: "i", tipo: .Asistente, texto: "Dos palabras" }], " \t  ").is_empty()
+}
+
+test "Markdown escribe las complejidades en cursiva y mide en bytes" {
+    let b = bloques_de(r#"Índices $O(1)$ con picos $O(N)$ y $O(N \log N)$."#)[0]
+    assert b.texto == "Índices O(1) con picos O(N) y O(N log N)."
+    assert [b.texto[t.desde..t.hasta].clone() for t in b.tramos if t.letra is .Cursiva] == ["O(1)", "O(N)", "O(N log N)"]
+    let x = bloques_de(r#"**$x^2 + y_1 \le \alpha$**"#)[0]
+    assert x.texto == "x² + y₁ ≤ α" && x.tramos[0].letra is .FuerteCursiva
+}
+
+test "Markdown convierte grupos, fracciones e índices de TeX" {
+    for (t, esperado) in [
+        (r#"\frac{n(n+1)}{2}"#, "(n(n+1))/2"),
+        (r#"\frac{1}{2} + \frac{n}{2}"#, "1/2 + n/2"),
+        (r#"\sqrt{x^2 + y^2} \in \mathbb{R}"#, "√(x² + y²) ∈ ℝ"),
+        (r#"\left\{a_{12},\,b^{n+1},c_{ij},d^{xy}\right\}"#, "{a₁₂, bⁿ⁺¹,c_ij,d^xy}"),
+        (r#"\text{tasa}\_\mathrm{total} = 5\%"#, "tasa_total = 5%"),
+        (r#"\alpha \leq \beta \neq \gamma \rightarrow \infty"#, "α ≤ β ≠ γ → ∞"),
+    ] { assert formatear_latex(t) == esperado }
+}
+
+test "Markdown muestra ecuaciones de una o varias líneas" {
+    let s = r#"$$"#
+    let bs = bloques_de(r#"$$E = mc^2$$"#)
+    assert bs[0].texto == "E = mc²"
+    let b = bloques_de("$s\n\\sum_{i=1}^{n} x_i\n$s")[0]
+    assert b.clase is .Parrafo && b.texto == "∑_i=1ⁿ x_i"
+    assert bloques_de(r#"Sea \( \theta \) y \[ \pi \]."#)[0].texto == "Sea θ y π."
+}
+
+test "Markdown reconoce fórmulas en celdas, listas y enlaces" {
+    let bs = bloques_de("| $$x^2$$ |\n|---|\n| $$\\alpha$$ |\n\n- $$O(N)$$\n- [$$x_2$$](https://x.y)")
+    let tabla = bs[0].tabla ?? Tabla { filas: [], lados: [] }
+    assert tabla.filas[0][0].texto == "x²" && tabla.filas[1][0].texto == "α"
+    assert tabla.filas[1][0].tramos == [Tramo { desde: 0, hasta: 2, letra: .Cursiva }]
+    assert bs[1].texto == "O(N)" && bs[1].marca == "•"
+    assert bs[2].texto == "x₂" && bs[2].tramos[0].enlace == .Some(0)
+}
+
+test "Markdown deja intactos precios, variables, escapes y código" {
+    for t in [
+        r#"$10 to $20"#, r#"$5.00 and $12.50"#, r#"$PATH and $HOME"#, r#"$1 and $2"#,
+        r#"$10-$20"#, r#"$5 + $6"#, r#"$FOO/$BAR"#, r#"$A+$B"#, r#"foo$bar$baz"#,
+        r#"$ 1 + 1 $"#, r#"$x $"#, r#"$ x$"#, r#"$100"#,
+    ] { let b = bloques_de(t)[0]; assert b.texto == t && b.tramos.is_empty() }
+    assert bloques_de(r#"\$O(1)\$"#)[0].texto == r#"$O(1)$"#
+    let b = bloques_de(r#"$x^2$ y `$O(1)$` y ``$y_2$``"#)[0]
+    assert b.texto == r#"x² y $O(1)$ y $y_2$"# && b.tramos[1].letra is .Codigo
+    assert bloques_de("$$x\ny$$")[0].texto == r#"$x y$"#
+    assert bloques_de(r#"$PATH and $HOME, luego $x_1$."#)[0].texto == r#"$PATH and $HOME, luego x₁."#
+    let literal = r#"$O(1)$"#
+    let codigo = bloques_de("```tex\n$literal\n```")[0]
+    assert codigo.clase is .Codigo && codigo.texto == literal
 }

@@ -1,0 +1,233 @@
+/// Historial de la ficha. Los enlaces se calculan al recibir el log, fuera del dibujo.
+namespace t4
+
+pub struct CommitGrafo {
+    /// Kai enlaza revisiones, no los nombres cortos de los commits.
+    pub id: str
+    pub commit: str = ""
+    pub padres: Vec<str> = []
+    pub ramas: Vec<str> = []
+    pub actual: bool = false
+    pub autor: str = ""
+    pub fecha: i64 = 0
+    pub asunto: str = ""
+    pub mensaje: str = ""
+    pub col: u64 = 0
+    pub pasan: Vec<u64> = []
+    pub entran: Vec<u64> = []
+    pub salen: Vec<u64> = []
+}
+
+priv fn grafo_git(log: str) -> Vec<CommitGrafo> {
+    let sep = std.text.from_utf8([31]) ?? ""
+    let filas: Vec<CommitGrafo> = []
+    for registro in log.split(nulo()) {
+        let campos = registro.split(sep)
+        if campos.len() < 6 || campos[0].is_empty() { continue }
+        let c = CommitGrafo {
+            id: campos[0].clone(), padres: [p.clone() for p in campos[1].split(" ") if !p.is_empty()]
+            autor: campos[3].clone(), fecha: std.num.parse_i64(campos[4]) ?? 0, asunto: campos[5].clone()
+            mensaje: if campos.len() > 6 { std.text.join([t.clone() for t in campos[6..campos.len()]], sep).trim() } else { campos[5].clone() }
+        }
+        for ref in campos[2].split(", ") {
+            if ref == "HEAD" { c.actual = true }
+            else if ref.starts_with("HEAD -> ") { c.actual = true; c.ramas.push(ref[8..ref.len()].clone()) }
+            else if !ref.is_empty() && !ref.starts_with("tag: ") && !ref.ends_with("/HEAD") { c.ramas.push(ref.clone()) }
+        }
+        filas.push(move c)
+    }
+    carriles(mut filas)
+    filas
+}
+
+priv fn grafo_kai(log: str) -> Vec<CommitGrafo> fails { std.json.Bad } {
+    let filas: Vec<CommitGrafo> = []
+    let it = std.json.Cursor.new(log)
+    while it.next_elem()? is .Some(x) {
+        let id = txt(x, "revision")
+        if id.is_empty() { continue }
+        let ms = x.u64_or("created", 0)?
+        if ms == 0 { ms = x.u64_or("written", 0)? }
+        let mensaje = txt(x, "description").trim()
+        let c = CommitGrafo {
+            id, commit: txt(x, "commit"), autor: txt(x, "author"), fecha: (ms / 1000).to_i64()
+            actual: si(x, "working"), asunto: primera_linea(mensaje), mensaje
+        }
+        if c.actual && c.asunto.is_empty() { c.asunto = "Working copy" }
+        cada(x, "parents") { p => c.padres.push(p.as_str()?) }?
+        cada(x, "branches") { r => c.ramas.push(r.as_str()?) }?
+        filas.push(move c)
+    }
+    carriles(mut filas)
+    filas
+}
+
+priv fn libre(mut puntas: Vec<str>) -> u64 {
+    for i in 0..puntas.len() { if puntas[i].is_empty() { return i } }
+    puntas.push("")
+    puntas.len() - 1
+}
+
+/// En orden topológico, cada columna espera el id de su próximo nodo. El primer
+/// padre sigue recto. Si dos ramas esperan al mismo padre, se juntan recién
+/// sobre su punto, sin cortar antes una rama que todavía tiene commits.
+priv fn carriles(mut filas: Vec<CommitGrafo>) {
+    let puntas: Vec<str> = []
+    for c in mut filas {
+        for i in 0..puntas.len() {
+            if puntas[i] == c.id { c.entran.push(i); puntas[i] = "" }
+            else if !puntas[i].is_empty() { c.pasan.push(i) }
+        }
+        c.col = if c.entran.is_empty() { libre(mut puntas) } else { c.entran[0] }
+        for j in 0..c.padres.len() {
+            let padre = c.padres[j]
+            if padre.is_empty() { continue }
+            let destino = if j == 0 { c.col } else {
+                for i in 0..puntas.len() { if puntas[i] == padre { break i } } else { libre(mut puntas) }
+            }
+            puntas[destino] = padre.clone()
+            c.salen.push(destino)
+        }
+    }
+}
+
+priv fn fecha_grafo(fecha: i64, ahora: i64, huso: i64) -> str {
+    if fecha <= 0 || fecha > 9_223_372_036 { return "" }
+    let edad = ahora - fecha
+    if edad >= 0 && edad < 60 { return "now" }
+    if edad >= 60 && edad < 3600 { return "${edad / 60}m ago" }
+    if edad >= 3600 && edad < 86400 { return "${edad / 3600}h ago" }
+    let d = std.time.at_offset(std.time.Timestamp { ns: fecha * 1_000_000_000 }, huso).date
+    let hoy = std.time.at_offset(std.time.Timestamp { ns: ahora * 1_000_000_000 }, huso).date
+    let dia = "${std.time.month_short(d.month)} ${d.day.to_i64()}"
+    if d.year == hoy.year { dia } else { "$dia, ${d.year}" }
+}
+
+/// El mismo paso para toda la lista mantiene continuas las líneas entre filas.
+/// Reservar al menos 132 pt para los datos aun en fusiones muy anchas.
+priv fn paso_grafo(ultima: u64) -> f32 {
+    if ultima <= 5 { return 12.0 }
+    std.num.min(12.0 - 0.6 * std.num.min(ultima - 5, 6u64).to_f32(), 96.0 / ultima.to_f32())
+}
+
+priv fn color_carril(p: Paleta, col: u64) -> u32 {
+    match col % 6 {
+        0 => p.enlace, 1 => p.bien, 2 => p.aviso, 3 => p.indigo, 4 => p.hilo_link, _ => p.acento,
+    }
+}
+
+priv fn x_carril(col: u64, paso: f32) -> f32 { 9.0 + paso * col.to_f32() }
+
+/// Un codo en la mitad superior (hijos) o inferior (padres) de la fila.
+priv fn empalme(p: Paleta, col: u64, otra: u64, paso: f32, medio: f32, arriba: bool, mut v: ui.View<Msg>) {
+    let (x, y) = (x_carril(col, paso), x_carril(otra, paso))
+    let tinta = hex(color_carril(p, otra))
+    let radio = std.num.min(1.0f32, paso * 0.25)
+    let borde = if arriba { 0.0f32 } else { medio }
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(y - radio, borde, radio * 2.0, medio), fill: tinta })
+    if x != y {
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(std.num.min(x, y) - 1.0, medio - 1.0, std.f32.abs(x - y) + 2.0, 2.0), fill: tinta, radius: 1.0 })
+    }
+}
+
+priv fn vias(p: Paleta, c: CommitGrafo, paso: f32, alto: f32, mut v: ui.View<Msg>) {
+    let (x, medio) = (x_carril(c.col, paso), alto * 0.5)
+    let radio = std.num.min(1.0f32, paso * 0.25)
+    for i in c.pasan {
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x_carril(i, paso) - radio, 0.0, radio * 2.0, alto), fill: hex(color_carril(p, i)) })
+    }
+    for i in c.entran { empalme(p, c.col, i, paso, medio, true, mut v) }
+    for i in c.salen { empalme(p, c.col, i, paso, medio, false, mut v) }
+    let tinta = hex(color_carril(p, c.col))
+    let escala = std.num.min(1.0f32, paso / 8.0)
+    if c.actual {
+        let r = 6.5 * escala
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - r, medio - r, 2.0 * r, 2.0 * r), fill: tinta, radius: r })
+        let interior = 5.0 * escala
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - interior, medio - interior, 2.0 * interior, 2.0 * interior), fill: p.tarjeta, radius: interior })
+    }
+    let punto = 3.5 * escala
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - punto, medio - punto, 2.0 * punto, 2.0 * punto), fill: tinta, radius: punto })
+}
+
+priv fn detalle_de_commit(c: CommitGrafo) -> str {
+    let texto = if c.commit.is_empty() { c.id.clone() } else { "${c.commit} · ${c.id}" }
+    if !c.ramas.is_empty() { texto.push("\n${std.text.join(c.ramas, ", ")}") }
+    if !c.mensaje.is_empty() { texto.push("\n${c.mensaje}") }
+    if !c.autor.is_empty() { texto.push("\n${c.autor}") }
+    if c.fecha > 0 && c.fecha <= 9_223_372_036 { texto.push("\n${std.time.format_rfc3339(std.time.Timestamp { ns: c.fecha * 1_000_000_000 })}") }
+    texto
+}
+
+priv fn mostrar_grafo(s: App, e: Estilos, filas: [CommitGrafo], hay_mas: bool, mut v: ui.View<Msg>) {
+    let alto = 37.0 * e.k
+    let ahora = segundos_de(s.ahora)
+    let ultima = 0u64
+    for c in filas {
+        ultima = std.num.max(ultima, c.col)
+        for i in c.salen { ultima = std.num.max(ultima, i) }
+    }
+    let paso = paso_grafo(ultima)
+    let via = x_carril(ultima, paso) + 9.0
+    let ancho = ANCHO_FICHA - 12.0 - 22.0 - via
+    let letra = ui.Font.sized(13.0 * e.k, cara_normal())
+    let chica = ui.Font.sized(11.5 * e.k, cara_normal())
+    let rotulo = ui.Font.sized(11.0 * e.k, cara_media())
+    let titulo = v.style(ui.Style { font: letra, ..v.lookup_style(e.chico) })
+    let tenue = v.style(ui.Style { font: chica, ..v.lookup_style(e.tenue) })
+    v.scroll("grafo-lista", ui.Box { w: .Fill, max_h: 260.0 * e.k }) { mut v =>
+        for i in 0..filas.len() {
+            let c = filas[i]
+            v.row("c-$i", ui.Box { w: .Fill, h: .Fixed { pt: alto }, align: .Center, pad: ui.Insets { left: 8.0, right: 9.0 }, gap: 5.0 }) { mut v =>
+                v.describe(0, detalle_de_commit(c))
+                v.stack("vias", ui.Box { w: .Fixed { pt: via }, h: .Fill }) { mut v => vias(e.paleta, c, paso, alto, mut v) }
+                v.col("datos", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+                    v.row("titulo", ui.Box { w: .Fill, gap: 5.0, align: .Center }) { mut v =>
+                        let ramas = encajar(std.text.join(c.ramas, ", "), rotulo, rotulo.effective_pt(), ancho * 0.36, mut v)
+                        let reserva = if ramas.is_empty() { 0.0f32 } else { 15.0 + v.measure_text(ramas, rotulo) }
+                        let asunto = if c.asunto.is_empty() { "(no message)" } else { c.asunto.clone() }
+                        v.text_box("asunto", encajar(asunto, letra, letra.effective_pt(), ancho - reserva - 3.0, mut v), .Fill, .Hug, titulo)
+                        if !ramas.is_empty() {
+                            let color = color_carril(e.paleta, c.col)
+                            v.row("rama", ui.Box { w: .Hug, pad: ui.Insets.xy(5.0, 1.0), style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(color, 0.12)), radius: 4.0 }) }) { mut v =>
+                                v.text("nombre", ramas, v.style(ui.Style { font: rotulo, color: .Some(hex(color)) }))
+                            }
+                        }
+                    }
+                    let fecha = fecha_grafo(c.fecha, ahora, s.huso ?? 0)
+                    let sufijo = if fecha.is_empty() || c.autor.is_empty() { fecha } else { " · $fecha" }
+                    let autor = encajar(c.autor, chica, chica.effective_pt(), ancho - v.measure_text(sufijo, chica) - 3.0, mut v)
+                    v.text_box("autor", "$autor$sufijo", .Fill, .Hug, tenue)
+                }
+            }
+            // La rueda debe llegar al scroll nativo de la ficha antes que al chat de fondo.
+            v.on_input { move _ev => .Pass }
+        }
+        if hay_mas {
+            v.row("mas", ui.Box { w: .Fill, h: .Fixed { pt: 30.0 * e.k }, align: .Center, pad: ui.Insets.xy(9.0, 0.0), style: e.fila }) { mut v =>
+                if !s.vcs_ocupado { v.on_click(.Vcs { accion: .MasGrafo { limite: filas.len() + PAGINA_GRAFO } }) }
+                v.text("texto", "Load more commits", if s.vcs_ocupado { tenue } else { titulo })
+            }
+        }
+    }
+}
+
+/// El servidor Git sólo ofrece listRefs. Mantener el cambio de rama sin
+/// dibujar relaciones que no conocemos.
+priv fn referencias_remotas(e: Estilos, f: FichaVcs, mut v: ui.View<Msg>) {
+    let letra = v.lookup_style(e.chico).font
+    v.scroll("referencias", ui.Box { w: .Fill, max_h: 260.0 * e.k }) { mut v =>
+        for i in 0..f.referencias.len() {
+            let nombre = f.referencias[i]
+            let actual = nombre == f.rama
+            v.row("r-$i", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 * e.k }, pad: ui.Insets.xy(9.0, 0.0), gap: 6.0, align: .Center, style: if actual { e.fila_elegida } else { e.fila } }) { mut v =>
+                if !actual { v.on_click(.Vcs { accion: .CambiarRama { nombre: nombre.clone() } }) }
+                v.describe(0, nombre)
+                let texto = if nombre == f.base_remota { "Base · $nombre" } else { nombre.clone() }
+                let ancho = ANCHO_FICHA - 40.0 - if actual { v.measure_text("Current", letra) } else { 0.0 }
+                v.text_box("nombre", encajar(texto, letra, letra.effective_pt(), ancho, mut v), .Fill, .Hug, e.chico)
+                if actual { v.text("actual", "Current", e.tenue) }
+            }
+        }
+    }
+}

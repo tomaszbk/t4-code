@@ -21,6 +21,8 @@ static struct {
 } capa;
 static gboolean activa;
 
+gboolean capa_activa(void) { return activa; }
+
 static gboolean cargar(const char *ruta) {
     void *lib = dlopen(ruta, RTLD_NOW | RTLD_LOCAL);
     if (!lib) return FALSE;

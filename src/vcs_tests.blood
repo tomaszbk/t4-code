@@ -286,27 +286,53 @@ test "Kai identifica el servidor y resume el trabajo de otras computadoras en un
     assert ramas_de_kai(r#"{"branches":[],"server":"","repo_id":"abc"}"#)?.repositorio == "kai:abc"
 }
 
-test "vcs: el grafo compara ramas locales con main y descarta las integradas" {
+test "vcs: el historial conserva los padres de una fusión real y las ramas integradas" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.with_prefix("t4-grafo-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let r = repo(tmp.join("app")?)
         let _ = r.inicializar(.Git)?
-        let _ = r.correr_git(["-c", "user.name=T4", "-c", "user.email=t4@localhost", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "base"])?
         assert r.ficha()?.grafo.is_empty()
+        let _ = r.correr_git(["-c", "user.name=T4", "-c", "user.email=t4@localhost", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "base"])?
+        assert r.ficha()?.grafo.len() == 1
         let _ = r.correr_git(["branch", "vieja"])?
         let _ = r.correr_git(["switch", "-qc", "tema/árbol"])?
         for titulo in ["primero", "segundo"] {
             let _ = r.correr_git(["-c", "user.name=T4", "-c", "user.email=t4@localhost", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", titulo.clone()])?
         }
         let f = r.ficha()?
-        assert f.grafo.len() == 1 && f.grafo[0].actual && f.grafo[0].base == "main"
-        assert f.grafo[0].nombre == "tema/árbol" && f.grafo[0].adelante == 2 && f.grafo[0].atras == 0 && f.grafo[0].resumen == "segundo"
+        assert f.grafo.len() == 3 && f.grafo[0].actual && f.grafo[0].ramas == ["tema/árbol"]
+        assert f.grafo[0].autor == "T4" && f.grafo[0].asunto == "segundo" && f.grafo[0].fecha > 0
+        assert f.grafo[0].padres == [f.grafo[1].id.clone()] && f.grafo[2].ramas.contains("main")
         let _ = r.correr_git(["switch", "-q", "main"])?
         let _ = r.correr_git(["-c", "user.name=T4", "-c", "user.email=t4@localhost", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "paralelo"])?
         let g = r.ficha()?.grafo
-        assert g.len() == 1 && !g[0].actual && g[0].atras == 1 && g[0].adelante == 2
+        assert g.len() == 4 && g[3].entran.len() == 2
         let _ = r.correr_git(["-c", "user.name=T4", "-c", "user.email=t4@localhost", "-c", "commit.gpgsign=false", "merge", "-qm", "integrar", "tema/árbol"])?
-        assert r.ficha()?.grafo.is_empty()
+        let integrado = r.ficha()?.grafo
+        assert integrado.len() == 5 && integrado[0].asunto == "integrar" && integrado[0].actual
+        assert integrado[0].padres.len() == 2 && integrado[0].salen == [0u64, 1]
+        assert integrado[4].entran == [0u64, 1] && integrado[4].salen.is_empty()
+    }
+}
+
+test "vcs: Git muestra 60 commits y al pedir más llega a los 65" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-paginas-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let r = repo(tmp.join("app")?)
+        let _ = r.inicializar(.Git)?
+        for i in 1..66u64 {
+            let _ = r.correr_git(["-c", "user.name=T4", "-c", "user.email=t4@localhost", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "Cambio $i"])?
+            if i == 60 {
+                let exacta = r.ficha()?
+                assert exacta.grafo.len() == 60 && !exacta.grafo_hay_mas
+            }
+        }
+        let f = r.ficha()?
+        assert f.grafo.len() == 60 && f.grafo_hay_mas && f.grafo[59].asunto == "Cambio 6"
+        let .Vcs { ficha, error, .. } = r.hacer(.MasGrafo { limite: 120 }) else { assert false; return }
+        assert error.is_empty() && ficha.grafo.len() == 65 && !ficha.grafo_hay_mas
+        assert ficha.grafo[0].id == f.grafo[0].id && ficha.grafo[64].asunto == "Cambio 1"
     }
 }

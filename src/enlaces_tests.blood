@@ -15,21 +15,44 @@ test "a dónde lleva cada dirección" {
         ("src/a.blood:42-50", "src/a.blood", 42), ("main.blood:42-50", "main.blood", 42), ("/r/a.blood#L42C3", "/r/a.blood", 42), ("/r/a.blood#l42C3-L50C1", "/r/a.blood", 42), ("file:///r/a.md#L4-9", "/r/a.md", 4), ("/r/a:b-c.md", "/r/a:b-c.md", 0), ("/r/a.md:4-", "/r/a.md:4-", 0)
         ("file:///r/con%20aire.md", "/r/con aire.md", 0), ("file://localhost/r/a.md:3", "/r/a.md", 3), ("src/a.blood:5", "src/a.blood", 5), ("main.blood:5", "main.blood", 5), ("~/a.md", "~/a.md", 0)
     ] { assert destino_de(c.0) == .Some(.Archivo { ruta: c.1.clone(), linea: c.2 }) }
-    assert destino_de("t3-thread://v2/e%3A1/h%2F2") == .Some(.Hilo { servidor: "e:1", hilo: "h/2" })
+    assert destino_de("t3-thread://v2/e%3A1/h%2F2") == .Some(.Hilo { servidor: "e%3A1", hilo: "h%2F2" })
     assert destino_de("t3-thread://v1/h") == .Some(.Hilo { servidor: "", hilo: "h" })
     assert destino_de("https://app.t3.codes/threads/e/h?x=1") == .Some(.Hilo { servidor: "e", hilo: "h" })
     assert destino_de("https://app.t3.codes/threads/") == web("https://app.t3.codes/threads/")
     for no in ["", "#ancla", "mailto:a@b.c", "javascript:alert(1)", "vscode://x/y", "t3-context://v1/thread", "t3-thread://v2/solo", "t3-thread://v9/a/b", "//x.y/z", "palabra", "https://", "file://otra/r/a"] { assert destino_de(no) is .None }
 }
 
+test "los escapes de una tarea delegada son parte del identificador en v1 y v2" {
+    for sufijo in ["123", "a%2Fb", "a%20c", "a%25d", "a%2Fb%20c%25d"] {
+        let id = "thread:delegated-task:command%3Amcp%3A$sufijo"
+        assert destino_de("t3-thread://v1/$id") == .Some(.Hilo { servidor: "", hilo: id.clone() })
+        let enlace = enlace_de_hilo("e%31", id)
+        assert enlace == "t3-thread://v2/e%31/$id"
+        assert destino_de(enlace) == .Some(.Hilo { servidor: "e%31", hilo: id.clone() })
+    }
+    for id in ["thread%3Aliteral", "a b%3A", "a/b%2F"] {
+        let enlace = enlace_de_hilo("s1", id)
+        assert enlace.starts_with("https://app.t3.codes/threads/")
+        assert destino_de(enlace) == .Some(.Hilo { servidor: "s1", hilo: id.clone() })
+    }
+}
+
 test "el enlace a un hilo se lee de vuelta, con lo que traiga el identificador" {
     assert enlace_de_hilo("2a94bc84-88d7", "37035c8a-0b39") == "t3-thread://v2/2a94bc84-88d7/37035c8a-0b39"
-    assert enlace_de_hilo("s1", "thread:delegated-task:a%3Ab") == "t3-thread://v2/s1/thread%3Adelegated-task%3Aa%253Ab"
+    assert enlace_de_hilo("s1", "thread:delegated-task:a%3Ab") == "t3-thread://v2/s1/thread:delegated-task:a%3Ab"
+    // Enlaces reales de T3 (sin doble escape de `%3A`) y enlaces viejos de T4 (con `%253A`).
+    let delegado = "thread:delegated-task:command%3Amcp%3A641ad8a2-6aaa-4a4c-a663-e1f5d379b9e5%3Adelegate-task%3Aopus-1"
+    assert destino_de("t3-thread://v2/s1/$delegado") == .Some(.Hilo { servidor: "s1", hilo: delegado.clone() })
+    assert destino_de("t3-thread://v2/s1/thread%3Adelegated-task%3Aa%253Ab") == .Some(.Hilo { servidor: "s1", hilo: "thread:delegated-task:a%3Ab" })
     for x in [("s1", "thread:delegated-task:a%3Ab"), ("s1", "h"), ("e:1", "h/2"), ("a b", "ñ%20?#"), ("x)y", "[z]|\"")] {
         let enlace = enlace_de_hilo(x.0, x.1)
         assert destino_de(enlace) == .Some(.Hilo { servidor: x.0.clone(), hilo: x.1.clone() })
-        // Pegado en una frase se reconoce entero.
-        assert hilos_sueltos("mirá ($enlace).") == [("mirá (".len(), "mirá (".len() + enlace.len(), ADonde.Hilo { servidor: x.0.clone(), hilo: x.1.clone() })]
+        // Pegado en una frase se reconoce entero (los `t3-thread://` van por `hilos_sueltos`, los web por Markdown).
+        if enlace.starts_with("t3-thread://") {
+            assert hilos_sueltos("mirá ($enlace).") == [("mirá (".len(), "mirá (".len() + enlace.len(), ADonde.Hilo { servidor: x.0.clone(), hilo: x.1.clone() })]
+        } else {
+            assert bloques_de("mirá ($enlace).")[0].destinos == [ADonde.Hilo { servidor: x.0.clone(), hilo: x.1.clone() }]
+        }
     }
 }
 

@@ -16,7 +16,7 @@ priv fn ficha_flotante(s: App, e: Estilos, mut v: ui.View<Msg>) {
             archivos(s, e, mut v)
             return
         }
-        v.scroll("ficha", ui.Box { w: .Fixed { pt: ANCHO_FICHA }, max_h: std.num.max(e.alto - pad.top - pad.bottom, 60.0), pad: ui.Insets.all(6.0), style: if s.ficha_superpuesta() { v.style(ui.Style { overlay: true, blocks_input: true, ..v.lookup_style(e.ficha) }) } else { e.ficha } }) { mut v =>
+        v.scroll("ficha", ui.Box { w: .Fixed { pt: ANCHO_FICHA }, max_h: std.num.max(e.alto - pad.top - pad.bottom, 60.0), pad: ui.Insets.all(6.0), style: v.style(ui.Style { overlay: s.ficha_superpuesta(), blocks_input: true, ..v.lookup_style(e.ficha) }) }) { mut v =>
             lugar(s, e, mut v)
             carpetas_kai(s, e, mut v)
             comandos_en_curso(s, e, mut v)
@@ -79,7 +79,6 @@ priv fn lugar(s: App, e: Estilos, mut v: ui.View<Msg>) {
         v.button_styled("cerrar-cow", "Close CoW workspace", e.boton, .CerrarCow)
     }
     abrir_con(s, e, mut v)
-    contexto(s, e, mut v)
     let .Some(f) = s.ficha else {
         // Mientras no se la leyó, la rama es la que cuenta el hilo.
         if hilo is .Some(h) && h.rama.len() > 0 { dato(e, "rama", .Rama, recortar(h.rama, e.pt(14.0, 14.0), 200.0), e.renglon, mut v) { mut _v => () } }
@@ -118,28 +117,6 @@ priv fn carpetas_kai(s: App, e: Estilos, mut v: ui.View<Msg>) {
     }
 }
 
-/// Cuánto de lo que el modelo puede leer ya está ocupado. Si el servidor no lo dijo, no se muestra.
-priv fn contexto(s: App, e: Estilos, mut v: ui.View<Msg>) {
-    let x = s.contexto
-    if x.usado == 0 { return }
-    let parte = if x.tope == 0 { 0.0 } else { std.num.min(x.usado.to_f64() / x.tope.to_f64(), 1.0) }
-    let letras = if parte >= 0.9 { e.mal } else if parte >= 0.75 { e.aviso } else { e.tenue }
-    dato(e, "contexto", .Consumo, "Context", e.seccion, mut v) { mut v =>
-        if x.tope > 0 { medidor(e, parte * 100.0, 56.0, mut v) }
-        v.text("numeros", if x.tope > 0 { "${fichas_cortas(x.usado)} / ${fichas_cortas(x.tope)}" } else { fichas_cortas(x.usado) }, letras)
-    }
-}
-
-priv fn medidor(e: Estilos, usado: f64, ancho: f32, mut v: ui.View<Msg>) {
-    let parte = std.num.max(std.num.min((usado / 100.0).to_f32(), 1.0), 0.0)
-    let tono = if parte >= 0.9 { e.paleta.mal } else if parte >= 0.75 { e.paleta.aviso } else { e.paleta.bien }
-    let via = v.style(ui.Style { radius: 2.5, ..v.lookup_style(e.via) })
-    let lleno = v.style(ui.Style { bg: .Some(hex(tono)), radius: 2.5 })
-    v.row("cuanto", ui.Box { w: .Fixed { pt: ancho }, h: .Fixed { pt: 5.0 }, style: via }) { mut v =>
-        if parte > 0.0 { v.rect("lleno", ui.Box { w: .Fixed { pt: std.num.max(ancho * parte, 5.0) }, h: .Fixed { pt: 5.0 }, style: lleno }) }
-    }
-}
-
 /// Los scripts del proyecto: cada uno corre en la terminal de abajo.
 priv fn scripts(s: App, e: Estilos, mut v: ui.View<Msg>) {
     let .Some(p) = s.proyecto_actual() else { return }
@@ -160,11 +137,24 @@ priv fn scripts(s: App, e: Estilos, mut v: ui.View<Msg>) {
 
 priv fn control_de_versiones(s: App, e: Estilos, f: FichaVcs, mut v: ui.View<Msg>) {
     corte(e, "corte", mut v)
-    v.row("rama", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, gap: 10.0, align: .Center, style: if s.ramas_abiertas { e.fila_elegida } else { e.fila }, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
+    let historial = !f.grafo.is_empty()
+    let referencias = !f.referencias.is_empty()
+    v.row("rama", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, gap: 10.0, align: .Center, style: if s.ramas_abiertas { e.fila_elegida } else { e.fila }, pad: ui.Insets { left: 9.0, right: if historial || referencias { 2.0 } else { 9.0 } } }) { mut v =>
         v.on_click(.AlternarRamas)
         icono(e, "icono", if f.vcs is .Kai { .Kai } else { .Rama }, .Apagado, 16.0, mut v)
-        v.text_box("texto", recortar(f.rama, e.pt(14.0, 14.0), 180.0), .Fill, .Hug, e.renglon)
+        let letra = v.lookup_style(e.renglon).font
+        let ancho = ANCHO_FICHA - 80.0 - if historial || referencias { 32.0 } else { 0.0 }
+        v.text_box("texto", encajar(f.rama, letra, letra.effective_pt(), ancho, mut v), .Fill, .Hug, e.renglon)
         icono(e, "flecha", .Abajo, .Apagado, 14.0, mut v)
+        if historial || referencias {
+            let que = if historial { "commit graph" } else { "branches" }
+            let ayuda = if s.grafo_abierto { "Hide $que" } else { "Show $que" }
+            boton_icono_de(e, "grafo", (.Bifurcar, .Apagado, 14.0), 28.0, ayuda, if s.grafo_abierto { e.de_icono_prendido } else { e.de_icono }, .AlternarGrafo, mut v)
+        }
+    }
+    if s.grafo_abierto {
+        if historial { mostrar_grafo(s, e, f.grafo, f.grafo_hay_mas, mut v) }
+        else if referencias { referencias_remotas(e, f, mut v) }
     }
     if !f.otros_equipos.is_empty() {
         let pt = e.pt(12.0, 12.0)
@@ -172,72 +162,7 @@ priv fn control_de_versiones(s: App, e: Estilos, f: FichaVcs, mut v: ui.View<Msg
         v.text_box("otros-equipos", texto, .Fill, .Hug, v.style(ui.Style { pad: ui.Insets.xy(9.0, 3.0), ..v.lookup_style(e.tenue) }))
         v.describe(0, f.otros_equipos)
     }
-    if f.vcs is .Git && !f.grafo.is_empty() { grafo_git(e, f, mut v) }
     lista_de_cambios(s, e, f, mut v)
-    v.col("commit", ui.Box { w: .Fill, gap: 6.0, pad: ui.Insets { left: 6.0, right: 6.0, top: 6.0, bottom: 8.0 } }) { mut v =>
-        let bajo = v.style(ui.Style { pad: ui.Insets.xy(10.0, 5.0), ..v.lookup_style(e.de_campo(s.commit)) })
-        v.field("campo", "Commit message", s.commit, ui.FieldSpec { h: .Fixed { pt: 28.0 }, style: bajo }, { move t => .EscribirCommit { texto: t } })
-        v.on_key(.Enter, ui.Mods {}, cam(.Hacer))
-        v.row("fila", ui.Box { w: .Fill, gap: 4.0, align: .Center }) { mut v =>
-            let van = s.elegidos().len()
-            v.button_styled("hacer", if s.vcs_ocupado { "Working…" } else if van > 0 { "Commit $van" } else { "Commit" }, if s.puede_commitear() { e.boton } else { e.boton_apagado }, cam(.Hacer))
-            boton_icono(e, "traer", .Bajar, .Apagado, "Pull", false, .Vcs { accion: .Traer }, mut v)
-            boton_icono(e, "publicar", .Subir, .Apagado, "Push", false, .Vcs { accion: .Publicar }, mut v)
-            v.spacer("aire", .Fill, .Fixed { pt: 1.0 })
-            if f.vcs is .Kai { boton_icono(e, "deshacer", .Deshacer, .Apagado, "Undo the last operation", false, .Vcs { accion: .Deshacer }, mut v) }
-        }
-    }
-}
-
-/// La columna de la izquierda queda continua entre dos filas. El último empalme la termina.
-priv fn grafo_git(e: Estilos, f: FichaVcs, mut v: ui.View<Msg>) {
-    let p = e.paleta
-    let alto = 24.0 * e.k
-    let letra = v.lookup_style(e.chico).font
-    let raiz = f.grafo[0]
-    let base = raiz.base
-    // El grafo local sólo trae ramas sin fusionar. El remoto incluye la propia base.
-    let incluye_base = !base.is_empty() && raiz.nombre == base
-    let con_cuentas = !base.is_empty() && !incluye_base
-    let inicio = if incluye_base { 1u64 } else { 0u64 }
-    let actual = incluye_base && raiz.actual
-    let estilo = if actual { e.fila_elegida } else if incluye_base { e.fila } else { ui.StyleId.none() }
-    let titulo = if incluye_base { "Base · $base" } else if con_cuentas { "Unmerged into $base" } else { "Branches" }
-    v.col("grafo", ui.Box { w: .Fill, pad: ui.Insets.xy(4.0, 2.0) }) { mut v =>
-        v.row("base", ui.Box { w: .Fill, h: .Fixed { pt: alto }, align: .Center, gap: 6.0, style: estilo, pad: ui.Insets { right: 8.0 } }) { mut v =>
-            if incluye_base && !raiz.actual { v.on_click(.Vcs { accion: .CambiarRama { nombre: base.clone() } }) }
-            v.describe(0, titulo)
-            v.stack("tronco", ui.Box { w: .Fixed { pt: 17.0 }, h: .Fill }) { mut v =>
-                if inicio < f.grafo.len() { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(11.0, alto / 2.0, 2.0, alto / 2.0), fill: hex(p.tenue) }) }
-                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(8.0, alto / 2.0 - 4.0, 8.0, 8.0), fill: hex(p.tenue), radius: 4.0 })
-            }
-            let ancho = ANCHO_FICHA - 60.0 - if actual { v.measure_text("Current", letra) } else { 0.0 }
-            v.text_box("nombre", encajar(titulo, letra, letra.effective_pt(), ancho, mut v), .Fill, .Hug, e.chico)
-            if actual { v.text("cuenta", "Current", v.style(ui.Style { color: .Some(hex(p.bien)), ..v.lookup_style(e.chico) })) }
-        }
-        if inicio == f.grafo.len() { return }
-        v.scroll("ramas", ui.Box { w: .Fill, max_h: alto * 5.0 }) { mut v =>
-            for i in inicio..f.grafo.len() {
-                let r = f.grafo[i]
-                let color = hex(if r.actual { p.bien } else { p.enlace })
-                v.row("r-${i - inicio}", ui.Box { w: .Fill, h: .Fixed { pt: alto }, align: .Center, gap: 6.0, pad: ui.Insets { right: 8.0 }, style: if r.actual { e.fila_elegida } else { e.fila } }) { mut v =>
-                    if !r.actual { v.on_click(.Vcs { accion: .CambiarRama { nombre: r.nombre.clone() } }) }
-                    let detalle = if con_cuentas { "${r.nombre} · ${r.adelante} ahead, ${r.atras} behind $base · ${r.resumen}" } else if incluye_base { "${r.nombre} · $titulo" } else { r.nombre.clone() }
-                    v.describe(0, detalle)
-                    v.stack("union", ui.Box { w: .Fixed { pt: 31.0 }, h: .Fill }) { mut v =>
-                        let medio = alto / 2.0
-                        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(11.0, 0.0, 2.0, if i + 1 == f.grafo.len() { medio + 1.0 } else { alto }), fill: hex(p.tenue) })
-                        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(13.0, medio - 1.0, 13.0, 2.0), fill: color })
-                        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(22.0, medio - 4.0, 8.0, 8.0), fill: color, radius: 4.0 })
-                    }
-                    let n = if con_cuentas { "+${r.adelante}" } else if r.actual { "Current" } else { "" }
-                    let ancho = ANCHO_FICHA - 86.0 - v.measure_text(n, letra)
-                    v.text_box("nombre", encajar(r.nombre, letra, letra.effective_pt(), ancho, mut v), .Fill, .Hug, e.chico)
-                    if !n.is_empty() { v.text("cuenta", n, v.style(ui.Style { color: .Some(color), ..v.lookup_style(e.chico) })) }
-                }
-            }
-        }
-    }
 }
 
 // --- Lineage ---

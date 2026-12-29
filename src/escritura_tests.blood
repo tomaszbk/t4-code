@@ -195,6 +195,50 @@ test "un acento se ve mientras se compone y entra una sola vez" {
     }
 }
 
+test "en Linux tanto Ctrl como la tecla primaria activan los atajos de edición" {
+    for m in [CMD, ui.Mods { ctrl: true }] {
+        let mods = mods_de_edicion(m, true)
+        assert ui.edit_key_on(.Char { ch: 'a' }, mods, false) is .SelectAll
+        assert ui.edit_key_on(.Char { ch: 'c' }, mods, false) is .Copy
+        assert ui.edit_key_on(.Char { ch: 'x' }, mods, false) is .Cut
+        assert ui.edit_key_on(.Char { ch: 'v' }, mods, false) is .Paste
+        assert ui.edit_key_on(.Char { ch: 'z' }, mods, false) is .Undo
+        assert ui.edit_key_on(.Char { ch: 'Z' }, mods_de_edicion(ui.Mods { shift: true, ..m }, true), false) is .Redo
+    }
+    for m in [ui.Mods { ctrl: true, opt: true }, ui.Mods { ctrl: true, cmd: true }] {
+        assert ui.edit_key_on(.Char { ch: 'a' }, mods_de_edicion(m, true), false) is .Pass
+    }
+}
+
+test "seleccionar todo descarta el acento pendiente, vuelve al cursor e incluye las citas" {
+    provide { std.sys.Host } {
+        for mods in [CMD, ui.Mods { ctrl: true }] {
+            if mods.ctrl && !std.os.linux() { continue }
+            let b = banco_escribiendo()
+            let cita = cita_de_prueba("texto citado", "nota")
+            let texto = "Línea ${cita.enlace()}\n${"otra línea\n".repeat(20)}fin"
+            b.poner(texto)
+            b.tecla(.Up, ui.Mods {})
+            b.golpe(.Preedit { text: "´", cursor_start: 2, cursor_end: 2 })
+            let campo = b.rect("$COMP/campo")
+            b.golpe(.Wheel { x: campo.x + 50.0, y: campo.y + 50.0, dy: -4000.0, precise: true })
+            assert b.mesa.app.escritura.componiendo == "´" && b.mesa.app.escritura.suelta
+            b.tecla(.Char { ch: 'a' }, mods)
+            let w = b.mesa.app.escritura
+            assert w.ancla == 0 && w.cursor == texto.len() && w.componiendo.is_empty()
+            assert !w.suelta && w.lugar is .None && w.tirada is .None && b.se_ve("$COMP/campo/lugar/cursor")
+            assert !b.mesa.app.pasaje.todo_el_chat
+            b.poner("Reemplazo")
+            assert b.mensaje() == "Reemplazo"
+            b.mesa.app.borrador.citas = [cita.clone()]
+            b.dibujar()
+            b.tecla(.Char { ch: 'a' }, mods)
+            assert b.mesa.app.borrador.citas.is_empty() && b.mensaje() == "${cita.enlace()} Reemplazo"
+            assert b.mesa.app.seleccion() == (0u64, b.mensaje().len())
+        }
+    }
+}
+
 test "lo que se completa va donde está el cursor" {
     provide { std.sys.Host } {
         let b = banco_escribiendo()

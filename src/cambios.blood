@@ -172,7 +172,7 @@ pub fn App.puede_commitear(s: App) -> bool { !s.vcs_ocupado && s.commit.trim().l
 pub fn App.acomodar_seleccion(mut s: App) {
     let de = s.repo_actual() ?? ""
     if de.len() == 0 && s.repo_de_lejos() is .Some(x) { de = clave_de(x.0, x.1) }
-    if s.seleccion.de != de { s.seleccion = Seleccion { de } }
+    if s.seleccion.de != de { s.seleccion = Seleccion { de }; s.grafo_abierto = false }
 }
 
 pub fn App.tocar_cambios(mut s: App, move t: ToqueCambios) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
@@ -242,20 +242,17 @@ priv fn lista_de_cambios(s: App, e: Estilos, f: FichaVcs, mut v: ui.View<Msg>) {
     let (sumadas, quitadas) = cortar_en(lineas, " −")
     let van = s.elegidos().len()
     let total = std.num.max(f.cambiados, f.archivos.len())
-    let dice = if van == total { que } else { "$van of $total selected" }
+    let dice = if f.archivos.is_empty() { "No changes" } else if van == total || s.seleccion.plegada { que } else { "$van of $total selected" }
     // Las líneas son las de todos: con una parte elegida dirían otra cosa.
-    if van != total { lineas = "" }
+    if f.archivos.is_empty() || (van != total && !s.seleccion.plegada) { lineas = "" }
     let hay = !f.archivos.is_empty()
-    v.row("cambios", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, gap: 6.0, align: .Center, style: if hay { e.fila } else { ui.StyleId.none() }, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
+    v.row("cambios", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, gap: 10.0, align: .Center, style: if hay { e.fila } else { ui.StyleId.none() }, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
         if hay { v.on_click(cam(.Plegar)) }
         icono(e, "icono", .Cambios, .Apagado, 16.0, mut v)
         v.text_box("texto", recortar(dice, e.pt(14.0, 14.0), if lineas.len() > 0 { 100.0 } else { 190.0 }), .Fill, .Hug, e.renglon)
         if lineas.len() > 0 {
             v.text("sumadas", "+$sumadas", e.bien)
             v.text("quitadas", "−$quitadas", e.mal)
-        }
-        if hay && !s.vcs_ocupado && f.cambiados <= f.archivos.len() {
-            boton_icono_de(e, "revertir", (.Deshacer, .Apagado, 16.0), 24.0, "Revert all changes", e.de_icono, cam(.Revisar { ruta: "" }), mut v)
         }
         if hay { icono(e, "flecha", if s.seleccion.plegada { .Derecha } else { .Abajo }, .Apagado, 14.0, mut v) }
     }
@@ -279,6 +276,21 @@ priv fn lista_de_cambios(s: App, e: Estilos, f: FichaVcs, mut v: ui.View<Msg>) {
             }
         }
         if f.archivos.len() > ARCHIVOS_A_LA_VISTA { v.text("mas", "${f.archivos.len() - ARCHIVOS_A_LA_VISTA} more files", v.style(ui.Style { pad: ui.Insets.xy(9.0, 5.0), ..v.lookup_style(e.tenue) })) }
+    }
+    v.col("commit", ui.Box { w: .Fill, gap: 6.0, pad: ui.Insets { left: 6.0, right: 6.0, top: 6.0, bottom: 8.0 } }) { mut v =>
+        let bajo = v.style(ui.Style { pad: ui.Insets.xy(10.0, 5.0), ..v.lookup_style(e.de_campo(s.commit)) })
+        v.field("campo", "Commit message", s.commit, ui.FieldSpec { h: .Fixed { pt: 28.0 }, style: bajo }, { move t => .EscribirCommit { texto: t } })
+        v.on_key(.Enter, ui.Mods {}, cam(.Hacer))
+        v.row("fila", ui.Box { w: .Fill, gap: 4.0, align: .Center }) { mut v =>
+            v.button_styled("hacer", if s.vcs_ocupado { "Working…" } else if van > 0 { "Commit $van" } else { "Commit" }, if s.puede_commitear() { e.boton } else { e.boton_apagado }, cam(.Hacer))
+            boton_icono(e, "traer", .Bajar, .Apagado, "Pull", false, .Vcs { accion: .Traer }, mut v)
+            boton_icono(e, "publicar", .Subir, .Apagado, "Push", false, .Vcs { accion: .Publicar }, mut v)
+            v.spacer("aire", .Fill, .Fixed { pt: 1.0 })
+            if f.vcs is .Kai { boton_icono(e, "deshacer", .Deshacer, .Apagado, "Undo the last operation", false, .Vcs { accion: .Deshacer }, mut v) }
+            if !s.vcs_ocupado && f.cambiados <= f.archivos.len() {
+                boton_icono_de(e, "revertir", if f.vcs is .Kai { (.Vuelve, .Apagado, 12.0) } else { (.Deshacer, .Apagado, 16.0) }, 28.0, "Revert all changes", e.de_icono, cam(.Revisar { ruta: "" }), mut v)
+            }
+        }
     }
 }
 

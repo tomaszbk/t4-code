@@ -66,6 +66,7 @@ pub enum Toque {
     Teclear { ev: ui.InputEvent, forma: Forma }
     /// Se pidió pegar sin estar en el campo.
     PedirPegar
+    SeleccionarTodo
     /// Lo que había en el portapapeles: los archivos o la imagen, y si no el texto.
     Pegar { rutas: Vec<str>, texto: str }
     /// Los archivos y carpetas que se arrastraron hasta la ventana.
@@ -926,6 +927,12 @@ pub fn App.tocar(mut s: App, move t: Toque) needs { std.sys.Fs, std.sys.Random, 
             s.sugerir()
         },
         .Teclear { ev, forma } => s.teclear(ev, forma),
+        .SeleccionarTodo => {
+            if s.previos.pedido != 0 { s.cancelar_pagina_previa() }
+            s.borrador.integrar_citas(false)
+            s.escritura.seleccionar_todo(s.borrador.texto)
+            s.pedir_foco(.Some(s.campo_del_mensaje()), false)
+        },
         .PedirPegar => {
             s.escritura.pegar = true
             s.pedir_foco(.None, false)

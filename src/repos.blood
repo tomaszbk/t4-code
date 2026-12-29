@@ -15,6 +15,7 @@ pub struct RepoRemoto {
     priv ficha: FichaVcs = FichaVcs {}
     /// Solo mira: se la puede cortar.
     priv mira: bool = true
+    priv limite_grafo: u64 = PAGINA_GRAFO
 }
 
 /// La carpeta del hilo abierto en otra computadora, y con qué se la versiona.
@@ -39,7 +40,7 @@ pub fn App.soltar_repo(mut s: App) needs { std.sys.Clock } {
 pub fn App.pedir_vcs_lejos(mut s: App, move accion: AccionVcs) needs { std.sys.Random, std.sys.Clock } {
     let .Some((servidor, ruta, vcs)) = s.repo_de_lejos() else { return }
     if s.vcs_ocupado { return }
-    if accion is .Ver {
+    if accion is .Ver | .MasGrafo { .. } {
         if !(s.equipo(servidor) is .Some(i) && s.equipos[i].enlace is .EnLinea) { return }
     } else if !s.conectada_a(servidor) { return }
     // Lo mismo que se mira antes de correr algo en esta computadora.
@@ -68,11 +69,11 @@ pub fn App.pedir_vcs_lejos(mut s: App, move accion: AccionVcs) needs { std.sys.R
         }
     }
     s.vcs_ocupado = true
-    s.repo = RepoRemoto { servidor: servidor.clone(), ruta: ruta.clone(), turno: s.repo.turno + 1, ficha: FichaVcs { vcs }, mira: accion is .Ver }
+    s.repo = RepoRemoto { servidor: servidor.clone(), ruta: ruta.clone(), turno: s.repo.turno + 1, ficha: FichaVcs { vcs }, mira: accion is .Ver | .MasGrafo { .. }, limite_grafo: accion.limite_grafo() }
     if vcs is .Kai || accion is .Revertir { .. } { return s.abrir_kai(accion, con, rutas) }
     let donde = "\"cwd\":${js(ruta)}"
     match accion {
-        .Ver | .Deshacer | .Revertir { .. } => s.ver_repo(),
+        .Ver | .MasGrafo { .. } | .Deshacer | .Revertir { .. } => s.ver_repo(),
         .CrearRama { .. } => {
             s.repo.hecho = "Created $con"
             s.preguntar_repo(.Accion, "vcs.createRef", "{$donde,\"refName\":${js(con)},\"switchRef\":true}")
@@ -176,23 +177,17 @@ pub fn App.llego_repo(mut s: App, servidor: str, ruta: str, turno: u64, paso: Pa
             if base.is_empty() {
                 if ramas.contains("main") { base = "main" } else if ramas.contains("master") { base = "master" }
             }
-            // listRefs da nombres, sin fusiones ni distancias. La base, si se conoce,
-            // encabeza el grafo y también se puede elegir para cambiar de rama.
-            let grafo: Vec<RamaGrafo> = []
-            if !base.is_empty() {
-                grafo.push(RamaGrafo { nombre: base.clone(), actual: base == actual, base: base.clone(), adelante: 0, atras: 0, resumen: "" })
-            }
-            if actual != base && !actual.is_empty() && actual != "HEAD" {
-                grafo.push(RamaGrafo { nombre: actual.clone(), actual: true, base: base.clone(), adelante: 0, atras: 0, resumen: "" })
-            }
+            // listRefs no informa parentesco. Ordenar las ramas sin inventar fusiones.
+            let referencias: Vec<str> = []
+            if !base.is_empty() { referencias.push(base.clone()) }
+            if actual != base && !actual.is_empty() && actual != "HEAD" { referencias.push(actual.clone()) }
             for nombre in ramas {
-                if nombre != base && nombre != actual {
-                    grafo.push(RamaGrafo { nombre: nombre.clone(), actual: false, base: base.clone(), adelante: 0, atras: 0, resumen: "" })
-                }
+                if nombre != base && nombre != actual { referencias.push(nombre.clone()) }
             }
             s.repo.ficha.rama = actual
             s.repo.ficha.ramas = ramas
-            s.repo.ficha.grafo = grafo
+            s.repo.ficha.base_remota = base
+            s.repo.ficha.referencias = referencias
             s.termino_repo()
         },
     }
@@ -281,6 +276,7 @@ for q in "estado status --json" "diff diff --stat --json" "ramas branch --json";
   set -- $q; n=$1; shift
   r=$("$k" "$@" </dev/null 2>/dev/null) && di "$n" "$r" || di no "Could not read what Kai says"
 done
+r=$("$k" log -n "${T4_LOG:-61}" --json </dev/null 2>/dev/null) && di grafo "$r"
 listo
 "#
 
@@ -378,7 +374,7 @@ pub fn RepoRemoto.turno_de_ahora(r: RepoRemoto) -> u64 { r.turno }
 
 priv fn App.abrir_kai(mut s: App, accion: AccionVcs, con: str, rutas: [str]) needs { std.sys.Random, std.sys.Clock } {
     let (que, hecho) = match accion {
-        .Ver => ("ver", ""),
+        .Ver | .MasGrafo { .. } => ("ver", ""),
         .CrearRama { .. } => ("crear", "Created $con"),
         .CambiarRama { .. } => ("cambiar", "On $con"),
         .Commit { .. } => ("commit", "Committed"),
@@ -389,6 +385,7 @@ priv fn App.abrir_kai(mut s: App, accion: AccionVcs, con: str, rutas: [str]) nee
     }
     s.repo.hecho = hecho
     let entorno: Vec<(str, str)> = [("T4_QUE", que), ("T4_CON", con.clone())]
+    if accion is .Ver | .MasGrafo { .. } { entorno.push(("T4_LOG", "${s.repo.limite_grafo + 1}")) }
     if s.repo.ficha.vcs is .Git { entorno.push(("T4_GIT", "1")) }
     let partes = rutas_en_partes(rutas)
     // T3 no admite más variables que estas.
@@ -442,6 +439,7 @@ pub fn App.termino_kai(mut s: App, partes: [(str, str)]) needs { std.sys.Fs, std
                 },
                 "diff" => if !f.limpio { f.cambios = contar_cambios(cambiados, conflictos, leer_diff_kai(x.1)?) },
                 "ramas" => { f.leer_ramas_kai(x.1)? },
+                "grafo" => { f.recibir_grafo(grafo_kai(x.1) ?? [], s.repo.limite_grafo) },
                 _ => (),
             }
         }

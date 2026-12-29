@@ -86,6 +86,7 @@ priv fn encabezado_del_chat(s: App, e: Estilos, mut v: ui.View<Msg>) {
 priv fn enviar_scroll(toque: ToqueScroll) -> Msg { .ScrollChat { toque } }
 
 priv fn conversacion(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    atajos_de_seleccion(s, mut v)
     // El ámbito conserva las claves chat/cabeza sin que la rueda capture la barra de título.
     v.scope("chat", |move m: Msg| -> Msg { move m }) { mut v => encabezado_del_chat(s, e, mut v) }
     rueda_chat_procesar(s.scroll_chat.barra, enviar_scroll, mut v) { mut v =>
@@ -98,6 +99,12 @@ priv fn conversacion_interior(s: App, e: Estilos, mut v: ui.View<Msg>) {
         cuerpo_del_chat(s, e, mut v)
         if s.nuevo || s.hilo.len() > 0 {
             v.col("pie", ui.Box { w: .Fill, gap: 8.0, pad: ui.Insets { left: e.izquierda, right: e.derecha, top: 6.0, bottom: 16.0 } }) { mut v =>
+                if s.pasaje.todo_el_chat && !e.copiado.is_empty() && s.pasaje.copia_del_chat == s.copiado_desde {
+                    v.row("chat-copiado", ui.Box { w: .Fill, gap: 6.0, align: .Center, justify: .Center }) { mut v =>
+                        icono(e, "tilde", .Tilde, .Bien, 14.0, mut v)
+                        v.text("texto", "Copied", e.chico)
+                    }
+                }
                 if s.aviso.len() > 0 { v.text("aviso", s.aviso, e.apagado) }
                 progreso_de_copia(s, e, mut v)
                 if s.abierto() is .Some(h) { espera(s, e, h, mut v) }
@@ -107,6 +114,9 @@ priv fn conversacion_interior(s: App, e: Estilos, mut v: ui.View<Msg>) {
             }
         } else if s.aviso.len() > 0 { v.text_box("aviso", s.aviso, .Fill, .Hug, v.style(ui.Style { pad: ui.Insets.xy(18.0, 12.0), ..v.lookup_style(e.apagado) })) }
     }
+    // Mantener la ruta de entrada de la columna al quitar la selección, incluso
+    // antes de medir el scroll. Si desaparece, Blood pierde el foco del campo.
+    if s.pasaje.todo_el_chat || s.scroll_chat.barra.rect.h <= 0.0 { fondo_del_pasaje(s.pasaje, mut v) }
 }
 
 /// Los mensajes, o qué hacer si todavía no hay.
@@ -553,7 +563,7 @@ priv fn entrada_con_bloques(s: App, e: Estilos, i: u64, continua: bool, bloques:
                     if it.texto.len() > 0 { accion_del_texto(e, "copiar", al_copiar(e, copia), "Copy", true, .Some(.Copiar { texto: copia.clone() }), mut v) }
                 }
             }
-            if !e.movil { v.on_input { move _ev => .Pass } }
+            if !e.movil { fondo_del_pasaje(s.pasaje, mut v) }
         },
         .Asistente => {
             v.col(clave, ui.Box { w: .Fill, gap: if e.movil { 8.0 } else { 6.0 }, style: fondo }) { mut v =>
@@ -576,7 +586,7 @@ priv fn entrada_con_bloques(s: App, e: Estilos, i: u64, continua: bool, bloques:
                 if hora_abajo { hora(s, e, cuando, mut v) }
             }
             // Solo para que `ui` sepa que el mouse está encima: un nodo que no atiende nada no cuenta como señalado.
-            if !e.movil { v.on_input { move _ev => .Pass } }
+            if !e.movil { fondo_del_pasaje(s.pasaje, mut v) }
         },
         .Plan => v.col(clave, ui.Box { w: .Fill, gap: 10.0, style: if s.es_el_hallado(it) { v.style(ui.Style { bg: v.lookup_style(fondo).bg, ..v.lookup_style(e.tarjeta) }) } else { e.tarjeta } }) { mut v =>
             v.row("clase", ui.Box { w: .Fill, gap: 7.0, align: .Center }) { mut v =>
@@ -637,14 +647,19 @@ pub fn App.giro_visible(s: App, escena: ui.Scene<Msg>, hilo: str) -> bool {
     false
 }
 
+priv fn destino_subagente(it: Item, sub: Option<Subagente>) -> (str, str, str) {
+    let hijo = if sub is .Some(a) && !a.hijo.is_empty() { a.hijo.clone() } else { it.hijo.clone() }
+    let servidor = if sub is .Some(a) && !a.servidor_hijo.is_empty() { a.servidor_hijo.clone() } else { it.servidor_hijo.clone() }
+    let nombre = if sub is .Some(a) && !a.nombre_servidor.is_empty() { a.nombre_servidor.clone() } else { it.nombre_servidor.clone() }
+    (hijo, servidor, nombre)
+}
+
 /// La tabla en vivo puede cambiar después de recibida la entrada del chat.
 priv fn fila_de_subagente(s: App, e: Estilos, it: Item, clave: str, mut v: ui.View<Msg>) {
     let sub = subagente_de(it, s.subagentes)
     let proveedor = if sub is .Some(a) && !a.proveedor.is_empty() { a.proveedor.clone() } else { it.proveedor.clone() }
     let titulo = en_un_renglon(if sub is .Some(a) && !a.titulo.is_empty() && a.titulo != "Subagent" { a.titulo } else { it.texto })
-    let hijo = if sub is .Some(a) && !a.hijo.is_empty() { a.hijo.clone() } else { it.hijo.clone() }
-    let servidor = if sub is .Some(a) && !a.servidor_hijo.is_empty() { a.servidor_hijo.clone() } else { it.servidor_hijo.clone() }
-    let nombre = if sub is .Some(a) && !a.nombre_servidor.is_empty() { a.nombre_servidor.clone() } else { it.nombre_servidor.clone() }
+    let (hijo, servidor, nombre) = destino_subagente(it, sub)
     let estado = estado_del_agente(it, sub)
     let corre = estado is "running" | "pending" | "waiting"
     let inicio = segundos_de(if sub is .Some(a) && !a.desde.is_empty() { a.desde } else { it.desde })
@@ -670,14 +685,15 @@ priv fn fila_de_subagente(s: App, e: Estilos, it: Item, clave: str, mut v: ui.Vi
     }
 }
 
-/// El logo, el nombre y cuándo terminó, en un renglón. Lo que contó se ve al tocarlo, con su Markdown.
+/// El logo, el nombre y cuándo terminó, en un renglón. Sin hilo propio se despliega el resultado.
 priv fn aviso_de_subagente(s: App, e: Estilos, i: u64, mut v: ui.View<Msg>) {
     let it = s.items[i]
     let sub = subagente_de(it, s.subagentes)
     let proveedor = if sub is .Some(x) { x.proveedor.clone() } else { it.proveedor.clone() }
     // El servidor a veces manda el resultado con el aviso y a veces solo en la lista de subagentes.
     let conto = if !it.resultado.trim().is_empty() { "" } else if sub is .Some(x) && !x.resultado.trim().is_empty() { x.resultado.clone() } else { it.texto.clone() }
-    let hay_mas = !it.resultado.trim().is_empty() || !conto.trim().is_empty()
+    let (hijo, servidor, nombre) = destino_subagente(it, sub)
+    let hay_mas = hijo.is_empty() && (!it.resultado.trim().is_empty() || !conto.trim().is_empty())
     let abierto = hay_mas && s.pasos_abiertos.contains(it.id)
     let fin = match it.detalle {
         "failed" => "Failed",
@@ -693,8 +709,10 @@ priv fn aviso_de_subagente(s: App, e: Estilos, i: u64, mut v: ui.View<Msg>) {
     let sangria = 16.0 * e.k + 10.0
     let entra = e.columna - sangria - v.measure_text(cuando, ui.Font.sized(e.pt(12.0, 12.5), cara_normal())) - 40.0 * e.k
     v.col("item-${it.id}", ui.Box { w: .Fill, style: fondo_del_hallado(s, e, it, mut v) }) { mut v =>
-        v.row("fila", ui.Box { w: .Fill, h: .Fixed { pt: e.alto_de_paso() }, gap: 10.0, align: .Center, style: if hay_mas { e.paso } else { e.raiz } }) { mut v =>
-            if hay_mas { v.on_click(.AlternarPaso { id: it.id.clone() }) }
+        v.row("fila", ui.Box { w: .Fill, h: .Fixed { pt: e.alto_de_paso() }, gap: 10.0, align: .Center, style: if !hijo.is_empty() || hay_mas { e.paso } else { e.raiz } }) { mut v =>
+            if !hijo.is_empty() {
+                v.on_click(.AbrirHijo { hijo: Lugar { servidor: servidor.clone(), hilo: hijo.clone(), titulo: titulo.clone() }, nombre: nombre.clone() })
+            } else if hay_mas { v.on_click(.AlternarPaso { id: it.id.clone() }) }
             icono(e, "logo", s.logo_del_agente(proveedor), .Apagado, 16.0, mut v)
             v.text("quien", encajar(titulo, letra, e.pt(14.0, 14.0), std.num.max(entra, 60.0), mut v), e.renglon)
             v.text("fin", cuando, if it.detalle == "failed" { e.mal } else { e.tenue })

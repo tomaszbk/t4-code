@@ -1,6 +1,8 @@
 #include "prueba.h"
 #include "../voz/capa.c"
 
+void simular_capa(gboolean si) { activa = si; }
+
 void probar_flotante(GtkWidget *ventana) {
     GtkWindow *w = GTK_WINDOW(ventana);
     assert(!gtk_window_get_decorated(w));

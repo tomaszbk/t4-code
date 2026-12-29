@@ -1,13 +1,13 @@
 #include "prueba.h"
 #include "../voz/portal.c"
 
-static gboolean probar(unsigned tipo, int cantidad) {
+static gboolean probar(unsigned tipo, int cantidad, guint nodo) {
     GVariantBuilder b, lista;
     g_variant_builder_init(&lista, G_VARIANT_TYPE("a(ua{sv})"));
     for (int i = 0; i < cantidad; i++) {
         g_variant_builder_init(&b, G_VARIANT_TYPE_VARDICT);
         if (tipo) g_variant_builder_add(&b, "{sv}", "source_type", g_variant_new_uint32(tipo));
-        g_variant_builder_add(&lista, "(ua{sv})", 123u, &b);
+        g_variant_builder_add(&lista, "(ua{sv})", nodo, &b);
     }
     g_variant_builder_init(&b, G_VARIANT_TYPE_VARDICT);
     g_variant_builder_add(&b, "{sv}", "streams", g_variant_builder_end(&lista));
@@ -16,7 +16,9 @@ static gboolean probar(unsigned tipo, int cantidad) {
 }
 
 void probar_portal(void) {
-    assert(!probar(1, 1) && !probar(0, 1) && !probar(2, 2) && probar(2, 1));
+    assert(probar(1, 1, 123) && probar(2, 1, 123) && probar(0, 1, 123));
+    assert(!probar(4, 1, 123) && !probar(2, 2, 123) && !probar(0, 1, 0));
+    assert(probar(1, 1, 123));
     GstBuffer *b = gst_buffer_new_allocate(NULL, 64 * 32 * 4, NULL);
     gst_buffer_memset(b, 0, 0x40, gst_buffer_get_size(b));
     GstVideoCropMeta *recorte = gst_buffer_add_video_crop_meta(b);
@@ -31,18 +33,34 @@ void probar_portal(void) {
     leer_evento("pantalla");
     foto("ff-portal", ahora());
     assert(!json_object_object_get(leer_evento("foto"), "ruta"));
+    // Diez segundos sin cambios ni keepalive. La misma imagen puede
+    // acompañar dos frases separadas, pero no dos palabras consecutivas.
+    int64_t inicio = ahora();
+    voz.inicio -= 10000;
+    foto("quieta", inicio + 10000);
+    assert(json_object_object_get(leer_evento("foto"), "ruta"));
+    foto("repetida", inicio + 9900);
+    assert(!json_object_object_get(leer_evento("foto"), "ruta"));
+    foto("otra-frase", inicio + 5000);
+    assert(json_object_object_get(leer_evento("foto"), "ruta"));
     foto("", ahora());
     json_object *foto_manual = leer_evento("foto");
     assert(json_object_object_get(foto_manual, "ruta"));
     assert(json_object_get_int(json_object_object_get(foto_manual, "ancho")) == 48);
     assert(json_object_get_int(json_object_object_get(foto_manual, "alto")) == 24);
-    dejar_pantalla(FALSE);
+    voz.inicio -= 10000;
+    dejar_pantalla(TRUE);
     leer_evento("pantalla");
-    puts("OK · portal simulado, rechazo de monitores y fuentes múltiples, video sintético");
+    foto("ultima", inicio + 19000);
+    assert(json_object_object_get(leer_evento("foto"), "ruta"));
+    foto("fuera", ahora() + 1);
+    assert(!json_object_object_get(leer_evento("foto"), "ruta"));
+    dejar_pantalla(FALSE);
+    puts("OK · portal, pantalla o ventana, cuadro estático, duplicados y límites");
 }
 
 // Portal efímero en un bus sin servicios activables. Intenta devolver un
-// monitor en lugar de la ventana solicitada. No debe abrirse PipeWire.
+// tipo no solicitado. No debe abrirse PipeWire.
 static const char xml[] =
     "<node><interface name='" CAPTURA "'>"
     "<property name='AvailableSourceTypes' type='u' access='read'/>"
@@ -52,11 +70,12 @@ static const char xml[] =
     "<method name='Start'><arg type='o'/><arg type='s'/><arg type='a{sv}'/><arg type='o' direction='out'/></method>"
     "</interface><interface name='" SESION "'><method name='Close'/></interface></node>";
 static int llamadas;
+static guint disponibles;
 static gboolean cierre_solicitado;
 static GVariant *valor(GDBusConnection *c, const char *de, const char *ruta, const char *iface, const char *clave,
                        GError **err, void *datos) {
-    (void)c; (void)de; (void)ruta; (void)iface; (void)clave; (void)err; (void)datos;
-    return g_variant_new_uint32(3);
+    (void)c; (void)de; (void)ruta; (void)iface; (void)err; (void)datos;
+    return g_variant_new_uint32(!strcmp(clave, "AvailableSourceTypes") ? disponibles : 3);
 }
 
 static void metodo(GDBusConnection *c, const char *de, const char *ruta, const char *iface, const char *nombre,
@@ -82,15 +101,15 @@ static void metodo(GDBusConnection *c, const char *de, const char *ruta, const c
         assert(llamadas++ == 1);
         guint tipos, cursor;
         gboolean varias;
-        assert(g_variant_lookup(opciones, "types", "u", &tipos) && tipos == 2);
+        assert(g_variant_lookup(opciones, "types", "u", &tipos) && tipos == (disponibles & 3));
         assert(g_variant_lookup(opciones, "multiple", "b", &varias) && !varias);
         assert(g_variant_lookup(opciones, "cursor_mode", "u", &cursor) && cursor == 2);
     } else {
-        assert(!strcmp(nombre, "Start") && llamadas++ == 2 && !gtk_widget_get_visible(voz.barra));
+        assert(!strcmp(nombre, "Start") && llamadas++ == 2 && gtk_widget_get_visible(voz.barra) == capa_activa());
         GVariantBuilder lista, props;
         g_variant_builder_init(&lista, G_VARIANT_TYPE("a(ua{sv})"));
         g_variant_builder_init(&props, G_VARIANT_TYPE_VARDICT);
-        g_variant_builder_add(&props, "{sv}", "source_type", g_variant_new_uint32(1));
+        g_variant_builder_add(&props, "{sv}", "source_type", g_variant_new_uint32(4));
         g_variant_builder_add(&lista, "(ua{sv})", 99u, &props);
         g_variant_builder_add(&b, "{sv}", "streams", g_variant_builder_end(&lista));
     }
@@ -114,12 +133,20 @@ void probar_dbus(void) {
     guint id = g_dbus_connection_register_object(c, ESCRITORIO, info->interfaces[0], &vt, NULL, NULL, NULL);
     guint cierre = g_dbus_connection_register_object(c, "/prueba", info->interfaces[1], &vt, NULL, NULL, NULL);
     assert(id && cierre);
-    portal_abrir();
-    for (int i = 0; i < 150 && portal.eligiendo; i++) procesar(20);
-    assert(llamadas == 3 && !portal.eligiendo && !portal.tubo && !voz.compartiendo && gtk_widget_get_visible(voz.barra));
-    leer_evento("error");
-    for (int i = 0; i < 20 && !cierre_solicitado; i++) procesar(10);
-    assert(cierre_solicitado);
+    const guint tipos[] = {1, 2, 7};
+    for (unsigned k = 0; k < G_N_ELEMENTS(tipos); k++) {
+        disponibles = tipos[k];
+        llamadas = 0;
+        cierre_solicitado = FALSE;
+        simular_capa(disponibles == 7);
+        portal_abrir();
+        for (int i = 0; i < 150 && portal.eligiendo; i++) procesar(20);
+        assert(llamadas == 3 && !portal.eligiendo && !portal.tubo && !voz.compartiendo && gtk_widget_get_visible(voz.barra));
+        leer_evento("error");
+        for (int i = 0; i < 20 && !cierre_solicitado; i++) procesar(10);
+        assert(cierre_solicitado);
+        simular_capa(FALSE);
+    }
     g_dbus_connection_unregister_object(c, cierre);
     g_dbus_connection_unregister_object(c, id);
     puts("OK · negociación ScreenCast sobre D-Bus privado sin servicios del escritorio");

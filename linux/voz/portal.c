@@ -1,5 +1,5 @@
-// En Wayland se solicita una única ventana. Ni un monitor de respaldo ni
-// la conexión general de PipeWire: solo el descriptor concedido por el portal.
+// Una pantalla o ventana elegida en Wayland. Solo se usa el descriptor
+// concedido por el portal, nunca la conexión general de PipeWire.
 #include "voz.h"
 #include <gio/gunixfdlist.h>
 #include <gst/video/video.h>
@@ -12,6 +12,7 @@
 #define SESION "org.freedesktop.portal.Session"
 
 enum { CREAR, ELEGIR, INICIAR };
+enum { MONITOR = 1, VENTANA = 2 };
 static struct {
     GDBusProxy *proxy;
     GDBusConnection *bus;
@@ -20,7 +21,7 @@ static struct {
     GstElement *tubo;
     GstAppSink *salida;
     int fd;
-    guint nodo;
+    guint nodo, tipo;
     guint64 serie;
     gboolean oculta, eligiendo;
     int64_t inicio;
@@ -91,7 +92,9 @@ static gboolean cuadro(GstSample *s) {
     cairo_surface_destroy(origen);
     gst_video_frame_unmap(&frame);
     if (!ok) { cairo_surface_destroy(c.imagen); return FALSE; }
-    recibir(c, "Sharing one window · Desktop portal",
+    const char *nombre = portal.tipo == MONITOR ? "Sharing one screen" :
+                         portal.tipo == VENTANA ? "Sharing one window" : "Sharing via desktop portal";
+    recibir(c, nombre,
             "Private fields cannot be verified. Keep sensitive content out of view. Control unavailable.");
     return TRUE;
 }
@@ -103,7 +106,7 @@ static gboolean leer(void *datos) {
     gst_object_unref(bus);
     if (m) {
         gst_message_unref(m);
-        falla_pantalla("The shared window is no longer available.");
+        falla_pantalla("Screen sharing ended.");
         return G_SOURCE_REMOVE;
     }
     GstSample *s = gst_app_sink_try_pull_sample(portal.salida, 0);
@@ -111,11 +114,11 @@ static gboolean leer(void *datos) {
         gboolean ok = cuadro(s);
         gst_sample_unref(s);
         if (!ok) {
-            falla_pantalla("Could not read the shared window.");
+            falla_pantalla("Could not read the shared source.");
             return G_SOURCE_REMOVE;
         }
     } else if (!voz.compartiendo && ahora() - portal.inicio > 10000) {
-        falla_pantalla("No frames received from the shared window.");
+        falla_pantalla("No frames received from the shared source.");
         return G_SOURCE_REMOVE;
     }
     return G_SOURCE_CONTINUE;
@@ -129,15 +132,17 @@ static void remoto(GObject *obj, GAsyncResult *r, void *dato) {
     if (v && fds) g_variant_get(v, "(h)", &indice);
     if (indice < 0 || indice >= g_unix_fd_list_get_length(fds) ||
         (portal.fd = g_unix_fd_list_get(fds, indice, NULL)) < 0) {
-        falla_pantalla("The portal did not provide access to the selected window.");
+        falla_pantalla("The portal did not provide access to the selected source.");
         return;
     }
     GError *err = NULL;
-    portal.tubo = gst_parse_launch("pipewiresrc name=fuente ! videoconvert ! video/x-raw,format=BGRx ! "
+    // Cairo necesita píxeles accesibles por CPU. Negociar memoria de sistema
+    // antes de convertir, sin exigir que el compositor produzca BGRx.
+    portal.tubo = gst_parse_launch("pipewiresrc name=fuente ! video/x-raw ! videoconvert ! video/x-raw,format=BGRx ! "
                                     "appsink name=ventana sync=false max-buffers=1 drop=true wait-on-eos=false", &err);
     if (err || !portal.tubo) {
         g_clear_error(&err);
-        falla_pantalla("Install the PipeWire plugin for GStreamer to share a window.");
+        falla_pantalla("Install the PipeWire plugin for GStreamer to share your screen.");
         return;
     }
     GstElement *fuente = gst_bin_get_by_name(GST_BIN(portal.tubo), "fuente");
@@ -145,11 +150,12 @@ static void remoto(GObject *obj, GAsyncResult *r, void *dato) {
     gboolean serial = portal.serie && g_object_class_find_property(G_OBJECT_GET_CLASS(fuente), "target-object");
     g_autofree char *destino = g_strdup_printf("%" G_GUINT64_FORMAT, serial ? portal.serie : portal.nodo);
     g_object_set(fuente, "fd", portal.fd, serial ? "target-object" : "path", destino, NULL);
-    if (g_object_class_find_property(G_OBJECT_GET_CLASS(fuente), "keepalive-time"))
-        g_object_set(fuente, "keepalive-time", 500, NULL);
+    // El historial conserva el último cuadro sin pedir copias periódicas.
+    if (g_object_class_find_property(G_OBJECT_GET_CLASS(fuente), "on-disconnect"))
+        gst_util_set_object_arg(G_OBJECT(fuente), "on-disconnect", "eos");
     gst_object_unref(fuente);
     if (gst_element_set_state(portal.tubo, GST_STATE_PLAYING) == GST_STATE_CHANGE_FAILURE) {
-        falla_pantalla("Cannot start the PipeWire window stream.");
+        falla_pantalla("Cannot start the PipeWire video stream.");
         return;
     }
     portal.inicio = ahora();
@@ -161,7 +167,7 @@ static void remoto(GObject *obj, GAsyncResult *r, void *dato) {
 static void cerrada(GDBusConnection *bus, const char *de, const char *ruta, const char *iface, const char *nombre,
                     GVariant *v, void *dato) {
     (void)bus; (void)de; (void)ruta; (void)iface; (void)nombre; (void)v;
-    if (GPOINTER_TO_UINT(dato) == intento) falla_pantalla("Window sharing ended.");
+    if (GPOINTER_TO_UINT(dato) == intento) falla_pantalla("Screen sharing ended.");
 }
 
 static void pedir(guint etapa);
@@ -171,9 +177,13 @@ static gboolean validar_fuente(GVariant *resultado) {
     if (!streams || g_variant_n_children(streams) != 1) return FALSE;
     g_autoptr(GVariant) propiedades = NULL;
     g_variant_get_child(streams, 0, "(u@a{sv})", &portal.nodo, &propiedades);
-    guint tipo;
+    if (!portal.nodo) return FALSE;
+    portal.serie = 0;
     g_variant_lookup(propiedades, "pipewire-serial", "t", &portal.serie);
-    return g_variant_lookup(propiedades, "source_type", "u", &tipo) && tipo == 2 && portal.nodo != 0;
+    g_autoptr(GVariant) tipo = g_variant_lookup_value(propiedades, "source_type", NULL);
+    if (tipo && !g_variant_is_of_type(tipo, G_VARIANT_TYPE_UINT32)) return FALSE;
+    portal.tipo = tipo ? g_variant_get_uint32(tipo) : 0;
+    return !tipo || portal.tipo == MONITOR || portal.tipo == VENTANA;
 }
 
 static void respuesta(GDBusConnection *bus, const char *de, const char *ruta, const char *iface, const char *nombre,
@@ -186,7 +196,7 @@ static void respuesta(GDBusConnection *bus, const char *de, const char *ruta, co
     guint codigo;
     g_autoptr(GVariant) resultado = NULL;
     g_variant_get(v, "(u@a{sv})", &codigo, &resultado);
-    if (codigo) { falla_pantalla(codigo == 1 ? NULL : "The portal declined window sharing."); return; }
+    if (codigo) { falla_pantalla(codigo == 1 ? NULL : "The portal declined screen sharing."); return; }
     if (portal.etapa == CREAR) {
         if (!g_variant_lookup(resultado, "session_handle", "s", &portal.sesion) ||
             !g_variant_is_object_path(portal.sesion)) {
@@ -200,7 +210,7 @@ static void respuesta(GDBusConnection *bus, const char *de, const char *ruta, co
     } else if (portal.etapa == ELEGIR) pedir(INICIAR);
     else {
         if (!validar_fuente(resultado)) {
-            falla_pantalla("The portal could not verify a single window. Screen capture was refused.");
+            falla_pantalla("Select a single screen or window to share.");
             return;
         }
         g_source_remove(portal.vencimiento);
@@ -214,7 +224,7 @@ static void solicitado(GObject *obj, GAsyncResult *r, void *dato) {
     g_autoptr(GVariant) v = g_dbus_proxy_call_finish(G_DBUS_PROXY(obj), r, NULL);
     if (GPOINTER_TO_UINT(dato) != intento) return;
     // La señal Response puede adelantarse a la entrega de este resultado.
-    if (!v) falla_pantalla("The desktop portal could not start window sharing.");
+    if (!v) falla_pantalla("The desktop portal could not start screen sharing.");
 }
 
 static guint propiedad(const char *clave) {
@@ -242,17 +252,21 @@ static void pedir(guint etapa) {
         params = g_variant_new("(a{sv})", &b);
     } else if (etapa == ELEGIR) {
         metodo = "SelectSources";
-        g_variant_builder_add(&b, "{sv}", "types", g_variant_new_uint32(2));
+        guint tipos = propiedad("AvailableSourceTypes") & (MONITOR | VENTANA);
+        g_variant_builder_add(&b, "{sv}", "types", g_variant_new_uint32(tipos));
         g_variant_builder_add(&b, "{sv}", "multiple", g_variant_new_boolean(FALSE));
         if (propiedad("AvailableCursorModes") & 2)
             g_variant_builder_add(&b, "{sv}", "cursor_mode", g_variant_new_uint32(2));
         params = g_variant_new("(oa{sv})", portal.sesion, &b);
     } else {
         metodo = "Start";
-        // La barra no debe aparecer ni siquiera entre las ventanas elegibles.
-        gtk_widget_hide(voz.barra);
-        gdk_display_flush(gdk_display_get_default());
-        portal.oculta = TRUE;
+        // Una capa no es una ventana elegible. Mantener su superficie
+        // mapeada y ocultar solo la barra que usa una ventana normal.
+        if (!capa_activa() && gtk_widget_get_visible(voz.barra)) {
+            gtk_widget_hide(voz.barra);
+            gdk_display_flush(gdk_display_get_default());
+            portal.oculta = TRUE;
+        }
         params = g_variant_new("(osa{sv})", portal.sesion, "", &b);
     }
     g_dbus_proxy_call(portal.proxy, metodo, params, G_DBUS_CALL_FLAGS_NONE, 5000, NULL, solicitado, dato);
@@ -263,8 +277,8 @@ static void listo(GObject *obj, GAsyncResult *r, void *dato) {
     GDBusProxy *p = g_dbus_proxy_new_for_bus_finish(r, NULL);
     if (GPOINTER_TO_UINT(dato) != intento) { g_clear_object(&p); return; }
     portal.proxy = p;
-    if (!p || !(propiedad("AvailableSourceTypes") & 2)) {
-        falla_pantalla("This desktop portal cannot share individual windows.");
+    if (!p || !(propiedad("AvailableSourceTypes") & (MONITOR | VENTANA))) {
+        falla_pantalla("This desktop portal cannot share screens or windows.");
         return;
     }
     portal.bus = g_dbus_proxy_get_connection(p);
@@ -274,16 +288,15 @@ static void listo(GObject *obj, GAsyncResult *r, void *dato) {
 static gboolean vencio(void *d) {
     (void)d;
     portal.vencimiento = 0;
-    falla_pantalla("Window selection timed out.");
+    falla_pantalla("Screen selection timed out.");
     return G_SOURCE_REMOVE;
 }
 
 void portal_abrir(void) {
     if (portal.eligiendo || portal.tubo) return;
-    dejar_pantalla(FALSE);
     portal.eligiendo = TRUE;
     portal.vencimiento = g_timeout_add_seconds(120, vencio, NULL);
-    barra_pantalla("Select one window in the desktop portal…", "Do not share passwords or other private information.");
+    barra_pantalla("Select a screen or window in the desktop portal…", "Do not share passwords or other private information.");
     g_dbus_proxy_new_for_bus(G_BUS_TYPE_SESSION, G_DBUS_PROXY_FLAGS_NONE, NULL, SERVICIO, ESCRITORIO, CAPTURA,
                              NULL, listo, GUINT_TO_POINTER(intento));
 }

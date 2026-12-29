@@ -189,7 +189,7 @@ test "Revert en hover pide confirmación y se puede cancelar" {
         assert b.mesa.app.seleccion.revertir is .Some(x) && x.archivos[0].ruta == "uno.txt"
         b.tocar("revertir-cambios/centro/panel/cuerpo/acciones/cancelar")
         assert !b.se_ve("revertir-cambios") && !b.mesa.app.vcs_ocupado && b.mesa.app.elegidos() == ["uno.txt"]
-        b.tocar("$FICHA/cambios/revertir")
+        b.tocar("$FICHA/commit/fila/revertir")
         assert b.se_ve("revertir-cambios") && !b.mesa.app.vcs_ocupado
         b.mesa.app.ordenes.clear()
         b.tocar("revertir-cambios/centro/panel/cuerpo/acciones/borrar")
@@ -291,7 +291,8 @@ test "Revert rechaza rutas ambiguas y una lista incompleta o desactualizada" {
         let b = banco_lejos(false)
         b.contesta(.Estado, TOCADO, "")
         b.contesta(.Ramas, RAMAS_DE_ALLA, "")
-        assert !b.se_ve("$FICHA/cambios/revertir")
+        b.tocar("$FICHA/cambios")
+        assert !b.se_ve("$FICHA/commit/fila/revertir")
         b.mesa.app.tocar_cambios(.Revisar { ruta: "" })
         assert b.mesa.app.seleccion.revertir is .None
         b.mesa.app.tocar_cambios(.Revisar { ruta: "a" })
@@ -314,13 +315,13 @@ test "Revert all y Revert file requieren confirmación explícita aunque haya ar
             b.tocar("$FICHA/cambios")
             b.tocar("$FICHA/archivos/a-nota.txt")
             b.mesa.app.ordenes.clear()
-            b.tocar("$FICHA/cambios/revertir")
+            b.tocar("$FICHA/commit/fila/revertir")
             assert b.dice_en_pantalla("Revert all changes?") && b.dice_en_pantalla("Revert changes to all 2 files on main?")
             assert b.mesa.app.ordenes.is_empty()
             if !dir.is_empty() { assert b.foto("$dir/todos-${vcs.etiqueta()}.png", 1440.0, 900.0) }
             b.golpe(.Key { key: .Escape })
             assert b.mesa.app.seleccion.revertir is .None && b.mesa.app.modal is .Ninguno
-            b.tocar("$FICHA/cambios/revertir")
+            b.tocar("$FICHA/commit/fila/revertir")
             b.clic_en(10.0, 10.0)
             b.mesa.app.tocar_cambios(.Revertir)
             assert b.mesa.app.ordenes.is_empty() && !b.mesa.app.vcs_ocupado

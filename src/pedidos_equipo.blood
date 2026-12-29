@@ -137,35 +137,85 @@ pub fn App.acomodar_pedidos_equipo(mut s: App) {
             s.decisiones_equipo.push(move d)
         }
     }
+    s.acomodar_traslados()
     let .Some(r) = s.mudanza.revision else { return }
     if s.modal is .Mudanza && s.puede_contestar_equipo(r.de) { return }
     if s.modal is .Mudanza { s.modal = .Ninguno }
     s.mudanza = Mudanza {}
 }
 
+priv fn App.traslado(s: App, de: PedidoEnHilo) -> Option<u64> {
+    for i in 0..s.traslados.len() {
+        if s.traslados[i].revision is .Some(r) && r.de == de { return .Some(i) }
+    }
+    .None
+}
+
+/// La tarjeta vive con el ítem abierto, independientemente del diálogo del menú.
+priv fn App.acomodar_traslados(mut s: App) {
+    for m in move std.mem.take(mut s.traslados) {
+        if m.revision is .Some(r) && s.pedido_equipo_vigente(r.de) && s.enlace() is .EnLinea {
+            s.traslados.push(move m)
+        }
+    }
+    for i in 0..s.items.len() {
+        if !s.items[i].activo { continue }
+        let .Some(p) = s.items[i].equipo else { continue }
+        if p.enlace || !s.impedimento_equipo(p).is_empty() { continue }
+        let de = PedidoEnHilo { servidor: s.servidor.clone(), hilo: s.hilo.clone(), item: s.items[i].id.clone(), pedido: p.clone() }
+        if s.traslado(de) is .Some(_) || !s.puede_contestar_equipo(de) { continue }
+        let vuelta = s.clave_nueva()
+        s.encargar(de.servidor, .Preguntar { de: .OpcionesEquipo { vuelta }, metodo: "threadHandoff.options", carga: "{\"threadId\":${js(de.hilo)}}" })
+        s.traslados.push(Mudanza { revision: .Some(RevisionEquipo { de, vuelta }) })
+    }
+}
+
+pub fn App.selector_mudanza(mut s: App, vuelta: u64, selector: str, id: str) {
+    if !(s.modal is .Ninguno) { return }
+    for i in 0..s.traslados.len() {
+        let .Some(r) = s.traslados[i].revision else { continue }
+        if r.vuelta != vuelta || !s.puede_contestar_equipo(r.de) { continue }
+        if id.is_empty() {
+            s.traslados[i].selector = if s.traslados[i].selector == selector { "" } else { selector.clone() }
+            return
+        }
+        if s.traslados[i].selector != selector { return }
+        s.traslados[i].selector = ""
+        if selector == "destino" { s.traslados[i].elegir_destino(id) }
+        else if s.traslados[i].a_donde() is .Some(d) {
+            for p in d.proyectos { if p.0 == id { s.traslados[i].proyecto = id.clone() } }
+        }
+        return
+    }
+}
+
 pub fn App.revisar_equipo(mut s: App, de: PedidoEnHilo) {
-    if !(s.modal is .Ninguno) || !s.puede_contestar_equipo(de) { return }
+    if !de.pedido.enlace || !(s.modal is .Ninguno) || !s.puede_contestar_equipo(de) { return }
     let vuelta = s.clave_nueva()
     s.mudanza = Mudanza { hilo: s.abierto(), revision: .Some(RevisionEquipo { de: de.clone(), vuelta }) }
     s.modal = .Mudanza
-    let metodo = if de.pedido.enlace { "peerLinks.list" } else { "threadHandoff.options" }
-    let carga = if de.pedido.enlace { "{}" } else { "{\"threadId\":${js(de.hilo)}}" }
-    s.encargar(de.servidor, .Preguntar { de: .OpcionesEquipo { vuelta }, metodo, carga })
+    s.encargar(de.servidor, .Preguntar { de: .OpcionesEquipo { vuelta }, metodo: "peerLinks.list", carga: "{}" })
 }
 
 pub fn App.opciones_equipo(mut s: App, de: str, vuelta: u64, c: Contestacion) {
+    for m in mut s.traslados {
+        let .Some(r) = m.revision else { continue }
+        if r.vuelta != vuelta || r.de.servidor != de || m.destinos is .Some(_) { continue }
+        if !c.error.is_empty() { m.error = c.error.clone(); return }
+        let sugerido = r.de.pedido.destino.clone()
+        try {
+            m.destinos = .Some(leer_destinos(c.valor)?)
+            m.elegir_destino(sugerido)
+        } catch { std.json.Bad { .. } => { m.error = "The server answered something unexpected" } }
+        return
+    }
     let .Some(r) = s.mudanza.revision.clone() else { return }
     if !(s.modal is .Mudanza) || r.vuelta != vuelta || r.de.servidor != de || !s.puede_contestar_equipo(r.de) { return }
     if !c.error.is_empty() { s.mudanza.error = c.error.clone(); return }
     try {
-        if r.de.pedido.enlace {
-            r.vinculo = s.vinculos_directos(r.de.pedido, c.valor)?
-            r.vinculo.campo = vuelta
-            s.mudanza.revision = .Some(r)
-        } else {
-            s.mudanza.destinos = .Some(leer_destinos(c.valor)?)
-            s.mudanza.elegir_destino(r.de.pedido.destino)
-        }
+        r.vinculo = s.vinculos_directos(r.de.pedido, c.valor)?
+        r.vinculo.campo = vuelta
+        s.mudanza.revision = .Some(r)
     } catch { std.json.Bad { .. } => { s.mudanza.error = "The server answered something unexpected" } }
 }
 
@@ -181,19 +231,25 @@ pub fn App.declinar_equipo(mut s: App, de: PedidoEnHilo) {
 }
 
 pub fn App.confirmar_equipo(mut s: App, vuelta: u64) {
+    if s.modal is .Ninguno {
+        for m in s.traslados {
+            let .Some(r) = m.revision else { continue }
+            if r.vuelta != vuelta || !s.puede_contestar_equipo(r.de) { continue }
+            let .Some(h) = s.abierto() else { return }
+            let .Some(d) = m.a_donde() else { return }
+            if !m.lista() || d.id == r.de.servidor || s.envio_sin_salir(h) { return }
+            let de = r.de.clone()
+            let destino = "\"environmentId\":${js(d.id)}${m.campo_proyecto()}"
+            s.decidir_equipo(de, "threadHandoff.start", "{${de.datos()},$destino}")
+            return
+        }
+        return
+    }
     let .Some(r) = s.mudanza.revision.clone() else { return }
     let de = r.de.clone()
     if !(s.modal is .Mudanza) || r.vuelta != vuelta || !s.puede_contestar_equipo(de) { return }
-    if de.pedido.enlace {
-        let respuesta = s.respuesta_vinculo(r) ?? return
-        s.decidir_equipo(de, "peerLinks.answerRequest", "{${de.datos()},\"answer\":$respuesta}")
-    } else {
-        let .Some(h) = s.abierto() else { return }
-        let .Some(d) = s.mudanza.a_donde() else { return }
-        if !s.mudanza.lista() || d.id == de.servidor || s.envio_sin_salir(h) { return }
-        let destino = "\"environmentId\":${js(d.id)}${s.mudanza.campo_proyecto()}"
-        s.decidir_equipo(de, "threadHandoff.start", "{${de.datos()},$destino}")
-    }
+    let respuesta = s.respuesta_vinculo(r) ?? return
+    s.decidir_equipo(de, "peerLinks.answerRequest", "{${de.datos()},\"answer\":$respuesta}")
     s.modal = .Ninguno
     s.mudanza = Mudanza {}
 }
@@ -236,26 +292,109 @@ pub fn tarjeta_equipo(s: App, e: Estilos, it: Item, mut v: ui.View<Msg>) {
         return
     }
     let de = PedidoEnHilo { servidor: s.servidor.clone(), hilo: s.hilo.clone(), item: it.id.clone(), pedido: p.clone() }
+    if !p.enlace { tarjeta_mudanza(s, e, de, mut v); return }
     v.col("item-${it.id}", ui.Box { w: .Fill, gap: 9.0, style: e.tarjeta }) { mut v =>
-        let origen = s.nombre_de_equipo(s.servidor)
-        let titulo = if p.enlace { "Link a machine to $origen?" } else { "Move this thread from $origen?" }
-        v.text_box("titulo", titulo, .Fill, .Hug, e.titulo)
+        v.text_box("titulo", "Link a machine to ${s.nombre_de_equipo(s.servidor)}?", .Fill, .Hug, e.titulo)
         let destino = if p.por_url { p.direccion.clone() } else if !p.nombre.is_empty() { p.nombre.clone() } else if !p.destino.is_empty() { p.destino.clone() } else { p.pista.clone() }
-        if !destino.is_empty() { v.text_box("destino", "Suggested destination · $destino", .Fill, .Hug, e.renglon) }
-        if !p.motivo.is_empty() { v.text_box("motivo", p.motivo, .Fill, .Hug, e.apagado) }
-        if p.enlace && !p.acceso.is_empty() { v.text_box("acceso", "Requested access · ${nivel_vinculo(p.acceso)}", .Fill, .Hug, e.apagado) }
-        let bloqueo = s.impedimento_equipo(p)
-        let decision = s.decision_equipo(de)
-        if decision is .Some(d) && d.error.is_empty() {
-            v.text("enviando", if d.recibida { "Waiting for the thread to update…" } else { "Sending your answer…" }, e.apagado)
-        } else if !bloqueo.is_empty() {
-            v.text_box("bloqueo", bloqueo, .Fill, .Hug, e.apagado)
-        } else {
-            if decision is .Some(d) { v.text_box("error", d.error, .Fill, .Hug, e.mal) }
-            if !p.enlace && s.abierto() is .Some(h) && s.envio_sin_salir(h) { v.text_box("pendiente", MENSAJE_PENDIENTE, .Fill, .Hug, e.aviso) }
-            v.row("acciones", ui.Box { w: .Fill, gap: 8.0, justify: .End }) { mut v =>
-                v.button_styled("declinar", "Decline", e.boton, mud(.Declinar { de: de.clone() }))
-                v.button_styled("revisar", if p.enlace { "Review link…" } else { "Review move…" }, e.principal, mud(.Revisar { de: de.clone() }))
+        if !destino.trim().is_empty() {
+            let nombre = corto(destino, 64)
+            v.text_box("destino", "Suggested destination · $nombre", .Fill, .Hug, e.renglon)
+        }
+        if !p.motivo.is_empty() { v.text_box("motivo", corto(p.motivo, 140), .Fill, .Hug, e.apagado) }
+        if !p.acceso.is_empty() { v.text_box("acceso", "Requested access · ${nivel_vinculo(p.acceso)}", .Fill, .Hug, e.apagado) }
+        if espera_equipo(s, e, de, mut v) { return }
+        v.row("acciones", ui.Box { w: .Fill, gap: 8.0, justify: .End }) { mut v =>
+            v.button_styled("declinar", "Decline", e.boton, mud(.Declinar { de: de.clone() }))
+            v.button_styled("revisar", "Review link…", e.principal, mud(.Revisar { de: de.clone() }))
+        }
+    }
+}
+
+priv fn espera_equipo(s: App, e: Estilos, de: PedidoEnHilo, mut v: ui.View<Msg>) -> bool {
+    let decision = s.decision_equipo(de)
+    if decision is .Some(d) && d.error.is_empty() {
+        v.text("enviando", if d.recibida { "Waiting for the thread to update…" } else { "Sending your answer…" }, e.apagado)
+        return true
+    }
+    let bloqueo = s.impedimento_equipo(de.pedido)
+    if !bloqueo.is_empty() {
+        v.text_box("bloqueo", bloqueo, .Fill, .Hug, e.apagado)
+        return true
+    }
+    if decision is .Some(d) { v.text_box("error", d.error, .Fill, .Hug, e.mal) }
+    false
+}
+
+priv fn selector_equipo(e: Estilos, vuelta: u64, clave: str, nombre: str, abierto: bool, mut v: ui.View<Msg>) {
+    let estilo = v.style(ui.Style { border: .Some(e.paleta.borde), hover_bg: .Some(e.paleta.elegida), ..v.lookup_style(e.foto_vacia) })
+    v.row(clave, ui.Box { w: .Fill, style: estilo, align: .Center, gap: 6.0, pad: ui.Insets.xy(10.0, if e.movil { 10.0 } else { 6.0 }) }) { mut v =>
+        v.on_click(mud(.Desplegar { vuelta, selector: clave.clone() }))
+        v.text_box("nombre", nombre, .Fill, .Hug, e.texto)
+        icono(e, "flecha", if abierto { .Arriba } else { .Abajo }, .Apagado, 12.0, mut v)
+    }
+}
+
+priv fn destinos_tarjeta(e: Estilos, m: Mudanza, vuelta: u64, mut v: ui.View<Msg>) {
+    if !m.error.is_empty() { v.text_box("fallo", m.error, .Fill, .Hug, e.mal); return }
+    let .Some(todos) = m.destinos else { v.text("esperando", "Asking linked machines…", e.apagado); return }
+    if todos.is_empty() { v.text_box("ninguna", "This machine has no linked machines.", .Fill, .Hug, e.apagado); return }
+    let elegida = m.a_donde()
+    let nombre = if elegida is .Some(d) { d.nombre.clone() } else { "Choose a machine" }
+    selector_equipo(e, vuelta, "destino", nombre, m.selector == "destino", mut v)
+    if m.selector == "destino" {
+        v.col("destinos", ui.Box { w: .Fill, style: e.foto_vacia }) { mut v =>
+            for d in todos {
+                let esta = elegida is .Some(x) && x.id == d.id
+                v.col("d-${d.id}", ui.Box { w: .Fill, style: if esta { e.opcion_elegida } else { e.opcion } }) { mut v =>
+                    if d.sirve() { v.on_click(mud(.Elegir { vuelta, selector: "destino", id: d.id.clone() })) }
+                    v.text_box("nombre", d.nombre, .Fill, .Hug, if d.sirve() { e.renglon } else { e.apagado })
+                    if !d.sirve() { v.text_box("motivo", d.motivo, .Fill, .Hug, e.tenue) }
+                }
+            }
+        }
+    }
+    let .Some(d) = elegida else { return }
+    if !d.pide_proyecto && d.proyectos.len() < 2 { return }
+    if d.proyectos.is_empty() {
+        if !m.lista() { v.text_box("motivo", if d.motivo.is_empty() { "No project is available on this machine." } else { d.motivo }, .Fill, .Hug, e.apagado) }
+        return
+    }
+    let proyecto = "Choose a project"
+    for p in d.proyectos { if p.0 == m.proyecto { proyecto = p.1.clone() } }
+    selector_equipo(e, vuelta, "proyecto", proyecto, m.selector == "proyecto", mut v)
+    if m.selector == "proyecto" {
+        v.col("proyectos", ui.Box { w: .Fill, style: e.foto_vacia }) { mut v =>
+            for p in d.proyectos {
+                opcion_de_lista(e, ("p-${p.0}", p.1.clone(), ""), .Carpeta, m.proyecto == p.0, mud(.Elegir { vuelta, selector: "proyecto", id: p.0.clone() }), mut v)
+            }
+        }
+    }
+}
+
+priv fn tarjeta_mudanza(s: App, e: Estilos, de: PedidoEnHilo, mut v: ui.View<Msg>) {
+    let marco = v.style(ui.Style { radius: 12.0, pad: ui.Insets.all(5.0), ..v.lookup_style(e.tarjeta) })
+    let panel = v.style(ui.Style { bg: .Some(e.paleta.fondo), radius: 8.0, pad: ui.Insets { left: 11.0, right: 11.0, top: 9.0, bottom: 11.0 }, ..v.lookup_style(e.tarjeta) })
+    v.col("item-${de.item}", ui.Box { w: .Fill, style: marco }) { mut v =>
+        v.row("cabecera", ui.Box { w: .Fill, gap: 8.0, align: .Center, pad: ui.Insets { left: 10.0, right: 10.0, top: 8.0, bottom: 12.0 } }) { mut v =>
+            icono_con_clave(e, "equipo", MONITOR_MUDANZA, mut v)
+            v.text_box("titulo", "Move this thread to another machine?", .Fill, .Hug, e.titulo)
+        }
+        v.col("panel", ui.Box { w: .Fill, gap: 10.0, style: panel }) { mut v =>
+            let detalle = v.style(ui.Style { pad: ui.Insets.xy(4.0, 1.0), ..v.lookup_style(if e.movil { e.apagado } else { e.detalle }) })
+            v.text_box("explicacion", "It moves with its conversation and its code, uncommitted changes included. This copy becomes read-only.", .Fill, .Hug, detalle)
+            if espera_equipo(s, e, de, mut v) { return }
+            let .Some(i) = s.traslado(de) else { return }
+            let m = s.traslados[i]
+            let .Some(r) = m.revision else { return }
+            destinos_tarjeta(e, m, r.vuelta, mut v)
+            let espera = s.abierto() is .Some(h) && s.envio_sin_salir(h)
+            if espera { v.text_box("pendiente", MENSAJE_PENDIENTE, .Fill, .Hug, e.aviso) }
+            v.row("acciones", ui.Box { w: .Fill, gap: 4.0, justify: .End, align: .Center }) { mut v =>
+                let pad = ui.Insets.xy(12.0, if e.movil { 10.0 } else { 8.0 })
+                let mover = v.style(ui.Style { pad, ..v.lookup_style(if m.lista() && !espera { e.principal } else { e.boton_apagado }) })
+                let luego = v.style(ui.Style { pad, font: v.lookup_style(e.boton).font, ..v.lookup_style(e.plano) })
+                v.button_styled("mudar", "Move", mover, mud(.Confirmar { vuelta: r.vuelta }))
+                v.button_styled("declinar", "Not now", luego, mud(.Declinar { de: de.clone() }))
             }
         }
     }

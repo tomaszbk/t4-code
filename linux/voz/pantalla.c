@@ -1,5 +1,5 @@
-// La ventana elegida es la única fuente. Conservar en memoria los instantes
-// anteriores a la transcripción y escribir solo las fotos pedidas.
+// Conservar en memoria los cuadros de la fuente elegida anteriores a la
+// transcripción y escribir solo las fotos pedidas.
 #include "voz.h"
 #include <gdk/gdkx.h>
 #include <string.h>
@@ -9,7 +9,7 @@ typedef struct {
     int64_t desde, hasta;
     unsigned long ventana;
     int ancho, alto;
-    gboolean usada;
+    int64_t usada_ms;
 } Foto;
 
 enum { FOTOS = 180, MEMORIA = 64 * 1024 * 1024 };
@@ -18,6 +18,7 @@ static unsigned total;
 static size_t bytes;
 static Cuadro ultimo;
 static int64_t limite;
+static void (*al_compartir)(void);
 
 cairo_surface_t *lienzo(int ancho, int alto) {
     double escala = MIN(1., 1600. / MAX(ancho, alto));
@@ -41,22 +42,23 @@ static GBytes *comprimir(Cuadro c) {
     return ok ? g_bytes_new_take(datos, n) : NULL;
 }
 
-static Foto *agregar(Cuadro c, GBytes *png) {
+static void agregar(Cuadro c, GBytes *png) {
     if (total) {
         Foto *anterior = &historial[total - 1];
         if (anterior->ventana == c.ventana && anterior->ancho == c.ancho && anterior->alto == c.alto &&
             g_bytes_equal(anterior->png, png)) {
             anterior->hasta = c.ms;
             g_bytes_unref(png);
-            return anterior;
+            return;
         }
+        // No vencer por antigüedad un cuadro que acaba de ser sustituido.
+        if (!anterior->ventana) anterior->hasta = c.ms;
     }
     size_t n = g_bytes_get_size(png);
     while (total && (total >= FOTOS || bytes + n > MEMORIA || historial[0].hasta + 90000 < c.ms)) quitar_primera();
     bytes += n;
     Foto *f = &historial[total++];
-    *f = (Foto){png, c.ms, c.ms, c.ventana, c.ancho, c.alto, FALSE};
-    return f;
+    *f = (Foto){png, c.ms, c.ms, c.ventana, c.ancho, c.alto, -1};
 }
 
 void recibir(Cuadro cuadro, const char *nombre, const char *aviso) {
@@ -64,7 +66,7 @@ void recibir(Cuadro cuadro, const char *nombre, const char *aviso) {
     GBytes *png = comprimir(cuadro);
     if (!png) {
         cairo_surface_destroy(cuadro.imagen);
-        falla_pantalla("Could not encode this window.");
+        falla_pantalla("Could not encode this screenshot.");
         return;
     }
     if (ultimo.imagen) cairo_surface_destroy(ultimo.imagen);
@@ -75,6 +77,11 @@ void recibir(Cuadro cuadro, const char *nombre, const char *aviso) {
         si_no("pantalla", TRUE);
     }
     barra_pantalla(nombre, aviso);
+    if (al_compartir) {
+        void (*accion)(void) = al_compartir;
+        al_compartir = NULL;
+        accion();
+    }
 }
 
 Cuadro ultimo_cuadro(void) {
@@ -84,14 +91,15 @@ Cuadro ultimo_cuadro(void) {
 }
 
 void dejar_pantalla(gboolean conservar) {
+    al_compartir = NULL;
     anotar_cerrar(conservar);
+    if (voz.compartiendo) limite = ahora();
     x11_cerrar();
     portal_cerrar();
     if (ultimo.imagen) cairo_surface_destroy(ultimo.imagen);
     ultimo = (Cuadro){0};
     if (!conservar) while (total) quitar_primera();
     if (voz.compartiendo) {
-        limite = ahora();
         voz.compartiendo = FALSE;
         json_object *j = evento("pantalla");
         json_object_object_add(j, "si", json_object_new_boolean(FALSE));
@@ -115,12 +123,22 @@ static gboolean wayland(void) {
 
 void compartir(void) {
     if (voz.compartiendo) { dejar_pantalla(FALSE); return; }
+    compartir_para(NULL);
+}
+
+void compartir_para(void (*accion)(void)) {
     if (voz.pausa || voz.dictado || voz.fin) return;
+    if (voz.compartiendo) {
+        if (accion) accion();
+        return;
+    }
+    dejar_pantalla(FALSE);
+    al_compartir = accion;
     if (wayland()) portal_abrir();
     else x11_elegir();
 }
 
-static void enviar(const char *pedido, Foto *f) {
+static void enviar(const char *pedido, Foto *f, int64_t ms) {
     json_object *j = evento("foto");
     json_object_object_add(j, "pedido", json_object_new_string(pedido));
     if (f) {
@@ -129,7 +147,7 @@ static void enviar(const char *pedido, Foto *f) {
         char *ruta = guardar("png", datos, n);
         if (ruta) {
             json_object_object_add(j, "ruta", json_object_new_string(ruta));
-            f->usada = TRUE;
+            f->usada_ms = ms;
             g_free(ruta);
         } else f = NULL;
     }
@@ -140,32 +158,31 @@ static void enviar(const char *pedido, Foto *f) {
     emitir(j);
 }
 
-void foto_control(const char *pedido, Cuadro cuadro) {
-    if (!cuadro.imagen) { enviar(pedido, NULL); return; }
-    GBytes *png = comprimir(cuadro);
-    cairo_surface_destroy(cuadro.imagen);
+// Las imágenes de control y los dibujos no sustituyen el cuadro compartido.
+static void enviar_cuadro(const char *pedido, Cuadro cuadro) {
+    g_autoptr(GBytes) png = cuadro.imagen ? comprimir(cuadro) : NULL;
     Foto f = {.png = png, .ventana = cuadro.ventana, .ancho = cuadro.ancho, .alto = cuadro.alto};
-    enviar(pedido, png ? &f : NULL);
-    if (png) g_bytes_unref(png);
+    enviar(pedido, png ? &f : NULL, cuadro.ms);
 }
 
-void guardar_dibujo(Cuadro cuadro) {
-    GBytes *png = comprimir(cuadro);
-    if (png) enviar("", agregar(cuadro, png));
-    else error("Could not save the drawing.");
+void foto_control(const char *pedido, Cuadro cuadro) {
+    enviar_cuadro(pedido, cuadro);
+    if (cuadro.imagen) cairo_surface_destroy(cuadro.imagen);
 }
+
+void guardar_dibujo(Cuadro cuadro) { enviar_cuadro("", cuadro); }
 
 void foto(const char *pedido, int64_t ms) {
     if (g_str_has_prefix(pedido, "ff-")) {
         // Una orden de control no reutiliza ni el historial ni las marcas.
         if (voz.compartiendo && !voz.pausa && !voz.fin && ultimo.ventana && !wayland())
             x11_capturar(pedido);
-        else enviar(pedido, NULL);
+        else enviar(pedido, NULL, 0);
         return;
     }
     if (!*pedido) {
-        if (voz.compartiendo && total && !voz.pausa && !voz.fin) enviar("", &historial[total - 1]);
-        else enviar("", NULL);
+        if (voz.compartiendo && total && !voz.pausa && !voz.fin) enviar("", &historial[total - 1], ms);
+        else enviar("", NULL, 0);
         return;
     }
     Foto *cerca = NULL;
@@ -173,17 +190,18 @@ void foto(const char *pedido, int64_t ms) {
         for (unsigned i = total; i > 0; i--) {
             Foto *f = &historial[i - 1];
             if (ms < f->desde) continue;
-            // Nunca tomar una ventana que cambió después de la frase.
-            if (ms - f->hasta <= 1500 && !f->usada) {
+            // PipeWire puede no emitir nada durante minutos. En cambio
+            // X11 se sondea periódicamente y sí tiene que renovar el cuadro.
+            if (!f->ventana || ms - f->hasta <= 1500) {
                 cerca = f;
                 for (unsigned k = 0; k < total; k++) {
                     Foto *otra = &historial[k];
-                    if (otra->usada && otra->hasta + 2500 >= ms && otra->desde <= ms + 2500 &&
+                    if (otra->usada_ms >= 0 && llabs(otra->usada_ms - ms) <= 2500 &&
                         g_bytes_equal(f->png, otra->png)) cerca = NULL;
                 }
             }
             break;
         }
     }
-    enviar(pedido, cerca);
+    enviar(pedido, cerca, ms);
 }

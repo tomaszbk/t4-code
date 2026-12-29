@@ -300,6 +300,15 @@ priv fn formar(w: Escritura, texto: str, cursor: u64, c: Campito, mut v: ui.View
     f
 }
 
+/// En Linux Control puede llegar como tecla primaria o como Ctrl.
+priv fn mods_de_edicion(m: ui.Mods, linux: bool) -> ui.Mods {
+    if linux && m.ctrl && !m.cmd && !m.opt { ui.Mods { cmd: true, shift: m.shift } } else { m }
+}
+
+priv fn tecla_edicion(key: ui.KeyIn, m: ui.Mods) -> ui.EditKey {
+    ui.edit_key(key, mods_de_edicion(m, std.os.linux()))
+}
+
 /// Lo que el campo hace con un evento; lo demás sigue de largo.
 priv fn le_toca(w: Escritura, f: Forma, ev: ui.InputEvent) -> bool {
     match ev.kind {
@@ -314,7 +323,7 @@ priv fn le_toca(w: Escritura, f: Forma, ev: ui.InputEvent) -> bool {
             if key is .Enter { return !m.cmd && !m.ctrl }
             if key is .Space { return !m.cmd && !m.ctrl }
             if key is .Up || key is .Down { return !m.ctrl }
-            !(ui.edit_key(key, m) is .Pass)
+            !(tecla_edicion(key, m) is .Pass)
         },
         _ => false,
     }
@@ -895,6 +904,14 @@ priv fn limpiar(texto: str) -> str {
     std.text.from_utf8(out) ?? ""
 }
 
+pub fn Escritura.seleccionar_todo(mut w: Escritura, t: str) {
+    w.alinear(t)
+    w.componiendo = ""
+    w.ancla = 0
+    w.llevar(t.len(), true)
+    w.lugar = .None
+}
+
 /// Pega o escribe en el lugar del cursor, sobre lo seleccionado.
 pub fn Escritura.insertar(mut w: Escritura, mut en: str, texto: str, tirada: Tirada) {
     let t = limpiar(texto)
@@ -963,7 +980,7 @@ pub fn Escritura.teclear(mut w: Escritura, mut en: str, ev: ui.InputEvent, f: Fo
                 w.saltar_renglon(t, f, key is .Down, ev.mods)
                 return
             }
-            match ui.edit_key(key, ev.mods) {
+            match tecla_edicion(key, ev.mods) {
                 .Move { unit, right, extend } => {
                     w.lugar = .None
                     if b > a && !extend && unit is .Grapheme { w.llevar(if right { b } else { a }, false) } else { w.llevar(paso(t, f, c, right, unit), extend) }
@@ -978,11 +995,7 @@ pub fn Escritura.teclear(mut w: Escritura, mut en: str, ev: ui.InputEvent, f: Fo
                         }
                     }
                 },
-                .SelectAll => {
-                    w.ancla = 0
-                    w.cursor = t.len()
-                    w.tirada = .None
-                },
+                .SelectAll => w.seleccionar_todo(t),
                 .Copy => if b > a { w.copiar_seleccion(t, f, a, b) },
                 .Cut => if b > a {
                     w.copiar_seleccion(t, f, a, b)
