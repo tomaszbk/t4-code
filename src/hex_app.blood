@@ -1,0 +1,348 @@
+/// Hex externo. Sólo el trabajador toca el CLI, sus paquetes y los medios.
+namespace t4
+
+@derive(Copy) pub enum FaseHex { Libre, Iniciando, Grabando, Terminando }
+pub struct CapturaHex {
+    fase: FaseHex = .Libre
+    id: str = ""
+    clave: str = ""
+    servidor: str = ""
+    hilo: str = ""
+    titulo: str = ""
+    ocupado: bool = false
+    iniciar: bool = false
+    parar: bool = false
+    proxima: u64 = 0
+}
+
+pub struct PedidoHex {
+    id: str = ""
+    accion: str = ""
+    destino: str = ""
+    cupo: CupoAdjuntos = CupoAdjuntos {}
+}
+
+pub struct ResultadoHex {
+    id: str = ""
+    aviso: str = ""
+    terminando: bool = false
+    listo: bool = false
+    texto: str = ""
+    carpeta: str = ""
+    archivos: Vec<(str, Adjunto)> = []
+}
+
+pub fn App.muestra_hex(s: App) -> bool {
+    !s.movil.activo && s.voz.fase is .Cerrada && s.reunion.sesion.is_empty() && !(s.reunion.fase is .Grabando) && s.por_responder() is .None
+}
+
+pub fn App.tocar_hex(mut s: App) needs { std.sys.Clock, std.sys.Random } {
+    if !s.muestra_hex() { return }
+    match s.captura_hex.fase {
+        .Libre => {
+            if s.borrador_de.is_empty() { return }
+            s.captura_hex = CapturaHex {
+                id: uuid(), fase: .Iniciando, iniciar: true, clave: s.borrador_de.clone()
+                servidor: s.servidor_actual(), hilo: if s.nuevo { "" } else { s.hilo.clone() }
+                titulo: if s.nuevo { "New thread" } else { s.titulo_a_la_vista() }
+            }
+        },
+        .Iniciando | .Grabando => { s.captura_hex.parar = true; s.captura_hex.fase = .Terminando },
+        .Terminando => s.captura_hex = CapturaHex {},
+    }
+}
+
+pub fn App.pedido_hex(mut s: App) -> Option<PedidoHex> needs { std.sys.Clock } {
+    if s.captura_hex.fase is .Libre || s.captura_hex.ocupado { return .None }
+    let h = s.captura_hex.clone()
+    let ahora = std.sys.Clock.now()
+    if !h.parar && ahora < h.proxima { return .None }
+    let accion = if h.iniciar { "start" } else if h.parar { "stop" } else { "status" }
+    s.captura_hex.iniciar = false
+    if accion == "stop" { s.captura_hex.parar = false }
+    s.captura_hex.ocupado = true
+    s.captura_hex.proxima = ahora + SEGUNDO / 2
+    let base = std.path.parent(s.db_ruta) ?? s.casa.clone()
+    let cupo = cupo_del_servidor(s, h.servidor)
+    if s.borrador_de == h.clave { for p in s.borrador.adjuntos { cupo.contar(p.adjunto) } }
+    else { for x in s.borradores { if x.clave == h.clave { for p in x.borrador.adjuntos { cupo.contar(p.adjunto) } } } }
+    .Some(PedidoHex { id: h.id.clone(), accion, destino: "$base/pegado/hex-${h.id}", cupo })
+}
+
+/// Revalidar el cupo: durante la copia el usuario pudo seguir escribiendo.
+pub fn App.recibir_hex(mut s: App, move r: ResultadoHex) needs { std.sys.Random, std.sys.Clock } {
+    let h = s.captura_hex.clone()
+    if !r.carpeta.is_empty() { s.retirar_voz.push(RestosVoz { carpeta: r.carpeta.clone() }) }
+    if h.id != r.id { return }
+    if !r.aviso.is_empty() { s.aviso = r.aviso.clone(); s.captura_hex = CapturaHex {}; return }
+    if !r.listo {
+        s.captura_hex.ocupado = false
+        if r.terminando || h.parar { s.captura_hex.fase = .Terminando }
+        else if !(h.fase is .Terminando) { s.captura_hex.fase = .Grabando }
+        return
+    }
+    s.captura_hex = CapturaHex {}
+    if s.borrados.contains(h.clave) || s.equipo(h.servidor) is .None { s.aviso = "The original Hex draft is unavailable"; return }
+    let actual = s.borrador_de == h.clave
+    let b = if actual { s.borrador.clone() } else { s.borrador_guardado(h.clave) }
+    let cupo = cupo_del_servidor(s, h.servidor)
+    for p in b.adjuntos { cupo.contar(p.adjunto) }
+    let texto = r.texto.clone()
+    for x in r.archivos {
+        if !cupo.error(x.1).is_empty() { continue }
+        cupo.contar(x.1)
+        let k = s.clave_nueva()
+        let contexto = if x.1.imagen { "image_${uuid()}" } else { "file_${uuid()}" }
+        let p = Pendiente { clave: k, ruta: x.0.clone(), adjunto: x.1.clone(), por_subir: true, contexto }
+        if !texto.is_empty() { texto.push("\n") }
+        if x.1.imagen {
+            texto.push(p.referencia_imagen())
+            s.imagenes.push(Imagen { id: "local:$k", estado: .Bajando })
+            s.ordenes.push(.LeerImagen { id: "local:$k", ruta: x.0.clone() })
+        } else { texto.push(p.referencia_archivo()) }
+        b.adjuntos.push(move p)
+        s.retirar_voz[s.retirar_voz.len() - 1].conservar.push(x.0.clone())
+    }
+    if texto.is_empty() { s.aviso = "No Hex notes or attachments could be added"; return }
+    if !b.texto.is_empty() && !b.texto.ends_with("\n") { b.texto.push("\n") }
+    b.texto.push(texto)
+    if actual {
+        s.borrador = move b
+        let t = s.borrador.texto.clone()
+        s.escribir_en_el_mensaje(t, t.len(), t.len())
+        s.pedir_foco(.Some(s.campo_del_mensaje()), false)
+        if s.enlace() is .EnLinea { s.subir_recuperados(h.servidor) }
+    } else {
+        s.guardar_borrador_de(h.clave, move b)
+        s.aviso = "Hex annotation added to ${h.titulo}"
+    }
+}
+
+priv fn binario_hex(casa: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.Env.var("T4_HEX_BIN") is .Some(bin) { return bin.clone() }
+    let rutas: Vec<str> = ["$d/hex" for d in (std.sys.Env.var("PATH") ?? "").split(":") if d.starts_with("/")]
+    for d in ["$casa/.local/bin", "/usr/local/bin", "/opt/homebrew/bin"] { rutas.push("$d/hex") }
+    if !std.os.linux() { rutas.push("/Applications/Hex.app/Contents/MacOS/hex") }
+    for ruta in rutas {
+        let real = std.sys.Fs.resolve(ruta) ?? continue
+        let st = std.sys.Fs.stat(real) ?? continue
+        if st.kind == .File && (st.mode & 0o111) != 0 { return ruta.clone() }
+    }
+    ""
+}
+
+priv fn carpetas_hex(casa: str, linux: bool) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.Env.var("T4_HEX_DIR") is .Some(dir) { return [dir.clone()] }
+    let base = if linux { "$casa/.local/share" } else { "$casa/Library/Application Support" }
+    let datos = if linux && std.sys.Env.var("XDG_DATA_HOME") is .Some(x) && x.starts_with("/") { x.clone() } else { base.clone() }
+    let raiz = std.sys.Env.var("HEX_APPLICATION_SUPPORT_DIR") ?? "$datos/hex"
+    let dirs: Vec<str> = []
+    if texto_de("$raiz/settings.json") is .Some(json) {
+        let c = std.json.Cursor.new(json)
+        let dir = if hay(c, "capture") is .Some(a) { txt(a, "folder") } else { txt(c, "capture.folder") }
+        if dir.starts_with("~/") { dir = "$casa/${dir[2..dir.len()]}" }
+        if dir.starts_with("/") { dirs.push(dir) }
+    }
+    dirs.push("$raiz/annotations")
+    dirs.push("$base/scrawl/captures")
+    dirs
+}
+
+priv fn paquetes_hex(dirs: [str]) -> Vec<str> needs { std.sys.Fs } {
+    let rutas: Vec<str> = []
+    for dir in dirs {
+        let lista = std.sys.Fs.list(dir) ?? continue
+        for x in lista {
+            if x.name.ends_with(".hexannotation") || x.name.ends_with(".scrawl") {
+                let ruta = std.path.join(dir, x.name)
+                let st = std.sys.Fs.stat(ruta) ?? continue
+                if st.kind == .Dir { rutas.push(ruta) }
+            }
+        }
+    }
+    rutas
+}
+
+/// No seguir enlaces, tampoco en subdirectorios como frames/.
+priv fn bytes_hex(dir: str, nombre: str, limite: u64) -> Vec<u8> needs { std.sys.Fs } {
+    if nombre.is_empty() || nombre.contains("\u{0}") { return [] }
+    let ruta = dir.clone()
+    for parte in nombre.split("/") {
+        if parte is "" | "." | ".." { return [] }
+        ruta = std.path.join(ruta, parte)
+        let st = std.sys.Fs.stat(ruta) ?? return []
+        if st.kind != .Dir && st.kind != .File { return [] }
+    }
+    let f = std.sys.Fs.open(ruta, .ReadNonBlockNoFollow) ?? return []
+    defer { let _ = try std.sys.Fs.close(move f) }
+    let st = std.sys.Fs.stat_fd(f) ?? return []
+    if st.kind != .File || st.nlink != 1 || st.len == 0 || st.len > limite { return [] }
+    let bytes = std.bytes.Bytes.with_capacity(st.len)
+    let n = std.sys.Fs.read_at(f, 0, st.len, mut bytes) ?? return []
+    if n != st.len { return [] }
+    bytes.into_vec()
+}
+
+priv fn dos_hex(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+priv fn transcripcion_hex(a: std.json.Cursor) -> str fails { std.json.Bad } {
+    let .Some(t) = hay(a, "transcript") else { return "" }
+    let texto = ""
+    cada(t, "segments") { x =>
+        let linea = txt(x, "text").trim()
+        if !linea.is_empty() {
+            let seg = x.u64_or("t0", numero_voz(x, "startMs"))? / 1000
+            if !texto.is_empty() { texto.push("\n") }
+            texto.push("[${dos_hex(seg / 60)}:${dos_hex(seg % 60)}] $linea")
+        }
+    }?
+    if texto.is_empty() { txt(t, "text").trim() } else { texto }
+}
+
+priv fn leer_paquete_hex(dir: str, p: PedidoHex) -> Option<ResultadoHex> needs { std.sys.Fs } {
+    let nombre = if dir.ends_with(".scrawl") { "scrawl.json" } else { "annotation.json" }
+    let json = std.text.from_utf8(bytes_hex(dir, nombre, 32_000_000)) ?? return .None
+    let c = std.json.Cursor.new(json)
+    if !json.trim().starts_with("{") || !json.trim().ends_with("}") { return .None }
+    let a = hay(c, "annotation") ?? c
+    let r = ResultadoHex { id: p.id.clone(), listo: true }
+    r.texto = (std.text.from_utf8(bytes_hex(dir, "summary.md", 4_000_000)) ?? "").trim()
+    let archivos: Vec<str> = [txt(a, "contactSheet")]
+    try {
+        if r.texto.is_empty() { r.texto = transcripcion_hex(a)? }
+        cada(a, "keyframes") { x =>
+            let ruta = txt(x, "file")
+            if !ruta.is_empty() && !archivos.contains(ruta) { archivos.push(ruta) }
+        }?
+    } catch { std.json.Bad { .. } => return .None }
+    archivos.push(txt(a, "video"))
+    let cupo = p.cupo
+    let cuadros: u64 = 0
+    for i in 0..archivos.len() {
+        if cupo.lugares == 0 { break }
+        let video = i + 1 == archivos.len()
+        if !video && cuadros >= 8 { continue }
+        let ruta = archivos[i]
+        let n = nombre_de(ruta)
+        let ext = n.lower()
+        if video {
+            if !ext.ends_with(".mp4") && !ext.ends_with(".webm") { continue }
+        } else if !ext.ends_with(".png") && !ext.ends_with(".webp") && !ext.ends_with(".jpg") && !ext.ends_with(".jpeg") { continue }
+        let limite = if video { std.num.min(cupo.archivo, TOPE_ARCHIVO) } else { std.num.min(cupo.imagenes, TOPE_IMAGEN) }
+        let bytes = bytes_hex(dir, ruta, limite)
+        if bytes.is_empty() { continue }
+        if !video && !(tipo_de_imagen(bytes) is .Some("image/png" | "image/jpeg" | "image/webp")) { continue }
+        if r.carpeta.is_empty() {
+            let base = std.path.parent(p.destino) ?? break
+            if (try std.sys.Fs.make_dir_all(base)) is .Err(_) || (try std.sys.Fs.create_dir_mode(p.destino, 0o700)) is .Err(_) { break }
+            r.carpeta = p.destino.clone()
+        }
+        let copia = "${p.destino}/$i-$n"
+        if (try std.sys.Fs.write(copia, bytes)) is .Err(_) { continue }
+        let adj = datos_del_adjunto(copia, "") ?? continue
+        if adj.imagen == video || !cupo.error(adj).is_empty() { continue }
+        adj.nombre = n.clone()
+        cupo.contar(adj)
+        if !video && i > 0 { cuadros += 1 }
+        r.archivos.push((copia, adj))
+    }
+    .Some(move r)
+}
+
+pub struct PuenteHex {
+    bin: str = ""
+    dirs: Vec<str> = []
+    anteriores: Vec<str> = []
+    paquete: str = ""
+    espera: u64 = 0
+}
+
+priv fn cli_hex(bin: str, accion: str) -> (bool, str) needs { std.sys.Process } {
+    let cmd = std.sys.command(bin)
+    if accion == "abrir" { std.sys.arg(mut cmd, "start") }
+    else { std.sys.arg(mut cmd, "annotate"); std.sys.arg(mut cmd, accion) }
+    std.sys.arg(mut cmd, "--json")
+    std.sys.timeout(mut cmd, 12 * SEGUNDO)
+    let out = std.sys.Process.run_status(cmd) ?? return (false, "")
+    let json = if out.stdout.trim().is_empty() { out.stderr.trim() } else { out.stdout.trim() }
+    let c = std.json.Cursor.new(json)
+    let ok = out.status is .Code { code: 0 } && txt(c, "status") != "error" && txt(c, "type") != "error" && txt(c, "kind") != "error" && hay(c, "error") is .None && (hay(c, "ok") is .None || si(c, "ok"))
+    (ok, json)
+}
+
+priv fn id_hex(ruta: str) -> str {
+    let n = nombre_de(ruta)
+    for ext in [".hexannotation", ".scrawl"] { if n.ends_with(ext) { return n[..n.len() - ext.len()].clone() } }
+    n
+}
+
+priv fn pendiente_hex(c: std.json.Cursor) -> bool {
+    for k in ["finishing", "writing", "pending"] {
+        if si(c, k) || numero_voz(c, k) > 0 { return true }
+        if hay(c, k) is .Some(x) { let v = x; if (try v.next_elem()) is .Ok(.Some(_)) { return true } }
+    }
+    txt(c, "state") is "writing" | "pending" | "finishing"
+}
+
+pub fn PuenteHex.paso(mut h: PuenteHex, p: PedidoHex) -> ResultadoHex needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
+    let r = ResultadoHex { id: p.id.clone() }
+    let inicio = p.accion == "start"
+    if inicio {
+        let casa = std.sys.Env.var("HOME") ?? ""
+        h = PuenteHex { bin: binario_hex(casa), dirs: carpetas_hex(casa, std.os.linux()) }
+        h.anteriores = [id_hex(x) for x in paquetes_hex(h.dirs)]
+        if h.bin.is_empty() || !(std.sys.Fs.exists(h.bin) ?? false) { r.aviso = "Hex not found. Install Hex to use Annotate."; return r }
+    }
+    let (ok, json) = cli_hex(h.bin, p.accion)
+    if inicio && !json.contains("feature-off") && !json.contains("onboarding") && (!ok || json.lower().contains("not running") || json.lower().contains("hex start")) {
+        let _ = cli_hex(h.bin, "abrir")
+        let reintento = cli_hex(h.bin, "start")
+        ok = reintento.0
+        json = reintento.1.clone()
+    }
+    let c = std.json.Cursor.new(json)
+    let estado = txt(c, "state")
+    if !ok || !json.starts_with("{") || json.lower().contains("not running") || json.lower().contains("hex start") || txt(c, "code") == "feature-off" {
+        let motivo = txt(c, "message")
+        r.aviso = if motivo.is_empty() { "Could not ${p.accion} Hex Annotate. Check Hex settings." } else { "Hex: ${corto(motivo, 180)}" }
+        return r
+    }
+    let paquete = txt(c, "bundle")
+    if !paquete.is_empty() && (inicio || p.accion == "stop" || h.paquete.is_empty()) { h.paquete = id_hex(paquete) }
+    let grabando = estado == "recording" || si(c, "recording")
+    let escribiendo = pendiente_hex(c)
+    if hay(c, "last") is .Some(last) {
+        let id = id_hex(txt(last, "bundle"))
+        let etapa = txt(last, "stage")
+        if inicio && !id.is_empty() && id != h.paquete { h.anteriores.push(id.clone()) }
+        if !h.anteriores.contains(id) && (id.is_empty() || h.paquete.is_empty() || id == h.paquete) && !grabando && !inicio {
+            if etapa is "cancelled" | "failed" { r.aviso = "Hex capture $etapa"; return r }
+            if etapa == "done" && !id.is_empty() { h.paquete = id }
+        }
+    }
+    if inicio {
+        if estado == "idle" && !escribiendo { r.aviso = "Hex Annotate did not start. Check Hex settings." }
+        return r
+    }
+    r.terminando = p.accion == "stop" || escribiendo || (!grabando && (estado == "idle" || hay(c, "recording") is .Some(_)))
+    if !escribiendo && !grabando {
+        for dir in paquetes_hex(h.dirs) {
+            let id = id_hex(dir)
+            if h.anteriores.contains(id) || (!h.paquete.is_empty() && id != h.paquete) { continue }
+            if leer_paquete_hex(dir, p) is .Some(listo) { return listo }
+        }
+    }
+    if r.terminando && h.espera == 0 { h.espera = std.sys.Clock.now() + 180 * SEGUNDO }
+    if h.espera != 0 && std.sys.Clock.now() >= h.espera { r.aviso = "Hex capture was not published in time" }
+    r
+}
+
+priv fn atender_hex(pedidos: std.sync.Channel<PedidoHex>, resultados: std.sync.Channel<ResultadoHex>)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
+    let puente = PuenteHex {}
+    loop {
+        let p = try { pedidos.recv()? } catch { std.sync.ChannelClosed => return }
+        if p.id.is_empty() { return }
+        let _ = resultados.send(puente.paso(p))
+    }
+}

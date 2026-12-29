@@ -731,3 +731,54 @@ test "archivo en línea: soltar archivos y fotos en orden, elegir otro en el cur
         assert d.texto == "ver ${d.adjuntos[3].referencia_archivo()} ${t[4..t.len()]}"
     }
 }
+
+test "Hex oficial queda entre lápiz y reuniones sólo en escritorio libre" {
+    provide { std.sys.Host } {
+        let b = banco_con_hilo()?
+        let fila = "$COMP/controles"
+        for ancho in [820.0f32, 1440.0] {
+            b.estirar(ancho, 700.0)
+            let a = b.rect("$fila/anotar")
+            let h = b.rect("$fila/hex")
+            let r = b.rect("$fila/reuniones")
+            assert a.x + a.w <= h.x && h.x + h.w <= r.x && h.y == a.y && h.w == 28.0
+            assert r.x + r.w <= b.rect("$fila/selector").x
+        }
+        b.tocar("$fila/hex")
+        assert b.mesa.app.captura_hex.fase is .Iniciando
+        b.tocar("$fila/hex")
+        assert b.mesa.app.captura_hex.fase is .Terminando
+        b.tocar("$fila/hex")
+        assert b.mesa.app.captura_hex.fase is .Libre
+        for dictado in [true, false] {
+            b.mesa.app.voz = SesionVoz { dictado, fase: .Grabando }
+            b.dibujar()
+            assert !b.se_ve("$fila/hex")
+        }
+        b.mesa.app.voz = SesionVoz {}
+        b.mesa.app.reunion.sesion = "activa"
+        b.dibujar()
+        assert !b.se_ve("$fila/hex")
+        b.mesa.app.reunion.sesion = ""
+        b.avisar(.Foto { hilo: "h", items: [leer_item(cur(TARJETA_DIAS))?], subagentes: [] })
+        assert !b.mesa.app.muestra_hex()
+        b.en_celular()
+        b.dibujar()
+        assert !b.se_ve("$fila/hex")
+    }
+}
+
+test "Hex oficial fotos del compositor sin ventana" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let dir = std.sys.Env.var("T4_FOTOS_HEX") ?? return
+        let b = banco_con_hilo()?
+        b.foto_en_ventana = false
+        for tema in ["dark", "light"] {
+            b.mesa.app.oscuro = tema == "dark"
+            for estado in ["idle", "recording"] {
+                b.mesa.app.captura_hex.fase = if estado == "idle" { .Libre } else { .Grabando }
+                assert b.foto("$dir/$tema-$estado.png", 940.0, 500.0)
+            }
+        }
+    }
+}

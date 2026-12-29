@@ -1,0 +1,134 @@
+namespace t4
+
+test "Hex oficial inicia una vez, detiene, espera la publicación e importa sin enviar" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-hex-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = tmp.join("annotations")?
+        let bin = tmp.join("hex")?
+        std.sys.Fs.make_dir_all("$dir/vieja.hexannotation")?
+        std.sys.write_text("$dir/vieja.hexannotation/annotation.json", "{}")?
+        programa_falso(bin, r#"cd "$(dirname "$0")"
+echo "$*" >> log
+case "$*" in
+  "annotate start --json")
+    if [ ! -f running ]; then echo 'Hex not running; hex start' >&2; exit 1; fi
+    echo '{"status":"scrawl-capture","state":"recording","bundle":"nueva.hexannotation"}' ;;
+  "start --json") touch running; echo '{}' ;;
+  "annotate stop --json") echo '{"state":"idle","finishing":["nueva.hexannotation"]}' ;;
+  "annotate status --json") cat status ;;
+  *) exit 2 ;;
+esac"#)?
+        let b = banco_con_hilo_en(tmp.join("t4.db")?)?
+        b.mesa.app.borrador.texto = "Antes"
+        let h = PuenteHex {}
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("T4_HEX_BIN", bin.clone()), ("T4_HEX_DIR", dir.clone())])?) } {
+            b.mesa.app.tocar_hex()
+            let .Some(inicio) = b.mesa.app.pedido_hex() else { return std.r#test.fail_msg("sin inicio") }
+            assert b.mesa.app.pedido_hex() is .None
+            b.mesa.app.recibir_hex(h.paso(inicio))
+            assert b.mesa.app.captura_hex.fase is .Grabando
+            assert std.sys.Fs.read_text(tmp.join("log")?)? == "annotate start --json\nstart --json\nannotate start --json\n"
+            b.mesa.app.tocar_hex()
+            let .Some(fin) = b.mesa.app.pedido_hex() else { return std.r#test.fail_msg("sin stop") }
+            assert fin.accion == "stop"
+            b.mesa.app.recibir_hex(h.paso(fin))
+            assert b.mesa.app.captura_hex.fase is .Terminando
+            let ruta = "$dir/nueva.hexannotation"
+            std.sys.Fs.make_dir_all("$ruta/frames")?
+            std.sys.write_text("$ruta/annotation.json", r#"{"formatVersion":1,"annotation":{"transcript":{"text":"otra cosa"},"contactSheet":"contact-sheet.png","keyframes":[{"file":"frames/1.png"},{"file":"frames/1.png"},{"file":"../fuera.png"},{"file":"link.png"},{"file":"escape/fuera.png"}],"video":"recording.mp4"}}"#)?
+            std.sys.write_text("$ruta/summary.md", "  Resumen\n")?
+            let png = png_chico()?
+            for archivo in ["$ruta/contact-sheet.png", "$ruta/frames/1.png", "$dir/fuera.png"] { std.sys.Fs.write(archivo, png)? }
+            std.sys.Fs.symlink("$dir/fuera.png", "$ruta/link.png")?
+            std.sys.Fs.symlink(dir, "$ruta/escape")?
+            std.sys.Fs.write("$ruta/recording.mp4", [1, 2, 3])?
+            std.sys.write_text(tmp.join("status")?, r#"{"writing":true,"pending":1}"#)?
+            b.mesa.app.captura_hex.proxima = 0
+            let .Some(p) = b.mesa.app.pedido_hex() else { return std.r#test.fail_msg("sin status") }
+            assert p.accion == "status" && h.paso(p).terminando
+            std.sys.write_text(tmp.join("status")?, "{\"state\":\"idle\",\"last\":{\"stage\":\"done\",\"bundle\":${js(ruta)}}}")?
+            b.mesa.app.recibir_hex(h.paso(p))
+            assert b.mesa.app.captura_hex.fase is .Libre
+            let borrador = b.mesa.app.borrador
+            assert borrador.texto.starts_with("Antes\nResumen\n") && borrador.adjuntos.len() == 3
+            assert borrador.adjuntos[0].adjunto.nombre == "contact-sheet.png" && borrador.adjuntos[1].adjunto.imagen
+            assert borrador.adjuntos[2].adjunto.mime == "video/mp4" && borrador.texto.contains(borrador.adjuntos[2].referencia_archivo())
+            assert (std.sys.Fs.stat(p.destino)?.mode & 0o777) == 0o700
+            assert std.sys.Fs.read(borrador.adjuntos[1].ruta)? == png
+            assert [1u64 for o in b.mesa.app.ordenes if o is .LeerImagen { .. }].len() == 2
+            for o in b.mesa.app.ordenes { assert !(o is .A { encargo: .Mandar { .. }, .. }) }
+        }
+    }
+}
+
+test "Hex oficial lee scrawl plano, limita cuadros y vuelve al borrador original" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-scrawl-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = tmp.join("id.scrawl")?
+        std.sys.Fs.make_dir_all(dir)?
+        let cuadros: Vec<str> = []
+        for i in 0..10u64 {
+            std.sys.Fs.write("$dir/$i.png", png_chico()?)?
+            cuadros.push("{\"file\":\"$i.png\"}")
+        }
+        std.sys.write_text("$dir/scrawl.json", "{\"transcript\":{\"segments\":[{\"t0\":62000,\"text\":\" Hola \"},{\"startMs\":65000,\"text\":\"Fin\"}]},\"keyframes\":[${std.text.join(cuadros, ",")}],\"video\":\"v.webm\"}")?
+        std.sys.write_text("$dir/v.webm", "demasiado")?
+        let b = banco_con_hilo_en(tmp.join("t4.db")?)?
+        b.mesa.app.tocar_hex()
+        let clave = b.mesa.app.borrador_de.clone()
+        let .Some(inicio) = b.mesa.app.pedido_hex() else { return std.r#test.fail_msg("sin inicio") }
+        let p = inicio.clone()
+        p.cupo.archivo = 2
+        let .Some(r) = leer_paquete_hex(dir, p) else { return std.r#test.fail_msg("sin paquete") }
+        assert r.archivos.len() == 8 && r.texto == "[01:02] Hola\n[01:05] Fin"
+        b.mesa.app.borrador_de = "otro"
+        b.mesa.app.borrador.texto = "No tocar"
+        b.mesa.app.recibir_hex(r.clone())
+        assert b.mesa.app.borrador.texto == "No tocar" && b.mesa.app.borrador_guardado(clave).adjuntos.len() == 8
+        assert b.mesa.app.aviso == "Hex annotation added to Uno"
+        assert transcripcion_hex(cur(r#"{"transcript":{"text":" libre "}}"#))? == "libre"
+    }
+}
+
+test "Hex oficial descarta resultados tardíos, errores, cancelación y binario ausente" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-error-hex-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let bin = tmp.join("hex")?
+        let h = PuenteHex {}
+        let b = banco_con_hilo()?
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("T4_HEX_BIN", bin.clone()), ("T4_HEX_DIR", tmp.join("datos")?)])?) } {
+            b.mesa.app.tocar_hex()
+            let .Some(p) = b.mesa.app.pedido_hex() else { return std.r#test.fail_msg("sin inicio") }
+            b.mesa.app.recibir_hex(h.paso(p))
+            assert b.mesa.app.aviso.contains("not found") && b.mesa.app.captura_hex.fase is .Libre
+            programa_falso(bin, "echo '{\"status\":\"error\",\"code\":\"feature-off\",\"message\":\"Annotate disabled\"}'")?
+            assert h.paso(p).aviso.contains("disabled")
+            for etapa in ["cancelled", "failed"] {
+                programa_falso(bin, "echo '{\"state\":\"idle\",\"last\":{\"stage\":\"$etapa\",\"bundle\":\"id\"}}'")?
+                assert h.paso(PedidoHex { accion: "status", id: "a" }).aviso.contains(etapa)
+            }
+            b.mesa.app.tocar_hex()
+            let id = b.mesa.app.captura_hex.id.clone()
+            b.mesa.app.tocar_hex()
+            b.mesa.app.tocar_hex()
+            b.mesa.app.recibir_hex(ResultadoHex { id, listo: true, texto: "tarde" })
+            assert b.mesa.app.borrador.texto.is_empty()
+        }
+    }
+}
+
+test "Hex oficial descubre las carpetas configuradas y heredadas" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/hex")?
+        std.sys.write_text("/hex/settings.json", r#"{"capture":{"folder":"/capturas"}}"#)?
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HEX_APPLICATION_SUPPORT_DIR", "/hex")])?) } {
+            assert carpetas_hex("/h", false) == ["/capturas", "/hex/annotations", "/h/Library/Application Support/scrawl/captures"]
+        }
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("XDG_DATA_HOME", "/datos")])?) } {
+            assert carpetas_hex("/h", true) == ["/datos/hex/annotations", "/h/.local/share/scrawl/captures"]
+        }
+    }
+}

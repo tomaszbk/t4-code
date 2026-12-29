@@ -1317,6 +1317,15 @@ priv fn boton_adjuntar(e: Estilos, escritorio: f32, move msg: Msg, mut v: ui.Vie
     }
 }
 
+priv fn boton_de_hex(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    let (tinta, ayuda) = match s.captura_hex.fase {
+        .Libre => (Tinta.Apagado, "Annotate with Hex"),
+        .Iniciando | .Grabando => (Tinta.Mal, "Stop Hex Annotate"),
+        .Terminando => (Tinta.Texto, "Finishing Hex capture…"),
+    }
+    boton_icono(e, "hex", .Hex, tinta, ayuda, !(s.captura_hex.fase is .Libre), .Hex, mut v)
+}
+
 /// El renglón de abajo de la caja: adjuntar, con qué se trabaja, y mandar o frenar.
 priv fn controles(s: App, e: Estilos, mut v: ui.View<Msg>) {
     v.row("controles", ui.Box { w: .Fill, gap: if e.movil { 2.0 } else { 4.0 }, align: .Center }) { mut v =>
@@ -1355,11 +1364,13 @@ priv fn controles(s: App, e: Estilos, mut v: ui.View<Msg>) {
             if !s.prompts.is_empty() { libre -= 66.0 }
             if otros_permisos { libre -= if e.columna < 560.0 { 34.0 } else { 42.0 + v.measure_text(rotulo_de_permisos(s.permisos), letra) } }
             for o in valores { libre -= v.measure_text(o.1, letra) + 20.0 }
+            if s.muestra_hex() { libre -= 32.0 }
+            if !s.reunion.visible && s.voz.fase is .Cerrada { libre -= 32.0 }
             let pide = if !s.voz.dictado || s.voz.comentario is .Some(_) { 0.0f32 } else if s.voz.fase is .Falla { 236.0 } else if s.voz.abierta() { 156.0 } else { 0.0 }
             onda = std.num.min(pide, std.num.max(libre - 36.0, 0.0))
             boton_de_notas(s, e, mut v)
+            if s.muestra_hex() { boton_de_hex(s, e, mut v) }
             barra_de_reunion(s, e, mut v)
-            libre -= 34.0
             boton_de_prompts(s, e, mut v)
             entra = std.num.min(entra, std.num.max(libre - onda - 42.0, 0.0))
         }

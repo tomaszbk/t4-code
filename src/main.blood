@@ -73,7 +73,7 @@ priv fn actualizar_html(mut h: VistasHtml, mut pixeles: Vec<u8>, mut sh: ui.Wind
     h.poner_html(clave, w, alto, pixeles, mut sh)
 }
 
-priv fn ventana(mut app: App, mut otra: bool, pegadas: str, ordenes: std.sync.Channel<Orden>, avisos: std.sync.Channel<Novedad>) -> u8
+priv fn ventana(mut app: App, mut otra: bool, pegadas: str, ordenes: std.sync.Channel<Orden>, avisos: std.sync.Channel<Novedad>, pedidos_hex: std.sync.Channel<PedidoHex>, resultados_hex: std.sync.Channel<ResultadoHex>) -> u8
     needs { Mac, ui.WindowHost, ui.desktop.Host, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
     // El delegado de avisos debe estar instalado antes de que AppKit complete el arranque.
     if app.prefiere.avisos && !std.os.linux() { let _ = Mac.escritorio(2) }
@@ -136,6 +136,11 @@ priv fn ventana(mut app: App, mut otra: bool, pegadas: str, ordenes: std.sync.Ch
             }
         }
         if abrir { r.invalidate(ui.app.MAIN) }
+        while resultados_hex.try_recv() is .Ok(resultado) {
+            app.recibir_hex(move resultado)
+            r.invalidate(ui.app.MAIN)
+        }
+        if app.pedido_hex() is .Some(pedido) { let _ = pedidos_hex.send(move pedido) }
         app.pedir_fragmentos(std.sys.Clock.now())
         let elegir = false
         for o in move std.mem.take(mut app.ordenes) { if o is .ElegirArchivos { elegir = true } else { let _ = ordenes.send(move o) } }
@@ -467,6 +472,12 @@ pub fn main() -> u8 {
         let otra = false
         let ordenes = std.sync.Channel.unbounded<Orden>()
         let avisos = std.sync.Channel.unbounded<Novedad>()
+        let pedidos_hex = std.sync.Channel.unbounded<PedidoHex>()
+        let resultados_hex = std.sync.Channel.unbounded<ResultadoHex>()
+        let variables_hex: Vec<(str, str)> = []
+        for k in ["HOME", "PATH", "XDG_DATA_HOME", "T4_HEX_BIN", "T4_HEX_DIR", "HEX_APPLICATION_SUPPORT_DIR"] {
+            if std.sys.Env.var_non_empty(k) is .Some(valor) { variables_hex.push((k.clone(), valor)) }
+        }
         let entorno = entorno_terra()
         let codigo: u8 = 0
         scope {
@@ -475,12 +486,20 @@ pub fn main() -> u8 {
                     red_con_terra(ordenes, avisos, entorno)
                 }
             }
-            codigo = ventana(mut app, mut otra, pegadas, ordenes, avisos)
+            let tarea_hex = fork {
+                let env = std.sys.EnvMap.from(variables_hex) ?? std.sys.EnvMap.empty()
+                provide { std.sys.Env.Fixed(move env) } { atender_hex(pedidos_hex, resultados_hex) }
+            }
+            codigo = ventana(mut app, mut otra, pegadas, ordenes, avisos, pedidos_hex, resultados_hex)
+            let _ = pedidos_hex.send(PedidoHex {})
+            std.tasks.Task.join_ok(move tarea_hex)
             // Antes de que `reabrir` arranque la nueva, que usa la misma base.
             app.soltar_base()
             let _ = ordenes.send(.Salir)
             std.tasks.Task.join_ok(move tarea)
         }
+        std.sync.Channel.release(move pedidos_hex)
+        std.sync.Channel.release(move resultados_hex)
         std.sync.Channel.release(move ordenes)
         std.sync.Channel.release(move avisos)
         if otra {
