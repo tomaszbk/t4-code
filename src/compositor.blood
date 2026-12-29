@@ -1322,7 +1322,6 @@ priv fn controles(s: App, e: Estilos, mut v: ui.View<Msg>) {
             entra = e.ancho - de_rayo - 38.0 - 44.0 - lado - 8.0
             if s.muestra_microfono() { entra -= 42.0 }
             if otros_permisos { entra -= lado + 2.0 }
-            if s.puede_alternar_envio() { entra -= lado + 2.0 }
             if !valores.is_empty() {
                 let por_opcion = (entra - lado) / valores.len().to_f32() - 15.0
                 for o in mut valores {
@@ -1337,7 +1336,6 @@ priv fn controles(s: App, e: Estilos, mut v: ui.View<Msg>) {
             let libre = e.columna - de_rayo - 18.0 - 34.0 - 32.0 - 32.0 - 34.0 - 8.0
             if !s.prompts.is_empty() { libre -= 66.0 }
             if otros_permisos { libre -= if e.columna < 560.0 { 34.0 } else { 42.0 + v.measure_text(rotulo_de_permisos(s.permisos), letra) } }
-            if s.puede_alternar_envio() { libre -= 34.0 }
             for o in valores { libre -= v.measure_text(o.1, letra) + 20.0 }
             let pide = if !s.voz.dictado || s.voz.comentario is .Some(_) { 0.0f32 } else if s.voz.fase is .Falla { 236.0 } else if s.voz.abierta() { 156.0 } else { 0.0 }
             onda = std.num.min(pide, std.num.max(libre - 36.0, 0.0))
@@ -1374,7 +1372,6 @@ priv fn controles(s: App, e: Estilos, mut v: ui.View<Msg>) {
                 if e.columna < 560.0 { boton_icono_de(e, "permisos", (que, .Texto, 16.0), lado, "Permissions: ${rotulo_de_permisos(s.permisos)}", if s.desplegado is .Permisos { e.control_abierto } else { e.control }, comp(.Desplegar { que: .Permisos }), mut v) } else { control(e, "permisos", .Some(que), rotulo_de_permisos(s.permisos), "", "Permissions", s.desplegado is .Permisos, comp(.Desplegar { que: .Permisos }), mut v) }
             }
         }
-        envio_alternativo(s, e, mut v)
         if e.movil { boton_dictado(s, e, mut v) }
         else if s.voz.comentario is .Some(_) { boton_icono(e, "dictado", .Microfono, .Apagado, "Dictate into draft", false, voz(.Empezar { dictado: true }), mut v) }
         else { botones_voz(s, e, onda, mut v) }
@@ -1389,20 +1386,10 @@ pub fn App.sin_agente(s: App) -> bool {
     s.equipo(p.servidor) is .Some(i) && s.equipos[i].enlace is .EnLinea && s.equipos[i].config is .Some(_)
 }
 
-/// Al lado de enviar se ofrece también la otra manera (encolar o guiar).
+/// Al lado de enviar se ofrece también la otra manera (encolar o guiar) por atajo.
 pub fn App.puede_alternar_envio(s: App) -> bool {
     let activa = s.corrida_de_envio()
     !activa.is_empty() && s.admite_guia(activa) && s.borrador.corrige.is_empty() && (!s.borrador.texto.trim().is_empty() || !s.borrador.adjuntos.is_empty() || !s.borrador.citas.is_empty())
-}
-
-priv fn envio_alternativo(s: App, e: Estilos, mut v: ui.View<Msg>) {
-    let lado: f32 = if e.movil { 36.0 } else { 30.0 }
-    let local = !(s.comando_local() is .Nada)
-    let encola = !local && s.entrega(false) is .Cola
-    if !local && s.puede_alternar_envio() {
-        // La otra manera, a mano para este mensaje.
-        if encola { boton_icono_de(e, "guiar", (.Redirigir, .Apagado, 16.0), lado, "Steer", e.de_icono, comp(.AlReves), mut v) } else { boton_icono_de(e, "encolar", (.ALaCola, .Apagado, 16.0), lado, "Queue", e.de_icono, comp(.AlReves), mut v) }
-    }
 }
 
 /// Con algo escrito manda (o lo pone en la cola); sin nada escrito y el agente trabajando, frena.

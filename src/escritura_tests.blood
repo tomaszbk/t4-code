@@ -341,3 +341,119 @@ test "citas inline: el chip y sus iconos se recortan con el primer renglón al d
         assert !b.se_ve(CHIP_ESCRITORIO)
     }
 }
+
+test "hilos inline: captura del mensaje en ambos temas" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let dir = std.sys.Env.var("T4_FOTOS_HILOS") ?? return
+        let b = banco_escribiendo()
+        b.mesa.app.sin_ficha = true
+        b.mesa.app.aviso = ""
+        let env = "1cb5cd10-dbc2-40fa-a13c-0c0c492d46f6"
+        let id = "4b0d848f-5bd1-4562-a054-39d66e5c2284"
+        b.mesa.app.hilos.push(Hilo { id: id.clone(), servidor: env.clone(), titulo: "Migrar proyectos Mirai", proyecto: "t4" })
+        b.poner("bueno mergea todas las PR, redeploya kai (ha yqeu actualizar los binarios kai en todas las PC? si es asi hacelo) y luego cuando este todo avisale a ")
+        b.mesa.app.tocar(.Pegar { rutas: [], texto: "t3-thread://v2/$env/$id" })
+        b.dibujar()
+        b.poner(" para que migre todos los proyectos mirai")
+        for oscuro in [true, false] {
+            b.mesa.app.oscuro = oscuro
+            let sufijo = if oscuro { "" } else { "-light" }
+            assert b.foto("$dir/composer-thread-pill$sufijo.png", 1240.0, 760.0)
+        }
+    }
+}
+
+priv const CHIP_HILO: str = "$COMP/campo/citas/fila-0/hilo-0"
+
+test "hilos inline: pegar, recorrer, borrar, deshacer y copiar conserva cada URL" {
+    provide { std.sys.Host } {
+        for url in ["t3-thread://v1/a", "t3-thread://v2/s1/a", "https://app.t3.codes/threads/s1/a", "t3-thread://v2/s2/desconocido"] {
+            let b = banco_escribiendo()
+            b.poner("mirá ")
+            b.mesa.app.tocar(.Pegar { rutas: [], texto: url.clone() })
+            b.dibujar()
+            let r = b.rect(CHIP_HILO)
+            assert r.w > 34.0 && r.w <= 260.0
+            let t = "mirá $url"
+            b.tecla(.Left, ui.Mods {})
+            assert b.mesa.app.cursor_del_mensaje() == "mirá ".len()
+            b.tecla(.Right, ui.Mods {})
+            assert b.mesa.app.cursor_del_mensaje() == t.len()
+            b.tecla(.Backspace, ui.Mods {})
+            assert b.mensaje() == "mirá "
+            b.cmd('z', false)
+            assert b.mensaje() == t
+            b.tecla(.Left, ui.Mods {})
+            b.tecla(.Delete, ui.Mods {})
+            assert b.mensaje() == "mirá "
+            b.cmd('z', false)
+            b.cmd('z', true)
+            assert b.mensaje() == "mirá "
+            b.cmd('z', false)
+            b.tecla(.Right, ui.Mods {})
+            b.poner(" después")
+            let todo = "$t después"
+            assert b.mensaje() == todo
+            let y = r.y + r.h / 2.0
+            b.golpe(.Down { x: r.x + 1.0, y })
+            b.golpe(.Move { x: r.x + r.w - 1.0, y })
+            b.golpe(.Up { x: r.x + r.w - 1.0, y })
+            assert b.mesa.app.seleccion() == ("mirá ".len(), t.len())
+            b.cmd('c', false)
+            assert b.mesa.app.copiar == url
+            b.cmd('a', false)
+            assert b.mesa.app.seleccion() == (0, todo.len())
+            b.cmd('c', false)
+            assert b.mesa.app.copiar == todo
+            b.tecla(.Backspace, ui.Mods {})
+            b.mesa.app.tocar(.Pegar { rutas: [], texto: b.mesa.app.copiar.clone() })
+            b.dibujar()
+            assert b.se_ve(CHIP_HILO) && b.mesa.app.borrador.mensaje("", .Ya).texto == todo
+        }
+    }
+}
+
+test "hilos inline: títulos por servidor, enlace incompleto y envío de un delegado" {
+    provide { std.sys.Host } {
+        let b = banco_escribiendo()
+        let id = "thread:delegated-task:command%3Amcp%3A641ad8a2%3Adelegate-task%3Aopus-1"
+        b.mesa.app.subagentes = [Subagente { id: "x", hijo: id.clone(), titulo: "Revisar cambios", proveedor: "", estado: "running", progreso: "", resultado: "" }]
+        let url = "t3-thread://v2/s1/$id"
+        let conocidos = hilos_escritos(b.mesa.app, "t3-thread://v1/a t3-thread://v2/s2/a $url https://app.t3.codes/threads/s1/a.")
+        assert conocidos.len() == 4
+        assert conocidos[0].titulo == "Llevar los íconos y la barra lateral al diseño nuevo"
+        assert conocidos[1].titulo == "Thread" && conocidos[2].titulo == "Revisar cambios"
+        assert conocidos[3].titulo == conocidos[0].titulo
+        b.poner("t3-thread://v2/s1/")
+        assert !b.se_ve(CHIP_HILO)
+        b.poner("a")
+        assert b.se_ve(CHIP_HILO)
+        b.cmd('a', false)
+        b.mesa.app.tocar(.Pegar { rutas: [], texto: url.clone() })
+        b.dibujar()
+        assert b.se_ve(CHIP_HILO) && b.dice_en_pantalla("Revisar cambios")
+        b.mesa.app.ordenes.clear()
+        b.tocar("$COMP/controles/mandar")
+        let orden = b.mandado()
+        assert !orden.is_empty() && orden[0].contains(url)
+        assert con_enlaces_propios(url, []) is .Some(p) && p.destinos == [ADonde.Hilo { servidor: "s1", hilo: id.clone() }]
+    }
+}
+
+test "hilos inline: mezclar enlaces web, citas y esquemas propios al copiar" {
+    provide { std.sys.Host } {
+        let b = banco_escribiendo()
+        let web = "https://app.t3.codes/threads/s1/a"
+        let cita = cita_de_prueba("texto citado", "nota").enlace()
+        let url = "t3-thread://v2/s1/b"
+        let t = "$web $cita,\n($url)."
+        b.poner(t)
+        assert b.se_ve("$COMP/campo/citas/fila-0/hilo-1") && b.se_ve(CHIP_ESCRITORIO)
+        assert b.se_ve("$COMP/campo/citas/fila-1/hilo-0")
+        let mods = if std.os.linux() { ui.Mods { ctrl: true } } else { CMD }
+        b.tecla(.Char { ch: 'a' }, mods)
+        b.tecla(.Char { ch: 'c' }, mods)
+        assert b.mesa.app.copiar == "$web nota,\n($url)."
+        assert b.mesa.app.con_fotos_copiadas(b.mesa.app.copiar) == t
+    }
+}

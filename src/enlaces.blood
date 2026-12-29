@@ -264,18 +264,22 @@ priv fn a_un_archivo(t: str) -> Option<ADonde> {
 
 /// Las direcciones de hilos escritas a secas, y dónde están: el Markdown solo reconoce las de páginas.
 priv fn hilos_sueltos(texto: str) -> Vec<(u64, u64, ADonde)> {
+    hilos_con_prefijo(texto, DE_HILO)
+}
+
+priv fn hilos_con_prefijo(texto: str, prefijo: str) -> Vec<(u64, u64, ADonde)> {
     let out: Vec<(u64, u64, ADonde)> = []
     let desde: u64 = 0
     while desde < texto.len() {
-        let i = desde + (texto[desde..texto.len()].find(DE_HILO) catch { std.NotFound => return out })
-        let j = i + DE_HILO.len()
+        let i = desde + (texto[desde..texto.len()].find(prefijo) catch { std.NotFound => return out })
+        let j = i + prefijo.len()
         while j < texto.len() {
             let c = texto.byte(j)
             if c <= 32 || c >= 128 || c == ')' || c == ']' || c == '>' || c == '"' || c == '`' || c == ',' || c == '|' { break }
             j += 1
         }
         while j > i && (texto.byte(j - 1) == '.' || texto.byte(j - 1) == ':' || texto.byte(j - 1) == ';') { j -= 1 }
-        if destino_de(texto[i..j]) is .Some(d) { out.push((i, j, d)) }
+        if destino_de(texto[i..j]) is .Some(d) && d is .Hilo { .. } { out.push((i, j, d)) }
         desde = std.num.max(j, i + 1)
     }
     out

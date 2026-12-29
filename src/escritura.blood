@@ -56,8 +56,33 @@ priv fn empieza_enlace(tramos: [Tramo], i: u64, byte: u64) -> bool {
 
 priv fn ancho_icono_enlace(letra: ui.Font) -> f32 { letra.effective_pt() + 4.0 }
 
-/// Orden común de los dos tipos de referencias para medir y copiar rangos mixtos.
-@derive(Copy) priv struct ChipEscrito { desde: u64, hasta: u64, ancho: f32, indice: u64, foto: bool }
+/// Orden común de los distintos tipos de referencias para medir y copiar rangos mixtos.
+@derive(Copy) priv struct ChipEscrito { desde: u64, hasta: u64, ancho: f32, indice: u64, tipo: TipoChip }
+@derive(Copy) priv enum TipoChip { Foto, Cita, Hilo }
+priv struct HiloEscrito { desde: u64, hasta: u64, titulo: str }
+
+priv fn App.titulo_del_enlace(s: App, destino: ADonde) -> str {
+    if destino is .Hilo { servidor, hilo } {
+        let donde = if servidor.is_empty() { s.servidor } else { servidor }
+        if s.hilo_de(donde, hilo) is .Some(h) && !h.titulo.trim().is_empty() { return en_un_renglon(h.titulo) }
+        for a in s.subagentes {
+            let en = if a.servidor_hijo.is_empty() { s.servidor } else { a.servidor_hijo }
+            if donde == en && a.hijo == hilo && !a.titulo.trim().is_empty() { return en_un_renglon(a.titulo) }
+        }
+    }
+    "Thread"
+}
+
+/// Los bytes del borrador siguen siendo la dirección original, incluso al copiar.
+priv fn hilos_escritos(s: App, texto: str) -> Vec<HiloEscrito> {
+    let out: Vec<HiloEscrito> = []
+    for prefijo in [DE_HILO, HILO_EN_LA_WEB] {
+        for x in hilos_con_prefijo(texto, prefijo) {
+            out.push(HiloEscrito { desde: x.0, hasta: x.1, titulo: s.titulo_del_enlace(x.2) })
+        }
+    }
+    out
+}
 
 /// Cómo quedó partido el texto que se ve.
 pub struct Forma {
@@ -66,6 +91,7 @@ pub struct Forma {
     priv x: Vec<f32>
     pub fotos: Vec<FotoEnTexto> = []
     pub citas: Vec<CitaEnTexto> = []
+    priv hilos: Vec<HiloEscrito> = []
     priv chips: Vec<ChipEscrito> = []
     /// Cuánto quedó escondido arriba y cuánto se ve.
     pub corrido: f32 = 0.0
@@ -74,7 +100,7 @@ pub struct Forma {
     pub renglon: f32 = RENGLON
 }
 
-/// El cursor no se detiene dentro de un enlace de foto o cita.
+/// El cursor no se detiene dentro de una referencia en línea.
 priv fn Forma.borde(f: Forma, donde: u64, derecha: bool) -> u64 {
     for x in f.chips {
         if donde <= x.desde { break }
@@ -157,13 +183,13 @@ priv struct LetraMedida { letra: ui.Font, letras: Vec<f32> }
 /// Lo mismo con pedazos en otra letra. `medidas`: la común, la del código y la de la negrita. El código lleva aire a los
 /// costados, también donde se corta: va contado en su primera y en su última letra, y en las puntas del renglón.
 priv fn partir_con(texto: str, tramos: [Tramo], ancho: f32, medidas: [LetraMedida], mut v: ui.View<Msg>) -> Forma {
-    partir_con_chips(texto, tramos, [], [], ancho, medidas, mut v)
+    partir_con_chips(texto, tramos, [], [], [], ancho, medidas, mut v)
 }
 
 priv fn letra_de_foto(letra: ui.Font) -> ui.Font { ui.Font.sized(letra.effective_pt(), cara_media()) }
 
 /// El icono y el nombre se miden juntos y, si no entran, pasan al renglón siguiente.
-priv fn partir_con_chips(texto: str, tramos: [Tramo], move fotos: Vec<FotoEnTexto>, move citas: Vec<CitaEnTexto>, ancho: f32, medidas: [LetraMedida], mut v: ui.View<Msg>) -> Forma {
+priv fn partir_con_chips(texto: str, tramos: [Tramo], move fotos: Vec<FotoEnTexto>, move citas: Vec<CitaEnTexto>, move hilos: Vec<HiloEscrito>, ancho: f32, medidas: [LetraMedida], mut v: ui.View<Msg>) -> Forma {
     let tramo: u64 = 0
     let chip: u64 = 0
     let comun = letra_de_foto(medidas[0].letra)
@@ -186,13 +212,21 @@ priv fn partir_con_chips(texto: str, tramos: [Tramo], move fotos: Vec<FotoEnText
     let chips: Vec<ChipEscrito> = []
     for i in 0..fotos.len() {
         let x = fotos[i]
-        chips.push(ChipEscrito { desde: x.desde, hasta: x.hasta, ancho: x.ancho, indice: i, foto: true })
+        chips.push(ChipEscrito { desde: x.desde, hasta: x.hasta, ancho: x.ancho, indice: i, tipo: .Foto })
     }
-    for x in citas { chips.push(ChipEscrito { desde: x.desde, hasta: x.hasta, ancho: x.ancho, indice: x.indice, foto: false }) }
-    if !fotos.is_empty() && !citas.is_empty() { chips.sort_by { a, b => a.desde.cmp(b.desde) } }
+    for x in citas { chips.push(ChipEscrito { desde: x.desde, hasta: x.hasta, ancho: x.ancho, indice: x.indice, tipo: .Cita }) }
+    for i in 0..hilos.len() {
+        hilos[i].titulo = encajar(hilos[i].titulo, comun, pt, maximo, mut v)
+        let x = hilos[i]
+        // No partir una cita o una foto que contiene una dirección en su etiqueta.
+        let ocupado = for otro in chips { if otro.desde < x.hasta && otro.hasta > x.desde { break true } } else { false }
+        if ocupado { continue }
+        chips.push(ChipEscrito { desde: x.desde, hasta: x.hasta, ancho: extra + v.measure_text(x.titulo, comun), indice: i, tipo: .Hilo })
+    }
+    if chips.len() > 1 { chips.sort_by { a, b => a.desde.cmp(b.desde) } }
     let bytes = std.bytes.of_str(texto)
     let n = texto.len()
-    let f = Forma { renglones: [], x: Vec.with_capacity(n + 1), fotos: move fotos, citas: move citas, chips }
+    let f = Forma { renglones: [], x: Vec.with_capacity(n + 1), fotos: move fotos, citas: move citas, hilos: move hilos, chips }
     let desde: u64 = 0
     let corte: u64 = 0
     let x: f32 = 0.0
@@ -277,11 +311,11 @@ pub fn App.cursor_del_mensaje(s: App) -> u64 { s.escritura.cursor_en(s.borrador.
 pub fn App.seleccion(s: App) -> (u64, u64) { s.escritura.seleccion_en(s.borrador.texto) }
 
 /// Cómo es un campo: el ancho del texto, entre qué alturas, y con qué letra.
-priv struct Campito { citas: Vec<CitaEnTexto> = [], ancho: f32, minimo: f32, tope: f32, renglon: f32, letra: ui.Font, letras: Vec<f32>, tinta: ui.Color, acento: ui.Color, ayuda: str = "", fotos: Vec<FotoEnTexto> = [], icono: Option<ui.ImageId> = .None, sobre: ui.StyleId = ui.StyleId.none() }
+priv struct Campito { hilos: Vec<HiloEscrito> = [], citas: Vec<CitaEnTexto> = [], ancho: f32, minimo: f32, tope: f32, renglon: f32, letra: ui.Font, letras: Vec<f32>, tinta: ui.Color, acento: ui.Color, ayuda: str = "", fotos: Vec<FotoEnTexto> = [], icono: Option<ui.ImageId> = .None, sobre: ui.StyleId = ui.StyleId.none() }
 
 /// Cómo se ve el texto en ese campo, con el cursor a la vista. `cursor` cuenta lo que se está componiendo.
 priv fn formar(w: Escritura, texto: str, cursor: u64, c: Campito, mut v: ui.View<Msg>) -> Forma {
-    let f = partir_con_chips(texto, [], c.fotos.clone(), c.citas.clone(), c.ancho, [LetraMedida { letra: c.letra, letras: c.letras.clone() }], mut v)
+    let f = partir_con_chips(texto, [], c.fotos.clone(), c.citas.clone(), c.hilos.clone(), c.ancho, [LetraMedida { letra: c.letra, letras: c.letras.clone() }], mut v)
     f.renglon = c.renglon
     f.alto = std.num.min(std.num.max(f.entero(), c.minimo), c.tope)
     let corrido = w.corrido
@@ -338,6 +372,7 @@ priv fn campo_de_escribir(s: App, e: Estilos, ayuda: str, mut v: ui.View<Msg>) {
     // La caja deja 8 a cada lado y su borde.
     let c = Campito {
         citas: citas_en_texto(visible)
+        hilos: hilos_escritos(s, visible)
         ancho: std.num.max(e.columna - 18.0 - 2.0 * ORILLA_X, 40.0), minimo: 2.0 * RENGLON * e.k, tope: TOPE_MENSAJE * e.k, renglon: RENGLON * e.k
         letra: ui.Font.sized(LETRA_MENSAJE * e.k, cara_normal()), letras: e.letras.clone(), tinta, acento: estilo.caret_ink ?? tinta, ayuda: ayuda.clone()
     }
@@ -352,7 +387,7 @@ priv fn campo_de_escribir(s: App, e: Estilos, ayuda: str, mut v: ui.View<Msg>) {
         }
     }
     let f = campo_con_chips(s.escritura, escrito, c, mut v) { f, mut v =>
-        pintar_citas(f, e, s.borrador.citas.len(), mut v)
+        pintar_referencias(f, e, s.borrador.citas.len(), mut v)
     }
     v.on_input { move ev =>
         if ev.kind is .Up { button: .Left } && s.escritura.cita_pulsada is .Some(p) &&
@@ -387,8 +422,11 @@ priv fn Forma.cita_bajo(f: Forma, x: f32, y: f32) -> Option<(u64, u64)> {
 
 /// La fila termina en y + alto. Alinearla abajo permite que el borde superior
 /// quede fuera del campo, incluso cuando ui limita el padding a valores positivos.
-priv fn pintar_citas(f: Forma, e: Estilos, heredadas: u64, mut v: ui.View<Msg>) {
-    if f.citas.is_empty() { return }
+priv fn pintar_referencias(f: Forma, e: Estilos, heredadas: u64, mut v: ui.View<Msg>) {
+    if f.citas.is_empty() && f.hilos.is_empty() { return }
+    let tinta = hex(legible_tema(e.paleta.hilo_link, e.oscuro, luz_tema(e.paleta.compositor), 6.5))
+    let titulo = v.style(letra(tinta, LETRA_MENSAJE * e.k, cara_media()))
+    let fondo = v.style(ui.Style { bg: .Some(tinta.with_alpha(0.075)), radius: 6.0 * e.k })
     let estilo = v.style(letra(hex(e.paleta.cita), LETRA_MENSAJE * e.k, cara_media()))
     v.stack("citas", ui.Box.fill()) { mut v =>
         let primero = (f.corrido / f.renglon).to_u64()
@@ -397,22 +435,31 @@ priv fn pintar_citas(f: Forma, e: Estilos, heredadas: u64, mut v: ui.View<Msg>) 
             let y = ORILLA_Y + i.to_f32() * f.renglon - f.corrido
             if y + f.renglon <= 0.0 { continue }
             if y >= f.alto + 2.0 * ORILLA_Y { break }
-            let hay = for c in f.citas { if c.desde >= r.desde && c.desde < r.hasta { break true } } else { false }
+            let hay = for c in f.chips { if !(c.tipo is .Foto) && c.desde >= r.desde && c.desde < r.hasta { break true } } else { false }
             if !hay { continue }
             v.row("fila-$i", ui.Box { h: .Fixed { pt: y + f.renglon }, align: .End }) { mut v =>
                 let x = 0.0f32
-                for c in f.citas {
-                    if c.desde < r.desde || c.desde >= r.hasta { continue }
+                for c in f.chips {
+                    if c.tipo is .Foto || c.desde < r.desde || c.desde >= r.hasta { continue }
                     let indice = c.indice
                     let izquierda = ORILLA_X + f.x_en(i, c.desde)
-                    v.spacer("antes-$indice", .Fixed { pt: std.num.max(0.0, izquierda - x) }, .Fixed { pt: 1.0 })
+                    v.spacer("antes-${c.desde}", .Fixed { pt: std.num.max(0.0, izquierda - x) }, .Fixed { pt: 1.0 })
+                    x = izquierda + c.ancho
+                    if c.tipo is .Hilo {
+                        v.row("hilo-$indice", ui.Box { w: .Fixed { pt: c.ancho }, h: .Fixed { pt: f.renglon }, align: .Center }) { mut v =>
+                            v.row("fondo", ui.Box { w: .Fill, h: .Fixed { pt: 20.0 * e.k }, align: .Center, justify: .Center, gap: 4.0 * e.k, style: fondo }) { mut v =>
+                                icono(e, "icono", .Hilos, .Apagado, 14.0, mut v)
+                                v.text("titulo", f.hilos[indice].titulo, titulo)
+                            }
+                        }
+                        continue
+                    }
                     v.row("pasaje-$indice", ui.Box { w: .Fixed { pt: c.ancho }, h: .Fixed { pt: f.renglon }, gap: 3.0 * e.k, align: .Center }) { mut v =>
                         if indice < heredadas { v.on_click(comp(.EditarCita { indice, chip: v.scope_id() })) }
                         icono(e, "comillas", .Citar, .Cita, 14.0, mut v)
-                        v.text("que", c.rotulo, estilo)
+                        v.text("que", f.citas[indice].rotulo, estilo)
                         icono(e, "editar", .Lapiz, .Cita, 14.0, mut v)
                     }
-                    x = izquierda + c.ancho
                 }
             }
         }
@@ -622,7 +669,7 @@ priv fn medir_prosa(e: Estilos, p: Prosa, destinos: [ADonde], ancho: f32, como: 
             fotos.push(FotoEnTexto { desde: t.desde, hasta: t.hasta, nombre: p.texto[t.desde..t.hasta].clone(), id: id.clone() })
         }
     }
-    let f = partir_con_chips(p.texto, p.tramos, move fotos, [], ancho, con.medidas, mut v)
+    let f = partir_con_chips(p.texto, p.tramos, move fotos, [], [], ancho, con.medidas, mut v)
     let ps = pedazos(f, p, con.medidas, e.exacto, mut v)
     let fines = [0.0f32 for _ in 0..f.renglones.len()]
     let w: f32 = 1.0
@@ -990,8 +1037,8 @@ pub fn Escritura.teclear(mut w: Escritura, mut en: str, ev: ui.InputEvent, f: Fo
                         let p = paso(t, f, c, right, unit)
                         if p != c {
                             let (inicio, fin) = (std.num.min(p, c), std.num.max(p, c))
-                            let cita = for x in f.citas { if inicio <= x.desde && fin >= x.hasta { break true } } else { false }
-                            w.reemplazar(mut en, inicio, fin, "", if cita { .Suelta } else { .Borra })
+                            let referencia = for x in f.chips { if inicio <= x.desde && fin >= x.hasta { break true } } else { false }
+                            w.reemplazar(mut en, inicio, fin, "", if referencia { .Suelta } else { .Borra })
                         }
                     }
                 },
@@ -1140,10 +1187,10 @@ pub fn Forma.texto_legible(f: Forma, t: str, a: u64, b: u64) -> str {
     for x in f.chips {
         if x.desde < desde || x.hasta > b { continue }
         out.push(t[desde..x.desde])
-        if x.foto {
+        if x.tipo is .Foto {
             let foto = f.fotos[x.indice]
             if foto.completo.is_empty() { out.push(foto.nombre) } else { out.push(foto.completo) }
-        } else { out.push(f.citas[x.indice].cita.rotulo()) }
+        } else if x.tipo is .Hilo { out.push(t[x.desde..x.hasta]) } else { out.push(f.citas[x.indice].cita.rotulo()) }
         desde = x.hasta
     }
     out.push(t[desde..b])
@@ -1157,7 +1204,7 @@ priv fn pintar_escrito(t: str, f: Forma, n: u64, y: f32, c: Campito, mut v: ui.V
     for x in f.chips {
         if x.desde < r.desde || x.desde >= r.hasta { continue }
         if desde < x.desde { let _ = v.paint_text(a_la_vista(t[desde..x.desde].clone()), estilo) }
-        if x.foto {
+        if x.tipo is .Foto {
             estilo.at.x = ORILLA_X + f.x_en(n, x.desde) + c.letra.effective_pt() + 4.0
             let _ = v.paint_text(f.fotos[x.indice].nombre, ui.PaintText { font: letra_de_foto(c.letra), ..estilo })
         }

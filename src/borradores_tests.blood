@@ -854,3 +854,19 @@ test "citas inline: de SQLite anterior al campo y de un hilo a otro con el porta
         assert movil.citas == [a, z] && movil.texto == "antes después"
     }
 }
+
+test "hilos inline: cambiar de hilo conserva el enlace y vuelve a mostrar su título" {
+    provide { std.sys.Host } {
+        let b = abierto_con("", true)
+        b.mirar_hilo("h")
+        let t = "mirá t3-thread://v2/s1/h2 ahora"
+        b.mesa.app.tocar(.Pegar { rutas: [], texto: t.clone() })
+        b.dibujar()
+        assert b.se_ve(CHIP_HILO)
+        b.mirar_hilo("h2")
+        assert b.mensaje().is_empty() && !b.se_ve(CHIP_HILO)
+        b.mirar_hilo("h")
+        assert b.mensaje() == t && b.se_ve(CHIP_HILO)
+        assert hilos_escritos(b.mesa.app, t)[0].titulo == "Dos"
+    }
+}
