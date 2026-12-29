@@ -8,6 +8,8 @@ void sin_evento(void);
 void probar_portal(void);
 void probar_dbus(void);
 void probar_x11(void);
+void pulsar_video(void);
+void comprobar_video(int minimo);
 void probar_tinta(void);
 void probar_flotante(GtkWidget *ventana);
 void probar_capa(GtkWidget *entrada);

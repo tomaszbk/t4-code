@@ -81,6 +81,7 @@ static void llenar(T4Instante *foto, int64_t ms) {
     CGContextFillRect(c, CGRectMake(0,0,128,96));
     CGImageRef imagen = CGBitmapContextCreateImage(c);
     CGContextRelease(c);
+    foto.cuadro = CFBridgingRelease(CGImageRetain(imagen));
     foto.jpeg = codificar(imagen, NO);
     foto.marco = CGRectMake(-800,100,64,48);
     foto.puntero = CGPointMake(-764,126);
@@ -326,18 +327,73 @@ static void probarContrato(void) {
     assert(ordenar(@{@"tipo":@"cerrar"}));
 }
 
+static void comprobarVideo(NSString *nombre, int minimo) {
+    NSDictionary *d = esperar(@"video");
+    assert([d[@"mime"] isEqual:@"video/mp4"] && [d[@"duracionMs"] intValue] >= minimo);
+    NSString *ruta = d[@"ruta"];
+    assert([ruta.lastPathComponent isEqual:nombre]);
+    struct stat info;
+    assert(!stat(ruta.fileSystemRepresentation, &info) && (info.st_mode & 0777) == 0600 && info.st_size > 0);
+    NSData *datos = [NSData dataWithContentsOfFile:ruta];
+    for (NSString *marca in @[@"ftyp", @"moov", @"mdat", @"avc1"])
+        assert([datos rangeOfData:[marca dataUsingEncoding:NSASCIIStringEncoding] options:0 range:NSMakeRange(0,datos.length)].location != NSNotFound);
+    printf("OK · %s, H.264, %d ms, %ld bytes\n", nombre.UTF8String, [d[@"duracionMs"] intValue], (long)info.st_size);
+}
+
+static void probarVideo(void) {
+    NSString *dir = [carpeta stringByAppendingPathComponent:@"clips"];
+    assert((ordenar(@{@"tipo":@"abrir", @"sesion":@"clips", @"sinMicro":@YES, @"carpeta":dir})));
+    NSButton *boton = [actual valueForKey:@"grabar"];
+    assert(boton.enabled && [boton.toolTip isEqual:@"Record screen"]);
+    T4Fuente *fuente = [T4Fuente new];
+    fuente.ventana = 42;
+    fuente.nombre = @"Synthetic";
+    [actual setValue:fuente forKey:@"fuente"];
+    [actual setValue:@YES forKey:@"grabarAlCompartir"];
+    [actual empezarFotos];
+    assert([esperar(@"pantalla")[@"si"] boolValue]);
+    assert([boton.toolTip isEqual:@"Stop recording"]);
+    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.55]];
+    [actual grabar:nil];
+    comprobarVideo(@"clip-1.mp4", 500);
+    assert(boton.enabled && [boton.toolTip isEqual:@"Record screen"] && !siguiente());
+    [actual fotografiar:nil];
+    assert(esperar(@"foto")[@"ruta"]);
+    [actual grabar:nil];
+    assert(ordenar(@{@"tipo":@"terminar"}));
+    assert([esperar(@"pantalla")[@"alTerminar"] boolValue]);
+    comprobarVideo(@"clip-2.mp4", 100);
+    esperar(@"fin");
+    assert(ordenar(@{@"tipo":@"cerrar"}));
+
+    dir = [carpeta stringByAppendingPathComponent:@"cancelar"];
+    assert((ordenar(@{@"tipo":@"abrir", @"sesion":@"cancelar", @"sinMicro":@YES, @"carpeta":dir})));
+    [actual setValue:[T4Fuente new] forKey:@"fuente"];
+    [actual empezarFotos];
+    esperar(@"pantalla");
+    [actual grabar:nil];
+    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.3]];
+    [actual cancelar:nil];
+    esperar(@"cancelar");
+    dispatch_sync([actual valueForKey:@"imagenes"], ^{});
+    assert(!siguiente() && ![NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:NULL].count);
+    assert(ordenar(@{@"tipo":@"cerrar"}));
+}
+
 int main(void) {
     @autoreleasepool {
         char directorio[] = "/tmp/t4-voz-test.XXXXXX";
         assert(mkdtemp(directorio));
         carpeta = [NSString stringWithUTF8String:directorio];
         [NSApplication sharedApplication];
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
         prepararDobles();
         probarFrases();
         probarMonitores();
         probarFotos();
         probarAcople();
         probarContrato();
+        probarVideo();
         assert([NSFileManager.defaultManager removeItemAtPath:carpeta error:NULL]);
         puts("OK: audio, fotos, privacidad, barra, contrato, cierre y reapertura");
     }

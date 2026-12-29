@@ -184,8 +184,28 @@ pub fn App.agregar_voz(mut s: App) needs { std.sys.Fs, std.sys.Clock, std.sys.Ra
     }
     let actual = s.borrador_de == clave
     let b = if actual { s.borrador.clone() } else { s.borrador_guardado(clave) }
-    let cupo = CupoAdjuntos {}
+    let cupo = cupo_del_servidor(s, servidor)
     for p in b.adjuntos { cupo.contar(p.adjunto) }
+    // Reservar lugar antes de consumir las marcas. Si no entran los clips
+    // la sesión sigue disponible para reintentar desde la revisión.
+    let clips: Vec<Pendiente> = []
+    for video in s.voz.videos {
+        let a = datos_del_adjunto(video.ruta, "") ?? {
+            s.voz.error = "Could not open the recorded video"
+            s.modal = .Voz
+            return
+        }
+        let ext = if video.mime == "video/mp4" { "mp4" } else { "webm" }
+        a.nombre = "clip-${clips.len() + 1}.$ext"
+        let motivo = cupo.error(a)
+        if a.mime != video.mime || a.imagen || !motivo.is_empty() {
+            s.voz.error = if motivo.is_empty() { "Invalid video file" } else { motivo }
+            s.modal = .Voz
+            return
+        }
+        cupo.contar(a)
+        clips.push(Pendiente { clave: s.clave_nueva(), ruta: video.ruta.clone(), adjunto: a, por_subir: true, contexto: "file_${uuid()}" })
+    }
     let (fotos, referencias, perdidas): (Vec<MarcaVoz>, Vec<str>, u64) = ([], [], 0)
     for f in move std.mem.take(mut s.voz.cuaderno.fotos) {
         let a = datos_del_adjunto(f.ruta, "") ?? { perdidas += 1; continue }
@@ -202,8 +222,14 @@ pub fn App.agregar_voz(mut s: App) needs { std.sys.Fs, std.sys.Clock, std.sys.Ra
     }
     s.voz.cuaderno.fotos = move fotos
     let conservar = [f.ruta.clone() for f in s.voz.cuaderno.fotos]
-    s.retirar_voz.push(RestosVoz { carpeta: s.voz.carpeta.clone(), conservar: move conservar })
     let texto = s.voz.cuaderno.texto_con_marcas(referencias)
+    for p in move clips {
+        if !texto.is_empty() && !texto.ends_with("\n") { texto.push("\n") }
+        texto.push(p.referencia_archivo())
+        conservar.push(p.ruta.clone())
+        b.adjuntos.push(move p)
+    }
+    s.retirar_voz.push(RestosVoz { carpeta: s.voz.carpeta.clone(), conservar: move conservar })
     if texto.is_empty() { s.aviso = "No notes to add" } else {
         if !b.texto.is_empty() && !b.texto.ends_with("\n") { b.texto.push("\n") }
         b.texto.push(texto)
@@ -226,7 +252,7 @@ pub fn App.agregar_voz(mut s: App) needs { std.sys.Fs, std.sys.Clock, std.sys.Ra
             s.aviso = "Added to ${s.voz.titulo}"
         }
     }
-    if !s.voz.error.is_empty() { s.aviso = "Part of what you said could not be turned into text" }
+    if !s.voz.error.is_empty() { s.aviso = s.voz.error.clone() }
     else if perdidas > 0 { s.aviso = "$perdidas screenshots could not be added" }
     if s.equipo(servidor) is .Some(i) && s.equipos[i].enlace is .EnLinea { s.subir_recuperados(servidor) }
     if s.modal is .Voz { s.modal = .Ninguno }

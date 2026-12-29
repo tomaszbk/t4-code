@@ -59,8 +59,12 @@ La barra usa GTK 3, json-c, AT-SPI y GStreamer. Para grabar, hacen falta los paq
 `gstreamer1.0-plugins-good` y `gstreamer1.0-pulseaudio`, con PulseAudio o la compatibilidad de PipeWire.
 Si no se puede abrir el micrófono, se puede escribir en la misma barra. El modo de solo texto nunca abre el micrófono.
 
-**Share window** comparte una sola ventana. En Wayland se necesitan `gstreamer1.0-pipewire`, PipeWire y un portal
-`xdg-desktop-portal` que permita elegir ventanas e identificar su tipo. Si solo permite monitores, T4 rechaza la captura.
+**Record screen** usa `ffmpeg` con libx264 (MP4) o libvpx (WebM). Elegí la fuente y volvé a tocar el botón para
+guardar el clip sin cerrar las notas. El video es silencioso y la voz se transcribe por separado. Al llegar a unos
+45 MB, pausar o dejar de compartir, se guarda el clip. **Done** agrega los clips y las capturas al borrador.
+
+**Share screen** comparte la fuente elegida. En Wayland se necesitan `gstreamer1.0-pipewire`, PipeWire y un portal
+`xdg-desktop-portal` que permita elegir ventanas e identificar su tipo. Se puede elegir una sola ventana o pantalla.
 El compositor decide dónde queda la barra y si se mantiene adelante. En X11 se usa XComposite y la lista de ventanas
 del gestor de escritorio. **Draw** abre una imagen fija para marcar con lápiz, flecha o recuadro. Se adjunta 1,5 segundos
 después del último trazo. **Pause** detiene el micrófono y deja de compartir. Para volver a compartir elegí la ventana otra vez.
@@ -70,7 +74,7 @@ En X11, la guía y el control necesitan poder identificar la ventana y revisar s
 avisa y no entrega fotos a Freefall. En Wayland el portal no permite comprobar la identidad y los campos de la ventana.
 Antes de compartir, quitá de vista la información sensible.
 
-Para probar sin usar el escritorio real, instalá `xvfb xauth dbus` y corré `BLOOD_CC=clang-19 linux/pruebas-voz/probar.sh`.
+Para probar sin usar el escritorio real, instalá `xvfb xauth dbus ffmpeg` y corré `BLOOD_CC=clang-19 linux/pruebas-voz/probar.sh`.
 La prueba crea su propio escritorio virtual, bus de sesión y datos temporales. El audio y el video son sintéticos.
 
 ## Adjuntar archivos

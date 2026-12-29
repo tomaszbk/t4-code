@@ -242,6 +242,12 @@ static gboolean actualizar(void *datos) {
     return G_SOURCE_CONTINUE;
 }
 
+void x11_ritmo(void) {
+    if (!fuente.id) return;
+    if (fuente.reloj) g_source_remove(fuente.reloj);
+    fuente.reloj = g_timeout_add(video_grabando() ? 100 : 450, actualizar, NULL);
+}
+
 static void elegir(GtkDialog *dialogo, gint respuesta, void *datos) {
     (void)dialogo; (void)datos;
     int i = gtk_combo_box_get_active(GTK_COMBO_BOX(fuente.lista));
@@ -266,7 +272,7 @@ static void elegir(GtkDialog *dialogo, gint respuesta, void *datos) {
     fuente.pid = o.pid;
     fuente.titulo = g_strdup_printf("Sharing · %s", titulo);
     barra_pantalla("Checking window…", NULL);
-    fuente.reloj = g_timeout_add(450, actualizar, NULL);
+    x11_ritmo();
     x11_capturar(NULL);
 }
 

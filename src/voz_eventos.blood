@@ -10,9 +10,10 @@ priv fn numero_voz(c: std.json.Cursor, clave: str) -> u64 {
 priv fn archivo_voz(carpeta: str, ruta: str, sufijo: str) -> str needs { std.sys.Fs } {
     if !carpeta.starts_with("/") || !ruta.ends_with(sufijo) || ruta.contains("\u{0}") ||
         !ruta.starts_with("$carpeta/") || std.path.normalize(ruta) != ruta || (std.path.parent(ruta) ?? "") != carpeta { return "" }
+    let tope = if sufijo is ".mp4" | ".webm" { TOPE_ARCHIVO } else { 16_777_216 }
     try {
         let st = std.sys.Fs.stat(ruta)?
-        if st.kind != .File || st.nlink != 1 || (st.mode & 0o077) != 0 || st.len == 0 || st.len > 16_777_216 { return "" }
+        if st.kind != .File || st.nlink != 1 || (st.mode & 0o077) != 0 || st.len == 0 || st.len > tope { return "" }
     } catch { std.sys.IoError { .. } => return "" }
     ruta.clone()
 }
@@ -67,12 +68,29 @@ priv fn App.recibir_foto(mut s: App, c: std.json.Cursor, ms: u64) needs { std.sy
         if manual { s.voz.error = "Could not capture the selection" }
         return
     }
-    if s.voz.cuaderno.fotos.len() >= TOPE_ADJUNTOS {
-        s.voz.error = "Up to $TOPE_ADJUNTOS images per draft"
+    if s.voz.cuaderno.fotos.len() + s.voz.videos.len() >= TOPE_ADJUNTOS {
+        s.voz.error = "Up to $TOPE_ADJUNTOS attachments per draft"
         return
     }
     s.voz.cuaderno.marcar(MarcaVoz { ms: cuando, ruta, manual, seleccion })
     if manual { s.voz.aviso = "Screenshot added" }
+}
+
+// El adaptador entrega sólo clips cerrados. También pueden llegar mientras
+// se vacía el micrófono o después de soltar la fuente, siempre antes de fin.
+priv fn App.recibir_video(mut s: App, c: std.json.Cursor) needs { std.sys.Fs } {
+    if s.voz.dictado || !(s.voz.fase is .Grabando) { return }
+    let mime = txt(c, "mime")
+    let ext = match mime { "video/mp4" => ".mp4", "video/webm" => ".webm", _ => return }
+    let ruta = archivo_voz(s.voz.carpeta, txt(c, "ruta"), ext)
+    if ruta.is_empty() { s.voz.error = "Could not read this video"; return }
+    for v in s.voz.videos { if v.ruta == ruta { return } }
+    if s.voz.videos.len() + s.voz.cuaderno.fotos.len() >= TOPE_ADJUNTOS {
+        s.voz.error = "Up to $TOPE_ADJUNTOS attachments per draft"
+        return
+    }
+    s.voz.videos.push(VideoVoz { ruta, mime, duracion_ms: numero_voz(c, "duracionMs") })
+    s.voz.aviso = if s.voz.videos.len() == 1 { "Video added" } else { "${s.voz.videos.len()} videos added" }
 }
 
 /// Un cambio de ventana, una pausa o el fin del audio revocan la aprobación.
@@ -99,6 +117,7 @@ pub fn App.evento_voz(mut s: App, json: str) needs { std.sys.Fs, std.sys.Clock, 
         },
         "audio" => s.recibir_audio(c, ms),
         "foto" => s.recibir_foto(c, ms),
+        "video" => s.recibir_video(c),
         "nota" => if s.voz.fase is .Grabando && !s.voz.dictado { s.frase_voz(txt(c, "texto"), ms, ms) },
         "pantalla" => {
             s.frenar_vision()
@@ -226,7 +245,7 @@ pub fn App.tiempo_voz(mut s: App, ahora: u64) needs { std.sys.Fs, std.sys.Random
     if s.voz.cerrar && ahora >= s.voz.fin {
         if s.voz.dictado { s.fallar_voz(VOZ_TIEMPO); return }
         s.voz.fase = .Terminando
-        s.voz.error = "Could not finish recording"
+        s.voz.error = if s.voz.audio.is_empty() { "Could not finish recording" } else { "Part of what you said could not be turned into text" }
         s.voz.audio = []
         s.voz.fotos = []
     }

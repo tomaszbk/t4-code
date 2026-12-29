@@ -19,6 +19,7 @@ static NSString *cadena(id s) { return [s isKindOfClass:NSString.class] ? s : @"
 
 // El directorio abierto queda fijado durante la sesión. Ningún nombre de archivo viene del JSON.
 @interface T4Carpeta : NSObject
+@property (nonatomic, readonly) NSString *ruta;
 - (instancetype)initConRuta:(NSString *)ruta;
 - (NSString *)guardar:(NSData *)datos extension:(NSString *)ext;
 @end
@@ -59,6 +60,103 @@ static NSString *cadena(id s) { return [s isKindOfClass:NSString.class] ? s : @"
         return nil;
     }
     return [_ruta stringByAppendingPathComponent:archivo];
+}
+@end
+
+// En la cola de imágenes se escribe directamente desde el cuadro ya verificado.
+// Los tiempos son los del reloj de captura aunque el codificador salte cuadros.
+@interface T4Video : NSObject
+@property (nonatomic, copy) NSString *ruta;
+@property (nonatomic) int64_t inicio;
+- (BOOL)agregar:(CGImageRef)imagen ms:(int64_t)ms;
+- (void)terminar:(int64_t)ms completo:(void (^)(BOOL))completo;
+- (void)cancelar;
+@end
+
+@implementation T4Video {
+    AVAssetWriter *_archivo;
+    AVAssetWriterInput *_entrada;
+    AVAssetWriterInputPixelBufferAdaptor *_pixeles;
+    int64_t _ultimo;
+    BOOL _fallo, _escrito;
+}
+- (BOOL)abrir:(CGImageRef)imagen {
+    CGFloat x = CGImageGetWidth(imagen), y = CGImageGetHeight(imagen);
+    CGFloat escala = MIN(1., 1280. / MAX(x, y));
+    NSInteger w = MAX(2, 2 * lround(x * escala / 2)), h = MAX(2, 2 * lround(y * escala / 2));
+    NSURL *url = [NSURL fileURLWithPath:_ruta];
+    _archivo = [AVAssetWriter assetWriterWithURL:url fileType:AVFileTypeMPEG4 error:NULL];
+    if (!_archivo) return NO;
+    NSDictionary *ajustes = @{ AVVideoCodecKey:AVVideoCodecTypeH264, AVVideoWidthKey:@(w), AVVideoHeightKey:@(h),
+        AVVideoCompressionPropertiesKey:@{AVVideoAverageBitRateKey:@420000, AVVideoExpectedSourceFrameRateKey:@10,
+                                         AVVideoMaxKeyFrameIntervalKey:@40, AVVideoAllowFrameReorderingKey:@NO} };
+    _entrada = [AVAssetWriterInput assetWriterInputWithMediaType:AVMediaTypeVideo outputSettings:ajustes];
+    _entrada.expectsMediaDataInRealTime = YES;
+    NSDictionary *atributos = @{ (id)kCVPixelBufferPixelFormatTypeKey:@(kCVPixelFormatType_32BGRA),
+        (id)kCVPixelBufferWidthKey:@(w), (id)kCVPixelBufferHeightKey:@(h), (id)kCVPixelBufferCGBitmapContextCompatibilityKey:@YES };
+    _pixeles = [AVAssetWriterInputPixelBufferAdaptor assetWriterInputPixelBufferAdaptorWithAssetWriterInput:_entrada
+                                                                            sourcePixelBufferAttributes:atributos];
+    if (![_archivo canAddInput:_entrada]) return NO;
+    [_archivo addInput:_entrada];
+    if (![_archivo startWriting]) return NO;
+    [_archivo startSessionAtSourceTime:kCMTimeZero];
+    return _pixeles.pixelBufferPool != NULL;
+}
+
+- (BOOL)escribir:(CGImageRef)imagen ms:(int64_t)ms {
+    if (!_archivo && ![self abrir:imagen]) return NO;
+    if (_archivo.status != AVAssetWriterStatusWriting) return NO;
+    if (_escrito && (ms <= _ultimo || !_entrada.readyForMoreMediaData)) return YES;
+    CVPixelBufferRef buffer = NULL;
+    if (CVPixelBufferPoolCreatePixelBuffer(NULL, _pixeles.pixelBufferPool, &buffer) != kCVReturnSuccess) return NO;
+    BOOL ok = NO;
+    if (CVPixelBufferLockBaseAddress(buffer, 0) == kCVReturnSuccess) {
+        size_t w = CVPixelBufferGetWidth(buffer), h = CVPixelBufferGetHeight(buffer);
+        CGColorSpaceRef rgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        CGContextRef c = CGBitmapContextCreate(CVPixelBufferGetBaseAddress(buffer), w, h, 8,
+            CVPixelBufferGetBytesPerRow(buffer), rgb, kCGBitmapByteOrder32Little | (CGBitmapInfo)kCGImageAlphaNoneSkipFirst);
+        CGColorSpaceRelease(rgb);
+        if (c) {
+            CGFloat x = CGImageGetWidth(imagen), y = CGImageGetHeight(imagen);
+            CGFloat escala = MIN(w / x, h / y);
+            CGContextSetRGBFillColor(c, 0, 0, 0, 1);
+            CGContextFillRect(c, CGRectMake(0,0,w,h));
+            CGContextDrawImage(c, CGRectMake((w-x*escala)/2, (h-y*escala)/2, x*escala, y*escala), imagen);
+            CGContextRelease(c);
+            ok = YES;
+        }
+        CVPixelBufferUnlockBaseAddress(buffer, 0);
+    }
+    if (ok) ok = [_pixeles appendPixelBuffer:buffer withPresentationTime:CMTimeMake(ms, 1000)];
+    CVPixelBufferRelease(buffer);
+    if (ok) { _escrito = YES; _ultimo = ms; }
+    return ok;
+}
+- (BOOL)agregar:(CGImageRef)imagen ms:(int64_t)ms {
+    if (_fallo || ![self escribir:imagen ms:ms]) { _fallo = YES; return NO; }
+    struct stat st;
+    return stat(_ruta.fileSystemRepresentation, &st) || st.st_size < 45000000;
+}
+- (void)cancelar {
+    if (_archivo.status == AVAssetWriterStatusWriting) [_archivo cancelWriting];
+    unlink(_ruta.fileSystemRepresentation);
+}
+- (void)terminar:(int64_t)ms completo:(void (^)(BOOL))completo {
+    if (_fallo || !_escrito || _archivo.status != AVAssetWriterStatusWriting) {
+        [self cancelar];
+        completo(NO);
+        return;
+    }
+    [_archivo endSessionAtSourceTime:CMTimeMake(MAX(ms, _ultimo + 1), 1000)];
+    [_entrada markAsFinished];
+    [_archivo finishWritingWithCompletionHandler:^{
+        struct stat st;
+        const char *ruta = self->_ruta.fileSystemRepresentation;
+        BOOL ok = self->_archivo.status == AVAssetWriterStatusCompleted && !chmod(ruta, 0600) &&
+            !stat(ruta, &st) && st.st_size > 0 && st.st_size <= 50000000;
+        if (!ok) unlink(ruta);
+        completo(ok);
+    }];
 }
 @end
 
@@ -471,6 +569,7 @@ static NSData *codificar(CGImageRef imagen, BOOL png) {
 @property (nonatomic) CGRect marco;
 @property (nonatomic) CGWindowID ventana;
 @property (nonatomic, strong) NSData *jpeg;
+@property (nonatomic, strong) id cuadro; // CGImage transitoria, nunca se guarda en el historial
 @property (nonatomic, copy) NSArray<T4Trazo *> *tinta;
 @property (nonatomic) BOOL usada, guia;
 @property (nonatomic, strong) NSData *png;
@@ -686,7 +785,8 @@ static NSColor *colorVoz(unsigned rgb) {
     BOOL aceptar = self.action == @selector(terminar:) || (self.action == @selector(confirmar:) && self.tag == 1);
     if (aceptar || (_sobre && self.enabled) || self.state == NSControlStateValueOn) {
         CGFloat alpha = _sobre ? 0.14 : 0.09;
-        [[NSColor.labelColor colorWithAlphaComponent:alpha] setFill];
+        BOOL grabando = self.action == @selector(grabar:) && self.state == NSControlStateValueOn;
+        [[(grabando ? NSColor.systemRedColor : NSColor.labelColor) colorWithAlphaComponent:grabando ? 0.16 : alpha] setFill];
         CGFloat radio = NSWidth(self.bounds) == NSHeight(self.bounds) ? NSHeight(self.bounds) / 2 : 7;
         [[NSBezierPath bezierPathWithRoundedRect:self.bounds xRadius:radio yRadius:radio] fill];
     }
@@ -793,6 +893,11 @@ enum { ANCHO = 496 };
     T4PanelVoz *_barra, *_panelTinta;
     T4Lienzo *_lienzo;
     NSTextField *_estadoMicro, *_agente, *_notas, *_entrada, *_aviso, *_destino;
+    NSButton *_grabar;
+    T4Video *_video;
+    id _cuadro;
+    BOOL _grabarAlCompartir, _guardandoVideo;
+    NSUInteger _numeroVideo;
     NSButton *_pausar, *_compartir, *_foto, *_deshacer, *_controlar, *_aprobar, *_rechazar, *_listo, *_anotar, *_parar;
     BOOL _integrada, _oscuro, _ubicada;
     NSArray<NSButton *> *_herramientas;
@@ -882,7 +987,7 @@ enum { ANCHO = 496 };
     _nivel = [[T4NivelVoz alloc] initWithFrame:NSMakeRect(27,12,32,16)];
     [f addSubview:_nivel];
     _estadoMicro = etiqueta(f, NSMakeRect(66,11,122,18), @"Starting…", 12, NO);
-    _notas = etiqueta(f, NSMakeRect(192,11,114,18), @"", 12, NO);
+    _notas = etiqueta(f, NSMakeRect(192,11,82,18), @"", 12, NO);
     _notas.hidden = _dictado;
     _agente = etiqueta(f, NSMakeRect(12,0,472,18), @"", 12, NO);
     _entrada = [[NSTextField alloc] initWithFrame:NSMakeRect(13,44,434,23)];
@@ -897,6 +1002,8 @@ enum { ANCHO = 496 };
     [f addSubview:_entrada];
     _anotar = boton(f, NSMakeRect(458,37,28,28), @"", @"arrow.up", @"Add text (Return)", self, @selector(anotar:));
     if (!_dictado) {
+        if (!_reunion)
+            _grabar = boton(f, NSMakeRect(276,6,28,28), @"", @"record.circle", @"Record screen", self, @selector(grabar:));
         _compartir = boton(f, NSMakeRect(307,6,62,28), @"Share", nil, @"Choose what to share", self, @selector(compartir:));
         _foto = boton(f, NSMakeRect(8,70,28,28), @"", @"camera", @"Capture selection", self, @selector(fotografiar:));
         NSMutableArray *lapices = [NSMutableArray array];
@@ -944,6 +1051,12 @@ enum { ANCHO = 496 };
     _compartir.title = _eligiendo ? @"Cancel" : _fuente ? @"End share" : @"Share…";
     _compartir.enabled = !_pausa && !_terminando;
     _compartir.accessibilityLabel = _compartir.toolTip = _eligiendo ? @"Cancel selection" : _fuente ? @"Stop sharing" : @"Choose what to share";
+    BOOL grabando = _video && !_guardandoVideo;
+    _grabar.enabled = !_pausa && !_terminando && !_guardandoVideo && !_eligiendo && (!_fuente || activa);
+    _grabar.accessibilityLabel = _grabar.toolTip = grabando ? @"Stop recording" : _guardandoVideo ? @"Saving video…" : @"Record screen";
+    _grabar.image = [NSImage imageWithSystemSymbolName:grabando ? @"stop.fill" : @"record.circle" accessibilityDescription:_grabar.toolTip];
+    _grabar.state = grabando ? NSControlStateValueOn : NSControlStateValueOff;
+    _grabar.contentTintColor = grabando ? NSColor.systemRedColor : NSColor.secondaryLabelColor;
     _foto.enabled = activa;
     _deshacer.enabled = activa && _lienzo.trazos.count;
     _controlar.title = _control ? @"Control on" : @"Control off";
@@ -1118,6 +1231,8 @@ enum { ANCHO = 496 };
 
 - (void)abrir {
     [self armarBarra];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(cancelar:)
+        name:NSWindowWillCloseNotification object:_barra];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(cambiaronPantallas:)
         name:NSApplicationDidChangeScreenParametersNotification object:nil];
     _micro = [T4Micro new];
@@ -1239,17 +1354,79 @@ enum { ANCHO = 496 };
     [_panelTinta setFrame:marco display:YES];
     if (!_panelTinta.isVisible) [_panelTinta orderFrontRegardless];
 }
+- (void)ritmoFotos {
+    [_intervalo invalidate];
+    __weak T4Voz *debil = self;
+    _intervalo = [NSTimer timerWithTimeInterval:_video && !_guardandoVideo ? 0.1 : 0.35 repeats:YES block:^(NSTimer *timer) {
+        (void)timer;
+        [debil capturar];
+    }];
+    [NSRunLoop.mainRunLoop addTimer:_intervalo forMode:NSRunLoopCommonModes];
+}
+
+- (void)detenerVideo {
+    _grabarAlCompartir = NO;
+    T4Video *video = _video;
+    if (!video || _guardandoVideo) return;
+    _guardandoVideo = YES;
+    int64_t duracion = MAX(100, self.ms - video.inicio);
+    if (_intervalo) [self ritmoFotos];
+    [self actualizar];
+    dispatch_async(_imagenes, ^{
+        [video terminar:duracion completo:^(BOOL ok) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (self->_cerrada || self->_video != video) {
+                    unlink(video.ruta.fileSystemRepresentation);
+                    return;
+                }
+                self->_video = nil;
+                self->_guardandoVideo = NO;
+                if (ok) [self emitir:@{@"tipo":@"video", @"ruta":video.ruta, @"duracionMs":@(duracion), @"mime":@"video/mp4"}];
+                else [self error:@"Could not save the video. Check available disk space."];
+                [self actualizar];
+                [self finalizar];
+            });
+        }];
+    });
+}
+
+- (void)cuadroVideo:(int64_t)ms {
+    T4Video *video = _video;
+    id cuadro = _cuadro;
+    if (!video || _guardandoVideo || !cuadro) return;
+    dispatch_async(_imagenes, ^{
+        if (![video agregar:(__bridge CGImageRef)cuadro ms:ms])
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (self->_video == video) [self detenerVideo];
+            });
+    });
+}
+
+- (void)grabar:(id)sender {
+    (void)sender;
+    if (_dictado || _reunion || _cerrada || _pausa || _terminando || _guardandoVideo || _eligiendo) return;
+    if (_video) { [self detenerVideo]; return; }
+    if (!_fuente) {
+        _grabarAlCompartir = YES;
+        [self compartir:nil];
+        return;
+    }
+    if (!_comparte || _bloqueo || !_cuadro) return;
+    _grabarAlCompartir = NO;
+    _video = [T4Video new];
+    _video.inicio = self.ms;
+    NSString *nombre = [NSString stringWithFormat:@"clip-%lu.mp4", (unsigned long)++_numeroVideo];
+    _video.ruta = [_carpeta.ruta stringByAppendingPathComponent:nombre];
+    [self cuadroVideo:0];
+    [self ritmoFotos];
+    [self actualizar];
+}
 - (void)empezarFotos {
     _eligiendo = NO;
     _lienzo.herramienta = T4Puntero;
     [_panelTinta orderOut:nil];
     _panelTinta.ignoresMouseEvents = YES;
-    __weak T4Voz *debil = self;
-    _intervalo = [NSTimer timerWithTimeInterval:0.35 repeats:YES block:^(NSTimer *timer) {
-        (void)timer;
-        [debil capturar];
-    }];
-    [NSRunLoop.mainRunLoop addTimer:_intervalo forMode:NSRunLoopCommonModes];
+    [self ritmoFotos];
     [self actualizar];
     [self capturar];
 }
@@ -1345,6 +1522,8 @@ enum { ANCHO = 496 };
     [_panelTinta orderOut:nil];
 }
 - (void)soltarPantalla:(BOOL)olvidar {
+    [self detenerVideo];
+    _cuadro = nil;
     _seleccion++;
     _turno++;
     _ocupada = NO;
@@ -1399,7 +1578,10 @@ enum { ANCHO = 496 };
     foto.marco = marco;
     foto.ventana = fuente.ventana;
     if (foto.guia) foto.png = codificar(imagen, YES);
-    else foto.jpeg = codificar(imagen, NO);
+    else {
+        foto.cuadro = objeto;
+        foto.jpeg = codificar(imagen, NO);
+    }
     return foto.png || foto.jpeg ? nil : @"Could not prepare the screenshot.";
 }
 
@@ -1425,6 +1607,8 @@ enum { ANCHO = 496 };
                     return;
                 }
                 if (![self->_bloqueo isEqual:error]) {
+                    [self detenerVideo];
+                    self->_cuadro = nil;
                     self->_bloqueo = error;
                     [self ocultarTinta];
                     self->_historial.fotos.lastObject.hasta = MIN(self.ms, self->_historial.fotos.lastObject.hasta);
@@ -1452,6 +1636,10 @@ enum { ANCHO = 496 };
             if (pedido) {
                 [self guardar:foto pedido:pedido tinta:nil];
             } else {
+                self->_cuadro = foto.cuadro;
+                foto.cuadro = nil;
+                if (self->_grabarAlCompartir) [self grabar:nil];
+                else if (self->_video) [self cuadroVideo:foto.ms - self->_video.inicio];
                 [self->_historial agregar:foto];
                 if (self->_pedidoFF) [self capturar];
             }
@@ -1565,6 +1753,8 @@ enum { ANCHO = 496 };
     if (_pausa == si || _terminando) return;
     _pausa = si;
     if (si) {
+        [self detenerVideo];
+        _cuadro = nil;
         [self guardarTinta];
         if (_eligiendo) [self soltarPantalla:YES];
         [self ocultarTinta];
@@ -1588,13 +1778,14 @@ enum { ANCHO = 496 };
 }
 - (void)pausar:(id)sender { (void)sender; [self pausa:!_pausa]; }
 - (void)cancelar:(id)sender {
-    (void)sender;
+    if (_cerrada) return;
+    if ([sender isKindOfClass:NSNotification.class]) _barra = nil;
     [novedades removeAllObjects];
     [self emitir:@{@"tipo":@"cancelar"}];
     [self cerrar];
 }
 - (void)finalizar {
-    if (!_terminando || !_finMicro || _guardando || _fin || _cerrada) return;
+    if (!_terminando || !_finMicro || _guardando || _video || _fin || _cerrada) return;
     _fin = YES;
     [self emitir:@{@"tipo":@"fin"}];
 }
@@ -1628,7 +1819,10 @@ enum { ANCHO = 496 };
 - (void)cerrar {
     if (_cerrada) return;
     _cerrada = YES;
-    [NSNotificationCenter.defaultCenter removeObserver:self name:NSApplicationDidChangeScreenParametersNotification object:nil];
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+    T4Video *video = _video;
+    _video = nil;
+    if (video) dispatch_async(_imagenes, ^{ [video cancelar]; });
     [_medir invalidate];
     [self soltarPantalla:YES];
     [_barra close];

@@ -19,7 +19,7 @@ aislado() {
 aislado ./puente
 pruebas=$raiz/linux/pruebas-voz
 "$cc" -std=gnu17 -Wall -Wextra -Werror "$pruebas/sesion.c" "$pruebas/capa.c" "$pruebas/x11.c" "$pruebas/tinta.c" \
-    "$pruebas/portal.c" "$raiz/linux/voz/pantalla.c" "$raiz/linux/voz/micro.c" "$raiz/linux/voz/archivos.c" -Wl,--wrap=gst_parse_launch \
+    "$pruebas/portal.c" "$raiz/linux/voz/pantalla.c" "$raiz/linux/voz/video.c" "$raiz/linux/voz/micro.c" "$raiz/linux/voz/archivos.c" -Wl,--wrap=gst_parse_launch \
     $(pkg-config --cflags --libs gtk+-3.0 gio-unix-2.0 \
     json-c gstreamer-app-1.0 gstreamer-video-1.0 x11 x11-xcb xcb xcomposite) -lm -ldl -o sesion
 cat > bus.conf <<P
@@ -31,7 +31,17 @@ cat > bus.conf <<P
   </policy>
 </busconfig>
 P
-aislado dbus-run-session --config-file="$tmp/bus.conf" -- env T4_BUS_AISLADO=1 ./sesion
+# En la última prueba el proceso deja de leer antes del primer cuadro.
+# El botón de cancelar debe seguir respondiendo aun con el tubo lleno.
+mkdir bin
+real=$(command -v ffmpeg)
+cat >bin/ffmpeg <<EOF
+#!/bin/sh
+if [ -f sin-lectura ] && [ "\$2" != "-encoders" ]; then exec sleep 6; fi
+exec "$real" "\$@"
+EOF
+chmod +x bin/ffmpeg
+PATH="$tmp/bin:$PATH" aislado dbus-run-session --config-file="$tmp/bus.conf" -- env T4_BUS_AISLADO=1 ./sesion
 "$cc" -std=gnu17 -Wall -Wextra -Werror "$pruebas/campos.c" "$raiz/linux/voz/campos.c" \
     $(pkg-config --cflags --libs gtk+-3.0 json-c atspi-2 gstreamer-app-1.0) -o campos
 aislado dbus-run-session --config-file="$tmp/bus.conf" -- ./campos

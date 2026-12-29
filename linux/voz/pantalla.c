@@ -18,6 +18,7 @@ static unsigned total;
 static size_t bytes;
 static Cuadro ultimo;
 static int64_t limite;
+static gboolean falta_png;
 static void (*al_compartir)(void);
 
 cairo_surface_t *lienzo(int ancho, int alto) {
@@ -61,17 +62,27 @@ static void agregar(Cuadro c, GBytes *png) {
     *f = (Foto){png, c.ms, c.ms, c.ventana, c.ancho, c.alto, -1};
 }
 
+// La frecuencia del video no debe multiplicar el trabajo de comprimir
+// PNG en GTK ni reducir a unos segundos el historial de las notas.
+static gboolean actualizar_historial(void) {
+    if (!falta_png) return TRUE;
+    GBytes *png = comprimir(ultimo);
+    if (!png) return FALSE;
+    agregar(ultimo, png);
+    falta_png = FALSE;
+    return TRUE;
+}
+
 void recibir(Cuadro cuadro, const char *nombre, const char *aviso) {
     if (voz.fin || voz.pausa) { cairo_surface_destroy(cuadro.imagen); return; }
-    GBytes *png = comprimir(cuadro);
-    if (!png) {
-        cairo_surface_destroy(cuadro.imagen);
+    if (ultimo.imagen) cairo_surface_destroy(ultimo.imagen);
+    ultimo = cuadro;
+    falta_png = TRUE;
+    if (video_grabando() && total && cuadro.ms - historial[total - 1].hasta < 350) return;
+    if (!actualizar_historial()) {
         falla_pantalla("Could not encode this screenshot.");
         return;
     }
-    if (ultimo.imagen) cairo_surface_destroy(ultimo.imagen);
-    ultimo = cuadro;
-    agregar(cuadro, png);
     if (!voz.compartiendo) {
         voz.compartiendo = TRUE;
         si_no("pantalla", TRUE);
@@ -92,7 +103,10 @@ Cuadro ultimo_cuadro(void) {
 
 void dejar_pantalla(gboolean conservar) {
     al_compartir = NULL;
+    video_detener(FALSE);
     anotar_cerrar(conservar);
+    if (conservar && !actualizar_historial()) error("Could not encode the last screenshot.");
+    falta_png = FALSE;
     if (voz.compartiendo) limite = ahora();
     x11_cerrar();
     portal_cerrar();
@@ -180,6 +194,8 @@ void foto(const char *pedido, int64_t ms) {
         else enviar(pedido, NULL, 0);
         return;
     }
+    // El portal puede no emitir más cuadros después del último cambio.
+    if (!actualizar_historial()) { enviar(pedido, NULL, 0); return; }
     if (!*pedido) {
         if (voz.compartiendo && total && !voz.pausa && !voz.fin) enviar("", &historial[total - 1], ms);
         else enviar("", NULL, 0);

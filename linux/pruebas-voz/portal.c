@@ -31,6 +31,12 @@ void probar_portal(void) {
     gst_caps_unref(caps);
     gst_buffer_unref(b);
     leer_evento("pantalla");
+    // KWin no vuelve a entregar nada mientras no cambien los píxeles.
+    pulsar_video();
+    procesar(1050);
+    pulsar_video();
+    comprobar_video(1000);
+    assert(voz.compartiendo && !voz.fin);
     foto("ff-portal", ahora());
     assert(!json_object_object_get(leer_evento("foto"), "ruta"));
     // Diez segundos sin cambios ni keepalive. La misma imagen puede

@@ -17,6 +17,7 @@ Sesion voz;
 static char *sesion, *carpeta, *solicitud;
 static int directorio = -1;
 static unsigned archivo;
+static GtkWidget *grabar;
 static GtkWidget *micro, *medidor, *agente, *notas, *mensaje, *respuesta, *scroll;
 static GtkWidget *entrada, *escribir, *pausa, *listo, *pantalla, *camara, *lapiz, *control;
 static GtkWidget *confirmacion, *pregunta, *fuente, *advertencia, *acciones;
@@ -174,6 +175,7 @@ void barra_pantalla(const char *nombre, const char *aviso) {
     gboolean disponible = voz.compartiendo || !nombre;
     gtk_widget_set_sensitive(pantalla, disponible);
     gtk_widget_set_sensitive(camara, disponible);
+    if (grabar) gtk_widget_set_sensitive(grabar, disponible && (video_grabando() || !video_pendiente()));
     gtk_widget_set_sensitive(lapiz, disponible);
     gtk_widget_set_sensitive(control, voz.compartiendo && (!aviso || voz.control));
     gtk_widget_set_tooltip_text(control, !voz.compartiendo ? "Share a window first" :
@@ -183,6 +185,45 @@ void barra_pantalla(const char *nombre, const char *aviso) {
     gtk_widget_set_visible(fuente, nombre && *nombre);
     gtk_label_set_text(GTK_LABEL(advertencia), aviso ? aviso : "");
     gtk_widget_set_visible(advertencia, aviso && *aviso);
+}
+
+static gboolean icono_video(GtkWidget *w, cairo_t *cr, void *datos) {
+    (void)datos;
+    cairo_translate(cr, gtk_widget_get_allocated_width(w) / 2., gtk_widget_get_allocated_height(w) / 2.);
+    if (video_grabando()) {
+        cairo_set_source_rgb(cr, 1, .38, .40);
+        cairo_rectangle(cr, -5, -5, 10, 10);
+    } else {
+        cairo_set_source_rgb(cr, .91, .92, .95);
+        cairo_set_line_width(cr, 1.5);
+        cairo_arc(cr, 0, 0, 7, 0, 2 * G_PI);
+        cairo_stroke(cr);
+        cairo_arc(cr, 0, 0, 4, 0, 2 * G_PI);
+    }
+    cairo_fill(cr);
+    return TRUE;
+}
+
+static void alternar_video(void) {
+    if (video_grabando()) video_detener(FALSE);
+    else if (!video_pendiente()) {
+        g_autofree char *ffmpeg = g_find_program_in_path("ffmpeg");
+        if (ffmpeg) compartir_para(video_iniciar);
+        else error("Install FFmpeg to record your screen.");
+    }
+}
+
+void barra_video(void) {
+    if (!grabar) return;
+    gboolean activo = video_grabando();
+    const char *ayuda = activo ? "Stop recording" : video_pendiente() ? "Saving video…" : "Record screen";
+    gtk_widget_set_name(grabar, activo ? "grabando" : "video");
+    gtk_widget_set_tooltip_text(grabar, ayuda);
+    atk_object_set_name(gtk_widget_get_accessible(grabar), ayuda);
+    gtk_widget_set_sensitive(grabar, gtk_widget_get_sensitive(pantalla) && (activo || !video_pendiente()));
+    gtk_widget_queue_draw(grabar);
+    portal_ritmo();
+    x11_ritmo();
 }
 
 static void resolver(gboolean aceptar) {
@@ -243,13 +284,14 @@ void finalizar(void) {
     gtk_widget_set_sensitive(acciones, FALSE);
     gtk_widget_set_sensitive(pausa, FALSE);
     gtk_widget_set_sensitive(listo, FALSE);
-    emitir(evento("fin"));
+    if (!video_pendiente()) emitir(evento("fin"));
 }
 
 static void cancelar(void) {
     if (terminado) return;
     terminado = TRUE;
     rechazar();
+    video_detener(TRUE);
     micro_cerrar(FALSE);
     dejar_pantalla(FALSE);
     gtk_widget_hide(voz.barra);
@@ -284,6 +326,7 @@ static void estilos(void) {
         "button#primario { background: #346bf1; color: white; font-weight: 600; }"
         "button#primario:hover { background: #4277ff; }"
         "button#primario:disabled { background: #444c66; color: #f2f5ff; }"
+        "button#grabando { background: #51292e; border-color: #a44852; }"
         "button#activo { background: #20483c; color: #a1f9d8; }"
         "button#peligro { color: #ffadb4; } button:disabled { opacity: 0.4; }"
         "levelbar trough { padding: 0; background: #343b45; border: none; }"
@@ -382,6 +425,16 @@ static void crear_barra(void) {
     acciones = fila(caja, 6);
     if (!voz.dictado) {
         pantalla = boton(acciones, "Share screen", "Choose what to share", G_CALLBACK(compartir));
+        if (!voz.reunion) {
+            grabar = gtk_button_new();
+            GtkWidget *icono = gtk_drawing_area_new();
+            gtk_widget_set_size_request(icono, 18, 18);
+            g_signal_connect(icono, "draw", G_CALLBACK(icono_video), NULL);
+            gtk_container_add(GTK_CONTAINER(grabar), icono);
+            g_signal_connect(grabar, "clicked", G_CALLBACK(alternar_video), NULL);
+            gtk_box_pack_start(GTK_BOX(acciones), grabar, FALSE, FALSE, 0);
+            barra_video();
+        }
         camara = boton(acciones, "Capture", "Share and attach a screenshot", G_CALLBACK(elegir_captura));
         lapiz = boton(acciones, "Draw", "Share and mark a screenshot with a pen, arrow or box", G_CALLBACK(elegir_dibujo));
         control = boton(acciones, "Control off", "Request or stop desktop control", G_CALLBACK(pedir_control));

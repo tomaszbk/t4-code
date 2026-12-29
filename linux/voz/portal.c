@@ -124,6 +124,12 @@ static gboolean leer(void *datos) {
     return G_SOURCE_CONTINUE;
 }
 
+void portal_ritmo(void) {
+    if (!portal.tubo) return;
+    if (portal.reloj) g_source_remove(portal.reloj);
+    portal.reloj = g_timeout_add(video_grabando() ? 100 : 400, leer, NULL);
+}
+
 static void remoto(GObject *obj, GAsyncResult *r, void *dato) {
     g_autoptr(GUnixFDList) fds = NULL;
     g_autoptr(GVariant) v = g_dbus_proxy_call_with_unix_fd_list_finish(G_DBUS_PROXY(obj), &fds, r, NULL);
@@ -160,7 +166,7 @@ static void remoto(GObject *obj, GAsyncResult *r, void *dato) {
     }
     portal.inicio = ahora();
     portal.eligiendo = FALSE;
-    portal.reloj = g_timeout_add(400, leer, NULL);
+    portal_ritmo();
     mostrar();
 }
 

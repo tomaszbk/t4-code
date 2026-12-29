@@ -913,3 +913,118 @@ test "Voz agrega el dibujo sin dictado al terminar" {
         assert b.mesa.app.borrador.texto == foto.referencia_imagen()
     }
 }
+
+priv fn Banco.video(mut b: Banco, ms: u64, ruta: str, mime: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    b.desde_barra(ms, "\"tipo\":\"video\",\"ruta\":${js(ruta)},\"mime\":${js(mime)},\"duracionMs\":850")
+}
+
+test "Annotate conserva video, captura, texto y última transcripción en el mismo borrador" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-video-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let b = banco_voz(tmp.join("t4.db")?, false)?
+        let dir = b.mesa.app.voz.carpeta.clone()
+        let clip = archivo_barra(dir, "primero.mp4")?
+        let foto = archivo_barra(dir, "marca.png")?
+        b.desde_barra(1, r#""tipo":"pantalla","si":true"#)
+        b.video(900, clip, "video/mp4")
+        b.video(901, clip, "video/mp4")
+        assert b.mesa.app.voz.videos.len() == 1 && b.mesa.app.voz.videos[0].duracion_ms == 850
+        assert b.mesa.app.voz.comparte && b.mesa.app.voz.aviso == "Video added" && b.mesa.app.borrador.vacio()
+        b.decir_en_barra(1000, "Anotación escrita")
+        b.desde_barra(1200, "\"tipo\":\"foto\",\"ruta\":${js(foto)}")
+        let _ = b.grabar("voz.pcm")?
+        b.desde_barra(1600, r#""tipo":"fin""#)
+        assert b.mesa.app.voz.fase is .Terminando && b.mesa.app.borrador.vacio()
+        b.transcribir(.Texto { texto: "Texto hablado" })
+        b.mesa.app.limpiar_voz()
+        let d = b.mesa.app.borrador
+        assert d.texto.contains("Anotación escrita") && d.texto.contains("Texto hablado")
+        assert d.adjuntos.len() == 2 && d.adjuntos[0].adjunto.nombre == "mark-1.png"
+        assert d.texto.contains(d.adjuntos[0].referencia_imagen()) && d.texto.ends_with(d.adjuntos[1].referencia_archivo())
+        let a = d.adjuntos[1].adjunto
+        assert a.nombre == "clip-1.mp4" && a.mime == "video/mp4" && !a.imagen && a.bytes == 4
+        assert std.sys.Fs.exists(clip)? && std.sys.Fs.exists(foto)?
+        let sube = false
+        for o in b.mesa.app.ordenes {
+            if o is .A { encargo: .Preguntar { metodo, carga, .. }, .. } && metodo == "attachments.createUploadUrl" {
+                if carga.contains("clip-1.mp4") { sube = carga.contains(r#""type":"file""#) && carga.contains("video/mp4") }
+            }
+        }
+        assert sube
+        let claves = [p.clave for p in d.adjuntos]
+        b.mesa.app.ordenes.clear()
+        for clave in claves {
+            b.avisar(.Dato { de: .Subida { clave }, valor: "{\"attachmentId\":\"id-$clave\",\"relativeUrl\":\"/subir/$clave\"}", error: "" })
+            b.avisar_de("", .Subido { clave, error: "" })
+        }
+        assert b.mesa.app.ordenes.any { o => o is .Subir { ruta, mime, .. } && ruta == clip && mime == "video/mp4" }
+        let mensaje = b.mesa.app.borrador.mensaje("m", .Ya)
+        assert mensaje.registros.len() == 2 && mensaje.cuerpo().contains(r#""type":"file""#)
+        assert mensaje.cuerpo().contains("clip-1.mp4") && mensaje.cuerpo().contains("mark-1.png")
+        assert mensaje.cuerpo().contains("Texto hablado") && mensaje.cuerpo().contains("Anotación escrita")
+    }
+}
+
+test "Annotate admite videos de hasta 50 MiB sin ampliar el límite de las fotos" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-video-tope-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let b = banco_voz(tmp.join("t4.db")?, false)?
+        let dir = b.mesa.app.voz.carpeta.clone()
+        for nombre in ["justo.mp4", "grande.mp4", "grande.png"] {
+            let ruta = archivo_barra(dir, nombre)?
+            let f = std.sys.Fs.open(ruta, .ReadWrite)?
+            defer { let _ = try std.sys.Fs.close(move f) }
+            let n = if nombre == "grande.mp4" { TOPE_ARCHIVO } else { TOPE_ARCHIVO - 1 }
+            assert std.sys.Fs.write_at(f, n, [0])? == 1
+            if nombre.ends_with(".png") { b.desde_barra(1000, "\"tipo\":\"foto\",\"ruta\":${js(ruta)}") }
+            else { b.video(1000, ruta, "video/mp4") }
+        }
+        assert b.mesa.app.voz.cuaderno.fotos.is_empty() && b.mesa.app.voz.videos.len() == 1
+        b.desde_barra(1200, r#""tipo":"fin""#)
+        assert b.mesa.app.borrador.adjuntos.len() == 1 && b.mesa.app.borrador.adjuntos[0].adjunto.bytes == TOPE_ARCHIVO
+    }
+}
+
+test "Annotate espera fin tras Done y admite varios clips sin texto ni capturas" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-clips-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let b = banco_voz(tmp.join("t4.db")?, false)?
+        let dir = b.mesa.app.voz.carpeta.clone()
+        let rutas = [archivo_barra(dir, "a.mp4")?, archivo_barra(dir, "b.mp4")?, archivo_barra(dir, "c.webm")?]
+        b.video(900, rutas[0], "video/mp4")
+        b.video(1900, rutas[1], "video/mp4")
+        b.mesa.app.terminar_voz()
+        b.mesa.app.revisar_si_listo()
+        assert b.mesa.app.voz.cerrar && b.mesa.app.borrador.vacio()
+        b.video(2900, rutas[2], "video/webm")
+        b.desde_barra(3000, r#""tipo":"fin""#)
+        b.mesa.app.limpiar_voz()
+        let d = b.mesa.app.borrador
+        assert [p.adjunto.nombre.clone() for p in d.adjuntos] == ["clip-1.mp4", "clip-2.mp4", "clip-3.webm"]
+        assert d.adjuntos[2].adjunto.mime == "video/webm" && d.fotos_en_texto(d.texto).len() == 3
+        for ruta in rutas { assert std.sys.Fs.exists(ruta)? }
+    }
+}
+
+test "Annotate descarta clips y archivos incompletos al cancelar y rechaza videos ajenos" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-video-cancelar-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let b = banco_voz(tmp.join("t4.db")?, false)?
+        let dir = b.mesa.app.voz.carpeta.clone()
+        let fuera = archivo_barra(tmp.path(), "fuera.mp4")?
+        let clip = archivo_barra(dir, "a.mp4")?
+        let parcial = archivo_barra(dir, "b.webm")?
+        b.video(900, fuera, "video/mp4")
+        b.video(901, clip, "video/webm")
+        b.video(902, clip, "image/png")
+        assert b.mesa.app.voz.videos.is_empty()
+        b.video(903, clip, "video/mp4")
+        b.desde_barra(1000, r#""tipo":"cancelar""#)
+        b.mesa.app.limpiar_voz()
+        assert b.mesa.app.borrador.vacio() && !std.sys.Fs.exists(clip)? && !std.sys.Fs.exists(parcial)? && std.sys.Fs.exists(fuera)?
+    }
+}
