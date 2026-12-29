@@ -237,3 +237,97 @@ test "citas inline: en un recorte mixto sólo la foto depende del hilo" {
         assert b.mensaje() == "$ref y foto.png y $ref" && b.mesa.app.borrador.cuantas_citas() == 2
     }
 }
+
+test "archivo en línea: torrent en el cursor, envío y burbuja con el mismo nombre" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-torrent-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let nombre = "Sub1nBe5lowZe7ro-53115.torrent"
+        let ruta = tmp.join(nombre)?
+        std.sys.write_text(ruta, "datos")?
+        let b = banco_con_hilo_en(tmp.join("t4.db")?)?
+        let antes = "descarga qbittorrent y pone a descargar "
+        let t = "$antes en downloads"
+        b.escribir("$COMP/campo", "", t)
+        b.mesa.app.escribir_en_el_mensaje(t, antes.len(), antes.len())
+        b.mesa.app.tocar(.Pegar { rutas: [ruta], texto: "" })
+        b.dibujar()
+        let p = b.mesa.app.borrador.adjuntos[0].clone()
+        let ref = p.referencia_archivo()
+        assert ref == "[$nombre](t3-context://v1/file/${p.contexto})" && p.contexto.starts_with("file_")
+        assert b.mensaje() == "$antes$ref en downloads"
+        let chips = b.mesa.app.borrador.fotos_en_texto(b.mensaje())
+        assert chips.len() == 1 && chips[0].archivo && chips[0].desde == antes.len()
+        assert b.se_ve("$COMP/adjuntos/a-${p.clave}/quitar")
+        b.mesa.app.preparar_iconos(1.0)
+        b.dibujar()
+        let nodo = b.escena.slab.v.decl.find(id_de("$COMP/campo/foto-${antes.len()}/icono")) ?? { assert false; return }
+        let imagen = [x.image for x in b.escena.slab.v.decl.images if x.node == nodo]
+        assert imagen.len() == 1 && imagen == [x.1 for x in b.mesa.app.iconos.listos if x.0 == (ClaveIcono { cual: .Archivo, tinta: .Apagado, pt: 14.0 })]
+        b.avisar(.Dato { de: .Subida { clave: p.clave }, valor: r#"{"attachmentId":"doc1","relativeUrl":"/subir/0"}"#, error: "" })
+        b.avisar_de("", .Subido { clave: p.clave, error: "" })
+        let m = b.mesa.app.borrador.mensaje("m", .Ya)
+        assert m.registros.len() == 1 && m.texto == b.mensaje()
+        let r = cur(m.registros[0])
+        assert txt(r, "kind") == "file" && txt(r, "contextId") == p.contexto && txt(r, "attachmentId") == "doc1"
+        assert txt(r, "name") == nombre && txt(r, "mimeType") == p.adjunto.mime
+        assert m.cuerpo().contains(r#""attachments":[{"type":"file","id":"doc1""#)
+        let it = leer_item(cur("{\"id\":\"u\",\"type\":\"user_message\",${m.cuerpo()}}"))?
+        let bs = bloques_del(it)
+        assert bs.len() == 1 && bs[0].texto == "$antes$nombre en downloads"
+        assert bs[0].tramos.len() == 1 && bs[0].tramos[0].archivo && bs[0].destinos.is_empty()
+        if std.sys.Env.var("T4_INLINE_FILES") is .Some(dir) {
+            b.mesa.app.oscuro = true
+            b.avisar(.ItemPuesto { hilo: "h", item: it })
+            assert b.foto("$dir/composer-inline-file.png", 1120.0, 640.0)
+            assert b.foto("$dir/composer-inline-file-narrow.png", 820.0, 620.0)
+        }
+    }
+}
+
+test "archivo en línea: pegar PDF, recorrer, borrar, copiar, restaurar y quitar" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-pdf-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let ruta = tmp.join("guía.pdf")?
+        std.sys.write_text(ruta, "%PDF")?
+        let b = banco_con_hilo_en(tmp.join("t4.db")?)?
+        b.escribir("$COMP/campo", "", "ver acá hoy")
+        b.mesa.app.escribir_en_el_mensaje("ver acá hoy", "ver acá".len(), 4)
+        b.mesa.app.tocar(.Pegar { rutas: [ruta], texto: "" })
+        b.dibujar()
+        let original = b.mensaje()
+        let p = b.mesa.app.borrador.adjuntos[0].clone()
+        assert original == "ver ${p.referencia_archivo()} hoy"
+        let fin = 4 + p.referencia_archivo().len()
+        b.tecla(.Left, ui.Mods {})
+        b.tecla(.Left, ui.Mods {})
+        assert b.mesa.app.cursor_del_mensaje() == 4
+        b.tecla(.Right, ui.Mods {})
+        assert b.mesa.app.cursor_del_mensaje() == fin
+        b.tecla(.Backspace, ui.Mods {})
+        assert b.mensaje() == "ver  hoy" && b.mesa.app.borrador.registros_para_enviar().is_empty()
+        b.cmd('z', false)
+        assert b.mensaje() == original
+        b.cmd('z', true)
+        assert b.mensaje() == "ver  hoy"
+        b.cmd('z', false)
+        b.tecla(.Left, ui.Mods {})
+        b.tecla(.Delete, ui.Mods {})
+        assert b.mensaje() == "ver  hoy"
+        b.cmd('z', false)
+        b.tecla(.Char { ch: 'a' }, if std.os.linux() { ui.Mods { ctrl: true } } else { CMD })
+        b.cmd('c', false)
+        assert b.mesa.app.copiar == "ver guía.pdf hoy"
+        b.mesa.app.tocar(.Pegar { rutas: [], texto: b.mesa.app.copiar.clone() })
+        assert b.mensaje() == original
+        let g = para_guardar(b.mesa.app.borrador)
+        let restaurado = b.mesa.app.recuperar_borrador(g, true)
+        assert restaurado.texto == original && restaurado.fotos_en_texto(original).len() == 1
+        b.dibujar()
+        b.tocar("$COMP/adjuntos/a-${p.clave}/quitar")
+        assert b.mesa.app.borrador.adjuntos.is_empty() && b.mensaje() == "ver  hoy"
+        b.cmd('z', false)
+        assert !b.mensaje().contains(REFERENCIA_ARCHIVO)
+    }
+}

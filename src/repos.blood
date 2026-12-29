@@ -1,4 +1,4 @@
-/// El control de versiones de un proyecto que está en otra computadora. A Git lo maneja su servidor T3. A Kai T3 no lo
+/// El control de versiones de un proyecto que está en otra computadora. T3 maneja Git salvo el historial y la reversión. A Kai T3 no lo
 /// conoce: se lo corre en una terminal de esa computadora que no se ve.
 namespace t4
 
@@ -15,6 +15,8 @@ pub struct RepoRemoto {
     priv ficha: FichaVcs = FichaVcs {}
     /// Solo mira: se la puede cortar.
     priv mira: bool = true
+    priv leyendo_grafo: bool = false
+    priv error_grafo: bool = false
     priv limite_grafo: u64 = PAGINA_GRAFO
 }
 
@@ -33,6 +35,7 @@ pub fn App.repo_de_lejos(s: App) -> Option<(str, str, Vcs)> {
 /// Empieza de nuevo: cambió qué se mira. Una acción que ya salió sigue sola en la otra computadora.
 pub fn App.soltar_repo(mut s: App) needs { std.sys.Clock } {
     if s.repo.mira { s.soltar_lectura_kai() }
+    s.repo.leyendo_grafo = false
     s.repo.turno += 1
     s.vcs_ocupado = false
 }
@@ -68,8 +71,13 @@ pub fn App.pedir_vcs_lejos(mut s: App, move accion: AccionVcs) needs { std.sys.R
             return
         }
     }
+    if s.repo.leyendo_grafo { s.soltar_lectura_kai() }
     s.vcs_ocupado = true
     s.repo = RepoRemoto { servidor: servidor.clone(), ruta: ruta.clone(), turno: s.repo.turno + 1, ficha: FichaVcs { vcs }, mira: accion is .Ver | .MasGrafo { .. }, limite_grafo: accion.limite_grafo() }
+    if vcs is .Git && accion is .MasGrafo { .. } && s.ficha is .Some(f) {
+        s.repo.ficha = f.clone()
+        return s.leer_grafo_git()
+    }
     if vcs is .Kai || accion is .Revertir { .. } { return s.abrir_kai(accion, con, rutas) }
     let donde = "\"cwd\":${js(ruta)}"
     match accion {
@@ -161,36 +169,32 @@ pub fn App.llego_repo(mut s: App, servidor: str, ruta: str, turno: u64, paso: Pa
         },
         .Ramas => {
             let ramas: Vec<str> = []
-            let base = ""
             let actual = s.repo.ficha.rama.clone()
             try {
                 cada(c, "refs") { x =>
                     let nombre = txt(x, "name")
                     if !nombre.is_empty() && !si(x, "isRemote") {
-                        if si(x, "isDefault") { base = nombre.clone() }
                         // listRefs puede llegar atrasado después de switchRef. El estado ya refleja el cambio.
                         if actual == "HEAD" && si(x, "current") { actual = nombre.clone() }
                         ramas.push(nombre)
                     }
                 }?
             } catch { std.json.Bad { .. } => return s.fallo_repo("Unexpected answer from the server") }
-            if base.is_empty() {
-                if ramas.contains("main") { base = "main" } else if ramas.contains("master") { base = "master" }
-            }
-            // listRefs no informa parentesco. Ordenar las ramas sin inventar fusiones.
-            let referencias: Vec<str> = []
-            if !base.is_empty() { referencias.push(base.clone()) }
-            if actual != base && !actual.is_empty() && actual != "HEAD" { referencias.push(actual.clone()) }
-            for nombre in ramas {
-                if nombre != base && nombre != actual { referencias.push(nombre.clone()) }
-            }
             s.repo.ficha.rama = actual
             s.repo.ficha.ramas = ramas
-            s.repo.ficha.base_remota = base
-            s.repo.ficha.referencias = referencias
+            // El historial no bloquea el selector ni las operaciones de Git.
             s.termino_repo()
+            s.leer_grafo_git()
         },
     }
+}
+
+priv fn App.leer_grafo_git(mut s: App) needs { std.sys.Random, std.sys.Clock } {
+    s.repo.mira = true
+    s.repo.leyendo_grafo = true
+    let entorno: Vec<(str, str)> = [("T4_GIT", "log"), ("T4_LOG", "${s.repo.limite_grafo + 1}")]
+    let (servidor, ruta, turno) = (s.repo.servidor.clone(), s.repo.ruta.clone(), s.repo.turno)
+    s.poner_kai(servidor, ruta, .Ficha { entorno }, .Ficha { turno })
 }
 
 /// Lo que cuenta `vcs.refreshStatus`.
@@ -221,6 +225,11 @@ priv fn App.termino_repo(mut s: App) { s.oir_vcs(s.repo.ficha.clone(), s.repo.he
 /// No salió: lo que se sabía de la carpeta sigue valiendo.
 pub fn App.fallo_repo(mut s: App, motivo: str) {
     s.vcs_ocupado = false
+    if s.repo.leyendo_grafo {
+        s.repo.leyendo_grafo = false
+        s.repo.error_grafo = true
+        return
+    }
     // Al volver la conexión se lee de nuevo.
     if s.repo.mira && corte_de_red(motivo) { return }
     s.aviso = corto(if motivo.len() > 0 { motivo } else { "The server did not say why" }, 200)
@@ -239,6 +248,17 @@ di() { printf '\n%s %s %s.\n' "$T4_MARCA" "$1" "$(printf %s "$2" | base64 | tr -
 listo() { di fin ''; exit 0; }
 cd "$T4_EN" 2>/dev/null || { di no "Could not open $T4_EN"; listo; }
 "#
+
+/// Codificar antes de guardar en una variable: el shell pierde los NUL de -z.
+/// El descriptor 3 lleva el error fuera de la tubería, incluso en sh sin pipefail.
+priv const LOG_GIT: str = r#"
+{
+  r=$( { git log --all --topo-order -n "$T4_LOG" -z --format='%H%x1f%P%x1f%D%x1f%an%x1f%at%x1f%s%x1f%B' </dev/null 2>/dev/null || di no 'Could not load commits' >&3; } | base64 | tr -d '\r\n')
+} 3>&1
+printf '\n%s grafo %s.\n' "$T4_MARCA" "$r"
+listo
+"#
+priv const GUION_GRAFO_GIT: str = "${INICIO_TERMINAL}${LOG_GIT}"
 
 priv const BUSCAR_KAI: str = r#"
 k="$HOME/.local/bin/kai"; [ -x "$k" ] || k=kai
@@ -419,6 +439,12 @@ pub fn App.termino_kai(mut s: App, partes: [(str, str)]) needs { std.sys.Fs, std
     if s.repo.ficha.vcs is .Git {
         for x in partes {
             if x.0 == "no" { return s.fallo_repo(x.1) }
+            if x.0 == "grafo" && s.repo.leyendo_grafo {
+                s.repo.leyendo_grafo = false
+                s.repo.ficha.recibir_grafo(grafo_git(x.1), s.repo.limite_grafo)
+                s.oir_vcs(s.repo.ficha.clone(), "", "")
+                return
+            }
             if x.0 == "hecho" { return s.ver_repo() }
         }
         return s.fallo_repo("Git did not return a result")

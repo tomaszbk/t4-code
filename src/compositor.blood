@@ -14,7 +14,7 @@ pub struct Pendiente {
     pub por_subir: bool = false
     /// Carga de un prompt guardado. Solo se comprueba en la máquina que la recibió.
     pub verificar_en: str = ""
-    /// Identidad de la imagen dentro del mensaje. Sobrevive a reintentos y cambios de id de subida.
+    /// Identidad del adjunto dentro del mensaje. Sobrevive a reintentos y cambios de id de subida.
     pub contexto: str = ""
 }
 
@@ -551,6 +551,24 @@ pub fn App.adjuntar(mut s: App, rutas: [str]) needs { std.sys.Fs } {
 }
 
 priv fn adjuntar_con_tipos(mut s: App, para: str, rutas: [str], tipos: [str]) needs { std.sys.Fs } {
+    let primero = s.borrador.adjuntos.len()
+    cargar_adjuntos(mut s, para, rutas, tipos)
+    if s.movil.activo || !para.is_empty() { return }
+    let referencias: Vec<str> = []
+    for k in primero..s.borrador.adjuntos.len() {
+        if s.borrador.adjuntos[k].adjunto.imagen { continue }
+        // El selector no necesita reloj ni azar. Reservar una clave libre incluso al restaurar otra sesión.
+        let id = "file_${s.borrador.adjuntos[k].clave}"
+        while s.borrador.texto.contains("/$id)") || [p.contexto.clone() for p in s.borrador.adjuntos].contains(id) {
+            id = "file_${s.clave_nueva()}"
+        }
+        s.borrador.adjuntos[k].contexto = id
+        referencias.push(s.borrador.adjuntos[k].referencia_archivo())
+    }
+    insertar_referencias(mut s, referencias)
+}
+
+priv fn cargar_adjuntos(mut s: App, para: str, rutas: [str], tipos: [str]) needs { std.sys.Fs } {
     let servidor = s.servidor_actual()
     // Mientras conecta, el pedido espera: en el celular, elegir una foto corta la conexión y al volver se retoma.
     let conectando = if s.equipo(servidor) is .Some(i) { s.equipos[i].enlace is .Conectando } else { false }
@@ -706,7 +724,7 @@ pub fn App.lugar_para_subir(mut s: App, servidor: str, clave: u64, valor: str, e
 
 pub fn App.quitar_adjunto(mut s: App, clave: u64) {
     let p = s.adjunto_de_ahora(clave) ?? return
-    if p.adjunto.imagen { s.quitar_imagen_del_texto(p) }
+    s.quitar_adjunto_del_texto(p)
     for x in mut s.en_curso { x.adjuntos.retain { a => a.clave != clave } }
     s.borrador.adjuntos.retain { a => a.clave != clave }
     // Los que ya tenía un mensaje de la cola no son de este borrador: no se borran del servidor.

@@ -1,35 +1,20 @@
 namespace t4
 
-test "ficha: Git remoto ofrece las referencias al desplegar sin inventar commits" {
+test "ficha: Git remoto mantiene el selector de rama separado del historial vacío" {
     provide { std.sys.Host } {
         let b = banco_lejos(false)
-        b.contesta(.Estado, LIMPIO.replace("main", "tema"), "")
-        b.contesta(.Ramas, r#"{"refs":[{"name":"trunk","isDefault":true},{"name":"otra"},{"name":"tema","current":true}]}"#, "")
-        let .Some(f) = b.mesa.app.ficha else { assert false; return }
-        assert f.rama == "tema" && f.grafo.is_empty() && f.referencias == ["trunk", "tema", "otra"]
-        assert !b.se_ve("$FICHA/referencias") && !b.se_ve("$FICHA/commit")
+        b.contesta(.Estado, LIMPIO.replace("main", "otra"), "")
+        b.ramas_sin_commits()
         b.tocar("$FICHA/rama/grafo")
-        assert b.dice_en_pantalla("Base · trunk") && b.dice_en_pantalla("Current") && !b.se_ve("$FICHA/grafo-lista")
-        b.tocar("$FICHA/referencias/r-2")
-        let cambio = b.preguntado()
-        assert cambio.len() == 1 && cambio[0].1.contains("otra")
-    }
-}
-
-test "ficha: la base remota permite volver a main y se actualiza después del cambio" {
-    provide { std.sys.Host } {
-        let b = banco_lejos(false)
-        b.contesta(.Estado, LIMPIO.replace("main", "feature"), "")
-        b.contesta(.Ramas, r#"{"refs":[{"name":"feature","current":true},{"name":"main","isDefault":true}]}"#, "")
+        assert b.dice_en_pantalla("Hide commit graph") && b.dice_en_pantalla("No commits") && !b.se_ve("$FICHA/referencias") && !b.se_ve("ramas")
         b.tocar("$FICHA/rama/grafo")
-        assert b.dice_en_pantalla("Base · main") && b.se_ve("$FICHA/referencias/r-1/actual")
-        assert !b.dice_en_pantalla("Unmerged") && !b.dice_en_pantalla("ahead") && !b.dice_en_pantalla("+0")
-        b.tocar("$FICHA/referencias/r-0")
+        b.tocar("$FICHA/rama")
+        b.tocar("ramas/lugar/panel/lista/r-main")
         assert b.preguntado() == [("vcs.switchRef", r#"{"cwd":"/lejos","refName":"main"}"#)]
         b.avisar_de("s2", .Dato { de: .Repo { ruta: "/lejos", turno: b.mesa.app.repo.turno_de_ahora(), paso: .Accion }, valor: "{}", error: "" })
         b.contesta(.Estado, LIMPIO, "")
-        b.contesta(.Ramas, RAMAS_DE_ALLA, "")
-        assert b.se_ve("$FICHA/referencias/r-0/actual") && !b.se_ve("$FICHA/referencias/r-1/actual")
+        b.ramas_sin_commits()
+        assert b.mesa.app.ficha is .Some(f) && f.rama == "main"
     }
 }
 

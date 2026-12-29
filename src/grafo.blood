@@ -106,48 +106,49 @@ priv fn fecha_grafo(fecha: i64, ahora: i64, huso: i64) -> str {
 /// El mismo paso para toda la lista mantiene continuas las líneas entre filas.
 /// Reservar al menos 132 pt para los datos aun en fusiones muy anchas.
 priv fn paso_grafo(ultima: u64) -> f32 {
-    if ultima <= 5 { return 12.0 }
-    std.num.min(12.0 - 0.6 * std.num.min(ultima - 5, 6u64).to_f32(), 96.0 / ultima.to_f32())
+    if ultima <= 5 { return 14.0 }
+    std.num.min(14.0 - 0.9 * std.num.min(ultima - 5, 6u64).to_f32(), 96.0 / ultima.to_f32())
 }
 
-priv fn color_carril(p: Paleta, col: u64) -> u32 {
-    match col % 6 {
-        0 => p.enlace, 1 => p.bien, 2 => p.aviso, 3 => p.indigo, 4 => p.hilo_link, _ => p.acento,
-    }
+priv fn color_carril(oscuro: bool, col: u64) -> u32 {
+    let colores = if oscuro { [0x49a7ffu32, 0xf04b9b, 0x45ca86, 0xffa23c, 0xb47aff, 0x29c1d6] }
+        else { [0x086cceu32, 0xca1977, 0x07844c, 0xc26300, 0x8c3ed3, 0x04889a] }
+    colores[col % 6]
 }
 
 priv fn x_carril(col: u64, paso: f32) -> f32 { 9.0 + paso * col.to_f32() }
 
-/// Un codo en la mitad superior (hijos) o inferior (padres) de la fila.
-priv fn empalme(p: Paleta, col: u64, otra: u64, paso: f32, medio: f32, arriba: bool, mut v: ui.View<Msg>) {
-    let (x, y) = (x_carril(col, paso), x_carril(otra, paso))
-    let tinta = hex(color_carril(p, otra))
-    let radio = std.num.min(1.0f32, paso * 0.25)
-    let borde = if arriba { 0.0f32 } else { medio }
-    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(y - radio, borde, radio * 2.0, medio), fill: tinta })
-    if x != y {
-        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(std.num.min(x, y) - 1.0, medio - 1.0, std.f32.abs(x - y) + 2.0, 2.0), fill: tinta, radius: 1.0 })
-    }
+priv fn trazo_carril(oscuro: bool, col: u64, paso: f32) -> ui.canvas.StrokeStyle {
+    ui.canvas.StrokeStyle { width: std.num.min(2.0f32, paso * 0.5), caps: ui.CAP_ROUND, ink: hex(color_carril(oscuro, col)) }
 }
 
-priv fn vias(p: Paleta, c: CommitGrafo, paso: f32, alto: f32, mut v: ui.View<Msg>) {
-    let (x, medio) = (x_carril(c.col, paso), alto * 0.5)
-    let radio = std.num.min(1.0f32, paso * 0.25)
+/// Las dos cuadráticas comparten tangente en el medio y llegan verticales a ambos extremos.
+priv fn empalme(mut lienzo: ui.canvas.Ctx, nodo: ui.canvas.Pt, otra: u64, paso: f32, borde: f32, oscuro: bool) {
+    let fin = ui.canvas.Pt.new(x_carril(otra, paso), borde)
+    let tinta = trazo_carril(oscuro, otra, paso)
+    if nodo.x == fin.x { lienzo.line(nodo, fin, tinta); return }
+    let centro = ui.canvas.Pt.mid(nodo, fin)
+    lienzo.quad_bezier(nodo, ui.canvas.Pt.new(nodo.x, nodo.y + (fin.y - nodo.y) * 0.38), centro, tinta)
+    lienzo.quad_bezier(centro, ui.canvas.Pt.new(fin.x, fin.y + (nodo.y - fin.y) * 0.38), fin, tinta)
+}
+
+priv fn vias(oscuro: bool, fondo: ui.Color, c: CommitGrafo, paso: f32, alto: f32, mut lienzo: ui.canvas.Ctx) {
+    let nodo = ui.canvas.Pt.new(x_carril(c.col, paso), alto * 0.5)
     for i in c.pasan {
-        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x_carril(i, paso) - radio, 0.0, radio * 2.0, alto), fill: hex(color_carril(p, i)) })
+        let x = x_carril(i, paso)
+        lienzo.line(ui.canvas.Pt.new(x, 0.0), ui.canvas.Pt.new(x, alto), trazo_carril(oscuro, i, paso))
     }
-    for i in c.entran { empalme(p, c.col, i, paso, medio, true, mut v) }
-    for i in c.salen { empalme(p, c.col, i, paso, medio, false, mut v) }
-    let tinta = hex(color_carril(p, c.col))
+    for i in c.entran { empalme(mut lienzo, nodo, i, paso, 0.0, oscuro) }
+    for i in c.salen { empalme(mut lienzo, nodo, i, paso, alto, oscuro) }
+    // El halo y el punto se pintan en el mismo lienzo, por encima de las vías.
     let escala = std.num.min(1.0f32, paso / 8.0)
+    let tinta = hex(color_carril(oscuro, c.col))
+    lienzo.arc(nodo, 2.0 * escala, 0.0, 6.2831853, ui.canvas.StrokeStyle { width: 5.0 * escala, ink: fondo })
     if c.actual {
-        let r = 6.5 * escala
-        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - r, medio - r, 2.0 * r, 2.0 * r), fill: tinta, radius: r })
-        let interior = 5.0 * escala
-        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - interior, medio - interior, 2.0 * interior, 2.0 * interior), fill: p.tarjeta, radius: interior })
+        lienzo.arc(nodo, 4.6 * escala, 0.0, 6.2831853, ui.canvas.StrokeStyle { width: 2.3 * escala, ink: tinta })
+    } else {
+        lienzo.arc(nodo, 1.5 * escala, 0.0, 6.2831853, ui.canvas.StrokeStyle { width: 4.0 * escala, ink: tinta })
     }
-    let punto = 3.5 * escala
-    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - punto, medio - punto, 2.0 * punto, 2.0 * punto), fill: tinta, radius: punto })
 }
 
 priv fn detalle_de_commit(c: CommitGrafo) -> str {
@@ -159,75 +160,127 @@ priv fn detalle_de_commit(c: CommitGrafo) -> str {
     texto
 }
 
+priv fn id_commit(i: u64) -> ui.Id { ui.key("raiz").child("flotante").child("ficha").child("grafo-lista").child("c-$i") }
+
+priv fn asunto_commit(c: CommitGrafo) -> str { if c.asunto.is_empty() { "(no message)" } else { c.asunto.clone() } }
+
+priv fn chapa_rama(clave: str, nombre: str, color: u32, fuente: ui.Font, mut v: ui.View<Msg>) {
+    let caja = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(color, 0.10)), border: .Some(ui.Color.from_rgb(color, 0.40)), border_w: 1.0, radius: 5.0 })
+    v.row(clave, ui.Box { w: .Hug, align: .Center, gap: 3.0, pad: ui.Insets { left: 3.0, right: 5.0, top: 2.0, bottom: 2.0 }, style: caja }) { mut v =>
+        v.canvas_static("icono", ui.Size { w: 12.0, h: 12.0 }) { mut l =>
+            let t = ui.canvas.StrokeStyle { width: 1.0, caps: ui.CAP_ROUND, ink: hex(color) }
+            l.line(ui.canvas.Pt.new(3.0, 1.5), ui.canvas.Pt.new(3.0, 7.5), t)
+            l.arc(ui.canvas.Pt.new(3.0, 9.0), 1.5, 0.0, 6.2831853, t)
+            l.arc(ui.canvas.Pt.new(9.0, 3.0), 1.5, 0.0, 6.2831853, t)
+            l.quad_bezier(ui.canvas.Pt.new(9.0, 4.5), ui.canvas.Pt.new(9.0, 8.5), ui.canvas.Pt.new(4.5, 9.0), t)
+        }
+        v.text("nombre", nombre, v.style(ui.Style { font: fuente, color: .Some(hex(color)) }))
+    }
+}
+
 priv fn mostrar_grafo(s: App, e: Estilos, filas: [CommitGrafo], hay_mas: bool, mut v: ui.View<Msg>) {
-    let alto = 37.0 * e.k
-    let ahora = segundos_de(s.ahora)
+    let alto = 26.0 * e.k
     let ultima = 0u64
     for c in filas {
         ultima = std.num.max(ultima, c.col)
         for i in c.salen { ultima = std.num.max(ultima, i) }
     }
     let paso = paso_grafo(ultima)
-    let via = x_carril(ultima, paso) + 9.0
+    let via = x_carril(ultima, paso) + 8.0
     let ancho = ANCHO_FICHA - 12.0 - 22.0 - via
-    let letra = ui.Font.sized(13.0 * e.k, cara_normal())
-    let chica = ui.Font.sized(11.5 * e.k, cara_normal())
+    let letra = ui.Font.sized(12.5 * e.k, cara_normal())
     let rotulo = ui.Font.sized(11.0 * e.k, cara_media())
     let titulo = v.style(ui.Style { font: letra, ..v.lookup_style(e.chico) })
-    let tenue = v.style(ui.Style { font: chica, ..v.lookup_style(e.tenue) })
-    v.scroll("grafo-lista", ui.Box { w: .Fill, max_h: 260.0 * e.k }) { mut v =>
+    let fila = v.style(ui.Style { hover_bg: .Some(e.paleta.elegida), radius: 4.0 })
+    v.scroll("grafo-lista", ui.Box { w: .Fill, max_h: alto * 12.0 }) { mut v =>
         for i in 0..filas.len() {
             let c = filas[i]
-            v.row("c-$i", ui.Box { w: .Fill, h: .Fixed { pt: alto }, align: .Center, pad: ui.Insets { left: 8.0, right: 9.0 }, gap: 5.0 }) { mut v =>
+            v.row("c-$i", ui.Box { w: .Fill, h: .Fixed { pt: alto }, align: .Center, pad: ui.Insets { left: 8.0, right: 9.0 }, gap: 5.0, style: fila }) { mut v =>
                 v.describe(0, detalle_de_commit(c))
-                v.stack("vias", ui.Box { w: .Fixed { pt: via }, h: .Fill }) { mut v => vias(e.paleta, c, paso, alto, mut v) }
-                v.col("datos", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
-                    v.row("titulo", ui.Box { w: .Fill, gap: 5.0, align: .Center }) { mut v =>
-                        let ramas = encajar(std.text.join(c.ramas, ", "), rotulo, rotulo.effective_pt(), ancho * 0.36, mut v)
-                        let reserva = if ramas.is_empty() { 0.0f32 } else { 15.0 + v.measure_text(ramas, rotulo) }
-                        let asunto = if c.asunto.is_empty() { "(no message)" } else { c.asunto.clone() }
-                        v.text_box("asunto", encajar(asunto, letra, letra.effective_pt(), ancho - reserva - 3.0, mut v), .Fill, .Hug, titulo)
-                        if !ramas.is_empty() {
-                            let color = color_carril(e.paleta, c.col)
-                            v.row("rama", ui.Box { w: .Hug, pad: ui.Insets.xy(5.0, 1.0), style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(color, 0.12)), radius: 4.0 }) }) { mut v =>
-                                v.text("nombre", ramas, v.style(ui.Style { font: rotulo, color: .Some(hex(color)) }))
-                            }
-                        }
-                    }
-                    let fecha = fecha_grafo(c.fecha, ahora, s.huso ?? 0)
-                    let sufijo = if fecha.is_empty() || c.autor.is_empty() { fecha } else { " · $fecha" }
-                    let autor = encajar(c.autor, chica, chica.effective_pt(), ancho - v.measure_text(sufijo, chica) - 3.0, mut v)
-                    v.text_box("autor", "$autor$sufijo", .Fill, .Hug, tenue)
+                let fondo = if v.is_hovered(id_commit(i)) { e.paleta.elegida } else { e.paleta.tarjeta }
+                v.canvas_static("vias", ui.Size { w: via, h: alto }) { mut lienzo => vias(s.oscuro, fondo, c, paso, alto, mut lienzo) }
+                let ramas = encajar(std.text.join(c.ramas, ", "), rotulo, rotulo.effective_pt(), ancho * 0.36, mut v)
+                let reserva = if ramas.is_empty() { 0.0f32 } else { 28.0 + v.measure_text(ramas, rotulo) }
+                if !ramas.is_empty() { chapa_rama("rama", ramas, color_carril(s.oscuro, c.col), rotulo, mut v) }
+                v.text_box("asunto", encajar(asunto_commit(c), letra, letra.effective_pt(), ancho - reserva - 3.0, mut v), .Fill, .Hug, titulo)
+            }
+            v.on_input { move ev =>
+                match ev.kind {
+                    .Move if s.sobre_commit != .Some((i, ev.rect)) => .Send(.SobreCommit { fila: .Some((i, ev.rect)) }),
+                    .Leave | .Cancel => .Send(.SobreCommit { fila: .None }),
+                    _ => .Pass,
                 }
             }
-            // La rueda debe llegar al scroll nativo de la ficha antes que al chat de fondo.
-            v.on_input { move _ev => .Pass }
         }
         if hay_mas {
             v.row("mas", ui.Box { w: .Fill, h: .Fixed { pt: 30.0 * e.k }, align: .Center, pad: ui.Insets.xy(9.0, 0.0), style: e.fila }) { mut v =>
                 if !s.vcs_ocupado { v.on_click(.Vcs { accion: .MasGrafo { limite: filas.len() + PAGINA_GRAFO } }) }
-                v.text("texto", "Load more commits", if s.vcs_ocupado { tenue } else { titulo })
+                v.text("texto", "Load more commits", if s.vcs_ocupado { e.tenue } else { titulo })
             }
         }
     }
 }
 
-/// El servidor Git sólo ofrece listRefs. Mantener el cambio de rama sin
-/// dibujar relaciones que no conocemos.
-priv fn referencias_remotas(e: Estilos, f: FichaVcs, mut v: ui.View<Msg>) {
-    let letra = v.lookup_style(e.chico).font
-    v.scroll("referencias", ui.Box { w: .Fill, max_h: 260.0 * e.k }) { mut v =>
-        for i in 0..f.referencias.len() {
-            let nombre = f.referencias[i]
-            let actual = nombre == f.rama
-            v.row("r-$i", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 * e.k }, pad: ui.Insets.xy(9.0, 0.0), gap: 6.0, align: .Center, style: if actual { e.fila_elegida } else { e.fila } }) { mut v =>
-                if !actual { v.on_click(.Vcs { accion: .CambiarRama { nombre: nombre.clone() } }) }
-                v.describe(0, nombre)
-                let texto = if nombre == f.base_remota { "Base · $nombre" } else { nombre.clone() }
-                let ancho = ANCHO_FICHA - 40.0 - if actual { v.measure_text("Current", letra) } else { 0.0 }
-                v.text_box("nombre", encajar(texto, letra, letra.effective_pt(), ancho, mut v), .Fill, .Hug, e.chico)
-                if actual { v.text("actual", "Current", e.tenue) }
+priv fn datos_commit(c: CommitGrafo, ahora: i64, huso: i64) -> str {
+    let datos: Vec<str> = []
+    if !c.autor.is_empty() { datos.push(c.autor.clone()) }
+    if c.fecha > 0 && c.fecha <= 9_223_372_036 {
+        let t = std.time.at_offset(std.time.Timestamp { ns: c.fecha * 1_000_000_000 }, huso)
+        let dias = (ahora - c.fecha) / 86400
+        if dias > 0 { datos.push("${dias}d ago") }
+        else if ahora >= c.fecha { datos.push(fecha_grafo(c.fecha, ahora, huso)) }
+        datos.push("${std.time.month_short(t.date.month)} ${t.date.day.to_i64()}, ${hora_de_plazo(t)}")
+    }
+    std.text.join(datos, " · ")
+}
+
+priv fn firma_commit(c: CommitGrafo) -> str {
+    let prefijo = if c.commit.is_empty() { "" } else { "${c.commit} · " }
+    let n = if c.commit.is_empty() { 7u64 } else { 10u64 }
+    let id = corto(c.id, n).replace("…", "")
+    let fusion = if c.padres.len() > 1 { " · Merge · ${c.padres.len()} parents" } else { "" }
+    "$prefijo$id$fusion"
+}
+
+priv fn tarjeta_commit(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    let .Some((i, r)) = s.sobre_commit else { return }
+    if !s.grafo_abierto || !s.ficha_a_la_vista() || !v.is_hovered(id_commit(i)) { return }
+    let .Some(f) = s.ficha else { return }
+    if i >= f.grafo.len() { return }
+    let c = f.grafo[i]
+    let ancho = 240.0f32
+    let titulo = ui.Font.sized(12.5 * e.k, cara_media())
+    let chica = ui.Font.sized(11.5 * e.k, cara_normal())
+    let asunto = asunto_commit(c)
+    let cuerpo = corto(cortar_en(c.mensaje, "\n").1.trim(), 180).replace("\n", " ")
+    let detalle = encajar(cuerpo, chica, chica.effective_pt(), 605.0, mut v)
+    let datos = datos_commit(c, segundos_de(s.ahora), s.huso ?? 0)
+    let lineas = std.f32.ceil(v.measure_text(asunto, titulo) / 200.0)
+    let extras = std.f32.ceil(v.measure_text(detalle, chica) / 202.0)
+    let alto = 20.0 + e.k * (lineas * 17.0 + extras * 16.0 + 42.0 + if c.ramas.is_empty() { 0.0 } else { 22.0 })
+    let x = std.num.max(8.0, r.x - ancho - 20.0)
+    let y = std.num.max(8.0, std.num.min(r.y, e.alto - alto - 8.0))
+    let p = e.paleta
+    let caja = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(p.tarjeta), border: .Some(p.borde), border_w: 1.0, radius: 8.0, shadow_blur: 12.0, shadow_dy: 3.0, shadow_alpha: 0.18 })
+    let pie = v.style(letra(hex(p.apagado), 11.0 * e.k, cara_normal()))
+    v.col("ayuda-commit", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x, top: y } }) { mut v =>
+        v.col("panel", ui.Box { w: .Fixed { pt: ancho }, pad: ui.Insets.all(9.0), gap: 4.0, style: caja }) { mut v =>
+            v.text_box("asunto", asunto, .Fill, .Hug, v.style(ui.Style { font: titulo, color: .Some(hex(p.texto)) }))
+            if !detalle.is_empty() { v.text_box("cuerpo", detalle, .Fill, .Hug, v.style(ui.Style { font: chica, color: .Some(hex(p.suave)) })) }
+            if !c.ramas.is_empty() {
+                let rotulo = ui.Font.sized(11.0 * e.k, cara_media())
+                let cantidad = std.num.min(2u64, c.ramas.len())
+                let limite = (ancho - 22.0) / cantidad.to_f32() - 25.0
+                v.row("ramas", ui.Box { w: .Fill, gap: 4.0, align: .Center }) { mut v =>
+                    for j in 0..cantidad {
+                        let nombre = encajar(c.ramas[j], rotulo, rotulo.effective_pt(), limite, mut v)
+                        chapa_rama("r-$j", nombre, color_carril(s.oscuro, c.col), rotulo, mut v)
+                    }
+                }
             }
+            if !datos.is_empty() { v.text_box("datos", datos, .Fill, .Hug, pie) }
+            v.text_box("firma", firma_commit(c), .Fill, .Hug, pie)
         }
     }
+    v.decorative()
 }

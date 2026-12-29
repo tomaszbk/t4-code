@@ -188,7 +188,8 @@ test "al cerrar y volver a abrir, cada borrador está intacto: texto, cita y adj
         assert pedidos.len() == 1 && pedidos[0].contains("nota.txt") && pedidos[0].contains("\"sizeBytes\":13")
         c.mirar_hilo("h")
         let d = c.mesa.app.borrador.clone()
-        assert d.texto == "¿seguro \"eso\"?\ncon 'comillas'" && d.cita is .Some(x) && cita is .Some(y) && x.referencia == y.referencia && x.registro == y.registro
+        assert d.fotos_en_texto(d.texto).len() == 2
+        assert nombres_de_fotos(d.texto) == "¿seguro \"eso\"?\ncon 'comillas' nota.txt otra.txt " && d.cita is .Some(x) && cita is .Some(y) && x.referencia == y.referencia && x.registro == y.registro
         assert d.adjuntos.len() == 2 && d.adjuntos[0].carga is .Subiendo && d.adjuntos[0].ruta == nota && d.adjuntos[1].carga is .Fallo { .. }
         assert c.se_ve("$ESCRIBE/cita/que") && c.se_ve("$ESCRIBE/adjuntos/a-${d.adjuntos[1].clave}/otra-vez")
         c.mirar_hilo("h2")
@@ -278,7 +279,7 @@ test "si falla A mientras se escribe B, cambiar de hilo y reiniciar conserva los
         c.mesa.app.ordenes.clear()
         c.tocar(boton)
         let a = c.mesa.app.borrador.clone()
-        assert a.texto == "A @nota.txt" && a.cita is .Some(_) && a.menciones == ["nota.txt"]
+        assert a.texto == "A @nota.txt ${a.adjuntos[0].referencia_archivo()} " && a.cita is .Some(_) && a.menciones == ["nota.txt"]
         assert a.adjuntos.len() == 1 && a.adjuntos[0].adjunto.id == "id-2" && a.adjuntos[0].carga is .Lista
         assert c.mesa.app.ordenes.is_empty() && c.mesa.app.recuperables[0].borrador.texto == "B"
         c.tocar(boton)
@@ -286,7 +287,7 @@ test "si falla A mientras se escribe B, cambiar de hilo y reiniciar conserva los
         c.tocar("$ESCRIBE/controles/mandar")
         c.avisar(.Contestado { clave: c.clave_de_la_orden(), error: "" })
         c.tocar(boton)
-        assert c.mesa.app.borrador.texto == "A @nota.txt" && !c.se_ve(boton)
+        assert c.mesa.app.borrador.texto == a.texto && !c.se_ve(boton)
         c.mirar_hilo("h2")
         assert c.mesa.app.borrador.texto == "C" && !c.se_ve(boton)
     }

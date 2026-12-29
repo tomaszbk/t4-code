@@ -66,13 +66,14 @@ test "grafo: el icono, la rueda, Changes y el selector de rama son independiente
             b.dibujar()
             assert !b.se_ve(lista) && !b.se_ve("$FICHA/commit") && !b.se_ve("$FICHA/cambios/revertir")
             b.tocar("$FICHA/rama/grafo")
-            assert b.se_ve(lista) && !b.se_ve("ramas") && b.dice_en_pantalla("Ana · 2m ago")
+            assert b.se_ve(lista) && !b.se_ve("ramas") && !b.dice_en_pantalla("Ana · 2m ago")
             let r = b.rect(lista)
-            assert r.h <= 260.5
+            assert r.h <= 312.5 && b.rect("$lista/c-0").h == 26.0
             b.golpe(.Move { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 })
+            assert b.se_ve("ayuda-commit/panel") && b.dice_en_pantalla("Ana · 2m ago")
             b.golpe(.Wheel { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0, dy: 4000.0, precise: true })
-            assert b.mesa.app.scroll_chat.pendientes.is_empty()
-            assert b.escena.scroll_of(id_de(lista)) > 1800.0 && b.rect("$lista/c-59").y < r.y + r.h
+            assert b.mesa.app.scroll_chat.pendientes.is_empty() && !b.se_ve("ayuda-commit")
+            assert b.escena.scroll_of(id_de(lista)) > 1200.0 && b.rect("$lista/c-59").y < r.y + r.h
             b.tocar("$FICHA/cambios")
             assert b.se_ve(lista) && b.se_ve("$FICHA/archivos") && b.se_ve("$FICHA/commit/campo")
             for accion in ["hacer", "traer", "publicar", "revertir"] { assert b.se_ve("$FICHA/commit/fila/$accion") }
@@ -112,6 +113,9 @@ test "grafo: capturas headless de Details" {
         b.estirar(1440.0, 900.0)
         b.mesa.app.aviso = ""
         b.mesa.app.contexto = Contexto { usado: 82_400, tope: 100_000 }
+        b.mesa.app.oscuro = true
+        b.mesa.app.ahora = "2026-12-29T15:28:00Z"
+        b.mesa.app.huso = .Some(-10800)
         let f = FichaVcs { vcs: .Git, rama: "main", ramas: ["main", "preview"], cambios: "No changes", grafo: grafo_git(std.sys.Fs.read_text("$dir/git.log")?) }
         assert f.grafo.len() > 7
         b.mesa.app.ficha = .Some(f.clone())
@@ -129,11 +133,16 @@ test "grafo: capturas headless de Details" {
         b.tocar("$FICHA/cambios")
         b.tocar("$FICHA/rama/grafo")
         assert b.foto("$dir/details-graph-expanded-git.png", 1440.0, 900.0)
+        assert b.foto_sobre("$dir/graph-dark-hover.png", 1440.0, 900.0, "$FICHA/grafo-lista/c-2")
+        b.mesa.app.oscuro = false
+        assert b.foto("$dir/graph-light.png", 1440.0, 900.0)
+        b.mesa.app.oscuro = true
         b.rueda = 6000.0
         assert b.foto_sobre("$dir/details-graph-end.png", 1440.0, 900.0, "$FICHA/grafo-lista")
         f.vcs = .Kai
         f.grafo = grafo_kai(std.sys.Fs.read_text("$dir/kai.json")?)?
         b.mesa.app.ficha = .Some(f)
+        assert b.foto("$dir/graph-kai.png", 1440.0, 900.0)
         b.mesa.app.oscuro = false
         b.dibujar()
         assert b.foto("$dir/details-graph-expanded-kai.png", 1440.0, 900.0)
@@ -159,13 +168,25 @@ test "grafo: una fusión de ocho padres conserva las siete vías de paso" {
         let fila = "$FICHA/grafo-lista/c-1"
         let alto = b.rect("$fila/vias").h
         let d = b.escena.slab.v.decl
-        let nodo = d.find(id_de("$fila/vias")) ?? 0
-        let lineas = [x.mark.at for x in d.paints if x.node == nodo && x.mark.at.h == alto]
-        assert lineas.len() == 7 && b.rect("$fila/datos").w >= 130.0
+        assert alto == 26.0 && b.rect("$fila/asunto").w >= 130.0
+        for fila_curva in [0u64, 9] {
+            let id = d.find(id_commit(fila_curva).child("vias")) ?? 0
+            let lienzo = [x for x in d.canvases if x.node == id][0]
+            let curvas = [x for x in d.strokes[lienzo.from.to_u64()..lienzo.to.to_u64()] if std.simd.u32x4.to_array(x.meta)[3] == ui.engine.STROKE_BEZIER]
+            assert curvas.len() == 14
+            for x in curvas {
+                // end_w guarda el semiancho.
+                assert std.simd.u32x4.to_array(x.meta)[2] == ui.CAP_ROUND && std.simd.f32x4.to_array(x.end_w)[2] == 1.0
+            }
+        }
         let paso = paso_grafo(7)
+        let nodo = d.find(id_de("$fila/vias")) ?? 0
+        let vias = [x.from.to_u64() for x in d.canvases if x.node == nodo][0]
         for i in 1..8u64 {
-            assert x_carril(i, paso) > x_carril(i - 1, paso)
-            assert lineas[i - 1].x + 1.0 == x_carril(i, paso)
+            let linea = d.strokes[vias + i - 1]
+            assert x_carril(i, paso) - x_carril(i - 1, paso) >= 8.0
+            assert std.simd.f32x4.to_array(linea.ctrl)[0] == x_carril(i, paso)
+            assert std.simd.f32x4.to_array(linea.end_w)[1] == alto
         }
         if std.sys.Env.var("T4_FOTO_OCHO") is .Some(ruta) { assert b.foto(ruta, 1440.0, 900.0) }
     }
@@ -189,5 +210,88 @@ test "grafo: Kai remoto ofrece otra página sólo cuando queda historial" {
                 assert b.mesa.app.vcs_ocupado && b.mesa.app.repo.limite_grafo == 120
             }
         }
+    }
+}
+
+test "grafo: Git remoto conserva fusiones, mensajes y páginas al cruzar la terminal" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-git-remoto-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let casa = tmp.join("casa")?
+        std.sys.Fs.make_dir_all(casa)?
+        let r = repo(tmp.join("proyecto remoto")?)
+        let _ = r.inicializar(.Git)?
+        for c in [("user.name", "Ana Torres"), ("user.email", "ana@localhost"), ("commit.gpgsign", "false")] {
+            let _ = r.correr_git(["config", c.0.clone(), c.1.clone()])?
+        }
+        for i in 0..60u64 { let _ = r.correr_git(["commit", "--allow-empty", "-qm", "Cambio $i"])? }
+        let _ = r.correr_git(["switch", "-qc", "sidebar"])?
+        for titulo in ["Center section labels", "Adjust hover colors"] {
+            let _ = r.correr_git(["commit", "--allow-empty", "-qm", titulo.clone()])?
+        }
+        let _ = r.correr_git(["switch", "-q", "main"])?
+        let _ = r.correr_git(["commit", "--allow-empty", "-qm", "Update branch selector"])?
+        let _ = r.correr_git(["merge", "-qm", "Merge sidebar\n\nDetalle · á", "sidebar"])?
+        let b = banco_lejos(false)
+        b.mesa.app.soltar_repo()
+        b.mesa.app.ordenes.clear()
+        for i in 0..b.mesa.app.remotos.len() { b.mesa.app.remotos[i].ruta = r.ruta.clone() }
+        b.mesa.app.pedir_vcs(.Ver)
+        b.contesta(.Estado, LIMPIO, "")
+        b.contesta(.Ramas, RAMAS_DE_ALLA, "")
+        b.tocar("$FICHA/rama/grafo")
+        let salida = b.correr_kai_de_alla(casa)
+        assert !salida.contains(nulo()) && !salida.contains("Detalle") && salida.contains(" grafo ")
+        let .Some(f) = b.mesa.app.ficha else { assert false; return }
+        assert f.grafo.len() == 60 && f.grafo_hay_mas && f.grafo[0].salen == [0u64, 1] && f.grafo[4].entran.len() == 2
+        assert f.grafo[0].mensaje.contains("Detalle · á") && f.grafo[0].autor == "Ana Torres" && f.grafo[0].fecha > 0
+        let lista = "$FICHA/grafo-lista"
+        assert b.se_ve("$lista/mas") && !b.se_ve("$FICHA/referencias")
+        if std.sys.Env.var("T4_FOTOS_0422") is .Some(dir) {
+            b.mesa.app.aviso = ""
+            assert b.foto("$dir/branch-row-separator-and-remote-graph.png", 1440.0, 900.0)
+        }
+        b.tocar("$lista/mas")
+        assert b.mesa.app.repo.limite_grafo == 120
+        let _ = b.correr_kai_de_alla(casa)
+        assert b.mesa.app.ficha is .Some(g) && g.grafo.len() == 64 && !g.grafo_hay_mas && !b.se_ve("$lista/mas")
+    }
+}
+
+priv fn texto_grafo(b: Banco, ruta: str) -> str {
+    let d = b.escena.slab.v.decl
+    let i = (d.find(id_de(ruta)) ?? return "").to_u64()
+    let desde = d.text_at[i].to_u64()
+    std.text.from_utf8_lossy(d.bytes[desde..desde + d.text_len[i].to_u64()])
+}
+
+test "grafo: el asunto entero y los datos aparecen sólo mientras se señala la fila" {
+    provide { std.sys.Host } {
+        let b = banco_de_ejemplo("")
+        b.estirar(1440.0, 900.0)
+        b.mesa.app.ahora = "2026-12-29T15:28:00Z"
+        b.mesa.app.huso = .Some(-10800)
+        let asunto = "Preserve the scroll position when switching between threads in the same workspace"
+        let c = CommitGrafo { id: "f741947abcd", padres: ["a", "b"], ramas: ["main", "origin/main"], autor: "Ana", asunto: asunto.clone(), mensaje: "$asunto\n\nKeep the selection.", fecha: segundos_de(b.mesa.app.ahora) - 840 }
+        b.mesa.app.ficha = .Some(FichaVcs { vcs: .Git, rama: "main", grafo: [c], cambios: "No changes" })
+        b.mesa.app.grafo_abierto = true
+        b.dibujar()
+        let fila = "$FICHA/grafo-lista/c-0"
+        let panel = "ayuda-commit/panel"
+        let r = b.rect(fila)
+        assert !b.se_ve(panel) && !b.se_ve("$fila/autor") && texto_grafo(b, "$fila/asunto").ends_with("…")
+        assert b.rect("$fila/rama").x < b.rect("$fila/asunto").x
+        b.golpe(.Move { x: r.x + 22.0, y: r.y + 10.0 })
+        let caja = b.rect(panel)
+        assert caja.w == 240.0 && caja.x + caja.w < r.x
+        assert texto_grafo(b, "$panel/asunto") == asunto && texto_grafo(b, "$panel/cuerpo") == "Keep the selection."
+        assert texto_grafo(b, "$panel/ramas/r-0/nombre") == "main" && texto_grafo(b, "$panel/ramas/r-1/nombre") == "origin/main"
+        assert texto_grafo(b, "$panel/datos") == "Ana · 14m ago · Dec 29, 12:14"
+        assert texto_grafo(b, "$panel/firma") == "f741947 · Merge · 2 parents"
+        b.golpe(.Move { x: r.x - 20.0, y: r.y })
+        assert !b.se_ve(panel)
+        b.golpe(.Move { x: r.x + 22.0, y: r.y + 10.0 })
+        b.tocar("$FICHA/rama/grafo")
+        assert !b.se_ve(panel) && !b.se_ve(fila)
     }
 }

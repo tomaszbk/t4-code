@@ -21,6 +21,15 @@ pub fn Banco.contesta(mut b: Banco, paso: PasoRemoto, valor: str, error: str) ne
     }
 }
 
+/// Completa también la lectura de historial en las pruebas del selector y las acciones.
+pub fn Banco.ramas_sin_commits(mut b: Banco) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } {
+    b.contesta(.Ramas, RAMAS_DE_ALLA, "")
+    let marca = b.mesa.app.trabajos_kai[0].marca.clone()
+    let _ = b.preguntado()
+    b.avisar_de("s2", .TerminalDeKai { evento: "{\"type\":\"output\",\"threadId\":${js(marca)},\"data\":${js("$marca grafo .\n$marca fin .\n")}}" })
+    assert cierra(b.preguntado())
+}
+
 priv const LIMPIO: str = r#"{"isRepo":true,"refName":"main","hasWorkingTreeChanges":false,"workingTree":{"files":[],"insertions":0,"deletions":0}}"#
 priv const TOCADO: str = r#"{"isRepo":true,"refName":"main","hasWorkingTreeChanges":true,"workingTree":{"files":[{"path":"a"}],"fileCount":3,"insertions":10,"deletions":2}}"#
 priv const RAMAS_DE_ALLA: str = r#"{"refs":[{"name":"main","current":true},{"name":"otra","current":false}]}"#
@@ -37,7 +46,7 @@ test "Git en otra computadora: ver, cambiar de rama, confirmar, traer y publicar
         assert b.preguntado() == [("vcs.listRefs", "{\"cwd\":\"/lejos\",\"refKind\":\"local\",\"limit\":200}")]
         b.mesa.app.mirar_repo()
         b.contesta(.Estado, TOCADO, "")
-        b.contesta(.Ramas, RAMAS_DE_ALLA, "")
+        b.ramas_sin_commits()
         let .Some(f) = b.mesa.app.ficha else { assert false; return }
         assert f.vcs is .Git && f.rama == "main" && f.cambios == "3 changed · +10 −2" && !f.limpio && f.ramas == ["main", "otra"]
         assert !b.se_ve("$FICHA/commit")
@@ -55,7 +64,7 @@ test "Git en otra computadora: ver, cambiar de rama, confirmar, traer y publicar
         assert b.preguntado() == [("vcs.switchRef", "{\"cwd\":\"/lejos\",\"refName\":\"otra\"}")]
         b.avisar_de("s2", .Dato { de: .Repo { ruta: "/lejos", turno: b.mesa.app.repo.turno_de_ahora(), paso: .Accion }, valor: "{\"refName\":\"otra\"}", error: "" })
         b.contesta(.Estado, LIMPIO.replace("main", "otra"), "")
-        b.contesta(.Ramas, RAMAS_DE_ALLA, "")
+        b.ramas_sin_commits()
         assert b.mesa.app.aviso == "On otra" && b.mesa.app.ficha is .Some(g) && g.rama == "otra" && g.cambios == "No changes" && !b.mesa.app.vcs_ocupado && !b.mesa.app.ramas_abiertas
 
         // Una rama nueva con un nombre que Git tomaría por otra cosa no sale.
@@ -75,7 +84,7 @@ test "Git en otra computadora: ver, cambiar de rama, confirmar, traer y publicar
         assert b.mesa.app.aviso == "Nothing to commit" && b.mesa.app.ordenes.is_empty()
         b.mesa.app.mirar_repo()
         b.contesta(.Estado, TOCADO, "")
-        b.contesta(.Ramas, RAMAS_DE_ALLA, "")
+        b.ramas_sin_commits()
         b.mesa.app.commit = "arreglo \"x\""
         b.mesa.app.pedir_vcs(.Commit { mensaje: "arreglo \"x\"", archivos: ["a"] })
         b.contesta(.Accion, r#"{"kind":"action_finished","result":{"commit":{"status":"skipped_no_changes"},"push":{"status":"skipped_not_requested"}}}"#, "")
@@ -86,24 +95,24 @@ test "Git en otra computadora: ver, cambiar de rama, confirmar, traer y publicar
         let turno = b.mesa.app.repo.turno_de_ahora()
         b.avisar_de("s2", .Dato { de: .Repo { ruta: "/lejos", turno, paso: .Accion }, valor: r#"{"kind":"action_finished","result":{"commit":{"status":"created"}}}"#, error: "" })
         b.contesta(.Estado, LIMPIO, "")
-        b.contesta(.Ramas, RAMAS_DE_ALLA, "")
+        b.ramas_sin_commits()
         assert b.mesa.app.aviso == "Committed" && b.mesa.app.commit == "" && !b.se_ve("$FICHA/commit")
 
         // Con cambios y Changes abierto, Push y Pull aparecen dentro de la sección.
         b.mesa.app.mirar_repo()
         b.contesta(.Estado, TOCADO, "")
-        b.contesta(.Ramas, RAMAS_DE_ALLA, "")
+        b.ramas_sin_commits()
         if !b.se_ve("$FICHA/commit") { b.tocar("$FICHA/cambios") }
         assert b.se_ve("$FICHA/commit")
         b.tocar("$FICHA/commit/fila/publicar")
         b.contesta(.Accion, r#"{"result":{"commit":{"status":"skipped_not_requested"},"push":{"status":"pushed"}}}"#, "")
         b.contesta(.Estado, TOCADO, "")
-        b.contesta(.Ramas, RAMAS_DE_ALLA, "")
+        b.ramas_sin_commits()
         assert b.mesa.app.aviso == "Pushed"
         b.tocar("$FICHA/commit/fila/traer")
         b.contesta(.Accion, r#"{"status":"skipped_up_to_date"}"#, "")
         b.contesta(.Estado, TOCADO, "")
-        b.contesta(.Ramas, RAMAS_DE_ALLA, "")
+        b.ramas_sin_commits()
         assert b.mesa.app.aviso == "Already up to date"
 
         // Sin conexión lo dice, y al volver se lee de nuevo.
@@ -140,7 +149,7 @@ test "el commit en otra computadora también lleva solo lo elegido" {
     provide { std.sys.Host } {
         let b = banco_lejos(false)
         b.contesta(.Estado, TOCADO.replace("{\"path\":\"a\"}", "{\"path\":\"a\"},{\"path\":\".env\"}"), "")
-        b.contesta(.Ramas, RAMAS_DE_ALLA, "")
+        b.ramas_sin_commits()
         // T3 contó tres y nombró dos: no se dice que van todos.
         assert b.mesa.app.elegidos() == ["a", ".env"] && b.mesa.app.ficha is .Some(f) && f.cambiados == 3
         assert !b.se_ve("$FICHA/archivos")
@@ -172,7 +181,7 @@ pub fn Banco.correr_kai_de_alla(mut b: Banco, casa: str) -> str needs { std.sys.
     std.sys.arg(mut cmd, "-c")
     std.sys.arg(mut cmd, "eval \"$$T4_KAI\"")
     let entorno: Vec<str> = ["HOME=$casa", "KAI_HOME=$casa/$ALMACEN_DE_PRUEBA", "PATH=/usr/bin:/bin"]
-    for k in ["T4_KAI", "T4_MARCA", "T4_EN", "T4_QUE", "T4_CON", "T4_RUTAS_0", "T4_RUTAS_1", "T4_ARG_0", "T4_ARG_1", "T4_ARG_2", "T4_ARG_3"] { entorno.push("$k=${txt(env, k)}") }
+    for k in ["T4_KAI", "T4_MARCA", "T4_EN", "T4_LOG", "T4_QUE", "T4_CON", "T4_RUTAS_0", "T4_RUTAS_1", "T4_ARG_0", "T4_ARG_1", "T4_ARG_2", "T4_ARG_3"] { entorno.push("$k=${txt(env, k)}") }
     cmd.env = .Some(entorno)
     let salida = try { std.sys.Process.run_status(cmd)?.stdout } catch { std.sys.IoError { .. } => { std.r#test.fail_msg("no corrió el guion"); return "" } }
     // Llega de a pedazos, y con los fines de renglón de una terminal.
@@ -451,5 +460,49 @@ test "Lineage en el celular: el enlace sale al mantener apretada la fila, y Atr�
         b.mantener("cuerpo/lineage/agentes/agente-a/abrir")
         b.tocar("$MENU_ENLACE/copiar-enlace")
         assert b.mesa.app.copiar == "t3-thread://v2/s1/x1" && !b.se_ve(MENU_ENLACE)
+    }
+}
+
+test "Detalles: el separador de rama distingue el grafo remoto mientras carga" {
+    provide { std.sys.Host } {
+        let b = banco_lejos(false)
+        b.contesta(.Estado, LIMPIO, "")
+        b.contesta(.Ramas, r#"{"refs":[]}"#, "")
+        let fila = "$FICHA/rama"
+        assert !b.se_ve("$fila/flecha") && b.se_ve("$fila/grafo")
+        assert b.rect("$fila/grafo/icono").w == 16.0 && b.dice_en_pantalla("Show commit graph")
+        let sep = b.rect("$fila/sep")
+        assert sep.w == 1.0 && sep.h == 14.0 && sep.x > b.rect("$fila/texto").x && sep.x < b.rect("$fila/grafo").x
+        b.tocar("$fila/grafo")
+        assert b.dice_en_pantalla("Loading commits…") && !b.se_ve("$FICHA/referencias") && !b.se_ve("ramas")
+        let marca = b.mesa.app.trabajos_kai[0].marca.clone()
+        b.mesa.app.respuesta_kai("s2", marca, ResultadoKai { error: "closed" })
+        b.dibujar()
+        assert b.dice_en_pantalla("Could not load commits") && !b.mesa.app.vcs_ocupado
+        b.tocar(fila)
+        assert b.se_ve("ramas")
+    }
+}
+
+test "Settled: Show all queda centrado y transparente sobre la cabecera" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let b = banco_de_ejemplo("")
+        b.estirar(1440.0, 900.0)
+        let fila = "$LISTA/seccion-Settled"
+        b.tocar(fila)
+        b.senalar(fila)
+        let d = b.escena.slab.v.decl
+        let estilo = d.style_of((d.find(id_de("$fila/mas")) ?? 0).to_u64())
+        assert estilo.bg is .Some(c) && c.a == 0.0
+        assert estilo.hover_bg is .Some(h) && h.a == 0.0
+        let texto = b.rect("$fila/mas/texto")
+        let cuenta = b.rect("$fila/cuantos")
+        assert texto.y == cuenta.y && texto.h == cuenta.h
+        if std.sys.Env.var("T4_FOTOS_0422") is .Some(dir) {
+            b.mesa.app.aviso = ""
+            assert b.foto_sobre("$dir/settled-show-all-hover.png", 1440.0, 900.0, fila)
+        }
+        b.tocar("$fila/mas")
+        assert b.mesa.app.todos_los_terminados && b.se_ve("$LISTA/hilo-s1:z40")
     }
 }

@@ -160,7 +160,7 @@ test "carpetas: pegar una carpeta, un enlace a ella y un archivo solo sube el ar
         assert b.mensaje().is_empty() && b.mesa.app.ordenes.is_empty() && b.mesa.app.aviso.contains("this computer")
         b.mesa.app.equipos[0].propio = true
         actualizar(mut b.mesa.app, comp(.Pegar { rutas: [carpeta.clone(), nota.clone(), enlace.clone()], texto: "" }))
-        assert b.mensaje() == "@$carpeta @$enlace " && b.mesa.app.borrador.menciones == [carpeta.clone(), enlace.clone()]
+        assert nombres_de_fotos(b.mensaje()) == "@$carpeta @$enlace nota.txt " && b.mesa.app.borrador.menciones == [carpeta.clone(), enlace.clone()]
         assert [p.ruta.clone() for p in b.mesa.app.borrador.adjuntos] == [nota.clone()]
         assert b.mesa.app.ordenes.len() == 1 && b.mesa.app.ordenes[0] is .A { encargo: .Preguntar { metodo: "attachments.createUploadUrl", .. }, .. }
     }
@@ -178,7 +178,7 @@ test "soltar archivos sobre la ventana los suma al mensaje o a la respuesta, con
         let b = banco_con_hilo()?
         b.mesa.app.equipos[0].propio = true
         actualizar(mut b.mesa.app, soltar.clone())
-        assert b.mensaje() == "@$carpeta " && [p.ruta.clone() for p in b.mesa.app.borrador.adjuntos] == [nota.clone()]
+        assert nombres_de_fotos(b.mensaje()) == "@$carpeta nota.txt " && [p.ruta.clone() for p in b.mesa.app.borrador.adjuntos] == [nota.clone()]
         let muchas = [nota.clone() for _ in 0..TOPE_ADJUNTOS + 1]
         actualizar(mut b.mesa.app, comp(.Soltar { rutas: muchas }))
         assert b.mesa.app.borrador.adjuntos.len() == TOPE_ADJUNTOS && b.mesa.app.aviso.starts_with("Up to")

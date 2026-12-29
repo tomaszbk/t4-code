@@ -138,23 +138,25 @@ priv fn scripts(s: App, e: Estilos, mut v: ui.View<Msg>) {
 priv fn control_de_versiones(s: App, e: Estilos, f: FichaVcs, mut v: ui.View<Msg>) {
     corte(e, "corte", mut v)
     let historial = !f.grafo.is_empty()
-    let referencias = !f.referencias.is_empty()
-    v.row("rama", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, gap: 10.0, align: .Center, style: if s.ramas_abiertas { e.fila_elegida } else { e.fila }, pad: ui.Insets { left: 9.0, right: if historial || referencias { 2.0 } else { 9.0 } } }) { mut v =>
+    let remoto = f.vcs is .Git && s.repo_de_lejos() is .Some(_)
+    v.row("rama", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, gap: 10.0, align: .Center, style: if s.ramas_abiertas { e.fila_elegida } else { e.fila }, pad: ui.Insets { left: 9.0, right: if historial || remoto { 2.0 } else { 9.0 } } }) { mut v =>
         v.on_click(.AlternarRamas)
         icono(e, "icono", if f.vcs is .Kai { .Kai } else { .Rama }, .Apagado, 16.0, mut v)
         let letra = v.lookup_style(e.renglon).font
-        let ancho = ANCHO_FICHA - 80.0 - if historial || referencias { 32.0 } else { 0.0 }
+        let ancho = ANCHO_FICHA - 80.0 - if historial || remoto { 32.0 } else { 0.0 }
         v.text_box("texto", encajar(f.rama, letra, letra.effective_pt(), ancho, mut v), .Fill, .Hug, e.renglon)
-        icono(e, "flecha", .Abajo, .Apagado, 14.0, mut v)
-        if historial || referencias {
-            let que = if historial { "commit graph" } else { "branches" }
-            let ayuda = if s.grafo_abierto { "Hide $que" } else { "Show $que" }
-            boton_icono_de(e, "grafo", (.Bifurcar, .Apagado, 14.0), 28.0, ayuda, if s.grafo_abierto { e.de_icono_prendido } else { e.de_icono }, .AlternarGrafo, mut v)
+        if historial || remoto {
+            v.rect("sep", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 14.0 }, style: e.raya })
+            let ayuda = if s.grafo_abierto { "Hide commit graph" } else { "Show commit graph" }
+            boton_icono_de(e, "grafo", (.Grafo, if s.grafo_abierto { .Acento } else { .Apagado }, 16.0), 28.0, ayuda, if s.grafo_abierto { e.de_icono_prendido } else { e.de_icono }, .AlternarGrafo, mut v)
         }
     }
     if s.grafo_abierto {
         if historial { mostrar_grafo(s, e, f.grafo, f.grafo_hay_mas, mut v) }
-        else if referencias { referencias_remotas(e, f, mut v) }
+        else if remoto {
+            let estado = if s.repo.leyendo_grafo { "Loading commits…" } else if s.repo.error_grafo { "Could not load commits" } else { "No commits" }
+            v.text("estado-grafo", estado, e.tenue)
+        }
     }
     if !f.otros_equipos.is_empty() {
         let pt = e.pt(12.0, 12.0)

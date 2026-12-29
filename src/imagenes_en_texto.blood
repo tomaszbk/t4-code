@@ -1,21 +1,32 @@
-/// La misma referencia de imagen que entiende T3. En el borrador conserva la posición
+/// La misma referencia de adjunto que entiende T3. En el borrador conserva la posición
 /// mientras se sube el archivo. En la conversación se resuelve contra ese mensaje.
 namespace t4
 
 priv const REFERENCIA_IMAGEN: str = "](t3-context://v1/image/"
+priv const REFERENCIA_ARCHIVO: str = "](t3-context://v1/file/"
 
-priv fn etiqueta_imagen(nombre: str) -> str {
+priv fn tiene_adjuntos_en_texto(t: str) -> bool { t.contains(REFERENCIA_IMAGEN) || t.contains(REFERENCIA_ARCHIVO) }
+
+priv fn etiqueta_imagen(nombre: str) -> str { etiqueta_de_adjunto(nombre, "image") }
+
+priv fn etiqueta_de_adjunto(nombre: str, tipo: str) -> str {
     let t = plegar(nombre.replace("[", " ").replace("]", " ").replace("\\", " ")).trim()
-    if t.is_empty() { "image" } else { principio(t, 200).trim_end() }
+    if t.is_empty() { tipo.clone() } else { principio(t, 200).trim_end() }
 }
 
 pub fn Pendiente.referencia_imagen(p: Pendiente) -> str {
     "![${etiqueta_imagen(p.adjunto.nombre)}$REFERENCIA_IMAGEN${p.contexto})"
 }
 
-pub fn Pendiente.registro_imagen(p: Pendiente) -> str {
+pub fn Adjunto.tipo_de_contexto(a: Adjunto) -> str { if a.imagen { "image" } else { "file" } }
+
+pub fn Pendiente.referencia_archivo(p: Pendiente) -> str {
+    "[${etiqueta_de_adjunto(p.adjunto.nombre, "file")}$REFERENCIA_ARCHIVO${p.contexto})"
+}
+
+pub fn Pendiente.registro_adjunto(p: Pendiente) -> str {
     let a = p.adjunto
-    "{\"version\":1,\"kind\":\"image\",\"contextId\":${js(p.contexto)},\"label\":${js(etiqueta_imagen(a.nombre))},\"attachmentId\":${js(a.id)},\"name\":${js(a.nombre)},\"mimeType\":${js(a.mime)},\"sizeBytes\":${a.bytes}}"
+    "{\"version\":1,\"kind\":\"${a.tipo_de_contexto()}\",\"contextId\":${js(p.contexto)},\"label\":${js(etiqueta_de_adjunto(a.nombre, a.tipo_de_contexto()))},\"attachmentId\":${js(a.id)},\"name\":${js(a.nombre)},\"mimeType\":${js(a.mime)},\"sizeBytes\":${a.bytes}}"
 }
 
 priv fn imagen_en(t: str, i: u64) -> Option<(u64, str, str)> {
@@ -25,11 +36,15 @@ priv fn imagen_en(t: str, i: u64) -> Option<(u64, str, str)> {
 
 /// Ni el nombre ni la posición identifican una foto. Dos pegados pueden llamarse image.png.
 priv fn id_foto_de_registro(registros: [str], contexto: str) -> Option<str> {
+    id_de_adjunto(registros, contexto, "image")
+}
+
+priv fn id_de_adjunto(registros: [str], contexto: str, tipo: str) -> Option<str> {
     let id = ""
     for registro in registros {
         let r = std.json.Cursor.new(registro)
         if txt(r, "contextId") != contexto { continue }
-        if !id.is_empty() || txt(r, "kind") != "image" { return .None }
+        if !id.is_empty() || txt(r, "kind") != tipo { return .None }
         id = txt(r, "attachmentId")
         if id.is_empty() { return .None }
     }
@@ -43,20 +58,21 @@ pub struct FotoEnTexto {
     pub nombre: str
     pub id: str
     pub ancho: f32 = 0.0
+    pub archivo: bool = false
     pub ampliable: bool = false
     pub completo: str = ""
 }
 
 pub fn Borrador.fotos_en_texto(b: Borrador, t: str) -> Vec<FotoEnTexto> {
     let fotos: Vec<FotoEnTexto> = []
-    if b.adjuntos.is_empty() || !t.contains(REFERENCIA_IMAGEN) { return fotos }
+    if b.adjuntos.is_empty() || !tiene_adjuntos_en_texto(t) { return fotos }
     for x in referencias_de_contexto(t, true) {
-        let remoto = id_foto_de_registro(b.registros, x.2)
+        let remoto = id_de_adjunto(b.registros, x.2, x.3)
         for p in b.adjuntos {
-            if !p.adjunto.imagen { continue }
+            if p.adjunto.tipo_de_contexto() != x.3 { continue }
             if p.contexto != x.2 && !(p.contexto.is_empty() && remoto is .Some(r) && p.adjunto.id == r) { continue }
             let id = if p.ruta.is_empty() { p.adjunto.id.clone() } else { "local:${p.clave}" }
-            fotos.push(FotoEnTexto { desde: x.0, hasta: x.1, nombre: etiqueta_imagen(p.adjunto.nombre), id })
+            fotos.push(FotoEnTexto { desde: x.0, hasta: x.1, nombre: etiqueta_de_adjunto(p.adjunto.nombre, x.3), id, archivo: !p.adjunto.imagen })
             break
         }
     }
@@ -64,10 +80,10 @@ pub fn Borrador.fotos_en_texto(b: Borrador, t: str) -> Vec<FotoEnTexto> {
 }
 
 /// En el código T3 muestra texto literal. Al enviar sustituimos únicamente
-/// las referencias de fotos propias en esos tramos, sin modificar el borrador.
+/// las referencias a adjuntos propios en esos tramos, sin modificar el borrador.
 pub fn Borrador.texto_de_envio(b: Borrador) -> str {
     let t = b.texto
-    if b.adjuntos.is_empty() || !t.contains(REFERENCIA_IMAGEN) || !t.contains("\u{60}") { return t.clone() }
+    if b.adjuntos.is_empty() || !tiene_adjuntos_en_texto(t) || !t.contains("\u{60}") { return t.clone() }
     let enlaces = referencias_visibles(t)
     let (out, desde, k) = ("", 0u64, 0u64)
     for foto in b.fotos_en_texto(t) {
@@ -82,9 +98,9 @@ pub fn Borrador.texto_de_envio(b: Borrador) -> str {
 }
 
 /// El mismo recurso de Lucide en el campo y la burbuja. El lote de texto va antes que los nodos de imagen.
-pub fn Estilos.icono_de_foto(e: Estilos) -> Option<ui.ImageId> {
+pub fn Estilos.icono_de_adjunto(e: Estilos, archivo: bool) -> Option<ui.ImageId> {
     for x in e.iconos.listos {
-        if x.0 == (ClaveIcono { cual: .Imagen, tinta: .Texto, pt: 14.0 }) { return .Some(x.1) }
+        if x.0 == (ClaveIcono { cual: if archivo { .Archivo } else { .Imagen }, tinta: if archivo { .Apagado } else { .Texto }, pt: 14.0 }) { return .Some(x.1) }
     }
     .None
 }
@@ -112,11 +128,12 @@ pub fn nombres_de_fotos(texto: str) -> str {
 }
 
 priv fn solo_nombres_de_fotos(texto: str) -> str {
-    if !texto.contains(REFERENCIA_IMAGEN) { return texto.clone() }
+    if !tiene_adjuntos_en_texto(texto) { return texto.clone() }
     let (salida, desde) = ("", 0u64)
     for r in referencias_visibles(texto) {
-        if texto.byte(r.0) != '!' { continue }
-        let .Some(imagen) = imagen_en(texto, r.0) else { continue }
+        if r.3 == "thread" { continue }
+        let ref = if r.3 == "image" { imagen_en(texto, r.0) } else { referencia_de_contexto(texto, r.0, REFERENCIA_ARCHIVO) }
+        let .Some(imagen) = ref else { continue }
         salida.push(texto[desde..r.0])
         salida.push(imagen.1)
         desde = r.1
@@ -141,11 +158,11 @@ pub fn App.copiar_texto_plano(mut s: App, texto: str) {
     s.copiar = texto.clone()
 }
 
-/// Las citas viajan entre hilos. Las fotos sólo vuelven si siguen adjuntas.
+/// Las citas viajan entre hilos. Los archivos y fotos vuelven si siguen adjuntos.
 pub fn App.con_fotos_copiadas(s: App, texto: str) -> str {
     let original = s.recorte_con_fotos
     if s.recorte.is_empty() || texto != s.recorte || original.is_empty() || original == s.recorte { return texto.clone() }
-    if !original.contains(REFERENCIA_IMAGEN) || s.borrador.fotos_en_texto(original).len() == referencias_de_contexto(original, true).len() {
+    if !tiene_adjuntos_en_texto(original) || s.borrador.fotos_en_texto(original).len() == referencias_de_contexto(original, true).len() {
         return original.clone()
     }
     if !citas_en_texto(original).is_empty() { return solo_nombres_de_fotos(original) }

@@ -125,12 +125,15 @@ pub fn App.anclarse(mut s: App, escena: ui.Scene<Msg>) -> bool {
         }
     }
     let pie: Option<f32> = if s.dictado_a_la_vista() && escena.rect_of(ui.key("raiz").child("cuerpo").child("centro").child("chat").child("pie")) is .Some(r) { .Some(r.y) } else { .None }
+    // Desplazar la lista invalida la fila hasta el próximo movimiento del puntero.
+    let ocultar = s.sobre_commit is .Some((i, r)) && (!s.grafo_abierto || escena.rect_of(id_commit(i)) != .Some(r) || escena.hovered() != id_commit(i))
+    if ocultar { s.sobre_commit = .None }
     let cambio = nuevo != s.anclado || pie != s.movil.arriba_del_pie || vista != s.pasaje.vista
     s.anclado = nuevo
     s.movil.arriba_del_pie = pie
     s.pasaje.vista = vista
     if cambio { s.traer_eleccion = s.desplegado is .Modelos | .Opcion { .. } }
-    cambio
+    cambio || ocultar
 }
 
 /// El campo que tiene que quedar con el cursor.

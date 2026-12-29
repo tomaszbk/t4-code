@@ -26,7 +26,7 @@ pub struct Bloque {
 @derive(Copy, Eq, Show) pub enum LetraDeTramo { Comun, Codigo, Fuerte, Cursiva, FuerteCursiva }
 
 /// De qué byte a qué byte, con qué letra y, si es parte de un enlace, de cuál de los `destinos`.
-@derive(Copy, Eq, Show) pub struct Tramo { pub desde: u64, pub hasta: u64, pub letra: LetraDeTramo = .Comun, pub enlace: Option<u64> = .None, pub tachado: bool = false }
+@derive(Copy, Eq, Show) pub struct Tramo { pub desde: u64, pub hasta: u64, pub letra: LetraDeTramo = .Comun, pub enlace: Option<u64> = .None, pub tachado: bool = false, pub archivo: bool = false }
 
 /// Un texto sin las marcas y sus tramos: un párrafo, o la celda de una tabla.
 @derive(std.Default) pub struct Prosa { pub texto: str = "", pub tramos: Vec<Tramo> = [] }
@@ -92,9 +92,14 @@ priv fn en_linea(mut dentro: md.Inlines, texto: [u8], celda: bool, mut z: Nombra
     let (empieza, hondo) = (0u64, 0u64)
     // Lo que dice una imagen que se muestra no se escribe: va en ella.
     let muestra = false
+    let archivo = false
     let formulas: Vec<str> = []
     let reservado = if !z.propio && tiene_tex(texto) { reservar_formulas(crudo(texto), mut formulas) } else { "" }
     leer_partes(mut dentro, if formulas.is_empty() { texto } else { reservado }, celda) { parte =>
+        if archivo {
+            if parte is .EndLink { archivo = false }
+            return
+        }
         if muestra {
             if parte is .EndImage { muestra = false }
             return
@@ -160,6 +165,15 @@ priv fn en_linea(mut dentro: md.Inlines, texto: [u8], celda: bool, mut z: Nombra
             .Link { dest, .. } => {
                 if hondo == 0 {
                     let d = literal_tex(dest, formulas)
+                    let fichero = REFERENCIA_ARCHIVO[2..REFERENCIA_ARCHIVO.len()]
+                    if z.propio && d.starts_with(fichero) && z.archivo_propio(d[fichero.len()..d.len()]) is .Some(nombre) {
+                        h.cortar()
+                        h.p.texto.push(nombre)
+                        h.p.tramos.push(Tramo { desde: h.desde, hasta: h.p.texto.len(), archivo: true })
+                        h.desde = h.p.texto.len()
+                        archivo = true
+                        return
+                    }
                     let prefijo = REFERENCIA_HILO[2..REFERENCIA_HILO.len()]
                     let destino: Option<ADonde> = if z.propio && d.starts_with(prefijo) {
                         let id = d[prefijo.len()..d.len()]
@@ -188,6 +202,16 @@ priv fn en_linea(mut dentro: md.Inlines, texto: [u8], celda: bool, mut z: Nombra
     }
     h.cortar()
     if z.propio { h.p } else { con_hilos_sueltos(h.p, mut z.destinos) }
+}
+
+/// Un archivo adjunto no es una ruta local que se pueda abrir.
+priv fn Nombrado.archivo_propio(z: Nombrado, contexto: str) -> Option<str> {
+    if !id_de_contexto_valido(contexto) { return .None }
+    let id = id_de_adjunto(z.registros, contexto, "file")?
+    for a in z.adjuntos {
+        if !a.imagen && a.id == id { return .Some(etiqueta_de_adjunto(a.nombre, "file")) }
+    }
+    .None
 }
 
 /// Empieza un enlace, si lleva a algún lado, y dice dónde.

@@ -115,16 +115,22 @@ pub fn App.pegar_rutas(mut s: App, pregunta: str, rutas: [str]) needs { std.sys.
     }
     if archivos.is_empty() { return }
     let primero = s.borrador.adjuntos.len()
-    adjuntar_con_tipos(mut s, pregunta, archivos, [])
+    cargar_adjuntos(mut s, pregunta, archivos, [])
     if !pregunta.is_empty() { return }
     // Como en T3, la foto se nombra en el texto solo si ya hay algo escrito. Si no, alcanza con la miniatura.
-    if sin_referencias_de_fotos(s.borrador.texto).trim().is_empty() { return }
+    let con_fotos = !sin_referencias_de_fotos(s.borrador.texto).trim().is_empty()
     let referencias: Vec<str> = []
     for k in primero..s.borrador.adjuntos.len() {
-        if !s.borrador.adjuntos[k].adjunto.imagen { continue }
-        s.borrador.adjuntos[k].contexto = "image_${uuid()}"
-        referencias.push(s.borrador.adjuntos[k].referencia_imagen())
+        let imagen = s.borrador.adjuntos[k].adjunto.imagen
+        if imagen && !con_fotos { continue }
+        s.borrador.adjuntos[k].contexto = "${s.borrador.adjuntos[k].adjunto.tipo_de_contexto()}_${uuid()}"
+        let p = s.borrador.adjuntos[k]
+        referencias.push(if imagen { p.referencia_imagen() } else { p.referencia_archivo() })
     }
+    insertar_referencias(mut s, referencias)
+}
+
+priv fn insertar_referencias(mut s: App, referencias: Vec<str>) {
     if referencias.is_empty() { return }
     let (a, b) = s.seleccion()
     let espacio = if a > 0 && !std.text.is_ascii_space(s.borrador.texto.byte(a - 1)) { " " } else { "" }

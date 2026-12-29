@@ -416,7 +416,7 @@ test "pegar una foto conserva la miniatura e inserta una referencia de T3 en el 
         b.golpe(.Key { key: .Enter })
         let m = b.mandado()[0].clone()
         a.adjunto.id = "id-0"
-        assert m.contains("mirá $ref esto") && m.contains("\"id\":\"id-0\"") && m.contains(a.registro_imagen())
+        assert m.contains("mirá $ref esto") && m.contains("\"id\":\"id-0\"") && m.contains(a.registro_adjunto())
         // Con un campo propio en uso, pegar es de ese campo.
         b.golpe(.Focus { id: id_de("cuerpo/barra/cabeza/buscar/filtro") })
         b.golpe(.Key { key: .Char { ch: 'v' }, mods: ui.Mods { cmd: true } })
@@ -705,5 +705,29 @@ test "recorte del compositor: copiar el mismo rótulo como texto descarta la cit
         b.mesa.app.escribir_en_el_mensaje("", 0, 0)
         b.mesa.app.tocar(.Pegar { rutas: [], texto: rotulo })
         assert b.mensaje() == "nota" && b.mesa.app.borrador.cuantas_citas() == 0
+    }
+}
+
+test "archivo en línea: soltar archivos y fotos en orden, elegir otro en el cursor" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-mixtos-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let ruta = tmp.join("datos.zip")?
+        let foto = tmp.join("vista.png")?
+        std.sys.write_text(ruta, "datos")?
+        std.sys.Fs.write(foto, png_chico()?)?
+        let b = banco_con_hilo_en(tmp.join("t4.db")?)?
+        b.escribir("$COMP/campo", "", "ver aquí")
+        b.mesa.app.escribir_en_el_mensaje("ver aquí", 4, 4)
+        b.mesa.app.tocar(.Soltar { rutas: [ruta.clone(), foto, ruta.clone()] })
+        let t = b.mensaje()
+        let chips = b.mesa.app.borrador.fotos_en_texto(t)
+        assert chips.len() == 3 && chips[0].archivo && !chips[1].archivo && chips[2].archivo
+        assert nombres_de_fotos(t) == "ver datos.zip vista.png datos.zip aquí"
+        b.mesa.app.escribir_en_el_mensaje(t, 4, 4)
+        b.mesa.app.tocar(.Elegidos { rutas: [ruta] })
+        let d = b.mesa.app.borrador
+        assert d.registros_para_enviar().len() == 4 && d.adjuntos.len() == 4
+        assert d.texto == "ver ${d.adjuntos[3].referencia_archivo()} ${t[4..t.len()]}"
     }
 }

@@ -311,7 +311,7 @@ pub fn App.cursor_del_mensaje(s: App) -> u64 { s.escritura.cursor_en(s.borrador.
 pub fn App.seleccion(s: App) -> (u64, u64) { s.escritura.seleccion_en(s.borrador.texto) }
 
 /// Cómo es un campo: el ancho del texto, entre qué alturas, y con qué letra.
-priv struct Campito { hilos: Vec<HiloEscrito> = [], citas: Vec<CitaEnTexto> = [], ancho: f32, minimo: f32, tope: f32, renglon: f32, letra: ui.Font, letras: Vec<f32>, tinta: ui.Color, acento: ui.Color, ayuda: str = "", fotos: Vec<FotoEnTexto> = [], icono: Option<ui.ImageId> = .None, sobre: ui.StyleId = ui.StyleId.none() }
+priv struct Campito { hilos: Vec<HiloEscrito> = [], citas: Vec<CitaEnTexto> = [], ancho: f32, minimo: f32, tope: f32, renglon: f32, letra: ui.Font, letras: Vec<f32>, tinta: ui.Color, acento: ui.Color, ayuda: str = "", fotos: Vec<FotoEnTexto> = [], icono: Option<ui.ImageId> = .None, archivo: Option<ui.ImageId> = .None, sobre: ui.StyleId = ui.StyleId.none() }
 
 /// Cómo se ve el texto en ese campo, con el cursor a la vista. `cursor` cuenta lo que se está componiendo.
 priv fn formar(w: Escritura, texto: str, cursor: u64, c: Campito, mut v: ui.View<Msg>) -> Forma {
@@ -379,10 +379,11 @@ priv fn campo_de_escribir(s: App, e: Estilos, ayuda: str, mut v: ui.View<Msg>) {
     if !s.borrador.adjuntos.is_empty() {
         c.fotos = s.borrador.fotos_en_texto(visible)
         if !c.fotos.is_empty() {
-            c.icono = e.icono_de_foto()
+            c.icono = e.icono_de_adjunto(false)
+            c.archivo = e.icono_de_adjunto(true)
             c.sobre = e.sobre_enlace
             for foto in mut c.fotos {
-                if s.imagen(foto.id) is .Some(j) && s.imagenes[j].estado is .Lista { foto.ampliable = true }
+                if !foto.archivo && s.imagen(foto.id) is .Some(j) && s.imagenes[j].estado is .Lista { foto.ampliable = true }
             }
         }
     }
@@ -512,7 +513,7 @@ priv fn campo_con_chips(w: Escritura, escrito: str, c: Campito, mut v: ui.View<M
             let y = ORILLA_Y + i.to_f32() * renglon - f.corrido
             if y + renglon <= 0.0 || y > f.alto + ORILLA_Y { continue }
             let x = ORILLA_X + f.x_en(i, foto.desde)
-            if c.icono is .Some(icono) { dibujar_icono_foto(foto.desde, icono, x, y, renglon, letra.effective_pt(), mut v) }
+            if (if foto.archivo { c.archivo } else { c.icono }) is .Some(icono) { dibujar_icono_foto(foto.desde, icono, x, y, renglon, letra.effective_pt(), mut v) }
             if foto.ampliable {
                 v.col("ampliar-${foto.desde}", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x, top: std.num.max(y, 0.0) } }) { mut v =>
                     v.rect("toca", ui.Box { w: .Fixed { pt: foto.ancho }, h: .Fixed { pt: std.num.min(renglon, y + renglon) }, style: c.sobre })
@@ -665,7 +666,9 @@ priv struct ProsaMedida { f: Forma, ps: Vec<Pedazo>, caja: f32, corre: Vec<f32> 
 priv fn medir_prosa(e: Estilos, p: Prosa, destinos: [ADonde], ancho: f32, como: (bool, f32), con: Pluma, mut v: ui.View<Msg>) -> ProsaMedida {
     let fotos: Vec<FotoEnTexto> = []
     for t in p.tramos {
-        if t.enlace is .Some(k) && k < destinos.len() && destinos[k] is .Foto { id } {
+        if t.archivo {
+            fotos.push(FotoEnTexto { desde: t.desde, hasta: t.hasta, nombre: p.texto[t.desde..t.hasta].clone(), id: "", archivo: true })
+        } else if t.enlace is .Some(k) && k < destinos.len() && destinos[k] is .Foto { id } {
             fotos.push(FotoEnTexto { desde: t.desde, hasta: t.hasta, nombre: p.texto[t.desde..t.hasta].clone(), id: id.clone() })
         }
     }
@@ -748,8 +751,8 @@ priv fn pintar_prosa(e: Estilos, clave: str, p: Prosa, destinos: [ADonde], con: 
             }
         }
         // Los nodos van después de todo lo pintado: `ui` no pinta lo que viene detrás de un hijo.
-        if !f.fotos.is_empty() && e.icono_de_foto() is .Some(icono) {
-            for x in ps { if f.foto_en(x.desde) is .Some(_) {
+        if !f.fotos.is_empty() {
+            for x in ps { if f.foto_en(x.desde) is .Some(k) && e.icono_de_adjunto(f.fotos[k].archivo) is .Some(icono) {
                 dibujar_icono_foto(x.desde, icono, corre[x.renglon] + x.x0, x.renglon.to_f32() * alto, alto, con.medidas[0].letra.effective_pt(), mut v)
             } }
         }
@@ -1111,15 +1114,15 @@ priv fn sin_referencia_de_foto(t: str, ids: Vec<str>, cursor: u64, ancla: u64) -
     (out, c, a)
 }
 
-/// La cruz quita la foto y sus referencias, también de los pasos de deshacer.
-/// Borrar el nombre en el texto, en cambio, deja la miniatura adjunta.
-pub fn App.quitar_imagen_del_texto(mut s: App, p: Pendiente) {
+/// La cruz quita el adjunto y sus referencias, también de los pasos de deshacer.
+/// Borrar el nombre en el texto, en cambio, conserva el adjunto.
+pub fn App.quitar_adjunto_del_texto(mut s: App, p: Pendiente) {
     let ids: Vec<str> = []
     if !p.contexto.is_empty() { ids.push(p.contexto.clone()) }
     if !p.adjunto.id.is_empty() {
         s.borrador.registros.retain { registro =>
             let r = std.json.Cursor.new(registro)
-            if txt(r, "kind") != "image" || txt(r, "attachmentId") != p.adjunto.id { true }
+            if txt(r, "kind") != p.adjunto.tipo_de_contexto() || txt(r, "attachmentId") != p.adjunto.id { true }
             else { ids.push(txt(r, "contextId")); false }
         }
     }
