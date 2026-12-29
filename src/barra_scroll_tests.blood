@@ -141,3 +141,28 @@ test "scroll: el chat recibe la rueda sobre el fondo y los hijos que pasan, y el
     e.input_with(mut p, .Up { x: 35.0, y: 230.0 }, dibujar_scroll_de_prueba, contar_scroll)
     assert p.n >= 5
 }
+
+test "scroll: la rueda del chat deja libre el título de la ventana y conserva los botones" {
+    provide { std.sys.Host } {
+        let f = Fondo {}
+        let b = dos_largos(mut f)
+        // Instalar el manejador de rueda igual que en el segundo cuadro de la ventana.
+        assert f.cuadro_scroll(mut b.escena, "s1:a", 0, mut b.mesa.app.scroll_chat)
+        b.dibujar()
+        let titulo = b.rect("$CHAT/cabeza/titulo")
+        for x in [titulo.x + 2.0, titulo.x + titulo.w - 2.0] {
+            b.golpe(.Move { x, y: titulo.y + titulo.h / 2.0 })
+            assert b.escena.hovered() == ui.Id.none()
+        }
+        let boton = b.rect("$CHAT/cabeza/ficha")
+        b.golpe(.Move { x: boton.x + boton.w / 2.0, y: boton.y + boton.h / 2.0 })
+        assert b.escena.hovered() == id_de("$CHAT/cabeza/ficha")
+        let lista = lista_de("s1:a")
+        let antes = b.escena.scroll_of(lista)
+        let r = b.mesa.app.scroll_chat.barra.rect
+        b.golpe(.Wheel { x: r.x + 10.0, y: r.y + r.h / 2.0, dy: -40.0, precise: true })
+        assert b.mesa.app.scroll_chat.pendientes.len() == 1
+        assert f.cuadro_scroll(mut b.escena, "s1:a", 1, mut b.mesa.app.scroll_chat)
+        assert b.escena.scroll_of(lista) == antes - 40.0
+    }
+}

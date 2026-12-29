@@ -1,0 +1,23 @@
+namespace t4
+
+// Banco.foto_sobre sólo tiene la ventana y corre desde el proyecto.
+priv fn registrar_cursivas(mut sh: ui.Window) needs { ui.WindowHost } { registrar_tipografia_desde(mut sh, "") }
+
+test "tipografia: las caras de Inter no pisan Menlo ni las cursivas" {
+    assert ui.FACE_USER == 16 && CURSIVA == 17 && FUERTE_CURSIVA == 18
+    assert [INTER_REGULAR, INTER_MEDIUM, INTER_SEMIBOLD, INTER_BOLD] == [20u8, 21u8, 22u8, 23u8]
+    let caras = [cara_normal(), cara_media(), cara_semi(), cara_fuerte()]
+    if std.os.linux() {
+        assert caras == [INTER_REGULAR, INTER_MEDIUM, INTER_SEMIBOLD, INTER_BOLD]
+    } else {
+        assert caras == [ui.FACE_REGULAR, ui.FACE_MEDIUM, ui.FACE_SEMIBOLD, ui.FACE_BOLD]
+    }
+}
+
+test "tipografia: antes del sistema van las fuentes junto al ejecutable y las del proyecto" {
+    let base = ["assets/fonts", "/usr/share/fonts/inter", "/usr/share/fonts/TTF", "/usr/share/fonts/truetype/inter", "/usr/local/share/fonts/inter"]
+    assert carpetas_inter("") == base
+    let dirs = carpetas_inter("/opt/T4 de prueba/t4")
+    assert dirs[0] == "/opt/T4 de prueba/fonts"
+    assert dirs[1..dirs.len()].to_vec() == base
+}

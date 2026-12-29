@@ -20,6 +20,9 @@ priv const LADO_IMAGEN: u64 = 1600
 /// El del ícono de un proyecto.
 priv const LADO_FAVICON: u64 = 32
 
+/// Sólo la versión de escritorio para Linux lleva Inter.
+pub fn Tipografia.usa_inter() -> bool { std.os.linux() }
+
 /// Lo de la ventana que Blood no dice, en `mac/ventana.m` y `linux/ventana.c`.
 pub extern service Mac {
     fn escritorio(modo: i32) -> i32 = "t4_mac_escritorio"
@@ -110,7 +113,7 @@ priv fn ventana(mut app: App, mut otra: bool, pegadas: str, ordenes: std.sync.Ch
     ) {
         if !abrio {
             if !r.is_open(ui.app.MAIN) { return 2 }
-            let _ = r.with_window(ui.app.MAIN) { mut sh => registrar_cursivas(mut sh); app.consola.pantalla.set_metrics(medir_letra(sh), LETRA_TERMINAL) }
+            let _ = r.with_window(ui.app.MAIN) { mut sh => registrar_tipografia(mut sh); app.consola.pantalla.set_metrics(medir_letra(sh), LETRA_TERMINAL) }
         }
         abrio = true
         let estado = Mac.escritorio(app.modo_escritorio())
@@ -539,18 +542,4 @@ priv fn App.actualizar_voz(mut s: App, mut sale: Vec<u8>) -> bool needs { Mac, s
     if !s.barra_voz.is_empty() { cambio = true }
     s.servir_barra()
     cambio
-}
-
-/// Blood admite caras adicionales por nombre PostScript o archivo.
-priv fn registrar_cursivas(mut sh: ui.Window) needs { ui.WindowHost } {
-    if std.os.linux() {
-        for dir in ["/usr/share/fonts/truetype/liberation2", "/usr/share/fonts/liberation-sans", "/usr/share/fonts/truetype/liberation"] {
-            if sh.font(CURSIVA, "$dir/LiberationSans-Italic.ttf", 0) && sh.font(FUERTE_CURSIVA, "$dir/LiberationSans-BoldItalic.ttf", 3) { return }
-        }
-        let _ = sh.font(CURSIVA, "/usr/share/fonts/truetype/dejavu/DejaVuSans-Oblique.ttf", 0)
-        let _ = sh.font(FUERTE_CURSIVA, "/usr/share/fonts/truetype/dejavu/DejaVuSans-BoldOblique.ttf", 3)
-    } else {
-        let _ = sh.font(CURSIVA, "HelveticaNeue-Italic", 0)
-        let _ = sh.font(FUERTE_CURSIVA, "HelveticaNeue-BoldItalic", 3)
-    }
 }

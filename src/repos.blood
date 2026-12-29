@@ -264,10 +264,14 @@ accion() {
       while eval "r=\$T4_RUTAS_$n"; [ -n "$r" ]; do set -- "$@" $r; n=$((n + 1)); done
       unset IFS; "$k" commit -m "$T4_CON" "$@" ;;
     publicar) s=$("$k" whoami 2>&1) || {
-        case "$s" in *"kai login"*) echo "$SIN_SESION" ;; *) echo "$s" ;; esac
+        case "$s" in *"kai login"*|*"no account"*|*"kai signup"*) echo "$SIN_SESION" ;; *) echo "$s" ;; esac
         return 1
       }
-      "$k" push ;;
+      s=$("$k" push 2>&1) || {
+        case "$s" in *"kai login"*|*"no account"*|*"kai signup"*) echo "$SIN_SESION" ;; *) echo "$s" ;; esac
+        return 1
+      }
+      [ -z "$s" ] || echo "$s" ;;
     traer) "$k" pull ;;
     deshacer) "$k" undo ;;
   esac

@@ -46,11 +46,11 @@ priv fn cerca(m: Medida, izquierda: f32, columna: f32, derecha: f32) -> bool {
 test "la conversación queda en el medio, separada de la barra y de la tarjeta" {
     provide { std.sys.Host } {
         let b = banco_de_ejemplo("")
-        // Con la tarjeta al costado: 32 hasta ella, y el resto entre la barra y el chat.
-        let casos: [(f32, f32, f32, f32); 3] = [(1512.0, 945.0, 196.0, 736.0), (1440.0, 900.0, 124.0, 736.0), (1280.0, 800.0, 48.0, 652.0)]
+        // El aire sobrante se reparte por igual después de reservar 48 a la izquierda y 32 junto a la tarjeta.
+        let casos: [(f32, f32, f32, f32); 4] = [(1829.0, 1029.0, 280.5, 736.0), (1512.0, 945.0, 122.0, 736.0), (1440.0, 900.0, 86.0, 736.0), (1280.0, 800.0, 48.0, 652.0)]
         for c in casos {
             let m = b.medir(c.0, c.1)
-            assert m.al_costado && cerca(m, c.2, c.3, 32.0)
+            assert m.al_costado && cerca(m, c.2, c.3, c.2 - 16.0)
         }
         // Donde no entra, el chat vuelve al medio y la tarjeta se abre encima al tocar el botón.
         let chica = b.medir(820.0, 480.0)
@@ -68,6 +68,33 @@ test "la conversación queda en el medio, separada de la barra y de la tarjeta" 
         let _ = b.medir(1440.0, 900.0)
         b.tocar("$CHAT/cabeza/ficha")
         assert cerca(b.medir(1440.0, 900.0), 223.5, 736.0, 223.5)
+    }
+}
+
+test "ancho del chat: el zoom escala la columna de mensajes y el compositor hasta el borde de la ficha" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-ancho-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let b = banco_de_ejemplo(tmp.join("t4.db")?)
+        let m = ui.Mods { ctrl: true }
+        assert cerca(b.medir(1829.0, 1029.0), 280.5, 736.0, 264.5)
+        b.apretar_tecla(.Char { ch: '+' }, m)
+        assert cerca(b.medir(1829.0, 1029.0), 243.7, 809.6, 227.7)
+        b.apretar_tecla(.Char { ch: '+' }, m)
+        assert cerca(b.medir(1829.0, 1029.0), 206.9, 883.2, 190.9)
+        b.mesa.app.preferir(.AnchoChat { cual: .Ancho })
+        b.dibujar()
+        assert cerca(b.medir(1829.0, 1029.0), 48.0, 1201.0, 32.0)
+        b.tocar("$CHAT/cabeza/ficha")
+        assert cerca(b.medir(1829.0, 1029.0), 95.3, 1382.4, 95.3)
+        b.apretar_tecla(.Char { ch: '0' }, m)
+        b.tocar("$CHAT/cabeza/ficha")
+        assert cerca(b.medir(1829.0, 1029.0), 72.5, 1152.0, 56.5)
+        b.mesa.app.preferir(.AnchoChat { cual: .Completo })
+        b.dibujar()
+        assert cerca(b.medir(1829.0, 1029.0), 48.0, 1201.0, 32.0)
+        b.tocar("$CHAT/cabeza/ficha")
+        assert cerca(b.medir(1829.0, 1029.0), 48.0, 1477.0, 48.0)
     }
 }
 
@@ -338,7 +365,7 @@ test "chat T3: superficies y contraste de enlaces en las dos paletas" {
     let p = paleta(true, false)
     assert p.fondo == hex(0x111216) && p.barra == hex(0x16181e) && p.encabezado == p.fondo
     assert p.burbuja == hex(0x1e2027) && p.compositor == hex(0x181a1f) && p.raya == hex(0x202229)
-    assert p.texto == 0xdfe2e8 && p.apagado == 0x9a9eaa && p.tenue == 0x8d919d
+    assert p.texto == 0xe5e8ef && p.apagado == 0x9a9eaa && p.tenue == 0x8d919d
     let claro = paleta(false, false)
     assert claro.fondo == hex(0xf7f7f9) && claro.burbuja == hex(0xebedf2) && claro.texto == 0x23252b
     for oscuro in [true, false] {
@@ -346,7 +373,7 @@ test "chat T3: superficies y contraste de enlaces en las dos paletas" {
         assert tema.hilo_link != tema.bien
         let (cita, fondo_cita) = (luz_cita(hex(tema.cita)), luz_cita(tema.compositor))
         assert (std.num.max(cita, fondo_cita) + 0.05) / (std.num.min(cita, fondo_cita) + 0.05) >= 5.0
-        assert tema.texto_asistente == if oscuro { 0xd1d5de } else { 0x2b2b2f }
+        assert tema.texto_asistente == if oscuro { 0xe2e5ec } else { 0x2b2b2f }
         let (texto, fondo) = (luz_cita(hex(tema.texto_asistente)), luz_cita(tema.fondo))
         assert (std.num.max(texto, fondo) + 0.05) / (std.num.min(texto, fondo) + 0.05) >= 4.5
         for superficie in [tema.fondo, tema.burbuja] {
@@ -402,5 +429,40 @@ test "tema: la onda de dictado usa el texto del tema en escritorio y móvil" {
         let m = movil.escena.slab.v.decl
         let nivel = m.find(id_de("onda/pildora/nivel/n-0")) ?? { assert false; return }
         assert m.style_of(nivel.to_u64()).bg == .Some(hex(movil.mesa.app.paleta_actual().texto))
+    }
+}
+
+test "capturas: temas y ancho del chat con detalles a la derecha" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let dir = std.sys.Env.var("T4_CAPTURAS_ANCHO") ?? return
+        let tmp = std.r#test.TempDir.with_prefix("t4-ancho-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let b = banco_de_ejemplo(tmp.join("t4.db")?)
+        let temas: [Esquema; 3] = [.Gemini, .Carbon, .T3]
+        let anchos: [AnchoChat; 2] = [.Comodo, .Ancho]
+        for t in temas {
+            b.mesa.app.preferir(.Colores { cual: t })
+            for oscuro in [true, false] {
+                b.mesa.app.oscuro = oscuro
+                let modo = if oscuro { "dark" } else { "light" }
+                for a in anchos {
+                    b.mesa.app.preferir(.AnchoChat { cual: a })
+                    assert b.mesa.app.aviso.is_empty()
+                    assert b.foto("$dir/${t.id()}-$modo-${a.nombre().lower()}.png", 1829.0, 1029.0)
+                }
+            }
+        }
+        b.mesa.app.preferir(.Colores { cual: .Gemini })
+        b.mesa.app.oscuro = true
+        b.dibujar()
+        b.ajustes("General")
+        assert b.foto("$dir/gemini-settings.png", 1440.0, 900.0)
+        b.tocar("$GENERAL/aca/grupo/colores/elegir")
+        assert b.foto("$dir/gemini-themes.png", 1440.0, 900.0)
+        if std.sys.Env.var("T4_ANCHO_VENTANA") is .Some(_) {
+            b.cerrar_ajustes()
+            b.foto_en_ventana = true
+            assert b.foto("$dir/gemini-window.png", 1440.0, 900.0)
+        }
     }
 }

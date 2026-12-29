@@ -6,10 +6,10 @@
 
 ## Para compilar
 
-Blood 0.0.24, Clang 19 o más nuevo, lld, los paquetes de desarrollo de Wayland, XCB (con RandR), xkbcommon, FreeType, HarfBuzz y Fontconfig, y
+Blood 0.0.26, Clang 19 o más nuevo, lld, los paquetes de desarrollo de Wayland, XCB (con RandR), xkbcommon, FreeType, HarfBuzz y Fontconfig, y
 [wgpu-native v29](https://github.com/gfx-rs/wgpu-native/releases). Copiá la carpeta `include/webgpu` del archivo
-a `/usr/local/include/webgpu` y `lib/libwgpu_native.so` a `/usr/local/lib`. Blood 0.0.24 exige que los encabezados
-que incluye `ui` estén en un directorio del sistema. Para usar la biblioteca sin instalarla, poné `T4_WGPU` en la
+a `/usr/local/include/webgpu` y `lib/libwgpu_native.so` a `/usr/local/lib`. `tools/linux.sh` busca los encabezados
+en `/usr/local/include/webgpu` o `/usr/include/webgpu`. Para usar la biblioteca sin instalarla, poné `T4_WGPU` en la
 carpeta que contiene `lib/libwgpu_native.so` de la misma versión. Con `patchelf` el programa busca solo en su carpeta.
 
 En Ubuntu 24.04 y Mint 22 la `clang` de siempre es la 18: instalá `clang-19` y `lld-19`, y corré

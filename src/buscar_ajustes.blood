@@ -34,13 +34,14 @@ priv fn nombre_de_ajuste(x: SeccionAjustes) -> str {
 
 /// Una entrada por sección. La tercera columna es la ruta dentro de su panel
 /// para dejar visible la fila al abrir el resultado.
-priv fn buscar_seccion(x: SeccionAjustes, palabras: [str], movil: bool) -> Option<ResultadoAjuste> {
+priv fn buscar_seccion(x: SeccionAjustes, palabras: [str], movil: bool, personal: bool) -> Option<ResultadoAjuste> {
     if palabras.is_empty() { return .Some(ResultadoAjuste { seccion: x }) }
     let nombre = nombre_de_ajuste(x)
     if contiene_ajuste(palabras, nombre) { return .Some(ResultadoAjuste { seccion: x }) }
+    let importar = if !movil { " custom importar import json" } else if personal { " custom" } else { "" }
     let filas: Vec<(str, str, str)> = match x {
         .General => [
-            ("Theme", "theme tema colores apariencia colors appearance t4 charcoal t3 default tokyo night catppuccin mocha latte nord rose pine dawn gruvbox custom importar import json", "aca/grupo/colores"),
+            ("Theme", "theme tema colores apariencia colors appearance t4 charcoal t3 default gemini neutral tokyo night catppuccin mocha latte nord rose pine dawn gruvbox$importar", "aca/grupo/colores"),
             ("Appearance", "modo tema oscuro claro dark light system", "aca/grupo/tema"),
             ("Text size", "tamaño letra font fuente", "aca/grupo/letra"),
             (if movil { "Thread alerts" } else { "Desktop notifications" }, "notificaciones alertas avisos notifications thread alerts", "aca/grupo/avisos"),
@@ -75,6 +76,7 @@ priv fn buscar_seccion(x: SeccionAjustes, palabras: [str], movil: bool) -> Optio
         ],
     }
     if x is .General && !movil {
+        filas.push(("Chat width", "chat width ancho columna comfortable wide full", "aca/grupo/ancho"))
         filas.push(("Compact thread list", "compacta lista hilos", "aca/grupo/densa"))
         filas.push(("Send shortcut", "atajo enviar enter", "aca/grupo/tecla-enviar"))
         filas.push(("Start T3 Code when T4 opens", "arranque iniciar abrir", "aca/grupo/arranca-t3"))
@@ -92,7 +94,7 @@ pub fn App.secciones_encontradas(s: App) -> Vec<ResultadoAjuste> {
     let palabras = palabras_de(s.conf.busca)
     let opciones: Vec<ResultadoAjuste> = []
     for x in SECCIONES_DE_AJUSTES {
-        if buscar_seccion(x, palabras, s.movil.activo) is .Some(r) { opciones.push(r.clone()) }
+        if buscar_seccion(x, palabras, s.movil.activo, s.prefiere.personal is .Some(_)) is .Some(r) { opciones.push(r.clone()) }
     }
     opciones
 }

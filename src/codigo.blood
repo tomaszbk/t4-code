@@ -117,7 +117,17 @@ priv fn bloque_de_codigo(e: Estilos, clave: str, lenguaje: str, texto: str, anch
     v.col(clave, ui.Box { w: .Fill, style: e.caja_codigo }) { mut v =>
         let lado: f32 = if e.movil { 38.0 } else { 26.0 }
         v.row("cabeza", ui.Box { w: .Fill, h: .Fixed { pt: lado + 4.0 }, gap: 2.0, align: .Center, style: e.cabeza_codigo }) { mut v =>
-            if lenguaje.len() > 0 { v.text_box("lenguaje", lenguaje, .Fill, .Hug, e.tenue) } else { v.spacer("lenguaje", .Fill, .Fixed { pt: 1.0 }) }
+            if lenguaje.len() > 0 {
+                let fondo_codigo = v.lookup_style(e.caja_codigo).bg ?? e.paleta.codigo
+                let tinta_lenguaje = if contraste_tema(e.paleta.tenue, fondo_codigo) >= 4.5 {
+                    e.paleta.tenue
+                } else if contraste_tema(e.paleta.codigo_texto, fondo_codigo) >= 4.5 {
+                    e.paleta.codigo_texto
+                } else {
+                    legible_tema(e.paleta.tenue, luz_tema(fondo_codigo) < 0.25, luz_tema(fondo_codigo), 4.5)
+                }
+                v.text_box("lenguaje", lenguaje, .Fill, .Hug, con_tinta(e.tenue, tinta_lenguaje, mut v))
+            } else { v.spacer("lenguaje", .Fill, .Fixed { pt: 1.0 }) }
             if ejecutar && !e.movil && orden_de_codigo(lenguaje, visto) is .Some((shell, comando)) {
                 boton_icono_de(e, "ejecutar", (.Seguir, .Apagado, 16.0), lado, "Run command", e.de_icono, .EjecutarCodigo { comando: comando.clone(), shell: shell.clone(), local: false }, mut v)
                 if e.codigo_remoto { boton_icono_de(e, "ejecutar-aca", (.Equipo, .Apagado, 14.0), lado, "Run on this PC", e.de_icono, .EjecutarCodigo { comando: comando.clone(), shell: shell.clone(), local: true }, mut v) }

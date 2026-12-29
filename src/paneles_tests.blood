@@ -316,3 +316,27 @@ test "números y plazos como se leen" {
     let faltan = [("2026-06-10T12:20:00.000Z", "20m"), ("2026-06-10T12:00:20Z", "1m"), ("2026-06-10T15:07:00Z", "3h 7m"), ("2026-06-14T13:00:00Z", "4d 1h"), ("2026-06-10T11:00:00Z", ""), ("", "")]
     for c in faltan { assert cuanto_falta(c.0, ahora) == c.1 }
 }
+
+test "Settings: Gemini aparece al buscar y Chat width sólo se ofrece en escritorio" {
+    provide { std.sys.Host } {
+        let b = banco_en_hilo()
+        b.ajustes("General")
+        let grupo = "$GENERAL/aca/grupo"
+        assert b.rect("$grupo/letra").y < b.rect("$grupo/ancho").y && b.rect("$grupo/ancho").y < b.rect("$grupo/densa").y
+        for q in ["chat width", "ancho columna", "comfortable", "wide", "full"] {
+            assert buscar_seccion(.General, palabras_de(q), false, false) is .Some(r) && r.ruta == "aca/grupo/ancho"
+            assert buscar_seccion(.General, palabras_de(q), true, false) is .None
+        }
+        for movil in [true, false] {
+            assert buscar_seccion(.General, ["gemini", "neutral"], movil, false) is .Some(r) && r.ruta == "aca/grupo/colores"
+        }
+        b.tocar("$grupo/colores/elegir")
+        b.tocar("$grupo/temas/fila1/gemini")
+        assert b.mesa.app.prefiere.esquema == .Gemini
+        let c = celular("")
+        c.tocar("cuerpo/barra/paginas/Settings")
+        c.tocar("cuerpo/pagina/indice/grupo/General")
+        let filas = "cuerpo/pagina/contenido-General/aca/grupo"
+        assert c.se_ve("$filas/letra") && !c.se_ve("$filas/ancho")
+    }
+}

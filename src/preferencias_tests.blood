@@ -152,7 +152,7 @@ test "preferencias: tema y modo independientes, importación y reapertura de t4.
         assert b.mesa.app.paleta_actual().fondo == hex(0xeceff4)
         b.mesa.app.sistema_oscuro = true
         b.mesa.app.aplicar_tema()
-        assert b.mesa.app.paleta_actual().fondo == hex(0x2e3440)
+        assert b.mesa.app.paleta_actual().fondo == hex(0x202631)
         b.tocar("$grupo/tema/cual/Light")
         assert b.mesa.app.paleta_actual().fondo == hex(0xeceff4)
         let otra = Banco.nuevo("/h", db)
@@ -217,5 +217,29 @@ test "preferencias de tema: todos los ids sobreviven en la base y una clave desc
             let otra = db.preferencias()?
             assert otra.esquema == t && paleta_de(otra, .Personal, true, false).fondo == hex(0x101827)
         }
+    }
+}
+
+test "preferencias: el ancho del chat se guarda en t4.db y vuelve al predeterminado si no se reconoce" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-ancho-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let ruta = tmp.join("t4.db")?
+        let b = Banco.nuevo("/h", ruta)
+        assert b.mesa.app.prefiere.ancho_chat == .Comodo
+        b.ajustes("General")
+        let casos: [(str, AnchoChat, str); 3] = [("Wide", .Ancho, "wide"), ("Full", .Completo, "full"), ("Comfortable", .Comodo, "comfortable")]
+        for c in casos {
+            b.tocar("$GENERAL/aca/grupo/ancho/cual/${c.0}")
+            assert b.mesa.app.prefiere.ancho_chat == c.1
+            let db = Almacen.abrir(ruta)?
+            defer Almacen.cerrar(move db)
+            assert db.ajuste("ancho-chat")? == .Some(c.2.clone())
+            assert db.preferencias()?.ancho_chat == c.1
+        }
+        b.mesa.app.recordar("ancho-chat", "otro")
+        let otra = App.nueva("/h", ruta)
+        otra.cargar()
+        assert otra.prefiere.ancho_chat == .Comodo
     }
 }

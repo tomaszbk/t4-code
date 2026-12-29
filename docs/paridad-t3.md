@@ -53,6 +53,6 @@ Revisión del 26 de diciembre de 2026 contra [T3 Code](https://github.com/pingdo
 
 ## Verificación repetible
 
-Desde la raíz de T4, con Blood 0.0.25 y los paquetes del proyecto disponibles, ejecutá `blood lint src` y `blood test --all-errors`. En Linux seguí las [indicaciones de compilación](../linux/README.md). En Android usá el [servidor de prueba](../android/README.md) en un emulador descartable. Los ensayos con servidores o proveedores simulados verifican el contrato y la interfaz. Para comprobar la respuesta de un proveedor concreto hacen falta una cuenta habilitada, los modelos correspondientes y una consulta real.
+Desde la raíz de T4, con Blood 0.0.26 y los paquetes del proyecto disponibles, ejecutá `blood lint src` y `blood test --all-errors`. En Linux seguí las [indicaciones de compilación](../linux/README.md). En Android usá el [servidor de prueba](../android/README.md) en un emulador descartable. Los ensayos con servidores o proveedores simulados verifican el contrato y la interfaz. Para comprobar la respuesta de un proveedor concreto hacen falta una cuenta habilitada, los modelos correspondientes y una consulta real.
 
 La [revisión de origen](../tools/revisar-ports.sh) registra por separado los puntos de comparación de T3, Hex y Freefall. Los cambios y pruebas de los tres se mantienen en este repositorio.

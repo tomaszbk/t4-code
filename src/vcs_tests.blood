@@ -195,9 +195,11 @@ test "kai: sin sesión no se publica, porque se perdería el código de la cuent
         escribir(doble, r#"#!/bin/sh
 case "$*" in
   whoami) if [ -f sin-sesion ]; then echo 'kai whoami: sign in with kai login first' >&2; exit 1; fi
+    if [ -f sin-cuenta ]; then echo 'kai whoami: this device has no account on that server' >&2; exit 1; fi
     if [ -f sin-red ]; then echo 'kai whoami: refused' >&2; exit 1; fi
     echo '@ada' ;;
-  push) echo x >> empujes ;;
+  push) if [ -f push-sin-cuenta ]; then echo 'kai push: this machine is in no account: run kai signup --handle <name>' >&2; exit 1; fi
+    echo x >> empujes ;;
   "status --json") echo '{"branch":"main","files":[]}' ;;
   "branch --json") echo '{"branches":[]}' ;;
   *) exit 1 ;;
@@ -209,6 +211,12 @@ esac
         escribir(std.path.join(r.ruta, "sin-sesion"), "")?
         assert hacer(falso, .Publicar) == .Err(SIN_SESION_KAI) && !std.sys.Fs.exists(empujes)?
         std.sys.Fs.remove(std.path.join(r.ruta, "sin-sesion"))?
+        escribir(std.path.join(r.ruta, "sin-cuenta"), "")?
+        assert hacer(falso, .Publicar) == .Err(SIN_SESION_KAI) && !std.sys.Fs.exists(empujes)?
+        std.sys.Fs.remove(std.path.join(r.ruta, "sin-cuenta"))?
+        escribir(std.path.join(r.ruta, "push-sin-cuenta"), "")?
+        assert hacer(falso, .Publicar) == .Err(SIN_SESION_KAI) && !std.sys.Fs.exists(empujes)?
+        std.sys.Fs.remove(std.path.join(r.ruta, "push-sin-cuenta"))?
         // Si falla por otra cosa tampoco, y se dice cuál.
         escribir(std.path.join(r.ruta, "sin-red"), "")?
         assert hacer(falso, .Publicar) is .Err(motivo) && motivo.contains("refused") && !std.sys.Fs.exists(empujes)?

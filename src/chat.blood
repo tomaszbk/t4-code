@@ -68,13 +68,13 @@ priv fn encabezado_del_chat(s: App, e: Estilos, mut v: ui.View<Msg>) {
         let entra = libre - botones * gap - if s.sin_barra() { gap } else { 0.0 }
         if proyecto is .Some(p) && !titulo.is_empty() && entra >= 120.0 * e.k {
             insignia(s, e, "insignia", p, 16.0, mut v)
-            let letra = ui.Font.sized(pt, ui.FACE_REGULAR)
+            let letra = ui.Font.sized(pt, cara_normal())
             let nombre = encajar(p.titulo, letra, pt, entra * 0.35, mut v)
             v.text("proyecto", nombre, e.texto_apagado)
             v.text("barrita", "/", e.texto_apagado)
             entra -= v.measure_text(nombre, letra) + v.measure_text("/", letra) + 16.0 * e.k + 3.0 * gap
         }
-        v.text_box("titulo", if entra >= pt { encajar(titulo, ui.Font.sized(pt, ui.FACE_MEDIUM), pt, entra, mut v) } else { "" }, .Fill, .Hug, e.titulo)
+        v.text_box("titulo", if entra >= pt { encajar(titulo, ui.Font.sized(pt, cara_media()), pt, entra, mut v) } else { "" }, .Fill, .Hug, e.titulo)
         if archivos { boton_icono(e, "archivos", .Carpeta, .Apagado, "Files · ${Gesto.Archivos.tecla(std.os.linux())}", s.costado is .Archivos, .Gesto { cual: .Archivos }, mut v) }
         if aparte { boton_icono(e, "aparte", .Hilos, .Apagado, "New side chat", false, .NuevoAparte, mut v) }
         if terminal { boton_icono(e, "terminal", .Terminal, .Apagado, "Terminal · ${Gesto.Terminal.tecla(std.os.linux())}", s.consola.abierta(), .Gesto { cual: .Terminal }, mut v) }
@@ -86,6 +86,8 @@ priv fn encabezado_del_chat(s: App, e: Estilos, mut v: ui.View<Msg>) {
 priv fn enviar_scroll(toque: ToqueScroll) -> Msg { .ScrollChat { toque } }
 
 priv fn conversacion(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    // El ámbito conserva las claves chat/cabeza sin que la rueda capture la barra de título.
+    v.scope("chat", |move m: Msg| -> Msg { move m }) { mut v => encabezado_del_chat(s, e, mut v) }
     rueda_chat_procesar(s.scroll_chat.barra, enviar_scroll, mut v) { mut v =>
         conversacion_interior(s, e, mut v)
     }
@@ -93,7 +95,6 @@ priv fn conversacion(s: App, e: Estilos, mut v: ui.View<Msg>) {
 
 priv fn conversacion_interior(s: App, e: Estilos, mut v: ui.View<Msg>) {
     v.col("chat", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-        encabezado_del_chat(s, e, mut v)
         cuerpo_del_chat(s, e, mut v)
         if s.nuevo || s.hilo.len() > 0 {
             v.col("pie", ui.Box { w: .Fill, gap: 8.0, pad: ui.Insets { left: e.izquierda, right: e.derecha, top: 6.0, bottom: 16.0 } }) { mut v =>
@@ -319,7 +320,7 @@ priv fn renglon_de_paso(s: App, e: Estilos, i: u64, raiz: str, sangria: f32, mut
     let abierto = s.pasos_abiertos.contains(it.id)
     let piensa = it.tipo is .Pienso
     let dice = if piensa { lo_que_penso(s.bloques[i]) } else { it.dice(raiz) }
-    let corto = encajar(dice, ui.Font.sized(e.pt(14.0, 13.5), ui.FACE_REGULAR), e.pt(14.0, 13.5), e.texto_de_paso() - sangria, mut v)
+    let corto = encajar(dice, ui.Font.sized(e.pt(14.0, 13.5), cara_normal()), e.pt(14.0, 13.5), e.texto_de_paso() - sangria, mut v)
     let hay_mas = if piensa { corto.ends_with("…") || s.bloques[i].len() > 1 } else { !(it.salida is .SinSalida) }
     if corto.len() == 0 || (piensa && hay_mas && abierto) { corto = if it.activo { "Thinking" } else { "Thought" } }
     v.col("item-${it.id}", ui.Box { w: .Fill, pad: ui.Insets { left: sangria }, style: fondo_del_hallado(s, e, it, mut v) }) { mut v =>
@@ -356,7 +357,7 @@ priv fn grupo(s: App, e: Estilos, clave: str, cuales: [u64], abierto: bool, mut 
         v.on_click(.AlternarGrupo { clave: clave.clone() })
         v.describe(0, if abierto { "$dice, expanded" } else { "$dice, collapsed" })
         icono_de_paso(e, icono_de_grupo(pasos), termino_mal(pasos), mut v)
-        v.text("texto", encajar(dice, ui.Font.sized(e.pt(14.0, 13.5), ui.FACE_REGULAR), e.pt(14.0, 13.5), e.texto_de_paso(), mut v), e.trabajo)
+        v.text("texto", encajar(dice, ui.Font.sized(e.pt(14.0, 13.5), cara_normal()), e.pt(14.0, 13.5), e.texto_de_paso(), mut v), e.trabajo)
         flecha(e, abierto, mut v)
     }
 }
@@ -371,7 +372,7 @@ priv fn en_vivo(s: App, e: Estilos, clave: str, cuales: [u64], abierto: bool, ra
     }
     if anda is .Some(k) { cual = k }
     let it = s.items[cual]
-    let letra = ui.Font.sized(e.pt(14.0, 13.5), ui.FACE_REGULAR)
+    let letra = ui.Font.sized(e.pt(14.0, 13.5), cara_normal())
     let entra = e.texto_de_paso()
     // Lo último salió mal y todavía no hace otra cosa: está viendo cómo seguir.
     let piensa_como_seguir = it.fallo && !it.activo
@@ -457,6 +458,33 @@ priv fn entrada(s: App, e: Estilos, i: u64, continua: bool, mut v: ui.View<Msg>)
     } else { entrada_con_bloques(s, e, i, continua, s.bloques[i], mut v) }
 }
 
+priv fn con_tinta(estilo: ui.StyleId, tinta: u32, mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(hex(tinta)), ..v.lookup_style(estilo) })
+}
+
+/// El Markdown de la burbuja puede tener la polaridad opuesta al resto del chat.
+priv fn estilos_de_burbuja(e: Estilos, mut v: ui.View<Msg>) -> Estilos {
+    let p = e.paleta
+    let t = p.burbuja_texto
+    let propio = e.clone()
+    if t != p.texto {
+        propio.paleta.texto = t
+        propio.texto = con_tinta(e.texto, t, mut v)
+        propio.h1 = con_tinta(e.h1, t, mut v)
+        propio.h2 = con_tinta(e.h2, t, mut v)
+        propio.h3 = con_tinta(e.h3, t, mut v)
+        propio.subtitulo = con_tinta(e.subtitulo, t, mut v)
+    }
+    if contraste_tema(p.apagado, p.burbuja) < 4.5 {
+        propio.texto_apagado = propio.texto
+        propio.tenue = con_tinta(e.tenue, t, mut v)
+        propio.punto = v.style(ui.Style { bg: .Some(hex(t)), ..v.lookup_style(e.punto) })
+    }
+    if contraste_tema(p.enlace, p.burbuja) < 4.5 { propio.tinta_de_enlace = hex(t) }
+    if contraste_tema(p.hilo_link, p.burbuja) < 4.5 { propio.paleta.hilo_link = t }
+    propio
+}
+
 priv fn entrada_con_bloques(s: App, e: Estilos, i: u64, continua: bool, bloques: [Bloque], mut v: ui.View<Msg>) {
     let it = s.items[i]
     let clave = "item-${it.id}"
@@ -484,12 +512,12 @@ priv fn entrada_con_bloques(s: App, e: Estilos, i: u64, continua: bool, bloques:
                 if agente { estilo.pad = ui.Insets.xy(12.0, if e.movil { 10.0 } else { 8.0 }) }
                 if s.es_el_hallado(it) { estilo.bg = .Some(hex(encima_de(rgb_tema(e.paleta.burbuja), e.paleta.acento, 0.22))) }
                 v.col("burbuja", ui.Box { w: if agente && abierto { .Fixed { pt: ancho } } else { .Hug }, max_w: ancho, gap: 8.0, style: if agente || s.es_el_hallado(it) { v.style(estilo) } else { e.burbuja } }) { mut v =>
-                    if agente { cabecera_de_agente(s, e, it, entra, abierto, mut v) }
+                    let propio = estilos_de_burbuja(e, mut v)
+                    if agente { cabecera_de_agente(s, propio, it, entra, abierto, mut v) }
                     if !abierto { return }
-                    if it.sesion_nueva { v.text("sesion-nueva", "New session", e.tenue) }
-                    if it.cita.len() > 0 { v.text("cita", "Replying to: ${corto(it.cita, 120)}", e.apagado) }
+                    if it.sesion_nueva { v.text("sesion-nueva", "New session", propio.tenue) }
+                    if it.cita.len() > 0 { v.text("cita", "Replying to: ${corto(it.cita, 120)}", propio.texto_apagado) }
                     traidos_de(s, e, it.adjuntos, entra, mut v)
-                    let propio = Estilos { chapa: hex(encima_de(rgb_tema(e.paleta.burbuja), e.paleta.texto, 0.08)), ..e.clone() }
                     let desde = 0u64
                     for j in 0..it.citas.len() + 1 {
                         let fin = desde
@@ -504,7 +532,7 @@ priv fn entrada_con_bloques(s: App, e: Estilos, i: u64, continua: bool, bloques:
                                 }
                             }
                         }
-                        if j < it.citas.len() { pasaje_en_burbuja(e, it.citas[j], j, entra, mut v) }
+                        if j < it.citas.len() { pasaje_en_burbuja(propio, it.citas[j], j, entra, mut v) }
                         desde = fin
                     }
                 }
@@ -660,10 +688,10 @@ priv fn aviso_de_subagente(s: App, e: Estilos, i: u64, mut v: ui.View<Msg>) {
     let hace_que = hace(s.ahora, if it.hasta.len() > 0 { it.hasta } else { it.desde })
     let cuando = if hace_que.len() == 0 { fin } else if hace_que == "now" { "$fin just now" } else { "$fin $hace_que ago" }
     let titulo = if sub is .Some(x) { x.titulo.clone() } else { nombre_de_agente(proveedor) }
-    let letra = ui.Font.sized(e.pt(14.0, 14.0), ui.FACE_MEDIUM)
+    let letra = ui.Font.sized(e.pt(14.0, 14.0), cara_media())
     // Lo que queda para el título: sin el logo, el estado, la flecha y lo que los separa.
     let sangria = 16.0 * e.k + 10.0
-    let entra = e.columna - sangria - v.measure_text(cuando, ui.Font.sized(e.pt(12.0, 12.5), ui.FACE_REGULAR)) - 40.0 * e.k
+    let entra = e.columna - sangria - v.measure_text(cuando, ui.Font.sized(e.pt(12.0, 12.5), cara_normal())) - 40.0 * e.k
     v.col("item-${it.id}", ui.Box { w: .Fill, style: fondo_del_hallado(s, e, it, mut v) }) { mut v =>
         v.row("fila", ui.Box { w: .Fill, h: .Fixed { pt: e.alto_de_paso() }, gap: 10.0, align: .Center, style: if hay_mas { e.paso } else { e.raiz } }) { mut v =>
             if hay_mas { v.on_click(.AlternarPaso { id: it.id.clone() }) }

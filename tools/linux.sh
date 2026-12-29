@@ -32,6 +32,15 @@ version=$(sed -n 's/^pub const VERSION: str = "\(.*\)"$/\1/p' "$root/src/feed.bl
 tmp=$(mktemp -d "$to/.T4-linux.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 
+app=$tmp/t4
+mkdir -p "$app/lib" "$app/fonts"
+for estilo in Regular Medium SemiBold Bold Italic BoldItalic; do
+  fuente=Inter-$estilo.ttf
+  [ -s "$root/assets/fonts/$fuente" ] || basta "falta assets/fonts/$fuente"
+  cp "$root/assets/fonts/$fuente" "$app/fonts/"
+done
+chmod 644 "$app/fonts/"*.ttf
+
 # Los encabezados de wgpu deben estar en un directorio de sistema para que Blood acepte los de ui.
 # Desde 0.0.24 ui declara las bibliotecas que detecta en la sección ELF .blood.deplibs.
 [ -r /usr/local/include/webgpu/webgpu.h ] || [ -r /usr/include/webgpu/webgpu.h ] ||
@@ -43,8 +52,6 @@ P
 chmod +x "$tmp/cc"
 (cd "$root" && BLOOD_CC=$tmp/cc BLOOD_CPU=${BLOOD_CPU:-$cpu} blood build t4.main --release -o "$tmp/crudo" >&2)
 
-app=$tmp/t4
-mkdir -p "$app/lib"
 # El auxiliar de escritorio tiene su propio proceso y sus propias dependencias.
 # Blood y los tests siguen enlazando con las bibliotecas de siempre.
 BLOOD_CC="$clang" "$root/linux/voz-compilar.sh" "$tmp/t4-voz"
@@ -118,7 +125,7 @@ echo "$version" > "$app/VERSION"
 cp "$root/assets/t4.svg" "$root/assets/t4.png" "$root/linux/install.sh" "$app/"
 "$root/tools/licencias.sh" linux > "$app/LICENSES.txt"
 chmod 644 "$app/VERSION" "$app/t4.svg" "$app/t4.png" "$app/LICENSES.txt"
-chmod 755 "$app" "$app/lib" "$app/install.sh"
+chmod 755 "$app" "$app/lib" "$app/fonts" "$app/install.sh"
 
 archivo=T4-linux-$arq.tar.gz
 tar --owner=0 --group=0 --numeric-owner -C "$tmp" -cf - t4 | gzip -9n > "$tmp/$archivo"

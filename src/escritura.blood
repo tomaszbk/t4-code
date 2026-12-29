@@ -160,7 +160,7 @@ priv fn partir_con(texto: str, tramos: [Tramo], ancho: f32, medidas: [LetraMedid
     partir_con_chips(texto, tramos, [], [], ancho, medidas, mut v)
 }
 
-priv fn letra_de_foto(letra: ui.Font) -> ui.Font { ui.Font.sized(letra.effective_pt(), ui.FACE_MEDIUM) }
+priv fn letra_de_foto(letra: ui.Font) -> ui.Font { ui.Font.sized(letra.effective_pt(), cara_media()) }
 
 /// El icono y el nombre se miden juntos y, si no entran, pasan al renglón siguiente.
 priv fn partir_con_chips(texto: str, tramos: [Tramo], move fotos: Vec<FotoEnTexto>, move citas: Vec<CitaEnTexto>, ancho: f32, medidas: [LetraMedida], mut v: ui.View<Msg>) -> Forma {
@@ -330,7 +330,7 @@ priv fn campo_de_escribir(s: App, e: Estilos, ayuda: str, mut v: ui.View<Msg>) {
     let c = Campito {
         citas: citas_en_texto(visible)
         ancho: std.num.max(e.columna - 18.0 - 2.0 * ORILLA_X, 40.0), minimo: 2.0 * RENGLON * e.k, tope: TOPE_MENSAJE * e.k, renglon: RENGLON * e.k
-        letra: ui.Font.sized(LETRA_MENSAJE * e.k, ui.FACE_REGULAR), letras: e.letras.clone(), tinta, acento: estilo.caret_ink ?? tinta, ayuda: ayuda.clone()
+        letra: ui.Font.sized(LETRA_MENSAJE * e.k, cara_normal()), letras: e.letras.clone(), tinta, acento: estilo.caret_ink ?? tinta, ayuda: ayuda.clone()
     }
     if !s.borrador.adjuntos.is_empty() {
         c.fotos = s.borrador.fotos_en_texto(visible)
@@ -380,7 +380,7 @@ priv fn Forma.cita_bajo(f: Forma, x: f32, y: f32) -> Option<(u64, u64)> {
 /// quede fuera del campo, incluso cuando ui limita el padding a valores positivos.
 priv fn pintar_citas(f: Forma, e: Estilos, heredadas: u64, mut v: ui.View<Msg>) {
     if f.citas.is_empty() { return }
-    let estilo = v.style(letra(hex(e.paleta.cita), LETRA_MENSAJE * e.k, ui.FACE_MEDIUM))
+    let estilo = v.style(letra(hex(e.paleta.cita), LETRA_MENSAJE * e.k, cara_media()))
     v.stack("citas", ui.Box.fill()) { mut v =>
         let primero = (f.corrido / f.renglon).to_u64()
         for i in (if primero > 0 { primero - 1 } else { 0 })..f.renglones.len() {
@@ -527,16 +527,16 @@ priv fn pluma(e: Estilos, estilo: ui.StyleId, mut v: ui.View<Msg>) -> Pluma {
     let fija = ui.Font.sized(pt * 0.85, v.lookup_style(e.codigo).font.face)
     let mide = v.measure_text("0", fija)
     // Las tablas del cuadro son del tamaño del chat; un título más grande se mide aparte.
-    let letras = if st.font.face == ui.FACE_BOLD { [x * k for x in e.letras_fuertes] } else if st.font.face == ui.FACE_SEMIBOLD { letras_de(st.font, mut v) } else { [x * k for x in e.letras] }
+    let letras = if st.font.face == cara_fuerte() { [x * k for x in e.letras_fuertes] } else if st.font.face == cara_semi() { letras_de(st.font, mut v) } else { [x * k for x in e.letras] }
     Pluma {
         tinta: st.color ?? ui.Color.clear()
         alto: if e.movil { pt * 23.0 / 16.0 } else { pt * RENGLON / LETRA_MENSAJE }
         medidas: [
             LetraMedida { letra: st.font, letras },
             LetraMedida { letra: fija, letras: [if c < 32 { 0.0 } else { mide } for c in 0..128u32] },
-            LetraMedida { letra: ui.Font.sized(pt, ui.FACE_BOLD), letras: [x * k for x in e.letras_fuertes] },
+            LetraMedida { letra: ui.Font.sized(pt, cara_fuerte()), letras: [x * k for x in e.letras_fuertes] },
             // Se miden a demanda para no precalcular dos alfabetos más en cada cuadro.
-            LetraMedida { letra: ui.Font.sized(pt, if st.font.face == ui.FACE_SEMIBOLD || st.font.face == ui.FACE_BOLD { FUERTE_CURSIVA } else { CURSIVA }), letras: [] },
+            LetraMedida { letra: ui.Font.sized(pt, if st.font.face == cara_semi() || st.font.face == cara_fuerte() { FUERTE_CURSIVA } else { CURSIVA }), letras: [] },
             LetraMedida { letra: ui.Font.sized(pt, FUERTE_CURSIVA), letras: [] },
         ]
     }
@@ -649,7 +649,7 @@ priv fn pintar_prosa(e: Estilos, clave: str, p: Prosa, destinos: [ADonde], con: 
         }
         // Primero todos los fondos: las letras van encima.
         for x in ps {
-            if x.tramo is .Some(t) && p.tramos[t].letra is .Codigo { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(corre[x.renglon] + x.x0, x.renglon.to_f32() * alto + (alto - chapa) / 2.0, x.fin - x.x0, chapa), fill: e.chapa, radius: 4.0 }) }
+            if x.tramo is .Some(t) && p.tramos[t].letra is .Codigo { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(corre[x.renglon] + x.x0, x.renglon.to_f32() * alto + (alto - chapa) / 2.0, x.fin - x.x0, chapa), fill: e.paleta.chapa, radius: 4.0 }) }
         }
         for x in ps {
             let t = if x.tramo is .Some(i) { p.tramos[i] } else { Tramo { desde: x.desde, hasta: x.hasta } }
@@ -660,7 +660,10 @@ priv fn pintar_prosa(e: Estilos, clave: str, p: Prosa, destinos: [ADonde], con: 
             }
             let empuja = if t.letra is .Codigo { aire } else { 0.0 }
             if x.tramo is .Some(i) && empieza_enlace(p.tramos, i, x.desde) { empuja += ancho_icono_enlace(con.medidas[0].letra) }
-            let color = if t.enlace is .Some(k) && k < destinos.len() { tinta_enlace(e, destinos[k]) } else if t.letra is .Fuerte | .FuerteCursiva { hex(e.paleta.texto) } else { con.tinta }
+            let color = if t.letra is .Codigo { hex(e.paleta.codigo_texto) }
+                else if t.enlace is .Some(k) && k < destinos.len() { tinta_enlace(e, destinos[k]) }
+                else if t.letra is .Fuerte | .FuerteCursiva { hex(e.paleta.texto) }
+                else { con.tinta }
             if t.tachado {
                 let desde = x.x0 + empuja
                 let hasta = x.fin - if t.letra is .Codigo { aire } else { 0.0 }

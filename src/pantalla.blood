@@ -7,6 +7,7 @@ priv struct Paleta {
     fondo: ui.Color, barra: ui.Color, encabezado: ui.Color, raya: ui.Color
     tarjeta: ui.Color, borde: ui.Color, encima: ui.Color, elegida: ui.Color
     burbuja: ui.Color, compositor: ui.Color, compositor_borde: ui.Color, codigo: ui.Color
+    burbuja_texto: u32, codigo_texto: u32, chapa: ui.Color
     error: u32, peligro: ui.Color
     // Los de las letras y los íconos. `inerte` es `apagado` al 64 % sobre la barra: lo que T3 atenúa un botón que no hace
     // nada. Va mezclado acá porque la opacidad de `ui` da más claro que la de un navegador.
@@ -45,7 +46,8 @@ priv fn paleta(oscuro: bool, movil: bool) -> Paleta {
             fondo: hex(0x111216), barra: hex(0x16181e), encabezado: hex(0x111216), raya: hex(0x202229)
             tarjeta: hex(0x181a1f), borde: hex(0x262830), encima: hex(0x1e2027), elegida: hex(0x262932)
             burbuja: hex(0x1e2027), compositor: hex(0x181a1f), compositor_borde: hex(0x24262d), codigo: hex(0x15171c)
-            texto: 0xdfe2e8, texto_asistente: 0xd1d5de, suave: 0xb0b3bb, apagado: 0x9a9eaa, tenue: 0x8d919d, inerte: 0x6a6e78, acento: 0x346bf1, sobre_acento: 0xffffff
+            burbuja_texto: 0xe5e8ef, codigo_texto: 0xe2e5ec, chapa: hex(0x26272c)
+            texto: 0xe5e8ef, texto_asistente: 0xe2e5ec, suave: 0xb0b3bb, apagado: 0x9a9eaa, tenue: 0x8d919d, inerte: 0x6a6e78, acento: 0x346bf1, sobre_acento: 0xffffff
             enlace: 0x51a2ff, hilo_link: 0x00a8a0, info: 0x669fe8, cita: 0x4f8ef0, bien: 0x4cc38a, aviso: 0xdfb055, mal: 0xe57a7c, indigo: 0x9dabea
             error: 0xff414a, peligro: hex(0xb4474a)
         }
@@ -54,6 +56,7 @@ priv fn paleta(oscuro: bool, movil: bool) -> Paleta {
             fondo: hex(0xf7f7f9), barra: hex(0xf3f4f6), encabezado: hex(0xf7f7f9), raya: hex(0xe6e8ec)
             tarjeta: hex(0xfcfcfd), borde: hex(0xe0e2e8), encima: hex(0xeeeff2), elegida: hex(0xe7e9ee)
             burbuja: hex(0xebedf2), compositor: hex(0xfcfcfd), compositor_borde: hex(0xe0e2e8), codigo: hex(0xf1f2f5)
+            burbuja_texto: 0x23252b, codigo_texto: 0x2b2b2f, chapa: hex(0xe6e6e9)
             texto: 0x23252b, texto_asistente: 0x2b2b2f, suave: 0x4b4e57, apagado: 0x5f636e, tenue: 0x62666f, inerte: 0x94979f, acento: 0x1b4ed8, sobre_acento: 0xffffff
             enlace: 0x1447e6, hilo_link: 0x006f6b, info: 0x2f62c4, cita: 0x2460bc, bien: 0x1f7a56, aviso: 0x96590f, mal: 0xb93a3a, indigo: 0x5a50c8
             error: 0xfb2c36, peligro: hex(0xb93a3a)
@@ -116,8 +119,6 @@ pub struct Estilos {
     /// Lo que mide cada letra simple del texto corrido, para partirlo en renglones.
     letras: Vec<f32>
     letras_fuertes: Vec<f32>
-    /// El fondo del código adentro de un párrafo.
-    chapa: ui.Color
     /// El de un enlace adentro de un texto.
     seleccionando: bool = false
     tinta_de_enlace: ui.Color
@@ -154,6 +155,10 @@ priv const ORILLA: f32 = 12.0
 
 /// Los 46 rem de --chat-content-max-width, a 16 puntos.
 priv const COLUMNA: f32 = 736.0
+
+priv fn columna_base(ancho_chat: AnchoChat, k: f32) -> f32 {
+    match ancho_chat { .Comodo => COLUMNA * k, .Ancho => 1152.0 * k, .Completo => 100_000.0 }
+}
 
 /// Como en T3 (`chatCanvasLayout.ts` y `threadDetailsCardLayout.ts`): lo que se deja libre a los costados de la
 /// conversación, lo que la separa de la tarjeta y lo mínimo que tiene que quedarle para que la tarjeta entre al lado.
@@ -196,18 +201,17 @@ pub fn App.desde_la_barra(s: App) -> f32 { if s.sin_barra() { 0.0 } else { s.anc
 /// Si en un centro de este ancho la tarjeta entra al lado de la conversación.
 pub fn cabe_la_ficha(centro: f32) -> bool { centro - ANCHO_FICHA - ORILLA - AIRE_FICHA - AIRE >= COLUMNA_MINIMA }
 
-/// Dónde va la conversación en un centro de este ancho: lo que queda a cada lado y lo que mide. Va en el medio, y se
-/// corre a la izquierda solo lo que pida la tarjeta.
+/// Márgenes y ancho de la conversación centrada en el espacio libre, sin zoom y con el ancho predeterminado.
 pub fn repartir(centro: f32, con_ficha: bool) -> (f32, f32, f32) {
-    repartir_con_tarjeta(centro, if con_ficha { ANCHO_FICHA } else { 0.0 })
+    repartir_con_tarjeta(centro, if con_ficha { ANCHO_FICHA } else { 0.0 }, COLUMNA)
 }
 
-priv fn repartir_con_tarjeta(centro: f32, tarjeta: f32) -> (f32, f32, f32) {
+priv fn repartir_con_tarjeta(centro: f32, tarjeta: f32, tope: f32) -> (f32, f32, f32) {
     // En una ventana angosta el aire se achica antes que el texto.
     let aire = std.num.min(AIRE, std.num.max(16.0, (centro - 500.0) / 2.0))
     let borde = centro - if tarjeta > 0.0 { tarjeta + ORILLA + AIRE_FICHA } else { aire }
-    let columna = std.num.max(0.0, std.num.min(COLUMNA, std.num.min(centro - aire * 2.0, borde - aire)))
-    let izquierda = std.num.max(aire, std.num.min((centro - columna) / 2.0, borde - columna))
+    let columna = std.num.max(0.0, std.num.min(tope, std.num.min(centro - aire * 2.0, borde - aire)))
+    let izquierda = std.num.max(aire, (aire + borde - columna) / 2.0)
     (izquierda, centro - izquierda - columna, columna)
 }
 
@@ -229,7 +233,7 @@ priv fn estilos(s: App, mut v: ui.View<Msg>) -> Estilos {
     let nada = ui.Color.clear()
     let boton = ui.Style {
         bg: .Some(p.tarjeta), hover_bg: .Some(p.borde), pressed_bg: .Some(p.borde), border: .Some(p.borde), border_w: 1.0, radius: if m { 10.0 } else { 8.0 }
-        color: .Some(hex(p.texto)), font: ui.Font.sized(tam(m, k, 14.0, 13.5), ui.FACE_MEDIUM), pad: if m { ui.Insets.xy(14.0, 10.0) } else { ui.Insets.xy(10.0, 5.0) }
+        color: .Some(hex(p.texto)), font: ui.Font.sized(tam(m, k, 14.0, 13.5), cara_media()), pad: if m { ui.Insets.xy(14.0, 10.0) } else { ui.Insets.xy(10.0, 5.0) }
     }
     // Las filas de la barra: `rounded-md`, y la elegida en claro es blanca con un filo.
     let redondez: f32 = if m { 10.0 } else { 6.0 }
@@ -242,15 +246,15 @@ priv fn estilos(s: App, mut v: ui.View<Msg>) -> Estilos {
     let fila = ui.Style {
         // El dedo no pasa por encima: con `hover`, la fila donde empezó un deslizamiento quedaba pintada.
         bg: .Some(nada), hover_bg: .Some(if m { nada } else { p.encima }), pressed_bg: .Some(p.encima), radius: if m { 10.0 } else { 7.0 }, color: .Some(hex(p.texto))
-        pad: if m { ui.Insets.xy(10.0, 12.0) } else { ui.Insets.xy(9.0, 6.0) }, font: ui.Font.sized(tam(m, k, 14.0, 14.0), ui.FACE_REGULAR)
+        pad: if m { ui.Insets.xy(10.0, 12.0) } else { ui.Insets.xy(9.0, 6.0) }, font: ui.Font.sized(tam(m, k, 14.0, 14.0), cara_normal())
     }
     let campo = ui.Style {
         bg: .Some(p.codigo), border: .Some(p.borde), border_w: 1.0, radius: if m { 10.0 } else { 8.0 }, color: .Some(hex(p.texto))
-        caret_ink: .Some(hex(p.acento)), pad: if m { ui.Insets.xy(12.0, 10.0) } else { ui.Insets.xy(10.0, 7.0) }, font: ui.Font.sized(tam(m, k, 14.0, 14.0), ui.FACE_REGULAR)
+        caret_ink: .Some(hex(p.acento)), pad: if m { ui.Insets.xy(12.0, 10.0) } else { ui.Insets.xy(10.0, 7.0) }, font: ui.Font.sized(tam(m, k, 14.0, 14.0), cara_normal())
     }
     let tramo = ui.Style { bg: .Some(nada), border: .Some(nada), border_w: 0.0, radius: 7.0, color: .Some(hex(p.apagado)), pad: if m { ui.Insets.xy(12.0, 8.0) } else { ui.Insets.xy(10.0, 4.0) }, ..boton }
     // Sin marco: el de buscar y el del mensaje, que van adentro de otra cosa.
-    let limpio = ui.Style { bg: .Some(nada), border: .Some(nada), border_w: 0.0, radius: 0.0, pad: if m { ui.Insets.xy(12.0, 10.0) } else { ui.Insets.xy(4.0, 7.0) }, font: ui.Font.sized(14.0 * k, ui.FACE_REGULAR), ..campo }
+    let limpio = ui.Style { bg: .Some(nada), border: .Some(nada), border_w: 0.0, radius: 0.0, pad: if m { ui.Insets.xy(12.0, 10.0) } else { ui.Insets.xy(4.0, 7.0) }, font: ui.Font.sized(14.0 * k, cara_normal()), ..campo }
     let icono = ui.Style { bg: .Some(nada), hover_bg: .Some(p.encima), pressed_bg: .Some(p.elegida), radius: if m { 22.0 } else { 8.0 }, pad: ui.Insets.zero() }
     let control = ui.Style { radius: if m { 10.0 } else { 8.0 }, pad: ui.Insets.xy(if m { 6.0 } else { 8.0 }, 0.0), ..icono }
     let redondo = ui.Style { bg: .Some(hex(p.acento)), hover_bg: .Some(hex(p.acento)), pressed_bg: .Some(hex(p.acento)), hover_opacity: if m { .None } else { .Some(0.82) }, radius: 40.0, pad: ui.Insets.zero() }
@@ -263,8 +267,9 @@ priv fn estilos(s: App, mut v: ui.View<Msg>) -> Estilos {
     let ancho = if m { std.num.max(v.vp().w - margen.left - margen.right, 200.0) } else { v.vp().w }
     let (izquierda, derecha, columna) = if m { (16.0f32, 16.0f32, ancho - 32.0) } else {
         let centro = ancho - s.desde_la_barra()
-        if s.costado is .Archivos && !s.archivos_solos() { repartir_con_tarjeta(centro, s.ancho_de_archivos()) }
-        else { repartir(centro, s.ficha_al_costado()) }
+        let tarjeta = if s.costado is .Archivos && !s.archivos_solos() { s.ancho_de_archivos() }
+            else if s.ficha_al_costado() { ANCHO_FICHA } else { 0.0 }
+        repartir_con_tarjeta(centro, tarjeta, columna_base(s.prefiere.ancho_chat, k))
     }
     // En el celular no hay «encima»: el título donde empezó un deslizamiento quedaba resaltado.
     // La barra tiene su propia escala de grises. El estado y el fondo identifican la selección.
@@ -298,48 +303,47 @@ priv fn estilos(s: App, mut v: ui.View<Msg>) -> Estilos {
         agente_chico_elegido: v.style(ui.Style { bg: .Some(if !original { p.elegida } else { hex(if s.oscuro { 0x2f323d } else { 0xdfe2e9 }) }), border: .Some(nada), border_w: 0.0, pad: ui.Insets.zero(), ..agente })
         nitido: v.style(ui.Style { opacity: 1.0 })
         borroso: v.style(ui.Style { opacity: if s.oscuro { 0.35 } else { 0.5 } })
-        boton_apagado_texto: v.style(letra(hex(p.tenue), tam(m, k, 14.0, 13.5), ui.FACE_MEDIUM))
-        ajuste_apagado: v.style(letra(hex(p.apagado), tam(m, k, 14.0, 14.5), ui.FACE_MEDIUM))
-        rotulo: v.style(letra(hex(p.texto), tam(m, k, 14.0, 14.5), ui.FACE_SEMIBOLD))
+        boton_apagado_texto: v.style(letra(hex(p.tenue), tam(m, k, 14.0, 13.5), cara_media()))
+        ajuste_apagado: v.style(letra(hex(p.apagado), tam(m, k, 14.0, 14.5), cara_media()))
+        rotulo: v.style(letra(hex(p.texto), tam(m, k, 14.0, 14.5), cara_semi()))
         // Sobre el color de una barra.
-        sobre_barra: v.style(letra(hex(p.texto), tam(m, k, 12.0, 12.5), ui.FACE_MEDIUM))
-        ajuste: v.style(letra(hex(p.texto), tam(m, k, 14.0, 14.5), ui.FACE_MEDIUM))
-        numero: v.style(letra(hex(p.texto), tam(m, k, 26.0, 26.0), ui.FACE_SEMIBOLD))
-        encabezado: v.style(letra(hex(p.texto), tam(m, k, 15.5, 16.0), ui.FACE_SEMIBOLD))
-        h1: v.style(letra(hex(p.texto), tam(m, k, 20.0, 16.0), ui.FACE_SEMIBOLD))
-        h2: v.style(letra(hex(p.texto), tam(m, k, 18.0, 16.0), ui.FACE_SEMIBOLD))
-        h3: v.style(letra(hex(p.texto), tam(m, k, 16.0, 14.5), ui.FACE_SEMIBOLD))
-        letras: letras_de(ui.Font.sized(tam(m, k, 14.0, 14.5), ui.FACE_REGULAR), mut v)
-        letras_fuertes: letras_de(ui.Font.sized(tam(m, k, 14.0, 14.5), ui.FACE_BOLD), mut v)
-        chapa: hex(encima_de(rgb_tema(p.fondo), p.texto, if s.oscuro { 0.10 } else { 0.08 }))
-        marca: v.style(letra(hex(p.texto), tam(m, k, 14.0, 15.0), ui.FACE_SEMIBOLD))
-        titulo: v.style(letra(hex(p.texto), tam(m, k, 14.0, 14.5), ui.FACE_MEDIUM))
-        subtitulo: v.style(letra(hex(p.texto), tam(m, k, 14.0, 14.5), ui.FACE_SEMIBOLD))
-        texto: v.style(letra(hex(p.texto), tam(m, k, 14.0, 14.5), ui.FACE_REGULAR))
-        texto_asistente: v.style(letra(hex(p.texto_asistente), tam(m, k, 14.0, 14.5), ui.FACE_REGULAR))
-        texto_apagado: v.style(letra(hex(p.apagado), tam(m, k, 14.0, 14.5), ui.FACE_REGULAR))
+        sobre_barra: v.style(letra(hex(p.texto), tam(m, k, 12.0, 12.5), cara_media()))
+        ajuste: v.style(letra(hex(p.texto), tam(m, k, 14.0, 14.5), cara_media()))
+        numero: v.style(letra(hex(p.texto), tam(m, k, 26.0, 26.0), cara_semi()))
+        encabezado: v.style(letra(hex(p.texto), tam(m, k, 15.5, 16.0), cara_semi()))
+        h1: v.style(letra(hex(p.texto), tam(m, k, 20.0, 16.0), cara_semi()))
+        h2: v.style(letra(hex(p.texto), tam(m, k, 18.0, 16.0), cara_semi()))
+        h3: v.style(letra(hex(p.texto), tam(m, k, 16.0, 14.5), cara_semi()))
+        letras: letras_de(ui.Font.sized(tam(m, k, 14.0, 14.5), cara_normal()), mut v)
+        letras_fuertes: letras_de(ui.Font.sized(tam(m, k, 14.0, 14.5), cara_fuerte()), mut v)
+        marca: v.style(letra(hex(p.texto), tam(m, k, 14.0, 15.0), cara_semi()))
+        titulo: v.style(letra(hex(p.texto), tam(m, k, 14.0, 14.5), cara_media()))
+        subtitulo: v.style(letra(hex(p.texto), tam(m, k, 14.0, 14.5), cara_semi()))
+        texto: v.style(letra(hex(p.texto), tam(m, k, 14.0, 14.5), cara_normal()))
+        texto_asistente: v.style(letra(hex(p.texto_asistente), tam(m, k, 14.0, 14.5), cara_normal()))
+        texto_apagado: v.style(letra(hex(p.apagado), tam(m, k, 14.0, 14.5), cara_normal()))
         // `text-sidebar-foreground/75`, mezclado sobre la barra.
-        hilo_suave: v.style(ui.Style { hover_color: sobre_hilo, inherit_hover: true, ..letra(hex(if !original || m { p.suave } else if s.oscuro { 0xadb0b6 } else { 0x57595e }), tam(m, k, 14.0, 14.5), ui.FACE_REGULAR) })
-        hilo_apagado: v.style(ui.Style { hover_color: sobre_hilo, inherit_hover: true, ..letra(hex(p.apagado), tam(m, k, 14.0, 14.5), ui.FACE_REGULAR) })
-        hilo_fino: v.style(ui.Style { hover_color: sobre_hilo, inherit_hover: true, ..letra(hex(p.tenue), 14.0 * k, ui.FACE_REGULAR) })
-        hilo_activo: v.style(ui.Style { hover_color: sobre_hilo, inherit_hover: true, ..letra(hex(if original && s.oscuro { 0xb5b6b9 } else { p.texto }), tam(m, k, 14.0, 14.5), ui.FACE_REGULAR) })
-        seccion: v.style(letra(hex(p.apagado), tam(m, k, 14.0, 13.5), ui.FACE_MEDIUM))
-        detalle: v.style(letra(hex(p.apagado), 12.0 * k, ui.FACE_REGULAR))
-        renglon: v.style(letra(hex(p.texto), tam(m, k, 14.0, 14.0), ui.FACE_MEDIUM))
-        chico_mal: v.style(letra(hex(p.mal), tam(m, k, 14.0, 13.5), ui.FACE_REGULAR))
-        chico: v.style(letra(hex(p.texto), tam(m, k, 14.0, 13.5), ui.FACE_REGULAR))
-        apagado: v.style(letra(hex(p.apagado), tam(m, k, 14.0, 13.5), ui.FACE_REGULAR))
-        tenue: v.style(letra(hex(p.tenue), tam(m, k, 12.0, 12.5), ui.FACE_REGULAR))
+        hilo_suave: v.style(ui.Style { hover_color: sobre_hilo, inherit_hover: true, ..letra(hex(if !original || m { p.suave } else if s.oscuro { 0xadb0b6 } else { 0x57595e }), tam(m, k, 14.0, 14.5), cara_normal()) })
+        hilo_apagado: v.style(ui.Style { hover_color: sobre_hilo, inherit_hover: true, ..letra(hex(p.apagado), tam(m, k, 14.0, 14.5), cara_normal()) })
+        hilo_fino: v.style(ui.Style { hover_color: sobre_hilo, inherit_hover: true, ..letra(hex(p.tenue), 14.0 * k, cara_normal()) })
+        hilo_activo: v.style(ui.Style { hover_color: sobre_hilo, inherit_hover: true, ..letra(hex(if original && s.oscuro { 0xb5b6b9 } else { p.texto }), tam(m, k, 14.0, 14.5), cara_normal()) })
+        seccion: v.style(letra(hex(p.apagado), tam(m, k, 14.0, 13.5), cara_media()))
+        detalle: v.style(letra(hex(p.apagado), 12.0 * k, cara_normal()))
+        renglon: v.style(letra(hex(p.texto), tam(m, k, 14.0, 14.0), cara_media()))
+        chico_mal: v.style(letra(hex(p.mal), tam(m, k, 14.0, 13.5), cara_normal()))
+        chico: v.style(letra(hex(p.texto), tam(m, k, 14.0, 13.5), cara_normal()))
+        apagado: v.style(letra(hex(p.apagado), tam(m, k, 14.0, 13.5), cara_normal()))
+        tenue: v.style(letra(hex(p.tenue), tam(m, k, 12.0, 12.5), cara_normal()))
         codigo: v.style(letra(hex(p.texto), tam(m, k, 13.0, 12.5), if s.iconos.menlo ?? false { ui.FACE_USER } else { ui.FACE_MONO }))
-        sobre_acento: v.style(letra(hex(p.sobre_acento), tam(m, k, 14.0, 13.5), ui.FACE_MEDIUM))
-        espera: v.style(letra(hex(p.apagado), tam(m, k, 12.0, 12.5), ui.FACE_MEDIUM))
-        info: v.style(letra(hex(p.info), tam(m, k, 12.0, 12.5), ui.FACE_MEDIUM))
-        vuelve: v.style(letra(hex(p.info), tam(m, k, 12.0, 12.5), ui.FACE_REGULAR))
-        bien: v.style(letra(hex(p.bien), tam(m, k, 12.0, 12.5), ui.FACE_MEDIUM))
-        aviso: v.style(letra(hex(p.aviso), tam(m, k, 12.0, 12.5), ui.FACE_MEDIUM))
-        mal: v.style(letra(hex(p.mal), tam(m, k, 12.0, 12.5), ui.FACE_MEDIUM))
-        indigo: v.style(letra(hex(p.indigo), tam(m, k, 12.0, 12.5), ui.FACE_MEDIUM))
-        acento: v.style(letra(hex(p.info), tam(m, k, 14.0, 13.5), ui.FACE_MEDIUM))
+        sobre_acento: v.style(letra(hex(p.sobre_acento), tam(m, k, 14.0, 13.5), cara_media()))
+        espera: v.style(letra(hex(p.apagado), tam(m, k, 12.0, 12.5), cara_media()))
+        info: v.style(letra(hex(p.info), tam(m, k, 12.0, 12.5), cara_media()))
+        vuelve: v.style(letra(hex(p.info), tam(m, k, 12.0, 12.5), cara_normal()))
+        bien: v.style(letra(hex(p.bien), tam(m, k, 12.0, 12.5), cara_media()))
+        aviso: v.style(letra(hex(p.aviso), tam(m, k, 12.0, 12.5), cara_media()))
+        mal: v.style(letra(hex(p.mal), tam(m, k, 12.0, 12.5), cara_media()))
+        indigo: v.style(letra(hex(p.indigo), tam(m, k, 12.0, 12.5), cara_media()))
+        acento: v.style(letra(hex(p.info), tam(m, k, 14.0, 13.5), cara_media()))
         boton: v.style(boton)
         boton_abierto: v.style(ui.Style { bg: .Some(p.borde), ..boton })
         tramos: v.style(ui.Style { bg: .Some(p.codigo), border: .Some(p.raya), border_w: 1.0, radius: 9.0, pad: ui.Insets.all(2.0) })
@@ -353,14 +357,14 @@ priv fn estilos(s: App, mut v: ui.View<Msg>) -> Estilos {
         peligro: v.style(ui.Style { bg: .Some(p.peligro), hover_bg: .Some(p.peligro), pressed_bg: .Some(p.peligro), border: .Some(p.peligro), color: .Some(hex(p.sobre_acento)), ..boton })
         // Lo que todavía no se puede tocar: sin color, como el fondo.
         boton_apagado: v.style(ui.Style { bg: .Some(p.encima), hover_bg: .Some(p.encima), pressed_bg: .Some(p.encima), border: .Some(p.encima), color: .Some(hex(p.tenue)), ..boton })
-        plano: v.style(ui.Style { color: .Some(hex(p.apagado)), font: ui.Font.sized(tam(m, k, 14.0, 13.5), ui.FACE_REGULAR), pad: ui.Insets.xy(0.0, if m { 10.0 } else { 4.0 }), hover_color: .Some(hex(p.texto)), hover_bg: .Some(nada), pressed_bg: .Some(nada), ..fila })
-        paso: v.style(ui.Style { color: .Some(hex(p.apagado)), font: ui.Font.sized(tam(m, k, 14.0, 13.5), ui.FACE_REGULAR), pad: ui.Insets {}, hover_color: .Some(hex(p.texto)), hover_bg: .Some(nada), pressed_bg: .Some(nada), ..fila })
+        plano: v.style(ui.Style { color: .Some(hex(p.apagado)), font: ui.Font.sized(tam(m, k, 14.0, 13.5), cara_normal()), pad: ui.Insets.xy(0.0, if m { 10.0 } else { 4.0 }), hover_color: .Some(hex(p.texto)), hover_bg: .Some(nada), pressed_bg: .Some(nada), ..fila })
+        paso: v.style(ui.Style { color: .Some(hex(p.apagado)), font: ui.Font.sized(tam(m, k, 14.0, 13.5), cara_normal()), pad: ui.Insets {}, hover_color: .Some(hex(p.texto)), hover_bg: .Some(nada), pressed_bg: .Some(nada), ..fila })
         // Lo que hizo el agente: más apagado que lo que dijo.
-        trabajo: v.style(ui.Style { hover_color: sobre_texto, inherit_hover: true, ..letra(hex(p.tenue), tam(m, k, 14.0, 13.5), ui.FACE_REGULAR) })
+        trabajo: v.style(ui.Style { hover_color: sobre_texto, inherit_hover: true, ..letra(hex(p.tenue), tam(m, k, 14.0, 13.5), cara_normal()) })
         // Una imagen de la conversación, y su lugar mientras llega.
         foto: v.style(ui.Style { bg: .Some(p.codigo), border: .Some(p.raya), border_w: 1.0, radius: 8.0, clip_children: true, pad: ui.Insets.zero() })
         foto_vacia: v.style(ui.Style { bg: .Some(p.encima), border: .Some(p.raya), border_w: 1.0, radius: 8.0, pad: ui.Insets.zero() })
-        enlace: v.style(ui.Style { font: ui.Font.sized(tam(m, k, 14.0, 13.5), ui.FACE_MEDIUM), pad: if m { ui.Insets.xy(5.0, 9.0) } else { ui.Insets.xy(4.0, 4.0) }, ..fila })
+        enlace: v.style(ui.Style { font: ui.Font.sized(tam(m, k, 14.0, 13.5), cara_media()), pad: if m { ui.Insets.xy(5.0, 9.0) } else { ui.Insets.xy(4.0, 4.0) }, ..fila })
         // Lo que se toca de un enlace, encima de sus letras: al apretarlo, o al llegar con el teclado, se tiñe.
         sobre_enlace: v.style(ui.Style { bg: .Some(nada), hover_bg: .Some(nada), pressed_bg: .Some(ui.Color { a: 0.16, ..hex(p.enlace) }), radius: 3.0, pad: ui.Insets.zero() })
         tinta_de_enlace: hex(p.enlace)
@@ -374,7 +378,7 @@ priv fn estilos(s: App, mut v: ui.View<Msg>) -> Estilos {
         hilo_atenuado: v.style(ui.Style { radius: redondez, pad: ui.Insets.xy(10.0, 0.0), opacity: if m { if s.oscuro { 0.75 } else { 0.97 } } else if s.oscuro { 0.51 } else { 0.92 }, hover_opacity: if m { .None } else { .Some(1.0) }, ..fila })
         // Los controles se iluminan sin tapar el fondo de la fila.
         accion_de_hilo: v.style(ui.Style { pad: ui.Insets.zero(), opacity: 0.0, hover_opacity: .Some(1.0), pressed_opacity: .Some(1.0), inherit_hover: true, bg: .Some(nada), hover_bg: .Some(nada), pressed_bg: .Some(nada) })
-        settle_activo: v.style(letra(hex(p.texto), tam(m, k, 12.0, 12.5), ui.FACE_REGULAR))
+        settle_activo: v.style(letra(hex(p.texto), tam(m, k, 12.0, 12.5), cara_normal()))
         hilo_abierto: v.style(ui.Style { radius: redondez, pad: ui.Insets.xy(10.0, 0.0), bg: .Some(p.encima), hover_bg: .Some(p.encima), ..fila })
         hilo_elegido: v.style(ui.Style { radius: redondez, pad: ui.Insets.xy(10.0, 0.0), bg: .Some(elegido), hover_bg: .Some(elegido), pressed_bg: .Some(elegido), border: if m || s.oscuro { .None } else { .Some(p.raya) }, border_w: if m || s.oscuro { 0.0 } else { 1.0 }, ..fila })
         al_pasar: v.style(ui.Style { bg: .Some(p.elegida), opacity: 0.0, hover_opacity: .Some(1.0), inherit_hover: true, ..icono })
@@ -382,8 +386,8 @@ priv fn estilos(s: App, mut v: ui.View<Msg>) -> Estilos {
         al_pasar_suelto: v.style(ui.Style { opacity: 0.0, hover_opacity: .Some(1.0), pressed_opacity: .Some(1.0), inherit_hover: true, ..icono })
         pestana: v.style(ui.Style { radius: 7.0, pad: ui.Insets.zero(), ..icono })
         pestana_elegida: v.style(ui.Style { bg: .Some(p.elegida), hover_bg: .Some(p.elegida), radius: 7.0, pad: ui.Insets.zero(), ..icono })
-        pestana_texto: v.style(letra(hex(p.texto), 13.0 * k, ui.FACE_MEDIUM))
-        pestana_apagada: v.style(ui.Style { hover_color: .Some(hex(p.texto)), inherit_hover: true, ..letra(hex(p.apagado), 13.0 * k, ui.FACE_REGULAR) })
+        pestana_texto: v.style(letra(hex(p.texto), 13.0 * k, cara_media()))
+        pestana_apagada: v.style(ui.Style { hover_color: .Some(hex(p.texto)), inherit_hover: true, ..letra(hex(p.apagado), 13.0 * k, cara_normal()) })
         // Lo que va debajo de una respuesta aparece al pasarle por encima. En el celular no hay con qué: se ve siempre.
         acciones: v.style(if m { ui.Style {} } else { ui.Style { opacity: 0.0, hover_opacity: .Some(1.0), pressed_opacity: .Some(1.0), inherit_hover: true } })
         // Al revés: deja el lugar a las acciones de la fila.
@@ -393,7 +397,7 @@ priv fn estilos(s: App, mut v: ui.View<Msg>) -> Estilos {
         actualizando: v.style(ui.Style { bg: .Some(p.encima), hover_bg: .Some(p.encima), pressed_bg: .Some(p.encima), opacity: 0.6, radius: 16.0, ..icono })
         borde_de_barra: v.style(ui.Style { hover_bg: .Some(p.borde), pressed_bg: .Some(p.borde), bg: .Some(nada), inherit_hover: true })
         borde_agarrado: v.style(ui.Style { bg: .Some(p.borde) })
-        opcion: v.style(ui.Style { font: ui.Font.sized(tam(m, k, 14.0, 14.0), ui.FACE_REGULAR), pad: ui.Insets.xy(14.0, 10.0), ..boton })
+        opcion: v.style(ui.Style { font: ui.Font.sized(tam(m, k, 14.0, 14.0), cara_normal()), pad: ui.Insets.xy(14.0, 10.0), ..boton })
         opcion_elegida: v.style(ui.Style { bg: .Some(p.elegida), hover_bg: .Some(p.elegida), pressed_bg: .Some(p.elegida), border: .Some(hex(p.acento)), pad: ui.Insets.xy(14.0, 10.0), ..boton })
         campo: v.style(campo)
         // Vacío muestra la ayuda, que `pkg/ui` pinta con la tinta del campo.

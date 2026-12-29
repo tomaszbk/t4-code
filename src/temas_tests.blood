@@ -1,39 +1,96 @@
 namespace t4
 
-priv fn contraste_tema(tinta: u32, superficie: ui.Color) -> f32 {
-    let (a, b) = (luz_cita(hex(tinta)), luz_cita(superficie))
-    (std.num.max(a, b) + 0.05) / (std.num.min(a, b) + 0.05)
-}
-
 priv fn revisar_tema(p: Paleta) needs { std.r#test.Asserts } {
     assert contraste_tema(p.texto_asistente, p.fondo) >= 4.5
     assert contraste_tema(p.cita, p.compositor) >= 5.0
-    assert contraste_tema(p.hilo_link, p.fondo) >= 5.0 && contraste_tema(p.hilo_link, p.burbuja) >= 5.0
+    assert contraste_tema(p.hilo_link, p.fondo) >= 5.0
+    assert contraste_tema(p.burbuja_texto, p.burbuja) >= 4.5
+    assert contraste_tema(p.codigo_texto, p.chapa) >= 4.5
     assert contraste_tema(p.sobre_acento, hex(p.acento)) >= 4.5
     let frenar = estilo_frenar(p)
     for estado in [frenar.bg, frenar.hover_bg, frenar.pressed_bg] {
         assert estado is .Some(fondo) && contraste_tema(color_de_tinta(p, .Parar), fondo) >= 3.0
     }
-    for fondo in [p.fondo, p.barra, p.tarjeta, p.burbuja, p.compositor, p.codigo] {
+    for fondo in [p.fondo, p.barra, p.tarjeta, p.compositor, p.codigo] {
         assert contraste_tema(p.texto, fondo) >= 4.5
     }
 }
 
 test "temas: cada familia cumple el contraste en cada modo y tamaño" {
     let prefs = Preferencias {}
-    assert prefs.esquema == .Carbon && TEMAS.len() == 7
+    assert prefs.esquema == .Carbon && TEMAS.len() == 8
     for oscuro in [true, false] {
         for movil in [true, false] {
             let fondos: Vec<ui.Color> = []
             for t in TEMAS {
                 let p = paleta_de(prefs, t, oscuro, movil)
                 revisar_tema(p)
+                assert p.burbuja_texto == p.texto && contraste_tema(p.hilo_link, p.burbuja) >= 5.0
                 assert !fondos.contains(p.fondo)
                 fondos.push(p.fondo)
                 if t is .T3 { assert p.fondo == hex(if oscuro { 0 } else { 0xfcfcfc }) }
             }
         }
     }
+}
+
+test "temas oscuros: la respuesta conserva el contraste de la tinta de cada familia" {
+    for t in TEMAS {
+        let p = paleta_de(Preferencias {}, t, true, false)
+        for tinta in [p.texto, p.texto_asistente] {
+            let c = contraste_tema(tinta, p.fondo)
+            assert c >= 14.5 && c <= 15.6
+        }
+        if !(t is .Carbon) { assert p.texto == p.texto_asistente }
+        if t is .T3 { assert p.texto == 0xdcdcdc }
+    }
+    // Una tinta importada que ya alcanza el mínimo no se aclara hasta el contraste de los temas incluidos.
+    let .Some(t) = importar_tema(r##"{"appearance":"dark","colors":{"canvas":"#101010","text":"#aaaaaa"}}"##) else { assert false; return }
+    assert t.oscuro.texto == 0xaaaaaa && t.oscuro.texto_asistente == 0xaaaaaa
+}
+
+test "Gemini: superficies neutras y acento legible en el lienzo y el compositor" {
+    let prefs = Preferencias {}
+    assert TEMAS[2] == .Gemini && Esquema.Gemini.id() == "gemini" && prefs.nombre_tema(.Gemini, true) == "Gemini"
+    let p = paleta_de(prefs, .Gemini, true, false)
+    assert p.fondo == hex(0x0f0f0f) && p.barra == hex(0x131314)
+    assert p.tarjeta == hex(0x171717) && p.compositor == p.tarjeta && p.burbuja == p.tarjeta && p.codigo == p.tarjeta
+    assert p.chapa == hex(0x171717) && p.codigo_texto == 0x969696
+    let contraste = contraste_tema(p.codigo_texto, p.chapa)
+    assert contraste >= 6.05 && contraste <= 6.07
+    assert p.borde == hex(0x262626) && p.compositor_borde == p.borde
+    assert p.encima == hex(0x1c1c1e) && p.elegida == hex(0x222225)
+    assert p.texto == 0xe3e3e3 && p.apagado == 0x969696 && p.acento == 0x8ab4f8
+    assert contraste_tema(p.acento, p.fondo) >= 4.5 && contraste_tema(p.acento, p.tarjeta) >= 4.5
+    let claro = paleta_de(prefs, .Gemini, false, false)
+    assert claro.fondo == hex(0xffffff) && claro.barra == hex(0xf5f5f5)
+    assert claro.tarjeta == hex(0xf7f7f7) && claro.burbuja == hex(0xf0f0f0)
+    assert claro.texto == 0x1f1f1f && claro.apagado == 0x5f6368
+}
+
+priv const TEMA_CON_BURBUJA_CLARA: str = r##"{"version":1,"name":"High contrast","appearance":"dark","colors":{"canvas":"#0f0f0f","text":"#e3e3e3","messageSurface":"#f7f7f7","messageForeground":"#101010","codeBackground":"#171717","codeForeground":"#969696","sidebar":"#131314","surface":"#171717"},"variants":{"light":{"canvas":"#f5f5f5","text":"#202020"}}}"##
+
+test "tema T3: el texto y el código de la burbuja son independientes del lienzo" {
+    let .Some(t) = importar_tema(TEMA_CON_BURBUJA_CLARA) else { assert false; return }
+    let p = t.oscuro
+    assert p.burbuja == hex(0xf7f7f7) && p.burbuja_texto == 0x101010
+    assert p.chapa == hex(0x171717) && p.codigo_texto == 0x969696
+    assert p.fondo == hex(0x0f0f0f) && p.texto == 0xe3e3e3 && p.texto_asistente == 0xe3e3e3
+    let contraste = contraste_tema(p.texto_asistente, p.fondo)
+    assert contraste >= 14.9 && contraste <= 15.0
+    assert t.claro.fondo == hex(0xf5f5f5) && t.claro.texto == 0x202020
+    revisar_tema(p)
+    revisar_tema(t.claro)
+}
+
+test "tema T3: sin tinta compatible sólo se ajusta el fondo que no alcanza el contraste" {
+    let .Some(t) = importar_tema(r##"{"appearance":"dark","colors":{"text":"#e3e3e3","messageSurface":"#f7f7f7","messageForeground":"#eee","codeBackground":"#eee"},"variants":{"light":{"messageSurface":"#161616","messageForeground":"#eee","codeBackground":"#161616","codeForeground":"#eee"}}}"##) else { assert false; return }
+    assert t.oscuro.texto == 0xe3e3e3 && t.oscuro.burbuja_texto == t.oscuro.texto
+    assert t.oscuro.codigo_texto == t.oscuro.texto
+    assert t.claro.burbuja == hex(0x161616) && t.claro.burbuja_texto == 0xeeeeee
+    assert t.claro.chapa == hex(0x161616) && t.claro.codigo_texto == 0xeeeeee
+    revisar_tema(t.oscuro)
+    revisar_tema(t.claro)
 }
 
 priv const TEMA_PRUEBA: str = r##"{"version":1,"name":"Mar","id":"mar","appearance":"dark","colors":{"canvas":"#101827","surface":"#202839","text":"#f0f2f6","accent":"oklch(0.8 0.1 200)","messageSurface":"#273043","border":"#30384a","sidebar":"#141c2b"},"variants":{"light":{"canvas":"#edf4ff","surface":"#ffffff","accent":"#194695"}}}"##
@@ -99,6 +156,58 @@ test "tema: el dictado, las citas y Stop respetan los colores importados y el co
             assert d.style_of(cita.to_u64()).bg == .Some(p.fondo) && contraste_tema(p.apagado, p.fondo) >= 4.5
             let .Some(fondo) = estilo_frenar(p).bg else { assert false; return }
             assert contraste_tema(color_de_tinta(p, .Parar), fondo) >= 4.5
+        }
+    }
+}
+
+test "temas: el código en línea usa su propio par de colores en ambas voces" {
+    provide { std.sys.Host } {
+        let b = banco_con_hilo()?
+        b.mesa.app.prefiere.personal = importar_tema(TEMA_CON_BURBUJA_CLARA)
+        b.mesa.app.oscuro = true
+        b.avisar(.Foto { hilo: "h", subagentes: [], items: [
+            Item { id: "u", tipo: .Usuario, texto: "Ver **archivo** `main`" }
+            Item { id: "a", tipo: .Asistente, texto: "Ver **archivo** `main`" }
+        ] })
+        for t in [Esquema.Gemini, .Personal] {
+            b.mesa.app.prefiere.esquema = t
+            b.dibujar()
+            let d = b.escena.slab.v.decl
+            for ruta in ["item-u/burbuja/texto", "item-a/texto/b-0"] {
+                let nodo = d.find(id_de("$CHAT/mensajes-s1:h/$ruta")) ?? { assert false; return }
+                let tintas = [x.rgb for x in d.paint_texts if x.node == nodo]
+                let fondos = [x.mark.fill for x in d.paints if x.node == nodo]
+                let gris: u8 = if t is .Personal && ruta.starts_with("item-u") { 16 } else { 227 }
+                assert fondos == [hex(0x171717)]
+                assert tintas.len() >= 3 && tintas[0] == [gris, gris, gris] && tintas[1] == tintas[0]
+                assert tintas[tintas.len() - 1] == [150, 150, 150]
+            }
+        }
+    }
+}
+
+test "temas: tablas y bloques de código dentro de burbujas invertidas conservan contraste" {
+    provide { std.sys.Host } {
+        let tema_inverso = r##"{"appearance":"dark","colors":{"canvas":"#0f0f0f","text":"#e3e3e3","messageSurface":"#f7f7f7","messageForeground":"#101010","codeBackground":"#171717","codeForeground":"#969696"},"variants":{"light":{"canvas":"#ffffff","text":"#1f1f1f","messageSurface":"#111111","messageForeground":"#fafafa","codeBackground":"#f7f7f7","codeForeground":"#5f6368"}}}"##
+        let b = banco_con_hilo()?
+        b.mesa.app.prefiere.personal = importar_tema(tema_inverso)
+        b.mesa.app.prefiere.esquema = .Personal
+        b.avisar(.Foto { hilo: "h", subagentes: [], items: [
+            Item { id: "u", tipo: .Usuario, texto: "| Col | Val |\n| --- | --- |\n| a | 1 |\n\n```rust\nlet x = 1;\n```" }
+        ] })
+        for oscuro in [true, false] {
+            b.mesa.app.oscuro = oscuro
+            b.dibujar()
+            let p = b.mesa.app.paleta_actual()
+            let d = b.escena.slab.v.decl
+            let lang = d.find(id_de("$CHAT/mensajes-s1:h/item-u/burbuja/texto/b-1/cabeza/lenguaje")) ?? { assert false; return }
+            let .Some(color_lang) = d.style_of(lang.to_u64()).color else { assert false; return }
+            assert contraste_tema(rgb_tema(color_lang), p.codigo) >= 4.5
+            let celda = d.find(id_de("$CHAT/mensajes-s1:h/item-u/burbuja/texto/b-0/fila-0/c-0/texto")) ?? { assert false; return }
+            let tintas = [x.rgb for x in d.paint_texts if x.node == celda]
+            assert !tintas.is_empty()
+            let rgb = (tintas[0][0].to_u32() << 16) | (tintas[0][1].to_u32() << 8) | tintas[0][2].to_u32()
+            assert contraste_tema(rgb, p.codigo) >= 4.5
         }
     }
 }

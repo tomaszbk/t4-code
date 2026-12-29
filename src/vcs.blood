@@ -144,12 +144,17 @@ priv fn correr(programa: str, args: Vec<str>, cwd: str) -> str needs { std.sys.P
 
 /// Guarda defensiva ante versiones viejas de `kai` (y mensaje claro si la PC aún no está vinculada). Sin comillas
 /// simples, porque también va adentro del guion de `repos.blood`.
-pub const SIN_SESION_KAI: str = "Sign in to Kai before pushing. Run kai login in a terminal on that computer, then push again."
+pub const SIN_SESION_KAI: str = "Sign in to Kai before pushing. Run kai login (or kai signup --handle <name> for a new account) in a terminal on that computer, then push again."
+
+priv fn sin_sesion_kai(detalle: str) -> bool {
+    let d = detalle.lower()
+    d.contains("kai login") || d.contains("no account") || d.contains("kai signup")
+}
 
 /// `kai whoami` contesta con la sesión de esa computadora aunque no haya red.
 priv fn Repo.exigir_sesion_kai(r: Repo) needs { std.sys.Process } fails { ErrorVcs } {
     try { let _ = r.correr_kai(["whoami"])? } catch { e => {
-        if e is .Comando { detalle, .. } && detalle.contains("kai login") { fail ErrorVcs.Pedido { motivo: SIN_SESION_KAI.clone() } }
+        if e is .Comando { detalle, .. } && sin_sesion_kai(detalle) { fail ErrorVcs.Pedido { motivo: SIN_SESION_KAI.clone() } }
         fail e
     } }
 }
@@ -336,7 +341,10 @@ priv fn Repo.aplicar(r: Repo, accion: AccionVcs) -> str needs { std.sys.Fs, std.
         .Publicar => {
             if kai {
                 r.exigir_sesion_kai()?
-                let _ = correr(programa, ["push"], r.ruta)?
+                try { let _ = correr(programa, ["push"], r.ruta)? } catch { e => {
+                    if e is .Comando { detalle, .. } && sin_sesion_kai(detalle) { fail ErrorVcs.Pedido { motivo: SIN_SESION_KAI.clone() } }
+                    fail e
+                } }
             } else {
                 // La primera vez la rama no tiene a dónde ir: se crea en el remoto con el mismo nombre.
                 let tiene = (try correr(programa, ["rev-parse", "-q", "--verify", "@{upstream}"], r.ruta)).is_ok()

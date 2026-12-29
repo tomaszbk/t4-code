@@ -263,6 +263,7 @@ static void estilos(void) {
         "#voz, #tinta, #selector, #selector > box { background: #181a1f; color: #dfe2e8; }"
         "label#aviso-tinta { background: #181a1f; border-radius: 8px; padding: 5px 9px; }"
         "#tarjeta { padding: 8px 10px; border: 1px solid #262830; }"
+        "label, button, entry { font-family: \"Inter\", sans-serif; }"
         "label { color: #dfe2e8; font-size: 13px; }"
         "label#fuente { font-weight: 600; }"
         "label#marca, label#notas { color: #a3aab9; font-weight: 600; font-size: 12px; }"

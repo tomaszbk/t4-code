@@ -129,7 +129,15 @@ priv struct TablaMedida {
 }
 
 priv fn medir_tabla(t: Tabla, destinos: [ADonde], id: ui.Id, estado: Tablas, e: Estilos, ancho: f32, mut v: ui.View<Msg>) -> TablaMedida {
-    let plumas = [pluma(e, e.subtitulo, mut v), pluma(e, e.texto, mut v)]
+    let fondo_cabecera = v.lookup_style(e.caja_codigo).bg ?? e.paleta.codigo
+    let tinta_cabecera = if contraste_tema(e.paleta.texto, fondo_cabecera) >= 4.5 {
+        e.paleta.texto
+    } else if contraste_tema(e.paleta.texto_asistente, fondo_cabecera) >= 4.5 {
+        e.paleta.texto_asistente
+    } else {
+        legible_tema(e.paleta.texto_asistente, luz_tema(fondo_cabecera) < 0.25, luz_tema(fondo_cabecera), 7.0)
+    }
+    let plumas = [pluma(e, con_tinta(e.subtitulo, tinta_cabecera, mut v), mut v), pluma(e, e.texto, mut v)]
     let pide: Vec<Pide> = []
     let limite = if e.movil { 256.0f32 } else { CELDA_ANCHA }
     let aire = 2.0 * AIRE_DE_CELDA

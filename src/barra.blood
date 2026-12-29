@@ -82,7 +82,7 @@ priv fn cabeza_de_barra(s: App, e: Estilos, mut v: ui.View<Msg>) {
     if !e.movil { v.row("titulo", ui.Box { w: .Fill, h: .Fixed { pt: ALTO_ENCABEZADO }, align: .Center, pad: ui.Insets { left: s.borde_de_ventana(), right: 12.0 } }) { mut v =>
         boton_icono(e, "plegar", .BarraCerrar, .Apagado, "Hide sidebar", false, .PlegarBarra, mut v)
         // Un ancho entero: con el justo de las letras, las flechas caen entre dos píxeles y se ven borrosas.
-        let letras = std.f32.ceil(v.measure_text("T4", ui.Font.sized(14.0 * e.k, ui.FACE_SEMIBOLD)))
+        let letras = std.f32.ceil(v.measure_text("T4", ui.Font.sized(14.0 * e.k, cara_semi())))
         v.row("nombre", ui.Box { w: .Fixed { pt: 8.0 + letras + 8.0 }, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
             // Ese punto de abajo deja las mayúsculas a la misma altura que los íconos de al lado.
             v.text("marca", "T4", v.style(ui.Style { pad: ui.Insets { bottom: 1.0 }, ..v.lookup_style(e.marca) }))
@@ -226,11 +226,11 @@ priv fn elegir_proyecto(s: App, e: Estilos, entra: f32, mut v: ui.View<Msg>) {
                 insignia(s, e, "insignia", p, 16.0, mut v)
                 let pt = e.pt(14.0, 14.0)
                 let chico = e.pt(12.0, 12.0)
-                let letra = ui.Font.sized(chico, ui.FACE_REGULAR)
+                let letra = ui.Font.sized(chico, cara_normal())
                 let ancho = e.ancho_de_elegir() - 60.0 - if p.vcs is .Ninguno { 0.0 } else { 34.0 }
                 let donde = if repetidos.contains(p.titulo.lower()) && !s.es_suelto(p) { encajar(s.apodo_de_proyecto(p), letra, chico, ancho * 0.65, mut v) } else { "" }
                 let ocupa = if donde.is_empty() { 0.0f32 } else { v.measure_text(donde, letra) + 9.0 }
-                v.text_box("nombre", encajar(p.titulo, ui.Font.sized(pt, ui.FACE_REGULAR), pt, ancho - ocupa, mut v), .Fill, .Hug, e.chico)
+                v.text_box("nombre", encajar(p.titulo, ui.Font.sized(pt, cara_normal()), pt, ancho - ocupa, mut v), .Fill, .Hug, e.chico)
                 if !donde.is_empty() { v.text("donde", donde, e.tenue) }
                 marca_de_vcs(e, p.vcs, mut v)
             }
@@ -414,8 +414,8 @@ pub fn App.marcado(s: App, h: Hilo) -> bool { !s.movil.activo && !s.hoja_abierta
 /// Solo el peso de las etiquetas de la barra. El mismo color se usa en otras pantallas.
 priv fn etiqueta_de_fila(e: Estilos, tinta: ui.StyleId, mut v: ui.View<Msg>) -> ui.StyleId {
     let estilo = v.lookup_style(tinta)
-    if estilo.font.face == ui.FACE_REGULAR { return tinta }
-    v.style(ui.Style { font: ui.Font.sized(e.pt(12.0, 12.5), ui.FACE_REGULAR), ..estilo })
+    if estilo.font.face == cara_normal() { return tinta }
+    v.style(ui.Style { font: ui.Font.sized(e.pt(12.0, 12.5), cara_normal()), ..estilo })
 }
 
 /// El proyecto y cómo está el hilo.
@@ -433,7 +433,7 @@ priv fn renglon_de_arriba(s: App, e: Estilos, h: Hilo, cual: Seccion, elegido: b
         // La etiqueta no debe saltar al pasar el puntero. Reservar el mayor
         // de los dos anchos y contar también el pin y el indicador de borrador.
         let pt = e.pt(12.0, 12.5)
-        let fuente = ui.Font.sized(pt, ui.FACE_REGULAR)
+        let fuente = ui.Font.sized(pt, cara_normal())
         let estado = v.measure_text(dice, fuente) + if signo is .Some(_) { 14.0 * e.k + 4.0 } else { 0.0 }
         let botones = if e.movil { 0.0 } else if cual is .Pospuesto | .Terminado { 20.0 }
             else { 43.0 + 14.0 * e.k + v.measure_text("Settle", fuente) }
@@ -459,7 +459,7 @@ priv fn mostrar_fragmento(e: Estilos, x: Fragmento, ancho: f32, mut v: ui.View<M
     let pt = e.pt(12.0, 12.5)
     let autor = if x.usuario { "You" } else { "Assistant" }
     let texto = if x.texto.is_empty() { autor.clone() } else { x.texto.clone() }
-    let dice = encajar(texto, ui.Font.sized(pt, ui.FACE_REGULAR), pt, ancho - 2.0, mut v)
+    let dice = encajar(texto, ui.Font.sized(pt, cara_normal()), pt, ancho - 2.0, mut v)
     v.text_box("fragmento", dice, .Fill, .Hug, e.tenue)
     v.describe(0, "$autor · ${x.texto}")
 }
@@ -587,7 +587,7 @@ priv fn fila_fina(s: App, e: Estilos, h: Hilo, cual: Seccion, mut v: ui.View<Msg
         }
         let letras = if resalta { e.hilo_activo } else if quieto { e.hilo_fino } else { e.hilo_suave }
         let fuente = v.lookup_style(letras).font
-        let ocupa = v.measure_text(hora, ui.Font.sized(e.pt(12.0, 12.0), ui.FACE_REGULAR)) + if signo is .Some(_) { pt_signo * e.k + 4.0 } else { 0.0 }
+        let ocupa = v.measure_text(hora, ui.Font.sized(e.pt(12.0, 12.0), cara_normal())) + if signo is .Some(_) { pt_signo * e.k + 4.0 } else { 0.0 }
         let acciones = if quieto || h.estado is .Permiso { 20.0f32 } else { 47.0f32 }
         let reserva = (if encima { acciones } else { ocupa }) + if borrador { 12.0 * e.k + 10.0 } else { 0.0 }
         let titulo = encajar(h.titulo, fuente, fuente.effective_pt(), e.ancho_barra - 36.0 - 16.0 * e.k - 20.0 - reserva - 2.0, mut v)

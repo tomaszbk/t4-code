@@ -8,6 +8,10 @@ datos=$HOME/.local/share
 case $XDG_DATA_HOME in /*) datos=$XDG_DATA_HOME ;; esac
 basta() { echo "T4: $1" >&2; exit 1; }
 
+for style in Regular Medium SemiBold Bold Italic BoldItalic; do
+  [ -s "$aca/fonts/Inter-$style.ttf" ] || basta "missing or empty fonts/Inter-$style.ttf. Unpack the complete T4 archive."
+done
+
 if ! version=$("$aca/t4" --version); then
   faltan=$(ldd "$aca/t4" 2>&1 | grep 'not found' || :)
   basta "it does not start on this computer.${faltan:+
@@ -19,6 +23,7 @@ if [ "$aca" != "$en" ]; then
   if [ -e "$en" ] && { [ ! -f "$en/VERSION" ] || [ ! -f "$en/t4" ]; }; then basta "$en exists and is not T4."; fi
   mkdir -p "$(dirname "$en")"
   rm -rf "$en.new" "$en.old"
+  # Stage fonts/ with lib/ and t4 so upgrades also remove obsolete fonts.
   cp -R "$aca" "$en.new"
   [ ! -e "$en" ] || mv "$en" "$en.old"
   mv "$en.new" "$en"

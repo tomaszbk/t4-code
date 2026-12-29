@@ -1,6 +1,6 @@
 # Parches para Blood
 
-Lo que T4 agrega porque Blood 0.0.25 todavía no lo trae. Las versiones completas, para proponer en Blood, están en
+Lo que T4 agrega porque Blood 0.0.26 todavía no lo trae. Las versiones completas, para proponer en Blood, están en
 [blood-platform](https://github.com/tomaszbk/blood-platform). Acá va solo lo que T4 usa. Nada de esto cambia los paquetes
 instalados ni `~/.cache/blood`.
 
@@ -16,13 +16,23 @@ instalados ni `~/.cache/blood`.
 | [#3268](https://github.com/anomalyco/blood/issues/3268) | Blood no aloja una vista web adentro de su pantalla. | Se pone encima una vista del sistema, que tapa lo que dibuja la app. | `mac/html.m`, `HtmlVivo.java` de Android, `src/html.blood` |
 | [#420](https://github.com/anomalyco/blood/issues/420) | En Linux no se puede mostrar una textura ajena. | Se copian los píxeles de WebKitGTK a una imagen. | `linux/html.c`, `linux/html-visor.c`, `src/html.blood` (`poner_html`), `src/main.blood` (`actualizar_html`) |
 
+## Revisión con Blood 0.0.26
+
+- Android usa `271` para `EV_EDITOR_TAP` y `272` para `EV_DISPLAY_RATE`. Los gestos de T4 ahora viajan por
+  `EV_EXTERNAL` con códigos propios 80 y 81. El parche usa `awaitUntil` de Blood para esperar el cierre anterior.
+- `Surface.next_wake_delay_ns` informa cuándo vence un temporizador de la escena. El paso de 100 ms de
+  `Actividad` también reintenta abrir la base, sondea proveedores y avanza las animaciones de T4.
+  Sigue siendo necesario aunque la escena no tenga temporizadores.
+- `View.on_right_click` envía un mensaje fijo. Los menús de hilos y linaje necesitan las coordenadas del clic
+  y también se abren con Ctrl + clic en macOS. Por eso siguen usando `on_input`.
+
 ## Por qué no se parchea `ui`
 
-Blood 0.0.25 no tiene un campo para parches en `package.blood`. Reemplazar `ui` con `.Path` exige un `workspace.blood` con
+Blood 0.0.26 no tiene un campo para parches en `package.blood`. Reemplazar `ui` con `.Path` exige un `workspace.blood` con
 copias de `ui` y de los paquetes de los que depende, unos 10 MB, y `blood test` dejaría de andar sin un paso previo. Para recibir
 archivos alcanza con el C y el Objective-C que T4 ya compila. Por eso no se usa `03-ui-desktop-file-drop.patch`.
 
-En Android los `.java` se copian a `build/` de todos modos. El parche es la parte de `BloodView.java` de
+En Android los `.java` se copian a `build/` de todos modos. El parche adapta la parte de `BloodView.java` de
 `02-ui-android-lifecycle-gestures.patch`. Se aplica sin tolerancia: si no coincide con el Blood instalado, el script se
 corta.
 
@@ -31,8 +41,8 @@ corta.
 Al subir `toolchain`, mirá si cada issue salió en esa versión.
 
 - **#8431 y #8432.** Borrá `parches/ui-android-gestos.patch` y las líneas de `patch` en `tools/android.sh`. En
-  `android/src/puente.blood` borrá las dos constantes y usá `ui.android.EV_LONG_PRESS` y `ui.android.EV_SWIPE`, o los
-  nombres que tengan. Si cambian los datos del deslizamiento, ajustá `al_deslizar`. Si sale uno solo, rehacé el parche
+  `android/src/puente.blood` pasá los gestos de `de_java` a `atender` y usá los eventos de `ui.android` en lugar de los
+  dos códigos propios. Si cambian los datos del deslizamiento, ajustá `al_deslizar`. Si sale uno solo, rehacé el parche
   con lo que falta.
 - **Cursiva Markdown.** Cuando Blood ofrezca las dos variantes, usalas en `src/escritura.blood`, quitá el registro de
   fuentes en `src/main.blood` y `src/fotos_tests.blood`, y sacá `parches/ui-android-cursiva.patch` y su aplicación en `tools/android.sh`.

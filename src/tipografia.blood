@@ -1,0 +1,74 @@
+/// Caras de la interfaz. Las de código y terminal siguen siendo las de Blood.
+namespace t4
+
+// 16 es Menlo y 17 y 18 son las cursivas de escritura.blood.
+priv const INTER_REGULAR: u8 = 20u8
+priv const INTER_MEDIUM: u8 = 21u8
+priv const INTER_SEMIBOLD: u8 = 22u8
+priv const INTER_BOLD: u8 = 23u8
+
+// Blood 0.0.26 también dice Linux en Android. Por defecto se usan las caras
+// del sistema. Sólo main.blood, que no entra en Android, define el método
+// propio Tipografia.usa_inter(), que tiene prioridad sobre el del trait.
+@derive(Copy) priv struct Tipografia {}
+priv trait TipografiaNativa { fn usa_inter() -> bool }
+impl TipografiaNativa for Tipografia {
+    fn usa_inter() -> bool { false }
+}
+
+pub fn cara_normal() -> u8 { if Tipografia.usa_inter() { INTER_REGULAR } else { ui.FACE_REGULAR } }
+pub fn cara_media() -> u8 { if Tipografia.usa_inter() { INTER_MEDIUM } else { ui.FACE_MEDIUM } }
+pub fn cara_semi() -> u8 { if Tipografia.usa_inter() { INTER_SEMIBOLD } else { ui.FACE_SEMIBOLD } }
+pub fn cara_fuerte() -> u8 { if Tipografia.usa_inter() { INTER_BOLD } else { ui.FACE_BOLD } }
+
+priv fn carpetas_inter(ejecutable: str) -> Vec<str> {
+    let dirs: Vec<str> = []
+    if !ejecutable.is_empty() && (try std.path.parent(ejecutable)) is .Ok(dir) { dirs.push(std.path.join(dir, "fonts")) }
+    dirs.push("assets/fonts")
+    dirs.push("/usr/share/fonts/inter")
+    dirs.push("/usr/share/fonts/TTF")
+    dirs.push("/usr/share/fonts/truetype/inter")
+    dirs.push("/usr/local/share/fonts/inter")
+    dirs
+}
+
+// Cada cara se resuelve por separado. Un intento fallido de sh.font borra
+// la cara anterior de esa ranura, así que se corta en el primer éxito.
+priv fn registrar_inter(mut sh: ui.Window, dirs: [str], cara: u8, estilo: str, peso: u8) needs { ui.WindowHost } {
+    for dir in dirs {
+        if sh.font(cara, "$dir/Inter-$estilo.ttf", peso) { return }
+    }
+    if cara != CURSIVA && cara != FUERTE_CURSIVA {
+        if !sh.font(cara, "Inter", peso) { let _ = sh.font(cara, "sans-serif", peso) }
+        return
+    }
+    // El nombre de familia no selecciona la inclinación. Usar el PostScript.
+    if sh.font(cara, "Inter-$estilo", peso) { return }
+    for dir in ["/usr/share/fonts/truetype/liberation2", "/usr/share/fonts/liberation-sans", "/usr/share/fonts/truetype/liberation"] {
+        if sh.font(cara, "$dir/LiberationSans-$estilo.ttf", peso) { return }
+    }
+    if sh.font(cara, "LiberationSans-$estilo", peso) { return }
+    let oblicua = if cara == CURSIVA { "Oblique" } else { "BoldOblique" }
+    if sh.font(cara, "/usr/share/fonts/truetype/dejavu/DejaVuSans-$oblicua.ttf", peso) { return }
+    if !sh.font(cara, "DejaVuSans-$oblicua", peso) { let _ = sh.font(cara, "sans-serif", peso) }
+}
+
+pub fn registrar_tipografia(mut sh: ui.Window) needs { ui.WindowHost, std.sys.Fs } {
+    let ejecutable = if Tipografia.usa_inter() { std.sys.Fs.read_link("/proc/self/exe") ?? "" } else { "" }
+    registrar_tipografia_desde(mut sh, ejecutable)
+}
+
+priv fn registrar_tipografia_desde(mut sh: ui.Window, ejecutable: str) needs { ui.WindowHost } {
+    if std.os.macos() {
+        let _ = sh.font(CURSIVA, "HelveticaNeue-Italic", 0)
+        let _ = sh.font(FUERTE_CURSIVA, "HelveticaNeue-BoldItalic", 3)
+    } else if Tipografia.usa_inter() {
+        let dirs = carpetas_inter(ejecutable)
+        registrar_inter(mut sh, dirs, INTER_REGULAR, "Regular", 0)
+        registrar_inter(mut sh, dirs, INTER_MEDIUM, "Medium", 1)
+        registrar_inter(mut sh, dirs, INTER_SEMIBOLD, "SemiBold", 2)
+        registrar_inter(mut sh, dirs, INTER_BOLD, "Bold", 3)
+        registrar_inter(mut sh, dirs, CURSIVA, "Italic", 0)
+        registrar_inter(mut sh, dirs, FUERTE_CURSIVA, "BoldItalic", 3)
+    }
+}

@@ -1,7 +1,16 @@
 /// Lo que se elige en `General` sobre cómo se porta esta app, y lo que pregunta antes de cortar algo.
 namespace t4
 
+@derive(Copy, Eq, Show) pub enum AnchoChat { Comodo, Ancho, Completo }
+
+priv const ANCHOS_CHAT: [AnchoChat; 3] = [.Comodo, .Ancho, .Completo]
+
+pub fn AnchoChat.nombre(a: AnchoChat) -> str {
+    match a { .Comodo => "Comfortable", .Ancho => "Wide", .Completo => "Full" }
+}
+
 pub struct Preferencias {
+    pub ancho_chat: AnchoChat = .Comodo
     pub esquema: Esquema = .Carbon
     priv personal: Option<TemaImportado> = .None
     /// Con el agente trabajando, Enter pone en la cola en vez de entrar en el turno de ahora.
@@ -17,7 +26,7 @@ pub struct Preferencias {
     pub arrancar_t3: bool = true
 }
 
-@derive(Copy) pub enum ToquePreferencia { Colores { cual: Esquema }, Encolar { si: bool }, ModEnviar { si: bool }, CerrarTerminal, Salir, ArrancarT3, Bandeja, Avisos, Sonido, SoloPedidos }
+@derive(Copy) pub enum ToquePreferencia { Colores { cual: Esquema }, AnchoChat { cual: AnchoChat }, Encolar { si: bool }, ModEnviar { si: bool }, CerrarTerminal, Salir, ArrancarT3, Bandeja, Avisos, Sonido, SoloPedidos }
 
 pub fn Almacen.preferencias(mut a: Almacen) -> Preferencias needs { std.sys.Fs } fails { bsqlite.Error } {
     let personal = importar_tema(a.ajuste("tema-json")? ?? "")
@@ -26,6 +35,7 @@ pub fn Almacen.preferencias(mut a: Almacen) -> Preferencias needs { std.sys.Fs }
     for t in TEMAS { if id == t.id() { esquema = t } }
     Preferencias {
         esquema, personal
+        ancho_chat: match a.ajuste("ancho-chat")? ?? "" { "wide" => .Ancho, "full" => .Completo, _ => .Comodo }
         encolar: a.ajuste("seguimiento")? == .Some("cola")
         mod_enviar: a.ajuste("tecla-enviar")? == .Some("mod")
         pregunta_al_cerrar_terminal: a.ajuste("confirma-terminal")? != .Some("no")
@@ -46,6 +56,10 @@ pub fn App.preferir(mut s: App, t: ToquePreferencia) needs { std.sys.Fs, std.sys
             s.iconos.hechos = .None
             s.conf.temas = SelectorTema {}
             s.recordar("tema-colores", cual.id())
+        },
+        .AnchoChat { cual } => {
+            s.prefiere.ancho_chat = cual
+            s.recordar("ancho-chat", match cual { .Comodo => "comfortable", .Ancho => "wide", .Completo => "full" })
         },
         .Encolar { si } => {
             s.prefiere.encolar = si
