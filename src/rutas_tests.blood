@@ -69,7 +69,7 @@ test "entra por la primera que conteste ser esa computadora" {
         let p = ["http://127.0.0.1:$x" for x in dijo.to_str()?.trim().split(" ")]
         assert p.len() == 6
         let (buena, lenta, ajena, tarda, muda, cerrada) = (p[0].clone(), p[1].clone(), p[2].clone(), p[3].clone(), p[4].clone(), p[5].clone())
-        provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+        provide { tls.Disabled, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
             let desde = std.sys.Clock.now()
             assert elegir_ruta(con(cerrada, [ajena.clone(), buena.clone()]), []) == .Some(buena.clone())
             // Gana la primera que contesta.
@@ -124,7 +124,7 @@ test "a otra computadora en la misma dirección no se le manda la credencial ni 
         let avisos = std.sync.Channel.unbounded<Novedad>()
         scope {
             let tarea = fork {
-                provide { LlaveroMemoria, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+                provide { LlaveroMemoria, tls.Disabled, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
                     assert Llavero.guardar("mac", "secreta")
                     red(ordenes, avisos)
                 }
@@ -195,7 +195,7 @@ test "en vivo: si la dirección del vínculo deja de contestar, entra por otra" 
         let avisos = std.sync.Channel.unbounded<Novedad>()
         scope {
             let tarea = fork {
-                provide { LlaveroMemoria, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } { red(ordenes, avisos) }
+                provide { LlaveroMemoria, tls.Unaudited, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } { red(ordenes, avisos) }
             }
             defer { let _ = ordenes.send(.Salir) }
             let b = Banco.nuevo(casa, "$casa/rutas.db")

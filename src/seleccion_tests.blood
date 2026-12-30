@@ -400,12 +400,13 @@ test "selección del chat: los bloques se leen sin mandos, viñetas ni destinos"
 test "selección del chat: una cita de la cola se reemplaza sin duplicarla ni perder otros registros" {
     let it = Item { id: "i", tipo: .Asistente, mensaje: "m", texto: "un texto para citar" }
     let .Some(c) = citar("s", "h", it) else { assert false; return }
-    let otro = r#"{"kind":"file","contextId":"f"}"#
-    let b = Borrador { texto: "Hola", cita: .Some(Cita { registro: "", ..c.clone() }), registros: [c.registro.clone(), otro.clone()] }
+    let otro = r#"{"kind":"file","contextId":"f","attachmentId":"a"}"#
+    let texto = "Hola [nota.txt](t3-context://v1/file/f)"
+    let b = Borrador { texto: texto.clone(), cita: .Some(Cita { registro: "", ..c.clone() }), registros: [c.registro.clone(), otro.clone()] }
     let .Some(nueva) = citar_tramo("s", "h", it, 3, 8) else { assert false; return }
     b.poner_cita(nueva.clone())
     let m = b.mensaje("x", .Ya)
-    assert m.registros == [otro.clone(), nueva.registro.clone()] && m.texto == "${nueva.referencia}\n\nHola"
+    assert m.registros == [otro.clone(), nueva.registro.clone()] && m.texto == "${nueva.referencia}\n\n$texto"
     b.sacar_cita()
     assert b.mensaje("x", .Ya).registros == [otro.clone()]
 }

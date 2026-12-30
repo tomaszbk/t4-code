@@ -130,7 +130,7 @@ priv fn servir(carpeta: str) -> std.sys.IoChild needs { std.sys.Process } fails 
 
 /// Le encarga algo a la tarea de las versiones y espera lo último que cuenta.
 priv fn encargar_version(lugar: LugarDeVersiones, move paso: PasoVersion, mut partes: Vec<u64>) -> CuentoVersion
-    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Process, std.tasks.Tasks, http.HostLookup } {
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, tls.Tls, std.sys.Fs, std.sys.Process, std.tasks.Tasks, http.HostLookup } {
     let canal = std.sync.Channel.unbounded<Option<(LugarDeVersiones, PasoVersion)>>()
     let avisos = std.sync.Channel.unbounded<Novedad>()
     let _ = canal.send(.Some((lugar.clone(), move paso)))
@@ -175,7 +175,7 @@ priv fn publicar_de_prueba(app: str, en: str, version: str) -> Publicada needs {
 test "busca, baja, comprueba, reemplaza la app y vuelve atrás" {
     // El paquete de la Mac se arma con `ditto` y `codesign`.
     if std.os.linux() { return }
-    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup } {
+    provide { std.sys.Host, std.tasks.PoolTasks, tls.Disabled, http.DnsLookup } {
         let tmp = std.r#test.TempDir.with_prefix("t4-version-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let base = tmp.path().clone()
@@ -272,7 +272,7 @@ priv fn publicar_linux(de: str, en: str, version: str) -> Publicada needs { std.
 }
 
 test "en Linux busca, baja, comprueba, reemplaza la carpeta y vuelve atrás" {
-    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup } {
+    provide { std.sys.Host, std.tasks.PoolTasks, tls.Disabled, http.DnsLookup } {
         let tmp = std.r#test.TempDir.with_prefix("t4-linux-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let base = tmp.path().clone()
@@ -413,7 +413,7 @@ test "en GitHub se baja de la versión anunciada, y de otro lado como está" {
 }
 
 test "el celular no vuelve a bajar lo que ya bajó, y no guarda lo que no sirve" {
-    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup } {
+    provide { std.sys.Host, std.tasks.PoolTasks, tls.Disabled, http.DnsLookup } {
         let tmp = std.r#test.TempDir.with_prefix("t4-apk-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let base = tmp.path().clone()
@@ -471,7 +471,7 @@ test "el celular no vuelve a bajar lo que ya bajó, y no guarda lo que no sirve"
 }
 
 test "si salió otra después de la anunciada, se baja la última" {
-    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup } {
+    provide { std.sys.Host, std.tasks.PoolTasks, tls.Disabled, http.DnsLookup } {
         let tmp = std.r#test.TempDir.with_prefix("t4-ultima-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let base = tmp.path().clone()

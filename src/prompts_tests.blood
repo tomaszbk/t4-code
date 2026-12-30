@@ -24,8 +24,9 @@ test "Mod+S conserva dos prompts al reiniciar y solo comprueba el adjunto del el
         b.mesa.app.borrador.registros = [registro.clone()]
         actualizar(mut b.mesa.app, comp(.Elegidos { rutas: [ruta.clone()] }))
         let k = b.mesa.app.borrador.adjuntos[0].clave
+        let con_archivo = "$texto ${b.mesa.app.borrador.adjuntos[0].referencia_archivo()} "
         b.mod_s()
-        assert b.mesa.app.prompts.is_empty() && b.mensaje() == texto && b.mesa.app.aviso.contains("uploads")
+        assert b.mesa.app.prompts.is_empty() && b.mensaje() == con_archivo && b.mesa.app.aviso.contains("uploads")
         b.avisar(.Dato { de: .Subida { clave: k }, valor: r#"{"attachmentId":"a1","relativeUrl":"/1"}"#, error: "" })
         b.avisar(.Subido { clave: k, error: "" })
         let cuerpo = b.mesa.app.borrador.mensaje("", .Ya).cuerpo()
@@ -49,7 +50,7 @@ test "Mod+S conserva dos prompts al reiniciar y solo comprueba el adjunto del el
         assert c.se_ve("$fila/restaurar") && c.mensaje().is_empty()
         c.tocar("$fila/restaurar")
         let d = c.mesa.app.borrador.clone()
-        assert d.texto == texto && d.menciones == ["src/a"] && d.registros == [registro] && d.cita is .Some(x) && x.muestra == "Answer"
+        assert d.texto == con_archivo && d.menciones == ["src/a"] && d.registros == [registro] && d.cita is .Some(x) && x.muestra == "Answer"
         assert d.mensaje("", .Ya).cuerpo() == cuerpo && d.adjuntos[0].ruta == ruta && d.adjuntos[0].carga is .Subiendo
         assert c.mesa.app.prompts.len() == 1 && c.mesa.app.prompts[0].borrador.texto == "Second"
         let consultas = c.preguntado()
@@ -58,7 +59,7 @@ test "Mod+S conserva dos prompts al reiniciar y solo comprueba el adjunto del el
         c.avisar(.Dato { de: .AdjuntoDePrompt { clave }, valor: "", error: "Attachment not found" })
         assert c.mesa.app.borrador.adjuntos[0].carga is .Fallo { .. }
         c.tocar("$COMP/controles/mandar")
-        assert c.mandado().is_empty() && c.mensaje() == texto
+        assert c.mandado().is_empty() && c.mensaje() == con_archivo
         c.tocar("$COMP/adjuntos/a-$clave/otra-vez")
         let nuevas = c.preguntado()
         assert nuevas.len() == 1 && nuevas[0].0 == "attachments.createUploadUrl"

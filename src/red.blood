@@ -1069,7 +1069,7 @@ priv const LUGARES: u64 = 16
 /// frena a los demás.
 pub fn red(ordenes: std.sync.Channel<Orden>, avisos: std.sync.Channel<Novedad>)
     needs {
-        std.tasks.Tasks, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, std.sys.Fs, std.sys.Process
+        std.tasks.Tasks, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, tls.Tls, std.sys.Fs, std.sys.Process
         http.HostLookup, http.Client, Llavero
     } {
     red_con_terra(ordenes, avisos, Map.new<str, str>())
@@ -1077,7 +1077,7 @@ pub fn red(ordenes: std.sync.Channel<Orden>, avisos: std.sync.Channel<Novedad>)
 
 pub fn red_con_terra(ordenes: std.sync.Channel<Orden>, avisos: std.sync.Channel<Novedad>, entorno: Map<str, str>)
     needs {
-        std.tasks.Tasks, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, std.sys.Fs, std.sys.Process
+        std.tasks.Tasks, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, tls.Tls, std.sys.Fs, std.sys.Process
         http.HostLookup, http.Client, Llavero
     } {
     let canales = Vec.new_linear<std.sync.Channel<Encargo>>()
@@ -1346,7 +1346,7 @@ priv struct Puesto {
 
 /// Mantiene la conexión con el servidor que le toque, hasta que llega `Salir`.
 priv fn atender_servidor(canal: std.sync.Channel<Encargo>, avisos: std.sync.Channel<Novedad>)
-    needs { std.tasks.Tasks, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, http.HostLookup, http.Client, Llavero } {
+    needs { std.tasks.Tasks, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, tls.Tls, http.HostLookup, http.Client, Llavero } {
     let p = Puesto {}
     let espera = SEGUNDO / 2
     while !p.salir {
@@ -1423,7 +1423,7 @@ priv fn Puesto.sin_conexion(mut p: Puesto, move e: Encargo, avisos: std.sync.Cha
 
 /// Una conexión de principio a fin. Vuelve sola si hay que salir o cambiar de servidor.
 priv fn conversar(mut p: Puesto, servidor: Servidor, canal: std.sync.Channel<Encargo>, avisos: std.sync.Channel<Novedad>)
-    needs { std.tasks.Tasks, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, http.HostLookup, http.Client, Llavero }
+    needs { std.tasks.Tasks, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, tls.Tls, http.HostLookup, http.Client, Llavero }
     fails { Corte } {
     if p.ficha.len() == 0 { p.ficha = Llavero.leer(servidor.id) ?? fail Corte.Rechazado }
     let s = Sesion { direccion: servidor.direccion.clone(), hilo: p.hilo.clone(), lista: p.lista.clone(), vista: p.vista.clone() }
@@ -1468,7 +1468,7 @@ priv fn conversar(mut p: Puesto, servidor: Servidor, canal: std.sync.Channel<Enc
 
 priv fn atender(
     mut p: Puesto, mut ws: http.WsConn, mut s: Sesion, de: str, canal: std.sync.Channel<Encargo>, avisos: std.sync.Channel<Novedad>
-) needs { std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, Llavero } fails { Corte } {
+) needs { std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, tls.Tls, Llavero } fails { Corte } {
     let oido = std.sys.Clock.now()
     let (latido, repaso) = (oido, oido)
     while true {
@@ -1527,6 +1527,6 @@ priv fn atender(
 }
 
 priv fn escribir_ws(mut ws: http.WsConn, texto: str)
-    needs { std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll } fails { Corte } {
+    needs { std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, tls.Tls } fails { Corte } {
     try { ws.send_text(texto, std.sys.Clock.now() + 10 * SEGUNDO)? } catch { _ => fail Corte.Red { motivo: "The connection dropped" } }
 }

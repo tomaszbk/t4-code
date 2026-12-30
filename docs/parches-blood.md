@@ -1,6 +1,6 @@
 # Parches para Blood
 
-Lo que T4 agrega porque Blood 0.0.26 todavía no lo trae. Las versiones completas, para proponer en Blood, están en
+Lo que T4 agrega porque Blood 0.0.27 todavía no lo trae. Las versiones completas, para proponer en Blood, están en
 [blood-platform](https://github.com/tomaszbk/blood-platform). Acá va solo lo que T4 usa. Nada de esto cambia los paquetes
 instalados ni `~/.cache/blood`.
 
@@ -16,8 +16,13 @@ instalados ni `~/.cache/blood`.
 | [#3268](https://github.com/anomalyco/blood/issues/3268) | Blood no aloja una vista web adentro de su pantalla. | Se pone encima una vista del sistema, que tapa lo que dibuja la app. | `mac/html.m`, `HtmlVivo.java` de Android, `src/html.blood` |
 | [#420](https://github.com/anomalyco/blood/issues/420) | En Linux no se puede mostrar una textura ajena. | Se copian los píxeles de WebKitGTK a una imagen. | `linux/html.c`, `linux/html-visor.c`, `src/html.blood` (`poner_html`), `src/main.blood` (`actualizar_html`) |
 
-## Revisión con Blood 0.0.26
+## Revisión con Blood 0.0.27
 
+- Los dos parches de Android siguen aplicando sin tolerancia. El nuevo `blood_ui_field_offsets` viene en
+  `host/native_activity.c`, que ya se compila junto con los encabezados de la misma versión de `ui`.
+- En Linux no cambió el cálculo de la escala fraccionaria ni la numeración de las fuentes propias.
+  `FACE_USER` sigue en 16, las cursivas en 17 y 18, y las cuatro caras de Inter en 20 a 23.
+- `bsqlite.Database.open_rw` sigue sin esperar cuando la base está ocupada. Se conserva el reintento de T4.
 - Android usa `271` para `EV_EDITOR_TAP` y `272` para `EV_DISPLAY_RATE`. Los gestos de T4 ahora viajan por
   `EV_EXTERNAL` con códigos propios 80 y 81. El parche usa `awaitUntil` de Blood para esperar el cierre anterior.
 - `Surface.next_wake_delay_ns` informa cuándo vence un temporizador de la escena. El paso de 100 ms de
@@ -28,7 +33,7 @@ instalados ni `~/.cache/blood`.
 
 ## Por qué no se parchea `ui`
 
-Blood 0.0.26 no tiene un campo para parches en `package.blood`. Reemplazar `ui` con `.Path` exige un `workspace.blood` con
+Blood 0.0.27 no tiene un campo para parches en `package.blood`. Reemplazar `ui` con `.Path` exige un `workspace.blood` con
 copias de `ui` y de los paquetes de los que depende, unos 10 MB, y `blood test` dejaría de andar sin un paso previo. Para recibir
 archivos alcanza con el C y el Objective-C que T4 ya compila. Por eso no se usa `03-ui-desktop-file-drop.patch`.
 
