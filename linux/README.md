@@ -6,7 +6,7 @@
 
 ## Para compilar
 
-Blood 0.0.27, Clang 19 o más nuevo, lld, los paquetes de desarrollo de Wayland, XCB (con RandR), xkbcommon, FreeType, HarfBuzz y Fontconfig, y
+Blood 0.0.28, Clang 19 o más nuevo, lld, los paquetes de desarrollo de Wayland, XCB (con RandR), xkbcommon, FreeType, HarfBuzz y Fontconfig, y
 [wgpu-native v29](https://github.com/gfx-rs/wgpu-native/releases). Copiá la carpeta `include/webgpu` del archivo
 a `/usr/local/include/webgpu` y `lib/libwgpu_native.so` a `/usr/local/lib`. `tools/linux.sh` busca los encabezados
 en `/usr/local/include/webgpu` o `/usr/include/webgpu`. Para usar la biblioteca sin instalarla, poné `T4_WGPU` en la
