@@ -38,10 +38,22 @@ pub fn abrir_afuera(que: str) -> bool needs { std.sys.Process } {
     if std.os.linux() { abrir_sin_esperar("xdg-open", que) } else { salida_de(["/usr/bin/open", que.clone()], 60) is .Some(_) }
 }
 
-/// Muestra dónde está un archivo sin abrirlo. En Linux no hay un modo común de señalarlo: se abre su carpeta.
+/// Muestra dónde está un archivo sin abrirlo. En Linux lo señala el gestor de archivos, si atiende
+/// `org.freedesktop.FileManager1`. Si no, se abre su carpeta.
 pub fn mostrar_en_carpeta(ruta: str) -> bool needs { std.sys.Process } {
-    if !std.os.linux() { return salida_de(["/usr/bin/open", "-R", ruta.clone()], 60) is .Some(_) }
-    abrir_sin_esperar("xdg-open", std.path.parent(ruta) catch { std.NotFound => "/" })
+    if !std.os.linux() { return revelar_con("/usr/bin/open", ruta) }
+    senalar_con("gdbus", ruta) || abrir_sin_esperar("xdg-open", std.path.parent(ruta) catch { std.NotFound => "/" })
+}
+
+priv fn revelar_con(abre: str, ruta: str) -> bool needs { std.sys.Process } { salida_de([abre.clone(), "-R", ruta.clone()], 60) is .Some(_) }
+
+/// La ruta va escapada entera: ni una comilla ni una coma llegan a la lista.
+priv fn senalar_con(gdbus: str, ruta: str) -> bool needs { std.sys.Process } {
+    let args = [
+        gdbus.clone(), "call", "--session", "--timeout", "3", "--dest", "org.freedesktop.FileManager1", "--object-path", "/org/freedesktop/FileManager1"
+        "--method", "org.freedesktop.FileManager1.ShowItems", "['file://${porciento(ruta).replace("%2F", "/")}']", ""
+    ]
+    salida_de(args, 5) is .Some(_)
 }
 
 priv fn abrir_sin_esperar(programa: str, que: str) -> bool needs { std.sys.Process } {

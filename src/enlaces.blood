@@ -13,7 +13,11 @@ namespace t4
 }
 
 priv fn tinta_enlace(e: Estilos, d: ADonde) -> ui.Color {
-    if d is .Hilo { .. } { hex(e.paleta.hilo_link) } else { e.tinta_de_enlace }
+    match d {
+        .Hilo { .. } => hex(e.paleta.hilo_link),
+        .Archivo { ruta, .. } => e.tinta_del_nombre(ruta),
+        _ => e.tinta_de_enlace,
+    }
 }
 
 priv struct InsigniaEnlace {
@@ -109,7 +113,7 @@ priv fn icono_del_destino(e: Estilos, destino: ADonde, cual: Icono, tinta: Tinta
 priv fn icono_enlace(d: ADonde) -> (Icono, Tinta) {
     match d {
         .Hilo { .. } => (.Hilos, .Apagado),
-        .Archivo { .. } => (.Archivo, .Info),
+        .Archivo { ruta, .. } => icono_de_archivo(clase_de_archivo(ruta)),
         .Foto { .. } => (.Imagen, .Texto),
         .Web { url } => {
             let github = try {
@@ -526,6 +530,154 @@ pub fn adentro_de(raiz: str, ruta: str) -> Option<str> {
     if partes.is_empty() { .None } else { .Some(std.text.join(partes, "/")) }
 }
 
+/// `ruta` desde `raiz`, sin `.` ni `..`. Si no se sabe la carpeta, queda como vino.
+pub fn ruta_entera(raiz: str, ruta: str) -> str {
+    let junta = if ruta.starts_with("/") { ruta.clone() } else if raiz.starts_with("/") && !ruta.starts_with("~/") { "$raiz/$ruta" } else { return ruta.clone() }
+    let partes: Vec<str> = []
+    for p in junta.split("/") {
+        if p.len() == 0 || p == "." { continue }
+        if p == ".." { let _ = partes.pop() ?? continue } else { partes.push(p.clone()) }
+    }
+    "/${std.text.join(partes, "/")}"
+}
+
+/// Un archivo que nombra un mensaje: dónde está entero, y adentro del proyecto si es de ahí.
+priv struct ArchivoNombrado { entera: str, suya: Option<str>, de_aca: bool }
+
+priv fn App.archivo_nombrado(s: App, ruta: str) -> ArchivoNombrado {
+    let (servidor, raiz) = s.lugar_de_trabajo() ?? ("", "")
+    let de_aca = !s.movil.activo && s.es_de_aca(servidor)
+    let entera = ruta_entera(raiz, if ruta.starts_with("~/") && de_aca { std.path.join(s.casa, ruta[2..ruta.len()].clone()) } else { ruta })
+    ArchivoNombrado { suya: if raiz.is_empty() { .None } else { adentro_de(raiz, entera) }, de_aca: de_aca && entera.starts_with("/"), entera }
+}
+
+/// Lo que ofrece el menú de un enlace.
+@derive(Copy, Eq, Show) pub enum AccionDeEnlace { Abrir, Afuera, Mostrar, Copiar, CopiarRelativa }
+
+pub struct OpcionDeEnlace { pub clave: str, pub icono: Icono, pub dice: str, pub accion: AccionDeEnlace }
+
+/// Como en T3, abrir y mostrar un archivo con el sistema es solo para los de esta computadora.
+pub fn App.opciones_de_enlace(s: App, d: ADonde) -> Vec<OpcionDeEnlace> {
+    let out: Vec<OpcionDeEnlace> = []
+    match d {
+        .Foto { .. } => (),
+        .Web { .. } => {
+            out.push(OpcionDeEnlace { clave: "abrir", icono: .Mundo, dice: "Open in browser", accion: .Afuera })
+            out.push(OpcionDeEnlace { clave: "copiar", icono: .Copiar, dice: "Copy link", accion: .Copiar })
+        },
+        .Hilo { .. } => {
+            out.push(OpcionDeEnlace { clave: "abrir", icono: .Hilos, dice: "Open thread", accion: .Abrir })
+            out.push(OpcionDeEnlace { clave: "copiar", icono: .Copiar, dice: "Copy link", accion: .Copiar })
+        },
+        .Archivo { ruta, .. } => {
+            let a = s.archivo_nombrado(ruta)
+            let tipo = clase_de_archivo(a.entera)
+            let adentro = a.suya is .Some(_) || s.se_previsualiza(a.entera)
+            let afuera = a.de_aca && tipo.se_abre_afuera()
+            if adentro || (afuera && !(tipo is .Html)) { out.push(OpcionDeEnlace { clave: "abrir", icono: .Ojo, dice: "Open", accion: if adentro { .Abrir } else { .Afuera } }) }
+            if afuera && (adentro || tipo is .Html) {
+                out.push(OpcionDeEnlace { clave: "afuera", icono: if tipo is .Html { .Mundo } else { .Afuera }, dice: if tipo is .Html { "Open in browser" } else { "Open in default app" }, accion: .Afuera })
+            }
+            if a.de_aca { out.push(OpcionDeEnlace { clave: "mostrar", icono: .Carpeta, dice: if std.os.linux() { "Show in File Manager" } else { "Reveal in Finder" }, accion: .Mostrar }) }
+            out.push(OpcionDeEnlace { clave: "copiar", icono: .Copiar, dice: "Copy path", accion: .Copiar })
+            if a.suya is .Some(_) { out.push(OpcionDeEnlace { clave: "copiar-relativa", icono: .Copiar, dice: "Copy relative path", accion: .CopiarRelativa }) }
+        },
+    }
+    out
+}
+
+pub fn App.con_enlace(mut s: App, d: ADonde, accion: AccionDeEnlace) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    match d {
+        .Foto { .. } => (),
+        .Web { url } => if accion is .Copiar { s.copiar_de_un_enlace(url, "Link copied") } else if host_del_sitio(url) is .Some(host) && !es_host_de_desarrollo(host) {
+            s.ordenes.push(.AbrirEnlace { url: url.clone() })
+        } else { s.abrir_web(url) },
+        .Hilo { servidor, hilo } => if accion is .Copiar { s.copiar_de_un_enlace(enlace_de_hilo(if servidor.is_empty() { s.servidor } else { servidor }, hilo), "Link copied") } else { s.abrir_vinculo(d) },
+        .Archivo { ruta, .. } => {
+            let a = s.archivo_nombrado(ruta)
+            match accion {
+                .Abrir => s.abrir_vinculo(d),
+                .Copiar => s.copiar_de_un_enlace(a.entera, "Path copied"),
+                .CopiarRelativa => if a.suya is .Some(suya) { s.copiar_de_un_enlace(suya, "Path copied") },
+                .Afuera | .Mostrar => {
+                    if !a.de_aca { return }
+                    let nombre = nombre_de(a.entera)
+                    if !existe(a.entera) { s.aviso = "Could not find $nombre" }
+                    else if accion is .Mostrar { if !mostrar_en_carpeta(a.entera) { s.aviso = "Could not show $nombre" } }
+                    else if clase_de_archivo(a.entera).se_abre_afuera() && !abrir_afuera(a.entera) { s.aviso = "Could not open $nombre" }
+                },
+            }
+        },
+    }
+}
+
+priv fn App.copiar_de_un_enlace(mut s: App, texto: str, dice: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    s.aplicar(.Copiar { texto: texto.clone() })
+    s.aviso = dice.clone()
+}
+
+/// El menú va donde se apretó.
+priv fn menu_de_vinculo(fila: ui.Id, origen: (str, str), destino: ADonde, mut v: ui.View<Msg>) {
+    v.on_input { move ev =>
+        match ev.kind {
+            .Down { button, .. } => if button is .Right || (button is .Left && ev.mods.ctrl && std.os.macos()) {
+                .Send(.MenuDeEnlace { menu: MenuDeEnlace { fila, enlace: "", x: ev.x, y: ev.y, vinculo: .Some(Vinculo { origen: origen.clone(), destino: destino.clone() }) } })
+            } else { .Pass },
+            _ => .Pass,
+        }
+    }
+}
+
+/// En el celular sale al mantener apretado el enlace, como en T3. Lo dice la escena: los mensajes no guardan dónde quedó.
+pub fn enlace_apretado(escena: ui.Scene<Msg>) -> Option<Msg> {
+    let id = escena.pressed()
+    if id.is_none() { return .None }
+    // Después de dibujar, lo que manda cada control queda en el bloque que se ve.
+    let b = escena.routing.displayed.block?
+    for x in escena.bindings[b].actions {
+        if x.key != id.bits { continue }
+        let .AbrirVinculo { origen, destino } = escena.bindings[b].msgs[x.msg.to_u64()] else { continue }
+        if destino is .Foto { .. } { continue }
+        return .Some(.MenuDeEnlace { menu: MenuDeEnlace { fila: id, enlace: "", x: 0.0, y: 60.0, vinculo: .Some(Vinculo { origen: origen.clone(), destino: destino.clone() }) } })
+    }
+    .None
+}
+
+priv fn opciones_del_enlace(s: App, e: Estilos, m: MenuDeEnlace, mut v: ui.View<Msg>) {
+    let .Some(x) = m.vinculo else {
+        fila_con_icono(e, "copiar-enlace", (.Copiar, .Apagado, 16.0), "Copy link", e.fila, .Copiar { texto: m.enlace.clone() }, mut v)
+        return
+    }
+    for o in s.opciones_de_enlace(x.destino) { fila_con_icono(e, o.clave, (o.icono, .Apagado, 16.0), o.dice, e.fila, .ConEnlace { origen: x.origen.clone(), destino: x.destino.clone(), accion: o.accion }, mut v) }
+}
+
+// --- La imagen de un enlace, en grande ---
+
+priv fn App.se_previsualiza(s: App, ruta: str) -> bool { !s.hilo.is_empty() && s.enlace() is .EnLinea && se_ve_en_el_visor(ruta) }
+
+/// Se la pide al servidor del hilo. Se abre al llegar.
+priv fn App.previsualizar(mut s: App, ruta: str) {
+    let id = s.id_de_archivo(ruta, "")
+    s.foto_por_abrir = id.clone()
+    if s.imagen(id) is .Some(i) {
+        if s.imagenes[i].estado is .Rota { s.imagenes[i].estado = .Bajando; s.pedir_foto(id, id) }
+    } else {
+        s.imagenes.push(Imagen { id: id.clone(), estado: .Bajando })
+        s.pedir_foto(id, id)
+    }
+    s.llego_foto_del_enlace(id)
+}
+
+/// Si mientras tanto se cambió de hilo, no se abre nada.
+pub fn App.llego_foto_del_enlace(mut s: App, id: str) {
+    if s.foto_por_abrir != id { return }
+    let i = s.imagen(id) ?? return
+    if s.imagenes[i].estado is .Bajando { return }
+    s.foto_por_abrir = ""
+    if !id.starts_with("media:${s.hilo}|") { return }
+    if s.imagenes[i].estado is .Lista { s.ver_foto(id) } else { s.aviso = "Could not open ${nombre_de_foto(id)}" }
+}
+
 pub fn App.abrir_vinculo(mut s: App, d: ADonde) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
     match d {
         .Foto { id } => {
@@ -542,18 +694,18 @@ pub fn App.abrir_vinculo(mut s: App, d: ADonde) needs { std.sys.Fs, std.sys.Proc
             s.abrir_hijo(Lugar { servidor: donde, hilo: hilo.clone(), titulo: "" }, "")
         },
         .Archivo { ruta, .. } => {
-            let (servidor, raiz) = s.lugar_de_trabajo() ?? ("", "")
-            let entera = if ruta.starts_with("~/") && s.es_de_aca(servidor) { std.path.join(s.casa, ruta[2..ruta.len()].clone()) } else { ruta.clone() }
-            if raiz.len() > 0 && adentro_de(raiz, entera) is .Some(suya) {
+            let a = s.archivo_nombrado(ruta)
+            if s.se_previsualiza(a.entera) { s.previsualizar(a.entera); return }
+            if a.suya is .Some(suya) {
                 s.costado = .Archivos
                 s.acomodar_archivos()
                 s.abrir_archivo(suya)
                 return
             }
             // De afuera del proyecto se muestra dónde está. No se lo abre: podría ser un programa.
-            if s.es_de_aca(servidor) && entera.starts_with("/") {
-                if !mostrar_en_carpeta(entera) { s.aviso = "Could not find ${nombre_de(entera)}" }
-            } else { s.aviso = "${nombre_de(entera)} is outside this project" }
+            if a.de_aca {
+                if !mostrar_en_carpeta(a.entera) { s.aviso = "Could not find ${nombre_de(a.entera)}" }
+            } else { s.aviso = "${nombre_de(a.entera)} is outside this project" }
         },
     }
 }

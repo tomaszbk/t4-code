@@ -1,0 +1,149 @@
+/// Qué es un archivo por su nombre, y el dibujo y el color con que T3 lo muestra: los de `@pierre/trees` 1.0.0 más los
+/// propios de `fileTreeIcons.ts`.
+namespace t4
+
+@derive(Copy, Eq, Show) pub enum TipoDeArchivo {
+    Imagen, Html, Pdf, Word, Hoja, Diapositivas, Video
+    TypeScript, JavaScript, Json, Markdown, Python, Rust, Blood, Terminal, Css, Diff, Yaml, Toml, Nota
+    Carpeta, Otro
+}
+
+/// Los que tienen dibujo propio. Los otros dos usan `.Carpeta` y `.Archivo`.
+priv const TIPOS_CON_DIBUJO: [TipoDeArchivo; 20] = [
+    .Imagen, .Html, .Pdf, .Word, .Hoja, .Diapositivas, .Video, .TypeScript, .JavaScript, .Json
+    .Markdown, .Python, .Rust, .Blood, .Terminal, .Css, .Diff, .Yaml, .Toml, .Nota
+]
+
+pub fn clase_de_archivo(ruta: str) -> TipoDeArchivo {
+    if ruta.ends_with("/") { return .Carpeta }
+    let nombre = nombre_de(ruta).lower()
+    // `.env.local` es una configuración, termine como termine.
+    if nombre == ".env" || nombre.starts_with(".env.") { return .Nota }
+    let punto = nombre.rfind(".") catch { std.NotFound => return .Otro }
+    match nombre[punto + 1..nombre.len()].clone() {
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "svg" | "avif" | "bmp" | "ico" | "icns" | "heic" | "heif" | "tif" | "tiff" => .Imagen,
+        "html" | "htm" | "xhtml" | "xml" | "xsd" | "xsl" | "xslt" => .Html,
+        "pdf" => .Pdf,
+        "doc" | "docx" | "rtf" | "odt" => .Word,
+        "csv" | "tsv" | "xls" | "xlsx" | "ods" => .Hoja,
+        "ppt" | "pptx" | "key" | "odp" => .Diapositivas,
+        "mp4" | "mov" | "webm" | "mkv" | "avi" | "m4v" => .Video,
+        "ts" | "tsx" | "mts" | "cts" => .TypeScript,
+        "js" | "jsx" | "mjs" | "cjs" => .JavaScript,
+        "json" | "jsonc" | "json5" | "jsonl" => .Json,
+        "md" | "mdx" | "markdown" => .Markdown,
+        "py" | "pyi" | "pyw" => .Python,
+        "rs" => .Rust,
+        "blood" => .Blood,
+        "sh" | "bash" | "zsh" | "fish" | "ksh" | "csh" | "command" => .Terminal,
+        "css" | "scss" | "sass" | "less" => .Css,
+        "diff" | "patch" => .Diff,
+        "yaml" | "yml" => .Yaml,
+        "toml" => .Toml,
+        "ini" | "env" | "cfg" | "conf" | "editorconfig" | "txt" | "log" | "rst" => .Nota,
+        _ => .Otro,
+    }
+}
+
+pub fn icono_de_archivo(tipo: TipoDeArchivo) -> (Icono, Tinta) {
+    match tipo {
+        .Carpeta => (.Carpeta, .Apagado),
+        .Otro => (.Archivo, .Apagado),
+        _ => (.De { tipo }, .De { tipo }),
+    }
+}
+
+/// Los `ICON_COLORS` de T3: sobre claro y sobre oscuro.
+priv fn colores_de_archivo(tipo: TipoDeArchivo) -> (u32, u32) {
+    match tipo {
+        .Imagen => (0xd32a61, 0xff678d),
+        .Pdf | .Yaml => (0xd52c36, 0xff6762),
+        .Html | .Diapositivas | .Json | .Rust => (0xd47628, 0xffa359),
+        .Blood => (0xd5512f, 0xff8c5b),
+        .Word | .TypeScript | .Python => (0x1a85d4, 0x69b1ff),
+        .Hoja | .Diff | .Terminal | .Markdown => (0x199f43, 0x5ecc71),
+        .JavaScript => (0xd5a910, 0xffd452),
+        .Css => (0x693acf, 0x9d6afb),
+        .Video => (0xa631be, 0xd568ea),
+        .Toml | .Nota | .Carpeta | .Otro => (0x84848a, 0xadadb1),
+    }
+}
+
+/// Lo que el sistema abre sin ejecutarlo: un guion o algo que no se conoce, no.
+pub fn TipoDeArchivo.se_abre_afuera(t: TipoDeArchivo) -> bool { !(t is .Terminal | .Python | .Carpeta | .Otro) }
+
+/// Lo que T4 sabe dibujar en grande (`tipo_de_imagen`).
+priv fn se_ve_en_el_visor(ruta: str) -> bool {
+    let bajo = ruta.lower()
+    for fin in [".png", ".jpg", ".jpeg", ".webp", ".gif"] { if bajo.ends_with(fin) { return true } }
+    false
+}
+
+/// El color del nombre, como `contextChipVariables` de T3: un tono de OKLCH con la claridad justa para leerse 5:1.
+priv fn tinta_de_chip(p: Paleta, croma: f32, tono: f32) -> ui.Color {
+    let oscuro = luz_tema(p.fondo) < 0.18
+    let paso: f32 = if oscuro { 0.005 } else { -0.005 }
+    let l: f32 = 0.62
+    let color = oklch_tema(l, croma, tono)
+    for _i in 0..70u64 {
+        if contraste_tema(color, p.fondo) >= 5.0 && contraste_tema(color, p.tarjeta) >= 5.0 && contraste_tema(color, p.burbuja) >= 5.0 { break }
+        l += paso
+        color = oklch_tema(l, croma, tono)
+    }
+    hex(color)
+}
+
+/// Los de T3 para una mención, un documento, una planilla y una presentación. El rojo de un PDF parece un error: ahí el
+/// color lo lleva solo el dibujo.
+@derive(Copy) pub struct TintasDeArchivo { mencion: ui.Color, documento: ui.Color, planilla: ui.Color, presentacion: ui.Color }
+
+pub fn tintas_de_archivo(p: Paleta) -> TintasDeArchivo {
+    TintasDeArchivo { mencion: tinta_de_chip(p, 0.11, 215.0), documento: tinta_de_chip(p, 0.136, 248.0), planilla: tinta_de_chip(p, 0.134, 148.0), presentacion: tinta_de_chip(p, 0.134, 56.0) }
+}
+
+pub fn Estilos.tinta_del_nombre(e: Estilos, ruta: str) -> ui.Color {
+    match clase_de_archivo(ruta) {
+        .Pdf => hex(e.paleta.texto),
+        .Word => e.de_archivo.documento,
+        .Hoja => e.de_archivo.planilla,
+        .Diapositivas => e.de_archivo.presentacion,
+        _ => e.de_archivo.mencion,
+    }
+}
+
+/// Los de `@pierre/trees` miden 16; los de Lucide y el de TOML, 24.
+pub fn TipoDeArchivo.vista(t: TipoDeArchivo) -> str {
+    match t {
+        .Imagen | .TypeScript | .JavaScript | .Json | .Markdown | .Python | .Rust | .Terminal | .Css | .Yaml | .Nota => "0 0 16 16",
+        _ => "0 0 24 24",
+    }
+}
+
+priv fn trazo_fuerte(cuerpo: str) -> str { "<g fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\">$cuerpo</g>" }
+
+pub fn TipoDeArchivo.cuerpo(t: TipoDeArchivo) -> str {
+    match t {
+        .Imagen => r#"<path fill="currentColor" d="M12.5 2A2.5 2.5 0 0 1 15 4.5v4.67l-4.05-3.54-4.08 4.08-3-2L1 10.6V4.5A2.5 2.5 0 0 1 3.5 2z" opacity=".3"/><path fill="currentColor" d="M15 10.5v1a2.5 2.5 0 0 1-2.5 2.5h-9a2.5 2.5 0 0 1-2.46-2.04L4 9l3 2 4-4zm-7-5a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0"/>"#,
+        .TypeScript => r#"<path fill="currentColor" d="M8 1C2.24 1 1 2.24 1 8s1.24 7 7 7 7-1.24 7-7-1.24-7-7-7" opacity=".2"/><path fill="currentColor" d="M8.1 9.64h.95c.04.62.28.76 1.28.76s1.2-.14 1.2-.85c0-.66-.2-.85-1.2-1.07-1.79-.38-2.18-.7-2.18-1.86C8.15 5.3 8.54 5 10.31 5c1.67 0 2.04.26 2.07 1.42h-.95c-.02-.43-.23-.53-1.1-.53-1 0-1.22.14-1.22.74 0 .52.22.7 1.24.92 1.76.38 2.15.73 2.15 2 0 1.44-.4 1.75-2.24 1.75-1.8 0-2.18-.3-2.15-1.66m-3 1.57V5.99H3.5v-.9h4.21v.9H6.1v5.22z"/>"#,
+        .JavaScript => r#"<path fill="currentColor" d="M8 1C2.24 1 1 2.24 1 8s1.24 7 7 7 7-1.24 7-7-1.24-7-7-7" opacity=".2"/><path fill="currentColor" d="M8.1 9.64h.95c.04.62.28.76 1.28.76s1.2-.14 1.2-.85c0-.66-.2-.85-1.2-1.07-1.79-.38-2.18-.7-2.18-1.86C8.15 5.3 8.54 5 10.31 5c1.67 0 2.04.26 2.07 1.42h-.95c-.02-.43-.23-.53-1.1-.53-1 0-1.22.14-1.22.74 0 .52.22.7 1.24.92 1.76.38 2.15.73 2.15 2 0 1.44-.4 1.75-2.24 1.75-1.8 0-2.18-.3-2.15-1.66M3.5 9.5h.98c0 .76.15.92.85.92.77 0 .94-.18.94-1.02V5.1h1v4.34c0 1.54-.35 1.87-1.92 1.87-1.55 0-1.89-.32-1.86-1.8"/>"#,
+        .Json => r#"<path fill="currentColor" d="M13.25 11.5V9.75a.5.5 0 0 1 .36-.48l.55-.15a1.16 1.16 0 0 0 0-2.24l-.55-.15a.5.5 0 0 1-.36-.48V4.5a2.5 2.5 0 0 0-2.5-2.5h-.25a.5.5 0 0 0 0 1h.25a1.5 1.5 0 0 1 1.5 1.5v1.75a1.5 1.5 0 0 0 1.09 1.44l.54.15a.16.16 0 0 1 0 .32l-.54.15a1.5 1.5 0 0 0-1.09 1.44v1.75a1.5 1.5 0 0 1-1.5 1.5h-.25a.5.5 0 0 0 0 1h.25a2.5 2.5 0 0 0 2.5-2.5m-10.5 0V9.75a.5.5 0 0 0-.36-.48l-.55-.15a1.16 1.16 0 0 1 0-2.24l.55-.15a.5.5 0 0 0 .36-.48V4.5A2.5 2.5 0 0 1 5.25 2h.25a.5.5 0 0 1 0 1h-.25a1.5 1.5 0 0 0-1.5 1.5v1.75a1.5 1.5 0 0 1-1.09 1.44l-.54.15a.16.16 0 0 0 0 .32l.54.15a1.5 1.5 0 0 1 1.09 1.45v1.74a1.5 1.5 0 0 0 1.5 1.5h.25a.5.5 0 0 1 0 1h-.25a2.5 2.5 0 0 1-2.5-2.5"/>"#,
+        .Markdown => r#"<path fill="currentColor" d="M1 12V4h2l2 2.5L7 4h2v8H7V7.5l-2 2-2-2V12zm9-3 3 3.5L16 9h-2V4h-2v5z"/>"#,
+        .Python => r#"<path fill="currentColor" d="M8.33 8.4H10c1.16 0 1.9-.73 1.9-1.86V5.08q0-.24.25-.24h.74c.75 0 1.33.32 1.66.97q.4.73.41 1.46c.09.9.09 1.78-.24 2.67-.25.73-.75 1.3-1.58 1.46h-4.8c-.08 0-.25 0-.25.08v.4s.17.09.25.09h2.82q.34-.02.33.32v1.06c0 .56-.25.97-.75 1.13-.41.16-.83.33-1.24.4a7 7 0 0 1-2.98-.07 3 3 0 0 1-1.16-.49c-.33-.32-.58-.65-.5-1.14v-2.91c0-1.13.67-1.78 1.82-1.78q.89-.1 1.66-.08m2.32 4.86a.65.65 0 0 0-.66-.65c-.34 0-.67.33-.67.65s.33.57.67.65a.65.65 0 0 0 .66-.65" opacity=".8"/><path fill="currentColor" d="M7.67 7.6H6c-1.16 0-1.9.73-1.9 1.86v1.46q0 .24-.25.24h-.74c-.75 0-1.33-.32-1.66-.97a3 3 0 0 1-.41-1.46 6 6 0 0 1 .24-2.67c.25-.73.75-1.3 1.58-1.46h4.8c.08 0 .25 0 .25-.08v-.4s-.17-.09-.25-.09H4.85c-.24 0-.33-.08-.33-.32V2.65c0-.56.25-.97.75-1.13.41-.16.83-.33 1.24-.4a7 7 0 0 1 2.98.07c.41.09.83.25 1.16.49.33.32.58.65.5 1.13v2.92c0 1.14-.67 1.78-1.82 1.78-.58.08-1.16.08-1.66.08M5.35 2.73c0 .33.25.65.66.65.33 0 .66-.32.66-.65 0-.32-.33-.56-.66-.64a.65.65 0 0 0-.66.64"/>"#,
+        .Rust => r#"<path fill="currentColor" fill-rule="evenodd" d="M8 .8a.2.2 0 0 1 .18.1l.38.6.16.02.5-.53.01-.01a.2.2 0 0 1 .33.08l.25.68.16.05.59-.43h.02a.2.2 0 0 1 .3.14l.12.71.15.08.65-.3a.2.2 0 0 1 .2.02.2.2 0 0 1 .1.18l-.03.72.12.1.71-.16a.2.2 0 0 1 .25.25l-.17.7q.06.06.1.13l.73-.03A.2.2 0 0 1 14 4a.2.2 0 0 1 .02.2l-.3.66.08.14.71.12a.2.2 0 0 1 .14.32l-.43.59.05.16.68.25a.2.2 0 0 1 .07.35l-.53.49.01.16.62.38a.2.2 0 0 1 0 .36l-.62.38-.01.16.53.5a.2.2 0 0 1-.07.34l-.68.25-.05.16.43.59a.2.2 0 0 1-.14.32l-.72.12-.07.15.3.65a.2.2 0 0 1-.02.2.2.2 0 0 1-.18.1l-.72-.03-.1.13.16.7a.2.2 0 0 1-.25.25l-.7-.17-.13.1.03.73a.2.2 0 0 1-.1.18.2.2 0 0 1-.2.02l-.66-.3-.14.08-.12.71a.2.2 0 0 1-.32.14l-.59-.43-.16.05-.25.68a.2.2 0 0 1-.34.07l-.5-.53-.16.01-.38.62a.2.2 0 0 1-.36 0l-.38-.62-.16-.01-.5.53a.2.2 0 0 1-.34-.07l-.25-.68-.16-.05-.59.43a.2.2 0 0 1-.32-.14L5 13.78l-.15-.07-.65.3a.2.2 0 0 1-.2-.02.2.2 0 0 1-.1-.18l.03-.72-.13-.1-.7.16a.2.2 0 0 1-.25-.25l.17-.7-.1-.13-.73.03a.2.2 0 0 1-.2-.3l.3-.66-.08-.14-.71-.12a.2.2 0 0 1-.14-.32l.43-.59-.05-.16-.68-.25A.2.2 0 0 1 1 9.22l.53-.5-.02-.16-.6-.38A.2.2 0 0 1 .8 8a.2.2 0 0 1 .1-.18l.6-.38.02-.16-.53-.5a.2.2 0 0 1 .07-.34l.68-.25.05-.16-.43-.59a.2.2 0 0 1 .14-.32L2.2 5l.08-.15L2 4.2a.2.2 0 0 1 .2-.3l.72.03.1-.13-.16-.7a.2.2 0 0 1 .25-.25l.7.16.13-.1-.03-.72A.2.2 0 0 1 4 2a.2.2 0 0 1 .2-.02l.65.3L5 2.2l.12-.71v-.03a.2.2 0 0 1 .32-.1l.59.41.16-.04.25-.68.01-.02A.2.2 0 0 1 6.8.99l.49.53.16-.02.38-.61.02-.02A.2.2 0 0 1 8 .79M6.8 9.45h1.26l.06.01q.03.01.03.05v1.52q0 .07-.09.06h-4.5A5.4 5.4 0 0 0 8 13.42a5.4 5.4 0 0 0 4.45-2.33h-2.42c-.36 0-.68-.5-.77-.75-.08-.22-.2-.91-.25-1.12-.15-.61-.59-.71-.78-.73H6.8zM8 2.58a5.4 5.4 0 0 0-4.07 1.85h5.74l.17.02c.23.03.6.12.96.35.34.23.83.68.83 1.4 0 .66-.55 1.16-1.08 1.5.42.33.7.53.86 1.44.04.17.34.32.62.29.29-.03.62-.16.62-.75v-.24q0-.1.07-.1h.68A5.43 5.43 0 0 0 8 2.59M2.96 6.03a5.4 5.4 0 0 0-.19 3.37h1.66V6.03zM6.8 7.06h1.66c.35 0 .77-.12.77-.47 0-.42-.55-.53-.65-.53H6.8z" clip-rule="evenodd"/>"#,
+        .Terminal => r#"<path fill="currentColor" d="M8 1C2.24 1 1 2.24 1 8s1.24 7 7 7 7-1.24 7-7-1.24-7-7-7" opacity=".2"/><path fill="currentColor" d="M11.5 11a.5.5 0 0 1 0 1h-3a.5.5 0 0 1 0-1zM7 6.75C7 6.42 6.64 6 6 6s-1 .42-1 .75q-.01.25.22.41.26.21.89.35.74.14 1.28.53c.37.29.61.7.61 1.21 0 .87-.68 1.5-1.5 1.7v.55a.5.5 0 0 1-1 0v-.56c-.82-.18-1.5-.82-1.5-1.69a.5.5 0 0 1 1 0c0 .33.36.75 1 .75s1-.42 1-.75q.01-.25-.22-.41a2 2 0 0 0-.89-.35q-.74-.14-1.28-.53A1.5 1.5 0 0 1 4 6.75c0-.87.68-1.5 1.5-1.7V4.5a.5.5 0 0 1 1 0v.56c.82.18 1.5.82 1.5 1.69a.5.5 0 0 1-1 0"/>"#,
+        .Css => r#"<path fill="currentColor" d="M8 15c-5.76 0-7-1.24-7-7V2a1 1 0 0 1 1-1h6c5.77 0 7 1.24 7 7s-1.24 7-7 7" opacity=".2"/><path fill="currentColor" d="M10.1 9.19h.73c.03.49.22.6 1 .6.76 0 .93-.12.93-.68 0-.52-.17-.67-.94-.85-1.38-.3-1.68-.56-1.68-1.47 0-1.05.3-1.29 1.67-1.29 1.29 0 1.57.2 1.6 1.13h-.74c-.01-.34-.17-.42-.85-.42-.77 0-.94.1-.94.58 0 .42.17.55.96.73 1.36.3 1.66.58 1.66 1.59 0 1.14-.31 1.39-1.73 1.39-1.39 0-1.69-.24-1.67-1.31m-3.9 0h.74c.03.49.21.6.99.6.76 0 .93-.12.93-.68 0-.52-.17-.67-.93-.85-1.39-.3-1.69-.56-1.69-1.47 0-1.05.3-1.29 1.67-1.29 1.3 0 1.58.2 1.6 1.13h-.73c-.02-.34-.18-.42-.85-.42-.78 0-.95.1-.95.58 0 .42.17.55.96.73 1.37.3 1.67.58 1.67 1.59 0 1.14-.32 1.39-1.74 1.39-1.38 0-1.68-.24-1.66-1.31m-1.22 0h.75c-.09 1.07-.37 1.31-1.56 1.31-1.37 0-1.68-.45-1.68-2.5 0-1.96.36-2.5 1.68-2.5 1.16 0 1.44.25 1.52 1.35h-.76c-.08-.52-.22-.64-.76-.64-.74 0-.9.33-.9 1.78 0 1.47.16 1.8.9 1.8.58 0 .74-.11.8-.6"/>"#,
+        .Yaml => r#"<path fill="currentColor" d="M7.5 2A1.5 1.5 0 0 1 9 3.5v3A1.5 1.5 0 0 1 7.5 8h-2v2A1.5 1.5 0 0 0 7 11.5v-1A1.5 1.5 0 0 1 8.5 9h5a1.5 1.5 0 0 1 1.5 1.5v3a1.5 1.5 0 0 1-1.5 1.5h-5A1.5 1.5 0 0 1 7 13.5v-1A2.5 2.5 0 0 1 4.5 10V8h-2A1.5 1.5 0 0 1 1 6.5v-3A1.5 1.5 0 0 1 2.5 2zm1 8a.5.5 0 0 0-.5.5v3a.5.5 0 0 0 .5.5h5a.5.5 0 0 0 .5-.5v-3a.5.5 0 0 0-.5-.5zm-6-7a.5.5 0 0 0-.5.5v3a.5.5 0 0 0 .5.5h5a.5.5 0 0 0 .5-.5v-3a.5.5 0 0 0-.5-.5z"/>"#,
+        .Nota => r#"<path fill="currentColor" fill-rule="evenodd" d="M8 4a3 3 0 0 0 3 3h3v5.5a2.5 2.5 0 0 1-2.5 2.5h-7A2.5 2.5 0 0 1 2 12.5v-9A2.5 2.5 0 0 1 4.5 1H8z" clip-rule="evenodd" opacity=".4"/><path fill="currentColor" d="M8.5 11a.5.5 0 0 1 0 1h-3a.5.5 0 0 1 0-1zm2-2a.5.5 0 0 1 0 1h-5a.5.5 0 0 1 0-1zm-1-8a.5.5 0 0 1 .354.146l4 4A.5.5 0 0 1 14 5.5V6h-3a2 2 0 0 1-2-2V1z"/>"#,
+        .Html => trazo_fuerte(r#"<path d="m18 16 4-4-4-4M6 8l-4 4 4 4M14.5 4l-5 16"/>"#),
+        .Pdf => trazo_fuerte(r#"<path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/><path d="M11 18h2"/><path d="M12 12v6"/><path d="M9 13v-.5a.5.5 0 0 1 .5-.5h5a.5.5 0 0 1 .5.5v.5"/>"#),
+        .Word => trazo_fuerte(r#"<path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/>"#),
+        .Hoja => trazo_fuerte(r#"<path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/><path d="M8 13h2"/><path d="M14 13h2"/><path d="M8 17h2"/><path d="M14 17h2"/>"#),
+        .Diapositivas => trazo_fuerte(r#"<path d="M2 3h20"/><path d="M21 3v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V3"/><path d="m7 21 5-5 5 5"/>"#),
+        .Video => trazo_fuerte(r#"<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M7 3v18M3 7.5h4M3 12h18M3 16.5h4M17 3v18M17 7.5h4M17 16.5h4"/>"#),
+        .Diff => trazo_fuerte(r#"<path d="M12 3v14M5 10h14M5 21h14"/>"#),
+        .Toml => r#"<path fill="currentColor" d="M.014 0h5.34v2.652H2.888v18.681h2.468V24H.015V0Zm17.622 5.049v2.78h-4.274v12.935h-3.008V7.83H6.059V5.05h11.577ZM23.986 24h-5.34v-2.652h2.467V2.667h-2.468V0h5.34v24Z"/>"#,
+        .Blood => trazo_fuerte(r#"<path d="M12 22a7 7 0 0 0 7-7c0-2-1-3.9-3-5.5s-3.5-4-4-6.5c-.5 2.5-2 4.9-4 6.5C6 11.1 5 13 5 15a7 7 0 0 0 7 7z"/>"#),
+        .Carpeta => Icono.Carpeta.cuerpo(),
+        .Otro => Icono.Archivo.cuerpo(),
+    }
+}

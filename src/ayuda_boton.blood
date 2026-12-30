@@ -49,6 +49,11 @@ pub fn AyudaBoton.dibujar(a: AyudaBoton, e: Estilos, mut v: ui.View<Msg>) {
     let marca = nombre_del_boton(v.decl, a.sobre) ?? return
     let desde = marca.value_at.to_u64()
     let dice = std.text.from_utf8_lossy(v.decl.bytes[desde..desde + marca.value_len.to_u64()])
+    let d = v.decl.find(a.sobre)
+    if d is .Some(nodo) && v.decl.msg[nodo.to_u64()] is .Some(k) && v.msgs[k.to_u64()] is .AbrirVinculo { destino, .. } {
+        ayuda_de_enlace(e, r, dice, destino is .Archivo { .. }, mut v)
+        return
+    }
     let pt = 12.0 * e.k
     let fuente = ui.Font.sized(pt, cara_media())
     let limite = std.num.min(360.0 * e.k, e.ancho - 32.0)
@@ -68,4 +73,57 @@ pub fn AyudaBoton.dibujar(a: AyudaBoton, e: Estilos, mut v: ui.View<Msg>) {
         }
     }
     v.decorative()
+}
+
+/// Adónde lleva un enlace, entero y en los renglones que haga falta, como el `variant="path"` de T3: cortado no diría
+/// qué archivo es.
+priv fn ayuda_de_enlace(e: Estilos, r: ui.Rect, dice: str, ruta: bool, mut v: ui.View<Msg>) {
+    let pt = if ruta { 11.0 } else { 12.0 } * e.k
+    let fuente = ui.Font.sized(pt, if ruta { v.lookup_style(e.codigo).font.face } else { cara_normal() })
+    let limite = std.num.min(if ruta { 464.0 } else { 304.0 } * e.k, e.ancho - 34.0)
+    if limite < pt * 4.0 { return }
+    let renglones = partir_direccion(corto(dice, 600), fuente, limite, mut v)
+    let alto_de_renglon = std.f32.ceil(pt * 1.5)
+    let mide = 0.0f32
+    for x in renglones { mide = std.num.max(mide, v.measure_text(x, fuente)) }
+    let ancho = std.num.min(std.f32.ceil(mide), limite) + 18.0
+    let alto = renglones.len().to_f32() * alto_de_renglon + 10.0
+    let x = std.num.max(8.0, std.num.min(r.x + (r.w - ancho) / 2.0, e.ancho - ancho - 8.0))
+    let arriba = r.y - alto - 4.0
+    let y = std.num.max(8.0, std.num.min(if arriba >= 8.0 { arriba } else { r.y + r.h + 4.0 }, e.alto - alto - 8.0))
+    let p = e.paleta
+    let caja = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(p.tarjeta), border: .Some(p.borde), border_w: 1.0, radius: 7.0, shadow_blur: 10.0, shadow_dy: 3.0, shadow_alpha: 0.18 })
+    let letras = v.style(letra(hex(p.texto), pt, fuente.face))
+    v.col("ayuda-boton", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x, top: y } }) { mut v =>
+        v.col("caja", ui.Box { w: .Fixed { pt: ancho }, h: .Fixed { pt: alto }, pad: ui.Insets.xy(9.0, 5.0), style: caja }) { mut v =>
+            for i in 0..renglones.len() { v.row("r-$i", ui.Box { w: .Fill, h: .Fixed { pt: alto_de_renglon }, align: .Center }) { mut v => v.text("nombre", renglones[i], letras) } }
+        }
+    }
+    v.decorative()
+}
+
+/// Se parte después de una barra. Un pedazo que no entra solo, donde llegue.
+priv fn partir_direccion(texto: str, fuente: ui.Font, ancho: f32, mut v: ui.View<Msg>) -> Vec<str> {
+    let out: Vec<str> = []
+    let renglon = ""
+    let pedazos: Vec<str> = [""]
+    for c in texto.chars() {
+        std.text.push_scalar(mut pedazos[pedazos.len() - 1], c)
+        if c == '/' { pedazos.push("") }
+    }
+    for pedazo in pedazos {
+        if pedazo.is_empty() { continue }
+        if v.measure_text("$renglon$pedazo", fuente) <= ancho { renglon.push(pedazo); continue }
+        if !renglon.is_empty() && v.measure_text(pedazo, fuente) <= ancho { out.push(std.mem.replace(mut renglon, pedazo.clone())); continue }
+        for c in pedazo.chars() {
+            let prueba = renglon.clone()
+            std.text.push_scalar(mut prueba, c)
+            if !renglon.is_empty() && v.measure_text(prueba, fuente) > ancho {
+                out.push(std.mem.take(mut renglon))
+                std.text.push_scalar(mut renglon, c)
+            } else { renglon = prueba }
+        }
+    }
+    if !renglon.is_empty() { out.push(renglon) }
+    out
 }

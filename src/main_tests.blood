@@ -4,7 +4,7 @@ namespace t4
 pub struct Mesa { app: App, toques: Vec<Msg> }
 
 /// La app sin ventana: la misma escena que dibuja la de verdad.
-pub struct Banco { mesa: Mesa, escena: ui.Scene<Msg>, casco: ui.FakeShell, fondo: Fondo = Fondo {}, rueda: f32 = 0.0, foto_en_ventana: bool = false }
+pub struct Banco { mesa: Mesa, escena: ui.Scene<Msg>, casco: ui.FakeShell, fondo: Fondo = Fondo {}, rueda: f32 = 0.0, foto_en_ventana: bool = false, foto_con_ayuda: bool = false }
 
 priv fn pintar(m: Mesa, mut v: ui.View<Msg>) { draw(m.app, mut v) }
 
@@ -103,7 +103,9 @@ pub fn Banco.mantener(mut b: Banco, camino: str)
     }
     let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0)
     b.golpe(.Down { x, y })
-    if b.mesa.app.al_mantener(b.escena.pressed()) is .Some(m) {
+    // Como el puente de Android: lo de un control o, si no, lo que nombra un mensaje.
+    let del_control = b.mesa.app.al_mantener(b.escena.pressed())
+    if (if del_control is .Some(_) { del_control } else { enlace_apretado(b.escena) }) is .Some(m) {
         ui.ios.cancel(mut b.escena)
         actualizar(mut b.mesa.app, move m)
         b.dibujar()

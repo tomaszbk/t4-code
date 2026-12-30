@@ -602,8 +602,8 @@ priv fn pluma(e: Estilos, estilo: ui.StyleId, mut v: ui.View<Msg>) -> Pluma {
 /// Lo que va de un tramo en un renglón: entre qué puntos, y hasta dónde sin el espacio donde se partió.
 @derive(Copy) priv struct Pedazo { desde: u64, hasta: u64, renglon: u64, x0: f32, x1: f32, fin: f32, tramo: Option<u64> }
 
-/// Lo que ocupa un enlace en un renglón: ahí se toca.
-@derive(Copy) priv struct Tocable { enlace: u64, renglon: u64, x0: f32, x1: f32 }
+/// Lo que ocupa un enlace en un renglón: ahí se toca. `marca` si empieza con su ícono.
+@derive(Copy) priv struct Tocable { enlace: u64, renglon: u64, x0: f32, x1: f32, marca: bool }
 
 /// Dónde va cada pedazo. Con `exacto` se mide entero: letra por letra se corre un poco, y se nota donde empieza el que
 /// sigue. El código no lo necesita, que tiene todas las letras iguales.
@@ -645,7 +645,7 @@ priv fn tocables(p: Prosa, ps: [Pedazo]) -> Vec<Tocable> {
         let .Some(enlace) = p.tramos[t].enlace else { continue }
         if x.fin <= x.x0 { continue }
         let n = out.len()
-        if n > 0 && out[n - 1].enlace == enlace && out[n - 1].renglon == x.renglon { out[n - 1].x1 = x.fin } else { out.push(Tocable { enlace, renglon: x.renglon, x0: x.x0, x1: x.fin }) }
+        if n > 0 && out[n - 1].enlace == enlace && out[n - 1].renglon == x.renglon { out[n - 1].x1 = x.fin } else { out.push(Tocable { enlace, renglon: x.renglon, x0: x.x0, x1: x.fin, marca: empieza_enlace(p.tramos, t, x.desde) }) }
     }
     out
 }
@@ -741,7 +741,12 @@ priv fn pintar_prosa(e: Estilos, clave: str, p: Prosa, destinos: [ADonde], con: 
         for x in toca {
             let (x0, y) = (corre[x.renglon] + x.x0, x.renglon.to_f32() * alto)
             let pt = con.medidas[0].letra.effective_pt()
-            if senalado == .Some(x.enlace) {
+            if senalado == .Some(x.enlace) && !(destinos[x.enlace] is .Web { .. }) {
+                // Un archivo o un hilo son una ficha: la raya va debajo del nombre y no del ícono.
+                let desde = x0 + if x.marca { ancho_icono_enlace(con.medidas[0].letra) } else { 0.0 }
+                let hasta = corre[x.renglon] + x.x1
+                if hasta > desde { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(desde, std.f32.round(y + alto / 2.0 + pt * 0.52), hasta - desde, 1.0), fill: tinta_enlace(e, destinos[x.enlace]) }) }
+            } else if senalado == .Some(x.enlace) {
                 // El `radial-gradient` de T3: un punto de 1,5 cada 4, contra el borde de abajo de la letra.
                 let q = x0 + 1.25
                 while q + 1.5 <= x0 + x.x1 - x.x0 {
@@ -776,6 +781,7 @@ priv fn pintar_prosa(e: Estilos, clave: str, p: Prosa, destinos: [ADonde], con: 
             v.col("en-${x.enlace}-${x.renglon}", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: std.num.max(x0, 0.0), top: y } }) { mut v =>
                 v.rect("toca", ui.Box { w: .Fixed { pt: visible }, h: .Fixed { pt: alto }, style: e.sobre_enlace })
                 if !deslizable || !e.movil { v.on_click(.AbrirVinculo { origen: e.origen_enlaces.clone(), destino: destinos[x.enlace].clone() }) }
+                if !e.movil && !(destinos[x.enlace] is .Foto { .. }) { menu_de_vinculo(v.scope_id().child("toca"), e.origen_enlaces, destinos[x.enlace], mut v) }
                 v.describe(0, destinos[x.enlace].para_el_lector(p.dice_el_enlace(x.enlace)))
             }
         }

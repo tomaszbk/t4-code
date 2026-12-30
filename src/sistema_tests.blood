@@ -59,6 +59,23 @@ test "abrir afuera no espera a que se cierre el programa, y se entera si falla" 
     }
 }
 
+test "mostrar un archivo lo señala sin abrirlo, con su ruta intacta" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-mostrar-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (programa, marca) = (tmp.join("programa")?, tmp.join("pidio")?)
+        programa_falso(programa, "for a in \"$$@\"; do printf '%s\\n' \"$$a\"; done > '$marca'")?
+        assert revelar_con(programa, "/r/el 'mío', final.png")
+        assert std.sys.Fs.read_text(marca)? == "-R\n/r/el 'mío', final.png\n"
+        // En Linux una comilla o una coma no pueden agregar otro archivo a la lista.
+        assert senalar_con(programa, "/r/el 'mío', final.png")
+        let pidio = std.sys.Fs.read_text(marca)?
+        assert pidio.contains("org.freedesktop.FileManager1.ShowItems\n['file:///r/el%20%27m%C3%ADo%27%2C%20final.png']\n\n")
+        programa_falso(programa, "exit 1")?
+        assert !revelar_con(programa, "/r/a") && !senalar_con(programa, "/r/a") && !senalar_con("/no/existe", "/r/a")
+    }
+}
+
 test "en Linux, una imagen copiada se guarda y un texto no se toca" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.with_prefix("t4-pegar-")?

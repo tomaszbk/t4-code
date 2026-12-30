@@ -1,0 +1,284 @@
+/// Los íconos de los archivos y el menú de lo que nombra un mensaje.
+namespace t4
+
+test "cada archivo lleva el dibujo y el color de T3" {
+    let casos: [(str, TipoDeArchivo, u32, u32)] = [
+        ("/r/out/shadow97_final.png", .Imagen, 0xd32a61, 0xff678d), ("foto.JPG", .Imagen, 0xd32a61, 0xff678d), ("a.svg", .Imagen, 0xd32a61, 0xff678d), ("a.heic", .Imagen, 0xd32a61, 0xff678d)
+        ("agente_creacion_v18_decisor_slides.html", .Html, 0xd47628, 0xffa359), ("a.xml", .Html, 0xd47628, 0xffa359)
+        ("a.pdf", .Pdf, 0xd52c36, 0xff6762), ("a.docx", .Word, 0x1a85d4, 0x69b1ff), ("a.xlsx", .Hoja, 0x199f43, 0x5ecc71), ("a.csv", .Hoja, 0x199f43, 0x5ecc71)
+        ("a.pptx", .Diapositivas, 0xd47628, 0xffa359), ("a.mp4", .Video, 0xa631be, 0xd568ea)
+        ("a.test.ts", .TypeScript, 0x1a85d4, 0x69b1ff), ("a.tsx", .TypeScript, 0x1a85d4, 0x69b1ff), ("a.js", .JavaScript, 0xd5a910, 0xffd452), ("a.json", .Json, 0xd47628, 0xffa359)
+        ("README.md", .Markdown, 0x199f43, 0x5ecc71), ("a.py", .Python, 0x1a85d4, 0x69b1ff), ("a.rs", .Rust, 0xd47628, 0xffa359), ("src/app.blood", .Blood, 0xd5512f, 0xff8c5b)
+        ("a.sh", .Terminal, 0x199f43, 0x5ecc71), ("a.scss", .Css, 0x693acf, 0x9d6afb), ("a.patch", .Diff, 0x199f43, 0x5ecc71), ("a.yml", .Yaml, 0xd52c36, 0xff6762)
+        ("a.toml", .Toml, 0x84848a, 0xadadb1), (".env.local", .Nota, 0x84848a, 0xadadb1)
+    ]
+    let todos = juego()
+    for c in casos {
+        assert clase_de_archivo(c.0) == c.1
+        let (cual, tinta) = icono_de_archivo(c.1)
+        assert cual == .De { tipo: c.1 }
+        assert color_de_tinta(paleta(false, false), tinta) == c.2 && color_de_tinta(paleta(true, false), tinta) == c.3
+        for pt in [14.0f32, 16.0] { assert todos.contains(ClaveIcono { cual, tinta, pt }) }
+    }
+    for x in ["Makefile", "a.zzz", "sin.punto/archivo", ".gitignore"] { assert icono_de_archivo(clase_de_archivo(x)) == (.Archivo, .Apagado) }
+    assert icono_de_archivo(clase_de_archivo("src/vista/")) == (.Carpeta, .Apagado)
+}
+
+test "el nombre de un archivo se lee sobre el fondo y sobre la burbuja" {
+    for oscuro in [false, true] {
+        let p = paleta(oscuro, false)
+        let t = tintas_de_archivo(p)
+        for c in [t.mencion, t.documento, t.planilla, t.presentacion] { for f in [p.fondo, p.tarjeta, p.burbuja] { assert contraste_tema(rgb_tema(c), f) >= 4.9 } }
+    }
+}
+
+priv const TEXTO_CON_ENLACES: str = "Dejé [final.png](/x/out/final.png), [slides.html](/x/out/slides.html:3), [afuera.html](/otra/afuera.html), [guion.sh](/otra/guion.sh), https://x.y/z y [Astra](t3-thread://v2/s1/k)."
+
+priv const T: str = "$CHAT/mensajes-s1:h/item-a/texto/b-0"
+
+/// Lo que ofrece el menú abierto, de arriba abajo.
+priv fn Banco.ofrece(b: Banco) -> Vec<str> {
+    let .Some(m) = b.mesa.app.menu_de_enlace else { return [] }
+    let .Some(x) = m.vinculo else { return [] }
+    let out: Vec<str> = []
+    let y: f32 = -1.0
+    for o in b.mesa.app.opciones_de_enlace(x.destino) {
+        // Cada una tiene su fila, debajo de la anterior.
+        if b.escena.rect_of(id_de("$MENU_ENLACE/${o.clave}")) is .Some(r) && r.y > y { y = r.y; out.push(o.dice.clone()) }
+    }
+    out
+}
+
+priv fn Banco.derecho(mut b: Banco, cual: u64) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } { b.clic_derecho("$T/en-$cual-0/toca") }
+
+test "clic derecho en un archivo: abrir, mostrarlo y copiar su ruta" {
+    provide { std.sys.Host } {
+        let b = con_respuesta(TEXTO_CON_ENLACES)
+        b.estirar(1440.0, 900.0)
+        b.mesa.app.equipos[0].propio = true
+        let mostrar = if std.os.linux() { "Show in File Manager" } else { "Reveal in Finder" }
+        b.derecho(1)
+        assert b.ofrece() == ["Open", "Open in browser", mostrar.clone(), "Copy path", "Copy relative path"]
+        // Sale donde se apretó, y no abrió ni eligió nada.
+        let (r, m) = (b.rect("$T/en-1-0/toca"), b.rect(MENU_ENLACE))
+        assert std.f32.abs(m.x - r.x - r.w / 2.0) < 1.0 && m.y > r.y && m.y < r.y + r.h + 12.0
+        assert !(b.mesa.app.costado is .Archivos) && !b.mesa.app.pasaje.abierto && b.mesa.app.ordenes.is_empty()
+
+        b.tocar("$MENU_ENLACE/copiar")
+        assert b.mesa.app.copiar == "/x/out/slides.html" && b.mesa.app.aviso == "Path copied" && !b.se_ve(MENU_ENLACE)
+        b.derecho(1)
+        b.tocar("$MENU_ENLACE/copiar-relativa")
+        assert b.mesa.app.copiar == "out/slides.html" && !b.se_ve(MENU_ENLACE)
+
+        // El archivo no existe: se pidió mostrarlo a él, y no se abre ninguna ventana.
+        b.derecho(1)
+        b.tocar("$MENU_ENLACE/mostrar")
+        assert b.mesa.app.aviso == "Could not find slides.html" && !b.se_ve(MENU_ENLACE)
+        b.mesa.app.aviso = ""
+        b.derecho(1)
+        b.tocar("$MENU_ENLACE/afuera")
+        assert b.mesa.app.aviso == "Could not find slides.html"
+
+        // Esc y un clic afuera lo cierran sin hacer nada.
+        b.mesa.app.aviso = ""
+        b.derecho(1)
+        b.golpe(.Key { key: .Escape })
+        assert !b.se_ve(MENU_ENLACE)
+        b.derecho(1)
+        b.clic_en(1000.0, 700.0)
+        assert !b.se_ve(MENU_ENLACE) && b.mesa.app.aviso.is_empty() && !(b.mesa.app.costado is .Archivos)
+
+        b.derecho(1)
+        b.tocar("$MENU_ENLACE/abrir")
+        assert b.mesa.app.costado is .Archivos && b.mesa.app.explorador.mirado == "out/slides.html"
+    }
+}
+
+test "clic derecho: lo de afuera no se ejecuta, y lo de otra computadora solo se copia" {
+    provide { std.sys.Host } {
+        let b = con_respuesta(TEXTO_CON_ENLACES)
+        b.estirar(1440.0, 900.0)
+        b.mesa.app.equipos[0].propio = true
+        let mostrar = if std.os.linux() { "Show in File Manager" } else { "Reveal in Finder" }
+        b.derecho(2)
+        assert b.ofrece() == ["Open in browser", mostrar.clone(), "Copy path"]
+        b.golpe(.Key { key: .Escape })
+        b.derecho(3)
+        assert b.ofrece() == [mostrar, "Copy path"]
+        b.golpe(.Key { key: .Escape })
+        b.mesa.app.equipos[0].propio = false
+        b.mesa.app.equipos[0].servidor.direccion = "http://192.0.2.7:3773"
+        b.derecho(3)
+        assert b.ofrece() == ["Copy path"]
+        b.golpe(.Key { key: .Escape })
+        b.derecho(1)
+        assert b.ofrece() == ["Open", "Copy path", "Copy relative path"]
+    }
+}
+
+test "clic derecho en una página y en un hilo" {
+    provide { std.sys.Host } {
+        let b = con_respuesta(TEXTO_CON_ENLACES)
+        b.estirar(1440.0, 900.0)
+        b.derecho(4)
+        assert b.ofrece() == ["Open in browser", "Copy link"]
+        b.tocar("$MENU_ENLACE/copiar")
+        assert b.mesa.app.copiar == "https://x.y/z" && b.mesa.app.aviso == "Link copied"
+        b.derecho(4)
+        b.tocar("$MENU_ENLACE/abrir")
+        // En el navegador del sistema, sin preguntar.
+        assert b.abiertas() == ["https://x.y/z"] && b.mesa.app.modal is .Ninguno
+        b.derecho(5)
+        assert b.ofrece() == ["Open thread", "Copy link"]
+        b.tocar("$MENU_ENLACE/copiar")
+        assert b.mesa.app.copiar == "t3-thread://v2/s1/k" && b.mesa.app.hilo == "h"
+        b.derecho(5)
+        b.tocar("$MENU_ENLACE/abrir")
+        assert b.mesa.app.hilo == "k" && !b.se_ve(MENU_ENLACE)
+    }
+}
+
+test "Control y clic es el derecho en la Mac, y no abre el enlace" {
+    if !std.os.macos() { return }
+    provide { std.sys.Host } {
+        let b = con_respuesta(TEXTO_CON_ENLACES)
+        b.estirar(1440.0, 900.0)
+        let r = b.rect("$T/en-4-0/toca")
+        b.golpe(.Move { x: r.x + 30.0, y: r.y + 8.0 })
+        b.secundario(r.x + 30.0, r.y + 8.0, ui.engine.mac_mod_bits(ui.Mods { ctrl: true }))
+        assert b.ofrece() == ["Open in browser", "Copy link"] && b.abiertas().is_empty()
+    }
+}
+
+test "una imagen se ve en grande cuando llega, y no si se cambió de hilo" {
+    provide { std.sys.Host } {
+        let b = con_respuesta(TEXTO_CON_ENLACES)
+        b.estirar(1440.0, 900.0)
+        let id = "media:h|/x/out/final.png"
+        b.derecho(0)
+        b.tocar("$MENU_ENLACE/abrir")
+        let pidio = b.preguntado()
+        assert pidio.len() == 1 && pidio[0].0 == "assets.createUrl" && pidio[0].1.contains("/x/out/final.png")
+        assert b.mesa.app.ampliada.is_empty()
+        b.avisar(.Imagen { id: id.clone(), ancho: 2, alto: 2, rgba: std.Vec.filled<u8>(16, 200) })
+        assert b.mesa.app.ampliada == id
+        b.golpe(.Key { key: .Escape })
+        // La segunda vez ya está.
+        b.tocar("$T/en-0-0/toca")
+        assert b.mesa.app.ampliada == id && b.preguntado().is_empty()
+        b.golpe(.Key { key: .Escape })
+
+        b.avisar(.Imagen { id: id.clone(), ancho: 0, alto: 0, rgba: [] })
+        b.tocar("$T/en-0-0/toca")
+        b.avisar(.Imagen { id: id.clone(), ancho: 0, alto: 0, rgba: [] })
+        assert b.mesa.app.ampliada.is_empty() && b.mesa.app.aviso == "Could not open final.png"
+        b.tocar("$T/en-0-0/toca")
+        actualizar(mut b.mesa.app, .ElegirHilo { servidor: "s1", id: "k" })
+        b.avisar(.Imagen { id, ancho: 2, alto: 2, rgba: std.Vec.filled<u8>(16, 200) })
+        assert b.mesa.app.ampliada.is_empty()
+    }
+}
+
+test "en el celular el menú sale al mantener apretado, y Atrás lo cierra" {
+    provide { std.sys.Host } {
+        let b = con_respuesta(TEXTO_CON_ENLACES)
+        b.en_celular()
+        b.golpe(.Resize { width: 411.0, height: 800.0 })
+        b.dibujar()
+        b.mantener("$T/en-1-0/toca")
+        assert b.ofrece() == ["Open", "Copy path", "Copy relative path"] && !b.mesa.app.pasaje.abierto
+        assert b.atras() && !b.se_ve(MENU_ENLACE) && b.mesa.app.hilo == "h"
+        b.mantener("$T/en-1-0/toca")
+        b.tocar("$MENU_ENLACE/copiar")
+        assert b.mesa.app.copiar == "/x/out/slides.html"
+    }
+}
+
+test "la ruta entera no sube de más" {
+    for c in [("/x", "out/a.png", "/x/out/a.png"), ("/x", "./b/../a", "/x/a"), ("/x", "../y/a", "/y/a"), ("/x", "/r/./a", "/r/a"), ("/x", "~/a", "~/a"), ("", "a/b", "a/b"), ("/x", "/../../a", "/a")] { assert ruta_entera(c.0, c.1) == c.2 }
+}
+
+test "la ayuda de un archivo muestra la ruta entera, sin cortarla" {
+    provide { std.sys.Host } {
+        let ruta = "/Users/ada/Documents/proyecto-largo/fda-bbflex/output/entregas/diciembre/agente_creacion_v18_decisor_slides_version_para_revisar.html"
+        let b = con_respuesta("Ver [slides.html]($ruta)")
+        b.estirar(1440.0, 900.0)
+        let _ = b.puntero_sobre("$T/en-0-0/toca")
+        b.esperar_ayuda(0)
+        b.esperar_ayuda(ESPERA_DE_AYUDA)
+        let dice = ""
+        let d = b.escena.slab.v.decl
+        for i in 0..9u64 { if d.find(id_de("ayuda-boton/caja/r-$i/nombre")) is .Some(n) {
+            let desde = d.text_at[n.to_u64()].to_u64()
+            dice.push(std.text.from_utf8_lossy(d.bytes[desde..desde + d.text_len[n.to_u64()].to_u64()]))
+        } }
+        assert dice == ruta && b.se_ve("ayuda-boton/caja/r-1")
+        let (caja, enlace) = (b.rect("ayuda-boton/caja"), b.rect("$T/en-0-0/toca"))
+        assert caja.x >= 0.0 && caja.w <= 500.0 && (caja.y + caja.h <= enlace.y || caja.y >= enlace.y + enlace.h)
+    }
+}
+
+/// Lo del pedido. Con `T4_CAPTURAS`, deja las fotos ahí.
+test "fotos de los enlaces y de su menú" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let carpeta = std.sys.Env.var("T4_CAPTURAS") ?? ""
+        if carpeta.is_empty() { return }
+        let tmp = std.r#test.TempDir.with_prefix("t4-fotos-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let b = banco_de_ejemplo(tmp.join("t4.db")?)
+        b.mesa.app.equipos[0].propio = true
+        let raiz = "/Users/ada/code/t4-blood"
+        let texto = """
+            Listo — dejé en el subtítulo solo la aclaración de **muestra chica** (sin repetir números) y exporté la imagen ([decisor_shadow97_final.png]($raiz/output/decisor_shadow97_final.png)) y las slides ([agente_creacion_v18_decisor_slides.html]($raiz/output/agente_creacion_v18_decisor_slides.html)) a Grid:
+
+            - **Link final de Grid:** https://grid.example.com/d/01MB3S4MT388VS6
+            - Se discutió en [Medir cuánto tarda](t3-thread://v2/s1/e) y salió en [el release](https://github.com/tomaszbk/t4-code)
+
+            | Qué | Archivo |
+            |---|---|
+            | Código | [main.ts]($raiz/main.ts) · [index.js]($raiz/index.js) · [almacen.blood:42]($raiz/src/almacen.blood:42) · [lib.rs]($raiz/lib.rs) · [medir.py]($raiz/medir.py) · [run.sh]($raiz/run.sh) |
+            | Datos | [package.json]($raiz/package.json) · [ci.yaml]($raiz/ci.yaml) · [Cargo.toml]($raiz/Cargo.toml) · [.env]($raiz/.env) · [base.css]($raiz/base.css) · [cambio.patch]($raiz/cambio.patch) |
+            | Documentos | [informe.pdf]($raiz/informe.pdf) · [notas.docx]($raiz/notas.docx) · [tiempos.xlsx]($raiz/tiempos.xlsx) · [charla.pptx]($raiz/charla.pptx) · [demo.mp4]($raiz/demo.mp4) · [README.md]($raiz/README.md) · [Makefile]($raiz/Makefile) |
+            """
+        b.avisar(.Foto { hilo: "a", subagentes: [], items: [
+            Item { id: "u", orden: 1, tipo: .Usuario, texto: "Mirá @src/app.blood y @out/foto.png", menciones: ["src/app.blood", "out/foto.png"], mensaje: "m1" }
+            Item { id: "e", orden: 2, tipo: .Asistente, texto: texto.trim().clone(), mensaje: "m2" }
+        ] })
+        let slides = "$CHAT/mensajes-s1:a/item-e/texto/b-0/en-1-1/toca"
+        for claro in [false, true] {
+            b.mesa.app.oscuro = !claro
+            let de = if claro { "claro" } else { "oscuro" }
+            assert b.foto("$carpeta/enlaces-$de.png", 1440.0, 900.0)
+            b.foto_con_ayuda = true
+            assert b.foto_sobre("$carpeta/enlaces-hover-$de.png", 1440.0, 900.0, slides)
+            b.foto_con_ayuda = false
+            b.mesa.app.ayuda_boton = AyudaBoton {}
+            // Con las letras de la ventana el enlace cae en otro renglón que en las pruebas: se abre donde se ve.
+            let destino = ADonde.Archivo { ruta: "$raiz/output/agente_creacion_v18_decisor_slides.html", linea: 0 }
+            let menu = MenuDeEnlace { fila: id_de(slides), enlace: "", x: 60.0, y: 14.0, vinculo: .Some(Vinculo { origen: ("s1", "a"), destino }) }
+            actualizar(mut b.mesa.app, .MenuDeEnlace { menu })
+            assert b.foto_sobre("$carpeta/menu-archivo-$de.png", 1440.0, 900.0, "$MENU_ENLACE/mostrar")
+            actualizar(mut b.mesa.app, .CerrarMenuDeEnlace)
+        }
+        b.mesa.app.oscuro = true
+        let web = MenuDeEnlace { fila: id_de("$CHAT/mensajes-s1:a/item-e/texto/l-1/b-1/texto/en-0-0/toca"), enlace: "", x: 60.0, y: 14.0, vinculo: .Some(Vinculo { origen: ("s1", "a"), destino: .Web { url: "https://grid.example.com/d/01MB3S4MT388VS6" } }) }
+        actualizar(mut b.mesa.app, .MenuDeEnlace { menu: web })
+        assert b.foto("$carpeta/menu-web.png", 1440.0, 900.0)
+        let hilo = MenuDeEnlace { fila: id_de("$CHAT/mensajes-s1:a/item-e/texto/l-1/b-2/texto/en-0-0/toca"), enlace: "", x: 60.0, y: 14.0, vinculo: .Some(Vinculo { origen: ("s1", "a"), destino: .Hilo { servidor: "s1", hilo: "e" } }) }
+        actualizar(mut b.mesa.app, .MenuDeEnlace { menu: hilo })
+        assert b.foto("$carpeta/menu-hilo.png", 1440.0, 900.0)
+        actualizar(mut b.mesa.app, .CerrarMenuDeEnlace)
+
+        actualizar(mut b.mesa.app, .Archivos { toque: .Alternar })
+        let nombres = [("out", "directory"), ("almacen.blood", "file"), ("ci.yaml", "file"), ("demo.mp4", "file"), ("final.png", "file"), ("informe.pdf", "file"), ("main.ts", "file"), ("Makefile", "file"), ("package.json", "file"), ("slides.html", "file"), ("tiempos.xlsx", "file")]
+        b.avisar(.Dato { de: .Carpeta { raiz: raiz.clone(), ruta: "" }, valor: "{\"entries\":[${std.text.join(["{\"path\":${js(n.0)},\"kind\":${js(n.1)}}" for n in nombres], ",")}]}", error: "" })
+        assert b.foto("$carpeta/files.png", 1440.0, 900.0)
+        actualizar(mut b.mesa.app, .Archivos { toque: .Alternar })
+
+        b.en_celular()
+        b.avisar(.Foto { hilo: "a", subagentes: [], items: [Item { id: "e", orden: 1, tipo: .Asistente, texto: "[slides.html]($raiz/output/slides.html) y [final.png]($raiz/output/final.png)", mensaje: "m2" }] })
+        let fila = id_de("$CHAT/mensajes-s1:a/item-e/texto/b-0/en-0-0/toca")
+        actualizar(mut b.mesa.app, .MenuDeEnlace { menu: MenuDeEnlace { fila, enlace: "", x: 0.0, y: 60.0, vinculo: .Some(Vinculo { origen: ("s1", "a"), destino: .Archivo { ruta: "$raiz/output/slides.html", linea: 0 } }) } })
+        assert b.foto("$carpeta/menu-movil.png", 411.0, 800.0)
+    }
+}

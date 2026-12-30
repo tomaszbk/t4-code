@@ -421,7 +421,10 @@ priv fn Telefono.de_java(mut t: Telefono, que: i32, datos: [u8]) needs { Java, u
     if que == EV_NOVEDADES {
         for n in move tomar_novedades() { t.hacer(.Red { novedad: move n }) }
     } else if que == EV_LONG_PRESS || que == EV_SWIPE {
-        let accion = if que == EV_SWIPE { t.mesa.app.al_deslizar(t.apretado, datos) } else { t.mesa.app.al_mantener(t.superficie.inner.window.pressed()) }
+        let accion = if que == EV_SWIPE { t.mesa.app.al_deslizar(t.apretado, datos) } else {
+            let del_control = t.mesa.app.al_mantener(t.superficie.inner.window.pressed())
+            if del_control is .Some(_) { del_control } else { enlace_apretado(t.superficie.inner.window) }
+        }
         if move accion is .Some(m) {
             // Sin esto, al levantar el dedo también se abriría el hilo.
             ui.android.cancel(mut t.superficie.inner.window)

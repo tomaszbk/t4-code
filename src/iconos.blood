@@ -3,7 +3,11 @@
 namespace t4
 
 /// De qué color va un ícono. `Propia` deja los suyos.
-@derive(Copy, Eq, Show) pub enum Tinta { Texto, Apagado, Tenue, Inerte, Sobre, Acento, Info, Cita, Bien, Aviso, Mal, Indigo, Parar, Propia }
+@derive(Copy, Eq, Show) pub enum Tinta {
+    Texto, Apagado, Tenue, Inerte, Sobre, Acento, Info, Cita, Bien, Aviso, Mal, Indigo, Parar, Propia
+    /// La de T3 para ese tipo de archivo.
+    De { tipo: TipoDeArchivo }
+}
 
 /// Cuál, de qué color y de cuántos puntos.
 @derive(Copy, Eq) pub struct ClaveIcono { pub cual: Icono, pub tinta: Tinta, pub pt: f32, monitor: bool = false }
@@ -45,7 +49,9 @@ priv fn juego() -> Vec<ClaveIcono> {
     sumar(mut out, [.Codex, .Adelante], [.Tenue], 14.0)
     sumar(mut out, [.Rayo], [.Apagado], 12.0)
     sumar(mut out, [.Hilos], [.Bien], 14.0)
-    sumar(mut out, [.Archivo, .Mundo], [.Info], 14.0)
+    sumar(mut out, [.Mundo], [.Info], 14.0)
+    // En el chat y en `Files`.
+    for tipo in TIPOS_CON_DIBUJO { for pt in [14.0f32, 16.0] { sumar(mut out, [.De { tipo }], [.De { tipo }], pt) } }
     sumar(mut out, [.Seguir, .Detener, .Responder], [.Apagado], 16.0)
     sumar(mut out, [.Automatica], [.Apagado, .Texto], 16.0)
     sumar(mut out, [.Automatica, .Candado], [.Apagado], 18.0)
@@ -121,6 +127,10 @@ priv fn color_de_tinta(p: Paleta, t: Tinta) -> u32 {
         .Aviso => p.aviso,
         .Mal => p.mal,
         .Indigo => p.indigo,
+        .De { tipo } => {
+            let (claro, oscuro) = colores_de_archivo(tipo)
+            if luz_tema(p.fondo) < 0.18 { oscuro } else { claro }
+        },
         .Parar => {
             // El cuadrado blanco necesita 3:1 incluso al pasar el puntero.
             let fondo = estilo_frenar(p).bg ?? hex(p.error)

@@ -141,6 +141,8 @@ pub enum Msg {
     AbrirHijo { hijo: Lugar, nombre: str }
     /// Lo que nombra un mensaje.
     AbrirVinculo { origen: (str, str), destino: ADonde }
+    /// Del menú que sale sobre eso.
+    ConEnlace { origen: (str, str), destino: ADonde, accion: AccionDeEnlace }
     AbrirSitio { clave: u64, en_equipo: bool }
     VolverAlPadre
     FrenarSubagente { id: str }
@@ -375,6 +377,8 @@ pub struct App {
     pub menu: str = ""
     pub menu_en: Option<(f32, f32)> = .None
     pub menu_de_enlace: Option<MenuDeEnlace> = .None
+    /// La imagen de un enlace que se está trayendo para verla en grande.
+    pub foto_por_abrir: str = ""
     pub posponiendo: bool = false
     pub plazos: Vec<OpcionPosponer> = []
     pub personalizado: Option<PosponerPersonalizado> = .None
@@ -2036,6 +2040,7 @@ pub fn App.aplicar(mut s: App, move msg: Msg)
         },
         .MenuDeEnlace { menu } => {
             s.cerrar_menu()
+            s.pasaje.pulsado = .None
             s.menu_de_enlace = .Some(menu)
         },
         .CerrarMenuDeEnlace => { s.menu_de_enlace = .None },
@@ -2075,6 +2080,10 @@ pub fn App.aplicar(mut s: App, move msg: Msg)
         .AlternarDetalles => { s.detalles = !s.detalles },
         .AbrirHijo { hijo, nombre } => s.abrir_hijo(hijo, nombre),
         .AbrirVinculo { origen, destino } => if s.mirando(origen.0, origen.1) { s.abrir_vinculo(destino) },
+        .ConEnlace { origen, destino, accion } => {
+            s.cerrar_menu()
+            if s.mirando(origen.0, origen.1) { s.con_enlace(destino, accion) }
+        },
         .AbrirSitio { clave, en_equipo } => s.abrir_sitio(clave, en_equipo),
         .VolverAlPadre => if s.padre() is .Some(p) {
             if !s.camino.is_empty() { let _ = s.camino.pop() ?? return }
@@ -2333,6 +2342,7 @@ pub fn App.recibir(mut s: App, de: str, move a: Aviso) needs { std.sys.Fs, std.s
             s.imagenes[i].ancho = ancho
             s.imagenes[i].alto = alto
             s.imagenes[i].rgba = rgba
+            s.llego_foto_del_enlace(id)
         },
         .Terminal { evento } => if de == s.consola.servidor { s.oir_terminal(evento) },
         .TerminalDeInicio { evento, error } => s.oir_inicio(de, evento, error),
@@ -2808,7 +2818,10 @@ pub fn App.contestaron(mut s: App, de: str, que: Consulta, valor: str, error: st
         .Html { clave } => s.direccion_html(de, clave, valor, error),
         .Sitio { clave } => s.respuesta_sitio(de, clave, valor, error),
         .CopiarArchivo { clave } => s.direccion_de_copia(de, clave, valor, error),
-        .Imagen { id } => s.lugar_de_imagen(de, id, (valor.clone(), error.clone())),
+        .Imagen { id } => {
+            s.lugar_de_imagen(de, id, (valor.clone(), error.clone()))
+            s.llego_foto_del_enlace(id)
+        },
         .Consumo { desde } => s.llego_consumo(de, desde, Contestacion { valor: valor.clone(), error: error.clone() }),
         .Secreto { item } => s.contesto_secreto(item, error),
         .SecretoAdjunto { clave } => s.contestar_secreto_adjunto(de, clave, valor, error),

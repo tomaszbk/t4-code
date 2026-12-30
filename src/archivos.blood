@@ -563,7 +563,8 @@ priv fn rama(x: Explorador, e: Estilos, ruta: str, hondo: u64, mut v: ui.View<Ms
             v.row("f-${f.ruta}", ui.Box { w: .Fill, gap: 7.0, align: .Center, style: e.fila, pad: ui.Insets { left: 8.0 + sangria, right: 8.0, top: if e.movil { 11.0 } else { 5.0 }, bottom: if e.movil { 11.0 } else { 5.0 } } }) { mut v =>
                 v.on_click(arch(if f.carpeta { .Carpeta { ruta: f.ruta.clone() } } else { .Archivo { ruta: f.ruta.clone() } }))
                 if f.carpeta { icono(e, "flecha", if abierta { .Abajo } else { .Derecha }, .Apagado, 12.0, mut v) } else { v.spacer("flecha", .Fixed { pt: 12.0 * e.k }, .Fixed { pt: 1.0 }) }
-                icono(e, "icono", if f.carpeta { .Carpeta } else { .Archivo }, .Apagado, 16.0, mut v)
+                let (cual, tinta) = icono_de_archivo(if f.carpeta { .Carpeta } else { clase_de_archivo(f.ruta) })
+                icono(e, "icono", cual, tinta, 16.0, mut v)
                 v.text_box("texto", recortar(nombre_de(f.ruta), e.pt(14.0, 13.5), if e.movil { e.ancho } else { 280.0 } - 90.0 - sangria), .Fill, .Hug, e.chico)
             }
             if abierta { rama(x, e, f.ruta, hondo + 1, mut v) }
@@ -587,7 +588,8 @@ priv fn encontrados(s: App, e: Estilos, mut v: ui.View<Msg>) {
             let nombre = recortar(nombre_de(f.ruta), e.pt(14.0, 13.5), ancho)
             v.row("h-${f.ruta}", ui.Box { w: .Fill, gap: 7.0, align: .Center, style: e.fila, pad: ui.Insets.xy(8.0, if e.movil { 11.0 } else { 5.0 }) }) { mut v =>
                 v.on_click(arch(.Archivo { ruta: f.ruta.clone() }))
-                icono(e, "icono", .Archivo, .Apagado, 16.0, mut v)
+                let (cual, tinta) = icono_de_archivo(clase_de_archivo(f.ruta))
+                icono(e, "icono", cual, tinta, 16.0, mut v)
                 v.text("nombre", nombre, e.chico)
                 let queda = ancho - v.measure_text(nombre, v.lookup_style(e.chico).font) - 10.0
                 if queda > 40.0 { v.text_box("donde", recortar(madre_de(f.ruta), 12.0, queda), .Fill, .Hug, e.tenue) }

@@ -17,6 +17,7 @@ if [ "${1:-}" != android ]; then
 fi
 una "VS Code Codicons: source-control" "$root/licencias/codicons.txt"
 una "Lucide 0.564: line icons" "$root/licencias/lucide.txt"
+una "Pierre Trees 1.0.0: file icons" "$root/licencias/pierre.txt"
 una "Blood: language, standard library and packages" "$blood/LICENSE"
 una "Blood: third-party notices" "$blood/THIRD-PARTY-NOTICES.md"
 una "Unicode License V3" "$blood/UNICODE-LICENSE.txt"
