@@ -2,6 +2,8 @@ namespace t4
 
 priv const ALTA_PROV: str = "proveedor/centro/panel/cuerpo"
 priv const EDITOR_PROV: str = "ajustes/centro/panel/lado/contenido-Providers/proveedores/grupo/editor/detalle-work/preparacion"
+/// La forma de lo que manda T3 al entrar en Claude Code, con otros valores.
+priv const OAUTH_CLAUDE: str = r#"{"type":"browser","id":"i","url":"https://claude.ai/oauth/authorize?code=true&client_id=9d1c250a&response_type=code&redirect_uri=https%3A%2F%2Fconsole.anthropic.com%2Foauth%2Fcode%2Fcallback&scope=user%3Ainference&state=z-_vAWKHMSTEdg","requiresConsent":false,"acceptsCallback":true,"callbackKind":"code"}"#
 priv const LISTA_PROV: str = "ajustes/centro/panel/lado/contenido-Providers/proveedores"
 
 priv fn configuracion_muse() -> Config fails { std.json.Bad } {
@@ -13,6 +15,13 @@ priv fn configuracion_muse() -> Config fails { std.json.Bad } {
           "other":{"driver":"claudeAgent","enabled":false,"config":{"launchArgs":"--foo"}}
         }}
     }"#))?
+}
+
+/// Lo único que se mandó: el cambio de una cuenta.
+priv fn Banco.un_guardado(mut b: Banco) -> str needs { std.r#test.Asserts } {
+    let pedidos = [p.clone() for p in b.preguntado() if p.0 != "conocer"]
+    assert pedidos.len() == 1 && pedidos[0].0 == "server.updateSettings" && pedidos[0].1.contains("providerInstanceMutation")
+    pedidos[0].1.clone()
 }
 
 test "proveedor: editar una cuenta, los modelos y el acceso desde escritorio o celular" {
@@ -35,42 +44,56 @@ test "proveedor: editar una cuenta, los modelos y el acceso desde escritorio o c
             assert b.se_ve("$filas/p-work/editar") == movil && b.se_ve(detalle) == !movil
             b.mesa.app.ordenes.clear()
             b.tocar("$filas/p-work")
-            assert b.mesa.app.modal == .Ninguno && b.se_ve("$detalle/campo-displayName/displayName") && !b.se_ve("$editor/acciones")
+            assert b.mesa.app.modal == .Ninguno && b.se_ve("$detalle/campo-displayName/controles/displayName") && !b.se_ve("$editor/acciones")
             if movil {
                 assert b.campos_que_estan().contains(.Proveedor { clave: "propio-0" })
             }
-            for par in [("displayName", "Company"), ("binaryPath", "/opt/bin/copilot")] {
-                actualizar(mut b.mesa.app, al_escribir(.Proveedor { clave: par.0.clone() }, par.1))
-            }
-            b.dibujar()
-            b.tocar("$detalle/personalizados/agregar")
-            b.escribir("$detalle/personalizado-1/modelo", "", "second")
+            let nombre = "$detalle/campo-displayName/controles/displayName"
+            b.escribir(nombre, "Work", "Company")
+            assert b.preguntado().is_empty()
+            // Al salir del campo sale solo ese cambio, sobre lo último que mandó el servidor.
+            b.golpe(.Focus { id: id_de("$detalle/campo-binaryPath/binaryPath") })
+            let vuelta = b.mesa.app.conf.instancia.vuelta
+            let de = Consulta.ProveedorGuardado { vuelta }
+            let carga = b.un_guardado()
+            let mutacion = cur(carga).field("providerInstanceMutation")?
+            let instancia = mutacion.field("instance")?
+            assert txt(mutacion, "operation") == "upsert" && txt(mutacion, "instanceId") == "work"
+            assert txt(instancia, "displayName") == "Company" && txt(instancia, "usageAccess") == "allowed"
+            assert carga.contains(r#""valueRedacted":true"#) && carga.contains(r#""other":42"#) && crudo_de(cur(carga).field("patch")?)? == "{}"
+            // Mientras viaja se sigue escribiendo; lo que falta espera la respuesta y no pisa lo anterior.
+            b.escribir("$detalle/campo-binaryPath/binaryPath", "cp", "/opt/bin/copilot")
+            b.golpe(.Key { key: .Enter })
+            assert b.preguntado().is_empty() && b.mesa.app.conf.instancia.escrito("binaryPath") == "/opt/bin/copilot"
+            b.avisar(.Dato { de: de.clone(), valor: "{}", error: "" })
+            let segundo = b.un_guardado()
+            assert segundo.contains(r#""displayName":"Company""#) && segundo.contains(r#""binaryPath":"/opt/bin/copilot""#)
+            b.avisar(.Dato { de: de.clone(), valor: "", error: "Failed" })
+            assert b.se_ve("$editor/error") && b.mesa.app.conf.instancia.escrito("binaryPath") == "/opt/bin/copilot"
+            b.mesa.app.ordenes.clear()
+            b.golpe(.Focus { id: id_de("$detalle/campo-binaryPath/binaryPath") })
+            b.golpe(.Key { key: .Enter })
+            assert b.un_guardado().contains(r#""binaryPath":"/opt/bin/copilot""#) && !b.se_ve("$editor/error")
+            b.avisar(.Dato { de: de.clone(), valor: "{}", error: "" })
+            b.mesa.app.ordenes.clear()
+            // Un interruptor se guarda al tocarlo.
             b.tocar("$detalle/uso/cambiar")
+            assert b.un_guardado().contains(r#""usageAccess":"denied""#)
+            b.avisar(.Dato { de: de.clone(), valor: "{}", error: "" })
+            b.mesa.app.ordenes.clear()
+            b.tocar(if movil { "$detalle/acciones-modelos/agregar" } else { "$detalle/buscar/agregar" })
+            assert b.preguntado().is_empty() && !b.se_ve("$editor/error")
+            b.traer("$detalle/personalizado-1/modelo")
+            b.escribir("$detalle/personalizado-1/modelo", "", "second")
+            b.golpe(.Focus { id: ui.Id.none() })
+            assert b.un_guardado().contains(r#""customModels":[{"slug":"custom","name":"My model"},"second"]"#)
+            b.avisar(.Dato { de, valor: "{}", error: "" })
+            assert !b.mesa.app.conf.instancia.cambio()
+            b.mesa.app.ordenes.clear()
             b.tocar("$detalle/m-auto/cambiar")
             assert b.preguntado() == [("server.updateSettings", r#"{"patch":{"setModelsHidden":[{"provider":"work","model":"auto","hidden":true}]}}"#)]
             b.tocar("$detalle/m-m1/subir")
             assert b.preguntado() == [("server.updateSettings", r#"{"patch":{"setProviderModelOrder":{"provider":"work","modelOrder":["m1","auto","custom"]}}}"#)]
-            let c = configuracion_muse()?
-            c.instancias[0].crudo = c.instancias[0].crudo.replace("42", "43")
-            b.avisar(.Configurado { config: c })
-            b.tocar("$editor/acciones/guardar")
-            b.tocar("$editor/acciones/guardar")
-            let enviados = b.preguntado()
-            assert enviados.len() == 1 && enviados[0].0 == "server.updateSettings"
-            let carga = enviados[0].1
-            let mutacion = cur(carga).field("providerInstanceMutation")?
-            let instancia = mutacion.field("instance")?
-            assert txt(mutacion, "operation") == "upsert" && txt(mutacion, "instanceId") == "work"
-            assert txt(instancia, "displayName") == "Company" && txt(instancia, "usageAccess") == "denied"
-            assert txt(instancia.field("config")?, "binaryPath") == "/opt/bin/copilot"
-            assert carga.contains(r#""valueRedacted":true"#) && carga.contains(r#""other":43"#)
-            assert carga.contains(r#""customModels":[{"slug":"custom","name":"My model"},"second"]"#)
-            assert crudo_de(cur(carga).field("patch")?)? == "{}"
-            let vuelta = b.mesa.app.conf.instancia.vuelta
-            b.avisar(.Dato { de: .ProveedorGuardado { vuelta }, valor: "", error: "Failed" })
-            assert b.se_ve("$editor/error") && b.mesa.app.conf.instancia.escrito("displayName") == "Company"
-            b.tocar("$editor/acciones/guardar")
-            b.avisar(.Dato { de: .ProveedorGuardado { vuelta }, valor: "{}", error: "" })
             assert b.mesa.app.modal == .Ninguno && b.se_ve(detalle) && !b.se_ve("$editor/acciones")
             if movil {
                 b.tocar("cuerpo/pagina/cabeza/volver")
@@ -149,12 +172,12 @@ test "proveedor: abrir el inicio de sesión es explícito y se puede cancelar" {
         b.ajustes("Providers")
         b.mesa.app.ordenes.clear()
         b.tocar("$LISTA_PROV/grupo/izquierda/lista/p-work")
-        b.tocar("$EDITOR_PROV/cuenta/cambiar")
         let vuelta = b.mesa.app.conf.instancia.vuelta
+        // Un toque alcanza: pide los métodos y, con uno solo, sigue.
+        b.tocar("$EDITOR_PROV/cuenta/controles/entrar")
         let de = Consulta.PrepararProveedor { vuelta, instalacion: false, actualizar: false }
         assert b.preguntado() == [("asomarse", "provider.auth.subscribe")]
         b.avisar(.Dato { de: de.clone(), valor: r#"{"instanceId":"work","phase":"idle","methods":[{"id":"device","name":"Use a browser"}]}"#, error: "" })
-        b.tocar("$EDITOR_PROV/metodo-device")
         assert b.preguntado() == [("provider.auth.start", r#"{"instanceId":"work","methodId":"device"}"#)]
         b.avisar(.Dato { de: de.clone(), valor: r#"{"instanceId":"work","phase":"waiting","flowId":"f","interaction":{"type":"deviceCode","id":"d","url":"https://example.com/login","userCode":"1234"}}"#, error: "" })
         assert b.mesa.app.preparando_proveedor() && b.mesa.app.ordenes.is_empty()
@@ -163,24 +186,24 @@ test "proveedor: abrir el inicio de sesión es explícito y se puede cancelar" {
         let sondeo = b.mesa.app.conf.instancia.preparacion.sondeo
         assert sondeo > 0 && b.preguntado() == [("asomarse", "provider.auth.subscribe")]
         b.dibujar()
-        assert b.se_ve("$EDITOR_PROV/codigo/valor") && !b.se_ve("$EDITOR_PROV/espera")
-        assert b.dice_en_pantalla("Copy code") && b.dice_en_pantalla("Copy link")
-        b.tocar("$EDITOR_PROV/codigo/copiar")
+        assert b.se_ve("$EDITOR_PROV/formulario/codigo/valor") && !b.se_ve("$EDITOR_PROV/espera")
+        assert b.dice_en_pantalla("Copy code") && b.dice_en_pantalla("Copy sign-in link") && !b.dice_en_pantalla("example.com")
+        b.tocar("$EDITOR_PROV/formulario/codigo/copiar")
         assert b.mesa.app.copiar == "1234" && b.dice_en_pantalla("Copied")
-        b.tocar("$EDITOR_PROV/enlace/copiar")
+        b.tocar("$EDITOR_PROV/cuenta/controles/copiar")
         assert b.mesa.app.copiar == "https://example.com/login" && b.dice_en_pantalla("Copied")
-        b.tocar("$EDITOR_PROV/enlace/abrir")
+        b.tocar("$EDITOR_PROV/cuenta/controles/abrir")
         assert b.mesa.app.ordenes.len() == 1 && b.mesa.app.ordenes[0] is .AbrirEnlace { url } && url == "https://example.com/login"
         b.mesa.app.ordenes.clear()
         let consulta = Consulta.PrepararProveedor { vuelta: sondeo, instalacion: false, actualizar: false }
         b.avisar(.Dato { de: consulta, valor: r#"{"instanceId":"work","phase":"waiting","flowId":"f","interaction":{"type":"browser","id":"x","url":"file:///local","requiresConsent":true}}"#, error: "" })
         let _ = b.mesa.app.reloj()
-        assert !b.se_ve("$EDITOR_PROV/enlace/abrir") && b.preguntado().is_empty()
-        b.tocar("$EDITOR_PROV/parar")
+        assert !b.se_ve("$EDITOR_PROV/cuenta/controles/abrir") && b.preguntado().is_empty()
+        b.tocar("$EDITOR_PROV/cuenta/controles/parar")
         assert b.preguntado() == [("provider.auth.cancel", r#"{"instanceId":"work","flowId":"f"}"#)]
         b.avisar(.Dato { de, valor: r#"{"instanceId":"work","phase":"cancelled"}"#, error: "" })
         assert b.preguntado() == [("conocer", "")]
-        b.tocar("$LISTA_PROV/grupo/editor/detalle-work/estado/como/actualizar")
+        b.tocar("$LISTA_PROV/grupo/editor/detalle-work/estado/controles/actualizar")
         assert b.preguntado() == [("server.updateProvider", r#"{"instanceId":"work","provider":"muse"}"#)]
     }
 }
@@ -195,7 +218,7 @@ test "proveedor: instalar sólo el programa que admite el servidor" {
         assert b.preguntado() == [("asomarse", "provider.install.subscribe")]
         let inicial = Consulta.PrepararProveedor { vuelta: b.mesa.app.conf.instancia.vuelta, instalacion: true, actualizar: false }
         b.avisar(.Dato { de: inicial, valor: r#"{"driver":"muse","phase":"idle","totalBytes":null}"#, error: "" })
-        b.tocar("$EDITOR_PROV/instalar")
+        b.tocar("$EDITOR_PROV/instalacion/controles/instalar")
         assert b.preguntado() == [("provider.install.start", r#"{"instanceId":"work"}"#)]
         let de = Consulta.PrepararProveedor { vuelta: b.mesa.app.conf.instancia.vuelta, instalacion: true, actualizar: false }
         b.avisar(.Dato { de: de.clone(), valor: r#"{"driver":"muse","phase":"downloading","operationId":"a","downloadedBytes":12400000,"totalBytes":29500000}"#, error: "" })
@@ -204,21 +227,21 @@ test "proveedor: instalar sólo el programa que admite el servidor" {
         b.dibujar()
         assert b.preguntado() == [("asomarse", "provider.install.subscribe")]
         assert b.dice_en_pantalla("Downloading… 42% (12.4 / 29.5 MB)") && !b.se_ve("$EDITOR_PROV/espera")
-        let parte = b.rect("$EDITOR_PROV/descarga/lleno").w / b.rect("$EDITOR_PROV/descarga").w
+        let parte = b.rect("$EDITOR_PROV/progreso/descarga/lleno").w / b.rect("$EDITOR_PROV/progreso/descarga").w
         assert parte > 0.41 && parte < 0.43
         let consulta = Consulta.PrepararProveedor { vuelta: b.mesa.app.conf.instancia.preparacion.sondeo, instalacion: true, actualizar: false }
         b.avisar(.Dato { de: consulta, valor: r#"{"driver":"muse","phase":"extracting","operationId":"a","totalBytes":null}"#, error: "" })
         assert b.mesa.app.animar_instalacion() && b.dice_en_pantalla("Extracting…")
-        let antes = b.rect("$EDITOR_PROV/descarga/lleno").x
+        let antes = b.rect("$EDITOR_PROV/progreso/descarga/lleno").x
         b.mesa.app.cuadro_giro = 4
         b.dibujar()
-        assert b.rect("$EDITOR_PROV/descarga/lleno").x > antes
-        b.tocar("$EDITOR_PROV/parar")
+        assert b.rect("$EDITOR_PROV/progreso/descarga/lleno").x > antes
+        b.tocar("$EDITOR_PROV/instalacion/controles/parar")
         assert b.preguntado() == [("provider.install.cancel", r#"{"instanceId":"work","operationId":"a"}"#)]
         // La instalación terminó antes de que llegara la cancelación.
         b.avisar(.Dato { de, valor: r#"{"driver":"muse","phase":"succeeded"}"#, error: "" })
         let _ = b.mesa.app.reloj()
-        assert !b.mesa.app.preparando_proveedor() && !b.se_ve("$EDITOR_PROV/descarga")
+        assert !b.mesa.app.preparando_proveedor() && !b.se_ve("$EDITOR_PROV/progreso/descarga")
         assert b.preguntado() == [("conocer", "")]
     }
 }
@@ -313,10 +336,10 @@ test "proveedor: agregar, instalar e iniciar sesión en los cinco agentes y Chat
                 assert b.preguntado() == [("asomarse", "provider.install.subscribe")]
                 let de = Consulta.PrepararProveedor { vuelta: editor, instalacion: true, actualizar: false }
                 b.avisar(.Dato { de: de.clone(), valor: "{\"driver\":\"$tipo\",\"phase\":\"idle\"}", error: "" })
-                b.tocar("$preparacion/instalar")
+                b.tocar("$preparacion/instalacion/controles/instalar")
                 assert b.preguntado()[0].0 == "provider.install.start"
                 b.avisar(.Dato { de, valor: "{\"driver\":\"$tipo\",\"phase\":\"succeeded\"}", error: "" })
-                assert b.preguntado() == [("conocer", "")] && !b.se_ve("$preparacion/instalar")
+                assert b.preguntado() == [("conocer", "")] && b.se_ve("$preparacion/instalacion") && !b.se_ve("$preparacion/instalacion/controles/instalar")
                 b.avisar(.Configurado { config: configuracion_de_alta(tipo, id, instancia, false)? })
                 b.mesa.app.conf.instancia.preparacion.ultimo_sondeo = 0
                 let _ = b.mesa.app.reloj()
@@ -326,19 +349,21 @@ test "proveedor: agregar, instalar e iniciar sesión en los cinco agentes y Chat
             assert b.preguntado() == [("asomarse", "provider.auth.subscribe")]
             let de = Consulta.PrepararProveedor { vuelta: editor, instalacion: false, actualizar: false }
             b.avisar(.Dato { de: de.clone(), valor: "{\"instanceId\":\"$id\",\"phase\":\"idle\",\"methods\":[{\"id\":\"login\",\"name\":\"Sign in\"}]}", error: "" })
-            b.tocar("$preparacion/metodo-login")
+            b.tocar("$preparacion/cuenta/controles/entrar")
             assert b.preguntado() == [("provider.auth.start", "{\"instanceId\":\"$id\",\"methodId\":\"login\"}")]
             b.avisar(.Dato { de, valor: "{\"instanceId\":\"$id\",\"phase\":\"succeeded\"}", error: "" })
-            assert b.preguntado() == [("conocer", "")] && b.dice_en_pantalla("Signed in")
+            assert b.preguntado() == [("conocer", "")] && b.dice_en_pantalla("Signed in.")
             b.tocar("$ALTA_PROV/acciones/terminar")
             assert b.mesa.app.modal is .Ninguno && b.mesa.app.conf.instancia.id == id
         }
     }
 }
 
-priv fn banco_de_acceso(interaccion: str) -> Banco needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } fails { std.json.Bad } {
+priv fn banco_de_acceso(interaccion: str) -> Banco needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } fails { std.json.Bad } { banco_de_acceso_a("codex", interaccion)? }
+
+priv fn banco_de_acceso_a(tipo: str, interaccion: str) -> Banco needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } fails { std.json.Bad } {
     let b = banco_configurado()?
-    b.avisar(.Configurado { config: configuracion_de_alta("codex", "work", r#"{"driver":"codex","enabled":true}"#, true)? })
+    b.avisar(.Configurado { config: configuracion_de_alta(tipo, "work", "{\"driver\":${js(tipo)},\"enabled\":true}", true)? })
     b.ajustes("Providers")
     b.tocar("$LISTA_PROV/grupo/izquierda/lista/p-work")
     let de = Consulta.PrepararProveedor { vuelta: b.mesa.app.conf.instancia.vuelta, instalacion: false, actualizar: false }
@@ -352,10 +377,10 @@ test "proveedor: código y redirección usan auth.complete sin revelar ni guarda
         for tipo in ["url", "code"] {
             let b = banco_de_acceso("{\"type\":\"browser\",\"id\":\"i\",\"url\":\"https://example.org/\",\"acceptsCallback\":true,\"callbackKind\":\"$tipo\"}")?
             let valor = if tipo == "url" { "http://localhost:1234/return?code=example" } else { "demo-code" }
-            assert b.dice_en_pantalla(if tipo == "url" { "Paste the full redirect URL" } else { "Paste the one-time code" })
-            b.escribir("$EDITOR_PROV/acceso-0", "", valor)
+            assert b.dice_en_pantalla(if tipo == "url" { PEGAR_DIRECCION } else { PEGAR_CODIGO })
+            b.escribir("$EDITOR_PROV/formulario/acceso-0", "", valor)
             assert !b.dice_en_pantalla(valor)
-            b.tocar("$EDITOR_PROV/responder")
+            b.tocar("$EDITOR_PROV/formulario/enviar/responder")
             assert b.preguntado() == [("provider.auth.complete", "{\"instanceId\":\"work\",\"flowId\":\"f\",\"callbackUrl\":${js(valor)}}")]
             b.golpe(.Key { key: .Escape })
             assert b.mesa.app.conf.instancia.preparacion.entradas.is_empty()
@@ -367,35 +392,72 @@ test "proveedor: las credenciales sobreviven al sondeo de la misma interacción 
     provide { std.sys.Host } {
         let interaccion = r#"{"type":"credentials","id":"cred","fields":[{"name":"user","label":"User","secret":false},{"name":"key","label":"Key","secret":true}]}"#
         let b = banco_de_acceso(interaccion)?
-        b.escribir("$EDITOR_PROV/acceso-0", "", "demo")
+        b.escribir("$EDITOR_PROV/formulario/acceso-0", "", "demo")
         let _ = b.mesa.app.reloj()
         let de = Consulta.PrepararProveedor { vuelta: b.mesa.app.conf.instancia.preparacion.sondeo, instalacion: false, actualizar: false }
         assert b.preguntado() == [("asomarse", "provider.auth.subscribe")]
-        b.escribir("$EDITOR_PROV/acceso-1", "", "hidden-example")
+        b.escribir("$EDITOR_PROV/formulario/acceso-1", "", "hidden-example")
         b.avisar(.Dato { de, valor: "{\"instanceId\":\"work\",\"phase\":\"waiting\",\"flowId\":\"f\",\"interaction\":$interaccion}", error: "" })
         assert b.dice_en_pantalla("demo") && !b.dice_en_pantalla("hidden-example")
-        b.tocar("$EDITOR_PROV/responder")
+        b.tocar("$EDITOR_PROV/formulario/enviar/responder")
         assert b.preguntado() == [("provider.auth.respond", r#"{"instanceId":"work","flowId":"f","interactionId":"cred","response":{"type":"credentials","values":{"user":"demo","key":"hidden-example"}}}"#)]
     }
 }
 
-test "proveedor: la terminal presenta texto limpio, copia la salida, abre el enlace y envía una línea" {
+priv fn Banco.renglon_de_acceso(b: Banco, n: u64) -> str needs { std.r#test.Asserts } {
+    let .Some(t) = b.mesa.app.conf.instancia.preparacion.terminal else { std.r#test.fail_msg("no hay terminal"); return "" }
+    t.pantalla.term.row_text(n).trim_end()
+}
+
+priv const TERMINAL_ACCESO: str = "$EDITOR_PROV/formulario/terminal"
+
+/// Lo que se le escribió al programa y la medida que se le dijo.
+priv fn escrito_en_acceso(pedidos: [(str, str)]) -> (str, str) fails { std.json.Bad } {
+    if pedidos.len() != 1 || pedidos[0].0 != "provider.auth.respond" { return ("?", "") }
+    let r = cur(pedidos[0].1).field("response")?
+    (r.field("data")?.as_str()?, if hay(r, "size") is .Some(m) { "${m.field("cols")?.as_u64()?}x${m.field("rows")?.as_u64()?}" } else { "" })
+}
+
+test "proveedor: el acceso por terminal usa el emulador, dice su medida y escribe solo lo que falta" {
+    provide { std.sys.Host } {
+        let b = banco_de_acceso(r#"{"type":"terminal","id":"t","output":"\u001b[32mVisit https://example.org/login\u001b[0m\r\n","outputOffset":42}"#)?
+        assert b.se_ve(TERMINAL_ACCESO) && b.renglon_de_acceso(0) == "Visit https://example.org/login"
+        assert !b.se_ve("$EDITOR_PROV/formulario/teclas") && !b.se_ve("$EDITOR_PROV/formulario/linea")
+        // Mientras viaja lo que se escribe, abrir y cancelar no se apagan.
+        assert b.mesa.app.conf.instancia.preparacion.esperando
+        let (dato, medida) = escrito_en_acceso(b.preguntado())?
+        let .Some(t) = b.mesa.app.conf.instancia.preparacion.terminal else { assert false; return }
+        assert dato.is_empty() && medida == "${t.pantalla.term.cols()}x${t.pantalla.term.rows()}" && t.pantalla.term.cols() > 60
+        assert std.f32.abs(t.ancho - b.rect("$TERMINAL_ACCESO/pantalla").w) < 1.0 && b.rect(TERMINAL_ACCESO).h == 256.0
+        let de = Consulta.PrepararProveedor { vuelta: b.mesa.app.conf.instancia.vuelta, instalacion: false, actualizar: false }
+        let base = r#"{"instanceId":"work","phase":"waiting","flowId":"f","interaction":{"type":"terminal","id":"t","output":"#
+        // El final repite lo que ya estaba: solo se agrega lo nuevo.
+        b.avisar(.Dato { de: de.clone(), valor: "$base\"login\\u001b[0m\\r\\n> 1. Browser\",\"outputOffset\":54}}", error: "" })
+        assert b.renglon_de_acceso(0) == "Visit https://example.org/login" && b.renglon_de_acceso(1) == "> 1. Browser"
+        // Se perdió una parte: empieza de nuevo.
+        b.avisar(.Dato { de, valor: "$base\"Done\",\"outputOffset\":9000}}", error: "" })
+        assert b.renglon_de_acceso(0) == "Done" && b.renglon_de_acceso(1).is_empty()
+        assert b.preguntado().is_empty()
+    }
+}
+
+test "proveedor: el enlace que imprime la terminal se abre y se copia desde Account" {
     provide { std.sys.Host } {
         let b = banco_de_acceso(r#"{"type":"terminal","id":"t","output":"\u001b[32mVisit https://example.org/login\u001b[0m\r\n"}"#)?
-        assert b.dice_en_pantalla("Visit https://example.org/login") && !b.dice_en_pantalla("[32m")
-        b.tocar("$EDITOR_PROV/copiar-salida")
-        assert b.mesa.app.copiar == "Visit https://example.org/login"
-        b.tocar("$EDITOR_PROV/enlace/abrir")
+        b.mesa.app.ordenes.clear()
+        b.tocar("$EDITOR_PROV/cuenta/controles/copiar")
+        assert b.mesa.app.copiar == "https://example.org/login"
+        b.tocar("$EDITOR_PROV/cuenta/controles/abrir")
         assert b.mesa.app.ordenes[0] is .AbrirEnlace { url } && url == "https://example.org/login"
         b.mesa.app.ordenes.clear()
-        b.traer("$EDITOR_PROV/responder")
-        b.escribir("$EDITOR_PROV/acceso-0", "", "continue")
-        b.tocar("$EDITOR_PROV/responder")
-        let pedidos = b.preguntado()
-        assert pedidos.len() == 1 && pedidos[0].0 == "provider.auth.respond"
-        let respuesta = cur(pedidos[0].1).field("response")?
-        assert txt(respuesta, "type") == "terminal" && respuesta.field("data")?.as_str()? == "continue\r"
+        b.tocar("$EDITOR_PROV/cuenta/controles/parar")
+        assert b.preguntado() == [("provider.auth.cancel", r#"{"instanceId":"work","flowId":"f"}"#)]
     }
+}
+
+test "final_utf16 cuenta como JavaScript" {
+    assert final_utf16("hola", 2) == "la" && final_utf16("hola", 4) == "hola" && final_utf16("hola", 0) == ""
+    assert final_utf16("a😀ñb", 2) == "ñb" && final_utf16("a😀ñb", 4) == "😀ñb"
 }
 
 test "proveedor: Antigravity muestra los campos de cada método y oculta la clave" {
@@ -424,7 +486,7 @@ test "proveedor: consentimiento durante el sondeo y respuesta tardía sin reabri
         let _ = b.mesa.app.reloj()
         let sondeo = b.mesa.app.conf.instancia.preparacion.sondeo
         assert b.preguntado() == [("asomarse", "provider.auth.subscribe")]
-        b.tocar("$EDITOR_PROV/enlace/abrir")
+        b.tocar("$EDITOR_PROV/cuenta/controles/abrir")
         assert b.preguntado() == [("provider.auth.respond", r#"{"instanceId":"work","flowId":"f","interactionId":"i","response":{"type":"browser","action":"accept"}}"#)]
         let de = Consulta.PrepararProveedor { vuelta: b.mesa.app.conf.instancia.vuelta, instalacion: false, actualizar: false }
         b.avisar(.Dato { de, valor: r#"{"instanceId":"work","phase":"verifying","flowId":"f"}"#, error: "" })
@@ -443,8 +505,8 @@ test "proveedor: Muse sin inicio integrado indica en qué computadora ejecutar e
         b.avisar(.Configurado { config: c })
         b.ajustes("Providers")
         b.tocar("$LISTA_PROV/grupo/izquierda/lista/p-work")
-        assert b.dice_en_pantalla("Run muse login on Mac") && !b.se_ve("$EDITOR_PROV/cuenta/cambiar")
-        b.tocar("$EDITOR_PROV/copiar-comando")
+        assert b.dice_en_pantalla("Run muse login on Mac") && !b.se_ve("$EDITOR_PROV/cuenta/controles/entrar")
+        b.tocar("$EDITOR_PROV/cuenta/controles/copiar-comando")
         assert b.mesa.app.copiar == "muse login"
     }
 }
@@ -474,30 +536,75 @@ test "cambiar de cuenta permite elegir aunque la suscripción conserve el éxito
             b.ajustes("Providers")
             b.tocar("$LISTA_PROV/grupo/izquierda/lista/p-work")
             b.mesa.app.ordenes.clear()
-            b.tocar("$EDITOR_PROV/cuenta/cambiar")
+            b.tocar("$EDITOR_PROV/cuenta/controles/entrar")
             assert b.preguntado() == [("asomarse", "provider.auth.subscribe")]
             let de = Consulta.PrepararProveedor { vuelta: b.mesa.app.conf.instancia.vuelta, instalacion: false, actualizar: false }
             let valor = "{\"instanceId\":\"work\",\"phase\":\"succeeded\",\"methods\":$metodos}"
             b.avisar(.Dato { de: de.clone(), valor: valor.clone(), error: "" })
-            let metodo = if metodos.contains("Beta") { "b" } else if metodos == "[]" { "" } else { "a" }
-            let boton = if metodo.is_empty() { "entrar" } else { "metodo-$metodo" }
+            let varios = metodos.contains("Beta")
+            let metodo = if varios { "b" } else if metodos == "[]" { "" } else { "a" }
             for paso in 0..2u64 {
-                if paso > 0 { b.tocar("$EDITOR_PROV/cuenta/cambiar") }
-                assert !b.se_ve("$EDITOR_PROV/cuenta/cambiar") && b.se_ve("$EDITOR_PROV/$boton")
-                b.tocar("$EDITOR_PROV/$boton")
+                if varios && paso == 0 {
+                    // Con varios se abre la lista en vez de elegir por la persona.
+                    assert b.preguntado().is_empty() && b.se_ve("$EDITOR_PROV/metodos/metodo-a")
+                    b.tocar("$EDITOR_PROV/metodos/metodo-b")
+                    assert !b.se_ve("$EDITOR_PROV/metodos") && b.dice_en_pantalla("Beta") && b.preguntado().is_empty()
+                }
+                if varios || paso > 0 { b.tocar("$EDITOR_PROV/cuenta/controles/entrar") }
                 let q = b.preguntado()
                 assert q.len() == 1 && q[0].0 == "provider.auth.start" && txt(cur(q[0].1), "methodId") == metodo
                 b.avisar(.Dato { de: de.clone(), valor: valor.clone(), error: "" })
-                assert b.preguntado() == [("conocer", "")] && b.dice_en_pantalla("Switch account…")
+                assert b.preguntado() == [("conocer", "")] && b.dice_en_pantalla("Change account")
             }
         }
+    }
+}
+
+test "Providers: la cuenta va en una fila, sin la dirección a la vista ni botones azules" {
+    provide { std.sys.Host } {
+        let b = banco_de_acceso_a("claudeAgent", OAUTH_CLAUDE)?
+        assert b.dice_en_pantalla(PEGAR_CODIGO)
+        let cuenta = "$EDITOR_PROV/cuenta/controles"
+        let (abrir, copiar, parar) = (b.rect("$cuenta/abrir"), b.rect("$cuenta/copiar"), b.rect("$cuenta/parar"))
+        assert !b.dice_en_pantalla("claude.ai/oauth") && b.dice_en_pantalla("Finish signing in in your browser.")
+        assert abrir.x + abrir.w <= copiar.x && copiar.x + copiar.w <= parar.x && copiar.w == copiar.h
+        assert std.f32.abs(abrir.y + abrir.h / 2.0 - (copiar.y + copiar.h / 2.0)) < 1.0
+        b.tocar("$cuenta/copiar")
+        assert b.mesa.app.copiar.starts_with("https://claude.ai/oauth/authorize") && b.dice_en_pantalla("Copied")
+        // Sin nada pegado, Continue no recibe el toque.
+        b.mesa.app.ordenes.clear()
+        let enviar = b.rect("$EDITOR_PROV/formulario/enviar/responder")
+        b.golpe(.Down { x: enviar.x + 8.0, y: enviar.y + 8.0 })
+        b.golpe(.Up { x: enviar.x + 8.0, y: enviar.y + 8.0 })
+        assert b.preguntado().is_empty() && b.mesa.app.error_modal.is_empty()
+        b.escribir("$EDITOR_PROV/formulario/acceso-0", "", "demo-code")
+        b.tocar("$EDITOR_PROV/formulario/enviar/responder")
+        assert b.preguntado()[0].0 == "provider.auth.complete"
+    }
+}
+
+test "Providers: el correo se destapa al tocarlo, también en una sesión de solo lectura" {
+    provide { std.sys.Host } {
+        let b = banco_configurado()?
+        let c = configuracion_muse()?
+        c.proveedores[0].programa = ProgramaProveedor { autenticar: true, salir: true }
+        b.avisar(.Configurado { config: c })
+        b.ajustes("Providers")
+        assert b.dice_en_pantalla("Signed in as") && !b.dice_en_pantalla("a@example.com")
+        b.tocar("$EDITOR_PROV/cuenta/que/detalle/correo")
+        assert b.dice_en_pantalla("a@example.com")
+        b.tocar("$EDITOR_PROV/cuenta/que/detalle/correo")
+        assert !b.dice_en_pantalla("a@example.com")
+        b.avisar(.AccesoEquipos { acceso: .Some(AccesoEquipos {}) })
+        b.tocar("$LISTA_PROV/grupo/editor/detalle-work/estado/que/resumen/correo")
+        assert b.dice_en_pantalla("a@example.com") && correo_tapado("a.b@c-d.org") == "•.•@•-•.•••"
     }
 }
 
 test "Providers: selección, descarte, actualización y pestañas por computadora" {
     provide { std.sys.Host } {
         let b = banco_configurado()?
-        b.vincular("s2", "linux-box")
+        b.vincular("s2", "cachyos-x86")
         b.avisar_de("s2", .AccesoEquipos { acceso: .Some(AccesoEquipos { ajustes: true, proveedores: true, permisos: ["orchestration:read"] }) })
         b.avisar_de("s2", .Configurado { config: configuracion_muse()? })
         b.ajustes("Providers")
@@ -508,11 +615,13 @@ test "Providers: selección, descarte, actualización y pestañas por computador
         assert b.rect("ajustes/centro/panel").w == 1040.0 && b.rect(lista).w == 236.0
         assert b.rect(editor).x > b.rect(lista).x + b.rect(lista).w
         b.tocar("$lista/p-codex")
-        assert b.se_ve("$editor/detalle-codex/estado/como/motivo") && b.mesa.app.modal is .Ninguno
-        b.escribir("$editor/detalle-codex/campo-displayName/displayName", "Mío", "Office")
-        assert b.se_ve("$editor/acciones/guardar")
-        b.tocar("$editor/acciones/descartar")
-        assert !b.se_ve("$editor/acciones") && b.mesa.app.conf.instancia.escrito("displayName") == "Mío"
+        assert b.se_ve("$editor/detalle-codex/estado/que/resumen/texto") && b.mesa.app.modal is .Ninguno
+        b.escribir("$editor/detalle-codex/campo-displayName/controles/displayName", "Mío", "Office")
+        assert !b.se_ve("$editor/acciones") && b.preguntado().is_empty()
+        b.golpe(.Key { key: .Enter })
+        assert b.un_guardado().contains(r#""displayName":"Office""#)
+        let vuelta = b.mesa.app.conf.instancia.vuelta
+        b.avisar(.Dato { de: .ProveedorGuardado { vuelta }, valor: "{}", error: "" })
         b.tocar("$lista/agregar")
         assert b.mesa.app.modal is .Proveedor
         b.golpe(.Key { key: .Escape })
@@ -539,13 +648,12 @@ test "Providers: selección, descarte, actualización y pestañas por computador
     }
 }
 
-test "Providers: fotos de la lista, el detalle y el alta en ventana" {
+test "Providers: fotos de la lista, el detalle y el alta sin ventana" {
     provide { std.sys.Host, ui.WindowHost } {
         let dir = std.sys.Env.var("T4_FOTOS_PROVEEDORES") ?? return
         for tema in ["light", "dark"] {
             for movil in [false, true] {
                 let b = if movil { celular("") } else { banco_configurado()? }
-                b.foto_en_ventana = true
                 b.avisar(.AccesoEquipos { acceso: .Some(AccesoEquipos { ajustes: true, proveedores: true, permisos: ["orchestration:read"] }) })
                 b.mesa.app.oscuro = tema == "dark"
                 let c = config_completa()?
@@ -555,19 +663,29 @@ test "Providers: fotos de la lista, el detalle y el alta en ventana" {
                 c.proveedores[2].programa.version = "1.4.11"
                 c.avanzados = leer_config(cur(AJUSTES_AVANZADOS))?.avanzados.clone()
                 b.avisar(.Configurado { config: c })
-                b.vincular("s2", "linux-box")
+                b.vincular("s2", "cachyos-x86")
                 b.vincular("s3", "Tomas MacBook Air")
                 let (w, h) = if movil { (390.0f32, 820.0f32) } else { (1200.0f32, 780.0f32) }
                 if movil {
                     b.tocar("cuerpo/barra/paginas/Settings")
                     b.tocar("cuerpo/pagina/indice/grupo/Providers")
                     assert b.foto("$dir/mobile-$tema.png", w, h)
+                    for abierta in [false, true] {
+                        if abierta { b.mesa.app.tocar_proveedor(.Desplegar { clave: "compactar" }) }
+                        b.rueda = 2000.0
+                        assert b.foto_sobre("$dir/mobile-advanced${if abierta { "-open" } else { "" }}-$tema.png", w, h, "cuerpo/pagina/contenido-Providers/proveedores/grupo")
+                        b.rueda = 0.0
+                    }
+                    b.mesa.app.tocar_proveedor(.Desplegar { clave: "compactar" })
                     b.tocar("cuerpo/pagina/contenido-Providers/proveedores/grupo/p-claudeAgent")
                     assert b.foto("$dir/detail-$tema.png", w, h)
                 } else {
                     b.ajustes("Providers")
                     assert b.foto("$dir/desktop-$tema.png", w, h)
                     assert b.foto("$dir/narrow-$tema.png", 820.0, 600.0)
+                    b.rueda = 900.0
+                    assert b.foto_sobre("$dir/advanced-$tema.png", w, h, "$LISTA_PROV/cabeza/titulo")
+                    b.rueda = 0.0
                     b.tocar("$LISTA_PROV/cabeza/nuevo")
                     assert b.foto("$dir/add-$tema.png", w, h)
                     if tema == "dark" {
@@ -581,10 +699,68 @@ test "Providers: fotos de la lista, el detalle y el alta en ventana" {
     }
 }
 
+/// Claude Code como lo cuenta T3: con versión, plan, modelos y variables.
+priv fn configuracion_claude(sesion: str, instalado: bool) -> Config fails { std.json.Bad } {
+    let auth = if sesion == "authenticated" { r#"{"status":"authenticated","label":"Max","email":"ada.lovelace@example.com","canLogout":true}"# } else { "{\"status\":${js(sesion)}}" }
+    let proveedor = "{\"driver\":\"claudeAgent\",\"instanceId\":\"work\",\"displayName\":\"Claude Code\",\"enabled\":true,\"installed\":$instalado,\"status\":${js(if sesion == "authenticated" { "ready" } else { "error" })},\"installedVersion\":${js(if instalado { "2.1.42" } else { "" })},\"auth\":$auth,\"setup\":{\"canInstall\":true,\"canAuthenticate\":true},\"models\":[{\"slug\":\"claude-fable-5-2\",\"name\":\"Claude Fable 5.2\"},{\"slug\":\"claude-opus-5-6\",\"name\":\"Claude Opus 5.6\"},{\"slug\":\"claude-sonnet-5-6\",\"name\":\"Claude Sonnet 5.6\"},{\"slug\":\"claude-haiku-5-5\",\"name\":\"Claude Haiku 5.5\"}]}"
+    leer_config(cur("{\"providers\":[$proveedor,{\"driver\":\"codex\",\"instanceId\":\"codex\",\"displayName\":\"Codex\",\"enabled\":true,\"installed\":true,\"status\":\"ready\",\"installedVersion\":\"0.98.0\",\"auth\":{\"status\":\"authenticated\",\"label\":\"Plus\"},\"models\":[]}],\"settings\":{\"providerModelPreferences\":{\"work\":{\"hiddenModels\":[\"claude-haiku-5-5\"]}},\"providerInstances\":{\"work\":{\"driver\":\"claudeAgent\",\"displayName\":\"Claude Code\",\"enabled\":true,\"usageAccess\":\"allowed\",\"environment\":[{\"name\":\"ANTHROPIC_API_KEY\",\"value\":\"\",\"sensitive\":true,\"valueRedacted\":true}],\"config\":{}}}}}"))?
+}
+
+test "Providers: fotos de la cuenta y la instalación en cada paso" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let dir = std.sys.Env.var("T4_FOTOS_CUENTA") ?? return
+        let acceso = "{\"instanceId\":\"work\",\"phase\":\"waiting\",\"flowId\":\"f\",\"message\":\"Complete sign-in to continue.\",\"interaction\":"
+        for tema in ["dark", "light"] { for movil in [false, true] {
+            for estado in ["oauth", "oauth-filled", "device", "terminal", "credentials", "failed", "methods", "signed-in", "not-installed", "downloading", "models"] {
+                let b = if movil { celular("") } else { banco_configurado()? }
+                b.mesa.app.oscuro = tema == "dark"
+                b.avisar(.AccesoEquipos { acceso: .Some(AccesoEquipos { ajustes: true, proveedores: true, permisos: ["orchestration:read"] }) })
+                let sin_programa = estado is "not-installed" | "downloading"
+                let c = configuracion_claude(if estado is "signed-in" | "models" { "authenticated" } else { "unauthenticated" }, !sin_programa)?
+                if estado == "signed-in" { c.proveedores[0].programa.ultima = "2.1.50" }
+                b.avisar(.Configurado { config: c })
+                b.vincular("s2", "cachyos")
+                if movil {
+                    b.tocar("cuerpo/barra/paginas/Settings")
+                    b.tocar("cuerpo/pagina/indice/grupo/Providers")
+                    b.tocar("cuerpo/pagina/contenido-Providers/proveedores/grupo/p-work")
+                } else { b.ajustes("Providers") }
+                let valor = match estado {
+                    "oauth" | "oauth-filled" => "$acceso$OAUTH_CLAUDE}",
+                    "device" => "$acceso{\"type\":\"deviceCode\",\"id\":\"d\",\"url\":\"https://auth.openai.com/codex/device\",\"userCode\":\"WDJB-MJHT\"}}",
+                    "terminal" => "$acceso{\"type\":\"terminal\",\"id\":\"t\",\"output\":\"Choose how to sign in\\r\\n> 1. Browser\\r\\n  2. API key\\r\\n\\r\\nVisit https://example.org/login\\r\\n\"}}",
+                    "credentials" => "$acceso{\"type\":\"credentials\",\"id\":\"c\",\"fields\":[{\"name\":\"project\",\"label\":\"Project ID\",\"secret\":false},{\"name\":\"key\",\"label\":\"API key\",\"secret\":true}]}}",
+                    "failed" => r#"{"instanceId":"work","phase":"failed","message":"The sign-in code expired. Start again.","methods":[]}"#,
+                    "methods" => r#"{"instanceId":"work","phase":"idle","methods":[{"id":"max","name":"Claude subscription"},{"id":"console","name":"Anthropic Console"}]}"#,
+                    "signed-in" | "models" | "not-installed" => r#"{"driver":"claudeAgent","phase":"idle","totalBytes":null}"#,
+                    "downloading" => r#"{"driver":"claudeAgent","phase":"downloading","operationId":"a","downloadedBytes":12400000,"totalBytes":29500000}"#,
+                    _ => "",
+                }
+                let instala = sin_programa || estado is "signed-in" | "models"
+                if !valor.is_empty() { b.avisar(.Dato { de: .PrepararProveedor { vuelta: b.mesa.app.conf.instancia.vuelta, instalacion: instala, actualizar: false }, valor, error: "" }) }
+                if estado == "oauth-filled" { actualizar(mut b.mesa.app, prov(.Escribir { clave: "acceso-0", texto: "aB3dE6gH9kL2mN5pQ8rS" })) }
+                if estado == "methods" { actualizar(mut b.mesa.app, prov(.Desplegar { clave: "metodo" })) }
+                let (nombre, w, h) = if movil { ("mobile", 390.0f32, 820.0f32) } else { ("desktop", 1200.0f32, 780.0f32) }
+                let detalle = if movil { "cuerpo/pagina/editor/detalle-work" } else { "$LISTA_PROV/grupo/editor/detalle-work" }
+                if estado == "models" { b.rueda = if movil { 1100.0 } else { 700.0 } }
+                assert b.foto_sobre("$dir/$nombre-$estado-$tema.png", w, h, if estado == "models" { detalle } else { "" })
+                b.rueda = 0.0
+                if estado is "oauth" | "not-installed" {
+                    // Recién creada, la misma fila va en la hoja del alta.
+                    b.mesa.app.modal = .Proveedor
+                    assert b.foto("$dir/$nombre-setup-$estado-$tema.png", w, h)
+                    b.mesa.app.modal = .Ninguno
+                }
+                if estado == "oauth" && !movil { assert b.foto("$dir/narrow-$estado-$tema.png", 820.0, 600.0) }
+            }
+        } }
+    }
+}
+
 test "Providers: copiar el enlace da consentimiento sin abrir el navegador" {
     provide { std.sys.Host } {
         let b = banco_de_acceso(r#"{"type":"browser","id":"i","url":"https://example.org/login","requiresConsent":true}"#)?
-        b.tocar("$EDITOR_PROV/enlace/copiar")
+        b.tocar("$EDITOR_PROV/cuenta/controles/copiar")
         assert b.mesa.app.modal is .Ninguno && b.mesa.app.copiar == "https://example.org/login"
         assert b.preguntado() == [("provider.auth.respond", r#"{"instanceId":"work","flowId":"f","interactionId":"i","response":{"type":"browser","action":"accept"}}"#)]
         let de = Consulta.PrepararProveedor { vuelta: b.mesa.app.conf.instancia.vuelta, instalacion: false, actualizar: false }
@@ -606,13 +782,14 @@ test "Providers: confirmar y cancelar en la misma fila antes de salir o borrar l
                 let de = Consulta.PrepararProveedor { vuelta: b.mesa.app.conf.instancia.vuelta, instalacion: true, actualizar: false }
                 b.avisar(.Dato { de, valor: r#"{"driver":"muse","phase":"idle","canRemove":true,"installedVersion":"1.0"}"#, error: "" })
             }
-            let accion = if quitar { "borrar-programa" } else { "cuenta/salir" }
-            b.tocar("$EDITOR_PROV/$accion")
+            let fila = if quitar { "$EDITOR_PROV/instalacion/controles" } else { "$EDITOR_PROV/cuenta/controles" }
+            let accion = if quitar { "$fila/borrar-programa" } else { "$fila/salir" }
+            b.tocar(accion)
             assert b.mesa.app.modal is .Ninguno && b.preguntado().is_empty()
-            b.tocar("$EDITOR_PROV/confirmacion/cancelar")
-            assert b.se_ve("$EDITOR_PROV/$accion") && b.preguntado().is_empty()
-            b.tocar("$EDITOR_PROV/$accion")
-            b.tocar("$EDITOR_PROV/confirmacion/confirmar")
+            b.tocar("$fila/cancelar")
+            assert b.se_ve(accion) && b.preguntado().is_empty()
+            b.tocar(accion)
+            b.tocar("$fila/confirmar")
             let metodo = if quitar { "provider.install.remove" } else { "provider.auth.logout" }
             assert b.preguntado() == [(metodo, r#"{"instanceId":"work"}"#)]
         }
@@ -638,48 +815,71 @@ test "Providers: alta en el celular abre la cuenta y vuelve a la lista sin otra 
         let panel = "$ALTA_PROV/preparacion"
         let de = Consulta.PrepararProveedor { vuelta: b.mesa.app.conf.instancia.vuelta, instalacion: false, actualizar: false }
         b.avisar(.Dato { de, valor: "{\"instanceId\":\"$id\",\"phase\":\"waiting\",\"flowId\":\"f\",\"interaction\":{\"type\":\"browser\",\"id\":\"i\",\"url\":\"https://example.org/\",\"acceptsCallback\":true}}", error: "" })
-        assert b.se_ve("$panel/acceso-0") && b.campos_que_estan().contains(.Proveedor { clave: "acceso-0" })
+        assert b.se_ve("$panel/formulario/acceso-0") && b.campos_que_estan().contains(.Proveedor { clave: "acceso-0" })
         b.tocar("$ALTA_PROV/acciones/terminar")
         assert b.mesa.app.editando_proveedor() && b.mesa.app.modal is .Ninguno
         assert b.atras() && !b.mesa.app.preparando_proveedor() && b.se_ve("cuerpo/pagina/contenido-Providers/proveedores/grupo/p-$id")
     }
 }
 
-test "Providers: General, cierre, clic afuera, Escape y Atrás retienen el borrador" {
+test "Providers: General, cierre, clic afuera, Escape, Atrás y otra cuenta guardan lo escrito y dejan salir" {
     provide { std.sys.Host } {
-        let b = banco_configurado()?
-        b.avisar(.Configurado { config: configuracion_muse()? })
-        b.ajustes("Providers")
-        let panel = "$LISTA_PROV/grupo/editor"
-        let detalle = "$panel/detalle-work"
-        b.escribir("$detalle/campo-displayName/displayName", "Work", "Review")
-        b.ajustes("General")
-        assert b.mesa.app.editando_proveedor() && b.dice_en_pantalla(AVISO_PROVEEDOR)
-        b.cerrar_ajustes()
-        assert b.se_ve("$panel/acciones") && b.mesa.app.conf.instancia.escrito("displayName") == "Review"
-        b.golpe(.Down { x: 8.0, y: 8.0 })
-        b.golpe(.Up { x: 8.0, y: 8.0 })
-        assert b.mesa.app.editando_proveedor()
-        b.tocar("$panel/acciones/descartar")
-        b.tocar("$detalle/uso/cambiar")
-        b.golpe(.Key { key: .Escape })
-        assert b.mesa.app.editando_proveedor() && b.dice_en_pantalla(AVISO_PROVEEDOR)
-        b.tocar("$panel/acciones/descartar")
-        b.tocar("$detalle/m-auto/cambiar")
-        b.tocar("$detalle/m-m1/subir")
-        assert !b.se_ve("$panel/acciones") && !b.mesa.app.retiene_proveedor()
-        b.golpe(.Key { key: .Escape })
-        assert !b.mesa.app.conf.abierto
+        for salida in ["general", "cerrar", "afuera", "escape", "otra", "lista"] {
+            let b = banco_configurado()?
+            b.avisar(.Configurado { config: configuracion_muse()? })
+            b.ajustes("Providers")
+            b.escribir("$LISTA_PROV/grupo/editor/detalle-work/campo-displayName/controles/displayName", "Work", "Review")
+            match salida {
+                "general" => b.ajustes("General"),
+                "cerrar" => b.cerrar_ajustes(),
+                "afuera" => { b.golpe(.Down { x: 8.0, y: 8.0 }); b.golpe(.Up { x: 8.0, y: 8.0 }) },
+                "escape" => b.golpe(.Key { key: .Escape }),
+                "otra" => b.tocar("$LISTA_PROV/grupo/izquierda/lista/p-other"),
+                _ => b.tocar("$LISTA_PROV/grupo/izquierda/lista/p-work/cambiar"),
+            }
+            let pedidos = [p.1.clone() for p in b.preguntado() if p.0 == "server.updateSettings"]
+            assert pedidos.len() == (if salida == "lista" { 2 } else { 1 }) && pedidos[0].contains(r#""displayName":"Review""#)
+            // Apagarla parte de lo que se acaba de escribir: no lo pisa.
+            if salida == "lista" { assert pedidos[1].contains(r#""displayName":"Review""#) && pedidos[1].contains(r#""enabled":false"#) }
+            else { assert b.mesa.app.conf.instancia.id != "work" }
+        }
         let m = celular("")
         m.avisar(.AccesoEquipos { acceso: .Some(AccesoEquipos { proveedores: true }) })
         m.avisar(.Configurado { config: configuracion_muse()? })
         m.tocar("cuerpo/barra/paginas/Settings")
         m.tocar("cuerpo/pagina/indice/grupo/Providers")
         m.tocar("cuerpo/pagina/contenido-Providers/proveedores/grupo/p-work")
-        m.tocar("cuerpo/pagina/editor/detalle-work/uso/cambiar")
-        assert m.atras() && m.mesa.app.editando_proveedor() && m.dice_en_pantalla(AVISO_PROVEEDOR)
-        m.tocar("cuerpo/pagina/editor/acciones/descartar")
+        m.escribir("cuerpo/pagina/editor/detalle-work/campo-displayName/controles/displayName", "Work", "Review")
         assert m.atras() && !m.mesa.app.editando_proveedor()
+        assert m.un_guardado().contains(r#""displayName":"Review""#)
+    }
+}
+
+test "Providers: lo que está mal no frena lo demás ni deja encerrado" {
+    provide { std.sys.Host } {
+        let b = banco_configurado()?
+        b.avisar(.Configurado { config: configuracion_muse()? })
+        b.ajustes("Providers")
+        let editor = "$LISTA_PROV/grupo/editor"
+        b.tocar("$LISTA_PROV/grupo/izquierda/lista/p-other")
+        let detalle = "$editor/detalle-other"
+        b.mesa.app.ordenes.clear()
+        b.traer("$detalle/campo-autoCompactWindow/autoCompactWindow")
+        b.escribir("$detalle/campo-autoCompactWindow/autoCompactWindow", "", "5")
+        b.golpe(.Key { key: .Enter })
+        assert b.se_ve("$editor/error") && b.preguntado().is_empty()
+        b.traer("$detalle/campo-launchArgs/launchArgs")
+        b.escribir("$detalle/campo-launchArgs/launchArgs", "--foo", "--bar")
+        b.golpe(.Key { key: .Enter })
+        let carga = b.un_guardado()
+        assert carga.contains(r#""launchArgs":"--bar""#) && !carga.contains("autoCompactWindow") && b.se_ve("$editor/error")
+        let vuelta = b.mesa.app.conf.instancia.vuelta
+        b.avisar(.Dato { de: .ProveedorGuardado { vuelta }, valor: "{}", error: "" })
+        assert b.se_ve("$editor/error") && b.mesa.app.conf.instancia.escrito("autoCompactWindow") == "5"
+        b.mesa.app.ordenes.clear()
+        b.tocar("$LISTA_PROV/grupo/izquierda/lista/p-work")
+        assert b.mesa.app.conf.instancia.id == "work" && !b.se_ve("$editor/error")
+        for p in b.preguntado() { assert p.0 != "server.updateSettings" }
     }
 }
 
@@ -694,14 +894,12 @@ test "Providers: lectura, revocación y escritura de preferencias se comprueban 
         b.mesa.app.tocar_proveedor(.Subir { cual: 1 })
         b.mesa.app.tocar_proveedor(.Refrescar)
         assert !b.mesa.app.conf.instancia.modelos[0].oculto && b.mesa.app.conf.instancia.modelos[0].slug == "auto"
-        b.tocar("$LISTA_PROV/grupo/editor/detalle-work/uso/cambiar")
         b.avisar(.AccesoEquipos { acceso: .Some(AccesoEquipos {}) })
         b.mesa.app.ordenes.clear()
         let lista = "$LISTA_PROV/grupo/izquierda/lista"
         assert b.dice_en_pantalla("Limited permissions") && !b.se_ve("$lista/agregar") && !b.se_ve("$LISTA_PROV/cabeza/nuevo")
-        assert !b.se_ve("$LISTA_PROV/cabeza/actualizar") && !b.se_ve("$LISTA_PROV/grupo/editor/acciones/guardar")
+        assert !b.se_ve("$LISTA_PROV/cabeza/actualizar") && !b.se_ve("$LISTA_PROV/grupo/editor/acciones")
         b.mesa.app.tocar_proveedor(.Guardar)
-        b.mesa.app.tocar_proveedor(.Descartar)
         b.mesa.app.tocar_proveedor(.Nuevo)
         b.mesa.app.tocar_proveedor(.Elegir { tipo: "codex", local: false, gestionada: true })
         b.mesa.app.tocar_proveedor(.Escribir { clave: "displayName", texto: "Denied" })
@@ -734,26 +932,58 @@ test "Providers: el asistente guarda cada borrador y su color al volver" {
     }
 }
 
-test "Providers: teclado ACP y botones envían secuencias sin perder flechas consecutivas" {
+test "Providers: la terminal de acceso recibe el teclado, el portapapeles y no pierde teclas seguidas" {
     provide { std.sys.Host } {
         let b = banco_de_acceso(r#"{"type":"terminal","id":"t","output":"Choose one"}"#)?
         let de = Consulta.PrepararProveedor { vuelta: b.mesa.app.conf.instancia.vuelta, instalacion: false, actualizar: false }
         let valor = r#"{"instanceId":"work","phase":"waiting","flowId":"f","interaction":{"type":"terminal","id":"t","output":"Choose one"}}"#
-        b.apretar("$EDITOR_PROV/acceso-0")
-        b.golpe(.Key { key: .Up })
-        assert b.mesa.app.conf.instancia.preparacion.esperando
+        b.mesa.app.ordenes.clear()
+        b.avisar(.Dato { de: de.clone(), valor: valor.clone(), error: "" })
+        b.apretar("$TERMINAL_ACCESO/pantalla")
         b.golpe(.Key { key: .Down })
-        assert b.mesa.app.conf.instancia.preparacion.teclas.len() == 1
+        assert escrito_en_acceso(b.preguntado())?.0 == "\x1b[B" && b.mesa.app.conf.instancia.preparacion.esperando
+        // Las que siguen esperan su turno, cada una por separado.
+        b.golpe(.Key { key: .Up })
+        b.golpe(.Commit { text: "y" })
         b.golpe(.Key { key: .Enter })
-        assert b.mesa.app.conf.instancia.preparacion.teclas.len() == 2
-        for dato in ["\x1b[A", "\x1b[B", "\r", "\t", "\x03"] {
-            if dato == "\t" { b.tocar("$EDITOR_PROV/teclas/Tab") }
-            if dato == "\x03" { b.tocar("$EDITOR_PROV/teclas/Ctrl+C") }
-            let pedidos = b.preguntado()
-            assert pedidos.len() == 1 && pedidos[0].0 == "provider.auth.respond"
-            assert cur(pedidos[0].1).field("response")?.field("data")?.as_str()? == dato
+        assert b.preguntado().is_empty()
+        for dato in ["\x1b[A", "y", "\r"] {
+            b.avisar(.Dato { de: de.clone(), valor: valor.clone(), error: "" })
+            assert escrito_en_acceso(b.preguntado())?.0 == dato
+        }
+        b.avisar(.Dato { de: de.clone(), valor: valor.clone(), error: "" })
+        assert b.preguntado().is_empty()
+        for x in [(ui.KeyIn.Tab, false, "\t"), (ui.KeyIn.Char { ch: 'c' }, true, "\x03"), (ui.KeyIn.Escape, false, "\x1b")] {
+            b.golpe(.Key { key: x.0, mods: ui.Mods { ctrl: x.1 } })
+            assert escrito_en_acceso(b.preguntado())?.0 == x.2 && b.mesa.app.conf.abierto
             b.avisar(.Dato { de: de.clone(), valor: valor.clone(), error: "" })
         }
+        // Lo del portapapeles va a la que tiene el teclado, no a la del cajón.
+        b.cmd('v', false)
+        assert std.mem.take(mut b.mesa.app.consola.pegar)
+        actualizar(mut b.mesa.app, term(.Pegar { texto: "code-1" }))
+        assert escrito_en_acceso(b.preguntado())?.0 == "code-1"
+        b.avisar(.Dato { de: de.clone(), valor: valor.clone(), error: "" })
+        // Sin el teclado, lo pegado no es de ella.
+        b.golpe(.Focus { id: ui.Id.none() })
+        assert !b.mesa.app.pegar_en_acceso("code-2") && b.preguntado().is_empty()
+    }
+}
+
+test "Providers: con la terminal de acceso se sondea seguido y un sondeo viejo no relee la configuración" {
+    provide { std.sys.Host } {
+        let b = banco_de_acceso(r#"{"type":"terminal","id":"t","output":"Choose one"}"#)?
+        b.mesa.app.conf.instancia.preparacion.esperando = false
+        b.mesa.app.conf.instancia.preparacion.ecos = 0
+        b.mesa.app.ordenes.clear()
+        b.mesa.app.conf.instancia.preparacion.ultimo_sondeo = std.sys.Clock.now() - 400_000_000
+        b.mesa.app.vigilar_preparacion()
+        assert b.preguntado() == [("asomarse", "provider.auth.subscribe")]
+        let viejo = b.mesa.app.conf.instancia.preparacion.sondeo
+        b.mesa.app.tocar_proveedor(.Preparar { accion: .Tecla { dato: "a" } })
+        assert escrito_en_acceso(b.preguntado())?.0 == "a"
+        b.avisar(.Dato { de: .PrepararProveedor { vuelta: viejo, instalacion: false, actualizar: false }, valor: r#"{"instanceId":"work","phase":"idle"}"#, error: "" })
+        assert b.preguntado().is_empty() && b.mesa.app.conf.instancia.preparacion.terminal is .Some(_)
     }
 }
 
@@ -764,24 +994,35 @@ test "Providers: las preferencias se guardan aparte de las variables, los modelo
         b.ajustes("Providers")
         let editor = "$LISTA_PROV/grupo/editor"
         let detalle = "$editor/detalle-work"
-        b.tocar("$detalle/campo-displayName/color")
+        b.tocar("$detalle/campo-displayName/controles/color")
         b.tocar("$detalle/colores/#ef4444")
-        b.tocar("$detalle/entorno/agregar")
+        assert txt(cur(b.un_guardado()).field("providerInstanceMutation")?.field("instance")?, "accentColor") == "#ef4444"
+        let de = Consulta.ProveedorGuardado { vuelta: b.mesa.app.conf.instancia.vuelta }
+        b.avisar(.Dato { de: de.clone(), valor: "{}", error: "" })
+        b.mesa.app.ordenes.clear()
+        b.tocar("$detalle/entorno/controles/agregar")
         b.traer("$detalle/variable-1/nombre")
         b.escribir("$detalle/variable-1/nombre", "", "1BAD")
-        b.tocar("$editor/acciones/guardar")
+        b.golpe(.Key { key: .Enter })
         assert b.se_ve("$editor/error") && b.preguntado().is_empty()
         b.traer("$detalle/variable-1/nombre")
         b.escribir("$detalle/variable-1/nombre", "1BAD", "_TOKEN2")
-        b.tocar("$detalle/variable-1/sensible")
         b.escribir("$detalle/variable-1/valor", "", "example-only")
-        assert !b.dice_en_pantalla("example-only")
+        // Nace secreta, y el nombre ya salió al pasar al valor.
+        assert !b.dice_en_pantalla("example-only") && b.un_guardado().contains(r#""name":"_TOKEN2","value":"","sensitive":true"#)
+        b.golpe(.Key { key: .Enter })
+        b.avisar(.Dato { de: de.clone(), valor: "{}", error: "" })
+        let secreta = b.un_guardado()
+        assert secreta.contains(r#""valueRedacted":true"#) && secreta.contains(r#""name":"_TOKEN2","value":"example-only","sensitive":true"#)
+        b.avisar(.Dato { de: de.clone(), valor: "{}", error: "" })
+        assert b.dice_en_pantalla("Saved secret") && b.mesa.app.conf.instancia.entorno[1].valor.texto.is_empty() && !b.mesa.app.conf.instancia.cambio()
+        b.mesa.app.ordenes.clear()
         b.traer("$detalle/buscar/filtro")
         b.escribir("$detalle/buscar/filtro", "", "mOdEl 1")
         assert !b.se_ve("$detalle/m-auto") && b.se_ve("$detalle/m-m1")
-        b.tocar("$detalle/buscar/ocultar")
+        b.tocar("$detalle/buscar/todos")
         assert b.mesa.app.conf.instancia.modelos[0].oculto && b.mesa.app.conf.instancia.modelos[1].oculto
-        b.tocar("$detalle/buscar/mostrar")
+        b.tocar("$detalle/buscar/todos")
         assert !b.mesa.app.conf.instancia.modelos[1].oculto
         let cambios = b.preguntado()
         assert cambios.len() == 2
@@ -790,13 +1031,15 @@ test "Providers: las preferencias se guardan aparte de las variables, los modelo
             assert cambios[i].0 == "server.updateSettings"
             assert cambios[i].1 == r#"{"patch":{"setModelsHidden":[{"provider":"work","model":"auto","hidden":BOOL},{"provider":"work","model":"m1","hidden":BOOL}]}}"#.replace("BOOL", "$valor")
         }
-        b.tocar("$detalle/personalizados/agregar")
+        b.tocar("$detalle/buscar/agregar")
         b.tocar("$detalle/personalizado-0/quitar")
+        assert b.un_guardado().contains(r#""customModels":[]"#)
+        b.avisar(.Dato { de, valor: "{}", error: "" })
+        b.mesa.app.ordenes.clear()
         b.traer("$detalle/personalizado-0/modelo")
         b.escribir("$detalle/personalizado-0/modelo", "", "new-model")
-        b.tocar("$editor/acciones/guardar")
-        let envio = b.preguntado()[0].1.clone()
-        assert envio.contains(r#""valueRedacted":true"#) && envio.contains(r#""name":"_TOKEN2","value":"example-only","sensitive":true"#)
+        b.golpe(.Key { key: .Enter })
+        let envio = b.un_guardado()
         assert envio.contains(r#""customModels":["new-model"]"#) && txt(cur(envio).field("providerInstanceMutation")?.field("instance")?, "accentColor") == "#ef4444"
     }
 }
@@ -819,7 +1062,7 @@ test "Providers: diagnóstico, compatibilidad, Runtime plegable y ancho del cont
         let grupo = "$LISTA_PROV/grupo"
         let cuenta = "$grupo/seleccion/editor/detalle-codex/preparacion/cuenta"
         assert b.rect("$grupo/seleccion").y > b.rect("$grupo/p-codex").y
-        assert b.rect("$cuenta/salir").x + b.rect("$cuenta/salir").w <= b.rect(grupo).x + b.rect(grupo).w
+        assert b.rect("$cuenta/controles/salir").x + b.rect("$cuenta/controles/salir").w <= b.rect(grupo).x + b.rect(grupo).w
         assert !b.se_ve("$LISTA_PROV/equipos/fila-1")
         b.tocar("$LISTA_PROV/equipos/siguiente")
         assert !b.se_ve("$LISTA_PROV/equipos/fila-0/e-s1") && b.se_ve("$LISTA_PROV/equipos/fila-0/e-s2")
@@ -843,11 +1086,13 @@ test "Providers: aplicar preferencias al selector abierto sin guardar ni perder 
         assert b.mesa.app.modelos[0].filas[0].rotulo == "Auto"
         b.tocar("$detalle/m-auto/cambiar")
         assert [f.cual.modelo.clone() for f in b.mesa.app.modelos[0].filas] == ["m1", "custom"]
-        b.tocar("$detalle/buscar/mostrar")
-        b.tocar("$detalle/m-m1/subir")
+        // Con uno solo oculto, primero ofrece ocultar los demás.
+        b.tocar("$detalle/buscar/todos")
+        b.tocar("$detalle/buscar/todos")
+        b.tocar("$detalle/m-auto/bajar")
         assert [f.cual.modelo.clone() for f in b.mesa.app.modelos[0].filas] == ["m1", "auto", "custom"]
-        assert !b.mesa.app.retiene_proveedor() && b.preguntado().len() == 3
-        b.escribir("$detalle/campo-displayName/displayName", "Work", "Review")
+        assert b.preguntado().len() == 4
+        b.escribir("$detalle/campo-displayName/controles/displayName", "Work", "Review")
         let c = configuracion_muse()?
         c.politica.fijos = ["providerModelPreferences.work"]
         b.avisar(.Configurado { config: c })
@@ -875,7 +1120,7 @@ test "Providers: Antigravity muestra la fecha completa y rechaza los modelos per
         b.avisar(.Configurado { config: c.clone() })
         b.ajustes("Providers")
         let detalle = "$LISTA_PROV/grupo/editor/detalle-antigravity"
-        assert b.se_ve("$detalle/m-neon") && !b.se_ve("$detalle/personalizados") && !b.se_ve("$detalle/personalizado-0")
+        assert b.se_ve("$detalle/m-neon") && !b.se_ve("$detalle/buscar/agregar") && !b.se_ve("$detalle/personalizado-0")
         assert b.dice_en_pantalla("2026-12-28 rc")
         b.mesa.app.tocar_proveedor(.AgregarModelo)
         b.mesa.app.tocar_proveedor(.Escribir { clave: "propio-0", texto: "other" })
@@ -886,27 +1131,29 @@ test "Providers: Antigravity muestra la fecha completa y rechaza los modelos per
     }
 }
 
-test "Providers: Enter envía y limpia la línea de terminal, Tab y Ctrl+C funcionan con el teclado" {
+test "Providers: en el celular la terminal de acceso lleva sus teclas y el renglón que abre el teclado" {
     provide { std.sys.Host } {
-        let b = banco_de_acceso(r#"{"type":"terminal","id":"t","output":"Choose one"}"#)?
+        let b = celular("")
+        b.avisar(.AccesoEquipos { acceso: .Some(AccesoEquipos { ajustes: true, proveedores: true }) })
+        b.avisar(.Configurado { config: configuracion_de_alta("codex", "work", r#"{"driver":"codex","enabled":true}"#, true)? })
+        b.tocar("cuerpo/barra/paginas/Settings")
+        b.tocar("cuerpo/pagina/indice/grupo/Providers")
+        b.tocar("cuerpo/pagina/contenido-Providers/proveedores/grupo/p-work")
         let de = Consulta.PrepararProveedor { vuelta: b.mesa.app.conf.instancia.vuelta, instalacion: false, actualizar: false }
         let valor = r#"{"instanceId":"work","phase":"waiting","flowId":"f","interaction":{"type":"terminal","id":"t","output":"Choose one"}}"#
-        for dato in ["\t", "\x03", "continue\r", "\r", "next\r"] {
-            b.apretar("$EDITOR_PROV/acceso-0")
-            if dato == "\t" { b.golpe(.Key { key: .Tab }) }
-            else if dato == "\x03" { b.golpe(.Key { key: .Char { ch: 'c' }, mods: ui.Mods { ctrl: true } }) }
-            else if dato == "next\r" {
-                b.escribir("$EDITOR_PROV/acceso-0", "", "next")
-                b.golpe(.Key { key: .Enter })
-            } else {
-                if dato != "\r" { b.escribir("$EDITOR_PROV/acceso-0", "", "continue") }
-                b.tocar("$EDITOR_PROV/teclas/Enter")
-            }
-            let pedidos = b.preguntado()
-            assert pedidos.len() == 1 && pedidos[0].0 == "provider.auth.respond"
-            assert cur(pedidos[0].1).field("response")?.field("data")?.as_str()? == dato
-            assert b.mesa.app.conf.instancia.escrito("acceso-0").is_empty()
+        b.avisar(.Dato { de: de.clone(), valor: valor.clone(), error: "" })
+        let formulario = "cuerpo/pagina/editor/detalle-work/preparacion/formulario"
+        assert b.se_ve("$formulario/terminal") && b.campos_que_estan().contains(.Proveedor { clave: "acceso-0" })
+        for dato in ["\t", "\x03", "continue\r", "\r"] {
+            b.mesa.app.ordenes.clear()
             b.avisar(.Dato { de: de.clone(), valor: valor.clone(), error: "" })
+            if dato == "continue\r" {
+                b.traer("$formulario/linea/acceso-0")
+                b.escribir("$formulario/linea/acceso-0", "", "continue")
+                assert !b.dice_en_pantalla("continue")
+                b.golpe(.Key { key: .Enter })
+            } else { b.tocar("$formulario/teclas/${match dato { "\t" => "Tab", "\x03" => "Ctrl+C", _ => "Enter" }}") }
+            assert escrito_en_acceso(b.preguntado())?.0 == dato && b.mesa.app.conf.instancia.escrito("acceso-0").is_empty()
         }
     }
 }

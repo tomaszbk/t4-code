@@ -6,12 +6,15 @@ namespace t4
 /// Lo que ocupa el lugar del chat.
 @derive(Copy, Eq, Show) pub enum Pagina { Chat, Equipos, Consumo }
 
-@derive(Copy, Eq, Show) pub enum SeccionAjustes { General, Proveedores, Mcp, Skills, Automatizaciones, Equipos, Acceso, Archivados, Mantenimiento }
+@derive(Copy, Eq, Show) pub enum SeccionAjustes { General, Atajos, Proveedores, Mcp, Skills, Automatizaciones, Equipos, Acceso, Archivados, Mantenimiento }
 
-pub const SECCIONES_DE_AJUSTES: [SeccionAjustes; 9] = [.General, .Proveedores, .Mcp, .Skills, .Automatizaciones, .Equipos, .Acceso, .Archivados, .Mantenimiento]
+pub const SECCIONES_DE_AJUSTES: [SeccionAjustes; 10] = [.General, .Atajos, .Proveedores, .Mcp, .Skills, .Automatizaciones, .Equipos, .Acceso, .Archivados, .Mantenimiento]
+
+/// En el celular no hay atajos que cambiar.
+pub fn secciones_de_ajustes(movil: bool) -> Vec<SeccionAjustes> { [x for x in SECCIONES_DE_AJUSTES if !movil || !(x is .Atajos)] }
 
 /// La lista abierta en `Settings`, o la de los filtros de `Usage`.
-@derive(Copy, Eq, Show) pub enum Selector { Nada, Equipo, ProyectoMcp, Modelo, Permisos, EquiposDeUso, ProveedoresDeUso, Tarea { lista: ListaTarea } }
+@derive(Copy, Eq, Show) pub enum Selector { Nada, Equipo, AccionesDeEquipo, ProyectoMcp, Modelo, Permisos, EquiposDeUso, ProveedoresDeUso, Tarea { lista: ListaTarea } }
 
 /// El tamaño de la letra de toda la app; en el celular, además del que se eligió en Android.
 @derive(Copy, Eq, Show) pub enum Letra { Chica, Normal, Grande }
@@ -98,6 +101,9 @@ pub struct Configurando {
     pub fuente: EdicionFuente = EdicionFuente {}
     pub automatizaciones: PanelTareas = PanelTareas {}
     pub acceso: PanelAcceso = PanelAcceso {}
+    pub graba: GrabaAtajo = GrabaAtajo {}
+    /// De qué computadora es el menú de acciones abierto.
+    pub menu_equipo: str = ""
 }
 
 pub enum ToqueAjustes {
@@ -115,6 +121,8 @@ pub enum ToqueAjustes {
     /// Abre o cierra una lista de `General`.
     Elegir { que: Selector }
     DeEquipo { servidor: str }
+    /// El `⋯` de una computadora; el mismo otra vez lo cierra.
+    AccionesDeEquipo { servidor: str }
     Acceso { vuelta: u64, toque: ToqueAcceso }
     Modelo { servidor: str, cual: Option<Eleccion> }
     Permisos { servidor: str, modo: str }
@@ -146,6 +154,7 @@ pub enum ToqueAjustes {
     TodosLosArchivados
     Desarchivar { servidor: str, id: str }
     Version { toque: ToqueVersion }
+    Atajo { toque: ToqueAtajo }
 }
 
 /// La salida incluye el razonamiento. Se separa solo al mostrar el desglose.
@@ -454,6 +463,7 @@ pub fn App.cerrar_ajustes(mut s: App) {
     s.conf.temas = SelectorTema {}
     s.cerrar_automatizaciones()
     s.conf.intervalo = .None
+    s.conf.graba = GrabaAtajo {}
     s.conf.abierto = false
     s.conf.selector = .Nada
     s.base_dijo = ""
@@ -471,6 +481,7 @@ priv fn App.abrir_ajustes(mut s: App, seccion: Option<SeccionAjustes>) {
     s.elegir = .Nada
     if !s.movil.activo { s.por_abrir = ""; s.pagina = .Chat }
     s.conf.abierto = true
+    s.conf.graba = GrabaAtajo {}
     s.conf.selector = .Nada
     s.conf.seccion = if seccion is .None && !s.movil.activo { .Some(.General) } else { seccion }
     s.conf.ir_a = ""
@@ -487,6 +498,7 @@ priv fn App.abrir_ajustes(mut s: App, seccion: Option<SeccionAjustes>) {
 
 pub fn App.abrir_renombre(mut s: App, servidor: str) {
     let i = s.equipo(servidor) ?? return
+    s.conf.selector = .Nada
     s.renombre = Renombre { servidor: servidor.clone(), nombre: s.equipos[i].servidor.nombre.clone(), vuelta: s.renombre.vuelta + 1 }
     s.error_modal = ""
     s.modal = .RenombrarEquipo
@@ -551,6 +563,11 @@ pub fn App.tocar_ajustes(mut s: App, move t: ToqueAjustes) needs { std.sys.Fs, s
         .Cerrar => s.cerrar_ajustes(),
         .Acceso { vuelta, toque } => s.tocar_acceso(vuelta, move toque),
         .Elegir { que } => { s.conf.selector = if s.conf.selector == que { .Nada } else { que } },
+        .AccionesDeEquipo { servidor } => {
+            let abierto = s.conf.selector is .AccionesDeEquipo && s.conf.menu_equipo == servidor
+            s.conf.selector = if abierto { .Nada } else { .AccionesDeEquipo }
+            s.conf.menu_equipo = servidor
+        },
         .DeEquipo { servidor } => {
             if s.retiene_proveedor() { return }
             s.conf.intervalo = .None
@@ -626,6 +643,7 @@ pub fn App.tocar_ajustes(mut s: App, move t: ToqueAjustes) needs { std.sys.Fs, s
         .TodosLosArchivados => { s.archivados.todos = true },
         .Desarchivar { servidor, id } => s.desarchivar(servidor, id),
         .Version { toque } => s.tocar_version(toque),
+        .Atajo { toque } => s.tocar_atajo(toque),
     }
 }
 

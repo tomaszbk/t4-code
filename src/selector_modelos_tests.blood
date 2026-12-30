@@ -388,7 +388,8 @@ test "el selector de modelos busca en todas las cuentas y guarda los anteriores 
             actualizar(mut b.mesa.app, comp(.BuscarModelo { texto: "vieja" }))
             b.dibujar()
             if movil { b.tocar("$CATALOGO/hallados/m-codex-vieja") } else { b.apretar_tecla(.Enter, ui.Mods {}) }
-            assert b.mandado()[0].contains(r#""model":"vieja""#) && b.se_ve(FLOTA) != movil
+            let cambios = [x.clone() for x in b.mandado() if x.contains(" mandar ")]
+            assert cambios.len() == 1 && cambios[0].contains(r#""model":"vieja""#) && b.se_ve(FLOTA) != movil
             if !movil {
                 // Al cerrar el menú se sigue escribiendo.
                 b.golpe(.Key { key: .Escape })
@@ -449,5 +450,65 @@ test "el nombre corto del servidor prevalece en el compositor, el selector y los
             assert c.rotulo(elegir("antigravity", c.proveedores[0].modelos[i].slug)) == "Neon"
             assert b.mesa.app.modelos[0].filas[i].rotulo == "Neon" && b.mesa.app.conf.instancia.modelos[i].nombre == "Neon"
         }
+    }
+}
+
+test "Favorites marca sin elegir, conserva las opciones y separa equipos y cuentas" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-favoritos-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let ruta = tmp.join("t4.db")?
+        let b = banco_con_hilo_en(ruta)?
+        b.estirar(1160.0, 760.0)
+        let c = config_de_compositor()?
+        let luna = c.proveedores[0].modelos[0].clone()
+        c.proveedores[0].modelos.push(Modelo { slug: "sol", nombre: "GPT Sol", de_fabrica: false, ..luna.clone() })
+        b.avisar(.Configurado { config: c })
+        b.elegir_nivel("effort", "high")
+        b.tocar("$COMP/controles/selector")
+        let lista = "$CATALOGO/modelos-codex"
+        let antes = b.mesa.app.actual.clone()
+        b.mesa.app.ordenes.clear()
+        b.tocar("$lista/m-codex-luna/favorito")
+        assert b.mesa.app.actual == antes && b.se_ve("$lista/favoritos")
+        assert b.preguntado() == [("server.updateSettings", r#"{"patch":{"setModelFavorites":[{"provider":"codex","model":"luna","favorite":true}]}}"#)]
+        assert !b.mesa.app.es_favorito("s2", elegir("codex", "luna")) && !b.mesa.app.es_favorito("s1", elegir("work", "luna"))
+        actualizar(mut b.mesa.app, comp(.BuscarModelo { texto: "haiku" }))
+        b.dibujar()
+        b.tocar("$CATALOGO/hallados/m-claudeAgent-haiku/favorito")
+        assert b.mesa.app.actual == antes && b.mesa.app.busca_modelo == "haiku"
+        actualizar(mut b.mesa.app, comp(.BuscarModelo { texto: "" }))
+        b.dibujar()
+        assert b.rect("$lista/m-claudeAgent-haiku").y < b.rect("$lista/m-codex-sol").y
+        let otra = App.nueva("/h", ruta)
+        otra.cargar()
+        assert otra.es_favorito("s1", elegir("codex", "luna")) && otra.es_favorito("s1", elegir("claudeAgent", "haiku"))
+        if std.sys.Env.var("T4_CAPTURAS") is .Some(dir) { assert b.foto("$dir/model-favorites.png", 1160.0, 760.0) }
+        b.tocar("$lista/m-codex-luna/favorito")
+        assert !b.mesa.app.es_favorito("s1", elegir("codex", "luna")) && b.mesa.app.opciones_guardadas[1].eleccion.ajustes.len() > 0
+        b.tocar("$lista/m-claudeAgent-haiku/favorito")
+        assert !b.se_ve("$lista/favoritos") && b.mesa.app.actual == antes
+    }
+}
+
+test "las opciones guardadas antes de Favorites se siguen leyendo" {
+    let opciones = std.json.decode<Vec<OpcionesGuardadas>>(r#"[{"servidor":"s","eleccion":{"instancia":"codex","modelo":"luna","ajustes":[]}}]"#)?
+    assert opciones.len() == 1 && !opciones[0].favorito
+}
+
+test "Favorites lee los cambios de otra app y descarta una respuesta anterior al clic" {
+    provide { std.sys.Host } {
+        let b = banco_con_hilo()?
+        b.tocar("$COMP/controles/selector")
+        b.mesa.app.sincronizar_favoritos(b.escena.now_ns + 200_000_000)
+        let pedido = b.mesa.app.modelos[0].pedido_favoritos.clone()
+        assert b.preguntado() == [("server.getSettings", "{}")]
+        let de = Consulta.Terminales { hilo: "", script: pedido }
+        b.avisar(.Dato { de: de.clone(), valor: r#"{"favorites":[{"provider":"claudeAgent","model":"haiku"}]}"#, error: "" })
+        let lista = "$CATALOGO/modelos-codex"
+        assert b.se_ve("$lista/favoritos") && b.se_ve("$lista/m-claudeAgent-haiku")
+        b.tocar("$lista/m-codex-luna/favorito")
+        b.avisar(.Dato { de, valor: r#"{"favorites":[]}"#, error: "" })
+        assert b.mesa.app.es_favorito("s1", elegir("codex", "luna"))
     }
 }

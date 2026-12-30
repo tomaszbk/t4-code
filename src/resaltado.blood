@@ -1,0 +1,761 @@
+/// Los colores del código. Un solo recorrido por los bytes: lo que no tiene color propio no se anota.
+/// No es un compilador: con un pedazo suelto, como los que manda un agente, tiene que quedar bien igual.
+namespace t4
+
+@derive(Copy, Eq, Show) pub enum ClaseDeCodigo { Clave, Tipo, Texto, Comentario, Numero, Funcion, Propiedad, Signo, Suma, Resta, Rotulo }
+
+/// De qué byte a qué byte va, siempre en el borde de un carácter y sin encimarse con otro.
+@derive(Copy, Eq, Show) pub struct Resalte { pub desde: u64, pub hasta: u64, pub clase: ClaseDeCodigo }
+
+@derive(Copy, Eq, Show) pub enum Idioma { Ninguno, Blood, Rust, Js, Jsx, Python, Go, C, Shell, Consola, Json, Yaml, Toml, Sql, Html, Css, Markdown, Diff, Odin, Swift, Java }
+
+/// Lo que dice la cabecera de un bloque, o la extensión de un archivo.
+pub fn idioma_de(etiqueta: str) -> Idioma {
+    let n = cortar_en(cortar_en(etiqueta.trim().lower(), " ").0, ",").0
+    if n.starts_with("language-") { n = n[9..n.len()].clone() }
+    match n {
+        "blood" => .Blood,
+        "rust" | "rs" => .Rust,
+        "ts" | "typescript" | "js" | "javascript" | "mjs" | "cjs" | "mts" | "cts" | "node" => .Js,
+        "tsx" | "jsx" | "vue" | "svelte" => .Jsx,
+        "py" | "python" | "python3" | "pyi" | "rb" | "ruby" => .Python,
+        "go" | "golang" => .Go,
+        "c" | "h" | "cpp" | "cc" | "cxx" | "c++" | "hpp" | "hh" | "objc" | "objective-c" | "m" | "mm" => .C,
+        "sh" | "bash" | "zsh" | "shell" | "fish" | "dockerfile" | "makefile" | "make" | "env" => .Shell,
+        "console" | "shell-session" | "terminal" => .Consola,
+        "json" | "jsonc" | "json5" | "jsonl" => .Json,
+        "yaml" | "yml" => .Yaml,
+        "toml" | "ini" | "conf" => .Toml,
+        "sql" | "sqlite" | "postgres" | "postgresql" | "mysql" => .Sql,
+        "html" | "htm" | "xml" | "svg" | "plist" => .Html,
+        "css" | "scss" | "less" => .Css,
+        "md" | "markdown" | "mdx" => .Markdown,
+        "diff" | "patch" => .Diff,
+        "odin" => .Odin,
+        "swift" => .Swift,
+        "java" | "kotlin" | "kt" | "kts" | "scala" | "groovy" | "cs" | "csharp" | "c#" | "dart" => .Java,
+        _ => .Ninguno,
+    }
+}
+
+pub fn idioma_de_ruta(ruta: str) -> Idioma {
+    let n = nombre_de(ruta).lower()
+    if n.starts_with(".env") || n is ".zshrc" | ".bashrc" | ".zprofile" | ".profile" | "dockerfile" | "makefile" { return .Shell }
+    let i = n.rfind(".") catch { std.NotFound => return .Ninguno }
+    idioma_de(n[i + 1..n.len()])
+}
+
+/// La salida de una herramienta no dice qué es. Solo se le pone color a lo que se reconoce al empezar.
+pub fn idioma_de_salida(texto: str) -> Idioma {
+    let t = texto.trim_start()
+    if t.starts_with("diff --git ") || t.starts_with("@@ -") || (t.starts_with("--- ") && t.contains("\n+++ ")) { return .Diff }
+    if t.starts_with("<!DOCTYPE") || t.starts_with("<!doctype") || t.starts_with("<?xml") || t.starts_with("<svg") || t.starts_with("<html") { return .Html }
+    if t.starts_with("{\"") || t.starts_with("[{") || t.starts_with("[\"") { return .Json }
+    if t.starts_with("{") && byte_a(t, saltar_todo(t, 1, t.len()), t.len()) == '"' { return .Json }
+    .Ninguno
+}
+
+pub fn resaltar(idioma: Idioma, texto: str) -> Vec<Resalte> {
+    let out: Vec<Resalte> = []
+    resaltar_parte(idioma, texto, 0, texto.len(), mut out)
+    out
+}
+
+priv fn resaltar_parte(k: Idioma, t: str, desde: u64, fin: u64, mut out: Vec<Resalte>) {
+    match k {
+        .Ninguno => (),
+        .Diff => colorear_diff(t, desde, fin, mut out),
+        .Consola => colorear_consola(t, desde, fin, mut out),
+        .Shell => colorear_shell(t, desde, fin, mut out),
+        .Json => colorear_json(t, desde, fin, mut out),
+        .Yaml | .Toml => colorear_config_escrita(k, t, desde, fin, mut out),
+        .Html => colorear_html(t, desde, fin, mut out),
+        .Css => colorear_css(t, desde, fin, mut out),
+        .Markdown => colorear_markdown(t, desde, fin, mut out),
+        _ => colorear_programa(k, t, desde, fin, mut out),
+    }
+}
+
+priv fn marcar(mut out: Vec<Resalte>, desde: u64, hasta: u64, clase: ClaseDeCodigo) {
+    if hasta <= desde { return }
+    let n = out.len()
+    if n > 0 && out[n - 1].hasta == desde && out[n - 1].clase == clase { out[n - 1].hasta = hasta; return }
+    out.push(Resalte { desde, hasta, clase })
+}
+
+// --- Las letras ---
+
+priv fn es_numero(c: u8) -> bool { c >= '0' && c <= '9' }
+priv fn es_mayuscula(c: u8) -> bool { c >= 'A' && c <= 'Z' }
+/// Lo que no es ASCII va con las letras: así nunca se corta un carácter.
+priv fn es_letra(c: u8) -> bool { (c >= 'a' && c <= 'z') || es_mayuscula(c) || c == '_' || c >= 128 }
+priv fn es_de_nombre(c: u8) -> bool { es_letra(c) || es_numero(c) }
+priv fn es_aire(c: u8) -> bool { c == ' ' || c == '\t' || c == '\r' || c == '\n' }
+
+/// El byte que hay ahí, o cero.
+priv fn byte_a(b: [u8], i: u64, fin: u64) -> u8 { if i < fin { b[i] } else { 0 } }
+
+priv fn hasta_el_renglon(b: [u8], desde: u64, fin: u64) -> u64 {
+    let i = desde
+    while i < fin && b[i] != '\n' { i += 1 }
+    i
+}
+
+priv fn saltar_aire(b: [u8], desde: u64, fin: u64) -> u64 {
+    let i = desde
+    while i < fin && (b[i] == ' ' || b[i] == '\t') { i += 1 }
+    i
+}
+
+/// También los renglones.
+priv fn saltar_todo(b: [u8], desde: u64, fin: u64) -> u64 {
+    let i = desde
+    while i < fin && es_aire(b[i]) { i += 1 }
+    i
+}
+
+priv fn hasta_no_nombre(b: [u8], desde: u64, fin: u64) -> u64 {
+    let i = desde
+    while i < fin && es_de_nombre(b[i]) { i += 1 }
+    i
+}
+
+/// Dónde termina algo que cierra con `que`. Sin cierre, llega hasta el final: el agente lo está escribiendo.
+priv fn hasta_despues_de(t: str, desde: u64, fin: u64, que: str) -> u64 {
+    let i = t.find_from(que, desde) catch { std.NotFound => return fin }
+    std.num.min(i + que.len(), fin)
+}
+
+/// Dónde termina un texto que empieza en `desde`. El que no cierra en su renglón se corta ahí, para no teñir lo demás.
+priv fn fin_de_texto(b: [u8], desde: u64, fin: u64, escapa: bool, varios: bool) -> u64 {
+    let q = b[desde]
+    let i = desde + 1
+    let renglon = fin
+    while i < fin {
+        let c = b[i]
+        if c == '\\' && escapa { i += 2; continue }
+        if c == q { return i + 1 }
+        if c == '\n' {
+            if !varios { return i }
+            if renglon == fin { renglon = i }
+        }
+        i += 1
+    }
+    if varios { renglon } else { fin }
+}
+
+priv fn fin_de_numero(b: [u8], desde: u64, fin: u64) -> u64 {
+    let i = desde
+    let hexa = b[desde] == '0' && (byte_a(b, desde + 1, fin) == 'x' || byte_a(b, desde + 1, fin) == 'X')
+    while i < fin {
+        let c = b[i]
+        if (es_de_nombre(c) && c < 128) || (c == '.' && es_numero(byte_a(b, i + 1, fin))) { i += 1; continue }
+        if !hexa && (c == '-' || c == '+') && i > desde && (b[i - 1] == 'e' || b[i - 1] == 'E') && es_numero(byte_a(b, i + 1, fin)) { i += 1; continue }
+        break
+    }
+    i
+}
+
+// --- Las palabras de cada idioma ---
+
+priv fn es_clave(k: Idioma, w: str) -> bool {
+    match k {
+        .Blood => w is "namespace" | "pub" | "priv" | "fn" | "let" | "mut" | "move" | "if" | "else" | "match" | "for" | "in" | "while" | "loop" | "break" | "continue" | "return" | "struct" | "enum" | "trait" | "impl" | "const" | "type" | "where" | "needs" | "fails" | "fail" | "try" | "catch" | "provide" | "defer" | "errdefer" | "is" | "test" | "assert" | "service" | "layer" | "extern" | "view" | "linear" | "requires" | "ensures" | "region" | "from",
+        .Rust => w is "fn" | "let" | "mut" | "pub" | "if" | "else" | "match" | "for" | "in" | "while" | "loop" | "break" | "continue" | "return" | "struct" | "enum" | "trait" | "impl" | "const" | "static" | "type" | "where" | "use" | "mod" | "crate" | "super" | "self" | "async" | "await" | "move" | "ref" | "dyn" | "unsafe" | "extern" | "as" | "macro_rules" | "union",
+        .Js | .Jsx => w is "const" | "let" | "var" | "function" | "return" | "if" | "else" | "for" | "of" | "in" | "while" | "do" | "switch" | "case" | "default" | "break" | "continue" | "new" | "delete" | "typeof" | "instanceof" | "class" | "extends" | "implements" | "interface" | "type" | "enum" | "import" | "export" | "from" | "as" | "async" | "await" | "yield" | "try" | "catch" | "finally" | "throw" | "this" | "super" | "static" | "readonly" | "public" | "private" | "protected" | "abstract" | "declare" | "namespace" | "satisfies" | "keyof" | "infer" | "void" | "get" | "set" | "debugger",
+        .Python => w is "def" | "class" | "return" | "if" | "elif" | "else" | "for" | "in" | "while" | "break" | "continue" | "pass" | "import" | "from" | "as" | "with" | "try" | "except" | "finally" | "raise" | "lambda" | "yield" | "async" | "await" | "global" | "nonlocal" | "not" | "and" | "or" | "is" | "del" | "assert" | "match" | "case" | "self" | "cls" | "end" | "module" | "require" | "do" | "unless" | "then",
+        .Go => w is "package" | "import" | "func" | "return" | "if" | "else" | "for" | "range" | "switch" | "case" | "default" | "break" | "continue" | "fallthrough" | "goto" | "go" | "defer" | "select" | "chan" | "map" | "struct" | "interface" | "type" | "var" | "const",
+        .C => w is "if" | "else" | "for" | "while" | "do" | "switch" | "case" | "default" | "break" | "continue" | "return" | "goto" | "struct" | "union" | "enum" | "typedef" | "static" | "extern" | "const" | "constexpr" | "volatile" | "inline" | "register" | "sizeof" | "class" | "public" | "private" | "protected" | "virtual" | "override" | "final" | "template" | "typename" | "using" | "namespace" | "new" | "delete" | "this" | "self" | "super" | "operator" | "friend" | "explicit" | "noexcept" | "try" | "catch" | "throw" | "co_await" | "co_return" | "co_yield" | "in" | "nonatomic" | "strong" | "weak" | "copy" | "assign",
+        .Odin => w is "package" | "import" | "proc" | "return" | "if" | "else" | "for" | "in" | "not_in" | "switch" | "case" | "break" | "continue" | "fallthrough" | "defer" | "struct" | "union" | "enum" | "bit_set" | "map" | "dynamic" | "distinct" | "using" | "when" | "where" | "or_else" | "or_return" | "or_break" | "or_continue" | "cast" | "transmute" | "auto_cast" | "foreign" | "context" | "do",
+        .Swift => w is "import" | "func" | "let" | "var" | "return" | "if" | "else" | "guard" | "for" | "in" | "while" | "repeat" | "switch" | "case" | "default" | "break" | "continue" | "fallthrough" | "struct" | "class" | "enum" | "protocol" | "extension" | "actor" | "init" | "deinit" | "self" | "super" | "static" | "public" | "private" | "fileprivate" | "internal" | "open" | "final" | "override" | "mutating" | "async" | "await" | "throws" | "throw" | "try" | "catch" | "defer" | "where" | "as" | "is" | "some" | "any" | "inout" | "lazy" | "weak" | "typealias" | "associatedtype" | "do" | "get" | "set",
+        .Java => w is "package" | "import" | "class" | "interface" | "enum" | "record" | "extends" | "implements" | "public" | "private" | "protected" | "internal" | "static" | "final" | "abstract" | "sealed" | "synchronized" | "volatile" | "return" | "if" | "else" | "for" | "while" | "do" | "switch" | "case" | "default" | "break" | "continue" | "new" | "this" | "super" | "try" | "catch" | "finally" | "throw" | "throws" | "instanceof" | "var" | "val" | "fun" | "when" | "is" | "in" | "as" | "object" | "companion" | "data" | "override" | "open" | "suspend" | "lateinit" | "by" | "init" | "constructor" | "namespace" | "using" | "async" | "await" | "def" | "yield",
+        .Sql => es_clave_sql(w.lower()),
+        _ => false,
+    }
+}
+
+priv fn es_clave_sql(w: str) -> bool {
+    w is "select" | "from" | "where" | "and" | "or" | "not" | "in" | "is" | "as" | "on" | "join" | "left" | "right" | "inner" | "outer" | "full" | "cross" | "group" | "by" | "order" | "having" | "limit" | "offset" | "insert" | "into" | "values" | "update" | "set" | "delete" | "create" | "table" | "index" | "view" | "trigger" | "drop" | "alter" | "add" | "column" | "primary" | "key" | "foreign" | "references" | "unique" | "default" | "constraint" | "check" | "distinct" | "union" | "all" | "case" | "when" | "then" | "else" | "end" | "begin" | "commit" | "rollback" | "transaction" | "with" | "recursive" | "exists" | "between" | "like" | "ilike" | "asc" | "desc" | "returning" | "conflict" | "do" | "nothing" | "if" | "pragma" | "explain" | "analyze" | "using" | "over" | "partition"
+}
+
+priv fn es_constante(w: str) -> bool { w is "true" | "false" | "null" | "nil" | "None" | "True" | "False" | "undefined" | "NaN" | "nullptr" | "YES" | "NO" | "NULL" | "iota" }
+
+priv fn es_tipo_simple(k: Idioma, w: str) -> bool {
+    match k {
+        .Blood | .Rust | .Odin | .Go => w is "u8" | "u16" | "u32" | "u64" | "u128" | "usize" | "i8" | "i16" | "i32" | "i64" | "i128" | "isize" | "f32" | "f64" | "bool" | "str" | "char" | "int" | "uint" | "int8" | "int16" | "int32" | "int64" | "uint8" | "uint16" | "uint32" | "uint64" | "float32" | "float64" | "string" | "cstring" | "byte" | "rune" | "error" | "any" | "uintptr" | "rawptr",
+        .Js | .Jsx => w is "string" | "number" | "boolean" | "unknown" | "never" | "any" | "object" | "symbol" | "bigint",
+        .Python => w is "int" | "str" | "float" | "bool" | "bytes" | "list" | "dict" | "set" | "tuple" | "object",
+        .C => w is "int" | "char" | "void" | "float" | "double" | "long" | "short" | "unsigned" | "signed" | "bool" | "auto" | "id" | "instancetype" || w.ends_with("_t"),
+        .Java => w is "int" | "char" | "void" | "float" | "double" | "long" | "short" | "boolean" | "byte" | "string" | "bool",
+        .Sql => w.lower() is "integer" | "int" | "bigint" | "smallint" | "text" | "varchar" | "char" | "boolean" | "real" | "blob" | "numeric" | "decimal" | "timestamp" | "timestamptz" | "date" | "uuid" | "jsonb" | "json" | "serial",
+        _ => false,
+    }
+}
+
+// --- Los idiomas que se parecen a C ---
+
+priv fn colorear_programa(k: Idioma, t: str, desde: u64, fin: u64, mut out: Vec<Resalte>) {
+    let b: [u8] = t
+    let i = desde
+    // El último byte que no era aire, y si en este renglón todavía no hubo nada.
+    let antes: u8 = 0
+    let primero = true
+    // Lo que sigue a `fn` es un nombre aunque no tenga paréntesis.
+    let define = false
+    let etiqueta = false
+    let js = k is .Js | .Jsx
+    let barras = !(k is .Python | .Sql)
+    while i < fin {
+        let c = b[i]
+        if es_aire(c) {
+            if c == '\n' { primero = true }
+            i += 1
+            continue
+        }
+        let sigue = byte_a(b, i + 1, fin)
+        let empieza = primero
+        primero = false
+        if (barras && c == '/' && sigue == '/') || (k is .Python && c == '#') || (k is .Sql && c == '-' && sigue == '-') {
+            let j = hasta_el_renglon(b, i, fin)
+            marcar(mut out, i, j, .Comentario)
+            i = j
+            continue
+        }
+        if !(k is .Python) && c == '/' && sigue == '*' {
+            let j = hasta_despues_de(t, i + 2, fin, "*/")
+            marcar(mut out, i, j, .Comentario)
+            i = j
+            continue
+        }
+        if k is .C && c == '#' && empieza {
+            let j = hasta_no_nombre(b, saltar_aire(b, i + 1, fin), fin)
+            marcar(mut out, i, j, .Clave)
+            let a = saltar_aire(b, j, fin)
+            if byte_a(b, a, fin) == '<' {
+                j = a
+                while j < fin && b[j] != '>' && b[j] != '\n' { j += 1 }
+                if byte_a(b, j, fin) == '>' { j += 1 }
+                marcar(mut out, a, j, .Texto)
+            }
+            i = j
+            antes = '#'
+            continue
+        }
+        if (c == '"' || (c == '\'' && k is .Python)) && sigue == c && byte_a(b, i + 2, fin) == c && k is .Python | .Swift | .Java {
+            let j = hasta_despues_de(t, i + 3, fin, if c == '"' { "\"\"\"" } else { "'''" })
+            marcar(mut out, i, j, .Texto)
+            i = j
+            antes = c
+            continue
+        }
+        // El apóstrofo de una palabra, en el texto de un JSX, no abre nada.
+        let suelto = c == '\'' && js && i > desde && es_de_nombre(b[i - 1])
+        if (c == '"' || (c == '\'' && k is .Python | .Js | .Jsx | .Sql)) && !suelto {
+            let j = fin_de_texto(b, i, fin, !(k is .Sql), k is .Sql)
+            marcar(mut out, i, j, .Texto)
+            i = j
+            antes = c
+            continue
+        }
+        if c == '`' && (js || k is .Go | .Odin | .Sql) {
+            let j = hasta_despues_de(t, i + 1, fin, "`")
+            // Uno con escapes sigue hasta el que cierra de verdad.
+            while js && j < fin && b[j - 2] == '\\' { j = hasta_despues_de(t, j, fin, "`") }
+            marcar(mut out, i, j, if k is .Sql { .Propiedad } else { .Texto })
+            i = j
+            antes = c
+            continue
+        }
+        if c == '\'' && k is .Blood | .Rust | .Go | .C | .Odin | .Java {
+            let j = i + 1
+            if sigue == '\\' {
+                j += 2
+                while j < fin && b[j] != '\'' && b[j] != '\n' && j < i + 14 { j += 1 }
+            } else {
+                j += 1
+                while j < fin && b[j] >= 128 && b[j] < 192 { j += 1 }
+            }
+            if byte_a(b, j, fin) == '\'' {
+                marcar(mut out, i, j + 1, .Texto)
+                i = j + 1
+            } else if k is .Rust && es_letra(sigue) {
+                j = hasta_no_nombre(b, i + 1, fin)
+                marcar(mut out, i, j, .Tipo)
+                i = j
+            } else { i += 1 }
+            antes = '\''
+            continue
+        }
+        if es_numero(c) {
+            let j = fin_de_numero(b, i, fin)
+            marcar(mut out, i, j, .Numero)
+            i = j
+            antes = '0'
+            continue
+        }
+        if c == '@' && (es_letra(sigue) || (sigue == '"' && k is .C)) {
+            let j = if sigue == '"' { fin_de_texto(b, i + 1, fin, true, false) } else { hasta_no_nombre(b, i + 1, fin) }
+            marcar(mut out, i, j, if sigue == '"' { .Texto } else if k is .C { .Clave } else { .Funcion })
+            i = j
+            antes = '@'
+            continue
+        }
+        if es_letra(c) || (c == '$' && js && es_letra(sigue)) {
+            let j = hasta_no_nombre(b, i + 1, fin)
+            // `r#"…"#`, y los prefijos de Python.
+            if c == 'r' && j == i + 1 && k is .Rust | .Blood && (byte_a(b, j, fin) == '"' || (byte_a(b, j, fin) == '#' && (byte_a(b, j + 1, fin) == '"' || byte_a(b, j + 1, fin) == '#'))) {
+                let cierra = "\""
+                while byte_a(b, j, fin) == '#' { cierra.push("#"); j += 1 }
+                j = hasta_despues_de(t, j + 1, fin, cierra)
+                marcar(mut out, i, j, .Texto)
+                i = j
+                antes = '"'
+                continue
+            }
+            if k is .Python && j <= i + 2 && (byte_a(b, j, fin) == '"' || byte_a(b, j, fin) == '\'') {
+                marcar(mut out, i, j, .Texto)
+                i = j
+                continue
+            }
+            let w: view str = t[i..j]
+            let pega = byte_a(b, j, fin)
+            let llama = pega == '('
+            let clase: Option<ClaseDeCodigo> = .None
+            let punto = antes == '.' && i > desde && b[i - 1] == '.'
+            if etiqueta && pega == '=' && byte_a(b, j + 1, fin) is '"' | '{' | '\'' { clase = .Some(.Numero) }
+            else if k is .Rust && pega == '!' && byte_a(b, j + 1, fin) != '=' { j += 1; clase = .Some(.Funcion) }
+            else if punto && !es_mayuscula(c) { clase = .Some(if llama { .Funcion } else { .Propiedad }) }
+            else if es_constante(w) { clase = .Some(.Numero) }
+            else if es_clave(k, w) && !(js && pega == ':') { clase = .Some(.Clave) }
+            else if define { clase = .Some(if pega == '.' { .Tipo } else { .Funcion }) }
+            else if es_tipo_simple(k, w) { clase = .Some(.Tipo) }
+            else if es_mayuscula(c) {
+                // TODO_EN_MAYUSCULAS es una constante; con minúsculas, un tipo. Una función de C o Go también puede empezar así.
+                let baja = for q in b[i..j] { if q >= 'a' && q <= 'z' { break true } } else { false }
+                clase = .Some(if !baja && j > i + 1 { .Numero } else if llama && k is .Go | .C { .Funcion } else { .Tipo })
+            }
+            else if llama { clase = .Some(.Funcion) }
+            else if pega == ':' && byte_a(b, j + 1, fin) != ':' && !(k is .C | .Python | .Sql) && (empieza || antes == '{' || antes == ',' || antes == '(' || antes == '|') { clase = .Some(.Propiedad) }
+            else if pega == '?' && byte_a(b, j + 1, fin) == ':' { clase = .Some(.Propiedad) }
+            define = w is "fn" | "func" | "function" | "def" | "fun"
+            if clase is .Some(x) { marcar(mut out, i, j, x) }
+            i = j
+            // Después de una palabra clave, `<` sí puede abrir una etiqueta.
+            antes = if clase is .Some(.Clave) { ' ' } else { 'a' }
+            continue
+        }
+        if k is .Jsx && c == '<' && (sigue == '/' || ((es_letra(sigue) || sigue == '>') && (i == desde || es_aire(b[i - 1]) || !(antes is 'a' | ')' | ']' | '0')))) {
+            let a = if sigue == '/' { i + 2 } else { i + 1 }
+            marcar(mut out, i, a, .Signo)
+            let j = a
+            while j < fin && (es_de_nombre(b[j]) || b[j] == '.' || b[j] == '-') { j += 1 }
+            marcar(mut out, a, j, .Propiedad)
+            etiqueta = true
+            i = j
+            antes = '<'
+            continue
+        }
+        if c == '>' && etiqueta && antes != '=' { etiqueta = false }
+        define = false
+        marcar(mut out, i, i + 1, .Signo)
+        antes = c
+        i += 1
+    }
+}
+
+// --- La consola ---
+
+priv fn es_clave_shell(w: str) -> bool { w is "if" | "then" | "else" | "elif" | "fi" | "for" | "while" | "until" | "do" | "done" | "case" | "esac" | "in" | "function" | "return" | "export" | "local" | "readonly" | "declare" | "set" | "unset" | "source" | "alias" | "exec" | "eval" | "trap" | "exit" | "FROM" | "RUN" | "COPY" | "WORKDIR" | "ENV" | "EXPOSE" | "CMD" | "ENTRYPOINT" | "ARG" | "ADD" }
+
+/// Lo que va detrás de estas también es una orden.
+priv fn sigue_orden(w: str) -> bool { w is "if" | "then" | "else" | "elif" | "while" | "until" | "do" | "exec" | "eval" | "sudo" | "time" | "env" | "nohup" | "xargs" | "RUN" | "CMD" | "ENTRYPOINT" }
+
+priv fn colorear_shell(t: str, desde: u64, fin: u64, mut out: Vec<Resalte>) {
+    let b: [u8] = t
+    let i = desde
+    let orden = true
+    while i < fin {
+        let c = b[i]
+        if c == '\n' { orden = true; i += 1; continue }
+        if es_aire(c) { i += 1; continue }
+        if c == '#' && (i == desde || es_aire(b[i - 1])) {
+            let j = hasta_el_renglon(b, i, fin)
+            marcar(mut out, i, j, .Comentario)
+            i = j
+            continue
+        }
+        if c == '\\' {
+            // Sigue la misma orden en el otro renglón.
+            i = std.num.min(i + 2, fin)
+            while i < fin && b[i] >= 128 && b[i] < 192 { i += 1 }
+            continue
+        }
+        if c == '"' || c == '\'' {
+            let j = fin_de_texto(b, i, fin, c == '"', true)
+            marcar(mut out, i, j, .Texto)
+            i = j
+            orden = false
+            continue
+        }
+        if c == '$' {
+            let sigue = byte_a(b, i + 1, fin)
+            if sigue == '(' {
+                marcar(mut out, i, i + 2, .Signo)
+                orden = true
+                i += 2
+                continue
+            }
+            let j = i + 1
+            if sigue == '{' {
+                while j < fin && b[j] != '}' && b[j] != '\n' { j += 1 }
+                if byte_a(b, j, fin) == '}' { j += 1 }
+            } else if es_letra(sigue) { j = hasta_no_nombre(b, j, fin) }
+            else if sigue > ' ' && sigue < 128 { j += 1 }
+            marcar(mut out, i, j, .Tipo)
+            i = j
+            orden = false
+            continue
+        }
+        if c is '|' | '&' | ';' | '(' | ')' | '<' | '>' | '`' | '{' | '}' {
+            marcar(mut out, i, i + 1, .Signo)
+            if !(c is '<' | '>' | ')' | '}') { orden = true }
+            i += 1
+            continue
+        }
+        let j = i
+        while j < fin && !es_aire(b[j]) && !(b[j] is '|' | '&' | ';' | '(' | ')' | '<' | '>' | '`' | '"' | '\'' | '$' | '\\' | '=') { j += 1 }
+        let w: view str = t[i..j]
+        if byte_a(b, j, fin) == '=' {
+            if orden && es_letra(c) && hasta_no_nombre(b, i, fin) == j {
+                // `VARIABLE=valor`, y después puede venir la orden.
+                marcar(mut out, i, j, .Propiedad)
+                marcar(mut out, j, j + 1, .Signo)
+                i = j + 1
+                while i < fin && !es_aire(b[i]) && !(b[i] is '"' | '\'' | '$' | ';' | '&' | '|' | '(' | ')' | '`') { i += 1 }
+                continue
+            }
+            if c == '-' { marcar(mut out, i, j, .Propiedad) }
+            i = j + 1
+            orden = false
+            continue
+        }
+        if j == i { i += 1; continue }
+        let numero = for q in b[i..j] { if !es_numero(q) { break false } } else { true }
+        if orden && es_clave_shell(w) { marcar(mut out, i, j, .Clave); orden = sigue_orden(w) }
+        else if c == '-' && !orden { marcar(mut out, i, j, .Propiedad) }
+        else if orden { marcar(mut out, i, j, .Funcion); orden = sigue_orden(w) }
+        else if w is "in" | "do" | "then" { marcar(mut out, i, j, .Clave) }
+        else if numero { marcar(mut out, i, j, .Numero) }
+        i = j
+    }
+}
+
+/// Solo es código lo que sigue al `$`; lo demás es lo que contestó.
+priv fn colorear_consola(t: str, desde: u64, fin: u64, mut out: Vec<Resalte>) {
+    let b: [u8] = t
+    let i = desde
+    while i < fin {
+        let j = hasta_el_renglon(b, i, fin)
+        let a = saltar_aire(b, i, j)
+        if byte_a(b, a, j) is '$' | '%' && byte_a(b, a + 1, j) == ' ' {
+            marcar(mut out, a, a + 1, .Signo)
+            colorear_shell(t, a + 2, j, mut out)
+        }
+        i = j + 1
+    }
+}
+
+// --- Los datos ---
+
+priv fn colorear_json(t: str, desde: u64, fin: u64, mut out: Vec<Resalte>) {
+    let b: [u8] = t
+    let i = desde
+    while i < fin {
+        let c = b[i]
+        if es_aire(c) { i += 1; continue }
+        let j = i + 1
+        if c == '"' || c == '\'' {
+            j = fin_de_texto(b, i, fin, true, false)
+            marcar(mut out, i, j, if byte_a(b, saltar_aire(b, j, fin), fin) == ':' { .Propiedad } else { .Texto })
+        } else if c == '/' && byte_a(b, j, fin) == '/' {
+            j = hasta_el_renglon(b, i, fin)
+            marcar(mut out, i, j, .Comentario)
+        } else if c == '/' && byte_a(b, j, fin) == '*' {
+            j = hasta_despues_de(t, i + 2, fin, "*/")
+            marcar(mut out, i, j, .Comentario)
+        } else if es_numero(c) || (c == '-' && es_numero(byte_a(b, j, fin))) {
+            j = fin_de_numero(b, if c == '-' { j } else { i }, fin)
+            marcar(mut out, i, j, .Numero)
+        } else if es_letra(c) {
+            j = hasta_no_nombre(b, i, fin)
+            if es_constante(t[i..j]) { marcar(mut out, i, j, .Numero) } else if byte_a(b, saltar_aire(b, j, fin), fin) == ':' { marcar(mut out, i, j, .Propiedad) }
+        } else { marcar(mut out, i, j, .Signo) }
+        i = j
+    }
+}
+
+/// YAML y TOML: de a un renglón, la clave y después su valor.
+priv fn colorear_config_escrita(k: Idioma, t: str, desde: u64, fin: u64, mut out: Vec<Resalte>) {
+    let b: [u8] = t
+    let i = desde
+    while i < fin {
+        let z = hasta_el_renglon(b, i, fin)
+        let a = saltar_aire(b, i, z)
+        while k is .Yaml && byte_a(b, a, z) == '-' && (a + 1 == z || b[a + 1] == ' ') {
+            marcar(mut out, a, a + 1, .Signo)
+            a = saltar_aire(b, a + 1, z)
+        }
+        if k is .Toml && byte_a(b, a, z) == '[' {
+            let j = a
+            while j < z && b[j] != ']' { j += 1 }
+            while j < z && b[j] == ']' { j += 1 }
+            marcar(mut out, a, j, .Tipo)
+            a = j
+        } else {
+            let j = a
+            while j < z && !(b[j] is ':' | '=' | '#' | '{' | '[' | '"' | '\'') { j += 1 }
+            let separa = if k is .Yaml { byte_a(b, j, z) == ':' && (j + 1 == z || es_aire(b[j + 1])) } else { byte_a(b, j, z) == '=' }
+            if separa {
+                let r = j
+                while r > a && es_aire(b[r - 1]) { r -= 1 }
+                marcar(mut out, a, r, .Propiedad)
+                marcar(mut out, j, j + 1, .Signo)
+                a = j + 1
+            }
+        }
+        while a < z {
+            let c = b[a]
+            let j = a + 1
+            if es_aire(c) { a = j; continue }
+            if c == '#' && (a == i || es_aire(b[a - 1])) { j = z; marcar(mut out, a, j, .Comentario) }
+            else if c == '"' || c == '\'' {
+                j = fin_de_texto(b, a, z, c == '"', false)
+                marcar(mut out, a, j, if byte_a(b, j, z) == ':' { .Propiedad } else { .Texto })
+            }
+            else if c is '{' | '}' | '[' | ']' | ',' | ':' | '=' | '|' | '>' | '&' | '*' { marcar(mut out, a, j, .Signo) }
+            else {
+                while j < z && !es_aire(b[j]) && !(b[j] is ',' | ']' | '}' | '=') { j += 1 }
+                let w: view str = t[a..j]
+                let numero = es_numero(c) || (c == '-' && es_numero(byte_a(b, a + 1, z)))
+                if (es_constante(w) || w is "yes" | "no" | "on" | "off" | "~") || (numero && saltar_aire(b, j, z) >= z || numero && byte_a(b, j, z) is ',' | ']' | '}') { marcar(mut out, a, j, .Numero) }
+                else if byte_a(b, saltar_aire(b, j, z), z) == '=' { marcar(mut out, a, j, .Propiedad) }
+            }
+            a = j
+        }
+        i = z + 1
+    }
+}
+
+// --- Las páginas ---
+
+priv fn colorear_html(t: str, desde: u64, fin: u64, mut out: Vec<Resalte>) {
+    let b: [u8] = t
+    let i = desde
+    while i < fin {
+        let c = b[i]
+        let sigue = byte_a(b, i + 1, fin)
+        if c == '<' && sigue == '!' {
+            let nota = byte_a(b, i + 2, fin) == '-'
+            let j = hasta_despues_de(t, i, fin, if nota { "-->" } else { ">" })
+            marcar(mut out, i, j, .Comentario)
+            i = j
+            continue
+        }
+        if c == '&' {
+            let j = i + 1
+            while j < fin && j < i + 10 && (es_de_nombre(b[j]) || b[j] == '#') { j += 1 }
+            if byte_a(b, j, fin) == ';' { marcar(mut out, i, j + 1, .Numero); i = j + 1 } else { i += 1 }
+            continue
+        }
+        if c != '<' || !(es_letra(sigue) || sigue is '/' | '?') { i += 1; continue }
+        let a = if es_letra(sigue) { i + 1 } else { i + 2 }
+        marcar(mut out, i, a, .Signo)
+        let j = a
+        while j < fin && (es_de_nombre(b[j]) || b[j] is '-' | ':' | '.') { j += 1 }
+        marcar(mut out, a, j, .Propiedad)
+        let nombre = t[a..j].lower()
+        while j < fin && b[j] != '>' {
+            let q = b[j]
+            if q == '"' || q == '\'' {
+                let z = fin_de_texto(b, j, fin, false, true)
+                marcar(mut out, j, z, .Texto)
+                j = z
+            } else if es_letra(q) || q == '@' || q == ':' {
+                let z = j + 1
+                while z < fin && (es_de_nombre(b[z]) || b[z] is '-' | ':' | '.' | '@') { z += 1 }
+                marcar(mut out, j, z, .Funcion)
+                j = z
+            } else {
+                if !es_aire(q) { marcar(mut out, j, j + 1, .Signo) }
+                j += 1
+            }
+        }
+        if j < fin { marcar(mut out, j, j + 1, .Signo); j += 1 }
+        i = j
+        if sigue != '/' && nombre is "script" | "style" {
+            let z = t.find_from("</$nombre", i) catch { std.NotFound => fin }
+            z = std.num.min(z, fin)
+            resaltar_parte(if nombre == "script" { .Js } else { .Css }, t, i, z, mut out)
+            i = z
+        }
+    }
+}
+
+priv fn colorear_css(t: str, desde: u64, fin: u64, mut out: Vec<Resalte>) {
+    let b: [u8] = t
+    let i = desde
+    let hondo: u64 = 0
+    let valor = false
+    let antes: u8 = '{'
+    while i < fin {
+        let c = b[i]
+        let sigue = byte_a(b, i + 1, fin)
+        if es_aire(c) { i += 1; continue }
+        let j = i + 1
+        if c == '/' && sigue == '*' {
+            j = hasta_despues_de(t, i + 2, fin, "*/")
+            marcar(mut out, i, j, .Comentario)
+            i = j
+            continue
+        }
+        if c == '"' || c == '\'' {
+            j = fin_de_texto(b, i, fin, true, false)
+            marcar(mut out, i, j, .Texto)
+        } else if c == '@' || (c == '!' && es_letra(sigue)) {
+            while j < fin && (es_de_nombre(b[j]) || b[j] == '-') { j += 1 }
+            marcar(mut out, i, j, .Clave)
+        } else if c is '#' | '.' && es_de_nombre(sigue) && !(c == '.' && es_numero(sigue)) {
+            while j < fin && (es_de_nombre(b[j]) || b[j] == '-') { j += 1 }
+            marcar(mut out, i, j, if valor { .Numero } else { .Tipo })
+        } else if es_numero(c) || (c is '-' | '.' && es_numero(sigue)) {
+            while j < fin && (es_de_nombre(b[j]) || b[j] is '.' | '%') { j += 1 }
+            marcar(mut out, i, j, .Numero)
+        } else if es_letra(c) || c is '-' | '$' {
+            while j < fin && (es_de_nombre(b[j]) || b[j] == '-') { j += 1 }
+            if byte_a(b, j, fin) == '(' { marcar(mut out, i, j, .Funcion) }
+            else if !valor && hondo > 0 && antes is '{' | ';' | '}' && byte_a(b, saltar_aire(b, j, fin), fin) == ':' && byte_a(b, j + 1, fin) != ':' { marcar(mut out, i, j, .Propiedad) }
+            else if c is '-' | '$' { marcar(mut out, i, j, .Propiedad) }
+            else if !valor && antes != ':' { marcar(mut out, i, j, .Clave) }
+            else if antes == ':' && !valor { marcar(mut out, i, j, .Funcion) }
+        } else {
+            marcar(mut out, i, j, .Signo)
+            if c == '{' { hondo += 1; valor = false } else if c == '}' { hondo -= std.num.min(hondo, 1); valor = false } else if c == ';' { valor = false }
+            else if c == ':' && hondo > 0 && (es_aire(sigue) || es_numero(sigue) || sigue is '#' | '$' | '"' | '-') { valor = true }
+        }
+        antes = c
+        i = j
+    }
+}
+
+priv fn colorear_markdown(t: str, desde: u64, fin: u64, mut out: Vec<Resalte>) {
+    let b: [u8] = t
+    let i = desde
+    while i < fin {
+        let z = hasta_el_renglon(b, i, fin)
+        let a = saltar_aire(b, i, z)
+        if (byte_a(b, a, z) == '`' && byte_a(b, a + 1, z) == '`' && byte_a(b, a + 2, z) == '`') || (byte_a(b, a, z) == '~' && byte_a(b, a + 1, z) == '~' && byte_a(b, a + 2, z) == '~') {
+            marcar(mut out, a, z, .Signo)
+            let cierra = t[a..a + 3].clone()
+            let idioma = idioma_de(t[a + 3..z])
+            let desde_codigo = std.num.min(z + 1, fin)
+            let r = desde_codigo
+            while r < fin && !t[saltar_aire(b, r, fin)..fin].starts_with(cierra) { r = std.num.min(hasta_el_renglon(b, r, fin) + 1, fin) }
+            resaltar_parte(idioma, t, desde_codigo, r, mut out)
+            i = hasta_el_renglon(b, r, fin)
+            marcar(mut out, r, i, .Signo)
+            i += 1
+            continue
+        }
+        if byte_a(b, a, z) == '#' {
+            let j = a
+            while j < z && b[j] == '#' { j += 1 }
+            if j == z || b[j] == ' ' { marcar(mut out, a, z, .Clave); i = z + 1; continue }
+        }
+        if byte_a(b, a, z) == '>' { marcar(mut out, a, z, .Comentario); i = z + 1; continue }
+        if byte_a(b, a, z) is '-' | '*' | '+' && byte_a(b, a + 1, z) == ' ' { marcar(mut out, a, a + 1, .Signo); a += 1 }
+        else if es_numero(byte_a(b, a, z)) {
+            let j = a
+            while j < z && es_numero(b[j]) { j += 1 }
+            if byte_a(b, j, z) == '.' && byte_a(b, j + 1, z) == ' ' { marcar(mut out, a, j + 1, .Signo); a = j + 1 }
+        }
+        while a < z {
+            let c = b[a]
+            if c == '`' {
+                let j = fin_de_texto(b, a, z, false, false)
+                marcar(mut out, a, j, .Texto)
+                a = j
+            } else if c == '*' && byte_a(b, a + 1, z) == '*' {
+                let j = std.num.min(hasta_despues_de(t, a + 2, z, "**"), z)
+                marcar(mut out, a, j, .Tipo)
+                a = j
+            } else if c == ']' && byte_a(b, a + 1, z) == '(' {
+                let j = a + 2
+                while j < z && b[j] != ')' { j += 1 }
+                marcar(mut out, a + 2, j, .Funcion)
+                a = j
+            } else { a += 1 }
+        }
+        i = z + 1
+    }
+}
+
+priv fn colorear_diff(t: str, desde: u64, fin: u64, mut out: Vec<Resalte>) {
+    let b: [u8] = t
+    let i = desde
+    // Adentro de un pedazo, un renglón que empieza con `---` puede ser uno borrado.
+    let adentro = false
+    while i < fin {
+        let z = hasta_el_renglon(b, i, fin)
+        let l: view str = t[i..z]
+        if l.starts_with("@@") { adentro = true; marcar(mut out, i, z, .Funcion) }
+        else if l.starts_with("diff ") { adentro = false; marcar(mut out, i, z, .Rotulo) }
+        else if !adentro && (l.starts_with("--- ") || l.starts_with("+++ ") || l.starts_with("index ") || l.starts_with("new file") || l.starts_with("deleted file") || l.starts_with("rename ") || l.starts_with("similarity ")) { marcar(mut out, i, z, .Rotulo) }
+        else if l.starts_with("+") { marcar(mut out, i, z, .Suma) }
+        else if l.starts_with("-") { marcar(mut out, i, z, .Resta) }
+        i = z + 1
+    }
+}
+
+// --- Las tintas ---
+
+/// Salen de la paleta del tema, también de uno importado, y se acercan al texto hasta que se lean cómodas sobre ese fondo.
+pub struct TintasDeCodigo {
+    pub comun: ui.Color, pub clave: ui.Color, pub tipo: ui.Color, pub texto: ui.Color, pub comentario: ui.Color, pub numero: ui.Color, pub funcion: ui.Color
+    pub propiedad: ui.Color, pub signo: ui.Color, pub suma: ui.Color, pub resta: ui.Color
+    /// Lo que va atrás de un renglón agregado o borrado.
+    pub fondo_suma: ui.Color, pub fondo_resta: ui.Color
+}
+
+pub fn TintasDeCodigo.de(t: TintasDeCodigo, c: ClaseDeCodigo) -> ui.Color {
+    match c {
+        .Clave => t.clave, .Tipo => t.tipo, .Texto => t.texto, .Comentario | .Rotulo => t.comentario, .Numero => t.numero, .Funcion => t.funcion
+        .Propiedad => t.propiedad, .Signo => t.signo, .Suma => t.suma, .Resta => t.resta
+    }
+}
+
+priv fn tintas_de_codigo(e: Estilos, mut v: ui.View<Msg>) -> TintasDeCodigo {
+    tintas_sobre(e.paleta, v.lookup_style(e.codigo).color ?? hex(e.paleta.codigo_texto), v.lookup_style(e.caja_codigo).bg ?? e.paleta.codigo)
+}
+
+priv fn tintas_sobre(p: Paleta, comun: ui.Color, fondo: ui.Color) -> TintasDeCodigo {
+    let luz = luz_tema(fondo)
+    let claro = luz_tema(comun) > luz
+    let base = rgb_tema(comun)
+    // Siete a uno, o lo que el propio texto del tema permita sin que todo quede del mismo color.
+    let pide = std.num.max(4.5f32, std.num.min(7.0f32, contraste_tema(base, fondo) * 0.62))
+    // Mezclados como en un navegador: con la opacidad de `ui`, en oscuro encandilan y en claro quedan grises.
+    let (mas, menos) = (encima_de(rgb_tema(fondo), p.bien, 0.13), encima_de(rgb_tema(fondo), p.mal, 0.13))
+    TintasDeCodigo {
+        comun, fondo_suma: hex(mas), fondo_resta: hex(menos)
+        clave: hex(legible_tema(p.indigo, claro, luz, pide))
+        tipo: hex(legible_tema(p.hilo_link, claro, luz, pide))
+        texto: hex(legible_tema(p.bien, claro, luz, pide))
+        comentario: hex(legible_tema(p.tenue, claro, luz, pide))
+        numero: hex(legible_tema(p.aviso, claro, luz, pide))
+        funcion: hex(legible_tema(p.info, claro, luz, pide))
+        propiedad: hex(legible_tema(encima_de(p.mal, base, 0.25), claro, luz, pide))
+        signo: hex(legible_tema(encima_de(p.apagado, base, 0.25), claro, luz, pide))
+        suma: hex(legible_tema(p.bien, claro, luz_tema(hex(mas)), pide))
+        resta: hex(legible_tema(p.mal, claro, luz_tema(hex(menos)), pide))
+    }
+}

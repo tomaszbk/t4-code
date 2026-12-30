@@ -209,3 +209,31 @@ test "soltar archivos sobre la ventana los suma al mensaje o a la respuesta, con
 test "text/uri-list: rutas locales, con o sin localhost, y nada de la web" {
     assert archivos_de("# de Nautilus\r\nfile:///tmp/a%20b\r\nhttps://example.com/x\r\nfile://localhost/c%C3%B1\r\n") == ["/tmp/a b", "/cñ"]
 }
+
+test "al arrastrar archivos se marca dónde caen, y el marco se va al salir, al soltar o con algo encima" {
+    provide { std.sys.Host } {
+        let b = banco_de_ejemplo("")
+        let marco = "soltar/marco"
+        assert !b.se_ve(marco)
+        b.mesa.app.arrastran_archivos = true
+        b.dibujar()
+        let (r, barra, ficha) = (b.rect(marco), b.rect("cuerpo/barra"), b.rect("flotante/ficha"))
+        assert b.se_ve("$marco/medio/cartel") && r.x >= barra.x + barra.w && r.x + r.w <= ficha.x && r.y + r.h <= 900.0
+        // Con la terminal abierta, sobre la conversación y no sobre ella.
+        actualizar(mut b.mesa.app, .Gesto { cual: .Terminal })
+        b.dibujar()
+        assert b.rect(marco).y + b.rect(marco).h <= b.rect("cuerpo/centro/consola").y
+        for tapa in [Msg.Gesto { cual: .Ajustes }, .Abrir { modal: .Conectar }] {
+            actualizar(mut b.mesa.app, tapa.clone())
+            b.dibujar()
+            assert !b.se_ve(marco)
+            b.mesa.app.cerrar_ajustes()
+            b.mesa.app.modal = .Ninguno
+            b.dibujar()
+            assert b.se_ve(marco)
+        }
+        b.mesa.app.arrastran_archivos = false
+        b.dibujar()
+        assert !b.se_ve(marco)
+    }
+}

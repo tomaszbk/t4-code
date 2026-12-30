@@ -1,0 +1,84 @@
+namespace t4
+
+/// Cada pedazo con color, como `clase:texto`. Los signos no se listan.
+priv fn vistos(idioma: Idioma, texto: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for r in resaltar(idioma, texto) {
+        let c = match r.clase { .Clave => "k", .Tipo => "t", .Texto => "s", .Comentario => "c", .Numero => "n", .Funcion => "f", .Propiedad => "p", .Signo => "", .Suma => "+", .Resta => "-", .Rotulo => "h" }
+        if !c.is_empty() { out.push("$c:${texto[r.desde..r.hasta]}") }
+    }
+    out
+}
+
+/// Lo que tiene que valer con cualquier texto: en orden, sin encimarse y sin cortar un carácter.
+priv fn sanos(texto: str, rs: [Resalte]) -> bool {
+    let fin: u64 = 0
+    for r in rs {
+        if r.desde < fin || r.hasta <= r.desde || r.hasta > texto.len() || !texto.is_char_boundary(r.desde) || !texto.is_char_boundary(r.hasta) { return false }
+        fin = r.hasta
+    }
+    true
+}
+
+test "resaltado: cada idioma por su nombre y por la extensión" {
+    assert idioma_de("TypeScript") is .Js && idioma_de("tsx") is .Jsx && idioma_de("rs") is .Rust && idioma_de("zsh") is .Shell && idioma_de("yml") is .Yaml && idioma_de("objc") is .C
+    assert idioma_de("kotlin") is .Java && idioma_de("patch") is .Diff && idioma_de("svg") is .Html && idioma_de("odin") is .Odin && idioma_de("") is .Ninguno && idioma_de("text") is .Ninguno
+    assert idioma_de_ruta("src/app.blood") is .Blood && idioma_de_ruta("/x/Dockerfile") is .Shell && idioma_de_ruta("a.test.ts") is .Js && idioma_de_ruta("LICENSE") is .Ninguno && idioma_de_ruta(".env.local") is .Shell
+    assert idioma_de_salida("diff --git a/x b/x\n") is .Diff && idioma_de_salida("{\n  \"a\": 1}") is .Json && idioma_de_salida("total 8\n-rw") is .Ninguno && idioma_de_salida("{ foo }") is .Ninguno
+}
+
+test "resaltado: Blood, Rust y TypeScript" {
+    assert vistos(.Blood, "pub fn App.sumar(mut s: App, n: u64) -> str { // hola\n    s.total += 0x1F\n    \"$$n\" }") == ["k:pub", "k:fn", "t:App", "f:sumar", "k:mut", "t:App", "p:n", "t:u64", "t:str", "c:// hola", "p:total", "n:0x1F", "s:\"$$n\""]
+    assert vistos(.Blood, "for i in 0..10 { r#\"a \"b\" c\"# }") == ["k:for", "k:in", "n:0", "n:10", "s:r#\"a \"b\" c\"#"]
+    assert vistos(.Rust, "fn f<'a>(x: &'a str) { println!(\"{}\", 'x'); /* a\nb */ }") == ["k:fn", "f:f", "t:'a", "p:x", "t:'a", "t:str", "f:println!", "s:\"{}\"", "s:'x'", "c:/* a\nb */"]
+    assert vistos(.Js, "const MAX = 3; await foo.bar(`a\n`, 'it\\'s') // fin") == ["k:const", "n:MAX", "n:3", "k:await", "f:bar", "s:`a\n`", "s:'it\\'s'", "c:// fin"]
+    assert vistos(.Jsx, "return <Foo.Bar className=\"x\">don't</Foo.Bar>") == ["k:return", "p:Foo.Bar", "n:className", "s:\"x\"", "p:Foo.Bar"]
+}
+
+test "resaltado: Python, C, SQL y Go" {
+    assert vistos(.Python, "@cached\ndef f(x):\n    \"\"\"doc\n\"\"\"\n    return f'{x}' # si") == ["f:@cached", "k:def", "f:f", "s:\"\"\"doc\n\"\"\"", "k:return", "s:f'{x}'", "c:# si"]
+    assert vistos(.C, "#include <stdio.h>\nint main(void) { return NULL; }") == ["k:#include", "s:<stdio.h>", "t:int", "f:main", "t:void", "k:return", "n:NULL"]
+    assert vistos(.Sql, "SELECT id FROM t WHERE n = 'it''s' -- x") == ["k:SELECT", "k:FROM", "k:WHERE", "s:'it''s'", "c:-- x"]
+    assert vistos(.Go, "func (s *Srv) Run() error { x := `a\nb` }") == ["k:func", "t:Srv", "f:Run", "t:error", "s:`a\nb`"]
+}
+
+test "resaltado: la consola distingue la orden de lo que contesta" {
+    assert vistos(.Shell, "cd src && FOO=1 npm run build --watch \"$$X\" # va") == ["f:cd", "p:FOO", "f:npm", "p:--watch", "s:\"$$X\"", "c:# va"]
+    assert vistos(.Shell, "if [ -f a ]; then echo $${HOME}; fi") == ["k:if", "f:[", "p:-f", "k:then", "f:echo", "t:$${HOME}", "k:fi"]
+    assert vistos(.Consola, "$$ ls -la\ntotal 8 if then") == ["f:ls", "p:-la"]
+}
+
+test "resaltado: datos, páginas y diferencias" {
+    assert vistos(.Json, "{\"a\": [1, -2.5e+3, \"b\", null]}") == ["p:\"a\"", "n:1", "n:-2.5e+3", "s:\"b\"", "n:null"]
+    assert vistos(.Yaml, "# x\nname: T4\non:\n  - run: 'a'\n    n: 3") == ["c:# x", "p:name", "p:on", "p:run", "s:'a'", "p:n", "n:3"]
+    assert vistos(.Toml, "[a.b]\nk = \"v\" # c") == ["t:[a.b]", "p:k", "s:\"v\"", "c:# c"]
+    assert vistos(.Html, "<!-- n --><a href=\"x\">if &amp;</a><script>let a = 1</script>") == ["c:<!-- n -->", "p:a", "f:href", "s:\"x\"", "n:&amp;", "p:a", "p:script", "k:let", "n:1", "p:script"]
+    assert vistos(.Css, ".a { color: #fff; width: calc(1px); }") == ["t:.a", "p:color", "n:#fff", "p:width", "f:calc", "n:1px"]
+    assert vistos(.Diff, "diff --git a b\n--- a\n+++ b\n@@ -1 +1 @@\n-x\n--- y\n+z\n w") == ["h:diff --git a b", "h:--- a", "h:+++ b", "f:@@ -1 +1 @@", "-:-x", "-:--- y", "+:+z"]
+    assert vistos(.Markdown, "# Uno\n`a` **b**\n```rust\nfn x() {}\n```\nfin") == ["k:# Uno", "s:`a`", "t:**b**", "k:fn", "f:x"]
+}
+
+test "resaltado: un texto a medio escribir no se encima ni corta un carácter" {
+    let entero = "fn á(ñ: \"día\") { 'é' `ó` /* ü */ <a b=\"c\"> #x $${y} \\\n\"\"\" r#\"ö\"# @ü 1.5e-3 --- [z](w) &amp; \n```sh\n$$ echo é\n"
+    let idiomas: Vec<Idioma> = [.Blood, .Rust, .Js, .Jsx, .Python, .Go, .C, .Shell, .Consola, .Json, .Yaml, .Toml, .Sql, .Html, .Css, .Markdown, .Diff, .Odin, .Swift, .Java]
+    for k in idiomas {
+        for n in 0..entero.len() + 1 {
+            if !entero.is_char_boundary(n) { continue }
+            let t = entero[0..n].clone()
+            assert sanos(t, resaltar(k, t))
+        }
+    }
+}
+
+test "resaltado: los colores se leen en todos los temas, también adentro de una burbuja" {
+    for oscuro in [true, false] {
+        for q in TEMAS {
+            let p = paleta_de(Preferencias {}, q, oscuro, false)
+            for fondo in [p.codigo, p.burbuja] {
+                let t = tintas_sobre(p, hex(p.codigo_texto), fondo)
+                let pide = std.num.max(4.5f32, std.num.min(7.0f32, contraste_tema(p.codigo_texto, fondo) * 0.62))
+                for c in [t.clave, t.tipo, t.texto, t.comentario, t.numero, t.funcion, t.propiedad, t.signo, t.suma, t.resta] { assert contraste_tema(rgb_tema(c), fondo) >= pide - 0.1 }
+            }
+        }
+    }
+}

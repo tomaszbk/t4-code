@@ -75,11 +75,11 @@ priv fn encabezado_del_chat(s: App, e: Estilos, mut v: ui.View<Msg>) {
             entra -= v.measure_text(nombre, letra) + v.measure_text("/", letra) + 16.0 * e.k + 3.0 * gap
         }
         v.text_box("titulo", if entra >= pt { encajar(titulo, ui.Font.sized(pt, cara_media()), pt, entra, mut v) } else { "" }, .Fill, .Hug, e.titulo)
-        if archivos { boton_icono(e, "archivos", .Carpeta, .Apagado, "Files · ${Gesto.Archivos.tecla(std.os.linux())}", s.costado is .Archivos, .Gesto { cual: .Archivos }, mut v) }
+        if archivos { boton_icono(e, "archivos", .Carpeta, .Apagado, s.con_tecla("Files", .Archivos), s.costado is .Archivos, .Gesto { cual: .Archivos }, mut v) }
         if aparte { boton_icono(e, "aparte", .Hilos, .Apagado, "New side chat", false, .NuevoAparte, mut v) }
-        if terminal { boton_icono(e, "terminal", .Terminal, .Apagado, "Terminal · ${Gesto.Terminal.tecla(std.os.linux())}", s.consola.abierta(), .Gesto { cual: .Terminal }, mut v) }
-        if hilo { boton_icono(e, "buscar", .Buscar, .Apagado, "Find in thread · ${Gesto.BuscarEnHilo.tecla(std.os.linux())}", s.buscador.abierto, .Gesto { cual: .BuscarEnHilo }, mut v) }
-        if ficha { boton_icono(e, "ficha", .Detalles, .Apagado, "Toggle right panel · ${Gesto.Detalles.tecla(std.os.linux())}", s.ficha_a_la_vista(), .AlternarFicha, mut v) }
+        if terminal { boton_icono(e, "terminal", .Terminal, .Apagado, s.con_tecla("Terminal", .Terminal), s.consola.abierta(), .Gesto { cual: .Terminal }, mut v) }
+        if hilo { boton_icono(e, "buscar", .Buscar, .Apagado, s.con_tecla("Find in thread", .BuscarEnHilo), s.buscador.abierto, .Gesto { cual: .BuscarEnHilo }, mut v) }
+        if ficha { boton_icono(e, "ficha", .Detalles, .Apagado, s.con_tecla("Toggle right panel", .Detalles), s.ficha_a_la_vista(), .AlternarFicha, mut v) }
     }
 }
 
@@ -732,7 +732,11 @@ priv fn salida(s: App, e: Estilos, it: Item, ancho: f32, mut v: ui.View<Msg>) {
         .SinSalida => (),
         .Vencida => v.text("vencida", "Output is no longer available.", e.tenue),
         .Omitida => v.text("falta", if s.pidiendo.contains(it.id) { "Loading…" } else { "The output could not be loaded." }, e.tenue),
-        .Entera => if it.resultado.trim().len() == 0 { v.text("vacia", "No output", e.tenue) } else { codigo(e, "salida", "Output", it.resultado, ancho, mut v) },
+        .Entera => if it.resultado.trim().len() == 0 { v.text("vacia", "No output", e.tenue) } else {
+            let idioma = idioma_de_salida(it.resultado)
+            if idioma is .Ninguno && it.que_hizo() is .Lee && it.que_rutas().len() == 1 { idioma = idioma_de_ruta(it.que_rutas()[0]) }
+            codigo_de_salida(e, "salida", idioma, it.resultado, ancho, mut v)
+        },
     }
 }
 
@@ -761,6 +765,12 @@ priv fn tramo_marcado(s: App, bloques: [Bloque], e: Estilos, ancho: f32, item: s
         if bloques[i].de_lista() {
             while hasta < fin && bloques[hasta].de_lista() { hasta += 1 }
             v.col("l-$i", ui.Box { w: .Fill, gap: separacion_marcado(e, true) }) { mut v => for k in i..hasta { bloque_elegible(s, item, bloques, k, e, ancho, mut v) } }
+        } else if bloques[i].clase is .Codigo && !e.movil {
+            let sitio = s.sitio_de_codigo(item, i, v.scope_id())
+            let suyos = estilos_en_sitio(e, bloques[i].texto, sitio)
+            if s.salida_en(sitio) is .Some(n) {
+                bloque_con_salida(suyos, s.salidas_de_codigo[n], "b-$i", ancho, mut v) { propios, mut v => bloque_elegible(s, item, bloques, i, propios, ancho, mut v) }
+            } else { bloque_elegible(s, item, bloques, i, suyos, ancho, mut v) }
         } else if bloques[i].texto.trim().len() > 0 || bloques[i].imagenes.is_empty() { bloque_elegible(s, item, bloques, i, e, ancho, mut v) }
         let fotos: Vec<str> = []
         for k in i..hasta { for x in bloques[k].imagenes { fotos.push(s.id_de_imagen_de_texto(x)) } }

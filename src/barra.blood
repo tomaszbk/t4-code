@@ -22,7 +22,6 @@ priv fn barra(s: App, e: Estilos, mut v: ui.View<Msg>) {
         if e.movil && s.equipos.is_empty() && s.lista_de_proyectos().is_empty() { sin_equipos(s, e, mut v) } else { v.scroll("listas", ui.Box { w: .Fill, h: .Fill, gap: ENTRE_FILAS, pad: ui.Insets.xy(8.0, 4.0) }) { mut v => hilos(s, e, mut v) } }
         if s.movil.activo && s.aviso.len() > 0 { v.text_box("aviso", s.aviso, .Fill, .Hug, v.style(ui.Style { pad: ui.Insets.xy(18.0, 6.0), ..v.lookup_style(e.apagado) })) }
         if e.apretado() { return }
-        if e.movil { capsula(s, e, mut v) }
         if !e.movil && s.hoja_abierta() { v.spacer("pie", .Fill, .Fixed { pt: ALTO_PIE }) }
         else { pie_de_barra(s, e, mut v) }
     }
@@ -61,10 +60,8 @@ priv fn pie_de_barra(s: App, e: Estilos, mut v: ui.View<Msg>) {
         boton_de_pie(e, "Settings", .Engranaje, .Apagado, "Settings", s.conf.abierto, aj(.Configurar { seccion: .None }), mut v)
         boton_de_equipos(s, e, mut v)
         boton_de_pie(e, "Usage", .Consumo, .Apagado, "Usage", s.pagina is .Consumo && !s.conf.abierto, aj(.Ir { pagina: .Consumo }), mut v)
-        if !e.movil {
-            v.spacer("aire", .Fill, .Fixed { pt: 1.0 })
-            boton_de_version(s, e, mut v)
-        }
+        v.spacer("aire", .Fill, .Fixed { pt: 1.0 })
+        boton_de_version(s, e, mut v)
     }
 }
 
@@ -352,7 +349,7 @@ priv fn hilos(s: App, e: Estilos, mut v: ui.View<Msg>) {
         if i == 1 {
             // Lo que sobra va entre los activos y los estantes.
             let resto = if e.movil { 56.0 + 1.0 + 56.0 } else { ALTO_ENCABEZADO + ALTO_BUSCAR + ALTO_PIE }
-            let sobra = e.alto - resto - alto - if s.filtra() { 52.0 } else { 0.0 } - if e.movil && s.capsula() is .Some(_) { e.alto_de_capsula() } else { 0.0 }
+            let sobra = e.alto - resto - alto - if s.filtra() { 52.0 } else { 0.0 }
             if sobra > 4.0 && !busca { v.spacer("aire", .Fill, .Fixed { pt: sobra - 4.0 }) }
         }
         if grupos[i].is_empty() { continue }

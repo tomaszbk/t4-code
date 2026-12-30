@@ -6,7 +6,7 @@ priv const PERSONALIZADO: str = "posponer/centro/panel/cuerpo"
 priv fn Banco.personalizar_plazo(mut b: Banco) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } {
     b.tocar(RELOJ_DE_E)
     b.tocar("$MENU/plazos/personalizado")
-    assert !b.se_ve(MENU) && b.se_ve("$PERSONALIZADO/campos/fecha/valor") && b.mesa.app.hilo == "a"
+    assert !b.se_ve(MENU) && b.se_ve("$PERSONALIZADO/selector/cabecera/fecha") && b.mesa.app.hilo == "a"
 }
 
 priv fn Banco.envio_plazo(mut b: Banco, hasta: str) needs { std.r#test.Asserts } {
@@ -102,22 +102,21 @@ test "Custom snooze valida la fecha y la hora locales" {
             let b = banco_de_ejemplo("")
             b.mesa.app.ordenes.clear()
             b.personalizar_plazo()
-            let (fecha, hora) = ("$PERSONALIZADO/campos/fecha/valor", "$PERSONALIZADO/campos/hora/valor")
-            let anterior = "17:30"
-            for invalida in ["", "24:00", "19:60", "9:00", "16:30"] {
-                b.escribir(hora, anterior, invalida)
-                b.tocar("$PERSONALIZADO/acciones/confirmar")
-                assert b.se_ve("$PERSONALIZADO/error") && b.mandado().is_empty()
-                anterior = invalida.clone()
-            }
-            b.escribir(fecha, "2026-06-10", "2026-02-30")
+            let selector = "$PERSONALIZADO/selector"
+            b.tocar("$selector/hora/hour/menos")
             b.tocar("$PERSONALIZADO/acciones/confirmar")
             assert b.se_ve("$PERSONALIZADO/error") && b.mandado().is_empty()
-            b.escribir(fecha, "2026-02-30", "2026-06-11")
-            assert !b.se_ve("$PERSONALIZADO/error")
-            b.escribir(hora, "16:30", "08:05")
+            b.tocar("$selector/cabecera/fecha")
+            assert !b.se_ve("$selector/calendario/mes/anterior")
+            assert b.se_ve("$selector/calendario/s-1/pasado-9") && !b.se_ve("$selector/calendario/s-1/d-9")
+            b.tocar("$selector/calendario/mes/siguiente")
+            b.tocar("$selector/calendario/mes/anterior")
+            b.tocar("$selector/calendario/s-1/d-11")
+            assert !b.se_ve("$PERSONALIZADO/error") && !b.se_ve("$selector/calendario")
+            b.tocar("$selector/minutos/m-15")
+            b.tocar("$selector/hora/minute/mas")
             b.golpe(.Key { key: .Enter })
-            b.envio_plazo("2026-06-11T08:05:00.000Z")
+            b.envio_plazo("2026-06-11T16:16:00.000Z")
         }
     }
 }
@@ -198,5 +197,47 @@ test "Snooze usa el huso que rige a esa hora" {
     provide { CambioDeHora(cambio, -14400, -18000) } {
         assert instante_local(std.time.parse_date("2026-10-31")?, 540) == .Some(std.time.parse_rfc3339("2026-10-31T13:00:00Z")?)
         assert instante_local(std.time.parse_date("2026-11-01")?, 540) == .Some(std.time.parse_rfc3339("2026-11-01T14:00:00Z")?)
+    }
+}
+
+test "Custom snooze: capturas del selector sin ventana" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let dir = std.sys.Env.var("T4_FOTOS_FECHA") ?? return
+        for tema in ["dark", "light"] {
+            let ahora = std.time.parse_rfc3339("2026-12-10T17:30:00Z")?
+            let b = banco_de_ejemplo("")
+            b.mesa.app.oscuro = tema == "dark"
+            provide { CambioDeHora(ahora, -10800, -10800) } {
+                let _ = b.mesa.app.reloj()
+                b.dibujar()
+                b.personalizar_plazo()
+                let selector = "$PERSONALIZADO/selector"
+                b.tocar("$selector/cabecera/fecha")
+                b.tocar("$selector/calendario/s-2/d-18")
+                b.tocar("$selector/cabecera/fecha")
+            }
+            assert b.foto("$dir/snooze-$tema.png", 1080.0, 760.0)
+        }
+    }
+}
+
+test "Custom snooze: al pasar medianoche se deshabilita ayer y se verifica el instante al confirmar" {
+    provide { std.sys.Host } {
+        provide { std.sys.Clock.Test } {
+            std.sys.Clock.Test.advance(std.time.Duration { ns: std.time.parse_rfc3339("2026-12-10T22:45:00Z")?.ns })
+            let b = banco_de_ejemplo("")
+            b.mesa.app.ordenes.clear()
+            b.personalizar_plazo()
+            b.tocar("$PERSONALIZADO/selector/cabecera/fecha")
+            std.sys.Clock.Test.advance(std.time.seconds(4800))
+            let _ = b.mesa.app.reloj()
+            b.dibujar()
+            assert b.se_ve("$PERSONALIZADO/selector/calendario/s-1/pasado-10")
+            b.tocar("$PERSONALIZADO/acciones/confirmar")
+            assert b.mandado().is_empty() && b.se_ve("$PERSONALIZADO/error")
+            b.tocar("$PERSONALIZADO/selector/calendario/s-1/d-11")
+            b.tocar("$PERSONALIZADO/acciones/confirmar")
+            b.envio_plazo("2026-12-11T23:45:00.000Z")
+        }
     }
 }

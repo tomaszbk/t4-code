@@ -24,6 +24,7 @@ pub struct Preferencias {
     pub solo_pedidos: bool = false
     /// Abrir el T3 de esta computadora si está cerrado al abrir la app.
     pub arrancar_t3: bool = true
+    pub atajos: Atajos = Atajos {}
 }
 
 @derive(Copy) pub enum ToquePreferencia { Colores { cual: Esquema }, AnchoChat { cual: AnchoChat }, Encolar { si: bool }, ModEnviar { si: bool }, CerrarTerminal, Salir, ArrancarT3, Bandeja, Avisos, Sonido, SoloPedidos }
@@ -45,6 +46,7 @@ pub fn Almacen.preferencias(mut a: Almacen) -> Preferencias needs { std.sys.Fs }
         sonido: a.ajuste("sonido")? == .Some("si")
         solo_pedidos: a.ajuste("solo-pedidos")? == .Some("si")
         arrancar_t3: a.ajuste("arranca-t3")? != .Some("no")
+        atajos: leer_atajos(a.ajuste("atajos")? ?? "")
     }
 }
 
@@ -124,6 +126,7 @@ pub fn App.no_salir(mut s: App) {
 
 pub fn App.pedir_desconectar(mut s: App, servidor: str) {
     if s.equipo(servidor) is .None { return }
+    s.conf.selector = .Nada
     s.por_desconectar = servidor.clone()
     s.modal = .Desconectar
 }

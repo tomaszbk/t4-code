@@ -2,6 +2,8 @@
 namespace t4
 
 pub struct VariableProveedor {
+    /// La identifica mientras se edita: se puede guardar una y seguir escribiendo en otra.
+    pub clave: u64 = 0
     pub nombre: str = ""
     pub original: str = ""
     pub guardada: bool = false
@@ -37,14 +39,61 @@ pub fn EdicionProveedor.cambio_entorno(b: EdicionProveedor) -> bool {
     false
 }
 
+priv fn EdicionProveedor.falla_de_variable(b: EdicionProveedor, j: u64) -> str {
+    let x = b.entorno[j]
+    if !nombre_variable_valido(x.nombre) { return "Use letters, digits and underscores. Start with a letter or underscore." }
+    for i in 0..j { if b.entorno[i].nombre == x.nombre { return "Variable names must be unique." } }
+    if x.guardada && x.cambio() && x.valor.texto.is_empty() { return "Enter a replacement value before changing a saved secret." }
+    ""
+}
+
 pub fn EdicionProveedor.validar_entorno(b: EdicionProveedor) -> str {
-    let vistos: Set<str> = Set.new()
-    for x in b.entorno {
-        if !nombre_variable_valido(x.nombre) { return "Use letters, digits and underscores. Start with a letter or underscore." }
-        if !vistos.insert(x.nombre.clone()) { return "Variable names must be unique." }
-        if x.guardada && x.cambio() && x.valor.texto.is_empty() { return "Enter a replacement value before changing a saved secret." }
+    for j in 0..b.entorno.len() {
+        let falla = b.falla_de_variable(j)
+        if !falla.is_empty() { return falla }
     }
     ""
+}
+
+pub fn EdicionProveedor.falla_de_modelo(b: EdicionProveedor, j: u64) -> str {
+    let slug = b.propios[j].trim()
+    if slug.is_empty() { return "Enter a unique ID for each custom model." }
+    for i in 0..j { if b.propios[i].trim() == slug { return "Enter a unique ID for each custom model." } }
+    for m in b.modelos { if !m.propio && m.slug == slug { return "This model already exists." } }
+    ""
+}
+
+pub fn DatoProveedor.falla(d: DatoProveedor, tipo: str) -> str {
+    let t = d.texto.trim()
+    if tipo == "acpRegistry" && d.clave == "commandPath" && t.is_empty() { return "Enter an executable." }
+    if d.clave != "autoCompactWindow" || t.is_empty() || d.texto == d.antes { return "" }
+    let n = std.num.parse_u64(t) ?? 0
+    if n < 100000 || n > 1000000 || "$n" != t { "Enter a whole number from 100000 to 1000000." } else { "" }
+}
+
+/// Una fila recién agregada y todavía en blanco no es un cambio ni un error.
+pub fn EdicionProveedor.sin_vacios(b: EdicionProveedor) -> EdicionProveedor {
+    let x = EdicionProveedor { preparacion: PreparacionProveedor {}, enviada: [], ..b.clone() }
+    x.propios.retain { slug => !slug.trim().is_empty() }
+    x.entorno.retain { v => !v.original.is_empty() || !v.nombre.is_empty() || !v.valor.texto.is_empty() }
+    x
+}
+
+/// Cada campo se guarda por su cuenta: lo que todavía está mal queda como estaba y no frena lo demás.
+pub fn EdicionProveedor.sin_fallas(b: EdicionProveedor) -> EdicionProveedor {
+    let x = b.clone()
+    for d in mut x.campos { if !d.falla(b.tipo).is_empty() { d.texto = d.antes.clone() } }
+    let j = 0u64
+    while j < x.propios.len() { if x.falla_de_modelo(j).is_empty() { j += 1 } else { let _ = x.propios.remove(j) ?? "" } }
+    j = 0
+    while j < x.entorno.len() {
+        if x.falla_de_variable(j).is_empty() { j += 1; continue }
+        if x.entorno[j].original.is_empty() || !x.entorno[j].cambio() { let _ = x.entorno.remove(j) ?? VariableProveedor {}; continue }
+        x.entorno[j].nombre = x.entorno[j].original.clone()
+        x.entorno[j].valor.texto = x.entorno[j].antes.clone()
+        x.entorno[j].valor.oculta = x.entorno[j].sensible
+    }
+    x
 }
 
 /// Releer las entradas intactas, incluso referencias a secretos y variables agregadas por otra sesión.
@@ -65,43 +114,99 @@ pub fn EdicionProveedor.entorno_json(b: EdicionProveedor, crudo: str) -> str fai
     "[${std.text.join(lista, ",")}]"
 }
 
-pub fn EdicionProveedor.aceptar_campos(mut b: EdicionProveedor) {
-    b.color_antes = b.color.clone()
-    b.originales = b.propios.clone()
-    b.nombres = [x.nombre.clone() for x in b.entorno]
+/// El servidor tiene lo que se le mandó. Lo que se siguió escribiendo desde entonces queda por guardar.
+pub fn EdicionProveedor.aceptar(mut b: EdicionProveedor, enviada: EdicionProveedor) {
+    b.color_antes = enviada.color.clone()
+    b.acceso_antes = enviada.acceso.clone()
+    b.originales = enviada.propios.clone()
+    for d in mut b.campos { for x in enviada.campos { if x.clave == d.clave { d.antes = x.texto.clone() } } }
+    if !enviada.api.texto.is_empty() && b.api.texto == enviada.api.texto {
+        std.text.zeroize(mut b.api.texto)
+        b.api = EntradaProveedor { nombre: "apiKey", titulo: "API key", oculta: true }
+        b.api_guardada = true
+    }
+    b.nombres = [x.nombre.clone() for x in enviada.entorno]
     for x in mut b.entorno {
-        x.original = x.nombre.clone()
-        x.sensible = x.valor.oculta
-        x.guardada = x.sensible
-        if x.sensible { std.text.zeroize(mut x.valor.texto); x.valor = EntradaProveedor { nombre: "value", titulo: "Value", oculta: true } }
-        x.antes = x.valor.texto.clone()
+        for y in enviada.entorno {
+            if x.clave != y.clave { continue }
+            let cambio = y.cambio()
+            x.original = y.nombre.clone()
+            x.sensible = y.valor.oculta
+            if !y.valor.oculta { x.guardada = false; x.antes = y.valor.texto.clone(); continue }
+            if cambio { x.guardada = !y.valor.texto.is_empty() }
+            x.antes = ""
+            if x.valor.oculta && x.valor.texto == y.valor.texto {
+                std.text.zeroize(mut x.valor.texto)
+                x.valor = EntradaProveedor { nombre: "value", titulo: "Value", oculta: true }
+            }
+        }
     }
 }
 
+/// `useCommitOnBlur` de T3: se guarda al salir del campo o con Enter. El alta se confirma entera.
+priv fn al_salir_del_campo(b: EdicionProveedor, mut v: ui.View<Msg>) {
+    if b.nueva { return }
+    v.on_key(.Enter, ui.Mods {}, prov(.Guardar))
+    v.on_input_masked(ui.InputMask.of(.Blur)) { move ev => if ev.kind is .Blur { .Send(prov(.Guardar)) } else { .Pass } }
+}
+
+priv fn nombre_de_variable(b: EdicionProveedor, j: u64, e: Estilos, mut v: ui.View<Msg>) {
+    let nombre = b.entorno[j].nombre
+    v.field("nombre", "VARIABLE_NAME", nombre, e.spec(nombre), { move texto => prov(.Escribir { clave: "nombre-$j", texto }) })
+    al_salir_del_campo(b, mut v)
+}
+
+priv fn valor_de_variable(b: EdicionProveedor, j: u64, e: Estilos, mut v: ui.View<Msg>) {
+    let x = b.entorno[j]
+    let valor = x.valor.visible()
+    let campo = ui.TextField { value: valor.clone(), selection: x.valor.seleccion, rev: x.valor.revision, read_only: b.nueva && b.guardando }
+    v.text_field("valor", if x.guardada { "Saved secret" } else { "Value" }, campo, e.spec(valor), { move cambio => prov(.Valor { cual: j, cambio }) })
+    al_salir_del_campo(b, mut v)
+}
+
+priv fn sensible_o_no(b: EdicionProveedor, j: u64, e: Estilos, mut v: ui.View<Msg>) {
+    let oculta = b.entorno[j].valor.oculta
+    boton_icono(e, "sensible", .Candado, if oculta { .Texto } else { .Apagado }, if oculta { "Make visible" } else { "Mark sensitive" }, oculta, prov(.Sensible { cual: j }), mut v)
+}
+
+priv fn quitar_variable(j: u64, e: Estilos, mut v: ui.View<Msg>) {
+    boton_icono(e, "quitar", .Cerrar, .Apagado, "Remove variable", false, prov(.QuitarVariable { cual: j }), mut v)
+}
+
+/// `ProviderEnvironmentSection` de T3: el botón va en la fila y las variables, debajo.
 priv fn editar_entorno(b: EdicionProveedor, e: Estilos, mut v: ui.View<Msg>) {
     titulo_proveedor(e, "Environment", mut v)
     let habilitado = b.editable && b.admite_entorno
+    let vacio = b.entorno.is_empty()
+    fila_de_proveedor(
+        e, "entorno", "Variables", e.lugar_del_detalle(), habilitado, mut v
+        { mut v => v.text_box("detalle", if habilitado || !vacio { "API keys, base URLs, and other per-instance CLI settings." } else { "None" }, .Fill, .Hug, e.tenue) }
+        { mut v => v.button_styled("agregar", "+ Add variable", e.boton, prov(.AgregarVariable)) }
+    )
+    if vacio { return }
     for j in 0..b.entorno.len() {
         let x = b.entorno[j]
-        v.row("variable-$j", ui.Box { w: .Fill, align: .Center, gap: 5.0, pad: ui.Insets.xy(e.orilla_de_fila(), 4.0) }) { mut v =>
-            if !habilitado {
+        let pad = ui.Insets.xy(e.orilla_de_fila(), 4.0)
+        if !habilitado {
+            v.row("variable-$j", ui.Box { w: .Fill, align: .Center, gap: 5.0, pad }) { mut v =>
                 v.text_box("nombre", x.nombre, .Fill, .Hug, e.chico)
                 v.text_box("valor", if x.valor.oculta { "Sensitive" } else { x.valor.texto }, .Fill, .Hug, e.tenue)
-                return
             }
-            v.field("nombre", "VARIABLE_NAME", x.nombre, e.spec(x.nombre), { move texto => prov(.Escribir { clave: "nombre-$j", texto }) })
-            let valor = x.valor.visible()
-            let campo = ui.TextField { value: valor.clone(), selection: x.valor.seleccion, rev: x.valor.revision, read_only: b.guardando }
-            v.text_field("valor", if x.guardada { "Saved secret" } else { "Value" }, campo, e.spec(valor), { move cambio => prov(.Valor { cual: j, cambio }) })
-            boton_icono(e, "sensible", .Candado, if x.valor.oculta { .Texto } else { .Apagado }, if x.valor.oculta { "Make visible" } else { "Mark sensitive" }, x.valor.oculta, prov(.Sensible { cual: j }), mut v)
-            boton_icono(e, "quitar", .Cerrar, .Apagado, "Remove variable", false, prov(.QuitarVariable { cual: j }), mut v)
+        } else if e.movil {
+            v.col("variable-$j", ui.Box { w: .Fill, gap: 6.0, pad }) { mut v =>
+                v.row("arriba", ui.Box { w: .Fill, align: .Center, gap: 5.0 }) { mut v => nombre_de_variable(b, j, e, mut v); quitar_variable(j, e, mut v) }
+                v.row("abajo", ui.Box { w: .Fill, align: .Center, gap: 5.0 }) { mut v => valor_de_variable(b, j, e, mut v); sensible_o_no(b, j, e, mut v) }
+            }
+        } else {
+            v.row("variable-$j", ui.Box { w: .Fill, align: .Center, gap: 5.0, pad }) { mut v =>
+                nombre_de_variable(b, j, e, mut v)
+                valor_de_variable(b, j, e, mut v)
+                sensible_o_no(b, j, e, mut v)
+                quitar_variable(j, e, mut v)
+            }
         }
     }
-    if habilitado {
-        v.row("entorno", ui.Box { w: .Fill, pad: ui.Insets.xy(e.orilla_de_fila(), 6.0) }) { mut v =>
-            v.button_styled("agregar", "+ Add variable", e.boton, prov(.AgregarVariable))
-        }
-    } else if b.entorno.is_empty() { v.text_box("sin-entorno", "None", .Fill, .Hug, e.tenue) }
+    v.spacer("aire-entorno", .Fill, .Fixed { pt: 6.0 })
 }
 
 priv fn muestra_color(b: EdicionProveedor, e: Estilos, mut v: ui.View<Msg>) {

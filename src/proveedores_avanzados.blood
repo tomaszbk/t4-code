@@ -173,6 +173,7 @@ pub fn App.cambiar_avanzado(mut s: App, servidor: str, cambio: CambioAvanzado) {
             x.parche(segundos)
         },
         .Compactar { modo } => {
+            if s.conf.instancia.desplegado == "compactar" { s.conf.instancia.desplegado = "" }
             let .Some(x) = a.compactar else { return }
             if modo == x.modo || !x.admite(modo) || !q.limite_avanzado(c, "idleCompaction").is_empty() { return }
             x.parche(modo)
@@ -225,36 +226,59 @@ priv fn intervalo_de_proveedores(s: App, q: Equipo, x: ControlEstado, limite: st
     let segundos = std.num.parse_u64(texto) ?? x.segundos
     let base = x.predeterminado()
     let aplicar = aj(.Avanzado { servidor: servidor.clone(), cambio: .Estado { segundos } })
-    v.col("estado", ui.Box { w: .Fill, gap: 6.0, style: e.fila_de_grupo }) { mut v =>
-        v.text_box("titulo", "Provider health check interval", .Fill, .Hug, e.ajuste)
-        let actual = intervalo_estado(x.segundos)
-        v.text_box("detalle", if limite.is_empty() { "$actual · Set to 0 to disable." } else { "$actual · $limite" }, .Fill, .Hug, e.tenue)
-        if !limite.is_empty() { return }
-        v.row("cual", ui.Box { w: .Fill, gap: 5.0, align: .Center }) { mut v =>
+    let actual = intervalo_estado(x.segundos)
+    let detalle = if limite.is_empty() { "$actual · Set to 0 to disable." } else { "$actual · $limite" }
+    fila_avanzada(e, FilaDeAjuste { clave: "estado", titulo: "Provider health check interval", detalle }, limite.is_empty(), mut v) { mut v =>
+        v.row("cual", ui.Box { w: if e.avanzados_al_lado() { .Hug } else { .Fill }, gap: 5.0, align: .Center }) { mut v =>
+            // Contra la derecha los campos no se corren; debajo del título, queda al final.
+            let otro = segundos != base || x.segundos != base
+            if otro && e.avanzados_al_lado() { boton_icono(e, "reset", .Deshacer, .Apagado, "Reset to default", false, aj(.Avanzado { servidor: servidor.clone(), cambio: .Estado { segundos: base } }), mut v) }
+            if segundos != x.segundos { v.button_styled("aplicar", "Apply", e.boton, aplicar.clone()) }
             v.button_styled("menos", "−", e.boton, aj(.Avanzado { servidor: servidor.clone(), cambio: .Estado { segundos: if segundos > 30 { segundos - 30 } else { 0 } } }))
-            v.col("entrada", ui.Box { w: .Fixed { pt: 80.0 } }) { mut v =>
+            v.col("entrada", ui.Box { w: .Fixed { pt: 72.0 } }) { mut v =>
                 v.field("segundos", "0", texto, e.spec(texto), { move t => prov(.Escribir { clave: "intervalo", texto: t }) })
                 v.on_key(.Enter, ui.Mods {}, aplicar.clone())
             }
             v.button_styled("mas", "+", e.boton, aj(.Avanzado { servidor: servidor.clone(), cambio: .Estado { segundos: std.num.min(segundos + 30, MAX_INTERVALO) } }))
-            v.text("unidad", if e.movil { "s" } else { "seconds" }, e.apagado)
-            if segundos != x.segundos { v.button_styled("aplicar", "Apply", e.boton, aplicar.clone()) }
-            if segundos != base || x.segundos != base { v.button_styled("reset", "Reset", e.tramo, aj(.Avanzado { servidor: servidor.clone(), cambio: .Estado { segundos: base } })) }
+            v.text("unidad", if e.movil { "s" } else { "seconds" }, e.tenue)
+            if otro && !e.avanzados_al_lado() { boton_icono(e, "reset", .Deshacer, .Apagado, "Reset to default", false, aj(.Avanzado { servidor: servidor.clone(), cambio: .Estado { segundos: base } }), mut v) }
         }
     }
 }
 
-/// Una tira con el valor actual marcado, que baja de línea en una pantalla angosta.
-priv fn opciones_avanzadas(e: Estilos, fila: FilaDeAjuste, limite: str, piezas: [Pieza], mut v: ui.View<Msg>) {
-    v.col(fila.clave, ui.Box { w: .Fill, gap: 6.0, style: e.fila_de_grupo }) { mut v =>
-        v.text_box("titulo", fila.titulo, .Fill, .Hug, e.ajuste)
-        if !limite.is_empty() {
-            v.text_box("limite", "${fila.detalle} · $limite", .Fill, .Hug, e.tenue)
-        } else {
-            let resta = if e.movil { 60.0 } else { e.ancho - ancho_de_panel(e.ancho) + ANCHO_SECCIONES + 85.0 }
-            v.col("cual", ui.Box { w: .Hug, style: e.tramos }) { mut v => tira(e, "opciones", piezas, resta, mut v) }
+/// Con lugar, lo que se elige va a la derecha como en las demás filas. Si no, debajo.
+pub fn Estilos.avanzados_al_lado(e: Estilos) -> bool { !e.movil && e.ancho_panel_proveedores() >= APILAR_DESDE * e.k }
+
+priv fn fila_avanzada(e: Estilos, f: FilaDeAjuste, controla: bool, mut v: ui.View<Msg>, control: |mut ui.View<Msg>| -> ()) {
+    if e.avanzados_al_lado() || !controla { fila_de_ajuste(e, f, mut v) { mut v => if controla { control(mut v) } }; return }
+    let clave = f.clave.clone()
+    v.col(clave, ui.Box { w: .Fill, gap: 10.0, style: e.fila_de_grupo }) { mut v =>
+        v.col("que", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+            v.text_box("titulo", f.titulo, .Fill, .Hug, e.ajuste)
+            v.text_box("detalle", f.detalle, .Fill, .Hug, e.tenue)
         }
-        if fila.clave == "compactar" { v.text_box("ayuda", "For Claude threads over 200,000 tokens. “Before cache expires” is in beta.", .Fill, .Hug, e.tenue) }
+        control(mut v)
+    }
+}
+
+/// Con lugar, una tira con el valor actual marcado. Si no, un botón con lo elegido que despliega las opciones ahí mismo:
+/// en un renglón partido no se ve que son una sola elección. T3 usa un `Select`.
+priv fn opciones_avanzadas(s: App, e: Estilos, f: FilaDeAjuste, elegida: str, libre: bool, piezas: [Pieza], mut v: ui.View<Msg>) {
+    fila_avanzada(e, f, libre, mut v) { mut v =>
+        if e.avanzados_al_lado() {
+            v.row("cual", ui.Box { w: .Hug, gap: 2.0, style: e.tramos }) { mut v => for p in piezas { v.button_styled(p.clave, p.texto, if p.clave == elegida { e.tramo_elegido } else { e.tramo }, p.msg.clone()) } }
+            return
+        }
+        let abierta = s.conf.instancia.desplegado == f.clave
+        let nombre = ""
+        for p in piezas { if p.clave == elegida { nombre = p.texto.clone() } }
+        v.col("cual", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+            selector_en_fila(e, "elegir", nombre, abierta, prov(.Desplegar { clave: f.clave.clone() }), mut v)
+            if !abierta { return }
+            v.col("opciones", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                for p in piezas { opcion_en_fila(e, p.clave, p.texto, p.clave == elegida, p.msg.clone(), mut v) }
+            }
+        }
     }
 }
 
@@ -288,9 +312,11 @@ priv fn avanzados_de_proveedores(s: App, q: Equipo, e: Estilos, mut v: ui.View<M
             for modo in MODOS_COMPACTAR {
                 if !x.admite(modo) { continue }
                 let msg = aj(.Avanzado { servidor: servidor.clone(), cambio: .Compactar { modo } })
-                piezas.push(Pieza { clave: modo.valor(), texto: modo.nombre(), estilo: if modo == x.modo { e.tramo_elegido } else { e.tramo }, msg })
+                piezas.push(Pieza { clave: modo.valor(), texto: modo.nombre(), estilo: e.tramo, msg })
             }
-            opciones_avanzadas(e, FilaDeAjuste { clave: "compactar", titulo: "Compact idle threads", detalle: x.modo.nombre() }, q.limite_avanzado(c, "idleCompaction"), piezas, mut v)
+            let limite = q.limite_avanzado(c, "idleCompaction")
+            let ayuda = "For Claude threads over 200,000 tokens. “Before cache expires” is in beta."
+            opciones_avanzadas(s, e, FilaDeAjuste { clave: "compactar", titulo: "Compact idle threads", detalle: if limite.is_empty() { ayuda } else { "${x.modo.nombre()} · $limite" } }, x.modo.valor(), limite.is_empty(), piezas, mut v)
         }
     }
 }

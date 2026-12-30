@@ -213,7 +213,7 @@ pub fn App.oir_version(mut s: App, move c: CuentoVersion) {
     }
 }
 
-/// Lo que dice de la próxima versión la barra, si hay algo que decir: con letras en el celular, y al lector de pantalla en la Mac.
+/// Lo que dice de la próxima versión el ícono de la barra, si hay algo que decir: la ayuda al pasar el mouse y el lector de pantalla.
 pub fn App.capsula(s: App) -> Option<str> {
     let .Some(cual) = s.renovacion.cual else { return .None }
     match s.renovacion.estado {
@@ -242,13 +242,17 @@ pub fn App.estado_de_version(s: App) -> str {
     }
 }
 
-/// En la Mac va en la fila de Settings, contra la derecha, y sin letras: el `DesktopUpdateStatusIcon` de T3. La descarga con
+/// Va en la fila de Settings, contra la derecha, y sin letras: el `DesktopUpdateStatusIcon` de T3. La descarga con
 /// un punto si hay una nueva, adentro de un anillo mientras baja, y la vuelta con un tilde cuando falta reiniciar.
 priv fn boton_de_version(s: App, e: Estilos, mut v: ui.View<Msg>) {
     let .Some(dice) = s.capsula() else { return }
     let estado = s.renovacion.estado
     let ocupado = estado is .Bajando { .. } | .Poniendo
-    v.stack("version", ui.Box { w: .Fixed { pt: 36.0 }, h: .Fixed { pt: 36.0 }, style: if estado is .Poniendo { e.actualizando } else { e.actualizar } }) { mut v =>
+    // Con el dedo, los 44 de los demás botones del pie; el dibujo no crece.
+    let lado: f32 = if e.movil { 44.0 } else { 36.0 }
+    let base = if estado is .Poniendo { e.actualizando } else { e.actualizar }
+    let estilo = if e.movil { v.style(ui.Style { radius: lado / 2.0, ..v.lookup_style(base) }) } else { base }
+    v.stack("version", ui.Box { w: .Fixed { pt: lado }, h: .Fixed { pt: lado }, style: estilo }) { mut v =>
         if ocupado { v.describe(ui.DISABLED, dice) } else {
             v.on_click(aj(.Version { toque: .Seguir }))
             v.describe(0, dice)
@@ -264,20 +268,6 @@ priv fn boton_de_version(s: App, e: Estilos, mut v: ui.View<Msg>) {
                 .Lista | .Poniendo => icono(e, "icono", .PorReiniciar, .Texto, 24.0, mut v),
                 _ => icono(e, "icono", .HayVersion, .Texto, 24.0, mut v),
             }
-        }
-    }
-}
-
-pub fn Estilos.alto_de_capsula(e: Estilos) -> f32 { 20.0 + 24.0 * e.k }
-
-/// En el celular hay lugar para decirlo.
-priv fn capsula(s: App, e: Estilos, mut v: ui.View<Msg>) {
-    let .Some(texto) = s.capsula() else { return }
-    v.row("version", ui.Box { w: .Fill, h: .Fixed { pt: e.alto_de_capsula() }, align: .Center, pad: ui.Insets { left: 14.0, right: 14.0, bottom: 4.0 } }) { mut v =>
-        v.row("capsula", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, style: e.capsula }) { mut v =>
-            v.on_click(aj(.Version { toque: .Seguir }))
-            icono(e, "icono", if s.renovacion.estado is .Lista { .Recargar } else { .Bajar }, .Apagado, 16.0, mut v)
-            v.text_box("texto", texto, .Fill, .Hug, e.chico)
         }
     }
 }

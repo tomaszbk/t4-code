@@ -1,5 +1,5 @@
-/// Los atajos de teclado de la app, en un solo lugar: los registra la ventana, los deja pasar el campo del mensaje y los
-/// nombra la paleta. En la Mac van con Cmd; en Linux, con Ctrl, salvo en la terminal, que se los queda.
+/// Los atajos de teclado de la app, en un solo lugar: los registra la ventana, los deja pasar el campo del mensaje, los
+/// nombra la paleta y se cambian en `Settings`. En la Mac van con Cmd; en Linux, con Ctrl, salvo en la terminal, que se los queda.
 namespace t4
 
 /// Lo que se puede pedir desde cualquier lado.
@@ -21,20 +21,48 @@ priv const ATAJOS: [(u32, bool, Gesto); 24] = [
 /// Agranda o achica todo: anda tape lo que tape a la ventana.
 priv fn Gesto.de_zoom(g: Gesto) -> bool { g is .Acercar | .Alejar | .TamanoReal }
 
-/// Cómo se escribe el de ese gesto; vacío si no tiene.
-pub fn Gesto.tecla(g: Gesto, linux: bool) -> str {
-    for a in ATAJOS { if a.2 == g {
-        let letra = ""
-        std.text.push_scalar(mut letra, a.0)
-        return if linux { "Ctrl+${if a.1 { "Shift+" } else { "" }}${letra.upper()}" } else { "${if a.1 { "⇧" } else { "" }}⌘${letra.upper()}" }
-    } }
-    ""
+/// Una combinación elegida. `ctrl` es la tecla Control de la Mac; sin él va con Cmd, que en Linux es Ctrl.
+@derive(Copy, Eq, Show) pub struct Combo { pub ch: u32, pub shift: bool = false, pub opt: bool = false, pub ctrl: bool = false }
+
+/// Lo que se cambió de fábrica. Sin combinación, ese gesto se quedó sin atajo.
+@derive(Copy, Eq) pub struct AtajoPropio { pub cual: Gesto, pub combo: Option<Combo> }
+
+@derive(Eq) pub struct Atajos { pub propios: Vec<AtajoPropio> = [] }
+
+/// La de fábrica; la primera, si tiene varias.
+pub fn Gesto.de_fabrica(g: Gesto) -> Option<Combo> {
+    for a in ATAJOS { if a.2 == g { return .Some(Combo { ch: a.0, shift: a.1 }) } }
+    .None
 }
+
+/// Las teclas de a una, como se escriben en cada sistema.
+pub fn Combo.teclas(c: Combo, linux: bool) -> Vec<str> {
+    let letra = ""
+    std.text.push_scalar(mut letra, c.ch)
+    let out: Vec<str> = []
+    if linux {
+        out.push("Ctrl")
+        if c.opt { out.push("Alt") }
+        if c.shift { out.push("Shift") }
+    } else {
+        if c.ctrl { out.push("⌃") }
+        if c.opt { out.push("⌥") }
+        if c.shift { out.push("⇧") }
+        if !c.ctrl { out.push("⌘") }
+    }
+    out.push(letra.upper())
+    out
+}
+
+pub fn Combo.dice(c: Combo, linux: bool) -> str { std.text.join(c.teclas(linux), if linux { "+" } else { "" }) }
+
+/// Cómo se escribe el de fábrica de ese gesto; vacío si no tiene.
+pub fn Gesto.tecla(g: Gesto, linux: bool) -> str { if g.de_fabrica() is .Some(c) { c.dice(linux) } else { "" } }
 
 /// Con Shift la letra puede llegar grande.
 priv fn misma_tecla(a: u32, b: u32) -> bool { a == b || (a >= 'a' && a <= 'z' && b + 32 == a) }
 
-/// Qué pide esa tecla. Plegar la barra y el zoom andan con las dos en todos lados.
+/// Qué pide esa tecla, de fábrica. Plegar la barra y el zoom andan con las dos en todos lados.
 pub fn gesto_de(tecla: ui.KeyIn, m: ui.Mods, linux: bool) -> Option<Gesto> {
     let .Char { ch } = tecla else { return .None }
     if m.opt || m.cmd == m.ctrl { return .None }
@@ -42,17 +70,101 @@ pub fn gesto_de(tecla: ui.KeyIn, m: ui.Mods, linux: bool) -> Option<Gesto> {
     .None
 }
 
-/// Los pone en la ventana y en cada capa que la tapa: `ui` solo mira las teclas de la de más arriba. Con una ventanita, una foto o la paleta encima quedan los que no la dejan atrás.
-priv fn atajos_de_zoom(mut v: ui.View<Msg>) {
-    for a in ATAJOS {
-        if !a.2.de_zoom() { continue }
-        for m in [ui.Mods { cmd: true, shift: a.1 }, ui.Mods { ctrl: true, shift: a.1 }] {
-            v.key(.Char { ch: a.0 }, m, .Gesto { cual: a.2 })
+/// En Linux Control puede llegar como tecla primaria o como Ctrl.
+priv fn Combo.es(c: Combo, ch: u32, m: ui.Mods, linux: bool) -> bool {
+    misma_tecla(c.ch, ch) && c.shift == m.shift && c.opt == m.opt && m.cmd != m.ctrl && (linux || c.ctrl == m.ctrl)
+}
+
+pub fn Atajos.propio(t: Atajos, g: Gesto) -> Option<AtajoPropio> {
+    for a in t.propios { if a.cual == g { return .Some(a) } }
+    .None
+}
+
+pub fn Atajos.combo(t: Atajos, g: Gesto) -> Option<Combo> { if t.propio(g) is .Some(a) { a.combo } else { g.de_fabrica() } }
+
+/// Qué pide esa tecla con lo que se eligió.
+pub fn Atajos.gesto(t: Atajos, tecla: ui.KeyIn, m: ui.Mods, linux: bool) -> Option<Gesto> {
+    let .Char { ch } = tecla else { return .None }
+    for a in t.propios { if a.combo is .Some(c) && c.es(ch, m, linux) { return .Some(a.cual) } }
+    let g = gesto_de(tecla, m, linux)?
+    if t.propio(g) is .Some(_) { .None } else { .Some(g) }
+}
+
+/// Cambiarlo por el de fábrica es no haberlo cambiado.
+pub fn Atajos.poner(mut t: Atajos, g: Gesto, combo: Option<Combo>) {
+    t.propios.retain { a => a.cual != g }
+    if combo != g.de_fabrica() { t.propios.push(AtajoPropio { cual: g, combo }) }
+}
+
+/// Cómo se guarda cada uno.
+pub fn Gesto.id(g: Gesto) -> str { for a in GESTOS { if a.0 == g { return a.1.clone() } }; "" }
+
+/// `terminal=shift+j`, uno por renglón; sin nada después del signo no tiene atajo.
+pub fn Atajos.texto(t: Atajos) -> str {
+    let filas: Vec<str> = []
+    for a in t.propios {
+        let fila = "${a.cual.id()}="
+        if a.combo is .Some(c) { fila.push("${if c.ctrl { "ctrl+" } else { "mod+" }}${if c.opt { "alt+" } else { "" }}${if c.shift { "shift+" } else { "" }}${c.ch}") }
+        filas.push(fila)
+    }
+    std.text.join(filas, "\n")
+}
+
+/// Lo que no se entienda queda como de fábrica.
+pub fn leer_atajos(texto: str) -> Atajos {
+    let out = Atajos {}
+    for fila in texto.lines() {
+        let (id, combo) = cortar_en(fila, "=")
+        for g in GESTOS {
+            if g.1 != id { continue }
+            if combo.is_empty() { out.poner(g.0, .None); break }
+            let partes = combo.split("+")
+            let ch = std.text.parse_u64(partes[partes.len() - 1]) ?? 0
+            if ch > 32 && ch < 0x11_0000 && partes.len() > 1 { out.poner(g.0, .Some(Combo { ch: ch.to_u32(), shift: partes.contains("shift"), opt: partes.contains("alt"), ctrl: partes[0] == "ctrl" })) }
+            break
         }
+    }
+    out
+}
+
+/// Cómo se escribe el de ese gesto ahora; vacío si no tiene.
+pub fn App.tecla(s: App, g: Gesto) -> str { if s.prefiere.atajos.combo(g) is .Some(c) { c.dice(std.os.linux()) } else { "" } }
+
+/// Lo que dice la ayuda de un botón, con su atajo si tiene.
+pub fn App.con_tecla(s: App, dice: str, g: Gesto) -> str {
+    let tecla = s.tecla(g)
+    if tecla.is_empty() { dice.clone() } else { "$dice · $tecla" }
+}
+
+priv fn poner_tecla(ch: u32, m: ui.Mods, cual: Gesto, mut v: ui.View<Msg>) {
+    v.key(.Char { ch }, m, .Gesto { cual })
+    if m.shift && ch >= 'a' && ch <= 'z' { v.key(.Char { ch: ch - 32 }, m, .Gesto { cual }) }
+}
+
+/// Los pone en la ventana y en cada capa que la tapa: `ui` solo mira las teclas de la de más arriba.
+priv fn poner_atajos(t: Atajos, mut v: ui.View<Msg>, entra: (Gesto) -> bool) {
+    let linux = std.os.linux()
+    for a in ATAJOS {
+        if !entra(a.2) || t.propio(a.2) is .Some(_) { continue }
+        for m in [ui.Mods { cmd: true, shift: a.1 }, ui.Mods { ctrl: true, shift: a.1 }] {
+            if gesto_de(.Char { ch: a.0 }, m, linux) is .Some(_) { poner_tecla(a.0, m, a.2, mut v) }
+        }
+    }
+    for a in t.propios {
+        let .Some(c) = a.combo else { continue }
+        if !entra(a.cual) { continue }
+        let m = ui.Mods { shift: c.shift, opt: c.opt }
+        if linux || !c.ctrl { poner_tecla(c.ch, ui.Mods { cmd: true, ..m }, a.cual, mut v) }
+        if linux || c.ctrl { poner_tecla(c.ch, ui.Mods { ctrl: true, ..m }, a.cual, mut v) }
     }
 }
 
+priv fn atajos_de_zoom(s: App, mut v: ui.View<Msg>) { poner_atajos(s.prefiere.atajos, mut v) { g => g.de_zoom() } }
+
+/// Con una ventanita, una foto o la paleta encima quedan los que no la dejan atrás.
 priv fn atajos(s: App, mut v: ui.View<Msg>) {
+    // La combinación que se está por elegir no hace lo que hacía.
+    if s.conf.graba.cual is .Some(_) { return }
     let tapado = !(s.modal is .Ninguno) || s.ampliada.len() > 0
     if !tapado { atajos_de_cola(s, mut v) }
     if !tapado && !s.paleta.abierta && !s.hoja_abierta() && s.voz.dictado && (s.voz.fase is .Preparando | .Falla || s.voz.abierta()) {
@@ -60,14 +172,8 @@ priv fn atajos(s: App, mut v: ui.View<Msg>) {
     } else if !tapado && !s.paleta.abierta && !s.hoja_abierta() && s.ficha_superpuesta() {
         v.key(.Escape, ui.Mods {}, .CerrarFicha)
     }
-    for a in ATAJOS {
-        if s.paleta.abierta && !(a.2 is .Paleta) && !a.2.de_zoom() { continue }
-        if tapado && !(a.2 is .Barra || a.2 is .Atras || a.2 is .Adelante) && !a.2.de_zoom() { continue }
-        for m in [ui.Mods { cmd: true, shift: a.1 }, ui.Mods { ctrl: true, shift: a.1 }] {
-            if gesto_de(.Char { ch: a.0 }, m, std.os.linux()) is .None { continue }
-            v.key(.Char { ch: a.0 }, m, .Gesto { cual: a.2 })
-            if a.1 && a.0 >= 'a' && a.0 <= 'z' { v.key(.Char { ch: a.0 - 32 }, m, .Gesto { cual: a.2 }) }
-        }
+    poner_atajos(s.prefiere.atajos, mut v) { g =>
+        if g.de_zoom() { true } else if s.paleta.abierta { g is .Paleta && !tapado } else { !tapado || g is .Barra | .Atras | .Adelante }
     }
 }
 
@@ -170,7 +276,8 @@ pub fn App.falta_enfocar(mut s: App, escena: ui.Scene<Msg>) -> Option<ui.Id> {
     let campo = s.campo_por_enfocar()
     let privado = s.modal is .SecretoAdjunto && campo == campo_valor_adjunto()
     let clon = s.modal is .Clonar && campo == campo_clon()
-    if !privado && !clon && !s.paleta.abierta && (!(s.modal is .Ninguno) || s.hoja_abierta()) { return .None }
+    let carpeta = s.modal is .Proyecto && campo == campo_carpeta()
+    if !privado && !clon && !carpeta && s.conf.graba.cual is .None && !s.paleta.abierta && (!(s.modal is .Ninguno) || s.hoja_abierta()) { return .None }
     if escena.rect_of(campo) is .None { return .None }
     if escena.focused() != campo { return .Some(campo) }
     s.enfocar = false

@@ -15,12 +15,21 @@ pub struct Leido {
     /// Cuántos tramos se muestran: el resto se va sumando a pedido.
     pub a_la_vista: u64 = TRAMOS
     pub renglones: u64 = 0
+    /// Los colores de cada tramo, contados desde su principio. Se sacan una vez, al leerlo.
+    pub resaltes: Vec<Vec<Resalte>> = []
+    /// Las letras del renglón más largo, y cuánto se corrió para el costado.
+    priv letras: u64 = 0
+    pub corrido: f32 = 0.0
+    priv dedo: Option<DedoDeArchivo> = .None
     /// El servidor mandó solo el principio.
     pub cortado: bool = false
     /// Lo que tiene el archivo, si se lo puede editar.
     pub entero: Option<str> = .None
     pub edicion: Option<Edicion> = .None
 }
+
+/// Dónde se apoyó el dedo, y si ya se sabe que va para el costado.
+@derive(Copy) pub struct DedoDeArchivo { x: f32, y: f32, inicio: f32, horizontal: bool = false }
 
 /// Lo que se está escribiendo en un archivo, todavía sin guardar.
 pub struct Edicion {
@@ -70,6 +79,9 @@ pub enum ToqueArchivos {
     AbrirAfuera { ruta: str }
     Buscar { texto: str }
     Mas
+    /// Para el costado, los renglones que no entran.
+    Correr { a: f32 }
+    Apoyar { dedo: Option<DedoDeArchivo> }
     Editar
     Teclear { ev: ui.InputEvent, forma: Forma }
     Pegado { texto: str }
@@ -157,9 +169,43 @@ pub fn leer_archivo(ruta: str, valor: str, error: str) -> Leido {
         }
     }
     if n > 0 { out.tramos.push(tramo) }
+    out.pintar(texto)
     if out.tramos.is_empty() { out.nota = "This file is empty." }
     if !out.cortado && !si(c, "readOnly") && se_edita(texto) { out.entero = .Some(texto) }
     out
+}
+
+/// Un comentario o un texto puede cruzar de un tramo a otro: se lee entero y después se reparte.
+priv fn Leido.pintar(mut a: Leido, texto: str) {
+    for t in a.tramos { for l in t.lines() { a.letras = std.num.max(a.letras, columnas_de(l)) } }
+    let idioma = idioma_de_ruta(a.ruta)
+    if idioma is .Ninguno { idioma = idioma_de_salida(texto) }
+    if idioma is .Ninguno { return }
+    let todos = resaltar(idioma, std.text.join(a.tramos, "\n"))
+    let (desde, k) = (0u64, 0u64)
+    for t in a.tramos {
+        let hasta = desde + t.len()
+        let suyos: Vec<Resalte> = []
+        while k < todos.len() && todos[k].desde < hasta {
+            let r = todos[k]
+            suyos.push(Resalte { desde: std.num.max(r.desde, desde) - desde, hasta: std.num.min(r.hasta, hasta) - desde, clase: r.clase })
+            if r.hasta > hasta { break }
+            k += 1
+        }
+        a.resaltes.push(suyos)
+        desde = hasta + 1
+        // Lo que era solo el salto entre los dos.
+        while k < todos.len() && todos[k].hasta <= desde { k += 1 }
+    }
+}
+
+priv fn columnas_de(l: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..l.len() {
+        let b = l.byte(i)
+        n += if b == '\t' { 4 } else if b >= 128 && b < 192 { 0 } else { 1 }
+    }
+    n
 }
 
 /// Si guardarlo desde acá lo deja igual salvo por lo que se escriba: con renglones de dos clases mezclados, o en otra
@@ -256,6 +302,11 @@ pub fn App.tocar_archivos(mut s: App, move t: ToqueArchivos) needs { std.sys.Pro
         .AbrirAfuera { ruta } => if !abrir_afuera(std.path.join(s.explorador.raiz, ruta)) { s.aviso = "Could not open $ruta" },
         .Buscar { texto } => s.buscar_archivo(texto),
         .Mas => if s.explorador.leyendo() is .Some(i) { s.explorador.archivos[i].a_la_vista += TRAMOS },
+        .Correr { a } => if s.explorador.leyendo() is .Some(i) {
+            s.explorador.archivos[i].corrido = a
+            if s.explorador.archivos[i].dedo is .Some(d) { s.explorador.archivos[i].dedo = .Some(DedoDeArchivo { horizontal: true, ..d }) }
+        },
+        .Apoyar { dedo } => if s.explorador.leyendo() is .Some(i) { s.explorador.archivos[i].dedo = dedo },
         .Editar => if s.explorador.leyendo() is .Some(i) && s.explorador.archivos[i].entero is .Some(base) && s.explorador.archivos[i].edicion is .None {
             let crlf = base.contains("\r\n")
             // El cursor empieza arriba, donde se estaba leyendo.
@@ -378,6 +429,7 @@ pub fn App.llego_escrito(mut s: App, servidor: str, raiz: str, ruta: str, r: Con
         // Se lo vuelve a leer desde lo que se guardó, en el mismo lugar.
         let nuevo = leer_archivo(ruta, "{\"contents\":${js(texto)}}", "")
         nuevo.a_la_vista = e.archivos[i].a_la_vista
+        nuevo.corrido = e.archivos[i].corrido
         e.archivos[i] = nuevo
     }
 }
@@ -427,6 +479,7 @@ pub fn App.llego_archivo(mut s: App, servidor: str, raiz: str, ruta: str, r: Con
         if x.archivos[i].edicion is .Some(_) { return }
         let nuevo = leer_archivo(ruta, r.valor, r.error)
         nuevo.a_la_vista = x.archivos[i].a_la_vista
+        nuevo.corrido = x.archivos[i].corrido
         x.archivos[i] = nuevo
     }
 }
@@ -586,23 +639,96 @@ priv fn leido(s: App, e: Estilos, a: Leido, mut v: ui.View<Msg>) {
         editor(s, e, x, mut v)
         return
     }
-    v.scroll("texto-${a.ruta}", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(14.0) }) { mut v =>
+    let con = pintura_de_codigo(e, [], mut v)
+    let alto = alto_de_renglon_leido(con.letra)
+    let mide = con.mide
+    // Los números, contra su raya: el lugar es el del último, para que nada se corra al bajar.
+    let numeros = std.num.max("${a.renglones}".len(), 2).to_f32() * mide + 22.0
+    let entra = std.num.max((if e.movil { e.ancho } else if s.archivos_solos() { e.ancho - s.margen_de_ficha().left } else { s.ancho_de_archivos() }) - numeros - 1.0 - 2.0 * AIRE_DE_LEIDO, 60.0)
+    let tope = std.num.max(a.letras.to_f32() * mide - entra, 0.0)
+    let corrido = std.num.min(a.corrido, tope)
+    v.scroll("texto-${a.ruta}", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(0.0, 14.0) }) { mut v =>
         if !e.movil {
-            v.text("ruta", a.ruta, e.tenue)
+            v.text_box("ruta", a.ruta, .Fill, .Hug, con_orilla(e.tenue, mut v))
             v.spacer("aire", .Fill, .Fixed { pt: 8.0 })
         }
-        if !a.cargado { v.text("cargando", "Loading…", e.apagado) }
-        if a.nota.len() > 0 { v.text("nota", a.nota, e.apagado) }
+        if !a.cargado { v.text("cargando", "Loading…", con_orilla(e.apagado, mut v)) }
+        if a.nota.len() > 0 { v.text_box("nota", a.nota, .Fill, .Hug, con_orilla(e.apagado, mut v)) }
         let hasta = std.num.min(a.a_la_vista, a.tramos.len())
-        for i in 0..hasta { v.text("t-$i", a.tramos[i], e.codigo) }
+        for i in 0..hasta { tramo_leido(e, a, i, con, (alto, numeros, entra, corrido, tope), mut v) }
         if hasta < a.tramos.len() {
-            v.row("mas", ui.Box { w: .Fill, gap: 10.0, align: .Center, pad: ui.Insets { top: 12.0 } }) { mut v =>
+            v.row("mas", ui.Box { w: .Fill, gap: 10.0, align: .Center, pad: ui.Insets { left: 14.0, right: 14.0, top: 12.0 } }) { mut v =>
                 v.button_styled("cargar", "Load more", e.boton, arch(.Mas))
                 v.text("cuanto", "Showing ${miles(hasta * RENGLONES_POR_TRAMO)} of ${miles(a.renglones)} lines", e.tenue)
             }
         } else if a.cortado {
-            v.col("fin", ui.Box { w: .Fill, pad: ui.Insets { top: 12.0 } }) { mut v => v.text("cortado", "Only the first 1 MB is shown.", e.tenue) }
+            v.col("fin", ui.Box { w: .Fill, pad: ui.Insets { left: 14.0, right: 14.0, top: 12.0 } }) { mut v => v.text("cortado", "Only the first 1 MB is shown.", e.tenue) }
         }
+    }
+    if tope > 0.0 {
+        // Qué parte se está viendo, siempre a mano: el final del archivo puede estar lejos.
+        v.stack("via", ui.Box { w: .Fill, h: .Fixed { pt: 8.0 } }) { mut v =>
+            let w = std.num.max(entra * entra / (entra + tope), 24.0)
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(numeros + 1.0 + AIRE_DE_LEIDO + (entra - w) * corrido / tope, 2.0, w, 4.0), fill: con.tintas.comun.with_alpha(0.25), radius: 2.0 })
+        }
+    }
+}
+
+/// Lo que separa al código de la raya de los números y del borde.
+priv const AIRE_DE_LEIDO: f32 = 12.0
+
+/// El mismo al leer y al editar.
+priv fn alto_de_renglon_leido(letra: ui.Font) -> f32 { std.f32.round(letra.effective_pt() * 1.5) }
+
+priv fn con_orilla(estilo: ui.StyleId, mut v: ui.View<Msg>) -> ui.StyleId { v.style(ui.Style { pad: ui.Insets.xy(14.0, 0.0), ..v.lookup_style(estilo) }) }
+
+/// Cien renglones con sus números, que quedan quietos cuando el texto se corre.
+priv fn tramo_leido(e: Estilos, a: Leido, i: u64, con: PinturaDeCodigo, m: (f32, f32, f32, f32, f32), mut v: ui.View<Msg>) {
+    let (alto, numeros, entra, corrido, tope) = m
+    let texto = a.tramos[i]
+    let renglones: Vec<RenglonDeCodigo> = []
+    let desde: u64 = 0
+    for l in texto.lines() {
+        renglones.push(RenglonDeCodigo { desde, hasta: desde + l.len(), x: 0.0, ancho: 0.0 })
+        desde += l.len() + 1
+    }
+    v.row("t-$i", ui.Box { w: .Fill, h: .Fixed { pt: renglones.len().to_f32() * alto } }) { mut v =>
+        v.stack("numeros", ui.Box { w: .Fixed { pt: numeros }, h: .Fill }) { mut v =>
+            let tinta = hex(e.paleta.tenue)
+            for j in 0..renglones.len() {
+                let n = "${i * RENGLONES_POR_TRAMO + j + 1}"
+                let w = n.len().to_f32() * con.mide
+                let _ = v.paint_text(n, ui.PaintText { at: ui.Rect.new(numeros - 10.0 - w, j.to_f32() * alto, w + 8.0, alto), color: tinta, font: con.letra })
+            }
+        }
+        v.rect("raya", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: e.raya })
+        v.stack("ventana", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: AIRE_DE_LEIDO }, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+            v.stack("codigo", ui.Box { w: .Fixed { pt: entra + AIRE_DE_LEIDO }, h: .Fill }) { mut v =>
+                let colores: Vec<Resalte> = if i < a.resaltes.len() { a.resaltes[i].clone() } else { [] }
+                pintar_renglones(con, colores, texto, renglones, alto, entra + AIRE_DE_LEIDO, corrido, mut v)
+            }
+            v.describe(0, texto)
+        }
+    }
+    if tope <= 0.0 { return }
+    v.on_input { move ev =>
+        if ev.kind is .Wheel { dx, dy, .. } {
+            let mueve = if ev.mods.shift && dx == 0.0 { dy } else { dx }
+            let sigue = std.num.max(0.0, std.num.min(corrido + mueve, tope))
+            return if std.f32.abs(mueve) >= std.f32.abs(dy) && sigue != corrido { .Send(arch(.Correr { a: sigue })) } else { .Pass }
+        }
+        if !e.movil { return .Pass }
+        if ev.kind is .Down { button: .Left, .. } { return .Send(arch(.Apoyar { dedo: .Some(DedoDeArchivo { x: ev.x, y: ev.y, inicio: corrido }) })) }
+        let .Some(d) = a.dedo else { return .Pass }
+        if ev.kind is .Move {
+            let (dx, dy) = (d.x - ev.x, std.f32.abs(d.y - ev.y))
+            if !d.horizontal && std.num.max(std.f32.abs(dx), dy) < 5.0 { return .Take }
+            // Para arriba o para abajo es del archivo entero.
+            if !d.horizontal && dy >= std.f32.abs(dx) { return .Send(arch(.Apoyar { dedo: .None })) }
+            return .Send(arch(.Correr { a: std.num.max(0.0, std.num.min(d.inicio + dx, tope)) }))
+        }
+        if ev.kind is .Up { .. } | .Cancel { return .Send(arch(.Apoyar { dedo: .None })) }
+        .Pass
     }
 }
 
@@ -635,14 +761,13 @@ priv fn editor(s: App, e: Estilos, x: Edicion, mut v: ui.View<Msg>) {
     let alto = std.num.max(e.alto - pad.top - pad.bottom - ALTO_ENCABEZADO - 1.0 - pestanas - ALTO_EDICION - 1.0 - 2.0 * ORILLA_Y, 60.0)
     let c = Campito {
         ancho: std.num.max(if s.archivos_solos() { e.ancho - pad.left } else { s.ancho_de_archivos() } - 2.0 * ORILLA_X - 12.0, 60.0), minimo: alto, tope: alto
-        // Casi el de la lectura: al tocar Edit el texto no salta.
-        renglon: std.f32.round(letra.effective_pt() * 1.25), letra, letras: [if n == 9 { 4.0 * mide } else if n < 32 { 0.0 } else { mide } for n in 0..128u32]
+        renglon: alto_de_renglon_leido(letra), letra, letras: [if n == 9 { 4.0 * mide } else if n < 32 { 0.0 } else { mide } for n in 0..128u32]
         tinta, acento: v.lookup_style(e.limpio).caret_ink ?? tinta
     }
     v.col("editor", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 6.0, right: 6.0 } }) { mut v =>
         let f = campo_pintado(x.escritura, x.texto, c, mut v)
         v.on_input { move ev =>
-            if ev.kind is .Key { key: .Char { ch: 's' }, .. } && ev.mods.cmd { .Send(arch(.Guardar { encima: false })) } else if (ev.kind is .Key { key: .Tab, .. } && !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.opt && !ev.mods.shift) || le_toca(x.escritura, f, ev) {
+            if ev.kind is .Key { key: .Char { ch: 's' }, .. } && ev.mods.cmd { .Send(arch(.Guardar { encima: false })) } else if (ev.kind is .Key { key: .Tab, .. } && !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.opt && !ev.mods.shift) || le_toca(s.prefiere.atajos, x.escritura, f, ev) {
                 .Send(arch(.Teclear { ev, forma: f.clone() }))
             } else { .Pass }
         }

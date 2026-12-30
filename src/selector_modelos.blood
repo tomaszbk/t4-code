@@ -12,6 +12,10 @@ pub struct ModelosDeProveedor {
     pub filas: Vec<FilaModelo>
     /// Los anteriores no están en la lista: solo aparecen al buscarlos.
     pub viejas: Vec<FilaModelo> = []
+    /// El catálogo se reconstruye al recibir la configuración. Se consulta una
+    /// sola vez por apertura y servidor, aunque la lista cambie de cuenta.
+    pub leer_favoritos: Option<u64> = .None
+    pub pedido_favoritos: str = ""
 }
 
 pub fn ModelosDeProveedor.todas(g: ModelosDeProveedor) -> Vec<FilaModelo> {
@@ -92,6 +96,7 @@ pub fn FilaModelo.clave(m: FilaModelo) -> str { "m-${m.cual.instancia}-${m.cual.
 
 pub fn App.abrir_modelos(mut s: App) {
     s.desplegado = .Modelos
+    if !s.modelos.is_empty() { s.modelos[0].leer_favoritos = .None; s.modelos[0].pedido_favoritos = "" }
     s.eligiendo_permisos = false
     s.viendo_proveedor = ""
     s.busca_modelo = ""
@@ -164,13 +169,107 @@ priv fn boton_proveedor(e: Estilos, g: ModelosDeProveedor, lado: f32, elegido: b
     }
 }
 
+/// Una visita corta para cambiar el esfuerzo no necesita descargar todos los
+/// ajustes. El primer cuadro muestra la copia local, incluso sin conexión.
+pub fn App.sincronizar_favoritos(mut s: App, ahora: u64) {
+    if !(s.desplegado is .Modelos) || s.modelos.is_empty() || !s.modelos[0].pedido_favoritos.is_empty() { return }
+    let .Some(desde) = s.modelos[0].leer_favoritos else { s.modelos[0].leer_favoritos = .Some(ahora); return }
+    if ahora < desde + 150_000_000 { return }
+    let servidor = s.servidor_actual()
+    if !s.en_linea().contains(servidor) { return }
+    let pedido = "favoritos-${s.clave_nueva()}"
+    s.modelos[0].pedido_favoritos = pedido.clone()
+    s.encargar(servidor, .Preguntar { de: .Terminales { hilo: "", script: pedido }, metodo: "server.getSettings", carga: "{}" })
+}
+
+pub fn App.recibir_favoritos(mut s: App, servidor: str, pedido: str, r: Contestacion) needs { std.sys.Fs, std.sys.Clock } {
+    if !r.error.is_empty() || servidor != s.servidor_actual() || s.modelos.is_empty() || s.modelos[0].pedido_favoritos != pedido { return }
+    let datos = std.json.Cursor.new(r.valor)
+    let .Some(lista) = hay(datos, "favorites") else { return }
+    if !((try lista.kind()) is .Ok(.Array)) { return }
+    let elegidos: Vec<Eleccion> = []
+    let config = s.config_de(servidor)
+    try { cada(datos, "favorites") { x =>
+        let instancia = txt(x, "provider")
+        let modelo = txt(x, "model")
+        if instancia.is_empty() || modelo.is_empty() { return }
+        if config is .Some(c) && c.proveedor(instancia) is .Some(p) && p.modelo(modelo) is .Some(m) { modelo = m.slug.clone() }
+        let cual = Eleccion { instancia, modelo }
+        if !elegidos.contains(cual) { elegidos.push(move cual) }
+    }? } catch { std.json.Bad { .. } => return }
+    let cambio = false
+    for x in mut s.opciones_guardadas {
+        if x.servidor != servidor { continue }
+        let cual = Eleccion { instancia: x.eleccion.instancia.clone(), modelo: x.eleccion.modelo.clone() }
+        let puesto = elegidos.contains(cual)
+        if x.favorito != puesto { x.favorito = puesto; cambio = true }
+    }
+    for cual in elegidos {
+        if !s.es_favorito(servidor, cual) {
+            s.opciones_guardadas.push(OpcionesGuardadas { servidor: servidor.clone(), eleccion: cual.clone(), favorito: true })
+            cambio = true
+        }
+    }
+    if !cambio { return }
+    s.opciones_guardadas = [x.clone() for x in s.opciones_guardadas if x.favorito || !x.eleccion.ajustes.is_empty()]
+    if !s.db_ruta.is_empty() { s.recordar("opciones-modelos", std.json.encode<Vec<OpcionesGuardadas>>(s.opciones_guardadas)) }
+}
+
+pub fn App.es_favorito(s: App, servidor: str, cual: Eleccion) -> bool {
+    for x in s.opciones_guardadas {
+        if x.servidor == servidor && x.eleccion.instancia == cual.instancia && x.eleccion.modelo == cual.modelo { return x.favorito }
+    }
+    false
+}
+
+/// La estrella pertenece al par cuenta/modelo en ese servidor. El parche de T3
+/// cambia sólo esa entrada y no pisa las preferencias de las demás cuentas.
+pub fn App.alternar_favorito(mut s: App, servidor: str, cual: Eleccion) needs { std.sys.Fs, std.sys.Clock } {
+    if !(s.desplegado is .Modelos) || servidor != s.servidor_actual() || !s.conectada_a(servidor) { return }
+    // Una lectura anterior no puede deshacer una estrella recién cambiada.
+    if !s.modelos.is_empty() { s.modelos[0].pedido_favoritos = "editado" }
+    let favorito = !s.es_favorito(servidor, cual)
+    let guardada = cual.clone()
+    for x in s.opciones_guardadas {
+        if x.servidor == servidor && x.eleccion.instancia == cual.instancia && x.eleccion.modelo == cual.modelo { guardada = x.eleccion.clone() }
+    }
+    s.opciones_guardadas = [x.clone() for x in s.opciones_guardadas if x.servidor != servidor || x.eleccion.instancia != cual.instancia || x.eleccion.modelo != cual.modelo]
+    if favorito || !guardada.ajustes.is_empty() { s.opciones_guardadas.push(OpcionesGuardadas { servidor: servidor.clone(), eleccion: move guardada, favorito }) }
+    if !s.db_ruta.is_empty() { s.recordar("opciones-modelos", std.json.encode<Vec<OpcionesGuardadas>>(s.opciones_guardadas)) }
+    s.ajustar(servidor, "\"setModelFavorites\":[{\"provider\":${js(cual.instancia)},\"model\":${js(cual.modelo)},\"favorite\":$favorito}]")
+    s.pedir_foco(.Some(campo_de_modelos()), false)
+}
+
+/// Incluye los anteriores que se marcaron al buscar. Los ocultos no están en el catálogo.
+priv fn App.modelos_favoritos(s: App) -> Vec<(u64, FilaModelo)> {
+    let servidor = s.servidor_actual()
+    let out: Vec<(u64, FilaModelo)> = []
+    for i in 0..s.modelos.len() {
+        let g = s.modelos[i]
+        for m in g.filas { if s.es_favorito(servidor, m.cual) { out.push((i, m.clone())) } }
+        for m in g.viejas { if s.es_favorito(servidor, m.cual) { out.push((i, m.clone())) } }
+    }
+    out
+}
+
+priv fn estrella_de_modelo(s: App, e: Estilos, m: FilaModelo, mut v: ui.View<Msg>) {
+    let servidor = s.servidor_actual()
+    let puesto = s.es_favorito(servidor, m.cual)
+    let lado = if e.movil { 36.0f32 } else { 24.0f32 }
+    v.row("favorito", ui.Box { w: .Fixed { pt: lado }, h: .Fixed { pt: lado }, align: .Center, justify: .Center, style: e.de_icono }) { mut v =>
+        v.on_click(term(.Favorito { servidor, cual: m.cual.clone() }))
+        v.describe(0, if puesto { "Remove ${m.rotulo} from favorites" } else { "Add ${m.rotulo} to favorites" })
+        v.text("estrella", if puesto { "★" } else { "☆" }, v.style(ui.Style { font: ui.Font.sized(18.0, cara_semi()), ..v.lookup_style(if puesto { e.acento } else { e.apagado }) }))
+    }
+}
+
 /// Todas las filas llevan el logo del proveedor. Al buscar se distingue también la cuenta.
 priv fn fila_de_modelo(s: App, e: Estilos, m: FilaModelo, g: ModelosDeProveedor, medidas: (f32, f32), mut v: ui.View<Msg>) {
     let fuente = v.lookup_style(e.chico).font
     let elegido = m.es(s.actual)
     let nuevo = v.style(ui.Style { font: ui.Font.sized(10.0 * e.k, cara_semi()), ..v.lookup_style(e.info) })
-    let otros = if elegido { 8.0 + 14.0 * e.k } else { 0.0 } + if m.nuevo { 8.0 + 26.0 * e.k } else { 0.0 } + 8.0 + 16.0 * e.k
-    let nombre = if !s.busca_modelo.trim().is_empty() && !g.marca.is_empty() { "${m.rotulo} · ${g.nombre}" } else { m.rotulo.clone() }
+    let otros = if e.movil { 44.0 } else { 32.0 } + if elegido { 8.0 + 14.0 * e.k } else { 0.0 } + if m.nuevo { 8.0 + 26.0 * e.k } else { 0.0 } + 8.0 + 16.0 * e.k
+    let nombre = if (!s.busca_modelo.trim().is_empty() || s.es_favorito(s.servidor_actual(), m.cual)) && !g.marca.is_empty() { "${m.rotulo} · ${g.nombre}" } else { m.rotulo.clone() }
     let texto = encajar(nombre, fuente, fuente.effective_pt(), medidas.1 - otros, mut v)
     v.row(m.clave(), ui.Box { w: .Fill, h: .Fixed { pt: medidas.0 }, gap: 8.0, align: .Center, style: if elegido { e.fila_elegida } else { e.fila } }) { mut v =>
         v.on_click(comp(.Modelo { cual: m.cual.clone() }))
@@ -180,6 +279,7 @@ priv fn fila_de_modelo(s: App, e: Estilos, m: FilaModelo, g: ModelosDeProveedor,
         if m.nuevo { v.text("nuevo", "NEW", nuevo) }
         v.row("aire", ui.Box { w: .Fill }) { mut _v => () }
         if elegido { icono(e, "esta", .Tilde, .Apagado, 14.0, mut v) }
+        estrella_de_modelo(s, e, m, mut v)
     }
 }
 
@@ -195,6 +295,8 @@ priv fn selector_de_modelos(s: App, e: Estilos, grupo: Option<u64>, entra: f32, 
     let titulo: f32 = if e.movil { 44.0 * e.k } else { 32.0 }
     let cantidad = 0u64
     for g in s.modelos { cantidad = std.num.max(cantidad, g.filas.len()) }
+    let favoritos = s.modelos_favoritos()
+    if !favoritos.is_empty() { cantidad += favoritos.len() + 2 }
     let piden = std.num.max((lado + 4.0) * s.modelos.len().to_f32(), titulo + 2.0 + (fila + 2.0) * cantidad.to_f32()) - 2.0
     let alto = std.num.max(lado, std.num.min(std.num.min(if e.movil { piden } else { ALTO_DEL_MENU }, ALTO_DEL_MENU), entra)) + extra
     let buscando = !s.busca_modelo.trim().is_empty()
@@ -223,7 +325,16 @@ priv fn selector_de_modelos(s: App, e: Estilos, grupo: Option<u64>, entra: f32, 
                 return
             }
             v.scroll("modelos-${g.instancia}", ui.Box { w: .Fill, h: .Fill, gap: 2.0 }) { mut v =>
-                for m in g.filas { fila_de_modelo(s, e, m, g, (fila, ancho - 22.0), mut v) }
+                let servidor = s.servidor_actual()
+                let otras = [m.clone() for m in g.filas if !s.es_favorito(servidor, m.cual)]
+                if !favoritos.is_empty() {
+                    v.text_box("favoritos", "Favorites", .Fill, .Hug, v.style(ui.Style { pad: ui.Insets.xy(9.0, 5.0), ..v.lookup_style(e.tenue) }))
+                    for x in favoritos { fila_de_modelo(s, e, x.1, s.modelos[x.0], (fila, ancho - 22.0), mut v) }
+                    if !otras.is_empty() {
+                        v.text_box("cuenta", g.nombre, .Fill, .Hug, v.style(ui.Style { pad: ui.Insets.xy(9.0, 5.0), ..v.lookup_style(e.tenue) }))
+                    }
+                }
+                for m in otras { fila_de_modelo(s, e, m, g, (fila, ancho - 22.0), mut v) }
             }
             // La barra sigue midiendo lo mismo aunque se oculten los controles
             // del modelo actual mientras se recorre otra cuenta.
@@ -240,6 +351,7 @@ priv fn selector_de_modelos(s: App, e: Estilos, grupo: Option<u64>, entra: f32, 
 /// Al abrir o cambiar de cuenta, deja a la vista tanto su ícono como el modelo
 /// elegido. Después las dos listas se pueden desplazar sin que vuelvan solas.
 pub fn App.acomodar_selector(mut s: App, mut escena: ui.Scene<Msg>) -> bool {
+    s.sincronizar_favoritos(escena.now_ns)
     if !s.traer_eleccion { return false }
     let menu = ui.key("raiz").child("lista").child("lugar").child("panel")
     if s.desplegado is .Opcion { id } {
@@ -438,7 +550,7 @@ priv fn opcion_del_catalogo(s: App, e: Estilos, o: OpcionModelo, fila: f32, entr
 }
 
 /// Se recuerda la última elección explícita de cada modelo. Un mismo ID puede nombrar cuentas distintas en dos computadoras.
-@derive(std.Json) pub struct OpcionesGuardadas { pub servidor: str, pub eleccion: Eleccion }
+@derive(std.Json) pub struct OpcionesGuardadas { pub servidor: str, pub eleccion: Eleccion, pub favorito: bool = false }
 
 pub fn App.guardar_opciones(mut s: App, e: Eleccion) needs { std.sys.Fs, std.sys.Clock } {
     let servidor = s.servidor_actual()
@@ -450,8 +562,9 @@ pub fn App.guardar_opciones(mut s: App, e: Eleccion) needs { std.sys.Fs, std.sys
         for a in e.ajustes { if o.id == a.id && o.acepta(a.valor) { guardadas.ajustes.push(a.clone()) } }
     }
     if guardadas.ajustes.is_empty() { return }
+    let favorito = s.es_favorito(servidor, guardadas)
     s.opciones_guardadas = [x.clone() for x in s.opciones_guardadas if x.servidor != servidor || x.eleccion.instancia != e.instancia || x.eleccion.modelo != m.slug]
-    s.opciones_guardadas.push(OpcionesGuardadas { servidor, eleccion: move guardadas })
+    s.opciones_guardadas.push(OpcionesGuardadas { servidor, eleccion: move guardadas, favorito })
     if !s.db_ruta.is_empty() { s.recordar("opciones-modelos", std.json.encode<Vec<OpcionesGuardadas>>(s.opciones_guardadas)) }
 }
 
@@ -459,6 +572,7 @@ pub fn App.recordadas(s: App, p: Proveedor, m: Modelo) -> Option<Eleccion> {
     let servidor = s.servidor_actual()
     for x in s.opciones_guardadas {
         if x.servidor != servidor || x.eleccion.instancia != p.instancia || x.eleccion.modelo != m.slug { continue }
+        if x.eleccion.ajustes.is_empty() { continue }
         let e = x.eleccion.con_tarifa(p.tipo, m.opciones)
         let out = Eleccion { instancia: p.instancia.clone(), modelo: m.slug.clone() }
         for a in e.ajustes {

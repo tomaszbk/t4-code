@@ -39,7 +39,7 @@ test "Providers: cómo está cada agente, y prenderlo o apagarlo" {
         b.ajustes("Providers")
         let p = "ajustes/centro/panel/lado/contenido-Providers/proveedores/grupo/izquierda/lista"
         // También se puede configurar un agente permitido sin modelos disponibles; los no permitidos (como Cursor) se ocultan.
-        assert b.se_ve("$p/p-claudeAgent") && b.se_ve("$p/p-codex/que/estado/punto") && !b.se_ve("$p/p-claudeAgent/que/estado/punto") && b.se_ve("$p/p-muse") && !b.se_ve("$p/p-cursor")
+        assert b.se_ve("$p/p-claudeAgent") && b.se_ve("$p/p-codex/que/estado/aviso/punto") && !b.se_ve("$p/p-claudeAgent/que/estado/aviso/punto") && b.se_ve("$p/p-muse") && !b.se_ve("$p/p-cursor")
         let .Some(c) = b.mesa.app.equipos[0].config.clone() else { return }
         assert c.proveedores[0].como_esta() == ("Authenticated · Max", false) && c.proveedores[1].como_esta() == ("Not found", true)
         // Apagarlo conserva lo demás de esa instancia, y saca el `enabled` viejo de adentro.
@@ -144,17 +144,122 @@ test "MCP: uno nuevo, por red, y lo que le falta" {
     }
 }
 
+/// Lo que hay en el `⋯` de una computadora.
+pub fn Banco.accion_de_equipo(mut b: Banco, fila: str, cual: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } {
+    b.tocar("$fila/mas")
+    b.tocar("selector/lugar/panel/$cual")
+}
+
+test "Environments: el estado se dice solo si algo anda mal, y las acciones van en un menú" {
+    provide { std.sys.Host } {
+        let b = banco_configurado()?
+        b.ajustes("Environments")
+        assert !b.se_ve("$MAC/que/como/estado") && !b.se_ve("$MAC/desconectar") && !b.se_ve("$MAC/renombrar")
+        b.tocar("$MAC/mas")
+        assert b.se_ve("selector/lugar/panel/renombrar") && b.se_ve("selector/lugar/panel/desconectar")
+        b.golpe(.Key { key: .Escape })
+        assert !b.se_ve("selector/lugar/panel") && b.mesa.app.conf.abierto
+        for x in [Enlace.Conectando, .Cortado, .SinPermiso] {
+            b.avisar(.Cambio { enlace: x })
+            assert b.se_ve("$MAC/que/como/estado")
+            // Sin conexión no se le puede cambiar el nombre.
+            b.tocar("$MAC/mas")
+            assert !b.se_ve("selector/lugar/panel/renombrar") && b.se_ve("selector/lugar/panel/desconectar")
+            b.golpe(.Key { key: .Escape })
+            assert b.mesa.app.conf.selector is .Nada
+        }
+    }
+}
+
+test "Shortcuts: se graba otra combinación, vale en el momento y queda guardada" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-atajos-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let ruta = tmp.join("t4.db")?
+        let linux = std.os.linux()
+        let b = Banco.nuevo("/h", ruta)
+        b.ajustes("Shortcuts")
+        let p = "$AJUSTES/contenido-Shortcuts"
+        for x in GESTOS { assert !x.1.is_empty() && b.se_ve("$p/${x.0.ruta()}/teclas") }
+        assert b.se_ve("$p/Navigation/grupo/devices/teclas/nada")
+        let fila = "$p/Navigation/grupo/sidebar"
+        assert !b.se_ve("$fila/reponer")
+        b.tocar("$fila/teclas")
+        b.vueltas(0)
+        assert b.se_ve("$fila/grabar") && b.escena.focused() == id_de("$fila/grabar")
+        // Sola no alcanza; las del sistema y las de otro no se pisan.
+        b.apretar_tecla(.Char { ch: 'g' }, ui.Mods {})
+        assert b.se_ve("$fila/que/error") && b.mesa.app.conf.graba.error.starts_with("Hold ")
+        b.cmd('c', false)
+        assert b.mesa.app.conf.graba.error.ends_with("is reserved.")
+        b.cmd('k', false)
+        assert b.mesa.app.conf.graba.error.ends_with("is used by Command palette.") && !b.mesa.app.paleta.abierta
+        b.apretar_tecla(.Escape, ui.Mods {})
+        assert !b.se_ve("$fila/grabar") && b.mesa.app.conf.abierto && b.mesa.app.prefiere.atajos.propios.is_empty()
+        b.tocar("$fila/teclas")
+        b.vueltas(0)
+        b.cmd('G', true)
+        assert !b.se_ve("$fila/grabar") && b.se_ve("$fila/reponer") && b.mesa.app.tecla(.Barra) == Combo { ch: 'g', shift: true }.dice(linux)
+        b.cerrar_ajustes()
+        b.cmd('b', false)
+        assert !b.mesa.app.barra_plegada
+        b.cmd('g', true)
+        assert b.mesa.app.barra_plegada
+        // Sin ninguna, y la que quedó libre para otro.
+        b.cmd('G', true)
+        b.ajustes("Shortcuts")
+        b.tocar("$p/Terminal/grupo/terminal/teclas")
+        b.tocar("$p/Terminal/grupo/terminal/quitar")
+        assert b.mesa.app.tecla(.Terminal) == "" && b.mesa.app.con_tecla("Terminal", .Terminal) == "Terminal" && b.se_ve("$p/Terminal/grupo/terminal/teclas/nada")
+        b.tocar("$p/Navigation/grupo/devices/teclas")
+        b.vueltas(0)
+        b.cmd('j', false)
+        let otra = Banco.nuevo("/h", ruta)
+        otra.mesa.app.cargar()
+        otra.dibujar()
+        assert otra.mesa.app.prefiere.atajos.propios.len() == 3 && otra.mesa.app.tecla(.Barra) == b.mesa.app.tecla(.Barra) && otra.mesa.app.tecla(.Terminal) == ""
+        otra.cmd('j', false)
+        assert otra.mesa.app.pagina is .Equipos
+        // La de fábrica ya es de otro: no se la pisa.
+        otra.ajustes("Shortcuts")
+        otra.tocar("$p/Terminal/grupo/terminal/reponer")
+        assert otra.mesa.app.tecla(.Terminal) == "" && otra.mesa.app.conf.graba.error.ends_with("is used by Devices.")
+        otra.tocar(fila.replace("sidebar", "devices/reponer"))
+        otra.tocar("$p/Terminal/grupo/terminal/reponer")
+        otra.tocar("$fila/reponer")
+        assert otra.mesa.app.prefiere.atajos.propios.is_empty()
+        let ultima = App.nueva("/h", ruta)
+        ultima.cargar()
+        assert ultima.prefiere.atajos.propios.is_empty()
+    }
+}
+
+test "Shortcuts: lo guardado vuelve igual y lo que no se entiende queda de fábrica" {
+    let t = Atajos {}
+    t.poner(.Acercar, .Some(Combo { ch: '+', shift: true, opt: true }))
+    t.poner(.Paleta, .Some(Combo { ch: 'p', ctrl: true }))
+    t.poner(.Archivos, .None)
+    t.poner(.Barra, Gesto.Barra.de_fabrica())
+    assert leer_atajos(t.texto()) == t && t.propios.len() == 3
+    assert leer_atajos("palette=mod+x\nnada=mod+97\nterminal=\nback=97") == Atajos { propios: [AtajoPropio { cual: .Terminal, combo: .None }] }
+    // En la Mac Control es otra tecla; en Linux es la misma.
+    let k: ui.KeyIn = .Char { ch: 'p' }
+    assert t.gesto(k, ui.Mods { ctrl: true }, false) == .Some(.Paleta) && t.gesto(k, ui.Mods { cmd: true }, false) is .None && t.gesto(k, ui.Mods { cmd: true }, true) == .Some(.Paleta)
+    assert t.gesto(.Char { ch: 'k' }, ui.Mods { cmd: true }, false) is .None && t.gesto(.Char { ch: '=' }, ui.Mods { cmd: true }, false) is .None
+    assert Combo { ch: 'p', shift: true, opt: true }.dice(false) == "⌥⇧⌘P" && Combo { ch: 'p', shift: true, opt: true }.dice(true) == "Ctrl+Alt+Shift+P"
+}
+
 test "Environments: cambiar el nombre y por qué no conecta" {
     provide { std.sys.Host } {
         let b = banco_configurado()?
         b.ajustes("Environments")
-        b.tocar("$MAC/renombrar")
+        b.accion_de_equipo(MAC, "renombrar")
         let hoja = "renombrar/centro/panel/cuerpo"
         assert b.mesa.app.renombre.nombre == "Mac"
         // Sin cambios no hay nada que mandar.
         b.tocar("$hoja/acciones/guardar")
         assert b.mesa.app.modal == .Ninguno && b.preguntado().is_empty()
-        b.tocar("$MAC/renombrar")
+        b.accion_de_equipo(MAC, "renombrar")
         actualizar(mut b.mesa.app, .EscribirNombreDeEquipo { texto: " Estudio " })
         b.dibujar()
         b.tocar("$hoja/acciones/guardar")
@@ -168,7 +273,7 @@ test "Environments: cambiar el nombre y por qué no conecta" {
         assert !b.se_ve("$MAC/que/motivo")
         b.avisar(.Corte { motivo: "Could not reach the server" })
         b.avisar(.Cambio { enlace: .Cortado })
-        assert b.se_ve("$MAC/que/motivo") && b.mesa.app.equipos[0].diagnostico().starts_with("No answer at ") && !b.se_ve("$MAC/renombrar")
+        assert b.se_ve("$MAC/que/motivo") && b.mesa.app.equipos[0].diagnostico().starts_with("No answer at ")
         // Mientras reintenta sigue diciendo por qué, y al volver se olvida.
         b.avisar(.Cambio { enlace: .Conectando })
         assert b.se_ve("$MAC/que/motivo")
@@ -241,7 +346,7 @@ test "en el celular se escribe en cada campo nuevo de Settings" {
         b.tocar("cuerpo/pagina/contenido-MCP/servidores/cabeza/botones/nuevo")
         assert b.campos_que_estan() == [Campo.Mcp { cual: .Nombre }, Campo.Mcp { cual: .Comando }] && b.atras() && b.atras()
         b.tocar("cuerpo/pagina/indice/grupo/Environments")
-        b.tocar("cuerpo/pagina/contenido-Environments/conectadas/grupo/equipo-s1/renombrar")
+        b.accion_de_equipo("cuerpo/pagina/contenido-Environments/conectadas/grupo/equipo-s1", "renombrar")
         assert b.campos_que_estan() == [Campo.Equipo] && b.atras() && b.atras()
         b.tocar("cuerpo/pagina/indice/grupo/Archive")
         assert b.campos_que_estan().is_empty()

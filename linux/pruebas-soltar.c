@@ -130,8 +130,9 @@ int main(void) {
         if (con) ol->offer(NULL, of, LISTA);
         ap->enter(NULL, ad, 3, NULL, 0, 0, of);
         assert(entradas == con + 1 && (con ? aceptado && !strcmp(aceptado, LISTA) : !aceptado));
+        assert(t4_mac_arrastran() == con);
         ap->drop(NULL, ad);
-        assert((pedido >= 0) == con);
+        assert((pedido >= 0) == con && !t4_mac_arrastran());
         if (!con) ap->leave(NULL, ad);
     }
     assert(salidas == 1 && !t4_mac_soltado(sale, sizeof sale));
@@ -174,8 +175,9 @@ int main(void) {
     mensaje(ENTER, 50, 5u << 24 | 1, 1, 2);
     mensaje(POSITION, 50, 0, 0, 0);
     assert(dicho.data.data32[0] == 7 && dicho.data.data32[1] == 1 && dicho.data.data32[4] == atomos[COPIAR]);
+    assert(t4_mac_arrastran());
     mensaje(DROP, 50, 0, 99, 0);
-    assert(convertidas == 1);
+    assert(convertidas == 1 && !t4_mac_arrastran());
     propiedad.r.format = 8, propiedad.r.value_len = sizeof archivos - 1;
     memcpy(propiedad.datos, archivos, sizeof archivos);
     xcb_selection_notify_event_t s = { .response_type = XCB_SELECTION_NOTIFY, .requestor = 7, .selection = atomos[SELECCION], .property = atomos[DESTINO] };
@@ -185,8 +187,9 @@ int main(void) {
     assert(t4_mac_soltado(sale, sizeof sale) == sizeof archivos - 1 && !memcmp(sale, archivos, sizeof archivos - 1));
     // Irse sin soltar, y una lista que no se pudo leer.
     mensaje(ENTER, 50, 5u << 24, atomos[URIS], 0);
+    assert(t4_mac_arrastran());
     mensaje(LEAVE, 50, 0, 0, 0);
-    assert(!origen_x11);
+    assert(!origen_x11 && !t4_mac_arrastran());
     mensaje(ENTER, 50, 5u << 24, atomos[URIS], 0);
     s.property = XCB_ATOM_NONE;
     siguiente = (xcb_generic_event_t *)&s;

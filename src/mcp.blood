@@ -114,7 +114,7 @@ pub fn partir_comando(renglon: str) -> Vec<str> {
 
 // --- La ventana donde se escribe uno ---
 
-@derive(Copy, Eq, Show) pub enum CampoMcp { Nombre, Comando, Direccion, Variable { clave: u64 }, Valor { clave: u64 } }
+@derive(Copy, Eq, Show) pub enum CampoMcp { Nombre, Comando, Direccion, Variable { clave: u64 }, Valor { clave: u64 }, Respuesta }
 
 pub struct BorradorMcp {
     /// Queda fijo aunque cambien el selector, los permisos o la lista de proyectos.
@@ -131,6 +131,26 @@ pub struct BorradorMcp {
     /// El campo que tiene mal lo que dice `error_modal`.
     pub falla: Option<CampoMcp> = .None
     antes: Option<ServidorMcp> = .None
+    /// La dirección final que se pega al entrar en un servidor. No es del que se edita: pasa de un borrador al otro.
+    respuesta: EntradaProveedor = respuesta_mcp()
+}
+
+priv fn respuesta_mcp() -> EntradaProveedor { EntradaProveedor { nombre: "callbackUrl", titulo: PEGAR_DIRECCION, oculta: true } }
+
+/// Lo que cuenta `mcpGateway.servers` de cada uno. Sin proyecto es del equipo.
+priv struct AccesoMcp { proyecto: str, nombre: str, estado: str, motivo: str }
+
+@derive(Copy, Eq, Show) pub enum FaseMcp { Quieta, Empezando, Esperando, Terminando, Saliendo }
+
+/// La entrada en un servidor. Una sola a la vez, como el diálogo de T3.
+pub struct EntradaMcp {
+    pub alcance: AlcanceMcp = AlcanceMcp {}
+    pub nombre: str = ""
+    pub fase: FaseMcp = .Quieta
+    pub enlace: str = ""
+    pub error: str = ""
+    /// Una respuesta de otra vuelta llegó después de cancelar.
+    vuelta: u64 = 0
 }
 
 pub struct EdicionMcp {
@@ -142,6 +162,11 @@ pub struct EdicionMcp {
     saliendo: bool = false
     /// Cuál ventana es: una respuesta que llega tarde no cierra la siguiente.
     vuelta: u64 = 0
+    pub entrada: EntradaMcp = EntradaMcp {}
+    accesos: Vec<AccesoMcp> = []
+    /// De qué lista son los accesos leídos, y las lecturas que faltan con su proyecto.
+    leida: str = ""
+    lecturas: Vec<(u64, str)> = []
 }
 
 pub enum ToqueMcp {
@@ -157,6 +182,12 @@ pub enum ToqueMcp {
     SumarVariable
     SacarVariable { clave: u64 }
     Guardar
+    Entrar { alcance: AlcanceMcp, nombre: str }
+    AbrirEntrada
+    CancelarEntrada
+    Responder
+    Respuesta { cambio: ui.FieldChange }
+    Salir { alcance: AlcanceMcp, nombre: str }
 }
 
 pub fn BorradorMcp.escrito(b: BorradorMcp, c: CampoMcp) -> str {
@@ -164,6 +195,7 @@ pub fn BorradorMcp.escrito(b: BorradorMcp, c: CampoMcp) -> str {
         .Nombre => b.nombre.clone(),
         .Comando => b.comando.clone(),
         .Direccion => b.direccion.clone(),
+        .Respuesta => b.respuesta.visible(),
         .Variable { clave } => {
             for x in b.variables { if x.clave == clave { return x.nombre.clone() } }
             ""
@@ -180,6 +212,10 @@ pub fn BorradorMcp.escribir(mut b: BorradorMcp, c: CampoMcp, texto: str) {
         .Nombre => { b.nombre = texto.clone() },
         .Comando => { b.comando = texto.clone() },
         .Direccion => { b.direccion = texto.clone() },
+        .Respuesta => {
+            let cambio = b.respuesta.cambio_movil(texto)
+            let _ = b.respuesta.editar(cambio)
+        },
         .Variable { clave } => for x in mut b.variables { if x.clave == clave { x.nombre = texto.clone() } },
         .Valor { clave } => for x in mut b.variables { if x.clave == clave { x.valor = texto.clone() } },
     }
@@ -356,6 +392,7 @@ priv fn App.bloqueo_mcp(s: App, a: AlcanceMcp, nombre: str, quitar: bool) -> str
 }
 
 priv fn App.abrir_mcp(mut s: App, move b: BorradorMcp) {
+    b.respuesta = std.mem.replace(mut s.mcp.borrador.respuesta, respuesta_mcp())
     s.mcp.borrador = b
     s.mcp.guardando = false
     s.mcp.saliendo = false
@@ -415,6 +452,7 @@ pub fn App.tocar_mcp(mut s: App, move t: ToqueMcp) {
         },
         .Escribir { campo, texto } => {
             s.mcp.borrador.escribir(campo, texto)
+            if campo is .Respuesta { s.mcp.entrada.error = ""; return }
             s.mcp.borrador.falla = .None
             s.error_modal = ""
         },
@@ -428,7 +466,162 @@ pub fn App.tocar_mcp(mut s: App, move t: ToqueMcp) {
             s.error_modal = ""
         },
         .Guardar => if s.modal is .Mcp { s.guardar_mcp() },
+        .Entrar { alcance, nombre } => s.entrar_mcp(alcance, nombre),
+        .AbrirEntrada => if s.mcp.entrada.fase is .Esperando { s.ordenes.push(.AbrirEnlace { url: s.mcp.entrada.enlace.clone() }) },
+        .CancelarEntrada => if s.mcp.entrada.fase != .Saliendo { s.soltar_entrada_mcp() },
+        .Responder => s.responder_mcp(),
+        .Respuesta { cambio } => if s.mcp.entrada.fase is .Esperando { s.mcp.entrada.error = s.mcp.borrador.respuesta.editar(cambio) },
+        .Salir { alcance, nombre } => {
+            if !s.mcp.entrada.libre() || !s.administra_mcp(alcance) { return }
+            s.mcp.entrada = EntradaMcp { alcance, nombre, fase: .Saliendo }
+            s.pedir_entrada_mcp("mcpGateway.signOut", "")
+        },
     }
+}
+
+// --- Entrar y salir de un servidor ---
+
+priv fn EntradaMcp.libre(x: EntradaMcp) -> bool { x.fase is .Quieta | .Esperando }
+
+priv fn EntradaMcp.es(x: EntradaMcp, a: AlcanceMcp, nombre: str) -> bool { x.alcance == a && x.nombre == nombre }
+
+/// Entrar y salir es de quien administra proveedores; no hace falta poder cambiar los ajustes.
+priv fn App.administra_mcp(s: App, a: AlcanceMcp) -> bool { !s.movil.dormida && s.equipo(a.servidor) is .Some(i) && s.equipos[i].administra_proveedores() }
+
+/// Un heredado entra con la sesión del equipo.
+priv fn AlcanceMcp.del_servidor(a: AlcanceMcp, m: ServidorMcp) -> AlcanceMcp { if m.heredado { AlcanceMcp { servidor: a.servidor.clone() } } else { a.clone() } }
+
+priv fn EdicionMcp.acceso(x: EdicionMcp, a: AlcanceMcp, nombre: str) -> (str, str) {
+    for y in x.accesos { if y.proyecto == a.proyecto && y.nombre == nombre { return (y.estado.clone(), y.motivo.clone()) } }
+    ("", "")
+}
+
+/// `gatewayOffImpact` de T3: la puerta está apagada en Labs y algún servidor la necesita.
+priv fn EdicionMcp.sin_puerta(x: EdicionMcp) -> str {
+    let (afuera, adentro) = (false, false)
+    for y in x.accesos {
+        if y.motivo != "labs-off" { continue }
+        if y.estado == "signed-out" { afuera = true } else if y.estado == "signed-in" { adentro = true }
+    }
+    if afuera && adentro { "The MCP gateway is off. Turn it on in Labs to use sign-ins here." }
+    else if afuera { "The MCP gateway is off, so you can't sign in here." }
+    else if adentro { "The MCP gateway is off, so agents don't use these sign-ins." }
+    else { "" }
+}
+
+priv fn App.soltar_entrada_mcp(mut s: App) {
+    std.text.zeroize(mut s.mcp.borrador.respuesta.texto)
+    s.mcp.borrador.respuesta = respuesta_mcp()
+    s.mcp.entrada = EntradaMcp {}
+}
+
+/// La respuesta vuelve por el mismo camino que la de una cuenta: `llego_preparacion` la reconoce por su vuelta.
+priv fn App.pedir_entrada_mcp(mut s: App, metodo: str, extra: str) {
+    let vuelta = s.clave_nueva()
+    s.mcp.entrada.vuelta = vuelta
+    s.mcp.entrada.error = ""
+    let x = s.mcp.entrada
+    let servidor = x.alcance.servidor.clone()
+    let proyecto = if x.alcance.proyecto.is_empty() { "" } else { ",\"projectId\":${js(x.alcance.proyecto)}" }
+    let carga = "{\"server\":${js(x.nombre)}$proyecto$extra}"
+    s.encargar(servidor, .Preguntar { de: .PrepararProveedor { vuelta, instalacion: false, actualizar: false }, metodo: metodo.clone(), carga })
+}
+
+priv fn App.entrar_mcp(mut s: App, a: AlcanceMcp, nombre: str) {
+    if !s.mcp.entrada.libre() || !s.administra_mcp(a) { return }
+    let (estado, motivo) = s.mcp.acceso(a, nombre)
+    if estado != "signed-out" || !motivo.is_empty() { return }
+    s.soltar_entrada_mcp()
+    s.mcp.entrada = EntradaMcp { alcance: a.clone(), nombre: nombre.clone(), fase: .Empezando }
+    s.pedir_entrada_mcp("mcpGateway.signIn.start", "")
+}
+
+priv fn App.responder_mcp(mut s: App) {
+    let texto = s.mcp.borrador.respuesta.texto.trim()
+    if !(s.mcp.entrada.fase is .Esperando) || texto.is_empty() || !s.administra_mcp(s.mcp.entrada.alcance) { return }
+    s.mcp.entrada.fase = .Terminando
+    s.pedir_entrada_mcp("mcpGateway.signIn.complete", ",\"callbackUrl\":${js(texto)}")
+}
+
+/// Verdadero si la respuesta era de un servidor MCP.
+pub fn App.llego_entrada_mcp(mut s: App, de: str, vuelta: u64, r: Contestacion) -> bool {
+    for i in 0..s.mcp.lecturas.len() {
+        if s.mcp.lecturas[i].0 != vuelta { continue }
+        let (_, proyecto) = s.mcp.lecturas.remove(i) ?? return true
+        if r.error.is_empty() { s.leer_accesos_mcp(proyecto, r.valor) }
+        return true
+    }
+    if vuelta != s.mcp.entrada.vuelta || de != s.mcp.entrada.alcance.servidor { return false }
+    let fase = s.mcp.entrada.fase
+    if !r.error.is_empty() {
+        // Lo pegado se puede corregir: el enlace sigue sirviendo.
+        s.mcp.entrada.fase = if fase is .Terminando { .Esperando } else { .Quieta }
+        s.mcp.entrada.error = r.error.clone()
+        return true
+    }
+    if fase is .Empezando {
+        let enlace = txt(std.json.Cursor.new(r.valor), "authorizationUrl")
+        if !enlace_seguro(enlace).is_empty() && host_del_sitio(enlace) is .Some(_) {
+            s.mcp.entrada.fase = .Esperando
+            s.mcp.entrada.enlace = enlace
+        } else {
+            s.mcp.entrada.fase = .Quieta
+            s.mcp.entrada.error = "The server sent an invalid sign-in link."
+        }
+        return true
+    }
+    s.soltar_entrada_mcp()
+    s.mcp.leida = ""
+    s.revisar_accesos_mcp()
+    true
+}
+
+priv fn App.leer_accesos_mcp(mut s: App, proyecto: str, valor: str) {
+    let c = std.json.Cursor.new(valor)
+    // Un T3 anterior a los proyectos contesta los del equipo.
+    if txt(c, "projectId") != proyecto { return }
+    s.mcp.accesos.retain { x => x.proyecto != proyecto }
+    try { cada(c, "servers") { x =>
+        s.mcp.accesos.push(AccesoMcp { proyecto: proyecto.clone(), nombre: txt(x, "name"), estado: txt(x, "signIn"), motivo: txt(x, "unavailable") })
+    }? } catch { std.json.Bad { .. } => s.mcp.accesos.retain { x => x.proyecto != proyecto } }
+}
+
+/// Se leen al entrar en la página, al cambiar de alcance y cuando cambia la lista: el estado depende de la dirección.
+pub fn App.revisar_accesos_mcp(mut s: App) {
+    if !s.conf.abierto || s.conf.seccion != .Some(.Mcp) {
+        if !s.mcp.leida.is_empty() { s.mcp.leida = ""; s.mcp.accesos.clear(); s.mcp.lecturas.clear() }
+        if !s.mcp.entrada.nombre.is_empty() { s.soltar_entrada_mcp() }
+        return
+    }
+    let i = s.equipo_a_configurar() ?? return
+    let a = s.alcance_mcp()
+    if s.equipos[i].servidor.id != a.servidor || !s.equipos[i].puede_refrescar() { return }
+    let .Some(lista) = s.mcp_a_la_vista() else { return }
+    let clave = "${a.servidor} ${a.proyecto}"
+    let por_red = false
+    for m in lista { if m.por_red { por_red = true; clave.push("\n${m.nombre} ${m.prendido} ${m.direccion}") } }
+    if clave == s.mcp.leida { return }
+    let otra = s.mcp.entrada.alcance.servidor != a.servidor || (!s.mcp.entrada.alcance.proyecto.is_empty() && s.mcp.entrada.alcance.proyecto != a.proyecto)
+    if otra && !s.mcp.entrada.nombre.is_empty() { s.soltar_entrada_mcp() }
+    if !s.mcp.leida.starts_with("${a.servidor} ${a.proyecto}") { s.mcp.accesos.clear() }
+    s.mcp.leida = clave
+    s.mcp.lecturas.clear()
+    if !por_red { return }
+    let alcances: Vec<str> = [""]
+    if !a.proyecto.is_empty() { alcances.push(a.proyecto.clone()) }
+    for proyecto in alcances {
+        let vuelta = s.clave_nueva()
+        s.mcp.lecturas.push((vuelta, proyecto.clone()))
+        let carga = if proyecto.is_empty() { "{}" } else { "{\"projectId\":${js(proyecto)}}" }
+        s.encargar(a.servidor, .Preguntar { de: .PrepararProveedor { vuelta, instalacion: false, actualizar: false }, metodo: "mcpGateway.servers", carga })
+    }
+}
+
+/// Los campos de la página, para el teclado del celular.
+pub fn App.campos_de_mcp(s: App) -> Vec<CampoALaVista> {
+    if !(s.mcp.entrada.fase is .Esperando) { return [] }
+    let id = s.lugar_de_ajustes().child("contenido-MCP").child("servidores").child("grupo").child("mcp-${s.mcp.entrada.nombre}").child("formulario").child("respuesta")
+    [CampoALaVista { id, cual: .Mcp { cual: .Respuesta } }]
 }
 
 priv fn App.guardar_mcp(mut s: App) {
@@ -492,7 +685,7 @@ pub fn App.llego_salida_mcp(mut s: App, de: str, vuelta: u64, carga: str, error:
 pub fn App.llego_mcp(mut s: App, de: str, vuelta: u64, error: str) {
     if vuelta == s.mcp.vuelta && de == s.mcp.borrador.alcance.servidor && (s.modal is .Mcp | .BorrarMcp) {
         s.mcp.guardando = false
-        if error.is_empty() { s.modal = .Ninguno; s.mcp.borrador = BorradorMcp {} } else { s.error_modal = error.clone() }
+        if error.is_empty() { s.modal = .Ninguno; s.mcp.borrador = BorradorMcp { respuesta: s.mcp.borrador.respuesta.clone() } } else { s.error_modal = error.clone() }
     } else if !error.is_empty() { s.aviso = error.clone() }
     s.encargar(de, .Conocer)
 }
@@ -549,7 +742,7 @@ pub fn servidores_mcp(s: App, e: Estilos, mut v: ui.View<Msg>) {
             cual_equipo(s, e, mut v)
             if todos is .Some(_) && motivo.is_empty() {
                 let nuevo = mc(.Nuevo { alcance: a.clone() })
-                if e.movil { boton_icono(e, "nuevo", .Mas, .Texto, "Add server", false, nuevo, mut v) } else { v.button_styled("nuevo", "Add server", e.principal, nuevo) }
+                if e.movil { boton_icono(e, "nuevo", .Mas, .Texto, "Add server", false, nuevo, mut v) } else { boton_con_icono(e, "nuevo", (.Mas, .Apagado, 16.0), "Add server", e.chico, e.boton, nuevo, mut v) }
             }
         }
     }) { mut v =>
@@ -566,6 +759,8 @@ pub fn servidores_mcp(s: App, e: Estilos, mut v: ui.View<Msg>) {
             return
         }
         if !motivo.is_empty() { fila_de_ajuste(e, FilaDeAjuste { clave: "bloqueo", titulo: motivo.clone() }, mut v) { _v => () } }
+        let puerta = s.mcp.sin_puerta()
+        if !puerta.is_empty() { fila_de_ajuste(e, FilaDeAjuste { clave: "puerta", titulo: puerta }, mut v) { _v => () } }
         if lista.is_empty() { fila_de_ajuste(e, FilaDeAjuste { clave: "nada", titulo: "No MCP servers" }, mut v) { _v => () } }
         for m in lista { fila_de_mcp(s, e, a, m, mut v) }
     }
@@ -574,38 +769,122 @@ pub fn servidores_mcp(s: App, e: Estilos, mut v: ui.View<Msg>) {
 /// Lo que mide una fila de Settings de lado a lado.
 priv fn Estilos.ancho_de_fila(e: Estilos, ventana: f32) -> f32 { if e.movil { e.ancho - 28.0 } else { ancho_de_panel(ventana) - ANCHO_SECCIONES - 1.0 - 48.0 } }
 
+/// Lo que se puede hacer con la sesión de esa fila.
+@derive(Copy, Eq) priv enum SesionMcp { Nada, Afuera, Adentro, Pidiendo { fase: FaseMcp } }
+
+priv fn App.sesion_mcp(s: App, a: AlcanceMcp, m: ServidorMcp) -> SesionMcp {
+    let suyo = a.del_servidor(m)
+    if !m.por_red || !s.administra_mcp(suyo) { return .Nada }
+    if s.mcp.entrada.es(suyo, m.nombre) && s.mcp.entrada.fase != .Quieta { return .Pidiendo { fase: s.mcp.entrada.fase } }
+    let (estado, motivo) = s.mcp.acceso(suyo, m.nombre)
+    if estado == "signed-in" { .Adentro } else if estado == "signed-out" && motivo.is_empty() && m.prendido { .Afuera } else { .Nada }
+}
+
+/// `Sign in`, y mientras se entra lo mismo que en `Account`: abrir el navegador, copiar el enlace o cancelar.
+priv fn botones_de_sesion(s: App, e: Estilos, a: AlcanceMcp, m: ServidorMcp, mut v: ui.View<Msg>) {
+    let suyo = a.del_servidor(m)
+    match s.sesion_mcp(a, m) {
+        .Nada => (),
+        .Afuera => boton_de_cuenta(e, "entrar", "Sign in", s.mcp.entrada.libre(), e.boton, mc(.Entrar { alcance: suyo, nombre: m.nombre.clone() }), mut v),
+        .Adentro => boton_de_cuenta(e, "salir", "Sign out", s.mcp.entrada.libre(), boton_fantasma(e, mut v), mc(.Salir { alcance: suyo, nombre: m.nombre.clone() }), mut v),
+        .Pidiendo { fase: .Saliendo } => boton_de_cuenta(e, "salir", "Signing out…", false, boton_fantasma(e, mut v), mc(.CancelarEntrada), mut v),
+        .Pidiendo { fase } => {
+            let hay_enlace = !s.mcp.entrada.enlace.is_empty()
+            if hay_enlace {
+                boton_de_cuenta(e, "abrir", "Open browser", fase is .Esperando, e.boton, mc(.AbrirEntrada), mut v)
+                copiar_con_icono(e, "copiar", "Copy sign-in link", s.mcp.entrada.enlace, mut v)
+            }
+            v.button_styled("parar", "Cancel", if hay_enlace { e.tramo } else { e.boton }, mc(.CancelarEntrada))
+        },
+    }
+}
+
+priv fn ancho_de_sesion(e: Estilos, que: SesionMcp) -> f32 {
+    if e.movil { return 0.0 }
+    match que {
+        .Nada => 0.0,
+        .Afuera => 78.0 * e.k,
+        .Adentro => 88.0 * e.k,
+        .Pidiendo { fase: .Esperando } | .Pidiendo { fase: .Terminando } => 226.0 * e.k,
+        .Pidiendo { .. } => 104.0 * e.k,
+    }
+}
+
 priv fn fila_de_mcp(s: App, e: Estilos, a: AlcanceMcp, m: ServidorMcp, mut v: ui.View<Msg>) {
+    let sesion = s.sesion_mcp(a, m)
+    // Mientras se entra, la fila no abre el editor: abajo hay algo que escribir.
+    if sesion is .Pidiendo { fase: .Esperando } | .Pidiendo { fase: .Terminando } {
+        v.col("mcp-${m.nombre}", ui.Box { w: .Fill, gap: 10.0, style: e.fila_de_grupo }) { mut v =>
+            v.row("fila", ui.Box { w: .Fill, gap: 10.0, align: .Center }) { mut v => contenido_de_mcp(s, e, a, m, false, mut v) }
+            v.col("formulario", ui.Box { w: .Fill, gap: 8.0 }) { mut v => formulario_de_mcp(s, e, mut v) }
+        }
+        return
+    }
     let editar = !m.heredado && !m.solo_interruptor && s.bloqueo_mcp(a, m.nombre, false).is_empty()
-    let quitar = (!m.heredado || m.solo_interruptor) && s.bloqueo_mcp(a, m.nombre, true).is_empty()
-    let ancho = e.ancho_de_fila(v.vp().w) - 2.0 - 2.0 * e.orilla_de_fila() - 10.0 - if e.movil { 46.0 } else { 34.0 + 28.0 * 2.0 + 2.0 + 10.0 }
     let estilo = if !editar { e.fila_de_grupo } else if e.movil { e.fila_de_grupo_tocable } else { e.fila_de_skill }
     v.row("mcp-${m.nombre}", ui.Box { w: .Fill, min_h: if e.movil { 60.0 } else { 54.0 }, gap: 10.0, align: .Center, style: estilo }) { mut v =>
         if editar {
             v.on_click(mc(.Editar { alcance: a.clone(), nombre: m.nombre.clone() }))
             v.describe(0, "Edit ${m.nombre}")
         }
-        v.col("que", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
-            v.text_box("nombre", encajar(m.nombre, ui.Font.sized(e.pt(14.0, 14.5), cara_media()), e.pt(14.0, 14.5), ancho, mut v), .Fill, .Hug, if m.prendido { e.ajuste } else { e.ajuste_apagado })
-            if !a.proyecto.is_empty() {
-                let origen = if !m.heredado { "This project only" } else if m.solo_interruptor { if m.prendido { "Inherited · enabled here" } else { "Inherited · disabled here" } } else { "Inherited from all projects" }
-                v.text_box("origen", origen, .Fill, .Hug, e.tenue)
-            }
-            v.text_box("detalle", encajar(m.resumen(), ui.Font.sized(e.pt(12.0, 12.5), cara_normal()), e.pt(12.0, 12.5), ancho, mut v), .Fill, .Hug, e.tenue)
-        }
-        if !editar { v.text("estado", if m.prendido { "On" } else { "Off" }, e.apagado) }
-        if quitar && (!e.movil || !editar) { v.row("botones", ui.Box { w: .Hug, gap: 2.0, align: .Center }) { mut v =>
-            let borrar = mc(.PedirBorrar { alcance: a.clone(), nombre: m.nombre.clone() })
-            if editar {
-                boton_icono_de(e, "editar", (.Lapiz, .Apagado, 16.0), 28.0, "Edit ${m.nombre}", e.al_pasar_suelto, mc(.Editar { alcance: a.clone(), nombre: m.nombre.clone() }), mut v)
-                boton_icono_de(e, "borrar", (.Borrar, .Mal, 16.0), 28.0, "Remove ${m.nombre}", e.al_pasar_suelto, borrar, mut v)
-            } else if m.solo_interruptor {
-                boton_icono(e, "borrar", .Deshacer, .Apagado, "Use the default for ${m.nombre}", false, borrar, mut v)
-            } else {
-                boton_icono(e, "borrar", .Borrar, .Mal, "Remove ${m.nombre}", false, borrar, mut v)
-            }
-        } }
-        if editar { interruptor(m.prendido, mc(.Prender { alcance: a.clone(), nombre: m.nombre.clone() }), e, mut v) }
+        contenido_de_mcp(s, e, a, m, editar, mut v)
     }
+}
+
+/// Lo que se pega al volver del navegador. La dirección para entrar no se muestra.
+priv fn formulario_de_mcp(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    let x = s.mcp.borrador.respuesta
+    let espera = s.mcp.entrada.fase is .Esperando
+    let valor = x.visible()
+    v.text_box("etiqueta", x.titulo, .Fill, .Hug, e.chico)
+    v.text_field("respuesta", "", ui.TextField { value: valor.clone(), selection: x.seleccion, rev: x.revision, read_only: !espera }, e.spec(valor), { move cambio => mc(.Respuesta { cambio }) })
+    v.on_key(.Enter, ui.Mods {}, mc(.Responder))
+    v.row("enviar", ui.Box { w: .Fill }) { mut v => boton_de_cuenta(e, "responder", if espera { "Continue" } else { "Sending…" }, espera && !x.texto.trim().is_empty(), e.boton, mc(.Responder), mut v) }
+}
+
+priv fn contenido_de_mcp(s: App, e: Estilos, a: AlcanceMcp, m: ServidorMcp, editar: bool, mut v: ui.View<Msg>) {
+    let quitar = (!m.heredado || m.solo_interruptor) && s.bloqueo_mcp(a, m.nombre, true).is_empty()
+    let sesion = s.sesion_mcp(a, m)
+    let entrando = sesion is .Pidiendo { .. }
+    let ancho = e.ancho_de_fila(v.vp().w) - 2.0 - 2.0 * e.orilla_de_fila() - 10.0 - ancho_de_sesion(e, sesion) - if entrando { 0.0 } else if e.movil { 46.0 } else { 34.0 + 28.0 * 2.0 + 2.0 + 10.0 }
+    v.col("que", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+        v.text_box("nombre", encajar(m.nombre, ui.Font.sized(e.pt(14.0, 14.5), cara_media()), e.pt(14.0, 14.5), ancho, mut v), .Fill, .Hug, if m.prendido { e.ajuste } else { e.ajuste_apagado })
+        if !a.proyecto.is_empty() {
+            let origen = if !m.heredado { "This project only" } else if m.solo_interruptor { if m.prendido { "Inherited · enabled here" } else { "Inherited · disabled here" } } else { "Inherited from all projects" }
+            v.text_box("origen", origen, .Fill, .Hug, e.tenue)
+        }
+        let detalle = match sesion {
+            .Pidiendo { fase: .Empezando } => "Starting sign-in…",
+            .Pidiendo { fase: .Esperando } => "Finish signing in in your browser.",
+            .Pidiendo { fase: .Terminando } => "Checking your account…",
+            _ => encajar(m.resumen(), ui.Font.sized(e.pt(12.0, 12.5), cara_normal()), e.pt(12.0, 12.5), ancho, mut v),
+        }
+        v.text_box("detalle", detalle, .Fill, .Hug, e.tenue)
+        if s.mcp.entrada.es(a.del_servidor(m), m.nombre) && !s.mcp.entrada.error.is_empty() { v.text_box("fallo", s.mcp.entrada.error, .Fill, .Hug, e.mal) }
+        // En el celular los botones bajan, como en `Account`.
+        if e.movil && sesion != .Nada { v.row("sesion", ui.Box { w: .Fill, gap: 6.0, align: .Center, pad: ui.Insets { top: 6.0 } }) { mut v => botones_de_sesion(s, e, a, m, mut v) } }
+    }
+    if entrando { sesion_al_lado(s, e, a, m, mut v); return }
+    if !editar { v.text("estado", if m.prendido { "On" } else { "Off" }, e.apagado) }
+    if quitar && (!e.movil || !editar) { v.row("botones", ui.Box { w: .Hug, gap: 2.0, align: .Center }) { mut v =>
+        let borrar = mc(.PedirBorrar { alcance: a.clone(), nombre: m.nombre.clone() })
+        if editar {
+            boton_icono_de(e, "editar", (.Lapiz, .Apagado, 16.0), 28.0, "Edit ${m.nombre}", e.al_pasar_suelto, mc(.Editar { alcance: a.clone(), nombre: m.nombre.clone() }), mut v)
+            boton_icono_de(e, "borrar", (.Borrar, .Mal, 16.0), 28.0, "Remove ${m.nombre}", e.al_pasar_suelto, borrar, mut v)
+        } else if m.solo_interruptor {
+            boton_icono(e, "borrar", .Deshacer, .Apagado, "Use the default for ${m.nombre}", false, borrar, mut v)
+        } else {
+            boton_icono(e, "borrar", .Borrar, .Mal, "Remove ${m.nombre}", false, borrar, mut v)
+        }
+    } }
+    // Después de los íconos que aparecen al pasar: si no, entre el botón y el interruptor queda su hueco.
+    sesion_al_lado(s, e, a, m, mut v)
+    if editar { interruptor(m.prendido, mc(.Prender { alcance: a.clone(), nombre: m.nombre.clone() }), e, mut v) }
+}
+
+priv fn sesion_al_lado(s: App, e: Estilos, a: AlcanceMcp, m: ServidorMcp, mut v: ui.View<Msg>) {
+    if e.movil || s.sesion_mcp(a, m) == .Nada { return }
+    v.row("sesion", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v => botones_de_sesion(s, e, a, m, mut v) }
 }
 
 /// Lo que está mal en un campo, pegado abajo de él.

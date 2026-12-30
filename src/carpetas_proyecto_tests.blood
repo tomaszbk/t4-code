@@ -1,0 +1,86 @@
+/// La lista de carpetas de `New project`.
+namespace t4
+
+priv const NUEVO: str = "nuevo-proyecto/centro/panel/cuerpo"
+
+test "New project: qué carpeta se mira con cada texto, y cuál tiene arriba" {
+    assert carpeta_a_mirar("~") == .Some(("~/", "")) && carpeta_a_mirar(" ~/code ") == .Some(("~/", "code")) && carpeta_a_mirar("/a/b/") == .Some(("/a/b/", ""))
+    assert carpeta_a_mirar("/") == .Some(("/", "")) && carpeta_a_mirar("code") is .None && carpeta_a_mirar("") is .None
+    assert carpeta_de_arriba("~/code/", "/h/code") == .Some("~/") && carpeta_de_arriba("~/", "/home/ada") == .Some("/home/") && carpeta_de_arriba("~/", "") is .None
+    assert carpeta_de_arriba("/a/", "/a") == .Some("/") && carpeta_de_arriba("/", "/") is .None
+    let c = CarpetasDeAlla { nombres: [".config", "Música", "code", "mi-code", "Decode"] }
+    assert c.parecidas("") == ["Música", "code", "mi-code", "Decode"] && c.parecidas("mus") == ["Música"] && c.parecidas("co") == ["code", "mi-code", "Decode"] && c.parecidas(".c") == [".config"]
+}
+
+test "New project: en escritorio se entra a las carpetas escribiendo, con las flechas y con el mouse" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-carpetas-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let casa = tmp.join("casa")?
+        for d in ["code/atlas", "code/bench", "Documents", ".oculta"] { std.sys.Fs.make_dir_all("$casa/$d")? }
+        std.sys.write_text("$casa/code/nota.txt", "x")?
+        let cmd = std.sys.command("/bin/ln")
+        for a in ["-s", "$casa/Documents", "$casa/code/enlace"] { std.sys.arg(mut cmd, a) }
+        let _ = std.sys.Process.run(cmd)?
+        let b = Banco.nuevo(casa, "")
+        actualizar(mut b.mesa.app, .Abrir { modal: .Proyecto })
+        b.dibujar()
+        // Desde la casa: la de arriba, y las que se ven.
+        assert b.mesa.app.carpetas_a_la_vista() == ["code", "Documents"] && b.se_ve("$NUEVO/carpetas/f-2") && !b.se_ve("$NUEVO/carpetas/f-3")
+        let alto = b.rect("$NUEVO/carpetas").h
+        let panel = b.rect("nuevo-proyecto/centro/panel")
+        b.tocar("$NUEVO/carpetas/f-1")
+        b.vueltas(0)
+        assert b.mesa.app.carpeta == "~/code/" && b.mesa.app.carpetas_a_la_vista() == ["atlas", "bench", "enlace"]
+        assert b.escena.focused() == id_de("$NUEVO/carpeta")
+        // Se sigue escribiendo al final de lo que quedó en el campo.
+        b.teclear("be")
+        assert b.mesa.app.carpeta == "~/code/be" && b.mesa.app.carpetas_a_la_vista() == ["bench"] && b.mesa.app.carpetas.marcada == .Some(1)
+        assert b.rect("$NUEVO/carpetas").h == alto && b.rect("nuevo-proyecto/centro/panel") == panel
+        b.apretar_tecla(.Enter, ui.Mods {})
+        assert b.mesa.app.carpeta == "~/code/bench/" && b.se_ve("$NUEVO/carpetas/nada") && b.mesa.app.modal is .Proyecto && b.mesa.app.error_modal.is_empty()
+        // Con las flechas se vuelve; sin nada marcado, Enter crea.
+        b.apretar_tecla(.Down, ui.Mods {})
+        b.apretar_tecla(.Enter, ui.Mods {})
+        assert b.mesa.app.carpeta == "~/code/" && b.mesa.app.carpetas.marcada is .None
+        b.apretar_tecla(.Up, ui.Mods {})
+        assert b.mesa.app.carpetas.marcada == .Some(3)
+        b.apretar_tecla(.Down, ui.Mods {})
+        assert b.mesa.app.carpetas.marcada == .Some(0)
+        b.apretar_tecla(.Enter, ui.Mods {})
+        assert b.mesa.app.carpeta == "~/"
+        b.tocar("$NUEVO/carpetas/f-0")
+        assert b.mesa.app.carpeta.starts_with("/") && b.mesa.app.carpetas_a_la_vista() == ["casa"]
+        b.vueltas(0)
+        b.apretar_tecla(.Enter, ui.Mods {})
+        assert b.mesa.app.error_modal == "Write a name"
+        // Una que no existe se puede escribir igual.
+        actualizar(mut b.mesa.app, .EscribirCarpeta { texto: "~/nueva/otra/" })
+        b.dibujar()
+        assert b.mesa.app.carpetas.fallo == "New folder" && b.se_ve("$NUEVO/carpetas/nada")
+        actualizar(mut b.mesa.app, .EscribirNombre { texto: "x" })
+        assert b.mesa.app.destino() == .Ok("$casa/nueva/otra/x")
+    }
+}
+
+test "New project: en el celular las carpetas las cuenta el servidor elegido, y una respuesta vieja no pisa la nueva" {
+    provide { std.sys.Host } {
+        let b = celular("")
+        b.mesa.app.ordenes.clear()
+        b.pedir_proyecto_nuevo()
+        assert b.preguntado() == [("filesystem.browse", "{\"partialPath\":\"~/\"}")] && b.mesa.app.carpetas.trayendo
+        let vieja = b.mesa.app.carpetas.vuelta
+        actualizar(mut b.mesa.app, al_escribir(.Carpeta, "~/co"))
+        assert b.mesa.app.carpetas.vuelta == vieja
+        b.avisar(.Dato { de: .CarpetasDeAlla { vuelta: vieja }, valor: r#"{"parentPath":"/home/ada","entries":[{"name":"code","fullPath":"/home/ada/code"},{"name":"docs","fullPath":"/home/ada/docs"}]}"#, error: "" })
+        assert b.mesa.app.carpetas_a_la_vista() == ["code"] && b.mesa.app.carpetas.marcada is .None
+        b.mesa.app.ordenes.clear()
+        b.tocar("nuevo-proyecto/$HOJA/carpetas/f-1")
+        assert b.mesa.app.carpeta == "~/code/" && b.preguntado() == [("filesystem.browse", "{\"partialPath\":\"~/code/\"}")]
+        b.avisar(.Dato { de: .CarpetasDeAlla { vuelta: vieja }, valor: r#"{"parentPath":"/x","entries":[{"name":"vieja"}]}"#, error: "" })
+        assert b.mesa.app.carpetas.trayendo && b.mesa.app.carpetas_a_la_vista().is_empty()
+        b.avisar(.Dato { de: .CarpetasDeAlla { vuelta: b.mesa.app.carpetas.vuelta }, valor: "", error: "Nope" })
+        assert b.mesa.app.carpetas.fallo == NO_SE_ABRE && b.se_ve("nuevo-proyecto/$HOJA/carpetas/nada")
+        assert b.entra("nuevo-proyecto/$HOJA/acciones/crear")
+    }
+}

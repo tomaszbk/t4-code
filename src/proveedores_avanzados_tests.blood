@@ -37,7 +37,17 @@ test "Providers: avanzados en escritorio y celular, solo se guarda lo elegido" {
             assert txt(fondo, "profile") == "custom" && txt(fondo, "baseProfile") == "performance"
             assert fondo.field("overrides")?.field("providerHealthRefreshInterval")?.as_u64()? == 0
             assert hay(parche, "autoUpdateProviders") is .None && hay(parche, "idleCompaction") is .None
-            b.tocar("$lista/compactar/cual/opciones/f-0/onReturn")
+            if movil {
+                // Un renglón con lo elegido; las opciones se despliegan y se cierran al elegir.
+                assert !b.se_ve("$lista/compactar/cual/opciones") && b.rect("$lista/compactar/cual/elegir").h <= 48.0
+                b.tocar("$lista/compactar/cual/elegir")
+                assert b.dice_en_pantalla("Before cache expires") && b.dice_en_pantalla("When you return")
+                b.tocar("$lista/compactar/cual/elegir")
+                assert !b.se_ve("$lista/compactar/cual/opciones")
+                b.tocar("$lista/compactar/cual/elegir")
+            }
+            b.tocar(if movil { "$lista/compactar/cual/opciones/onReturn" } else { "$lista/compactar/cual/onReturn" })
+            assert !b.se_ve("$lista/compactar/cual/opciones")
             assert b.preguntado() == [("server.updateSettings", r#"{"patch":{"idleCompaction":"onReturn"}}"#)]
         }
     }
@@ -93,7 +103,7 @@ test "Providers: avanzados según el perfil y las versiones del servidor" {
         b.mesa.app.cambiar_avanzado("s1", .Estado { segundos: 60 })
         assert b.preguntado() == [("server.updateSettings", r#"{"patch":{"providerHealthRefreshInterval":60000}}"#)]
         b.avisar(.Configurado { config: leer_config(cur(r#"{"settings":{"compactIdleThreads":true,"idleCompaction":"onReturn"}}"#))? })
-        b.tocar("$AVANZADOS_PC/compactar/cual/opciones/f-0/off")
+        b.tocar("$AVANZADOS_PC/compactar/cual/off")
         assert b.preguntado() == [("server.updateSettings", r#"{"patch":{"idleCompaction":"off"}}"#)]
     }
 }
@@ -145,17 +155,22 @@ test "ACP espera los métodos después del primer idle y distingue una lista vac
             assert b.preguntado() == [("asomarse", "provider.auth.subscribe")]
             let de = Consulta.PrepararProveedor { vuelta: b.mesa.app.conf.instancia.vuelta, instalacion: false, actualizar: false }
             b.avisar(.Dato { de, valor: r#"{"instanceId":"work","phase":"idle"}"#, error: "" })
-            assert b.mesa.app.preparando_proveedor() && b.se_ve("$EDITOR_PROV/espera")
-            assert !b.se_ve("$EDITOR_PROV/externo") && !b.se_ve("$EDITOR_PROV/entrar")
+            assert b.mesa.app.preparando_proveedor() && b.dice_en_pantalla("Discovering sign-in methods…")
+            assert !b.dice_en_pantalla("offers no in-app sign-in")
+            // Mientras los busca, el botón está pero no se puede apretar.
+            let entrar = b.rect("$EDITOR_PROV/cuenta/controles/entrar")
+            b.golpe(.Down { x: entrar.x + 6.0, y: entrar.y + 6.0 })
+            b.golpe(.Up { x: entrar.x + 6.0, y: entrar.y + 6.0 })
+            assert b.preguntado().is_empty()
             let _ = b.mesa.app.reloj()
             let vuelta = b.mesa.app.conf.instancia.preparacion.sondeo
             assert vuelta > 0 && b.preguntado() == [("asomarse", "provider.auth.subscribe")]
             let metodos = if vacia { "[]" } else { r#"[{"id":"local","name":"Local login"}]"# }
             let valor = "{\"instanceId\":\"work\",\"phase\":\"idle\",\"methods\":$metodos}"
             b.avisar(.Dato { de: .PrepararProveedor { vuelta, instalacion: false, actualizar: false }, valor, error: "" })
-            assert !b.mesa.app.preparando_proveedor() && b.se_ve("$EDITOR_PROV/externo") == vacia
+            assert !b.mesa.app.preparando_proveedor() && b.dice_en_pantalla("offers no in-app sign-in") == vacia
             if !vacia {
-                b.tocar("$EDITOR_PROV/metodo-local")
+                b.tocar("$EDITOR_PROV/cuenta/controles/entrar")
                 assert b.preguntado() == [("provider.auth.start", r#"{"instanceId":"work","methodId":"local"}"#)]
             }
         }
@@ -190,12 +205,13 @@ test "ACP deja de sondear si el servidor no responde con métodos y permite rein
             assert vuelta != 0 && vuelta != s
         }
         b.dibujar()
-        assert !b.mesa.app.preparando_proveedor() && b.se_ve("$EDITOR_PROV/fallo") && !b.se_ve("$EDITOR_PROV/entrar")
+        assert !b.mesa.app.preparando_proveedor() && b.se_ve("$EDITOR_PROV/cuenta/que/fallo")
         b.mesa.app.ordenes.clear()
-        b.tocar("$EDITOR_PROV/cuenta/cambiar")
+        b.tocar("$EDITOR_PROV/cuenta/controles/entrar")
         assert b.preguntado() == [("asomarse", "provider.auth.subscribe")]
         b.avisar(.Dato { de: .PrepararProveedor { vuelta: s, instalacion: false, actualizar: false }, valor: r#"{"instanceId":"work","phase":"idle","methods":[{"id":"login","name":"Login"}]}"#, error: "" })
-        assert b.se_ve("$EDITOR_PROV/metodo-login") && !b.se_ve("$EDITOR_PROV/fallo")
+        // Se había pedido entrar: con el único método que llegó, sigue sin otro toque.
+        assert b.preguntado() == [("provider.auth.start", r#"{"instanceId":"work","methodId":"login"}"#)] && !b.se_ve("$EDITOR_PROV/cuenta/que/fallo")
     }
 }
 

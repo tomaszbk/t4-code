@@ -92,3 +92,179 @@ test "la hora va con las acciones de cada mensaje" {
         assert huso_escrito("-10800") == .Some(-10_800) && huso_escrito("3600") == .Some(3600) && huso_escrito("") is .None && huso_escrito("x") is .None && huso_escrito("999999") is .None
     }
 }
+
+/// Lo que contesta T3 al asomarse a la terminal de una orden.
+priv fn foto_de_orden(id: str, estado: str, historia: str, mas: str) -> Aviso {
+    .Dato { de: .Comando { id: id.clone(), paso: .Salida }, valor: "{\"type\":\"snapshot\",\"snapshot\":{\"status\":${js(estado)},\"history\":${js(historia)}$mas}}", error: "" }
+}
+
+/// Corre el bloque `b-0` y deja su terminal andando. Devuelve su id.
+pub fn Banco.correr_bloque(mut b: Banco, bloque: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } {
+    b.mesa.app.ordenes.clear()
+    b.tocar("$bloque/cabeza/ejecutar")
+    let vivos = b.mesa.app.comandos_vivos.len()
+    assert vivos > 0
+    let id = b.mesa.app.comandos_vivos[vivos - 1].id.clone()
+    b.avisar(.Dato { de: .Comando { id: id.clone(), paso: .Abrir }, valor: r#"{"status":"running"}"#, error: "" })
+    b.avisar(.Dato { de: .Comando { id: id.clone(), paso: .Escribir }, valor: "", error: "" })
+    b.mesa.app.ordenes.clear()
+    id
+}
+
+priv fn banco_con_orden() -> Banco needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } {
+    let b = banco_en_hilo()
+    b.estirar(1440.0, 900.0)
+    b.avisar(.Foto { hilo: "h", subagentes: [], items: [Item { id: "a", tipo: .Asistente, mensaje: "m", texto: "```bash\nmake\n```\n\nY después:\n\n```bash\nmake\n```" }] })
+    b
+}
+
+test "codigo: con lo que escribió a la vista, el texto se elige donde está el mouse" {
+    provide { std.sys.Host } {
+        let b = banco_con_orden()
+        let t = "$CHAT/mensajes-s1:h/item-a/texto"
+        for corrido in [false, true] {
+            let codigo = "$t/b-0"
+            if corrido {
+                let id = b.correr_bloque("$t/b-0")
+                b.avisar(foto_de_orden(id, "running", "$id\r\nuno\r\ndos\r\n", ""))
+                codigo = "$t/b-0/b-0"
+                assert b.rect("$t/b-0/salida").h > 60.0
+            }
+            // El primer renglón del código, y el del párrafo que sigue: hacia abajo y de vuelta.
+            let caja = b.rect(codigo)
+            let (x, y) = (caja.x + 15.0, caja.y + 40.0)
+            let p = b.rect("$t/b-1")
+            let salida = if corrido { b.rect("$t/b-0/salida") } else { ui.Rect.new(0.0, 0.0, 0.0, 0.0) }
+            b.golpe(.Down { x, y })
+            b.golpe(.Move { x: p.x + 500.0, y: p.y + 6.0 })
+            assert b.mesa.app.pasaje.elegido() == "make\nY después:"
+            // Lo que se marcó no mueve nada.
+            assert b.rect("$t/b-1") == p && b.rect(codigo) == caja
+            let letras = b.rect("$codigo/b-0/cuerpo/codigo")
+            assert letras.x == caja.x + 14.0 && letras.y == caja.y + 32.0
+            // El principio del párrafo no alcanza a elegir ninguna de sus letras.
+            b.golpe(.Move { x: p.x + 0.5, y: p.y + 1.0 })
+            assert b.mesa.app.pasaje.elegido().trim() == "make"
+            if corrido {
+                assert b.rect("$t/b-0/salida") == salida
+                for alto in [4.0f32, salida.h - 4.0] {
+                    b.golpe(.Move { x: salida.x + 20.0, y: salida.y + alto })
+                    assert b.mesa.app.pasaje.elegido() == "make"
+                }
+            }
+            b.golpe(.Up { x, y })
+            b.golpe(.Key { key: .Escape })
+            b.golpe(.Down { x: p.x + 500.0, y: p.y + 6.0 })
+            b.golpe(.Move { x, y })
+            assert b.mesa.app.pasaje.elegido() == "make\nY después:"
+            b.golpe(.Up { x, y })
+            b.golpe(.Key { key: .Escape })
+        }
+    }
+}
+
+test "codigo: lo que escribe una orden se ve abajo de su bloque, sin abrir la terminal" {
+    provide { std.sys.Host } {
+        let b = banco_con_orden()
+        let t = "$CHAT/mensajes-s1:h/item-a/texto"
+        let antes = b.rect("$t/b-0/cabeza")
+        let id = b.correr_bloque("$t/b-0")
+        // La caja crece para abajo: el código no se mueve. El otro bloque, aunque diga lo mismo, no muestra nada.
+        assert b.se_ve("$t/b-0/salida/cabeza/parar") && !b.se_ve("$t/b-0/salida/cuerpo") && !b.se_ve("$t/b-2/salida") && !b.mesa.app.consola.abierta()
+        assert b.rect("$t/b-0/b-0/cabeza") == antes
+        // Se la lee sola, de a una vez.
+        b.mesa.app.leer_ordenes(1_000_000_000)
+        b.mesa.app.leer_ordenes(9_000_000_000)
+        assert b.preguntado() == [("asomarse", "terminal.attach")]
+        b.avisar(foto_de_orden(id, "running", "% \u{1B}[1m printf '%s\\n' \"$$T4_CODE_MARK\"\r\n$id\r\nuno\r\n\u{1B}[32mdos\u{1B}[0m\r\n", ",\"sequence\":7,\"sessionGeneration\":\"g\""))
+        assert b.mesa.app.salidas_de_codigo[0].texto == "uno\ndos" && b.se_ve("$t/b-0/salida/cuerpo")
+        let corta = b.rect("$t/b-0/salida/cuerpo/ventana").h
+        // Lo que sigue viene solo, sin repetir. Más de cinco renglones no agrandan la caja.
+        let mas = ""
+        for i in 0..40u64 { mas.push("renglón $i\r\n") }
+        b.mesa.app.leer_ordenes(99_000_000_000)
+        assert b.mesa.app.ordenes.len() == 1 && b.mesa.app.ordenes[0] is .A { encargo: .Asomarse { carga, .. }, .. } && carga.contains("\"afterSequence\":7,\"sessionGeneration\":\"g\"")
+        b.mesa.app.ordenes.clear()
+        b.avisar(foto_de_orden(id, "running", mas, ",\"sequence\":9,\"sessionGeneration\":\"g\",\"incremental\":true"))
+        let r = b.rect("$t/b-0/salida/cuerpo/ventana")
+        assert std.f32.abs(r.h - corta * 2.5) < 1.0 && r.h >= 84.0 && r.h < 110.0
+        // Con la rueda se sube, y lo que llega ya no la mueve. En la otra punta vuelve a seguir a lo último.
+        assert b.mesa.app.salidas_de_codigo[0].y is .None
+        b.golpe(.Wheel { x: r.x + 40.0, y: r.y + 20.0, dx: 0.0, dy: -60.0, precise: true })
+        let quieta = b.mesa.app.salidas_de_codigo[0].y
+        assert quieta is .Some(_)
+        b.mesa.app.leer_ordenes(999_000_000_000)
+        b.avisar(foto_de_orden(id, "running", "otro\r\n", ",\"incremental\":true"))
+        assert b.mesa.app.salidas_de_codigo[0].y == quieta
+        b.golpe(.Wheel { x: r.x + 40.0, y: r.y + 20.0, dx: 0.0, dy: 90_000.0, precise: true })
+        assert b.mesa.app.salidas_de_codigo[0].y is .None
+        // Dos veces no lo corre dos veces.
+        b.mesa.app.ordenes.clear()
+        b.tocar("$t/b-0/b-0/cabeza/ejecutar")
+        assert b.mesa.app.comandos_vivos.len() == 1 && b.preguntado().is_empty()
+        // Al terminar queda, con su código, hasta que se la cierra.
+        b.avisar(foto_de_orden(id, "exited", "fin\r\n", ",\"incremental\":true,\"exitCode\":3"))
+        assert b.mesa.app.salidas_de_codigo[0].estado == .Termino { codigo: "3" } && b.preguntado()[0].0 == "terminal.close"
+        assert b.mesa.app.comandos_vivos.is_empty() && b.mesa.app.salidas_de_codigo[0].estado == .Termino { codigo: "3" } && b.mesa.app.salidas_de_codigo[0].texto.ends_with("otro\nfin")
+        assert b.se_ve("$t/b-0/salida/cabeza/copiar") && !b.se_ve("$t/b-0/salida/cabeza/parar")
+        // Yendo a otro hilo y volviendo, sigue ahí.
+        actualizar(mut b.mesa.app, .NuevoHilo)
+        b.dibujar()
+        actualizar(mut b.mesa.app, .ElegirHilo { servidor: "s1", id: "h" })
+        b.dibujar()
+        assert b.se_ve("$t/b-0/salida/cuerpo")
+        b.tocar("$t/b-0/salida/cabeza/cerrar")
+        assert b.mesa.app.salidas_de_codigo.is_empty() && !b.se_ve("$t/b-0/salida") && b.rect("$t/b-0/cabeza") == antes
+    }
+}
+
+test "codigo: parar una orden, y una que no pudo empezar" {
+    provide { std.sys.Host } {
+        let b = banco_con_orden()
+        let t = "$CHAT/mensajes-s1:h/item-a/texto"
+        let id = b.correr_bloque("$t/b-0")
+        b.mesa.app.leer_ordenes(1)
+        b.avisar(foto_de_orden(id, "running", "$id\r\nalgo\r\n", ""))
+        b.tocar("$t/b-0/salida/cabeza/parar")
+        assert b.mesa.app.salidas_de_codigo[0].estado is .Parando
+        b.avisar(.Dato { de: .Comando { id, paso: .Cerrar }, valor: "", error: "" })
+        assert b.mesa.app.salidas_de_codigo[0].estado is .Parado && b.mesa.app.salidas_de_codigo[0].texto == "algo"
+        // Volver a ejecutarlo reemplaza lo de antes.
+        b.tocar("$t/b-0/b-0/cabeza/ejecutar")
+        let otra = b.mesa.app.comandos_vivos[0].id.clone()
+        assert b.mesa.app.salidas_de_codigo.len() == 1 && b.mesa.app.salidas_de_codigo[0].texto.is_empty()
+        b.avisar(.Dato { de: .Comando { id: otra, paso: .Abrir }, valor: "", error: "no folder" })
+        assert b.mesa.app.salidas_de_codigo[0].estado == .Fallo { motivo: "no folder" } && b.mesa.app.comandos_vivos.is_empty() && b.se_ve("$t/b-0/salida/cabeza/cerrar")
+    }
+}
+
+test "codigo: lo que queda escrito en una terminal, sin sus escapes" {
+    // `\r` y las subidas pisan; los títulos, los colores y los enlaces no se ven.
+    assert texto_de_terminal("\r\npaso 1\rpaso 2\r\n\u{1B}]0;título\u{7}\u{1B}[1;32mbien\u{1B}[0m\u{1B}[K\r\n") == "paso 2\nbien"
+    assert texto_de_terminal("uno\r\ndos\r\n\u{1B}[2A\u{1B}[2KUNO\r\n\r\ntres") == "UNO\ndos\ntres"
+    assert texto_de_terminal("100%\r50%\u{1B}[K\r\na\tb\r\nab\u{8}c\r\n\u{1B}]8;;https://x\u{1B}\\liga\u{1B}]8;;\u{1B}\\ \u{1B}(Bfin") == "50%\na       b\nac\nliga fin"
+    assert texto_de_terminal("viejo\r\n\u{1B}[H\u{1B}[2J\u{1B}[3Jnuevo") == "nuevo" && texto_de_terminal("\u{1B}[99999999Cx").len() == 501 && texto_de_terminal("á\u{1B}[") == "á" && texto_de_terminal("") == ""
+}
+
+test "codigo: una salida enorme guarda lo último y no crece" {
+    let x = SalidaDeComando { id: "marca", sitio: ui.Id.none() }
+    // Antes de ejecutarse sólo está el prompt.
+    let _ = x.sumar("% orden sin correr", false)
+    assert x.texto.is_empty()
+    let _ = x.sumar("% orden\r\nmarca\r\n", false)
+    for i in 0..60u64 { let _ = x.sumar("${"un renglón cualquiera\r\n".repeat(200)}tanda $i\r\n", true) }
+    assert x.texto.len() < 100_000 && x.texto.ends_with("cualquiera\ntanda 59") && !x.texto.contains("orden")
+    // El servidor ya había tirado el principio, con la marca.
+    let tarde = SalidaDeComando { id: "marca", sitio: ui.Id.none() }
+    assert tarde.sumar("4\r\n".repeat(9000), false) && tarde.texto.len() > 10_000
+    let corta = SalidaDeComando { id: "marca", sitio: ui.Id.none() }
+    let _ = corta.sumar("4\r\n5\r\n", false)
+    assert corta.texto.is_empty()
+    corta.sin_marca()
+    assert corta.texto == "4\n5"
+    // Una que no escribió nada no muestra el prompt.
+    let muda = SalidaDeComando { id: "marca", sitio: ui.Id.none() }
+    let _ = muda.sumar("% orden\r\nmarca\r\n", false)
+    muda.sin_marca()
+    assert muda.texto.is_empty()
+}

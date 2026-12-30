@@ -19,6 +19,7 @@ pub struct PanelTareas {
     pub editando: bool = false
     pub antes: BorradorTarea = BorradorTarea {}
     pub borrador: BorradorTarea = BorradorTarea {}
+    pub fecha: Option<SelectorFecha> = .None
     pub comando: str = ""
     pub pregunta: AccionTarea = .Nada
     pub confirmar: str = ""
@@ -40,6 +41,7 @@ pub enum ToqueAutomatizacion {
     Teclear { vuelta: u64, ev: ui.InputEvent, forma: Forma }
     Pegar { vuelta: u64, texto: str }
     Dia { dia: u64 }
+    Fecha { vuelta: u64, toque: ToqueFecha }
     Habilitar
     DesdeOrigen
     Guardar
@@ -169,6 +171,11 @@ pub fn App.iniciar_tarea(mut s: App, id: str) needs { std.sys.Random, std.sys.Cl
     s.conf.automatizaciones.escritura = Escritura {}
     s.conf.automatizaciones.editando = true
     s.conf.automatizaciones.confirmar = ""
+    s.conf.automatizaciones.fecha = .None
+    if b.frecuencia == "once" {
+        let t = instante_de_tarea(b.fecha) ?? std.sys.Clock.wall()
+        s.conf.automatizaciones.fecha = .Some(SelectorFecha.de(t, s.movil.huso))
+    }
     s.conf.automatizaciones.antes = b.clone()
     s.conf.automatizaciones.borrador = b
 }
@@ -187,7 +194,7 @@ pub fn BorradorTarea.elegir_proyecto(mut b: BorradorTarea, proyecto: str, c: Con
     if b.modelo is .Some(m) && c.proveedor(m.instancia) is .Some(p) { b.permisos = p.permiso(b.permisos) }
 }
 
-pub fn App.elegir_para_tarea(mut s: App, lista: ListaTarea, valor: str) {
+pub fn App.elegir_para_tarea(mut s: App, lista: ListaTarea, valor: str) needs { std.sys.Clock } {
     if lista is .Equipo {
         if s.equipo(valor) is .None || s.conf.automatizaciones.editando || valor == s.conf.automatizaciones.servidor { return }
         s.cerrar_automatizaciones()
@@ -223,7 +230,14 @@ pub fn App.elegir_para_tarea(mut s: App, lista: ListaTarea, valor: str) {
             if valor == "new_thread" { b.hilo = "" }
         },
         .Envio => { b.envio = valor.clone() },
-        .Frecuencia => { b.frecuencia = valor.clone() },
+        .Frecuencia => {
+            b.frecuencia = valor.clone()
+            if valor == "once" && s.conf.automatizaciones.fecha is .None {
+                let f = proxima_hora(s.movil.huso)
+                s.conf.automatizaciones.fecha = .Some(f)
+                b.fecha = f.para_tarea("", s.movil.huso)
+            }
+        },
         .Espacio => if valor != b.espacio { b.espacio = valor.clone(); b.extras = [] },
         .Permisos => { b.permisos = valor.clone() },
     }
@@ -264,6 +278,14 @@ pub fn App.administrar_tarea(mut s: App, move t: ToqueAutomatizacion) needs { st
         },
         .Pegar { vuelta, texto } => if s.conf.automatizaciones.editando && vuelta == s.conf.automatizaciones.editor {
             s.conf.automatizaciones.escritura.insertar(mut s.conf.automatizaciones.borrador.prompt, texto, .Suelta)
+        },
+        .Fecha { vuelta, toque } => if s.conf.automatizaciones.editando && vuelta == s.conf.automatizaciones.editor && s.conf.automatizaciones.borrador.frecuencia == "once" {
+            let f = s.conf.automatizaciones.fecha ?? return
+            f.tocar(toque, s.movil.huso, .None)
+            s.conf.automatizaciones.fecha = .Some(f)
+            if !(toque is .Calendario | .Mes { .. }) {
+                s.conf.automatizaciones.borrador.fecha = f.para_tarea(s.conf.automatizaciones.antes.fecha, s.movil.huso)
+            }
         },
         .Dia { dia } => if dia < 7 {
             let dias = s.conf.automatizaciones.borrador.dias.clone()

@@ -6,8 +6,7 @@ namespace t4
 pub struct PosponerPersonalizado {
     servidor: str
     hilo: str
-    fecha: str
-    hora: str
+    fecha: SelectorFecha
     duracion: bool = false
     cantidad: str = "2"
     unidad: UnidadPosponer = .Horas
@@ -16,8 +15,7 @@ pub struct PosponerPersonalizado {
 pub enum ToquePosponer {
     Abrir
     Modo { duracion: bool }
-    Fecha { texto: str }
-    Hora { texto: str }
+    Fecha { toque: ToqueFecha }
     Cantidad { texto: str }
     Unidad { cual: UnidadPosponer }
     Confirmar
@@ -25,12 +23,10 @@ pub enum ToquePosponer {
 
 priv fn posponer(move toque: ToquePosponer) -> Msg { .Posponer { toque } }
 
-priv fn PosponerPersonalizado.vuelta(p: PosponerPersonalizado, ahora: std.time.Timestamp) -> Option<std.time.Timestamp> needs { std.sys.Clock } {
+priv fn PosponerPersonalizado.vuelta(p: PosponerPersonalizado, ahora: std.time.Timestamp) -> Option<std.time.Timestamp> {
     if !p.duracion {
-        let fecha = std.time.parse_date(p.fecha.trim()) ?? return .None
-        let cuando = instante_local(fecha, minuto_de_reloj(p.hora.trim())?)?
-        // Una hora que el cambio de horario se saltea no existe.
-        return if cuando > ahora && hora_de_plazo(local_de_plazo(cuando)) == p.hora.trim() { .Some(cuando) } else { .None }
+        let cuando = p.fecha.instante()?
+        return if cuando > ahora { .Some(cuando) } else { .None }
     }
     let cantidad = std.num.parse_f64(p.cantidad.trim().replace(",", ".")) ?? return .None
     let unidad: f64 = match p.unidad { .Minutos => 60_000.0, .Horas => 3_600_000.0, .Dias => 86_400_000.0 }
@@ -43,10 +39,10 @@ priv fn PosponerPersonalizado.vuelta(p: PosponerPersonalizado, ahora: std.time.T
 pub fn App.tocar_posponer(mut s: App, move toque: ToquePosponer) needs { std.sys.Clock, std.sys.Random } {
     if toque is .Abrir {
         let h = s.del_menu() ?? return
-        let inicial = local_de_plazo(std.time.add(std.sys.Clock.wall(), std.time.seconds(3600)) ?? return)
+        let inicial = SelectorFecha.de(std.time.add(std.sys.Clock.wall(), std.time.seconds(3600)) ?? return, s.movil.huso)
         s.cerrar_menu()
         s.error_modal = ""
-        s.personalizado = .Some(PosponerPersonalizado { servidor: h.servidor.clone(), hilo: h.id.clone(), fecha: std.time.format_date(inicial.date), hora: hora_de_plazo(inicial) })
+        s.personalizado = .Some(PosponerPersonalizado { servidor: h.servidor.clone(), hilo: h.id.clone(), fecha: inicial })
         s.modal = .Posponer
         return
     }
@@ -54,13 +50,16 @@ pub fn App.tocar_posponer(mut s: App, move toque: ToquePosponer) needs { std.sys
     s.error_modal = ""
     match move toque {
         .Abrir => (),
-        .Modo { duracion } => { p.duracion = duracion },
-        .Fecha { texto } => { p.fecha = texto },
-        .Hora { texto } => { p.hora = texto },
+        .Modo { duracion } => { p.duracion = duracion; p.fecha.mes = .None },
+        .Fecha { toque: cambio } => if !p.duracion {
+            let hoy = SelectorFecha.de(std.sys.Clock.wall(), s.movil.huso).fecha
+            p.fecha.tocar(cambio, s.movil.huso, .Some(hoy))
+        },
         .Cantidad { texto } => { p.cantidad = texto },
         .Unidad { cual } => { p.unidad = cual },
         .Confirmar => {
             let ahora = std.sys.Clock.wall()
+            if !p.duracion { p.fecha.resolver(s.movil.huso) }
             if p.vuelta(ahora) is .Some(cuando) {
                 s.modal = .Ninguno
                 if s.hilo_de(p.servidor, p.hilo) is .Some(h) { s.hacer_en(h, .Posponer { hasta: .Fijo { cuando } }, ahora) }

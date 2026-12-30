@@ -249,7 +249,7 @@ pub fn App.campos(s: App) -> Vec<CampoALaVista> {
             let panel = raiz.child("proveedor").child("centro").child("panel").child("cuerpo")
             if s.conf.instancia.paso is .Datos {
                 for d in s.conf.instancia.campos {
-                    let padre = if d.clave.starts_with("acceso-") { panel.child("preparacion") } else { panel }
+                    let padre = if d.clave.starts_with("acceso-") { s.conf.instancia.preparacion.lugar_de_campos(panel.child("preparacion")) } else { panel }
                     out.push(CampoALaVista { id: padre.child(d.clave), cual: .Proveedor { clave: d.clave.clone() } })
                 }
             }
@@ -334,7 +334,8 @@ pub fn App.campos(s: App) -> Vec<CampoALaVista> {
         } else if s.conf.seccion == .Some(.Archivados) && !s.archivados.lista.is_empty() {
             out.push(CampoALaVista { id: s.lugar_de_ajustes().child("contenido-Archive").child("buscar"), cual: .Archivado })
         } else if s.conf.seccion == .Some(.Automatizaciones) { return s.campos_de_tarea() }
-        else if s.conf.seccion == .Some(.Proveedores) { return s.campos_de_proveedores() },
+        else if s.conf.seccion == .Some(.Proveedores) { return s.campos_de_proveedores() }
+        else if s.conf.seccion == .Some(.Mcp) { return s.campos_de_mcp() },
         .Terminal | .Linaje | .Archivos | .Pagina => (),
     }
     out
@@ -441,6 +442,7 @@ pub fn App.tocar_movil(mut s: App, move t: ToqueMovil) needs { std.sys.Fs, std.s
         .CrearEn { servidor } => {
             s.movil.crear_en = servidor
             s.error_modal = ""
+            s.mirar_carpetas(false)
         },
     }
 }

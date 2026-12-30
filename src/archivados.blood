@@ -3,7 +3,11 @@ namespace t4
 
 pub struct HiloArchivado { pub servidor: str, pub id: str, pub titulo: str, pub proyecto: str, pub cuando: str }
 
+@derive(Copy) pub enum AccionArchivo { Preguntar, Cancelar, Borrar }
+
 pub struct Archivados {
+    pub confirmar: Option<(str, str)> = .None
+    pub borrando: Vec<(u64, HiloArchivado)> = []
     pub lista: Vec<HiloArchivado> = []
     /// Las computadoras que todavía no contestaron, y las que no pudieron.
     pub leyendo: Vec<str> = []
@@ -31,6 +35,7 @@ pub fn leer_archivados(servidor: str, valor: str) -> Vec<HiloArchivado> fails { 
 }
 
 pub fn App.pedir_archivados(mut s: App) {
+    s.archivados.confirmar = .None
     s.archivados.fallaron = []
     s.archivados.leyendo = s.en_linea()
     for id in s.archivados.leyendo.clone() { s.encargar(id, .Preguntar { de: .Archivados, metodo: "orchestration.getArchivedShellSnapshot", carga: "{}" }) }
@@ -43,13 +48,15 @@ pub fn App.llegaron_archivados(mut s: App, de: str, valor: str, error: str) {
         s.archivados.fallaron.push(de.clone())
         return
     }
-    let volviendo = [x.1.id.clone() for x in s.archivados.volviendo]
+    let pendientes = [x.1.id.clone() for x in s.archivados.volviendo if x.1.servidor == de]
+    for x in s.archivados.borrando { if x.1.servidor == de { pendientes.push(x.1.id.clone()) } }
     s.archivados.lista = [x.clone() for x in s.archivados.lista if x.servidor != de]
-    for x in lista { if !volviendo.contains(x.id) { s.archivados.lista.push(x.clone()) } }
+    for x in lista { if !pendientes.contains(x.id) { s.archivados.lista.push(x.clone()) } }
     s.archivados.lista.sort_by { a, b => std.text.cmp(b.cuando, a.cuando) }
 }
 
 pub fn App.desarchivar(mut s: App, servidor: str, id: str) needs { std.sys.Random, std.sys.Clock } {
+    s.archivados.confirmar = .None
     if !s.conectada_a(servidor) { return }
     for x in s.archivados.lista.clone() {
         if x.id != id || x.servidor != servidor { continue }
@@ -60,8 +67,34 @@ pub fn App.desarchivar(mut s: App, servidor: str, id: str) needs { std.sys.Rando
     s.archivados.lista = [x.clone() for x in s.archivados.lista if x.id != id || x.servidor != servidor]
 }
 
+/// Sólo la confirmación de la misma fila puede despachar el borrado.
+pub fn App.tocar_archivo(mut s: App, servidor: str, id: str, accion: AccionArchivo) needs { std.sys.Random, std.sys.Clock } {
+    let clave = (servidor.clone(), id.clone())
+    let confirma = s.archivados.confirmar == .Some(clave.clone())
+    s.archivados.confirmar = .None
+    if accion is .Cancelar { return }
+    for i in 0..s.archivados.lista.len() {
+        let x = s.archivados.lista[i]
+        if x.id != id || x.servidor != servidor { continue }
+        if accion is .Preguntar { s.archivados.confirmar = .Some(clave); return }
+        if !confirma || !s.conectada_a(servidor) { return }
+        s.aviso = ""
+        let pedido = s.pedir_a(servidor, orden_simple(Para { id: uuid(), hilo: id.clone() }, "thread.delete"))
+        let fila = s.archivados.lista.remove(i) ?? return
+        s.archivados.borrando.push((pedido, move fila))
+        return
+    }
+}
+
 /// El servidor contestó: si no pudo, vuelve a su lugar.
 pub fn App.termino_de_volver(mut s: App, clave: u64, error: str) needs { std.sys.Random, std.sys.Clock } {
+    for x in move std.mem.take(mut s.archivados.borrando) {
+        if x.0 != clave { s.archivados.borrando.push(move x); continue }
+        if !error.is_empty() {
+            s.archivados.lista.push(x.1.clone())
+            s.archivados.lista.sort_by { a, b => std.text.cmp(b.cuando, a.cuando) }
+        }
+    }
     let quedan: Vec<(u64, HiloArchivado)> = []
     for x in s.archivados.volviendo.clone() {
         if x.0 != clave { quedan.push(x.clone()); continue }
@@ -70,6 +103,10 @@ pub fn App.termino_de_volver(mut s: App, clave: u64, error: str) needs { std.sys
         s.archivados.lista.sort_by { a, b => std.text.cmp(b.cuando, a.cuando) }
     }
     s.archivados.volviendo = quedan
+}
+
+priv fn accion_archivo(x: HiloArchivado, accion: AccionArchivo) -> Msg {
+    term(.Archivo { servidor: x.servidor.clone(), id: x.id.clone(), accion })
 }
 
 priv fn archivados(s: App, e: Estilos, mut v: ui.View<Msg>) {
@@ -87,9 +124,18 @@ priv fn archivados(s: App, e: Estilos, mut v: ui.View<Msg>) {
         for i in 0..cuantos {
             let x = vistos[i]
             let detalle = std.text.join([t.clone() for t in [x.proyecto.clone(), if s.equipos.len() > 1 { s.nombre_de_equipo(x.servidor) } else { "" }, hace(s.ahora, x.cuando)] if t.len() > 0], " · ")
+            let confirma = s.archivados.confirmar == .Some((x.servidor.clone(), x.id.clone()))
+            if confirma { detalle = "Permanently delete this thread?" }
             fila_de_ajuste(e, FilaDeAjuste { clave: "a-${x.servidor}:${x.id}", titulo: corto(if x.titulo.len() > 0 { x.titulo } else { "Untitled thread" }, 90), detalle }, mut v) { mut v =>
+                if confirma {
+                    v.button_styled("cancelar", "Cancel", e.boton, accion_archivo(x, .Cancelar))
+                    v.button_styled("confirmar", "Delete", e.peligro, accion_archivo(x, .Borrar))
+                    return
+                }
+                boton_icono_de(e, "borrar", (.Borrar, .Mal, 16.0), if e.movil { 44.0 } else { 28.0 }, "Delete ${x.titulo}", if e.movil { e.de_icono } else { e.al_pasar_suelto }, accion_archivo(x, .Preguntar), mut v)
                 v.button_styled("volver", "Unarchive", e.boton, aj(.Desarchivar { servidor: x.servidor.clone(), id: x.id.clone() }))
             }
+            v.on_input { move _ev => .Pass }
         }
         if cuantos < vistos.len() { fila_de_ajuste(e, FilaDeAjuste { clave: "mas", titulo: "${vistos.len() - cuantos} more" }, mut v) { mut v => v.button_styled("todos", "Show all", e.boton, aj(.TodosLosArchivados)) } }
     }

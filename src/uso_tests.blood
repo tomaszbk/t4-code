@@ -78,7 +78,7 @@ test "Usage: lo gastado entre todas, con sus partes, y los filtros" {
 
         b.tocar("$PAGINA/cabeza/medida/Tokens")
         let pedido = b.preguntado()
-        assert pedido.len() == 1 && pedido[0].0 == "server.getUsageSummary" && pedido[0].1.contains("\"resolution\":\"day\"") && b.se_ve("$USO/total/grupo/falta-s1")
+        assert pedido.len() == 1 && pedido[0].0 == "server.getUsageSummary" && pedido[0].1.contains("\"resolution\":\"day\"") && b.se_ve("$USO/total/en-el-tiempo/grafico")
         // Lo mismo en dólares sale de lo que ya se pidió.
         b.tocar("$PAGINA/cabeza/medida/Cost")
         assert b.preguntado().is_empty()
@@ -238,7 +238,7 @@ test "Usage: el servidor pregunta antes de leer lo de cada agente" {
         b.ajustes("Providers")
         b.mesa.app.ordenes.clear()
         b.tocar("$LISTA_PROV/grupo/editor/detalle-claudeAgent/uso/cambiar")
-        b.tocar("$LISTA_PROV/grupo/editor/acciones/guardar")
+        // El interruptor de acceso guarda el cambio al tocarlo.
         assert b.preguntado()[0].1.contains("\"instance\":{\"driver\":\"claudeAgent\",\"usageAccess\":\"allowed\"}")
     }
 }
@@ -428,6 +428,29 @@ test "Usage: volver a permitir solo la cuenta elegida, respetar política y volv
             b.mesa.app.ordenes.clear()
             actualizar(mut b.mesa.app, dar)
             assert b.preguntado().is_empty()
+        }
+    }
+}
+
+test "Usage reserva el gráfico y las tablas hasta la primera lectura, sin tapar los errores" {
+    provide { std.sys.Host, ui.WindowHost } {
+        for movil in [false, true] {
+            let tmp = std.r#test.TempDir.with_prefix("t4-panel-")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let b = if movil { celular(tmp.join("t4.db")?) } else { banco_con_hilo_en(tmp.join("t4.db")?)? }
+            let (w, h) = if movil { (360.0f32, 800.0f32) } else { (1220.0f32, 800.0f32) }
+            b.estirar(w, h)
+            if movil { b.tocar("$LISTA/hilo-s1:h") }
+            b.mesa.app.uso.medida = .Fichas
+            b.mesa.app.abrir_pagina(.Consumo)
+            b.dibujar()
+            let uso = if movil { "cuerpo/pagina/contenido-Usage" } else { USO }
+            let grafico = "$uso/total/en-el-tiempo/grafico"
+            assert b.rect(grafico).h == ALTO_BARRAS && b.se_ve("$uso/clases/grupo/fila/pendiente-0")
+            assert b.se_ve("$uso/modelos/grupo/modelo-0/pendiente-0") && !b.dice_en_pantalla("Reading token history")
+            if !movil && std.sys.Env.var("T4_CAPTURAS") is .Some(dir) { assert b.foto("$dir/usage-loading.png", w, h) }
+            b.avisar(.Dato { de: .Consumo { desde: b.mesa.app.uso.tramos[0].clone() }, valor: "", error: "Could not read usage" })
+            assert !b.se_ve(grafico) && b.se_ve("$uso/total/grupo/falta-s1")
         }
     }
 }

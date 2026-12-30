@@ -1,0 +1,213 @@
+/// Fecha civil y hora de esta pantalla. El mes que se está mirando no cambia la elección.
+namespace t4
+
+@derive(Copy) pub struct SelectorFecha {
+    fecha: std.time.Date
+    minuto: i64
+    huso: i64
+    mes: Option<std.time.Date> = .None
+    valido: bool = true
+}
+
+@derive(Copy) pub enum ToqueFecha {
+    Calendario
+    Mes { adelante: bool }
+    Dia { fecha: std.time.Date }
+    Paso { horas: bool, mas: bool }
+    Minutos { valor: i64 }
+}
+
+/// En Android la zona la entrega la actividad. En escritorio se consulta para el instante elegido.
+priv fn huso_del_selector(t: std.time.Timestamp, movil: Option<i64>) -> i64 needs { std.sys.Clock } {
+    movil ?? (std.sys.Clock.zone_offset(t) ?? 0)
+}
+
+pub fn SelectorFecha.de(t: std.time.Timestamp, movil: Option<i64>) -> SelectorFecha needs { std.sys.Clock } {
+    let huso = huso_del_selector(t, movil)
+    let d = std.time.at_offset(t, huso)
+    SelectorFecha { fecha: d.date, minuto: d.time.hour.to_i64() * 60 + d.time.minute.to_i64(), huso }
+}
+
+pub fn SelectorFecha.zona(f: SelectorFecha) -> str {
+    if f.huso == 0 { return "UTC" }
+    let n = if f.huso < 0 { 0 - f.huso } else { f.huso }
+    "UTC${if f.huso < 0 { "−" } else { "+" }}${dos(n / 3600)}:${dos(n / 60 % 60)}"
+}
+
+priv fn candidato_local(f: SelectorFecha) -> Option<std.time.Timestamp> {
+    let base = std.time.parse_rfc3339("${std.time.format_date(f.fecha)}T${dos(f.minuto / 60)}:${dos(f.minuto % 60)}:00Z") ?? return .None
+    .Some(std.time.add(base, std.time.seconds(0 - f.huso)) ?? return .None)
+}
+
+pub fn SelectorFecha.instante(f: SelectorFecha) -> Option<std.time.Timestamp> {
+    if f.valido { candidato_local(f) } else { .None }
+}
+
+/// En una hora repetida se prefiere el desplazamiento anterior. Si ninguno coincide,
+/// el reloj saltó esa hora y no se debe enviar una distinta de la mostrada.
+pub fn SelectorFecha.resolver(mut f: SelectorFecha, movil: Option<i64>) needs { std.sys.Clock } {
+    f.valido = false
+    for _ in 0..3 {
+        let t = candidato_local(f) ?? return
+        let huso = huso_del_selector(t, movil)
+        if huso == f.huso { f.valido = true; return }
+        f.huso = huso
+    }
+}
+
+priv fn primero_del_mes(d: std.time.Date) -> std.time.Date { std.time.add_days(d, 1 - d.day.to_i64()) }
+
+priv fn otro_mes(primero: std.time.Date, adelante: bool) -> std.time.Date {
+    primero_del_mes(std.time.add_days(primero, if adelante { 31 } else { -1 }))
+}
+
+pub fn SelectorFecha.tocar(mut f: SelectorFecha, t: ToqueFecha, movil: Option<i64>, minimo: Option<std.time.Date>) needs { std.sys.Clock } {
+    match t {
+        .Calendario => { f.mes = if f.mes is .Some(_) { .None } else { .Some(primero_del_mes(f.fecha)) }; return },
+        .Mes { adelante } => {
+            let mes = otro_mes(f.mes ?? return, adelante)
+            if minimo is .Some(d) && mes < primero_del_mes(d) { return }
+            f.mes = .Some(mes)
+            return
+        },
+        .Dia { fecha } => {
+            if f.mes != .Some(primero_del_mes(fecha)) || (minimo is .Some(d) && fecha < d) { return }
+            f.fecha = fecha
+            f.mes = .None
+        },
+        .Paso { horas, mas } => {
+            let h = f.minuto / 60
+            let m = f.minuto % 60
+            if horas { f.minuto = (h + if mas { 1 } else { 23 }) % 24 * 60 + m }
+            else { f.minuto = h * 60 + (m + if mas { 1 } else { 59 }) % 60 }
+        },
+        .Minutos { valor } => if valor >= 0 && valor < 60 { f.minuto = f.minuto / 60 * 60 + valor },
+    }
+    f.resolver(movil)
+}
+
+priv fn rotulo_fecha(d: std.time.Date) -> str {
+    "${std.time.weekday_short(std.time.weekday(d))}, ${std.time.month_short(d.month)} ${d.day.to_i64()}, ${d.year}"
+}
+
+@derive(Copy) priv struct FormatoFecha { futuro: bool = false, ancho: bool = false }
+
+priv fn selector_fecha(s: App, e: Estilos, f: SelectorFecha, formato: FormatoFecha, mut v: ui.View<Msg>, enviar: |ToqueFecha| -> Msg) {
+    let columna = ui.Box { w: .Fill, gap: 8.0 }
+    if formato.ancho {
+        v.row("selector", ui.Box { w: .Fill, gap: 20.0 }) { mut v =>
+            v.col("dia", columna) { mut v => fecha_selector(s, e, f, formato.futuro, mut v, enviar) }
+            v.col("reloj", columna) { mut v => hora_selector(e, f, mut v, enviar) }
+        }
+    } else {
+        v.col("selector", ui.Box { max_w: 400.0, ..columna }) { mut v =>
+            fecha_selector(s, e, f, formato.futuro, mut v, enviar)
+            hora_selector(e, f, mut v, enviar)
+        }
+    }
+}
+
+priv fn fecha_selector(s: App, e: Estilos, f: SelectorFecha, futuro: bool, mut v: ui.View<Msg>, enviar: |ToqueFecha| -> Msg) {
+    let ahora = std.time.parse_rfc3339(s.ahora) ?? std.time.Timestamp { ns: 0 }
+    let hoy = std.time.at_offset(ahora, s.huso ?? f.huso).date
+    v.row("cabecera", ui.Box { w: .Fill, align: .Center, gap: 8.0 }) { mut v =>
+        v.row("fecha", ui.Box { w: .Fill, align: .Center, gap: 6.0, style: e.boton }) { mut v =>
+            v.on_click(enviar(.Calendario))
+            v.describe(0, "Choose date, ${rotulo_fecha(f.fecha)}")
+            v.text_box("valor", rotulo_fecha(f.fecha), .Fill, .Hug, e.ajuste)
+            icono(e, "flecha", if f.mes is .Some(_) { .Arriba } else { .Abajo }, .Apagado, 14.0, mut v)
+        }
+        let zona = v.style(ui.Style { pad: ui.Insets.xy(7.0, 4.0), radius: 6.0, bg: .Some(e.paleta.elegida) })
+        v.row("zona", ui.Box { w: .Hug, style: zona }) { mut v =>
+            v.text("valor", if f.valido { f.zona() } else { "Local" }, e.tenue)
+        }
+    }
+    if f.mes is .Some(mes) { calendario_fecha(e, f, mes, hoy, futuro, mut v, enviar) }
+}
+
+priv fn calendario_fecha(e: Estilos, f: SelectorFecha, mes: std.time.Date, hoy: std.time.Date, futuro: bool, mut v: ui.View<Msg>, enviar: |ToqueFecha| -> Msg) {
+    let normal = v.style(ui.Style { text_align: .Some(.Center), pad: ui.Insets.zero(), color: .Some(hex(e.paleta.texto)), ..v.lookup_style(e.tramo) })
+    let actual = v.style(ui.Style { border: .Some(hex(e.paleta.info)), border_w: 1.0, ..v.lookup_style(normal) })
+    let elegido = v.style(ui.Style { text_align: .Some(.Center), pad: ui.Insets.zero(), ..v.lookup_style(e.principal) })
+    let hoy_elegido = v.style(ui.Style { border: .Some(hex(e.paleta.info)), border_w: 2.0, ..v.lookup_style(elegido) })
+    let pasado = v.style(ui.Style { color: .Some(hex(e.paleta.inerte)), ..v.lookup_style(e.chico) })
+    let alto: ui.Sizing = .Fixed { pt: if e.movil { 39.0 } else { 29.0 * e.k } }
+    let cuadro = v.style(ui.Style { pad: ui.Insets.all(6.0), ..v.lookup_style(e.tramos) })
+    v.col("calendario", ui.Box { w: .Fill, gap: 2.0, style: cuadro }) { mut v =>
+        v.row("mes", ui.Box { w: .Fill, align: .Center }) { mut v =>
+            if futuro && mes <= primero_del_mes(hoy) {
+                v.row("limite", ui.Box { w: .Fixed { pt: if e.movil { 40.0 } else { 28.0 } }, h: alto, align: .Center, justify: .Center }) { mut v =>
+                    icono(e, "anterior", .Atras, .Inerte, 14.0, mut v)
+                }
+            } else { boton_icono(e, "anterior", .Atras, .Apagado, "Previous month", false, enviar(.Mes { adelante: false }), mut v) }
+            v.spacer("izq", .Fill, alto)
+            v.text("nombre", "${std.time.month_long(mes.month)} ${mes.year}", e.ajuste)
+            v.spacer("der", .Fill, alto)
+            boton_icono_de(e, "siguiente", (.Adelante, .Apagado, 16.0), if e.movil { 40.0 } else { 28.0 }, "Next month", e.de_icono, enviar(.Mes { adelante: true }), mut v)
+        }
+        let dias = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"]
+        v.row("dias", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+            for d in dias {
+                v.row(d, ui.Box { w: .Fill, h: .Fixed { pt: 22.0 * e.k }, align: .Center, justify: .Center }) { mut v => v.text("dia", d, e.tenue) }
+            }
+        }
+        let inicio: i64 = match std.time.weekday(mes) { .Mon => 0, .Tue => 1, .Wed => 2, .Thu => 3, .Fri => 4, .Sat => 5, .Sun => 6 }
+        let total = std.time.days_in_month(mes.year, mes.month).to_i64()
+        for semana in 0..((inicio + total + 6) / 7) {
+            v.row("s-$semana", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                for columna in 0..7i64 {
+                    let dia = semana * 7 + columna - inicio + 1
+                    if dia < 1 || dia > total { v.spacer("hueco-$columna", .Fill, alto); continue }
+                    let d = std.time.add_days(mes, dia - 1)
+                    if futuro && d < hoy {
+                        v.row("pasado-$dia", ui.Box { w: .Fill, h: alto, align: .Center, justify: .Center }) { mut v => v.text("numero", "$dia", pasado) }
+                    } else {
+                        let estilo = if d == f.fecha && d == hoy { hoy_elegido } else if d == f.fecha { elegido } else if d == hoy { actual } else { normal }
+                        v.button_box("d-$dia", "$dia", .Fill, alto, estilo, enviar(.Dia { fecha: d }))
+                        v.describe(0, if d == hoy { "Today, ${rotulo_fecha(d)}" } else { rotulo_fecha(d) })
+                        v.describe_switch(d == f.fecha)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn hora_selector(e: Estilos, f: SelectorFecha, mut v: ui.View<Msg>, enviar: |ToqueFecha| -> Msg) {
+    let minuto = f.minuto
+    let boton = v.style(ui.Style { text_align: .Some(.Center), pad: ui.Insets.zero(), color: .Some(hex(e.paleta.texto)), ..v.lookup_style(e.tramo) })
+    let lado: ui.Sizing = .Fixed { pt: if e.movil { 38.0 } else { 28.0 * e.k } }
+    v.row("hora", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+        icono(e, "reloj", .Reloj, .Apagado, 16.0, mut v)
+        for horas in [true, false] {
+            if !horas { v.text("dos-puntos", ":", e.ajuste) }
+            let valor = if horas { minuto / 60 } else { minuto % 60 }
+            let unidad = if horas { "hour" } else { "minute" }
+            v.row(unidad, ui.Box { w: .Fill, align: .Center, style: e.tramos }) { mut v =>
+                v.button_box("menos", "−", lado, lado, boton, enviar(.Paso { horas, mas: false }))
+                v.describe(0, "Decrease $unidad")
+                v.spacer("izq", .Fill, lado)
+                v.text("valor", dos(valor), e.ajuste)
+                v.spacer("der", .Fill, lado)
+                v.button_box("mas", "+", lado, lado, boton, enviar(.Paso { horas, mas: true }))
+                v.describe(0, "Increase $unidad")
+            }
+        }
+    }
+    v.row("minutos", ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
+        for m in [0i64, 15, 30, 45] {
+            let estilo = v.style(ui.Style { text_align: .Some(.Center), pad: ui.Insets.zero(), ..v.lookup_style(if minuto % 60 == m { e.boton_abierto } else { e.boton }) })
+            v.button_box("m-$m", ":${dos(m)}", .Fill, lado, estilo, enviar(.Minutos { valor: m }))
+            v.describe(0, "Set minutes to ${dos(m)}")
+            v.describe_switch(minuto % 60 == m)
+        }
+    }
+    if !f.valido { v.text_box("invalida", "That time does not exist in your time zone.", .Fill, .Hug, e.chico_mal) }
+}
+
+/// El formato de Date.toISOString, con milisegundos aun a la hora en punto.
+priv fn iso_de_t3(t: std.time.Timestamp) -> str {
+    let utc = std.time.utc(t)
+    let ms = utc.time.nano.to_i64() / 1_000_000
+    "${std.time.format_date(utc.date)}T${std.time.format_time(utc.time)}.${ms / 100}${dos(ms % 100)}Z"
+}

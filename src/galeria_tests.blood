@@ -234,7 +234,7 @@ test "fotos de escritorio con datos de ejemplo" {
             b.mesa.app.t3.sabe.halladas = [Hallada { id: "x", nombre: "torre", direccion: "https://torre.red.ts.net", motivo: "Not linked to the T3 Code on ${esta_computadora()}." }]
             assert b.foto("$carpeta/desktop-settings-environments$de.png", 1440.0, 900.0)
             b.mesa.app.t3.sabe.halladas = []
-            for x in [(SeccionAjustes.Proveedores, "providers"), (SeccionAjustes.Mcp, "mcp"), (SeccionAjustes.Archivados, "archived")] {
+            for x in [(SeccionAjustes.Atajos, "shortcuts"), (.Proveedores, "providers"), (SeccionAjustes.Mcp, "mcp"), (SeccionAjustes.Archivados, "archived")] {
                 b.en(.Some(x.0), .Nada)
                 b.mesa.app.conf.equipo = "s2"
                 assert b.foto("$carpeta/desktop-settings-${x.1}$de.png", 1440.0, 900.0)
@@ -286,9 +286,18 @@ test "fotos de escritorio con datos de ejemplo" {
         b.plegar()
         b.mesa.app.nombre = "faro"
         b.mesa.app.modal = .Proyecto
+        b.mesa.app.carpeta = "~/code/"
+        b.mesa.app.carpetas = CarpetasDeAlla { ruta: "~/code/", entera: "/Users/ada/code", nombres: ["atlas", "bench", "docs", "t4-blood", "web-site"] }
         assert b.foto("$carpeta/desktop-new-project.png", 1440.0, 900.0)
         b.mesa.app.modal = .Conectar
         assert b.foto("$carpeta/desktop-conectar.png", 1440.0, 900.0)
+        b.mesa.app.ssh.abierto = true
+        b.mesa.app.ssh.hallados = [EquipoSsh { alias: "devbox", host: "10.0.0.4", usuario: "ada" }, EquipoSsh { alias: "torre", host: "torre.example.net", puerto: 2222 }, EquipoSsh { alias: "nube", host: "nube.example.com", usuario: "deploy" }]
+        assert b.foto("$carpeta/desktop-conectar-ssh.png", 1440.0, 900.0)
+        b.mesa.app.modal = .Ninguno
+        b.mesa.app.arrastran_archivos = true
+        assert b.foto("$carpeta/desktop-soltar.png", 1440.0, 900.0)
+        b.mesa.app.arrastran_archivos = false
         b.en(.Some(.Mantenimiento), .Nada)
         actualizar(mut b.mesa.app, .PedirReclamo { servidor: "s1" })
         assert b.foto("$carpeta/desktop-reclamo.png", 1440.0, 900.0)
@@ -409,7 +418,14 @@ test "fotos de la barra y del chat en cada ventana" {
         b.en(.None, .Nada)
         b.mesa.app.cerrar_hilo()
         b.mesa.app.conf = Configurando {}
-        assert b.foto("$carpeta/movil-pie-actualizacion.png", 411.0, 914.0)
+        // El mismo ícono que en la Mac, en cada paso.
+        for paso in [(EstadoVersion.Hay, "hay"), (.Bajando { porciento: 45 }, "bajando"), (.Lista, "lista")] {
+            b.mesa.app.renovacion.estado = paso.0.clone()
+            for claro in [false, true] {
+                b.mesa.app.oscuro = !claro
+                assert b.foto("$carpeta/movil-pie-actualizacion-${paso.1}${if claro { "-claro" } else { "" }}.png", 411.0, 914.0)
+            }
+        }
     }
 }
 

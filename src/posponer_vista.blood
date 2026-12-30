@@ -46,21 +46,22 @@ priv fn modal_posponer(s: App, e: Estilos, mut v: ui.View<Msg>) {
     v.text_box("descripcion", "Choose when snoozed threads return to your inbox.", .Fill, .Hug, e.texto_apagado)
     v.row("tipo", ui.Box { w: .Fill, gap: 2.0, style: e.tramos }) { mut v =>
         for duracion in [false, true] {
-            v.button_box(if duracion { "duracion" } else { "fecha" }, if duracion { "Duration" } else { "Date and time" }, .Fill, .Hug, if p.duracion == duracion { e.tramo_elegido } else { e.tramo }, posponer(.Modo { duracion }))
+            let estilo = v.style(ui.Style { text_align: .Some(.Center), ..v.lookup_style(if p.duracion == duracion { e.tramo_elegido } else { e.tramo }) })
+            v.button_box(if duracion { "duracion" } else { "fecha" }, if duracion { "Duration" } else { "Date and time" }, .Fill, .Hug, estilo, posponer(.Modo { duracion }))
         }
     }
-    v.row("campos", ui.Box { w: .Fill, gap: 12.0, align: .End }) { mut v =>
-        if p.duracion {
+    if p.duracion {
+        v.row("campos", ui.Box { w: .Fill, gap: 12.0, align: .End }) { mut v =>
             campo_de_posponer(e, "cantidad", "Snooze for", p.cantidad, { move texto => posponer(.Cantidad { texto }) }, mut v)
             v.row("unidad", ui.Box { w: .Fill, gap: 2.0, style: e.tramos }) { mut v =>
                 for u in [UnidadPosponer.Minutos, .Horas, .Dias] {
                     v.button_box(u.nombre(), u.nombre(), .Fill, .Hug, if p.unidad == u { e.tramo_elegido } else { e.tramo }, posponer(.Unidad { cual: u }))
                 }
             }
-        } else {
-            campo_de_posponer(e, "fecha", "Date", p.fecha, { move texto => posponer(.Fecha { texto }) }, mut v)
-            campo_de_posponer(e, "hora", "Time", p.hora, { move texto => posponer(.Hora { texto }) }, mut v)
         }
+    } else {
+        if p.fecha.mes is .None { v.key(.Enter, ui.Mods {}, posponer(.Confirmar)) }
+        selector_fecha(s, e, p.fecha, FormatoFecha { futuro: true }, mut v) { toque => posponer(.Fecha { toque }) }
     }
     if !s.error_modal.is_empty() { v.text_box("error", s.error_modal, .Fill, .Hug, e.chico_mal) }
     v.row("acciones", ui.Box { w: .Fill, gap: 8.0, justify: .End }) { mut v =>

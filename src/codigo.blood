@@ -1,8 +1,9 @@
 /// Los bloques de código con copia, ejecución y desplazamiento horizontal.
 namespace t4
 
-/// Un bloque con los renglones enteros. `corrido` es lo que quedó escondido a la izquierda.
-pub struct SinAjuste { pub texto: str, pub corrido: f32 = 0.0 }
+/// Lo que se sabe de un bloque con los renglones enteros: `corrido` es lo que quedó escondido a la izquierda, y `sitio`, cuál es
+/// aunque haya otro que diga lo mismo.
+pub struct SinAjuste { pub texto: str, pub corrido: f32 = 0.0, pub sitio: ui.Id = ui.Id.none() }
 
 /// Una salida larguísima va de un tirón: ahí importa más que sea rápida.
 priv const CODIGO_LARGO: u64 = 20_000
@@ -58,17 +59,64 @@ priv fn letras_fijas(e: Estilos, mut v: ui.View<Msg>) -> Vec<f32> {
     [if c == 9 { 4.0 * mide } else if c < 32 { 0.0 } else { mide } for c in 0..128u32]
 }
 
+/// Con qué se pinta un código: sus colores y lo que mide cada letra.
+priv struct PinturaDeCodigo { resaltes: Vec<Resalte>, tintas: TintasDeCodigo, letras: Vec<f32>, letra: ui.Font, mide: f32 }
+
+priv fn pintura_de_codigo(e: Estilos, move resaltes: Vec<Resalte>, mut v: ui.View<Msg>) -> PinturaDeCodigo {
+    let letras = letras_fijas(e, mut v)
+    PinturaDeCodigo { resaltes, tintas: tintas_de_codigo(e, mut v), mide: letras[48], letras, letra: v.lookup_style(e.codigo).font }
+}
+
+/// Sin colores: un pedido, un valor.
 priv fn pintar_codigo(e: Estilos, clave: str, texto: str, renglones: [RenglonDeCodigo], ancho: f32, corrido: f32, mut v: ui.View<Msg>) {
-    let st = v.lookup_style(e.codigo)
-    let tinta = st.color ?? ui.Color.clear()
-    let alto = st.font.effective_pt() * RENGLON / LETRA_MENSAJE
-    v.col(clave, ui.Box { w: .Fixed { pt: ancho }, h: .Fixed { pt: renglones.len().to_f32() * alto } }) { mut v =>
-        for i in 0..renglones.len() {
-            let r = renglones[i]
-            if r.hasta > r.desde { let _ = v.paint_text(a_la_vista(texto[r.desde..r.hasta].clone()), ui.PaintText { at: ui.Rect.new(r.x - corrido, i.to_f32() * alto, r.ancho + 24.0, alto), color: tinta, font: st.font }) }
+    pintar_codigo_con(pintura_de_codigo(e, [], mut v), clave, texto, renglones, ancho, corrido, mut v)
+}
+
+priv fn pintar_codigo_con(con: PinturaDeCodigo, clave: str, texto: str, renglones: [RenglonDeCodigo], ancho: f32, corrido: f32, mut v: ui.View<Msg>) {
+    let alto = con.letra.effective_pt() * RENGLON / LETRA_MENSAJE
+    v.col(clave, ui.Box { w: .Fixed { pt: ancho }, h: .Fixed { pt: renglones.len().to_f32() * alto } }) { mut v => pintar_renglones(con, con.resaltes, texto, renglones, alto, ancho, corrido, mut v) }
+    v.describe(0, texto)
+}
+
+/// Va en el grupo que esté abierto. Cada color es una pasada: lo que está en blanco o quedó afuera no se pinta.
+priv fn pintar_renglones(con: PinturaDeCodigo, resaltes: [Resalte], texto: str, renglones: [RenglonDeCodigo], alto: f32, ancho: f32, corrido: f32, mut v: ui.View<Msg>) {
+    let k: u64 = 0
+    for i in 0..renglones.len() {
+        let r = renglones[i]
+        if r.hasta <= r.desde { continue }
+        let y = i.to_f32() * alto
+        while k < resaltes.len() && resaltes[k].hasta <= r.desde { k += 1 }
+        if k < resaltes.len() && resaltes[k].desde <= r.desde && resaltes[k].clase is .Suma | .Resta {
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, y, ancho, alto), fill: if resaltes[k].clase is .Suma { con.tintas.fondo_suma } else { con.tintas.fondo_resta } })
+        }
+        let (x, desde, j) = (r.x - corrido, r.desde, k)
+        while desde < r.hasta && x < ancho {
+            let (hasta, color) = (r.hasta, con.tintas.comun)
+            if j < resaltes.len() && resaltes[j].desde < r.hasta {
+                let q = resaltes[j]
+                if q.desde > desde { hasta = q.desde } else {
+                    hasta = std.num.min(q.hasta, r.hasta)
+                    color = con.tintas.de(q.clase)
+                    j += 1
+                }
+            }
+            let pasa = ancho_de_codigo(con, texto, desde, hasta, mut v)
+            let blanco = for q in desde..hasta { if !es_aire(texto.byte(q)) { break false } } else { true }
+            if !blanco && x + pasa > 0.0 { let _ = v.paint_text(a_la_vista(texto[desde..hasta].clone()), ui.PaintText { at: ui.Rect.new(x, y, pasa + 24.0, alto), color, font: con.letra }) }
+            x += pasa
+            desde = hasta
         }
     }
-    v.describe(0, texto)
+}
+
+priv fn ancho_de_codigo(con: PinturaDeCodigo, texto: str, desde: u64, hasta: u64, mut v: ui.View<Msg>) -> f32 {
+    let out: f32 = 0.0
+    for i in desde..hasta {
+        let b = texto.byte(i)
+        if b >= 128 { return v.measure_text(a_la_vista(texto[desde..hasta].clone()), con.letra) }
+        out += con.letras[b.to_u64()]
+    }
+    out
 }
 
 /// Se guarda el desplazamiento sólo después de mover la rueda.
@@ -103,7 +151,20 @@ priv fn codigo(e: Estilos, clave: str, lenguaje: str, texto: str, ancho: f32, mu
     bloque_de_codigo(e, clave, lenguaje, texto, ancho, false, mut v)
 }
 
+/// Lo que contestó una herramienta. `idioma` si se sabe de qué archivo es.
+priv fn codigo_de_salida(e: Estilos, clave: str, idioma: Idioma, texto: str, ancho: f32, mut v: ui.View<Msg>) {
+    bloque_con_idioma(e, clave, "Output", idioma, texto, ancho, false, mut v)
+}
+
 priv fn bloque_de_codigo(e: Estilos, clave: str, lenguaje: str, texto: str, ancho: f32, ejecutar: bool, mut v: ui.View<Msg>) {
+    let idioma = idioma_de(lenguaje)
+    if lenguaje.is_empty() { idioma = if orden_de_codigo(lenguaje, texto) is .Some(_) { .Shell } else { idioma_de_salida(texto) } }
+    // Las transcripciones llevan el `$` aunque digan `bash`.
+    if idioma is .Shell && texto.trim_start().starts_with("$$ ") { idioma = .Consola }
+    bloque_con_idioma(e, clave, lenguaje, idioma, texto, ancho, ejecutar, mut v)
+}
+
+priv fn bloque_con_idioma(e: Estilos, clave: str, lenguaje: str, idioma: Idioma, texto: str, ancho: f32, ejecutar: bool, mut v: ui.View<Msg>) {
     let entra = std.num.max(1.0, ancho - 30.0)
     let visto = sin_salto_final(texto)
     let largo = visto.len() > CODIGO_LARGO
@@ -112,8 +173,8 @@ priv fn bloque_de_codigo(e: Estilos, clave: str, lenguaje: str, texto: str, anch
     let renglones = if largo { [] } else { partir_codigo(visto, if e.movil { entra } else { 1_000_000.0 }, letra, letras, mut v) }
     let mayor: f32 = 0.0
     for r in renglones { mayor = std.num.max(mayor, r.ancho) }
-    let c: f32 = 0.0
-    for x in e.sin_ajuste { if x.texto == texto { c = x.corrido; break } }
+    let (c, sitio) = (0.0f32, ui.Id.none())
+    for x in e.sin_ajuste { if x.texto == texto { c = x.corrido; sitio = x.sitio; break } }
     v.col(clave, ui.Box { w: .Fill, style: e.caja_codigo }) { mut v =>
         let lado: f32 = if e.movil { 38.0 } else { 26.0 }
         v.row("cabeza", ui.Box { w: .Fill, h: .Fixed { pt: lado + 4.0 }, gap: 2.0, align: .Center, style: e.cabeza_codigo }) { mut v =>
@@ -129,8 +190,8 @@ priv fn bloque_de_codigo(e: Estilos, clave: str, lenguaje: str, texto: str, anch
                 v.text_box("lenguaje", lenguaje, .Fill, .Hug, con_tinta(e.tenue, tinta_lenguaje, mut v))
             } else { v.spacer("lenguaje", .Fill, .Fixed { pt: 1.0 }) }
             if ejecutar && !e.movil && orden_de_codigo(lenguaje, visto) is .Some((shell, comando)) {
-                boton_icono_de(e, "ejecutar", (.Seguir, .Apagado, 16.0), lado, "Run command", e.de_icono, .EjecutarCodigo { comando: comando.clone(), shell: shell.clone(), local: false }, mut v)
-                if e.codigo_remoto { boton_icono_de(e, "ejecutar-aca", (.Equipo, .Apagado, 14.0), lado, "Run on this PC", e.de_icono, .EjecutarCodigo { comando: comando.clone(), shell: shell.clone(), local: true }, mut v) }
+                boton_icono_de(e, "ejecutar", (.Seguir, .Apagado, 16.0), lado, "Run command", e.de_icono, .EjecutarCodigo { comando: comando.clone(), shell: shell.clone(), local: false, sitio }, mut v)
+                if e.codigo_remoto { boton_icono_de(e, "ejecutar-aca", (.Equipo, .Apagado, 14.0), lado, "Run on this PC", e.de_icono, .EjecutarCodigo { comando: comando.clone(), shell: shell.clone(), local: true, sitio }, mut v) }
             }
             let (cual, tinta) = al_copiar(e, texto)
             boton_icono_de(e, "copiar", (cual, tinta, 14.0), lado, "Copy code", e.de_icono, .Copiar { texto: texto.clone() }, mut v)
@@ -140,13 +201,14 @@ priv fn bloque_de_codigo(e: Estilos, clave: str, lenguaje: str, texto: str, anch
                 v.text("codigo", visto, e.codigo)
                 return
             }
+            let con = pintura_de_codigo(e, resaltar(idioma, visto), mut v)
             if e.movil || mayor <= entra + 0.5 {
-                pintar_codigo(e, "codigo", visto, renglones, entra, 0.0, mut v)
+                pintar_codigo_con(con, "codigo", visto, renglones, entra, 0.0, mut v)
                 return
             }
             let tope = std.num.max(mayor - entra, 0.0)
             let corrido = std.num.max(0.0, std.num.min(c, tope))
-            v.col("ventana", ui.Box { w: .Fixed { pt: entra }, style: v.style(ui.Style { clip_children: true }) }) { mut v => pintar_codigo(e, "codigo", visto, renglones, entra, corrido, mut v) }
+            v.col("ventana", ui.Box { w: .Fixed { pt: entra }, style: v.style(ui.Style { clip_children: true }) }) { mut v => pintar_codigo_con(con, "codigo", visto, renglones, entra, corrido, mut v) }
             v.on_input { move ev =>
                 if ev.kind is .Wheel { dx, dy, .. } {
                     // Un mouse común corre de costado con Shift.
@@ -167,7 +229,7 @@ priv fn bloque_de_codigo(e: Estilos, clave: str, lenguaje: str, texto: str, anch
 
 /// Cada ejecución tiene su propia terminal, incluso si ya hay una abierta en el hilo.
 /// El servidor de destino puede ser distinto del que aloja la conversación.
-@derive(Copy, Eq, Show) pub enum PasoComando { Abrir, Escribir, Estado, Cerrar }
+@derive(Copy, Eq, Show) pub enum PasoComando { Abrir, Escribir, Estado, Salida, Cerrar }
 
 pub struct ComandoVivo {
     pub id: str
@@ -187,13 +249,14 @@ priv fn ComandoVivo.cual(c: ComandoVivo) -> str { cual_consola(c.terminal_de, c.
 
 /// El texto no pasa por el editor de la terminal: ni escapes, ni prompts ni saltos pueden
 /// disparar teclas. T3 limita cada variable a 8192 caracteres.
-priv fn entorno_de_codigo(shell: str, comando: str) -> (str, str) {
-    let partes: Vec<str> = []
-    let entrada = " exec $shell -c \""
+/// Antes de la orden se escribe `marca`: lo de arriba es el prompt y el eco de esto mismo. Va por nombre para que el eco no la diga.
+priv fn entorno_de_codigo(shell: str, comando: str, marca: str) -> (str, str) {
+    let partes: Vec<str> = ["\"T4_CODE_MARK\":${js(marca)}"]
+    let entrada = " printf '%s\\n' \"$$T4_CODE_MARK\"; exec $shell -c \""
     let i = 0u64
     while i < comando.len() {
         let fin = comando.floor_char_boundary(std.num.min(i + 8192, comando.len()))
-        let nombre = "T4_CODE_${partes.len()}"
+        let nombre = "T4_CODE_${partes.len() - 1}"
         partes.push("${js(nombre)}:${js(comando[i..fin])}")
         entrada.push("$$${nombre}")
         i = fin
@@ -202,9 +265,12 @@ priv fn entorno_de_codigo(shell: str, comando: str) -> (str, str) {
     (std.text.join(partes, ","), entrada)
 }
 
-pub fn App.ejecutar_codigo(mut s: App, comando: str, shell: str, local: bool) needs { std.sys.Random, std.sys.Clock } {
+/// `sitio` es el bloque del que salió: ahí abajo se ve lo que escribe.
+pub fn App.ejecutar_codigo(mut s: App, comando: str, shell: str, local: bool, sitio: ui.Id) needs { std.sys.Random, std.sys.Clock } {
     if s.movil.activo || s.abierto() is .None || comando.trim().is_empty() || !(shell is "sh" | "bash" | "fish" | "zsh") { return }
     if comando.len() > 65_536 || comando.contains(nulo()) { s.aviso = "This command is too large or contains a NUL byte"; return }
+    // Dos clics no lo corren dos veces.
+    for x in s.salidas_de_codigo { if x.sitio == sitio && x.estado is .Corriendo { return } }
     let destino = if local { s.local_en_linea() } else { s.servidor.clone() }
     if destino.is_empty() { s.aviso = "Connect T3 on this PC to run the command here"; return }
     if !s.conectada_a(destino) { return }
@@ -220,7 +286,7 @@ pub fn App.ejecutar_codigo(mut s: App, comando: str, shell: str, local: bool) ne
     } else if s.lugar_de_trabajo() is .Some((servidor, carpeta)) && servidor == destino { ruta = carpeta.clone() }
     if ruta.is_empty() { s.aviso = "This thread has no folder"; return }
     let id = "t4-code-${uuid()}"
-    let (env, entrada) = entorno_de_codigo(shell, comando)
+    let (env, entrada) = entorno_de_codigo(shell, comando, id)
     let c = ComandoVivo {
         id: id.clone(), origen: s.servidor.clone(), hilo: s.hilo.clone(), servidor: destino.clone()
         terminal_de: if local { id.clone() } else { s.hilo.clone() }, comando: comando.clone(), desde: s.ahora.clone(), entrada
@@ -229,6 +295,7 @@ pub fn App.ejecutar_codigo(mut s: App, comando: str, shell: str, local: bool) ne
     let copia = if !local && s.abierto() is .Some(h) && !h.copia.is_empty() { ",\"worktreePath\":${js(h.copia)}" } else { "" }
     let carga = "{${c.cual()},\"cwd\":${js(ruta)}$copia,\"cols\":120,\"rows\":32,\"env\":{\"T3CODE_PROJECT_ROOT\":${js(raiz)},$env}}"
     s.comandos_vivos.push(c)
+    s.estrenar_salida(SalidaDeComando { id: id.clone(), sitio, en: if destino == s.servidor { "" } else { "This PC" } })
     s.encargar(destino, .Preguntar { de: .Comando { id, paso: .Abrir }, metodo: "terminal.open", carga })
 }
 
@@ -237,6 +304,7 @@ pub fn App.frenar_comando(mut s: App, id: str) {
     for i in 0..s.comandos_vivos.len() {
         if s.comandos_vivos[i].id != id || s.comandos_vivos[i].paso is .Cerrar { continue }
         s.comandos_vivos[i].parar = true
+        s.salida_quedo(id, .Parando)
         if !(s.comandos_vivos[i].paso is .Abrir) { s.cerrar_comando(i) }
         return
     }
@@ -291,34 +359,39 @@ priv fn App.estado_comandos(mut s: App, de: str, r: Contestacion) {
             if t.0 == c.terminal_de && t.1 == c.id { estado = t.2.clone(); codigo = t.3.clone(); break }
         }
         if estado.is_empty() { quitar.push(c.id.clone()); continue }
-        if estado is "exited" | "error" {
-            if s.mirando(c.origen, c.hilo) {
-                s.aviso = if codigo == "0" { "Command finished" } else if codigo.is_empty() { "Command stopped" } else { "Command exited with code $codigo" }
-            }
-            s.cerrar_comando(i)
-        }
+        // Terminó: antes de cerrarla, que borra lo que escribió, se la lee por última vez.
+        if estado is "exited" | "error" && !s.leer_salida(i) { s.terminar_comando(i, codigo) }
     }
+    for id in quitar { s.salida_quedo(id, .Parado) }
     s.comandos_vivos.retain { c => !quitar.contains(c.id) }
 }
 
 pub fn App.respuesta_comando(mut s: App, de: str, id: str, paso: PasoComando, r: Contestacion) {
     if paso is .Estado { s.estado_comandos(de, r); return }
+    if paso is .Salida { s.llego_salida(id, r); return }
     for i in 0..s.comandos_vivos.len() {
         if s.comandos_vivos[i].servidor != de || s.comandos_vivos[i].id != id || s.comandos_vivos[i].paso != paso { continue }
         let c = s.comandos_vivos[i].clone()
-        if !r.error.is_empty() { s.aviso = "Command: ${r.error}" }
         if paso is .Cerrar {
-            if r.error.is_empty() { let _ = s.comandos_vivos.remove(i) ?? return } else {
+            if r.error.is_empty() {
+                s.salida_quedo(id, .Parado)
+                let _ = s.comandos_vivos.remove(i) ?? return
+            } else {
                 // La conexión se pudo cortar con el proceso vivo. Volver a consultar y permitir reintentar.
+                s.aviso = "Command: ${r.error}"
                 s.comandos_vivos[i].paso = .Estado
                 s.comandos_vivos[i].parar = false
+                s.salida_quedo(id, .Corriendo)
             }
-        } else if paso is .Abrir && !r.error.is_empty() { let _ = s.comandos_vivos.remove(i) ?? return }
+            return
+        }
+        if !r.error.is_empty() { s.salida_quedo(id, .Fallo { motivo: r.error.clone() }) }
+        if paso is .Abrir && !r.error.is_empty() { let _ = s.comandos_vivos.remove(i) ?? return }
         else if c.parar || !r.error.is_empty() { s.cerrar_comando(i) }
         else if paso is .Abrir {
             let foto = std.json.Cursor.new(r.valor)
             if txt(foto, "status") is "error" | "exited" {
-                s.aviso = "Could not start the command terminal"
+                s.salida_quedo(id, .Fallo { motivo: "Could not start the command terminal" })
                 s.cerrar_comando(i)
                 return
             }
@@ -326,5 +399,346 @@ pub fn App.respuesta_comando(mut s: App, de: str, id: str, paso: PasoComando, r:
             s.encargar(de, .Preguntar { de: .Comando { id: id.clone(), paso: .Escribir }, metodo: "terminal.write", carga: "{${c.cual()},\"data\":${js(c.entrada)}}" })
         } else { s.comandos_vivos[i].paso = .Estado }
         return
+    }
+}
+
+// --- Lo que escribe ---
+
+/// Cuánto se guarda de lo último. Con más, una corrida larga pesaría en cada cuadro.
+priv const SALIDA_GUARDADA: u64 = 48_000
+/// Más que esto no ocupan el saludo de una shell y su prompt.
+priv const SIN_MARCA: u64 = 16_000
+/// Cuántas quedan a mano en toda la app.
+priv const SALIDAS_GUARDADAS: u64 = 24
+/// Los renglones que se ven sin correrla.
+priv const RENGLONES_DE_SALIDA: u64 = 5
+/// Cada cuánto se la lee: seguido mientras escribe, y menos si está callada.
+priv const PAUSA_DE_SALIDA: u64 = 250_000_000
+priv const PAUSA_CALLADA: u64 = 1_000_000_000
+
+@derive(Eq, Show) pub enum EstadoSalida { Corriendo, Parando, Termino { codigo: str }, Parado, Fallo { motivo: str } }
+
+/// Lo que se ve abajo de un bloque ejecutado. Sigue ahí al terminar, hasta que se la cierra o se lo vuelve a ejecutar.
+pub struct SalidaDeComando {
+    pub id: str
+    pub sitio: ui.Id
+    /// Dónde corre, si no es donde está la conversación.
+    pub en: str = ""
+    pub estado: EstadoSalida = .Corriendo
+    pub texto: str = ""
+    /// Hasta dónde se la corrió. Sin nada, sigue a lo último.
+    pub y: Option<f32> = .None
+    priv crudo: str = ""
+    priv cortada: bool = false
+    /// Desde dónde seguir leyendo sin traer todo de nuevo.
+    priv secuencia: u64 = 0
+    priv generacion: str = ""
+    priv leyendo: bool = false
+    priv pausa: u64 = 0
+    priv proxima: u64 = 0
+}
+
+priv fn App.estrenar_salida(mut s: App, move x: SalidaDeComando) {
+    let sitio = x.sitio
+    s.salidas_de_codigo.retain { q => q.sitio != sitio }
+    if s.salidas_de_codigo.len() >= SALIDAS_GUARDADAS {
+        for i in 0..s.salidas_de_codigo.len() {
+            if s.salidas_de_codigo[i].estado is .Corriendo | .Parando { continue }
+            let _ = s.salidas_de_codigo.remove(i) ?? break
+            break
+        }
+    }
+    s.salidas_de_codigo.push(move x)
+}
+
+/// Lo que terminó no vuelve a cambiar de estado porque después se cierre su terminal.
+priv fn App.salida_quedo(mut s: App, id: str, estado: EstadoSalida) {
+    for x in mut s.salidas_de_codigo { if x.id == id && x.estado is .Corriendo | .Parando { x.estado = estado.clone() } }
+}
+
+pub fn App.limpiar_salida(mut s: App, id: str) { s.salidas_de_codigo.retain { x => x.id != id || x.estado is .Corriendo | .Parando } }
+
+pub fn App.correr_salida(mut s: App, id: str, y: Option<f32>) { for x in mut s.salidas_de_codigo { if x.id == id { x.y = y } } }
+
+/// En cada vuelta de la ventana. No abre el cajón ni usa la suscripción de la terminal que se mira.
+pub fn App.leer_ordenes(mut s: App, ahora: u64) {
+    for i in 0..s.comandos_vivos.len() {
+        let id = s.comandos_vivos[i].id.clone()
+        for k in 0..s.salidas_de_codigo.len() {
+            if s.salidas_de_codigo[k].id != id || ahora < s.salidas_de_codigo[k].proxima { continue }
+            let _ = s.leer_salida(i)
+            s.salidas_de_codigo[k].proxima = ahora + std.num.max(s.salidas_de_codigo[k].pausa, PAUSA_DE_SALIDA)
+        }
+    }
+}
+
+/// Falso si no hay dónde mostrarla.
+priv fn App.leer_salida(mut s: App, i: u64) -> bool {
+    let c = s.comandos_vivos[i].clone()
+    for x in mut s.salidas_de_codigo {
+        if x.id != c.id { continue }
+        if x.leyendo || !(c.paso is .Estado) { return true }
+        x.leyendo = true
+        let desde = if x.generacion.is_empty() { "" } else { ",\"afterSequence\":${x.secuencia},\"sessionGeneration\":${js(x.generacion)}" }
+        // Sin carpeta: si la terminal ya no está, que no abra otra.
+        s.encargar(c.servidor, .Asomarse { de: .Comando { id: c.id.clone(), paso: .Salida }, metodo: "terminal.attach", carga: "{${c.cual()},\"maxHistoryBytes\":$SALIDA_GUARDADA$desde}" })
+        return true
+    }
+    false
+}
+
+priv fn App.llego_salida(mut s: App, id: str, r: Contestacion) {
+    let (estado, codigo) = ("", "")
+    for x in mut s.salidas_de_codigo {
+        if x.id != id { continue }
+        x.leyendo = false
+        if !r.error.is_empty() { return }
+        let .Some(f) = hay(std.json.Cursor.new(r.valor), "snapshot") else { return }
+        estado = txt(f, "status")
+        codigo = codigo_de(f)
+        let nuevo = x.sumar(txt(f, "history"), si(f, "incremental"))
+        if estado is "exited" | "error" { x.sin_marca() }
+        x.pausa = if nuevo { PAUSA_DE_SALIDA } else { std.num.min(x.pausa + PAUSA_DE_SALIDA, PAUSA_CALLADA) }
+        x.secuencia = f.u64_or("sequence", 0) catch { std.json.Bad { .. } => 0 }
+        x.generacion = txt(f, "sessionGeneration")
+    }
+    if !(estado is "exited" | "error") { return }
+    for i in 0..s.comandos_vivos.len() { if s.comandos_vivos[i].id == id && s.comandos_vivos[i].paso is .Estado { s.terminar_comando(i, codigo); return } }
+}
+
+priv fn App.terminar_comando(mut s: App, i: u64, codigo: str) {
+    s.salida_quedo(s.comandos_vivos[i].id.clone(), if codigo.is_empty() || s.comandos_vivos[i].parar { .Parado } else { .Termino { codigo: codigo.clone() } })
+    // Ya no corre: sale de la lista de las que están en marcha sin esperar que se borre su terminal.
+    let c = s.comandos_vivos[i].clone()
+    s.encargar(c.servidor, .Suelto { metodo: "terminal.close", carga: "{${c.cual()},\"deleteHistory\":true}" })
+    let _ = s.comandos_vivos.remove(i) ?? return
+}
+
+/// Verdadero si trajo algo.
+pub fn SalidaDeComando.sumar(mut x: SalidaDeComando, trozo: str, sigue: bool) -> bool {
+    let nuevo = if sigue { !trozo.is_empty() } else { trozo != x.crudo }
+    if !nuevo { return false }
+    if sigue { x.crudo.push(trozo) } else { x.crudo = trozo.clone() }
+    if x.crudo.len() > 2 * SALIDA_GUARDADA {
+        let a = x.crudo.floor_char_boundary(x.crudo.len() - SALIDA_GUARDADA)
+        let z = x.crudo.find_from("\n", a) catch { std.NotFound => a }
+        x.crudo = x.crudo[z..x.crudo.len()].clone()
+        x.cortada = true
+    }
+    let desde: u64 = 0
+    if !x.cortada {
+        let i = x.crudo.find(x.id) catch { std.NotFound => std.u64.MAX }
+        if i < x.crudo.len() { desde = i + x.id.len() }
+        // Sin la marca, o todavía no se ejecutó o el servidor ya tiró el principio: él también recorta, por bytes y por renglones.
+        else if x.crudo.len() > SIN_MARCA { x.cortada = true } else { return true }
+    }
+    x.texto = texto_de_terminal(x.crudo[desde..x.crudo.len()])
+    true
+}
+
+/// La orden terminó y la marca nunca se vio: es todo lo que hay, y puede decir por qué.
+pub fn SalidaDeComando.sin_marca(mut x: SalidaDeComando) { if !x.cortada && !x.crudo.contains(x.id) { x.texto = texto_de_terminal(x.crudo) } }
+
+/// Lo que quedaría escrito, sin colores ni títulos: se respetan las vueltas al principio del renglón y las subidas con las
+/// que un programa vuelve a escribir su progreso.
+pub fn texto_de_terminal(crudo: str) -> str {
+    let filas: Vec<Vec<u32>> = [[]]
+    let (f, c) = (0u64, 0u64)
+    let b: [u8] = crudo
+    let (i, n) = (0u64, b.len())
+    while i < n {
+        let q = b[i]
+        if q == 27 {
+            i += 1
+            if i >= n { break }
+            let que = b[i]
+            i += 1
+            if que == '[' {
+                let a = i
+                while i < n && (b[i] < 64 || b[i] > 126) { i += 1 }
+                if i >= n { break }
+                mover_cursor(mut filas, mut f, mut c, crudo[a..i], b[i])
+                i += 1
+            } else if que is ']' | 'P' | 'X' | '^' | '_' {
+                // Un título o un enlace: hasta la campana o `ESC \`.
+                while i < n && b[i] != 7 && b[i] != 27 { i += 1 }
+                if i < n && b[i] == 7 { i += 1 } else if i + 1 < n && b[i + 1] == '\\' { i += 2 }
+            } else if que >= 32 && que < 48 { i += 1 }
+            continue
+        }
+        if q == '\n' {
+            f += 1
+            c = 0
+            abrir_filas(mut filas, f)
+            i += 1
+            continue
+        }
+        if q == '\r' { c = 0; i += 1; continue }
+        if q == 8 { c -= std.num.min(c, 1); i += 1; continue }
+        if q == '\t' {
+            let hasta = c + 8 - c % 8
+            while c < hasta { escribir_celda(mut filas[f], c, ' '); c += 1 }
+            i += 1
+            continue
+        }
+        if q < 32 || q == 127 { i += 1; continue }
+        let (letra, mide) = ui.utf8_scalar(b, i, n)
+        escribir_celda(mut filas[f], c, letra)
+        c += 1
+        i += std.num.max(mide, 1)
+    }
+    let llenas = [largo_de_fila(r) for r in filas]
+    let fin = llenas.len()
+    while fin > 0 && llenas[fin - 1] == 0 { fin -= 1 }
+    // El resto del renglón de la marca no es de la orden.
+    let desde = if fin > 0 && llenas[0] == 0 { 1u64 } else { 0 }
+    let out = ""
+    for j in desde..fin {
+        if j > desde { out.push("\n") }
+        for x in 0..llenas[j] { std.text.push_scalar(mut out, filas[j][x]) }
+    }
+    out
+}
+
+/// Hasta lo último que no es un blanco.
+priv fn largo_de_fila(fila: [u32]) -> u64 {
+    let n = fila.len()
+    while n > 0 && fila[n - 1] == ' ' { n -= 1 }
+    n
+}
+
+priv fn abrir_filas(mut filas: Vec<Vec<u32>>, f: u64) { for _ in filas.len()..std.num.max(f + 1, filas.len()) { filas.push([]) } }
+
+priv fn escribir_celda(mut fila: Vec<u32>, c: u64, letra: u32) {
+    if fila.len() < c { fila.reserve(c + 1 - fila.len()) }
+    for _ in fila.len()..std.num.max(c, fila.len()) { fila.push(' ') }
+    if c < fila.len() { fila[c] = letra } else { fila.push(letra) }
+}
+
+priv fn mover_cursor(mut filas: Vec<Vec<u32>>, mut f: u64, mut c: u64, datos: str, que: u8) {
+    let (uno, dos) = cortar_en(datos, ";")
+    let dado = std.text.parse_u64(uno) catch { std.Malformed | std.Overflow => 0 }
+    // Un salto absurdo no reserva memoria.
+    let n = std.num.min(std.num.max(dado, 1), 500)
+    match que {
+        'A' => { f -= std.num.min(n, f) },
+        'B' => { f += n },
+        'C' => { c += n },
+        'D' => { c -= std.num.min(n, c) },
+        'E' => { f += n; c = 0 },
+        'F' => { f -= std.num.min(n, f); c = 0 },
+        'G' => { c = n - 1 },
+        'H' | 'f' => {
+            // La pantalla son las últimas 32 filas.
+            f = filas.len() - std.num.min(filas.len(), 32) + n - 1
+            c = std.num.min(std.num.max(std.text.parse_u64(dos) catch { std.Malformed | std.Overflow => 1 }, 1), 500) - 1
+        },
+        'K' => if dado == 2 { filas[f].clear() } else if dado == 1 { for k in 0..std.num.min(c + 1, filas[f].len()) { filas[f][k] = ' ' } } else if c < filas[f].len() { filas[f].truncate(c) },
+        'J' => if dado >= 2 { filas.clear(); f = 0; c = 0 } else if dado == 0 {
+            filas.truncate(f + 1)
+            if c < filas[f].len() { filas[f].truncate(c) }
+        },
+        _ => (),
+    }
+    abrir_filas(mut filas, f)
+}
+
+/// Cuál es el bloque `i` de ese mensaje. No depende de dónde esté dibujado, que cambia al plegar un turno.
+pub fn App.sitio_de_codigo(s: App, item: str, i: u64, texto: ui.Id) -> ui.Id {
+    (if item.is_empty() { texto } else { ui.key(s.servidor).child(s.hilo).child(item) }).child("b-$i")
+}
+
+/// Los estilos para dibujar ese bloque, que así sabe cuál es cuando se lo ejecuta.
+priv fn estilos_en_sitio(e: Estilos, texto: str, sitio: ui.Id) -> Estilos {
+    let aca = SinAjuste { texto: texto.clone(), sitio }
+    for x in e.sin_ajuste { if x.texto == texto { aca.corrido = x.corrido } }
+    Estilos { sin_ajuste: [aca], ..e.clone() }
+}
+
+pub fn App.salida_en(s: App, sitio: ui.Id) -> Option<u64> {
+    for i in 0..s.salidas_de_codigo.len() { if s.salidas_de_codigo[i].sitio == sitio { return .Some(i) } }
+    .None
+}
+
+/// El bloque y lo que escribió, en la misma caja.
+priv fn bloque_con_salida(e: Estilos, x: SalidaDeComando, clave: str, ancho: f32, mut v: ui.View<Msg>, bloque: (Estilos, mut ui.View<Msg>) -> ()) {
+    v.col(clave, ui.Box { w: .Fill, style: e.caja_codigo }) { mut v =>
+        let caja = v.lookup_style(e.caja_codigo)
+        bloque(Estilos { caja_codigo: v.style(ui.Style { border: .None, border_w: 0.0, radius: 0.0, ..caja }), ..e.clone() }, mut v)
+        panel_de_salida(e, x, ancho, mut v)
+    }
+}
+
+pub fn EstadoSalida.dice(e: EstadoSalida) -> str {
+    match e { .Corriendo => "Running…", .Parando => "Stopping…", .Termino { codigo } => "Exit $codigo", .Parado => "Stopped", .Fallo { motivo } => corto(motivo, 160) }
+}
+
+/// Los renglones de lo que escribió, lo que mide cada uno y lo que se ve sin correrla.
+priv fn renglones_de_salida(con: PinturaDeCodigo, x: SalidaDeComando, ancho: f32, mut v: ui.View<Msg>) -> (Vec<RenglonDeCodigo>, f32, f32) {
+    let alto = con.letra.effective_pt() * RENGLON / LETRA_MENSAJE
+    let renglones = partir_codigo(x.texto, std.num.max(1.0, ancho - 30.0) - 8.0, con.letra, con.letras, mut v)
+    let ventana = std.num.min(renglones.len(), RENGLONES_DE_SALIDA).to_f32() * alto
+    (renglones, alto, ventana)
+}
+
+priv const CABEZA_DE_SALIDA: f32 = 30.0
+priv const PIE_DE_SALIDA: f32 = 11.0
+
+/// Lo que ocupa `panel_de_salida`.
+priv fn alto_de_salida(e: Estilos, x: SalidaDeComando, ancho: f32, mut v: ui.View<Msg>) -> f32 {
+    let cabeza = 1.0 + CABEZA_DE_SALIDA
+    if x.texto.is_empty() { return cabeza }
+    cabeza + renglones_de_salida(pintura_de_codigo(e, [], mut v), x, ancho, mut v).2 + PIE_DE_SALIDA
+}
+
+priv fn panel_de_salida(e: Estilos, x: SalidaDeComando, ancho: f32, mut v: ui.View<Msg>) {
+    let entra = std.num.max(1.0, ancho - 30.0)
+    let vivo = x.estado is .Corriendo | .Parando
+    let mal = x.estado is .Fallo { .. } || (x.estado is .Termino { codigo } && codigo != "0")
+    v.col("salida", ui.Box { w: .Fill }) { mut v =>
+        v.rect("filo", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: e.raya })
+        v.row("cabeza", ui.Box { w: .Fill, h: .Fixed { pt: CABEZA_DE_SALIDA }, gap: 2.0, align: .Center, style: e.cabeza_codigo }) { mut v =>
+            let tintas = tintas_de_codigo(e, mut v)
+            v.text_box("estado", if x.en.is_empty() { x.estado.dice() } else { "${x.estado.dice()} · ${x.en}" }, .Fill, .Hug, v.style(ui.Style { color: .Some(if mal { tintas.resta } else { tintas.comentario }), ..v.lookup_style(e.tenue) }))
+            if x.estado is .Corriendo { boton_icono_de(e, "parar", (.Parar, .Apagado, 14.0), 26.0, "Stop command", e.de_icono, .FrenarComando { id: x.id.clone() }, mut v) }
+            if !x.texto.is_empty() {
+                let (cual, tinta) = al_copiar(e, x.texto)
+                boton_icono_de(e, "copiar", (cual, tinta, 14.0), 26.0, "Copy output", e.de_icono, .Copiar { texto: x.texto.clone() }, mut v)
+            }
+            if !vivo { boton_icono_de(e, "cerrar", (.Cerrar, .Apagado, 14.0), 26.0, "Clear output", e.de_icono, .LimpiarSalida { id: x.id.clone() }, mut v) }
+        }
+        if x.texto.is_empty() { return }
+        let con = pintura_de_codigo(e, [], mut v)
+        let (renglones, alto, ventana) = renglones_de_salida(con, x, ancho, mut v)
+        let total = renglones.len().to_f32() * alto
+        let tope = std.num.max(total - ventana, 0.0)
+        let y = std.num.min(x.y ?? tope, tope)
+        v.col("cuerpo", ui.Box { w: .Fill, pad: ui.Insets { left: 14.0, right: 14.0, top: 0.0, bottom: PIE_DE_SALIDA } }) { mut v =>
+            // Lo último entra deslizándose; con la rueda va pegada a la mano.
+            let a = v.spring("y", y, if x.y is .Some(_) { motion.INSTANT } else { motion.SWIFT })
+            v.col("ventana", ui.Box { w: .Fixed { pt: entra }, h: .Fixed { pt: ventana }, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+                v.stack("texto", ui.Box { w: .Fixed { pt: entra }, h: .Fixed { pt: ventana } }) { mut v =>
+                    // Sólo lo que asoma: una salida larga no cuesta más que una corta.
+                    let primero = std.num.min((std.num.max(a, 0.0) / alto).to_u64(), renglones.len())
+                    let ultimo = std.num.min(primero + RENGLONES_DE_SALIDA + 2, renglones.len())
+                    for i in primero..ultimo {
+                        let r = renglones[i]
+                        if r.hasta > r.desde { let _ = v.paint_text(a_la_vista(x.texto[r.desde..r.hasta].clone()), ui.PaintText { at: ui.Rect.new(r.x, i.to_f32() * alto - a, r.ancho + 24.0, alto), color: con.tintas.comun, font: con.letra }) }
+                    }
+                    if tope > 0.0 {
+                        let largo = std.num.max(ventana * ventana / total, 14.0)
+                        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(entra - 3.0, (ventana - largo) * std.num.min(a / tope, 1.0), 3.0, largo), fill: con.tintas.comun.with_alpha(0.25), radius: 1.5 })
+                    }
+                }
+                v.describe(0, x.texto)
+            }
+        }
+        v.on_input { move ev =>
+            // Al llegar a una punta sigue la conversación.
+            if ev.kind is .Wheel { dy, dx, .. } && dy != 0.0 && std.f32.abs(dy) >= std.f32.abs(dx) && !ev.mods.shift {
+                let sigue = std.num.max(0.0, std.num.min(y + dy, tope))
+                if sigue == y { .Pass } else { .Send(.CorrerSalida { id: x.id.clone(), y: if sigue >= tope { .None } else { .Some(sigue) } }) }
+            } else { .Pass }
+        }
     }
 }

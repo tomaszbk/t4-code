@@ -222,15 +222,19 @@ test "Scheduled tasks: validar intervalo y fecha con desplazamiento, y respetar 
         b.contestar_tarea("", "Retry")
         b.tocar(frecuencia)
         b.tocar("$SELECTOR/opciones/once")
-        let fecha = Campo.Tarea { cual: .Fecha, vuelta }
-        assert b.campos_que_estan().contains(fecha) && !b.campos_que_estan().contains(minutos)
-        actualizar(mut b.mesa.app, al_escribir(fecha, "2027-01-15T09:00"))
-        actualizar(mut b.mesa.app, aut(.Guardar))
-        assert !b.mesa.app.conf.automatizaciones.error.is_empty() && b.preguntado().is_empty()
-        actualizar(mut b.mesa.app, al_escribir(fecha, "2027-01-15T09:00-03:00"))
-        b.dibujar()
+        let selector = "$EDITOR_TAREA_MOVIL/horario/grupo/fecha/selector"
+        assert b.se_ve("$selector/cabecera/fecha") && !b.campos_que_estan().contains(minutos)
+        b.tocar("$selector/cabecera/fecha")
+        b.tocar("$selector/calendario/mes/siguiente")
+        b.tocar("$selector/calendario/s-2/d-15")
+        assert !b.se_ve("$selector/calendario")
+        b.tocar("$selector/minutos/m-45")
+        b.tocar("$selector/hora/minute/menos")
+        let f = b.mesa.app.conf.automatizaciones.fecha
+        assert f is .Some(x) && x.fecha.day == 15 && x.minuto % 60 == 44
         b.tocar(guardar)
-        assert b.preguntado()[0].1.contains(r#""runAt":"2027-01-15T09:00-03:00""#)
+        let horario = cur(b.preguntado()[0].1).field("schedule")?
+        assert txt(horario, "type") == "once" && std.time.parse_rfc3339(txt(horario, "runAt"))? > std.sys.Clock.wall()
         b.contestar_tarea("", "Retry")
         assert b.atras()
         let intervalo = TAREA_BANCO.replace(r#"{"type":"fixed_time","timeOfDay":"08:30","weekdays":[1,5]}"#, r#"{"type":"interval","everyMs":90000}"#)
@@ -258,5 +262,45 @@ test "Scheduled tasks: renombrar una tarea antigua elimina plan en la orden real
         assert ordenes.len() == 1 && ordenes[0].0 == "scheduledTasks.upsert"
         let datos = cur(ordenes[0].1)
         assert txt(datos, "title") == "Informe" && txt(datos, "interactionMode") == "default"
+    }
+}
+
+test "Scheduled tasks: editar en hora local conserva los segundos y envía el instante UTC" {
+    provide { std.sys.Host } {
+        let ahora = std.time.parse_rfc3339("2026-12-10T17:40:00Z")?
+        provide { CambioDeHora(ahora, -10800, -10800) } {
+            assert proxima_hora(.None).para_tarea("", .None) == "2026-12-10T18:00:00.000Z"
+            let b = banco_de_tareas(false)?
+            b.mesa.app.ordenes.clear()
+            b.lista_tareas(TAREA_BANCO.replace(r#"{"type":"fixed_time","timeOfDay":"08:30","weekdays":[1,5]}"#, r#"{"type":"once","runAt":"2026-12-19T12:00:42.123Z"}"#))
+            b.tocar("$AUTOMATIZACIONES_MAC/tareas/grupo/t-t1/acciones/editar")
+            let selector = "$EDITOR_TAREA_MAC/horario/grupo/fecha/selector"
+            b.tocar("$selector/dia/cabecera/fecha")
+            b.tocar("$selector/dia/calendario/mes/siguiente")
+            assert b.mesa.app.conf.automatizaciones.borrador.fecha == "2026-12-19T12:00:42.123Z"
+            b.tocar("$selector/dia/calendario/s-2/d-15")
+            b.tocar("$selector/reloj/minutos/m-30")
+            b.tocar("$EDITOR_TAREA_MAC/pie/acciones/guardar")
+            assert b.preguntado()[0].1.contains(r#""runAt":"2027-01-15T12:30:00.000Z""#)
+        }
+    }
+}
+
+test "Scheduled tasks: capturas del selector sin ventana" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let dir = std.sys.Env.var("T4_FOTOS_FECHA") ?? return
+        for tema in ["dark", "light"] {
+            let b = banco_de_tareas(false)?
+            b.mesa.app.oscuro = tema == "dark"
+            let ahora = std.time.parse_rfc3339("2026-12-10T17:30:00Z")?
+            provide { CambioDeHora(ahora, -10800, -10800) } {
+                let _ = b.mesa.app.reloj()
+                b.lista_tareas(TAREA_BANCO.replace(r#"{"type":"fixed_time","timeOfDay":"08:30","weekdays":[1,5]}"#, r#"{"type":"once","runAt":"2026-12-15T12:15:00.000Z"}"#))
+                b.tocar("$AUTOMATIZACIONES_MAC/tareas/grupo/t-t1/acciones/editar")
+                b.tocar("$EDITOR_TAREA_MAC/horario/grupo/fecha/selector/dia/cabecera/fecha")
+            }
+            b.rueda = 330.0
+            assert b.foto_sobre("$dir/task-$tema.png", 1200.0, 800.0, "$EDITOR_TAREA_MAC/datos/grupo/prompt")
+        }
     }
 }

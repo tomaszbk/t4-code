@@ -24,7 +24,21 @@ priv const LETRA_TERMINAL: f32 = 13.0
 @derive(Eq, Show) pub enum EstadoConsola { Conectando, Viva, Terminada { codigo: str }, Rota { motivo: str } }
 
 /// Las terminales que se abrieron en un hilo y cuál se mira. Siguen acá con el cajón escondido.
-pub struct Pestanas { pub clave: str, pub ids: Vec<str>, pub actual: str, pub contadas: bool = false }
+pub struct Pestanas { pub clave: str, pub ids: Vec<str>, pub actual: str, pub contadas: bool = false, divisiones: Vec<DivisionTerminal> = [] }
+
+priv struct DivisionTerminal { primera: str, segunda: str, abajo: bool }
+
+/// El panel con foco conserva el stream. Del otro se pide sólo la salida nueva
+/// con terminal.observe, que no arranca ni reinicia procesos.
+priv struct PanelVecino {
+    id: str, primero: bool, abajo: bool, pantalla: ui.terminal.PaneState
+    proxima: u64 = 0, pedido: str = "", generacion: str = "", secuencia: u64 = 0
+    ancho: f32 = 0.0, alto: f32 = 0.0
+}
+
+priv fn DivisionTerminal.otro(d: DivisionTerminal, id: str) -> str {
+    if id == d.primera { d.segunda.clone() } else if id == d.segunda { d.primera.clone() } else { "" }
+}
 
 pub struct Consola {
     pub movil: TerminalMovil = TerminalMovil {}
@@ -48,6 +62,7 @@ pub struct Consola {
     /// Lo que se está llevando el borde de arriba.
     pub arrastre: Option<Arrastre> = .None
     pub estado: EstadoConsola = .Conectando
+    priv vecino: Option<PanelVecino> = .None
     pub pantalla: ui.terminal.PaneState
     priv entrada: ui.terminal.InputTracker
     priv x: f32 = 0.0
@@ -60,6 +75,9 @@ pub struct Consola {
 }
 
 pub enum ToqueConsola {
+    /// Puente para acciones de paneles sin variante propia en Msg.
+    Favorito { servidor: str, cual: Eleccion }
+    Archivo { servidor: str, id: str, accion: AccionArchivo }
     Lista
     Volver
     Teclado
@@ -68,6 +86,7 @@ pub enum ToqueConsola {
     Portapapeles
     Alternar
     Abrir
+    Dividir { abajo: bool }
     Mirar { id: str }
     /// Mata el proceso y saca la pestaña; con la última se cierra el cajón.
     Terminar { id: str }
@@ -87,7 +106,13 @@ pub fn Consola.nueva() -> Consola {
     Consola { pantalla: ui.terminal.PaneState.new(24, 80, .Dark), entrada: ui.terminal.InputTracker.new() }
 }
 
-pub fn Consola.poner_tema(mut c: Consola, oscuro: bool) { c.pantalla.set_theme(if oscuro { .Dark } else { .Light }) }
+pub fn Consola.poner_tema(mut c: Consola, oscuro: bool) {
+    c.pantalla.set_theme(if oscuro { .Dark } else { .Light })
+    if std.mem.take(mut c.vecino) is .Some(p) {
+        p.pantalla.set_theme(if oscuro { .Dark } else { .Light })
+        c.vecino = .Some(move p)
+    }
+}
 
 pub fn Consola.abierta(c: Consola) -> bool { c.hilo.len() > 0 }
 
@@ -171,7 +196,7 @@ pub fn App.entra_otra_terminal(s: App) -> bool {
 }
 
 /// Una pestaña más, con el cajón a la vista. Si el hilo no tenía ninguna, la primera ya es la nueva.
-pub fn App.abrir_otra_terminal(mut s: App) needs { std.sys.Fs, std.sys.Clock } {
+pub fn App.abrir_otra_terminal(mut s: App) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
     if !s.entra_otra_terminal() { return }
     if !s.consola.abierta() {
         let clave = clave_de(s.servidor, s.hilo)
@@ -189,9 +214,11 @@ pub fn App.acomodar_consola(mut s: App) {
     if s.movil.activo { s.consola.movil.ocultar_lista() }
     let toca = !s.movil.activo && s.hilo.len() > 0 && s.consolas.contains(clave)
     let actual = ""
+    let division: Option<DivisionTerminal> = .None
     if toca {
         let i = s.pestanas_de(clave)
         actual = s.consola.pestanas[i].actual.clone()
+        for d in s.consola.pestanas[i].divisiones { if !d.otro(actual).is_empty() { division = .Some(d.clone()); break } }
     }
     // Un comando que no llegó a salir no se escribe en otra.
     if s.consola.corre_en != "$clave $actual" {
@@ -199,6 +226,9 @@ pub fn App.acomodar_consola(mut s: App) {
         s.consola.hasta_terminar = false
     }
     if toca && s.consola.hilo == s.hilo && s.consola.servidor == s.servidor && s.consola.terminal == actual { return }
+    let mismo = toca && s.consola.hilo == s.hilo && s.consola.servidor == s.servidor
+    let cambia_foco = mismo && s.consola.vecino is .Some(p) && p.id == actual
+    s.consola.preparar_vecino(division, actual, mismo, s.oscuro)
     if s.consola.abierta() {
         let servidor = s.consola.servidor.clone()
         s.encargar(servidor, .Terminal { carga: "" })
@@ -213,10 +243,30 @@ pub fn App.acomodar_consola(mut s: App) {
     s.consola.hilo = s.hilo.clone()
     s.consola.servidor = s.servidor.clone()
     s.consola.terminal = actual
-    s.consola.recibida = false
-    s.consola.vaciar(s.oscuro)
+    s.consola.recibida = cambia_foco
+    if cambia_foco {
+        s.consola.pantalla.focused = true
+        s.consola.entrada = ui.terminal.InputTracker.new()
+    } else { s.consola.vaciar(s.oscuro) }
     s.enganchar(false)
     s.contar_terminales()
+}
+
+/// Al cambiar el foco se conserva lo que ya se veía hasta la próxima foto.
+priv fn Consola.preparar_vecino(mut c: Consola, division: Option<DivisionTerminal>, actual: str, mismo: bool, oscuro: bool) {
+    let anterior = std.mem.take(mut c.vecino)
+    let .Some(d) = division else { return }
+    let id = d.otro(actual)
+    if id.is_empty() { return }
+    let pantalla = ui.terminal.PaneState.new(c.pantalla.term.rows(), c.pantalla.term.cols(), if oscuro { .Dark } else { .Light })
+    pantalla.set_metrics(c.pantalla.metrics, c.pantalla.font_size_pt)
+    if mismo && id == c.terminal {
+        pantalla = std.mem.replace(mut c.pantalla, move pantalla)
+        pantalla.cancel_overlay()
+        pantalla.focused = false
+    }
+    c.vecino = .Some(PanelVecino { primero: id == d.primera, id, abajo: d.abajo, pantalla: move pantalla })
+    if mismo && move anterior is .Some(p) && p.id == actual { c.pantalla = move p.pantalla }
 }
 
 /// Las terminales siguen en el servidor aunque T4 se cierre, y también las abre T3: la primera vez se pregunta cuáles hay.
@@ -234,8 +284,13 @@ pub fn App.consultar_terminales(mut s: App, script: str) {
 }
 
 /// `subscribeTerminalMetadata`: las de ese hilo, y con un script, en cuál correrlo.
-pub fn App.llegaron_terminales(mut s: App, servidor: str, hilo: str, script: str, r: Contestacion) {
+pub fn App.llegaron_terminales(mut s: App, servidor: str, hilo: str, script: str, r: Contestacion) needs { std.sys.Fs, std.sys.Clock } {
+    if hilo.is_empty() && script.starts_with("favoritos-") { s.recibir_favoritos(servidor, script, r); return }
     if s.movil.activo { return }
+    if hilo.is_empty() {
+        if servidor == s.consola.servidor { s.consola.recibir_vecino(script, r, s.oscuro) }
+        return
+    }
     let clave = clave_de(servidor, hilo)
     let i = s.pestanas_de(clave)
     let ocupadas: Vec<str> = []
@@ -438,6 +493,12 @@ priv fn App.sacar_pestana(mut s: App, id: str) {
     while lugar < ids.len() && ids[lugar] != id { lugar += 1 }
     if lugar == ids.len() { return }
     let _ = s.consola.pestanas[i].ids.remove(lugar) ?? return
+    for d in move std.mem.take(mut s.consola.pestanas[i].divisiones) {
+        let otro = d.otro(id)
+        if otro.is_empty() { s.consola.pestanas[i].divisiones.push(move d); continue }
+        if s.consola.vecino is .Some(p) && (p.id == id || p.id == otro) { s.consola.vecino = .None }
+        if s.consola.pestanas[i].actual == id { s.consola.pestanas[i].actual = otro }
+    }
     if ids.len() == 1 { return s.cerrar_consola() }
     if s.consola.pestanas[i].actual == id { s.consola.pestanas[i].actual = ids[if lugar + 1 < ids.len() { lugar + 1 } else { lugar - 1 }].clone() }
     s.acomodar_consola()
@@ -477,9 +538,11 @@ pub fn App.cerrar_consola(mut s: App) {
     s.acomodar_consola()
 }
 
-pub fn App.tocar_consola(mut s: App, move t: ToqueConsola) needs { std.sys.Fs, std.sys.Clock } {
-    if s.movil.activo { return }
+pub fn App.tocar_consola(mut s: App, move t: ToqueConsola) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    if s.movil.activo && !(t is .Archivo { .. } | .Favorito { .. }) { return }
     match move t {
+        .Archivo { servidor, id, accion } => s.tocar_archivo(servidor, id, accion),
+        .Favorito { servidor, cual } => s.alternar_favorito(servidor, cual),
         .Lista => s.listar_terminales(),
         .Volver => s.consola.movil.ocultar_lista(),
         .Teclado => if s.acepta_teclado() { s.consola.movil.teclado = true },
@@ -493,6 +556,14 @@ pub fn App.tocar_consola(mut s: App, move t: ToqueConsola) needs { std.sys.Fs, s
                 s.consolas.push(clave)
                 s.acomodar_consola()
             }
+        },
+        .Dividir { abajo } => if s.consola.abierta() && s.entra_otra_terminal() && s.consola.vecino is .None {
+            let i = s.indice_de_terminales(clave_de(s.servidor, s.hilo))
+            let id = terminal_nueva(s.consola.pestanas[i].ids)
+            s.consola.pestanas[i].ids.push(id.clone())
+            s.consola.pestanas[i].divisiones.push(DivisionTerminal { primera: s.consola.terminal.clone(), segunda: id.clone(), abajo })
+            s.mostrar_terminal(i, id)
+            s.pedir_foco(.Some(campo_de_terminal()), false)
         },
         .Abrir => if s.consola.abierta() {
             let i = s.indice_de_terminales(clave_de(s.servidor, s.hilo))
@@ -524,8 +595,21 @@ pub fn App.tocar_consola(mut s: App, move t: ToqueConsola) needs { std.sys.Fs, s
         .Reabrir => if s.consola.abierta() { s.enganchar(true) },
         .Entrada { ev } => {
             if !s.consola.abierta() { return }
-            s.consola.x = ev.x - ev.rect.x
-            s.consola.y = ev.y - ev.rect.y
+            // InputEvent ya da coordenadas locales a pantalla.
+            let (x, y) = (ev.x, ev.y)
+            if s.consola.vecino is .Some(p) {
+                let segundo = if p.abajo { y >= ev.rect.h / 2.0 } else { x >= ev.rect.w / 2.0 }
+                let abajo = p.abajo
+                if segundo != p.primero && ev.kind is .Down { .. } {
+                    let id = p.id.clone()
+                    let i = s.indice_de_terminales(clave_de(s.servidor, s.hilo))
+                    s.mostrar_terminal(i, id)
+                }
+                if segundo && abajo { y -= (ev.rect.h + 1.0) / 2.0 }
+                if segundo && !abajo { x -= (ev.rect.w + 1.0) / 2.0 }
+            }
+            s.consola.x = x
+            s.consola.y = y
             let texto = match ev.kind {
                 .Text { text } => text.clone(),
                 .Composing { text, .. } => text.clone(),
@@ -539,7 +623,7 @@ pub fn App.tocar_consola(mut s: App, move t: ToqueConsola) needs { std.sys.Fs, s
             // La búsqueda del emulador necesita su propio campo: T4 no la ofrece.
             if move que is .Some(q) && !(q is .OpenFind) { s.a_la_consola(q) }
         },
-        .Pegar { texto } => s.a_la_consola(.Paste(texto)),
+        .Pegar { texto } => if !s.pegar_en_acceso(texto) { s.a_la_consola(.Paste(texto)) },
         .ConfirmarPegado => {
             let acciones: Vec<ui.terminal.PaneAction> = []
             s.consola.pantalla.confirm_paste(mut acciones)
@@ -638,14 +722,72 @@ pub fn medir_letra(sh: ui.Window) -> ui.terminal.CellMetrics needs { ui.WindowHo
     m
 }
 
+/// La consulta breve no es un inventario de pestañas: hilo vacío y clave
+/// correlativa para descartar fotos atrasadas tras mover el foco o cerrar.
+priv fn App.observar_vecino(mut s: App, ancho: f32, alto: f32) -> bool needs { std.sys.Clock } {
+    let .Some(p) = std.mem.take(mut s.consola.vecino) else { return false }
+    let ahora = std.sys.Clock.now()
+    let cual = cual_consola(s.consola.hilo, p.id)
+    let acciones: Vec<ui.terminal.PaneAction> = []
+    if p.ancho != ancho || p.alto != alto {
+        p.ancho = ancho
+        p.alto = alto
+        p.pantalla.handle_input(.Resize { width_pt: ancho, height_pt: alto }, ahora, mut acciones)
+    }
+    p.pantalla.tick(ahora, mut acciones)
+    for a in acciones {
+        if a is .ResizePty { size, .. } {
+            s.encargar(s.consola.servidor.clone(), .Suelto { metodo: "terminal.resize", carga: "{$cual,\"cols\":${size.cols},\"rows\":${size.rows}}" })
+        }
+    }
+    if ahora >= p.proxima && p.pedido.is_empty() && s.enlace() is .EnLinea {
+        p.pedido = "${s.clave_nueva()}"
+        p.proxima = ahora + 1_000_000_000
+        let cursor = if p.generacion.is_empty() { "" } else { ",\"afterSequence\":${p.secuencia},\"sessionGeneration\":${js(p.generacion)}" }
+        s.encargar(s.consola.servidor.clone(), .Asomarse { de: .Terminales { hilo: "", script: p.pedido.clone() }, metodo: "terminal.observe", carga: "{$cual,\"maxHistoryBytes\":65536$cursor}" })
+    }
+    let sucia = p.pantalla.dirty
+    if sucia { p.pantalla.dirty = false; p.pantalla.mark_presented() }
+    s.consola.vecino = .Some(move p)
+    sucia
+}
+
+priv fn Consola.recibir_vecino(mut c: Consola, pedido: str, r: Contestacion, oscuro: bool) needs { std.sys.Clock } {
+    let .Some(p) = std.mem.take(mut c.vecino) else { return }
+    if p.pedido == pedido && !pedido.is_empty() {
+        p.pedido = ""
+        if r.error.is_empty() && hay(std.json.Cursor.new(r.valor), "snapshot") is .Some(f) && txt(f, "threadId") == c.hilo && txt(f, "terminalId") == p.id {
+            if !si(f, "incremental") {
+                p.pantalla = ui.terminal.PaneState.new(p.pantalla.term.rows(), p.pantalla.term.cols(), if oscuro { .Dark } else { .Light })
+                p.pantalla.set_metrics(c.pantalla.metrics, c.pantalla.font_size_pt)
+                p.pantalla.focused = false
+                p.ancho = 0.0
+            }
+            p.generacion = txt(f, "sessionGeneration")
+            p.secuencia = f.u64_or("sequence", 0) catch { std.json.Bad { .. } => 0 }
+            let ignoradas: Vec<ui.terminal.PaneAction> = []
+            p.pantalla.feed(std.bytes.of_str(txt(f, "history")), std.sys.Clock.now(), mut ignoradas)
+        }
+    }
+    c.vecino = .Some(move p)
+}
+
 /// Una vuelta de la ventana: el lugar que tiene, el parpadeo y lo que quedó pendiente. Verdadero si hay
 /// que dibujar.
 pub fn App.latir(mut s: App, lugar: Option<ui.Rect>) -> bool needs { std.sys.Clock } {
     if !s.consola.abierta() { return false }
-    if lugar is .Some(r) && (r.w != s.consola.ancho || r.h != s.consola.alto) && r.w > 40.0 && r.h > 40.0 {
-        s.consola.ancho = r.w
-        s.consola.alto = r.h
-        s.a_la_consola(.Resize { width_pt: r.w, height_pt: r.h })
+    let cambio = false
+    if lugar is .Some(r) && r.w > 40.0 && r.h > 40.0 {
+        let (ancho, alto) = (r.w, r.h)
+        if s.consola.vecino is .Some(p) {
+            if p.abajo { alto = (alto - 1.0) / 2.0 } else { ancho = (ancho - 1.0) / 2.0 }
+            cambio = s.observar_vecino(ancho, alto)
+        }
+        if ancho != s.consola.ancho || alto != s.consola.alto {
+            s.consola.ancho = ancho
+            s.consola.alto = alto
+            s.a_la_consola(.Resize { width_pt: ancho, height_pt: alto })
+        }
     }
     let acciones: Vec<ui.terminal.PaneAction> = []
     s.consola.pantalla.tick(std.sys.Clock.now(), mut acciones)
@@ -653,7 +795,7 @@ pub fn App.latir(mut s: App, lugar: Option<ui.Rect>) -> bool needs { std.sys.Clo
     let sucia = s.consola.pantalla.dirty
     s.consola.pantalla.dirty = false
     if sucia { s.consola.pantalla.mark_presented() }
-    sucia
+    sucia || cambio
 }
 
 // --- Cómo se ve ---
@@ -693,7 +835,40 @@ priv fn pestanas_de_consola(s: App, e: Estilos, lugar: f32, mut v: ui.View<Msg>)
             boton_icono_de(e, "cerrar", (.Cerrar, .Apagado, 12.0), 20.0, "Close $nombre", if actual { e.de_icono } else { e.al_pasar_suelto }, term(.Terminar { id: id.clone() }), mut v)
         }
     }
-    if ids.len() < PESTANAS { boton_icono(e, "nueva", .Mas, .Apagado, "New terminal", false, term(.Abrir), mut v) }
+    if ids.len() < PESTANAS {
+        boton_icono(e, "nueva", .Mas, .Apagado, "New terminal", false, term(.Abrir), mut v)
+        if s.consola.vecino is .None {
+            for abajo in [false, true] { boton_dividir(e, abajo, mut v) }
+        }
+    }
+}
+
+/// El mismo cuadrado con el separador en el sentido de la división.
+priv fn boton_dividir(e: Estilos, abajo: bool, mut v: ui.View<Msg>) {
+    let tinta = hex(e.paleta.apagado)
+    let marco = v.style(ui.Style { border: .Some(tinta), border_w: 1.4, radius: 2.5 })
+    let linea = v.style(ui.Style { bg: .Some(tinta) })
+    v.row(if abajo { "abajo" } else { "derecha" }, ui.Box { w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center, style: e.de_icono }) { mut v =>
+        v.on_click(term(.Dividir { abajo }))
+        v.describe(0, if abajo { "Split down" } else { "Split right" })
+        v.row("icono", ui.Box { w: .Fixed { pt: 13.0 }, h: .Fixed { pt: 13.0 }, align: .Center, justify: .Center, style: marco }) { mut v =>
+            let fijo = ui.Sizing.Fixed { pt: 1.4 }
+            v.rect("division", ui.Box { w: if abajo { .Fill } else { fijo }, h: if abajo { fijo } else { .Fill }, style: linea })
+        }
+    }
+}
+
+priv fn paneles(c: Consola, p: PanelVecino, e: Estilos, mut v: ui.View<Msg>) {
+    for primero in [true, false] {
+        if !primero {
+            let fijo = ui.Sizing.Fixed { pt: 1.0 }
+            v.rect("division", ui.Box { w: if p.abajo { .Fill } else { fijo }, h: if p.abajo { fijo } else { .Fill }, style: e.raya })
+        }
+        let vecino = primero == p.primero
+        v.stack(if vecino { p.id } else { c.terminal }, ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+            if vecino { ui.terminal.view_pane(p.pantalla, mut v) } else { ui.terminal.view_pane(c.pantalla, mut v) }
+        }
+    }
 }
 
 priv fn consola(s: App, e: Estilos, mut v: ui.View<Msg>) {
@@ -716,7 +891,7 @@ priv fn consola(s: App, e: Estilos, mut v: ui.View<Msg>) {
             }
             let pega = c.pantalla.overlay is .SafePaste(_)
             let sobra = if como.len() > 0 || pega { 330.0f32 } else { 40.0f32 }
-            pestanas_de_consola(s, e, e.izquierda + e.columna + e.derecha - borde - derecha - 60.0 - sobra, mut v)
+            pestanas_de_consola(s, e, e.izquierda + e.columna + e.derecha - borde - derecha - 124.0 - sobra, mut v)
             v.text_box("estado", como, .Fill, .Hug, v.style(ui.Style { pad: ui.Insets.xy(8.0, 0.0), ..v.lookup_style(if c.estado is .Rota { .. } { e.mal } else { e.tenue }) }))
             if c.pantalla.overlay is .SafePaste(p) {
                 v.text("pegar", "Paste ${p.line_count} lines?", e.chico)
@@ -727,7 +902,11 @@ priv fn consola(s: App, e: Estilos, mut v: ui.View<Msg>) {
             if c.estado is .Terminada { .. } || c.estado is .Rota { .. } { v.button_styled("reabrir", "Start again", e.boton, term(.Reabrir)) }
             boton_icono(e, "esconder", .Abajo, .Apagado, "Hide", false, term(.Alternar), mut v)
         }
-        v.stack("pantalla", ui.Box { w: .Fill, h: .Fill }) { mut v => ui.terminal.view_pane(c.pantalla, mut v) }
+        let caja = ui.Box { w: .Fill, h: .Fill }
+        if c.vecino is .Some(p) {
+            if p.abajo { v.col("pantalla", caja) { mut v => paneles(c, p, e, mut v) } }
+            else { v.row("pantalla", caja) { mut v => paneles(c, p, e, mut v) } }
+        } else { v.stack("pantalla", caja) { mut v => ui.terminal.view_pane(c.pantalla, mut v) } }
         v.on_input { move ev =>
             // Con Cmd solo se queda lo del portapapeles; lo demás es de la app. En Linux ese bit es Ctrl, y Ctrl+D o Ctrl+R
             // son de la terminal.

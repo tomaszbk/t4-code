@@ -30,14 +30,21 @@ priv fn superficie_de_codigo(texto: str, e: Estilos, ancho: f32, mut v: ui.View<
     }
     let tope = std.num.max(mayor - entra, 0.0)
     let corrido = std.num.min(entero ?? 0.0, tope)
-    let y: f32 = if e.movil { 45.0 } else { 33.0 }
-    let alto = y + f.entero() + 14.0 + if entero is .Some(_) && tope > 0.5 { 8.0 } else { 0.0 }
-    SuperficiePasaje { f, x: 15.0 - corrido, y, alto, texto: texto.clone(), sangrias: [r.x for r in filas] }
+    // El borde se pinta sobre la caja, sin ocupar lugar.
+    let y: f32 = if e.movil { 44.0 } else { 32.0 }
+    let alto = y + f.entero() + 13.0 + if entero is .Some(_) && tope > 0.5 { 8.0 } else { 0.0 }
+    SuperficiePasaje { f, x: 14.0 - corrido, y, alto, texto: texto.clone(), sangrias: [r.x for r in filas] }
 }
 
-priv fn superficie_pasaje(b: Bloque, k: u64, e: Estilos, ancho: f32, item: str, estado: Tablas, mut v: ui.View<Msg>) -> SuperficiePasaje {
+/// Lo que ocupa abajo de ese bloque lo que escribió, si se lo ejecutó y todavía se ve.
+priv fn panel_bajo(s: App, item: str, b: Bloque, k: u64, e: Estilos, ancho: f32, mut v: ui.View<Msg>) -> f32 {
+    if e.movil || item.is_empty() || !(b.clase is .Codigo) { return 0.0 }
+    if s.salida_en(s.sitio_de_codigo(item, k, ui.Id.none())) is .Some(n) { alto_de_salida(e, s.salidas_de_codigo[n], ancho, mut v) } else { 0.0 }
+}
+
+priv fn superficie_pasaje(s: App, b: Bloque, k: u64, e: Estilos, ancho: f32, item: str, mut v: ui.View<Msg>) -> SuperficiePasaje {
     if b.tabla is .Some(t) {
-        let m = medir_tabla(t, b.destinos, ui.key(item).child("b-$k"), estado, e, ancho, mut v)
+        let m = medir_tabla(t, b.destinos, ui.key(item).child("b-$k"), s.tablas, e, ancho, mut v)
         return superficie_tabla(t, m)
     }
     if b.clase is .Codigo && b.texto.len() <= CODIGO_LARGO { return superficie_de_codigo(b.texto, e, ancho, mut v) }
@@ -106,14 +113,18 @@ priv fn alto_entre_citas(c: CitaPasaje, e: Estilos, ancho: f32, mut v: ui.View<M
 }
 
 /// Traduce un punto `(x, y)` relativo al bloque `k` en un byte del texto de la respuesta, cruzando bloques si corresponde.
-priv fn byte_en_punto(p: Pasaje, estado: Tablas, item: str, bloques: [Bloque], k: u64, e: Estilos, ancho: f32, x: f32, y_inicial: f32, palabra: bool, cruzar: bool, mut v: ui.View<Msg>) -> u64 {
+priv fn byte_en_punto(s: App, item: str, bloques: [Bloque], k: u64, e: Estilos, ancho: f32, x: f32, y_inicial: f32, palabra: bool, cruzar: bool, mut v: ui.View<Msg>) -> u64 {
+    let p = s.pasaje
     let i = k
     let y = y_inicial
-    let m = superficie_pasaje(bloques[i], i, e, ancho, item, estado, mut v)
+    let m = superficie_pasaje(s, bloques[i], i, e, ancho, item, mut v)
     if !cruzar { return bajo_pasaje(m, x, y, palabra) }
     if i >= p.fuente.inicios.len() { return 0 }
+    let panel = panel_bajo(s, item, bloques[i], i, e, ancho, mut v)
     while y < 0.0 || y > m.alto {
         let sube = y < 0.0
+        // Sobre lo que escribió la orden: ya se eligió todo su código, y todavía nada de lo que sigue.
+        if !sube && y <= m.alto + panel { return p.fuente.inicios[i] + m.texto.len() }
         if sube && i == 0 { return 0 }
         if !sube && i + 1 == bloques.len() { return p.fuente.texto.len() }
         let otro = if sube { i - 1 } else { i + 1 }
@@ -129,10 +140,11 @@ priv fn byte_en_punto(p: Pasaje, estado: Tablas, item: str, bloques: [Bloque], k
                 if j < p.citas.len() { gap += 8.0 + alto_entre_citas(p.citas[j], e, ancho, mut v) }
             }
         }
-        if !sube { y -= m.alto + gap }
+        if !sube { y -= m.alto + panel + gap }
         i = otro
-        m = superficie_pasaje(bloques[i], i, e, ancho, item, estado, mut v)
-        if sube { y += m.alto + gap }
+        m = superficie_pasaje(s, bloques[i], i, e, ancho, item, mut v)
+        panel = panel_bajo(s, item, bloques[i], i, e, ancho, mut v)
+        if sube { y += m.alto + panel + gap }
         if sube && y > m.alto { return p.fuente.inicios[i] + m.texto.len() }
         if !sube && y < 0.0 { return p.fuente.inicios[i] }
     }
@@ -140,11 +152,12 @@ priv fn byte_en_punto(p: Pasaje, estado: Tablas, item: str, bloques: [Bloque], k
 }
 
 /// Durante un arrastre Blood sigue mandando los puntos al bloque donde empezó.
-priv fn byte_del_pasaje(p: Pasaje, estado: Tablas, item: str, bloques: [Bloque], k: u64, e: Estilos, ancho: f32, ev: ui.InputEvent, mut v: ui.View<Msg>) -> u64 {
+priv fn byte_del_pasaje(s: App, item: str, bloques: [Bloque], k: u64, e: Estilos, ancho: f32, ev: ui.InputEvent, mut v: ui.View<Msg>) -> u64 {
+    let p = s.pasaje
     let palabra = (e.movil && (!p.arrastra || p.primera is .Some(_))) || ev.kind is .Down { clicks: 2, .. }
     // Al apretar todavía no hace falta reconstruir la respuesta para conocer este byte.
     let cruzar = p.arrastra && !(ev.kind is .Down { .. })
-    byte_en_punto(p, estado, item, bloques, k, e, ancho, ev.x, ev.y, palabra, cruzar, mut v)
+    byte_en_punto(s, item, bloques, k, e, ancho, ev.x, ev.y, palabra, cruzar, mut v)
 }
 
 priv fn SuperficiePasaje.altura(m: SuperficiePasaje, i: u64) -> f32 {
@@ -245,7 +258,7 @@ priv fn bloque_elegible(s: App, item: str, bloques: [Bloque], k: u64, e: Estilos
     }
     if item.len() == 0 || b.clase is .Raya { bloque(b, clave, e, ancho, mut v); return }
     if s.pasaje.resalta(item, k) {
-        let m = superficie_pasaje(b, k, e, ancho, item, s.tablas, mut v)
+        let m = superficie_pasaje(s, b, k, e, ancho, item, mut v)
         v.stack(clave, ui.Box { w: .Fill, h: .Fixed { pt: m.alto } }) { mut v =>
             if b.clase is .Codigo && b.texto.len() > CODIGO_LARGO { prosa(e, "lectura", m.texto, ancho, false, e.texto, mut v) } else {
                 bloque(b, if k == 0 { "b-0" } else { "lectura" }, Estilos { seleccionando: true, ..e.clone() }, ancho, mut v)
@@ -296,7 +309,7 @@ priv fn escuchar_pasaje(s: App, item: str, bloques: [Bloque], k: u64, clave: str
             ev.kind is .Down { .. } || (ev.kind is .Move && elegido && s.pasaje.arrastra)
                 || (ev.kind is .Up { .. } && ((elegido && s.pasaje.arrastra) || s.pasaje.largo(ev.time_ns)))
         } else { ev.kind is .Down { .. } | .Up { .. } || (ev.kind is .Move && elegido && s.pasaje.arrastra) }
-        if mide { byte = byte_del_pasaje(s.pasaje, s.tablas, item, bloques, k, e, ancho, ev, mut v) }
+        if mide { byte = byte_del_pasaje(s, item, bloques, k, e, ancho, ev, mut v) }
     }
     v.on_input { move ev => entrada_pasaje(s.pasaje, item, k, byte, e.movil, move ev) }
 }
@@ -342,7 +355,7 @@ priv fn tirador_pasaje(s: App, e: Estilos, inicio: bool, punta: ui.Rect, mut v: 
                 let ancho = if !p.propio { e.columna } else if agente { e.columna * 0.8 - 24.0 } else { e.columna * 0.84 - 24.0 }
                 let insignias: Vec<InsigniaEnlace> = []
                 let bloques = s.bloques_del_mensaje(idx, mut insignias) ?? s.bloques[idx].clone()
-                byte = byte_en_punto(p, s.tablas, p.item, bloques, p.vista.bloque_ref, e, ancho, px, py, false, true, mut v)
+                byte = byte_en_punto(s, p.item, bloques, p.vista.bloque_ref, e, ancho, px, py, false, true, mut v)
             }
         }
     }
@@ -493,7 +506,7 @@ priv fn editor_de_cita(s: App, e: Estilos, indice: u64, cita: CitaPasaje, ancho:
             }
             let f = campo_pintado(w, texto, c, mut v)
             v.on_input { move ev =>
-                if le_toca(w, f, ev) { .Send(comp(.TeclearComentario { indice, ev, forma: f.clone() })) } else { .Pass }
+                if le_toca(s.prefiere.atajos, w, f, ev) { .Send(comp(.TeclearComentario { indice, ev, forma: f.clone() })) } else { .Pass }
             }
             if w.componiendo.is_empty() {
                 v.on_key(.Escape, ui.Mods {}, comp(.CancelarCita))

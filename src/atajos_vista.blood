@@ -1,0 +1,152 @@
+/// `Shortcuts` en `Settings`: qué hace cada combinación, y cambiarla apretando otra.
+namespace t4
+
+/// Los que se pueden cambiar: cómo se guardan, cómo se llaman y con qué otras palabras se buscan.
+priv const GESTOS: [(Gesto, str, str, str); 19] = [
+    (.Paleta, "palette", "Command palette", "commands comandos paleta"), (.BuscarHilos, "search", "Search threads", "buscar hilos"), (.Barra, "sidebar", "Toggle sidebar", "barra lateral")
+    (.Atras, "back", "Back", "volver atras"), (.Adelante, "forward", "Forward", "adelante"), (.Ajustes, "settings", "Settings", "ajustes")
+    (.Equipos, "devices", "Devices", "equipos"), (.Consumo, "usage", "Usage", "consumo")
+    (.HiloNuevo, "new-thread", "New thread", "nuevo hilo"), (.BuscarEnHilo, "find", "Find in thread", "buscar en el hilo"), (.Detalles, "details", "Toggle details", "detalles panel")
+    (.Archivos, "files", "Toggle files", "archivos")
+    (.Modelos, "models", "Choose model", "modelo"), (.Dictar, "dictate", "Dictate into draft", "dictar voz voice"), (.Anotar, "notes", "Voice notes and drawing", "hex freefall anotar dibujar")
+    (.Terminal, "terminal", "Toggle terminal", "consola shell")
+    (.Acercar, "zoom-in", "Zoom in", "agrandar"), (.Alejar, "zoom-out", "Zoom out", "achicar"), (.TamanoReal, "zoom-reset", "Actual size", "tamano real zoom")
+]
+
+/// Los grupos de T3, y desde y hasta cuál de `GESTOS` va cada uno.
+priv const AREAS_DE_ATAJOS: [(str, u64, u64); 5] = [("Navigation", 0, 8), ("Threads", 8, 12), ("Composer", 12, 15), ("Terminal", 15, 16), ("Appearance", 16, 19)]
+
+/// La que se está eligiendo, y por qué no sirvió la última.
+pub struct GrabaAtajo { pub cual: Option<Gesto> = .None, pub error: str = "" }
+
+@derive(Copy) pub enum ToqueAtajo { Grabar { cual: Gesto }, Tecla { key: ui.KeyIn, mods: ui.Mods }, Dejar, Quitar { cual: Gesto }, Reponer { cual: Gesto } }
+
+pub fn Gesto.nombre(g: Gesto) -> str { for a in GESTOS { if a.0 == g { return a.2.clone() } }; "" }
+
+/// Dónde está la fila de ese gesto dentro de su página.
+pub fn Gesto.ruta(g: Gesto) -> str {
+    for i in 0..GESTOS.len() { if GESTOS[i].0 == g { for a in AREAS_DE_ATAJOS { if i >= a.1 && i < a.2 { return "${a.0}/grupo/${GESTOS[i].1}" } } } }
+    ""
+}
+
+priv fn filas_de_atajos() -> Vec<(str, str, str)> { [(a.2.clone(), "keys combination combinacion ${a.3}", a.0.ruta()) for a in GESTOS] }
+
+pub fn App.campo_de_atajo(s: App) -> Option<ui.Id> {
+    let id = s.lugar_de_ajustes().child("contenido-Shortcuts")
+    for p in s.conf.graba.cual?.ruta().split("/") { id = id.child(p) }
+    .Some(id.child("grabar"))
+}
+
+// --- Elegir una ---
+
+/// Las que tienen dueño: copiar y pegar, deshacer, cerrar y salir, guardar lo escrito y contestar con un número.
+priv fn reservada(c: Combo) -> bool {
+    if c.opt { return false }
+    if c.shift { return c.ch == 'z' }
+    (c.ch >= '1' && c.ch <= '9') || c.ch is 'a' | 'c' | 'h' | 'm' | 'q' | 's' | 'v' | 'w' | 'x' | 'z'
+}
+
+/// Por qué ese gesto no puede tener esa combinación; vacío si puede.
+priv fn Atajos.impide(t: Atajos, g: Gesto, c: Combo, linux: bool) -> str {
+    let dice = c.dice(linux)
+    if reservada(c) { return "$dice is reserved." }
+    let m = ui.Mods { cmd: !linux && !c.ctrl, ctrl: linux || c.ctrl, shift: c.shift, opt: c.opt }
+    if t.gesto(.Char { ch: c.ch }, m, linux) is .Some(otro) && otro != g { return "$dice is used by ${otro.nombre()}." }
+    ""
+}
+
+pub fn App.tocar_atajo(mut s: App, t: ToqueAtajo) needs { std.sys.Fs, std.sys.Clock } {
+    if s.movil.activo { return }
+    let linux = std.os.linux()
+    match t {
+        .Grabar { cual } => {
+            s.conf.graba = GrabaAtajo { cual: .Some(cual) }
+            let campo = s.campo_de_atajo()
+            s.pedir_foco(campo, false)
+        },
+        .Dejar => s.dejar_de_grabar(),
+        .Tecla { key, mods } => {
+            let cual = s.conf.graba.cual ?? return
+            if key is .Escape { s.dejar_de_grabar(); return }
+            let .Char { ch } = key else { return }
+            if mods.cmd == mods.ctrl {
+                s.conf.graba.error = if linux { "Hold Ctrl and press a key." } else { "Hold ⌘ or ⌃ and press a key." }
+                return
+            }
+            s.poner_atajo(cual, .Some(Combo { ch: if ch >= 'A' && ch <= 'Z' { ch + 32 } else { ch }, shift: mods.shift, opt: mods.opt, ctrl: !linux && mods.ctrl }))
+        },
+        .Quitar { cual } => s.poner_atajo(cual, .None),
+        .Reponer { cual } => s.poner_atajo(cual, cual.de_fabrica()),
+    }
+}
+
+priv fn App.dejar_de_grabar(mut s: App) {
+    s.conf.graba = GrabaAtajo {}
+    s.enfocar = false
+    s.enfocar_en = .None
+}
+
+/// Vale desde ese momento, y queda para la próxima vez.
+priv fn App.poner_atajo(mut s: App, cual: Gesto, combo: Option<Combo>) needs { std.sys.Fs, std.sys.Clock } {
+    if combo is .Some(c) {
+        let motivo = s.prefiere.atajos.impide(cual, c, std.os.linux())
+        if !motivo.is_empty() {
+            s.conf.graba = GrabaAtajo { cual: .Some(cual), error: motivo }
+            let campo = s.campo_de_atajo()
+            s.pedir_foco(campo, false)
+            return
+        }
+    }
+    s.prefiere.atajos.poner(cual, combo)
+    s.recordar("atajos", s.prefiere.atajos.texto())
+    s.dejar_de_grabar()
+}
+
+// --- Cómo se ve ---
+
+priv fn ata(move t: ToqueAtajo) -> Msg { aj(.Atajo { toque: t }) }
+
+priv fn atajos_en_ajustes(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    for a in AREAS_DE_ATAJOS {
+        seccion(e, Rotulo { clave: a.0.clone(), titulo: a.0.clone() }, mut v, { _v => () }) { mut v =>
+            for i in a.1..a.2 { fila_de_atajo(s, e, GESTOS[i].0, GESTOS[i].1, GESTOS[i].2, mut v) }
+        }
+    }
+}
+
+priv fn fila_de_atajo(s: App, e: Estilos, cual: Gesto, clave: str, nombre: str, mut v: ui.View<Msg>) {
+    let graba = s.conf.graba.cual == .Some(cual)
+    let propio = s.prefiere.atajos.propio(cual) is .Some(_)
+    let combo = s.prefiere.atajos.combo(cual)
+    v.row(clave, ui.Box { w: .Fill, h: .Fixed { pt: if graba && !s.conf.graba.error.is_empty() { 58.0 } else { 40.0 } * e.k }, gap: 6.0, align: .Center, style: e.fila_de_grupo_baja }) { mut v =>
+        v.col("que", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+            v.text_box("titulo", nombre, .Fill, .Hug, e.ajuste)
+            if graba && !s.conf.graba.error.is_empty() { v.text_box("error", s.conf.graba.error, .Fill, .Hug, e.mal) }
+        }
+        if graba {
+            if combo is .Some(_) { v.button_styled("quitar", "Unassign", e.plano, ata(.Quitar { cual })) }
+            v.row("grabar", ui.Box { w: .Fixed { pt: 132.0 * e.k }, h: .Fixed { pt: 28.0 * e.k }, align: .Center, style: e.campo_vacio }) { mut v => v.text("ayuda", "Press shortcut", e.tenue) }
+            v.describe(0, "New shortcut for $nombre")
+            v.on_input { move ev =>
+                match ev.kind {
+                    .Key { key, .. } => .Send(ata(.Tecla { key, mods: ev.mods })),
+                    .Blur => .Send(ata(.Dejar)),
+                    .Focus | .Text { .. } | .Down { .. } => .Take,
+                    _ => .Pass,
+                }
+            }
+            return
+        }
+        if propio { boton_icono(e, "reponer", .Deshacer, .Apagado, "Reset to default", false, ata(.Reponer { cual }), mut v) }
+        let tecla = v.style(ui.Style { bg: .Some(e.paleta.encima), radius: 5.0, pad: ui.Insets.xy(6.0, 0.0) })
+        v.row("teclas", ui.Box { w: .Hug, h: .Fixed { pt: 28.0 * e.k }, gap: 3.0, align: .Center, style: e.fila }) { mut v =>
+            v.on_click(ata(.Grabar { cual }))
+            let .Some(c) = combo else { v.text("nada", "Unassigned", e.tenue); return }
+            let teclas = c.teclas(std.os.linux())
+            for i in 0..teclas.len() {
+                v.row("t-$i", ui.Box { w: .Hug, h: .Fixed { pt: 20.0 * e.k }, align: .Center, justify: .Center, style: tecla }) { mut v => v.text("texto", teclas[i], e.chico) }
+            }
+        }
+        v.describe(0, "Change shortcut for $nombre")
+    }
+}

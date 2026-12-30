@@ -506,7 +506,7 @@ pub fn draw(s: App, mut v: ui.View<Msg>) {
             }
         }
         if s.costado is .Archivos || (s.ficha_a_la_vista() && hay_chat) { ficha_flotante(s, e, mut v) }
-        if hay_chat { barra_de_buscar(s, e, mut v) }
+        if hay_chat { barra_de_buscar(s, e, mut v); marco_para_soltar(s, e, mut v) }
         if !s.sin_barra() { borde_de_barra(s, e, mut v) }
         hoja_de_escritorio(s, e, mut v)
         selector_de_ajustes(s, e, mut v)
@@ -581,7 +581,7 @@ priv fn ventanas(s: App, e: Estilos, mut v: ui.View<Msg>) {
     if !e.movil { hoja(s, e, "voz", s.modal is .Voz, titulo_voz(s.voz), mut v) { mut v => modal_voz(s, e, mut v) } }
     if s.modal is .Clonar { hoja_clon(s, e, mut v) }
     hoja(s, e, "nuevo-proyecto", s.modal is .Proyecto, "New project", mut v) { mut v => modal_proyecto(s, e, mut v) }
-    hoja(s, e, "conectar", s.modal is .Conectar, if e.movil { "Connect a computer" } else { "Paste a pairing link" }, mut v) { mut v => modal_conectar(s, e, mut v) }
+    hoja(s, e, "conectar", s.modal is .Conectar, "Connect a computer", mut v) { mut v => modal_conectar(s, e, mut v) }
     hoja(s, e, "reclamo", s.modal is .Reclamo, s.titulo_de_reclamo(), mut v) { mut v => modal_reclamo(s, e, mut v) }
     hoja(s, e, "skill", s.modal is .Skill, if s.skills.borrador.de.len() > 0 { "Edit ${corto(s.skills.borrador.de, 40)}" } else { "New skill" }, mut v) { mut v => modal_skill(s, e, mut v) }
     hoja(s, e, "borrar-skill", s.modal is .BorrarSkill, "Delete ${corto(s.skills.por_borrar, 40)}?", mut v) { mut v => modal_borrar_skill(s, e, mut v) }
@@ -590,7 +590,7 @@ priv fn ventanas(s: App, e: Estilos, mut v: ui.View<Msg>) {
     confirmar_reversion(s, e, mut v)
     ventanas_que_preguntan(s, e, mut v)
     hoja(s, e, "sitio", s.modal is .Sitio, s.sitio.titulo(), mut v) { mut v => modal_sitio(s, e, mut v) }
-    hoja(s, e, "proveedor", s.modal is .Proveedor, "Add provider", mut v) { mut v => modal_proveedor(s, e, mut v) }
+    hoja(s, e, "proveedor", s.modal is .Proveedor, if s.conf.instancia.nueva { "Add provider" } else { "Set up ${nombre_de_agente(s.conf.instancia.tipo)}" }, mut v) { mut v => modal_proveedor(s, e, mut v) }
     hoja(s, e, "mcp", s.modal is .Mcp, if s.mcp.borrador.de.len() > 0 { "Edit ${corto(s.mcp.borrador.de, 40)}" } else { "Add an MCP server" }, mut v) { mut v => modal_mcp(s, e, mut v) }
     hoja(s, e, "borrar-mcp", s.modal is .BorrarMcp, "Remove ${corto(s.mcp.por_borrar, 40)}?", mut v) { mut v => modal_borrar_mcp(s, e, mut v) }
     hoja(s, e, "renombrar", s.modal is .RenombrarEquipo, "Rename environment", mut v) { mut v => modal_renombrar(s, e, mut v) }
@@ -659,7 +659,10 @@ priv fn modal_proyecto(s: App, e: Estilos, mut v: ui.View<Msg>) {
     entre_grupos("aire-carpeta", mut v)
     v.text("rotulo-carpeta", "Folder", e.apagado)
     v.field("carpeta", "~/code", s.carpeta, e.spec(s.carpeta), { move t => .EscribirCarpeta { texto: t } })
-    v.on_key(.Enter, ui.Mods {}, .CrearProyecto)
+    v.on_key(.Enter, ui.Mods {}, carp(.Confirmar))
+    v.on_key(.Down, ui.Mods {}, carp(.Mover { abajo: true }))
+    v.on_key(.Up, ui.Mods {}, carp(.Mover { abajo: false }))
+    lista_de_carpetas(s, e, mut v)
     if s.crea_lejos() && s.equipos.len() > 1 {
         let piezas = [Pieza { clave: "en-${q.servidor.id}", texto: q.servidor.nombre.clone(), estilo: if q.servidor.id == s.donde_crear() { e.tramo_elegido } else { e.tramo }, msg: mov(.CrearEn { servidor: q.servidor.id.clone() }) } for q in s.equipos]
         entre_grupos("aire-equipos", mut v)
@@ -695,16 +698,22 @@ priv fn modal_proyecto(s: App, e: Estilos, mut v: ui.View<Msg>) {
 }
 
 priv fn modal_conectar(s: App, e: Estilos, mut v: ui.View<Msg>) {
-    v.text("como", if e.movil { "Run t3 pair on the computer you want to connect, then scan its QR code or paste its link." } else { "Run t3 pair on the computer you want to connect." }, e.apagado)
-    if e.movil {
-        boton_con_icono(e, "escanear", (.Escanear, .Texto, 16.0), "Scan QR code", e.renglon, e.boton, .Escanear, mut v)
+    // Desde el celular no hay SSH que usar.
+    let ssh = s.ssh.abierto && !e.movil
+    if !e.movil { segmentado(e, "forma", if ssh { "SSH" } else { "Pairing link" }, [("Pairing link", porssh(.Pestana { si: false })), ("SSH", porssh(.Pestana { si: true }))], mut v) }
+    if ssh { formulario_ssh(s, e, mut v) } else {
+        v.text("como", if e.movil { "Run t3 pair on the computer you want to connect, then scan its QR code or paste its link." } else { "Run t3 pair on the computer you want to connect." }, e.apagado)
+        if e.movil {
+            boton_con_icono(e, "escanear", (.Escanear, .Texto, 16.0), "Scan QR code", e.renglon, e.boton, .Escanear, mut v)
+        }
+        v.field("enlace", "Paste the link from t3 pair", s.enlace_escrito, e.spec(s.enlace_escrito), { move t => .EscribirEnlace { texto: t } })
+        v.on_key(.Enter, ui.Mods {}, .Vincular)
     }
-    v.field("enlace", "Paste the link from t3 pair", s.enlace_escrito, e.spec(s.enlace_escrito), { move t => .EscribirEnlace { texto: t } })
-    v.on_key(.Enter, ui.Mods {}, .Vincular)
     if s.error_modal.len() > 0 { v.text_box("error", s.error_modal, .Fill, .Hug, e.mal) }
     v.row("acciones", ui.Box { w: .Fill, gap: 8.0, justify: .End }) { mut v =>
         v.button_styled("cancelar", "Cancel", e.boton, .Abrir { modal: .Ninguno })
-        v.button_styled("vincular", if s.vinculando { "Connecting…" } else { "Connect" }, if s.enlace_escrito.trim().len() == 0 { e.boton_apagado } else { e.principal }, .Vincular)
+        let falta = if ssh { s.ssh.host.trim().is_empty() && s.ssh.marcado is .None } else { s.enlace_escrito.trim().is_empty() }
+        v.button_styled("vincular", if s.vinculando { "Connecting…" } else { "Connect" }, if falta || s.vinculando { e.boton_apagado } else { e.principal }, if ssh { porssh(.Conectar) } else { .Vincular })
     }
 }
 

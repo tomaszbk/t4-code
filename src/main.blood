@@ -48,6 +48,8 @@ pub extern service Mac {
     fn por_adjuntar(en: [u8], mut sale: [u8]) -> u64 = "t4_mac_por_adjuntar"
     /// Los archivos que se soltaron sobre la ventana, una sola vez, como `text/uri-list`.
     fn soltado(mut sale: [u8]) -> u64 = "t4_mac_soltado"
+    /// 1 mientras hay archivos arrastrados arriba de la ventana.
+    fn arrastran() -> i32 = "t4_mac_arrastran"
     fn portapapeles_cambio() -> i64 = "t4_mac_portapapeles_cambio"
     fn copiar_archivo(ruta: [u8], descargado: i32) -> i32 = "t4_mac_copiar_archivo"
     fn html_disponible() -> i32 = "t4_mac_html_disponible"
@@ -184,6 +186,11 @@ priv fn ventana(mut app: App, mut otra: bool, pegadas: str, ordenes: std.sync.Ch
                     r.invalidate(ui.app.MAIN)
                 }
             }
+        }
+        let arrastran = Mac.arrastran() == 1
+        if arrastran != app.arrastran_archivos {
+            app.arrastran_archivos = arrastran
+            r.invalidate(ui.app.MAIN)
         }
         let soltado = Mac.soltado(mut panel)
         if soltado > 0 && soltado <= panel.len() {

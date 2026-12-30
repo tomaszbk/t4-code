@@ -264,8 +264,8 @@ test "Eco: hosts.conf ofrece solo alias remotos seguros y únicos" {
         s.nombre_del_sistema = "MacBook-Pro.local"
         assert s.pares_eco().is_empty()
         std.sys.Fs.make_dir_all(tmp.join(".eco")?)?
-        std.sys.write_text(tmp.join(".eco/hosts.conf")?, "macbookpro\t10.0.0.1:4000\t\t\nloop\t127.0.0.1:4000\t\t\n# comentario\n--pc\t1\nfoo;bar\t2\nlinux-box\t10.0.0.2:4000\t/privada\tcarpeta\nlinux-box\t10.0.0.2:4000\t\t\nAir\t10.0.0.3:4000\t\t\n")?
-        assert s.pares_eco() == ["linux-box", "Air"]
+        std.sys.write_text(tmp.join(".eco/hosts.conf")?, "macbookpro\t10.0.0.1:4000\t\t\nloop\t127.0.0.1:4000\t\t\n# comentario\n--pc\t1\nfoo;bar\t2\ncachyos-x86\t10.0.0.2:4000\t/privada\tcarpeta\ncachyos-x86\t10.0.0.2:4000\t\t\nAir\t10.0.0.3:4000\t\t\n")?
+        assert s.pares_eco() == ["cachyos-x86", "Air"]
     }
 }
 
@@ -281,17 +281,17 @@ test "Eco: el destino se guarda por borrador, se quita y solo se manda en el pri
             b.empezar_en("s1:p")
             assert !b.se_ve(DONDE)
             b.tocar("$LISTA/hilo-s1:h")
-            std.sys.write_text(tmp.join(".eco/hosts.conf")?, "linux-box\t10.0.0.2:4000\t/privada\tcarpeta\n")?
+            std.sys.write_text(tmp.join(".eco/hosts.conf")?, "cachyos-x86\t10.0.0.2:4000\t/privada\tcarpeta\n")?
             b.empezar_en("s1:p")
             b.tocar("$DONDE/equipo")
-            b.tocar("$FLOTA/pares/eco-linux-box")
-            assert b.dice_en_pantalla("Eco · linux-box") && b.mesa.app.borrador.vacio()
+            b.tocar("$FLOTA/pares/eco-cachyos-x86")
+            assert b.dice_en_pantalla("Eco · cachyos-x86") && b.mesa.app.borrador.vacio()
             let filas = b.mesa.app.borradores_de_ahora()
             let otro = banco_con_hilo()?
             otro.mesa.app.casa = tmp.path().clone()
             otro.mesa.app.recuperar_borradores(filas)
             otro.empezar_en("s1:p")
-            assert otro.mesa.app.borrador.eco_destino == "linux-box"
+            assert otro.mesa.app.borrador.eco_destino == "cachyos-x86"
             b.tocar("$LISTA/hilo-s1:h")
             assert !b.se_ve(DONDE) && b.mesa.app.borrador.eco_destino.is_empty()
             b.empezar_en("s1:p")
@@ -305,7 +305,7 @@ test "Eco: el destino se guarda por borrador, se quita y solo se manda en el pri
             let texto = txt(c.field("initialMessage")?, "text")
             assert txt(c, "title") == "Revisar" && !envios[0].2.contains("/privada")
             if quitar { assert texto == "Revisar" }
-            else { assert texto == "[Eco target: linux-box — use eco --host linux-box for remote commands and files on that computer.]\n\nRevisar" }
+            else { assert texto == "[Eco target: cachyos-x86 — use eco --host cachyos-x86 for remote commands and files on that computer.]\n\nRevisar" }
         }
     }
 }

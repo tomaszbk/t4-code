@@ -24,9 +24,11 @@ pub enum Msg {
     ElegirVcs { vcs: Vcs }
     EscribirNombre { texto: str }
     EscribirCarpeta { texto: str }
+    Carpetas { toque: ToqueCarpetas }
     CrearProyecto
     EscribirEnlace { texto: str }
     Vincular
+    Ssh { toque: ToqueSsh }
     ReintentarBase
     PedirDesconectar { servidor: str }
     /// Leer con la cámara del celular el QR de `t3 pair`, y lo que decía.
@@ -67,7 +69,9 @@ pub enum Msg {
     CopiarArchivo { archivo: ArchivoDelHilo }
     CancelarCopiaArchivo
     Pasaje { toque: ToquePasaje }
-    EjecutarCodigo { comando: str, shell: str, local: bool }
+    EjecutarCodigo { comando: str, shell: str, local: bool, sitio: ui.Id = ui.Id.none() }
+    LimpiarSalida { id: str }
+    CorrerSalida { id: str, y: Option<f32> }
     FrenarComando { id: str }
     CancelarSteer { item: str }
     CorrerCodigo { texto: str, a: f32 }
@@ -244,6 +248,8 @@ pub struct Equipo {
     pub perdida: bool = false
     /// Por qué se cortó la última conexión; vacío si está conectada.
     pub por_que: str = ""
+    /// Por qué no se pudo abrir su túnel.
+    pub fallo_ssh: str = ""
     marca: Marca = Marca {}
     /// En Android el toque de un aviso puede llegar antes que la primera foto, incluso con secuencia cero.
     lista_recibida: bool = false
@@ -258,7 +264,7 @@ pub struct Equipo {
 priv fn Equipo.ya_no_deja(e: Equipo) -> str { "${e.servidor.nombre} no longer lets this app in. Connect it again." }
 
 /// Corre en esta computadora: sus carpetas son las de acá.
-pub fn Equipo.es_de_aca(e: Equipo) -> bool { e.propio || es_de_esta(e.servidor.direccion) }
+pub fn Equipo.es_de_aca(e: Equipo) -> bool { e.propio || (e.servidor.ssh.is_empty() && es_de_esta(e.servidor.direccion)) }
 
 /// La computadora para la regla de Eco. Sin conexión sigue siendo conocida, pero no elegible.
 pub fn Equipo.maquina(e: Equipo) -> Maquina {
@@ -285,6 +291,8 @@ pub struct App {
     pub voz: SesionVoz = SesionVoz {}
     pub reunion: Reunion = Reunion {}
     pub comandos_vivos: Vec<ComandoVivo> = []
+    /// Lo que se ve abajo de cada bloque ejecutado, también después de terminar.
+    pub salidas_de_codigo: Vec<SalidaDeComando> = []
     /// Se vacía en el hilo de la ventana, aun al cancelar o cambiar de sesión.
     pub barra_voz: Vec<str> = []
     pub revocar_control: bool = false
@@ -578,6 +586,8 @@ pub struct App {
     pub dias: u64 = 30
     pub uso: Uso = Uso {}
 
+    /// Hay archivos arrastrados arriba de la ventana, sin soltar.
+    pub arrastran_archivos: bool = false
     pub modal: Modal = .Ninguno
     priv clon: Clon = Clon {}
     priv clones_descartados: Vec<ClonDescartado> = []
@@ -585,8 +595,10 @@ pub struct App {
     priv vincular_en: str = ""
     pub nombre: str = ""
     pub carpeta: str = ""
+    pub carpetas: CarpetasDeAlla = CarpetasDeAlla {}
     pub vcs: Vcs = .Kai
     pub enlace_escrito: str = ""
+    pub ssh: PanelSsh = PanelSsh {}
     pub vinculando: bool = false
     pub reclamo: str = ""
     pub error_modal: str = ""
@@ -956,6 +968,8 @@ priv const COPIADO: u64 = 1_500_000_000
 
 /// Saca el tilde cuando ya se vio. Verdadero si hay que dibujar.
 pub fn App.vencer_copiado(mut s: App) -> bool needs { std.sys.Clock } {
+    // Pasa por acá en cada vuelta de la ventana: el reloj de un segundo es lento para ver correr una orden.
+    if !s.comandos_vivos.is_empty() { s.leer_ordenes(std.sys.Clock.now()) }
     if s.copiado.len() == 0 || std.sys.Clock.now() < s.copiado_desde + COPIADO { return false }
     s.copiado = ""
     true
@@ -1837,6 +1851,8 @@ pub fn App.aplicar(mut s: App, move msg: Msg)
             }
             if s.modal is .Clonar && modal is .Ninguno { s.pedir_foco(.None, false) }
             s.modal = modal
+            if modal is .Proyecto { s.mirar_carpetas(true) }
+            if modal is .Conectar { s.ssh.abierto = false }
             s.elegir = .Nada
             s.error_modal = ""
             s.vinculando = false
@@ -1849,7 +1865,9 @@ pub fn App.aplicar(mut s: App, move msg: Msg)
         .EscribirCarpeta { texto } => {
             s.carpeta = texto
             s.error_modal = ""
+            s.mirar_carpetas(false)
         },
+        .Carpetas { toque } => s.tocar_carpetas(move toque),
         .CrearProyecto => if s.crea_lejos() { s.crear_en_servidor() } else { s.crear_proyecto() },
         .EscribirEnlace { texto } => {
             s.enlace_escrito = texto
@@ -1864,6 +1882,7 @@ pub fn App.aplicar(mut s: App, move msg: Msg)
             s.error_modal = ""
             s.ordenes.push(.Vincular { enlace: s.enlace_escrito.clone() })
         },
+        .Ssh { toque } => s.tocar_ssh(move toque),
         .Escanear => {
             s.error_modal = ""
             s.ordenes.push(.EscanearQr)
@@ -1878,6 +1897,7 @@ pub fn App.aplicar(mut s: App, move msg: Msg)
         .Desconectar { servidor } => {
             s.movil.avisos.retirar(servidor, "")
             if s.modal is .Desconectar { s.modal = .Ninguno }
+            s.soltar_tunel(servidor)
             s.omitir(servidor)
             // Si se la vuelve a conectar, lo que esperaba salir no sale solo.
             s.cortar_salidas(servidor, "", true)
@@ -1974,7 +1994,9 @@ pub fn App.aplicar(mut s: App, move msg: Msg)
                 s.aviso = "Link copied"
             }
         },
-        .EjecutarCodigo { comando, shell, local } => if !s.movil.activo { s.ejecutar_codigo(comando, shell, local) },
+        .EjecutarCodigo { comando, shell, local, sitio } => if !s.movil.activo { s.ejecutar_codigo(comando, shell, local, sitio) },
+        .LimpiarSalida { id } => s.limpiar_salida(id),
+        .CorrerSalida { id, y } => s.correr_salida(id, y),
         .FrenarComando { id } => s.frenar_comando(id),
         .CancelarSteer { item } => s.cancelar_steer(item),
         .DeslizarTabla { toque } => s.deslizar_tabla(move toque),
@@ -2224,7 +2246,13 @@ pub fn App.sumar(mut s: App, nuevo: Servidor) needs { std.sys.Fs, std.sys.Clock 
     s.conocer_propio()
     let servidor = nuevo.clone()
     // La credencial nueva sirve también por las direcciones que ya se le conocían.
-    if s.equipo(servidor.id) is .Some(i) { servidor.rutas = s.equipos[i].servidor.revinculado(servidor.direccion).rutas }
+    if s.equipo(servidor.id) is .Some(i) {
+        let antes = s.equipos[i].servidor.clone()
+        servidor.rutas = antes.revinculado(servidor.direccion).rutas
+        // El puerto de un túnel anterior ya no lleva a ningún lado.
+        if !antes.ssh.is_empty() || !servidor.ssh.is_empty() { servidor.rutas.retain { r => !es_de_esta(r.direccion) } }
+        if servidor.ssh.is_empty() { s.soltar_tunel(servidor.id) }
+    }
     try {
         let db = s.tomar_base()?
         errdefer Almacen.cerrar(move db)
@@ -2252,6 +2280,7 @@ pub fn App.recibir(mut s: App, de: str, move a: Aviso) needs { std.sys.Fs, std.s
             if !(s.modal is .Conectar) { s.aviso = motivo }
         },
         .Sumado { servidor } => s.sumar(servidor),
+        .PorSsh { resultado } => s.llego_por_ssh(resultado),
         .NoEntro { id, motivo } => s.no_entro(id, motivo),
         .FalloEco { id, motivo } => s.fallo_eco(id, motivo),
         .DeT3 { hallazgo, final } => s.llego_t3(hallazgo, final),
@@ -2439,8 +2468,10 @@ pub fn App.recibir_de_equipo(mut s: App, de: str, move a: Aviso) needs { std.sys
             if enlace is .SinPermiso { s.movil.avisos.retirar(de, "") }
             s.enlace_lateral(de, enlace)
             if !(enlace is .EnLinea) && de == s.voz.servidor { s.frenar_vision() }
+            if enlace is .Cortado { s.reabrir_tunel(i) }
             if enlace is .EnLinea {
                 s.equipos[i].por_que = ""
+                s.equipos[i].fallo_ssh = ""
                 if s.aviso == s.equipos[i].ya_no_deja() || s.aviso == s.aviso_sin_equipo(de) { s.aviso = "" }
             }
             if !(enlace is .EnLinea) {
@@ -2824,6 +2855,7 @@ pub fn App.contestaron(mut s: App, de: str, que: Consulta, valor: str, error: st
         .Escrito { raiz, ruta } => s.llego_escrito(de, raiz, ruta, Contestacion { valor: valor.clone(), error: error.clone() }),
         .TareaTocada { id } => s.llego_tarea_tocada(de, id, error),
         .Repo { ruta, turno, paso } => s.llego_repo(de, ruta, turno, paso, Contestacion { valor: valor.clone(), error: error.clone() }),
+        .CarpetasDeAlla { vuelta } => s.llegaron_carpetas(vuelta, Contestacion { valor: valor.clone(), error: error.clone() }),
         .CasaDeSkills { id } => s.llego_casa_de_skills(de, id, Contestacion { valor: valor.clone(), error: error.clone() }),
         .ManifiestoDeSkills { id } => s.llego_manifiesto_de_skills(de, id, Contestacion { valor: valor.clone(), error: error.clone() }),
         .TerminalDeSkills { id } => s.llego_terminal_de_skills(de, id, Contestacion { valor: valor.clone(), error: error.clone() }),

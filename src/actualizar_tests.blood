@@ -497,7 +497,6 @@ test "si salió otra después de la anunciada, se baja la última" {
 
 // --- La pantalla ---
 
-priv const CAPSULA: str = "cuerpo/barra/version/capsula"
 priv const BOTON: str = "cuerpo/barra/paginas/version"
 priv const VERSIONES: str = "ajustes/centro/panel/lado/contenido-Maintenance/aca/grupo"
 
@@ -560,7 +559,7 @@ test "el botón de actualizar aparece solo cuando hay algo, y lleva hasta reinic
         b.cerrar_ajustes()
         // En la misma fila que Settings, contra la derecha, y nada más arriba.
         let (boton, ajustes, barra) = (b.rect(BOTON), b.rect("cuerpo/barra/paginas/Settings"), b.rect("cuerpo/barra"))
-        assert boton.y == ajustes.y && boton.h == ajustes.h && boton.x + boton.w == barra.w - 8.0 && !b.se_ve(CAPSULA)
+        assert boton.y == ajustes.y && boton.h == ajustes.h && boton.x + boton.w == barra.w - 8.0
         b.tocar(BOTON)
         assert b.pasos() == ["bajar 9.0.1"] && b.mesa.app.capsula() == .Some("Downloading 0%")
         b.contar(.Parte { porciento: 45 })
@@ -601,25 +600,31 @@ test "el botón de actualizar aparece solo cuando hay algo, y lleva hasta reinic
     }
 }
 
-test "en el celular la cápsula entra, y el paquete se lo pasa a Android" {
+test "en el celular el ícono va en el pie como en la Mac, y el paquete se lo pasa a Android" {
     provide { std.sys.Host } {
         let b = celular("")
         b.mesa.app.renovacion.lugar = .Some(LugarDeVersiones { feed: "http://x", llave: llave_de_prueba(), carpeta: "/u" })
         b.contar(.Encontrada { cual: anunciada("9.0.1") })
-        assert b.entra(CAPSULA) && b.entra("cuerpo/barra/paginas/Settings")
-        b.tocar(CAPSULA)
+        assert b.entra(BOTON) && b.entra("cuerpo/barra/paginas/Settings")
+        // En la misma fila que Settings, contra la derecha, con lugar para el dedo y sin otro renglón arriba.
+        let (boton, ajustes, barra) = (b.rect(BOTON), b.rect("cuerpo/barra/paginas/Settings"), b.rect("cuerpo/barra"))
+        assert boton.y == ajustes.y && boton.w >= 44.0 && boton.h >= 44.0 && boton.x + boton.w == barra.w - 6.0
+        assert !b.se_ve("cuerpo/barra/version") && !b.dice_en_pantalla("Update 9.0.1 ")
+        b.tocar(BOTON)
         assert b.pasos() == ["bajar 9.0.1"]
+        b.contar(.Parte { porciento: 45 })
+        assert b.se_ve("$BOTON/anillo")
         // Mientras bajaba salió otra: es esa.
         b.contar(.Cambiada { cual: anunciada("9.0.2") })
-        assert b.mesa.app.estado_de_version() == "Downloading T4 9.0.2 (0%)"
+        assert b.mesa.app.estado_de_version() == "Downloading T4 9.0.2 (45%)"
         // Al terminar se abre sola, una vez.
         b.contar(.Lista { ruta: "/u/next/T4-android.apk" })
         assert b.mesa.app.capsula() == .Some("Tap to install") && b.pasos() == ["instalar /u/next/T4-android.apk"]
         b.contar(.Lista { ruta: "/u/next/T4-android.apk" })
         assert b.pasos().is_empty()
-        b.tocar(CAPSULA)
+        b.tocar(BOTON)
         // Si se cancela en Android, se puede volver a tocar.
-        b.tocar(CAPSULA)
+        b.tocar(BOTON)
         assert b.pasos() == ["instalar /u/next/T4-android.apk", "instalar /u/next/T4-android.apk"]
         b.tocar("cuerpo/barra/paginas/Settings")
         b.tocar("cuerpo/pagina/indice/grupo/Maintenance")
@@ -637,7 +642,7 @@ test "en el celular, lo que ya estaba bajado al abrir espera un toque" {
         b.contar(.YaLista { cual: anunciada("9.0.1"), ruta: "/u/next/T4-android.apk" })
         assert b.mesa.app.capsula() == .Some("Tap to install") && b.pasos().is_empty()
         assert b.mesa.app.estado_de_version() == "T4 9.0.1 is ready to install"
-        b.tocar(CAPSULA)
+        b.tocar(BOTON)
         assert b.pasos() == ["instalar /u/next/T4-android.apk"] && b.mesa.app.renovacion.estado == .Lista
     }
 }

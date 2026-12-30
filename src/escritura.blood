@@ -344,7 +344,7 @@ priv fn tecla_edicion(key: ui.KeyIn, m: ui.Mods) -> ui.EditKey {
 }
 
 /// Lo que el campo hace con un evento; lo demás sigue de largo.
-priv fn le_toca(w: Escritura, f: Forma, ev: ui.InputEvent) -> bool {
+priv fn le_toca(t: Atajos, w: Escritura, f: Forma, ev: ui.InputEvent) -> bool {
     match ev.kind {
         .Down { button, .. } => button is .Left,
         .Move | .Up { .. } | .Cancel => w.arrastra,
@@ -353,7 +353,7 @@ priv fn le_toca(w: Escritura, f: Forma, ev: ui.InputEvent) -> bool {
         .Key { key, .. } => {
             let m = ev.mods
             // Los atajos andan también mientras se escribe.
-            if gesto_de(key, m, std.os.linux()) is .Some(_) { return false }
+            if t.gesto(key, m, std.os.linux()) is .Some(_) { return false }
             if key is .Enter { return !m.cmd && !m.ctrl }
             if key is .Space { return !m.cmd && !m.ctrl }
             if key is .Up || key is .Down { return !m.ctrl }
@@ -399,7 +399,7 @@ priv fn campo_de_escribir(s: App, e: Estilos, ayuda: str, mut v: ui.View<Msg>) {
         }
         if atajo_de_prompts(ev, std.os.linux()) {
             if ev.kind is .Key { repeat: true, .. } { .Take } else { .Send(comp(.Prompt { accion: .Atajo })) }
-        } else if le_toca(s.escritura, f, ev) { .Send(comp(.Teclear { ev, forma: f.clone() })) } else { .Pass }
+        } else if le_toca(s.prefiere.atajos, s.escritura, f, ev) { .Send(comp(.Teclear { ev, forma: f.clone() })) } else { .Pass }
     }
 }
 
@@ -809,6 +809,7 @@ pub fn App.mirar_foco(mut s: App, escena: ui.Scene<Msg>) -> bool {
     if s.conf.automatizaciones.editando && foco == s.campo_del_prompt() { nadie = false }
     for c in escena.slab.v.fields { if c.id == foco && foco != ui.Id.none() { nadie = false } }
     for id in s.campos_de_secreto() { if id.0 == foco { nadie = false } }
+    if s.conf.graba.cual is .Some(_) { nadie = false }
     let cambio = nadie != s.nadie_escribe || (!s.cola.is_empty() && foco != s.foco_visto)
     s.nadie_escribe = nadie
     s.foco_visto = foco

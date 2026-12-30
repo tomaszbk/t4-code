@@ -27,6 +27,7 @@ int32_t t4_mac_carpeta(int32_t accion, const uint8_t *en, uint64_t largo, uint8_
 uint64_t t4_mac_por_adjuntar(const uint8_t *en, uint64_t largo, uint8_t *sale, uint64_t entra);
 int32_t t4_mac_copiar_archivo(const uint8_t *ruta, uint64_t largo, int32_t descargado);
 uint64_t t4_mac_soltado(uint8_t *sale, uint64_t entra);
+int32_t t4_mac_arrastran(void);
 
 // Los números de los pedidos en los protocolos xdg-shell y xdg-decoration.
 enum { TOP_MENU = 4, TOP_MOVER = 5, TOP_ESTIRAR = 6, TOP_AGRANDAR = 9, TOP_ACHICAR = 10, TOP_MINIMIZAR = 13, DECO_MODO = 1 };
@@ -153,6 +154,8 @@ enum { TOPE_LISTA = 1 << 20 };
 static char lista[TOPE_LISTA];
 static size_t largo_lista;
 static bool lista_entera;
+// Hay archivos que se pueden soltar arriba de la ventana.
+static bool arrastran;
 
 static struct wl_data_offer *oferta, *arrastre;
 static bool oferta_con_archivos;
@@ -178,16 +181,19 @@ static void entra_arrastre(void *d, struct wl_data_device *a, uint32_t s, struct
     cerrar_tubo();
     aparato_de_blood->enter(d, a, s, sf, px, py, o);
     arrastre = o && o == oferta && oferta_con_archivos ? o : NULL;
+    arrastran = arrastre != NULL;
     if (arrastre) wl_data_offer_accept(arrastre, s, LISTA);
 }
 
 static void sale_arrastre(void *d, struct wl_data_device *a) {
     // Algunos escritorios avisan que salió después de soltar. Lo que ya está en el tubo se lee igual.
     arrastre = NULL;
+    arrastran = false;
     aparato_de_blood->leave(d, a);
 }
 
 static void suelta_arrastre(void *d, struct wl_data_device *a) {
+    arrastran = false;
     aparato_de_blood->drop(d, a);
     int t[2];
     if (!arrastre || pipe2(t, O_CLOEXEC | O_NONBLOCK) != 0) return;
@@ -277,8 +283,11 @@ static void mirar_x11(xcb_connection_t *c, const xcb_generic_event_t *e) {
         const xcb_client_message_event_t *m = (const void *)e;
         const uint32_t *d = m->data.data32;
         if (!ventana_x11 || m->window != ventana_x11 || m->format != 32) return;
-        if (m->type == atomos[ENTER]) origen_x11 = trae_archivos(c, d) ? d[0] : XCB_WINDOW_NONE;
-        else if (m->type == atomos[POSITION]) contestar(c, d[0], STATUS, d[0] == origen_x11);
+        if (m->type == atomos[ENTER]) {
+            origen_x11 = trae_archivos(c, d) ? d[0] : XCB_WINDOW_NONE;
+            arrastran = origen_x11 != XCB_WINDOW_NONE;
+        } else if (m->type == atomos[DROP] || m->type == atomos[LEAVE]) arrastran = false;
+        if (m->type == atomos[POSITION]) contestar(c, d[0], STATUS, d[0] == origen_x11);
         else if (m->type == atomos[LEAVE] && d[0] == origen_x11) origen_x11 = XCB_WINDOW_NONE;
         else if (m->type == atomos[DROP] && d[0] != origen_x11) contestar(c, d[0], FINISHED, false);
         else if (m->type == atomos[DROP]) {
@@ -311,6 +320,8 @@ xcb_generic_event_t *xcb_poll_for_event(xcb_connection_t *c) {
     if (e) mirar_x11(c, e);
     return e;
 }
+
+int32_t t4_mac_arrastran(void) { return arrastran; }
 
 // Si no entra todo, van los primeros renglones enteros.
 uint64_t t4_mac_soltado(uint8_t *sale, uint64_t entra) {

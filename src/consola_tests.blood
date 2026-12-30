@@ -206,3 +206,47 @@ test "la tarjeta de Details no tapa la terminal" {
         assert !b.se_ve(CONSOLA)
     }
 }
+
+test "Terminal divide a la derecha y abajo, cambia el foco y aísla las dos salidas" {
+    provide { std.sys.Host, ui.WindowHost } {
+        for abajo in [false, true] {
+            let tmp = std.r#test.TempDir.with_prefix("t4-panel-")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let b = banco_con_hilo_en(tmp.join("t4.db")?)?
+            b.estirar(1160.0, 760.0)
+            b.tocar("$CHAT/cabeza/terminal")
+            b.mesa.app.consola.alto_elegido = 340.0
+            b.avisar(viva("term-1"))
+            b.mesa.app.ordenes.clear()
+            let lado = if abajo { "abajo" } else { "derecha" }
+            if !abajo && std.sys.Env.var("T4_CAPTURAS") is .Some(dir) { assert b.foto("$dir/terminal-controls.png", 1160.0, 760.0) }
+            b.tocar("$CONSOLA/cabeza/$lado")
+            let pedidos = b.preguntado()
+            assert pedidos.len() == 2 && pedidos[1].1.contains("term-2")
+            let lugar = "$CONSOLA/pantalla"
+            let (a, c) = (b.rect("$lugar/term-1"), b.rect("$lugar/term-2"))
+            assert if abajo { a.y + a.h <= c.y && a.w == c.w } else { a.x + a.w <= c.x && a.h == c.h }
+            b.avisar(.Terminal { evento: r#"{"type":"snapshot","snapshot":{"threadId":"h","terminalId":"term-2","status":"running","history":"$ pwd\r\n/projects/atlas\r\n$ "}}"# })
+            let _ = b.mesa.app.latir(.Some(b.rect(lugar)))
+            let .Some(p) = b.mesa.app.consola.vecino else { assert false; return }
+            let script = p.pedido.clone()
+            assert !script.is_empty() && b.preguntado().contains(("asomarse", "terminal.observe"))
+            b.avisar(.Dato { de: .Terminales { hilo: "", script: script.clone() }, valor: r#"{"type":"snapshot","snapshot":{"threadId":"h","terminalId":"term-1","status":"running","history":"$ ls\r\nsrc   docs   tests\r\n$ ","sequence":3,"sessionGeneration":"g"}}"#, error: "" })
+            assert renglones(b) == ["$$ pwd", "/projects/atlas", "$$"]
+            if std.sys.Env.var("T4_CAPTURAS") is .Some(dir) { assert b.foto("$dir/terminal-$lado.png", 1160.0, 760.0) }
+            b.apretar("$lugar/term-1")
+            assert b.mesa.app.consola.terminal == "term-1" && renglones(b)[0] == "$$ ls"
+            b.avisar(viva("term-1"))
+            b.avisar(.Dato { de: .Terminales { hilo: "", script }, valor: "{}", error: "" })
+            b.mesa.app.ordenes.clear()
+            b.golpe(.Commit { text: "echo" })
+            let escrito = b.preguntado()
+            assert escrito.len() == 1 && escrito[0].0 == "terminal.write" && escrito[0].1.contains("term-1")
+            b.tocar("$CONSOLA/cabeza/esconder")
+            b.tocar("$CHAT/cabeza/terminal")
+            assert b.se_ve("$lugar/term-2")
+            b.cerrar_terminal("term-2")
+            assert b.mesa.app.pestanas() == ["term-1"] && !b.se_ve("$lugar/division") && b.se_ve("$CONSOLA/cabeza/derecha")
+        }
+    }
+}

@@ -33,6 +33,48 @@ priv fn cuerpo_de_cola(s: App, e: Estilos, q: EnCola, ancho: f32, mut v: ui.View
     if !texto.is_empty() { prosa(e, "texto", texto, ancho, true, if s.borrador.corrige == q.corrida { e.texto } else { e.apagado }, mut v) }
 }
 
+/// El contenido decide el tamaño. Los cuatro lados recortan los guiones al espacio
+/// entre las esquinas, incluso si hay fotos o el texto ocupa varios renglones.
+priv fn borde_punteado(tinta: ui.Color, ancho: f32, grosor: f32, guion: f32, mut v: ui.View<Msg>) {
+    let recorte = v.style(ui.Style { clip_children: true })
+    let paso = 2.0 * guion
+    v.col("borde", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        for arriba in [true, false] {
+            if !arriba {
+                v.col("lados", ui.Box { w: .Fill, h: .Fill, style: recorte }) { mut v =>
+                    for i in 0..(v.vp().h / paso + 1.0).to_u64() {
+                        for lado in [ui.Pin.Start, .End] {
+                            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, (i.to_f32() + 0.25) * paso, grosor, guion), pin_x: lado, fill: tinta })
+                        }
+                    }
+                }
+            }
+            v.row(if arriba { "arriba" } else { "abajo" }, ui.Box { w: .Fill, h: .Fixed { pt: 16.0 } }) { mut v =>
+                for izquierda in [true, false] {
+                    if !izquierda {
+                        v.col("medio", ui.Box { w: .Fill, h: .Fill, style: recorte }) { mut v =>
+                            for i in 0..(ancho / paso + 1.0).to_u64() {
+                                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new((i.to_f32() + 0.25) * paso, if arriba { 0.0 } else { 16.0 - grosor }, guion, grosor), fill: tinta })
+                            }
+                        }
+                    }
+                    v.canvas_static(if izquierda { "izquierda" } else { "derecha" }, ui.Size { w: 16.0, h: 16.0 }) { mut c =>
+                        let centro = ui.canvas.Pt.new(if izquierda { 16.0 } else { 0.0 }, if arriba { 16.0 } else { 0.0 })
+                        let cuarto = 1.5707963f32
+                        let inicio = (if arriba { if izquierda { 2.0 } else { 3.0 } } else if izquierda { 1.0 } else { 0.0 }) * cuarto
+                        // En cada cuarto de circunferencia, los guiones enteros que entran.
+                        let n = std.f32.round(cuarto * 16.0 / paso)
+                        for j in 0..n.to_u64() {
+                            let desde = inicio + (j.to_f32() + 0.25) * cuarto / n
+                            c.arc(centro, 16.0 - grosor / 2.0, desde, desde + cuarto / (2.0 * n), ui.canvas.StrokeStyle { width: grosor, ink: tinta })
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 priv fn cola(s: App, e: Estilos, mut v: ui.View<Msg>) {
     let visibles = s.cola_de_usuario()
     if visibles.is_empty() { return }
@@ -47,8 +89,11 @@ priv fn cola(s: App, e: Estilos, mut v: ui.View<Msg>) {
             let corrige = s.borrador.corrige == q.corrida
             v.col("q-${q.corrida}", ui.Box { w: .Fill, gap: 4.0, align: .End }) { mut v =>
                 if q.autor is .Some(a) { enlace_de_agente(s, e, "autor", if a.hilo.is_empty() { "" } else { "Agent ·" }, a, e.columna * 0.8, mut v) }
-                let caja = v.style(ui.Style { bg: .Some(ui.Color.clear()), border: .Some(hex(if corrige { p.acento } else { p.apagado }).with_alpha(if corrige { 0.6 } else { 0.4 })), border_w: 1.0, radius: 16.0, pad: ui.Insets.xy(12.0, 8.0) })
-                v.col("burbuja", ui.Box { w: .Hug, max_w: e.columna * 0.8, gap: 8.0, style: caja }) { mut v => cuerpo_de_cola(s, e, q, e.columna * 0.8 - 26.0, mut v) }
+                let tinta = hex(if corrige { p.acento } else { p.apagado }).with_alpha(if corrige { 0.6 } else { 0.4 })
+                v.stack("burbuja", ui.Box { w: .Hug, h: .Hug, max_w: e.columna * 0.8, min_w: 36.0, min_h: 36.0 }) { mut v =>
+                    v.col("cuerpo", ui.Box { w: .Hug, gap: 8.0, pad: ui.Insets.xy(13.0, 9.0) }) { mut v => cuerpo_de_cola(s, e, q, e.columna * 0.8 - 26.0, mut v) }
+                    borde_punteado(tinta, e.columna * 0.8, 1.0, 4.0, mut v)
+                }
                 v.row("acciones", ui.Box { w: .Hug, h: .Fixed { pt: 26.0 }, gap: 2.0, align: .Center, pad: ui.Insets { right: 4.0 } }) { mut v => acciones_de_cola(s, e, i, corrige, mut v) }
             }
             // Para que `ui` sepa que el mouse está encima y muestre las flechas.

@@ -37,9 +37,10 @@ pub fn Equipo.puede_refrescar(q: Equipo) -> bool {
 
 pub fn App.prender_proveedor(mut s: App, servidor: str, instancia: str) {
     let i = s.equipo(servidor) ?? return
-    let .Some(c) = s.equipos[i].config.clone() else { return }
     if !s.conectada_a(servidor) || !s.equipos[i].administra_proveedores() { return }
-    if s.conf.instancia.id == instancia && s.conf.instancia.servidor == servidor && s.retiene_proveedor() { return }
+    // Lo que se estaba escribiendo sale antes, y esto parte de ahí.
+    if s.conf.instancia.id == instancia && s.conf.instancia.servidor == servidor && s.falta_mandar() { s.mandar_cuenta() }
+    let .Some(c) = s.equipos[i].config.clone() else { return }
     let suya = c.instancia_de(instancia) ?? return
     if !c.puede_prender(suya) { return }
     let valor = try { suya.json(!suya.prendida)? } catch { std.json.Bad { .. } => return }
@@ -150,11 +151,16 @@ pub fn Config.admite_altas(c: Config) -> bool {
 
 priv const ANCHO_PROVEEDORES: f32 = 236.0
 
-priv fn Estilos.ancho_panel_proveedores(e: Estilos) -> f32 {
-    if e.movil { e.ancho - 28.0 } else { ancho_de_panel(e.ancho) - ANCHO_SECCIONES - 49.0 }
+pub fn Estilos.ancho_panel_proveedores(e: Estilos) -> f32 {
+    if e.movil { e.ancho - 28.0 } else { panel_de_proveedores(e.ancho) }
 }
 
-priv fn Estilos.apilar_proveedores(e: Estilos) -> bool { e.movil || e.ancho_panel_proveedores() < 720.0 }
+priv fn panel_de_proveedores(ventana: f32) -> f32 { ancho_de_panel(ventana) - ANCHO_SECCIONES - 49.0 }
+
+/// Con menos, el detalle va debajo de la lista.
+priv const APILAR_DESDE: f32 = 720.0
+
+priv fn Estilos.apilar_proveedores(e: Estilos) -> bool { e.movil || e.ancho_panel_proveedores() < APILAR_DESDE }
 
 priv fn Estilos.ancho_lista_proveedores(e: Estilos) -> f32 {
     let disponible = e.ancho_panel_proveedores()
@@ -262,26 +268,30 @@ priv fn filas_proveedores(s: App, e: Estilos, c: Config, servidor: str, mut v: u
         let espacio = e.ancho_lista_proveedores() - if e.movil { 132.0 } else { 94.0 }
         let fuente = ui.Font.sized(e.pt(12.0, 12.5), ui.FACE_MONO)
         let codigo = encajar(version, fuente, fuente.effective_pt(), espacio, mut v)
-        let reserva = if codigo.is_empty() { 0.0 } else { v.measure_text(codigo, fuente) + 6.0 }
-        let debajo = reserva > espacio * 0.46
-        v.row("p-${p.instancia}", ui.Box { w: .Fill, min_h: 72.0, gap: 10.0, align: .Start, style: if marcado { activa } else { fila } }) { mut v =>
+        let reserva = if codigo.is_empty() { 0.0 } else { v.measure_text(codigo, fuente) + 10.0 }
+        // La versión baja de renglón antes que cortar el nombre.
+        let debajo = reserva > espacio * 0.46 || v.measure_text(p.nombre, ui.Font.sized(pt, cara_media())) > espacio - reserva
+        v.row("p-${p.instancia}", ui.Box { w: .Fill, min_h: 72.0, gap: 10.0, align: .Center, style: if marcado { activa } else { fila } }) { mut v =>
             v.on_click(prov(.Editar { id: p.instancia.clone() }))
             v.describe(0, "Select ${p.nombre}")
-            icono(e, "logo", p.logo(), if p.prendido || marcado { .Texto } else { .Apagado }, 16.0, mut v)
+            // El logo acompaña al nombre, lo demás se alinea con él, y el interruptor queda en el medio de la fila.
+            let sangria = 16.0 * e.k + 10.0
             v.col("que", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
-                v.row("titulo", ui.Box { w: .Fill, align: .Center, gap: 6.0 }) { mut v =>
+                v.row("titulo", ui.Box { w: .Fill, align: .Center, gap: 10.0 }) { mut v =>
+                    icono(e, "logo", p.logo(), if p.prendido || marcado { .Texto } else { .Apagado }, 16.0, mut v)
                     let nombre = encajar(p.nombre, ui.Font.sized(pt, cara_media()), pt, if debajo { espacio } else { espacio - reserva }, mut v)
                     v.text("nombre", nombre, if p.prendido || marcado { e.ajuste } else { e.ajuste_apagado })
                     if !debajo && !codigo.is_empty() { v.text("version", codigo, mono) }
                 }
-                if debajo { v.text("version", codigo, mono) }
-                v.row("estado", ui.Box { w: .Fill, align: .Center, gap: 6.0 }) { mut v =>
-                    if mal { punto_estado(e, p.estado == "error", mut v) }
+                if debajo { v.row("abajo", ui.Box { w: .Fill, pad: ui.Insets { left: sangria } }) { mut v => v.text("version", codigo, mono) } }
+                v.row("estado", ui.Box { w: .Fill, align: .Start, gap: 6.0, pad: ui.Insets { left: sangria } }) { mut v =>
+                    // Junto al primer renglón, aunque haya dos.
+                    if mal { v.col("aviso", ui.Box { w: .Hug, pad: ui.Insets { top: 5.0 * e.k } }) { mut v => punto_estado(e, p.estado == "error", mut v) } }
                     let motivo = p.motivo()
                     let resumen = if p.programa.actualizando { "Updating…" } else if motivo.is_empty() { como } else { "$como · $motivo" }
-                    v.text_box("texto", corto(resumen, std.num.max(36u64, (espacio / (3.3 * e.k)).to_u64())), .Fill, .Hug, e.tenue)
+                    v.text_box("texto", corto(resumen, std.num.max(32u64, ((espacio - if mal { 12.0 } else { 0.0 }) / (3.4 * e.k)).to_u64())), .Fill, .Hug, e.tenue)
                 }
-                if !p.programa.compatibilidad.is_empty() { v.text_box("compatibilidad", p.programa.compatibilidad, .Fill, .Hug, e.aviso) }
+                if !p.programa.compatibilidad.is_empty() { v.text_box("compatibilidad", p.programa.compatibilidad, .Fill, .Hug, v.style(ui.Style { pad: ui.Insets { left: sangria }, ..v.lookup_style(e.aviso) })) }
             }
             if c.instancia_de(p.instancia) is .Some(i) && c.puede_prender(i) {
                 let accion = aj(.PrenderProveedor { servidor: servidor.clone(), instancia: p.instancia.clone() })

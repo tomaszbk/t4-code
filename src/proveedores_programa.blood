@@ -46,6 +46,8 @@ priv fn programa_proveedor(c: std.json.Cursor) -> ProgramaProveedor {
 
 pub enum AccionProveedor {
     Cuenta
+    /// `Sign in` y `Change account`: si faltan los métodos se piden y se sigue solo, sin otro toque.
+    Ingresar
     Entrar { metodo: str }
     Abrir
     OtroEnlace { url: str }
@@ -74,6 +76,32 @@ pub struct EntradaProveedor {
 /// A 1,5 segundos por sondeo, cubre los 30 segundos que T3 da a la detección ACP.
 priv const SONDEOS_ACP: u64 = 22
 
+/// Con una terminal a la vista: lo que tarda en verse lo que imprime, y el eco de lo que se acaba de escribir.
+priv const SONDEO: u64 = 1_500_000_000
+priv const SONDEO_TERMINAL: u64 = 300_000_000
+priv const SONDEO_ECO: u64 = 60_000_000
+
+/// El `h-64` de `ProviderAuthTerminal.tsx`.
+priv const ALTO_TERMINAL_DE_ACCESO: f32 = 256.0
+priv const AIRE_DE_TERMINAL: f32 = 5.0
+
+/// Lo más largo que admite una respuesta de T3, con margen.
+priv const LARGO_TECLEO: u64 = 4_000
+
+/// La terminal con la que se entra en un proveedor. Corre en la computadora de T3: acá se dibuja lo que cuenta y se le manda
+/// lo que se escribe.
+pub struct TerminalDeAcceso {
+    pub pantalla: ui.terminal.PaneState
+    entrada: ui.terminal.InputTracker
+    /// Hasta dónde se dibujó, en las unidades de `outputOffset`.
+    escrito: u64 = 0
+    ancho: f32 = 0.0
+}
+
+/// Los de `ProviderAuthenticationSection.tsx`.
+priv const PEGAR_CODIGO: str = "Paste the code"
+priv const PEGAR_DIRECCION: str = "If the final localhost page does not load, paste its full URL here."
+
 pub struct PreparacionProveedor {
     pub esperando: bool = false
     pub instalacion: bool = false
@@ -92,7 +120,15 @@ pub struct PreparacionProveedor {
     priv entradas: Vec<EntradaProveedor> = []
     priv teclas: Vec<str> = []
     priv conserva_entrada: bool = false
+    /// Lo que imprimió, con sus escapes, y cuánto lleva en total: `output` es solo el final.
     priv salida: str = ""
+    priv desplazamiento: u64 = 0
+    priv terminal: Option<TerminalDeAcceso> = .None
+    /// La medida que todavía no se le dijo al programa.
+    priv medida: Option<(u64, u64)> = .None
+    priv ecos: u64 = 0
+    /// Un sondeo que ya no importa porque se escribió algo después.
+    priv descartado: u64 = 0
     priv enlaces: Vec<str> = []
     priv abrir_tras_consentir: str = ""
     priv confirmar_salida: bool = false
@@ -102,6 +138,7 @@ pub struct PreparacionProveedor {
     priv instalada: str = ""
     priv metodos_conocidos: bool = false
     priv elegir_metodo: bool = false
+    priv entrar_al_saber: bool = false
     priv buscando_metodos: u64 = 0
     priv fallo: str = ""
     pub consentir: bool = false
@@ -178,8 +215,9 @@ priv fn estado_preparacion(c: std.json.Cursor, instalacion: bool) -> Preparacion
                 }?
             },
             "terminal" => {
-                p.salida = salida_de_acceso(txt(i, "output"))
-                p.enlaces = enlaces_en_salida(p.salida)
+                p.salida = txt(i, "output")
+                p.desplazamiento = i.u64_or("outputOffset", largo_utf16(p.salida))?
+                p.enlaces = enlaces_en_salida(salida_de_acceso(p.salida))
                 if enlace.is_empty() && !p.enlaces.is_empty() { enlace = p.enlaces[0].clone() }
                 p.entradas.push(EntradaProveedor { nombre: "data", titulo: "Terminal input", oculta: true })
             },
@@ -191,7 +229,7 @@ priv fn estado_preparacion(c: std.json.Cursor, instalacion: bool) -> Preparacion
         p.enlace = enlace.clone()
         p.dominio = url.host.clone()
         if retorno {
-            p.entradas.push(EntradaProveedor { nombre: "callbackUrl", titulo: if codigo { "Paste the one-time code" } else { "Paste the full redirect URL" }, oculta: true })
+            p.entradas.push(EntradaProveedor { nombre: "callbackUrl", titulo: if codigo { PEGAR_CODIGO } else { PEGAR_DIRECCION }, oculta: true })
         }
     }
     p
@@ -210,8 +248,11 @@ pub fn App.vigilar_preparacion(mut s: App) needs { std.sys.Clock } {
     if !s.preparando_proveedor() { return }
     let p = s.conf.instancia.preparacion
     let ahora = std.sys.Clock.now()
-    if p.esperando || ahora < p.ultimo_sondeo + 1_500_000_000 { return }
+    let cada_cuanto = if p.terminal is .None { SONDEO } else if p.ecos > 0 { SONDEO_ECO } else { SONDEO_TERMINAL }
+    if p.esperando || ahora < p.ultimo_sondeo + cada_cuanto { return }
+    let ecos = p.ecos
     s.conf.instancia.preparacion.ultimo_sondeo = ahora
+    if ecos > 0 { s.conf.instancia.preparacion.ecos -= 1 }
     let servidor = s.conf.instancia.servidor.clone()
     if !(s.equipo(servidor) is .Some(i) && s.equipos[i].enlace is .EnLinea) { return }
     if s.conf.instancia.recien_creada || s.conf.instancia.refrescar { s.encargar(servidor, .Conocer) }
@@ -223,13 +264,16 @@ pub fn App.preparar_proveedor(mut s: App, a: AccionProveedor) {
     let equipo = s.equipo(b.servidor) ?? return
     if !s.equipos[equipo].administra_proveedores() || b.nueva || !b.editable || (!(b.paso is .Datos) && !(a is .Consultar)) { return }
     if a is .Tecla { dato } {
-        if b.preparacion.tipo != "terminal" || !b.preparacion.activa() || !(dato is "\x1b[A" | "\x1b[B" | "\r" | "\t" | "\x03") { return }
+        if b.preparacion.tipo != "terminal" || !b.preparacion.activa() { return }
+        // Vacío es solo la medida, que sale con lo próximo que se mande.
         if b.preparacion.esperando && b.preparacion.sondeo == 0 {
-            if b.preparacion.teclas.len() < 64 { s.conf.instancia.preparacion.teclas.push(dato.clone()) }
+            if b.preparacion.teclas.len() < 1024 { s.conf.instancia.preparacion.teclas.push(dato.clone()) }
             return
         }
     }
-    if b.preparacion.esperando && (b.preparacion.sondeo == 0 || !(a is .Abrir | .OtroEnlace { .. } | .Consentir | .Cancelar | .Responder | .Tecla { .. })) { return }
+    // Con una terminal siempre hay algo en camino: abrir el enlace o cancelar no esperan.
+    let en_terminal = b.preparacion.tipo == "terminal" && a is .Abrir | .Cancelar
+    if b.preparacion.esperando && !en_terminal && (b.preparacion.sondeo == 0 || !(a is .Abrir | .OtroEnlace { .. } | .Consentir | .Cancelar | .Responder | .Tecla { .. })) { return }
     let .Some(c) = s.config_de(b.servidor) else { return }
     let .Some(p) = c.proveedor(b.id) else { return }
     if !c.admite_instancia(b.tipo, b.id) { return }
@@ -244,6 +288,15 @@ pub fn App.preparar_proveedor(mut s: App, a: AccionProveedor) {
             // T3 conserva el último éxito. Volver a elegir no exige terminar otra sesión.
             s.conf.instancia.preparacion.elegir_metodo = true
             if !prev.instalacion && prev.fase == "succeeded" && prev.metodos_conocidos { return }
+            instalacion = false
+            consulta = true
+            "provider.auth.subscribe"
+        },
+        .Ingresar => {
+            if !p.instalado || !p.programa.autenticar || prev.activa() { return }
+            if prev.metodos_conocidos && !prev.instalacion { s.preparar_proveedor(.Entrar { metodo: b.metodo_elegido() }); return }
+            s.conf.instancia.preparacion.elegir_metodo = true
+            s.conf.instancia.preparacion.entrar_al_saber = true
             instalacion = false
             consulta = true
             "provider.auth.subscribe"
@@ -282,7 +335,8 @@ pub fn App.preparar_proveedor(mut s: App, a: AccionProveedor) {
                     let valores = [(x.nombre.clone(), js(x.texto)) for x in prev.entradas]
                     objeto([("type", js("credentials")), ("values", objeto(valores))])
                 } else if prev.tipo == "terminal" {
-                    let dato = if a is .Tecla { dato: raw } && raw != "\r" { raw.clone() } else { "${prev.entradas[0].texto}\r" }
+                    let renglon = "${prev.entradas[0].texto}\r"
+                    let dato = if a is .Tecla { dato: raw } && raw != "\r" { raw.clone() } else { renglon }
                     if largo_utf16(dato) > 4096 { s.error_modal = "Terminal input is too long."; return }
                     if a is .Responder | .Tecla { dato: "\r" } {
                         std.text.zeroize(mut s.conf.instancia.preparacion.entradas[0].texto)
@@ -290,7 +344,10 @@ pub fn App.preparar_proveedor(mut s: App, a: AccionProveedor) {
                         s.conf.instancia.preparacion.entradas[0].seleccion = ui.doc.Selection {}
                         s.conf.instancia.preparacion.entradas[0].revision += 1
                     }
-                    objeto([("type", js("terminal")), ("data", js(dato))])
+                    let respuesta: Vec<(str, str)> = [("type", js("terminal")), ("data", js(dato))]
+                    if std.mem.take(mut s.conf.instancia.preparacion.medida) is .Some(m) { respuesta.push(("size", "{\"cols\":${m.0},\"rows\":${m.1}}")) }
+                    s.conf.instancia.preparacion.ecos = 4
+                    objeto(respuesta)
                 } else { return }
                 campos.push(("response", respuesta))
                 "provider.auth.respond"
@@ -350,6 +407,7 @@ pub fn App.preparar_proveedor(mut s: App, a: AccionProveedor) {
     s.conf.instancia.preparacion.esperando = true
     // Una respuesta de lectura tardía no puede deshacer una cancelación o un consentimiento.
     let sondeo = if a is .Consultar { s.clave_nueva() } else { 0 }
+    if prev.sondeo != 0 { s.conf.instancia.preparacion.descartado = prev.sondeo }
     s.conf.instancia.preparacion.sondeo = sondeo
     let de = Consulta.PrepararProveedor { vuelta: if sondeo != 0 { sondeo } else { b.vuelta }, instalacion, actualizar: a is .Actualizar }
     let carga = objeto(campos)
@@ -358,8 +416,10 @@ pub fn App.preparar_proveedor(mut s: App, a: AccionProveedor) {
 
 @derive(Copy) pub enum PasoPreparacion { Actualizar, Instalar, Acceder }
 
-pub fn App.llego_preparacion(mut s: App, de: str, vuelta: u64, paso: PasoPreparacion, r: Contestacion) {
+pub fn App.llego_preparacion(mut s: App, de: str, vuelta: u64, paso: PasoPreparacion, r: Contestacion) needs { std.sys.Clock } {
+    if s.llego_entrada_mcp(de, vuelta, r) { return }
     let sondeo = s.conf.instancia.preparacion.sondeo
+    if vuelta != 0 && vuelta == s.conf.instancia.preparacion.descartado { return }
     if !s.editando_proveedor() || (s.conf.instancia.vuelta != vuelta && sondeo != vuelta) || s.conf.instancia.servidor != de {
         s.encargar(de, .Conocer)
         return
@@ -368,6 +428,7 @@ pub fn App.llego_preparacion(mut s: App, de: str, vuelta: u64, paso: PasoPrepara
     s.conf.instancia.preparacion.sondeo = 0
     let abrir = std.mem.take(mut s.conf.instancia.preparacion.abrir_tras_consentir)
     let buscando = std.mem.take(mut s.conf.instancia.preparacion.buscando_metodos)
+    let entrar = std.mem.take(mut s.conf.instancia.preparacion.entrar_al_saber)
     if !r.error.is_empty() {
         s.conf.instancia.preparacion.teclas.clear()
         s.conf.instancia.preparacion.fallo = if !s.conf.instancia.preparacion.entradas.is_empty() { "Could not complete sign-in. Try again." } else { r.error.clone() }
@@ -388,7 +449,7 @@ pub fn App.llego_preparacion(mut s: App, de: str, vuelta: u64, paso: PasoPrepara
     estado.elegir_metodo = !instalacion && estado.fase == "succeeded" && s.conf.instancia.preparacion.elegir_metodo
     // ACP publica idle antes de descubrir los métodos. [] sí es una respuesta definitiva.
     if !instalacion && s.conf.instancia.tipo == "acpRegistry" && (estado.fase == "idle" || estado.elegir_metodo) && !estado.metodos_conocidos {
-        if buscando < SONDEOS_ACP { estado.buscando_metodos = buscando + 1 }
+        if buscando < SONDEOS_ACP { estado.buscando_metodos = buscando + 1; estado.entrar_al_saber = entrar }
         else { estado.fallo = "Could not load sign-in methods. Try again." }
     }
     if (!estado.elegir_metodo && estado.fase is "succeeded" | "failed" | "cancelled") || s.conf.instancia.preparacion.confirmar_salida || s.conf.instancia.preparacion.confirmar_quitar {
@@ -397,6 +458,8 @@ pub fn App.llego_preparacion(mut s: App, de: str, vuelta: u64, paso: PasoPrepara
     if !abrir.is_empty() && estado.activa() && estado.operacion == s.conf.instancia.preparacion.operacion {
         s.ordenes.push(.AbrirEnlace { url: abrir.clone() })
     }
+    // La última página de Claude Code muestra un código, aunque un servidor anterior no lo aclare.
+    if s.conf.instancia.tipo == "claudeAgent" { for x in mut estado.entradas { if x.nombre == "callbackUrl" { x.titulo = PEGAR_CODIGO } } }
     let antes = std.mem.take(mut s.conf.instancia.preparacion.entradas)
     let misma = estado.operacion == s.conf.instancia.preparacion.operacion && estado.interaccion == s.conf.instancia.preparacion.interaccion && estado.tipo == s.conf.instancia.preparacion.tipo
     if misma { estado.teclas = std.mem.take(mut s.conf.instancia.preparacion.teclas) }
@@ -408,10 +471,147 @@ pub fn App.llego_preparacion(mut s: App, de: str, vuelta: u64, paso: PasoPrepara
         }
     }
     estado.ultimo_sondeo = s.conf.instancia.preparacion.ultimo_sondeo
+    estado.descartado = s.conf.instancia.preparacion.descartado
+    estado.ecos = s.conf.instancia.preparacion.ecos
+    estado.medida = s.conf.instancia.preparacion.medida
+    let terminal = std.mem.take(mut s.conf.instancia.preparacion.terminal)
+    let nueva = estado.tipo == "terminal" && estado.activa() && !(misma && terminal is .Some(_))
+    if estado.tipo == "terminal" && estado.activa() { estado.terminal = if misma && terminal is .Some(_) { move terminal } else { .Some(s.terminal_nueva_de_acceso()) } }
     s.conf.instancia.preparacion = move estado
     s.conf.instancia.registrar_entradas()
+    s.escribir_en_terminal_de_acceso()
+    if nueva { s.preparar_proveedor(.Tecla { dato: "" }) }
+    let p = s.conf.instancia.preparacion
+    if entrar && !instalacion && !p.activa() && p.buscando_metodos == 0 && p.fallo.is_empty() {
+        if p.metodos.len() > 1 && s.conf.instancia.metodo_elegido().is_empty() { s.conf.instancia.desplegado = "metodo" }
+        else { s.preparar_proveedor(.Entrar { metodo: s.conf.instancia.metodo_elegido() }) }
+        return
+    }
     let dato = s.conf.instancia.preparacion.teclas.remove(0) ?? return
     s.preparar_proveedor(.Tecla { dato })
+}
+
+// --- La terminal de acceso ---
+
+/// Lo que mide de lado a lado, como la dibuja `fila_cuenta`.
+priv fn App.ancho_de_terminal_de_acceso(s: App) -> f32 {
+    let ventana = if s.ventana is .Some(r) { r.w } else { 1200.0 }
+    if s.modal is .Proveedor { return std.num.min(ventana - 28.0, ANCHO_HOJA_SKILL) - 42.0 }
+    if s.movil.activo { return ventana - 28.0 }
+    let panel = panel_de_proveedores(ventana)
+    (if panel < APILAR_DESDE { panel } else { panel - std.num.min(ANCHO_PROVEEDORES, panel * 0.41) - 1.0 }) - 32.0
+}
+
+priv fn App.terminal_nueva_de_acceso(s: App) -> TerminalDeAcceso {
+    let t = TerminalDeAcceso { pantalla: ui.terminal.PaneState.new(24, 80, if s.oscuro { .Dark } else { .Light }), entrada: ui.terminal.InputTracker.new() }
+    t.pantalla.set_metrics(s.consola.pantalla.metrics, s.consola.pantalla.font_size_pt)
+    t
+}
+
+/// La medida nueva, si cambió el ancho.
+priv fn TerminalDeAcceso.acomodar(mut t: TerminalDeAcceso, ancho: f32) -> Option<(u64, u64)> {
+    if ancho == t.ancho || ancho < 40.0 { return .None }
+    t.ancho = ancho
+    let acciones: Vec<ui.terminal.PaneAction> = []
+    t.pantalla.handle_input(.Resize { width_pt: ancho, height_pt: ALTO_TERMINAL_DE_ACCESO - 2.0 * AIRE_DE_TERMINAL }, 0, mut acciones)
+    .Some((std.num.clamp(t.pantalla.term.cols(), 1, 500), std.num.clamp(t.pantalla.term.rows(), 1, 200)))
+}
+
+/// Las últimas `n` unidades UTF-16 de `texto`, que es como cuenta T3.
+priv fn final_utf16(texto: str, n: u64) -> str {
+    let sobra = largo_utf16(texto) - n
+    let i = 0u64
+    for c in texto.chars() {
+        if sobra == 0 { break }
+        let mide: u64 = if c >= 0x10000 { 2 } else { 1 }
+        sobra -= std.num.min(sobra, mide)
+        i += if c < 0x80 { 1 } else if c < 0x800 { 2 } else if c < 0x10000 { 3 } else { 4 }
+    }
+    texto[i..texto.len()].clone()
+}
+
+/// Solo lo que falta. Si se perdió una parte, se vuelve a escribir todo y no se contesta de nuevo lo que ya se preguntó.
+priv fn App.escribir_en_terminal_de_acceso(mut s: App) needs { std.sys.Clock } {
+    let .Some(t) = std.mem.take(mut s.conf.instancia.preparacion.terminal) else { return }
+    let (salida, hasta) = (s.conf.instancia.preparacion.salida.clone(), s.conf.instancia.preparacion.desplazamiento)
+    let acciones: Vec<ui.terminal.PaneAction> = []
+    if t.acomodar(s.ancho_de_terminal_de_acceso() - 2.0 * AIRE_DE_TERMINAL) is .Some(m) { s.conf.instancia.preparacion.medida = .Some(m) }
+    if hasta >= t.escrito && hasta - t.escrito <= largo_utf16(salida) {
+        let falta = final_utf16(salida, hasta - t.escrito)
+        if !falta.is_empty() { t.pantalla.feed(std.bytes.of_str(falta), std.sys.Clock.now(), mut acciones) }
+    } else {
+        let (metrica, letra, foco) = (t.pantalla.metrics, t.pantalla.font_size_pt, t.pantalla.focused)
+        t.pantalla = ui.terminal.PaneState.new(t.pantalla.term.rows(), t.pantalla.term.cols(), if s.oscuro { .Dark } else { .Light })
+        t.pantalla.set_metrics(metrica, letra)
+        t.pantalla.focused = foco
+        let contestado: Vec<ui.terminal.PaneAction> = []
+        t.pantalla.feed(std.bytes.of_str(salida), std.sys.Clock.now(), mut contestado)
+    }
+    t.escrito = hasta
+    s.conf.instancia.preparacion.terminal = .Some(move t)
+    s.cumplir_en_acceso(move acciones)
+}
+
+priv fn App.cumplir_en_acceso(mut s: App, move acciones: Vec<ui.terminal.PaneAction>) {
+    for a in move acciones {
+        match move a {
+            .SendBytes(b) => {
+                let todo = std.text.from_utf8_lossy(b.view_of())
+                let i = 0u64
+                while i < todo.len() {
+                    let fin = todo.floor_char_boundary(std.num.min(i + LARGO_TECLEO, todo.len()))
+                    s.preparar_proveedor(.Tecla { dato: todo[i..fin].clone() })
+                    i = fin
+                }
+            },
+            .CopyText(texto) => { s.consola.copiar = texto },
+            .RequestPaste => { s.consola.pegar = true },
+            .OpenLink(.Url(url)) => if url.starts_with("https://") || url.starts_with("http://") { s.ordenes.push(.AbrirEnlace { url }) },
+            _ => (),
+        }
+    }
+}
+
+pub fn App.tocar_terminal_de_acceso(mut s: App, ev: ui.InputEvent) needs { std.sys.Clock } {
+    let (x, y) = (ev.x - ev.rect.x, ev.y - ev.rect.y)
+    let texto = match ev.kind { .Text { text } => text.clone(), .Composing { text, .. } => text.clone(), _ => "" }
+    let .Some(h) = de_la_ventana(ev, x, y) else { return }
+    let .Some(t) = std.mem.take(mut s.conf.instancia.preparacion.terminal) else { return }
+    let acciones: Vec<ui.terminal.PaneAction> = []
+    let metrica = t.pantalla.metrics
+    let contexto = ui.terminal.InputContext { overlay_open: !(t.pantalla.overlay is .None), has_selection: t.pantalla.selection is .Some(_) }
+    let que = ui.terminal.translate_host_event(h, metrica, metrica.grid_for(ev.rect.w, ev.rect.h), x, y, contexto, texto, mut t.entrada)
+    if move que is .Some(q) && !(q is .OpenFind) { t.pantalla.handle_input(q, std.sys.Clock.now(), mut acciones) }
+    s.conf.instancia.preparacion.terminal = .Some(move t)
+    s.cumplir_en_acceso(move acciones)
+}
+
+/// Lo del portapapeles. Falso si el teclado no está en una terminal de acceso: entonces es del cajón.
+pub fn App.pegar_en_acceso(mut s: App, texto: str) -> bool needs { std.sys.Clock } {
+    let .Some(t) = std.mem.take(mut s.conf.instancia.preparacion.terminal) else { return false }
+    let acciones: Vec<ui.terminal.PaneAction> = []
+    let suya = t.pantalla.focused
+    if suya {
+        t.pantalla.handle_input(.Paste(texto.clone()), std.sys.Clock.now(), mut acciones)
+        // Es una clave o un código: no se pregunta por cada renglón.
+        if t.pantalla.overlay is .SafePaste(_) { t.pantalla.confirm_paste(mut acciones) }
+    }
+    s.conf.instancia.preparacion.terminal = .Some(move t)
+    s.cumplir_en_acceso(move acciones)
+    suya
+}
+
+/// El que se eligió, el único que hay, o vacío: que decida el servidor.
+pub fn EdicionProveedor.metodo_elegido(b: EdicionProveedor) -> str {
+    let hay = b.preparacion.metodos
+    for m in hay { if m.0 == b.metodo { return b.metodo.clone() } }
+    if hay.len() == 1 { hay[0].0.clone() } else { "" }
+}
+
+/// De qué cuelga cada campo de la cuenta, para el teclado del celular.
+pub fn PreparacionProveedor.lugar_de_campos(p: PreparacionProveedor, preparacion: ui.Id) -> ui.Id {
+    let formulario = preparacion.child("formulario")
+    if p.tipo == "terminal" { formulario.child("linea") } else { formulario }
 }
 
 /// Sólo se registran los identificadores para el teclado móvil. Ningún valor forma parte del parche.
@@ -425,7 +625,7 @@ pub fn EntradaProveedor.visible(x: EntradaProveedor) -> str {
 }
 
 pub fn PreparacionProveedor.editar_entrada(mut p: PreparacionProveedor, indice: u64, cambio: ui.FieldChange) {
-    if indice >= p.entradas.len() || (p.esperando && p.sondeo == 0) { return }
+    if indice >= p.entradas.len() || (p.esperando && p.sondeo == 0 && p.tipo != "terminal") { return }
     p.fallo = p.entradas[indice].editar(cambio)
 }
 
@@ -468,178 +668,333 @@ priv fn megas_de_instalacion(bytes: u64) -> str {
     "${decimas / 10}.${decimas % 10}"
 }
 
-priv fn progreso_instalacion(s: App, e: Estilos, mut v: ui.View<Msg>) {
+/// Dónde se dibuja: el ancho que hay y lo que se deja a cada lado. La hoja de alta ya trae su margen.
+@derive(Copy) pub struct LugarProveedor { pub ancho: f32, pub orilla: f32 }
+
+pub fn Estilos.lugar_del_detalle(e: Estilos) -> LugarProveedor { LugarProveedor { ancho: e.ancho_detalle(), orilla: e.orilla_de_fila() } }
+
+/// `SettingsRow` de T3: debajo de sus 32 rem, lo que se toca baja de renglón.
+pub fn LugarProveedor.apila(l: LugarProveedor, e: Estilos) -> bool { e.movil || l.ancho < 440.0 * e.k }
+
+/// Una fila del detalle: el título, lo que se sabe y, contra la derecha, qué se puede hacer.
+priv fn fila_de_proveedor(e: Estilos, clave: str, titulo: str, l: LugarProveedor, controla: bool, mut v: ui.View<Msg>, que: |mut ui.View<Msg>| -> (), control: |mut ui.View<Msg>| -> ()) {
+    let pad = ui.Insets.xy(l.orilla, 12.0)
+    if l.apila(e) {
+        v.col(clave, ui.Box { w: .Fill, gap: 10.0, pad }) { mut v =>
+            v.col("que", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+                v.text_box("titulo", titulo, .Fill, .Hug, e.ajuste)
+                que(mut v)
+            }
+            if controla { v.row("controles", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v => control(mut v) } }
+        }
+        return
+    }
+    v.row(clave, ui.Box { w: .Fill, gap: 16.0, align: .Center, pad }) { mut v =>
+        v.col("que", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+            v.text_box("titulo", titulo, .Fill, .Hug, e.ajuste)
+            que(mut v)
+        }
+        if controla { v.row("controles", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v => control(mut v) } }
+    }
+}
+
+/// Lo que todavía no se puede apretar conserva su forma, apagado: el `disabled:opacity-64` de T3.
+priv fn boton_de_cuenta(e: Estilos, clave: str, texto: str, habilitado: bool, estilo: ui.StyleId, move msg: Msg, mut v: ui.View<Msg>) {
+    if habilitado { v.button_styled(clave, texto, estilo, move msg); return }
+    let base = v.lookup_style(estilo)
+    let quieto = v.style(ui.Style { hover_bg: base.bg, pressed_bg: base.bg, opacity: 0.5, ..base })
+    v.button_styled(clave, texto, quieto, move msg)
+    v.describe(ui.DISABLED, texto)
+}
+
+/// El `ghost` de T3: sin marco, con la tinta del texto.
+priv fn boton_fantasma(e: Estilos, mut v: ui.View<Msg>) -> ui.StyleId { v.style(ui.Style { color: .Some(hex(e.paleta.texto)), ..v.lookup_style(e.tramo) }) }
+
+priv fn copiar_con_icono(e: Estilos, clave: str, dice: str, texto: str, mut v: ui.View<Msg>) {
+    let (cual, tinta) = al_copiar(e, texto)
+    boton_icono(e, clave, cual, tinta, if cual is .Tilde { "Copied" } else { dice }, false, .Copiar { texto: texto.clone() }, mut v)
+}
+
+/// `RedactedSensitiveText`: el correo se destapa al tocarlo.
+priv fn correo_tapado(correo: str) -> str {
+    let out = ""
+    for c in correo.chars() { if c == '@' || c == '.' || c == '-' || c == '_' { std.text.push_scalar(mut out, c) } else { out.push("•") } }
+    out
+}
+
+/// «Signed in as …» con el correo tapado, y lo que siga.
+priv struct RenglonConCorreo { clave: str, antes: str, correo: str, despues: str = "" }
+
+priv fn renglon_con_correo(e: Estilos, r: RenglonConCorreo, visible: bool, ancho: f32, mut v: ui.View<Msg>) {
+    let (antes, despues) = (r.antes.clone(), r.despues.clone())
+    v.row(r.clave, ui.Box { w: .Fill, gap: 4.0, align: .Center }) { mut v =>
+        v.text("antes", antes, e.tenue)
+        let pt = e.pt(12.0, 12.5)
+        let fuente = ui.Font.sized(pt, cara_normal())
+        let usado = v.measure_text(antes, fuente) + v.measure_text(despues, fuente) + 12.0
+        let texto = encajar(if visible { r.correo.clone() } else { correo_tapado(r.correo) }, fuente, pt, std.num.max(48.0f32, ancho - usado), mut v)
+        v.row("correo", ui.Box { w: .Hug, align: .Center, style: e.paso }) { mut v =>
+            v.on_click(prov(.VerCorreo))
+            v.describe(0, if visible { "Click to hide email" } else { "Click to reveal email" })
+            v.text("texto", texto, v.style(ui.Style { hover_color: .Some(hex(e.paleta.texto)), inherit_hover: true, ..v.lookup_style(e.tenue) }))
+        }
+        if !despues.is_empty() { v.text("despues", despues, e.tenue) }
+    }
+}
+
+priv fn progreso_instalacion(s: App, e: Estilos, l: LugarProveedor, mut v: ui.View<Msg>) {
     let p = s.conf.instancia.preparacion
     let animar = s.animar_instalacion()
     let parte = if animar { 0.25f32 } else { std.num.min(p.bajados.to_f32() / p.total.to_f32(), 1.0) }
-    let texto = match p.fase {
+    let ancho = std.num.max(1.0f32, l.ancho - 2.0 * l.orilla)
+    let paso = std.num.min(s.cuadro_giro, 8 - s.cuadro_giro).to_f32()
+    let x = if animar { (ancho - ancho * parte) * paso / 4.0 } else { 0.0 }
+    let via = v.style(ui.Style { radius: 2.0, ..v.lookup_style(e.via) })
+    let lleno = v.style(ui.Style { bg: .Some(hex(e.paleta.acento)), radius: 2.0 })
+    v.col("progreso", ui.Box { w: .Fill, pad: ui.Insets { left: l.orilla, right: l.orilla, bottom: 14.0 } }) { mut v =>
+        v.stack("descarga", ui.Box { w: .Fixed { pt: ancho }, h: .Fixed { pt: 4.0 }, style: via, pad: ui.Insets { left: x } }) { mut v =>
+            if parte > 0.0 { v.rect("lleno", ui.Box { w: .Fixed { pt: ancho * parte }, h: .Fill, style: lleno }) }
+        }
+    }
+}
+
+priv fn PreparacionProveedor.que_instala(p: PreparacionProveedor) -> str {
+    match p.fase {
         "extracting" => "Extracting…",
         "verifying" => "Verifying…",
-        "downloading" if p.total > 0 => "Downloading… ${(parte * 100.0).to_u64()}% (${megas_de_instalacion(p.bajados)} / ${megas_de_instalacion(p.total)} MB)",
+        "downloading" if p.total > 0 => "Downloading… ${(std.num.min(p.bajados.to_f32() / p.total.to_f32(), 1.0) * 100.0).to_u64()}% (${megas_de_instalacion(p.bajados)} / ${megas_de_instalacion(p.total)} MB)",
         "downloading" => "Downloading… ${megas_de_instalacion(p.bajados)} MB",
         _ => "Starting…",
     }
-    v.text_box("progreso", texto, .Fill, .Hug, e.chico)
-    let ancho = std.num.max(1.0f32, e.ancho_detalle() - 2.0 * e.orilla_de_fila())
-    let paso = std.num.min(s.cuadro_giro, 8 - s.cuadro_giro).to_f32()
-    let x = if animar { (ancho - ancho * parte) * paso / 4.0 } else { 0.0 }
-    let via = v.style(ui.Style { radius: 3.0, ..v.lookup_style(e.via) })
-    let lleno = v.style(ui.Style { bg: .Some(hex(e.paleta.acento)), radius: 3.0 })
-    v.stack("descarga", ui.Box { w: .Fixed { pt: ancho }, h: .Fixed { pt: 6.0 }, style: via, pad: ui.Insets { left: x } }) { mut v =>
-        if parte > 0.0 { v.rect("lleno", ui.Box { w: .Fixed { pt: ancho * parte }, h: .Fill, style: lleno }) }
+}
+
+/// `ProviderSetupSection` de T3, solo cuando hay algo que hacer con la instalación.
+priv fn fila_instalacion(s: App, b: EdicionProveedor, p: Proveedor, l: LugarProveedor, e: Estilos, mut v: ui.View<Msg>) -> bool {
+    let estado = b.preparacion
+    let programa = p.programa
+    let baja = estado.instalacion && estado.activa()
+    let propio = !b.escrito("binaryPath").trim().is_empty()
+    let puede = programa.instalar && !propio
+    let quitar = estado.instalacion && estado.puede_quitar && !baja
+    let rehacer = p.instalado && !baja && estado.instalacion && !estado.instalada.is_empty() && !(p.tipo is "codex" | "claudeAgent") && puede
+    if p.instalado && !baja && !quitar && !rehacer { return false }
+    let agente = nombre_de_agente(p.tipo)
+    let recien = estado.instalacion && estado.fase == "succeeded"
+    let detalle = if baja { estado.que_instala() }
+        else if estado.confirmar_quitar { "Remove the downloaded runtime from this computer?" }
+        else if p.instalado { "Installed." }
+        else if recien { "Installed. Loading sign-in options…" }
+        else if !puede { "Check the command path or install the provider on this computer." }
+        else if estado.total > 0 { "${megas_de_instalacion(estado.total)} MB download." }
+        else { "Not installed." }
+    let controla = if baja { !estado.operacion.is_empty() } else { quitar || rehacer || (!p.instalado && !recien && (puede || !programa.documentacion.is_empty())) }
+    let libre = !(estado.esperando && estado.sondeo == 0)
+    fila_de_proveedor(
+        e, "instalacion", "Installation", l, controla, mut v
+        { mut v =>
+            v.text_box("detalle", detalle, .Fill, .Hug, e.tenue)
+            if estado.instalacion && !baja {
+                if !estado.mensaje.is_empty() { v.text_box("estado", estado.mensaje, .Fill, .Hug, if estado.fase == "failed" { e.mal } else { e.tenue }) }
+                if !estado.fallo.is_empty() { v.text_box("fallo", estado.fallo, .Fill, .Hug, e.mal) }
+            }
+        }
+        { mut v =>
+            if baja { boton_de_cuenta(e, "parar", "Cancel", libre, e.boton, preparar(.Cancelar), mut v); return }
+            if estado.confirmar_quitar {
+                v.button_styled("cancelar", "Cancel", e.tramo, prov(.CancelarConfirmacion))
+                v.button_styled("confirmar", "Remove", e.peligro, preparar(.QuitarPrograma))
+                return
+            }
+            if quitar { boton_icono(e, "borrar-programa", .Borrar, .Apagado, "Remove downloaded runtime", false, preparar(.QuitarPrograma), mut v) }
+            if rehacer {
+                let otra = !estado.version.is_empty() && estado.version != estado.instalada
+                boton_de_cuenta(e, "reinstalar", if otra { "Update $agente" } else { "Reinstall $agente" }, libre, e.boton, preparar(.Instalar), mut v)
+            }
+            if p.instalado { return }
+            if puede { boton_de_cuenta(e, "instalar", if estado.fase is "failed" | "cancelled" { "Retry installation" } else { "Install $agente" }, libre, e.boton, preparar(.Instalar), mut v) }
+            else { v.button_styled("docs", "Open docs", e.boton, preparar(.Documentacion)) }
+        }
+    )
+    if baja { progreso_instalacion(s, e, l, mut v) }
+    true
+}
+
+/// El renglón de abajo de `Account`: `accountDescription` de T3.
+priv fn PreparacionProveedor.que_pasa(p: PreparacionProveedor, credenciales: bool) -> str {
+    let conocida = p.tipo is "browser" | "deviceCode" | "credentials" | "terminal"
+    if !conocida && !p.mensaje.is_empty() { return p.mensaje.clone() }
+    match p.fase {
+        "starting" => if credenciales { "Connecting…" } else { "Starting sign-in…" },
+        "verifying" => if credenciales { "Checking credentials and loading models…" } else { "Checking your account…" },
+        _ => match p.tipo {
+            "terminal" => "Complete sign-in in the terminal below.",
+            "credentials" => "Enter your credentials below.",
+            _ => "Finish signing in in your browser.",
+        },
     }
 }
 
-priv fn copiar_preparacion(e: Estilos, clave: str, nombre: str, texto: str, mut v: ui.View<Msg>) {
-    v.button_styled(clave, if e.copiado == texto { "✓ Copied" } else { nombre.clone() }, e.boton, .Copiar { texto: texto.clone() })
+/// `ProviderAuthenticationSection` de T3: una fila, y debajo solo lo que haya que escribir.
+priv fn fila_cuenta(s: App, b: EdicionProveedor, p: Proveedor, l: LugarProveedor, e: Estilos, mut v: ui.View<Msg>) {
+    let estado = b.preparacion
+    let programa = p.programa
+    let activa = estado.activa() && !estado.instalacion
+    let equipo = s.nombre_de_equipo(b.servidor)
+    let credenciales = p.tipo == "antigravity" && b.escrito("authMethod") is "gemini-api-key" | "agent-platform"
+    let entro = p.sesion == "authenticated" || (!estado.instalacion && estado.fase == "succeeded")
+    let salir = programa.salir && p.sesion == "authenticated"
+    let externa = !programa.autenticar || (p.tipo == "acpRegistry" && estado.metodos_conocidos && estado.metodos.is_empty())
+    let buscando = estado.buscando_metodos > 0
+    let libre = (!(estado.esperando && estado.sondeo == 0) || estado.tipo == "terminal") && !buscando
+    let elegir = !activa && !externa && !estado.instalacion && estado.metodos.len() > 1
+    let docs = externa && !entro && !programa.documentacion.is_empty()
+    let comando = externa && !entro && p.tipo == "muse"
+    let controla = if activa { !estado.enlace.is_empty() || !estado.operacion.is_empty() } else { estado.confirmar_salida || salir || !externa || docs || comando }
+    fila_de_proveedor(
+        e, "cuenta", "Account", l, controla, mut v
+        { mut v =>
+            if !activa && entro && !p.correo.is_empty() && !estado.confirmar_salida {
+                let controles: f32 = if l.apila(e) { 0.0 } else { 230.0 * e.k }
+                renglon_con_correo(e, RenglonConCorreo { clave: "detalle", antes: "Signed in as", correo: p.correo.clone() }, b.correo_visible, l.ancho - 2.0 * l.orilla - controles, mut v)
+            } else {
+                let detalle = if activa { estado.que_pasa(credenciales) }
+                    else if estado.confirmar_salida { "Sign out? This stops running threads that share this sign-in." }
+                    else if entro { "Signed in." }
+                    else if buscando { "Discovering sign-in methods…" }
+                    else if comando { "Run muse login on $equipo to sign in." }
+                    else if externa { "Finish setup on $equipo. This provider offers no in-app sign-in." }
+                    else if credenciales { "Connect on $equipo to load models." }
+                    else { "Sign in on $equipo." }
+                v.text_box("detalle", detalle, .Fill, .Hug, e.tenue)
+            }
+            if estado.instalacion { return }
+            if estado.fase == "failed" && !estado.mensaje.is_empty() { v.text_box("estado", estado.mensaje, .Fill, .Hug, e.mal) }
+            if !estado.fallo.is_empty() { v.text_box("fallo", estado.fallo, .Fill, .Hug, e.mal) }
+        }
+        { mut v =>
+            if activa {
+                if !estado.enlace.is_empty() {
+                    boton_de_cuenta(e, "abrir", "Open browser", libre, e.boton, preparar(.Abrir), mut v)
+                    copiar_con_icono(e, "copiar", "Copy sign-in link", estado.enlace, mut v)
+                }
+                if !estado.operacion.is_empty() { boton_de_cuenta(e, "parar", "Cancel", libre, if estado.enlace.is_empty() { e.boton } else { e.tramo }, preparar(.Cancelar), mut v) }
+                return
+            }
+            if estado.confirmar_salida {
+                v.button_styled("cancelar", "Cancel", e.tramo, prov(.CancelarConfirmacion))
+                v.button_styled("confirmar", "Sign out", e.peligro, preparar(.Salir))
+                return
+            }
+            if elegir {
+                let nombre = "Provider default"
+                for m in estado.metodos { if m.0 == b.metodo { nombre = m.1.clone() } }
+                boton_de_lista(e, "metodo", (.None, corto(nombre, 24), b.desplegado == "metodo"), prov(.Desplegar { clave: "metodo" }), mut v)
+            }
+            if !externa {
+                let texto = if entro { "Change account" }
+                    else if estado.fase is "failed" | "cancelled" && !estado.instalacion { if credenciales { "Retry connection" } else { "Retry sign-in" } }
+                    else if credenciales { "Connect" } else { "Sign in" }
+                boton_de_cuenta(e, "entrar", texto, libre && p.instalado, e.boton, preparar(.Ingresar), mut v)
+            }
+            if comando { v.button_styled("copiar-comando", if e.copiado == "muse login" { "Copied" } else { "Copy command" }, e.boton, .Copiar { texto: "muse login" }) }
+            if docs { v.button_styled("docs", "Open docs", e.boton, preparar(.Documentacion)) }
+            if salir { boton_de_cuenta(e, "salir", "Sign out", libre, boton_fantasma(e, mut v), preparar(.Salir), mut v) }
+        }
+    )
+    let abajo = ui.Insets { left: l.orilla, right: l.orilla, bottom: 14.0 }
+    if elegir && b.desplegado == "metodo" {
+        v.col("metodos", ui.Box { w: .Fill, gap: 2.0, pad: abajo }) { mut v =>
+            for j in 0..estado.metodos.len() + 1 {
+                let (id, nombre) = if j == 0 { ("", "Provider default") } else { (estado.metodos[j - 1].0.clone(), estado.metodos[j - 1].1.clone()) }
+                let elegido = id == b.metodo
+                opcion_en_fila(e, "metodo-$id", nombre, elegido, prov(.Metodo { id: id.clone() }), mut v)
+            }
+        }
+    }
+    if activa && (!estado.codigo.is_empty() || estado.terminal is .Some(_) || !estado.entradas.is_empty() || estado.enlaces.len() > 1) {
+        v.col("formulario", ui.Box { w: .Fill, gap: 8.0, pad: abajo }) { mut v => formulario_de_acceso(estado, e, mut v) }
+    }
 }
 
 priv fn formulario_de_acceso(p: PreparacionProveedor, e: Estilos, mut v: ui.View<Msg>) {
-    let ocupado = p.esperando && p.sondeo == 0
-    if p.tipo == "terminal" && p.activa() {
-        v.row("teclas", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
-            for par in [("↑", "\x1b[A"), ("↓", "\x1b[B"), ("Enter", "\r"), ("Tab", "\t"), ("Ctrl+C", "\x03")] {
-                v.button_styled(par.0, par.0, e.boton, preparar(.Tecla { dato: par.1.clone() }))
-            }
+    let libre = !(p.esperando && p.sondeo == 0)
+    if !p.codigo.is_empty() {
+        v.row("codigo", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+            let resaltado = v.style(ui.Style { bg: .Some(e.paleta.encima), radius: 6.0, pad: ui.Insets.xy(8.0, 3.0), ..v.lookup_style(e.codigo) })
+            v.text("antes", "Enter code", e.apagado)
+            v.text("valor", p.codigo, resaltado)
+            v.text("despues", "in your browser.", e.apagado)
+            copiar_con_icono(e, "copiar", "Copy code", p.codigo, mut v)
         }
-        v.key(.Up, ui.Mods {}, preparar(.Tecla { dato: "\x1b[A" }))
-        v.key(.Down, ui.Mods {}, preparar(.Tecla { dato: "\x1b[B" }))
-        v.key(.Tab, ui.Mods {}, preparar(.Tecla { dato: "\t" }))
-        v.key(.Char { ch: 'c' }, ui.Mods { ctrl: true }, preparar(.Tecla { dato: "\x03" }))
-        v.key(.Enter, ui.Mods {}, preparar(.Tecla { dato: "\r" }))
     }
+    if p.tipo == "terminal" { terminal_de_acceso(p, e, mut v); return }
     for i in 0..p.entradas.len() {
         let x = p.entradas[i]
-        v.text_box("etiqueta-$i", x.titulo, .Fill, .Hug, e.apagado)
-        let valor = x.visible()
-        let campo = ui.TextField { value: valor.clone(), selection: x.seleccion, rev: x.revision, read_only: ocupado }
-        v.text_field("acceso-$i", "", campo, e.spec(valor), { move cambio => prov(.Entrada { indice: i, cambio }) })
-        if p.tipo == "terminal" && p.activa() {
-            v.on_key(.Up, ui.Mods {}, preparar(.Tecla { dato: "\x1b[A" }))
-            v.on_key(.Down, ui.Mods {}, preparar(.Tecla { dato: "\x1b[B" }))
-            v.on_key(.Tab, ui.Mods {}, preparar(.Tecla { dato: "\t" }))
-            v.on_key(.Char { ch: 'c' }, ui.Mods { ctrl: true }, preparar(.Tecla { dato: "\x03" }))
-        }
-        v.on_key(.Enter, ui.Mods {}, if p.tipo == "terminal" { preparar(.Tecla { dato: "\r" }) } else { preparar(.Responder) })
+        v.text_box("etiqueta-$i", x.titulo, .Fill, .Hug, e.chico)
+        campo_de_acceso(p, i, "", libre, e, mut v)
     }
-    if !p.entradas.is_empty() {
-        let boton = if p.tipo == "credentials" { "Connect" } else if p.tipo == "terminal" { "Send input" } else { "Continue" }
-        v.button_styled("responder", if ocupado { "Sending…" } else { boton }, if ocupado { e.boton_apagado } else { e.principal }, preparar(.Responder))
+    if p.entradas.is_empty() { return }
+    let credenciales = p.tipo == "credentials"
+    let lleno = credenciales || !p.entradas[0].texto.trim().is_empty()
+    v.row("enviar", ui.Box { w: .Fill, pad: ui.Insets { top: 2.0 } }) { mut v =>
+        boton_de_cuenta(e, "responder", if !libre { "Sending…" } else if credenciales { "Connect" } else { "Continue" }, libre && lleno, e.boton, preparar(.Responder), mut v)
     }
 }
 
-priv fn controles_de_proveedor(s: App, b: EdicionProveedor, p: Proveedor, e: Estilos, mut v: ui.View<Msg>) {
-    let programa = p.programa
-    let estado = b.preparacion
+priv fn campo_de_acceso(p: PreparacionProveedor, i: u64, ayuda: str, libre: bool, e: Estilos, mut v: ui.View<Msg>) {
+    let x = p.entradas[i]
+    let valor = x.visible()
+    let campo = ui.TextField { value: valor.clone(), selection: x.seleccion, rev: x.revision, read_only: !libre }
+    v.text_field("acceso-$i", ayuda, campo, e.spec(valor), { move cambio => prov(.Entrada { indice: i, cambio }) })
+    // En una terminal, Enter espera su turno como cualquier tecla.
+    v.on_key(.Enter, ui.Mods {}, preparar(if p.tipo == "terminal" { .Tecla { dato: "\r" } } else { .Responder }))
+}
+
+/// `ProviderAuthTerminal` de T3: se escribe en ella. En el celular van además las teclas que no tiene y el renglón que abre
+/// el teclado.
+priv fn terminal_de_acceso(p: PreparacionProveedor, e: Estilos, mut v: ui.View<Msg>) {
+    let .Some(t) = p.terminal else { return }
+    // La pantalla no recorta sus puntas: el marco es del mismo color y le deja aire.
+    let fondo = t.pantalla.theme.bg
+    let marco = v.style(ui.Style { bg: .Some(hex(fondo.r.to_u32() * 65536 + fondo.g.to_u32() * 256 + fondo.b.to_u32())), radius: 8.0, border: .Some(e.paleta.borde), border_w: 1.0 })
+    v.col("terminal", ui.Box { w: .Fill, h: .Fixed { pt: ALTO_TERMINAL_DE_ACCESO }, pad: ui.Insets.all(AIRE_DE_TERMINAL), style: marco }) { mut v =>
+        v.stack("pantalla", ui.Box { w: .Fill, h: .Fill }) { mut v => ui.terminal.view_pane(t.pantalla, mut v) }
+        v.on_input { move ev =>
+            // Con Cmd solo se queda lo del portapapeles, como en el cajón.
+            let ajena = !std.os.linux() && ev.mods.cmd && ev.kind is .Key { key, .. } && !(key is .Char { ch } && (ch == 'c' || ch == 'v'))
+            if ajena { .Pass } else { .Send(prov(.Terminal { ev })) }
+        }
+    }
+    if e.movil {
+        v.row("teclas", ui.Box { w: .Fill, gap: 4.0, align: .Center }) { mut v =>
+            let chica = v.style(ui.Style { font: ui.Font.sized(e.pt(12.0, 12.5), cara_media()), pad: ui.Insets.xy(11.0, 10.0), ..v.lookup_style(e.boton) })
+            for par in [("↑", "\x1b[A"), ("↓", "\x1b[B"), ("Enter", "\r"), ("Tab", "\t"), ("Ctrl+C", "\x03")] {
+                v.button_styled(par.0, par.0, chica, preparar(.Tecla { dato: par.1.clone() }))
+            }
+        }
+        if !p.entradas.is_empty() {
+            v.row("linea", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                campo_de_acceso(p, 0, "Terminal input", true, e, mut v)
+                v.button_styled("responder", "Send", e.boton, preparar(.Tecla { dato: "\r" }))
+            }
+        }
+    }
+    for j in 0..p.enlaces.len() {
+        let url = p.enlaces[j]
+        if url == p.enlace { continue }
+        v.row("otro-$j", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+            v.button_styled("abrir", "Open ${corto(anfitrion(url), 22)}", e.boton, preparar(.OtroEnlace { url: url.clone() }))
+            copiar_con_icono(e, "copiar", "Copy link", url, mut v)
+        }
+    }
+}
+
+/// Qué falta para usarlo: instalarlo y entrar, en ese orden.
+priv fn controles_de_proveedor(s: App, b: EdicionProveedor, p: Proveedor, l: LugarProveedor, e: Estilos, mut v: ui.View<Msg>) {
     if !p.prendido { return }
-    if !estado.fallo.is_empty() { v.text_box("fallo", estado.fallo, .Fill, .Hug, e.mal) }
-    if estado.buscando_metodos > 0 || (estado.esperando && !estado.activa()) { v.text("espera", "Checking…", e.apagado); return }
-    if !estado.mensaje.is_empty() && !(estado.instalacion && estado.activa()) { v.text_box("estado", estado.mensaje, .Fill, .Hug, if estado.fase == "failed" { e.mal } else { e.apagado }) }
-    if estado.activa() {
-        if estado.instalacion { progreso_instalacion(s, e, mut v) }
-        else if estado.mensaje.is_empty() {
-            let ayuda = match estado.fase {
-                "starting" => "Starting sign-in…",
-                "verifying" => "Checking your account…",
-                _ if estado.tipo == "credentials" => "Enter your credentials below.",
-                _ if estado.tipo == "terminal" => "Complete sign-in in the terminal below.",
-                _ => "Finish signing in in your browser.",
-            }
-            v.text_box("indicacion", ayuda, .Fill, .Hug, e.apagado)
-        }
-        if !estado.salida.is_empty() {
-            v.scroll("terminal", ui.Box { w: .Fill, max_h: 160.0, style: e.grupo, pad: ui.Insets.all(8.0) }) { mut v =>
-                v.text_box("salida", estado.salida, .Fill, .Hug, e.codigo)
-            }
-            copiar_preparacion(e, "copiar-salida", "Copy output", estado.salida, mut v)
-        }
-        if !estado.codigo.is_empty() {
-            v.text("rotulo-codigo", "Device code", e.tenue)
-            v.row("codigo", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
-                v.text_box("valor", estado.codigo, .Fill, .Hug, e.titulo)
-                copiar_preparacion(e, "copiar", "Copy code", estado.codigo, mut v)
-            }
-        }
-        if !estado.enlace.is_empty() {
-            v.text_box("dominio", "Sign-in URL · ${estado.dominio}", .Fill, .Hug, e.tenue)
-            v.text_box("url", estado.enlace, .Fill, .Hug, e.codigo)
-            v.row("enlace", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
-                v.button_styled("abrir", "Open sign-in page", e.principal, preparar(.Abrir))
-                copiar_preparacion(e, "copiar", "Copy link", estado.enlace, mut v)
-            }
-        }
-        for j in 0..estado.enlaces.len() {
-            let url = estado.enlaces[j]
-            if url == estado.enlace { continue }
-            v.row("otro-$j", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
-                v.button_styled("abrir", "Open ${corto(anfitrion(url), 22)}", e.boton, preparar(.OtroEnlace { url: url.clone() }))
-                copiar_preparacion(e, "copiar", "Copy link", url, mut v)
-            }
-        }
-        formulario_de_acceso(estado, e, mut v)
-        if !estado.operacion.is_empty() { v.button_styled("parar", if estado.instalacion { "Cancel install" } else { "Cancel sign-in" }, e.boton, preparar(.Cancelar)) }
-        return
-    }
-    if estado.confirmar_quitar || estado.confirmar_salida {
-        v.text_box("pregunta", if estado.confirmar_salida { "Sign out? This stops running threads that share this sign-in." } else { "Remove the downloaded runtime from this computer?" }, .Fill, .Hug, e.apagado)
-        v.row("confirmacion", ui.Box { w: .Fill, gap: 8.0, justify: .End }) { mut v =>
-            v.button_styled("cancelar", "Cancel", e.boton, prov(.CancelarConfirmacion))
-            v.button_styled("confirmar", if estado.confirmar_salida { "Sign out" } else { "Remove" }, e.peligro, if estado.confirmar_salida { preparar(.Salir) } else { preparar(.QuitarPrograma) })
-        }
-        return
-    }
-    if estado.instalacion && estado.puede_quitar {
-        v.button_styled("borrar-programa", "Remove downloaded runtime", e.boton, preparar(.QuitarPrograma))
-    }
-    if !p.instalado {
-        if estado.instalacion && estado.fase == "succeeded" {
-            v.text("instalado", "Installed. Loading sign-in options…", e.apagado)
-        } else if programa.instalar && b.escrito("binaryPath").trim().is_empty() {
-            v.button_styled("instalar", if estado.fase is "failed" | "cancelled" { "Retry installation" } else { "Install" }, e.principal, preparar(.Instalar))
-        } else {
-            v.text_box("sin-instalar", "Check the command path or install the provider on this computer.", .Fill, .Hug, e.apagado)
-            if !programa.documentacion.is_empty() { v.button_styled("docs", "Open docs", e.boton, preparar(.Documentacion)) }
-        }
-        return
-    }
-    if estado.instalacion && !estado.instalada.is_empty() && !(p.tipo is "codex" | "claudeAgent") && programa.instalar && b.escrito("binaryPath").trim().is_empty() {
-        let otra = !estado.version.is_empty() && estado.version != estado.instalada
-        v.button_styled("reinstalar", if otra { "Update runtime" } else { "Reinstall" }, e.boton, preparar(.Instalar))
-    }
-    let externa = !programa.autenticar || (p.tipo == "acpRegistry" && estado.metodos_conocidos && estado.metodos.is_empty())
-    let elegir = estado.fase.is_empty() || estado.instalacion || (estado.fase == "succeeded" && !estado.elegir_metodo) || (p.tipo == "acpRegistry" && !estado.metodos_conocidos)
-    let salir = programa.salir && p.sesion == "authenticated"
-    if !estado.instalacion && estado.fase == "succeeded" && p.sesion != "authenticated" { v.text("sesion", "Signed in", e.bien) }
-    if salir || (!externa && elegir) {
-        let ancho = e.ancho_detalle()
-        if ancho <= 350.0 * e.k && salir { v.text("titulo-cuenta", "Account", e.ajuste) }
-        v.row("cuenta", ui.Box { w: .Fill, min_h: 34.0, gap: 6.0, align: .Center }) { mut v =>
-            if ancho > 350.0 * e.k || !salir { v.text_box("titulo", "Account", .Fill, .Hug, e.ajuste) }
-            if !externa && elegir {
-                v.button_styled("cambiar", if p.sesion == "authenticated" { "Switch account…" } else { "Sign in…" }, e.boton, preparar(.Cuenta))
-            }
-            if salir { v.button_styled("salir", "Sign out", e.tramo, preparar(.Salir)) }
-        }
-    }
-    if externa {
-        if p.sesion != "authenticated" {
-            let equipo = s.nombre_de_equipo(b.servidor)
-            let texto = if p.tipo == "muse" { "Run muse login on $equipo to sign in." } else { "Finish setup on $equipo. This provider offers no in-app sign-in." }
-            v.text_box("externo", texto, .Fill, .Hug, e.apagado)
-            if p.tipo == "muse" { copiar_preparacion(e, "copiar-comando", "Copy command", "muse login", mut v) }
-        }
-        if p.sesion != "authenticated" && !programa.documentacion.is_empty() { v.button_styled("docs", "Open docs", e.boton, preparar(.Documentacion)) }
-        return
-    }
-    if elegir { return }
-    if estado.metodos.is_empty() {
-        v.button_styled("entrar", "Sign in", e.boton, preparar(.Entrar { metodo: "" }))
-    } else {
-        for m in estado.metodos {
-            v.row("metodo-${m.0}", ui.Box { w: .Fill, min_h: 40.0, style: e.fila, align: .Center }) { mut v =>
-                v.on_click(preparar(.Entrar { metodo: m.0.clone() }))
-                v.text_box("nombre", m.1, .Fill, .Hug, e.chico)
-            }
-        }
-    }
+    let hubo = fila_instalacion(s, b, p, l, e, mut v)
+    if !p.instalado { return }
+    if !p.programa.autenticar && !p.programa.salir && p.sesion == "authenticated" { return }
+    if hubo { dividir_proveedor(e, "cuenta", mut v) }
+    fila_cuenta(s, b, p, l, e, mut v)
 }

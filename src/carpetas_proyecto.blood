@@ -1,0 +1,211 @@
+/// Las carpetas que hay donde se va a crear un proyecto, debajo del campo que dice dónde: se escribe para filtrarlas y se
+/// entra con las flechas y Enter, o tocándolas. En escritorio la carpeta es de esta computadora y se la lee del disco; en
+/// el celular la cuenta el servidor donde se crea, con lo mismo que usa T3 (`filesystem.browse`).
+namespace t4
+
+/// Lo que se sabe de la carpeta que se está mirando.
+pub struct CarpetasDeAlla {
+    pub servidor: str = ""
+    /// Como está escrita, con la barra al final. Vacía, no hay ninguna que mirar.
+    pub ruta: str = ""
+    /// La ruta entera, si se supo.
+    pub entera: str = ""
+    pub nombres: Vec<str> = []
+    pub trayendo: bool = false
+    /// Por qué no hay lista.
+    pub fallo: str = ""
+    /// Cuál de las filas entra con Enter.
+    pub marcada: Option<u64> = .None
+    pub vuelta: u64 = 0
+    traer: bool = false
+}
+
+priv const NO_SE_ABRE: str = "Can't list this folder"
+
+pub enum ToqueCarpetas { Mover { abajo: bool }, Entrar { nombre: str }, Subir, Confirmar }
+
+/// La carpeta que se mira con ese texto, y lo que se escribió después de su última barra.
+pub fn carpeta_a_mirar(texto: str) -> Option<(str, str)> {
+    let t = texto.trim()
+    if t == "~" { return .Some(("~/", "")) }
+    if !t.starts_with("/") && !t.starts_with("~/") { return .None }
+    let i = t.len()
+    while i > 0 && t.byte(i - 1) != '/' { i -= 1 }
+    .Some((t[0..i].clone(), t[i..t.len()].clone()))
+}
+
+/// La que tiene adentro a esa, o ninguna si es la raíz. `entera` es adónde lleva `~`.
+pub fn carpeta_de_arriba(ruta: str, entera: str) -> Option<str> {
+    let r = if ruta == "~/" { entera.clone() } else { ruta.clone() }
+    while r.len() > 1 && r.ends_with("/") { r = r[0..r.len() - 1].clone() }
+    if r.is_empty() || r == "/" { return .None }
+    let (arriba, _) = carpeta_a_mirar(r)?
+    .Some(arriba)
+}
+
+/// Las que se parecen a lo escrito: primero las que empiezan así. Las ocultas, solo si se escribió el punto.
+pub fn CarpetasDeAlla.parecidas(c: CarpetasDeAlla, filtro: str) -> Vec<str> {
+    let busca = sin_tildes(filtro)
+    let out: Vec<str> = []
+    for k in 0..3u64 {
+        for n in c.nombres {
+            if n.starts_with(".") && !filtro.starts_with(".") { continue }
+            let palabras: [str] = if busca.is_empty() { [] } else { [busca.clone()] }
+            if parecido(sin_tildes(n), "", palabras) == .Some(k) { out.push(n.clone()) }
+        }
+    }
+    out
+}
+
+/// Lo mismo que hace el servidor de T3: las carpetas y los enlaces a carpetas.
+priv fn carpetas_del_disco(ruta: str) -> Option<Vec<str>> needs { std.sys.Fs } {
+    let hay = try { std.sys.Fs.list(ruta)? } catch { std.sys.IoError { .. } => return .None }
+    let out: Vec<str> = []
+    for x in hay {
+        // T3 recorta la ruta de un proyecto: con un espacio al final sería otra.
+        if x.name.trim_end() != x.name { continue }
+        let es = if x.kind is .Symlink { (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(std.path.join(ruta, x.name)))) is .Ok(q) && q.kind is .Dir } else { x.kind is .Dir }
+        if es { out.push(x.name.clone()) }
+    }
+    out.sort_by { a, b => std.text.cmp(a.lower(), b.lower()) }
+    .Some(out)
+}
+
+// --- En la app ---
+
+/// Trae la carpeta que dice el campo, si no es la que ya está.
+pub fn App.mirar_carpetas(mut s: App, de_nuevo: bool) needs { std.sys.Fs } {
+    let vuelta = s.carpetas.vuelta + 1
+    let .Some((ruta, _)) = carpeta_a_mirar(s.carpeta) else { s.carpetas = CarpetasDeAlla { vuelta }; return }
+    let servidor = if s.crea_lejos() { s.donde_crear() } else { "" }
+    if de_nuevo || s.carpetas.ruta != ruta || s.carpetas.servidor != servidor {
+        s.carpetas = CarpetasDeAlla { servidor: servidor.clone(), ruta: ruta.clone(), vuelta }
+        if !s.crea_lejos() {
+            let entera = if ruta.starts_with("~/") { std.path.join(s.casa, ruta[2..ruta.len()].clone()) } else { ruta.clone() }
+            s.carpetas.entera = entera.clone()
+            if carpetas_del_disco(entera) is .Some(xs) { s.carpetas.nombres = xs } else { s.carpetas.fallo = if existe(entera) { NO_SE_ABRE.clone() } else { "New folder" } }
+        } else if servidor.is_empty() || !s.conectada_a(servidor) { s.carpetas.fallo = "Not connected" } else {
+            s.carpetas.trayendo = true
+            s.encargar(servidor, .Preguntar { de: .CarpetasDeAlla { vuelta }, metodo: "filesystem.browse", carga: "{\"partialPath\":${js(ruta)}}" })
+        }
+    }
+    s.marcar_carpeta()
+}
+
+pub fn App.llegaron_carpetas(mut s: App, vuelta: u64, r: Contestacion) {
+    if vuelta != s.carpetas.vuelta || !s.carpetas.trayendo { return }
+    s.carpetas.trayendo = false
+    if !r.error.is_empty() { s.carpetas.fallo = NO_SE_ABRE.clone(); return }
+    let c = std.json.Cursor.new(r.valor)
+    s.carpetas.entera = txt(c, "parentPath")
+    try {
+        let lista = c.field("entries")?
+        while lista.next_elem()? is .Some(x) { s.carpetas.nombres.push(txt(x, "name")) }
+    } catch { std.json.Bad { .. } => { s.carpetas.fallo = NO_SE_ABRE.clone() } }
+    s.marcar_carpeta()
+}
+
+/// Al filtrar, Enter entra en la primera. En el celular se entra tocándolas: la tecla del teclado crea.
+priv fn App.marcar_carpeta(mut s: App) {
+    let (_, filtro) = carpeta_a_mirar(s.carpeta) ?? ("", "")
+    let hay = !s.movil.activo && !filtro.is_empty() && !s.carpetas.parecidas(filtro).is_empty()
+    s.carpetas.marcada = if hay { .Some(if s.carpeta_superior() is .Some(_) { 1 } else { 0 }) } else { .None }
+    s.carpetas.traer = true
+}
+
+priv fn App.carpeta_superior(s: App) -> Option<str> { if s.carpetas.ruta.is_empty() { .None } else { carpeta_de_arriba(s.carpetas.ruta, s.carpetas.entera) } }
+
+/// Las que se ven, sin contar la de arriba.
+pub fn App.carpetas_a_la_vista(s: App) -> Vec<str> {
+    let (_, filtro) = carpeta_a_mirar(s.carpeta) ?? return []
+    s.carpetas.parecidas(filtro)
+}
+
+priv fn App.ir_a_carpeta(mut s: App, ruta: str) needs { std.sys.Fs } {
+    s.carpeta = ruta.clone()
+    s.error_modal = ""
+    s.mirar_carpetas(false)
+    // Se sigue escribiendo donde se estaba.
+    if !s.movil.activo { s.pedir_foco(.Some(campo_carpeta()), false) }
+}
+
+pub fn App.tocar_carpetas(mut s: App, move t: ToqueCarpetas) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    if !(s.modal is .Proyecto) { return }
+    let superior = s.carpeta_superior()
+    let nombres = s.carpetas_a_la_vista()
+    let antes: u64 = if superior is .Some(_) { 1 } else { 0 }
+    match move t {
+        .Mover { abajo } => {
+            let filas = antes + nombres.len()
+            if filas == 0 { return }
+            s.carpetas.marcada = .Some(match s.carpetas.marcada {
+                .None => if abajo { 0 } else { filas - 1 },
+                .Some(i) => if abajo { (i + 1) % filas } else { (i + filas - 1) % filas },
+            })
+            s.carpetas.traer = true
+        },
+        .Subir => if superior is .Some(r) { s.ir_a_carpeta(r) },
+        .Entrar { nombre } => s.ir_a_carpeta("${s.carpetas.ruta}$nombre/"),
+        .Confirmar => match s.carpetas.marcada {
+            .Some(i) if i < antes => if superior is .Some(r) { s.ir_a_carpeta(r) },
+            .Some(i) if i - antes < nombres.len() => s.ir_a_carpeta("${s.carpetas.ruta}${nombres[i - antes]}/"),
+            _ => s.aplicar(.CrearProyecto),
+        },
+    }
+}
+
+priv fn campo_carpeta() -> ui.Id { ui.key("raiz").child("nuevo-proyecto").child("centro").child("panel").child("cuerpo").child("carpeta") }
+
+/// Deja a la vista la marcada.
+pub fn App.acompanar_carpetas(mut s: App, mut escena: ui.Scene<Msg>) -> bool {
+    if !(s.modal is .Proyecto) || !s.carpetas.traer { return false }
+    let lista = ui.key("raiz").child("nuevo-proyecto").child("centro").child("panel").child("cuerpo").child("carpetas")
+    let caja = escena.rect_of(lista) ?? return false
+    let rango = escena.scroll_range_for(lista.bits) ?? return false
+    s.carpetas.traer = false
+    let falta = 0.0 - escena.scroll_of(lista)
+    if s.carpetas.marcada is .Some(i) {
+        let r = escena.rect_of(lista.child("f-$i")) ?? return false
+        falta = if r.y < caja.y + 4.0 { r.y - caja.y - 4.0 } else if r.y + r.h > caja.y + caja.h - 4.0 { r.y + r.h - caja.y - caja.h + 4.0 } else { 0.0 }
+    }
+    if std.f32.abs(falta) < 0.5 { return false }
+    let ahora = escena.now_ns
+    escena.eph.scroll_by(lista, falta, rango.most, ahora)
+}
+
+// --- Cómo se ve ---
+
+priv fn carp(move t: ToqueCarpetas) -> Msg { .Carpetas { toque: t } }
+
+/// Siempre del mismo alto: al entrar y salir la ventana no salta.
+priv fn lista_de_carpetas(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    if e.apretado() || s.carpetas.ruta.is_empty() { return }
+    let c = s.carpetas
+    let nombres = s.carpetas_a_la_vista()
+    let superior = s.carpeta_superior()
+    let alto: f32 = if e.movil { 44.0 } else { 30.0 }
+    let caja = v.style(ui.Style { bg: .Some(e.paleta.fondo), border: .Some(e.paleta.borde), border_w: 1.0, radius: 10.0, pad: ui.Insets.all(4.0), clip_children: true })
+    v.scroll("carpetas", ui.Box { w: .Fill, h: .Fixed { pt: (if e.movil { 3.5 } else { 5.5 }) * alto + 8.0 }, style: caja }) { mut v =>
+        let i: u64 = 0
+        if superior is .Some(_) {
+            fila_de_carpeta(e, i, (.CarpetaSuperior, ".."), alto, c.marcada == .Some(i), carp(.Subir), mut v)
+            i += 1
+        }
+        for n in nombres {
+            fila_de_carpeta(e, i, (.Carpeta, n.clone()), alto, c.marcada == .Some(i), carp(.Entrar { nombre: n.clone() }), mut v)
+            i += 1
+        }
+        if nombres.is_empty() {
+            let dice = if c.trayendo { "Loading…" } else if !c.fallo.is_empty() { c.fallo.clone() } else if c.nombres.is_empty() { "No folders here" } else { "No matching folders" }
+            v.text_box("nada", dice, .Fill, .Hug, v.style(ui.Style { pad: ui.Insets.xy(8.0, 7.0), ..v.lookup_style(e.tenue) }))
+        }
+    }
+}
+
+priv fn fila_de_carpeta(e: Estilos, i: u64, que: (Icono, str), alto: f32, marcada: bool, move msg: Msg, mut v: ui.View<Msg>) {
+    v.row("f-$i", ui.Box { w: .Fill, h: .Fixed { pt: alto }, gap: 8.0, align: .Center, style: if marcada { e.fila_elegida } else { e.fila } }) { mut v =>
+        v.on_click(msg)
+        icono(e, "icono", que.0, .Apagado, 16.0, mut v)
+        v.text_box("nombre", que.1, .Fill, .Hug, e.chico)
+    }
+}

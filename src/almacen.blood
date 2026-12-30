@@ -30,6 +30,8 @@ pub fn ProyectoLocal.clave(p: ProyectoLocal) -> str { clave_de(p.servidor, p.id)
     pub nombre: str
     /// Las otras que se conocen.
     pub rutas: Vec<Ruta> = []
+    /// Si se llega por un túnel de SSH, a dónde va (`DestinoSsh.texto`): su dirección es una de esta computadora.
+    pub ssh: str = ""
 }
 
 /// La lista de un servidor tal como estaba en `marca`.
@@ -271,6 +273,8 @@ pub fn Almacen.guardar_servidor(mut a: Almacen, s: Servidor) needs { std.sys.Fs 
             """
             [bsqlite.OwnedVal.text(s.id), bsqlite.OwnedVal.text(s.direccion), bsqlite.OwnedVal.text(s.nombre), .Int(orden)]
         )?
+        let _ = db.exec_params("DELETE FROM ajustes WHERE clave = ?", [bsqlite.OwnedVal.text("ssh:${s.id}")])?
+        if !s.ssh.is_empty() { let _ = db.exec_params("INSERT INTO ajustes (clave, valor) VALUES (?, ?)", [bsqlite.OwnedVal.text("ssh:${s.id}"), bsqlite.OwnedVal.text(s.ssh)])? }
         let _ = db.exec_params("DELETE FROM rutas WHERE servidor = ?", [bsqlite.OwnedVal.text(s.id)])?
         for r in s.rutas {
             let _ = db.exec_params(
@@ -289,6 +293,8 @@ pub fn Almacen.servidores(mut a: Almacen) -> Vec<Servidor> needs { std.sys.Fs } 
     for i in 0..otras.len() {
         for s in mut todos { if s.id == celda(otras, i, 0) { s.rutas.push(Ruta { direccion: celda(otras, i, 1), aprendida: celda(otras, i, 2) == "1" }) } }
     }
+    // Con los ajustes rotos, las computadoras se leen igual: eso ya se avisa al leerlos.
+    for s in mut todos { s.ssh = (a.ajuste("ssh:${s.id}") ?? .None) ?? "" }
     todos
 }
 
@@ -298,6 +304,7 @@ pub fn Almacen.olvidar_servidor(mut a: Almacen, id: str) needs { std.sys.Fs } fa
         for tabla in ["equipos WHERE id", "rutas WHERE servidor", "listas WHERE servidor", "filas WHERE servidor", "vistas WHERE servidor", "skills_sync WHERE servidor", "proyectos_logicos WHERE servidor", "continuidad WHERE servidor"] {
             let _ = db.exec_params("DELETE FROM $tabla = ?", [bsqlite.OwnedVal.text(id)])?
         }
+        let _ = db.exec_params("DELETE FROM ajustes WHERE clave = ?", [bsqlite.OwnedVal.text("ssh:$id")])?
     }?
 }
 

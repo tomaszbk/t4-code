@@ -89,6 +89,8 @@ static void revisar_ventana(void) {
 // a su delegado, que es de Blood: alcanza con agregarle los métodos que no tiene. Ver docs/parches-blood.md.
 
 static NSData *soltado;
+// Hay archivos que se pueden soltar arriba de la ventana.
+static int32_t arrastran;
 
 static NSArray<NSURL *> *archivos_de(id<NSDraggingInfo> d) {
     return [d.draggingPasteboard readObjectsForClasses:@[NSURL.class] options:@{NSPasteboardURLReadingFileURLsOnlyKey: @YES}];
@@ -96,13 +98,18 @@ static NSArray<NSURL *> *archivos_de(id<NSDraggingInfo> d) {
 
 static NSDragOperation al_entrar(id yo, SEL cual, id<NSDraggingInfo> d) {
     (void)yo; (void)cual;
-    return (d.draggingSourceOperationMask & NSDragOperationCopy) && archivos_de(d).count ? NSDragOperationCopy : NSDragOperationNone;
+    arrastran = (d.draggingSourceOperationMask & NSDragOperationCopy) && archivos_de(d).count;
+    return arrastran ? NSDragOperationCopy : NSDragOperationNone;
 }
+
+// Se fueron de la ventana, o se terminó en cualquier otro lado.
+static void al_salir(id yo, SEL cual, id<NSDraggingInfo> d) { (void)yo; (void)cual; (void)d; arrastran = 0; }
 
 static BOOL al_preparar(id yo, SEL cual, id<NSDraggingInfo> d) { (void)yo; (void)cual; (void)d; return YES; }
 
 static BOOL al_soltar(id yo, SEL cual, id<NSDraggingInfo> d) {
     (void)yo; (void)cual;
+    arrastran = 0;
     NSMutableString *lista = [NSMutableString new];
     // Finder puede dar una referencia al archivo en vez de su ruta.
     for (NSURL *u in archivos_de(d)) [lista appendFormat:@"%@\n", (u.filePathURL ?: u).absoluteString];
@@ -118,10 +125,14 @@ static void recibir_archivos(NSWindow *w) {
     char entrar[32];
     snprintf(entrar, sizeof entrar, "%s@:@", @encode(NSDragOperation));
     class_addMethod(c, @selector(draggingEntered:), (IMP)al_entrar, entrar);
+    class_addMethod(c, @selector(draggingExited:), (IMP)al_salir, "v@:@");
+    class_addMethod(c, @selector(draggingEnded:), (IMP)al_salir, "v@:@");
     class_addMethod(c, @selector(prepareForDragOperation:), (IMP)al_preparar, "B@:@");
     class_addMethod(c, @selector(performDragOperation:), (IMP)al_soltar, "B@:@");
     [w registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
 }
+
+int32_t t4_mac_arrastran(void) { return arrastran; }
 
 // Si no entra todo, van los primeros renglones enteros.
 uint64_t t4_mac_soltado(uint8_t *sale, uint64_t entra) {

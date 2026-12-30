@@ -86,7 +86,7 @@ pub fn App.mandos(s: App) -> Vec<FilaDeMando> {
     ]
     for a in acciones {
         if !a.3 { continue }
-        let detalle = if a.0 is .Gesto { cual } { cual.tecla(std.os.linux()) } else { "" }
+        let detalle = if a.0 is .Gesto { cual } { s.tecla(cual) } else { "" }
         todas.push(FilaDeMando { clave: a.2.clone(), grupo: .Acciones, icono: a.1, dice: a.2.clone(), detalle, mando: a.0.clone() })
         // Junto a la de la terminal; sin buscarla, solo si ya está abierta.
         if a.0 is .Gesto { cual: .Terminal } && (busca || s.consola.abierta()) && s.entra_otra_terminal() { todas.push(FilaDeMando { clave: "terminal-nueva", grupo: .Acciones, icono: .Terminal, dice: "New terminal tab", alias: "shell", mando: .TerminalNueva }) }
@@ -94,10 +94,10 @@ pub fn App.mandos(s: App) -> Vec<FilaDeMando> {
     if busca && !s.movil.activo && !s.conf.abierto && s.pagina is .Chat && !s.borrador_de.is_empty() {
         if s.voz.fase is .Cerrada || s.voz.dictado {
             let que = if s.voz.fase is .Grabando { "Finish dictation" } else { "Dictate into draft" }
-            todas.push(FilaDeMando { clave: "dictado", grupo: .Acciones, icono: .Microfono, dice: que, alias: "voice microphone dictation", detalle: Gesto.Dictar.tecla(std.os.linux()), mando: .Gesto { cual: .Dictar } })
+            todas.push(FilaDeMando { clave: "dictado", grupo: .Acciones, icono: .Microfono, dice: que, alias: "voice microphone dictation", detalle: s.tecla(.Dictar), mando: .Gesto { cual: .Dictar } })
         }
         if !s.voz.dictado {
-            todas.push(FilaDeMando { clave: "anotar", grupo: .Acciones, icono: .Lapiz, dice: "Voice notes and drawing", alias: "hex freefall annotate screen desktop", detalle: Gesto.Anotar.tecla(std.os.linux()), mando: .Gesto { cual: .Anotar } })
+            todas.push(FilaDeMando { clave: "anotar", grupo: .Acciones, icono: .Lapiz, dice: "Voice notes and drawing", alias: "hex freefall annotate screen desktop", detalle: s.tecla(.Anotar), mando: .Gesto { cual: .Anotar } })
         }
     }
     if busca && s.abierto() is .Some(h) {
@@ -119,7 +119,7 @@ pub fn App.mandos(s: App) -> Vec<FilaDeMando> {
             if s.es_suelto(p) { continue }
             todas.push(FilaDeMando { clave: "proyecto-${p.clave()}", grupo: .Proyectos, icono: .Carpeta, dice: p.titulo.clone(), detalle: s.apodo_de_proyecto(p), mando: .Proyecto { servidor: p.servidor.clone(), id: p.id.clone() } })
         }
-        for x in SECCIONES_DE_AJUSTES { todas.push(FilaDeMando { clave: "ajustes-${x.nombre()}", grupo: .Ajustes, icono: x.icono(), dice: x.nombre(), alias: "settings ${nombre_de_ajuste(x)}", mando: .Seccion { cual: x } }) }
+        for x in secciones_de_ajustes(s.movil.activo) { todas.push(FilaDeMando { clave: "ajustes-${x.nombre()}", grupo: .Ajustes, icono: x.icono(), dice: x.nombre(), alias: "settings ${nombre_de_ajuste(x)}", mando: .Seccion { cual: x } }) }
         let temas: [(Tema, Icono, str); 3] = [(.Sistema, .Equipo, "Theme: System"), (.Claro, .Sol, "Theme: Light"), (.Oscuro, .Luna, "Theme: Dark")]
         for t in temas { todas.push(FilaDeMando { clave: t.2.clone(), grupo: .Ajustes, icono: t.1, dice: t.2.clone(), mando: .Tema { cual: t.0 } }) }
     }

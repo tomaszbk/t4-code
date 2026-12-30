@@ -104,3 +104,26 @@ pub fn opciones_de_tarea(s: App, e: Estilos, lista: ListaTarea, entra: f32, mut 
         }
     }
 }
+
+/// Como nextLocalHour de T3: la siguiente hora en punto, incluso al cambiar de día.
+priv fn proxima_hora(movil: Option<i64>) -> SelectorFecha needs { std.sys.Clock } {
+    let ahora = std.sys.Clock.wall()
+    let f = SelectorFecha.de(ahora, movil)
+    for _ in 0..24 {
+        f.minuto = (f.minuto / 60 + 1) % 24 * 60
+        if f.minuto == 0 { f.fecha = std.time.add_days(f.fecha, 1) }
+        f.resolver(movil)
+        if f.valido && f.instante() is .Some(t) && t > ahora { break }
+    }
+    f
+}
+
+/// Editar el nombre o volver al minuto original conserva incluso los segundos del servidor.
+pub fn SelectorFecha.para_tarea(f: SelectorFecha, anterior: str, movil: Option<i64>) -> str needs { std.sys.Clock } {
+    if !f.valido { return "" }
+    if instante_de_tarea(anterior) is .Some(t) {
+        let antes = SelectorFecha.de(t, movil)
+        if antes.fecha == f.fecha && antes.minuto == f.minuto { return anterior.clone() }
+    }
+    iso_de_t3(f.instante() ?? return "")
+}

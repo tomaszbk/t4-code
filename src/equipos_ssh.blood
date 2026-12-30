@@ -1,0 +1,480 @@
+/// Entrar a una computadora por SSH, con lo que la persona ya tiene en `~/.ssh`. Es lo que hace el escritorio de T3
+/// (`packages/ssh/src/tunnel.ts`): por SSH se usa el T3 que esté corriendo allá, o se lo abre, se le pide un código de un
+/// solo uso y se lleva su puerto hasta acá con un túnel. T3 no ofrece nada de esto desde el servidor: lo hace cada app.
+///
+/// El túnel es un `ssh -N` aparte, que se cierra solo cuando T4 se cierra. Mientras esté, la computadora es una más, con una
+/// dirección de acá; si se corta, se lo vuelve a abrir. T4 no pide contraseñas: hace falta una clave o el agente de SSH.
+namespace t4
+
+/// A dónde se entra. `puerto` en cero es el que diga la configuración.
+@derive(Eq, Show) pub struct DestinoSsh { pub host: str, pub usuario: str = "", pub puerto: u64 = 0 }
+
+/// Una de `~/.ssh/config`. Lo que no dice queda vacío.
+@derive(Eq, Show) pub struct EquipoSsh { pub alias: str, pub host: str = "", pub usuario: str = "", pub puerto: u64 = 0 }
+
+/// `conocido` es una ya vinculada a la que hay que abrirle el túnel de nuevo.
+pub struct PedidoSsh { pub programa: str, pub destino: DestinoSsh, pub conocido: Option<Servidor> = .None }
+
+/// Un túnel abierto: el proceso de SSH, y el puerto de acá para reconocerlo antes de cerrarlo.
+@derive(Eq) pub struct Tunel { pub id: str, pub pid: u64, pub puerto: u64 }
+
+pub enum ResultadoSsh { Listo { servidor: Servidor, tunel: Option<Tunel> }, No { id: str, motivo: str } }
+
+pub enum ToqueSsh { Pestana { si: bool }, Host { texto: str }, Usuario { texto: str }, Puerto { texto: str }, Mover { abajo: bool }, Elegir { alias: str }, Conectar }
+
+/// Lo del diálogo, y los túneles que hay.
+pub struct PanelSsh {
+    pub abierto: bool = false
+    pub host: str = ""
+    pub usuario: str = ""
+    pub puerto: str = ""
+    pub hallados: Vec<EquipoSsh> = []
+    pub marcado: Option<u64> = .None
+    pub tuneles: Vec<Tunel> = []
+    /// A cuáles se les está abriendo de nuevo, y cuándo se intentó por última vez con cada una.
+    pub reabriendo: Vec<str> = []
+    pub intentos: Vec<(str, u64)> = []
+}
+
+// --- El destino ---
+
+pub fn DestinoSsh.texto(d: DestinoSsh) -> str { "${d.host}\t${d.usuario}\t${d.puerto}" }
+
+pub fn destino_guardado(texto: str) -> Option<DestinoSsh> {
+    let c = texto.split("\t")
+    if c.len() != 3 || c[0].is_empty() { return .None }
+    .Some(DestinoSsh { host: c[0].clone(), usuario: c[1].clone(), puerto: std.text.parse_u64(c[2]) ?? 0 })
+}
+
+/// Lo que se le pasa a `ssh`. Con el alias, él lee lo demás de la configuración.
+priv fn DestinoSsh.quien(d: DestinoSsh) -> str { if d.usuario.is_empty() { d.host.clone() } else { "${d.usuario}@${d.host}" } }
+
+pub fn EquipoSsh.dice(x: EquipoSsh) -> str {
+    let host = if x.host.is_empty() { x.alias.clone() } else { x.host.clone() }
+    let puerto = if x.puerto == 0 || x.puerto == 22 { "" } else { ":${x.puerto}" }
+    "${if x.usuario.is_empty() { "" } else { "${x.usuario}@" }}$host$puerto"
+}
+
+/// Ni una opción de `ssh` disfrazada de nombre, ni algo que no sea un nombre.
+priv fn nombre_ssh_valido(t: str) -> bool {
+    if t.is_empty() || t.len() > 255 || t.starts_with("-") { return false }
+    for b in std.bytes.of_str(t) { if b <= 32 || b == 127 || b is '"' | '\'' | '\\' | '`' | '$' | ';' | '|' | '&' | '<' | '>' | '(' | ')' { return false } }
+    true
+}
+
+/// Lo escrito a mano: `devbox`, `ana@10.0.0.4:2222`, `[::1]:22` o `ssh://ana@devbox`. Los otros dos campos mandan.
+pub fn leer_destino_ssh(host: str, usuario: str, puerto: str) -> Result<DestinoSsh, str> {
+    let h = host.trim()
+    if h.lower().starts_with("ssh://") {
+        h = h[6..h.len()].clone()
+        if h.ends_with("/") { h = h[0..h.len() - 1].clone() }
+    }
+    let d = DestinoSsh { host: "", usuario: usuario.trim() }
+    let partes = h.split("@")
+    if partes.len() > 1 {
+        h = partes[partes.len() - 1].clone()
+        if d.usuario.is_empty() { d.usuario = std.text.join([partes[i].clone() for i in 0..partes.len() - 1], "@") }
+    }
+    let suyo = ""
+    if h.starts_with("[") {
+        let (dentro, resto) = cortar_en(h[1..h.len()].clone(), "]")
+        h = dentro
+        if resto.starts_with(":") { suyo = resto[1..resto.len()].clone() }
+    } else {
+        let c = h.split(":")
+        if c.len() == 2 { h = c[0].clone(); suyo = c[1].clone() }
+    }
+    if h.is_empty() { return .Err("Write an SSH host or alias") }
+    if !nombre_ssh_valido(h) || (!d.usuario.is_empty() && !nombre_ssh_valido(d.usuario)) { return .Err("That is not a valid SSH host") }
+    d.host = h
+    let p = if puerto.trim().is_empty() { suyo } else { puerto.trim() }
+    if !p.is_empty() {
+        d.puerto = std.text.parse_u64(p) ?? 0
+        if d.puerto == 0 || d.puerto > 65_535 { return .Err("The port must be between 1 and 65535") }
+    }
+    .Ok(d)
+}
+
+// --- ~/.ssh/config ---
+
+/// La clave de un renglón, en minúsculas, y lo que sigue. OpenSSH acepta un signo igual en el medio y comillas.
+priv fn renglon_ssh(linea: str) -> Option<(str, Vec<str>)> {
+    let t = linea.trim()
+    if t.is_empty() || t.starts_with("#") { return .None }
+    let i: u64 = 0
+    while i < t.len() && !(t.byte(i) is ' ' | '\t' | '=') { i += 1 }
+    let clave = t[0..i].lower()
+    let resto = t[i..t.len()].trim()
+    if resto.starts_with("=") { resto = resto[1..resto.len()].trim() }
+    let out: Vec<str> = []
+    let palabra = ""
+    let entre = false
+    for c in resto.chars() {
+        if c == '"' { entre = !entre; continue }
+        if !entre && (c == ' ' || c == '\t') {
+            if !palabra.is_empty() { out.push(palabra.clone()); palabra = "" }
+            continue
+        }
+        // Un comentario solo empieza donde empieza una palabra.
+        if !entre && c == '#' && palabra.is_empty() { break }
+        std.text.push_scalar(mut palabra, c + 0)
+    }
+    if !palabra.is_empty() { out.push(palabra) }
+    .Some((clave, out))
+}
+
+/// Las que tienen nombre propio: un patrón como `*` no es una computadora. Vale lo primero que se dice de cada una.
+pub fn leer_config_ssh(lineas: [str]) -> Vec<EquipoSsh> {
+    let out: Vec<EquipoSsh> = []
+    let de: Vec<str> = []
+    for l in lineas {
+        let (clave, args) = renglon_ssh(l) ?? continue
+        if clave == "match" { de = []; continue }
+        if clave == "host" {
+            de = [a.clone() for a in args if nombre_ssh_valido(a) && !a.contains("*") && !a.contains("?") && !a.starts_with("!")]
+            for a in de {
+                let esta = false
+                for x in out { if x.alias == a { esta = true } }
+                if !esta { out.push(EquipoSsh { alias: a.clone() }) }
+            }
+            continue
+        }
+        if args.len() != 1 { continue }
+        for x in mut out {
+            if !de.contains(x.alias) { continue }
+            if clave == "hostname" && x.host.is_empty() { x.host = args[0].replace("%h", x.alias) }
+            else if clave == "user" && x.usuario.is_empty() { x.usuario = args[0].clone() }
+            else if clave == "port" && x.puerto == 0 { x.puerto = std.text.parse_u64(args[0]) ?? 0 }
+        }
+    }
+    out
+}
+
+/// Los renglones de ese archivo, con los de cada `Include` en su lugar.
+priv fn lineas_ssh(casa: str, ruta: str, mut vistos: Vec<str>) -> Vec<str> needs { std.sys.Fs } {
+    if vistos.contains(ruta) || vistos.len() >= 64 { return [] }
+    vistos.push(ruta.clone())
+    let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(ruta)) ?? return []
+    if !(st.kind is .File) || st.len > 1_048_576 { return [] }
+    let out: Vec<str> = []
+    for l in (texto_de(ruta) ?? "").lines() {
+        let incluye: Vec<str> = if renglon_ssh(l) is .Some((clave, args)) && clave == "include" { args.clone() } else { [] }
+        if incluye.is_empty() { out.push(l.clone()); continue }
+        for a in incluye {
+            let entera = if a.starts_with("~/") { "$casa/${a[2..a.len()]}" } else if a.starts_with("/") { a.clone() } else { "$casa/.ssh/$a" }
+            for r in rutas_de_patron(entera) { for x in lineas_ssh(casa, r, mut vistos) { out.push(x.clone()) } }
+        }
+    }
+    out
+}
+
+/// Un asterisco en el nombre del archivo, que es como se usa (`config.d/*`).
+priv fn rutas_de_patron(patron: str) -> Vec<str> needs { std.sys.Fs } {
+    if !patron.contains("*") { return [patron.clone()] }
+    let carpeta = std.path.parent(patron) ?? return []
+    let nombre = nombre_de(patron)
+    let (antes, despues) = cortar_en(nombre, "*")
+    if carpeta.contains("*") || despues.contains("*") { return [] }
+    let out: Vec<str> = []
+    for x in std.sys.Fs.list(carpeta) ?? [] {
+        if x.name.len() >= antes.len() + despues.len() && x.name.starts_with(antes) && x.name.ends_with(despues) && (!x.name.starts_with(".") || antes.starts_with(".")) { out.push("$carpeta/${x.name}") }
+    }
+    out.sort_by { a, b => std.text.cmp(a, b) }
+    out
+}
+
+pub fn equipos_de_ssh(casa: str) -> Vec<EquipoSsh> needs { std.sys.Fs } {
+    if casa.is_empty() { return [] }
+    let vistos: Vec<str> = []
+    leer_config_ssh(lineas_ssh(casa, "$casa/.ssh/config", mut vistos))
+}
+
+// --- En el taller ---
+
+/// Antes de `T3_REMOTO`: si allá no hay un T3 andando se lo abre, y si no está se lo instala con su instalador, que es lo
+/// que hace T3. Sin `nohup`: en macOS falla adentro de una sesión de SSH. Lo que venga antes de la marca lo pudo escribir el
+/// perfil de esa persona.
+priv const ABRIR_T3_REMOTO: str = r#"h=${T3CODE_HOME:-$HOME/.t3}
+f="$h/userdata/server-runtime.json"
+export T3CODE_HOME="$h" PATH="$h/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+vivo() { [ -f "$f" ] && p=$(sed -n 's/.*"pid": *\([0-9][0-9]*\).*/\1/p' "$f") && [ -n "$p" ] && kill -0 "$p" 2>/dev/null; }
+if ! vivo; then
+  if ! command -v t3 >/dev/null 2>&1; then
+    mkdir -p "$h/bin"
+    g=$(curl -fsSL https://t3.codes/install.sh 2>/dev/null || wget -qO- https://t3.codes/install.sh 2>/dev/null)
+    [ -n "$g" ] && printf '%s\n' "$g" | T3CODE_INSTALL_BIN_DIR="$h/bin" NO_COLOR=1 sh >/dev/null 2>&1
+    command -v t3 >/dev/null 2>&1 || { echo "T3 Code could not be installed there." >&2; exit 4; }
+  fi
+  ( trap '' HUP; exec t3 serve --no-browser --host 127.0.0.1 --base-dir "$h" ) </dev/null >/dev/null 2>&1 &
+  i=0
+  while ! vivo && [ "$i" -lt 60 ]; do sleep 1; i=$((i+1)); done
+  vivo || { echo "T3 Code did not start there." >&2; exit 4; }
+fi
+echo; echo t4-ssh
+"#
+
+/// `ssh` sin padre, y al lado quien lo cierra cuando ya no está T4. Devuelve el número de `ssh`.
+priv const TUNEL: str = r#"padre=$1; shift
+"$@" </dev/null >/dev/null 2>&1 &
+p=$!
+( while kill -0 "$padre" 2>/dev/null && kill -0 "$p" 2>/dev/null; do sleep 1; done; kill "$p" 2>/dev/null ) </dev/null >/dev/null 2>&1 &
+echo "$p""#
+
+priv fn para_shell(t: str) -> str { "'${t.replace("'", "'\\''")}'" }
+
+/// Las opciones de T3, sin preguntar nada: acá no hay dónde contestar.
+priv fn DestinoSsh.argumentos(d: DestinoSsh, programa: str) -> Vec<str> {
+    let out: Vec<str> = [programa.clone()]
+    for o in ["BatchMode=yes", "ConnectTimeout=10", "RemoteCommand=none", "RequestTTY=no"] { out.push("-o"); out.push(o.clone()) }
+    if d.puerto > 0 { out.push("-p"); out.push("${d.puerto}") }
+    out
+}
+
+/// Lo que dijo `ssh` al fallar, en una frase que ayude.
+pub fn motivo_de_ssh(d: DestinoSsh, dijo: str) -> str {
+    let quien = d.quien()
+    let orden = "ssh ${if d.puerto > 0 { "-p ${d.puerto} " } else { "" }}$quien"
+    if dijo.contains("HOST IDENTIFICATION HAS CHANGED") { return "The host key of $quien changed since you trusted it. Only if you expect that, remove the old one with ssh-keygen -R and run $orden in a terminal." }
+    if dijo.contains("Host key verification failed") { return "SSH doesn't know $quien yet. Run $orden in a terminal, check its fingerprint, then try again." }
+    if dijo.contains("Permission denied") { return "SSH could not sign in to $quien. T4 uses your SSH keys and agent, not passwords: check that $orden works without asking for one." }
+    let ultima = ""
+    for l in dijo.lines() { if !l.trim().is_empty() { ultima = l.trim() } }
+    if ultima.is_empty() { "SSH could not connect to $quien." } else { corto(ultima, 200) }
+}
+
+/// Dónde escucha el T3 de allá y, con `codigo`, uno para entrar.
+priv fn t3_por_ssh(programa: str, d: DestinoSsh, codigo: bool) -> Result<(str, str), str> needs { std.sys.Process } {
+    let args = d.argumentos(programa)
+    args.push(d.quien())
+    // Del otro lado lo lee un shell: va todo entre comillas.
+    args.push("sh -c ${para_shell("$ABRIR_T3_REMOTO$T3_REMOTO")} t4 ${if codigo { "code" } else { "port" }}")
+    let cmd = std.sys.command(args[0])
+    for i in 1..args.len() { std.sys.arg(mut cmd, args[i]) }
+    // La primera vez puede tener que bajar T3.
+    std.sys.timeout(mut cmd, 300_000_000_000)
+    let r = try { std.sys.Process.run_status(cmd)? } catch { std.sys.IoError { .. } => return .Err("Could not run ssh on ${esta_computadora()}.") }
+    if r.timed_out { return .Err("${d.quien()} took too long to answer.") }
+    if !(r.status is .Code { code: 0 }) { return .Err(motivo_de_ssh(d, r.stderr)) }
+    let (corriendo, resto) = cortar_en(cortar_en(r.stdout, "\nt4-ssh\n").1.trim(), "\n")
+    let .Some(c) = leer_corriendo(corriendo) else { return .Err("T3 Code there did not say where it listens.") }
+    let dado = if codigo { txt(std.json.Cursor.new(resto.trim()), "credential").trim() } else { "" }
+    if codigo && dado.is_empty() { return .Err("T3 Code there issued no pairing code.") }
+    .Ok((cortar_en(c.origen, "://").1, dado))
+}
+
+/// Uno libre; el de la vez anterior, si nadie lo tomó: así la dirección no cambia.
+priv fn puerto_libre(antes: u64) -> u64 needs { std.sys.Net } {
+    for p in [antes, 0] {
+        if p > 65_535 { continue }
+        let fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(p.to_u16()), std.sys.ListenOptions {}) ?? continue
+        let dado = std.sys.Net.local_port(fd) ?? 0
+        std.sys.Net.close_quiet(move fd)
+        if dado > 0 { return dado.to_u64() }
+    }
+    0
+}
+
+priv fn puerto_de(direccion: str) -> u64 { std.text.parse_u64(cortar_en(cortar_en(direccion, "://").1, ":").1) ?? 0 }
+
+/// Falso si ya no estaba, o si con su número hay otro proceso, que no se toca.
+pub fn cerrar_tunel(t: Tunel) -> bool needs { std.sys.Process } {
+    let args = salida_de(["/bin/ps", "-ww", "-o", "args=", "-p", "${t.pid}"], 5) ?? return false
+    if t.pid <= 1 || !args.contains("127.0.0.1:${t.puerto}:") { return false }
+    try { std.sys.Process.kill(t.pid, 15)?; true } catch { std.os.Errno { .. } => false }
+}
+
+/// Lleva `alla` (`127.0.0.1:3773`) hasta un puerto de acá, y espera a que conteste.
+priv fn abrir_tunel(p: PedidoSsh, alla: str) -> Result<(Servidor, Tunel), str> needs { std.sys.Net, std.sys.Process, std.sys.Clock, http.Client } {
+    let antes = if p.conocido is .Some(s) && es_de_esta(s.direccion) { puerto_de(s.direccion) } else { 0 }
+    let puerto = puerto_libre(antes)
+    if puerto == 0 { return .Err("Could not open the SSH tunnel.") }
+    let args = p.destino.argumentos(p.programa)
+    for a in ["-N", "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=3", "-L", "127.0.0.1:$puerto:$alla"] { args.push(a.clone()) }
+    args.push(p.destino.quien())
+    let cmd = std.sys.command("/bin/sh")
+    for a in ["-c", TUNEL.clone(), "t4-tunnel", "${std.sys.Process.pid()}"] { std.sys.arg(mut cmd, a) }
+    for a in args { std.sys.arg(mut cmd, a) }
+    std.sys.timeout(mut cmd, 10_000_000_000)
+    let como = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true }
+    let salida = try { std.sys.IoChild.close(std.sys.spawn_io(cmd, como)?)? } catch { std.sys.IoError { .. } => return .Err("Could not open the SSH tunnel.") }
+    let t = Tunel { id: "", pid: std.text.parse_u64(salida.stdout.trim()) ?? 0, puerto }
+    let hasta = std.sys.Clock.now() + 20 * SEGUNDO
+    while t.pid > 0 && std.sys.Clock.now() < hasta && proceso_vivo(t.pid) {
+        if quien_es("http://127.0.0.1:$puerto", 500, 5000) is .Some(q) {
+            t.id = q.id.clone()
+            q.ssh = p.destino.texto()
+            return .Ok((q, t))
+        }
+        std.sys.Clock.sleep(std.time.millis(150))
+    }
+    if t.pid > 0 { let _ = cerrar_tunel(t) }
+    .Err("The SSH tunnel to ${p.destino.quien()} did not open.")
+}
+
+pub fn conectar_por_ssh(p: PedidoSsh) -> ResultadoSsh needs { std.sys.Net, std.sys.Process, std.sys.Clock, http.Client, Llavero } {
+    let id = if p.conocido is .Some(s) { s.id.clone() } else { "" }
+    // Pudo cortarse otra cosa: con el túnel sano no se toca nada.
+    if p.conocido is .Some(s) && es_de_esta(s.direccion) && quien_es(s.direccion, 500, 5000) is .Some(q) && q.id == s.id { return .Listo { servidor: s.clone(), tunel: .None } }
+    let (alla, codigo) = match t3_por_ssh(p.programa, p.destino, id.is_empty()) { .Ok(x) => x, .Err(motivo) => return .No { id, motivo } }
+    let (q, tunel) = match abrir_tunel(p, alla) { .Ok(x) => x, .Err(motivo) => return .No { id, motivo } }
+    if p.conocido is .Some(s) {
+        if q.id == s.id { return .Listo { servidor: Servidor { nombre: s.nombre.clone(), rutas: s.rutas.clone(), ..q }, tunel: .Some(tunel) } }
+        let _ = cerrar_tunel(tunel)
+        return .No { id, motivo: "Another T3 Code answered on ${p.destino.quien()}." }
+    }
+    match entrar(q.id, [q.direccion.clone()], codigo) {
+        .Ok(servidor) => .Listo { servidor: Servidor { ssh: q.ssh.clone(), ..servidor }, tunel: .Some(tunel) },
+        .Err(motivo) => { let _ = cerrar_tunel(tunel); .No { id, motivo } },
+    }
+}
+
+// --- En la app ---
+
+priv fn programa_ssh() -> str needs { std.sys.Fs } { if existe("/usr/bin/ssh") { "/usr/bin/ssh" } else { "ssh" } }
+
+pub fn App.tocar_ssh(mut s: App, move t: ToqueSsh) needs { std.sys.Fs } {
+    if s.movil.activo || !(s.modal is .Conectar) || s.vinculando { return }
+    s.error_modal = ""
+    match move t {
+        .Pestana { si } => {
+            s.ssh.abierto = si
+            // Se lee cada vez: pudo cambiar mientras T4 estaba abierto.
+            if si { s.ssh.hallados = equipos_de_ssh(s.casa); s.ssh.marcado = .None }
+        },
+        .Host { texto } => { s.ssh.host = texto; s.ssh.marcado = .None },
+        .Usuario { texto } => { s.ssh.usuario = texto },
+        .Puerto { texto } => { s.ssh.puerto = texto },
+        .Mover { abajo } => {
+            let n = s.ssh.a_la_vista().len()
+            if n == 0 { return }
+            s.ssh.marcado = .Some(match s.ssh.marcado { .None => if abajo { 0 } else { n - 1 }, .Some(i) => if abajo { (i + 1) % n } else { (i + n - 1) % n } })
+        },
+        .Elegir { alias } => for x in s.ssh.hallados.clone() { if x.alias == alias {
+            // El alias alcanza: usuario y puerto los pone `ssh` con la misma configuración.
+            s.ssh.host = alias.clone()
+            s.ssh.usuario = ""
+            s.ssh.puerto = ""
+            s.salir_por_ssh()
+            return
+        } },
+        .Conectar => {
+            if s.ssh.marcado is .Some(i) {
+                let ver = s.ssh.a_la_vista()
+                if i < ver.len() { s.tocar_ssh(.Elegir { alias: ver[i].alias.clone() }); return }
+            }
+            s.salir_por_ssh()
+        },
+    }
+}
+
+priv fn App.salir_por_ssh(mut s: App) needs { std.sys.Fs } {
+    match leer_destino_ssh(s.ssh.host, s.ssh.usuario, s.ssh.puerto) {
+        .Err(motivo) => { s.error_modal = motivo },
+        .Ok(destino) => {
+            s.vinculando = true
+            s.ordenes.push(.Ssh { cual: PedidoSsh { programa: programa_ssh(), destino } })
+        },
+    }
+}
+
+/// Las que se parecen a lo escrito, por el alias o por la dirección. Con una elegida entera se ven todas.
+pub fn PanelSsh.a_la_vista(p: PanelSsh) -> Vec<EquipoSsh> {
+    let busca = sin_tildes(p.host.trim())
+    for x in p.hallados { if x.alias == p.host.trim() { busca = "" } }
+    [x.clone() for x in p.hallados if sin_tildes("${x.alias} ${x.dice()}").contains(busca)]
+}
+
+pub fn App.llego_por_ssh(mut s: App, r: ResultadoSsh) needs { std.sys.Fs, std.sys.Clock } {
+    match r {
+        .Listo { servidor, tunel } => {
+            let reabre = s.ssh.reabriendo.contains(servidor.id)
+            s.ssh.reabriendo.retain { x => x != servidor.id }
+            // Se la desconectó mientras tanto.
+            if reabre && s.equipo(servidor.id) is .None {
+                if tunel is .Some(t) { s.ordenes.push(.CerrarTunel { tunel: t.clone() }) }
+                return
+            }
+            if tunel is .Some(t) { s.soltar_tunel(servidor.id); s.ssh.tuneles.push(t.clone()) }
+            if s.equipo(servidor.id) is .Some(i) { s.equipos[i].fallo_ssh = "" }
+            if reabre { s.sumar(servidor); return }
+            if s.modal is .Conectar && s.vinculando { s.ssh = PanelSsh { tuneles: s.ssh.tuneles.clone(), reabriendo: s.ssh.reabriendo.clone(), intentos: s.ssh.intentos.clone() }; s.vinculado(servidor); return }
+            // Se cerró el diálogo sin esperarla: entra igual, sin tapar lo que se esté haciendo.
+            s.recordar_omitidos([x.clone() for x in s.t3.omitidos if x != servidor.id])
+            s.sumar(servidor)
+        },
+        .No { id, motivo } => {
+            s.ssh.reabriendo.retain { x => x != id }
+            if s.equipo(id) is .Some(i) { s.equipos[i].fallo_ssh = motivo.clone(); return }
+            if s.modal is .Conectar && s.vinculando { s.vinculando = false; s.error_modal = motivo.clone() } else if id.is_empty() { s.aviso = motivo.clone() }
+        },
+    }
+}
+
+/// Cierra el que tenga esa computadora.
+pub fn App.soltar_tunel(mut s: App, id: str) {
+    for t in s.ssh.tuneles { if t.id == id { s.ordenes.push(.CerrarTunel { tunel: t.clone() }) } }
+    s.ssh.tuneles.retain { t => t.id != id }
+}
+
+priv const ENTRE_TUNELES: u64 = 20_000_000_000
+
+/// Se cortó: si se llegaba por un túnel, abrirlo de nuevo. De a uno, y sin insistir enseguida con una que no está.
+pub fn App.reabrir_tunel(mut s: App, i: u64) needs { std.sys.Fs, std.sys.Clock } {
+    if s.movil.activo { return }
+    let q = s.equipos[i].servidor.clone()
+    let destino = destino_guardado(q.ssh) ?? return
+    let ahora = std.sys.Clock.now()
+    if s.ssh.reabriendo.contains(q.id) { return }
+    for x in s.ssh.intentos { if x.0 == q.id && ahora - x.1 < ENTRE_TUNELES { return } }
+    s.ssh.intentos.retain { x => x.0 != q.id }
+    s.ssh.intentos.push((q.id.clone(), ahora))
+    s.ssh.reabriendo.push(q.id.clone())
+    s.ordenes.push(.Ssh { cual: PedidoSsh { programa: programa_ssh(), destino, conocido: .Some(q) } })
+}
+
+// --- Cómo se ve ---
+
+priv fn porssh(move t: ToqueSsh) -> Msg { .Ssh { toque: t } }
+
+priv fn formulario_ssh(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    let p = s.ssh
+    v.col("destino", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+        v.text("rotulo", "SSH host or alias", e.apagado)
+        v.field("host", if p.hallados.is_empty() { "devbox" } else { "Search hosts or type devbox" }, p.host, e.spec(p.host), { move t => porssh(.Host { texto: t }) })
+        v.on_key(.Enter, ui.Mods {}, porssh(.Conectar))
+        v.on_key(.Down, ui.Mods {}, porssh(.Mover { abajo: true }))
+        v.on_key(.Up, ui.Mods {}, porssh(.Mover { abajo: false }))
+        if !p.hallados.is_empty() {
+            let caja = v.style(ui.Style { bg: .Some(e.paleta.fondo), border: .Some(e.paleta.borde), border_w: 1.0, radius: 10.0, pad: ui.Insets.all(4.0), clip_children: true })
+            let filas = std.num.min(p.hallados.len(), 5)
+            // Alcanza para todas, y filtrar no la achica.
+            v.scroll("hallados", ui.Box { w: .Fill, h: .Fixed { pt: filas.to_f32() * 30.0 + 8.0 }, style: caja }) { mut v =>
+                let ver = p.a_la_vista()
+                for i in 0..ver.len() { fila_ssh(e, ver[i], p.marcado == .Some(i), mut v) }
+                if ver.is_empty() { v.text_box("nada", "No matching hosts", .Fill, .Hug, v.style(ui.Style { pad: ui.Insets.xy(8.0, 7.0), ..v.lookup_style(e.tenue) })) }
+            }
+        }
+    }
+    v.row("como", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
+        v.col("usuario", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+            v.text("rotulo", "Username", e.apagado)
+            v.field("campo", "Optional", p.usuario, e.spec(p.usuario), { move t => porssh(.Usuario { texto: t }) })
+            v.on_key(.Enter, ui.Mods {}, porssh(.Conectar))
+        }
+        v.col("puerto", ui.Box { w: .Fixed { pt: 112.0 * e.k }, gap: 6.0 }) { mut v =>
+            v.text("rotulo", "Port", e.apagado)
+            v.field("campo", "22", p.puerto, e.spec(p.puerto), { move t => porssh(.Puerto { texto: t }) })
+            v.on_key(.Enter, ui.Mods {}, porssh(.Conectar))
+        }
+    }
+}
+
+priv fn fila_ssh(e: Estilos, x: EquipoSsh, marcada: bool, mut v: ui.View<Msg>) {
+    v.row("h-${x.alias}", ui.Box { w: .Fill, h: .Fixed { pt: 30.0 }, gap: 10.0, align: .Center, style: if marcada { e.fila_elegida } else { e.fila } }) { mut v =>
+        v.on_click(porssh(.Elegir { alias: x.alias.clone() }))
+        icono(e, "icono", .Terminal, .Apagado, 14.0, mut v)
+        v.text("alias", corto(x.alias, 28), e.chico)
+        let dice = x.dice()
+        if dice != x.alias { v.text_box("direccion", corto(dice, 40), .Fill, .Hug, e.tenue) }
+    }
+}

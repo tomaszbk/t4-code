@@ -2,7 +2,7 @@
 /// no a cada tarea. Los horarios fijos se mandan en la hora local de esa computadora.
 namespace t4
 
-@derive(Copy, Eq, Show) pub enum CampoTarea { Nombre, Prompt, Hora, Minutos, Fecha, Base, Ruta, Condicion }
+@derive(Copy, Eq, Show) pub enum CampoTarea { Nombre, Prompt, Hora, Minutos, Base, Ruta, Condicion }
 
 @derive(Eq) pub struct BorradorTarea {
     pub id: str = ""
@@ -58,7 +58,7 @@ pub fn Automatizacion.resultado(t: Automatizacion) -> str {
 pub fn BorradorTarea.escrito(b: BorradorTarea, campo: CampoTarea) -> str {
     match campo {
         .Nombre => b.titulo.clone(), .Prompt => b.prompt.clone(), .Hora => b.hora.clone(),
-        .Minutos => b.minutos.clone(), .Fecha => b.fecha.clone(), .Base => b.base.clone(),
+        .Minutos => b.minutos.clone(), .Base => b.base.clone(),
         .Ruta => b.ruta.clone(), .Condicion => b.condicion.clone(),
     }
 }
@@ -67,7 +67,7 @@ pub fn BorradorTarea.escribir(mut b: BorradorTarea, campo: CampoTarea, texto: st
     match campo {
         .Nombre => { b.titulo = texto.clone() }, .Prompt => { b.prompt = texto.clone() },
         .Hora => { b.hora = texto.clone() }, .Minutos => { b.minutos = texto.clone() },
-        .Fecha => { b.fecha = texto.clone() }, .Base => { b.base = texto.clone() },
+        .Base => { b.base = texto.clone() },
         .Ruta => { b.ruta = texto.clone() }, .Condicion => { b.condicion = texto.clone() },
     }
 }
@@ -105,15 +105,14 @@ priv fn hora_de_tarea_valida(texto: str) -> bool {
 }
 
 /// T3 acepta también ISO sin segundos. La zona debe ser Z o un desplazamiento explícito.
-priv fn fecha_de_tarea_valida(texto: str) -> bool {
+priv fn instante_de_tarea(texto: str) -> Option<std.time.Timestamp> {
     let f = texto.trim()
-    for c in f.chars() { if c > 127 { return false } }
-    if f.len() < 17 || f.byte(10) != 'T' { return false }
+    for c in f.chars() { if c > 127 { return .None } }
+    if f.len() < 17 || f.byte(10) != 'T' { return .None }
     let zona = if f.ends_with("Z") { f.len() - 1 } else { f.len() - 6 }
-    if zona < 16 || (f.byte(zona) != 'Z' && f.byte(zona) != '+' && f.byte(zona) != '-') { return false }
+    if zona < 16 || (f.byte(zona) != 'Z' && f.byte(zona) != '+' && f.byte(zona) != '-') { return .None }
     let con_segundos = if zona == 16 { "${f[0..16]}:00${f[16..f.len()]}" } else { f.clone() }
-    let _ = std.time.parse_rfc3339(con_segundos) catch { std.Malformed { .. } => return false }
-    true
+    .Some(std.time.parse_rfc3339(con_segundos) ?? return .None)
 }
 
 priv fn leer_automatizacion(t: std.json.Cursor) -> Automatizacion fails { std.json.Bad } {
@@ -184,7 +183,7 @@ pub fn BorradorTarea.problema(b: BorradorTarea, c: Config) -> str {
             if b.dias.is_empty() { return "Choose at least one day" }
         },
         "interval" => if intervalo_de_tarea(b.minutos) == 0 { return "Enter an interval of at least one minute" },
-        "once" => if !fecha_de_tarea_valida(b.fecha) { return "Include the date, time and offset, for example 2027-01-15T09:00-03:00" },
+        "once" => if instante_de_tarea(b.fecha) is .None { return "Choose a valid local date and time" },
         "webhook" => if b.webhook.is_empty() { return "Webhook settings are missing" },
         _ => return "Choose a supported schedule",
     }

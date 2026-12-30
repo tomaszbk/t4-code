@@ -289,3 +289,152 @@ test "MCP por proyecto mantiene la excepción si falla el cierre de sesión" {
         assert b.preguntado() == [("conocer", "")]
     }
 }
+
+priv const SIN_ENTRAR: str = r#"{"enabled":true,"servers":[{"name":"docs","summary":"todos","unavailable":"runs-locally","signIn":"no-sign-in"},{"name":"web","summary":"https://all.example","signIn":"signed-out"}]}"#
+
+/// La página con permiso de lectura, que es lo que pide `mcpGateway.servers`, y lo que contestó.
+priv fn banco_mcp_entrada(movil: bool, accesos: str) -> Banco needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } fails { std.json.Bad } {
+    let b = banco_mcp_proyectos(movil)?
+    b.avisar(.AccesoEquipos { acceso: leer_acceso_equipos(r#"{"authenticated":true,"permissions":["settings:write","providers:manage","orchestration:read"]}"#) })
+    b.contestar_mcp("mcpGateway.servers", "{}", accesos, "")
+    b
+}
+
+/// Contesta el único pedido, que tiene que ser ese.
+priv fn Banco.contestar_mcp(mut b: Banco, metodo: str, carga: str, valor: str, error: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.r#test.Asserts } {
+    let ordenes = std.mem.take(mut b.mesa.app.ordenes)
+    assert ordenes.len() == 1
+    if ordenes[0] is .A { servidor, encargo: .Preguntar { de, metodo: m, carga: c } } {
+        assert servidor == "s1" && m == metodo && c == carga
+        b.avisar(.Dato { de: de.clone(), valor: valor.clone(), error: error.clone() })
+    } else { std.r#test.fail_msg("no se pidió $metodo") }
+}
+
+test "MCP: Sign in en la fila abre el navegador, copia, pega la respuesta y sale, en escritorio y celular" {
+    provide { std.sys.Host } {
+        for movil in [false, true] {
+            let b = banco_mcp_entrada(movil, SIN_ENTRAR)?
+            let lista = if movil { MCP_MOVIL } else { LISTA_MCP }
+            let fila = "$lista/grupo/mcp-web"
+            let botones = if movil { "$fila/que/sesion" } else { "$fila/sesion" }
+            assert !b.se_ve("$lista/grupo/mcp-docs/sesion") && !b.se_ve("$lista/grupo/mcp-docs/que/sesion")
+            b.tocar("$botones/entrar")
+            assert b.mesa.app.modal is .Ninguno && b.dice_en_pantalla("Starting sign-in…")
+            let url = "https://auth.example/authorize?client_id=1&state=x"
+            b.contestar_mcp("mcpGateway.signIn.start", r#"{"server":"web"}"#, "{\"authorizationUrl\":${js(url)}}", "")
+            let activos = if movil { "$fila/fila/que/sesion" } else { "$fila/fila/sesion" }
+            assert b.dice_en_pantalla("Finish signing in in your browser.") && !b.dice_en_pantalla("auth.example") && b.mesa.app.ordenes.is_empty()
+            b.tocar("$activos/copiar")
+            assert b.mesa.app.copiar == url && b.dice_en_pantalla("Copied")
+            b.tocar("$activos/abrir")
+            assert b.mesa.app.ordenes.len() == 1 && b.mesa.app.ordenes[0] is .AbrirEnlace { url: u } && u == url
+            b.mesa.app.ordenes.clear()
+            b.traer("$fila/formulario/respuesta")
+            if movil {
+                assert b.campos_que_estan() == [Campo.Mcp { cual: .Respuesta }]
+                actualizar(mut b.mesa.app, al_escribir(.Mcp { cual: .Respuesta }, "http://127.0.0.1/callback?code=z"))
+                b.dibujar()
+            } else { b.escribir("$fila/formulario/respuesta", "", "http://127.0.0.1/callback?code=z") }
+            assert !b.dice_en_pantalla("code=z")
+            b.tocar("$fila/formulario/enviar/responder")
+            let carga = r#"{"server":"web","callbackUrl":"http://127.0.0.1/callback?code=z"}"#
+            // Si no sirve, se puede corregir sin empezar de nuevo.
+            b.contestar_mcp("mcpGateway.signIn.complete", carga, "", "That address has expired.")
+            assert b.dice_en_pantalla("That address has expired.") && b.se_ve("$activos/abrir")
+            b.tocar("$fila/formulario/enviar/responder")
+            b.contestar_mcp("mcpGateway.signIn.complete", carga, "{}", "")
+            assert !b.se_ve("$fila/formulario") && b.mesa.app.mcp.borrador.respuesta.texto.is_empty()
+            b.contestar_mcp("mcpGateway.servers", "{}", SIN_ENTRAR.replace("signed-out", "signed-in"), "")
+            assert !b.se_ve("$botones/entrar")
+            b.tocar("$botones/salir")
+            b.contestar_mcp("mcpGateway.signOut", r#"{"server":"web"}"#, "null", "")
+            b.contestar_mcp("mcpGateway.servers", "{}", SIN_ENTRAR, "")
+            assert b.se_ve("$botones/entrar")
+        }
+    }
+}
+
+test "MCP: cancelar, un enlace que no es web y una respuesta tardía no abren nada" {
+    provide { std.sys.Host } {
+        let b = banco_mcp_entrada(false, SIN_ENTRAR)?
+        let botones = "$LISTA_MCP/grupo/mcp-web/sesion"
+        b.tocar("$botones/entrar")
+        let de = Consulta.PrepararProveedor { vuelta: b.mesa.app.mcp.entrada.vuelta, instalacion: false, actualizar: false }
+        b.mesa.app.ordenes.clear()
+        b.tocar("$botones/parar")
+        assert b.se_ve("$botones/entrar")
+        b.avisar(.Dato { de, valor: r#"{"authorizationUrl":"https://auth.example/"}"#, error: "" })
+        assert !b.se_ve("$LISTA_MCP/grupo/mcp-web/formulario")
+        b.mesa.app.ordenes.clear()
+        b.tocar("$botones/entrar")
+        b.contestar_mcp("mcpGateway.signIn.start", r#"{"server":"web"}"#, r#"{"authorizationUrl":"file:///etc/passwd"}"#, "")
+        assert b.dice_en_pantalla("invalid sign-in link") && b.se_ve("$botones/entrar") && b.mesa.app.ordenes.is_empty()
+        b.tocar("$botones/entrar")
+        b.contestar_mcp("mcpGateway.signIn.start", r#"{"server":"web"}"#, "", "Could not reach the server.")
+        assert b.dice_en_pantalla("Could not reach the server.")
+        // Al salir de la página no queda nada a medias.
+        b.ajustes("General")
+        assert b.mesa.app.mcp.entrada.nombre.is_empty() && b.mesa.app.mcp.accesos.is_empty()
+    }
+}
+
+test "MCP: el propio de un proyecto entra con su proyecto y el heredado con el equipo" {
+    provide { std.sys.Host } {
+        let b = banco_mcp_entrada(false, SIN_ENTRAR)?
+        b.elegir_mcp("b")
+        let pedidos = std.mem.take(mut b.mesa.app.ordenes)
+        assert pedidos.len() == 2
+        for i in 0..2u64 {
+            if pedidos[i] is .A { encargo: .Preguntar { de, carga, .. }, .. } {
+                assert carga == (if i == 0 { "{}" } else { r#"{"projectId":"b"}"# })
+                // Un T3 anterior contesta los del equipo también por el proyecto: esa respuesta no cuenta.
+                b.avisar(.Dato { de: de.clone(), valor: SIN_ENTRAR, error: "" })
+            }
+        }
+        assert b.mesa.app.mcp.accesos.len() == 2
+        b.tocar("$LISTA_MCP/grupo/mcp-web/sesion/entrar")
+        assert b.preguntado() == [("mcpGateway.signIn.start", r#"{"server":"web"}"#)]
+        b.mesa.app.mcp.entrada = EntradaMcp {}
+        b.elegir_mcp("a")
+        for o in std.mem.take(mut b.mesa.app.ordenes) {
+            if o is .A { encargo: .Preguntar { de, carga, .. }, .. } && carga.contains("projectId") {
+                b.avisar(.Dato { de: de.clone(), valor: SIN_ENTRAR.replace("\"enabled\":true", "\"enabled\":true,\"projectId\":\"a\""), error: "" })
+            }
+        }
+        // El de ese proyecto está apagado: no hay a qué entrar hasta prenderlo.
+        assert !b.se_ve("$LISTA_MCP/grupo/mcp-web/sesion")
+        b.mesa.app.tocar_mcp(.Entrar { alcance: AlcanceMcp { servidor: "s1", proyecto: "a" }, nombre: "web" })
+        assert b.preguntado() == [("mcpGateway.signIn.start", r#"{"server":"web","projectId":"a"}"#)]
+    }
+}
+
+test "MCP: sin permiso o con la puerta apagada no se ofrece entrar" {
+    provide { std.sys.Host } {
+        let b = banco_mcp_entrada(false, SIN_ENTRAR.replace("\"signIn\":\"signed-out\"", "\"unavailable\":\"labs-off\",\"signIn\":\"signed-out\""))?
+        assert b.dice_en_pantalla("The MCP gateway is off, so you can't sign in here.") && !b.se_ve("$LISTA_MCP/grupo/mcp-web/sesion")
+        let c = banco_mcp_entrada(false, SIN_ENTRAR)?
+        assert c.se_ve("$LISTA_MCP/grupo/mcp-web/sesion/entrar") && !c.se_ve("$LISTA_MCP/grupo/puerta")
+        c.avisar(.AccesoEquipos { acceso: leer_acceso_equipos(r#"{"authenticated":true,"permissions":["settings:write","orchestration:read"]}"#) })
+        assert !c.se_ve("$LISTA_MCP/grupo/mcp-web/sesion")
+        c.mesa.app.tocar_mcp(.Entrar { alcance: AlcanceMcp { servidor: "s1" }, nombre: "web" })
+        assert c.preguntado().is_empty()
+    }
+}
+
+test "MCP: fotos de la lista y la entrada sin ventana" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let dir = std.sys.Env.var("T4_FOTOS_MCP") ?? return
+        for tema in ["dark", "light"] { for movil in [false, true] {
+            let b = banco_mcp_entrada(movil, SIN_ENTRAR)?
+            b.mesa.app.oscuro = tema == "dark"
+            let (nombre, w, h) = if movil { ("mobile", 390.0f32, 820.0f32) } else { ("desktop", 1200.0f32, 780.0f32) }
+            assert b.foto("$dir/$nombre-mcp-sign-in-$tema.png", w, h)
+            b.mesa.app.tocar_mcp(.Entrar { alcance: AlcanceMcp { servidor: "s1" }, nombre: "web" })
+            b.contestar_mcp("mcpGateway.signIn.start", r#"{"server":"web"}"#, r#"{"authorizationUrl":"https://auth.example/authorize"}"#, "")
+            assert b.foto("$dir/$nombre-mcp-oauth-$tema.png", w, h)
+            b.mesa.app.tocar_mcp(.CancelarEntrada)
+            b.mesa.app.mcp.accesos[1].estado = "signed-in"
+            assert b.foto("$dir/$nombre-mcp-signed-in-$tema.png", w, h)
+        } }
+    }
+}

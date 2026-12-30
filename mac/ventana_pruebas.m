@@ -38,13 +38,18 @@ int main(void) {
 
         // Un texto o un enlace de la web no es un archivo.
         [a.draggingPasteboard writeObjects:@[[NSURL URLWithString:@"https://example.com/x"]]];
-        assert([destino draggingEntered:d] == NSDragOperationNone && ![destino performDragOperation:d]);
+        assert([destino draggingEntered:d] == NSDragOperationNone && !t4_mac_arrastran() && ![destino performDragOperation:d]);
         assert(!t4_mac_soltado(sale, sizeof sale));
 
         [a.draggingPasteboard clearContents];
         [a.draggingPasteboard writeObjects:@[[NSURL fileURLWithPath:@"/tmp/a b%.txt" isDirectory:NO], [NSURL fileURLWithPath:@"/tmp/ñ" isDirectory:NO]]];
-        assert([destino draggingEntered:d] == NSDragOperationCopy);
-        assert([destino prepareForDragOperation:d] && [destino performDragOperation:d]);
+        // El marco se ve mientras están arriba: se va al salir, al cancelar y al soltar.
+        assert([destino draggingEntered:d] == NSDragOperationCopy && t4_mac_arrastran());
+        [destino draggingExited:d];
+        assert(!t4_mac_arrastran() && [destino draggingEntered:d] == NSDragOperationCopy && t4_mac_arrastran());
+        [destino draggingEnded:d];
+        assert(!t4_mac_arrastran() && [destino draggingEntered:d] == NSDragOperationCopy);
+        assert([destino prepareForDragOperation:d] && [destino performDragOperation:d] && !t4_mac_arrastran());
         const char uno[] = "file:///tmp/a%20b%25.txt\n", dos[] = "file:///tmp/n%CC%83\n";
         uint64_t n = t4_mac_soltado(sale, sizeof sale);
         assert(n == sizeof uno + sizeof dos - 2 && !memcmp(sale, uno, sizeof uno - 1));
@@ -53,7 +58,7 @@ int main(void) {
         assert([destino performDragOperation:d] && t4_mac_soltado(sale, sizeof uno + 3) == sizeof uno - 1);
 
         a.draggingSourceOperationMask = NSDragOperationMove;
-        assert([destino draggingEntered:d] == NSDragOperationNone);
+        assert([destino draggingEntered:d] == NSDragOperationNone && !t4_mac_arrastran());
         [a.draggingPasteboard releaseGlobally];
         puts("OK");
     }

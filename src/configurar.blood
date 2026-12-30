@@ -6,9 +6,9 @@ priv const ANCHO_AJUSTES: f32 = 1040.0
 priv const ALTO_AJUSTES: f32 = 640.0
 priv const ANCHO_SECCIONES: f32 = 216.0
 
-pub fn SeccionAjustes.nombre(x: SeccionAjustes) -> str { match x { .General => "General", .Proveedores => "Providers", .Mcp => "MCP", .Skills => "Skills", .Automatizaciones => "Scheduled tasks", .Equipos => "Environments", .Acceso => "Sharing & access", .Archivados => "Archive", .Mantenimiento => "Maintenance" } }
+pub fn SeccionAjustes.nombre(x: SeccionAjustes) -> str { match x { .General => "General", .Atajos => "Shortcuts", .Proveedores => "Providers", .Mcp => "MCP", .Skills => "Skills", .Automatizaciones => "Scheduled tasks", .Equipos => "Environments", .Acceso => "Sharing & access", .Archivados => "Archive", .Mantenimiento => "Maintenance" } }
 
-pub fn SeccionAjustes.icono(x: SeccionAjustes) -> Icono { match x { .General => .Engranaje, .Proveedores => .Agente, .Mcp => .Enchufe, .Skills => .Destellos, .Automatizaciones => .Automatica, .Equipos => .Equipos, .Acceso => .Candado, .Archivados => .Guardar, .Mantenimiento => .Llave } }
+pub fn SeccionAjustes.icono(x: SeccionAjustes) -> Icono { match x { .General => .Engranaje, .Atajos => .Teclado, .Proveedores => .Agente, .Mcp => .Enchufe, .Skills => .Destellos, .Automatizaciones => .Automatica, .Equipos => .Equipos, .Acceso => .Candado, .Archivados => .Guardar, .Mantenimiento => .Llave } }
 
 /// De dónde cuelga el contenido de las secciones.
 pub fn App.lugar_de_ajustes(s: App) -> ui.Id {
@@ -76,8 +76,14 @@ priv fn interruptor(si: bool, move msg: Msg, e: Estilos, mut v: ui.View<Msg>) {
 }
 
 priv fn interruptor_habilitado(si: bool, move msg: Option<Msg>, e: Estilos, mut v: ui.View<Msg>) {
-    let (ancho, alto): (f32, f32) = if e.movil { (46.0, 28.0) } else { (34.0, 20.0) }
-    v.row("cambiar", ui.Box { w: .Fixed { pt: ancho }, h: .Fixed { pt: alto }, align: .Center, justify: if si { .End } else { .Start }, pad: ui.Insets.xy(2.0, 2.0), style: if msg is .None { e.tramos } else if si { e.llave_si } else { e.llave_no } }) { mut v =>
+    interruptor_de(si, move msg, if e.movil { (46.0, 28.0) } else { (34.0, 20.0) }, e, mut v)
+}
+
+priv fn interruptor_de(si: bool, move msg: Option<Msg>, medida: (f32, f32), e: Estilos, mut v: ui.View<Msg>) {
+    let (ancho, alto) = medida
+    // El que no se puede tocar conserva su color, apagado.
+    let base = if si { e.llave_si } else { e.llave_no }
+    v.row("cambiar", ui.Box { w: .Fixed { pt: ancho }, h: .Fixed { pt: alto }, align: .Center, justify: if si { .End } else { .Start }, pad: ui.Insets.xy(2.0, 2.0), style: if msg is .None { v.style(ui.Style { opacity: 0.5, ..v.lookup_style(base) }) } else { base } }) { mut v =>
         if msg is .Some(m) { v.on_click(m.clone()) }
         v.rect("perilla", ui.Box { w: .Fixed { pt: alto - 4.0 }, h: .Fixed { pt: alto - 4.0 }, style: e.perilla })
     }
@@ -117,7 +123,7 @@ priv fn hoja_de_escritorio(s: App, e: Estilos, mut v: ui.View<Msg>) {
     v.stack("ajustes", ui.Box { w: .Fill, h: .Fill, style: telon }) { mut v =>
         atajos(s, mut v)
         // Con otra ventana o una lista encima, Escape es de ella.
-        if s.modal is .Ninguno && s.conf.selector is .Nada { v.key(.Escape, ui.Mods {}, s.volver_de_acceso() ?? (s.volver_de_fuente() ?? (s.volver_de_tarea() ?? (s.volver_de_proveedor() ?? cerrar.clone())))) }
+        if s.modal is .Ninguno && s.conf.selector is .Nada { v.key(.Escape, ui.Mods {}, if s.conf.graba.cual is .Some(_) { ata(.Dejar) } else { s.volver_de_acceso() ?? (s.volver_de_fuente() ?? (s.volver_de_tarea() ?? (s.volver_de_proveedor() ?? cerrar.clone()))) }) }
         v.rect("afuera", ui.Box { w: .Fill, h: .Fill, style: nada })
         v.on_click(cerrar)
         v.decorative()
@@ -160,17 +166,21 @@ priv fn hoja_de_escritorio(s: App, e: Estilos, mut v: ui.View<Msg>) {
 priv fn selector_de_ajustes(s: App, e: Estilos, mut v: ui.View<Msg>) {
     if !s.hoja_abierta() || s.conf.selector is .Nada { return }
     let filtra = s.conf.selector is .EquiposDeUso | .ProveedoresDeUso
-    let ancho = if s.conf.selector is .Equipo || filtra { 236.0 * e.k } else { ANCHO_LISTA }
+    let ancho = if s.conf.selector is .Equipo || filtra { 236.0 * e.k } else if s.conf.selector is .AccionesDeEquipo { 180.0 * e.k } else { ANCHO_LISTA }
     flotar(s, e, ("selector", ancho, !filtra || e.movil), aj(.Elegir { que: s.conf.selector }), mut v) { entra, mut v => lista_de_ajustes(s, e, entra, mut v) }
 }
 
 priv fn lista_de_ajustes(s: App, e: Estilos, entra: f32, mut v: ui.View<Msg>) {
     if s.conf.selector is .EquiposDeUso | .ProveedoresDeUso { lista_de_filtros(s, e, entra, mut v); return }
+    if s.conf.selector is .AccionesDeEquipo {
+        if s.equipo(s.conf.menu_equipo) is .Some(k) { acciones_de_equipo(e, s.equipos[k], mut v) }
+        return
+    }
     let .Some(i) = s.equipo_a_configurar() else { return }
     let q = s.equipos[i]
     let servidor = q.servidor.id
     match s.conf.selector {
-        .Nada | .EquiposDeUso | .ProveedoresDeUso => (),
+        .Nada | .EquiposDeUso | .ProveedoresDeUso | .AccionesDeEquipo => (),
         .Tarea { lista } => opciones_de_tarea(s, e, lista, entra, mut v),
         .ProyectoMcp => proyectos_mcp(s, e, servidor, entra, mut v),
         .Equipo => for x in s.equipos { opcion_de_lista(e, ("e-${x.servidor.id}", x.servidor.nombre.clone(), ""), .Equipo, x.servidor.id == servidor, aj(.DeEquipo { servidor: x.servidor.id.clone() }), mut v) },
@@ -199,7 +209,7 @@ priv fn App.resumen_de(s: App, x: SeccionAjustes) -> str {
     match x {
         .General => match s.tema { .Sistema => "System theme", .Claro => "Light theme", .Oscuro => "Dark theme" },
         // Si la computadora no lo contó, no hay número.
-        .Proveedores | .Mcp | .Automatizaciones | .Acceso | .Archivados => "",
+        .Atajos | .Proveedores | .Mcp | .Automatizaciones | .Acceso | .Archivados => "",
         .Skills => {
             let n = s.skills_a_la_vista().len()
             if n == 0 { "None" } else { "$n" }
@@ -266,6 +276,7 @@ priv fn contenido_de_ajustes(s: App, e: Estilos, cual: SeccionAjustes, mut v: ui
         if s.aviso.len() > 0 && !(cual is .Skills) { v.text_box("aviso", s.aviso, .Fill, .Hug, v.style(ui.Style { pad: ui.Insets.xy(e.orilla_de_fila(), 0.0), ..v.lookup_style(e.apagado) })) }
         match cual {
             .General => generales(s, e, mut v),
+            .Atajos => atajos_en_ajustes(s, e, mut v),
             .Proveedores => {
                 proveedores(s, e, mut v)
                 ajustes_fuentes_cuota(s, e, mut v)
@@ -383,7 +394,7 @@ priv fn computadoras(s: App, e: Estilos, mut v: ui.View<Msg>) {
         boton_con_icono(e, "vincular", (.Mas, .Apagado, 16.0), "Connect a computer", e.chico, e.boton, .Abrir { modal: .Conectar }, mut v)
     }) { mut v =>
         if s.equipos.is_empty() { fila_de_ajuste(e, FilaDeAjuste { clave: "nada", titulo: if s.buscando_t3() { "Looking for T3 Code on ${esta_computadora()}…" } else { s.o_el_fallo("No computers connected yet") } }, mut v) { _v => () } }
-        for q in s.equipos { computadora(e, q, mut v) }
+        for q in s.equipos { computadora(s, e, q, mut v) }
     }
     disponibles(s, e, false, mut v)
 }
@@ -415,8 +426,9 @@ pub fn Equipo.recursos(q: Equipo) -> str {
     std.text.join(partes, " · ")
 }
 
-priv fn computadora(e: Estilos, q: Equipo, mut v: ui.View<Msg>) {
-    let tinta = if q.enlace is .EnLinea && !q.reclamando { e.bien } else if q.enlace is .SinPermiso { e.mal } else { e.aviso }
+/// Como anda es lo normal, el estado se cuenta solo si no.
+priv fn computadora(s: App, e: Estilos, q: Equipo, mut v: ui.View<Msg>) {
+    let bien = q.enlace is .EnLinea && !q.reclamando
     v.row("equipo-${q.servidor.id}", ui.Box { w: .Fill, min_h: 56.0, gap: 16.0, align: .Center, style: e.fila_de_grupo }) { mut v =>
         icono(e, "icono", .Equipo, .Apagado, 16.0, mut v)
         v.col("que", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
@@ -425,29 +437,35 @@ priv fn computadora(e: Estilos, q: Equipo, mut v: ui.View<Msg>) {
             let recursos = q.recursos()
             // En el celular cada cosa va en su renglón: con los botones al lado no entran.
             let al_lado = if e.movil { "" } else { std.text.join([x.clone() for x in [version.clone(), recursos.clone()] if x.len() > 0], " · ") }
-            v.row("como", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
-                v.text("estado", q.como_esta(), tinta)
+            if !bien || al_lado.len() > 0 { v.row("como", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                if !bien { v.text("estado", q.como_esta(), if q.enlace is .SinPermiso { e.mal } else { e.aviso }) }
                 if al_lado.len() > 0 { v.text_box("detalle", al_lado, .Fill, .Hug, e.tenue) }
-            }
+            } }
             if e.movil && version.len() > 0 { v.text_box("version", version, .Fill, .Hug, e.tenue) }
             if e.movil && recursos.len() > 0 { v.text_box("recursos", recursos, .Fill, .Hug, e.tenue) }
             let motivo = q.diagnostico()
             if motivo.len() > 0 { v.text_box("motivo", motivo, .Fill, .Hug, e.tenue) }
         }
-        if q.enlace is .EnLinea && q.config is .Some(c) && c.se_renombra {
-            boton_icono(e, "renombrar", .Lapiz, .Apagado, "Rename ${q.servidor.nombre}", false, .RenombrarEquipo { servidor: q.servidor.id.clone() }, mut v)
-        }
-        v.button_styled("desconectar", "Disconnect", e.boton, .PedirDesconectar { servidor: q.servidor.id.clone() })
+        boton_icono(e, "mas", .Opciones, .Apagado, "More actions for ${q.servidor.nombre}", s.conf.selector is .AccionesDeEquipo && s.conf.menu_equipo == q.servidor.id, aj(.AccionesDeEquipo { servidor: q.servidor.id.clone() }), mut v)
     }
+}
+
+priv fn acciones_de_equipo(e: Estilos, q: Equipo, mut v: ui.View<Msg>) {
+    if q.enlace is .EnLinea && q.config is .Some(c) && c.se_renombra {
+        fila_con_icono(e, "renombrar", (.Lapiz, .Apagado, 16.0), "Rename…", e.fila, .RenombrarEquipo { servidor: q.servidor.id.clone() }, mut v)
+    }
+    fila_con_icono(e, "desconectar", (.Enchufe, .Mal, 16.0), "Disconnect…", e.fila, .PedirDesconectar { servidor: q.servidor.id.clone() }, mut v)
 }
 
 /// Por qué no anda y qué se puede hacer.
 pub fn Equipo.diagnostico(q: Equipo) -> str {
     if q.reclamando { return "" }
+    if !q.fallo_ssh.is_empty() && !(q.enlace is .EnLinea | .SinPermiso) { return q.fallo_ssh.clone() }
     match q.enlace {
         .SinPermiso => "Its access was revoked. Run t3 pair on it and connect it again.",
         .Cortado | .Conectando => match q.por_que {
             "" => "",
+            "Could not open the connection" | "Could not reach the server" if !q.servidor.ssh.is_empty() => "Opening the SSH tunnel…",
             "Could not open the connection" | "Could not reach the server" => "No answer at ${q.servidor.direccion}. Check that it is on, on the same network, and running T3 Code.",
             "The server went silent" => "It stopped answering. It may be asleep or off the network.",
             "The connection dropped" | "The server closed the connection" => "The connection dropped. T3 Code may be restarting.",

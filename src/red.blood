@@ -16,6 +16,9 @@ pub enum Orden {
     /// Entrar en una computadora con un código que dio T3.
     Entrar { id: str, urls: Vec<str>, codigo: str }
     PorEco { casa: str, pc: Hallada }
+    /// Entrar por SSH, o abrir de nuevo el túnel de una ya vinculada.
+    Ssh { cual: PedidoSsh }
+    CerrarTunel { tunel: Tunel }
     /// `marca` es hasta dónde llega la lista guardada.
     Conectar { servidor: Servidor, marca: Marca }
     Olvidar { servidor: str }
@@ -183,6 +186,7 @@ pub enum Encargo {
     SinProyecto
     /// Lo que hace falta para copiar las skills: cuál es la carpeta de la persona, qué hay ya, y abrir la terminal.
     CasaDeSkills { id: str }
+    CarpetasDeAlla { vuelta: u64 }
     ManifiestoDeSkills { id: str }
     TerminalDeSkills { id: str }
 }
@@ -206,6 +210,7 @@ pub enum Aviso {
     Sumado { servidor: Servidor }
     NoEntro { id: str, motivo: str }
     FalloEco { id: str, motivo: str }
+    PorSsh { resultado: ResultadoSsh }
     DeT3 { hallazgo: Hallazgo, final: bool }
     InstalandoT3
     ArrancoT3 { como: Arrancado }
@@ -1086,6 +1091,8 @@ pub fn red_con_terra(ordenes: std.sync.Channel<Orden>, avisos: std.sync.Channel<
     // Los archivos van aparte: uno pesado no frena un commit.
     let correo = std.sync.Channel.unbounded<Trabajo>()
     let fotos = std.sync.Channel.unbounded<Trabajo>()
+    // Abrir T3 en otra computadora puede tardar minutos: no frena a nadie más.
+    let tuneles = std.sync.Channel.unbounded<Trabajo>()
     // Buscar otras computadoras espera a las que no contestan.
     let rastreo = std.sync.Channel.unbounded<Trabajo>()
     let versiones = std.sync.Channel.unbounded<Option<(LugarDeVersiones, PasoVersion)>>()
@@ -1104,6 +1111,8 @@ pub fn red_con_terra(ordenes: std.sync.Channel<Orden>, avisos: std.sync.Channel<
         }
         let b = fork { taller(rastreo, avisos) }
         tareas.push_linear(move b)
+        let por_ssh = fork { taller(tuneles, avisos) }
+        tareas.push_linear(move por_ssh)
         let r = fork { renovador(versiones, avisos) }
         tareas.push_linear(move r)
         // Ni el audio ni las credenciales siguen redirecciones.
@@ -1125,6 +1134,8 @@ pub fn red_con_terra(ordenes: std.sync.Channel<Orden>, avisos: std.sync.Channel<
                 .BuscarT3 { cual } => { let _ = rastreo.send(.BuscarT3 { cual }) },
                 .ArrancarT3 { cual } => { let _ = rastreo.send(.ArrancarT3 { cual }) },
                 .PorEco { casa, pc } => { let _ = banco.send(.PorEco { casa, pc }) },
+                .Ssh { cual } => { let _ = tuneles.send(.Ssh { cual }) },
+                .CerrarTunel { tunel } => { let _ = tuneles.send(.CerrarTunel { tunel }) },
                 .Entrar { id, urls, codigo } => { let _ = rastreo.send(.Entrar { id, urls, codigo }) },
                 .Kai { servidor, marca, ruta, casa, accion } => { let _ = banco.send(.Kai { servidor, marca, ruta, casa, accion }) },
                 .Vcs { repo, accion } => { let _ = banco.send(.Vcs { repo, accion }) },
@@ -1179,6 +1190,7 @@ pub fn red_con_terra(ordenes: std.sync.Channel<Orden>, avisos: std.sync.Channel<
         let _ = correo.send(.Cerrar)
         for _ in 0..2u64 { let _ = fotos.send(.Cerrar) }
         let _ = rastreo.send(.Cerrar)
+        let _ = tuneles.send(.Cerrar)
         let _ = versiones.send(.None)
         let _ = voz.send(.Cerrar)
         let _ = terra.send(.Cerrar)
@@ -1189,6 +1201,7 @@ pub fn red_con_terra(ordenes: std.sync.Channel<Orden>, avisos: std.sync.Channel<
     std.sync.Channel.release(move correo)
     std.sync.Channel.release(move fotos)
     std.sync.Channel.release(move rastreo)
+    std.sync.Channel.release(move tuneles)
     std.sync.Channel.release(move versiones)
     std.sync.Channel.release(move voz)
     std.sync.Channel.release(move terra)
@@ -1235,6 +1248,8 @@ priv enum Trabajo {
     ArrancarT3 { cual: PedidoDeArranque }
     Entrar { id: str, urls: Vec<str>, codigo: str }
     PorEco { casa: str, pc: Hallada }
+    Ssh { cual: PedidoSsh }
+    CerrarTunel { tunel: Tunel }
     Vcs { repo: Repo, accion: AccionVcs }
     Kai { servidor: str, marca: str, ruta: str, casa: str, accion: OperacionKai }
     Subir { clave: u64, url: str, ruta: str, mime: str }
@@ -1247,7 +1262,7 @@ priv enum Trabajo {
 }
 
 priv fn taller(banco: std.sync.Channel<Trabajo>, avisos: std.sync.Channel<Novedad>)
-    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, http.Client, Llavero } {
+    needs { std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Clock, http.Client, Llavero } {
     while true {
         let t = try { banco.recv()? } catch { std.sync.ChannelClosed => return }
         match move t {
@@ -1263,6 +1278,8 @@ priv fn taller(banco: std.sync.Channel<Trabajo>, avisos: std.sync.Channel<Noveda
                 .Ok(servidor) => avisar(avisos, "", .Sumado { servidor }),
                 .Err(motivo) => avisar(avisos, "", .FalloEco { id: pc.id, motivo }),
             },
+            .Ssh { cual } => avisar(avisos, "", .PorSsh { resultado: conectar_por_ssh(cual) }),
+            .CerrarTunel { tunel } => { let _ = cerrar_tunel(tunel) },
             .Entrar { id, urls, codigo } => match entrar(id, urls, codigo) {
                 .Ok(servidor) => avisar(avisos, "", .Sumado { servidor }),
                 .Err(motivo) => avisar(avisos, "", .NoEntro { id, motivo }),

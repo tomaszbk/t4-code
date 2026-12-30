@@ -1,0 +1,45 @@
+namespace t4
+
+test "Selector de fecha: diciembre, febrero bisiesto, límites del día y minutos independientes" {
+    provide { std.sys.Clock.Fixed } {
+        let inicio = std.time.parse_rfc3339("2027-12-31T18:15:00Z")?
+        let f = SelectorFecha.de(inicio, .Some(20700))
+        assert f.zona() == "UTC+05:45" && f.fecha == std.time.parse_date("2028-01-01")? && f.minuto == 0
+        assert f.instante() == .Some(inicio)
+        f.tocar(.Paso { horas: true, mas: false }, .Some(20700), .None)
+        f.tocar(.Paso { horas: false, mas: false }, .Some(20700), .None)
+        assert f.minuto == 1439
+        f.tocar(.Paso { horas: false, mas: true }, .Some(20700), .None)
+        assert f.minuto == 1380
+        f.tocar(.Calendario, .Some(20700), .None)
+        f.tocar(.Mes { adelante: false }, .Some(20700), .Some(f.fecha))
+        assert f.mes == .Some(std.time.parse_date("2028-01-01")?)
+        f.tocar(.Mes { adelante: false }, .Some(20700), .None)
+        assert f.mes == .Some(std.time.parse_date("2027-12-01")?)
+        for _ in 0..2 { f.tocar(.Mes { adelante: true }, .Some(20700), .None) }
+        let dia = std.time.parse_date("2028-02-29")?
+        f.tocar(.Dia { fecha: dia }, .Some(20700), .Some(std.time.add_days(dia, 1)))
+        assert f.mes == .Some(std.time.parse_date("2028-02-01")?) && f.fecha != dia
+        f.tocar(.Dia { fecha: dia }, .Some(20700), .None)
+        assert f.mes is .None && f.para_tarea("", .Some(20700)) == "2028-02-29T17:15:00.000Z"
+    }
+}
+
+test "Selector de fecha: salta la hora inexistente y conserva la segunda ocurrencia en otoño" {
+    let primavera = std.time.parse_rfc3339("2027-03-14T10:00:00Z")?
+    provide { CambioDeHora(primavera, -28800, -25200) } {
+        let f = SelectorFecha.de(std.time.parse_rfc3339("2027-03-14T09:30:00Z")?, .None)
+        f.tocar(.Paso { horas: true, mas: true }, .None, .None)
+        assert !f.valido && f.para_tarea("", .None).is_empty()
+        f.tocar(.Paso { horas: true, mas: true }, .None, .None)
+        assert f.valido && f.para_tarea("", .None) == "2027-03-14T10:30:00.000Z"
+    }
+    let otono = std.time.parse_rfc3339("2026-11-01T09:00:00Z")?
+    provide { CambioDeHora(otono, -25200, -28800) } {
+        let anterior = "2026-11-01T09:30:42.123Z"
+        let f = SelectorFecha.de(std.time.parse_rfc3339(anterior)?, .None)
+        assert f.minuto == 90 && f.para_tarea(anterior, .None) == anterior
+        f.tocar(.Paso { horas: false, mas: true }, .None, .None)
+        assert f.para_tarea(anterior, .None) == "2026-11-01T09:31:00.000Z"
+    }
+}

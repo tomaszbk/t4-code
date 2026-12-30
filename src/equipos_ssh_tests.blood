@@ -1,0 +1,202 @@
+/// Entrar por SSH. Acá `ssh` es siempre un guion que corre del lado de acá, en una casa de mentira: nunca sale a la red ni
+/// lee el `~/.ssh` de nadie.
+namespace t4
+
+priv const FORMA: str = "conectar/centro/panel/cuerpo"
+
+test "SSH: lo que se escribe a mano es un destino, y nada se le cuela a ssh como opción" {
+    let casos: [((str, str, str), DestinoSsh)] = [
+        (("devbox", "", ""), DestinoSsh { host: "devbox" }), ((" ana@10.0.0.4:2222 ", "", ""), DestinoSsh { host: "10.0.0.4", usuario: "ana", puerto: 2222 })
+        (("ssh://ana@devbox/", "", ""), DestinoSsh { host: "devbox", usuario: "ana" }), (("[::1]:23", "", ""), DestinoSsh { host: "::1", puerto: 23 }), (("fe80::1", "", ""), DestinoSsh { host: "fe80::1" })
+        (("ana@devbox:22", "root", "2200"), DestinoSsh { host: "devbox", usuario: "root", puerto: 2200 })
+    ]
+    for c in casos {
+        assert leer_destino_ssh(c.0.0, c.0.1, c.0.2) == .Ok(c.1.clone())
+        assert destino_guardado(c.1.texto()) == .Some(c.1.clone())
+    }
+    for malo in [("", "", ""), ("-oProxyCommand=x", "", ""), ("a b", "", ""), ("$(x)", "", ""), ("caja", "-l", ""), ("caja", "", "0"), ("caja", "", "70000"), ("caja:x", "", "")] { assert leer_destino_ssh(malo.0, malo.1, malo.2) is .Err(_) }
+    assert destino_guardado("") is .None && destino_guardado("x") is .None
+}
+
+test "SSH: las computadoras de la configuración, sin patrones y con lo que incluye" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-ssh-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let casa = tmp.join("casa")?
+        std.sys.Fs.make_dir_all("$casa/.ssh/config.d")?
+        std.sys.write_text("$casa/.ssh/config", "# mías\nInclude config.d/*\nHost devbox dev\n  HostName 10.0.0.4\n  User ana # yo\n  Port=2222\n\nHost *.lan !no web?\n  User otro\nHost \"la torre\" torre\n  hostname = torre.red\nMatch host x\n  User nadie\nHost devbox\n  User tarde\nHost *\n  User root\n")?
+        std.sys.write_text("$casa/.ssh/config.d/trabajo", "Host nube\n HostName %h.example.com\nInclude ~/.ssh/config\n")?
+        assert equipos_de_ssh(casa) == [
+            EquipoSsh { alias: "nube", host: "nube.example.com" }, EquipoSsh { alias: "devbox", host: "10.0.0.4", usuario: "ana", puerto: 2222 }, EquipoSsh { alias: "dev", host: "10.0.0.4", usuario: "ana", puerto: 2222 }
+            EquipoSsh { alias: "torre", host: "torre.red" }
+        ]
+        assert equipos_de_ssh(tmp.join("nadie")?).is_empty() && equipos_de_ssh("").is_empty()
+        assert EquipoSsh { alias: "dev", host: "10.0.0.4", usuario: "ana", puerto: 2222 }.dice() == "ana@10.0.0.4:2222" && EquipoSsh { alias: "dev", puerto: 22 }.dice() == "dev"
+    }
+}
+
+/// Un `ssh` que anota cómo lo llamaron. Con `-N` se queda, como un túnel; si no, corre la orden en esa casa.
+priv fn ssh_de_mentira(en: str, casa: str) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    std.sys.Fs.make_dir_all(en)?
+    let ruta = "$en/ssh"
+    std.sys.write_text(ruta, r#"#!/bin/sh
+printf '%s\n' "$*" | head -1 >> 'EN/llamadas'
+case "$*" in *" rota "*) echo 'ana@rota: Permission denied (publickey).' >&2; exit 255;; esac
+case " $* " in *" -N "*) while :; do sleep 0.1; done;; esac
+for orden; do :; done
+unset T3CODE_HOME; HOME='CASA'; export HOME
+echo "Bienvenida, hoy es martes"
+eval "$orden"
+"#.replace("EN", en).replace("CASA", casa))?
+    let cmd = std.sys.command("/bin/chmod")
+    for a in ["755", ruta.clone()] { std.sys.arg(mut cmd, a) }
+    let _ = std.sys.Process.run(cmd)?
+    ruta
+}
+
+/// El que contesta acá es de mentira, y puede ganarle al guion del túnel.
+priv fn llamadas_en(ruta: str, cuantas: u64) -> Vec<str> needs { std.sys.Fs, std.sys.Clock } {
+    let out: Vec<str> = []
+    for _ in 0..200u64 {
+        out = (texto_de(ruta) ?? "").lines()
+        if out.len() >= cuantas { break }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    out
+}
+
+priv fn se_cerro(t: Tunel) -> bool needs { std.sys.Process, std.sys.Clock } {
+    for _ in 0..100u64 {
+        if !proceso_vivo(t.pid) { return true }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    false
+}
+
+@timeout(ms: 60_000)
+test "SSH: se le pide un código al T3 de allá, se abre el túnel y se entra por él" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig {}), LlaveroMemoria } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-ssh-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let casa = tmp.join("casa de ana")?
+        t3_de_mentira("$casa/.t3", std.sys.Process.pid().to_u64(), "0.1.17")?
+        let programa = ssh_de_mentira(tmp.join("prog")?, casa)?
+        let destino = DestinoSsh { host: "devbox", usuario: "ana", puerto: 2222 }
+        http.ClientStubCtrl.on_get("/.well-known/t3/environment", 200, r#"{"environmentId":"env-1","label":"MacBook"}"#)
+        http.ClientStubCtrl.on_post("/oauth/token", 200, r#"{"access_token":"ficha-ssh"}"#)
+        let p = PedidoSsh { programa: programa.clone(), destino: destino.clone() }
+        let .Listo { servidor, tunel: .Some(t) } = conectar_por_ssh(p) else { assert false; return }
+        assert servidor.id == "env-1" && servidor.nombre == "MacBook" && servidor.direccion == "http://127.0.0.1:${t.puerto}" && servidor.ssh == destino.texto() && Llavero.leer("env-1") == .Some("ficha-ssh")
+        let llamadas = llamadas_en(tmp.join("prog/llamadas")?, 2)
+        assert llamadas.len() == 2 && llamadas[0].contains("BatchMode=yes") && llamadas[0].contains("-p 2222 ana@devbox sh -c ")
+        assert llamadas[1].contains("-N ") && llamadas[1].contains("-L 127.0.0.1:${t.puerto}:127.0.0.1:3999 ana@devbox")
+        assert proceso_vivo(t.pid)
+        // Con el túnel sano, volver a pedirlo no toca nada.
+        assert conectar_por_ssh(PedidoSsh { conocido: .Some(servidor.clone()), ..p.clone() }) is .Listo { tunel: .None, .. }
+        assert std.sys.Fs.read_text(tmp.join("prog/llamadas")?)?.lines().len() == 2
+        // Con el número de otro proceso no se cierra nada.
+        assert !cerrar_tunel(Tunel { puerto: t.puerto + 1, ..t.clone() }) && proceso_vivo(t.pid)
+        assert cerrar_tunel(t) && se_cerro(t) && !cerrar_tunel(t)
+        let .No { motivo, .. } = conectar_por_ssh(PedidoSsh { destino: DestinoSsh { host: "rota" }, ..p }) else { assert false; return }
+        assert motivo.contains("keys and agent, not passwords")
+    }
+}
+
+@timeout(ms: 60_000)
+test "SSH: con T3 cerrado allá se lo abre antes de entrar, y si no se puede se dice" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig {}), LlaveroMemoria } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-ssh-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let casa = tmp.join("casa")?
+        // El archivo quedó de un proceso que ya no está.
+        t3_de_mentira("$casa/.t3", 999_999, "0.1.17")?
+        std.sys.write_text("$casa/.t3/bin/t3", r#"#!/bin/sh
+case "$1" in
+  serve) echo "$*" > 'CASA/serve'; printf '{"pid":%s,"origin":"http://127.0.0.1:4111"}\n' "$$" > 'CASA/.t3/userdata/server-runtime.json'; sleep 5;;
+  auth) echo '{"credential":"c"}';;
+esac
+"#.replace("CASA", casa))?
+        let programa = ssh_de_mentira(tmp.join("prog")?, casa)?
+        let .Ok((alla, codigo)) = t3_por_ssh(programa, DestinoSsh { host: "devbox" }, true) else { assert false; return }
+        assert alla == "127.0.0.1:4111" && codigo == "c" && std.sys.Fs.read_text("$casa/serve")?.trim() == "serve --no-browser --host 127.0.0.1 --base-dir $casa/.t3"
+        // Para abrir solo el túnel no se gasta ningún código.
+        assert t3_por_ssh(programa, DestinoSsh { host: "devbox" }, false) == .Ok(("127.0.0.1:4111", ""))
+        assert t3_por_ssh("$casa/no-hay", DestinoSsh { host: "devbox" }, true) is .Err(m) && m.starts_with("Could not run ssh")
+    }
+    let d = DestinoSsh { host: "caja", puerto: 9 }
+    assert motivo_de_ssh(d, "Host key verification failed.").contains("Run ssh -p 9 caja in a terminal") && motivo_de_ssh(d, "x\nssh: Could not resolve hostname caja\n") == "ssh: Could not resolve hostname caja" && motivo_de_ssh(d, "") == "SSH could not connect to caja."
+}
+
+priv fn pedidos_ssh(mut s: App) -> Vec<PedidoSsh> {
+    let out: Vec<PedidoSsh> = []
+    for o in move std.mem.take(mut s.ordenes) { if move o is .Ssh { cual } { out.push(cual) } }
+    out
+}
+
+test "SSH: se elige una de la configuración o se escribe, y si se corta el túnel se abre de nuevo" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t4-ssh-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let casa = tmp.join("casa")?
+        std.sys.Fs.make_dir_all("$casa/.ssh")?
+        std.sys.write_text("$casa/.ssh/config", "Host devbox\n HostName 10.0.0.4\nHost torre\n User ana\nHost *\n User x\n")?
+        let db = tmp.join("t4.db")?
+        let b = Banco.nuevo(casa, db)
+        actualizar(mut b.mesa.app, .Abrir { modal: .Conectar })
+        b.dibujar()
+        assert b.se_ve("$FORMA/enlace") && !b.se_ve("$FORMA/destino")
+        b.tocar("$FORMA/forma/SSH")
+        assert !b.se_ve("$FORMA/enlace") && b.se_ve("$FORMA/destino/hallados/h-devbox") && b.se_ve("$FORMA/destino/hallados/h-torre")
+        b.escribir("$FORMA/destino/host", "", "10.0")
+        assert b.se_ve("$FORMA/destino/hallados/h-devbox") && !b.se_ve("$FORMA/destino/hallados/h-torre")
+        // Con las flechas y Enter, o con un clic.
+        b.golpe(.Focus { id: id_de("$FORMA/destino/host") })
+        b.golpe(.Key { key: .Down })
+        b.golpe(.Key { key: .Enter })
+        let uno = pedidos_ssh(mut b.mesa.app)
+        assert uno.len() == 1 && uno[0].destino == DestinoSsh { host: "devbox" } && uno[0].conocido is .None && b.mesa.app.vinculando
+        // Mientras tanto no sale otro.
+        b.tocar("$FORMA/destino/hallados/h-torre")
+        assert pedidos_ssh(mut b.mesa.app).is_empty()
+        b.avisar_de("", .PorSsh { resultado: .No { id: "", motivo: "Nope" } })
+        assert b.mesa.app.modal is .Conectar && !b.mesa.app.vinculando && b.se_ve("$FORMA/error")
+        actualizar(mut b.mesa.app, .Ssh { toque: .Host { texto: "ana@otra:2200" } })
+        b.dibujar()
+        b.tocar("$FORMA/acciones/vincular")
+        assert pedidos_ssh(mut b.mesa.app)[0].destino == DestinoSsh { host: "otra", usuario: "ana", puerto: 2200 }
+        let ssh = DestinoSsh { host: "otra", usuario: "ana", puerto: 2200 }.texto()
+        let t = Tunel { id: "s9", pid: 77, puerto: 5001 }
+        b.avisar_de("", .PorSsh { resultado: .Listo { servidor: Servidor { id: "s9", nombre: "Otra", direccion: "http://127.0.0.1:5001", ssh: ssh.clone() }, tunel: .Some(t.clone()) } })
+        assert b.mesa.app.modal is .Ninguno && b.mesa.app.equipos.len() == 1 && b.mesa.app.ssh.tuneles == [t.clone()]
+        // Su dirección es de acá, pero ella no.
+        b.avisar_de("s9", .Cambio { enlace: .EnLinea })
+        assert !b.mesa.app.es_de_aca("s9") && b.mesa.app.local_en_linea() == ""
+        let otra = App.nueva(casa, db)
+        otra.cargar()
+        assert otra.equipos[0].servidor.ssh == ssh
+        // Se corta: se abre uno nuevo, de a uno por vez.
+        b.mesa.app.ordenes.clear()
+        for _ in 0..3u64 { b.avisar_de("s9", .Cambio { enlace: .Cortado }) }
+        let de_nuevo = pedidos_ssh(mut b.mesa.app)
+        assert de_nuevo.len() == 1 && de_nuevo[0].conocido is .Some(q) && q.id == "s9" && de_nuevo[0].destino.host == "otra"
+        b.avisar_de("", .PorSsh { resultado: .No { id: "s9", motivo: "SSH could not connect to otra." } })
+        assert b.mesa.app.equipos[0].diagnostico() == "SSH could not connect to otra." && b.mesa.app.aviso.is_empty()
+        b.avisar_de("s9", .Cambio { enlace: .Cortado })
+        assert pedidos_ssh(mut b.mesa.app).is_empty()
+        b.mesa.app.ssh.intentos.clear()
+        b.avisar_de("s9", .Cambio { enlace: .Cortado })
+        assert pedidos_ssh(mut b.mesa.app).len() == 1
+        b.avisar_de("", .PorSsh { resultado: .Listo { servidor: Servidor { id: "s9", nombre: "Otra", direccion: "http://127.0.0.1:5002", ssh: ssh.clone() }, tunel: .Some(Tunel { id: "s9", pid: 78, puerto: 5002 }) } })
+        let q = b.mesa.app.equipos[0].servidor.clone()
+        assert q.direccion == "http://127.0.0.1:5002" && q.direcciones() == ["http://127.0.0.1:5002"] && b.mesa.app.equipos[0].fallo_ssh.is_empty() && b.mesa.app.ssh.tuneles.len() == 1
+        // Al desconectarla se cierra su túnel, y no queda anotada.
+        b.mesa.app.ordenes.clear()
+        actualizar(mut b.mesa.app, .Desconectar { servidor: "s9" })
+        let cierra = false
+        for o in b.mesa.app.ordenes { if o is .CerrarTunel { tunel } && tunel.pid == 78 { cierra = true } }
+        assert cierra && b.mesa.app.ssh.tuneles.is_empty()
+        let a = Almacen.abrir(db)?
+        defer Almacen.cerrar(move a)
+        assert a.ajuste("ssh:s9")? is .None
+    }
+}

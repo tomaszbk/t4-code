@@ -57,7 +57,7 @@ test "ficha: Play ejecuta en una terminal independiente y Stop espera su cierre"
         assert b.se_ve("$FICHA/comandos") && b.se_ve("$FICHA/comando-$id/parar") && !b.mesa.app.consola.abierta()
         b.avisar(.Dato { de: .Comando { id: id.clone(), paso: .Abrir }, valor: r#"{"status":"running"}"#, error: "" })
         let escribe = b.preguntado()
-        assert escribe.len() == 1 && escribe[0].0 == "terminal.write" && txt(cur(escribe[0].1), "data") == " exec bash -c \"$$T4_CODE_0\"\r"
+        assert escribe.len() == 1 && escribe[0].0 == "terminal.write" && txt(cur(escribe[0].1), "data") == " printf '%s\\n' \"$$T4_CODE_MARK\"; exec bash -c \"$$T4_CODE_0\"\r"
         b.avisar(.Dato { de: .Comando { id: id.clone(), paso: .Escribir }, valor: "", error: "" })
         b.tocar("$FICHA/comando-$id/parar")
         let cierra = b.preguntado()
@@ -87,7 +87,8 @@ test "ficha: Play on this PC elige la máquina local y no usa la carpeta de la r
         b.avisar_de("s1", .Dato { de: .Comando { id: c.id.clone(), paso: .Abrir }, valor: r#"{"status":"running"}"#, error: "" })
         let cierra = b.preguntado()
         assert cierra.len() == 1 && cierra[0].0 == "terminal.close"
-        b.tocar("$t/ejecutar")
+        // Con su salida abajo, el bloque queda adentro de la misma caja.
+        b.tocar("$CHAT/mensajes-s2:h/item-a/texto/b-0/b-0/cabeza/ejecutar")
         let lejos = b.preguntado()
         assert lejos.len() == 1 && txt(cur(lejos[0].1), "cwd") == "/lejos" && b.mesa.app.comandos_vivos[1].servidor == "s2"
     }
@@ -100,7 +101,7 @@ test "chat: reconocer comandos, conservar varios renglones y no ejecutar la sali
     assert orden_de_codigo("text", "git status") is .None && orden_de_codigo("", "Just some prose") is .None
     assert orden_de_codigo("console", "$$ pwd\n/tmp\n$$ echo ok\nok") == .Some(("sh", "pwd\necho ok"))
     assert orden_de_codigo("bash", "echo 'x'\necho y") == .Some(("bash", "echo 'x'\necho y"))
-    let (env, entrada) = entorno_de_codigo("sh", "${"x".repeat(8191)}á")
+    let (env, entrada) = entorno_de_codigo("sh", "${"x".repeat(8191)}á", "marca")
     assert env.contains("T4_CODE_1") && entrada.contains("$$T4_CODE_0$$T4_CODE_1")
 }
 
@@ -109,7 +110,7 @@ test "ficha: una sola consulta por PC observa el fin natural y no cierra otro co
         let b = banco_en_hilo()
         b.mesa.app.ahora = "2026-12-28T15:00:00Z"
         for cmd in ["sleep 1", "sleep 60"] {
-            b.mesa.app.ejecutar_codigo(cmd, "sh", false)
+            b.mesa.app.ejecutar_codigo(cmd, "sh", false, ui.key(cmd))
             let id = b.mesa.app.comandos_vivos[b.mesa.app.comandos_vivos.len() - 1].id.clone()
             b.avisar(.Dato { de: .Comando { id: id.clone(), paso: .Abrir }, valor: r#"{"status":"running"}"#, error: "" })
             b.avisar(.Dato { de: .Comando { id, paso: .Escribir }, valor: "", error: "" })
@@ -122,6 +123,9 @@ test "ficha: una sola consulta por PC observa el fin natural y no cierra otro co
         let largo = b.mesa.app.comandos_vivos[1].id.clone()
         let valor = "{\"terminals\":[{\"threadId\":\"h\",\"terminalId\":\"$corto\",\"status\":\"exited\",\"exitCode\":0},{\"threadId\":\"h\",\"terminalId\":\"$largo\",\"status\":\"running\"}]}"
         b.avisar(.Dato { de: .Comando { id: largo.clone(), paso: .Estado }, valor, error: "" })
+        // Cerrarla borra lo que escribió: primero se lee lo último.
+        assert b.preguntado() == [("asomarse", "terminal.attach")]
+        b.avisar(.Dato { de: .Comando { id: corto.clone(), paso: .Salida }, valor: "{\"type\":\"snapshot\",\"snapshot\":{\"status\":\"exited\",\"exitCode\":0,\"history\":\"\"}}", error: "" })
         let termina = b.preguntado()
         assert termina.len() == 1 && termina[0].0 == "terminal.close" && txt(cur(termina[0].1), "terminalId") == corto
         b.avisar(.Dato { de: .Comando { id: corto, paso: .Cerrar }, valor: "", error: "" })

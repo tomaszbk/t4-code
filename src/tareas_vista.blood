@@ -101,8 +101,8 @@ priv fn editor_de_tarea(s: App, e: Estilos, error: str, mut v: ui.View<Msg>) {
     seccion(e, Rotulo { clave: "datos", titulo: if b.id.is_empty() { "New task" } else { "Edit task" }, dice: s.nombre_de_equipo(p.servidor), mal: error.clone() }, mut v, { mut v =>
         if !p.fallo.is_empty() { boton_icono(e, "recargar", .Recargar, .Apagado, "Refresh tasks", false, aut(.Actualizar), mut v) }
     }) { mut v =>
-        entrada_tarea(p, e, .Nombre, "Name", "Weekly update", mut v)
-        entrada_tarea(p, e, .Prompt, "Prompt", "What should the agent do?", mut v)
+        entrada_tarea(s, e, .Nombre, "Name", "Weekly update", mut v)
+        entrada_tarea(s, e, .Prompt, "Prompt", "What should the agent do?", mut v)
         fila_de_ajuste(e, FilaDeAjuste { clave: "estado", titulo: "Enabled", detalle: if b.prendida { "Runs on schedule" } else { "Paused" } }, mut v) { mut v =>
             interruptor(b.prendida, aut(.Habilitar), e, mut v)
         }
@@ -111,7 +111,7 @@ priv fn editor_de_tarea(s: App, e: Estilos, error: str, mut v: ui.View<Msg>) {
         selector_de_tarea(s, e, .Frecuencia, nombre_de_frecuencia(b.frecuencia), mut v)
         match b.frecuencia {
             "fixed_time" => {
-                entrada_tarea(p, e, .Hora, "Local time (24h)", "09:00", mut v)
+                entrada_tarea(s, e, .Hora, "Local time (24h)", "09:00", mut v)
                 v.col("semana", ui.Box { w: .Fill, gap: 8.0, style: e.fila_de_grupo }) { mut v =>
                     v.text("rotulo", if b.dias.len() == 7 { "Every day" } else { "Repeat on" }, e.ajuste)
                     v.row("dias", ui.Box { w: .Fill, gap: 2.0, style: e.tramos }) { mut v =>
@@ -125,12 +125,19 @@ priv fn editor_de_tarea(s: App, e: Estilos, error: str, mut v: ui.View<Msg>) {
                     }
                 }
             },
-            "interval" => entrada_tarea(p, e, .Minutos, "Minutes between runs", "15", mut v),
-            "once" => entrada_tarea(p, e, .Fecha, "Date and time with UTC offset", "2027-01-15T09:00-03:00", mut v),
+            "interval" => entrada_tarea(s, e, .Minutos, "Minutes between runs", "15", mut v),
+            "once" => if p.fecha is .Some(f) {
+                v.col("fecha", ui.Box { w: .Fill, gap: 6.0, style: e.fila_de_grupo }) { mut v =>
+                    v.text("rotulo", "Run on", e.ajuste)
+                    let vuelta = p.editor
+                    let ancho = !e.movil && ancho_de_panel(v.vp().w) - ANCHO_SECCIONES - 49.0 - 2.0 * e.orilla_de_fila() >= 620.0 * e.k
+                    selector_fecha(s, e, f, FormatoFecha { ancho }, mut v) { toque => aut(.Fecha { vuelta, toque }) }
+                }
+            },
             "webhook" => fila_de_ajuste(e, FilaDeAjuste { clave: "webhook", titulo: "On webhook", detalle: "The saved signature and delivery rules are kept." }, mut v) { _v => () },
             _ => (),
         }
-        if c.tareas_condicion { entrada_tarea(p, e, .Condicion, "Gate command (optional)", "Run only if this command succeeds", mut v) }
+        if c.tareas_condicion { entrada_tarea(s, e, .Condicion, "Gate command (optional)", "Run only if this command succeeds", mut v) }
         else if !b.condicion.is_empty() { fila_de_ajuste(e, FilaDeAjuste { clave: "condicion", titulo: "Gate command", detalle: b.condicion.clone() }, mut v) { _v => () } }
     }
     seccion(e, Rotulo { clave: "destino", titulo: "Destination" }, mut v, { _v => () }) { mut v =>
@@ -143,10 +150,10 @@ priv fn editor_de_tarea(s: App, e: Estilos, error: str, mut v: ui.View<Msg>) {
         if b.hilo.is_empty() {
             selector_de_tarea(s, e, .Espacio, espacio_de_tarea(b.espacio), mut v)
             if b.espacio == "worktree" {
-                entrada_tarea(p, e, .Base, "Base branch", "main", mut v)
+                entrada_tarea(s, e, .Base, "Base branch", "main", mut v)
                 fila_de_ajuste(e, FilaDeAjuste { clave: "origen", titulo: "Start from origin" }, mut v) { mut v => interruptor(b.de_origen, aut(.DesdeOrigen), e, mut v) }
             }
-            if b.espacio == "existing_worktree" { entrada_tarea(p, e, .Ruta, "Worktree path", "/path/to/worktree", mut v) }
+            if b.espacio == "existing_worktree" { entrada_tarea(s, e, .Ruta, "Worktree path", "/path/to/worktree", mut v) }
         } else {
             fila_de_ajuste(e, FilaDeAjuste { clave: "vinculado", titulo: "Uses the thread’s workspace, model and permissions" }, mut v) { _v => () }
         }
@@ -175,7 +182,7 @@ priv fn editor_de_tarea(s: App, e: Estilos, error: str, mut v: ui.View<Msg>) {
 priv fn CampoTarea.lugar(c: CampoTarea) -> (str, str) {
     match c {
         .Nombre => ("datos", "nombre"), .Prompt => ("datos", "prompt"), .Hora => ("horario", "hora"),
-        .Fecha => ("horario", "fecha"), .Minutos => ("horario", "minutos"), .Condicion => ("horario", "condicion"),
+        .Minutos => ("horario", "minutos"), .Condicion => ("horario", "condicion"),
         .Base => ("destino", "base"), .Ruta => ("destino", "ruta"),
     }
 }
@@ -193,7 +200,7 @@ pub fn App.campos_de_tarea(s: App) -> Vec<CampoALaVista> {
     let b = p.borrador
     let campos: Vec<CampoTarea> = [.Nombre, .Prompt]
     match b.frecuencia {
-        "fixed_time" => campos.push(.Hora), "interval" => campos.push(.Minutos), "once" => campos.push(.Fecha), _ => (),
+        "fixed_time" => campos.push(.Hora), "interval" => campos.push(.Minutos), _ => (),
     }
     if s.config_de(p.servidor) is .Some(c) && c.tareas_condicion { campos.push(.Condicion) }
     if b.hilo.is_empty() && b.espacio == "worktree" { campos.push(.Base) }
@@ -201,7 +208,8 @@ pub fn App.campos_de_tarea(s: App) -> Vec<CampoALaVista> {
     [CampoALaVista { id: s.entrada_de_tarea(c), cual: .Tarea { cual: c, vuelta: p.editor } } for c in campos]
 }
 
-priv fn entrada_tarea(p: PanelTareas, e: Estilos, campo: CampoTarea, nombre: str, ayuda: str, mut v: ui.View<Msg>) {
+priv fn entrada_tarea(s: App, e: Estilos, campo: CampoTarea, nombre: str, ayuda: str, mut v: ui.View<Msg>) {
+    let p = s.conf.automatizaciones
     let valor = p.borrador.escrito(campo)
     let vuelta = p.editor
     v.col(campo.lugar().1, ui.Box { w: .Fill, gap: 6.0, style: e.fila_de_grupo }) { mut v =>
@@ -223,7 +231,7 @@ priv fn entrada_tarea(p: PanelTareas, e: Estilos, campo: CampoTarea, nombre: str
             v.col("entrada", ui.Box { w: .Fill, style: e.campo }) { mut v =>
                 let f = campo_pintado(w, valor, c, mut v)
                 v.on_input { move ev =>
-                    if le_toca(w, f, ev) { .Send(aut(.Teclear { vuelta, ev, forma: f.clone() })) } else { .Pass }
+                    if le_toca(s.prefiere.atajos, w, f, ev) { .Send(aut(.Teclear { vuelta, ev, forma: f.clone() })) } else { .Pass }
                 }
             }
         }

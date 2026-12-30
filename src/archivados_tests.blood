@@ -1,0 +1,33 @@
+namespace t4
+
+test "Archive confirma antes de borrar y revierte sólo la fila del equipo que falló" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let b = banco_configurado()?
+        b.vincular("s2", "Studio")
+        b.estirar(1240.0, 820.0)
+        b.ajustes("Archive")
+        let valor = r#"{"projects":[{"id":"p","title":"atlas"}],"threads":[{"id":"a","projectId":"p","title":"Review the release notes","archivedAt":"2026-06-01T00:00:00Z"},{"id":"b","projectId":"p","title":"Update the migration plan","archivedAt":"2026-06-02T00:00:00Z"}]}"#
+        b.avisar(.Dato { de: .Archivados, valor: valor.clone(), error: "" })
+        let fila = "$ARCHIVO/archivados/grupo/a-s1:a"
+        b.mesa.app.ordenes.clear()
+        if std.sys.Env.var("T4_CAPTURAS") is .Some(dir) { assert b.foto_sobre("$dir/archive-delete.png", 1240.0, 820.0, fila) }
+        b.tocar("$fila/borrar")
+        assert b.se_ve("$fila/confirmar") && !b.se_ve("$fila/volver") && b.mandado().is_empty()
+        if std.sys.Env.var("T4_CAPTURAS") is .Some(dir) { assert b.foto("$dir/archive-confirm.png", 1240.0, 820.0) }
+        b.tocar("$fila/cancelar")
+        assert b.se_ve("$fila/volver") && b.mandado().is_empty()
+        b.tocar("$fila/borrar")
+        b.tocar("$fila/confirmar")
+        let orden = b.mandado()
+        assert orden.len() == 1 && orden[0].starts_with("s1 mandar") && orden[0].contains(r#""type":"thread.delete""#) && orden[0].contains(r#""threadId":"a""#)
+        let clave = b.mesa.app.archivados.borrando[0].0
+        for de in ["s1", "s2"] { b.avisar_de(de, .Dato { de: .Archivados, valor: valor.clone(), error: "" }) }
+        assert !b.se_ve(fila) && b.se_ve("$ARCHIVO/archivados/grupo/a-s2:a")
+        b.avisar(.Contestado { clave, error: "Denied" })
+        assert b.se_ve(fila) && b.mesa.app.aviso == "Denied" && b.mesa.app.archivados.lista.len() == 4
+        b.tocar("$fila/borrar")
+        b.tocar("$fila/confirmar")
+        b.avisar(.Contestado { clave: b.mesa.app.archivados.borrando[0].0, error: "" })
+        assert !b.se_ve(fila) && b.mesa.app.archivados.borrando.is_empty() && b.mesa.app.archivados.lista.len() == 3
+    }
+}

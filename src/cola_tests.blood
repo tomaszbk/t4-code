@@ -219,7 +219,9 @@ test "la cola se lee entera al final del chat en la Mac y se abre desde su botó
     provide { std.sys.Host, ui.WindowHost } {
         let carpeta = std.sys.Env.var("T4_CAPTURAS") ?? ""
         for movil in [false, true] {
-            let b = if movil { celular("") } else { banco_con_hilo()? }
+            let tmp = std.r#test.TempDir.with_prefix("t4-panel-")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let b = if movil { celular(tmp.join("t4.db")?) } else { banco_con_hilo_en(tmp.join("t4.db")?)? }
             if movil { b.tocar("$LISTA/hilo-s1:h") }
             let (w, h) = if movil { (360.0f32, 760.0f32) } else { (1100.0f32, 760.0f32) }
             b.estirar(w, h)
@@ -243,6 +245,10 @@ test "la cola se lee entera al final del chat en la Mac y se abre desde su botó
                 continue
             }
             let cola = "$CHAT/mensajes-s1:h/cola"
+            for id in ["a", "b"] {
+                let burbuja = "$cola/q-$id/burbuja"
+                assert b.rect("$burbuja/borde") == b.rect(burbuja) && b.rect("$burbuja/borde/lados").h > 0.0
+            }
             // Parada, se sigue con el botón del mensaje, como en T3.
             assert b.se_ve("$COMP/controles/seguir-cola") && !b.se_ve("$cola/pausa") && !b.se_ve("$CHAT/pie/cola") && b.rect("$cola/q-a/burbuja").h > b.rect("$cola/q-b/burbuja").h + 10.0
             b.golpe(.Move { x: b.rect("$cola/q-a").x + b.rect("$cola/q-a").w - 60.0, y: b.rect("$cola/q-a").y + 10.0 })

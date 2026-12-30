@@ -138,11 +138,14 @@ priv fn insertar_referencias(mut s: App, referencias: Vec<str>) {
     s.reemplazar(a, fin, "$espacio${std.text.join(referencias, " ")} ", .Suelta)
 }
 
+/// Hay un chat a la vista, sin nada encima.
+priv fn App.hay_donde_soltar(s: App) -> bool { s.modal is .Ninguno && s.ampliada.is_empty() && !s.hoja_abierta() && !s.paleta.abierta && (!s.hilo.is_empty() || s.nuevo) }
+
 /// Lo que se suelta en cualquier lugar de la ventana va a lo que se está escribiendo: el mensaje o, si el
 /// agente preguntó algo, la respuesta. Con otra cosa encima no hay dónde ponerlo.
 pub fn App.soltar_rutas(mut s: App, rutas: [str]) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
     if rutas.is_empty() { return }
-    if !(s.modal is .Ninguno) || s.hoja_abierta() || s.paleta.abierta || (s.hilo.is_empty() && !s.nuevo) {
+    if !s.hay_donde_soltar() {
         s.aviso = "Open a chat to attach files"
         return
     }
@@ -162,4 +165,29 @@ pub fn App.soltar_rutas(mut s: App, rutas: [str]) needs { std.sys.Fs, std.sys.Ra
     }
     s.pegar_rutas(pregunta, rutas)
     if pregunta.is_empty() { s.pedir_foco(.None, false) }
+}
+
+/// Dónde caen los archivos que se están arrastrando: el `WorkspaceFileDropOverlay` de T3, sobre toda la conversación.
+priv fn marco_para_soltar(s: App, e: Estilos, mut v: ui.View<Msg>) {
+    if !s.arrastran_archivos || !s.hay_donde_soltar() { return }
+    let desde = s.desde_la_barra()
+    let tarjeta = if s.costado is .Archivos { s.ancho_de_archivos() } else if s.ficha_al_costado() { ANCHO_FICHA } else { 0.0 }
+    let derecha = if tarjeta > 0.0 { tarjeta + ORILLA } else { 0.0 }
+    let consola = if s.consola.abierta() { s.alto_de_consola() } else { 0.0 }
+    let (ancho, alto) = (e.ancho - desde - derecha - 16.0, e.alto - ALTO_ENCABEZADO - consola - 8.0)
+    let acento = hex(e.paleta.acento)
+    // El 3,5 % y el 60 % de T3: `ui` mezcla en lineal, y en oscuro da mucho más claro que un navegador.
+    let (relleno, raya): (f32, f32) = if s.oscuro { (0.005, 0.4) } else { (0.065, 0.75) }
+    v.col("soltar", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: desde + 8.0, top: ALTO_ENCABEZADO } }) { mut v =>
+        v.stack("marco", ui.Box { w: .Fixed { pt: ancho }, h: .Fixed { pt: alto }, style: v.style(ui.Style { bg: .Some(acento.with_alpha(relleno)), radius: 16.0 }) }) { mut v =>
+            borde_punteado(acento.with_alpha(raya), ancho, 2.0, 6.0, mut v)
+            v.row("medio", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                let caja = v.style(ui.Style { bg: .Some(e.paleta.fondo), border: .Some(acento.with_alpha(0.25)), border_w: 1.0, radius: 20.0, pad: ui.Insets.xy(16.0, 0.0), shadow_blur: 18.0, shadow_dy: 6.0, shadow_alpha: 0.25 })
+                v.row("cartel", ui.Box { w: .Hug, h: .Fixed { pt: 40.0 }, gap: 8.0, align: .Center, style: caja }) { mut v =>
+                    icono(e, "icono", .Adjuntar, .Acento, 16.0, mut v)
+                    v.text("texto", "Drop files to attach", e.renglon)
+                }
+            }
+        }
+    }
 }

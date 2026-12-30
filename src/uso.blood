@@ -137,7 +137,7 @@ priv fn lista_de_filtros(s: App, e: Estilos, entra: f32, mut v: ui.View<Msg>) {
 // --- Lo gastado ---
 
 /// Lo que se sabe de una computadora que no tiene números para mostrar.
-priv fn sin_consumo(q: Equipo) -> str { if q.consumo.error.len() > 0 { q.consumo.error.clone() } else if q.enlace is .EnLinea { "Reading token history…" } else { q.como_esta() } }
+priv fn sin_consumo(q: Equipo) -> str { if q.consumo.error.len() > 0 { q.consumo.error.clone() } else if q.enlace is .EnLinea { "Loading…" } else { q.como_esta() } }
 
 priv fn gasto(s: App, e: Estilos, ancho: f32, mut v: ui.View<Msg>) {
     let g = s.consumo_total()
@@ -148,7 +148,8 @@ priv fn gasto(s: App, e: Estilos, ancho: f32, mut v: ui.View<Msg>) {
         // Lo que ya se sabe de los demás se ve igual, más abajo.
         if g.modelos.is_empty() { return }
     }
-    if !g.cargado {
+    let espera = s.trayendo_uso() && g.modelos.is_empty()
+    if !g.cargado && !espera {
         seccion(e, Rotulo { clave: "total", titulo: s.uso.medida.nombre() }, mut v, { _v => () }) { mut v =>
             for q in s.equipos {
                 if s.uso.sin_equipos.contains(q.servidor.id) { continue }
@@ -159,19 +160,81 @@ priv fn gasto(s: App, e: Estilos, ancho: f32, mut v: ui.View<Msg>) {
     }
     if ancho >= 640.0 * e.k {
         v.row("total", ui.Box { w: .Fill, gap: 32.0, style: e.tarjeta }) { mut v =>
-            v.col("resumen", ui.Box { w: .Fixed { pt: ANCHO_RESUMEN * e.k }, gap: 16.0 }) { mut v => cuanto_va(e, g, por_costo, mut v) }
-            v.col("en-el-tiempo", ui.Box { w: .Fill, gap: 10.0 }) { mut v => barras(s, e, g, por_costo, mut v) }
+            v.col("resumen", ui.Box { w: .Fixed { pt: ANCHO_RESUMEN * e.k }, gap: 16.0 }) { mut v => if espera { resumen_pendiente(e, mut v) } else { cuanto_va(e, g, por_costo, mut v) } }
+            v.col("en-el-tiempo", ui.Box { w: .Fill, gap: 10.0 }) { mut v => if espera { grafico_pendiente(e, mut v) } else { barras(s, e, g, por_costo, mut v) } }
         }
     } else {
         v.col("total", ui.Box { w: .Fill, gap: 20.0, style: e.tarjeta }) { mut v =>
-            v.col("resumen", ui.Box { w: .Fill, gap: 16.0 }) { mut v => cuanto_va(e, g, por_costo, mut v) }
-            if !g.modelos.is_empty() { v.col("en-el-tiempo", ui.Box { w: .Fill, gap: 10.0 }) { mut v => barras(s, e, g, por_costo, mut v) } }
+            v.col("resumen", ui.Box { w: .Fill, gap: 16.0 }) { mut v => if espera { resumen_pendiente(e, mut v) } else { cuanto_va(e, g, por_costo, mut v) } }
+            if espera || !g.modelos.is_empty() { v.col("en-el-tiempo", ui.Box { w: .Fill, gap: 10.0 }) { mut v => if espera { grafico_pendiente(e, mut v) } else { barras(s, e, g, por_costo, mut v) } } }
         }
     }
+    if espera { desglose_pendiente(e, por_costo, ancho >= 640.0 * e.k, mut v); return }
     if g.modelos.is_empty() { return }
     por_clase(s, e, g, por_costo, if e.movil { ancho - 30.0 } else { ancho - 34.0 }, mut v)
     modelos_de_uso(e, g, ancho >= 640.0 * e.k, mut v)
     if s.equipos.len() > 1 { notas_de_uso(s, e, g, mut v) }
+}
+
+/// Se conserva la tarjeta y sus columnas al llegar la primera lectura.
+priv fn bloque_de_uso(clave: str, ancho: ui.Sizing, alto: f32, e: Estilos, mut v: ui.View<Msg>) {
+    v.rect(clave, ui.Box { w: ancho, h: .Fixed { pt: alto }, style: v.style(ui.Style { radius: 4.0, ..v.lookup_style(e.via) }) })
+}
+
+priv fn resumen_pendiente(e: Estilos, mut v: ui.View<Msg>) {
+    v.col("cuanto", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+        v.describe(0, "Loading usage")
+        bloque_de_uso("n", .Fixed { pt: 144.0 }, 36.0, e, mut v)
+        bloque_de_uso("que-es", .Fixed { pt: 116.0 }, 14.0, e, mut v)
+    }
+    for i in 0..2u64 {
+        v.col("agente-$i", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+            v.row("quien", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                bloque_de_uso("logo", .Fixed { pt: 16.0 }, 16.0, e, mut v)
+                bloque_de_uso("nombre", .Fixed { pt: 74.0 }, 13.0, e, mut v)
+                v.spacer("aire", .Fill, .Fixed { pt: 1.0 })
+                bloque_de_uso("n", .Fixed { pt: 52.0 }, 13.0, e, mut v)
+            }
+            bloque_de_uso("parte", .Fixed { pt: 140.0 }, 12.0, e, mut v)
+        }
+    }
+}
+
+priv fn grafico_pendiente(e: Estilos, mut v: ui.View<Msg>) {
+    bloque_de_uso("titulo", .Fixed { pt: 98.0 }, 18.0 * e.k, e, mut v)
+    v.rect("tope", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: e.raya })
+    bloque_de_uso("grafico", .Fill, ALTO_BARRAS, e, mut v)
+    bloque_de_uso("fechas", .Fill, 14.0 * e.k, e, mut v)
+}
+
+priv fn desglose_pendiente(e: Estilos, costo: bool, ancha: bool, mut v: ui.View<Msg>) {
+    seccion(e, Rotulo { clave: "clases", titulo: if costo { "Cost by type" } else { "Tokens by type" } }, mut v, { _v => () }) { mut v =>
+        v.col("fila", ui.Box { w: .Fill, gap: 14.0, style: e.fila_de_grupo }) { mut v =>
+            bloque_de_uso("barra", .Fill, 10.0, e, mut v)
+            for i in 0..4u64 { fila_pendiente(e, i, 2, mut v) }
+        }
+    }
+    seccion(e, Rotulo { clave: "modelos", titulo: "Models" }, mut v, { _v => () }) { mut v =>
+        if ancha { fila_de_gasto(e, "titulos", "", ["Input", "Cached", "Output", "Total", "Cost"], true, mut v) }
+        for i in 0..3u64 {
+            v.col("modelo-$i", ui.Box { w: .Fill, gap: 6.0, style: e.fila_de_grupo_baja }) { mut v =>
+                fila_pendiente(e, i, if ancha { 5 } else { 2 }, mut v)
+                if !ancha { bloque_de_uso("partes", .Fill, 12.0, e, mut v) }
+            }
+        }
+    }
+}
+
+priv fn fila_pendiente(e: Estilos, i: u64, columnas: u64, mut v: ui.View<Msg>) {
+    v.row("pendiente-$i", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+        bloque_de_uso("nombre", .Fixed { pt: if i % 2 == 0 { 78.0 } else { 96.0 } }, 13.0 * e.k, e, mut v)
+        v.spacer("aire", .Fill, .Fixed { pt: 1.0 })
+        for j in 0..columnas {
+            v.row("c-$j", ui.Box { w: .Fixed { pt: if columnas == 5 { ANCHO_CIFRA * e.k } else { 54.0 } }, justify: .End }) { mut v =>
+                bloque_de_uso("n", .Fixed { pt: 46.0 }, 13.0 * e.k, e, mut v)
+            }
+        }
+    }
 }
 
 /// Las dos formas de decir lo mismo: `por_costo`, en dólares.

@@ -35,6 +35,21 @@ test "buscar ajustes: en Android los tres términos avanzados llevan a Providers
     }
 }
 
+test "buscar ajustes: un atajo se encuentra por lo que hace, y solo en escritorio" {
+    provide { std.sys.Host } {
+        let b = Banco.nuevo("/h", "")
+        b.ajustes("General")
+        let lado = "ajustes/centro/panel/secciones"
+        b.escribir("$lado/busqueda/buscar", "", "zoom shortcut")
+        assert b.mesa.app.secciones_encontradas().len() == 1
+        b.tocar("$lado/Shortcuts")
+        assert b.mesa.app.conf.seccion == .Some(.Atajos) && b.se_ve("$AJUSTES/contenido-Shortcuts/Appearance/grupo/zoom-in")
+        let c = celular("")
+        c.tocar("cuerpo/barra/paginas/Settings")
+        assert !c.se_ve("cuerpo/pagina/indice/grupo/Shortcuts")
+    }
+}
+
 test "buscar ajustes: sin resultados, espacios y opciones propias de cada sistema" {
     provide { std.sys.Host } {
         let b = celular("")
@@ -43,9 +58,9 @@ test "buscar ajustes: sin resultados, espacios y opciones propias de cada sistem
         b.dibujar()
         assert b.entra("cuerpo/pagina/indice/nada") && b.mesa.app.secciones_encontradas().is_empty()
         b.tocar("cuerpo/pagina/busqueda/borrar")
-        assert b.mesa.app.secciones_encontradas().len() == SECCIONES_DE_AJUSTES.len()
+        assert b.mesa.app.secciones_encontradas().len() == secciones_de_ajustes(true).len()
         actualizar(mut b.mesa.app, al_escribir(.BuscarAjustes, "   "))
-        assert b.mesa.app.secciones_encontradas().len() == SECCIONES_DE_AJUSTES.len()
+        assert b.mesa.app.secciones_encontradas().len() == secciones_de_ajustes(true).len()
         actualizar(mut b.mesa.app, al_escribir(.BuscarAjustes, "permisos"))
         actualizar(mut b.mesa.app, aj(.IrAlResultado))
         assert b.mesa.app.conf.seccion is .None && b.mesa.app.secciones_encontradas().len() == 2

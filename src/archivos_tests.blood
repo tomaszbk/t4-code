@@ -288,3 +288,56 @@ test "Detalles del hilo: una carpeta chica se ajusta y una larga se desplaza den
         assert b.mesa.app.explorador.mirado == "ejemplo-59"
     }
 }
+
+test "el visor numera los renglones, los colorea y los corre para el costado sin partirlos" {
+    provide { std.sys.Host } {
+        let b = banco_en_archivos()
+        let lineas = ["const x$n = $n" for n in 0..150u64]
+        lineas[98] = "/* empieza"
+        lineas[99] = "sigue"
+        lineas[100] = "termina */ const largo = \"${"palabra ".repeat(40)}\""
+        b.abrir_uno("a.ts", std.text.join(lineas, "\n"))
+        let t = "$FILES/texto-a.ts"
+        // Un renglón largo no ocupa dos.
+        let (uno, dos) = (b.rect("$t/t-0"), b.rect("$t/t-1"))
+        assert std.f32.abs(uno.h - 2.0 * dos.h) < 0.5 && b.rect("$t/t-0/numeros").w == b.rect("$t/t-1/numeros").w
+        // El comentario que cruza de un tramo al otro sigue siendo un comentario.
+        let a = b.mesa.app.explorador.archivos[0].clone()
+        let u = a.resaltes[0][a.resaltes[0].len() - 1]
+        assert u.clase is .Comentario && a.tramos[0][u.desde..u.hasta] == "/* empieza\nsigue"
+        assert a.resaltes[1][0] == Resalte { desde: 0, hasta: 10, clase: .Comentario } && a.resaltes[1][1].clase is .Clave
+        // De costado se corre el texto y los números quedan; para abajo es del archivo.
+        let r = b.rect("$t/t-0/ventana")
+        let numeros = b.rect("$t/t-0/numeros")
+        b.golpe(.Wheel { x: r.x + 60.0, y: r.y + 60.0, dx: 50.0, dy: 0.0, precise: true })
+        assert b.mesa.app.explorador.archivos[0].corrido == 50.0 && b.rect("$t/t-0/numeros") == numeros && b.se_ve("$FILES/via")
+        b.golpe(.Wheel { x: r.x + 60.0, y: r.y + 60.0, dx: 0.0, dy: 50.0, precise: true })
+        assert b.mesa.app.explorador.archivos[0].corrido == 50.0
+        b.golpe(.Wheel { x: r.x + 60.0, y: r.y + 60.0, dx: 90_000.0, dy: 0.0, precise: true })
+        let fin = b.mesa.app.explorador.archivos[0].corrido
+        assert fin > 50.0 && fin < 4000.0
+        // En el celular ocupa el ancho entero, y se corre con el dedo sin perder el desplazamiento para abajo.
+        let m = celular("")
+        m.tocar("$LISTA/hilo-s1:h")
+        m.mesa.app.costado = .Archivos
+        m.mesa.app.acomodar_archivos()
+        m.mesa.app.abrir_archivo("a.ts")
+        m.avisar(.Dato { de: .Archivo { raiz: m.mesa.app.explorador.raiz.clone(), ruta: "a.ts" }, valor: "{\"contents\":${js(std.text.join(lineas, "\n"))}}", error: "" })
+        let lugar = "cuerpo/files/texto-a.ts/t-0/ventana"
+        let q = m.rect(lugar)
+        assert std.f32.abs(m.rect("$lugar/codigo").w + AIRE_DE_LEIDO - q.w) < 1.0
+        let (x, y) = (q.x + 200.0, q.y + 100.0)
+        m.golpe(.Down { x, y })
+        m.golpe(.Move { x: x - 40.0, y: y + 3.0 })
+        m.golpe(.Up { x: x - 40.0, y: y + 3.0 })
+        assert m.mesa.app.explorador.archivos[0].corrido == 40.0
+        m.golpe(.Down { x, y })
+        m.golpe(.Move { x: x - 3.0, y: y - 40.0 })
+        m.golpe(.Move { x: x - 80.0, y: y - 60.0 })
+        m.golpe(.Up { x: x - 80.0, y: y - 60.0 })
+        assert m.mesa.app.explorador.archivos[0].corrido == 40.0
+        // Uno que entra no se corre.
+        b.abrir_uno("b.ts", "corto")
+        assert b.se_ve("$FILES/texto-b.ts/t-0/numeros") && !b.se_ve("$FILES/via")
+    }
+}

@@ -6,12 +6,11 @@ priv fn voz(move toque: ToqueVoz) -> Msg { .Voz { toque: move toque } }
 priv fn botones_voz(s: App, e: Estilos, ancho: f32, mut v: ui.View<Msg>) {
     if !s.reunion.sesion.is_empty() { return }
     let a = s.voz
-    let tecla = Gesto.Dictar.tecla(std.os.linux())
     if a.dictado && a.fase is .Falla { dictado_fallido(s, e, ancho, mut v) }
     else if a.dictado && (a.abierta() || a.fase is .Preparando) {
         if a.abierta() && ancho >= 42.0 { medidor_dictado(s, e, ancho - 4.0, mut v) }
         let espera = a.fase is .Preparando | .Terminando || a.cerrar
-        let estado = if a.fase is .Preparando { "Preparing dictation" } else if espera { "Transcribing…" } else { "Finish dictation · $tecla" }
+        let estado = if a.fase is .Preparando { "Preparing dictation" } else if espera { "Transcribing…" } else { s.con_tecla("Finish dictation", .Dictar) }
         v.row("dictado", ui.Box { w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center, style: e.de_icono }) { mut v =>
             if espera {
                 if a.fase is .Preparando { v.on_click(voz(.Cancelar)) }
@@ -23,7 +22,7 @@ priv fn botones_voz(s: App, e: Estilos, ancho: f32, mut v: ui.View<Msg>) {
             v.describe(0, "$estado · Esc to discard")
         }
     } else {
-        boton_icono(e, "dictado", .Microfono, .Apagado, "Dictate into draft · $tecla", false, voz(.Empezar { dictado: true }), mut v)
+        boton_icono(e, "dictado", .Microfono, .Apagado, s.con_tecla("Dictate into draft", .Dictar), false, voz(.Empezar { dictado: true }), mut v)
     }
 }
 
@@ -34,7 +33,7 @@ priv fn boton_de_notas(s: App, e: Estilos, mut v: ui.View<Msg>) {
     if (!a.dictado || a.fase is .Cerrada) && s.pregunta_del_campo() is .None {
         let activa = !(a.fase is .Cerrada)
         let dice = if activa { "Finish voice notes" } else { "Voice notes and drawing" }
-        boton_icono(e, "anotar", .Lapiz, if activa { .Texto } else { .Apagado }, "$dice · ${Gesto.Anotar.tecla(std.os.linux())}", activa, voz(.Empezar { dictado: false }), mut v)
+        boton_icono(e, "anotar", .Lapiz, if activa { .Texto } else { .Apagado }, s.con_tecla(dice, .Anotar), activa, voz(.Empezar { dictado: false }), mut v)
     }
 }
 
