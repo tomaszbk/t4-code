@@ -53,7 +53,7 @@ rsync -a --delete --chmod=u+w --exclude='*.blood' "$ui_android/" "$raiz/blood-ui
 # en una versión nueva: así, si no coincide, se corta acá.
 patch -s -p1 -F0 -d "$raiz/blood-ui/android" < parches/ui-android-gestos.patch || { echo "android: parches/ui-android-gestos.patch no es para este Blood" >&2; exit 1; }
 patch -s -p1 -F0 -d "$raiz/blood-ui/android" < parches/ui-android-cursiva.patch || { echo "android: parches/ui-android-cursiva.patch no es para este Blood" >&2; exit 1; }
-rsync -a --chmod=u+w "$ui"/ui_host_abi.h "$ui"/ui_host_abi_gen.h "$ui"/ui_clips.h "$ui"/ui_icons.h "$raiz/blood-ui/"
+rsync -a --chmod=u+w "$ui"/ui_host_abi.h "$ui"/ui_host_abi_gen.h "$ui"/ui_clips.h "$ui"/ui_icons.h "$ui"/ui_ime.h "$raiz/blood-ui/"
 rsync -a --chmod=u+w "$ui/mac/ui_types.h" "$raiz/blood-ui/mac/"
 
 rm -rf "$apk"
