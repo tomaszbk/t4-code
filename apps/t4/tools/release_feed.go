@@ -19,7 +19,7 @@ import (
 )
 
 const (
-	expectedPubHex = "687861dbb0558373a813c0a2487bd63adc15df3e14dd4d6ca8da00fc460b378e"
+	expectedPubHex = "35759399f02d8976bc981c5243195e4352aa6b51f73b98c1205b2c4c89a286ce"
 	liveFeedURL    = "https://github.com/tomaszbk/t4-code/releases/latest/download/latest.json"
 )
 
@@ -117,24 +117,28 @@ func main() {
 		os.Exit(1)
 	}
 
-	// Verify key against the currently published latest.json on GitHub.
-	resp, err := http.Get(liveFeedURL)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "fetch live latest.json: %v\n", err)
-		os.Exit(1)
+	// Verify key against the currently published latest.json on GitHub unless rotating keys.
+	if os.Getenv("T4_ALLOW_KEY_ROTATION") == "1" {
+		fmt.Fprintf(os.Stderr, "skipping live latest.json check (T4_ALLOW_KEY_ROTATION=1)\n")
+	} else {
+		resp, err := http.Get(liveFeedURL)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "fetch live latest.json: %v\n", err)
+			os.Exit(1)
+		}
+		liveData, err := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
+		resp.Body.Close()
+		if err != nil || resp.StatusCode != 200 {
+			fmt.Fprintf(os.Stderr, "live latest.json status %d err=%v\n", resp.StatusCode, err)
+			os.Exit(1)
+		}
+		prev, err := verifyFeed(liveData, pub)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "live latest.json verification failed: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Fprintf(os.Stderr, "verified live release %s with matching key\n", prev.Version)
 	}
-	liveData, err := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
-	resp.Body.Close()
-	if err != nil || resp.StatusCode != 200 {
-		fmt.Fprintf(os.Stderr, "live latest.json status %d err=%v\n", resp.StatusCode, err)
-		os.Exit(1)
-	}
-	prev, err := verifyFeed(liveData, pub)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "live latest.json verification failed: %v\n", err)
-		os.Exit(1)
-	}
-	fmt.Fprintf(os.Stderr, "verified live release %s with matching key\n", prev.Version)
 
 	mac, err := hashFile(macPath)
 	if err != nil {

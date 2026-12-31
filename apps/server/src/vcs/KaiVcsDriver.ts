@@ -20,6 +20,7 @@ import * as VcsProcess from "./VcsProcess.ts";
 
 const text = Schema.optional(Schema.String);
 const count = Schema.optional(Schema.Number);
+const nullableCount = Schema.optional(Schema.NullOr(Schema.Number));
 const file = Schema.Struct({
   path: Schema.String,
   from: text,
@@ -39,8 +40,8 @@ const decodeStatus = Schema.decodeUnknownEffect(
   Schema.fromJsonString(
     Schema.Struct({
       branch: Schema.String,
-      ahead: count,
-      behind: count,
+      ahead: nullableCount,
+      behind: nullableCount,
       server: text,
       sync: text,
       files,
@@ -78,7 +79,8 @@ const decodeLog = Schema.decodeUnknownEffect(
 const decodeCommit = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Schema.Struct({ revision: Schema.String, description: text })),
 );
-const busy = /another process holds the workspace|\blocked\b|\bbusy\b/i;
+const busy =
+  /another process holds the (?:workspace|branch)|\blocked\b|\b(?:branch_|workspace_)?busy\b/i;
 
 export const make = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
@@ -303,8 +305,8 @@ export const make = Effect.gen(function* () {
         Effect.gen(function* () {
           if (refName.startsWith("-")) return yield* error("branch", "Invalid Kai branch name.");
           const previous = create && !switchRef ? (yield* readStatus()).refName : null;
-          yield* run(create ? "branch" : "switch", refName);
-          // Kai branch also checks out the new branch.
+          yield* create ? run("branch", refName, "--here") : run("switch", refName);
+          // `kai branch --here` checks out the new branch in-place without creating a separate CoW folder.
           if (previous) yield* run("switch", previous);
           return { refName };
         }),

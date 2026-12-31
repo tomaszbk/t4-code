@@ -147,8 +147,10 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("GitWorkflowServi
       });
       assert.equal(result.commit.commitSha, "new");
       assert.deepEqual(
-        calls.filter(([name]) => !["status", "log", "diff", "branch"].includes(name!)),
+        calls.filter(([name]) => !["status", "log", "diff"].includes(name!)),
         [
+          ["branch", "--json"],
+          ["branch", "topic", "--here"],
           ["switch", "main"],
           ["pull", "--json"],
           ["commit", "-m", "Edit", "--json"],
@@ -174,14 +176,14 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("GitWorkflowServi
                 active--;
                 const reason = [
                   "",
-                  "another process holds the workspace",
-                  "locked",
+                  "another process holds the branch",
+                  '{"error":"branch_busy"}',
                   "busy",
                   "unrelated",
                 ][calls++]!;
                 return {
                   exitCode: ChildProcessSpawner.ExitCode(reason ? 1 : 0),
-                  stdout: reason ? "" : '{"branch":"main","files":[]}',
+                  stdout: reason ? "" : '{"branch":"main","ahead":null,"behind":null,"files":[]}',
                   stderr: reason,
                   stdoutTruncated: false,
                   stderrTruncated: false,

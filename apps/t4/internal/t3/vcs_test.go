@@ -73,6 +73,49 @@ func TestKaiGraph(t *testing.T) {
 	}
 }
 
+func TestLocalKaiStateAndRevert(t *testing.T) {
+	program, err := kaiProgram()
+	if err != nil {
+		t.Skip("kai not available")
+	}
+	dir := t.TempDir()
+	kai := func(args ...string) {
+		t.Helper()
+		if _, err := repoRead(t.Context(), dir, program, args...); err != nil {
+			t.Fatalf("kai %v: %v", args, err)
+		}
+	}
+	write := func(name, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	kai("init")
+	write("tracked.txt", "one\n")
+	kai("commit", "-m", "initial")
+	write("tracked.txt", "two\n")
+	write("added.txt", "extra\n")
+
+	m := NewManager(nil, "", nil)
+	defer m.Stop()
+	m.servers["local"] = ServerInfo{IsLocal: true}
+
+	page, err := m.GetVCSState(t.Context(), "local", dir, 10, 0)
+	if err != nil || page.VCSKind != "kai" || page.Branch != "main" || len(page.ChangedFiles) != 2 {
+		t.Fatalf("unexpected kai state: %+v err=%v", page, err)
+	}
+	if err := m.VCSRevertFiles(t.Context(), "local", dir, []string{"tracked.txt", "added.txt"}); err != nil {
+		t.Fatalf("VCSRevertFiles kai: %v", err)
+	}
+	if data, err := os.ReadFile(filepath.Join(dir, "tracked.txt")); err != nil || string(data) != "one\n" {
+		t.Fatalf("tracked.txt=%q err=%v", string(data), err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "added.txt")); !os.IsNotExist(err) {
+		t.Fatalf("added.txt still exists: %v", err)
+	}
+}
+
 func TestLocalVCSStateAndRevert(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")

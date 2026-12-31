@@ -476,7 +476,35 @@ func (m *Manager) VCSRevertFiles(ctx context.Context, serverID, cwd string, path
 		if err != nil {
 			return err
 		}
-		_, err = repoRead(ctx, cwd, program, append([]string{"revert", "--"}, files...)...)
+		rawStatus, err := repoRead(ctx, cwd, program, "status", "--json")
+		if err != nil {
+			return err
+		}
+		var st struct {
+			Revision string
+			Working  struct {
+				Parents []string
+			}
+		}
+		if err := json.Unmarshal([]byte(rawStatus), &st); err != nil {
+			return fmt.Errorf("kai status: %w", err)
+		}
+		rev := st.Revision
+		if rev == "" && len(st.Working.Parents) > 0 {
+			rev = st.Working.Parents[0]
+		}
+		if rev == "" {
+			return fmt.Errorf("no committed Kai revision to restore from")
+		}
+		args := make([]string, 0, len(files)+2)
+		args = append(args, "restore", rev)
+		for _, path := range files {
+			if strings.HasPrefix(path, "-") {
+				path = "./" + path
+			}
+			args = append(args, path)
+		}
+		_, err = repoRead(ctx, cwd, program, args...)
 		return err
 	}
 	if _, err := root.Stat(".git"); err != nil {

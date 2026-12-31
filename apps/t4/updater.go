@@ -24,7 +24,7 @@ import (
 
 const (
 	defaultUpdateFeedBase = "https://github.com/tomaszbk/t4-code/releases/latest/download"
-	updatePublicKeyHex    = "687861dbb0558373a813c0a2487bd63adc15df3e14dd4d6ca8da00fc460b378e"
+	updatePublicKeyHex    = "35759399f02d8976bc981c5243195e4352aa6b51f73b98c1205b2c4c89a286ce"
 	maxFeedBytes          = 262_144
 	maxPackageBytes       = 1 << 30
 )
