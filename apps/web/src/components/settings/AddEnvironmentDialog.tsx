@@ -715,8 +715,7 @@ export function AddEnvironmentDialog({
         </DialogHeader>
         <DialogPanel>
           <div className="space-y-4">
-            {/* A phone has no SSH, which leaves nothing to choose. */}
-            {isPhone ? null : (
+            {desktopBridge ? (
               <div className="grid gap-3 sm:grid-cols-2">
                 {renderConnectionModeCard({
                   mode: "remote",
@@ -724,16 +723,14 @@ export function AddEnvironmentDialog({
                   description: gt`Enter a backend host and pairing code.`,
                   icon: <ChevronsLeftRightEllipsisIcon aria-hidden className="size-4" />,
                 })}
-                {desktopBridge
-                  ? renderConnectionModeCard({
-                      mode: "ssh",
-                      title: SSH_PROTOCOL_NAME,
-                      description: gt`Connect to a paired Eco computer over an Eco tunnel.`,
-                      icon: <TerminalIcon aria-hidden className="size-4" />,
-                    })
-                  : null}
+                {renderConnectionModeCard({
+                  mode: "ssh",
+                  title: SSH_PROTOCOL_NAME,
+                  description: gt`Connect to a paired Eco computer over an Eco tunnel.`,
+                  icon: <TerminalIcon aria-hidden className="size-4" />,
+                })}
               </div>
-            )}
+            ) : null}
             <AnimatedHeight>
               {savedBackendMode === "ssh" ? renderSshFields() : renderRemoteModeBody()}
             </AnimatedHeight>

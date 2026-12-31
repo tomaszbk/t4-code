@@ -29,8 +29,15 @@ type HostEntry struct {
 	ProxyJump    string `json:"proxyJump,omitempty"`
 }
 
-// findEcoBinary locates the `eco` CLI even when launched from a GUI app with a minimal PATH.
+// findEcoBinary locates the `eco` CLI even when launched from a GUI app with a minimal PATH,
+// or from the bundled libeco.so inside Android's nativeLibraryDir.
 func findEcoBinary() (string, error) {
+	if nativeDir := strings.TrimSpace(os.Getenv("T4_NATIVE_LIB_DIR")); nativeDir != "" {
+		bundled := filepath.Join(nativeDir, "libeco.so")
+		if info, err := os.Stat(bundled); err == nil && !info.IsDir() {
+			return bundled, nil
+		}
+	}
 	if p, err := exec.LookPath("eco"); err == nil {
 		return p, nil
 	}

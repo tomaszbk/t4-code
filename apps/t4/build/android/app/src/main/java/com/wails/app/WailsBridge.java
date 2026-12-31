@@ -152,6 +152,13 @@ public class WailsBridge {
             return;
         }
         try {
+            String nativeDir = activity.getApplicationInfo().nativeLibraryDir;
+            if (nativeDir != null && !nativeDir.isEmpty()) {
+                android.system.Os.setenv("T4_NATIVE_LIB_DIR", nativeDir, true);
+            }
+            java.io.File ecoHome = new java.io.File(activity.getFilesDir(), "eco");
+            if (!ecoHome.exists()) ecoHome.mkdirs();
+            android.system.Os.setenv("ECO_HOME", ecoHome.getAbsolutePath(), true);
             String server = devServerURL(activity);
             if (server != null) {
                 nativeConfigureDev(server,
