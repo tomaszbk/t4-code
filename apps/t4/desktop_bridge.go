@@ -17,7 +17,7 @@ import (
 	"github.com/tzbk/t4-go/internal/t3"
 )
 
-// These methods back window.desktopBridge in t3web/apps/web/src/wailsBridge.ts.
+// These methods back window.desktopBridge in apps/web/src/wailsBridge.ts.
 
 func (s *T4Service) GetPreference(key string) (*string, error) {
 	value, ok, err := s.st.GetPref(key)

@@ -5,7 +5,7 @@ import { isWildcardHost } from "@t3tools/shared/hostClassification";
 import { isLoopbackHost } from "@t3tools/shared/preview";
 import { msg, useMessages } from "gt-react";
 
-import { isElectron } from "~/env";
+import { hasNativeWebviews } from "~/env";
 
 import { readLocalApi } from "~/localApi";
 import { environmentPresentations } from "~/state/presentation";
@@ -70,7 +70,7 @@ export function useOpenInSystemBrowser(
           msg`localhost:${{ port }} runs on another machine, and port forwarding isn't available for it right now.`,
         ),
       );
-    if (!isElectron) {
+    if (!hasNativeWebviews) {
       // No forward on the web: use the environment's own private address, or refuse.
       let reachable: string;
       try {

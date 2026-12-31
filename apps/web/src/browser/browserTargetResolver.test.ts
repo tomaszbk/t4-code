@@ -2,7 +2,7 @@ import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 const readPreparedConnection = vi.fn();
-const env = vi.hoisted(() => ({ isElectron: false }));
+const env = vi.hoisted(() => ({ isElectron: false, hasNativeWebviews: false }));
 
 vi.mock("~/state/session", () => ({ readPreparedConnection }));
 vi.mock("~/env", () => env);
@@ -66,7 +66,7 @@ describe("browser target resolver", () => {
     // WSL NAT advertises a distro IP, but loopback-bound servers only answer on localhost.
     const { resolveDiscoveredServerUrl, resolveExternalServerUrl } =
       await import("./browserTargetResolver");
-    env.isElectron = true;
+    env.isElectron = env.hasNativeWebviews = true;
     try {
       for (const target of [
         { _tag: "BearerConnectionTarget", connectionId: "local:wsl:Ubuntu" },
@@ -96,7 +96,7 @@ describe("browser target resolver", () => {
         resolveExternalServerUrl(EnvironmentId.make("environment-1"), "http://[::1]:8081/config"),
       ).toBe("http://localhost:8081/config");
     } finally {
-      env.isElectron = false;
+      env.isElectron = env.hasNativeWebviews = false;
     }
   });
 });

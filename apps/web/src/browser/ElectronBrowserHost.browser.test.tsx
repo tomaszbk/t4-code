@@ -16,7 +16,11 @@ const mocks = vi.hoisted(() => ({
   getPreviewConfig: vi.fn<DesktopPreviewBridge["getPreviewConfig"]>(),
 }));
 
-vi.mock(import("~/env"), async (original) => ({ ...(await original()), isElectron: true }));
+vi.mock(import("~/env"), async (original) => ({
+  ...(await original()),
+  isElectron: true,
+  hasNativeWebviews: true,
+}));
 
 vi.mock(import("~/state/session"), async (original) => ({
   ...(await original()),

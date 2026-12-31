@@ -2,12 +2,6 @@ module github.com/tzbk/t4-go
 
 go 1.26.0
 
-// Not Go code; `go build ./...` need not walk it. Embedding still works.
-ignore (
-	./frontend/node_modules
-	./t3web
-)
-
 require (
 	github.com/coder/websocket v1.8.17
 	github.com/google/uuid v1.6.0

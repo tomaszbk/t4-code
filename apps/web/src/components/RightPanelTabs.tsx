@@ -128,6 +128,7 @@ import { isElementOfAnyWindow, useOwnerWindow } from "~/lib/ownerWindow";
 import { surfaceShortcutKey } from "~/lib/surfaceShortcutKey";
 import { textDirection } from "~/textDirection";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
+import { isPhone } from "../wailsBridge";
 
 export interface RightPanelTabsHandle {
   closeSelectedTabs: () => boolean;
@@ -402,14 +403,18 @@ function RightPanelEmptyState(props: {
       disabledReason: messages(SURFACE_UNAVAILABLE_HINTS.browser),
       onClick: props.onAddBrowser,
     },
-    {
-      label: msg("Terminal"),
-      icon: TerminalSquare,
-      shortcut: "T",
-      available: props.terminalAvailable,
-      disabledReason: messages(SURFACE_UNAVAILABLE_HINTS.terminal),
-      onClick: props.onAddTerminal,
-    },
+    ...(isPhone
+      ? []
+      : [
+          {
+            label: msg("Terminal"),
+            icon: TerminalSquare,
+            shortcut: "T",
+            available: props.terminalAvailable,
+            disabledReason: messages(SURFACE_UNAVAILABLE_HINTS.terminal),
+            onClick: props.onAddTerminal,
+          },
+        ]),
     {
       label: msg("Files"),
       icon: Files,
@@ -1376,14 +1381,18 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
       disabledReason: messages(SURFACE_DISABLED_REASONS.browser),
       onClick: props.onAddBrowser,
     },
-    {
-      label: msg("Terminal"),
-      icon: TerminalSquare,
-      shortcut: "T",
-      available: props.terminalAvailable,
-      disabledReason: messages(SURFACE_DISABLED_REASONS.terminal),
-      onClick: props.onAddTerminal,
-    },
+    ...(isPhone
+      ? []
+      : [
+          {
+            label: msg("Terminal"),
+            icon: TerminalSquare,
+            shortcut: "T",
+            available: props.terminalAvailable,
+            disabledReason: messages(SURFACE_DISABLED_REASONS.terminal),
+            onClick: props.onAddTerminal,
+          },
+        ]),
     {
       label: msg("Files"),
       icon: Files,

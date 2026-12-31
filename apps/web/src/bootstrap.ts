@@ -1,3 +1,6 @@
+// Alone in the entry chunk's first step: the bundler may evaluate the chunks of ./main in any
+// order, and many of their modules read window.desktopBridge while they load.
+import "./wailsBridge";
 import { showBootError } from "./lib/bootError";
 import { chunkLoadState, handleChunkLoadErrors } from "./lib/chunkReloadGuard";
 

@@ -47,7 +47,11 @@ export interface ThreadPopoutCitation {
   readonly activation: string;
 }
 
-export const threadPopoutsSupported = isElectron;
+// T4 has no pop-out windows, so its bridge leaves this out.
+export const threadPopoutsSupported =
+  isElectron &&
+  typeof window !== "undefined" &&
+  window.desktopBridge?.allowThreadPopout !== undefined;
 
 // `window.open` reuses a window that has the same name, and a closing window keeps its name for a
 // moment. A fresh name for each pop-out always makes a new window.

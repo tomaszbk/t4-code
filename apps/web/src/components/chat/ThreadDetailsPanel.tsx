@@ -1,3 +1,4 @@
+import { isPhone } from "../../wailsBridge";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { EditorId } from "@t3tools/contracts/editor";
 import type { ResolvedKeybindingsConfig } from "@t3tools/contracts/keybindings";
@@ -259,7 +260,7 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
             />
           ) : null,
           scripts:
-            show.scripts && props.activeProjectScripts ? (
+            show.scripts && props.activeProjectScripts && !isPhone ? (
               <ProjectScriptsControl
                 environmentId={props.environmentId}
                 displayMode="panel"

@@ -54,6 +54,7 @@ import { previewEnvironment } from "../../state/preview";
 import { readEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import type { ChatShortcutCommands } from "./useChatShortcuts";
+import { isPhone } from "../../wailsBridge";
 const SCRIPT_TERMINAL_COLS = 120;
 const SCRIPT_TERMINAL_ROWS = 30;
 
@@ -110,7 +111,7 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
   const openPreview = useAtomCommand(previewEnvironment.open, { reportFailure: false });
 
   const hasTerminalWriteAccess = () =>
-    readEnvironmentScope(environmentId, AuthTerminalOperateScope);
+    !isPhone && readEnvironmentScope(environmentId, AuthTerminalOperateScope);
   const [lastInvokedScriptByProjectId, setLastInvokedScriptByProjectId] = useLocalStorage(
     LAST_INVOKED_SCRIPT_BY_PROJECT_KEY,
     {},
@@ -140,13 +141,13 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
   };
   const addTerminalContextToDraftStable = useStableCallback(addTerminalContextToDraft);
   const setTerminalOpen = (open: boolean) => {
-    if (!activeThreadRef) return;
+    if (!activeThreadRef || isPhone) return;
     storeSetTerminalOpen(activeThreadRef, open);
     focusActiveDrawerTerminal(activeThreadRef);
   };
   const setTerminalOpenStable = useStableCallback(setTerminalOpen);
   const toggleTerminalVisibility = () => {
-    if (!activeThreadRef) return;
+    if (!activeThreadRef || isPhone) return;
     const nextOpen = !terminalUiState.terminalOpen;
     if (
       nextOpen &&

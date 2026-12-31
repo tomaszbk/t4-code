@@ -1,3 +1,4 @@
+import { T4_CHARCOAL_THEME } from "@t3tools/shared/themePalettes";
 import {
   CheckIcon,
   CopyIcon,
@@ -57,6 +58,7 @@ import { ThemeWireframe } from "./ThemeWireframe";
 import { T, useGT, plural, part } from "gt-react";
 
 const MAINTAINER_THEMES: ReadonlyArray<ThemeDefinition> = [
+  T4_CHARCOAL_THEME,
   T3_CHAT_THEME,
   GROVE_THEME,
   OCEAN_THEME,

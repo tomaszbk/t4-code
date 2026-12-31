@@ -26,6 +26,7 @@ import {
   useEnvironmentsWithScope,
 } from "./session";
 import { mSource, msg } from "gt-react";
+import { isPhone } from "../wailsBridge";
 
 const EMPTY_KNOWN_TERMINAL_SESSIONS = Object.freeze<ReadonlyArray<KnownTerminalSession>>([]);
 
@@ -273,7 +274,7 @@ export function useThreadRunningTerminalIds(input: {
   readonly environmentId: EnvironmentId | null;
   readonly threadId: ThreadId | null;
 }): ReadonlyArray<string> {
-  const canRead = useEnvironmentScope(input.environmentId, AuthTerminalReadScope);
+  const canRead = useEnvironmentScope(input.environmentId, AuthTerminalReadScope) && !isPhone;
   const encoded = useAtomValue(
     input.environmentId === null || !canRead
       ? NO_KNOWN_TERMINAL_SESSIONS_ATOM

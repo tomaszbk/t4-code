@@ -310,7 +310,9 @@ function ConnectionsSettingsContent({
   const searchableSetting = useSearchableSetting();
   const gt = useGT();
   const m = useMessages();
-  const desktopBridge = window.desktopBridge;
+  // T4 did not start the local server, so it shows the server's access without changing it.
+  const desktopBridge =
+    window.desktopBridge?.setServerExposureMode === undefined ? undefined : window.desktopBridge;
   const { environments } = useEnvironments();
   const primaryEnvironment = usePrimaryEnvironment();
   const peerLinkHosts = usePeerLinkHosts();

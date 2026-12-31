@@ -212,6 +212,8 @@ import {
   useEnvironmentSpeechInput,
   type VoiceInputPersistentDraft,
 } from "../../speech/useEnvironmentSpeechInput";
+import { isPhone, nativeAnnotateAvailable } from "../../wailsBridge";
+import { ComposerAnnotateButton } from "./ComposerAnnotateButton";
 import {
   ComposerDictationLevelPill,
   ComposerSpeechControls,
@@ -1469,8 +1471,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const hasMultilinePrompt = prompt.includes("\n") || hasWrappedPrompt;
   // A pending question stays expanded: its card moves into the banner dock,
   // so collapsing would leave the surface empty and squashed beneath it.
+  // T4 on a phone keeps the desktop composer, with its paperclip and microphone in reach.
   const isComposerCollapsedMobile =
     isMobileViewport &&
+    !isPhone &&
     keys.length === 0 &&
     !forceExpandedOnMobile &&
     !isComposerFocused &&
@@ -1732,11 +1736,15 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
 
   const addComposerFilesToDraft = (
     files: ComposerFileAttachment[],
-    options?: { readonly allowDuplicates?: boolean; readonly addition?: AttachmentAddition },
+    options?: {
+      readonly allowDuplicates?: boolean;
+      readonly appendReference?: boolean;
+      readonly addition?: AttachmentAddition;
+    },
   ) =>
     addComposerDraftFiles(attachmentDraftTarget, files, {
-      ...options,
       appendReference: questionAttachmentTarget === null,
+      ...options,
     });
 
   const removeComposerImageFromDraft = (imageId: string) => {
@@ -3976,6 +3984,19 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     return inserted;
   };
   const insertComposerTextAtEndStable = useStableCallback(insertComposerTextAtEnd);
+  const attachAnnotateFilesStable = useStableCallback(async (files: File[]) => {
+    const references = new Map<File, ComposerContextReference>();
+    await stageComposerAttachments(files, {
+      placeReference: (file, reference) => references.set(file, reference),
+      focus: false,
+    });
+    return references;
+  });
+  const insertAnnotateTextStable = useStableCallback(
+    (text: string, draftKey: string) =>
+      attachmentTargetKeyRef.current === draftKey &&
+      insertComposerTextAtEnd(text, { ensureLeadingBoundary: true }),
+  );
 
   const insertComposerFolders = async (
     folders: readonly { readonly name: string; readonly path: string | null }[],
@@ -5041,6 +5062,15 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         }
       />
     ) : null;
+  const composerAnnotateButton =
+    nativeAnnotateAvailable && !isMobileViewport ? (
+      <ComposerAnnotateButton
+        target={{ environmentId, draftKey: attachmentTargetKey, dark: resolvedTheme === "dark" }}
+        acceptsNotes={canInsertComposerText}
+        attachFiles={attachAnnotateFilesStable}
+        insertText={insertAnnotateTextStable}
+      />
+    ) : null;
   // Resolved outside the footer's JSX: inline, the prompt becomes a dependency of the whole footer and every typed character rebuilds it.
   const alternateSendShortcutLabel = shortcutLabelForCommand(
     keybindings,
@@ -5523,7 +5553,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     "hidden sm:flex",
                 )}
               >
-                {composerAttachButton ? <div className="me-2">{composerAttachButton}</div> : null}
+                {composerAttachButton || composerAnnotateButton ? (
+                  <div className="me-2 flex items-center">
+                    {composerAttachButton}
+                    {composerAnnotateButton}
+                  </div>
+                ) : null}
                 {keys.length > 0 ? (
                   <Button
                     type="button"

@@ -67,6 +67,7 @@ import {
   type VoiceInputSessionActivity,
   type VoiceInputTarget,
 } from "./voiceInputSession";
+import { isPhone } from "../wailsBridge";
 
 /** A product name, shown untranslated. */
 export const APPLE_SPEECH_LABEL = "Apple Speech";
@@ -157,13 +158,7 @@ type HookInput = {
   readonly persistentDraft?: VoiceInputPersistentDraft | undefined;
 };
 
-/**
- * Dictation audio leaves this device only for the environment the person chose, and the
- * recording is abandoned the moment that choice changes or its connection drops. Apple Speech
- * ("device") and `localDefaultEnvironmentId`, the environment on this same machine, keep audio
- * on the device; the latter becomes a grant only on a mic press.
- */
-export function useVoiceTranscriptionDestination() {
+export function useVoiceTranscriptionDestination(draftEnvironmentId: EnvironmentId | null = null) {
   const gt = useGT();
   const hydrated = useClientSettingsHydrated();
   const choice = useAudioChoice();
@@ -183,8 +178,9 @@ export function useVoiceTranscriptionDestination() {
     (presentation) => presentation?.entry.target.label ?? null,
   );
   const clientHost = useIsClientHostEnvironment(environmentId);
-  const primaryEnvironmentId = usePrimaryEnvironmentId();
-  const primaryIsClientHost = useIsClientHostEnvironment(primaryEnvironmentId);
+  const primaryId = usePrimaryEnvironmentId();
+  const primaryEnvironmentId = isPhone ? draftEnvironmentId : primaryId;
+  const primaryIsClientHost = useIsClientHostEnvironment(primaryEnvironmentId) || isPhone;
   const primaryTranscribes = useAtomValue(
     primaryEnvironmentId === null
       ? NULL_PRESENTATION_ATOM
@@ -232,7 +228,7 @@ export function useEnvironmentSpeechInput(input: HookInput) {
   const m = useStableCallback(useMessages());
   const navigate = useNavigate();
   const [rawAudioChoice, setRawAudioChoice] = useRawAudioChoice();
-  const destination = useVoiceTranscriptionDestination();
+  const destination = useVoiceTranscriptionDestination(input.environmentId);
   const prepared = destination.prepared;
   const onDevice = destination.onDevice === true;
   const grantId = destination.grantId;

@@ -116,7 +116,11 @@ export function useComposerAttachmentIntake(input: {
   /** Added ids get inline chips; committed ids also count files that replaced reattach markers. */
   readonly addComposerFilesToDraft: (
     files: ComposerFileAttachment[],
-    options?: { readonly allowDuplicates?: boolean; readonly addition?: AttachmentAddition },
+    options?: {
+      readonly allowDuplicates?: boolean;
+      readonly appendReference?: boolean;
+      readonly addition?: AttachmentAddition;
+    },
   ) => {
     readonly addedIds: ReadonlyArray<string>;
     readonly committedIds: ReadonlyArray<string>;
@@ -185,6 +189,8 @@ export function useComposerAttachmentIntake(input: {
       readonly source?: ChatFileAttachment["source"];
       readonly selection?: { start: number; end: number };
       readonly skipImageInlineChip?: boolean;
+      /** Gets each attachment the draft took, and its file, instead of a chip being inserted. */
+      readonly placeReference?: (file: File, reference: ComposerContextReference) => void;
       readonly focus?: boolean;
       /** Opened by a caller whose own preparation (a recording, a file read) came first. */
       readonly addition?: AttachmentAddition;
@@ -210,6 +216,7 @@ export function useComposerAttachmentIntake(input: {
     const threadId = activeThreadId;
     const imageAttachmentsGetChips =
       !options?.skipImageInlineChip &&
+      !options?.placeReference &&
       (options?.selection !== undefined ||
         pendingUserInputs.length > 0 ||
         projectSelectionRequired ||
@@ -231,6 +238,7 @@ export function useComposerAttachmentIntake(input: {
       | undefined;
     const acceptedImages: File[] = [];
     const acceptedFiles: ComposerFileAttachment[] = [];
+    const sourceFiles = new Map<string, File>();
     let error: string | null = null;
     const attachmentLimitError = m(
       msg`You can attach up to ${{ max: PROVIDER_SEND_TURN_MAX_ATTACHMENTS }} files per message.`,
@@ -341,7 +349,9 @@ export function useComposerAttachmentIntake(input: {
           error = unstageableError;
           continue;
         }
-        acceptedFiles.push(fileAttachment(file));
+        const attachment = fileAttachment(file);
+        sourceFiles.set(attachment.id, file);
+        acceptedFiles.push(attachment);
       }
       if (!matchingReattachMarker) {
         reservedCount += 1;
@@ -355,11 +365,20 @@ export function useComposerAttachmentIntake(input: {
       selection: { start: number; end: number } | undefined,
       addOptions?: { readonly allowDuplicates?: boolean; readonly addition?: AttachmentAddition },
     ) => {
-      const { addedIds, committedIds } = addComposerFilesToDraft(files, addOptions);
+      const place = options?.placeReference;
+      const { addedIds, committedIds } = addComposerFilesToDraft(files, {
+        ...addOptions,
+        ...(place ? { appendReference: false } : {}),
+      });
       const storedIds = new Set(addedIds);
       const storedFiles = files.filter((file) => storedIds.has(file.id));
       stagedCount += committedIds.length;
-      if (storedFiles.length > 0) {
+      if (place) {
+        for (const file of storedFiles) {
+          const source = sourceFiles.get(file.id);
+          if (source) place(source, fileContextReference(file));
+        }
+      } else if (storedFiles.length > 0) {
         insertedAny =
           insertAttachmentReferences(
             storedFiles.map(fileContextReference),
@@ -604,6 +623,13 @@ export function useComposerAttachmentIntake(input: {
     // The draft may be gone by now; revoking a URL the store already revoked is harmless.
     for (const image of nextImages) {
       if (!storedImageIds.has(image.id)) URL.revokeObjectURL(image.previewUrl);
+    }
+    if (options?.placeReference) {
+      const sources = new Map(preparingImages.map(({ id, file }) => [id, file]));
+      for (const image of storedImages) {
+        const source = sources.get(image.id);
+        if (source) options.placeReference(source, imageContextReference(image));
+      }
     }
     if (storedImages.length > 0 && imageAttachmentsGetChips && !movedThread) {
       insertedAny =

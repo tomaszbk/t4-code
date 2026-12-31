@@ -16,7 +16,7 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
-// T3 Code's real web client, built from t3web/apps/web.
+// T3 Code's real web client, built from apps/web.
 //
 //go:embed all:webdist
 var assets embed.FS

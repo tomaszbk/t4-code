@@ -127,6 +127,18 @@ describe("chooseSetupSpeechModel", () => {
     model("detecting", ["en", "de", "fr"], true, true),
   ];
 
+  it("keeps language detection for Spanish dictation on an English OS", () => {
+    const ultra = model("handy-computer/parakeet-ultra-gguf", ["en", "es"], true, false);
+    expect(
+      chooseSetupSpeechModel([...catalog, ultra], {
+        intent: "auto",
+        preferred: ["en"],
+        selectedModelId: "english",
+        benchmarkTier: "cpu",
+      }),
+    ).toMatchObject({ model: ultra, language: null });
+  });
+
   it.each([
     [
       "keeps the selected English model for an English speaker",

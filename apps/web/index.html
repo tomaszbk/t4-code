@@ -52,6 +52,20 @@
         // Keep this small boot-time copy in sync with the built-in palettes so
         // the selected theme is visible before the app has mounted.
         const BUILT_IN_THEME_PALETTES = {
+          "t4-charcoal": {
+            light: {
+              background: "#f7f7f9",
+              foreground: "#23252b",
+              accent: "#1b4ed8",
+              chrome: "#f7f7f9",
+            },
+            dark: {
+              background: "#111216",
+              foreground: "#e5e8ef",
+              accent: "#346bf1",
+              chrome: "#111216",
+            },
+          },
           "t3-chat": {
             light: {
               background: "oklch(0.982446 0.010114 325.653)",
@@ -133,6 +147,7 @@
           "system",
           "light",
           "dark",
+          "t4-charcoal",
           "t3-chat",
           "grove",
           "ocean",
@@ -219,7 +234,8 @@
         };
 
         try {
-          const storedTheme = window.localStorage.getItem("t3code:theme");
+          // Nothing chosen yet means T4's own theme.
+          const storedTheme = window.localStorage.getItem("t3code:theme") ?? "t4-charcoal";
           const prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
           const LEGACY_THEME_IDS = {
             "t3-chat-dark": "t3-chat",
@@ -248,7 +264,11 @@
             themeModes !== null;
           const theme = isKnownTheme && storedTheme ? storedTheme : "system";
           const isThemed = isKnownTheme && themeModes !== null;
-          const baseAppearance = customTheme ? customTheme.appearance : "light";
+          const baseAppearance = customTheme
+            ? customTheme.appearance
+            : themeId === "t4-charcoal"
+              ? "dark"
+              : "light";
           const systemMode = prefersDark ? "dark" : "light";
           const storedAppearanceMode = window.localStorage.getItem(
             THEME_APPEARANCE_MODE_STORAGE_KEY,
@@ -728,20 +748,13 @@
         white-space: nowrap;
       }
     </style>
-    <script>
-      // Desktop's preload injects branding before page scripts. Titling before the <title> below
-      // parses keeps Electron from reporting the web build's channel to the window first.
-      const desktopDisplayName = window.desktopBridge?.getAppBranding?.()?.displayName;
-      if (desktopDisplayName) document.title = desktopDisplayName;
-    </script>
-    <!-- vite.config.ts stamps the web build's channel into this title. -->
-    <title>T3 Code</title>
+    <title>T4</title>
   </head>
   <body>
     <div id="root">
       <div id="boot-shell">
-        <div id="boot-shell-card" aria-label="T3 Code splash screen">
-          <img id="boot-shell-logo" src="/apple-touch-icon.png" alt="T3 Code" />
+        <div id="boot-shell-card" aria-label="T4 splash screen">
+          <img id="boot-shell-logo" src="/apple-touch-icon.png" alt="T4" />
           <div id="boot-shell-progress" hidden>
             <p id="boot-shell-progress-title">Finishing update</p>
             <div id="boot-shell-progress-track" aria-hidden="true">
@@ -753,7 +766,7 @@
               ><span id="boot-shell-progress-elapsed" aria-hidden="true"></span>
             </p>
             <p id="boot-shell-progress-hint" hidden>
-              This step can take a while with a lot of chat history. T3 Code opens when it's done.
+              This step can take a while with a lot of chat history. T4 opens when it's done.
             </p>
           </div>
         </div>

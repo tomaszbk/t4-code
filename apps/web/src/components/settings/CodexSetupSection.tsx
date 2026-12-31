@@ -214,7 +214,7 @@ function ManagedCodexSetup({
   const reconnectProfile = useAtomCommand(serverEnvironment.chatGptReconnectProfile, options);
   const importProfile = useAtomCommand(serverEnvironment.chatGptImportProfile, options);
   const clientCallback = !handoff && prefersClientCallback(local);
-  const remoteWeb = clientCallback && !window.desktopBridge;
+  const remoteWeb = clientCallback && !window.desktopBridge?.receiveProviderAuthCallback;
   const returnUrl = new URL(window.location.href);
   if (returnUrl.pathname === "/welcome") returnUrl.hash = `agents:${environmentId}`;
   if (returnUrl.pathname === "/settings/providers")
@@ -531,7 +531,7 @@ function ManagedCodexSetup({
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- cancels the desktop bridge provider auth callback when the URL changes or the card unmounts
   useEffect(() => {
-    if (!clientCallback || !url || !window.desktopBridge) return;
+    if (!clientCallback || !url || !window.desktopBridge?.receiveProviderAuthCallback) return;
     return () => {
       if (receivingCallback.current === url) receivingCallback.current = null;
       void window.desktopBridge?.cancelProviderAuthCallback(url).catch(() => undefined);

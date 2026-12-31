@@ -32,7 +32,7 @@ export function readProviderAuthCallbackMode(environmentId: EnvironmentId): "ser
 // A loopback server can receive the provider's callback itself, unless the
 // desktop shell offers to catch it on the client.
 export const prefersClientCallback = (local: boolean) =>
-  !local || window.desktopBridge !== undefined;
+  !local || window.desktopBridge?.receiveProviderAuthCallback !== undefined;
 
 /**
  * How a ChatGPT account sign-in started now reaches the provider. The desktop shell catches that
@@ -53,7 +53,7 @@ export function readChatGptSignInRouting(environmentId: EnvironmentId) {
       : null;
   return {
     clientCallback,
-    remoteWeb: clientCallback && !window.desktopBridge,
+    remoteWeb: clientCallback && !window.desktopBridge?.receiveProviderAuthCallback,
     primaryAuthEnvironmentId,
   };
 }

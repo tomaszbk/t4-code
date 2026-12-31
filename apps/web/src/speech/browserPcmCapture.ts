@@ -7,6 +7,7 @@ import {
   type VoiceTranscriptionOptions,
 } from "@t3tools/client-runtime/voice-input";
 import * as Schema from "effect/Schema";
+import { isPhone } from "../wailsBridge";
 import { requestMicrophone } from "./requestMicrophone";
 import workletUrl from "./pcmWorklet.ts?worker&url";
 import { msg } from "gt-react";
@@ -20,6 +21,21 @@ const isVoiceTranscriptionError = Schema.is(VoiceTranscriptionError);
 
 /** A track can mute for a moment (a device renegotiating) and recover with the take intact. */
 const MUTE_GRACE_MS = 1_000;
+
+/** Loads the worklet that turns microphone audio into 16 kHz PCM. */
+export async function addCaptureModule(context: AudioContext) {
+  if (!isPhone) return context.audioWorklet.addModule(workletUrl);
+  // Android's app answers the page's own requests from inside the APK, and no server backs up
+  // the ones a worklet might make by itself.
+  const response = await fetch(workletUrl);
+  if (!response.ok) throw translatableError(msg("Microphone processing failed."));
+  const url = URL.createObjectURL(new Blob([await response.text()], { type: "text/javascript" }));
+  try {
+    await context.audioWorklet.addModule(url);
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
 
 type PreparedBrowserTranscription = PreparedVoiceTranscription & {
   readonly streaming?: VoiceStreamingSession & { readonly feed: (pcm: Float32Array) => void };
@@ -134,7 +150,7 @@ export function createBrowserPcmCapture(
         }
         const context = new AudioContext();
         audioContext = context;
-        await context.audioWorklet.addModule(workletUrl);
+        await addCaptureModule(context);
         captureSignal.throwIfAborted();
         const node = new AudioWorkletNode(context, "t3-pcm-capture", { channelCount: 1 });
         worklet = node;

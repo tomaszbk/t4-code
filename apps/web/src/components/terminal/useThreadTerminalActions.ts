@@ -16,6 +16,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../../terminalUiStateStore";
 import { closingTerminalIds, holdTerminalIdWhileClosing } from "./closingTerminals";
 import { isLegacyPlainWriteAbort, terminalInputWriter } from "./terminalInputWriter";
+import { isPhone } from "../../wailsBridge";
 
 /** Where a new terminal starts. Omitted fields fall back to the thread's project and worktree. */
 export interface TerminalLaunchLocation {
@@ -52,7 +53,9 @@ export function useThreadTerminalActions(threadRef: ScopedThreadRef | null) {
   );
 
   const canWrite = () =>
-    threadRef !== null && readEnvironmentScope(threadRef.environmentId, AuthTerminalOperateScope);
+    !isPhone &&
+    threadRef !== null &&
+    readEnvironmentScope(threadRef.environmentId, AuthTerminalOperateScope);
 
   // Server lists lag and colliding ids share a PTY; without read access, suffix ids to avoid unseen sessions.
   const allocateTerminalId = () => {

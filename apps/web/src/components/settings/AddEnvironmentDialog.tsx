@@ -63,7 +63,9 @@ import {
   parseRemotePairingFields,
   formatDesktopSshConnectionError,
 } from "./ConnectionsSettings.logic";
+import { isPhone } from "../../wailsBridge";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { type PairingFields, ScanPairingQr } from "./ScanPairingQr";
 
 const SSH_PROTOCOL_NAME = "SSH";
 const EMPTY_DISCOVERED_SSH_HOSTS: ReadonlyArray<DesktopDiscoveredSshHost> = [];
@@ -203,7 +205,7 @@ export function AddEnvironmentDialog({
     setIsAddingSavedBackend(false);
   };
 
-  const handleAddSavedBackend = async () => {
+  const handleAddSavedBackend = async (scanned?: PairingFields) => {
     if (savedBackendMode === "ssh") {
       let target: DesktopSshEnvironmentTarget;
       try {
@@ -230,7 +232,7 @@ export function AddEnvironmentDialog({
     let remotePairingInput: ReturnType<typeof parseRemotePairingFields>;
     try {
       remotePairingInput = parseRemotePairingFields(
-        {
+        scanned ?? {
           host: savedBackendHost,
           pairingCode: savedBackendPairingCode,
         },
@@ -429,6 +431,16 @@ export function AddEnvironmentDialog({
 
   const renderRemoteFields = () => (
     <div className="space-y-3">
+      <ScanPairingQr
+        variant={isPhone ? "default" : "outline"}
+        className="w-full"
+        disabled={isAddingSavedBackend}
+        onScan={(fields) => {
+          setSavedBackendHost(fields.host);
+          setSavedBackendPairingCode(fields.pairingCode);
+          void handleAddSavedBackend(fields);
+        }}
+      />
       <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_10rem]">
         <label className="block">
           <span className="mb-1.5 block text-xs font-medium text-foreground">
@@ -703,22 +715,25 @@ export function AddEnvironmentDialog({
         </DialogHeader>
         <DialogPanel>
           <div className="space-y-4">
-            <div className="grid gap-3 sm:grid-cols-2">
-              {renderConnectionModeCard({
-                mode: "remote",
-                title: gt`Remote link`,
-                description: gt`Enter a backend host and pairing code.`,
-                icon: <ChevronsLeftRightEllipsisIcon aria-hidden className="size-4" />,
-              })}
-              {desktopBridge
-                ? renderConnectionModeCard({
-                    mode: "ssh",
-                    title: SSH_PROTOCOL_NAME,
-                    description: gt`Use local SSH config, agent, and tunnels for the backend.`,
-                    icon: <TerminalIcon aria-hidden className="size-4" />,
-                  })
-                : null}
-            </div>
+            {/* A phone has no SSH, which leaves nothing to choose. */}
+            {isPhone ? null : (
+              <div className="grid gap-3 sm:grid-cols-2">
+                {renderConnectionModeCard({
+                  mode: "remote",
+                  title: gt`Remote link`,
+                  description: gt`Enter a backend host and pairing code.`,
+                  icon: <ChevronsLeftRightEllipsisIcon aria-hidden className="size-4" />,
+                })}
+                {desktopBridge
+                  ? renderConnectionModeCard({
+                      mode: "ssh",
+                      title: SSH_PROTOCOL_NAME,
+                      description: gt`Use local SSH config, agent, and tunnels for the backend.`,
+                      icon: <TerminalIcon aria-hidden className="size-4" />,
+                    })
+                  : null}
+              </div>
+            )}
             <AnimatedHeight>
               {savedBackendMode === "ssh" ? renderSshFields() : renderRemoteModeBody()}
             </AnimatedHeight>

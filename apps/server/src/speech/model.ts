@@ -38,7 +38,7 @@ export const SPEECH_MODELS: readonly SpeechModel[] = catalog.models.map((model) 
   return { ...model, accuracy: 0, speed: 0, ...(superseded ? { superseded } : {}) };
 });
 
-export const DEFAULT_SPEECH_MODEL_ID = "handy-computer/parakeet-unified-en-0.6b-gguf";
+export const DEFAULT_SPEECH_MODEL_ID = "handy-computer/parakeet-ultra-gguf";
 export const getSpeechModel = (modelId: string): SpeechModel | undefined =>
   SPEECH_MODELS.find((model) => model.id === modelId);
 

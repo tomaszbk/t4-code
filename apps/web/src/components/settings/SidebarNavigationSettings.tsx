@@ -1,22 +1,16 @@
-import {
-  NAVIGATION_ENTRY_LABELS,
-  OPTIONAL_NAVIGATION_ENTRIES,
-} from "@t3tools/client-runtime/navigation-entries";
+import { NAVIGATION_ENTRY_LABELS } from "@t3tools/client-runtime/navigation-entries";
 import { T, useGT, useMessages, Var } from "gt-react";
 import { ChartNoAxesColumnIcon, ChevronDownIcon } from "lucide-react";
 import { useHiddenNavigationEntries } from "../../hooks/useHiddenNavigationEntries";
-import { IssueGlyph } from "../issue/issuePresentation";
-import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
 import { Button } from "../ui/button";
 import { Menu, MenuCheckboxItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { SettingResetButton, SettingsRow } from "./settingsLayout";
 import { useSearchableSetting } from "./settingsSearch";
 
-const NAVIGATION_ENTRY_ICONS = {
-  pullRequests: PullRequestGlyph.pullRequest,
-  issues: IssueGlyph.issue,
-  usage: ChartNoAxesColumnIcon,
-} as const;
+// T4's sidebar has no pull request or issue links to choose.
+const OPTIONAL_NAVIGATION_ENTRIES = ["usage"] as const;
+
+const NAVIGATION_ENTRY_ICONS = { usage: ChartNoAxesColumnIcon } as const;
 
 export function SidebarNavigationSettings() {
   const gt = useGT();
@@ -37,7 +31,7 @@ export function SidebarNavigationSettings() {
         </T>
       }
       resetAction={
-        hidden.length > 0 ? (
+        visibleCount < OPTIONAL_NAVIGATION_ENTRIES.length ? (
           <SettingResetButton
             ariaLabel={gt`Show all navigation entries`}
             onClick={() => setHidden([])}

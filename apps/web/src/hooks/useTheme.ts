@@ -1,6 +1,7 @@
 import * as Function from "effect/Function";
 import type { DesktopBridge } from "@t3tools/contracts/ipc";
 import { safeErrorLogAttributes } from "@t3tools/client-runtime/errors";
+import { DEFAULT_THEME_ID } from "@t3tools/shared/themePalettes";
 import * as Schema from "effect/Schema";
 import { useSyncExternalStore } from "react";
 import {
@@ -202,9 +203,8 @@ export function readThemePreference(): Theme {
       cause,
     });
   }
-  if (raw !== null && isKnownThemePreference(raw)) {
-    return canonicalThemePreference(raw);
-  }
+  if (raw === null) return DEFAULT_THEME_ID;
+  if (isKnownThemePreference(raw)) return canonicalThemePreference(raw);
   return DEFAULT_THEME_SNAPSHOT.theme;
 }
 

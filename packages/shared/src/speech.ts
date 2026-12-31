@@ -155,6 +155,16 @@ export function chooseSetupSpeechModel<
     readonly benchmarkTier: SpeechBenchmarkTier | undefined;
   },
 ) {
+  if (input.intent === "auto") {
+    const ultra = models.find((model) => model.id === "handy-computer/parakeet-ultra-gguf");
+    if (
+      ultra &&
+      (input.preferred.length === 0 ||
+        input.preferred.some((language) => ultra.languages.includes(language)))
+    ) {
+      return { model: ultra, language: null, recommended: true };
+    }
+  }
   if (input.intent === "auto" && input.preferred.length === 0) {
     const model = models.find(({ id }) => id === input.selectedModelId);
     return model && { model, language: null, recommended: false };

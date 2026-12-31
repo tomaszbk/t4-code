@@ -50,7 +50,7 @@ const servers: ReadonlyArray<DiscoveredLocalServer> = Array.from(
     }) as DiscoveredLocalServer,
 );
 
-vi.mock("~/env", () => ({ isElectron: true }));
+vi.mock("~/env", () => ({ isElectron: true, hasNativeWebviews: true }));
 vi.mock(import("../../state/portForwards"), async (importOriginal) => ({
   ...(await importOriginal()),
   canForwardPorts: () => true,

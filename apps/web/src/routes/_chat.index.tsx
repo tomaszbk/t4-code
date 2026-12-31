@@ -8,11 +8,12 @@ import { T, useGT } from "gt-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { isElectron } from "../env";
+import { PhonePairing } from "../components/PhonePairing";
 import { NoProjectsHero } from "../components/NoProjectsHero";
 import { Button } from "../components/ui/button";
 import { HostedEmptyState } from "../components/HostedEmptyState";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "../components/ui/empty";
-import { SidebarInset } from "../components/ui/sidebar";
+import { SidebarInset, useSidebarMobile } from "../components/ui/sidebar";
 import { WorkspacePageHeader } from "../components/WorkspacePageHeader";
 import { pickHomeProject } from "../homeDraft";
 import { useDeadlinePassed } from "../hooks/useDeadline";
@@ -29,8 +30,12 @@ import {
   usePrimaryEnvironment,
 } from "../state/environments";
 import { expectsPrimaryEnvironment, useEnvironmentShellHasSnapshot } from "../state/shell";
+import { isPhone } from "../wailsBridge";
 
 const PRIMARY_STARTUP_TIMEOUT_MS = 5_000;
+
+// A phone opens on the list of threads. The new draft waits behind it, as on a computer.
+let phoneListShown = false;
 
 function ChatIndexRouteView() {
   const { authGateState } = Route.useRouteContext();
@@ -38,7 +43,7 @@ function ChatIndexRouteView() {
 
   if (authGateState.status === "hosted-static") {
     if (!isReady) return null;
-    if (environments.length === 0) return <HostedEmptyState />;
+    if (environments.length === 0) return isPhone ? <PhonePairing /> : <HostedEmptyState />;
   }
 
   return <IndexDraftLanding />;
@@ -78,6 +83,14 @@ function IndexDraftLanding() {
   });
   const mostRecentProject = waitingForPrimary && !timedOut ? null : homeProject;
   const attempt = startState.retryRequest;
+  const { setOpenMobile } = useSidebarMobile();
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- opens the thread list once per launch of the phone app
+  useEffect(() => {
+    if (!isPhone || phoneListShown) return;
+    phoneListShown = true;
+    setOpenMobile(true);
+  }, [setOpenMobile]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- starts a draft thread in the most recent project and navigates to it while still on the index
   useEffect(() => {

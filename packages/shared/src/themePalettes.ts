@@ -1,4 +1,14 @@
-export const BUILT_IN_THEME_IDS = ["t3-chat", "grove", "ocean", "ember", "iris"] as const;
+export const BUILT_IN_THEME_IDS = [
+  "t4-charcoal",
+  "t3-chat",
+  "grove",
+  "ocean",
+  "ember",
+  "iris",
+] as const;
+
+/** What T4 shows until the person picks a theme. index.html paints the same one at boot. */
+export const DEFAULT_THEME_ID = "t4-charcoal";
 
 export const MOBILE_DEFAULT_THEME_ID = "t3-code";
 
@@ -306,6 +316,108 @@ const followingRoles = (
 const fillPalette = (
   palette: Omit<ThemeColors, keyof ReturnType<typeof followingRoles>> & Partial<ThemeColors>,
 ): ThemeColors => ({ ...followingRoles(palette), ...palette });
+
+/**
+ * T4's own theme: soft charcoal surfaces (#111216 canvas, #0d0e11 sidebar, #181a20 cards, #1f222a
+ * borders) and off-white text, with T3's accent and status colors. Written in OKLCH because
+ * Chromium drops the hue of a near-gray hex color in `oklch(from ...)`, which paints it red.
+ */
+export const T4_CHARCOAL_THEME: ThemeDefinition = {
+  id: DEFAULT_THEME_ID,
+  label: "T4 Charcoal",
+  appearance: "dark",
+  colors: {
+    ...T3_CODE_DARK_THEME_COLORS,
+    searchMatchForeground: "oklch(0.930727 0.009984 267.356)",
+    canvas: "oklch(0.182920 0.008320 274.430)",
+    chrome: "oklch(0.182920 0.008320 274.430)",
+    toolbar: "oklch(0.182920 0.008320 274.430)",
+    toolbarForeground: "oklch(0.930727 0.009984 267.356)",
+    toolbarBorder: "oklch(0.252404 0.015779 269.046)",
+    toolbarControl: "oklch(0.218345 0.012149 270.808)",
+    toolbarControlForeground: "oklch(0.930727 0.009984 267.356)",
+    toolbarControlHover: "oklch(0.252404 0.015779 269.046)",
+    surface: "oklch(0.218345 0.012149 270.808)",
+    surfaceRaised: "oklch(0.218345 0.012149 270.808)",
+    surfaceOverlay: "oklch(0.218345 0.012149 270.808)",
+    text: "oklch(0.930727 0.009984 267.356)",
+    textMuted: "oklch(0.699828 0.018051 271.153)",
+    border: "oklch(0.252404 0.015779 269.046)",
+    input: "oklch(0.281770 0.017112 270.744)",
+    accentForeground: "oklch(0.976701 0.002646 286.351)",
+    secondary: "oklch(0.218345 0.012149 270.808)",
+    secondaryForeground: "oklch(0.930727 0.009984 267.356)",
+    muted: "oklch(0.218345 0.012149 270.808)",
+    mutedForeground: "oklch(0.699828 0.018051 271.153)",
+    placeholder: "oklch(0.653484 0.020142 268.984)",
+    secondaryLabel: "oklch(0.699828 0.018051 271.153)",
+    iconMuted: "oklch(0.699828 0.018051 271.153)",
+    accentSurface: "oklch(0.252404 0.015779 269.046)",
+    accentSurfaceForeground: "oklch(0.930727 0.009984 267.356)",
+    messageSurface: "oklch(0.252404 0.015779 269.046)",
+    messageForeground: "oklch(0.930727 0.009984 267.356)",
+    messageActionForeground: "oklch(0.976701 0.002646 286.351)",
+    codeBackground: "oklch(0.204722 0.010433 268.174)",
+    codeForeground: "oklch(0.930727 0.009984 267.356)",
+    sidebar: "oklch(0.164007 0.006506 270.998)",
+    sidebarForeground: "oklch(0.930727 0.009984 267.356)",
+    sidebarMutedForeground: "oklch(0.699828 0.018051 271.153)",
+    sidebarControlSurface: "oklch(0.218345 0.012149 270.808)",
+    sidebarRowHover: "oklch(0.209123 0.010375 268.187)",
+    sidebarRowActive: "oklch(0.252404 0.015779 269.046)",
+    sidebarRowSelected: "oklch(0.231763 0.013843 272.720)",
+    sidebarBorder: "oklch(0.226987 0.012026 270.840)",
+    terminalBackground: "oklch(0.182920 0.008320 274.430)",
+    terminalForeground: "oklch(0.930727 0.009984 267.356)",
+    terminalScrollbar: "oklch(0.297946 0.016864 270.796)",
+    terminalScrollbarHover: "oklch(0.364437 0.019718 269.595)",
+  },
+  variants: {
+    light: {
+      ...T3_CODE_LIGHT_THEME_COLORS,
+      canvas: "oklch(0.976701 0.002646 286.351)",
+      chrome: "oklch(0.976701 0.002646 286.351)",
+      toolbar: "oklch(0.976701 0.002646 286.351)",
+      toolbarForeground: "oklch(0.264943 0.011551 270.952)",
+      toolbarBorder: "oklch(0.912987 0.008407 271.322)",
+      toolbarControl: "oklch(0.991348 0.001318 286.376)",
+      toolbarControlForeground: "oklch(0.264943 0.011551 270.952)",
+      toolbarControlHover: "oklch(0.952218 0.004153 271.369)",
+      surface: "oklch(0.991348 0.001318 286.376)",
+      surfaceRaised: "oklch(0.991348 0.001318 286.376)",
+      surfaceOverlay: "oklch(0.991348 0.001318 286.376)",
+      text: "oklch(0.264943 0.011551 270.952)",
+      textMuted: "oklch(0.500067 0.018158 269.787)",
+      border: "oklch(0.912987 0.008407 271.322)",
+      input: "oklch(0.876125 0.011442 269.537)",
+      accentForeground: "oklch(0.976701 0.002646 286.351)",
+      secondary: "oklch(0.952218 0.004153 271.369)",
+      secondaryForeground: "oklch(0.264943 0.011551 270.952)",
+      muted: "oklch(0.952218 0.004153 271.369)",
+      mutedForeground: "oklch(0.500067 0.018158 269.787)",
+      placeholder: "oklch(0.525022 0.019445 271.028)",
+      secondaryLabel: "oklch(0.500067 0.018158 269.787)",
+      iconMuted: "oklch(0.500067 0.018158 269.787)",
+      accentSurface: "oklch(0.933928 0.007068 268.545)",
+      accentSurfaceForeground: "oklch(0.264943 0.011551 270.952)",
+      messageSurface: "oklch(0.946008 0.007046 268.546)",
+      messageForeground: "oklch(0.264943 0.011551 270.952)",
+      messageActionForeground: "oklch(0.976701 0.002646 286.351)",
+      codeBackground: "oklch(0.961238 0.004143 271.369)",
+      codeForeground: "oklch(0.264943 0.011551 270.952)",
+      sidebar: "oklch(0.966956 0.002874 264.542)",
+      sidebarForeground: "oklch(0.264943 0.011551 270.952)",
+      sidebarMutedForeground: "oklch(0.500067 0.018158 269.787)",
+      sidebarControlSurface: "oklch(0.991348 0.001318 286.376)",
+      sidebarRowHover: "oklch(0.943464 0.005466 274.964)",
+      sidebarRowActive: "oklch(0.919066 0.008393 271.323)",
+      sidebarRowSelected: "oklch(0.933928 0.007068 268.545)",
+      sidebarBorder: "oklch(0.912987 0.008407 271.322)",
+      terminalBackground: "oklch(0.976701 0.002646 286.351)",
+      terminalForeground: "oklch(0.264943 0.011551 270.952)",
+    },
+  },
+};
 
 export const T3_CHAT_THEME: ThemeDefinition = {
   id: "t3-chat",
@@ -737,6 +849,7 @@ export const IRIS_THEME: ThemeDefinition = {
 };
 
 export const BUILT_IN_THEMES: ReadonlyArray<ThemeDefinition> = [
+  T4_CHARCOAL_THEME,
   T3_CHAT_THEME,
   GROVE_THEME,
   OCEAN_THEME,
