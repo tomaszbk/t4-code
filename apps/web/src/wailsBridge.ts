@@ -118,6 +118,9 @@ export function onT4Event<A>(name: string, listener: (data: A) => void): () => v
   };
 }
 
+/** Whether the web client is running inside the T4 native shell. */
+export const isT4 = boot !== null;
+
 /** T4 on a phone: no terminal, no SSH, and the list and the chat take turns on the screen. */
 export const isPhone = boot?.platform === "android" || boot?.platform === "ios";
 

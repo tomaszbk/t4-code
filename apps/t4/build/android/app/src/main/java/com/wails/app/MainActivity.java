@@ -83,8 +83,10 @@ public class MainActivity extends AppCompatActivity {
     private int pendingFilePickerCallbackID = -1;
     private static final int PHOTO_CAPTURE_REQUEST = 7002;
     private static final int VIDEO_CAPTURE_REQUEST = 7003;
+    private static final int WEBVIEW_CAMERA_CHOOSER_REQUEST = 7005;
     private static final int CAMERA_PERMISSION_REQUEST = 7010;
     private static final int WEB_PERMISSION_REQUEST = 7011;
+    private static final int WEBVIEW_CAMERA_PERMISSION_REQUEST = 7012;
 
     // getUserMedia requests of the page. Only the first one waits for Android's dialog:
     // a second requestPermissions while it is open is cancelled right away.
@@ -94,6 +96,8 @@ public class MainActivity extends AppCompatActivity {
     // WebView's WebChromeClient (null when idle).
     private static final int WEBVIEW_FILE_CHOOSER_REQUEST = 7004;
     private ValueCallback<Uri[]> webViewFileChooserCallback;
+    private File pendingWebViewCaptureFile;
+    private Uri pendingWebViewCaptureUri;
     private File pendingCaptureFile;
     private boolean pendingCaptureIsVideo;
 
@@ -375,7 +379,66 @@ public class MainActivity extends AppCompatActivity {
                 }
                 webViewFileChooserCallback = filePathCallback;
 
+                if (fileChooserParams.isCaptureEnabled()) {
+                    if (checkSelfPermission("android.permission.CAMERA") != PackageManager.PERMISSION_GRANTED) {
+                        requestPermissions(
+                                new String[]{"android.permission.CAMERA"},
+                                WEBVIEW_CAMERA_PERMISSION_REQUEST);
+                        return true;
+                    }
+                    return launchWebViewCameraCapture();
+                }
+
+                boolean allowMultiple = fileChooserParams.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE;
+                String[] acceptTypes = fileChooserParams.getAcceptTypes();
+                boolean imagesOnly = acceptTypes != null && acceptTypes.length > 0;
+                if (imagesOnly) {
+                    int nonEmpty = 0;
+                    for (String type : acceptTypes) {
+                        if (type == null || type.trim().isEmpty()) continue;
+                        nonEmpty++;
+                        if (!type.trim().toLowerCase(java.util.Locale.ROOT).startsWith("image/")) {
+                            imagesOnly = false;
+                            break;
+                        }
+                    }
+                    if (nonEmpty == 0) imagesOnly = false;
+                }
+
+                if (imagesOnly) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        Intent pick = new Intent(MediaStore.ACTION_PICK_IMAGES);
+                        pick.setType("image/*");
+                        if (allowMultiple) {
+                            pick.putExtra(
+                                    MediaStore.EXTRA_PICK_IMAGES_MAX,
+                                    MediaStore.getPickImagesMaxLimit());
+                        }
+                        try {
+                            startActivityForResult(pick, WEBVIEW_FILE_CHOOSER_REQUEST);
+                            return true;
+                        } catch (android.content.ActivityNotFoundException ignored) {
+                            // Fall through to ACTION_GET_CONTENT below.
+                        }
+                    }
+                    Intent gallery = new Intent(Intent.ACTION_GET_CONTENT);
+                    gallery.addCategory(Intent.CATEGORY_OPENABLE);
+                    gallery.setType("image/*");
+                    if (allowMultiple) {
+                        gallery.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                    }
+                    try {
+                        startActivityForResult(gallery, WEBVIEW_FILE_CHOOSER_REQUEST);
+                        return true;
+                    } catch (android.content.ActivityNotFoundException ignored) {
+                        // Fall through to default chooser below.
+                    }
+                }
+
                 Intent intent = fileChooserParams.createIntent();
+                if (allowMultiple) {
+                    intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                }
                 try {
                     startActivityForResult(intent, WEBVIEW_FILE_CHOOSER_REQUEST);
                 } catch (android.content.ActivityNotFoundException e) {
@@ -426,6 +489,31 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    private boolean launchWebViewCameraCapture() {
+        try {
+            File dir = new File(getCacheDir(), "captures");
+            if (!dir.exists()) dir.mkdirs();
+            File photo = new File(dir, "photo_" + System.currentTimeMillis() + ".jpg");
+            Uri uri = FileProvider.getUriForFile(this, getPackageName() + ".fileprovider", photo);
+            pendingWebViewCaptureFile = photo;
+            pendingWebViewCaptureUri = uri;
+            Intent intent = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
+            intent.putExtra(MediaStore.EXTRA_OUTPUT, uri);
+            intent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivityForResult(intent, WEBVIEW_CAMERA_CHOOSER_REQUEST);
+            return true;
+        } catch (Exception e) {
+            Log.e(TAG, "launchWebViewCameraCapture failed", e);
+            pendingWebViewCaptureFile = null;
+            pendingWebViewCaptureUri = null;
+            if (webViewFileChooserCallback != null) {
+                webViewFileChooserCallback.onReceiveValue(null);
+                webViewFileChooserCallback = null;
+            }
+            return false;
+        }
+    }
+
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
@@ -433,6 +521,15 @@ public class MainActivity extends AppCompatActivity {
             PermissionRequest answered = webPermissionRequests.poll();
             if (answered != null) answerWebPermission(answered);
             nextWebPermission();
+            return;
+        }
+        if (requestCode == WEBVIEW_CAMERA_PERMISSION_REQUEST) {
+            if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                launchWebViewCameraCapture();
+            } else if (webViewFileChooserCallback != null) {
+                webViewFileChooserCallback.onReceiveValue(null);
+                webViewFileChooserCallback = null;
+            }
             return;
         }
         if (requestCode == CAMERA_PERMISSION_REQUEST) {
@@ -644,6 +741,26 @@ public class MainActivity extends AppCompatActivity {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == PHOTO_CAPTURE_REQUEST || requestCode == VIDEO_CAPTURE_REQUEST) {
             handleCaptureResult(resultCode, data);
+            return;
+        }
+        if (requestCode == WEBVIEW_CAMERA_CHOOSER_REQUEST) {
+            File file = pendingWebViewCaptureFile;
+            Uri captureUri = pendingWebViewCaptureUri;
+            pendingWebViewCaptureFile = null;
+            pendingWebViewCaptureUri = null;
+            if (webViewFileChooserCallback == null) {
+                return;
+            }
+            Uri[] results = null;
+            if (resultCode == RESULT_OK) {
+                if (file != null && file.exists() && file.length() > 0 && captureUri != null) {
+                    results = new Uri[]{ captureUri };
+                } else if (data != null && data.getData() != null && isFileChooserUriSafe(data.getData())) {
+                    results = new Uri[]{ data.getData() };
+                }
+            }
+            webViewFileChooserCallback.onReceiveValue(results);
+            webViewFileChooserCallback = null;
             return;
         }
         if (requestCode == WEBVIEW_FILE_CHOOSER_REQUEST) {

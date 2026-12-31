@@ -10,6 +10,7 @@ import { voiceMessageDuration } from "@t3tools/shared/speech";
 import { useFormattingLocale } from "~/i18n/I18nProvider";
 import { T, useGT, useMessages, plural, part } from "gt-react";
 import {
+  CameraIcon,
   CircleAlertIcon,
   FileIcon,
   FolderIcon,
@@ -17,6 +18,7 @@ import {
   KeyRoundIcon,
   PaperclipIcon,
   PlayIcon,
+  PlusIcon,
   XIcon,
 } from "lucide-react";
 import { type ComponentProps, type Ref, useLayoutEffect, useRef } from "react";
@@ -833,16 +835,24 @@ export function ComposerQueuedAttachmentRow({
 // footer unmounts, and a detached input never delivers its change event.
 export function ComposerAttachInput({
   ref,
+  accept,
+  capture,
+  multiple = true,
   onPickFiles,
 }: {
   readonly ref: Ref<HTMLInputElement>;
+  readonly accept?: string | undefined;
+  readonly capture?: "user" | "environment" | undefined;
+  readonly multiple?: boolean | undefined;
   readonly onPickFiles: (files: File[]) => void;
 }) {
   return (
     <input
       ref={ref}
       type="file"
-      multiple
+      accept={accept}
+      capture={capture}
+      multiple={multiple}
       className="hidden"
       onChange={(event) => {
         const files = Array.from(event.currentTarget.files ?? []);
@@ -855,19 +865,33 @@ export function ComposerAttachInput({
 
 export function ComposerAttachButton({
   onOpenPicker,
+  onTakePhoto,
+  onPickPhotos,
   onPickFolder,
   onAddSecret,
+  usePlusIcon = false,
 }: {
   readonly onOpenPicker: () => void;
+  /** Present on phones to capture a photo directly with the camera. */
+  readonly onTakePhoto?: (() => void) | undefined;
+  /** Present on phones to pick images from the photo gallery. */
+  readonly onPickPhotos?: (() => void) | undefined;
   /** Present when a folder can be attached; the button then opens a menu. */
   readonly onPickFolder?: (() => void) | undefined;
   /** Present when the environment can keep a key out of chat; the button then opens a menu. */
   readonly onAddSecret?: (() => void) | undefined;
+  /** Use T3 mobile's `+` icon instead of the desktop paperclip. */
+  readonly usePlusIcon?: boolean | undefined;
 }) {
   const gt = useGT();
   // The clip's weight sits in its upper loop; 1px down reads as centered on the row.
-  const icon = <PaperclipIcon className="translate-y-px" />;
-  if (onPickFolder === undefined && onAddSecret === undefined) {
+  const icon = usePlusIcon ? <PlusIcon /> : <PaperclipIcon className="translate-y-px" />;
+  const hasMenu =
+    onTakePhoto !== undefined ||
+    onPickPhotos !== undefined ||
+    onPickFolder !== undefined ||
+    onAddSecret !== undefined;
+  if (!hasMenu) {
     return (
       <SharedTooltipTrigger
         render={
@@ -891,11 +915,13 @@ export function ComposerAttachButton({
     );
   }
   const label =
-    onAddSecret === undefined
-      ? gt`Attach files or a folder`
-      : onPickFolder === undefined
-        ? gt`Attach files or a secret`
-        : gt`Attach`;
+    onTakePhoto !== undefined || onPickPhotos !== undefined
+      ? gt`Attach`
+      : onAddSecret === undefined
+        ? gt`Attach files or a folder`
+        : onPickFolder === undefined
+          ? gt`Attach files or a secret`
+          : gt`Attach`;
   return (
     <Menu>
       <SharedTooltipTrigger
@@ -909,6 +935,18 @@ export function ComposerAttachButton({
         {icon}
       </SharedTooltipTrigger>
       <MenuPopup align="start" {...composerFloatingLayerProps}>
+        {onTakePhoto ? (
+          <MenuItem onClick={onTakePhoto}>
+            <CameraIcon />
+            <T context="attach menu item, opens the device camera">Take photo</T>
+          </MenuItem>
+        ) : null}
+        {onPickPhotos ? (
+          <MenuItem onClick={onPickPhotos}>
+            <ImageIcon />
+            <T context="attach menu item, opens the photo gallery">Photo gallery</T>
+          </MenuItem>
+        ) : null}
         <MenuItem onClick={onOpenPicker}>
           <FileIcon />
           <T context="attach menu item, opens a file picker">Files…</T>

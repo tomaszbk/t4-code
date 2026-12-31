@@ -472,7 +472,9 @@ func (u *t4Updater) Install(expectedVersion string) DesktopUpdateActionResult {
 	}
 
 	if u.goos == "android" {
-		_ = platform.OpenExternal("https://github.com/tomaszbk/t4-code/releases/latest")
+		if !openOnPhone("file://" + archive) {
+			return u.failAction("install", "Could not open the Android installer.")
+		}
 		return DesktopUpdateActionResult{Accepted: true, Completed: true, State: u.State()}
 	}
 

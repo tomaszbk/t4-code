@@ -3,6 +3,7 @@ import { msg, T, useGT, useMessages } from "gt-react";
 
 import { APP_VERSION } from "../../branding";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
+import { useDesktopUpdateState } from "../../state/desktopUpdate";
 import { InlineButton } from "../ui/button";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
@@ -10,6 +11,8 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 export function AboutVersionTitle() {
   const gt = useGT();
   const messages = useMessages();
+  const updateState = useDesktopUpdateState();
+  const version = updateState?.currentVersion || APP_VERSION;
   const { copyToClipboard } = useCopyToClipboard<void>({
     target: {
       target: "version",
@@ -37,10 +40,10 @@ export function AboutVersionTitle() {
           render={
             <InlineButton
               tone="muted"
-              aria-label={gt`Copy version ${{ version: APP_VERSION }}`}
-              onClick={() => copyToClipboard(APP_VERSION, undefined)}
+              aria-label={gt`Copy version ${{ version }}`}
+              onClick={() => copyToClipboard(version, undefined)}
             >
-              {APP_VERSION}
+              {version}
             </InlineButton>
           }
           label={

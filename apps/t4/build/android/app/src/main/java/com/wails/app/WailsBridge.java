@@ -489,11 +489,17 @@ public class WailsBridge {
     }
 
     /**
-     * Open a URL in the system browser.
+     * Open a URL in the system browser, or launch the Android package installer
+     * for a downloaded local APK ("file://...apk").
      */
     public void openURL(final String url) {
         mainHandler.post(() -> {
             try {
+                if (url != null && url.startsWith("file://")
+                        && url.toLowerCase(Locale.ROOT).endsWith(".apk")) {
+                    installLocalApk(Uri.parse(url).getPath());
+                    return;
+                }
                 Intent view = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
                 view.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                 activity.startActivity(view);
@@ -501,6 +507,52 @@ public class WailsBridge {
                 Log.e(TAG, "openURL failed", e);
             }
         });
+    }
+
+    private void installLocalApk(String path) {
+        if (path == null || path.isEmpty()) return;
+        try {
+            java.io.File apk = new java.io.File(path);
+            if (!apk.exists() || !apk.isFile()) {
+                Log.e(TAG, "APK not found: " + path);
+                return;
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                    && !activity.getPackageManager().canRequestPackageInstalls()) {
+                Toast.makeText(
+                        activity,
+                        "Allow T4 to install updates, then tap Install again.",
+                        Toast.LENGTH_LONG).show();
+                Intent settingsIntent = new Intent(
+                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:" + activity.getPackageName()));
+                settingsIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                activity.startActivity(settingsIntent);
+                return;
+            }
+            String authority = activity.getPackageName() + ".fileprovider";
+            Uri contentUri;
+            try {
+                contentUri = androidx.core.content.FileProvider.getUriForFile(activity, authority, apk);
+            } catch (IllegalArgumentException notExposed) {
+                java.io.File dir = new java.io.File(activity.getCacheDir(), "updates");
+                if (!dir.exists()) dir.mkdirs();
+                java.io.File staged = new java.io.File(dir, apk.getName());
+                try (java.io.InputStream in = new java.io.FileInputStream(apk);
+                     java.io.OutputStream out = new java.io.FileOutputStream(staged)) {
+                    byte[] buf = new byte[64 * 1024];
+                    int n;
+                    while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                }
+                contentUri = androidx.core.content.FileProvider.getUriForFile(activity, authority, staged);
+            }
+            Intent install = new Intent(Intent.ACTION_VIEW);
+            install.setDataAndType(contentUri, "application/vnd.android.package-archive");
+            install.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            activity.startActivity(install);
+        } catch (Exception e) {
+            Log.e(TAG, "installLocalApk failed", e);
+        }
     }
 
     /**

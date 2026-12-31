@@ -1487,6 +1487,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const pasteAsTextShortcutUntilRef = useRef(0);
   const composerFormRef = useRef<HTMLFormElement>(null);
   const composerAttachInputRef = useRef<HTMLInputElement>(null);
+  const composerCameraInputRef = useRef<HTMLInputElement>(null);
+  const composerGalleryInputRef = useRef<HTMLInputElement>(null);
   const composerSurfaceRef = useRef<HTMLDivElement>(null);
   const providerInputRejectedRef = useRef(false);
   const composerSelectLockRef = useRef(false);
@@ -5055,7 +5057,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const composerAttachButton =
     showComposerAttachAction && !speechInput.freezesEditor ? (
       <ComposerAttachButton
+        usePlusIcon={isPhone}
         onOpenPicker={() => composerAttachInputRef.current?.click()}
+        onTakePhoto={isPhone ? () => composerCameraInputRef.current?.click() : undefined}
+        onPickPhotos={isPhone ? () => composerGalleryInputRef.current?.click() : undefined}
         onPickFolder={canPickLocalFolder ? pickComposerFolderStable : undefined}
         onAddSecret={
           canStorePastedSecrets && !requiresSelections ? () => openAddSecret() : undefined
@@ -5198,10 +5203,29 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         />
       </ComposerBanner.Dock>
       {showComposerAttachAction && !speechInput.freezesEditor ? (
-        <ComposerAttachInput
-          ref={composerAttachInputRef}
-          onPickFiles={addComposerAttachmentsAndFocus}
-        />
+        <>
+          <ComposerAttachInput
+            ref={composerAttachInputRef}
+            onPickFiles={addComposerAttachmentsAndFocus}
+          />
+          {isPhone ? (
+            <>
+              <ComposerAttachInput
+                ref={composerCameraInputRef}
+                accept="image/*"
+                capture="environment"
+                multiple={false}
+                onPickFiles={addComposerAttachmentsAndFocus}
+              />
+              <ComposerAttachInput
+                ref={composerGalleryInputRef}
+                accept="image/*"
+                multiple
+                onPickFiles={addComposerAttachmentsAndFocus}
+              />
+            </>
+          ) : null}
+        </>
       ) : null}
       <div className="relative">
         <div
