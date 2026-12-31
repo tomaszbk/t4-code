@@ -113,6 +113,7 @@ const scratchWorkspaceRootAtomFamily = Atom.family((environmentId: EnvironmentId
 export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
   const visible = useClientSettings(resolveThreadDetailsVisibility);
   const order = useClientSettings(resolveThreadDetailsOrder);
+  const [gitGraphOpen, setGitGraphOpen] = useState(false);
   const [menuPosition, setMenuPosition] = useState<{ x: number; y: number } | null>(null);
   const t3File = useT3ProjectFileState(
     props.environmentId,
@@ -279,7 +280,17 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
             show.branch || show.pullRequests ? (
               <>
                 {show.branch ? (
-                  <BranchToolbar layout="panel" panelSection="branch" {...branchToolbarProps} />
+                  <BranchToolbar
+                    layout="panel"
+                    panelSection="branch"
+                    {...branchToolbarProps}
+                    {...(show.git && (showChanges || visible.commits)
+                      ? {
+                          gitGraphOpen,
+                          onToggleGitGraph: () => setGitGraphOpen((open) => !open),
+                        }
+                      : {})}
+                  />
                 ) : null}
                 {show.pullRequests ? (
                   <>
@@ -294,14 +305,18 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
               </>
             ) : null,
           git:
-            show.git && props.gitCwd ? (
+            show.git && props.gitCwd && (visible.gitActions || showChanges || visible.commits) ? (
               <ThreadDetailsVersionControl
                 key={`${props.environmentId}\n${props.gitCwd}`}
                 environmentId={props.environmentId}
                 cwd={props.gitCwd}
                 showActions={visible.gitActions}
+                gitGraphOpen={gitGraphOpen}
+                {...(!show.branch && (showChanges || visible.commits)
+                  ? { onToggleGitGraph: () => setGitGraphOpen((open) => !open) }
+                  : {})}
                 showChanges={showChanges}
-                showCommits={visible.commits && density !== "essential"}
+                showCommits={visible.commits && (gitGraphOpen || density !== "essential")}
                 name={props.activeProjectName ?? ""}
                 workspaceMutationId={props.workspaceMutationId}
                 activeThreadRef={activeThreadRef}

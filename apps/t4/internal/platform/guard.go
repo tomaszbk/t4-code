@@ -26,10 +26,11 @@ func defaultProbe() EnvProbe {
 	}
 }
 
-// ApplyGraphicsWorkarounds MUST be called in main() BEFORE initializing Wails/WebKitGTK.
-// On Linux with Wayland + NVIDIA, WebKitGTK's DMABUF renderer causes blank windows or crashes
-// under KWin/Wayland (e.g., CachyOS + RTX 3070). Setting WEBKIT_DISABLE_DMABUF_RENDERER=1
-// prevents that unless the user explicitly configured the env var themselves.
+// Wails sets its own NVIDIA fallback during package initialization.
+func init() {
+	ApplyGraphicsWorkarounds()
+}
+
 func ApplyGraphicsWorkarounds() bool {
 	return applyGraphicsWorkarounds(defaultProbe())
 }
@@ -44,8 +45,12 @@ func applyGraphicsWorkarounds(p EnvProbe) bool {
 	if !isWayland(p) || !hasNvidiaGPU(p) {
 		return false
 	}
-	_ = p.SetEnv("WEBKIT_DISABLE_DMABUF_RENDERER", "1")
-	return true
+	if _, set := p.LookupEnv("__NV_DISABLE_EXPLICIT_SYNC"); !set {
+		if err := p.SetEnv("__NV_DISABLE_EXPLICIT_SYNC", "1"); err != nil {
+			return false
+		}
+	}
+	return p.SetEnv("WEBKIT_DISABLE_DMABUF_RENDERER", "0") == nil
 }
 
 func isWayland(p EnvProbe) bool {

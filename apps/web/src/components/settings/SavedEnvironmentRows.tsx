@@ -8,6 +8,7 @@ import {
   PinIcon,
   PinOffIcon,
   RouteIcon,
+  Trash2Icon,
 } from "lucide-react";
 import { useAtomValue } from "@effect/atom-react";
 import { useState } from "react";
@@ -466,6 +467,20 @@ export function SavedBackendListRow({
         }
         label={blocked ? gt`Client not supported` : enabled ? gt`Switch off` : gt`Switch on`}
       />
+      <SharedTooltipTrigger
+        label={gt`Remove`}
+        render={
+          <Button
+            variant="ghost-destructive"
+            size="icon-xs"
+            aria-label={gt`Remove ${{ label: environment.label }}`}
+            disabled={isRemoving}
+            onClick={() => onRemove(environment)}
+          >
+            <Trash2Icon />
+          </Button>
+        }
+      />
       <Menu>
         <MenuTrigger
           render={
@@ -511,6 +526,7 @@ export function SavedBackendListRow({
           ) : null}
           <MenuSeparator />
           <MenuItem variant="destructive" onClick={() => onRemove(environment)}>
+            <Trash2Icon />
             {isRemoving ? gt`Removing…` : gt`Remove from this device…`}
           </MenuItem>
         </MenuPopup>

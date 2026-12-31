@@ -136,6 +136,8 @@ export interface BranchToolbarHandle {
 
 interface BranchToolbarProps {
   layout?: "composer" | "panel";
+  gitGraphOpen?: boolean;
+  onToggleGitGraph?: (() => void) | undefined;
   panelSection?: "all" | "machine" | "workspace" | "branch";
   /** Marks the machine row's icon with local checkout or worktree, for when no workspace row shows. */
   badgeWorkspaceMode?: boolean;
@@ -738,6 +740,8 @@ function useLabelsOverflow(): readonly [
 export const BranchToolbar = memo(function BranchToolbar({
   layout = "composer",
   panelSection = "all",
+  gitGraphOpen = false,
+  onToggleGitGraph,
   badgeWorkspaceMode = false,
   machineRowHidden = false,
   forceNewWorktree = false,
@@ -895,6 +899,8 @@ export const BranchToolbar = memo(function BranchToolbar({
         {showWorkspaceRow ? <RunContextSelector {...runContextProps} mode="workspace" /> : null}
         {showBranchRow ? (
           <BranchToolbarBranchSelector
+            gitGraphOpen={gitGraphOpen}
+            onToggleGitGraph={onToggleGitGraph}
             displayMode="panel"
             forceNewWorktree={forceNewWorktree}
             className="w-full"

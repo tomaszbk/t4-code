@@ -63,11 +63,11 @@ import {
   parseRemotePairingFields,
   formatDesktopSshConnectionError,
 } from "./ConnectionsSettings.logic";
-import { isPhone } from "../../wailsBridge";
+import { EcoPairForm } from "./EcoPairingControls";
+import { isPhone, isT4 } from "../../wailsBridge";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { type PairingFields, ScanPairingQr } from "./ScanPairingQr";
 
-const SSH_PROTOCOL_NAME = "Eco";
 const EMPTY_DISCOVERED_SSH_HOSTS: ReadonlyArray<DesktopDiscoveredSshHost> = [];
 // known_hosts can list one host on several ports. Its own bracketed form keeps an IPv6
 // host's port separate from the address; no portless known_hosts entry has that form.
@@ -121,7 +121,9 @@ export function AddEnvironmentDialog({
     }
     return keys;
   })();
-  const [savedBackendMode, setSavedBackendMode] = useState<"remote" | "ssh">("remote");
+  const defaultMode = isT4 && desktopBridge && !prefill && !routeTarget ? "ssh" : "remote";
+  const [pickedMode, setSavedBackendMode] = useState<"remote" | "ssh" | null>(null);
+  const savedBackendMode = pickedMode ?? defaultMode;
   const [savedBackendHost, setSavedBackendHost] = useState(prefill?.host ?? "");
   const [savedBackendPairingCode, setSavedBackendPairingCode] = useState("");
   const [savedBackendSshHost, setSavedBackendSshHost] = useState("");
@@ -130,6 +132,7 @@ export function AddEnvironmentDialog({
   const [sshHostSuggestionsOpen, setSshHostSuggestionsOpen] = useState(false);
   const highlightedSshHostRef = useRef<DesktopDiscoveredSshHost | undefined>(undefined);
   const [isAddingSavedBackend, setIsAddingSavedBackend] = useState(false);
+  const [isEcoPairingBusy, setIsEcoPairingBusy] = useState(false);
   const savedBackendSessionRef = useRef(0);
   const isSshDiscoveryActive = desktopBridge !== undefined && open && savedBackendMode === "ssh";
   const desktopSshHosts = useEnvironmentQuery(
@@ -163,7 +166,7 @@ export function AddEnvironmentDialog({
   const handleOpenChange = (nextOpen: boolean) => {
     if (!nextOpen) {
       savedBackendSessionRef.current += 1;
-      setSavedBackendMode("remote");
+      setSavedBackendMode(null);
       setSavedBackendHost(prefill?.host ?? "");
       setSavedBackendPairingCode("");
       setSavedBackendSshHost("");
@@ -309,7 +312,9 @@ export function AddEnvironmentDialog({
     }
   };
 
-  const handleSelectSshHostSuggestion = async (target: DesktopDiscoveredSshHost) => {
+  const handleSelectSshHostSuggestion = async (
+    target: Pick<DesktopDiscoveredSshHost, "alias" | "port">,
+  ) => {
     if (isAddingSavedBackend || !desktopBridge) return;
 
     const session = savedBackendSessionRef.current;
@@ -542,6 +547,48 @@ export function AddEnvironmentDialog({
       </Button>
     </div>
   );
+  const renderEcoFields = () => (
+    <div className="space-y-3">
+      {unsavedDiscoveredSshHosts.length ? (
+        <div className="grid max-h-40 gap-1 overflow-y-auto">
+          {unsavedDiscoveredSshHosts.map((host) => (
+            <Button
+              key={host.alias}
+              variant="outline"
+              disabled={isAddingSavedBackend || isEcoPairingBusy}
+              onClick={() => void handleSelectSshHostSuggestion(host)}
+            >
+              <span dir="auto" className="truncate">
+                {host.alias}
+              </span>
+              {host.hostname !== host.alias ? (
+                <span dir="ltr" className="truncate text-xs text-muted-foreground">
+                  {host.hostname}
+                </span>
+              ) : null}
+            </Button>
+          ))}
+        </div>
+      ) : isLoadingDiscoveredSshHosts ? (
+        <p className="text-xs text-muted-foreground">{gt`Loading hosts…`}</p>
+      ) : null}
+      {error || discoveredSshHostsError ? (
+        <Alert variant="error">
+          <AlertDescription>{error ?? discoveredSshHostsError}</AlertDescription>
+        </Alert>
+      ) : null}
+      {open ? (
+        <EcoPairForm
+          disabled={isAddingSavedBackend}
+          onBusyChange={setIsEcoPairingBusy}
+          onPaired={async (alias) => {
+            refreshDesktopSshHosts();
+            await handleSelectSshHostSuggestion({ alias, port: null });
+          }}
+        />
+      ) : null}
+    </div>
+  );
   const renderSshFields = () => (
     <div className="space-y-4">
       <div className="space-y-3">
@@ -550,7 +597,7 @@ export function AddEnvironmentDialog({
             htmlFor="saved-backend-ssh-host"
             className="mb-1.5 block text-xs font-medium text-foreground"
           >
-            <T>Eco host</T>
+            <T>SSH host</T>
           </label>
           <Autocomplete
             items={filteredDiscoveredSshHosts}
@@ -576,7 +623,7 @@ export function AddEnvironmentDialog({
             <AutocompleteInput
               id="saved-backend-ssh-host"
               onKeyDown={handleSavedBackendSshHostKeyDown}
-              placeholder={gt`Search Eco hosts or type cachyos-x86`}
+              placeholder={gt`Search hosts or type devbox`}
               disabled={isAddingSavedBackend}
               spellCheck={false}
             />
@@ -709,13 +756,26 @@ export function AddEnvironmentDialog({
             {routeTarget
               ? gt`Pair this machine again over another address, such as its Tailscale name. It joins the existing routes instead of adding a second machine.`
               : prefill
-                ? gt`Create a pairing code on ${{ environment: prefill.label }}, in its Settings → Sharing & access or with \`t3 auth pairing create\`, and enter it here.`
-                : gt`Pair another environment to this client.`}
+                ? gt`Create a pairing code on ${{ environment: prefill.label }}, in its Environments → Pair device or with \`t3 auth pairing create\`, and enter it here.`
+                : gt`Connect to another computer.`}
           </DialogDescription>
         </DialogHeader>
         <DialogPanel>
           <div className="space-y-4">
-            {desktopBridge ? (
+            {isT4 && desktopBridge ? (
+              <div className="grid grid-cols-2 gap-3">
+                {renderConnectionModeCard({
+                  mode: "ssh",
+                  title: gt`Pair with Eco`,
+                  description: gt`Send a request or enter an Eco code.`,
+                })}
+                {renderConnectionModeCard({
+                  mode: "remote",
+                  title: gt`QR code`,
+                  description: gt`Scan a QR code or enter pairing details.`,
+                })}
+              </div>
+            ) : desktopBridge ? (
               <div className="grid gap-3 sm:grid-cols-2">
                 {renderConnectionModeCard({
                   mode: "remote",
@@ -725,14 +785,18 @@ export function AddEnvironmentDialog({
                 })}
                 {renderConnectionModeCard({
                   mode: "ssh",
-                  title: SSH_PROTOCOL_NAME,
-                  description: gt`Connect to a paired Eco computer over an Eco tunnel.`,
+                  title: gt`SSH`,
+                  description: gt`Connect to a computer over SSH.`,
                   icon: <TerminalIcon aria-hidden className="size-4" />,
                 })}
               </div>
             ) : null}
             <AnimatedHeight>
-              {savedBackendMode === "ssh" ? renderSshFields() : renderRemoteModeBody()}
+              {savedBackendMode === "ssh"
+                ? isT4
+                  ? renderEcoFields()
+                  : renderSshFields()
+                : renderRemoteModeBody()}
             </AnimatedHeight>
           </div>
         </DialogPanel>

@@ -220,3 +220,41 @@ func (s *T4Service) EnsureSSHEnvironment(target ssh.Target, issuePairingToken bo
 func (s *T4Service) DisconnectSSHEnvironment(target ssh.Target) {
 	s.mgr.DisconnectSSHEnvironment(target)
 }
+
+var ecoPair = &ssh.EcoPairManager{}
+
+func (s *T4Service) ListEcoPending() ([]ssh.EcoPendingRequest, error) {
+	return ssh.ListEcoPending(context.Background())
+}
+
+func (s *T4Service) ApproveEcoPending(code string) error {
+	return ssh.ApproveEcoPending(context.Background(), code)
+}
+
+func (s *T4Service) DenyEcoPending(code string) error {
+	return ssh.DenyEcoPending(context.Background(), code)
+}
+
+func (s *T4Service) CreateEcoInvite() (ssh.EcoInvite, error) {
+	return ssh.CreateEcoInvite(context.Background())
+}
+
+func (s *T4Service) CancelEcoInvite() error {
+	return ssh.CancelEcoInvite(context.Background())
+}
+
+func (s *T4Service) JoinEcoInvite(code, name string) (ssh.EcoPairedHost, error) {
+	return ssh.JoinEcoInvite(context.Background(), code, name)
+}
+
+func (s *T4Service) StartEcoPair(address, name string) (ssh.EcoPairStatus, error) {
+	return ecoPair.Start(address, name)
+}
+
+func (s *T4Service) GetEcoPairStatus(sessionID string) (ssh.EcoPairStatus, error) {
+	return ecoPair.Status(sessionID)
+}
+
+func (s *T4Service) CancelEcoPair(sessionID string) {
+	ecoPair.Cancel(sessionID)
+}

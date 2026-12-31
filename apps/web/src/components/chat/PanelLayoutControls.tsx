@@ -1,17 +1,21 @@
 import {
+  FilesIcon,
+  MessagesSquareIcon,
+  TerminalSquareIcon,
   PanelBottomIcon,
   PanelRightIcon,
   SquareMenuIcon,
   Maximize2Icon,
   Minimize2Icon,
 } from "lucide-react";
-import { useGT } from "gt-react";
+import { msg, useGT, useMessages } from "gt-react";
 import { memo, type ReactNode, useLayoutEffect, useRef } from "react";
 
 import { cn } from "~/lib/utils";
 import { useOwnerWindow } from "~/lib/ownerWindow";
 import { requestWorkspaceContentFocus } from "~/lib/workspaceFocus";
 
+import type { RightPanelSurface } from "../../rightPanelStore";
 import type { ThreadPanelPresentation } from "../../rightPanelLayout";
 import { PopoverCreateHandle, PopoverTrigger } from "../ui/popover";
 import { useMobileSidebarSheetMounted } from "../ui/sidebar";
@@ -24,6 +28,19 @@ const THREAD_PANEL_HEADER_INSET_PX = 12;
 
 export interface PanelLayoutControlsProps {
   showThreadPanelControl?: boolean;
+  surfaceControls?: {
+    activeKind: RightPanelSurface["kind"] | undefined;
+    sideChatActive: boolean;
+    showTerminal: boolean;
+    terminalAvailable: boolean;
+    filesAvailable: boolean;
+    sideChatAvailable: boolean;
+    sideChatDisabledReason: string | null;
+    onOpenTerminal: () => void;
+    onOpenFiles: () => void;
+    onOpenSideChat: () => void;
+    onClose: () => void;
+  };
   showTerminalControl?: boolean;
   showRightPanelControl?: boolean;
   terminalAvailable: boolean;
@@ -42,8 +59,115 @@ export interface PanelLayoutControlsProps {
   onToggleRightPanel: () => void;
 }
 
+function PanelToggle({
+  label,
+  tooltip,
+  pressed,
+  disabled,
+  onToggle,
+  children,
+}: {
+  label: string;
+  tooltip: string;
+  pressed: boolean;
+  disabled: boolean;
+  onToggle: () => void;
+  children: ReactNode;
+}) {
+  const ownerDocument = useOwnerWindow().document;
+  const closeFromPanelByPointer = useRef(false);
+  return (
+    <SharedTooltipTrigger render={<span className="flex shrink-0" />} label={tooltip} side="bottom">
+      <Toggle
+        className="shrink-0 [-webkit-app-region:no-drag]"
+        pressed={pressed}
+        onPointerDown={() => {
+          // The press moves focus onto this button, so read where it was first.
+          closeFromPanelByPointer.current =
+            pressed &&
+            ownerDocument.activeElement?.closest('[data-workspace-area="panel"]') != null;
+        }}
+        onPressedChange={(_pressed, { event }) => {
+          // Not `instanceof MouseEvent`: a click in a thread pop-out is that window's event.
+          const isPointerClick =
+            "detail" in event && typeof event.detail === "number" && event.detail > 0;
+          const shouldFocusChat = isPointerClick && closeFromPanelByPointer.current;
+          closeFromPanelByPointer.current = false;
+          onToggle();
+          if (shouldFocusChat) requestWorkspaceContentFocus(ownerDocument);
+        }}
+        aria-label={label}
+        data-right-panel-toggle
+        variant="ghost"
+        size="sm"
+        disabled={disabled}
+      >
+        {children}
+      </Toggle>
+    </SharedTooltipTrigger>
+  );
+}
+
+function SurfaceControls(
+  props: NonNullable<PanelLayoutControlsProps["surfaceControls"]> & { open: boolean },
+) {
+  const gt = useGT();
+  const messages = useMessages();
+  const terminal = gt`Terminal`;
+  const files = messages(msg("Files"));
+  const sideChat = gt`Side chat`;
+  const needsProject = messages(msg("Available when a project is open."));
+  const terminalPressed = props.open && props.activeKind === "terminal";
+  const filesPressed = props.open && (props.activeKind === "files" || props.activeKind === "file");
+  const sideChatPressed = props.open && props.sideChatActive;
+  return (
+    <>
+      {props.showTerminal ? (
+        <PanelToggle
+          label={terminal}
+          tooltip={
+            props.terminalAvailable
+              ? terminal
+              : props.filesAvailable
+                ? gt`Pair this client again with permission to run terminal commands.`
+                : needsProject
+          }
+          pressed={terminalPressed}
+          disabled={!props.terminalAvailable}
+          onToggle={terminalPressed ? props.onClose : props.onOpenTerminal}
+        >
+          <TerminalSquareIcon className="size-4" />
+        </PanelToggle>
+      ) : null}
+      <PanelToggle
+        label={files}
+        tooltip={props.filesAvailable ? files : needsProject}
+        pressed={filesPressed}
+        disabled={!props.filesAvailable}
+        onToggle={filesPressed ? props.onClose : props.onOpenFiles}
+      >
+        <FilesIcon className="size-4" />
+      </PanelToggle>
+      <PanelToggle
+        label={sideChat}
+        tooltip={
+          props.sideChatAvailable
+            ? sideChat
+            : (props.sideChatDisabledReason ?? gt`Side chats start after the first message.`)
+        }
+        pressed={sideChatPressed}
+        disabled={!props.sideChatAvailable}
+        onToggle={sideChatPressed ? props.onClose : props.onOpenSideChat}
+      >
+        <MessagesSquareIcon className="size-4" />
+      </PanelToggle>
+    </>
+  );
+}
+
 export const PanelLayoutControls = memo(function PanelLayoutControls({
   showThreadPanelControl = true,
+  surfaceControls,
   showTerminalControl = true,
   showRightPanelControl = true,
   terminalAvailable,
@@ -62,8 +186,6 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
   onToggleRightPanel,
 }: PanelLayoutControlsProps) {
   const gt = useGT();
-  const ownerDocument = useOwnerWindow().document;
-  const closeFromPanelByPointer = useRef(false);
   const threadPanelToggle = (
     <Toggle
       className="relative shrink-0 [-webkit-app-region:no-drag]"
@@ -128,45 +250,23 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
         </SharedTooltipTrigger>
       ) : null}
       {showRightPanelControl ? (
-        <SharedTooltipTrigger
-          render={<span className="flex shrink-0" />}
-          label={
+        <PanelToggle
+          label={gt`Toggle right panel`}
+          tooltip={
             rightPanelAvailable
               ? rightPanelShortcutLabel
                 ? gt`Toggle right panel (${{ shortcut: rightPanelShortcutLabel }})`
                 : gt`Toggle right panel`
               : (rightPanelUnavailableLabel ?? gt`Right panel is unavailable`)
           }
-          side="bottom"
+          pressed={rightPanelOpen}
+          disabled={!rightPanelAvailable}
+          onToggle={onToggleRightPanel}
         >
-          <Toggle
-            className="shrink-0 [-webkit-app-region:no-drag]"
-            pressed={rightPanelOpen}
-            onPointerDown={() => {
-              // The press moves focus onto this button, so read where it was first.
-              closeFromPanelByPointer.current =
-                rightPanelOpen &&
-                ownerDocument.activeElement?.closest('[data-workspace-area="panel"]') != null;
-            }}
-            onPressedChange={(_pressed, { event }) => {
-              // Not `instanceof MouseEvent`: a click in a thread pop-out is that window's event.
-              const isPointerClick =
-                "detail" in event && typeof event.detail === "number" && event.detail > 0;
-              const shouldFocusChat = isPointerClick && closeFromPanelByPointer.current;
-              closeFromPanelByPointer.current = false;
-              onToggleRightPanel();
-              if (shouldFocusChat) requestWorkspaceContentFocus(ownerDocument);
-            }}
-            aria-label={gt`Toggle right panel`}
-            data-right-panel-toggle
-            variant="ghost"
-            size="sm"
-            disabled={!rightPanelAvailable}
-          >
-            <PanelRightIcon className="size-4" />
-          </Toggle>
-        </SharedTooltipTrigger>
+          <PanelRightIcon className="size-4" />
+        </PanelToggle>
       ) : null}
+      {surfaceControls ? <SurfaceControls {...surfaceControls} open={rightPanelOpen} /> : null}
     </div>
   );
 });
@@ -208,7 +308,7 @@ export const RightPanelMaximizeControl = memo(function RightPanelMaximizeControl
 });
 
 /** The thread panel toggle on a header whose right side the inline right panel covers. */
-export function ThreadPanelHeaderControl(props: PanelLayoutControlsProps) {
+export function ThreadPanelHeaderControl(props: Omit<PanelLayoutControlsProps, "surfaceControls">) {
   const mobileSidebarSheetMounted = useMobileSidebarSheetMounted();
   return (
     <div

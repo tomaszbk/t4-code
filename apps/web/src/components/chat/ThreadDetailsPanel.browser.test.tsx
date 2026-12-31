@@ -476,7 +476,11 @@ it("names the Changes row's line counts in words for screen readers", async () =
   await using _screen = await render(<Panel fixture={fixture} isGitRepo />);
 
   const changes = page.getByRole("button", { name: /^Changes/ });
+  await expect.element(changes).not.toBeInTheDocument();
+  await page.getByRole("button", { name: "Show Git Graph" }).click();
   await expect.element(changes).toHaveAccessibleName(/84 additions, 2 deletions/);
+  await page.getByRole("button", { name: "Hide Git Graph" }).click();
+  await expect.element(changes).not.toBeInTheDocument();
 });
 
 it("keeps the message and left-out files of a commit that fails after you left the folder", async () => {
@@ -489,8 +493,7 @@ it("keeps the message and left-out files of a commit that fails after you left t
       workingTree: { insertions: 2, deletions: 0, files: ["now.txt", "later.txt"] },
     });
   const openCommitDialog = async () => {
-    await page.getByRole("button", { name: "Git action options" }).click();
-    await page.getByRole("menuitem", { name: "Commit", exact: true }).click();
+    await page.getByRole("button", { name: "Commit", exact: true }).click();
   };
   const gitActions = (
     <RegistryContext.Provider value={appAtomRegistry}>

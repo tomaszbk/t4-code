@@ -22,13 +22,20 @@ export function RepositoryAndBranch(props: {
       <span className={cn("min-w-0 flex-1 truncate", THREAD_DETAILS_PANEL_LABEL_CLASS)}>
         <MiddleTruncate value={props.branch} variant="cap-aligned" className="w-full" />
       </span>
-      {props.behind || props.ahead ? (
-        <span className="shrink-0 text-xs font-normal text-muted-foreground tabular-nums">
-          {[props.behind ? `↓${props.behind}` : "", props.ahead ? `↑${props.ahead}` : ""]
-            .filter(Boolean)
-            .join(" ")}
-        </span>
-      ) : null}
+      <BranchCounts behind={props.behind} ahead={props.ahead} />
     </span>
   );
+}
+
+export function BranchCounts(props: {
+  readonly behind?: number | undefined;
+  readonly ahead?: number | undefined;
+}) {
+  return props.behind || props.ahead ? (
+    <span className="shrink-0 text-xs font-normal text-muted-foreground tabular-nums">
+      {[props.behind ? `↓${props.behind}` : "", props.ahead ? `↑${props.ahead}` : ""]
+        .filter(Boolean)
+        .join(" ")}
+    </span>
+  ) : null;
 }

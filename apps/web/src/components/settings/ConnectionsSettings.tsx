@@ -1,5 +1,4 @@
 import {
-  delegatableScopes,
   endpointDefaultPreferenceKey,
   environmentAccessLists,
   isTailscaleHttpsEndpoint,
@@ -20,7 +19,6 @@ import {
   AuthEnvironmentMaintainScope,
   AuthRelayReadScope,
   AuthRelayWriteScope,
-  type AuthPairingCredentialResult,
 } from "@t3tools/contracts/auth";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { DesktopServerExposureState, DesktopWslState } from "@t3tools/contracts/ipc";
@@ -135,18 +133,10 @@ import {
   ServerUpdatesAction,
   type ServerUpdateTarget,
 } from "../ServerUpdateAction";
-import {
-  AdvertisedEndpointListRow,
-  CreatePairingLink,
-  NetworkAccessDescription,
-} from "./AuthorizedClientsSettings";
+import { AdvertisedEndpointListRow, NetworkAccessDescription } from "./AuthorizedClientsSettings";
 import { useSettingsScope } from "./SettingsScopeContext";
-import { ACCESS_SETTINGS_SECTION_ID, AccessSettingsSection } from "./AccessSettingsSection";
-import {
-  AccessClientsSettings,
-  ALL_CLIENTS_SECTION_ID,
-  type PairingLinkSharing,
-} from "./AccessClientsSettings";
+import { EcoPendingRequestsBanner } from "./EcoPairingControls";
+import { PairDeviceAction, PairedDeviceRows } from "./AccessClientsSettings";
 import {
   CloudLinkRow,
   CloudRemoteEnvironmentRows,
@@ -173,32 +163,12 @@ function LocalVersionStatusLabel() {
   );
 }
 
-/** Environments and sharing/access are unified into one page in T4. */
-export function ConnectionsSettings({ view }: { readonly view: "environments" | "access" }) {
-  return (
-    <ConnectionsSettingsContent
-      view={view === "access" ? "access" : "environments"}
-      accessEnvironmentId={null}
-      unifiedAccess={<AccessSettings embedded />}
-    />
-  );
-}
-
-/** Opens an environment's page with the dialog for a new pairing link. */
-const CREATE_LINK_TARGET = "create-pairing-link";
-/** Where the clients table was before it moved to the top. */
-const AUTHORIZED_CLIENTS_TARGET = "authorized-clients";
-const CLIENTS_FALLBACKS = {
-  [AUTHORIZED_CLIENTS_TARGET]: ALL_CLIENTS_SECTION_ID,
-  [CREATE_LINK_TARGET]: ALL_CLIENTS_SECTION_ID,
-};
-/** One environment's settings are in its own section. */
 const ENVIRONMENT_FALLBACKS = {
-  ...CLIENTS_FALLBACKS,
-  [ACCESS_SETTINGS_SECTION_ID]: "connections-environment",
+  "access-settings": "connections-environment",
+  "authorized-clients": "remote-environments",
 };
 
-function AccessSettings({ embedded = false }: { readonly embedded?: boolean }) {
+export function ConnectionsSettings(_props: { readonly view: "environments" | "access" }) {
   const { search } = useSettingsScope();
   const gt = useGT();
   const m = useMessages();
@@ -208,8 +178,8 @@ function AccessSettings({ embedded = false }: { readonly embedded?: boolean }) {
   const target = useLocation({ select: (location) => location.hash.replace(/^#/, "") });
   const several = candidates.length > 1;
   const routePath = "/settings/connections" as const;
-  if (machine !== null && environment?.environmentId !== machine) {
-    const missing = (
+  const missing =
+    machine !== null && environment?.environmentId !== machine ? (
       <div className="flex flex-wrap items-center gap-3 px-3 text-sm text-muted-foreground sm:px-4">
         <p>{m(msg("This environment is no longer available."))}</p>
         <Button
@@ -226,93 +196,47 @@ function AccessSettings({ embedded = false }: { readonly embedded?: boolean }) {
           {gt`All environments`}
         </Button>
       </div>
-    );
-    return embedded ? missing : <SettingsPageContainer>{missing}</SettingsPageContainer>;
-  }
-  // Search and links name a section. All but the clients belong to one environment.
-  const everyClient = target === ALL_CLIENTS_SECTION_ID;
+    ) : null;
   const needsEnvironment =
     target !== "" &&
-    !everyClient &&
-    target !== AUTHORIZED_CLIENTS_TARGET &&
-    target !== ACCESS_SETTINGS_SECTION_ID;
-  if (several && environment !== null && (machine === null ? needsEnvironment : everyClient)) {
+    target !== "remote-environments" &&
+    target !== "linked-environments" &&
+    target !== "this-app" &&
+    target !== "authorized-clients";
+  if (!missing && several && environment !== null && machine === null && needsEnvironment) {
     return (
       <Navigate
         to={routePath}
         search={(previous) => ({
           ...previous,
-          machine: everyClient ? undefined : environment.environmentId,
+          machine: environment.environmentId,
         })}
         hash={target}
         replace
       />
     );
   }
-  const openEnvironment = (environmentId: EnvironmentId, hash: string) =>
-    void navigate({
-      to: routePath,
-      search: (previous) => ({ ...previous, machine: environmentId }),
-      hash,
-      resetScroll: false,
-    });
-  const accessEnvironmentId = environment?.environmentId ?? null;
-  const links = {
-    onOpenRequest: (id: EnvironmentId) => openEnvironment(id, "connect-devices"),
-    onCreateLink: (id: EnvironmentId) => openEnvironment(id, CREATE_LINK_TARGET),
-  };
-  const body =
-    several && machine === null ? (
-      <>
-        <AccessClientsSettings environmentId={null} {...links} />
-        <AccessSettingsSection />
-      </>
-    ) : (
-      // Keyed so pairing credentials and pending work never carry over to another environment.
-      <ConnectionsSettingsContent
-        key={accessEnvironmentId ?? "none"}
-        view="access"
-        accessEnvironmentId={accessEnvironmentId}
-        renderClients={({ createLink, sharing }) =>
-          accessEnvironmentId === null ? null : (
-            <AccessClientsSettings
-              environmentId={accessEnvironmentId}
-              createLink={createLink}
-              sharing={sharing}
-              {...links}
-            />
-          )
-        }
-        createsLink={target === CREATE_LINK_TARGET}
-      />
-    );
-  if (embedded) return body;
+  const machineId = missing ? null : (environment?.environmentId ?? null);
   return (
-    <SettingsPageContainer
-      searchTargetFallbacks={
-        several && machine === null ? CLIENTS_FALLBACKS : ENVIRONMENT_FALLBACKS
-      }
-    >
-      {body}
+    <SettingsPageContainer searchTargetFallbacks={ENVIRONMENT_FALLBACKS}>
+      <ConnectionsSettingsContent
+        key={machineId ?? "none"}
+        accessEnvironmentId={machineId}
+        selectedEnvironmentId={machine}
+        missing={missing}
+      />
     </SettingsPageContainer>
   );
 }
 
 function ConnectionsSettingsContent({
-  view,
   accessEnvironmentId,
-  createsLink = false,
-  renderClients,
-  unifiedAccess,
+  selectedEnvironmentId,
+  missing,
 }: {
-  readonly view: "environments" | "access";
   readonly accessEnvironmentId: EnvironmentId | null;
-  readonly createsLink?: boolean;
-  readonly renderClients?: (props: {
-    readonly createLink: ReactNode;
-    readonly sharing: PairingLinkSharing;
-  }) => ReactNode;
-  readonly unifiedAccess?: ReactNode;
+  readonly selectedEnvironmentId: EnvironmentId | null;
+  readonly missing: ReactNode;
 }) {
   const searchableSetting = useSearchableSetting();
   const gt = useGT();
@@ -392,14 +316,6 @@ function ConnectionsSettingsContent({
   const [desktopServerExposureMutationError, setDesktopServerExposureMutationError] = useState<
     string | null
   >(null);
-  const [createdPairingCredentials, setCreatedPairingCredentials] = useState<
-    ReadonlyMap<string, string>
-  >(() => new Map());
-  const [newestPairingLinkId, setNewestPairingLinkId] = useState<string | null>(null);
-  const handlePairingLinkCreated = (created: AuthPairingCredentialResult, watched: boolean) => {
-    setCreatedPairingCredentials((current) => new Map(current).set(created.id, created.credential));
-    if (watched) setNewestPairingLinkId(created.id);
-  };
   const [addBackendDialogOpen, setAddBackendDialogOpen] = useState(false);
   const [routeTarget, setRouteTarget] = useState<EnvironmentPresentation | null>(null);
   const [savedBackendError, setSavedBackendError] = useState<string | null>(null);
@@ -425,10 +341,9 @@ function ConnectionsSettingsContent({
     setSavedBackendError(null);
     setAddPrefill(target);
   };
-  // The map is the page's main view where there is room; the list is its equivalent everywhere.
   const roomForMap = useMediaQuery("md");
-  const [pickedEnvironmentsView, setPickedEnvironmentsView] = useState<"map" | "list" | null>(null);
-  const environmentsView = roomForMap ? (pickedEnvironmentsView ?? "map") : "list";
+  const [pickedEnvironmentsView, setPickedEnvironmentsView] = useState<"map" | "list">("list");
+  const environmentsView = roomForMap ? pickedEnvironmentsView : "list";
   const [removingSavedEnvironmentId, setRemovingSavedEnvironmentId] =
     useState<EnvironmentId | null>(null);
   const [isUpdatingDesktopServerExposure, setIsUpdatingDesktopServerExposure] = useState(false);
@@ -477,9 +392,8 @@ function ConnectionsSettingsContent({
   const canMaintain = useEnvironmentScope(accessEnvironmentId, AuthEnvironmentMaintainScope);
   const canManageRelay = useEnvironmentScope(accessEnvironmentId, AuthRelayWriteScope);
   const canManageLocalBackend = isPrimaryAccess && !isLocalEnvironmentDisabled() && canMaintain;
-  const showsAccess = view === "access";
   const authAccessChanges = useEnvironmentQuery(
-    showsAccess && canReadAccess && accessEnvironmentId !== null
+    canReadAccess && accessEnvironmentId !== null
       ? authEnvironment.accessChanges({
           environmentId: accessEnvironmentId,
           input: null,
@@ -488,11 +402,11 @@ function ConnectionsSettingsContent({
     m,
   );
   const desktopNetworkAccess = useEnvironmentQuery(
-    showsAccess && canManageLocalBackend && desktopBridge ? desktopNetworkAccessStateAtom : null,
+    canManageLocalBackend && desktopBridge ? desktopNetworkAccessStateAtom : null,
     m,
   );
   const desktopWsl = useEnvironmentQuery(
-    showsAccess && canManageLocalBackend && desktopBridge ? desktopWslAccessStateAtom : null,
+    canManageLocalBackend && desktopBridge ? desktopWslAccessStateAtom : null,
     m,
   );
   const desktopWslState = desktopWsl.data;
@@ -1051,7 +965,7 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
               desktopServerExposureState?.endpointUrl
                 ? gt`Reachable at ${{ url: desktopServerExposureState.endpointUrl }}`
                 : desktopServerExposureState?.advertisedHost
-                  ? gt`Exposed on all interfaces. Pairing links use ${{ host: desktopServerExposureState.advertisedHost }}.`
+                  ? gt`Exposed on all interfaces. Pair devices at ${{ host: desktopServerExposureState.advertisedHost }}.`
                   : gt`Exposed on all interfaces.`
             }
           />
@@ -1137,24 +1051,6 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
       {renameDialog}
       {accessEnvironmentId !== null ? (
         <>
-          {renderClients?.({
-            createLink: canWriteAccess ? (
-              <CreatePairingLink
-                environmentId={accessEnvironmentId}
-                initiallyOpen={createsLink}
-                delegatableScopes={delegatableScopes(accessSessionState.data)}
-                onPairingLinkCreated={handlePairingLinkCreated}
-              />
-            ) : null,
-            sharing: {
-              newestLinkId: newestPairingLinkId,
-              credentials: createdPairingCredentials,
-              servedByEnvironment: isPrimaryAccess,
-              endpointUrl: desktopServerExposureState?.endpointUrl,
-              endpoints: visibleDesktopAdvertisedEndpoints,
-              defaultEndpointKey: defaultDesktopAdvertisedEndpointKey,
-            },
-          })}
           {canReadAccess && connectDeviceRequests.length > 0 ? (
             <ConnectDeviceApprovalSettings
               environmentId={accessEnvironmentId}
@@ -1302,7 +1198,7 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
             {accessServerConfig?.environment.capabilities.previewTunnelSetting ? (
               <SettingsRow
                 title={searchableSetting("preview-tunnel").title}
-                description={gt`Lets other devices open this machine's local servers: browser tabs loaded on the device, Open on this device, and port forwarding. Off: browser tabs stream from this machine.`}
+                description={gt`Lets other devices open local previews and forward ports. When off, previews stream from this machine.`}
                 managed={previewTunnelDenial}
                 control={
                   <Switch
@@ -1328,6 +1224,7 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
                 <SessionPermissions
                   environmentId={accessEnvironment.environmentId}
                   connected={accessEnvironment.connection.phase === "connected"}
+                  routeContext
                 />
               </details>
             ) : null}
@@ -1625,10 +1522,8 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
     </>
   );
 
-  if (showsAccess) return primarySettings;
-
   return (
-    <SettingsPageContainer searchTargetFallbacks={ENVIRONMENT_FALLBACKS}>
+    <>
       {desktopBridge ? (
         <SettingsSection id="this-app" title={gt`This app`}>
           <LocalEnvironmentSetting />
@@ -1647,21 +1542,26 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
                 if (value === "map" || value === "list") setPickedEnvironmentsView(value);
               }}
             >
-              <Toggle value="map">
-                {gt({ context: "view switch: show machines as a diagram" })`Map`}
-              </Toggle>
               <Toggle value="list">
                 {gt({ context: "view switch: show items as a list" })`List`}
+              </Toggle>
+              <Toggle value="map">
+                {gt({ context: "view switch: show machines as a diagram" })`Map`}
               </Toggle>
             </ToggleGroup>
           ) : null
         }
         headerAction={
-          <div className="flex items-center gap-1">
+          <div className="flex flex-wrap items-center justify-end gap-2">
             {savedServerUpdateTargets.length > 0 ? (
               <ServerUpdatesAction targets={savedServerUpdateTargets} variant="ghost-muted" />
             ) : null}
-            {/* Actions on several machines at once, such as linking several, go here. */}
+            <PairDeviceAction
+              environmentId={selectedEnvironmentId}
+              primaryEnvironmentId={primaryEnvironmentId}
+              endpoints={visibleDesktopAdvertisedEndpoints}
+              defaultEndpointKey={defaultDesktopAdvertisedEndpointKey}
+            />
             <AddEnvironmentDialog
               key={addPrefill?.environmentId ?? "any"}
               open={addBackendDialogOpen || addPrefill !== null}
@@ -1675,34 +1575,43 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
           </div>
         }
       >
+        <EcoPendingRequestsBanner />
         {environmentsView === "map" ? (
-          <EnvironmentsMap
-            footerId={searchableSetting("linked-environments").id}
-            onAddEnvironment={openAddEnvironment}
-            renderSavedEnvironment={(environment) =>
-              listedEnvironments.some(
-                (listed) => listed.environmentId === environment.environmentId,
-              ) ? (
-                <SavedBackendListRow
-                  key={environment.environmentId}
-                  environment={environment}
-                  initialRoutesOpen
-                  removingEnvironmentId={removingSavedEnvironmentId}
-                  onSetEnabled={handleSetSavedBackendEnabled}
-                  onSetPinned={handleSetEnvironmentPinned}
-                  onRemove={handleRemoveSavedBackend}
-                  onAddRoute={openAddRoute}
+          <>
+            <EnvironmentsMap
+              footerId={searchableSetting("linked-environments").id}
+              onAddEnvironment={openAddEnvironment}
+              renderSavedEnvironment={(environment) =>
+                listedEnvironments.some(
+                  (listed) => listed.environmentId === environment.environmentId,
+                ) ? (
+                  <SavedBackendListRow
+                    key={environment.environmentId}
+                    environment={environment}
+                    initialRoutesOpen
+                    removingEnvironmentId={removingSavedEnvironmentId}
+                    onSetEnabled={handleSetSavedBackendEnabled}
+                    onSetPinned={handleSetEnvironmentPinned}
+                    onRemove={handleRemoveSavedBackend}
+                    onAddRoute={openAddRoute}
+                  />
+                ) : null
+              }
+              renderConnectMachine={(environmentId) => (
+                <CloudRemoteEnvironmentRows
+                  only={environmentId}
+                  primaryEnvironmentId={primaryEnvironmentId}
+                  savedEnvironments={savedEnvironments}
                 />
-              ) : null
-            }
-            renderConnectMachine={(environmentId) => (
-              <CloudRemoteEnvironmentRows
-                only={environmentId}
-                primaryEnvironmentId={primaryEnvironmentId}
-                savedEnvironments={savedEnvironments}
-              />
-            )}
-          />
+              )}
+            />
+            <PairedDeviceRows
+              showEmpty={false}
+              environmentId={selectedEnvironmentId}
+              primaryEnvironmentId={primaryEnvironmentId}
+              savedEnvironments={savedEnvironments}
+            />
+          </>
         ) : (
           <>
             {listedEnvironments.map((environment, index) => {
@@ -1733,7 +1642,8 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
                 </Fragment>
               );
             })}
-            <CloudRemoteEnvironmentRows
+            <PairedDeviceRows
+              environmentId={selectedEnvironmentId}
               primaryEnvironmentId={primaryEnvironmentId}
               savedEnvironments={savedEnvironments}
             />
@@ -1764,7 +1674,7 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
         : null}
       <LoadBalancingSettings environments={loadBalancingEnvironments} />
       <PullRequestRoutingSettings environments={loadBalancingEnvironments} />
-      {unifiedAccess}
-    </SettingsPageContainer>
+      {missing ?? primarySettings}
+    </>
   );
 }

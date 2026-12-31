@@ -8,18 +8,23 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
 
 	"github.com/tzbk/t4-go/internal/overlay"
 	"github.com/tzbk/t4-go/internal/platform"
 	"github.com/tzbk/t4-go/internal/store"
 	"github.com/tzbk/t4-go/internal/t3"
 	"github.com/wailsapp/wails/v3/pkg/application"
+	"github.com/wailsapp/wails/v3/pkg/events"
 )
 
 // T3 Code's real web client, built from apps/web.
 //
 //go:embed all:webdist
 var assets embed.FS
+
+//go:embed build/linux/icons/256x256.png
+var appIconPNG []byte
 
 func init() {
 	application.RegisterEvent[t3.AppSnapshot]("t4:state")
@@ -38,10 +43,13 @@ func main() {
 		fmt.Printf("T4 %s\n", AppVersion)
 		return
 	}
-	// MUST run before Wails / WebKitGTK initializes: disables WebKitGTK DMABUF
-	// renderer on Linux Wayland + NVIDIA (e.g., CachyOS RTX 3070 + KWin).
 	platform.ApplyGraphicsWorkarounds()
 	platform.UsePrivateTempDir()
+	if runtime.GOOS == "linux" {
+		if err := platform.EnsureLinuxDesktopIntegration(appIconPNG); err != nil {
+			log.Printf("Linux desktop integration: %v", err)
+		}
+	}
 	// Also before the first WebView, which reads them once.
 	platform.DisableTextCorrections()
 
@@ -75,6 +83,7 @@ func main() {
 
 	app := application.New(application.Options{
 		Name:        "T4",
+		Icon:        appIconPNG,
 		Description: "Native multi-server client for T3 Code",
 		Services: []application.Service{
 			application.NewService(svc),
@@ -87,8 +96,7 @@ func main() {
 			ApplicationShouldTerminateAfterLastWindowClosed: true,
 		},
 		Linux: application.LinuxOptions{
-			ApplicationID: "dev.tzbk.t4",
-			ProgramName:   "T4",
+			ApplicationID: platform.LinuxApplicationID,
 		},
 		Android: application.AndroidOptions{
 			BackgroundColour: application.NewRGB(17, 18, 22),
@@ -107,7 +115,7 @@ func main() {
 		app.Menu.Set(macMenu(func(action string) { svc.emit("t4:menu-action", action) }))
 	}
 
-	svc.window = app.Window.NewWithOptions(application.WebviewWindowOptions{
+	options := application.WebviewWindowOptions{
 		Title:          "T4",
 		Width:          1360,
 		Height:         860,
@@ -126,10 +134,26 @@ func main() {
 		},
 		Linux: application.LinuxWindow{
 			WindowIsTranslucent: false,
+			WebviewGpuPolicy:    application.WebviewGpuPolicyAlways,
 		},
 		BackgroundColour: application.NewRGB(17, 18, 22),
 		URL:              "/",
-	})
+	}
+	if platform.UseLinuxFrameless {
+		// Before activation Wails queues window creation asynchronously. Once activated,
+		// NewWithOptions runs synchronously and Hidden defers the first GTK presentation.
+		options.Hidden = true
+		open := sync.OnceFunc(func() {
+			application.InvokeSync(func() {
+				svc.window = app.Window.NewWithOptions(options)
+				platform.ApplyLinuxFrameless(svc.window.NativeWindow())
+				svc.window.Show()
+			})
+		})
+		app.Event.OnApplicationEvent(events.Linux.ApplicationStartup, func(*application.ApplicationEvent) { open() })
+	} else {
+		svc.window = app.Window.NewWithOptions(options)
+	}
 
 	if err := app.Run(); err != nil {
 		log.Fatal(err)

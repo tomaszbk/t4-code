@@ -1,6 +1,5 @@
-import { createFileRoute } from "@tanstack/react-router";
-import { DevicesSettingsPanel } from "../components/settings/IntegrationsSettings";
+import { createFileRoute, Navigate } from "@tanstack/react-router";
 
 export const Route = createFileRoute("/_chat/settings/devices")({
-  component: DevicesSettingsPanel,
+  component: () => <Navigate to="/settings/general" replace />,
 });

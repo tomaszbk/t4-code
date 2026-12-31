@@ -355,6 +355,7 @@ import {
   useProject,
   useThreadOutline,
   useThreadNodes,
+  readThreadShell,
   useThreadStructureValue,
   useQuietThreadProjection,
   useQuietThreadVisibleTurnItemsValue,
@@ -3564,7 +3565,21 @@ export default function ChatView(props: ChatViewProps) {
                     )
                   ? gt`Available once the thread's worktree is set up.`
                   : null;
+  const isSideChatSurface = (surface: (typeof rightPanelState.surfaces)[number]) =>
+    surface.kind === "thread" &&
+    sideThreadKindOf(readThreadShell(scopeThreadRef(environmentId, surface.threadId))) ===
+      "side-chat";
   const openSideChatStable = useStableCallback(() => void sideChat.open());
+  const openTerminalSurfaceStable = useStableCallback(() => {
+    const terminal = rightPanelState.surfaces.find((surface) => surface.kind === "terminal");
+    if (terminal) activateRightPanelSurfaceStable(terminal);
+    else addTerminalSurfaceStable();
+  });
+  const openSideChatSurfaceStable = useStableCallback(() => {
+    const thread = rightPanelState.surfaces.find(isSideChatSurface);
+    if (thread) activateRightPanelSurfaceStable(thread);
+    else openSideChatStable();
+  });
   // The citation goes to the side chat's own draft, unsent; this thread's draft stays as it is.
   const askInSideChatStable = useStableCallback((citation: AssistantCitation) =>
     sideChat.openDraft(formatAssistantCitationForComposer(citation)),
@@ -4163,8 +4178,23 @@ export default function ChatView(props: ChatViewProps) {
   const panelToggleControls = (
     <PanelLayoutControls
       {...panelToggleControlProps}
-      showThreadPanelControl={!inlineRightPanelOwnsTitleBar}
-      showTerminalControl={!isPhone}
+      showThreadPanelControl={!rightPanelOpen}
+      showTerminalControl={false}
+      showRightPanelControl={false}
+      surfaceControls={{
+        activeKind: activeRightPanelSurface?.kind,
+        sideChatActive:
+          activeRightPanelSurface !== null && isSideChatSurface(activeRightPanelSurface),
+        showTerminal: !isPhone,
+        terminalAvailable: activeProject !== null && canOperateTerminal,
+        filesAvailable: activeProject !== null,
+        sideChatAvailable: sideChat.available && sideChatDisabledReason === null,
+        sideChatDisabledReason,
+        onOpenTerminal: openTerminalSurfaceStable,
+        onOpenFiles: addFilesSurfaceStable,
+        onOpenSideChat: openSideChatSurfaceStable,
+        onClose: closePreviewPanelStable,
+      }}
     />
   );
   const threadPanelHeaderControl = <ThreadPanelHeaderControl {...panelToggleControlProps} />;
@@ -4240,7 +4270,7 @@ export default function ChatView(props: ChatViewProps) {
             {isElectron && rightPanelControlsAtRoot ? (
               <span
                 aria-hidden
-                className="pointer-events-none fixed top-[var(--workspace-controls-top)] right-[var(--workspace-controls-right)] h-[var(--workspace-topbar-height)] w-28 [-webkit-app-region:no-drag]"
+                className="pointer-events-none fixed top-[var(--workspace-controls-top)] right-[var(--workspace-controls-right)] h-[var(--workspace-topbar-height)] w-36 [-webkit-app-region:no-drag]"
               />
             ) : null}
             {!rightPanelControlsAtRoot && !rightPanelControlsInPanel ? panelLayoutControls : null}
@@ -4269,6 +4299,9 @@ export default function ChatView(props: ChatViewProps) {
                 : {})}
               {...(threadFindEnabled ? { onFindInThread: openThreadFindStable } : {})}
             />
+            {!inlineRightPanelOwnsTitleBar && !isPhone ? (
+              <span aria-hidden className="w-11 shrink-0 sm:w-8" />
+            ) : null}
           </header>
         )}
 

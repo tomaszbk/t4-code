@@ -21,7 +21,7 @@ import {
 import type { VcsRef } from "@t3tools/contracts/git";
 import type { ContextMenuItem } from "@t3tools/contracts/ipc";
 import { msg, T, useGT, useMessages, Var, plural, part, select } from "gt-react";
-import { GitBranchIcon } from "lucide-react";
+import { GitBranchIcon, GitGraphIcon } from "lucide-react";
 import {
   useEffect,
   useEffectEvent,
@@ -51,7 +51,8 @@ import { threadEnvironment, useBranchPullRequestLinkedElsewhere } from "../state
 import { useAtomCommand } from "../state/use-atom-command";
 import { vcsEnvironment } from "../state/vcs";
 import { cn } from "../lib/utils";
-import { RepositoryAndBranch } from "./chat/RepositoryAndBranch";
+import { SharedTooltipTrigger } from "./ui/shared-tooltip";
+import { BranchCounts, RepositoryAndBranch } from "./chat/RepositoryAndBranch";
 import { THREAD_DETAILS_PANEL_ICON_CLASS } from "./chat/threadDetailsPanelStyles";
 import { VsCodeSourceControlIcon } from "./Icons";
 import { ThreadDetailsThreadPrRows } from "./chat/ThreadDetailsPrRows";
@@ -101,6 +102,8 @@ interface BranchToolbarBranchSelectorProps {
   forceNewWorktree?: boolean;
   ref?: Ref<BranchToolbarBranchSelectorHandle>;
   className?: string;
+  gitGraphOpen?: boolean;
+  onToggleGitGraph?: (() => void) | undefined;
   displayMode?: "toolbar" | "panel";
   environmentId: EnvironmentId;
   threadId: ThreadId;
@@ -132,6 +135,8 @@ export function BranchToolbarBranchSelector({
   ref,
   className,
   displayMode = "toolbar",
+  gitGraphOpen = false,
+  onToggleGitGraph,
   environmentId,
   threadId,
   draftId,
@@ -937,6 +942,11 @@ export function BranchToolbarBranchSelector({
     );
   }
 
+  const graphLabel = gitGraphOpen ? gt`Hide Git Graph` : gt`Show Git Graph`;
+  const counts = {
+    behind: branchStatusQuery.data?.behindCount,
+    ahead: branchStatusQuery.data?.aheadCount,
+  };
   return (
     <BranchPicker
       items={branchPickerItems}
@@ -1026,7 +1036,10 @@ export function BranchToolbarBranchSelector({
                 <ComposerControl size="xs" />
               )
             }
-            className="min-w-0 max-w-full active:scale-100"
+            className={cn(
+              "min-w-0 max-w-full active:scale-100",
+              displayMode === "panel" && "flex-1",
+            )}
             disabled={isInitialBranchesLoadPending || isBranchActionPending}
             // NVDA browse mode re-reads a combobox when its attributes change, not when its text does.
             aria-label={gt`Branch: ${{ branch: triggerLabel }}`}
@@ -1037,8 +1050,7 @@ export function BranchToolbarBranchSelector({
                 <RepositoryAndBranch
                   repository={activeProject?.title ?? ""}
                   branch={triggerLabel}
-                  behind={branchStatusQuery.data?.behindCount}
-                  ahead={branchStatusQuery.data?.aheadCount}
+                  {...(onToggleGitGraph ? {} : counts)}
                 />
               </>
             ) : (
@@ -1055,6 +1067,25 @@ export function BranchToolbarBranchSelector({
               </>
             )}
           </ComboboxTrigger>
+          {displayMode === "panel" && onToggleGitGraph ? (
+            <SharedTooltipTrigger
+              label={graphLabel}
+              render={
+                <ThreadDetailsControl
+                  part="row"
+                  className="w-auto flex-none"
+                  tone={gitGraphOpen ? "primary" : "muted"}
+                  aria-pressed={gitGraphOpen}
+                  aria-expanded={gitGraphOpen}
+                  aria-label={graphLabel}
+                  onClick={onToggleGitGraph}
+                />
+              }
+            >
+              <BranchCounts {...counts} />
+              <GitGraphIcon aria-hidden className="size-4" />
+            </SharedTooltipTrigger>
+          ) : null}
         </span>
         {displayMode === "panel" ? (
           <ThreadDetailsThreadPrRows
