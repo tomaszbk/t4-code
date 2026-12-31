@@ -1,4 +1,4 @@
-//go:build !(linux && !android && cgo && !gtk3 && !purego)
+//go:build !(linux && !android && cgo && !purego)
 
 package platform
 
