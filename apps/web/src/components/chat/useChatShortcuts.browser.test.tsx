@@ -20,7 +20,6 @@ import { render } from "../../../test/render";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import type { BranchToolbarHandle } from "../BranchToolbar";
 import type { ChatComposerHandle } from "./ChatComposer";
-import { ComposerStashMenu } from "./ComposerStashMenu";
 import { ThreadFindBar } from "./ThreadFindBar";
 import { useAssistantCitationTarget } from "./useAssistantCitationTarget";
 import { useChatShortcuts } from "./useChatShortcuts";
@@ -299,7 +298,6 @@ it("stops its own thread from a thread pop-out window", async () => {
   function PopOut() {
     const [frame, setFrame] = useState<HTMLIFrameElement | null>(null);
     const view = frame?.contentWindow;
-    const [open, setOpen] = useState(true);
     const composerFormRef = useRef<HTMLFormElement>(null);
     return (
       <>
@@ -313,16 +311,6 @@ it("stops its own thread from a thread pop-out window", async () => {
                 <textarea aria-label="Pop-out composer" />
                 <input aria-label="Pop-out find" />
               </form>
-              {open && (
-                <ComposerStashMenu
-                  composerFormRef={composerFormRef}
-                  entries={[]}
-                  stashShortcutLabel={null}
-                  onClose={() => setOpen(false)}
-                  onRestore={() => {}}
-                  onDelete={() => {}}
-                />
-              )}
             </OwnerWindowContext>,
             view.document.body,
           )}
@@ -339,10 +327,6 @@ it("stops its own thread from a thread pop-out window", async () => {
 
   expect(popoutStops).toEqual(["main"]);
 
-  expect(popout.querySelector("[data-composer-stash-drawer]")).not.toBeNull();
-  await userEvent.keyboard("{Escape}");
-  expect(popout.querySelector("[data-composer-stash-drawer]")).toBeNull();
-  expect(popoutStops).toEqual(["main"]);
   popout.querySelector<HTMLElement>("[aria-label='Pop-out find']")!.focus();
   await userEvent.keyboard("{Escape}");
   expect(popoutStops).toEqual(["main"]);
@@ -476,15 +460,6 @@ it("runs bare Escape stop only after inner Escape dismissals decline it", async 
       event.stopPropagation();
     },
     { capture: true, once: true },
-  );
-  await userEvent.keyboard("{Escape}");
-  expect(stops).toEqual([]);
-
-  await screen.rerender(
-    <>
-      <Chat {...props} />
-      <div data-composer-stash-drawer="true" />
-    </>,
   );
   await userEvent.keyboard("{Escape}");
   expect(stops).toEqual([]);

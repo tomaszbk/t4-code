@@ -522,6 +522,7 @@ func (u *t4Updater) Install(expectedVersion string) DesktopUpdateActionResult {
 			_ = os.Rename(backupDest, appPath)
 			return u.failAction("install", "Could not move new T4.app into place.")
 		}
+		_ = os.RemoveAll(backupDest)
 		_ = os.Remove(archive)
 		_ = exec.Command("/usr/bin/open", "-n", appPath).Start()
 		if u.quit != nil {
@@ -560,6 +561,7 @@ func (u *t4Updater) Install(expectedVersion string) DesktopUpdateActionResult {
 			_ = os.Rename(backupDest, appDir)
 			return u.failAction("install", "Could not move new T4 folder into place.")
 		}
+		_ = os.RemoveAll(backupDest)
 		_ = os.Remove(archive)
 		_ = exec.Command(filepath.Join(appDir, "t4")).Start()
 		if u.quit != nil {

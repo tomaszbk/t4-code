@@ -349,6 +349,7 @@ export function buildKeybindingRows(
   }
   const rowsById = new Map<string, KeybindingRow>();
   for (const [index, binding] of keybindings.entries()) {
+    if (binding.command === "composer.stash") continue;
     const defaultBinding = defaultBindingForBinding(binding, keybindings);
     const key = shortcutToKeybindingInput(binding.shortcut);
     const when = whenAstToExpression(binding.whenAst);
@@ -373,7 +374,7 @@ export function buildKeybindingRows(
   // List commands with no shortcut so search finds them and they can be assigned in place.
   const boundCommands = new Set(keybindings.map((binding) => binding.command));
   for (const command of STATIC_KEYBINDING_COMMANDS) {
-    if (boundCommands.has(command)) continue;
+    if (command === "composer.stash" || boundCommands.has(command)) continue;
     const id = keybindingRowId(command, "", "");
     rowsById.set(id, {
       id,
@@ -551,6 +552,7 @@ export function buildKeybindingCommandOptions(
   for (const binding of keybindings) {
     commands.add(binding.command);
   }
+  commands.delete("composer.stash");
   const labels = new Map<KeybindingCommand, string>();
   const label = (command: KeybindingCommand) => {
     const cached = labels.get(command);
@@ -604,7 +606,6 @@ const COMMAND_LABELS: Partial<Record<KeybindingCommand, string>> = {
   "theme.select": msg("Theme: Select"),
   "appearance.cycle": msg("Appearance: Cycle"),
   "themeEditor.toggle": msg("Theme Editor: Toggle"),
-  "composer.stash": msg("Composer: Stash"),
   "composer.host": msg("Composer: Host"),
   "composer.cycleHost": msg("Composer: Cycle Host"),
   "composer.effort": msg("Composer: Effort"),

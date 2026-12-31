@@ -168,8 +168,6 @@ import {
   useComposerThreadDraft,
 } from "../../composerDraftStore";
 import { buildDraftThreadRouteParams, buildThreadRouteParams } from "../../threadRoutes";
-import { ComposerStashBadge } from "./ComposerStashBadge";
-import { ComposerStashMenu } from "./ComposerStashMenu";
 import { useComposerTriggerState } from "./useComposerTriggerState";
 import { useComposerMenuItems } from "./useComposerMenuItems";
 import { useComposerMultilinePrompt } from "./useComposerMultilinePrompt";
@@ -385,10 +383,7 @@ import {
 } from "../../state/session";
 import type { ReviewCommentContext } from "../../reviewCommentContext";
 import { useComposerRestingTransition } from "./useComposerRestingTransition";
-import {
-  ComposerCommandMenuLayer,
-  DeferredComposerCommandMenuLayer,
-} from "./ComposerCommandMenuLayer";
+import { DeferredComposerCommandMenuLayer } from "./ComposerCommandMenuLayer";
 import { useRestingComposerControlsLayout } from "./useRestingComposerControlsLayout";
 import { useProviderWorkspaceSnapshotRefresh } from "./useProviderWorkspaceSnapshotRefresh";
 import {
@@ -398,7 +393,6 @@ import {
 } from "../../state/runtimeModeLimits";
 import { useComposerProviderModel } from "./useComposerProviderModel";
 import { useComposerImageGroups } from "./useComposerImageGroups";
-import { type QueuedMessageStashMove, useComposerStash } from "./useComposerStash";
 import { useComposerContextImport } from "./useComposerContextImport";
 import {
   type LocalFilePathFallbackEntry,
@@ -621,10 +615,6 @@ export interface ChatComposerProps {
   removedEditingQueuedAttachments?: ReadonlyArray<QueuedAttachmentContextBinding> | undefined;
   onRemoveEditingQueuedAttachment: (attachmentId: string) => void;
   onRestoreEditingQueuedAttachment?: ((attachment: ContractChatAttachment) => void) | undefined;
-  canMoveEditingQueuedMessageToStash?: boolean | undefined;
-  onMoveEditingQueuedMessageToStash?:
-    | ((move: QueuedMessageStashMove) => Promise<boolean>)
-    | undefined;
 
   onCompactContext: () => void;
   onSend: (
@@ -844,8 +834,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     removedEditingQueuedAttachments,
     onRemoveEditingQueuedAttachment,
     onRestoreEditingQueuedAttachment,
-    canMoveEditingQueuedMessageToStash,
-    onMoveEditingQueuedMessageToStash,
   } = props;
   const {
     activePendingProgress: incomingPendingProgress,
@@ -1880,7 +1868,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     loadThreadTranscript,
     countReservedAttachments,
     countReservedAttachmentsStable,
-    importContextRecords,
     importContextFragment,
     importContextFragmentStable,
   } = useComposerContextImport({
@@ -3420,53 +3407,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     })(key, event, isTaskItem);
   };
 
-  const {
-    stashQueue,
-    isStashMenuOpen,
-    closeStashMenu,
-    stashPulseKey,
-    restoreStashEntryStable,
-    deleteStashEntryStable,
-    toggleStashMenuStable,
-  } = useComposerStash({
-    environmentId,
-    linkedEnvironments,
-    composerDraftTarget,
-    promptRef,
-    readAttachmentDraft: () => ({
-      images: composerImagesRef.current,
-      files: composerFilesRef.current,
-    }),
-    readTerminalContexts: () => composerTerminalContextsRef.current,
-    routeThreadRef,
-    projectSelectionRequired,
-    pendingUserInputs,
-    activePendingProgress,
-    prompt,
-    composerMenuOpen,
-    isComposerCollapsedMobile,
-    composerPreviewAnnotations,
-    composerReviewComments,
-    composerThreadContexts,
-    attachmentTargetKey,
-    hasPendingKeys: keys.length > 0,
-    isComposerDraftTargetOpen: (key) =>
-      composerMountedRef.current && composerDraftTargetKeyRef.current === key,
-    composerEditorRef,
-    isRevertingCheckpoint: () => isRevertingCheckpointRef.current,
-    pendingThreadImportsRef,
-    setComposerCursor,
-    setComposerTrigger,
-    importContextRecords,
-    expandMobileComposer: expandMobileComposerStable,
-    editingQueuedMessage:
-      activeEditingQueuedAttachments !== null && onMoveEditingQueuedMessageToStash
-        ? {
-            canMoveToStash: canMoveEditingQueuedMessageToStash === true,
-            onMovedToStash: onMoveEditingQueuedMessageToStash,
-          }
-        : null,
-  });
   const hasBlockingComposerTopDrawer = pendingUserInputs.length > 0;
   const composerControlsCollapsed = isComposerCollapsedMobile;
   // The collapsed mobile web composer keeps a second controls row inside the card.
@@ -5195,12 +5135,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
             </ComposerBanner.Attachment>
           ) : null}
         </ComposerBanner.Column>
-        <ComposerStashBadge
-          count={stashQueue.length}
-          menuOpen={isStashMenuOpen}
-          pulseKey={stashPulseKey}
-          onToggleMenu={toggleStashMenuStable}
-        />
       </ComposerBanner.Dock>
       {showComposerAttachAction && !speechInput.freezesEditor ? (
         <>
@@ -5346,26 +5280,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 isComposerCollapsedMobile && "hidden",
               )}
             >
-              {isStashMenuOpen && !composerMenuOpen && (
-                <ComposerCommandMenuLayer anchor={composerMenuAnchor} canOverflowTop>
-                  <ComposerStashMenu
-                    environmentId={environmentId}
-                    composerFormRef={composerFormRef}
-                    entries={stashQueue}
-                    stashShortcutLabel={shortcutLabelForCommand(keybindings, "composer.stash", {
-                      context: {
-                        terminalFocus: false,
-                        terminalOpen,
-                        modelPickerOpen: false,
-                      },
-                    })}
-                    onRestore={restoreStashEntryStable}
-                    onDelete={deleteStashEntryStable}
-                    onClose={closeStashMenu}
-                  />
-                </ComposerCommandMenuLayer>
-              )}
-
               <div role="status" aria-atomic="true" className="sr-only">
                 {composerSuggestionsVisible && composerMenuItems.length === 0
                   ? isComposerMenuLoading

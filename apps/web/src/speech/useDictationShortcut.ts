@@ -7,7 +7,6 @@ import {
   ESCAPE_LAYER_SELECTOR,
   threadFindTakesEscape,
 } from "../components/chat/composerFocusRedirect";
-import { stashDrawerTakesEscape } from "../components/chat/ComposerStashMenu";
 import { useClientSettings } from "../hooks/useSettings";
 import { resolveShortcutCommand, shortcutLabelForCommand } from "../keybindings";
 import { isElementOfAnyWindow, useOwnerWindow } from "../lib/ownerWindow";
@@ -102,8 +101,7 @@ function inOtherShortcutTarget(targets: ShortcutTargets, id: symbol, event: Even
 
 // An open drawer, menu or find bar that does not host this editor dismisses on Escape first.
 // Every find bar takes Escape from inside it; the thread find bar also takes it from its own
-// chat pane and focus context, as useChatShortcuts does, and the stash drawer only from the
-// targets it handles.
+// chat pane and focus context, as useChatShortcuts does.
 function openLayerOutside(
   target: Element,
   own: HTMLElement | null | undefined,
@@ -122,9 +120,7 @@ function openLayerOutside(
       !layer.contains(own ?? null) &&
       !layer.closest("[inert]") &&
       (!layer.matches("[data-thread-find-bar]") ||
-        (findTakesEscape && layer.closest("[data-side-chat-pane]") === pane)) &&
-      (!layer.matches('[data-composer-stash-drawer="true"]') ||
-        stashDrawerTakesEscape(layer, target)),
+        (findTakesEscape && layer.closest("[data-side-chat-pane]") === pane)),
   );
 }
 

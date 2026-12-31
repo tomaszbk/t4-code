@@ -596,31 +596,6 @@ it("a file picked after the phone composer collapses still attaches", async () =
   await expect.element(page.getByRole("img", { name: "picked.png" })).toBeVisible();
 });
 
-it("a stashed prompt ending in a file chip restores with the chip", async () => {
-  using _environment = installFakeEnvironment([]);
-  const draftId = DraftId.make("draft-28338");
-  const drafts = useComposerDraftStore.getState();
-  drafts.setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID), draftId, {
-    threadId: ThreadId.make("thread-28338"),
-  });
-  drafts.setPrompt(draftId, "Check [package.json](package.json) ");
-  await using _app = await openApp(`/draft/${draftId}`);
-  const chip = page.getByRole("button", { name: "Preview package.json" });
-  await expect.element(chip).toBeVisible();
-  // The stash shortcut is a no-op until the shell snapshot lists the project.
-  await expect.element(page.getByText("render", { exact: true }).first()).toBeVisible();
-
-  const editor = page.getByTestId("composer-editor");
-  await userEvent.click(editor);
-  await userEvent.keyboard("{ControlOrMeta>}s{/ControlOrMeta}");
-  await expect.element(chip).not.toBeInTheDocument();
-  await userEvent.keyboard("{ControlOrMeta>}s{/ControlOrMeta}");
-
-  await vi.waitFor(() => expect(editor.element().textContent).toContain("Check"));
-  expect(editor.element().textContent).not.toContain("[package.json](package.json)");
-  await expect.element(chip).toBeVisible();
-});
-
 // regression: #52584 "Ask a question" left the caret before the pull request chip, so `/` opened no menu
 it("a draft opened with a pull request chip starts with the caret after the chip", async () => {
   using _environment = installFakeEnvironment([]);

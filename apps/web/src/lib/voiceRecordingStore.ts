@@ -1,9 +1,8 @@
 import { readStoredComposerDrafts, useComposerDraftStore } from "../composerDraftStore";
-import { usePromptStashStore } from "../promptStashStore";
 
 // The server deletes pending uploads after a day, and an in-app recording has no original file
 // to attach again, so its bytes stay here (too large for the localStorage drafts) until
-// no draft or stashed prompt names it.
+// no draft names it.
 const DATABASE_NAME = "t3code:voice-recordings";
 const STORE_NAME = "recordings";
 // Another tab may have saved a recording its draft has not persisted yet.
@@ -61,9 +60,6 @@ function referencedRecordingNames(): Set<string> {
   // Other tabs' drafts reach this tab only through storage.
   for (const draft of readStoredComposerDrafts()) {
     for (const file of draft.files ?? []) names.add(file.name);
-  }
-  for (const entry of usePromptStashStore.getState().entries) {
-    for (const file of entry.files ?? []) names.add(file.name);
   }
   return names;
 }
