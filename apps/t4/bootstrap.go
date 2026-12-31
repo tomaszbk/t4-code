@@ -50,6 +50,7 @@ type savedServer struct {
 // webBootstrap is everything T3's web client must know before its first line runs.
 type webBootstrap struct {
 	Platform                string           `json:"platform"`
+	DMABUFDisabled          bool             `json:"dmabufDisabled,omitempty"`
 	Branding                appBranding      `json:"branding"`
 	LocalBootstraps         []localBootstrap `json:"localBootstraps"`
 	SavedServers            []savedServer    `json:"savedServers"`
@@ -62,8 +63,10 @@ type webBootstrap struct {
 }
 
 func (s *T4Service) webBootstrap() (webBootstrap, error) {
+	info := platform.RuntimeInfo()
 	out := webBootstrap{
-		Platform:                runtime.GOOS,
+		Platform:                info.OS,
+		DMABUFDisabled:          info.DMABUFDisabled,
 		Branding:                appBranding{BaseName: "T4", StageLabel: "Beta", DisplayName: "T4"},
 		LocalBootstraps:         []localBootstrap{},
 		SavedServers:            []savedServer{},

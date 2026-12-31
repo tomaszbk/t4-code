@@ -15,6 +15,7 @@ import type { ClientSettings } from "@t3tools/contracts/settings";
 
 interface T4Bootstrap {
   readonly platform: string;
+  readonly dmabufDisabled?: boolean;
   readonly branding: ReturnType<DesktopBridge["getAppBranding"]>;
   readonly localBootstraps: ReadonlyArray<{
     readonly id: string;
@@ -314,6 +315,7 @@ function installBridge(boot: T4Bootstrap) {
   }
   if (isLinux) {
     root.classList.add("wco", "t4-linux-wco");
+    root.toggleAttribute("data-t4-dmabuf-disabled", boot.dmabufDisabled === true);
     installLinuxWindowControls();
   }
 
