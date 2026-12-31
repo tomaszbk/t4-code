@@ -13,7 +13,7 @@ for (const name of await NodeFSP.readdir(output)) {
 }
 // gzipFS serves compressed assets by their original URLs, even on WebKit custom schemes.
 for (const file of files) {
-  if (!file.isFile()) continue;
+  if (!file.isFile() || file.name.endsWith(".map")) continue;
   const path = NodePath.join(file.parentPath, file.name);
   const target = NodePath.join(output, path.slice(source.length));
   await NodeFSP.mkdir(NodePath.dirname(target), { recursive: true });

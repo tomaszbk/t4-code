@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import { markdownTree } from "../../markdown/wordsHast";
-import { extractFenceTitle, isClosedCodeFence } from "./MarkdownCodeBlock.logic";
+import {
+  extractFenceNotify,
+  extractFenceTitle,
+  formatShellNotifyMessage,
+  isClosedCodeFence,
+  wrapNotifyShellCommand,
+} from "./MarkdownCodeBlock.logic";
 
 describe("isClosedCodeFence", () => {
   it.each(["\n"])("tells closed from unclosed fences with %j line endings", (eol) => {
@@ -76,5 +82,40 @@ describe("extractFenceTitle", () => {
     ["C:\\repo\\src\\App.tsx {1,3}", "C:\\repo\\src\\App.tsx"],
   ])("labels %j as %j", (meta, title) => {
     expect(extractFenceTitle(meta)).toBe(title);
+  });
+});
+
+describe("extractFenceNotify", () => {
+  it.each([
+    [undefined, null],
+    ["title=script.sh", null],
+    ["notify=false", null],
+    ["notify", {}],
+    ["notify-on-exit", {}],
+    ["notify=true", {}],
+    ['notify="Login completed"', { message: "Login completed" }],
+    ["title=auth.sh notify='Done signing in'", { message: "Done signing in" }],
+  ])("parses %j as %j", (meta, expected) => {
+    expect(extractFenceNotify(meta)).toEqual(expected);
+  });
+
+  it("wraps shell commands to exit with the command exit code without consuming stdin", () => {
+    expect(wrapNotifyShellCommand("gh auth login", "bash")).toBe("gh auth login; exit $?");
+    expect(wrapNotifyShellCommand("echo a\necho b", "bash")).toBe("(\necho a\necho b\n); exit $?");
+    expect(wrapNotifyShellCommand("gh auth login", "fish")).toBe(
+      "begin; gh auth login; end; exit $status",
+    );
+    expect(wrapNotifyShellCommand("gh auth login", "pwsh")).toBe(
+      "gh auth login; exit $LASTEXITCODE",
+    );
+  });
+
+  it("formats exit notifications cleanly", () => {
+    expect(formatShellNotifyMessage("gh auth login", 0)).toBe(
+      "Terminal command finished (exit 0): `gh auth login`",
+    );
+    expect(formatShellNotifyMessage("gh auth login", 1, "Login finished")).toBe(
+      "Login finished (exit 1)",
+    );
   });
 });

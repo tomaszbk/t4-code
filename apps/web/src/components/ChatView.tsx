@@ -2349,6 +2349,10 @@ export default function ChatView(props: ChatViewProps) {
     activeProject,
     activeRightPanelSurface,
     runningTerminalIds,
+    activeThreadTerminals: activeThreadKnownSessions.flatMap((session) =>
+      session.state.summary ? [session.state.summary] : [],
+    ),
+    onNotifyShellCommandExited: isServerThread ? sendAppMessageStable : undefined,
     activeServerOrderedTerminalIds,
     activeTerminalLabelsById,
     panelTerminalIds,
@@ -3533,10 +3537,12 @@ export default function ChatView(props: ChatViewProps) {
   const runsOutsideHostCheckout =
     embedded && (activeThread?.worktreePath ?? null) !== panelHostWorktreePath;
   // A maximized panel covers the terminal drawer the command runs in.
-  const runSideChatShellCommandStable = useStableCallback((command: string) => {
-    if (activeThreadRef) useRightPanelStore.getState().setMaximized(activeThreadRef, false);
-    runShellCommandStable(command);
-  });
+  const runSideChatShellCommandStable = useStableCallback(
+    (command: string, options?: Parameters<typeof runShellCommandStable>[1]) => {
+      if (activeThreadRef) useRightPanelStore.getState().setMaximized(activeThreadRef, false);
+      runShellCommandStable(command, options);
+    },
+  );
   // Main-thread surfaces show this reason; `/side` sent anyway gets it as a toast.
   const sideChatDisabledReason =
     activeThread?.lineage.sideChat === true

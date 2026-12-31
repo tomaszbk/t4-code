@@ -263,10 +263,12 @@ import { hastHasText, hastPlainTextDeep, hastUrls, plainHastText } from "./chat/
 import {
   extractCodeBlock,
   extractFenceLanguage,
+  extractFenceNotify,
   extractFenceTitle,
   extractPreCodeMeta,
   isClosedCodeFence,
   nodeToPlainText,
+  type ShellCommandRunOptions,
 } from "./chat/MarkdownCodeBlock.logic";
 import { reportMarkdownActionFailure } from "./chat/markdownActionFailure";
 
@@ -309,7 +311,7 @@ interface ChatMarkdownProps {
   lineBreaks?: boolean;
   parseRawHtml?: boolean;
   onUseArtifactTemplate?: ((template: CodexArtifactTemplate) => void) | undefined;
-  onRunShellCommand?: ((command: string) => void) | undefined;
+  onRunShellCommand?: ((command: string, options?: ShellCommandRunOptions) => void) | undefined;
   imageBaseDir?: string | undefined;
   /** Sizes the server read for this message's local images; placeholders take them before loading. */
   mediaSizes?: OrchestrationV2MessageMediaSizes | undefined;
@@ -2277,7 +2279,9 @@ const CHAT_MARKDOWN_COMPONENTS = {
     }
 
     const language = extractFenceLanguage(codeBlock.className);
-    const fenceTitle = extractFenceTitle(extractPreCodeMeta(node, text));
+    const fenceMeta = extractPreCodeMeta(node, text);
+    const fenceTitle = extractFenceTitle(fenceMeta);
+    const notifyOnExit = extractFenceNotify(fenceMeta);
     const highlightedCode = (
       <RenderErrorBoundary
         resetKeys={[codeBlock.code, language, diffThemeName, isStreaming]}
@@ -2334,6 +2338,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
         code={codeBlock.code}
         language={language}
         fenceTitle={fenceTitle}
+        notifyOnExit={notifyOnExit}
         theme={resolvedTheme}
         onRunShellCommand={
           onRunShellCommand && !isStreaming && isClosedCodeFence(node, text, codeBlock.code)

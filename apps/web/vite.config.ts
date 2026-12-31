@@ -20,6 +20,7 @@ import { testWorkerLimit } from "../../packages/shared/src/testing/workerLimit";
 import { thirdPartyLicensesPlugin } from "../../scripts/lib/third-party-licenses";
 import { desktopFrontendPlugin } from "./vite/desktopFrontend";
 import { tailwindPlugins } from "./vite/tailwind";
+import { trimSyntaxBundlePlugin } from "./vite/trimSyntaxBundle";
 import { warmBundledDevPlugin } from "./vite/warmBundledDev";
 import { formatAppDisplayName, resolveWebAppStageLabel } from "./src/branding.logic";
 
@@ -406,6 +407,7 @@ export default defineConfig(({ command, mode }) => {
     assetsInclude: ["**/*.wasm"],
     plugins: [
       bootstrapTitlePlugin(),
+      command === "build" ? trimSyntaxBundlePlugin() : undefined,
       devCompressionPlugin(),
       desktopFrontendPlugin(),
       chunkCycleGuardPlugin(),
@@ -528,7 +530,10 @@ export default defineConfig(({ command, mode }) => {
         },
       },
     },
-    worker: { format: "es" },
+    worker: {
+      format: "es",
+      plugins: () => (command === "build" ? [trimSyntaxBundlePlugin()] : []),
+    },
     test: {
       ...testWorkerLimit(),
       projects: [

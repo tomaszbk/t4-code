@@ -1,5 +1,5 @@
 import { useGT } from "gt-react";
-import { PlayIcon, WrapTextIcon, CheckIcon, CopyIcon } from "lucide-react";
+import { BellIcon, PlayIcon, WrapTextIcon, CheckIcon, CopyIcon } from "lucide-react";
 import { toHtml } from "hast-util-to-html";
 import React, { use, useEffect, useState, type ReactNode } from "react";
 
@@ -25,6 +25,8 @@ import {
   estimateHighlightedSize,
   extractFenceLanguage,
   highlighterLanguageOf,
+  type FenceNotifyConfig,
+  type ShellCommandRunOptions,
 } from "./MarkdownCodeBlock.logic";
 import { reportMarkdownActionFailure } from "./markdownActionFailure";
 import { PierreEntryIcon } from "./PierreEntryIcon";
@@ -136,6 +138,7 @@ export function MarkdownCodeBlock({
   code,
   language,
   fenceTitle,
+  notifyOnExit,
   theme,
   onRunShellCommand,
   isStreaming,
@@ -147,8 +150,9 @@ export function MarkdownCodeBlock({
   code: string;
   language: string;
   fenceTitle: string | null;
+  notifyOnExit?: FenceNotifyConfig | null | undefined;
   theme: "light" | "dark";
-  onRunShellCommand?: ((command: string) => void) | undefined;
+  onRunShellCommand?: ((command: string, options?: ShellCommandRunOptions) => void) | undefined;
   isStreaming: boolean;
   viewToggle?: ReactNode;
   canWrap?: boolean;
@@ -253,18 +257,39 @@ export function MarkdownCodeBlock({
           ) : null}
           {canRun ? (
             <SharedTooltipTrigger
-              label={gt`Run in terminal`}
+              label={
+                notifyOnExit ? gt`Run in terminal and notify agent when done` : gt`Run in terminal`
+              }
               render={
                 <Button
                   type="button"
                   variant="ghost-muted"
-                  size="icon-xs"
-                  onClick={() => onRunShellCommand(command)}
-                  aria-label={gt`Run in terminal`}
+                  size={notifyOnExit ? "micro" : "icon-xs"}
+                  onClick={() =>
+                    notifyOnExit
+                      ? onRunShellCommand(command, {
+                          notifyOnExit: true,
+                          language,
+                          ...(notifyOnExit.message ? { notifyMessage: notifyOnExit.message } : {}),
+                        })
+                      : onRunShellCommand(command)
+                  }
+                  aria-label={
+                    notifyOnExit
+                      ? gt`Run in terminal and notify agent when done`
+                      : gt`Run in terminal`
+                  }
                 />
               }
             >
-              <PlayIcon className="size-3" />
+              {notifyOnExit ? (
+                <span className="inline-flex items-center gap-0.5">
+                  <PlayIcon className="size-3" />
+                  <BellIcon className="size-2.5 text-primary" />
+                </span>
+              ) : (
+                <PlayIcon className="size-3" />
+              )}
             </SharedTooltipTrigger>
           ) : null}
           {viewToggle}

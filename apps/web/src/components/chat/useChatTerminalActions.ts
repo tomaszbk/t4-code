@@ -6,6 +6,13 @@ import type {
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
 import type { Dispatch } from "react";
+import { useEffect, useRef } from "react";
+import type { TerminalSummary } from "@t3tools/contracts/terminal";
+import {
+  formatShellNotifyMessage,
+  wrapNotifyShellCommand,
+  type ShellCommandRunOptions,
+} from "./MarkdownCodeBlock.logic";
 import type { ComposerHandleRef } from "../../composerHandleContext";
 import type { selectThreadTerminalUiState } from "../../terminalUiStateStore";
 import { useStableCallback } from "../../hooks/useStableCallback";
@@ -74,6 +81,8 @@ interface ChatTerminalActionsInput {
   readonly activeProject: EnvironmentProject | null;
   readonly activeRightPanelSurface: RightPanelSurface | null;
   readonly runningTerminalIds: ReadonlyArray<string>;
+  readonly activeThreadTerminals?: ReadonlyArray<TerminalSummary>;
+  readonly onNotifyShellCommandExited?: ((text: string) => Promise<void>) | undefined;
   readonly activeServerOrderedTerminalIds: ReadonlyArray<string>;
   readonly activeTerminalLabelsById: ReadonlyMap<string, string>;
   readonly panelTerminalIds: ReadonlySet<string>;
@@ -100,6 +109,8 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
     activeProject,
     activeRightPanelSurface,
     runningTerminalIds,
+    activeThreadTerminals,
+    onNotifyShellCommandExited,
     activeServerOrderedTerminalIds,
     activeTerminalLabelsById,
     panelTerminalIds,
@@ -200,8 +211,51 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
     void launched.result;
   };
   const createNewTerminalStable = useStableCallback(createNewTerminal);
+  const pendingNotifyByTerminalRef = useRef(
+    new Map<string, { readonly command: string; readonly notifyMessage?: string }>(),
+  );
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- watches server terminal exit transitions to notify the agent once
+  useEffect(() => {
+    if (!activeThreadTerminals || pendingNotifyByTerminalRef.current.size === 0) return;
+    for (const summary of activeThreadTerminals) {
+      if (summary.status !== "exited") continue;
+      const pending = pendingNotifyByTerminalRef.current.get(summary.terminalId);
+      if (!pending) continue;
+      pendingNotifyByTerminalRef.current.delete(summary.terminalId);
+      const notifyText = formatShellNotifyMessage(
+        pending.command,
+        summary.exitCode,
+        pending.notifyMessage,
+      );
+      if (onNotifyShellCommandExited) {
+        void onNotifyShellCommandExited(notifyText).then(
+          () => {
+            toastManager.add(
+              stackedThreadToast({
+                type: "info",
+                title: m(msg("Notified agent")),
+                description: notifyText,
+              }),
+            );
+          },
+          (error) => {
+            if (activeThreadId) {
+              setThreadError(
+                activeThreadId,
+                thrownErrorMessage(error, m) ??
+                  m(msg("Could not notify agent after command exited.")),
+              );
+            }
+          },
+        );
+      }
+    }
+  }, [activeThreadTerminals, activeThreadId, m, onNotifyShellCommandExited, setThreadError]);
+
   const closeTerminal = (terminalId: string) => {
     if (!hasTerminalWriteAccess() || !activeThreadRef) return;
+    pendingNotifyByTerminalRef.current.delete(terminalId);
     terminalActions.closeTerminalSession(terminalId, activeThreadRef);
     storeCloseTerminal(activeThreadRef, terminalId);
     focusActiveDrawerTerminal(activeThreadRef);
@@ -215,6 +269,7 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
       preferNewTerminal?: boolean;
       rememberAsLastInvoked?: boolean;
       shellHistory?: "preserve" | "suppress";
+      notifyOnExit?: { readonly command: string; readonly notifyMessage?: string };
     },
   ) => {
     if (!hasTerminalWriteAccess() || !activeThreadId || !activeProject || !activeThread) return;
@@ -296,6 +351,9 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
         reportFailure(squashAtomCommandFailure(writeResult));
       return;
     }
+    if (options?.notifyOnExit) {
+      pendingNotifyByTerminalRef.current.set(targetTerminalId, options.notifyOnExit);
+    }
     if (
       script.autoOpenPreview &&
       script.previewUrl &&
@@ -321,16 +379,29 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
   };
   const runProjectScriptStable = useStableCallback(runProjectScript);
 
-  const runShellCommand = (command: string) => {
+  const runShellCommand = (command: string, options?: ShellCommandRunOptions) => {
+    const notifyOnExit = options?.notifyOnExit === true;
     void runProjectScript(
       {
         id: "chat-code-block",
         name: m(msg("Chat code block")),
-        command,
+        command: notifyOnExit ? wrapNotifyShellCommand(command, options.language) : command,
         icon: "play",
         runOnWorktreeCreate: false,
       },
-      { rememberAsLastInvoked: false, shellHistory: "preserve" },
+      {
+        rememberAsLastInvoked: false,
+        shellHistory: "preserve",
+        ...(notifyOnExit
+          ? {
+              preferNewTerminal: true,
+              notifyOnExit: {
+                command,
+                ...(options.notifyMessage ? { notifyMessage: options.notifyMessage } : {}),
+              },
+            }
+          : {}),
+      },
     );
   };
   const runShellCommandStable = useStableCallback(runShellCommand);

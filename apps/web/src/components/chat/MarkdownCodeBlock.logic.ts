@@ -187,3 +187,61 @@ export function createHighlightCacheKey(
 export function estimateHighlightedSize(html: string, cacheKey: string): number {
   return (cacheKey.length + html.length) * 2;
 }
+
+export interface ShellCommandRunOptions {
+  readonly notifyOnExit?: boolean;
+  readonly notifyMessage?: string;
+  readonly language?: string;
+}
+
+export interface FenceNotifyConfig {
+  readonly message?: string;
+}
+
+const FENCE_NOTIFY_ATTR_REGEX =
+  /(?:^|\s)(?:notify|notify-on-exit)(?:=(?:"([^"]*)"|'([^']*)'|([^\s"']+)))?(?=\s|$)/i;
+
+export function extractFenceNotify(meta: string | undefined): FenceNotifyConfig | null {
+  if (!meta) return null;
+  const match = meta.match(FENCE_NOTIFY_ATTR_REGEX);
+  if (!match) return null;
+  const rawValue = match[1] ?? match[2] ?? match[3];
+  if (rawValue !== undefined) {
+    const trimmed = rawValue.trim();
+    if (/^(?:false|0|no|off)$/i.test(trimmed)) return null;
+    if (/^(?:true|1|yes|on)$/i.test(trimmed) || trimmed.length === 0) return {};
+    return { message: trimmed };
+  }
+  return {};
+}
+
+export function wrapNotifyShellCommand(command: string, language?: string): string {
+  const trimmed = command.trim();
+  if (language === "fish") {
+    return trimmed.includes("\n")
+      ? `begin\n${trimmed}\nend; exit $status`
+      : `begin; ${trimmed}; end; exit $status`;
+  }
+  if (language === "powershell" || language === "pwsh") {
+    return `${trimmed}; exit $LASTEXITCODE`;
+  }
+  if (!trimmed.includes("\n") && !trimmed.includes("#")) {
+    return `${trimmed}; exit $?`;
+  }
+  return `(\n${trimmed}\n); exit $?`;
+}
+
+export function formatShellNotifyMessage(
+  command: string,
+  exitCode: number | null,
+  customMessage?: string,
+): string {
+  const exitSuffix = exitCode === null ? "" : ` (exit ${exitCode})`;
+  if (customMessage && customMessage.trim().length > 0) {
+    return `${customMessage.trim()}${exitSuffix}`;
+  }
+  const firstLine = command.trim().split(/\r?\n/, 1)[0] ?? "";
+  const preview = firstLine.length > 100 ? `${firstLine.slice(0, 97)}...` : firstLine;
+  // oxlint-disable-next-line t3code/no-untranslated-copy -- prompt message sent directly to the coding agent
+  return `Terminal command finished${exitSuffix}: \`${preview}\``;
+}
