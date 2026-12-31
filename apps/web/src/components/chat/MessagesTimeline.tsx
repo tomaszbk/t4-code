@@ -1,8 +1,4 @@
 import type { ProviderMentionSkill } from "@t3tools/client-runtime/providerSkills";
-import { readAloudController } from "../../speech/readAloud";
-import { setReadAloudRevealer } from "../../speech/readAloudHighlight";
-import { readAloudSourceAt } from "../../speech/readAloudHighlight";
-import { toastReadAloudError } from "./ReadAloudButton";
 import { T, useGT, useMessages, Var } from "gt-react";
 import type { SideThreadOpenIntent } from "@t3tools/client-runtime/side-thread";
 import type { ThreadRunSummary } from "@t3tools/client-runtime/state/models";
@@ -143,7 +139,6 @@ import {
   type WorkGroupViewState,
   type TimelineRow,
 } from "./timelineRowContext";
-import { threadLinkOrigins } from "./MarkdownThreadLink";
 import { McpServerIconsProvider } from "./McpServerIconsContext";
 import { TimelineRowTimestamp, ActivityShimmerOverlay } from "./TimelineRowParts";
 import {
@@ -180,7 +175,6 @@ import {
   type TimelineViewport,
 } from "./timelineViewport";
 import { useThreadFindPositionReader } from "./useThreadFindPositionReader";
-import { ThreadActivityAnnouncer } from "./ThreadActivityAnnouncer";
 import { useStableHandoffRuns, useIncrementalTimelineRows, useStableRows } from "./useTimelineRows";
 import { useClientSettings } from "../../hooks/useSettings";
 import { useAtomValue } from "@effect/atom-react";
@@ -254,7 +248,6 @@ const TIMELINE_MAINTAIN_SCROLL_AT_END = {
   },
 } as const satisfies MaintainScrollAtEndOptions;
 const EMPTY_RUN_IDS: ReadonlySet<RunId> = new Set();
-const EMPTY_TIMELINE_ENTRIES: ReadonlyArray<TimelineEntry> = [];
 const TIMELINE_MAINTAIN_SCROLL_AT_END_SMOOTH = {
   ...TIMELINE_MAINTAIN_SCROLL_AT_END,
   animated: true,
@@ -399,14 +392,6 @@ export interface TimelineTurnNavigation {
 }
 
 export function MessagesTimeline(props: MessagesTimelineProps) {
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Speech follows the displayed thread rather than the lifetime of virtualized message rows.
-  useEffect(
-    () => () => {
-      if (readAloudController.getSnapshot().id?.startsWith(`${props.routeThreadKey}:`))
-        readAloudController.stop();
-    },
-    [props.routeThreadKey],
-  );
   const find = useContext(ThreadFindTimelineContext);
   const findOpen = find?.findOpen ?? props.findOpen;
   return (
@@ -449,7 +434,6 @@ const ConversationTimeline = memo(function ConversationTimeline({
   isPreparingWorktree = false,
   isCompacting = false,
   awaitingUser = null,
-  awaitingRequestId = null,
   listRef,
   timelineEntries,
   findOpen = false,
@@ -459,13 +443,10 @@ const ConversationTimeline = memo(function ConversationTimeline({
   findNavigationId = 0,
   turnNavigationRef,
   latestRun,
-  announcedRun = null,
-  detailBehindShell = false,
   runningRunId = null,
   turnDiffSummaries,
   routeThreadKey,
   displayThreadKey,
-  announceTurnStatus = true,
   onOpenToolDiff,
   onOpenThread,
   subagentRequests,
@@ -650,9 +631,6 @@ const ConversationTimeline = memo(function ConversationTimeline({
   }
 
   const preferredToolCallVisibility = useClientSettings((settings) => settings.toolCallVisibility);
-  const screenReaderAnnouncements = useClientSettings(
-    (settings) => settings.screenReaderAnnouncements,
-  );
   const toolCallVisibility =
     findActive && preferredToolCallVisibility === "zen" ? "hideAll" : preferredToolCallVisibility;
   const revealedMessageId = citationRequest?.citation.messageId ?? null;
@@ -797,54 +775,6 @@ const ConversationTimeline = memo(function ConversationTimeline({
     });
   }
   const insetSettling = insetShrink.rows === rows;
-  const readAloudSettings = useClientSettings((settings) => settings.readAloud);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Lends the read-aloud player a way back to a reply that virtualization unmounted.
-  useEffect(
-    () =>
-      setReadAloudRevealer((id) => {
-        const index = rows.findIndex(
-          (row) => row.kind === "message" && `${routeThreadKey}:${row.message.id}` === id,
-        );
-        if (index === -1) return false;
-        void listRef.current?.scrollToIndex({
-          index,
-          animated: !window.matchMedia("(prefers-reduced-motion: reduce)").matches,
-          viewOffset: TIMELINE_MINIMAP_TARGET_OFFSET,
-        });
-        return true;
-      }),
-    [rows, routeThreadKey, listRef],
-  );
-  // Read aloud reads only finished replies, as the reply's own button does.
-  const readableText = (messageId: string) => {
-    const row = rows.find(
-      (candidate) => candidate.kind === "message" && candidate.message.id === messageId,
-    );
-    return row?.kind === "message" &&
-      row.message.role === "assistant" &&
-      !row.message.streaming &&
-      row.message.text.trim()
-      ? row.message.text
-      : null;
-  };
-  const readFromHere =
-    readAloudSettings.provider === "off"
-      ? undefined
-      : {
-          canRead: (messageId: string) => readableText(messageId) !== null,
-          read: (messageId: string, node: Node, offset: number) => {
-            const markdown = readableText(messageId);
-            if (markdown === null) return;
-            const id = `${routeThreadKey}:${messageId}`;
-            const from = readAloudSourceAt(id, markdown, node, offset);
-            void readAloudController
-              .start(id, markdown, readAloudSettings, from ?? undefined, from !== null, undefined, {
-                windowsDrivePaths,
-                appOrigins: threadLinkOrigins(activeThreadEnvironmentId),
-              })
-              .then(() => toastReadAloudError(id, gt`Could not read aloud`));
-          },
-        };
   const matchedApprovalRequestIds = new Set<string>();
   for (const row of pendingApprovalRequestIds.size > 0 ? rows : []) {
     const entries =
@@ -1499,7 +1429,6 @@ const ConversationTimeline = memo(function ConversationTimeline({
     timestampFormat,
     routeThreadKey,
     threadRef: citationThreadRef,
-    readAloudEnabled: readAloudSettings.provider !== "off",
     markdownCwd,
     resolvedTheme,
     workspaceRoot,
@@ -1563,22 +1492,6 @@ const ConversationTimeline = memo(function ConversationTimeline({
     liveAnswerPreview:
       isWorking && toolCallVisibility === "zen" ? liveAnswerPreview(timelineEntries) : null,
   };
-  // Mounted in both the empty and filled timeline so a thread's first turn
-  // starts from a baseline instead of a fresh, silent region.
-  const activityAnnouncer = (
-    <ThreadActivityAnnouncer
-      threadKey={announceTurnStatus ? listIdentityKey : null}
-      status={awaitingUser ?? (isWorking ? "working" : "idle")}
-      requestId={awaitingRequestId}
-      runId={announcedRun?.runId ?? null}
-      runStatus={announcedRun?.status ?? null}
-      detailBehind={detailBehindShell}
-      level={screenReaderAnnouncements}
-      entries={screenReaderAnnouncements === "status" ? EMPTY_TIMELINE_ENTRIES : timelineEntries}
-      workspaceRoot={workspaceRoot}
-      windowsHost={windowsHost}
-    />
-  );
   const listHeaderLeadingContent =
     parentThreadLink === null ? (
       topFadeEnabled ? (
@@ -1855,7 +1768,6 @@ const ConversationTimeline = memo(function ConversationTimeline({
   if (showsEmptyState) {
     return (
       <>
-        {activityAnnouncer}
         <div
           className="relative flex h-full min-h-0 items-center justify-center ps-(--chat-lane-inset-start) pe-(--chat-lane-inset-end)"
           data-timeline-loading={hideEmptyPlaceholder ? "true" : undefined}
@@ -1889,7 +1801,6 @@ const ConversationTimeline = memo(function ConversationTimeline({
 
   return (
     <TooltipProvider>
-      {activityAnnouncer}
       <MarkdownFindContext value={findActive}>
         <TimelineRowActivityCtx value={activityState}>
           <TooltipScrollDismissArea
@@ -1901,8 +1812,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
             // Scopes the find ::highlight rules in index.css to a timeline that is searching.
             data-thread-find-highlights={findActive ? "" : undefined}
           >
-            {(onCiteAssistantText || onAskAssistantTextInSideChat || readFromHere) &&
-            citationThreadRef ? (
+            {(onCiteAssistantText || onAskAssistantTextInSideChat) && citationThreadRef ? (
               <AssistantSelectionToolbar
                 isWorking={isWorking}
                 viewport={timelineViewportElement}
@@ -1912,7 +1822,6 @@ const ConversationTimeline = memo(function ConversationTimeline({
                 {...(onAskAssistantTextInSideChat
                   ? { onAskInSideChat: onAskAssistantTextInSideChat }
                   : {})}
-                {...(readFromHere ? { readFromHere } : {})}
               />
             ) : null}
             <LegendList<MessagesTimelineRow>

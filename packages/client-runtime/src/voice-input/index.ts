@@ -59,16 +59,4 @@ export {
   type VoiceTranscriptionOptions,
 } from "./transcription.ts";
 
-export {
-  cancelSpeechSynthesisModelDownload,
-  downloadSpeechSynthesisModel,
-  getSpeechSynthesisModels,
-  getSpeechSynthesisTimings,
-  isSpeechModelBusyError,
-  speechModelDownloadErrorDetail,
-  speakSpeechMath,
-  linkSpeechSynthesisModels,
-  prepareSpeechSynthesis,
-  removeSpeechSynthesisModel,
-  startSpeechSynthesis,
-} from "./environment.ts";
+export { isSpeechModelBusyError, speechModelDownloadErrorDetail } from "./environment.ts";

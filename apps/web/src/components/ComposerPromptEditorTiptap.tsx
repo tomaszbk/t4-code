@@ -1556,6 +1556,11 @@ function ComposerPromptEditorTiptapInner(
     "data-composer-rich-text": richText ? "true" : "false",
     role: "textbox",
     "aria-multiline": "true",
+    // Prompts are full of code and names, so the system must not correct them.
+    spellcheck: "false",
+    autocorrect: "off",
+    autocapitalize: "off",
+    autocomplete: "off",
     ...(ariaLabel ? { "aria-label": ariaLabel } : {}),
     ...(disabled ? { "aria-readonly": "true" } : {}),
     ...(workspaceUnavailable ? { "data-workspace-unavailable": "true" } : {}),

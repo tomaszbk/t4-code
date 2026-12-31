@@ -30,6 +30,7 @@ import {
   officePreviewDownloadLimit,
   type OfficeFileSource,
   type OfficeWorkerResult,
+  type OpenXmlKind,
 } from "./officePreviewProtocol";
 import { readBoundedDocument } from "./readBoundedDocument";
 import { previewDownloadFailure, type PreviewFailure } from "./previewFailure";
@@ -41,23 +42,35 @@ const NotebookPreview = lazy(() => import("./NotebookPreview"));
 
 type Workbook = Extract<OfficeWorkerResult, { type: "ods" }>;
 
-const OpenXmlOfficeViewer = lazy(() => import("./OpenXmlOfficeViewer"));
-
 export default function OfficeViewer(
   props: OfficeFileSource & {
     readonly kind: OfficePreviewKind;
   },
 ) {
-  if (props.kind === "docx" || props.kind === "xlsx" || props.kind === "pptx")
-    return (
-      <Suspense fallback={<FileSurfaceLoading />}>
-        <OpenXmlOfficeViewer {...props} kind={props.kind} />
-      </Suspense>
-    );
-  return <ExtendedOfficeViewer {...props} />;
+  const { kind } = props;
+  if (kind === "docx" || kind === "xlsx" || kind === "pptx") return <NoOfficePreview {...props} />;
+  return <ExtendedOfficeViewer {...props} kind={kind} />;
 }
 
-function ExtendedOfficeViewer(props: OfficeFileSource & { readonly kind: OfficePreviewKind }) {
+function NoOfficePreview({ onLoad }: OfficeFileSource) {
+  const handleLoad = useEffectEvent(() => onLoad?.());
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Tells the surface that opened this file that nothing more will load.
+  useEffect(() => handleLoad(), []);
+  return (
+    <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-1 px-6 text-center">
+      <p className="text-sm font-medium">
+        <T>No preview for this file</T>
+      </p>
+      <p className="max-w-sm text-xs leading-relaxed text-muted-foreground">
+        <T>Save it or open it in another app.</T>
+      </p>
+    </div>
+  );
+}
+
+function ExtendedOfficeViewer(
+  props: OfficeFileSource & { readonly kind: Exclude<OfficePreviewKind, OpenXmlKind> },
+) {
   const gt = useGT();
   const messages = useMessages();
   const readMessages = useEffectEvent(() => messages);

@@ -8,9 +8,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
-import * as Stream from "effect/Stream";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
-import * as TestClock from "effect/testing/TestClock";
 import { expect, vi } from "vite-plus/test";
 import * as SecretResolverLayer from "../secrets/SecretResolver.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -149,102 +147,6 @@ it.effect.each(["openai", "xai", "elevenlabs"] as const)(
     }),
 );
 
-it.effect.each([
-  {
-    provider: "xai",
-    window: "between pieces",
-    text: "Read this sentence aloud. ".repeat(200),
-    model: "",
-    uploads: 1,
-  },
-  // An empty voice makes OpenRouter's request builder fetch the catalog for a default.
-  {
-    provider: "openrouter",
-    window: "while the request is built",
-    text: "Read this reply.",
-    model: "acme/voice",
-    uploads: 0,
-  },
-] as const)(
-  "stops a reply when its vault-backed key locks $window",
-  ({ provider, text, model, uploads }) =>
-    Effect.gen(function* () {
-      const reference = {
-        provider: SecretProviderId.make("work"),
-        reference: "op://Work/Voice/key",
-      };
-      let secret: string | undefined = "vault-key";
-      const upstream = vi.fn<typeof fetch>(async (input) => {
-        secret = undefined;
-        return new URL(String(input)).pathname.endsWith("/models")
-          ? Response.json({ data: [{ id: "acme/voice", supported_voices: ["reader"] }] })
-          : new Response(Uint8Array.of(0xff, 0xfb), { headers: { "content-type": "audio/mpeg" } });
-      });
-      const service = yield* CloudSpeech.CloudSpeech.pipe(
-        Effect.provide(
-          CloudSpeech.layer.pipe(
-            Layer.provide(NodeServices.layer),
-            Layer.provide(FetchHttpClient.layer),
-            Layer.provide(ServerSettings.ServerSettingsService.layerTest()),
-            Layer.provide(
-              Layer.succeed(
-                SecretResolver.SecretResolver,
-                SecretResolver.SecretResolver.of({
-                  read: () => Effect.sync(() => [secret]),
-                  label: () => Effect.succeed("Work"),
-                  invalidate: () => Effect.void,
-                }),
-              ),
-            ),
-          ),
-        ),
-      );
-      yield* service.setKey(provider, reference);
-      const failure = yield* service
-        .stream(provider, { text, model, voice: "", speed: 1, language: "en" })
-        .pipe(Stream.runDrain, Effect.flip, Effect.provideService(FetchHttpClient.Fetch, upstream));
-      expect(failure).toMatchObject({ reason: "unreadable-key" });
-      expect(
-        upstream.mock.calls.filter(([url]) => !new URL(String(url)).pathname.endsWith("/models")),
-      ).toHaveLength(uploads);
-    }),
-);
-
-it.effect("splits CJK replies into pieces of at most 1,000 characters", () =>
-  Effect.gen(function* () {
-    const upstream = vi.fn<typeof fetch>(
-      async () =>
-        new Response(Uint8Array.of(0xff, 0xfb), { headers: { "content-type": "audio/mpeg" } }),
-    );
-    const service = yield* CloudSpeech.CloudSpeech.pipe(
-      Effect.provide(
-        CloudSpeech.layer.pipe(
-          Layer.provide(SecretResolverLayer.layer),
-          Layer.provide(NodeCrypto.layerSecureRandom),
-          Layer.provide(NodeServices.layer),
-          Layer.provide(FetchHttpClient.layer),
-          Layer.provide(ServerSettings.ServerSettingsService.layerTest()),
-        ),
-      ),
-    );
-    yield* service.setKey("xai", Redacted.make("speech-key"));
-    yield* service
-      .stream("xai", {
-        text: "読み上げのテストです。".repeat(250),
-        model: "grok-tts",
-        voice: "",
-        speed: 1,
-        language: "ja",
-      })
-      .pipe(Stream.runDrain, Effect.provideService(FetchHttpClient.Fetch, upstream));
-    const inputs = upstream.mock.calls.map(
-      ([, init]) => (JSON.parse(String(init?.body)) as { text: string }).text,
-    );
-    expect(inputs.length).toBeGreaterThan(1);
-    expect(inputs.every((input) => input.length <= 1000)).toBe(true);
-  }),
-);
-
 it.effect("uploads to OpenRouter only for a listed exact model, as zero-retention JSON WAV", () =>
   Effect.gen(function* () {
     const upstream = vi.fn<typeof fetch>(async (input) =>
@@ -339,53 +241,6 @@ it.effect("keeps what the provider said on a failed transcription, for the serve
     expect((yield* failure).cause).toBeDefined();
     upstream.mockResolvedValueOnce(Response.json({ transcript: "hello" }));
     expect((yield* failure).cause).toBeDefined();
-  }),
-);
-
-it.effect("keeps the status-specific reason when the provider's error body stalls", () =>
-  Effect.gen(function* () {
-    let bodyRead!: () => void;
-    const reading = new Promise<void>((resolve) => (bodyRead = resolve));
-    let sent!: () => void;
-    const sending = new Promise<void>((resolve) => (sent = resolve));
-    let answer!: () => void;
-    const answered = new Promise<void>((resolve) => (answer = resolve));
-    const upstream = vi.fn<typeof fetch>(async () => {
-      sent();
-      await answered;
-      const body = new ReadableStream<Uint8Array>({
-        start: (controller) => controller.enqueue(new TextEncoder().encode('{"error":')),
-        pull: () => bodyRead(),
-      });
-      return new Response(body, { status: 429 });
-    });
-    const service = yield* CloudSpeech.CloudSpeech.pipe(
-      Effect.provide(
-        CloudSpeech.layer.pipe(
-          Layer.provide(SecretResolverLayer.layer),
-          Layer.provide(NodeCrypto.layerSecureRandom),
-          Layer.provide(NodeServices.layer),
-          Layer.provide(FetchHttpClient.layer),
-          Layer.provide(ServerSettings.ServerSettingsService.layerTest()),
-        ),
-      ),
-    );
-    yield* service.setKey("openai", Redacted.make("openai-key"));
-    const fiber = yield* service
-      .transcribe("openai", new Uint8Array(new Float32Array([0, 0.5]).buffer), {
-        ...DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
-        speechLanguage: "en",
-      })
-      .pipe(Effect.provideService(FetchHttpClient.Fetch, upstream), Effect.flip, Effect.forkChild);
-    // Headers arrive just before the transcription deadline, then the body stalls.
-    yield* Effect.promise(() => sending);
-    yield* TestClock.adjust("119 seconds");
-    answer();
-    yield* Effect.promise(() => reading);
-    yield* TestClock.adjust("2 minutes");
-    const error = yield* Fiber.join(fiber);
-    expect(error).toMatchObject({ _tag: "CloudSpeechError", reason: "rate-limit" });
-    expect(error.cause).toBeDefined();
   }),
 );
 

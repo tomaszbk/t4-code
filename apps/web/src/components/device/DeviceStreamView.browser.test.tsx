@@ -6,15 +6,12 @@ import { expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
 import { act, render, stubGlobal } from "../../../test/render";
+import { DeviceStreamView } from "./DeviceStreamView";
 
 vi.mock(import("~/state/device"), async (original) => ({
   ...(await original()),
   useDeviceHubAccess: () => access,
 }));
-vi.mock(import("./DevicePhoneViewport"), () => ({
-  DevicePhoneViewport: () => <></>,
-}));
-import { DeviceStreamView } from "./DeviceStreamView";
 
 const access = { httpBase: "http://test", wsBase: "ws://test", query: {}, credentials: true };
 function setup() {

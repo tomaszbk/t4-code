@@ -4,7 +4,6 @@ import type {
   UsageRecord,
   UsageSpeed,
 } from "@t3tools/provider-core/server/usage";
-import { PI_FAUX_PROVIDER } from "@t3tools/provider-pi/server/usage";
 import * as Schema from "effect/Schema";
 
 import { CLAUDE_SYNTHETIC_MODEL } from "../provider/Drivers/claudeUsage.ts";
@@ -393,7 +392,6 @@ export function decodeScanCache(
   ): UsageRecord[] | null => {
     const records: UsageRecord[] = [];
     const isClaude = provider === "claude";
-    const isPi = provider === "pi";
     const isLegacyGrok = provider === "grok" && version < 17;
     const supportsUnresolvedTier = version >= 7;
     for (let i = 0; i < rows.length; i++) {
@@ -465,7 +463,6 @@ export function decodeScanCache(
       // Unchanged and deleted transcripts may only exist in the cache, so the
       // parser cannot remove their previously saved synthetic rows.
       if (isClaude && model === CLAUDE_SYNTHETIC_MODEL) continue;
-      if (isPi && model.startsWith(`${PI_FAUX_PROVIDER}/`)) continue;
 
       const calls = Math.trunc(modelCalls);
       const record: {

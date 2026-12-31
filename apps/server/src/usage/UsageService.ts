@@ -71,7 +71,6 @@ import {
   type RateTable,
   sameRateTable,
 } from "./usagePricing.ts";
-import { piLaunchSessionDir } from "@t3tools/provider-pi/server/usage";
 import {
   DESKTOP_HOST_SCOPE_ENV,
   hashCacheDiscriminator,
@@ -1157,13 +1156,8 @@ export const make = Effect.gen(function* () {
   const SAFE_USAGE_ENV_KEYS = new Set([
     "CLAUDE_CONFIG_DIR",
     "CODEX_HOME",
-    "COPILOT_HOME",
     "HOME",
     "USERPROFILE",
-    "PI_CODING_AGENT_DIR",
-    "PI_CODING_AGENT_SESSION_DIR",
-    "GROK_HOME",
-    "OPENCODE_DATA_DIR",
     "XDG_DATA_HOME",
     "ANTIGRAVITY_DATA_DIR",
     "MUSE_HOME",
@@ -1182,12 +1176,6 @@ export const make = Effect.gen(function* () {
         const normalizeEnvName = (name: string) =>
           hostPlatform === "win32" ? name.toUpperCase() : name;
         const safeEnvMap = new Map<string, string | null>();
-        if (instance.driver === "githubCopilot" && hostEnvironment.COPILOT_HOME) {
-          safeEnvMap.set(
-            "COPILOT_HOME",
-            `sha256:${hashCacheDiscriminator(hostEnvironment.COPILOT_HOME)}`,
-          );
-        }
         for (const variable of instance.environment ?? []) {
           const normalizedName = normalizeEnvName(variable.name);
           if (!SAFE_USAGE_ENV_KEYS.has(normalizedName)) continue;
@@ -1202,24 +1190,6 @@ export const make = Effect.gen(function* () {
           safeEnvMap.set(normalizedName, encodedValue);
         }
         const safeEnv = [...safeEnvMap.entries()].sort(([a], [b]) => a.localeCompare(b));
-        const piSessionDir =
-          instance.driver === "pi" && typeof instanceConfig?.["launchArgs"] === "string"
-            ? (piLaunchSessionDir(instanceConfig["launchArgs"]) ?? null)
-            : null;
-        const cursorKeyVar =
-          instance.driver === "cursor"
-            ? instance.environment?.findLast(
-                (variable) => normalizeEnvName(variable.name) === "CURSOR_API_KEY",
-              )
-            : undefined;
-        const cursorKey = typeof cursorKeyVar?.value === "string" ? cursorKeyVar.value.trim() : "";
-        // An unresolved secret unsets the name instead of inheriting it, so it needs its own key.
-        const cursorAccountDiscriminator =
-          cursorKeyVar !== undefined && typeof cursorKeyVar.value !== "string"
-            ? "unresolved"
-            : cursorKey.length > 0
-              ? `sha256:${hashCacheDiscriminator(cursorKey)}`
-              : null;
         return [
           id,
           instance.driver,
@@ -1228,8 +1198,6 @@ export const make = Effect.gen(function* () {
           typeof instanceConfig?.["setupMode"] === "string" ? instanceConfig["setupMode"] : null,
           typeof instanceConfig?.["homePath"] === "string" ? instanceConfig["homePath"] : null,
           typeof instanceConfig?.["binaryPath"] === "string" ? instanceConfig["binaryPath"] : null,
-          piSessionDir,
-          cursorAccountDiscriminator,
           safeEnv,
         ] as const;
       })

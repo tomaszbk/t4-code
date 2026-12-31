@@ -22,7 +22,6 @@ import {
   dismissChatOverlays,
   retainThreadOverlaysForThread,
 } from "./components/chat/threadOverlayRetention";
-import { resolveWindowTitleThreadStatus } from "./components/Sidebar.logic";
 import { startSshPasswordPromptQueue } from "./components/desktop/SshPasswordPromptDialog";
 import { startKeybindingsUpdateToasts } from "./components/KeybindingsUpdateToast";
 import { startThreadNotifications } from "./components/ThreadNotificationCoordinator";
@@ -191,11 +190,6 @@ function startDocumentTitle(router: AppRouter): void {
       }),
       projectTitle: project ? (scratchProjectDefaultLabel(project, m) ?? project.title) : null,
       threadTitle: thread?.title ?? null,
-      ...(getClientSettings().screenReaderWindowTitle && {
-        screenReader: {
-          threadStatus: thread === null ? null : resolveWindowTitleThreadStatus(thread, m),
-        },
-      }),
       desktop: isElectron,
     });
     // Projects change whenever any project does; most changes leave the title alone.

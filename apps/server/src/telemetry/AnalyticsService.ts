@@ -659,3 +659,27 @@ export const make = Effect.gen(function* () {
 });
 
 export const layer = Layer.effect(AnalyticsService, make);
+
+const disabledStatus = {
+  effectiveTier: "off",
+  configuredTier: "off",
+  lockedBy: "environment",
+  lockDetail: "T4",
+} as const;
+
+// Keep the RPC status available to stock clients without starting a collector or creating an install ID.
+export const layerDisabled = Layer.succeed(
+  AnalyticsService,
+  AnalyticsService.of({
+    status: Effect.succeed(disabledStatus),
+    statusChanges: Stream.succeed(disabledStatus),
+    record: Effect.fn("AnalyticsService.record")(() => Effect.succeed(false)),
+    recordError: Effect.fn("AnalyticsService.recordError")(() => Effect.succeed(false)),
+    setTier: Effect.fn("AnalyticsService.setTier")(() =>
+      Effect.fail(new TelemetryLockedError(disabledStatus)),
+    ),
+    flush: Effect.void,
+    recordOwners: Effect.fn("AnalyticsService.recordOwners")(() => Effect.void),
+    watchOwners: Effect.fn("AnalyticsService.watchOwners")(() => Effect.void),
+  }),
+);

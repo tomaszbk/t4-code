@@ -17,7 +17,7 @@ import {
 import { errorI18nMessage } from "../errors/translatable.ts";
 import * as RpcHttp from "../rpc/http.ts";
 import {
-  downloadSpeechSynthesisModel,
+  downloadEnvironmentSpeechModel,
   finishOpenRouterSignIn,
   getCloudSpeechKeys,
   installEnvironmentSpeechModel,
@@ -25,7 +25,6 @@ import {
   linkEnvironmentSpeechModels,
   requireCloudSpeechKey,
   speechModelDownloadErrorDetail,
-  startSpeechSynthesis,
   transcribeEnvironmentPcm,
 } from "./environment.ts";
 
@@ -110,41 +109,6 @@ const SPEECH_PREPARED: PreparedConnection = {
   target: SPEECH_TARGET,
 };
 
-const start = (response: Response) =>
-  startSpeechSynthesis(SPEECH_PREPARED, "local", {
-    text: "Hello",
-    model: "",
-    voice: "",
-    speed: 1,
-    language: "en",
-  }).pipe(Effect.provide(RpcHttp.layerRemoteHttpClient(() => Promise.resolve(response))));
-
-describe("startSpeechSynthesis", () => {
-  it.effect("returns the environment's stream URL and token for the started synthesis", () =>
-    Effect.gen(function* () {
-      expect(yield* start(Response.json({ token: "stream-token" }))).toEqual({
-        url: "https://environment.example.test/api/voice/synthesis/audio?token=stream-token",
-        token: "stream-token",
-      });
-    }),
-  );
-
-  it.effect("fails with the environment's speech error instead of a fetch failure", () =>
-    Effect.gen(function* () {
-      const error = yield* Effect.flip(
-        start(
-          Response.json(
-            { _tag: "SpeechSynthesisError", provider: "local", reason: "missing-model" },
-            { status: 422 },
-          ),
-        ),
-      );
-      expect(error._tag).toBe("SpeechSynthesisError");
-      expect(error.message).toBe("Download a local speech model in Settings → Voice.");
-    }),
-  );
-});
-
 describe("isSpeechModelBusyError", () => {
   it.effect.each([
     { reason: "speech_busy", busy: true },
@@ -152,7 +116,7 @@ describe("isSpeechModelBusyError", () => {
   ])("is $busy when a model download is refused with $reason", ({ reason, busy }) =>
     Effect.gen(function* () {
       const error = yield* Effect.flip(
-        downloadSpeechSynthesisModel(SPEECH_PREPARED, "kokoro").pipe(
+        downloadEnvironmentSpeechModel(SPEECH_PREPARED, "kokoro").pipe(
           Effect.provide(
             RpcHttp.layerRemoteHttpClient(() =>
               Promise.resolve(
@@ -296,7 +260,7 @@ describe("speechModelDownloadErrorDetail", () => {
   it.effect("reads the server-supplied detail from an EnvironmentInternalError", () =>
     Effect.gen(function* () {
       const error = yield* Effect.flip(
-        downloadSpeechSynthesisModel(SPEECH_PREPARED, "kokoro-82m").pipe(
+        downloadEnvironmentSpeechModel(SPEECH_PREPARED, "kokoro-82m").pipe(
           Effect.provide(
             RpcHttp.layerRemoteHttpClient(() =>
               Promise.resolve(

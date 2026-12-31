@@ -22,7 +22,6 @@ import { useTheme } from "~/hooks/useTheme";
 import { FileSurfaceAction, FileSurfaceLoading } from "./fileSurfaceChrome";
 import type { EpubLocation, EpubPage, OfficeWorkerResult } from "./officePreviewProtocol";
 import { epubSource, prepareEpubDocument } from "./epubSource";
-import { EpubNarration } from "./EpubNarration";
 import { EpubMediaDialog } from "./EpubMediaDialog";
 import { Button } from "~/components/ui/button";
 import { hasRightToLeftLetter, textDirection } from "~/textDirection";
@@ -81,9 +80,6 @@ function ReadingFrame(props: {
   const srcDoc = epubSource(props.page, darkPage);
   return (
     <>
-      {props.page.narration?.length && !openMedia ? (
-        <EpubNarration cues={props.page.narration} frame={frame} />
-      ) : null}
       {media.length > 0 ? (
         <div className="flex shrink-0 gap-2 overflow-x-auto border-b border-border/60 px-3 py-1">
           {media.map((item, index) => (

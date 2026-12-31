@@ -1,7 +1,6 @@
-import { toTsv } from "@betteroffice/xlsx/headless";
-import { isCompoundOfficeFile } from "./officeEncryptedStreams";
+import { toTsv } from "./office/sheet-cells";
 import { previewUnlock } from "./previewUnlock";
-import { boundedArchive, prepareOffice } from "./officeArchive";
+import { boundedArchive } from "./officeArchive";
 import { PREVIEW_PAGE_ROWS } from "./largeTextProtocol";
 import type { OfficeWorkerRequest, OfficeWorkerResult } from "./officePreviewProtocol";
 import type { openEpub } from "./epubPreview";
@@ -14,7 +13,7 @@ let renderingEpub = false;
 let epubAssets: string[] = [];
 let workbook: ParsedOdsWorkbook["sheets"] = [];
 function reply(result: OfficeWorkerResult) {
-  self.postMessage(result, { transfer: "bytes" in result ? [result.bytes] : [] });
+  self.postMessage(result, { transfer: [] });
 }
 async function handle(input: Exclude<OfficeWorkerRequest, { type: "unlock" }>, password?: string) {
   if (input.type === "epub-page") {
@@ -58,7 +57,7 @@ async function handle(input: Exclude<OfficeWorkerRequest, { type: "unlock" }>, p
         const signedColumns = sheet.signedNumberColumns[index];
         return row.map((input, column) => ({
           input,
-          isFormula: signedColumns?.includes(column) ?? false,
+          isSignedNumber: signedColumns?.includes(column) ?? false,
         }));
       });
       reply({ type: "sheet-copy", sheet: input.sheet, text: toTsv(cells) });
@@ -73,13 +72,6 @@ async function handle(input: Exclude<OfficeWorkerRequest, { type: "unlock" }>, p
         (input.index + 1) * PREVIEW_PAGE_ROWS,
       ),
     });
-    return;
-  }
-  if (input.kind === "docx" || input.kind === "xlsx" || input.kind === "pptx") {
-    const bytes = isCompoundOfficeFile(input.bytes)
-      ? (await import("./officeEncryption")).decryptOffice(input.bytes, password)
-      : input.bytes;
-    reply({ type: input.kind, ...(await prepareOffice(bytes, input.kind, password)) });
     return;
   }
   if (input.kind === "epub") {

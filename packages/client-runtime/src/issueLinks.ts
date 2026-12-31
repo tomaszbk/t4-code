@@ -5,12 +5,8 @@ import {
   type IssueRef,
   type IssueTrackerConnectionList,
 } from "@t3tools/contracts/issue";
-import {
-  LINEAR_HOST,
-  LINEAR_KIND,
-  parseLinearIssueUrl,
-} from "@t3tools/issue-tracker-linear/shared/issueUrl";
 
+import { LINEAR_HOST, LINEAR_KIND, parseLinearIssueUrl } from "./linearIssueUrl.ts";
 import { sourceControlClients } from "./sourceControlClients.ts";
 import type { EnvironmentProject } from "./state/shell.ts";
 

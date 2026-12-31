@@ -38,7 +38,6 @@ import { environmentPresentations } from "../../state/presentation";
 import { relayEnvironmentDiscovery } from "../../state/relay";
 import { serverEnvironment } from "../../state/server";
 import { environmentSession } from "../../state/session";
-import { useT3ConnectAuthPrompt } from "../clerk/useT3ConnectAuthPrompt";
 import { textDirection } from "../../textDirection";
 import { Button } from "../ui/button";
 import {
@@ -127,17 +126,8 @@ export function AccessSettingsSection() {
         {ACCESS_SETTINGS.map(({ id }) => {
           const { title } = setting(SEARCH_IDS[id]);
           const presence = accessSettingPresence(id, settings);
-          if (presence === "hidden") return null;
-          if (id !== "approval" && id !== "preview" && !signedIn) {
-            return id === "tunnel" ? (
-              <SettingsRow
-                key={id}
-                title={title}
-                description={descriptions[id]}
-                control={<SignInButton />}
-              />
-            ) : null;
-          }
+          if (presence === "hidden" || (id !== "approval" && id !== "preview" && !signedIn))
+            return null;
           return (
             <AccessSwitch
               key={id}
@@ -220,15 +210,6 @@ export function AccessSettingsSection() {
 }
 
 /** On its own, because a build without T3 Connect has no account provider to ask. */
-function SignInButton() {
-  const { openAuthPrompt } = useT3ConnectAuthPrompt();
-  return (
-    <Button size="sm" variant="outline" onClick={openAuthPrompt}>
-      <T>Sign in</T>
-    </Button>
-  );
-}
-
 function Permissions({
   environments,
 }: {

@@ -10,10 +10,7 @@ import {
   type SourceControlDefinition,
 } from "@t3tools/client-runtime/source-control-clients";
 import { DEFAULT_KEYBINDINGS } from "@t3tools/shared/keybindings";
-import * as Schema from "effect/Schema";
 import { mSource, msg, useMessages, type Msg } from "gt-react";
-import { TYPOGRAPHY_ADVANCED_STORAGE_KEY } from "../../appearanceFonts";
-import { writeLocalStorageValue } from "../../hooks/useLocalStorage";
 import { SUPPORTED_LOCALES } from "../../i18n/locales";
 import type { MessageResolver } from "../../i18n/messages";
 import { commandLabel } from "./KeybindingsSettings.logic";
@@ -28,7 +25,6 @@ export type SettingsPath =
   | "/settings/chat"
   | "/settings/diffs"
   | "/settings/keybindings"
-  | "/settings/snap-shot"
   | "/settings/providers"
   | "/settings/tools"
   | "/settings/threads"
@@ -111,7 +107,6 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string | Msg
   "/settings/chat": msg("Chat"),
   "/settings/diffs": msg("Diffs & pull requests"),
   "/settings/keybindings": msg("Keybindings"),
-  "/settings/snap-shot": msg("SnapShots"),
   "/settings/providers": msg("Providers"),
   "/settings/threads": msg("Threads"),
   "/settings/browser": msg("Browser"),
@@ -157,7 +152,6 @@ const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
       "/settings/diffs",
       "/settings/keybindings",
       "/settings/voice",
-      "/settings/snap-shot",
     ],
   },
   {
@@ -455,47 +449,6 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("dev nightly latest channel artwork pill label hide none")],
   },
   {
-    id: "interface-font",
-    title: msg("Interface font"),
-    to: "/settings/appearance",
-    searchTerms: [msg("typography family size system sans")],
-  },
-  {
-    id: "prompt-font",
-    title: msg("Prompt font"),
-    to: "/settings/appearance",
-    searchTerms: [msg("typography family size composer input")],
-  },
-  {
-    id: "code-font",
-    title: msg("Code font"),
-    to: "/settings/appearance",
-    searchTerms: [
-      msg("Typography"),
-      msg("Monospace font"),
-      msg("typography family size monospace code blocks diffs file previews"),
-    ],
-  },
-  {
-    id: "terminal-font",
-    title: msg("Terminal font"),
-    to: "/settings/appearance",
-    searchTerms: [msg("typography family size monospace output")],
-  },
-  {
-    id: "separate-fonts",
-    title: msg("Separate fonts"),
-    to: "/settings/appearance",
-    searchTerms: [msg("typography advanced prompt code terminal font family size individually")],
-  },
-  {
-    id: "font-smoothing",
-    title: msg("Font smoothing"),
-    to: "/settings/appearance",
-    searchTerms: [msg("typography text grayscale anti aliasing macos thin")],
-    macOnly: true,
-  },
-  {
     id: "word-wrap",
     title: msg("Word wrap"),
     to: "/settings/appearance",
@@ -621,26 +574,6 @@ const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
-    id: "screen-reader-announcements",
-    title: msg("Screen reader announcements"),
-    to: "/settings/chat",
-    searchTerms: [
-      msg(
-        "accessibility a11y screen reader nvda jaws voiceover orca narrator speech announce read aloud messages activity steps",
-      ),
-    ],
-  },
-  {
-    id: "screen-reader-window-title",
-    title: msg("Screen reader window title"),
-    to: "/settings/chat",
-    searchTerms: [
-      msg(
-        "accessibility a11y screen reader nvda jaws voiceover orca narrator window title tab title alt tab taskbar thread status order working approval",
-      ),
-    ],
-  },
-  {
     id: "guest-links",
     title: msg("Guest links"),
     to: "/settings/labs",
@@ -696,21 +629,6 @@ const SETTINGS_SEARCH_ITEMS = [
       msg(
         "send microphone audio dictation destination speech voice stt transcription environment machine consent privacy cloud OpenAI Grok OpenRouter",
       ),
-    ],
-  },
-  {
-    id: "read-aloud",
-    title: msg("Read aloud"),
-    to: "/settings/voice",
-    searchTerms: [
-      msg("tts text to speech speak read aloud Grok OpenRouter ElevenLabs voice playback"),
-      msg("Speech provider"),
-      msg("Models"),
-      msg({ context: "text-to-speech model setting" })`Model`,
-      msg("Speed"),
-      msg("Skip code blocks"),
-      msg({ context: "noun, a sample of the voice" })`Preview`,
-      msg("Word timing"),
     ],
   },
   {
@@ -912,17 +830,6 @@ const SETTINGS_SEARCH_ITEMS = [
     title: msg("In-app notifications"),
     to: "/settings/general",
     searchTerms: [msg("notification toast popup completion input approval failure")],
-  },
-  {
-    id: "telemetry",
-    title: msg("Telemetry"),
-    to: "/settings/general",
-    searchTerms: [
-      msg("Privacy & telemetry"),
-      msg(
-        "privacy analytics usage data tracking opt out diagnostics crash reports off minimal full",
-      ),
-    ],
   },
   {
     id: "language",
@@ -1148,16 +1055,6 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("Confirmations"), "ask before delete stop process shell console history"],
   },
   {
-    id: "quit-confirmation",
-    title: msg("Quit shortcut"),
-    to: "/settings/general",
-    searchTerms: [
-      msg("Confirmations"),
-      msg("confirmation desktop app exit direct hold double click press twice"),
-    ],
-    desktopOnly: true,
-  },
-  {
     id: "text-generation-model",
     title: msg("Text generation model"),
     to: "/settings/threads",
@@ -1275,45 +1172,6 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("keyboard shortcuts hotkeys commands bindings json")],
   },
   ...KEYBINDING_SEARCH_ITEMS,
-  {
-    id: "snap-shot-enabled",
-    title: msg("SnapShots"),
-    searchTerms: [msg("window capture screenshot")],
-    to: "/settings/snap-shot",
-  },
-  {
-    id: "snap-shot-accessibility",
-    title: msg("Include app text"),
-    to: "/settings/snap-shot",
-    targetId: "snap-shot-enabled",
-    searchTerms: [
-      msg("capture accessibility data text UI structure elements privacy omit agent context"),
-    ],
-  },
-  {
-    id: "snap-shot-shortcut",
-    title: msg("Capture shortcut"),
-    to: "/settings/snap-shot",
-    targetId: "snap-shot-enabled",
-  },
-  {
-    id: "snap-shot-sound",
-    title: msg("Capture sound"),
-    to: "/settings/snap-shot",
-    targetId: "snap-shot-enabled",
-  },
-  {
-    id: "snap-shot-flash",
-    title: msg("Capture flash"),
-    to: "/settings/snap-shot",
-    targetId: "snap-shot-enabled",
-  },
-  {
-    id: "snap-shot-animations",
-    title: msg("Capture animations"),
-    to: "/settings/snap-shot",
-    targetId: "snap-shot-enabled",
-  },
   {
     id: "providers",
     title: msg("Providers"),
@@ -1832,7 +1690,6 @@ const SETTINGS_CATEGORY_SCOPES: Readonly<Record<SettingsPath, SettingsSearchScop
   "/settings/appearance": null,
   "/settings/chat": null,
   "/settings/diffs": null,
-  "/settings/snap-shot": null,
   "/settings/keybindings": null,
   "/settings/providers": null,
   "/settings/threads": null,
@@ -2000,7 +1857,7 @@ export function settingsForThisPlatform(
   return items.filter(
     (item) =>
       (isElectron || item.desktopOnly !== true) &&
-      (!item.releaseChannelOnly || isElectron || HOSTED_APP_CHANNEL !== null) &&
+      (!item.releaseChannelOnly || HOSTED_APP_CHANNEL !== null) &&
       (!item.macOnly || isMacPlatform(platform)) &&
       (!item.nonMacOnly || !isMacPlatform(platform)) &&
       (!item.windowsOnly || isWindowsPlatform(platform)),
@@ -2055,25 +1912,4 @@ export function searchSettings(
         left.index - right.index,
     )
     .map(({ item }) => item);
-}
-
-// These rows only exist with separate fonts on, so a search jump to one turns them on.
-const ADVANCED_TYPOGRAPHY_TARGET_IDS: ReadonlySet<string> = new Set([
-  "prompt-font",
-  "terminal-font",
-]);
-
-export function isAdvancedTypographyTarget(targetId: string): boolean {
-  return ADVANCED_TYPOGRAPHY_TARGET_IDS.has(targetId);
-}
-
-/**
- * Opens the persisted section a search result lives in before jumping to it, so
- * its row is mounted to scroll to. The terminal reads the same flag, so it must
- * stay on after the jump.
- */
-export function revealSettingsSearchTarget(targetId: string): void {
-  if (isAdvancedTypographyTarget(targetId)) {
-    writeLocalStorageValue(TYPOGRAPHY_ADVANCED_STORAGE_KEY, true, false, Schema.Boolean);
-  }
 }

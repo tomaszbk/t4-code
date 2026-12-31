@@ -10,7 +10,6 @@ import {
   EnvironmentVoiceBodyLimit,
 } from "@t3tools/contracts/environmentHttp";
 import { TextGenerationError } from "@t3tools/contracts/git";
-import { SpeechSynthesisError, type SpeechSynthesisCatalog } from "@t3tools/contracts/readAloud";
 import { requiredScopesForServerSettingsPatch } from "@t3tools/contracts/settings";
 import type { EnvironmentSpeechModels } from "@t3tools/contracts/speech";
 import { hasM4aHeader } from "@t3tools/shared/m4a";
@@ -35,11 +34,8 @@ import * as SpeechPostProcessing from "./postProcessing.ts";
 import * as CloudSpeech from "./CloudSpeech.ts";
 import * as OpenRouterSignIn from "./OpenRouterSignIn.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
-import * as LocalSpeechSynthesis from "./LocalSpeechSynthesis.ts";
 import * as SpeechModelStore from "./SpeechModelStore.ts";
 import * as SpeechService from "./SpeechService.ts";
-import * as MathSpeech from "./MathSpeech.ts";
-import * as SpeechSynthesisStreams from "./synthesisStreams.ts";
 import { rawAsset } from "../rawAsset.ts";
 
 const parseAudio = Option.liftThrowable(decodeSpeechUpload);
@@ -98,20 +94,6 @@ const withoutHostPaths = Effect.fnUntraced(function* <Fields extends Environment
   };
 });
 
-// Untraced: it runs inside each handler's own span.
-const withoutCatalogHostPaths = Effect.fnUntraced(function* (catalog: SpeechSynthesisCatalog) {
-  const session = yield* EnvironmentAuthenticatedPrincipal;
-  if (session.scopes.has(AuthFilesystemReadScope)) return catalog;
-  return {
-    ...catalog,
-    models: catalog.models.map(({ install, ...model }) => {
-      if (!install) return model;
-      const { linkedFrom: _, ...visible } = install;
-      return { ...model, install: visible };
-    }),
-  };
-});
-
 const OPENROUTER_CALLBACK_PATH = "/api/voice/cloud/openrouter/callback";
 
 /** OpenRouter returns only to https, or to this machine over http. */
@@ -156,35 +138,6 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
     const cloud = yield* CloudSpeech.CloudSpeech;
     const openRouter = yield* OpenRouterSignIn.OpenRouterSignIn;
     const environment = yield* ServerEnvironment.ServerEnvironment;
-    const local = yield* LocalSpeechSynthesis.LocalSpeechSynthesis;
-    // Estimated words can be timed on this environment once its word timing model is installed.
-    const withWordTiming = Effect.fnUntraced(function* (catalog: SpeechSynthesisCatalog) {
-      if (catalog.wordTimings === "provider") return catalog;
-      const wordTimingModel = yield* local.wordTiming;
-      return wordTimingModel ? { ...catalog, wordTimingModel } : catalog;
-    });
-    const synthesisStreams = yield* SpeechSynthesisStreams.SpeechSynthesisStreams;
-    const mathSpeech = yield* MathSpeech.MathSpeech;
-    const mapInstallError =
-      (includeDownloadDetail = false) =>
-      <A, R>(effect: Effect.Effect<A, LocalSpeechSynthesis.LocalSynthesisInstallError, R>) =>
-        effect.pipe(
-          Effect.catchTags({
-            LocalSynthesisUnknownModel: () => failEnvironmentInvalidRequest("invalid_command"),
-            LocalSynthesisModelNotFound: () => failEnvironmentInvalidRequest("invalid_command"),
-            LocalSynthesisBusy: () => failEnvironmentInvalidRequest("speech_busy"),
-            LocalSynthesisUnsupportedPlatform: () =>
-              failEnvironmentInvalidRequest("speech_unavailable"),
-            LocalSynthesisInstallFailed: (error) =>
-              failEnvironmentInternal(
-                "internal_error",
-                error,
-                includeDownloadDetail
-                  ? SpeechModelStore.describeSpeechModelDownloadFailure(error.cause)
-                  : undefined,
-              ),
-          }),
-        );
     const postProcessing = yield* SpeechPostProcessing.SpeechPostProcessing;
     const guard = Effect.fnUntraced(function* (
       endpoint: string,
@@ -194,116 +147,6 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
       yield* requireEnvironmentScope(scope);
     });
     return handlers
-      .handle(
-        "synthesisModels",
-        Effect.fn("environment.voice.synthesisModels")(function* (args) {
-          yield* guard(args.endpoint.identifier);
-          const catalog =
-            args.params.provider === "local"
-              ? yield* local.catalog.pipe(Effect.flatMap(withoutCatalogHostPaths))
-              : yield* cloud.synthesisModels(args.params.provider).pipe(
-                  Effect.catchTags({
-                    SpeechSynthesisError: (error) =>
-                      Effect.fail(
-                        new SpeechSynthesisError({
-                          provider: error.provider,
-                          reason: error.reason,
-                        }),
-                      ),
-                    ServerSettingsError: (error) =>
-                      failEnvironmentInternal("internal_error", error),
-                  }),
-                );
-          return yield* withWordTiming(catalog);
-        }),
-      )
-      .handle(
-        "startSynthesis",
-        Effect.fn("environment.voice.startSynthesis")(function* (args) {
-          yield* guard(args.endpoint.identifier);
-          const token = yield* synthesisStreams.start(args.params.provider, args.payload).pipe(
-            Effect.catchTags({
-              SpeechSynthesisError: (error) =>
-                Effect.fail(
-                  new SpeechSynthesisError({ provider: error.provider, reason: error.reason }),
-                ),
-              ServerSettingsError: (error) => failEnvironmentInternal("internal_error", error),
-            }),
-          );
-          return { token };
-        }),
-      )
-      .handle(
-        "synthesisTimings",
-        Effect.fn("environment.voice.synthesisTimings")(function* (args) {
-          yield* guard(args.endpoint.identifier);
-          return yield* synthesisStreams.timings(
-            args.payload.token,
-            args.payload.after,
-            args.payload.levelsAfter,
-          );
-        }),
-      )
-      .handle(
-        "speakMath",
-        Effect.fn("environment.voice.speakMath")(function* (args) {
-          yield* guard(args.endpoint.identifier);
-          return {
-            words: yield* mathSpeech.speak(args.payload.formulas, args.payload.language),
-          };
-        }),
-      )
-      .handle(
-        "prepareSynthesisModel",
-        Effect.fn("environment.voice.prepareSynthesisModel")(function* (args) {
-          yield* guard(args.endpoint.identifier);
-          yield* local.prepare(args.payload.model);
-        }),
-      )
-      .handle(
-        "downloadSynthesisModel",
-        Effect.fn("environment.voice.downloadSynthesisModel")(function* (args) {
-          yield* guard(args.endpoint.identifier, AuthSettingsWriteScope);
-          return yield* local
-            .download(args.payload.modelId)
-            .pipe(
-              mapInstallError(true),
-              Effect.flatMap(withoutCatalogHostPaths),
-              Effect.flatMap(withWordTiming),
-            );
-        }),
-      )
-      .handle(
-        "cancelSynthesisModel",
-        Effect.fn("environment.voice.cancelSynthesisModel")(function* (args) {
-          yield* guard(args.endpoint.identifier, AuthSettingsWriteScope);
-          return yield* local
-            .cancel(args.payload.modelId)
-            .pipe(Effect.flatMap(withoutCatalogHostPaths), Effect.flatMap(withWordTiming));
-        }),
-      )
-      .handle(
-        "removeSynthesisModel",
-        Effect.fn("environment.voice.removeSynthesisModel")(function* (args) {
-          yield* guard(args.endpoint.identifier, AuthSettingsWriteScope);
-          return yield* local
-            .remove(args.payload.modelId)
-            .pipe(
-              mapInstallError(),
-              Effect.flatMap(withoutCatalogHostPaths),
-              Effect.flatMap(withWordTiming),
-            );
-        }),
-      )
-      .handle(
-        "linkSynthesisModels",
-        Effect.fn("environment.voice.linkSynthesisModels")(function* (args) {
-          yield* guard(args.endpoint.identifier, AuthSettingsWriteScope);
-          // The request names a path on this machine and the result reveals what is there.
-          yield* requireEnvironmentScope(AuthFilesystemReadScope);
-          return yield* local.link(args.payload.path).pipe(mapInstallError(true));
-        }),
-      )
       .handle(
         "cloudKeys",
         Effect.fn("environment.voice.cloudKeys")(function* (args) {

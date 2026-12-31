@@ -19,12 +19,6 @@ import {
   EnvironmentVoiceHttpApi,
 } from "@t3tools/contracts/environmentHttp";
 import {
-  SpeechSynthesisError,
-  EMPTY_SPEECH_SYNTHESIS_CATALOG,
-  SPEECH_SYNTHESIS_MAX_TEXT,
-  type SpeechSynthesisCatalog,
-} from "@t3tools/contracts/readAloud";
-import {
   CloudSpeechError,
   DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
   type EnvironmentSpeechModel,
@@ -34,7 +28,6 @@ import * as Layer from "effect/Layer";
 import * as PlatformError from "effect/PlatformError";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
-import * as Stream from "effect/Stream";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClientError from "effect/http/HttpClientError";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
@@ -50,8 +43,6 @@ import * as SpeechCleanupTagger from "./cleanup/CleanupTagger.ts";
 import * as SpeechModelStore from "./SpeechModelStore.ts";
 import * as SpeechService from "./SpeechService.ts";
 import * as CloudSpeech from "./CloudSpeech.ts";
-import * as LocalSpeechSynthesis from "./LocalSpeechSynthesis.ts";
-import * as SpeechSynthesisStreams from "./synthesisStreams.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
@@ -61,7 +52,6 @@ import * as SourceControlProviderRegistry from "../sourceControl/SourceControlPr
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import { speechHttpApiLayer } from "./http.ts";
-import * as MathSpeech from "./MathSpeech.ts";
 import * as OpenRouterSignIn from "./OpenRouterSignIn.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 
@@ -85,8 +75,6 @@ const makeCloudSpeech = (overrides: Partial<CloudSpeech.CloudSpeech["Service"]> 
   Layer.succeed(
     CloudSpeech.CloudSpeech,
     CloudSpeech.CloudSpeech.of({
-      synthesisModels: () => Effect.succeed(EMPTY_SPEECH_SYNTHESIS_CATALOG),
-      stream: () => Stream.empty,
       configured: () =>
         Effect.succeed({
           openai: false,
@@ -97,38 +85,6 @@ const makeCloudSpeech = (overrides: Partial<CloudSpeech.CloudSpeech["Service"]> 
       models: Effect.succeed([]),
       setKey: () => Effect.void,
       transcribe: () => Effect.succeed(""),
-      ...overrides,
-    }),
-  );
-
-const makeLocalSpeechSynthesis = (
-  overrides: Partial<LocalSpeechSynthesis.LocalSpeechSynthesis["Service"]> = {},
-) =>
-  Layer.succeed(
-    LocalSpeechSynthesis.LocalSpeechSynthesis,
-    LocalSpeechSynthesis.LocalSpeechSynthesis.of({
-      catalog: Effect.succeed(EMPTY_SPEECH_SYNTHESIS_CATALOG),
-      download: () => Effect.succeed(EMPTY_SPEECH_SYNTHESIS_CATALOG),
-      cancel: () => Effect.succeed(EMPTY_SPEECH_SYNTHESIS_CATALOG),
-      prepare: () => Effect.void,
-      link: () => Effect.succeed(EMPTY_SPEECH_SYNTHESIS_CATALOG),
-      remove: () => Effect.succeed(EMPTY_SPEECH_SYNTHESIS_CATALOG),
-      stream: () => Stream.empty,
-      wordTiming: Effect.undefined,
-      align: () => Effect.succeed([]),
-      ...overrides,
-    }),
-  );
-
-const makeSpeechSynthesisStreams = (
-  overrides: Partial<SpeechSynthesisStreams.SpeechSynthesisStreams["Service"]> = {},
-) =>
-  Layer.succeed(
-    SpeechSynthesisStreams.SpeechSynthesisStreams,
-    SpeechSynthesisStreams.SpeechSynthesisStreams.of({
-      start: () => Effect.succeed("stream-token"),
-      read: () => Effect.undefined,
-      timings: () => Effect.succeed({ words: [], done: true }),
       ...overrides,
     }),
   );
@@ -170,7 +126,6 @@ const sourceControlRegistryLayer = Layer.effect(
 const baseDependencies = Layer.mergeAll(
   ProviderRegistry.layerEmpty,
   serverSettingsLayer,
-  MathSpeech.layer,
   ServerEnvironment.layer.pipe(
     Layer.provide(ServerSecretStore.layer),
     Layer.provide(serverSettingsLayer),
@@ -190,8 +145,6 @@ const baseDependencies = Layer.mergeAll(
 const makeVoiceRoutes = (options: {
   readonly auth: Layer.Layer<EnvironmentAuthenticatedAuth>;
   readonly cloud?: Partial<CloudSpeech.CloudSpeech["Service"]>;
-  readonly local?: Partial<LocalSpeechSynthesis.LocalSpeechSynthesis["Service"]>;
-  readonly streams?: Partial<SpeechSynthesisStreams.SpeechSynthesisStreams["Service"]>;
   readonly speech?: Partial<SpeechService.SpeechService["Service"]>;
   readonly speechLayer?: Layer.Layer<SpeechService.SpeechService>;
 }) => {
@@ -206,111 +159,11 @@ const makeVoiceRoutes = (options: {
       ),
     ),
     Layer.provide(cloudLayer),
-    Layer.provide(makeLocalSpeechSynthesis(options.local)),
-    Layer.provide(makeSpeechSynthesisStreams(options.streams)),
     Layer.provide(options.speechLayer ?? makeSpeechService(options.speech)),
     Layer.provide(options.auth),
     Layer.provide(baseDependencies),
   );
 };
-
-effectIt.effect.each([false, true])(
-  "guards speech generation and model discovery with operate scope (%s)",
-  (allowed) =>
-    Effect.gen(function* () {
-      const start = vi.fn<SpeechSynthesisStreams.SpeechSynthesisStreams["Service"]["start"]>(() =>
-        Effect.succeed("stream-token"),
-      );
-      const synthesisModels = vi.fn(() => Effect.succeed(EMPTY_SPEECH_SYNTHESIS_CATALOG));
-      const local = {
-        download: vi.fn(() => Effect.succeed(EMPTY_SPEECH_SYNTHESIS_CATALOG)),
-        wordTiming: Effect.succeed({ state: "downloadable" as const, size: 205 }),
-      };
-      const { handler, dispose } = HttpRouter.toWebHandler(
-        makeVoiceRoutes({
-          auth: principal(allowed ? AuthOrchestrationOperateScope : AuthSettingsWriteScope),
-          cloud: { synthesisModels },
-          local,
-          streams: { start },
-        }).pipe(Layer.provide(HttpServer.layerServices), Layer.provide(NodeServices.layer)),
-        { disableLogger: true },
-      );
-      yield* Effect.addFinalizer(() => Effect.promise(dispose));
-      const context = yield* Layer.build(NodeServices.layer);
-      const payload = {
-        text: "Hello.",
-        model: "speech",
-        voice: "reader",
-        speed: 1,
-        language: "auto",
-      };
-      const call = (text: string, provider = "xai") =>
-        Effect.promise(() =>
-          handler(
-            new Request(`http://localhost/api/voice/synthesis/${provider}/stream`, {
-              method: "POST",
-              headers: { "content-type": "application/json" },
-              body: JSON.stringify({ ...payload, text }),
-            }),
-            context,
-          ),
-        );
-      const response = yield* call(payload.text);
-      const catalog = yield* Effect.promise(() =>
-        handler(new Request("http://localhost/api/voice/synthesis/xai/models"), context),
-      );
-      expect(response.status).toBe(allowed ? 200 : 403);
-      expect(catalog.status).toBe(allowed ? 200 : 403);
-      // A provider without word timings offers the model that times them.
-      if (allowed)
-        expect(
-          (yield* Effect.promise(() => catalog.json() as Promise<SpeechSynthesisCatalog>))
-            .wordTimingModel,
-        ).toEqual({
-          state: "downloadable",
-          size: 205,
-        });
-      // Installing a local model downloads hundreds of megabytes, so it needs settings access.
-      const install = yield* Effect.promise(() =>
-        handler(
-          new Request("http://localhost/api/voice/synthesis/local/models/download", {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({ modelId: "supertonic-3" }),
-          }),
-          context,
-        ),
-      );
-      expect(install.status).toBe(allowed ? 403 : 200);
-      expect(local.download).toHaveBeenCalledTimes(allowed ? 0 : 1);
-      expect((yield* call(payload.text, "local")).status).toBe(allowed ? 200 : 403);
-      expect(start).toHaveBeenCalledTimes(allowed ? 2 : 0);
-      if (allowed) {
-        expect(yield* Effect.promise(() => response.json())).toEqual({ token: "stream-token" });
-        expect(start).toHaveBeenCalledWith("xai", payload);
-        expect(start).toHaveBeenCalledWith("local", payload);
-        expect((yield* call("a".repeat(SPEECH_SYNTHESIS_MAX_TEXT + 1))).status).toBe(400);
-        expect(start).toHaveBeenCalledTimes(2);
-        start.mockReturnValueOnce(
-          Effect.fail(
-            new SpeechSynthesisError({
-              provider: "xai",
-              reason: "unavailable",
-              cause: new Error("private provider diagnostic"),
-            }),
-          ),
-        );
-        const failure = yield* call(payload.text);
-        expect(failure.status).toBe(422);
-        const body = yield* Effect.promise(() => failure.json());
-        expect(body).toMatchObject({ provider: "xai", reason: "unavailable" });
-        expect(body).not.toHaveProperty("cause");
-        expect(JSON.stringify(body)).not.toContain("private provider diagnostic");
-      } else {
-        expect(synthesisModels).not.toHaveBeenCalled();
-      }
-    }).pipe(Effect.scoped),
-);
 
 effectIt.live("transcribes chunked audio longer than five minutes", () =>
   Effect.gen(function* () {
@@ -383,7 +236,6 @@ effectIt.effect(
       const configured = vi.fn();
       const save = vi.fn();
       const transcribe = vi.fn();
-      const linkSynthesis = vi.fn();
       const linkedModel: EnvironmentSpeechModel = {
         id: "fixture/model",
         name: "Fixture",
@@ -427,27 +279,6 @@ effectIt.effect(
                   cause: new Error("Provider diagnostic containing a fixture credential"),
                 }),
               );
-            },
-          },
-          local: {
-            catalog: Effect.succeed({
-              ...EMPTY_SPEECH_SYNTHESIS_CATALOG,
-              models: [
-                {
-                  id: "fixture-voice",
-                  name: "Fixture voice",
-                  voices: [],
-                  install: {
-                    state: "installed",
-                    size: 1,
-                    linkedFrom: "/home/someone/models/voice.gguf",
-                  },
-                },
-              ],
-            }),
-            link: (source) => {
-              linkSynthesis(source);
-              return Effect.succeed(EMPTY_SPEECH_SYNTHESIS_CATALOG);
             },
           },
           speech: {
@@ -551,22 +382,6 @@ effectIt.effect(
         new Uint8Array(4),
       );
       // Naming a path on the environment needs filesystem access, not only settings access.
-      const linkSynthesisModel = yield* Effect.promise(() =>
-        handler(
-          new Request("http://localhost/api/voice/synthesis/local/models/link", {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({ path: "/models" }),
-          }),
-          context,
-        ),
-      );
-      expect(linkSynthesisModel.status).toBe(403);
-      expect(linkSynthesis).not.toHaveBeenCalled();
-      const synthesisModels = yield* Effect.promise(() =>
-        handler(new Request("http://localhost/api/voice/synthesis/local/models"), context),
-      );
-      expect(yield* Effect.promise(() => synthesisModels.text())).not.toContain("/home/someone");
       const link = yield* Effect.promise(() =>
         handler(
           new Request("http://localhost/api/voice/models/link", {

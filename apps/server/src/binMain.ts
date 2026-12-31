@@ -25,17 +25,6 @@ export async function runCliCommand() {
     const { text } = await import("node:stream/consumers");
     // A worktree can hold more folders than fit in a Windows command line.
     removeRebuildableFolders(JSON.parse(await text(process.stdin)) as string[]);
-  } else if (command === "__document-text") {
-    const { extractOfficeText } = await import("./provider/officeText.ts");
-    try {
-      process.stdout.write(await extractOfficeText(process.argv[3]!, process.argv[4]!));
-    } catch (error) {
-      if (error instanceof Error && "code" in error && /^E[A-Z0-9]+$/.test(String(error.code))) {
-        throw error;
-      }
-      // Exit 2 identifies document rejections; OS and process failures remain retryable.
-      process.exitCode = 2;
-    }
   } else if (command === "__service-preflight") {
     // The launcher checks the staged runtime again on the user's restart path.
     enableCliCompileCache();
@@ -57,20 +46,9 @@ export async function runCliCommand() {
     runPeerNameLookupWorker();
   } else if (command === "__speech-worker") {
     const mode = process.argv[3];
-    if (mode === "synthesis") {
-      const { runLocalSynthesisWorker } = await import("./speech/localSynthesisWorker.ts");
-      await runLocalSynthesisWorker();
-      return;
-    }
     if (mode !== "discover" && mode !== "model") throw new Error("Unknown speech worker mode.");
     const { runNativeSpeechWorker } = await import("./speech/native.ts");
     await runNativeSpeechWorker(mode, process.argv[4]);
-  } else if (command === "__cursor-sdk-worker") {
-    const [NodeServices, { runCursorSdkWorker }] = await Promise.all([
-      import("@effect/platform-node/NodeServices"),
-      import("@t3tools/provider-cursor/server/worker"),
-    ]);
-    await runCursorSdkWorker(NodeServices.layer);
   } else {
     enableCliCompileCache();
     // Windows desktop launches without stdin; attach before reading, except on fast paths using pipes.
