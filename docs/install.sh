@@ -23,10 +23,13 @@ main() {
   curl -fL --progress-bar -o "$new/T4.zip" \
     "${T4_FROM:-https://github.com/tomaszbk/t4-code/releases/latest/download}/T4-mac.zip"
   ditto -x -k "$new/T4.zip" "$new"
+  xattr -dr com.apple.quarantine "$new/T4.app" 2>/dev/null || true
   codesign --verify --strict "$new/T4.app" 2>/dev/null || fail "The download is damaged. Try again."
+  id=$(plutil -extract CFBundleIdentifier raw -o - "$new/T4.app/Contents/Info.plist" 2>/dev/null || true)
+  [ "$id" = "local.t4" ] || fail "Unexpected bundle identifier ($id)."
   [ ! -e "$app" ] || mv "$app" "$new/previous.app"
   mv "$new/T4.app" "$app" || { [ ! -e "$new/previous.app" ] || mv "$new/previous.app" "$app"; exit 1; }
-  echo "T4 is in $to."
+  echo "T4 is installed in $to."
   [ -n "$T4_NO_OPEN" ] || open "$app"
 }
 main
