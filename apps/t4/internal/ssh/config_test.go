@@ -2,30 +2,20 @@ package ssh
 
 import "testing"
 
-func TestParseConfig(t *testing.T) {
-	cfg := `
-# Global defaults
-Host *
-    ServerAliveInterval 60
-
-Host cachyos-x86
-    HostName 100.64.0.12
-    User tzbk
-    Port 2222
-    IdentityFile ~/.ssh/id_ed25519
-
-Host macbook-air
-    HostName=macbook-air.tail.ts.net
-    User=tzbk
+func TestParseEcoHosts(t *testing.T) {
+	out := `
+linux-origins	192.168.1.40:8443	/Users/tzbk/.eco/origins-client.key	small-magic-back
+macbookair	192.168.1.46:8444	/Users/tzbk/.eco/server.key	
+cachyos-x86	192.168.1.40:18443	/Users/tzbk/.eco/server.key	
 `
-	hosts := ParseConfig(cfg, "")
-	if len(hosts) != 2 {
-		t.Fatalf("expected 2 concrete hosts, got %d: %+v", len(hosts), hosts)
+	hosts := ParseEcoHosts(out)
+	if len(hosts) != 3 {
+		t.Fatalf("expected 3 hosts, got %d: %+v", len(hosts), hosts)
 	}
-	if hosts[0].Alias != "cachyos-x86" || hosts[0].HostName != "100.64.0.12" || hosts[0].Port != 2222 || hosts[0].User != "tzbk" {
+	if hosts[0].Alias != "linux-origins" || hosts[0].HostName != "192.168.1.40" || hosts[0].Port != 8443 {
 		t.Fatalf("unexpected first host: %+v", hosts[0])
 	}
-	if hosts[1].Alias != "macbook-air" || hosts[1].HostName != "macbook-air.tail.ts.net" || hosts[1].Port != 22 {
-		t.Fatalf("unexpected second host: %+v", hosts[1])
+	if hosts[2].Alias != "cachyos-x86" || hosts[2].HostName != "192.168.1.40" || hosts[2].Port != 18443 {
+		t.Fatalf("unexpected third host: %+v", hosts[2])
 	}
 }

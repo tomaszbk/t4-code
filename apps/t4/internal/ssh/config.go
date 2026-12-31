@@ -1,9 +1,9 @@
 package ssh
 
 import (
-	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -15,7 +15,11 @@ import (
 	"time"
 )
 
-// HostEntry represents a concrete SSH host entry parsed from ~/.ssh/config.
+// ErrNoDirectPath is returned when Eco can only reach the peer through the
+// coordinator relay, which does not carry TCP tunnels.
+var ErrNoDirectPath = errors.New("eco has no direct UDP path to that computer (coordinator relay does not carry tunnels)")
+
+// HostEntry represents a paired Eco host discovered from `eco host list`.
 type HostEntry struct {
 	Alias        string `json:"alias"`
 	HostName     string `json:"hostName"`
@@ -25,115 +29,112 @@ type HostEntry struct {
 	ProxyJump    string `json:"proxyJump,omitempty"`
 }
 
-// LoadDefaultConfig reads and parses ~/.ssh/config.
-func LoadDefaultConfig() ([]HostEntry, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return nil, err
+// findEcoBinary locates the `eco` CLI even when launched from a GUI app with a minimal PATH.
+func findEcoBinary() (string, error) {
+	if p, err := exec.LookPath("eco"); err == nil {
+		return p, nil
 	}
-	path := filepath.Join(home, ".ssh", "config")
-	data, err := os.ReadFile(path)
-	if os.IsNotExist(err) {
-		return nil, nil
+	home, _ := os.UserHomeDir()
+	candidates := []string{
+		filepath.Join(home, ".local", "bin", "eco"),
+		"/opt/homebrew/bin/eco",
+		"/usr/local/bin/eco",
+		"/usr/bin/eco",
 	}
-	if err != nil {
-		return nil, err
+	for _, c := range candidates {
+		if c == "" {
+			continue
+		}
+		if info, err := os.Stat(c); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
+			return c, nil
+		}
 	}
-	return ParseConfig(string(data), filepath.Dir(path)), nil
+	return "", errors.New("eco CLI not found in PATH or ~/.local/bin")
 }
 
-// ParseConfig parses OpenSSH config syntax into concrete host entries (skipping wildcards).
-func ParseConfig(content, baseDir string) []HostEntry {
-	var entries []HostEntry
-	var current []*HostEntry
+// LoadDefaultConfig discovers paired Eco computers via `eco host list`.
+func LoadDefaultConfig() ([]HostEntry, error) {
+	ecoBin, err := findEcoBinary()
+	if err != nil {
+		return nil, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, ecoBin, "host", "list").Output()
+	if err != nil {
+		return nil, nil
+	}
+	return ParseEcoHosts(string(out)), nil
+}
 
-	scanner := bufio.NewScanner(strings.NewReader(content))
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
+// ParseEcoHosts parses tab/whitespace-separated lines from `eco host list`:
+// `<alias>\t<host:port>\t<keyPath>[\t<share>]`.
+func ParseEcoHosts(output string) []HostEntry {
+	var entries []HostEntry
+	for _, raw := range strings.Split(output, "\n") {
+		line := strings.TrimSpace(raw)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		key, val := splitDirective(line)
-		if key == "" {
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
 			continue
 		}
-		switch strings.ToLower(key) {
-		case "include":
-			for _, pattern := range strings.Fields(val) {
-				full := pattern
-				if !filepath.IsAbs(full) && baseDir != "" {
-					full = filepath.Join(baseDir, full)
+		alias := fields[0]
+		if !validHost(alias) {
+			continue
+		}
+		entry := HostEntry{Alias: alias, HostName: alias}
+		if len(fields) >= 2 {
+			addr := fields[1]
+			if host, portStr, err := net.SplitHostPort(addr); err == nil && host != "" {
+				entry.HostName = host
+				if p, err := strconv.Atoi(portStr); err == nil && p > 0 {
+					entry.Port = p
 				}
-				matches, _ := filepath.Glob(full)
-				for _, m := range matches {
-					if b, err := os.ReadFile(m); err == nil {
-						entries = append(entries, ParseConfig(string(b), filepath.Dir(m))...)
-					}
-				}
-			}
-		case "host":
-			current = nil
-			for _, alias := range strings.Fields(val) {
-				if strings.ContainsAny(alias, "*?!") {
-					continue
-				}
-				entries = append(entries, HostEntry{Alias: alias, HostName: alias, Port: 22})
-				current = append(current, &entries[len(entries)-1])
-			}
-		case "match":
-			current = nil
-		case "hostname":
-			for _, h := range current {
-				h.HostName = val
-			}
-		case "user":
-			for _, h := range current {
-				h.User = val
-			}
-		case "port":
-			if p, err := strconv.Atoi(val); err == nil && p > 0 {
-				for _, h := range current {
-					h.Port = p
-				}
-			}
-		case "identityfile":
-			for _, h := range current {
-				if h.IdentityFile == "" {
-					h.IdentityFile = val
-				}
-			}
-		case "proxyjump":
-			for _, h := range current {
-				h.ProxyJump = val
+			} else if addr != "" {
+				entry.HostName = addr
 			}
 		}
+		if len(fields) >= 3 {
+			entry.IdentityFile = fields[2]
+		}
+		entries = append(entries, entry)
 	}
 	return entries
 }
 
-func splitDirective(line string) (string, string) {
-	// Support both `Key Value` and `Key=Value`
-	if idx := strings.IndexAny(line, " \t="); idx != -1 {
-		key := strings.TrimSpace(line[:idx])
-		val := strings.TrimSpace(strings.TrimLeft(line[idx+1:], "= \t"))
-		return key, val
-	}
-	return "", ""
+// syncBuffer is a concurrency-safe byte buffer for reading subprocess stderr while running.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
 }
 
-// Tunnel tracks an active SSH local port forward to a remote T3 server.
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// Tunnel tracks an active Eco local TCP port forward to a remote T3 server.
 type Tunnel struct {
 	Host       string `json:"host"`
 	LocalPort  int    `json:"localPort"`
 	RemotePort int    `json:"remotePort"`
 	LocalURL   string `json:"localUrl"`
 	cmd        *exec.Cmd
-	stderr     bytes.Buffer // read only after exited
-	err        error        // read only after exited
+	stderr     syncBuffer
+	err        error // read only after exited
 	exited     chan struct{}
 }
 
-// TunnelManager manages SSH port-forward tunnels for remote T3 environments.
+// TunnelManager manages Eco port-forward tunnels for remote T3 environments.
 type TunnelManager struct {
 	mu      sync.Mutex
 	tunnels map[string]*Tunnel
@@ -143,7 +144,7 @@ func NewTunnelManager() *TunnelManager {
 	return &TunnelManager{tunnels: make(map[string]*Tunnel)}
 }
 
-// Open forwards a free loopback port to remotePort on host.
+// Open forwards a free loopback port to remotePort on the Eco host.
 func (m *TunnelManager) Open(host string, remotePort int) (*Tunnel, error) {
 	return m.open(Target{Alias: strings.TrimSpace(host)}, remotePort)
 }
@@ -155,6 +156,14 @@ func (m *TunnelManager) open(target Target, remotePort int) (*Tunnel, error) {
 	if remotePort == 0 {
 		remotePort = defaultRemotePort
 	}
+	alias, err := target.hostName()
+	if err != nil {
+		return nil, err
+	}
+	ecoBin, err := findEcoBinary()
+	if err != nil {
+		return nil, err
+	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, fmt.Errorf("allocate local port: %w", err)
@@ -162,11 +171,9 @@ func (m *TunnelManager) open(target Target, remotePort int) (*Tunnel, error) {
 	localPort := ln.Addr().(*net.TCPAddr).Port
 	_ = ln.Close()
 
-	forward := fmt.Sprintf("127.0.0.1:%d:127.0.0.1:%d", localPort, remotePort)
-	cmd, err := command(context.Background(), target, []string{"-N", "-o", "ExitOnForwardFailure=yes", "-L", forward}, "")
-	if err != nil {
-		return nil, err
-	}
+	listen := fmt.Sprintf("127.0.0.1:%d", localPort)
+	remote := fmt.Sprintf("127.0.0.1:%d", remotePort)
+	cmd := exec.Command(ecoBin, "--host", alias, "forward", listen, remote)
 	t := &Tunnel{
 		Host:       target.Key(),
 		LocalPort:  localPort,
@@ -177,7 +184,7 @@ func (m *TunnelManager) open(target Target, remotePort int) (*Tunnel, error) {
 	}
 	cmd.Stderr = &t.stderr
 	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("start ssh tunnel: %w", err)
+		return nil, fmt.Errorf("start eco forward: %w", err)
 	}
 	go func() {
 		t.err = cmd.Wait()
@@ -194,8 +201,8 @@ func (m *TunnelManager) open(target Target, remotePort int) (*Tunnel, error) {
 	return t, nil
 }
 
-// Ensure returns a tunnel to the T3 Server of target that answers healthy, reusing an open
-// one. It waits for ssh to connect and reports what ssh said when it cannot.
+// Ensure returns an Eco tunnel to the T3 Server of target that answers healthy, reusing an open
+// one. If Eco reports no direct UDP path (coordinator relay), it aborts immediately with ErrNoDirectPath.
 func (m *TunnelManager) Ensure(ctx context.Context, target Target, healthy func(context.Context, string) error) (*Tunnel, error) {
 	key := target.Key()
 	m.mu.Lock()
@@ -208,25 +215,35 @@ func (m *TunnelManager) Ensure(ctx context.Context, target Target, healthy func(
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	for {
 		if err = healthy(ctx, t.LocalURL); err == nil {
 			return t, nil
 		}
+		stderrText := t.stderr.String()
+		if strings.Contains(strings.ToLower(stderrText), "no direct path") {
+			m.Close(key)
+			return nil, ErrNoDirectPath
+		}
 		select {
 		case <-t.exited:
-			return nil, sshError("connect to "+target.Alias, t.err, t.stderr.String())
+			return nil, ecoError("connect to "+target.Alias, t.err, t.stderr.String())
 		case <-ctx.Done():
 			m.Close(key)
-			return nil, fmt.Errorf("T3 Server did not answer on %s: %w", target.Alias, err)
+			if strings.Contains(strings.ToLower(t.stderr.String()), "no direct path") {
+				return nil, ErrNoDirectPath
+			}
+			return nil, fmt.Errorf("T3 Server did not answer over Eco on %s: %w", target.Alias, err)
 		case <-time.After(250 * time.Millisecond):
 		}
 	}
 }
 
 func (t *Tunnel) stop() {
-	_ = t.cmd.Process.Kill()
+	if t.cmd != nil && t.cmd.Process != nil {
+		_ = t.cmd.Process.Kill()
+	}
 	<-t.exited
 }
 

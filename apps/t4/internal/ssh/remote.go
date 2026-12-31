@@ -6,15 +6,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os/exec"
-	"strconv"
 	"strings"
 	"time"
 )
 
 const defaultRemotePort = 3773
 
-// Target is an SSH destination: an alias of ~/.ssh/config, or a host typed by the user.
+// Target is an Eco host destination discovered from `eco host list` or typed by the user.
 type Target struct {
 	Alias    string  `json:"alias"`
 	Hostname string  `json:"hostname"`
@@ -24,105 +24,70 @@ type Target struct {
 
 // Key identifies the tunnel of a target.
 func (t Target) Key() string {
-	_, args, err := t.args()
+	host, err := t.hostName()
 	if err != nil {
 		return t.Alias
 	}
-	return strings.Join(args, " ")
+	return host
 }
 
 func validHost(host string) bool {
 	return host != "" && !strings.HasPrefix(host, "-") && !strings.ContainsAny(host, " \t\r\n@/")
 }
 
-// args returns the destination and the flags that select it.
-func (t Target) args() (string, []string, error) {
-	host := t.Alias
+func (t Target) hostName() (string, error) {
+	host := strings.TrimSpace(t.Alias)
 	if host == "" {
-		host = t.Hostname
+		host = strings.TrimSpace(t.Hostname)
 	}
 	if !validHost(host) {
-		return "", nil, errors.New("invalid SSH host")
+		return "", errors.New("invalid Eco host")
 	}
-	var flags []string
-	if t.Username != nil && *t.Username != "" {
-		if !validHost(*t.Username) {
-			return "", nil, errors.New("invalid SSH user")
-		}
-		flags = append(flags, "-l", *t.Username)
-	}
-	if t.Port != nil {
-		if *t.Port < 1 || *t.Port > 65535 {
-			return "", nil, errors.New("invalid SSH port")
-		}
-		flags = append(flags, "-p", strconv.Itoa(*t.Port))
-	}
-	return host, append(flags, "--", host), nil
+	return host, nil
 }
 
-func command(ctx context.Context, t Target, options []string, remote string) (*exec.Cmd, error) {
-	_, destination, err := t.args()
-	if err != nil {
-		return nil, err
-	}
-	args := append([]string{"-o", "BatchMode=yes", "-o", "ConnectTimeout=10"}, options...)
-	args = append(args, destination...)
-	if remote != "" {
-		args = append(args, remote)
-	}
-	return exec.CommandContext(ctx, "ssh", args...), nil
-}
-
-// Resolve asks OpenSSH itself what an alias means, so Match blocks and includes count.
-func Resolve(ctx context.Context, alias string) (Target, error) {
+// Resolve looks up an Eco host alias in `eco host list`, falling back to the typed alias.
+func Resolve(_ context.Context, alias string) (Target, error) {
 	alias = strings.TrimSpace(alias)
 	if !validHost(alias) {
-		return Target{}, errors.New("invalid SSH host")
+		return Target{}, errors.New("invalid Eco host")
 	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, "ssh", "-G", "--", alias).Output()
-	if err != nil {
-		return Target{}, fmt.Errorf("resolve %s: %w", alias, err)
-	}
-	return parseResolved(alias, string(out)), nil
-}
-
-func parseResolved(alias, output string) Target {
-	t := Target{Alias: alias, Hostname: alias}
-	for _, line := range strings.Split(output, "\n") {
-		key, value, _ := strings.Cut(strings.TrimSpace(line), " ")
-		switch key {
-		case "hostname":
-			t.Hostname = value
-		case "user":
-			t.Username = &value
-		case "port":
-			if port, err := strconv.Atoi(value); err == nil {
-				t.Port = &port
+	hosts, _ := LoadDefaultConfig()
+	for _, h := range hosts {
+		if h.Alias == alias {
+			t := Target{Alias: h.Alias, Hostname: h.HostName}
+			if h.Port > 0 {
+				p := h.Port
+				t.Port = &p
 			}
+			return t, nil
 		}
 	}
-	return t
+	return Target{Alias: alias, Hostname: alias}, nil
 }
 
-// remotePairing looks where T3 installs its command, because a non-interactive SSH shell
-// often has a short PATH.
+// remotePairing looks where T3 installs its CLI, because non-interactive remote shells
+// often have a minimal PATH.
 const remotePairing = `PATH="$HOME/.t3/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH" t3 auth pairing create --ttl 5m --label T4 --json`
 
-// RemotePairingToken asks the T3 Server of an SSH host for a single-use pairing code.
+// RemotePairingToken asks the T3 Server on an Eco host for a single-use pairing code.
 func RemotePairingToken(ctx context.Context, t Target) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, 40*time.Second)
-	defer cancel()
-	cmd, err := command(ctx, t, nil, remotePairing)
+	alias, err := t.hostName()
 	if err != nil {
 		return "", err
 	}
+	ecoBin, err := findEcoBinary()
+	if err != nil {
+		return "", err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 40*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, ecoBin, "--host", alias, "run", "--", "sh", "-lc", remotePairing)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		return "", sshError("pair with "+t.Hostname, err, stderr.String())
+		return "", ecoError("pair with "+alias, err, stderr.String())
 	}
 	var payload struct {
 		Credential string `json:"credential"`
@@ -133,7 +98,51 @@ func RemotePairingToken(ctx context.Context, t Target) (string, error) {
 	return strings.TrimSpace(payload.Credential), nil
 }
 
-func sshError(action string, err error, stderr string) error {
+// DirectFallbackOrigins returns reachable candidate HTTP origins (e.g. Tailscale IPv4 or LAN IP)
+// discovered via Eco when Eco's coordinator relay cannot carry a TCP forward tunnel.
+func DirectFallbackOrigins(ctx context.Context, t Target, remotePort int) []string {
+	if remotePort <= 0 {
+		remotePort = defaultRemotePort
+	}
+	seen := map[string]struct{}{}
+	var origins []string
+	addHost := func(h string) {
+		h = strings.TrimSpace(h)
+		if h == "" || strings.ContainsAny(h, " \t\r\n/") {
+			return
+		}
+		origin := fmt.Sprintf("http://%s", net.JoinHostPort(h, fmt.Sprintf("%d", remotePort)))
+		if _, ok := seen[origin]; !ok {
+			seen[origin] = struct{}{}
+			origins = append(origins, origin)
+		}
+	}
+
+	alias, err := t.hostName()
+	if err == nil {
+		if ecoBin, berr := findEcoBinary(); berr == nil {
+			qctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+			out, rerr := exec.CommandContext(qctx, ecoBin, "--host", alias, "run", "--", "sh", "-lc", "tailscale ip -4 2>/dev/null || true").Output()
+			cancel()
+			if rerr == nil {
+				for _, line := range strings.Split(string(out), "\n") {
+					if ip := net.ParseIP(strings.TrimSpace(line)); ip != nil {
+						addHost(ip.String())
+					}
+				}
+			}
+		}
+	}
+
+	if ip := net.ParseIP(strings.TrimSpace(t.Hostname)); ip != nil {
+		addHost(ip.String())
+	} else if t.Hostname != "" && t.Hostname != t.Alias {
+		addHost(t.Hostname)
+	}
+	return origins
+}
+
+func ecoError(action string, err error, stderr string) error {
 	lines := strings.Split(strings.TrimSpace(stderr), "\n")
 	if last := strings.TrimSpace(lines[len(lines)-1]); last != "" {
 		return fmt.Errorf("could not %s: %s", action, last)

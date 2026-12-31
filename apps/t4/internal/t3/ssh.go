@@ -17,21 +17,37 @@ type SSHEnvironment struct {
 	RemotePort   int    `json:"remotePort"`
 }
 
-// EnsureSSHEnvironment forwards a local port to the T3 Server of an SSH host, reusing a
-// working tunnel, and optionally asks that server for a pairing code.
+// EnsureSSHEnvironment forwards a local port to the T3 Server of an Eco host, reusing a
+// working tunnel, or falls back to a directly reachable LAN/Tailscale origin discovered
+// through Eco when Eco's coordinator relay cannot carry a tunnel.
 func (m *Manager) EnsureSSHEnvironment(ctx context.Context, target ssh.Target, pair bool) (SSHEnvironment, error) {
 	client := &http.Client{Timeout: 3 * time.Second}
-	tunnel, err := m.tunnels.Ensure(ctx, target, func(ctx context.Context, origin string) error {
-		_, err := ProbeEnvironment(ctx, client, origin)
+	var origin string
+	remotePort := 3773
+	tunnel, err := m.tunnels.Ensure(ctx, target, func(ctx context.Context, candidate string) error {
+		_, err := ProbeEnvironment(ctx, client, candidate)
 		return err
 	})
-	if err != nil {
+	if err == nil {
+		origin = tunnel.LocalURL
+		remotePort = tunnel.RemotePort
+	} else if err == ssh.ErrNoDirectPath {
+		for _, candidate := range ssh.DirectFallbackOrigins(ctx, target, remotePort) {
+			if _, perr := ProbeEnvironment(ctx, client, candidate); perr == nil {
+				origin = candidate
+				break
+			}
+		}
+		if origin == "" {
+			return SSHEnvironment{}, err
+		}
+	} else {
 		return SSHEnvironment{}, err
 	}
 	out := SSHEnvironment{
-		HTTPBaseURL: tunnel.LocalURL + "/",
-		WSBaseURL:   "ws" + strings.TrimPrefix(tunnel.LocalURL, "http") + "/",
-		RemotePort:  tunnel.RemotePort,
+		HTTPBaseURL: origin + "/",
+		WSBaseURL:   "ws" + strings.TrimPrefix(origin, "http") + "/",
+		RemotePort:  remotePort,
 	}
 	if pair {
 		if out.PairingToken, err = ssh.RemotePairingToken(ctx, target); err != nil {

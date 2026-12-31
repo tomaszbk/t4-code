@@ -67,7 +67,7 @@ import { isPhone } from "../../wailsBridge";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { type PairingFields, ScanPairingQr } from "./ScanPairingQr";
 
-const SSH_PROTOCOL_NAME = "SSH";
+const SSH_PROTOCOL_NAME = "Eco";
 const EMPTY_DISCOVERED_SSH_HOSTS: ReadonlyArray<DesktopDiscoveredSshHost> = [];
 // known_hosts can list one host on several ports. Its own bracketed form keeps an IPv6
 // host's port separate from the address; no portless known_hosts entry has that form.
@@ -199,8 +199,8 @@ export function AddEnvironmentDialog({
       type: "success",
       title: routeTarget ? gt`Route added` : gt`Environment connected`,
       description: routeTarget
-        ? gt`${{ environment: routeTarget.label }} can now be reached over SSH ${{ host: target.alias }}.`
-        : gt`${{ host: target.alias }} is ready over an SSH-managed tunnel.`,
+        ? gt`${{ environment: routeTarget.label }} can now be reached over Eco ${{ host: target.alias }}.`
+        : gt`${{ host: target.alias }} is ready over an Eco tunnel.`,
     });
     setIsAddingSavedBackend(false);
   };
@@ -550,7 +550,7 @@ export function AddEnvironmentDialog({
             htmlFor="saved-backend-ssh-host"
             className="mb-1.5 block text-xs font-medium text-foreground"
           >
-            <T>SSH host or alias</T>
+            <T>Eco host</T>
           </label>
           <Autocomplete
             items={filteredDiscoveredSshHosts}
@@ -576,7 +576,7 @@ export function AddEnvironmentDialog({
             <AutocompleteInput
               id="saved-backend-ssh-host"
               onKeyDown={handleSavedBackendSshHostKeyDown}
-              placeholder={gt`Search hosts or type devbox`}
+              placeholder={gt`Search Eco hosts or type cachyos-x86`}
               disabled={isAddingSavedBackend}
               spellCheck={false}
             />
@@ -728,7 +728,7 @@ export function AddEnvironmentDialog({
                   ? renderConnectionModeCard({
                       mode: "ssh",
                       title: SSH_PROTOCOL_NAME,
-                      description: gt`Use local SSH config, agent, and tunnels for the backend.`,
+                      description: gt`Connect to a paired Eco computer over an Eco tunnel.`,
                       icon: <TerminalIcon aria-hidden className="size-4" />,
                     })
                   : null}

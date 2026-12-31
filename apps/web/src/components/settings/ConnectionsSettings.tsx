@@ -173,12 +173,14 @@ function LocalVersionStatusLabel() {
   );
 }
 
-/** Environments lists the machines this app connects to; access covers who may reach one of them. */
+/** Environments and sharing/access are unified into one page in T4. */
 export function ConnectionsSettings({ view }: { readonly view: "environments" | "access" }) {
-  return view === "access" ? (
-    <AccessSettings />
-  ) : (
-    <ConnectionsSettingsContent view="environments" accessEnvironmentId={null} />
+  return (
+    <ConnectionsSettingsContent
+      view={view === "access" ? "access" : "environments"}
+      accessEnvironmentId={null}
+      unifiedAccess={<AccessSettings embedded />}
+    />
   );
 }
 
@@ -196,7 +198,7 @@ const ENVIRONMENT_FALLBACKS = {
   [ACCESS_SETTINGS_SECTION_ID]: "connections-environment",
 };
 
-function AccessSettings() {
+function AccessSettings({ embedded = false }: { readonly embedded?: boolean }) {
   const { search } = useSettingsScope();
   const gt = useGT();
   const m = useMessages();
@@ -205,27 +207,27 @@ function AccessSettings() {
   const { candidates, environment } = useAccessEnvironment(machine);
   const target = useLocation({ select: (location) => location.hash.replace(/^#/, "") });
   const several = candidates.length > 1;
+  const routePath = "/settings/connections" as const;
   if (machine !== null && environment?.environmentId !== machine) {
-    return (
-      <SettingsPageContainer>
-        <div className="flex flex-wrap items-center gap-3 px-3 text-sm text-muted-foreground sm:px-4">
-          <p>{m(msg("This environment is no longer available."))}</p>
-          <Button
-            size="xs"
-            variant="outline"
-            onClick={() =>
-              void navigate({
-                to: "/settings/access",
-                search: (previous) => ({ ...previous, machine: undefined }),
-                hash: "",
-              })
-            }
-          >
-            {gt`All environments`}
-          </Button>
-        </div>
-      </SettingsPageContainer>
+    const missing = (
+      <div className="flex flex-wrap items-center gap-3 px-3 text-sm text-muted-foreground sm:px-4">
+        <p>{m(msg("This environment is no longer available."))}</p>
+        <Button
+          size="xs"
+          variant="outline"
+          onClick={() =>
+            void navigate({
+              to: routePath,
+              search: (previous) => ({ ...previous, machine: undefined }),
+              hash: "",
+            })
+          }
+        >
+          {gt`All environments`}
+        </Button>
+      </div>
     );
+    return embedded ? missing : <SettingsPageContainer>{missing}</SettingsPageContainer>;
   }
   // Search and links name a section. All but the clients belong to one environment.
   const everyClient = target === ALL_CLIENTS_SECTION_ID;
@@ -237,7 +239,7 @@ function AccessSettings() {
   if (several && environment !== null && (machine === null ? needsEnvironment : everyClient)) {
     return (
       <Navigate
-        to="/settings/access"
+        to={routePath}
         search={(previous) => ({
           ...previous,
           machine: everyClient ? undefined : environment.environmentId,
@@ -249,7 +251,7 @@ function AccessSettings() {
   }
   const openEnvironment = (environmentId: EnvironmentId, hash: string) =>
     void navigate({
-      to: "/settings/access",
+      to: routePath,
       search: (previous) => ({ ...previous, machine: environmentId }),
       hash,
       resetScroll: false,
@@ -259,36 +261,39 @@ function AccessSettings() {
     onOpenRequest: (id: EnvironmentId) => openEnvironment(id, "connect-devices"),
     onCreateLink: (id: EnvironmentId) => openEnvironment(id, CREATE_LINK_TARGET),
   };
+  const body =
+    several && machine === null ? (
+      <>
+        <AccessClientsSettings environmentId={null} {...links} />
+        <AccessSettingsSection />
+      </>
+    ) : (
+      // Keyed so pairing credentials and pending work never carry over to another environment.
+      <ConnectionsSettingsContent
+        key={accessEnvironmentId ?? "none"}
+        view="access"
+        accessEnvironmentId={accessEnvironmentId}
+        renderClients={({ createLink, sharing }) =>
+          accessEnvironmentId === null ? null : (
+            <AccessClientsSettings
+              environmentId={accessEnvironmentId}
+              createLink={createLink}
+              sharing={sharing}
+              {...links}
+            />
+          )
+        }
+        createsLink={target === CREATE_LINK_TARGET}
+      />
+    );
+  if (embedded) return body;
   return (
     <SettingsPageContainer
       searchTargetFallbacks={
         several && machine === null ? CLIENTS_FALLBACKS : ENVIRONMENT_FALLBACKS
       }
     >
-      {several && machine === null ? (
-        <>
-          <AccessClientsSettings environmentId={null} {...links} />
-          <AccessSettingsSection />
-        </>
-      ) : (
-        // Keyed so pairing credentials and pending work never carry over to another environment.
-        <ConnectionsSettingsContent
-          key={accessEnvironmentId ?? "none"}
-          view="access"
-          accessEnvironmentId={accessEnvironmentId}
-          renderClients={({ createLink, sharing }) =>
-            accessEnvironmentId === null ? null : (
-              <AccessClientsSettings
-                environmentId={accessEnvironmentId}
-                createLink={createLink}
-                sharing={sharing}
-                {...links}
-              />
-            )
-          }
-          createsLink={target === CREATE_LINK_TARGET}
-        />
-      )}
+      {body}
     </SettingsPageContainer>
   );
 }
@@ -298,6 +303,7 @@ function ConnectionsSettingsContent({
   accessEnvironmentId,
   createsLink = false,
   renderClients,
+  unifiedAccess,
 }: {
   readonly view: "environments" | "access";
   readonly accessEnvironmentId: EnvironmentId | null;
@@ -306,6 +312,7 @@ function ConnectionsSettingsContent({
     readonly createLink: ReactNode;
     readonly sharing: PairingLinkSharing;
   }) => ReactNode;
+  readonly unifiedAccess?: ReactNode;
 }) {
   const searchableSetting = useSearchableSetting();
   const gt = useGT();
@@ -1621,7 +1628,7 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
   if (showsAccess) return primarySettings;
 
   return (
-    <SettingsPageContainer>
+    <SettingsPageContainer searchTargetFallbacks={ENVIRONMENT_FALLBACKS}>
       {desktopBridge ? (
         <SettingsSection id="this-app" title={gt`This app`}>
           <LocalEnvironmentSetting />
@@ -1757,6 +1764,7 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
         : null}
       <LoadBalancingSettings environments={loadBalancingEnvironments} />
       <PullRequestRoutingSettings environments={loadBalancingEnvironments} />
+      {unifiedAccess}
     </SettingsPageContainer>
   );
 }
