@@ -11,6 +11,10 @@ const fixture = vi.hoisted(() => ({
   confirm: (_labels: readonly string[]): Promise<boolean> => Promise.resolve(false),
   allowed: new Set<string>(),
   sessions: new Map<string, string>(),
+  knownSessions: null as Array<{
+    target: { environmentId: string; threadId: string; terminalId: string };
+    state: { hasRunningSubprocess: boolean; status: string };
+  }> | null,
   failClose: false,
   previewSessions: {} as Record<string, unknown>,
   shells: new Map<string, unknown>(),
@@ -43,7 +47,9 @@ vi.mock("../state/entities", () => ({
   readThreadShell: (ref: ScopedThreadRef) => fixture.shells.get(ref.threadId) ?? null,
   waitForThreadShellRemoval: async () => true,
 }));
-vi.mock("../state/terminalSessions", () => ({ useKnownTerminalSessions: () => null }));
+vi.mock("../state/terminalSessions", () => ({
+  useKnownTerminalSessions: () => fixture.knownSessions,
+}));
 vi.mock("../composerDraftStore", async () => {
   const Schema = await import("effect/Schema");
   return {
@@ -76,6 +82,7 @@ vi.mock("@t3tools/client-runtime/state/runtime", () => ({
 function setup(mode: "single" | "all") {
   fixture.allowed = new Set(["environment-a", "environment-b"]);
   fixture.sessions = new Map();
+  fixture.knownSessions = null;
   fixture.failClose = false;
   useRightPanelStore.setState({ byThreadKey: {} });
   useTerminalUiStateStore.setState({ terminalUiStateByThreadKey: {} });
@@ -159,3 +166,38 @@ it.each([
     ).toHaveLength(1);
   },
 );
+
+it("closes an idle terminal immediately without confirmation", async () => {
+  const { original, Harness } = setup("single");
+  fixture.knownSessions = [
+    {
+      target: {
+        environmentId: original.environmentId,
+        threadId: original.threadId,
+        terminalId: "term-1",
+      },
+      state: { hasRunningSubprocess: false, status: "running" },
+    },
+  ];
+  const confirmSpy = vi.fn(() => Promise.resolve(false));
+  fixture.confirm = confirmSpy;
+  await using screen = await render(<Harness threadRef={original} />);
+  await screen.getByRole("button").click();
+  expect(confirmSpy).not.toHaveBeenCalled();
+  expect(
+    selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, original).surfaces,
+  ).toEqual([]);
+});
+
+it("still asks for confirmation when a terminal is missing from known sessions", async () => {
+  const { original, Harness } = setup("single");
+  fixture.knownSessions = [];
+  const confirmSpy = vi.fn(() => Promise.resolve(false));
+  fixture.confirm = confirmSpy;
+  await using screen = await render(<Harness threadRef={original} />);
+  await screen.getByRole("button").click();
+  expect(confirmSpy).toHaveBeenCalledOnce();
+  expect(
+    selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, original).surfaces,
+  ).toHaveLength(1);
+});

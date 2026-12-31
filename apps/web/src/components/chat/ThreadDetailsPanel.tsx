@@ -284,7 +284,7 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
                     layout="panel"
                     panelSection="branch"
                     {...branchToolbarProps}
-                    {...(show.git && (showChanges || visible.commits)
+                    {...(show.git && visible.commits
                       ? {
                           gitGraphOpen,
                           onToggleGitGraph: () => setGitGraphOpen((open) => !open),
@@ -312,7 +312,7 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
                 cwd={props.gitCwd}
                 showActions={visible.gitActions}
                 gitGraphOpen={gitGraphOpen}
-                {...(!show.branch && (showChanges || visible.commits)
+                {...(!show.branch && visible.commits
                   ? { onToggleGitGraph: () => setGitGraphOpen((open) => !open) }
                   : {})}
                 showChanges={showChanges}

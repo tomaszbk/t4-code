@@ -98,6 +98,28 @@ func fakePairingCLI(t *testing.T, script string) string {
 	return dir
 }
 
+func TestRemoveEcoHost(t *testing.T) {
+	dir := fakePairingCLI(t, `
+test "$#" = 3 && test "$1" = host && test "$2" = remove || exit 1
+echo "$3" > "$ECO_HOME/removed"
+if [ "$3" = missing ]; then echo "unknown host" >&2; exit 1; fi
+`)
+	for _, alias := range []string{"", "--help", "bad host", "a/b", "a;b", "a\nb", "a..b", strings.Repeat("x", 65)} {
+		if err := RemoveEcoHost(alias); err == nil {
+			t.Fatalf("accepted %q", alias)
+		}
+	}
+	if err := RemoveEcoHost("missing"); err == nil || !strings.Contains(err.Error(), "unknown host") {
+		t.Fatalf("expected CLI failure, got %v", err)
+	}
+	if err := RemoveEcoHost("my-mac.local"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(filepath.Join(dir, "removed")); err != nil || string(got) != "my-mac.local\n" {
+		t.Fatalf("unexpected alias %q: %v", got, err)
+	}
+}
+
 func TestEcoControlAndJoin(t *testing.T) {
 	fakePairingCLI(t, `
 case "$*" in
@@ -107,7 +129,7 @@ esac
 test "$ECO_CONTROL_SOCKET" = custom
 case "$*" in
  invite) printf 'invite\tAB-12\t300\n' ;;
- "invite cancel"|"control approve 1234-5678 full"|"control deny 1234-5678") echo ok ;;
+ "invite cancel"|"control approve 1234-5678 full"|"control deny 1234-5678"|"control approve known@ticket both"|"control deny known@ticket") echo ok ;;
  *) exit 1 ;;
 esac
 `)
@@ -122,7 +144,13 @@ esac
 	if host, err := JoinEcoInvite(ctx, "AB-12", "phone"); err != nil || host.Alias != "mac" || host.ServerKey != "key" {
 		t.Fatalf("%v %v", host, err)
 	}
-	for _, err := range []error{CancelEcoInvite(ctx), ApproveEcoPending(ctx, "1234-5678"), DenyEcoPending(ctx, "1234-5678")} {
+	for _, err := range []error{
+		CancelEcoInvite(ctx),
+		ApproveEcoPending(ctx, "1234-5678"),
+		DenyEcoPending(ctx, "1234-5678"),
+		ApproveEcoPending(ctx, "known@ticket"),
+		DenyEcoPending(ctx, "known@ticket"),
+	} {
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -223,6 +223,10 @@ func (s *T4Service) DisconnectSSHEnvironment(target ssh.Target) {
 
 var ecoPair = &ssh.EcoPairManager{}
 
+func (s *T4Service) RemoveEcoHost(alias string) error {
+	return ssh.RemoveEcoHost(alias)
+}
+
 func (s *T4Service) ListEcoPending() ([]ssh.EcoPendingRequest, error) {
 	return ssh.ListEcoPending(context.Background())
 }

@@ -89,7 +89,6 @@ import { ScrollArea } from "~/components/ui/scroll-area";
 import { Textarea } from "~/components/ui/textarea";
 import { stackedThreadToast, toastManager } from "~/components/ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
-import { Collapsible, CollapsiblePanel } from "./ui/collapsible";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 import { useOpenInPreferredEditor } from "~/editorPreferences";
 import {
@@ -1070,7 +1069,6 @@ function CheckoutGitActionsControl({
   const changesStatusRevision = branchChangesStatusRevision(gitStatusForActions) ?? null;
   const changesPreview = useEnvironmentQuery(
     showChanges &&
-      gitGraphOpen &&
       isRepo &&
       canReadFiles &&
       changesStatusRevision !== null &&
@@ -1691,6 +1689,93 @@ function CheckoutGitActionsControl({
 
   return (
     <>
+      {showChanges && isRepo ? (
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <ThreadDetailsControl
+                type="button"
+                variant="ghost"
+                size="sm"
+                part="row"
+                disabled={!onOpenChanges}
+                onClick={onOpenChanges}
+              />
+            }
+          >
+            <FileDiffIcon className={THREAD_DETAILS_PANEL_ICON_CLASS} aria-hidden />
+            <span className="flex min-w-0 flex-1 items-baseline gap-1.5">
+              <span className="shrink-0">
+                <T>Changes</T>
+              </span>
+              {changesBaseLabel ? (
+                <SharedTooltipTrigger
+                  render={
+                    <span
+                      dir="ltr"
+                      className="pointer-events-auto min-w-0 truncate font-normal text-muted-foreground"
+                    />
+                  }
+                  label={<bdi dir="ltr">{changesBaseLabel}</bdi>}
+                  className="max-w-96 break-words"
+                >
+                  {changesBaseLabel}
+                </SharedTooltipTrigger>
+              ) : null}
+              {resolvedChangesTotals ? (
+                <span
+                  role="group"
+                  aria-label={gt`${{ additions: changesTotals.insertions }} additions, ${{ deletions: changesTotals.deletions }} deletions`}
+                  className="ml-auto flex shrink-0 items-baseline gap-2 ps-2 font-mono tabular-nums"
+                >
+                  <span
+                    aria-hidden="true"
+                    className={
+                      changesTotals.insertions
+                        ? "text-diff-addition-foreground"
+                        : "text-muted-foreground"
+                    }
+                  >
+                    +{formatDiffTotal(changesTotals.insertions)}
+                  </span>
+                  <span
+                    aria-hidden="true"
+                    className={
+                      changesTotals.deletions
+                        ? "text-diff-deletion-foreground"
+                        : "text-muted-foreground"
+                    }
+                  >
+                    -{formatDiffTotal(changesTotals.deletions)}
+                  </span>
+                </span>
+              ) : gitStatusError ? null : (
+                <span className="ml-auto flex shrink-0 items-center gap-2 self-center ps-2">
+                  <Skeleton shape="pill" className="h-3 w-5" />
+                  <Skeleton shape="pill" className="h-3 w-5" />
+                  <span className="sr-only">
+                    <T>Loading totals</T>
+                  </span>
+                </span>
+              )}
+            </span>
+          </TooltipTrigger>
+          {changesBreakdown && (changesTotals.insertions > 0 || changesTotals.deletions > 0) ? (
+            // Base UI fixes the popup width on open; remeasure when the breakdown changes.
+            <TooltipPopup key={JSON.stringify(changesBreakdown)} side="bottom">
+              <ChangeBreakdownGrid
+                breakdown={changesBreakdown}
+                total={{
+                  additions: changesTotals.insertions,
+                  deletions: changesTotals.deletions,
+                }}
+                formatCount={formatDiffCount}
+              />
+            </TooltipPopup>
+          ) : null}
+        </Tooltip>
+      ) : null}
+
       {!showActions ? (
         gitGraphToggle
       ) : !isRepo ? (
@@ -1824,97 +1909,6 @@ function CheckoutGitActionsControl({
           ) : null}
         </div>
       )}
-
-      {showChanges && isRepo ? (
-        <Collapsible open={gitGraphOpen}>
-          <CollapsiblePanel inert={!gitGraphOpen}>
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <ThreadDetailsControl
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    part="row"
-                    disabled={!onOpenChanges}
-                    onClick={onOpenChanges}
-                  />
-                }
-              >
-                <FileDiffIcon className={THREAD_DETAILS_PANEL_ICON_CLASS} aria-hidden />
-                <span className="flex min-w-0 flex-1 items-baseline gap-1.5">
-                  <span className="shrink-0">
-                    <T>Changes</T>
-                  </span>
-                  {changesBaseLabel ? (
-                    <SharedTooltipTrigger
-                      render={
-                        <span
-                          dir="ltr"
-                          className="pointer-events-auto min-w-0 truncate font-normal text-muted-foreground"
-                        />
-                      }
-                      label={<bdi dir="ltr">{changesBaseLabel}</bdi>}
-                      className="max-w-96 break-words"
-                    >
-                      {changesBaseLabel}
-                    </SharedTooltipTrigger>
-                  ) : null}
-                  {resolvedChangesTotals ? (
-                    <span
-                      role="group"
-                      aria-label={gt`${{ additions: changesTotals.insertions }} additions, ${{ deletions: changesTotals.deletions }} deletions`}
-                      className="ml-auto flex shrink-0 items-baseline gap-2 ps-2 font-mono tabular-nums"
-                    >
-                      <span
-                        aria-hidden="true"
-                        className={
-                          changesTotals.insertions
-                            ? "text-diff-addition-foreground"
-                            : "text-muted-foreground"
-                        }
-                      >
-                        +{formatDiffTotal(changesTotals.insertions)}
-                      </span>
-                      <span
-                        aria-hidden="true"
-                        className={
-                          changesTotals.deletions
-                            ? "text-diff-deletion-foreground"
-                            : "text-muted-foreground"
-                        }
-                      >
-                        -{formatDiffTotal(changesTotals.deletions)}
-                      </span>
-                    </span>
-                  ) : gitStatusError ? null : (
-                    <span className="ml-auto flex shrink-0 items-center gap-2 self-center ps-2">
-                      <Skeleton shape="pill" className="h-3 w-5" />
-                      <Skeleton shape="pill" className="h-3 w-5" />
-                      <span className="sr-only">
-                        <T>Loading totals</T>
-                      </span>
-                    </span>
-                  )}
-                </span>
-              </TooltipTrigger>
-              {changesBreakdown && (changesTotals.insertions > 0 || changesTotals.deletions > 0) ? (
-                // Base UI fixes the popup width on open; remeasure when the breakdown changes.
-                <TooltipPopup key={JSON.stringify(changesBreakdown)} side="bottom">
-                  <ChangeBreakdownGrid
-                    breakdown={changesBreakdown}
-                    total={{
-                      additions: changesTotals.insertions,
-                      deletions: changesTotals.deletions,
-                    }}
-                    formatCount={formatDiffCount}
-                  />
-                </TooltipPopup>
-              ) : null}
-            </Tooltip>
-          </CollapsiblePanel>
-        </Collapsible>
-      ) : null}
 
       <Dialog
         open={isCommitDialogOpen}

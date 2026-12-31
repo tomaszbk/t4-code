@@ -136,12 +136,15 @@ import {
 import { AdvertisedEndpointListRow, NetworkAccessDescription } from "./AuthorizedClientsSettings";
 import { useSettingsScope } from "./SettingsScopeContext";
 import { EcoPendingRequestsBanner } from "./EcoPairingControls";
-import { PairDeviceAction, PairedDeviceRows } from "./AccessClientsSettings";
+import { isT4 } from "~/wailsBridge";
+import { EnvironmentRow } from "./EnvironmentRow";
+import { PairDeviceAction, useEnvironmentDevices } from "./AccessClientsSettings";
 import {
   CloudLinkRow,
   CloudRemoteEnvironmentRows,
   LocalEnvironmentMcpUrlRow,
   SavedBackendListRow,
+  savedBackendStatus,
 } from "./SavedEnvironmentRows";
 import { AddEnvironmentDialog } from "./AddEnvironmentDialog";
 
@@ -344,6 +347,12 @@ function ConnectionsSettingsContent({
   const roomForMap = useMediaQuery("md");
   const [pickedEnvironmentsView, setPickedEnvironmentsView] = useState<"map" | "list">("list");
   const environmentsView = roomForMap ? pickedEnvironmentsView : "list";
+  const devices = useEnvironmentDevices({
+    environmentId: selectedEnvironmentId,
+    primaryEnvironmentId,
+    savedEnvironments,
+    map: environmentsView === "map",
+  });
   const [removingSavedEnvironmentId, setRemovingSavedEnvironmentId] =
     useState<EnvironmentId | null>(null);
   const [isUpdatingDesktopServerExposure, setIsUpdatingDesktopServerExposure] = useState(false);
@@ -1557,7 +1566,7 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
               <ServerUpdatesAction targets={savedServerUpdateTargets} variant="ghost-muted" />
             ) : null}
             <PairDeviceAction
-              environmentId={selectedEnvironmentId}
+              environmentId={selectedEnvironmentId ?? (isT4 ? primaryEnvironmentId : null)}
               primaryEnvironmentId={primaryEnvironmentId}
               endpoints={visibleDesktopAdvertisedEndpoints}
               defaultEndpointKey={defaultDesktopAdvertisedEndpointKey}
@@ -1577,43 +1586,47 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
       >
         <EcoPendingRequestsBanner />
         {environmentsView === "map" ? (
-          <>
-            <EnvironmentsMap
-              footerId={searchableSetting("linked-environments").id}
-              onAddEnvironment={openAddEnvironment}
-              renderSavedEnvironment={(environment) =>
-                listedEnvironments.some(
-                  (listed) => listed.environmentId === environment.environmentId,
-                ) ? (
-                  <SavedBackendListRow
-                    key={environment.environmentId}
-                    environment={environment}
-                    initialRoutesOpen
-                    removingEnvironmentId={removingSavedEnvironmentId}
-                    onSetEnabled={handleSetSavedBackendEnabled}
-                    onSetPinned={handleSetEnvironmentPinned}
-                    onRemove={handleRemoveSavedBackend}
-                    onAddRoute={openAddRoute}
-                  />
-                ) : null
-              }
-              renderConnectMachine={(environmentId) => (
-                <CloudRemoteEnvironmentRows
-                  only={environmentId}
-                  primaryEnvironmentId={primaryEnvironmentId}
-                  savedEnvironments={savedEnvironments}
+          <EnvironmentsMap
+            footerId={searchableSetting("linked-environments").id}
+            onAddEnvironment={openAddEnvironment}
+            renderSavedEnvironment={(environment) =>
+              listedEnvironments.some(
+                (listed) => listed.environmentId === environment.environmentId,
+              ) ? (
+                <SavedBackendListRow
+                  {...devices.savedRowProps(environment.environmentId)}
+                  key={environment.environmentId}
+                  environment={environment}
+                  initialRoutesOpen
+                  removingEnvironmentId={removingSavedEnvironmentId}
+                  onSetEnabled={handleSetSavedBackendEnabled}
+                  onSetPinned={handleSetEnvironmentPinned}
+                  onRemove={handleRemoveSavedBackend}
+                  onAddRoute={openAddRoute}
                 />
-              )}
-            />
-            <PairedDeviceRows
-              showEmpty={false}
-              environmentId={selectedEnvironmentId}
-              primaryEnvironmentId={primaryEnvironmentId}
-              savedEnvironments={savedEnvironments}
-            />
-          </>
+              ) : null
+            }
+            renderConnectMachine={(environmentId) => (
+              <CloudRemoteEnvironmentRows
+                only={environmentId}
+                primaryEnvironmentId={primaryEnvironmentId}
+                savedEnvironments={savedEnvironments}
+              />
+            )}
+          />
         ) : (
           <>
+            {isT4 && primaryEnvironment ? (
+              <EnvironmentRow
+                kind={
+                  primaryEnvironment.serverConfig
+                    ? resolveEnvironmentMachineKind(primaryEnvironment.serverConfig)
+                    : "desktop"
+                }
+                label={primaryEnvironment.label}
+                subtitle={`${gt`This machine`} · ${savedBackendStatus(primaryEnvironment, m).text}`}
+              />
+            ) : null}
             {listedEnvironments.map((environment, index) => {
               const showPinnedHeading = hasPinnedListedEnvironments && index === 0;
               const showOtherHeading =
@@ -1632,6 +1645,7 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
                     </div>
                   ) : null}
                   <SavedBackendListRow
+                    {...devices.savedRowProps(environment.environmentId)}
                     environment={environment}
                     removingEnvironmentId={removingSavedEnvironmentId}
                     onSetEnabled={handleSetSavedBackendEnabled}
@@ -1642,13 +1656,9 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
                 </Fragment>
               );
             })}
-            <PairedDeviceRows
-              environmentId={selectedEnvironmentId}
-              primaryEnvironmentId={primaryEnvironmentId}
-              savedEnvironments={savedEnvironments}
-            />
           </>
         )}
+        {devices.rows}
       </SettingsSection>
       {hasCloudPublicConfig() ? (
         <RemoveT3ConnectEnvironmentDialog

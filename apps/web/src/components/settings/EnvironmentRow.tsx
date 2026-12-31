@@ -8,6 +8,7 @@ import type { EnvironmentMachineKind } from "@t3tools/contracts/environment";
 import type { DesktopSshEnvironmentTarget } from "@t3tools/contracts/ipc";
 import * as Option from "effect/Option";
 import { mSource, msg, useMessages } from "gt-react";
+import type { LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
 
 import { cn } from "~/lib/utils";
@@ -78,20 +79,24 @@ export function EnvironmentTransportLabel(props: {
 
 export function EnvironmentRow({
   kind,
+  icon: Icon,
   label,
   subtitle,
   below,
   detail,
   dimmed = false,
+  wideSubtitle = false,
   className,
   children,
 }: {
   readonly kind: EnvironmentMachineKind;
+  readonly icon?: LucideIcon;
   readonly label: string;
   readonly subtitle: ReactNode;
   readonly below?: ReactNode;
   readonly detail?: ReactNode;
   readonly dimmed?: boolean;
+  readonly wideSubtitle?: boolean;
   readonly className?: string;
   readonly children?: ReactNode;
 }) {
@@ -103,22 +108,44 @@ export function EnvironmentRow({
       )}
     >
       {/* Dim only identity so switched-off controls remain readable and distinct from disabled controls. */}
-      <EnvironmentMachineIcon
-        aria-hidden
-        kind={kind}
-        className={cn("size-4 text-muted-foreground", dimmed && "opacity-60")}
-      />
-      <div className={cn("min-w-0", dimmed && "opacity-60")}>
+      {Icon ? (
+        <Icon aria-hidden className="size-4 text-muted-foreground" />
+      ) : (
+        <EnvironmentMachineIcon
+          aria-hidden
+          kind={kind}
+          className={cn("size-4 text-muted-foreground", dimmed && "opacity-60")}
+        />
+      )}
+      <div className={cn("min-w-0", wideSubtitle && "max-sm:contents")}>
         <p
-          className="truncate text-left text-sm font-medium text-foreground"
+          className={cn(
+            "truncate text-left text-sm font-medium text-foreground",
+            dimmed && "opacity-60",
+          )}
           dir={textDirection(label)}
         >
           {label}
         </p>
-        <div className="truncate text-xs text-muted-foreground">{subtitle}</div>
-        {below}
+        <div
+          className={cn(
+            "min-w-0",
+            wideSubtitle && "max-sm:col-span-2 max-sm:col-start-2",
+            dimmed && "opacity-60",
+          )}
+        >
+          <div className="truncate text-xs text-muted-foreground">{subtitle}</div>
+          {below}
+        </div>
       </div>
-      <div className="flex shrink-0 items-center gap-1">{children}</div>
+      <div
+        className={cn(
+          "flex shrink-0 items-center gap-1",
+          wideSubtitle && "max-sm:col-start-3 max-sm:row-start-1",
+        )}
+      >
+        {children}
+      </div>
       {detail ? <div className="col-span-2 col-start-2 min-w-0">{detail}</div> : null}
     </div>
   );

@@ -124,6 +124,10 @@ export const isT4 = boot !== null;
 /** T4 on a phone: no terminal, no SSH, and the list and the chat take turns on the screen. */
 export const isPhone = boot?.platform === "android" || boot?.platform === "ios";
 
+export const t4PhoneOs = isPhone ? (boot?.platform === "ios" ? "iOS" : "Android") : null;
+const deviceName = t4PhoneOs ?? boot?.localBootstraps.find(({ id }) => id === "primary")?.label;
+export const t4DeviceLabel = deviceName ? `T4 · ${deviceName}` : "T4";
+
 /** Whether this computer has T4's floating annotation bar. */
 export const nativeAnnotateAvailable = boot?.nativeAnnotateAvailable === true;
 
@@ -628,7 +632,9 @@ function installBridge(boot: T4Bootstrap) {
           subject_token: credential,
           subject_token_type: "urn:t3:params:oauth:token-type:environment-bootstrap",
           requested_token_type: "urn:ietf:params:oauth:token-type:access_token",
-          client_label: "T4",
+          client_label: t4DeviceLabel,
+          client_device_type: isPhone ? "mobile" : "desktop",
+          ...(t4PhoneOs ? { client_os: t4PhoneOs } : {}),
         }),
       }),
     fetchSshSessionState: (base, bearerToken) =>

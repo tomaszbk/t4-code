@@ -159,16 +159,34 @@ func ListEcoPending(ctx context.Context) ([]EcoPendingRequest, error) {
 	return ParseEcoPending(out), nil
 }
 
+func RemoveEcoHost(alias string) error {
+	if !ecoHostname.MatchString(alias) || len(alias) > 64 || strings.Contains(alias, "..") {
+		return errors.New("invalid Eco host alias")
+	}
+	_, err := runEcoControl(context.Background(), "host", "remove", alias)
+	return err
+}
+
+func validEcoRequest(code string) bool {
+	digits, ticket, hasTicket := strings.Cut(code, "@")
+	return ecoCode.MatchString(digits) && ((!hasTicket && digits != "known") || ecoCode.MatchString(ticket))
+}
+
 func ApproveEcoPending(ctx context.Context, code string) error {
-	if !ecoCode.MatchString(code) {
+	if !validEcoRequest(code) {
 		return errors.New("invalid Eco request code")
 	}
-	_, err := runEcoControl(ctx, "control", "approve", code, "full")
+	mode := "full"
+	// Eco invitations require two-way pairing and identify the request by its ticket.
+	if strings.HasPrefix(code, "known@") {
+		mode = "both"
+	}
+	_, err := runEcoControl(ctx, "control", "approve", code, mode)
 	return err
 }
 
 func DenyEcoPending(ctx context.Context, code string) error {
-	if !ecoCode.MatchString(code) {
+	if !validEcoRequest(code) {
 		return errors.New("invalid Eco request code")
 	}
 	_, err := runEcoControl(ctx, "control", "deny", code)

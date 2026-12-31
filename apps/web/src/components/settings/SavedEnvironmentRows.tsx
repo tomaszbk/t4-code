@@ -11,7 +11,8 @@ import {
   Trash2Icon,
 } from "lucide-react";
 import { useAtomValue } from "@effect/atom-react";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
+import type { DesktopSshEnvironmentTarget } from "@t3tools/contracts/ipc";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { resolveEnvironmentMachineKind } from "@t3tools/contracts/server";
 import {
@@ -40,8 +41,12 @@ import {
   useConnectionDiagnosis,
 } from "./ConnectionDiagnosisDetails";
 import { usePreparedConnection } from "~/state/session";
-import { EnvironmentRow, environmentTransportLabel } from "./EnvironmentRow";
-import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
+import {
+  EnvironmentRow,
+  environmentTransportLabel,
+  formatDesktopSshTarget,
+} from "./EnvironmentRow";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { Switch } from "../ui/switch";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
@@ -71,6 +76,8 @@ import { CloudEnvironmentConnectRows } from "../cloud/CloudEnvironmentConnectLis
 
 type SavedBackendListRowProps = {
   environment: EnvironmentPresentation;
+  ecoHost?: DesktopSshEnvironmentTarget | undefined;
+  unpairAction?: ReactNode;
   removingEnvironmentId: EnvironmentId | null;
   onSetEnabled: (environmentId: EnvironmentId, enabled: boolean) => void;
   onSetPinned: (environmentId: EnvironmentId, pinned: boolean) => void;
@@ -150,6 +157,8 @@ function useCopyMcpUrl() {
 
 export function SavedBackendListRow({
   environment,
+  ecoHost,
+  unpairAction,
   removingEnvironmentId,
   onSetEnabled,
   onSetPinned,
@@ -235,9 +244,11 @@ export function SavedBackendListRow({
   );
   const routeCount = connectionRoutes(environment.entry).length;
   const subtitleText = [
-    environmentTransportLabel(environment, connectedTarget, messages),
     // The headline below names the failure in full.
     diagnosis ? null : resumingServerUpdate ? gt`Restarting` : status.text,
+    ecoHost
+      ? `${gt`Eco`} · ${formatDesktopSshTarget(ecoHost)}`
+      : environmentTransportLabel(environment, connectedTarget, messages),
     enabled && versionMismatch ? serverVersion : null,
   ]
     .filter((value): value is string => value !== null)
@@ -267,8 +278,9 @@ export function SavedBackendListRow({
       kind={machineKind}
       label={environment.label}
       dimmed={!enabled}
+      wideSubtitle
       subtitle={
-        <span className="flex min-w-0 items-center gap-1">
+        <span className="flex min-w-0 flex-wrap items-center gap-x-1 gap-y-0.5 sm:flex-nowrap">
           <Tooltip>
             {/* The status can change while the tooltip is open, and base-ui only
                 re-measures the popup when the trigger's payload changes. */}
@@ -277,7 +289,7 @@ export function SavedBackendListRow({
               render={
                 <span
                   className={cn(
-                    "min-w-0 truncate",
+                    "min-w-0 max-w-full basis-full truncate sm:basis-auto",
                     enabled &&
                       status.tone === "error" &&
                       !resumingServerUpdate &&
@@ -293,7 +305,7 @@ export function SavedBackendListRow({
               {statusTooltip}
             </TooltipPopup>
           </Tooltip>
-          <span aria-hidden className="shrink-0">
+          <span aria-hidden className="hidden shrink-0 sm:inline">
             ·
           </span>
           <button
@@ -467,20 +479,7 @@ export function SavedBackendListRow({
         }
         label={blocked ? gt`Client not supported` : enabled ? gt`Switch off` : gt`Switch on`}
       />
-      <SharedTooltipTrigger
-        label={gt`Remove`}
-        render={
-          <Button
-            variant="ghost-destructive"
-            size="icon-xs"
-            aria-label={gt`Remove ${{ label: environment.label }}`}
-            disabled={isRemoving}
-            onClick={() => onRemove(environment)}
-          >
-            <Trash2Icon />
-          </Button>
-        }
-      />
+      {unpairAction}
       <Menu>
         <MenuTrigger
           render={
@@ -524,13 +523,22 @@ export function SavedBackendListRow({
               <T>Copy trace ID</T>
             </MenuItem>
           ) : null}
-          <MenuSeparator />
-          <MenuItem variant="destructive" onClick={() => onRemove(environment)}>
-            <Trash2Icon />
-            {isRemoving ? gt`Removing…` : gt`Remove from this device…`}
-          </MenuItem>
         </MenuPopup>
       </Menu>
+      <SharedTooltipTrigger
+        label={gt`Remove`}
+        render={
+          <Button
+            variant="ghost-destructive"
+            size="icon-xs"
+            aria-label={gt`Remove ${{ label: environment.label }}`}
+            disabled={isRemoving}
+            onClick={() => onRemove(environment)}
+          >
+            <Trash2Icon />
+          </Button>
+        }
+      />
       <RenameEnvironmentDialog
         open={renameOpen}
         onOpenChange={setRenameOpen}

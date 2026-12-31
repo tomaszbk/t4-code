@@ -125,8 +125,11 @@ function Viewfinder({ onScan }: { readonly onScan: (fields: PairingFields) => vo
       stream = undefined;
     };
     void (async () => {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        setError(describe(new DOMException("", "NotFoundError")));
+        return;
+      }
       try {
-        if (!navigator.mediaDevices?.getUserMedia) throw new DOMException("", "NotFoundError");
         stream = await navigator.mediaDevices.getUserMedia({
           audio: false,
           video: { facingMode: "environment", width: { ideal: 1280 }, height: { ideal: 1280 } },

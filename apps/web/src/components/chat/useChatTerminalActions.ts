@@ -41,7 +41,9 @@ import { resolveDiscoveredServerUrl } from "../../browser/browserTargetResolver"
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { cycleThreadTerminal } from "../../lib/cycleThreadTerminal";
 import { useOwnerWindow } from "~/lib/ownerWindow";
+import { selectTerminalIdsRequiringCloseConfirmation } from "@t3tools/client-runtime/state/terminal";
 import { confirmTerminalClose } from "../../lib/terminalCloseConfirm";
+import { useKnownTerminalSessions } from "../../state/terminalSessions";
 import { findReusableProjectScriptTerminal } from "../../lib/projectScriptTerminal";
 import { closingTerminalIds } from "../terminal/closingTerminals";
 import { type TerminalContextSelection } from "../../lib/terminalContext";
@@ -461,8 +463,18 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
     focusActivePanelTerminal(target);
   };
   const closePanelTerminalStable = useStableCallback(closePanelTerminal);
+  const knownTerminalSessions = useKnownTerminalSessions({
+    environmentId,
+    threadId: activeThreadId,
+  });
   const requestCloseTerminal = (terminalId: string) => {
     if (!hasTerminalWriteAccess()) return;
+    if (
+      selectTerminalIdsRequiringCloseConfirmation([terminalId], knownTerminalSessions).length === 0
+    ) {
+      closeTerminal(terminalId);
+      return;
+    }
     const label = activeTerminalLabelsById.get(terminalId) ?? getTerminalLabel(terminalId, m);
     void confirmTerminalClose([label], view).then((confirmed) => {
       if (confirmed && readEnvironmentScope(environmentId, AuthTerminalOperateScope)) {
@@ -473,6 +485,12 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
   const requestCloseTerminalStable = useStableCallback(requestCloseTerminal);
   const requestClosePanelTerminal = (terminalId: string) => {
     if (!hasTerminalWriteAccess()) return;
+    if (
+      selectTerminalIdsRequiringCloseConfirmation([terminalId], knownTerminalSessions).length === 0
+    ) {
+      closePanelTerminal(terminalId);
+      return;
+    }
     const label = activeTerminalLabelsById.get(terminalId) ?? getTerminalLabel(terminalId, m);
     void confirmTerminalClose([label], view).then((confirmed) => {
       if (confirmed && readEnvironmentScope(environmentId, AuthTerminalOperateScope)) {

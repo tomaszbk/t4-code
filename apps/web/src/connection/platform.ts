@@ -46,6 +46,7 @@ import * as Stream from "effect/Stream";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 
 import { APP_VERSION } from "../branding";
+import { isT4, t4DeviceLabel, t4PhoneOs } from "../wailsBridge";
 import { getClientLabs, getClientTelemetryTier } from "../cloud/publicConfig";
 import { requestSessionStateEffect } from "../environments/primary/auth";
 import { readDesktopPrimaryBearerToken } from "../environments/primary/desktopAuth";
@@ -191,7 +192,16 @@ const layerWakeups = Layer.effect(
 );
 
 export function currentClientMetadata() {
-  return clientPresentationMetadata({
+  if (t4PhoneOs) {
+    return {
+      label: t4DeviceLabel,
+      os: t4PhoneOs,
+      deviceType: "mobile" as const,
+      surface: "mobile" as const,
+      appVersion: APP_VERSION,
+    };
+  }
+  const metadata = clientPresentationMetadata({
     appVersion: APP_VERSION,
     hosted: isHostedStaticApp(),
     identity: {
@@ -201,6 +211,7 @@ export function currentClientMetadata() {
     },
     desktopBridge: window.desktopBridge,
   });
+  return isT4 ? { ...metadata, label: t4DeviceLabel } : metadata;
 }
 
 function sshPreparationError(cause: unknown) {

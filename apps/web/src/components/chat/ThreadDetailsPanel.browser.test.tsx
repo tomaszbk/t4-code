@@ -476,11 +476,15 @@ it("names the Changes row's line counts in words for screen readers", async () =
   await using _screen = await render(<Panel fixture={fixture} isGitRepo />);
 
   const changes = page.getByRole("button", { name: /^Changes/ });
-  await expect.element(changes).not.toBeInTheDocument();
+  const commit = page.getByRole("button", { name: "Commit", exact: true });
+  await expect.element(changes).toHaveAccessibleName(/84 additions, 2 deletions/);
+  expect(
+    changes.element().compareDocumentPosition(commit.element()) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
   await page.getByRole("button", { name: "Show Git Graph" }).click();
   await expect.element(changes).toHaveAccessibleName(/84 additions, 2 deletions/);
   await page.getByRole("button", { name: "Hide Git Graph" }).click();
-  await expect.element(changes).not.toBeInTheDocument();
+  await expect.element(changes).toHaveAccessibleName(/84 additions, 2 deletions/);
 });
 
 it("keeps the message and left-out files of a commit that fails after you left the folder", async () => {

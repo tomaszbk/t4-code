@@ -1,10 +1,22 @@
+import {
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
+import type { DesktopSshEnvironmentTarget } from "@t3tools/contracts/ipc";
+import { Trash2Icon } from "lucide-react";
 import { useAtom, useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import * as Atom from "effect/reactivity/Atom";
-import { useGT } from "gt-react";
-import { useEffect, useRef, useState } from "react";
+import { useGT, useMessages } from "gt-react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 
+import { requestConfirmDialog } from "~/confirmDialog";
+import { connectSshEnvironment } from "~/connection/onboarding";
+import { useAtomCommand } from "~/state/use-atom-command";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { formatDesktopSshConnectionError } from "./ConnectionsSettings.logic";
+import { EnvironmentRow, formatDesktopSshTarget } from "./EnvironmentRow";
 import { useBroadcastModeEnabled } from "../../hooks/useBroadcastMode";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { useStableCallback } from "../../hooks/useStableCallback";
@@ -52,23 +64,35 @@ export function EcoPendingRequestsBanner() {
   return isT4 && !broadcasting ? <EcoPendingRequestsList /> : null;
 }
 
-function EcoPendingRequestsList() {
+function EcoPendingRequestsList({ onApproved }: { onApproved?: (() => void) | undefined }) {
   const gt = useGT();
   const result = useAtomValue(pendingRequests);
   if (result._tag !== "Success" || !result.value.requests.length) return null;
   return (
-    <div data-broadcast-private className="space-y-2 py-2">
-      <p className="text-xs text-muted-foreground">{gt`Only accept if the code matches on both devices.`}</p>
+    <div
+      data-broadcast-private
+      className={onApproved ? "space-y-2" : "space-y-2 px-3 py-2.5 sm:px-4"}
+    >
+      {result.value.requests.some(({ code }) => code !== "known") ? (
+        <p className="text-xs text-muted-foreground">{gt`Only accept if the code matches on both devices.`}</p>
+      ) : null}
       {result.value.requests.map((request) => (
-        <EcoRequestRow key={request.code} request={request} />
+        <EcoRequestRow key={request.id} request={request} onApproved={onApproved} />
       ))}
     </div>
   );
 }
 
-function EcoRequestRow({ request }: { request: EcoRequest }) {
+function EcoRequestRow({
+  request,
+  onApproved,
+}: {
+  request: EcoRequest;
+  onApproved: (() => void) | undefined;
+}) {
   const gt = useGT();
   const refresh = useAtomRefresh(pendingRequests);
+  const [, setInvite] = useAtom(activeEcoInviteAtom);
   const refreshHosts = useAtomRefresh(desktopSshHostsStateAtom);
   const [busy, setBusy] = useState<"accept" | "deny" | null>(null);
   const decide = async (action: "accept" | "deny") => {
@@ -76,10 +100,12 @@ function EcoRequestRow({ request }: { request: EcoRequest }) {
     try {
       await callT4<void>(
         action === "accept" ? "ApproveEcoPending" : "DenyEcoPending",
-        request.code,
+        `${request.code}@${request.id}`,
       );
+      if (request.code === "known") setInvite(null);
       if (action === "accept") {
         refreshHosts();
+        onApproved?.();
         toastManager.add({ type: "success", title: gt`Eco pairing approved` });
       }
       refresh();
@@ -93,10 +119,10 @@ function EcoRequestRow({ request }: { request: EcoRequest }) {
     setBusy(null);
   };
   return (
-    <div className="flex flex-wrap items-center gap-2 rounded-lg border p-3">
+    <div className="flex flex-wrap items-center gap-2">
       <div className="min-w-0 flex-1 basis-32">
         <div dir="auto" className="truncate text-sm font-medium">
-          {request.name || request.address}
+          {request.name.replace(/^both:\d+:/u, "") || request.address}
         </div>
         {request.name ? (
           <div dir="ltr" className="truncate text-xs text-muted-foreground">
@@ -104,9 +130,11 @@ function EcoRequestRow({ request }: { request: EcoRequest }) {
           </div>
         ) : null}
       </div>
-      <code dir="ltr" className="text-sm font-semibold tracking-wide">
-        {request.code}
-      </code>
+      {request.code !== "known" ? (
+        <code dir="ltr" className="text-sm font-semibold tracking-wide">
+          {request.code}
+        </code>
+      ) : null}
       <div className="flex gap-2">
         <Button
           size="xs"
@@ -134,7 +162,13 @@ interface EcoInvite {
   expiresInSeconds: number;
 }
 
-export function EcoInvitePanel({ onSwitchToQr }: { onSwitchToQr?: (() => void) | undefined }) {
+export function EcoInvitePanel({
+  onSwitchToQr,
+  onApproved,
+}: {
+  onSwitchToQr?: (() => void) | undefined;
+  onApproved: () => void;
+}) {
   const gt = useGT();
   const poll = useAtomValue(pendingRequests);
   const ecoUnavailable = poll._tag === "Success" && !poll.value.available;
@@ -177,7 +211,7 @@ export function EcoInvitePanel({ onSwitchToQr }: { onSwitchToQr?: (() => void) |
   };
   return (
     <div data-broadcast-private className="space-y-3">
-      <EcoPendingRequestsList />
+      <EcoPendingRequestsList onApproved={onApproved} />
       {ecoUnavailable ? (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/80 bg-muted/30 px-3 py-2.5 text-xs text-muted-foreground">
           <span>{gt`Eco is not running on this device. Start Eco to receive requests or create an Eco code.`}</span>
@@ -188,8 +222,7 @@ export function EcoInvitePanel({ onSwitchToQr }: { onSwitchToQr?: (() => void) |
           ) : null}
         </div>
       ) : null}
-      <p className="text-sm text-muted-foreground">{gt`From your other T4 device, open Add environment → Pair with Eco and send a request or enter this code.`}</p>
-      <div className="flex flex-col items-center gap-3 rounded-lg border p-4">
+      <div className="flex flex-col items-center gap-3">
         {invite ? (
           <code dir="ltr" className="select-all text-2xl font-semibold tracking-widest">
             {invite.code}
@@ -341,8 +374,7 @@ export function EcoPairForm({
   };
   const locked = operation !== null || disabled;
   return (
-    <div data-broadcast-private className="space-y-3 rounded-lg border p-4">
-      <h3 className="text-sm font-medium">{gt`Pair a new device with Eco`}</h3>
+    <div data-broadcast-private className="space-y-3">
       {waiting ? (
         <div role="status" className="flex flex-wrap items-center gap-3">
           <code dir="ltr" className="text-xl tracking-widest">
@@ -411,5 +443,82 @@ export function EcoPairForm({
         </p>
       ) : null}
     </div>
+  );
+}
+
+export function EcoHostRow({
+  host,
+  unpairAction,
+}: {
+  host: DesktopSshEnvironmentTarget;
+  unpairAction: ReactNode;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const broadcasting = useBroadcastModeEnabled();
+  const refreshHosts = useAtomRefresh(desktopSshHostsStateAtom);
+  const connect = useAtomCommand(connectSshEnvironment, { reportFailure: false });
+  const [busy, setBusy] = useState<"connect" | "remove" | null>(null);
+  const connectHost = async () => {
+    setBusy("connect");
+    const result = await connect({ target: host, label: "" });
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      toastManager.add({
+        type: "error",
+        title: gt`Connection failed`,
+        description: formatDesktopSshConnectionError(squashAtomCommandFailure(result), m),
+      });
+    }
+    setBusy(null);
+  };
+  const remove = async () => {
+    const confirmed = await requestConfirmDialog(
+      gt`Remove ${{ alias: host.alias }} from Eco on this device?`,
+      { variant: "destructive" },
+    );
+    if (!confirmed) return;
+    setBusy("remove");
+    try {
+      await callT4<void>("RemoveEcoHost", host.alias);
+      refreshHosts();
+    } catch (error) {
+      toastManager.add({
+        type: "error",
+        title: gt`Could not remove Eco host`,
+        description: String(error),
+      });
+    }
+    setBusy(null);
+  };
+  return (
+    <EnvironmentRow
+      kind="desktop"
+      label={host.alias}
+      subtitle={`${gt`Eco`} · ${formatDesktopSshTarget(host)}`}
+    >
+      <Button
+        variant="outline"
+        size="xs"
+        disabled={busy !== null || broadcasting}
+        onClick={() => void connectHost()}
+      >
+        {busy === "connect" ? gt`Connecting…` : gt`Connect`}
+      </Button>
+      {unpairAction}
+      <SharedTooltipTrigger
+        label={gt`Remove`}
+        render={
+          <Button
+            variant="ghost-destructive"
+            size="icon-xs"
+            aria-label={gt`Remove ${{ label: host.alias }}`}
+            disabled={busy !== null || broadcasting}
+            onClick={() => void remove()}
+          >
+            <Trash2Icon aria-hidden />
+          </Button>
+        }
+      />
+    </EnvironmentRow>
   );
 }

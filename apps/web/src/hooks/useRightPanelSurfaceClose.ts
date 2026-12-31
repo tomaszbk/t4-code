@@ -13,7 +13,9 @@ import { useThreadTerminalActions } from "../components/terminal/useThreadTermin
 import { useMessages } from "gt-react";
 
 import { useOwnerWindow } from "~/lib/ownerWindow";
+import { selectTerminalIdsRequiringCloseConfirmation } from "@t3tools/client-runtime/state/terminal";
 import { confirmTerminalClose } from "../lib/terminalCloseConfirm";
+import { useKnownTerminalSessions } from "../state/terminalSessions";
 import { focusPanelTerminalAfterClose } from "../lib/terminalFocus";
 import { readLocalApi } from "../localApi";
 import { readThreadPreviewState, setActivePreviewTab } from "../previewStateStore";
@@ -49,6 +51,10 @@ export function useRightPanelSurfaceClose(input: {
     AuthPreviewOperateScope,
   );
   const terminalActions = useThreadTerminalActions(threadRef);
+  const knownTerminalSessions = useKnownTerminalSessions({
+    environmentId: threadRef?.environmentId ?? null,
+    threadId: threadRef?.threadId ?? null,
+  });
   const storeCloseTerminal = useTerminalUiStateStore((state) => state.closeTerminal);
   const surfaces = useRightPanelStore(
     (state) => selectThreadRightPanelState(state.byThreadKey, threadRef).surfaces,
@@ -149,11 +155,16 @@ export function useRightPanelSurfaceClose(input: {
   const closeSurfaces = (toClose: readonly RightPanelSurface[]) => {
     if (!threadRef) return;
     closeAfterAgentBrowserConfirmation(toClose, () => {
-      const labels = readEnvironmentScope(threadRef.environmentId, AuthTerminalOperateScope)
-        ? toClose.flatMap((surface) =>
-            surface.kind === "terminal" ? surface.terminalIds.map(labelFor) : [],
-          )
+      const closingTerminalIds = readEnvironmentScope(
+        threadRef.environmentId,
+        AuthTerminalOperateScope,
+      )
+        ? toClose.flatMap((surface) => (surface.kind === "terminal" ? surface.terminalIds : []))
         : [];
+      const labels = selectTerminalIdsRequiringCloseConfirmation(
+        closingTerminalIds,
+        knownTerminalSessions,
+      ).map(labelFor);
       const [first, ...rest] = labels;
       if (first === undefined) {
         finishClose(toClose);
@@ -178,14 +189,22 @@ export function useRightPanelSurfaceClose(input: {
       finishClose([surface]);
       return;
     }
-    const otherLabels = surface.terminalIds
-      .filter((terminalId) => terminalId !== surface.activeTerminalId)
-      .map(labelFor);
-    void confirmTerminalClose([labelFor(surface.activeTerminalId), ...otherLabels], view).then(
-      (confirmed) => {
-        if (confirmed) finishClose([surface]);
-      },
-    );
+    const orderedTerminalIds = [
+      surface.activeTerminalId,
+      ...surface.terminalIds.filter((terminalId) => terminalId !== surface.activeTerminalId),
+    ];
+    const labels = selectTerminalIdsRequiringCloseConfirmation(
+      orderedTerminalIds,
+      knownTerminalSessions,
+    ).map(labelFor);
+    const [first, ...rest] = labels;
+    if (first === undefined) {
+      finishClose([surface]);
+      return;
+    }
+    void confirmTerminalClose([first, ...rest], view).then((confirmed) => {
+      if (confirmed) finishClose([surface]);
+    });
   });
   const closeOtherSurfaces = useStableCallback((surface: RightPanelSurface) =>
     closeSurfaces(surfaces.filter((entry) => entry.id !== surface.id)),

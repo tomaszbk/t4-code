@@ -335,6 +335,26 @@ func (u *t4Updater) Check(ctx context.Context) DesktopUpdateCheckResult {
 	return DesktopUpdateCheckResult{Checked: true, State: u.setStateLocked(next)}
 }
 
+func cleanRelaunchEnv(env []string) []string {
+	out := make([]string, 0, len(env))
+	for _, entry := range env {
+		if strings.HasPrefix(entry, "WEBKIT_DISABLE_DMABUF_RENDERER=") ||
+			strings.HasPrefix(entry, "__NV_DISABLE_EXPLICIT_SYNC=") {
+			continue
+		}
+		out = append(out, entry)
+	}
+	return out
+}
+
+func (u *t4Updater) downloadURL(version, file string) string {
+	const latestSuffix = "/releases/latest/download"
+	if strings.HasSuffix(u.feedBase, latestSuffix) && version != "" {
+		return strings.TrimSuffix(u.feedBase, latestSuffix) + "/releases/download/v" + version + "/" + file
+	}
+	return u.feedBase + "/" + file
+}
+
 func (u *t4Updater) failCheck(msg string) DesktopUpdateCheckResult {
 	u.mu.Lock()
 	defer u.mu.Unlock()
@@ -364,7 +384,7 @@ func (u *t4Updater) Download(ctx context.Context) DesktopUpdateActionResult {
 	next.ErrorContext = nil
 	next.CanRetry = false
 	u.setStateLocked(next)
-	url := u.feedBase + "/" + pkg.File
+	url := u.downloadURL(ver, pkg.File)
 	u.mu.Unlock()
 
 	dataDir, err := platform.DataDir()
@@ -563,7 +583,9 @@ func (u *t4Updater) Install(expectedVersion string) DesktopUpdateActionResult {
 		}
 		_ = os.RemoveAll(backupDest)
 		_ = os.Remove(archive)
-		_ = exec.Command(filepath.Join(appDir, "t4")).Start()
+		relaunch := exec.Command(filepath.Join(appDir, "t4"))
+		relaunch.Env = cleanRelaunchEnv(os.Environ())
+		_ = relaunch.Start()
 		if u.quit != nil {
 			go func() {
 				time.Sleep(250 * time.Millisecond)

@@ -25,6 +25,8 @@ import {
   revokeDevice,
   withUnansweredPlaces,
 } from "./accessMatrix.ts";
+import { groupEnvironmentDevices } from "./connection/environmentDevices.ts";
+import { RelayConnectionTarget } from "./connection/model.ts";
 import type { EnvironmentPresentation } from "./connection/presentation.ts";
 import { environmentAccessLists } from "./environmentAccess.ts";
 import { RemoteEnvironmentAuthTimeoutError } from "./rpc/http.ts";
@@ -91,6 +93,36 @@ const summary = (environments: AccessEnvironment[], deviceKey?: string | null) =
   ]);
 
 describe("access clients", () => {
+  it("keeps companion revocations distinct when an Eco computer also connects back", () => {
+    const environmentId = EnvironmentId.make("work");
+    const target = new RelayConnectionTarget({ environmentId, label: "Office" });
+    const host = { alias: "office", hostname: "192.168.1.40", port: 8443, username: null };
+    const rows = rowsOf([
+      environment("local", [
+        session("self", OWN, { current: true }),
+        session("return", undefined, {
+          client: { label: "T4 · OFFICE", deviceType: "desktop", ipAddress: "127.0.0.1" },
+        }),
+        session("phone", "phone", {
+          client: { label: "Phone", deviceType: "mobile", ipAddress: host.hostname },
+        }),
+        session("another", "other", {
+          client: { label: "Other PC", deviceType: "desktop", ipAddress: "127.0.0.1" },
+        }),
+      ]),
+    ]);
+    const grouped = groupEnvironmentDevices(
+      [{ target, profile: Option.none(), enabled: true }],
+      [host],
+      rows,
+    );
+    expect(grouped.available).toEqual([]);
+    expect(grouped.pairedByEnvironment.get(environmentId)?.places[0]?.sessions[0]?.sessionId).toBe(
+      "return",
+    );
+    expect(grouped.companions.map((device) => device.name).sort()).toEqual(["Other PC", "Phone"]);
+  });
+
   it("joins sessions by device key and keeps ones without a key apart", () => {
     expect(
       summary([

@@ -46,19 +46,10 @@ export type DefaultStoredSidebarRowLayout = Readonly<
 // Stored as "id" or "id:form". Spacers may repeat; every other item appears once.
 // T4 simplifies the default sidebar thread row to two compact lines.
 export const DEFAULT_STORED_SIDEBAR_ROW_LAYOUT: DefaultStoredSidebarRowLayout = {
-  top: ["projectIcon", "title", "spacer", "time"],
+  top: ["projectIcon", "projectName", "spacer", "time"],
   middle: [],
-  bottom: [
-    "projectName",
-    "environment:wide",
-    "spacer",
-    "terminals",
-    "subagents",
-    "pullRequest",
-    "issues",
-    "agents",
-  ],
-  hidden: ["branch:wide"],
+  bottom: ["title", "spacer", "agents"],
+  hidden: ["environment:wide", "branch:wide", "terminals", "subagents", "pullRequest", "issues"],
 };
 
 // Every client receives the layout in server settings, so it stays small.

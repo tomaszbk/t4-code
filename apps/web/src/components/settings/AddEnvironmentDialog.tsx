@@ -1,7 +1,7 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
 import { ChevronsLeftRightEllipsisIcon, PlusIcon, TerminalIcon } from "lucide-react";
-import { useAtomValue } from "@effect/atom-react";
+import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { T, useGT, useMessages, Var } from "gt-react";
 import type { DesktopDiscoveredSshHost, DesktopSshEnvironmentTarget } from "@t3tools/contracts/ipc";
@@ -17,6 +17,7 @@ import * as Option from "effect/Option";
 
 import { cn } from "../../lib/utils";
 import { formatDesktopSshTarget } from "./EnvironmentRow";
+import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { Input } from "../ui/input";
 import { CommandShortcut } from "../ui/command";
 import {
@@ -134,14 +135,16 @@ export function AddEnvironmentDialog({
   const [isAddingSavedBackend, setIsAddingSavedBackend] = useState(false);
   const [isEcoPairingBusy, setIsEcoPairingBusy] = useState(false);
   const savedBackendSessionRef = useRef(0);
-  const isSshDiscoveryActive = desktopBridge !== undefined && open && savedBackendMode === "ssh";
+  const showHostPicker = !isT4 || routeTarget !== null || prefill !== null;
+  const isSshDiscoveryActive =
+    showHostPicker && desktopBridge !== undefined && open && savedBackendMode === "ssh";
   const desktopSshHosts = useEnvironmentQuery(
     isSshDiscoveryActive ? desktopSshHostsStateAtom : null,
     useMessages(),
   );
   // The discovery atom is kept alive across dialog opens, so re-read SSH config
   // each time the SSH tab is shown; stale hosts stay visible while it refreshes.
-  const refreshDesktopSshHosts = desktopSshHosts.refresh;
+  const refreshDesktopSshHosts = useAtomRefresh(desktopSshHostsStateAtom);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- rereads desktop SSH config through the bridge each time the SSH tab is shown
   useEffect(() => {
     if (isSshDiscoveryActive) refreshDesktopSshHosts();
@@ -474,11 +477,13 @@ export function AddEnvironmentDialog({
           />
         </label>
       </div>
-      <div>
-        <span className="mt-1 block text-2xs text-muted-foreground">
-          <T>Paste a full pairing URL here to fill both fields automatically.</T>
-        </span>
-      </div>
+      {isT4 ? null : (
+        <div>
+          <span className="mt-1 block text-2xs text-muted-foreground">
+            <T>Paste a full pairing URL here to fill both fields automatically.</T>
+          </span>
+        </div>
+      )}
     </div>
   );
   const relayRouteOffer =
@@ -543,7 +548,13 @@ export function AddEnvironmentDialog({
         onClick={() => void handleAddSavedBackend()}
       >
         <PlusIcon className="size-3.5" />
-        {isAddingSavedBackend ? gt`Adding…` : routeTarget ? gt`Add route` : gt`Add environment`}
+        {isAddingSavedBackend
+          ? gt`Adding…`
+          : routeTarget
+            ? gt`Add route`
+            : isT4
+              ? gt`Connect`
+              : gt`Add environment`}
       </Button>
     </div>
   );
@@ -722,59 +733,66 @@ export function AddEnvironmentDialog({
     </div>
   );
 
+  const addLabel = isT4 ? gt`Connect to a computer` : gt`Add environment`;
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <SharedTooltipTrigger
         render={
           <DialogTrigger
             render={
-              <Button size="xs" variant="ghost-muted" aria-label={gt`Add environment`}>
+              <Button size="xs" variant="ghost-muted" aria-label={addLabel}>
                 <PlusIcon className="size-3" />
-                <span>
-                  <T>Add environment</T>
-                </span>
+                {isT4 ? (
+                  <>
+                    <span className="sm:hidden">{gt`Connect`}</span>
+                    <span className="hidden sm:inline">{addLabel}</span>
+                  </>
+                ) : (
+                  <span>{addLabel}</span>
+                )}
               </Button>
             }
           />
         }
-        label={
-          <>
-            <T>Add environment</T>
-          </>
-        }
+        label={addLabel}
       />
-      <DialogPopup className="max-h-[80dvh] sm:max-w-3xl">
+      <DialogPopup className={isT4 ? "max-h-[80dvh] sm:max-w-lg" : "max-h-[80dvh] sm:max-w-3xl"}>
         <DialogHeader>
           <DialogTitle>
             {routeTarget
               ? gt`Add a route to ${{ environment: routeTarget.label }}`
               : prefill
                 ? gt`Connect to ${{ environment: prefill.label }}`
-                : gt`Add Environment`}
+                : isT4
+                  ? addLabel
+                  : gt`Add Environment`}
           </DialogTitle>
-          <DialogDescription>
-            {routeTarget
-              ? gt`Pair this machine again over another address, such as its Tailscale name. It joins the existing routes instead of adding a second machine.`
-              : prefill
-                ? gt`Create a pairing code on ${{ environment: prefill.label }}, in its Environments → Pair device or with \`t3 auth pairing create\`, and enter it here.`
-                : gt`Connect to another computer.`}
-          </DialogDescription>
+          {!isT4 || routeTarget || prefill ? (
+            <DialogDescription>
+              {routeTarget
+                ? gt`Pair this machine again over another address, such as its Tailscale name. It joins the existing routes instead of adding a second machine.`
+                : prefill
+                  ? gt`Enter the pairing code from ${{ environment: prefill.label }}.`
+                  : gt`Connect to another computer.`}
+            </DialogDescription>
+          ) : null}
         </DialogHeader>
         <DialogPanel>
           <div className="space-y-4">
             {isT4 && desktopBridge ? (
-              <div className="grid grid-cols-2 gap-3">
-                {renderConnectionModeCard({
-                  mode: "ssh",
-                  title: gt`Pair with Eco`,
-                  description: gt`Send a request or enter an Eco code.`,
-                })}
-                {renderConnectionModeCard({
-                  mode: "remote",
-                  title: gt`QR code`,
-                  description: gt`Scan a QR code or enter pairing details.`,
-                })}
-              </div>
+              <ToggleGroup
+                aria-label={gt`Pairing method`}
+                value={[savedBackendMode]}
+                disabled={isAddingSavedBackend || isEcoPairingBusy}
+                onValueChange={([value]) => {
+                  if (value !== "ssh" && value !== "remote") return;
+                  onErrorChange(null);
+                  setSavedBackendMode(value);
+                }}
+              >
+                <Toggle value="ssh">{gt`Eco`}</Toggle>
+                <Toggle value="remote">{gt`QR code`}</Toggle>
+              </ToggleGroup>
             ) : desktopBridge ? (
               <div className="grid gap-3 sm:grid-cols-2">
                 {renderConnectionModeCard({

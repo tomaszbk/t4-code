@@ -76,3 +76,29 @@ func TestUpdaterSignedFeedCheckAndDownload(t *testing.T) {
 		t.Fatal("expected tampered signature to fail")
 	}
 }
+
+func TestUpdaterDownloadURLPinsVersionOnGitHubLatestFeed(t *testing.T) {
+	u := newT4Updater(nil, nil)
+	got := u.downloadURL("0.5.11", "T4-mac.zip")
+	want := "https://github.com/tomaszbk/t4-code/releases/download/v0.5.11/T4-mac.zip"
+	if got != want {
+		t.Fatalf("downloadURL = %q, want %q", got, want)
+	}
+	u.feedBase = "http://127.0.0.1:8080"
+	if got := u.downloadURL("0.5.11", "T4-mac.zip"); got != "http://127.0.0.1:8080/T4-mac.zip" {
+		t.Fatalf("custom feedBase downloadURL = %q", got)
+	}
+}
+
+func TestCleanRelaunchEnvStripsWebKitOverrides(t *testing.T) {
+	in := []string{
+		"WAYLAND_DISPLAY=wayland-1",
+		"WEBKIT_DISABLE_DMABUF_RENDERER=1",
+		"__NV_DISABLE_EXPLICIT_SYNC=1",
+		"HOME=/home/tzbk",
+	}
+	got := cleanRelaunchEnv(in)
+	if len(got) != 2 || got[0] != "WAYLAND_DISPLAY=wayland-1" || got[1] != "HOME=/home/tzbk" {
+		t.Fatalf("cleanRelaunchEnv = %v", got)
+	}
+}

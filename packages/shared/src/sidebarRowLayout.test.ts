@@ -9,7 +9,7 @@ describe("sidebarRowLayoutProblem", () => {
     [
       {
         ...DEFAULT_STORED_SIDEBAR_ROW_LAYOUT,
-        top: ["projectIcon", "title:bold", "spacer", "time"],
+        bottom: ["title:bold", "spacer", "agents"],
       },
       'not "bold"',
     ],
@@ -17,12 +17,20 @@ describe("sidebarRowLayoutProblem", () => {
     [
       {
         ...DEFAULT_STORED_SIDEBAR_ROW_LAYOUT,
-        top: ["projectIcon", "spacer", "time"],
-        hidden: ["title", "branch:wide"],
+        bottom: ["spacer", "agents"],
+        hidden: [
+          "title",
+          "environment:wide",
+          "branch:wide",
+          "terminals",
+          "subagents",
+          "pullRequest",
+          "issues",
+        ],
       },
       "title cannot",
     ],
-    [{ ...DEFAULT_STORED_SIDEBAR_ROW_LAYOUT, hidden: [] }, "Missing: branch"],
+    [{ ...DEFAULT_STORED_SIDEBAR_ROW_LAYOUT, hidden: [] }, "Missing: environment"],
     [{ ...DEFAULT_STORED_SIDEBAR_ROW_LAYOUT, middle: Array(7).fill("spacer") }, "at most 6"],
   ])("refuses %j", (layout, problem) => {
     expect(sidebarRowLayoutProblem(layout)).toContain(problem);

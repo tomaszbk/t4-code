@@ -321,3 +321,21 @@ export function applyTerminalMetadataStreamEvent(
   );
   return [...next, event.terminal];
 }
+
+/**
+ * Only terminals with a known session confirming no active subprocess may close without
+ * confirmation. When metadata is unavailable (`null`) or an individual terminal is absent
+ * from known sessions (for example while still syncing), keep confirmation conservatively.
+ */
+export function selectTerminalIdsRequiringCloseConfirmation(
+  terminalIds: readonly string[],
+  knownSessions: ReadonlyArray<KnownTerminalSession> | null,
+): string[] {
+  if (knownSessions === null) return [...terminalIds];
+  const byId = new Map(knownSessions.map((session) => [session.target.terminalId, session.state]));
+  return terminalIds.filter((terminalId) => {
+    const state = byId.get(terminalId);
+    if (state === undefined) return true;
+    return state.status !== "exited" && state.hasRunningSubprocess;
+  });
+}

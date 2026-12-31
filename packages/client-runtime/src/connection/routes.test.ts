@@ -6,11 +6,13 @@ import type { M } from "gt-i18n";
 
 import {
   BearerConnectionProfile,
+  SshConnectionProfile,
   type ConnectionCatalogEntry,
   type ConnectionRoute,
 } from "./catalog.ts";
 import { pullRequestRoutingConnectionKey } from "./pullRequestRoutingPermissions.ts";
-import { BearerConnectionTarget, RelayConnectionTarget } from "./model.ts";
+import { groupEnvironmentDevices } from "./environmentDevices.ts";
+import { BearerConnectionTarget, RelayConnectionTarget, SshConnectionTarget } from "./model.ts";
 import {
   connectionRouteId,
   connectionRouteKind,
@@ -66,6 +68,66 @@ function learned(id: string, httpBaseUrl: string): ConnectionRoute {
 }
 
 describe("connection routes", () => {
+  it("matches Eco aliases and alternate routes without hiding a second computer behind the same IP", () => {
+    const id = { environmentId: ENVIRONMENT_ID, label: "Renamed", connectionId: "ssh" };
+    const target = { alias: "work", hostname: "192.168.1.10", port: 8443, username: null };
+    const route = {
+      target: new SshConnectionTarget(id),
+      profile: Option.some(new SshConnectionProfile({ ...id, target })),
+    };
+    const second = { ...target, alias: "home", port: 18443 };
+    const saved = { ...LAN, enabled: true, alternateRoutes: [route] };
+    const grouped = groupEnvironmentDevices([saved], [target, second], []);
+    expect(grouped.available).toEqual([second]);
+    expect(grouped.ecoByEnvironment.get(ENVIRONMENT_ID)).toEqual(target);
+    const renamed = { ...target, alias: "office" };
+    expect(groupEnvironmentDevices([saved], [renamed], []).available).toEqual([]);
+    expect(groupEnvironmentDevices([{ ...LAN, enabled: true }], [renamed], []).available).toEqual(
+      [],
+    );
+    const moved = { ...target, alias: "WORK", hostname: "192.168.1.12" };
+    expect(groupEnvironmentDevices([saved], [moved], []).available).toEqual([]);
+
+    // A weak label match on a different port must never overwrite an exact route match
+    // or hide a second Eco host sharing the same IP.
+    const officeId = { environmentId: ENVIRONMENT_ID, label: "Office", connectionId: "ssh-first" };
+    const first = { alias: "first", hostname: "192.168.1.10", port: 8443, username: null };
+    const secondOffice = { alias: "office", hostname: "192.168.1.10", port: 18443, username: null };
+    const savedOffice: ConnectionCatalogEntry = {
+      target: new SshConnectionTarget(officeId),
+      profile: Option.some(new SshConnectionProfile({ ...officeId, target: first })),
+      enabled: true,
+      alternateRoutes: [],
+    };
+    const groupedOffice = groupEnvironmentDevices([savedOffice], [first, secondOffice], []);
+    expect(groupedOffice.ecoByEnvironment.get(ENVIRONMENT_ID)).toEqual(first);
+    expect(groupedOffice.available).toEqual([secondOffice]);
+    // Same guarantee regardless of input order of Eco hosts.
+    const groupedReversed = groupEnvironmentDevices([savedOffice], [secondOffice, first], []);
+    expect(groupedReversed.ecoByEnvironment.get(ENVIRONMENT_ID)).toEqual(first);
+    expect(groupedReversed.available).toEqual([secondOffice]);
+
+    // An environment with two saved Eco routes claims both without showing a duplicate Connect row.
+    const lanHost = { alias: "lan", hostname: "192.168.1.2", port: 8443, username: null };
+    const vpnHost = { alias: "vpn", hostname: "100.80.1.2", port: 8443, username: null };
+    const lanId = { environmentId: ENVIRONMENT_ID, label: "Work", connectionId: "ssh-lan" };
+    const vpnId = { environmentId: ENVIRONMENT_ID, label: "Work", connectionId: "ssh-vpn" };
+    const savedDual: ConnectionCatalogEntry = {
+      target: new SshConnectionTarget(lanId),
+      profile: Option.some(new SshConnectionProfile({ ...lanId, target: lanHost })),
+      enabled: true,
+      alternateRoutes: [
+        {
+          target: new SshConnectionTarget(vpnId),
+          profile: Option.some(new SshConnectionProfile({ ...vpnId, target: vpnHost })),
+        },
+      ],
+    };
+    const groupedDual = groupEnvironmentDevices([savedDual], [lanHost, vpnHost], []);
+    expect(groupedDual.ecoByEnvironment.get(ENVIRONMENT_ID)).toEqual(lanHost);
+    expect(groupedDual.available).toEqual([]);
+  });
+
   it("knows which addresses reach the same machine on every network", () => {
     const tailnetIp = direct("ts-ip", "http://100.101.102.103:3773/");
     const profile = Option.getOrThrow(tailnetIp.profile) as BearerConnectionProfile;

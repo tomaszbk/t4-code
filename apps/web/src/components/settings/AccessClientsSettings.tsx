@@ -1,3 +1,4 @@
+import { groupEnvironmentDevices } from "@t3tools/client-runtime/connection";
 import { hasCloudPublicConfig } from "~/cloud/publicConfig";
 import { useAtomValue } from "@effect/atom-react";
 import {
@@ -26,6 +27,7 @@ import {
   type LucideIcon,
   MonitorIcon,
   LinkIcon,
+  UnlinkIcon,
   SmartphoneIcon,
   TabletIcon,
   Trash2Icon,
@@ -48,8 +50,8 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { textDirection } from "../../textDirection";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { CloudEnvironmentConnectRows } from "../cloud/CloudEnvironmentConnectList";
-import { isT4 } from "../../wailsBridge";
-import { EcoInvitePanel } from "./EcoPairingControls";
+import { isPhone, isT4 } from "../../wailsBridge";
+import { EcoHostRow, EcoInvitePanel } from "./EcoPairingControls";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { Button } from "../ui/button";
 import {
@@ -72,7 +74,10 @@ import {
 import { formatAccessTimestamp } from "./ConnectionsSettings.logic";
 import { CloudRemoteEnvironmentRows } from "./SavedEnvironmentRows";
 import { accessEnvironmentsAtom } from "./accessEnvironments";
-import { ITEM_ROW_CLASSNAME } from "./itemRows";
+import { EnvironmentRow } from "./EnvironmentRow";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { desktopSshHostsStateAtom } from "~/state/desktopSshHosts";
+import { useEnvironmentQuery } from "~/state/query";
 import { settingsScopeEnvironmentLabel } from "./settingsScopeAxis";
 
 const DEVICE_ICONS: Record<AccessClientRow["deviceType"], LucideIcon> = {
@@ -138,12 +143,17 @@ export function PairDeviceAction(
     );
   };
   const first = writable[0];
-  const label = (
-    <>
-      <LinkIcon aria-hidden />
-      {gt`Pair device`}
-    </>
-  );
+  const label =
+    isT4 &&
+    !isPhone &&
+    props.primaryEnvironmentId &&
+    props.environmentId === props.primaryEnvironmentId
+      ? gt`Pair this computer`
+      : gt`Pair device`;
+  const close = () => {
+    setMode(null);
+    setPairing(null);
+  };
   const showQr = () => {
     setMode("qr");
     if (!pairing && first && writable.length === 1) void pair(first);
@@ -156,20 +166,19 @@ export function PairDeviceAction(
         disabled={(!isT4 && !first) || broadcasting}
         onClick={() => (isT4 ? setMode("eco") : showQr())}
       >
-        {label}
+        <LinkIcon aria-hidden />
+        <span className="sm:hidden">{gt`Pair device`}</span>
+        <span className="hidden sm:inline">{label}</span>
       </Button>
       <Dialog
         open={mode !== null && !broadcasting}
         onOpenChange={(open) => {
-          if (!open) {
-            setMode(null);
-            setPairing(null);
-          }
+          if (!open) close();
         }}
       >
         <DialogPopup>
           <DialogHeader>
-            <DialogTitle>{gt`Pair device`}</DialogTitle>
+            <DialogTitle>{label}</DialogTitle>
             {isT4 ? (
               <ToggleGroup
                 aria-label={gt`Pairing method`}
@@ -190,7 +199,7 @@ export function PairDeviceAction(
           <DialogPanel>
             {isT4 && mode !== null ? (
               <div hidden={mode !== "eco"}>
-                <EcoInvitePanel onSwitchToQr={first ? showQr : undefined} />
+                <EcoInvitePanel onSwitchToQr={first ? showQr : undefined} onApproved={close} />
               </div>
             ) : null}
             {mode !== "qr" ? null : pairing?.credential ? (
@@ -303,11 +312,11 @@ function PairingCode(
   );
 }
 
-export function PairedDeviceRows(props: {
+export function useEnvironmentDevices(props: {
   readonly environmentId: EnvironmentId | null;
   readonly primaryEnvironmentId: EnvironmentId | null;
   readonly savedEnvironments: ReadonlyArray<EnvironmentPresentation>;
-  readonly showEmpty?: boolean;
+  readonly map: boolean;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -317,116 +326,139 @@ export function PairedDeviceRows(props: {
   const nowMs = Date.parse(`${useNowMinute()}:00Z`);
   const broadcasting = useBroadcastModeEnabled();
   const [step, setStep] = useState<RevokeStep | null>(null);
-  const devices = buildAccessClientRows(environments, deviceKey, nowMs, m)
-    .filter((row) => row.kind === "device")
-    .map((row) => {
-      const device = deviceRevocation(row, environments, deviceKey);
-      const revocableSessionPlace =
-        device === null
-          ? row.places.find(
-              (candidate) =>
-                candidate.environment.canWrite &&
-                candidate.environment.read === "ready" &&
-                candidate.sessions.length > 0,
-            )
-          : undefined;
-      return { row, device, revocableSessionPlace };
-    });
-  const { primaryEnvironmentId, savedEnvironments, showEmpty = true } = props;
-  if (!devices.length)
-    return showEmpty ? (
-      <CloudRemoteEnvironmentRows
-        primaryEnvironmentId={primaryEnvironmentId}
-        savedEnvironments={savedEnvironments}
-      />
-    ) : null;
+  const discovery = useEnvironmentQuery(isT4 ? desktopSshHostsStateAtom : null, m);
+  const access = buildAccessClientRows(environments, deviceKey, nowMs, m);
+  const { primaryEnvironmentId, savedEnvironments, map } = props;
+  const { ecoByEnvironment, available, pairedByEnvironment, pairedByHost, companions } =
+    groupEnvironmentDevices(
+      isT4 ? savedEnvironments.map(({ entry }) => entry) : [],
+      discovery.data ?? [],
+      isT4 ? access : access.filter((row) => row.kind === "device"),
+    );
   const formatDate = (iso: string) => formatAccessTimestamp(iso, timestampFormat);
-  return (
-    <>
-      {devices.map(({ row, device, revocableSessionPlace }) => {
-        const Icon = DEVICE_ICONS[row.deviceType];
-        const live = row.places.some(({ sessions }) => sessions.some(isClientSessionLive));
-        const latest = row.places.reduce((a, b) =>
-          (a.sessions[0]?.lastConnectedAt ?? "") >= (b.sessions[0]?.lastConnectedAt ?? "") ? a : b,
-        );
-        const remove =
-          device && device.targets.length > 0
-            ? () => {
-                const signsBackIn = row.places.some(
-                  ({ approved, sessions }) =>
-                    approved !== null || sessions.some(isConnectClientSession),
-                );
-                const kept = [...device.locked, ...device.unknown];
-                const message = [
-                  gt`This device will be signed out of ${{ environments: device.targets.map(({ label }) => label).join(", ") }}.`,
-                  kept.length > 0
-                    ? gt`It may keep access to ${{ environments: kept.map(({ label }) => label).join(", ") }}.`
-                    : null,
-                  signsBackIn &&
-                  device.targets.some(({ approvalRequired }) => approvalRequired !== true)
-                    ? gt`Where device approval is off, it can sign back in through T3 Connect.`
-                    : null,
-                ]
-                  .filter(Boolean)
-                  .join("\n\n");
-                setStep({
-                  title: gt`Unpair ${{ name: row.name }}?`,
-                  message,
-                  confirm: gt`Unpair`,
-                  ...offerApproval(device.targets, signsBackIn, m),
-                  failed: false,
-                  run: deviceRevokeRun(device, device.targets, m),
-                });
-              }
-            : revocableSessionPlace
-              ? () => {
-                  setStep({
-                    ...sessionRevocationCopy(revocableSessionPlace, deviceKey, formatDate, m),
-                    ...offerApproval(
-                      [revocableSessionPlace.environment],
-                      isConnectClientSession(revocableSessionPlace.sessions[0]!),
-                      m,
-                    ),
-                    confirm: gt`Unpair`,
-                    failed: false,
-                    run: sessionRevokeRun(revocableSessionPlace, m),
-                  });
-                }
-              : undefined;
-        return (
-          <div key={row.key} className={ITEM_ROW_CLASSNAME} data-broadcast-private>
-            <div className="flex items-center gap-3">
-              <Icon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-              <div className="min-w-0 flex-1">
-                <div dir="auto" className="truncate text-sm font-medium">
-                  {row.name}
-                </div>
-                <div className="text-xs text-muted-foreground">
-                  {live ? gt`Connected now` : accessPlaceLabel(latest, nowMs, m)}
-                </div>
-              </div>
-              {remove ? (
-                <Button
-                  variant="ghost-destructive"
-                  size="icon-xs"
-                  disabled={broadcasting}
-                  aria-label={gt`Unpair ${{ name: row.name }}`}
-                  onClick={remove}
-                >
-                  <Trash2Icon aria-hidden />
-                </Button>
-              ) : null}
+  const unpair = (row: AccessClientRow | undefined, merged: boolean) => {
+    if (!row) return null;
+    const device = deviceRevocation(row, environments, deviceKey);
+    const revocableSessionPlace =
+      device === null
+        ? row.places.find(
+            (candidate) =>
+              candidate.environment.canWrite &&
+              candidate.environment.read === "ready" &&
+              candidate.sessions.length > 0,
+          )
+        : undefined;
+    const remove =
+      device && device.targets.length > 0
+        ? () => {
+            const signsBackIn = row.places.some(
+              ({ approved, sessions }) =>
+                approved !== null || sessions.some(isConnectClientSession),
+            );
+            const kept = [...device.locked, ...device.unknown];
+            const message = [
+              gt`This device will be signed out of ${{ environments: device.targets.map(({ label }) => label).join(", ") }}.`,
+              kept.length > 0
+                ? gt`It may keep access to ${{ environments: kept.map(({ label }) => label).join(", ") }}.`
+                : null,
+              signsBackIn &&
+              device.targets.some(({ approvalRequired }) => approvalRequired !== true)
+                ? gt`Where device approval is off, it can sign back in through T3 Connect.`
+                : null,
+            ]
+              .filter(Boolean)
+              .join("\n\n");
+            setStep({
+              title: gt`Unpair ${{ name: row.name }}?`,
+              message,
+              confirm: gt`Unpair`,
+              ...offerApproval(device.targets, signsBackIn, m),
+              failed: false,
+              run: deviceRevokeRun(device, device.targets, m),
+            });
+          }
+        : revocableSessionPlace
+          ? () => {
+              setStep({
+                ...sessionRevocationCopy(revocableSessionPlace, deviceKey, formatDate, m),
+                ...offerApproval(
+                  [revocableSessionPlace.environment],
+                  isConnectClientSession(revocableSessionPlace.sessions[0]!),
+                  m,
+                ),
+                confirm: gt`Unpair`,
+                failed: false,
+                run: sessionRevokeRun(revocableSessionPlace, m),
+              });
+            }
+          : undefined;
+    if (!remove) return null;
+    const label = gt`Unpair ${{ name: row.name }}`;
+    return (
+      <SharedTooltipTrigger
+        label={label}
+        render={
+          <Button
+            variant="ghost-destructive"
+            size="icon-xs"
+            disabled={broadcasting}
+            aria-label={label}
+            onClick={remove}
+          >
+            {merged ? <UnlinkIcon aria-hidden /> : <Trash2Icon aria-hidden />}
+          </Button>
+        }
+      />
+    );
+  };
+  const empty = !isT4 && !companions.length;
+  return {
+    savedRowProps: (id: EnvironmentId) => ({
+      ecoHost: ecoByEnvironment.get(id),
+      unpairAction: unpair(pairedByEnvironment.get(id), true),
+    }),
+    rows: (
+      <>
+        {available.map((host) => (
+          <EcoHostRow
+            key={host.alias}
+            host={host}
+            unpairAction={unpair(pairedByHost.get(host.alias), true)}
+          />
+        ))}
+        {companions.map((row) => {
+          const live = row.places.some(({ sessions }) => sessions.some(isClientSessionLive));
+          const latest = row.places.reduce((a, b) =>
+            (a.sessions[0]?.lastConnectedAt ?? "") >= (b.sessions[0]?.lastConnectedAt ?? "")
+              ? a
+              : b,
+          );
+          return (
+            <div key={row.key} data-broadcast-private>
+              <EnvironmentRow
+                kind="desktop"
+                icon={DEVICE_ICONS[row.deviceType]}
+                label={row.name}
+                subtitle={live ? gt`Connected now` : accessPlaceLabel(latest, nowMs, m)}
+              >
+                {unpair(row, false)}
+              </EnvironmentRow>
             </div>
-          </div>
-        );
-      })}
-      {showEmpty && hasCloudPublicConfig() ? (
-        <CloudEnvironmentConnectRows
-          primaryEnvironmentId={primaryEnvironmentId}
-          savedEnvironments={savedEnvironments}
-        />
-      ) : null}
-      <AccessRevokeDialog step={step} onStep={setStep} />
-    </>
-  );
+          );
+        })}
+        {map ? null : empty ? (
+          <CloudRemoteEnvironmentRows
+            primaryEnvironmentId={primaryEnvironmentId}
+            savedEnvironments={savedEnvironments}
+          />
+        ) : hasCloudPublicConfig() ? (
+          <CloudEnvironmentConnectRows
+            primaryEnvironmentId={primaryEnvironmentId}
+            savedEnvironments={savedEnvironments}
+          />
+        ) : null}
+        <AccessRevokeDialog step={step} onStep={setStep} />
+      </>
+    ),
+  };
 }
