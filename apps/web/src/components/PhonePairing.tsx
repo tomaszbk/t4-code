@@ -11,7 +11,6 @@ import { APP_DISPLAY_NAME } from "~/branding";
 import { connectPairing as connectPairingAtom } from "~/connection/onboarding";
 
 import { useAtomCommand } from "../state/use-atom-command";
-import { CommandBlock } from "./CommandBlock";
 import { parsePairingUrlFields } from "./settings/ConnectionsSettings.logic";
 import { type PairingFields, ScanPairingQr } from "./settings/ScanPairingQr";
 import { Button } from "./ui/button";
@@ -46,7 +45,7 @@ export function PhonePairing() {
   const pairLink = () => {
     const fields = parsePairingUrlFields(readPairingAppLink(link.trim()) ?? link);
     if (fields) void pair(fields);
-    else setError(gt`Paste the whole link that t3 pair shows.`);
+    else setError(gt`Paste the pairing link from Settings → Connections on your computer.`);
   };
 
   return (
@@ -58,19 +57,18 @@ export function PhonePairing() {
         <Empty className="flex-1">
           <EmptyHeader>
             <EmptyTitle>
-              <T>No computer connected</T>
+              <T>Connect to your computer</T>
             </EmptyTitle>
             <EmptyDescription>
-              <T>Your agents run on your computer.</T>
+              <T>
+                Open Settings → Connections on your computer and scan the QR code. Other linked
+                computers connect automatically.
+              </T>
             </EmptyDescription>
           </EmptyHeader>
           <EmptyContent className="items-stretch text-left">
-            <p>
-              <T>Run on your computer:</T>
-            </p>
-            <CommandBlock command="t3 pair" />
             <ScanPairingQr
-              className="mt-3 w-full"
+              className="w-full"
               disabled={pairing}
               onScan={(fields) => void pair(fields)}
             />
