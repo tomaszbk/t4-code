@@ -20,7 +20,7 @@ int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
-        NSWindow *w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 90, 60) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:YES];
+        NSWindow *w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 90, 60) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
         w.releasedWhenClosed = NO;
         w.toolbar = [[NSToolbar alloc] initWithIdentifier:@"prueba"];
         Delegado *delegado = [Delegado new];
@@ -60,6 +60,31 @@ int main(void) {
         a.draggingSourceOperationMask = NSDragOperationMove;
         assert([destino draggingEntered:d] == NSDragOperationNone && !t4_mac_arrastran());
         [a.draggingPasteboard releaseGlobally];
+
+        // Botón derecho sobre la ventana de Blood: pasa a origen arriba-izquierda y se entrega una sola vez.
+        assert(!t4_mac_derecho());
+        NSEvent *der = [NSEvent mouseEventWithType:NSEventTypeRightMouseDown location:NSMakePoint(24.5, 15.0)
+            modifierFlags:0 timestamp:1.0 windowNumber:w.windowNumber context:nil eventNumber:1 clickCount:1 pressure:1.0];
+        assert(mirar_clic(der) == nil);
+        uint64_t pack = t4_mac_derecho();
+        assert((pack & (1ULL << 63)) != 0 && (pack & (1ULL << 62)) == 0);
+        double esperado_y = w.contentView.bounds.size.height - 15.0;
+        assert(((pack >> 32) & 0x3fffffffULL) == (uint64_t)(24.5 * 16.0) && (pack & 0xffffffffULL) == (uint64_t)(esperado_y * 16.0));
+        assert(!t4_mac_derecho());
+
+        // Sobre un control nativo (como una vista web alojada) no se intercepta.
+        NSTextField *nativo = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 40, 30)];
+        [w.contentView addSubview:nativo];
+        NSEvent *enNativo = [NSEvent mouseEventWithType:NSEventTypeRightMouseDown location:NSMakePoint(10.0, 10.0)
+            modifierFlags:0 timestamp:2.0 windowNumber:w.windowNumber context:nil eventNumber:2 clickCount:1 pressure:1.0];
+        assert(mirar_clic(enNativo) == enNativo && !t4_mac_derecho());
+
+        // En un panel flotante (como el selector de carpetas) tampoco se intercepta.
+        NSPanel *pnl = [[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, 80, 60) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:YES];
+        pnl.releasedWhenClosed = NO;
+        NSEvent *enPanel = [NSEvent mouseEventWithType:NSEventTypeRightMouseDown location:NSMakePoint(10.0, 10.0)
+            modifierFlags:0 timestamp:3.0 windowNumber:pnl.windowNumber context:nil eventNumber:3 clickCount:1 pressure:1.0];
+        assert(mirar_clic(enPanel) == enPanel && !t4_mac_derecho());
         puts("OK");
     }
     return 0;

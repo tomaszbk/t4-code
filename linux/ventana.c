@@ -28,6 +28,7 @@ uint64_t t4_mac_por_adjuntar(const uint8_t *en, uint64_t largo, uint8_t *sale, u
 int32_t t4_mac_copiar_archivo(const uint8_t *ruta, uint64_t largo, int32_t descargado);
 uint64_t t4_mac_soltado(uint8_t *sale, uint64_t entra);
 int32_t t4_mac_arrastran(void);
+uint64_t t4_mac_derecho(void);
 
 // Los números de los pedidos en los protocolos xdg-shell y xdg-decoration.
 enum { TOP_MENU = 4, TOP_MOVER = 5, TOP_ESTIRAR = 6, TOP_AGRANDAR = 9, TOP_ACHICAR = 10, TOP_MINIMIZAR = 13, DECO_MODO = 1 };
@@ -43,6 +44,7 @@ typedef void (*Oyente)(void);
 static struct wl_proxy *ventana, *asiento;
 static bool agrandada, completa, libre;
 static double ancho, alto, x, y;
+static wl_fixed_t ultimo_fx, ultimo_fy;
 // Un botón apretado en el encabezado, que todavía puede ser un clic.
 static bool apretado;
 static uint32_t serie, clic_en;
@@ -69,6 +71,8 @@ static uint32_t borde_en(double px, double py) {
 }
 
 static void entrar(void *d, struct wl_pointer *p, uint32_t s, struct wl_surface *sf, wl_fixed_t px, wl_fixed_t py) {
+    ultimo_fx = px;
+    ultimo_fy = py;
     x = wl_fixed_to_double(px);
     y = wl_fixed_to_double(py);
     puntero_de_blood->enter(d, p, s, sf, px, py);
@@ -81,6 +85,8 @@ static void salir(void *d, struct wl_pointer *p, uint32_t s, struct wl_surface *
 }
 
 static void moverse(void *d, struct wl_pointer *p, uint32_t t, wl_fixed_t px, wl_fixed_t py) {
+    ultimo_fx = px;
+    ultimo_fy = py;
     x = wl_fixed_to_double(px);
     y = wl_fixed_to_double(py);
     double dx = x - apretado_x, dy = y - apretado_y;
@@ -94,9 +100,28 @@ static void moverse(void *d, struct wl_pointer *p, uint32_t t, wl_fixed_t px, wl
     puntero_de_blood->motion(d, p, t, px, py);
 }
 
+static uint64_t clic_derecho;
+
+static uint64_t empaquetar_derecho(double px, double py, bool ya_escena) {
+    if (px < 0.0) px = 0.0;
+    if (py < 0.0) py = 0.0;
+    uint64_t x16 = (uint64_t)(px * 16.0 + 0.5);
+    uint64_t y16 = (uint64_t)(py * 16.0 + 0.5);
+    if (x16 > 0x3fffffffULL) x16 = 0x3fffffffULL;
+    if (y16 > 0xffffffffULL) y16 = 0xffffffffULL;
+    return (1ULL << 63) | (ya_escena ? (1ULL << 62) : 0ULL) | (x16 << 32) | y16;
+}
+
+uint64_t t4_mac_derecho(void) {
+    uint64_t d = clic_derecho;
+    clic_derecho = 0;
+    return d;
+}
+
 static void tocar(void *d, struct wl_pointer *p, uint32_t s, uint32_t t, uint32_t boton, uint32_t estado) {
     bool baja = estado == WL_POINTER_BUTTON_STATE_PRESSED;
     if (!baja && boton == BOTON_IZQUIERDO) apretado = false;
+    bool menu_barra = baja && boton == BOTON_DERECHO && ventana && asiento && libre && !completa && y >= 0 && y < ENCABEZADO;
     if (baja && ventana && asiento) {
         uint32_t version = wl_proxy_get_version(ventana), borde = borde_en(x, y);
         if (boton == BOTON_IZQUIERDO && borde) {
@@ -120,6 +145,11 @@ static void tocar(void *d, struct wl_pointer *p, uint32_t s, uint32_t t, uint32_
                 }
             }
         }
+    }
+    // Blood 0.0.28 ignora BOTON_DERECHO en Wayland. Se anota el punto y se avisa el movimiento para despertar el bucle.
+    if (baja && boton == BOTON_DERECHO && !menu_barra && x >= 0 && y >= 0) {
+        clic_derecho = empaquetar_derecho(x, y, false);
+        puntero_de_blood->motion(d, p, t, ultimo_fx, ultimo_fy);
     }
     puntero_de_blood->button(d, p, s, t, boton, estado);
 }
@@ -232,6 +262,7 @@ static const char *const NOMBRES[CUANTOS] = {
 };
 static xcb_atom_t atomos[CUANTOS];
 static xcb_window_t ventana_x11, origen_x11;
+static uint16_t x11_ancho, x11_alto;
 
 static void anunciarse(xcb_connection_t *c, xcb_window_t w) {
     if (!atomos[AWARE]) {
@@ -273,7 +304,19 @@ static bool trae_archivos(xcb_connection_t *c, const uint32_t *d) {
 
 static void mirar_x11(xcb_connection_t *c, const xcb_generic_event_t *e) {
     int tipo = e->response_type & 0x7f;
-    if (tipo == XCB_MAP_NOTIFY) {
+    if (tipo == XCB_CONFIGURE_NOTIFY) {
+        const xcb_configure_notify_event_t *cfg = (const void *)e;
+        if (ventana_x11 && cfg->window == ventana_x11) { x11_ancho = cfg->width; x11_alto = cfg->height; }
+    } else if (tipo == XCB_BUTTON_PRESS) {
+        const xcb_button_press_event_t *bp = (const void *)e;
+        if (ventana_x11 && bp->event == ventana_x11 && bp->detail == 3 && bp->event_x >= 0 && bp->event_y >= 0) {
+            if (x11_ancho > 0 && x11_alto > 0 && ancho > 0 && alto > 0) {
+                clic_derecho = empaquetar_derecho((double)bp->event_x * ancho / (double)x11_ancho, (double)bp->event_y * alto / (double)x11_alto, true);
+            } else {
+                clic_derecho = empaquetar_derecho((double)bp->event_x, (double)bp->event_y, false);
+            }
+        }
+    } else if (tipo == XCB_MAP_NOTIFY) {
         const xcb_map_notify_event_t *m = (const void *)e;
         // Freefall escucha con otra conexión la ventana de otro programa. La de T4 lleva el número de esta.
         const xcb_setup_t *s = xcb_get_setup(c);

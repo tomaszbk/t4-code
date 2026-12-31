@@ -138,6 +138,23 @@ test "clic derecho en una página y en un hilo" {
     }
 }
 
+test "clic derecho en un enlace de una lista con la ayuda abierta abre el menú y esconde la ayuda" {
+    provide { std.sys.Host } {
+        let url = "https://grid.example.com/d/01MB3SNSB5KY1EVKGF39FR85YC/view"
+        let b = con_respuesta("Resumen:\n\n- **Link final de Grid:** $url")
+        b.estirar(1440.0, 900.0)
+        let enlace = "$CHAT/mensajes-s1:h/item-a/texto/l-1/b-1/texto/en-0-0/toca"
+        let _ = b.puntero_sobre(enlace)
+        b.esperar_ayuda(0)
+        b.esperar_ayuda(ESPERA_DE_AYUDA)
+        assert b.se_ve("ayuda-boton/caja")
+        b.clic_derecho(enlace)
+        assert b.ofrece() == ["Open in browser", "Copy link"] && !b.se_ve("ayuda-boton/caja")
+        b.tocar("$MENU_ENLACE/copiar")
+        assert b.mesa.app.copiar == url && b.mesa.app.aviso == "Link copied"
+    }
+}
+
 test "Control y clic es el derecho en la Mac, y no abre el enlace" {
     if !std.os.macos() { return }
     provide { std.sys.Host } {

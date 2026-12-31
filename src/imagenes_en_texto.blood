@@ -57,10 +57,12 @@ pub struct FotoEnTexto {
     pub hasta: u64
     pub nombre: str
     pub id: str
+    pub clave: u64 = 0
     pub ancho: f32 = 0.0
     pub archivo: bool = false
     pub ampliable: bool = false
     pub completo: str = ""
+    pub icono: Option<ui.ImageId> = .None
 }
 
 pub fn Borrador.fotos_en_texto(b: Borrador, t: str) -> Vec<FotoEnTexto> {
@@ -72,7 +74,7 @@ pub fn Borrador.fotos_en_texto(b: Borrador, t: str) -> Vec<FotoEnTexto> {
             if p.adjunto.tipo_de_contexto() != x.3 { continue }
             if p.contexto != x.2 && !(p.contexto.is_empty() && remoto is .Some(r) && p.adjunto.id == r) { continue }
             let id = if p.ruta.is_empty() { p.adjunto.id.clone() } else { "local:${p.clave}" }
-            fotos.push(FotoEnTexto { desde: x.0, hasta: x.1, nombre: etiqueta_de_adjunto(p.adjunto.nombre, x.3), id, archivo: !p.adjunto.imagen })
+            fotos.push(FotoEnTexto { desde: x.0, hasta: x.1, nombre: etiqueta_de_adjunto(p.adjunto.nombre, x.3), id, clave: p.clave, archivo: !p.adjunto.imagen })
             break
         }
     }
@@ -97,10 +99,11 @@ pub fn Borrador.texto_de_envio(b: Borrador) -> str {
     out
 }
 
-/// El mismo recurso de Lucide en el campo y la burbuja. El lote de texto va antes que los nodos de imagen.
-pub fn Estilos.icono_de_adjunto(e: Estilos, archivo: bool) -> Option<ui.ImageId> {
+/// El mismo ícono de T3 en el campo y la burbuja. El lote de texto va antes que los nodos de imagen.
+pub fn Estilos.icono_de_adjunto(e: Estilos, archivo: bool, nombre: str) -> Option<ui.ImageId> {
+    let (cual, tinta) = if archivo { icono_de_archivo(clase_de_archivo(nombre)) } else { (Icono.Imagen, Tinta.Texto) }
     for x in e.iconos.listos {
-        if x.0 == (ClaveIcono { cual: if archivo { .Archivo } else { .Imagen }, tinta: if archivo { .Apagado } else { .Texto }, pt: 14.0 }) { return .Some(x.1) }
+        if x.0 == (ClaveIcono { cual, tinta, pt: 14.0 }) { return .Some(x.1) }
     }
     .None
 }

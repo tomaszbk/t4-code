@@ -50,6 +50,8 @@ pub extern service Mac {
     fn soltado(mut sale: [u8]) -> u64 = "t4_mac_soltado"
     /// 1 mientras hay archivos arrastrados arriba de la ventana.
     fn arrastran() -> i32 = "t4_mac_arrastran"
+    /// Si se apretó el botón derecho: `(x16 << 32) | y16` con el bit 63 en 1 (bit 62 = ya en puntos de la escena).
+    fn derecho() -> u64 = "t4_mac_derecho"
     fn portapapeles_cambio() -> i64 = "t4_mac_portapapeles_cambio"
     fn copiar_archivo(ruta: [u8], descargado: i32) -> i32 = "t4_mac_copiar_archivo"
     fn html_disponible() -> i32 = "t4_mac_html_disponible"
@@ -73,6 +75,30 @@ priv fn actualizar_html(mut h: VistasHtml, mut pixeles: Vec<u8>, mut sh: ui.Wind
     if pixeles.len() != n { pixeles = Vec.filled(n, 0u8) }
     let clave = Mac.html_pixeles(mut pixeles)
     h.poner_html(clave, w, alto, pixeles, mut sh)
+}
+
+priv struct DespachoDerecho { app: App, toques: Vec<Msg> }
+
+priv fn pintar_derecho(d: DespachoDerecho, mut v: ui.View<Msg>) { draw(d.app, mut v) }
+
+priv fn anotar_derecho(mut d: DespachoDerecho, move msg: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    d.toques.push(move msg)
+    c
+}
+
+priv fn despachar_derecho(mut escena: ui.Scene<Msg>, mut app: App, der: u64, escala: f32) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    let ya_escena = (der & (1u64 << 62)) != 0
+    let inv = if ya_escena || escala <= 0.0 { 1.0f32 } else { 1.0 / escala }
+    let a = std.f32.round(((der >> 32) & 0x3fffffffu64).to_f32() * inv).to_i32()
+    let b = std.f32.round((der & 0xffffffffu64).to_f32() * inv).to_i32()
+    let t = escena.now_ns + 1_000_000
+    let mods = 1u32 << ui.engine.BUTTON_SHIFT
+    let d = DespachoDerecho { app: std.mem.replace(mut app, App.nueva("", "")), toques: [] }
+    let _ = ui.engine.dispatch_host_event_with(ui.engine.HostEvent { kind: ui.engine.EV_MOVE, mods: 0u32, a, b, t_ns: t }, mut escena, mut d, pintar_derecho, anotar_derecho)
+    let _ = ui.engine.dispatch_host_event_with(ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods, a, b, t_ns: t + 1 }, mut escena, mut d, pintar_derecho, anotar_derecho)
+    let _ = ui.engine.dispatch_host_event_with(ui.engine.HostEvent { kind: ui.engine.EV_UP, mods, a, b, t_ns: t + 2 }, mut escena, mut d, pintar_derecho, anotar_derecho)
+    app = move d.app
+    for m in move d.toques { actualizar(mut app, move m) }
 }
 
 priv fn ventana(mut app: App, mut otra: bool, pegadas: str, ordenes: std.sync.Channel<Orden>, avisos: std.sync.Channel<Novedad>, pedidos_hex: std.sync.Channel<PedidoHex>, resultados_hex: std.sync.Channel<ResultadoHex>) -> u8
@@ -217,6 +243,11 @@ priv fn ventana(mut app: App, mut otra: bool, pegadas: str, ordenes: std.sync.Ch
         if r.find_slot(ui.app.MAIN) is .Some(ix) && r.take_slot(ix) is .Some(lugar) {
             let l = lugar
             let movio = app.rueda_html(mut l.session.scene, Mac.html_rueda())
+            let der = Mac.derecho()
+            if der != 0 {
+                despachar_derecho(mut l.session.scene, mut app, der, l.sh.ui_scale())
+                movio = true
+            }
             if fondo.necesita_medir(l.session.scene, app, hubo_aviso || l.session.dirty) {
                 l.session.scene.invalidate()
                 let _ = l.session.scene.step_host_with_deferred(app, mut l.sh) { s, mut v => draw(s, mut v) }

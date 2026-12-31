@@ -258,7 +258,8 @@ test "archivo en línea: torrent en el cursor, envío y burbuja con el mismo nom
         assert b.mensaje() == "$antes$ref en downloads"
         let chips = b.mesa.app.borrador.fotos_en_texto(b.mensaje())
         assert chips.len() == 1 && chips[0].archivo && chips[0].desde == antes.len()
-        assert b.se_ve("$COMP/adjuntos/a-${p.clave}/quitar")
+        // Los archivos ya referenciados en el texto no se duplican en la bandeja superior.
+        assert !b.se_ve("$COMP/adjuntos") && !b.se_ve("$COMP/adjuntos/a-${p.clave}/quitar")
         b.mesa.app.preparar_iconos(1.0)
         b.dibujar()
         let nodo = b.escena.slab.v.decl.find(id_de("$COMP/campo/foto-${antes.len()}/icono")) ?? { assert false; return }
@@ -299,6 +300,12 @@ test "archivo en línea: pegar PDF, recorrer, borrar, copiar, restaurar y quitar
         let original = b.mensaje()
         let p = b.mesa.app.borrador.adjuntos[0].clone()
         assert original == "ver ${p.referencia_archivo()} hoy"
+        assert !b.se_ve("$COMP/adjuntos")
+        b.mesa.app.preparar_iconos(1.0)
+        b.dibujar()
+        let nodo = b.escena.slab.v.decl.find(id_de("$COMP/campo/foto-4/icono")) ?? { assert false; return }
+        let imagen = [x.image for x in b.escena.slab.v.decl.images if x.node == nodo]
+        assert imagen.len() == 1 && imagen == [x.1 for x in b.mesa.app.iconos.listos if x.0 == (ClaveIcono { cual: .De { tipo: .Pdf }, tinta: .De { tipo: .Pdf }, pt: 14.0 })]
         let fin = 4 + p.referencia_archivo().len()
         b.tecla(.Left, ui.Mods {})
         b.tecla(.Left, ui.Mods {})
@@ -307,8 +314,13 @@ test "archivo en línea: pegar PDF, recorrer, borrar, copiar, restaurar y quitar
         assert b.mesa.app.cursor_del_mensaje() == fin
         b.tecla(.Backspace, ui.Mods {})
         assert b.mensaje() == "ver  hoy" && b.mesa.app.borrador.registros_para_enviar().is_empty()
+        b.dibujar()
+        // Al quitar la referencia del texto, el adjunto sigue accesible arriba para sacarlo o deshacer.
+        assert b.se_ve("$COMP/adjuntos/a-${p.clave}/quitar")
         b.cmd('z', false)
         assert b.mensaje() == original
+        b.dibujar()
+        assert !b.se_ve("$COMP/adjuntos")
         b.cmd('z', true)
         assert b.mensaje() == "ver  hoy"
         b.cmd('z', false)
@@ -324,6 +336,8 @@ test "archivo en línea: pegar PDF, recorrer, borrar, copiar, restaurar y quitar
         let g = para_guardar(b.mesa.app.borrador)
         let restaurado = b.mesa.app.recuperar_borrador(g, true)
         assert restaurado.texto == original && restaurado.fotos_en_texto(original).len() == 1
+        // Si falla la subida, vuelve a aparecer arriba para reintentar o quitarlo.
+        b.avisar_de("", .Subido { clave: p.clave, error: "500" })
         b.dibujar()
         b.tocar("$COMP/adjuntos/a-${p.clave}/quitar")
         assert b.mesa.app.borrador.adjuntos.is_empty() && b.mensaje() == "ver  hoy"

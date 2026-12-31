@@ -1278,7 +1278,13 @@ priv fn acompana(s: App, e: Estilos, mut v: ui.View<Msg>) {
         }
     }
     comentarios_de_citas(s, e, mut v)
-    if !b.adjuntos.is_empty() { if e.movil { adjuntos_movil(s, e, b.adjuntos, mut v) } else { adjuntos(s, e, b.adjuntos, e.columna - 18.0 - 2.0 * ORILLA_X, mut v) } }
+    if !b.adjuntos.is_empty() {
+        if e.movil { adjuntos_movil(s, e, b.adjuntos, mut v) }
+        else {
+            let bandeja = b.adjuntos_en_bandeja()
+            if !bandeja.is_empty() { adjuntos(s, e, bandeja, e.columna - 18.0 - 2.0 * ORILLA_X, mut v) }
+        }
+    }
 }
 
 /// Lo que se lee en el campo vacío.
@@ -1632,6 +1638,16 @@ priv fn App.foto_de(s: App, p: Pendiente) -> Option<u64> {
     if s.imagenes[i].estado is .Rota { .None } else { .Some(i) }
 }
 
+/// Como en T3: los archivos ya referenciados en el texto no se duplican arriba, salvo que fallen y necesiten reintento.
+priv fn Borrador.adjuntos_en_bandeja(b: Borrador) -> Vec<Pendiente> {
+    let en_texto = [f.clave for f in b.fotos_en_texto(b.texto) if f.archivo]
+    let out: Vec<Pendiente> = []
+    for p in b.adjuntos {
+        if p.adjunto.imagen || p.carga is .Fallo { .. } || !en_texto.contains(p.clave) { out.push(p.clone()) }
+    }
+    out
+}
+
 /// Como en T3: las fotos en cuadraditos con la cruz en la esquina, y abajo los archivos, uno por renglón.
 priv fn adjuntos(s: App, e: Estilos, todos: [Pendiente], ancho: f32, mut v: ui.View<Msg>) {
     let por_fila = std.num.max(((ancho + 8.0) / (LADO_ADJUNTO + 8.0)).to_u64(), 1)
@@ -1647,7 +1663,8 @@ priv fn adjuntos(s: App, e: Estilos, todos: [Pendiente], ancho: f32, mut v: ui.V
         let caja = v.style(ui.Style { radius: 10.0, shadow_alpha: 0.0, pad: ui.Insets { left: 10.0, right: 2.0, top: 2.0, bottom: 2.0 }, ..v.lookup_style(e.menu) })
         for p in archivos {
             v.row("a-${p.clave}", ui.Box { w: .Hug, gap: 6.0, align: .Center, style: caja }) { mut v =>
-                icono(e, "icono", .Archivo, .Apagado, 14.0, mut v)
+                let (cual, tinta) = icono_de_archivo(clase_de_archivo(p.adjunto.nombre))
+                icono(e, "icono", cual, tinta, 14.0, mut v)
                 v.text("nombre", recortar(p.adjunto.nombre, e.pt(14.0, 14.0), std.num.min(ancho - 220.0, 360.0)), e.chico)
                 match p.carga {
                     .Subiendo => v.text("estado", if p.verificar_en.is_empty() { "Uploading…" } else { "Checking…" }, e.apagado),

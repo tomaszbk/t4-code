@@ -42,8 +42,52 @@ static BOOL en_el_encabezado(NSWindow *w, NSPoint p) {
     return p.x >= 0 && p.x <= medida.width && p.y <= medida.height && p.y >= medida.height - ENCABEZADO;
 }
 
+static uint64_t clic_derecho;
+
+static uint64_t empaquetar_derecho(double x, double y) {
+    if (x < 0.0) x = 0.0;
+    if (y < 0.0) y = 0.0;
+    uint64_t x16 = (uint64_t)(x * 16.0 + 0.5);
+    uint64_t y16 = (uint64_t)(y * 16.0 + 0.5);
+    if (x16 > 0x3fffffffULL) x16 = 0x3fffffffULL;
+    if (y16 > 0xffffffffULL) y16 = 0xffffffffULL;
+    return (1ULL << 63) | (x16 << 32) | y16;
+}
+
+// Blood 0.0.28 no entrega el botón derecho a la escena (shell_mac.m lo deja pasar a AppKit, donde UiMetalView lo
+// ignora). Acá se anota su posición sobre las vistas de Blood; en una vista web alojada queda en manos de WebKit.
+static NSEvent *mirar_derecho(NSEvent *e) {
+    NSWindow *w = e.window;
+    if (!w || [w isKindOfClass:NSPanel.class] || !w.contentView) return e;
+    NSView *cv = w.contentView;
+    NSPoint p = [cv convertPoint:e.locationInWindow fromView:nil];
+    if (!NSPointInRect(p, cv.bounds)) return e;
+    NSPoint sp = cv.superview ? [cv.superview convertPoint:e.locationInWindow fromView:nil] : e.locationInWindow;
+    NSView *hit = [cv hitTest:sp];
+    NSString *cls = hit ? NSStringFromClass(hit.class) : @"";
+    BOOL esBlood = (hit == cv) || [cls isEqualToString:@"UiMetalView"] || [cls isEqualToString:@"UiOverlayMetalView"]
+        || [hit isKindOfClass:NSVisualEffectView.class] || [cls isEqualToString:@"NSGlassEffectView"];
+    if (!esBlood) return e;
+    double x = p.x;
+    double y = cv.isFlipped ? p.y : (cv.bounds.size.height - p.y);
+    if (hit && ([cls isEqualToString:@"UiMetalView"] || [cls isEqualToString:@"UiOverlayMetalView"])) {
+        NSPoint mp = [hit convertPoint:e.locationInWindow fromView:nil];
+        x = mp.x;
+        y = hit.isFlipped ? mp.y : (hit.bounds.size.height - mp.y);
+    }
+    clic_derecho = empaquetar_derecho(x, y);
+    return nil;
+}
+
+uint64_t t4_mac_derecho(void) {
+    uint64_t d = clic_derecho;
+    clic_derecho = 0;
+    return d;
+}
+
 // Se queda con el segundo clic, apretar y soltar, y actúa al soltarlo, como la barra de título.
 static NSEvent *mirar_clic(NSEvent *e) {
+    if (e.type == NSEventTypeRightMouseDown) return mirar_derecho(e);
     static BOOL apretado = NO;
     if (e.type == NSEventTypeLeftMouseDown) {
         apretado = e.clickCount == 2 && libre && en_el_encabezado(e.window, e.locationInWindow);
@@ -149,7 +193,7 @@ int32_t t4_mac_turno(int32_t ancho, int32_t alto, int32_t esta_libre) {
     (void)ancho; (void)alto;
     static id oyente = nil;
     if (oyente == nil) {
-        oyente = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown | NSEventMaskLeftMouseUp handler:^NSEvent *(NSEvent *e) { return mirar_clic(e); }];
+        oyente = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown | NSEventMaskLeftMouseUp | NSEventMaskRightMouseDown handler:^NSEvent *(NSEvent *e) { return mirar_clic(e); }];
         for (NSWindow *w in NSApp.windows) if (w.toolbar && ![w isKindOfClass:NSPanel.class]) recibir_archivos(w);
         __block NSSet *anteriores = pantallas();
         [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidChangeScreenParametersNotification
