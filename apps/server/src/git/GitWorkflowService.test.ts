@@ -1,3 +1,6 @@
+import { gitCommitGraph } from "../vcs/commitGraph.ts";
+import { kaiDiff } from "../vcs/kaiDiff.ts";
+import * as Kai from "../vcs/KaiVcsDriver.ts";
 import { assert, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -34,6 +37,173 @@ const layerGitWorkflow = (platformLayer: Layer.Layer<never> = Layer.empty) =>
   );
 
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("GitWorkflowService", (it) => {
+  it.effect("pages Git history without losing parents, decorations or an unborn branch", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "t4-graph-" });
+      const git = yield* GitVcsDriver.GitVcsDriver;
+      const run = (...args: string[]) => git.execute({ cwd, args, operation: "test.graph" });
+      const page = (offset: number) => gitCommitGraph(git, { cwd, offset, limit: 1 }, "example");
+      yield* run("init", "-b", "main");
+      assert.deepEqual((yield* page(0)).commits, []);
+      for (const title of ["base", "second | nombre"])
+        yield* run(
+          "-c",
+          "user.name=Testing",
+          "-c",
+          "user.email=test@example.org",
+          "commit",
+          "--allow-empty",
+          "-m",
+          title,
+        );
+      yield* run("tag", "v1");
+      const first = yield* page(0);
+      const second = yield* page(1);
+      assert.equal(first.branch, "main");
+      assert.equal(first.hasMore, true);
+      assert.equal(second.hasMore, false);
+      assert.equal(first.commits[0]?.subject, "second | nombre");
+      assert.equal(first.commits[0]?.isHead, true);
+      assert.include(first.commits[0]!.refs, "tag: v1");
+      assert.deepEqual(first.commits[0]?.parents, [second.commits[0]!.hash]);
+      assert.equal(second.commits[0]?.isHead, false);
+    }).pipe(Effect.scoped, Effect.provide(layerGitWorkflow())),
+  );
+
+  it.effect("routes Kai actions, history and working changes to the same workspace", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "t4-kai-" });
+      yield* fs.makeDirectory(path.join(cwd, ".kai"));
+      yield* fs.makeDirectory(path.join(cwd, "src"));
+      const calls: string[][] = [];
+      const files = [
+        {
+          path: "note",
+          change: "modified",
+          added: 1,
+          removed: 1,
+          rows: [
+            { change: "removed", text: "old", old: 1, new: 0 },
+            { change: "added", text: "new", old: 0, new: 1 },
+          ],
+        },
+      ];
+      const replies: Record<string, unknown> = {
+        status: { branch: "main", ahead: 2, behind: 1, server: "example", files },
+        diff: { files },
+        log: [
+          { revision: "working", parents: ["rev1"], working: true },
+          { revision: "rev1", commit: "id1", description: "First", branches: ["main"] },
+        ],
+        branch: {
+          branches: [
+            { name: "main", current: true },
+            { name: "other", current: false },
+          ],
+        },
+        commit: { revision: "new" },
+        switch: {},
+        push: {},
+        pull: {},
+      };
+      const adapter = yield* Kai.make.pipe(
+        Effect.provideService(VcsProcess.VcsProcess, {
+          run: (input) =>
+            Effect.sync(() => {
+              assert.equal(input.command, "kai");
+              calls.push([...input.args]);
+              return {
+                stdout: JSON.stringify(replies[input.args[0]!] ?? {}),
+                stderr: "",
+                exitCode: ChildProcessSpawner.ExitCode(0),
+                stdoutTruncated: false,
+                stderrTruncated: false,
+              };
+            }),
+        }),
+      );
+      const handle = yield* adapter.driver.detectRepository(path.join(cwd, "src"));
+      assert.equal(handle?.kind, "kai");
+      const kai = adapter.workspace(handle!.rootPath);
+      const graph = yield* kai.graph({ cwd, offset: 0, limit: 1 });
+      assert.equal(graph.hasMore, true);
+      assert.deepEqual(graph.commits[0]?.parents, ["rev1"]);
+      assert.equal(graph.commits[0]?.subject, "Working copy");
+      assert.equal(graph.ahead, 2);
+      const preview = yield* kaiDiff(kai, { cwd });
+      assert.include(preview.sources[0]!.diff, "-old\n+new");
+      assert.equal((yield* kai.refs({ cwd, limit: 1 })).nextCursor, 1);
+      yield* kai.checkout("topic", true, false);
+      yield* kai.pull();
+      const result = yield* kai.action({
+        actionId: "test",
+        cwd,
+        action: "commit_push",
+        commitMessage: "Edit",
+        filePaths: ["note"],
+      });
+      assert.equal(result.commit.commitSha, "new");
+      assert.deepEqual(
+        calls.filter(([name]) => !["status", "log", "diff", "branch"].includes(name!)),
+        [
+          ["switch", "main"],
+          ["pull", "--json"],
+          ["commit", "-m", "Edit", "--json"],
+          ["push", "--json"],
+        ],
+      );
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect(
+    "serializes Kai reads and reuses only recent status after the third busy response",
+    () =>
+      Effect.gen(function* () {
+        let calls = 0;
+        let active = 0;
+        let peak = 0;
+        const adapter = yield* Kai.make.pipe(
+          Effect.provideService(VcsProcess.VcsProcess, {
+            run: () =>
+              Effect.gen(function* () {
+                peak = Math.max(peak, ++active);
+                yield* Effect.yieldNow;
+                active--;
+                const reason = [
+                  "",
+                  "another process holds the workspace",
+                  "locked",
+                  "busy",
+                  "unrelated",
+                ][calls++]!;
+                return {
+                  exitCode: ChildProcessSpawner.ExitCode(reason ? 1 : 0),
+                  stdout: reason ? "" : '{"branch":"main","files":[]}',
+                  stderr: reason,
+                  stdoutTruncated: false,
+                  stderrTruncated: false,
+                };
+              }),
+          }),
+        );
+        const kai = adapter.workspace("test");
+        const [initial] = yield* Effect.all([kai.status(), kai.status()], {
+          concurrency: "unbounded",
+        });
+        assert.equal(peak, 1);
+        assert.equal(calls, 1);
+        yield* TestClock.adjust(500);
+        const read = yield* kai.status().pipe(Effect.forkChild);
+        yield* TestClock.adjust(200);
+        assert.deepEqual(yield* Fiber.join(read), initial);
+        assert.equal(calls, 4);
+        assert.equal((yield* kai.status().pipe(Effect.flip))._tag, "GitCommandError");
+      }),
+  );
+
   it.effect("finds a name among the refs of every namespace", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;

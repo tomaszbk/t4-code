@@ -1,3 +1,6 @@
+import type { VcsCommitGraphInput, VcsCommitGraphResult } from "@t3tools/contracts/git";
+import { gitCommitGraph } from "../vcs/commitGraph.ts";
+import { kaiDiff } from "../vcs/kaiDiff.ts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -22,6 +25,7 @@ import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as KnownWorkspaces from "../workspace/KnownWorkspaces.ts";
 
 const WORKSPACE_BOUND_SUBJECTS = {
+  "ReviewService.commitGraph": "commit graph",
   "ReviewService.getBranchCommits": "commit list",
   "ReviewService.getDiffPreview": "diff preview",
   "ReviewService.getDiffFileContents": "diff file contents",
@@ -30,6 +34,9 @@ const WORKSPACE_BOUND_SUBJECTS = {
 export class ReviewService extends Context.Service<
   ReviewService,
   {
+    readonly commitGraph: (
+      input: VcsCommitGraphInput,
+    ) => Effect.Effect<VcsCommitGraphResult, ReviewDiffPreviewError>;
     readonly getBranchCommits: (
       input: ReviewBranchCommitsInput,
     ) => Effect.Effect<ReviewBranchCommitsResult, ReviewDiffPreviewError>;
@@ -99,6 +106,15 @@ export const make = Effect.gen(function* () {
 
     const handle = yield* vcsRegistry.detect({ cwd: input.cwd, requestedKind: "auto" });
     if (!handle) return { commits: [], truncated: false };
+    if (handle.kai) {
+      const page = yield* handle.kai.graph({ cwd: input.cwd, offset: 0, limit: 100 });
+      return {
+        commits: page.commits
+          .filter((node) => !node.isHead)
+          .map((node) => ({ sha: node.hash, subject: node.subject, committedAt: node.dateISO })),
+        truncated: page.hasMore,
+      };
+    }
     if (handle.kind !== "git") {
       return yield* new VcsUnsupportedOperationError({
         operation: "ReviewService.getBranchCommits",
@@ -123,6 +139,15 @@ export const make = Effect.gen(function* () {
       };
     }
 
+    if (handle.kai) {
+      if (!input.commitSha && input.sourceKind === "branch-range")
+        return yield* new VcsUnsupportedOperationError({
+          kind: "kai",
+          operation: "ReviewService.getDiffPreview",
+          detail: "Kai supports working-tree and individual commit comparisons.",
+        });
+      return yield* kaiDiff(handle.kai, input);
+    }
     return yield* git.getReviewDiffPreview(input);
   });
 
@@ -143,7 +168,25 @@ export const make = Effect.gen(function* () {
     return yield* git.getReviewDiffFileContents(input);
   });
 
+  const commitGraph: ReviewService["Service"]["commitGraph"] = Effect.fn(
+    "ReviewService.commitGraph",
+  )(function* (input) {
+    yield* assertWorkspaceBoundCwd("ReviewService.commitGraph", input.cwd);
+    const handle = yield* vcsRegistry.detect({ cwd: input.cwd });
+    if (!handle)
+      return {
+        vcsKind: "none" as const,
+        branch: "",
+        ahead: 0,
+        behind: 0,
+        commits: [],
+        hasMore: false,
+      };
+    if (handle.kai) return yield* handle.kai.graph(input);
+    return yield* gitCommitGraph(git, input, path.basename(handle.repository.rootPath));
+  });
   return ReviewService.of({
+    commitGraph,
     getBranchCommits,
     getDiffPreview,
     getDiffFileContents,

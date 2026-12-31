@@ -1,4 +1,3 @@
-import { isPhone } from "../../wailsBridge";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { EditorId } from "@t3tools/contracts/editor";
 import type { ResolvedKeybindingsConfig } from "@t3tools/contracts/keybindings";
@@ -11,7 +10,6 @@ import type { ComposerThreadTarget, DraftId } from "../../composerDraftStore";
 import { useT3ProjectFileState } from "../../hooks/useT3ProjectFileScripts";
 import { type EnvMode, type EnvironmentOption } from "../BranchToolbar.logic";
 import { BranchToolbar } from "../BranchToolbar";
-import GitActionsControl from "../GitActionsControl";
 import ProjectScriptsControl, { type ProjectScriptActionResult } from "../ProjectScriptsControl";
 import { T } from "gt-react";
 import { useState, type ComponentProps, type ReactNode } from "react";
@@ -50,11 +48,13 @@ import { shortcutLabelForCommand } from "../../keybindings";
 import { cn } from "../../lib/utils";
 import { SlidersHorizontalIcon } from "lucide-react";
 import { ThreadDetailsControl } from "./ThreadDetailsControl";
+import { ThreadDetailsVersionControl } from "./ThreadDetailsVersionControl";
 import {
   THREAD_DETAILS_PANEL_ICON_CLASS,
   THREAD_DETAILS_PANEL_LABEL_CLASS,
 } from "./threadDetailsPanelStyles";
 import { Menu, MenuPopup } from "../ui/menu";
+import { isPhone } from "../../wailsBridge";
 
 interface ThreadDetailsPanelProps extends Pick<
   ComponentProps<typeof ThreadDetailsCard>,
@@ -217,7 +217,7 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
             offersGit &&
             props.activeProjectName !== undefined &&
             (folderIsRepo || (!tracksFolders && taskFolder === null)) &&
-            (visible.gitActions || (showChanges && folderIsRepo)),
+            (visible.gitActions || visible.commits || (showChanges && folderIsRepo)),
           // Also for a project that tracks nothing: a thread can change a submodule.
           repositories: offersGit && density !== "essential" && visible.repositories,
         };
@@ -260,6 +260,7 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
             />
           ) : null,
           scripts:
+            // Scripts run in a terminal.
             show.scripts && props.activeProjectScripts && !isPhone ? (
               <ProjectScriptsControl
                 environmentId={props.environmentId}
@@ -294,11 +295,13 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
             ) : null,
           git:
             show.git && props.gitCwd ? (
-              <GitActionsControl
-                compact={density !== "full"}
+              <ThreadDetailsVersionControl
+                key={`${props.environmentId}\n${props.gitCwd}`}
+                environmentId={props.environmentId}
+                cwd={props.gitCwd}
                 showActions={visible.gitActions}
                 showChanges={showChanges}
-                gitCwd={props.gitCwd}
+                showCommits={visible.commits && density !== "essential"}
                 name={props.activeProjectName ?? ""}
                 workspaceMutationId={props.workspaceMutationId}
                 activeThreadRef={activeThreadRef}

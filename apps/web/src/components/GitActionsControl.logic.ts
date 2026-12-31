@@ -136,7 +136,12 @@ export function buildMenuItems(
   const isBehind = gitStatus.behindCount > 0;
   const hasDefaultBranchDelta = (gitStatus.aheadOfDefaultCount ?? gitStatus.aheadCount) > 0;
   const canCommit = !isBusy && hasChanges;
-  const canPush = !isBusy && hasBranch && !isBehind && gitStatus.aheadCount > 0 && hasPrimaryRemote;
+  const canPush =
+    !isBusy &&
+    hasBranch &&
+    !isBehind &&
+    (gitStatus.vcsKind === "kai" || gitStatus.aheadCount > 0) &&
+    hasPrimaryRemote;
   const canCreatePr =
     !isBusy && hasBranch && !hasOpenPr && hasDefaultBranchDelta && !isBehind && hasPrimaryRemote;
 
@@ -162,7 +167,7 @@ export function buildMenuItems(
     dialogAction: "push",
   };
 
-  if (hasOpenPr) {
+  if (hasOpenPr || gitStatus.vcsKind === "kai") {
     return [commitItem, pushItem];
   }
 
@@ -293,19 +298,6 @@ export function getMenuActionDisabledReason(
         other: "pull request",
       },
     )} is currently unavailable.`,
-  );
-}
-
-export function hasUsableGitMenuContent(input: {
-  readonly menuItems: readonly GitActionMenuItem[];
-  readonly canWriteSourceControl: boolean;
-  readonly canPublishRepository: boolean;
-  readonly hasNotice: boolean;
-}): boolean {
-  return (
-    input.canPublishRepository ||
-    input.hasNotice ||
-    (input.canWriteSourceControl && input.menuItems.some((item) => !item.disabled))
   );
 }
 

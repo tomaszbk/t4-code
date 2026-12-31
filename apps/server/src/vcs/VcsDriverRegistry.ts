@@ -13,6 +13,7 @@ import {
   type VcsRepositoryIdentity,
   VcsUnsupportedOperationError,
 } from "@t3tools/contracts/vcs";
+import * as Kai from "./KaiVcsDriver.ts";
 import * as GitVcsDriver from "./GitVcsDriver.ts";
 import * as VcsProjectConfig from "./VcsProjectConfig.ts";
 import * as VcsDriver from "./VcsDriver.ts";
@@ -28,6 +29,7 @@ export interface VcsDriverResolveInput {
 }
 
 export interface VcsDriverHandle {
+  readonly kai?: Kai.KaiWorkspace;
   readonly kind: VcsDriverKind;
   readonly repository: VcsRepositoryIdentity;
   readonly driver: VcsDriver.VcsDriver["Service"];
@@ -67,9 +69,11 @@ const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const projectConfig = yield* VcsProjectConfig.VcsProjectConfig;
+  const kai = yield* Kai.make;
   const git = yield* GitVcsDriver.makeVcsDriver;
   const drivers: Partial<Record<VcsDriverKind, VcsDriver.VcsDriver["Service"]>> = {
     git,
+    kai: kai.driver,
   };
 
   const get: VcsDriverRegistry["Service"]["get"] = (kind) => {
@@ -107,6 +111,7 @@ const make = Effect.gen(function* () {
     return {
       kind,
       repository,
+      ...(kind === "kai" ? { kai: kai.workspace(repository.rootPath) } : {}),
       driver,
     } satisfies VcsDriverHandle;
   });
@@ -161,6 +166,10 @@ const make = Effect.gen(function* () {
   const detect: VcsDriverRegistry["Service"]["detect"] = Effect.fn("VcsDriverRegistry.detect")(
     function* (input) {
       const requestedKind = yield* projectConfig.resolveKind(input);
+      if (requestedKind === "auto" || requestedKind === "kai") {
+        const workspace = yield* detectWithDriver("kai", kai.driver, input.cwd);
+        if (workspace || requestedKind === "kai") return workspace;
+      }
       const kind = normalizeDetectionKind(requestedKind);
       // Submit must never join a speculative probe, which can be cancelled at any time.
       if (yield* VcsProcess.CheckpointPreparation) {

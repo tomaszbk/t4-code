@@ -96,6 +96,9 @@ const makeKeyedLease = () => {
     });
 };
 
+const kaiLease = makeKeyedLease();
+export const withKaiLease = <A, E, R>(root: string, effect: Effect.Effect<A, E, R>) =>
+  kaiLease(root, EXCLUSIVE, effect);
 const workspaceLease = makeKeyedLease();
 const checkoutLease = makeKeyedLease();
 const terminalLease = makeKeyedLease();

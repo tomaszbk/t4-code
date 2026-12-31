@@ -229,7 +229,36 @@ const VcsStatusChangeRequest = Schema.Struct({
   updatedAt: Schema.optional(Schema.NullOr(Schema.String)),
 });
 
+export const VcsCommitGraphInput = Schema.Struct({
+  cwd: NonBlankString,
+  limit: PositiveInt.check(Schema.isLessThanOrEqualTo(500)),
+  offset: NonNegativeInt.check(Schema.isLessThanOrEqualTo(10000)),
+});
+export type VcsCommitGraphInput = typeof VcsCommitGraphInput.Type;
+export const CommitGraphNode = Schema.Struct({
+  hash: Schema.String,
+  shortHash: Schema.String,
+  parents: Schema.Array(Schema.String),
+  subject: Schema.String,
+  author: Schema.String,
+  dateISO: Schema.String,
+  refs: Schema.Array(Schema.String),
+  isHead: Schema.Boolean,
+});
+export type CommitGraphNode = typeof CommitGraphNode.Type;
+export const VcsCommitGraphResult = Schema.Struct({
+  vcsKind: Schema.Literals(["git", "kai", "none"]),
+  repoName: Schema.optionalKey(Schema.String),
+  branch: Schema.String,
+  ahead: NonNegativeInt,
+  behind: NonNegativeInt,
+  commits: Schema.Array(CommitGraphNode),
+  hasMore: Schema.Boolean,
+});
+export type VcsCommitGraphResult = typeof VcsCommitGraphResult.Type;
+
 const VcsStatusLocalShape = {
+  vcsKind: Schema.optionalKey(Schema.Literals(["git", "kai"])),
   isRepo: Schema.Boolean,
   sourceControlProvider: Schema.optional(SourceControlProviderInfo),
   hasPrimaryRemote: Schema.Boolean,

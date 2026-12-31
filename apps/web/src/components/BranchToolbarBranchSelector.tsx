@@ -51,7 +51,9 @@ import { threadEnvironment, useBranchPullRequestLinkedElsewhere } from "../state
 import { useAtomCommand } from "../state/use-atom-command";
 import { vcsEnvironment } from "../state/vcs";
 import { cn } from "../lib/utils";
+import { RepositoryAndBranch } from "./chat/RepositoryAndBranch";
 import { THREAD_DETAILS_PANEL_ICON_CLASS } from "./chat/threadDetailsPanelStyles";
+import { VsCodeSourceControlIcon } from "./Icons";
 import { ThreadDetailsThreadPrRows } from "./chat/ThreadDetailsPrRows";
 import { ThreadDetailsThreadIssueRows } from "./chat/ThreadDetailsIssueRows";
 import { parsePullRequestReference } from "@t3tools/client-runtime/pull-request-link-input";
@@ -1019,7 +1021,7 @@ export function BranchToolbarBranchSelector({
           <ComboboxTrigger
             render={
               displayMode === "panel" ? (
-                <ThreadDetailsControl part="select" />
+                <ThreadDetailsControl part="row" />
               ) : (
                 <ComposerControl size="xs" />
               )
@@ -1029,20 +1031,29 @@ export function BranchToolbarBranchSelector({
             // NVDA browse mode re-reads a combobox when its attributes change, not when its text does.
             aria-label={gt`Branch: ${{ branch: triggerLabel }}`}
           >
-            <GitBranchIcon
-              className={cn(
-                "size-3 shrink-0",
-                displayMode === "panel" && THREAD_DETAILS_PANEL_ICON_CLASS,
-              )}
-            />
-            <ComposerContextLabel displayMode={displayMode}>
-              <MiddleTruncate
-                value={triggerLabel}
-                variant="cap-aligned"
-                className="w-full"
-                aria-hidden
-              />
-            </ComposerContextLabel>
+            {displayMode === "panel" ? (
+              <>
+                <VsCodeSourceControlIcon className={THREAD_DETAILS_PANEL_ICON_CLASS} aria-hidden />
+                <RepositoryAndBranch
+                  repository={activeProject?.title ?? ""}
+                  branch={triggerLabel}
+                  behind={branchStatusQuery.data?.behindCount}
+                  ahead={branchStatusQuery.data?.aheadCount}
+                />
+              </>
+            ) : (
+              <>
+                <GitBranchIcon className="size-3 shrink-0" />
+                <ComposerContextLabel>
+                  <MiddleTruncate
+                    value={triggerLabel}
+                    variant="cap-aligned"
+                    className="w-full"
+                    aria-hidden
+                  />
+                </ComposerContextLabel>
+              </>
+            )}
           </ComboboxTrigger>
         </span>
         {displayMode === "panel" ? (

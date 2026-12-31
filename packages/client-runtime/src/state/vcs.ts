@@ -390,6 +390,10 @@ export function createVcsEnvironmentAtoms<R, E>(
     listRefs,
     // An uncached read for decisions that must match the repository now, not
     // the persisted list a picker renders from.
+    commitGraph: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:vcs:commit-graph",
+      tag: WS_METHODS.vcsCommitGraph,
+    }),
     readRefs: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:vcs:read-refs",
       tag: WS_METHODS.vcsListRefs,

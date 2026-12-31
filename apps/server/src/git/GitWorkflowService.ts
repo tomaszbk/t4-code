@@ -243,7 +243,7 @@ const makeWithGitManager = Effect.fn("GitWorkflowService.makeWithGitManager")(fu
   const withCheckoutLease = <A, E, R>(rootPath: string, effect: Effect.Effect<A, E, R>) =>
     checkoutRoot(rootPath).pipe(Effect.flatMap((cwd) => withGitCheckoutLease(cwd, effect)));
 
-  const ensureGit = Effect.fn("GitWorkflowService.ensureGit")(function* (
+  const resolveWorkflow = Effect.fn("GitWorkflowService.resolveWorkflow")(function* (
     operation: string,
     cwd: string,
   ) {
@@ -264,7 +264,7 @@ const makeWithGitManager = Effect.fn("GitWorkflowService.makeWithGitManager")(fu
     return handle;
   });
 
-  const ensureGitCommand = Effect.fn("GitWorkflowService.ensureGitCommand")(function* (
+  const resolveCommand = Effect.fn("GitWorkflowService.resolveCommand")(function* (
     operation: string,
     cwd: string,
   ) {
@@ -286,10 +286,33 @@ const makeWithGitManager = Effect.fn("GitWorkflowService.makeWithGitManager")(fu
     return handle;
   });
 
-  const withPullCheckoutLease = <A, E>(operation: string, cwd: string, pull: Effect.Effect<A, E>) =>
-    ensureGitCommand(operation, cwd).pipe(
-      Effect.flatMap(({ repository }) => withCheckoutLease(repository.rootPath, pull)),
-    );
+  const ensureGit = Effect.fn("GitWorkflowService.ensureGit")(function* (
+    operation: string,
+    cwd: string,
+  ) {
+    const handle = yield* resolveWorkflow(operation, cwd);
+    if (handle.kind !== "git")
+      return yield* new GitManagerError({
+        operation,
+        cwd,
+        detail: "This operation requires a Git checkout.",
+      });
+    return handle;
+  });
+  const ensureGitCommand = Effect.fn("GitWorkflowService.ensureGitCommand")(function* (
+    operation: string,
+    cwd: string,
+  ) {
+    const handle = yield* resolveCommand(operation, cwd);
+    if (handle.kind !== "git")
+      return yield* new GitCommandError({
+        operation,
+        cwd,
+        command: "vcs-route",
+        detail: "This operation requires a Git checkout.",
+      });
+    return handle;
+  });
 
   const detectGitRepositoryForStatus = Effect.fn("GitWorkflowService.detectGitRepositoryForStatus")(
     function* (operation: string, cwd: string) {
@@ -304,10 +327,7 @@ const makeWithGitManager = Effect.fn("GitWorkflowService.makeWithGitManager")(fu
             }),
         ),
       );
-      if (!handle) {
-        return false;
-      }
-      return true;
+      return handle;
     },
   );
 
@@ -326,10 +346,7 @@ const makeWithGitManager = Effect.fn("GitWorkflowService.makeWithGitManager")(fu
           }),
       ),
     );
-    if (!handle) {
-      return false;
-    }
-    return true;
+    return handle;
   });
 
   const routeGitManager =
@@ -340,10 +357,15 @@ const makeWithGitManager = Effect.fn("GitWorkflowService.makeWithGitManager")(fu
     (input: Input) =>
       ensureGit(operation, input.cwd).pipe(Effect.andThen(run(input)));
 
+  const gitOnly = <A>(cwd: string, op: Effect.Effect<A>) =>
+    registry.detect({ cwd }).pipe(
+      Effect.orElseSucceed(() => null),
+      Effect.flatMap((handle) => (handle?.kai ? Effect.succeed(null) : op)),
+    );
   return GitWorkflowService.of({
     repositoryRoot: Effect.fn("GitWorkflowService.repositoryRoot")(function (cwd) {
       return registry.detect({ cwd }).pipe(
-        Effect.map((handle) => (handle?.kind === "git" ? handle.repository.rootPath : null)),
+        Effect.map((handle) => handle?.repository.rootPath ?? null),
         Effect.mapError(
           (cause) =>
             new GitManagerError({
@@ -368,44 +390,46 @@ const makeWithGitManager = Effect.fn("GitWorkflowService.makeWithGitManager")(fu
         Effect.map((result) => result.exitCode === 0),
       );
     }),
-    hasRefNamed: Effect.fn("GitWorkflowService.hasRefNamed")(function (input) {
-      // Pattern characters would widen the ref match.
-      return /[*?[\\]/.test(input.refName)
-        ? Effect.succeed(false)
-        : ensureGitCommand("GitWorkflowService.hasRefNamed", input.cwd).pipe(
-            Effect.andThen(
-              git.execute({
-                operation: "GitWorkflowService.hasRefNamed",
-                cwd: input.cwd,
-                args: [
-                  "for-each-ref",
-                  "--count=1",
-                  "--format=%(refname)",
-                  `refs/**/${input.refName}`,
-                ],
-              }),
-            ),
-            Effect.map((result) => result.stdout.trim().length > 0),
-          );
+    hasRefNamed: Effect.fn("GitWorkflowService.hasRefNamed")(function* (input) {
+      const handle = yield* resolveCommand("GitWorkflowService.hasRefNamed", input.cwd);
+      if (handle.kai)
+        return (yield* handle.kai.refs({ cwd: input.cwd, query: input.refName })).refs.some(
+          (ref) => ref.name === input.refName,
+        );
+      if (/[*?[\\]/.test(input.refName)) return false;
+      const result = yield* git.execute({
+        operation: "GitWorkflowService.hasRefNamed",
+        cwd: input.cwd,
+        args: ["for-each-ref", "--count=1", "--format=%(refname)", `refs/**/${input.refName}`],
+      });
+      return result.stdout.trim().length > 0;
     }),
     status: Effect.fn("GitWorkflowService.status")(function (input) {
       return detectGitRepositoryForStatus("GitWorkflowService.status", input.cwd).pipe(
-        Effect.flatMap((isGitRepository) =>
-          isGitRepository ? gitManager.status(input) : Effect.succeed(nonRepositoryStatus()),
+        Effect.flatMap((handle) =>
+          handle?.kai
+            ? handle.kai.status()
+            : handle
+              ? gitManager.status(input)
+              : Effect.succeed(nonRepositoryStatus()),
         ),
       );
     }),
     localStatus: Effect.fn("GitWorkflowService.localStatus")(function (input, options) {
       return detectGitRepositoryForStatus("GitWorkflowService.localStatus", input.cwd).pipe(
-        Effect.flatMap((isGitRepository) =>
-          isGitRepository
-            ? gitManager.localStatus(input, options)
-            : Effect.succeed(nonRepositoryLocalStatus()),
+        Effect.flatMap((handle) =>
+          handle?.kai
+            ? handle.kai.status()
+            : handle
+              ? gitManager.localStatus(input, options)
+              : Effect.succeed(nonRepositoryLocalStatus()),
         ),
       );
     }),
     currentBranch: Effect.fn("GitWorkflowService.currentBranch")(function* (cwd) {
-      if (!(yield* detectGitRepositoryForStatus("GitWorkflowService.currentBranch", cwd))) {
+      const handle = yield* detectGitRepositoryForStatus("GitWorkflowService.currentBranch", cwd);
+      if (handle?.kai) return (yield* handle.kai.status()).refName;
+      if (!handle) {
         return null;
       }
       const result = yield* git.execute({
@@ -431,6 +455,8 @@ const makeWithGitManager = Effect.fn("GitWorkflowService.makeWithGitManager")(fu
       });
     }),
     upstreamDivergence: Effect.fn("GitWorkflowService.upstreamDivergence")(function* (cwd) {
+      if ((yield* detectGitRepositoryForStatus("GitWorkflowService.upstreamDivergence", cwd))?.kai)
+        return null;
       const details = yield* git.statusDetailsRemote(cwd, { refreshUpstream: false });
       return details.hasUpstream && details.branch !== null
         ? {
@@ -443,20 +469,32 @@ const makeWithGitManager = Effect.fn("GitWorkflowService.makeWithGitManager")(fu
     }),
     remoteStatus: Effect.fn("GitWorkflowService.remoteStatus")(function (input, options) {
       return detectGitRepositoryForStatus("GitWorkflowService.remoteStatus", input.cwd).pipe(
-        Effect.flatMap((isGitRepository) =>
-          isGitRepository ? gitManager.remoteStatus(input, options) : Effect.succeed(null),
+        Effect.flatMap((handle) =>
+          handle?.kai
+            ? handle.kai.status()
+            : handle
+              ? gitManager.remoteStatus(input, options)
+              : Effect.succeed(null),
         ),
       );
     }),
     invalidateLocalStatus: gitManager.invalidateLocalStatus,
     invalidateRemoteStatus: gitManager.invalidateRemoteStatus,
-    readStatusRefreshRefs: git.readStatusRefreshRefs,
-    readStatusPoll: git.readStatusPoll,
-    readRefSnapshot: git.readRefSnapshot,
+    readStatusRefreshRefs: Effect.fn("GitWorkflowService.readStatusRefreshRefs")((cwd) =>
+      gitOnly(cwd, git.readStatusRefreshRefs(cwd)),
+    ),
+    readStatusPoll: Effect.fn("GitWorkflowService.readStatusPoll")((cwd, branch, refresh) =>
+      gitOnly(cwd, git.readStatusPoll(cwd, branch, refresh)),
+    ),
+    readRefSnapshot: Effect.fn("GitWorkflowService.readRefSnapshot")((cwd, refs) =>
+      gitOnly(cwd, git.readRefSnapshot(cwd, refs)),
+    ),
     invalidateStatus: gitManager.invalidateStatus,
     headPath: Effect.fn("GitWorkflowService.headPath")(function* (cwd) {
       // Clients keep watching threads whose worktree was removed; spawning there fails noisily.
       if (!(yield* fileSystem.exists(cwd).pipe(Effect.orElseSucceed(() => true)))) return null;
+      if ((yield* registry.detect({ cwd }).pipe(Effect.orElseSucceed(() => null)))?.kai)
+        return null;
       return yield* git
         .execute({
           operation: "GitWorkflowService.headPath",
@@ -469,18 +507,19 @@ const makeWithGitManager = Effect.fn("GitWorkflowService.makeWithGitManager")(fu
           Effect.orElseSucceed(() => null),
         );
     }),
-    pullCurrentBranch: Effect.fn("GitWorkflowService.pullCurrentBranch")(function (cwd) {
-      return withPullCheckoutLease(
-        "GitWorkflowService.pullCurrentBranch",
-        cwd,
-        git.pullCurrentBranch(cwd),
+    pullCurrentBranch: Effect.fn("GitWorkflowService.pullCurrentBranch")(function* (cwd) {
+      const handle = yield* resolveCommand("GitWorkflowService.pullCurrentBranch", cwd);
+      return yield* withCheckoutLease(
+        handle.repository.rootPath,
+        handle.kai ? handle.kai.pull() : git.pullCurrentBranch(cwd),
       );
     }),
     autoPullDefaultBranch: Effect.fn("GitWorkflowService.autoPullDefaultBranch")(
-      function (cwd, expectedBranch) {
-        return withPullCheckoutLease(
-          "GitWorkflowService.autoPullDefaultBranch",
-          cwd,
+      function* (cwd, expectedBranch) {
+        const handle = yield* resolveCommand("GitWorkflowService.autoPullDefaultBranch", cwd);
+        if (handle.kai) return "not-on-default-branch" as const;
+        return yield* withCheckoutLease(
+          handle.repository.rootPath,
           Effect.gen(function* () {
             const local = yield* git.statusDetailsLocal(cwd, {
               includeNumstat: false,
@@ -501,9 +540,14 @@ const makeWithGitManager = Effect.fn("GitWorkflowService.makeWithGitManager")(fu
         );
       },
     ),
-    runStackedAction: Effect.fn("GitWorkflowService.runStackedAction")(function (input, options) {
-      return ensureGit("GitWorkflowService.runStackedAction", input.cwd).pipe(
-        Effect.flatMap((handle) => checkoutRoot(handle.repository.rootPath)),
+    runStackedAction: Effect.fn("GitWorkflowService.runStackedAction")(function* (input, options) {
+      const handle = yield* resolveWorkflow("GitWorkflowService.runStackedAction", input.cwd);
+      const kai = handle.kai;
+      if (kai)
+        return yield* withGitActionLease(handle.repository.rootPath, (withLocalChanges) =>
+          withLocalChanges(kai.action(input)),
+        );
+      return yield* checkoutRoot(handle.repository.rootPath).pipe(
         Effect.flatMap((cwd) =>
           withGitActionLease(cwd, (withLocalChanges) =>
             gitManager.runStackedAction(input, { ...options, withLocalChanges }),
@@ -533,8 +577,12 @@ const makeWithGitManager = Effect.fn("GitWorkflowService.makeWithGitManager")(fu
     ),
     listRefs: Effect.fn("GitWorkflowService.listRefs")(function (input) {
       return detectGitRepositoryForCommand("GitWorkflowService.listRefs", input.cwd).pipe(
-        Effect.flatMap((isGitRepository) =>
-          isGitRepository ? git.listRefs(input) : Effect.succeed(nonRepositoryListRefs()),
+        Effect.flatMap((handle) =>
+          handle?.kai
+            ? handle.kai.refs(input)
+            : handle
+              ? git.listRefs(input)
+              : Effect.succeed(nonRepositoryListRefs()),
         ),
       );
     }),
@@ -626,24 +674,39 @@ const makeWithGitManager = Effect.fn("GitWorkflowService.makeWithGitManager")(fu
       );
     }),
     createRef: Effect.fn("GitWorkflowService.createRef")(function (input, options) {
-      return ensureGitCommand("GitWorkflowService.createRef", input.cwd).pipe(
+      return resolveCommand("GitWorkflowService.createRef", input.cwd).pipe(
         Effect.flatMap((handle) =>
-          input.switchRef
+          handle.kai
             ? withCheckoutLease(
                 handle.repository.rootPath,
-                (options?.beforeCheckout ?? Effect.void).pipe(Effect.andThen(git.createRef(input))),
+                (options?.beforeCheckout ?? Effect.void).pipe(
+                  Effect.andThen(
+                    handle.kai.checkout(input.refName, true, input.switchRef ?? false),
+                  ),
+                ),
               )
-            : git.createRef(input),
+            : input.switchRef
+              ? withCheckoutLease(
+                  handle.repository.rootPath,
+                  (options?.beforeCheckout ?? Effect.void).pipe(
+                    Effect.andThen(git.createRef(input)),
+                  ),
+                )
+              : git.createRef(input),
         ),
       );
     }),
     switchRef: Effect.fn("GitWorkflowService.switchRef")(function (input, options) {
-      return ensureGitCommand("GitWorkflowService.switchRef", input.cwd).pipe(
+      return resolveCommand("GitWorkflowService.switchRef", input.cwd).pipe(
         Effect.flatMap((handle) =>
           withCheckoutLease(
             handle.repository.rootPath,
             (options?.beforeCheckout ?? Effect.void).pipe(
-              Effect.andThen(Effect.scoped(git.switchRef(input))),
+              Effect.andThen(
+                handle.kai
+                  ? handle.kai.checkout(input.refName, false)
+                  : Effect.scoped(git.switchRef(input)),
+              ),
             ),
           ),
         ),
