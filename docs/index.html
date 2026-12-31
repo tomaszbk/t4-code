@@ -1,0 +1,985 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width" />
+  <title>T4 Code</title>
+  <meta
+    name="description"
+    content="An unofficial native client for T3 Code. Download it for Mac, Linux and Android."
+  />
+  <meta property="og:title" content="T4 Code" />
+  <meta
+    property="og:description"
+    content="An unofficial native client for T3 Code, for Mac, Linux and Android."
+  />
+  <meta property="og:image" content="https://tomaszbk.github.io/t4-code/img/mac-dark.png" />
+  <meta name="theme-color" content="#eaf5fd" media="(prefers-color-scheme:light)" />
+  <meta name="theme-color" content="#030c1a" media="(prefers-color-scheme:dark)" />
+  <link rel="icon" href="icon.svg" />
+  <link rel="apple-touch-icon" href="icon-180.png" />
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: light-dark(#eaf5fd, #030c1a);
+      --ink: light-dark(#051a33, #eaf6ff);
+      --soft: light-dark(#38526d, #a6c0d8);
+      --line: light-dark(#0b3a6b29, #c0e8ff26);
+      --go: #0a55c4;
+      --go-2: #0f6bdb;
+      --focus: light-dark(#0a4aa8, #6fe3ff);
+      /* El vidrio: tinte, brillo del borde y sombra. */
+      --tint: light-dark(#ffffff8f, #0b254680);
+      --tint-panel: light-dark(#ffffffb8, #081c36cc);
+      --solid: light-dark(#fafdff, #0a1c33);
+      --shine: light-dark(#fff, #d6f4ffb0);
+      --shine-2: light-dark(#ffffff80, #d6f4ff24);
+      --drop: light-dark(#0a3a7a30, #00000080);
+      /* El neón del ícono, que es lo que se dobla detrás del vidrio. */
+      --n1: light-dark(#7fe0ff, #2fd6ff);
+      --n2: light-dark(#3fb8ff, #1590ff);
+      --n3: light-dark(#8fb8ff, #0a4fe0);
+    }
+    * {
+      box-sizing: border-box;
+      min-width: 0;
+    }
+    html {
+      scroll-padding-top: 96px;
+    }
+    body {
+      margin: 0;
+      position: relative;
+      background: var(--bg);
+      color: var(--ink);
+      font:
+        17px/1.55 -apple-system,
+        system-ui,
+        "Segoe UI",
+        Roboto,
+        sans-serif;
+      overflow-x: clip;
+    }
+    a {
+      color: inherit;
+      text-underline-offset: 0.18em;
+    }
+    img {
+      max-width: 100%;
+      display: block;
+    }
+    [hidden] {
+      display: none !important;
+    }
+    :focus-visible {
+      outline: 3px solid var(--focus);
+      outline-offset: 3px;
+    }
+    .in {
+      width: min(1160px, 100% - 40px);
+      margin-inline: auto;
+    }
+    h1,
+    h2,
+    h3,
+    p {
+      margin: 0;
+    }
+    h1,
+    h2 {
+      line-height: 1.04;
+      letter-spacing: -0.035em;
+      text-wrap: balance;
+    }
+    h1 {
+      font-size: clamp(42px, 6vw, 76px);
+      font-weight: 760;
+    }
+    h2 {
+      font-size: clamp(32px, 4.2vw, 52px);
+      font-weight: 740;
+    }
+    h3 {
+      font-size: 22px;
+      line-height: 1.25;
+      font-weight: 700;
+      letter-spacing: -0.015em;
+    }
+    p {
+      max-width: 60ch;
+    }
+    .soft {
+      color: var(--soft);
+    }
+
+    /* Luces de neón detrás de la página y de cada panel, nunca un color pleno detrás de un texto suelto. */
+    .lights {
+      position: absolute;
+      z-index: -1;
+      inset: -12px 0 0;
+      overflow: clip;
+      pointer-events: none;
+    }
+    .lights::before {
+      content: "";
+      position: absolute;
+      top: -260px;
+      left: 50%;
+      width: 1800px;
+      height: 1700px;
+      margin-left: -900px;
+      background:
+        radial-gradient(closest-side, color-mix(in srgb, var(--n1) 42%, transparent), transparent)
+          1010px 0/900px 900px no-repeat,
+        radial-gradient(closest-side, color-mix(in srgb, var(--n2) 34%, transparent), transparent)
+          60px 720px/1100px 900px no-repeat,
+        radial-gradient(closest-side, color-mix(in srgb, var(--n3) 38%, transparent), transparent)
+          980px 760px/820px 820px no-repeat;
+    }
+    .behind {
+      position: relative;
+    }
+    .behind::before {
+      content: "";
+      position: absolute;
+      z-index: -1;
+      inset: -90px calc(50% - 50vw);
+      pointer-events: none;
+      background:
+        radial-gradient(closest-side, color-mix(in srgb, var(--n1) 60%, transparent), transparent)
+          12% 0/520px 420px no-repeat,
+        radial-gradient(closest-side, color-mix(in srgb, var(--n2) 55%, transparent), transparent)
+          88% 100%/680px 460px no-repeat;
+    }
+    .behind:has(#mine[hidden])::before {
+      display: none;
+    }
+
+    /* Vidrio: desenfoque para todos. Donde se puede, el script le suma la refracción (--bend). */
+    .glass {
+      position: relative;
+      background: var(--tint);
+      -webkit-backdrop-filter: blur(var(--blur, 10px)) saturate(1.5);
+      backdrop-filter: var(--bend,) blur(var(--blur, 10px)) saturate(1.5);
+      box-shadow:
+        0 18px 50px -12px var(--drop),
+        0 2px 6px -2px var(--drop),
+        0 0 0 0.5px var(--drop);
+    }
+    .glass::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      border-radius: inherit;
+      pointer-events: none;
+      box-shadow:
+        inset 1.5px 1.5px 1px -0.5px var(--shine),
+        inset -1.5px -1.5px 1px -0.5px var(--shine),
+        inset 0 0 0 1px var(--shine-2),
+        inset 0 0 18px var(--shine-2);
+    }
+
+    .bar {
+      position: sticky;
+      z-index: 5;
+      top: 12px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      height: 60px;
+      padding: 0 10px 0 12px;
+      margin-top: 12px;
+      border-radius: 30px;
+      font-weight: 700;
+      --blur: 5px;
+      --tint: light-dark(#ffffffa6, #0b2546b8);
+    }
+    .bar img {
+      width: 36px;
+      height: 36px;
+    }
+    .bar span {
+      font-weight: 550;
+      font-size: 14px;
+      padding: 3px 11px;
+      border-radius: 99px;
+      border: 1px solid var(--line);
+    }
+    .bar nav {
+      margin-left: auto;
+      display: flex;
+    }
+    .bar a {
+      font-weight: 560;
+      font-size: 15px;
+      text-decoration: none;
+      padding: 9px 14px;
+      border-radius: 99px;
+    }
+    .bar a:hover {
+      background: var(--line);
+    }
+
+    .hero {
+      position: relative;
+      padding-top: clamp(48px, 8vw, 104px);
+    }
+    .say {
+      max-width: 680px;
+    }
+    .say > p {
+      font-size: clamp(18px, 1.6vw, 21px);
+      line-height: 1.5;
+      margin-top: 22px;
+      max-width: 33em;
+    }
+    .get {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-top: 32px;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 56px;
+      padding: 0 28px;
+      border-radius: 28px;
+      font-weight: 660;
+      font-size: 17px;
+      text-decoration: none;
+      color: #fff;
+      background: linear-gradient(var(--go-2), var(--go));
+      box-shadow:
+        inset 1px 1.5px 1px -0.5px #d6f4ffcc,
+        inset -1px -1.5px 1px -0.5px #d6f4ff80,
+        0 12px 28px -10px #06419a99;
+      transition:
+        scale 0.25s cubic-bezier(0.2, 1.6, 0.4, 1),
+        filter 0.2s;
+    }
+    .btn:hover {
+      filter: brightness(0.9);
+    }
+    .btn:active {
+      scale: 0.97;
+    }
+    .get .alt {
+      color: var(--ink);
+      background: var(--tint);
+      box-shadow: 0 12px 28px -12px var(--drop);
+      --blur: 4px;
+    }
+    .get .btn:not(.alt)::before {
+      content: none;
+    }
+    .get .btn:not(.alt) {
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+    }
+    .say > .small {
+      max-width: 560px;
+      font-size: 15px;
+      margin-top: 16px;
+      color: var(--soft);
+    }
+
+    /* El ícono en grande: Obsidian Liquid Glass T4. */
+    .tee {
+      position: absolute;
+      right: 0;
+      top: clamp(48px, 7vw, 92px);
+      width: min(31vw, 350px);
+      aspect-ratio: 1;
+    }
+    .tee img {
+      width: 100%;
+      height: 100%;
+      display: block;
+      border-radius: 22.3%;
+      filter: drop-shadow(0 30px 60px rgba(3, 12, 32, 0.55))
+        drop-shadow(0 0 80px color-mix(in srgb, var(--n2) 38%, transparent));
+    }
+
+    .shot {
+      position: relative;
+      margin-top: clamp(56px, 7vw, 92px);
+      padding-bottom: clamp(20px, 5vw, 70px);
+    }
+    .frame {
+      --blur: 6px;
+      display: block;
+      padding: clamp(7px, 1vw, 14px);
+    }
+    .frame img {
+      width: 100%;
+      height: auto;
+    }
+    .mac {
+      width: 88%;
+      border-radius: clamp(18px, 2.4vw, 32px);
+    }
+    .mac img {
+      border-radius: clamp(11px, 1.5vw, 18px);
+    }
+    .phone {
+      position: absolute;
+      right: 0;
+      bottom: 0;
+      width: clamp(130px, 24%, 276px);
+      border-radius: clamp(24px, 3.4vw, 44px);
+      --blur: 3px;
+      padding: clamp(6px, 0.8vw, 10px);
+    }
+    .phone img {
+      border-radius: clamp(18px, 2.7vw, 34px);
+    }
+
+    .note {
+      margin-top: clamp(40px, 6vw, 72px);
+      padding: 20px 28px;
+      border-radius: 32px;
+      --tint: var(--tint-panel);
+    }
+    .note p {
+      max-width: none;
+    }
+
+    section {
+      padding-top: clamp(72px, 10vw, 136px);
+    }
+    .cards {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 400px), 1fr));
+      gap: 20px;
+      margin-top: 36px;
+    }
+    .card {
+      container-type: inline-size;
+      border-radius: clamp(28px, 3vw, 40px);
+      --tint: var(--tint-panel);
+      --blur: 16px;
+    }
+    .card > div {
+      display: grid;
+      gap: 8px 56px;
+      padding: clamp(24px, 3.2vw, 44px);
+    }
+    .card h3 {
+      font-size: 26px;
+      margin-bottom: 8px;
+    }
+    .card .btn {
+      margin-top: 20px;
+    }
+    ol {
+      list-style: none;
+      counter-reset: n;
+      padding: 0;
+      margin: 16px 0 0;
+    }
+    li {
+      counter-increment: n;
+      position: relative;
+      padding: 3px 0 3px 46px;
+      margin: 0 0 14px;
+    }
+    li::before {
+      content: counter(n);
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 32px;
+      height: 32px;
+      border-radius: 50%;
+      display: grid;
+      place-items: center;
+      font-weight: 700;
+      font-size: 15px;
+      border: 1px solid var(--line);
+      background: var(--solid);
+    }
+    li:last-child {
+      margin: 0;
+    }
+    @container (min-width:760px) {
+      .card > div {
+        grid-template-columns: 1.15fr 1fr;
+        align-items: center;
+      }
+      .card ol {
+        margin: 0;
+      }
+    }
+    .cmd {
+      display: flex;
+      align-items: center;
+      background: var(--solid);
+      border: 1px solid var(--line);
+      border-radius: 22px;
+      margin-top: 18px;
+      padding: 5px;
+    }
+    .cmd code {
+      flex: 1;
+      overflow-x: auto;
+      white-space: nowrap;
+      padding: 12px 14px;
+      font:
+        13px/1.6 ui-monospace,
+        Menlo,
+        monospace;
+    }
+    .cmd button {
+      border: 0;
+      border-radius: 17px;
+      background: var(--line);
+      color: inherit;
+      font: 650 15px/1 inherit;
+      font-family: inherit;
+      padding: 0 18px;
+      min-height: 44px;
+      cursor: pointer;
+    }
+    .cmd button:hover {
+      background: var(--go);
+      color: #fff;
+    }
+    .qr {
+      display: flex;
+      gap: 18px;
+      align-items: center;
+      margin-top: 24px;
+    }
+    .qr img {
+      width: 120px;
+      height: 120px;
+      flex: none;
+      padding: 10px;
+      background: #fff;
+      border-radius: 24px;
+      border: 1px solid var(--line);
+    }
+    .small a {
+      white-space: nowrap;
+    }
+    details {
+      margin-top: 28px;
+    }
+    summary {
+      cursor: pointer;
+      font-weight: 660;
+      padding: 12px 4px;
+      width: max-content;
+      max-width: 100%;
+      border-radius: 12px;
+    }
+    details .cards {
+      margin-top: 12px;
+    }
+    .last {
+      margin-top: 28px;
+    }
+
+    .steps {
+      margin-top: 36px;
+      border-radius: clamp(28px, 3vw, 40px);
+      --tint: var(--tint-panel);
+      --blur: 16px;
+    }
+    .steps > div {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 270px), 1fr));
+      gap: 32px clamp(28px, 4vw, 56px);
+      padding: clamp(24px, 3.2vw, 44px);
+    }
+    .steps p {
+      color: var(--soft);
+      margin-top: 8px;
+    }
+
+    footer {
+      padding: clamp(56px, 8vw, 96px) 0 56px;
+      font-size: 15px;
+      color: var(--soft);
+    }
+    footer p {
+      max-width: 72ch;
+    }
+    footer p + p {
+      margin-top: 10px;
+    }
+
+    @media (max-width: 1080px) {
+      .tee {
+        display: none;
+      }
+    }
+    @media (max-width: 600px) {
+      .bar {
+        gap: 8px;
+      }
+      .bar a.far {
+        display: none;
+      }
+      .get .btn {
+        flex: 1 1 100%;
+      }
+      .mac {
+        width: 150%;
+      }
+      .mac img {
+        max-width: none;
+      }
+      .shot {
+        overflow-x: clip;
+        margin-inline: -20px;
+        padding: 0 0 90px 20px;
+      }
+      .phone {
+        right: 20px;
+        width: 42%;
+      }
+      .note {
+        padding: 18px 22px;
+        border-radius: 26px;
+      }
+    }
+    /* Al abrir, las dos piezas de la T caen en su lugar, una vez. */
+    @media (prefers-reduced-motion: no-preference) {
+      html {
+        scroll-behavior: smooth;
+      }
+      .tee i {
+        animation: land 0.9s cubic-bezier(0.2, 1.25, 0.35, 1) backwards;
+      }
+      .tee .stem {
+        --from: 0 70px;
+      }
+      .tee .beam {
+        --from: 0 -60px;
+        animation-delay: 0.12s;
+      }
+      @keyframes land {
+        from {
+          translate: var(--from);
+          opacity: 0;
+        }
+      }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .btn {
+        transition: none;
+      }
+    }
+    /* Sin transparencias: superficies lisas. */
+    @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+      .glass:not(.btn),
+      .get .alt {
+        background: var(--solid);
+        -webkit-backdrop-filter: none;
+        backdrop-filter: none;
+      }
+      .glass::before {
+        box-shadow: inset 0 0 0 1px var(--line);
+      }
+      .tee .stem {
+        background: #cfe9fb;
+      }
+      .tee .beam {
+        background: #fff;
+      }
+    }
+    @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+      .glass:not(.btn),
+      .get .alt {
+        background: var(--solid);
+      }
+    }
+    @media (forced-colors: active) {
+      .lights,
+      .behind::before,
+      .tee {
+        display: none;
+      }
+      .glass,
+      .btn,
+      .cmd {
+        border: 1px solid;
+      }
+    }
+  </style>
+
+  <div class="lights" aria-hidden="true"></div>
+
+  <header class="bar glass in">
+    <img src="icon.svg" alt="" width="36" height="36" />T4 Code <span>Unofficial</span>
+    <nav>
+      <a class="far" href="#install">Install it</a><a class="far" href="#connect">Connect it</a
+      ><a href="https://github.com/tomaszbk/t4-code/releases">All versions</a>
+    </nav>
+  </header>
+
+  <main>
+    <div class="hero in">
+      <div class="tee" aria-hidden="true">
+        <img src="icon.svg" alt="" width="350" height="350" />
+      </div>
+      <div class="say">
+        <h1>Your T3 Code threads in a native app</h1>
+        <p>
+          T4 is an unofficial native client for T3 Code. Work on the same threads from your Mac,
+          Linux desktop or Android phone.
+        </p>
+        <div class="get" id="get">
+          <a
+            class="btn glass"
+            id="mac"
+            href="https://github.com/tomaszbk/t4-code/releases/latest/download/T4-mac.zip"
+            >Download for Mac</a
+          >
+          <a
+            class="btn glass alt"
+            id="linux"
+            href="https://github.com/tomaszbk/t4-code/releases/latest/download/T4-linux-x86_64.tar.gz"
+            >Download for Linux</a
+          >
+          <a
+            class="btn glass alt"
+            id="android"
+            href="https://github.com/tomaszbk/t4-code/releases/latest/download/T4-android.apk"
+            >Download for Android</a
+          >
+        </div>
+        <p class="small">
+          <span id="which"
+            >Mac with Apple silicon, macOS 14.4 or later. Linux x86_64. Android 12+ (API 31,
+            arm64).</span
+          >
+          <span id="version"></span> <a id="more" href="#others" hidden>Other devices</a>
+        </p>
+      </div>
+      <div class="shot">
+        <picture class="frame mac glass"
+          ><source srcset="img/mac-dark.png" media="(prefers-color-scheme:dark)" />
+          <img
+            src="img/mac-light.png"
+            width="2480"
+            height="1560"
+            alt="T4 on a Mac: the list of threads on the left and an open conversation on the right"
+        /></picture>
+        <picture class="frame phone glass"
+          ><source srcset="img/phone-dark.png" media="(prefers-color-scheme:dark)" />
+          <img
+            src="img/phone-light.png"
+            width="780"
+            height="1688"
+            alt="The same conversation in T4 on a phone"
+        /></picture>
+      </div>
+      <aside class="note glass">
+        <p>
+          <strong>Unofficial.</strong> T4 Code is an independent project. It is not affiliated with,
+          endorsed by or maintained by T3 Tools, Inc., the makers of T3 Code.
+        </p>
+      </aside>
+    </div>
+
+    <section class="in">
+      <h2 id="install">Install it</h2>
+      <div class="behind">
+        <div class="cards" id="mine">
+          <div class="card glass" id="mac-steps">
+            <div>
+              <div>
+                <h3>Mac</h3>
+                <p class="soft">
+                  The quickest way: open Terminal, paste this and press Return. It puts T4 in
+                  Applications and opens it.
+                </p>
+                <div class="cmd">
+                  <code id="line"
+                    >curl -fsSL https://tomaszbk.github.io/t4-code/install.sh | sh</code
+                  ><button id="copy">Copy</button>
+                </div>
+                <a
+                  class="btn"
+                  href="https://github.com/tomaszbk/t4-code/releases/latest/download/T4-mac.zip"
+                  >Or download the app</a
+                >
+              </div>
+              <ol>
+                <li>Open the file and move T4 to Applications.</li>
+                <li>
+                  Open T4. macOS says it can’t check the app, because it isn’t signed with an Apple
+                  certificate. Choose Done.
+                </li>
+                <li>
+                  In System Settings, open Privacy &amp; Security, scroll down and choose Open
+                  Anyway. This is only needed once.
+                </li>
+              </ol>
+            </div>
+          </div>
+          <div class="card glass" id="linux-steps">
+            <div>
+              <div>
+                <h3>Linux</h3>
+                <p class="soft">
+                  For x86_64 desktops with glibc 2.38 or later and a Vulkan driver. Works on Wayland
+                  and X11.
+                </p>
+                <a
+                  class="btn"
+                  href="https://github.com/tomaszbk/t4-code/releases/latest/download/T4-linux-x86_64.tar.gz"
+                  >Download the .tar.gz</a
+                >
+              </div>
+              <ol>
+                <li>
+                  Extract the archive or check out the
+                  <a href="https://github.com/tomaszbk/t4-code/tree/main/release/linux/t4"
+                    >uncompressed Linux folder</a
+                  >
+                  with its <code>lib</code> directory.
+                </li>
+                <li>
+                  Open a terminal in the <code>t4</code> folder and run <code>./install.sh</code>.
+                </li>
+                <li>Open T4 from your applications menu.</li>
+              </ol>
+            </div>
+          </div>
+          <div class="card glass" id="android-steps">
+            <div>
+              <div>
+                <h3>Android</h3>
+                <p class="soft" id="android-how">
+                  Open this page on a phone running Android 12+ (API 31, arm64) and download the app
+                  there.
+                </p>
+                <a
+                  class="btn"
+                  id="apk"
+                  href="https://github.com/tomaszbk/t4-code/releases/latest/download/T4-android.apk"
+                  >Download the app</a
+                >
+                <div class="qr" id="qr">
+                  <img
+                    src="img/qr.svg"
+                    alt="QR code that opens this page"
+                    width="112"
+                    height="112"
+                  />
+                  <p class="soft">Point your phone’s camera here to open this page.</p>
+                </div>
+              </div>
+              <ol>
+                <li>Open the downloaded file.</li>
+                <li>Android asks to allow installs from your browser. Allow it and go back.</li>
+                <li>Choose Install. On a Samsung, turn off Auto Blocker first if it stops you.</li>
+              </ol>
+            </div>
+          </div>
+        </div>
+      </div>
+      <details id="others" hidden>
+        <summary>Other devices</summary>
+        <div class="cards"></div>
+      </details>
+      <p class="soft last">
+        T4 tells you when there is a new version and installs it when you say so. There is no
+        version for iPhone, iPad, Windows or Intel Macs yet.
+      </p>
+    </section>
+
+    <section class="in">
+      <h2 id="connect">Connect it to T3 Code</h2>
+      <div class="behind">
+        <div class="steps glass">
+          <div>
+            <div>
+              <h3>On Mac and Linux</h3>
+              <p>
+                Open T4 to connect to your local T3 server. If T3 is missing, T4 automatically
+                installs and starts the standalone T3 CLI. T3 Desktop is optional.
+              </p>
+            </div>
+            <div>
+              <h3>Pair another device</h3>
+              <p>
+                In T4 on your computer, open Settings → Sharing &amp; access, choose permissions and
+                create a pairing link. Keep the computer online.
+              </p>
+            </div>
+            <div>
+              <h3>On your phone</h3>
+              <p>
+                Connect to the same Wi-Fi or Tailscale network. In T4, open Devices and paste the
+                pairing link, or scan the QR code from <code>t3 pair</code>.
+              </p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="in">
+      <p>
+        T4 connects to your T3 Code servers and checks GitHub for updates. It sends no usage data.
+      </p>
+      <p>
+        T4 is written in Blood and released under the
+        <a href="https://github.com/tomaszbk/t4-code/blob/main/LICENSE">MIT license</a>. It includes
+        work from T3 Code and other open source projects.
+        <a href="https://github.com/tomaszbk/t4-code/releases/latest/download/LICENSES.txt"
+          >Read their licenses</a
+        >. T3 Code is a trademark of T3 Tools, Inc.
+      </p>
+    </div>
+  </footer>
+
+  <script>
+    {
+      const $ = (id) => document.getElementById(id),
+        ua = navigator.userAgent;
+      // Each visitor gets their own download; the rest is under Other devices. An iPad says it is a Mac.
+      const touch = navigator.maxTouchPoints > 1;
+      const os = /Android/.test(ua)
+        ? "android"
+        : /iPhone|iPad/.test(ua) || (/Macintosh/.test(ua) && touch)
+          ? "ios"
+          : /Windows/.test(ua)
+            ? "Windows"
+            : /Macintosh/.test(ua)
+              ? "mac"
+              : /CrOS/.test(ua)
+                ? "ChromeOS"
+                : /Linux/.test(ua)
+                  ? /aarch64|arm|i[3-6]86/i.test(ua)
+                    ? "this Linux architecture"
+                    : "linux"
+                  : "";
+      const requirements = {
+        mac: "For Macs with Apple silicon, macOS 14.4 or later.",
+        linux: "For Linux x86_64 with glibc 2.38 or later and a Vulkan driver.",
+        android: "For Android 12+ (API 31, arm64).",
+      };
+      const showDevice = (device) => {
+        for (const id of Object.keys(requirements)) {
+          if (id === device) continue;
+          $(id).remove();
+          $("others")
+            .querySelector("div")
+            .append($(id + "-steps"));
+        }
+        $("others").hidden = $("more").hidden = false;
+        if (device) $(device).classList.remove("alt");
+      };
+      if (requirements[os]) {
+        showDevice(os);
+        $("which").textContent = requirements[os];
+        if (os === "android") {
+          $("qr").remove();
+          $("android-how").textContent = "Download the app on this phone.";
+        }
+      } else if (os === "ios") {
+        showDevice(null);
+        $("get").remove();
+        $("install").hidden = $("mine").hidden = $("others").open = true;
+        $("others").style = "margin:0;border:0;padding:0";
+        $("which").textContent = "There is no version for iPhone or iPad yet.";
+      } else if (os) {
+        // T4 on the phone works with the T3 Code on this computer.
+        showDevice("android");
+        $("android").textContent = "Get it on your Android phone";
+        $("android").href = "#install";
+        $("which").textContent =
+          `There is no version for ${os} yet, but T4 on your phone can use the T3 Code on this computer.`;
+      }
+      const open = () => {
+        if (location.hash === "#others") {
+          $("others").open = true;
+          $("others").scrollIntoView();
+        }
+      };
+      $("more").onclick = () => {
+        $("others").open = true;
+      };
+      open();
+      $("copy").onclick = () =>
+        navigator.clipboard.writeText($("line").textContent).then(() => {
+          $("copy").textContent = "Copied";
+          setTimeout(() => ($("copy").textContent = "Copy"), 1500);
+        });
+      fetch("https://api.github.com/repos/tomaszbk/t4-code/releases/latest")
+        .then((r) => r.json())
+        .then((r) => {
+          if (r.tag_name) $("version").textContent = `Version ${r.tag_name.replace("v", "")}.`;
+        })
+        .catch(() => {});
+      // Refracción: solo Chromium puede doblar lo que hay detrás; en los demás queda el desenfoque.
+      // Cada vidrio lleva un mapa de su borde: el rojo y el verde dicen cuánto correr cada píxel.
+      const plain = matchMedia(
+        "(prefers-reduced-transparency:reduce),(prefers-contrast:more),(forced-colors:active)",
+      );
+      if (navigator.userAgentData?.brands.some((b) => b.brand === "Chromium") && !plain.matches) {
+        const svg = document.body.appendChild(
+          document.createElementNS("http://www.w3.org/2000/svg", "svg"),
+        );
+        svg.setAttribute("style", "position:absolute;width:0;height:0");
+        svg.setAttribute("aria-hidden", "true");
+        const canvas = document.createElement("canvas"),
+          ctx = canvas.getContext("2d");
+        const map = (w, h, r, rim) => {
+          const k = Math.min(1, 360 / Math.max(w, h)),
+            W = (canvas.width = Math.ceil(w * k)),
+            H = (canvas.height = Math.ceil(h * k));
+          const img = ctx.createImageData(W, H);
+          for (let y = 0, i = 0; y < H; y++)
+            for (let x = 0; x < W; x++, i += 4) {
+              const px = (x + 0.5) / k - w / 2,
+                py = (y + 0.5) / k - h / 2;
+              const qx = Math.abs(px) - w / 2 + r,
+                qy = Math.abs(py) - h / 2 + r;
+              const out = Math.hypot(Math.max(qx, 0), Math.max(qy, 0));
+              const deep = r - out - Math.min(Math.max(qx, qy), 0);
+              const push = Math.max(0, 1 - deep / rim) ** 2;
+              const nx = out ? Math.max(qx, 0) / out : +(qx > qy),
+                ny = out ? Math.max(qy, 0) / out : +(qy >= qx);
+              img.data[i] = 128 - 127 * push * nx * Math.sign(px);
+              img.data[i + 1] = 128 - 127 * push * ny * Math.sign(py);
+              img.data[i + 2] = 128;
+              img.data[i + 3] = 255;
+            }
+          ctx.putImageData(img, 0, 0);
+          return canvas.toDataURL();
+        };
+        let n = 0;
+        const seen = new ResizeObserver((all) =>
+          all.forEach(({ target: el }) => {
+            const w = el.offsetWidth,
+              h = el.offsetHeight;
+            if (!w || !h || el.size === w + "x" + h) return;
+            el.size = w + "x" + h;
+            const r = Math.min(
+              parseFloat(getComputedStyle(el).borderTopLeftRadius) || 0,
+              w / 2,
+              h / 2,
+            );
+            const rim = Math.min(r, 30),
+              id = (el.bend ??= "bend" + n++);
+            document.getElementById(id)?.remove();
+            svg.insertAdjacentHTML(
+              "beforeend",
+              `<filter id="${id}" x="0" y="0" width="${w}" height="${h}" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB"><feImage href="${map(w, h, r, rim)}" width="${w}" height="${h}" preserveAspectRatio="none" result="m"/><feDisplacementMap in="SourceGraphic" in2="m" scale="${rim * 2}" xChannelSelector="R" yChannelSelector="G"/></filter>`,
+            );
+            el.style.setProperty("--bend", `url(#${id})`);
+          }),
+        );
+        document.querySelectorAll(".glass").forEach((el) => seen.observe(el));
+      }
+    }
+  </script>
