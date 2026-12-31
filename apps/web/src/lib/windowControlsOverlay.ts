@@ -54,7 +54,11 @@ export function syncDocumentWindowControlsOverlayClass(): () => void {
 
   const overlay = getWindowControlsOverlay();
   const update = () => {
-    document.documentElement.classList.toggle(WCO_CLASS_NAME, overlay !== null && overlay.visible);
+    const keepLinuxOverlay = document.documentElement.classList.contains("t4-linux-wco");
+    document.documentElement.classList.toggle(
+      WCO_CLASS_NAME,
+      keepLinuxOverlay || (overlay !== null && overlay.visible),
+    );
   };
 
   update();

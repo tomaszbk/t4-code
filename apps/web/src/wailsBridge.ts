@@ -241,9 +241,74 @@ function installPhone() {
   };
 }
 
+function installLinuxWindowControls() {
+  const mount = () => {
+    if (!document.body || document.querySelector("[data-t4-linux-window-controls]")) return;
+    const bar = document.createElement("div");
+    bar.setAttribute("data-t4-linux-window-controls", "");
+    bar.setAttribute("role", "group");
+    // oxlint-disable-next-line t3code/no-untranslated-copy -- pre-React native window chrome; wailsBridge stays free of runtime imports
+    bar.setAttribute("aria-label", "Window controls");
+    const buttons: ReadonlyArray<{
+      readonly action: string;
+      readonly label: string;
+      readonly method: string;
+      readonly svg: string;
+    }> = [
+      {
+        action: "minimise",
+        // oxlint-disable-next-line t3code/no-untranslated-copy -- pre-React native window chrome
+        label: "Minimize",
+        method: "WindowMinimise",
+        svg: '<svg width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M2 6h8" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/></svg>',
+      },
+      {
+        action: "maximise",
+        // oxlint-disable-next-line t3code/no-untranslated-copy -- pre-React native window chrome
+        label: "Maximize",
+        method: "WindowToggleMaximise",
+        svg: '<svg width="12" height="12" viewBox="0 0 12 12" fill="none"><rect x="2.25" y="2.25" width="7.5" height="7.5" rx="1.25" stroke="currentColor" stroke-width="1.2"/></svg>',
+      },
+      {
+        action: "close",
+        // oxlint-disable-next-line t3code/no-untranslated-copy -- pre-React native window chrome
+        label: "Close",
+        method: "WindowClose",
+        svg: '<svg width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/></svg>',
+      },
+    ];
+    for (const item of buttons) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.dataset.action = item.action;
+      btn.setAttribute("aria-label", item.label);
+      btn.title = item.label;
+      btn.innerHTML = item.svg;
+      btn.addEventListener("click", () => {
+        void callT4(item.method).catch(() => undefined);
+      });
+      bar.appendChild(btn);
+    }
+    document.body.appendChild(bar);
+  };
+  if (document.body) {
+    mount();
+  } else {
+    document.addEventListener("DOMContentLoaded", mount, { once: true });
+  }
+}
+
 function installBridge(boot: T4Bootstrap) {
   const isMac = boot.platform === "darwin";
+  const isLinux = boot.platform === "linux";
   const root = document.documentElement;
+  if (boot.platform) {
+    root.dataset.t4Platform = boot.platform;
+  }
+  if (isLinux) {
+    root.classList.add("wco", "t4-linux-wco");
+    installLinuxWindowControls();
+  }
 
   // The WebView zooms the page itself, as Electron does, so menus and dialogs keep their
   // place. Only a page outside a native window falls back to CSS zoom.

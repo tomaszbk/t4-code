@@ -108,9 +108,11 @@ func main() {
 	}
 
 	svc.window = app.Window.NewWithOptions(application.WebviewWindowOptions{
-		Title:  "T4",
-		Width:  1360,
-		Height: 860,
+		Title:          "T4",
+		Width:          1360,
+		Height:         860,
+		Frameless:      runtime.GOOS == "linux",
+		BackgroundType: application.BackgroundTypeSolid,
 		Permissions: map[application.PermissionType]application.Permission{
 			application.PermissionMicrophone:    application.PermissionAllow,
 			application.PermissionCamera:        application.PermissionAllow,
@@ -121,6 +123,9 @@ func main() {
 			InvisibleTitleBarHeight: 44,
 			Backdrop:                application.MacBackdropNormal,
 			TitleBar:                application.MacTitleBarHiddenInset,
+		},
+		Linux: application.LinuxWindow{
+			WindowIsTranslucent: false,
 		},
 		BackgroundColour: application.NewRGB(17, 18, 22),
 		URL:              "/",

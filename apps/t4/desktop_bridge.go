@@ -93,6 +93,24 @@ func (s *T4Service) ToggleWindowZoom() {
 	}
 }
 
+func (s *T4Service) WindowMinimise() {
+	if s.window != nil {
+		s.window.Minimise()
+	}
+}
+
+func (s *T4Service) WindowToggleMaximise() {
+	if s.window != nil {
+		s.window.ToggleMaximise()
+	}
+}
+
+func (s *T4Service) WindowClose() {
+	if s.window != nil {
+		s.window.Close()
+	}
+}
+
 func (s *T4Service) WriteClipboardPNG(base64PNG string) error {
 	png, err := base64.StdEncoding.DecodeString(base64PNG)
 	if err != nil {

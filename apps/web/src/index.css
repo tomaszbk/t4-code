@@ -204,6 +204,89 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   );
 }
 
+/* Integrated frameless window controls on Linux (Wayland / X11). */
+.t4-linux-wco {
+  --native-titlebar-height: 0px;
+  --workspace-topbar-height: 52px;
+  --workspace-controls-top: 0px;
+  --workspace-controls-left: var(--workspace-controls-left-inset);
+  --workspace-controls-right: 120px;
+  --workspace-native-controls-inset: 120px;
+}
+
+[data-t4-linux-window-controls] {
+  position: fixed;
+  top: 0;
+  right: 8px;
+  height: var(--workspace-topbar-height, 52px);
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  z-index: 9999;
+  pointer-events: auto;
+  --wails-draggable: no-drag;
+}
+
+[data-window-fullscreen] [data-t4-linux-window-controls] {
+  display: none;
+}
+
+[data-t4-linux-window-controls] button {
+  width: 32px;
+  height: 28px;
+  border-radius: 6px;
+  border: 0;
+  background: transparent;
+  color: var(--muted-foreground);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+  --wails-draggable: no-drag;
+}
+
+[data-t4-linux-window-controls] button:hover {
+  background: var(--accent);
+  color: var(--foreground);
+}
+
+[data-t4-linux-window-controls] button[data-action="close"]:hover {
+  background: #e5484d;
+  color: #ffffff;
+}
+
+/* WebKit2GTK with WEBKIT_DISABLE_DMABUF_RENDERER=1 drops backdrop-filter blur and
+   mis-composites translucent glass layers; keep surfaces solid like T3's fallback. */
+html[data-t4-platform="linux"] {
+  --glass-opacity: 100% !important;
+  --glass-blur: 0px !important;
+  --glass-backdrop-filter: none !important;
+}
+
+html[data-t4-platform="linux"] [data-slot="composer-shell"]::before,
+html[data-t4-platform="linux"] [data-slot="composer-host"]::before {
+  background-color: var(--chat-composer-glass-surface, var(--surface-raised)) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+html[data-t4-platform="linux"] .surface-glass,
+html[data-t4-platform="linux"] .dialog-glass {
+  background: var(--background) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+html[data-t4-platform="linux"] .dropdown-glass {
+  background: var(--popover) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
 /* The font tokens are declared outside the inline theme so utilities reference
    the variables and Settings -> Appearance can override them at runtime. The
    default stacks are mirrored in `appearanceFonts.ts`. */
