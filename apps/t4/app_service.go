@@ -630,7 +630,7 @@ func (s *T4Service) PairPeerLink(serverID, environmentID string) (map[string]any
 	return s.mgr.PairPeerLink(ctx, serverID, environmentID)
 }
 
-const AppVersion = "0.5.1"
+const AppVersion = "0.5.2"
 
 func (s *T4Service) GetUpdateState() DesktopUpdateState {
 	return s.updater.State()

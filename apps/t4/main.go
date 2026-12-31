@@ -65,6 +65,11 @@ func main() {
 	} else if imported > 0 {
 		log.Printf("imported %d paired server(s) from legacy servers.json", imported)
 	}
+	if imported, err := st.ImportBloodServers(dataDir); err != nil {
+		log.Printf("legacy t4.db import warning: %v", err)
+	} else if imported > 0 {
+		log.Printf("imported %d paired server(s) from T4 Blood t4.db", imported)
+	}
 
 	svc := NewT4Service(st, platform.T3HomeDir())
 
