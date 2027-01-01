@@ -60,6 +60,8 @@ type T4Service struct {
 	voice   *voiceService
 	updater *t4Updater
 	window  *application.WebviewWindow
+	// Closed once the local T3 Server answers or T4 gave up starting it.
+	localServer chan struct{}
 }
 
 func NewT4Service(st *store.Store, t3Home string) *T4Service {
@@ -83,6 +85,14 @@ func (s *T4Service) AttachApp(app *application.App) {
 
 func (s *T4Service) Start() error {
 	go s.voice.annotator.Purge()
+	ready := make(chan struct{})
+	s.localServer = ready
+	go func() {
+		defer close(ready)
+		if err := s.mgr.EnsureLocalServer(); err != nil {
+			log.Printf("local T3 Server: %v", err)
+		}
+	}()
 	// T3's web client in the window connects to the servers itself.
 	return s.mgr.StartPassive()
 }
@@ -630,7 +640,7 @@ func (s *T4Service) PairPeerLink(serverID, environmentID string) (map[string]any
 	return s.mgr.PairPeerLink(ctx, serverID, environmentID)
 }
 
-const AppVersion = "0.5.16"
+const AppVersion = "0.5.17"
 
 func (s *T4Service) GetUpdateState() DesktopUpdateState {
 	return s.updater.State()

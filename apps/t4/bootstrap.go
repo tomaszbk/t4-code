@@ -142,6 +142,14 @@ func (s *T4Service) serveBootstrap(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
+	// The local server is only listed while it answers, so wait for the one T4 is starting.
+	if s.localServer != nil {
+		select {
+		case <-s.localServer:
+		case <-r.Context().Done():
+			return
+		}
+	}
 	payload, err := s.webBootstrap()
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)

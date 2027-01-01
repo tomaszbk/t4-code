@@ -51,6 +51,7 @@ type Manager struct {
 	activeKey   string
 	executions  map[string]context.CancelFunc
 	execWG      sync.WaitGroup
+	localServer *localServer
 }
 
 func NewManager(st *store.Store, t3Home string, sink EventSink) *Manager {
@@ -127,6 +128,7 @@ func (m *Manager) Stop() {
 	}
 	m.execWG.Wait()
 	m.tunnels.CloseAll()
+	m.stopLocalServer()
 }
 
 func (m *Manager) loadCachedServerData(rec store.ServerRecord) {
