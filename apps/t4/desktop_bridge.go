@@ -231,8 +231,8 @@ func (s *T4Service) ListEcoPending() ([]ssh.EcoPendingRequest, error) {
 	return ssh.ListEcoPending(context.Background())
 }
 
-func (s *T4Service) ApproveEcoPending(code string) error {
-	return ssh.ApproveEcoPending(context.Background(), code)
+func (s *T4Service) ApproveEcoPending(code, access string) error {
+	return ssh.ApproveEcoPending(context.Background(), code, access)
 }
 
 func (s *T4Service) DenyEcoPending(code string) error {

@@ -174,14 +174,19 @@ func validEcoRequest(code string) bool {
 	return ecoCode.MatchString(digits) && ((!hasTicket && digits != "known") || ecoCode.MatchString(ticket))
 }
 
-func ApproveEcoPending(ctx context.Context, code string) error {
+func ApproveEcoPending(ctx context.Context, code, access string) error {
 	if !validEcoRequest(code) {
 		return errors.New("invalid Eco request code")
 	}
-	mode := "full"
+	mode := strings.TrimSpace(access)
+	if mode == "" {
+		mode = "full"
+	}
 	// Eco invitations require two-way pairing and identify the request by its ticket.
 	if strings.HasPrefix(code, "known@") {
 		mode = "both"
+	} else if mode != "full" && mode != "guest" {
+		return errors.New("invalid Eco access level")
 	}
 	_, err := runEcoControl(ctx, "control", "approve", code, mode)
 	return err
@@ -274,7 +279,7 @@ func (m *EcoPairManager) Start(address, name string) (EcoPairStatus, error) {
 	if !validEcoAddress(address) {
 		return EcoPairStatus{}, errors.New("invalid Eco address, expected host:port")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	cmd, err := ecoPairCommand(ctx, name, "pair", address)
 	if err != nil {
 		cancel()
@@ -304,11 +309,12 @@ func (m *EcoPairManager) Start(address, name string) (EcoPairStatus, error) {
 	verified := make(chan struct{})
 	go func() {
 		defer cancel()
-		var alias string
+		var alias, serverName string
 		scanner := bufio.NewScanner(stdout)
 		for scanner.Scan() {
 			line := scanner.Text()
 			if code, server, ok := ParseEcoPairVerification(line); ok {
+				serverName = server
 				m.mu.Lock()
 				if session.status.Code == "" {
 					session.status.Code = code
@@ -329,16 +335,17 @@ func (m *EcoPairManager) Start(address, name string) (EcoPairStatus, error) {
 		alreadyCancelled := session.status.Status == "cancelled"
 		m.mu.Unlock()
 		var hostErr error
-		if !alreadyCancelled && err == nil && alias != "" {
-			hostErr = ensureEcoHost(ctx, cmd.Path, alias, address)
+		resolvedAlias := resolveEcoHostAlias(name, serverName, alias, address)
+		if !alreadyCancelled && err == nil && resolvedAlias != "" {
+			resolvedAlias, hostErr = ensureEcoHost(ctx, cmd.Path, resolvedAlias, address, name != "")
 		}
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		status := &session.status
 		switch {
 		case status.Status == "cancelled":
-		case err == nil && alias != "" && hostErr == nil:
-			status.Status, status.Alias = "paired", alias
+		case err == nil && resolvedAlias != "" && hostErr == nil:
+			status.Status, status.Alias = "paired", resolvedAlias
 		case hostErr != nil:
 			status.Status, status.Error = "error", hostErr.Error()
 		case ctx.Err() != nil:
@@ -349,7 +356,7 @@ func (m *EcoPairManager) Start(address, name string) (EcoPairStatus, error) {
 			status.Status, status.Error = "error", "missing Eco pairing confirmation"
 		}
 		close(session.done)
-		time.AfterFunc(2*time.Minute, func() {
+		time.AfterFunc(5*time.Minute, func() {
 			m.mu.Lock()
 			delete(m.sessions, id)
 			m.mu.Unlock()
@@ -363,22 +370,100 @@ func (m *EcoPairManager) Start(address, name string) (EcoPairStatus, error) {
 	return m.Status(id)
 }
 
-func ensureEcoHost(ctx context.Context, bin, alias, address string) error {
+func sanitizeEcoAlias(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	var b strings.Builder
+	for _, r := range raw {
+		switch {
+		case (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-' || r == '.':
+			b.WriteRune(r)
+		case r == ' ':
+			b.WriteByte('-')
+		}
+	}
+	out := strings.Trim(b.String(), "-.")
+	for strings.Contains(out, "..") {
+		out = strings.ReplaceAll(out, "..", ".")
+	}
+	if len(out) > 64 {
+		out = out[:64]
+	}
+	if !ecoHostname.MatchString(out) {
+		return ""
+	}
+	return out
+}
+
+func resolveEcoHostAlias(explicitName, serverName, pairedAlias, address string) string {
+	if explicitName = strings.TrimSpace(explicitName); explicitName != "" {
+		return explicitName
+	}
+	if pairedAlias != "" && !strings.EqualFold(pairedAlias, "localhost") {
+		return pairedAlias
+	}
+	if fromServer := sanitizeEcoAlias(serverName); fromServer != "" && !strings.EqualFold(fromServer, "localhost") {
+		return fromServer
+	}
+	if pairedAlias == "" {
+		return ""
+	}
+	if host, _, err := net.SplitHostPort(address); err == nil {
+		if fromAddr := sanitizeEcoAlias(strings.ReplaceAll(host, ":", "-")); fromAddr != "" {
+			return fromAddr
+		}
+	}
+	return pairedAlias
+}
+
+func hostEntryAddress(host HostEntry) string {
+	if host.HostName == "" {
+		return ""
+	}
+	if host.Port > 0 {
+		return net.JoinHostPort(host.HostName, strconv.Itoa(host.Port))
+	}
+	return host.HostName
+}
+
+func ensureEcoHost(ctx context.Context, bin, alias, address string, explicit bool) (string, error) {
 	hosts, _ := LoadDefaultConfig()
+	used := make(map[string]HostEntry, len(hosts))
 	for _, host := range hosts {
-		if host.Alias == alias {
-			return nil
+		used[host.Alias] = host
+		if hostEntryAddress(host) == address {
+			if host.Alias == alias || !explicit {
+				return host.Alias, nil
+			}
+		}
+	}
+	finalAlias := alias
+	if existing, exists := used[finalAlias]; exists && hostEntryAddress(existing) != address {
+		for n := 2; ; n++ {
+			candidate := fmt.Sprintf("%s-%d", alias, n)
+			if _, taken := used[candidate]; !taken {
+				finalAlias = candidate
+				break
+			}
 		}
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, bin, "host", "add", alias, address)
+	args := []string{"host", "add", finalAlias, address}
+	if runtime.GOOS == "android" {
+		if key := os.Getenv("ECO_KEY"); key != "" {
+			args = append(args, key)
+		}
+	}
+	cmd := exec.CommandContext(ctx, bin, args...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		return ecoError("register Eco host "+alias, err, stderr.String())
+		return "", ecoError("register Eco host "+finalAlias, err, stderr.String())
 	}
-	return nil
+	return finalAlias, nil
 }
 
 func (m *EcoPairManager) Status(sessionID string) (EcoPairStatus, error) {

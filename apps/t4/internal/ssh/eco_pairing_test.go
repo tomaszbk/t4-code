@@ -129,7 +129,7 @@ esac
 test "$ECO_CONTROL_SOCKET" = custom
 case "$*" in
  invite) printf 'invite\tAB-12\t300\n' ;;
- "invite cancel"|"control approve 1234-5678 full"|"control deny 1234-5678"|"control approve known@ticket both"|"control deny known@ticket") echo ok ;;
+ "invite cancel"|"control approve 1234-5678 full"|"control approve 1234-5678 guest"|"control deny 1234-5678"|"control approve known@ticket both"|"control deny known@ticket") echo ok ;;
  *) exit 1 ;;
 esac
 `)
@@ -146,14 +146,18 @@ esac
 	}
 	for _, err := range []error{
 		CancelEcoInvite(ctx),
-		ApproveEcoPending(ctx, "1234-5678"),
+		ApproveEcoPending(ctx, "1234-5678", ""),
+		ApproveEcoPending(ctx, "1234-5678", "guest"),
 		DenyEcoPending(ctx, "1234-5678"),
-		ApproveEcoPending(ctx, "known@ticket"),
+		ApproveEcoPending(ctx, "known@ticket", "guest"),
 		DenyEcoPending(ctx, "known@ticket"),
 	} {
 		if err != nil {
 			t.Fatal(err)
 		}
+	}
+	if err := ApproveEcoPending(ctx, "1234-5678", "admin"); err == nil {
+		t.Fatal("accepted invalid access level")
 	}
 }
 
@@ -164,8 +168,12 @@ case "$*" in
  "pair mac:23") printf 'paired\twork\tkey\n' ;;
  "pair mac:24") echo denied >&2; exit 1 ;;
  "pair mac:25") printf 'paired\tbadhost\tkey\n' ;;
- "host list") exit 0 ;;
- "host add work mac:23") echo added > "$ECO_HOME/added" ;;
+ "pair 100.1.1.2:8443") printf 'verification code 3333-4444 from My MacBook Pro; approve it\npaired\tlocalhost\tkey\n' ;;
+ "pair 100.1.1.3:8443") printf 'verification code 5555-6666 from My MacBook Pro; approve it\npaired\tlocalhost\tkey\n' ;;
+ "host list") [ -f "$ECO_HOME/hosts.txt" ] && /bin/cat "$ECO_HOME/hosts.txt" || true ;;
+ "host add work mac:23") echo added > "$ECO_HOME/added"; printf 'work\tmac:23\t\t\n' >> "$ECO_HOME/hosts.txt" ;;
+ "host add My-MacBook-Pro 100.1.1.2:8443") printf 'My-MacBook-Pro\t100.1.1.2:8443\t\t\n' >> "$ECO_HOME/hosts.txt" ;;
+ "host add My-MacBook-Pro-2 100.1.1.3:8443") printf 'My-MacBook-Pro-2\t100.1.1.3:8443\t\t\n' >> "$ECO_HOME/hosts.txt" ;;
  "host add badhost mac:25") echo "cannot write hosts.conf" >&2; exit 1 ;;
  *) exit 1 ;;
 esac
@@ -193,6 +201,34 @@ esac
 	hostAddErr, err := m.Start("mac:25", "")
 	if err != nil || hostAddErr.Status != "error" || !strings.Contains(hostAddErr.Error, "cannot write hosts.conf") {
 		t.Fatalf("%+v %v", hostAddErr, err)
+	}
+	waitPaired := func(address string) EcoPairStatus {
+		t.Helper()
+		st, err := m.Start(address, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.mu.Lock()
+		done := m.sessions[st.SessionID].done
+		m.mu.Unlock()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("pair %s did not finish", address)
+		}
+		final, err := m.Status(st.SessionID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return final
+	}
+	androidFirst := waitPaired("100.1.1.2:8443")
+	if androidFirst.Status != "paired" || androidFirst.Alias != "My-MacBook-Pro" {
+		t.Fatalf("expected server name instead of localhost: %+v", androidFirst)
+	}
+	androidSecond := waitPaired("100.1.1.3:8443")
+	if androidSecond.Status != "paired" || androidSecond.Alias != "My-MacBook-Pro-2" {
+		t.Fatalf("expected unique alias on collision: %+v", androidSecond)
 	}
 	m.Cancel(waiting.SessionID)
 	m.mu.Lock()

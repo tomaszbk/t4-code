@@ -24,6 +24,7 @@ import { desktopSshHostsStateAtom } from "../../state/desktopSshHosts";
 import { callT4, isPhone, isT4 } from "../../wailsBridge";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { toastManager } from "../ui/toast";
 
 interface EcoRequest {
@@ -94,14 +95,17 @@ function EcoRequestRow({
   const refresh = useAtomRefresh(pendingRequests);
   const [, setInvite] = useAtom(activeEcoInviteAtom);
   const refreshHosts = useAtomRefresh(desktopSshHostsStateAtom);
+  const [access, setAccess] = useState<"full" | "guest">("full");
   const [busy, setBusy] = useState<"accept" | "deny" | null>(null);
   const decide = async (action: "accept" | "deny") => {
     setBusy(action);
     try {
-      await callT4<void>(
-        action === "accept" ? "ApproveEcoPending" : "DenyEcoPending",
-        `${request.code}@${request.id}`,
-      );
+      const requestCode = `${request.code}@${request.id}`;
+      if (action === "accept") {
+        await callT4<void>("ApproveEcoPending", requestCode, access);
+      } else {
+        await callT4<void>("DenyEcoPending", requestCode);
+      }
       if (request.code === "known") setInvite(null);
       if (action === "accept") {
         refreshHosts();
@@ -135,7 +139,24 @@ function EcoRequestRow({
           {request.code}
         </code>
       ) : null}
-      <div className="flex gap-2">
+      <div className="flex flex-wrap items-center gap-2">
+        {request.code !== "known" ? (
+          <Select
+            value={access}
+            disabled={busy !== null}
+            onValueChange={(value) => {
+              if (value === "full" || value === "guest") setAccess(value);
+            }}
+          >
+            <SelectTrigger size="sm" aria-label={gt`Access`}>
+              <SelectValue>{access === "full" ? gt`Full access` : gt`Guest`}</SelectValue>
+            </SelectTrigger>
+            <SelectPopup>
+              <SelectItem value="full">{gt`Full access`}</SelectItem>
+              <SelectItem value="guest">{gt`Guest`}</SelectItem>
+            </SelectPopup>
+          </Select>
+        ) : null}
         <Button
           size="xs"
           variant="default"
@@ -311,8 +332,15 @@ export function EcoPairForm({
   useEffect(() => {
     if (!sessionId) return;
     let stopped = false;
-    let timer: number;
+    let inFlight = false;
+    let timer: number | undefined;
+    const schedule = () => {
+      window.clearTimeout(timer);
+      if (!stopped) timer = window.setTimeout(() => void poll(), 1000);
+    };
     const poll = async () => {
+      if (stopped || inFlight) return;
+      inFlight = true;
       try {
         const result = await callT4<EcoSession>("GetEcoPairStatus", sessionId);
         if (stopped || session.current !== sessionId) return;
@@ -324,14 +352,30 @@ export function EcoPairForm({
         setWaiting(result);
       } catch (cause) {
         if (stopped) return;
-        setError(String(cause));
+        const message = String(cause);
+        if (message.includes("unknown Eco pairing session")) {
+          session.current = null;
+          setWaiting(null);
+          setError(message);
+          return;
+        }
+        setError(message);
+      } finally {
+        inFlight = false;
       }
-      timer = window.setTimeout(poll, 1000);
+      schedule();
     };
-    timer = window.setTimeout(poll, 1000);
+    const resume = () => {
+      if (document.visibilityState === "visible") void poll();
+    };
+    document.addEventListener("visibilitychange", resume);
+    window.addEventListener("focus", resume);
+    schedule();
     return () => {
       stopped = true;
       window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", resume);
+      window.removeEventListener("focus", resume);
     };
   }, [sessionId, finish]);
 
