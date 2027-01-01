@@ -122,7 +122,8 @@ export function AddEnvironmentDialog({
     }
     return keys;
   })();
-  const defaultMode = isT4 && desktopBridge && !prefill && !routeTarget ? "ssh" : "remote";
+  const defaultMode =
+    isT4 && !isPhone && desktopBridge && !prefill && !routeTarget ? "ssh" : "remote";
   const [pickedMode, setSavedBackendMode] = useState<"remote" | "ssh" | null>(null);
   const savedBackendMode = pickedMode ?? defaultMode;
   const [savedBackendHost, setSavedBackendHost] = useState(prefill?.host ?? "");
@@ -733,16 +734,20 @@ export function AddEnvironmentDialog({
     </div>
   );
 
-  const addLabel = isT4 ? gt`Connect to a computer` : gt`Add environment`;
+  const addLabel = isPhone
+    ? gt`Pair device`
+    : isT4
+      ? gt`Connect to a computer`
+      : gt`Add environment`;
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <SharedTooltipTrigger
         render={
           <DialogTrigger
             render={
-              <Button size="xs" variant="ghost-muted" aria-label={addLabel}>
+              <Button size="xs" variant={isPhone ? "outline" : "ghost-muted"} aria-label={addLabel}>
                 <PlusIcon className="size-3" />
-                {isT4 ? (
+                {isT4 && !isPhone ? (
                   <>
                     <span className="sm:hidden">{gt`Connect`}</span>
                     <span className="hidden sm:inline">{addLabel}</span>

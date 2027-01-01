@@ -209,10 +209,12 @@ function SidebarBrandMark({ onBackdrop }: { onBackdrop: boolean }) {
 }
 
 function SidebarUtilityItem({
+  mobile,
   icon,
   label,
   onClick,
 }: {
+  mobile: boolean;
   icon: ReactNode;
   label: string;
   onClick: () => void;
@@ -222,7 +224,11 @@ function SidebarUtilityItem({
     <SidebarMenuItem className="min-w-0 *:max-w-full">
       <SharedTooltipTrigger
         render={
-          <SidebarMenuButton aria-label={label} onClick={onClick} size="icon">
+          <SidebarMenuButton
+            aria-label={label}
+            onClick={onClick}
+            size={mobile ? "icon-touch" : "icon"}
+          >
             {icon}
           </SidebarMenuButton>
         }
@@ -232,7 +238,7 @@ function SidebarUtilityItem({
   );
 }
 
-const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
+const SidebarUtilityMenu = memo(function SidebarUtilityMenu({ mobile }: { mobile: boolean }) {
   const navigate = useNavigate();
   const navigateToMainApp = useNavigateToMainApp();
   const gt = useGT();
@@ -285,6 +291,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
       ) : (
         <>
           <SidebarUtilityItem
+            mobile={mobile}
             icon={
               <>
                 <SettingsIcon />
@@ -300,12 +307,14 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
             onClick={handleSettingsClick}
           />
           <SidebarUtilityItem
+            mobile={mobile}
             icon={<MonitorSmartphoneIcon />}
             label={gt`Devices`}
             onClick={handleDevicesClick}
           />
           {!hiddenEntries.includes("usage") ? (
             <SidebarUtilityItem
+              mobile={mobile}
               icon={<ChartNoAxesColumnIcon />}
               label={gt`Usage`}
               onClick={handleUsageClick}
@@ -321,9 +330,11 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
 });
 
 export const SidebarChromeFooter = memo(function SidebarChromeFooter({
+  mobile = false,
   isElectron,
 }: {
   isElectron: boolean;
+  mobile?: boolean;
 }) {
   return (
     <SidebarFooter className="@container">
@@ -333,7 +344,7 @@ export const SidebarChromeFooter = memo(function SidebarChromeFooter({
         <SidebarUpdateArchitectureWarning />
       </div>
       <div className={cn(isElectron && "drag-region")}>
-        <SidebarUtilityMenu />
+        <SidebarUtilityMenu mobile={mobile} />
       </div>
     </SidebarFooter>
   );

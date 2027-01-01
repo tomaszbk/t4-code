@@ -111,6 +111,7 @@ export function SidebarDragBoundary(props: {
 }
 
 export function SidebarSectionHeader(props: {
+  mobile?: boolean;
   marker: "working-header" | "snoozed-header" | "settled-header";
   label: string;
   /** A muted trailing count. */
@@ -130,9 +131,10 @@ export function SidebarSectionHeader(props: {
     <SortableSidebarMarker
       marker={props.marker}
       data-testid={`sidebar-${props.marker}`}
-      className={cn("relative mx-0.5 h-8", props.className)}
+      className={cn("relative", !props.mobile && "mx-0.5 h-8", props.className)}
     >
       <CollapsibleSectionHeader
+        variant={props.mobile ? "mobile" : "default"}
         data-sidebar-row={props.count > 0 ? `shelf:${shelf}` : undefined}
         onClick={props.count > 0 ? props.toggle.onToggle : undefined}
         expanded={props.count > 0 ? props.toggle.expanded : undefined}

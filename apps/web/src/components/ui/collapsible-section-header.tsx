@@ -18,7 +18,7 @@ export function CollapsibleSectionHeader({
 }: Omit<ComponentProps<"button">, "className" | "style" | "aria-expanded"> & {
   expanded?: boolean | undefined;
   tone?: keyof typeof tones;
-  variant?: "default" | "panel";
+  variant?: "default" | "panel" | "mobile";
   accessory?: ReactNode;
 }) {
   const className = cn(
@@ -28,6 +28,7 @@ export function CollapsibleSectionHeader({
       : "select-none",
     variant === "panel" ? "ps-2 pe-2.5" : "px-2",
     tones[tone].label,
+    variant === "mobile" && "h-10 px-3.5 text-sm",
   );
   const content = (
     <>
@@ -41,7 +42,11 @@ export function CollapsibleSectionHeader({
       {expanded !== undefined ? (
         <ChevronDownIcon
           aria-hidden
-          className={cn("size-3 shrink-0 transition-transform", !expanded && "-rotate-90")}
+          className={cn(
+            "size-3 shrink-0 transition-transform",
+            variant === "mobile" && "size-3.5",
+            !expanded && "-rotate-90",
+          )}
         />
       ) : null}
     </>

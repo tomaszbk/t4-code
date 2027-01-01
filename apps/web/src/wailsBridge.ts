@@ -225,7 +225,16 @@ function installPhone() {
       ),
     ).filter((element) => element.checkVisibility());
     const isList = (element: Element) => element.matches('[data-slot="sidebar"]');
+    const isAppModal = (element: Element) => element.hasAttribute("data-app-modal");
     const onPage = /^#\/(settings|usage|workflows|issues|pull-requests)/.test(window.location.hash);
+    const nestedPopupOpen = open.some((element) => !isList(element) && !isAppModal(element));
+    if (!nestedPopupOpen) {
+      const mobileBack = document.querySelector<HTMLElement>("[data-settings-mobile-back]");
+      if (mobileBack?.checkVisibility()) {
+        mobileBack.click();
+        return "handled";
+      }
+    }
     if (open.some((element) => !isList(element)) || (open.length > 0 && onPage)) {
       const target = document.activeElement ?? document.body;
       target.dispatchEvent(

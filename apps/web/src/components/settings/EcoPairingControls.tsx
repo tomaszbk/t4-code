@@ -21,7 +21,7 @@ import { useBroadcastModeEnabled } from "../../hooks/useBroadcastMode";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { desktopSshHostsStateAtom } from "../../state/desktopSshHosts";
-import { callT4, isT4 } from "../../wailsBridge";
+import { callT4, isPhone, isT4 } from "../../wailsBridge";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { toastManager } from "../ui/toast";
@@ -61,7 +61,7 @@ const activeEcoInviteAtom = Atom.make<{ code: string; expiresAtMs: number } | nu
 
 export function EcoPendingRequestsBanner() {
   const broadcasting = useBroadcastModeEnabled();
-  return isT4 && !broadcasting ? <EcoPendingRequestsList /> : null;
+  return isT4 && !isPhone && !broadcasting ? <EcoPendingRequestsList /> : null;
 }
 
 function EcoPendingRequestsList({ onApproved }: { onApproved?: (() => void) | undefined }) {
@@ -414,27 +414,29 @@ export function EcoPairForm({
               {operation === "request" ? gt`Sending…` : gt`Send request`}
             </Button>
           </div>
-          <div className="flex flex-wrap items-end gap-2">
-            <label className="grid min-w-0 flex-1 basis-44 gap-1.5 text-xs">
-              {gt`Or enter Eco code`}
-              <Input
-                data-broadcast-field
-                dir="ltr"
-                placeholder={gt`PXQK-G9GN`}
-                value={code}
-                disabled={locked}
-                spellCheck={false}
-                onChange={(event) => setCode(event.target.value)}
-              />
-            </label>
-            <Button
-              variant="outline"
-              disabled={locked || !/^[a-z0-9]{4}-?[a-z0-9]{4}$/i.test(code.trim())}
-              onClick={() => void run("join")}
-            >
-              {operation === "join" ? gt`Pairing…` : gt`Pair with code`}
-            </Button>
-          </div>
+          {!isPhone ? (
+            <div className="flex flex-wrap items-end gap-2">
+              <label className="grid min-w-0 flex-1 basis-44 gap-1.5 text-xs">
+                {gt`Or enter Eco code`}
+                <Input
+                  data-broadcast-field
+                  dir="ltr"
+                  placeholder={gt`PXQK-G9GN`}
+                  value={code}
+                  disabled={locked}
+                  spellCheck={false}
+                  onChange={(event) => setCode(event.target.value)}
+                />
+              </label>
+              <Button
+                variant="outline"
+                disabled={locked || !/^[a-z0-9]{4}-?[a-z0-9]{4}$/i.test(code.trim())}
+                onClick={() => void run("join")}
+              >
+                {operation === "join" ? gt`Pairing…` : gt`Pair with code`}
+              </Button>
+            </div>
+          ) : null}
         </>
       )}
       {error ? (

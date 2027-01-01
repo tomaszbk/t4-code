@@ -68,9 +68,16 @@ export function ScanPairingQr({
               <T>Scan QR</T>
             </DialogTitle>
             <DialogDescription>
-              <T>
-                Run <code className="font-mono">t3 pair</code> on your computer.
-              </T>
+              {isPhone ? (
+                <T>
+                  Open Settings → Connections on your computer and scan the QR code. Other linked
+                  computers connect automatically.
+                </T>
+              ) : (
+                <T>
+                  Run <code className="font-mono">t3 pair</code> on your computer.
+                </T>
+              )}
             </DialogDescription>
           </DialogHeader>
           <DialogPanel>

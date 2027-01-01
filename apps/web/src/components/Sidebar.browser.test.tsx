@@ -113,6 +113,7 @@ describe("sidebar header new thread", () => {
     { mode: "normal", count: 2, shift: false, picker: true },
     { mode: "boring", count: 1, shift: false, picker: false },
   ] as const)("$mode sidebar, $count projects, shift=$shift: picker=$picker", async (scenario) => {
+    await using _viewport = await useDesktopViewport();
     using stack = new DisposableStack();
     const previousSettings = getClientSettings();
     stack.defer(() => __setClientSettingsForTests(previousSettings));
@@ -742,6 +743,7 @@ describe("sidebar render isolation", () => {
   });
 
   it("only re-renders the search results whose highlight changes", async () => {
+    await using _viewport = await useDesktopViewport();
     // Keep visibility subscriptions fixed while counting highlight-driven renders.
     using _observer = stubGlobal("IntersectionObserver", undefined);
     using stack = new DisposableStack();
@@ -1145,13 +1147,13 @@ describe("sidebar thread card layout", () => {
   const RUNNING_TERMINALS = ["term-1"];
   // Heights per thread state, in the order above, including the li's py-0.5.
   it.each([
-    { name: "default", layout: {}, heights: [82, 82, 82, 82, 82] },
+    { name: "default", layout: {}, heights: [62, 62, 62, 62, 62] },
     // Heights are measured back at the 16px default, so the card must scale with its contents.
     {
       name: "default, 20px interface font",
       layout: {},
       fontSize: 20,
-      heights: [82, 82, 82, 82, 82],
+      heights: [62, 62, 62, 62, 62],
     },
     {
       name: "everything on one line",
@@ -1179,7 +1181,7 @@ describe("sidebar thread card layout", () => {
       layout: {
         top: ["projectIcon", "projectName", "spacer"],
         middle: ["title"],
-        bottom: ["branch", "spacer", "agents"],
+        bottom: ["environment", "branch", "spacer", "pullRequest", "agents"],
         // An older layout that kept only one line still means a fixed height.
         keep: ["bottom"],
       },
@@ -1235,21 +1237,30 @@ describe("sidebar thread card layout", () => {
       layout: {
         top: ["projectIcon", "projectName"],
         middle: ["title"],
-        bottom: ["branch", "spacer", "time"],
+        bottom: ["branch", "spacer", "pullRequest", "time"],
       },
       heights: [82, 82, 82, 82, 82],
     },
     {
       // Under Fit, only the long title takes a second line; the hint stays at one line.
       name: "title wrapping onto two lines",
-      layout: { middle: ["title:wrap"] },
+      layout: {
+        top: ["projectIcon", "projectName", "spacer", "time"],
+        middle: ["title:wrap"],
+        bottom: ["environment", "branch", "spacer", "pullRequest", "agents"],
+      },
       heights: [82, 102, 82, 82, 82],
       reserved: [82, 82, 82, 82, 82],
     },
     {
       // Same height reserves the second line on every card.
       name: "title wrapping, same height",
-      layout: { middle: ["title:wrap"], keep: ["middle", "bottom"] },
+      layout: {
+        top: ["projectIcon", "projectName", "spacer", "time"],
+        middle: ["title:wrap"],
+        bottom: ["environment", "branch", "spacer", "pullRequest", "agents"],
+        keep: ["middle", "bottom"],
+      },
       heights: [102, 102, 102, 102, 102],
     },
     {
@@ -1269,7 +1280,7 @@ describe("sidebar thread card layout", () => {
       layout: {
         top: ["projectIcon", "projectName", "spacer"],
         middle: ["title"],
-        bottom: ["branch", "spacer", "terminals", "pullRequest", "issues", "agents"],
+        bottom: ["environment", "branch", "spacer", "terminals", "pullRequest", "issues", "agents"],
         hidden: ["time"],
       },
       heights: [82, 82, 82, 82, 82],
@@ -1444,7 +1455,8 @@ describe("sidebar thread card layout", () => {
     for (const state of states) {
       await expect.element(screen.getByText(thread(state).title).first()).toBeVisible();
     }
-    if (!("hidden" in layout && layout.hidden.includes("pullRequest"))) {
+    const resolved = resolveSidebarRowLayout(layout);
+    if (!resolved.hidden.some((token) => token.id === "pullRequest")) {
       await expect.element(screen.getByRole("link", { name: /PR #4242/ })).toBeInTheDocument();
     }
     for (const [index, state] of states.entries()) {
@@ -1510,7 +1522,6 @@ describe("sidebar thread card layout", () => {
         );
       }
       // The environment shows wherever the layout places it, as on main, even with one machine.
-      const resolved = resolveSidebarRowLayout(layout);
       const placesEnvironment = (["top", "middle", "bottom"] as const).some((line) =>
         resolved[line].some((token) => token.id === "environment"),
       );
@@ -1532,7 +1543,10 @@ describe("sidebar thread card layout", () => {
     using stack = new DisposableStack();
     const previousSettings = getClientSettings();
     stack.defer(() => __setClientSettingsForTests(previousSettings));
-    __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      sidebarRowLayout: { bottom: ["title", "spacer", "subagents", "agents"] },
+    });
     const proj = project("t3code");
     const workingWithSubagents = makeThreadFixture({
       environmentId: proj.environmentId,

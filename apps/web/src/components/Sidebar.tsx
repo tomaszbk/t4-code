@@ -194,7 +194,13 @@ import {
   resolveThreadRouteTarget,
 } from "../threadRoutes";
 import type { SidebarThreadSummary } from "../types";
-import { resolveSidebarRowLayout } from "./sidebar/sidebarRowLayout";
+import { useMediaQuery } from "../hooks/useMediaQuery";
+import { isPhone } from "../wailsBridge";
+import {
+  MOBILE_DEFAULT_STORED_LAYOUT,
+  isDefaultSidebarRowLayout,
+  resolveSidebarRowLayout,
+} from "./sidebar/sidebarRowLayout";
 import { cn } from "~/lib/utils";
 import {
   buildDraftActionMenuItems,
@@ -1359,7 +1365,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const stayOnRouteThread = (threadKey: string) =>
     setDepartingThreadKey((current) => (current === threadKey ? null : current));
   const showProjectEnvironments = projectGroupsSpanEnvironments(projectGroups);
-  const rowLayout = resolveSidebarRowLayout(storedRowLayout);
+  const compactViewport = useMediaQuery("(width < 40rem)");
+  const mobile = isPhone || compactViewport;
+  const savedLayout = resolveSidebarRowLayout(storedRowLayout);
+  const mobileDefault = mobile && isDefaultSidebarRowLayout(savedLayout);
+  const rowLayout = mobileDefault
+    ? resolveSidebarRowLayout({}, MOBILE_DEFAULT_STORED_LAYOUT)
+    : savedLayout;
   const scopedProjectRefs = scopedProjectGroups.flatMap((project) => project.memberProjectRefs);
   const searchEnvironmentLabels =
     environmentLabelById.size > 1
@@ -3783,7 +3795,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const newThreadInProjectShortcutLabel = shortcutLabelForCommand(keybindings, "chat.newLocal");
   return (
     <SidebarFolderDrop>
-      <SidebarChromeHeader isElectron={isElectron} />
+      {!mobile && <SidebarChromeHeader isElectron={isElectron} />}
       <SidebarContent
         ref={sidebarContentRef}
         className={cn(
@@ -3798,6 +3810,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         )}
         fixedHeader={
           <SidebarGroup
+            flush={mobile}
             className="z-[1]"
             onBlur={(event) => {
               const next = event.relatedTarget;
@@ -3812,9 +3825,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             }}
           >
             <SidebarThreadHeader
+              mobile={mobile}
               hasProjects={projects.length > 0 || excludedIds.length > 0}
               projectScope={
                 <SidebarProjectScopeMenu
+                  mobile={mobile}
                   triggerRef={projectScopeTriggerRef}
                   environments={environments}
                   excludedEnvironmentIds={excludedEnvironmentIds}
@@ -3878,7 +3893,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           </SidebarGroup>
         }
       >
-        <SidebarGroup className="flex-1" role="presentation">
+        <SidebarGroup flush={mobile} className="flex-1" role="presentation">
           {showRecentSearches ? (
             <>
               <SidebarRecentSearches
@@ -4106,6 +4121,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             groupTintEnabled ? groupIconColor(outline?.group.icon) : undefined
                           }
                           layout={rowLayout}
+                          mobileDefault={mobileDefault}
                           section={section}
                           navigationParent={
                             outline?.id ??
@@ -4397,6 +4413,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                         case "working-header":
                           items.push(
                             <SidebarSectionHeader
+                              mobile={mobile}
                               key="working-shelf-header"
                               marker="working-header"
                               className="mt-auto"
@@ -4412,6 +4429,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                         case "snoozed-header":
                           items.push(
                             <SidebarSectionHeader
+                              mobile={mobile}
                               key="snoozed-shelf-header"
                               marker="snoozed-header"
                               className={cn(workingThreads.length === 0 && "mt-auto")}
@@ -4427,6 +4445,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                         case "settled-header":
                           items.push(
                             <SidebarSectionHeader
+                              mobile={mobile}
                               key="settled-shelf-header"
                               marker="settled-header"
                               className={cn(
@@ -4507,7 +4526,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           ) : null}
         </SidebarGroup>
       </SidebarContent>
-      <SidebarChromeFooter isElectron={isElectron} />
+      <SidebarChromeFooter isElectron={isElectron} mobile={mobile} />
     </SidebarFolderDrop>
   );
 }

@@ -136,7 +136,7 @@ import {
 import { AdvertisedEndpointListRow, NetworkAccessDescription } from "./AuthorizedClientsSettings";
 import { useSettingsScope } from "./SettingsScopeContext";
 import { EcoPendingRequestsBanner } from "./EcoPairingControls";
-import { isT4 } from "~/wailsBridge";
+import { isPhone, isT4 } from "~/wailsBridge";
 import { EnvironmentRow } from "./EnvironmentRow";
 import { PairDeviceAction, useEnvironmentDevices } from "./AccessClientsSettings";
 import {
@@ -1565,12 +1565,14 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
             {savedServerUpdateTargets.length > 0 ? (
               <ServerUpdatesAction targets={savedServerUpdateTargets} variant="ghost-muted" />
             ) : null}
-            <PairDeviceAction
-              environmentId={selectedEnvironmentId ?? (isT4 ? primaryEnvironmentId : null)}
-              primaryEnvironmentId={primaryEnvironmentId}
-              endpoints={visibleDesktopAdvertisedEndpoints}
-              defaultEndpointKey={defaultDesktopAdvertisedEndpointKey}
-            />
+            {!isPhone ? (
+              <PairDeviceAction
+                environmentId={selectedEnvironmentId ?? (isT4 ? primaryEnvironmentId : null)}
+                primaryEnvironmentId={primaryEnvironmentId}
+                endpoints={visibleDesktopAdvertisedEndpoints}
+                defaultEndpointKey={defaultDesktopAdvertisedEndpointKey}
+              />
+            ) : null}
             <AddEnvironmentDialog
               key={addPrefill?.environmentId ?? "any"}
               open={addBackendDialogOpen || addPrefill !== null}

@@ -45,6 +45,7 @@ func main() {
 	}
 	platform.ApplyGraphicsWorkarounds()
 	platform.UsePrivateTempDir()
+	configurePhoneEco()
 	if runtime.GOOS == "linux" {
 		if err := platform.EnsureLinuxDesktopIntegration(appIconPNG); err != nil {
 			log.Printf("Linux desktop integration: %v", err)

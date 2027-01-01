@@ -32,10 +32,21 @@ export const retainSettingsScope: SearchMiddleware<SettingsScopeSearch> = ({ sea
   return { ...previousScope, ...result };
 };
 
+declare module "@tanstack/react-router" {
+  interface HistoryState {
+    settingsMobileIndex?: boolean;
+  }
+}
+
 export function redirectSettingsEntry({ location }: { location: ParsedLocation }) {
   const pathname = location.pathname.replace(/\/+$/, "");
   if (pathname === "/settings") {
-    throw redirect({ to: "/settings/general", hash: true, replace: true });
+    throw redirect({
+      to: "/settings/general",
+      hash: true,
+      replace: true,
+      ...(location.hash ? {} : { state: { settingsMobileIndex: true } }),
+    });
   }
   const moved = movedSettingsPath(pathname, location.hash);
   if (moved) throw redirect({ to: moved, search: true, hash: true, replace: true });

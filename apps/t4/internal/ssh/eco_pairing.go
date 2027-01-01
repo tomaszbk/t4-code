@@ -5,12 +5,14 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -216,6 +218,19 @@ func ecoPairCommand(ctx context.Context, name string, args ...string) (*exec.Cmd
 	bin, err := findEcoBinary()
 	if err != nil {
 		return nil, err
+	}
+	if runtime.GOOS == "android" && args[0] == "pair" {
+		key := os.Getenv("ECO_KEY")
+		if key == "" {
+			return nil, errors.New("missing Android Eco client key path")
+		}
+		if _, err := os.Stat(key); errors.Is(err, os.ErrNotExist) {
+			if err := exec.CommandContext(ctx, bin, "keygen", key).Run(); err != nil {
+				return nil, fmt.Errorf("create Eco client identity: %w", err)
+			}
+		} else if err != nil {
+			return nil, err
+		}
 	}
 	return exec.CommandContext(ctx, bin, args...), nil
 }
