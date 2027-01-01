@@ -31,6 +31,7 @@ import {
 } from "~/lib/selectionActions";
 import { useOwnerWindow } from "~/lib/ownerWindow";
 import { primaryServerKeybindingsAtom } from "~/state/server";
+import { isPhone } from "~/wailsBridge";
 import { AssistantSelectionMenu } from "./AssistantSelectionMenu";
 import { usePortalContainer } from "../ui/portal-container";
 import { BackgroundThreadContext, HiddenThreadContext } from "./backgroundThread";
@@ -123,6 +124,7 @@ export function AssistantSelectionToolbar({
     const position = resolveSelectionToolbarPosition({
       ...selection.placement,
       release: onCite ? (selection.placement.release ?? null) : null,
+      preferBelow: isPhone || (view.matchMedia?.("(pointer: coarse)").matches ?? false),
       size: { width: toolbar.offsetWidth, height: toolbar.offsetHeight },
       viewport,
     });

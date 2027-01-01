@@ -1,6 +1,8 @@
 export const SELECTION_MULTI_CLICK_INTERVAL_MS = 500;
 const SELECTION_SCROLL_SETTLE_MS = 150;
+const SELECTION_TOUCH_SETTLE_MS = 120;
 const SELECTION_TOOLBAR_GAP = 6;
+const SELECTION_TOUCH_BELOW_GAP = 28;
 const SELECTION_TOOLBAR_MARGIN = 8;
 // Where the cursor lands inside the toolbar: on its first action, past the border and padding.
 const RELEASE_INSET = { x: 16, y: 14 };
@@ -29,10 +31,11 @@ export function resolveSelectionToolbarPosition(
     selection: { top: number; bottom: number };
     anchorLeft: number;
     release?: SelectionPoint | null;
+    preferBelow?: boolean;
     size: { width: number; height: number };
   },
 ) {
-  const { bounds, selection, anchorLeft, release, size, viewport } = options;
+  const { bounds, selection, anchorLeft, release, preferBelow = false, size, viewport } = options;
   const minLeft = Math.max(bounds.left, 0) + SELECTION_TOOLBAR_MARGIN;
   const maxLeft = Math.min(bounds.right, viewport.width) - SELECTION_TOOLBAR_MARGIN - size.width;
   const minTop = Math.max(bounds.top, 0) + SELECTION_TOOLBAR_MARGIN;
@@ -52,6 +55,14 @@ export function resolveSelectionToolbarPosition(
     return { x, y: Math.max(minTop, Math.min(below <= maxTop ? below : above, maxTop)) };
   }
   const above = Math.max(selection.top, bounds.top) - SELECTION_TOOLBAR_GAP - size.height;
+  if (preferBelow) {
+    // Sit clear of native touch handles below and the OS selection action bar above.
+    const below = Math.min(selection.bottom, bounds.bottom) + SELECTION_TOUCH_BELOW_GAP;
+    return {
+      x,
+      y: below <= maxTop ? below : above >= minTop ? above : Math.max(minTop, maxTop),
+    };
+  }
   const below = Math.min(selection.bottom, bounds.bottom) + SELECTION_TOOLBAR_GAP;
   return {
     x,
@@ -153,9 +164,24 @@ export function observeSelectionActions({
     cancel();
     onDismiss("cancel");
   };
-  const onContextMenu = () => {
+  const onContextMenu = (event: MouseEvent) => {
+    // Touch browsers fire contextmenu as part of long-press text selection; keep observing.
+    if (touch || ("pointerType" in event && event.pointerType === "touch")) {
+      return;
+    }
     cancel();
     onDismiss("interaction");
+  };
+  const onPointerCancel = (event: PointerEvent) => {
+    if ((event.pointerType === "touch" || touch) && gestureActive) {
+      pointerDown = false;
+      gestureActive = false;
+      dismissed = false;
+      // Touch selection hands off to native handles via pointercancel instead of mouseup.
+      schedule(SELECTION_TOUCH_SETTLE_MS, null);
+      return;
+    }
+    dismiss();
   };
   const schedule = (delay: number, point: SelectionPoint | null = null) => {
     restorable = true;
@@ -176,6 +202,7 @@ export function observeSelectionActions({
       return;
     }
     cancelPending();
+    touch = event.pointerType === "touch";
     pointerDown = event.button === 0;
     const inside = element.contains(event.target as Node);
     gestureActive = false;
@@ -254,7 +281,7 @@ export function observeSelectionActions({
   element.addEventListener("pointerdown", onSelectionStart);
   view.addEventListener("pointerup", onPointerUp);
   view.addEventListener("mouseup", onMouseUp);
-  view.addEventListener("pointercancel", dismiss);
+  view.addEventListener("pointercancel", onPointerCancel);
   element.addEventListener("keydown", onKeyDown);
   document.addEventListener("keydown", onKeyDown);
   document.addEventListener("focusin", onFocusIn);
@@ -273,8 +300,12 @@ export function observeSelectionActions({
       if (isActionTarget(document.activeElement)) return;
       if (pointerDown || gestureActive) {
         onDismiss("cancel");
-      } else if (!dismissed && timer === null && frame === null) {
-        schedule(0);
+      } else if (!dismissed) {
+        if (touch) {
+          schedule(SELECTION_TOUCH_SETTLE_MS);
+        } else if (timer === null && frame === null) {
+          schedule(0);
+        }
       }
     },
     dispose() {
@@ -283,7 +314,7 @@ export function observeSelectionActions({
       element.removeEventListener("pointerdown", onSelectionStart);
       view.removeEventListener("pointerup", onPointerUp);
       view.removeEventListener("mouseup", onMouseUp);
-      view.removeEventListener("pointercancel", dismiss);
+      view.removeEventListener("pointercancel", onPointerCancel);
       element.removeEventListener("keydown", onKeyDown);
       document.removeEventListener("keydown", onKeyDown);
       document.removeEventListener("focusin", onFocusIn);

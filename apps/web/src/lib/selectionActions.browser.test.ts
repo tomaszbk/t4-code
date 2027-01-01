@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vite-plus/test";
-import { observeSelectionActions } from "./selectionActions";
+import { observeSelectionActions, resolveSelectionToolbarPosition } from "./selectionActions";
 
 describe("observeSelectionActions", () => {
   it("consumes Escape only while an action element is shown", () => {
@@ -81,5 +81,83 @@ describe("observeSelectionActions", () => {
 
     expect(window.getSelection()?.toString()).toBe("Selected reply text");
     await expect.poll(() => shown).toBe(true);
+  });
+
+  it("shows actions for Android-style touch long-press selection and handle drags", async () => {
+    using stack = new DisposableStack();
+    const element = stack.adopt(document.body.appendChild(document.createElement("p")), (e) =>
+      e.remove(),
+    );
+    element.textContent = "Selected reply text on phone";
+    const onSelection = vi.fn();
+    const actions = observeSelectionActions({
+      element,
+      onSelection,
+      onDismiss: () => {},
+    });
+    stack.defer(() => actions.dispose());
+    stack.defer(() => window.getSelection()?.removeAllRanges());
+    document.addEventListener("selectionchange", actions.selectionChanged);
+    stack.defer(() => document.removeEventListener("selectionchange", actions.selectionChanged));
+
+    element.dispatchEvent(
+      new PointerEvent("pointerdown", { bubbles: true, isPrimary: true, pointerType: "touch" }),
+    );
+    window.getSelection()?.selectAllChildren(element);
+    element.dispatchEvent(new PointerEvent("contextmenu", { bubbles: true, pointerType: "touch" }));
+    window.dispatchEvent(
+      new PointerEvent("pointercancel", { bubbles: true, isPrimary: true, pointerType: "touch" }),
+    );
+    await expect.poll(() => onSelection.mock.calls.length).toBe(1);
+    expect(onSelection).toHaveBeenLastCalledWith(null);
+
+    // Dragging native selection handles fires selectionchange without pointerdown/mouseup.
+    actions.selectionChanged();
+    await expect.poll(() => onSelection.mock.calls.length).toBe(2);
+  });
+
+  it("dismisses on desktop mouse contextmenu", () => {
+    using stack = new DisposableStack();
+    const element = stack.adopt(document.body.appendChild(document.createElement("p")), (e) =>
+      e.remove(),
+    );
+    element.textContent = "Selected reply text";
+    const onSelection = vi.fn();
+    const onDismiss = vi.fn();
+    const actions = observeSelectionActions({
+      element,
+      onSelection,
+      onDismiss,
+    });
+    stack.defer(() => actions.dispose());
+
+    element.dispatchEvent(
+      new PointerEvent("pointerdown", {
+        bubbles: true,
+        isPrimary: true,
+        button: 2,
+        pointerType: "mouse",
+      }),
+    );
+    element.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true }));
+    actions.selectionChanged();
+
+    expect(onDismiss).toHaveBeenCalledWith("interaction");
+    expect(actions.pending).toBe(false);
+    expect(onSelection).not.toHaveBeenCalled();
+  });
+});
+
+describe("resolveSelectionToolbarPosition", () => {
+  it("places touch toolbars below selection to avoid overlapping native selection bars", () => {
+    const position = resolveSelectionToolbarPosition({
+      bounds: { left: 0, top: 48, right: 390, bottom: 720 },
+      viewport: { width: 390, height: 844 },
+      selection: { top: 240, bottom: 280 },
+      anchorLeft: 16,
+      preferBelow: true,
+      size: { width: 120, height: 36 },
+    });
+    expect(position.y).toBe(308);
   });
 });

@@ -24,6 +24,7 @@ import {
   canReuseCachedPlatformRegistration,
   isRejectedSecondaryBootstrap,
   nextRejectedSecondaryBootstrap,
+  phoneVisibilityWakeup,
   prepareDesktopSshEnvironment,
   provisionDesktopSshEnvironment,
   resolveDesktopPrimaryBearerToken,
@@ -560,4 +561,14 @@ describe("desktop primary bearer refresh", () => {
       expect(signal.aborted).toBe(true);
     }),
   );
+});
+
+describe("phoneVisibilityWakeup", () => {
+  it.each([
+    ["no prior hidden timestamp", null, 5_000, "application-active-probe"],
+    ["brief background under 10 s", 1_000, 10_999, "application-active-probe"],
+    ["long background of 10 s or more", 1_000, 11_000, "application-active-long"],
+  ] as const)("%s", (_label, hiddenAtMs, visibleAtMs, expected) => {
+    expect(phoneVisibilityWakeup(hiddenAtMs, visibleAtMs)).toBe(expected);
+  });
 });

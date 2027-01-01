@@ -201,6 +201,9 @@ function hexColor(color: string): string | null {
 }
 
 function installPhone() {
+  // Wails's runtime calls preventDefault() on contextmenu in release builds, which cancels
+  // long-press text selection in Android WebView before any selection range exists.
+  document.documentElement.style.setProperty("--default-contextmenu", "show");
   let painted: string | null = null;
   let timer: number | undefined;
   const paint = () => {

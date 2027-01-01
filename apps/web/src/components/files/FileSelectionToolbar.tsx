@@ -18,6 +18,7 @@ import {
   resolveSelectionToolbarMaxWidth,
   resolveSelectionToolbarPosition,
 } from "~/lib/selectionActions";
+import { isPhone } from "~/wailsBridge";
 
 import { dismissChatOverlaysIn } from "../chat/dismissChatOverlaysIn";
 import { Button } from "../ui/button";
@@ -167,6 +168,7 @@ export function FileSelectionToolbar({
     toolbar.style.maxWidth = `${resolveSelectionToolbarMaxWidth({ bounds: selection.placement.bounds, viewport })}px`;
     const position = resolveSelectionToolbarPosition({
       ...selection.placement,
+      preferBelow: isPhone || (view.matchMedia?.("(pointer: coarse)").matches ?? false),
       size: { width: toolbar.offsetWidth, height: toolbar.offsetHeight },
       viewport,
     });

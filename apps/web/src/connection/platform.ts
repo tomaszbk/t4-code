@@ -46,7 +46,7 @@ import * as Stream from "effect/Stream";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 
 import { APP_VERSION } from "../branding";
-import { isT4, t4DeviceLabel, t4PhoneOs } from "../wailsBridge";
+import { isPhone, isT4, t4DeviceLabel, t4PhoneOs } from "../wailsBridge";
 import { getClientLabs, getClientTelemetryTier } from "../cloud/publicConfig";
 import { requestSessionStateEffect } from "../environments/primary/auth";
 import { readDesktopPrimaryBearerToken } from "../environments/primary/desktopAuth";
@@ -128,6 +128,17 @@ const networkPathChanges = Stream.callback<"network-changed">((queue) =>
   ).pipe(Effect.asVoid),
 );
 
+const PHONE_LONG_BACKGROUND_AFTER_MS = 10_000;
+
+export function phoneVisibilityWakeup(
+  hiddenAtMs: number | null,
+  visibleAtMs: number,
+): "application-active-probe" | "application-active-long" {
+  return hiddenAtMs !== null && visibleAtMs - hiddenAtMs >= PHONE_LONG_BACKGROUND_AFTER_MS
+    ? "application-active-long"
+    : "application-active-probe";
+}
+
 const layerWakeups = Layer.effect(
   Wakeups.ConnectionWakeups,
   Stream.mergeAll(
@@ -143,22 +154,37 @@ const layerWakeups = Layer.effect(
           (unsubscribe) => Effect.sync(() => unsubscribe?.()),
         ).pipe(Effect.asVoid),
       ),
-      Stream.callback<"application-active">((queue) =>
-        Effect.acquireRelease(
-          Effect.sync(() => {
-            const listener = () => {
-              if (document.visibilityState === "visible") {
-                Queue.offerUnsafe(queue, "application-active");
-              }
-            };
-            document.addEventListener("visibilitychange", listener);
-            return listener;
-          }),
-          (listener) =>
+      Stream.callback<
+        "application-active" | "application-active-probe" | "application-active-long"
+      >((queue) =>
+        Effect.gen(function* () {
+          const clock = yield* Clock.Clock;
+          yield* Effect.acquireRelease(
             Effect.sync(() => {
-              document.removeEventListener("visibilitychange", listener);
+              let hiddenAtMs: number | null =
+                document.visibilityState === "hidden" ? clock.currentTimeMillisUnsafe() : null;
+              const listener = () => {
+                if (document.visibilityState === "hidden") {
+                  hiddenAtMs = clock.currentTimeMillisUnsafe();
+                  return;
+                }
+                if (document.visibilityState === "visible") {
+                  const wakeup = isPhone
+                    ? phoneVisibilityWakeup(hiddenAtMs, clock.currentTimeMillisUnsafe())
+                    : "application-active";
+                  hiddenAtMs = null;
+                  Queue.offerUnsafe(queue, wakeup);
+                }
+              };
+              document.addEventListener("visibilitychange", listener);
+              return listener;
             }),
-        ).pipe(Effect.asVoid),
+            (listener) =>
+              Effect.sync(() => {
+                document.removeEventListener("visibilitychange", listener);
+              }),
+          );
+        }),
       ),
       // A window left visible beside another app never fires visibilitychange when refocused.
       Stream.callback<"application-focused">((queue) =>
